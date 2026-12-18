@@ -211,15 +211,57 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(collectRuleIds(moduleResults).has('functional/no-classes')).toBe(true);
     }
 
-    const badModuleTypeResults = await eslint.lintText(badTypeCode, {
-      filePath: '/repo/apps/api/src/features/invoice/invoice.type.mts',
-    });
-    expect(collectRuleIds(badModuleTypeResults).has('no-restricted-syntax')).toBe(true);
+    const typeAliasCode = 'export type InvoiceTitle = string & { readonly __brand: "InvoiceTitle" };\n';
+    const testWithTypeCode = [
+      'type Row = { readonly id: unknown };',
+      'export const fail = (row: Row): never => {',
+      '  throw new Error(String(row.id));',
+      '};',
+    ].join('\n');
+    for (const extension of ['ts', 'tsx', 'mts', 'cts']) {
+      const typeAliasRules = collectRuleIds(
+        await eslint.lintText(typeAliasCode, {
+          filePath: `/repo/apps/web/src/features/invoice/invoice.type.${extension}`,
+        }),
+      );
+      const pluginTreatsAsTypeFile = !typeAliasRules.has('@keel/types-in-type-files');
+      const brandedRules = collectRuleIds(
+        await eslint.lintText(badTypeCode, {
+          filePath: `/repo/apps/web/src/features/invoice/invoice.type.${extension}`,
+        }),
+      );
+      expect([extension, brandedRules.has('no-restricted-syntax')]).toEqual([
+        extension,
+        pluginTreatsAsTypeFile,
+      ]);
 
-    const moduleTestResults = await eslint.lintText(testFileCode, {
-      filePath: '/repo/apps/api/src/features/invoice/service.test.mts',
-    });
-    expect(moduleTestResults.flatMap((result) => result.messages)).toEqual([]);
+      const testRules = collectRuleIds(
+        await eslint.lintText(testWithTypeCode, {
+          filePath: `/repo/apps/web/src/features/invoice/service.test.${extension}`,
+        }),
+      );
+      expect([extension, testRules.has('functional/no-throw-statements')]).toEqual([
+        extension,
+        testRules.has('@keel/types-in-type-files'),
+      ]);
+    }
+
+    for (const extension of ['ts', 'tsx']) {
+      const typeAliasResults = await eslint.lintText(typeAliasCode, {
+        filePath: `/repo/apps/web/src/features/invoice/invoice.type.${extension}`,
+      });
+      expect(typeAliasResults.flatMap((result) => result.messages)).toEqual([]);
+      const brandedRules = collectRuleIds(
+        await eslint.lintText(badTypeCode, {
+          filePath: `/repo/apps/web/src/features/invoice/invoice.type.${extension}`,
+        }),
+      );
+      expect([extension, brandedRules.has('no-restricted-syntax')]).toEqual([extension, true]);
+      const testResults = await eslint.lintText(testWithTypeCode, {
+        filePath: `/repo/apps/web/src/features/invoice/service.test.${extension}`,
+      });
+      expect(testResults.flatMap((result) => result.messages)).toEqual([]);
+    }
 
     const customEslint = new ESLint({
       cwd: '/repo',
