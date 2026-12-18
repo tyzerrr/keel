@@ -1,7 +1,8 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { TextField } from './text-field.js';
+import type { TextFieldProps } from './text-field.type.js';
 
 afterEach(cleanup);
 
@@ -18,10 +19,10 @@ describe('TextField', () => {
       />,
     );
 
-    const input = screen.getByLabelText('件名');
+    const input = screen.getByRole('textbox', { name: '件名' });
     expect(input.tagName).toBe('INPUT');
     expect(input.getAttribute('data-testid')).toBe('invoice.title');
-    expect(input.getAttribute('id')).toBeTruthy();
+    expect(input.id.length).toBeGreaterThan(0);
     expect(input.getAttribute('aria-invalid')).toBeNull();
     expect(input.getAttribute('aria-describedby')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -73,5 +74,63 @@ describe('TextField', () => {
     const alert = screen.getByRole('alert');
 
     expect(input.getAttribute('aria-describedby')).toBe(`email-hint ${alert.getAttribute('id')}`);
+  });
+
+  it('空白のみの id を指定したときは自動生成 ID にフォールバックしてラベルと関連付ける', () => {
+    render(<TextField testId="invoice.note" id="   " label="備考" error="必須です" />);
+
+    const input = screen.getByRole('textbox', { name: '備考' });
+    const alert = screen.getByRole('alert');
+    expect(input.id.trim().length).toBeGreaterThan(0);
+    expect(input.id).not.toBe('   ');
+    expect(input.getAttribute('aria-describedby')).toBe(alert.getAttribute('id'));
+  });
+
+  it('空の id を指定したときは自動生成 ID にフォールバックしてラベルと関連付ける', () => {
+    render(<TextField testId="invoice.memo" id="" label="メモ" />);
+
+    const input = screen.getByRole('textbox', { name: 'メモ' });
+    expect(input.id.length).toBeGreaterThan(0);
+  });
+
+  it('error が空白のみのときはエラー表示も aria-invalid も付与しない', () => {
+    render(<TextField testId="invoice.subject" label="件名" error="   " />);
+
+    const input = screen.getByRole('textbox', { name: '件名' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    expect(input.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('非テキストの type・空の label・boolean の error・data-testid の併記を型で拒否する', () => {
+    expectTypeOf<{
+      readonly testId: 'invoice.title';
+      readonly label: string;
+      readonly type: 'email';
+    }>().toExtend<TextFieldProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.title';
+      readonly label: string;
+      readonly type: 'hidden';
+    }>().not.toExtend<TextFieldProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.title';
+      readonly label: string;
+      readonly type: 'submit';
+    }>().not.toExtend<TextFieldProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.title';
+      readonly label: undefined;
+    }>().not.toExtend<TextFieldProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.title';
+      readonly label: string;
+      readonly error: true;
+    }>().not.toExtend<TextFieldProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.title';
+      readonly label: string;
+      readonly 'data-testid': string;
+    }>().not.toExtend<TextFieldProps>();
   });
 });
