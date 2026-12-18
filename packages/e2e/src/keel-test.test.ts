@@ -7,12 +7,13 @@ import {
 } from '@keel/runtime';
 import type { Expect } from '@playwright/test';
 import { err, ok } from 'neverthrow';
-import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { parseServerErrorAllowance } from './error-collector.js';
 import {
   DEFAULT_QA_API_URL,
   DEFAULT_QA_SCENARIO,
   createKeelTest,
+  newQaFixture,
   parseQaApiPath,
   parseQaScenario,
 } from './keel-test.js';
@@ -22,14 +23,14 @@ import type {
   KeelContext,
   KeelExpect,
   KeelFixtureArgs,
-  KeelPage,
   KeelPageResponse,
   KeelRequest,
   KeelRequestFetchOptions,
   KeelRequestPostOptions,
-  KeelTestBase,
+  KeelWebError,
   PlaywrightBaseTest,
   PlaywrightKeelTest,
+  QaAutoFixtureOption,
   QaHelper,
 } from './keel-test.type.js';
 import { parseQaSession } from './qa-session.js';
@@ -42,13 +43,9 @@ type RecordedAssertion = {
   readonly message: string | undefined;
 };
 
-type FakeRunner = {
-  readonly run: (body: (qa: QaHelper<KeelApiResponse>) => Promise<void>) => Promise<void>;
-};
-
 type FakeHarness = {
   readonly emitConsole: (type: ReturnType<KeelConsoleMessage['type']>, text: string) => void;
-  readonly emitPageError: (error: Error) => void;
+  readonly emitWebError: (error: Error) => void;
   readonly emitResponse: (status: number, method: string, url: string) => void;
   readonly addedCookies: readonly (readonly QaSessionCookie[])[];
   readonly postCalls: readonly { readonly url: string; readonly options?: KeelRequestPostOptions }[];
@@ -57,6 +54,7 @@ type FakeHarness = {
     readonly options?: KeelRequestFetchOptions;
   }[];
   readonly assertions: readonly RecordedAssertion[];
+  readonly fixtureOption: QaAutoFixtureOption;
   readonly runTest: (body: (qa: QaHelper<KeelApiResponse>) => Promise<void>) => Promise<void>;
 };
 
@@ -79,6 +77,7 @@ const createFakeResponse = (params: {
 
 const createFakeHarness = (options?: {
   readonly baseURL?: unknown;
+  readonly apiBaseUrl?: unknown;
   readonly addCookiesImpl?: (cookies: readonly QaSessionCookie[]) => Promise<void>;
   readonly postImpl?: (url: string, opts?: KeelRequestPostOptions) => Promise<KeelApiResponse>;
   readonly fetchImpl?: (url: string, opts?: KeelRequestFetchOptions) => Promise<KeelApiResponse>;
@@ -91,22 +90,13 @@ const createFakeHarness = (options?: {
     [];
   const assertions: RecordedAssertion[] = [];
 
-  function on(event: 'console', listener: (message: KeelConsoleMessage) => void): EventEmitter;
-  function on(event: 'pageerror', listener: (error: Error) => void): EventEmitter;
-  function on(event: 'response', listener: (response: KeelPageResponse) => void): EventEmitter;
-  function on(
-    event: 'console' | 'pageerror' | 'response',
-    listener:
-      | ((message: KeelConsoleMessage) => void)
-      | ((error: Error) => void)
-      | ((response: KeelPageResponse) => void),
-  ): EventEmitter {
-    return emitter.on(event, listener);
-  }
-
-  const page: KeelPage = { on };
+  const on = (
+    event: 'console' | 'weberror' | 'response',
+    listener: (payload: KeelConsoleMessage & KeelWebError & KeelPageResponse) => void,
+  ): EventEmitter => emitter.on(event, listener);
 
   const context: KeelContext = {
+    on,
     addCookies: (cookies) => {
       if (options?.addCookiesImpl) {
         return options.addCookiesImpl(cookies).then(() => {
@@ -163,28 +153,21 @@ const createFakeHarness = (options?: {
   });
 
   const fixtureArgs: KeelFixtureArgs<KeelApiResponse> = {
-    page,
     context,
     request,
     baseURL: options?.baseURL,
   };
 
-  const fakeBase: KeelTestBase<FakeRunner, KeelApiResponse> = {
-    extend: (fixtures) => ({
-      run: async (body) => {
-        await fixtures.qa(fixtureArgs, body);
-      },
-    }),
-  };
-
-  const extended = createKeelTest(fakeBase, fakeExpect);
+  const [fixture, fixtureOption] = newQaFixture<KeelApiResponse>(fakeExpect, {
+    apiBaseUrl: options?.apiBaseUrl,
+  });
 
   return {
     emitConsole: (type, text) => {
       emitter.emit('console', { type: () => type, text: () => text });
     },
-    emitPageError: (error) => {
-      emitter.emit('pageerror', error);
+    emitWebError: (error) => {
+      emitter.emit('weberror', { error: () => error });
     },
     emitResponse: (status, method, url) => {
       emitter.emit('response', {
@@ -197,19 +180,10 @@ const createFakeHarness = (options?: {
     postCalls,
     fetchCalls,
     assertions,
-    runTest: extended.run,
+    fixtureOption,
+    runTest: (body) => fixture(fixtureArgs, body),
   };
 };
-
-const originalApiUrl = process.env.KEEL_API_URL;
-
-afterEach(() => {
-  if (originalApiUrl === undefined) {
-    delete process.env.KEEL_API_URL;
-  } else {
-    process.env.KEEL_API_URL = originalApiUrl;
-  }
-});
 
 describe('parseQaScenario', () => {
   it('空でないシナリオ名を受け入れる', () => {
@@ -236,12 +210,26 @@ describe('parseQaApiPath', () => {
       err(newInvalidArgumentError('API パスは / または http(s):// で始めてください')),
     );
   });
+
+  it('// で始まるプロトコル相対パスは拒否する', () => {
+    expect(parseQaApiPath('//evil.example.com/path')).toEqual(
+      err(newInvalidArgumentError('API パスは / または http(s):// で始めてください')),
+    );
+  });
 });
 
 describe('createKeelTest 型互換性', () => {
   it('Playwright 本体の test と expect をそのまま渡せて qa フィクスチャ付き TestType を返す', () => {
     const check = (base: PlaywrightBaseTest, pwExpect: Expect) => createKeelTest(base, pwExpect);
     expectTypeOf(check).returns.toEqualTypeOf<PlaywrightKeelTest>();
+  });
+});
+
+describe('newQaFixture', () => {
+  it('qa を引数に取らないテストでも自動失格が働くよう auto フィクスチャとして登録する', () => {
+    const harness = createFakeHarness();
+
+    expect(harness.fixtureOption).toEqual({ auto: true });
   });
 });
 
@@ -276,12 +264,12 @@ describe('createKeelTest エラー収集と自動失格', () => {
     ).rejects.toThrow('コンソールエラーを検出しました:\nReact hydration mismatch');
   });
 
-  it('未処理の pageerror を検出するとテスト終了後のアサーションで失敗させる', async () => {
+  it('コンテキスト配下のいずれかのタブで未処理エラーが起きるとテスト終了後のアサーションで失敗させる', async () => {
     const harness = createFakeHarness({ throwOnAssertionFailure: true });
 
     await expect(
       harness.runTest(async () => {
-        harness.emitPageError(new ReferenceError('foo is not defined'));
+        harness.emitWebError(new ReferenceError('foo is not defined'));
       }),
     ).rejects.toThrow('未処理のページエラーを検出しました:\nReferenceError: foo is not defined');
   });
@@ -295,6 +283,18 @@ describe('createKeelTest エラー収集と自動失格', () => {
       }),
     ).rejects.toThrow(
       '予期しない 5xx API レスポンスを検出しました:\n500 POST http://127.0.0.1:3001/api/invoices',
+    );
+  });
+
+  it('ステータスが範囲外で解析できない 5xx 相当のレスポンスも取りこぼさず失敗させる', async () => {
+    const harness = createFakeHarness({ throwOnAssertionFailure: true });
+
+    await expect(
+      harness.runTest(async () => {
+        harness.emitResponse(600, '', 'http://127.0.0.1:3001/api/broken');
+      }),
+    ).rejects.toThrow(
+      'コンソールエラーを検出しました:\n解析できない 5xx レスポンスを検出しました: 600  http://127.0.0.1:3001/api/broken',
     );
   });
 
@@ -331,8 +331,11 @@ describe('createKeelTest エラー収集と自動失格', () => {
 });
 
 describe('createKeelTest qa.loginAs', () => {
-  it('指定セッションの Cookie を baseURL のホスト名で設定し後続の apiRequest の既定セッションも切り替える', async () => {
-    const harness = createFakeHarness({ baseURL: 'https://qa.example.com:8443/app' });
+  it('baseURL と API が同一ホストなら Cookie を 1 組だけ設定し後続の apiRequest の既定セッションも切り替える', async () => {
+    const harness = createFakeHarness({
+      baseURL: 'https://qa.example.com:8443/app',
+      apiBaseUrl: 'https://qa.example.com:9443',
+    });
     const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
     const path = parseQaApiPath('/api/invoices')._unsafeUnwrap();
 
@@ -341,7 +344,7 @@ describe('createKeelTest qa.loginAs', () => {
       expect(loginResult).toEqual(ok(undefined));
 
       const apiResult = await qa.apiRequest('GET', path);
-      expect(apiResult.isOk()).toBe(true);
+      expect(apiResult.map((response) => response.status())).toEqual(ok(200));
     });
 
     expect(harness.addedCookies).toEqual([
@@ -358,7 +361,7 @@ describe('createKeelTest qa.loginAs', () => {
     ]);
     expect(harness.fetchCalls).toEqual([
       {
-        url: `${DEFAULT_QA_API_URL}/api/invoices`,
+        url: 'https://qa.example.com:9443/api/invoices',
         options: {
           method: 'GET',
           data: undefined,
@@ -370,6 +373,35 @@ describe('createKeelTest qa.loginAs', () => {
         },
       },
     ]);
+  });
+
+  it('baseURL と API のホストが異なる場合は両方のホストに Cookie を設定する', async () => {
+    const harness = createFakeHarness({
+      baseURL: 'http://localhost:5173',
+      apiBaseUrl: 'http://127.0.0.1:3001',
+    });
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await harness.runTest(async (qa) => {
+      expect(await qa.loginAs(session)).toEqual(ok(undefined));
+    });
+
+    expect(harness.addedCookies.map((cookies) => cookies.map((cookie) => cookie.domain))).toEqual([
+      ['localhost', 'localhost', 'localhost', '127.0.0.1', '127.0.0.1', '127.0.0.1'],
+    ]);
+  });
+
+  it('API ベース URL が不正な場合は loginAs も InvalidArgumentError を返し Cookie を設定しない', async () => {
+    const harness = createFakeHarness({ apiBaseUrl: 'not-a-valid-url' });
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await harness.runTest(async (qa) => {
+      expect(await qa.loginAs(session)).toEqual(
+        err(newInvalidArgumentError('ベース URL が不正です')),
+      );
+    });
+
+    expect(harness.addedCookies).toEqual([]);
   });
 
   it('baseURL が不正な場合は InvalidArgumentError を返し Cookie を設定しない', async () => {
@@ -431,9 +463,8 @@ describe('createKeelTest qa.resetAndSeed', () => {
     ]);
   });
 
-  it('KEEL_API_URL が設定されていればその URL に指定シナリオで POST する', async () => {
-    process.env.KEEL_API_URL = 'http://127.0.0.1:4100/';
-    const harness = createFakeHarness();
+  it('API ベース URL が指定されていればその URL に指定シナリオで POST する', async () => {
+    const harness = createFakeHarness({ apiBaseUrl: 'http://127.0.0.1:4100/' });
     const scenario = parseQaScenario('multi-tenant')._unsafeUnwrap();
 
     await harness.runTest(async (qa) => {
@@ -514,9 +545,8 @@ describe('createKeelTest qa.resetAndSeed', () => {
     });
   });
 
-  it('KEEL_API_URL が不正な場合は InvalidArgumentError を返しリクエストを送信しない', async () => {
-    process.env.KEEL_API_URL = 'not-a-valid-url';
-    const harness = createFakeHarness();
+  it('API ベース URL が不正な場合は InvalidArgumentError を返しリクエストを送信しない', async () => {
+    const harness = createFakeHarness({ apiBaseUrl: 'not-a-valid-url' });
 
     await harness.runTest(async (qa) => {
       const result = await qa.resetAndSeed();
@@ -558,7 +588,7 @@ describe('createKeelTest qa.apiRequest', () => {
         session: overrideSession,
         data: { amount: 1000 },
       });
-      expect(result.isOk()).toBe(true);
+      expect(result.map((response) => response.status())).toEqual(ok(200));
     });
 
     expect(harness.fetchCalls).toEqual([
@@ -575,6 +605,22 @@ describe('createKeelTest qa.apiRequest', () => {
         },
       },
     ]);
+  });
+
+  it('API が 5xx を返した場合もテスト終了後のアサーションで失敗させる', async () => {
+    const harness = createFakeHarness({
+      throwOnAssertionFailure: true,
+      fetchImpl: async () => createFakeResponse({ ok: false, status: 500 }),
+    });
+    const path = parseQaApiPath('/api/invoices')._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        await qa.apiRequest('POST', path);
+      }),
+    ).rejects.toThrow(
+      `予期しない 5xx API レスポンスを検出しました:\n500 POST ${DEFAULT_QA_API_URL}/api/invoices`,
+    );
   });
 
   it('fetch が失敗した場合は UnavailableError を返す', async () => {

@@ -14,7 +14,11 @@ import {
   newConsoleErrorMessage,
   parseObservedResponse,
 } from './error-collector.js';
-import { RequestUrlSchema, type RequestUrl } from './error-collector.type.js';
+import {
+  RequestUrlSchema,
+  type ErrorCollector,
+  type RequestUrl,
+} from './error-collector.type.js';
 import {
   QaApiPathSchema,
   QaScenarioSchema,
@@ -23,8 +27,10 @@ import {
   type KeelApiResponse,
   type KeelExpect,
   type KeelFixtureArgs,
-  type KeelTestBase,
+  type KeelTestFixtures,
+  type KeelTestOptions,
   type QaApiPath,
+  type QaFixtureTuple,
   type QaHelper,
   type QaScenario,
 } from './keel-test.type.js';
@@ -35,7 +41,12 @@ import {
   newQaSessionHeaders,
   parseQaBaseUrl,
 } from './qa-session.js';
-import { QaBaseUrlSchema, type QaBaseUrl, type QaSession } from './qa-session.type.js';
+import {
+  QaBaseUrlSchema,
+  type QaBaseUrl,
+  type QaSession,
+  type QaSessionCookie,
+} from './qa-session.type.js';
 
 export const DEFAULT_QA_API_URL: QaBaseUrl = QaBaseUrlSchema.parse('http://127.0.0.1:3001');
 
@@ -47,63 +58,93 @@ export const parseQaScenario = (value: unknown): Result<QaScenario, InvalidArgum
 export const parseQaApiPath = (value: unknown): Result<QaApiPath, InvalidArgumentError> =>
   validate(QaApiPathSchema, value);
 
-const resolveApiBaseUrl = (): Result<QaBaseUrl, InvalidArgumentError> =>
-  process.env.KEEL_API_URL !== undefined
-    ? parseQaBaseUrl(process.env.KEEL_API_URL)
-    : ok(DEFAULT_QA_API_URL);
+const resolveApiBaseUrl = (options: KeelTestOptions): Result<QaBaseUrl, InvalidArgumentError> =>
+  options.apiBaseUrl !== undefined ? parseQaBaseUrl(options.apiBaseUrl) : ok(DEFAULT_QA_API_URL);
 
 const resolveTargetBaseUrl = (baseURL: unknown): Result<QaBaseUrl, InvalidArgumentError> =>
   baseURL !== undefined ? parseQaBaseUrl(baseURL) : ok(DEFAULT_QA_BASE_URL);
 
-const buildApiUrl = (path: QaApiPath): Result<RequestUrl, InvalidArgumentError> =>
+const buildApiUrl = (
+  path: QaApiPath,
+  options: KeelTestOptions,
+): Result<RequestUrl, InvalidArgumentError> =>
   /^https?:\/\//i.test(path)
     ? ok(RequestUrlSchema.parse(path))
-    : resolveApiBaseUrl().map((apiBaseUrl) =>
+    : resolveApiBaseUrl(options).map((apiBaseUrl) =>
         RequestUrlSchema.parse(`${apiBaseUrl.replace(/\/+$/, '')}${path}`),
       );
+
+const recordRawResponse = (
+  collector: ErrorCollector,
+  status: number,
+  method: string,
+  url: string,
+): void => {
+  parseObservedResponse({ status, method, url }).match(
+    (observed) => {
+      collector.recordResponse(observed);
+    },
+    () => {
+      if (status >= 500) {
+        collector.recordConsoleError(
+          newConsoleErrorMessage(
+            `解析できない 5xx レスポンスを検出しました: ${String(status)} ${method} ${url}`,
+          ),
+        );
+      }
+    },
+  );
+};
+
+const newLoginCookies = (
+  session: QaSession,
+  targetBaseUrl: QaBaseUrl,
+  apiBaseUrl: QaBaseUrl,
+): readonly QaSessionCookie[] =>
+  new URL(targetBaseUrl).hostname === new URL(apiBaseUrl).hostname
+    ? newQaSessionCookies(session, targetBaseUrl)
+    : [...newQaSessionCookies(session, targetBaseUrl), ...newQaSessionCookies(session, apiBaseUrl)];
 
 const runQaFixture = async <TResponse extends KeelApiResponse>(
   args: KeelFixtureArgs<TResponse>,
   use: (qa: QaHelper<TResponse>) => Promise<void>,
   expect: KeelExpect,
+  options: KeelTestOptions,
 ): Promise<void> => {
   const collector = createErrorCollector();
 
-  args.page.on('console', (message) => {
+  args.context.on('console', (message) => {
     if (message.type() === 'error') {
       collector.recordConsoleError(newConsoleErrorMessage(message.text()));
     }
   });
 
-  args.page.on('pageerror', (error) => {
-    collector.recordPageError(error);
+  args.context.on('weberror', (webError) => {
+    collector.recordPageError(webError.error());
   });
 
-  args.page.on('response', (response) => {
-    parseObservedResponse({
-      status: response.status(),
-      method: response.request().method(),
-      url: response.url(),
-    }).map((observed) => {
-      collector.recordResponse(observed);
-    });
+  args.context.on('response', (response) => {
+    recordRawResponse(collector, response.status(), response.request().method(), response.url());
   });
 
   let currentSession: QaSession = DEFAULT_QA_SESSION;
 
   const qa: QaHelper<TResponse> = {
     loginAs: (session) =>
-      resolveTargetBaseUrl(args.baseURL).asyncAndThen((baseUrl) =>
-        ResultAsync.fromPromise(
-          args.context.addCookies(newQaSessionCookies(session, baseUrl)),
-          newInternalError,
-        ).map(() => {
-          currentSession = session;
-        }),
-      ),
+      resolveTargetBaseUrl(args.baseURL)
+        .andThen((targetBaseUrl) =>
+          resolveApiBaseUrl(options).map((apiBaseUrl) =>
+            newLoginCookies(session, targetBaseUrl, apiBaseUrl),
+          ),
+        )
+        .asyncAndThen((cookies) =>
+          ResultAsync.fromPromise(args.context.addCookies(cookies), newInternalError).map(() => {
+            currentSession = session;
+          }),
+        ),
 
     resetAndSeed: (scenario = DEFAULT_QA_SCENARIO) =>
-      resolveApiBaseUrl().asyncAndThen((apiBaseUrl) => {
+      resolveApiBaseUrl(options).asyncAndThen((apiBaseUrl) => {
         const resetUrl = RequestUrlSchema.parse(`${apiBaseUrl.replace(/\/+$/, '')}/__qa/reset`);
         return ResultAsync.fromPromise(
           args.request.post(resetUrl, { data: { scenario } }),
@@ -126,17 +167,20 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
         });
       }),
 
-    apiRequest: (method, path, options) => {
-      const session = options?.session ?? currentSession;
-      return buildApiUrl(path).asyncAndThen((url) =>
+    apiRequest: (method, path, requestOptions) => {
+      const session = requestOptions?.session ?? currentSession;
+      return buildApiUrl(path, options).asyncAndThen((url) =>
         ResultAsync.fromPromise(
           args.request.fetch(url, {
             method,
-            data: options?.data,
+            data: requestOptions?.data,
             headers: newQaSessionHeaders(session),
           }),
           () => newUnavailableError('QA API へのリクエストに失敗しました'),
-        ),
+        ).map((response) => {
+          recordRawResponse(collector, response.status(), method, url);
+          return response;
+        }),
       );
     },
 
@@ -171,15 +215,18 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
   ).toBeLessThanOrEqual(report.allowedServerErrorCount);
 };
 
-export const createKeelTest: CreateKeelTest = <
-  TExtended,
-  TResponse extends KeelApiResponse = APIResponse,
->(
-  base: KeelTestBase<TExtended, TResponse>,
+export const newQaFixture = <TResponse extends KeelApiResponse = APIResponse>(
   expect: KeelExpect,
-): TExtended =>
-  base.extend({
-    qa: async (args, use) => {
-      await runQaFixture(args, use, expect);
-    },
-  });
+  options: KeelTestOptions,
+): QaFixtureTuple<TResponse> => [
+  async (args, use) => {
+    await runQaFixture(args, use, expect, options);
+  },
+  { auto: true },
+];
+
+export const createKeelTest: CreateKeelTest = (
+  base,
+  expect,
+  options = { apiBaseUrl: process.env.KEEL_API_URL },
+) => base.extend<KeelTestFixtures>({ qa: newQaFixture(expect, options) });

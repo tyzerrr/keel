@@ -15,6 +15,7 @@ import type {
   Request,
   Response,
   TestType,
+  WebError,
 } from '@playwright/test';
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
@@ -36,7 +37,10 @@ export type QaScenario = z.infer<typeof QaScenarioSchema>;
 export const QaApiPathSchema = z
   .string({ invalid_type_error: INVALID_QA_API_PATH })
   .min(1, INVALID_QA_API_PATH)
-  .refine((value) => value.startsWith('/') || /^https?:\/\//i.test(value), INVALID_QA_API_PATH_PREFIX)
+  .refine(
+    (value) => (value.startsWith('/') && !value.startsWith('//')) || /^https?:\/\//i.test(value),
+    INVALID_QA_API_PATH_PREFIX,
+  )
   .brand<'QaApiPath'>();
 
 export type QaApiPath = z.infer<typeof QaApiPathSchema>;
@@ -68,19 +72,12 @@ export type KeelPageResponse = Pick<Response, 'status' | 'url'> & {
   readonly request: () => KeelPageRequest;
 };
 
-export type KeelPageEventMap = {
-  readonly console: KeelConsoleMessage;
-  readonly pageerror: Error;
-  readonly response: KeelPageResponse;
-};
-
-export type KeelPage = {
-  readonly on: ((event: 'console', listener: (message: KeelConsoleMessage) => void) => unknown) &
-    ((event: 'pageerror', listener: (error: Error) => void) => unknown) &
-    ((event: 'response', listener: (response: KeelPageResponse) => void) => unknown);
-};
+export type KeelWebError = Pick<WebError, 'error'>;
 
 export type KeelContext = {
+  readonly on: ((event: 'console', listener: (message: KeelConsoleMessage) => void) => unknown) &
+    ((event: 'weberror', listener: (webError: KeelWebError) => void) => unknown) &
+    ((event: 'response', listener: (response: KeelPageResponse) => void) => unknown);
   readonly addCookies: (cookies: readonly QaSessionCookie[]) => Promise<void>;
 };
 
@@ -102,7 +99,6 @@ export type KeelRequest<TResponse extends KeelApiResponse = APIResponse> = {
 };
 
 export type KeelFixtureArgs<TResponse extends KeelApiResponse = APIResponse> = {
-  readonly page: KeelPage;
   readonly context: KeelContext;
   readonly request: KeelRequest<TResponse>;
   readonly baseURL?: unknown;
@@ -140,22 +136,26 @@ export type PlaywrightKeelTest = TestType<
   PlaywrightWorkerArgs & PlaywrightWorkerOptions
 >;
 
-export type KeelTestBase<
-  TExtended,
-  TResponse extends KeelApiResponse = APIResponse,
-> = {
-  readonly extend: (fixtures: {
-    readonly qa: (
-      args: KeelFixtureArgs<TResponse>,
-      use: (fixture: QaHelper<TResponse>) => Promise<void>,
-    ) => Promise<void>;
-  }) => TExtended;
+export type KeelTestOptions = {
+  readonly apiBaseUrl?: unknown;
 };
 
-export type CreateKeelTest = {
-  (base: PlaywrightBaseTest, expect: KeelExpect): PlaywrightKeelTest;
-  <TExtended, TResponse extends KeelApiResponse = APIResponse>(
-    base: KeelTestBase<TExtended, TResponse>,
-    expect: KeelExpect,
-  ): TExtended;
+export type QaAutoFixtureOption = {
+  readonly auto: true;
 };
+
+export type QaFixtureFunction<TResponse extends KeelApiResponse = APIResponse> = (
+  args: KeelFixtureArgs<TResponse>,
+  use: (fixture: QaHelper<TResponse>) => Promise<void>,
+) => Promise<void>;
+
+export type QaFixtureTuple<TResponse extends KeelApiResponse = APIResponse> = [
+  QaFixtureFunction<TResponse>,
+  QaAutoFixtureOption,
+];
+
+export type CreateKeelTest = (
+  base: PlaywrightBaseTest,
+  expect: KeelExpect,
+  options?: KeelTestOptions,
+) => PlaywrightKeelTest;
