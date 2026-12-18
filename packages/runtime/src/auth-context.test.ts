@@ -1,7 +1,7 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { authorize, parseTenantId, parseUserId } from './auth-context.js';
-import type { AuthContext } from './auth-context.type.js';
+import type { AuthContext, TenantId, UserId } from './auth-context.type.js';
 import { newInvalidArgumentError, newPermissionDeniedError } from './errors.js';
 
 const authContext = <TRole extends string>(role: TRole): AuthContext<TRole> => ({
@@ -31,6 +31,11 @@ describe('parseUserId', () => {
 });
 
 describe('AuthContext', () => {
+  it('TenantId と UserId は取り違えられない', () => {
+    expectTypeOf<TenantId>().not.toExtend<UserId>();
+    expectTypeOf<UserId>().not.toExtend<TenantId>();
+  });
+
   it('素の文字列の ID では作れない', () => {
     expectTypeOf<{ tenantId: string; userId: string; role: 'admin' }>().not.toExtend<
       AuthContext<'admin'>

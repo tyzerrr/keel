@@ -16,7 +16,7 @@ const resultOnlySyntax = [
 const brandedPropertySyntax = {
   selector:
     'TSPropertySignature TSStringKeyword, TSPropertySignature TSNumberKeyword, TSPropertySignature TSBigIntKeyword',
-  message: 'プロパティにプリミティブ型を直接使わず、newtype でブランド化した型を使ってください。',
+  message: 'プロパティにプリミティブ型を直接使わず、zod の .brand() でブランド化した型を使ってください。',
 };
 
 export default defineConfig(
@@ -33,6 +33,7 @@ export default defineConfig(
       'functional/no-throw-statements': 'error',
       'functional/no-try-statements': 'error',
       'functional/no-promise-reject': 'error',
+      '@typescript-eslint/consistent-type-assertions': ['error', { assertionStyle: 'never' }],
       'no-restricted-syntax': ['error', ...resultOnlySyntax],
       'no-restricted-imports': [
         'error',
