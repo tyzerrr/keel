@@ -1,0 +1,30 @@
+{
+  "name": "@keel/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "keel": "./dist/bin.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsdown src/index.ts src/bin.ts --format esm --out-dir dist --clean && tsc --emitDeclarationOnly",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "@ls-lint/ls-lint": "^2.3.0",
+    "dependency-cruiser": "^16.10.0",
+    "eslint": "^9.28.0",
+    "gunshi": "^0.24.0",
+    "oxlint": "^1.0.0",
+    "ts-morph": "^25.0.1"
+  }
+}
