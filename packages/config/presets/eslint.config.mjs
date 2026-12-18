@@ -27,7 +27,9 @@ const defaultIgnores = [
   '**/routeTree.gen.ts',
   '**/playwright-report/**',
   '**/test-results/**',
-  '**/*.config.*',
+  '*.config.*',
+  'apps/*/*.config.*',
+  'packages/*/*.config.*',
   '**/docs/**',
 ];
 
@@ -36,9 +38,9 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     {
       ignores: [...defaultIgnores, ...extraIgnores],
     },
-    keelPlugin.configs.recommended,
+    keelPlugin.configs.strict,
     {
-      files: ['**/*.{ts,tsx}'],
+      files: ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'],
       languageOptions: {
         parser: tseslint.parser,
         sourceType: 'module',
@@ -89,13 +91,13 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       },
     },
     {
-      files: ['**/*.type.ts'],
+      files: ['**/*.type.{ts,mts,cts}'],
       rules: {
         'no-restricted-syntax': ['error', ...resultOnlySyntax, brandedPropertySyntax],
       },
     },
     {
-      files: ['**/*.test.{ts,tsx}'],
+      files: ['**/*.test.{ts,tsx,mts,cts,js,mjs,cjs}'],
       rules: {
         'functional/no-throw-statements': 'off',
         'no-restricted-properties': 'off',

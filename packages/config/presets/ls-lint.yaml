@@ -11,6 +11,13 @@ ls:
     .test.ts: kebab-case
     .tsx: kebab-case
     .test.tsx: kebab-case
+  apps/web/src/shared:
+    .dir: kebab-case
+    .ts: kebab-case
+    .type.ts: kebab-case
+    .test.ts: kebab-case
+    .tsx: kebab-case
+    .test.tsx: kebab-case
   packages/shared/src:
     .dir: kebab-case
     .ts: kebab-case

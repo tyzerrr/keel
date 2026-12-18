@@ -6,50 +6,68 @@ import extractDepcruiseConfig from 'dependency-cruiser/config-utl/extract-depcru
 import { ESLint } from 'eslint';
 import { load as loadYaml } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
 const presetsDir = dirname(fileURLToPath(import.meta.url));
 const packageDir = resolve(presetsDir, '..');
 const requireFromPresets = createRequire(import.meta.url);
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const collectRuleIds = (results: readonly ESLint.LintResult[]): ReadonlySet<string> =>
   new Set(
     results.flatMap((result) =>
-      result.messages
-        .map((message) => message.ruleId)
-        .filter((ruleId): ruleId is string => typeof ruleId === 'string'),
+      result.messages.flatMap((message) =>
+        typeof message.ruleId === 'string' ? [message.ruleId] : [],
+      ),
     ),
   );
 
+const collectFatalMessages = (results: readonly ESLint.LintResult[]): readonly string[] =>
+  results.flatMap((result) =>
+    result.messages.flatMap((message) => (message.fatal === true ? [message.message] : [])),
+  );
+
+const PackageJsonSchema = z.object({
+  exports: z.record(z.string(), z.unknown()),
+  dependencies: z.record(z.string(), z.string()),
+});
+
+const DepcruiseConfigSchema = z.object({
+  forbidden: z.array(z.object({ name: z.string() })),
+  options: z.record(z.string(), z.unknown()),
+});
+
+const LsLintConfigSchema = z.object({
+  ls: z.record(z.string(), z.record(z.string(), z.string())),
+  ignore: z.array(z.string()),
+});
+
 describe('アーキテクチャ・Lint プリセット', () => {
   it('package.json が 9a グループの 3 つのプリセットと @keel/eslint-plugin 依存を公開している', () => {
-    const pkg: unknown = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
-    expect(isRecord(pkg)).toBe(true);
-    if (!isRecord(pkg)) {
-      return;
-    }
+    const pkg = PackageJsonSchema.parse(
+      JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')),
+    );
 
-    expect(isRecord(pkg.exports)).toBe(true);
-    if (!isRecord(pkg.exports)) {
-      return;
-    }
-
-    const expectedExports: readonly [string, string][] = [
-      ['./eslint', './presets/eslint.config.mjs'],
+    const expectedExports: readonly [string, unknown][] = [
+      [
+        './eslint',
+        { types: './presets/eslint.config.d.mts', import: './presets/eslint.config.mjs' },
+      ],
       ['./depcruise', './presets/dependency-cruiser.cjs'],
       ['./ls-lint.yaml', './presets/ls-lint.yaml'],
     ];
 
     for (const [subpath, target] of expectedExports) {
-      expect(pkg.exports[subpath]).toBe(target);
-      expect(existsSync(resolve(packageDir, target))).toBe(true);
+      expect(pkg.exports[subpath]).toEqual(target);
     }
 
-    expect(isRecord(pkg.dependencies)).toBe(true);
-    if (!isRecord(pkg.dependencies)) {
-      return;
+    const exportedFiles = [
+      './presets/eslint.config.d.mts',
+      './presets/eslint.config.mjs',
+      './presets/dependency-cruiser.cjs',
+      './presets/ls-lint.yaml',
+    ];
+    for (const target of exportedFiles) {
+      expect(existsSync(resolve(packageDir, target))).toBe(true);
     }
 
     expect(pkg.dependencies['@keel/eslint-plugin']).toBe('workspace:*');
@@ -152,6 +170,57 @@ describe('アーキテクチャ・Lint プリセット', () => {
     });
     expect(goodTsxResults.flatMap((result) => result.messages)).toEqual([]);
 
+    const looseTypeCode = [
+      'export type Unbranded = { readonly title: string };',
+      'export const toDto = (value: Unbranded): Unbranded => value;',
+    ].join('\n');
+    const looseTypeResults = await eslint.lintText(looseTypeCode, {
+      filePath: '/repo/apps/api/src/features/invoice/service.ts',
+    });
+    const looseTypeRules = collectRuleIds(looseTypeResults);
+    expect(looseTypeRules.has('@keel/types-in-type-files')).toBe(true);
+    expect(looseTypeRules.has('@keel/no-to-prefix-functions')).toBe(true);
+
+    const functionInTypeFileResults = await eslint.lintText(
+      'export const newInvoice = (): number => 1;\n',
+      { filePath: '/repo/apps/api/src/features/invoice/invoice.type.ts' },
+    );
+    expect(collectRuleIds(functionInTypeFileResults).has('@keel/no-functions-in-type-files')).toBe(
+      true,
+    );
+
+    expect(
+      await eslint.isPathIgnored('/repo/apps/api/src/features/billing/billing.config.ts'),
+    ).toBe(false);
+    expect(await eslint.isPathIgnored('/repo/eslint.config.js')).toBe(true);
+    expect(await eslint.isPathIgnored('/repo/apps/web/vite.config.ts')).toBe(true);
+    expect(await eslint.isPathIgnored('/repo/packages/shared/vitest.config.ts')).toBe(true);
+
+    const badModuleCases: readonly [string, string][] = [
+      ['mts', 'export const limit: number = 1;\nexport class BadModule {}\n'],
+      ['cts', 'export const limit: number = 1;\nexport class BadModule {}\n'],
+      ['js', 'export class BadModule {}\n'],
+      ['mjs', 'export class BadModule {}\n'],
+      ['cjs', 'export class BadModule {}\n'],
+    ];
+    for (const [extension, code] of badModuleCases) {
+      const moduleResults = await eslint.lintText(code, {
+        filePath: `/repo/apps/api/src/features/invoice/helper.${extension}`,
+      });
+      expect(collectFatalMessages(moduleResults)).toEqual([]);
+      expect(collectRuleIds(moduleResults).has('functional/no-classes')).toBe(true);
+    }
+
+    const badModuleTypeResults = await eslint.lintText(badTypeCode, {
+      filePath: '/repo/apps/api/src/features/invoice/invoice.type.mts',
+    });
+    expect(collectRuleIds(badModuleTypeResults).has('no-restricted-syntax')).toBe(true);
+
+    const moduleTestResults = await eslint.lintText(testFileCode, {
+      filePath: '/repo/apps/api/src/features/invoice/service.test.mts',
+    });
+    expect(moduleTestResults.flatMap((result) => result.messages)).toEqual([]);
+
     const customEslint = new ESLint({
       cwd: '/repo',
       overrideConfigFile: true,
@@ -164,22 +233,10 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
   it('dependency-cruiser.cjs を require と dependency-cruiser 本体の両方で読み込める', async () => {
     const configPath = join(presetsDir, 'dependency-cruiser.cjs');
-    const loaded: unknown = requireFromPresets(configPath);
+    const loaded = DepcruiseConfigSchema.safeParse(requireFromPresets(configPath));
 
-    expect(isRecord(loaded)).toBe(true);
-    if (!isRecord(loaded)) {
-      return;
-    }
-
-    expect(Array.isArray(loaded.forbidden)).toBe(true);
-    if (!Array.isArray(loaded.forbidden)) {
-      return;
-    }
-
-    const ruleNames = loaded.forbidden
-      .filter(isRecord)
-      .map((rule) => rule.name)
-      .filter((name): name is string => typeof name === 'string');
+    expect(loaded.success).toBe(true);
+    const ruleNames = loaded.data?.forbidden.map((rule) => rule.name);
 
     expect(ruleNames).toEqual([
       'no-circular',
@@ -189,25 +246,13 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'shared-must-not-import-apps',
     ]);
 
-    expect(isRecord(loaded.options)).toBe(true);
-
     const extracted = await extractDepcruiseConfig(configPath);
     expect(extracted.forbidden?.map((rule) => rule.name)).toEqual(ruleNames);
   });
 
   it('ls-lint.yaml が YAML として解析でき kebab-case とリポジトリの命名規約を許可している', () => {
     const raw = readFileSync(join(presetsDir, 'ls-lint.yaml'), 'utf8');
-    const parsed: unknown = loadYaml(raw);
-
-    expect(isRecord(parsed)).toBe(true);
-    if (!isRecord(parsed)) {
-      return;
-    }
-
-    expect(isRecord(parsed.ls)).toBe(true);
-    if (!isRecord(parsed.ls)) {
-      return;
-    }
+    const parsed = LsLintConfigSchema.parse(loadYaml(raw));
 
     expect(parsed.ls['apps/api/src']).toEqual({
       '.dir': 'kebab-case',
@@ -216,6 +261,14 @@ describe('アーキテクチャ・Lint プリセット', () => {
       '.test.ts': 'kebab-case',
     });
     expect(parsed.ls['apps/web/src/features']).toEqual({
+      '.dir': 'kebab-case',
+      '.ts': 'kebab-case',
+      '.type.ts': 'kebab-case',
+      '.test.ts': 'kebab-case',
+      '.tsx': 'kebab-case',
+      '.test.tsx': 'kebab-case',
+    });
+    expect(parsed.ls['apps/web/src/shared']).toEqual({
       '.dir': 'kebab-case',
       '.ts': 'kebab-case',
       '.type.ts': 'kebab-case',
@@ -232,7 +285,6 @@ describe('アーキテクチャ・Lint プリセット', () => {
       '.test.tsx': 'kebab-case',
     });
 
-    expect(Array.isArray(parsed.ignore)).toBe(true);
     expect(parsed.ignore).toEqual(
       expect.arrayContaining([
         'node_modules',
