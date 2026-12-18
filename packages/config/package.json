@@ -1,0 +1,16 @@
+{
+  "name": "@keel/config",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    "./biome.json": "./presets/biome.json",
+    "./oxlint.json": "./presets/oxlint.json",
+    "./tsconfig.base.json": "./presets/tsconfig.base.json"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}
