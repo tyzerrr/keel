@@ -1,7 +1,27 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { Button } from './button.js';
 import { Modal } from './modal.js';
+import type { ModalProps } from './modal.type.js';
+
+const ModalWithTrigger = ({
+  open,
+  onClose,
+  children,
+}: {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly children: ReactNode;
+}) => (
+  <>
+    <Button testId="invoice.open-delete-btn">削除</Button>
+    <Modal testId="invoice.delete-modal" open={open} title="請求書を削除" onClose={onClose}>
+      {children}
+    </Modal>
+  </>
+);
 
 afterEach(cleanup);
 
@@ -27,7 +47,8 @@ describe('Modal', () => {
     const dialog = screen.getByRole('dialog', { name: '請求書を削除' });
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.getAttribute('data-testid')).toBe('invoice.delete-modal');
-    expect(dialog.getAttribute('aria-labelledby')).toBeTruthy();
+    const heading = screen.getByRole('heading', { level: 2, name: '請求書を削除' });
+    expect(dialog.getAttribute('aria-labelledby')).toBe(heading.id);
     expect(screen.getByText('本当に削除しますか？')).toBeTruthy();
   });
 
@@ -69,5 +90,111 @@ describe('Modal', () => {
 
     await user.keyboard('{Escape}');
     expect(handleClose).not.toHaveBeenCalled();
+  });
+
+  it('IME 変換中の Escape では onClose を呼ばない', () => {
+    const handleClose = vi.fn();
+    render(
+      <Modal testId="invoice.delete-modal" open title="請求書を削除" onClose={handleClose}>
+        <p>内容</p>
+      </Modal>,
+    );
+
+    fireEvent.keyDown(document, { key: 'Escape', isComposing: true });
+    expect(handleClose).not.toHaveBeenCalled();
+  });
+
+  it('開いたときにモーダル内の最初のフォーカス可能要素へフォーカスを移す', () => {
+    const { rerender } = render(
+      <ModalWithTrigger open={false} onClose={vi.fn()}>
+        <p>内容</p>
+      </ModalWithTrigger>,
+    );
+    screen.getByTestId('invoice.open-delete-btn').focus();
+
+    rerender(
+      <ModalWithTrigger open onClose={vi.fn()}>
+        <p>内容</p>
+      </ModalWithTrigger>,
+    );
+
+    expect(document.activeElement).toBe(screen.getByTestId('invoice.delete-modal.close-btn'));
+  });
+
+  it('Tab と Shift+Tab でフォーカスがモーダル内を循環し背面へ抜けない', async () => {
+    const user = userEvent.setup();
+    render(
+      <ModalWithTrigger open onClose={vi.fn()}>
+        <Button testId="invoice.delete-modal.confirm-btn">削除する</Button>
+      </ModalWithTrigger>,
+    );
+    const closeButton = screen.getByTestId('invoice.delete-modal.close-btn');
+    const confirmButton = screen.getByTestId('invoice.delete-modal.confirm-btn');
+
+    expect(document.activeElement).toBe(closeButton);
+    await user.tab();
+    expect(document.activeElement).toBe(confirmButton);
+    await user.tab();
+    expect(document.activeElement).toBe(closeButton);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(confirmButton);
+  });
+
+  it('閉じたときに開く前にフォーカスしていた要素へフォーカスを戻す', () => {
+    const { rerender } = render(
+      <ModalWithTrigger open={false} onClose={vi.fn()}>
+        <p>内容</p>
+      </ModalWithTrigger>,
+    );
+    const trigger = screen.getByTestId('invoice.open-delete-btn');
+    trigger.focus();
+
+    rerender(
+      <ModalWithTrigger open onClose={vi.fn()}>
+        <p>内容</p>
+      </ModalWithTrigger>,
+    );
+    rerender(
+      <ModalWithTrigger open={false} onClose={vi.fn()}>
+        <p>内容</p>
+      </ModalWithTrigger>,
+    );
+
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('onClose の参照が変わっても最新の onClose を呼び出す', async () => {
+    const user = userEvent.setup();
+    const staleClose = vi.fn();
+    const latestClose = vi.fn();
+    const { rerender } = render(
+      <Modal testId="invoice.delete-modal" open title="請求書を削除" onClose={staleClose}>
+        <p>内容</p>
+      </Modal>,
+    );
+    rerender(
+      <Modal testId="invoice.delete-modal" open title="請求書を削除" onClose={latestClose}>
+        <p>内容</p>
+      </Modal>,
+    );
+
+    await user.keyboard('{Escape}');
+    expect(staleClose).not.toHaveBeenCalled();
+    expect(latestClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('title に描画されない値や data-testid を渡せない型である', () => {
+    expectTypeOf<undefined>().not.toExtend<ModalProps['title']>();
+    expectTypeOf<null>().not.toExtend<ModalProps['title']>();
+    expectTypeOf<false>().not.toExtend<ModalProps['title']>();
+    expectTypeOf<'請求書を削除'>().toExtend<ModalProps['title']>();
+    expectTypeOf<{
+      readonly testId: 'invoice.delete-modal';
+      readonly open: true;
+      readonly title: '請求書を削除';
+      readonly onClose: () => void;
+      readonly children: null;
+      readonly 'data-testid': 'raw';
+    }>().not.toExtend<ModalProps>();
   });
 });
