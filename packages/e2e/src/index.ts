@@ -21,7 +21,6 @@ export {
   DEFAULT_QA_API_URL,
   DEFAULT_QA_SCENARIO,
   createKeelTest,
-  newQaFixture,
   parseQaApiPath,
   parseQaScenario,
 } from './keel-test.js';
@@ -35,8 +34,6 @@ export type {
   QaApiPath,
   QaApiRequestError,
   QaApiRequestOptions,
-  QaAutoFixtureOption,
-  QaFixtureTuple,
   QaHelper,
   QaHttpMethod,
   QaLoginError,

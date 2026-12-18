@@ -13,7 +13,6 @@ describe('@keel/e2e 公開 API', () => {
       'createErrorCollector',
       'createKeelTest',
       'newConsoleErrorMessage',
-      'newQaFixture',
       'newQaSessionCookies',
       'newQaSessionHeaders',
       'parseObservedResponse',
