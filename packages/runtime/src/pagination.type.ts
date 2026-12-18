@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const DEFAULT_PAGE_LIMIT = 20;
 export const MAX_PAGE_LIMIT = 100;
+export const MAX_PAGE_NUMBER = Math.floor(Number.MAX_SAFE_INTEGER / MAX_PAGE_LIMIT);
 
 const INVALID_PAGE = 'ページ番号は1以上の整数で指定してください';
 const INVALID_LIMIT = '取得件数は1以上100以下の整数で指定してください';
@@ -13,6 +14,7 @@ export const PageNumberSchema = z
   .number({ invalid_type_error: INVALID_PAGE })
   .int(INVALID_PAGE)
   .min(1, INVALID_PAGE)
+  .max(MAX_PAGE_NUMBER, INVALID_PAGE)
   .safe(INVALID_PAGE)
   .brand<'PageNumber'>();
 
@@ -49,18 +51,33 @@ export const PaginationOffsetSchema = z
   .number({ invalid_type_error: INVALID_OFFSET })
   .int(INVALID_OFFSET)
   .min(0, INVALID_OFFSET)
+  .safe(INVALID_OFFSET)
   .brand<'PaginationOffset'>();
 
 export type PaginationOffset = z.infer<typeof PaginationOffsetSchema>;
 
+const INTEGER_STRING = /^-?\d+$/;
+
 export const PaginationQuerySchema = z
   .object({
-    page: z.coerce
-      .number({ invalid_type_error: INVALID_PAGE })
+    page: z
+      .union(
+        [
+          z.number({ invalid_type_error: INVALID_PAGE }),
+          z.string({ invalid_type_error: INVALID_PAGE }).regex(INTEGER_STRING, INVALID_PAGE).transform(Number),
+        ],
+        { errorMap: () => ({ message: INVALID_PAGE }) },
+      )
       .default(1)
       .pipe(PageNumberSchema),
-    limit: z.coerce
-      .number({ invalid_type_error: INVALID_LIMIT })
+    limit: z
+      .union(
+        [
+          z.number({ invalid_type_error: INVALID_LIMIT }),
+          z.string({ invalid_type_error: INVALID_LIMIT }).regex(INTEGER_STRING, INVALID_LIMIT).transform(Number),
+        ],
+        { errorMap: () => ({ message: INVALID_LIMIT }) },
+      )
       .default(DEFAULT_PAGE_LIMIT)
       .pipe(PageLimitSchema),
   })
@@ -83,3 +100,10 @@ export type PaginatedResponse<T> = {
   readonly items: readonly T[];
   readonly pagination: PaginationMeta;
 };
+
+export type PaginatedResponseSchema<T extends z.ZodTypeAny> = z.ZodReadonly<
+  z.ZodObject<{
+    items: z.ZodReadonly<z.ZodArray<T>>;
+    pagination: typeof PaginationMetaSchema;
+  }>
+>;

@@ -8,6 +8,7 @@ import {
   TotalCountSchema,
   TotalPagesSchema,
   type PaginatedResponse,
+  type PaginatedResponseSchema,
   type PaginationOffset,
   type PaginationQuery,
   type TotalCount,
@@ -39,7 +40,9 @@ export const buildPaginatedResponse = <T>(params: {
   },
 });
 
-export const createPaginatedResponseSchema = <T extends z.ZodTypeAny>(itemSchema: T) =>
+export const createPaginatedResponseSchema = <T extends z.ZodTypeAny>(
+  itemSchema: T,
+): PaginatedResponseSchema<T> =>
   z
     .object({
       items: z.array(itemSchema).readonly(),

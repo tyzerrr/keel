@@ -12,9 +12,11 @@ import {
 import {
   DEFAULT_PAGE_LIMIT,
   MAX_PAGE_LIMIT,
+  MAX_PAGE_NUMBER,
   type PageLimit,
   type PageNumber,
   type PaginatedResponse,
+  type PaginatedResponseSchema,
   type PaginationOffset,
   type PaginationQuery,
   type TotalCount,
@@ -89,6 +91,36 @@ describe('parsePaginationQuery', () => {
   });
 });
 
+describe('parsePaginationQuery の入力境界', () => {
+  const invalidPage = err(newInvalidArgumentError('ページ番号は1以上の整数で指定してください'));
+  const invalidLimit = err(newInvalidArgumentError('取得件数は1以上100以下の整数で指定してください'));
+
+  it('プリミティブに変換できない値でも例外を投げず InvalidArgument を返す', () => {
+    expect(parsePaginationQuery({ page: Object.create(null) })).toEqual(invalidPage);
+    expect(parsePaginationQuery({ page: Symbol('x') })).toEqual(invalidPage);
+    expect(parsePaginationQuery({ limit: Object.create(null) })).toEqual(invalidLimit);
+  });
+
+  it('真偽値・配列・空文字・16 進表記・指数表記は数値として扱わない', () => {
+    expect(parsePaginationQuery({ page: true })).toEqual(invalidPage);
+    expect(parsePaginationQuery({ page: ['3'] })).toEqual(invalidPage);
+    expect(parsePaginationQuery({ page: '' })).toEqual(invalidPage);
+    expect(parsePaginationQuery({ page: '0x10' })).toEqual(invalidPage);
+    expect(parsePaginationQuery({ page: '1e3' })).toEqual(invalidPage);
+    expect(parsePaginationQuery({ limit: true })).toEqual(invalidLimit);
+    expect(parsePaginationQuery({ limit: ['20'] })).toEqual(invalidLimit);
+  });
+
+  it('page の上限は MAX_PAGE_NUMBER で、超過すると InvalidArgument を返す', () => {
+    expect(MAX_PAGE_NUMBER).toBe(90071992547409);
+    expect(parsePaginationQuery({ page: MAX_PAGE_NUMBER, limit: 20 })).toEqual(
+      ok({ page: 90071992547409, limit: 20 }),
+    );
+    expect(parsePaginationQuery({ page: MAX_PAGE_NUMBER + 1, limit: 20 })).toEqual(invalidPage);
+    expect(parsePaginationQuery({ page: '9007199254740990', limit: '3' })).toEqual(invalidPage);
+  });
+});
+
 describe('parseTotalCount', () => {
   it('0 以上の整数を受け入れる', () => {
     expect(parseTotalCount(0)).toEqual(ok(0));
@@ -113,6 +145,12 @@ describe('getPaginationOffset', () => {
     expect(getPaginationOffset(query({ page: 1, limit: 20 }))).toBe(0);
     expect(getPaginationOffset(query({ page: 3, limit: 20 }))).toBe(40);
     expect(getPaginationOffset(query({ page: 2, limit: 50 }))).toBe(50);
+  });
+
+  it('page と limit が上限のときもオフセットは安全整数に収まる', () => {
+    const offset = getPaginationOffset(query({ page: MAX_PAGE_NUMBER, limit: MAX_PAGE_LIMIT }));
+    expect(offset).toBe(9007199254740800);
+    expect(Number.isSafeInteger(offset)).toBe(true);
   });
 });
 
@@ -158,6 +196,7 @@ describe('createPaginatedResponseSchema', () => {
   it('要素スキーマに対応したページネーションレスポンスを検証できる', () => {
     const itemSchema = z.object({ id: z.string() }).readonly();
     const responseSchema = createPaginatedResponseSchema(itemSchema);
+    expectTypeOf(responseSchema).toEqualTypeOf<PaginatedResponseSchema<typeof itemSchema>>();
 
     const valid = responseSchema.safeParse({
       items: [{ id: '1' }],
