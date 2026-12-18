@@ -16,6 +16,7 @@ export const Table = <
   emptyMessage = 'データがありません',
 }: TableProps<TRow, TColumnKey, TRowKey>) => {
   const displayTotalPages = pagination.totalPages === 0 ? 1 : pagination.totalPages;
+  const previousTargetPage = Math.min(pagination.page - 1, displayTotalPages);
 
   const handlePageMove = (nextPageValue: number) => {
     const parsed = PageNumberSchema.safeParse(nextPageValue);
@@ -37,7 +38,7 @@ export const Table = <
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={Math.max(1, columns.length)} className="keel-table__empty">
+              <td colSpan={columns.length} className="keel-table__empty">
                 {emptyMessage}
               </td>
             </tr>
@@ -61,7 +62,7 @@ export const Table = <
             testId={`${testId}.prev-page`}
             variant="secondary"
             disabled={pagination.page <= 1}
-            onClick={() => handlePageMove(pagination.page - 1)}
+            onClick={() => handlePageMove(previousTargetPage)}
           >
             前へ
           </Button>

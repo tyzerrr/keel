@@ -1,9 +1,9 @@
 import { PaginationMetaSchema, type PaginationMeta } from '@keel/runtime/pagination';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { Table } from './table.js';
-import type { TableColumn } from './table.type.js';
+import type { NonEmptyTableColumns } from './table.type.js';
 
 afterEach(cleanup);
 
@@ -13,15 +13,14 @@ type InvoiceRow = {
   readonly amount: number;
 };
 
-const columns: readonly TableColumn<InvoiceRow, 'number' | 'amount'>[] = [
+const columns: NonEmptyTableColumns<InvoiceRow, 'number' | 'amount'> = [
   { key: 'number', header: '請求番号', render: (row) => row.number },
   { key: 'amount', header: '金額', render: (row) => `${row.amount}円` },
 ];
 
-const rows: readonly InvoiceRow[] = [
-  { id: 'inv-1', number: 'INV-001', amount: 11000 },
-  { id: 'inv-2', number: 'INV-002', amount: 22000 },
-];
+const firstRow: InvoiceRow = { id: 'inv-1', number: 'INV-001', amount: 11000 };
+const secondRow: InvoiceRow = { id: 'inv-2', number: 'INV-002', amount: 22000 };
+const rows: readonly InvoiceRow[] = [firstRow, secondRow];
 
 const makePagination = (params: {
   readonly page: number;
@@ -124,5 +123,109 @@ describe('Table', () => {
     );
     expect(screen.getByTestId('invoice.table.prev-page').hasAttribute('disabled')).toBe(true);
     expect(screen.getByTestId('invoice.table.next-page').hasAttribute('disabled')).toBe(true);
+  });
+
+  it('中間ページでは前へ・次への両方が有効になる', () => {
+    render(
+      <Table
+        testId="invoice.table"
+        columns={columns}
+        rows={rows}
+        getRowKey={(row) => row.id}
+        pagination={makePagination({ page: 2, limit: 20, total: 45, totalPages: 3 })}
+        onPageChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('invoice.table.prev-page').hasAttribute('disabled')).toBe(false);
+    expect(screen.getByTestId('invoice.table.next-page').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('emptyMessage を省略したとき既定の空メッセージを表示する', () => {
+    render(
+      <Table
+        testId="invoice.table"
+        columns={columns}
+        rows={[]}
+        getRowKey={(row) => row.id}
+        pagination={makePagination({ page: 1, limit: 20, total: 0, totalPages: 0 })}
+        onPageChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('データがありません')).toBeTruthy();
+  });
+
+  it('行の順序が入れ替わっても getRowKey に基づき同じ tr 要素を再利用する', () => {
+    const pagination = makePagination({ page: 1, limit: 20, total: 2, totalPages: 1 });
+    const { rerender } = render(
+      <Table
+        testId="invoice.table"
+        columns={columns}
+        rows={[firstRow, secondRow]}
+        getRowKey={(row) => row.id}
+        pagination={pagination}
+        onPageChange={vi.fn()}
+      />,
+    );
+    const [initialFirstTr] = screen.getAllByTestId('invoice.table.row');
+
+    rerender(
+      <Table
+        testId="invoice.table"
+        columns={columns}
+        rows={[secondRow, firstRow]}
+        getRowKey={(row) => row.id}
+        pagination={pagination}
+        onPageChange={vi.fn()}
+      />,
+    );
+
+    const reorderedRows = screen.getAllByTestId('invoice.table.row');
+    expect(reorderedRows[1]).toBe(initialFirstTr);
+    expect(reorderedRows[1]?.textContent).toContain('INV-001');
+  });
+
+  it('総件数が減って現在ページが総ページ数を超えたとき前へで最終ページを通知する', async () => {
+    const user = userEvent.setup();
+    const handlePageChange = vi.fn();
+    render(
+      <Table
+        testId="invoice.table"
+        columns={columns}
+        rows={[]}
+        getRowKey={(row) => row.id}
+        pagination={makePagination({ page: 5, limit: 20, total: 25, totalPages: 2 })}
+        onPageChange={handlePageChange}
+      />,
+    );
+
+    expect(screen.getByTestId('invoice.table.next-page').hasAttribute('disabled')).toBe(true);
+    await user.click(screen.getByTestId('invoice.table.prev-page'));
+    expect(handlePageChange).toHaveBeenCalledTimes(1);
+    expect(handlePageChange).toHaveBeenCalledWith(2);
+  });
+
+  it('総件数が0件になり現在ページが範囲外のとき前へで1ページ目を通知する', async () => {
+    const user = userEvent.setup();
+    const handlePageChange = vi.fn();
+    render(
+      <Table
+        testId="invoice.table"
+        columns={columns}
+        rows={[]}
+        getRowKey={(row) => row.id}
+        pagination={makePagination({ page: 3, limit: 20, total: 0, totalPages: 0 })}
+        onPageChange={handlePageChange}
+      />,
+    );
+
+    await user.click(screen.getByTestId('invoice.table.prev-page'));
+    expect(handlePageChange).toHaveBeenCalledWith(1);
+  });
+
+  it('列定義に空配列を渡せない', () => {
+    expectTypeOf<readonly []>().not.toExtend<NonEmptyTableColumns<InvoiceRow>>();
+    expectTypeOf<typeof columns>().toExtend<NonEmptyTableColumns<InvoiceRow, 'number' | 'amount'>>();
   });
 });

@@ -8,12 +8,17 @@ export type TableColumn<TRow, TColumnKey extends string = string> = {
   readonly render: (row: TRow) => ReactNode;
 };
 
+export type NonEmptyTableColumns<TRow, TColumnKey extends string = string> = readonly [
+  TableColumn<TRow, TColumnKey>,
+  ...TableColumn<TRow, TColumnKey>[],
+];
+
 export type TableProps<
   TRow,
   TColumnKey extends string = string,
   TRowKey extends string = string,
 > = TestIdProps & {
-  readonly columns: readonly TableColumn<TRow, TColumnKey>[];
+  readonly columns: NonEmptyTableColumns<TRow, TColumnKey>;
   readonly rows: readonly TRow[];
   readonly getRowKey: (row: TRow) => TRowKey;
   readonly pagination: PaginationMeta;
