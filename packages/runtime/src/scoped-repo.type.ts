@@ -1,19 +1,39 @@
 import type { ExtractTablesWithRelations, SQL, TablesRelationalConfig } from 'drizzle-orm';
-import type { PgColumn, PgDatabase, PgQueryResultHKT, PgSelectBase, PgTable } from 'drizzle-orm/pg-core';
+import type {
+  PgColumn,
+  PgDatabase,
+  PgInsertBase,
+  PgInsertReturning,
+  PgQueryResultHKT,
+  PgSelectBase,
+  PgTable,
+  PgUpdateBase,
+  PgUpdateReturning,
+} from 'drizzle-orm/pg-core';
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
 import type { TenantId } from './auth-context.type.js';
-import type { InternalError, NotFoundError, UnavailableError } from './errors.type.js';
+import type {
+  AbortedError,
+  AlreadyExistsError,
+  InternalError,
+  NotFoundError,
+  UnavailableError,
+} from './errors.type.js';
 import type { PaginationQuery, TotalCount } from './pagination.type.js';
-import type { KeelTable, RecordId } from './table.type.js';
+import type { KeelTable, KeelTableColumns, RecordId, RecordVersion } from './table.type.js';
 
 export const DatabaseErrorCauseSchema = z.object({
   code: z.unknown().optional(),
   cause: z.unknown().optional(),
 });
 
+export type ScopedQueryResultHKT = PgQueryResultHKT & {
+  readonly type: { readonly rows: unknown };
+};
+
 export type ScopedRepoDb<
-  TQueryResult extends PgQueryResultHKT,
+  TQueryResult extends ScopedQueryResultHKT,
   TFullSchema extends Record<string, unknown>,
   TSchema extends TablesRelationalConfig = ExtractTablesWithRelations<TFullSchema>,
 > = PgDatabase<TQueryResult, TFullSchema, TSchema>;
@@ -30,19 +50,58 @@ export type ScopedRepoRow<TTable extends KeelTable> = PgSelectBase<
   ScopedTableColumns<TTable> extends undefined ? 'single' : 'partial'
 >['_']['result'][number];
 
+export type ScopedInsertRow<TTable extends KeelTable> = PgInsertReturning<
+  PgInsertBase<PgTable, PgQueryResultHKT>,
+  true,
+  ScopedTableColumns<TTable>
+>['_']['returning'];
+
+export type ScopedUpdateRow<TTable extends KeelTable> = PgUpdateReturning<
+  PgUpdateBase<PgTable, PgQueryResultHKT>,
+  true,
+  ScopedTableColumns<TTable>
+>['_']['returning'];
+
+export type ScopedInsertValues<TTable extends KeelTable> = Omit<
+  TTable['$inferInsert'],
+  keyof KeelTableColumns
+>;
+
+export type ScopedUpdateValues<TTable extends KeelTable> = Partial<ScopedInsertValues<TTable>>;
+
 export type FindManyOptions = {
   readonly where?: SQL;
   readonly orderBy?: readonly (PgColumn | SQL | SQL.Aliased)[];
   readonly pagination?: PaginationQuery;
 };
 
-export type ScopedRepo<TRow> = {
+export type ScopedRepo<
+  TReadRow,
+  TInsertValues,
+  TInsertRow = TReadRow,
+  TUpdateRow = TReadRow,
+> = {
   readonly tenantId: TenantId;
   readonly findById: (
     id: RecordId,
-  ) => ResultAsync<TRow, NotFoundError | UnavailableError | InternalError>;
+  ) => ResultAsync<TReadRow, NotFoundError | UnavailableError | InternalError>;
   readonly findMany: (
     options?: FindManyOptions,
-  ) => ResultAsync<readonly TRow[], UnavailableError | InternalError>;
+  ) => ResultAsync<readonly TReadRow[], UnavailableError | InternalError>;
   readonly count: (where?: SQL) => ResultAsync<TotalCount, UnavailableError | InternalError>;
+  readonly insert: (
+    values: TInsertValues,
+  ) => ResultAsync<TInsertRow, AlreadyExistsError | UnavailableError | InternalError>;
+  readonly update: (
+    id: RecordId,
+    expectedVersion: RecordVersion,
+    values: Partial<TInsertValues>,
+  ) => ResultAsync<
+    TUpdateRow,
+    NotFoundError | AbortedError | AlreadyExistsError | UnavailableError | InternalError
+  >;
+  readonly softDelete: (
+    id: RecordId,
+    expectedVersion: RecordVersion,
+  ) => ResultAsync<TUpdateRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
 };
