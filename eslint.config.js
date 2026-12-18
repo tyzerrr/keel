@@ -24,15 +24,18 @@ export default defineConfig(
   {
     ignores: ['**/dist/**', '**/node_modules/**'],
   },
+  keel.configs.strict,
   {
-    files: ['**/*.{ts,tsx}'],
+    linterOptions: {
+      noInlineConfig: true,
+      reportUnusedDisableDirectives: 'error',
+    },
+  },
+  {
+    files: ['**/*.{ts,tsx,mts,cts}'],
     extends: [tseslint.configs.base],
-    plugins: { functional, '@keel': keel },
+    plugins: { functional },
     rules: {
-      '@keel/no-comments': 'error',
-      '@keel/types-in-type-files': 'error',
-      '@keel/no-functions-in-type-files': 'error',
-      '@keel/no-to-prefix-functions': ['error', { allow: ['toHttpResponse'] }],
       'functional/no-classes': 'error',
       'functional/no-this-expressions': 'error',
       'functional/no-throw-statements': 'error',
@@ -69,6 +72,18 @@ export default defineConfig(
     files: ['**/*.type.ts'],
     rules: {
       'no-restricted-syntax': ['error', ...resultOnlySyntax, brandedPropertySyntax],
+    },
+  },
+  {
+    files: ['packages/runtime/src/scoped-repo.ts'],
+    rules: {
+      '@keel/no-raw-db': ['error', { allow: ['packages/runtime/src/scoped-repo.ts'] }],
+    },
+  },
+  {
+    files: ['packages/runtime/src/http-error.ts'],
+    rules: {
+      '@keel/no-to-prefix-functions': ['error', { allow: ['toHttpResponse'] }],
     },
   },
   {
