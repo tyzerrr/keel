@@ -8,6 +8,7 @@ import {
   newNotFoundError,
   newPermissionDeniedError,
   newUnauthenticatedError,
+  newUnavailableError,
 } from './errors.js';
 import { toHttpResponse } from './http-error.js';
 
@@ -125,6 +126,20 @@ describe('toHttpResponse', () => {
           message: 'サーバーエラーが発生しました',
           fieldErrors: [],
           retryable: false,
+        },
+      },
+    });
+  });
+
+  it('Unavailable は 503 を返し、リトライ可能とする', () => {
+    expect(toHttpResponse(newUnavailableError())).toEqual({
+      status: 503,
+      body: {
+        error: {
+          code: 'UNAVAILABLE',
+          message: '一時的に利用できません。しばらくしてから再度お試しください',
+          fieldErrors: [],
+          retryable: true,
         },
       },
     });

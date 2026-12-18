@@ -12,6 +12,7 @@ import {
   type NotFoundError,
   type PermissionDeniedError,
   type UnauthenticatedError,
+  type UnavailableError,
 } from './errors.type.js';
 
 const newErrorMessage = (message: string): ErrorMessage => ErrorMessageSchema.parse(message);
@@ -64,6 +65,13 @@ export const newAbortedError = (
 export const newInternalError = (cause: unknown): InternalError => ({
   kind: 'Internal',
   cause,
+});
+
+export const newUnavailableError = (
+  message = '一時的に利用できません。しばらくしてから再度お試しください',
+): UnavailableError => ({
+  kind: 'Unavailable',
+  message: newErrorMessage(message),
 });
 
 export const fromZodError = (error: z.ZodError): InvalidArgumentError =>

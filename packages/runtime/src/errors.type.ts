@@ -54,6 +54,11 @@ export type InternalError = {
   readonly cause: unknown;
 };
 
+export type UnavailableError = {
+  readonly kind: 'Unavailable';
+  readonly message: ErrorMessage;
+};
+
 export type AppError =
   | InvalidArgumentError
   | FailedPreconditionError
@@ -62,4 +67,5 @@ export type AppError =
   | NotFoundError
   | AlreadyExistsError
   | AbortedError
-  | InternalError;
+  | InternalError
+  | UnavailableError;
