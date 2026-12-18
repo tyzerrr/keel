@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { DateTime, parseIsoDateTime } from './date-time.js';
-import type { IsoDateTime } from './date-time.type.js';
+import { DateTime, parseIsoDateTime, parseIsoDateTimeFromDate } from './date-time.js';
+import type { DateTimeProps, IsoDateTime } from './date-time.type.js';
 
 afterEach(cleanup);
 
@@ -30,12 +30,53 @@ describe('parseIsoDateTime', () => {
     expect(invalidDate._unsafeUnwrapErr().kind).toBe('InvalidIsoDateTime');
   });
 
+  it('日付のみ・平年2月29日・範囲外オフセット・コロン無しオフセットを拒否しメッセージを返す', () => {
+    for (const raw of [
+      '',
+      '2026-01-01',
+      '2026-02-29T00:00:00+09:00',
+      '2026-01-01T00:00:00+25:00',
+      '2026-01-01T15:30:00+0900',
+    ]) {
+      const result = parseIsoDateTime(raw);
+      expect(result.isErr()).toBe(true);
+      expect(result._unsafeUnwrapErr().kind).toBe('InvalidIsoDateTime');
+      expect(result._unsafeUnwrapErr().message.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('うるう年の2月29日は受け入れ Asia/Tokyo で日付が変わる時刻を描画する', () => {
+    const leap = parseIsoDateTime('2024-02-29T15:00:00Z');
+    expect(leap.isOk()).toBe(true);
+    render(<DateTime testId="invoice.leap-at" value={leap._unsafeUnwrap()} />);
+    expect(screen.getByTestId('invoice.leap-at').textContent).toBe('2024/03/01 00:00');
+  });
+
   it('IsoDateTime は素の文字列と取り違えられない', () => {
     expectTypeOf<string>().not.toExtend<IsoDateTime>();
   });
 });
 
+describe('parseIsoDateTimeFromDate', () => {
+  it('有効な Date を IsoDateTime に変換する', () => {
+    const result = parseIsoDateTimeFromDate(new Date('2026-12-31T15:00:00Z'));
+    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBe('2026-12-31T15:00:00.000Z');
+  });
+
+  it('無効な Date は InvalidIsoDateTime エラーを返す', () => {
+    const result = parseIsoDateTimeFromDate(new Date('invalid'));
+    expect(result.isErr()).toBe(true);
+    expect(result._unsafeUnwrapErr().kind).toBe('InvalidIsoDateTime');
+    expect(result._unsafeUnwrapErr().message.length).toBeGreaterThan(0);
+  });
+});
+
 describe('DateTime', () => {
+  it('value に生の Date を受け付けない', () => {
+    expectTypeOf<Date>().not.toExtend<DateTimeProps['value']>();
+  });
+
   it('UTC と JST で日付が変わる時刻を常に Asia/Tokyo の日時で描画する', () => {
     const iso = parseIsoDateTime('2026-01-01T15:30:00Z')._unsafeUnwrap();
     render(<DateTime testId="invoice.issued-at" value={iso} />);
@@ -47,8 +88,8 @@ describe('DateTime', () => {
   });
 
   it('format=date のとき年またぎの時刻も Asia/Tokyo の日付で描画する', () => {
-    const date = new Date('2026-12-31T15:00:00Z');
-    render(<DateTime testId="invoice.due-date" value={date} format="date" />);
+    const iso = parseIsoDateTimeFromDate(new Date('2026-12-31T15:00:00Z'))._unsafeUnwrap();
+    render(<DateTime testId="invoice.due-date" value={iso} format="date" />);
 
     const time = screen.getByTestId('invoice.due-date');
     expect(time.tagName).toBe('TIME');
@@ -64,12 +105,11 @@ describe('DateTime', () => {
     expect(time.textContent).toBe('2026/03/11 00:15');
   });
 
-  it('null・undefined・無効な Date のときは既定または指定の fallback を描画する', () => {
+  it('null・undefined のときは既定または指定の fallback を描画する', () => {
     render(
       <>
         <DateTime testId="invoice.null-at" value={null} />
         <DateTime testId="invoice.undef-at" value={undefined} fallback="未設定" />
-        <DateTime testId="invoice.invalid-at" value={new Date('invalid')} fallback="不明" />
       </>,
     );
 
@@ -80,9 +120,5 @@ describe('DateTime', () => {
     const undefEl = screen.getByTestId('invoice.undef-at');
     expect(undefEl.tagName).toBe('SPAN');
     expect(undefEl.textContent).toBe('未設定');
-
-    const invalidEl = screen.getByTestId('invoice.invalid-at');
-    expect(invalidEl.tagName).toBe('SPAN');
-    expect(invalidEl.textContent).toBe('不明');
   });
 });
