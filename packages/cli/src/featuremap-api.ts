@@ -1,175 +1,173 @@
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { newInvalidArgumentError, validate, type InvalidArgumentError } from '@keel/runtime';
+import { err, ok, Result } from 'neverthrow';
 import {
   Node,
   SyntaxKind,
   type CallExpression,
+  type ObjectLiteralExpression,
   type Project,
   type SourceFile,
 } from 'ts-morph';
+import { extractStaticString, getObjectPropertyInitializer } from './featuremap-ast.js';
 import {
-  extractStaticString,
-  extractStringArray,
-  getObjectPropertyInitializer,
-} from './featuremap-ast.js';
-import {
-  ApiRouteDefinitionSchema,
   FeatureApiEndpointSchema,
   RoleNameSchema,
-  RouteVarNameSchema,
-  type ApiRouteDefinition,
   type FeatureApiEndpoint,
-  type OpenApiRegistration,
   type RoleName,
-  type RouteVarName,
 } from './featuremap.type.js';
 
-const extractCreateRouteDefinition = (call: CallExpression): ApiRouteDefinition | null => {
-  if (call.getExpression().getText() !== 'createRoute') {
-    return null;
+const newExtractionError = (filePath: string, reason: string): InvalidArgumentError =>
+  newInvalidArgumentError(`${filePath}: ${reason}`);
+
+const compareStrings = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
+
+const compareEndpoints = (a: FeatureApiEndpoint, b: FeatureApiEndpoint): number =>
+  compareStrings(a.path, b.path) ||
+  compareStrings(a.method, b.method) ||
+  compareStrings(a.feature, b.feature);
+
+const isCallTo = (node: Node, name: string): node is CallExpression =>
+  Node.isCallExpression(node) && node.getExpression().getText() === name;
+
+const parseRoleLiteralArray = (
+  node: Node | undefined,
+  filePath: string,
+): Result<readonly RoleName[], InvalidArgumentError> => {
+  if (!node || !Node.isArrayLiteralExpression(node) || node.getElements().length === 0) {
+    return err(
+      newExtractionError(
+        filePath,
+        'requireRole の引数は空でない文字列リテラル配列で指定してください',
+      ),
+    );
   }
+  return Result.combine(
+    node.getElements().map((element) => {
+      const role = extractStaticString(element);
+      return role === null
+        ? err(
+            newExtractionError(
+              filePath,
+              `requireRole のロールは文字列リテラルで指定してください: ${element.getText()}`,
+            ),
+          )
+        : validate(RoleNameSchema, role).mapErr((error) =>
+            newExtractionError(filePath, error.message),
+          );
+    }),
+  );
+};
+
+const extractRoles = (
+  nodes: readonly Node[],
+  filePath: string,
+): Result<readonly RoleName[], InvalidArgumentError> =>
+  Result.combine(
+    nodes
+      .flatMap((node) => [node, ...node.getDescendants()])
+      .filter((node) => isCallTo(node, 'requireRole'))
+      .map((call) => parseRoleLiteralArray(call.getArguments()[0], filePath)),
+  ).map((roleLists) => [...new Set(roleLists.flat())].toSorted(compareStrings));
+
+const parseCreateRouteObject = (
+  call: CallExpression,
+  filePath: string,
+): Result<ObjectLiteralExpression, InvalidArgumentError> => {
   const arg = call.getArguments()[0];
-  if (!arg || !Node.isObjectLiteralExpression(arg)) {
-    return null;
+  return arg && Node.isObjectLiteralExpression(arg)
+    ? ok(arg)
+    : err(newExtractionError(filePath, 'createRoute の引数はオブジェクトリテラルで指定してください'));
+};
+
+const resolveRouteObject = (
+  routeArg: Node,
+  filePath: string,
+): Result<ObjectLiteralExpression, InvalidArgumentError> => {
+  if (isCallTo(routeArg, 'createRoute')) {
+    return parseCreateRouteObject(routeArg, filePath);
   }
-  const method = extractStaticString(getObjectPropertyInitializer(arg, 'method'));
-  const path = extractStaticString(getObjectPropertyInitializer(arg, 'path'));
-  if (!method || !path) {
-    return null;
+  const resolved = Node.isIdentifier(routeArg)
+    ? routeArg
+        .getDefinitionNodes()
+        .flatMap((definition) =>
+          Node.isVariableDeclaration(definition) ? [definition.getInitializer()] : [],
+        )
+        .find((init) => init !== undefined && isCallTo(init, 'createRoute'))
+    : undefined;
+  return resolved && Node.isCallExpression(resolved)
+    ? parseCreateRouteObject(resolved, filePath)
+    : err(
+        newExtractionError(
+          filePath,
+          `app.openapi のルートを createRoute の定義に解決できません: ${routeArg.getText()}`,
+        ),
+      );
+};
+
+const extractEndpoint = (
+  call: CallExpression,
+  filePath: string,
+  feature: string,
+): Result<FeatureApiEndpoint, InvalidArgumentError> => {
+  const [routeArg, ...restArgs] = call.getArguments();
+  if (!routeArg) {
+    return err(newExtractionError(filePath, 'app.openapi にルートが指定されていません'));
   }
-  return ApiRouteDefinitionSchema.parse({
-    method: method.toUpperCase(),
-    path,
+  return resolveRouteObject(routeArg, filePath).andThen((routeObject) => {
+    const method = extractStaticString(getObjectPropertyInitializer(routeObject, 'method'));
+    const path = extractStaticString(getObjectPropertyInitializer(routeObject, 'path'));
+    if (!method || !path) {
+      return err(
+        newExtractionError(
+          filePath,
+          'createRoute の method と path は文字列リテラルで指定してください',
+        ),
+      );
+    }
+    const middleware = getObjectPropertyInitializer(routeObject, 'middleware');
+    return extractRoles([...(middleware ? [middleware] : []), ...restArgs], filePath).andThen(
+      (roles) =>
+        validate(FeatureApiEndpointSchema, {
+          method: method.toUpperCase(),
+          path,
+          roles,
+          feature,
+        }).mapErr((error) => newExtractionError(filePath, error.message)),
+    );
   });
 };
 
-const collectRouteDefinitions = (
-  sourceFile: SourceFile,
-): ReadonlyMap<RouteVarName, ApiRouteDefinition> =>
-  sourceFile
-    .getDescendantsOfKind(SyntaxKind.VariableDeclaration)
-    .reduce<ReadonlyMap<RouteVarName, ApiRouteDefinition>>((acc, varDecl) => {
-      const init = varDecl.getInitializer();
-      if (!init || !Node.isCallExpression(init)) {
-        return acc;
-      }
-      const def = extractCreateRouteDefinition(init);
-      if (!def) {
-        return acc;
-      }
-      return new Map([...acc, [RouteVarNameSchema.parse(varDecl.getName()), def]]);
-    }, new Map());
-
-const extractRolesFromNode = (node: Node): readonly RoleName[] => {
-  const directRoles =
-    Node.isCallExpression(node) && node.getExpression().getText() === 'requireRole'
-      ? extractStringArray(node.getArguments()[0])
-      : [];
-
-  const nestedRoles = node
-    .getDescendantsOfKind(SyntaxKind.CallExpression)
-    .filter((innerCall) => innerCall.getExpression().getText() === 'requireRole')
-    .flatMap((innerCall) => extractStringArray(innerCall.getArguments()[0]));
-
-  return [...new Set([...directRoles, ...nestedRoles])].map((role) => RoleNameSchema.parse(role));
-};
-
-const extractOpenApiRegistration = (call: CallExpression): OpenApiRegistration | null => {
+const isOpenApiRegistration = (call: CallExpression): boolean => {
   const expr = call.getExpression();
-  if (!Node.isPropertyAccessExpression(expr) || expr.getName() !== 'openapi') {
-    return null;
-  }
-
-  const args = call.getArguments();
-  const routeArg = args[0];
-  if (!routeArg) {
-    return null;
-  }
-
-  const roles = [...new Set(args.slice(1).flatMap((arg) => extractRolesFromNode(arg)))];
-
-  if (Node.isIdentifier(routeArg)) {
-    return {
-      kind: 'reference',
-      routeVarName: RouteVarNameSchema.parse(routeArg.getText()),
-      roles,
-    };
-  }
-
-  if (Node.isCallExpression(routeArg)) {
-    const definition = extractCreateRouteDefinition(routeArg);
-    if (definition) {
-      return {
-        kind: 'inline',
-        definition,
-        roles,
-      };
-    }
-  }
-
-  return null;
+  return Node.isPropertyAccessExpression(expr) && expr.getName() === 'openapi';
 };
 
 const extractEndpointsFromFile = (
   sourceFile: SourceFile,
   apiFeaturesRoot: string,
-): readonly FeatureApiEndpoint[] => {
-  const rel = relative(apiFeaturesRoot, sourceFile.getFilePath()).replaceAll('\\', '/');
-  const featureName = rel.split('/')[0] ?? 'unknown';
-
-  const routeDefs = collectRouteDefinitions(sourceFile);
-  const registrations = sourceFile
+): readonly Result<FeatureApiEndpoint, InvalidArgumentError>[] => {
+  const filePath = relative(apiFeaturesRoot, sourceFile.getFilePath()).replaceAll('\\', '/');
+  const feature = filePath.split('/')[0] ?? '';
+  return sourceFile
     .getDescendantsOfKind(SyntaxKind.CallExpression)
-    .flatMap((call) => {
-      const registration = extractOpenApiRegistration(call);
-      return registration ? [registration] : [];
-    });
-
-  const rolesByRouteVar = registrations.reduce<ReadonlyMap<RouteVarName, readonly RoleName[]>>(
-    (acc, reg) =>
-      reg.kind === 'reference' && routeDefs.has(reg.routeVarName)
-        ? new Map([...acc, [reg.routeVarName, reg.roles]])
-        : acc,
-    new Map(),
-  );
-
-  const inlineEndpoints = registrations.flatMap((reg) =>
-    reg.kind === 'inline'
-      ? [
-          FeatureApiEndpointSchema.parse({
-            method: reg.definition.method,
-            path: reg.definition.path,
-            roles: reg.roles,
-            feature: featureName,
-          }),
-        ]
-      : [],
-  );
-
-  const declaredEndpoints = [...routeDefs.entries()].map(([varName, def]) =>
-    FeatureApiEndpointSchema.parse({
-      method: def.method,
-      path: def.path,
-      roles: rolesByRouteVar.get(varName) ?? [],
-      feature: featureName,
-    }),
-  );
-
-  return [...inlineEndpoints, ...declaredEndpoints];
+    .filter(isOpenApiRegistration)
+    .map((call) => extractEndpoint(call, filePath, feature));
 };
 
 export const extractApiEndpoints = (
   project: Project,
   apiRoot: string,
-): readonly FeatureApiEndpoint[] => {
+): Result<readonly FeatureApiEndpoint[], InvalidArgumentError> => {
   if (!existsSync(apiRoot)) {
-    return [];
+    return ok([]);
   }
 
   const apiFeaturesRoot = join(apiRoot, 'src', 'features');
   const files = project.addSourceFilesAtPaths(join(apiFeaturesRoot, '**', 'routes.ts'));
 
-  return files
-    .flatMap((sf) => extractEndpointsFromFile(sf, apiFeaturesRoot))
-    .sort((a, b) => `${a.path}:${a.method}`.localeCompare(`${b.path}:${b.method}`));
+  return Result.combine(files.flatMap((sf) => extractEndpointsFromFile(sf, apiFeaturesRoot))).map(
+    (endpoints) => endpoints.toSorted(compareEndpoints),
+  );
 };
