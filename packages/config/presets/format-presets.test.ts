@@ -1,112 +1,103 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const presetsDir = dirname(fileURLToPath(import.meta.url));
 const packageDir = resolve(presetsDir, '..');
 
 const readJsonFile = (filePath: string): unknown => JSON.parse(readFileSync(filePath, 'utf8'));
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 describe('フォーマット・型設定プリセット', () => {
   it('package.json が 8a グループの 3 つのプリセットを exports で公開している', () => {
-    const pkg = readJsonFile(join(packageDir, 'package.json'));
-    expect(isRecord(pkg)).toBe(true);
-    if (!isRecord(pkg)) {
-      return;
-    }
-
-    expect(pkg.name).toBe('@keel/config');
-    expect(pkg.type).toBe('module');
-    expect(isRecord(pkg.exports)).toBe(true);
-    if (!isRecord(pkg.exports)) {
-      return;
-    }
-
     const expectedExports: readonly [string, string][] = [
       ['./biome.json', './presets/biome.json'],
       ['./oxlint.json', './presets/oxlint.json'],
       ['./tsconfig.base.json', './presets/tsconfig.base.json'],
     ];
 
-    for (const [subpath, target] of expectedExports) {
-      expect(pkg.exports[subpath]).toBe(target);
+    expect(readJsonFile(join(packageDir, 'package.json'))).toMatchObject({
+      name: '@keel/config',
+      type: 'module',
+      exports: Object.fromEntries(expectedExports),
+    });
+    for (const [, target] of expectedExports) {
       expect(existsSync(resolve(packageDir, target))).toBe(true);
     }
   });
 
+  it('package.json の typecheck スクリプトが tsconfig.json でプリセットのテストを型検査する', () => {
+    expect(readJsonFile(join(packageDir, 'package.json'))).toMatchObject({
+      scripts: { typecheck: 'tsc --noEmit' },
+    });
+    expect(readJsonFile(join(packageDir, 'tsconfig.json'))).toMatchObject({
+      extends: '../../tsconfig.base.json',
+      compilerOptions: { noEmit: true },
+      include: ['presets/**/*.ts'],
+    });
+  });
+
   it('biome.json が Biome v2 形式でフォーマット設定と除外パターンを定義している', () => {
     const config = readJsonFile(join(presetsDir, 'biome.json'));
-    expect(isRecord(config)).toBe(true);
-    if (!isRecord(config)) {
-      return;
-    }
 
-    expect(config.$schema).toBe('https://biomejs.dev/schemas/2.6.11/schema.json');
-    expect(config.formatter).toEqual({
-      enabled: true,
-      indentStyle: 'space',
-      indentWidth: 2,
-      lineWidth: 100,
-    });
-    expect(config.linter).toEqual({ enabled: false });
-    expect(config.javascript).toEqual({
+    expect(config).toMatchObject({
+      $schema: 'https://biomejs.dev/schemas/2.6.11/schema.json',
       formatter: {
-        quoteStyle: 'single',
-        semicolons: 'always',
-        trailingCommas: 'all',
+        enabled: true,
+        indentStyle: 'space',
+        indentWidth: 2,
+        lineWidth: 100,
+      },
+      linter: { enabled: false },
+      javascript: {
+        formatter: {
+          quoteStyle: 'single',
+          semicolons: 'always',
+          trailingCommas: 'all',
+        },
+      },
+      files: {
+        includes: expect.arrayContaining([
+          '**',
+          '!**/node_modules',
+          '!**/dist',
+          '!**/routeTree.gen.ts',
+          '!**/playwright-report',
+          '!**/test-results',
+          '!**/docs',
+        ]),
       },
     });
-
-    expect(isRecord(config.files)).toBe(true);
-    if (!isRecord(config.files)) {
-      return;
-    }
-
-    expect(config.files.ignore).toBeUndefined();
-    expect(Array.isArray(config.files.includes)).toBe(true);
-    expect(config.files.includes).toEqual(
-      expect.arrayContaining([
-        '**',
-        '!**/node_modules',
-        '!**/dist',
-        '!**/routeTree.gen.ts',
-        '!**/playwright-report',
-        '!**/test-results',
-        '!**/docs',
-      ]),
-    );
+    expect(config).not.toHaveProperty('files.ignore');
   });
 
   it('oxlint.json がカテゴリ・ルール・除外パターンを定義している', () => {
-    const config = readJsonFile(join(presetsDir, 'oxlint.json'));
-    expect(isRecord(config)).toBe(true);
-    if (!isRecord(config)) {
-      return;
-    }
-
-    expect(config.categories).toEqual({
-      correctness: 'error',
-      suspicious: 'error',
-    });
-    expect(config.rules).toEqual({
-      'typescript/no-explicit-any': 'error',
-      'no-console': 'off',
-    });
-    expect(Array.isArray(config.ignorePatterns)).toBe(true);
-    expect(config.ignorePatterns).toEqual(
-      expect.arrayContaining([
+    expect(readJsonFile(join(presetsDir, 'oxlint.json'))).toMatchObject({
+      plugins: ['typescript', 'unicorn', 'oxc', 'react'],
+      categories: {
+        correctness: 'error',
+        suspicious: 'error',
+      },
+      ignorePatterns: expect.arrayContaining([
         '**/dist/**',
         '**/node_modules/**',
         '**/routeTree.gen.ts',
         '**/playwright-report/**',
         '**/test-results/**',
       ]),
-    );
+    });
   });
 
   it('tsconfig.base.json を TypeScript API がエラーなく読み込める', () => {
@@ -114,7 +105,6 @@ describe('フォーマット・型設定プリセット', () => {
     const readResult = ts.readConfigFile(tsconfigPath, (filePath) => ts.sys.readFile(filePath));
 
     expect(readResult.error).toBeUndefined();
-    expect(isRecord(readResult.config)).toBe(true);
 
     const parseHost: ts.ParseConfigHost = {
       useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
@@ -138,9 +128,127 @@ describe('フォーマット・型設定プリセット', () => {
     expect(parsed.options.strict).toBe(true);
     expect(parsed.options.noUncheckedIndexedAccess).toBe(true);
     expect(parsed.options.noImplicitOverride).toBe(true);
+    expect(parsed.options.exactOptionalPropertyTypes).toBe(true);
+    expect(parsed.options.noPropertyAccessFromIndexSignature).toBe(true);
+    expect(parsed.options.noFallthroughCasesInSwitch).toBe(true);
     expect(parsed.options.skipLibCheck).toBe(true);
     expect(parsed.options.esModuleInterop).toBe(true);
     expect(parsed.options.resolveJsonModule).toBe(true);
     expect(parsed.options.isolatedModules).toBe(true);
+  });
+});
+
+describe('oxlint.json プリセットを実バイナリで適用する', () => {
+  const oxlintBin = join(packageDir, 'node_modules', '.bin', 'oxlint');
+  const consumerIgnorePatterns = ['**/dist/**', '**/routeTree.gen.ts'];
+  const workspace = { dir: '' };
+
+  const writeSource = (path: string, source: string): string => {
+    const filePath = join(workspace.dir, path);
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(filePath, source);
+    return path;
+  };
+
+  const runOxlint = (paths: readonly string[]) =>
+    spawnSync(oxlintBin, ['-c', 'oxlint.json', '--deny-warnings', ...paths], {
+      cwd: workspace.dir,
+      encoding: 'utf8',
+    });
+
+  beforeEach(() => {
+    workspace.dir = mkdtempSync(join(tmpdir(), 'keel-oxlint-'));
+    const installedPresetsDir = join(workspace.dir, 'node_modules', '@keel', 'config', 'presets');
+    mkdirSync(installedPresetsDir, { recursive: true });
+    copyFileSync(join(presetsDir, 'oxlint.json'), join(installedPresetsDir, 'oxlint.json'));
+    writeFileSync(
+      join(workspace.dir, 'oxlint.json'),
+      JSON.stringify({
+        extends: ['./node_modules/@keel/config/presets/oxlint.json'],
+        ignorePatterns: consumerIgnorePatterns,
+      }),
+    );
+  });
+
+  afterEach(() => {
+    rmSync(workspace.dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['any', 'no-explicit-any', 'src/any.ts', 'export const value: any = 1;\n'],
+    [
+      '非 null アサーション',
+      'no-non-null-assertion',
+      'src/non-null.ts',
+      'export const pick = (value: string | undefined): string => value!;\n',
+    ],
+    [
+      '@ts-expect-error',
+      'ban-ts-comment',
+      'src/ts-expect.ts',
+      ['// @ts-expect-error', 'export const value: number = 1;', ''].join('\n'),
+    ],
+    [
+      '@ts-ignore',
+      'ban-ts-comment',
+      'src/ts-ignore.ts',
+      ['// @ts-ignore', 'export const value: number = 1;', ''].join('\n'),
+    ],
+    [
+      '条件付き Hooks',
+      'rules-of-hooks',
+      'src/hooks.tsx',
+      [
+        "import { useState } from 'react';",
+        'export const View = ({ on }: { readonly on: boolean }) => {',
+        '  if (on) {',
+        '    useState(0);',
+        '  }',
+        '  return <div />;',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      '配列 index の key',
+      'no-array-index-key',
+      'src/index-key.tsx',
+      [
+        'export const List = ({ items }: { readonly items: readonly string[] }) => (',
+        '  <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul>',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+  ])('%s を %s で検出して exit 1 にする', (_label, rule, path, source) => {
+    const result = runOxlint([writeSource(path, source)]);
+    expect(result.stdout).toContain(rule);
+    expect(result.status).toBe(1);
+  });
+
+  it('正しい React 19 の TSX は exit 0 で通る', () => {
+    const path = writeSource(
+      'src/ok.tsx',
+      [
+        "import { useState } from 'react';",
+        'export const List = ({ items }: { readonly items: readonly string[] }) => {',
+        '  const [count] = useState(0);',
+        '  return <ul>{items.map((item) => <li key={item}>{item}{count}</li>)}</ul>;',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const result = runOxlint([path]);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  });
+
+  it('利用側の ignorePatterns で dist と routeTree.gen.ts を除外する', () => {
+    writeSource('src/app.ts', 'export const value: unknown = 1;\n');
+    writeSource('dist/bundle.ts', 'export const value: any = 1;\n');
+    writeSource('src/routeTree.gen.ts', 'export const value: any = 1;\n');
+    const result = runOxlint(['.']);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
   });
 });

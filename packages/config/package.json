@@ -8,9 +8,11 @@
     "./tsconfig.base.json": "./presets/tsconfig.base.json"
   },
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "devDependencies": {
+    "oxlint": "^1.98.0",
     "typescript": "^5.8.3"
   }
 }
