@@ -73,6 +73,16 @@ ruleTester.run('static-testid', staticTestIdRule, {
       filename: '/repo/apps/web/src/features/invoice/index.ts',
       code: "export { Toast } from '@keel/ui';",
     },
+    {
+      name: '@keel/ui の対象外コンポーネントを import してローカル export するのは許可される',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import { Toast } from '@keel/ui'; export { Toast };",
+    },
+    {
+      name: '@keel/ui の対象コンポーネントを型としてのみローカル export するのは許可される',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import { Button } from '@keel/ui'; export type { Button };",
+    },
   ],
   invalid: [
     {
@@ -176,6 +186,66 @@ ruleTester.run('static-testid', staticTestIdRule, {
       filename: '/repo/apps/web/src/features/invoice/index.ts',
       code: "export * as Ui from '@keel/ui';",
       errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '@keel/ui から import した対象コンポーネントをローカル export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import { Button } from '@keel/ui'; export { Button };",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '@keel/ui の対象コンポーネントを束縛した変数を export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import { Button } from '@keel/ui'; export const Save = Button;",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '@keel/ui の名前空間 import をローカル export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import * as Ui from '@keel/ui'; export { Ui };",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '束縛より前に書いたローカル export でもエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import { Button } from '@keel/ui'; export { Save }; const Save = Button;",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '名前空間からの分割代入を export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import * as Ui from '@keel/ui'; export const { Button } = Ui;",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '@keel/ui の対象コンポーネントを default export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import { Button } from '@keel/ui'; export default Button;",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '名前空間の別名経由でも testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; const U = Ui; export const F = () => <U.Button>保存</U.Button>;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'U.Button' } }],
+    },
+    {
+      name: '名前空間のブラケットアクセスで束縛しても testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; const S = Ui['Button']; export const F = () => <S>保存</S>;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'S' } }],
+    },
+    {
+      name: '名前空間からの計算プロパティキー分割代入でも testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; const { ['Button']: S } = Ui; export const F = () => <S>保存</S>;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'S' } }],
+    },
+    {
+      name: '名前空間からのデフォルト値付き分割代入でも testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; const Fallback = () => null; const { Button: S = Fallback } = Ui; export const F = () => <S>保存</S>;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'S' } }],
     },
     {
       name: 'ドット区切りでない testId や空セグメント・空白を含む testId はエラーになる',

@@ -1,6 +1,7 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { readMemberPropertyName, readStaticString } from '../ast.js';
 import { createRule } from '../create-rule.js';
+import type { TestIdAttributeState } from './static-testid.type.js';
 
 const KEEL_UI_INTERACTIVE: ReadonlySet<string> = new Set([
   'Button',
@@ -13,11 +14,6 @@ const KEEL_UI_INTERACTIVE: ReadonlySet<string> = new Set([
 ]);
 
 const VALID_TEST_ID_PATTERN = /^[^\s.]+(?:\.[^\s.]+)+$/;
-
-type TestIdAttributeState =
-  | { readonly kind: 'missing' }
-  | { readonly kind: 'overwritten'; readonly node: TSESTree.JSXSpreadAttribute }
-  | { readonly kind: 'found'; readonly node: TSESTree.JSXAttribute };
 
 const resolveTestIdAttribute = (
   attributes: readonly (TSESTree.JSXAttribute | TSESTree.JSXSpreadAttribute)[],
@@ -80,6 +76,27 @@ const readPropertyKeyName = (property: TSESTree.Property): string | null => {
   return readStaticString(property.key);
 };
 
+const readDeclaredNames = (declaration: TSESTree.NamedExportDeclarations): readonly string[] => {
+  if (declaration.type !== AST_NODE_TYPES.VariableDeclaration) {
+    return [];
+  }
+  return declaration.declarations.flatMap((declarator) => {
+    if (declarator.id.type === AST_NODE_TYPES.Identifier) {
+      return [declarator.id.name];
+    }
+    if (declarator.id.type === AST_NODE_TYPES.ObjectPattern) {
+      return declarator.id.properties.flatMap((property) => {
+        if (property.type !== AST_NODE_TYPES.Property) {
+          return [];
+        }
+        const bindingName = readBindingName(property.value);
+        return bindingName === null ? [] : [bindingName];
+      });
+    }
+    return [];
+  });
+};
+
 export const staticTestIdRule = createRule({
   name: 'static-testid',
   meta: {
@@ -102,6 +119,7 @@ export const staticTestIdRule = createRule({
   create(context) {
     const importedComponents = new Set<string>();
     const namespaceImports = new Set<string>();
+    const localExports = new Map<TSESTree.Node, readonly string[]>();
 
     return {
       ImportDeclaration(node) {
@@ -163,7 +181,19 @@ export const staticTestIdRule = createRule({
         }
       },
       ExportNamedDeclaration(node) {
-        if (node.source?.value !== '@keel/ui' || node.exportKind === 'type') {
+        if (node.exportKind === 'type') {
+          return;
+        }
+        if (node.source === null) {
+          localExports.set(node, [
+            ...node.specifiers
+              .filter((specifier) => specifier.exportKind !== 'type')
+              .map((specifier) => readModuleExportName(specifier.local)),
+            ...(node.declaration ? readDeclaredNames(node.declaration) : []),
+          ]);
+          return;
+        }
+        if (node.source.value !== '@keel/ui') {
           return;
         }
         const reexportsInteractive = node.specifiers.some(
@@ -173,6 +203,20 @@ export const staticTestIdRule = createRule({
         );
         if (reexportsInteractive) {
           context.report({ node, messageId: 'reexportInteractive' });
+        }
+      },
+      ExportDefaultDeclaration(node) {
+        if (node.declaration.type === AST_NODE_TYPES.Identifier) {
+          localExports.set(node, [node.declaration.name]);
+        }
+      },
+      'Program:exit'() {
+        for (const [node, localNames] of localExports) {
+          if (
+            localNames.some((name) => importedComponents.has(name) || namespaceImports.has(name))
+          ) {
+            context.report({ node, messageId: 'reexportInteractive' });
+          }
         }
       },
       ExportAllDeclaration(node) {
