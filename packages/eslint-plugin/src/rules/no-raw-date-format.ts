@@ -1,26 +1,71 @@
-import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
+import { ASTUtils, AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readMemberPropertyName } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
 const FORBIDDEN_DATE_METHODS: ReadonlySet<string> = new Set([
+  'toDateString',
   'toLocaleDateString',
   'toLocaleString',
   'toLocaleTimeString',
+  'toTimeString',
 ]);
 
-const isIntlObject = (expression: TSESTree.Expression): boolean => {
-  if (expression.type === AST_NODE_TYPES.Identifier) {
-    return expression.name === 'Intl';
+const GLOBAL_RECEIVERS: ReadonlySet<string> = new Set(['globalThis', 'window', 'self']);
+
+const EXEMPT_FILE_SUFFIXES: readonly string[] = ['packages/ui/src/date-time.tsx'];
+
+const isExemptDateTimeModule = (normalizedFilename: string): boolean =>
+  EXEMPT_FILE_SUFFIXES.some(
+    (suffix) => normalizedFilename === suffix || normalizedFilename.endsWith(`/${suffix}`),
+  );
+
+const isNonDateLiteral = (expression: TSESTree.Expression): boolean =>
+  expression.type === AST_NODE_TYPES.Literal &&
+  (typeof expression.value === 'number' || typeof expression.value === 'bigint');
+
+const isIntlObject = (
+  expression: TSESTree.Node | null | undefined,
+  scope: TSESLint.Scope.Scope,
+  visited: ReadonlySet<string>,
+): boolean => {
+  if (!expression) {
+    return false;
   }
   if (expression.type === AST_NODE_TYPES.MemberExpression) {
     return (
       expression.object.type === AST_NODE_TYPES.Identifier &&
-      (expression.object.name === 'globalThis' || expression.object.name === 'window') &&
+      GLOBAL_RECEIVERS.has(expression.object.name) &&
       readMemberPropertyName(expression) === 'Intl'
     );
   }
-  return false;
+  if (expression.type !== AST_NODE_TYPES.Identifier) {
+    return false;
+  }
+  if (expression.name === 'Intl') {
+    return true;
+  }
+  if (visited.has(expression.name)) {
+    return false;
+  }
+  const variable = ASTUtils.findVariable(scope, expression.name);
+  const nextVisited = new Set([...visited, expression.name]);
+  return (variable?.defs ?? []).some(
+    (definition) =>
+      definition.node.type === AST_NODE_TYPES.VariableDeclarator &&
+      definition.node.id.type === AST_NODE_TYPES.Identifier &&
+      isIntlObject(definition.node.init, scope, nextVisited),
+  );
 };
+
+const destructuresDateTimeFormat = (pattern: TSESTree.ObjectPattern): boolean =>
+  pattern.properties.some(
+    (property) =>
+      property.type === AST_NODE_TYPES.Property &&
+      ((!property.computed &&
+        property.key.type === AST_NODE_TYPES.Identifier &&
+        property.key.name === 'DateTimeFormat') ||
+        (property.key.type === AST_NODE_TYPES.Literal && property.key.value === 'DateTimeFormat')),
+  );
 
 export const noRawDateFormatRule = createRule({
   name: 'no-raw-date-format',
@@ -28,40 +73,53 @@ export const noRawDateFormatRule = createRule({
     type: 'problem',
     docs: {
       description:
-        'Disallow raw Date locale formatting and direct Intl.DateTimeFormat in app code; use <DateTime> from @keel/ui',
+        'Disallow timezone-dependent Date formatting and direct Intl.DateTimeFormat; use <DateTime> from @keel/ui or toISOString()',
     },
     schema: [],
     messages: {
       noRawDateFormat:
-        '日時の直接フォーマット (.{{method}}()) は禁止されています。@keel/ui の <DateTime> を使用してください。',
+        '日時の直接フォーマット (.{{method}}) は実行環境のタイムゾーンに依存するため禁止されています。画面では @keel/ui の <DateTime>、API 等では toISOString() (UTC) を使用してください。',
       noIntlDateTimeFormat:
-        'Intl.DateTimeFormat の直接使用は禁止されています。@keel/ui の <DateTime> を使用してください。',
+        'Intl.DateTimeFormat の直接使用は禁止されています。画面では @keel/ui の <DateTime>、API 等では toISOString() (UTC) を使用してください。',
     },
   },
   create(context) {
-    const normalizedFilename = normalizeFilename(context.filename);
-    if (normalizedFilename.includes('packages/ui/') || normalizedFilename.includes('apps/api/')) {
+    if (isExemptDateTimeModule(normalizeFilename(context.filename))) {
       return {};
     }
 
     return {
-      CallExpression(node) {
-        if (node.callee.type !== AST_NODE_TYPES.MemberExpression) {
+      MemberExpression(node) {
+        const property = readMemberPropertyName(node);
+        if (property === null) {
           return;
         }
-        const method = readMemberPropertyName(node.callee);
-        if (method !== null && FORBIDDEN_DATE_METHODS.has(method)) {
+        if (FORBIDDEN_DATE_METHODS.has(property)) {
+          if (property === 'toLocaleString' && isNonDateLiteral(node.object)) {
+            return;
+          }
           context.report({
             node,
             messageId: 'noRawDateFormat',
-            data: { method },
+            data: { method: property },
+          });
+          return;
+        }
+        if (
+          property === 'DateTimeFormat' &&
+          isIntlObject(node.object, context.sourceCode.getScope(node), new Set())
+        ) {
+          context.report({
+            node,
+            messageId: 'noIntlDateTimeFormat',
           });
         }
       },
-      MemberExpression(node) {
+      VariableDeclarator(node) {
         if (
-          isIntlObject(node.object) &&
-          readMemberPropertyName(node) === 'DateTimeFormat'
+          node.id.type === AST_NODE_TYPES.ObjectPattern &&
+          destructuresDateTimeFormat(node.id) &&
+          isIntlObject(node.init, context.sourceCode.getScope(node), new Set())
         ) {
           context.report({
             node,

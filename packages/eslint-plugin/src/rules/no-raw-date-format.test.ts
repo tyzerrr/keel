@@ -31,14 +31,19 @@ ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
       code: "const yen = new Intl.NumberFormat('ja-JP').format(1000); const iso = date.toISOString();",
     },
     {
-      name: 'packages/ui 配下では DateTime コンポーネント実装のため許可される',
-      filename: '/repo/packages/ui/src/DateTime.tsx',
-      code: "const fmt = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo' }); const s = date.toLocaleDateString();",
+      name: '@keel/ui の DateTime 実装ファイルでは JST 固定フォーマッタの定義が許可される',
+      filename: '/repo/packages/ui/src/date-time.tsx',
+      code: "const fmt = new Intl.DateTimeFormat('ja-JP', { timeZone: 'Asia/Tokyo' });",
     },
     {
-      name: 'apps/api 配下は対象外として許可される',
-      filename: '/repo/apps/api/src/export.ts',
-      code: "const fmt = new Intl.DateTimeFormat('ja-JP'); const s = date.toLocaleString();",
+      name: '数値リテラルの toLocaleString は日時整形ではないため許可される',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const a = (12345).toLocaleString('ja-JP'); const b = 10n.toLocaleString('ja-JP');",
+    },
+    {
+      name: 'Intl の DateTimeFormat 以外の分割代入やエイリアス経由の利用は許可される',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const { NumberFormat } = Intl; const intl = Intl; const yen = new intl.NumberFormat('ja-JP');",
     },
   ],
   invalid: [
@@ -77,6 +82,58 @@ ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
       filename: '/repo/apps/web/src/features/invoice/View.tsx',
       code: "const a = globalThis.Intl.DateTimeFormat('ja-JP'); const Formatter = Intl.DateTimeFormat;",
       errors: [{ messageId: 'noIntlDateTimeFormat' }, { messageId: 'noIntlDateTimeFormat' }],
+    },
+    {
+      name: 'apps/api 配下でもタイムゾーン未固定の日時整形はエラーになる',
+      filename: '/repo/apps/api/src/export.ts',
+      code: "const fmt = new Intl.DateTimeFormat('ja-JP'); const s = date.toLocaleString();",
+      errors: [
+        { messageId: 'noIntlDateTimeFormat' },
+        { messageId: 'noRawDateFormat', data: { method: 'toLocaleString' } },
+      ],
+    },
+    {
+      name: 'DateTime 実装以外の packages/ui 配下のファイルではエラーになる',
+      filename: '/repo/packages/ui/src/table.tsx',
+      code: 'const s = date.toLocaleDateString();',
+      errors: [{ messageId: 'noRawDateFormat', data: { method: 'toLocaleDateString' } }],
+    },
+    {
+      name: 'ローカルタイムゾーン依存の toDateString と toTimeString はエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: 'const a = d.toDateString(); const b = d.toTimeString();',
+      errors: [
+        { messageId: 'noRawDateFormat', data: { method: 'toDateString' } },
+        { messageId: 'noRawDateFormat', data: { method: 'toTimeString' } },
+      ],
+    },
+    {
+      name: 'call / bind / オプショナルチェーン経由の日時メソッド参照もエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: 'const a = Date.prototype.toLocaleDateString.call(d); const b = d.toLocaleString.bind(d)(); const c = d?.toLocaleTimeString?.();',
+      errors: [
+        { messageId: 'noRawDateFormat', data: { method: 'toLocaleDateString' } },
+        { messageId: 'noRawDateFormat', data: { method: 'toLocaleString' } },
+        { messageId: 'noRawDateFormat', data: { method: 'toLocaleTimeString' } },
+      ],
+    },
+    {
+      name: 'Intl からの DateTimeFormat の分割代入はエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const { DateTimeFormat } = Intl; const { DateTimeFormat: F } = globalThis.Intl;",
+      errors: [{ messageId: 'noIntlDateTimeFormat' }, { messageId: 'noIntlDateTimeFormat' }],
+    },
+    {
+      name: 'Intl を変数に退避した経由の DateTimeFormat もエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const intl = Intl; const again = intl; const a = new intl.DateTimeFormat('ja-JP'); const b = again.DateTimeFormat('ja-JP');",
+      errors: [{ messageId: 'noIntlDateTimeFormat' }, { messageId: 'noIntlDateTimeFormat' }],
+    },
+    {
+      name: 'self.Intl.DateTimeFormat もエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const a = self.Intl.DateTimeFormat('ja-JP');",
+      errors: [{ messageId: 'noIntlDateTimeFormat' }],
     },
   ],
 });
