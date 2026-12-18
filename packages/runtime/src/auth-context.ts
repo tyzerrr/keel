@@ -6,7 +6,7 @@ import {
   type TenantId,
   type UserId,
 } from './auth-context.type.js';
-import { permissionDeniedError } from './errors.js';
+import { newPermissionDeniedError } from './errors.js';
 import type { InvalidArgumentError, PermissionDeniedError } from './errors.type.js';
 import { validate } from './validate.js';
 
@@ -19,4 +19,4 @@ export const parseUserId = (value: string): Result<UserId, InvalidArgumentError>
 export const authorize =
   <TRole extends string>(allowedRoles: readonly TRole[]) =>
   (ctx: AuthContext<TRole>): Result<AuthContext<TRole>, PermissionDeniedError> =>
-    allowedRoles.includes(ctx.role) ? ok(ctx) : err(permissionDeniedError());
+    allowedRoles.includes(ctx.role) ? ok(ctx) : err(newPermissionDeniedError());

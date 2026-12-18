@@ -13,60 +13,60 @@ import type {
   UnauthenticatedError,
 } from './errors.type.js';
 
-const toErrorMessage = (message: string): ErrorMessage => message as ErrorMessage;
+const newErrorMessage = (message: string): ErrorMessage => message as ErrorMessage;
 
-const toFieldError = (fieldError: {
+const newFieldError = (fieldError: {
   readonly field: string;
   readonly message: string;
 }): FieldError => ({
   field: fieldError.field as FieldPath,
-  message: toErrorMessage(fieldError.message),
+  message: newErrorMessage(fieldError.message),
 });
 
-export const invalidArgumentError = (
+export const newInvalidArgumentError = (
   message: string,
   fieldErrors: readonly { readonly field: string; readonly message: string }[] = [],
 ): InvalidArgumentError => ({
   kind: 'InvalidArgument',
-  message: toErrorMessage(message),
-  fieldErrors: fieldErrors.map(toFieldError),
+  message: newErrorMessage(message),
+  fieldErrors: fieldErrors.map(newFieldError),
 });
 
-export const failedPreconditionError = (message: string): FailedPreconditionError => ({
+export const newFailedPreconditionError = (message: string): FailedPreconditionError => ({
   kind: 'FailedPrecondition',
-  message: toErrorMessage(message),
+  message: newErrorMessage(message),
 });
 
-export const unauthenticatedError = (message = 'ログインしてください'): UnauthenticatedError => ({
+export const newUnauthenticatedError = (message = 'ログインしてください'): UnauthenticatedError => ({
   kind: 'Unauthenticated',
-  message: toErrorMessage(message),
+  message: newErrorMessage(message),
 });
 
-export const permissionDeniedError = (
+export const newPermissionDeniedError = (
   message = 'この操作を行う権限がありません',
-): PermissionDeniedError => ({ kind: 'PermissionDenied', message: toErrorMessage(message) });
+): PermissionDeniedError => ({ kind: 'PermissionDenied', message: newErrorMessage(message) });
 
-export const notFoundError = (message = '対象データが見つかりません'): NotFoundError => ({
+export const newNotFoundError = (message = '対象データが見つかりません'): NotFoundError => ({
   kind: 'NotFound',
-  message: toErrorMessage(message),
+  message: newErrorMessage(message),
 });
 
-export const alreadyExistsError = (message = '既に登録されています'): AlreadyExistsError => ({
+export const newAlreadyExistsError = (message = '既に登録されています'): AlreadyExistsError => ({
   kind: 'AlreadyExists',
-  message: toErrorMessage(message),
+  message: newErrorMessage(message),
 });
 
-export const abortedError = (
+export const newAbortedError = (
   message = '他のユーザーによって更新されています。画面を再読み込みして再度お試しください',
-): AbortedError => ({ kind: 'Aborted', message: toErrorMessage(message) });
+): AbortedError => ({ kind: 'Aborted', message: newErrorMessage(message) });
 
-export const internalError = (cause: unknown): InternalError => ({
+export const newInternalError = (cause: unknown): InternalError => ({
   kind: 'Internal',
   cause,
 });
 
 export const fromZodError = (error: z.ZodError): InvalidArgumentError =>
-  invalidArgumentError(
+  newInvalidArgumentError(
     '入力内容を確認してください',
     error.issues.map((issue) => ({ field: issue.path.join('.'), message: issue.message })),
   );

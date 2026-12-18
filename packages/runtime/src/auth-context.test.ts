@@ -2,7 +2,7 @@ import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { authorize, parseTenantId, parseUserId } from './auth-context.js';
 import type { AuthContext } from './auth-context.type.js';
-import { invalidArgumentError, permissionDeniedError } from './errors.js';
+import { newInvalidArgumentError, newPermissionDeniedError } from './errors.js';
 
 const authContext = <TRole extends string>(role: TRole): AuthContext<TRole> => ({
   tenantId: parseTenantId('t_1')._unsafeUnwrap(),
@@ -16,7 +16,7 @@ describe('parseTenantId', () => {
   });
 
   it('空文字からは作れない', () => {
-    expect(parseTenantId('')).toEqual(err(invalidArgumentError('テナント ID が不正です')));
+    expect(parseTenantId('')).toEqual(err(newInvalidArgumentError('テナント ID が不正です')));
   });
 });
 
@@ -26,7 +26,7 @@ describe('parseUserId', () => {
   });
 
   it('空文字からは作れない', () => {
-    expect(parseUserId('')).toEqual(err(invalidArgumentError('ユーザー ID が不正です')));
+    expect(parseUserId('')).toEqual(err(newInvalidArgumentError('ユーザー ID が不正です')));
   });
 });
 
@@ -48,6 +48,6 @@ describe('authorize', () => {
   it('許可されていないロールなら PermissionDenied を返す', () => {
     const ctx = authContext<'admin' | 'guest'>('guest');
 
-    expect(authorize<'admin' | 'guest'>(['admin'])(ctx)).toEqual(err(permissionDeniedError()));
+    expect(authorize<'admin' | 'guest'>(['admin'])(ctx)).toEqual(err(newPermissionDeniedError()));
   });
 });
