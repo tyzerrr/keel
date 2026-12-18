@@ -7,13 +7,13 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@typescript-eslint/parser": "^8.76.0",
     "@typescript-eslint/utils": "^8.76.0"
   },
   "peerDependencies": {
     "eslint": "^10.0.0"
   },
   "devDependencies": {
-    "@typescript-eslint/parser": "^8.76.0",
     "@typescript-eslint/rule-tester": "^8.76.0",
     "eslint": "^10.17.0"
   }

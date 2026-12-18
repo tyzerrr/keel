@@ -1,3 +1,4 @@
+import tsParser from '@typescript-eslint/parser';
 import type { TSESLint } from '@typescript-eslint/utils';
 import { noCommentsRule } from './rules/no-comments.js';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.js';
@@ -53,10 +54,20 @@ const strictRules: TSESLint.FlatConfig.Rules = {
 
 const defaultFiles: string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
 
+const sharedLanguageOptions = {
+  parser: tsParser,
+} satisfies TSESLint.FlatConfig.LanguageOptions;
+
+const sharedLinterOptions = {
+  noInlineConfig: true,
+} satisfies TSESLint.FlatConfig.LinterOptions;
+
 export const configs = {
   recommended: {
     name: '@keel/recommended',
     files: defaultFiles,
+    languageOptions: sharedLanguageOptions,
+    linterOptions: sharedLinterOptions,
     plugins: {
       '@keel': basePlugin,
     },
@@ -65,6 +76,8 @@ export const configs = {
   strict: {
     name: '@keel/strict',
     files: defaultFiles,
+    languageOptions: sharedLanguageOptions,
+    linterOptions: sharedLinterOptions,
     plugins: {
       '@keel': basePlugin,
     },

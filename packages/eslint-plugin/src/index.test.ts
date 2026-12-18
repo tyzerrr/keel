@@ -48,6 +48,48 @@ describe('@keel/eslint-plugin', () => {
     expect(strictKeys.size).toBe(11);
   });
 
+  it('プリセットのすべてのルールが error で有効化されている', () => {
+    const severities = [
+      ...Object.values(configs.recommended.rules),
+      ...Object.values(configs.strict.rules),
+    ];
+
+    expect(severities).toHaveLength(19);
+    for (const severity of severities) {
+      expect(severity).toBe('error');
+    }
+  });
+
+  it('プリセットではインラインの eslint-disable でルールを無効化できない', () => {
+    const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
+    const messages = linter.verify(
+      '/* eslint-disable */\nexport const x: number = 1;\n',
+      [configs.recommended],
+      { filename: '/repo/apps/api/src/a.ts' },
+    );
+
+    expect(
+      messages.some((message) => message.ruleId === '@keel/no-comments' && message.severity === 2),
+    ).toBe(true);
+  });
+
+  it.each([
+    ['a.ts', 'export const x: number = 1;\n'],
+    ['a.tsx', 'export const View = (p: { n: number }) => <span>{p.n}</span>;\n'],
+    ['a.mts', 'export const x: number = 1;\n'],
+    ['a.cts', 'export const x: number = 1;\n'],
+    ['a.js', 'export const x = 1;\n'],
+    ['a.mjs', 'export const x = 1;\n'],
+    ['a.cjs', 'module.exports = { x: 1 };\n'],
+  ])('外部のパーサ設定なしで strict プリセット単体が %s を解析できる', (fileName, code) => {
+    const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
+    const messages = linter.verify(code, [configs.strict], {
+      filename: `/repo/apps/api/src/${fileName}`,
+    });
+
+    expect(messages).toEqual([]);
+  });
+
   it('recommended プリセットを Linter に渡すとアプリ向けルール違反が報告される', () => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
     const messages = linter.verify(
@@ -56,7 +98,10 @@ describe('@keel/eslint-plugin', () => {
         "import { db } from '../../db/client.js';",
         'db.delete(invoices);',
         "const col = timestamp('created_at');",
+        "import { Button } from '@keel/ui';",
+        "createFileRoute('/invoices')({});",
         'export const View = ({ d }: { d: Date }) => <button>{d.toLocaleDateString()}</button>;',
+        'export const Save = ({ dynamicId }: { dynamicId: string }) => <Button testId={dynamicId}>Save</Button>;',
       ].join('\n'),
       [
         {
@@ -81,6 +126,8 @@ describe('@keel/eslint-plugin', () => {
     expect(ruleIds.has('@keel/no-naive-timestamp')).toBe(true);
     expect(ruleIds.has('@keel/no-raw-form-elements')).toBe(true);
     expect(ruleIds.has('@keel/no-raw-date-format')).toBe(true);
+    expect(ruleIds.has('@keel/static-testid')).toBe(true);
+    expect(ruleIds.has('@keel/static-route-metadata')).toBe(true);
   });
 
   it('strict プリセットを ESLint クラスに渡すと型分離と命名規約の違反も報告される', async () => {
