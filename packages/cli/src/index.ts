@@ -1,13 +1,52 @@
-export * from './cli.js';
-export * from './cli.type.js';
-export * from './featuremap-api.js';
-export * from './featuremap-ast.js';
-export * from './featuremap-routes.js';
-export * from './featuremap.js';
-export * from './featuremap.type.js';
-export * from './lint.js';
-export * from './lint.type.js';
-export * from './runner.js';
-export * from './runner.type.js';
-export * from './verify.js';
-export * from './verify.type.js';
+export { runCli } from './cli.js';
+export {
+  CliArgSchema,
+  CliErrorReportSchema,
+  StreamTextSchema,
+  type CliArg,
+  type CliCommandName,
+  type CliErrorReport,
+  type CliFailure,
+  type CliIo,
+  type StreamText,
+} from './cli.type.js';
+export { extractFeatureMap } from './featuremap.js';
+export {
+  FeatureApiEndpointSchema,
+  FeatureEntrySchema,
+  FeatureMapSchema,
+  FeatureUiElementSchema,
+  KeelProjectConfigSchema,
+  type FeatureApiEndpoint,
+  type FeatureEntry,
+  type FeatureMap,
+  type FeatureUiElement,
+  type KeelProjectConfig,
+} from './featuremap.type.js';
+export { runLint } from './lint.js';
+export {
+  LintOptionsSchema,
+  LintReportSchema,
+  type LintDeps,
+  type LintOptions,
+  type LintReport,
+} from './lint.type.js';
+export { newCheckResult, newExecParams, runExec } from './runner.js';
+export {
+  CheckResultSchema,
+  DirectoryPathSchema,
+  ExitCodeSchema,
+  type CheckResult,
+  type ExecParams,
+  type ExecRunner,
+  type ExitCode,
+  type DirectoryPath,
+} from './runner.type.js';
+export { runVerify } from './verify.js';
+export {
+  VerifyOptionsSchema,
+  VerifyReportSchema,
+  type VerifyDeps,
+  type VerifyOptions,
+  type VerifyReport,
+} from './verify.type.js';
