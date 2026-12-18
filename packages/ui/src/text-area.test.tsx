@@ -1,7 +1,8 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { TextArea } from './text-area.js';
+import type { TextAreaProps } from './text-area.type.js';
 
 afterEach(cleanup);
 
@@ -18,10 +19,10 @@ describe('TextArea', () => {
       />,
     );
 
-    const textarea = screen.getByLabelText('備考');
+    const textarea = screen.getByRole('textbox', { name: '備考' });
     expect(textarea.tagName).toBe('TEXTAREA');
     expect(textarea.getAttribute('data-testid')).toBe('invoice.note');
-    expect(textarea.getAttribute('id')).toBeTruthy();
+    expect(textarea.id.length).toBeGreaterThan(0);
     expect(textarea.getAttribute('rows')).toBe('4');
     expect(textarea.getAttribute('aria-invalid')).toBeNull();
     expect(textarea.getAttribute('aria-describedby')).toBeNull();
@@ -76,5 +77,52 @@ describe('TextArea', () => {
     expect(textarea.getAttribute('aria-describedby')).toBe(
       `note-hint ${alert.getAttribute('id')}`,
     );
+  });
+
+  it('空文字や空白のみの id が指定されたときは自動生成 id でラベルと関連付ける', () => {
+    render(<TextArea testId="invoice.note" id="  " label="備考" error="必須項目です" />);
+
+    const textarea = screen.getByRole('textbox', { name: '備考' });
+    const alert = screen.getByRole('alert');
+
+    expect(textarea.id.trim().length).toBeGreaterThan(0);
+    expect(alert.id).toBe(`${textarea.id}-error`);
+  });
+
+  it('error が空白のみのときはエラー状態にしない', () => {
+    render(<TextArea testId="invoice.note" label="備考" error="   " />);
+
+    const textarea = screen.getByRole('textbox', { name: '備考' });
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(textarea.getAttribute('aria-invalid')).toBeNull();
+    expect(textarea.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('children・空の label・boolean の error・data-testid の直接指定を型で拒否する', () => {
+    expectTypeOf<{
+      readonly testId: 'invoice.note';
+      readonly label: string;
+      readonly error: string;
+    }>().toExtend<TextAreaProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.note';
+      readonly label: string;
+      readonly children: string;
+    }>().not.toExtend<TextAreaProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.note';
+      readonly label: undefined;
+    }>().not.toExtend<TextAreaProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.note';
+      readonly label: string;
+      readonly error: true;
+    }>().not.toExtend<TextAreaProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.note';
+      readonly label: string;
+      readonly 'data-testid': string;
+    }>().not.toExtend<TextAreaProps>();
   });
 });
