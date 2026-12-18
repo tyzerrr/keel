@@ -1,5 +1,5 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { readStaticString } from '../ast.js';
+import { readMemberPropertyName, readStaticString } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
 const KEEL_UI_INTERACTIVE: ReadonlySet<string> = new Set([
@@ -11,6 +11,32 @@ const KEEL_UI_INTERACTIVE: ReadonlySet<string> = new Set([
   'Table',
   'DateTime',
 ]);
+
+const VALID_TEST_ID_PATTERN = /^[^\s.]+(?:\.[^\s.]+)+$/;
+
+type TestIdAttributeState =
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'overwritten'; readonly node: TSESTree.JSXSpreadAttribute }
+  | { readonly kind: 'found'; readonly node: TSESTree.JSXAttribute };
+
+const resolveTestIdAttribute = (
+  attributes: readonly (TSESTree.JSXAttribute | TSESTree.JSXSpreadAttribute)[],
+): TestIdAttributeState =>
+  attributes.reduce<TestIdAttributeState>(
+    (state, attribute) => {
+      if (attribute.type === AST_NODE_TYPES.JSXSpreadAttribute) {
+        return state.kind === 'missing' ? state : { kind: 'overwritten', node: attribute };
+      }
+      if (
+        attribute.name.type === AST_NODE_TYPES.JSXIdentifier &&
+        attribute.name.name === 'testId'
+      ) {
+        return { kind: 'found', node: attribute };
+      }
+      return state;
+    },
+    { kind: 'missing' },
+  );
 
 const resolveTargetComponentName = (
   name: TSESTree.JSXTagNameExpression,
@@ -31,6 +57,29 @@ const resolveTargetComponentName = (
   return null;
 };
 
+const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
+  name.type === AST_NODE_TYPES.Identifier ? name.name : name.value;
+
+const readBindingName = (value: TSESTree.Property['value']): string | null => {
+  if (value.type === AST_NODE_TYPES.Identifier) {
+    return value.name;
+  }
+  if (
+    value.type === AST_NODE_TYPES.AssignmentPattern &&
+    value.left.type === AST_NODE_TYPES.Identifier
+  ) {
+    return value.left.name;
+  }
+  return null;
+};
+
+const readPropertyKeyName = (property: TSESTree.Property): string | null => {
+  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
+    return property.key.name;
+  }
+  return readStaticString(property.key);
+};
+
 export const staticTestIdRule = createRule({
   name: 'static-testid',
   meta: {
@@ -40,9 +89,14 @@ export const staticTestIdRule = createRule({
     },
     schema: [],
     messages: {
-      missingTestId: '<{{name}}> には静的な文字列リテラルの testId prop が必須です。',
+      missingTestId:
+        '<{{name}}> にはドット区切りの静的文字列リテラル testId prop（例: testId="invoice.save"）が必須です。',
       dynamicTestId:
-        'testId は Feature Map の静的解析のため空でない文字列リテラル限定です（変数・式・埋め込みテンプレートは不可）。',
+        'testId は Feature Map の静的解析のためドット区切りの文字列リテラル限定です（例: testId="invoice.save"。変数・式・埋め込みテンプレート・空白・空セグメントは不可）。',
+      overwrittenTestId:
+        '<{{name}}> の testId がスプレッド属性で上書きされる可能性があります。スプレッド属性より後ろに静的な testId（例: testId="invoice.save"）を置いてください。',
+      reexportInteractive:
+        '@keel/ui の操作系コンポーネントを再 export すると static-testid の検査を迂回できるため、利用側で @keel/ui から直接 import してください。',
     },
   },
   create(context) {
@@ -56,17 +110,76 @@ export const staticTestIdRule = createRule({
         }
         for (const specifier of node.specifiers) {
           if (specifier.type === AST_NODE_TYPES.ImportSpecifier) {
-            const importedName =
-              specifier.imported.type === AST_NODE_TYPES.Identifier
-                ? specifier.imported.name
-                : specifier.imported.value;
-            if (KEEL_UI_INTERACTIVE.has(importedName)) {
+            if (KEEL_UI_INTERACTIVE.has(readModuleExportName(specifier.imported))) {
               importedComponents.add(specifier.local.name);
             }
           } else if (specifier.type === AST_NODE_TYPES.ImportNamespaceSpecifier) {
             namespaceImports.add(specifier.local.name);
           }
         }
+      },
+      VariableDeclarator(node) {
+        const init = node.init;
+        if (!init) {
+          return;
+        }
+        if (
+          node.id.type === AST_NODE_TYPES.ObjectPattern &&
+          init.type === AST_NODE_TYPES.Identifier &&
+          namespaceImports.has(init.name)
+        ) {
+          for (const property of node.id.properties) {
+            if (property.type !== AST_NODE_TYPES.Property) {
+              continue;
+            }
+            const keyName = readPropertyKeyName(property);
+            const bindingName = readBindingName(property.value);
+            if (keyName !== null && bindingName !== null && KEEL_UI_INTERACTIVE.has(keyName)) {
+              importedComponents.add(bindingName);
+            }
+          }
+          return;
+        }
+        if (node.id.type !== AST_NODE_TYPES.Identifier) {
+          return;
+        }
+        if (init.type === AST_NODE_TYPES.Identifier) {
+          if (importedComponents.has(init.name)) {
+            importedComponents.add(node.id.name);
+          } else if (namespaceImports.has(init.name)) {
+            namespaceImports.add(node.id.name);
+          }
+          return;
+        }
+        if (
+          init.type === AST_NODE_TYPES.MemberExpression &&
+          init.object.type === AST_NODE_TYPES.Identifier &&
+          namespaceImports.has(init.object.name)
+        ) {
+          const propertyName = readMemberPropertyName(init);
+          if (propertyName !== null && KEEL_UI_INTERACTIVE.has(propertyName)) {
+            importedComponents.add(node.id.name);
+          }
+        }
+      },
+      ExportNamedDeclaration(node) {
+        if (node.source?.value !== '@keel/ui' || node.exportKind === 'type') {
+          return;
+        }
+        const reexportsInteractive = node.specifiers.some(
+          (specifier) =>
+            specifier.exportKind !== 'type' &&
+            KEEL_UI_INTERACTIVE.has(readModuleExportName(specifier.local)),
+        );
+        if (reexportsInteractive) {
+          context.report({ node, messageId: 'reexportInteractive' });
+        }
+      },
+      ExportAllDeclaration(node) {
+        if (node.source.value !== '@keel/ui' || node.exportKind === 'type') {
+          return;
+        }
+        context.report({ node, messageId: 'reexportInteractive' });
       },
       JSXOpeningElement(node) {
         const componentName = resolveTargetComponentName(
@@ -77,13 +190,8 @@ export const staticTestIdRule = createRule({
         if (!componentName) {
           return;
         }
-        const testIdAttribute = node.attributes.find(
-          (attribute): attribute is TSESTree.JSXAttribute =>
-            attribute.type === AST_NODE_TYPES.JSXAttribute &&
-            attribute.name.type === AST_NODE_TYPES.JSXIdentifier &&
-            attribute.name.name === 'testId',
-        );
-        if (!testIdAttribute) {
+        const testIdAttribute = resolveTestIdAttribute(node.attributes);
+        if (testIdAttribute.kind === 'missing') {
           context.report({
             node,
             messageId: 'missingTestId',
@@ -91,10 +199,18 @@ export const staticTestIdRule = createRule({
           });
           return;
         }
-        const staticValue = readStaticString(testIdAttribute.value);
-        if (staticValue === null || staticValue.trim().length === 0) {
+        if (testIdAttribute.kind === 'overwritten') {
           context.report({
-            node: testIdAttribute,
+            node: testIdAttribute.node,
+            messageId: 'overwrittenTestId',
+            data: { name: componentName },
+          });
+          return;
+        }
+        const staticValue = readStaticString(testIdAttribute.node.value);
+        if (staticValue === null || !VALID_TEST_ID_PATTERN.test(staticValue)) {
+          context.report({
+            node: testIdAttribute.node,
             messageId: 'dynamicTestId',
           });
         }

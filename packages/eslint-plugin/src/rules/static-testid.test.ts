@@ -1,6 +1,6 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { staticTestIdRule } from './static-testid.js';
 
 RuleTester.afterAll = afterAll;
@@ -58,6 +58,21 @@ ruleTester.run('static-testid', staticTestIdRule, {
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
       code: "import * as Ui from '@keel/ui'; export const F = () => <Ui.Button testId='invoice.save'>保存</Ui.Button>;",
     },
+    {
+      name: 'スプレッド属性より後ろに静的な testId を置けば許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Button } from '@keel/ui'; export const F = (props: Record<string, unknown>) => <Button {...props} testId=\"invoice.save\">保存</Button>;",
+    },
+    {
+      name: '多階層のドット区切り testId は許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Button } from '@keel/ui'; export const F = () => <Button testId=\"invoice.detail.save\">保存</Button>;",
+    },
+    {
+      name: '@keel/ui の対象外コンポーネントのみの再 export は許可される',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export { Toast } from '@keel/ui';",
+    },
   ],
   invalid: [
     {
@@ -108,5 +123,78 @@ ruleTester.run('static-testid', staticTestIdRule, {
       code: "import * as Ui from '@keel/ui'; export const F = () => <Ui.TextField />;",
       errors: [{ messageId: 'missingTestId', data: { name: 'Ui.TextField' } }],
     },
+    {
+      name: 'testId より後ろのスプレッド属性で上書きされうる場合はエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Button } from '@keel/ui'; export const F = (props: Record<string, unknown>) => <Button testId=\"invoice.save\" {...props}>保存</Button>;",
+      errors: [{ messageId: 'overwrittenTestId', data: { name: 'Button' } }],
+    },
+    {
+      name: '重複した testId は後勝ちの属性で判定しエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Button } from '@keel/ui'; export const F = ({ id }: { id: string }) => <Button testId=\"invoice.save\" testId={id}>保存</Button>;",
+      errors: [{ messageId: 'dynamicTestId' }],
+    },
+    {
+      name: '名前空間 import からの分割代入でも testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; const { Button } = Ui; export const F = () => <Button>保存</Button>;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'Button' } }],
+    },
+    {
+      name: '名前空間 import からの別名分割代入でも testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; const { Button: Save } = Ui; export const F = () => <Save>保存</Save>;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'Save' } }],
+    },
+    {
+      name: '名前空間メンバーをローカル変数に束縛しても testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; const Save = Ui.Button; export const F = () => <Save>保存</Save>;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'Save' } }],
+    },
+    {
+      name: '対象コンポーネントをローカル変数に再束縛しても testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Button } from '@keel/ui'; const Save = Button; export const F = () => <Save>保存</Save>;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'Save' } }],
+    },
+    {
+      name: '@keel/ui の対象コンポーネントを再 export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export { Button } from '@keel/ui';",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '@keel/ui の全 export を再 export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export * from '@keel/ui';",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '@keel/ui を名前空間ごと再 export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export * as Ui from '@keel/ui';",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: 'ドット区切りでない testId や空セグメント・空白を含む testId はエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Button } from '@keel/ui'; export const F = () => <><Button testId=\"save\">a</Button><Button testId=\".\">b</Button><Button testId=\"invoice.\">c</Button><Button testId=\" invoice.save \">d</Button></>;",
+      errors: [
+        { messageId: 'dynamicTestId' },
+        { messageId: 'dynamicTestId' },
+        { messageId: 'dynamicTestId' },
+        { messageId: 'dynamicTestId' },
+      ],
+    },
   ],
+});
+
+describe('static-testid messages', () => {
+  it('testId の書式例をエラーメッセージに含める', () => {
+    expect(staticTestIdRule.meta.messages.missingTestId).toContain('testId="invoice.save"');
+    expect(staticTestIdRule.meta.messages.dynamicTestId).toContain('testId="invoice.save"');
+    expect(staticTestIdRule.meta.messages.overwrittenTestId).toContain('testId="invoice.save"');
+  });
 });
