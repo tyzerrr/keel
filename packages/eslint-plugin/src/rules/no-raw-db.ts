@@ -1,4 +1,4 @@
-import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
+import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readMemberPropertyName } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
@@ -26,9 +26,11 @@ const DB_CLIENT_SOURCE_PATTERN = /(?:^|\/)db(?:\/(?:client|index|connection))?(?
 
 const DRIZZLE_SOURCE_PATTERN = /^drizzle-orm(?:\/|$)/;
 
+const DRIZZLE_DRIVER_PATTERN = /^drizzle-orm\/(?![a-z]+-core(?:\/|$))[^/]+/;
+
 const ALLOW_SEGMENT = '[A-Za-z0-9_-][A-Za-z0-9_.-]*';
 
-const SAFE_ALLOW_PATTERN = `^(?:${ALLOW_SEGMENT}/)+(?:${ALLOW_SEGMENT}\\.[cm]?[jt]sx?|${ALLOW_SEGMENT}/)$`;
+const SAFE_ALLOW_PATTERN = `^(?:${ALLOW_SEGMENT}/)+(?:${ALLOW_SEGMENT}\\.[cm]?[jt]sx?|db/)$`;
 
 const matchesAllowPattern = (normalizedFilename: string, pattern: string): boolean => {
   if (pattern.endsWith('/')) {
@@ -40,16 +42,14 @@ const matchesAllowPattern = (normalizedFilename: string, pattern: string): boole
 const unwrapChain = (expression: TSESTree.Expression): TSESTree.Expression =>
   expression.type === AST_NODE_TYPES.ChainExpression ? expression.expression : expression;
 
-const isRawDbObject = (
-  rawObject: TSESTree.Expression,
-  trackedDbNames: ReadonlySet<string>,
-): boolean => {
+const isRawDbObject = (rawObject: TSESTree.Expression): boolean => {
   const object = unwrapChain(rawObject);
   if (object.type === AST_NODE_TYPES.Identifier) {
-    return RAW_DB_IDENTIFIERS.has(object.name) || trackedDbNames.has(object.name);
+    return RAW_DB_IDENTIFIERS.has(object.name);
   }
   if (object.type === AST_NODE_TYPES.MemberExpression) {
-    return readMemberPropertyName(object) === 'db';
+    const propertyName = readMemberPropertyName(object);
+    return propertyName !== null && RAW_DB_IDENTIFIERS.has(propertyName);
   }
   return false;
 };
@@ -108,10 +108,93 @@ export const noRawDbRule = createRule<
       return {};
     }
 
-    const trackedDbNames = new Set<string>();
+    const aliasVariables = new Set<TSESLint.Scope.Variable>();
 
     const reportImport = (node: TSESTree.Node): void => {
       context.report({ node, messageId: 'noRawDbImport' });
+    };
+
+    const reportCall = (node: TSESTree.Node, method: string): void => {
+      context.report({ node, messageId: 'noRawDbCall', data: { method } });
+    };
+
+    const reportAliasReference = (identifier: TSESTree.Node): void => {
+      const parent = identifier.parent;
+      if (parent === undefined) {
+        return;
+      }
+      if (parent.type === AST_NODE_TYPES.MemberExpression && parent.object === identifier) {
+        const method = readMemberPropertyName(parent);
+        if (method !== null && RAW_DB_METHODS.has(method)) {
+          reportCall(parent, method);
+        }
+        return;
+      }
+      if (parent.type === AST_NODE_TYPES.VariableDeclarator && parent.init === identifier) {
+        bindPattern(parent, parent.id, true);
+        return;
+      }
+      if (parent.type === AST_NODE_TYPES.ExportSpecifier && parent.local === identifier) {
+        reportImport(parent);
+      }
+    };
+
+    const trackAlias = (declaration: TSESTree.Node, name: string): void => {
+      if (RAW_DB_IDENTIFIERS.has(name)) {
+        return;
+      }
+      for (const variable of context.sourceCode.getDeclaredVariables(declaration)) {
+        if (variable.name !== name || aliasVariables.has(variable)) {
+          continue;
+        }
+        aliasVariables.add(variable);
+        for (const reference of variable.references) {
+          reportAliasReference(reference.identifier);
+        }
+      }
+    };
+
+    const bindAlias = (
+      declarator: TSESTree.VariableDeclarator,
+      identifier: TSESTree.Identifier,
+    ): void => {
+      if (declarator.parent.parent?.type === AST_NODE_TYPES.ExportNamedDeclaration) {
+        reportImport(identifier);
+      }
+      trackAlias(declarator, identifier.name);
+    };
+
+    const bindPattern = (
+      declarator: TSESTree.VariableDeclarator,
+      pattern: TSESTree.Node,
+      valueIsRawDb: boolean,
+    ): void => {
+      const target = pattern.type === AST_NODE_TYPES.AssignmentPattern ? pattern.left : pattern;
+      if (target.type === AST_NODE_TYPES.Identifier) {
+        if (valueIsRawDb) {
+          bindAlias(declarator, target);
+        }
+        return;
+      }
+      if (target.type !== AST_NODE_TYPES.ObjectPattern) {
+        return;
+      }
+      for (const property of target.properties) {
+        if (property.type !== AST_NODE_TYPES.Property) {
+          continue;
+        }
+        const keyName = readPropertyKeyName(property);
+        if (keyName === null) {
+          continue;
+        }
+        if (valueIsRawDb) {
+          if (RAW_DB_METHODS.has(keyName)) {
+            reportCall(property, keyName);
+          }
+          continue;
+        }
+        bindPattern(declarator, property.value, RAW_DB_IDENTIFIERS.has(keyName));
+      }
     };
 
     return {
@@ -127,8 +210,8 @@ export const noRawDbRule = createRule<
             }
             const importedName = readModuleExportName(specifier.imported);
             if (importedName === 'db') {
-              trackedDbNames.add(specifier.local.name);
               reportImport(specifier);
+              trackAlias(specifier, specifier.local.name);
             } else if (importedName === 'drizzle' && DRIZZLE_SOURCE_PATTERN.test(source)) {
               reportImport(specifier);
             }
@@ -137,10 +220,10 @@ export const noRawDbRule = createRule<
               DB_CLIENT_SOURCE_PATTERN.test(source) ||
               (specifier.local.name === 'db' && DB_MODULE_PATTERN.test(source))
             ) {
-              trackedDbNames.add(specifier.local.name);
               reportImport(specifier);
+              trackAlias(specifier, specifier.local.name);
             }
-          } else if (DB_CLIENT_SOURCE_PATTERN.test(source) || DRIZZLE_SOURCE_PATTERN.test(source)) {
+          } else if (DB_CLIENT_SOURCE_PATTERN.test(source) || DRIZZLE_DRIVER_PATTERN.test(source)) {
             reportImport(specifier);
           }
         }
@@ -157,8 +240,10 @@ export const noRawDbRule = createRule<
           const localName = readModuleExportName(specifier.local);
           const exportsRawDb =
             source === null
-              ? RAW_DB_IDENTIFIERS.has(localName) || trackedDbNames.has(localName)
-              : localName === 'db' || DB_CLIENT_SOURCE_PATTERN.test(source);
+              ? RAW_DB_IDENTIFIERS.has(localName)
+              : localName === 'db' ||
+                (localName === 'default' && DB_CLIENT_SOURCE_PATTERN.test(source)) ||
+                (localName === 'drizzle' && DRIZZLE_DRIVER_PATTERN.test(source));
           if (exportsRawDb) {
             reportImport(specifier);
           }
@@ -168,7 +253,8 @@ export const noRawDbRule = createRule<
         if (node.exportKind === 'type') {
           return;
         }
-        if (DB_CLIENT_SOURCE_PATTERN.test(node.source.value)) {
+        const source = node.source.value;
+        if (DB_CLIENT_SOURCE_PATTERN.test(source) || DRIZZLE_DRIVER_PATTERN.test(source)) {
           reportImport(node);
         }
       },
@@ -176,44 +262,17 @@ export const noRawDbRule = createRule<
         if (node.init === null) {
           return;
         }
-        const initIsRawDb = isRawDbObject(node.init, trackedDbNames);
-        if (node.id.type === AST_NODE_TYPES.Identifier) {
-          if (initIsRawDb) {
-            trackedDbNames.add(node.id.name);
-          }
-          return;
-        }
-        if (node.id.type !== AST_NODE_TYPES.ObjectPattern) {
-          return;
-        }
-        for (const property of node.id.properties) {
-          if (property.type !== AST_NODE_TYPES.Property) {
-            continue;
-          }
-          const keyName = readPropertyKeyName(property);
-          if (keyName === null) {
-            continue;
-          }
-          if (initIsRawDb && RAW_DB_METHODS.has(keyName)) {
-            context.report({ node: property, messageId: 'noRawDbCall', data: { method: keyName } });
-          } else if (keyName === 'db' && property.value.type === AST_NODE_TYPES.Identifier) {
-            trackedDbNames.add(property.value.name);
-          }
-        }
+        bindPattern(node, node.id, isRawDbObject(node.init));
       },
       MemberExpression(node) {
         const method = readMemberPropertyName(node);
         if (method === null || !RAW_DB_METHODS.has(method)) {
           return;
         }
-        if (!isRawDbObject(node.object, trackedDbNames)) {
+        if (!isRawDbObject(node.object)) {
           return;
         }
-        context.report({
-          node,
-          messageId: 'noRawDbCall',
-          data: { method },
-        });
+        reportCall(node, method);
       },
     };
   },
