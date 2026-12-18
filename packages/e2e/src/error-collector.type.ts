@@ -4,7 +4,9 @@ const INVALID_HTTP_STATUS = 'HTTP ステータスコードは100以上999以下�
 const INVALID_REQUEST_METHOD = 'HTTP メソッドが不正です';
 const INVALID_REQUEST_URL = 'リクエスト URL が不正です';
 const INVALID_ALLOWANCE = '許可するサーバーエラー件数は1以上5以下の整数で指定してください';
-const INVALID_URL_FRAGMENT = '5xx を許可する URL の部分文字列を指定してください';
+const INVALID_PATH_PREFIX =
+  '5xx を許可するパスは / から始まるパスセグメントで指定してください（クエリ・末尾スラッシュ・ルートのみは不可）';
+const INVALID_ALLOWANCE_METHOD = '5xx を許可する HTTP メソッドは大文字の標準メソッドで指定してください';
 
 export const ConsoleErrorMessageSchema = z.string().brand<'ConsoleErrorMessage'>();
 
@@ -61,17 +63,26 @@ export const ServerErrorAllowanceSchema = z
 
 export type ServerErrorAllowance = z.infer<typeof ServerErrorAllowanceSchema>;
 
-export const ServerErrorUrlFragmentSchema = z
-  .string({ required_error: INVALID_URL_FRAGMENT, invalid_type_error: INVALID_URL_FRAGMENT })
-  .min(1, INVALID_URL_FRAGMENT)
-  .brand<'ServerErrorUrlFragment'>();
+export const MAX_TOTAL_SERVER_ERROR_ALLOWANCE = 5;
 
-export type ServerErrorUrlFragment = z.infer<typeof ServerErrorUrlFragmentSchema>;
+export const ServerErrorPathPrefixSchema = z
+  .string({ required_error: INVALID_PATH_PREFIX, invalid_type_error: INVALID_PATH_PREFIX })
+  .regex(/^(\/[^/?#\s]+)+$/, INVALID_PATH_PREFIX)
+  .brand<'ServerErrorPathPrefix'>();
+
+export type ServerErrorPathPrefix = z.infer<typeof ServerErrorPathPrefixSchema>;
+
+export const AllowanceRequestMethodSchema = z.enum(
+  ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'],
+  { errorMap: () => ({ message: INVALID_ALLOWANCE_METHOD }) },
+);
+
+export type AllowanceRequestMethod = z.infer<typeof AllowanceRequestMethodSchema>;
 
 export const ServerErrorAllowanceRuleSchema = z
   .object({
-    urlIncludes: ServerErrorUrlFragmentSchema,
-    method: RequestMethodSchema.optional(),
+    pathPrefix: ServerErrorPathPrefixSchema,
+    method: AllowanceRequestMethodSchema.optional(),
     count: ServerErrorAllowanceSchema.default(1),
   })
   .strict()
@@ -102,6 +113,7 @@ export type ErrorCollectorReport = {
   readonly pageErrors: readonly PageErrorMessage[];
   readonly serverErrors: readonly ServerErrorMessage[];
   readonly allowedServerErrors: readonly ServerErrorMessage[];
+  readonly allowanceOverflow: boolean;
   readonly disqualified: boolean;
 };
 

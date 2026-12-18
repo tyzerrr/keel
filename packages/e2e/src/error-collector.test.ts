@@ -23,6 +23,7 @@ describe('createErrorCollector', () => {
       pageErrors: [],
       serverErrors: [],
       allowedServerErrors: [],
+      allowanceOverflow: false,
       disqualified: false,
     });
   });
@@ -37,6 +38,7 @@ describe('createErrorCollector', () => {
       pageErrors: [],
       serverErrors: [],
       allowedServerErrors: [],
+      allowanceOverflow: false,
       disqualified: true,
     });
   });
@@ -51,6 +53,7 @@ describe('createErrorCollector', () => {
       pageErrors: ['TypeError: cannot read properties of undefined'],
       serverErrors: [],
       allowedServerErrors: [],
+      allowanceOverflow: false,
       disqualified: true,
     });
   });
@@ -69,6 +72,7 @@ describe('createErrorCollector', () => {
       pageErrors: ['null', 'undefined', 'boom', '{"code":500}', '10'],
       serverErrors: [],
       allowedServerErrors: [],
+      allowanceOverflow: false,
       disqualified: true,
     });
   });
@@ -94,6 +98,7 @@ describe('createErrorCollector', () => {
       pageErrors: [],
       serverErrors: [],
       allowedServerErrors: [],
+      allowanceOverflow: false,
       disqualified: false,
     });
   });
@@ -114,6 +119,7 @@ describe('createErrorCollector', () => {
         '600 GET http://127.0.0.1:3001/api/proxy',
       ],
       allowedServerErrors: [],
+      allowanceOverflow: false,
       disqualified: true,
     });
   });
@@ -121,7 +127,7 @@ describe('createErrorCollector', () => {
   it('許可ルールに一致する 5xx は件数以内なら allowedServerErrors に入り disqualified が false になる', () => {
     const collector = createErrorCollector();
 
-    collector.allowServerErrors(allowanceRule({ urlIncludes: '/api/external-sync', method: 'POST' }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/external-sync', method: 'POST' }));
     collector.recordResponse(
       observedResponse(502, 'POST', 'http://127.0.0.1:3001/api/external-sync'),
     );
@@ -131,6 +137,7 @@ describe('createErrorCollector', () => {
       pageErrors: [],
       serverErrors: [],
       allowedServerErrors: ['502 POST http://127.0.0.1:3001/api/external-sync'],
+      allowanceOverflow: false,
       disqualified: false,
     });
   });
@@ -138,7 +145,7 @@ describe('createErrorCollector', () => {
   it('許可ルールに一致しない別エンドポイントの 5xx は disqualified が true になる', () => {
     const collector = createErrorCollector();
 
-    collector.allowServerErrors(allowanceRule({ urlIncludes: '/api/external-sync' }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/external-sync' }));
     collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/invoices'));
 
     expect(collector.report()).toEqual({
@@ -146,6 +153,7 @@ describe('createErrorCollector', () => {
       pageErrors: [],
       serverErrors: ['500 GET http://127.0.0.1:3001/api/invoices'],
       allowedServerErrors: [],
+      allowanceOverflow: false,
       disqualified: true,
     });
   });
@@ -153,7 +161,7 @@ describe('createErrorCollector', () => {
   it('許可ルールのメソッドが異なる 5xx は許可されない', () => {
     const collector = createErrorCollector();
 
-    collector.allowServerErrors(allowanceRule({ urlIncludes: '/api/external-sync', method: 'POST' }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/external-sync', method: 'POST' }));
     collector.recordResponse(
       observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/external-sync'),
     );
@@ -167,7 +175,7 @@ describe('createErrorCollector', () => {
   it('許可件数を超えた一致 5xx は disqualified が true になる', () => {
     const collector = createErrorCollector();
 
-    collector.allowServerErrors(allowanceRule({ urlIncludes: '/api/items', count: 2 }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/items', count: 2 }));
     collector.recordResponse(observedResponse(500));
     collector.recordResponse(observedResponse(502));
 
@@ -183,6 +191,7 @@ describe('createErrorCollector', () => {
         '500 GET http://127.0.0.1:3001/api/items',
         '502 GET http://127.0.0.1:3001/api/items',
       ],
+      allowanceOverflow: false,
       disqualified: true,
     });
   });
@@ -191,7 +200,7 @@ describe('createErrorCollector', () => {
     const collector = createErrorCollector();
 
     collector.recordResponse(observedResponse(500));
-    collector.allowServerErrors(allowanceRule({ urlIncludes: '/api/items' }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/items' }));
 
     expect(collector.report().disqualified).toBe(false);
   });
@@ -199,10 +208,99 @@ describe('createErrorCollector', () => {
   it('サーバーエラーを許可していても console エラーがあれば disqualified が true になる', () => {
     const collector = createErrorCollector();
 
-    collector.allowServerErrors(allowanceRule({ urlIncludes: '/api/items', count: 5 }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/items', count: 5 }));
     collector.recordConsoleError(newConsoleErrorMessage('unexpected console error'));
 
     expect(collector.report().disqualified).toBe(true);
+  });
+
+  it('全ルールの許可件数の合計が 5 件を超えると 5xx がなくても disqualified が true になる', () => {
+    const collector = createErrorCollector();
+
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/a', count: 3 }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/b', count: 3 }));
+
+    expect(collector.report()).toEqual({
+      consoleErrors: [],
+      pageErrors: [],
+      serverErrors: [],
+      allowedServerErrors: [],
+      allowanceOverflow: true,
+      disqualified: true,
+    });
+  });
+
+  it('全ルールの許可件数の合計がちょうど 5 件なら超過扱いにしない', () => {
+    const collector = createErrorCollector();
+
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/a', count: 3 }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/b', count: 2 }));
+
+    expect(collector.report().allowanceOverflow).toBe(false);
+    expect(collector.report().disqualified).toBe(false);
+  });
+
+  it('クエリ文字列にだけ許可パスを含む 5xx は許可されない', () => {
+    const collector = createErrorCollector();
+
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/external-sync' }));
+    collector.recordResponse(
+      observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/invoices?return=/api/external-sync'),
+    );
+
+    expect(collector.report().serverErrors).toEqual([
+      '500 GET http://127.0.0.1:3001/api/invoices?return=/api/external-sync',
+    ]);
+    expect(collector.report().disqualified).toBe(true);
+  });
+
+  it('許可パスはセグメント単位で前方一致し、配下のパスとクエリ付きは許可するが接頭辞が同じ別パスは許可しない', () => {
+    const collector = createErrorCollector();
+
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/sync', count: 3 }));
+    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/sync/1'));
+    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/sync?x=1'));
+    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/syncer'));
+
+    expect(collector.report().allowedServerErrors).toEqual([
+      '500 GET http://127.0.0.1:3001/api/sync/1',
+      '500 GET http://127.0.0.1:3001/api/sync?x=1',
+    ]);
+    expect(collector.report().serverErrors).toEqual(['500 GET http://127.0.0.1:3001/api/syncer']);
+  });
+
+  it('URL として解釈できない 5xx は許可されない', () => {
+    const collector = createErrorCollector();
+
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/items' }));
+    collector.recordResponse(observedResponse(500, 'GET', '/api/items'));
+
+    expect(collector.report().serverErrors).toEqual(['500 GET /api/items']);
+    expect(collector.report().disqualified).toBe(true);
+  });
+
+  it('許可ルールの追加順に関係なく、より具体的なルールから消費する', () => {
+    const collector = createErrorCollector();
+
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api' }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/sync' }));
+    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/sync'));
+    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/other'));
+
+    expect(collector.report().serverErrors).toEqual([]);
+    expect(collector.report().disqualified).toBe(false);
+  });
+
+  it('同じパスではメソッド指定のあるルールから消費する', () => {
+    const collector = createErrorCollector();
+
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/sync' }));
+    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/sync', method: 'POST' }));
+    collector.recordResponse(observedResponse(500, 'POST', 'http://127.0.0.1:3001/api/sync'));
+    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/sync'));
+
+    expect(collector.report().serverErrors).toEqual([]);
+    expect(collector.report().disqualified).toBe(false);
   });
 
   it('report が返す配列はスナップショットであり後続の記録で変化しない', () => {
@@ -218,7 +316,7 @@ describe('createErrorCollector', () => {
 });
 
 describe('evaluateErrorCollectorReport', () => {
-  it('収集状態から許可ルールを先頭から消費して判定し、同じ状態には同じ結果を返す', () => {
+  it('収集状態から許可ルールを消費して判定し、同じ状態には同じ結果を返す', () => {
     const state = {
       consoleErrors: [],
       pageErrors: [],
@@ -226,7 +324,7 @@ describe('evaluateErrorCollectorReport', () => {
         observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/a'),
         observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/b'),
       ],
-      allowanceRules: [allowanceRule({ urlIncludes: '/api/a' })],
+      allowanceRules: [allowanceRule({ pathPrefix: '/api/a' })],
     };
 
     const first = evaluateErrorCollectorReport(state);
@@ -236,6 +334,7 @@ describe('evaluateErrorCollectorReport', () => {
       pageErrors: [],
       serverErrors: ['500 GET http://127.0.0.1:3001/api/b'],
       allowedServerErrors: ['500 GET http://127.0.0.1:3001/api/a'],
+      allowanceOverflow: false,
       disqualified: true,
     });
     expect(evaluateErrorCollectorReport(state)).toEqual(first);
@@ -244,15 +343,15 @@ describe('evaluateErrorCollectorReport', () => {
 
 describe('parseServerErrorAllowanceRule', () => {
   it('件数を省略すると 1 件として受け入れる', () => {
-    expect(parseServerErrorAllowanceRule({ urlIncludes: '/api/items' })).toEqual(
-      ok({ urlIncludes: '/api/items', count: 1 }),
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items' })).toEqual(
+      ok({ pathPrefix: '/api/items', count: 1 }),
     );
   });
 
   it('メソッドと上限 5 件までの件数を受け入れる', () => {
     expect(
-      parseServerErrorAllowanceRule({ urlIncludes: '/api/items', method: 'POST', count: 5 }),
-    ).toEqual(ok({ urlIncludes: '/api/items', method: 'POST', count: 5 }));
+      parseServerErrorAllowanceRule({ pathPrefix: '/api/items', method: 'POST', count: 5 }),
+    ).toEqual(ok({ pathPrefix: '/api/items', method: 'POST', count: 5 }));
   });
 
   it('0 件・6 件以上・小数の件数は拒否する', () => {
@@ -260,29 +359,52 @@ describe('parseServerErrorAllowanceRule', () => {
       newInvalidArgumentError('許可するサーバーエラー件数は1以上5以下の整数で指定してください'),
     );
 
-    expect(parseServerErrorAllowanceRule({ urlIncludes: '/api/items', count: 0 })).toEqual(
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items', count: 0 })).toEqual(
       invalidAllowance,
     );
-    expect(parseServerErrorAllowanceRule({ urlIncludes: '/api/items', count: 6 })).toEqual(
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items', count: 6 })).toEqual(
       invalidAllowance,
     );
-    expect(parseServerErrorAllowanceRule({ urlIncludes: '/api/items', count: 1.5 })).toEqual(
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items', count: 1.5 })).toEqual(
       invalidAllowance,
     );
   });
 
-  it('対象 URL の指定がない、または空文字なら拒否する', () => {
+  it('対象パスの指定がない、空文字、/ から始まらない、ルートのみ、末尾スラッシュ、クエリ付きなら拒否する', () => {
     const invalidUrlFragment = err(
-      newInvalidArgumentError('5xx を許可する URL の部分文字列を指定してください'),
+      newInvalidArgumentError('5xx を許可するパスは / から始まるパスセグメントで指定してください（クエリ・末尾スラッシュ・ルートのみは不可）'),
     );
 
     expect(parseServerErrorAllowanceRule({ count: 1 })).toEqual(invalidUrlFragment);
-    expect(parseServerErrorAllowanceRule({ urlIncludes: '' })).toEqual(invalidUrlFragment);
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '' })).toEqual(invalidUrlFragment);
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/' })).toEqual(invalidUrlFragment);
+    expect(parseServerErrorAllowanceRule({ pathPrefix: 'http' })).toEqual(invalidUrlFragment);
+    expect(parseServerErrorAllowanceRule({ pathPrefix: 'api/items' })).toEqual(invalidUrlFragment);
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items/' })).toEqual(
+      invalidUrlFragment,
+    );
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api?x=1' })).toEqual(invalidUrlFragment);
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api//items' })).toEqual(
+      invalidUrlFragment,
+    );
+  });
+
+  it('小文字や未知の HTTP メソッドは拒否する', () => {
+    const invalidMethod = err(
+      newInvalidArgumentError('5xx を許可する HTTP メソッドは大文字の標準メソッドで指定してください'),
+    );
+
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/sync', method: 'post' })).toEqual(
+      invalidMethod,
+    );
+    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/sync', method: 'FETCH' })).toEqual(
+      invalidMethod,
+    );
   });
 
   it('未知のプロパティを含む入力は拒否する', () => {
     expect(
-      parseServerErrorAllowanceRule({ urlIncludes: '/api/items', path: '/api' }).isErr(),
+      parseServerErrorAllowanceRule({ pathPrefix: '/api/items', urlIncludes: '/api' }).isErr(),
     ).toBe(true);
   });
 });

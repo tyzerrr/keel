@@ -2,6 +2,7 @@ import { validate, type InvalidArgumentError } from '@keel/runtime';
 import { Result } from 'neverthrow';
 import { z } from 'zod';
 import {
+  MAX_TOTAL_SERVER_ERROR_ALLOWANCE,
   ConsoleErrorMessageSchema,
   ErrorLikeSchema,
   ObservedResponseSchema,
@@ -76,17 +77,34 @@ const newServerErrorMessage = (response: ObservedResponse): ServerErrorMessage =
 
 const isServerError = (response: ObservedResponse): boolean => response.status >= 500;
 
+const matchesPathPrefix = (url: string, prefix: string): boolean => {
+  const pathname = URL.parse(url)?.pathname;
+  return pathname !== undefined && (pathname === prefix || pathname.startsWith(`${prefix}/`));
+};
+
 const matchesAllowance = (
   response: ObservedResponse,
   rule: ServerErrorAllowanceRule,
 ): boolean =>
-  response.url.includes(rule.urlIncludes) &&
+  matchesPathPrefix(response.url, rule.pathPrefix) &&
   (rule.method === undefined || rule.method === response.method);
+
+const compareSpecificity = (
+  left: ServerErrorAllowanceRule,
+  right: ServerErrorAllowanceRule,
+): number =>
+  right.pathPrefix.length - left.pathPrefix.length ||
+  Number(right.method !== undefined) - Number(left.method !== undefined);
 
 const expandAllowanceSlots = (
   rules: readonly ServerErrorAllowanceRule[],
 ): readonly ServerErrorAllowanceRule[] =>
-  rules.flatMap((rule) => Array.from({ length: rule.count }, () => rule));
+  [...rules]
+    .sort(compareSpecificity)
+    .flatMap((rule) => Array.from({ length: rule.count }, () => rule));
+
+const totalAllowance = (rules: readonly ServerErrorAllowanceRule[]): number =>
+  rules.reduce((sum, rule) => sum + rule.count, 0);
 
 const classifyServerError = (
   classification: ServerErrorClassification,
@@ -118,13 +136,19 @@ export const evaluateErrorCollectorReport = (
       serverErrors: [],
     },
   );
+  const allowanceOverflow =
+    totalAllowance(state.allowanceRules) > MAX_TOTAL_SERVER_ERROR_ALLOWANCE;
   return {
     consoleErrors: state.consoleErrors,
     pageErrors: state.pageErrors,
     serverErrors,
     allowedServerErrors,
+    allowanceOverflow,
     disqualified:
-      state.consoleErrors.length > 0 || state.pageErrors.length > 0 || serverErrors.length > 0,
+      allowanceOverflow ||
+      state.consoleErrors.length > 0 ||
+      state.pageErrors.length > 0 ||
+      serverErrors.length > 0,
   };
 };
 
