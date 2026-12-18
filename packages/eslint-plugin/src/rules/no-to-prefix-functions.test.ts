@@ -43,6 +43,31 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
       options: [{ allow: ['toHttpResponse'] }],
       code: 'export const toHttpResponse = (error: unknown) => ({ status: 500, body: error });',
     },
+    {
+      name: '関数ではない値の別名 export は許可される',
+      filename: '/repo/packages/runtime/src/mail.ts',
+      code: "const address = 'a@b.com'; export { address as toAddress };",
+    },
+    {
+      name: '同名のまま再 export する関数は宣言側でのみ判定される',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'const makeDto = (x: unknown) => x; export { makeDto };',
+    },
+    {
+      name: '関数ではない値を参照する toXxx 変数は許可される',
+      filename: '/repo/packages/runtime/src/mail.ts',
+      code: "const address = 'a@b.com'; export const toAddress = address;",
+    },
+    {
+      name: 'toJSON / toString / toLocaleString の標準プロトコルメソッドは許可される',
+      filename: '/repo/packages/runtime/src/money.ts',
+      code: "export const money = { toJSON() { return {}; }, toString: () => 'x', toLocaleString: function toLocaleString() { return 'y'; } };",
+    },
+    {
+      name: '関数ではない値を持つ toXxx プロパティは許可される',
+      filename: '/repo/packages/runtime/src/mail.ts',
+      code: "export const mail = { toAddress: 'a@b.com' };",
+    },
   ],
   invalid: [
     {
@@ -74,6 +99,58 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
       filename: '/repo/packages/runtime/src/invoice.ts',
       code: 'export const run = () => { const toLabel = (id: string) => id; return toLabel("a"); };',
       errors: [{ messageId: 'noToPrefix', data: { name: 'toLabel' } }],
+    },
+    {
+      name: '関数の別名 export で toXxx 名を公開するとエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'const makeDto = (x: unknown) => x; export { makeDto as toDto };',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: '関数宣言の別名 export もエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'function makeRow(x: unknown) { return x; } export { makeRow as toRow };',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toRow' } }],
+    },
+    {
+      name: '関数変数を toXxx 名へ再束縛するとエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'const makeDto = (x: unknown) => x; export const toDto = makeDto;',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: 'オブジェクトの toXxx メソッドと関数プロパティはエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'const makeDto = (x: unknown) => x; export const invoiceMapper = { toDto: (x: unknown) => x, toRow(x: unknown) { return x; }, toLine: makeDto };',
+      errors: [
+        { messageId: 'noToPrefix', data: { name: 'toDto' } },
+        { messageId: 'noToPrefix', data: { name: 'toRow' } },
+        { messageId: 'noToPrefix', data: { name: 'toLine' } },
+      ],
+    },
+    {
+      name: '名前付き関数式の toXxx 名はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'export const mapper = function toDto(x: unknown) { return x; };',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: '変数名と同名の名前付き関数式は 1 件だけ報告される',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'export const toDto = function toDto(x: unknown) { return x; };',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: 'プロパティ名と同名の名前付き関数式は 1 件だけ報告される',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'export const mapper = { toDto: function toDto(x: unknown) { return x; } };',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: '条件式で選ばれる関数の toXxx 変数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'export const pick = (flag: boolean) => { const toDto = flag ? (x: unknown) => x : (x: unknown) => [x]; return toDto; };',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
     },
   ],
 });
