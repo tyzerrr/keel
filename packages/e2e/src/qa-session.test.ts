@@ -235,13 +235,13 @@ describe('newQaSessionCookies', () => {
     ]);
   });
 
-  it('IPv6 のベース URL では角括弧を除いたホスト名をドメインにする', () => {
+  it('IPv6 のベース URL ではブラウザが受理する角括弧付きホスト名をドメインにする', () => {
     const baseUrl = parseQaBaseUrl('http://[::1]:5173')._unsafeUnwrap();
 
     expect(newQaSessionCookies(DEFAULT_QA_SESSION, baseUrl).map((cookie) => cookie.domain)).toEqual([
-      '::1',
-      '::1',
-      '::1',
+      '[::1]',
+      '[::1]',
+      '[::1]',
     ]);
   });
 });

@@ -43,7 +43,7 @@ export const newQaSessionCookies = (
   baseUrl: QaBaseUrl = DEFAULT_QA_BASE_URL,
 ): QaSessionCookies => {
   const url = new URL(baseUrl);
-  const domain = QaCookieDomainSchema.parse(url.hostname.replace(/^\[(.*)\]$/, '$1'));
+  const domain = QaCookieDomainSchema.parse(url.hostname);
   const secure = url.protocol === 'https:';
   return [
     {
