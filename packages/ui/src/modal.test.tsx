@@ -140,6 +140,29 @@ describe('Modal', () => {
     expect(document.activeElement).toBe(confirmButton);
   });
 
+  it('モーダル本文をクリックした後の Shift+Tab と Tab でも背面へ抜けない', async () => {
+    const user = userEvent.setup();
+    render(
+      <ModalWithTrigger open onClose={vi.fn()}>
+        <p>内容</p>
+        <Button testId="invoice.delete-modal.confirm-btn">削除する</Button>
+      </ModalWithTrigger>,
+    );
+    const dialog = screen.getByTestId('invoice.delete-modal');
+    const closeButton = screen.getByTestId('invoice.delete-modal.close-btn');
+    const confirmButton = screen.getByTestId('invoice.delete-modal.confirm-btn');
+
+    await user.click(screen.getByText('内容'));
+    expect(document.activeElement).toBe(dialog);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(confirmButton);
+
+    await user.click(screen.getByText('内容'));
+    expect(document.activeElement).toBe(dialog);
+    await user.tab();
+    expect(document.activeElement).toBe(closeButton);
+  });
+
   it('閉じたときに開く前にフォーカスしていた要素へフォーカスを戻す', () => {
     const { rerender } = render(
       <ModalWithTrigger open={false} onClose={vi.fn()}>

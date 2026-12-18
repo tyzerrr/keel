@@ -15,7 +15,7 @@ const trapTabFocus = (event: KeyboardEvent, dialog: HTMLElement) => {
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   const active = document.activeElement;
-  const outside = !dialog.contains(active);
+  const outside = active === dialog || !dialog.contains(active);
   if (first === undefined || last === undefined) {
     event.preventDefault();
     dialog.focus();
