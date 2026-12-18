@@ -73,6 +73,21 @@ ruleTester.run('no-physical-delete', noPhysicalDeleteRule, {
       code: 'items.forEach((t) => t.delete(key));',
     },
     {
+      name: '先行する transaction の引数名と同名の別スコープ引数の delete は許可される',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const run = () => db.transaction(async (t) => t.update(x)); const f = (ids) => ids.forEach((t) => t.delete(1));',
+    },
+    {
+      name: '別関数で DB ハンドル由来になった変数名と同名のローカル変数の delete は許可される',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: 'const g = () => { const conn = ctx.db; return conn; }; const h = () => { const conn = createCache(); conn.delete(key); };',
+    },
+    {
+      name: 'SQL 文字列リテラル内の TRUNCATE や DELETE FROM は許可される',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "sql`SELECT * FROM audit_logs WHERE action = 'TRUNCATE' OR action = 'DELETE FROM'`;",
+    },
+    {
       name: 'DELETE FROM を含まない sql.raw や db.execute は許可される',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
       code: "sql.raw(`SELECT * FROM ${table}`); db.execute('SELECT 1');",
@@ -111,6 +126,14 @@ ruleTester.run('no-physical-delete', noPhysicalDeleteRule, {
       name: 'sql タグ付きテンプレート内の DELETE FROM はエラーになる',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
       code: 'sql`DELETE FROM invoices WHERE id = ${id}`;',
+      errors: [
+        { messageId: 'noRawSqlDelete' },
+      ],
+    },
+    {
+      name: '文字列リテラルの値を含む DELETE FROM もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "sql`DELETE FROM audit_logs WHERE action = 'TRUNCATE' AND note = '${note}'`;",
       errors: [{ messageId: 'noRawSqlDelete' }],
     },
     {
