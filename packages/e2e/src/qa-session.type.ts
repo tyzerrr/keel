@@ -6,10 +6,12 @@ const INVALID_QA_BASE_URL = 'ベース URL が不正です';
 const INVALID_QA_BASE_URL_PROTOCOL = 'ベース URL は http または https で指定してください';
 const INVALID_QA_COOKIE_DOMAIN = 'Cookie ドメインが不正です';
 const INVALID_QA_COOKIE_PATH = 'Cookie パスが不正です';
+const INVALID_QA_SESSION_KEYS = 'QA セッションに未知の項目が含まれています';
+const QA_ROLE_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 export const QaRoleSchema = z
   .string({ invalid_type_error: INVALID_QA_ROLE })
-  .min(1, INVALID_QA_ROLE)
+  .regex(QA_ROLE_TOKEN_PATTERN, INVALID_QA_ROLE)
   .brand<'QaRole'>();
 
 export type QaRole = z.infer<typeof QaRoleSchema>;
@@ -36,16 +38,30 @@ export const QaCookiePathSchema = z
 
 export type QaCookiePath = z.infer<typeof QaCookiePathSchema>;
 
-export type QaCookieName = 'keel_qa_tenant' | 'keel_qa_role' | 'keel_qa_user';
-
-export type QaCookieValue = TenantId | QaRole | UserId;
-
-export type QaSessionCookie = {
-  readonly name: QaCookieName;
-  readonly value: QaCookieValue;
+type QaCookieBase = {
   readonly domain: QaCookieDomain;
   readonly path: QaCookiePath;
+  readonly secure: boolean;
 };
+
+export type QaTenantCookie = QaCookieBase & {
+  readonly name: 'keel_qa_tenant';
+  readonly value: TenantId;
+};
+
+export type QaRoleCookie = QaCookieBase & {
+  readonly name: 'keel_qa_role';
+  readonly value: QaRole;
+};
+
+export type QaUserCookie = QaCookieBase & {
+  readonly name: 'keel_qa_user';
+  readonly value: UserId;
+};
+
+export type QaSessionCookie = QaTenantCookie | QaRoleCookie | QaUserCookie;
+
+export type QaSessionCookies = readonly [QaTenantCookie, QaRoleCookie, QaUserCookie];
 
 export type QaSessionHeaders = {
   readonly 'x-keel-tenant-id': TenantId;
@@ -65,10 +81,16 @@ export const QaSessionSchema = z
     role: QaRoleSchema,
     userId: UserIdSchema.optional(),
   })
-  .transform(
-    (input): QaSession => ({
-      tenantId: input.tenantId,
-      role: input.role,
-      userId: input.userId ?? UserIdSchema.parse(`user-${input.role}-${input.tenantId}`),
+  .strict(INVALID_QA_SESSION_KEYS)
+  .transform((input) => ({
+    tenantId: input.tenantId,
+    role: input.role,
+    userId: input.userId ?? `user-${input.role}-${input.tenantId}`,
+  }))
+  .pipe(
+    z.object({
+      tenantId: TenantIdSchema,
+      role: QaRoleSchema,
+      userId: UserIdSchema,
     }),
   );

@@ -10,7 +10,7 @@ import {
   type QaCookiePath,
   type QaRole,
   type QaSession,
-  type QaSessionCookie,
+  type QaSessionCookies,
   type QaSessionHeaders,
 } from './qa-session.type.js';
 
@@ -41,26 +41,31 @@ export const newQaSessionHeaders = (session: QaSession): QaSessionHeaders => ({
 export const newQaSessionCookies = (
   session: QaSession,
   baseUrl: QaBaseUrl = DEFAULT_QA_BASE_URL,
-): readonly QaSessionCookie[] => {
-  const domain = QaCookieDomainSchema.parse(new URL(baseUrl).hostname);
+): QaSessionCookies => {
+  const url = new URL(baseUrl);
+  const domain = QaCookieDomainSchema.parse(url.hostname.replace(/^\[(.*)\]$/, '$1'));
+  const secure = url.protocol === 'https:';
   return [
     {
       name: 'keel_qa_tenant',
       value: session.tenantId,
       domain,
       path: COOKIE_ROOT_PATH,
+      secure,
     },
     {
       name: 'keel_qa_role',
       value: session.role,
       domain,
       path: COOKIE_ROOT_PATH,
+      secure,
     },
     {
       name: 'keel_qa_user',
       value: session.userId,
       domain,
       path: COOKIE_ROOT_PATH,
+      secure,
     },
   ];
 };

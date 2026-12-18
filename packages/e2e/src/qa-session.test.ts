@@ -10,7 +10,13 @@ import {
   parseQaRole,
   parseQaSession,
 } from './qa-session.js';
-import type { QaRole, QaSession } from './qa-session.type.js';
+import type {
+  QaCookieDomain,
+  QaCookiePath,
+  QaRole,
+  QaSession,
+  QaSessionCookie,
+} from './qa-session.type.js';
 
 describe('parseQaSession', () => {
   it('tenantId・role・userId が揃っている場合はそのまま QaSession を返す', () => {
@@ -56,6 +62,18 @@ describe('parseQaSession', () => {
     );
   });
 
+  it('未知のキーを含む場合は既定ユーザーへ補完せず InvalidArgumentError を返す', () => {
+    expect(parseQaSession({ tenantId: 'tenant-a', role: 'admin', userid: 'user-99' })).toEqual(
+      err(newInvalidArgumentError('QA セッションに未知の項目が含まれています')),
+    );
+  });
+
+  it('role にヘッダ不正文字を含む場合は InvalidArgumentError を返す', () => {
+    expect(parseQaSession({ tenantId: 'tenant-a', role: 'admin\r\nx-injected: 1' })).toEqual(
+      err(newInvalidArgumentError('ロールが不正です')),
+    );
+  });
+
   it('userId が空文字の場合は補完せず InvalidArgumentError を返す', () => {
     expect(parseQaSession({ tenantId: 'tenant-a', role: 'admin', userId: '' })).toEqual(
       err(newInvalidArgumentError('ユーザー ID が不正です')),
@@ -68,6 +86,20 @@ describe('QaSession 型制約', () => {
     expectTypeOf<TenantId>().not.toExtend<UserId>();
     expectTypeOf<TenantId>().not.toExtend<QaRole>();
     expectTypeOf<UserId>().not.toExtend<QaRole>();
+  });
+
+  it('Cookie 名と値の組み合わせを取り違えられない', () => {
+    expectTypeOf<{
+      name: 'keel_qa_tenant';
+      value: QaRole;
+      domain: QaCookieDomain;
+      path: QaCookiePath;
+      secure: boolean;
+    }>().not.toExtend<QaSessionCookie>();
+  });
+
+  it('newQaSessionCookies は 3 種の Cookie を固定長タプルで返す', () => {
+    expectTypeOf(newQaSessionCookies).returns.toHaveProperty('length').toEqualTypeOf<3>();
   });
 
   it('素の文字列オブジェクトは QaSession に代入できない', () => {
@@ -93,6 +125,17 @@ describe('parseQaRole', () => {
   it('空文字からは作れない', () => {
     expect(parseQaRole('')).toEqual(err(newInvalidArgumentError('ロールが不正です')));
   });
+
+  it('英数字・ハイフン・アンダースコアのロールを受け入れる', () => {
+    expect(parseQaRole('billing_admin-2')).toEqual(ok('billing_admin-2'));
+  });
+
+  it.each(['   ', 'admin\r\nbad', 'admin; Path=/', ' admin', '-admin'])(
+    'ヘッダや Cookie に載せられない %j からは作れない',
+    (value) => {
+      expect(parseQaRole(value)).toEqual(err(newInvalidArgumentError('ロールが不正です')));
+    },
+  );
 });
 
 describe('parseQaBaseUrl', () => {
@@ -146,18 +189,21 @@ describe('newQaSessionCookies', () => {
         value: 'tenant-b',
         domain: 'staging.example.com',
         path: '/',
+        secure: true,
       },
       {
         name: 'keel_qa_role',
         value: 'viewer',
         domain: 'staging.example.com',
         path: '/',
+        secure: true,
       },
       {
         name: 'keel_qa_user',
         value: 'user-viewer-tenant-b',
         domain: 'staging.example.com',
         path: '/',
+        secure: true,
       },
     ]);
   });
@@ -170,19 +216,32 @@ describe('newQaSessionCookies', () => {
         value: 'tenant-a',
         domain: '127.0.0.1',
         path: '/',
+        secure: false,
       },
       {
         name: 'keel_qa_role',
         value: 'admin',
         domain: '127.0.0.1',
         path: '/',
+        secure: false,
       },
       {
         name: 'keel_qa_user',
         value: 'user-admin-tenant-a',
         domain: '127.0.0.1',
         path: '/',
+        secure: false,
       },
+    ]);
+  });
+
+  it('IPv6 のベース URL では角括弧を除いたホスト名をドメインにする', () => {
+    const baseUrl = parseQaBaseUrl('http://[::1]:5173')._unsafeUnwrap();
+
+    expect(newQaSessionCookies(DEFAULT_QA_SESSION, baseUrl).map((cookie) => cookie.domain)).toEqual([
+      '::1',
+      '::1',
+      '::1',
     ]);
   });
 });
