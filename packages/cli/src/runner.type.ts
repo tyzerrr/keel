@@ -1,3 +1,4 @@
+import type { InvalidArgumentError } from '@keel/runtime';
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
 
@@ -29,16 +30,29 @@ export const ProcessOutputSchema = z.string().brand<'ProcessOutput'>();
 
 export type ProcessOutput = z.infer<typeof ProcessOutputSchema>;
 
+export const TimeoutMsSchema = z.number().int().positive().brand<'TimeoutMs'>();
+
+export type TimeoutMs = z.infer<typeof TimeoutMsSchema>;
+
+const checkResultFields = {
+  name: CheckNameSchema,
+  durationMs: DurationMsSchema,
+  exitCode: ExitCodeSchema,
+  stdout: ProcessOutputSchema,
+  stderr: ProcessOutputSchema,
+};
+
 export const CheckResultSchema = z
-  .object({
-    name: CheckNameSchema,
-    ok: z.boolean(),
-    skipped: z.boolean().optional(),
-    durationMs: DurationMsSchema,
-    exitCode: ExitCodeSchema,
-    stdout: ProcessOutputSchema,
-    stderr: ProcessOutputSchema,
-  })
+  .discriminatedUnion('status', [
+    z.object({ status: z.literal('passed'), ok: z.literal(true), ...checkResultFields }),
+    z.object({
+      status: z.literal('skipped'),
+      ok: z.literal(true),
+      skipped: z.literal(true),
+      ...checkResultFields,
+    }),
+    z.object({ status: z.literal('failed'), ok: z.literal(false), ...checkResultFields }),
+  ])
   .readonly();
 
 export type CheckResult = z.infer<typeof CheckResultSchema>;
@@ -49,9 +63,12 @@ export const ExecParamsSchema = z
     command: CommandNameSchema,
     args: z.array(CommandArgSchema).readonly(),
     cwd: DirectoryPathSchema,
+    timeoutMs: TimeoutMsSchema.default(300_000),
   })
   .readonly();
 
 export type ExecParams = z.infer<typeof ExecParamsSchema>;
 
-export type ExecRunner = (params: ExecParams) => ResultAsync<CheckResult, never>;
+export type ExecParamsInput = z.input<typeof ExecParamsSchema>;
+
+export type ExecRunner = (params: ExecParams) => ResultAsync<CheckResult, InvalidArgumentError>;
