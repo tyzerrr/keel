@@ -1,0 +1,15 @@
+ls:
+  apps/api/src:
+    .ts: kebab-case
+  apps/web/src/features:
+    .ts: kebab-case
+    .tsx: PascalCase | kebab-case
+  packages/shared/src:
+    .ts: kebab-case
+
+ignore:
+  - node_modules
+  - dist
+  - .git
+  - apps/web/src/routes
+  - apps/web/src/routeTree.gen.ts
