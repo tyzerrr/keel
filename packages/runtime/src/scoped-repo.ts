@@ -4,6 +4,7 @@ import {
   eq,
   getTableColumns,
   isNull,
+  sql,
   type ExtractTablesWithRelations,
   type SQL,
   type TablesRelationalConfig,
@@ -41,9 +42,18 @@ const UNAVAILABLE_ERROR_CODES = new Set([
 
 const DEFAULT_PAGINATION = PaginationQuerySchema.parse({});
 
-const extractDatabaseErrorCode = (cause: unknown): string | undefined => {
+const MAX_ERROR_CAUSE_DEPTH = 5;
+
+const extractDatabaseErrorCode = (
+  cause: unknown,
+  remainingDepth: number = MAX_ERROR_CAUSE_DEPTH,
+): string | undefined => {
   const parsed = DatabaseErrorCauseSchema.safeParse(cause);
-  return parsed.success ? (parsed.data.code ?? parsed.data.cause?.code) : undefined;
+  return remainingDepth <= 0 || !parsed.success
+    ? undefined
+    : typeof parsed.data.code === 'string'
+      ? parsed.data.code
+      : extractDatabaseErrorCode(parsed.data.cause, remainingDepth - 1);
 };
 
 const isUnavailableErrorCode = (code: string): boolean =>
@@ -70,7 +80,11 @@ export const createScopedRepo = <
   const columns: ScopedTableColumns<TTable> = getTableColumns(table);
 
   const scopedWhere = (...extra: readonly (SQL | undefined)[]): SQL | undefined =>
-    and(eq(table.tenantId, ctx.tenantId), isNull(table.deletedAt), ...extra);
+    and(
+      eq(table.tenantId, ctx.tenantId),
+      isNull(table.deletedAt),
+      ...extra.map((condition) => (condition === undefined ? undefined : sql`(${condition})`)),
+    );
 
   const findById: ScopedRepo<ScopedRepoRow<TTable>>['findById'] = (id: RecordId) =>
     ResultAsync.fromPromise(

@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { asc, desc, eq } from 'drizzle-orm';
+import { asc, desc, eq, sql } from 'drizzle-orm';
 import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
@@ -65,6 +65,27 @@ describe('mapDatabaseError', () => {
     const wrapped = new Error('query failed', { cause: { code: '57P01' } });
 
     expect(mapDatabaseError(wrapped)).toEqual(newUnavailableError());
+  });
+
+  it('cause が null や文字列でもトップレベルのエラーコードで Unavailable に変換する', () => {
+    expect(mapDatabaseError({ code: 'ECONNRESET', cause: null })).toEqual(newUnavailableError());
+    expect(mapDatabaseError({ code: '57P01', cause: 'terminated' })).toEqual(newUnavailableError());
+  });
+
+  it('多段にラップされた cause のエラーコードも読み取って Unavailable に変換する', () => {
+    const nested = new Error('drizzle', {
+      cause: new Error('pool', { cause: { code: 'ECONNREFUSED' } }),
+    });
+
+    expect(mapDatabaseError(nested)).toEqual(newUnavailableError());
+  });
+
+  it('循環した cause チェーンは打ち切って Internal に変換する', () => {
+    const first = new Error('first');
+    const second = new Error('second', { cause: first });
+    Object.defineProperty(first, 'cause', { value: second });
+
+    expect(mapDatabaseError(first)).toEqual(newInternalError(first));
   });
 
   it('その他のエラーや非オブジェクトの原因は Internal に変換し原因を保持する', () => {
@@ -196,6 +217,20 @@ describe('createScopedRepo (読み取り)', () => {
 
       expect(rows).toEqual([]);
     });
+
+    it('括弧なしの OR を含む where でも別テナント行と論理削除行を返さない', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const rows = (
+        await repoA.findMany({
+          where: sql`${invoicesTable.amount} = 1000 OR ${invoicesTable.amount} >= 5000`,
+          orderBy: [asc(invoicesTable.amount)],
+        })
+      )._unsafeUnwrap();
+
+      expect(rows.map((row) => row.id)).toEqual([ID_TENANT_A_1]);
+    });
   });
 
   describe('count', () => {
@@ -216,6 +251,17 @@ describe('createScopedRepo (読み取り)', () => {
 
       expect(total).toBe(1);
     });
+
+    it('括弧なしの OR を含む where でも別テナント行と論理削除行を数えない', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const total = (
+        await repoA.count(sql`${invoicesTable.amount} = 1000 OR ${invoicesTable.amount} >= 5000`)
+      )._unsafeUnwrap();
+
+      expect(total).toBe(1);
+    });
   });
 
   describe('DB 障害時のエラーハンドリング', () => {
@@ -228,9 +274,9 @@ describe('createScopedRepo (読み取り)', () => {
       const many = await repoA.findMany();
       const total = await repoA.count();
 
-      expect(byId.isErr()).toBe(true);
-      expect(many.isErr()).toBe(true);
-      expect(total.isErr()).toBe(true);
+      expect(byId._unsafeUnwrapErr().kind).toBe('Internal');
+      expect(many._unsafeUnwrapErr().kind).toBe('Internal');
+      expect(total._unsafeUnwrapErr().kind).toBe('Internal');
     });
   });
 });

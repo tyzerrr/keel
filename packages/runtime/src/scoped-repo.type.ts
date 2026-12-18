@@ -8,12 +8,8 @@ import type { PaginationQuery, TotalCount } from './pagination.type.js';
 import type { KeelTable, RecordId } from './table.type.js';
 
 export const DatabaseErrorCauseSchema = z.object({
-  code: z.string().optional(),
-  cause: z
-    .object({
-      code: z.string().optional(),
-    })
-    .optional(),
+  code: z.unknown().optional(),
+  cause: z.unknown().optional(),
 });
 
 export type ScopedRepoDb<
