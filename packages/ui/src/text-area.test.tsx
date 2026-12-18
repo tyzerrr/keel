@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { TextArea } from './text-area.js';
@@ -89,6 +90,17 @@ describe('TextArea', () => {
     expect(alert.id).toBe(`${textarea.id}-error`);
   });
 
+  it('空白を含む id が指定されたときは自動生成 id で aria-describedby を関連付ける', () => {
+    render(<TextArea testId="invoice.note" id="memo field" label="備考" error="必須項目です" />);
+
+    const textarea = screen.getByRole('textbox', { name: '備考' });
+    const alert = screen.getByRole('alert');
+
+    expect(textarea.id).not.toMatch(/\s/);
+    expect(textarea.getAttribute('aria-describedby')).toBe(alert.id);
+    expect(alert.id).toBe(`${textarea.id}-error`);
+  });
+
   it('error が空白のみのときはエラー状態にしない', () => {
     render(<TextArea testId="invoice.note" label="備考" error="   " />);
 
@@ -124,5 +136,23 @@ describe('TextArea', () => {
       readonly label: string;
       readonly 'data-testid': string;
     }>().not.toExtend<TextAreaProps>();
+  });
+
+  it('空になり得る配列を error に渡すことを型で拒否し、要素は受け付ける', () => {
+    expectTypeOf<{
+      readonly testId: 'invoice.note';
+      readonly label: string;
+      readonly error: readonly never[];
+    }>().not.toExtend<TextAreaProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.note';
+      readonly label: string;
+      readonly error: readonly ReactElement[];
+    }>().not.toExtend<TextAreaProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.note';
+      readonly label: string;
+      readonly error: ReactElement;
+    }>().toExtend<TextAreaProps>();
   });
 });

@@ -3,7 +3,7 @@ import type { TestIdProps } from './test-id.type.js';
 
 export type TextAreaLabel = Exclude<ReactNode, null | undefined | boolean>;
 
-export type TextAreaErrorContent = Exclude<ReactNode, boolean>;
+export type TextAreaErrorContent = Exclude<ReactNode, boolean | Iterable<ReactNode>> | string;
 
 export type TextAreaProps = TestIdProps &
   Omit<ComponentProps<'textarea'>, 'children'> & {

@@ -4,9 +4,12 @@ import type { TextAreaErrorContent, TextAreaProps } from './text-area.type.js';
 const isRenderableError = (error: TextAreaErrorContent | undefined): boolean =>
   typeof error === 'string' ? error.trim().length > 0 : error !== undefined && error !== null;
 
+const isUsableId = (id: string | undefined): id is string =>
+  id !== undefined && id.length > 0 && !/\s/.test(id);
+
 export const TextArea = ({ testId, label, error, id, className, ...rest }: TextAreaProps) => {
   const generatedId = useId();
-  const inputId = id !== undefined && id.trim().length > 0 ? id : generatedId;
+  const inputId = isUsableId(id) ? id : generatedId;
   const hasError = isRenderableError(error);
   const errorId = `${inputId}-error`;
   const describedBy = hasError
