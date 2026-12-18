@@ -184,6 +184,31 @@ export const Header = () => <header testId="header" />;
     expect(extractOk(cwd).map((entry) => entry.id)).toEqual(['invoice.list']);
   });
 
+  it('対になる lazy ルートのコンポーネントから到達できる testId も抽出する', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/invoices.tsx': `
+export const Route = createFileRoute('/invoices')({
+  staticData: {
+    featureId: 'invoice.list',
+    title: '請求書一覧',
+    allowedRoles: ['admin'],
+    seedScenario: 'default',
+  },
+});
+`,
+      'apps/web/src/routes/invoices.lazy.tsx': `
+import { Button } from '@keel/ui';
+export const Route = createLazyFileRoute('/invoices')({
+  component: () => <Button testId="invoice.list.create">新規</Button>,
+});
+`,
+    });
+
+    expect(extractOk(cwd)[0]?.ui).toEqual([
+      { testId: 'invoice.list.create', kind: 'Button', label: '新規' },
+    ]);
+  });
+
   it('対になる通常ルートがない lazy ルートは InvalidArgument エラーを返す', () => {
     const cwd = createTempProject({
       'apps/web/src/routes/invoices.lazy.tsx': `

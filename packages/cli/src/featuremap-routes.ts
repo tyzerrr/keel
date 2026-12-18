@@ -182,11 +182,14 @@ const collectReachableFiles = (
 };
 
 export const collectReachableUiElements = (
-  sourceFile: SourceFile,
+  roots: readonly SourceFile[],
   webSrcRoot: string,
   cwd: string,
 ): Result<readonly FeatureUiElement[], InvalidArgumentError> => {
-  const files = [...collectReachableFiles(sourceFile, webSrcRoot, new Set()).entries()]
+  const reachable = new Map(
+    roots.flatMap((root) => [...collectReachableFiles(root, webSrcRoot, new Set()).entries()]),
+  );
+  const files = [...reachable.entries()]
     .toSorted(([pathA], [pathB]) => compareStrings(pathA, pathB))
     .map(([, file]) => file);
 
@@ -222,6 +225,14 @@ const extractAllowedRoles = (
           'staticData.allowedRoles は空でない文字列リテラル配列で指定してください',
         ),
       );
+};
+
+const lazySiblingsOf = (sourceFile: SourceFile): readonly SourceFile[] => {
+  const base = resolve(sourceFile.getFilePath()).replace(/\.tsx?$/, '');
+  return [`${base}.lazy.tsx`, `${base}.lazy.ts`].flatMap((candidate) => {
+    const sibling = sourceFile.getProject().getSourceFile(candidate);
+    return sibling ? [sibling] : [];
+  });
 };
 
 const extractRouteEntryFromCall = (
@@ -264,11 +275,12 @@ const extractRouteEntryFromCall = (
     );
   }
 
+  const uiRoots = [sourceFile, ...lazySiblingsOf(sourceFile)];
   return extractAllowedRoles(
     getObjectPropertyInitializer(staticDataInit, 'allowedRoles'),
     relFilePath,
   ).andThen((allowedRoles) =>
-    collectReachableUiElements(sourceFile, webSrcRoot, cwd).andThen((ui) =>
+    collectReachableUiElements(uiRoots, webSrcRoot, cwd).andThen((ui) =>
       validateInFile(
         ExtractedRouteEntrySchema,
         {
