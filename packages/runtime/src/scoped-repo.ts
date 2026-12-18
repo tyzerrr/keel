@@ -11,7 +11,7 @@ import {
   type TablesRelationalConfig,
 } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
-import { err, errAsync, ok, okAsync, ResultAsync, type Result } from 'neverthrow';
+import { err, ok, okAsync, ResultAsync, type Result } from 'neverthrow';
 import type { AuthContext } from './auth-context.type.js';
 import {
   newAbortedError,
@@ -37,9 +37,11 @@ import {
   type ScopedQueryResultHKT,
   type ScopedRepo,
   type ScopedRepoDb,
+  type ScopedRepoOptions,
   type ScopedRepoRow,
   type ScopedTableColumns,
   type ScopedUpdateRow,
+  type ScopedUpdateValues,
 } from './scoped-repo.type.js';
 import { parseRecordVersion } from './table.js';
 import {
@@ -66,6 +68,28 @@ const UNAVAILABLE_ERROR_CODES = new Set([
 const UNIQUE_VIOLATION_CODE = '23505';
 const DEFAULT_PAGINATION = PaginationQuerySchema.parse({});
 const INITIAL_VERSION = RecordVersionSchema.parse(1);
+
+const BASE_COLUMN_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'tenantId',
+  'version',
+  'createdAt',
+  'updatedAt',
+  'deletedAt',
+]);
+
+const pickEditableValues = (
+  tableColumns: Readonly<Record<string, unknown>>,
+  rawValues: Readonly<Record<string, unknown>>,
+): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(rawValues).filter(
+      ([key, value]) =>
+        Object.hasOwn(tableColumns, key) && !BASE_COLUMN_KEYS.has(key) && value !== undefined,
+    ),
+  );
+
+const defaultNow = (): Date => new Date();
 
 const MAX_ERROR_CAUSE_DEPTH = 5;
 
@@ -107,6 +131,7 @@ export const createScopedRepo = <
   db: ScopedRepoDb<TQueryResult, TFullSchema, TSchema>,
   ctx: AuthContext,
   table: TTable,
+  options?: ScopedRepoOptions,
 ): ScopedRepo<
   ScopedRepoRow<TTable>,
   ScopedInsertValues<TTable>,
@@ -115,6 +140,7 @@ export const createScopedRepo = <
 > => {
   const baseTable: PgTable = table;
   const columns: ScopedTableColumns<TTable> = getTableColumns(table);
+  const getNow = options?.now ?? defaultNow;
 
   const scopedWhere = (...extra: readonly (SQL | undefined)[]): SQL | undefined =>
     and(
@@ -179,9 +205,9 @@ export const createScopedRepo = <
     ScopedInsertRow<TTable>,
     ScopedUpdateRow<TTable>
   >['insert'] = (values: ScopedInsertValues<TTable>) => {
-    const now = new Date();
+    const now = getNow();
     const payload: Record<string, unknown> = {
-      ...values,
+      ...pickEditableValues(columns, values),
       tenantId: ctx.tenantId,
       version: INITIAL_VERSION,
       createdAt: now,
@@ -200,6 +226,41 @@ export const createScopedRepo = <
     });
   };
 
+  const updateWithVersion = <TError>(
+    id: RecordId,
+    expectedVersion: RecordVersion,
+    buildPayload: (nextVersion: RecordVersion, now: Date) => Record<string, unknown>,
+    mapError: (cause: unknown) => TError,
+  ): ResultAsync<
+    ScopedUpdateRow<TTable>,
+    TError | NotFoundError | AbortedError | UnavailableError | InternalError
+  > =>
+    parseRecordVersion(expectedVersion + 1)
+      .mapErr(newInternalError)
+      .asyncAndThen((nextVersion) =>
+        ResultAsync.fromPromise(
+          db
+            .update(baseTable)
+            .set(buildPayload(nextVersion, getNow()))
+            .where(scopedWhere(eq(table.id, id), eq(table.version, expectedVersion)))
+            .returning(columns),
+          mapError,
+        ),
+      )
+      .andThen(
+        (
+          result,
+        ): ResultAsync<
+          ScopedUpdateRow<TTable>,
+          NotFoundError | AbortedError | UnavailableError | InternalError
+        > => {
+          const updated = Array.isArray(result) ? result[0] : undefined;
+          return updated !== undefined
+            ? okAsync(updated)
+            : findById(id).andThen(() => err(newAbortedError()));
+        },
+      );
+
   const update: ScopedRepo<
     ScopedRepoRow<TTable>,
     ScopedInsertValues<TTable>,
@@ -208,86 +269,35 @@ export const createScopedRepo = <
   >['update'] = (
     id: RecordId,
     expectedVersion: RecordVersion,
-    values: Partial<ScopedInsertValues<TTable>>,
-  ) => {
-    const nextVersionResult = parseRecordVersion(expectedVersion + 1);
-    if (nextVersionResult.isErr()) {
-      return errAsync(newInternalError(nextVersionResult.error));
-    }
-
-    const payload: Record<string, unknown> = {
-      ...values,
-      id: undefined,
-      tenantId: undefined,
-      createdAt: undefined,
-      deletedAt: undefined,
-      version: nextVersionResult.value,
-      updatedAt: new Date(),
-    };
-
-    return ResultAsync.fromPromise(
-      db
-        .update(baseTable)
-        .set(payload)
-        .where(scopedWhere(eq(table.id, id), eq(table.version, expectedVersion)))
-        .returning(columns),
+    values: ScopedUpdateValues<TTable>,
+  ) =>
+    updateWithVersion(
+      id,
+      expectedVersion,
+      (nextVersion, now) => ({
+        ...pickEditableValues(columns, values),
+        version: nextVersion,
+        updatedAt: now,
+      }),
       mapWriteDatabaseError,
-    ).andThen(
-      (
-        result,
-      ): ResultAsync<
-        ScopedUpdateRow<TTable>,
-        NotFoundError | AbortedError | UnavailableError | InternalError
-      > => {
-        const updated = Array.isArray(result) ? result[0] : undefined;
-        if (updated !== undefined) {
-          return okAsync(updated);
-        }
-        return findById(id).andThen(() => err(newAbortedError()));
-      },
     );
-  };
 
   const softDelete: ScopedRepo<
     ScopedRepoRow<TTable>,
     ScopedInsertValues<TTable>,
     ScopedInsertRow<TTable>,
     ScopedUpdateRow<TTable>
-  >['softDelete'] = (id: RecordId, expectedVersion: RecordVersion) => {
-    const nextVersionResult = parseRecordVersion(expectedVersion + 1);
-    if (nextVersionResult.isErr()) {
-      return errAsync(newInternalError(nextVersionResult.error));
-    }
-
-    const now = new Date();
-    const payload: Record<string, unknown> = {
-      deletedAt: now,
-      updatedAt: now,
-      version: nextVersionResult.value,
-    };
-
-    return ResultAsync.fromPromise(
-      db
-        .update(baseTable)
-        .set(payload)
-        .where(scopedWhere(eq(table.id, id), eq(table.version, expectedVersion)))
-        .returning(columns),
+  >['softDelete'] = (id: RecordId, expectedVersion: RecordVersion) =>
+    updateWithVersion(
+      id,
+      expectedVersion,
+      (nextVersion, now) => ({
+        deletedAt: now,
+        updatedAt: now,
+        version: nextVersion,
+      }),
       mapDatabaseError,
-    ).andThen(
-      (
-        result,
-      ): ResultAsync<
-        ScopedUpdateRow<TTable>,
-        NotFoundError | AbortedError | UnavailableError | InternalError
-      > => {
-        const deleted = Array.isArray(result) ? result[0] : undefined;
-        if (deleted !== undefined) {
-          return okAsync(deleted);
-        }
-        return findById(id).andThen(() => err(newAbortedError()));
-      },
     );
-  };
 
   return {
     tenantId: ctx.tenantId,

@@ -67,7 +67,15 @@ export type ScopedInsertValues<TTable extends KeelTable> = Omit<
   keyof KeelTableColumns
 >;
 
-export type ScopedUpdateValues<TTable extends KeelTable> = Partial<ScopedInsertValues<TTable>>;
+export type AtLeastOne<T> = {
+  [K in keyof T]-?: Required<Pick<T, K>> & Partial<Omit<T, K>>;
+}[keyof T];
+
+export type ScopedUpdateValues<TTable extends KeelTable> = AtLeastOne<ScopedInsertValues<TTable>>;
+
+export type ScopedRepoOptions = {
+  readonly now?: () => Date;
+};
 
 export type FindManyOptions = {
   readonly where?: SQL;
@@ -95,7 +103,7 @@ export type ScopedRepo<
   readonly update: (
     id: RecordId,
     expectedVersion: RecordVersion,
-    values: Partial<TInsertValues>,
+    values: AtLeastOne<TInsertValues>,
   ) => ResultAsync<
     TUpdateRow,
     NotFoundError | AbortedError | AlreadyExistsError | UnavailableError | InternalError

@@ -54,6 +54,9 @@ const ID_MISSING = '99999999-9999-4999-8999-999999999999';
 const recordId = (value: string): RecordId => parseRecordId(value)._unsafeUnwrap();
 const recordVersion = (value: number): RecordVersion => parseRecordVersion(value)._unsafeUnwrap();
 
+const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
+const fixedClock = { now: () => FIXED_NOW };
+
 describe('mapDatabaseError', () => {
   it('接続障害を示す Node エラーコードは Unavailable に変換する', () => {
     expect(mapDatabaseError({ code: 'ECONNREFUSED' })).toEqual(newUnavailableError());
@@ -409,13 +412,45 @@ describe('createScopedRepo (書き込み)', () => {
       expect(result.isErr()).toBe(true);
       expect(result._unsafeUnwrapErr()).toEqual(newAlreadyExistsError());
     });
+
+    it('values に紛れた id や基底カラム・テーブル外のキーは無視して新しい ID で作成する', async () => {
+      const db = drizzle(client);
+      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+      const forged = {
+        id: ID_TENANT_A_1,
+        tenantId: 'tenant_a',
+        version: 99,
+        deletedAt: new Date(),
+        unknownColumn: 'x',
+        title: 'Delta',
+        amount: 4000,
+      };
+
+      const result = await repoB.insert(forged);
+
+      const inserted = result._unsafeUnwrap();
+      expect(inserted.id).not.toBe(ID_TENANT_A_1);
+      expect(inserted.tenantId).toBe('tenant_b');
+      expect(inserted.version).toBe(1);
+      expect(inserted.deletedAt).toBeNull();
+      expect(inserted.title).toBe('Delta');
+    });
+
+    it('注入した時刻を createdAt と updatedAt に設定する', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable, fixedClock);
+
+      const inserted = (await repoA.insert({ title: 'Delta', amount: 4000 }))._unsafeUnwrap();
+
+      expect(inserted.createdAt).toEqual(FIXED_NOW);
+      expect(inserted.updatedAt).toEqual(FIXED_NOW);
+    });
   });
 
   describe('update', () => {
     it('一致するバージョンで更新すると値が反映され version が 1 増える', async () => {
       const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
-      const before = (await repoA.findById(recordId(ID_TENANT_A_1)))._unsafeUnwrap();
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable, fixedClock);
 
       const result = await repoA.update(recordId(ID_TENANT_A_1), recordVersion(1), {
         amount: 1500,
@@ -427,7 +462,39 @@ describe('createScopedRepo (書き込み)', () => {
       expect(updated.version).toBe(2);
       expect(updated.title).toBe('Alpha');
       expect(updated.amount).toBe(1500);
-      expect(updated.updatedAt.getTime()).toBeGreaterThanOrEqual(before.updatedAt.getTime());
+      expect(updated.updatedAt).toEqual(FIXED_NOW);
+    });
+
+    it('values に紛れた id や基底カラム・テーブル外のキーは無視する', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const forged = {
+        id: ID_MISSING,
+        tenantId: 'tenant_b',
+        version: 99,
+        deletedAt: new Date(),
+        unknownColumn: 'x',
+        amount: 1500,
+      };
+
+      const updated = (
+        await repoA.update(recordId(ID_TENANT_A_1), recordVersion(1), forged)
+      )._unsafeUnwrap();
+
+      expect(updated.id).toBe(ID_TENANT_A_1);
+      expect(updated.tenantId).toBe('tenant_a');
+      expect(updated.version).toBe(2);
+      expect(updated.deletedAt).toBeNull();
+      expect(updated.amount).toBe(1500);
+    });
+
+    it('更新値は 1 つ以上の業務カラムの指定を型で要求する', () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      expectTypeOf<{ amount: number }>().toExtend<Parameters<typeof repoA.update>[2]>();
+      expectTypeOf<{ title: string }>().toExtend<Parameters<typeof repoA.update>[2]>();
+      expectTypeOf<{}>().not.toExtend<Parameters<typeof repoA.update>[2]>();
     });
 
     it('古いバージョンを指定すると Aborted を返し行を変更しない', async () => {
@@ -482,7 +549,7 @@ describe('createScopedRepo (書き込み)', () => {
   describe('softDelete', () => {
     it('一致するバージョンで論理削除すると deletedAt が設定され読み取りから除外される', async () => {
       const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable, fixedClock);
 
       const result = await repoA.softDelete(recordId(ID_TENANT_A_1), recordVersion(1));
 
@@ -490,7 +557,8 @@ describe('createScopedRepo (書き込み)', () => {
       const deleted = result._unsafeUnwrap();
       expect(deleted.id).toBe(ID_TENANT_A_1);
       expect(deleted.version).toBe(2);
-      expect(deleted.deletedAt).toBeInstanceOf(Date);
+      expect(deleted.deletedAt).toEqual(FIXED_NOW);
+      expect(deleted.updatedAt).toEqual(FIXED_NOW);
 
       expect((await repoA.findById(recordId(ID_TENANT_A_1)))._unsafeUnwrapErr()).toEqual(
         newNotFoundError(),
