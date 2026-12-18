@@ -113,6 +113,16 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
         export const route = createFileRoute(path)({ component: Page });
       `,
     },
+    {
+      name: '別モジュールの名前空間から分割代入した同名の createFileRoute は対象外',
+      filename: '/repo/apps/web/src/routes/helper.test.ts',
+      code: `
+        import * as Mock from './mock-router.js';
+        const { createFileRoute } = Mock;
+        const fileRoute = Mock.createFileRoute;
+        export const route = createFileRoute(path)({ component: Page });
+      `,
+    },
   ],
   invalid: [
     {
@@ -336,6 +346,70 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
         });
       `,
       errors: [{ messageId: 'dynamicStaticData' }],
+    },
+    {
+      name: 'staticData 内の静的な計算キーも上書き経路になるためエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        export const Route = createFileRoute('/invoices')({
+          staticData: {
+            featureId: 'invoice.list',
+            title: '請求書一覧',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+            ['allowedRoles']: roles,
+          },
+        });
+      `,
+      errors: [{ messageId: 'dynamicStaticData' }],
+    },
+    {
+      name: 'staticData より後ろの計算キーは staticData を上書きし得るためエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        export const RouteA = createFileRoute('/a')({
+          staticData: {
+            featureId: 'a',
+            title: 'A',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+          [key]: other,
+        });
+        export const RouteB = createFileRoute('/b')({
+          staticData: {
+            featureId: 'b',
+            title: 'B',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+          ['staticData']: other,
+        });
+      `,
+      errors: [{ messageId: 'dynamicStaticData' }, { messageId: 'dynamicStaticData' }],
+    },
+    {
+      name: 'createFileRoute を変数へ再代入して使う場合はエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        import { createFileRoute } from '@tanstack/react-router';
+        import * as Router from '@tanstack/react-router';
+        const fileRouteA = createFileRoute;
+        const fileRouteB = Router.createFileRoute;
+        export const RouteA = fileRouteA('/a')({ component: Page });
+        export const RouteB = fileRouteB('/b')({ component: Page });
+      `,
+      errors: [{ messageId: 'aliasedCreateFileRoute' }, { messageId: 'aliasedCreateFileRoute' }],
+    },
+    {
+      name: '名前空間 import から createFileRoute を分割代入して使う場合はエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        import * as Router from '@tanstack/react-router';
+        const { createFileRoute: fileRoute } = Router;
+        export const Route = fileRoute('/a')({ component: Page });
+      `,
+      errors: [{ messageId: 'aliasedCreateFileRoute' }],
     },
   ],
 });

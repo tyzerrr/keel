@@ -46,14 +46,18 @@ const findRouterImport = (
   return definitionNode.parent.source?.value === ROUTER_MODULE ? definitionNode : undefined;
 };
 
-const isCreateFileRouteCallee = (
-  callee: TSESTree.Expression,
+const isRouterNamespace = (identifier: TSESTree.Identifier, scope: TSESLint.Scope.Scope): boolean =>
+  findRouterImport(findDefinitionNode(identifier, scope))?.type ===
+  AST_NODE_TYPES.ImportNamespaceSpecifier;
+
+const isCreateFileRouteReference = (
+  node: TSESTree.Expression,
   scope: TSESLint.Scope.Scope,
 ): boolean => {
-  if (callee.type === AST_NODE_TYPES.Identifier) {
-    const definitionNode = findDefinitionNode(callee, scope);
+  if (node.type === AST_NODE_TYPES.Identifier) {
+    const definitionNode = findDefinitionNode(node, scope);
     if (!definitionNode) {
-      return callee.name === CREATE_FILE_ROUTE;
+      return node.name === CREATE_FILE_ROUTE;
     }
     const routerImport = findRouterImport(definitionNode);
     return (
@@ -62,32 +66,50 @@ const isCreateFileRouteCallee = (
     );
   }
   if (
-    callee.type === AST_NODE_TYPES.MemberExpression &&
-    callee.object.type === AST_NODE_TYPES.Identifier
+    node.type === AST_NODE_TYPES.MemberExpression &&
+    node.object.type === AST_NODE_TYPES.Identifier
   ) {
     return (
-      readMemberPropertyName(callee) === CREATE_FILE_ROUTE &&
-      findRouterImport(findDefinitionNode(callee.object, scope))?.type ===
-        AST_NODE_TYPES.ImportNamespaceSpecifier
+      readMemberPropertyName(node) === CREATE_FILE_ROUTE &&
+      isRouterNamespace(node.object, scope)
     );
   }
   return false;
 };
 
-const hasSpreadOrDynamicKey = (objectExpression: TSESTree.ObjectExpression): boolean =>
-  objectExpression.properties.some(
+const readPropertyKeyName = (property: TSESTree.Property): string | null => {
+  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
+    return property.key.name;
+  }
+  return readStaticString(property.key);
+};
+
+const isCreateFileRouteDestructuring = (
+  declarator: TSESTree.VariableDeclarator,
+  scope: TSESLint.Scope.Scope,
+): boolean =>
+  declarator.id.type === AST_NODE_TYPES.ObjectPattern &&
+  declarator.init?.type === AST_NODE_TYPES.Identifier &&
+  isRouterNamespace(declarator.init, scope) &&
+  declarator.id.properties.some(
     (property) =>
-      property.type === AST_NODE_TYPES.SpreadElement ||
-      (property.computed && readStaticString(property.key) === null),
+      property.type === AST_NODE_TYPES.Property &&
+      readPropertyKeyName(property) === CREATE_FILE_ROUTE,
   );
 
-const hasSpreadAfter = (
+const isOverridingMember = (property: TSESTree.ObjectLiteralElement): boolean =>
+  property.type === AST_NODE_TYPES.SpreadElement || property.computed;
+
+const hasOverridingMember = (objectExpression: TSESTree.ObjectExpression): boolean =>
+  objectExpression.properties.some(isOverridingMember);
+
+const hasOverridingMemberAfter = (
   objectExpression: TSESTree.ObjectExpression,
   target: TSESTree.Property,
 ): boolean =>
   objectExpression.properties
     .slice(objectExpression.properties.findIndex((property) => property === target) + 1)
-    .some((property) => property.type === AST_NODE_TYPES.SpreadElement);
+    .some(isOverridingMember);
 
 export const staticRouteMetadataRule = createRule({
   name: 'static-route-metadata',
@@ -103,15 +125,27 @@ export const staticRouteMetadataRule = createRule({
       dynamicRoutePath:
         "createFileRoute のルートパスは静的解析のため空でない文字列リテラルにしてください。例: createFileRoute('/invoices')",
       dynamicStaticData:
-        'staticData はスプレッドや動的な計算キーで上書きできません。staticData 内のスプレッド・計算キーと、staticData より後ろのスプレッドを取り除いてください。',
+        "staticData はスプレッドや計算キーで上書きできません。staticData 内と staticData より後ろのスプレッド・計算キー（['allowedRoles'] のような静的な計算キーも含む）を取り除き、通常のキーで書いてください。",
+      aliasedCreateFileRoute:
+        "createFileRoute を変数へ代入・分割代入せず、@tanstack/react-router から import した createFileRoute を直接呼び出してください。例: export const Route = createFileRoute('/invoices')({ staticData: { ... } })",
       invalidField:
         'staticData.{{field}} は静的解析のため空でない文字列リテラル（allowedRoles は空でない文字列リテラル配列）にしてください。',
     },
   },
   create(context) {
     return {
+      VariableDeclarator(node) {
+        const scope = context.sourceCode.getScope(node);
+        const isAliasedReference =
+          node.id.type === AST_NODE_TYPES.Identifier &&
+          node.init !== null &&
+          isCreateFileRouteReference(node.init, scope);
+        if (isAliasedReference || isCreateFileRouteDestructuring(node, scope)) {
+          context.report({ node, messageId: 'aliasedCreateFileRoute' });
+        }
+      },
       CallExpression(node) {
-        if (!isCreateFileRouteCallee(node.callee, context.sourceCode.getScope(node))) {
+        if (!isCreateFileRouteReference(node.callee, context.sourceCode.getScope(node))) {
           return;
         }
         if (!isNonEmptyStaticString(node.arguments[0])) {
@@ -139,7 +173,7 @@ export const staticRouteMetadataRule = createRule({
 
         const staticDataObject = staticDataProp.value;
 
-        if (hasSpreadOrDynamicKey(staticDataObject) || hasSpreadAfter(configArg, staticDataProp)) {
+        if (hasOverridingMember(staticDataObject) || hasOverridingMemberAfter(configArg, staticDataProp)) {
           context.report({ node: staticDataObject, messageId: 'dynamicStaticData' });
         }
 
