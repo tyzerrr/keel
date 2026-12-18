@@ -18,11 +18,34 @@ export const parseMoney = (value: number): Result<Money, InvalidArgumentError> =
 export const addMoney = (a: Money, b: Money): Result<Money, InvalidArgumentError> =>
   parseMoney(a + b);
 
+type ScaledDecimal = {
+  readonly digits: bigint;
+  readonly scale: number;
+};
+
+const toScaledDecimal = (value: number): ScaledDecimal => {
+  const isNegative = value < 0;
+  const text = String(Math.abs(value));
+  const [mantissa = '0', expText = '0'] = text.split(/[eE]/);
+  const exponent = Number(expText);
+  const [intPart = '0', fracPart = ''] = mantissa.split('.');
+  const absDigits = BigInt(`${intPart}${fracPart}`);
+  const digits = isNegative ? -absDigits : absDigits;
+  const scale = fracPart.length - exponent;
+
+  return scale >= 0 ? { digits, scale } : { digits: digits * 10n ** BigInt(-scale), scale: 0 };
+};
+
+const mulDivTrunc = (amount: Money, factor: number, extraScale: number): number => {
+  const { digits, scale } = toScaledDecimal(factor);
+  return Number((BigInt(amount) * digits) / 10n ** BigInt(scale + extraScale));
+};
+
 export const multiplyMoney = (
   money: Money,
   quantity: number,
 ): Result<Money, InvalidArgumentError> =>
-  validate(QuantitySchema, quantity).andThen((q) => parseMoney(Math.trunc(money * q)));
+  validate(QuantitySchema, quantity).andThen((q) => parseMoney(mulDivTrunc(money, q, 0)));
 
 export const calcTax = (
   subtotal: Money,
@@ -30,7 +53,7 @@ export const calcTax = (
 ): Result<Money, InvalidArgumentError> =>
   validate(TaxableSchema, subtotal)
     .andThen(() => validate(TaxRateSchema, ratePercent))
-    .andThen((rate) => parseMoney(Math.floor((subtotal * rate) / 100)));
+    .andThen((rate) => parseMoney(mulDivTrunc(subtotal, rate, 2)));
 
 export const calcTotalWithTax = (
   subtotal: Money,

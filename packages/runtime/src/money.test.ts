@@ -51,6 +51,14 @@ describe('multiplyMoney', () => {
     expect(multiplyMoney(yen(333), 1.5)).toEqual(ok(499));
   });
 
+  it('浮動小数点誤差で切り捨て結果がずれない', () => {
+    expect(multiplyMoney(yen(100), 1.15)).toEqual(ok(115));
+  });
+
+  it('負の小数数量でも 0 方向に正しく切り捨てる', () => {
+    expect(multiplyMoney(yen(100), -0.5)).toEqual(ok(-50));
+  });
+
   it('数量が数値として不正ならエラーになる', () => {
     expect(multiplyMoney(yen(100), Number.NaN)).toEqual(err(newInvalidArgumentError('数量が不正です')));
   });
@@ -65,6 +73,15 @@ describe('calcTax', () => {
     expect(calcTax(yen(1000), 8)).toEqual(ok(80));
   });
 
+  it('小数税率でも浮動小数点誤差なく切り捨てる', () => {
+    expect(calcTax(yen(1500), 8.2)).toEqual(ok(123));
+  });
+
+  it('大きな金額でも浮動小数点誤差なく切り捨てる', () => {
+    expect(calcTax(yen(9007199254740009))).toEqual(ok(900719925474000));
+    expect(calcTax(yen(8000000000000009))).toEqual(ok(800000000000000));
+  });
+
   it('課税対象額が負ならエラーになる', () => {
     expect(calcTax(yen(-1))).toEqual(err(newInvalidArgumentError('金額は0以上で指定してください')));
   });
@@ -77,6 +94,10 @@ describe('calcTax', () => {
 describe('calcTotalWithTax', () => {
   it('小計・税額・合計を返す', () => {
     expect(calcTotalWithTax(yen(1000))).toEqual(ok({ subtotal: 1000, tax: 100, total: 1100 }));
+  });
+
+  it('小数税率でも正確な税額と合計を返す', () => {
+    expect(calcTotalWithTax(yen(1500), 8.2)).toEqual(ok({ subtotal: 1500, tax: 123, total: 1623 }));
   });
 
   it('税額の計算に失敗したらそのエラーを返す', () => {
