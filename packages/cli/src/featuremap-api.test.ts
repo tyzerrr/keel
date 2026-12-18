@@ -127,6 +127,26 @@ app.openapi(listInvoicesRoute, () => {});
     ]);
   });
 
+  it('Zod スキーマの .openapi() メタデータ指定はルート登録として扱わない', () => {
+    const apiRoot = newApiRoot();
+    writeFeatureFile(
+      apiRoot,
+      'invoice',
+      'routes.ts',
+      `
+const Invoice = z.object({}).openapi('Invoice');
+const Note = z.object({}).openapi('Note', { description: 'note' });
+const Params = z.object({ id: z.string().openapi({ example: '1' }) });
+const route = createRoute({ method: 'get', path: '/api/invoices/{id}', request: { params: Params } });
+app.openapi(route, (c) => c.json({}));
+`,
+    );
+
+    expect(extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrap()).toEqual([
+      { method: 'GET', path: '/api/invoices/{id}', roles: [], feature: 'invoice' },
+    ]);
+  });
+
   it('別ファイルから import した createRoute を解決する', () => {
     const apiRoot = newApiRoot();
     writeFeatureFile(

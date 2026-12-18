@@ -141,7 +141,14 @@ const extractEndpoint = (
 
 const isOpenApiRegistration = (call: CallExpression): boolean => {
   const expr = call.getExpression();
-  return Node.isPropertyAccessExpression(expr) && expr.getName() === 'openapi';
+  const [routeArg, handlerArg] = call.getArguments();
+  return (
+    Node.isPropertyAccessExpression(expr) &&
+    expr.getName() === 'openapi' &&
+    handlerArg !== undefined &&
+    routeArg !== undefined &&
+    extractStaticString(routeArg) === null
+  );
 };
 
 const extractEndpointsFromFile = (
