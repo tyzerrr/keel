@@ -1,19 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
-  abortedError,
-  alreadyExistsError,
-  failedPreconditionError,
-  internalError,
-  invalidArgumentError,
-  notFoundError,
-  permissionDeniedError,
-  unauthenticatedError,
+  newAbortedError,
+  newAlreadyExistsError,
+  newFailedPreconditionError,
+  newInternalError,
+  newInvalidArgumentError,
+  newNotFoundError,
+  newPermissionDeniedError,
+  newUnauthenticatedError,
 } from './errors.js';
 import { toHttpResponse } from './http-error.js';
 
 describe('toHttpResponse', () => {
   it('InvalidArgument は 400 と項目エラーを返し、リトライ不可とする', () => {
-    const error = invalidArgumentError('入力内容を確認してください', [
+    const error = newInvalidArgumentError('入力内容を確認してください', [
       { field: 'name', message: '名前を入力してください' },
     ]);
 
@@ -31,7 +31,7 @@ describe('toHttpResponse', () => {
   });
 
   it('FailedPrecondition は 400 を返し、リトライ不可とする', () => {
-    expect(toHttpResponse(failedPreconditionError('締め済みです'))).toEqual({
+    expect(toHttpResponse(newFailedPreconditionError('締め済みです'))).toEqual({
       status: 400,
       body: {
         error: {
@@ -45,7 +45,7 @@ describe('toHttpResponse', () => {
   });
 
   it('Unauthenticated は 401 を返し、リトライ不可とする', () => {
-    expect(toHttpResponse(unauthenticatedError('ログインしてください'))).toEqual({
+    expect(toHttpResponse(newUnauthenticatedError('ログインしてください'))).toEqual({
       status: 401,
       body: {
         error: {
@@ -59,7 +59,7 @@ describe('toHttpResponse', () => {
   });
 
   it('PermissionDenied は 403 を返し、リトライ不可とする', () => {
-    expect(toHttpResponse(permissionDeniedError('権限がありません'))).toEqual({
+    expect(toHttpResponse(newPermissionDeniedError('権限がありません'))).toEqual({
       status: 403,
       body: {
         error: {
@@ -73,7 +73,7 @@ describe('toHttpResponse', () => {
   });
 
   it('NotFound は 404 を返し、リトライ不可とする', () => {
-    expect(toHttpResponse(notFoundError('注文が見つかりません'))).toEqual({
+    expect(toHttpResponse(newNotFoundError('注文が見つかりません'))).toEqual({
       status: 404,
       body: {
         error: {
@@ -87,7 +87,7 @@ describe('toHttpResponse', () => {
   });
 
   it('AlreadyExists は 409 を返し、リトライ不可とする', () => {
-    expect(toHttpResponse(alreadyExistsError('既に登録されています'))).toEqual({
+    expect(toHttpResponse(newAlreadyExistsError('既に登録されています'))).toEqual({
       status: 409,
       body: {
         error: {
@@ -101,7 +101,7 @@ describe('toHttpResponse', () => {
   });
 
   it('Aborted は 409 を返し、読み直してのリトライを許可する', () => {
-    expect(toHttpResponse(abortedError('競合しました'))).toEqual({
+    expect(toHttpResponse(newAbortedError('競合しました'))).toEqual({
       status: 409,
       body: {
         error: {
@@ -115,7 +115,7 @@ describe('toHttpResponse', () => {
   });
 
   it('Internal は 500 を返し、原因の詳細をレスポンスに含めない', () => {
-    const error = internalError(new Error('connection refused to 10.0.0.1:5432'));
+    const error = newInternalError(new Error('connection refused to 10.0.0.1:5432'));
 
     expect(toHttpResponse(error)).toEqual({
       status: 500,

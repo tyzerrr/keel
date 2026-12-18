@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
-  abortedError,
-  alreadyExistsError,
-  failedPreconditionError,
   fromZodError,
-  internalError,
-  invalidArgumentError,
-  notFoundError,
-  permissionDeniedError,
-  unauthenticatedError,
+  newAbortedError,
+  newAlreadyExistsError,
+  newFailedPreconditionError,
+  newInternalError,
+  newInvalidArgumentError,
+  newNotFoundError,
+  newPermissionDeniedError,
+  newUnauthenticatedError,
 } from './errors.js';
 
 describe('ドメインエラーの生成', () => {
-  it('invalidArgumentError は指定したメッセージと項目エラーを持つ', () => {
-    const error = invalidArgumentError('入力が不正です', [
+  it('newInvalidArgumentError は指定したメッセージと項目エラーを持つ', () => {
+    const error = newInvalidArgumentError('入力が不正です', [
       { field: 'name', message: '名前を入力してください' },
     ]);
 
@@ -25,59 +25,59 @@ describe('ドメインエラーの生成', () => {
     });
   });
 
-  it('invalidArgumentError は項目エラーを省略すると空配列になる', () => {
-    const error = invalidArgumentError('入力が不正です');
+  it('newInvalidArgumentError は項目エラーを省略すると空配列になる', () => {
+    const error = newInvalidArgumentError('入力が不正です');
 
     expect(error.fieldErrors).toEqual([]);
   });
 
-  it('failedPreconditionError は指定したメッセージを持つ', () => {
-    expect(failedPreconditionError('締め済みの請求書は編集できません')).toEqual({
+  it('newFailedPreconditionError は指定したメッセージを持つ', () => {
+    expect(newFailedPreconditionError('締め済みの請求書は編集できません')).toEqual({
       kind: 'FailedPrecondition',
       message: '締め済みの請求書は編集できません',
     });
   });
 
-  it('unauthenticatedError はメッセージ省略時に既定の文言を使う', () => {
-    expect(unauthenticatedError()).toEqual({
+  it('newUnauthenticatedError はメッセージ省略時に既定の文言を使う', () => {
+    expect(newUnauthenticatedError()).toEqual({
       kind: 'Unauthenticated',
       message: 'ログインしてください',
     });
   });
 
-  it('permissionDeniedError はメッセージ省略時に既定の文言を使う', () => {
-    expect(permissionDeniedError()).toEqual({
+  it('newPermissionDeniedError はメッセージ省略時に既定の文言を使う', () => {
+    expect(newPermissionDeniedError()).toEqual({
       kind: 'PermissionDenied',
       message: 'この操作を行う権限がありません',
     });
   });
 
-  it('notFoundError はメッセージ省略時に既定の文言を使う', () => {
-    expect(notFoundError()).toEqual({
+  it('newNotFoundError はメッセージ省略時に既定の文言を使う', () => {
+    expect(newNotFoundError()).toEqual({
       kind: 'NotFound',
       message: '対象データが見つかりません',
     });
   });
 
-  it('alreadyExistsError はメッセージ省略時に既定の文言を使う', () => {
-    expect(alreadyExistsError()).toEqual({
+  it('newAlreadyExistsError はメッセージ省略時に既定の文言を使う', () => {
+    expect(newAlreadyExistsError()).toEqual({
       kind: 'AlreadyExists',
       message: '既に登録されています',
     });
   });
 
-  it('abortedError はメッセージ省略時に既定の文言を使う', () => {
-    expect(abortedError()).toEqual({
+  it('newAbortedError はメッセージ省略時に既定の文言を使う', () => {
+    expect(newAbortedError()).toEqual({
       kind: 'Aborted',
       message:
         '他のユーザーによって更新されています。画面を再読み込みして再度お試しください',
     });
   });
 
-  it('internalError は原因の例外をそのまま保持する', () => {
+  it('newInternalError は原因の例外をそのまま保持する', () => {
     const cause = new Error('connection refused');
 
-    expect(internalError(cause)).toEqual({
+    expect(newInternalError(cause)).toEqual({
       kind: 'Internal',
       cause,
     });
