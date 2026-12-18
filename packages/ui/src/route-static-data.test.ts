@@ -26,10 +26,4 @@ describe('KeelRouteStaticData', () => {
     expectTypeOf<RouteRoleLiteral<'admin' | ''>>().toBeNever();
     expectTypeOf<KeelRouteStaticData<string>['allowedRoles'][number]>().toBeNever();
   });
-
-  it('空文字の featureId・title・seedScenario を never に落とす', () => {
-    expectTypeOf<KeelRouteStaticData<'admin', ''>['featureId']>().toBeNever();
-    expectTypeOf<KeelRouteStaticData<'admin', 'f', ''>['title']>().toBeNever();
-    expectTypeOf<KeelRouteStaticData<'admin', 'f', 't', ''>['seedScenario']>().toBeNever();
-  });
 });

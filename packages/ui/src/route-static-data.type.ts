@@ -6,18 +6,16 @@ export type RouteRoleLiteral<TRole extends string> = string extends TRole
     ? never
     : TRole;
 
-export type NonEmptyRouteText<TText extends string> = TText extends '' ? never : TText;
-
 export type KeelRouteStaticData<
   TRole extends string,
   TFeatureId extends string = string,
   TTitle extends string = string,
   TSeedScenario extends string = string,
 > = {
-  readonly featureId: NonEmptyRouteText<TFeatureId>;
-  readonly title: NonEmptyRouteText<TTitle>;
+  readonly featureId: TFeatureId;
+  readonly title: TTitle;
   readonly allowedRoles: readonly [RouteRoleLiteral<TRole>, ...RouteRoleLiteral<TRole>[]];
-  readonly seedScenario: NonEmptyRouteText<TSeedScenario>;
+  readonly seedScenario: TSeedScenario;
 };
 
 export type KeelRouteStaticDataForSchema<
