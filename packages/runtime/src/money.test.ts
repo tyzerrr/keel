@@ -32,6 +32,10 @@ describe('parseMoney', () => {
   it('NaN からは作れない', () => {
     expect(parseMoney(Number.NaN)).toEqual(err(newInvalidArgumentError('金額は整数で指定してください')));
   });
+
+  it('-0 は 0 に正規化される', () => {
+    expect(parseMoney(-0).map((value) => Object.is(value, 0))).toEqual(ok(true));
+  });
 });
 
 describe('addMoney', () => {
@@ -41,6 +45,12 @@ describe('addMoney', () => {
 
   it('合計が安全な整数の範囲を超えるとエラーになる', () => {
     expect(addMoney(yen(Number.MAX_SAFE_INTEGER), yen(1))).toEqual(
+      err(newInvalidArgumentError('金額は整数で指定してください')),
+    );
+  });
+
+  it('負方向の合計が安全な整数の範囲を超えるとエラーになる', () => {
+    expect(addMoney(yen(Number.MIN_SAFE_INTEGER), yen(-1))).toEqual(
       err(newInvalidArgumentError('金額は整数で指定してください')),
     );
   });
@@ -100,6 +110,12 @@ describe('calcTotalWithTax', () => {
     expect(calcTotalWithTax(yen(1500), 8.2)).toEqual(ok({ subtotal: 1500, tax: 123, total: 1623 }));
   });
 
+  it('税込合計が安全な整数の範囲を超えるとエラーになる', () => {
+    expect(calcTotalWithTax(yen(Number.MAX_SAFE_INTEGER), 10)).toEqual(
+      err(newInvalidArgumentError('金額は整数で指定してください')),
+    );
+  });
+
   it('税額の計算に失敗したらそのエラーを返す', () => {
     expect(calcTotalWithTax(yen(-1))).toEqual(
       err(newInvalidArgumentError('金額は0以上で指定してください')),
@@ -115,10 +131,20 @@ describe('sumMoney', () => {
   it('すべての金額を合計する', () => {
     expect(sumMoney([yen(100), yen(200), yen(300)])).toEqual(ok(600));
   });
+
+  it('途中で安全な整数の範囲を超えるとエラーになる', () => {
+    expect(sumMoney([yen(Number.MAX_SAFE_INTEGER), yen(1), yen(-1)])).toEqual(
+      err(newInvalidArgumentError('金額は整数で指定してください')),
+    );
+  });
 });
 
 describe('formatYen', () => {
   it('日本円の通貨表記にする', () => {
     expect(formatYen(yen(1234))).toBe('￥1,234');
+  });
+
+  it('-0 から作った金額は符号なしの 0 円と表記する', () => {
+    expect(formatYen(yen(-0))).toBe('￥0');
   });
 });

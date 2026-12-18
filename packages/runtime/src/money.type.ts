@@ -8,6 +8,7 @@ export const MoneySchema = z
   .number({ invalid_type_error: INVALID_MONEY })
   .int(INVALID_MONEY)
   .safe(INVALID_MONEY)
+  .transform((value) => (value === 0 ? 0 : value))
   .brand<'Money'>();
 
 export type Money = z.infer<typeof MoneySchema>;
