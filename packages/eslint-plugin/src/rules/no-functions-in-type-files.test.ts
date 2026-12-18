@@ -141,6 +141,30 @@ ruleTester.run('no-functions-in-type-files', noFunctionsInTypeFilesRule, {
       errors: [{ messageId: 'noFunctionInTypeFile' }, { messageId: 'noFunctionInTypeFile' }],
     },
     {
+      name: '任意の関数呼び出しに渡したコールバックはエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: "import { identity } from './identity.js'; export const parseInvoice = identity((raw: unknown) => ({ id: String(raw) }));",
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: '関数合成ユーティリティに渡したコールバックはエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: "import { flow } from 'lodash/fp'; export const trim = flow((s: string) => s.trim());",
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'globalThis.Object.freeze でラップした関数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'export const parse = globalThis.Object.freeze((x: string) => x);',
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: "Object['freeze'] でラップした関数はエラーになる",
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: "export const parse = Object['freeze']((x: string) => x);",
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
       name: 'declare function による関数宣言はエラーになる',
       filename: '/repo/packages/runtime/src/invoice.type.ts',
       code: 'export declare function parse(raw: string): string;',

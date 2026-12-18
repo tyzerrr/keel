@@ -1,22 +1,29 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { isFunctionValue, isTypeFile } from '../ast.js';
+import { isFunctionValue, isTypeFile, readMemberPropertyName } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
-const OBJECT_WRAPPER_METHODS: ReadonlySet<string> = new Set(['assign', 'freeze', 'seal']);
+const SCHEMA_CALLBACK_METHODS: ReadonlySet<string> = new Set([
+  'refine',
+  'superRefine',
+  'transform',
+  'lazy',
+  'preprocess',
+  'custom',
+  'default',
+  'catch',
+  'check',
+]);
 
-const isObjectWrapperCall = (call: TSESTree.CallExpression): boolean =>
+const isSchemaMethodCall = (call: TSESTree.CallExpression): boolean =>
   call.callee.type === AST_NODE_TYPES.MemberExpression &&
-  call.callee.object.type === AST_NODE_TYPES.Identifier &&
-  call.callee.object.name === 'Object' &&
-  call.callee.property.type === AST_NODE_TYPES.Identifier &&
-  OBJECT_WRAPPER_METHODS.has(call.callee.property.name);
+  SCHEMA_CALLBACK_METHODS.has(readMemberPropertyName(call.callee) ?? '');
 
-const isInlineCallback = (
+const isInlineSchemaCallback = (
   node: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
 ): boolean =>
   node.parent.type === AST_NODE_TYPES.CallExpression &&
   node.parent.callee !== node &&
-  !isObjectWrapperCall(node.parent) &&
+  isSchemaMethodCall(node.parent) &&
   !isFunctionValue(node.body);
 
 export const noFunctionsInTypeFilesRule = createRule({
@@ -25,7 +32,7 @@ export const noFunctionsInTypeFilesRule = createRule({
     type: 'problem',
     docs: {
       description:
-        'Disallow functions in *.type.ts(x) files except inline callbacks passed to calls such as Zod refine / transform',
+        'Disallow functions in *.type.ts(x) files except inline callbacks passed to Zod schema methods such as refine / transform',
     },
     schema: [],
     messages: {
@@ -38,10 +45,10 @@ export const noFunctionsInTypeFilesRule = createRule({
       return {};
     }
 
-    const reportUnlessInlineCallback = (
+    const reportUnlessSchemaCallback = (
       node: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
     ): void => {
-      if (!isInlineCallback(node)) {
+      if (!isInlineSchemaCallback(node)) {
         context.report({ node, messageId: 'noFunctionInTypeFile' });
       }
     };
@@ -53,8 +60,8 @@ export const noFunctionsInTypeFilesRule = createRule({
       TSDeclareFunction(node) {
         context.report({ node, messageId: 'noFunctionInTypeFile' });
       },
-      ArrowFunctionExpression: reportUnlessInlineCallback,
-      FunctionExpression: reportUnlessInlineCallback,
+      ArrowFunctionExpression: reportUnlessSchemaCallback,
+      FunctionExpression: reportUnlessSchemaCallback,
     };
   },
 });
