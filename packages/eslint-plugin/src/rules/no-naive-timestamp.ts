@@ -115,14 +115,58 @@ const resolvesToDrizzleExport = (
   return isPgTableBuilderParam(sourceCode, definition, exportName);
 };
 
+const isDrizzleExportCallee = (
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  scope: TSESLint.Scope.Scope,
+  callee: TSESTree.Expression,
+  exportName: string,
+): boolean =>
+  callee.type === AST_NODE_TYPES.Identifier
+    ? resolvesToDrizzleExport(sourceCode, scope, callee, exportName, 0)
+    : isDrizzleMemberCall(scope, callee, exportName);
+
+const isDrizzleFactoryResult = (
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  scope: TSESLint.Scope.Scope,
+  expression: TSESTree.Expression,
+  factoryName: string,
+  depth: number,
+): boolean => {
+  if (expression.type === AST_NODE_TYPES.CallExpression) {
+    return isDrizzleExportCallee(sourceCode, scope, expression.callee, factoryName);
+  }
+  if (expression.type !== AST_NODE_TYPES.Identifier || depth >= MAX_ALIAS_DEPTH) {
+    return false;
+  }
+  const variable = ASTUtils.findVariable(scope, expression);
+  const declaration = variable?.defs[0]?.node;
+  return (
+    variable !== null &&
+    declaration?.type === AST_NODE_TYPES.VariableDeclarator &&
+    declaration.init !== null &&
+    isDrizzleFactoryResult(sourceCode, variable.scope, declaration.init, factoryName, depth + 1)
+  );
+};
+
+const isPgSchemaTableCallee = (
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  scope: TSESLint.Scope.Scope,
+  callee: TSESTree.Expression,
+): boolean =>
+  callee.type === AST_NODE_TYPES.MemberExpression &&
+  readMemberPropertyName(callee) === 'table' &&
+  isDrizzleFactoryResult(sourceCode, scope, callee.object, 'pgSchema', 0);
+
 const isPgTableCallee = (
   sourceCode: Readonly<TSESLint.SourceCode>,
   call: TSESTree.CallExpression,
 ): boolean => {
   const scope = sourceCode.getScope(call);
-  return call.callee.type === AST_NODE_TYPES.Identifier
-    ? resolvesToDrizzleExport(sourceCode, scope, call.callee, 'pgTable', 0)
-    : isDrizzleMemberCall(scope, call.callee, 'pgTable');
+  return (
+    isDrizzleExportCallee(sourceCode, scope, call.callee, 'pgTable') ||
+    isDrizzleFactoryResult(sourceCode, scope, call.callee, 'pgTableCreator', 0) ||
+    isPgSchemaTableCallee(sourceCode, scope, call.callee)
+  );
 };
 
 const isColumnBuilderParam = (
@@ -156,11 +200,28 @@ const isDrizzleTimestampCall = (
   );
 };
 
+const isConstAssertion = (node: TSESTree.TSAsExpression): boolean =>
+  node.typeAnnotation.type === AST_NODE_TYPES.TSTypeReference &&
+  node.typeAnnotation.typeName.type === AST_NODE_TYPES.Identifier &&
+  node.typeAnnotation.typeName.name === 'const';
+
+const unwrapTypeOnlyExpression = (node: TSESTree.Node): TSESTree.Node =>
+  node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
+  (node.type === AST_NODE_TYPES.TSAsExpression && isConstAssertion(node))
+    ? unwrapTypeOnlyExpression(node.expression)
+    : node;
+
 const selectOptionsArg = (
   args: readonly TSESTree.CallExpressionArgument[],
-): TSESTree.CallExpressionArgument | undefined => {
-  const first = args[0];
-  return first?.type === AST_NODE_TYPES.ObjectExpression ? first : args[1];
+): TSESTree.Node | undefined => {
+  const first = args[0] === undefined ? undefined : unwrapTypeOnlyExpression(args[0]);
+  const second = args[1] === undefined ? undefined : unwrapTypeOnlyExpression(args[1]);
+  return first?.type === AST_NODE_TYPES.ObjectExpression ? first : second;
+};
+
+const isTrueLiteral = (node: TSESTree.Node): boolean => {
+  const value = unwrapTypeOnlyExpression(node);
+  return value.type === AST_NODE_TYPES.Literal && value.value === true;
 };
 
 const isTimezoneEnabled = (options: TSESTree.ObjectExpression): boolean =>
@@ -175,7 +236,7 @@ const isTimezoneEnabled = (options: TSESTree.ObjectExpression): boolean =>
     if (key !== 'withTimezone') {
       return enabled;
     }
-    return property.value.type === AST_NODE_TYPES.Literal && property.value.value === true;
+    return isTrueLiteral(property.value);
   }, false);
 
 export const noNaiveTimestampRule = createRule({

@@ -77,6 +77,31 @@ ruleTester.run('no-naive-timestamp', noNaiveTimestampRule, {
       filename: '/repo/apps/api/src/db/schema.ts',
       code: "const t = logger.timestamp('boot');",
     },
+    {
+      name: 'pgSchema().table コールバックの t.timestamp に withTimezone: true を指定した場合は許可される',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import { pgSchema } from 'drizzle-orm/pg-core'; pgSchema('s').table('i', (t) => ({ a: t.timestamp('a', { withTimezone: true }) }));",
+    },
+    {
+      name: 'as const を付けたオプションで withTimezone: true を指定した場合は許可される',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "const col = timestamp('issued_at', { withTimezone: true } as const);",
+    },
+    {
+      name: '1 引数形式で as const を付けたオプションに withTimezone: true を指定した場合は許可される',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "const col = timestamp({ withTimezone: true } as const);",
+    },
+    {
+      name: 'satisfies を付けたオプションで withTimezone: true を指定した場合は許可される',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "const col = timestamp('issued_at', { withTimezone: true } satisfies object);",
+    },
+    {
+      name: 'drizzle 以外の関数が返すオブジェクトの table コールバックは対象外',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "const s = other('s'); s.table('i', (t) => ({ a: t.timestamp('a') }));",
+    },
   ],
   invalid: [
     {
@@ -191,6 +216,42 @@ ruleTester.run('no-naive-timestamp', noNaiveTimestampRule, {
       name: '別スコープで同名変数に遮蔽された drizzle の timestamp 別名もエラーになる',
       filename: '/repo/apps/api/src/db/schema.ts',
       code: "import { timestamp } from 'drizzle-orm/pg-core'; const ts = timestamp; const f = (timestamp: string) => ts(timestamp);",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: 'pgSchema().table コールバックの t.timestamp のオプション省略はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import { pgSchema } from 'drizzle-orm/pg-core'; pgSchema('s').table('i', (t) => ({ a: t.timestamp('a') }));",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: '変数に束縛した pgSchema の table コールバックの t.timestamp のオプション省略はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import { pgSchema } from 'drizzle-orm/pg-core'; const s = pgSchema('s'); s.table('i', (t) => ({ a: t.timestamp('a') }));",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: '名前空間 import の pgSchema().table コールバックの t.timestamp のオプション省略はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import * as pg from 'drizzle-orm/pg-core'; pg.pgSchema('s').table('i', (t) => ({ a: t.timestamp('a') }));",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: 'pgTableCreator() の直接呼び出しのコールバックの t.timestamp のオプション省略はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import { pgTableCreator } from 'drizzle-orm/pg-core'; pgTableCreator((n) => n)('i', (t) => ({ a: t.timestamp('a') }));",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: 'pgTableCreator() で作ったテーブル関数のコールバックの t.timestamp のオプション省略はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import { pgTableCreator } from 'drizzle-orm/pg-core'; const createTable = pgTableCreator((n) => n); createTable('i', (t) => ({ a: t.timestamp('a') }));",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: 'as const を付けたオプションで withTimezone: false を指定した場合はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "const col = timestamp('issued_at', { withTimezone: false } as const);",
       errors: [{ messageId: 'requireTimezone' }],
     },
   ],
