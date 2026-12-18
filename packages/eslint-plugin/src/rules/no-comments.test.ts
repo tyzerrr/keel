@@ -1,6 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { TSESLint } from '@typescript-eslint/utils';
+import { afterAll, describe, expect, it } from 'vitest';
 import { noCommentsRule } from './no-comments.js';
 
 RuleTester.afterAll = afterAll;
@@ -15,6 +16,9 @@ const ruleTester = new RuleTester({
     parser: tsParser,
     ecmaVersion: 2023,
     sourceType: 'module',
+    parserOptions: {
+      ecmaFeatures: { jsx: true },
+    },
   },
 });
 
@@ -85,5 +89,42 @@ ruleTester.run('no-comments', noCommentsRule, {
       code: '// #!/usr/bin/env node\nexport const run = () => 0;',
       errors: [{ messageId: 'noComments', line: 1 }],
     },
+    {
+      name: 'JSX 内のブロックコメントはエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: 'export const View = () => <div>{/* hidden comment */}</div>;',
+      errors: [{ messageId: 'noComments', line: 1 }],
+    },
   ],
+});
+
+const SELF_DISABLING_SOURCE =
+  '/* eslint-disable */\n/* eslint-disable @keel/no-comments */\nexport const a = 1; // eslint-disable-line @keel/no-comments';
+
+const lintWithInlineConfig = (noInlineConfig: boolean): readonly number[] =>
+  new TSESLint.Linter({ configType: 'flat' })
+    .verify(
+      SELF_DISABLING_SOURCE,
+      [
+        {
+          files: ['**/*.ts'],
+          plugins: { '@keel': { rules: { 'no-comments': noCommentsRule } } },
+          rules: { '@keel/no-comments': 'error' },
+          linterOptions: { noInlineConfig },
+          languageOptions: { parser: tsParser },
+        },
+      ],
+      'apps/api/src/features/invoice/service.ts',
+    )
+    .filter((message) => message.ruleId === '@keel/no-comments')
+    .map((message) => message.line);
+
+describe('no-comments と eslint-disable ディレクティブ', () => {
+  it('noInlineConfig 有効時は全無効化や自己無効化の eslint-disable もすべてエラーになる', () => {
+    expect(lintWithInlineConfig(true)).toStrictEqual([1, 2, 3]);
+  });
+
+  it('noInlineConfig 無効時は eslint-disable で自身の報告が抑制されるため設定側での併用が必須である', () => {
+    expect(lintWithInlineConfig(false)).toStrictEqual([]);
+  });
 });
