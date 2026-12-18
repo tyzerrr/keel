@@ -1,0 +1,124 @@
+import { readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import tsParser from '@typescript-eslint/parser';
+import { TSESLint } from '@typescript-eslint/utils';
+import { describe, expect, it } from 'vitest';
+import plugin, { configs, rules } from './index.js';
+
+const currentDir = dirname(fileURLToPath(import.meta.url));
+const rulesDir = join(currentDir, 'rules');
+
+const listRuleFiles = (): readonly string[] =>
+  readdirSync(rulesDir)
+    .filter(
+      (entry) =>
+        entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.type.ts'),
+    )
+    .map((entry) => entry.replace(/\.ts$/, ''))
+    .sort();
+
+describe('@keel/eslint-plugin', () => {
+  it('meta にパッケージ名とバージョンを持つ', () => {
+    expect(plugin.meta).toEqual({
+      name: '@keel/eslint-plugin',
+      version: '0.1.0',
+    });
+  });
+
+  it('src/rules 配下のすべてのルールモジュールが plugin.rules に登録されている', () => {
+    const ruleModuleNames = listRuleFiles();
+    const registeredRuleNames = Object.keys(plugin.rules).sort();
+
+    expect(registeredRuleNames).toEqual(ruleModuleNames);
+    expect(Object.keys(rules).sort()).toEqual(ruleModuleNames);
+  });
+
+  it('登録されたすべてのルールが少なくとも 1 つのプリセットに含まれている', () => {
+    const recommendedKeys = new Set(Object.keys(configs.recommended.rules));
+    const strictKeys = new Set(Object.keys(configs.strict.rules));
+
+    for (const ruleName of Object.keys(plugin.rules)) {
+      const fullName = `@keel/${ruleName}`;
+      expect(recommendedKeys.has(fullName) || strictKeys.has(fullName)).toBe(true);
+      expect(strictKeys.has(fullName)).toBe(true);
+    }
+
+    expect(recommendedKeys.size).toBe(8);
+    expect(strictKeys.size).toBe(11);
+  });
+
+  it('recommended プリセットを Linter に渡すとアプリ向けルール違反が報告される', () => {
+    const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
+    const messages = linter.verify(
+      [
+        '// stale comment',
+        "import { db } from '../../db/client.js';",
+        'db.delete(invoices);',
+        "const col = timestamp('created_at');",
+        'export const View = ({ d }: { d: Date }) => <button>{d.toLocaleDateString()}</button>;',
+      ].join('\n'),
+      [
+        {
+          files: ['**/*.{ts,tsx}'],
+          languageOptions: {
+            parser: tsParser,
+            ecmaVersion: 2023,
+            sourceType: 'module',
+            parserOptions: { ecmaFeatures: { jsx: true } },
+          },
+        },
+        configs.recommended,
+      ],
+      { filename: '/repo/apps/web/src/features/invoice/View.tsx' },
+    );
+
+    const ruleIds = new Set(messages.map((message) => message.ruleId));
+
+    expect(ruleIds.has('@keel/no-comments')).toBe(true);
+    expect(ruleIds.has('@keel/no-raw-db')).toBe(true);
+    expect(ruleIds.has('@keel/no-physical-delete')).toBe(true);
+    expect(ruleIds.has('@keel/no-naive-timestamp')).toBe(true);
+    expect(ruleIds.has('@keel/no-raw-form-elements')).toBe(true);
+    expect(ruleIds.has('@keel/no-raw-date-format')).toBe(true);
+  });
+
+  it('strict プリセットを ESLint クラスに渡すと型分離と命名規約の違反も報告される', async () => {
+    const eslint = new TSESLint.FlatESLint({
+      cwd: '/repo',
+      overrideConfigFile: true,
+      overrideConfig: [
+        {
+          files: ['**/*.{ts,tsx}'],
+          languageOptions: {
+            parser: tsParser,
+            ecmaVersion: 2023,
+            sourceType: 'module',
+            parserOptions: { ecmaFeatures: { jsx: true } },
+          },
+        },
+        configs.strict,
+      ],
+    });
+
+    const serviceResults = await eslint.lintText(
+      'export type InvoiceId = string;\nexport const toInvoice = (id: InvoiceId) => ({ id });\n',
+      { filePath: '/repo/apps/api/src/features/invoice/service.ts' },
+    );
+    const serviceRuleIds = new Set(
+      serviceResults.flatMap((result) => result.messages.map((message) => message.ruleId)),
+    );
+
+    expect(serviceRuleIds.has('@keel/types-in-type-files')).toBe(true);
+    expect(serviceRuleIds.has('@keel/no-to-prefix-functions')).toBe(true);
+
+    const typeFileResults = await eslint.lintText('export const helper = () => 1;\n', {
+      filePath: '/repo/apps/api/src/features/invoice/service.type.ts',
+    });
+    const typeFileRuleIds = new Set(
+      typeFileResults.flatMap((result) => result.messages.map((message) => message.ruleId)),
+    );
+
+    expect(typeFileRuleIds.has('@keel/no-functions-in-type-files')).toBe(true);
+  });
+});
