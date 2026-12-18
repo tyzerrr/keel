@@ -1,0 +1,1576 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>keel Architecture &amp; Operations Blueprint</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --surface-code: #0f172a;
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --ink-subtle: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --green: #059669;
+      --green-soft: #ecfdf5;
+      --green-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #e11d48;
+      --rose-soft: #fff1f2;
+      --rose-border: #fecdd3;
+      --purple: #7c3aed;
+      --purple-soft: #f5f3ff;
+      --purple-border: #ddd6fe;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --radius: 12px;
+      --radius-sm: 8px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", "Inter", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --surface-code: #020617;
+      --ink: #f1f5f9;
+      --ink-muted: #cbd5e1;
+      --ink-subtle: #94a3b8;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --accent: #60a5fa;
+      --accent-soft: rgba(37, 99, 235, 0.16);
+      --accent-border: rgba(96, 165, 250, 0.35);
+      --green: #34d399;
+      --green-soft: rgba(5, 150, 105, 0.16);
+      --green-border: rgba(52, 211, 153, 0.35);
+      --amber: #fbbf24;
+      --amber-soft: rgba(217, 119, 6, 0.16);
+      --amber-border: rgba(251, 191, 36, 0.35);
+      --rose: #fb7185;
+      --rose-soft: rgba(225, 29, 72, 0.16);
+      --rose-border: rgba(251, 113, 133, 0.35);
+      --purple: #a78bfa;
+      --purple-soft: rgba(124, 58, 237, 0.16);
+      --purple-border: rgba(167, 139, 250, 0.35);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      font-size: 15px;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.72;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Layout */
+    .layout {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      max-width: 1320px;
+      margin: 0 auto;
+      gap: 32px;
+      padding: 28px 28px 96px;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      position: sticky;
+      top: 24px;
+      align-self: start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 14px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 1.05rem;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 0.9rem;
+    }
+
+    .theme-btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--ink-muted);
+      border-radius: 8px;
+      padding: 5px 9px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .theme-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .toc-label {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--ink-subtle);
+      padding: 0 10px 8px;
+    }
+
+    .toc {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .toc a {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      color: var(--ink-muted);
+      text-decoration: none;
+      font-size: 0.87rem;
+      font-weight: 500;
+      transition: background 0.15s, color 0.15s;
+    }
+
+    .toc a:hover {
+      background: var(--surface-2);
+      color: var(--ink);
+    }
+
+    .toc a.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .toc-num {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      opacity: 0.7;
+      width: 18px;
+      flex-shrink: 0;
+    }
+
+    .sidebar-meta {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 0.76rem;
+      color: var(--ink-subtle);
+      padding-left: 10px;
+      line-height: 1.6;
+    }
+
+    /* Main Content */
+    main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+
+    /* Hero */
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px 36px;
+      box-shadow: var(--shadow-md);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 4px;
+      background: linear-gradient(90deg, #2563eb, #7c3aed, #059669);
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+
+    .hero h1 {
+      margin: 0 0 12px;
+      font-size: 2rem;
+      line-height: 1.25;
+      letter-spacing: -0.025em;
+    }
+
+    .hero p {
+      margin: 0;
+      font-size: 1rem;
+      color: var(--ink-muted);
+      max-width: 78ch;
+    }
+
+    .hero-stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 24px;
+    }
+
+    .stat-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+
+    .stat-label {
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: var(--ink-subtle);
+      margin-bottom: 4px;
+    }
+
+    .stat-value {
+      font-size: 0.94rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    /* Sections */
+    section.doc-section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 32px;
+      box-shadow: var(--shadow-sm);
+      scroll-margin-top: 24px;
+    }
+
+    .sec-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .sec-num {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 3px 9px;
+      border-radius: 7px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 1.38rem;
+      letter-spacing: -0.015em;
+    }
+
+    h3 {
+      margin: 24px 0 10px;
+      font-size: 1.05rem;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    p { margin: 0 0 12px; color: var(--ink-muted); }
+    p strong, li strong { color: var(--ink); }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      color: var(--ink-muted);
+    }
+    li { margin-bottom: 6px; }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.73rem;
+      font-weight: 700;
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+    .badge-blue { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
+    .badge-green { background: var(--green-soft); color: var(--green); border: 1px solid var(--green-border); }
+    .badge-amber { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-border); }
+    .badge-rose { background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-border); }
+    .badge-purple { background: var(--purple-soft); color: var(--purple); border: 1px solid var(--purple-border); }
+
+    /* Callouts */
+    .callout {
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin: 16px 0;
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+      font-size: 0.92rem;
+    }
+    .callout.amber { border-color: var(--amber-border); background: var(--amber-soft); }
+    .callout.green { border-color: var(--green-border); background: var(--green-soft); }
+    .callout.rose { border-color: var(--rose-border); background: var(--rose-soft); }
+    .callout-title {
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 4px;
+      font-size: 0.9rem;
+    }
+    .callout p:last-child { margin-bottom: 0; }
+
+    /* Grid cards */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin: 14px 0;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin: 14px 0;
+    }
+
+    .card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+
+    .card-title {
+      font-weight: 700;
+      font-size: 0.95rem;
+      margin-bottom: 6px;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card p {
+      font-size: 0.88rem;
+      margin-bottom: 0;
+    }
+
+    /* Pyramid diagram */
+    .pyramid {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 16px 0 20px;
+    }
+
+    .pyramid-row {
+      display: grid;
+      grid-template-columns: 34px 200px 1fr 90px;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+
+    .pyramid-row.rank-1 { border-left: 5px solid #2563eb; }
+    .pyramid-row.rank-2 { border-left: 5px solid #7c3aed; }
+    .pyramid-row.rank-3 { border-left: 5px solid #059669; }
+    .pyramid-row.rank-4 { border-left: 5px solid #d97706; }
+    .pyramid-row.rank-5 { border-left: 5px solid #94a3b8; opacity: 0.85; }
+
+    .pyramid-rank {
+      font-family: var(--font-mono);
+      font-weight: 800;
+      font-size: 0.85rem;
+      color: var(--ink);
+    }
+
+    .pyramid-name {
+      font-weight: 700;
+      font-size: 0.9rem;
+      color: var(--ink);
+    }
+
+    .pyramid-desc {
+      font-size: 0.86rem;
+      color: var(--ink-muted);
+    }
+
+    .pyramid-strength {
+      text-align: right;
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 14px 0 18px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    tr:last-child td { border-bottom: none; }
+
+    th {
+      background: var(--surface-2);
+      font-weight: 700;
+      color: var(--ink);
+      font-size: 0.82rem;
+      white-space: nowrap;
+    }
+
+    td { color: var(--ink-muted); }
+    td:first-child { white-space: nowrap; }
+    td code { white-space: nowrap; }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.83em;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--ink);
+    }
+
+    pre {
+      margin: 12px 0 18px;
+      background: var(--surface-code);
+      color: #e2e8f0;
+      padding: 16px 18px;
+      border-radius: 10px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      line-height: 1.6;
+      border: 1px solid #1e293b;
+    }
+
+    pre code {
+      background: none;
+      border: none;
+      padding: 0;
+      color: inherit;
+      font-size: inherit;
+    }
+
+    .code-caption {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--ink-subtle);
+      margin-bottom: -8px;
+      display: block;
+    }
+
+    /* Flow diagram */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin: 16px 0;
+    }
+
+    .pipe-step {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      position: relative;
+    }
+
+    .pipe-step-num {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .pipe-step h4 {
+      margin: 0 0 6px;
+      font-size: 0.94rem;
+      color: var(--ink);
+    }
+
+    .pipe-step p {
+      margin: 0;
+      font-size: 0.84rem;
+    }
+
+    /* Timeline / Workflow */
+    .phase-box {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 14px;
+      background: var(--surface-2);
+    }
+
+    .phase-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      font-weight: 800;
+      font-size: 0.98rem;
+      color: var(--ink);
+    }
+
+    .step-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .step-item {
+      display: grid;
+      grid-template-columns: 28px 92px 1fr;
+      gap: 10px;
+      align-items: start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 12px;
+      font-size: 0.88rem;
+    }
+
+    .step-num {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      color: var(--ink-subtle);
+      font-size: 0.82rem;
+      padding-top: 2px;
+    }
+
+    .step-body { color: var(--ink-muted); }
+    .step-body strong { color: var(--ink); }
+
+    /* Security Layers */
+    .layer-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin: 16px 0;
+    }
+
+    .layer-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      background: var(--surface-2);
+      display: grid;
+      grid-template-columns: 180px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    .layer-head {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .layer-tag {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--ink-subtle);
+    }
+
+    .layer-name {
+      font-weight: 800;
+      font-size: 0.96rem;
+      color: var(--ink);
+    }
+
+    /* Loop SVG wrapper */
+    .diagram-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      margin: 16px 0;
+      overflow-x: auto;
+    }
+
+    .ratchet-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      font-size: 0.86rem;
+      font-weight: 600;
+    }
+
+    .ratchet-node {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 6px 12px;
+      color: var(--ink);
+    }
+
+    .ratchet-arrow {
+      color: var(--accent);
+      font-weight: 800;
+    }
+
+    /* Responsive */
+    @media (max-width: 980px) {
+      .layout {
+        grid-template-columns: 1fr;
+        padding: 16px 16px 64px;
+      }
+      .sidebar {
+        position: static;
+        max-height: none;
+      }
+      .hero-stats, .grid-2, .grid-3, .pipeline {
+        grid-template-columns: 1fr;
+      }
+      .pyramid-row {
+        grid-template-columns: 30px 1fr;
+      }
+      .pyramid-strength { text-align: left; }
+      .layer-card {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .step-item {
+        grid-template-columns: 24px 1fr;
+      }
+    }
+
+    @media print {
+      .sidebar { display: none; }
+      .layout { grid-template-columns: 1fr; max-width: 100%; padding: 0; }
+      section.doc-section, .hero { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          <span class="brand-mark">K</span>
+          <span>keel Blueprint</span>
+        </div>
+        <button class="theme-btn" id="themeToggle" type="button">Dark</button>
+      </div>
+
+      <div class="toc-label">目次</div>
+      <ul class="toc" id="tocList">
+        <li><a href="#sec-1"><span class="toc-num">01</span>ビジョンと基本思想</a></li>
+        <li><a href="#sec-2"><span class="toc-num">02</span>確定した技術スタック</a></li>
+        <li><a href="#sec-3"><span class="toc-num">03</span>keel CLI とモノレポ構成</a></li>
+        <li><a href="#sec-4"><span class="toc-num">04</span>Feature Map と QA 自動化</a></li>
+        <li><a href="#sec-5"><span class="toc-num">05</span>セキュリティ＆負荷テスト</a></li>
+        <li><a href="#sec-6"><span class="toc-num">06</span>エンドツーエンド開発フロー</a></li>
+        <li><a href="#sec-7"><span class="toc-num">07</span>未決事項とロードマップ</a></li>
+      </ul>
+
+      <div class="sidebar-meta">
+        <div><strong>最終更新</strong>: 2026-12-19</div>
+        <div><strong>保存先</strong>: <code>keel-poc/docs/</code></div>
+        <div><strong>同内容 MD</strong>: <code>blueprint.md</code></div>
+      </div>
+    </aside>
+
+    <!-- Main -->
+    <main>
+      <!-- Hero -->
+      <header class="hero">
+        <div class="hero-eyebrow">ARCHITECTURE &amp; OPERATIONS BLUEPRINT</div>
+        <h1>自律型 AI 受託開発基盤「keel」設計書</h1>
+        <p>
+          B2B 業務 Web アプリの受託開発において、人間はクライアントとの期待値・要件確認と非同期の進捗確認（ゲート）に集中し、
+          実装・レビュー・マージ・QA・セキュリティ検証・負荷テスト・デプロイを AI が自律的に回し続けるための全体設計。
+        </p>
+
+        <div class="hero-stats">
+          <div class="stat-card">
+            <div class="stat-label">基本戦略</div>
+            <div class="stat-value">Trust first, then parallel</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">案件スタック</div>
+            <div class="stat-value">React / Hono / Drizzle / AWS</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">要件・地図</div>
+            <div class="stat-value">Linear + AST Feature Map</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">検証の柱</div>
+            <div class="stat-value">隔離QA + 4層Security + k6</div>
+          </div>
+        </div>
+      </header>
+
+      <!-- Section 1 -->
+      <section class="doc-section" id="sec-1">
+        <div class="sec-header">
+          <span class="sec-num">01</span>
+          <h2>ビジョンと基本思想</h2>
+        </div>
+
+        <p>
+          Lauren Tan（<code>@poteto</code>）の講演 <em>"All Code Is Slop (Except Mine)"</em> および <code>pstack</code> の思想をベースに、
+          <strong>受託開発で全案件のスタック・構造・インフラを完全固定できる強み</strong>を最大限に活かす設計とする。
+        </p>
+
+        <h3>強制力の逆ピラミッド（上から順に強制する）</h3>
+        <div class="pyramid">
+          <div class="pyramid-row rank-1">
+            <span class="pyramid-rank">#1</span>
+            <span class="pyramid-name">コード構造・型設計</span>
+            <span class="pyramid-desc">間違ったコードをコンパイル不能にする（例：<code>scopedRepo</code>、必須 <code>testId</code> prop、楽観ロック引数）</span>
+            <span class="pyramid-strength"><span class="badge badge-blue">最強</span></span>
+          </div>
+          <div class="pyramid-row rank-2">
+            <span class="pyramid-rank">#2</span>
+            <span class="pyramid-name">静的解析・Lint・CI</span>
+            <span class="pyramid-desc">1 ミス = 1 Lint ルール。生 <code>db</code> 参照・物理 <code>delete</code>・コメント・依存違反を機械的に拒否</span>
+            <span class="pyramid-strength"><span class="badge badge-purple">非常に強い</span></span>
+          </div>
+          <div class="pyramid-row rank-3">
+            <span class="pyramid-rank">#3</span>
+            <span class="pyramid-name">実環境での検証（証拠）</span>
+            <span class="pyramid-desc">実 Postgres と実ブラウザ（Playwright / CDP）を動かし、スクショ・動画・ログで動作証明</span>
+            <span class="pyramid-strength"><span class="badge badge-green">強い</span></span>
+          </div>
+          <div class="pyramid-row rank-4">
+            <span class="pyramid-rank">#4</span>
+            <span class="pyramid-name">文章（Skill / Playbook）</span>
+            <span class="pyramid-desc">Lint で縛れない「行動規範」（可逆なら聞くな、試作して測れ）のみを薄い Playbook に分離</span>
+            <span class="pyramid-strength"><span class="badge badge-amber">補助</span></span>
+          </div>
+          <div class="pyramid-row rank-5">
+            <span class="pyramid-rank">#5</span>
+            <span class="pyramid-name">人間レビュー</span>
+            <span class="pyramid-desc">PR のコードは原則読まない。Staging 実画面・QA 動画・<code>Assumptions</code> のみ非同期確認</span>
+            <span class="pyramid-strength"><span class="badge">最終ゲート</span></span>
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-title">決定処理は CLI、判断だけ Agent</div>
+            <p><code>keel</code> CLI は LLM を一切呼ばない。全コマンド <code>--json</code> 対応とし、人間・Agent・CI が同一の入口を叩く。</p>
+          </div>
+          <div class="card">
+            <div class="card-title">「A案とB案どっち？」を消す</div>
+            <p>How は構造と Lint で 1 本道化。What の細部はデフォルト仕様をコード内蔵し、残りは安全側で仮決定して PR の <code>Assumptions</code> に記録。</p>
+          </div>
+          <div class="card">
+            <div class="card-title">腐るドキュメントを持たない</div>
+            <p>手書き仕様書・コードコメントは原則禁止。要件の正本は Linear Issue、アプリの地図はコードから毎回自動生成する。</p>
+          </div>
+        </div>
+
+        <h3>削ぎ落としたもの（やらないと決めたこと）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>廃止・保留項目</th>
+                <th>判断</th>
+                <th>理由と代替手段</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>spec.yaml</code> / <code>keel spec check</code></td>
+                <td><span class="badge badge-rose">廃止</span></td>
+                <td>正解の置き場が増えるほど仕様変更時の同期（お守り）が増える。要件と受け入れ条件は <strong>Linear Issue に一本化</strong>。</td>
+              </tr>
+              <tr>
+                <td><code>keel dispatch</code> / 自前 Dispatcher</td>
+                <td><span class="badge badge-amber">今は作らない</span></td>
+                <td>まずは Cursor 標準の <strong>Linear 連携 + Cursor Automations</strong> で回す。並列 3〜5 以上で競合が実証されてから検討。</td>
+              </tr>
+              <tr>
+                <td>GitHub Merge Queue</td>
+                <td><span class="badge badge-amber">並列3以上でON</span></td>
+                <td>1〜2 並列では Branch Protection + Auto-merge で十分。並列拡大時に GitHub 標準設定を ON にするだけ。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 2 -->
+      <section class="doc-section" id="sec-2">
+        <div class="sec-header">
+          <span class="sec-num">02</span>
+          <h2>確定した技術スタック</h2>
+        </div>
+
+        <h3>案件アプリ（全案件で完全固定）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>レイヤー</th>
+                <th>採用技術</th>
+                <th>設計上のポイント</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Frontend</strong></td>
+                <td>React + Vite + TanStack（Router / Query / Table）</td>
+                <td><code>@keel/ui</code> 共通部品を必須化。生 <code>&lt;button&gt;</code> / <code>&lt;input&gt;</code> は Lint 禁止。</td>
+              </tr>
+              <tr>
+                <td><strong>Backend</strong></td>
+                <td>Hono + <code>@hono/zod-openapi</code> + Zod</td>
+                <td>型安全な API 定義と OpenAPI スキーマ自動生成（Feature Map・Schemathesis・k6 に連動）。</td>
+              </tr>
+              <tr>
+                <td><strong>DB / ORM</strong></td>
+                <td>PostgreSQL + Drizzle ORM</td>
+                <td><strong>RLS なし</strong>。<code>scopedRepo(ctx)</code> ＋ 複合 FK ＋ 自動テストの 3 重防御でマルチテナント分離。</td>
+              </tr>
+              <tr>
+                <td><strong>非同期ジョブ</strong></td>
+                <td>pg-boss <span class="badge badge-amber">PoC検証対象</span></td>
+                <td>PostgreSQL 上で完結させ、別キュー基盤の運用コストを増やさない。</td>
+              </tr>
+              <tr>
+                <td><strong>インフラ</strong></td>
+                <td>AWS 東京（CloudFront + S3 / ECS Fargate / RDS）</td>
+                <td>Terraform + ecspresso で完全固定。AWS Organizations でクライアント×環境ごとにアカウント分離。</td>
+              </tr>
+              <tr>
+                <td><strong>認証・決済</strong></td>
+                <td>日本 B2B 向けプリセット <span class="badge badge-amber">後続整備</span></td>
+                <td>WorkOS / Cognito / Stripe / GMO-PG から案件選定時にプリセット導入。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>B2B デフォルト業務仕様（Markdown ゼロ・コードと型に内蔵）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>よく迷う業務仕様</th>
+                <th>デフォルト方針</th>
+                <th>Markdown ではなくコードで強制する形</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>削除方式</td>
+                <td>論理削除</td>
+                <td>共通テーブル定義に <code>deletedAt</code> 必須化 ＋ 生の <code>db.delete()</code> を Lint 禁止</td>
+              </tr>
+              <tr>
+                <td>日時の扱い</td>
+                <td>UTC 保存・JST 表示</td>
+                <td>DB は <code>timestamptz</code> 限定（Lint）＋ UI は <code>&lt;DateTime&gt;</code> 部品必須・生 <code>Date</code> 整形禁止</td>
+              </tr>
+              <tr>
+                <td>消費税計算</td>
+                <td>切捨て</td>
+                <td>テンプレート内蔵の <code>Money</code> / <code>calcTax()</code> ユーティリティ経由を強制</td>
+              </tr>
+              <tr>
+                <td>一覧表示</td>
+                <td>20 件ページネーション</td>
+                <td>共通 <code>PaginationSchema</code>（<code>default(20)</code>）＋ 共通テーブル部品を必須化</td>
+              </tr>
+              <tr>
+                <td>同時更新制御</td>
+                <td>楽観ロック</td>
+                <td>全テーブルに <code>version</code> カラム ＋ <code>scopedRepo.update(ctx, id, expectedVersion, data)</code> 型必須</td>
+              </tr>
+              <tr>
+                <td>エラー表示</td>
+                <td>トースト＋項目別エラー</td>
+                <td>共通 API エラー型 ＋ 共通 <code>useAppMutation</code> フックに内蔵</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>keel CLI・Lint・AI 運用スタック</h3>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">keel CLI &amp; Lint（ryoppippi CLI stack 準拠）</div>
+            <p>
+              <strong>基盤</strong>：Nix (<code>flake.nix</code>) / pnpm workspace / bun / Node.js<br />
+              <strong>ビルド・テスト</strong>：tsdown（<code>onlyBundle</code> 許可リスト） / gunshi / Vitest（in-source test）<br />
+              <strong>Lint 統合（<code>keel lint</code>）</strong>：Biome（フォーマットのみ） / oxlint（主力） / <code>@keel/eslint-plugin</code> / dependency-cruiser / ls-lint / tflint / squawk
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-title">AI・SaaS プラットフォーム</div>
+            <p>
+              <strong>Cloud Agent</strong>：Cursor Ultra（Linear 連携・Automations・<code>pstack</code>）<br />
+              <strong>Local / 監査</strong>：Claude Ultra（Claude Code・Claude Security プラグイン）<br />
+              <strong>CI / 運用</strong>：CodeRabbit / GitHub（Blacksmith・Auto-merge・Renovate）/ Figma MCP / Sentry / CloudWatch
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3 -->
+      <section class="doc-section" id="sec-3">
+        <div class="sec-header">
+          <span class="sec-num">03</span>
+          <h2>keel CLI の責務とモノレポ構成</h2>
+        </div>
+
+        <h3>keel CLI コマンド一覧（全コマンド <code>--json</code> 対応）</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>フェーズ</th>
+                <th>コマンド</th>
+                <th>役割</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="badge badge-blue">最優先 PoC-0〜1</span></td>
+                <td><code>keel lint [--fix] [--json]</code></td>
+                <td>Biome / oxlint / ESLint / dependency-cruiser / ls-lint /（対象時 tflint・squawk）を一括実行</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-blue">最優先 PoC-0〜1</span></td>
+                <td><code>keel rule new &lt;name&gt;</code></td>
+                <td><code>packages/eslint-plugin</code> に独自 Lint ルール ＋ RuleTester の TDD 雛形を生成</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-blue">最優先 PoC-0〜1</span></td>
+                <td><code>keel verify [--json]</code></td>
+                <td>型チェック ＋ <code>keel lint</code> ＋ ユニット/API テスト ＋ OpenAPI 差分チェック（PR 必須ゲート）</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-purple">開発 PoC-1〜2</span></td>
+                <td><code>keel new &lt;project&gt;</code></td>
+                <td><code>templates/app</code> から案件リポジトリ生成（GitHub / Linear / Cursor / CI / tfstate 設定含む）</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-purple">開発 PoC-1〜2</span></td>
+                <td><code>keel dev up</code> / <code>down</code></td>
+                <td>Nix 経由でローカル Postgres とアプリを起動・停止</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-purple">開発 PoC-1〜2</span></td>
+                <td><code>keel gen feature &lt;name&gt;</code></td>
+                <td>アーキテクチャ規約に沿った Feature 雛形ファイル一式を生成（構造の迷いをゼロに）</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-green">QA PoC-2〜3</span></td>
+                <td><code>keel featuremap [--json]</code></td>
+                <td>Router + OpenAPI + <code>testId</code> を AST 静的解析し、アプリの地図 JSON を自動生成</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-green">QA PoC-2〜3</span></td>
+                <td><code>keel qa run [--json]</code></td>
+                <td>隔離 Postgres 起動 → シード → アプリ起動 → Playwright 実行 → 証跡保存 → 後片付け</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-amber">運用 PoC-4〜</span></td>
+                <td><code>keel security static</code> / <code>dast</code></td>
+                <td>静的（Semgrep / Gitleaks / Trivy）および動的（Schemathesis / ZAP / Nuclei）スキャン実行</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-amber">運用 PoC-4〜</span></td>
+                <td><code>keel loadtest &lt;url&gt;</code></td>
+                <td>k6 シナリオを実行し SLO 閾値（p95 / エラー率 / DB 負荷）を機械判定</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-amber">運用 PoC-4〜</span></td>
+                <td><code>keel infra init/plan/apply</code><br /><code>keel deploy &lt;stg|prod&gt;</code></td>
+                <td>固定 AWS 構成の Terraform 配置・適用、SPA（S3+CF）と API/Worker（ecspresso→ECS）のデプロイ</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>keel モノレポ内パッケージ構成</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ディレクトリ</th>
+                <th>役割</th>
+                <th>案件への届き方</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>packages/cli</code></td>
+                <td><code>keel</code> CLI 本体（LLM 非依存の決定的ランナー）</td>
+                <td>Nix flake input / パッケージ配布</td>
+              </tr>
+              <tr>
+                <td><code>packages/eslint-plugin</code></td>
+                <td>独自 Lint ルール（生 <code>db</code> 禁止、物理 <code>delete</code> 禁止、生 <code>&lt;button&gt;</code> 禁止、コメント禁止等）</td>
+                <td><code>@keel/eslint-plugin</code>（Renovate 更新）</td>
+              </tr>
+              <tr>
+                <td><code>packages/config</code></td>
+                <td>Biome / oxlint / ESLint / tsconfig / dependency-cruiser / ls-lint / tflint 共有 Preset</td>
+                <td><code>@keel/config</code>（Renovate 更新）</td>
+              </tr>
+              <tr>
+                <td><code>packages/runtime</code></td>
+                <td><code>scopedRepo</code>、論理削除・楽観ロック基盤、<code>Money</code>/<code>calcTax</code>、<code>PaginationSchema</code>、共通エラー型</td>
+                <td><code>@keel/runtime</code>（Renovate 更新）</td>
+              </tr>
+              <tr>
+                <td><code>packages/ui</code></td>
+                <td><code>testId</code> prop 必須の共通 UI 部品（<code>&lt;Button&gt;</code>, <code>&lt;TextField&gt;</code>, <code>&lt;Modal&gt;</code>, <code>&lt;DateTime&gt;</code>）</td>
+                <td><code>@keel/ui</code>（Renovate 更新）</td>
+              </tr>
+              <tr>
+                <td><code>packages/e2e</code></td>
+                <td>Playwright 共通部品（シード投入、QA 認証バイパス、証跡回収、暗黙エラー失格フック）</td>
+                <td><code>@keel/e2e</code>（Renovate 更新）</td>
+              </tr>
+              <tr>
+                <td><code>templates/app</code></td>
+                <td>案件アプリ初期雛形、CI、Cursor 設定、最小の <code>AGENTS.md</code>（コマンド索引のみ）</td>
+                <td><code>keel new</code> で初回のみコピー</td>
+              </tr>
+              <tr>
+                <td><code>infra/modules</code></td>
+                <td>固定 AWS 東京構成 Terraform モジュール</td>
+                <td>バージョン固定モジュール参照</td>
+              </tr>
+              <tr>
+                <td><code>skills/</code></td>
+                <td><code>pstack</code> ベースの薄い Agent Playbook（行動規範のみ）</td>
+                <td>プラグイン／設定として配布</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 4 -->
+      <section class="doc-section" id="sec-4">
+        <div class="sec-header">
+          <span class="sec-num">04</span>
+          <h2>Feature Map と QA 自動化アーキテクチャ</h2>
+        </div>
+
+        <h3>Feature Map の 3 ステップ生成パイプライン（ドリフトゼロ）</h3>
+        <div class="pipeline">
+          <div class="pipe-step">
+            <div class="pipe-step-num">STEP 1 — CODE &amp; TYPES</div>
+            <h4>型と Lint で「地図の材料」を強制</h4>
+            <p>
+              TanStack Router の <code>staticData</code>（画面ID・ロール・シード名）、<code>@keel/ui</code> の必須 <code>testId</code>、
+              Hono OpenAPI のロール定義を静的リテラルで強制。
+            </p>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-step-num">STEP 2 — AST EXTRACTION</div>
+            <h4><code>keel featuremap</code> が自動生成</h4>
+            <p>
+              アプリを起動せず TypeScript AST を解析し、1 秒未満で全画面・ロール・操作 UI・API の対応表（JSON）を出力。Markdown 手書きゼロ。
+            </p>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-step-num">STEP 3 — QA EXECUTION</div>
+            <h4>QA Agent が迷わず網羅検証</h4>
+            <p>
+              Linear Issue ＋ PR diff ＋ <code>featuremap.json</code> を入力に、権限境界・全 UI 操作・異常系を Playwright で自動検証。
+            </p>
+          </div>
+        </div>
+
+        <span class="code-caption">アプリ側のコード例（型と Lint で書き忘れをコンパイル時にブロック）</span>
+<pre><code>// TanStack Router: staticData は型必須・静的リテラル限定
+export const Route = createFileRoute('/invoices/$invoiceId/edit')({
+  staticData: {
+    featureId: 'invoice.edit',
+    title: '請求書編集',
+    allowedRoles: ['admin', 'accounting'],
+    seedScenario: 'invoice-editable',
+  },
+  component: InvoiceEditPage,
+});
+
+// React UI: @keel/ui の testId は型必須（生 &lt;button&gt;/&lt;input&gt; は Lint 禁止）
+&lt;TextField testId="invoice.edit.title-input" label="件名" /&gt;
+&lt;Button    testId="invoice.edit.save-btn" type="submit"&gt;保存&lt;/Button&gt;
+&lt;Modal     testId="invoice.edit.delete-modal" open={isOpen}&gt;...&lt;/Modal&gt;</code></pre>
+
+        <span class="code-caption">keel featuremap が自動生成する JSON 出力例</span>
+<pre><code>{
+  "features": [
+    {
+      "id": "invoice.edit",
+      "route": "/invoices/$invoiceId/edit",
+      "allowedRoles": ["admin", "accounting"],
+      "deniedRoles": ["viewer"],
+      "seedScenario": "invoice-editable",
+      "ui": [
+        { "testId": "invoice.edit.title-input", "kind": "TextField", "label": "件名" },
+        { "testId": "invoice.edit.save-btn",    "kind": "Button",    "label": "保存" },
+        { "testId": "invoice.edit.delete-modal","kind": "Modal" }
+      ],
+      "apis": [
+        { "method": "GET",   "path": "/api/invoices/:id", "roles": ["admin", "accounting", "viewer"] },
+        { "method": "PATCH", "path": "/api/invoices/:id", "roles": ["admin", "accounting"] }
+      ]
+    }
+  ]
+}</code></pre>
+
+        <div class="callout amber">
+          <div class="callout-title">As-Is（構造）と To-Be（業務仕様）の明確な分離</div>
+          <p>
+            <code>featuremap.json</code> が保証するのは<strong>「今のコードに何があるか（As-Is）」</strong>であり、「本来あるべき仕様（To-Be）」ではない。
+            仕様乖離は、<strong>Linear Issue の受け入れ条件＋Figma を見ながら独立 QA Agent が検証する仕組み</strong>と、<strong>人間の非同期確認（Staging 実画面・QA 動画・<code>Assumptions</code>）</strong>で防ぐ。
+          </p>
+        </div>
+
+        <h3>2 層 QA ループと隔離環境</h3>
+        <div class="diagram-box">
+          <svg viewBox="0 0 880 220" width="100%" style="display:block;max-width:880px;margin:0 auto;" aria-label="QAフィードバックループ図">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+              </marker>
+              <marker id="arrRose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48"/>
+              </marker>
+              <marker id="arrGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+              </marker>
+            </defs>
+
+            <!-- Box 1 -->
+            <rect x="10" y="24" width="220" height="104" rx="12" fill="var(--surface)" stroke="#2563eb" stroke-width="2"/>
+            <text x="26" y="50" font-size="12" font-weight="700" fill="#2563eb">1. 実装 Agent（Builder）</text>
+            <text x="26" y="72" font-size="11.5" fill="var(--ink-muted)">• Issue 実装 + Assumptions記録</text>
+            <text x="26" y="90" font-size="11.5" fill="var(--ink-muted)">• keel verify 通過</text>
+            <text x="26" y="108" font-size="11.5" fill="var(--ink-muted)">• 変更箇所の最小動作確認 → PR</text>
+
+            <!-- Arrow 1->2 -->
+            <line x1="230" y1="76" x2="294" y2="76" stroke="#2563eb" stroke-width="2" marker-end="url(#arr)"/>
+
+            <!-- Box 2 -->
+            <rect x="300" y="14" width="310" height="124" rx="12" fill="var(--surface)" stroke="#7c3aed" stroke-width="2"/>
+            <text x="316" y="40" font-size="12" font-weight="700" fill="#7c3aed">2. 独立 QA Agent（別コンテキスト）</text>
+            <text x="316" y="62" font-size="11.5" fill="var(--ink-muted)">• Issue + featuremap.json + diff からテスト設計</text>
+            <text x="316" y="80" font-size="11.5" fill="var(--ink-muted)">• 正常/権限/境界 + 発散（連打・競合・リロード）</text>
+            <text x="316" y="98" font-size="11.5" fill="var(--ink-muted)">• 隔離 Nix Postgres + 実Chrome(Playwright)実行</text>
+            <text x="316" y="116" font-size="11.5" fill="var(--ink-muted)">• console.error / 5xx 検知で即失格</text>
+
+            <!-- Arrow 2->3 (Pass) -->
+            <line x1="610" y1="76" x2="674" y2="76" stroke="#059669" stroke-width="2" marker-end="url(#arrGreen)"/>
+            <text x="620" y="66" font-size="11" font-weight="700" fill="#059669">全通過</text>
+
+            <!-- Box 3 -->
+            <rect x="680" y="24" width="190" height="104" rx="12" fill="var(--surface)" stroke="#059669" stroke-width="2"/>
+            <text x="696" y="50" font-size="12" font-weight="700" fill="#059669">3. Auto-merge</text>
+            <text x="696" y="72" font-size="11.5" fill="var(--ink-muted)">• 回帰テスト/PBTを資産化</text>
+            <text x="696" y="90" font-size="11.5" fill="var(--ink-muted)">• Staging へ自動デプロイ</text>
+            <text x="696" y="108" font-size="11.5" fill="var(--ink-muted)">• 次の Linear Issue 着火</text>
+
+            <!-- Fail loop arrow -->
+            <path d="M 455 138 L 455 186 L 120 186 L 120 134" fill="none" stroke="#e11d48" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arrRose)"/>
+            <rect x="195" y="170" width="380" height="28" rx="6" fill="var(--surface)" stroke="#fecdd3"/>
+            <text x="385" y="188" text-anchor="middle" font-size="11" font-weight="700" fill="#e11d48">失敗時差し戻し（最大3回 / assert改変禁止 / 超過時は人間へ）</text>
+          </svg>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">隔離 DB コスト 0 円＆高速起動</div>
+            <p>
+              PR 単位の QA では AWS RDS を立てない。各 Agent / CI コンテナ内で <strong>Nix の PostgreSQL をネイティブ起動（1〜2 秒・課金 0 円）</strong>し、
+              決定論的シード（複数テナント×全ロール）＋ QA 限定認証バイパスで並列競合なく実行して破棄する。
+            </p>
+          </div>
+          <div class="card">
+            <div class="card-title">Property-Based Test（<code>fast-check</code>）</div>
+            <p>
+              状態遷移や金額計算・マルチテナント分離は「絶対に守るべき性質」だけ定義し、何百通りのランダム入力・操作順を自動生成。
+              失敗時は最小再現手順まで自動縮小（Shrinking）される。
+            </p>
+          </div>
+        </div>
+
+        <h3>Fuzz Swarm QA と ECS コンテナ入れ替え問題の回避</h3>
+        <div class="callout green">
+          <div class="callout-title">原則：絶えず書き換わる共有 Staging ECS を Fuzz Swarm で直叩きしない</div>
+          <p>
+            Poteto のリリース管理ボット（<code>sandcastle</code>）がリリースカットで固定したビルドに対して 10 体以上の Fuzz Swarm を回す構造にならい、
+            <strong>① 夜間バッチ / RC 作成時は固定 commit SHA を各 Agent コンテナ内で起動して並列 Fuzz</strong>、
+            <strong>② 本番リリース直前だけ Staging 自動デプロイを一時ロックして AWS 上で最終検証</strong>、の 2 段でタイミング制御する。
+          </p>
+        </div>
+      </section>
+
+      <!-- Section 5 -->
+      <section class="doc-section" id="sec-5">
+        <div class="sec-header">
+          <span class="sec-num">05</span>
+          <h2>セキュリティ検証・負荷テスト設計（Enterprise なし）</h2>
+        </div>
+
+        <p>
+          Frontier Model は外部へのブラックボックス攻撃指示を安全ガードレールで拒否しやすい一方、
+          <strong>自リポジトリのホワイトボックス監査と「攻撃を弾く防御テスト」の作成</strong>では極めて高い性能を発揮する。
+          そこで<strong>「定番攻撃・ファジング＝専用 OSS ツール」「認可・業務ロジック破綻＝AI ホワイトボックス検証」</strong>の 4 層で分業する。
+        </p>
+
+        <div class="layer-stack">
+          <div class="layer-card">
+            <div class="layer-head">
+              <span class="layer-tag">LAYER 1 — PR ごと</span>
+              <span class="layer-name">静的スキャン（SAST / IaC）</span>
+              <span class="badge badge-blue">ガードレール無関係</span>
+            </div>
+            <div>
+              <strong>Semgrep</strong>（SQLi / XSS / SSRF パターン）、<strong>Gitleaks</strong>（シークレット混入）、
+              <strong>Trivy</strong>（npm / Docker CVE ＋ Terraform AWS 設定ミス：S3 公開・SG 全開放・RDS 暗号化漏れ）、
+              および <strong><code>keel</code> 独自 Lint</strong>（生 <code>db</code> 禁止）を全 PR で強制実行。
+            </div>
+          </div>
+
+          <div class="layer-card">
+            <div class="layer-head">
+              <span class="layer-tag">LAYER 2 — リリースゲート</span>
+              <span class="layer-name">動的スキャン（DAST / Fuzzer）</span>
+              <span class="badge badge-purple">ガードレール無関係</span>
+            </div>
+            <div>
+              <strong>Schemathesis</strong>（<code>@hono/zod-openapi</code> の OpenAPI から全 API を Property-Based 自動爆撃）、
+              <strong>OWASP ZAP</strong>（XSS・Cookie 属性・ヘッダー・情報漏洩）、
+              <strong>Nuclei</strong>（既知 CVE・設定ミステンプレート）で定番攻撃ペイロードを機械的に叩き込む。
+            </div>
+          </div>
+
+          <div class="layer-card">
+            <div class="layer-head">
+              <span class="layer-tag">LAYER 3 — 週次 / リリース前</span>
+              <span class="layer-name">AI ホワイトボックス監査＆認可検証</span>
+              <span class="badge badge-green">AI の本領</span>
+            </div>
+            <div>
+              <strong>Claude Security プラグイン</strong>（Claude Ultra / GitHub Actions でコード監査）＋ <strong>独立セキュリティ検証 Agent</strong>。
+              ソースコード・<code>featuremap.json</code>・OpenAPI から <strong>① IDOR（テナント越え）② 権限昇格 ③ レースコンディション ④ エラー情報漏洩</strong> の
+              防御テスト（Vitest / Playwright）を自動生成・実行し、突破されたら修正ループを回す。
+              <br /><span style="font-size:0.84rem;color:var(--ink-subtle);">※ 必要に応じて隔離 Staging に対し OSS 自律ペンテスト（Strix / Shannon）も併用可能。</span>
+            </div>
+          </div>
+
+          <div class="layer-card">
+            <div class="layer-head">
+              <span class="layer-tag">LAYER 4 — 本番ミラー Staging</span>
+              <span class="layer-name">負荷テスト（k6）</span>
+              <span class="badge badge-amber">SLO 機械判定</span>
+            </div>
+            <div>
+              <strong>k6</strong>（TypeScript / JS・<code>--json</code> 対応）の負荷シナリオを OpenAPI と <code>featuremap.json</code> から Agent が生成。
+              本番同一スペックの Staging で実行し、コード固定の閾値（例：<code>p95 &lt; 500ms</code>、エラー率 <code>&lt; 0.1%</code>、RDS CPU <code>&lt; 70%</code>、N+1・リークなし）を判定。
+              未達ならスロークエリを実装 Agent へ戻して自動最適化。
+            </div>
+          </div>
+        </div>
+
+        <div class="callout rose">
+          <div class="callout-title">Staging 検証時の 3 つの安全ルール</div>
+          <p>
+            1. <strong>デプロイロック</strong>：リリースゲート実行中は Staging への自動デプロイを一時停止して環境を固定。<br />
+            2. <strong>DB 自動復元</strong>：Schemathesis / k6 実行後のゴミデータをシード状態へ自動リセット。<br />
+            3. <strong>負荷上限のハードコード</strong>：AWS 規約違反（DDoS 相当）を防ぐため、k6 / ZAP の VU・RPS 上限をコードで強制。
+          </p>
+        </div>
+      </section>
+
+      <!-- Section 6 -->
+      <section class="doc-section" id="sec-6">
+        <div class="sec-header">
+          <span class="sec-num">06</span>
+          <h2>エンドツーエンド受託開発フロー</h2>
+        </div>
+
+        <div class="phase-box">
+          <div class="phase-title">
+            <span>Phase ①：着工・仕様確定</span>
+            <span class="badge badge-amber">人間のゲート</span>
+          </div>
+          <ul class="step-list">
+            <li class="step-item">
+              <span class="step-num">01</span>
+              <span class="badge badge-amber">人間</span>
+              <div class="step-body"><strong>要件・UI（Figma）の確定</strong>：クライアントと期待値・画面・認証/決済プリセットを合意する。</div>
+            </li>
+            <li class="step-item">
+              <span class="step-num">02</span>
+              <span class="badge badge-amber">人間</span>
+              <div class="step-body"><strong>案件と Staging の立ち上げ</strong>：<code>keel new</code> → <code>keel infra init stg</code> → <code>keel infra plan/apply</code>。</div>
+            </li>
+            <li class="step-item">
+              <span class="step-num">03</span>
+              <span class="badge badge-blue">AI</span>
+              <div class="step-body"><strong>仕様抜け漏れの一括洗い出し（1 回だけ）</strong>：Figma と要件から、<code>keel</code> デフォルトで決まらない業務ルールを質問リスト化。</div>
+            </li>
+            <li class="step-item">
+              <span class="step-num">04</span>
+              <span class="badge badge-amber">人間</span>
+              <div class="step-body"><strong>一括回答＆Issue 承認</strong>：質問へまとめて回答し、Agent が分解した Linear Issue（受け入れ条件付き・小粒度）を承認。</div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="phase-box">
+          <div class="phase-title">
+            <span>Phase ②：自律開発・QA ループ</span>
+            <span class="badge badge-blue">AI 自律（人間は進捗確認のみ）</span>
+          </div>
+          <ul class="step-list">
+            <li class="step-item">
+              <span class="step-num">05</span>
+              <span class="badge badge-blue">AI</span>
+              <div class="step-body"><strong>自律実装（Cursor Cloud Agent）</strong>：Linear Issue 着火 → <code>keel gen feature</code> に沿って実装 → 細部は質問せず安全側で仮決定し PR の <code>Assumptions</code> に記録 → <code>keel verify</code>＋証跡付きで PR 作成。</div>
+            </li>
+            <li class="step-item">
+              <span class="step-num">06</span>
+              <span class="badge badge-blue">AI</span>
+              <div class="step-body"><strong>レビュー＆独立 QA ループ</strong>：CodeRabbit ＋ CI（<code>keel verify</code> + <code>keel security static</code>）＋ 独立 QA Agent（Playwright / 発散テスト）を実行 → 失敗時は実装 Agent に差し戻し（最大 3 回）。</div>
+            </li>
+            <li class="step-item">
+              <span class="step-num">07</span>
+              <span class="badge badge-green">自動</span>
+              <div class="step-body"><strong>Auto-merge → Staging 自動デプロイ</strong>：全チェック通過でマージ → <code>keel deploy stg</code> → 次の Linear Issue が着火。</div>
+            </li>
+            <li class="step-item">
+              <span class="step-num">08</span>
+              <span class="badge badge-amber">人間</span>
+              <div class="step-body"><strong>非同期の進捗確認</strong>：PR コードは基本読まず、<strong>Staging 実画面・QA 録画・<code>Assumptions</code></strong> のみ確認。ズレがあれば Linear に 1 行 Issue を切る。</div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="phase-box">
+          <div class="phase-title">
+            <span>Phase ③：リリースゲート・本番構築・納品</span>
+            <span class="badge badge-green">総合検証 → 出荷</span>
+          </div>
+          <ul class="step-list">
+            <li class="step-item">
+              <span class="step-num">09</span>
+              <span class="badge badge-blue">AI / 自動</span>
+              <div class="step-body"><strong>RC 固定＆総合検証</strong>：Staging デプロイ一時ロック → Fuzz Swarm QA ＋ <code>keel security dast</code> ＋ AI 認可監査（Claude Security 含む）＋ <code>keel loadtest</code>（k6）を実行し修正。</div>
+            </li>
+            <li class="step-item">
+              <span class="step-num">10</span>
+              <span class="badge badge-blue">AI</span>
+              <div class="step-body"><strong>最終受け入れチェック</strong>：全 Linear Issue の受け入れ条件を QA Agent が一括検証。</div>
+            </li>
+            <li class="step-item">
+              <span class="step-num">11</span>
+              <span class="badge badge-green">自動</span>
+              <div class="step-body"><strong>本番環境構築・デプロイ</strong>：<code>keel infra init prod</code> → <code>keel infra plan/apply</code> → <code>keel deploy prod</code>。</div>
+            </li>
+            <li class="step-item">
+              <span class="step-num">12</span>
+              <span class="badge badge-amber">人間</span>
+              <div class="step-body"><strong>クライアント確認・納品</strong>。</div>
+            </li>
+          </ul>
+        </div>
+
+        <h3>並行ループ：keel を育てるラチェット運用</h3>
+        <div class="ratchet-bar">
+          <span class="ratchet-node">ミス / Slop 発見</span>
+          <span class="ratchet-arrow">→</span>
+          <span class="ratchet-node">Claude Code で <code>keel rule new</code>（TDD）</span>
+          <span class="ratchet-arrow">→</span>
+          <span class="ratchet-node">keel リリース</span>
+          <span class="ratchet-arrow">→</span>
+          <span class="ratchet-node">Renovate が全案件へ自動 PR</span>
+          <span class="ratchet-arrow">→</span>
+          <span class="ratchet-node">CI 違反検出 → Agent 自動修正</span>
+        </div>
+      </section>
+
+      <!-- Section 7 -->
+      <section class="doc-section" id="sec-7">
+        <div class="sec-header">
+          <span class="sec-num">07</span>
+          <h2>5 段階 PoC ロードマップと設計確定事項</h2>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">確定した主要ポリシー（2026-12-19 更新） <span class="badge badge-green">確定</span></div>
+            <ul style="margin:8px 0 0;padding-left:18px;font-size:0.88rem;">
+              <li><strong>Node.js 26 + pnpm 12 完全統一</strong>：Nix (<code>flake.nix</code>)・<code>engines.node</code>・<code>@types/node</code>・本番 ECS コンテナをすべて 26 で統一</li>
+              <li><strong>AWS Amplify 不採用</strong>：S3 + CloudFront + ECS Fargate + RDS（Terraform）で同一オリジン <code>/api/*</code>・Node 26 自由度・デプロイ制御を確保</li>
+              <li><strong><code>keel</code> 本体の関数型ポリシー</strong>：<code>eslint-plugin-functional</code> で <code>class</code> / <code>this</code> / <code>throw</code> を禁止し、<code>neverthrow</code> の <code>Result</code>・<code>*.type.ts</code>・Newtype を採用</li>
+              <li><strong>2 リポジトリ分離</strong>：<code>tyzerrr/keel</code>（基盤）と <code>tyzerrr/keel-poc</code>（実験場）を分離し、ワーカー（Grok 4.7）による Lint 改ざんを物理防止</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <div class="card-title">5 段階 PoC ロードマップ（題材：ミニ請求書管理） <span class="badge badge-blue">進行中</span></div>
+            <ul style="margin:8px 0 0;padding-left:18px;font-size:0.88rem;">
+              <li><strong>Stage 1-A</strong>：最小 <code>keel</code> 基盤＋空シェル＋粗い <code>SPEC.md</code>（完了・PR レビュー中）</li>
+              <li><strong>Stage 1-B</strong>：Cursor Grok 4.7 で実装＋別チャット独立 QA（手動進行・1並列）＋介入ログのラチェット還元</li>
+              <li><strong>Stage 2</strong>：Local Orchestrator Agent による自動ループ（1並列）</li>
+              <li><strong>Stage 3 → 4</strong>：Cursor Cloud Agent + Linear Automation（1並列 → 複数並列）</li>
+              <li><strong>Stage 5</strong>：AWS Staging リリースゲート（Fuzz Swarm / DAST / AI 認可監査 / k6 負荷テスト）</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const btn = document.getElementById('themeToggle');
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      let saved = null;
+      try { saved = localStorage.getItem('keel-blueprint-theme'); } catch (_) {}
+      const initial = saved || (prefersDark ? 'dark' : 'light');
+
+      function applyTheme(theme) {
+        root.setAttribute('data-theme', theme);
+        btn.textContent = theme === 'dark' ? 'Light' : 'Dark';
+      }
+
+      applyTheme(initial);
+      btn.addEventListener('click', function () {
+        const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        try { localStorage.setItem('keel-blueprint-theme', next); } catch (_) {}
+        applyTheme(next);
+      });
+
+      // Active TOC highlight on scroll
+      const links = Array.from(document.querySelectorAll('#tocList a'));
+      const sections = links.map(function (a) {
+        return document.querySelector(a.getAttribute('href'));
+      }).filter(Boolean);
+
+      if ('IntersectionObserver' in window) {
+        const observer = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (entry.isIntersecting) {
+              links.forEach(function (l) { l.classList.remove('active'); });
+              const active = links.find(function (l) {
+                return l.getAttribute('href') === '#' + entry.target.id;
+              });
+              if (active) active.classList.add('active');
+            }
+          });
+        }, { rootMargin: '-15% 0px -70% 0px' });
+
+        sections.forEach(function (s) { observer.observe(s); });
+      }
+      if (links[0]) links[0].classList.add('active');
+    })();
+  </script>
+</body>
+</html>
