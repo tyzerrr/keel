@@ -2,6 +2,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { Button } from './button.js';
+import type { ButtonProps } from './button.type.js';
 import type { TestId } from './test-id.type.js';
 
 afterEach(cleanup);
@@ -75,5 +76,20 @@ describe('Button', () => {
   it('TestId はドット区切りのみ許可される', () => {
     expectTypeOf<'invoice.save'>().toExtend<TestId>();
     expectTypeOf<'save'>().not.toExtend<TestId>();
+  });
+
+  it('testId と data-testid の併記を型で拒否する', () => {
+    expectTypeOf<{
+      readonly testId: 'invoice.save';
+      readonly 'data-testid': string;
+      readonly children: string;
+    }>().not.toExtend<ButtonProps>();
+    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: string }>().toExtend<ButtonProps>();
+  });
+
+  it('描画されない children を型で拒否する', () => {
+    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: undefined }>().not.toExtend<ButtonProps>();
+    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: null }>().not.toExtend<ButtonProps>();
+    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: boolean }>().not.toExtend<ButtonProps>();
   });
 });
