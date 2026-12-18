@@ -7,6 +7,10 @@
 </p>
 
 <p align="center">
+  <strong>English</strong> · <a href="./README.ja.md">日本語</a>
+</p>
+
+<p align="center">
   <img alt="Node.js 26" src="https://img.shields.io/badge/Node.js-26-339933?style=flat-square&logo=nodedotjs&logoColor=white" />
   <img alt="pnpm 12" src="https://img.shields.io/badge/pnpm-12-F69220?style=flat-square&logo=pnpm&logoColor=white" />
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white" />
@@ -15,7 +19,7 @@
 </p>
 
 <p align="center">
-  <strong>B2B 業務 Web アプリの自律型 AI 開発を支える、決定的なガードレール・ランタイム・CLI 基盤</strong><br />
+  <strong>Deterministic guardrails, runtime primitives, and CLI for autonomous B2B AI engineering</strong><br />
   <a href="./docs/blueprint.md">Architecture Blueprint</a> ·
   <a href="./AGENTS.md">Agent Guidelines</a> ·
   <a href="https://github.com/tyzerrr/keel-poc">PoC Benchmark (<code>keel-poc</code>)</a>
@@ -23,51 +27,51 @@
 
 ---
 
-## Why `keel`?（竜骨という名前）
+## Why `keel`?
 
-**keel（竜骨）** は、船底の中央を貫き、荒波の中でも船体を真っ直ぐ安定させる構造上の背骨です。
+A ship's **keel** (*ryūkotsu* / 竜骨 — literally "dragon's spine") is the structural backbone that keeps a vessel tracking straight through rough seas.
 
-AI エージェントに自律実装を任せると、ルールを文章（Markdown）で頼むだけではすぐ品質が崩れ、Slop を量産してしまいます。`keel` は **「型・ランタイム・静的解析・実ブラウザ検証」という決定的なレール** をあらかじめ敷くことで、エージェントが迷わず高品質に Ship し続けられる基盤を提供します。
+When AI agents ship code autonomously, prose rules in Markdown quickly erode into drift and slop. **`keel`** lays down deterministic rails — **types, runtime primitives, static lint, and real-browser QA** — so autonomous agents can ship production B2B software continuously without losing structural integrity.
 
 ```text
-  1. コード構造・型設計      ◀ 最強（コンパイル不能にする）
-  2. 静的解析・Lint・CI      ◀ 機械的に 100% 弾く
-  3. 実環境 QA（実DB+Chrome） ◀ 動いた証跡で証明する
-  4. Playbook / Skill        ◀ 判断のガイドラインのみ
-  5. 人間レビュー            ◀ 最後のゲート
+  1. Code Structure & Types      ◀ Strongest (make invalid states uncompilable)
+  2. Static Analysis / Lint / CI ◀ Mechanically reject 100% of violations
+  3. Live QA (Real DB + Chrome)  ◀ Prove it works with real runtime evidence
+  4. Playbooks & Skills          ◀ Thin behavioral guidelines only
+  5. Human Review                ◀ Final asynchronous gate
 ```
 
-### 設計原則
-- **Trust first, then parallel** — 1 並列で完全に信頼できる仕組みを作ってから並列化する
-- **1 ミス = 1 ルール（ラチェット運用）** — ミスを注意書きで済ませず、型・部品・Lint に落として二度と再発させない
-- **決定的処理は CLI、判断だけ Agent** — `keel` CLI は LLM を一切呼ばず、全コマンドが純粋な `--json` 出力に対応
-- **腐るドキュメントを作らない** — 要件の正本は Linear Issue、アプリの地図はコードから 1 秒未満で AST 抽出する `featuremap.json`
+### Core Principles
+- **Trust first, then parallel** — Prove rock-solid quality on a single lane before scaling agent concurrency.
+- **One slip = one rule (Ratchet)** — Never patch an agent mistake with prose warnings; encode it into types, runtime helpers, or lint rules so it can never recur.
+- **Deterministic CLI, agentic judgment** — The `keel` CLI never calls an LLM. Every command supports pure `--json` output and runs identically for humans, agents, and CI.
+- **No rotting docs** — Requirements live in Linear Issues; the application's UI/API map is extracted statically from AST into `featuremap.json` in under a second.
 
 ---
 
 ## Packages
 
-| Package | Role |
+| Package | Responsibility |
 |---|---|
-| `@keel/runtime` | テナント分離 `scopedRepo`・論理削除・楽観ロック・整数円 `Money`/`calcTax`（切捨て）・20 件ページネーション・`neverthrow` Result / Newtype |
-| `@keel/ui` | `testId` 必須の共通 UI（`Button`, `TextField`, `Select`, `Table`, `Modal`, JST 固定 `DateTime`）・`ToastProvider`・`useAppMutation` |
-| `@keel/e2e` | Playwright フィクスチャ `createKeelTest`（`console.error` / `pageerror` / `5xx` 自動失格・テナント/ロール切替・シードリセット） |
-| `@keel/eslint-plugin` | 独自 8 ルール（生 `db` 禁止・物理削除禁止・生フォーム要素禁止・静的 `testId` / `staticData`・UTC `timestamptz`・コメント禁止） |
-| `@keel/config` | Biome（フォーマット専用）・oxlint・ESLint・dependency-cruiser・ls-lint・tsconfig の共有プリセット |
-| `@keel/cli` | LLM 非依存の決定的 CLI（`keel lint` / `keel verify` / `keel featuremap`） |
+| `@keel/runtime` | Tenant-scoped `scopedRepo`, soft delete, optimistic locking, integer-yen `Money`/`calcTax` (floor truncation), 20-item pagination, `neverthrow` `Result` & Newtype helpers |
+| `@keel/ui` | `testId`-required UI primitives (`Button`, `TextField`, `Select`, `Table`, `Modal`, JST-fixed `DateTime`), `ToastProvider`, and `useAppMutation` |
+| `@keel/e2e` | Playwright fixture `createKeelTest` with automatic `console.error` / `pageerror` / `5xx` failure guards, tenant/role switching, and deterministic DB reset |
+| `@keel/eslint-plugin` | 8 custom guardrail rules (`no-raw-db`, `no-physical-delete`, `no-raw-form-elements`, `static-testid`, `static-route-metadata`, `no-naive-timestamp`, `no-raw-date-format`, `no-comments`) |
+| `@keel/config` | Shared presets for Biome (formatter-only), oxlint, ESLint, dependency-cruiser, ls-lint, and strict TypeScript |
+| `@keel/cli` | Zero-LLM deterministic CLI (`keel lint`, `keel verify`, `keel featuremap`) |
 
 ---
 
 ## CLI at a Glance
 
 ```bash
-# フォーマット + oxlint + @keel ESLint + dependency-cruiser + ls-lint を一括実行
+# Run Biome formatting, oxlint, @keel ESLint, dependency-cruiser, and ls-lint
 keel lint --json
 
-# 型チェック + keel lint + Vitest + OpenAPI 検証を一括実行（PR 必須ゲート）
+# Run typecheck, keel lint, Vitest, and OpenAPI schema verification (PR gate)
 keel verify --json
 
-# TanStack Router staticData / @keel/ui testId / Hono OpenAPI から地図 JSON を静的抽出
+# Statically extract routes, roles, testIds, and OpenAPI endpoints into featuremap.json
 keel featuremap --out featuremap.json
 ```
 
@@ -75,31 +79,31 @@ keel featuremap --out featuremap.json
 
 ## Fixed Stack & Coding Policy
 
-- **Runtime**: Node.js 26 + pnpm 12（Nix `flake.nix` 固定）
-- **App Stack**: React 19 + Vite + TanStack (Router / Query / Table) / Hono + `@hono/zod-openapi` / PostgreSQL + Drizzle ORM（RLS なし）
-- **Infra**: AWS Tokyo — **CloudFront + S3** (SPA) + **ECS Fargate** (API/Worker) + **RDS**（Terraform + ecspresso / Amplify 不採用）
-- **`keel` 自身のコーディング規約**: `eslint-plugin-functional` により `class`・`this`・`throw` を禁止（テストのみ `throw` 許可）。失敗は **`neverthrow` の `Result`**＋プレーンオブジェクトのドメインエラー、型は `*.type.ts` 分離＋**Newtype（Branded Type）** で表現します。
+- **Runtime**: Node.js 26 + pnpm 12 (pinned via Nix `flake.nix`)
+- **Application Stack**: React 19 + Vite + TanStack (Router / Query / Table) · Hono + `@hono/zod-openapi` · PostgreSQL + Drizzle ORM (no RLS)
+- **Infrastructure**: AWS Tokyo — **CloudFront + S3** (SPA) + **ECS Fargate** (API/Worker) + **RDS** via Terraform + ecspresso (no AWS Amplify)
+- **`keel` Coding Policy**: Enforced via `eslint-plugin-functional` — no `class`, no `this`, and no `throw` in production code. Failures are returned explicitly as **`neverthrow` `Result`** values with plain-object domain errors; types are separated into `*.type.ts` with **Newtype (branded types)**.
 
 ---
 
 ## 5-Stage PoC Roadmap
 
-ベンチマークアプリ（[`tyzerrr/keel-poc`](https://github.com/tyzerrr/keel-poc)：ミニ請求書管理）を使い、1 ステージごとに変数を 1 つずつ増やして検証を進めています。
+Validated step-by-step on a fixed benchmark app ([`tyzerrr/keel-poc`](https://github.com/tyzerrr/keel-poc): Mini Invoice Manager), introducing one variable per stage:
 
-| Stage | Scope | Status |
+| Stage | Variable Added | Status |
 |---|---|---|
-| **1-A** | 最小 `keel` 基盤・空シェル・粗い `SPEC.md`・Playwright 導通 | Review / Merging |
-| **1-B** | Cursor Grok 4.7（実装 / 独立 QA 別チャット・手動進行・1 並列）＋ラチェット運用 | Next |
-| **2** | Local Orchestrator Agent による自動ループ（1 並列） | Planned |
-| **3–4** | Cursor Cloud Agent + Linear Automation（1 並列 → 複数並列） | Planned |
-| **5** | AWS Staging リリースゲート（Fuzz Swarm / DAST / AI 認可監査 / k6 負荷テスト） | Planned |
+| **1-A** | Minimal `keel` packages, empty app shell, coarse `SPEC.md`, Playwright harness | Review / Merging |
+| **1-B** | Cursor Grok 4.7 implementation + isolated QA chat (manual loop, concurrency 1) + ratchet rules | Next |
+| **2** | Local Orchestrator Agent autonomous loop (concurrency 1) | Planned |
+| **3–4** | Cursor Cloud Agent + Linear Automation (1 lane → multi-agent parallel) | Planned |
+| **5** | AWS Staging release gate (Fuzz Swarm, Schemathesis/ZAP/Nuclei DAST, AI authz audit, k6 load tests) | Planned |
 
 ---
 
 ## Development
 
 ```bash
-# Nix dev shell（direnv 有効時は自動ロード）
+# Enter Nix dev shell (automatic when direnv is enabled)
 nix develop
 
 pnpm install
@@ -115,8 +119,9 @@ pnpm test
 | Icon Mark | [`assets/logo-dark.svg`](./assets/logo-dark.svg) | [`assets/logo-light.svg`](./assets/logo-light.svg) |
 | Hero Banner | [`assets/banner-dark.svg`](./assets/banner-dark.svg) | [`assets/banner-light.svg`](./assets/banner-light.svg) |
 
-## Docs
+## Documentation
 
-- [`AGENTS.md`](./AGENTS.md)（[`CLAUDE.md`](./CLAUDE.md) は symlink）— 全エージェント共通のコンセプト・Non-Goals・コーディングポリシー
-- [`docs/blueprint.md`](./docs/blueprint.md) — 全体設計書（Markdown）
-- [`docs/blueprint.html`](./docs/blueprint.html) — 全体設計書（ブラウザ閲覧用 HTML）
+- [`README.ja.md`](./README.ja.md) — 日本語版 README
+- [`AGENTS.md`](./AGENTS.md) ([`CLAUDE.md`](./CLAUDE.md) symlink) — Shared agent principles, non-goals, and coding policy
+- [`docs/blueprint.md`](./docs/blueprint.md) — Full Architecture & Operations Blueprint (Markdown)
+- [`docs/blueprint.html`](./docs/blueprint.html) — Full Architecture & Operations Blueprint (standalone HTML)
