@@ -3,6 +3,7 @@ import type { Result } from 'neverthrow';
 import type { TenantId } from './auth-context.type.js';
 import type { InvalidArgumentError } from './errors.type.js';
 import {
+  type KeelBaseColumnBuilders,
   RecordIdSchema,
   RecordVersionSchema,
   type RecordId,
@@ -16,7 +17,7 @@ export const parseRecordId = (value: string): Result<RecordId, InvalidArgumentEr
 export const parseRecordVersion = (value: number): Result<RecordVersion, InvalidArgumentError> =>
   validate(RecordVersionSchema, value);
 
-export const keelBaseColumns = () => ({
+export const keelBaseColumns = (): KeelBaseColumnBuilders => ({
   id: uuid('id').defaultRandom().primaryKey().$type<RecordId>(),
   tenantId: text('tenant_id').notNull().$type<TenantId>(),
   version: integer('version').notNull().default(1).$type<RecordVersion>(),

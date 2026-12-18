@@ -1,10 +1,15 @@
-import { getTableConfig, pgTable, text } from 'drizzle-orm/pg-core';
+import { boolean, getTableConfig, integer, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { TenantId } from './auth-context.type.js';
 import { newInvalidArgumentError } from './errors.js';
 import { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.js';
-import type { KeelTable, RecordId, RecordVersion } from './table.type.js';
+import type {
+  KeelBaseColumnBuilders,
+  KeelTable,
+  RecordId,
+  RecordVersion,
+} from './table.type.js';
 
 describe('parseRecordId', () => {
   it('UUID 文字列から RecordId を作れる', () => {
@@ -60,6 +65,10 @@ describe('keelBaseColumns', () => {
     name: text('name').notNull(),
   });
 
+  it('公開された基底カラムビルダー型を戻り値型として持つ', () => {
+    expectTypeOf(keelBaseColumns).returns.toEqualTypeOf<KeelBaseColumnBuilders>();
+  });
+
   it('KeelTable 制約を満たし、推論される行型にブランド型が付く', () => {
     expectTypeOf(sampleTable).toExtend<KeelTable>();
     expectTypeOf<(typeof sampleTable)['$inferSelect']['id']>().toEqualTypeOf<RecordId>();
@@ -68,6 +77,46 @@ describe('keelBaseColumns', () => {
     expectTypeOf<(typeof sampleTable)['$inferSelect']['createdAt']>().toEqualTypeOf<Date>();
     expectTypeOf<(typeof sampleTable)['$inferSelect']['updatedAt']>().toEqualTypeOf<Date>();
     expectTypeOf<(typeof sampleTable)['$inferSelect']['deletedAt']>().toEqualTypeOf<Date | null>();
+  });
+
+  it('基底カラムの型・NOT NULL・ブランドが崩れたテーブルは KeelTable を満たさない', () => {
+    const base = keelBaseColumns();
+    const nullableTenant = pgTable('nullable_tenant', {
+      ...base,
+      tenantId: text('tenant_id').$type<TenantId>(),
+    });
+    const unbrandedTenant = pgTable('unbranded_tenant', {
+      ...base,
+      tenantId: text('tenant_id').notNull(),
+    });
+    const numericTenant = pgTable('numeric_tenant', {
+      ...base,
+      tenantId: integer('tenant_id').notNull(),
+    });
+    const unbrandedVersion = pgTable('unbranded_version', {
+      ...base,
+      version: integer('version').notNull().default(1),
+    });
+    const textCreatedAt = pgTable('text_created_at', {
+      ...base,
+      createdAt: text('created_at').notNull(),
+    });
+    const notNullDeletedAt = pgTable('not_null_deleted_at', {
+      ...base,
+      deletedAt: timestamp('deleted_at', { withTimezone: true }).notNull(),
+    });
+    const booleanDeletedAt = pgTable('boolean_deleted_at', {
+      ...base,
+      deletedAt: boolean('deleted_at'),
+    });
+
+    expectTypeOf(nullableTenant).not.toExtend<KeelTable>();
+    expectTypeOf(unbrandedTenant).not.toExtend<KeelTable>();
+    expectTypeOf(numericTenant).not.toExtend<KeelTable>();
+    expectTypeOf(unbrandedVersion).not.toExtend<KeelTable>();
+    expectTypeOf(textCreatedAt).not.toExtend<KeelTable>();
+    expectTypeOf(notNullDeletedAt).not.toExtend<KeelTable>();
+    expectTypeOf(booleanDeletedAt).not.toExtend<KeelTable>();
   });
 
   it('6 つの基底カラムが想定した SQL カラム名・NOT NULL・既定値を持つ', () => {
