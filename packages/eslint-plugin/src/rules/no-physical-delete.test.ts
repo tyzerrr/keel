@@ -1,6 +1,6 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { noPhysicalDeleteRule } from './no-physical-delete.js';
 
 RuleTester.afterAll = afterAll;
@@ -46,6 +46,36 @@ ruleTester.run('no-physical-delete', noPhysicalDeleteRule, {
       name: 'sql 以外のタグ付きテンプレートリテラルは対象外',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
       code: 'describeText`DELETE FROM invoices`;',
+    },
+    {
+      name: 'db/seed ディレクトリ配下の seed スクリプトでは物理削除が許可される',
+      filename: '/repo/apps/api/src/db/seed/index.ts',
+      code: 'db.delete(invoices);',
+    },
+    {
+      name: 'scripts 配下の seed スクリプトでは物理削除が許可される',
+      filename: '/repo/apps/api/scripts/seed.ts',
+      code: 'db.delete(invoices);',
+    },
+    {
+      name: 'drizzle-orm 以外から import した sql 別名タグは対象外',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "import { sql as s } from './fake-sql.js'; s`DELETE FROM invoices`;",
+    },
+    {
+      name: 'DB ハンドル由来でないローカル変数の delete は許可される',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: 'const conn = createCache(); conn.delete(key);',
+    },
+    {
+      name: 'transaction 以外のコールバック引数の delete は許可される',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: 'items.forEach((t) => t.delete(key));',
+    },
+    {
+      name: 'DELETE FROM を含まない sql.raw や db.execute は許可される',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "sql.raw(`SELECT * FROM ${table}`); db.execute('SELECT 1');",
     },
   ],
   invalid: [
@@ -95,5 +125,156 @@ ruleTester.run('no-physical-delete', noPhysicalDeleteRule, {
       code: "sql.raw('DELETE FROM invoices');",
       errors: [{ messageId: 'noRawSqlDelete' }],
     },
+    {
+      name: 'features 配下の seed-scenario ディレクトリは除外されない',
+      filename: '/repo/apps/api/src/features/seed-scenario/repository.ts',
+      code: 'db.delete(invoices);',
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
+    {
+      name: 'features 配下の seed.ts は除外されない',
+      filename: '/repo/apps/api/src/features/invoice/seed.ts',
+      code: 'db.delete(invoices);',
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
+    {
+      name: 'routes 配下の seeds.ts は除外されない',
+      filename: '/repo/apps/api/src/routes/seeds.ts',
+      code: 'db.delete(invoices);',
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
+    {
+      name: 'seed-cleanup.ts のような seed 接頭辞ファイルは除外されない',
+      filename: '/repo/apps/api/src/seed-cleanup.ts',
+      code: 'db.delete(invoices);',
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
+    {
+      name: 'ブラケット記法 db["delete"] による物理削除もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "db['delete'](invoices);",
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
+    {
+      name: '式を埋め込んだテンプレートリテラルの sql.raw もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "sql.raw(`DELETE FROM invoices WHERE id = '${id}'`);",
+      errors: [
+        { messageId: 'noRawSqlDelete' },
+      ],
+    },
+    {
+      name: '文字列連結の sql.raw もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "sql.raw('DELETE FROM ' + table);",
+      errors: [
+        { messageId: 'noRawSqlDelete' },
+      ],
+    },
+    {
+      name: 'sql の別名 import によるタグもエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "import { sql as s } from 'drizzle-orm'; s`DELETE FROM invoices`;",
+      errors: [
+        { messageId: 'noRawSqlDelete' },
+      ],
+    },
+    {
+      name: 'sql の別名 import による raw もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "import { sql as s } from 'drizzle-orm'; s.raw('DELETE FROM invoices');",
+      errors: [
+        { messageId: 'noRawSqlDelete' },
+      ],
+    },
+    {
+      name: 'drizzle-orm の名前空間 import による sql タグもエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "import * as orm from 'drizzle-orm'; orm.sql`DELETE FROM invoices`;",
+      errors: [
+        { messageId: 'noRawSqlDelete' },
+      ],
+    },
+    {
+      name: 'TRUNCATE を含む sql テンプレートもエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'sql`TRUNCATE TABLE invoices`;',
+      errors: [
+        { messageId: 'noRawSqlDelete' },
+      ],
+    },
+    {
+      name: 'db.execute に DELETE FROM を渡す呼び出しもエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "db.execute('DELETE FROM invoices');",
+      errors: [
+        { messageId: 'noRawSqlDelete' },
+      ],
+    },
+    {
+      name: 'db.with(cte).delete もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.with(cte).delete(invoices);',
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
+    {
+      name: 'transaction コールバックの任意名引数の delete もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.transaction(async (t) => t.delete(invoices));',
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
+    {
+      name: 'ctx.db を代入した変数の delete もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const conn = ctx.db; conn.delete(invoices);',
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
+    {
+      name: 'ctx から分割代入した db 別名の delete もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const { db: conn } = ctx; conn.delete(invoices);',
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
+    {
+      name: 'db の別名 import の delete もエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "import { db as client } from '../../db/client.js'; client.delete(invoices);",
+      errors: [
+        { messageId: 'noPhysicalDelete' },
+      ],
+    },
   ],
+});
+
+describe('no-physical-delete のエラーメッセージ', () => {
+  it('物理削除のメッセージは代替 API の scopedRepo.softDelete() を案内する', () => {
+    expect(noPhysicalDeleteRule.meta.messages.noPhysicalDelete).toContain(
+      'scopedRepo.softDelete()',
+    );
+  });
+
+  it('SQL 物理削除のメッセージは TRUNCATE も禁止対象として示し代替 API を案内する', () => {
+    expect(noPhysicalDeleteRule.meta.messages.noRawSqlDelete).toContain('TRUNCATE');
+    expect(noPhysicalDeleteRule.meta.messages.noRawSqlDelete).toContain(
+      'scopedRepo.softDelete()',
+    );
+  });
 });
