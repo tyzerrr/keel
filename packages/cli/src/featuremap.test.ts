@@ -19,6 +19,41 @@ afterEach(() => {
   }
 });
 
+const writeRoute = (
+  root: string,
+  fileName: string,
+  params: { readonly featureId: string; readonly allowedRoles: string },
+): void => {
+  mkdirSync(join(root, 'apps/web/src/routes'), { recursive: true });
+  writeFileSync(
+    join(root, 'apps/web/src/routes', fileName),
+    `
+export const Route = createFileRoute('/${fileName.replace('.tsx', '')}')({
+  staticData: {
+    featureId: '${params.featureId}',
+    title: '画面',
+    allowedRoles: ${params.allowedRoles},
+    seedScenario: 'default',
+  },
+});
+`,
+  );
+};
+
+const writeApi = (root: string, feature: string, roles: string): void => {
+  mkdirSync(join(root, 'apps/api/src/features', feature), { recursive: true });
+  writeFileSync(
+    join(root, 'apps/api/src/features', feature, 'routes.ts'),
+    `
+const listRoute = createRoute({
+  method: 'get',
+  path: '/api/${feature}',
+});
+app.openapi(listRoute, requireRole(${roles}), () => {});
+`,
+  );
+};
+
 describe('extractFeatureMap', () => {
   it('ルート staticData・到達可能な UI testId・Hono OpenAPI エンドポイントを統合して抽出する', () => {
     const root = createTempProject();
@@ -144,5 +179,86 @@ export const Route = createFileRoute('/settings')({
 
     expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+  });
+  it('ルートの allowedRoles に未定義ロールがある場合は InvalidArgument エラーを返す', () => {
+    const root = createTempProject();
+    writeRoute(root, 'invoices.tsx', { featureId: 'invoice.list', allowedRoles: "['admni']" });
+
+    const result = extractFeatureMap(root);
+
+    expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+  });
+
+  it('API の requireRole に未定義ロールがある場合は InvalidArgument エラーを返す', () => {
+    const root = createTempProject();
+    writeApi(root, 'invoices', "['owner']");
+
+    const result = extractFeatureMap(root);
+
+    expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+  });
+
+  it('featureId が複数ルートで重複する場合は InvalidArgument エラーを返す', () => {
+    const root = createTempProject();
+    writeRoute(root, 'invoices.tsx', { featureId: 'invoice.list', allowedRoles: "['admin']" });
+    writeRoute(root, 'bills.tsx', { featureId: 'invoice.list', allowedRoles: "['admin']" });
+
+    const result = extractFeatureMap(root);
+
+    expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+  });
+
+  it('keel.config.json の roles が重複する場合は InvalidArgument エラーを返す', () => {
+    const root = createTempProject();
+    writeFileSync(join(root, 'keel.config.json'), JSON.stringify({ roles: ['admin', 'admin'] }));
+
+    const result = extractFeatureMap(root);
+
+    expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+  });
+
+  it('ルートの allowedRoles が空の場合は InvalidArgument エラーを返す', () => {
+    const root = createTempProject();
+    writeRoute(root, 'invoices.tsx', { featureId: 'invoice.list', allowedRoles: '[]' });
+
+    const result = extractFeatureMap(root);
+
+    expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+  });
+
+  it('ルート記述のスキーマ違反は Internal ではなく InvalidArgument エラーを返す', () => {
+    const root = createTempProject();
+    writeRoute(root, 'invoices.tsx', { featureId: 'invoice.list', allowedRoles: "['admin', '']" });
+
+    const result = extractFeatureMap(root);
+
+    expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+  });
+
+  it('allowedRoles の重複と順序を roles の定義順に正規化する', () => {
+    const root = createTempProject();
+    writeRoute(root, 'invoices.tsx', {
+      featureId: 'invoice.list',
+      allowedRoles: "['accounting', 'admin', 'admin']",
+    });
+
+    const map = extractFeatureMap(root)._unsafeUnwrap();
+
+    expect(map.features[0]?.allowedRoles).toEqual(['admin', 'accounting']);
+    expect(map.features[0]?.deniedRoles).toEqual(['viewer']);
+  });
+
+  it.each([
+    ['company.list', 'companies'],
+    ['status.list', 'statuses'],
+    ['invoice.list', 'invoices'],
+  ])('featureId %s と API feature %s を突合する', (featureId, apiFeature) => {
+    const root = createTempProject();
+    writeRoute(root, 'list.tsx', { featureId, allowedRoles: "['admin']" });
+    writeApi(root, apiFeature, "['admin']");
+
+    const map = extractFeatureMap(root)._unsafeUnwrap();
+
+    expect(map.features[0]?.apis.map((api) => api.feature)).toEqual([apiFeature]);
   });
 });
