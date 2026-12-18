@@ -1,0 +1,27 @@
+ls:
+  apps/api/src:
+    .dir: kebab-case
+    .ts: kebab-case
+    .type.ts: kebab-case
+    .test.ts: kebab-case
+  apps/web/src/features:
+    .dir: kebab-case
+    .ts: kebab-case
+    .type.ts: kebab-case
+    .test.ts: kebab-case
+    .tsx: kebab-case
+    .test.tsx: kebab-case
+  packages/shared/src:
+    .dir: kebab-case
+    .ts: kebab-case
+    .type.ts: kebab-case
+    .test.ts: kebab-case
+    .tsx: kebab-case
+    .test.tsx: kebab-case
+
+ignore:
+  - node_modules
+  - dist
+  - .git
+  - apps/web/src/routes
+  - apps/web/src/routeTree.gen.ts
