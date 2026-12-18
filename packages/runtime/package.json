@@ -19,7 +19,7 @@
     }
   },
   "scripts": {
-    "build": "tsdown src/index.ts src/http-error.type.ts src/pagination.type.ts --format esm --out-dir dist --clean && tsc --emitDeclarationOnly",
+    "build": "tsdown src/index.ts src/http-error.type.ts src/pagination.type.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
