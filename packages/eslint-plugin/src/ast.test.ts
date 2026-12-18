@@ -1,0 +1,154 @@
+import { parse } from '@typescript-eslint/parser';
+import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
+import { describe, expect, it } from 'vitest';
+import {
+  findObjectProperty,
+  isFunctionValue,
+  isTypeFile,
+  normalizeFilename,
+  readMemberPropertyName,
+  readStaticString,
+} from './ast.js';
+
+const parseExpression = (code: string): TSESTree.Expression => {
+  const program = parse(`(${code});`, {
+    ecmaVersion: 2023,
+    sourceType: 'module',
+    ecmaFeatures: { jsx: true },
+  });
+  const statement = program.body[0];
+  if (statement?.type !== AST_NODE_TYPES.ExpressionStatement) {
+    throw new Error('前提条件: 式文としてパースできるはず');
+  }
+  return statement.expression;
+};
+
+describe('normalizeFilename', () => {
+  it('バックスラッシュをスラッシュへ正規化する', () => {
+    expect(normalizeFilename('C:\\repo\\apps\\api\\src\\index.ts')).toBe(
+      'C:/repo/apps/api/src/index.ts',
+    );
+  });
+
+  it('スラッシュのみのパスはそのまま返す', () => {
+    expect(normalizeFilename('/repo/apps/api/src/index.ts')).toBe('/repo/apps/api/src/index.ts');
+  });
+});
+
+describe('readStaticString', () => {
+  it('文字列リテラルから値を取得できる', () => {
+    expect(readStaticString(parseExpression("'invoice.save'"))).toBe('invoice.save');
+  });
+
+  it('式を持たないテンプレートリテラルから値を取得できる', () => {
+    expect(readStaticString(parseExpression('`invoice.save`'))).toBe('invoice.save');
+  });
+
+  it('埋め込み式を持つテンプレートリテラルは null を返す', () => {
+    expect(readStaticString(parseExpression('`invoice.${id}`'))).toBeNull();
+  });
+
+  it('数値リテラルや識別子は null を返す', () => {
+    expect(readStaticString(parseExpression('42'))).toBeNull();
+    expect(readStaticString(parseExpression('dynamicId'))).toBeNull();
+  });
+
+  it('JSXExpressionContainer に包まれた静的文字列を取得できる', () => {
+    const jsx = parseExpression('<Button testId={"invoice.save"} />');
+    if (jsx.type !== AST_NODE_TYPES.JSXElement) {
+      throw new Error('前提条件: JSXElement のはず');
+    }
+    const attr = jsx.openingElement.attributes[0];
+    if (attr?.type !== AST_NODE_TYPES.JSXAttribute) {
+      throw new Error('前提条件: JSXAttribute のはず');
+    }
+    expect(readStaticString(attr.value)).toBe('invoice.save');
+  });
+
+  it('null または undefined は null を返す', () => {
+    expect(readStaticString(null)).toBeNull();
+    expect(readStaticString(undefined)).toBeNull();
+  });
+});
+
+describe('readMemberPropertyName', () => {
+  it('ドットアクセスのプロパティ名を取得できる', () => {
+    const expr = parseExpression('db.delete');
+    if (expr.type !== AST_NODE_TYPES.MemberExpression) {
+      throw new Error('前提条件: MemberExpression のはず');
+    }
+    expect(readMemberPropertyName(expr)).toBe('delete');
+  });
+
+  it('静的文字列によるブラケットアクセスのプロパティ名を取得できる', () => {
+    const expr = parseExpression("db['select']");
+    if (expr.type !== AST_NODE_TYPES.MemberExpression) {
+      throw new Error('前提条件: MemberExpression のはず');
+    }
+    expect(readMemberPropertyName(expr)).toBe('select');
+  });
+
+  it('動的なブラケットアクセスは null を返す', () => {
+    const expr = parseExpression('db[methodName]');
+    if (expr.type !== AST_NODE_TYPES.MemberExpression) {
+      throw new Error('前提条件: MemberExpression のはず');
+    }
+    expect(readMemberPropertyName(expr)).toBeNull();
+  });
+});
+
+describe('findObjectProperty', () => {
+  it('識別子キーのプロパティを見つけられる', () => {
+    const expr = parseExpression('{ withTimezone: true, mode: "date" }');
+    if (expr.type !== AST_NODE_TYPES.ObjectExpression) {
+      throw new Error('前提条件: ObjectExpression のはず');
+    }
+    const prop = findObjectProperty(expr, 'withTimezone');
+    expect(prop?.value.type).toBe(AST_NODE_TYPES.Literal);
+  });
+
+  it('文字列リテラルキーのプロパティを見つけられる', () => {
+    const expr = parseExpression('{ "withTimezone": true }');
+    if (expr.type !== AST_NODE_TYPES.ObjectExpression) {
+      throw new Error('前提条件: ObjectExpression のはず');
+    }
+    expect(findObjectProperty(expr, 'withTimezone')).toBeDefined();
+  });
+
+  it('算出プロパティや存在しないキーは undefined を返す', () => {
+    const expr = parseExpression('{ [dynamicKey]: true, ...rest }');
+    if (expr.type !== AST_NODE_TYPES.ObjectExpression) {
+      throw new Error('前提条件: ObjectExpression のはず');
+    }
+    expect(findObjectProperty(expr, 'withTimezone')).toBeUndefined();
+  });
+});
+
+describe('isFunctionValue', () => {
+  it('アロー関数と関数式を true と判定する', () => {
+    expect(isFunctionValue(parseExpression('() => 1'))).toBe(true);
+    expect(isFunctionValue(parseExpression('function () { return 1; }'))).toBe(true);
+    expect(isFunctionValue(parseExpression('((x: number) => x) satisfies unknown'))).toBe(true);
+  });
+
+  it('関数呼び出しやリテラルを false と判定する', () => {
+    expect(isFunctionValue(parseExpression('z.string().refine((v) => v.length > 0)'))).toBe(false);
+    expect(isFunctionValue(parseExpression("'hello'"))).toBe(false);
+    expect(isFunctionValue(null)).toBe(false);
+    expect(isFunctionValue(undefined)).toBe(false);
+  });
+});
+
+describe('isTypeFile', () => {
+  it('.type.ts と .type.tsx を型定義ファイルと判定する', () => {
+    expect(isTypeFile('/repo/src/errors.type.ts')).toBe(true);
+    expect(isTypeFile('/repo/src/Button.type.tsx')).toBe(true);
+    expect(isTypeFile('C:\\repo\\src\\errors.type.ts')).toBe(true);
+  });
+
+  it('通常ファイルやテストファイル・宣言ファイルは false と判定する', () => {
+    expect(isTypeFile('/repo/src/errors.ts')).toBe(false);
+    expect(isTypeFile('/repo/src/errors.type.test.ts')).toBe(false);
+    expect(isTypeFile('/repo/src/env.d.ts')).toBe(false);
+  });
+});
