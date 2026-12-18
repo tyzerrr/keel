@@ -2,6 +2,23 @@ import { defineConfig } from 'eslint/config';
 import functional from 'eslint-plugin-functional';
 import tseslint from 'typescript-eslint';
 
+const resultOnlySyntax = [
+  {
+    selector: 'FunctionDeclaration[generator=true], FunctionExpression[generator=true]',
+    message: 'ジェネレータ関数は使わず、Result は andThen / map でつないでください。',
+  },
+  {
+    selector: 'YieldExpression',
+    message: 'yield は使わず、Result は andThen / map でつないでください。',
+  },
+];
+
+const brandedPropertySyntax = {
+  selector:
+    'TSPropertySignature TSStringKeyword, TSPropertySignature TSNumberKeyword, TSPropertySignature TSBigIntKeyword',
+  message: 'プロパティにプリミティブ型を直接使わず、newtype でブランド化した型を使ってください。',
+};
+
 export default defineConfig(
   {
     ignores: ['**/dist/**', '**/node_modules/**'],
@@ -16,17 +33,7 @@ export default defineConfig(
       'functional/no-throw-statements': 'error',
       'functional/no-try-statements': 'error',
       'functional/no-promise-reject': 'error',
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'FunctionDeclaration[generator=true], FunctionExpression[generator=true]',
-          message: 'ジェネレータ関数は使わず、Result は andThen / map でつないでください。',
-        },
-        {
-          selector: 'YieldExpression',
-          message: 'yield は使わず、Result は andThen / map でつないでください。',
-        },
-      ],
+      'no-restricted-syntax': ['error', ...resultOnlySyntax],
       'no-restricted-imports': [
         'error',
         {
@@ -50,6 +57,12 @@ export default defineConfig(
           message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
         },
       ],
+    },
+  },
+  {
+    files: ['**/*.type.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', ...resultOnlySyntax, brandedPropertySyntax],
     },
   },
   {
