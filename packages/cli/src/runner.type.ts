@@ -1,4 +1,4 @@
-import type { InvalidArgumentError } from '@keel/runtime';
+import type { InternalError } from '@keel/runtime';
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
 
@@ -34,24 +34,38 @@ export const TimeoutMsSchema = z.number().int().positive().brand<'TimeoutMs'>();
 
 export type TimeoutMs = z.infer<typeof TimeoutMsSchema>;
 
+const SuccessExitCodeSchema = z.literal(0).brand<'ExitCode'>();
+
+const FailureExitCodeSchema = z.number().int().positive().brand<'ExitCode'>();
+
 const checkResultFields = {
   name: CheckNameSchema,
   durationMs: DurationMsSchema,
-  exitCode: ExitCodeSchema,
   stdout: ProcessOutputSchema,
   stderr: ProcessOutputSchema,
 };
 
 export const CheckResultSchema = z
   .discriminatedUnion('status', [
-    z.object({ status: z.literal('passed'), ok: z.literal(true), ...checkResultFields }),
+    z.object({
+      status: z.literal('passed'),
+      ok: z.literal(true),
+      exitCode: SuccessExitCodeSchema,
+      ...checkResultFields,
+    }),
     z.object({
       status: z.literal('skipped'),
       ok: z.literal(true),
       skipped: z.literal(true),
+      exitCode: SuccessExitCodeSchema,
       ...checkResultFields,
     }),
-    z.object({ status: z.literal('failed'), ok: z.literal(false), ...checkResultFields }),
+    z.object({
+      status: z.literal('failed'),
+      ok: z.literal(false),
+      exitCode: FailureExitCodeSchema,
+      ...checkResultFields,
+    }),
   ])
   .readonly();
 
@@ -71,4 +85,4 @@ export type ExecParams = z.infer<typeof ExecParamsSchema>;
 
 export type ExecParamsInput = z.input<typeof ExecParamsSchema>;
 
-export type ExecRunner = (params: ExecParams) => ResultAsync<CheckResult, InvalidArgumentError>;
+export type ExecRunner = (params: ExecParams) => ResultAsync<CheckResult, InternalError>;

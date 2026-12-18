@@ -1,12 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import type { InternalError } from '@keel/runtime';
+import { Result, type ResultAsync } from 'neverthrow';
+import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { parseExecParams, resolveBin, runExec } from './runner.js';
 import {
   CheckResultSchema,
   CommandNameSchema,
   DirectoryPathSchema,
+  type CheckResult,
   type ExecParams,
 } from './runner.type.js';
 
@@ -16,6 +19,23 @@ const createTempDir = (): string => {
   const dir = mkdtempSync(join(tmpdir(), 'keel-runner-'));
   tempDirs.push(dir);
   return dir;
+};
+
+const isProcessAlive = (pid: number): boolean =>
+  Result.fromThrowable(
+    () => process.kill(pid, 0),
+    (error) => error,
+  )().isOk();
+
+const waitUntilDead = async (pid: number, limitMs: number): Promise<boolean> => {
+  const deadline = Date.now() + limitMs;
+  while (Date.now() < deadline) {
+    if (!isProcessAlive(pid)) {
+      return true;
+    }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+  }
+  return !isProcessAlive(pid);
 };
 
 const execParams = (raw: Parameters<typeof parseExecParams>[0]): ExecParams =>
@@ -41,7 +61,7 @@ describe('parseExecParams', () => {
   it('空のチェック名は例外を投げず Result のエラーとして返す', () => {
     const result = parseExecParams({ name: '', command: 'node', args: [], cwd: '/tmp' });
 
-    expect(result.isErr()).toBe(true);
+    expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
   });
 
   it('0 以下の timeoutMs は Result のエラーとして返す', () => {
@@ -53,7 +73,7 @@ describe('parseExecParams', () => {
       timeoutMs: 0,
     });
 
-    expect(result.isErr()).toBe(true);
+    expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
   });
 });
 
@@ -65,6 +85,49 @@ describe('CheckResultSchema', () => {
       ok: true,
       durationMs: 0,
       exitCode: 1,
+      stdout: '',
+      stderr: '',
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it('passed なのに非ゼロの終了コードを持つ結果を拒否する', () => {
+    const parsed = CheckResultSchema.safeParse({
+      status: 'passed',
+      name: 'x',
+      ok: true,
+      durationMs: 0,
+      exitCode: 127,
+      stdout: '',
+      stderr: '',
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it('skipped なのに非ゼロの終了コードを持つ結果を拒否する', () => {
+    const parsed = CheckResultSchema.safeParse({
+      status: 'skipped',
+      name: 'x',
+      ok: true,
+      skipped: true,
+      durationMs: 0,
+      exitCode: 1,
+      stdout: '',
+      stderr: '',
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it('failed なのに終了コード 0 を持つ結果を拒否する', () => {
+    const parsed = CheckResultSchema.safeParse({
+      status: 'failed',
+      name: 'x',
+      ok: false,
+      durationMs: 0,
+      exitCode: 0,
       stdout: '',
       stderr: '',
     });
@@ -223,5 +286,48 @@ describe('runExec', () => {
 
     expect(result.isOk()).toBe(true);
     expect(JSON.parse(result._unsafeUnwrap().stdout)).toEqual([null, '1']);
+  });
+
+  it('呼び出し側が起こせない失敗は InvalidArgument ではなく Internal として型に表す', () => {
+    expectTypeOf(runExec).returns.toEqualTypeOf<ResultAsync<CheckResult, InternalError>>();
+  });
+
+  it('直接の子が終了すれば、パイプを握ったままの孫プロセスがいても成功として返す', async () => {
+    const cwd = createTempDir();
+
+    const result = await runExec(
+      execParams({
+        name: 'background-grandchild',
+        command: 'sh',
+        args: ['-c', 'sleep 30 & exit 0'],
+        cwd,
+        timeoutMs: 5_000,
+      }),
+    );
+
+    const check = result._unsafeUnwrap();
+    expect(check.status).toBe('passed');
+    expect(check.exitCode).toBe(0);
+    expect(check.durationMs).toBeLessThan(5_000);
+  });
+
+  it('タイムアウト時はプロセスグループごと停止し、孫プロセスも残さない', async () => {
+    const cwd = createTempDir();
+
+    const result = await runExec(
+      execParams({
+        name: 'hang-tree',
+        command: 'sh',
+        args: ['-c', 'sleep 30 & echo $!; wait'],
+        cwd,
+        timeoutMs: 500,
+      }),
+    );
+
+    const check = result._unsafeUnwrap();
+    expect(check.exitCode).toBe(124);
+    const grandchildPid = Number(check.stdout);
+    expect(grandchildPid).toBeGreaterThan(0);
+    expect(await waitUntilDead(grandchildPid, 2_000)).toBe(true);
   });
 });

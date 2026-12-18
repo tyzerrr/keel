@@ -3,7 +3,12 @@ import { existsSync } from 'node:fs';
 import { constants } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validate, type InvalidArgumentError } from '@keel/runtime';
+import {
+  newInternalError,
+  validate,
+  type InternalError,
+  type InvalidArgumentError,
+} from '@keel/runtime';
 import { Result, ResultAsync } from 'neverthrow';
 import {
   CheckResultSchema,
@@ -20,6 +25,7 @@ const TIMEOUT_EXIT_CODE = 124;
 const SPAWN_FAILURE_EXIT_CODE = 127;
 const SIGNAL_EXIT_CODE_BASE = 128;
 const KILL_GRACE_MS = 5_000;
+const DRAIN_GRACE_MS = 1_000;
 
 const ALLOWED_ENV_KEYS: readonly string[] = [
   'PATH',
@@ -54,9 +60,21 @@ const spawnChild = Result.fromThrowable(
       cwd,
       env: buildChildEnv(process.env),
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
     }),
   (error) => (error instanceof Error ? error.message : String(error)),
 );
+
+const killProcessGroup = Result.fromThrowable(
+  (leaderPid: number, signal: NodeJS.Signals) => process.kill(-leaderPid, signal),
+  (error) => error,
+);
+
+const signalProcessGroup = (leaderPid: number | undefined, signal: NodeJS.Signals): void => {
+  if (leaderPid !== undefined) {
+    killProcessGroup(leaderPid, signal);
+  }
+};
 
 export const parseExecParams = (raw: ExecParamsInput): Result<ExecParams, InvalidArgumentError> =>
   validate(ExecParamsSchema, raw);
@@ -71,13 +89,13 @@ export const resolveBin = (cwd: DirectoryPath, binName: CommandName): CommandNam
   return found === undefined ? binName : validate(CommandNameSchema, found).unwrapOr(binName);
 };
 
-export const runExec = (params: ExecParams): ResultAsync<CheckResult, InvalidArgumentError> => {
+export const runExec = (params: ExecParams): ResultAsync<CheckResult, InternalError> => {
   const startedAt = Date.now();
   const settle = (
     exitCode: number,
     stdout: string,
     stderr: string,
-  ): Result<CheckResult, InvalidArgumentError> =>
+  ): Result<CheckResult, InternalError> =>
     validate(CheckResultSchema, {
       status: exitCode === 0 ? 'passed' : 'failed',
       ok: exitCode === 0,
@@ -86,15 +104,19 @@ export const runExec = (params: ExecParams): ResultAsync<CheckResult, InvalidArg
       exitCode,
       stdout: stdout.trim(),
       stderr: stderr.trim(),
-    });
+    }).mapErr(newInternalError);
 
-  const promise = new Promise<Result<CheckResult, InvalidArgumentError>>((resolvePromise) => {
+  const promise = new Promise<Result<CheckResult, InternalError>>((resolvePromise) => {
     spawnChild(params.command, params.args, params.cwd).match(
       (child) => {
         const stdoutChunks: Buffer[] = [];
         const stderrChunks: Buffer[] = [];
         const stdoutText = (): string => Buffer.concat(stdoutChunks).toString('utf8');
         const stderrText = (): string => Buffer.concat(stderrChunks).toString('utf8');
+        const releasePipes = (): void => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+        };
 
         child.stdout.on('data', (chunk: Buffer) => {
           stdoutChunks.push(chunk);
@@ -104,9 +126,9 @@ export const runExec = (params: ExecParams): ResultAsync<CheckResult, InvalidArg
         });
 
         const timer = setTimeout(() => {
-          child.kill('SIGTERM');
+          signalProcessGroup(child.pid, 'SIGTERM');
           setTimeout(() => {
-            child.kill('SIGKILL');
+            signalProcessGroup(child.pid, 'SIGKILL');
           }, KILL_GRACE_MS).unref();
           resolvePromise(
             settle(
@@ -115,6 +137,7 @@ export const runExec = (params: ExecParams): ResultAsync<CheckResult, InvalidArg
               `${stderrText()}\nProcess timed out after ${params.timeoutMs}ms`,
             ),
           );
+          releasePipes();
         }, params.timeoutMs);
 
         child.on('error', (error) => {
@@ -124,17 +147,28 @@ export const runExec = (params: ExecParams): ResultAsync<CheckResult, InvalidArg
           );
         });
 
-        child.on('close', (code, signal) => {
+        child.on('exit', (code, signal) => {
           clearTimeout(timer);
-          resolvePromise(
-            signal === null
-              ? settle(code !== null && code >= 0 ? code : 1, stdoutText(), stderrText())
-              : settle(
-                  SIGNAL_EXIT_CODE_BASE + constants.signals[signal],
-                  stdoutText(),
-                  `${stderrText()}\nProcess terminated by signal ${signal}`,
-                ),
-          );
+          const finish = (): void => {
+            resolvePromise(
+              signal === null
+                ? settle(code !== null && code >= 0 ? code : 1, stdoutText(), stderrText())
+                : settle(
+                    SIGNAL_EXIT_CODE_BASE + constants.signals[signal],
+                    stdoutText(),
+                    `${stderrText()}\nProcess terminated by signal ${signal}`,
+                  ),
+            );
+          };
+          const drainTimer = setTimeout(() => {
+            signalProcessGroup(child.pid, 'SIGKILL');
+            finish();
+            releasePipes();
+          }, DRAIN_GRACE_MS);
+          child.once('close', () => {
+            clearTimeout(drainTimer);
+            finish();
+          });
         });
       },
       (errorMessage) => {
