@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { okAsync } from 'neverthrow';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from './cli.js';
+import { CliErrorReportSchema, type CliIo } from './cli.type.js';
 import { FeatureMapSchema } from './featuremap.type.js';
 import { LintReportSchema } from './lint.type.js';
 import { newCheckResult } from './runner.js';
@@ -18,7 +19,43 @@ const createTempProject = (): string => {
   return dir;
 };
 
+const createCapturingIo = (
+  exec?: ExecRunner,
+): { readonly io: CliIo; readonly read: () => { stdout: string; stderr: string; exitCode: number } } => {
+  let stdout = '';
+  let stderr = '';
+  let exitCode = -1;
+  return {
+    io: {
+      stdout: (text) => {
+        stdout += text;
+      },
+      stderr: (text) => {
+        stderr += text;
+      },
+      setExitCode: (code) => {
+        exitCode = code;
+      },
+      ...(exec === undefined ? {} : { exec }),
+    },
+    read: () => ({ stdout, stderr, exitCode }),
+  };
+};
+
+const passingExec: ExecRunner = (params) =>
+  okAsync(
+    newCheckResult({
+      name: params.name,
+      ok: true,
+      durationMs: 1,
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+    }),
+  );
+
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -202,30 +239,136 @@ export const Route = createFileRoute('/invoices')({
     expect(FeatureMapSchema.safeParse(JSON.parse(written)).success).toBe(true);
   });
 
-  it('featuremap で keel.config.json が不正な場合は標準エラー出力を出して終了コード 1 を設定する', async () => {
+  it('featuremap --json で keel.config.json が不正な場合は標準出力に CliErrorReport の JSON を出力し終了コード 1 を設定する', async () => {
     const cwd = createTempProject();
     writeFileSync(join(cwd, 'keel.config.json'), '{bad');
+    const { io, read } = createCapturingIo();
 
-    let stdout = '';
-    let stderr = '';
-    let exitCode = -1;
-
-    const result = await runCli(['featuremap', '--json', '--cwd', cwd], {
-      stdout: (text) => {
-        stdout += text;
-      },
-      stderr: (text) => {
-        stderr += text;
-      },
-      setExitCode: (code) => {
-        exitCode = code;
-      },
-    });
+    const result = await runCli(['featuremap', '--json', '--cwd', cwd], io);
 
     expect(result.isOk()).toBe(true);
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(1);
+    expect(stderr).toBe('');
+    const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.command).toBe('featuremap');
+      expect(parsed.data.ok).toBe(false);
+      expect(parsed.data.error.kind).toBe('InvalidArgument');
+    }
+  });
+
+  it('featuremap --json で --out の書き込みに失敗した場合は標準出力に CliErrorReport の JSON を出力し終了コード 1 を設定する', async () => {
+    const cwd = createTempProject();
+    const { io, read } = createCapturingIo();
+
+    const result = await runCli(
+      ['featuremap', '--json', '--out', 'missing-dir/featuremap.json', '--cwd', cwd],
+      io,
+    );
+
+    expect(result.isOk()).toBe(true);
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(1);
+    expect(stderr).toBe('');
+    const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.command).toBe('featuremap');
+      expect(parsed.data.error.kind).toBe('Internal');
+    }
+  });
+
+  it('featuremap --no-json は人間向けの要約を出力する', async () => {
+    const cwd = createTempProject();
+    const { io, read } = createCapturingIo();
+
+    const result = await runCli(['featuremap', '--no-json', '--cwd', cwd], io);
+
+    expect(result.isOk()).toBe(true);
+    const { stdout, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stdout).toBe('[keel featuremap] features=0 apis=0\n');
+  });
+
+  it('featuremap --no-json で keel.config.json が不正な場合は標準エラー出力にメッセージを出し標準出力は空にする', async () => {
+    const cwd = createTempProject();
+    writeFileSync(join(cwd, 'keel.config.json'), '{bad');
+    const { io, read } = createCapturingIo();
+
+    const result = await runCli(['featuremap', '--no-json', '--cwd', cwd], io);
+
+    expect(result.isOk()).toBe(true);
+    const { stdout, stderr, exitCode } = read();
     expect(exitCode).toBe(1);
     expect(stdout).toBe('');
     expect(stderr.length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    { label: '未知のサブコマンド', argv: ['unknown', '--json'] },
+    { label: '未知のフラグ', argv: ['lint', '--json', '--fxi'] },
+    { label: '値のない文字列フラグ', argv: ['lint', '--json', '--cwd'] },
+    { label: 'featuremap の未知のフラグ', argv: ['featuremap', '--otu', 'out.json'] },
+  ])('$label は process.stdout へ直接出力せず CliErrorReport の JSON と終了コード 1 を返す', async ({ argv }) => {
+    const rawStdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const rawLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const calls: ExecParams[] = [];
+    const { io, read } = createCapturingIo((params) => {
+      calls.push(params);
+      return passingExec(params);
+    });
+
+    const result = await runCli(argv, io);
+
+    expect(rawStdout).not.toHaveBeenCalled();
+    expect(rawLog).not.toHaveBeenCalled();
+    expect(result.isOk()).toBe(true);
+    expect(calls).toHaveLength(0);
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(1);
+    expect(stderr).toBe('');
+    const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.ok).toBe(false);
+      expect(parsed.data.error.kind).toBe('InvalidArgument');
+      expect(parsed.data.error.message.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('--json を指定しない引数エラーは標準エラー出力にメッセージを出し終了コード 1 を設定する', async () => {
+    const rawStdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const { io, read } = createCapturingIo();
+
+    const result = await runCli(['unknown'], io);
+
+    expect(rawStdout).not.toHaveBeenCalled();
+    expect(result.isOk()).toBe(true);
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toContain('unknown');
+  });
+
+  it.each([
+    { argv: ['--help'], expected: 'USAGE:' },
+    { argv: ['lint', '--help'], expected: 'keel lint' },
+    { argv: ['--version'], expected: '0.1.0' },
+  ])('$argv は process.stdout ではなく io.stdout に出力し終了コード 0 を設定する', async ({ argv, expected }) => {
+    const rawStdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const rawLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { io, read } = createCapturingIo();
+
+    const result = await runCli(argv, io);
+
+    expect(rawStdout).not.toHaveBeenCalled();
+    expect(rawLog).not.toHaveBeenCalled();
+    expect(result.isOk()).toBe(true);
+    const { stdout, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain(expected);
   });
 
   it('lint で --json を省略すると人間向けレポートを出力する', async () => {

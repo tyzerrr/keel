@@ -1,9 +1,15 @@
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { newInternalError, type InternalError } from '@keel/runtime';
-import { cli, define } from 'gunshi';
-import { Result, ResultAsync } from 'neverthrow';
-import { StreamTextSchema, type CliIo } from './cli.type.js';
+import { cli, define, isArgsValidationError, isCommandNotFoundError } from 'gunshi';
+import { ok, okAsync, Result, ResultAsync } from 'neverthrow';
+import {
+  StreamTextSchema,
+  type CliCommandName,
+  type CliErrorReport,
+  type CliFailure,
+  type CliIo,
+} from './cli.type.js';
 import { extractFeatureMap } from './featuremap.js';
 import { runLint } from './lint.js';
 import { ExitCodeSchema, type CheckResult } from './runner.type.js';
@@ -27,6 +33,40 @@ const writeStderr = (io: CliIo, text: string): void => {
 const setCode = (io: CliIo, code: number): void => {
   io.setExitCode(ExitCodeSchema.parse(code));
 };
+
+const emitFailure = (
+  io: CliIo,
+  params: { readonly command: CliCommandName; readonly json: boolean; readonly failure: CliFailure },
+): void => {
+  if (params.json) {
+    const report: CliErrorReport = { command: params.command, ok: false, error: params.failure };
+    writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    writeStderr(io, `${params.failure.message}\n`);
+  }
+  setCode(io, 1);
+};
+
+const collectArgumentMessages = (cause: unknown): readonly string[] => {
+  if (isCommandNotFoundError(cause) || isArgsValidationError(cause)) {
+    return [cause.message];
+  }
+  if (cause instanceof AggregateError) {
+    const errors: readonly unknown[] = cause.errors;
+    return errors.flatMap(collectArgumentMessages);
+  }
+  return [];
+};
+
+const describeCliFailure = (cause: unknown): CliFailure => {
+  const messages = collectArgumentMessages(cause);
+  return messages.length > 0
+    ? { kind: 'InvalidArgument', message: messages.join('\n') }
+    : { kind: 'Internal', message: 'keel コマンドの実行に失敗しました' };
+};
+
+const isJsonRequested = (argv: readonly string[]): boolean =>
+  argv.includes('--json') || (argv[0] === 'featuremap' && !argv.includes('--no-json'));
 
 const writeHumanReport = (
   io: CliIo,
@@ -52,7 +92,7 @@ const writeHumanReport = (
 export const runCli = (
   argv: readonly string[],
   io: CliIo,
-): ResultAsync<void, InternalError> => {
+): ResultAsync<void, never> => {
   const defaultCwd = io.cwd ?? process.cwd();
 
   const lintCommand = define({
@@ -110,42 +150,55 @@ export const runCli = (
     name: 'featuremap',
     description: 'ルート・@keel/ui の testId・Hono OpenAPI から Feature Map JSON を静的抽出する',
     args: {
-      json: { type: 'boolean', default: true, description: 'JSON 形式で出力する' },
+      json: {
+        type: 'boolean',
+        default: true,
+        negatable: true,
+        description: 'JSON 形式で出力する（--no-json で人間向け要約）',
+      },
       out: { type: 'string', default: '', description: 'Feature Map JSON の出力先ファイルパス' },
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
     run: (ctx) => {
       const targetCwd = resolve(ctx.values.cwd || defaultCwd);
-      extractFeatureMap(targetCwd).match(
-        (map) => {
-          const serialized = JSON.stringify(map, null, 2);
-          if (ctx.values.out) {
-            const writeResult = writeTextFile(resolve(targetCwd, ctx.values.out), `${serialized}\n`);
-            if (writeResult.isErr()) {
-              writeStderr(io, 'Feature Map ファイルの書き込みに失敗しました\n');
-              setCode(io, 1);
-              return;
-            }
-          }
-          if (ctx.values.json) {
-            writeStdout(io, `${serialized}\n`);
-          } else {
-            writeStdout(
-              io,
-              `[keel featuremap] features=${map.features.length} apis=${map.allApis.length}\n`,
-            );
-          }
-          setCode(io, 0);
-        },
-        (error) => {
-          const message =
+      const outPath = ctx.values.out;
+      extractFeatureMap(targetCwd)
+        .mapErr(
+          (error): CliFailure =>
             error.kind === 'InvalidArgument'
-              ? error.message
-              : 'Feature Map の抽出に失敗しました';
-          writeStderr(io, `${message}\n`);
-          setCode(io, 1);
-        },
-      );
+              ? { kind: 'InvalidArgument', message: error.message }
+              : { kind: 'Internal', message: 'Feature Map の抽出に失敗しました' },
+        )
+        .andThen((map) => {
+          const serialized = `${JSON.stringify(map, null, 2)}\n`;
+          const written = outPath
+            ? writeTextFile(resolve(targetCwd, outPath), serialized)
+            : ok(undefined);
+          return written
+            .mapErr(
+              (): CliFailure => ({
+                kind: 'Internal',
+                message: 'Feature Map ファイルの書き込みに失敗しました',
+              }),
+            )
+            .map(() => ({ map, serialized }));
+        })
+        .match(
+          ({ map, serialized }) => {
+            if (ctx.values.json) {
+              writeStdout(io, serialized);
+            } else {
+              writeStdout(
+                io,
+                `[keel featuremap] features=${map.features.length} apis=${map.allApis.length}\n`,
+              );
+            }
+            setCode(io, 0);
+          },
+          (failure) => {
+            emitFailure(io, { command: 'featuremap', json: ctx.values.json, failure });
+          },
+        );
     },
   });
 
@@ -168,7 +221,19 @@ export const runCli = (
         featuremap: featuremapCommand,
       },
       renderHeader: null,
+      usageSilent: true,
+      strict: true,
     }),
-    (cause): InternalError => newInternalError(cause),
-  ).map(() => undefined);
+    describeCliFailure,
+  )
+    .map((rendered) => {
+      if (typeof rendered === 'string' && rendered.length > 0) {
+        writeStdout(io, `${rendered}\n`);
+        setCode(io, 0);
+      }
+    })
+    .orElse((failure) => {
+      emitFailure(io, { command: 'keel', json: isJsonRequested(argv), failure });
+      return okAsync(undefined);
+    });
 };

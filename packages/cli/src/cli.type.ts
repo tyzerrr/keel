@@ -20,3 +20,26 @@ export type CliIo = {
   readonly cwd?: DirectoryPath;
   readonly exec?: ExecRunner;
 };
+
+export const CliCommandNameSchema = z.enum(['keel', 'lint', 'verify', 'featuremap']);
+
+export type CliCommandName = z.infer<typeof CliCommandNameSchema>;
+
+export const CliFailureSchema = z
+  .object({
+    kind: z.enum(['InvalidArgument', 'Internal']),
+    message: z.string().min(1),
+  })
+  .strict();
+
+export type CliFailure = z.infer<typeof CliFailureSchema>;
+
+export const CliErrorReportSchema = z
+  .object({
+    command: CliCommandNameSchema,
+    ok: z.literal(false),
+    error: CliFailureSchema,
+  })
+  .strict();
+
+export type CliErrorReport = z.infer<typeof CliErrorReportSchema>;
