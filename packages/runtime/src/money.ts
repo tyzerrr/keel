@@ -18,26 +18,15 @@ export const parseMoney = (value: number): Result<Money, InvalidArgumentError> =
 export const addMoney = (a: Money, b: Money): Result<Money, InvalidArgumentError> =>
   parseMoney(a + b);
 
-type ScaledDecimal = {
-  readonly digits: bigint;
-  readonly scale: number;
-};
-
-const toScaledDecimal = (value: number): ScaledDecimal => {
-  const isNegative = value < 0;
-  const text = String(Math.abs(value));
-  const [mantissa = '0', expText = '0'] = text.split(/[eE]/);
-  const exponent = Number(expText);
+const mulDivTrunc = (amount: Money, factor: number, extraScale: number): number => {
+  const [mantissa = '0', expText = '0'] = String(Math.abs(factor)).split(/[eE]/);
   const [intPart = '0', fracPart = ''] = mantissa.split('.');
   const absDigits = BigInt(`${intPart}${fracPart}`);
-  const digits = isNegative ? -absDigits : absDigits;
-  const scale = fracPart.length - exponent;
+  const signedDigits = factor < 0 ? -absDigits : absDigits;
+  const rawScale = fracPart.length - Number(expText);
+  const digits = rawScale >= 0 ? signedDigits : signedDigits * 10n ** BigInt(-rawScale);
+  const scale = Math.max(rawScale, 0);
 
-  return scale >= 0 ? { digits, scale } : { digits: digits * 10n ** BigInt(-scale), scale: 0 };
-};
-
-const mulDivTrunc = (amount: Money, factor: number, extraScale: number): number => {
-  const { digits, scale } = toScaledDecimal(factor);
   return Number((BigInt(amount) * digits) / 10n ** BigInt(scale + extraScale));
 };
 
