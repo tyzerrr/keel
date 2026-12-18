@@ -8,7 +8,7 @@ import {
   type InvalidArgumentError,
 } from '@keel/runtime';
 import type { APIResponse } from '@playwright/test';
-import { ResultAsync, errAsync, ok, okAsync, type Result } from 'neverthrow';
+import { ResultAsync, err, errAsync, ok, okAsync, type Result } from 'neverthrow';
 import {
   createErrorCollector,
   newConsoleErrorMessage,
@@ -100,10 +100,10 @@ const newLoginCookies = (
   session: QaSession,
   targetBaseUrl: QaBaseUrl,
   apiBaseUrl: QaBaseUrl,
-): readonly QaSessionCookie[] =>
+): Result<readonly QaSessionCookie[], InvalidArgumentError> =>
   new URL(targetBaseUrl).hostname === new URL(apiBaseUrl).hostname
-    ? newQaSessionCookies(session, targetBaseUrl)
-    : [...newQaSessionCookies(session, targetBaseUrl), ...newQaSessionCookies(session, apiBaseUrl)];
+    ? ok(newQaSessionCookies(session, targetBaseUrl))
+    : err(newInvalidArgumentError('baseURL と API のベース URL は同一ホストにしてください'));
 
 const runQaFixture = async <TResponse extends KeelApiResponse>(
   args: KeelFixtureArgs<TResponse>,
@@ -133,7 +133,7 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
     loginAs: (session) =>
       resolveTargetBaseUrl(args.baseURL)
         .andThen((targetBaseUrl) =>
-          resolveApiBaseUrl(options).map((apiBaseUrl) =>
+          resolveApiBaseUrl(options).andThen((apiBaseUrl) =>
             newLoginCookies(session, targetBaseUrl, apiBaseUrl),
           ),
         )
@@ -219,8 +219,8 @@ export const newQaFixture = <TResponse extends KeelApiResponse = APIResponse>(
   expect: KeelExpect,
   options: KeelTestOptions,
 ): QaFixtureTuple<TResponse> => [
-  async (args, use) => {
-    await runQaFixture(args, use, expect, options);
+  async ({ context, request, baseURL }, use) => {
+    await runQaFixture({ context, request, baseURL }, use, expect, options);
   },
   { auto: true },
 ];

@@ -1,4 +1,9 @@
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   newFailedPreconditionError,
   newInternalError,
@@ -55,6 +60,7 @@ type FakeHarness = {
   }[];
   readonly assertions: readonly RecordedAssertion[];
   readonly fixtureOption: QaAutoFixtureOption;
+  readonly fixtureSource: string;
   readonly runTest: (body: (qa: QaHelper<KeelApiResponse>) => Promise<void>) => Promise<void>;
 };
 
@@ -181,6 +187,7 @@ const createFakeHarness = (options?: {
     fetchCalls,
     assertions,
     fixtureOption,
+    fixtureSource: String(fixture),
     runTest: (body) => fixture(fixtureArgs, body),
   };
 };
@@ -231,6 +238,43 @@ describe('newQaFixture', () => {
 
     expect(harness.fixtureOption).toEqual({ auto: true });
   });
+
+  it('Playwright が依存フィクスチャを解決できるよう第 1 引数を分割代入で受け取る', () => {
+    const harness = createFakeHarness();
+
+    expect(harness.fixtureSource).toMatch(/^async\s*\(\s*\{\s*context,\s*request,\s*baseURL\s*\}/);
+  });
+});
+
+describe('createKeelTest Playwright ローダー', () => {
+  it('createKeelTest で作った test を使う spec を Playwright が読み込みエラーなく列挙できる', () => {
+    const packageDir = dirname(dirname(fileURLToPath(import.meta.url)));
+    const workRoot = join(packageDir, 'test-results');
+    mkdirSync(workRoot, { recursive: true });
+    const specDir = mkdtempSync(join(workRoot, 'keel-test-loader-'));
+    const keelTestPath = join(packageDir, 'src', 'keel-test.ts');
+    writeFileSync(
+      join(specDir, 'loader.spec.ts'),
+      [
+        "import { expect, test as base } from '@playwright/test';",
+        `import { createKeelTest } from ${JSON.stringify(keelTestPath)};`,
+        'const test = createKeelTest(base, expect);',
+        "test('qa を要求しないテスト', async ({ page }) => { await page.close(); });",
+        '',
+      ].join('\n'),
+    );
+    const cliPath = createRequire(import.meta.url).resolve('@playwright/test/cli');
+
+    const result = spawnSync(process.execPath, [cliPath, 'test', '--list', specDir], {
+      cwd: specDir,
+      encoding: 'utf8',
+    });
+    rmSync(specDir, { recursive: true, force: true });
+
+    expect(`${result.stdout}${result.stderr}`).not.toMatch(/destructuring pattern/);
+    expect(result.stdout).toContain('qa を要求しないテスト');
+    expect(result.status).toBe(0);
+  }, 60_000);
 });
 
 describe('createKeelTest エラー収集と自動失格', () => {
@@ -375,19 +419,24 @@ describe('createKeelTest qa.loginAs', () => {
     ]);
   });
 
-  it('baseURL と API のホストが異なる場合は両方のホストに Cookie を設定する', async () => {
+  it('baseURL と API のホストが異なる場合はブラウザから API へ Cookie が届かないため InvalidArgumentError を返し Cookie を設定しない', async () => {
     const harness = createFakeHarness({
       baseURL: 'http://localhost:5173',
       apiBaseUrl: 'http://127.0.0.1:3001',
     });
     const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+    const path = parseQaApiPath('/api/invoices')._unsafeUnwrap();
 
     await harness.runTest(async (qa) => {
-      expect(await qa.loginAs(session)).toEqual(ok(undefined));
+      expect(await qa.loginAs(session)).toEqual(
+        err(newInvalidArgumentError('baseURL と API のベース URL は同一ホストにしてください')),
+      );
+      await qa.apiRequest('GET', path);
     });
 
-    expect(harness.addedCookies.map((cookies) => cookies.map((cookie) => cookie.domain))).toEqual([
-      ['localhost', 'localhost', 'localhost', '127.0.0.1', '127.0.0.1', '127.0.0.1'],
+    expect(harness.addedCookies).toEqual([]);
+    expect(harness.fetchCalls.map((call) => call.options?.headers?.['x-keel-tenant-id'])).toEqual([
+      'tenant-a',
     ]);
   });
 
