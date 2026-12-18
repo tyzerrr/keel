@@ -1,4 +1,5 @@
 import { defineConfig } from 'eslint/config';
+import keel from '@keel/eslint-plugin';
 import functional from 'eslint-plugin-functional';
 import tseslint from 'typescript-eslint';
 
@@ -26,8 +27,12 @@ export default defineConfig(
   {
     files: ['**/*.{ts,tsx}'],
     extends: [tseslint.configs.base],
-    plugins: { functional },
+    plugins: { functional, '@keel': keel },
     rules: {
+      '@keel/no-comments': 'error',
+      '@keel/types-in-type-files': 'error',
+      '@keel/no-functions-in-type-files': 'error',
+      '@keel/no-to-prefix-functions': ['error', { allow: ['toHttpResponse'] }],
       'functional/no-classes': 'error',
       'functional/no-this-expressions': 'error',
       'functional/no-throw-statements': 'error',
