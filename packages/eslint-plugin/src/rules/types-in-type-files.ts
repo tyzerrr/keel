@@ -1,13 +1,15 @@
 import { isTypeFile, normalizeFilename } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
+const EXEMPT_TYPE_OR_TEST_FILE_PATTERN = /\.(?:type|test|spec)\.(?:[cm]?ts|tsx)$/;
+const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/;
+
 const isExemptFile = (filename: string): boolean => {
   const normalized = normalizeFilename(filename);
   return (
     isTypeFile(normalized) ||
-    normalized.endsWith('.test.ts') ||
-    normalized.endsWith('.test.tsx') ||
-    /\.d\.[cm]?ts$/.test(normalized)
+    EXEMPT_TYPE_OR_TEST_FILE_PATTERN.test(normalized) ||
+    DECLARATION_FILE_PATTERN.test(normalized)
   );
 };
 
@@ -17,12 +19,14 @@ export const typesInTypeFilesRule = createRule({
     type: 'problem',
     docs: {
       description:
-        'Require type aliases, interfaces, and enums to be declared only in *.type.ts or *.type.tsx files',
+        'Require type aliases and interfaces to be declared only in *.type.ts or *.type.tsx files, and disallow enums in implementation files',
     },
     schema: [],
     messages: {
       typesInTypeFiles:
-        '型定義（type / interface / enum）は *.type.ts または *.type.tsx に分離してください。',
+        '型定義（type / interface）は *.type.ts または *.type.tsx に分離してください。',
+      enumNotAllowedInImplFiles:
+        'enum は使わず、*.type.ts または *.type.tsx にリテラルユニオン型（または z.enum([...])）として定義してください。',
     },
   },
   create(context) {
@@ -46,7 +50,7 @@ export const typesInTypeFilesRule = createRule({
       TSEnumDeclaration(node) {
         context.report({
           node,
-          messageId: 'typesInTypeFiles',
+          messageId: 'enumNotAllowedInImplFiles',
         });
       },
     };

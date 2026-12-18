@@ -21,9 +21,9 @@ const ruleTester = new RuleTester({
 ruleTester.run('types-in-type-files', typesInTypeFilesRule, {
   valid: [
     {
-      name: '*.type.ts での type / interface / enum 宣言は許可される',
+      name: '*.type.ts での type / interface 宣言は許可される',
       filename: '/repo/packages/runtime/src/invoice.type.ts',
-      code: 'export type InvoiceId = string; export interface Invoice { readonly id: InvoiceId; } export enum Status { Draft }',
+      code: 'export type InvoiceId = string; export interface Invoice { readonly id: InvoiceId; }',
     },
     {
       name: '*.type.tsx での型宣言は許可される',
@@ -33,7 +33,42 @@ ruleTester.run('types-in-type-files', typesInTypeFilesRule, {
     {
       name: '*.test.ts と *.test.tsx ではテスト用の型宣言が許可される',
       filename: '/repo/packages/runtime/src/invoice.test.ts',
-      code: 'type Fixture = { readonly id: string }; interface MockRow { readonly name: string; } enum Mode { Test }',
+      code: 'type Fixture = { readonly id: string }; interface MockRow { readonly name: string; }',
+    },
+    {
+      name: '*.type.mts での型宣言は許可される',
+      filename: '/repo/packages/runtime/src/invoice.type.mts',
+      code: 'export type InvoiceId = string;',
+    },
+    {
+      name: '*.type.cts での型宣言は許可される',
+      filename: '/repo/packages/runtime/src/invoice.type.cts',
+      code: 'export interface Invoice { readonly id: string; }',
+    },
+    {
+      name: '*.test.mts でのテスト用型宣言は許可される',
+      filename: '/repo/packages/runtime/src/invoice.test.mts',
+      code: 'type Fixture = { readonly id: string };',
+    },
+    {
+      name: 'Playwright の *.spec.ts でのフィクスチャ型宣言は許可される',
+      filename: '/repo/apps/web/e2e/invoice.spec.ts',
+      code: 'type Fixture = { readonly tenantId: string };',
+    },
+    {
+      name: '*.spec.tsx での型宣言は許可される',
+      filename: '/repo/packages/ui/src/Button.spec.tsx',
+      code: 'interface Case { readonly title: string; }',
+    },
+    {
+      name: '*.d.mts の型宣言ファイルは免除される',
+      filename: '/repo/apps/web/src/env.d.mts',
+      code: 'interface ImportMetaEnv { readonly VITE_API_URL: string; }',
+    },
+    {
+      name: '公開境界 index.ts での export type 再 export は許可される',
+      filename: '/repo/packages/runtime/src/index.ts',
+      code: "export type { AppError } from './errors.type.js';",
     },
     {
       name: '*.test.tsx でもテスト用の型宣言が許可される',
@@ -70,10 +105,13 @@ ruleTester.run('types-in-type-files', typesInTypeFilesRule, {
       errors: [{ messageId: 'typesInTypeFiles' }],
     },
     {
-      name: '通常 .ts ファイルの enum と const enum 宣言はエラーになる',
+      name: '通常 .ts ファイルの enum と const enum 宣言はリテラルユニオン型への置換を促すエラーになる',
       filename: '/repo/packages/runtime/src/status.ts',
       code: 'export enum Status { Draft } const enum Kind { A }',
-      errors: [{ messageId: 'typesInTypeFiles' }, { messageId: 'typesInTypeFiles' }],
+      errors: [
+        { messageId: 'enumNotAllowedInImplFiles' },
+        { messageId: 'enumNotAllowedInImplFiles' },
+      ],
     },
     {
       name: '関数内部のローカルな type 宣言も通常ファイルではエラーになる',
