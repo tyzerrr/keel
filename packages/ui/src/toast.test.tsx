@@ -101,6 +101,39 @@ describe('ToastProvider / useToast', () => {
     expect(screen.getByTestId('keel.toast.error')).toBeTruthy();
   });
 
+  it('push が採番した ToastId を返し、その ID で該当トーストだけを dismiss できる', () => {
+    const PushAndDismiss = () => {
+      const { push, dismiss } = useToast();
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            push('success', '保存しました');
+            const id = push('info', '処理中');
+            push('error', '失敗しました');
+            if (id !== null) {
+              dismiss(id);
+            }
+          }}
+        >
+          追加して閉じる
+        </button>
+      );
+    };
+
+    render(
+      <ToastProvider>
+        <PushAndDismiss />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '追加して閉じる' }));
+
+    expect(screen.queryByTestId('keel.toast.info')).toBeNull();
+    expect(screen.getByTestId('keel.toast.success')).toBeTruthy();
+    expect(screen.getByTestId('keel.toast.error')).toBeTruthy();
+  });
+
   it('5秒後にトーストを自動的に消去する', () => {
     vi.useFakeTimers();
     render(
@@ -123,14 +156,15 @@ describe('ToastProvider / useToast', () => {
     expect(screen.queryByTestId('keel.toast.success')).toBeNull();
   });
 
-  it('ToastProvider の外で useToast を使っても例外を投げず console.error を記録する', () => {
+  it('ToastProvider の外で useToast を使っても例外を投げず、マウント時点と操作時に console.error を記録する', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const pushResults: unknown[] = [];
 
     const OutsideConsumer = () => {
       const toast = useToast();
       return (
         <div>
-          <button type="button" onClick={() => toast.push('info', '外部通知')}>
+          <button type="button" onClick={() => pushResults.push(toast.push('info', '外部通知'))}>
             外部 push
           </button>
           <button type="button" onClick={() => toast.dismiss(ToastIdSchema.parse(1))}>
@@ -144,10 +178,13 @@ describe('ToastProvider / useToast', () => {
     render(<OutsideConsumer />);
 
     expect(screen.getByTestId('outside-count').textContent).toBe('0');
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+
     fireEvent.click(screen.getByRole('button', { name: '外部 push' }));
     fireEvent.click(screen.getByRole('button', { name: '外部 dismiss' }));
 
-    expect(errorSpy).toHaveBeenCalledTimes(2);
+    expect(errorSpy).toHaveBeenCalledTimes(3);
+    expect(pushResults).toEqual([null]);
     expect(screen.getByTestId('outside-count').textContent).toBe('0');
   });
 });

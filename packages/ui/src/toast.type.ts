@@ -20,15 +20,10 @@ export type ToastItem = {
 
 export type ToastContextValue = {
   readonly toasts: readonly ToastItem[];
-  readonly push: (kind: ToastKind, message: ReactNode) => void;
+  readonly push: (kind: ToastKind, message: ReactNode) => ToastId | null;
   readonly dismiss: (id: ToastId) => void;
 };
 
 export type ToastProviderProps = {
   readonly children: ReactNode;
-};
-
-export type ToastProviderState = {
-  readonly nextId: ToastId;
-  readonly toasts: readonly ToastItem[];
 };
