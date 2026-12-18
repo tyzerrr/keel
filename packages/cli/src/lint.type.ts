@@ -1,5 +1,7 @@
+import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
 import {
+  type CheckResult,
   CheckResultSchema,
   DirectoryPathSchema,
   type ExecRunner,
@@ -28,3 +30,5 @@ export type LintReport = z.infer<typeof LintReportSchema>;
 export type LintDeps = {
   readonly exec?: ExecRunner;
 };
+
+export type LintTask = (exec: ExecRunner) => ResultAsync<CheckResult, never>;

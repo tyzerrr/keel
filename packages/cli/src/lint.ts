@@ -1,89 +1,138 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { type InvalidArgumentError, validate } from '@keel/runtime';
 import { okAsync, type ResultAsync } from 'neverthrow';
-import { LintReportSchema, type LintDeps, type LintReport } from './lint.type.js';
-import { newExecParams, resolveBin, runExec } from './runner.js';
 import {
-  DirectoryPathSchema,
-  type CheckResult,
-  type ExecParams,
-  type ExecRunner,
-} from './runner.type.js';
+  type LintDeps,
+  LintOptionsSchema,
+  type LintReport,
+  type LintTask,
+} from './lint.type.js';
+import { newCheckResult, newExecParams, resolveBin, runExec } from './runner.js';
+import type { CheckResult, DirectoryPath, ExecRunner } from './runner.type.js';
 
-const buildLintTasks = (cwd: string, fix: boolean): readonly ExecParams[] => {
-  const oxlintConfig = join(cwd, 'oxlint.json');
-  const eslintConfig = join(cwd, 'eslint.config.mjs');
-  const depCruiserConfig = join(cwd, '.dependency-cruiser.cjs');
-  const depTargets = ['apps', 'packages'].filter((dir) => existsSync(join(cwd, dir)));
-  const lsLintConfig = join(cwd, '.ls-lint.yml');
+const BIOME_CONFIGS = ['biome.json', 'biome.jsonc'];
+const OXLINT_CONFIGS = ['oxlint.json', '.oxlintrc.json'];
+const ESLINT_CONFIGS = [
+  'eslint.config.mjs',
+  'eslint.config.js',
+  'eslint.config.cjs',
+  'eslint.config.ts',
+  'eslint.config.mts',
+  'eslint.config.cts',
+];
+const DEPCRUISE_CONFIGS = [
+  '.dependency-cruiser.cjs',
+  '.dependency-cruiser.js',
+  '.dependency-cruiser.mjs',
+];
+const DEPCRUISE_TARGET_DIRS = ['apps', 'packages', 'src'];
+const LSLINT_CONFIGS = ['.ls-lint.yml', '.ls-lint.yaml', 'ls-lint.yml', 'ls-lint.yaml'];
+const MISSING_REQUIREMENT_EXIT_CODE = 2;
 
-  return [
-    newExecParams({
-      name: 'biome',
-      command: resolveBin(cwd, 'biome'),
-      args: ['format', ...(fix ? ['--write'] : []), '.'],
-      cwd,
-    }),
-    newExecParams({
-      name: 'oxlint',
-      command: resolveBin(cwd, 'oxlint'),
-      args: [...(existsSync(oxlintConfig) ? ['-c', oxlintConfig] : []), '--deny-warnings', '.'],
-      cwd,
-    }),
-    ...(existsSync(eslintConfig)
-      ? [
-          newExecParams({
-            name: 'eslint',
-            command: resolveBin(cwd, 'eslint'),
-            args: ['--no-warn-ignored', '.'],
-            cwd,
-          }),
-        ]
-      : []),
-    ...(existsSync(depCruiserConfig) && depTargets.length > 0
-      ? [
-          newExecParams({
-            name: 'dependency-cruiser',
-            command: resolveBin(cwd, 'depcruise'),
-            args: ['--config', depCruiserConfig, ...depTargets],
-            cwd,
-          }),
-        ]
-      : []),
-    ...(existsSync(lsLintConfig)
-      ? [
-          newExecParams({
-            name: 'ls-lint',
-            command: resolveBin(cwd, 'ls-lint'),
-            args: ['--config', lsLintConfig],
-            cwd,
-          }),
-        ]
-      : []),
-  ];
+const findExisting = (cwd: DirectoryPath, candidates: readonly string[]): readonly string[] =>
+  candidates.filter((name) => existsSync(join(cwd, name)));
+
+const newMissingTask =
+  (name: string, message: string): LintTask =>
+  () =>
+    okAsync(
+      newCheckResult({
+        name,
+        ok: false,
+        durationMs: 0,
+        exitCode: MISSING_REQUIREMENT_EXIT_CODE,
+        stdout: '',
+        stderr: message,
+      }),
+    );
+
+const newExecTask =
+  (cwd: DirectoryPath, name: string, binName: string, args: readonly string[]): LintTask =>
+  (exec) =>
+    exec(newExecParams({ name, command: resolveBin(cwd, binName), args, cwd }));
+
+const newConfiguredTask = (
+  cwd: DirectoryPath,
+  spec: {
+    readonly name: string;
+    readonly binName: string;
+    readonly candidates: readonly string[];
+    readonly newArgs: (configName: string) => readonly string[];
+  },
+): LintTask => {
+  const [configName] = findExisting(cwd, spec.candidates);
+  return configName === undefined
+    ? newMissingTask(
+        spec.name,
+        `設定ファイルが見つかりません。次のいずれかを配置してください: ${spec.candidates.join(', ')}`,
+      )
+    : newExecTask(cwd, spec.name, spec.binName, spec.newArgs(configName));
 };
 
+const newDepCruiseTask = (cwd: DirectoryPath): LintTask => {
+  const targets = findExisting(cwd, DEPCRUISE_TARGET_DIRS);
+  return targets.length === 0
+    ? newMissingTask(
+        'dependency-cruiser',
+        `検査対象ディレクトリが見つかりません。次のいずれかを配置してください: ${DEPCRUISE_TARGET_DIRS.join(', ')}`,
+      )
+    : newConfiguredTask(cwd, {
+        name: 'dependency-cruiser',
+        binName: 'depcruise',
+        candidates: DEPCRUISE_CONFIGS,
+        newArgs: (configName) => ['--config', configName, ...targets],
+      });
+};
+
+const buildLintTasks = (cwd: DirectoryPath, fix: boolean): readonly LintTask[] => [
+  newConfiguredTask(cwd, {
+    name: 'biome',
+    binName: 'biome',
+    candidates: BIOME_CONFIGS,
+    newArgs: () => ['format', ...(fix ? ['--write'] : []), '.'],
+  }),
+  newConfiguredTask(cwd, {
+    name: 'oxlint',
+    binName: 'oxlint',
+    candidates: OXLINT_CONFIGS,
+    newArgs: (configName) => ['-c', configName, '--deny-warnings', '.'],
+  }),
+  newConfiguredTask(cwd, {
+    name: 'eslint',
+    binName: 'eslint',
+    candidates: ESLINT_CONFIGS,
+    newArgs: () => ['--no-warn-ignored', '.'],
+  }),
+  newDepCruiseTask(cwd),
+  newConfiguredTask(cwd, {
+    name: 'ls-lint',
+    binName: 'ls-lint',
+    candidates: LSLINT_CONFIGS,
+    newArgs: (configName) => ['--config', configName],
+  }),
+];
+
 const runSequentially = (
-  tasks: readonly ExecParams[],
+  tasks: readonly LintTask[],
   exec: ExecRunner,
 ): ResultAsync<readonly CheckResult[], never> =>
   tasks.reduce<ResultAsync<readonly CheckResult[], never>>(
-    (acc, task) => acc.andThen((results) => exec(task).map((result) => [...results, result])),
+    (acc, task) => acc.andThen((results) => task(exec).map((result) => [...results, result])),
     okAsync([]),
   );
 
 export const runLint = (
   options: { readonly cwd: string; readonly fix?: boolean },
   deps: LintDeps = {},
-): ResultAsync<LintReport, never> => {
-  const exec = deps.exec ?? runExec;
-  const tasks = buildLintTasks(options.cwd, options.fix ?? false);
-  return runSequentially(tasks, exec).map((checks) =>
-    LintReportSchema.parse({
-      command: 'lint',
-      ok: checks.every((check) => check.ok),
-      cwd: DirectoryPathSchema.parse(options.cwd),
-      checks,
-    }),
+): ResultAsync<LintReport, InvalidArgumentError> =>
+  validate(LintOptionsSchema, options).asyncAndThen((parsed) =>
+    runSequentially(buildLintTasks(parsed.cwd, parsed.fix ?? false), deps.exec ?? runExec).map(
+      (checks) => ({
+        command: 'lint',
+        ok: checks.length > 0 && checks.every((check) => check.ok),
+        cwd: parsed.cwd,
+        checks,
+      }),
+    ),
   );
-};
