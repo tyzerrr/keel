@@ -1,6 +1,6 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { staticRouteMetadataRule } from './static-route-metadata.js';
 
 RuleTester.afterAll = afterAll;
@@ -55,6 +55,62 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
       filename: '/repo/apps/web/src/routes/helper.ts',
       code: `
         export const handler = createHandler('/invoices')({ component: Page });
+      `,
+    },
+    {
+      name: '@tanstack/react-router から import した createFileRoute で必須キーが揃っていれば許可される',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        import { createFileRoute } from '@tanstack/react-router';
+        export const Route = createFileRoute('/invoices')({
+          staticData: {
+            featureId: 'invoice.list',
+            title: '請求書一覧',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+          component: Page,
+        });
+      `,
+    },
+    {
+      name: 'staticData より前に置かれたスプレッドは staticData を上書きできないため許可される',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        export const Route = createFileRoute('/invoices')({
+          ...baseOptions,
+          staticData: {
+            featureId: 'invoice.list',
+            title: '請求書一覧',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+          component: Page,
+        });
+      `,
+    },
+    {
+      name: '__root.tsx の createRootRoute は対象外',
+      filename: '/repo/apps/web/src/routes/__root.tsx',
+      code: `
+        import { createRootRoute } from '@tanstack/react-router';
+        export const Route = createRootRoute({ component: RootLayout });
+      `,
+    },
+    {
+      name: '別モジュールから import した同名の createFileRoute は対象外',
+      filename: '/repo/apps/web/src/routes/helper.test.ts',
+      code: `
+        import { createFileRoute } from './mock-router.js';
+        export const route = createFileRoute(path)({ component: Page });
+      `,
+    },
+    {
+      name: 'ローカルで宣言された同名の createFileRoute は対象外',
+      filename: '/repo/apps/web/src/routes/helper.test.ts',
+      code: `
+        const createFileRoute = (path) => (options) => ({ path, options });
+        export const route = createFileRoute(path)({ component: Page });
       `,
     },
   ],
@@ -173,5 +229,121 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
         { messageId: 'invalidField', data: { field: 'allowedRoles' } },
       ],
     },
+    {
+      name: 'ルートパスが動的な値の場合はエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        export const Route = createFileRoute(ROUTES.invoices)({
+          staticData: {
+            featureId: 'invoice.list',
+            title: '請求書一覧',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+          component: Page,
+        });
+      `,
+      errors: [{ messageId: 'dynamicRoutePath' }],
+    },
+    {
+      name: 'ルートパスが空文字または未指定の場合はエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        export const RouteA = createFileRoute('')({
+          staticData: {
+            featureId: 'invoice.list',
+            title: '請求書一覧',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+        });
+        export const RouteB = createFileRoute()({
+          staticData: {
+            featureId: 'invoice.list',
+            title: '請求書一覧',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+        });
+      `,
+      errors: [{ messageId: 'dynamicRoutePath' }, { messageId: 'dynamicRoutePath' }],
+    },
+    {
+      name: 'カリー化呼び出しを変数で分割した場合はエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        const route = createFileRoute('/invoices');
+        export const Route = route({ component: Page });
+      `,
+      errors: [{ messageId: 'missingStaticData' }],
+    },
+    {
+      name: '別名 import した createFileRoute もエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        import { createFileRoute as fileRoute } from '@tanstack/react-router';
+        export const Route = fileRoute('/invoices')({ component: Page });
+      `,
+      errors: [{ messageId: 'missingStaticData' }],
+    },
+    {
+      name: '名前空間 import 経由の createFileRoute もエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        import * as Router from '@tanstack/react-router';
+        export const RouteA = Router.createFileRoute('/a')({ component: Page });
+        export const RouteB = Router['createFileRoute']('/b')({ component: Page });
+      `,
+      errors: [{ messageId: 'missingStaticData' }, { messageId: 'missingStaticData' }],
+    },
+    {
+      name: 'staticData 内のスプレッドや動的な計算キーはエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        export const RouteA = createFileRoute('/a')({
+          staticData: {
+            featureId: 'a',
+            title: 'A',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+            ...overrides,
+          },
+        });
+        export const RouteB = createFileRoute('/b')({
+          staticData: {
+            featureId: 'b',
+            title: 'B',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+            [roleKey]: roles,
+          },
+        });
+      `,
+      errors: [{ messageId: 'dynamicStaticData' }, { messageId: 'dynamicStaticData' }],
+    },
+    {
+      name: 'staticData より後ろのスプレッドは staticData を上書きし得るためエラーになる',
+      filename: '/repo/apps/web/src/routes/invoices.tsx',
+      code: `
+        export const Route = createFileRoute('/invoices')({
+          staticData: {
+            featureId: 'invoice.list',
+            title: '請求書一覧',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+          ...routeOverrides,
+        });
+      `,
+      errors: [{ messageId: 'dynamicStaticData' }],
+    },
   ],
+});
+
+describe('static-route-metadata のメッセージ', () => {
+  it('missingStaticData は必須キーを揃えた具体的な記述例を含む', () => {
+    expect(staticRouteMetadataRule.meta.messages.missingStaticData).toContain(
+      "createFileRoute('/invoices')({ staticData: { featureId: 'invoice.list', title: '請求書一覧', allowedRoles: ['admin'], seedScenario: 'default' }, component: Page })",
+    );
+  });
 });
