@@ -1,42 +1,48 @@
+import type { newtype } from './newtype.type.js';
+
+export type ErrorMessage = newtype<'ErrorMessage', string>;
+
+export type FieldPath = newtype<'FieldPath', string>;
+
 export type FieldError = {
-  readonly field: string;
-  readonly message: string;
+  readonly field: FieldPath;
+  readonly message: ErrorMessage;
 };
 
 export type InvalidArgumentError = {
   readonly kind: 'InvalidArgument';
-  readonly message: string;
+  readonly message: ErrorMessage;
   readonly fieldErrors: readonly FieldError[];
 };
 
 export type FailedPreconditionError = {
   readonly kind: 'FailedPrecondition';
-  readonly message: string;
+  readonly message: ErrorMessage;
 };
 
 export type UnauthenticatedError = {
   readonly kind: 'Unauthenticated';
-  readonly message: string;
+  readonly message: ErrorMessage;
 };
 
 export type PermissionDeniedError = {
   readonly kind: 'PermissionDenied';
-  readonly message: string;
+  readonly message: ErrorMessage;
 };
 
 export type NotFoundError = {
   readonly kind: 'NotFound';
-  readonly message: string;
+  readonly message: ErrorMessage;
 };
 
 export type AlreadyExistsError = {
   readonly kind: 'AlreadyExists';
-  readonly message: string;
+  readonly message: ErrorMessage;
 };
 
 export type AbortedError = {
   readonly kind: 'Aborted';
-  readonly message: string;
+  readonly message: ErrorMessage;
 };
 
 export type InternalError = {
