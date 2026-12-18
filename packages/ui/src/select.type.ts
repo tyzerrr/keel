@@ -19,10 +19,10 @@ export type SelectProps<TValue extends string = string> = TestIdProps &
   > & {
     readonly label: SelectLabel;
     readonly options: readonly SelectOption<TValue>[];
-    readonly value?: TValue;
-    readonly defaultValue?: TValue;
+    readonly value?: NoInfer<TValue>;
+    readonly defaultValue?: NoInfer<TValue>;
     readonly multiple?: never;
-    readonly onValueChange?: (value: TValue) => void;
+    readonly onValueChange?: (value: NoInfer<TValue>) => void;
     readonly error?: SelectErrorContent;
     readonly 'data-testid'?: never;
   };

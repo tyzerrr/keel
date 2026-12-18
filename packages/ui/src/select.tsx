@@ -1,12 +1,15 @@
-import { useId } from 'react';
-import type { SelectErrorContent, SelectProps } from './select.type.js';
+import { type ReactNode, useId } from 'react';
+import type { SelectProps } from './select.type.js';
 
-const isRenderableError = (error: SelectErrorContent | undefined): boolean => {
-  if (error === undefined || error === null) {
+const isRenderableError = (error: ReactNode): boolean => {
+  if (error === undefined || error === null || typeof error === 'boolean') {
     return false;
   }
   if (typeof error === 'string') {
     return error.trim().length > 0;
+  }
+  if (typeof error === 'object' && Symbol.iterator in error) {
+    return Array.from(error).some(isRenderableError);
   }
   return true;
 };
@@ -45,7 +48,7 @@ export const Select = <TValue extends string = string>({
       <select
         {...rest}
         id={selectId}
-        onChange={handleChange}
+        onChange={onChange === undefined && onValueChange === undefined ? undefined : handleChange}
         data-testid={testId}
         aria-invalid={hasError ? true : rest['aria-invalid']}
         aria-describedby={describedBy}

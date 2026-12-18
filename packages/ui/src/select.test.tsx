@@ -159,6 +159,73 @@ describe('Select', () => {
     >().parameters.toEqualTypeOf<[InvoiceStatus]>();
   });
 
+  it('ジェネリクスを省略したとき value と defaultValue は options から推論した型を広げない', () => {
+    expectTypeOf<
+      {
+        readonly testId: 'invoice.status';
+        readonly label: 'ステータス';
+        readonly options: readonly SelectOption<InvoiceStatus>[];
+        readonly value: 'archived';
+      } extends SelectProps<infer TValue>
+        ? TValue
+        : never
+    >().toBeNever();
+    expectTypeOf<
+      {
+        readonly testId: 'invoice.status';
+        readonly label: 'ステータス';
+        readonly options: readonly SelectOption<InvoiceStatus>[];
+        readonly defaultValue: 'archived';
+      } extends SelectProps<infer TValue>
+        ? TValue
+        : never
+    >().toBeNever();
+    expectTypeOf<
+      {
+        readonly testId: 'invoice.status';
+        readonly label: 'ステータス';
+        readonly options: readonly SelectOption<InvoiceStatus>[];
+        readonly value: 'draft';
+      } extends SelectProps<infer TValue>
+        ? TValue
+        : never
+    >().toEqualTypeOf<InvoiceStatus>();
+  });
+
+  it('error が空配列のときはエラーを描画しない', () => {
+    render(
+      <Select testId="invoice.status" label="ステータス" options={statusOptions} error={[]} />,
+    );
+
+    const select = screen.getByRole('combobox', { name: 'ステータス' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(select.getAttribute('aria-invalid')).toBeNull();
+    expect(select.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('error が空要素のみの配列のときはエラーを描画しない', () => {
+    render(
+      <Select
+        testId="invoice.status"
+        label="ステータス"
+        options={statusOptions}
+        error={[null, ' ', false]}
+      />,
+    );
+
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('ハンドラなしで value を指定したとき React の読み取り専用警告を抑止しない', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    render(
+      <Select testId="invoice.status" label="ステータス" options={statusOptions} value="draft" />,
+    );
+
+    expect(consoleError.mock.calls.some((args) => String(args[0]).includes('onChange'))).toBe(true);
+    consoleError.mockRestore();
+  });
+
   it('選択肢のラベルを文字列に限定し label と error に空や真偽値を受け付けない', () => {
     expectTypeOf<SelectOption<InvoiceStatus>['label']>().toEqualTypeOf<string>();
     expectTypeOf<ReactElement>().not.toExtend<SelectOption<InvoiceStatus>['label']>();
