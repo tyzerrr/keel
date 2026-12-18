@@ -1,5 +1,5 @@
 import { ASTUtils, AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName } from '../ast.js';
+import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
 const FORBIDDEN_DATE_METHODS: ReadonlySet<string> = new Set([
@@ -20,8 +20,28 @@ const isExemptDateTimeModule = (normalizedFilename: string): boolean =>
   );
 
 const isNonDateLiteral = (expression: TSESTree.Expression): boolean =>
-  expression.type === AST_NODE_TYPES.Literal &&
-  (typeof expression.value === 'number' || typeof expression.value === 'bigint');
+  (expression.type === AST_NODE_TYPES.Literal &&
+    (typeof expression.value === 'number' || typeof expression.value === 'bigint')) ||
+  (expression.type === AST_NODE_TYPES.UnaryExpression &&
+    (expression.operator === '-' || expression.operator === '+') &&
+    isNonDateLiteral(expression.argument));
+
+const readPropertyKeyName = (property: TSESTree.Property): string | null =>
+  !property.computed && property.key.type === AST_NODE_TYPES.Identifier
+    ? property.key.name
+    : readStaticString(property.key);
+
+const isGlobalObjectPattern = (pattern: TSESTree.Node | undefined): boolean =>
+  pattern?.type === AST_NODE_TYPES.ObjectPattern &&
+  pattern.parent.type === AST_NODE_TYPES.VariableDeclarator &&
+  pattern.parent.init?.type === AST_NODE_TYPES.Identifier &&
+  GLOBAL_RECEIVERS.has(pattern.parent.init.name);
+
+const isIntlFromGlobalPattern = (value: TSESTree.Node): boolean =>
+  value.parent?.type === AST_NODE_TYPES.Property &&
+  value.parent.value === value &&
+  readPropertyKeyName(value.parent) === 'Intl' &&
+  isGlobalObjectPattern(value.parent.parent);
 
 const isIntlObject = (
   expression: TSESTree.Node | null | undefined,
@@ -52,20 +72,20 @@ const isIntlObject = (
   return (variable?.defs ?? []).some(
     (definition) =>
       definition.node.type === AST_NODE_TYPES.VariableDeclarator &&
-      definition.node.id.type === AST_NODE_TYPES.Identifier &&
-      isIntlObject(definition.node.init, scope, nextVisited),
+      ((definition.node.id.type === AST_NODE_TYPES.Identifier &&
+        isIntlObject(definition.node.init, scope, nextVisited)) ||
+        isIntlFromGlobalPattern(definition.name)),
   );
 };
 
-const destructuresDateTimeFormat = (pattern: TSESTree.ObjectPattern): boolean =>
-  pattern.properties.some(
-    (property) =>
-      property.type === AST_NODE_TYPES.Property &&
-      ((!property.computed &&
-        property.key.type === AST_NODE_TYPES.Identifier &&
-        property.key.name === 'DateTimeFormat') ||
-        (property.key.type === AST_NODE_TYPES.Literal && property.key.value === 'DateTimeFormat')),
-  );
+const isIntlObjectPattern = (
+  pattern: TSESTree.ObjectPattern,
+  scope: TSESLint.Scope.Scope,
+): boolean =>
+  (pattern.parent.type === AST_NODE_TYPES.VariableDeclarator &&
+    pattern.parent.id === pattern &&
+    isIntlObject(pattern.parent.init, scope, new Set())) ||
+  isIntlFromGlobalPattern(pattern);
 
 export const noRawDateFormatRule = createRule({
   name: 'no-raw-date-format',
@@ -115,11 +135,25 @@ export const noRawDateFormatRule = createRule({
           });
         }
       },
-      VariableDeclarator(node) {
+      Property(node) {
+        if (node.parent.type !== AST_NODE_TYPES.ObjectPattern) {
+          return;
+        }
+        const key = readPropertyKeyName(node);
+        if (key === null) {
+          return;
+        }
+        if (FORBIDDEN_DATE_METHODS.has(key)) {
+          context.report({
+            node,
+            messageId: 'noRawDateFormat',
+            data: { method: key },
+          });
+          return;
+        }
         if (
-          node.id.type === AST_NODE_TYPES.ObjectPattern &&
-          destructuresDateTimeFormat(node.id) &&
-          isIntlObject(node.init, context.sourceCode.getScope(node), new Set())
+          key === 'DateTimeFormat' &&
+          isIntlObjectPattern(node.parent, context.sourceCode.getScope(node))
         ) {
           context.report({
             node,

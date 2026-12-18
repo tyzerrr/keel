@@ -45,6 +45,16 @@ ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
       filename: '/repo/apps/web/src/features/invoice/View.tsx',
       code: "const { NumberFormat } = Intl; const intl = Intl; const yen = new intl.NumberFormat('ja-JP');",
     },
+    {
+      name: '符号付き数値リテラルの toLocaleString は日時整形ではないため許可される',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const a = (-1).toLocaleString('ja-JP'); const b = (+2.5).toLocaleString();",
+    },
+    {
+      name: 'globalThis から Intl 以外の分割代入や Intl の NumberFormat 分割代入は許可される',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const { Intl: { NumberFormat }, location } = globalThis; const { Intl: I } = globalThis; const yen = new I.NumberFormat('ja-JP');",
+    },
   ],
   invalid: [
     {
@@ -134,6 +144,28 @@ ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
       filename: '/repo/apps/web/src/features/invoice/View.tsx',
       code: "const a = self.Intl.DateTimeFormat('ja-JP');",
       errors: [{ messageId: 'noIntlDateTimeFormat' }],
+    },
+    {
+      name: '分割代入で取り出した日時メソッドはエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const { toLocaleDateString } = Date.prototype; const s = toLocaleDateString.call(d); const { toLocaleString: f } = d; const { ['toTimeString']: g } = d;",
+      errors: [
+        { messageId: 'noRawDateFormat', data: { method: 'toLocaleDateString' } },
+        { messageId: 'noRawDateFormat', data: { method: 'toLocaleString' } },
+        { messageId: 'noRawDateFormat', data: { method: 'toTimeString' } },
+      ],
+    },
+    {
+      name: 'グローバルオブジェクトから分割代入した Intl 経由の DateTimeFormat はエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const { Intl: I } = globalThis; const a = new I.DateTimeFormat('ja-JP');",
+      errors: [{ messageId: 'noIntlDateTimeFormat' }],
+    },
+    {
+      name: 'グローバルオブジェクトからのネストした分割代入による DateTimeFormat はエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.tsx',
+      code: "const { Intl: { DateTimeFormat } } = globalThis; const { Intl: { DateTimeFormat: F } } = window;",
+      errors: [{ messageId: 'noIntlDateTimeFormat' }, { messageId: 'noIntlDateTimeFormat' }],
     },
   ],
 });
