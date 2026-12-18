@@ -114,11 +114,6 @@ describe('parseApiError', () => {
       message: '入力エラー',
       fieldErrors: [{ field: 'title', message: '' }],
     },
-    {
-      label: '空文字のフィールドパス',
-      message: '入力エラー',
-      fieldErrors: [{ field: '', message: '件名は必須です' }],
-    },
   ])('$label を含むレスポンスは reject せず UnexpectedResponse を返す', async ({
     message,
     fieldErrors,
@@ -133,6 +128,37 @@ describe('parseApiError', () => {
     const parsed = await parseApiError(response);
 
     expect(parsed).toEqual({ kind: 'UnexpectedResponse', status: 400 });
+  });
+
+  it('相関チェックなどルートレベルのエラーは空のフィールドパスでもフォーム全体のエラーとして保持する', async () => {
+    const response = new Response(
+      JSON.stringify({
+        error: {
+          code: 'INVALID_ARGUMENT',
+          message: '入力内容を確認してください',
+          fieldErrors: [
+            { field: '', message: '終了日は開始日より後にしてください' },
+            { field: 'amount', message: '金額は必須です' },
+          ],
+          retryable: false,
+        },
+      }),
+      { status: 400 },
+    );
+
+    const parsed = await parseApiError(response);
+
+    expect(parsed).toEqual({
+      kind: 'ApiError',
+      status: 400,
+      code: 'INVALID_ARGUMENT',
+      message: '入力内容を確認してください',
+      fieldErrors: [
+        { field: '', message: '終了日は開始日より後にしてください' },
+        { field: 'amount', message: '金額は必須です' },
+      ],
+      retryable: false,
+    });
   });
 
   it('status と message はブランド型で素のプリミティブと区別される', () => {

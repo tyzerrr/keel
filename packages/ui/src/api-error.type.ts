@@ -17,10 +17,7 @@ export const ApiErrorMessageSchema = z
 
 export type ApiErrorMessage = z.infer<typeof ApiErrorMessageSchema>;
 
-export const ApiFieldPathSchema = z
-  .string()
-  .regex(/\S/, 'フィールドパスは空にできません')
-  .brand<'ApiFieldPath'>();
+export const ApiFieldPathSchema = z.string().brand<'ApiFieldPath'>();
 
 export type ApiFieldPath = z.infer<typeof ApiFieldPathSchema>;
 
