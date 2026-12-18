@@ -11,10 +11,10 @@ import type { InvalidArgumentError, PermissionDeniedError } from './errors.type.
 import { validate } from './validate.js';
 
 export const parseTenantId = (value: string): Result<TenantId, InvalidArgumentError> =>
-  validate(TenantIdSchema, value).map((v) => v as TenantId);
+  validate(TenantIdSchema, value);
 
 export const parseUserId = (value: string): Result<UserId, InvalidArgumentError> =>
-  validate(UserIdSchema, value).map((v) => v as UserId);
+  validate(UserIdSchema, value);
 
 export const authorize =
   <TRole extends string>(allowedRoles: readonly TRole[]) =>

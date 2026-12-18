@@ -1,13 +1,12 @@
 import { z } from 'zod';
-import type { newtype } from './newtype.type.js';
 
-export type TenantId = newtype<'TenantId', string>;
+export const TenantIdSchema = z.string().min(1, 'テナント ID が不正です').brand<'TenantId'>();
 
-export type UserId = newtype<'UserId', string>;
+export type TenantId = z.infer<typeof TenantIdSchema>;
 
-export const TenantIdSchema = z.string().min(1, 'テナント ID が不正です');
+export const UserIdSchema = z.string().min(1, 'ユーザー ID が不正です').brand<'UserId'>();
 
-export const UserIdSchema = z.string().min(1, 'ユーザー ID が不正です');
+export type UserId = z.infer<typeof UserIdSchema>;
 
 export interface AuthContext<TRole extends string = string> {
   readonly tenantId: TenantId;

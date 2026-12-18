@@ -1,8 +1,12 @@
-import type { newtype } from './newtype.type.js';
+import { z } from 'zod';
 
-export type ErrorMessage = newtype<'ErrorMessage', string>;
+export const ErrorMessageSchema = z.string().brand<'ErrorMessage'>();
 
-export type FieldPath = newtype<'FieldPath', string>;
+export type ErrorMessage = z.infer<typeof ErrorMessageSchema>;
+
+export const FieldPathSchema = z.string().brand<'FieldPath'>();
+
+export type FieldPath = z.infer<typeof FieldPathSchema>;
 
 export type FieldError = {
   readonly field: FieldPath;
