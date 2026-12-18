@@ -33,21 +33,48 @@ const el = <Button testId={"btn.save"} label="保存" />;
     expect(extractStaticString(attrs[1]?.getInitializer())).toBe('保存');
   });
 
-  it('extractStringArray は配列リテラルから静的文字列のみを抽出する', () => {
+  it('extractStringArray は全要素が静的文字列の配列リテラルから文字列配列を抽出する', () => {
     const project = newTsProject();
     const sf = project.createSourceFile(
       'roles.ts',
       `
-const dynamicRole = 'guest';
-const roles = ['admin', \`accounting\`, dynamicRole, 123];
-const notArray = 'admin';
+const roles = ['admin', \`accounting\`];
+const satisfied = ['admin', 'accounting'] satisfies readonly string[];
+const parenthesized = (['admin']);
+const empty = [];
 `,
     );
 
     const varDecls = sf.getVariableDeclarations();
+    expect(extractStringArray(varDecls[0]?.getInitializer())).toEqual(['admin', 'accounting']);
     expect(extractStringArray(varDecls[1]?.getInitializer())).toEqual(['admin', 'accounting']);
-    expect(extractStringArray(varDecls[2]?.getInitializer())).toEqual([]);
-    expect(extractStringArray(undefined)).toEqual([]);
+    expect(extractStringArray(varDecls[2]?.getInitializer())).toEqual(['admin']);
+    expect(extractStringArray(varDecls[3]?.getInitializer())).toEqual([]);
+  });
+
+  it('extractStringArray は静的に解析できない要素や非配列式を含む場合に null を返す', () => {
+    const project = newTsProject();
+    const sf = project.createSourceFile(
+      'dynamic-roles.ts',
+      `
+const dynamicRole = 'guest';
+const extra = ['guest'];
+const ADMIN_ROLES = ['admin'];
+const withIdentifier = ['admin', dynamicRole];
+const withSpread = ['admin', ...extra];
+const withNumber = ['admin', 123];
+const notArrayIdentifier = ADMIN_ROLES;
+const notArrayString = 'admin';
+`,
+    );
+
+    const varDecls = sf.getVariableDeclarations();
+    expect(extractStringArray(varDecls[3]?.getInitializer())).toBeNull();
+    expect(extractStringArray(varDecls[4]?.getInitializer())).toBeNull();
+    expect(extractStringArray(varDecls[5]?.getInitializer())).toBeNull();
+    expect(extractStringArray(varDecls[6]?.getInitializer())).toBeNull();
+    expect(extractStringArray(varDecls[7]?.getInitializer())).toBeNull();
+    expect(extractStringArray(undefined)).toBeNull();
   });
 
   it('getObjectPropertyInitializer はオブジェクトリテラルの指定プロパティ初期化子を返す', () => {
@@ -66,5 +93,29 @@ const cfg = { featureId: 'invoice.list', title };
     );
     expect(getObjectPropertyInitializer(obj, 'title')).toBeUndefined();
     expect(getObjectPropertyInitializer(obj, 'missing')).toBeUndefined();
+  });
+
+  it('getObjectPropertyInitializer はクォート付きキーを解決し satisfies 式と括弧を剥がした初期化子を返す', () => {
+    const project = newTsProject();
+    const sf = project.createSourceFile(
+      'quoted.ts',
+      `
+const cfg = {
+  'featureId': 'invoice.list',
+  "seedScenario": ('default'),
+  nested: { title: '一覧' } satisfies Record<string, string>,
+};
+`,
+    );
+
+    const obj = sf.getFirstDescendantByKindOrThrow(SyntaxKind.ObjectLiteralExpression);
+    expect(extractStaticString(getObjectPropertyInitializer(obj, 'featureId'))).toBe(
+      'invoice.list',
+    );
+    expect(extractStaticString(getObjectPropertyInitializer(obj, 'seedScenario'))).toBe(
+      'default',
+    );
+    const nested = getObjectPropertyInitializer(obj, 'nested');
+    expect(nested?.getKind()).toBe(SyntaxKind.ObjectLiteralExpression);
   });
 });
