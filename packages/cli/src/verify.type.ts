@@ -1,3 +1,4 @@
+import type { InternalError, InvalidArgumentError, NotFoundError } from '@keel/runtime';
 import { z } from 'zod';
 import {
   CheckResultSchema,
@@ -5,7 +6,7 @@ import {
   type ExecRunner,
 } from './runner.type.js';
 
-export const ScriptCommandSchema = z.string().brand<'ScriptCommand'>();
+export const ScriptCommandSchema = z.string().min(1).brand<'ScriptCommand'>();
 
 export type ScriptCommand = z.infer<typeof ScriptCommandSchema>;
 
@@ -39,3 +40,5 @@ export type VerifyReport = z.infer<typeof VerifyReportSchema>;
 export type VerifyDeps = {
   readonly exec?: ExecRunner;
 };
+
+export type PackageScriptsError = InternalError | InvalidArgumentError | NotFoundError;
