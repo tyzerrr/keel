@@ -55,6 +55,21 @@ ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
       code: "export const label = translate('button');",
     },
+    {
+      name: 'DOM の document.createElement は React の描画ではないため許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "export const pick = () => { const el = document.createElement('input'); el.type = 'file'; el.click(); };",
+    },
+    {
+      name: 'react 以外で定義された createElement は許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "const createElement = (tag: string) => tag; export const t = createElement('button');",
+    },
+    {
+      name: '小文字の JSX タグは同名変数があっても組み込み要素として扱われる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "const p = 'button'; export const F = () => <p />;",
+    },
   ],
   invalid: [
     {
@@ -92,6 +107,24 @@ ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
       code: "import { createElement } from 'react'; export const F = () => createElement('input', { type: 'text' });",
       errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'TextField' } }],
+    },
+    {
+      name: '別名で import した createElement で生の button を描画するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { createElement as h } from 'react'; export const F = () => h('button', null);",
+      errors: [{ messageId: 'noRawElement', data: { name: 'button', replacement: 'Button' } }],
+    },
+    {
+      name: '名前空間 import 経由の createElement で生の input を描画するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as R from 'react'; export const F = () => R.createElement('input', null);",
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'TextField' } }],
+    },
+    {
+      name: 'jsx-dev-runtime の jsxDEV で生の textarea を描画するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { jsxDEV } from 'react/jsx-dev-runtime'; export const F = () => jsxDEV('textarea', {});",
+      errors: [{ messageId: 'noRawElement', data: { name: 'textarea', replacement: 'TextArea' } }],
     },
     {
       name: 'jsx ランタイム関数で生の select を描画するとエラーになる',
