@@ -1,136 +1,136 @@
 # keel Review 観点カタログ
 
-全 PR で同じ ID を使って指摘するための一覧。各項目は「何を疑うか」「なぜ壊れるか」「どこへラチェットするか」を持つ。
+全 PR で共通の観点 ID を使ってレビュー指摘を行うための一覧。各項目は「何を疑うか」「なぜ壊れるか」「どこへラチェットするか」を定義している。
 
-- 「ラチェット候補」は出発点である。レビュー時点の Lint・型設定を読み、既に機械強制されている項目は抜け道の有無だけを確認する（`SKILL.md` Step 2）。
-- 機械強制が完了した項目は、このファイルから削除する。
+- 「ラチェット候補」は検討の出発点である。レビュー時点の Lint・型設定を確認し、既に機械強制されている項目については抜け道の有無だけを確認する（`SKILL.md` Step 2）。
+- 機械強制が完全に完了した項目は、このファイルから削除する。
 
 ## TS — 型安全の抜け穴
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| TS-01 | `any` の流入（明示、`JSON.parse`、`Response.json()`、`catch (e)`、型定義の無い依存、`Function`、`any[]` の rest 引数） | `any` は接触した値すべての検査を止める | `no-explicit-any` と `no-unsafe-*` 系（型検査つき Lint）。境界は `unknown` で受けて zod で parse |
-| TS-02 | `as` / `!` / `<T>x` / `as unknown as T` | コンパイラの判断を人間の主張で上書きする | `consistent-type-assertions`（never）、`no-non-null-assertion` |
-| TS-03 | `@ts-ignore` / `@ts-expect-error` / `eslint-disable` | 機械強制そのものを局所的に無効化する | `ban-ts-comment`、`eslint-comments/no-use`、`reportUnusedDisableDirectives` |
-| TS-04 | 戻り値にしか現れない型引数（`const get = <T>(k: string): T`） | 呼び出し側が型を自由に決められる、見た目が安全なキャスト | `no-unnecessary-type-parameters`。スキーマを引数に取り `z.infer` で返す |
-| TS-05 | 手書きの型ガード `(x): x is T` と `asserts x is T` | 本体の検査内容と型の主張が一致している保証が無い | zod スキーマの `safeParse` に寄せる。新ルール候補：`@keel/no-handwritten-type-guards` |
-| TS-06 | プリミティブの取り違え（`TenantId` と `RecordId`、税抜と税込、件数とページ番号がどれも `string` / `number`） | 構造的型付けでは形が同じなら代入できる | zod `.brand()` による Newtype。`*.type.ts` のプリミティブ禁止セレクタを引数・戻り値へ拡張 |
-| TS-07 | ブランド型の偽造（parse 関数を通らずにブランド値が作られる経路） | ブランドは「検証済み」の証明。経路が 1 つでないと証明にならない | ブランドを発行するのは `parseXxx` のみ。スキーマの直接 export を絞る |
-| TS-08 | 余剰プロパティ検査のすり抜け（一度変数に入れたオブジェクト、スプレッド、`Object.assign`） | オブジェクトリテラルを直接渡したときしか余剰プロパティは検査されない | 入力は zod の `.strict()` で parse。更新値は許可キーを型で列挙 |
-| TS-09 | オプショナルの乱用（`a?: X; b?: Y` の組で状態を表す、`Partial<T>` を更新型に使う） | 「両方ある」「両方ない」という不正な組が表現できる。`Partial` は空オブジェクトを許す | `kind` を持つ判別可能ユニオン。`exactOptionalPropertyTypes` の有効化を検討 |
-| TS-10 | 網羅性検査の無い分岐（`switch` の `default` で握る、`if / else if` の連鎖、`Record<string, T>` での引き当て） | ユニオンに要素を足しても、足し忘れがコンパイルエラーにならない | `switch-exhaustiveness-check`、`Record<Union, T>` と `satisfies` |
-| TS-11 | 緩い索引（`Record<string, T>`、インデックスシグネチャ、`Object.keys` / `entries` の結果をキー型として扱う） | 存在しないキーが `T` として読める。`Object.keys` は `string[]` | `noUncheckedIndexedAccess` の維持、`noPropertyAccessFromIndexSignature`、`Map` か判別可能ユニオン |
-| TS-12 | `readonly` の欠落（プロパティ、配列引数、`as const` の無い定数表） | 受け取った側が書き換えられる。リテラル型が `string` に広がる | `functional/prefer-readonly-type` / `prefer-immutable-types`、`functional/immutable-data` |
-| TS-13 | 真偽値引数・位置で意味が決まる同型の引数（`f(id, true, false)`、`f(from, to)`） | 順序を入れ替えても型が通る | オブジェクト引数とブランド型。新ルール候補：`@keel/no-boolean-positional-params` |
-| TS-14 | `enum` / `namespace` / 宣言マージ / `declare global` / オーバーロード | 実行時コードの生成、グローバル汚染、実装と宣言の不一致 | `no-restricted-syntax`（`TSEnumDeclaration`、`TSModuleDeclaration`）。リテラルユニオンを使う |
-| TS-15 | 型注釈による拡大（`const x: Wide = {...}` で狭い情報を捨てる）と、推論任せの公開 API 戻り値 | 前者はリテラル情報を失い、後者は実装変更が公開型の変更になる | `satisfies`、公開関数に `explicit-module-boundary-types` |
-| TS-16 | 型と実行時スキーマの二重定義（手書きの `type` と別に zod スキーマがある） | 片方だけ更新される | 型は `z.infer` を唯一の源にする |
-| TS-17 | メソッド記法のプロパティ（`{ f(x: T): void }`） | メソッド記法は引数が双変で検査される | `method-signature-style`（property） |
-| TS-18 | `{}` / `object` / `Object` / 空のインターフェース、`unknown` を絞らないままの受け渡し | ほぼ全ての値を受け入れる型である | `no-empty-object-type`、`no-wrapper-object-types` |
+| TS-01 | `any` の混入（明示的な `any`、`JSON.parse`、`Response.json()`、`catch (e)`、型定義のない外部パッケージ、`Function` 型、`any[]` の rest 引数） | `any` が伝播し、関わる値すべての型チェックが無効化される | `no-explicit-any` と `no-unsafe-*` 系ルール（型情報を使う Lint）。外部境界は `unknown` で受けて Zod でパースする |
+| TS-02 | `as` / `!` / `<T>x` / `as unknown as T` | コンパイラの型チェックを人間側の思い込みで強制上書きしてしまう | `consistent-type-assertions`（`never`）、`no-non-null-assertion` |
+| TS-03 | `@ts-ignore` / `@ts-expect-error` / `eslint-disable` | 機械的な強制そのものを局所的に無効化してしまう | `ban-ts-comment`、`eslint-comments/no-use`、`reportUnusedDisableDirectives` |
+| TS-04 | 戻り値にしか現れない型パラメータ（`const get = <T>(k: string): T`） | 呼び出し側が任意の型を指定でき、実質的に隠れた `as` キャストになる | `no-unnecessary-type-parameters`。Zod スキーマを引数に取り `z.infer` の型を返す |
+| TS-05 | 手書きのユーザー定義型ガード（`(x): x is T` / `asserts x is T`） | 関数内の判定ロジックと宣言した型が一致している保証がない | Zod スキーマの `safeParse` に統一する。新ルール候補：`@keel/no-handwritten-type-guards` |
+| TS-06 | プリミティブ型の取り違え（`TenantId` と `RecordId`、税抜金額と税込金額、件数とページ番号などがすべて素の `string` / `number`） | 構造的型付けのため、同じプリミティブ型同士は取り違えてもコンパイルが通ってしまう | Zod の `.brand()` による Branded Type（Newtype）。`*.type.ts` の生プリミティブ禁止セレクタを引数・戻り値へ拡張 |
+| TS-07 | Branded Type の不正生成（パース関数を通さずにブランド付きの値が作られる経路） | ブランドは「バリデーション済み」の証明であり、生成経路が複数あると証明にならない | ブランド付きの値を生成する入口を `parseXxx` のみに絞り、内部スキーマの直接 export を控える |
+| TS-08 | 余剰プロパティチェックのすり抜け（一度変数に入れたオブジェクト、スプレッド構文、`Object.assign`） | TypeScript の余剰プロパティチェックはオブジェクトリテラルを直接渡したときにしか効かず、想定外のフィールドが混入する | 外部入力は Zod の `.strict()` でパースし、更新用の値は許可するキーを型で明示的に列挙する |
+| TS-09 | オプショナルプロパティの乱用（`a?: X; b?: Y` の組で状態を表す、更新用の型に `Partial<T>` を使う） | 「両方ある」「両方ない」といった不正な状態の組を表現できてしまう。`Partial<T>` は空オブジェクト `{}` も許容する | `kind` を持つ判別可能なユニオン型（Discriminated Union）にする。`exactOptionalPropertyTypes` の有効化を検討 |
+| TS-10 | 網羅性チェックのない分岐（`switch` の `default` で吸収する、`if / else if` の連鎖、`Record<string, T>` での参照） | ユニオン型に新しいケースを追加した際、分岐の追加漏れがコンパイルエラーにならない | `switch-exhaustiveness-check`、`Record<Union, T>` と `satisfies` の併用 |
+| TS-11 | 緩いインデックスアクセス（`Record<string, T>`、インデックスシグネチャ、`Object.keys` / `Object.entries` の戻り値をそのままキー型として扱う） | 存在しないキーへのアクセス結果が `T` 扱いになり `undefined` を見落とす（`Object.keys` の戻り値は `string[]`） | `noUncheckedIndexedAccess` の維持、`noPropertyAccessFromIndexSignature`、`Map` または判別可能なユニオン型の利用 |
+| TS-12 | `readonly` の欠落（オブジェクトのプロパティ、配列引数、`as const` のない定数定義） | 受け取った側で破壊的変更が可能になり、リテラル型も `string` などに拡大（widening）してしまう | `functional/prefer-readonly-type` / `prefer-immutable-types`、`functional/immutable-data` |
+| TS-13 | boolean フラグ引数や、位置だけで意味が決まる同型の複数引数（`f(id, true, false)`、`f(from, to)`） | 呼び出し側で引数の順番を入れ替えても型エラーにならない | 名前付きオブジェクト引数と Branded Type にする。新ルール候補：`@keel/no-boolean-positional-params` |
+| TS-14 | `enum` / `namespace` / 宣言マージ / `declare global` / 関数オーバーロード | ランタイムコードの生成、グローバル名前空間の汚染、オーバーロード宣言と実装の乖離を招く | `no-restricted-syntax`（`TSEnumDeclaration`、`TSModuleDeclaration`）。リテラルユニオン型を使う |
+| TS-15 | 型注釈による意図しない型の拡大（`const x: Wide = {...}` で狭い型情報を潰す）と、型推論任せの公開 API 戻り値 | 前者はリテラル型情報が失われ、後者は内部実装の変更が意図せず公開 API の型変更に直結する | 前者には `satisfies` を使い、公開関数には `explicit-module-boundary-types` で戻り値型を明記する |
+| TS-16 | 型とランタイムスキーマの二重定義（手書きの `type` と Zod スキーマが別々に存在する） | 片方だけ更新されて型と実行時バリデーションが乖離する | 型定義は Zod スキーマからの `z.infer` に一本化する |
+| TS-17 | メソッド記法のプロパティ定義（`{ f(x: T): void }`） | メソッド記法は引数が双変（bivariant）として扱われ、本来型安全でない関数も代入できてしまう | `method-signature-style`（`property` 記法 `f: (x: T) => void` を強制） |
+| TS-18 | `{}` / `object` / `Object` / 空の `interface`、または `unknown` を絞り込まないままの受け渡し | 実質的にほぼすべての値を受け入れてしまい、型制約として機能しない | `no-empty-object-type`、`no-wrapper-object-types` |
 
-## ERR — 失敗の扱い
+## ERR — エラーハンドリング
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| ERR-01 | `throw` / `try` / `Promise.reject` / reject する Promise をそのまま返す関数 | 失敗が型に現れず、呼び出し側が処理を強制されない | `functional/no-throw-statements` ほか。非同期は `ResultAsync` |
-| ERR-02 | 失敗の握りつぶし（`unwrapOr(既定値)`、`orElse(() => ok(...))`、`match` の err 側が空、`.catch(() => undefined)`） | 失敗が正常値に化けて下流へ進む | 新ルール候補：`@keel/no-swallowed-result`。既定値が仕様なら名前付き関数にしてテストで固定 |
-| ERR-03 | 使われない `Result` / 待たれない Promise | 失敗が誰にも届かない | `no-floating-promises`、`neverthrow/must-use-result` 相当（型検査つき Lint） |
-| ERR-04 | エラー型が `string` / `Error` / `unknown`、または `kind` の無いオブジェクト | 呼び出し側が失敗の種類で分岐できない | `AppError` の判別可能ユニオンに限定。`Result<T, E>` の `E` を型で制約 |
-| ERR-05 | `fromPromise` / `fromThrowable` のエラー写像がキャスト（`(e) => e as DbError`） | 例外の実体は何でもあり得る | 写像は zod で parse し、失敗時は `Internal` に落とす |
-| ERR-06 | `Internal.cause` や DB エラーの内容が HTTP 応答・UI・ログへそのまま出る | 内部構造の漏洩 | `toHttpResponse` を唯一の出口にし、応答型から `cause` を型で除く |
-| ERR-07 | `Result` の合成に `safeTry` / ジェネレータ / `isOk()` で分岐して `.value` を読む手続き的記述 | keel は `andThen` / `map` / `match` に統一している | 既存の `no-restricted-syntax` / `no-restricted-imports`。`isOk` / `isErr` の禁止を検討 |
-| ERR-08 | エラーの過大な合成（常に `AppError` 全体を返す） | 起こり得ない失敗の処理を呼び出し側に強いる。起こり得る失敗が読み取れない | 戻り値の `E` は実際に起こる `kind` のユニオンに絞る |
+| ERR-01 | `throw` / `try` / `Promise.reject` / reject し得る生 `Promise` をそのまま返す関数 | 失敗の可能性が戻り値の型に現れず、呼び出し側にエラーハンドリングを強制できない | `functional/no-throw-statements` ほか。非同期処理は `ResultAsync` に統一する |
+| ERR-02 | エラーの握りつぶし（安易な `unwrapOr(デフォルト値)`、`orElse(() => ok(...))`、`match` の err 側が空実装、`.catch(() => undefined)`） | 本来異常であるはずの失敗が正常値に化けたまま後続処理へ進んでしまう | 新ルール候補：`@keel/no-swallowed-result`。フォールバック値が業務仕様なら名前付き関数に切り出してテストで固定する |
+| ERR-03 | 戻り値の `Result` の放置 / `await` されない `Promise` | 発生したエラーが誰にも検知されず黙殺される | `no-floating-promises`、`neverthrow/must-use-result` 相当（型情報を使う Lint） |
+| ERR-04 | エラー型が素の `string` / `Error` / `unknown`、または判別用の `kind` を持たないオブジェクト | 呼び出し側がエラー種別ごとに型安全に分岐できない | `AppError` の判別可能なユニオン型に限定し、`Result<T, E>` の `E` を型で制約する |
+| ERR-05 | `fromPromise` / `fromThrowable` のエラー変換での型キャスト（`(e) => e as DbError`） | 実行時に捕捉される例外の実体は任意の値（`unknown`）であり、想定外の値が来ると壊れる | エラー変換時は Zod でパースし、想定外の形式なら `Internal` エラーへ落とす |
+| ERR-06 | `Internal.cause` や DB の生エラー内容が HTTP レスポンス・UI・外部ログへそのまま露出している | テーブル構造やスタックトレースなどの内部情報が外部へ漏洩する | HTTP レスポンス変換の出口を `toHttpResponse` に一本化し、レスポンス型から `cause` を型レベルで除外する |
+| ERR-07 | `Result` の合成で `safeTry` / ジェネレータを使う、または `isOk()` で分岐して `.value` を直接読む手続き的な記述 | `keel` では `andThen` / `map` / `match` によるパイプライン記述に統一している | 既存の `no-restricted-syntax` / `no-restricted-imports`。`isOk` / `isErr` の直接使用禁止を検討 |
+| ERR-08 | エラー型の過剰な拡大（どの関数でも常に `AppError` 全体を返す） | 起こり得ないエラーケースの処理まで呼び出し側に強いり、実際に発生し得る失敗が型から読み取れなくなる | 戻り値の `E` は、その関数で実際に発生し得る `kind` だけのユニオン型に絞る |
 
 ## FN — 関数型・値ベース設計
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| FN-01 | `class` / `this` / プロトタイプ操作 | 値とふるまいを分離する方針に反する | `functional/no-classes`、`functional/no-this-expressions` |
-| FN-02 | 可変状態（`let`、`push` / `splice` / `sort` の破壊的操作、引数の書き換え、モジュールレベルの可変変数） | 呼び出し順で結果が変わる。並列実行で競合する | `functional/no-let`、`functional/immutable-data`、`prefer-const` |
-| FN-03 | 隠れた入力（`Date.now()`、`new Date()`、`Math.random()`、`process.env`、`process.cwd()` をロジック内で読む） | 決定的でなくなり、テストがモック頼みになる | 引数で受け取る。新ルール候補：`@keel/no-ambient-inputs`（エントリポイント以外で禁止） |
-| FN-04 | 副作用と計算の混在（I/O を行う関数の中に判定ロジックがある） | ロジックを I/O なしでテストできない | 純粋関数へ切り出し、I/O は端へ寄せる。`dependency-cruiser` で層を固定 |
-| FN-05 | `*.type.ts` 以外での型定義、`*.type.ts` 内の関数、`toXxx` 命名 | keel の配置・命名規約 | `@keel/types-in-type-files`、`@keel/no-functions-in-type-files`、`@keel/no-to-prefix-functions` |
-| FN-06 | 生成関数の命名と責務（`newXxx` が検証する、`parseXxx` が検証しない） | 名前から失敗可能性が読めない | `parseXxx` は `Result` を返す、`newXxx` は失敗しない、を型で揃える。新ルール候補：`@keel/parse-returns-result` |
-| FN-07 | default export、`index.ts` 内の実装、循環 import | 公開面が曖昧になる | `no-default-export`、`dependency-cruiser` の `no-circular` |
+| FN-01 | `class` / `this` / プロトタイプ操作 | データ（値）と振る舞い（関数）を分離する設計方針に反する | `functional/no-classes`、`functional/no-this-expressions` |
+| FN-02 | ミュータブルな状態（`let`、`push` / `splice` / `sort` などの破壊的操作、引数の書き換え、モジュールスコープの可変変数） | 呼び出し順序で結果が変わり、並列実行時の競合バグを招く | `functional/no-let`、`functional/immutable-data`、`prefer-const` |
+| FN-03 | 暗黙の外部入力（`Date.now()`、`new Date()`、`Math.random()`、`process.env`、`process.cwd()` をロジック内で直接参照する） | 関数の出力が決定的（deterministic）でなくなり、テストがモック頼みになる | 引数として外部から渡す。新ルール候補：`@keel/no-ambient-inputs`（エントリポイント以外で禁止） |
+| FN-04 | 副作用と純粋な計算の混在（I/O を行う関数の中に業務判定ロジックが埋め込まれている） | I/O を伴わずに業務ロジック単体をテストできない | 判定ロジックを純粋関数へ切り出し、I/O は境界層へ寄せる。`dependency-cruiser` でレイヤー依存を固定 |
+| FN-05 | `*.type.ts` 以外での型定義、`*.type.ts` 内での関数実装、`toXxx` 命名の関数 | `keel` のファイル分割・命名規約への違反 | `@keel/types-in-type-files`、`@keel/no-functions-in-type-files`、`@keel/no-to-prefix-functions` |
+| FN-06 | コンストラクタ関数の命名と責務の不一致（`newXxx` 内でバリデーションする、`parseXxx` が無検証で値を返す） | 関数名から「失敗し得るかどうか」を判別できなくなる | 検証を伴う `parseXxx` は `Result` を返し、失敗しない生成のみ `newXxx` とする。新ルール候補：`@keel/parse-returns-result` |
+| FN-07 | `default export`、`index.ts` 内への実装直書き、循環 import | パッケージの公開 API 境界が曖昧になり、初期化順序バグの原因にもなる | `no-default-export`、`dependency-cruiser` の `no-circular` |
 
 ## DOM — keel の B2B 不変条件
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| DOM-01 | テナント分離の迂回（生 `db`、`scopedRepo` を通らない条件、`where` で `tenantId` が上書き・欠落できる API、結合先テーブルの `tenantId` 未検査） | 他テナントのデータが読める・書ける | `@keel/no-raw-db`。`scopedRepo` の型で `tenantId` を呼び出し側から指定不可にする。越境の自動テスト |
-| DOM-02 | 物理削除、`deletedAt` を見ない読み取り | 論理削除の前提が崩れる | `@keel/no-physical-delete`。読み取りは `scopedRepo` が常に除外 |
-| DOM-03 | `version` を伴わない更新、`expectedVersion` が省略可能 | 後勝ちで上書きされる | `update` の引数で必須化。`Aborted` を返すテスト |
-| DOM-04 | 金額の `number` 演算、四捨五入・切上げ、浮動小数の税率計算、負数・`NaN`・安全整数超過 | 請求額が 1 円ずれる | `Money` ブランドと `calcTax`。新ルール候補：`@keel/no-raw-money-arithmetic`。`fast-check` による性質テスト |
-| DOM-05 | タイムゾーンなし `timestamp`、`Date` の生整形、ローカル時刻依存 | 実行環境で日付がずれる | `@keel/no-naive-timestamp`、`@keel/no-raw-date-format`、`<DateTime>` |
-| DOM-06 | 無制限の一覧取得、ページサイズの上限なし、既定 20 件以外 | 全件取得による負荷、案件ごとの差異 | `PaginationSchema` を必須引数にし、`findMany` の型で強制 |
-| DOM-07 | 認可（ロール）の検査位置がハンドラごとに異なる、`Role` が `string` | BFLA。検査漏れが型で見つからない | `requireRole` と `Role` ブランド。ルートの `allowedRoles` と API を Feature Map で突合 |
+| DOM-01 | テナント分離の迂回（生 `db` の直接利用、`scopedRepo` を通らないクエリ、`where` 条件で `tenantId` を上書き・省略できる API、JOIN 先テーブルの `tenantId` 未検証） | 他テナントのデータを閲覧・改ざんできる重大事故（IDOR）につながる | `@keel/no-raw-db`。`scopedRepo` の型で呼び出し側から `tenantId` を上書き不可にする。テナント越境の自動テスト |
+| DOM-02 | 物理削除（`DELETE`）、または `deletedAt` をフィルタしない読み取り | 論理削除を前提とする監査・復元・整合性が崩れる | `@keel/no-physical-delete`。読み取り時は `scopedRepo` で論理削除済みレコードを常に除外する |
+| DOM-03 | `version` チェックを伴わない更新、`expectedVersion` 引数が省略可能 | 同時編集時に後から保存した内容で静かに上書き（ロストアップデート）される | `update` の型引数で `expectedVersion` を必須化。競合時に `Aborted` を返すテスト |
+| DOM-04 | 金額の生 `number` 演算、四捨五入・切り上げ、浮動小数点数による税率計算、負数・`NaN`・`MAX_SAFE_INTEGER` 超過 | 請求金額や消費税額に 1 円単位の誤差が生じる | `Money` ブランド型と `calcTax` ユーティリティ。新ルール候補：`@keel/no-raw-money-arithmetic`。`fast-check` による Property-Based Test |
+| DOM-05 | タイムゾーンなしの `timestamp` カラム、生 `Date` メソッドでの文字列整形、実行環境のローカルタイムゾーンへの依存 | サーバー・CI・ブラウザのタイムゾーン差で日付がずれる | `@keel/no-naive-timestamp`、`@keel/no-raw-date-format`、`<DateTime>` コンポーネント |
+| DOM-06 | 件数無制限の一覧取得、ページサイズの上限未設定、デフォルト 20 件以外の独自設定 | 大量レコードの全件取得による DB・メモリ負荷、および案件ごとの仕様ブレが生じる | `PaginationSchema` を必須引数とし、`findMany` の型でページネーションを強制する |
+| DOM-07 | ロール認可チェックの位置がハンドラごとにバラバラ、`Role` が素の `string` 型 | 認可漏れ（BFLA）が起きても型チェックで検出できない | `requireRole` ミドルウェアと `Role` ブランド型。ルートの `allowedRoles` と API 側の認可定義を Feature Map で突合する |
 
 ## UI — `@keel/ui` と画面コード
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| UI-01 | 操作可能部品の `testId` が省略可能・動的生成・`string` 型 | Feature Map と E2E が部品を特定できない | `TestId` ブランドの必須 prop、`@keel/static-testid` |
-| UI-02 | 生の `<button>` / `<input>` / `<select>` / `<textarea>` | 共通部品の保証（ラベル関連付け、エラー表示）を迂回する | `@keel/no-raw-form-elements` |
-| UI-03 | ラベルと入力の関連付け欠落、エラーの `aria-describedby` / `aria-invalid` 欠落、モーダルのフォーカス管理欠落 | 支援技術で操作できない。E2E が役割で要素を取れない | 部品の型で `label` を必須化。Testing Library の役割ベース検証 |
-| UI-04 | 状態を表す真偽値 prop の組（`isLoading` と `isError` と `data`） | 不正な組が表現できる | 判別可能ユニオンの prop |
-| UI-05 | 派生状態を `useEffect` で同期、`key` に配列の添字、レンダー中の副作用 | 表示のずれ、再マウント時の状態混線 | `react-hooks` 系ルール、`no-array-index-key` |
-| UI-06 | `staticData` の欠落・非リテラル | Feature Map を静的抽出できない | `@keel/static-route-metadata`、`KeelRouteStaticData` 型 |
-| UI-07 | API エラーを部品ごとに独自解釈 | エラー表示が画面ごとに変わる | `parseApiError` と `useAppMutation` に集約 |
+| UI-01 | 操作可能な UI コンポーネントの `testId` が省略可能・動的文字列生成・素の `string` 型 | Feature Map の静的抽出と E2E テストでの要素特定ができなくなる | `TestId` ブランド型の必須 prop 化、`@keel/static-testid` |
+| UI-02 | 生の HTML フォーム要素（`<button>` / `<input>` / `<select>` / `<textarea>`）の直接使用 | `@keel/ui` 共通コンポーネントが担保するラベル関連付け・エラー表示・`testId` 必須化を迂回してしまう | `@keel/no-raw-form-elements` |
+| UI-03 | `<label>` と入力要素の関連付け欠落、エラー時の `aria-describedby` / `aria-invalid` 欠落、モーダルのフォーカス管理欠落 | スクリーンリーダー等の支援技術で操作できず、E2E テストでも `getByRole`（ロール指定）で要素を取得できない | コンポーネントの型で `label` を必須化する。Testing Library の `getByRole` ベースで検証する |
+| UI-04 | 非同期状態などを複数の boolean prop の組み合わせ（`isLoading`・`isError`・`data`）で表現している | 「ロード中かつエラー」などの矛盾した状態の組み合わせを表現できてしまう | 判別可能なユニオン型の prop で状態を表現する |
+| UI-05 | 派生状態の `useEffect` による同期、リストの `key` への配列 `index` 指定、レンダリング中の副作用 | 再レンダリング時の表示ズレや、要素並び替え・再マウント時の状態混線が起きる | `react-hooks` 系ルール、`no-array-index-key` |
+| UI-06 | ルート定義での `staticData` の欠落、または変数・関数呼び出しなどの非リテラル指定 | AST 静的解析で Feature Map を自動抽出できなくなる | `@keel/static-route-metadata`、`KeelRouteStaticData` 型 |
+| UI-07 | API エラーレスポンスを各画面・各コンポーネントで独自にパース・表示処理している | トーストや項目別エラーの表示挙動が画面ごとに不統一になる | `parseApiError` と `useAppMutation` にエラー処理を集約する |
 
 ## CLI — `packages/cli`
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| CLI-01 | LLM・ネットワーク越しの判断の呼び出し | CLI は決定的でなければならない | `dependency-cruiser` で該当 SDK への依存を禁止 |
-| CLI-02 | `--json` 時の標準出力に JSON 以外が混ざる（ヘッダ、進捗、子プロセスの出力、警告） | `JSON.parse` / `jq` が失敗する | 出力を 1 関数に集約。`JSON.parse(stdout)` が通ることを全コマンドでテスト |
-| CLI-03 | 出力が非決定的（キー順、配列順がファイル列挙順・`Map` 挿入順に依存、絶対パス、時刻） | 同じ入力で差分が出る | 出力前にソート。スナップショットテストを 2 回実行で比較 |
-| CLI-04 | 終了コードと JSON の結果の不一致、失敗時に標準出力が空 | CI と Agent が成否を誤認する | 結果型から終了コードを導出する関数を 1 つにする |
-| CLI-05 | 子プロセス実行でのシェル文字列連結、`cwd` / 環境変数の暗黙継承 | インジェクション、環境依存 | 引数配列で実行。runner の型で文字列コマンドを受け付けない |
-| CLI-06 | AST 抽出が構文の一部の書き方にしか対応していない（別名 import、再 export、変数経由の値を無言で読み飛ばす） | 地図から機能が黙って抜ける | 読めない形は `Result` の err として報告。対応する書き方を Lint で静的リテラルに限定 |
+| CLI-01 | CLI 内からの LLM 呼び出しやネットワーク越しの非決定的な判定処理 | `keel` CLI は完全に決定論的なツールであるという原則が崩れる | `dependency-cruiser` で LLM 系 SDK への依存を禁止する |
+| CLI-02 | `--json` 指定時の標準出力（stdout）に JSON 以外の文字列（ヘッダ、進捗表示、子プロセスのログ、警告）が混入する | パイプ先の `JSON.parse` や `jq` がパースエラーで失敗する | JSON 出力処理を単一関数に集約し、全コマンドで `JSON.parse(stdout)` が成功することをテストする |
+| CLI-03 | 出力内容が非決定的（オブジェクトのキー順や配列順がファイル走査順・`Map` 挿入順に依存、環境依存の絶対パスや実行時刻の混入） | 同じ入力に対して実行するたびに出力差分が発生する | 出力前に決定的な順序でソートし、同一入力に対する 2 回実行の結果一致をテストする |
+| CLI-04 | プロセスの終了コード（exit code）と出力 JSON 内の成否フラグの不一致、または失敗時に stdout が空になる | CI や呼び出し元の Agent がコマンドの成否を誤判定する | 結果型から終了コードと JSON 出力を一元的に導出する共通関数にまとめる |
+| CLI-05 | 子プロセス実行時のシェル文字列連結、または `cwd`・環境変数の暗黙的な引き継ぎ | コマンドインジェクションの脆弱性や、実行環境に依存した再現不能バグを招く | シェルを介さず引数配列で実行し、runner の型で生文字列コマンドを受け付けない設計にする |
+| CLI-06 | AST 解析が一部の構文パターンにしか対応しておらず、別名 import・再 export・変数参照などを無言でスキップする | エラーが出ないまま Feature Map からルートや API が抜け落ちる | 解析不能な記述パターンは `Result` の `err` として明示的に失敗させ、許可する書き方を Lint で静的リテラルに制限する |
 
 ## LINT — `packages/eslint-plugin` と設定
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| LINT-01 | `RuleTester` の `valid` / `invalid` の片方が無い、または自明な 1 例のみ | 誤検知・見逃しが固定されない | TDD 必須。ルール雛形（`keel rule new`）に両方を含める |
-| LINT-02 | 見逃し経路（別名 import、名前空間 import、再 export、分割代入、計算プロパティ `db['delete']`、スプレッド、変数への代入後の呼び出し、`.call` / `.apply`） | Agent は禁止された書き方の隣を通る | 各経路を `invalid` に入れる。型情報で解決できる場合は型検査つきルール |
-| LINT-03 | 誤検知（同名の無関係な識別子、テストコード、型位置での使用） | 誤検知は `eslint-disable` を呼び、ルール全体が死ぬ | `valid` に入れる |
-| LINT-04 | エラーメッセージが「何がだめか」だけで「代わりに何を書くか」が無い | Agent が修正方法を推測する | メッセージに代替 API 名を含めることをテストで確認 |
-| LINT-05 | 危険な自動修正（意味が変わる `fix`） | `--fix` で静かに挙動が変わる | 意味が変わるものは `suggest` にする |
-| LINT-06 | ルールがプリセット（`recommended` / `strict`）とルート設定に載っていない | 作っただけで効いていない | 全ルールがプリセットに含まれることのテスト |
-| LINT-07 | 設定の緩和（ルールの off、`ignores` / テスト用 override の拡大、`files` glob の漏れ：`.tsx` / `.mts` / `.cts`） | レールに穴が開く | プリセットのスナップショットテスト。緩和は PR 本文に理由を要求 |
-| LINT-08 | ルールのオプションで無効化同然にできる（`allow` に任意の文字列） | 設定ひとつで形骸化する | オプションの型を絞る。既定値をテストで固定 |
+| LINT-01 | `RuleTester` に `valid` / `invalid` の片方しかない、または自明な最小ケース 1 件しかない | 誤検知（false positive）や見逃し（false negative）を防げない | TDD を徹底し、ルール生成雛形（`keel rule new`）の時点で両方のテストケースを含める |
+| LINT-02 | ルールのすり抜け経路（別名 import、名前空間 import、再 export、分割代入、ブラケット記法 `db['delete']`、スプレッド、一度変数に代入してからの呼び出し、`.call` / `.apply`） | AI Agent は単純な AST パターン禁止を別の書き方で回避しがちである | 代表的な回避パターンをすべて `invalid` テストに追加する。型情報で解決すべきものは型情報を使う Lint ルールにする |
+| LINT-03 | 誤検知（同名の無関係なローカル識別子、テストファイル内での正当な利用、型注釈内での参照） | 誤検知が多いルールは `eslint-disable` を誘発し、ガードレール全体が形骸化する | 紛らわしい正常パターンを `valid` テストに網羅する |
+| LINT-04 | エラーメッセージに「何が禁止か」だけ書かれており、「代わりに何を使うべきか」が書かれていない | Agent が自己流の回避コードを書いて手戻りが増える | エラーメッセージに代替 API 名や正しい書き方が含まれることをテストで検証する |
+| LINT-05 | 実行時の意味を変えてしまう危険な自動修正（`fix`）の提供 | `--fix` 実行時に意図せずコードの挙動が書き換わる | 意味が変わり得る修正は自動適用される `fix` ではなく `suggest` に留める |
+| LINT-06 | ルールを実装しただけで、共有プリセット（`recommended` / `strict`）やルートの `eslint.config.js` に登録されていない | ルールが存在するだけで実際にはどこにも適用されない | 実装済みの全ルールがいずれかのプリセットに含まれていることをテストで検証する |
+| LINT-07 | Lint・型設定の緩和（ルールの `off` 化、`ignores` やテスト用 override の対象拡大、`.tsx` / `.mts` / `.cts` などの `files` glob 漏れ） | ガードレールに気づかない抜け穴が開く | プリセット設定のスナップショットテスト。緩和が必要な場合は PR 本文への理由明記を必須とする |
+| LINT-08 | ルールオプション次第で事実上無効化できる設計（例：`allow` オプションに任意の文字列やワイルドカードを渡せる） | 設定 1 行でガードレールを骨抜きにできてしまう | オプションの型を厳格に絞り、デフォルト設定の挙動をテストで固定する |
 
 ## TEST — テスト
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| TEST-01 | 実装と同時に追加されたはずのテストが無い、正常系のみ | 仕様が固定されていない | カバレッジ閾値、`Result` の err 分岐ごとのテスト |
-| TEST-02 | 外部依存以外のモック（自作モジュール、`scopedRepo`、時刻以外の内部関数） | モックの挙動をテストしているだけになる | 実 DB・実ブラウザで検証。モック対象を外部依存に限定 |
-| TEST-03 | 弱い検証（`toBeTruthy`、`toBeDefined`、`isOk()` だけ見て値を見ない、err の `kind` を見ない） | 誤った値でも通る | 値まで比較。新ルール候補：`@keel/no-weak-result-assertion` |
-| TEST-04 | テスト内の `as` / `any` / `!` で型を曲げて入力を作る | 本番では作れない値をテストしている | テスト用の値も `parseXxx` 経由で作る。テスト用 override を増やさない |
-| TEST-05 | 境界値の欠落（0、負数、空配列、上限、`NaN`、重複、同時更新、他テナント） | B2B の不具合はほぼ境界で起きる | `fast-check` の性質テスト、越境テストの共通フィクスチャ |
-| TEST-06 | 実装の写し（期待値を実装と同じ式で計算している） | 実装が誤っていても通る | 期待値はリテラルで書く |
-| TEST-07 | 順序依存・共有状態・実時間待ち | 不安定なテストは無視される | テストごとに状態を作る。時刻は引数で渡す |
+| TEST-01 | 実装追加に対応するテストがない、または正常系テストしかない | エラー系を含めた仕様がテストで固定されない | カバレッジ閾値の設定、`Result` の `err` 分岐ごとのテスト必須化 |
+| TEST-02 | 外部依存以外のモック化（自作モジュール、`scopedRepo`、時刻以外の内部関数のモック） | 実際の統合挙動ではなく、モックの都合の良い振る舞いをテストしているだけになる | 実 DB（PGlite / Postgres）・実ブラウザで検証し、モック対象は外部システム境界のみに限定する |
+| TEST-03 | 検証の甘いアサーション（`toBeTruthy`、`toBeDefined`、`isOk()` だけ確認して中身の値を見ない、`err` の `kind` を検証しない） | 誤った値や別種のエラーが返っていてもテストがパスしてしまう | 具体的な期待値や `err.kind` まで厳密に比較する。新ルール候補：`@keel/no-weak-result-assertion` |
+| TEST-04 | テストコード内で `as` / `any` / `!` を使って型を無理やり合わせたテストデータを作っている | 本番コードの経路では生成され得ない不正なデータ形状でテストしてしまう | テストデータも本番同様に `parseXxx` 経由で生成し、テストファイル向けの Lint 緩和を増やさない |
+| TEST-05 | 境界値・競合ケースの欠落（`0`、負数、空配列、上限値、`NaN`、重複、同時更新による楽観ロック競合、他テナントのデータ指定） | B2B 業務アプリの不具合の大半は境界値と競合条件で発生する | `fast-check` による Property-Based Test、テナント越境検証用の共通テストフィクスチャ |
+| TEST-06 | 実装ロジックの引き写し（テストの期待値を実装コードと同じ計算式で算出している） | 実装の計算式自体が間違っていてもテストがパスしてしまう | テストの期待値は計算式ではなく具体的なリテラル値で記述する |
+| TEST-07 | テスト間の実行順序依存・共有状態の汚染・`setTimeout` などの実時間待機 | Flaky テスト（不安定なテスト）になり、やがてテスト失敗が無視されるようになる | テストケースごとに独立した状態を初期化し、時刻は引数から注入して制御する |
 
 ## PKG — パッケージ境界と依存
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| PKG-01 | 意図しない公開（`index.ts` からの内部型・スキーマの再 export、`export *`） | 利用側が内部に依存し、変更できなくなる | 明示的な名前付き export。公開面のスナップショットテスト |
-| PKG-02 | `exports` / サブパスの不整合（型と実体のパスずれ、ブラウザ向けサブパスに Node 専用依存が混入） | 利用側でビルドが壊れる、バンドルにサーバコードが入る | `publint` / `attw`、`dependency-cruiser` でサブパスごとの依存を制限 |
-| PKG-03 | 依存の種別誤り（`dependencies` / `peerDependencies` / `devDependencies`）、バージョンの重複 | 利用側で二重インスタンス（`zod`・`react`・`neverthrow` の `instanceof` や Context が食い違う） | `peerDependencies` 化、`pnpm dedupe --check` |
-| PKG-04 | Node 26 / pnpm 12 以外を前提とする記述、`engines` との不一致 | ローカル・CI・本番で挙動が分かれる | `engines` と `flake.nix` の一致を検査 |
-| PKG-05 | 依存の追加で、既存の固定スタックと役割が重なる | 「A 案と B 案どっち」を再び生む | 追加理由を PR 本文に要求。`dependency-cruiser` の許可リスト |
+| PKG-01 | 内部実装の意図しない外部公開（`index.ts` からの内部型・内部スキーマの再 export、`export *` の使用） | 利用側が内部構造に依存してしまい、後から安全にリファクタリングできなくなる | 明示的な named export のみに限定し、公開 API のスナップショットテストを置く |
+| PKG-02 | `package.json` の `exports` / サブパス設定の不整合（型定義と実体ファイルのパス不一致、ブラウザ向けサブパスへの Node.js 専用依存の混入） | 利用側でのビルドエラーや、フロントエンドバンドルへのサーバー専用コード混入を招く | `publint` / `attw` によるパッケージ検証、`dependency-cruiser` によるサブパス単位の依存制限 |
+| PKG-03 | 依存定義の種別誤り（`dependencies` / `peerDependencies` / `devDependencies`）やパッケージバージョンの重複 | 利用側で `zod`・`react`・`neverthrow` などの実体が二重ロードされ、`instanceof` 判定や Context・型整合性が壊れる | 適切な `peerDependencies` 化、`pnpm dedupe --check` |
+| PKG-04 | Node.js 26 / pnpm 12 以外を前提とした記述、または `engines` フィールドとの不一致 | ローカル・CI・本番コンテナ間でランタイム挙動の差異が生じる | 全 `package.json` の `engines` と `flake.nix` のバージョン一致を機械チェックする |
+| PKG-05 | 既存の固定技術スタックと役割が重複する新規ライブラリの追加 | 「A 案と B 案のどちらで書くか」という迷いを再び持ち込んでしまう | 新規依存追加時は PR 本文に理由明記を必須化し、`dependency-cruiser` で許可パッケージを制御する |
 
-## PR — PR の形と Non-Goals
+## PR — PR の構成と Non-Goals
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| PR-01 | 変更ファイルが 6 以上で、分割できない理由が「メモ」に無い | 人間が読み切れない | `create-pr` スキル。CI でファイル数を検査 |
-| PR-02 | 複数の変更意図（機能追加と整形、機能追加と設定変更） | 戻すときに巻き添えが出る | タイトルを 1 文で言えるかで判定 |
-| PR-03 | `pnpm-lock.yaml` がコード変更と同居、ロックファイル PR に想定外の差分 | 差分の検証ができない | ロックファイルは独立 PR |
-| PR-04 | Description が 6 項目テンプレートに沿っていない、「テストで確かめたこと」が空、Stacked PR の base 記載なし | 検証の証跡が無い | `create-pr` スキル。本文の見出しを CI で検査 |
-| PR-05 | Non-Goals の復活（`spec.yaml`、RLS、Amplify、自前 Dispatcher、Merge Queue） | 決定済みの判断を覆す | 該当ファイル名・依存名を `dependency-cruiser` / `ls-lint` で禁止 |
-| PR-06 | コード内コメント、手書きの仕様書・設計メモの追加 | 腐るドキュメントになる | `@keel/no-comments`。`docs/` への追加は `blueprint` のみ |
-| PR-07 | スタックの順序の誤り（上位 PR の型・関数を下位 PR が参照、この PR 単体で型検査が通らない） | 下から順にマージできない | PR ごとに base 上で `pnpm typecheck` |
+| PR-01 | 変更ファイル数が 6 ファイル以上あり、かつ分割できない理由が PR 本文の「メモ」に記載されていない | レビュー負荷が上がり、見落としが発生しやすくなる | `create-pr` スキル準拠。CI で変更ファイル数をチェックする |
+| PR-02 | 1 つの PR に複数の変更意図が混在している（機能追加とフォーマット修正、機能追加と Lint 設定変更など） | 問題発生時に revert（切り戻し）すると無関係な変更まで巻き込まれる | PR の変更内容を 1 文で説明できるかで判定する |
+| PR-03 | `pnpm-lock.yaml` の変更がコード変更と同じ PR に同居している、またはロックファイル PR に意図しない差分が含まれる | ロックファイルの大量差分に埋もれてコードや依存変化の精査ができなくなる | ロックファイル更新は独立した 1 ファイル PR に分離する |
+| PR-04 | PR Description が 6 項目テンプレートに沿っていない、「テストで確かめたこと」が空欄、Stacked PR の base 記載がない | 設計意図や検証実施の証跡を追跡できない | `create-pr` スキル準拠。CI で PR 本文の必須見出しをチェックする |
+| PR-05 | Non-Goals（やらないと決めたこと）の復活（`spec.yaml`、PostgreSQL RLS、AWS Amplify、自前 Dispatcher、初期からの Merge Queue） | 合意済みのアーキテクチャ決定を覆し、不要な複雑性を持ち込む | 該当ファイル名やパッケージ名を `dependency-cruiser` / `ls-lint` で禁止する |
+| PR-06 | コード内コメントの追加、または腐りやすい手書き仕様書・設計メモの追加 | コードと乖離して陳腐化するドキュメントが増える | `@keel/no-comments`。`docs/` 配下は正本である `blueprint` のみに限定する |
+| PR-07 | Stacked PR の依存順序の誤り（下位 PR が上位 PR の型・関数を参照しており、その PR 単体で型チェックが通らない） | スタックの下から順番に安全にマージできなくなる | 各 PR 単体で base ブランチに対して `pnpm typecheck` が通ることを検証する |
