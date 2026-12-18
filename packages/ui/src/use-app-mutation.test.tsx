@@ -286,7 +286,7 @@ describe('useAppMutation', () => {
     expect(screen.getByTestId('keel.toast.error').textContent).toBe('入力内容に誤りがあります');
   });
 
-  it('先行ミューテーションが後続の実行中に Err で完了しても fieldErrors・トースト・onError に反映しない', async () => {
+  it('先行ミューテーションが後続の実行中に Err で完了したときエラートーストと onError は出すが fieldErrors と state は後続のものを保つ', async () => {
     const user = userEvent.setup();
     const onError = vi.fn();
     const onSuccess = vi.fn();
@@ -329,8 +329,8 @@ describe('useAppMutation', () => {
 
     expect(screen.getByTestId('state').textContent).toBe('pending');
     expect(screen.getByTestId('title-error').textContent).toBe('');
-    expect(screen.queryByTestId('keel.toast.error')).toBeNull();
-    expect(onError).not.toHaveBeenCalled();
+    expect(screen.getByTestId('keel.toast.error').textContent).toBe('入力内容に誤りがあります');
+    expect(onError).toHaveBeenCalledTimes(1);
 
     resolvers[1]?.(ok('saved'));
     await waitFor(() => {
@@ -338,5 +338,62 @@ describe('useAppMutation', () => {
     });
     expect(screen.getByTestId('keel.toast.success').textContent).toBe('保存しました');
     expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('先行ミューテーションが後続の実行中に Ok で完了したとき成功トーストと onSuccess を出し後続の state と fieldErrors は保つ', async () => {
+    const user = userEvent.setup();
+    const onError = vi.fn();
+    const onSuccess = vi.fn();
+    const resolvers: Array<(value: Result<string, ApiError>) => void> = [];
+
+    const Harness = () => {
+      const mutation = useAppMutation<string, string>({
+        mutationFn: () =>
+          ResultAsync.fromSafePromise(
+            new Promise<Result<string, ApiError>>((resolve) => {
+              resolvers.push(resolve);
+            }),
+          ).andThen((result) => result),
+        successMessage: '保存しました',
+        onError,
+        onSuccess,
+      });
+
+      return (
+        <div>
+          <button type="button" onClick={() => mutation.mutate('A')}>
+            A を保存
+          </button>
+          <button type="button" onClick={() => mutation.mutate('B')}>
+            B を保存
+          </button>
+          <span data-testid="state">{mutation.state.kind}</span>
+          <span data-testid="title-error">{mutation.fieldErrors.get('title') ?? ''}</span>
+        </div>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+
+    await user.click(screen.getByRole('button', { name: 'A を保存' }));
+    await user.click(screen.getByRole('button', { name: 'B を保存' }));
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(2);
+    });
+
+    resolvers[0]?.(ok('saved:A'));
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledWith('saved:A', 'A');
+    });
+    expect(screen.getByTestId('keel.toast.success').textContent).toBe('保存しました');
+    expect(screen.getByTestId('state').textContent).toBe('pending');
+
+    resolvers[1]?.(err(makeValidationError()));
+    await waitFor(() => {
+      expect(screen.getByTestId('state').textContent).toBe('error');
+    });
+    expect(screen.getByTestId('title-error').textContent).toBe('件名は必須です');
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });

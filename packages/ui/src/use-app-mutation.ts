@@ -70,9 +70,6 @@ export const useAppMutation = <TData, TVariables = void>(
       return { requestSeq };
     },
     onSuccess: (result, variables, context) => {
-      if (context.requestSeq !== latestRequestSeq.current) {
-        return;
-      }
       result.match(
         (data) => {
           const hasMessage =
@@ -87,7 +84,9 @@ export const useAppMutation = <TData, TVariables = void>(
         },
         (error) => {
           toast.push('error', errorToastMessageOf(error));
-          setFieldErrors(newFieldErrorMap(error));
+          if (context.requestSeq === latestRequestSeq.current) {
+            setFieldErrors(newFieldErrorMap(error));
+          }
           options.onError?.(error, variables);
         },
       );
