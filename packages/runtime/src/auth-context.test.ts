@@ -1,0 +1,53 @@
+import { err, ok } from 'neverthrow';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import { authorize, parseTenantId, parseUserId } from './auth-context.js';
+import type { AuthContext } from './auth-context.type.js';
+import { invalidArgumentError, permissionDeniedError } from './errors.js';
+
+const authContext = <TRole extends string>(role: TRole): AuthContext<TRole> => ({
+  tenantId: parseTenantId('t_1')._unsafeUnwrap(),
+  userId: parseUserId('u_1')._unsafeUnwrap(),
+  role,
+});
+
+describe('parseTenantId', () => {
+  it('空でない文字列から作れる', () => {
+    expect(parseTenantId('t_1')).toEqual(ok('t_1'));
+  });
+
+  it('空文字からは作れない', () => {
+    expect(parseTenantId('')).toEqual(err(invalidArgumentError('テナント ID が不正です')));
+  });
+});
+
+describe('parseUserId', () => {
+  it('空でない文字列から作れる', () => {
+    expect(parseUserId('u_1')).toEqual(ok('u_1'));
+  });
+
+  it('空文字からは作れない', () => {
+    expect(parseUserId('')).toEqual(err(invalidArgumentError('ユーザー ID が不正です')));
+  });
+});
+
+describe('AuthContext', () => {
+  it('素の文字列の ID では作れない', () => {
+    expectTypeOf<{ tenantId: string; userId: string; role: 'admin' }>().not.toExtend<
+      AuthContext<'admin'>
+    >();
+  });
+});
+
+describe('authorize', () => {
+  it('許可されたロールなら、後続の処理に渡せるよう同じコンテキストを ok で返す', () => {
+    const ctx = authContext('admin');
+
+    expect(authorize(['admin', 'staff'])(ctx)).toEqual(ok(ctx));
+  });
+
+  it('許可されていないロールなら PermissionDenied を返す', () => {
+    const ctx = authContext<'admin' | 'guest'>('guest');
+
+    expect(authorize<'admin' | 'guest'>(['admin'])(ctx)).toEqual(err(permissionDeniedError()));
+  });
+});
