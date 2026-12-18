@@ -1,0 +1,17 @@
+{
+  "name": "@keel/config",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    "./biome.json": "./presets/biome.json",
+    "./oxlint.json": "./presets/oxlint.json",
+    "./ls-lint.yaml": "./presets/ls-lint.yaml",
+    "./tsconfig.base.json": "./presets/tsconfig.base.json",
+    "./eslint": "./presets/eslint.config.mjs",
+    "./depcruise": "./presets/dependency-cruiser.cjs"
+  },
+  "dependencies": {
+    "@keel/eslint-plugin": "workspace:*",
+    "@typescript-eslint/parser": "^8.34.0"
+  }
+}
