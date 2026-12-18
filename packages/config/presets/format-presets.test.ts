@@ -19,7 +19,6 @@ const packageDir = resolve(presetsDir, '..');
 
 const readJsonFile = (filePath: string): unknown => JSON.parse(readFileSync(filePath, 'utf8'));
 
-
 describe('フォーマット・型設定プリセット', () => {
   it('package.json が 8a グループの 3 つのプリセットを exports で公開している', () => {
     const expectedExports: readonly [string, string][] = [
@@ -83,21 +82,17 @@ describe('フォーマット・型設定プリセット', () => {
     expect(config).not.toHaveProperty('files.ignore');
   });
 
-  it('oxlint.json がカテゴリ・ルール・除外パターンを定義している', () => {
-    expect(readJsonFile(join(presetsDir, 'oxlint.json'))).toMatchObject({
+  it('oxlint.json がカテゴリとプラグインを定義し、継承されない ignorePatterns を持たない', () => {
+    const config = readJsonFile(join(presetsDir, 'oxlint.json'));
+
+    expect(config).toMatchObject({
       plugins: ['typescript', 'unicorn', 'oxc', 'react'],
       categories: {
         correctness: 'error',
         suspicious: 'error',
       },
-      ignorePatterns: expect.arrayContaining([
-        '**/dist/**',
-        '**/node_modules/**',
-        '**/routeTree.gen.ts',
-        '**/playwright-report/**',
-        '**/test-results/**',
-      ]),
     });
+    expect(config).not.toHaveProperty('ignorePatterns');
   });
 
   it('tsconfig.base.json を TypeScript API がエラーなく読み込める', () => {
@@ -140,7 +135,13 @@ describe('フォーマット・型設定プリセット', () => {
 
 describe('oxlint.json プリセットを実バイナリで適用する', () => {
   const oxlintBin = join(packageDir, 'node_modules', '.bin', 'oxlint');
-  const consumerIgnorePatterns = ['**/dist/**', '**/routeTree.gen.ts'];
+  const consumerIgnorePatterns = [
+    '**/dist/**',
+    '**/node_modules/**',
+    '**/routeTree.gen.ts',
+    '**/playwright-report/**',
+    '**/test-results/**',
+  ];
   const workspace = { dir: '' };
 
   const writeSource = (path: string, source: string): string => {
@@ -243,10 +244,12 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
     expect(result.status).toBe(0);
   });
 
-  it('利用側の ignorePatterns で dist と routeTree.gen.ts を除外する', () => {
+  it('利用側の ignorePatterns で生成物ディレクトリと routeTree.gen.ts を除外する', () => {
     writeSource('src/app.ts', 'export const value: unknown = 1;\n');
     writeSource('dist/bundle.ts', 'export const value: any = 1;\n');
     writeSource('src/routeTree.gen.ts', 'export const value: any = 1;\n');
+    writeSource('playwright-report/trace.ts', 'export const value: any = 1;\n');
+    writeSource('test-results/result.ts', 'export const value: any = 1;\n');
     const result = runOxlint(['.']);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);

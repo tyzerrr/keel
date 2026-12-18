@@ -15,12 +15,5 @@
     "react/no-array-index-key": "error",
     "react/react-in-jsx-scope": "off",
     "no-console": "off"
-  },
-  "ignorePatterns": [
-    "**/dist/**",
-    "**/node_modules/**",
-    "**/routeTree.gen.ts",
-    "**/playwright-report/**",
-    "**/test-results/**"
-  ]
+  }
 }
