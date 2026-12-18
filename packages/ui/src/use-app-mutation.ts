@@ -1,32 +1,78 @@
 import { useMutation } from '@tanstack/react-query';
-import type { Result } from 'neverthrow';
-import { useCallback, useState } from 'react';
+import { type Result, ResultAsync } from 'neverthrow';
+import { useCallback, useRef, useState } from 'react';
 import { newFieldErrorMap } from './api-error.js';
 import type { ApiError, ApiErrorMessage, FieldErrorMap } from './api-error.type.js';
 import { useToast } from './toast.js';
-import type { AppMutationOptions, AppMutationResult } from './use-app-mutation.type.js';
+import {
+  type AppMutationContext,
+  type AppMutationOptions,
+  type AppMutationResult,
+  type AppMutationState,
+  type MutationRequestSeq,
+  MutationRequestSeqSchema,
+} from './use-app-mutation.type.js';
 
 const UNEXPECTED_RESPONSE_MESSAGE =
   '通信エラーが発生しました。時間をおいて再度お試しください。';
 
+const INITIAL_REQUEST_SEQ = MutationRequestSeqSchema.parse(0);
+
 const newEmptyFieldErrorMap = (): FieldErrorMap => new Map<string, ApiErrorMessage>();
+
+const errorToastMessageOf = (error: ApiError): string => {
+  switch (error.kind) {
+    case 'ApiError':
+      return error.message;
+    case 'UnexpectedResponse':
+      return UNEXPECTED_RESPONSE_MESSAGE;
+  }
+};
+
+const newAppMutationState = <TData>(
+  isPending: boolean,
+  result: Result<TData, ApiError> | undefined,
+): AppMutationState<TData> => {
+  if (isPending) {
+    return { kind: 'pending' };
+  }
+  if (result === undefined) {
+    return { kind: 'idle' };
+  }
+  return result.match<AppMutationState<TData>>(
+    (data) => ({ kind: 'success', data }),
+    (error) => ({ kind: 'error', error }),
+  );
+};
 
 export const useAppMutation = <TData, TVariables = void>(
   options: AppMutationOptions<TData, TVariables>,
 ): AppMutationResult<TData, TVariables> => {
   const toast = useToast();
   const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>(newEmptyFieldErrorMap);
+  const latestRequestSeq = useRef<MutationRequestSeq>(INITIAL_REQUEST_SEQ);
 
   const clearFieldErrors = useCallback(() => {
     setFieldErrors(newEmptyFieldErrorMap());
   }, []);
 
-  const mutation = useMutation<Result<TData, ApiError>, never, TVariables>({
+  const mutation = useMutation<
+    Result<TData, ApiError>,
+    never,
+    TVariables,
+    AppMutationContext
+  >({
     mutationFn: async (variables) => options.mutationFn(variables),
     onMutate: () => {
+      const requestSeq = MutationRequestSeqSchema.parse(latestRequestSeq.current + 1);
+      latestRequestSeq.current = requestSeq;
       setFieldErrors(newEmptyFieldErrorMap());
+      return { requestSeq };
     },
-    onSuccess: (result, variables) => {
+    onSuccess: (result, variables, context) => {
+      if (context.requestSeq !== latestRequestSeq.current) {
+        return;
+      }
       result.match(
         (data) => {
           const hasMessage =
@@ -40,9 +86,7 @@ export const useAppMutation = <TData, TVariables = void>(
           options.onSuccess?.(data, variables);
         },
         (error) => {
-          const message =
-            error.kind === 'ApiError' ? error.message : UNEXPECTED_RESPONSE_MESSAGE;
-          toast.push('error', message);
+          toast.push('error', errorToastMessageOf(error));
           setFieldErrors(newFieldErrorMap(error));
           options.onError?.(error, variables);
         },
@@ -58,16 +102,15 @@ export const useAppMutation = <TData, TVariables = void>(
   );
 
   const mutateAsync = useCallback(
-    (variables: TVariables): Promise<Result<TData, ApiError>> =>
-      mutation.mutateAsync(variables),
+    (variables: TVariables): ResultAsync<TData, ApiError> =>
+      ResultAsync.fromSafePromise(mutation.mutateAsync(variables)).andThen((result) => result),
     [mutation.mutateAsync],
   );
 
   return {
     mutate,
     mutateAsync,
-    isPending: mutation.isPending,
-    result: mutation.data,
+    state: newAppMutationState(mutation.isPending, mutation.data),
     fieldErrors,
     clearFieldErrors,
   };
