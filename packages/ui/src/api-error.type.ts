@@ -1,4 +1,4 @@
-import type { ErrorCode } from '@keel/runtime/http-error';
+import { type ErrorCode, ErrorCodeSchema } from '@keel/runtime/http-error';
 import { z } from 'zod';
 
 export const HttpStatusCodeSchema = z
@@ -10,11 +10,17 @@ export const HttpStatusCodeSchema = z
 
 export type HttpStatusCode = z.infer<typeof HttpStatusCodeSchema>;
 
-export const ApiErrorMessageSchema = z.string().brand<'ApiErrorMessage'>();
+export const ApiErrorMessageSchema = z
+  .string()
+  .regex(/\S/, 'エラーメッセージは空にできません')
+  .brand<'ApiErrorMessage'>();
 
 export type ApiErrorMessage = z.infer<typeof ApiErrorMessageSchema>;
 
-export const ApiFieldPathSchema = z.string().brand<'ApiFieldPath'>();
+export const ApiFieldPathSchema = z
+  .string()
+  .regex(/\S/, 'フィールドパスは空にできません')
+  .brand<'ApiFieldPath'>();
 
 export type ApiFieldPath = z.infer<typeof ApiFieldPathSchema>;
 
@@ -37,6 +43,28 @@ export type UnexpectedResponseError = {
   readonly status: HttpStatusCode;
 };
 
-export type ApiError = StructuredApiError | UnexpectedResponseError;
+export type NetworkApiError = {
+  readonly kind: 'NetworkError';
+};
+
+export type ApiError = StructuredApiError | UnexpectedResponseError | NetworkApiError;
+
+export const ParsedApiErrorPayloadSchema = z
+  .object({
+    error: z
+      .object({
+        code: ErrorCodeSchema,
+        message: ApiErrorMessageSchema,
+        fieldErrors: z
+          .array(
+            z.object({ field: ApiFieldPathSchema, message: ApiErrorMessageSchema }).readonly(),
+          )
+          .readonly()
+          .default([]),
+        retryable: z.boolean(),
+      })
+      .readonly(),
+  })
+  .readonly();
 
 export type FieldErrorMap = ReadonlyMap<string, ApiErrorMessage>;

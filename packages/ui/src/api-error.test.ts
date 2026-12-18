@@ -92,6 +92,49 @@ describe('parseApiError', () => {
     });
   });
 
+  it('Response.error() のような status 0 の通信失敗は HTTP ステータスを捏造せず NetworkError を返す', async () => {
+    const parsed = await parseApiError(Response.error());
+
+    expect(parsed).toEqual({ kind: 'NetworkError' });
+  });
+
+  it('空ボディのレスポンスは reject せず UnexpectedResponse を返す', async () => {
+    const response = new Response(null, { status: 500 });
+
+    const parsed = await parseApiError(response);
+
+    expect(parsed).toEqual({ kind: 'UnexpectedResponse', status: 500 });
+  });
+
+  it.each([
+    { label: '空文字のメッセージ', message: '', fieldErrors: [] },
+    { label: '空白のみのメッセージ', message: '   ', fieldErrors: [] },
+    {
+      label: '空文字のフィールドメッセージ',
+      message: '入力エラー',
+      fieldErrors: [{ field: 'title', message: '' }],
+    },
+    {
+      label: '空文字のフィールドパス',
+      message: '入力エラー',
+      fieldErrors: [{ field: '', message: '件名は必須です' }],
+    },
+  ])('$label を含むレスポンスは reject せず UnexpectedResponse を返す', async ({
+    message,
+    fieldErrors,
+  }) => {
+    const response = new Response(
+      JSON.stringify({
+        error: { code: 'INVALID_ARGUMENT', message, fieldErrors, retryable: false },
+      }),
+      { status: 400 },
+    );
+
+    const parsed = await parseApiError(response);
+
+    expect(parsed).toEqual({ kind: 'UnexpectedResponse', status: 400 });
+  });
+
   it('status と message はブランド型で素のプリミティブと区別される', () => {
     expectTypeOf<number>().not.toExtend<HttpStatusCode>();
     expectTypeOf<string>().not.toExtend<ApiErrorMessage>();
@@ -122,6 +165,34 @@ describe('newFieldErrorMap', () => {
     expect(map.get('title')).toBe('件名は必須です');
     expect(map.get('amount')).toBe('金額が不正です');
     expect(map.get('note')).toBeUndefined();
+  });
+
+  it('同一フィールドに複数のエラーがあるときは先頭のメッセージを保持する', async () => {
+    const response = new Response(
+      JSON.stringify({
+        error: {
+          code: 'INVALID_ARGUMENT',
+          message: '入力エラー',
+          fieldErrors: [
+            { field: 'title', message: '件名は必須です' },
+            { field: 'title', message: '件名の形式が不正です' },
+          ],
+          retryable: false,
+        },
+      }),
+      { status: 400 },
+    );
+
+    const map = newFieldErrorMap(await parseApiError(response));
+
+    expect(map.size).toBe(1);
+    expect(map.get('title')).toBe('件名は必須です');
+  });
+
+  it('NetworkError に対しては空のマップを返す', async () => {
+    const map = newFieldErrorMap(await parseApiError(Response.error()));
+
+    expect(map.size).toBe(0);
   });
 
   it('UnexpectedResponse に対しては空のマップを返す', async () => {

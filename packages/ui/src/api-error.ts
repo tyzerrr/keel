@@ -1,49 +1,47 @@
-import { ApiErrorResponseSchema } from '@keel/runtime/http-error';
 import { ResultAsync } from 'neverthrow';
 import {
-  ApiErrorMessageSchema,
-  ApiFieldPathSchema,
-  HttpStatusCodeSchema,
   type ApiError,
   type ApiErrorMessage,
   type FieldErrorMap,
+  HttpStatusCodeSchema,
   type HttpStatusCode,
+  type NetworkApiError,
+  ParsedApiErrorPayloadSchema,
   type UnexpectedResponseError,
 } from './api-error.type.js';
 
-const FALLBACK_STATUS_CODE = HttpStatusCodeSchema.parse(500);
+const newNetworkError = (): NetworkApiError => ({ kind: 'NetworkError' });
 
-const resolveHttpStatusCode = (status: number): HttpStatusCode => {
-  const parsed = HttpStatusCodeSchema.safeParse(status);
-  return parsed.success ? parsed.data : FALLBACK_STATUS_CODE;
+const newUnexpectedResponseError = (status: HttpStatusCode): UnexpectedResponseError => ({
+  kind: 'UnexpectedResponse',
+  status,
+});
+
+const parseHttpErrorBody = (status: HttpStatusCode, body: unknown): ApiError => {
+  const parsed = ParsedApiErrorPayloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return newUnexpectedResponseError(status);
+  }
+  return {
+    kind: 'ApiError',
+    status,
+    code: parsed.data.error.code,
+    message: parsed.data.error.message,
+    fieldErrors: parsed.data.error.fieldErrors,
+    retryable: parsed.data.error.retryable,
+  };
 };
 
 export const parseApiError = (response: Response): Promise<ApiError> => {
-  const status = resolveHttpStatusCode(response.status);
-  return ResultAsync.fromPromise<unknown, UnexpectedResponseError>(response.json(), () => ({
-    kind: 'UnexpectedResponse',
-    status,
-  })).match<ApiError>(
-    (body) => {
-      const parsed = ApiErrorResponseSchema.safeParse(body);
-      if (!parsed.success) {
-        return {
-          kind: 'UnexpectedResponse',
-          status,
-        };
-      }
-      return {
-        kind: 'ApiError',
-        status,
-        code: parsed.data.error.code,
-        message: ApiErrorMessageSchema.parse(parsed.data.error.message),
-        fieldErrors: parsed.data.error.fieldErrors.map((item) => ({
-          field: ApiFieldPathSchema.parse(item.field),
-          message: ApiErrorMessageSchema.parse(item.message),
-        })),
-        retryable: parsed.data.error.retryable,
-      };
-    },
+  const parsedStatus = HttpStatusCodeSchema.safeParse(response.status);
+  if (!parsedStatus.success) {
+    return Promise.resolve(newNetworkError());
+  }
+  const status = parsedStatus.data;
+  return ResultAsync.fromPromise<unknown, UnexpectedResponseError>(response.json(), () =>
+    newUnexpectedResponseError(status),
+  ).match<ApiError>(
+    (body) => parseHttpErrorBody(status, body),
     (unexpected) => unexpected,
   );
 };
@@ -53,6 +51,8 @@ export const newFieldErrorMap = (error: ApiError): FieldErrorMap => {
     return new Map<string, ApiErrorMessage>();
   }
   return new Map<string, ApiErrorMessage>(
-    error.fieldErrors.map((item) => [item.field, item.message]),
+    error.fieldErrors
+      .filter((item, index, all) => all.findIndex((other) => other.field === item.field) === index)
+      .map((item) => [item.field, item.message]),
   );
 };
