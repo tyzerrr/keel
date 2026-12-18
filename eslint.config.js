@@ -1,0 +1,62 @@
+import { defineConfig } from 'eslint/config';
+import functional from 'eslint-plugin-functional';
+import tseslint from 'typescript-eslint';
+
+export default defineConfig(
+  {
+    ignores: ['**/dist/**', '**/node_modules/**'],
+  },
+  {
+    files: ['**/*.{ts,tsx}'],
+    extends: [tseslint.configs.base],
+    plugins: { functional },
+    rules: {
+      'functional/no-classes': 'error',
+      'functional/no-this-expressions': 'error',
+      'functional/no-throw-statements': 'error',
+      'functional/no-try-statements': 'error',
+      'functional/no-promise-reject': 'error',
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'FunctionDeclaration[generator=true], FunctionExpression[generator=true]',
+          message: 'ジェネレータ関数は使わず、Result は andThen / map でつないでください。',
+        },
+        {
+          selector: 'YieldExpression',
+          message: 'yield は使わず、Result は andThen / map でつないでください。',
+        },
+      ],
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'neverthrow',
+              importNames: ['safeTry'],
+              message: 'safeTry は使わず、Result は andThen / map でつないでください。',
+            },
+          ],
+        },
+      ],
+      'no-restricted-properties': [
+        'error',
+        {
+          property: '_unsafeUnwrap',
+          message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
+        },
+        {
+          property: '_unsafeUnwrapErr',
+          message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
+        },
+      ],
+    },
+  },
+  {
+    files: ['**/*.test.{ts,tsx}'],
+    rules: {
+      'functional/no-throw-statements': 'off',
+      'no-restricted-properties': 'off',
+    },
+  },
+);
