@@ -1,0 +1,150 @@
+:root {
+  --keel-bg: #f8fafc;
+  --keel-surface: #ffffff;
+  --keel-border: #cbd5e1;
+  --keel-text: #0f172a;
+  --keel-muted: #64748b;
+  --keel-primary: #2563eb;
+  --keel-primary-hover: #1d4ed8;
+  --keel-danger: #dc2626;
+  --keel-danger-hover: #b91c1c;
+  --keel-success: #16a34a;
+  --keel-radius: 6px;
+}
+
+.keel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: var(--keel-radius);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.keel-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.keel-btn--primary {
+  background: var(--keel-primary);
+  color: #ffffff;
+}
+.keel-btn--primary:hover:not(:disabled) {
+  background: var(--keel-primary-hover);
+}
+.keel-btn--secondary {
+  background: var(--keel-surface);
+  color: var(--keel-text);
+  border-color: var(--keel-border);
+}
+.keel-btn--danger {
+  background: var(--keel-danger);
+  color: #ffffff;
+}
+.keel-btn--danger:hover:not(:disabled) {
+  background: var(--keel-danger-hover);
+}
+
+.keel-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.keel-field__label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--keel-text);
+}
+.keel-field__input {
+  padding: 8px 10px;
+  border: 1px solid var(--keel-border);
+  border-radius: var(--keel-radius);
+  font-size: 14px;
+  background: var(--keel-surface);
+  color: var(--keel-text);
+}
+.keel-field__input--error {
+  border-color: var(--keel-danger);
+}
+.keel-field__error {
+  font-size: 12px;
+  color: var(--keel-danger);
+}
+
+.keel-table-wrap {
+  background: var(--keel-surface);
+  border: 1px solid var(--keel-border);
+  border-radius: var(--keel-radius);
+  overflow: hidden;
+}
+.keel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.keel-table th,
+.keel-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #e2e8f0;
+  text-align: left;
+}
+.keel-table th {
+  background: #f1f5f9;
+  font-weight: 600;
+}
+.keel-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--keel-muted);
+}
+
+.keel-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+.keel-modal {
+  background: var(--keel-surface);
+  border-radius: 8px;
+  padding: 20px;
+  min-width: 360px;
+  max-width: 560px;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.2);
+}
+
+.keel-toast-viewport {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 100;
+}
+.keel-toast {
+  padding: 10px 14px;
+  border-radius: var(--keel-radius);
+  color: #ffffff;
+  font-size: 13px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+.keel-toast--success {
+  background: var(--keel-success);
+}
+.keel-toast--error {
+  background: var(--keel-danger);
+}
+.keel-toast--info {
+  background: var(--keel-primary);
+}
