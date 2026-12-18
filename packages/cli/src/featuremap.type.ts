@@ -12,7 +12,9 @@ export const UiLabelSchema = z.string().min(1).brand<'UiLabel'>();
 
 export type UiLabel = z.infer<typeof UiLabelSchema>;
 
-export const HttpMethodSchema = z.string().min(1).brand<'HttpMethod'>();
+export const HttpMethodSchema = z
+  .enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD', 'TRACE'])
+  .brand<'HttpMethod'>();
 
 export type HttpMethod = z.infer<typeof HttpMethodSchema>;
 
@@ -104,6 +106,7 @@ export const KeelProjectConfigSchema = z
   .object({
     roles: z.array(RoleNameSchema).min(1).readonly().optional(),
   })
+  .strict()
   .readonly();
 
 export type KeelProjectConfig = z.infer<typeof KeelProjectConfigSchema>;
