@@ -41,15 +41,21 @@ export type TypedPgColumn<
   TNotNull extends boolean,
   TDataType extends ColumnDataType,
   TColumnType extends string,
+  TExtra extends object = object,
 > = PgColumn<
   ColumnBaseConfig<TDataType, TColumnType> & {
     readonly data: TData;
     readonly notNull: TNotNull;
-  }
+  } & TExtra
 >;
 
+type PrimaryKeyWithDefault = {
+  readonly hasDefault: true;
+  readonly isPrimaryKey: true;
+};
+
 export type KeelTableColumns = {
-  readonly id: TypedPgColumn<RecordId, true, 'string', 'PgUUID'>;
+  readonly id: TypedPgColumn<RecordId, true, 'string', 'PgUUID', PrimaryKeyWithDefault>;
   readonly tenantId: TypedPgColumn<TenantId, true, 'string', 'PgText'>;
   readonly version: TypedPgColumn<RecordVersion, true, 'number', 'PgInteger'>;
   readonly createdAt: TypedPgColumn<Date, true, 'date', 'PgTimestamp'>;

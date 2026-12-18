@@ -1,4 +1,4 @@
-import { boolean, getTableConfig, integer, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+import { boolean, getTableConfig, integer, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { TenantId } from './auth-context.type.js';
@@ -117,6 +117,21 @@ describe('keelBaseColumns', () => {
     expectTypeOf(textCreatedAt).not.toExtend<KeelTable>();
     expectTypeOf(notNullDeletedAt).not.toExtend<KeelTable>();
     expectTypeOf(booleanDeletedAt).not.toExtend<KeelTable>();
+  });
+
+  it('id が主キーでない、または既定値を持たないテーブルは KeelTable を満たさない', () => {
+    const base = keelBaseColumns();
+    const idWithoutDefault = pgTable('id_without_default', {
+      ...base,
+      id: uuid('id').primaryKey().$type<RecordId>(),
+    });
+    const idWithoutPrimaryKey = pgTable('id_without_primary_key', {
+      ...base,
+      id: uuid('id').defaultRandom().notNull().$type<RecordId>(),
+    });
+
+    expectTypeOf(idWithoutDefault).not.toExtend<KeelTable>();
+    expectTypeOf(idWithoutPrimaryKey).not.toExtend<KeelTable>();
   });
 
   it('6 つの基底カラムが想定した SQL カラム名・NOT NULL・既定値を持つ', () => {
