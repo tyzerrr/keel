@@ -32,18 +32,32 @@ export const readMemberPropertyName = (member: TSESTree.MemberExpression): strin
   return null;
 };
 
+const readPropertyStaticKey = (property: TSESTree.Property): string | null => {
+  if (property.computed) {
+    return readStaticString(property.key);
+  }
+  if (property.key.type === AST_NODE_TYPES.Identifier) {
+    return property.key.name;
+  }
+  if (property.key.type === AST_NODE_TYPES.Literal) {
+    return String(property.key.value);
+  }
+  return null;
+};
+
 export const findObjectProperty = (
   objectExpression: TSESTree.ObjectExpression,
   keyName: string,
 ): TSESTree.Property | undefined => {
-  for (const property of objectExpression.properties) {
-    if (property.type !== AST_NODE_TYPES.Property || property.computed) {
-      continue;
+  for (const property of objectExpression.properties.toReversed()) {
+    if (property.type !== AST_NODE_TYPES.Property) {
+      return undefined;
     }
-    if (property.key.type === AST_NODE_TYPES.Identifier && property.key.name === keyName) {
-      return property;
+    const staticKey = readPropertyStaticKey(property);
+    if (staticKey === null) {
+      return undefined;
     }
-    if (property.key.type === AST_NODE_TYPES.Literal && property.key.value === keyName) {
+    if (staticKey === keyName) {
       return property;
     }
   }
@@ -66,7 +80,7 @@ export const isFunctionValue = (node: TSESTree.Node | null | undefined): boolean
   return false;
 };
 
-export const isTypeFile = (filename: string): boolean => {
-  const normalized = normalizeFilename(filename);
-  return normalized.endsWith('.type.ts') || normalized.endsWith('.type.tsx');
-};
+const TYPE_FILE_PATTERN = /\.type\.(?:[cm]?ts|tsx)$/;
+
+export const isTypeFile = (filename: string): boolean =>
+  TYPE_FILE_PATTERN.test(normalizeFilename(filename));

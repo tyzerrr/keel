@@ -122,6 +122,55 @@ describe('findObjectProperty', () => {
     }
     expect(findObjectProperty(expr, 'withTimezone')).toBeUndefined();
   });
+
+  it('重複キーでは実行時に有効となる末尾のプロパティを返す', () => {
+    const expr = parseExpression('{ withTimezone: true, ["withTimezone"]: false }');
+    if (expr.type !== AST_NODE_TYPES.ObjectExpression) {
+      throw new Error('前提条件: ObjectExpression のはず');
+    }
+    const prop = findObjectProperty(expr, 'withTimezone');
+    expect(prop?.value.type === AST_NODE_TYPES.Literal && prop.value.value).toBe(false);
+  });
+
+  it('対象キーより後ろにスプレッドがある場合は undefined を返す', () => {
+    const expr = parseExpression('{ withTimezone: true, ...overrides }');
+    if (expr.type !== AST_NODE_TYPES.ObjectExpression) {
+      throw new Error('前提条件: ObjectExpression のはず');
+    }
+    expect(findObjectProperty(expr, 'withTimezone')).toBeUndefined();
+  });
+
+  it('対象キーより後ろに動的な算出キーがある場合は undefined を返す', () => {
+    const expr = parseExpression('{ withTimezone: true, [dynamicKey]: false }');
+    if (expr.type !== AST_NODE_TYPES.ObjectExpression) {
+      throw new Error('前提条件: ObjectExpression のはず');
+    }
+    expect(findObjectProperty(expr, 'withTimezone')).toBeUndefined();
+  });
+
+  it('対象キーがスプレッドより後ろにある場合はそのプロパティを返す', () => {
+    const expr = parseExpression('{ ...defaults, withTimezone: true, mode: "date" }');
+    if (expr.type !== AST_NODE_TYPES.ObjectExpression) {
+      throw new Error('前提条件: ObjectExpression のはず');
+    }
+    expect(findObjectProperty(expr, 'withTimezone')).toBeDefined();
+  });
+
+  it('静的文字列の算出キーを見つけられる', () => {
+    const expr = parseExpression('{ ["withTimezone"]: true }');
+    if (expr.type !== AST_NODE_TYPES.ObjectExpression) {
+      throw new Error('前提条件: ObjectExpression のはず');
+    }
+    expect(findObjectProperty(expr, 'withTimezone')).toBeDefined();
+  });
+
+  it('対象キーより後ろの数値リテラルキーは上書き元とみなさない', () => {
+    const expr = parseExpression('{ withTimezone: true, 1: false }');
+    if (expr.type !== AST_NODE_TYPES.ObjectExpression) {
+      throw new Error('前提条件: ObjectExpression のはず');
+    }
+    expect(findObjectProperty(expr, 'withTimezone')).toBeDefined();
+  });
 });
 
 describe('isFunctionValue', () => {
@@ -146,9 +195,17 @@ describe('isTypeFile', () => {
     expect(isTypeFile('C:\\repo\\src\\errors.type.ts')).toBe(true);
   });
 
+  it('.type.mts と .type.cts を型定義ファイルと判定する', () => {
+    expect(isTypeFile('/repo/src/errors.type.mts')).toBe(true);
+    expect(isTypeFile('/repo/src/errors.type.cts')).toBe(true);
+  });
+
   it('通常ファイルやテストファイル・宣言ファイルは false と判定する', () => {
     expect(isTypeFile('/repo/src/errors.ts')).toBe(false);
     expect(isTypeFile('/repo/src/errors.type.test.ts')).toBe(false);
     expect(isTypeFile('/repo/src/env.d.ts')).toBe(false);
+    expect(isTypeFile('/repo/src/errors.type.d.ts')).toBe(false);
+    expect(isTypeFile('/repo/src/errors.d.mts')).toBe(false);
+    expect(isTypeFile('/repo/src/errors.type.mtsx')).toBe(false);
   });
 });
