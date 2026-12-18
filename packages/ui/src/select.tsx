@@ -1,5 +1,15 @@
 import { useId } from 'react';
-import type { SelectProps } from './select.type.js';
+import type { SelectErrorContent, SelectProps } from './select.type.js';
+
+const isRenderableError = (error: SelectErrorContent | undefined): boolean => {
+  if (error === undefined || error === null) {
+    return false;
+  }
+  if (typeof error === 'string') {
+    return error.trim().length > 0;
+  }
+  return true;
+};
 
 export const Select = <TValue extends string = string>({
   testId,
@@ -8,15 +18,24 @@ export const Select = <TValue extends string = string>({
   error,
   id,
   className,
+  onChange,
+  onValueChange,
   ...rest
 }: SelectProps<TValue>) => {
   const generatedId = useId();
-  const selectId = id ?? generatedId;
-  const hasError = error !== undefined && error !== null && error !== false && error !== '';
+  const selectId = id !== undefined && id.trim().length > 0 ? id : generatedId;
+  const hasError = isRenderableError(error);
   const errorId = `${selectId}-error`;
   const describedBy = hasError
     ? [rest['aria-describedby'], errorId].filter(Boolean).join(' ')
     : rest['aria-describedby'];
+  const handleChange: SelectProps<TValue>['onChange'] = (event) => {
+    onChange?.(event);
+    const selected = options.find((option) => option.value === event.currentTarget.value);
+    if (selected !== undefined) {
+      onValueChange?.(selected.value);
+    }
+  };
 
   return (
     <div className="keel-field">
@@ -26,6 +45,7 @@ export const Select = <TValue extends string = string>({
       <select
         {...rest}
         id={selectId}
+        onChange={handleChange}
         data-testid={testId}
         aria-invalid={hasError ? true : rest['aria-invalid']}
         aria-describedby={describedBy}

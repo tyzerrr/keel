@@ -1,8 +1,9 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ReactElement } from 'react';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { Select } from './select.js';
-import type { SelectOption } from './select.type.js';
+import type { SelectOption, SelectProps } from './select.type.js';
 
 afterEach(cleanup);
 
@@ -28,10 +29,10 @@ describe('Select', () => {
       />,
     );
 
-    const select = screen.getByLabelText('ステータス');
+    const select = screen.getByRole('combobox', { name: 'ステータス' });
     expect(select.tagName).toBe('SELECT');
     expect(select.getAttribute('data-testid')).toBe('invoice.status');
-    expect(select.getAttribute('id')).toBeTruthy();
+    expect(select.id.length).toBeGreaterThan(0);
     expect(select.getAttribute('aria-invalid')).toBeNull();
     expect(select.getAttribute('aria-describedby')).toBeNull();
     expect(screen.getByRole('option', { name: '下書き' }).getAttribute('value')).toBe('draft');
@@ -96,5 +97,73 @@ describe('Select', () => {
     expect(select.getAttribute('aria-describedby')).toBe(
       `status-hint ${alert.getAttribute('id')}`,
     );
+  });
+
+  it('選択変更時に onValueChange へ選択肢の値を型付きで渡す', async () => {
+    const user = userEvent.setup();
+    const handleValueChange = vi.fn<(value: InvoiceStatus) => void>();
+    render(
+      <Select<InvoiceStatus>
+        testId="invoice.status"
+        label="ステータス"
+        options={statusOptions}
+        defaultValue="draft"
+        onValueChange={handleValueChange}
+      />,
+    );
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'ステータス' }), 'issued');
+    expect(handleValueChange).toHaveBeenCalledTimes(1);
+    expect(handleValueChange).toHaveBeenCalledWith('issued');
+  });
+
+  it('空文字の id が指定されたときは自動生成 id でラベルと関連付ける', () => {
+    render(
+      <Select<InvoiceStatus>
+        testId="invoice.status"
+        id=""
+        label="ステータス"
+        options={statusOptions}
+      />,
+    );
+
+    const select = screen.getByRole('combobox', { name: 'ステータス' });
+    expect(select.id.trim().length).toBeGreaterThan(0);
+  });
+
+  it('error が空白のみのときはエラーを描画しない', () => {
+    render(
+      <Select<InvoiceStatus>
+        testId="invoice.status"
+        label="ステータス"
+        options={statusOptions}
+        error="   "
+      />,
+    );
+
+    const select = screen.getByRole('combobox', { name: 'ステータス' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(select.getAttribute('aria-invalid')).toBeNull();
+    expect(select.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('value と defaultValue と onValueChange を選択肢の型に限定し multiple と data-testid を受け付けない', () => {
+    expectTypeOf<SelectProps<InvoiceStatus>['value']>().toEqualTypeOf<InvoiceStatus | undefined>();
+    expectTypeOf<SelectProps<InvoiceStatus>['defaultValue']>().toEqualTypeOf<
+      InvoiceStatus | undefined
+    >();
+    expectTypeOf<SelectProps<InvoiceStatus>['multiple']>().toEqualTypeOf<undefined>();
+    expectTypeOf<SelectProps<InvoiceStatus>['data-testid']>().toEqualTypeOf<undefined>();
+    expectTypeOf<
+      NonNullable<SelectProps<InvoiceStatus>['onValueChange']>
+    >().parameters.toEqualTypeOf<[InvoiceStatus]>();
+  });
+
+  it('選択肢のラベルを文字列に限定し label と error に空や真偽値を受け付けない', () => {
+    expectTypeOf<SelectOption<InvoiceStatus>['label']>().toEqualTypeOf<string>();
+    expectTypeOf<ReactElement>().not.toExtend<SelectOption<InvoiceStatus>['label']>();
+    expectTypeOf<undefined>().not.toExtend<SelectProps<InvoiceStatus>['label']>();
+    expectTypeOf<null>().not.toExtend<SelectProps<InvoiceStatus>['label']>();
+    expectTypeOf<true>().not.toExtend<SelectProps<InvoiceStatus>['error']>();
   });
 });
