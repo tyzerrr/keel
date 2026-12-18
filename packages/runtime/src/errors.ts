@@ -1,25 +1,26 @@
 import type { z } from 'zod';
-import type {
-  AbortedError,
-  AlreadyExistsError,
-  ErrorMessage,
-  FailedPreconditionError,
-  FieldError,
-  FieldPath,
-  InternalError,
-  InvalidArgumentError,
-  NotFoundError,
-  PermissionDeniedError,
-  UnauthenticatedError,
+import {
+  ErrorMessageSchema,
+  FieldPathSchema,
+  type AbortedError,
+  type AlreadyExistsError,
+  type ErrorMessage,
+  type FailedPreconditionError,
+  type FieldError,
+  type InternalError,
+  type InvalidArgumentError,
+  type NotFoundError,
+  type PermissionDeniedError,
+  type UnauthenticatedError,
 } from './errors.type.js';
 
-const newErrorMessage = (message: string): ErrorMessage => message as ErrorMessage;
+const newErrorMessage = (message: string): ErrorMessage => ErrorMessageSchema.parse(message);
 
 const newFieldError = (fieldError: {
   readonly field: string;
   readonly message: string;
 }): FieldError => ({
-  field: fieldError.field as FieldPath,
+  field: FieldPathSchema.parse(fieldError.field),
   message: newErrorMessage(fieldError.message),
 });
 

@@ -3,7 +3,10 @@ import type { z } from 'zod';
 import { newInvalidArgumentError } from './errors.js';
 import type { InvalidArgumentError } from './errors.type.js';
 
-export const validate = <T>(schema: z.ZodType<T>, value: unknown): Result<T, InvalidArgumentError> => {
+export const validate = <T>(
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  value: unknown,
+): Result<T, InvalidArgumentError> => {
   const parsed = schema.safeParse(value);
   return parsed.success
     ? ok(parsed.data)
