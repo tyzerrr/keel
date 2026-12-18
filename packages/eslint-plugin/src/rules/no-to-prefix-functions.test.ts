@@ -1,6 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { TSESLint } from '@typescript-eslint/utils';
+import { afterAll, describe, expect, it } from 'vitest';
 import { noToPrefixFunctionsRule } from './no-to-prefix-functions.js';
 
 RuleTester.afterAll = afterAll;
@@ -153,4 +154,22 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
       errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
     },
   ],
+});
+
+describe('no-to-prefix-functions の allow オプション', () => {
+  const verifyWithAllow = (allow: readonly string[]) =>
+    new TSESLint.Linter({ configType: 'flat', cwd: '/repo' }).verify('export const value = 1;', {
+      files: ['**/*.ts'],
+      languageOptions: { parser: tsParser },
+      plugins: { keel: { rules: { 'no-to-prefix-functions': noToPrefixFunctionsRule } } },
+      rules: { 'keel/no-to-prefix-functions': ['error', { allow }] },
+    }, '/repo/packages/runtime/src/value.ts');
+
+  it('承認済みの toHttpResponse は設定できる', () => {
+    expect(verifyWithAllow(['toHttpResponse'])).toEqual([]);
+  });
+
+  it('未承認の関数名を allow に追加すると設定検証で拒否される', () => {
+    expect(() => verifyWithAllow(['toDto'])).toThrow(/no-to-prefix-functions/);
+  });
 });

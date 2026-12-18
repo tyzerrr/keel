@@ -64,7 +64,7 @@ const readBindingName = (node: TSESTree.Node): string | null => {
 };
 
 export const noToPrefixFunctionsRule = createRule<
-  [{ readonly allow?: readonly string[] }],
+  [{ readonly allow?: readonly 'toHttpResponse'[] }],
   'noToPrefix'
 >({
   name: 'no-to-prefix-functions',
@@ -80,7 +80,8 @@ export const noToPrefixFunctionsRule = createRule<
         properties: {
           allow: {
             type: 'array',
-            items: { type: 'string' },
+            items: { type: 'string', enum: ['toHttpResponse'] },
+            uniqueItems: true,
           },
         },
         additionalProperties: false,
