@@ -2,23 +2,30 @@ import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { isFunctionValue, isTypeFile } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
-const isModuleLevelVariableDeclaration = (node: TSESTree.VariableDeclaration): boolean => {
-  const parent = node.parent;
-  if (parent.type === AST_NODE_TYPES.Program) {
-    return true;
-  }
-  return (
-    parent.type === AST_NODE_TYPES.ExportNamedDeclaration &&
-    parent.parent.type === AST_NODE_TYPES.Program
-  );
-};
+const OBJECT_WRAPPER_METHODS: ReadonlySet<string> = new Set(['assign', 'freeze', 'seal']);
+
+const isObjectWrapperCall = (call: TSESTree.CallExpression): boolean =>
+  call.callee.type === AST_NODE_TYPES.MemberExpression &&
+  call.callee.object.type === AST_NODE_TYPES.Identifier &&
+  call.callee.object.name === 'Object' &&
+  call.callee.property.type === AST_NODE_TYPES.Identifier &&
+  OBJECT_WRAPPER_METHODS.has(call.callee.property.name);
+
+const isInlineCallback = (
+  node: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
+): boolean =>
+  node.parent.type === AST_NODE_TYPES.CallExpression &&
+  node.parent.callee !== node &&
+  !isObjectWrapperCall(node.parent) &&
+  !isFunctionValue(node.body);
 
 export const noFunctionsInTypeFilesRule = createRule({
   name: 'no-functions-in-type-files',
   meta: {
     type: 'problem',
     docs: {
-      description: 'Disallow function declarations and module-level functions in *.type.ts(x) files',
+      description:
+        'Disallow functions in *.type.ts(x) files except inline callbacks passed to calls such as Zod refine / transform',
     },
     schema: [],
     messages: {
@@ -31,34 +38,23 @@ export const noFunctionsInTypeFilesRule = createRule({
       return {};
     }
 
+    const reportUnlessInlineCallback = (
+      node: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
+    ): void => {
+      if (!isInlineCallback(node)) {
+        context.report({ node, messageId: 'noFunctionInTypeFile' });
+      }
+    };
+
     return {
       FunctionDeclaration(node) {
-        context.report({
-          node,
-          messageId: 'noFunctionInTypeFile',
-        });
+        context.report({ node, messageId: 'noFunctionInTypeFile' });
       },
-      VariableDeclaration(node) {
-        if (!isModuleLevelVariableDeclaration(node)) {
-          return;
-        }
-        for (const declarator of node.declarations) {
-          if (isFunctionValue(declarator.init)) {
-            context.report({
-              node: declarator,
-              messageId: 'noFunctionInTypeFile',
-            });
-          }
-        }
+      TSDeclareFunction(node) {
+        context.report({ node, messageId: 'noFunctionInTypeFile' });
       },
-      ExportDefaultDeclaration(node) {
-        if (isFunctionValue(node.declaration)) {
-          context.report({
-            node: node.declaration,
-            messageId: 'noFunctionInTypeFile',
-          });
-        }
-      },
+      ArrowFunctionExpression: reportUnlessInlineCallback,
+      FunctionExpression: reportUnlessInlineCallback,
     };
   },
 });

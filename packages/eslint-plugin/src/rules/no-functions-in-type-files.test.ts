@@ -36,6 +36,15 @@ ruleTester.run('no-functions-in-type-files', noFunctionsInTypeFilesRule, {
       `,
     },
     {
+      name: 'Zod の lazy / preprocess に渡すインラインコールバックは許可される',
+      filename: '/repo/packages/runtime/src/tree.type.ts',
+      code: `
+        import { z } from 'zod';
+        export const NodeSchema = z.lazy(() => z.object({ children: z.array(NodeSchema) }));
+        export const AmountSchema = z.preprocess((value) => Number(value), z.number());
+      `,
+    },
+    {
       name: '関数ではないモジュール定数は許可される',
       filename: '/repo/packages/runtime/src/roles.type.ts',
       code: "export const ROLES = ['admin', 'viewer'];",
@@ -81,6 +90,60 @@ ruleTester.run('no-functions-in-type-files', noFunctionsInTypeFilesRule, {
       name: 'export default のアロー関数や関数宣言もエラーになる',
       filename: '/repo/packages/runtime/src/invoice.type.ts',
       code: 'export default () => 1;',
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'コンパニオンオブジェクトのアロー関数プロパティとメソッド省略記法はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'export const Invoice = { parse: (raw: unknown) => raw, create(id: string) { return { id }; } };',
+      errors: [{ messageId: 'noFunctionInTypeFile' }, { messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: '配列要素としての関数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'export const handlers = [() => 1];',
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'IIFE で生成した関数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'export const parse = (() => (x: string) => x)();',
+      errors: [{ messageId: 'noFunctionInTypeFile' }, { messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: '三項演算子で選ばれる関数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'declare const flag: boolean; export const fn = flag ? () => 1 : () => 2;',
+      errors: [{ messageId: 'noFunctionInTypeFile' }, { messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: '宣言後の代入で格納される関数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'let fn: () => number; fn = () => 1;',
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'Object.freeze でラップした関数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'export const parse = Object.freeze((x: string) => x);',
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'ブロック内で定義された関数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: '{ const inner = () => 1; }',
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: '関数を返すコールバックを呼び出しに渡す場合はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'declare const wrap: (f: () => unknown) => unknown; export const parse = wrap(() => (x: string) => x);',
+      errors: [{ messageId: 'noFunctionInTypeFile' }, { messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'declare function による関数宣言はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'export declare function parse(raw: string): string;',
       errors: [{ messageId: 'noFunctionInTypeFile' }],
     },
   ],
