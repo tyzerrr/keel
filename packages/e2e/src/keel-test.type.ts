@@ -19,7 +19,7 @@ import type {
 } from '@playwright/test';
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import type { RequestUrl, ServerErrorAllowance } from './error-collector.type.js';
+import type { RequestUrl, ServerErrorAllowanceRule } from './error-collector.type.js';
 import type { QaSession, QaSessionCookie, QaSessionHeaders } from './qa-session.type.js';
 
 const INVALID_QA_SCENARIO = 'シナリオ名が不正です';
@@ -106,7 +106,6 @@ export type KeelFixtureArgs<TResponse extends KeelApiResponse = APIResponse> = {
 
 export type KeelExpectMatcher = {
   readonly toEqual: (expected: unknown) => void;
-  readonly toBeLessThanOrEqual: (expected: ServerErrorAllowance) => void;
 };
 
 export type KeelExpect = (actual: unknown, message?: ErrorMessage) => KeelExpectMatcher;
@@ -119,7 +118,7 @@ export type QaHelper<TResponse extends KeelApiResponse = APIResponse> = {
     path: QaApiPath,
     options?: QaApiRequestOptions,
   ) => ResultAsync<TResponse, QaApiRequestError>;
-  readonly allowServerErrors: (count?: ServerErrorAllowance) => void;
+  readonly allowServerErrors: (rule: ServerErrorAllowanceRule) => void;
 };
 
 export type KeelTestFixtures<TResponse extends KeelApiResponse = APIResponse> = {

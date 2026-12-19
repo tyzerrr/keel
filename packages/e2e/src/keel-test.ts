@@ -15,6 +15,7 @@ import {
   parseObservedResponse,
 } from './error-collector.js';
 import {
+  MAX_TOTAL_SERVER_ERROR_ALLOWANCE,
   RequestUrlSchema,
   type ErrorCollector,
   type RequestUrl,
@@ -184,8 +185,8 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
       );
     },
 
-    allowServerErrors: (count) => {
-      collector.allowServerErrors(count);
+    allowServerErrors: (rule) => {
+      collector.allowServerErrors(rule);
     },
   };
 
@@ -208,11 +209,18 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
   ).toEqual([]);
 
   expect(
-    report.serverErrors.length,
+    report.serverErrors,
     ErrorMessageSchema.parse(
       `予期しない 5xx API レスポンスを検出しました:\n${report.serverErrors.join('\n')}`,
     ),
-  ).toBeLessThanOrEqual(report.allowedServerErrorCount);
+  ).toEqual([]);
+
+  expect(
+    report.allowanceOverflow,
+    ErrorMessageSchema.parse(
+      `5xx の許可件数の合計が上限 ${MAX_TOTAL_SERVER_ERROR_ALLOWANCE} 件を超えています`,
+    ),
+  ).toEqual(false);
 };
 
 export const newQaFixture = <TResponse extends KeelApiResponse = APIResponse>(

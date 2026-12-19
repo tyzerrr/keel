@@ -13,7 +13,7 @@ import {
 import type { Expect } from '@playwright/test';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { parseServerErrorAllowance } from './error-collector.js';
+import { parseServerErrorAllowanceRule } from './error-collector.js';
 import {
   DEFAULT_QA_API_URL,
   DEFAULT_QA_SCENARIO,
@@ -42,7 +42,7 @@ import { parseQaSession } from './qa-session.js';
 import type { QaSessionCookie } from './qa-session.type.js';
 
 type RecordedAssertion = {
-  readonly kind: 'toEqual' | 'toBeLessThanOrEqual';
+  readonly kind: 'toEqual';
   readonly actual: unknown;
   readonly expected: unknown;
   readonly message: string | undefined;
@@ -148,12 +148,6 @@ const createFakeHarness = (options?: {
       assertions.push({ kind: 'toEqual', actual, expected, message });
       if (options?.throwOnAssertionFailure && JSON.stringify(actual) !== JSON.stringify(expected)) {
         throw new Error(message ?? 'toEqual failed');
-      }
-    },
-    toBeLessThanOrEqual: (expected) => {
-      assertions.push({ kind: 'toBeLessThanOrEqual', actual, expected, message });
-      if (options?.throwOnAssertionFailure && typeof actual === 'number' && actual > expected) {
-        throw new Error(message ?? 'toBeLessThanOrEqual failed');
       }
     },
   });
@@ -278,7 +272,7 @@ describe('createKeelTest Playwright ローダー', () => {
 });
 
 describe('createKeelTest エラー収集と自動失格', () => {
-  it('エラーが発生しないテストでは空配列と 0 <= 0 を検証して正常終了する', async () => {
+  it('エラーが発生しないテストでは空配列と許可件数超過なしを検証して正常終了する', async () => {
     const harness = createFakeHarness({ throwOnAssertionFailure: true });
 
     await harness.runTest(async () => {
@@ -288,13 +282,14 @@ describe('createKeelTest エラー収集と自動失格', () => {
       harness.emitResponse(404, 'GET', 'http://127.0.0.1:3001/api/missing');
     });
 
-    expect(harness.assertions).toHaveLength(3);
+    expect(harness.assertions).toHaveLength(4);
     expect(harness.assertions[0]).toMatchObject({ kind: 'toEqual', actual: [], expected: [] });
     expect(harness.assertions[1]).toMatchObject({ kind: 'toEqual', actual: [], expected: [] });
-    expect(harness.assertions[2]).toMatchObject({
-      kind: 'toBeLessThanOrEqual',
-      actual: 0,
-      expected: 0,
+    expect(harness.assertions[2]).toMatchObject({ kind: 'toEqual', actual: [], expected: [] });
+    expect(harness.assertions[3]).toMatchObject({
+      kind: 'toEqual',
+      actual: false,
+      expected: false,
     });
   });
 
@@ -342,21 +337,19 @@ describe('createKeelTest エラー収集と自動失格', () => {
     );
   });
 
-  it('allowServerErrors で許可した件数以内の 5xx ならテストを通過させる', async () => {
+  it('allowServerErrors で許可したパスと件数以内の 5xx ならテストを通過させる', async () => {
     const harness = createFakeHarness({ throwOnAssertionFailure: true });
 
     await harness.runTest(async (qa) => {
-      qa.allowServerErrors();
-      qa.allowServerErrors(parseServerErrorAllowance(1)._unsafeUnwrap());
+      qa.allowServerErrors(parseServerErrorAllowanceRule({ pathPrefix: '/api' })._unsafeUnwrap());
+      qa.allowServerErrors(
+        parseServerErrorAllowanceRule({ pathPrefix: '/api', method: 'GET', count: 1 })._unsafeUnwrap(),
+      );
       harness.emitResponse(500, 'GET', 'http://127.0.0.1:3001/api/fault-1');
       harness.emitResponse(503, 'GET', 'http://127.0.0.1:3001/api/fault-2');
     });
 
-    expect(harness.assertions[2]).toMatchObject({
-      kind: 'toBeLessThanOrEqual',
-      actual: 2,
-      expected: 2,
-    });
+    expect(harness.assertions[2]).toMatchObject({ kind: 'toEqual', actual: [], expected: [] });
   });
 
   it('allowServerErrors の許可件数を超える 5xx が発生すると失敗させる', async () => {
@@ -364,13 +357,41 @@ describe('createKeelTest エラー収集と自動失格', () => {
 
     await expect(
       harness.runTest(async (qa) => {
-        qa.allowServerErrors();
+        qa.allowServerErrors(parseServerErrorAllowanceRule({ pathPrefix: '/api' })._unsafeUnwrap());
         harness.emitResponse(500, 'GET', 'http://127.0.0.1:3001/api/fault-1');
         harness.emitResponse(502, 'GET', 'http://127.0.0.1:3001/api/fault-2');
       }),
     ).rejects.toThrow(
-      '予期しない 5xx API レスポンスを検出しました:\n500 GET http://127.0.0.1:3001/api/fault-1\n502 GET http://127.0.0.1:3001/api/fault-2',
+      '予期しない 5xx API レスポンスを検出しました:\n502 GET http://127.0.0.1:3001/api/fault-2',
     );
+  });
+
+  it('allowServerErrors で許可したパス以外の 5xx は許可件数内でも失敗させる', async () => {
+    const harness = createFakeHarness({ throwOnAssertionFailure: true });
+
+    await expect(
+      harness.runTest(async (qa) => {
+        qa.allowServerErrors(
+          parseServerErrorAllowanceRule({ pathPrefix: '/api/invoices' })._unsafeUnwrap(),
+        );
+        harness.emitResponse(500, 'GET', 'http://127.0.0.1:3001/api/customers');
+      }),
+    ).rejects.toThrow(
+      '予期しない 5xx API レスポンスを検出しました:\n500 GET http://127.0.0.1:3001/api/customers',
+    );
+  });
+
+  it('allowServerErrors の許可件数の合計が上限を超えると 5xx が無くても失敗させる', async () => {
+    const harness = createFakeHarness({ throwOnAssertionFailure: true });
+
+    await expect(
+      harness.runTest(async (qa) => {
+        qa.allowServerErrors(
+          parseServerErrorAllowanceRule({ pathPrefix: '/api', count: 5 })._unsafeUnwrap(),
+        );
+        qa.allowServerErrors(parseServerErrorAllowanceRule({ pathPrefix: '/api' })._unsafeUnwrap());
+      }),
+    ).rejects.toThrow('5xx の許可件数の合計が上限 5 件を超えています');
   });
 });
 
@@ -393,13 +414,26 @@ describe('createKeelTest qa.loginAs', () => {
 
     expect(harness.addedCookies).toEqual([
       [
-        { name: 'keel_qa_tenant', value: 'tenant-b', domain: 'qa.example.com', path: '/' },
-        { name: 'keel_qa_role', value: 'viewer', domain: 'qa.example.com', path: '/' },
+        {
+          name: 'keel_qa_tenant',
+          value: 'tenant-b',
+          domain: 'qa.example.com',
+          path: '/',
+          secure: true,
+        },
+        {
+          name: 'keel_qa_role',
+          value: 'viewer',
+          domain: 'qa.example.com',
+          path: '/',
+          secure: true,
+        },
         {
           name: 'keel_qa_user',
           value: 'user-viewer-tenant-b',
           domain: 'qa.example.com',
           path: '/',
+          secure: true,
         },
       ],
     ]);

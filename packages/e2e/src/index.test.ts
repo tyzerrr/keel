@@ -9,7 +9,7 @@ describe('@keel/e2e 公開 API', () => {
       'DEFAULT_QA_BASE_URL',
       'DEFAULT_QA_SCENARIO',
       'DEFAULT_QA_SESSION',
-      'DEFAULT_SERVER_ERROR_ALLOWANCE',
+      'MAX_TOTAL_SERVER_ERROR_ALLOWANCE',
       'createErrorCollector',
       'createKeelTest',
       'newConsoleErrorMessage',
@@ -21,7 +21,7 @@ describe('@keel/e2e 公開 API', () => {
       'parseQaRole',
       'parseQaScenario',
       'parseQaSession',
-      'parseServerErrorAllowance',
+      'parseServerErrorAllowanceRule',
     ]);
   });
 });

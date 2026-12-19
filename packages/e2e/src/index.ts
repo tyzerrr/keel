@@ -1,11 +1,12 @@
 export {
-  DEFAULT_SERVER_ERROR_ALLOWANCE,
   createErrorCollector,
   newConsoleErrorMessage,
   parseObservedResponse,
-  parseServerErrorAllowance,
+  parseServerErrorAllowanceRule,
 } from './error-collector.js';
+export { MAX_TOTAL_SERVER_ERROR_ALLOWANCE } from './error-collector.type.js';
 export type {
+  AllowanceRequestMethod,
   ConsoleErrorMessage,
   ErrorCollector,
   ErrorCollectorReport,
@@ -15,7 +16,9 @@ export type {
   RequestMethod,
   RequestUrl,
   ServerErrorAllowance,
+  ServerErrorAllowanceRule,
   ServerErrorMessage,
+  ServerErrorPathPrefix,
 } from './error-collector.type.js';
 export {
   DEFAULT_QA_API_URL,
@@ -53,10 +56,10 @@ export {
 export type {
   QaBaseUrl,
   QaCookieDomain,
-  QaCookieName,
   QaCookiePath,
   QaRole,
   QaSession,
   QaSessionCookie,
+  QaSessionCookies,
   QaSessionHeaders,
 } from './qa-session.type.js';
