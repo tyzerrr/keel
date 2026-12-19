@@ -30,8 +30,24 @@ const findVariable = (
   return scope.set.get(name) ?? findVariable(scope.upper, name);
 };
 
+const isValueImportDefinition = (definition: TSESLint.Scope.Definition): boolean => {
+  if (definition.type !== TSESLint.Scope.DefinitionType.ImportBinding) {
+    return false;
+  }
+  if (definition.node.type === AST_NODE_TYPES.ImportDefaultSpecifier) {
+    return definition.parent.type === AST_NODE_TYPES.ImportDeclaration && definition.parent.importKind !== 'type';
+  }
+  if (definition.node.type === AST_NODE_TYPES.ImportSpecifier) {
+    return definition.node.importKind !== 'type' && definition.parent.type === AST_NODE_TYPES.ImportDeclaration && definition.parent.importKind !== 'type';
+  }
+  return false;
+};
+
 const isFunctionDefinition = (definition: TSESLint.Scope.Definition): boolean => {
   if (definition.type === TSESLint.Scope.DefinitionType.FunctionName) {
+    return true;
+  }
+  if (isValueImportDefinition(definition)) {
     return true;
   }
   if (definition.type === TSESLint.Scope.DefinitionType.Variable) {
@@ -62,6 +78,9 @@ const readBindingName = (node: TSESTree.Node): string | null => {
   }
   return null;
 };
+
+const readModuleExportName = (node: TSESTree.Identifier | TSESTree.StringLiteral): string =>
+  node.type === AST_NODE_TYPES.Identifier ? node.name : node.value;
 
 export const noToPrefixFunctionsRule = createRule<
   [{ readonly allow?: readonly 'toHttpResponse'[] }],
@@ -99,6 +118,9 @@ export const noToPrefixFunctionsRule = createRule<
       TO_PREFIX_PATTERN.test(name) && !allowedNames.has(name);
 
     const isFunctionReference = (node: TSESTree.Node | null | undefined): boolean => {
+      if (node?.type === AST_NODE_TYPES.TSSatisfiesExpression) {
+        return isFunctionReference(node.expression);
+      }
       if (node?.type !== AST_NODE_TYPES.Identifier) {
         return false;
       }
@@ -152,12 +174,11 @@ export const noToPrefixFunctionsRule = createRule<
       ExportSpecifier(node) {
         if (
           node.exportKind === 'type' ||
-          node.parent.source !== null ||
-          node.local.type !== AST_NODE_TYPES.Identifier ||
+          node.parent.exportKind === 'type' ||
           node.exported.type !== AST_NODE_TYPES.Identifier ||
-          node.local.name === node.exported.name ||
+          readModuleExportName(node.local) === node.exported.name ||
           !checkName(node.exported.name) ||
-          !isFunctionReference(node.local)
+          (node.parent.source === null && !isFunctionReference(node.local))
         ) {
           return;
         }

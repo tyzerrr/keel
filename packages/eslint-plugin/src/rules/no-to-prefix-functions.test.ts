@@ -69,6 +69,16 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
       filename: '/repo/packages/runtime/src/mail.ts',
       code: "export const mail = { toAddress: 'a@b.com' };",
     },
+    {
+      name: '他モジュールの関数を同名のまま再 export するのは宣言側でのみ判定される',
+      filename: '/repo/packages/runtime/src/index.ts',
+      code: "export { toDto } from './m'; import { makeDto } from './m'; export { makeDto };",
+    },
+    {
+      name: '型のみの import を toXxx 名で別名 export するのは許可される',
+      filename: '/repo/packages/runtime/src/index.ts',
+      code: "import type { Dto } from './m'; export type { Dto as toDto }; export { type Row as toRow } from './m';",
+    },
   ],
   invalid: [
     {
@@ -151,6 +161,33 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
       name: '条件式で選ばれる関数の toXxx 変数はエラーになる',
       filename: '/repo/packages/runtime/src/invoice.ts',
       code: 'export const pick = (flag: boolean) => { const toDto = flag ? (x: unknown) => x : (x: unknown) => [x]; return toDto; };',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: '他モジュールの関数を toXxx 名で再 export するとエラーになる',
+      filename: '/repo/packages/runtime/src/index.ts',
+      code: "export { makeDto as toDto } from './m';",
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: 'import した関数を toXxx 名で別名 export するとエラーになる',
+      filename: '/repo/packages/runtime/src/index.ts',
+      code: "import { makeDto } from './m'; export { makeDto as toDto };",
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: 'import した関数を toXxx 変数やプロパティへ再束縛するとエラーになる',
+      filename: '/repo/packages/runtime/src/index.ts',
+      code: "import { makeDto } from './m'; export const toDto = makeDto; export const mapper = { toRow: makeDto };",
+      errors: [
+        { messageId: 'noToPrefix', data: { name: 'toDto' } },
+        { messageId: 'noToPrefix', data: { name: 'toRow' } },
+      ],
+    },
+    {
+      name: 'satisfies で包んだ関数参照の toXxx 変数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.ts',
+      code: 'const f = (x: unknown) => x; export const toDto = f satisfies unknown;',
       errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
     },
   ],
