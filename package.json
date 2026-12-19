@@ -7,7 +7,7 @@
     "node": ">=26"
   },
   "scripts": {
-    "prepare": "pnpm --filter @keel/eslint-plugin build",
+    "prepare": "pnpm build",
     "build": "pnpm -r --if-present build",
     "test": "pnpm -r --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
