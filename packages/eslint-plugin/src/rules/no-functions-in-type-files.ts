@@ -42,15 +42,10 @@ const isDataCallbackOf = (
   isAllowedCall(node.parent) &&
   !isFunctionValue(node.body);
 
-const isFunctionNode = (
-  node: TSESTree.Node,
-): node is TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression =>
-  node.type === AST_NODE_TYPES.ArrowFunctionExpression ||
-  node.type === AST_NODE_TYPES.FunctionExpression;
-
 const isInsideSchemaCallback = (ancestor: TSESTree.Node): boolean =>
   ancestor.type !== AST_NODE_TYPES.Program &&
-  (isFunctionNode(ancestor)
+  (ancestor.type === AST_NODE_TYPES.ArrowFunctionExpression ||
+  ancestor.type === AST_NODE_TYPES.FunctionExpression
     ? isInlineSchemaCallback(ancestor)
     : isInsideSchemaCallback(ancestor.parent));
 

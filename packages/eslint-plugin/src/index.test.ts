@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(8);
-    expect(strictKeys.size).toBe(11);
+    expect(recommendedKeys.size).toBe(9);
+    expect(strictKeys.size).toBe(12);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -59,7 +59,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(19);
+    expect(severities).toHaveLength(21);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -107,6 +107,7 @@ describe('@keel/eslint-plugin', () => {
         "createFileRoute('/invoices')({});",
         'export const View = ({ d }: { d: Date }) => <button>{d.toLocaleDateString()}</button>;',
         'export const Save = ({ dynamicId }: { dynamicId: string }) => <Button testId={dynamicId}>Save</Button>;',
+        'export const isInvoice = (x: unknown): x is object => typeof x === "object";',
       ].join('\n'),
       [
         {
@@ -133,6 +134,7 @@ describe('@keel/eslint-plugin', () => {
     expect(ruleIds.has('@keel/no-raw-date-format')).toBe(true);
     expect(ruleIds.has('@keel/static-testid')).toBe(true);
     expect(ruleIds.has('@keel/static-route-metadata')).toBe(true);
+    expect(ruleIds.has('@keel/no-handwritten-type-guards')).toBe(true);
   });
 
   it('strict プリセットを ESLint クラスに渡すと型分離と命名規約の違反も報告される', async () => {
