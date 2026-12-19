@@ -96,6 +96,27 @@ export default defineConfig(
     },
   },
   {
+    files: [
+      'packages/cli/src/cli.ts',
+      'packages/cli/src/runner.ts',
+      'packages/e2e/src/keel-test.ts',
+      'packages/runtime/src/scoped-repo.ts',
+    ],
+    rules: {
+      '@keel/no-ambient-inputs': [
+        'error',
+        {
+          allow: [
+            'packages/cli/src/cli.ts',
+            'packages/cli/src/runner.ts',
+            'packages/e2e/src/keel-test.ts',
+            'packages/runtime/src/scoped-repo.ts',
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['packages/ui/src/api-error.ts'],
     rules: {
       '@keel/parse-returns-result': ['error', { allow: ['parseApiError'] }],

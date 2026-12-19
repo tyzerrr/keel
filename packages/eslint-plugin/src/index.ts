@@ -1,5 +1,6 @@
 import tsParser from '@typescript-eslint/parser';
 import type { TSESLint } from '@typescript-eslint/utils';
+import { noAmbientInputsRule } from './rules/no-ambient-inputs.js';
 import { noBooleanPositionalParamsRule } from './rules/no-boolean-positional-params.js';
 import { noCommentsRule } from './rules/no-comments.js';
 import { noExportAllRule } from './rules/no-export-all.js';
@@ -36,6 +37,7 @@ export const rules = {
   'no-swallowed-result': noSwallowedResultRule,
   'parse-returns-result': parseReturnsResultRule,
   'no-boolean-positional-params': noBooleanPositionalParamsRule,
+  'no-ambient-inputs': noAmbientInputsRule,
 };
 
 const basePlugin = {
@@ -68,6 +70,7 @@ const strictRules = {
   '@keel/no-to-prefix-functions': 'error',
   '@keel/parse-returns-result': 'error',
   '@keel/no-boolean-positional-params': 'error',
+  '@keel/no-ambient-inputs': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
