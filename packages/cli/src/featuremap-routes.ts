@@ -216,8 +216,7 @@ const extractAllowedRoles = (
   relFilePath: string,
 ): Result<readonly string[], InvalidArgumentError> => {
   const roles = extractStringArray(node);
-  const elementCount = node && Node.isArrayLiteralExpression(node) ? node.getElements().length : 0;
-  return roles.length > 0 && roles.length === elementCount
+  return roles !== null && roles.length > 0
     ? ok(roles)
     : err(
         newFileError(
