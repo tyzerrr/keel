@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 const presetsDir = dirname(fileURLToPath(import.meta.url));
 const packageDir = resolve(presetsDir, '..');
@@ -142,37 +142,41 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
     '**/playwright-report/**',
     '**/test-results/**',
   ];
-  const workspace = { dir: '' };
+  const createdWorkspaces: string[] = [];
 
-  const writeSource = (path: string, source: string): string => {
-    const filePath = join(workspace.dir, path);
-    mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, source);
-    return path;
-  };
-
-  const runOxlint = (paths: readonly string[]) =>
-    spawnSync(oxlintBin, ['-c', 'oxlint.json', '--deny-warnings', ...paths], {
-      cwd: workspace.dir,
-      encoding: 'utf8',
-    });
-
-  beforeEach(() => {
-    workspace.dir = mkdtempSync(join(tmpdir(), 'keel-oxlint-'));
-    const installedPresetsDir = join(workspace.dir, 'node_modules', '@keel', 'config', 'presets');
+  const createWorkspace = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'keel-oxlint-'));
+    createdWorkspaces.push(dir);
+    const installedPresetsDir = join(dir, 'node_modules', '@keel', 'config', 'presets');
     mkdirSync(installedPresetsDir, { recursive: true });
     copyFileSync(join(presetsDir, 'oxlint.json'), join(installedPresetsDir, 'oxlint.json'));
     writeFileSync(
-      join(workspace.dir, 'oxlint.json'),
+      join(dir, 'oxlint.json'),
       JSON.stringify({
         extends: ['./node_modules/@keel/config/presets/oxlint.json'],
         ignorePatterns: consumerIgnorePatterns,
       }),
     );
-  });
+    return dir;
+  };
+
+  const writeSource = (dir: string, path: string, source: string): string => {
+    const filePath = join(dir, path);
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(filePath, source);
+    return path;
+  };
+
+  const runOxlint = (dir: string, paths: readonly string[]) =>
+    spawnSync(oxlintBin, ['-c', 'oxlint.json', '--deny-warnings', ...paths], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
 
   afterEach(() => {
-    rmSync(workspace.dir, { recursive: true, force: true });
+    for (const dir of createdWorkspaces.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -222,13 +226,16 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
       ].join('\n'),
     ],
   ])('%s を %s で検出して exit 1 にする', (_label, rule, path, source) => {
-    const result = runOxlint([writeSource(path, source)]);
+    const dir = createWorkspace();
+    const result = runOxlint(dir, [writeSource(dir, path, source)]);
     expect(result.stdout).toContain(rule);
     expect(result.status).toBe(1);
   });
 
   it('正しい React 19 の TSX は exit 0 で通る', () => {
+    const dir = createWorkspace();
     const path = writeSource(
+      dir,
       'src/ok.tsx',
       [
         "import { useState } from 'react';",
@@ -239,18 +246,19 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
         '',
       ].join('\n'),
     );
-    const result = runOxlint([path]);
+    const result = runOxlint(dir, [path]);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
   });
 
   it('利用側の ignorePatterns で生成物ディレクトリと routeTree.gen.ts を除外する', () => {
-    writeSource('src/app.ts', 'export const value: unknown = 1;\n');
-    writeSource('dist/bundle.ts', 'export const value: any = 1;\n');
-    writeSource('src/routeTree.gen.ts', 'export const value: any = 1;\n');
-    writeSource('playwright-report/trace.ts', 'export const value: any = 1;\n');
-    writeSource('test-results/result.ts', 'export const value: any = 1;\n');
-    const result = runOxlint(['.']);
+    const dir = createWorkspace();
+    writeSource(dir, 'src/app.ts', 'export const value: unknown = 1;\n');
+    writeSource(dir, 'dist/bundle.ts', 'export const value: any = 1;\n');
+    writeSource(dir, 'src/routeTree.gen.ts', 'export const value: any = 1;\n');
+    writeSource(dir, 'playwright-report/trace.ts', 'export const value: any = 1;\n');
+    writeSource(dir, 'test-results/result.ts', 'export const value: any = 1;\n');
+    const result = runOxlint(dir, ['.']);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
   });
