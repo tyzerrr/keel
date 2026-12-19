@@ -102,6 +102,21 @@ ruleTester.run('no-naive-timestamp', noNaiveTimestampRule, {
       filename: '/repo/apps/api/src/db/schema.ts',
       code: "const s = other('s'); s.table('i', (t) => ({ a: t.timestamp('a') }));",
     },
+    {
+      name: 'drizzle-orm/pg-core 以外のサブパスに似たモジュールの timestamp は対象外',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import { timestamp } from 'drizzle-orm/pg-core-extra'; timestamp('a');",
+    },
+    {
+      name: 'drizzle 以外の名前空間のメンバーを別名にした timestamp は対象外',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import * as other from 'other'; const ts = other.timestamp; ts('a');",
+    },
+    {
+      name: 'drizzle 以外の名前空間から分割代入した timestamp は対象外',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import * as other from 'other'; const { timestamp } = other; timestamp('a');",
+    },
   ],
   invalid: [
     {
@@ -252,6 +267,36 @@ ruleTester.run('no-naive-timestamp', noNaiveTimestampRule, {
       name: 'as const を付けたオプションで withTimezone: false を指定した場合はエラーになる',
       filename: '/repo/apps/api/src/db/schema.ts',
       code: "const col = timestamp('issued_at', { withTimezone: false } as const);",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: 'drizzle-orm/pg-core/columns/timestamp から直接 import した timestamp はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import { timestamp } from 'drizzle-orm/pg-core/columns/timestamp'; timestamp('a');",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: 'drizzle-orm/pg-core/columns から import した timestamp はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import { timestamp } from 'drizzle-orm/pg-core/columns'; timestamp('a');",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: 'drizzle 名前空間のメンバーを別名にした timestamp はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import * as pg from 'drizzle-orm/pg-core'; const ts = pg.timestamp; ts('a');",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: 'drizzle 名前空間から分割代入した timestamp はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import * as pg from 'drizzle-orm/pg-core'; const { timestamp } = pg; timestamp('a');",
+      errors: [{ messageId: 'requireTimezone' }],
+    },
+    {
+      name: 'drizzle 名前空間から別名で分割代入した timestamp はエラーになる',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import * as pg from 'drizzle-orm/pg-core'; const { timestamp: ts } = pg; ts('a');",
       errors: [{ messageId: 'requireTimezone' }],
     },
   ],

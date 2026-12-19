@@ -4,6 +4,11 @@ import { createRule } from '../create-rule.js';
 
 const DRIZZLE_MODULES: ReadonlySet<string> = new Set(['drizzle-orm', 'drizzle-orm/pg-core']);
 
+const DRIZZLE_PG_CORE_SUBPATH_PREFIX = 'drizzle-orm/pg-core/';
+
+const isDrizzleModule = (source: string): boolean =>
+  DRIZZLE_MODULES.has(source) || source.startsWith(DRIZZLE_PG_CORE_SUBPATH_PREFIX);
+
 const MAX_ALIAS_DEPTH = 8;
 
 const readImportedName = (specifier: TSESTree.ImportSpecifier): string | null =>
@@ -12,7 +17,7 @@ const readImportedName = (specifier: TSESTree.ImportSpecifier): string | null =>
     : readStaticString(specifier.imported);
 
 const isDrizzleImportDeclaration = (node: TSESTree.Node | undefined): boolean =>
-  node?.type === AST_NODE_TYPES.ImportDeclaration && DRIZZLE_MODULES.has(node.source.value);
+  node?.type === AST_NODE_TYPES.ImportDeclaration && isDrizzleModule(node.source.value);
 
 const isDrizzleNamespace = (
   scope: TSESLint.Scope.Scope,
@@ -52,6 +57,23 @@ const isDestructuredBuilderProperty = (
     property.parent.type === AST_NODE_TYPES.ObjectPattern &&
     property.parent === fn.params[0] &&
     readPropertyKey(property) === exportName
+  );
+};
+
+const isDrizzleNamespaceDestructuring = (
+  scope: TSESLint.Scope.Scope,
+  declaration: TSESTree.VariableDeclarator,
+  binding: TSESTree.Node,
+  exportName: string,
+): boolean => {
+  const property = binding.parent;
+  return (
+    declaration.init?.type === AST_NODE_TYPES.Identifier &&
+    property?.type === AST_NODE_TYPES.Property &&
+    property.value === binding &&
+    property.parent === declaration.id &&
+    readPropertyKey(property) === exportName &&
+    isDrizzleNamespace(scope, declaration.init)
   );
 };
 
@@ -101,6 +123,7 @@ const resolvesToDrizzleExport = (
   }
   if (
     declaration.type === AST_NODE_TYPES.VariableDeclarator &&
+    declaration.id.type === AST_NODE_TYPES.Identifier &&
     declaration.init?.type === AST_NODE_TYPES.Identifier &&
     depth < MAX_ALIAS_DEPTH
   ) {
@@ -111,6 +134,11 @@ const resolvesToDrizzleExport = (
       exportName,
       depth + 1,
     );
+  }
+  if (declaration.type === AST_NODE_TYPES.VariableDeclarator) {
+    return declaration.init?.type === AST_NODE_TYPES.MemberExpression
+      ? isDrizzleMemberCall(variable.scope, declaration.init, exportName)
+      : isDrizzleNamespaceDestructuring(variable.scope, declaration, definition.name, exportName);
   }
   return isPgTableBuilderParam(sourceCode, definition, exportName);
 };
