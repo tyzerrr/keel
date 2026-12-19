@@ -8,8 +8,10 @@ import {
   newNotFoundError,
   newPermissionDeniedError,
   newUnauthenticatedError,
+  newUnavailableError,
 } from './errors.js';
 import { toHttpResponse } from './http-error.js';
+import { ApiErrorResponseSchema } from './http-error.type.js';
 
 describe('toHttpResponse', () => {
   it('InvalidArgument は 400 と項目エラーを返し、リトライ不可とする', () => {
@@ -128,5 +130,26 @@ describe('toHttpResponse', () => {
         },
       },
     });
+  });
+
+  it('Unavailable は 503 を返し、リトライ可能とする', () => {
+    expect(toHttpResponse(newUnavailableError())).toEqual({
+      status: 503,
+      body: {
+        error: {
+          code: 'UNAVAILABLE',
+          message: '一時的に利用できません。しばらくしてから再度お試しください',
+          fieldErrors: [],
+          retryable: true,
+        },
+      },
+    });
+  });
+
+  it('Unavailable は指定したメッセージをそのまま返し、API エラー形式に適合する', () => {
+    const response = toHttpResponse(newUnavailableError('メンテナンス中です'));
+
+    expect(response.body.error.message).toBe('メンテナンス中です');
+    expect(ApiErrorResponseSchema.safeParse(response.body).success).toBe(true);
   });
 });
