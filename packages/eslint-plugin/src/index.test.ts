@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(10);
-    expect(strictKeys.size).toBe(13);
+    expect(recommendedKeys.size).toBe(11);
+    expect(strictKeys.size).toBe(14);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -59,7 +59,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(23);
+    expect(severities).toHaveLength(25);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -109,6 +109,7 @@ describe('@keel/eslint-plugin', () => {
         'export const Save = ({ dynamicId }: { dynamicId: string }) => <Button testId={dynamicId}>Save</Button>;',
         'export const isInvoice = (x: unknown): x is object => typeof x === "object";',
         "export * from './invoice.js';",
+        'export const readInvoice = (raw: unknown) => InvoiceSchema.parse(raw);',
       ].join('\n'),
       [
         {
@@ -137,6 +138,7 @@ describe('@keel/eslint-plugin', () => {
     expect(ruleIds.has('@keel/static-route-metadata')).toBe(true);
     expect(ruleIds.has('@keel/no-handwritten-type-guards')).toBe(true);
     expect(ruleIds.has('@keel/no-export-all')).toBe(true);
+    expect(ruleIds.has('@keel/no-zod-parse')).toBe(true);
   });
 
   it('strict プリセットを ESLint クラスに渡すと型分離と命名規約の違反も報告される', async () => {

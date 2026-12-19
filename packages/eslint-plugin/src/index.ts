@@ -10,6 +10,7 @@ import { noRawDateFormatRule } from './rules/no-raw-date-format.js';
 import { noRawDbRule } from './rules/no-raw-db.js';
 import { noRawFormElementsRule } from './rules/no-raw-form-elements.js';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.js';
+import { noZodParseRule } from './rules/no-zod-parse.js';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.js';
 import { staticTestIdRule } from './rules/static-testid.js';
 import { typesInTypeFilesRule } from './rules/types-in-type-files.js';
@@ -28,6 +29,7 @@ export const rules = {
   'no-to-prefix-functions': noToPrefixFunctionsRule,
   'no-handwritten-type-guards': noHandwrittenTypeGuardsRule,
   'no-export-all': noExportAllRule,
+  'no-zod-parse': noZodParseRule,
 };
 
 const basePlugin = {
@@ -49,6 +51,7 @@ const recommendedRules = {
   '@keel/no-comments': 'error',
   '@keel/no-handwritten-type-guards': 'error',
   '@keel/no-export-all': 'error',
+  '@keel/no-zod-parse': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
