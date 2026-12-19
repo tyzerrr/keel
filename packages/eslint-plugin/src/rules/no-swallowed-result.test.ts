@@ -57,6 +57,11 @@ ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
       code: `${neverthrowImport}export const f = (r: R) => r.orElse((fallbackText) => okAsync(fallbackText));`,
     },
     {
+      name: 'orElse がエラー引数で分岐して条件式で ok / err を返すのは許可される',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((e) => (e.kind === 'NotFound' ? ok(0) : err(e)));`,
+    },
+    {
       name: '0 引数でも ok 以外 (別の Result 生成関数) を返す orElse は許可される',
       filename,
       code: 'export const f = (r: R, error: unknown) => r.orElse(() => stringifyAsPrimitive(error));',
@@ -94,7 +99,7 @@ ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
     {
       name: 'unwrapOr という名前のプロパティを持つオブジェクトリテラル定義は対象外',
       filename,
-      code: 'export const fake = { value: 1 };',
+      code: 'export const fake = { unwrapOr: () => 1 };',
     },
     {
       name: 'テストファイル (*.test.ts) は対象外',
@@ -172,6 +177,36 @@ ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
       name: '条件分岐の中で ok を返す 0 引数の orElse も禁止',
       filename,
       code: `${neverthrowImport}export const f = (r: R, flag: boolean) => r.orElse(() => { if (flag) { return ok(0); } return okAsync(1); });`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'エラー引数を _e として受け取るが使わない orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((_e) => ok(0));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'エラー引数を受け取るが参照しない orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((e) => ok(0));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'エラー引数を受け取るが関数式で参照しない orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse(function (e) { return okAsync(0); });`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '0 引数の orElse で条件式の両分岐が ok / okAsync なのも禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R, flag: boolean) => r.orElse(() => (flag ? ok(0) : okAsync(1)));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '0 引数の orElse で条件式の片方の分岐だけが ok なのも禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R, flag: boolean) => r.orElse(() => (flag ? ok(0) : err(newUnavailableError())));`,
       errors: [{ messageId: 'noSilentOrElse' }],
     },
     {

@@ -1,4 +1,4 @@
-import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
+import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
@@ -174,20 +174,44 @@ const readFunctionResults = (
     ? collectReturnArguments(handler.body)
     : [handler.body];
 
+const isOkFactoryCallee = (callee: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
+  const target = unwrapExpression(callee);
+  if (target.type === AST_NODE_TYPES.Identifier) {
+    const variable = ASTUtils.findVariable(scope, target);
+    const definitions = variable?.defs ?? [];
+    if (definitions.length === 0) {
+      return OK_FACTORIES.has(target.name);
+    }
+    return definitions.some((definition) => isNeverthrowOkDefinition(definition, target.name));
+  }
+  if (
+    target.type !== AST_NODE_TYPES.MemberExpression ||
+    !OK_FACTORIES.has(readMemberPropertyName(target) ?? '') ||
+    target.object.type !== AST_NODE_TYPES.Identifier
+  ) {
+    return false;
+  }
+  const namespace = ASTUtils.findVariable(scope, target.object);
+  return namespace?.defs.some(isNeverthrowNamespaceDefinition) ?? false;
+};
+
+const isParameterVariable = (variable: TSESLint.Scope.Variable): boolean =>
+  variable.defs.some((definition) => definition.type === TSESLint.Scope.DefinitionType.Parameter);
+
 export const noSwallowedResultRule = createRule({
   name: 'no-swallowed-result',
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Disallow silently swallowing Result / Promise failures with unwrapOr, 0-param orElse(() => ok(...)), empty match onErr and empty catch handlers',
+        'Disallow silently swallowing Result / Promise failures with unwrapOr, orElse(() => ok(...)) that ignores the error, empty match onErr and empty catch handlers',
     },
     schema: [],
     messages: {
       noUnwrapOr:
         'Result の unwrapOr(...) は失敗の理由を捨てて既定値に置き換えるため禁止です。失敗はバグや設定ミスの兆候であり、握りつぶすと原因が追えなくなります。match / mapErr でドメインエラーとして明示的に扱うか、業務仕様としての既定値なら名前付きのフォールバック関数に切り出してテストしてください。',
       noSilentOrElse:
-        'エラー引数を受け取らない orElse(() => ok(...)) は、どんな失敗でも成功として握りつぶすため禁止です。失敗の種類を見て回復すべきものだけ ok に変換し、それ以外は err のまま返してください。業務仕様としての既定値なら、エラーを受け取る名前付きのフォールバック関数に切り出してテストしてください。',
+        'エラー引数を受け取らない、または受け取っても使わない orElse(() => ok(...)) / orElse((_e) => ok(...)) は、どんな失敗でも成功として握りつぶすため禁止です。失敗の種類を見て回復すべきものだけ ok に変換し、それ以外は err のまま返してください。業務仕様としての既定値なら、エラーを受け取る名前付きのフォールバック関数に切り出してテストしてください。',
       noEmptyMatchErr:
         'match(onOk, onErr) の onErr が空のため、Result の失敗が何も起きなかったかのように握りつぶされます。失敗はバグや外部障害の兆候です。onErr でドメインエラーを記録・通知・変換するか、業務仕様としての挙動なら名前付きの関数に切り出してテストしてください。',
       noEmptyCatch:
@@ -199,38 +223,29 @@ export const noSwallowedResultRule = createRule({
       return {};
     }
 
-    const isOkFactoryCallee = (callee: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
-      const target = unwrapExpression(callee);
-      if (target.type === AST_NODE_TYPES.Identifier) {
-        const variable = ASTUtils.findVariable(scope, target);
-        const definitions = variable?.defs ?? [];
-        if (definitions.length === 0) {
-          return OK_FACTORIES.has(target.name);
-        }
-        return definitions.some((definition) => isNeverthrowOkDefinition(definition, target.name));
-      }
-      if (
-        target.type !== AST_NODE_TYPES.MemberExpression ||
-        !OK_FACTORIES.has(readMemberPropertyName(target) ?? '') ||
-        target.object.type !== AST_NODE_TYPES.Identifier
-      ) {
-        return false;
-      }
-      const namespace = ASTUtils.findVariable(scope, target.object);
-      return namespace?.defs.some(isNeverthrowNamespaceDefinition) ?? false;
-    };
-
     const isOkFactoryCall = (node: TSESTree.Node): boolean => {
       const target = unwrapExpression(node);
+      if (target.type === AST_NODE_TYPES.ConditionalExpression) {
+        return isOkFactoryCall(target.consequent) || isOkFactoryCall(target.alternate);
+      }
       return (
         target.type === AST_NODE_TYPES.CallExpression &&
         isOkFactoryCallee(target.callee, context.sourceCode.getScope(target))
       );
     };
 
+    const ignoresError = (
+      callback: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
+    ): boolean =>
+      callback.params.length === 0 ||
+      !context.sourceCode
+        .getDeclaredVariables(callback)
+        .filter(isParameterVariable)
+        .some((variable) => variable.references.some((reference) => reference.isRead()));
+
     const checkOrElse = (call: TSESTree.CallExpression): void => {
       const callback = readFunctionArgument(call.arguments[0]);
-      if (callback === null || callback.params.length > 0) {
+      if (callback === null || !ignoresError(callback)) {
         return;
       }
       if (readFunctionResults(callback).some(isOkFactoryCall)) {
