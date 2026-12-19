@@ -40,7 +40,7 @@ describe('@keel/ui public API', () => {
       KeelRouteStaticData<'admin' | 'member'>
     >();
     expectTypeOf<NonEmptyTableColumns<{ readonly id: string }, 'id'>>().toEqualTypeOf<
-      TableProps<{ readonly id: string }, 'id'>['columns']
+      TableProps<'users-table', { readonly id: string }, 'id'>['columns']
     >();
     expectTypeOf<readonly TableColumn<{ readonly id: string }, 'id'>[]>().not.toExtend<
       NonEmptyTableColumns<{ readonly id: string }, 'id'>
