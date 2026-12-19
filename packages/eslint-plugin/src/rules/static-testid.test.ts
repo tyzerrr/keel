@@ -185,6 +185,24 @@ ruleTester.run('static-testid', staticTestIdRule, {
       errors: [{ messageId: 'missingTestId', data: { name: 'Save' } }],
     },
     {
+      name: 'JSX より後ろで対象コンポーネントを再束縛しても testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Button } from '@keel/ui'; export const F = () => <Save>保存</Save>; const Save = Button;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'Save' } }],
+    },
+    {
+      name: 'JSX より後ろで名前空間メンバーを束縛しても testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; export const F = () => <Save>保存</Save>; const Save = Ui.Button;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'Save' } }],
+    },
+    {
+      name: 'JSX より後ろで名前空間を分割代入しても testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; export const F = () => <Button>保存</Button>; const { Button } = Ui;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'Button' } }],
+    },
+    {
       name: '@keel/ui の対象コンポーネントを再 export するとエラーになる',
       filename: '/repo/apps/web/src/features/invoice/index.ts',
       code: "export { Button } from '@keel/ui';",

@@ -120,6 +120,42 @@ export const staticTestIdRule = createRule({
     const importedComponents = new Set<string>();
     const namespaceImports = new Set<string>();
     const localExports = new Map<TSESTree.Node, readonly string[]>();
+    const openingElements: TSESTree.JSXOpeningElement[] = [];
+
+    const checkOpeningElement = (node: TSESTree.JSXOpeningElement): void => {
+      const componentName = resolveTargetComponentName(
+        node.name,
+        importedComponents,
+        namespaceImports,
+      );
+      if (!componentName) {
+        return;
+      }
+      const testIdAttribute = resolveTestIdAttribute(node.attributes);
+      if (testIdAttribute.kind === 'missing') {
+        context.report({
+          node,
+          messageId: 'missingTestId',
+          data: { name: componentName },
+        });
+        return;
+      }
+      if (testIdAttribute.kind === 'overwritten') {
+        context.report({
+          node: testIdAttribute.node,
+          messageId: 'overwrittenTestId',
+          data: { name: componentName },
+        });
+        return;
+      }
+      const staticValue = readStaticString(testIdAttribute.node.value);
+      if (staticValue === null || !VALID_TEST_ID_PATTERN.test(staticValue)) {
+        context.report({
+          node: testIdAttribute.node,
+          messageId: 'dynamicTestId',
+        });
+      }
+    };
 
     return {
       ImportDeclaration(node) {
@@ -221,6 +257,7 @@ export const staticTestIdRule = createRule({
             context.report({ node, messageId: 'reexportInteractive' });
           }
         }
+        openingElements.forEach(checkOpeningElement);
       },
       ExportAllDeclaration(node) {
         if (node.source.value !== '@keel/ui' || node.exportKind === 'type') {
@@ -229,38 +266,7 @@ export const staticTestIdRule = createRule({
         context.report({ node, messageId: 'reexportInteractive' });
       },
       JSXOpeningElement(node) {
-        const componentName = resolveTargetComponentName(
-          node.name,
-          importedComponents,
-          namespaceImports,
-        );
-        if (!componentName) {
-          return;
-        }
-        const testIdAttribute = resolveTestIdAttribute(node.attributes);
-        if (testIdAttribute.kind === 'missing') {
-          context.report({
-            node,
-            messageId: 'missingTestId',
-            data: { name: componentName },
-          });
-          return;
-        }
-        if (testIdAttribute.kind === 'overwritten') {
-          context.report({
-            node: testIdAttribute.node,
-            messageId: 'overwrittenTestId',
-            data: { name: componentName },
-          });
-          return;
-        }
-        const staticValue = readStaticString(testIdAttribute.node.value);
-        if (staticValue === null || !VALID_TEST_ID_PATTERN.test(staticValue)) {
-          context.report({
-            node: testIdAttribute.node,
-            messageId: 'dynamicTestId',
-          });
-        }
+        openingElements.push(node);
       },
     };
   },
