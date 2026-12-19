@@ -29,7 +29,7 @@ export type {
 export { Select } from './select.js';
 export type { SelectOption, SelectProps } from './select.type.js';
 export { Table } from './table.js';
-export type { TableColumn, TableProps } from './table.type.js';
+export type { NonEmptyTableColumns, TableColumn, TableProps } from './table.type.js';
 export type { TestId, TestIdProps } from './test-id.type.js';
 export { TextArea } from './text-area.js';
 export type { TextAreaProps } from './text-area.type.js';

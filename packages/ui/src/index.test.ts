@@ -6,6 +6,9 @@ import type {
   KeelRouteStaticData,
   KeelRouteStaticDataForSchema,
   NetworkApiError,
+  NonEmptyTableColumns,
+  TableColumn,
+  TableProps,
 } from './index.js';
 import * as uiPublicApi from './index.js';
 
@@ -35,6 +38,12 @@ describe('@keel/ui public API', () => {
     const RoleSchema = z.enum(['admin', 'member']);
     expectTypeOf<KeelRouteStaticDataForSchema<typeof RoleSchema>>().toEqualTypeOf<
       KeelRouteStaticData<'admin' | 'member'>
+    >();
+    expectTypeOf<NonEmptyTableColumns<{ readonly id: string }, 'id'>>().toEqualTypeOf<
+      TableProps<{ readonly id: string }, 'id'>['columns']
+    >();
+    expectTypeOf<readonly TableColumn<{ readonly id: string }, 'id'>[]>().not.toExtend<
+      NonEmptyTableColumns<{ readonly id: string }, 'id'>
     >();
   });
 });
