@@ -14,12 +14,12 @@
       "import": "./dist/http-error.type.js"
     },
     "./pagination": {
-      "types": "./dist/pagination.type.d.ts",
-      "import": "./dist/pagination.type.js"
+      "types": "./dist/pagination.browser.d.ts",
+      "import": "./dist/pagination.browser.js"
     }
   },
   "scripts": {
-    "build": "tsdown src/index.ts src/http-error.type.ts src/pagination.type.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "build": "tsdown src/index.ts src/http-error.type.ts src/pagination.browser.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
