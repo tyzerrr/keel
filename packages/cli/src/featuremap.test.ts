@@ -48,8 +48,9 @@ const writeApi = (root: string, feature: string, roles: string): void => {
 const listRoute = createRoute({
   method: 'get',
   path: '/api/${feature}',
+  middleware: [requireRole(${roles})],
 });
-app.openapi(listRoute, requireRole(${roles}), () => {});
+app.openapi(listRoute, () => {});
 `,
   );
 };
@@ -96,8 +97,9 @@ export const Route = createFileRoute('/invoices/$id/edit')({
 const updateInvoiceRoute = createRoute({
   method: 'patch',
   path: '/api/invoices/{id}',
+  middleware: [requireRole(['admin', 'accounting'])],
 });
-app.openapi(updateInvoiceRoute, requireRole(['admin', 'accounting']), () => {});
+app.openapi(updateInvoiceRoute, () => {});
 `,
     );
 
@@ -195,7 +197,10 @@ export const Route = createFileRoute('/settings')({
 
     const result = extractFeatureMap(root);
 
-    expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      kind: 'InvalidArgument',
+      message: expect.stringContaining("未定義のロール 'owner' が requireRole に指定されています"),
+    });
   });
 
   it('featureId が複数ルートで重複する場合は InvalidArgument エラーを返す', () => {
