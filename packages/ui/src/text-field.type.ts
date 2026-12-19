@@ -20,9 +20,8 @@ export type TextFieldInputType =
   | 'week';
 
 export type TextFieldProps = TestIdProps &
-  Omit<ComponentProps<'input'>, 'data-testid' | 'type' | 'children'> & {
+  Omit<ComponentProps<'input'>, 'type' | 'children'> & {
     readonly type?: TextFieldInputType;
     readonly label: FieldLabel;
     readonly error?: FieldErrorContent;
-    readonly 'data-testid'?: never;
   };
