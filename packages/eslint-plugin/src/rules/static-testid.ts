@@ -123,12 +123,15 @@ export const staticTestIdRule = createRule({
 
     return {
       ImportDeclaration(node) {
-        if (node.source.value !== '@keel/ui') {
+        if (node.source.value !== '@keel/ui' || node.importKind === 'type') {
           return;
         }
         for (const specifier of node.specifiers) {
           if (specifier.type === AST_NODE_TYPES.ImportSpecifier) {
-            if (KEEL_UI_INTERACTIVE.has(readModuleExportName(specifier.imported))) {
+            if (
+              specifier.importKind !== 'type' &&
+              KEEL_UI_INTERACTIVE.has(readModuleExportName(specifier.imported))
+            ) {
               importedComponents.add(specifier.local.name);
             }
           } else if (specifier.type === AST_NODE_TYPES.ImportNamespaceSpecifier) {

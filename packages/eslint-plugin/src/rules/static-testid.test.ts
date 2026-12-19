@@ -83,6 +83,21 @@ ruleTester.run('static-testid', staticTestIdRule, {
       filename: '/repo/apps/web/src/features/invoice/index.ts',
       code: "import { Button } from '@keel/ui'; export type { Button };",
     },
+    {
+      name: 'import type で取り込んだ対象コンポーネントの型をローカル export するのは許可される',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import type { Button } from '@keel/ui'; export { Button };",
+    },
+    {
+      name: 'インライン type 指定子で取り込んだ対象コンポーネントの型をローカル export するのは許可される',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import { type Button } from '@keel/ui'; export { Button };",
+    },
+    {
+      name: 'import type * as で取り込んだ名前空間をローカル export するのは許可される',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "import type * as Ui from '@keel/ui'; export { Ui };",
+    },
   ],
   invalid: [
     {
