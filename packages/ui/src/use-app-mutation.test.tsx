@@ -358,12 +358,13 @@ describe('useAppMutation', () => {
     });
 
     resolvers[0]?.(err(makeValidationError()));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledTimes(1);
+    });
 
     expect(screen.getByTestId('state').textContent).toBe('pending');
     expect(screen.getByTestId('title-error').textContent).toBe('');
     expect(screen.getByTestId('keel.toast.error').textContent).toBe('入力内容に誤りがあります');
-    expect(onError).toHaveBeenCalledTimes(1);
 
     resolvers[1]?.(ok('saved'));
     await waitFor(() => {
