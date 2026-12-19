@@ -14,10 +14,11 @@ export type NonEmptyTableColumns<TRow, TColumnKey extends string = string> = rea
 ];
 
 export type TableProps<
+  TTestId extends string,
   TRow,
   TColumnKey extends string = string,
   TRowKey extends string = string,
-> = TestIdProps & {
+> = TestIdProps<TTestId> & {
   readonly columns: NonEmptyTableColumns<TRow, TColumnKey>;
   readonly rows: readonly TRow[];
   readonly getRowKey: (row: TRow) => TRowKey;

@@ -3,7 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { Table } from './table.js';
-import type { NonEmptyTableColumns } from './table.type.js';
+import type { NonEmptyTableColumns, TableProps } from './table.type.js';
 
 afterEach(cleanup);
 
@@ -227,5 +227,18 @@ describe('Table', () => {
   it('列定義に空配列を渡せない', () => {
     expectTypeOf<readonly []>().not.toExtend<NonEmptyTableColumns<InvoiceRow>>();
     expectTypeOf<typeof columns>().toExtend<NonEmptyTableColumns<InvoiceRow, 'number' | 'amount'>>();
+  });
+
+  it('空セグメントや大文字始まりを含む testId を型で拒否する', () => {
+    expectTypeOf<TableProps<'invoice..table', InvoiceRow>['testId']>().toBeNever();
+    expectTypeOf<TableProps<'invoice.table.', InvoiceRow>['testId']>().toBeNever();
+    expectTypeOf<TableProps<'invoice.Table', InvoiceRow>['testId']>().toBeNever();
+    expectTypeOf<TableProps<string, InvoiceRow>['testId']>().toBeNever();
+  });
+
+  it('Table の props は型引数の testId に対応する TableProps になる', () => {
+    expectTypeOf(Table<'invoice.table', InvoiceRow, 'number' | 'amount', string>)
+      .parameter(0)
+      .toEqualTypeOf<TableProps<'invoice.table', InvoiceRow, 'number' | 'amount', string>>();
   });
 });

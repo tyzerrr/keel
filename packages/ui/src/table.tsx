@@ -1,8 +1,8 @@
 import { PageNumberSchema } from '@keel/runtime/pagination';
-import { Button } from './button.js';
 import type { TableProps } from './table.type.js';
 
 export const Table = <
+  TTestId extends string,
   TRow,
   TColumnKey extends string = string,
   TRowKey extends string = string,
@@ -14,7 +14,7 @@ export const Table = <
   pagination,
   onPageChange,
   emptyMessage = 'データがありません',
-}: TableProps<TRow, TColumnKey, TRowKey>) => {
+}: TableProps<TTestId, TRow, TColumnKey, TRowKey>) => {
   const displayTotalPages = pagination.totalPages === 0 ? 1 : pagination.totalPages;
   const previousTargetPage = Math.min(pagination.page - 1, displayTotalPages);
 
@@ -58,22 +58,24 @@ export const Table = <
           全 {pagination.total} 件（{pagination.page} / {displayTotalPages} ページ）
         </span>
         <div className="keel-pagination__actions">
-          <Button
-            testId={`${testId}.prev-page`}
-            variant="secondary"
+          <button
+            type="button"
+            className="keel-btn keel-btn--secondary"
+            data-testid={`${testId}.prev-page`}
             disabled={pagination.page <= 1}
             onClick={() => handlePageMove(previousTargetPage)}
           >
             前へ
-          </Button>
-          <Button
-            testId={`${testId}.next-page`}
-            variant="secondary"
+          </button>
+          <button
+            type="button"
+            className="keel-btn keel-btn--secondary"
+            data-testid={`${testId}.next-page`}
             disabled={pagination.page >= displayTotalPages}
             onClick={() => handlePageMove(pagination.page + 1)}
           >
             次へ
-          </Button>
+          </button>
         </div>
       </div>
     </div>
