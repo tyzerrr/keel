@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent, useId, useRef } from 'react';
-import { Button } from './button.js';
 import type { ModalProps } from './modal.type.js';
 
 const FOCUSABLE_SELECTOR =
@@ -36,7 +35,7 @@ const trapTabFocus = (event: KeyboardEvent, dialog: HTMLElement) => {
   }
 };
 
-export const Modal = ({ testId, open, title, onClose, children }: ModalProps) => {
+export const Modal = <T extends string>({ testId, open, title, onClose, children }: ModalProps<T>) => {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const handleClose = useEffectEvent(() => {
@@ -90,9 +89,14 @@ export const Modal = ({ testId, open, title, onClose, children }: ModalProps) =>
           <h2 id={titleId} className="keel-modal__title">
             {title}
           </h2>
-          <Button testId={`${testId}.close-btn`} variant="secondary" onClick={onClose}>
+          <button
+            type="button"
+            className="keel-btn keel-btn--secondary"
+            data-testid={`${testId}.close-btn`}
+            onClick={onClose}
+          >
             閉じる
-          </Button>
+          </button>
         </div>
         {children}
       </div>

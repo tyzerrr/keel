@@ -233,10 +233,10 @@ describe('Modal', () => {
   });
 
   it('title に描画されない値や data-testid を渡せない型である', () => {
-    expectTypeOf<undefined>().not.toExtend<ModalProps['title']>();
-    expectTypeOf<null>().not.toExtend<ModalProps['title']>();
-    expectTypeOf<false>().not.toExtend<ModalProps['title']>();
-    expectTypeOf<'請求書を削除'>().toExtend<ModalProps['title']>();
+    expectTypeOf<undefined>().not.toExtend<ModalProps<'invoice.delete-modal'>['title']>();
+    expectTypeOf<null>().not.toExtend<ModalProps<'invoice.delete-modal'>['title']>();
+    expectTypeOf<false>().not.toExtend<ModalProps<'invoice.delete-modal'>['title']>();
+    expectTypeOf<'請求書を削除'>().toExtend<ModalProps<'invoice.delete-modal'>['title']>();
     expectTypeOf<{
       readonly testId: 'invoice.delete-modal';
       readonly open: true;
@@ -244,6 +244,17 @@ describe('Modal', () => {
       readonly onClose: () => void;
       readonly children: null;
       readonly 'data-testid': 'raw';
-    }>().not.toExtend<ModalProps>();
+    }>().not.toExtend<ModalProps<'invoice.delete-modal'>>();
+  });
+
+  it('空セグメントや大文字始まりを含む testId を型で拒否する', () => {
+    expectTypeOf<ModalProps<'invoice..delete-modal'>['testId']>().toBeNever();
+    expectTypeOf<ModalProps<'invoice.delete-modal.'>['testId']>().toBeNever();
+    expectTypeOf<ModalProps<'invoice.Delete-modal'>['testId']>().toBeNever();
+    expectTypeOf<ModalProps<string>['testId']>().toBeNever();
+  });
+
+  it('Modal の props は型引数の testId に対応する ModalProps になる', () => {
+    expectTypeOf(Modal<'invoice.delete-modal'>).parameter(0).toEqualTypeOf<ModalProps<'invoice.delete-modal'>>();
   });
 });
