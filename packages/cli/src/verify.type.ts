@@ -42,3 +42,5 @@ export type VerifyDeps = {
 };
 
 export type PackageScriptsError = InternalError | InvalidArgumentError | NotFoundError;
+
+export type VerifyError = InvalidArgumentError | InternalError;

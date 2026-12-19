@@ -1,10 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { newInternalError, validate } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
-import { newCheckResult } from './runner.js';
-import type { ExecParams, ExecRunner } from './runner.type.js';
+import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.js';
 import { runVerify } from './verify.js';
 import { VerifyReportSchema } from './verify.type.js';
 
@@ -14,6 +14,17 @@ const createTempProject = (): string => {
   const dir = mkdtempSync(join(tmpdir(), 'keel-verify-'));
   tempDirs.push(dir);
   return dir;
+};
+
+const createLintReadyProject = (): string => {
+  const cwd = createTempProject();
+  writeFileSync(join(cwd, 'biome.json'), '{}');
+  writeFileSync(join(cwd, 'oxlint.json'), '{}');
+  writeFileSync(join(cwd, 'eslint.config.mjs'), 'export default [];');
+  writeFileSync(join(cwd, '.dependency-cruiser.cjs'), 'module.exports = {};');
+  writeFileSync(join(cwd, '.ls-lint.yml'), 'ls: {}');
+  mkdirSync(join(cwd, 'packages'), { recursive: true });
+  return cwd;
 };
 
 const writeRootScripts = (cwd: string, scripts: Readonly<Record<string, string>>): void => {
@@ -29,16 +40,17 @@ const newRecordingExec = (): { readonly calls: ExecParams[]; readonly exec: Exec
   const calls: ExecParams[] = [];
   const exec: ExecRunner = (params) => {
     calls.push(params);
-    return okAsync(
-      newCheckResult({
-        name: params.name,
-        ok: true,
-        durationMs: 2,
-        exitCode: 0,
-        stdout: '',
-        stderr: '',
-      }),
-    );
+    return validate(CheckResultSchema, {
+      status: 'passed',
+      ok: true,
+      name: params.name,
+      durationMs: 2,
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+    })
+      .mapErr(newInternalError)
+      .asyncAndThen((result) => okAsync(result));
   };
   return { calls, exec };
 };
@@ -51,7 +63,7 @@ afterEach(() => {
 
 describe('runVerify', () => {
   it('ルート scripts と apps/api の openapi:check が定義されている場合はそれらを実行し lint チェックに lint: 接頭辞を付ける', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
     writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
     const { calls, exec } = newRecordingExec();
@@ -66,17 +78,20 @@ describe('runVerify', () => {
       'typecheck',
       'lint:biome',
       'lint:oxlint',
+      'lint:eslint',
+      'lint:dependency-cruiser',
+      'lint:ls-lint',
       'test',
       'openapi',
     ]);
     expect(calls[0]?.args).toEqual(['run', 'typecheck']);
-    expect(calls[3]?.args).toEqual(['run', 'test']);
-    expect(calls[4]?.command).toBe('pnpm');
-    expect(calls[4]?.args).toEqual(['--dir', 'apps/api', 'run', 'openapi:check']);
+    expect(calls[6]?.args).toEqual(['run', 'test']);
+    expect(calls[7]?.command).toBe('pnpm');
+    expect(calls[7]?.args).toEqual(['--dir', 'apps/api', 'run', 'openapi:check']);
   });
 
   it('子プロセスの引数に cwd の絶対パスを含めない', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
     writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
     const { calls, exec } = newRecordingExec();
@@ -88,7 +103,7 @@ describe('runVerify', () => {
   });
 
   it('apps/api が無い場合は openapi チェックを含めない', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
     const { exec } = newRecordingExec();
 
@@ -98,8 +113,24 @@ describe('runVerify', () => {
     expect(report.checks.map((c) => c.name)).not.toContain('openapi');
   });
 
-  it('ルート package.json が無い場合は typecheck と test を実行せず失敗として記録する', async () => {
+  it('lint の設定ファイルが無い場合は lint チェックが失敗し ok=false になる', async () => {
     const cwd = createTempProject();
+    writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
+    const { exec } = newRecordingExec();
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(false);
+    expect(report.checks.find((c) => c.name === 'lint:biome')).toMatchObject({
+      ok: false,
+      exitCode: 2,
+    });
+    expect(report.checks.find((c) => c.name === 'typecheck')?.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'test')?.ok).toBe(true);
+  });
+
+  it('ルート package.json が無い場合は typecheck と test を実行せず失敗として記録する', async () => {
+    const cwd = createLintReadyProject();
     const { calls, exec } = newRecordingExec();
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
@@ -115,7 +146,7 @@ describe('runVerify', () => {
   });
 
   it('ルート package.json が壊れた JSON の場合は他の全チェックが成功しても ok=false になる', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintReadyProject();
     writeFileSync(join(cwd, 'package.json'), '{broken json');
     const { exec } = newRecordingExec();
 
@@ -127,7 +158,7 @@ describe('runVerify', () => {
   });
 
   it('ルート package.json の scripts が不正な型の場合は ok=false になる', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintReadyProject();
     writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { typecheck: 1 } }));
     const { exec } = newRecordingExec();
 
@@ -137,7 +168,7 @@ describe('runVerify', () => {
   });
 
   it('test スクリプトが欠落している場合は test チェックを失敗として記録する', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit' });
     const { calls, exec } = newRecordingExec();
 
@@ -150,7 +181,7 @@ describe('runVerify', () => {
   });
 
   it('typecheck スクリプトが空文字の場合は ok=false になる', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: '', test: 'vitest run' });
     const { exec } = newRecordingExec();
 
@@ -160,7 +191,7 @@ describe('runVerify', () => {
   });
 
   it('apps/api の package.json が壊れた JSON の場合は openapi チェックを失敗として記録する', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
     writeApiPackageJson(cwd, '{broken json');
     const { exec } = newRecordingExec();
@@ -175,7 +206,7 @@ describe('runVerify', () => {
   });
 
   it('apps/api の package.json に openapi:check が無い場合は openapi チェックを失敗として記録する', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
     writeApiPackageJson(cwd, JSON.stringify({ scripts: { build: 'tsc' } }));
     const { calls, exec } = newRecordingExec();

@@ -8,11 +8,10 @@ import {
 } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import { runLint } from './lint.js';
-import { runExec } from './runner.js';
+import { parseExecParams, runExec } from './runner.js';
 import {
   CheckNameSchema,
   CheckResultSchema,
-  ExecParamsSchema,
   type CheckResult,
   type DirectoryPath,
   type ExecRunner,
@@ -24,6 +23,7 @@ import {
   type PackageScriptsError,
   type ScriptCommand,
   type VerifyDeps,
+  type VerifyError,
   type VerifyReport,
 } from './verify.type.js';
 
@@ -71,6 +71,7 @@ const newSetupFailedCheck = (
   message: string,
 ): Result<CheckResult, InvalidArgumentError> =>
   validate(CheckResultSchema, {
+    status: 'failed',
     name,
     ok: false,
     durationMs: 0,
@@ -86,10 +87,10 @@ const runScriptCheck = (params: {
   readonly args: readonly string[];
   readonly relativePath: string;
   readonly script: Result<ScriptCommand, PackageScriptsError>;
-}): ResultAsync<CheckResult, InvalidArgumentError> =>
+}): ResultAsync<CheckResult, VerifyError> =>
   params.script.match(
     () =>
-      validate(ExecParamsSchema, {
+      parseExecParams({
         name: params.name,
         command: 'pnpm',
         args: params.args,
@@ -107,7 +108,7 @@ const prefixLintCheck = (check: CheckResult): Result<CheckResult, InvalidArgumen
 const runOpenApiCheck = (
   exec: ExecRunner,
   cwd: DirectoryPath,
-): ResultAsync<readonly CheckResult[], InvalidArgumentError> =>
+): ResultAsync<readonly CheckResult[], VerifyError> =>
   existsSync(join(cwd, API_PACKAGE_JSON))
     ? runScriptCheck({
         exec,
@@ -126,11 +127,11 @@ const runOpenApiCheck = (
 export const runVerify = (
   rawOptions: { readonly cwd: string },
   deps: VerifyDeps = {},
-): ResultAsync<VerifyReport, InvalidArgumentError> =>
+): ResultAsync<VerifyReport, VerifyError> =>
   validate(VerifyOptionsSchema, rawOptions).asyncAndThen(({ cwd }) => {
     const exec = deps.exec ?? runExec;
     const rootScripts = readPackageScripts(cwd, ROOT_PACKAGE_JSON);
-    const runRootScript = (name: string): ResultAsync<CheckResult, InvalidArgumentError> =>
+    const runRootScript = (name: string): ResultAsync<CheckResult, VerifyError> =>
       runScriptCheck({
         exec,
         cwd,
