@@ -1,0 +1,210 @@
+import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
+import { isTypeFile, normalizeFilename } from '../ast.js';
+import { createRule } from '../create-rule.js';
+
+const TEST_FILE_PATTERN = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/;
+
+const ARRAY_TYPE_NAMES: ReadonlySet<string> = new Set(['Array', 'ReadonlyArray']);
+
+const MAX_ALIAS_DEPTH = 5;
+
+const isBooleanLike = (typeNode: TSESTree.TypeNode): boolean =>
+  typeNode.type === AST_NODE_TYPES.TSBooleanKeyword ||
+  (typeNode.type === AST_NODE_TYPES.TSLiteralType &&
+    typeNode.literal.type === AST_NODE_TYPES.Literal &&
+    typeof typeNode.literal.value === 'boolean');
+
+const isNullishType = (typeNode: TSESTree.TypeNode): boolean =>
+  typeNode.type === AST_NODE_TYPES.TSUndefinedKeyword ||
+  typeNode.type === AST_NODE_TYPES.TSNullKeyword;
+
+const isBooleanType = (typeNode: TSESTree.TypeNode): boolean => {
+  if (typeNode.type === AST_NODE_TYPES.TSUnionType) {
+    return (
+      typeNode.types.some(isBooleanLike) &&
+      typeNode.types.every((member) => isBooleanLike(member) || isNullishType(member))
+    );
+  }
+  return isBooleanLike(typeNode);
+};
+
+const isBooleanArrayType = (typeNode: TSESTree.TypeNode): boolean => {
+  if (typeNode.type === AST_NODE_TYPES.TSArrayType) {
+    return isBooleanType(typeNode.elementType);
+  }
+  if (typeNode.type === AST_NODE_TYPES.TSTypeOperator && typeNode.operator === 'readonly') {
+    return typeNode.typeAnnotation !== undefined && isBooleanArrayType(typeNode.typeAnnotation);
+  }
+  if (
+    typeNode.type === AST_NODE_TYPES.TSTypeReference &&
+    typeNode.typeName.type === AST_NODE_TYPES.Identifier &&
+    ARRAY_TYPE_NAMES.has(typeNode.typeName.name)
+  ) {
+    const [elementType] = typeNode.typeArguments?.params ?? [];
+    return elementType !== undefined && isBooleanType(elementType);
+  }
+  return false;
+};
+
+const isBooleanLiteral = (node: TSESTree.Node): boolean =>
+  node.type === AST_NODE_TYPES.Literal && typeof node.value === 'boolean';
+
+const readBooleanParamName = (param: TSESTree.Parameter): string | null => {
+  if (param.type === AST_NODE_TYPES.Identifier) {
+    const annotation = param.typeAnnotation?.typeAnnotation;
+    return annotation !== undefined && isBooleanType(annotation) ? param.name : null;
+  }
+  if (param.type === AST_NODE_TYPES.AssignmentPattern) {
+    if (param.left.type !== AST_NODE_TYPES.Identifier) {
+      return null;
+    }
+    const annotation = param.left.typeAnnotation?.typeAnnotation;
+    const isBoolean =
+      annotation === undefined ? isBooleanLiteral(param.right) : isBooleanType(annotation);
+    return isBoolean ? param.left.name : null;
+  }
+  if (param.type === AST_NODE_TYPES.RestElement) {
+    const annotation = param.typeAnnotation?.typeAnnotation;
+    return param.argument.type === AST_NODE_TYPES.Identifier &&
+      annotation !== undefined &&
+      isBooleanArrayType(annotation)
+      ? param.argument.name
+      : null;
+  }
+  return null;
+};
+
+export const noBooleanPositionalParamsRule = createRule({
+  name: 'no-boolean-positional-params',
+  meta: {
+    type: 'suggestion',
+    docs: {
+      description:
+        'Disallow positional boolean parameters on exported functions and on function types in *.type.* files',
+    },
+    schema: [],
+    messages: {
+      noBooleanPositionalParam:
+        '真偽値の位置引数 "{{name}}" は禁止です。f(true, false) のような呼び出しは意味が読み取れず、引数の順序を取り違えても型で検出できません。{ readonly {{name}}: boolean } のような名前付きオプションオブジェクトで受け取るか、kind タグ付きの判別共用体で状態を表してください。',
+    },
+  },
+  create(context) {
+    const filename = normalizeFilename(context.filename);
+    if (TEST_FILE_PATTERN.test(filename)) {
+      return {};
+    }
+
+    const reported = new Set<TSESTree.Node>();
+
+    const checkParams = (params: readonly TSESTree.Parameter[]): void => {
+      for (const param of params) {
+        const name = readBooleanParamName(param);
+        if (name === null || reported.has(param)) {
+          continue;
+        }
+        reported.add(param);
+        context.report({ node: param, messageId: 'noBooleanPositionalParam', data: { name } });
+      }
+    };
+
+    const checkDeclaratorType = (declarator: TSESTree.Node | undefined): void => {
+      if (declarator?.type !== AST_NODE_TYPES.VariableDeclarator) {
+        return;
+      }
+      const declaredType = declarator.id.typeAnnotation?.typeAnnotation;
+      if (declaredType?.type === AST_NODE_TYPES.TSFunctionType) {
+        checkParams(declaredType.params);
+      }
+    };
+
+    const checkExportedValue = (node: TSESTree.Node | null | undefined, depth: number): void => {
+      if (!node) {
+        return;
+      }
+      if (
+        node.type === AST_NODE_TYPES.ArrowFunctionExpression ||
+        node.type === AST_NODE_TYPES.FunctionExpression ||
+        node.type === AST_NODE_TYPES.FunctionDeclaration ||
+        node.type === AST_NODE_TYPES.TSDeclareFunction
+      ) {
+        checkParams(node.params);
+        return;
+      }
+      if (node.type === AST_NODE_TYPES.TSSatisfiesExpression) {
+        checkExportedValue(node.expression, depth);
+        return;
+      }
+      if (node.type !== AST_NODE_TYPES.Identifier || depth >= MAX_ALIAS_DEPTH) {
+        return;
+      }
+      const variable = ASTUtils.findVariable(context.sourceCode.getScope(node), node);
+      for (const definition of variable?.defs ?? []) {
+        if (definition.node.type === AST_NODE_TYPES.VariableDeclarator) {
+          checkDeclaratorType(definition.node);
+          checkExportedValue(definition.node.init, depth + 1);
+        } else {
+          checkExportedValue(definition.node, depth + 1);
+        }
+      }
+    };
+
+    const exportVisitors = {
+      ExportNamedDeclaration(node: TSESTree.ExportNamedDeclaration): void {
+        if (node.exportKind === 'type') {
+          return;
+        }
+        const declaration = node.declaration;
+        if (
+          declaration?.type === AST_NODE_TYPES.FunctionDeclaration ||
+          declaration?.type === AST_NODE_TYPES.TSDeclareFunction
+        ) {
+          checkParams(declaration.params);
+        }
+        if (declaration?.type === AST_NODE_TYPES.VariableDeclaration) {
+          for (const declarator of declaration.declarations) {
+            checkDeclaratorType(declarator);
+            checkExportedValue(declarator.init, 0);
+          }
+        }
+        if (node.source !== null) {
+          return;
+        }
+        for (const specifier of node.specifiers) {
+          if (
+            specifier.exportKind !== 'type' &&
+            specifier.local.type === AST_NODE_TYPES.Identifier
+          ) {
+            checkExportedValue(specifier.local, 0);
+          }
+        }
+      },
+      ExportDefaultDeclaration(node: TSESTree.ExportDefaultDeclaration): void {
+        checkExportedValue(node.declaration, 0);
+      },
+    };
+
+    if (!isTypeFile(filename)) {
+      return exportVisitors;
+    }
+
+    const checkSignature = (
+      node:
+        | TSESTree.TSFunctionType
+        | TSESTree.TSConstructorType
+        | TSESTree.TSMethodSignature
+        | TSESTree.TSCallSignatureDeclaration
+        | TSESTree.TSConstructSignatureDeclaration,
+    ): void => {
+      checkParams(node.params);
+    };
+
+    return {
+      ...exportVisitors,
+      TSFunctionType: checkSignature,
+      TSConstructorType: checkSignature,
+      TSMethodSignature: checkSignature,
+      TSCallSignatureDeclaration: checkSignature,
+      TSConstructSignatureDeclaration: checkSignature,
+    };
+  },
+});
