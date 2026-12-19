@@ -9,11 +9,6 @@ import plugin, { configs, rules } from './index.js';
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const rulesDir = join(currentDir, 'rules');
 
-const PENDING_ARCH_RULES: ReadonlySet<string> = new Set([
-  'api-directory-structure',
-  'web-directory-structure',
-]);
-
 const listRuleFiles = (): readonly string[] =>
   readdirSync(rulesDir)
     .filter(
@@ -21,7 +16,6 @@ const listRuleFiles = (): readonly string[] =>
         entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.type.ts'),
     )
     .map((entry) => entry.replace(/\.ts$/, ''))
-    .filter((name) => !PENDING_ARCH_RULES.has(name))
     .sort();
 
 describe('@keel/eslint-plugin', () => {
@@ -50,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(13);
-    expect(strictKeys.size).toBe(21);
+    expect(recommendedKeys.size).toBe(16);
+    expect(strictKeys.size).toBe(24);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -65,7 +59,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(34);
+    expect(severities).toHaveLength(40);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -95,7 +89,7 @@ describe('@keel/eslint-plugin', () => {
   ])('外部のパーサ設定なしで strict プリセット単体が %s を解析できる', (fileName, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
     const messages = linter.verify(code, [configs.strict], {
-      filename: `/repo/apps/api/src/${fileName}`,
+      filename: `/repo/apps/api/src/domain/${fileName}`,
     });
 
     expect(messages).toEqual([]);
@@ -149,6 +143,26 @@ describe('@keel/eslint-plugin', () => {
     expect(ruleIds.has('@keel/no-zod-parse')).toBe(true);
     expect(ruleIds.has('@keel/no-swallowed-result')).toBe(true);
     expect(ruleIds.has('@keel/static-api-route')).toBe(true);
+    expect(ruleIds.has('@keel/web-directory-structure')).toBe(true);
+
+    const apiStructureMessages = linter.verify('export const x = 1;\n', [configs.recommended], {
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+    });
+    expect(
+      apiStructureMessages.some((message) => message.ruleId === '@keel/api-directory-structure'),
+    ).toBe(true);
+
+    const ormRepoMessages = linter.verify(
+      'export const createDrizzleClientRepository = () => ({});\n',
+      [configs.recommended],
+      {
+        filename:
+          '/repo/apps/api/src/adapter/infrastructure/db/repositories/drizzle-client-repository.ts',
+      },
+    );
+    expect(
+      ormRepoMessages.filter((message) => message.ruleId === '@keel/no-orm-name-in-db-repository'),
+    ).toHaveLength(2);
   });
 
   it('strict プリセットを ESLint クラスに渡すと型分離と命名規約の違反も報告される', async () => {
