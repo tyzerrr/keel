@@ -35,7 +35,13 @@ const isPathModuleDefinition = (definition: TSESLint.Scope.Definition): boolean 
   );
 };
 
+const isUnshadowedRequire = (scope: TSESLint.Scope.Scope): boolean =>
+  (ASTUtils.findVariable(scope, 'require')?.defs.length ?? 0) === 0;
+
 const isBuiltinParseOwner = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
+  if (node.type === AST_NODE_TYPES.CallExpression) {
+    return isRequireOfPathModule(node) && isUnshadowedRequire(scope);
+  }
   if (node.type === AST_NODE_TYPES.Identifier) {
     const variable = ASTUtils.findVariable(scope, node.name);
     const definitions = variable?.defs ?? [];
@@ -113,11 +119,12 @@ const findNearestFunction = (node: TSESTree.Node | undefined): TSESTree.Node | u
 
 const isConstructorFunction = (node: TSESTree.Node | undefined): boolean => {
   if (node?.type === AST_NODE_TYPES.FunctionDeclaration) {
-    return CONSTRUCTOR_NAME_PATTERN.test(node.id?.name ?? '');
+    return !node.async && CONSTRUCTOR_NAME_PATTERN.test(node.id?.name ?? '');
   }
   if (
-    node?.type !== AST_NODE_TYPES.ArrowFunctionExpression &&
-    node?.type !== AST_NODE_TYPES.FunctionExpression
+    (node?.type !== AST_NODE_TYPES.ArrowFunctionExpression &&
+      node?.type !== AST_NODE_TYPES.FunctionExpression) ||
+    node.async
   ) {
     return false;
   }
@@ -168,7 +175,7 @@ export const noZodParseRule = createRule({
     schema: [],
     messages: {
       noZodParse:
-        'Zod の .parse(...) は検証失敗時に例外を投げるため禁止です。外部入力は validate(schema, value) または .safeParse(...) で Result として扱ってください。失敗しないブランド値の生成は newXxx 関数の直下、または静的リテラルを渡すトップレベル const でのみ .parse を使えます。',
+        'Zod の .parse(...) は検証失敗時に例外を投げるため禁止です。外部入力は validate(schema, value) または .safeParse(...) で Result として扱ってください。失敗しないブランド値の生成は async でない newXxx 関数の直下、または静的リテラルを渡すトップレベル const でのみ .parse を使えます。',
       noZodParseAsync:
         'Zod の .parseAsync(...) は検証失敗時に reject されるため禁止です。.safeParseAsync(...) の結果を Result に変換して扱ってください。',
       noUnboundZodParse:

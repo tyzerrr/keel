@@ -100,6 +100,16 @@ ruleTester.run('no-zod-parse', noZodParseRule, {
       code: "const path = require('node:path'); module.exports = (p) => path.parse(p);",
     },
     {
+      name: 'require した node:path / path の parse を直接呼ぶのは許可される',
+      filename: '/repo/packages/cli/scripts/build.cjs',
+      code: "module.exports = (p) => [require('node:path').parse(p), require('path').parse(p), require('node:path').posix.parse(p), require('path')['win32'].parse(p)];",
+    },
+    {
+      name: 'require した node:path / path から parse を分割代入で取り出すのは許可される',
+      filename: '/repo/packages/cli/scripts/build.cjs',
+      code: "const { parse } = require('node:path'); const { parse: parsePath } = require('path'); module.exports = (p) => [parse(p), parsePath(p)];",
+    },
+    {
       name: 'safeParse / safeParseAsync と validate は許可される',
       filename,
       code: 'export const read = async (raw: unknown) => [InvoiceSchema.safeParse(raw), await InvoiceSchema.safeParseAsync(raw), validate(InvoiceSchema, raw)];',
@@ -293,6 +303,45 @@ ruleTester.run('no-zod-parse', noZodParseRule, {
       filename,
       code: "import path from 'node:path'; export const read = (raw: unknown) => path.schema.parse(raw);",
       errors: [{ messageId: 'noZodParse' }],
+    },
+    {
+      name: 'new から始まる async 関数宣言での parse は reject された Promise になるためエラーになる',
+      filename,
+      code: 'export async function newInvoiceId(raw: string) { return InvoiceIdSchema.parse(raw); }',
+      errors: [{ messageId: 'noZodParse' }],
+    },
+    {
+      name: 'new から始まる async アロー関数・関数式での parse はエラーになる',
+      filename,
+      code: 'const newFoo = async (x: string) => FooSchema.parse(x); export const newBar = async function (x: string) { return BarSchema.parse(x); }; export const newBaz = (async (n: number) => BazSchema.parse(n)) satisfies (n: number) => Promise<unknown>;',
+      errors: [
+        { messageId: 'noZodParse' },
+        { messageId: 'noZodParse' },
+        { messageId: 'noZodParse' },
+      ],
+    },
+    {
+      name: 'node:path / path 以外を require した parse はエラーになる',
+      filename: '/repo/packages/cli/scripts/build.cjs',
+      code: "module.exports = (raw) => [require('./schema.cjs').parse(raw), require('zod').parse(raw), require(name).parse(raw), require('node:path', 'x').parse(raw)];",
+      errors: [
+        { messageId: 'noZodParse' },
+        { messageId: 'noZodParse' },
+        { messageId: 'noZodParse' },
+        { messageId: 'noZodParse' },
+      ],
+    },
+    {
+      name: 'node:path 以外を require して parse を分割代入するとエラーになる',
+      filename: '/repo/packages/cli/scripts/build.cjs',
+      code: "const { parse } = require('./schema.cjs'); const { parseAsync } = require('zod');",
+      errors: [{ messageId: 'noUnboundZodParse' }, { messageId: 'noZodParseAsync' }],
+    },
+    {
+      name: 'require をローカルで上書きした場合の parse はエラーになる',
+      filename: '/repo/packages/cli/scripts/build.cjs',
+      code: "const require = () => FooSchema; module.exports = (raw) => require('node:path').parse(raw); const { parse } = require('path');",
+      errors: [{ messageId: 'noZodParse' }, { messageId: 'noUnboundZodParse' }],
     },
     {
       name: '.ts 以外の拡張子の本番コードも対象になる',
