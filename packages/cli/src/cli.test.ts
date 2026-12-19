@@ -128,7 +128,7 @@ describe('runCli', () => {
     if (parsed.success) {
       expect(parsed.data.command).toBe('lint');
       expect(parsed.data.ok).toBe(true);
-      expect(parsed.data.cwd).toBe(cwd);
+      expect(stdout).not.toContain(cwd);
     }
     expect(calls[0]?.args).toEqual(['format', '--write', '.']);
   });
