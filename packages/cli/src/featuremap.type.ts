@@ -125,6 +125,11 @@ export const ExtractedRouteEntrySchema = z
 
 export type ExtractedRouteEntry = z.infer<typeof ExtractedRouteEntrySchema>;
 
+export type ExtractedSources = {
+  readonly allApis: readonly FeatureApiEndpoint[];
+  readonly routeEntries: readonly ExtractedRouteEntry[];
+};
+
 export const ApiRouteDefinitionSchema = z
   .object({
     method: HttpMethodSchema,
