@@ -39,6 +39,21 @@ ruleTester.run('no-comments', noCommentsRule, {
       filename: '/repo/apps/api/src/url.ts',
       code: "export const endpoint = 'https://example.com/*test*/';",
     },
+    {
+      name: '型宣言ファイル先頭の types 参照ディレクティブは許可される',
+      filename: '/repo/apps/web/src/env.d.ts',
+      code: '/// <reference types="vite/client" />\ninterface ImportMetaEnv {\n  readonly VITE_API_URL: string;\n}',
+    },
+    {
+      name: '型宣言ファイル先頭の lib 参照ディレクティブは許可される',
+      filename: '/repo/apps/web/src/env.d.mts',
+      code: "/// <reference lib='dom' />\n/// <reference types=\"vite/client\" />\nexport {};",
+    },
+    {
+      name: '文を含まない型宣言ファイルの types 参照ディレクティブは許可される',
+      filename: 'C:\\repo\\apps\\web\\src\\vite-env.d.ts',
+      code: '/// <reference types="vite/client" />',
+    },
   ],
   invalid: [
     {
@@ -93,6 +108,42 @@ ruleTester.run('no-comments', noCommentsRule, {
       name: 'JSX 内のブロックコメントはエラーになる',
       filename: '/repo/apps/web/src/features/invoice/View.tsx',
       code: 'export const View = () => <div>{/* hidden comment */}</div>;',
+      errors: [{ messageId: 'noComments', line: 1 }],
+    },
+    {
+      name: '型宣言ファイルでも path 参照ディレクティブはエラーになる',
+      filename: '/repo/apps/web/src/env.d.ts',
+      code: '/// <reference path="./other.d.ts" />\nexport {};',
+      errors: [{ messageId: 'noComments', line: 1 }],
+    },
+    {
+      name: '型宣言ファイルでも通常の行コメントはエラーになる',
+      filename: '/repo/apps/web/src/env.d.ts',
+      code: '/// <reference types="vite/client" />\n// note\nexport {};',
+      errors: [{ messageId: 'noComments', line: 2 }],
+    },
+    {
+      name: '型宣言ファイルでも最初の文より後の types 参照ディレクティブはエラーになる',
+      filename: '/repo/apps/web/src/env.d.ts',
+      code: 'export {};\n/// <reference types="vite/client" />',
+      errors: [{ messageId: 'noComments', line: 2 }],
+    },
+    {
+      name: '型宣言ファイルでもブロックコメント形式の参照ディレクティブはエラーになる',
+      filename: '/repo/apps/web/src/env.d.ts',
+      code: '/* <reference types="vite/client" /> */\nexport {};',
+      errors: [{ messageId: 'noComments', line: 1 }],
+    },
+    {
+      name: '通常ファイルの types 参照ディレクティブはエラーになる',
+      filename: '/repo/apps/web/src/main.ts',
+      code: '/// <reference types="vite/client" />\nexport const answer = 42;',
+      errors: [{ messageId: 'noComments', line: 1 }],
+    },
+    {
+      name: '参照ディレクティブの後ろに説明を続けた行はエラーになる',
+      filename: '/repo/apps/web/src/env.d.ts',
+      code: '/// <reference types="vite/client" /> vite types\nexport {};',
       errors: [{ messageId: 'noComments', line: 1 }],
     },
   ],
