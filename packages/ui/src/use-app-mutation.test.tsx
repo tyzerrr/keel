@@ -190,6 +190,39 @@ describe('useAppMutation', () => {
     expect(screen.getByTestId('field-count').textContent).toBe('0');
   });
 
+  it('NetworkError を返したとき接続確認を促す日本語メッセージをエラートーストに表示する', async () => {
+    const user = userEvent.setup();
+    const onError = vi.fn();
+    const networkError: ApiError = { kind: 'NetworkError' };
+
+    const Harness = () => {
+      const mutation = useAppMutation<string>({
+        mutationFn: () => errAsync(networkError),
+        onError,
+      });
+
+      return (
+        <div>
+          <button type="button" onClick={() => mutation.mutate()}>
+            送信
+          </button>
+          <span data-testid="field-count">{mutation.fieldErrors.size}</span>
+        </div>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    await user.click(screen.getByRole('button', { name: '送信' }));
+
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(networkError, undefined);
+    });
+    expect(screen.getByTestId('keel.toast.error').textContent).toBe(
+      'ネットワークに接続できませんでした。接続を確認して再度お試しください。',
+    );
+    expect(screen.getByTestId('field-count').textContent).toBe('0');
+  });
+
   it('新しいミューテーション開始時に前回の fieldErrors をクリアし state を pending から success へ遷移させる', async () => {
     const user = userEvent.setup();
     const apiError = makeValidationError();

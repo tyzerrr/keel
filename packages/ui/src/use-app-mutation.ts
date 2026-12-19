@@ -16,6 +16,9 @@ import {
 const UNEXPECTED_RESPONSE_MESSAGE =
   '通信エラーが発生しました。時間をおいて再度お試しください。';
 
+const NETWORK_ERROR_MESSAGE =
+  'ネットワークに接続できませんでした。接続を確認して再度お試しください。';
+
 const INITIAL_REQUEST_SEQ = MutationRequestSeqSchema.parse(0);
 
 const newEmptyFieldErrorMap = (): FieldErrorMap => new Map<string, ApiErrorMessage>();
@@ -26,6 +29,8 @@ const errorToastMessageOf = (error: ApiError): string => {
       return error.message;
     case 'UnexpectedResponse':
       return UNEXPECTED_RESPONSE_MESSAGE;
+    case 'NetworkError':
+      return NETWORK_ERROR_MESSAGE;
   }
 };
 
