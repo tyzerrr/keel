@@ -1,5 +1,6 @@
 import {
   and,
+  asc,
   count as drizzleCount,
   eq,
   getTableColumns,
@@ -98,18 +99,16 @@ export const createScopedRepo = <
   const findMany: ScopedRepo<ScopedRepoRow<TTable>>['findMany'] = (options?: FindManyOptions) => {
     const pagination = options?.pagination ?? DEFAULT_PAGINATION;
     const offset = getPaginationOffset(pagination);
-    const baseQuery = db
+    const orderKeys = [...(options?.orderBy ?? []), asc(table.id)];
+    const query = db
       .select(columns)
       .from(baseTable)
       .$dynamic()
-      .where(scopedWhere(options?.where));
-    const orderedQuery =
-      options?.orderBy !== undefined && options.orderBy.length > 0
-        ? baseQuery.orderBy(...options.orderBy)
-        : baseQuery;
+      .where(scopedWhere(options?.where))
+      .orderBy(...orderKeys);
 
     return ResultAsync.fromPromise(
-      orderedQuery.limit(pagination.limit).offset(offset),
+      query.limit(pagination.limit).offset(offset),
       mapDatabaseError,
     );
   };

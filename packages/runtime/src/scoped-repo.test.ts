@@ -7,6 +7,7 @@ import { parseTenantId, parseUserId } from './auth-context.js';
 import type { AuthContext } from './auth-context.type.js';
 import { newInternalError, newNotFoundError, newUnavailableError } from './errors.js';
 import { parsePaginationQuery } from './pagination.js';
+import { DEFAULT_PAGE_LIMIT } from './pagination.type.js';
 import { createScopedRepo, mapDatabaseError } from './scoped-repo.js';
 import { keelBaseColumns, parseRecordId } from './table.js';
 import type { RecordId, RecordVersion } from './table.type.js';
@@ -230,6 +231,69 @@ describe('createScopedRepo (読み取り)', () => {
       )._unsafeUnwrap();
 
       expect(rows.map((row) => row.id)).toEqual([ID_TENANT_A_1]);
+    });
+  });
+
+  describe('findMany (ページ境界)', () => {
+    const BULK_ROW_COUNT = 25;
+    const bulkIds = Array.from(
+      { length: BULK_ROW_COUNT },
+      (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    );
+
+    beforeEach(async () => {
+      const values = [...bulkIds]
+        .reverse()
+        .map((id) => `('${id}', 'tenant_c', 1, 'Bulk', 500, NULL)`)
+        .join(',\n');
+      await client.exec(
+        `INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES ${values};`,
+      );
+    });
+
+    it('pagination を省略すると既定の 20 件だけを返し、count は全件を返す', async () => {
+      const db = drizzle(client);
+      const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
+
+      const rows = (await repoC.findMany())._unsafeUnwrap();
+      const total = (await repoC.count())._unsafeUnwrap();
+
+      expect(rows).toHaveLength(DEFAULT_PAGE_LIMIT);
+      expect(total).toBe(BULK_ROW_COUNT);
+    });
+
+    it('orderBy のキーが同値でも主キーで決定的に並び、ページ間で重複や欠落がない', async () => {
+      const db = drizzle(client);
+      const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
+      const orderBy = [asc(invoicesTable.amount)];
+
+      const page1 = (
+        await repoC.findMany({
+          orderBy,
+          pagination: parsePaginationQuery({ page: 1, limit: 20 })._unsafeUnwrap(),
+        })
+      )._unsafeUnwrap();
+      const page2 = (
+        await repoC.findMany({
+          orderBy,
+          pagination: parsePaginationQuery({ page: 2, limit: 20 })._unsafeUnwrap(),
+        })
+      )._unsafeUnwrap();
+
+      expect([...page1, ...page2].map((row) => row.id)).toEqual(bulkIds);
+    });
+
+    it('orderBy を省略しても主キー順で決定的に並ぶ', async () => {
+      const db = drizzle(client);
+      const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
+
+      const rows = (
+        await repoC.findMany({
+          pagination: parsePaginationQuery({ page: 1, limit: 100 })._unsafeUnwrap(),
+        })
+      )._unsafeUnwrap();
+
+      expect(rows.map((row) => row.id)).toEqual(bulkIds);
     });
   });
 
