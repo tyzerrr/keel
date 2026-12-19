@@ -75,15 +75,24 @@ export default defineConfig(
     },
   },
   {
-    files: ['packages/runtime/src/scoped-repo.ts'],
+    files: ['packages/runtime/src/scoped-repo.ts', 'packages/runtime/src/scoped-repo.test.ts'],
     rules: {
-      '@keel/no-raw-db': ['error', { allow: ['packages/runtime/src/scoped-repo.ts'] }],
+      '@keel/no-raw-db': [
+        'error',
+        { allow: ['packages/runtime/src/scoped-repo.ts', 'packages/runtime/src/scoped-repo.test.ts'] },
+      ],
     },
   },
   {
     files: ['packages/runtime/src/http-error.ts'],
     rules: {
       '@keel/no-to-prefix-functions': ['error', { allow: ['toHttpResponse'] }],
+    },
+  },
+  {
+    files: ['packages/e2e/src/keel-test.test.ts'],
+    rules: {
+      '@keel/no-to-prefix-functions': 'off',
     },
   },
   {
