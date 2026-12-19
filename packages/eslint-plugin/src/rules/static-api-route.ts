@@ -53,6 +53,22 @@ const isOpenApiImport = (node: TSESTree.Node | undefined): boolean =>
     node?.type === AST_NODE_TYPES.ImportNamespaceSpecifier) &&
   node.parent.source?.value === OPENAPI_MODULE;
 
+const isForeignImportBinding = (
+  node: TSESTree.Node | null,
+  scope: TSESLint.Scope.Scope,
+): boolean => {
+  if (node?.type !== AST_NODE_TYPES.Identifier) {
+    return false;
+  }
+  const definitionNode = findDefinitionNode(node, scope);
+  return (
+    (definitionNode?.type === AST_NODE_TYPES.ImportSpecifier ||
+      definitionNode?.type === AST_NODE_TYPES.ImportNamespaceSpecifier ||
+      definitionNode?.type === AST_NODE_TYPES.ImportDefaultSpecifier) &&
+    definitionNode.parent.source?.value !== OPENAPI_MODULE
+  );
+};
+
 const isCreateRouteReference = (
   node: TSESTree.Node | null,
   scope: TSESLint.Scope.Scope,
@@ -150,9 +166,7 @@ const isStaticRolesArray = (node: TSESTree.Node | null | undefined): boolean => 
 
 const isOpenApiRegistration = (call: TSESTree.CallExpression): boolean =>
   call.callee.type === AST_NODE_TYPES.MemberExpression &&
-  !call.callee.computed &&
-  call.callee.property.type === AST_NODE_TYPES.Identifier &&
-  call.callee.property.name === OPENAPI_METHOD &&
+  readMemberPropertyName(call.callee) === OPENAPI_METHOD &&
   call.arguments.length >= 2 &&
   readUnwrappedStaticString(call.arguments[0]) === null;
 
@@ -258,9 +272,13 @@ export const staticApiRouteRule = createRule({
         if (node.id.type !== AST_NODE_TYPES.ObjectPattern) {
           return;
         }
+        const isForeignSource = isForeignImportBinding(unwrapSatisfies(node.init), scope);
         node.id.properties.forEach((property) => {
           const keyName =
             property.type === AST_NODE_TYPES.Property ? readPropertyKeyName(property) : null;
+          if (keyName === CREATE_ROUTE && isForeignSource) {
+            return;
+          }
           if (keyName !== null && TRACKED_NAMES.has(keyName)) {
             context.report({
               node: property,

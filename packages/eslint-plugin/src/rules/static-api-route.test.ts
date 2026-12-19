@@ -63,6 +63,11 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
       code: 'const createRoute = (options: object) => options; export const route = createRoute(options);',
     },
     {
+      name: '@hono/zod-openapi 以外の import から分割代入した createRoute は対象外',
+      filename,
+      code: "import * as Router from '@tanstack/react-router'; import RouterDefault from '@tanstack/react-router'; import { routing } from '@tanstack/react-router'; const { createRoute } = Router; const { createRoute: cr } = RouterDefault; const { createRoute: cr2 } = routing;",
+    },
+    {
       name: 'app.openapi のルート引数側に書いた createRoute と requireRole は許可される',
       filename,
       code: `${imports} app.openapi(createRoute({ method: 'get', path: '/api/a', middleware: [requireRole(['admin'])] }), (c) => c.json({}));`,
@@ -222,6 +227,12 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
       ],
     },
     {
+      name: "ブラケット記法の app['openapi'] の引数に requireRole を渡してもエラーになる",
+      filename,
+      code: `${imports} app['openapi'](listRoute, requireRole(['admin']), handler); app[\`openapi\`](listRoute, requireRole(['viewer']), handler);`,
+      errors: [{ messageId: 'requireRoleInOpenapi' }, { messageId: 'requireRoleInOpenapi' }],
+    },
+    {
       name: 'app.openapi の引数で requireRole に動的な配列を渡すと両方報告される',
       filename,
       code: `${imports} app.openapi(listRoute, requireRole(ROLES), handler);`,
@@ -236,6 +247,15 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
         { messageId: 'aliasedReference', data: { name: 'createRoute' } },
         { messageId: 'aliasedReference', data: { name: 'requireRole' } },
         { messageId: 'aliasedReference', data: { name: 'requireRole' } },
+      ],
+    },
+    {
+      name: '@hono/zod-openapi の名前空間 import から分割代入した createRoute はエラーになる',
+      filename,
+      code: "import * as HonoOpenApi from '@hono/zod-openapi'; const { createRoute } = HonoOpenApi; const { createRoute: cr } = HonoOpenApi satisfies object;",
+      errors: [
+        { messageId: 'aliasedReference', data: { name: 'createRoute' } },
+        { messageId: 'aliasedReference', data: { name: 'createRoute' } },
       ],
     },
     {
