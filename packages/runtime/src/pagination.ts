@@ -1,0 +1,51 @@
+import type { Result } from 'neverthrow';
+import { z } from 'zod';
+import type { InvalidArgumentError } from './errors.type.js';
+import {
+  PaginationMetaSchema,
+  PaginationOffsetSchema,
+  PaginationQuerySchema,
+  TotalCountSchema,
+  TotalPagesSchema,
+  type PaginatedResponse,
+  type PaginatedResponseSchema,
+  type PaginationOffset,
+  type PaginationQuery,
+  type TotalCount,
+} from './pagination.type.js';
+import { validate } from './validate.js';
+
+export const parsePaginationQuery = (input: unknown): Result<PaginationQuery, InvalidArgumentError> =>
+  validate(PaginationQuerySchema, input);
+
+export const parseTotalCount = (value: number): Result<TotalCount, InvalidArgumentError> =>
+  validate(TotalCountSchema, value);
+
+export const getPaginationOffset = (query: PaginationQuery): PaginationOffset =>
+  PaginationOffsetSchema.parse((query.page - 1) * query.limit);
+
+export const buildPaginatedResponse = <T>(params: {
+  readonly items: readonly T[];
+  readonly query: PaginationQuery;
+  readonly total: TotalCount;
+}): PaginatedResponse<T> => ({
+  items: params.items,
+  pagination: {
+    page: params.query.page,
+    limit: params.query.limit,
+    total: params.total,
+    totalPages: TotalPagesSchema.parse(
+      params.total === 0 ? 0 : Math.ceil(params.total / params.query.limit),
+    ),
+  },
+});
+
+export const createPaginatedResponseSchema = <T extends z.ZodTypeAny>(
+  itemSchema: T,
+): PaginatedResponseSchema<T> =>
+  z
+    .object({
+      items: z.array(itemSchema).readonly(),
+      pagination: PaginationMetaSchema,
+    })
+    .readonly();
