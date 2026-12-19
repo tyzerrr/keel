@@ -1,4 +1,11 @@
-import { ASTUtils, AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
+import {
+  ASTUtils,
+  AST_NODE_TYPES,
+  ESLintUtils,
+  type ParserServices,
+  type TSESLint,
+  type TSESTree,
+} from '@typescript-eslint/utils';
 import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
@@ -25,6 +32,23 @@ const isNonDateLiteral = (expression: TSESTree.Expression): boolean =>
   (expression.type === AST_NODE_TYPES.UnaryExpression &&
     (expression.operator === '-' || expression.operator === '+') &&
     isNonDateLiteral(expression.argument));
+
+const NUMERIC_TYPE_NAMES: ReadonlySet<string> = new Set(['number', 'bigint']);
+
+const isTypedNumericReceiver = (
+  services: ParserServices,
+  expression: TSESTree.Expression,
+): boolean => {
+  if (!services.program) {
+    return false;
+  }
+  const checker = services.program.getTypeChecker();
+  const type = services.getTypeAtLocation(expression);
+  const constituents = type.isUnion() ? type.types : [type];
+  return constituents.every((part) =>
+    NUMERIC_TYPE_NAMES.has(checker.typeToString(checker.getBaseTypeOfLiteralType(part))),
+  );
+};
 
 const readPropertyKeyName = (property: TSESTree.Property): string | null =>
   !property.computed && property.key.type === AST_NODE_TYPES.Identifier
@@ -107,6 +131,7 @@ export const noRawDateFormatRule = createRule({
     if (isExemptDateTimeModule(normalizeFilename(context.filename))) {
       return {};
     }
+    const services = ESLintUtils.getParserServices(context, true);
 
     return {
       MemberExpression(node) {
@@ -115,7 +140,10 @@ export const noRawDateFormatRule = createRule({
           return;
         }
         if (FORBIDDEN_DATE_METHODS.has(property)) {
-          if (property === 'toLocaleString' && isNonDateLiteral(node.object)) {
+          if (
+            property === 'toLocaleString' &&
+            (isNonDateLiteral(node.object) || isTypedNumericReceiver(services, node.object))
+          ) {
             return;
           }
           context.report({

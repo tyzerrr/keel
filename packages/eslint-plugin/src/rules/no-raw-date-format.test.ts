@@ -169,3 +169,55 @@ ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
     },
   ],
 });
+
+const typedRuleTester = new RuleTester({
+  languageOptions: {
+    parser: tsParser,
+    ecmaVersion: 2023,
+    sourceType: 'module',
+    parserOptions: {
+      projectService: { allowDefaultProject: ['*.ts'] },
+      tsconfigRootDir: import.meta.dirname,
+    },
+  },
+});
+
+typedRuleTester.run('no-raw-date-format (typed)', noRawDateFormatRule, {
+  valid: [
+    {
+      name: '型情報で number と判定できる変数の toLocaleString は許可される',
+      filename: 'file.ts',
+      code: "const count: number = 12345; const text = count.toLocaleString('ja-JP');",
+    },
+    {
+      name: '型情報で bigint と判定できる変数の toLocaleString は許可される',
+      filename: 'file.ts',
+      code: "const id = 10n; const text = id.toLocaleString('ja-JP');",
+    },
+    {
+      name: '型情報で number と判定できるプロパティの toLocaleString は許可される',
+      filename: 'file.ts',
+      code: "const invoice: { readonly total: number } = { total: 1000 }; const text = invoice.total.toLocaleString('ja-JP');",
+    },
+  ],
+  invalid: [
+    {
+      name: 'Date と number の union の toLocaleString はエラーになる',
+      filename: 'file.ts',
+      code: 'const d: Date | number = new Date(); const s = d.toLocaleString();',
+      errors: [{ messageId: 'noRawDateFormat', data: { method: 'toLocaleString' } }],
+    },
+    {
+      name: '型情報で Date と判定できる変数の toLocaleString はエラーになる',
+      filename: 'file.ts',
+      code: 'const d = new Date(); const s = d.toLocaleString();',
+      errors: [{ messageId: 'noRawDateFormat', data: { method: 'toLocaleString' } }],
+    },
+    {
+      name: 'number 型でも toLocaleString 以外の日時メソッド名はエラーになる',
+      filename: 'file.ts',
+      code: 'const n: number = 1; const { toLocaleDateString } = Date.prototype; const s = toLocaleDateString.call(n);',
+      errors: [{ messageId: 'noRawDateFormat', data: { method: 'toLocaleDateString' } }],
+    },
+  ],
+});
