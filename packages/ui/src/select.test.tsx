@@ -73,7 +73,7 @@ describe('Select', () => {
 
     expect(alert.textContent).toBe('ステータスを選択してください');
     expect(alert.getAttribute('data-testid')).toBe('invoice.status.error');
-    expect(alert.getAttribute('id')).toBeTruthy();
+    expect(alert.id).toBe(`${select.id}-error`);
     expect(select.getAttribute('aria-invalid')).toBe('true');
     expect(select.getAttribute('aria-describedby')).toBe(alert.getAttribute('id'));
     expect(select.className).toContain('keel-field__input--error');
@@ -172,6 +172,7 @@ describe('Select', () => {
       InvoiceStatus | undefined
     >();
     expectTypeOf<SelectProps<InvoiceStatus>['multiple']>().toEqualTypeOf<undefined>();
+    expectTypeOf<SelectProps<InvoiceStatus>['children']>().toEqualTypeOf<undefined>();
     expectTypeOf<SelectProps<InvoiceStatus>['data-testid']>().toEqualTypeOf<undefined>();
     expectTypeOf<
       NonNullable<SelectProps<InvoiceStatus>['onValueChange']>
