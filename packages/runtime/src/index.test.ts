@@ -25,6 +25,7 @@ describe('@keel/runtime public API', () => {
         'ErrorMessageSchema',
         'FieldPathSchema',
         'MAX_PAGE_LIMIT',
+        'MAX_PAGE_NUMBER',
         'MoneySchema',
         'PageLimitSchema',
         'PageNumberSchema',

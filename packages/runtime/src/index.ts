@@ -66,6 +66,7 @@ export {
 export {
   DEFAULT_PAGE_LIMIT,
   MAX_PAGE_LIMIT,
+  MAX_PAGE_NUMBER,
   PageLimitSchema,
   PageNumberSchema,
   PaginationMetaSchema,
@@ -74,6 +75,7 @@ export {
   type PageLimit,
   type PageNumber,
   type PaginatedResponse,
+  type PaginatedResponseSchema,
   type PaginationMeta,
   type PaginationOffset,
   type PaginationQuery,
@@ -86,6 +88,7 @@ export type {
   ScopedInsertValues,
   ScopedRepo,
   ScopedRepoDb,
+  ScopedRepoOptions,
   ScopedRepoRow,
   ScopedUpdateValues,
 } from './scoped-repo.type.js';
@@ -93,6 +96,7 @@ export { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.js';
 export {
   RecordIdSchema,
   RecordVersionSchema,
+  type KeelBaseColumnBuilders,
   type KeelTable,
   type KeelTableColumns,
   type RecordId,
