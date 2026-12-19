@@ -44,7 +44,7 @@ describe('フォーマット・型設定プリセット', () => {
     expect(readJsonFile(join(packageDir, 'tsconfig.json'))).toMatchObject({
       extends: '../../tsconfig.base.json',
       compilerOptions: { noEmit: true },
-      include: ['presets/**/*.ts'],
+      include: ['presets/**/*.ts', 'test/**/*.ts'],
     });
   });
 

@@ -8,31 +8,129 @@ module.exports = {
       to: { circular: true },
     },
     {
-      name: 'api-routes-no-direct-repository',
+      name: 'api-domain-no-outer-layers',
       severity: 'error',
-      comment: 'API routes must call service, never repository directly',
-      from: { path: '^apps/api/src/features/[^/]+/routes\\.ts$' },
-      to: { path: '^apps/api/src/features/[^/]+/repository\\.ts$' },
+      comment: 'domain layer must not depend on usecase, adapter, or app entrypoints',
+      from: { path: '^apps/api/src/domain/' },
+      to: {
+        path: '^apps/api/src/(usecase|adapter|__qa)/|^apps/api/src/(app|index|openapi-check)\\.ts$',
+      },
     },
     {
-      name: 'api-no-cross-feature-repository',
+      name: 'api-core-no-framework-or-orm',
       severity: 'error',
-      comment: 'Cross-feature access in API must go through service.ts, never repository.ts',
-      from: { path: '^apps/api/src/features/([^/]+)/' },
+      comment:
+        'domain and usecase core layers must not depend on HTTP frameworks or database/ORM libraries',
+      from: { path: '^apps/api/src/(domain|usecase/(interfaces|interactors))/' },
       to: {
-        path: '^apps/api/src/features/[^/]+/repository\\.ts$',
-        pathNot: '^apps/api/src/features/$1/',
+        path: '(^|node_modules/)(hono|@hono/[^/]+|drizzle-orm|pg)(/|$)',
       },
+    },
+    {
+      name: 'api-usecase-interfaces-only-domain',
+      severity: 'error',
+      comment: 'usecase/interfaces must only depend on domain and other interfaces',
+      from: { path: '^apps/api/src/usecase/interfaces/' },
+      to: {
+        path: '^apps/api/src/(usecase/(interactors|services|repositories)|adapter|__qa)/|^apps/api/src/(app|index|openapi-check)\\.ts$',
+      },
+    },
+    {
+      name: 'api-usecase-interactors-only-domain-and-interfaces',
+      severity: 'error',
+      comment:
+        'usecase/interactors must depend only on domain and usecase/interfaces (inject concrete implementations via IContainer)',
+      from: { path: '^apps/api/src/usecase/interactors/' },
+      to: {
+        path: '^apps/api/src/(adapter|usecase/(interactors|services|repositories)|__qa)/|^apps/api/src/(app|index|openapi-check)\\.ts$',
+      },
+    },
+    {
+      name: 'api-usecase-services-no-adapter-or-interactors',
+      severity: 'error',
+      comment: 'usecase/services must not depend on adapter or usecase/interactors',
+      from: { path: '^apps/api/src/usecase/services/' },
+      to: {
+        path: '^apps/api/src/(adapter|usecase/interactors|__qa)/|^apps/api/src/(app|index|openapi-check)\\.ts$',
+      },
+    },
+    {
+      name: 'api-usecase-repositories-no-adapter-or-upper',
+      severity: 'error',
+      comment: 'usecase/repositories must not depend on adapter, interactors, or services',
+      from: { path: '^apps/api/src/usecase/repositories/' },
+      to: {
+        path: '^apps/api/src/(adapter|usecase/(interactors|services)|__qa)/|^apps/api/src/(app|index|openapi-check)\\.ts$',
+      },
+    },
+    {
+      name: 'api-presentation-no-infrastructure-or-di',
+      severity: 'error',
+      comment:
+        'adapter/presentation must call usecase/interactors and must not depend on infrastructure, di, services, repositories, or __qa directly',
+      from: { path: '^apps/api/src/adapter/presentation/' },
+      to: {
+        path: '^apps/api/src/(adapter/(infrastructure|di)|usecase/(services|repositories)|__qa)/',
+      },
+    },
+    {
+      name: 'api-infrastructure-no-presentation-di-or-interactors',
+      severity: 'error',
+      comment:
+        'adapter/infrastructure must implement usecase/interfaces and must not depend on presentation, di, interactors, services, external repositories, or __qa',
+      from: { path: '^apps/api/src/adapter/infrastructure/' },
+      to: {
+        path: '^apps/api/src/(adapter/(presentation|di)|usecase/(interactors|services|repositories)|__qa)/',
+      },
+    },
+    {
+      name: 'api-di-no-presentation-or-qa',
+      severity: 'error',
+      comment: 'adapter/di must not depend on adapter/presentation or __qa',
+      from: { path: '^apps/api/src/adapter/di/' },
+      to: { path: '^apps/api/src/(adapter/presentation|__qa)/' },
+    },
+    {
+      name: 'api-qa-top-level-only',
+      severity: 'error',
+      comment: '__qa is only allowed directly under apps/api/src so the __qa isolation rules apply to it',
+      from: {},
+      to: { path: '^apps/api/src/.+/__qa/' },
     },
     {
       name: 'web-no-cross-feature-imports',
       severity: 'error',
-      comment: 'Web features cannot import internals of other web features',
+      comment: 'Web features must not import internals of other web features',
       from: { path: '^apps/web/src/features/([^/]+)/' },
       to: {
         path: '^apps/web/src/features/',
         pathNot: '^apps/web/src/features/$1/',
       },
+    },
+    {
+      name: 'web-features-no-routes',
+      severity: 'error',
+      comment: 'Web features must not depend on routes',
+      from: { path: '^apps/web/src/features/' },
+      to: { path: '^apps/web/src/routes/' },
+    },
+    {
+      name: 'web-shared-no-features-or-routes',
+      severity: 'error',
+      comment: 'Web shared modules must not depend on features or routes',
+      from: { path: '^apps/web/src/shared/' },
+      to: { path: '^apps/web/src/(features|routes)/' },
+    },
+    {
+      name: 'web-routes-no-direct-api-client',
+      severity: 'error',
+      comment:
+        'Route files (except __root.tsx) must stay thin and delegate API access to features/*/api.ts',
+      from: {
+        path: '^apps/web/src/routes/',
+        pathNot: '^apps/web/src/routes/__root\\.tsx$',
+      },
+      to: { path: '^apps/web/src/shared/api-client(\\.ts)?$' },
     },
     {
       name: 'shared-must-not-import-apps',
@@ -41,13 +139,24 @@ module.exports = {
       from: { path: '^packages/shared/' },
       to: { path: '^apps/' },
     },
+    {
+      name: 'no-cross-app-imports',
+      severity: 'error',
+      comment:
+        'Apps must share types and schemas via packages/shared, never by importing another app directly',
+      from: { path: '^apps/([^/]+)/' },
+      to: { path: '^apps/', pathNot: '^apps/$1/' },
+    },
   ],
   options: {
     exclude: {
-      path: '(^|/)dist/|routeTree\\.gen\\.ts$',
+      path: '^(dist|(apps|packages)/[^/]+/dist)/|routeTree\\.gen\\.ts$',
     },
     doNotFollow: {
       path: '(node_modules|^\\.\\.)',
+    },
+    enhancedResolveOptions: {
+      extensions: ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs', '.cjs'],
     },
     preserveSymlinks: true,
     tsPreCompilationDeps: true,

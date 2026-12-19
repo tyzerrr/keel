@@ -3,5 +3,5 @@
   "compilerOptions": {
     "noEmit": true
   },
-  "include": ["presets/**/*.ts"]
+  "include": ["presets/**/*.ts", "test/**/*.ts"]
 }
