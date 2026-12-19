@@ -513,6 +513,26 @@ describe('createScopedRepo (書き込み)', () => {
       expect(current.amount).toBe(1000);
     });
 
+    it('一意制約違反 (23505) のときは AlreadyExists を返し行を変更しない', async () => {
+      await client.exec(`
+        INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES
+          ('${ID_TENANT_A_2}', 'tenant_a', 1, 'Beta', 2000, NULL);
+      `);
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const result = await repoA.update(recordId(ID_TENANT_A_1), recordVersion(1), {
+        title: 'Beta',
+      });
+
+      expect(result.isErr()).toBe(true);
+      expect(result._unsafeUnwrapErr()).toEqual(newAlreadyExistsError());
+
+      const current = (await repoA.findById(recordId(ID_TENANT_A_1)))._unsafeUnwrap();
+      expect(current.version).toBe(1);
+      expect(current.title).toBe('Alpha');
+    });
+
     it('別テナントの行は NotFound を返し元の行を変更しない', async () => {
       const db = drizzle(client);
       const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
