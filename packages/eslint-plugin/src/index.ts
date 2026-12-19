@@ -15,6 +15,7 @@ import { noSwallowedResultRule } from './rules/no-swallowed-result.js';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.js';
 import { noZodParseRule } from './rules/no-zod-parse.js';
 import { parseReturnsResultRule } from './rules/parse-returns-result.js';
+import { staticApiRouteRule } from './rules/static-api-route.js';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.js';
 import { staticTestIdRule } from './rules/static-testid.js';
 import { typesInTypeFilesRule } from './rules/types-in-type-files.js';
@@ -38,6 +39,7 @@ export const rules = {
   'parse-returns-result': parseReturnsResultRule,
   'no-boolean-positional-params': noBooleanPositionalParamsRule,
   'no-ambient-inputs': noAmbientInputsRule,
+  'static-api-route': staticApiRouteRule,
 };
 
 const basePlugin = {
@@ -61,6 +63,7 @@ const recommendedRules = {
   '@keel/no-export-all': 'error',
   '@keel/no-zod-parse': 'error',
   '@keel/no-swallowed-result': 'error',
+  '@keel/static-api-route': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
