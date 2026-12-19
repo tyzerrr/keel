@@ -27,7 +27,7 @@ export type InvalidIsoDateTimeError = {
 
 export type DateTimeFormat = 'date' | 'datetime';
 
-export type DateTimeProps = TestIdProps & {
+export type DateTimeProps<T extends string> = TestIdProps<T> & {
   readonly value: IsoDateTime | null | undefined;
   readonly format?: DateTimeFormat;
   readonly fallback?: ReactNode;

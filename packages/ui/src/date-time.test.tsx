@@ -74,7 +74,20 @@ describe('parseIsoDateTimeFromDate', () => {
 
 describe('DateTime', () => {
   it('value に生の Date を受け付けない', () => {
-    expectTypeOf<Date>().not.toExtend<DateTimeProps['value']>();
+    expectTypeOf<Date>().not.toExtend<DateTimeProps<'invoice.issued-at'>['value']>();
+  });
+
+  it('空セグメントや大文字始まりを含む testId を型で拒否する', () => {
+    expectTypeOf<DateTimeProps<'invoice..issued-at'>['testId']>().toBeNever();
+    expectTypeOf<DateTimeProps<'invoice.issued-at.'>['testId']>().toBeNever();
+    expectTypeOf<DateTimeProps<'invoice.Issued-at'>['testId']>().toBeNever();
+    expectTypeOf<DateTimeProps<string>['testId']>().toBeNever();
+  });
+
+  it('DateTime の props は型引数の testId に対応する DateTimeProps になる', () => {
+    expectTypeOf(DateTime<'invoice.issued-at'>)
+      .parameter(0)
+      .toEqualTypeOf<DateTimeProps<'invoice.issued-at'>>();
   });
 
   it('UTC と JST で日付が変わる時刻を常に Asia/Tokyo の日時で描画する', () => {

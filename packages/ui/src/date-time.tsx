@@ -50,12 +50,12 @@ export const parseIsoDateTimeFromDate = (
     ? err(newInvalidIsoDateTimeError(invalidDateTimeMessage))
     : parseIsoDateTime(value.toISOString());
 
-export const DateTime = ({
+export const DateTime = <T extends string>({
   testId,
   value,
   format = 'datetime',
   fallback = '-',
-}: DateTimeProps) => {
+}: DateTimeProps<T>) => {
   if (value === null || value === undefined) {
     return <span data-testid={testId}>{fallback}</span>;
   }
