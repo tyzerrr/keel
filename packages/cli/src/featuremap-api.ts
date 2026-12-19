@@ -10,7 +10,12 @@ import {
   type Project,
   type SourceFile,
 } from 'ts-morph';
-import { extractStaticString, getObjectPropertyInitializer } from './featuremap-ast.js';
+import {
+  extractStaticString,
+  extractStringArray,
+  getObjectPropertyInitializer,
+  unwrapExpression,
+} from './featuremap-ast.js';
 import {
   FeatureApiEndpointSchema,
   RoleNameSchema,
@@ -28,75 +33,124 @@ const compareEndpoints = (a: FeatureApiEndpoint, b: FeatureApiEndpoint): number 
   compareStrings(a.method, b.method) ||
   compareStrings(a.feature, b.feature);
 
-const isCallTo = (node: Node, name: string): node is CallExpression =>
-  Node.isCallExpression(node) && node.getExpression().getText() === name;
+const isNamedCall = (call: CallExpression, name: string): boolean =>
+  call.getExpression().getText() === name;
 
 const parseRoleLiteralArray = (
   node: Node | undefined,
   filePath: string,
 ): Result<readonly RoleName[], InvalidArgumentError> => {
-  if (!node || !Node.isArrayLiteralExpression(node) || node.getElements().length === 0) {
+  const roles = extractStringArray(node);
+  if (roles === null || roles.length === 0) {
     return err(
       newExtractionError(
         filePath,
-        'requireRole の引数は空でない文字列リテラル配列で指定してください',
+        `requireRole の引数は空でない文字列リテラル配列で指定してください: ${node?.getText() ?? ''}`,
       ),
     );
   }
   return Result.combine(
-    node.getElements().map((element) => {
-      const role = extractStaticString(element);
-      return role === null
-        ? err(
+    roles.map((role) =>
+      validate(RoleNameSchema, role).mapErr((error) =>
+        newExtractionError(filePath, error.message),
+      ),
+    ),
+  );
+};
+
+const collectMiddlewareCalls = (
+  middlewareNode: Node | undefined,
+  extraArgs: readonly Node[],
+  filePath: string,
+): Result<readonly CallExpression[], InvalidArgumentError> => {
+  const rawItems =
+    middlewareNode === undefined
+      ? extraArgs
+      : Node.isArrayLiteralExpression(middlewareNode)
+        ? [...middlewareNode.getElements(), ...extraArgs]
+        : [middlewareNode, ...extraArgs];
+  return Result.combine(
+    rawItems.map((item) => {
+      const unwrapped = unwrapExpression(item);
+      return unwrapped !== undefined && Node.isCallExpression(unwrapped)
+        ? ok(unwrapped)
+        : err(
             newExtractionError(
               filePath,
-              `requireRole のロールは文字列リテラルで指定してください: ${element.getText()}`,
+              `ミドルウェアには変数参照やスプレッドを使わず関数呼び出しを直接記述してください: ${item.getText()}`,
             ),
-          )
-        : validate(RoleNameSchema, role).mapErr((error) =>
-            newExtractionError(filePath, error.message),
           );
     }),
   );
 };
 
 const extractRoles = (
-  nodes: readonly Node[],
+  calls: readonly CallExpression[],
   filePath: string,
 ): Result<readonly RoleName[], InvalidArgumentError> =>
   Result.combine(
-    nodes
-      .flatMap((node) => [node, ...node.getDescendants()])
-      .filter((node) => isCallTo(node, 'requireRole'))
+    calls
+      .flatMap((call) => [call, ...call.getDescendantsOfKind(SyntaxKind.CallExpression)])
+      .filter((call) => isNamedCall(call, 'requireRole'))
       .map((call) => parseRoleLiteralArray(call.getArguments()[0], filePath)),
   ).map((roleLists) => [...new Set(roleLists.flat())].toSorted(compareStrings));
+
+const hasUnsupportedRouteProperty = (routeObject: ObjectLiteralExpression): boolean =>
+  routeObject
+    .getProperties()
+    .some(
+      (prop) =>
+        Node.isSpreadAssignment(prop) ||
+        (Node.isShorthandPropertyAssignment(prop) && prop.getName() === 'middleware'),
+    );
 
 const parseCreateRouteObject = (
   call: CallExpression,
   filePath: string,
 ): Result<ObjectLiteralExpression, InvalidArgumentError> => {
-  const arg = call.getArguments()[0];
-  return arg && Node.isObjectLiteralExpression(arg)
-    ? ok(arg)
-    : err(newExtractionError(filePath, 'createRoute の引数はオブジェクトリテラルで指定してください'));
+  const arg = unwrapExpression(call.getArguments()[0]);
+  if (!arg || !Node.isObjectLiteralExpression(arg)) {
+    return err(
+      newExtractionError(filePath, 'createRoute の引数はオブジェクトリテラルで指定してください'),
+    );
+  }
+  return hasUnsupportedRouteProperty(arg)
+    ? err(
+        newExtractionError(
+          filePath,
+          'createRoute の設定ではスプレッド構文や middleware の省略記法を使用しないでください',
+        ),
+      )
+    : ok(arg);
+};
+
+const findCreateRouteCall = (node: Node | undefined): CallExpression | undefined => {
+  const unwrapped = unwrapExpression(node);
+  return unwrapped !== undefined &&
+    Node.isCallExpression(unwrapped) &&
+    isNamedCall(unwrapped, 'createRoute')
+    ? unwrapped
+    : undefined;
 };
 
 const resolveRouteObject = (
   routeArg: Node,
   filePath: string,
 ): Result<ObjectLiteralExpression, InvalidArgumentError> => {
-  if (isCallTo(routeArg, 'createRoute')) {
-    return parseCreateRouteObject(routeArg, filePath);
-  }
-  const resolved = Node.isIdentifier(routeArg)
-    ? routeArg
-        .getDefinitionNodes()
-        .flatMap((definition) =>
-          Node.isVariableDeclaration(definition) ? [definition.getInitializer()] : [],
-        )
-        .find((init) => init !== undefined && isCallTo(init, 'createRoute'))
-    : undefined;
-  return resolved && Node.isCallExpression(resolved)
+  const unwrappedRoute = unwrapExpression(routeArg);
+  const resolved =
+    findCreateRouteCall(unwrappedRoute) ??
+    (unwrappedRoute !== undefined && Node.isIdentifier(unwrappedRoute)
+      ? unwrappedRoute
+          .getDefinitionNodes()
+          .flatMap((definition) =>
+            Node.isVariableDeclaration(definition)
+              ? [findCreateRouteCall(definition.getInitializer())]
+              : [],
+          )
+          .find((call) => call !== undefined)
+      : undefined);
+  return resolved
     ? parseCreateRouteObject(resolved, filePath)
     : err(
         newExtractionError(
@@ -127,15 +181,16 @@ const extractEndpoint = (
       );
     }
     const middleware = getObjectPropertyInitializer(routeObject, 'middleware');
-    return extractRoles([...(middleware ? [middleware] : []), ...restArgs], filePath).andThen(
-      (roles) =>
+    return collectMiddlewareCalls(middleware, restArgs.slice(0, -1), filePath)
+      .andThen((calls) => extractRoles(calls, filePath))
+      .andThen((roles) =>
         validate(FeatureApiEndpointSchema, {
           method: method.toUpperCase(),
           path,
           roles,
           feature,
         }).mapErr((error) => newExtractionError(filePath, error.message)),
-    );
+      );
   });
 };
 

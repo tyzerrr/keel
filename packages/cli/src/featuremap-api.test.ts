@@ -109,6 +109,33 @@ app.openapi(updateInvoiceRoute, () => {});
     ]);
   });
 
+  it('satisfies 付きの createRoute と requireRole 引数からロールを抽出する', () => {
+    const apiRoot = newApiRoot();
+    writeFeatureFile(
+      apiRoot,
+      'invoice',
+      'routes.ts',
+      `
+const updateInvoiceRoute = createRoute({
+  method: 'patch',
+  path: '/api/invoices/{id}',
+  middleware: [requireRole(['admin'] satisfies readonly string[])],
+} satisfies RouteConfig);
+app.openapi(updateInvoiceRoute, () => {});
+app.openapi(
+  createRoute({ method: 'get', path: '/api/invoices' } satisfies RouteConfig),
+  requireRole(['viewer'] satisfies readonly string[]),
+  () => {},
+);
+`,
+    );
+
+    expect(extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrap()).toEqual([
+      { method: 'GET', path: '/api/invoices', roles: ['viewer'], feature: 'invoice' },
+      { method: 'PATCH', path: '/api/invoices/{id}', roles: ['admin'], feature: 'invoice' },
+    ]);
+  });
+
   it('app.openapi に登録されていない createRoute は出力しない', () => {
     const apiRoot = newApiRoot();
     writeFeatureFile(
@@ -243,6 +270,36 @@ app.openapi(createRoute({ method: 'get', path: '/api/x' }), requireRole(WRITE_RO
       `app.openapi(createRoute({ method: 'get', path: '/api/x', middleware: [requireRole(ROLES)] }), () => {});`,
     ],
     ['非静的な path', `app.openapi(createRoute({ method: 'get', path: buildPath() }), () => {});`],
+    [
+      '識別子で渡した middleware 配列',
+      `const adminMiddleware = [requireRole(['admin'])];
+app.openapi(createRoute({ method: 'patch', path: '/api/x', middleware: adminMiddleware }), () => {});`,
+    ],
+    [
+      'middleware 配列内の変数参照',
+      `const adminGuard = requireRole(['admin']);
+app.openapi(createRoute({ method: 'patch', path: '/api/x', middleware: [adminGuard] }), () => {});`,
+    ],
+    [
+      'middleware 配列内のスプレッド',
+      `const guards = [requireRole(['admin'])];
+app.openapi(createRoute({ method: 'patch', path: '/api/x', middleware: [...guards] }), () => {});`,
+    ],
+    [
+      'middleware の省略記法',
+      `const middleware = [requireRole(['admin'])];
+app.openapi(createRoute({ method: 'patch', path: '/api/x', middleware }), () => {});`,
+    ],
+    [
+      'createRoute 設定オブジェクトのスプレッド',
+      `const protectedBase = { middleware: [requireRole(['admin'])] };
+app.openapi(createRoute({ method: 'patch', path: '/api/x', ...protectedBase }), () => {});`,
+    ],
+    [
+      'app.openapi に変数参照で渡したミドルウェア',
+      `const adminGuard = requireRole(['admin']);
+app.openapi(createRoute({ method: 'patch', path: '/api/x' }), adminGuard, () => {});`,
+    ],
   ])('%s は InvalidArgument エラーを返す', (_name, source) => {
     const apiRoot = newApiRoot();
     writeFeatureFile(apiRoot, 'invoice', 'routes.ts', source);
