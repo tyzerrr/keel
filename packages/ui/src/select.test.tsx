@@ -20,7 +20,7 @@ describe('Select', () => {
     const user = userEvent.setup();
     const handleChange = vi.fn();
     render(
-      <Select<InvoiceStatus>
+      <Select<'invoice.status', InvoiceStatus>
         testId="invoice.status"
         label="ステータス"
         options={statusOptions}
@@ -45,7 +45,7 @@ describe('Select', () => {
 
   it('明示的な id を指定したときはその id でラベルと関連付ける', () => {
     render(
-      <Select<InvoiceStatus>
+      <Select<'invoice.status', InvoiceStatus>
         testId="invoice.status"
         id="status-select"
         label="ステータス"
@@ -59,7 +59,7 @@ describe('Select', () => {
 
   it('error が指定されたとき role=alert と aria-invalid と aria-describedby を設定する', () => {
     render(
-      <Select<InvoiceStatus>
+      <Select<'invoice.status', InvoiceStatus>
         testId="invoice.status"
         label="ステータス"
         options={statusOptions}
@@ -82,7 +82,7 @@ describe('Select', () => {
 
   it('既存の aria-describedby がある場合はエラー ID を連結する', () => {
     render(
-      <Select<InvoiceStatus>
+      <Select<'invoice.status', InvoiceStatus>
         testId="invoice.status"
         label="ステータス"
         options={statusOptions}
@@ -103,7 +103,7 @@ describe('Select', () => {
     const user = userEvent.setup();
     const handleValueChange = vi.fn<(value: InvoiceStatus) => void>();
     render(
-      <Select<InvoiceStatus>
+      <Select<'invoice.status', InvoiceStatus>
         testId="invoice.status"
         label="ステータス"
         options={statusOptions}
@@ -119,7 +119,7 @@ describe('Select', () => {
 
   it('空文字の id が指定されたときは自動生成 id でラベルと関連付ける', () => {
     render(
-      <Select<InvoiceStatus>
+      <Select<'invoice.status', InvoiceStatus>
         testId="invoice.status"
         id=""
         label="ステータス"
@@ -133,7 +133,7 @@ describe('Select', () => {
 
   it('空白を含む id が指定されたときは自動生成 id で aria-describedby を関連付ける', () => {
     render(
-      <Select<InvoiceStatus>
+      <Select<'invoice.status', InvoiceStatus>
         testId="invoice.status"
         id="status field"
         label="ステータス"
@@ -152,7 +152,7 @@ describe('Select', () => {
 
   it('error が空白のみのときはエラーを描画しない', () => {
     render(
-      <Select<InvoiceStatus>
+      <Select<'invoice.status', InvoiceStatus>
         testId="invoice.status"
         label="ステータス"
         options={statusOptions}
@@ -167,15 +167,15 @@ describe('Select', () => {
   });
 
   it('value と defaultValue と onValueChange を選択肢の型に限定し multiple と data-testid を受け付けない', () => {
-    expectTypeOf<SelectProps<InvoiceStatus>['value']>().toEqualTypeOf<InvoiceStatus | undefined>();
-    expectTypeOf<SelectProps<InvoiceStatus>['defaultValue']>().toEqualTypeOf<
+    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['value']>().toEqualTypeOf<InvoiceStatus | undefined>();
+    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['defaultValue']>().toEqualTypeOf<
       InvoiceStatus | undefined
     >();
-    expectTypeOf<SelectProps<InvoiceStatus>['multiple']>().toEqualTypeOf<undefined>();
-    expectTypeOf<SelectProps<InvoiceStatus>['children']>().toEqualTypeOf<undefined>();
-    expectTypeOf<SelectProps<InvoiceStatus>['data-testid']>().toEqualTypeOf<undefined>();
+    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['multiple']>().toEqualTypeOf<undefined>();
+    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['children']>().toEqualTypeOf<undefined>();
+    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['data-testid']>().toEqualTypeOf<undefined>();
     expectTypeOf<
-      NonNullable<SelectProps<InvoiceStatus>['onValueChange']>
+      NonNullable<SelectProps<'invoice.status', InvoiceStatus>['onValueChange']>
     >().parameters.toEqualTypeOf<[InvoiceStatus]>();
   });
 
@@ -186,7 +186,7 @@ describe('Select', () => {
         readonly label: 'ステータス';
         readonly options: readonly SelectOption<InvoiceStatus>[];
         readonly value: 'archived';
-      } extends SelectProps<infer TValue>
+      } extends SelectProps<'invoice.status', infer TValue>
         ? TValue
         : never
     >().toBeNever();
@@ -196,7 +196,7 @@ describe('Select', () => {
         readonly label: 'ステータス';
         readonly options: readonly SelectOption<InvoiceStatus>[];
         readonly defaultValue: 'archived';
-      } extends SelectProps<infer TValue>
+      } extends SelectProps<'invoice.status', infer TValue>
         ? TValue
         : never
     >().toBeNever();
@@ -206,7 +206,7 @@ describe('Select', () => {
         readonly label: 'ステータス';
         readonly options: readonly SelectOption<InvoiceStatus>[];
         readonly value: 'draft';
-      } extends SelectProps<infer TValue>
+      } extends SelectProps<'invoice.status', infer TValue>
         ? TValue
         : never
     >().toEqualTypeOf<InvoiceStatus>();
@@ -249,8 +249,21 @@ describe('Select', () => {
   it('選択肢のラベルを文字列に限定し label と error に空や真偽値を受け付けない', () => {
     expectTypeOf<SelectOption<InvoiceStatus>['label']>().toEqualTypeOf<string>();
     expectTypeOf<ReactElement>().not.toExtend<SelectOption<InvoiceStatus>['label']>();
-    expectTypeOf<undefined>().not.toExtend<SelectProps<InvoiceStatus>['label']>();
-    expectTypeOf<null>().not.toExtend<SelectProps<InvoiceStatus>['label']>();
-    expectTypeOf<true>().not.toExtend<SelectProps<InvoiceStatus>['error']>();
+    expectTypeOf<undefined>().not.toExtend<SelectProps<'invoice.status', InvoiceStatus>['label']>();
+    expectTypeOf<null>().not.toExtend<SelectProps<'invoice.status', InvoiceStatus>['label']>();
+    expectTypeOf<true>().not.toExtend<SelectProps<'invoice.status', InvoiceStatus>['error']>();
+  });
+
+  it('空セグメントや大文字始まりを含む testId を型で拒否する', () => {
+    expectTypeOf<SelectProps<'invoice..status', InvoiceStatus>['testId']>().toBeNever();
+    expectTypeOf<SelectProps<'invoice.status.', InvoiceStatus>['testId']>().toBeNever();
+    expectTypeOf<SelectProps<'invoice.Status', InvoiceStatus>['testId']>().toBeNever();
+    expectTypeOf<SelectProps<string, InvoiceStatus>['testId']>().toBeNever();
+  });
+
+  it('Select の props は型引数の testId と選択肢の型に対応する SelectProps になる', () => {
+    expectTypeOf(Select<'invoice.edit.status', InvoiceStatus>)
+      .parameter(0)
+      .toEqualTypeOf<SelectProps<'invoice.edit.status', InvoiceStatus>>();
   });
 });

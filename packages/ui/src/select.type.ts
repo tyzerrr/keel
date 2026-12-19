@@ -12,7 +12,7 @@ export type SelectOption<TValue extends string = string> = {
   readonly label: SelectOptionLabel;
 };
 
-export type SelectProps<TValue extends string = string> = TestIdProps &
+export type SelectProps<T extends string, TValue extends string = string> = TestIdProps<T> &
   Omit<ComponentProps<'select'>, 'children' | 'value' | 'defaultValue' | 'multiple'> & {
     readonly children?: never;
     readonly label: SelectLabel;

@@ -17,7 +17,7 @@ const isRenderableError = (error: ReactNode): boolean => {
 const resolveFieldId = (id: string | undefined, fallbackId: string): string =>
   id !== undefined && id.length > 0 && !/\s/.test(id) ? id : fallbackId;
 
-export const Select = <TValue extends string = string>({
+export const Select = <T extends string, TValue extends string = string>({
   testId,
   label,
   options,
@@ -27,7 +27,7 @@ export const Select = <TValue extends string = string>({
   onChange,
   onValueChange,
   ...rest
-}: SelectProps<TValue>) => {
+}: SelectProps<T, TValue>) => {
   const generatedId = useId();
   const selectId = resolveFieldId(id, generatedId);
   const hasError = isRenderableError(error);
@@ -35,7 +35,7 @@ export const Select = <TValue extends string = string>({
   const describedBy = hasError
     ? [rest['aria-describedby'], errorId].filter(Boolean).join(' ')
     : rest['aria-describedby'];
-  const handleChange: SelectProps<TValue>['onChange'] = (event) => {
+  const handleChange: SelectProps<T, TValue>['onChange'] = (event) => {
     onChange?.(event);
     const selected = options.find((option) => option.value === event.currentTarget.value);
     if (selected !== undefined) {
