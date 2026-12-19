@@ -167,7 +167,7 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
           ).andThen((response) => {
             if (!response.ok()) {
               return ResultAsync.fromPromise(response.text(), () => '')
-                .orElse(() => okAsync(''))
+                .orElse((fallbackText) => okAsync(fallbackText))
                 .andThen((bodyText) =>
                   errAsync(
                     newFailedPreconditionError(

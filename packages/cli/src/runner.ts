@@ -86,7 +86,12 @@ export const resolveBin = (cwd: DirectoryPath, binName: CommandName): CommandNam
     join(cliRoot, '..', '..', 'node_modules', '.bin', binName),
   ];
   const found = candidates.find((candidate) => existsSync(candidate));
-  return found === undefined ? binName : validate(CommandNameSchema, found).unwrapOr(binName);
+  return found === undefined
+    ? binName
+    : validate(CommandNameSchema, found).match(
+        (command) => command,
+        () => binName,
+      );
 };
 
 export const runExec = (params: ExecParams): ResultAsync<CheckResult, InternalError> => {
