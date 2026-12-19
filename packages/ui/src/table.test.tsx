@@ -42,12 +42,23 @@ describe('Table', () => {
       />,
     );
 
-    expect(screen.getByTestId('invoice.table')).toBeTruthy();
-    expect(screen.getByRole('columnheader', { name: '請求番号' })).toBeTruthy();
-    expect(screen.getByRole('columnheader', { name: '金額' })).toBeTruthy();
-    expect(screen.getAllByTestId('invoice.table.row')).toHaveLength(2);
-    expect(screen.getByText('INV-001')).toBeTruthy();
-    expect(screen.getByText('22000円')).toBeTruthy();
+    const table = screen.getByTestId('invoice.table');
+    expect(table.tagName).toBe('DIV');
+    expect(table.querySelector('table')).not.toBeNull();
+    expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
+      '請求番号',
+      '金額',
+    ]);
+    const renderedRows = screen.getAllByTestId('invoice.table.row');
+    expect(renderedRows).toHaveLength(2);
+    expect(
+      renderedRows.map((row) =>
+        Array.from(row.querySelectorAll('td')).map((cell) => cell.textContent),
+      ),
+    ).toEqual([
+      ['INV-001', '11000円'],
+      ['INV-002', '22000円'],
+    ]);
     expect(screen.getByTestId('invoice.table.summary').textContent).toBe(
       '全 45 件（1 / 3 ページ）',
     );
@@ -117,7 +128,9 @@ describe('Table', () => {
     );
 
     expect(screen.queryAllByTestId('invoice.table.row')).toHaveLength(0);
-    expect(screen.getByText('請求書はまだありません')).toBeTruthy();
+    const emptyCell = screen.getByText('請求書はまだありません');
+    expect(emptyCell.tagName).toBe('TD');
+    expect(emptyCell.getAttribute('colspan')).toBe('2');
     expect(screen.getByTestId('invoice.table.summary').textContent).toBe('全 0 件（1 / 1 ページ）');
     expect(screen.getByTestId('invoice.table.prev-page').hasAttribute('disabled')).toBe(true);
     expect(screen.getByTestId('invoice.table.next-page').hasAttribute('disabled')).toBe(true);
@@ -151,7 +164,9 @@ describe('Table', () => {
       />,
     );
 
-    expect(screen.getByText('データがありません')).toBeTruthy();
+    const emptyCell = screen.getByText('データがありません');
+    expect(emptyCell.tagName).toBe('TD');
+    expect(emptyCell.textContent).toBe('データがありません');
   });
 
   it('行の順序が入れ替わっても getRowKey に基づき同じ tr 要素を再利用する', () => {

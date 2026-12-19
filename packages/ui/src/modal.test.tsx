@@ -49,7 +49,9 @@ describe('Modal', () => {
     expect(dialog.getAttribute('data-testid')).toBe('invoice.delete-modal');
     const heading = screen.getByRole('heading', { level: 2, name: '請求書を削除' });
     expect(dialog.getAttribute('aria-labelledby')).toBe(heading.id);
-    expect(screen.getByText('本当に削除しますか？')).toBeTruthy();
+    const body = screen.getByText('本当に削除しますか？');
+    expect(body.tagName).toBe('P');
+    expect(dialog.contains(body)).toBe(true);
   });
 
   it('閉じるボタンをクリックすると onClose を呼び出す', async () => {
