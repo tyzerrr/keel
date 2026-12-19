@@ -27,6 +27,8 @@ const OWNER_MODULES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['process', new Set(['node:process', 'process'])],
 ]);
 
+const MAX_ALIAS_DEPTH = 5;
+
 const matchesAllowPattern = (normalizedFilename: string, pattern: string): boolean =>
   normalizedFilename === pattern || normalizedFilename.endsWith(`/${pattern}`);
 
@@ -64,6 +66,12 @@ const readPatternKeyName = (property: TSESTree.Property): string | null =>
   !property.computed && property.key.type === AST_NODE_TYPES.Identifier
     ? property.key.name
     : readStaticString(property.key);
+
+const readPatternBindingName = (property: TSESTree.Property): string | null => {
+  const value =
+    property.value.type === AST_NODE_TYPES.AssignmentPattern ? property.value.left : property.value;
+  return value.type === AST_NODE_TYPES.Identifier ? value.name : null;
+};
 
 const readImportedName = (specifier: TSESTree.ImportSpecifier): string =>
   specifier.imported.type === AST_NODE_TYPES.Identifier
@@ -109,31 +117,70 @@ export const noAmbientInputsRule = createRule<
       return {};
     }
 
-    const isUnresolvedGlobal = (node: TSESTree.Identifier): boolean =>
-      (ASTUtils.findVariable(context.sourceCode.getScope(node), node)?.defs.length ?? 0) === 0;
+    const readDefinitions = (node: TSESTree.Identifier): readonly TSESLint.Scope.Definition[] =>
+      ASTUtils.findVariable(context.sourceCode.getScope(node), node)?.defs ?? [];
 
-    const isOwner = (rawNode: TSESTree.Node, owner: string): boolean => {
+    const isUnresolvedGlobal = (node: TSESTree.Identifier): boolean =>
+      readDefinitions(node).length === 0;
+
+    const isGlobalObject = (rawNode: TSESTree.Node, depth: number): boolean => {
+      const node = unwrapExpression(rawNode);
+      if (node.type !== AST_NODE_TYPES.Identifier) {
+        return false;
+      }
+      const definitions = readDefinitions(node);
+      if (definitions.length === 0) {
+        return GLOBAL_OBJECTS.has(node.name);
+      }
+      return (
+        depth < MAX_ALIAS_DEPTH &&
+        definitions.some(
+          (definition) =>
+            definition.node.type === AST_NODE_TYPES.VariableDeclarator &&
+            definition.node.id.type === AST_NODE_TYPES.Identifier &&
+            definition.node.init !== null &&
+            isGlobalObject(definition.node.init, depth + 1),
+        )
+      );
+    };
+
+    const isOwner = (rawNode: TSESTree.Node, owner: string, depth = 0): boolean => {
       const node = unwrapExpression(rawNode);
       const modules = OWNER_MODULES.get(owner);
       if (node.type === AST_NODE_TYPES.Identifier) {
-        const definitions =
-          ASTUtils.findVariable(context.sourceCode.getScope(node), node)?.defs ?? [];
+        const definitions = readDefinitions(node);
         if (definitions.length === 0) {
           return node.name === owner;
         }
-        return (
-          modules !== undefined &&
-          definitions.some((definition) => isModuleObjectDefinition(definition, modules))
-        );
+        return definitions.some((definition) => {
+          if (modules !== undefined && isModuleObjectDefinition(definition, modules)) {
+            return true;
+          }
+          const declarator = definition.node;
+          if (
+            declarator.type !== AST_NODE_TYPES.VariableDeclarator ||
+            declarator.init === null ||
+            depth >= MAX_ALIAS_DEPTH
+          ) {
+            return false;
+          }
+          if (declarator.id.type === AST_NODE_TYPES.Identifier) {
+            return isOwner(declarator.init, owner, depth + 1);
+          }
+          return (
+            declarator.id.type === AST_NODE_TYPES.ObjectPattern &&
+            isGlobalObject(declarator.init, depth + 1) &&
+            declarator.id.properties.some(
+              (property) =>
+                property.type === AST_NODE_TYPES.Property &&
+                readPatternKeyName(property) === owner &&
+                readPatternBindingName(property) === node.name,
+            )
+          );
+        });
       }
       if (node.type === AST_NODE_TYPES.MemberExpression) {
-        const object = unwrapExpression(node.object);
-        return (
-          readMemberPropertyName(node) === owner &&
-          object.type === AST_NODE_TYPES.Identifier &&
-          GLOBAL_OBJECTS.has(object.name) &&
-          isUnresolvedGlobal(object)
-        );
+        return readMemberPropertyName(node) === owner && isGlobalObject(node.object, depth);
       }
       return modules !== undefined && isRequireOf(node, modules);
     };

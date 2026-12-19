@@ -49,6 +49,16 @@ ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
       code: 'const crypto = { randomUUID: () => "fixed" }; const Date = { now: () => 0 }; export const f = () => [crypto.randomUUID(), Date.now()];',
     },
     {
+      name: 'グローバル以外から分割代入・別名化した同名オブジェクトは対象外',
+      filename,
+      code: 'const { Date, Math: M } = fakes; const Clock = fakeClock; const g = { Date: FakeDate }; export const f = () => [Date.now(), new Date(), Date(), M.random(), Clock.now(), new Clock(), Clock(), g.Date.now()];',
+    },
+    {
+      name: 'ローカル定義の同名オブジェクトを別名化しても対象外',
+      filename,
+      code: 'const Date = { now: () => 0 }; const crypto = { randomUUID: () => "fixed" }; const Clock = Date; const c = crypto; export const f = () => [Clock.now(), c.randomUUID()];',
+    },
+    {
       name: 'node:crypto の randomUUID 以外の import は許可される',
       filename,
       code: "import { createHash } from 'node:crypto'; import { argv } from 'node:process'; export const f = () => [createHash('sha256'), argv];",
@@ -206,6 +216,55 @@ ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
         { messageId: 'noAmbientInput', data: { name: 'process.env' } },
         { messageId: 'noAmbientInput', data: { name: 'process.env' } },
         { messageId: 'noAmbientInput', data: { name: 'process.env' } },
+      ],
+    },
+    {
+      name: 'globalThis から分割代入した Date / Math / crypto / process も禁止',
+      filename,
+      code: 'const { Date, Math, crypto, process } = globalThis; export const f = () => [Date.now(), new Date(), Date(), Math.random(), crypto.randomUUID(), process.env, process.cwd()];',
+      errors: [
+        { messageId: 'noAmbientInput', data: { name: 'Date.now' } },
+        { messageId: 'noAmbientInput', data: { name: 'new Date()' } },
+        { messageId: 'noAmbientInput', data: { name: 'Date()' } },
+        { messageId: 'noAmbientInput', data: { name: 'Math.random' } },
+        { messageId: 'noAmbientInput', data: { name: 'crypto.randomUUID' } },
+        { messageId: 'noAmbientInput', data: { name: 'process.env' } },
+        { messageId: 'noAmbientInput', data: { name: 'process.cwd' } },
+      ],
+    },
+    {
+      name: 'global / window / self から改名・デフォルト値付きで分割代入したものも禁止',
+      filename,
+      code: 'const { Date: GlobalDate } = global; const { Math: M = Math } = window; const { crypto: c } = self; export const f = () => [GlobalDate.now(), new GlobalDate(), M.random(), c.randomUUID()];',
+      errors: [
+        { messageId: 'noAmbientInput', data: { name: 'Date.now' } },
+        { messageId: 'noAmbientInput', data: { name: 'new Date()' } },
+        { messageId: 'noAmbientInput', data: { name: 'Math.random' } },
+        { messageId: 'noAmbientInput', data: { name: 'crypto.randomUUID' } },
+      ],
+    },
+    {
+      name: 'Date / Math / crypto / process を変数へ別名化したものも禁止',
+      filename,
+      code: 'const Clock = Date; const rng = Math; const c = crypto; const p = process; export const f = () => [Clock.now(), new Clock(), Clock(), rng.random(), c.randomUUID(), p.env, p.cwd()];',
+      errors: [
+        { messageId: 'noAmbientInput', data: { name: 'Date.now' } },
+        { messageId: 'noAmbientInput', data: { name: 'new Date()' } },
+        { messageId: 'noAmbientInput', data: { name: 'Date()' } },
+        { messageId: 'noAmbientInput', data: { name: 'Math.random' } },
+        { messageId: 'noAmbientInput', data: { name: 'crypto.randomUUID' } },
+        { messageId: 'noAmbientInput', data: { name: 'process.env' } },
+        { messageId: 'noAmbientInput', data: { name: 'process.cwd' } },
+      ],
+    },
+    {
+      name: 'globalThis の別名や多段の別名を経由したものも禁止',
+      filename,
+      code: 'const g = globalThis; const { Date: D } = g; const Clock = D; const Later = Clock; export const f = () => [g.Date.now(), g.process.env, Later.now()];',
+      errors: [
+        { messageId: 'noAmbientInput', data: { name: 'Date.now' } },
+        { messageId: 'noAmbientInput', data: { name: 'process.env' } },
+        { messageId: 'noAmbientInput', data: { name: 'Date.now' } },
       ],
     },
     {
