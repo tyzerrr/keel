@@ -45,6 +45,19 @@ ruleTester.run('no-functions-in-type-files', noFunctionsInTypeFilesRule, {
       `,
     },
     {
+      name: 'Zod の refine / transform 内で使う配列高階メソッドのコールバックは許可される',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: `
+        import { z } from 'zod';
+        declare const LineSchema: z.ZodType<{ id: string; amount: number }>;
+        export const LinesSchema = z
+          .array(LineSchema)
+          .refine((lines) => new Set(lines.map((line) => line.id)).size === lines.length)
+          .refine((lines) => lines.every((line) => line.amount >= 0))
+          .transform((lines) => lines.reduce((sum, line) => sum + line.amount, 0));
+      `,
+    },
+    {
       name: '関数ではないモジュール定数は許可される',
       filename: '/repo/packages/runtime/src/roles.type.ts',
       code: "export const ROLES = ['admin', 'viewer'];",
@@ -163,6 +176,24 @@ ruleTester.run('no-functions-in-type-files', noFunctionsInTypeFilesRule, {
       filename: '/repo/packages/runtime/src/invoice.type.ts',
       code: "export const parse = Object['freeze']((x: string) => x);",
       errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'refine コールバック内でローカル関数変数を定義するとエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: "import { z } from 'zod'; export const S = z.string().refine((s) => { const fn = () => s.length > 0; return fn(); });",
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'スキーマ外のトップレベルの配列高階メソッド呼び出しのコールバックはエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: 'declare const lines: ReadonlyArray<{ id: string }>; export const ids = lines.map((l) => l.id);',
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'refine 内の配列高階メソッドで関数を返すコールバックはエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: "import { z } from 'zod'; export const S = z.array(z.string()).transform((xs) => xs.map((x) => () => x));",
+      errors: [{ messageId: 'noFunctionInTypeFile' }, { messageId: 'noFunctionInTypeFile' }],
     },
     {
       name: 'declare function による関数宣言はエラーになる',
