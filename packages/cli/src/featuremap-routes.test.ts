@@ -184,6 +184,17 @@ export const Header = () => <header testId="header" />;
     expect(extractOk(cwd).map((entry) => entry.id)).toEqual(['invoice.list']);
   });
 
+  it('.ts 拡張子の __root ルートは対象外にして他のルートを抽出する', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/__root.ts': `
+export const Route = createRootRoute({});
+`,
+      'apps/web/src/routes/invoices.tsx': routeSource('', 'invoice.list', 'undefined'),
+    });
+
+    expect(extractOk(cwd).map((entry) => entry.id)).toEqual(['invoice.list']);
+  });
+
   it('対になる lazy ルートのコンポーネントから到達できる testId も抽出する', () => {
     const cwd = createTempProject({
       'apps/web/src/routes/invoices.tsx': `
@@ -303,6 +314,25 @@ export const Dynamic = () => <div testId={dynamicId} />;
 
     expect(error.kind).toBe('InvalidArgument');
     expect(error.message).toContain('apps/web/src/components/Dynamic.tsx');
+  });
+
+  it('@keel/ui 以外の要素でも props 経由の動的な data-testid は InvalidArgument エラーを返す', () => {
+    const cwd = createTempProject({
+      'apps/web/src/components/Card.tsx': `
+export const Card = ({ testId }: { readonly testId: string }) => <section data-testid={testId} />;
+`,
+      'apps/web/src/routes/invoices.tsx': routeSource(
+        "import { Card } from '../components/Card.js';",
+        'invoice.list',
+        'Card',
+      ),
+    });
+
+    const error = extractErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('apps/web/src/components/Card.tsx');
+    expect(error.message).toContain('<section>');
   });
 
   it('import の記述順やロケールに依存せず同一の出力を返す', () => {

@@ -30,6 +30,8 @@ const MAX_INLINE_LABEL_LENGTH = 60;
 
 const NON_ROUTE_FILE_PATTERN = /\.(?:test|spec|type)\.tsx?$|\.d\.ts$/;
 
+const ROOT_ROUTE_FILE_PATTERN = /^__root\.tsx?$/;
+
 const LAZY_ROUTE_FILE_PATTERN = /\.lazy\.tsx?$/;
 
 const MODULE_EXTENSION_PATTERN = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/;
@@ -323,7 +325,7 @@ const isRouteFile = (filePath: string, routesRoot: string): boolean =>
   !relative(routesRoot, filePath)
     .split(sep)
     .some((segment) => segment.startsWith('-')) &&
-  basename(filePath) !== '__root.tsx' &&
+  !ROOT_ROUTE_FILE_PATTERN.test(basename(filePath)) &&
   !NON_ROUTE_FILE_PATTERN.test(filePath);
 
 const isPairedLazyRoute = (sourceFile: SourceFile): boolean => {
