@@ -236,6 +236,9 @@ importers:
         specifier: ^8.76.0
         version: 8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
     devDependencies:
+      '@ls-lint/ls-lint':
+        specifier: ^2.3.2
+        version: 2.3.2
       '@types/js-yaml':
         specifier: ^4.0.9
         version: 4.0.9
@@ -322,10 +325,10 @@ importers:
         specifier: ^14.6.1
         version: 14.6.15(@testing-library/dom@10.4.2)
       '@types/react':
-        specifier: ^19.1.0
+        specifier: ^19.2.0
         version: 19.3.4
       '@types/react-dom':
-        specifier: ^19.1.0
+        specifier: ^19.2.0
         version: 19.3.0(@types/react@19.3.4)
       jsdom:
         specifier: ^26.1.0
@@ -334,10 +337,10 @@ importers:
         specifier: ^8.2.0
         version: 8.2.0
       react:
-        specifier: ^19.1.0
+        specifier: ^19.2.0
         version: 19.3.1
       react-dom:
-        specifier: ^19.1.0
+        specifier: ^19.2.0
         version: 19.3.1(react@19.3.1)
       zod:
         specifier: ^3.25.0
