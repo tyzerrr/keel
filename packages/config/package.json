@@ -26,6 +26,7 @@
     "eslint": "^10.0.0"
   },
   "devDependencies": {
+    "@ls-lint/ls-lint": "^2.3.2",
     "@types/js-yaml": "^4.0.9",
     "dependency-cruiser": "^18.9.1",
     "eslint": "^10.17.0",

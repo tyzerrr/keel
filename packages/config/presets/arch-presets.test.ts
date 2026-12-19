@@ -1,11 +1,13 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import extractDepcruiseConfig from 'dependency-cruiser/config-utl/extract-depcruise-config';
 import { ESLint } from 'eslint';
 import { load as loadYaml } from 'js-yaml';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 const presetsDir = dirname(fileURLToPath(import.meta.url));
@@ -339,5 +341,53 @@ describe('アーキテクチャ・Lint プリセット', () => {
         'apps/web/src/routeTree.gen.ts',
       ]),
     );
+  });
+  describe('ls-lint 実バイナリ', () => {
+    const lsLintBin = join(packageDir, 'node_modules', '.bin', 'ls-lint');
+    const createdDirs: string[] = [];
+
+    afterEach(() => {
+      createdDirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+    });
+
+    const runLsLintOn = (files: readonly string[]) => {
+      const dir = mkdtempSync(join(tmpdir(), 'keel-lslint-'));
+      createdDirs.push(dir);
+      writeFileSync(join(dir, '.ls-lint.yml'), readFileSync(join(presetsDir, 'ls-lint.yaml'), 'utf8'));
+      files.forEach((file) => {
+        mkdirSync(dirname(join(dir, file)), { recursive: true });
+        writeFileSync(join(dir, file), 'export const x = 1;\n');
+      });
+      return spawnSync(lsLintBin, ['--config', '.ls-lint.yml'], { cwd: dir, encoding: 'utf8' });
+    };
+
+    it('kebab-case のファイル構成を違反なしで通す', () => {
+      const result = runLsLintOn([
+        'apps/api/src/features/invoice/routes.ts',
+        'apps/api/src/features/invoice/invoice.type.ts',
+        'apps/web/src/shared/date-time.tsx',
+        'apps/web/src/features/invoice-list/invoice-list.test.tsx',
+        'packages/shared/src/money.ts',
+        'apps/web/src/routes/InvoiceDetail.tsx',
+      ]);
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+    });
+
+    it('apps/web/src/shared 配下の命名違反を非ゼロ終了コードで検出する', () => {
+      const result = runLsLintOn(['apps/web/src/shared/Bad_CamelCase.tsx']);
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      expect(`${result.stdout}${result.stderr}`).toContain('Bad_CamelCase');
+    });
+
+    it('apps/api/src 配下のディレクトリ命名違反を非ゼロ終了コードで検出する', () => {
+      const result = runLsLintOn(['apps/api/src/features/InvoiceFeature/routes.ts']);
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+    });
   });
 });
