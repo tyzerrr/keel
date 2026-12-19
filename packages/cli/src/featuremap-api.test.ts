@@ -43,12 +43,16 @@ describe('extractApiEndpoints', () => {
 const updateInvoiceRoute = createRoute({
   method: 'patch',
   path: '/api/invoices/{id}',
+  middleware: [requireRole(['admin', 'accounting'])],
 });
-app.openapi(updateInvoiceRoute, requireRole(['admin', 'accounting']), () => {});
+app.openapi(updateInvoiceRoute, () => {});
 
 app.openapi(
-  createRoute({ method: 'get', path: '/api/invoices' }),
-  wrap(requireRole(['admin', 'viewer', 'admin'])),
+  createRoute({
+    method: 'get',
+    path: '/api/invoices',
+    middleware: [wrap(requireRole(['admin', 'viewer', 'admin']))],
+  }),
   () => {},
 );
 `,
@@ -123,8 +127,11 @@ const updateInvoiceRoute = createRoute({
 } satisfies RouteConfig);
 app.openapi(updateInvoiceRoute, () => {});
 app.openapi(
-  createRoute({ method: 'get', path: '/api/invoices' } satisfies RouteConfig),
-  requireRole(['viewer'] satisfies readonly string[]),
+  createRoute({
+    method: 'get',
+    path: '/api/invoices',
+    middleware: requireRole(['viewer'] satisfies readonly string[]),
+  } satisfies RouteConfig),
   () => {},
 );
 `,
@@ -133,6 +140,48 @@ app.openapi(
     expect(extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrap()).toEqual([
       { method: 'GET', path: '/api/invoices', roles: ['viewer'], feature: 'invoice' },
       { method: 'PATCH', path: '/api/invoices/{id}', roles: ['admin'], feature: 'invoice' },
+    ]);
+  });
+
+  it('handler と hook を渡した zod-openapi の登録から createRoute の middleware のロールを抽出する', () => {
+    const apiRoot = newApiRoot();
+    writeFeatureFile(
+      apiRoot,
+      'invoice',
+      'routes.ts',
+      `
+app.openapi(
+  createRoute({ method: 'get', path: '/api/x', middleware: [requireRole(['admin'])] }),
+  (c) => c.json({}),
+  (result, c) => undefined,
+);
+`,
+    );
+
+    expect(extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrap()).toEqual([
+      { method: 'GET', path: '/api/x', roles: ['admin'], feature: 'invoice' },
+    ]);
+  });
+
+  it('別名 import と名前空間経由の requireRole からロールを抽出する', () => {
+    const apiRoot = newApiRoot();
+    writeFeatureFile(
+      apiRoot,
+      'invoice',
+      'routes.ts',
+      `
+import { requireRole as rr } from '@keel/auth';
+import * as auth from '@keel/auth';
+app.openapi(createRoute({ method: 'patch', path: '/api/x', middleware: [rr(['admin'])] }), () => {});
+app.openapi(createRoute({ method: 'get', path: '/api/x', middleware: [auth.requireRole(['viewer'])] }), () => {});
+app.openapi(createRoute({ method: 'post', path: '/api/x', middleware: [auth['requireRole'](['accounting'])] }), () => {});
+`,
+    );
+
+    expect(extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrap()).toEqual([
+      { method: 'GET', path: '/api/x', roles: ['viewer'], feature: 'invoice' },
+      { method: 'PATCH', path: '/api/x', roles: ['admin'], feature: 'invoice' },
+      { method: 'POST', path: '/api/x', roles: ['accounting'], feature: 'invoice' },
     ]);
   });
 
@@ -210,7 +259,7 @@ app.openapi(updateInvoiceRoute, () => {});
         apiRoot,
         'invoice',
         'routes.ts',
-        `app.openapi(createRoute({ method: 'get', path: '/api/invoices' }), requireRole(${roles}), () => {});`,
+        `app.openapi(createRoute({ method: 'get', path: '/api/invoices', middleware: [requireRole(${roles})] }), () => {});`,
       );
       return extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrap();
     };
@@ -255,15 +304,15 @@ app.openapi(createRoute({ method: 'get', path: '/api/X' }), () => {});
     [
       '定数参照の requireRole',
       `const WRITE_ROLES = ['admin'];
-app.openapi(createRoute({ method: 'get', path: '/api/x' }), requireRole(WRITE_ROLES), () => {});`,
+app.openapi(createRoute({ method: 'get', path: '/api/x', middleware: [requireRole(WRITE_ROLES)] }), () => {});`,
     ],
     [
       '非リテラル要素を含む requireRole',
-      `app.openapi(createRoute({ method: 'get', path: '/api/x' }), requireRole(['admin', role]), () => {});`,
+      `app.openapi(createRoute({ method: 'get', path: '/api/x', middleware: [requireRole(['admin', role])] }), () => {});`,
     ],
     [
       '空配列の requireRole',
-      `app.openapi(createRoute({ method: 'get', path: '/api/x' }), requireRole([]), () => {});`,
+      `app.openapi(createRoute({ method: 'get', path: '/api/x', middleware: [requireRole([])] }), () => {});`,
     ],
     [
       'middleware 内の定数参照の requireRole',
@@ -296,9 +345,30 @@ app.openapi(createRoute({ method: 'patch', path: '/api/x', middleware }), () => 
 app.openapi(createRoute({ method: 'patch', path: '/api/x', ...protectedBase }), () => {});`,
     ],
     [
-      'app.openapi に変数参照で渡したミドルウェア',
+      'app.openapi の引数に直接渡した requireRole',
+      `app.openapi(createRoute({ method: 'patch', path: '/api/x' }), requireRole(['admin']), () => {});`,
+    ],
+    [
+      'app.openapi の hook 位置に渡した requireRole',
+      `app.openapi(createRoute({ method: 'patch', path: '/api/x' }), (c) => c.json({}), requireRole(['admin']));`,
+    ],
+    [
+      'route・handler・hook を超える app.openapi の引数',
+      `app.openapi(createRoute({ method: 'patch', path: '/api/x' }), adminGuard, (c) => c.json({}), (result, c) => undefined);`,
+    ],
+    [
+      '別名 import した requireRole の定数参照',
+      `import { requireRole as rr } from '@keel/auth';
+app.openapi(createRoute({ method: 'patch', path: '/api/x', middleware: [rr(ROLES)] }), () => {});`,
+    ],
+    [
+      'middleware の計算プロパティ名',
       `const adminGuard = requireRole(['admin']);
-app.openapi(createRoute({ method: 'patch', path: '/api/x' }), adminGuard, () => {});`,
+app.openapi(createRoute({ method: 'patch', path: '/api/x', ['middleware']: [adminGuard] }), () => {});`,
+    ],
+    [
+      'middleware の getter',
+      `app.openapi(createRoute({ method: 'patch', path: '/api/x', get middleware() { return [requireRole(['admin'])]; } }), () => {});`,
     ],
   ])('%s は InvalidArgument エラーを返す', (_name, source) => {
     const apiRoot = newApiRoot();

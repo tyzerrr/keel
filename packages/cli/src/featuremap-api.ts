@@ -6,6 +6,8 @@ import {
   Node,
   SyntaxKind,
   type CallExpression,
+  type Identifier,
+  type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type Project,
   type SourceFile,
@@ -33,8 +35,35 @@ const compareEndpoints = (a: FeatureApiEndpoint, b: FeatureApiEndpoint): number 
   compareStrings(a.method, b.method) ||
   compareStrings(a.feature, b.feature);
 
+const MAX_OPENAPI_ARGUMENTS = 3;
+
+const resolveImportedName = (identifier: Identifier): string =>
+  identifier.getSymbol()?.getDeclarations().find(Node.isImportSpecifier)?.getName() ??
+  identifier.getText();
+
+const getCalleeName = (callee: Node): string | null => {
+  if (Node.isIdentifier(callee)) {
+    return resolveImportedName(callee);
+  }
+  if (Node.isPropertyAccessExpression(callee)) {
+    return callee.getName();
+  }
+  if (Node.isElementAccessExpression(callee)) {
+    return extractStaticString(callee.getArgumentExpression());
+  }
+  return null;
+};
+
 const isNamedCall = (call: CallExpression, name: string): boolean =>
-  call.getExpression().getText() === name;
+  getCalleeName(call.getExpression()) === name;
+
+const findRequireRoleCalls = (nodes: readonly Node[]): readonly CallExpression[] =>
+  nodes
+    .flatMap((node) => [
+      ...(Node.isCallExpression(node) ? [node] : []),
+      ...node.getDescendantsOfKind(SyntaxKind.CallExpression),
+    ])
+    .filter((call) => isNamedCall(call, 'requireRole'));
 
 const parseRoleLiteralArray = (
   node: Node | undefined,
@@ -60,15 +89,14 @@ const parseRoleLiteralArray = (
 
 const collectMiddlewareCalls = (
   middlewareNode: Node | undefined,
-  extraArgs: readonly Node[],
   filePath: string,
 ): Result<readonly CallExpression[], InvalidArgumentError> => {
   const rawItems =
     middlewareNode === undefined
-      ? extraArgs
+      ? []
       : Node.isArrayLiteralExpression(middlewareNode)
-        ? [...middlewareNode.getElements(), ...extraArgs]
-        : [middlewareNode, ...extraArgs];
+        ? middlewareNode.getElements()
+        : [middlewareNode];
   return Result.combine(
     rawItems.map((item) => {
       const unwrapped = unwrapExpression(item);
@@ -89,20 +117,18 @@ const extractRoles = (
   filePath: string,
 ): Result<readonly RoleName[], InvalidArgumentError> =>
   Result.combine(
-    calls
-      .flatMap((call) => [call, ...call.getDescendantsOfKind(SyntaxKind.CallExpression)])
-      .filter((call) => isNamedCall(call, 'requireRole'))
-      .map((call) => parseRoleLiteralArray(call.getArguments()[0], filePath)),
+    findRequireRoleCalls(calls).map((call) =>
+      parseRoleLiteralArray(call.getArguments()[0], filePath),
+    ),
   ).map((roleLists) => [...new Set(roleLists.flat())].toSorted(compareStrings));
 
+const isUnsupportedRouteProperty = (prop: ObjectLiteralElementLike): boolean =>
+  Node.isSpreadAssignment(prop) ||
+  Node.isComputedPropertyName(prop.getNameNode()) ||
+  (!Node.isPropertyAssignment(prop) && prop.getName() === 'middleware');
+
 const hasUnsupportedRouteProperty = (routeObject: ObjectLiteralExpression): boolean =>
-  routeObject
-    .getProperties()
-    .some(
-      (prop) =>
-        Node.isSpreadAssignment(prop) ||
-        (Node.isShorthandPropertyAssignment(prop) && prop.getName() === 'middleware'),
-    );
+  routeObject.getProperties().some(isUnsupportedRouteProperty);
 
 const parseCreateRouteObject = (
   call: CallExpression,
@@ -118,7 +144,7 @@ const parseCreateRouteObject = (
     ? err(
         newExtractionError(
           filePath,
-          'createRoute の設定ではスプレッド構文や middleware の省略記法を使用しないでください',
+          'createRoute の設定ではスプレッド構文・計算プロパティ名・middleware の省略記法やアクセサを使用しないでください',
         ),
       )
     : ok(arg);
@@ -169,6 +195,22 @@ const extractEndpoint = (
   if (!routeArg) {
     return err(newExtractionError(filePath, 'app.openapi にルートが指定されていません'));
   }
+  if (call.getArguments().length > MAX_OPENAPI_ARGUMENTS) {
+    return err(
+      newExtractionError(
+        filePath,
+        'app.openapi の引数は (route, handler, hook?) の形式で指定し、ミドルウェアは createRoute の middleware に記述してください',
+      ),
+    );
+  }
+  if (findRequireRoleCalls(restArgs).length > 0) {
+    return err(
+      newExtractionError(
+        filePath,
+        'requireRole は app.openapi の引数ではなく createRoute の middleware に記述してください',
+      ),
+    );
+  }
   return resolveRouteObject(routeArg, filePath).andThen((routeObject) => {
     const method = extractStaticString(getObjectPropertyInitializer(routeObject, 'method'));
     const path = extractStaticString(getObjectPropertyInitializer(routeObject, 'path'));
@@ -181,7 +223,7 @@ const extractEndpoint = (
       );
     }
     const middleware = getObjectPropertyInitializer(routeObject, 'middleware');
-    return collectMiddlewareCalls(middleware, restArgs.slice(0, -1), filePath)
+    return collectMiddlewareCalls(middleware, filePath)
       .andThen((calls) => extractRoles(calls, filePath))
       .andThen((roles) =>
         validate(FeatureApiEndpointSchema, {
