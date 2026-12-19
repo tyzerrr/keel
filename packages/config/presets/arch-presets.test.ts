@@ -278,6 +278,110 @@ describe('アーキテクチャ・Lint プリセット', () => {
     ).toBe(true);
   });
 
+  it('eslint.config.mjs が標準の型安全ルールと追加の @keel ルールの違反を検出する', async () => {
+    const mod = await import('./eslint.config.mjs');
+    const eslint = new ESLint({
+      cwd: '/repo',
+      overrideConfigFile: true,
+      overrideConfig: mod.default,
+    });
+    const listMissingRules = (
+      results: readonly ESLint.LintResult[],
+      expectedRules: readonly string[],
+    ): readonly string[] => {
+      const ruleIds = collectRuleIds(results);
+      return expectedRules.filter((rule) => !ruleIds.has(rule));
+    };
+    const collectRestrictedSyntaxMessages = (
+      results: readonly ESLint.LintResult[],
+    ): readonly string[] =>
+      results.flatMap((result) =>
+        result.messages.flatMap((message) =>
+          message.ruleId === 'no-restricted-syntax' ? [message.message] : [],
+        ),
+      );
+
+    const unsafeTypeResults = await eslint.lintText(
+      [
+        'export const first = (xs: readonly number[]) => xs[0]!;',
+        'export type Handler = { run(input: unknown): void };',
+        'export type Empty = {};',
+        'export type Boxed = { readonly label: String };',
+        'export type Callback = { readonly fn: Function };',
+        'let counter = 1;',
+        'export const total = counter;',
+        "export enum Role { Admin = 'admin' }",
+        'export namespace Legacy { export const value = 1; }',
+        'declare global { var leaked: unknown; }',
+      ].join('\n'),
+      { filePath: '/repo/apps/api/src/features/invoice/service.ts' },
+    );
+    expect(collectFatalMessages(unsafeTypeResults)).toEqual([]);
+    expect(
+      listMissingRules(unsafeTypeResults, [
+        '@typescript-eslint/no-non-null-assertion',
+        '@typescript-eslint/method-signature-style',
+        '@typescript-eslint/no-empty-object-type',
+        '@typescript-eslint/no-wrapper-object-types',
+        '@typescript-eslint/no-unsafe-function-type',
+        'prefer-const',
+      ]),
+    ).toEqual([]);
+    const restrictedSyntaxMessages = collectRestrictedSyntaxMessages(unsafeTypeResults);
+    expect(restrictedSyntaxMessages).toHaveLength(3);
+    expect(restrictedSyntaxMessages.filter((message) => message.startsWith('enum '))).toHaveLength(1);
+    expect(
+      restrictedSyntaxMessages.filter((message) => message.startsWith('namespace ')),
+    ).toHaveLength(2);
+
+    const typeFileResults = await eslint.lintText(
+      "export enum Role { Admin = 'admin' }\nexport namespace Types { export type Id = unknown; }\n",
+      { filePath: '/repo/apps/api/src/features/invoice/invoice.type.ts' },
+    );
+    const typeFileRestrictedSyntax = collectRestrictedSyntaxMessages(typeFileResults);
+    expect(typeFileRestrictedSyntax).toHaveLength(2);
+    expect(typeFileRestrictedSyntax.filter((message) => message.startsWith('enum '))).toHaveLength(1);
+    expect(
+      typeFileRestrictedSyntax.filter((message) => message.startsWith('namespace ')),
+    ).toHaveLength(1);
+
+    const keelRuleResults = await eslint.lintText(
+      [
+        "export * from './internal.js';",
+        "export const isInvoice = (x: unknown): x is object => typeof x === 'object';",
+        'export const readInvoice = (raw: unknown) => InvoiceSchema.parse(raw);',
+        'export const port = (raw: { readonly unwrapOr: (n: number) => number }) => raw.unwrapOr(3000);',
+        "export const listRoute = createRoute({ method: 'get', path: apiPath });",
+        'export const parseInvoiceId = (raw: string) => raw;',
+        'export const closeInvoice = (dryRun: boolean) => dryRun;',
+        'export const stampInvoice = () => Date.now();',
+      ].join('\n'),
+      { filePath: '/repo/apps/api/src/features/invoice/service.ts' },
+    );
+    expect(
+      listMissingRules(keelRuleResults, [
+        '@keel/no-export-all',
+        '@keel/no-handwritten-type-guards',
+        '@keel/no-zod-parse',
+        '@keel/no-swallowed-result',
+        '@keel/static-api-route',
+        '@keel/parse-returns-result',
+        '@keel/no-boolean-positional-params',
+        '@keel/no-ambient-inputs',
+      ]),
+    ).toEqual([]);
+
+    const weakAssertionResults = await eslint.lintText(
+      "it('a', () => { expect(value).toBeTruthy(); expect(parseInvoice(raw).isErr()).toBe(true); });\n",
+      { filePath: '/repo/apps/api/src/features/invoice/service.test.ts' },
+    );
+    expect(
+      weakAssertionResults
+        .flatMap((result) => result.messages)
+        .filter((message) => message.ruleId === '@keel/no-weak-result-assertion'),
+    ).toHaveLength(2);
+  });
+
   it('dependency-cruiser.cjs を require と dependency-cruiser 本体の両方で読み込める', async () => {
     const configPath = join(presetsDir, 'dependency-cruiser.cjs');
     const loaded = DepcruiseConfigSchema.safeParse(requireFromPresets(configPath));
