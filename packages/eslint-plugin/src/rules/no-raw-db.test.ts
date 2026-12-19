@@ -1,0 +1,360 @@
+import tsParser from '@typescript-eslint/parser';
+import { RuleTester } from '@typescript-eslint/rule-tester';
+import { Linter } from '@typescript-eslint/utils/ts-eslint';
+import { afterAll, describe, expect, it } from 'vitest';
+import { noRawDbRule } from './no-raw-db.js';
+
+RuleTester.afterAll = afterAll;
+RuleTester.describe = describe;
+RuleTester.it = it;
+
+const ruleTester = new RuleTester({
+  languageOptions: {
+    parser: tsParser,
+    ecmaVersion: 2023,
+    sourceType: 'module',
+  },
+});
+
+ruleTester.run('no-raw-db', noRawDbRule, {
+  valid: [
+    {
+      name: 'createScopedRepo 経由のアクセスは許可される',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "import { createScopedRepo } from '@keel/runtime'; const repo = createScopedRepo(ctx.db, ctx, invoices); repo.insert(data);",
+    },
+    {
+      name: 'db モジュールからの型のみの import は許可される',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import type { Database } from '../../db/client.js';",
+    },
+    {
+      name: 'allow オプションで許可されたコンポジションルートは生 db を使用できる',
+      filename: '/repo/apps/api/src/index.ts',
+      options: [{ allow: ['src/index.ts'] }],
+      code: "import { db } from './db/client.js'; db.select().from(invoices); db.transaction(async (tx) => tx);",
+    },
+    {
+      name: 'allow オプションでディレクトリを指定した場合は配下のファイルが許可される',
+      filename: '/repo/apps/api/src/db/seed.ts',
+      options: [{ allow: ['src/db/'] }],
+      code: "import { db } from './client.js'; db.execute(query);",
+    },
+    {
+      name: 'db 以外のオブジェクトへの select / update 呼び出しは許可される',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: 'repo.select(); state.update(next);',
+    },
+    {
+      name: 'db/schema からの名前空間 import や drizzle-orm の演算子 import は許可される',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import * as schema from '../../db/schema.js'; import { eq, and } from 'drizzle-orm'; import { invoices } from '../../db/schema.js';",
+    },
+    {
+      name: 'createScopedRepo の第 1 引数として db を渡すだけなら許可される',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const repo = createScopedRepo(ctx.db, ctx, invoices); repo.findMany();',
+    },
+    {
+      name: 'drizzle-orm ルートや *-core の名前空間 import は許可される',
+      filename: '/repo/apps/api/src/db/schema.ts',
+      code: "import * as orm from 'drizzle-orm'; import * as p from 'drizzle-orm/pg-core'; orm.eq(a, b);",
+    },
+    {
+      name: 'db/index から db 以外の名前を再 export するのは許可される',
+      filename: '/repo/apps/api/src/features/invoice/index.ts',
+      code: "export { invoices } from '../../db/index.js';",
+    },
+    {
+      name: 'スコープが異なる同名変数は生 db の別名として扱わない',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const run = () => { const raw = ctx.db; return createScopedRepo(raw, ctx, invoices); }; const view = (raw) => raw.select();',
+    },
+  ],
+  invalid: [
+    {
+      name: '生 db の名前付き import はエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import { db } from '../../db/client.js';",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: '生 db の別名 import とその呼び出しはどちらもエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import { db as rawDb } from '../db/index.js'; rawDb.select().from(invoices);",
+      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: 'db モジュールからのデフォルト import db はエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import db from '../../db/client.js';",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'db.select の直接呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.select().from(invoices);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: 'db.insert の直接呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.insert(invoices).values(row);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'insert' } }],
+    },
+    {
+      name: 'db.update の直接呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.update(invoices).set(row);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'update' } }],
+    },
+    {
+      name: 'db.delete の直接呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.delete(invoices);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'delete' } }],
+    },
+    {
+      name: 'db.execute の直接呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.execute(rawQuery);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'execute' } }],
+    },
+    {
+      name: 'db.transaction の直接呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.transaction(async (tx) => tx);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'transaction' } }],
+    },
+    {
+      name: 'ctx.db.select のようなプロパティ経由の呼び出しもエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'ctx.db.select().from(invoices);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: 'allow に一致しない類似ファイル名は許可されない',
+      filename: '/repo/apps/api/src/my-index.ts',
+      options: [{ allow: ['src/index.ts'] }],
+      code: "import { db } from './db/client.js';",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'db クライアントモジュールからの任意名のデフォルト import とその呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import client from '../../db/client.js'; client.select().from(invoices);",
+      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: 'db クライアントモジュールの名前空間 import とその経由の呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import * as dbMod from '../../db/client.js'; dbMod.db.select();",
+      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '生 db の再 export はエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "export { db as store } from '../../db/client.js';",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'db クライアントモジュールの export * はエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "export * from '../../db/client.js';",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'drizzle-orm からの drizzle ファクトリ import はエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import { drizzle } from 'drizzle-orm/node-postgres';",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'Relational Queries の db.query 経由のアクセスはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'ctx.db.query.invoices.findMany();',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'query' } }],
+    },
+    {
+      name: 'db.selectDistinct の直接呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.selectDistinct().from(invoices);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'selectDistinct' } }],
+    },
+    {
+      name: 'db.selectDistinctOn / $count / batch / $with の直接呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.selectDistinctOn([invoices.id]); db.$count(invoices); db.batch([q]); db.$with(name);',
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'selectDistinctOn' } },
+        { messageId: 'noRawDbCall', data: { method: '$count' } },
+        { messageId: 'noRawDbCall', data: { method: 'batch' } },
+        { messageId: 'noRawDbCall', data: { method: '$with' } },
+      ],
+    },
+    {
+      name: '計算プロパティ db["delete"] の呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "db['delete'](invoices);",
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'delete' } }],
+    },
+    {
+      name: 'db.with(sq).select() はエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'db.with(sq).select().from(sq);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'with' } }],
+    },
+    {
+      name: 'オプショナルチェーン越しの呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: '(ctx?.db).select(); ctx?.db?.insert(invoices);',
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+        { messageId: 'noRawDbCall', data: { method: 'insert' } },
+      ],
+    },
+    {
+      name: '生 db を変数に代入してからの呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const raw = ctx.db; raw.select();',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '分割代入で別名にした生 db の呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const { db: raw } = ctx; raw.select();',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '生 db からクエリメソッドを分割代入で取り出すとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const { select } = ctx.db;',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '名前付き default import で受けた db クライアントとその呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import { default as client } from '../../db/client.js'; client.select().from(invoices);",
+      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '静的な算出キーの分割代入で別名にした生 db の呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "const { ['db']: raw } = ctx; raw.select();",
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '静的な算出キーの分割代入で生 db からクエリメソッドを取り出すとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "const { ['select']: sel } = ctx.db;",
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: 'トランザクションハンドル tx の直接呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'tx.select().from(invoices);',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: 'ctx.tx / deps.trx のようなプロパティ経由のトランザクションハンドル呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'ctx.tx.select().from(invoices); deps.trx.insert(invoices);',
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+        { messageId: 'noRawDbCall', data: { method: 'insert' } },
+      ],
+    },
+    {
+      name: 'drizzle ファクトリの再 export はエラーになる',
+      filename: '/repo/apps/api/src/infra/orm.ts',
+      code: "export { drizzle } from 'drizzle-orm/node-postgres';",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'drizzle ドライバの export * はエラーになる',
+      filename: '/repo/apps/api/src/infra/orm.ts',
+      code: "export * from 'drizzle-orm/node-postgres';",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'drizzle ドライバの名前空間 import はエラーになる',
+      filename: '/repo/apps/api/src/infra/orm.ts',
+      code: "import * as pg from 'drizzle-orm/node-postgres';",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: '宣言より前に書かれた別名の呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'export const run = () => raw.select(); const raw = ctx.db;',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '既定値付き分割代入で別名にした生 db の呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const { db: raw = fallback } = ctx; raw.select();',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: 'ネストした分割代入で別名にした生 db の呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const { deps: { db: raw } } = ctx; raw.select();',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '別名をさらに別名にした生 db の呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'const a = ctx.db; const b = a; b.select();',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '生 db を export const で公開するとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'export const store = ctx.db;',
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: '生 db の別名を宣言前に export するとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: 'export { store }; const store = ctx.db;',
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+  ],
+});
+
+const linter = new Linter({ configType: 'flat', cwd: '/repo' });
+
+const lintWithAllow = (allow: readonly string[]) =>
+  linter.verify(
+    'export const value = 1;',
+    {
+      files: ['**/*.ts'],
+      plugins: { keel: { rules: { 'no-raw-db': noRawDbRule } } },
+      rules: { 'keel/no-raw-db': ['error', { allow }] },
+    },
+    '/repo/apps/api/src/index.ts',
+  );
+
+describe('no-raw-db の allow オプション', () => {
+  it.each([['/'], ['src'], ['src/'], ['index.ts'], ['../src/db/'], ['/repo/apps/'], ['api/src/'], ['apps/api/'], ['api/src/features/']])(
+    '広域パターン %s はスキーマで拒否される',
+    (pattern) => {
+      expect(() => lintWithAllow([pattern])).toThrow(/should match pattern/);
+    },
+  );
+
+  it.each([['src/index.ts'], ['src/db/'], ['apps/api/src/db/'], ['apps/api/src/db/client.ts']])(
+    '限定パターン %s は受理される',
+    (pattern) => {
+      expect(lintWithAllow([pattern])).toEqual([]);
+    },
+  );
+});
+
+describe('no-raw-db のエラーメッセージ', () => {
+  it.each([['noRawDbImport'], ['noRawDbCall']] as const)(
+    '%s は createScopedRepo(db, ctx, table) の実シグネチャを案内する',
+    (messageId) => {
+      expect(noRawDbRule.meta.messages[messageId]).toContain('createScopedRepo(db, ctx, table)');
+    },
+  );
+});
