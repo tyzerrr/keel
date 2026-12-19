@@ -199,6 +199,21 @@ typedRuleTester.run('no-raw-date-format (typed)', noRawDateFormatRule, {
       filename: 'file.ts',
       code: "const invoice: { readonly total: number } = { total: 1000 }; const text = invoice.total.toLocaleString('ja-JP');",
     },
+    {
+      name: 'Branded な number 型の toLocaleString は許可される',
+      filename: 'file.ts',
+      code: "type Money = number & { readonly __brand: 'Money' }; declare const m: Money; const text = m.toLocaleString('ja-JP');",
+    },
+    {
+      name: '数値 enum 型の toLocaleString は許可される',
+      filename: 'file.ts',
+      code: 'enum E { A = 1, B = 2 } declare const e: E; const text = e.toLocaleString();',
+    },
+    {
+      name: '単一メンバーの数値 enum 型の toLocaleString は許可される',
+      filename: 'file.ts',
+      code: 'enum E { A = 1 } const e: E = E.A; const text = e.toLocaleString();',
+    },
   ],
   invalid: [
     {
@@ -211,6 +226,24 @@ typedRuleTester.run('no-raw-date-format (typed)', noRawDateFormatRule, {
       name: '型情報で Date と判定できる変数の toLocaleString はエラーになる',
       filename: 'file.ts',
       code: 'const d = new Date(); const s = d.toLocaleString();',
+      errors: [{ messageId: 'noRawDateFormat', data: { method: 'toLocaleString' } }],
+    },
+    {
+      name: 'Branded な Date 型の toLocaleString はエラーになる',
+      filename: 'file.ts',
+      code: "type At = Date & { readonly __brand: 'At' }; declare const d: At; const s = d.toLocaleString();",
+      errors: [{ messageId: 'noRawDateFormat', data: { method: 'toLocaleString' } }],
+    },
+    {
+      name: 'Branded number と Date の union の toLocaleString はエラーになる',
+      filename: 'file.ts',
+      code: "type Money = number & { readonly __brand: 'Money' }; declare const v: Money | Date; const s = v.toLocaleString();",
+      errors: [{ messageId: 'noRawDateFormat', data: { method: 'toLocaleString' } }],
+    },
+    {
+      name: '文字列 enum 型の toLocaleString はエラーになる',
+      filename: 'file.ts',
+      code: "enum S { A = 'a', B = 'b' } declare const s: S; const t = s.toLocaleString();",
       errors: [{ messageId: 'noRawDateFormat', data: { method: 'toLocaleString' } }],
     },
     {

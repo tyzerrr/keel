@@ -44,10 +44,14 @@ const isTypedNumericReceiver = (
   }
   const checker = services.program.getTypeChecker();
   const type = services.getTypeAtLocation(expression);
-  const constituents = type.isUnion() ? type.types : [type];
-  return constituents.every((part) =>
-    NUMERIC_TYPE_NAMES.has(checker.typeToString(checker.getBaseTypeOfLiteralType(part))),
-  );
+  const isNumericType = (part: typeof type): boolean =>
+    part.isUnion()
+      ? part.types.every(isNumericType)
+      : part.isIntersection()
+        ? part.types.some(isNumericType)
+        : part.isNumberLiteral() ||
+          NUMERIC_TYPE_NAMES.has(checker.typeToString(checker.getBaseTypeOfLiteralType(part)));
+  return isNumericType(type);
 };
 
 const readPropertyKeyName = (property: TSESTree.Property): string | null =>
