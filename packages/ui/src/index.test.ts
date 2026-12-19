@@ -1,0 +1,49 @@
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
+import type {
+  ApiError,
+  AppMutationState,
+  KeelRouteStaticData,
+  KeelRouteStaticDataForSchema,
+  NetworkApiError,
+  NonEmptyTableColumns,
+  TableColumn,
+  TableProps,
+} from './index.js';
+import * as uiPublicApi from './index.js';
+
+describe('@keel/ui public API', () => {
+  it('公開ランタイムシンボルのみをエクスポートし内部スキーマを含まない', () => {
+    expect(Object.keys(uiPublicApi).sort()).toEqual([
+      'Button',
+      'DateTime',
+      'Modal',
+      'Select',
+      'Table',
+      'TextArea',
+      'TextField',
+      'ToastProvider',
+      'newFieldErrorMap',
+      'parseApiError',
+      'parseIsoDateTime',
+      'parseIsoDateTimeFromDate',
+      'useAppMutation',
+      'useToast',
+    ]);
+  });
+
+  it('利用側が判別・注釈に使う公開型をエクスポートする', () => {
+    expectTypeOf<NetworkApiError>().toExtend<ApiError>();
+    expectTypeOf<Extract<AppMutationState<number>, { kind: 'success' }>['data']>().toEqualTypeOf<number>();
+    const RoleSchema = z.enum(['admin', 'member']);
+    expectTypeOf<KeelRouteStaticDataForSchema<typeof RoleSchema>>().toEqualTypeOf<
+      KeelRouteStaticData<'admin' | 'member'>
+    >();
+    expectTypeOf<NonEmptyTableColumns<{ readonly id: string }, 'id'>>().toEqualTypeOf<
+      TableProps<'users-table', { readonly id: string }, 'id'>['columns']
+    >();
+    expectTypeOf<readonly TableColumn<{ readonly id: string }, 'id'>[]>().not.toExtend<
+      NonEmptyTableColumns<{ readonly id: string }, 'id'>
+    >();
+  });
+});
