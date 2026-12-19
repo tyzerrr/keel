@@ -73,6 +73,16 @@ ruleTester.run('no-boolean-positional-params', noBooleanPositionalParamsRule, {
       code: 'export interface Modal { readonly open: boolean; readonly isOpen: () => boolean; } export type Guard = (value: string) => boolean;',
     },
     {
+      name: 'export したオブジェクトリテラルのメソッドがオプションオブジェクトで真偽値を受け取るのは許可される',
+      filename,
+      code: 'export const service = { run: (options: { readonly flag: boolean }) => options.flag, close({ force }: { readonly force: boolean }) { return force; } };',
+    },
+    {
+      name: 'export されていないオブジェクトリテラルのメソッドは対象外',
+      filename,
+      code: 'const internal = { run: (flag: boolean) => flag }; export const run = () => internal.run(true);',
+    },
+    {
       name: 'テストファイルは対象外',
       filename: '/repo/packages/cli/src/lint.test.ts',
       code: 'export const helper = (flag: boolean) => flag;',
@@ -172,6 +182,25 @@ ruleTester.run('no-boolean-positional-params', noBooleanPositionalParamsRule, {
       filename,
       code: 'export function f(flag: boolean): void; export function f(flag: unknown) { return flag; }',
       errors: [{ messageId: 'noBooleanPositionalParam' }],
+    },
+    {
+      name: 'export したオブジェクトリテラルのプロパティ関数・メソッドの boolean 位置引数は禁止',
+      filename,
+      code: 'export const service = { run: (flag: boolean) => flag, close(force: boolean) { return force; } };',
+      errors: [
+        { messageId: 'noBooleanPositionalParam', data: { name: 'flag' } },
+        { messageId: 'noBooleanPositionalParam', data: { name: 'force' } },
+      ],
+    },
+    {
+      name: '別名経由・入れ子・export default のオブジェクトリテラルのメソッドの boolean 位置引数も禁止',
+      filename,
+      code: 'const toggle = (open: boolean) => open; const service = { ui: { toggle }, db: { close: function (force: boolean) { return force; } } }; export { service }; export default { run: (dryRun = false) => dryRun };',
+      errors: [
+        { messageId: 'noBooleanPositionalParam', data: { name: 'open' } },
+        { messageId: 'noBooleanPositionalParam', data: { name: 'force' } },
+        { messageId: 'noBooleanPositionalParam', data: { name: 'dryRun' } },
+      ],
     },
     {
       name: '型ファイルの関数型エイリアスの boolean 位置引数は禁止',

@@ -134,6 +134,14 @@ export const noBooleanPositionalParamsRule = createRule({
         checkExportedValue(node.expression, depth);
         return;
       }
+      if (node.type === AST_NODE_TYPES.ObjectExpression && depth < MAX_ALIAS_DEPTH) {
+        for (const property of node.properties) {
+          if (property.type === AST_NODE_TYPES.Property && property.kind === 'init') {
+            checkExportedValue(property.value, depth + 1);
+          }
+        }
+        return;
+      }
       if (node.type !== AST_NODE_TYPES.Identifier || depth >= MAX_ALIAS_DEPTH) {
         return;
       }
