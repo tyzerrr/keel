@@ -9,7 +9,6 @@ import {
   type AppMutationOptions,
   type AppMutationResult,
   type AppMutationState,
-  type MutationRequestSeq,
   MutationRequestSeqSchema,
 } from './use-app-mutation.type.js';
 
@@ -18,8 +17,6 @@ const UNEXPECTED_RESPONSE_MESSAGE =
 
 const NETWORK_ERROR_MESSAGE =
   'ネットワークに接続できませんでした。接続を確認して再度お試しください。';
-
-const INITIAL_REQUEST_SEQ = MutationRequestSeqSchema.parse(0);
 
 const newEmptyFieldErrorMap = (): FieldErrorMap => new Map<string, ApiErrorMessage>();
 
@@ -55,7 +52,7 @@ export const useAppMutation = <TData, TVariables = void>(
 ): AppMutationResult<TData, TVariables> => {
   const toast = useToast();
   const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>(newEmptyFieldErrorMap);
-  const latestRequestSeq = useRef<MutationRequestSeq>(INITIAL_REQUEST_SEQ);
+  const latestRequestSeq = useRef(0);
 
   const clearFieldErrors = useCallback(() => {
     setFieldErrors(newEmptyFieldErrorMap());
@@ -65,14 +62,15 @@ export const useAppMutation = <TData, TVariables = void>(
     Result<TData, ApiError>,
     never,
     TVariables,
-    AppMutationContext
+    AppMutationContext | undefined
   >({
     mutationFn: async (variables) => options.mutationFn(variables),
     onMutate: () => {
-      const requestSeq = MutationRequestSeqSchema.parse(latestRequestSeq.current + 1);
-      latestRequestSeq.current = requestSeq;
+      const nextRequestSeq = latestRequestSeq.current + 1;
+      latestRequestSeq.current = nextRequestSeq;
       setFieldErrors(newEmptyFieldErrorMap());
-      return { requestSeq };
+      const parsedRequestSeq = MutationRequestSeqSchema.safeParse(nextRequestSeq);
+      return parsedRequestSeq.success ? { requestSeq: parsedRequestSeq.data } : undefined;
     },
     onSuccess: (result, variables, context) => {
       result.match(
@@ -89,7 +87,7 @@ export const useAppMutation = <TData, TVariables = void>(
         },
         (error) => {
           toast.push('error', errorToastMessageOf(error));
-          if (context.requestSeq === latestRequestSeq.current) {
+          if (context?.requestSeq === latestRequestSeq.current) {
             setFieldErrors(newFieldErrorMap(error));
           }
           options.onError?.(error, variables);
