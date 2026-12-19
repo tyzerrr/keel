@@ -311,6 +311,7 @@ export const Route = createFileRoute('/invoices')({
     { label: '未知のフラグ', argv: ['lint', '--json', '--fxi'] },
     { label: '値のない文字列フラグ', argv: ['lint', '--json', '--cwd'] },
     { label: 'featuremap の未知のフラグ', argv: ['featuremap', '--otu', 'out.json'] },
+    { label: '--json=true 形式での未知のフラグ', argv: ['lint', '--json=true', '--fxi'] },
   ])('$label は process.stdout へ直接出力せず CliErrorReport の JSON と終了コード 1 を返す', async ({ argv }) => {
     const rawStdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const rawLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -335,6 +336,38 @@ export const Route = createFileRoute('/invoices')({
       expect(parsed.data.ok).toBe(false);
       expect(parsed.data.error.kind).toBe('InvalidArgument');
       expect(parsed.data.error.message.length).toBeGreaterThan(0);
+    }
+  });
+
+  it.each([
+    { command: 'lint', target: 'missing' },
+    { command: 'verify', target: 'missing' },
+    { command: 'featuremap', target: 'missing' },
+    { command: 'featuremap', target: 'file' },
+  ])('$command --json で --cwd が存在するディレクトリでない($target)場合は CliErrorReport の InvalidArgument と終了コード 1 を返す', async ({ command, target }) => {
+    const base = createTempProject();
+    const filePath = join(base, 'not-a-dir.txt');
+    writeFileSync(filePath, '');
+    const cwd = target === 'file' ? filePath : join(base, 'nonexistent');
+    const calls: ExecParams[] = [];
+    const { io, read } = createCapturingIo((params) => {
+      calls.push(params);
+      return passingExec(params);
+    });
+
+    const result = await runCli([command, '--json', '--cwd', cwd], io);
+
+    expect(result.isOk()).toBe(true);
+    expect(calls).toHaveLength(0);
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(1);
+    expect(stderr).toBe('');
+    const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.command).toBe(command);
+      expect(parsed.data.error.kind).toBe('InvalidArgument');
+      expect(parsed.data.error.message).toContain(cwd);
     }
   });
 

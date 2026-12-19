@@ -1,8 +1,8 @@
-import { writeFileSync } from 'node:fs';
+import { statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { newInternalError, type InternalError } from '@keel/runtime';
 import { cli, define, isArgsValidationError, isCommandNotFoundError } from 'gunshi';
-import { ok, okAsync, Result, ResultAsync } from 'neverthrow';
+import { err, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import {
   StreamTextSchema,
   type CliCommandName,
@@ -12,7 +12,12 @@ import {
 } from './cli.type.js';
 import { extractFeatureMap } from './featuremap.js';
 import { runLint } from './lint.js';
-import { ExitCodeSchema, type CheckResult } from './runner.type.js';
+import {
+  DirectoryPathSchema,
+  ExitCodeSchema,
+  type CheckResult,
+  type DirectoryPath,
+} from './runner.type.js';
 import { runVerify } from './verify.js';
 
 const writeTextFile = Result.fromThrowable(
@@ -21,6 +26,21 @@ const writeTextFile = Result.fromThrowable(
   },
   (cause): InternalError => newInternalError(cause),
 );
+
+const isDirectory = Result.fromThrowable(
+  (path: string): boolean => statSync(path).isDirectory(),
+  (cause): InternalError => newInternalError(cause),
+);
+
+const parseExistingDirectory = (path: string): Result<DirectoryPath, CliFailure> => {
+  const failure: CliFailure = {
+    kind: 'InvalidArgument',
+    message: `--cwd が存在するディレクトリではありません: ${path}`,
+  };
+  return isDirectory(path)
+    .mapErr(() => failure)
+    .andThen((directory) => (directory ? ok(DirectoryPathSchema.parse(path)) : err(failure)));
+};
 
 const writeStdout = (io: CliIo, text: string): void => {
   io.stdout(StreamTextSchema.parse(text));
@@ -65,8 +85,11 @@ const describeCliFailure = (cause: unknown): CliFailure => {
     : { kind: 'Internal', message: 'keel コマンドの実行に失敗しました' };
 };
 
+const isJsonFlag = (arg: string): boolean =>
+  arg === '--json' || (arg.startsWith('--json=') && arg !== '--json=false');
+
 const isJsonRequested = (argv: readonly string[]): boolean =>
-  argv.includes('--json') || (argv[0] === 'featuremap' && !argv.includes('--no-json'));
+  argv.some(isJsonFlag) || (argv[0] === 'featuremap' && !argv.includes('--no-json'));
 
 const writeHumanReport = (
   io: CliIo,
@@ -104,20 +127,21 @@ export const runCli = (
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
     run: (ctx) => {
-      const targetCwd = resolve(ctx.values.cwd || defaultCwd);
-      return runLint({ cwd: targetCwd, fix: ctx.values.fix }, { exec: io.exec }).match(
-        (report) => {
-          if (ctx.values.json) {
-            writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
-          } else {
-            writeHumanReport(io, 'lint', report.ok, report.checks);
-          }
-          setCode(io, report.ok ? 0 : 1);
-        },
-        () => {
-          setCode(io, 1);
-        },
-      );
+      return parseExistingDirectory(resolve(ctx.values.cwd || defaultCwd))
+        .asyncAndThen((cwd) => runLint({ cwd, fix: ctx.values.fix }, { exec: io.exec }))
+        .match(
+          (report) => {
+            if (ctx.values.json) {
+              writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+            } else {
+              writeHumanReport(io, 'lint', report.ok, report.checks);
+            }
+            setCode(io, report.ok ? 0 : 1);
+          },
+          (failure) => {
+            emitFailure(io, { command: 'lint', json: ctx.values.json, failure });
+          },
+        );
     },
   });
 
@@ -129,20 +153,21 @@ export const runCli = (
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
     run: (ctx) => {
-      const targetCwd = resolve(ctx.values.cwd || defaultCwd);
-      return runVerify({ cwd: targetCwd }, { exec: io.exec }).match(
-        (report) => {
-          if (ctx.values.json) {
-            writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
-          } else {
-            writeHumanReport(io, 'verify', report.ok, report.checks);
-          }
-          setCode(io, report.ok ? 0 : 1);
-        },
-        () => {
-          setCode(io, 1);
-        },
-      );
+      return parseExistingDirectory(resolve(ctx.values.cwd || defaultCwd))
+        .asyncAndThen((cwd) => runVerify({ cwd }, { exec: io.exec }))
+        .match(
+          (report) => {
+            if (ctx.values.json) {
+              writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+            } else {
+              writeHumanReport(io, 'verify', report.ok, report.checks);
+            }
+            setCode(io, report.ok ? 0 : 1);
+          },
+          (failure) => {
+            emitFailure(io, { command: 'verify', json: ctx.values.json, failure });
+          },
+        );
     },
   });
 
@@ -160,16 +185,19 @@ export const runCli = (
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
     run: (ctx) => {
-      const targetCwd = resolve(ctx.values.cwd || defaultCwd);
       const outPath = ctx.values.out;
-      extractFeatureMap(targetCwd)
-        .mapErr(
-          (error): CliFailure =>
-            error.kind === 'InvalidArgument'
-              ? { kind: 'InvalidArgument', message: error.message }
-              : { kind: 'Internal', message: 'Feature Map の抽出に失敗しました' },
+      parseExistingDirectory(resolve(ctx.values.cwd || defaultCwd))
+        .andThen((targetCwd) =>
+          extractFeatureMap(targetCwd)
+            .mapErr(
+              (error): CliFailure =>
+                error.kind === 'InvalidArgument'
+                  ? { kind: 'InvalidArgument', message: error.message }
+                  : { kind: 'Internal', message: 'Feature Map の抽出に失敗しました' },
+            )
+            .map((map) => ({ map, targetCwd })),
         )
-        .andThen((map) => {
+        .andThen(({ map, targetCwd }) => {
           const serialized = `${JSON.stringify(map, null, 2)}\n`;
           const written = outPath
             ? writeTextFile(resolve(targetCwd, outPath), serialized)
