@@ -1,5 +1,6 @@
 import { type ReactNode, useId } from 'react';
 import type { SelectProps } from './select.type.js';
+import { resolveFieldId } from './text-field.js';
 
 const isRenderableError = (error: ReactNode): boolean => {
   if (error === undefined || error === null || typeof error === 'boolean') {
@@ -13,9 +14,6 @@ const isRenderableError = (error: ReactNode): boolean => {
   }
   return true;
 };
-
-const resolveFieldId = (id: string | undefined, fallbackId: string): string =>
-  id !== undefined && id.length > 0 && !/\s/.test(id) ? id : fallbackId;
 
 export const Select = <T extends string, TValue extends string = string>({
   testId,
