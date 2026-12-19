@@ -1,9 +1,10 @@
-import type { ComponentProps, ReactNode } from 'react';
+import type { ComponentProps } from 'react';
 import type { TestIdProps } from './test-id.type.js';
+import type { FieldErrorContent, FieldLabel } from './text-field.type.js';
 
-export type TextAreaLabel = Exclude<ReactNode, null | undefined | boolean>;
+export type TextAreaLabel = FieldLabel;
 
-export type TextAreaErrorContent = Exclude<ReactNode, boolean | Iterable<ReactNode>> | string;
+export type TextAreaErrorContent = FieldErrorContent;
 
 export type TextAreaProps<T extends string> = TestIdProps<T> &
   Omit<ComponentProps<'textarea'>, 'children'> & {
