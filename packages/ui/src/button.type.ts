@@ -10,5 +10,4 @@ export type ButtonProps = TestIdProps &
     readonly variant?: ButtonVariant;
     readonly loading?: boolean;
     readonly children: ButtonContent;
-    readonly 'data-testid'?: never;
   };
