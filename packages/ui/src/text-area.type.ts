@@ -8,7 +8,6 @@ export type TextAreaErrorContent = Exclude<ReactNode, boolean | Iterable<ReactNo
 export type TextAreaProps = TestIdProps &
   Omit<ComponentProps<'textarea'>, 'children'> & {
     readonly children?: never;
-    readonly 'data-testid'?: never;
     readonly label: TextAreaLabel;
     readonly error?: TextAreaErrorContent;
   };
