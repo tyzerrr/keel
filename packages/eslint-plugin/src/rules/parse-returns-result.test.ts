@@ -89,6 +89,31 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
       code: 'export const parseApiError = (response: Response): Promise<ApiError> => readApiError(response);',
     },
     {
+      name: 'neverthrow / @keel/runtime から import していないローカルの validate / ok を返す newXxx は許可される',
+      filename,
+      code: 'const validate = (s: string) => s.trim(); const ok = (v: number) => v; export const newLabel = (s: string) => validate(s); export const newCount = () => ok(1);',
+    },
+    {
+      name: '注釈のない helper を別名で公開しても変数の関数型注釈が Result なら parseXxx は許可される',
+      filename,
+      code: `${resultImport}const impl = (s: string) => validate(S, s); export const parsePort: (s: string) => Result<number, string> = impl;`,
+    },
+    {
+      name: '呼び出し結果で初期化しても変数の関数型注釈が Result なら parseXxx は許可される',
+      filename,
+      code: `${resultImport}const parsePort: (s: string) => Result<number, string> = getParser(); export { parsePort }; export const parseHost: (s: string) => Result<string, string> = getParser();`,
+    },
+    {
+      name: '変数の関数型注釈がプレーンな値なら呼び出し結果で初期化した newXxx は許可される',
+      filename,
+      code: 'export const newPort: (s: string) => number = getBuilder();',
+    },
+    {
+      name: 'Result を含まない Promise<T> を返す newXxx は許可される',
+      filename,
+      code: 'export const newTimer = (): Promise<number> => Promise.resolve(1);',
+    },
+    {
       name: 'テストファイルは対象外',
       filename: '/repo/packages/runtime/src/invoice.test.ts',
       code: `${resultImport}export const parseFixture = (v: string) => v; export const newFixture = () => ok(1);`,
@@ -249,6 +274,70 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
       filename,
       code: `${resultImport}export const newA = (() => ok(1)) satisfies Factory;`,
       errors: [{ messageId: 'newMustNotReturnResult' }],
+    },
+    {
+      name: 'newXxx が Promise<Result<T, E>> を返すと注釈するのは禁止',
+      filename,
+      code: `${resultImport}export const newRemote = (v: string): Promise<Result<Remote, E>> => fetchRemote(v); export async function newLocal(v: string): Promise<Result<Local, E> | undefined> { return fetchLocal(v); }`,
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newRemote' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newLocal' } },
+      ],
+    },
+    {
+      name: '注釈のない newXxx が条件式で ok / err を返すのは禁止',
+      filename,
+      code: `${resultImport}export const newA = (v: number) => (v > 0 ? ok(v) : err('negative')); export const newB = (v: number) => (v > 0 ? v : err('negative'));`,
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newA' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newB' } },
+      ],
+    },
+    {
+      name: '別名 import・名前空間 import した neverthrow の生成関数を返す newXxx は禁止',
+      filename,
+      code: "import { ok as succeed } from 'neverthrow'; import * as nt from 'neverthrow'; export const newA = () => succeed(1); export const newB = () => nt.ok(1); export const newC = () => nt['errAsync'](1);",
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newA' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newB' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newC' } },
+      ],
+    },
+    {
+      name: '@keel/runtime から import した validate を返す newXxx は禁止',
+      filename,
+      code: "import { validate as check } from '@keel/runtime'; import * as runtime from '@keel/runtime'; export const newA = (v: unknown) => check(S, v); export const newB = (v: unknown) => runtime.validate(S, v);",
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newA' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newB' } },
+      ],
+    },
+    {
+      name: 'require した neverthrow / @keel/runtime の生成関数を返す newXxx は禁止',
+      filename,
+      code: "const { ok: succeed } = require('neverthrow'); const runtime = require('@keel/runtime'); export const newA = () => succeed(1); export const newB = (v: unknown) => runtime['validate'](S, v);",
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newA' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newB' } },
+      ],
+    },
+    {
+      name: '呼び出し結果で初期化した parseXxx の変数の関数型注釈が Result 以外なら禁止',
+      filename,
+      code: 'export const parsePort: (s: string) => number = getParser(); const parseHost: (s: string) => string = getParser(); export { parseHost };',
+      errors: [
+        { messageId: 'parseMustReturnResult', data: { name: 'parsePort' } },
+        { messageId: 'parseMustReturnResult', data: { name: 'parseHost' } },
+      ],
+    },
+    {
+      name: '呼び出し結果や別名で初期化した newXxx の変数の関数型注釈が Result なら禁止',
+      filename,
+      code: `${resultImport}export const newPort: (s: string) => Result<number, string> = getBuilder(); const impl = (s: string) => s.length; const newHost: (s: string) => Result<number, string> = impl; export { newHost };`,
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newPort' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newHost' } },
+      ],
     },
     {
       name: 'テストに似た名前でも .test. / .spec. でないファイルは対象',
