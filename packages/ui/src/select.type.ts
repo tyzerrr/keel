@@ -13,10 +13,7 @@ export type SelectOption<TValue extends string = string> = {
 };
 
 export type SelectProps<TValue extends string = string> = TestIdProps &
-  Omit<
-    ComponentProps<'select'>,
-    'data-testid' | 'children' | 'value' | 'defaultValue' | 'multiple'
-  > & {
+  Omit<ComponentProps<'select'>, 'children' | 'value' | 'defaultValue' | 'multiple'> & {
     readonly label: SelectLabel;
     readonly options: readonly SelectOption<TValue>[];
     readonly value?: NoInfer<TValue>;
@@ -24,5 +21,4 @@ export type SelectProps<TValue extends string = string> = TestIdProps &
     readonly multiple?: never;
     readonly onValueChange?: (value: NoInfer<TValue>) => void;
     readonly error?: SelectErrorContent;
-    readonly 'data-testid'?: never;
   };
