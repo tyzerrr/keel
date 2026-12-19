@@ -1,4 +1,5 @@
 import { defineConfig } from 'eslint/config';
+import keel from '@keel/eslint-plugin';
 import functional from 'eslint-plugin-functional';
 import tseslint from 'typescript-eslint';
 
@@ -23,8 +24,15 @@ export default defineConfig(
   {
     ignores: ['**/dist/**', '**/node_modules/**'],
   },
+  keel.configs.strict,
   {
-    files: ['**/*.{ts,tsx}'],
+    linterOptions: {
+      noInlineConfig: true,
+      reportUnusedDisableDirectives: 'error',
+    },
+  },
+  {
+    files: ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'],
     extends: [tseslint.configs.base],
     plugins: { functional },
     rules: {
@@ -61,13 +69,34 @@ export default defineConfig(
     },
   },
   {
-    files: ['**/*.type.ts'],
+    files: ['**/*.type.{ts,tsx,mts,cts}'],
     rules: {
       'no-restricted-syntax': ['error', ...resultOnlySyntax, brandedPropertySyntax],
     },
   },
   {
-    files: ['**/*.test.{ts,tsx}'],
+    files: ['packages/runtime/src/scoped-repo.ts', 'packages/runtime/src/scoped-repo.test.ts'],
+    rules: {
+      '@keel/no-raw-db': [
+        'error',
+        { allow: ['packages/runtime/src/scoped-repo.ts', 'packages/runtime/src/scoped-repo.test.ts'] },
+      ],
+    },
+  },
+  {
+    files: ['packages/runtime/src/http-error.ts'],
+    rules: {
+      '@keel/no-to-prefix-functions': ['error', { allow: ['toHttpResponse'] }],
+    },
+  },
+  {
+    files: ['packages/e2e/src/keel-test.test.ts'],
+    rules: {
+      '@keel/no-to-prefix-functions': 'off',
+    },
+  },
+  {
+    files: ['**/*.{test,spec}.{ts,tsx,mts,cts}'],
     rules: {
       'functional/no-throw-statements': 'off',
       'no-restricted-properties': 'off',

@@ -1,6 +1,7 @@
 import { ASTUtils, AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
 import { createRule } from '../create-rule.js';
+import type { ScopeVariable } from './no-raw-form-elements.type.js';
 
 const ELEMENT_REPLACEMENTS: ReadonlyMap<string, string> = new Map([
   ['button', 'Button'],
@@ -25,8 +26,6 @@ const REACT_RENDER_MODULES: ReadonlySet<string> = new Set([
 ]);
 
 const UPPERCASE_INITIAL_PATTERN = /^[A-Z]/;
-
-type ScopeVariable = ReturnType<typeof ASTUtils.findVariable>;
 
 const readReactImport = (variable: ScopeVariable): TSESTree.ImportClause | null => {
   const definitionNode = variable?.defs[0]?.node;

@@ -74,7 +74,7 @@ export type ServerErrorPathPrefix = z.infer<typeof ServerErrorPathPrefixSchema>;
 
 export const AllowanceRequestMethodSchema = z.enum(
   ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'],
-  { errorMap: () => ({ message: INVALID_ALLOWANCE_METHOD }) },
+  { message: INVALID_ALLOWANCE_METHOD },
 );
 
 export type AllowanceRequestMethod = z.infer<typeof AllowanceRequestMethodSchema>;
