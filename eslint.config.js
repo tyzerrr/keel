@@ -14,6 +14,19 @@ const resultOnlySyntax = [
   },
 ];
 
+const typeSafetySyntax = [
+  {
+    selector: 'TSEnumDeclaration',
+    message:
+      "enum はランタイムコードを生成し値と型の対応が崩れやすいため禁止です。z.enum([...]) か文字列リテラルのユニオン型 (type Role = 'admin' | 'viewer') を使ってください。",
+  },
+  {
+    selector: 'TSModuleDeclaration',
+    message:
+      'namespace / module / declare global は宣言マージやグローバル名前空間の汚染を招くため禁止です。ES Modules の import / export で公開範囲を明示してください。',
+  },
+];
+
 const brandedPropertySyntax = {
   selector:
     'TSPropertySignature TSStringKeyword, TSPropertySignature TSNumberKeyword, TSPropertySignature TSBigIntKeyword',
@@ -43,7 +56,13 @@ export default defineConfig(
       'functional/no-try-statements': 'error',
       'functional/no-promise-reject': 'error',
       '@typescript-eslint/consistent-type-assertions': ['error', { assertionStyle: 'never' }],
-      'no-restricted-syntax': ['error', ...resultOnlySyntax],
+      '@typescript-eslint/no-non-null-assertion': 'error',
+      '@typescript-eslint/method-signature-style': ['error', 'property'],
+      '@typescript-eslint/no-empty-object-type': 'error',
+      '@typescript-eslint/no-wrapper-object-types': 'error',
+      '@typescript-eslint/no-unsafe-function-type': 'error',
+      'prefer-const': 'error',
+      'no-restricted-syntax': ['error', ...resultOnlySyntax, ...typeSafetySyntax],
       'no-restricted-imports': [
         'error',
         {
@@ -72,7 +91,12 @@ export default defineConfig(
   {
     files: ['**/*.type.{ts,tsx,mts,cts}'],
     rules: {
-      'no-restricted-syntax': ['error', ...resultOnlySyntax, brandedPropertySyntax],
+      'no-restricted-syntax': [
+        'error',
+        ...resultOnlySyntax,
+        ...typeSafetySyntax,
+        brandedPropertySyntax,
+      ],
     },
   },
   {
