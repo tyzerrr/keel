@@ -1,0 +1,20 @@
+{
+  "name": "@keel/e2e",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@keel/runtime": "workspace:*",
+    "neverthrow": "^8.2.0",
+    "zod": "^3.25.0"
+  },
+  "peerDependencies": {
+    "@playwright/test": "^1.52.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0"
+  }
+}
