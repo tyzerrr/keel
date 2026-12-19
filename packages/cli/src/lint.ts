@@ -146,7 +146,6 @@ export const runLint = (
       (checks) => ({
         command: 'lint',
         ok: checks.length > 0 && checks.every((check) => check.ok),
-        cwd: parsed.cwd,
         checks,
       }),
     ),

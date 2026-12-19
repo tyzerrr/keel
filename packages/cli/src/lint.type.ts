@@ -21,7 +21,6 @@ export const LintReportSchema = z
   .object({
     command: z.literal('lint'),
     ok: z.boolean(),
-    cwd: DirectoryPathSchema,
     checks: z.array(CheckResultSchema).readonly(),
   })
   .readonly();

@@ -64,7 +64,6 @@ describe('runLint', () => {
     expect(LintReportSchema.safeParse(report).success).toBe(true);
     expect(report.ok).toBe(false);
     expect(report.command).toBe('lint');
-    expect(report.cwd).toBe(cwd);
     expect(calls).toEqual([]);
     expect(report.checks.map((c) => c.name)).toEqual([
       'biome',
@@ -153,7 +152,7 @@ describe('runLint', () => {
     expect(report.checks.map((c) => c.ok)).toEqual([true, false, true, true, true]);
   });
 
-  it('異なるディレクトリの同一構成プロジェクトでは cwd 以外の実行内容が一致する', async () => {
+  it('異なるディレクトリの同一構成プロジェクトでは実行内容とレポートが一致し絶対パスを含まない', async () => {
     const first = createTempProject();
     const second = createTempProject();
     writeStandardConfigs(first);
@@ -161,10 +160,14 @@ describe('runLint', () => {
     const firstCalls: ExecParams[] = [];
     const secondCalls: ExecParams[] = [];
 
-    await runLint({ cwd: first }, { exec: createRecordingExec(firstCalls) });
-    await runLint({ cwd: second }, { exec: createRecordingExec(secondCalls) });
+    const firstResult = await runLint({ cwd: first }, { exec: createRecordingExec(firstCalls) });
+    const secondResult = await runLint({ cwd: second }, { exec: createRecordingExec(secondCalls) });
 
     expect(firstCalls.map((c) => c.args)).toEqual(secondCalls.map((c) => c.args));
+    expect(JSON.stringify(firstResult._unsafeUnwrap())).toBe(
+      JSON.stringify(secondResult._unsafeUnwrap()),
+    );
+    expect(JSON.stringify(firstResult._unsafeUnwrap())).not.toContain(first);
   });
 
   it('cwd が空文字の場合は例外を投げず InvalidArgument エラーを返す', async () => {
