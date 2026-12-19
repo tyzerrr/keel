@@ -1,0 +1,285 @@
+import tsParser from '@typescript-eslint/parser';
+import { RuleTester } from '@typescript-eslint/rule-tester';
+import { TSESLint } from '@typescript-eslint/utils';
+import { afterAll, describe, expect, it } from 'vitest';
+import { parseReturnsResultRule } from './parse-returns-result.js';
+
+RuleTester.afterAll = afterAll;
+RuleTester.describe = describe;
+RuleTester.it = it;
+
+const ruleTester = new RuleTester({
+  languageOptions: {
+    parser: tsParser,
+    ecmaVersion: 2023,
+    sourceType: 'module',
+  },
+});
+
+const filename = '/repo/packages/runtime/src/invoice.ts';
+
+const resultImport = "import { type Result, type ResultAsync, ok, err } from 'neverthrow';\n";
+
+ruleTester.run('parse-returns-result', parseReturnsResultRule, {
+  valid: [
+    {
+      name: 'parseXxx が Result<T, E> を明示的に返すのは許可される',
+      filename,
+      code: `${resultImport}export const parseMoney = (value: number): Result<Money, InvalidArgumentError> => validate(MoneySchema, value);`,
+    },
+    {
+      name: 'parseXxx が ResultAsync<T, E> を明示的に返すのは許可される',
+      filename,
+      code: `${resultImport}export function parseRemote(value: string): ResultAsync<Remote, InvalidArgumentError> { return fetchRemote(value); }`,
+    },
+    {
+      name: '別名 import した Result / ResultAsync も許可される',
+      filename,
+      code: "import type { Result as R, ResultAsync as RA } from 'neverthrow'; export const parseA = (v: string): R<A, E> => validate(A, v); export const parseB = (v: string): RA<B, E> => fetchB(v);",
+    },
+    {
+      name: '名前空間 import の neverthrow.Result / neverthrow.ResultAsync も許可される',
+      filename,
+      code: "import * as neverthrow from 'neverthrow'; export const parseA = (v: string): neverthrow.Result<A, E> => validate(A, v); export const parseB = (v: string): neverthrow.ResultAsync<B, E> => fetchB(v);",
+    },
+    {
+      name: '変数の関数型注釈で Result を返すと宣言していれば許可される',
+      filename,
+      code: `${resultImport}export const parseA: (v: string) => Result<A, E> = (v) => validate(A, v);`,
+    },
+    {
+      name: 'satisfies で包んだ parseXxx も Result 注釈があれば許可される',
+      filename,
+      code: `${resultImport}export const parseA = ((v: string): Result<A, E> => validate(A, v)) satisfies Parser;`,
+    },
+    {
+      name: 'export { fn as parseFoo } で公開する関数が Result を返すのは許可される',
+      filename,
+      code: `${resultImport}const impl = (v: string): Result<Foo, E> => validate(Foo, v); function implB(v: string): Result<Bar, E> { return validate(Bar, v); } export { impl as parseFoo, implB as parseBar };`,
+    },
+    {
+      name: 'newXxx がプレーンな値を返すのは許可される',
+      filename,
+      code: "export const newNotFoundError = (message = '対象データが見つかりません'): NotFoundError => ({ kind: 'NotFound', message }); export function newRow(id: string) { return { id }; }",
+    },
+    {
+      name: '注釈のない newXxx が Result 生成以外を返すのは許可される',
+      filename: '/repo/packages/config/presets/eslint.config.mjs',
+      code: 'export const newKeelEslintConfig = (extraIgnores = []) => defineConfig({ ignores: extraIgnores });',
+    },
+    {
+      name: 'export されていない parseXxx / newXxx は対象外',
+      filename,
+      code: `${resultImport}const parseInternal = (v: string): string => v; const newInternal = (v: number) => ok(v); function parseLocal(v: string) { return v; }`,
+    },
+    {
+      name: '別ファイルからの再 export は定義側で検査するため対象外',
+      filename,
+      code: "export { parseLegacy } from './legacy.js'; export { helper as newHelper } from './helper.js';",
+    },
+    {
+      name: 'parse / new で始まっても次が大文字でない名前は対象外',
+      filename,
+      code: 'export const parser = (v: string): string => v; export const newline = () => ok(1); export const parse = (v: string) => v;',
+    },
+    {
+      name: 'allow に parseApiError を指定すると Promise を返す公開 API を維持できる',
+      filename: '/repo/packages/ui/src/api-error.ts',
+      options: [{ allow: ['parseApiError'] }],
+      code: 'export const parseApiError = (response: Response): Promise<ApiError> => readApiError(response);',
+    },
+    {
+      name: 'テストファイルは対象外',
+      filename: '/repo/packages/runtime/src/invoice.test.ts',
+      code: `${resultImport}export const parseFixture = (v: string) => v; export const newFixture = () => ok(1);`,
+    },
+    {
+      name: '型のみの export は対象外',
+      filename,
+      code: 'type Fn = (v: string) => string; export type { Fn as parseFoo }; export { type Fn as newFoo };',
+    },
+  ],
+  invalid: [
+    {
+      name: '戻り値の型注釈がない parseXxx は禁止',
+      filename,
+      code: 'export const parseMoney = (value: number) => validate(MoneySchema, value);',
+      errors: [{ messageId: 'parseMustReturnResult', data: { name: 'parseMoney' } }],
+    },
+    {
+      name: 'Promise<T> を返す parseXxx は禁止',
+      filename,
+      code: 'export async function parseRemote(value: string): Promise<Remote> { return fetchRemote(value); }',
+      errors: [{ messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: 'Promise<Result<T, E>> を返す parseXxx も ResultAsync を使うべきなので禁止',
+      filename,
+      code: `${resultImport}export const parseRemote = async (value: string): Promise<Result<Remote, E>> => fetchRemote(value);`,
+      errors: [{ messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: 'プレーンな T や T | undefined を返す parseXxx は禁止',
+      filename,
+      code: 'export const parseA = (v: string): A => v; export const parseB = (v: string): B | undefined => undefined;',
+      errors: [{ messageId: 'parseMustReturnResult' }, { messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: 'Result とのユニオンを返す parseXxx は禁止',
+      filename,
+      code: `${resultImport}export const parseA = (v: string): Result<A, E> | undefined => undefined;`,
+      errors: [{ messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: 'ローカルの型エイリアスで Result を偽装した parseXxx は禁止',
+      filename,
+      code: 'type Result<T, E> = T | E; export const parseA = (v: string): Result<A, E> => v;',
+      errors: [{ messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: 'neverthrow 以外から import した Result は禁止',
+      filename,
+      code: "import type { Result } from './my-result.js'; import * as other from 'other-lib'; export const parseA = (v: string): Result<A, E> => v; export const parseB = (v: string): other.Result<B, E> => v;",
+      errors: [{ messageId: 'parseMustReturnResult' }, { messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: 'export { fn as parseFoo } で公開する注釈のない関数は禁止',
+      filename,
+      code: 'const impl = (v: string) => v; function implB(v: string) { return v; } export { impl as parseFoo, implB as parseBar };',
+      errors: [
+        { messageId: 'parseMustReturnResult', data: { name: 'parseFoo' } },
+        { messageId: 'parseMustReturnResult', data: { name: 'parseBar' } },
+      ],
+    },
+    {
+      name: '後から export { parseFoo } する注釈のない関数は禁止',
+      filename,
+      code: 'const parseFoo = (v: string) => v; export { parseFoo };',
+      errors: [{ messageId: 'parseMustReturnResult', data: { name: 'parseFoo' } }],
+    },
+    {
+      name: 'satisfies で包んだ注釈のない parseXxx も禁止',
+      filename,
+      code: 'export const parseA = ((v: string) => v) satisfies Parser;',
+      errors: [{ messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: '関数を指す別名変数で公開する注釈のない parseXxx も禁止',
+      filename,
+      code: 'const impl = (v: string): string => v; export const parseA = impl;',
+      errors: [{ messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: 'export function の宣言のみ (オーバーロード) でも Result 以外は禁止',
+      filename,
+      code: 'export function parseA(v: string): A; export function parseA(v: unknown): A { return v; }',
+      errors: [{ messageId: 'parseMustReturnResult' }, { messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: 'allow に含まれない名前は allow 指定があっても禁止',
+      filename: '/repo/packages/ui/src/api-error.ts',
+      options: [{ allow: ['parseApiError'] }],
+      code: 'export const parseApiErrorBody = (raw: unknown): ApiError => raw;',
+      errors: [{ messageId: 'parseMustReturnResult' }],
+    },
+    {
+      name: 'newXxx が Result を返すと注釈するのは禁止',
+      filename,
+      code: `${resultImport}export const newMoney = (v: number): Result<Money, E> => validate(MoneySchema, v); export function newRemote(v: string): ResultAsync<Remote, E> { return fetchRemote(v); }`,
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newMoney' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newRemote' } },
+      ],
+    },
+    {
+      name: 'newXxx が Result を含むユニオンを返すと注釈するのは禁止',
+      filename,
+      code: `${resultImport}export const newMoney = (v: number): Result<Money, E> | undefined => undefined;`,
+      errors: [{ messageId: 'newMustNotReturnResult' }],
+    },
+    {
+      name: 'newXxx が名前空間 neverthrow.Result を返すと注釈するのは禁止',
+      filename,
+      code: "import * as neverthrow from 'neverthrow'; export const newMoney = (v: number): neverthrow.Result<Money, E> => validate(MoneySchema, v);",
+      errors: [{ messageId: 'newMustNotReturnResult' }],
+    },
+    {
+      name: '注釈のない newXxx が ok(...) / err(...) を直接返すのは禁止',
+      filename,
+      code: `${resultImport}export const newA = () => ok(1); export function newB(v: number) { if (v > 0) { return ok(v); } return err('negative'); }`,
+      errors: [{ messageId: 'newMustNotReturnResult' }, { messageId: 'newMustNotReturnResult' }],
+    },
+    {
+      name: '注釈のない newXxx が okAsync / errAsync / validate を返すのは禁止',
+      filename: '/repo/packages/runtime/src/factory.mjs',
+      code: 'export const newA = () => okAsync(1); export const newB = () => errAsync(1); export const newC = (v) => validate(CSchema, v);',
+      errors: [
+        { messageId: 'newMustNotReturnResult' },
+        { messageId: 'newMustNotReturnResult' },
+        { messageId: 'newMustNotReturnResult' },
+      ],
+    },
+    {
+      name: '注釈のない newXxx が Result.fromThrowable / ResultAsync.fromPromise / fromSafePromise を返すのは禁止',
+      filename,
+      code: 'export const newA = () => Result.fromThrowable(read)(); export const newB = (p: Promise<number>) => ResultAsync.fromPromise(p, newErr); export const newC = (p: Promise<number>) => ResultAsync.fromSafePromise(p);',
+      errors: [
+        { messageId: 'newMustNotReturnResult' },
+        { messageId: 'newMustNotReturnResult' },
+        { messageId: 'newMustNotReturnResult' },
+      ],
+    },
+    {
+      name: '注釈のない newXxx が Result のメソッドチェーンを返すのも禁止',
+      filename,
+      code: 'export const newA = (v: unknown) => validate(ASchema, v).map((a) => a.id);',
+      errors: [{ messageId: 'newMustNotReturnResult' }],
+    },
+    {
+      name: 'export { fn as newFoo } で Result を返す関数を公開するのは禁止',
+      filename,
+      code: `${resultImport}const impl = () => ok(1); const implB = (): Result<number, E> => ok(1); export { impl as newFoo, implB as newBar };`,
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newFoo' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newBar' } },
+      ],
+    },
+    {
+      name: 'satisfies で包んだ newXxx が ok を返すのも禁止',
+      filename,
+      code: `${resultImport}export const newA = (() => ok(1)) satisfies Factory;`,
+      errors: [{ messageId: 'newMustNotReturnResult' }],
+    },
+    {
+      name: 'テストに似た名前でも .test. / .spec. でないファイルは対象',
+      filename: '/repo/packages/runtime/src/test-helpers.ts',
+      code: 'export const parseFixture = (v: string) => v;',
+      errors: [{ messageId: 'parseMustReturnResult' }],
+    },
+  ],
+});
+
+describe('parse-returns-result の allow オプション', () => {
+  const verifyWithAllow = (allow: readonly string[]) =>
+    new TSESLint.Linter({ configType: 'flat', cwd: '/repo' }).verify(
+      'export const value = 1;',
+      {
+        files: ['**/*.ts'],
+        languageOptions: { parser: tsParser },
+        plugins: { keel: { rules: { 'parse-returns-result': parseReturnsResultRule } } },
+        rules: { 'keel/parse-returns-result': ['error', { allow }] },
+      },
+      '/repo/packages/ui/src/api-error.ts',
+    );
+
+  it('承認済みの parseApiError は設定できる', () => {
+    expect(verifyWithAllow(['parseApiError'])).toEqual([]);
+  });
+
+  it.each([[['*']], [['parse*']], [['parseFoo']], [['newFoo']], [['toHttpResponse']]])(
+    '未承認の関数名やワイルドカード %j を allow に追加すると設定検証で拒否される',
+    (allow) => {
+      expect(() => verifyWithAllow(allow)).toThrow(/parse-returns-result/);
+    },
+  );
+});
