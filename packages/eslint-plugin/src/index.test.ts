@@ -45,7 +45,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(12);
-    expect(strictKeys.size).toBe(16);
+    expect(strictKeys.size).toBe(17);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -59,7 +59,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(28);
+    expect(severities).toHaveLength(29);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -162,7 +162,7 @@ describe('@keel/eslint-plugin', () => {
     });
 
     const serviceResults = await eslint.lintText(
-      'export type InvoiceId = string;\nexport const toInvoice = (id: InvoiceId) => ({ id });\nexport const parseInvoiceId = (raw: string) => raw;\n',
+      'export type InvoiceId = string;\nexport const toInvoice = (id: InvoiceId) => ({ id });\nexport const parseInvoiceId = (raw: string) => raw;\nexport const closeInvoice = (dryRun: boolean) => dryRun;\n',
       { filePath: '/repo/apps/api/src/features/invoice/service.ts' },
     );
     const serviceRuleIds = new Set(
@@ -172,6 +172,7 @@ describe('@keel/eslint-plugin', () => {
     expect(serviceRuleIds.has('@keel/types-in-type-files')).toBe(true);
     expect(serviceRuleIds.has('@keel/no-to-prefix-functions')).toBe(true);
     expect(serviceRuleIds.has('@keel/parse-returns-result')).toBe(true);
+    expect(serviceRuleIds.has('@keel/no-boolean-positional-params')).toBe(true);
 
     const typeFileResults = await eslint.lintText('export const helper = () => 1;\n', {
       filePath: '/repo/apps/api/src/features/invoice/service.type.ts',
