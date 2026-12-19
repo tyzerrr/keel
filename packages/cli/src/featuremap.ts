@@ -8,7 +8,6 @@ import {
   type InvalidArgumentError,
 } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
-import { z } from 'zod';
 import { extractApiEndpoints } from './featuremap-api.js';
 import { newTsProject } from './featuremap-ast.js';
 import { extractRouteEntries } from './featuremap-routes.js';
@@ -136,28 +135,21 @@ const validateRoleInvariants = (
   return firstViolation === undefined ? ok(sources) : err(newInvalidArgumentError(firstViolation));
 };
 
-const ZodErrorSchema = z.instanceof(z.ZodError);
+const runExtraction = Result.fromThrowable(
+  (cwd: string): Result<ExtractedSources, InvalidArgumentError> => {
+    const project = newTsProject();
+    const apiRoot = resolve(cwd, 'apps', 'api');
+    return extractApiEndpoints(project, apiRoot).andThen((allApis) =>
+      extractRouteEntries(project, cwd).map((routeEntries) => ({ allApis, routeEntries })),
+    );
+  },
+  (cause): InternalError => newInternalError(cause),
+);
 
-const newExtractionError = (cause: unknown): InvalidArgumentError | InternalError => {
-  const parsed = ZodErrorSchema.safeParse(cause);
-  if (!parsed.success) {
-    return newInternalError(cause);
-  }
-  const issue = parsed.data.issues[0];
-  return newInvalidArgumentError(
-    issue === undefined
-      ? 'ルートまたは API の記述が不正です'
-      : `ルートまたは API の記述が不正です（${issue.path.join('.')}: ${issue.message}）`,
-  );
-};
-
-const extractSources = Result.fromThrowable((cwd: string): ExtractedSources => {
-  const project = newTsProject();
-  const apiRoot = resolve(cwd, 'apps', 'api');
-  const allApis = extractApiEndpoints(project, apiRoot);
-  const routeEntries = extractRouteEntries(project, cwd);
-  return { allApis, routeEntries };
-}, newExtractionError);
+const extractSources = (
+  cwd: string,
+): Result<ExtractedSources, InvalidArgumentError | InternalError> =>
+  runExtraction(cwd).andThen((sources) => sources);
 
 export const extractFeatureMap = (
   cwd: string,

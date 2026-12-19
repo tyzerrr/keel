@@ -125,7 +125,7 @@ app.openapi(updateInvoiceRoute, requireRole(['admin', 'accounting']), () => {});
         {
           method: 'PATCH',
           path: '/api/invoices/{id}',
-          roles: ['admin', 'accounting'],
+          roles: ['accounting', 'admin'],
           feature: 'invoice',
         },
       ],
