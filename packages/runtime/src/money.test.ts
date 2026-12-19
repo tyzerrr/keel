@@ -30,7 +30,9 @@ describe('parseMoney', () => {
   });
 
   it('NaN からは作れない', () => {
-    expect(parseMoney(Number.NaN)).toEqual(err(newInvalidArgumentError('金額は整数で指定してください')));
+    expect(parseMoney(Number.NaN)).toEqual(
+      err(newInvalidArgumentError('金額は整数で指定してください')),
+    );
   });
 
   it('-0 は 0 に正規化される', () => {
@@ -70,7 +72,9 @@ describe('multiplyMoney', () => {
   });
 
   it('数量が数値として不正ならエラーになる', () => {
-    expect(multiplyMoney(yen(100), Number.NaN)).toEqual(err(newInvalidArgumentError('数量が不正です')));
+    expect(multiplyMoney(yen(100), Number.NaN)).toEqual(
+      err(newInvalidArgumentError('数量が不正です')),
+    );
   });
 });
 

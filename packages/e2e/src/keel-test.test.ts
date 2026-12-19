@@ -46,7 +46,10 @@ type FakeHarness = {
   readonly emitWebError: (error: Error) => void;
   readonly emitResponse: (status: number, method: string, url: string) => void;
   readonly addedCookies: readonly (readonly QaSessionCookie[])[];
-  readonly postCalls: readonly { readonly url: string; readonly options?: KeelRequestPostOptions }[];
+  readonly postCalls: readonly {
+    readonly url: string;
+    readonly options?: KeelRequestPostOptions;
+  }[];
   readonly fetchCalls: readonly {
     readonly url: string;
     readonly options?: KeelRequestFetchOptions;
@@ -558,9 +561,7 @@ describe('createKeelTest qa.resetAndSeed', () => {
       expect(await qa.resetAndSeed()).toEqual(ok({ seeded: true }));
     });
 
-    expect(harness.postCalls.map((call) => call.url)).toEqual([
-      'http://127.0.0.1:4200/__qa/reset',
-    ]);
+    expect(harness.postCalls.map((call) => call.url)).toEqual(['http://127.0.0.1:4200/__qa/reset']);
   });
 
   it('レスポンスが非 OK ステータスの場合は FailedPreconditionError を返す', async () => {
@@ -593,9 +594,7 @@ describe('createKeelTest qa.resetAndSeed', () => {
 
     await harness.runTest(async (qa) => {
       const result = await qa.resetAndSeed();
-      expect(result).toEqual(
-        err(newInvalidArgumentError('QA リセットのレスポンス形式が不正です')),
-      );
+      expect(result).toEqual(err(newInvalidArgumentError('QA リセットのレスポンス形式が不正です')));
     });
   });
 

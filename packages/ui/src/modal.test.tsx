@@ -255,6 +255,8 @@ describe('Modal', () => {
   });
 
   it('Modal の props は型引数の testId に対応する ModalProps になる', () => {
-    expectTypeOf(Modal<'invoice.delete-modal'>).parameter(0).toEqualTypeOf<ModalProps<'invoice.delete-modal'>>();
+    expectTypeOf(Modal<'invoice.delete-modal'>)
+      .parameter(0)
+      .toEqualTypeOf<ModalProps<'invoice.delete-modal'>>();
   });
 });

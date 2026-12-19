@@ -26,10 +26,7 @@ const writeStandardConfigs = (cwd: string): void => {
   mkdirSync(join(cwd, 'packages'), { recursive: true });
 };
 
-const createRecordingExec = (
-  calls: ExecParams[],
-  failingName?: string,
-): ExecRunner => {
+const createRecordingExec = (calls: ExecParams[], failingName?: string): ExecRunner => {
   return (params) => {
     calls.push(params);
     const failed = params.name === failingName;

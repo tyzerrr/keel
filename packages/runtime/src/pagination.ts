@@ -15,8 +15,9 @@ import {
 } from './pagination.type.js';
 import { validate } from './validate.js';
 
-export const parsePaginationQuery = (input: unknown): Result<PaginationQuery, InvalidArgumentError> =>
-  validate(PaginationQuerySchema, input);
+export const parsePaginationQuery = (
+  input: unknown,
+): Result<PaginationQuery, InvalidArgumentError> => validate(PaginationQuerySchema, input);
 
 export const parseTotalCount = (value: number): Result<TotalCount, InvalidArgumentError> =>
   validate(TotalCountSchema, value);

@@ -12,8 +12,7 @@ import {
   MutationRequestSeqSchema,
 } from './use-app-mutation.type.js';
 
-const UNEXPECTED_RESPONSE_MESSAGE =
-  '通信エラーが発生しました。時間をおいて再度お試しください。';
+const UNEXPECTED_RESPONSE_MESSAGE = '通信エラーが発生しました。時間をおいて再度お試しください。';
 
 const NETWORK_ERROR_MESSAGE =
   'ネットワークに接続できませんでした。接続を確認して再度お試しください。';

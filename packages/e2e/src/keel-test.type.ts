@@ -20,12 +20,7 @@ import type {
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
 import type { RequestUrl, ServerErrorAllowanceRule } from './error-collector.type.js';
-import type {
-  QaBaseUrl,
-  QaSession,
-  QaSessionCookie,
-  QaSessionHeaders,
-} from './qa-session.type.js';
+import type { QaBaseUrl, QaSession, QaSessionCookie, QaSessionHeaders } from './qa-session.type.js';
 
 const INVALID_QA_SCENARIO = 'シナリオ名が不正です';
 const INVALID_QA_API_PATH = 'API パスが不正です';

@@ -139,10 +139,7 @@ export * from './InvoiceList.js';
       ),
     });
 
-    expect(extractOk(cwd)[0]?.ui.map((el) => el.testId)).toEqual([
-      'invoice.form',
-      'invoice.list',
-    ]);
+    expect(extractOk(cwd)[0]?.ui.map((el) => el.testId)).toEqual(['invoice.form', 'invoice.list']);
   });
 
   it('拡張子付きの @/ import を解決し、import type の参照先は含めない', () => {

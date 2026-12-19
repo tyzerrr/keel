@@ -61,12 +61,12 @@ ruleTester.run('static-testid', staticTestIdRule, {
     {
       name: 'スプレッド属性より後ろに静的な testId を置けば許可される',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
-      code: "import { Button } from '@keel/ui'; export const F = (props: Record<string, unknown>) => <Button {...props} testId=\"invoice.save\">保存</Button>;",
+      code: 'import { Button } from \'@keel/ui\'; export const F = (props: Record<string, unknown>) => <Button {...props} testId="invoice.save">保存</Button>;',
     },
     {
       name: '多階層のドット区切り testId は許可される',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
-      code: "import { Button } from '@keel/ui'; export const F = () => <Button testId=\"invoice.detail.save\">保存</Button>;",
+      code: 'import { Button } from \'@keel/ui\'; export const F = () => <Button testId="invoice.detail.save">保存</Button>;',
     },
     {
       name: '@keel/ui の対象外コンポーネントのみの再 export は許可される',
@@ -151,13 +151,13 @@ ruleTester.run('static-testid', staticTestIdRule, {
     {
       name: 'testId より後ろのスプレッド属性で上書きされうる場合はエラーになる',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
-      code: "import { Button } from '@keel/ui'; export const F = (props: Record<string, unknown>) => <Button testId=\"invoice.save\" {...props}>保存</Button>;",
+      code: 'import { Button } from \'@keel/ui\'; export const F = (props: Record<string, unknown>) => <Button testId="invoice.save" {...props}>保存</Button>;',
       errors: [{ messageId: 'overwrittenTestId', data: { name: 'Button' } }],
     },
     {
       name: '重複した testId は後勝ちの属性で判定しエラーになる',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
-      code: "import { Button } from '@keel/ui'; export const F = ({ id }: { id: string }) => <Button testId=\"invoice.save\" testId={id}>保存</Button>;",
+      code: 'import { Button } from \'@keel/ui\'; export const F = ({ id }: { id: string }) => <Button testId="invoice.save" testId={id}>保存</Button>;',
       errors: [{ messageId: 'dynamicTestId' }],
     },
     {
@@ -283,7 +283,7 @@ ruleTester.run('static-testid', staticTestIdRule, {
     {
       name: 'ドット区切りでない testId や空セグメント・空白を含む testId はエラーになる',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
-      code: "import { Button } from '@keel/ui'; export const F = () => <><Button testId=\"save\">a</Button><Button testId=\".\">b</Button><Button testId=\"invoice.\">c</Button><Button testId=\" invoice.save \">d</Button></>;",
+      code: 'import { Button } from \'@keel/ui\'; export const F = () => <><Button testId="save">a</Button><Button testId=".">b</Button><Button testId="invoice.">c</Button><Button testId=" invoice.save ">d</Button></>;',
       errors: [
         { messageId: 'dynamicTestId' },
         { messageId: 'dynamicTestId' },

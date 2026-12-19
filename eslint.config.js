@@ -17,7 +17,8 @@ const resultOnlySyntax = [
 const brandedPropertySyntax = {
   selector:
     'TSPropertySignature TSStringKeyword, TSPropertySignature TSNumberKeyword, TSPropertySignature TSBigIntKeyword',
-  message: 'プロパティにプリミティブ型を直接使わず、zod の .brand() でブランド化した型を使ってください。',
+  message:
+    'プロパティにプリミティブ型を直接使わず、zod の .brand() でブランド化した型を使ってください。',
 };
 
 export default defineConfig(
@@ -79,7 +80,12 @@ export default defineConfig(
     rules: {
       '@keel/no-raw-db': [
         'error',
-        { allow: ['packages/runtime/src/scoped-repo.ts', 'packages/runtime/src/scoped-repo.test.ts'] },
+        {
+          allow: [
+            'packages/runtime/src/scoped-repo.ts',
+            'packages/runtime/src/scoped-repo.test.ts',
+          ],
+        },
       ],
     },
   },

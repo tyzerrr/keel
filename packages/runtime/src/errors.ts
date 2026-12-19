@@ -39,7 +39,9 @@ export const newFailedPreconditionError = (message: string): FailedPreconditionE
   message: newErrorMessage(message),
 });
 
-export const newUnauthenticatedError = (message = 'ログインしてください'): UnauthenticatedError => ({
+export const newUnauthenticatedError = (
+  message = 'ログインしてください',
+): UnauthenticatedError => ({
   kind: 'Unauthenticated',
   message: newErrorMessage(message),
 });

@@ -120,10 +120,7 @@ export const noRawFormElementsRule = createRule({
       if (!UPPERCASE_INITIAL_PATTERN.test(node.name.name)) {
         return node.name.name;
       }
-      const variable = ASTUtils.findVariable(
-        context.sourceCode.getScope(node),
-        node.name.name,
-      );
+      const variable = ASTUtils.findVariable(context.sourceCode.getScope(node), node.name.name);
       return readConstStringInit(variable);
     };
 

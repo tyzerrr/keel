@@ -35,7 +35,13 @@ const trapTabFocus = (event: KeyboardEvent, dialog: HTMLElement) => {
   }
 };
 
-export const Modal = <T extends string>({ testId, open, title, onClose, children }: ModalProps<T>) => {
+export const Modal = <T extends string>({
+  testId,
+  open,
+  title,
+  onClose,
+  children,
+}: ModalProps<T>) => {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const handleClose = useEffectEvent(() => {

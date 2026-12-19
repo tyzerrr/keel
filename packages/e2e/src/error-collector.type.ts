@@ -6,7 +6,8 @@ const INVALID_REQUEST_URL = 'リクエスト URL が不正です';
 const INVALID_ALLOWANCE = '許可するサーバーエラー件数は1以上5以下の整数で指定してください';
 const INVALID_PATH_PREFIX =
   '5xx を許可するパスは / から始まるパスセグメントで指定してください（クエリ・末尾スラッシュ・ルートのみは不可）';
-const INVALID_ALLOWANCE_METHOD = '5xx を許可する HTTP メソッドは大文字の標準メソッドで指定してください';
+const INVALID_ALLOWANCE_METHOD =
+  '5xx を許可する HTTP メソッドは大文字の標準メソッドで指定してください';
 
 export const ConsoleErrorMessageSchema = z.string().brand<'ConsoleErrorMessage'>();
 

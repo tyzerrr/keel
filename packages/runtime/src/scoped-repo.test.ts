@@ -190,7 +190,9 @@ describe('createScopedRepo (読み取り)', () => {
       const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
       const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
 
-      const rowsA = (await repoA.findMany({ orderBy: [asc(invoicesTable.amount)] }))._unsafeUnwrap();
+      const rowsA = (
+        await repoA.findMany({ orderBy: [asc(invoicesTable.amount)] })
+      )._unsafeUnwrap();
       const rowsB = (await repoB.findMany())._unsafeUnwrap();
 
       expect(rowsA.map((row) => row.title)).toEqual(['Alpha', 'Beta', 'Gamma']);

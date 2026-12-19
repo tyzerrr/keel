@@ -9,8 +9,11 @@ import {
   parseServerErrorAllowanceRule,
 } from './error-collector.js';
 
-const observedResponse = (status: number, method = 'GET', url = 'http://127.0.0.1:3001/api/items') =>
-  parseObservedResponse({ status, method, url })._unsafeUnwrap();
+const observedResponse = (
+  status: number,
+  method = 'GET',
+  url = 'http://127.0.0.1:3001/api/items',
+) => parseObservedResponse({ status, method, url })._unsafeUnwrap();
 
 const allowanceRule = (input: unknown) => parseServerErrorAllowanceRule(input)._unsafeUnwrap();
 
@@ -127,7 +130,9 @@ describe('createErrorCollector', () => {
   it('許可ルールに一致する 5xx は件数以内なら allowedServerErrors に入り disqualified が false になる', () => {
     const collector = createErrorCollector();
 
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/external-sync', method: 'POST' }));
+    collector.allowServerErrors(
+      allowanceRule({ pathPrefix: '/api/external-sync', method: 'POST' }),
+    );
     collector.recordResponse(
       observedResponse(502, 'POST', 'http://127.0.0.1:3001/api/external-sync'),
     );
@@ -161,7 +166,9 @@ describe('createErrorCollector', () => {
   it('許可ルールのメソッドが異なる 5xx は許可されない', () => {
     const collector = createErrorCollector();
 
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/external-sync', method: 'POST' }));
+    collector.allowServerErrors(
+      allowanceRule({ pathPrefix: '/api/external-sync', method: 'POST' }),
+    );
     collector.recordResponse(
       observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/external-sync'),
     );
@@ -372,7 +379,9 @@ describe('parseServerErrorAllowanceRule', () => {
 
   it('対象パスの指定がない、空文字、/ から始まらない、ルートのみ、末尾スラッシュ、クエリ付きなら拒否する', () => {
     const invalidUrlFragment = err(
-      newInvalidArgumentError('5xx を許可するパスは / から始まるパスセグメントで指定してください（クエリ・末尾スラッシュ・ルートのみは不可）'),
+      newInvalidArgumentError(
+        '5xx を許可するパスは / から始まるパスセグメントで指定してください（クエリ・末尾スラッシュ・ルートのみは不可）',
+      ),
     );
 
     expect(parseServerErrorAllowanceRule({ count: 1 })).toEqual(invalidUrlFragment);
@@ -391,7 +400,9 @@ describe('parseServerErrorAllowanceRule', () => {
 
   it('小文字や未知の HTTP メソッドは拒否する', () => {
     const invalidMethod = err(
-      newInvalidArgumentError('5xx を許可する HTTP メソッドは大文字の標準メソッドで指定してください'),
+      newInvalidArgumentError(
+        '5xx を許可する HTTP メソッドは大文字の標準メソッドで指定してください',
+      ),
     );
 
     expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/sync', method: 'post' })).toEqual(
@@ -441,7 +452,11 @@ describe('parseObservedResponse', () => {
       parseObservedResponse({ status: 99, method: 'GET', url: 'http://127.0.0.1:3001/api/items' }),
     ).toEqual(invalidStatus);
     expect(
-      parseObservedResponse({ status: 1000, method: 'GET', url: 'http://127.0.0.1:3001/api/items' }),
+      parseObservedResponse({
+        status: 1000,
+        method: 'GET',
+        url: 'http://127.0.0.1:3001/api/items',
+      }),
     ).toEqual(invalidStatus);
   });
 
