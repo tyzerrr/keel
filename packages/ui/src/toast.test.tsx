@@ -98,7 +98,9 @@ describe('ToastProvider / useToast', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '先頭を閉じる' }));
     expect(screen.queryByTestId('keel.toast.success')).toBeNull();
-    expect(screen.getByTestId('keel.toast.error')).toBeTruthy();
+    const remaining = screen.getByTestId('keel.toast.error');
+    expect(remaining.getAttribute('role')).toBe('status');
+    expect(remaining.textContent).toBe('失敗しました');
   });
 
   it('push が採番した ToastId を返し、その ID で該当トーストだけを dismiss できる', () => {
@@ -130,8 +132,11 @@ describe('ToastProvider / useToast', () => {
     fireEvent.click(screen.getByRole('button', { name: '追加して閉じる' }));
 
     expect(screen.queryByTestId('keel.toast.info')).toBeNull();
-    expect(screen.getByTestId('keel.toast.success')).toBeTruthy();
-    expect(screen.getByTestId('keel.toast.error')).toBeTruthy();
+    expect(screen.getAllByRole('status').map((toast) => toast.getAttribute('data-testid'))).toEqual(
+      ['keel.toast.success', 'keel.toast.error'],
+    );
+    expect(screen.getByTestId('keel.toast.success').textContent).toBe('保存しました');
+    expect(screen.getByTestId('keel.toast.error').textContent).toBe('失敗しました');
   });
 
   it('5秒後にトーストを自動的に消去する', () => {
@@ -143,12 +148,13 @@ describe('ToastProvider / useToast', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: '成功を追加' }));
-    expect(screen.getByTestId('keel.toast.success')).toBeTruthy();
+    expect(screen.getByTestId('keel.toast.success').getAttribute('role')).toBe('status');
 
     act(() => {
       vi.advanceTimersByTime(4999);
     });
-    expect(screen.getByTestId('keel.toast.success')).toBeTruthy();
+    expect(screen.queryByTestId('keel.toast.success')).not.toBeNull();
+    expect(screen.getByTestId('keel.toast.success').textContent).toBe('保存しました');
 
     act(() => {
       vi.advanceTimersByTime(1);

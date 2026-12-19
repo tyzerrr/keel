@@ -415,8 +415,11 @@ describe('parseServerErrorAllowanceRule', () => {
 
   it('未知のプロパティを含む入力は拒否する', () => {
     expect(
-      parseServerErrorAllowanceRule({ pathPrefix: '/api/items', urlIncludes: '/api' }).isErr(),
-    ).toBe(true);
+      parseServerErrorAllowanceRule({
+        pathPrefix: '/api/items',
+        urlIncludes: '/api',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
   });
 });
 
@@ -467,7 +470,7 @@ describe('parseObservedResponse', () => {
         method: 'GET',
         url: 'http://127.0.0.1:3001/api/items',
         headers: {},
-      }).isErr(),
-    ).toBe(true);
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
   });
 });
