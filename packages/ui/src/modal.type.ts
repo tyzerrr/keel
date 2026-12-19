@@ -8,5 +8,4 @@ export type ModalProps = TestIdProps & {
   readonly title: ModalTitle;
   readonly onClose: () => void;
   readonly children: ReactNode;
-  readonly 'data-testid'?: never;
 };
