@@ -1,13 +1,16 @@
 import { useId } from 'react';
 import type { FieldErrorContent, TextFieldProps } from './text-field.type.js';
 
-const isRenderableError = (error: FieldErrorContent | undefined): boolean =>
+export const resolveFieldId = (id: string | undefined, fallbackId: string): string =>
+  id !== undefined && id.length > 0 && !/\s/.test(id) ? id : fallbackId;
+
+export const isRenderableFieldError = (error: FieldErrorContent | undefined): boolean =>
   typeof error === 'string' ? error.trim().length > 0 : error !== undefined && error !== null;
 
 export const TextField = ({ testId, label, error, id, className, ...rest }: TextFieldProps) => {
   const generatedId = useId();
-  const inputId = id !== undefined && id.trim().length > 0 ? id : generatedId;
-  const hasError = isRenderableError(error);
+  const inputId = resolveFieldId(id, generatedId);
+  const hasError = isRenderableFieldError(error);
   const errorId = `${inputId}-error`;
   const describedBy = hasError
     ? [rest['aria-describedby'], errorId].filter(Boolean).join(' ')

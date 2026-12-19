@@ -53,7 +53,7 @@ describe('TextField', () => {
 
     expect(alert.textContent).toBe('1円以上を入力してください');
     expect(alert.getAttribute('data-testid')).toBe('invoice.amount.error');
-    expect(alert.getAttribute('id')).toBeTruthy();
+    expect(alert.id).toBe(`${input.id}-error`);
     expect(input.getAttribute('aria-invalid')).toBe('true');
     expect(input.getAttribute('aria-describedby')).toBe(alert.getAttribute('id'));
     expect(input.className).toContain('keel-field__input--error');
@@ -91,6 +91,16 @@ describe('TextField', () => {
 
     const input = screen.getByRole('textbox', { name: 'メモ' });
     expect(input.id.length).toBeGreaterThan(0);
+  });
+
+  it('空白を含む id を指定したときは空白を含まない自動生成 ID にフォールバックする', () => {
+    render(<TextField testId="invoice.label" id="invoice title" label="表題" error="必須です" />);
+
+    const input = screen.getByRole('textbox', { name: '表題' });
+    const alert = screen.getByRole('alert');
+    expect(input.id).not.toBe('invoice title');
+    expect(/\s/.test(input.id)).toBe(false);
+    expect(input.getAttribute('aria-describedby')).toBe(alert.id);
   });
 
   it('error が空白のみのときはエラー表示も aria-invalid も付与しない', () => {
@@ -131,6 +141,16 @@ describe('TextField', () => {
       readonly testId: 'invoice.title';
       readonly label: string;
       readonly 'data-testid': string;
+    }>().not.toExtend<TextFieldProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.title';
+      readonly label: string;
+      readonly error: readonly string[];
+    }>().not.toExtend<TextFieldProps>();
+    expectTypeOf<{
+      readonly testId: 'invoice.title';
+      readonly label: string;
+      readonly children: string;
     }>().not.toExtend<TextFieldProps>();
   });
 });
