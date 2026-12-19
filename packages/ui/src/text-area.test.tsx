@@ -55,7 +55,7 @@ describe('TextArea', () => {
 
     expect(alert.textContent).toBe('500文字以内で入力してください');
     expect(alert.getAttribute('data-testid')).toBe('invoice.note.error');
-    expect(alert.getAttribute('id')).toBeTruthy();
+    expect(alert.id).toBe(`${textarea.id}-error`);
     expect(textarea.getAttribute('aria-invalid')).toBe('true');
     expect(textarea.getAttribute('aria-describedby')).toBe(alert.getAttribute('id'));
     expect(textarea.className).toContain('keel-field__input--error');
