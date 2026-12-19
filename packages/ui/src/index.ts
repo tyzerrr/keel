@@ -6,12 +6,13 @@ export type {
   ApiFieldPath,
   FieldErrorMap,
   HttpStatusCode,
+  NetworkApiError,
   StructuredApiError,
   UnexpectedResponseError,
 } from './api-error.type.js';
 export { Button } from './button.js';
 export type { ButtonProps, ButtonVariant } from './button.type.js';
-export { DateTime, parseIsoDateTime } from './date-time.js';
+export { DateTime, parseIsoDateTime, parseIsoDateTimeFromDate } from './date-time.js';
 export type {
   DateTimeFormat,
   DateTimeProps,
@@ -21,7 +22,10 @@ export type {
 } from './date-time.type.js';
 export { Modal } from './modal.js';
 export type { ModalProps } from './modal.type.js';
-export type { KeelRouteStaticData } from './route-static-data.type.js';
+export type {
+  KeelRouteStaticData,
+  KeelRouteStaticDataForSchema,
+} from './route-static-data.type.js';
 export { Select } from './select.js';
 export type { SelectOption, SelectProps } from './select.type.js';
 export { Table } from './table.js';
@@ -40,4 +44,8 @@ export type {
   ToastProviderProps,
 } from './toast.type.js';
 export { useAppMutation } from './use-app-mutation.js';
-export type { AppMutationOptions, AppMutationResult } from './use-app-mutation.type.js';
+export type {
+  AppMutationOptions,
+  AppMutationResult,
+  AppMutationState,
+} from './use-app-mutation.type.js';

@@ -1,4 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
+import type {
+  ApiError,
+  AppMutationState,
+  KeelRouteStaticData,
+  KeelRouteStaticDataForSchema,
+  NetworkApiError,
+} from './index.js';
 import * as uiPublicApi from './index.js';
 
 describe('@keel/ui public API', () => {
@@ -15,8 +23,18 @@ describe('@keel/ui public API', () => {
       'newFieldErrorMap',
       'parseApiError',
       'parseIsoDateTime',
+      'parseIsoDateTimeFromDate',
       'useAppMutation',
       'useToast',
     ]);
+  });
+
+  it('利用側が判別・注釈に使う公開型をエクスポートする', () => {
+    expectTypeOf<NetworkApiError>().toExtend<ApiError>();
+    expectTypeOf<Extract<AppMutationState<number>, { kind: 'success' }>['data']>().toEqualTypeOf<number>();
+    const RoleSchema = z.enum(['admin', 'member']);
+    expectTypeOf<KeelRouteStaticDataForSchema<typeof RoleSchema>>().toEqualTypeOf<
+      KeelRouteStaticData<'admin' | 'member'>
+    >();
   });
 });
