@@ -140,6 +140,32 @@ describe('Modal', () => {
     expect(document.activeElement).toBe(confirmButton);
   });
 
+  it('hidden input や tabIndex が負の要素や hidden 配下の要素を含んでも Tab がタブ移動可能な要素だけを循環する', async () => {
+    const user = userEvent.setup();
+    render(
+      <ModalWithTrigger open onClose={vi.fn()}>
+        <Button testId="invoice.delete-modal.confirm-btn">削除する</Button>
+        <Button testId="invoice.delete-modal.skipped-btn" tabIndex={-1}>
+          スキップ
+        </Button>
+        <div hidden>
+          <Button testId="invoice.delete-modal.hidden-btn">非表示</Button>
+        </div>
+        <input type="hidden" name="version" value="1" />
+      </ModalWithTrigger>,
+    );
+    const closeButton = screen.getByTestId('invoice.delete-modal.close-btn');
+    const confirmButton = screen.getByTestId('invoice.delete-modal.confirm-btn');
+
+    expect(document.activeElement).toBe(closeButton);
+    await user.tab();
+    expect(document.activeElement).toBe(confirmButton);
+    await user.tab();
+    expect(document.activeElement).toBe(closeButton);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(confirmButton);
+  });
+
   it('モーダル本文をクリックした後の Shift+Tab と Tab でも背面へ抜けない', async () => {
     const user = userEvent.setup();
     render(

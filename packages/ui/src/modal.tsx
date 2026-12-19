@@ -3,11 +3,15 @@ import { Button } from './button.js';
 import type { ModalProps } from './modal.type.js';
 
 const FOCUSABLE_SELECTOR =
-  'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]';
 
 const findFocusableElements = (container: HTMLElement): readonly HTMLElement[] =>
   Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).flatMap((element) =>
-    element instanceof HTMLElement ? [element] : [],
+    element instanceof HTMLElement &&
+    element.tabIndex >= 0 &&
+    element.closest('[hidden], [inert]') === null
+      ? [element]
+      : [],
   );
 
 const trapTabFocus = (event: KeyboardEvent, dialog: HTMLElement) => {
