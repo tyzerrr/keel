@@ -1,6 +1,6 @@
 import type { ButtonProps } from './button.type.js';
 
-export const Button = ({
+export const Button = <T extends string>({
   testId,
   variant = 'primary',
   loading = false,
@@ -9,7 +9,7 @@ export const Button = ({
   type = 'button',
   children,
   ...rest
-}: ButtonProps) => (
+}: ButtonProps<T>) => (
   <button
     {...rest}
     type={type}

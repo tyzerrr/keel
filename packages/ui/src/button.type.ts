@@ -5,7 +5,7 @@ export type ButtonVariant = 'primary' | 'secondary' | 'danger';
 
 export type ButtonContent = Exclude<ReactNode, null | undefined | boolean>;
 
-export type ButtonProps = TestIdProps &
+export type ButtonProps<T extends string> = TestIdProps<T> &
   Omit<ComponentProps<'button'>, 'children'> & {
     readonly variant?: ButtonVariant;
     readonly loading?: boolean;
