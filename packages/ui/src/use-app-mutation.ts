@@ -96,17 +96,19 @@ export const useAppMutation = <TData, TVariables = void>(
     },
   });
 
+  const { mutate: runMutation, mutateAsync: runMutationAsync } = mutation;
+
   const mutate = useCallback(
     (variables: TVariables) => {
-      mutation.mutate(variables);
+      runMutation(variables);
     },
-    [mutation.mutate],
+    [runMutation],
   );
 
   const mutateAsync = useCallback(
     (variables: TVariables): ResultAsync<TData, ApiError> =>
-      ResultAsync.fromSafePromise(mutation.mutateAsync(variables)).andThen((result) => result),
-    [mutation.mutateAsync],
+      ResultAsync.fromSafePromise(runMutationAsync(variables)).andThen((result) => result),
+    [runMutationAsync],
   );
 
   return {
