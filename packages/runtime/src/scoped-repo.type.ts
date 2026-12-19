@@ -83,12 +83,7 @@ export type FindManyOptions = {
   readonly pagination?: PaginationQuery;
 };
 
-export type ScopedRepo<
-  TReadRow,
-  TInsertValues,
-  TInsertRow = TReadRow,
-  TUpdateRow = TReadRow,
-> = {
+export type ScopedRepo<TReadRow, TInsertValues, TInsertRow = TReadRow, TUpdateRow = TReadRow> = {
   readonly tenantId: TenantId;
   readonly findById: (
     id: RecordId,

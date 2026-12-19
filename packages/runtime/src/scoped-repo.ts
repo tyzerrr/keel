@@ -156,7 +156,12 @@ export const createScopedRepo = <
     ScopedUpdateRow<TTable>
   >['findById'] = (id: RecordId) =>
     ResultAsync.fromPromise(
-      db.select(columns).from(baseTable).$dynamic().where(scopedWhere(eq(table.id, id))).limit(1),
+      db
+        .select(columns)
+        .from(baseTable)
+        .$dynamic()
+        .where(scopedWhere(eq(table.id, id)))
+        .limit(1),
       mapDatabaseError,
     ).andThen((rows): Result<ScopedRepoRow<TTable>, NotFoundError> => {
       const row = rows[0];
@@ -179,10 +184,7 @@ export const createScopedRepo = <
       .where(scopedWhere(options?.where))
       .orderBy(...orderKeys);
 
-    return ResultAsync.fromPromise(
-      query.limit(pagination.limit).offset(offset),
-      mapDatabaseError,
-    );
+    return ResultAsync.fromPromise(query.limit(pagination.limit).offset(offset), mapDatabaseError);
   };
 
   const count: ScopedRepo<

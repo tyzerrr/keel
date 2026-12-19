@@ -1,9 +1,5 @@
 import { z } from 'zod';
-import {
-  type DirectoryPath,
-  type ExecRunner,
-  type ExitCode,
-} from './runner.type.js';
+import { type DirectoryPath, type ExecRunner, type ExitCode } from './runner.type.js';
 
 export const StreamTextSchema = z.string().brand<'StreamText'>();
 

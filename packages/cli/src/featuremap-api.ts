@@ -80,9 +80,7 @@ const parseRoleLiteralArray = (
   }
   return Result.combine(
     roles.map((role) =>
-      validate(RoleNameSchema, role).mapErr((error) =>
-        newExtractionError(filePath, error.message),
-      ),
+      validate(RoleNameSchema, role).mapErr((error) => newExtractionError(filePath, error.message)),
     ),
   );
 };

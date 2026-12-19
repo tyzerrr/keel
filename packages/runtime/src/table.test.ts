@@ -1,15 +1,18 @@
-import { boolean, getTableConfig, integer, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import {
+  boolean,
+  getTableConfig,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  uuid,
+} from 'drizzle-orm/pg-core';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { TenantId } from './auth-context.type.js';
 import { newInvalidArgumentError } from './errors.js';
 import { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.js';
-import type {
-  KeelBaseColumnBuilders,
-  KeelTable,
-  RecordId,
-  RecordVersion,
-} from './table.type.js';
+import type { KeelBaseColumnBuilders, KeelTable, RecordId, RecordVersion } from './table.type.js';
 
 describe('parseRecordId', () => {
   it('UUID 文字列から RecordId を作れる', () => {

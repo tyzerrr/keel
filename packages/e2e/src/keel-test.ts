@@ -156,9 +156,8 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
     resetAndSeed: (scenario = DEFAULT_QA_SCENARIO) =>
       resolveApiBaseUrl(options, envApiUrl).asyncAndThen((apiBaseUrl) => {
         const resetUrl = RequestUrlSchema.parse(`${apiBaseUrl.replace(/\/+$/, '')}/__qa/reset`);
-        return ResultAsync.fromPromise(
-          args.request.post(resetUrl, { data: { scenario } }),
-          () => newUnavailableError('QA リセット API への接続に失敗しました'),
+        return ResultAsync.fromPromise(args.request.post(resetUrl, { data: { scenario } }), () =>
+          newUnavailableError('QA リセット API への接続に失敗しました'),
         ).andThen((response) => {
           if (!response.ok()) {
             return ResultAsync.fromPromise(response.text(), () => '')
@@ -212,9 +211,7 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
 
   expect(
     report.consoleErrors,
-    ErrorMessageSchema.parse(
-      `コンソールエラーを検出しました:\n${report.consoleErrors.join('\n')}`,
-    ),
+    ErrorMessageSchema.parse(`コンソールエラーを検出しました:\n${report.consoleErrors.join('\n')}`),
   ).toEqual([]);
 
   expect(

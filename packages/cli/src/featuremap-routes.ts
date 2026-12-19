@@ -72,7 +72,10 @@ const inspectJsxTag = (
   const testId = extractStaticString(testIdAttr.getInitializer());
   if (testId === null || testId.trim().length === 0) {
     return err(
-      newFileError(relFilePath, `<${kind}> の testId は空でない静的文字列リテラルで指定してください`),
+      newFileError(
+        relFilePath,
+        `<${kind}> の testId は空でない静的文字列リテラルで指定してください`,
+      ),
     );
   }
 
@@ -248,7 +251,9 @@ const extractRouteEntryFromCall = (
     ? extractStaticString(inner.getArguments()[0])
     : null;
   if (routePath === null) {
-    return err(newFileError(relFilePath, 'createFileRoute のパスは文字列リテラルで指定してください'));
+    return err(
+      newFileError(relFilePath, 'createFileRoute のパスは文字列リテラルで指定してください'),
+    );
   }
 
   const configObj = call.getArguments()[0];
@@ -258,7 +263,10 @@ const extractRouteEntryFromCall = (
       : undefined;
   if (!staticDataInit || !Node.isObjectLiteralExpression(staticDataInit)) {
     return err(
-      newFileError(relFilePath, 'createFileRoute の staticData はオブジェクトリテラルで指定してください'),
+      newFileError(
+        relFilePath,
+        'createFileRoute の staticData はオブジェクトリテラルで指定してください',
+      ),
     );
   }
 

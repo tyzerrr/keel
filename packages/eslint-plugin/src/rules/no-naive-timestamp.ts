@@ -117,8 +117,7 @@ const resolvesToDrizzleExport = (
   const declaration = definition.node;
   if (declaration.type === AST_NODE_TYPES.ImportSpecifier) {
     return (
-      isDrizzleImportDeclaration(declaration.parent) &&
-      readImportedName(declaration) === exportName
+      isDrizzleImportDeclaration(declaration.parent) && readImportedName(declaration) === exportName
     );
   }
   if (
@@ -287,7 +286,10 @@ export const noNaiveTimestampRule = createRule({
           return;
         }
         const optionsArg = selectOptionsArg(node.arguments);
-        if (optionsArg?.type !== AST_NODE_TYPES.ObjectExpression || !isTimezoneEnabled(optionsArg)) {
+        if (
+          optionsArg?.type !== AST_NODE_TYPES.ObjectExpression ||
+          !isTimezoneEnabled(optionsArg)
+        ) {
           context.report({ node, messageId: 'requireTimezone' });
         }
       },

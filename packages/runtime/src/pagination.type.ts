@@ -62,14 +62,16 @@ export const PaginationQuerySchema = z
   .object({
     page: z
       .preprocess(
-        (value) => (typeof value === 'string' && INTEGER_STRING.test(value) ? Number(value) : value),
+        (value) =>
+          typeof value === 'string' && INTEGER_STRING.test(value) ? Number(value) : value,
         z.number({ invalid_type_error: INVALID_PAGE }),
       )
       .default(1)
       .pipe(PageNumberSchema),
     limit: z
       .preprocess(
-        (value) => (typeof value === 'string' && INTEGER_STRING.test(value) ? Number(value) : value),
+        (value) =>
+          typeof value === 'string' && INTEGER_STRING.test(value) ? Number(value) : value,
         z.number({ invalid_type_error: INVALID_LIMIT }),
       )
       .default(DEFAULT_PAGE_LIMIT)

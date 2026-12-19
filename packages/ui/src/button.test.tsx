@@ -84,7 +84,9 @@ describe('Button', () => {
       readonly 'data-testid': string;
       readonly children: string;
     }>().not.toExtend<ButtonProps<'invoice.save'>>();
-    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: string }>().toExtend<ButtonProps<'invoice.save'>>();
+    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: string }>().toExtend<
+      ButtonProps<'invoice.save'>
+    >();
   });
 
   it('空セグメントや大文字始まりを含む testId を型で拒否する', () => {
@@ -95,12 +97,20 @@ describe('Button', () => {
   });
 
   it('Button の props は型引数の testId に対応する ButtonProps になる', () => {
-    expectTypeOf(Button<'invoice.edit.save-btn'>).parameter(0).toEqualTypeOf<ButtonProps<'invoice.edit.save-btn'>>();
+    expectTypeOf(Button<'invoice.edit.save-btn'>)
+      .parameter(0)
+      .toEqualTypeOf<ButtonProps<'invoice.edit.save-btn'>>();
   });
 
   it('描画されない children を型で拒否する', () => {
-    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: undefined }>().not.toExtend<ButtonProps<'invoice.save'>>();
-    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: null }>().not.toExtend<ButtonProps<'invoice.save'>>();
-    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: boolean }>().not.toExtend<ButtonProps<'invoice.save'>>();
+    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: undefined }>().not.toExtend<
+      ButtonProps<'invoice.save'>
+    >();
+    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: null }>().not.toExtend<
+      ButtonProps<'invoice.save'>
+    >();
+    expectTypeOf<{ readonly testId: 'invoice.save'; readonly children: boolean }>().not.toExtend<
+      ButtonProps<'invoice.save'>
+    >();
   });
 });

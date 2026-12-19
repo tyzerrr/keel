@@ -144,12 +144,9 @@ describe('resolveBin', () => {
     const binPath = join(binDir, 'custom-tool');
     writeFileSync(binPath, '');
 
-    expect(
-      resolveBin(
-        DirectoryPathSchema.parse(cwd),
-        CommandNameSchema.parse('custom-tool'),
-      ),
-    ).toBe(binPath);
+    expect(resolveBin(DirectoryPathSchema.parse(cwd), CommandNameSchema.parse('custom-tool'))).toBe(
+      binPath,
+    );
   });
 
   it('いずれの node_modules/.bin にも見つからない場合はバイナリ名をそのまま返す', () => {

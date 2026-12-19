@@ -11,14 +11,7 @@ describe('TextArea', () => {
   it('ラベルとテキストエリアを関連付けて描画し testId を付与する', async () => {
     const user = userEvent.setup();
     const handleChange = vi.fn();
-    render(
-      <TextArea
-        testId="invoice.note"
-        label="備考"
-        rows={4}
-        onChange={handleChange}
-      />,
-    );
+    render(<TextArea testId="invoice.note" label="備考" rows={4} onChange={handleChange} />);
 
     const textarea = screen.getByRole('textbox', { name: '備考' });
     expect(textarea.tagName).toBe('TEXTAREA');
@@ -75,9 +68,7 @@ describe('TextArea', () => {
     const textarea = screen.getByLabelText('備考');
     const alert = screen.getByRole('alert');
 
-    expect(textarea.getAttribute('aria-describedby')).toBe(
-      `note-hint ${alert.getAttribute('id')}`,
-    );
+    expect(textarea.getAttribute('aria-describedby')).toBe(`note-hint ${alert.getAttribute('id')}`);
   });
 
   it('空文字や空白のみの id が指定されたときは自動生成 id でラベルと関連付ける', () => {

@@ -82,10 +82,7 @@ const matchesPathPrefix = (url: string, prefix: string): boolean => {
   return pathname !== undefined && (pathname === prefix || pathname.startsWith(`${prefix}/`));
 };
 
-const matchesAllowance = (
-  response: ObservedResponse,
-  rule: ServerErrorAllowanceRule,
-): boolean =>
+const matchesAllowance = (response: ObservedResponse, rule: ServerErrorAllowanceRule): boolean =>
   matchesPathPrefix(response.url, rule.pathPrefix) &&
   (rule.method === undefined || rule.method === response.method);
 
@@ -125,19 +122,13 @@ const classifyServerError = (
       };
 };
 
-export const evaluateErrorCollectorReport = (
-  state: ErrorCollectorState,
-): ErrorCollectorReport => {
-  const { allowedServerErrors, serverErrors } = state.serverResponses.reduce(
-    classifyServerError,
-    {
-      remainingAllowances: expandAllowanceSlots(state.allowanceRules),
-      allowedServerErrors: [],
-      serverErrors: [],
-    },
-  );
-  const allowanceOverflow =
-    totalAllowance(state.allowanceRules) > MAX_TOTAL_SERVER_ERROR_ALLOWANCE;
+export const evaluateErrorCollectorReport = (state: ErrorCollectorState): ErrorCollectorReport => {
+  const { allowedServerErrors, serverErrors } = state.serverResponses.reduce(classifyServerError, {
+    remainingAllowances: expandAllowanceSlots(state.allowanceRules),
+    allowedServerErrors: [],
+    serverErrors: [],
+  });
+  const allowanceOverflow = totalAllowance(state.allowanceRules) > MAX_TOTAL_SERVER_ERROR_ALLOWANCE;
   return {
     consoleErrors: state.consoleErrors,
     pageErrors: state.pageErrors,

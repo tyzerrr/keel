@@ -1,10 +1,6 @@
 import type { InternalError, InvalidArgumentError, NotFoundError } from '@keel/runtime';
 import { z } from 'zod';
-import {
-  CheckResultSchema,
-  DirectoryPathSchema,
-  type ExecRunner,
-} from './runner.type.js';
+import { CheckResultSchema, DirectoryPathSchema, type ExecRunner } from './runner.type.js';
 
 export const ScriptCommandSchema = z.string().min(1).brand<'ScriptCommand'>();
 

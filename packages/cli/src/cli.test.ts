@@ -45,7 +45,10 @@ const createLintProject = (): string => {
 
 const createCapturingIo = (
   exec?: ExecRunner,
-): { readonly io: CliIo; readonly read: () => { stdout: string; stderr: string; exitCode: number } } => {
+): {
+  readonly io: CliIo;
+  readonly read: () => { stdout: string; stderr: string; exitCode: number };
+} => {
   let stdout = '';
   let stderr = '';
   let exitCode = -1;
@@ -336,64 +339,70 @@ export const Route = createFileRoute('/invoices')({
     { label: '値のない文字列フラグ', argv: ['lint', '--json', '--cwd'] },
     { label: 'featuremap の未知のフラグ', argv: ['featuremap', '--otu', 'out.json'] },
     { label: '--json=true 形式での未知のフラグ', argv: ['lint', '--json=true', '--fxi'] },
-  ])('$label は process.stdout へ直接出力せず CliErrorReport の JSON と終了コード 1 を返す', async ({ argv }) => {
-    const rawStdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    const rawLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const calls: ExecParams[] = [];
-    const { io, read } = createCapturingIo((params) => {
-      calls.push(params);
-      return passingExec(params);
-    });
+  ])(
+    '$label は process.stdout へ直接出力せず CliErrorReport の JSON と終了コード 1 を返す',
+    async ({ argv }) => {
+      const rawStdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const rawLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const calls: ExecParams[] = [];
+      const { io, read } = createCapturingIo((params) => {
+        calls.push(params);
+        return passingExec(params);
+      });
 
-    const result = await runCli(argv, io);
+      const result = await runCli(argv, io);
 
-    expect(rawStdout).not.toHaveBeenCalled();
-    expect(rawLog).not.toHaveBeenCalled();
-    expect(result.isOk()).toBe(true);
-    expect(calls).toHaveLength(0);
-    const { stdout, stderr, exitCode } = read();
-    expect(exitCode).toBe(1);
-    expect(stderr).toBe('');
-    const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.ok).toBe(false);
-      expect(parsed.data.error.kind).toBe('InvalidArgument');
-      expect(parsed.data.error.message.length).toBeGreaterThan(0);
-    }
-  });
+      expect(rawStdout).not.toHaveBeenCalled();
+      expect(rawLog).not.toHaveBeenCalled();
+      expect(result.isOk()).toBe(true);
+      expect(calls).toHaveLength(0);
+      const { stdout, stderr, exitCode } = read();
+      expect(exitCode).toBe(1);
+      expect(stderr).toBe('');
+      const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.ok).toBe(false);
+        expect(parsed.data.error.kind).toBe('InvalidArgument');
+        expect(parsed.data.error.message.length).toBeGreaterThan(0);
+      }
+    },
+  );
 
   it.each([
     { command: 'lint', target: 'missing' },
     { command: 'verify', target: 'missing' },
     { command: 'featuremap', target: 'missing' },
     { command: 'featuremap', target: 'file' },
-  ])('$command --json で --cwd が存在するディレクトリでない($target)場合は CliErrorReport の InvalidArgument と終了コード 1 を返す', async ({ command, target }) => {
-    const base = createTempProject();
-    const filePath = join(base, 'not-a-dir.txt');
-    writeFileSync(filePath, '');
-    const cwd = target === 'file' ? filePath : join(base, 'nonexistent');
-    const calls: ExecParams[] = [];
-    const { io, read } = createCapturingIo((params) => {
-      calls.push(params);
-      return passingExec(params);
-    });
+  ])(
+    '$command --json で --cwd が存在するディレクトリでない($target)場合は CliErrorReport の InvalidArgument と終了コード 1 を返す',
+    async ({ command, target }) => {
+      const base = createTempProject();
+      const filePath = join(base, 'not-a-dir.txt');
+      writeFileSync(filePath, '');
+      const cwd = target === 'file' ? filePath : join(base, 'nonexistent');
+      const calls: ExecParams[] = [];
+      const { io, read } = createCapturingIo((params) => {
+        calls.push(params);
+        return passingExec(params);
+      });
 
-    const result = await runCli([command, '--json', '--cwd', cwd], io);
+      const result = await runCli([command, '--json', '--cwd', cwd], io);
 
-    expect(result.isOk()).toBe(true);
-    expect(calls).toHaveLength(0);
-    const { stdout, stderr, exitCode } = read();
-    expect(exitCode).toBe(1);
-    expect(stderr).toBe('');
-    const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.command).toBe(command);
-      expect(parsed.data.error.kind).toBe('InvalidArgument');
-      expect(parsed.data.error.message).toContain(cwd);
-    }
-  });
+      expect(result.isOk()).toBe(true);
+      expect(calls).toHaveLength(0);
+      const { stdout, stderr, exitCode } = read();
+      expect(exitCode).toBe(1);
+      expect(stderr).toBe('');
+      const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.command).toBe(command);
+        expect(parsed.data.error.kind).toBe('InvalidArgument');
+        expect(parsed.data.error.message).toContain(cwd);
+      }
+    },
+  );
 
   it('--json を指定しない引数エラーは標準エラー出力にメッセージを出し終了コード 1 を設定する', async () => {
     const rawStdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
@@ -413,20 +422,23 @@ export const Route = createFileRoute('/invoices')({
     { argv: ['--help'], expected: 'USAGE:' },
     { argv: ['lint', '--help'], expected: 'keel lint' },
     { argv: ['--version'], expected: '0.1.0' },
-  ])('$argv は process.stdout ではなく io.stdout に出力し終了コード 0 を設定する', async ({ argv, expected }) => {
-    const rawStdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    const rawLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const { io, read } = createCapturingIo();
+  ])(
+    '$argv は process.stdout ではなく io.stdout に出力し終了コード 0 を設定する',
+    async ({ argv, expected }) => {
+      const rawStdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      const rawLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const { io, read } = createCapturingIo();
 
-    const result = await runCli(argv, io);
+      const result = await runCli(argv, io);
 
-    expect(rawStdout).not.toHaveBeenCalled();
-    expect(rawLog).not.toHaveBeenCalled();
-    expect(result.isOk()).toBe(true);
-    const { stdout, exitCode } = read();
-    expect(exitCode).toBe(0);
-    expect(stdout).toContain(expected);
-  });
+      expect(rawStdout).not.toHaveBeenCalled();
+      expect(rawLog).not.toHaveBeenCalled();
+      expect(result.isOk()).toBe(true);
+      const { stdout, exitCode } = read();
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain(expected);
+    },
+  );
 
   it('lint で --json を省略すると人間向けレポートを出力する', async () => {
     const cwd = createLintProject();

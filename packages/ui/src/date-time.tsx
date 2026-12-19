@@ -31,9 +31,7 @@ const newInvalidIsoDateTimeError = (message: string): InvalidIsoDateTimeError =>
   message: IsoDateTimeErrorMessageSchema.parse(message),
 });
 
-export const parseIsoDateTime = (
-  value: string,
-): Result<IsoDateTime, InvalidIsoDateTimeError> => {
+export const parseIsoDateTime = (value: string): Result<IsoDateTime, InvalidIsoDateTimeError> => {
   const parsed = IsoDateTimeSchema.safeParse(value);
   if (!parsed.success) {
     return err(
