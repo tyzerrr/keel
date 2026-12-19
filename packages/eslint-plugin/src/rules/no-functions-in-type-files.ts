@@ -54,11 +54,18 @@ const isInsideSchemaCallback = (ancestor: TSESTree.Node): boolean =>
     ? isInlineSchemaCallback(ancestor)
     : isInsideSchemaCallback(ancestor.parent));
 
+const isFirstArgumentOf = (
+  node: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
+): boolean =>
+  node.parent.type === AST_NODE_TYPES.CallExpression && node.parent.arguments[0] === node;
+
 const isInlineSchemaCallback = (
   node: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
 ): boolean =>
   isDataCallbackOf(node, isSchemaMethodCall) ||
-  (isDataCallbackOf(node, isCollectionMethodCall) && isInsideSchemaCallback(node.parent));
+  (isFirstArgumentOf(node) &&
+    isDataCallbackOf(node, isCollectionMethodCall) &&
+    isInsideSchemaCallback(node.parent));
 
 export const noFunctionsInTypeFilesRule = createRule({
   name: 'no-functions-in-type-files',

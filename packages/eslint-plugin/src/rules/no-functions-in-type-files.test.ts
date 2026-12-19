@@ -196,6 +196,18 @@ ruleTester.run('no-functions-in-type-files', noFunctionsInTypeFilesRule, {
       errors: [{ messageId: 'noFunctionInTypeFile' }, { messageId: 'noFunctionInTypeFile' }],
     },
     {
+      name: 'transform 内の reduce の初期値に渡した関数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: "import { z } from 'zod'; export const S = z.array(z.number()).transform((xs) => xs.reduce((acc) => acc, (n: number) => n * 2));",
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
+      name: 'refine 内の map の thisArg に渡した関数はエラーになる',
+      filename: '/repo/packages/runtime/src/invoice.type.ts',
+      code: "import { z } from 'zod'; export const S = z.array(z.string()).refine((xs) => xs.map((x) => x, () => 1).length > 0);",
+      errors: [{ messageId: 'noFunctionInTypeFile' }],
+    },
+    {
       name: 'declare function による関数宣言はエラーになる',
       filename: '/repo/packages/runtime/src/invoice.type.ts',
       code: 'export declare function parse(raw: string): string;',
