@@ -1,26 +1,8 @@
 {
-  "plugins": ["typescript", "unicorn", "oxc", "react"],
-  "categories": {
-    "correctness": "error"
-  },
+  "extends": ["./packages/config/presets/oxlint.json"],
   "rules": {
-    "typescript/no-explicit-any": "error",
-    "typescript/no-non-null-assertion": "error",
-    "typescript/ban-ts-comment": [
-      "error",
-      {
-        "ts-expect-error": true,
-        "ts-ignore": true,
-        "ts-nocheck": true
-      }
-    ],
-    "react/rules-of-hooks": "error",
-    "react/no-array-index-key": "error",
     "eslint/no-debugger": "error",
-    "typescript/no-duplicate-enum-values": "error",
-    "react/react-in-jsx-scope": "off",
-    "no-console": "off",
-    "no-underscore-dangle": "off"
+    "typescript/no-duplicate-enum-values": "error"
   },
   "ignorePatterns": [
     "**/dist/**",
@@ -34,6 +16,27 @@
       "files": ["packages/e2e/**"],
       "rules": {
         "react/rules-of-hooks": "off"
+      }
+    },
+    {
+      "files": ["packages/e2e/src/error-collector.ts"],
+      "rules": {
+        "unicorn/no-array-sort": "off"
+      }
+    },
+    {
+      "files": ["packages/cli/src/cli.ts", "packages/runtime/src/scoped-repo.ts"],
+      "rules": {
+        "eslint/no-shadow": "off"
+      }
+    },
+    {
+      "files": ["**/*.{test,spec}.{ts,tsx,mts,cts}"],
+      "rules": {
+        "no-underscore-dangle": "off",
+        "unicorn/no-array-sort": "off",
+        "unicorn/no-array-reverse": "off",
+        "unicorn/consistent-function-scoping": "off"
       }
     }
   ]
