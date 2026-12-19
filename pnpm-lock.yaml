@@ -236,6 +236,9 @@ importers:
         specifier: ^8.76.0
         version: 8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
     devDependencies:
+      '@types/js-yaml':
+        specifier: ^4.0.9
+        version: 4.0.9
       dependency-cruiser:
         specifier: ^18.9.1
         version: 18.9.1
@@ -245,9 +248,15 @@ importers:
       js-yaml:
         specifier: ^4.3.3
         version: 4.3.3
+      oxlint:
+        specifier: ^1.98.0
+        version: 1.98.0
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
+      zod:
+        specifier: ^3.25.0
+        version: 3.25.76
 
   packages/e2e:
     dependencies:
@@ -267,13 +276,13 @@ importers:
 
   packages/eslint-plugin:
     dependencies:
+      '@typescript-eslint/parser':
+        specifier: ^8.76.0
+        version: 8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
       '@typescript-eslint/utils':
         specifier: ^8.76.0
         version: 8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
     devDependencies:
-      '@typescript-eslint/parser':
-        specifier: ^8.76.0
-        version: 8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
       '@typescript-eslint/rule-tester':
         specifier: ^8.76.0
         version: 8.76.0(eslint@10.17.0(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
@@ -302,12 +311,6 @@ importers:
       '@keel/runtime':
         specifier: workspace:*
         version: link:../runtime
-      neverthrow:
-        specifier: ^8.2.0
-        version: 8.2.0
-      zod:
-        specifier: ^3.25.0
-        version: 3.25.76
     devDependencies:
       '@tanstack/react-query':
         specifier: ^5.76.0
@@ -327,12 +330,18 @@ importers:
       jsdom:
         specifier: ^26.1.0
         version: 26.1.0(supports-color@7.2.0)
+      neverthrow:
+        specifier: ^8.2.0
+        version: 8.2.0
       react:
         specifier: ^19.1.0
         version: 19.3.1
       react-dom:
         specifier: ^19.1.0
         version: 19.3.1(react@19.3.1)
+      zod:
+        specifier: ^3.25.0
+        version: 3.25.76
 
 packages:
 
@@ -1142,6 +1151,9 @@ packages:
 
   '@types/estree@1.0.11':
     resolution: {integrity: sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg==}
+
+  '@types/js-yaml@4.0.9':
+    resolution: {integrity: sha512-k4MGaQl5TGo/iipqb2UDG2UwjXziSWkh0uysQelTlJpX1qGlpUZYm8PnO4DxG1qBomtJUdYJ6qR6xdIah10JLg==}
 
   '@types/json-schema@7.0.15':
     resolution: {integrity: sha512-5+fP8P8MFNC+AyZCDxrB2pkZFPGzqQWUzpSeuuVLvm8VMcorNYavBqoFcxK8bQz4Qsbn4oUEEem4wDLfcysGHA==}
@@ -2841,6 +2853,8 @@ snapshots:
   '@types/deep-eql@4.0.2': {}
 
   '@types/estree@1.0.11': {}
+
+  '@types/js-yaml@4.0.9': {}
 
   '@types/json-schema@7.0.15': {}
 
