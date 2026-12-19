@@ -1,5 +1,5 @@
 import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName } from '../ast.js';
+import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
 const RAW_DB_METHODS: ReadonlySet<string> = new Set([
@@ -55,16 +55,10 @@ const isRawDbObject = (rawObject: TSESTree.Expression): boolean => {
 };
 
 const readPropertyKeyName = (property: TSESTree.Property): string | null => {
-  if (property.computed) {
-    return null;
-  }
-  if (property.key.type === AST_NODE_TYPES.Identifier) {
+  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
     return property.key.name;
   }
-  if (property.key.type === AST_NODE_TYPES.Literal && typeof property.key.value === 'string') {
-    return property.key.value;
-  }
-  return null;
+  return readStaticString(property.key);
 };
 
 const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
@@ -209,7 +203,11 @@ export const noRawDbRule = createRule<
               continue;
             }
             const importedName = readModuleExportName(specifier.imported);
-            if (importedName === 'db') {
+            const isDefaultDbImport =
+              importedName === 'default' &&
+              (DB_CLIENT_SOURCE_PATTERN.test(source) ||
+                (specifier.local.name === 'db' && DB_MODULE_PATTERN.test(source)));
+            if (importedName === 'db' || isDefaultDbImport) {
               reportImport(specifier);
               trackAlias(specifier, specifier.local.name);
             } else if (importedName === 'drizzle' && DRIZZLE_SOURCE_PATTERN.test(source)) {

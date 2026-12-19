@@ -232,6 +232,24 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
     },
     {
+      name: '名前付き default import で受けた db クライアントとその呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "import { default as client } from '../../db/client.js'; client.select().from(invoices);",
+      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '静的な算出キーの分割代入で別名にした生 db の呼び出しはエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "const { ['db']: raw } = ctx; raw.select();",
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: '静的な算出キーの分割代入で生 db からクエリメソッドを取り出すとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/repository.ts',
+      code: "const { ['select']: sel } = ctx.db;",
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
       name: 'トランザクションハンドル tx の直接呼び出しはエラーになる',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
       code: 'tx.select().from(invoices);',
