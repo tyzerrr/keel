@@ -255,7 +255,7 @@ describe('createScopedRepo (読み取り)', () => {
     beforeEach(async () => {
       const values = [...bulkIds]
         .reverse()
-        .map((id) => `('${id}', 'tenant_c', 1, 'Bulk', 500, NULL)`)
+        .map((id) => `('${id}', 'tenant_c', 1, 'Bulk ${id}', 500, NULL)`)
         .join(',\n');
       await client.exec(
         `INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES ${values};`,
