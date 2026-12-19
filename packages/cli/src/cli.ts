@@ -1,6 +1,6 @@
 import { statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { newInternalError, type InternalError } from '@keel/runtime';
+import { newInternalError, type InternalError, type InvalidArgumentError } from '@keel/runtime';
 import { cli, define, isArgsValidationError, isCommandNotFoundError } from 'gunshi';
 import { err, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import {
@@ -41,6 +41,14 @@ const parseExistingDirectory = (path: string): Result<DirectoryPath, CliFailure>
     .mapErr(() => failure)
     .andThen((directory) => (directory ? ok(DirectoryPathSchema.parse(path)) : err(failure)));
 };
+
+const describeCommandError = (
+  error: InvalidArgumentError | InternalError,
+  internalMessage: string,
+): CliFailure =>
+  error.kind === 'InvalidArgument'
+    ? { kind: 'InvalidArgument', message: error.message }
+    : { kind: 'Internal', message: internalMessage };
 
 const writeStdout = (io: CliIo, text: string): void => {
   io.stdout(StreamTextSchema.parse(text));
@@ -128,7 +136,11 @@ export const runCli = (
     },
     run: (ctx) => {
       return parseExistingDirectory(resolve(ctx.values.cwd || defaultCwd))
-        .asyncAndThen((cwd) => runLint({ cwd, fix: ctx.values.fix }, { exec: io.exec }))
+        .asyncAndThen((cwd) =>
+          runLint({ cwd, fix: ctx.values.fix }, { exec: io.exec }).mapErr((error) =>
+            describeCommandError(error, 'keel lint の実行に失敗しました'),
+          ),
+        )
         .match(
           (report) => {
             if (ctx.values.json) {
@@ -154,7 +166,11 @@ export const runCli = (
     },
     run: (ctx) => {
       return parseExistingDirectory(resolve(ctx.values.cwd || defaultCwd))
-        .asyncAndThen((cwd) => runVerify({ cwd }, { exec: io.exec }))
+        .asyncAndThen((cwd) =>
+          runVerify({ cwd }, { exec: io.exec }).mapErr((error) =>
+            describeCommandError(error, 'keel verify の実行に失敗しました'),
+          ),
+        )
         .match(
           (report) => {
             if (ctx.values.json) {
@@ -189,12 +205,7 @@ export const runCli = (
       parseExistingDirectory(resolve(ctx.values.cwd || defaultCwd))
         .andThen((targetCwd) =>
           extractFeatureMap(targetCwd)
-            .mapErr(
-              (error): CliFailure =>
-                error.kind === 'InvalidArgument'
-                  ? { kind: 'InvalidArgument', message: error.message }
-                  : { kind: 'Internal', message: 'Feature Map の抽出に失敗しました' },
-            )
+            .mapErr((error) => describeCommandError(error, 'Feature Map の抽出に失敗しました'))
             .map((map) => ({ map, targetCwd })),
         )
         .andThen(({ map, targetCwd }) => {

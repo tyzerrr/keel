@@ -31,13 +31,14 @@ export {
   type LintOptions,
   type LintReport,
 } from './lint.type.js';
-export { newCheckResult, newExecParams, runExec } from './runner.js';
+export { parseExecParams, runExec } from './runner.js';
 export {
   CheckResultSchema,
   DirectoryPathSchema,
   ExitCodeSchema,
   type CheckResult,
   type ExecParams,
+  type ExecParamsInput,
   type ExecRunner,
   type ExitCode,
   type DirectoryPath,

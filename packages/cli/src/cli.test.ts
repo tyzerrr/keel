@@ -7,15 +7,39 @@ import { runCli } from './cli.js';
 import { CliErrorReportSchema, type CliIo } from './cli.type.js';
 import { FeatureMapSchema } from './featuremap.type.js';
 import { LintReportSchema } from './lint.type.js';
-import { newCheckResult } from './runner.js';
-import type { ExecParams, ExecRunner } from './runner.type.js';
+import {
+  CheckResultSchema,
+  type CheckResult,
+  type ExecParams,
+  type ExecRunner,
+} from './runner.type.js';
 import { VerifyReportSchema } from './verify.type.js';
+
+const newCheckResult = (params: {
+  readonly name: string;
+  readonly ok: boolean;
+  readonly durationMs: number;
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}): CheckResult => CheckResultSchema.parse({ status: params.ok ? 'passed' : 'failed', ...params });
 
 const tempDirs: string[] = [];
 
 const createTempProject = (): string => {
   const dir = mkdtempSync(join(tmpdir(), 'keel-cli-'));
   tempDirs.push(dir);
+  return dir;
+};
+
+const createLintProject = (): string => {
+  const dir = createTempProject();
+  writeFileSync(join(dir, 'biome.json'), '{}');
+  writeFileSync(join(dir, 'oxlint.json'), '{}');
+  writeFileSync(join(dir, 'eslint.config.mjs'), 'export default [];');
+  writeFileSync(join(dir, '.dependency-cruiser.cjs'), 'module.exports = {};');
+  writeFileSync(join(dir, '.ls-lint.yml'), 'ls: {}');
+  mkdirSync(join(dir, 'packages'), { recursive: true });
   return dir;
 };
 
@@ -63,7 +87,7 @@ afterEach(() => {
 
 describe('runCli', () => {
   it('lint --json は標準出力に LintReport としてパース可能な純粋な JSON のみを出力し成功時は終了コード 0 を設定する', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintProject();
     const calls: ExecParams[] = [];
     const fakeExec: ExecRunner = (params) => {
       calls.push(params);
@@ -405,7 +429,7 @@ export const Route = createFileRoute('/invoices')({
   });
 
   it('lint で --json を省略すると人間向けレポートを出力する', async () => {
-    const cwd = createTempProject();
+    const cwd = createLintProject();
     const fakeExec: ExecRunner = (params) =>
       okAsync(
         newCheckResult({
