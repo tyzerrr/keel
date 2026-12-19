@@ -59,8 +59,15 @@ export const parseQaScenario = (value: unknown): Result<QaScenario, InvalidArgum
 export const parseQaApiPath = (value: unknown): Result<QaApiPath, InvalidArgumentError> =>
   validate(QaApiPathSchema, value);
 
-const resolveApiBaseUrl = (options: KeelTestOptions): Result<QaBaseUrl, InvalidArgumentError> =>
-  options.apiBaseUrl !== undefined ? parseQaBaseUrl(options.apiBaseUrl) : ok(DEFAULT_QA_API_URL);
+const resolveApiBaseUrl = (
+  options: KeelTestOptions,
+  envApiUrl: string | undefined,
+): Result<QaBaseUrl, InvalidArgumentError> => {
+  if (options.apiBaseUrl !== undefined) {
+    return ok(options.apiBaseUrl);
+  }
+  return envApiUrl !== undefined ? parseQaBaseUrl(envApiUrl) : ok(DEFAULT_QA_API_URL);
+};
 
 const resolveTargetBaseUrl = (baseURL: unknown): Result<QaBaseUrl, InvalidArgumentError> =>
   baseURL !== undefined ? parseQaBaseUrl(baseURL) : ok(DEFAULT_QA_BASE_URL);
@@ -68,10 +75,11 @@ const resolveTargetBaseUrl = (baseURL: unknown): Result<QaBaseUrl, InvalidArgume
 const buildApiUrl = (
   path: QaApiPath,
   options: KeelTestOptions,
+  envApiUrl: string | undefined,
 ): Result<RequestUrl, InvalidArgumentError> =>
   /^https?:\/\//i.test(path)
     ? ok(RequestUrlSchema.parse(path))
-    : resolveApiBaseUrl(options).map((apiBaseUrl) =>
+    : resolveApiBaseUrl(options, envApiUrl).map((apiBaseUrl) =>
         RequestUrlSchema.parse(`${apiBaseUrl.replace(/\/+$/, '')}${path}`),
       );
 
@@ -111,6 +119,7 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
   use: (qa: QaHelper<TResponse>) => Promise<void>,
   expect: KeelExpect,
   options: KeelTestOptions,
+  envApiUrl: string | undefined,
 ): Promise<void> => {
   const collector = createErrorCollector();
 
@@ -134,7 +143,7 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
     loginAs: (session) =>
       resolveTargetBaseUrl(args.baseURL)
         .andThen((targetBaseUrl) =>
-          resolveApiBaseUrl(options).andThen((apiBaseUrl) =>
+          resolveApiBaseUrl(options, envApiUrl).andThen((apiBaseUrl) =>
             newLoginCookies(session, targetBaseUrl, apiBaseUrl),
           ),
         )
@@ -145,7 +154,7 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
         ),
 
     resetAndSeed: (scenario = DEFAULT_QA_SCENARIO) =>
-      resolveApiBaseUrl(options).asyncAndThen((apiBaseUrl) => {
+      resolveApiBaseUrl(options, envApiUrl).asyncAndThen((apiBaseUrl) => {
         const resetUrl = RequestUrlSchema.parse(`${apiBaseUrl.replace(/\/+$/, '')}/__qa/reset`);
         return ResultAsync.fromPromise(
           args.request.post(resetUrl, { data: { scenario } }),
@@ -170,7 +179,7 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
 
     apiRequest: (method, path, requestOptions) => {
       const session = requestOptions?.session ?? currentSession;
-      return buildApiUrl(path, options).asyncAndThen((url) =>
+      return buildApiUrl(path, options, envApiUrl).asyncAndThen((url) =>
         ResultAsync.fromPromise(
           args.request.fetch(url, {
             method,
@@ -226,15 +235,15 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
 export const newQaFixture = <TResponse extends KeelApiResponse = APIResponse>(
   expect: KeelExpect,
   options: KeelTestOptions,
+  envApiUrl: string | undefined,
 ): QaFixtureTuple<TResponse> => [
   async ({ context, request, baseURL }, use) => {
-    await runQaFixture({ context, request, baseURL }, use, expect, options);
+    await runQaFixture({ context, request, baseURL }, use, expect, options, envApiUrl);
   },
   { auto: true },
 ];
 
-export const createKeelTest: CreateKeelTest = (
-  base,
-  expect,
-  options = { apiBaseUrl: process.env.KEEL_API_URL },
-) => base.extend<KeelTestFixtures>({ qa: newQaFixture(expect, options) });
+export const createKeelTest: CreateKeelTest = (base, expect, options = {}) =>
+  base.extend<KeelTestFixtures>({
+    qa: newQaFixture(expect, options, process.env.KEEL_API_URL),
+  });
