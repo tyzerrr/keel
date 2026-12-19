@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(9);
-    expect(strictKeys.size).toBe(12);
+    expect(recommendedKeys.size).toBe(10);
+    expect(strictKeys.size).toBe(13);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -59,7 +59,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(21);
+    expect(severities).toHaveLength(23);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -108,6 +108,7 @@ describe('@keel/eslint-plugin', () => {
         'export const View = ({ d }: { d: Date }) => <button>{d.toLocaleDateString()}</button>;',
         'export const Save = ({ dynamicId }: { dynamicId: string }) => <Button testId={dynamicId}>Save</Button>;',
         'export const isInvoice = (x: unknown): x is object => typeof x === "object";',
+        "export * from './invoice.js';",
       ].join('\n'),
       [
         {
@@ -135,6 +136,7 @@ describe('@keel/eslint-plugin', () => {
     expect(ruleIds.has('@keel/static-testid')).toBe(true);
     expect(ruleIds.has('@keel/static-route-metadata')).toBe(true);
     expect(ruleIds.has('@keel/no-handwritten-type-guards')).toBe(true);
+    expect(ruleIds.has('@keel/no-export-all')).toBe(true);
   });
 
   it('strict プリセットを ESLint クラスに渡すと型分離と命名規約の違反も報告される', async () => {

@@ -1,6 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import type { TSESLint } from '@typescript-eslint/utils';
 import { noCommentsRule } from './rules/no-comments.js';
+import { noExportAllRule } from './rules/no-export-all.js';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.js';
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.js';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.js';
@@ -26,6 +27,7 @@ export const rules = {
   'no-functions-in-type-files': noFunctionsInTypeFilesRule,
   'no-to-prefix-functions': noToPrefixFunctionsRule,
   'no-handwritten-type-guards': noHandwrittenTypeGuardsRule,
+  'no-export-all': noExportAllRule,
 };
 
 const basePlugin = {
@@ -46,6 +48,7 @@ const recommendedRules = {
   '@keel/no-raw-date-format': 'error',
   '@keel/no-comments': 'error',
   '@keel/no-handwritten-type-guards': 'error',
+  '@keel/no-export-all': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
