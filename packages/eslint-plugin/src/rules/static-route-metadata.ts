@@ -100,6 +100,22 @@ const isCreateFileRouteDestructuring = (
 const isOverridingMember = (property: TSESTree.ObjectLiteralElement): boolean =>
   property.type === AST_NODE_TYPES.SpreadElement || property.computed;
 
+const findPlainProperty = (
+  objectExpression: TSESTree.ObjectExpression,
+  keyName: string,
+): TSESTree.Property | undefined => {
+  for (const property of objectExpression.properties.toReversed()) {
+    if (
+      property.type === AST_NODE_TYPES.Property &&
+      !property.computed &&
+      readPropertyKeyName(property) === keyName
+    ) {
+      return property;
+    }
+  }
+  return undefined;
+};
+
 const hasOverridingMember = (objectExpression: TSESTree.ObjectExpression): boolean =>
   objectExpression.properties.some(isOverridingMember);
 
@@ -161,7 +177,7 @@ export const staticRouteMetadataRule = createRule({
           context.report({ node: outerCall, messageId: 'missingStaticData' });
           return;
         }
-        const staticDataProp = findObjectProperty(configArg, 'staticData');
+        const staticDataProp = findPlainProperty(configArg, 'staticData');
         if (!staticDataProp) {
           context.report({ node: configArg, messageId: 'missingStaticData' });
           return;
@@ -175,6 +191,7 @@ export const staticRouteMetadataRule = createRule({
 
         if (hasOverridingMember(staticDataObject) || hasOverridingMemberAfter(configArg, staticDataProp)) {
           context.report({ node: staticDataObject, messageId: 'dynamicStaticData' });
+          return;
         }
 
         for (const field of REQUIRED_STRING_FIELDS) {
