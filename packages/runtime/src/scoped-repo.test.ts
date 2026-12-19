@@ -1,0 +1,346 @@
+import { PGlite } from '@electric-sql/pglite';
+import { asc, desc, eq, sql } from 'drizzle-orm';
+import { integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { drizzle } from 'drizzle-orm/pglite';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { parseTenantId, parseUserId } from './auth-context.js';
+import type { AuthContext } from './auth-context.type.js';
+import { newInternalError, newNotFoundError, newUnavailableError } from './errors.js';
+import { parsePaginationQuery } from './pagination.js';
+import { DEFAULT_PAGE_LIMIT } from './pagination.type.js';
+import { createScopedRepo, mapDatabaseError } from './scoped-repo.js';
+import { keelBaseColumns, parseRecordId } from './table.js';
+import type { RecordId, RecordVersion } from './table.type.js';
+
+const invoicesTable = pgTable('invoices', {
+  ...keelBaseColumns(),
+  title: text('title').notNull(),
+  amount: integer('amount').notNull(),
+});
+
+const authContext = (tenant: string): AuthContext<'admin'> => ({
+  tenantId: parseTenantId(tenant)._unsafeUnwrap(),
+  userId: parseUserId('user_1')._unsafeUnwrap(),
+  role: 'admin',
+});
+
+const createInvoicesTableSql = `
+  CREATE TABLE invoices (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id text NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz,
+    title text NOT NULL,
+    amount integer NOT NULL
+  );
+`;
+
+const ID_TENANT_A_1 = '11111111-1111-4111-8111-111111111111';
+const ID_TENANT_A_2 = '22222222-2222-4222-8222-222222222222';
+const ID_TENANT_A_3 = '33333333-3333-4333-8333-333333333333';
+const ID_TENANT_A_DELETED = '44444444-4444-4444-8444-444444444444';
+const ID_TENANT_B_1 = '55555555-5555-4555-8555-555555555555';
+const ID_MISSING = '99999999-9999-4999-8999-999999999999';
+
+const recordId = (value: string): RecordId => parseRecordId(value)._unsafeUnwrap();
+
+describe('mapDatabaseError', () => {
+  it('接続障害を示す Node エラーコードは Unavailable に変換する', () => {
+    expect(mapDatabaseError({ code: 'ECONNREFUSED' })).toEqual(newUnavailableError());
+    expect(mapDatabaseError({ code: 'ECONNRESET' })).toEqual(newUnavailableError());
+    expect(mapDatabaseError({ code: 'ETIMEDOUT' })).toEqual(newUnavailableError());
+  });
+
+  it('PostgreSQL の接続系 SQLSTATE (08 クラス) や停止コードは Unavailable に変換する', () => {
+    expect(mapDatabaseError({ code: '08006' })).toEqual(newUnavailableError());
+    expect(mapDatabaseError({ code: '08001' })).toEqual(newUnavailableError());
+    expect(mapDatabaseError({ code: '57P01' })).toEqual(newUnavailableError());
+    expect(mapDatabaseError({ code: '57P02' })).toEqual(newUnavailableError());
+    expect(mapDatabaseError({ code: '57P03' })).toEqual(newUnavailableError());
+    expect(mapDatabaseError({ code: '53300' })).toEqual(newUnavailableError());
+  });
+
+  it('cause にラップされたエラーコードも読み取って Unavailable に変換する', () => {
+    const wrapped = new Error('query failed', { cause: { code: '57P01' } });
+
+    expect(mapDatabaseError(wrapped)).toEqual(newUnavailableError());
+  });
+
+  it('cause が null や文字列でもトップレベルのエラーコードで Unavailable に変換する', () => {
+    expect(mapDatabaseError({ code: 'ECONNRESET', cause: null })).toEqual(newUnavailableError());
+    expect(mapDatabaseError({ code: '57P01', cause: 'terminated' })).toEqual(newUnavailableError());
+  });
+
+  it('多段にラップされた cause のエラーコードも読み取って Unavailable に変換する', () => {
+    const nested = new Error('drizzle', {
+      cause: new Error('pool', { cause: { code: 'ECONNREFUSED' } }),
+    });
+
+    expect(mapDatabaseError(nested)).toEqual(newUnavailableError());
+  });
+
+  it('循環した cause チェーンは打ち切って Internal に変換する', () => {
+    const first = new Error('first');
+    const second = new Error('second', { cause: first });
+    Object.defineProperty(first, 'cause', { value: second });
+
+    expect(mapDatabaseError(first)).toEqual(newInternalError(first));
+  });
+
+  it('その他のエラーや非オブジェクトの原因は Internal に変換し原因を保持する', () => {
+    const syntaxError = { code: '42601' };
+    const plainError = new Error('unexpected');
+
+    expect(mapDatabaseError(syntaxError)).toEqual(newInternalError(syntaxError));
+    expect(mapDatabaseError(plainError)).toEqual(newInternalError(plainError));
+    expect(mapDatabaseError('raw string')).toEqual(newInternalError('raw string'));
+    expect(mapDatabaseError(null)).toEqual(newInternalError(null));
+  });
+});
+
+describe('createScopedRepo (読み取り)', () => {
+  let client: PGlite;
+
+  beforeEach(async () => {
+    client = new PGlite();
+    await client.exec(createInvoicesTableSql);
+    await client.exec(`
+      INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES
+        ('${ID_TENANT_A_1}', 'tenant_a', 1, 'Alpha', 1000, NULL),
+        ('${ID_TENANT_A_2}', 'tenant_a', 2, 'Beta', 2000, NULL),
+        ('${ID_TENANT_A_3}', 'tenant_a', 1, 'Gamma', 3000, NULL),
+        ('${ID_TENANT_A_DELETED}', 'tenant_a', 1, 'Deleted', 9999, now()),
+        ('${ID_TENANT_B_1}', 'tenant_b', 1, 'OtherTenant', 5000, NULL);
+    `);
+  });
+
+  afterEach(async () => {
+    if (!client.closed) {
+      await client.close();
+    }
+  });
+
+  describe('findById', () => {
+    it('自テナントの有効な行を型付きで取得できる', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const result = await repoA.findById(recordId(ID_TENANT_A_1));
+
+      expect(result.isOk()).toBe(true);
+      const row = result._unsafeUnwrap();
+      expect(row.id).toBe(ID_TENANT_A_1);
+      expect(row.tenantId).toBe('tenant_a');
+      expect(row.version).toBe(1);
+      expect(row.title).toBe('Alpha');
+      expect(row.amount).toBe(1000);
+      expect(row.deletedAt).toBeNull();
+      expectTypeOf(row.id).toEqualTypeOf<RecordId>();
+      expectTypeOf(row.version).toEqualTypeOf<RecordVersion>();
+      expectTypeOf(row.title).toEqualTypeOf<string>();
+    });
+
+    it('別テナントの行は NotFound を返す', async () => {
+      const db = drizzle(client);
+      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+
+      const result = await repoB.findById(recordId(ID_TENANT_A_1));
+
+      expect(result.isErr()).toBe(true);
+      expect(result._unsafeUnwrapErr()).toEqual(newNotFoundError());
+    });
+
+    it('論理削除済みの行は NotFound を返す', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const result = await repoA.findById(recordId(ID_TENANT_A_DELETED));
+
+      expect(result.isErr()).toBe(true);
+      expect(result._unsafeUnwrapErr()).toEqual(newNotFoundError());
+    });
+
+    it('存在しない ID は NotFound を返す', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const result = await repoA.findById(recordId(ID_MISSING));
+
+      expect(result.isErr()).toBe(true);
+      expect(result._unsafeUnwrapErr()).toEqual(newNotFoundError());
+    });
+  });
+
+  describe('findMany', () => {
+    it('自テナントの未削除行のみを取得し、別テナント行と論理削除行を除外する', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+
+      const rowsA = (await repoA.findMany({ orderBy: [asc(invoicesTable.amount)] }))._unsafeUnwrap();
+      const rowsB = (await repoB.findMany())._unsafeUnwrap();
+
+      expect(rowsA.map((row) => row.title)).toEqual(['Alpha', 'Beta', 'Gamma']);
+      expect(rowsB.map((row) => row.title)).toEqual(['OtherTenant']);
+    });
+
+    it('追加の where 条件と並び順・ページネーションを適用する', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const filtered = (
+        await repoA.findMany({
+          where: eq(invoicesTable.title, 'Beta'),
+        })
+      )._unsafeUnwrap();
+      expect(filtered.map((row) => row.id)).toEqual([ID_TENANT_A_2]);
+
+      const page2 = (
+        await repoA.findMany({
+          orderBy: [desc(invoicesTable.amount)],
+          pagination: parsePaginationQuery({ page: 2, limit: 2 })._unsafeUnwrap(),
+        })
+      )._unsafeUnwrap();
+      expect(page2.map((row) => row.title)).toEqual(['Alpha']);
+    });
+
+    it('追加の where で別テナントの ID を指定しても取得できない', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const rows = (
+        await repoA.findMany({
+          where: eq(invoicesTable.id, recordId(ID_TENANT_B_1)),
+        })
+      )._unsafeUnwrap();
+
+      expect(rows).toEqual([]);
+    });
+
+    it('括弧なしの OR を含む where でも別テナント行と論理削除行を返さない', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const rows = (
+        await repoA.findMany({
+          where: sql`${invoicesTable.amount} = 1000 OR ${invoicesTable.amount} >= 5000`,
+          orderBy: [asc(invoicesTable.amount)],
+        })
+      )._unsafeUnwrap();
+
+      expect(rows.map((row) => row.id)).toEqual([ID_TENANT_A_1]);
+    });
+  });
+
+  describe('findMany (ページ境界)', () => {
+    const BULK_ROW_COUNT = 25;
+    const bulkIds = Array.from(
+      { length: BULK_ROW_COUNT },
+      (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    );
+
+    beforeEach(async () => {
+      const values = [...bulkIds]
+        .reverse()
+        .map((id) => `('${id}', 'tenant_c', 1, 'Bulk', 500, NULL)`)
+        .join(',\n');
+      await client.exec(
+        `INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES ${values};`,
+      );
+    });
+
+    it('pagination を省略すると既定の 20 件だけを返し、count は全件を返す', async () => {
+      const db = drizzle(client);
+      const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
+
+      const rows = (await repoC.findMany())._unsafeUnwrap();
+      const total = (await repoC.count())._unsafeUnwrap();
+
+      expect(rows).toHaveLength(DEFAULT_PAGE_LIMIT);
+      expect(total).toBe(BULK_ROW_COUNT);
+    });
+
+    it('orderBy のキーが同値でも主キーで決定的に並び、ページ間で重複や欠落がない', async () => {
+      const db = drizzle(client);
+      const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
+      const orderBy = [asc(invoicesTable.amount)];
+
+      const page1 = (
+        await repoC.findMany({
+          orderBy,
+          pagination: parsePaginationQuery({ page: 1, limit: 20 })._unsafeUnwrap(),
+        })
+      )._unsafeUnwrap();
+      const page2 = (
+        await repoC.findMany({
+          orderBy,
+          pagination: parsePaginationQuery({ page: 2, limit: 20 })._unsafeUnwrap(),
+        })
+      )._unsafeUnwrap();
+
+      expect([...page1, ...page2].map((row) => row.id)).toEqual(bulkIds);
+    });
+
+    it('orderBy を省略しても主キー順で決定的に並ぶ', async () => {
+      const db = drizzle(client);
+      const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
+
+      const rows = (
+        await repoC.findMany({
+          pagination: parsePaginationQuery({ page: 1, limit: 100 })._unsafeUnwrap(),
+        })
+      )._unsafeUnwrap();
+
+      expect(rows.map((row) => row.id)).toEqual(bulkIds);
+    });
+  });
+
+  describe('count', () => {
+    it('自テナントの未削除行のみを件数カウントする', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+
+      expect((await repoA.count())._unsafeUnwrap()).toBe(3);
+      expect((await repoB.count())._unsafeUnwrap()).toBe(1);
+    });
+
+    it('追加の where 条件を適用して件数を数える', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const total = (await repoA.count(eq(invoicesTable.title, 'Alpha')))._unsafeUnwrap();
+
+      expect(total).toBe(1);
+    });
+
+    it('括弧なしの OR を含む where でも別テナント行と論理削除行を数えない', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      const total = (
+        await repoA.count(sql`${invoicesTable.amount} = 1000 OR ${invoicesTable.amount} >= 5000`)
+      )._unsafeUnwrap();
+
+      expect(total).toBe(1);
+    });
+  });
+
+  describe('DB 障害時のエラーハンドリング', () => {
+    it('クローズ済みの PGlite へのクエリは reject せず Err を返す', async () => {
+      const db = drizzle(client);
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      await client.close();
+
+      const byId = await repoA.findById(recordId(ID_TENANT_A_1));
+      const many = await repoA.findMany();
+      const total = await repoA.count();
+
+      expect(byId._unsafeUnwrapErr().kind).toBe('Internal');
+      expect(many._unsafeUnwrapErr().kind).toBe('Internal');
+      expect(total._unsafeUnwrapErr().kind).toBe('Internal');
+    });
+  });
+});
