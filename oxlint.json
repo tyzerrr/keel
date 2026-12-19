@@ -1,0 +1,40 @@
+{
+  "plugins": ["typescript", "unicorn", "oxc", "react"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/ban-ts-comment": [
+      "error",
+      {
+        "ts-expect-error": true,
+        "ts-ignore": true,
+        "ts-nocheck": true
+      }
+    ],
+    "react/rules-of-hooks": "error",
+    "react/no-array-index-key": "error",
+    "eslint/no-debugger": "error",
+    "typescript/no-duplicate-enum-values": "error",
+    "react/react-in-jsx-scope": "off",
+    "no-console": "off",
+    "no-underscore-dangle": "off"
+  },
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/node_modules/**",
+    "**/routeTree.gen.ts",
+    "**/playwright-report/**",
+    "**/test-results/**"
+  ],
+  "overrides": [
+    {
+      "files": ["packages/e2e/**"],
+      "rules": {
+        "react/rules-of-hooks": "off"
+      }
+    }
+  ]
+}
