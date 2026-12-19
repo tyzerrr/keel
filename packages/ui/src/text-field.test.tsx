@@ -117,40 +117,53 @@ describe('TextField', () => {
       readonly testId: 'invoice.title';
       readonly label: string;
       readonly type: 'email';
-    }>().toExtend<TextFieldProps>();
+    }>().toExtend<TextFieldProps<'invoice.title'>>();
     expectTypeOf<{
       readonly testId: 'invoice.title';
       readonly label: string;
       readonly type: 'hidden';
-    }>().not.toExtend<TextFieldProps>();
+    }>().not.toExtend<TextFieldProps<'invoice.title'>>();
     expectTypeOf<{
       readonly testId: 'invoice.title';
       readonly label: string;
       readonly type: 'submit';
-    }>().not.toExtend<TextFieldProps>();
+    }>().not.toExtend<TextFieldProps<'invoice.title'>>();
     expectTypeOf<{
       readonly testId: 'invoice.title';
       readonly label: undefined;
-    }>().not.toExtend<TextFieldProps>();
+    }>().not.toExtend<TextFieldProps<'invoice.title'>>();
     expectTypeOf<{
       readonly testId: 'invoice.title';
       readonly label: string;
       readonly error: true;
-    }>().not.toExtend<TextFieldProps>();
+    }>().not.toExtend<TextFieldProps<'invoice.title'>>();
     expectTypeOf<{
       readonly testId: 'invoice.title';
       readonly label: string;
       readonly 'data-testid': string;
-    }>().not.toExtend<TextFieldProps>();
+    }>().not.toExtend<TextFieldProps<'invoice.title'>>();
     expectTypeOf<{
       readonly testId: 'invoice.title';
       readonly label: string;
       readonly error: readonly string[];
-    }>().not.toExtend<TextFieldProps>();
+    }>().not.toExtend<TextFieldProps<'invoice.title'>>();
     expectTypeOf<{
       readonly testId: 'invoice.title';
       readonly label: string;
       readonly children: string;
-    }>().not.toExtend<TextFieldProps>();
+    }>().not.toExtend<TextFieldProps<'invoice.title'>>();
+  });
+
+  it('空セグメントや大文字始まりを含む testId を型で拒否する', () => {
+    expectTypeOf<TextFieldProps<'invoice..title'>['testId']>().toBeNever();
+    expectTypeOf<TextFieldProps<'invoice.title.'>['testId']>().toBeNever();
+    expectTypeOf<TextFieldProps<'invoice.Title'>['testId']>().toBeNever();
+    expectTypeOf<TextFieldProps<string>['testId']>().toBeNever();
+  });
+
+  it('TextField の props は型引数の testId に対応する TextFieldProps になる', () => {
+    expectTypeOf(TextField<'invoice.edit.title'>)
+      .parameter(0)
+      .toEqualTypeOf<TextFieldProps<'invoice.edit.title'>>();
   });
 });

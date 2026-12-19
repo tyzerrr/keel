@@ -7,7 +7,14 @@ export const resolveFieldId = (id: string | undefined, fallbackId: string): stri
 export const isRenderableFieldError = (error: FieldErrorContent | undefined): boolean =>
   typeof error === 'string' ? error.trim().length > 0 : error !== undefined && error !== null;
 
-export const TextField = ({ testId, label, error, id, className, ...rest }: TextFieldProps) => {
+export const TextField = <T extends string>({
+  testId,
+  label,
+  error,
+  id,
+  className,
+  ...rest
+}: TextFieldProps<T>) => {
   const generatedId = useId();
   const inputId = resolveFieldId(id, generatedId);
   const hasError = isRenderableFieldError(error);

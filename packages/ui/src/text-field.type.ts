@@ -19,7 +19,7 @@ export type TextFieldInputType =
   | 'time'
   | 'week';
 
-export type TextFieldProps = TestIdProps &
+export type TextFieldProps<T extends string> = TestIdProps<T> &
   Omit<ComponentProps<'input'>, 'type' | 'children'> & {
     readonly children?: never;
     readonly type?: TextFieldInputType;
