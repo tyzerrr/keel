@@ -1,0 +1,93 @@
+import tsParser from '@typescript-eslint/parser';
+import type { TSESLint } from '@typescript-eslint/utils';
+import { noCommentsRule } from './rules/no-comments.js';
+import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.js';
+import { noNaiveTimestampRule } from './rules/no-naive-timestamp.js';
+import { noPhysicalDeleteRule } from './rules/no-physical-delete.js';
+import { noRawDateFormatRule } from './rules/no-raw-date-format.js';
+import { noRawDbRule } from './rules/no-raw-db.js';
+import { noRawFormElementsRule } from './rules/no-raw-form-elements.js';
+import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.js';
+import { staticRouteMetadataRule } from './rules/static-route-metadata.js';
+import { staticTestIdRule } from './rules/static-testid.js';
+import { typesInTypeFilesRule } from './rules/types-in-type-files.js';
+
+export const rules = {
+  'no-raw-db': noRawDbRule,
+  'no-physical-delete': noPhysicalDeleteRule,
+  'no-raw-form-elements': noRawFormElementsRule,
+  'static-testid': staticTestIdRule,
+  'static-route-metadata': staticRouteMetadataRule,
+  'no-naive-timestamp': noNaiveTimestampRule,
+  'no-raw-date-format': noRawDateFormatRule,
+  'no-comments': noCommentsRule,
+  'types-in-type-files': typesInTypeFilesRule,
+  'no-functions-in-type-files': noFunctionsInTypeFilesRule,
+  'no-to-prefix-functions': noToPrefixFunctionsRule,
+};
+
+const basePlugin = {
+  meta: {
+    name: '@keel/eslint-plugin',
+    version: '0.1.0',
+  },
+  rules,
+} satisfies TSESLint.FlatConfig.Plugin;
+
+const recommendedRules = {
+  '@keel/no-raw-db': 'error',
+  '@keel/no-physical-delete': 'error',
+  '@keel/no-raw-form-elements': 'error',
+  '@keel/static-testid': 'error',
+  '@keel/static-route-metadata': 'error',
+  '@keel/no-naive-timestamp': 'error',
+  '@keel/no-raw-date-format': 'error',
+  '@keel/no-comments': 'error',
+} satisfies TSESLint.FlatConfig.Rules;
+
+const strictRules = {
+  ...recommendedRules,
+  '@keel/types-in-type-files': 'error',
+  '@keel/no-functions-in-type-files': 'error',
+  '@keel/no-to-prefix-functions': 'error',
+} satisfies TSESLint.FlatConfig.Rules;
+
+const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
+
+const sharedLanguageOptions = {
+  parser: tsParser,
+} satisfies TSESLint.FlatConfig.LanguageOptions;
+
+const sharedLinterOptions = {
+  noInlineConfig: true,
+} satisfies TSESLint.FlatConfig.LinterOptions;
+
+export const configs = {
+  recommended: {
+    name: '@keel/recommended',
+    files: [...defaultFiles],
+    languageOptions: sharedLanguageOptions,
+    linterOptions: sharedLinterOptions,
+    plugins: {
+      '@keel': basePlugin,
+    },
+    rules: recommendedRules,
+  },
+  strict: {
+    name: '@keel/strict',
+    files: [...defaultFiles],
+    languageOptions: sharedLanguageOptions,
+    linterOptions: sharedLinterOptions,
+    plugins: {
+      '@keel': basePlugin,
+    },
+    rules: strictRules,
+  },
+} satisfies Record<'recommended' | 'strict', TSESLint.FlatConfig.Config>;
+
+const plugin = {
+  ...basePlugin,
+  configs,
+} satisfies TSESLint.FlatConfig.Plugin;
+
+export default plugin;

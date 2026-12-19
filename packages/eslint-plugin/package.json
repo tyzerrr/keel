@@ -2,18 +2,27 @@
   "name": "@keel/eslint-plugin",
   "version": "0.1.0",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
   "scripts": {
+    "build": "tsdown src/index.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@typescript-eslint/parser": "^8.76.0",
     "@typescript-eslint/utils": "^8.76.0"
   },
   "peerDependencies": {
     "eslint": "^10.0.0"
   },
   "devDependencies": {
-    "@typescript-eslint/parser": "^8.76.0",
     "@typescript-eslint/rule-tester": "^8.76.0",
     "eslint": "^10.17.0"
   }
