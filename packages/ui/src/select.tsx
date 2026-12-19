@@ -14,6 +14,9 @@ const isRenderableError = (error: ReactNode): boolean => {
   return true;
 };
 
+const isUsableId = (id: string | undefined): id is string =>
+  id !== undefined && id.length > 0 && !/\s/.test(id);
+
 export const Select = <TValue extends string = string>({
   testId,
   label,
@@ -26,7 +29,7 @@ export const Select = <TValue extends string = string>({
   ...rest
 }: SelectProps<TValue>) => {
   const generatedId = useId();
-  const selectId = id !== undefined && id.trim().length > 0 ? id : generatedId;
+  const selectId = isUsableId(id) ? id : generatedId;
   const hasError = isRenderableError(error);
   const errorId = `${selectId}-error`;
   const describedBy = hasError

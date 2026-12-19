@@ -131,6 +131,25 @@ describe('Select', () => {
     expect(select.id.trim().length).toBeGreaterThan(0);
   });
 
+  it('空白を含む id が指定されたときは自動生成 id で aria-describedby を関連付ける', () => {
+    render(
+      <Select<InvoiceStatus>
+        testId="invoice.status"
+        id="status field"
+        label="ステータス"
+        options={statusOptions}
+        error="選択してください"
+      />,
+    );
+
+    const select = screen.getByRole('combobox', { name: 'ステータス' });
+    const alert = screen.getByRole('alert');
+
+    expect(select.id).not.toMatch(/\s/);
+    expect(select.getAttribute('aria-describedby')).toBe(alert.id);
+    expect(alert.id).toBe(`${select.id}-error`);
+  });
+
   it('error が空白のみのときはエラーを描画しない', () => {
     render(
       <Select<InvoiceStatus>
