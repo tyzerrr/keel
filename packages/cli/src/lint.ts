@@ -1,6 +1,11 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { type InvalidArgumentError, validate } from '@keel/runtime';
+import {
+  type InternalError,
+  type InvalidArgumentError,
+  newInternalError,
+  validate,
+} from '@keel/runtime';
 import { okAsync, type ResultAsync } from 'neverthrow';
 import {
   type LintDeps,
@@ -8,8 +13,14 @@ import {
   type LintReport,
   type LintTask,
 } from './lint.type.js';
-import { newCheckResult, newExecParams, resolveBin, runExec } from './runner.js';
-import type { CheckResult, DirectoryPath, ExecRunner } from './runner.type.js';
+import { parseExecParams, resolveBin, runExec } from './runner.js';
+import {
+  type CheckResult,
+  CheckResultSchema,
+  CommandNameSchema,
+  type DirectoryPath,
+  type ExecRunner,
+} from './runner.type.js';
 
 const BIOME_CONFIGS = ['biome.json', 'biome.jsonc'];
 const OXLINT_CONFIGS = ['oxlint.json', '.oxlintrc.json'];
@@ -36,21 +47,25 @@ const findExisting = (cwd: DirectoryPath, candidates: readonly string[]): readon
 const newMissingTask =
   (name: string, message: string): LintTask =>
   () =>
-    okAsync(
-      newCheckResult({
-        name,
-        ok: false,
-        durationMs: 0,
-        exitCode: MISSING_REQUIREMENT_EXIT_CODE,
-        stdout: '',
-        stderr: message,
-      }),
-    );
+    validate(CheckResultSchema, {
+      status: 'failed',
+      ok: false,
+      name,
+      durationMs: 0,
+      exitCode: MISSING_REQUIREMENT_EXIT_CODE,
+      stdout: '',
+      stderr: message,
+    })
+      .mapErr(newInternalError)
+      .asyncAndThen((result) => okAsync(result));
 
 const newExecTask =
   (cwd: DirectoryPath, name: string, binName: string, args: readonly string[]): LintTask =>
   (exec) =>
-    exec(newExecParams({ name, command: resolveBin(cwd, binName), args, cwd }));
+    validate(CommandNameSchema, binName)
+      .andThen((command) => parseExecParams({ name, command: resolveBin(cwd, command), args, cwd }))
+      .mapErr(newInternalError)
+      .asyncAndThen(exec);
 
 const newConfiguredTask = (
   cwd: DirectoryPath,
@@ -116,16 +131,16 @@ const buildLintTasks = (cwd: DirectoryPath, fix: boolean): readonly LintTask[] =
 const runSequentially = (
   tasks: readonly LintTask[],
   exec: ExecRunner,
-): ResultAsync<readonly CheckResult[], never> =>
-  tasks.reduce<ResultAsync<readonly CheckResult[], never>>(
+): ResultAsync<readonly CheckResult[], InternalError> =>
+  tasks.reduce<ResultAsync<readonly CheckResult[], InternalError>>(
     (acc, task) => acc.andThen((results) => task(exec).map((result) => [...results, result])),
-    okAsync([]),
+    okAsync<readonly CheckResult[], InternalError>([]),
   );
 
 export const runLint = (
   options: { readonly cwd: string; readonly fix?: boolean },
   deps: LintDeps = {},
-): ResultAsync<LintReport, InvalidArgumentError> =>
+): ResultAsync<LintReport, InvalidArgumentError | InternalError> =>
   validate(LintOptionsSchema, options).asyncAndThen((parsed) =>
     runSequentially(buildLintTasks(parsed.cwd, parsed.fix ?? false), deps.exec ?? runExec).map(
       (checks) => ({

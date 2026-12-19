@@ -1,12 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { newInternalError, validate } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runLint } from './lint.js';
 import { LintReportSchema } from './lint.type.js';
-import { newCheckResult } from './runner.js';
-import type { ExecParams, ExecRunner } from './runner.type.js';
+import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.js';
 
 const tempDirs: string[] = [];
 
@@ -33,16 +33,17 @@ const createRecordingExec = (
   return (params) => {
     calls.push(params);
     const failed = params.name === failingName;
-    return okAsync(
-      newCheckResult({
-        name: params.name,
-        ok: !failed,
-        durationMs: 5,
-        exitCode: failed ? 1 : 0,
-        stdout: '',
-        stderr: failed ? 'lint error' : '',
-      }),
-    );
+    return validate(CheckResultSchema, {
+      status: failed ? 'failed' : 'passed',
+      ok: !failed,
+      name: params.name,
+      durationMs: 5,
+      exitCode: failed ? 1 : 0,
+      stdout: '',
+      stderr: failed ? 'lint error' : '',
+    })
+      .mapErr(newInternalError)
+      .asyncAndThen((result) => okAsync(result));
   };
 };
 

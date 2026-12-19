@@ -1,3 +1,4 @@
+import type { InternalError } from '@keel/runtime';
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
 import {
@@ -31,4 +32,4 @@ export type LintDeps = {
   readonly exec?: ExecRunner;
 };
 
-export type LintTask = (exec: ExecRunner) => ResultAsync<CheckResult, never>;
+export type LintTask = (exec: ExecRunner) => ResultAsync<CheckResult, InternalError>;
