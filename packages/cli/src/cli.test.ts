@@ -487,3 +487,16 @@ export const Route = createFileRoute('/invoices')({
     expect(stdout).toContain('Usage: keel <lint|verify|featuremap> [options]');
   });
 });
+
+describe('CliErrorReportSchema', () => {
+  it('パース結果のレポートと error を不変オブジェクトとして返す', () => {
+    const parsed = CliErrorReportSchema.parse({
+      command: 'lint',
+      ok: false,
+      error: { kind: 'InvalidArgument', message: 'bad flag' },
+    });
+
+    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(Object.isFrozen(parsed.error)).toBe(true);
+  });
+});

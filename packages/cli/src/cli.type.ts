@@ -30,7 +30,8 @@ export const CliFailureSchema = z
     kind: z.enum(['InvalidArgument', 'Internal']),
     message: z.string().min(1),
   })
-  .strict();
+  .strict()
+  .readonly();
 
 export type CliFailure = z.infer<typeof CliFailureSchema>;
 
@@ -40,6 +41,7 @@ export const CliErrorReportSchema = z
     ok: z.literal(false),
     error: CliFailureSchema,
   })
-  .strict();
+  .strict()
+  .readonly();
 
 export type CliErrorReport = z.infer<typeof CliErrorReportSchema>;
