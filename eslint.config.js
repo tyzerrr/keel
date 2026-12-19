@@ -32,7 +32,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['**/*.{ts,tsx,mts,cts}'],
+    files: ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'],
     extends: [tseslint.configs.base],
     plugins: { functional },
     rules: {
@@ -69,7 +69,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['**/*.type.ts'],
+    files: ['**/*.type.{ts,tsx,mts,cts}'],
     rules: {
       'no-restricted-syntax': ['error', ...resultOnlySyntax, brandedPropertySyntax],
     },
@@ -96,7 +96,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['**/*.test.{ts,tsx}'],
+    files: ['**/*.{test,spec}.{ts,tsx,mts,cts}'],
     rules: {
       'functional/no-throw-statements': 'off',
       'no-restricted-properties': 'off',
