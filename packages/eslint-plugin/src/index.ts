@@ -34,7 +34,7 @@ const basePlugin = {
   rules,
 } satisfies TSESLint.FlatConfig.Plugin;
 
-const recommendedRules: TSESLint.FlatConfig.Rules = {
+const recommendedRules = {
   '@keel/no-raw-db': 'error',
   '@keel/no-physical-delete': 'error',
   '@keel/no-raw-form-elements': 'error',
@@ -43,16 +43,16 @@ const recommendedRules: TSESLint.FlatConfig.Rules = {
   '@keel/no-naive-timestamp': 'error',
   '@keel/no-raw-date-format': 'error',
   '@keel/no-comments': 'error',
-};
+} satisfies TSESLint.FlatConfig.Rules;
 
-const strictRules: TSESLint.FlatConfig.Rules = {
+const strictRules = {
   ...recommendedRules,
   '@keel/types-in-type-files': 'error',
   '@keel/no-functions-in-type-files': 'error',
   '@keel/no-to-prefix-functions': 'error',
-};
+} satisfies TSESLint.FlatConfig.Rules;
 
-const defaultFiles: string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
+const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
 
 const sharedLanguageOptions = {
   parser: tsParser,
@@ -65,7 +65,7 @@ const sharedLinterOptions = {
 export const configs = {
   recommended: {
     name: '@keel/recommended',
-    files: defaultFiles,
+    files: [...defaultFiles],
     languageOptions: sharedLanguageOptions,
     linterOptions: sharedLinterOptions,
     plugins: {
@@ -75,7 +75,7 @@ export const configs = {
   },
   strict: {
     name: '@keel/strict',
-    files: defaultFiles,
+    files: [...defaultFiles],
     languageOptions: sharedLanguageOptions,
     linterOptions: sharedLinterOptions,
     plugins: {

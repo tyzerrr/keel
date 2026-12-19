@@ -48,6 +48,11 @@ describe('@keel/eslint-plugin', () => {
     expect(strictKeys.size).toBe(11);
   });
 
+  it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
+    expect(configs.recommended.files).toEqual(configs.strict.files);
+    expect(configs.recommended.files).not.toBe(configs.strict.files);
+  });
+
   it('プリセットのすべてのルールが error で有効化されている', () => {
     const severities = [
       ...Object.values(configs.recommended.rules),
