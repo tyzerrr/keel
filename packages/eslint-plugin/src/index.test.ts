@@ -45,7 +45,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(13);
-    expect(strictKeys.size).toBe(19);
+    expect(strictKeys.size).toBe(20);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -59,7 +59,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(32);
+    expect(severities).toHaveLength(33);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -185,5 +185,16 @@ describe('@keel/eslint-plugin', () => {
     );
 
     expect(typeFileRuleIds.has('@keel/no-functions-in-type-files')).toBe(true);
+
+    const testFileResults = await eslint.lintText(
+      "it('a', () => { expect(value).toBeTruthy(); expect(parseInvoice(raw).isErr()).toBe(true); });\n",
+      { filePath: '/repo/apps/api/src/features/invoice/service.test.ts' },
+    );
+    const testFileMessages = testFileResults.flatMap((result) =>
+      result.messages.filter((message) => message.ruleId === '@keel/no-weak-result-assertion'),
+    );
+
+    expect(testFileMessages).toHaveLength(2);
+    expect(configs.recommended.rules).not.toHaveProperty('@keel/no-weak-result-assertion');
   });
 });
