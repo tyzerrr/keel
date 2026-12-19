@@ -30,7 +30,6 @@ export const VerifyReportSchema = z
   .object({
     command: z.literal('verify'),
     ok: z.boolean(),
-    cwd: DirectoryPathSchema,
     checks: z.array(CheckResultSchema).readonly(),
   })
   .readonly();

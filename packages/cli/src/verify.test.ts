@@ -102,6 +102,34 @@ describe('runVerify', () => {
     expect(pnpmArgs.some((arg) => arg.includes(cwd))).toBe(false);
   });
 
+  it('レポートに実行環境依存の cwd 絶対パスを含めない', async () => {
+    const cwd = createLintReadyProject();
+    writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+    const { exec } = newRecordingExec();
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report).not.toHaveProperty('cwd');
+    expect(JSON.stringify(report)).not.toContain(cwd);
+  });
+
+  it('apps/api ディレクトリはあるが package.json が無い場合は openapi チェックを失敗として記録する', async () => {
+    const cwd = createLintReadyProject();
+    writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
+    mkdirSync(join(cwd, 'apps', 'api'), { recursive: true });
+    const { calls, exec } = newRecordingExec();
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(false);
+    expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({
+      ok: false,
+      exitCode: 2,
+    });
+    expect(calls.some((c) => c.name === 'openapi')).toBe(false);
+  });
+
   it('apps/api が無い場合は openapi チェックを含めない', async () => {
     const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });

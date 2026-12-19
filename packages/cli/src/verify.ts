@@ -109,7 +109,7 @@ const runOpenApiCheck = (
   exec: ExecRunner,
   cwd: DirectoryPath,
 ): ResultAsync<readonly CheckResult[], VerifyError> =>
-  existsSync(join(cwd, API_PACKAGE_JSON))
+  existsSync(join(cwd, API_DIR))
     ? runScriptCheck({
         exec,
         cwd,
@@ -157,7 +157,6 @@ export const runVerify = (
         validate(VerifyReportSchema, {
           command: 'verify',
           ok: checks.every((check) => check.ok),
-          cwd,
           checks,
         }),
       );
