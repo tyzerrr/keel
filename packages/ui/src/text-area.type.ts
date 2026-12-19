@@ -5,7 +5,7 @@ export type TextAreaLabel = Exclude<ReactNode, null | undefined | boolean>;
 
 export type TextAreaErrorContent = Exclude<ReactNode, boolean | Iterable<ReactNode>> | string;
 
-export type TextAreaProps = TestIdProps &
+export type TextAreaProps<T extends string> = TestIdProps<T> &
   Omit<ComponentProps<'textarea'>, 'children'> & {
     readonly children?: never;
     readonly label: TextAreaLabel;

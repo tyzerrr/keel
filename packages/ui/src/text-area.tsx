@@ -7,7 +7,14 @@ const isRenderableError = (error: TextAreaErrorContent | undefined): boolean =>
 const resolveFieldId = (id: string | undefined, fallbackId: string): string =>
   id !== undefined && id.length > 0 && !/\s/.test(id) ? id : fallbackId;
 
-export const TextArea = ({ testId, label, error, id, className, ...rest }: TextAreaProps) => {
+export const TextArea = <T extends string>({
+  testId,
+  label,
+  error,
+  id,
+  className,
+  ...rest
+}: TextAreaProps<T>) => {
   const generatedId = useId();
   const inputId = resolveFieldId(id, generatedId);
   const hasError = isRenderableError(error);

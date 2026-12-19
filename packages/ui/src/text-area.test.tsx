@@ -116,26 +116,26 @@ describe('TextArea', () => {
       readonly testId: 'invoice.note';
       readonly label: string;
       readonly error: string;
-    }>().toExtend<TextAreaProps>();
+    }>().toExtend<TextAreaProps<'invoice.note'>>();
     expectTypeOf<{
       readonly testId: 'invoice.note';
       readonly label: string;
       readonly children: string;
-    }>().not.toExtend<TextAreaProps>();
+    }>().not.toExtend<TextAreaProps<'invoice.note'>>();
     expectTypeOf<{
       readonly testId: 'invoice.note';
       readonly label: undefined;
-    }>().not.toExtend<TextAreaProps>();
+    }>().not.toExtend<TextAreaProps<'invoice.note'>>();
     expectTypeOf<{
       readonly testId: 'invoice.note';
       readonly label: string;
       readonly error: true;
-    }>().not.toExtend<TextAreaProps>();
+    }>().not.toExtend<TextAreaProps<'invoice.note'>>();
     expectTypeOf<{
       readonly testId: 'invoice.note';
       readonly label: string;
       readonly 'data-testid': string;
-    }>().not.toExtend<TextAreaProps>();
+    }>().not.toExtend<TextAreaProps<'invoice.note'>>();
   });
 
   it('空になり得る配列を error に渡すことを型で拒否し、要素は受け付ける', () => {
@@ -143,16 +143,29 @@ describe('TextArea', () => {
       readonly testId: 'invoice.note';
       readonly label: string;
       readonly error: readonly never[];
-    }>().not.toExtend<TextAreaProps>();
+    }>().not.toExtend<TextAreaProps<'invoice.note'>>();
     expectTypeOf<{
       readonly testId: 'invoice.note';
       readonly label: string;
       readonly error: readonly ReactElement[];
-    }>().not.toExtend<TextAreaProps>();
+    }>().not.toExtend<TextAreaProps<'invoice.note'>>();
     expectTypeOf<{
       readonly testId: 'invoice.note';
       readonly label: string;
       readonly error: ReactElement;
-    }>().toExtend<TextAreaProps>();
+    }>().toExtend<TextAreaProps<'invoice.note'>>();
+  });
+
+  it('空セグメントや大文字始まりを含む testId を型で拒否する', () => {
+    expectTypeOf<TextAreaProps<'invoice..note'>['testId']>().toBeNever();
+    expectTypeOf<TextAreaProps<'invoice.note.'>['testId']>().toBeNever();
+    expectTypeOf<TextAreaProps<'invoice.Note'>['testId']>().toBeNever();
+    expectTypeOf<TextAreaProps<string>['testId']>().toBeNever();
+  });
+
+  it('TextArea の props は型引数の testId に対応する TextAreaProps になる', () => {
+    expectTypeOf(TextArea<'invoice.edit.note'>)
+      .parameter(0)
+      .toEqualTypeOf<TextAreaProps<'invoice.edit.note'>>();
   });
 });
