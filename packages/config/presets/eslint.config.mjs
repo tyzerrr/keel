@@ -91,13 +91,13 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       },
     },
     {
-      files: ['**/*.type.{ts,tsx}'],
+      files: ['**/*.type.{ts,tsx,mts,cts}'],
       rules: {
         'no-restricted-syntax': ['error', ...resultOnlySyntax, brandedPropertySyntax],
       },
     },
     {
-      files: ['**/*.test.{ts,tsx}'],
+      files: ['**/*.{test,spec}.{ts,tsx,mts,cts}'],
       rules: {
         'functional/no-throw-statements': 'off',
         'no-restricted-properties': 'off',

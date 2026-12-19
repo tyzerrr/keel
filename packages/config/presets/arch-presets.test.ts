@@ -235,18 +235,21 @@ describe('アーキテクチャ・Lint プリセット', () => {
         pluginTreatsAsTypeFile,
       ]);
 
-      const testRules = collectRuleIds(
-        await eslint.lintText(testWithTypeCode, {
-          filePath: `/repo/apps/web/src/features/invoice/service.test.${extension}`,
-        }),
-      );
-      expect([extension, testRules.has('functional/no-throw-statements')]).toEqual([
-        extension,
-        testRules.has('@keel/types-in-type-files'),
-      ]);
+      for (const testKind of ['test', 'spec']) {
+        const testRules = collectRuleIds(
+          await eslint.lintText(testWithTypeCode, {
+            filePath: `/repo/apps/web/src/features/invoice/service.${testKind}.${extension}`,
+          }),
+        );
+        expect([testKind, extension, testRules.has('functional/no-throw-statements')]).toEqual([
+          testKind,
+          extension,
+          testRules.has('@keel/types-in-type-files'),
+        ]);
+      }
     }
 
-    for (const extension of ['ts', 'tsx']) {
+    for (const extension of ['ts', 'tsx', 'mts', 'cts']) {
       const typeAliasResults = await eslint.lintText(typeAliasCode, {
         filePath: `/repo/apps/web/src/features/invoice/invoice.type.${extension}`,
       });
