@@ -23,9 +23,11 @@ import {
   type RoleName,
 } from './featuremap.type.js';
 
-const DEFAULT_ROLES: readonly RoleName[] = ['admin', 'accounting', 'viewer'].map((role) =>
-  RoleNameSchema.parse(role),
-);
+const DEFAULT_ROLES: readonly RoleName[] = [
+  RoleNameSchema.parse('admin'),
+  RoleNameSchema.parse('accounting'),
+  RoleNameSchema.parse('viewer'),
+];
 
 const readUtf8File = Result.fromThrowable(
   (filePath: string): string => readFileSync(filePath, 'utf8'),

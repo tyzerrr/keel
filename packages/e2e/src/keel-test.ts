@@ -5,6 +5,7 @@ import {
   newInvalidArgumentError,
   newUnavailableError,
   validate,
+  type ErrorMessage,
   type InvalidArgumentError,
 } from '@keel/runtime';
 import type { APIResponse } from '@playwright/test';
@@ -78,9 +79,9 @@ const buildApiUrl = (
   envApiUrl: string | undefined,
 ): Result<RequestUrl, InvalidArgumentError> =>
   /^https?:\/\//i.test(path)
-    ? ok(RequestUrlSchema.parse(path))
-    : resolveApiBaseUrl(options, envApiUrl).map((apiBaseUrl) =>
-        RequestUrlSchema.parse(`${apiBaseUrl.replace(/\/+$/, '')}${path}`),
+    ? validate(RequestUrlSchema, path)
+    : resolveApiBaseUrl(options, envApiUrl).andThen((apiBaseUrl) =>
+        validate(RequestUrlSchema, `${apiBaseUrl.replace(/\/+$/, '')}${path}`),
       );
 
 const recordRawResponse = (
@@ -113,6 +114,8 @@ const newLoginCookies = (
   new URL(targetBaseUrl).hostname === new URL(apiBaseUrl).hostname
     ? ok(newQaSessionCookies(session, targetBaseUrl))
     : err(newInvalidArgumentError('baseURL と API のベース URL は同一ホストにしてください'));
+
+const newErrorMessage = (message: string): ErrorMessage => ErrorMessageSchema.parse(message);
 
 const runQaFixture = async <TResponse extends KeelApiResponse>(
   args: KeelFixtureArgs<TResponse>,
@@ -154,27 +157,30 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
         ),
 
     resetAndSeed: (scenario = DEFAULT_QA_SCENARIO) =>
-      resolveApiBaseUrl(options, envApiUrl).asyncAndThen((apiBaseUrl) => {
-        const resetUrl = RequestUrlSchema.parse(`${apiBaseUrl.replace(/\/+$/, '')}/__qa/reset`);
-        return ResultAsync.fromPromise(args.request.post(resetUrl, { data: { scenario } }), () =>
-          newUnavailableError('QA リセット API への接続に失敗しました'),
-        ).andThen((response) => {
-          if (!response.ok()) {
-            return ResultAsync.fromPromise(response.text(), () => '')
-              .orElse(() => okAsync(''))
-              .andThen((bodyText) =>
-                errAsync(
-                  newFailedPreconditionError(
-                    `QA リセットに失敗しました (${response.status()}): ${bodyText}`,
+      resolveApiBaseUrl(options, envApiUrl)
+        .andThen((apiBaseUrl) =>
+          validate(RequestUrlSchema, `${apiBaseUrl.replace(/\/+$/, '')}/__qa/reset`),
+        )
+        .asyncAndThen((resetUrl) =>
+          ResultAsync.fromPromise(args.request.post(resetUrl, { data: { scenario } }), () =>
+            newUnavailableError('QA リセット API への接続に失敗しました'),
+          ).andThen((response) => {
+            if (!response.ok()) {
+              return ResultAsync.fromPromise(response.text(), () => '')
+                .orElse(() => okAsync(''))
+                .andThen((bodyText) =>
+                  errAsync(
+                    newFailedPreconditionError(
+                      `QA リセットに失敗しました (${response.status()}): ${bodyText}`,
+                    ),
                   ),
-                ),
-              );
-          }
-          return ResultAsync.fromPromise(response.json(), () =>
-            newInvalidArgumentError('QA リセットのレスポンス JSON の解析に失敗しました'),
-          ).andThen((body) => validate(QaSeedResultSchema, body));
-        });
-      }),
+                );
+            }
+            return ResultAsync.fromPromise(response.json(), () =>
+              newInvalidArgumentError('QA リセットのレスポンス JSON の解析に失敗しました'),
+            ).andThen((body) => validate(QaSeedResultSchema, body));
+          }),
+        ),
 
     apiRequest: (method, path, requestOptions) => {
       const session = requestOptions?.session ?? currentSession;
@@ -204,26 +210,24 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
 
   expect(
     report.pageErrors,
-    ErrorMessageSchema.parse(
-      `未処理のページエラーを検出しました:\n${report.pageErrors.join('\n')}`,
-    ),
+    newErrorMessage(`未処理のページエラーを検出しました:\n${report.pageErrors.join('\n')}`),
   ).toEqual([]);
 
   expect(
     report.consoleErrors,
-    ErrorMessageSchema.parse(`コンソールエラーを検出しました:\n${report.consoleErrors.join('\n')}`),
+    newErrorMessage(`コンソールエラーを検出しました:\n${report.consoleErrors.join('\n')}`),
   ).toEqual([]);
 
   expect(
     report.serverErrors,
-    ErrorMessageSchema.parse(
+    newErrorMessage(
       `予期しない 5xx API レスポンスを検出しました:\n${report.serverErrors.join('\n')}`,
     ),
   ).toEqual([]);
 
   expect(
     report.allowanceOverflow,
-    ErrorMessageSchema.parse(
+    newErrorMessage(
       `5xx の許可件数の合計が上限 ${MAX_TOTAL_SERVER_ERROR_ALLOWANCE} 件を超えています`,
     ),
   ).toEqual(false);
