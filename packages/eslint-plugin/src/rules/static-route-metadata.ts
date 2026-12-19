@@ -143,7 +143,7 @@ export const staticRouteMetadataRule = createRule({
       dynamicStaticData:
         "staticData はスプレッドや計算キーで上書きできません。staticData 内と staticData より後ろのスプレッド・計算キー（['allowedRoles'] のような静的な計算キーも含む）を取り除き、通常のキーで書いてください。",
       aliasedCreateFileRoute:
-        "createFileRoute を変数へ代入・分割代入せず、@tanstack/react-router から import した createFileRoute を直接呼び出してください。例: export const Route = createFileRoute('/invoices')({ staticData: { ... } })",
+        "createFileRoute を変数へ代入・分割代入したり、別名 import（import { createFileRoute as route }）や名前空間経由（Router.createFileRoute）で呼び出したりせず、import { createFileRoute } from '@tanstack/react-router' した createFileRoute を直接呼び出してください。例: export const Route = createFileRoute('/invoices')({ staticData: { ... } })",
       invalidField:
         'staticData.{{field}} は静的解析のため空でない文字列リテラル（allowedRoles は空でない文字列リテラル配列）にしてください。',
     },
@@ -162,6 +162,10 @@ export const staticRouteMetadataRule = createRule({
       },
       CallExpression(node) {
         if (!isCreateFileRouteReference(node.callee, context.sourceCode.getScope(node))) {
+          return;
+        }
+        if (node.callee.type !== AST_NODE_TYPES.Identifier || node.callee.name !== CREATE_FILE_ROUTE) {
+          context.report({ node, messageId: 'aliasedCreateFileRoute' });
           return;
         }
         if (!isNonEmptyStaticString(node.arguments[0])) {

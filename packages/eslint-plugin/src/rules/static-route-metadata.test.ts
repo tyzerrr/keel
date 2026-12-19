@@ -288,23 +288,43 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
       errors: [{ messageId: 'missingStaticData' }],
     },
     {
-      name: '別名 import した createFileRoute もエラーになる',
+      name: '別名 import した createFileRoute は staticData が揃っていても直接呼び出しを求めてエラーになる',
       filename: '/repo/apps/web/src/routes/invoices.tsx',
       code: `
         import { createFileRoute as fileRoute } from '@tanstack/react-router';
-        export const Route = fileRoute('/invoices')({ component: Page });
+        export const RouteA = fileRoute('/a')({ component: Page });
+        export const RouteB = fileRoute('/b')({
+          staticData: {
+            featureId: 'b',
+            title: 'B',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+        });
       `,
-      errors: [{ messageId: 'missingStaticData' }],
+      errors: [{ messageId: 'aliasedCreateFileRoute' }, { messageId: 'aliasedCreateFileRoute' }],
     },
     {
-      name: '名前空間 import 経由の createFileRoute もエラーになる',
+      name: '名前空間 import 経由の createFileRoute は staticData が揃っていても直接呼び出しを求めてエラーになる',
       filename: '/repo/apps/web/src/routes/invoices.tsx',
       code: `
         import * as Router from '@tanstack/react-router';
         export const RouteA = Router.createFileRoute('/a')({ component: Page });
         export const RouteB = Router['createFileRoute']('/b')({ component: Page });
+        export const RouteC = Router.createFileRoute('/c')({
+          staticData: {
+            featureId: 'c',
+            title: 'C',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+        });
       `,
-      errors: [{ messageId: 'missingStaticData' }, { messageId: 'missingStaticData' }],
+      errors: [
+        { messageId: 'aliasedCreateFileRoute' },
+        { messageId: 'aliasedCreateFileRoute' },
+        { messageId: 'aliasedCreateFileRoute' },
+      ],
     },
     {
       name: 'staticData 内のスプレッドや動的な計算キーはエラーになる',
@@ -415,6 +435,13 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
 });
 
 describe('static-route-metadata のメッセージ', () => {
+  it('aliasedCreateFileRoute は別名 import と名前空間呼び出しも禁止対象として示す', () => {
+    expect(staticRouteMetadataRule.meta.messages.aliasedCreateFileRoute).toContain(
+      'import { createFileRoute } from',
+    );
+    expect(staticRouteMetadataRule.meta.messages.aliasedCreateFileRoute).toContain('Router.createFileRoute');
+  });
+
   it('missingStaticData は必須キーを揃えた具体的な記述例を含む', () => {
     expect(staticRouteMetadataRule.meta.messages.missingStaticData).toContain(
       "createFileRoute('/invoices')({ staticData: { featureId: 'invoice.list', title: '請求書一覧', allowedRoles: ['admin'], seedScenario: 'default' }, component: Page })",
