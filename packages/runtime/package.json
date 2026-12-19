@@ -2,6 +2,9 @@
   "name": "@keel/runtime",
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -23,12 +26,15 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
-  "dependencies": {
+  "peerDependencies": {
     "drizzle-orm": "^0.43.1",
     "neverthrow": "^8.2.0",
     "zod": "^3.25.0"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.3"
+    "@electric-sql/pglite": "^0.6.3",
+    "drizzle-orm": "^0.43.1",
+    "neverthrow": "^8.2.0",
+    "zod": "^3.25.0"
   }
 }
