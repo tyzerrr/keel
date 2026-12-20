@@ -22,6 +22,20 @@ export type {
 } from './date-time.type.js';
 export { Modal } from './modal.js';
 export type { ModalProps } from './modal.type.js';
+export {
+  createKeelQueryClient,
+  parseKeelQueryRetryLimit,
+  shouldRetryKeelQuery,
+} from './query-client.js';
+export type {
+  InvalidKeelQueryRetryLimitError,
+  KeelMutationDefaultOptions,
+  KeelQueryClientOptions,
+  KeelQueryDefaultOptions,
+  KeelQueryRetryLimit,
+  KeelQueryRetryLimitErrorMessage,
+} from './query-client.type.js';
+export { MAX_KEEL_QUERY_RETRIES } from './query-client.type.js';
 export type {
   KeelRouteStaticData,
   KeelRouteStaticDataForSchema,

@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type {
   ApiError,
   AppMutationState,
+  KeelQueryClientOptions,
+  KeelQueryRetryLimit,
   KeelRouteStaticData,
   KeelRouteStaticDataForSchema,
   NetworkApiError,
@@ -17,16 +19,20 @@ describe('@keel/ui public API', () => {
     expect(Object.keys(uiPublicApi).sort()).toEqual([
       'Button',
       'DateTime',
+      'MAX_KEEL_QUERY_RETRIES',
       'Modal',
       'Select',
       'Table',
       'TextArea',
       'TextField',
       'ToastProvider',
+      'createKeelQueryClient',
       'newFieldErrorMap',
       'parseApiError',
       'parseIsoDateTime',
       'parseIsoDateTimeFromDate',
+      'parseKeelQueryRetryLimit',
+      'shouldRetryKeelQuery',
       'useAppMutation',
       'useToast',
     ]);
@@ -37,6 +43,8 @@ describe('@keel/ui public API', () => {
     expectTypeOf<
       Extract<AppMutationState<number>, { kind: 'success' }>['data']
     >().toEqualTypeOf<number>();
+    expectTypeOf<{ readonly maxRetries: KeelQueryRetryLimit }>().toExtend<KeelQueryClientOptions>();
+    expectTypeOf<{ readonly maxRetries: number }>().not.toExtend<KeelQueryClientOptions>();
     const RoleSchema = z.enum(['admin', 'member']);
     expectTypeOf<KeelRouteStaticDataForSchema<typeof RoleSchema>>().toEqualTypeOf<
       KeelRouteStaticData<'admin' | 'member'>
