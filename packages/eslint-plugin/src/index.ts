@@ -12,6 +12,7 @@ import { noRawFormElementsRule } from './rules/no-raw-form-elements.js';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.js';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.js';
 import { noZodParseRule } from './rules/no-zod-parse.js';
+import { parseReturnsResultRule } from './rules/parse-returns-result.js';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.js';
 import { staticTestIdRule } from './rules/static-testid.js';
 import { typesInTypeFilesRule } from './rules/types-in-type-files.js';
@@ -32,6 +33,7 @@ export const rules = {
   'no-export-all': noExportAllRule,
   'no-zod-parse': noZodParseRule,
   'no-swallowed-result': noSwallowedResultRule,
+  'parse-returns-result': parseReturnsResultRule,
 };
 
 const basePlugin = {
@@ -62,6 +64,7 @@ const strictRules = {
   '@keel/types-in-type-files': 'error',
   '@keel/no-functions-in-type-files': 'error',
   '@keel/no-to-prefix-functions': 'error',
+  '@keel/parse-returns-result': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];

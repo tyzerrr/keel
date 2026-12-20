@@ -96,6 +96,12 @@ export default defineConfig(
     },
   },
   {
+    files: ['packages/ui/src/api-error.ts'],
+    rules: {
+      '@keel/parse-returns-result': ['error', { allow: ['parseApiError'] }],
+    },
+  },
+  {
     files: ['packages/e2e/src/keel-test.test.ts'],
     rules: {
       '@keel/no-to-prefix-functions': 'off',
