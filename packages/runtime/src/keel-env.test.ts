@@ -40,8 +40,14 @@ describe('parseKeelEnv', () => {
     );
   });
 
+  it('null プロトタイプかつ KEEL_ENV が自前プロパティのレコードを受け付ける', () => {
+    const env = Object.assign(Object.create(null), { KEEL_ENV: 'qa' });
+    expect(parseKeelEnv(env)).toEqual(ok('qa'));
+  });
+
   it.each([
     ['KEEL_ENV が未設定のレコード', { PATH: '/usr/bin' }],
+    ['KEEL_ENV がプロトタイプにのみ存在するレコード', Object.create({ KEEL_ENV: 'qa' })],
     ['KEEL_ENV が undefined のレコード', { KEEL_ENV: undefined }],
     ['KEEL_ENV が空文字のレコード', { KEEL_ENV: '' }],
     ['KEEL_ENV が未知の値のレコード', { KEEL_ENV: 'prod' }],

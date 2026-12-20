@@ -9,13 +9,15 @@ import {
 } from './keel-env.type.js';
 import { validate } from './validate.js';
 
-const isEnvRecord = (env: unknown): boolean =>
-  typeof env === 'object' && env !== null && !Array.isArray(env);
-
-export const parseKeelEnv = (env: unknown): Result<KeelEnv, InvalidArgumentError> =>
-  isEnvRecord(env)
-    ? validate(KeelEnvRecordSchema, env).map((record) => record.KEEL_ENV)
-    : validate(KeelEnvSchema, env);
+export const parseKeelEnv = (env: unknown): Result<KeelEnv, InvalidArgumentError> => {
+  if (typeof env !== 'object' || env === null || Array.isArray(env)) {
+    return validate(KeelEnvSchema, env);
+  }
+  if (!Object.hasOwn(env, 'KEEL_ENV')) {
+    return validate(KeelEnvSchema, undefined);
+  }
+  return validate(KeelEnvRecordSchema, env).map((record) => record.KEEL_ENV);
+};
 
 const describeAllowed = (allowed: readonly KeelEnvValue[]): string =>
   allowed.length === 0 ? 'なし' : allowed.join(' / ');
