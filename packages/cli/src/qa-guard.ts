@@ -1,0 +1,1014 @@
+import { createHash } from 'node:crypto';
+import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { validate } from '@keel/runtime';
+import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
+import {
+  ErrnoLikeSchema,
+  type PackageJsonProtectedSource,
+  PackageJsonProtectedSourceSchema,
+  type PlaywrightAttachment,
+  PlaywrightJsonReportSchema,
+  type PlaywrightSpec,
+  PlaywrightSuiteSchema,
+  type PlaywrightTest,
+  type PlaywrightTestResult,
+  type ProcessId,
+  type QaAssumptionId,
+  QaB2bOracleIdSchema,
+  type QaCategory,
+  QaDisqualificationAttachmentSchema,
+  type QaErrorCode,
+  type QaExitCode,
+  type QaFailure,
+  type QaFailureCategory,
+  type QaFailureExitCode,
+  type QaFailureKind,
+  type QaFilePath,
+  QaFilePathSchema,
+  type QaGuardDeps,
+  type QaLaneLock,
+  type QaLockDeps,
+  type QaLockFile,
+  QaLockFileSchema,
+  type QaOracleKind,
+  type QaParsedTitle,
+  type QaPhaseName,
+  type QaPlaywrightReport,
+  type QaPostRunGuardResult,
+  type QaPostRunViolation,
+  type QaRunArgs,
+  QaRunArgsSchema,
+  type QaRunId,
+  type QaRunOptionsInput,
+  QaRunOptionsSchema,
+  type QaSha,
+  type QaShaGuardReport,
+  QaTestCategorySchema,
+  type QaTestFailure,
+  type QaTestsReport,
+  type QaTitleWarning,
+  type QaTitleWarningReason,
+} from './qa.type.js';
+import { type CheckResult, type DirectoryPath, ExecParamsSchema } from './runner.type.js';
+
+const QA_FAILURE_EXIT_CODES: Readonly<Record<QaFailureCategory, QaFailureExitCode>> = {
+  check_failed: 1,
+  usage_error: 2,
+  infra_error: 3,
+  app_setup_error: 4,
+  lock_unavailable: 5,
+  guard_violation: 6,
+  interrupted: 130,
+};
+
+const QA_CATEGORY_BY_EXIT_CODE: Readonly<Record<QaExitCode, QaCategory>> = {
+  0: 'ok',
+  1: 'check_failed',
+  2: 'usage_error',
+  3: 'infra_error',
+  4: 'app_setup_error',
+  5: 'lock_unavailable',
+  6: 'guard_violation',
+  130: 'interrupted',
+};
+
+const QA_EXIT_CODE_PRIORITY: readonly QaExitCode[] = [130, 2, 5, 6, 3, 4, 1, 0];
+
+const QA_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+const QA_TITLE_PATTERN =
+  /^\[QA-([A-Za-z0-9][A-Za-z0-9._-]*)-([HVBRTSCG])(\d{2})\]\[([^\]]+)\]\s+(\S.*)$/u;
+
+const PENDING_IN_TITLE_PATTERN = /@pending:(A\d+)/g;
+
+const PENDING_TAG_PATTERN = /^@?pending:(A\d+)$/;
+
+const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
+
+const B2B_ORACLE_PATTERN = /^B2B:(.+)$/;
+
+const ASSUMPTION_ORACLE_PATTERN = /^A\d+$/;
+
+const ANSI_PATTERN = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
+
+const MAX_FAILURE_MESSAGE_BYTES = 2048;
+
+const FORBIDDEN_ANNOTATIONS: ReadonlySet<string> = new Set(['skip', 'fixme', 'fail']);
+
+const PROTECTED_DEPENDENCY_FIELDS: readonly (
+  | 'dependencies'
+  | 'devDependencies'
+  | 'peerDependencies'
+  | 'optionalDependencies'
+)[] = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
+
+const PROTECTED_DEPENDENCY_NAMES: ReadonlySet<string> = new Set([
+  '@playwright/test',
+  'playwright',
+  'eslint-plugin-playwright',
+]);
+
+const PROTECTED_CONFIG_PATHS: readonly string[] = [
+  'pnpm-workspace.yaml',
+  '.npmrc',
+  '.pnpmfile.cjs',
+  '.pnpmfile.mjs',
+  'patches',
+];
+
+const PLAYWRIGHT_OUTPUT_PATTERN = /^e2e\/(?:test-results|playwright-report)\//;
+
+const TEST_FILE_PATTERN = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
+
+const CACHED_INDEX_TAG = 'H';
+
+const UNSPECIFIED_ATTRIBUTE = 'unspecified';
+
+const GIT_TIMEOUT_MS = 60_000;
+
+export const exitCodeForQaCategory = (category: QaCategory): QaExitCode =>
+  category === 'ok' ? 0 : QA_FAILURE_EXIT_CODES[category];
+
+export const categoryForQaExitCode = (exitCode: QaExitCode): QaCategory =>
+  QA_CATEGORY_BY_EXIT_CODE[exitCode];
+
+export const compareQaExitCodePriority = (left: QaExitCode, right: QaExitCode): number =>
+  QA_EXIT_CODE_PRIORITY.indexOf(left) - QA_EXIT_CODE_PRIORITY.indexOf(right);
+
+export const pickHigherPriorityQaFailure = (
+  current: QaFailure | null,
+  next: QaFailure | null,
+): QaFailure | null => {
+  if (current === null) {
+    return next;
+  }
+  if (next === null) {
+    return current;
+  }
+  return compareQaExitCodePriority(next.exitCode, current.exitCode) < 0 ? next : current;
+};
+
+export const newQaFailure = (params: {
+  readonly category: QaFailureCategory;
+  readonly code: QaErrorCode;
+  readonly phase: QaPhaseName;
+  readonly message: string;
+  readonly protectedDiff?: readonly string[];
+  readonly logPath?: string;
+}): QaFailure => ({
+  exitCode: QA_FAILURE_EXIT_CODES[params.category],
+  category: params.category,
+  code: params.code,
+  phase: params.phase,
+  message: params.message.length > 0 ? params.message : params.code,
+  protectedDiff: params.protectedDiff ?? [],
+  ...(params.logPath === undefined ? {} : { logPath: params.logPath }),
+});
+
+const usageFailure = (code: QaErrorCode, message: string): QaFailure =>
+  newQaFailure({ category: 'usage_error', code, phase: 'PREFLIGHT', message });
+
+const blankToNull = (value: string | undefined): string | null =>
+  value === undefined || value.trim().length === 0 ? null : value.trim();
+
+export const validateQaRunArgs = (raw: QaRunOptionsInput): Result<QaRunArgs, QaFailure> =>
+  validate(QaRunOptionsSchema, raw)
+    .mapErr((error) => usageFailure('invalid_options', error.message))
+    .andThen((options) => {
+      const qaSha = blankToNull(options.qaSha)?.toLowerCase() ?? null;
+      const spec = blankToNull(options.spec);
+      const grep = blankToNull(options.grep);
+      if (qaSha !== null && (spec !== null || grep !== null)) {
+        return err(
+          usageFailure(
+            'qa_sha_subset_forbidden',
+            '--qa-sha と --spec / --grep は併用できません（部分実行で全体合格を装えないようにするため）',
+          ),
+        );
+      }
+      if (qaSha !== null && !QA_SHA_PATTERN.test(qaSha)) {
+        return err(
+          usageFailure(
+            'qa_sha_invalid',
+            `--qa-sha には完全な 40 桁（SHA-256 リポジトリでは 64 桁）の16進数コミット SHA を指定してください。短縮 SHA・タグ・ブランチ名は同名の ref にすり替えられるため使えません: ${qaSha}`,
+          ),
+        );
+      }
+      const optionLike = [spec, grep].find((value) => value?.startsWith('-') === true);
+      if (optionLike !== undefined) {
+        return err(
+          usageFailure(
+            'invalid_options',
+            `--spec / --grep に - で始まる値は指定できません: ${optionLike}`,
+          ),
+        );
+      }
+      return validate(QaRunArgsSchema, { cwd: options.cwd, qaSha, spec, grep }).mapErr((error) =>
+        usageFailure('invalid_options', error.message),
+      );
+    });
+
+export const redactDatabaseUrl = (databaseUrl: string): string => {
+  const parsed = URL.parse(databaseUrl);
+  if (parsed === null) {
+    return '***';
+  }
+  const hasCredentials = parsed.username.length > 0 || parsed.password.length > 0;
+  return `${parsed.protocol}//${hasCredentials ? '***@' : ''}${parsed.host}${parsed.pathname}${parsed.search}`;
+};
+
+const readErrnoCode = (cause: unknown): string | null => {
+  const parsed = ErrnoLikeSchema.safeParse(cause);
+  return parsed.success ? parsed.data.code : null;
+};
+
+const describeCause = (cause: unknown): string =>
+  cause instanceof Error ? cause.message : String(cause);
+
+const lockFailure = (cause: unknown): QaFailure =>
+  newQaFailure({
+    category: 'infra_error',
+    code: 'lock_io_failed',
+    phase: 'PREFLIGHT',
+    message: `.keel/qa.lock の操作に失敗しました: ${describeCause(cause)}`,
+  });
+
+const ensureDirectory = Result.fromThrowable(
+  (path: string): void => {
+    mkdirSync(path, { recursive: true });
+  },
+  (cause) => cause,
+);
+
+const writeExclusive = Result.fromThrowable(
+  (path: string, content: string): void => {
+    writeFileSync(path, content, { encoding: 'utf8', flag: 'wx' });
+  },
+  (cause) => cause,
+);
+
+const linkExclusive = Result.fromThrowable(
+  (source: string, target: string): void => {
+    linkSync(source, target);
+  },
+  (cause) => cause,
+);
+
+const replaceFile = Result.fromThrowable(
+  (source: string, target: string): void => {
+    renameSync(source, target);
+  },
+  (cause) => cause,
+);
+
+const removeFile = Result.fromThrowable(
+  (path: string): void => {
+    unlinkSync(path);
+  },
+  (cause) => cause,
+);
+
+const readText = Result.fromThrowable(
+  (path: string): string => readFileSync(path, 'utf8'),
+  (cause) => cause,
+);
+
+const parseJsonValue = Result.fromThrowable(
+  (text: string): unknown => JSON.parse(text),
+  (cause) => cause,
+);
+
+const readLockFile = (path: string): Result<QaLockFile, 'missing' | 'corrupt'> =>
+  readText(path)
+    .mapErr((cause): 'missing' | 'corrupt' =>
+      readErrnoCode(cause) === 'ENOENT' ? 'missing' : 'corrupt',
+    )
+    .andThen((text) =>
+      parseJsonValue(text)
+        .mapErr((): 'corrupt' => 'corrupt')
+        .andThen((raw) => validate(QaLockFileSchema, raw).mapErr((): 'corrupt' => 'corrupt')),
+    );
+
+const serializeLock = (lock: QaLockFile): string => `${JSON.stringify(lock, null, 2)}\n`;
+
+const publishLockAtomically = (lockPath: string, lock: QaLockFile): Result<void, unknown> => {
+  const stagingPath = `${lockPath}.${lock.runId}.tmp`;
+  return writeExclusive(stagingPath, serializeLock(lock)).andThen(() => {
+    const linked = linkExclusive(stagingPath, lockPath);
+    removeFile(stagingPath);
+    return linked;
+  });
+};
+
+const laneBusyFailure = (owner: QaLockFile): QaFailure =>
+  newQaFailure({
+    category: 'lock_unavailable',
+    code: 'lane_busy',
+    phase: 'PREFLIGHT',
+    message: `QA レーンは実行中です (pid=${owner.pid}, runId=${owner.runId})。完了を待って再実行してください`,
+  });
+
+const recoverStaleLock = (
+  lockPath: string,
+  stale: QaLockFile | null,
+  deps: QaLockDeps,
+): Result<void, QaFailure> => {
+  (stale?.pgids ?? []).forEach((pgid) => {
+    if (deps.isProcessAlive(pgid)) {
+      deps.killProcessGroup({ pgid, signal: 'SIGKILL' });
+    }
+  });
+  const current = readLockFile(lockPath);
+  const unchanged = current.match(
+    (lock) => stale !== null && isDeepStrictEqual(lock, stale),
+    (reason) => reason === 'corrupt' && stale === null,
+  );
+  if (!unchanged) {
+    return current.match(
+      (lock) => (deps.isProcessAlive(lock.pid) ? err(laneBusyFailure(lock)) : ok(undefined)),
+      () => ok(undefined),
+    );
+  }
+  return removeFile(lockPath).orElse((cause) =>
+    readErrnoCode(cause) === 'ENOENT' ? ok(undefined) : err(lockFailure(cause)),
+  );
+};
+
+const newLaneLockHandle = (lockPath: QaFilePath, initial: QaLockFile): QaLaneLock => ({
+  path: lockPath,
+  runId: initial.runId,
+  updatePgids: (pgids: readonly ProcessId[]) =>
+    readLockFile(lockPath)
+      .mapErr(lockFailure)
+      .andThen((current) => {
+        if (current.runId !== initial.runId) {
+          return err(lockFailure('別の実行に .keel/qa.lock が奪われました'));
+        }
+        const stagingPath = `${lockPath}.${initial.runId}.update.tmp`;
+        const next: QaLockFile = { ...current, pgids: [...new Set([...current.pgids, ...pgids])] };
+        return writeExclusive(stagingPath, serializeLock(next))
+          .andThen(() => replaceFile(stagingPath, lockPath))
+          .mapErr(lockFailure);
+      }),
+  release: () => {
+    const current = readLockFile(lockPath);
+    if (current.isOk() && current.value.runId === initial.runId) {
+      removeFile(lockPath);
+    }
+  },
+});
+
+export const acquireQaLaneLock = (
+  params: { readonly cwd: DirectoryPath; readonly runId: QaRunId },
+  deps: QaLockDeps,
+): Result<QaLaneLock, QaFailure> => {
+  const keelDir = join(params.cwd, '.keel');
+  const lockPath = QaFilePathSchema.safeParse(join(keelDir, 'qa.lock'));
+  if (!lockPath.success) {
+    return err(lockFailure(lockPath.error.message));
+  }
+  const lock: QaLockFile = {
+    pid: deps.currentPid(),
+    pgids: [],
+    runId: params.runId,
+    acquiredAt: new Date(deps.now()).toISOString(),
+  };
+  const attempt = (): Result<QaLaneLock, unknown> =>
+    publishLockAtomically(lockPath.data, lock).map(() => newLaneLockHandle(lockPath.data, lock));
+
+  return ensureDirectory(keelDir)
+    .mapErr(lockFailure)
+    .andThen(() =>
+      attempt().orElse((cause) => {
+        if (readErrnoCode(cause) !== 'EEXIST') {
+          return err(lockFailure(cause));
+        }
+        const existing = readLockFile(lockPath.data);
+        const owner = existing.match(
+          (current) => current,
+          () => null,
+        );
+        if (owner !== null && deps.isProcessAlive(owner.pid)) {
+          return err(laneBusyFailure(owner));
+        }
+        return recoverStaleLock(lockPath.data, owner, deps).andThen(() =>
+          attempt().mapErr((retryCause) =>
+            readErrnoCode(retryCause) === 'EEXIST'
+              ? readLockFile(lockPath.data).match(laneBusyFailure, () => lockFailure(retryCause))
+              : lockFailure(retryCause),
+          ),
+        );
+      }),
+    );
+};
+
+const GIT_ISOLATION_ARGS: readonly string[] = [
+  '--no-pager',
+  '--no-replace-objects',
+  '-c',
+  'core.fsmonitor=false',
+];
+
+const runGit = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: readonly string[],
+): ResultAsync<CheckResult, QaFailure> =>
+  validate(ExecParamsSchema, {
+    name: 'git',
+    command: 'git',
+    args: [...GIT_ISOLATION_ARGS, ...args],
+    cwd,
+    timeoutMs: GIT_TIMEOUT_MS,
+  })
+    .mapErr((error) =>
+      newQaFailure({
+        category: 'infra_error',
+        code: 'git_failed',
+        phase: 'PREFLIGHT',
+        message: error.message,
+      }),
+    )
+    .asyncAndThen((params) =>
+      deps.exec(params).mapErr((error) =>
+        newQaFailure({
+          category: 'infra_error',
+          code: 'git_failed',
+          phase: 'PREFLIGHT',
+          message: `git を実行できません: ${describeCause(error.cause)}`,
+        }),
+      ),
+    );
+
+const gitFailure = (args: readonly string[], result: CheckResult): QaFailure =>
+  newQaFailure({
+    category: 'infra_error',
+    code: 'git_failed',
+    phase: 'PREFLIGHT',
+    message: `git ${args.join(' ')} が失敗しました (exit ${result.exitCode}): ${result.stderr}`,
+  });
+
+const runGitLines = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: readonly string[],
+): ResultAsync<readonly string[], QaFailure> =>
+  runGit(deps, cwd, args).andThen((result) =>
+    result.ok
+      ? okAsync(
+          result.stdout
+            .split('\n')
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0),
+        )
+      : errAsync(gitFailure(args, result)),
+  );
+
+const runGitFields = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: readonly string[],
+): ResultAsync<readonly string[], QaFailure> =>
+  runGit(deps, cwd, args).andThen((result) =>
+    result.ok
+      ? okAsync(result.stdout.split('\0').filter((field) => field.length > 0))
+      : errAsync(gitFailure(args, result)),
+  );
+
+const newProtectedPaths = (paths: readonly string[]): readonly QaFilePath[] =>
+  [...new Set(paths)].toSorted().flatMap((path) => {
+    const parsed = QaFilePathSchema.safeParse(path);
+    return parsed.success ? [parsed.data] : [];
+  });
+
+const verifyAncestor = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+): ResultAsync<void, QaFailure> =>
+  runGit(deps, cwd, ['merge-base', '--is-ancestor', qaSha, 'HEAD']).andThen((result) =>
+    result.ok
+      ? okAsync(undefined)
+      : errAsync(
+          newQaFailure({
+            category: 'guard_violation',
+            code: 'qa_sha_not_ancestor',
+            phase: 'PREFLIGHT',
+            message: `--qa-sha ${qaSha} は HEAD の祖先ではありません（履歴改変の疑い）${result.stderr.length > 0 ? `: ${result.stderr}` : ''}`,
+          }),
+        ),
+  );
+
+const isPlaywrightOutputArtifact = (path: string): boolean =>
+  PLAYWRIGHT_OUTPUT_PATTERN.test(path) && !TEST_FILE_PATTERN.test(path);
+
+const collectIgnoredPaths = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  paths: readonly string[],
+): ResultAsync<readonly string[], QaFailure> =>
+  runGitFields(deps, cwd, [
+    'ls-files',
+    '-z',
+    '--others',
+    '--ignored',
+    '--exclude-standard',
+    '--',
+    ...paths,
+  ]).map((ignored) => ignored.filter((path) => !isPlaywrightOutputArtifact(path)));
+
+const parseFilteredPaths = (fields: readonly string[]): readonly string[] =>
+  Array.from({ length: Math.floor(fields.length / 3) }, (_, index) =>
+    fields.slice(index * 3, index * 3 + 3),
+  ).flatMap(([path, , value]) =>
+    path !== undefined && value !== UNSPECIFIED_ATTRIBUTE ? [path] : [],
+  );
+
+const collectIndexTampering = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  paths: readonly string[],
+): ResultAsync<readonly string[], QaFailure> =>
+  runGitFields(deps, cwd, ['ls-files', '-z', '-v', '--', ...paths]).andThen((entries) => {
+    const tracked = entries.map((entry) => ({ tag: entry.slice(0, 1), path: entry.slice(2) }));
+    const flagged = tracked.flatMap((entry) =>
+      entry.tag === CACHED_INDEX_TAG ? [] : [entry.path],
+    );
+    const trackedPaths = [...new Set(tracked.map((entry) => entry.path))];
+    return trackedPaths.length === 0
+      ? okAsync(flagged)
+      : runGitFields(deps, cwd, ['check-attr', '-z', 'filter', '--', ...trackedPaths]).map(
+          (fields) => [...flagged, ...parseFilteredPaths(fields)],
+        );
+  });
+
+const collectChangedPaths = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+  paths: readonly string[],
+): ResultAsync<readonly string[], QaFailure> =>
+  ResultAsync.combine([
+    runGitLines(deps, cwd, ['diff', '--name-only', '--no-renames', qaSha, '--', ...paths]),
+    runGitLines(deps, cwd, ['ls-files', '--others', '--exclude-standard', '--', ...paths]),
+    collectIgnoredPaths(deps, cwd, paths),
+    collectIndexTampering(deps, cwd, paths),
+  ]).map((groups) => [...new Set(groups.flat())]);
+
+const verifyProtectedE2e = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+): ResultAsync<void, QaFailure> =>
+  collectChangedPaths(deps, cwd, qaSha, ['e2e']).andThen((paths) =>
+    paths.length === 0
+      ? okAsync(undefined)
+      : errAsync(
+          newQaFailure({
+            category: 'guard_violation',
+            code: 'protected_e2e_modified',
+            phase: 'PREFLIGHT',
+            message: `--qa-sha ${qaSha} 以降に e2e/ が変更されています: ${newProtectedPaths(paths).join(', ')}`,
+            protectedDiff: newProtectedPaths(paths),
+          }),
+        ),
+  );
+
+const isProtectedDependency = (name: string): boolean =>
+  name.startsWith('@keel/') || PROTECTED_DEPENDENCY_NAMES.has(name);
+
+const newProtectedPackageView = (
+  source: PackageJsonProtectedSource,
+): ReadonlyMap<string, unknown> =>
+  new Map<string, unknown>([
+    ['scripts', source.scripts],
+    ['pnpm', source.pnpm],
+    ['resolutions', source.resolutions],
+    ...PROTECTED_DEPENDENCY_FIELDS.flatMap((field) =>
+      Object.entries(source[field] ?? {})
+        .filter(([name]) => isProtectedDependency(name))
+        .map(([name, version]): readonly [string, unknown] => [`${field}.${name}`, version]),
+    ),
+  ]);
+
+const parseProtectedPackageJson = (text: string | null): ReadonlyMap<string, unknown> | null => {
+  if (text === null) {
+    return null;
+  }
+  return parseJsonValue(text)
+    .andThen((raw) => validate(PackageJsonProtectedSourceSchema, raw))
+    .match(newProtectedPackageView, () => null);
+};
+
+export const diffProtectedPackageJson = (
+  baseline: string | null,
+  current: string | null,
+): readonly string[] => {
+  if (baseline === null && current === null) {
+    return [];
+  }
+  const baselineView = parseProtectedPackageJson(baseline);
+  const currentView = parseProtectedPackageJson(current);
+  if (baselineView === null || currentView === null) {
+    return ['package.json'];
+  }
+  const keys = new Set([...baselineView.keys(), ...currentView.keys()]);
+  return [...keys]
+    .filter((key) => !isDeepStrictEqual(baselineView.get(key), currentView.get(key)))
+    .toSorted()
+    .map((key) => `package.json#${key}`);
+};
+
+const verifyProtectedConfig = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+): ResultAsync<void, QaFailure> =>
+  collectChangedPaths(deps, cwd, qaSha, PROTECTED_CONFIG_PATHS).andThen((changedFiles) =>
+    runGit(deps, cwd, ['show', `${qaSha}:package.json`]).andThen((shown) => {
+      const baseline = shown.ok ? shown.stdout : null;
+      const current = readText(join(cwd, 'package.json')).match(
+        (text) => text,
+        () => null,
+      );
+      const protectedDiff = newProtectedPaths([
+        ...changedFiles,
+        ...diffProtectedPackageJson(baseline, current),
+      ]);
+      return protectedDiff.length === 0
+        ? okAsync(undefined)
+        : errAsync(
+            newQaFailure({
+              category: 'guard_violation',
+              code: 'protected_config_modified',
+              phase: 'PREFLIGHT',
+              message: `--qa-sha ${qaSha} 以降に保護された設定が変更されています: ${protectedDiff.join(', ')}`,
+              protectedDiff,
+            }),
+          );
+    }),
+  );
+
+export const verifyQaShaGuards = (
+  params: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
+  deps: QaGuardDeps,
+): ResultAsync<QaShaGuardReport, QaFailure> =>
+  verifyAncestor(deps, params.cwd, params.qaSha)
+    .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
+    .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha))
+    .map(() => ({ qaSha: params.qaSha, protectedDiff: [] }));
+
+const flattenSuites = (suites: readonly unknown[]): Result<readonly PlaywrightSpec[], string> =>
+  Result.combine(
+    suites.map((raw) =>
+      validate(PlaywrightSuiteSchema, raw)
+        .mapErr((error) => error.message)
+        .andThen((suite) =>
+          flattenSuites(suite.suites).map((nested) => [...suite.specs, ...nested]),
+        ),
+    ),
+  ).map((groups) => groups.flat());
+
+const parseReportJson = (text: string): Result<unknown, string> => {
+  const start = text.indexOf('{');
+  return start < 0
+    ? err('JSON が出力されませんでした')
+    : parseJsonValue(text.slice(start)).mapErr(describeCause);
+};
+
+export const parsePlaywrightJsonReport = (
+  text: string,
+  phase: QaPhaseName,
+): Result<QaPlaywrightReport, QaFailure> =>
+  parseReportJson(text)
+    .andThen((raw) => validate(PlaywrightJsonReportSchema, raw).mapErr((error) => error.message))
+    .andThen((report) =>
+      flattenSuites(report.suites).map(
+        (specs): QaPlaywrightReport => ({
+          rootDir: report.config?.rootDir ?? null,
+          specs,
+          errors: report.errors.flatMap((error) =>
+            error.message === undefined ? [] : [error.message],
+          ),
+        }),
+      ),
+    )
+    .mapErr((message) =>
+      newQaFailure({
+        category: 'infra_error',
+        code: 'playwright_report_invalid',
+        phase,
+        message: `Playwright JSON レポートを解釈できません: ${message}`,
+      }),
+    );
+
+const collectTests = (
+  report: QaPlaywrightReport | null,
+): readonly { readonly spec: PlaywrightSpec; readonly test: PlaywrightTest }[] =>
+  (report?.specs ?? []).flatMap((spec) => spec.tests.map((test) => ({ spec, test })));
+
+const isSkippedTest = (test: PlaywrightTest): boolean =>
+  test.status === 'skipped' || test.results.some((result) => result.status === 'skipped');
+
+const isExecutedTest = (test: PlaywrightTest): boolean =>
+  test.results.length > 0 && !isSkippedTest(test);
+
+const hasForbiddenAnnotation = (test: PlaywrightTest): boolean =>
+  [...test.annotations, ...test.results.flatMap((result) => result.annotations)].some(
+    (annotation) => FORBIDDEN_ANNOTATIONS.has(annotation.type.toLowerCase()),
+  );
+
+export const verifyPostRunGuard = (params: {
+  readonly list: QaPlaywrightReport;
+  readonly test: QaPlaywrightReport;
+  readonly qaSha: QaSha | null;
+}): QaPostRunGuardResult => {
+  const listed = collectTests(params.list);
+  const ran = collectTests(params.test);
+  const executed = ran.filter(({ test }) => isExecutedTest(test)).length;
+  const skipped = ran.filter(({ test }) => isSkippedTest(test)).length;
+  const allTests = [...listed, ...ran];
+  const allExpectedPassed = allTests.every(({ test }) => test.expectedStatus === 'passed');
+  const forbiddenAnnotations = allTests.some(({ test }) => hasForbiddenAnnotation(test));
+  const executedEqualsListed = executed === listed.length;
+  const checks: readonly (readonly [QaPostRunViolation, boolean])[] = [
+    ['executed_not_equal_listed', !executedEqualsListed],
+    ['skipped_tests', skipped > 0],
+    ['expected_status_not_passed', !allExpectedPassed],
+    ['forbidden_annotations', forbiddenAnnotations],
+    ['no_tests_listed', params.qaSha !== null && listed.length === 0],
+  ];
+  const violations = checks.flatMap(([violation, failed]) => (failed ? [violation] : []));
+  return {
+    summary: {
+      listed: listed.length,
+      executed,
+      skipped,
+      executedEqualsListed,
+      allExpectedPassed,
+      violations,
+    },
+    failure:
+      violations.length === 0
+        ? null
+        : newQaFailure({
+            category: 'guard_violation',
+            code: 'post_run_guard_failed',
+            phase: 'GUARD',
+            message: `実行後ガード (d) に違反しました: ${violations.join(', ')} (listed=${listed.length}, executed=${executed}, skipped=${skipped})`,
+          }),
+  };
+};
+
+const compareAssumptionIds = (left: QaAssumptionId, right: QaAssumptionId): number =>
+  Number(left.slice(1)) - Number(right.slice(1));
+
+const uniqueAssumptions = (ids: readonly QaAssumptionId[]): readonly QaAssumptionId[] =>
+  [...new Set(ids)].toSorted(compareAssumptionIds);
+
+export const extractPendingAssumptions = (
+  title: string,
+  tags: readonly string[],
+): readonly QaAssumptionId[] =>
+  uniqueAssumptions([
+    ...[...title.matchAll(PENDING_IN_TITLE_PATTERN)].flatMap((match) =>
+      match[1] === undefined ? [] : [match[1]],
+    ),
+    ...tags.flatMap((tag) => {
+      const id = PENDING_TAG_PATTERN.exec(tag)?.[1];
+      return id === undefined ? [] : [id];
+    }),
+  ]);
+
+const classifyOracle = (
+  oracle: string,
+): { readonly kind: QaOracleKind; readonly warning: QaTitleWarningReason | null } => {
+  if (SPEC_ORACLE_PATTERN.test(oracle)) {
+    return { kind: 'spec', warning: null };
+  }
+  if (ASSUMPTION_ORACLE_PATTERN.test(oracle)) {
+    return { kind: 'assumption', warning: null };
+  }
+  const b2bId = B2B_ORACLE_PATTERN.exec(oracle)?.[1];
+  if (b2bId !== undefined) {
+    return QaB2bOracleIdSchema.safeParse(b2bId).success
+      ? { kind: 'b2b', warning: null }
+      : { kind: 'unknown', warning: 'unknown_b2b_oracle' };
+  }
+  return { kind: 'unknown', warning: 'invalid_oracle' };
+};
+
+export const parseQaTestTitle = (
+  title: string,
+  tags: readonly string[] = [],
+): Result<QaParsedTitle, QaTitleWarningReason> => {
+  const match = QA_TITLE_PATTERN.exec(title.trim());
+  const category = QaTestCategorySchema.safeParse(match?.[2]);
+  const [featureId, serial, oracle, expectation] = [match?.[1], match?.[3], match?.[4], match?.[5]];
+  if (
+    !category.success ||
+    featureId === undefined ||
+    serial === undefined ||
+    oracle === undefined ||
+    expectation === undefined
+  ) {
+    return err('malformed_title');
+  }
+  const classified = classifyOracle(oracle);
+  return ok({
+    testId: `QA-${featureId}-${category.data}${serial}`,
+    featureId,
+    category: category.data,
+    oracle,
+    oracleKind: classified.kind,
+    expectation,
+    pending: extractPendingAssumptions(title, tags),
+    warnings: classified.warning === null ? [] : [classified.warning],
+  });
+};
+
+const normalizeReportPath = (path: string, cwd: DirectoryPath): string => {
+  const absolute = isAbsolute(path) ? path : resolve(cwd, path);
+  const relativePath = relative(cwd, absolute);
+  return (relativePath.startsWith('..') ? absolute : relativePath).split(sep).join('/');
+};
+
+const resolveSpecFile = (
+  report: QaPlaywrightReport,
+  spec: PlaywrightSpec,
+  cwd: DirectoryPath,
+): string =>
+  normalizeReportPath(
+    report.rootDir === null ? spec.file : resolve(report.rootDir, spec.file),
+    cwd,
+  );
+
+export const truncateUtf8 = (text: string, maxBytes: number): string => {
+  const characters = [...text];
+  const kept = characters.reduce<{
+    readonly text: string;
+    readonly bytes: number;
+    readonly full: boolean;
+  }>(
+    (state, character) => {
+      if (state.full) {
+        return state;
+      }
+      const bytes = Buffer.byteLength(character, 'utf8');
+      return state.bytes + bytes > maxBytes
+        ? { ...state, full: true }
+        : { text: state.text + character, bytes: state.bytes + bytes, full: false };
+    },
+    { text: '', bytes: 0, full: false },
+  );
+  return kept.text;
+};
+
+const readFailureMessage = (result: PlaywrightTestResult | undefined): string => {
+  const raw =
+    result?.errors.find((error) => error.message !== undefined)?.message ??
+    result?.error?.message ??
+    'テストが失敗しました';
+  return truncateUtf8(raw.replace(ANSI_PATTERN, '').trim(), MAX_FAILURE_MESSAGE_BYTES);
+};
+
+const readDisqualificationKind = (
+  attachments: readonly PlaywrightAttachment[],
+): QaFailureKind | null => {
+  const attachment = attachments.find((candidate) => candidate.name === 'keel-disqualified');
+  if (attachment === undefined) {
+    return null;
+  }
+  const decoded =
+    attachment.body === undefined ? null : Buffer.from(attachment.body, 'base64').toString('utf8');
+  return (decoded === null ? err('missing') : parseJsonValue(decoded))
+    .andThen((raw) => validate(QaDisqualificationAttachmentSchema, raw))
+    .match(
+      (entries): QaFailureKind => {
+        const kind = entries[0]?.kind;
+        return kind === undefined ? 'disqualified' : `disqualified_${kind}`;
+      },
+      (): QaFailureKind => 'disqualified',
+    );
+};
+
+const classifyFailure = (result: PlaywrightTestResult | undefined): QaFailureKind => {
+  const disqualified = readDisqualificationKind(result?.attachments ?? []);
+  if (disqualified !== null) {
+    return disqualified;
+  }
+  if (result?.status === 'timedOut') {
+    return 'timed_out';
+  }
+  return result?.status === 'interrupted' ? 'interrupted' : 'assertion_failed';
+};
+
+const newFingerprint = (testId: string, kind: QaFailureKind, message: string): string => {
+  const firstLine = (message.split('\n')[0] ?? '').replace(/\d+/g, 'N');
+  const digest = createHash('sha1').update(`${testId}\n${kind}\n${firstLine}`).digest('hex');
+  return `sha1:${digest.slice(0, 12)}`;
+};
+
+const isFailedTest = (test: PlaywrightTest): boolean =>
+  test.status === 'unexpected' ||
+  test.status === 'flaky' ||
+  (test.status === undefined &&
+    test.results.some((result) => result.status === 'failed' || result.status === 'timedOut'));
+
+const isPassedTest = (test: PlaywrightTest): boolean => isExecutedTest(test) && !isFailedTest(test);
+
+const newTestFailure = (
+  report: QaPlaywrightReport,
+  spec: PlaywrightSpec,
+  test: PlaywrightTest,
+  cwd: DirectoryPath,
+): QaTestFailure => {
+  const parsed = parseQaTestTitle(spec.title, spec.tags);
+  const testId = parsed.match(
+    (title) => title.testId,
+    () => spec.title,
+  );
+  const result = test.results.at(-1);
+  const kind = classifyFailure(result);
+  const message = readFailureMessage(result);
+  const attachments = result?.attachments ?? [];
+  const file = resolveSpecFile(report, spec, cwd);
+  const trace = attachments.find((attachment) => attachment.name === 'trace')?.path;
+  return {
+    testId: testId.length > 0 ? testId : `${file}:${spec.line}`,
+    oracle: parsed.match(
+      (title) => title.oracle,
+      () => null,
+    ),
+    file,
+    line: spec.line,
+    kind,
+    fingerprint: newFingerprint(testId, kind, message),
+    message,
+    artifacts: {
+      trace: trace === undefined ? null : normalizeReportPath(trace, cwd),
+      screenshots: attachments.flatMap((attachment) =>
+        attachment.path !== undefined && attachment.contentType?.startsWith('image/') === true
+          ? [normalizeReportPath(attachment.path, cwd)]
+          : [],
+      ),
+    },
+    reproduce: `keel qa run --spec ${file}:${spec.line}`,
+  };
+};
+
+const newTitleWarnings = (
+  report: QaPlaywrightReport | null,
+  cwd: DirectoryPath,
+): readonly QaTitleWarning[] => {
+  if (report === null) {
+    return [];
+  }
+  const warnings = report.specs.flatMap((spec): readonly QaTitleWarning[] => {
+    const file = resolveSpecFile(report, spec, cwd);
+    return parseQaTestTitle(spec.title, spec.tags).match(
+      (parsed) =>
+        parsed.warnings.map((reason) => ({ file, line: spec.line, title: spec.title, reason })),
+      (reason) => [{ file, line: spec.line, title: spec.title, reason }],
+    );
+  });
+  const seen = new Set<string>();
+  return warnings.filter((warning) => {
+    const key = `${warning.file}:${warning.line}:${warning.title}:${warning.reason}`;
+    const fresh = !seen.has(key);
+    seen.add(key);
+    return fresh;
+  });
+};
+
+export const extractQaSuiteMetadata = (params: {
+  readonly list: QaPlaywrightReport | null;
+  readonly test: QaPlaywrightReport | null;
+  readonly cwd: DirectoryPath;
+}): QaTestsReport => {
+  const listed = collectTests(params.list);
+  const testReport = params.test;
+  const ran = collectTests(testReport);
+  const failures =
+    testReport === null
+      ? []
+      : ran
+          .filter(({ test }) => isFailedTest(test))
+          .map(({ spec, test }) => newTestFailure(testReport, spec, test, params.cwd));
+  const pending = uniqueAssumptions(
+    [...listed, ...ran].flatMap(({ spec }) => extractPendingAssumptions(spec.title, spec.tags)),
+  );
+  return {
+    listed: listed.length,
+    executed: ran.filter(({ test }) => isExecutedTest(test)).length,
+    passed: ran.filter(({ test }) => isPassedTest(test)).length,
+    failed: failures.length,
+    skipped: ran.filter(({ test }) => isSkippedTest(test)).length,
+    failedIds: [...new Set(failures.map((failure) => failure.testId))].toSorted(),
+    pending,
+    titleWarnings: newTitleWarnings(params.list ?? params.test, params.cwd),
+    failures,
+  };
+};
