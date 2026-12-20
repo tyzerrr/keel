@@ -1,4 +1,9 @@
-export { newFieldErrorMap, parseApiError } from './api-error.js';
+export {
+  newFieldErrorMap,
+  newNetworkError,
+  parseApiError,
+  parseApiResponse,
+} from './api-error.js';
 export type {
   ApiError,
   ApiErrorMessage,
