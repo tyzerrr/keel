@@ -110,6 +110,21 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     expect(violations).toContain('api-domain-no-outer-layers');
   });
 
+  it('rejects domain and usecase importing main.ts or qa-main.ts entrypoints', async () => {
+    const root = createFixtureProject({
+      'apps/api/src/main.ts': 'export const main = 1;\n',
+      'apps/api/src/qa-main.ts': 'export const qaMain = 1;\n',
+      'apps/api/src/domain/client/client.ts':
+        "import { main } from '../../main.js';\nexport const leaked = main;\n",
+      'apps/api/src/usecase/interactors/client-interactor.ts':
+        "import { qaMain } from '../../qa-main.js';\nexport const leaked = qaMain;\n",
+    });
+
+    const violations = await runCruise(root, ['apps/api/src']);
+    expect(violations).toContain('api-domain-no-outer-layers');
+    expect(violations).toContain('api-usecase-interactors-only-domain-and-interfaces');
+  });
+
   it('rejects domain and usecase core importing HTTP frameworks or ORM libraries', async () => {
     const root = createFixtureProject({
       'node_modules/drizzle-orm/package.json': '{"name":"drizzle-orm","main":"index.js"}\n',
