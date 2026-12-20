@@ -7,6 +7,7 @@ import { runCli } from './cli.js';
 import { CliErrorReportSchema, type CliIo } from './cli.type.js';
 import { FeatureMapSchema } from './featuremap.type.js';
 import { LintReportSchema } from './lint.type.js';
+import { QaRunReportSchema } from './qa.type.js';
 import {
   CheckResultSchema,
   type CheckResult,
@@ -498,6 +499,44 @@ export const Route = createFileRoute('/invoices')({
     expect(exitCode).toBe(0);
     expect(stdout).toContain('Usage: keel <lint|verify|featuremap> [options]');
   });
+
+  it.each([
+    {
+      label: '-- 以降に渡された --qa-sha 引数',
+      argv: ['qa', 'run', '--json', '--', '--qa-sha', '0123456789abcdef'],
+      expectedFragment: '--qa-sha 0123456789abcdef',
+    },
+    {
+      label: '余分な位置引数',
+      argv: ['qa', 'run', '--json', 'unexpected-arg'],
+      expectedFragment: 'unexpected-arg',
+    },
+  ])(
+    'qa run で $label を渡した場合は usage_error の JSON と終了コード 2 を返し QA を実行しない',
+    async ({ argv, expectedFragment }) => {
+      const calls: ExecParams[] = [];
+      const { io, read } = createCapturingIo((params) => {
+        calls.push(params);
+        return passingExec(params);
+      });
+
+      const result = await runCli(argv, io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      expect(calls).toHaveLength(0);
+      const { stdout, stderr, exitCode } = read();
+      expect(exitCode).toBe(2);
+      expect(stderr).toBe('');
+      const parsed = QaRunReportSchema.safeParse(JSON.parse(stdout));
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.ok).toBe(false);
+        expect(parsed.data.exitCode).toBe(2);
+        expect(parsed.data.category).toBe('usage_error');
+        expect(parsed.data.error?.message).toContain(expectedFragment);
+      }
+    },
+  );
 });
 
 describe('CliErrorReportSchema', () => {

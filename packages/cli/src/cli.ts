@@ -401,6 +401,14 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
     run: (ctx) => {
+      const unexpectedArgs = [...ctx.positionals.slice(2), ...ctx.rest];
+      if (unexpectedArgs.length > 0) {
+        emitQaUsageFailure(io, argv, {
+          kind: 'InvalidArgument',
+          message: `keel qa run は未知の位置引数または "--" 以降の引数を受け付けません: ${unexpectedArgs.join(' ')}`,
+        });
+        return;
+      }
       const interruption = newInterruptionFlag();
       return runQa(
         {
