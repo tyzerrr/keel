@@ -14,6 +14,7 @@ import { noNaiveTimestampRule } from './rules/no-naive-timestamp.js';
 import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.js';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.js';
 import { noPhysicalDeleteRule } from './rules/no-physical-delete.js';
+import { noQueryCacheCallInRenderRule } from './rules/no-query-cache-call-in-render.js';
 import { noRawDateFormatRule } from './rules/no-raw-date-format.js';
 import { noRawDbRule } from './rules/no-raw-db.js';
 import { noRawFormElementsRule } from './rules/no-raw-form-elements.js';
@@ -62,6 +63,7 @@ export const rules = {
   'no-api-call-outside-query': noApiCallOutsideQueryRule,
   'no-react-data-mutation': noReactDataMutationRule,
   'no-unstable-context-value': noUnstableContextValueRule,
+  'no-query-cache-call-in-render': noQueryCacheCallInRenderRule,
 };
 
 const basePlugin = {
@@ -94,6 +96,7 @@ const recommendedRules = {
   '@keel/no-http-status-branching': 'error',
   '@keel/no-react-data-mutation': 'error',
   '@keel/no-unstable-context-value': 'error',
+  '@keel/no-query-cache-call-in-render': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
