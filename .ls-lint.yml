@@ -1,0 +1,19 @@
+ls:
+  packages/*/src:
+    .dir: kebab-case
+    .ts: kebab-case
+    .tsx: kebab-case
+    .type.ts: kebab-case
+    .type.tsx: kebab-case
+    .test.ts: kebab-case
+    .test.tsx: kebab-case
+    .type.test.ts: kebab-case
+    .type.test.tsx: kebab-case
+    .browser.ts: kebab-case
+    .browser.test.ts: kebab-case
+    .css: kebab-case
+
+ignore:
+  - node_modules
+  - dist
+  - .git
