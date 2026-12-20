@@ -36,6 +36,16 @@ describe('browser-safe subpath entries', () => {
     ).not.toEqual([]);
   });
 
+  it('QA シードモジュールからは node:crypto への到達を検出できる', () => {
+    expect(collectExternalSpecifiers('qa-seed.ts')).toContain('node:crypto');
+  });
+
+  it('公開エントリは QA シード経由で node:crypto に到達するサーバー専用モジュールである', () => {
+    expect(
+      collectExternalSpecifiers('index.ts').filter((specifier) => specifier.startsWith('node:')),
+    ).toContain('node:crypto');
+  });
+
   it.each(['http-error.type.ts', 'pagination.browser.ts'])(
     '%s は推移的にも drizzle-orm や node: 組み込みモジュールを import しない',
     (fileName) => {

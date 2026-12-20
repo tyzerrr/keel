@@ -45,6 +45,14 @@ export {
   type HttpErrorResponse,
   type HttpErrorStatus,
 } from './http-error.type.js';
+export { parseAllowedKeelEnv, parseKeelEnv } from './keel-env.js';
+export {
+  KEEL_ENV_VALUES,
+  KeelEnvSchema,
+  KeelEnvValueSchema,
+  type KeelEnv,
+  type KeelEnvValue,
+} from './keel-env.type.js';
 export {
   DEFAULT_TAX_RATE_PERCENT,
   addMoney,
@@ -55,7 +63,17 @@ export {
   parseMoney,
   sumMoney,
 } from './money.js';
-export { MoneySchema, type Money, type TaxBreakdown } from './money.type.js';
+export {
+  LineQuantitySchema,
+  MAX_LINE_QUANTITY,
+  MAX_UNIT_PRICE,
+  MoneySchema,
+  UnitPriceSchema,
+  type LineQuantity,
+  type Money,
+  type TaxBreakdown,
+  type UnitPrice,
+} from './money.type.js';
 export {
   buildPaginatedResponse,
   createPaginatedResponseSchema,
@@ -82,6 +100,39 @@ export {
   type TotalCount,
   type TotalPages,
 } from './pagination.type.js';
+export { defineSeedScenarios, parseCanaryToken, qaId, validateSeedManifest } from './qa-seed.js';
+export {
+  CanaryTokenSchema,
+  QaTenantKeySchema,
+  SeedCountSchema,
+  SeedEntityCountsSchema,
+  SeedEntityLabelSchema,
+  SeedEntityRefSchema,
+  SeedEntityStateSchema,
+  SeedEpochSchema,
+  SeedScenarioNameSchema,
+  type CanaryToken,
+  type NonEmptySeedScenarios,
+  type QaTenantKey,
+  type SeedCount,
+  type SeedEntitiesMap,
+  type SeedEntityCounts,
+  type SeedEntityCountsMap,
+  type SeedEntityLabel,
+  type SeedEntityRef,
+  type SeedEntityState,
+  type SeedEpoch,
+  type SeedManifest,
+  type SeedManifestSource,
+  type SeedScenarioHandler,
+  type SeedScenarioHandlers,
+  type SeedScenarioName,
+  type SeedScenarioRegistry,
+  type SeedTenant,
+  type SeedTenantCounts,
+  type SeedTenantEntities,
+  type SeedTenants,
+} from './qa-seed.type.js';
 export { createScopedRepo, mapDatabaseError, mapWriteDatabaseError } from './scoped-repo.js';
 export type {
   FindManyOptions,
