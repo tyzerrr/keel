@@ -61,22 +61,16 @@ const INTEGER_STRING = /^-?\d+$/;
 export const PaginationQuerySchema = z
   .object({
     page: z
-      .union(
-        [
-          z.number({ invalid_type_error: INVALID_PAGE }),
-          z.string({ invalid_type_error: INVALID_PAGE }).regex(INTEGER_STRING, INVALID_PAGE).transform(Number),
-        ],
-        { errorMap: () => ({ message: INVALID_PAGE }) },
+      .preprocess(
+        (value) => (typeof value === 'string' && INTEGER_STRING.test(value) ? Number(value) : value),
+        z.number({ invalid_type_error: INVALID_PAGE }),
       )
       .default(1)
       .pipe(PageNumberSchema),
     limit: z
-      .union(
-        [
-          z.number({ invalid_type_error: INVALID_LIMIT }),
-          z.string({ invalid_type_error: INVALID_LIMIT }).regex(INTEGER_STRING, INVALID_LIMIT).transform(Number),
-        ],
-        { errorMap: () => ({ message: INVALID_LIMIT }) },
+      .preprocess(
+        (value) => (typeof value === 'string' && INTEGER_STRING.test(value) ? Number(value) : value),
+        z.number({ invalid_type_error: INVALID_LIMIT }),
       )
       .default(DEFAULT_PAGE_LIMIT)
       .pipe(PageLimitSchema),

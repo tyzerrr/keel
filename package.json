@@ -7,12 +7,14 @@
     "node": ">=26"
   },
   "scripts": {
+    "prepare": "pnpm build",
     "build": "pnpm -r --if-present build",
     "test": "pnpm -r --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
-    "lint": "eslint ."
+    "lint": "pnpm --filter @keel/eslint-plugin build && eslint ."
   },
   "devDependencies": {
+    "@keel/eslint-plugin": "workspace:*",
     "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
     "eslint-plugin-functional": "^10.0.1",
