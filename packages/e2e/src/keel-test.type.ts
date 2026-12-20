@@ -1,31 +1,48 @@
-import type {
-  ErrorMessage,
-  FailedPreconditionError,
-  InternalError,
-  InvalidArgumentError,
-  UnavailableError,
+import {
+  CanaryTokenSchema,
+  type ErrorMessage,
+  type FailedPreconditionError,
+  type InternalError,
+  type InvalidArgumentError,
+  SeedEntityCountsSchema,
+  SeedEntityRefSchema,
+  type SeedEpoch,
+  SeedScenarioNameSchema,
+  TenantIdSchema,
+  type UnavailableError,
 } from '@keel/runtime';
 import type {
   APIResponse,
+  BrowserContext,
+  Clock,
   ConsoleMessage,
+  Page,
   PlaywrightTestArgs,
+  PlaywrightTestConfig,
   PlaywrightTestOptions,
   PlaywrightWorkerArgs,
   PlaywrightWorkerOptions,
   Request,
   Response,
+  TestInfo,
   TestType,
   WebError,
 } from '@playwright/test';
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import type { RequestUrl, ServerErrorAllowanceRule } from './error-collector.type.js';
+import type {
+  ExpectedHttpMethod,
+  ExpectedResponseRule,
+  ExpectedResponseRuleInput,
+  RequestUrl,
+} from './error-collector.type.js';
 import type { QaBaseUrl, QaSession, QaSessionCookie, QaSessionHeaders } from './qa-session.type.js';
 
 const INVALID_QA_SCENARIO = 'シナリオ名が不正です';
 const INVALID_QA_API_PATH = 'API パスが不正です';
 const INVALID_QA_API_PATH_PREFIX = 'API パスは / または http(s):// で始めてください';
 const INVALID_QA_SEED_RESULT = 'QA リセットのレスポンス形式が不正です';
+const INVALID_QA_NOW_ISO = '固定時刻はタイムゾーン付きの ISO 8601 形式で指定してください';
 
 export const QaScenarioSchema = z
   .string({ invalid_type_error: INVALID_QA_SCENARIO })
@@ -45,16 +62,64 @@ export const QaApiPathSchema = z
 
 export type QaApiPath = z.infer<typeof QaApiPathSchema>;
 
-export type QaHttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+export const QaIsoDateTimeSchema = z
+  .string({ required_error: INVALID_QA_NOW_ISO, invalid_type_error: INVALID_QA_NOW_ISO })
+  .datetime({ offset: true, message: INVALID_QA_NOW_ISO })
+  .regex(/(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/, INVALID_QA_NOW_ISO)
+  .brand<'QaIsoDateTime'>();
+
+export type QaIsoDateTime = z.infer<typeof QaIsoDateTimeSchema>;
+
+type QaIsoDateTimeLiteral = `${number}-${number}-${number}T${string}`;
+
+export type QaClockInput = QaIsoDateTime | SeedEpoch | QaIsoDateTimeLiteral;
+
+export type QaHttpMethod = ExpectedHttpMethod;
+
+const QaSeedTenantSchema = z
+  .object(
+    { tenantId: TenantIdSchema, canary: CanaryTokenSchema },
+    { required_error: INVALID_QA_SEED_RESULT, invalid_type_error: INVALID_QA_SEED_RESULT },
+  )
+  .passthrough()
+  .readonly();
+
+const QaSeedTenantEntitiesSchema = z.record(z.string(), z.record(z.string(), SeedEntityRefSchema));
+
+const QaSeedTenantCountsSchema = z.record(z.string(), SeedEntityCountsSchema);
 
 export const QaSeedResultSchema = z
-  .record(z.string(), z.unknown(), { invalid_type_error: INVALID_QA_SEED_RESULT })
+  .object(
+    {
+      scenario: SeedScenarioNameSchema,
+      tenants: z
+        .object(
+          { 'tenant-a': QaSeedTenantSchema, 'tenant-b': QaSeedTenantSchema },
+          { required_error: INVALID_QA_SEED_RESULT, invalid_type_error: INVALID_QA_SEED_RESULT },
+        )
+        .readonly(),
+      entities: z
+        .object(
+          { 'tenant-a': QaSeedTenantEntitiesSchema, 'tenant-b': QaSeedTenantEntitiesSchema },
+          { required_error: INVALID_QA_SEED_RESULT, invalid_type_error: INVALID_QA_SEED_RESULT },
+        )
+        .readonly(),
+      counts: z
+        .object(
+          { 'tenant-a': QaSeedTenantCountsSchema, 'tenant-b': QaSeedTenantCountsSchema },
+          { required_error: INVALID_QA_SEED_RESULT, invalid_type_error: INVALID_QA_SEED_RESULT },
+        )
+        .readonly(),
+    },
+    { invalid_type_error: INVALID_QA_SEED_RESULT },
+  )
+  .passthrough()
   .readonly();
 
 export type QaSeedResult = z.infer<typeof QaSeedResultSchema>;
 
 export type QaApiRequestOptions = {
-  readonly session?: QaSession;
+  readonly session?: QaSession | null;
   readonly data?: unknown;
 };
 
@@ -64,21 +129,44 @@ export type QaResetError = InvalidArgumentError | FailedPreconditionError | Unav
 
 export type QaApiRequestError = InvalidArgumentError | UnavailableError;
 
-export type KeelConsoleMessage = Pick<ConsoleMessage, 'type' | 'text'>;
+export type QaSetNowError = InvalidArgumentError | InternalError;
+
+export type KeelConsoleMessage = Pick<ConsoleMessage, 'type' | 'text' | 'location'>;
 
 export type KeelPageRequest = Pick<Request, 'method'>;
 
-export type KeelPageResponse = Pick<Response, 'status' | 'url'> & {
+export type KeelPageResponse = Pick<Response, 'status' | 'url' | 'text'> & {
   readonly request: () => KeelPageRequest;
 };
 
 export type KeelWebError = Pick<WebError, 'error'>;
 
-export type KeelContext = {
+export type KeelClock = Pick<Clock, 'setFixedTime'>;
+
+export type KeelPage = {
+  readonly clock: KeelClock;
+};
+
+export type KeelContext<TPage extends KeelPage = Page> = {
   readonly on: ((event: 'console', listener: (message: KeelConsoleMessage) => void) => unknown) &
     ((event: 'weberror', listener: (webError: KeelWebError) => void) => unknown) &
     ((event: 'response', listener: (response: KeelPageResponse) => void) => unknown);
   readonly addCookies: (cookies: readonly QaSessionCookie[]) => Promise<void>;
+  readonly newPage: () => Promise<TPage>;
+  readonly close: () => Promise<void>;
+};
+
+export type KeelNewContextOptions = {
+  readonly baseURL?: QaBaseUrl;
+  readonly locale?: 'ja-JP';
+  readonly timezoneId?: 'Asia/Tokyo';
+};
+
+export type KeelBrowser<
+  TPage extends KeelPage = Page,
+  TContext extends KeelContext<TPage> = KeelContext<TPage>,
+> = {
+  readonly newContext: (options?: KeelNewContextOptions) => Promise<TContext>;
 };
 
 export type KeelApiResponse = Pick<APIResponse, 'ok' | 'status' | 'text' | 'json'>;
@@ -98,8 +186,16 @@ export type KeelRequest<TResponse extends KeelApiResponse = APIResponse> = {
   readonly fetch: (url: RequestUrl, options?: KeelRequestFetchOptions) => Promise<TResponse>;
 };
 
-export type KeelFixtureArgs<TResponse extends KeelApiResponse = APIResponse> = {
-  readonly context: KeelContext;
+export type KeelTestInfo = Pick<TestInfo, 'attach'>;
+
+export type KeelFixtureArgs<
+  TResponse extends KeelApiResponse = APIResponse,
+  TPage extends KeelPage = Page,
+  TContext extends KeelContext<TPage> = KeelContext<TPage>,
+> = {
+  readonly browser: KeelBrowser<TPage, TContext>;
+  readonly context: TContext;
+  readonly page: TPage;
   readonly request: KeelRequest<TResponse>;
   readonly baseURL?: unknown;
 };
@@ -110,7 +206,26 @@ export type KeelExpectMatcher = {
 
 export type KeelExpect = (actual: unknown, message?: ErrorMessage) => KeelExpectMatcher;
 
-export type QaHelper<TResponse extends KeelApiResponse = APIResponse> = {
+export type QaChildSession<
+  TResponse extends KeelApiResponse = APIResponse,
+  TPage extends KeelPage = Page,
+  TContext extends KeelContext<TPage> = KeelContext<TPage>,
+> = {
+  readonly context: TContext;
+  readonly page: TPage;
+  readonly session: QaSession;
+  readonly apiRequest: (
+    method: QaHttpMethod,
+    path: QaApiPath,
+    options?: QaApiRequestOptions,
+  ) => ResultAsync<TResponse, QaApiRequestError>;
+};
+
+export type QaHelper<
+  TResponse extends KeelApiResponse = APIResponse,
+  TPage extends KeelPage = Page,
+  TContext extends KeelContext<TPage> = KeelContext<TPage>,
+> = {
   readonly loginAs: (session: QaSession) => ResultAsync<void, QaLoginError>;
   readonly resetAndSeed: (scenario?: QaScenario) => ResultAsync<QaSeedResult, QaResetError>;
   readonly apiRequest: (
@@ -118,11 +233,19 @@ export type QaHelper<TResponse extends KeelApiResponse = APIResponse> = {
     path: QaApiPath,
     options?: QaApiRequestOptions,
   ) => ResultAsync<TResponse, QaApiRequestError>;
-  readonly allowServerErrors: (rule: ServerErrorAllowanceRule) => void;
+  readonly expectResponse: (rule: ExpectedResponseRuleInput | ExpectedResponseRule) => void;
+  readonly newSession: (
+    session: QaSession,
+  ) => ResultAsync<QaChildSession<TResponse, TPage, TContext>, QaLoginError>;
+  readonly setNow: (iso: QaClockInput) => ResultAsync<void, QaSetNowError>;
 };
 
-export type KeelTestFixtures<TResponse extends KeelApiResponse = APIResponse> = {
-  readonly qa: QaHelper<TResponse>;
+export type KeelTestFixtures<
+  TResponse extends KeelApiResponse = APIResponse,
+  TPage extends KeelPage = Page,
+  TContext extends KeelContext<TPage> = KeelContext<TPage>,
+> = {
+  readonly qa: QaHelper<TResponse, TPage, TContext>;
 };
 
 export type PlaywrightBaseTest = TestType<
@@ -131,7 +254,7 @@ export type PlaywrightBaseTest = TestType<
 >;
 
 export type PlaywrightKeelTest = TestType<
-  PlaywrightTestArgs & PlaywrightTestOptions & KeelTestFixtures,
+  PlaywrightTestArgs & PlaywrightTestOptions & KeelTestFixtures<APIResponse, Page, BrowserContext>,
   PlaywrightWorkerArgs & PlaywrightWorkerOptions
 >;
 
@@ -143,18 +266,54 @@ export type QaAutoFixtureOption = {
   readonly auto: true;
 };
 
-export type QaFixtureFunction<TResponse extends KeelApiResponse = APIResponse> = (
-  args: KeelFixtureArgs<TResponse>,
-  use: (fixture: QaHelper<TResponse>) => Promise<void>,
+export type QaFixtureFunction<
+  TResponse extends KeelApiResponse = APIResponse,
+  TPage extends KeelPage = Page,
+  TContext extends KeelContext<TPage> = KeelContext<TPage>,
+> = (
+  args: KeelFixtureArgs<TResponse, TPage, TContext>,
+  use: (fixture: QaHelper<TResponse, TPage, TContext>) => Promise<void>,
+  testInfo?: KeelTestInfo,
 ) => Promise<void>;
 
-export type QaFixtureTuple<TResponse extends KeelApiResponse = APIResponse> = [
-  QaFixtureFunction<TResponse>,
-  QaAutoFixtureOption,
-];
+export type QaFixtureTuple<
+  TResponse extends KeelApiResponse = APIResponse,
+  TPage extends KeelPage = Page,
+  TContext extends KeelContext<TPage> = KeelContext<TPage>,
+> = [QaFixtureFunction<TResponse, TPage, TContext>, QaAutoFixtureOption];
 
 export type CreateKeelTest = (
   base: PlaywrightBaseTest,
   expect: KeelExpect,
   options?: KeelTestOptions,
 ) => PlaywrightKeelTest;
+
+export type KeelQaPlaywrightConfigOptions = {
+  readonly baseUrl?: QaBaseUrl;
+  readonly testDir?: PlaywrightTestConfig['testDir'];
+  readonly outputDir?: PlaywrightTestConfig['outputDir'];
+  readonly timeout?: PlaywrightTestConfig['timeout'];
+  readonly reporter?: PlaywrightTestConfig['reporter'];
+  readonly webServer?: PlaywrightTestConfig['webServer'];
+};
+
+export type KeelQaPlaywrightConfig = PlaywrightTestConfig & {
+  readonly workers: 1;
+  readonly retries: 0;
+  readonly forbidOnly: true;
+  readonly use: {
+    readonly baseURL: QaBaseUrl;
+    readonly locale: 'ja-JP';
+    readonly timezoneId: 'Asia/Tokyo';
+    readonly trace: 'retain-on-failure';
+    readonly screenshot: 'only-on-failure';
+  };
+  readonly projects: readonly [
+    {
+      readonly name: 'chromium';
+      readonly use: {
+        readonly browserName: 'chromium';
+      };
+    },
+  ];
+};

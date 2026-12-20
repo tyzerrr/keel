@@ -1,56 +1,72 @@
 import {
+  type ErrorMessage,
   ErrorMessageSchema,
+  type InvalidArgumentError,
   newFailedPreconditionError,
   newInternalError,
   newInvalidArgumentError,
   newUnavailableError,
   validate,
-  type ErrorMessage,
-  type InvalidArgumentError,
 } from '@keel/runtime';
-import type { APIResponse } from '@playwright/test';
-import { ResultAsync, err, errAsync, ok, okAsync, type Result } from 'neverthrow';
+import type { APIResponse, BrowserContext, Page } from '@playwright/test';
+import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
 import {
   createErrorCollector,
   newConsoleErrorMessage,
+  newRuleViolationMessage,
   parseObservedResponse,
+  parseRequestUrl,
 } from './error-collector.js';
 import {
-  MAX_TOTAL_SERVER_ERROR_ALLOWANCE,
-  RequestUrlSchema,
   type ErrorCollector,
+  type QaDisqualification,
+  type QaObservationActor,
+  type QaRequestVia,
   type RequestUrl,
+  RequestUrlSchema,
 } from './error-collector.type.js';
 import {
-  QaApiPathSchema,
-  QaScenarioSchema,
-  QaSeedResultSchema,
   type CreateKeelTest,
   type KeelApiResponse,
+  type KeelContext,
   type KeelExpect,
   type KeelFixtureArgs,
+  type KeelPage,
+  type KeelQaPlaywrightConfig,
+  type KeelQaPlaywrightConfigOptions,
   type KeelTestFixtures,
+  type KeelTestInfo,
   type KeelTestOptions,
   type QaApiPath,
+  QaApiPathSchema,
+  type QaApiRequestError,
+  type QaApiRequestOptions,
   type QaFixtureTuple,
   type QaHelper,
+  type QaHttpMethod,
+  type QaIsoDateTime,
+  QaIsoDateTimeSchema,
   type QaScenario,
+  QaScenarioSchema,
+  QaSeedResultSchema,
 } from './keel-test.type.js';
+import { extractLeakDetectorTenantContext, isApiUrl } from './leak-detector.js';
 import {
-  DEFAULT_QA_BASE_URL,
   DEFAULT_QA_SESSION,
   newQaSessionCookies,
   newQaSessionHeaders,
   parseQaBaseUrl,
 } from './qa-session.js';
 import {
-  QaBaseUrlSchema,
   type QaBaseUrl,
+  QaBaseUrlSchema,
   type QaSession,
   type QaSessionCookie,
 } from './qa-session.type.js';
 
-export const DEFAULT_QA_API_URL: QaBaseUrl = QaBaseUrlSchema.parse('http://127.0.0.1:3001');
+export const DEFAULT_QA_API_URL: QaBaseUrl = QaBaseUrlSchema.parse('http://127.0.0.1:3101');
+
+export const DEFAULT_QA_WEB_URL: QaBaseUrl = QaBaseUrlSchema.parse('http://127.0.0.1:4173');
 
 export const DEFAULT_QA_SCENARIO: QaScenario = QaScenarioSchema.parse('default');
 
@@ -59,6 +75,9 @@ export const parseQaScenario = (value: unknown): Result<QaScenario, InvalidArgum
 
 export const parseQaApiPath = (value: unknown): Result<QaApiPath, InvalidArgumentError> =>
   validate(QaApiPathSchema, value);
+
+export const parseQaIsoDateTime = (value: unknown): Result<QaIsoDateTime, InvalidArgumentError> =>
+  validate(QaIsoDateTimeSchema, value);
 
 const resolveApiBaseUrl = (
   options: KeelTestOptions,
@@ -70,8 +89,15 @@ const resolveApiBaseUrl = (
   return envApiUrl !== undefined ? parseQaBaseUrl(envApiUrl) : ok(DEFAULT_QA_API_URL);
 };
 
-const resolveTargetBaseUrl = (baseURL: unknown): Result<QaBaseUrl, InvalidArgumentError> =>
-  baseURL !== undefined ? parseQaBaseUrl(baseURL) : ok(DEFAULT_QA_BASE_URL);
+const resolveTargetBaseUrl = (
+  baseURL: unknown,
+  envWebUrl: string | undefined,
+): Result<QaBaseUrl, InvalidArgumentError> => {
+  if (baseURL !== undefined) {
+    return parseQaBaseUrl(baseURL);
+  }
+  return envWebUrl !== undefined ? parseQaBaseUrl(envWebUrl) : ok(DEFAULT_QA_WEB_URL);
+};
 
 const buildApiUrl = (
   path: QaApiPath,
@@ -84,27 +110,60 @@ const buildApiUrl = (
         validate(RequestUrlSchema, `${apiBaseUrl.replace(/\/+$/, '')}${path}`),
       );
 
+const actorFromSession = (session: QaSession | null): QaObservationActor | null =>
+  session === null ? null : { tenant: session.tenantId, role: session.role };
+
 const recordRawResponse = (
   collector: ErrorCollector,
-  status: number,
-  method: string,
-  url: string,
+  params: {
+    readonly status: number;
+    readonly method: string;
+    readonly url: string;
+    readonly bodyText: string;
+    readonly via: QaRequestVia;
+    readonly actor: QaObservationActor | null;
+  },
 ): void => {
-  parseObservedResponse({ status, method, url }).match(
+  parseObservedResponse(params).match(
     (observed) => {
       collector.recordResponse(observed);
     },
     () => {
-      if (status >= 500) {
-        collector.recordConsoleError(
-          newConsoleErrorMessage(
-            `解析できない 5xx レスポンスを検出しました: ${String(status)} ${method} ${url}`,
+      if (params.status >= 400) {
+        collector.recordRuleViolation(
+          newRuleViolationMessage(
+            `解析できないエラーレスポンスを検出しました: ${String(params.status)} ${params.method} ${params.url}`,
           ),
         );
       }
     },
   );
 };
+
+const isBodylessResponse = (status: number, method: string): boolean =>
+  status === 204 ||
+  status === 205 ||
+  (status >= 300 && status < 400) ||
+  method.toUpperCase() === 'HEAD';
+
+const readResponseBody = (
+  collector: ErrorCollector,
+  response: { readonly text: () => Promise<string> },
+  params: { readonly status: number; readonly method: string; readonly url: string },
+): Promise<string> =>
+  isBodylessResponse(params.status, params.method)
+    ? Promise.resolve('')
+    : ResultAsync.fromPromise(response.text(), (cause) =>
+        newRuleViolationMessage(
+          `API レスポンス本文の読み取りに失敗しました: ${String(params.status)} ${params.method} ${params.url}: ${String(cause)}`,
+        ),
+      ).match(
+        (bodyText) => bodyText,
+        (violation) => {
+          collector.recordRuleViolation(violation);
+          return '';
+        },
+      );
 
 const newLoginCookies = (
   session: QaSession,
@@ -117,34 +176,161 @@ const newLoginCookies = (
 
 const newErrorMessage = (message: string): ErrorMessage => ErrorMessageSchema.parse(message);
 
-const runQaFixture = async <TResponse extends KeelApiResponse>(
-  args: KeelFixtureArgs<TResponse>,
-  use: (qa: QaHelper<TResponse>) => Promise<void>,
-  expect: KeelExpect,
-  options: KeelTestOptions,
-  envApiUrl: string | undefined,
-): Promise<void> => {
-  const collector = createErrorCollector();
+const formatDisqualifications = (disqualifications: readonly QaDisqualification[]): string =>
+  disqualifications.map((item) => `[${item.kind}] ${item.message}`).join('\n');
 
-  args.context.on('console', (message) => {
+const attachContextMonitoring = <TPage extends KeelPage>(
+  targetContext: KeelContext<TPage>,
+  collector: ErrorCollector,
+  getActor: () => QaObservationActor | null,
+  trackRead: (promise: Promise<void>) => void,
+): void => {
+  targetContext.on('console', (message) => {
     if (message.type() === 'error') {
-      collector.recordConsoleError(newConsoleErrorMessage(message.text()));
+      const locationUrlResult = parseRequestUrl(message.location().url);
+      collector.recordConsoleError(
+        newConsoleErrorMessage(message.text()),
+        locationUrlResult.isOk() ? locationUrlResult.value : undefined,
+      );
     }
   });
 
-  args.context.on('weberror', (webError) => {
+  targetContext.on('weberror', (webError) => {
     collector.recordPageError(webError.error());
   });
 
-  args.context.on('response', (response) => {
-    recordRawResponse(collector, response.status(), response.request().method(), response.url());
+  targetContext.on('response', (response) => {
+    const status = response.status();
+    const method = response.request().method();
+    const url = response.url();
+    const actor = getActor();
+
+    if (isApiUrl(url)) {
+      const readTask = readResponseBody(collector, response, { status, method, url }).then(
+        (bodyText) => {
+          recordRawResponse(collector, {
+            status,
+            method,
+            url,
+            bodyText,
+            via: 'page',
+            actor,
+          });
+        },
+      );
+      trackRead(readTask);
+      return;
+    }
+
+    if (status >= 500) {
+      recordRawResponse(collector, {
+        status,
+        method,
+        url,
+        bodyText: '',
+        via: 'page',
+        actor,
+      });
+    }
   });
+};
 
+const drainPendingReads = async (pendingReads: Promise<void>[]): Promise<void> => {
+  while (pendingReads.length > 0) {
+    const batch = pendingReads.splice(0, pendingReads.length);
+    await Promise.all(batch);
+  }
+};
+
+const closeChildContexts = async <TPage extends KeelPage>(
+  contexts: readonly KeelContext<TPage>[],
+  collector: ErrorCollector,
+): Promise<void> => {
+  await Promise.all(
+    contexts.map((childContext) =>
+      ResultAsync.fromPromise(childContext.close(), (cause) =>
+        newRuleViolationMessage(`子セッションのクローズに失敗しました: ${String(cause)}`),
+      ).match(
+        () => undefined,
+        (violation) => {
+          collector.recordRuleViolation(violation);
+        },
+      ),
+    ),
+  );
+};
+
+const runQaFixture = async <
+  TResponse extends KeelApiResponse,
+  TPage extends KeelPage,
+  TContext extends KeelContext<TPage>,
+>(
+  args: KeelFixtureArgs<TResponse, TPage, TContext>,
+  use: (qa: QaHelper<TResponse, TPage, TContext>) => Promise<void>,
+  testInfo: KeelTestInfo | undefined,
+  expect: KeelExpect,
+  options: KeelTestOptions,
+  envApiUrl: string | undefined,
+  envWebUrl: string | undefined,
+): Promise<void> => {
+  const collector = createErrorCollector();
+  const pendingReads: Promise<void>[] = [];
+  const childContexts: TContext[] = [];
+  const childPages: TPage[] = [];
   let currentSession: QaSession = DEFAULT_QA_SESSION;
+  let frozenNowIso: QaIsoDateTime | undefined;
 
-  const qa: QaHelper<TResponse> = {
+  const trackRead = (promise: Promise<void>): void => {
+    pendingReads.push(promise);
+  };
+
+  attachContextMonitoring(
+    args.context,
+    collector,
+    () => actorFromSession(currentSession),
+    trackRead,
+  );
+
+  const executeApiRequest = (
+    method: QaHttpMethod,
+    path: QaApiPath,
+    requestOptions: QaApiRequestOptions | undefined,
+    fallbackSession: QaSession,
+  ): ResultAsync<TResponse, QaApiRequestError> => {
+    const effectiveSession =
+      requestOptions?.session === undefined ? fallbackSession : requestOptions.session;
+    const headers = effectiveSession === null ? undefined : newQaSessionHeaders(effectiveSession);
+    const actor = actorFromSession(effectiveSession);
+
+    return buildApiUrl(path, options, envApiUrl).asyncAndThen((url) =>
+      ResultAsync.fromPromise(
+        args.request.fetch(url, {
+          method,
+          data: requestOptions?.data,
+          ...(headers !== undefined ? { headers } : {}),
+        }),
+        () => newUnavailableError('QA API へのリクエストに失敗しました'),
+      ).andThen((response) =>
+        ResultAsync.fromSafePromise(
+          readResponseBody(collector, response, { status: response.status(), method, url }),
+        ).map((bodyText) => {
+          recordRawResponse(collector, {
+            status: response.status(),
+            method,
+            url,
+            bodyText,
+            via: 'apiRequest',
+            actor,
+          });
+          return response;
+        }),
+      ),
+    );
+  };
+
+  const qa: QaHelper<TResponse, TPage, TContext> = {
     loginAs: (session) =>
-      resolveTargetBaseUrl(args.baseURL)
+      resolveTargetBaseUrl(args.baseURL, envWebUrl)
         .andThen((targetBaseUrl) =>
           resolveApiBaseUrl(options, envApiUrl).andThen((apiBaseUrl) =>
             newLoginCookies(session, targetBaseUrl, apiBaseUrl),
@@ -166,85 +352,225 @@ const runQaFixture = async <TResponse extends KeelApiResponse>(
             newUnavailableError('QA リセット API への接続に失敗しました'),
           ).andThen((response) => {
             if (!response.ok()) {
-              return ResultAsync.fromPromise(response.text(), () => '')
-                .orElse((fallbackText) => okAsync(fallbackText))
-                .andThen((bodyText) =>
-                  errAsync(
-                    newFailedPreconditionError(
-                      `QA リセットに失敗しました (${response.status()}): ${bodyText}`,
-                    ),
+              return ResultAsync.fromPromise(response.text(), (cause) =>
+                newFailedPreconditionError(
+                  `QA リセットに失敗しました (${response.status()}): レスポンス本文を読み取れませんでした: ${String(cause)}`,
+                ),
+              ).andThen((bodyText) =>
+                errAsync(
+                  newFailedPreconditionError(
+                    `QA リセットに失敗しました (${response.status()}): ${bodyText}`,
                   ),
-                );
+                ),
+              );
             }
             return ResultAsync.fromPromise(response.json(), () =>
               newInvalidArgumentError('QA リセットのレスポンス JSON の解析に失敗しました'),
-            ).andThen((body) => validate(QaSeedResultSchema, body));
+            )
+              .andThen((body) => validate(QaSeedResultSchema, body))
+              .andThen((seedResult) => {
+                const leakContext = extractLeakDetectorTenantContext(seedResult);
+                if (leakContext === undefined) {
+                  return err(
+                    newInvalidArgumentError(
+                      'QA リセットのレスポンスからテナント情報を取得できませんでした',
+                    ),
+                  );
+                }
+                collector.setLeakTenantContext(leakContext);
+                return ok(seedResult);
+              })
+              .mapErr((error) => {
+                collector.recordRuleViolation(
+                  newRuleViolationMessage(
+                    `QA リセットのレスポンスを SeedManifest として検証できませんでした: ${error.message}`,
+                  ),
+                );
+                return error;
+              });
           }),
         ),
 
-    apiRequest: (method, path, requestOptions) => {
-      const session = requestOptions?.session ?? currentSession;
-      return buildApiUrl(path, options, envApiUrl).asyncAndThen((url) =>
-        ResultAsync.fromPromise(
-          args.request.fetch(url, {
-            method,
-            data: requestOptions?.data,
-            headers: newQaSessionHeaders(session),
-          }),
-          () => newUnavailableError('QA API へのリクエストに失敗しました'),
-        ).map((response) => {
-          recordRawResponse(collector, response.status(), method, url);
-          return response;
-        }),
-      );
+    apiRequest: (method, path, requestOptions) =>
+      executeApiRequest(method, path, requestOptions, currentSession),
+
+    expectResponse: (rule) => {
+      collector.expectResponse(rule);
     },
 
-    allowServerErrors: (rule) => {
-      collector.allowServerErrors(rule);
-    },
+    newSession: (session) =>
+      resolveTargetBaseUrl(args.baseURL, envWebUrl)
+        .andThen((targetBaseUrl) =>
+          resolveApiBaseUrl(options, envApiUrl).andThen((apiBaseUrl) =>
+            newLoginCookies(session, targetBaseUrl, apiBaseUrl).map((cookies) => ({
+              targetBaseUrl,
+              cookies,
+            })),
+          ),
+        )
+        .asyncAndThen(({ targetBaseUrl, cookies }) =>
+          ResultAsync.fromPromise(
+            args.browser.newContext({
+              baseURL: targetBaseUrl,
+              locale: 'ja-JP',
+              timezoneId: 'Asia/Tokyo',
+            }),
+            newInternalError,
+          ).andThen((childContext) => {
+            childContexts.push(childContext);
+            attachContextMonitoring(
+              childContext,
+              collector,
+              () => actorFromSession(session),
+              trackRead,
+            );
+            return ResultAsync.fromPromise(childContext.addCookies(cookies), newInternalError)
+              .andThen(() => ResultAsync.fromPromise(childContext.newPage(), newInternalError))
+              .andThen((childPage) => {
+                childPages.push(childPage);
+                const syncClock =
+                  frozenNowIso === undefined
+                    ? okAsync(undefined)
+                    : ResultAsync.fromPromise(
+                        childPage.clock.setFixedTime(frozenNowIso),
+                        newInternalError,
+                      );
+                return syncClock.map(() => ({
+                  context: childContext,
+                  page: childPage,
+                  session,
+                  apiRequest: (
+                    method: QaHttpMethod,
+                    path: QaApiPath,
+                    requestOptions?: QaApiRequestOptions,
+                  ) => executeApiRequest(method, path, requestOptions, session),
+                }));
+              });
+          }),
+        ),
+
+    setNow: (iso) =>
+      parseQaIsoDateTime(iso).asyncAndThen((parsedIso) =>
+        ResultAsync.fromPromise(
+          Promise.all(
+            [args.page, ...childPages].map((targetPage) =>
+              targetPage.clock.setFixedTime(parsedIso),
+            ),
+          ),
+          newInternalError,
+        ).map(() => {
+          frozenNowIso = parsedIso;
+        }),
+      ),
   };
 
-  await use(qa);
+  await use(qa).finally(async () => {
+    await drainPendingReads(pendingReads);
+    await closeChildContexts(childContexts, collector);
+    await drainPendingReads(pendingReads);
+  });
 
   const report = collector.report();
 
-  expect(
-    report.pageErrors,
-    newErrorMessage(`未処理のページエラーを検出しました:\n${report.pageErrors.join('\n')}`),
-  ).toEqual([]);
+  if (testInfo !== undefined) {
+    await testInfo.attach('keel-api-observations', {
+      contentType: 'application/json',
+      body: Buffer.from(JSON.stringify(report.observations), 'utf8'),
+    });
+
+    if (report.disqualified) {
+      await testInfo.attach('keel-disqualified', {
+        contentType: 'application/json',
+        body: Buffer.from(JSON.stringify(report.disqualifications), 'utf8'),
+      });
+    }
+  }
 
   expect(
-    report.consoleErrors,
-    newErrorMessage(`コンソールエラーを検出しました:\n${report.consoleErrors.join('\n')}`),
-  ).toEqual([]);
-
-  expect(
-    report.serverErrors,
+    report.disqualifications,
     newErrorMessage(
-      `予期しない 5xx API レスポンスを検出しました:\n${report.serverErrors.join('\n')}`,
+      `QA ハーネスによる自動失格を検出しました:\n${formatDisqualifications(report.disqualifications)}`,
     ),
   ).toEqual([]);
-
-  expect(
-    report.allowanceOverflow,
-    newErrorMessage(
-      `5xx の許可件数の合計が上限 ${MAX_TOTAL_SERVER_ERROR_ALLOWANCE} 件を超えています`,
-    ),
-  ).toEqual(false);
 };
 
-export const newQaFixture = <TResponse extends KeelApiResponse = APIResponse>(
+export const newQaFixture = <
+  TResponse extends KeelApiResponse = APIResponse,
+  TPage extends KeelPage = Page,
+  TContext extends KeelContext<TPage> = KeelContext<TPage>,
+>(
   expect: KeelExpect,
   options: KeelTestOptions,
   envApiUrl: string | undefined,
-): QaFixtureTuple<TResponse> => [
-  async ({ context, request, baseURL }, use) => {
-    await runQaFixture({ context, request, baseURL }, use, expect, options, envApiUrl);
+  envWebUrl: string | undefined = undefined,
+): QaFixtureTuple<TResponse, TPage, TContext> => [
+  async ({ browser, context, page, request, baseURL }, use, testInfo) => {
+    await runQaFixture(
+      { browser, context, page, request, baseURL },
+      use,
+      testInfo,
+      expect,
+      options,
+      envApiUrl,
+      envWebUrl,
+    );
   },
   { auto: true },
 ];
 
 export const createKeelTest: CreateKeelTest = (base, expect, options = {}) =>
-  base.extend<KeelTestFixtures>({
-    qa: newQaFixture(expect, options, process.env.KEEL_API_URL),
+  base.extend<KeelTestFixtures<APIResponse, Page, BrowserContext>>({
+    qa: newQaFixture<APIResponse, Page, BrowserContext>(
+      expect,
+      options,
+      process.env.KEEL_API_URL,
+      process.env.KEEL_WEB_URL,
+    ),
   });
+
+const resolveConfigBaseUrl = (
+  baseUrl: QaBaseUrl | undefined,
+  envWebUrl: string | undefined,
+): QaBaseUrl => {
+  if (baseUrl !== undefined) {
+    return baseUrl;
+  }
+  if (envWebUrl !== undefined) {
+    const parsed = QaBaseUrlSchema.safeParse(envWebUrl);
+    if (parsed.success) {
+      return parsed.data;
+    }
+  }
+  return DEFAULT_QA_WEB_URL;
+};
+
+export const newKeelQaPlaywrightConfig = (
+  options: KeelQaPlaywrightConfigOptions = {},
+): KeelQaPlaywrightConfig => {
+  const baseURL = resolveConfigBaseUrl(options.baseUrl, process.env.KEEL_WEB_URL);
+  return {
+    ...(options.testDir !== undefined ? { testDir: options.testDir } : {}),
+    ...(options.outputDir !== undefined ? { outputDir: options.outputDir } : {}),
+    ...(options.timeout !== undefined ? { timeout: options.timeout } : {}),
+    ...(options.reporter !== undefined ? { reporter: options.reporter } : {}),
+    ...(options.webServer !== undefined ? { webServer: options.webServer } : {}),
+    workers: 1,
+    retries: 0,
+    forbidOnly: true,
+    use: {
+      baseURL,
+      locale: 'ja-JP',
+      timezoneId: 'Asia/Tokyo',
+      trace: 'retain-on-failure',
+      screenshot: 'only-on-failure',
+    },
+    projects: [
+      {
+        name: 'chromium',
+        use: {
+          browserName: 'chromium',
+        },
+      },
+    ],
+  };
+};
