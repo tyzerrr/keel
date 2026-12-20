@@ -257,6 +257,9 @@ importers:
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/node@26.6.12)(jiti@2.7.0)(jsdom@26.1.0(supports-color@7.2.0))(supports-color@7.2.0)
       zod:
         specifier: ^3.25.0
         version: 3.25.76
@@ -266,16 +269,16 @@ importers:
       '@keel/runtime':
         specifier: workspace:*
         version: link:../runtime
+    devDependencies:
+      '@playwright/test':
+        specifier: ^1.52.0
+        version: 1.66.0
       neverthrow:
         specifier: ^8.2.0
         version: 8.2.0
       zod:
         specifier: ^3.25.0
         version: 3.25.76
-    devDependencies:
-      '@playwright/test':
-        specifier: ^1.52.0
-        version: 1.66.0
 
   packages/eslint-plugin:
     dependencies:
@@ -294,7 +297,10 @@ importers:
         version: 10.17.0(jiti@2.7.0)(supports-color@7.2.0)
 
   packages/runtime:
-    dependencies:
+    devDependencies:
+      '@electric-sql/pglite':
+        specifier: ^0.6.3
+        version: 0.6.3
       drizzle-orm:
         specifier: ^0.43.1
         version: 0.43.1(@electric-sql/pglite@0.6.3)
@@ -304,10 +310,6 @@ importers:
       zod:
         specifier: ^3.25.0
         version: 3.25.76
-    devDependencies:
-      '@electric-sql/pglite':
-        specifier: ^0.6.3
-        version: 0.6.3
 
   packages/ui:
     dependencies:
