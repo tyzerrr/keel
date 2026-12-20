@@ -1,45 +1,50 @@
-import { validate, type InvalidArgumentError } from '@keel/runtime';
+import { type InvalidArgumentError, validate } from '@keel/runtime';
 import { Result } from 'neverthrow';
 import { z } from 'zod';
 import {
-  MAX_TOTAL_SERVER_ERROR_ALLOWANCE,
-  ConsoleErrorMessageSchema,
-  ErrorLikeSchema,
-  ObservedResponseSchema,
-  PageErrorMessageSchema,
-  ServerErrorAllowanceRuleSchema,
-  ServerErrorMessageSchema,
+  type ApiErrorCode,
   type ConsoleErrorMessage,
+  ConsoleErrorMessageSchema,
+  type ConsoleErrorRecord,
   type ErrorCollector,
+  type ErrorCollectorOptions,
   type ErrorCollectorReport,
   type ErrorCollectorState,
+  ErrorLikeSchema,
+  ExpectableStatusSchema,
+  type ExpectedResponseRule,
+  ExpectedResponseRuleSchema,
   type ObservedResponse,
+  ObservedResponseSchema,
+  type OpenApiPathTemplate,
+  OpenApiPathTemplateSchema,
   type PageErrorMessage,
-  type ServerErrorAllowanceRule,
-  type ServerErrorClassification,
+  PageErrorMessageSchema,
+  type QaApiObservation,
+  type QaDisqualification,
+  type RequestUrl,
+  RequestUrlSchema,
+  type RuleViolationMessage,
+  RuleViolationMessageSchema,
   type ServerErrorMessage,
+  ServerErrorMessageSchema,
 } from './error-collector.type.js';
+import {
+  EMPTY_LEAK_DETECTOR_CONTEXT,
+  inspectApiResponseLeaks,
+  isApiPathname,
+} from './leak-detector.js';
+import { type LeakDetectorContext, StrictApiErrorBodySchema } from './leak-detector.type.js';
 
 const UNSERIALIZABLE_PAGE_ERROR = '[unserializable page error]';
+const RETRY_STORM_THRESHOLD = 3;
+const CHROMIUM_HTTP_CONSOLE_ERROR_PATTERN =
+  /^Failed to load resource: the server responded with a status of (\d{3})\b/;
 
-const INITIAL_STATE: ErrorCollectorState = {
-  consoleErrors: [],
-  pageErrors: [],
-  serverResponses: [],
-  allowanceRules: [],
-};
-
-export const newConsoleErrorMessage = (text: string): ConsoleErrorMessage =>
-  ConsoleErrorMessageSchema.parse(text);
-
-export const parseServerErrorAllowanceRule = (
-  input: unknown,
-): Result<ServerErrorAllowanceRule, InvalidArgumentError> =>
-  validate(ServerErrorAllowanceRuleSchema, input);
-
-export const parseObservedResponse = (
-  input: unknown,
-): Result<ObservedResponse, InvalidArgumentError> => validate(ObservedResponseSchema, input);
+const parseJsonSafely = Result.fromThrowable(
+  (text: string): unknown => JSON.parse(text),
+  () => 'invalid_json',
+);
 
 const stringifyAsJson = Result.fromThrowable(
   (value: unknown): string => JSON.stringify(value) ?? String(value),
@@ -50,6 +55,37 @@ const stringifyAsPrimitive = Result.fromThrowable(
   (value: unknown): string => String(value),
   () => UNSERIALIZABLE_PAGE_ERROR,
 );
+
+const newInitialState = (leakContext: LeakDetectorContext): ErrorCollectorState => ({
+  consoleErrors: [],
+  pageErrors: [],
+  responses: [],
+  expectedRules: [],
+  ruleViolations: [],
+  leakContext,
+});
+
+export const newConsoleErrorMessage = (text: string): ConsoleErrorMessage =>
+  ConsoleErrorMessageSchema.parse(text);
+
+export const newRuleViolationMessage = (text: string): RuleViolationMessage =>
+  RuleViolationMessageSchema.parse(text);
+
+export const parseRequestUrl = (input: unknown): Result<RequestUrl, InvalidArgumentError> =>
+  validate(RequestUrlSchema, input);
+
+export const parseOpenApiPathTemplate = (
+  input: unknown,
+): Result<OpenApiPathTemplate, InvalidArgumentError> => validate(OpenApiPathTemplateSchema, input);
+
+export const parseExpectedResponseRule = (
+  input: unknown,
+): Result<ExpectedResponseRule, InvalidArgumentError> =>
+  validate(ExpectedResponseRuleSchema, input);
+
+export const parseObservedResponse = (
+  input: unknown,
+): Result<ObservedResponse, InvalidArgumentError> => validate(ObservedResponseSchema, input);
 
 const describeUnknownPageError = (error: unknown): string => {
   const asString = z.string().safeParse(error);
@@ -75,115 +111,369 @@ const newPageErrorMessage = (error: unknown): PageErrorMessage => {
 const newServerErrorMessage = (response: ObservedResponse): ServerErrorMessage =>
   ServerErrorMessageSchema.parse(`${response.status} ${response.method} ${response.url}`);
 
-const isServerError = (response: ObservedResponse): boolean => response.status >= 500;
-
-const matchesPathPrefix = (url: string, prefix: string): boolean => {
-  const pathname = URL.parse(url)?.pathname;
-  return pathname !== undefined && (pathname === prefix || pathname.startsWith(`${prefix}/`));
+const extractPathname = (rawUrl: string): string | undefined => {
+  if (rawUrl.startsWith('/') && !rawUrl.startsWith('//')) {
+    return URL.parse(rawUrl, 'http://localhost')?.pathname;
+  }
+  return URL.parse(rawUrl)?.pathname;
 };
 
-const matchesAllowance = (response: ObservedResponse, rule: ServerErrorAllowanceRule): boolean =>
-  matchesPathPrefix(response.url, rule.pathPrefix) &&
-  (rule.method === undefined || rule.method === response.method);
+const isTemplateParamSegment = (segment: string): boolean =>
+  segment.startsWith('{') && segment.endsWith('}');
 
-const compareSpecificity = (
-  left: ServerErrorAllowanceRule,
-  right: ServerErrorAllowanceRule,
-): number =>
-  right.pathPrefix.length - left.pathPrefix.length ||
-  Number(right.method !== undefined) - Number(left.method !== undefined);
+const splitPathSegments = (pathname: string): readonly string[] => pathname.slice(1).split('/');
 
-const expandAllowanceSlots = (
-  rules: readonly ServerErrorAllowanceRule[],
-): readonly ServerErrorAllowanceRule[] =>
-  [...rules]
-    .sort(compareSpecificity)
-    .flatMap((rule) => Array.from({ length: rule.count }, () => rule));
+const countLiteralSegments = (route: OpenApiPathTemplate): number =>
+  splitPathSegments(route).filter((segment) => !isTemplateParamSegment(segment)).length;
 
-const totalAllowance = (rules: readonly ServerErrorAllowanceRule[]): number =>
-  rules.reduce((sum, rule) => sum + rule.count, 0);
+const matchesRouteTemplate = (pathname: string, route: OpenApiPathTemplate): boolean => {
+  const routeSegments = splitPathSegments(route);
+  const pathSegments = splitPathSegments(pathname);
+  if (routeSegments.length !== pathSegments.length) {
+    return false;
+  }
+  return routeSegments.every((routeSegment, index) => {
+    const pathSegment = pathSegments[index];
+    if (pathSegment === undefined || pathSegment.length === 0) {
+      return false;
+    }
+    return isTemplateParamSegment(routeSegment) || routeSegment === pathSegment;
+  });
+};
 
-const classifyServerError = (
-  classification: ServerErrorClassification,
-  response: ObservedResponse,
-): ServerErrorClassification => {
-  const message = newServerErrorMessage(response);
-  const slotIndex = classification.remainingAllowances.findIndex((rule) =>
-    matchesAllowance(response, rule),
-  );
-  return slotIndex === -1
-    ? { ...classification, serverErrors: [...classification.serverErrors, message] }
-    : {
-        remainingAllowances: classification.remainingAllowances.filter(
-          (_, index) => index !== slotIndex,
-        ),
-        allowedServerErrors: [...classification.allowedServerErrors, message],
-        serverErrors: classification.serverErrors,
-      };
+const extractResponseErrorCode = (bodyText: string): ApiErrorCode | undefined => {
+  const parsedJson = parseJsonSafely(bodyText);
+  if (parsedJson.isErr()) {
+    return undefined;
+  }
+  const strictBody = StrictApiErrorBodySchema.safeParse(parsedJson.value);
+  if (!strictBody.success) {
+    return undefined;
+  }
+  const code = strictBody.data.error.code;
+  return code === 'INTERNAL' || code === 'UNAVAILABLE' ? undefined : code;
+};
+
+const buildSortedRuleTrackers = (rules: readonly ExpectedResponseRule[]) =>
+  rules
+    .map((rule, index) => ({
+      rule,
+      index,
+      literalCount: countLiteralSegments(rule.route),
+      matchedCount: 0,
+    }))
+    .sort((left, right) => right.literalCount - left.literalCount || left.index - right.index);
+
+const hasRemainingCapacity = (tracker: {
+  readonly rule: ExpectedResponseRule;
+  readonly matchedCount: number;
+}): boolean => 'atLeast' in tracker.rule.count || tracker.matchedCount < tracker.rule.count.exactly;
+
+const needsMoreMatches = (tracker: {
+  readonly rule: ExpectedResponseRule;
+  readonly matchedCount: number;
+}): boolean =>
+  'atLeast' in tracker.rule.count
+    ? tracker.matchedCount < tracker.rule.count.atLeast
+    : tracker.matchedCount < tracker.rule.count.exactly;
+
+const filterSuppressedConsoleErrors = (
+  consoleErrors: readonly ConsoleErrorRecord[],
+  consumedTokens: ReadonlyMap<string, number>,
+): readonly ConsoleErrorMessage[] => {
+  const remaining = new Map(consumedTokens);
+  const unsuppressed: ConsoleErrorMessage[] = [];
+
+  for (const record of consoleErrors) {
+    const match = CHROMIUM_HTTP_CONSOLE_ERROR_PATTERN.exec(record.text);
+    const statusText = match?.[1];
+    if (statusText !== undefined && record.locationUrl !== undefined) {
+      const parsedStatus = ExpectableStatusSchema.safeParse(Number(statusText));
+      if (parsedStatus.success) {
+        const key = `${String(parsedStatus.data)}\0${record.locationUrl}`;
+        const available = remaining.get(key) ?? 0;
+        if (available > 0) {
+          remaining.set(key, available - 1);
+          continue;
+        }
+      }
+    }
+    unsuppressed.push(record.text);
+  }
+
+  return unsuppressed;
+};
+
+const formatRuleDescription = (rule: ExpectedResponseRule): string => {
+  const countText =
+    'atLeast' in rule.count
+      ? `atLeast=${String(rule.count.atLeast)}`
+      : `exactly=${String(rule.count.exactly)}`;
+  return `${rule.method} ${rule.route} status=${String(rule.status)} code=${rule.code} (${countText})`;
 };
 
 export const evaluateErrorCollectorReport = (state: ErrorCollectorState): ErrorCollectorReport => {
-  const { allowedServerErrors, serverErrors } = state.serverResponses.reduce(classifyServerError, {
-    remainingAllowances: expandAllowanceSlots(state.allowanceRules),
-    allowedServerErrors: [],
-    serverErrors: [],
-  });
-  const allowanceOverflow = totalAllowance(state.allowanceRules) > MAX_TOTAL_SERVER_ERROR_ALLOWANCE;
+  const trackers = buildSortedRuleTrackers(state.expectedRules);
+  const consumedTokens = new Map<string, number>();
+  const observations: QaApiObservation[] = [];
+  const serverErrors: ServerErrorMessage[] = [];
+  const disqualifications: QaDisqualification[] = [];
+
+  let streakKey = '';
+  let streakCount = 0;
+  let streakReported = false;
+
+  const resetRetryStreak = (): void => {
+    streakKey = '';
+    streakCount = 0;
+    streakReported = false;
+  };
+
+  for (const violation of state.ruleViolations) {
+    disqualifications.push({
+      kind: 'rule_violation',
+      message: violation,
+    });
+  }
+
+  for (const response of state.responses) {
+    const pathname = extractPathname(response.url);
+    const apiResponse = isApiPathname(pathname);
+
+    if (response.status >= 500) {
+      const serverMessage = newServerErrorMessage(response);
+      serverErrors.push(serverMessage);
+      disqualifications.push({
+        kind: 'server_error',
+        message: `予期しない 5xx レスポンスを検出しました: ${serverMessage}`,
+        method: response.method,
+        url: response.url,
+        ...(pathname !== undefined ? { path: pathname } : {}),
+        status: response.status,
+      });
+    }
+
+    if (!apiResponse || pathname === undefined) {
+      continue;
+    }
+
+    let declared = false;
+
+    if (response.status >= 400 && response.status < 500) {
+      const responseCode = extractResponseErrorCode(response.bodyText);
+      const matchingTrackers = trackers.filter(
+        (tracker) =>
+          tracker.rule.method === response.method &&
+          tracker.rule.status === response.status &&
+          responseCode !== undefined &&
+          tracker.rule.code === responseCode &&
+          matchesRouteTemplate(pathname, tracker.rule.route),
+      );
+
+      const selectedTracker =
+        matchingTrackers.find(needsMoreMatches) ?? matchingTrackers.find(hasRemainingCapacity);
+
+      if (selectedTracker !== undefined) {
+        selectedTracker.matchedCount += 1;
+        declared = true;
+        const tokenKey = `${String(response.status)}\0${response.url}`;
+        consumedTokens.set(tokenKey, (consumedTokens.get(tokenKey) ?? 0) + 1);
+      } else {
+        const overflowTracker = matchingTrackers.find((tracker) => 'exactly' in tracker.rule.count);
+        if (overflowTracker !== undefined) {
+          overflowTracker.matchedCount += 1;
+        } else {
+          disqualifications.push({
+            kind: 'undeclared_client_error',
+            message: `未宣言の 4xx API レスポンスを検出しました: ${String(response.status)} ${response.method} ${response.url}`,
+            method: response.method,
+            url: response.url,
+            path: pathname,
+            status: response.status,
+          });
+        }
+      }
+
+      if (response.via === 'page') {
+        if (declared) {
+          resetRetryStreak();
+        } else {
+          const nextKey = `${response.method}\0${response.url}\0${String(response.status)}`;
+          if (nextKey === streakKey) {
+            streakCount += 1;
+          } else {
+            streakKey = nextKey;
+            streakCount = 1;
+            streakReported = false;
+          }
+          if (streakCount >= RETRY_STORM_THRESHOLD && !streakReported) {
+            streakReported = true;
+            disqualifications.push({
+              kind: 'retry_storm',
+              message: `ブラウザからの未宣言 4xx リトライストームを検出しました: ${String(response.status)} ${response.method} ${response.url}`,
+              method: response.method,
+              url: response.url,
+              path: pathname,
+              status: response.status,
+            });
+          }
+        }
+      }
+    } else if (response.via === 'page') {
+      resetRetryStreak();
+    }
+
+    observations.push({
+      method: response.method,
+      path: pathname,
+      status: response.status,
+      via: response.via,
+      actor: response.actor,
+      declared,
+    });
+
+    const leakFindings = inspectApiResponseLeaks({
+      method: response.method,
+      url: response.url,
+      status: response.status,
+      bodyText: response.bodyText,
+      actorTenantId: response.actor?.tenant ?? null,
+      context: state.leakContext,
+    });
+
+    for (const finding of leakFindings) {
+      disqualifications.push({
+        kind: 'leak_detected',
+        leakKind: finding.kind,
+        message: finding.message,
+        method: finding.method,
+        url: finding.url,
+        path: pathname,
+        status: finding.status,
+      });
+    }
+  }
+
+  for (const tracker of trackers) {
+    const { rule, matchedCount } = tracker;
+    if ('atLeast' in rule.count) {
+      if (matchedCount < rule.count.atLeast) {
+        disqualifications.push({
+          kind: 'unconsumed_expectation',
+          message: `期待レスポンスが消費されませんでした: ${formatRuleDescription(rule)} (actual=${String(matchedCount)})`,
+          method: rule.method,
+          path: rule.route,
+          status: rule.status,
+        });
+      }
+    } else {
+      if (matchedCount < rule.count.exactly) {
+        disqualifications.push({
+          kind: 'unconsumed_expectation',
+          message: `期待レスポンスの回数が不足しています: ${formatRuleDescription(rule)} (actual=${String(matchedCount)})`,
+          method: rule.method,
+          path: rule.route,
+          status: rule.status,
+        });
+      } else if (matchedCount > rule.count.exactly) {
+        disqualifications.push({
+          kind: 'expectation_overflow',
+          message: `期待レスポンスの回数を超過しました: ${formatRuleDescription(rule)} (actual=${String(matchedCount)})`,
+          method: rule.method,
+          path: rule.route,
+          status: rule.status,
+        });
+      }
+    }
+  }
+
+  for (const pageError of state.pageErrors) {
+    disqualifications.push({
+      kind: 'page_error',
+      message: pageError,
+    });
+  }
+
+  const unsuppressedConsoleErrors = filterSuppressedConsoleErrors(
+    state.consoleErrors,
+    consumedTokens,
+  );
+
+  for (const consoleError of unsuppressedConsoleErrors) {
+    disqualifications.push({
+      kind: 'console_error',
+      message: consoleError,
+    });
+  }
+
   return {
-    consoleErrors: state.consoleErrors,
+    consoleErrors: unsuppressedConsoleErrors,
     pageErrors: state.pageErrors,
     serverErrors,
-    allowedServerErrors,
-    allowanceOverflow,
-    disqualified:
-      allowanceOverflow ||
-      state.consoleErrors.length > 0 ||
-      state.pageErrors.length > 0 ||
-      serverErrors.length > 0,
+    disqualifications,
+    observations,
+    disqualified: disqualifications.length > 0,
   };
 };
 
-const appendConsoleError = (
-  state: ErrorCollectorState,
-  message: ConsoleErrorMessage,
-): ErrorCollectorState => ({ ...state, consoleErrors: [...state.consoleErrors, message] });
-
-const appendPageError = (state: ErrorCollectorState, error: unknown): ErrorCollectorState => ({
-  ...state,
-  pageErrors: [...state.pageErrors, newPageErrorMessage(error)],
-});
-
-const appendResponse = (
-  state: ErrorCollectorState,
-  response: ObservedResponse,
-): ErrorCollectorState =>
-  isServerError(response)
-    ? { ...state, serverResponses: [...state.serverResponses, response] }
-    : state;
-
-const appendAllowanceRule = (
-  state: ErrorCollectorState,
-  rule: ServerErrorAllowanceRule,
-): ErrorCollectorState => ({ ...state, allowanceRules: [...state.allowanceRules, rule] });
-
-export const createErrorCollector = (): ErrorCollector => {
-  let state = INITIAL_STATE;
+export const createErrorCollector = (options: ErrorCollectorOptions = {}): ErrorCollector => {
+  let state = newInitialState(options.leakContext ?? EMPTY_LEAK_DETECTOR_CONTEXT);
 
   return {
-    recordConsoleError: (message) => {
-      state = appendConsoleError(state, message);
+    recordConsoleError: (message, locationUrl) => {
+      const record: ConsoleErrorRecord =
+        locationUrl !== undefined ? { text: message, locationUrl } : { text: message };
+      state = {
+        ...state,
+        consoleErrors: [...state.consoleErrors, record],
+      };
     },
 
     recordPageError: (error) => {
-      state = appendPageError(state, error);
+      state = {
+        ...state,
+        pageErrors: [...state.pageErrors, newPageErrorMessage(error)],
+      };
     },
 
     recordResponse: (response) => {
-      state = appendResponse(state, response);
+      state = {
+        ...state,
+        responses: [...state.responses, response],
+      };
     },
 
-    allowServerErrors: (rule) => {
-      state = appendAllowanceRule(state, rule);
+    expectResponse: (ruleInput) => {
+      const parsed = ExpectedResponseRuleSchema.safeParse(ruleInput);
+      if (!parsed.success) {
+        const detail = parsed.error.issues[0]?.message ?? '期待レスポンスの指定が不正です';
+        state = {
+          ...state,
+          ruleViolations: [
+            ...state.ruleViolations,
+            newRuleViolationMessage(`expectResponse の指定が不正です: ${detail}`),
+          ],
+        };
+        return;
+      }
+      state = {
+        ...state,
+        expectedRules: [...state.expectedRules, parsed.data],
+      };
+    },
+
+    recordRuleViolation: (message) => {
+      state = {
+        ...state,
+        ruleViolations: [...state.ruleViolations, message],
+      };
+    },
+
+    setLeakTenantContext: (context) => {
+      state = {
+        ...state,
+        leakContext: context,
+      };
     },
 
     report: () => evaluateErrorCollectorReport(state),
