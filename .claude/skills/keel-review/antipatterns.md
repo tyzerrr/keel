@@ -13,7 +13,6 @@
 | TS-02 | `as` / `!` / `<T>x` / `as unknown as T` | コンパイラの型チェックを人間側の思い込みで強制上書きしてしまう | `consistent-type-assertions`（`never`）、`no-non-null-assertion` |
 | TS-03 | `@ts-ignore` / `@ts-expect-error` / `eslint-disable` | 機械的な強制そのものを局所的に無効化してしまう | `ban-ts-comment`、`eslint-comments/no-use`、`reportUnusedDisableDirectives` |
 | TS-04 | 戻り値にしか現れない型パラメータ（`const get = <T>(k: string): T`） | 呼び出し側が任意の型を指定でき、実質的に隠れた `as` キャストになる | `no-unnecessary-type-parameters`。Zod スキーマを引数に取り `z.infer` の型を返す |
-| TS-05 | 手書きのユーザー定義型ガード（`(x): x is T` / `asserts x is T`） | 関数内の判定ロジックと宣言した型が一致している保証がない | Zod スキーマの `safeParse` に統一する。新ルール候補：`@keel/no-handwritten-type-guards` |
 | TS-06 | プリミティブ型の取り違え（`TenantId` と `RecordId`、税抜金額と税込金額、件数とページ番号などがすべて素の `string` / `number`） | 構造的型付けのため、同じプリミティブ型同士は取り違えてもコンパイルが通ってしまう | Zod の `.brand()` による Branded Type（Newtype）。`*.type.ts` の生プリミティブ禁止セレクタを引数・戻り値へ拡張 |
 | TS-07 | Branded Type の不正生成（パース関数を通さずにブランド付きの値が作られる経路） | ブランドは「バリデーション済み」の証明であり、生成経路が複数あると証明にならない | ブランド付きの値を生成する入口を `parseXxx` のみに絞り、内部スキーマの直接 export を控える |
 | TS-08 | 余剰プロパティチェックのすり抜け（一度変数に入れたオブジェクト、スプレッド構文、`Object.assign`） | TypeScript の余剰プロパティチェックはオブジェクトリテラルを直接渡したときにしか効かず、想定外のフィールドが混入する | 外部入力は Zod の `.strict()` でパースし、更新用の値は許可するキーを型で明示的に列挙する |
@@ -22,11 +21,8 @@
 | TS-11 | 緩いインデックスアクセス（`Record<string, T>`、インデックスシグネチャ、`Object.keys` / `Object.entries` の戻り値をそのままキー型として扱う） | 存在しないキーへのアクセス結果が `T` 扱いになり `undefined` を見落とす（`Object.keys` の戻り値は `string[]`） | `noUncheckedIndexedAccess` の維持、`noPropertyAccessFromIndexSignature`、`Map` または判別可能なユニオン型の利用 |
 | TS-12 | `readonly` の欠落（オブジェクトのプロパティ、配列引数、`as const` のない定数定義） | 受け取った側で破壊的変更が可能になり、リテラル型も `string` などに拡大（widening）してしまう | `functional/prefer-readonly-type` / `prefer-immutable-types`、`functional/immutable-data` |
 | TS-13 | boolean フラグ引数や、位置だけで意味が決まる同型の複数引数（`f(id, true, false)`、`f(from, to)`） | 呼び出し側で引数の順番を入れ替えても型エラーにならない | 名前付きオブジェクト引数と Branded Type にする。新ルール候補：`@keel/no-boolean-positional-params` |
-| TS-14 | `enum` / `namespace` / 宣言マージ / `declare global` / 関数オーバーロード | ランタイムコードの生成、グローバル名前空間の汚染、オーバーロード宣言と実装の乖離を招く | `no-restricted-syntax`（`TSEnumDeclaration`、`TSModuleDeclaration`）。リテラルユニオン型を使う |
 | TS-15 | 型注釈による意図しない型の拡大（`const x: Wide = {...}` で狭い型情報を潰す）と、型推論任せの公開 API 戻り値 | 前者はリテラル型情報が失われ、後者は内部実装の変更が意図せず公開 API の型変更に直結する | 前者には `satisfies` を使い、公開関数には `explicit-module-boundary-types` で戻り値型を明記する |
 | TS-16 | 型とランタイムスキーマの二重定義（手書きの `type` と Zod スキーマが別々に存在する） | 片方だけ更新されて型と実行時バリデーションが乖離する | 型定義は Zod スキーマからの `z.infer` に一本化する |
-| TS-17 | メソッド記法のプロパティ定義（`{ f(x: T): void }`） | メソッド記法は引数が双変（bivariant）として扱われ、本来型安全でない関数も代入できてしまう | `method-signature-style`（`property` 記法 `f: (x: T) => void` を強制） |
-| TS-18 | `{}` / `object` / `Object` / 空の `interface`、または `unknown` を絞り込まないままの受け渡し | 実質的にほぼすべての値を受け入れてしまい、型制約として機能しない | `no-empty-object-type`、`no-wrapper-object-types` |
 
 ## ERR — エラーハンドリング
 
@@ -117,7 +113,6 @@
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| PKG-01 | 内部実装の意図しない外部公開（`index.ts` からの内部型・内部スキーマの再 export、`export *` の使用） | 利用側が内部構造に依存してしまい、後から安全にリファクタリングできなくなる | 明示的な named export のみに限定し、公開 API のスナップショットテストを置く |
 | PKG-02 | `package.json` の `exports` / サブパス設定の不整合（型定義と実体ファイルのパス不一致、ブラウザ向けサブパスへの Node.js 専用依存の混入） | 利用側でのビルドエラーや、フロントエンドバンドルへのサーバー専用コード混入を招く | `publint` / `attw` によるパッケージ検証、`dependency-cruiser` によるサブパス単位の依存制限 |
 | PKG-03 | 依存定義の種別誤り（`dependencies` / `peerDependencies` / `devDependencies`）やパッケージバージョンの重複 | 利用側で `zod`・`react`・`neverthrow` などの実体が二重ロードされ、`instanceof` 判定や Context・型整合性が壊れる | 適切な `peerDependencies` 化、`pnpm dedupe --check` |
 | PKG-04 | Node.js 26 / pnpm 12 以外を前提とした記述、または `engines` フィールドとの不一致 | ローカル・CI・本番コンテナ間でランタイム挙動の差異が生じる | 全 `package.json` の `engines` と `flake.nix` のバージョン一致を機械チェックする |

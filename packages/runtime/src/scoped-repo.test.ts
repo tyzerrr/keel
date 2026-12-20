@@ -496,7 +496,7 @@ describe('createScopedRepo (書き込み)', () => {
 
       expectTypeOf<{ amount: number }>().toExtend<Parameters<typeof repoA.update>[2]>();
       expectTypeOf<{ title: string }>().toExtend<Parameters<typeof repoA.update>[2]>();
-      expectTypeOf<{}>().not.toExtend<Parameters<typeof repoA.update>[2]>();
+      expectTypeOf<Record<string, never>>().not.toExtend<Parameters<typeof repoA.update>[2]>();
     });
 
     it('古いバージョンを指定すると Aborted を返し行を変更しない', async () => {
