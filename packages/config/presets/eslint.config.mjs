@@ -86,6 +86,11 @@ const qaExemptAppTypeFiles = [
   `apps/**/qa-auth/**/*.${typeExtensions}`,
 ];
 
+const webFiles = [`apps/web/**/*.${sourceExtensions}`];
+const webTestFiles = [`apps/web/**/*.${testExtensions}`];
+const webApiClientFiles = ['apps/web/src/shared/api-client.ts'];
+const webFetchAllowedFiles = [...webApiClientFiles, ...webTestFiles];
+
 const playwrightRules = {
   'playwright/no-skipped-test': 'error',
   'playwright/no-focused-test': 'error',
@@ -233,6 +238,135 @@ const appSyntax = [
       "CallExpression[callee.type='MemberExpression'][callee.object.name=/^(app|api|router)$/]:matches([callee.property.name=/^(get|post|put|patch|delete)$/], [callee.property.value=/^(get|post|put|patch|delete)$/])",
     message:
       'Hono の app.get などで直接ルートを登録せず、createRoute と app.openapi で OpenAPI に登録してください。',
+  },
+  {
+    selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']",
+    message: 'dangerouslySetInnerHTML は XSS の原因になるため禁止です。文字列は JSX の子要素として描画してください。',
+  },
+  {
+    selector:
+      "Property:matches([key.name='dangerouslySetInnerHTML'], [key.value='dangerouslySetInnerHTML'])",
+    message: 'dangerouslySetInnerHTML は XSS の原因になるため禁止です。文字列は JSX の子要素として描画してください。',
+  },
+  {
+    selector:
+      'AssignmentExpression > MemberExpression.left:matches([property.name=/^(innerHTML|outerHTML)$/], [property.value=/^(innerHTML|outerHTML)$/])',
+    message: 'innerHTML / outerHTML への代入は XSS の原因になるため禁止です。textContent か JSX を使ってください。',
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name='Object'][callee.property.name='assign'] > ObjectExpression > Property:matches([key.name=/^(innerHTML|outerHTML)$/], [key.value=/^(innerHTML|outerHTML)$/])",
+    message: 'innerHTML / outerHTML への代入は XSS の原因になるため禁止です。textContent か JSX を使ってください。',
+  },
+  {
+    selector:
+      "MemberExpression:matches([property.name='insertAdjacentHTML'], [property.value='insertAdjacentHTML'])",
+    message: 'insertAdjacentHTML は XSS の原因になるため禁止です。JSX で描画してください。',
+  },
+  {
+    selector:
+      "CallExpression:matches([callee.object.name='document'], [callee.object.property.name=/^(document|ownerDocument|contentDocument)$/], [callee.object.property.value=/^(document|ownerDocument|contentDocument)$/]):matches([callee.property.name=/^(write|writeln)$/], [callee.property.value=/^(write|writeln)$/])",
+    message: 'document.write / document.writeln は XSS の原因になるため禁止です。JSX で描画してください。',
+  },
+  {
+    selector: 'Literal[value=/^[\\s\\u0000-\\u001f]*javascript:/i]',
+    message: 'javascript: URL は XSS の原因になるため禁止です。イベントハンドラかルーターのリンクを使ってください。',
+  },
+  {
+    selector: 'TemplateElement[value.raw=/^[\\s\\u0000-\\u001f]*javascript:/i]',
+    message: 'javascript: URL は XSS の原因になるため禁止です。イベントハンドラかルーターのリンクを使ってください。',
+  },
+];
+
+const queryClientMessage =
+  'QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。';
+const mutationMessage =
+  'useMutation / mutationOptions / MutationObserver を直接使わず、@keel/ui の useAppMutation を使ってください。';
+
+const newWebRestrictedImports = (keelUiPaths) => [
+  'error',
+  {
+    paths: [
+      safeTryImportPath,
+      {
+        name: '@tanstack/react-query',
+        importNames: ['QueryClient'],
+        message: queryClientMessage,
+      },
+      {
+        name: '@tanstack/react-query',
+        importNames: ['useMutation', 'mutationOptions'],
+        message: mutationMessage,
+      },
+      {
+        name: '@tanstack/query-core',
+        importNames: ['QueryClient'],
+        message: queryClientMessage,
+      },
+      {
+        name: '@tanstack/query-core',
+        importNames: ['MutationObserver'],
+        message: mutationMessage,
+      },
+      {
+        name: '@keel/runtime',
+        message:
+          '@keel/runtime のルートはサーバー専用 (drizzle-orm / pg を含む) です。web では @keel/runtime/auth-context・@keel/runtime/http-error・@keel/runtime/pagination を使ってください。',
+      },
+      ...keelUiPaths,
+    ],
+    patterns: [
+      {
+        group: ['node:*'],
+        message: 'web はブラウザで動くため Node.js の組み込みモジュールを import できません。',
+      },
+      {
+        regex: '^(drizzle-orm|pg|hono)(/|$)|^@hono/',
+        message:
+          'web からサーバー専用パッケージ (drizzle-orm / pg / hono) を import できません。API は features/*/api.ts 経由で呼んでください。',
+      },
+    ],
+  },
+];
+
+const webApiInternalImportPath = {
+  name: '@keel/ui',
+  importNames: ['newNetworkError', 'parseApiError', 'parseApiResponse'],
+  message:
+    'API エラーやレスポンスを画面側で組み立てず、shared/api-client.ts が返す Result を使ってください。',
+};
+
+const webFetchGlobals = [
+  {
+    name: 'fetch',
+    message: 'fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。',
+  },
+  {
+    name: 'XMLHttpRequest',
+    message:
+      'XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。',
+  },
+];
+
+const webFetchProperties = [
+  ...['window', 'globalThis', 'self'].flatMap((object) => [
+    {
+      object,
+      property: 'fetch',
+      message: 'fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。',
+    },
+    {
+      object,
+      property: 'XMLHttpRequest',
+      message:
+        'XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。',
+    },
+  ]),
+  {
+    object: 'navigator',
+    property: 'sendBeacon',
+    message:
+      'navigator.sendBeacon を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。',
   },
 ];
 
@@ -425,6 +559,32 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       files: appTestFiles,
       rules: {
         'no-restricted-properties': ['error', ...appRestrictedProperties],
+      },
+    },
+    {
+      files: webFiles,
+      ignores: webFetchAllowedFiles,
+      rules: {
+        'no-restricted-imports': newWebRestrictedImports([webApiInternalImportPath]),
+        'no-restricted-properties': [
+          'error',
+          ...unsafeUnwrapProperties,
+          ...appRestrictedProperties,
+          ...webFetchProperties,
+        ],
+      },
+    },
+    {
+      files: webFetchAllowedFiles,
+      rules: {
+        'no-restricted-imports': newWebRestrictedImports([]),
+      },
+    },
+    {
+      files: webFiles,
+      ignores: webFetchAllowedFiles,
+      rules: {
+        'no-restricted-globals': ['error', ...webFetchGlobals],
       },
     },
     {

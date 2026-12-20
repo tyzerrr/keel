@@ -146,6 +146,23 @@ module.exports = {
       to: { path: '^apps/web/src/shared/api-client(\\.ts)?$' },
     },
     {
+      name: 'web-no-node-builtins',
+      severity: 'error',
+      comment: 'Web app code runs in the browser and must not import Node.js built-in modules',
+      from: { path: '^apps/web/src/' },
+      to: { dependencyTypes: ['core'] },
+    },
+    {
+      name: 'web-no-server-runtime-or-packages',
+      severity: 'error',
+      comment:
+        'Web app code must not import server-only packages (drizzle-orm, pg, hono) or the @keel/runtime root; use @keel/runtime/auth-context, /http-error or /pagination instead',
+      from: { path: '^apps/web/src/' },
+      to: {
+        path: '(^|node_modules/)(drizzle-orm|pg|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(dist|src)/index(\\.d)?\\.[cm]?[jt]s$)|(^|/)packages/runtime/(dist|src)/index(\\.d)?\\.[cm]?[jt]s$',
+      },
+    },
+    {
       name: 'shared-must-not-import-apps',
       severity: 'error',
       comment: 'Shared package cannot depend on apps',
