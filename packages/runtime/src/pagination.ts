@@ -12,6 +12,7 @@ import {
   type PaginationOffset,
   type PaginationQuery,
   type TotalCount,
+  type TotalPages,
 } from './pagination.type.js';
 import { validate } from './validate.js';
 
@@ -22,8 +23,14 @@ export const parsePaginationQuery = (
 export const parseTotalCount = (value: number): Result<TotalCount, InvalidArgumentError> =>
   validate(TotalCountSchema, value);
 
-export const getPaginationOffset = (query: PaginationQuery): PaginationOffset =>
+const newPaginationOffset = (query: PaginationQuery): PaginationOffset =>
   PaginationOffsetSchema.parse((query.page - 1) * query.limit);
+
+const newTotalPages = (total: TotalCount, limit: PaginationQuery['limit']): TotalPages =>
+  TotalPagesSchema.parse(total === 0 ? 0 : Math.ceil(total / limit));
+
+export const getPaginationOffset = (query: PaginationQuery): PaginationOffset =>
+  newPaginationOffset(query);
 
 export const buildPaginatedResponse = <T>(params: {
   readonly items: readonly T[];
@@ -35,9 +42,7 @@ export const buildPaginatedResponse = <T>(params: {
     page: params.query.page,
     limit: params.query.limit,
     total: params.total,
-    totalPages: TotalPagesSchema.parse(
-      params.total === 0 ? 0 : Math.ceil(params.total / params.query.limit),
-    ),
+    totalPages: newTotalPages(params.total, params.query.limit),
   },
 });
 

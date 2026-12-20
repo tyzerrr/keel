@@ -1,6 +1,11 @@
 import { statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { newInternalError, type InternalError, type InvalidArgumentError } from '@keel/runtime';
+import {
+  newInternalError,
+  validate,
+  type InternalError,
+  type InvalidArgumentError,
+} from '@keel/runtime';
 import { cli, define, isArgsValidationError, isCommandNotFoundError } from 'gunshi';
 import { err, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import {
@@ -9,6 +14,7 @@ import {
   type CliErrorReport,
   type CliFailure,
   type CliIo,
+  type StreamText,
 } from './cli.type.js';
 import { extractFeatureMap } from './featuremap.js';
 import { runLint } from './lint.js';
@@ -17,6 +23,7 @@ import {
   ExitCodeSchema,
   type CheckResult,
   type DirectoryPath,
+  type ExitCode,
 } from './runner.type.js';
 import { runVerify } from './verify.js';
 
@@ -39,7 +46,9 @@ const parseExistingDirectory = (path: string): Result<DirectoryPath, CliFailure>
   };
   return isDirectory(path)
     .mapErr(() => failure)
-    .andThen((directory) => (directory ? ok(DirectoryPathSchema.parse(path)) : err(failure)));
+    .andThen((directory) =>
+      directory ? validate(DirectoryPathSchema, path).mapErr(() => failure) : err(failure),
+    );
 };
 
 const describeCommandError = (
@@ -50,16 +59,20 @@ const describeCommandError = (
     ? { kind: 'InvalidArgument', message: error.message }
     : { kind: 'Internal', message: internalMessage };
 
+const newStreamText = (text: string): StreamText => StreamTextSchema.parse(text);
+
+const newExitCode = (code: 0 | 1): ExitCode => ExitCodeSchema.parse(code);
+
 const writeStdout = (io: CliIo, text: string): void => {
-  io.stdout(StreamTextSchema.parse(text));
+  io.stdout(newStreamText(text));
 };
 
 const writeStderr = (io: CliIo, text: string): void => {
-  io.stderr(StreamTextSchema.parse(text));
+  io.stderr(newStreamText(text));
 };
 
-const setCode = (io: CliIo, code: number): void => {
-  io.setExitCode(ExitCodeSchema.parse(code));
+const setCode = (io: CliIo, code: 0 | 1): void => {
+  io.setExitCode(newExitCode(code));
 };
 
 const emitFailure = (
