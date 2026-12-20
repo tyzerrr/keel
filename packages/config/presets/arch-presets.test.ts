@@ -919,6 +919,38 @@ describe('アーキテクチャ・Lint プリセット', () => {
       ).toContain('no-restricted-syntax');
     });
 
+    it('apps の通常コードで tenant-select や tenant-id のような一般識別子は誤検知しない', async () => {
+      const code = [
+        "export const testId = 'shell.tenant-select';",
+        "export const field = 'tenant-id';",
+        "export const route = '/api/tenant-settings';",
+        '',
+      ].join('\n');
+
+      expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(code, API)).not.toContain('no-restricted-syntax');
+    });
+
+    it('@keel/no-raw-db は db/client.ts と __qa/** のみ許可し他レイヤーでは禁止を維持する', async () => {
+      const drizzleBootstrap =
+        "import { drizzle } from 'drizzle-orm/node-postgres';\nexport const make = (pool: never) => drizzle(pool);\n";
+      const rawExec = 'export const reset = (db: { execute: (q: string) => unknown }) => db.execute("TRUNCATE");\n';
+
+      expect(
+        await ruleIdsAt(drizzleBootstrap, 'apps/api/src/adapter/infrastructure/db/client.ts'),
+      ).not.toContain('@keel/no-raw-db');
+      expect(await ruleIdsAt(rawExec, 'apps/api/src/__qa/seed.ts')).not.toContain(
+        '@keel/no-raw-db',
+      );
+      expect(
+        await ruleIdsAt(
+          rawExec,
+          'apps/api/src/adapter/infrastructure/db/repositories/invoice-repository.ts',
+        ),
+      ).toContain('@keel/no-raw-db');
+      expect(await ruleIdsAt(drizzleBootstrap, API)).toContain('@keel/no-raw-db');
+    });
+
     it('apps のテストファイルでは _unsafeUnwrap を許可しつつ KEEL_ENV を禁止する', async () => {
       const unwrap =
         'export const pick = (r: { readonly _unsafeUnwrap: () => unknown }) => r._unsafeUnwrap();\n';
