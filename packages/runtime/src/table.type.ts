@@ -1,0 +1,77 @@
+import type {
+  $Type,
+  ColumnBaseConfig,
+  ColumnDataType,
+  HasDefault,
+  IsPrimaryKey,
+  NotNull,
+} from 'drizzle-orm';
+import type {
+  PgColumn,
+  PgIntegerBuilderInitial,
+  PgTable,
+  PgTextBuilderInitial,
+  PgTimestampBuilderInitial,
+  PgUUIDBuilderInitial,
+} from 'drizzle-orm/pg-core';
+import { z } from 'zod';
+import type { TenantId } from './auth-context.type.js';
+
+const INVALID_RECORD_ID = 'レコード ID は UUID 形式で指定してください';
+const INVALID_RECORD_VERSION = 'バージョンは1以上の整数で指定してください';
+
+export const RecordIdSchema = z
+  .string({ invalid_type_error: INVALID_RECORD_ID })
+  .uuid(INVALID_RECORD_ID)
+  .brand<'RecordId'>();
+
+export type RecordId = z.infer<typeof RecordIdSchema>;
+
+export const RecordVersionSchema = z
+  .number({ invalid_type_error: INVALID_RECORD_VERSION })
+  .int(INVALID_RECORD_VERSION)
+  .min(1, INVALID_RECORD_VERSION)
+  .safe(INVALID_RECORD_VERSION)
+  .brand<'RecordVersion'>();
+
+export type RecordVersion = z.infer<typeof RecordVersionSchema>;
+
+export type TypedPgColumn<
+  TData,
+  TNotNull extends boolean,
+  TDataType extends ColumnDataType,
+  TColumnType extends string,
+  TExtra extends object = object,
+> = PgColumn<
+  ColumnBaseConfig<TDataType, TColumnType> & {
+    readonly data: TData;
+    readonly notNull: TNotNull;
+  } & TExtra
+>;
+
+type PrimaryKeyWithDefault = {
+  readonly hasDefault: true;
+  readonly isPrimaryKey: true;
+};
+
+export type KeelTableColumns = {
+  readonly id: TypedPgColumn<RecordId, true, 'string', 'PgUUID', PrimaryKeyWithDefault>;
+  readonly tenantId: TypedPgColumn<TenantId, true, 'string', 'PgText'>;
+  readonly version: TypedPgColumn<RecordVersion, true, 'number', 'PgInteger'>;
+  readonly createdAt: TypedPgColumn<Date, true, 'date', 'PgTimestamp'>;
+  readonly updatedAt: TypedPgColumn<Date, true, 'date', 'PgTimestamp'>;
+  readonly deletedAt: TypedPgColumn<Date, false, 'date', 'PgTimestamp'>;
+};
+
+export type KeelTable = PgTable & KeelTableColumns;
+
+type NonEmptyTextEnum = [string, ...string[]];
+
+export type KeelBaseColumnBuilders = {
+  readonly id: $Type<IsPrimaryKey<NotNull<HasDefault<PgUUIDBuilderInitial<'id'>>>>, RecordId>;
+  readonly tenantId: $Type<NotNull<PgTextBuilderInitial<'tenant_id', NonEmptyTextEnum>>, TenantId>;
+  readonly version: $Type<HasDefault<NotNull<PgIntegerBuilderInitial<'version'>>>, RecordVersion>;
+  readonly createdAt: HasDefault<NotNull<PgTimestampBuilderInitial<'created_at'>>>;
+  readonly updatedAt: HasDefault<NotNull<PgTimestampBuilderInitial<'updated_at'>>>;
+  readonly deletedAt: PgTimestampBuilderInitial<'deleted_at'>;
+};
