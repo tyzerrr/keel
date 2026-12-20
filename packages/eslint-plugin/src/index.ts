@@ -9,6 +9,7 @@ import { noExportAllRule } from './rules/no-export-all.js';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.js';
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.js';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.js';
+import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.js';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.js';
 import { noPhysicalDeleteRule } from './rules/no-physical-delete.js';
 import { noRawDateFormatRule } from './rules/no-raw-date-format.js';
@@ -52,6 +53,7 @@ export const rules = {
   'web-directory-structure': webDirectoryStructureRule,
   'no-orm-name-in-db-repository': noOrmNameInDbRepositoryRule,
   'require-keel-env-guard': requireKeelEnvGuardRule,
+  'no-neverthrow-instanceof': noNeverthrowInstanceofRule,
 };
 
 const basePlugin = {
@@ -80,6 +82,7 @@ const recommendedRules = {
   '@keel/web-directory-structure': 'error',
   '@keel/no-orm-name-in-db-repository': 'error',
   '@keel/require-keel-env-guard': 'error',
+  '@keel/no-neverthrow-instanceof': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
