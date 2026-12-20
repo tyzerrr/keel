@@ -89,6 +89,31 @@ ruleTester.run('no-react-data-mutation', noReactDataMutationRule, {
       filename: '/repo/apps/web/src/features/invoices/components/InvoiceList.test.tsx',
       code: 'export const View = ({ items }: Props) => { items.push(1); delete items.x; return null; };',
     },
+    {
+      name: 'useQueries の結果に対する refetch は許可される',
+      filename: FILE,
+      code: 'export const View = () => { const results = useQueries({ queries: [a] }); results[0]?.refetch(); return null; };',
+    },
+    {
+      name: 'ref prop から取り出した current の要素は変更できる',
+      filename: FILE,
+      code: "export const Input = ({ inputRef }: Props) => { const el = inputRef.current; if (el !== null) { el.value = ''; } return null; };",
+    },
+    {
+      name: 'ref / *Ref prop の current をローカル変数に取り出して変更できる',
+      filename: FILE,
+      code: 'export const BufferView = ({ ref, listRef }: Props) => { const node = ref.current; if (node) { node.scrollTop = 0; } const list = listRef.current; list.push(1); return null; };',
+    },
+    {
+      name: 'ref の current を分割代入で取り出して変更できる',
+      filename: FILE,
+      code: "export const Scroller = ({ ref }: Props) => { const { current } = ref; if (current) { current.scrollTop = 0; } return null; };\nexport const useReset = (inputRef: Ref) => { const { current } = inputRef; if (current) { current.value = ''; } };",
+    },
+    {
+      name: 'フォールバック付きでコピーした配列は変更できる',
+      filename: FILE,
+      code: "export const List = ({ rows }: Props) => { [...(rows ?? [])].push('x'); const copy = rows ? [...rows] : []; copy.push('y'); return null; };",
+    },
   ],
   invalid: [
     {
@@ -231,6 +256,70 @@ ruleTester.run('no-react-data-mutation', noReactDataMutationRule, {
       filename: FILE,
       code: 'export const View = ({ routes }: Props) => { routes.push(1); return null; };',
       errors: one,
+    },
+    {
+      name: 'useSuspenseQueries のタプル分割代入から data を破壊すると検出する',
+      filename: FILE,
+      code: "export const View = () => { const [usersQuery] = useSuspenseQueries({ queries: [a] }); const [{ data: roles }] = useSuspenseQueries({ queries: [b] }); usersQuery.data.items.push(1); roles.push('admin'); return null; };",
+      errors: two,
+    },
+    {
+      name: 'useQueries の添字アクセス・forEach・配列自体への push を検出する',
+      filename: FILE,
+      code: 'export const View = () => { const results = useQueries({ queries: [a] }); results[0]?.data?.items.push(1); results.forEach((r) => { r.data?.items.push(2); }); results.push(x); return null; };',
+      errors: [
+        { messageId: 'noReactDataMutation' },
+        { messageId: 'noReactDataMutation' },
+        { messageId: 'noReactDataMutation' },
+      ],
+    },
+    {
+      name: 'useSuspenseQuery(opts).data を直接参照して破壊すると検出する',
+      filename: FILE,
+      code: 'export const View = () => { const invoices = useSuspenseQuery(opts).data; invoices.push(1); useSuspenseQuery(opts).data.items.push(1); return null; };',
+      errors: two,
+    },
+    {
+      name: '名前付きの setQueryData / setQueriesData / setState updater を検出する',
+      filename: FILE,
+      code: "const append = (old: Data | undefined) => { old?.items.push(1); return old; };\nconst markTotal = (old: Data) => { old.total = 1; return old; };\nfunction appendOne(prev: number[]) { prev.push(1); return prev; }\nexport const useAdd = (queryClient: QueryClient) => () => { queryClient.setQueryData(['invoices'], append); queryClient.setQueriesData({ queryKey: ['invoices'] }, markTotal); };\nexport const View = () => { const [items, setItems] = useState([]); setItems(appendOne); return items; };",
+      errors: [
+        { messageId: 'noReactDataMutation' },
+        { messageId: 'noReactDataMutation' },
+        { messageId: 'noReactDataMutation' },
+      ],
+    },
+    {
+      name: '識別子として受け取った setQueryData の updater を検出する',
+      filename: FILE,
+      code: "export const useAdd = ({ setQueryData }: QueryClient) => () => { setQueryData(['items'], (old) => { old.items.push(1); return old; }); };",
+      errors: one,
+    },
+    {
+      name: 'satisfies で包んだコンポーネントと updater を検出する',
+      filename: FILE,
+      code: "export const List = (({ rows }: Props) => { rows.push('x'); return null; }) satisfies FC<Props>;\nexport const Memo = memo(({ rows }: Props) => { rows.push('x'); return null; }) satisfies NamedExoticComponent<Props>;\nexport const useAdd = (queryClient: QueryClient) => () => { queryClient.setQueryData(['items'], ((old) => { old.items.push(1); return old; }) satisfies Updater); };",
+      errors: [
+        { messageId: 'noReactDataMutation' },
+        { messageId: 'noReactDataMutation' },
+        { messageId: 'noReactDataMutation' },
+      ],
+    },
+    {
+      name: '?? / 三項演算子のフォールバックを経由した破壊を検出する',
+      filename: FILE,
+      code: "export const useAdd = (queryClient: QueryClient) => () => { queryClient.setQueryData(['k'], (old) => { const list = old ?? []; list.push(1); return list; }); };\nexport const List = ({ rows, fallback }: Props) => { (rows ?? []).push('x'); const pick = rows.length > 0 ? rows : fallback; pick.sort(); return null; };",
+      errors: [
+        { messageId: 'noReactDataMutation' },
+        { messageId: 'noReactDataMutation' },
+        { messageId: 'noReactDataMutation' },
+      ],
+    },
+    {
+      name: '分割代入の左辺での props 要素の書き換えを検出する',
+      filename: FILE,
+      code: 'export const List = ({ rows }: Props) => { [rows[0], rows[1]] = [rows[1], rows[0]]; return null; };\nexport const Form = (props: Props, next: Next) => { ({ name: props.name } = next); return null; };',
+      errors: two,
     },
   ],
 });

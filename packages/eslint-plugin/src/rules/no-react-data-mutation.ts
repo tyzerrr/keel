@@ -1,14 +1,20 @@
 import { ASTUtils, AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName } from '../ast.js';
+import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
 import { createRule } from '../create-rule.js';
 
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const COMPONENT_NAME_PATTERN = /^[A-Z]/;
 const HOOK_NAME_PATTERN = /^use[A-Z0-9]/;
-const QUERY_HOOK_PATTERN = /^use(?:Suspense)?(?:Infinite)?Quer(?:y|ies)$/;
+const SINGLE_QUERY_HOOK_PATTERN = /^use(?:Suspense)?(?:Infinite)?Query$/;
+const MULTI_QUERY_HOOK_PATTERN = /^use(?:Suspense)?(?:Infinite)?Queries$/;
+const NON_NEGATIVE_INTEGER_PATTERN = /^(?:0|[1-9]\d*)$/;
 const REF_NAME_PATTERN = /^ref$|Ref$/;
 const NAVIGATION_RECEIVER_PATTERN = /^(?:router|history|toast)$|(?:Router|History|Toast)$/;
 const MAX_TRACE_DEPTH = 5;
+const REF_CURRENT_KEY = 'current';
+const QUERY_DATA_KEY = 'data';
+const STATE_VALUE_INDEX = '0';
+const ARRAY_REST_STEP = '...';
 
 const ARRAY_MUTATORS: ReadonlySet<string> = new Set([
   'push',
@@ -36,6 +42,8 @@ const STATE_LABEL = 'state';
 const QUERY_LABEL = 'query';
 const USE_MEMO_LABEL = 'useMemo';
 const QUERY_RESULT_LABEL = 'queryResult';
+const QUERY_RESULT_LIST_LABEL = 'queryResultList';
+const STATE_TUPLE_LABEL = 'stateTuple';
 
 const unwrapExpression = (node: TSESTree.Node): TSESTree.Node => {
   if (
@@ -46,6 +54,22 @@ const unwrapExpression = (node: TSESTree.Node): TSESTree.Node => {
     node.type === AST_NODE_TYPES.ChainExpression
   ) {
     return unwrapExpression(node.expression);
+  }
+  return node;
+};
+
+const climbExpressionWrappers = (node: TSESTree.Node): TSESTree.Node => {
+  const parent = node.parent;
+  if (
+    parent !== undefined &&
+    (parent.type === AST_NODE_TYPES.TSAsExpression ||
+      parent.type === AST_NODE_TYPES.TSSatisfiesExpression ||
+      parent.type === AST_NODE_TYPES.TSNonNullExpression ||
+      parent.type === AST_NODE_TYPES.TSTypeAssertion ||
+      parent.type === AST_NODE_TYPES.ChainExpression) &&
+    parent.expression === node
+  ) {
+    return climbExpressionWrappers(parent);
   }
   return node;
 };
@@ -64,28 +88,6 @@ const readCalleeName = (callee: TSESTree.Node): string | null => {
   return null;
 };
 
-const readRootIdentifier = (node: TSESTree.Node): TSESTree.Identifier | null => {
-  const target = unwrapExpression(node);
-  if (target.type === AST_NODE_TYPES.Identifier) {
-    return target;
-  }
-  if (target.type === AST_NODE_TYPES.MemberExpression) {
-    return readRootIdentifier(target.object);
-  }
-  return null;
-};
-
-const readFirstPropertyName = (node: TSESTree.Node): string | null => {
-  const target = unwrapExpression(node);
-  if (target.type !== AST_NODE_TYPES.MemberExpression) {
-    return null;
-  }
-  const object = unwrapExpression(target.object);
-  return object.type === AST_NODE_TYPES.MemberExpression
-    ? readFirstPropertyName(object)
-    : readMemberPropertyName(target);
-};
-
 const readLastName = (node: TSESTree.Node): string | null => {
   const target = unwrapExpression(node);
   if (target.type === AST_NODE_TYPES.Identifier) {
@@ -97,30 +99,182 @@ const readLastName = (node: TSESTree.Node): string | null => {
   return null;
 };
 
+const readMemberKey = (member: TSESTree.MemberExpression): string | null => {
+  const name = readMemberPropertyName(member);
+  if (name !== null) {
+    return name;
+  }
+  return member.computed &&
+    member.property.type === AST_NODE_TYPES.Literal &&
+    typeof member.property.value === 'number'
+    ? String(member.property.value)
+    : null;
+};
+
+const readPatternPropertyKey = (property: TSESTree.Property): string | null => {
+  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
+    return property.key.name;
+  }
+  if (
+    property.key.type === AST_NODE_TYPES.Literal &&
+    (typeof property.key.value === 'string' || typeof property.key.value === 'number')
+  ) {
+    return String(property.key.value);
+  }
+  return readStaticString(property.key);
+};
+
+const isRefCurrentStep = (previousName: string | null, key: string | null): boolean =>
+  key === REF_CURRENT_KEY && REF_NAME_PATTERN.test(previousName ?? '');
+
 const isRefCurrentPath = (node: TSESTree.Node): boolean => {
   const target = unwrapExpression(node);
   if (target.type !== AST_NODE_TYPES.MemberExpression) {
     return false;
   }
-  if (
-    readMemberPropertyName(target) === 'current' &&
-    REF_NAME_PATTERN.test(readLastName(target.object) ?? '')
-  ) {
-    return true;
+  return (
+    isRefCurrentStep(readLastName(target.object), readMemberPropertyName(target)) ||
+    isRefCurrentPath(target.object)
+  );
+};
+
+const readPatternSteps = (
+  pattern: TSESTree.Node,
+  name: TSESTree.Node,
+): readonly (string | null)[] | null => {
+  if (pattern === name) {
+    return [];
   }
-  return isRefCurrentPath(target.object);
+  if (pattern.type === AST_NODE_TYPES.AssignmentPattern) {
+    return readPatternSteps(pattern.left, name);
+  }
+  if (pattern.type === AST_NODE_TYPES.ObjectPattern) {
+    for (const property of pattern.properties) {
+      if (property.type === AST_NODE_TYPES.RestElement) {
+        const rest = readPatternSteps(property.argument, name);
+        if (rest !== null) {
+          return rest;
+        }
+        continue;
+      }
+      const steps = readPatternSteps(property.value, name);
+      if (steps !== null) {
+        return [readPatternPropertyKey(property), ...steps];
+      }
+    }
+    return null;
+  }
+  if (pattern.type === AST_NODE_TYPES.ArrayPattern) {
+    for (const [index, element] of pattern.elements.entries()) {
+      if (element === null) {
+        continue;
+      }
+      if (element.type === AST_NODE_TYPES.RestElement) {
+        const rest = readPatternSteps(element.argument, name);
+        if (rest !== null) {
+          return [ARRAY_REST_STEP, ...rest];
+        }
+        continue;
+      }
+      const steps = readPatternSteps(element, name);
+      if (steps !== null) {
+        return [String(index), ...steps];
+      }
+    }
+  }
+  return null;
+};
+
+const stepOrigin = (
+  origin: { readonly label: string; readonly fromParameter: boolean },
+  key: string | null,
+): { readonly label: string; readonly fromParameter: boolean } | null => {
+  const { fromParameter } = origin;
+  if (origin.label === STATE_TUPLE_LABEL) {
+    return key === STATE_VALUE_INDEX ? { label: STATE_LABEL, fromParameter } : null;
+  }
+  if (origin.label === QUERY_RESULT_LABEL) {
+    return key === QUERY_DATA_KEY ? { label: QUERY_LABEL, fromParameter } : null;
+  }
+  if (origin.label === QUERY_RESULT_LIST_LABEL) {
+    if (key === QUERY_DATA_KEY) {
+      return { label: QUERY_LABEL, fromParameter };
+    }
+    if (key === ARRAY_REST_STEP) {
+      return origin;
+    }
+    return key === null || NON_NEGATIVE_INTEGER_PATTERN.test(key)
+      ? { label: QUERY_RESULT_LABEL, fromParameter }
+      : null;
+  }
+  return origin;
+};
+
+const stepPatternOrigin = (
+  origin: { readonly label: string; readonly fromParameter: boolean },
+  steps: readonly (string | null)[],
+  previousName: string | null,
+): { readonly label: string; readonly fromParameter: boolean } | null => {
+  const [key, ...rest] = steps;
+  if (key === undefined) {
+    return origin;
+  }
+  if (isRefCurrentStep(previousName, key)) {
+    return null;
+  }
+  const next = stepOrigin(origin, key);
+  return next === null ? null : stepPatternOrigin(next, rest, key);
+};
+
+const elementOriginOf = (receiver: {
+  readonly label: string;
+  readonly fromParameter: boolean;
+}): { readonly label: string; readonly fromParameter: boolean } | null => {
+  if (receiver.label === QUERY_RESULT_LIST_LABEL) {
+    return { label: QUERY_RESULT_LABEL, fromParameter: true };
+  }
+  if (receiver.label === QUERY_RESULT_LABEL || receiver.label === STATE_TUPLE_LABEL) {
+    return null;
+  }
+  return { label: receiver.label, fromParameter: true };
+};
+
+const reportableLabelOf = (label: string): string | null => {
+  if (label === QUERY_RESULT_LABEL || label === STATE_TUPLE_LABEL) {
+    return null;
+  }
+  return label === QUERY_RESULT_LIST_LABEL ? QUERY_LABEL : label;
+};
+
+const classifyHookCall = (
+  call: TSESTree.CallExpression,
+): { readonly label: string; readonly fromParameter: boolean } | null => {
+  const calleeName = readCalleeName(call.callee) ?? '';
+  if (STATE_HOOKS.has(calleeName)) {
+    return { label: STATE_TUPLE_LABEL, fromParameter: false };
+  }
+  if (calleeName === 'useMemo') {
+    return { label: USE_MEMO_LABEL, fromParameter: false };
+  }
+  if (SINGLE_QUERY_HOOK_PATTERN.test(calleeName)) {
+    return { label: QUERY_RESULT_LABEL, fromParameter: false };
+  }
+  return MULTI_QUERY_HOOK_PATTERN.test(calleeName)
+    ? { label: QUERY_RESULT_LIST_LABEL, fromParameter: false }
+    : null;
 };
 
 const climbComponentWrappers = (node: TSESTree.Node): TSESTree.Node => {
-  const parent = node.parent;
+  const current = climbExpressionWrappers(node);
+  const parent = current.parent;
   if (
     parent?.type === AST_NODE_TYPES.CallExpression &&
-    parent.arguments.some((argument) => argument === node) &&
+    parent.arguments.some((argument) => argument === current) &&
     COMPONENT_WRAPPERS.has(readCalleeName(parent.callee) ?? '')
   ) {
     return climbComponentWrappers(parent);
   }
-  return node;
+  return current;
 };
 
 const readFunctionName = (fn: TSESTree.Node): string | null => {
@@ -153,28 +307,12 @@ const readParameterIndex = (fn: TSESTree.Node, name: TSESTree.Node): number => {
   return fn.params.findIndex((param) => contains(param, name));
 };
 
-const readQueryBinding = (
-  id: TSESTree.Node,
-  name: TSESTree.Node,
-  source: { readonly fromParameter: boolean },
-): { readonly label: string; readonly fromParameter: boolean } | null => {
-  const { fromParameter } = source;
-  if (id.type === AST_NODE_TYPES.Identifier) {
-    return { label: QUERY_RESULT_LABEL, fromParameter };
-  }
-  if (id.type !== AST_NODE_TYPES.ObjectPattern) {
-    return null;
-  }
-  const isData = id.properties.some(
-    (property) =>
-      property.type === AST_NODE_TYPES.Property &&
-      !property.computed &&
-      property.key.type === AST_NODE_TYPES.Identifier &&
-      property.key.name === 'data' &&
-      contains(property.value, name),
-  );
-  return isData ? { label: QUERY_LABEL, fromParameter } : null;
-};
+const readParameter = (fn: TSESTree.Node, index: number): TSESTree.Parameter | undefined =>
+  fn.type === AST_NODE_TYPES.ArrowFunctionExpression ||
+  fn.type === AST_NODE_TYPES.FunctionExpression ||
+  fn.type === AST_NODE_TYPES.FunctionDeclaration
+    ? fn.params[index]
+    : undefined;
 
 const isArrayMutatorMember = (node: TSESTree.Node | undefined): boolean => {
   if (node === undefined) {
@@ -224,34 +362,55 @@ export const noReactDataMutationRule = createRule({
       );
     };
 
-    const isNamedReducer = (fn: TSESTree.Node): boolean => {
+    const readUpdaterLabel = (
+      call: TSESTree.CallExpression,
+      argument: TSESTree.Node,
+    ): string | null => {
+      const callee = unwrapExpression(call.callee);
+      const calleeName = readCalleeName(callee) ?? '';
+      if (call.arguments[0] === argument) {
+        if (calleeName === 'useReducer') {
+          return STATE_LABEL;
+        }
+        if (callee.type === AST_NODE_TYPES.Identifier && isStateSetter(callee)) {
+          return STATE_LABEL;
+        }
+      }
+      return call.arguments[1] === argument && QUERY_DATA_UPDATERS.has(calleeName)
+        ? QUERY_LABEL
+        : null;
+    };
+
+    const readNamedUpdaterLabel = (fn: TSESTree.Node): string | null => {
+      const outer = climbExpressionWrappers(fn);
       const declared =
         fn.type === AST_NODE_TYPES.FunctionDeclaration
           ? fn
-          : fn.parent?.type === AST_NODE_TYPES.VariableDeclarator && fn.parent.init === fn
-            ? fn.parent
+          : outer.parent?.type === AST_NODE_TYPES.VariableDeclarator && outer.parent.init === outer
+            ? outer.parent
             : null;
       if (declared === null) {
-        return false;
+        return null;
       }
-      return context.sourceCode.getDeclaredVariables(declared).some((variable) =>
-        variable.references.some((reference) => {
-          const call = reference.identifier.parent;
-          return (
-            call?.type === AST_NODE_TYPES.CallExpression &&
-            call.arguments[0] === reference.identifier &&
-            readCalleeName(call.callee) === 'useReducer'
-          );
-        }),
-      );
+      for (const variable of context.sourceCode.getDeclaredVariables(declared)) {
+        for (const reference of variable.references) {
+          const argument = climbExpressionWrappers(reference.identifier);
+          const call = argument.parent;
+          const label =
+            call?.type === AST_NODE_TYPES.CallExpression ? readUpdaterLabel(call, argument) : null;
+          if (label !== null) {
+            return label;
+          }
+        }
+      }
+      return null;
     };
 
-    const classifyParameter = (
+    const classifyParameterRoot = (
       fn: TSESTree.Node,
-      name: TSESTree.Node,
+      index: number,
       depth: number,
     ): { readonly label: string; readonly fromParameter: boolean } | null => {
-      const index = readParameterIndex(fn, name);
       const fnName = readFunctionName(fn);
       if (index >= 0 && fnName !== null && HOOK_NAME_PATTERN.test(fnName)) {
         return { label: PROPS_LABEL, fromParameter: true };
@@ -262,34 +421,37 @@ export const noReactDataMutationRule = createRule({
       if (fnName !== null && COMPONENT_NAME_PATTERN.test(fnName)) {
         return { label: PROPS_LABEL, fromParameter: true };
       }
-      const call = fn.parent;
+      const argument = climbExpressionWrappers(fn);
+      const call = argument.parent;
       if (call?.type === AST_NODE_TYPES.CallExpression) {
-        const callee = unwrapExpression(call.callee);
-        const calleeName = readCalleeName(callee);
-        if (call.arguments[0] === fn) {
-          if (calleeName === 'useReducer') {
-            return { label: STATE_LABEL, fromParameter: true };
-          }
-          if (callee.type === AST_NODE_TYPES.Identifier && isStateSetter(callee)) {
-            return { label: STATE_LABEL, fromParameter: true };
-          }
-          if (
-            callee.type === AST_NODE_TYPES.MemberExpression &&
-            ITEM_CALLBACK_METHODS.has(calleeName ?? '')
-          ) {
-            const receiver = originOf(callee.object, depth + 1);
-            return receiver === null ? null : { label: receiver.label, fromParameter: true };
-          }
+        const updaterLabel = readUpdaterLabel(call, argument);
+        if (updaterLabel !== null) {
+          return { label: updaterLabel, fromParameter: true };
         }
+        const callee = unwrapExpression(call.callee);
         if (
-          call.arguments[1] === fn &&
+          call.arguments[0] === argument &&
           callee.type === AST_NODE_TYPES.MemberExpression &&
-          QUERY_DATA_UPDATERS.has(calleeName ?? '')
+          ITEM_CALLBACK_METHODS.has(readMemberPropertyName(callee) ?? '')
         ) {
-          return { label: QUERY_LABEL, fromParameter: true };
+          const receiver = rawOriginOf(callee.object, depth + 1);
+          return receiver === null ? null : elementOriginOf(receiver);
         }
       }
-      return isNamedReducer(fn) ? { label: STATE_LABEL, fromParameter: true } : null;
+      const namedLabel = readNamedUpdaterLabel(fn);
+      return namedLabel === null ? null : { label: namedLabel, fromParameter: true };
+    };
+
+    const classifyParameter = (
+      fn: TSESTree.Node,
+      name: TSESTree.Node,
+      depth: number,
+    ): { readonly label: string; readonly fromParameter: boolean } | null => {
+      const index = readParameterIndex(fn, name);
+      const param = readParameter(fn, index);
+      const root = classifyParameterRoot(fn, index, depth);
+      const steps = param === undefined ? null : readPatternSteps(param, name);
+      return root === null || steps === null ? null : stepPatternOrigin(root, steps, null);
     };
 
     const classifyDeclarator = (
@@ -300,37 +462,15 @@ export const noReactDataMutationRule = createRule({
       if (declarator.init === null) {
         return null;
       }
-      const init = unwrapExpression(declarator.init);
-      if (init.type === AST_NODE_TYPES.CallExpression) {
-        const calleeName = readCalleeName(init.callee) ?? '';
-        if (STATE_HOOKS.has(calleeName)) {
-          const first =
-            declarator.id.type === AST_NODE_TYPES.ArrayPattern ? declarator.id.elements[0] : null;
-          return first !== null && first !== undefined && contains(first, name)
-            ? { label: STATE_LABEL, fromParameter: false }
-            : null;
-        }
-        if (calleeName === 'useMemo') {
-          return { label: USE_MEMO_LABEL, fromParameter: false };
-        }
-        return QUERY_HOOK_PATTERN.test(calleeName)
-          ? readQueryBinding(declarator.id, name, { fromParameter: false })
-          : null;
-      }
-      const root = readRootIdentifier(init);
-      if (root === null) {
+      const init = declarator.init;
+      if (isRefCurrentPath(init)) {
         return null;
       }
-      const origin = classifyIdentifier(root, depth + 1);
-      if (origin === null || origin.label !== QUERY_RESULT_LABEL) {
-        return origin;
-      }
-      if (init.type === AST_NODE_TYPES.MemberExpression) {
-        return readFirstPropertyName(init) === 'data'
-          ? { label: QUERY_LABEL, fromParameter: origin.fromParameter }
-          : null;
-      }
-      return readQueryBinding(declarator.id, name, origin);
+      const origin = rawOriginOf(init, depth + 1);
+      const steps = readPatternSteps(declarator.id, name);
+      return origin === null || steps === null
+        ? null
+        : stepPatternOrigin(origin, steps, readLastName(init));
     };
 
     const classifyIdentifier = (
@@ -350,21 +490,48 @@ export const noReactDataMutationRule = createRule({
       return null;
     };
 
-    const originOf = (
+    const rawOriginOf = (
       node: TSESTree.Node,
       depth: number,
     ): { readonly label: string; readonly fromParameter: boolean } | null => {
-      const root = readRootIdentifier(node);
-      if (root === null) {
+      if (depth > MAX_TRACE_DEPTH) {
         return null;
       }
-      const origin = classifyIdentifier(root, depth);
-      if (origin === null || origin.label !== QUERY_RESULT_LABEL) {
-        return origin;
+      const target = unwrapExpression(node);
+      if (target.type === AST_NODE_TYPES.Identifier) {
+        return classifyIdentifier(target, depth);
       }
-      return readFirstPropertyName(node) === 'data'
-        ? { label: QUERY_LABEL, fromParameter: origin.fromParameter }
-        : null;
+      if (target.type === AST_NODE_TYPES.MemberExpression) {
+        const object = rawOriginOf(target.object, depth);
+        const key = readMemberKey(target);
+        return object === null || isRefCurrentStep(readLastName(target.object), key)
+          ? null
+          : stepOrigin(object, key);
+      }
+      if (target.type === AST_NODE_TYPES.CallExpression) {
+        return classifyHookCall(target);
+      }
+      if (target.type === AST_NODE_TYPES.LogicalExpression) {
+        return target.operator === '&&'
+          ? rawOriginOf(target.right, depth + 1)
+          : (rawOriginOf(target.left, depth + 1) ?? rawOriginOf(target.right, depth + 1));
+      }
+      if (target.type === AST_NODE_TYPES.ConditionalExpression) {
+        return (
+          rawOriginOf(target.consequent, depth + 1) ?? rawOriginOf(target.alternate, depth + 1)
+        );
+      }
+      return null;
+    };
+
+    const originOf = (
+      node: TSESTree.Node,
+    ): { readonly label: string; readonly fromParameter: boolean } | null => {
+      const origin = rawOriginOf(node, 0);
+      const label = origin === null ? null : reportableLabelOf(origin.label);
+      return origin === null || label === null
+        ? null
+        : { label, fromParameter: origin.fromParameter };
     };
 
     const reportMutation = (
@@ -384,21 +551,53 @@ export const noReactDataMutationRule = createRule({
       if (isRefCurrentPath(target)) {
         return;
       }
-      const origin = originOf(target, 0);
+      const origin = originOf(target);
       if (origin !== null) {
         reportMutation(node, target, method, origin);
       }
     };
 
-    const checkMemberWrite = (node: TSESTree.Node, member: TSESTree.Node, method: string) => {
+    const checkMemberWrite = (
+      node: TSESTree.Node,
+      member: TSESTree.Node,
+      method: string,
+    ): boolean => {
       const target = unwrapExpression(member);
       if (target.type !== AST_NODE_TYPES.MemberExpression || isRefCurrentPath(target)) {
-        return;
+        return false;
       }
-      const origin = originOf(target.object, 0);
-      if (origin?.fromParameter === true) {
-        reportMutation(node, target.object, method, origin);
+      const origin = originOf(target.object);
+      if (origin?.fromParameter !== true) {
+        return false;
       }
+      reportMutation(node, target.object, method, origin);
+      return true;
+    };
+
+    const checkAssignmentTarget = (node: TSESTree.Node, left: TSESTree.Node): boolean => {
+      const target = unwrapExpression(left);
+      if (target.type === AST_NODE_TYPES.MemberExpression) {
+        return checkMemberWrite(node, target, '代入');
+      }
+      if (target.type === AST_NODE_TYPES.ArrayPattern) {
+        return target.elements.some(
+          (element) => element !== null && checkAssignmentTarget(node, element),
+        );
+      }
+      if (target.type === AST_NODE_TYPES.ObjectPattern) {
+        return target.properties.some((property) =>
+          checkAssignmentTarget(
+            node,
+            property.type === AST_NODE_TYPES.Property ? property.value : property.argument,
+          ),
+        );
+      }
+      if (target.type === AST_NODE_TYPES.RestElement) {
+        return checkAssignmentTarget(node, target.argument);
+      }
+      return (
+        target.type === AST_NODE_TYPES.AssignmentPattern && checkAssignmentTarget(node, target.left)
+      );
     };
 
     return {
@@ -460,7 +659,7 @@ export const noReactDataMutationRule = createRule({
         }
       },
       AssignmentExpression(node) {
-        checkMemberWrite(node, node.left, '代入');
+        checkAssignmentTarget(node, node.left);
       },
       UpdateExpression(node) {
         checkMemberWrite(node, node.argument, `${node.operator}`);
