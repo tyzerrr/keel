@@ -123,7 +123,7 @@ describe('runCli', () => {
       exec: fakeExec,
     });
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     expect(exitCode).toBe(0);
     expect(stderr).toBe('');
     const parsed = LintReportSchema.safeParse(JSON.parse(stdout));
@@ -164,7 +164,7 @@ describe('runCli', () => {
       exec: fakeExec,
     });
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     expect(exitCode).toBe(1);
     const parsed = LintReportSchema.safeParse(JSON.parse(stdout));
     expect(parsed.success).toBe(true);
@@ -204,7 +204,7 @@ describe('runCli', () => {
       exec: fakeExec,
     });
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     expect(exitCode).toBe(1);
     expect(stderr).toBe('');
     const parsed = VerifyReportSchema.safeParse(JSON.parse(stdout));
@@ -252,7 +252,7 @@ export const Route = createFileRoute('/invoices')({
       },
     );
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     expect(exitCode).toBe(0);
     expect(stderr).toBe('');
     const parsed = FeatureMapSchema.safeParse(JSON.parse(stdout));
@@ -273,7 +273,7 @@ export const Route = createFileRoute('/invoices')({
 
     const result = await runCli(['featuremap', '--json', '--cwd', cwd], io);
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     const { stdout, stderr, exitCode } = read();
     expect(exitCode).toBe(1);
     expect(stderr).toBe('');
@@ -295,7 +295,7 @@ export const Route = createFileRoute('/invoices')({
       io,
     );
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     const { stdout, stderr, exitCode } = read();
     expect(exitCode).toBe(1);
     expect(stderr).toBe('');
@@ -313,7 +313,7 @@ export const Route = createFileRoute('/invoices')({
 
     const result = await runCli(['featuremap', '--no-json', '--cwd', cwd], io);
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     const { stdout, exitCode } = read();
     expect(exitCode).toBe(0);
     expect(stdout).toBe('[keel featuremap] features=0 apis=0\n');
@@ -326,7 +326,7 @@ export const Route = createFileRoute('/invoices')({
 
     const result = await runCli(['featuremap', '--no-json', '--cwd', cwd], io);
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     const { stdout, stderr, exitCode } = read();
     expect(exitCode).toBe(1);
     expect(stdout).toBe('');
@@ -354,7 +354,7 @@ export const Route = createFileRoute('/invoices')({
 
       expect(rawStdout).not.toHaveBeenCalled();
       expect(rawLog).not.toHaveBeenCalled();
-      expect(result.isOk()).toBe(true);
+      expect(result._unsafeUnwrap()).toBeUndefined();
       expect(calls).toHaveLength(0);
       const { stdout, stderr, exitCode } = read();
       expect(exitCode).toBe(1);
@@ -389,7 +389,7 @@ export const Route = createFileRoute('/invoices')({
 
       const result = await runCli([command, '--json', '--cwd', cwd], io);
 
-      expect(result.isOk()).toBe(true);
+      expect(result._unsafeUnwrap()).toBeUndefined();
       expect(calls).toHaveLength(0);
       const { stdout, stderr, exitCode } = read();
       expect(exitCode).toBe(1);
@@ -411,7 +411,7 @@ export const Route = createFileRoute('/invoices')({
     const result = await runCli(['unknown'], io);
 
     expect(rawStdout).not.toHaveBeenCalled();
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     const { stdout, stderr, exitCode } = read();
     expect(exitCode).toBe(1);
     expect(stdout).toBe('');
@@ -433,7 +433,7 @@ export const Route = createFileRoute('/invoices')({
 
       expect(rawStdout).not.toHaveBeenCalled();
       expect(rawLog).not.toHaveBeenCalled();
-      expect(result.isOk()).toBe(true);
+      expect(result._unsafeUnwrap()).toBeUndefined();
       const { stdout, exitCode } = read();
       expect(exitCode).toBe(0);
       expect(stdout).toContain(expected);
@@ -471,7 +471,7 @@ export const Route = createFileRoute('/invoices')({
       exec: fakeExec,
     });
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     expect(exitCode).toBe(1);
     expect(stdout).toContain('[keel lint] FAIL');
     expect(stdout).toContain('biome: PASS');
@@ -494,7 +494,7 @@ export const Route = createFileRoute('/invoices')({
       },
     });
 
-    expect(result.isOk()).toBe(true);
+    expect(result._unsafeUnwrap()).toBeUndefined();
     expect(exitCode).toBe(0);
     expect(stdout).toContain('Usage: keel <lint|verify|featuremap> [options]');
   });
