@@ -1,3 +1,5 @@
+const API_ENTRYPOINT_PATTERN = '^apps/api/src/(app|index|main|qa-main|openapi-check)(\\.type)?\\.ts$';
+
 module.exports = {
   forbidden: [
     {
@@ -13,7 +15,7 @@ module.exports = {
       comment: 'domain layer must not depend on usecase, adapter, or app entrypoints',
       from: { path: '^apps/api/src/domain/' },
       to: {
-        path: '^apps/api/src/(usecase|adapter|__qa)/|^apps/api/src/(app|index|main|qa-main|openapi-check)\\.ts$',
+        path: `^apps/api/src/(usecase|adapter|__qa)/|${API_ENTRYPOINT_PATTERN}`,
       },
     },
     {
@@ -32,7 +34,7 @@ module.exports = {
       comment: 'usecase/interfaces must only depend on domain and other interfaces',
       from: { path: '^apps/api/src/usecase/interfaces/' },
       to: {
-        path: '^apps/api/src/(usecase/(interactors|services|repositories)|adapter|__qa)/|^apps/api/src/(app|index|main|qa-main|openapi-check)\\.ts$',
+        path: `^apps/api/src/(usecase/(interactors|services|repositories)|adapter|__qa)/|${API_ENTRYPOINT_PATTERN}`,
       },
     },
     {
@@ -42,7 +44,7 @@ module.exports = {
         'usecase/interactors must depend only on domain and usecase/interfaces (inject concrete implementations via IContainer)',
       from: { path: '^apps/api/src/usecase/interactors/' },
       to: {
-        path: '^apps/api/src/(adapter|usecase/(interactors|services|repositories)|__qa)/|^apps/api/src/(app|index|main|qa-main|openapi-check)\\.ts$',
+        path: `^apps/api/src/(adapter|usecase/(interactors|services|repositories)|__qa)/|${API_ENTRYPOINT_PATTERN}`,
       },
     },
     {
@@ -51,7 +53,7 @@ module.exports = {
       comment: 'usecase/services must not depend on adapter or usecase/interactors',
       from: { path: '^apps/api/src/usecase/services/' },
       to: {
-        path: '^apps/api/src/(adapter|usecase/interactors|__qa)/|^apps/api/src/(app|index|main|qa-main|openapi-check)\\.ts$',
+        path: `^apps/api/src/(adapter|usecase/interactors|__qa)/|${API_ENTRYPOINT_PATTERN}`,
       },
     },
     {
@@ -60,7 +62,7 @@ module.exports = {
       comment: 'usecase/repositories must not depend on adapter, interactors, or services',
       from: { path: '^apps/api/src/usecase/repositories/' },
       to: {
-        path: '^apps/api/src/(adapter|usecase/(interactors|services)|__qa)/|^apps/api/src/(app|index|main|qa-main|openapi-check)\\.ts$',
+        path: `^apps/api/src/(adapter|usecase/(interactors|services)|__qa)/|${API_ENTRYPOINT_PATTERN}`,
       },
     },
     {

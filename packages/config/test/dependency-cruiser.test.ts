@@ -110,20 +110,51 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     expect(violations).toContain('api-domain-no-outer-layers');
   });
 
-  it('rejects domain and usecase importing main.ts or qa-main.ts entrypoints', async () => {
-    const root = createFixtureProject({
-      'apps/api/src/main.ts': 'export const main = 1;\n',
-      'apps/api/src/qa-main.ts': 'export const qaMain = 1;\n',
-      'apps/api/src/domain/client/client.ts':
-        "import { main } from '../../main.js';\nexport const leaked = main;\n",
-      'apps/api/src/usecase/interactors/client-interactor.ts':
-        "import { qaMain } from '../../qa-main.js';\nexport const leaked = qaMain;\n",
-    });
+  it.each([
+    ['api-domain-no-outer-layers', 'apps/api/src/domain/client/client.ts', '../..'],
+    [
+      'api-usecase-interfaces-only-domain',
+      'apps/api/src/usecase/interfaces/client-port.ts',
+      '../..',
+    ],
+    [
+      'api-usecase-interactors-only-domain-and-interfaces',
+      'apps/api/src/usecase/interactors/client-interactor.ts',
+      '../..',
+    ],
+    [
+      'api-usecase-services-no-adapter-or-interactors',
+      'apps/api/src/usecase/services/client-service.ts',
+      '../..',
+    ],
+    [
+      'api-usecase-repositories-no-adapter-or-upper',
+      'apps/api/src/usecase/repositories/client-repository.ts',
+      '../..',
+    ],
+  ])(
+    'rejects %s importing main.ts, qa-main.ts, main.type.ts, or qa-main.type.ts',
+    async (expectedRule, sourcePath, relToSrc) => {
+      const root = createFixtureProject({
+        'apps/api/src/main.ts': 'export const main = 1;\n',
+        'apps/api/src/qa-main.ts': 'export const qaMain = 1;\n',
+        'apps/api/src/main.type.ts': 'export type MainType = { readonly id: string };\n',
+        'apps/api/src/qa-main.type.ts': 'export type QaMainType = { readonly id: string };\n',
+        [sourcePath]: [
+          `import { main } from '${relToSrc}/main.js';`,
+          `import { qaMain } from '${relToSrc}/qa-main.js';`,
+          `import type { MainType } from '${relToSrc}/main.type.js';`,
+          `import type { QaMainType } from '${relToSrc}/qa-main.type.js';`,
+          'export type Leaked = readonly [MainType, QaMainType];',
+          'export const leaked = [main, qaMain];',
+          '',
+        ].join('\n'),
+      });
 
-    const violations = await runCruise(root, ['apps/api/src']);
-    expect(violations).toContain('api-domain-no-outer-layers');
-    expect(violations).toContain('api-usecase-interactors-only-domain-and-interfaces');
-  });
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations.filter((rule) => rule === expectedRule)).toHaveLength(4);
+    },
+  );
 
   it('rejects domain and usecase core importing HTTP frameworks or ORM libraries', async () => {
     const root = createFixtureProject({
