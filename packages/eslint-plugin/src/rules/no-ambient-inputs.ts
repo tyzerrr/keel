@@ -6,7 +6,7 @@ const EXEMPT_FILE_PATTERNS: readonly RegExp[] = [
   /\.(?:test|spec)\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/,
   /\.config\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/,
   /(?:^|\/)\.dependency-cruiser\.(?:js|cjs|mjs)$/,
-  /(?:^|\/)(?:bin|main)\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/,
+  /(?:^|\/)(?:bin|main|qa-main)\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/,
 ];
 
 const ALLOW_SEGMENT = '[A-Za-z0-9_-][A-Za-z0-9_.-]*';
@@ -104,7 +104,7 @@ export const noAmbientInputsRule = createRule<
     ],
     messages: {
       noAmbientInput:
-        '{{name}} は現在時刻・乱数・環境変数・カレントディレクトリといった暗黙の外部入力を読み取るため、同じ引数でも結果が変わりテストで固定できません。時計 (now: () => Date)・乱数や ID 生成 (newId: () => string)・環境変数 (env)・cwd は関数の引数としてエントリポイント (bin.ts / main.ts) から明示的に渡してください。',
+        '{{name}} は現在時刻・乱数・環境変数・カレントディレクトリといった暗黙の外部入力を読み取るため、同じ引数でも結果が変わりテストで固定できません。時計 (now: () => Date)・乱数や ID 生成 (newId: () => string)・環境変数 (env)・cwd は関数の引数としてエントリポイント (bin.ts / main.ts / qa-main.ts) から明示的に渡してください。',
     },
   },
   create(context, [options]) {

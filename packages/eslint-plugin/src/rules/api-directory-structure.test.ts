@@ -63,9 +63,24 @@ ruleTester.run('api-directory-structure', apiDirectoryStructureRule, {
       code: 'export const x = 1;',
     },
     {
-      name: 'ルートエントリ (app.ts / app.type.ts / index.ts / openapi-check.ts) は許可される',
+      name: 'ルートエントリ (app.ts / app.type.ts / index.ts / main.ts / qa-main.ts / openapi-check.ts) は許可される',
       filename: '/repo/apps/api/src/app.ts',
       code: 'export const x = 1;',
+    },
+    {
+      name: 'main.ts は許可される',
+      filename: '/repo/apps/api/src/main.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: 'qa-main.ts は許可される',
+      filename: '/repo/apps/api/src/qa-main.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: 'qa-main.type.ts は許可される',
+      filename: '/repo/apps/api/src/qa-main.type.ts',
+      code: 'export type X = number;',
     },
     {
       name: 'app.type.ts は許可される',
@@ -151,6 +166,17 @@ ruleTester.run('api-directory-structure', apiDirectoryStructureRule, {
         {
           messageId: 'invalidLocation',
           data: { relPath: 'misc.type.ts' },
+        },
+      ],
+    },
+    {
+      name: 'main / qa-main 以外の *-main.ts は禁止',
+      filename: '/repo/apps/api/src/foo-main.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'foo-main.ts' },
         },
       ],
     },
