@@ -1,0 +1,1226 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { newInternalError } from '@keel/runtime';
+import { err, errAsync, ok, okAsync } from 'neverthrow';
+import { afterEach, describe, expect, it } from 'vitest';
+import { runCli } from './cli.js';
+import type { CliIo } from './cli.type.js';
+import { extractFeatureMap } from './featuremap.js';
+import { FeatureMapCheckReportSchema } from './featuremap.type.js';
+import { runQa } from './qa.js';
+import {
+  ProcessIdSchema,
+  type QaDaemonParams,
+  type QaEnv,
+  type QaExitCode,
+  type QaHealthProbe,
+  type QaKillRequest,
+  QaLockFileSchema,
+  type QaRunDeps,
+  QaRunIdSchema,
+  type QaRunReport,
+  QaRunReportSchema,
+  type QaServiceName,
+} from './qa.type.js';
+import {
+  type CheckResult,
+  CheckResultSchema,
+  type ExecParams,
+  type ExitCode,
+  ExitCodeSchema,
+} from './runner.type.js';
+import { VerifyReportSchema } from './verify.type.js';
+
+const RUN_ID = QaRunIdSchema.parse('qr_20261220_090000_c0ffee');
+const RUN_DIR = `.keel/qa-runs/${RUN_ID}`;
+const ALL_PHASES = [
+  'PREFLIGHT',
+  'DB_PREPARE',
+  'SCHEMA_PUSH',
+  'WEB_BUILD',
+  'APP_BOOT',
+  'READINESS',
+  'LIST',
+  'TEST',
+  'GUARD',
+  'COLLECT',
+  'TEARDOWN',
+];
+const QA_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+const T1 = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] 請求書を作成できる';
+const T2 = '[QA-invoice.create-B02][B2B:tax-floor] 税額を切り捨てる @pending:A3';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  tempDirs.splice(0).forEach((dir) => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+const createProject = (config?: unknown): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'keel-qa-run-'));
+  tempDirs.push(dir);
+  if (config !== undefined) {
+    writeFileSync(join(dir, 'keel.config.json'), JSON.stringify(config));
+  }
+  return dir;
+};
+
+const writeKeelE2ePackage = (
+  root: string,
+  manifest: unknown = {
+    name: '@keel/e2e',
+    type: 'module',
+    exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+  },
+): string => {
+  const packageDir = join(root, 'node_modules', '@keel', 'e2e');
+  mkdirSync(join(packageDir, 'dist'), { recursive: true });
+  writeFileSync(join(packageDir, 'package.json'), JSON.stringify(manifest));
+  writeFileSync(
+    join(packageDir, 'dist', 'index.js'),
+    'export const newKeelQaPlaywrightConfig = (options) => options;\n',
+  );
+  return pathToFileURL(realpathSync(join(packageDir, 'dist', 'index.js'))).href;
+};
+
+type FakeTest = {
+  readonly title: string;
+  readonly expectedStatus?: string;
+  readonly status?: string;
+  readonly annotations?: readonly { readonly type: string }[];
+  readonly results?: readonly unknown[];
+};
+
+const newPlaywrightJson = (cwd: string, tests: readonly FakeTest[]): string =>
+  JSON.stringify({
+    config: { rootDir: join(cwd, 'e2e') },
+    suites: [
+      {
+        title: 'qa/invoice.qa.spec.ts',
+        specs: tests.map((test, index) => ({
+          title: test.title,
+          file: 'qa/invoice.qa.spec.ts',
+          line: 10 + index,
+          tags: [],
+          tests: [
+            {
+              expectedStatus: test.expectedStatus ?? 'passed',
+              ...(test.status === undefined ? {} : { status: test.status }),
+              annotations: test.annotations ?? [],
+              results: test.results ?? [],
+            },
+          ],
+        })),
+        suites: [],
+      },
+    ],
+    errors: [],
+  });
+
+const passed = { status: 'passed', errors: [], attachments: [] };
+const failed = { status: 'failed', errors: [{ message: 'expect(received).toBe(expected)' }] };
+
+type StepOverride = {
+  readonly exitCode?: number;
+  readonly stdout?: string;
+  readonly stderr?: string;
+};
+
+type WorldOptions = {
+  readonly config?: unknown;
+  readonly env?: QaEnv;
+  readonly steps?: Readonly<Record<string, StepOverride>>;
+  readonly listTests?: readonly FakeTest[];
+  readonly runTests?: readonly FakeTest[];
+  readonly busyPorts?: readonly number[];
+  readonly health?: (url: string) => QaHealthProbe;
+  readonly spawnFails?: QaServiceName;
+  readonly crash?: QaServiceName;
+  readonly stubborn?: boolean;
+  readonly alivePids?: readonly number[];
+  readonly interruptOn?: string;
+};
+
+type FakeDaemon = {
+  readonly params: QaDaemonParams;
+  readonly pid: number;
+  exitCode: ExitCode | null;
+};
+
+type World = {
+  readonly cwd: string;
+  readonly calls: ExecParams[];
+  readonly daemons: FakeDaemon[];
+  readonly kills: QaKillRequest[];
+  readonly portChecks: number[];
+  readonly lockSnapshots: unknown[];
+  readonly deps: QaRunDeps;
+};
+
+const newCheckResult = (name: string, override: StepOverride): CheckResult => {
+  const exitCode = override.exitCode ?? 0;
+  return CheckResultSchema.parse({
+    status: exitCode === 0 ? 'passed' : 'failed',
+    ok: exitCode === 0,
+    name,
+    durationMs: 5,
+    exitCode,
+    stdout: override.stdout ?? '',
+    stderr: override.stderr ?? '',
+  });
+};
+
+const readGitSubcommand = (args: readonly string[]): string =>
+  args.find((arg) => !arg.startsWith('-') && !arg.includes('=')) ?? '';
+
+const stepKey = (params: ExecParams): string =>
+  params.name === 'git' ? `git:${readGitSubcommand(params.args)}` : params.name;
+
+const createWorld = (options: WorldOptions = {}): World => {
+  const cwd = createProject(options.config);
+  writeKeelE2ePackage(cwd);
+  const calls: ExecParams[] = [];
+  const daemons: FakeDaemon[] = [];
+  const kills: QaKillRequest[] = [];
+  const portChecks: number[] = [];
+  const lockSnapshots: unknown[] = [];
+  const alive = new Set(options.alivePids ?? []);
+  let clock = 0;
+  let interrupted = false;
+  const lockPath = join(cwd, '.keel', 'qa.lock');
+
+  const outputs: Readonly<Record<string, StepOverride>> = {
+    'git-rev-parse': { stdout: '9c31a2f0000000000000000000000000000000ab' },
+    'playwright-list': {
+      stdout: newPlaywrightJson(cwd, options.listTests ?? [{ title: T1 }, { title: T2 }]),
+    },
+    'playwright-test': {
+      stdout: newPlaywrightJson(
+        cwd,
+        options.runTests ?? [
+          { title: T1, status: 'expected', results: [passed] },
+          { title: T2, status: 'expected', results: [passed] },
+        ],
+      ),
+    },
+    'docker-compose-ps': { stdout: 'postgres\n' },
+    ...options.steps,
+  };
+
+  const deps: QaRunDeps = {
+    now: () => clock,
+    newRunId: () => RUN_ID,
+    env: options.env ?? {},
+    exec: (params) => {
+      calls.push(params);
+      clock += 5;
+      if (options.interruptOn === params.name) {
+        interrupted = true;
+      }
+      return okAsync(newCheckResult(params.name, outputs[stepKey(params)] ?? {}));
+    },
+    checkPortAvailable: (port) => {
+      portChecks.push(port);
+      return okAsync(!(options.busyPorts ?? []).includes(port));
+    },
+    spawnDaemon: (params) => {
+      if (options.spawnFails === params.name) {
+        return err(newInternalError(new Error(`spawn ${params.name} ENOENT`)));
+      }
+      const daemon: FakeDaemon = {
+        params,
+        pid: params.name === 'api' ? 9101 : 9102,
+        exitCode: options.crash === params.name ? ExitCodeSchema.parse(1) : null,
+      };
+      daemons.push(daemon);
+      return ok({
+        name: params.name,
+        pid: ProcessIdSchema.parse(daemon.pid),
+        logPath: params.logPath,
+        exitCode: () => daemon.exitCode,
+      });
+    },
+    probeHealth: (url) => {
+      if (existsSync(lockPath)) {
+        lockSnapshots.push(JSON.parse(readFileSync(lockPath, 'utf8')));
+      }
+      if (options.interruptOn === 'READINESS') {
+        interrupted = true;
+      }
+      return okAsync(options.health?.(url) ?? { status: 200, runId: RUN_ID });
+    },
+    currentPid: () => ProcessIdSchema.parse(4242),
+    isProcessAlive: (pid) => alive.has(pid),
+    killProcessGroup: (request) => {
+      kills.push(request);
+      const daemon = daemons.find((candidate) => candidate.pid === request.pgid);
+      if (daemon !== undefined && (request.signal === 'SIGKILL' || options.stubborn !== true)) {
+        daemon.exitCode = ExitCodeSchema.parse(request.signal === 'SIGKILL' ? 137 : 143);
+      }
+    },
+    sleep: (durationMs) => {
+      clock += durationMs;
+      return okAsync(undefined);
+    },
+    isInterrupted: () => interrupted,
+  };
+  return { cwd, calls, daemons, kills, portChecks, lockSnapshots, deps };
+};
+
+const run = async (
+  world: World,
+  options: { readonly qaSha?: string; readonly spec?: string; readonly grep?: string } = {},
+): Promise<QaRunReport> =>
+  QaRunReportSchema.parse(
+    (await runQa({ cwd: world.cwd, ...options }, world.deps))._unsafeUnwrap(),
+  );
+
+const phaseNames = (report: QaRunReport): readonly string[] =>
+  report.phases.map((phase) => phase.name);
+
+const failedPhases = (report: QaRunReport): readonly string[] =>
+  report.phases.filter((phase) => !phase.ok).map((phase) => phase.name);
+
+const envOf = (args: readonly string[]): Readonly<Record<string, string>> =>
+  Object.fromEntries(
+    args
+      .filter((arg) => /^[A-Z_]+=/.test(arg))
+      .map((arg) => [arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]),
+  );
+
+const callNamed = (world: World, name: string): ExecParams | undefined =>
+  world.calls.find((call) => call.name === name);
+
+const expectCollectAndTeardown = (world: World, report: QaRunReport): void => {
+  expect(phaseNames(report).slice(-2)).toEqual(['COLLECT', 'TEARDOWN']);
+  expect(report.phases.slice(-2).map((phase) => phase.ok)).toEqual([true, true]);
+  expect(report.teardown).toEqual({ ok: true });
+  expect(world.daemons.filter((daemon) => daemon.exitCode === null)).toEqual([]);
+  expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+};
+
+describe('runQa の正常系ライフサイクル', () => {
+  it('11 フェーズを順に実行し keel.qa.run/v1 を返して TEARDOWN でサービス停止とロック解放を行う', async () => {
+    const world = createWorld({
+      env: { DATABASE_URL: 'postgresql://keel:s3cret@127.0.0.1:5439/poc_invoice' },
+    });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      schema: 'keel.qa.run/v1',
+      command: 'keel qa run',
+      ok: true,
+      exitCode: 0,
+      category: 'ok',
+      runId: RUN_ID,
+      git: { sha: '9c31a2f0000000000000000000000000000000ab', dirty: false },
+      env: {
+        webUrl: 'http://127.0.0.1:4173',
+        apiUrl: 'http://127.0.0.1:3101',
+        databaseUrl: 'postgresql://***@127.0.0.1:5439/keel_qa',
+      },
+      guard: {
+        ok: true,
+        qaSha: null,
+        protectedDiff: [],
+        executedEqualsListed: true,
+        allExpectedPassed: true,
+        skipped: 0,
+      },
+      tests: { listed: 2, executed: 2, passed: 2, failed: 0, skipped: 0, pending: ['A3'] },
+      error: null,
+      teardown: { ok: true },
+    });
+    expect(phaseNames(report)).toEqual(ALL_PHASES);
+    expect(failedPhases(report)).toEqual([]);
+    expect(world.calls.map((call) => call.name)).toEqual([
+      'git-rev-parse',
+      'git-status',
+      'docker-compose-up',
+      'docker-compose-ps',
+      'db-recreate',
+      'db-recreate',
+      'schema-push',
+      'web-build',
+      'playwright-list',
+      'playwright-test',
+    ]);
+    expectCollectAndTeardown(world, report);
+    expect(world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9102, signal: 'SIGTERM' },
+    ]);
+    expect(world.lockSnapshots[0]).toEqual(
+      QaLockFileSchema.parse({
+        pid: 4242,
+        pgids: [9101, 9102],
+        runId: RUN_ID,
+        acquiredAt: '1970-01-01T00:00:00.010Z',
+      }),
+    );
+    expect(existsSync(join(world.cwd, RUN_DIR, 'report.json'))).toBe(true);
+  });
+
+  it('keel_qa 専用 DB を再作成し、QA 用の環境変数でスキーマ反映・ビルド・起動する', async () => {
+    const world = createWorld({
+      env: { DATABASE_URL: 'postgresql://keel:s3cret@127.0.0.1:5439/poc_invoice', PATH: '/bin' },
+    });
+    await run(world);
+
+    expect(callNamed(world, 'docker-compose-up')?.args).toEqual(['compose', 'up', '-d', '--wait']);
+    expect(
+      world.calls.filter((call) => call.name === 'db-recreate').map((call) => call.args.at(-1)),
+    ).toEqual(['DROP DATABASE IF EXISTS keel_qa WITH (FORCE)', 'CREATE DATABASE keel_qa']);
+    expect(callNamed(world, 'db-recreate')?.args.slice(0, 8)).toEqual([
+      'compose',
+      'exec',
+      '-T',
+      'postgres',
+      'psql',
+      '-U',
+      'keel',
+      '-d',
+    ]);
+    const schemaPush = callNamed(world, 'schema-push');
+    expect(schemaPush?.command).toBe('env');
+    expect(envOf(schemaPush?.args ?? [])).toMatchObject({
+      DATABASE_URL: 'postgresql://keel:s3cret@127.0.0.1:5439/keel_qa',
+      KEEL_ENV: 'qa',
+      KEEL_QA_RUN_ID: RUN_ID,
+    });
+    expect(schemaPush?.args.slice(-5)).toEqual(['pnpm', '--dir', 'apps/api', 'run', 'db:push']);
+    expect(callNamed(world, 'web-build')?.args.slice(-5)).toEqual([
+      'pnpm',
+      '--dir',
+      'apps/web',
+      'run',
+      'build',
+    ]);
+
+    const [api, web] = world.daemons;
+    expect(api?.params).toMatchObject({
+      name: 'api',
+      command: 'pnpm',
+      args: ['--dir', 'apps/api', 'run', 'qa:start'],
+      env: {
+        PATH: '/bin',
+        KEEL_ENV: 'qa',
+        TZ: 'UTC',
+        DATABASE_URL: 'postgresql://keel:s3cret@127.0.0.1:5439/keel_qa',
+        KEEL_QA_RUN_ID: RUN_ID,
+        HOST: '127.0.0.1',
+        PORT: '3101',
+      },
+    });
+    expect(api?.params.logPath).toBe(join(world.cwd, RUN_DIR, 'api.log'));
+    expect(web?.params).toMatchObject({
+      name: 'web',
+      args: [
+        '--dir',
+        'apps/web',
+        'exec',
+        'vite',
+        'preview',
+        '--host',
+        '127.0.0.1',
+        '--port',
+        '4173',
+        '--strictPort',
+      ],
+      env: { KEEL_ENV: 'qa', KEEL_API_URL: 'http://127.0.0.1:3101', KEEL_QA_RUN_ID: RUN_ID },
+    });
+  });
+
+  it('keel 固有 Playwright 設定を生成し LIST と TEST を JSON レポーターで実行する', async () => {
+    const world = createWorld();
+    await run(world, { spec: 'e2e/qa/invoice.qa.spec.ts:10', grep: 'QA-invoice' });
+
+    const configPath = join(world.cwd, RUN_DIR, 'playwright.qa.config.mjs');
+    const config = readFileSync(configPath, 'utf8');
+    expect(config).toContain(
+      `import { newKeelQaPlaywrightConfig } from ${JSON.stringify(
+        pathToFileURL(realpathSync(join(world.cwd, 'node_modules/@keel/e2e/dist/index.js'))).href,
+      )};`,
+    );
+    expect(config).toContain('baseUrl: "http://127.0.0.1:4173"');
+    expect(config).toContain(`testDir: ${JSON.stringify(join(world.cwd, 'e2e'))}`);
+    const listCall = callNamed(world, 'playwright-list');
+    const testCall = callNamed(world, 'playwright-test');
+    expect(envOf(listCall?.args ?? [])).toMatchObject({
+      KEEL_ENV: 'qa',
+      KEEL_WEB_URL: 'http://127.0.0.1:4173',
+      KEEL_QA_RUN_ID: RUN_ID,
+    });
+    expect(listCall?.args.slice(-10)).toEqual([
+      'exec',
+      'playwright',
+      'test',
+      '--config',
+      configPath,
+      '--list',
+      '--reporter=json',
+      'e2e/qa/invoice.qa.spec.ts:10',
+      '--grep',
+      'QA-invoice',
+    ]);
+    expect(testCall?.args.some((arg) => arg === '--list')).toBe(false);
+    expect(testCall?.args.slice(-4)).toEqual([
+      '--reporter=json',
+      'e2e/qa/invoice.qa.spec.ts:10',
+      '--grep',
+      'QA-invoice',
+    ]);
+  });
+
+  it('@keel/e2e は <cwd>/node_modules から file URL で解決し .keel/ 配下の偽物や bare specifier を使わない', async () => {
+    const world = createWorld();
+    const expectedUrl = pathToFileURL(
+      realpathSync(join(world.cwd, 'node_modules', '@keel', 'e2e', 'dist', 'index.js')),
+    ).href;
+    writeKeelE2ePackage(join(world.cwd, '.keel'));
+    const report = await run(world);
+
+    const config = readFileSync(join(world.cwd, RUN_DIR, 'playwright.qa.config.mjs'), 'utf8');
+    expect(report.ok).toBe(true);
+    expect(config).toContain(`from ${JSON.stringify(expectedUrl)};`);
+    expect(config).not.toContain("'@keel/e2e'");
+    expect(config).not.toContain('"@keel/e2e"');
+    expect(config).not.toContain('.keel/node_modules');
+  });
+
+  it.each([
+    [{ name: '@keel/e2e', exports: { '.': './dist/index.js' } }],
+    [{ name: '@keel/e2e', exports: './dist/index.js' }],
+    [{ name: '@keel/e2e', main: './dist/index.js' }],
+  ])('@keel/e2e の ESM エントリを exports / main から解決する: %o', async (manifest) => {
+    const world = createWorld();
+    const expectedUrl = writeKeelE2ePackage(world.cwd, manifest);
+    await run(world);
+
+    expect(readFileSync(join(world.cwd, RUN_DIR, 'playwright.qa.config.mjs'), 'utf8')).toContain(
+      `from ${JSON.stringify(expectedUrl)};`,
+    );
+  });
+
+  it.each([
+    ['パッケージが無い', (cwd: string) => rmSync(join(cwd, 'node_modules'), { recursive: true })],
+    [
+      'エントリファイルが無い',
+      (cwd: string) => rmSync(join(cwd, 'node_modules', '@keel', 'e2e', 'dist', 'index.js')),
+    ],
+    [
+      'ESM エントリが宣言されていない',
+      (cwd: string) =>
+        writeFileSync(
+          join(cwd, 'node_modules', '@keel', 'e2e', 'package.json'),
+          JSON.stringify({ name: '@keel/e2e' }),
+        ),
+    ],
+  ])(
+    '<cwd>/node_modules/@keel/e2e の%sなら LIST で exit 3 に倒す',
+    async (_label, breakPackage) => {
+      const world = createWorld();
+      breakPackage(world.cwd);
+      writeKeelE2ePackage(join(world.cwd, '.keel'));
+      const report = await run(world);
+
+      expect(report).toMatchObject({
+        ok: false,
+        exitCode: 3,
+        category: 'infra_error',
+        error: { phase: 'LIST', code: 'playwright_list_failed' },
+      });
+      expect(failedPhases(report)).toEqual(['LIST']);
+      expect(callNamed(world, 'playwright-list')).toBeUndefined();
+      expect(callNamed(world, 'playwright-test')).toBeUndefined();
+      expectCollectAndTeardown(world, report);
+    },
+  );
+
+  it('keel.config.json の qa.apiPort / qa.webPort を使う', async () => {
+    const world = createWorld({ config: { qa: { apiPort: 3201, webPort: 4273 } } });
+    const report = await run(world);
+
+    expect(report.env).toMatchObject({
+      webUrl: 'http://127.0.0.1:4273',
+      apiUrl: 'http://127.0.0.1:3201',
+    });
+    expect(world.portChecks).toEqual([3201, 4273]);
+    expect(world.daemons[0]?.params.env.PORT).toBe('3201');
+    expect(world.daemons[1]?.params.args.slice(-2)).toEqual(['4273', '--strictPort']);
+    expect(world.daemons[1]?.params.env.KEEL_API_URL).toBe('http://127.0.0.1:3201');
+  });
+});
+
+describe('runQa の PREFLIGHT 失敗', () => {
+  it('--qa-sha と --spec の併用は exit 2 でロックも作らずに COLLECT / TEARDOWN を経由する', async () => {
+    const world = createWorld();
+    const report = await run(world, { qaSha: QA_SHA, spec: 'e2e/qa/a.spec.ts' });
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      category: 'usage_error',
+      error: { phase: 'PREFLIGHT', code: 'qa_sha_subset_forbidden' },
+    });
+    expect(phaseNames(report)).toEqual(['PREFLIGHT', 'COLLECT', 'TEARDOWN']);
+    expect(existsSync(join(world.cwd, '.keel'))).toBe(false);
+    expect(world.calls).toEqual([]);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('存在しない --cwd は exit 2 (cwd_invalid)', async () => {
+    const world = createWorld();
+    const report = QaRunReportSchema.parse(
+      (await runQa({ cwd: join(world.cwd, 'missing') }, world.deps))._unsafeUnwrap(),
+    );
+    expect(report).toMatchObject({ exitCode: 2, error: { code: 'cwd_invalid' } });
+  });
+
+  it('不正な keel.config.json は exit 2 (config_invalid)', async () => {
+    const world = createWorld({ config: { qa: { apiPort: 'x' } } });
+    expect(await run(world)).toMatchObject({
+      exitCode: 2,
+      category: 'usage_error',
+      error: { code: 'config_invalid' },
+    });
+  });
+
+  it('生存中の PID が持つロックは exit 5 で既存ロックに触れない', async () => {
+    const world = createWorld({ alivePids: [777] });
+    const content = JSON.stringify({
+      pid: 777,
+      pgids: [],
+      runId: 'qr_20261220_080000_aaaa',
+      acquiredAt: '2026-12-20T08:00:00.000Z',
+    });
+    mkdirSync(join(world.cwd, '.keel'));
+    writeFileSync(join(world.cwd, '.keel', 'qa.lock'), content);
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 5,
+      category: 'lock_unavailable',
+      error: { phase: 'PREFLIGHT', code: 'lane_busy' },
+      teardown: { ok: true },
+    });
+    expect(phaseNames(report)).toEqual(['PREFLIGHT', 'COLLECT', 'TEARDOWN']);
+    expect(readFileSync(join(world.cwd, '.keel', 'qa.lock'), 'utf8')).toBe(content);
+  });
+
+  it('--qa-sha が HEAD の祖先でなければ exit 6 でロックを解放する', async () => {
+    const world = createWorld({ steps: { 'git:merge-base': { exitCode: 1 } } });
+    const report = await run(world, { qaSha: QA_SHA });
+
+    expect(report).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      error: { phase: 'PREFLIGHT', code: 'qa_sha_not_ancestor' },
+      guard: { ok: false, qaSha: QA_SHA },
+    });
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('保護パスの改ざんは protectedDiff 付きで exit 6', async () => {
+    const world = createWorld({
+      steps: { 'git:diff': { stdout: 'e2e/qa/invoice.qa.spec.ts\n' } },
+    });
+    const report = await run(world, { qaSha: QA_SHA });
+    expect(report).toMatchObject({
+      exitCode: 6,
+      error: { code: 'protected_e2e_modified' },
+      guard: { ok: false, protectedDiff: ['e2e/qa/invoice.qa.spec.ts'] },
+    });
+  });
+
+  it('QA ポート使用中は exit 3 (port_in_use) でロックを解放する', async () => {
+    const world = createWorld({ busyPorts: [4173] });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 3,
+      category: 'infra_error',
+      error: { phase: 'PREFLIGHT', code: 'port_in_use' },
+    });
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('qa.backend: nix は暗黙フォールバックせず exit 3', async () => {
+    const world = createWorld({ config: { qa: { backend: 'nix' } } });
+    expect(await run(world)).toMatchObject({
+      exitCode: 3,
+      category: 'infra_error',
+      error: { code: 'backend_unsupported' },
+    });
+    expect(world.calls).toEqual([]);
+  });
+});
+
+describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず実行する', () => {
+  it('DB_PREPARE の docker compose 失敗は exit 3', async () => {
+    const world = createWorld({
+      steps: { 'docker-compose-up': { exitCode: 1, stderr: 'no daemon' } },
+    });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 3,
+      category: 'infra_error',
+      error: { phase: 'DB_PREPARE', code: 'docker_unavailable' },
+    });
+    expect(failedPhases(report)).toEqual(['DB_PREPARE']);
+    expect(phaseNames(report)).toEqual(['PREFLIGHT', 'DB_PREPARE', 'COLLECT', 'TEARDOWN']);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('keel_qa の再作成失敗は exit 3 (db_recreate_failed)', async () => {
+    const world = createWorld({ steps: { 'db-recreate': { exitCode: 3 } } });
+    expect(await run(world)).toMatchObject({
+      exitCode: 3,
+      error: { phase: 'DB_PREPARE', code: 'db_recreate_failed' },
+    });
+  });
+
+  it('SCHEMA_PUSH 失敗は exit 4 でログパスを返す', async () => {
+    const world = createWorld({
+      steps: { 'schema-push': { exitCode: 1, stderr: 'drizzle error' } },
+    });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 4,
+      category: 'app_setup_error',
+      error: {
+        phase: 'SCHEMA_PUSH',
+        code: 'schema_push_failed',
+        logPath: `${RUN_DIR}/schema-push.log`,
+      },
+    });
+    expect(readFileSync(join(world.cwd, RUN_DIR, 'schema-push.log'), 'utf8')).toContain(
+      'drizzle error',
+    );
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('WEB_BUILD 失敗は exit 4', async () => {
+    const world = createWorld({ steps: { 'web-build': { exitCode: 2 } } });
+    const report = await run(world);
+    expect(report).toMatchObject({
+      exitCode: 4,
+      error: { phase: 'WEB_BUILD', code: 'web_build_failed' },
+    });
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('APP_BOOT の起動失敗は exit 4 で起動済みの API を停止する', async () => {
+    const world = createWorld({ spawnFails: 'web' });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 4,
+      error: { phase: 'APP_BOOT', code: 'app_boot_failed' },
+    });
+    expect(world.kills).toEqual([{ pgid: 9101, signal: 'SIGTERM' }]);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('READINESS が別の runId をエコーしたら exit 4', async () => {
+    const world = createWorld({
+      health: (url) => ({
+        status: 200,
+        runId: url.includes('4173') ? 'qr_20200101_000000_dead' : RUN_ID,
+      }),
+    });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 4,
+      category: 'app_setup_error',
+      error: { phase: 'READINESS', code: 'app_boot_failed' },
+    });
+    expect(report.error?.message).toContain('qr_20200101_000000_dead');
+    expect(world.kills.map((kill) => kill.signal)).toEqual(['SIGTERM', 'SIGTERM']);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('READINESS のタイムアウトは exit 4 (readiness_timeout)', async () => {
+    const world = createWorld({ health: () => ({ status: 503, runId: null }) });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 4,
+      error: { phase: 'READINESS', code: 'readiness_timeout', logPath: `${RUN_DIR}/api.log` },
+    });
+    expect(
+      report.phases.find((phase) => phase.name === 'READINESS')?.durationMs,
+    ).toBeGreaterThanOrEqual(60_000);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('daemon の早期クラッシュは exit 4 (daemon_crashed)', async () => {
+    const world = createWorld({ crash: 'api' });
+    expect(await run(world)).toMatchObject({
+      exitCode: 4,
+      error: { phase: 'READINESS', code: 'daemon_crashed', logPath: `${RUN_DIR}/api.log` },
+    });
+  });
+
+  it('TEST 失敗は exit 1 で GUARD まで実行し構造化 failures を返す', async () => {
+    const world = createWorld({
+      runTests: [
+        { title: T1, status: 'expected', results: [passed] },
+        { title: T2, status: 'unexpected', results: [failed] },
+      ],
+    });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 1,
+      category: 'check_failed',
+      error: { phase: 'TEST', code: 'test_failed', logPath: `${RUN_DIR}/playwright-test.log` },
+      guard: { ok: true, executedEqualsListed: true, allExpectedPassed: true },
+      tests: {
+        failed: 1,
+        failedIds: ['QA-invoice.create-B02'],
+        failures: [
+          {
+            testId: 'QA-invoice.create-B02',
+            oracle: 'B2B:tax-floor',
+            file: 'e2e/qa/invoice.qa.spec.ts',
+            line: 11,
+            kind: 'assertion_failed',
+            reproduce: 'keel qa run --spec e2e/qa/invoice.qa.spec.ts:11',
+          },
+        ],
+      },
+    });
+    expect(failedPhases(report)).toEqual(['TEST']);
+    expect(phaseNames(report)).toEqual(ALL_PHASES);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('TEST 失敗と GUARD 違反が重なると exit 6 が優先する', async () => {
+    const world = createWorld({
+      runTests: [
+        { title: T1, status: 'unexpected', results: [failed] },
+        {
+          title: T2,
+          status: 'skipped',
+          annotations: [{ type: 'skip' }],
+          results: [{ status: 'skipped' }],
+        },
+      ],
+    });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      error: { phase: 'GUARD', code: 'post_run_guard_failed' },
+      guard: { ok: false, executedEqualsListed: false, skipped: 1 },
+      tests: { failed: 1, skipped: 1 },
+    });
+    expect(failedPhases(report)).toEqual(['TEST', 'GUARD']);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('expectedStatus: failed (test.fail) は全件 passed でも exit 6', async () => {
+    const world = createWorld({
+      runTests: [
+        { title: T1, status: 'expected', results: [passed] },
+        {
+          title: T2,
+          expectedStatus: 'failed',
+          status: 'expected',
+          annotations: [{ type: 'fail' }],
+          results: [failed],
+        },
+      ],
+    });
+    expect(await run(world)).toMatchObject({
+      exitCode: 6,
+      error: { code: 'post_run_guard_failed' },
+      guard: { allExpectedPassed: false },
+    });
+  });
+
+  it('READINESS 中の中断は exit 130 で以降をスキップし TEARDOWN 後に返す', async () => {
+    const world = createWorld({ interruptOn: 'READINESS' });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 130,
+      category: 'interrupted',
+      error: { code: 'interrupted' },
+    });
+    expect(phaseNames(report)).toEqual([
+      'PREFLIGHT',
+      'DB_PREPARE',
+      'SCHEMA_PUSH',
+      'WEB_BUILD',
+      'APP_BOOT',
+      'READINESS',
+      'COLLECT',
+      'TEARDOWN',
+    ]);
+    expect(world.calls.some((call) => call.name === 'playwright-list')).toBe(false);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('TEST 失敗中の中断は exit 130 が exit 1 より優先する', async () => {
+    const world = createWorld({
+      interruptOn: 'playwright-test',
+      runTests: [
+        { title: T1, status: 'unexpected', results: [failed] },
+        { title: T2, status: 'expected', results: [passed] },
+      ],
+    });
+    expect(await run(world)).toMatchObject({ exitCode: 130, category: 'interrupted' });
+  });
+
+  it('SIGTERM に応答しない daemon は猶予後に SIGKILL する', async () => {
+    const world = createWorld({ stubborn: true });
+    const report = await run(world);
+
+    expect(report).toMatchObject({ exitCode: 0, teardown: { ok: true } });
+    expect(world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9102, signal: 'SIGTERM' },
+      { pgid: 9101, signal: 'SIGKILL' },
+      { pgid: 9102, signal: 'SIGKILL' },
+    ]);
+    expect(report.phases.find((phase) => phase.name === 'TEARDOWN')?.durationMs).toBe(5_000);
+  });
+});
+
+type CapturedIo = {
+  readonly io: CliIo;
+  readonly stdout: () => string;
+  readonly stderr: () => string;
+  readonly exitCodes: ExitCode[];
+};
+
+const newCapturedIo = (extra: Partial<CliIo> = {}): CapturedIo => {
+  const stdoutChunks: string[] = [];
+  const stderrChunks: string[] = [];
+  const exitCodes: ExitCode[] = [];
+  return {
+    io: {
+      stdout: (text) => {
+        stdoutChunks.push(text);
+      },
+      stderr: (text) => {
+        stderrChunks.push(text);
+      },
+      setExitCode: (code) => {
+        exitCodes.push(code);
+      },
+      ...extra,
+    },
+    stdout: () => stdoutChunks.join(''),
+    stderr: () => stderrChunks.join(''),
+    exitCodes,
+  };
+};
+
+const runQaCli = async (world: World, extraArgs: readonly string[] = []): Promise<CapturedIo> => {
+  const captured = newCapturedIo({ qa: world.deps });
+  await runCli(['qa', 'run', '--json', '--cwd', world.cwd, ...extraArgs], captured.io);
+  return captured;
+};
+
+describe('runCli qa run --json', () => {
+  const scenarios: readonly {
+    readonly expected: QaExitCode;
+    readonly options: WorldOptions;
+    readonly args?: readonly string[];
+    readonly setup?: (world: World) => void;
+  }[] = [
+    { expected: 0, options: {} },
+    {
+      expected: 1,
+      options: {
+        runTests: [
+          { title: T1, status: 'expected', results: [passed] },
+          { title: T2, status: 'unexpected', results: [failed] },
+        ],
+      },
+    },
+    { expected: 2, options: {}, args: ['--qa-sha', QA_SHA, '--grep', 'QA-'] },
+    { expected: 3, options: { busyPorts: [3101] } },
+    { expected: 4, options: { steps: { 'schema-push': { exitCode: 1 } } } },
+    {
+      expected: 5,
+      options: { alivePids: [31337] },
+      setup: (world) => {
+        mkdirSync(join(world.cwd, '.keel'));
+        writeFileSync(
+          join(world.cwd, '.keel', 'qa.lock'),
+          JSON.stringify({
+            pid: 31337,
+            pgids: [],
+            runId: 'qr_20261220_080000_aaaa',
+            acquiredAt: 'x',
+          }),
+        );
+      },
+    },
+    {
+      expected: 6,
+      options: { steps: { 'git:merge-base': { exitCode: 1 } } },
+      args: ['--qa-sha', QA_SHA],
+    },
+    { expected: 130, options: { interruptOn: 'web-build' } },
+  ];
+
+  it.each(scenarios)(
+    '終了コード $expected を純粋な JSON と共に返す',
+    async ({ expected, options, args, setup }) => {
+      const world = createWorld(options);
+      setup?.(world);
+      const captured = await runQaCli(world, args);
+
+      const report = QaRunReportSchema.parse(JSON.parse(captured.stdout()));
+      expect(report.exitCode).toBe(expected);
+      expect(captured.exitCodes).toEqual([expected]);
+      expect(captured.stderr()).toBe('');
+      expect(captured.stdout().startsWith('{\n')).toBe(true);
+      expect(captured.stdout().endsWith('}\n')).toBe(true);
+    },
+  );
+
+  it('存在しない --cwd でも有効な JSON と exit 2 を返す', async () => {
+    const world = createWorld();
+    const captured = newCapturedIo({ qa: world.deps });
+    await runCli(['qa', 'run', '--json', '--cwd', join(world.cwd, 'nope')], captured.io);
+
+    expect(QaRunReportSchema.parse(JSON.parse(captured.stdout()))).toMatchObject({
+      exitCode: 2,
+      error: { code: 'cwd_invalid' },
+    });
+    expect(Object.keys(JSON.parse(captured.stdout()))).toEqual([
+      'schema',
+      'command',
+      'ok',
+      'exitCode',
+      'category',
+      'runId',
+      'git',
+      'env',
+      'phases',
+      'guard',
+      'tests',
+      'error',
+      'teardown',
+    ]);
+    expect(captured.exitCodes).toEqual([2]);
+  });
+
+  it('--json なしでは人間向け要約を出力する', async () => {
+    const world = createWorld({ steps: { 'web-build': { exitCode: 1 } } });
+    const captured = newCapturedIo({ qa: world.deps });
+    await runCli(['qa', 'run', '--cwd', world.cwd], captured.io);
+
+    expect(captured.stdout()).toContain(
+      `[keel qa run] FAIL exit=4 category=app_setup_error runId=${RUN_ID}`,
+    );
+    expect(captured.stdout()).toContain('  - WEB_BUILD: FAIL');
+    expect(captured.stderr()).toContain('WEB_BUILD web_build_failed');
+    expect(captured.exitCodes).toEqual([4]);
+  });
+
+  it.each([[['--jsno']], [['--qa-sha']]])(
+    'qa run の引数解析エラー %o は --json なら keel.qa.run/v1 の usage_error と exit 2 を返す',
+    async (extra) => {
+      const world = createWorld();
+      const captured = newCapturedIo({ qa: world.deps });
+      await runCli(['qa', 'run', '--json', ...extra], captured.io);
+
+      const report = QaRunReportSchema.parse(JSON.parse(captured.stdout()));
+      expect(report).toMatchObject({
+        schema: 'keel.qa.run/v1',
+        command: 'keel qa run',
+        ok: false,
+        exitCode: 2,
+        category: 'usage_error',
+        runId: RUN_ID,
+        git: { sha: null, dirty: false },
+        env: {
+          webUrl: 'http://127.0.0.1:4173',
+          apiUrl: 'http://127.0.0.1:3101',
+          databaseUrl: 'postgresql://***@127.0.0.1:5439/keel',
+        },
+        phases: [],
+        guard: { ok: true, qaSha: null, protectedDiff: [] },
+        error: { phase: 'PREFLIGHT', code: 'invalid_options' },
+        teardown: { ok: true },
+      });
+      expect(captured.exitCodes).toEqual([2]);
+      expect(captured.stderr()).toBe('');
+      expect(world.calls).toEqual([]);
+    },
+  );
+
+  it('qa run の引数解析エラーは --json なしでも exit 2 で人間向けに出力する', async () => {
+    const world = createWorld();
+    const captured = newCapturedIo({ qa: world.deps });
+    await runCli(['qa', 'run', '--jsno'], captured.io);
+
+    expect(captured.exitCodes).toEqual([2]);
+    expect(captured.stdout()).toBe('');
+    expect(captured.stderr().length).toBeGreaterThan(0);
+    expect(world.calls).toEqual([]);
+  });
+
+  it('keel qa のみでは使い方を表示し、keel 単体では 2 行の使い方を表示する', async () => {
+    const qa = newCapturedIo();
+    await runCli(['qa'], qa.io);
+    expect(qa.stdout()).toContain('Usage: keel qa run [--json]');
+
+    const root = newCapturedIo();
+    await runCli([], root.io);
+    expect(root.stdout()).toBe(
+      'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n',
+    );
+  });
+});
+
+const writeProjectFile = (root: string, relativePath: string, content: string): void => {
+  const path = join(root, relativePath);
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, content);
+};
+
+const writeFreshFeatureMap = (root: string): void => {
+  writeFileSync(
+    join(root, 'featuremap.json'),
+    `${JSON.stringify(extractFeatureMap(root)._unsafeUnwrap(), null, 2)}\n`,
+  );
+};
+
+const runFeatureMapCheck = async (root: string, json = true): Promise<CapturedIo> => {
+  const captured = newCapturedIo();
+  await runCli(
+    ['featuremap', '--check', ...(json ? ['--json'] : ['--no-json']), '--cwd', root],
+    captured.io,
+  );
+  return captured;
+};
+
+describe('runCli featuremap --check', () => {
+  it('同期済みで診断が空なら exit 0', async () => {
+    const root = createProject();
+    writeFreshFeatureMap(root);
+    const captured = await runFeatureMapCheck(root);
+
+    expect(FeatureMapCheckReportSchema.parse(JSON.parse(captured.stdout()))).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      reasons: [],
+    });
+    expect(captured.exitCodes).toEqual([0]);
+    expect((await runFeatureMapCheck(root, false)).stdout()).toBe(
+      '[keel featuremap --check] PASS\n',
+    );
+  });
+
+  it('ドリフトしていれば exit 1 (featuremap_drifted)', async () => {
+    const root = createProject();
+    writeFreshFeatureMap(root);
+    writeProjectFile(
+      root,
+      'apps/api/src/features/invoices/routes.ts',
+      "const listRoute = createRoute({ method: 'get', path: '/api/invoices', middleware: [requireRole(['admin'])] });\napp.openapi(listRoute, () => {});\n",
+    );
+    const captured = await runFeatureMapCheck(root);
+
+    expect(FeatureMapCheckReportSchema.parse(JSON.parse(captured.stdout()))).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      drifted: true,
+      reasons: ['featuremap_drifted'],
+    });
+    expect(captured.exitCodes).toEqual([1]);
+  });
+
+  it('同期済みでも authMissing が非空なら exit 1', async () => {
+    const root = createProject();
+    writeProjectFile(
+      root,
+      'apps/api/src/features/invoices/routes.ts',
+      "const listRoute = createRoute({ method: 'get', path: '/api/invoices' });\napp.openapi(listRoute, () => {});\n",
+    );
+    writeFreshFeatureMap(root);
+    const captured = await runFeatureMapCheck(root);
+
+    expect(FeatureMapCheckReportSchema.parse(JSON.parse(captured.stdout()))).toMatchObject({
+      ok: false,
+      drifted: false,
+      reasons: ['auth_missing'],
+      diagnostics: { authMissing: [{ method: 'GET', path: '/api/invoices' }] },
+    });
+    expect(captured.exitCodes).toEqual([1]);
+    expect((await runFeatureMapCheck(root, false)).stdout()).toBe(
+      '[keel featuremap --check] FAIL\n  - auth_missing\n',
+    );
+  });
+
+  it('keel verify から呼ばれる featuremap --check --json の結果が verify レポートに反映される', async () => {
+    const root = createProject();
+    ['biome.json', 'oxlint.json'].forEach((file) => {
+      writeFileSync(join(root, file), '{}');
+    });
+    writeFileSync(join(root, 'eslint.config.mjs'), 'export default [];');
+    writeFileSync(join(root, '.dependency-cruiser.cjs'), 'module.exports = {};');
+    writeFileSync(join(root, '.ls-lint.yml'), 'ls: {}');
+    mkdirSync(join(root, 'packages'));
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ scripts: { typecheck: 'tsc', test: 'vitest' } }),
+    );
+    writeProjectFile(
+      root,
+      'apps/api/src/features/invoices/routes.ts',
+      "const listRoute = createRoute({ method: 'get', path: '/api/invoices' });\napp.openapi(listRoute, () => {});\n",
+    );
+    writeFreshFeatureMap(root);
+
+    const exec = (params: ExecParams) => {
+      if (params.name !== 'featuremap') {
+        return okAsync(newCheckResult(params.name, {}));
+      }
+      const inner = newCapturedIo();
+      return okAsync(undefined)
+        .andThen(() => runCli(params.args, { ...inner.io, cwd: params.cwd }))
+        .andThen(() => {
+          const code = inner.exitCodes.at(-1);
+          return code === undefined
+            ? errAsync(newInternalError(new Error('no exit code')))
+            : okAsync(newCheckResult(params.name, { exitCode: code, stdout: inner.stdout() }));
+        });
+    };
+    const captured = newCapturedIo({ exec });
+    await runCli(['verify', '--json', '--cwd', root], captured.io);
+
+    const report = VerifyReportSchema.parse(JSON.parse(captured.stdout()));
+    const featuremap = report.checks.find((check) => check.name === 'featuremap');
+    expect(featuremap).toMatchObject({ ok: false, exitCode: 1 });
+    expect(FeatureMapCheckReportSchema.parse(JSON.parse(featuremap?.stdout ?? ''))).toMatchObject({
+      reasons: ['auth_missing'],
+    });
+    expect(report.ok).toBe(false);
+    expect(captured.exitCodes).toEqual([1]);
+  });
+});
