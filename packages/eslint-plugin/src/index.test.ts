@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(18);
-    expect(strictKeys.size).toBe(26);
+    expect(recommendedKeys.size).toBe(19);
+    expect(strictKeys.size).toBe(27);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(44);
+    expect(severities).toHaveLength(46);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -114,6 +114,7 @@ describe('@keel/eslint-plugin', () => {
         'export const readInvoice = (raw: unknown) => InvoiceSchema.parse(raw);',
         'export const port = (raw: { unwrapOr: (n: number) => number }) => raw.unwrapOr(3000);',
         "export const listRoute = createRoute({ method: 'get', path: apiPath, middleware: [requireRole(ROLES)] });",
+        'export const isConflict = (error: { status: number }) => error.status === 409;',
       ].join('\n'),
       [
         {
@@ -146,6 +147,7 @@ describe('@keel/eslint-plugin', () => {
     expect(ruleIds.has('@keel/no-swallowed-result')).toBe(true);
     expect(ruleIds.has('@keel/static-api-route')).toBe(true);
     expect(ruleIds.has('@keel/web-directory-structure')).toBe(true);
+    expect(ruleIds.has('@keel/no-http-status-branching')).toBe(true);
 
     const apiStructureMessages = linter.verify('export const x = 1;\n', [configs.recommended], {
       filename: '/repo/apps/api/src/features/invoice/service.ts',
