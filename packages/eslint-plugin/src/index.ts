@@ -8,6 +8,7 @@ import { noDefaultExportRule } from './rules/no-default-export.js';
 import { noExportAllRule } from './rules/no-export-all.js';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.js';
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.js';
+import { noHttpStatusBranchingRule } from './rules/no-http-status-branching.js';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.js';
 import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.js';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.js';
@@ -54,6 +55,7 @@ export const rules = {
   'no-orm-name-in-db-repository': noOrmNameInDbRepositoryRule,
   'require-keel-env-guard': requireKeelEnvGuardRule,
   'no-neverthrow-instanceof': noNeverthrowInstanceofRule,
+  'no-http-status-branching': noHttpStatusBranchingRule,
 };
 
 const basePlugin = {
@@ -83,6 +85,7 @@ const recommendedRules = {
   '@keel/no-orm-name-in-db-repository': 'error',
   '@keel/require-keel-env-guard': 'error',
   '@keel/no-neverthrow-instanceof': 'error',
+  '@keel/no-http-status-branching': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
