@@ -1,4 +1,5 @@
-import { ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, ResultAsync } from 'neverthrow';
+import type { ZodType, ZodTypeDef } from 'zod';
 import {
   type ApiError,
   type ApiErrorMessage,
@@ -10,7 +11,7 @@ import {
   type UnexpectedResponseError,
 } from './api-error.type.js';
 
-const newNetworkError = (): NetworkApiError => ({ kind: 'NetworkError' });
+export const newNetworkError = (): NetworkApiError => ({ kind: 'NetworkError' });
 
 const newUnexpectedResponseError = (status: HttpStatusCode): UnexpectedResponseError => ({
   kind: 'UnexpectedResponse',
@@ -44,6 +45,26 @@ export const parseApiError = (response: Response): Promise<ApiError> => {
     (body) => parseHttpErrorBody(status, body),
     () => newUnexpectedResponseError(status),
   );
+};
+
+export const parseApiResponse = <T>(
+  response: Response,
+  schema: ZodType<T, ZodTypeDef, unknown>,
+): ResultAsync<T, ApiError> => {
+  if (!response.ok) {
+    return ResultAsync.fromSafePromise(parseApiError(response)).andThen((error) => err(error));
+  }
+  const parsedStatus = HttpStatusCodeSchema.safeParse(response.status);
+  if (!parsedStatus.success) {
+    return errAsync(newNetworkError());
+  }
+  const status = parsedStatus.data;
+  return ResultAsync.fromPromise<unknown, ApiError>(response.json(), () =>
+    newUnexpectedResponseError(status),
+  ).andThen((body) => {
+    const parsed = schema.safeParse(body);
+    return parsed.success ? ok(parsed.data) : err(newUnexpectedResponseError(status));
+  });
 };
 
 export const newFieldErrorMap = (error: ApiError): FieldErrorMap => {

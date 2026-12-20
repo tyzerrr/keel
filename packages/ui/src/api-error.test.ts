@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { newFieldErrorMap, parseApiError } from './api-error.js';
+import { z } from 'zod';
+import { newFieldErrorMap, newNetworkError, parseApiError, parseApiResponse } from './api-error.js';
 import type { ApiErrorMessage, HttpStatusCode } from './api-error.type.js';
 
 describe('parseApiError', () => {
@@ -227,5 +228,65 @@ describe('newFieldErrorMap', () => {
     const map = newFieldErrorMap(apiError);
 
     expect(map.size).toBe(0);
+  });
+});
+
+describe('parseApiResponse', () => {
+  const PayloadSchema = z.object({ ok: z.literal(true), name: z.string().min(1) }).strict();
+
+  it('2xx レスポンスがスキーマに一致する場合は Ok を返す', async () => {
+    const response = new Response(JSON.stringify({ ok: true, name: 'alice' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+
+    const result = await parseApiResponse(response, PayloadSchema);
+
+    expect(result._unsafeUnwrap()).toEqual({ ok: true, name: 'alice' });
+  });
+
+  it('2xx レスポンスの JSON が壊れている場合は NetworkError ではなく UnexpectedResponse を返す', async () => {
+    const response = new Response('not-json', { status: 200 });
+
+    const result = await parseApiResponse(response, PayloadSchema);
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status: 200 });
+  });
+
+  it('2xx レスポンスがスキーマに一致しない場合は UnexpectedResponse を返す', async () => {
+    const response = new Response(JSON.stringify({ ok: true, name: '' }), { status: 200 });
+
+    const result = await parseApiResponse(response, PayloadSchema);
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status: 200 });
+  });
+
+  it('非 2xx レスポンスは parseApiError を通じて構造化 ApiError を返す', async () => {
+    const response = new Response(
+      JSON.stringify({
+        error: {
+          code: 'UNAUTHENTICATED',
+          message: '認証が必要です',
+          fieldErrors: [],
+          retryable: false,
+        },
+      }),
+      { status: 401, headers: { 'content-type': 'application/json' } },
+    );
+
+    const result = await parseApiResponse(response, PayloadSchema);
+
+    expect(result._unsafeUnwrapErr()).toEqual({
+      kind: 'ApiError',
+      status: 401,
+      code: 'UNAUTHENTICATED',
+      message: '認証が必要です',
+      fieldErrors: [],
+      retryable: false,
+    });
+  });
+
+  it('newNetworkError で明示的に NetworkError を組み立てられる', () => {
+    expect(newNetworkError()).toEqual({ kind: 'NetworkError' });
   });
 });
