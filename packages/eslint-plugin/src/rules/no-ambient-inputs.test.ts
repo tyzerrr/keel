@@ -104,6 +104,11 @@ ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
       code: ambientCode,
     },
     {
+      name: 'QA エントリポイント qa-main.ts は対象外',
+      filename: '/repo/apps/api/src/qa-main.ts',
+      code: ambientCode,
+    },
+    {
       name: 'ルート直下の bin.js も対象外',
       filename: 'bin.js',
       code: ambientCode,
@@ -311,6 +316,12 @@ ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
       filename: '/repo/packages/config/presets/helpers.cjs',
       code: 'module.exports = () => [process.env.CI, Math.random()];',
       errors: [{ messageId: 'noAmbientInput' }, { messageId: 'noAmbientInput' }],
+    },
+    {
+      name: 'qa-main 以外の *-qa-main.ts や qa-main-helper.ts は免除されない',
+      filename: '/repo/apps/api/src/qa-main-helper.ts',
+      code: 'export const f = () => process.env.PORT;',
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'process.env' } }],
     },
   ],
 });

@@ -8,7 +8,7 @@ const ALLOWED_API_PATHS: readonly RegExp[] = [
   /^usecase\/(interfaces|interactors|services|repositories)\/.+/,
   /^adapter\/(di|presentation|infrastructure)\/.+/,
   /^__qa\/.+/,
-  /^(app|index|openapi-check)(\.type)?\.ts$/,
+  /^(app|index|main|qa-main|openapi-check)(\.type)?\.ts$/,
   /^[^/]+\.test\.ts$/,
 ];
 
