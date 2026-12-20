@@ -417,10 +417,22 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
     expect(ruleNames).toEqual([
       'no-circular',
-      'api-routes-no-direct-repository',
-      'api-no-cross-feature-repository',
+      'api-domain-no-outer-layers',
+      'api-core-no-framework-or-orm',
+      'api-usecase-interfaces-only-domain',
+      'api-usecase-interactors-only-domain-and-interfaces',
+      'api-usecase-services-no-adapter-or-interactors',
+      'api-usecase-repositories-no-adapter-or-upper',
+      'api-presentation-no-infrastructure-or-di',
+      'api-infrastructure-no-presentation-di-or-interactors',
+      'api-di-no-presentation-or-qa',
+      'api-qa-top-level-only',
       'web-no-cross-feature-imports',
+      'web-features-no-routes',
+      'web-shared-no-features-or-routes',
+      'web-routes-no-direct-api-client',
       'shared-must-not-import-apps',
+      'no-cross-app-imports',
     ]);
 
     const extracted = await extractDepcruiseConfig(configPath);
@@ -429,40 +441,39 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
   it('ls-lint.yaml が YAML として解析でき kebab-case とリポジトリの命名規約を許可している', () => {
     const raw = readFileSync(join(presetsDir, 'ls-lint.yaml'), 'utf8');
-    const parsed = LsLintConfigSchema.parse(loadYaml(raw));
+    const parsed = LsLintConfigSchema.safeParse(loadYaml(raw));
 
-    expect(parsed.ls['apps/api/src']).toEqual({
-      '.dir': 'kebab-case',
-      '.ts': 'kebab-case',
-      '.type.ts': 'kebab-case',
-      '.test.ts': 'kebab-case',
-    });
-    expect(parsed.ls['apps/web/src/features']).toEqual({
-      '.dir': 'kebab-case',
-      '.ts': 'kebab-case',
-      '.type.ts': 'kebab-case',
-      '.test.ts': 'kebab-case',
-      '.tsx': 'kebab-case',
-      '.test.tsx': 'kebab-case',
-    });
-    expect(parsed.ls['apps/web/src/shared']).toEqual({
-      '.dir': 'kebab-case',
-      '.ts': 'kebab-case',
-      '.type.ts': 'kebab-case',
-      '.test.ts': 'kebab-case',
-      '.tsx': 'kebab-case',
-      '.test.tsx': 'kebab-case',
-    });
-    expect(parsed.ls['packages/shared/src']).toEqual({
-      '.dir': 'kebab-case',
-      '.ts': 'kebab-case',
-      '.type.ts': 'kebab-case',
-      '.test.ts': 'kebab-case',
-      '.tsx': 'kebab-case',
-      '.test.tsx': 'kebab-case',
-    });
+    expect(parsed.success).toBe(true);
 
-    expect(parsed.ignore).toEqual(
+    const tsKeys = ['.ts', '.type.ts', '.test.ts', '.*.ts', '.*.*.ts', '.mts', '.*.mts', '.cts', '.*.cts'];
+    const tsxKeys = ['.tsx', '.type.tsx', '.test.tsx', '.*.tsx', '.*.*.tsx'];
+    const sectionRules = (dir: string, tsxRule: string): Readonly<Record<string, string>> =>
+      Object.fromEntries([
+        ['.dir', dir],
+        ...tsKeys.map((key) => [key, 'kebab-case']),
+        ...tsxKeys.map((key) => [key, tsxRule]),
+      ]);
+
+    expect(parsed.data?.ls['apps/api/src']).toEqual(
+      sectionRules('kebab-case | regex:__qa', 'kebab-case'),
+    );
+    expect(parsed.data?.ls['apps/web/src/features']).toEqual(
+      sectionRules('kebab-case', 'PascalCase | kebab-case'),
+    );
+    expect(parsed.data?.ls['apps/web/src/shared']).toEqual(
+      sectionRules('kebab-case', 'PascalCase | kebab-case'),
+    );
+    expect(parsed.data?.ls['packages/shared/src']).toEqual(
+      sectionRules('kebab-case', 'kebab-case'),
+    );
+    expect(Object.keys(parsed.data?.ls ?? {}).sort()).toEqual([
+      'apps/api/src',
+      'apps/web/src/features',
+      'apps/web/src/shared',
+      'packages/shared/src',
+    ]);
+
+    expect(parsed.data?.ignore).toEqual(
       expect.arrayContaining([
         'node_modules',
         'dist',
@@ -494,13 +505,24 @@ describe('アーキテクチャ・Lint プリセット', () => {
       return spawnSync(lsLintBin, ['--config', '.ls-lint.yml'], { cwd: dir, encoding: 'utf8' });
     };
 
-    it('kebab-case のファイル構成を違反なしで通す', () => {
+    it('Clean Architecture と Feature-based 構成のファイルを違反なしで通す', () => {
       const result = runLsLintOn([
-        'apps/api/src/features/invoice/routes.ts',
-        'apps/api/src/features/invoice/invoice.type.ts',
+        'apps/api/src/domain/invoice/invoice.type.ts',
+        'apps/api/src/usecase/interfaces/repositories/invoice-repository.ts',
+        'apps/api/src/usecase/interactors/invoice-interactor.ts',
+        'apps/api/src/usecase/interactors/invoice-interactor.test.ts',
+        'apps/api/src/adapter/infrastructure/db/repositories/invoice-repository.ts',
+        'apps/api/src/adapter/presentation/routes/invoices.ts',
+        'apps/api/src/adapter/di/container.ts',
+        'apps/api/src/__qa/reset.ts',
+        'apps/api/src/app.ts',
         'apps/web/src/shared/date-time.tsx',
+        'apps/web/src/shared/components/DateTime.tsx',
+        'apps/web/src/features/invoice-list/InvoiceListPage.tsx',
         'apps/web/src/features/invoice-list/invoice-list.test.tsx',
+        'apps/web/src/features/invoice-list/api.ts',
         'packages/shared/src/money.ts',
+        'packages/shared/src/money.schema.ts',
         'apps/web/src/routes/InvoiceDetail.tsx',
       ]);
 
@@ -517,7 +539,22 @@ describe('アーキテクチャ・Lint プリセット', () => {
     });
 
     it('apps/api/src 配下のディレクトリ命名違反を非ゼロ終了コードで検出する', () => {
-      const result = runLsLintOn(['apps/api/src/features/InvoiceFeature/routes.ts']);
+      const result = runLsLintOn(['apps/api/src/adapter/InvoiceAdapter/routes.ts']);
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+    });
+
+    it('apps/api/src 配下の PascalCase な .tsx を非ゼロ終了コードで検出する', () => {
+      const result = runLsLintOn(['apps/api/src/adapter/presentation/InvoiceView.tsx']);
+
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      expect(`${result.stdout}${result.stderr}`).toContain('InvoiceView');
+    });
+
+    it('apps/api/src 直下以外でも __qa 以外の非 kebab-case ディレクトリを検出する', () => {
+      const result = runLsLintOn(['apps/api/src/__fixtures/reset.ts']);
 
       expect(result.error).toBeUndefined();
       expect(result.status).not.toBe(0);
