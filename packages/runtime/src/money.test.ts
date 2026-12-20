@@ -1,5 +1,5 @@
 import { err, ok } from 'neverthrow';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { newInvalidArgumentError } from './errors.js';
 import {
   addMoney,
@@ -10,7 +10,16 @@ import {
   parseMoney,
   sumMoney,
 } from './money.js';
-import type { Money } from './money.type.js';
+import {
+  type LineQuantity,
+  LineQuantitySchema,
+  MAX_LINE_QUANTITY,
+  MAX_UNIT_PRICE,
+  type Money,
+  type UnitPrice,
+  UnitPriceSchema,
+} from './money.type.js';
+import { validate } from './validate.js';
 
 const yen = (value: number): Money => parseMoney(value)._unsafeUnwrap();
 
@@ -150,5 +159,79 @@ describe('formatYen', () => {
 
   it('-0 から作った金額は符号なしの 0 円と表記する', () => {
     expect(formatYen(yen(-0))).toBe('￥0');
+  });
+});
+
+describe('UnitPriceSchema', () => {
+  const INVALID_UNIT_PRICE = newInvalidArgumentError(
+    '単価は0以上99,999,999以下の整数で指定してください',
+  );
+
+  it('上限値は 99,999,999', () => {
+    expect(MAX_UNIT_PRICE).toBe(99_999_999);
+  });
+
+  it.each([0, 1, 99_999_999])('%d を単価として受け付ける', (value) => {
+    expect(validate(UnitPriceSchema, value)).toEqual(ok(value));
+  });
+
+  it('-0 は 0 に正規化される', () => {
+    expect(validate(UnitPriceSchema, -0).map((value) => Object.is(value, 0))).toEqual(ok(true));
+  });
+
+  it.each([
+    -1,
+    100_000_000,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+    '100',
+    null,
+  ])('%s は単価として受け付けない', (value) => {
+    expect(validate(UnitPriceSchema, value)).toEqual(err(INVALID_UNIT_PRICE));
+  });
+});
+
+describe('LineQuantitySchema', () => {
+  const INVALID_LINE_QUANTITY = newInvalidArgumentError(
+    '数量は1以上99,999以下の整数で指定してください',
+  );
+
+  it('上限値は 99,999', () => {
+    expect(MAX_LINE_QUANTITY).toBe(99_999);
+  });
+
+  it.each([1, 2, 99_999])('%d を数量として受け付ける', (value) => {
+    expect(validate(LineQuantitySchema, value)).toEqual(ok(value));
+  });
+
+  it.each([
+    0,
+    -0,
+    -1,
+    100_000,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '1',
+    undefined,
+  ])('%s は数量として受け付けない', (value) => {
+    expect(validate(LineQuantitySchema, value)).toEqual(err(INVALID_LINE_QUANTITY));
+  });
+});
+
+describe('有界な金額・数量のブランド型', () => {
+  it('UnitPrice / LineQuantity / Money は互いに代入できない', () => {
+    expectTypeOf<UnitPrice>().toExtend<number>();
+    expectTypeOf<LineQuantity>().toExtend<number>();
+    expectTypeOf<number>().not.toExtend<UnitPrice>();
+    expectTypeOf<number>().not.toExtend<LineQuantity>();
+    expectTypeOf<UnitPrice>().not.toExtend<Money>();
+    expectTypeOf<Money>().not.toExtend<UnitPrice>();
+    expectTypeOf<UnitPrice>().not.toExtend<LineQuantity>();
+    expectTypeOf<LineQuantity>().not.toExtend<UnitPrice>();
   });
 });
