@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { type QaDeps } from './qa.type.js';
 import { type DirectoryPath, type ExecRunner, type ExitCode } from './runner.type.js';
 
 export const StreamTextSchema = z.string().brand<'StreamText'>();
@@ -15,9 +16,10 @@ export type CliIo = {
   readonly setExitCode: (code: ExitCode) => void;
   readonly cwd?: DirectoryPath;
   readonly exec?: ExecRunner;
+  readonly qa?: QaDeps;
 };
 
-export const CliCommandNameSchema = z.enum(['keel', 'lint', 'verify', 'featuremap']);
+export const CliCommandNameSchema = z.enum(['keel', 'lint', 'verify', 'featuremap', 'qa']);
 
 export type CliCommandName = z.infer<typeof CliCommandNameSchema>;
 

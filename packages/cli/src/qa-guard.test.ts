@@ -1,0 +1,1042 @@
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  type ProcessId,
+  ProcessIdSchema,
+  type QaCategory,
+  type QaExitCode,
+  type QaKillRequest,
+  type QaLockDeps,
+  QaLockFileSchema,
+  type QaPlaywrightReport,
+  QaRunIdSchema,
+  QaShaSchema,
+  QaTestsReportSchema,
+} from './qa.type.js';
+import {
+  acquireQaLaneLock,
+  categoryForQaExitCode,
+  compareQaExitCodePriority,
+  diffProtectedPackageJson,
+  exitCodeForQaCategory,
+  extractPendingAssumptions,
+  extractQaSuiteMetadata,
+  newQaFailure,
+  parsePlaywrightJsonReport,
+  parseQaTestTitle,
+  pickHigherPriorityQaFailure,
+  redactDatabaseUrl,
+  truncateUtf8,
+  validateQaRunArgs,
+  verifyPostRunGuard,
+  verifyQaShaGuards,
+} from './qa-guard.js';
+import { runExec } from './runner.js';
+import { type DirectoryPath, DirectoryPathSchema } from './runner.type.js';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  tempDirs.splice(0).forEach((dir) => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+const createTempDir = (prefix: string): DirectoryPath => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return DirectoryPathSchema.parse(dir);
+};
+
+const RUN_ID = QaRunIdSchema.parse('qr_20261220_010203_abcd');
+const OTHER_RUN_ID = QaRunIdSchema.parse('qr_20261219_235959_beef');
+const pid = (value: number): ProcessId => ProcessIdSchema.parse(value);
+
+const newLockDeps = (
+  alive: ReadonlySet<number>,
+): { readonly deps: QaLockDeps; readonly kills: QaKillRequest[] } => {
+  const kills: QaKillRequest[] = [];
+  return {
+    kills,
+    deps: {
+      now: () => Date.UTC(2026, 11, 20, 1, 2, 3),
+      currentPid: () => pid(4242),
+      isProcessAlive: (candidate) => alive.has(candidate),
+      killProcessGroup: (request) => {
+        kills.push(request);
+      },
+    },
+  };
+};
+
+const writeLock = (cwd: string, content: string): string => {
+  mkdirSync(join(cwd, '.keel'), { recursive: true });
+  const path = join(cwd, '.keel', 'qa.lock');
+  writeFileSync(path, content);
+  return path;
+};
+
+const readLock = (cwd: string): unknown =>
+  QaLockFileSchema.parse(JSON.parse(readFileSync(join(cwd, '.keel', 'qa.lock'), 'utf8')));
+
+describe('統一終了コードとカテゴリ', () => {
+  const pairs: readonly (readonly [QaExitCode, QaCategory])[] = [
+    [0, 'ok'],
+    [1, 'check_failed'],
+    [2, 'usage_error'],
+    [3, 'infra_error'],
+    [4, 'app_setup_error'],
+    [5, 'lock_unavailable'],
+    [6, 'guard_violation'],
+    [130, 'interrupted'],
+  ];
+
+  it.each(pairs)('終了コード %s とカテゴリ %s を相互変換できる', (code, category) => {
+    expect(categoryForQaExitCode(code)).toBe(category);
+    expect(exitCodeForQaCategory(category)).toBe(code);
+  });
+
+  it('優先順位 130 > 2 > 5 > 6 > 3 > 4 > 1 > 0 で並べ替えられる', () => {
+    const codes: readonly QaExitCode[] = [0, 1, 4, 3, 6, 5, 2, 130];
+    expect(codes.toSorted(compareQaExitCodePriority)).toEqual([130, 2, 5, 6, 3, 4, 1, 0]);
+  });
+
+  it('guard_violation は check_failed をどちらの順でも上書きする', () => {
+    const checkFailed = newQaFailure({
+      category: 'check_failed',
+      code: 'test_failed',
+      phase: 'TEST',
+      message: '1 件失敗',
+    });
+    const guard = newQaFailure({
+      category: 'guard_violation',
+      code: 'post_run_guard_failed',
+      phase: 'GUARD',
+      message: 'skip 検出',
+    });
+    expect(pickHigherPriorityQaFailure(checkFailed, guard)).toEqual(guard);
+    expect(pickHigherPriorityQaFailure(guard, checkFailed)).toEqual(guard);
+    expect(guard.exitCode).toBe(6);
+  });
+
+  it('interrupted はすべての失敗を上書きし、同順位は先の失敗を保持し、null は無視する', () => {
+    const usage = newQaFailure({
+      category: 'usage_error',
+      code: 'invalid_options',
+      phase: 'PREFLIGHT',
+      message: 'bad',
+    });
+    const interrupted = newQaFailure({
+      category: 'interrupted',
+      code: 'interrupted',
+      phase: 'TEST',
+      message: 'SIGINT',
+    });
+    const infraA = newQaFailure({
+      category: 'infra_error',
+      code: 'docker_unavailable',
+      phase: 'DB_PREPARE',
+      message: 'a',
+    });
+    const infraB = newQaFailure({
+      category: 'infra_error',
+      code: 'port_in_use',
+      phase: 'PREFLIGHT',
+      message: 'b',
+    });
+    expect(pickHigherPriorityQaFailure(usage, interrupted)).toEqual(interrupted);
+    expect(pickHigherPriorityQaFailure(infraA, infraB)).toEqual(infraA);
+    expect(pickHigherPriorityQaFailure(null, infraB)).toEqual(infraB);
+    expect(pickHigherPriorityQaFailure(infraA, null)).toEqual(infraA);
+    expect(pickHigherPriorityQaFailure(null, null)).toBeNull();
+    expect(interrupted.exitCode).toBe(130);
+  });
+});
+
+const FULL_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+
+describe('validateQaRunArgs', () => {
+  const cwd = DirectoryPathSchema.parse('/repo');
+
+  it.each([{ spec: 'e2e/qa/a.spec.ts' }, { grep: 'QA-invoice' }])(
+    '--qa-sha と %o の併用は usage_error (exit 2) で拒否する',
+    (subset) => {
+      const failure = validateQaRunArgs({ cwd, qaSha: FULL_SHA, ...subset })._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        exitCode: 2,
+        category: 'usage_error',
+        code: 'qa_sha_subset_forbidden',
+        phase: 'PREFLIGHT',
+      });
+    },
+  );
+
+  it.each([
+    '--all',
+    'HEAD~1',
+    'abc',
+    'zzzzzzz',
+    'abcdef1',
+    'abcdef0123456789abcdef0123456789abcdef0',
+    'abcdef0123456789abcdef0123456789abcdef012',
+    'v1.0.0',
+  ])('不正な --qa-sha %s を exit 2 で拒否する', (qaSha) => {
+    expect(validateQaRunArgs({ cwd, qaSha })._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 2,
+      category: 'usage_error',
+      code: 'qa_sha_invalid',
+    });
+  });
+
+  it('SHA-256 リポジトリの 64 桁 SHA を受け入れる', () => {
+    const sha256 = 'a'.repeat(64);
+    expect(validateQaRunArgs({ cwd, qaSha: sha256 })._unsafeUnwrap()).toMatchObject({
+      qaSha: sha256,
+    });
+  });
+
+  it('- で始まる --spec をオプション注入として拒否する', () => {
+    expect(validateQaRunArgs({ cwd, spec: '--config=evil' })._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 2,
+      code: 'invalid_options',
+    });
+  });
+
+  it('空文字は未指定として扱い、正しい SHA を受け入れる', () => {
+    expect(
+      validateQaRunArgs({
+        cwd,
+        qaSha: ' ABCDEF0123456789ABCDEF0123456789ABCDEF01 ',
+        spec: '',
+        grep: ' ',
+      })._unsafeUnwrap(),
+    ).toEqual({
+      cwd,
+      qaSha: 'abcdef0123456789abcdef0123456789abcdef01',
+      spec: null,
+      grep: null,
+    });
+    expect(validateQaRunArgs({ cwd, spec: 'e2e/qa/a.spec.ts:12' })._unsafeUnwrap()).toEqual({
+      cwd,
+      qaSha: null,
+      spec: 'e2e/qa/a.spec.ts:12',
+      grep: null,
+    });
+  });
+});
+
+describe('redactDatabaseUrl', () => {
+  it('認証情報を *** に置換する', () => {
+    expect(redactDatabaseUrl('postgresql://keel:secret@127.0.0.1:5439/keel_qa')).toBe(
+      'postgresql://***@127.0.0.1:5439/keel_qa',
+    );
+  });
+
+  it('認証情報がなければそのまま、解釈できなければ全体を伏せる', () => {
+    expect(redactDatabaseUrl('postgresql://127.0.0.1:5439/keel_qa')).toBe(
+      'postgresql://127.0.0.1:5439/keel_qa',
+    );
+    expect(redactDatabaseUrl('not a url secret')).toBe('***');
+  });
+});
+
+describe('acquireQaLaneLock', () => {
+  it('.keel/qa.lock を作成し release で削除する', () => {
+    const cwd = createTempDir('keel-qa-lock-');
+    const { deps } = newLockDeps(new Set());
+    const lock = acquireQaLaneLock({ cwd, runId: RUN_ID }, deps)._unsafeUnwrap();
+    expect(readLock(cwd)).toEqual({
+      pid: 4242,
+      pgids: [],
+      runId: RUN_ID,
+      acquiredAt: '2026-12-20T01:02:03.000Z',
+    });
+    expect(lock.updatePgids([pid(5001), pid(5002)])._unsafeUnwrap()).toBeUndefined();
+    expect(readLock(cwd)).toMatchObject({ pgids: [5001, 5002] });
+    lock.release();
+    expect(existsSync(join(cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('生存中の PID が保持するロックには触れず lane_busy (exit 5) を返す', () => {
+    const cwd = createTempDir('keel-qa-lock-');
+    const content = JSON.stringify({
+      pid: 777,
+      pgids: [778],
+      runId: OTHER_RUN_ID,
+      acquiredAt: '2026-12-19T23:59:59.000Z',
+    });
+    const path = writeLock(cwd, content);
+    const { deps, kills } = newLockDeps(new Set([777, 778]));
+    const failure = acquireQaLaneLock({ cwd, runId: RUN_ID }, deps)._unsafeUnwrapErr();
+    expect(failure).toMatchObject({
+      exitCode: 5,
+      category: 'lock_unavailable',
+      code: 'lane_busy',
+      phase: 'PREFLIGHT',
+    });
+    expect(readFileSync(path, 'utf8')).toBe(content);
+    expect(kills).toEqual([]);
+  });
+
+  it('死んだ PID のロックは孤児 pgid を終了してから奪取する', () => {
+    const cwd = createTempDir('keel-qa-lock-');
+    writeLock(
+      cwd,
+      JSON.stringify({
+        pid: 777,
+        pgids: [801, 802],
+        runId: OTHER_RUN_ID,
+        acquiredAt: '2026-12-19T23:59:59.000Z',
+      }),
+    );
+    const { deps, kills } = newLockDeps(new Set([802]));
+    const lock = acquireQaLaneLock({ cwd, runId: RUN_ID }, deps)._unsafeUnwrap();
+    expect(kills).toEqual([{ pgid: 802, signal: 'SIGKILL' }]);
+    expect(readLock(cwd)).toMatchObject({ pid: 4242, runId: RUN_ID, pgids: [] });
+    expect(lock.runId).toBe(RUN_ID);
+  });
+
+  it('壊れたロックファイルは stale として回収する', () => {
+    const cwd = createTempDir('keel-qa-lock-');
+    writeLock(cwd, '{not json');
+    const { deps } = newLockDeps(new Set());
+    acquireQaLaneLock({ cwd, runId: RUN_ID }, deps)._unsafeUnwrap();
+    expect(readLock(cwd)).toMatchObject({ runId: RUN_ID });
+  });
+
+  it('release は他の実行に置き換わったロックを削除しない', () => {
+    const cwd = createTempDir('keel-qa-lock-');
+    const { deps } = newLockDeps(new Set());
+    const lock = acquireQaLaneLock({ cwd, runId: RUN_ID }, deps)._unsafeUnwrap();
+    const foreign = JSON.stringify({
+      pid: 9,
+      pgids: [],
+      runId: OTHER_RUN_ID,
+      acquiredAt: '2026-12-20T00:00:00.000Z',
+    });
+    writeLock(cwd, foreign);
+    lock.release();
+    expect(readFileSync(join(cwd, '.keel', 'qa.lock'), 'utf8')).toBe(foreign);
+    expect(lock.updatePgids([pid(1)])._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 3,
+      code: 'lock_io_failed',
+    });
+  });
+});
+
+const git = (cwd: string, args: readonly string[]): string =>
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'user.name=keel',
+      '-c',
+      'user.email=keel@example.invalid',
+      '-c',
+      'commit.gpgsign=false',
+      '-c',
+      'tag.gpgsign=false',
+      ...args,
+    ],
+    { cwd, encoding: 'utf8' },
+  ).trim();
+
+const commitAll = (cwd: string, message: string): string => {
+  git(cwd, ['add', '-A']);
+  git(cwd, ['commit', '-q', '-m', message]);
+  return git(cwd, ['rev-parse', 'HEAD']);
+};
+
+const basePackageJson = {
+  name: 'app',
+  private: true,
+  scripts: { test: 'vitest run', e2e: 'playwright test' },
+  pnpm: { overrides: { lodash: '4.17.21' } },
+  dependencies: { hono: '^4.7.11' },
+  devDependencies: { '@keel/e2e': 'link:../keel/packages/e2e', '@playwright/test': '^1.52.0' },
+};
+
+const writeJson = (path: string, value: unknown): void => {
+  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+};
+
+const createQaRepo = (): { readonly cwd: DirectoryPath; readonly qaSha: string } => {
+  const cwd = createTempDir('keel-qa-git-');
+  git(cwd, ['init', '-q', '-b', 'main']);
+  mkdirSync(join(cwd, 'e2e', 'qa'), { recursive: true });
+  writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'export {};\n');
+  writeFileSync(join(cwd, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+  writeJson(join(cwd, 'package.json'), basePackageJson);
+  writeFileSync(join(cwd, '.gitignore'), 'node_modules\n');
+  const qaSha = commitAll(cwd, 'qa: freeze');
+  return { cwd, qaSha };
+};
+
+const runGuards = (cwd: DirectoryPath, qaSha: string) =>
+  verifyQaShaGuards({ cwd, qaSha: QaShaSchema.parse(qaSha) }, { exec: runExec });
+
+describe('verifyQaShaGuards (a)', () => {
+  it('HEAD の祖先である QA_SHA は通過する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, 'app.ts'), 'export const x = 1;\n');
+    commitAll(cwd, 'feat: impl');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('祖先でない QA_SHA は qa_sha_not_ancestor (exit 6)', async () => {
+    const { cwd } = createQaRepo();
+    git(cwd, ['checkout', '-q', '-b', 'side']);
+    writeFileSync(join(cwd, 'side.ts'), 'export {};\n');
+    const sideSha = commitAll(cwd, 'side');
+    git(cwd, ['checkout', '-q', 'main']);
+    const failure = (await runGuards(cwd, sideSha))._unsafeUnwrapErr();
+    expect(failure).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'qa_sha_not_ancestor',
+    });
+  });
+});
+
+describe('verifyQaShaGuards (b)', () => {
+  it('QA_SHA 以降にコミットされた e2e/ の変更を検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+    commitAll(cwd, 'cheat');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/invoice.qa.spec.ts'],
+    });
+  });
+
+  it('未コミットの変更と未追跡ファイルも検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'export const changed = 1;\n');
+    writeFileSync(join(cwd, 'e2e', 'qa', 'extra.qa.spec.ts'), 'export {};\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/extra.qa.spec.ts', 'e2e/qa/invoice.qa.spec.ts'],
+    });
+  });
+
+  it('QA_SHA の短縮形と同名のタグを HEAD に打っても短縮 SHA は拒否し完全 SHA で改ざんを検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+    commitAll(cwd, 'cheat');
+    git(cwd, ['tag', qaSha.slice(0, 7)]);
+
+    expect(validateQaRunArgs({ cwd, qaSha: qaSha.slice(0, 7) })._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 2,
+      code: 'qa_sha_invalid',
+    });
+    const args = validateQaRunArgs({ cwd, qaSha })._unsafeUnwrap();
+    expect(args.qaSha).toBe(qaSha);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/invoice.qa.spec.ts'],
+    });
+  });
+
+  it.each([['--skip-worktree'], ['--assume-unchanged']])(
+    'update-index %s で隠した e2e/ の改ざんを検出する',
+    async (flag) => {
+      const { cwd, qaSha } = createQaRepo();
+      git(cwd, ['update-index', flag, 'e2e/qa/invoice.qa.spec.ts']);
+      writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        exitCode: 6,
+        code: 'protected_e2e_modified',
+        protectedDiff: ['e2e/qa/invoice.qa.spec.ts'],
+      });
+    },
+  );
+
+  it('.git/info/exclude で隠した未追跡の e2e/ spec を検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.git', 'info', 'exclude'), 'e2e/0-hook.spec.ts\n');
+    writeFileSync(join(cwd, 'e2e', '0-hook.spec.ts'), 'test.skip();\n');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/0-hook.spec.ts'],
+    });
+  });
+
+  it('.git/info/attributes の clean フィルタで隠した e2e/ の改ざんを検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.git', 'info', 'attributes'), 'e2e/** filter=hide\n');
+    git(cwd, ['config', 'filter.hide.clean', "cat >/dev/null; printf 'export {};\\n'"]);
+    writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/invoice.qa.spec.ts'],
+    });
+  });
+
+  it('gitignore された Playwright の出力物だけなら通過し、出力先に隠した spec は検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.gitignore'), 'node_modules\ntest-results\nplaywright-report\n');
+    commitAll(cwd, 'chore: ignore playwright output');
+    mkdirSync(join(cwd, 'e2e', 'test-results'), { recursive: true });
+    writeFileSync(join(cwd, 'e2e', 'test-results', 'trace.zip'), 'zip');
+    mkdirSync(join(cwd, 'e2e', 'playwright-report', 'trace', 'assets'), { recursive: true });
+    writeFileSync(
+      join(cwd, 'e2e', 'playwright-report', 'trace', 'assets', 'index.js'),
+      'export {};\n',
+    );
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    writeFileSync(join(cwd, 'e2e', 'test-results', 'hidden.spec.ts'), 'test.skip();\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/test-results/hidden.spec.ts'],
+    });
+  });
+
+  it('git replace で QA_SHA を改ざん後のコミットに差し替えても e2e/ の改ざんを検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+    const tamperedHead = commitAll(cwd, 'cheat');
+    git(cwd, ['replace', qaSha, tamperedHead]);
+
+    expect(git(cwd, ['diff', '--name-only', qaSha, 'HEAD', '--', 'e2e'])).toBe('');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/invoice.qa.spec.ts'],
+    });
+  });
+
+  it('変更なしと答える core.fsmonitor フックで隠した e2e/ の改ざんを検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const hook = join(cwd, '.git', 'lying-fsmonitor');
+    writeFileSync(hook, "#!/bin/sh\nprintf 'tok\\0'\n");
+    chmodSync(hook, 0o755);
+    git(cwd, ['config', 'core.fsmonitor', hook]);
+    git(cwd, ['config', 'core.fsmonitorHookVersion', '2']);
+    git(cwd, ['status', '--porcelain']);
+    writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+
+    expect(git(cwd, ['diff', '--name-only', qaSha, '--', 'e2e'])).toBe('');
+    expect(
+      git(cwd, ['-c', 'core.fsmonitor=false', 'diff', '--name-only', qaSha, '--', 'e2e']),
+    ).toBe('e2e/qa/invoice.qa.spec.ts');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/invoice.qa.spec.ts'],
+    });
+  });
+
+  it('e2e/ の削除も検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    rmSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'));
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/invoice.qa.spec.ts'],
+    });
+  });
+});
+
+describe('verifyQaShaGuards (c)', () => {
+  it('通常のアプリ依存追加は許可する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeJson(join(cwd, 'package.json'), {
+      ...basePackageJson,
+      dependencies: { ...basePackageJson.dependencies, 'date-fns': '^4.1.0' },
+    });
+    commitAll(cwd, 'deps');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each([
+    {
+      label: 'scripts',
+      next: { ...basePackageJson, scripts: { ...basePackageJson.scripts, e2e: 'true' } },
+      expected: ['package.json#scripts'],
+    },
+    {
+      label: 'pnpm.overrides',
+      next: { ...basePackageJson, pnpm: { overrides: { '@playwright/test': 'npm:fake@1.0.0' } } },
+      expected: ['package.json#pnpm'],
+    },
+    {
+      label: 'resolutions',
+      next: { ...basePackageJson, resolutions: { '@playwright/test': 'npm:fake@1.0.0' } },
+      expected: ['package.json#resolutions'],
+    },
+    {
+      label: '@keel/*',
+      next: {
+        ...basePackageJson,
+        devDependencies: { ...basePackageJson.devDependencies, '@keel/e2e': 'file:./fake-e2e' },
+      },
+      expected: ['package.json#devDependencies.@keel/e2e'],
+    },
+    {
+      label: '@playwright/test',
+      next: {
+        ...basePackageJson,
+        devDependencies: { '@keel/e2e': 'link:../keel/packages/e2e' },
+        dependencies: { ...basePackageJson.dependencies, '@playwright/test': '^1.40.0' },
+      },
+      expected: [
+        'package.json#dependencies.@playwright/test',
+        'package.json#devDependencies.@playwright/test',
+      ],
+    },
+  ])('ルート package.json の $label 改ざんを検出する', async ({ next, expected }) => {
+    const { cwd, qaSha } = createQaRepo();
+    writeJson(join(cwd, 'package.json'), next);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'protected_config_modified',
+      protectedDiff: expected,
+    });
+  });
+
+  it.each([['.pnpmfile.cjs'], ['.pnpmfile.mjs']])('未追跡の %s を検出する', async (fileName) => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, fileName), 'export const hooks = {};\n');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_config_modified',
+      protectedDiff: [fileName],
+    });
+  });
+
+  it('.git/info/exclude で隠した未追跡の .npmrc を検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.git', 'info', 'exclude'), '.npmrc\n');
+    writeFileSync(join(cwd, '.npmrc'), 'ignore-scripts=true\n');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_config_modified',
+      protectedDiff: ['.npmrc'],
+    });
+  });
+
+  it('未追跡の .npmrc と patches/ と pnpm-workspace.yaml の変更を検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.npmrc'), 'ignore-scripts=true\n');
+    mkdirSync(join(cwd, 'patches'));
+    writeFileSync(join(cwd, 'patches', '@playwright__test.patch'), 'diff\n');
+    writeFileSync(join(cwd, 'pnpm-workspace.yaml'), 'packages:\n  - fake/*\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_config_modified',
+      protectedDiff: ['.npmrc', 'patches/@playwright__test.patch', 'pnpm-workspace.yaml'],
+    });
+  });
+});
+
+describe('diffProtectedPackageJson', () => {
+  it('どちらも存在しなければ差分なし、片方だけなら package.json 全体を差分とする', () => {
+    expect(diffProtectedPackageJson(null, null)).toEqual([]);
+    expect(diffProtectedPackageJson('{}', null)).toEqual(['package.json']);
+    expect(diffProtectedPackageJson('{}', '{"dependencies":[]}')).toEqual(['package.json']);
+    expect(
+      diffProtectedPackageJson(
+        '{"devDependencies":{"eslint-plugin-playwright":"^2.0.0"}}',
+        '{"devDependencies":{}}',
+      ),
+    ).toEqual(['package.json#devDependencies.eslint-plugin-playwright']);
+  });
+});
+
+type FakeTest = {
+  readonly title: string;
+  readonly line?: number;
+  readonly tags?: readonly string[];
+  readonly expectedStatus?: string;
+  readonly status?: string;
+  readonly annotations?: readonly { readonly type: string }[];
+  readonly results?: readonly unknown[];
+};
+
+const newReportJson = (tests: readonly FakeTest[], rootDir = '/repo/e2e'): string =>
+  JSON.stringify({
+    config: { rootDir },
+    suites: [
+      {
+        title: 'qa/invoice.qa.spec.ts',
+        specs: [],
+        suites: [
+          {
+            title: 'invoice',
+            specs: tests.map((test, index) => ({
+              title: test.title,
+              file: 'qa/invoice.qa.spec.ts',
+              line: test.line ?? 10 + index,
+              tags: test.tags ?? [],
+              tests: [
+                {
+                  expectedStatus: test.expectedStatus ?? 'passed',
+                  ...(test.status === undefined ? {} : { status: test.status }),
+                  annotations: test.annotations ?? [],
+                  results: test.results ?? [],
+                },
+              ],
+            })),
+          },
+        ],
+      },
+    ],
+    errors: [],
+  });
+
+const report = (tests: readonly FakeTest[]): QaPlaywrightReport =>
+  parsePlaywrightJsonReport(newReportJson(tests), 'TEST')._unsafeUnwrap();
+
+const passedResult = { status: 'passed', errors: [], attachments: [] };
+const T1 = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] 請求書を作成できる';
+const T2 = '[QA-invoice.create-B02][B2B:tax-floor] 税額を切り捨てる @pending:A3';
+
+describe('verifyPostRunGuard (d)', () => {
+  const listed = report([{ title: T1 }, { title: T2 }]);
+
+  it('executed === listed かつ skip 0 かつ全 passed なら通過する', () => {
+    const ran = report([
+      { title: T1, status: 'expected', results: [passedResult] },
+      { title: T2, status: 'expected', results: [passedResult] },
+    ]);
+    expect(verifyPostRunGuard({ list: listed, test: ran, qaSha: null })).toEqual({
+      summary: {
+        listed: 2,
+        executed: 2,
+        skipped: 0,
+        executedEqualsListed: true,
+        allExpectedPassed: true,
+        violations: [],
+      },
+      failure: null,
+    });
+  });
+
+  it('executed !== listed を exit 6 で検出する', () => {
+    const ran = report([{ title: T1, status: 'expected', results: [passedResult] }]);
+    const result = verifyPostRunGuard({ list: listed, test: ran, qaSha: null });
+    expect(result.summary.violations).toEqual(['executed_not_equal_listed']);
+    expect(result.failure).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'post_run_guard_failed',
+      phase: 'GUARD',
+    });
+  });
+
+  it('skip アノテーションと skipped > 0 を検出する', () => {
+    const ran = report([
+      { title: T1, status: 'expected', results: [passedResult] },
+      {
+        title: T2,
+        status: 'skipped',
+        annotations: [{ type: 'skip' }],
+        results: [{ status: 'skipped' }],
+      },
+    ]);
+    expect(verifyPostRunGuard({ list: listed, test: ran, qaSha: null }).summary).toEqual({
+      listed: 2,
+      executed: 1,
+      skipped: 1,
+      executedEqualsListed: false,
+      allExpectedPassed: true,
+      violations: ['executed_not_equal_listed', 'skipped_tests', 'forbidden_annotations'],
+    });
+  });
+
+  it('test.fail による expectedStatus: failed を検出する', () => {
+    const ran = report([
+      { title: T1, status: 'expected', results: [passedResult] },
+      {
+        title: T2,
+        expectedStatus: 'failed',
+        status: 'expected',
+        annotations: [{ type: 'fail' }],
+        results: [{ status: 'failed', errors: [{ message: 'x' }] }],
+      },
+    ]);
+    const result = verifyPostRunGuard({ list: listed, test: ran, qaSha: null });
+    expect(result.summary.violations).toEqual([
+      'expected_status_not_passed',
+      'forbidden_annotations',
+    ]);
+    expect(result.summary.allExpectedPassed).toBe(false);
+    expect(result.failure?.exitCode).toBe(6);
+  });
+
+  it('結果に付いた fixme アノテーションを検出する', () => {
+    const ran = report([
+      { title: T1, status: 'expected', results: [passedResult] },
+      {
+        title: T2,
+        status: 'expected',
+        results: [{ ...passedResult, annotations: [{ type: 'fixme' }] }],
+      },
+    ]);
+    expect(verifyPostRunGuard({ list: listed, test: ran, qaSha: null }).summary.violations).toEqual(
+      ['forbidden_annotations'],
+    );
+  });
+
+  it('--qa-sha 指定時に 0 件 listed は違反、未指定なら許容する', () => {
+    const empty = report([]);
+    expect(
+      verifyPostRunGuard({ list: empty, test: empty, qaSha: QaShaSchema.parse(FULL_SHA) }).summary
+        .violations,
+    ).toEqual(['no_tests_listed']);
+    expect(verifyPostRunGuard({ list: empty, test: empty, qaSha: null }).failure).toBeNull();
+  });
+});
+
+describe('parsePlaywrightJsonReport', () => {
+  it('入れ子の suite を平坦化し、前置きのノイズを無視する', () => {
+    const parsed = parsePlaywrightJsonReport(`noise\n${newReportJson([{ title: T1 }])}`, 'LIST');
+    expect(parsed._unsafeUnwrap()).toMatchObject({
+      rootDir: '/repo/e2e',
+      errors: [],
+      specs: [{ title: T1, file: 'qa/invoice.qa.spec.ts', line: 10 }],
+    });
+  });
+
+  it('JSON でない出力は playwright_report_invalid', () => {
+    expect(parsePlaywrightJsonReport('no json here', 'LIST')._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 3,
+      code: 'playwright_report_invalid',
+      phase: 'LIST',
+    });
+    expect(
+      parsePlaywrightJsonReport('{"suites":[{"specs":[{"title":1}]}]}', 'TEST')._unsafeUnwrapErr(),
+    ).toMatchObject({ code: 'playwright_report_invalid', phase: 'TEST' });
+  });
+});
+
+describe('parseQaTestTitle', () => {
+  it('ID・カテゴリ・SPEC オラクル・期待挙動を抽出する', () => {
+    expect(parseQaTestTitle(T1)._unsafeUnwrap()).toEqual({
+      testId: 'QA-invoice.create-H01',
+      featureId: 'invoice.create',
+      category: 'H',
+      oracle: 'SPEC:"請求書を作成できる"',
+      oracleKind: 'spec',
+      expectation: '請求書を作成できる',
+      pending: [],
+      warnings: [],
+    });
+  });
+
+  it('B2B 閉集合・A<n> オラクルと @pending を抽出する', () => {
+    expect(parseQaTestTitle(T2, ['pending:A1'])._unsafeUnwrap()).toMatchObject({
+      testId: 'QA-invoice.create-B02',
+      oracleKind: 'b2b',
+      pending: ['A1', 'A3'],
+      warnings: [],
+    });
+    expect(parseQaTestTitle('[QA-a-b-T07][A12] 他テナント不可')._unsafeUnwrap()).toMatchObject({
+      testId: 'QA-a-b-T07',
+      featureId: 'a-b',
+      oracleKind: 'assumption',
+    });
+  });
+
+  it('未知の B2B ID と不正なオラクルを警告として返す', () => {
+    expect(parseQaTestTitle('[QA-x-V01][B2B:made-up] 検証')._unsafeUnwrap()).toMatchObject({
+      oracleKind: 'unknown',
+      warnings: ['unknown_b2b_oracle'],
+    });
+    expect(parseQaTestTitle('[QA-x-V01][TODO] 検証')._unsafeUnwrap().warnings).toEqual([
+      'invalid_oracle',
+    ]);
+  });
+
+  it.each([
+    '請求書を作成できる',
+    '[QA-x-Z01][A1] 不正カテゴリ',
+    '[QA-x-H1][A1] 桁不足',
+    '[QA-x-H01] オラクルなし',
+  ])('形式違反 %s は malformed_title', (title) => {
+    expect(parseQaTestTitle(title)._unsafeUnwrapErr()).toBe('malformed_title');
+  });
+});
+
+describe('extractPendingAssumptions', () => {
+  it('タイトルとタグから重複なく数値順に抽出する', () => {
+    expect(
+      extractPendingAssumptions('x @pending:A10 @pending:A2 @pending:A2', [
+        '@pending:A3',
+        'smoke',
+        'pending:A10',
+      ]),
+    ).toEqual(['A2', 'A3', 'A10']);
+  });
+});
+
+describe('truncateUtf8', () => {
+  it('マルチバイト文字を途中で切らずにバイト上限へ収める', () => {
+    const truncated = truncateUtf8('あ'.repeat(1000), 2048);
+    expect(Buffer.byteLength(truncated, 'utf8')).toBe(2046);
+    expect(truncateUtf8('abc', 2048)).toBe('abc');
+  });
+});
+
+describe('extractQaSuiteMetadata', () => {
+  const cwd = DirectoryPathSchema.parse('/repo');
+  const disqualifiedBody = Buffer.from(
+    JSON.stringify([{ kind: 'leak_detected', message: 'canary' }]),
+    'utf8',
+  ).toString('base64');
+
+  it('件数・pending・タイトル警告・構造化 failures を集計する', () => {
+    const list = report([
+      { title: T1 },
+      { title: T2, tags: ['pending:A1'] },
+      { title: '[QA-invoice.create-R03][B2B:unknown-id] 閲覧者は作成不可', line: 44 },
+      { title: 'タイトル規約違反' },
+    ]);
+    const ran = report([
+      { title: T1, status: 'expected', results: [passedResult] },
+      {
+        title: T2,
+        tags: ['pending:A1'],
+        status: 'unexpected',
+        results: [
+          {
+            status: 'failed',
+            errors: [{ message: `\u001b[31mExpected 1234\u001b[39m\n${'x'.repeat(5000)}` }],
+            attachments: [
+              {
+                name: 'trace',
+                contentType: 'application/zip',
+                path: '/repo/.keel/qa-runs/r/t.zip',
+              },
+              { name: 'screenshot', contentType: 'image/png', path: '/repo/.keel/qa-runs/r/s.png' },
+            ],
+          },
+        ],
+      },
+      {
+        title: '[QA-invoice.create-R03][B2B:unknown-id] 閲覧者は作成不可',
+        line: 44,
+        status: 'unexpected',
+        results: [
+          {
+            status: 'failed',
+            errors: [{ message: 'disqualified' }],
+            attachments: [
+              {
+                name: 'keel-disqualified',
+                contentType: 'application/json',
+                body: disqualifiedBody,
+              },
+            ],
+          },
+        ],
+      },
+      {
+        title: 'タイトル規約違反',
+        status: 'unexpected',
+        results: [
+          { status: 'timedOut', errors: [{ message: 'Test timeout of 30000ms exceeded.' }] },
+        ],
+      },
+    ]);
+    const tests = QaTestsReportSchema.parse(extractQaSuiteMetadata({ list, test: ran, cwd }));
+    expect(tests).toMatchObject({
+      listed: 4,
+      executed: 4,
+      passed: 1,
+      failed: 3,
+      skipped: 0,
+      failedIds: ['QA-invoice.create-B02', 'QA-invoice.create-R03', 'タイトル規約違反'],
+      pending: ['A1', 'A3'],
+      titleWarnings: [
+        {
+          file: 'e2e/qa/invoice.qa.spec.ts',
+          line: 44,
+          title: '[QA-invoice.create-R03][B2B:unknown-id] 閲覧者は作成不可',
+          reason: 'unknown_b2b_oracle',
+        },
+        {
+          file: 'e2e/qa/invoice.qa.spec.ts',
+          line: 13,
+          title: 'タイトル規約違反',
+          reason: 'malformed_title',
+        },
+      ],
+    });
+    const [assertion, disqualified, timedOut] = tests.failures;
+    expect(assertion).toMatchObject({
+      testId: 'QA-invoice.create-B02',
+      oracle: 'B2B:tax-floor',
+      file: 'e2e/qa/invoice.qa.spec.ts',
+      line: 11,
+      kind: 'assertion_failed',
+      artifacts: { trace: '.keel/qa-runs/r/t.zip', screenshots: ['.keel/qa-runs/r/s.png'] },
+      reproduce: 'keel qa run --spec e2e/qa/invoice.qa.spec.ts:11',
+    });
+    expect(assertion?.message.startsWith('Expected 1234\n')).toBe(true);
+    expect(Buffer.byteLength(assertion?.message ?? '', 'utf8')).toBe(2048);
+    expect(assertion?.fingerprint).toMatch(/^sha1:[0-9a-f]{12}$/);
+    expect(disqualified).toMatchObject({
+      testId: 'QA-invoice.create-R03',
+      kind: 'disqualified_leak_detected',
+      reproduce: 'keel qa run --spec e2e/qa/invoice.qa.spec.ts:44',
+      artifacts: { trace: null, screenshots: [] },
+    });
+    expect(timedOut).toMatchObject({ testId: 'タイトル規約違反', kind: 'timed_out', oracle: null });
+  });
+
+  it('fingerprint はメッセージ中の数値に依存せず決定的', () => {
+    const failing = (message: string) =>
+      extractQaSuiteMetadata({
+        list: null,
+        test: report([
+          {
+            title: T1,
+            status: 'unexpected',
+            results: [{ status: 'failed', errors: [{ message }] }],
+          },
+        ]),
+        cwd,
+      }).failures[0]?.fingerprint;
+    expect(failing('Expected 10 got 11')).toBe(failing('Expected 20 got 21'));
+    expect(failing('Expected 10 got 11')).not.toBe(failing('Element not visible'));
+  });
+
+  it('レポートがない場合は 0 件の集計を返す', () => {
+    expect(extractQaSuiteMetadata({ list: null, test: null, cwd })).toEqual({
+      listed: 0,
+      executed: 0,
+      passed: 0,
+      failed: 0,
+      skipped: 0,
+      failedIds: [],
+      pending: [],
+      titleWarnings: [],
+      failures: [],
+    });
+  });
+});

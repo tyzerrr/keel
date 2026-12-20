@@ -1,0 +1,692 @@
+import type { InternalError } from '@keel/runtime';
+import type { Result, ResultAsync } from 'neverthrow';
+import { z } from 'zod';
+import type { Port } from './featuremap.type.js';
+import {
+  CommandArgSchema,
+  CommandNameSchema,
+  DirectoryPathSchema,
+  type DurationMs,
+  DurationMsSchema,
+  type ExecRunner,
+  type ExitCode,
+} from './runner.type.js';
+
+export const QaExitCodeSchema = z.union([
+  z.literal(0),
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+  z.literal(6),
+  z.literal(130),
+]);
+
+export type QaExitCode = z.infer<typeof QaExitCodeSchema>;
+
+export const QaFailureExitCodeSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+  z.literal(6),
+  z.literal(130),
+]);
+
+export type QaFailureExitCode = z.infer<typeof QaFailureExitCodeSchema>;
+
+export const QaCategorySchema = z.enum([
+  'ok',
+  'check_failed',
+  'usage_error',
+  'infra_error',
+  'app_setup_error',
+  'lock_unavailable',
+  'guard_violation',
+  'interrupted',
+]);
+
+export type QaCategory = z.infer<typeof QaCategorySchema>;
+
+export const QaFailureCategorySchema = QaCategorySchema.exclude(['ok']);
+
+export type QaFailureCategory = z.infer<typeof QaFailureCategorySchema>;
+
+export const QaPhaseNameSchema = z.enum([
+  'PREFLIGHT',
+  'DB_PREPARE',
+  'SCHEMA_PUSH',
+  'WEB_BUILD',
+  'APP_BOOT',
+  'READINESS',
+  'LIST',
+  'TEST',
+  'GUARD',
+  'COLLECT',
+  'TEARDOWN',
+]);
+
+export type QaPhaseName = z.infer<typeof QaPhaseNameSchema>;
+
+export const QaErrorCodeSchema = z.enum([
+  'invalid_options',
+  'cwd_invalid',
+  'qa_sha_invalid',
+  'qa_sha_subset_forbidden',
+  'config_invalid',
+  'backend_unsupported',
+  'lane_busy',
+  'lock_io_failed',
+  'qa_sha_not_ancestor',
+  'protected_e2e_modified',
+  'protected_config_modified',
+  'git_failed',
+  'port_in_use',
+  'port_check_failed',
+  'docker_unavailable',
+  'db_recreate_failed',
+  'schema_push_failed',
+  'web_build_failed',
+  'app_boot_failed',
+  'daemon_crashed',
+  'readiness_timeout',
+  'playwright_list_failed',
+  'playwright_report_invalid',
+  'test_failed',
+  'post_run_guard_failed',
+  'interrupted',
+  'internal_error',
+]);
+
+export type QaErrorCode = z.infer<typeof QaErrorCodeSchema>;
+
+export const QaRunIdSchema = z
+  .string()
+  .regex(/^qr_\d{8}_\d{6}_[0-9a-f]{4,32}$/)
+  .brand<'QaRunId'>();
+
+export type QaRunId = z.infer<typeof QaRunIdSchema>;
+
+export const QaShaSchema = z
+  .string()
+  .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+  .brand<'QaSha'>();
+
+export type QaSha = z.infer<typeof QaShaSchema>;
+
+export const ProcessIdSchema = z.number().int().positive().brand<'ProcessId'>();
+
+export type ProcessId = z.infer<typeof ProcessIdSchema>;
+
+export const QaUrlSchema = z.string().url().brand<'QaUrl'>();
+
+export type QaUrl = z.infer<typeof QaUrlSchema>;
+
+export const QaFilePathSchema = z.string().min(1).brand<'QaFilePath'>();
+
+export type QaFilePath = z.infer<typeof QaFilePathSchema>;
+
+export const QaAssumptionIdSchema = z.string().regex(/^A\d+$/);
+
+export type QaAssumptionId = z.infer<typeof QaAssumptionIdSchema>;
+
+export const QaTestCategorySchema = z.enum(['H', 'V', 'B', 'R', 'T', 'S', 'C', 'G']);
+
+export type QaTestCategory = z.infer<typeof QaTestCategorySchema>;
+
+export const QaB2bOracleIdSchema = z.enum([
+  'tax-floor',
+  'pagination-20',
+  'soft-delete',
+  'utc-store-jst-display',
+  'optimistic-lock',
+  'toast-field-error',
+  'tenant-isolation',
+  'error-order-401-403-400-404',
+  'strict-body-400',
+]);
+
+export type QaB2bOracleId = z.infer<typeof QaB2bOracleIdSchema>;
+
+export const QaOracleKindSchema = z.enum(['spec', 'b2b', 'assumption', 'unknown']);
+
+export type QaOracleKind = z.infer<typeof QaOracleKindSchema>;
+
+export const QaTitleWarningReasonSchema = z.enum([
+  'malformed_title',
+  'unknown_b2b_oracle',
+  'invalid_oracle',
+]);
+
+export type QaTitleWarningReason = z.infer<typeof QaTitleWarningReasonSchema>;
+
+export const QaParsedTitleSchema = z
+  .object({
+    testId: z.string().min(1),
+    featureId: z.string().min(1),
+    category: QaTestCategorySchema,
+    oracle: z.string().min(1),
+    oracleKind: QaOracleKindSchema,
+    expectation: z.string().min(1),
+    pending: z.array(QaAssumptionIdSchema).readonly(),
+    warnings: z.array(QaTitleWarningReasonSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type QaParsedTitle = z.infer<typeof QaParsedTitleSchema>;
+
+export const QaDisqualificationKindSchema = z.enum([
+  'console_error',
+  'page_error',
+  'server_error',
+  'undeclared_client_error',
+  'unconsumed_expectation',
+  'expectation_overflow',
+  'retry_storm',
+  'leak_detected',
+  'rule_violation',
+]);
+
+export type QaDisqualificationKind = z.infer<typeof QaDisqualificationKindSchema>;
+
+export const QaFailureKindSchema = z.enum([
+  'assertion_failed',
+  'timed_out',
+  'interrupted',
+  'disqualified',
+  'disqualified_console_error',
+  'disqualified_page_error',
+  'disqualified_server_error',
+  'disqualified_undeclared_client_error',
+  'disqualified_unconsumed_expectation',
+  'disqualified_expectation_overflow',
+  'disqualified_retry_storm',
+  'disqualified_leak_detected',
+  'disqualified_rule_violation',
+]);
+
+export type QaFailureKind = z.infer<typeof QaFailureKindSchema>;
+
+export const QaDisqualificationAttachmentSchema = z
+  .array(z.object({ kind: QaDisqualificationKindSchema }))
+  .min(1)
+  .readonly();
+
+export const QaCountSchema = z.number().int().min(0);
+
+export const QaTitleWarningSchema = z
+  .object({
+    file: z.string(),
+    line: QaCountSchema,
+    title: z.string(),
+    reason: QaTitleWarningReasonSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaTitleWarning = z.infer<typeof QaTitleWarningSchema>;
+
+export const QaTestFailureSchema = z
+  .object({
+    testId: z.string().min(1),
+    oracle: z.string().nullable(),
+    file: z.string(),
+    line: QaCountSchema,
+    kind: QaFailureKindSchema,
+    fingerprint: z.string().regex(/^sha1:[0-9a-f]{12}$/),
+    message: z.string(),
+    artifacts: z
+      .object({
+        trace: z.string().nullable(),
+        screenshots: z.array(z.string()).readonly(),
+      })
+      .strict()
+      .readonly(),
+    reproduce: z.string().min(1),
+  })
+  .strict()
+  .readonly();
+
+export type QaTestFailure = z.infer<typeof QaTestFailureSchema>;
+
+export const QaTestsReportSchema = z
+  .object({
+    listed: QaCountSchema,
+    executed: QaCountSchema,
+    passed: QaCountSchema,
+    failed: QaCountSchema,
+    skipped: QaCountSchema,
+    failedIds: z.array(z.string().min(1)).readonly(),
+    pending: z.array(QaAssumptionIdSchema).readonly(),
+    titleWarnings: z.array(QaTitleWarningSchema).readonly(),
+    failures: z.array(QaTestFailureSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type QaTestsReport = z.infer<typeof QaTestsReportSchema>;
+
+export const QaPhaseResultSchema = z
+  .object({
+    name: QaPhaseNameSchema,
+    ok: z.boolean(),
+    durationMs: DurationMsSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaPhaseResult = z.infer<typeof QaPhaseResultSchema>;
+
+export const QaGuardReportSchema = z
+  .object({
+    ok: z.boolean(),
+    qaSha: QaShaSchema.nullable(),
+    protectedDiff: z.array(z.string().min(1)).readonly(),
+    executedEqualsListed: z.boolean(),
+    allExpectedPassed: z.boolean(),
+    skipped: QaCountSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaGuardReport = z.infer<typeof QaGuardReportSchema>;
+
+export const QaRunErrorSchema = z
+  .object({
+    phase: QaPhaseNameSchema,
+    code: QaErrorCodeSchema,
+    message: z.string().min(1),
+    logPath: z.string().min(1).optional(),
+  })
+  .strict()
+  .readonly();
+
+export type QaRunError = z.infer<typeof QaRunErrorSchema>;
+
+const qaRunReportHeadFields = {
+  schema: z.literal('keel.qa.run/v1'),
+  command: z.literal('keel qa run'),
+};
+
+const qaRunReportBodyFields = {
+  runId: QaRunIdSchema,
+  git: z
+    .object({
+      sha: z.string().min(1).nullable(),
+      dirty: z.boolean(),
+    })
+    .strict()
+    .readonly(),
+  env: z
+    .object({
+      webUrl: z.string().min(1),
+      apiUrl: z.string().min(1),
+      databaseUrl: z.string().min(1),
+    })
+    .strict()
+    .readonly(),
+  phases: z.array(QaPhaseResultSchema).readonly(),
+  guard: QaGuardReportSchema,
+  tests: QaTestsReportSchema,
+};
+
+const qaRunReportTailFields = {
+  teardown: z.object({ ok: z.boolean() }).strict().readonly(),
+};
+
+export const QaRunReportSchema = z
+  .discriminatedUnion('ok', [
+    z
+      .object({
+        ...qaRunReportHeadFields,
+        ok: z.literal(true),
+        exitCode: z.literal(0),
+        category: z.literal('ok'),
+        ...qaRunReportBodyFields,
+        error: z.null(),
+        ...qaRunReportTailFields,
+      })
+      .strict(),
+    z
+      .object({
+        ...qaRunReportHeadFields,
+        ok: z.literal(false),
+        exitCode: QaFailureExitCodeSchema,
+        category: QaFailureCategorySchema,
+        ...qaRunReportBodyFields,
+        error: QaRunErrorSchema,
+        ...qaRunReportTailFields,
+      })
+      .strict(),
+  ])
+  .readonly();
+
+export type QaRunReport = z.infer<typeof QaRunReportSchema>;
+
+export const QaFailureSchema = z
+  .object({
+    exitCode: QaFailureExitCodeSchema,
+    category: QaFailureCategorySchema,
+    code: QaErrorCodeSchema,
+    phase: QaPhaseNameSchema,
+    message: z.string().min(1),
+    protectedDiff: z.array(z.string().min(1)).readonly(),
+    logPath: z.string().min(1).optional(),
+  })
+  .strict()
+  .readonly();
+
+export type QaFailure = z.infer<typeof QaFailureSchema>;
+
+export const QaRunOptionsSchema = z
+  .object({
+    cwd: DirectoryPathSchema,
+    qaSha: z.string().optional(),
+    spec: z.string().optional(),
+    grep: z.string().optional(),
+  })
+  .strict()
+  .readonly();
+
+export type QaRunOptionsInput = z.input<typeof QaRunOptionsSchema>;
+
+export type QaRunOptions = z.infer<typeof QaRunOptionsSchema>;
+
+export const QaRunArgsSchema = z
+  .object({
+    cwd: DirectoryPathSchema,
+    qaSha: QaShaSchema.nullable(),
+    spec: z.string().min(1).nullable(),
+    grep: z.string().min(1).nullable(),
+  })
+  .strict()
+  .readonly();
+
+export type QaRunArgs = z.infer<typeof QaRunArgsSchema>;
+
+export const QaLockFileSchema = z
+  .object({
+    pid: ProcessIdSchema,
+    pgids: z.array(ProcessIdSchema).readonly(),
+    runId: QaRunIdSchema,
+    acquiredAt: z.string().min(1),
+  })
+  .strict()
+  .readonly();
+
+export type QaLockFile = z.infer<typeof QaLockFileSchema>;
+
+export const ErrnoLikeSchema = z.object({ code: z.string() });
+
+export const QaSignalSchema = z.enum(['SIGTERM', 'SIGKILL']);
+
+export type QaSignal = z.infer<typeof QaSignalSchema>;
+
+export const QaServiceNameSchema = z.enum(['api', 'web']);
+
+export type QaServiceName = z.infer<typeof QaServiceNameSchema>;
+
+export const QaBackendSchema = z.enum(['docker', 'nix']);
+
+export type QaBackend = z.infer<typeof QaBackendSchema>;
+
+export const QaHealthProbeSchema = z
+  .object({
+    status: z.number().int(),
+    runId: z.string().nullable(),
+  })
+  .strict()
+  .readonly();
+
+export type QaHealthProbe = z.infer<typeof QaHealthProbeSchema>;
+
+export const QaPostRunViolationSchema = z.enum([
+  'executed_not_equal_listed',
+  'skipped_tests',
+  'expected_status_not_passed',
+  'forbidden_annotations',
+  'no_tests_listed',
+]);
+
+export type QaPostRunViolation = z.infer<typeof QaPostRunViolationSchema>;
+
+export const QaPostRunGuardSummarySchema = z
+  .object({
+    listed: QaCountSchema,
+    executed: QaCountSchema,
+    skipped: QaCountSchema,
+    executedEqualsListed: z.boolean(),
+    allExpectedPassed: z.boolean(),
+    violations: z.array(QaPostRunViolationSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type QaPostRunGuardSummary = z.infer<typeof QaPostRunGuardSummarySchema>;
+
+export type QaPostRunGuardResult = {
+  readonly summary: QaPostRunGuardSummary;
+  readonly failure: QaFailure | null;
+};
+
+export const PlaywrightTestStatusSchema = z.enum([
+  'passed',
+  'failed',
+  'timedOut',
+  'skipped',
+  'interrupted',
+]);
+
+export type PlaywrightTestStatus = z.infer<typeof PlaywrightTestStatusSchema>;
+
+export const PlaywrightAnnotationSchema = z
+  .object({
+    type: z.string(),
+    description: z.string().optional(),
+  })
+  .readonly();
+
+export const PlaywrightAttachmentSchema = z
+  .object({
+    name: z.string(),
+    contentType: z.string().optional(),
+    path: z.string().optional(),
+    body: z.string().optional(),
+  })
+  .readonly();
+
+export type PlaywrightAttachment = z.infer<typeof PlaywrightAttachmentSchema>;
+
+const PlaywrightErrorSchema = z.object({ message: z.string().optional() }).readonly();
+
+export const PlaywrightTestResultSchema = z
+  .object({
+    status: PlaywrightTestStatusSchema.optional(),
+    errors: z.array(PlaywrightErrorSchema).readonly().default([]),
+    error: PlaywrightErrorSchema.optional(),
+    attachments: z.array(PlaywrightAttachmentSchema).readonly().default([]),
+    annotations: z.array(PlaywrightAnnotationSchema).readonly().default([]),
+  })
+  .readonly();
+
+export type PlaywrightTestResult = z.infer<typeof PlaywrightTestResultSchema>;
+
+export const PlaywrightTestSchema = z
+  .object({
+    expectedStatus: PlaywrightTestStatusSchema,
+    status: z.enum(['expected', 'unexpected', 'flaky', 'skipped']).optional(),
+    annotations: z.array(PlaywrightAnnotationSchema).readonly().default([]),
+    results: z.array(PlaywrightTestResultSchema).readonly().default([]),
+  })
+  .readonly();
+
+export type PlaywrightTest = z.infer<typeof PlaywrightTestSchema>;
+
+export const PlaywrightSpecSchema = z
+  .object({
+    title: z.string(),
+    file: z.string(),
+    line: QaCountSchema,
+    tags: z.array(z.string()).readonly().default([]),
+    tests: z.array(PlaywrightTestSchema).readonly().default([]),
+  })
+  .readonly();
+
+export type PlaywrightSpec = z.infer<typeof PlaywrightSpecSchema>;
+
+export const PlaywrightSuiteSchema = z
+  .object({
+    specs: z.array(PlaywrightSpecSchema).readonly().default([]),
+    suites: z.array(z.unknown()).readonly().default([]),
+  })
+  .readonly();
+
+export const PlaywrightJsonReportSchema = z
+  .object({
+    config: z.object({ rootDir: z.string().optional() }).optional(),
+    suites: z.array(z.unknown()).readonly().default([]),
+    errors: z.array(PlaywrightErrorSchema).readonly().default([]),
+  })
+  .readonly();
+
+export const QaPlaywrightReportSchema = z
+  .object({
+    rootDir: z.string().nullable(),
+    specs: z.array(PlaywrightSpecSchema).readonly(),
+    errors: z.array(z.string()).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type QaPlaywrightReport = z.infer<typeof QaPlaywrightReportSchema>;
+
+export const PackageJsonProtectedSourceSchema = z.object({
+  scripts: z.unknown().optional(),
+  pnpm: z.unknown().optional(),
+  resolutions: z.unknown().optional(),
+  dependencies: z.record(z.string(), z.unknown()).optional(),
+  devDependencies: z.record(z.string(), z.unknown()).optional(),
+  peerDependencies: z.record(z.string(), z.unknown()).optional(),
+  optionalDependencies: z.record(z.string(), z.unknown()).optional(),
+});
+
+export type PackageJsonProtectedSource = z.infer<typeof PackageJsonProtectedSourceSchema>;
+
+const PackageEntryConditionsSchema = z.object({
+  import: z.string().min(1).optional(),
+  default: z.string().min(1).optional(),
+});
+
+export const KeelE2ePackageManifestSchema = z.object({
+  main: z.string().min(1).optional(),
+  exports: z
+    .union([
+      z.string().min(1),
+      PackageEntryConditionsSchema.extend({
+        '.': z.union([z.string().min(1), PackageEntryConditionsSchema]).optional(),
+      }),
+    ])
+    .optional(),
+});
+
+export type KeelE2ePackageManifest = z.infer<typeof KeelE2ePackageManifestSchema>;
+
+export const QaDaemonParamsSchema = z
+  .object({
+    name: QaServiceNameSchema,
+    command: CommandNameSchema,
+    args: z.array(CommandArgSchema).readonly(),
+    cwd: DirectoryPathSchema,
+    env: z.record(z.string(), z.string()).readonly(),
+    logPath: QaFilePathSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaDaemonParams = z.infer<typeof QaDaemonParamsSchema>;
+
+export type QaEnv = Readonly<Record<string, string | undefined>>;
+
+export type QaNow = () => number;
+
+export type QaNewRunId = () => QaRunId;
+
+export type QaCurrentPid = () => ProcessId;
+
+export type QaIsProcessAlive = (pid: ProcessId) => boolean;
+
+export type QaKillRequest = {
+  readonly pgid: ProcessId;
+  readonly signal: QaSignal;
+};
+
+export type QaKillProcessGroup = (request: QaKillRequest) => void;
+
+export type QaDaemonExitProbe = () => ExitCode | null;
+
+export type QaDaemonHandle = {
+  readonly name: QaServiceName;
+  readonly pid: ProcessId;
+  readonly logPath: QaFilePath;
+  readonly exitCode: QaDaemonExitProbe;
+};
+
+export type QaSpawnDaemon = (params: QaDaemonParams) => Result<QaDaemonHandle, InternalError>;
+
+export type QaProbeHealth = (url: QaUrl) => ResultAsync<QaHealthProbe, InternalError>;
+
+export type QaCheckPortAvailable = (port: Port) => ResultAsync<boolean, InternalError>;
+
+export type QaSleep = (durationMs: DurationMs) => ResultAsync<void, never>;
+
+export type QaIsInterrupted = () => boolean;
+
+export type QaLockDeps = {
+  readonly now: QaNow;
+  readonly currentPid: QaCurrentPid;
+  readonly isProcessAlive: QaIsProcessAlive;
+  readonly killProcessGroup: QaKillProcessGroup;
+};
+
+export type QaLaneLock = {
+  readonly path: QaFilePath;
+  readonly runId: QaRunId;
+  readonly updatePgids: (pgids: readonly ProcessId[]) => Result<void, QaFailure>;
+  readonly release: () => void;
+};
+
+export type QaGuardDeps = {
+  readonly exec: ExecRunner;
+};
+
+export type QaShaGuardReport = {
+  readonly qaSha: QaSha;
+  readonly protectedDiff: readonly QaFilePath[];
+};
+
+export type QaDeps = {
+  readonly now?: QaNow;
+  readonly newRunId?: QaNewRunId;
+  readonly env?: QaEnv;
+  readonly exec?: ExecRunner;
+  readonly checkPortAvailable?: QaCheckPortAvailable;
+  readonly spawnDaemon?: QaSpawnDaemon;
+  readonly probeHealth?: QaProbeHealth;
+  readonly currentPid?: QaCurrentPid;
+  readonly isProcessAlive?: QaIsProcessAlive;
+  readonly killProcessGroup?: QaKillProcessGroup;
+  readonly sleep?: QaSleep;
+  readonly isInterrupted?: QaIsInterrupted;
+  readonly readinessTimeoutMs?: DurationMs;
+  readonly readinessIntervalMs?: DurationMs;
+  readonly teardownGraceMs?: DurationMs;
+};
+
+export type QaRunDeps = QaDeps & {
+  readonly now: QaNow;
+  readonly newRunId: QaNewRunId;
+  readonly env: QaEnv;
+};
