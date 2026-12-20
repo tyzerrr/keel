@@ -48,6 +48,7 @@ description: >-
   GH_PAGER=cat PAGER=cat git --no-pager show <headRefOid>:<path>
   ```
 
+- `git show` の対象オブジェクトが手元にない場合に限り、`GH_PAGER=cat PAGER=cat git --no-pager fetch origin <headRefName>` で取得してよい（`keel-review` Step 1 と同じ扱い。作業ツリーもローカルブランチも変わらない）。
 - `git checkout` / `git switch` / `git rebase` / `git push`、ファイル編集、`pnpm install` は行わない。ビルドやテストの実行が必要な場合は、**Worker Swarm が停止している間に限り**、隔離した `/tmp` worktree で検証してよい。
 
   ```bash
@@ -101,11 +102,11 @@ GH_PAGER=cat PAGER=cat gh pr list --state open --limit 200 --json number,title,b
 
 - **過剰レビューをしない**。`keel-review` Step 5 の 6 要素を満たせない指摘や、収束を遅らせるためだけの nit を捏造しない。
 - `PR-03` に従ってロックファイルが最上段に分離されている場合、中間 PR で `pnpm install --frozen-lockfile` が単体で通らないことは欠陥として扱わない。検証はスタック最上段で行う。
-- 下位 PR の `should` が上位 PR で解消済みと判断する場合は、解消した PR 番号と commit SHA を明記し、実地で検証する。
+- 下位 PR の `should` が上位 PR で解消済みと判断する場合は、解消した PR 番号と commit SHA を明記し、実地で検証する。解消 commit の差分と、上位 PR の head 時点で修正後の内容になっていることの両方を `git show` で確かめる。
 
   ```bash
   GH_PAGER=cat PAGER=cat git --no-pager show <解消commitのSHA> -- <path>
-  GH_PAGER=cat PAGER=cat git --no-pager merge-base --is-ancestor <解消commitのSHA> <上位PRのheadRefOid> && echo contained
+  GH_PAGER=cat PAGER=cat git --no-pager show <上位PRのheadRefOid>:<path>
   ```
 
 ### Step 4 — 未達成時の差し戻し

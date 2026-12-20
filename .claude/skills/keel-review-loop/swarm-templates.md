@@ -74,11 +74,12 @@
   GH_PAGER=cat PAGER=cat gh pr view <PR番号> --json number,title,body,baseRefName,headRefName,headRefOid,files,labels,mergeable,comments
   GH_PAGER=cat PAGER=cat gh pr diff <PR番号>
   GH_PAGER=cat PAGER=cat git --no-pager show <headRefOid>:<path>
+  （対象オブジェクトが手元にない場合に限り、先に GH_PAGER=cat PAGER=cat git --no-pager fetch origin <headRefName>）
 - コマンド検証が必要な場合は、Worker Swarm 停止中とオーケストレータから明示された場合に限り、`git worktree add --detach /tmp/keel-review-<PR番号>-<SHA先頭7桁> <headRefOid>` の隔離 worktree で実行し、終了後に `git worktree remove --force` で削除する。
 - diff は必ず baseRefName との差分で読む。下位 PR 由来の問題は「スタック下位の問題」に分ける。
 - 6 要素（ID・重大度・場所・壊れ方・修正・ラチェット先）を満たせない指摘は書かない。nit を水増ししない。
 - PR-03 に従いロックファイルが最上段に分離されている中間 PR で、単体の `pnpm install --frozen-lockfile` が通らないことは欠陥にしない。
-- 下位 PR の should が上位で解消済みと判断する場合は、`git --no-pager show <SHA> -- <path>` と `git --no-pager merge-base --is-ancestor <SHA> <headRefOid>` で実地確認し、PR 番号と SHA をコメントに書く。
+- 下位 PR の should が上位で解消済みと判断する場合は、`git --no-pager show <解消commitのSHA> -- <path>` と `git --no-pager show <上位PRのheadRefOid>:<path>` で実地確認し、PR 番号と SHA をコメントに書く。
 - `gh pr review --approve` / `--request-changes`、`gh pr merge`、`gh pr close` は絶対に実行しない。担当以外の PR には書き込まない。
 
 ## 判定と投稿
