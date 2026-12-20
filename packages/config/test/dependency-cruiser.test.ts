@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -272,6 +272,44 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     expect(violations).not.toContain('api-qa-top-level-only');
   });
 
+  it('rejects apps/api/src/main.ts importing __qa or qa-auth modules directly', async () => {
+    const root = createFixtureProject({
+      'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
+      'apps/api/src/adapter/infrastructure/auth/qa-auth-adapter.ts': 'export const qaAuth = {};\n',
+      'apps/api/src/main.ts':
+        "import { reset } from './__qa/reset.js';\nimport { qaAuth } from './adapter/infrastructure/auth/qa-auth-adapter.js';\nexport const main = [reset, qaAuth];\n",
+    });
+
+    const violations = await runCruise(root, ['apps/api/src']);
+    expect(violations.filter((name) => name === 'api-main-no-qa-imports')).toHaveLength(2);
+  });
+
+  it('rejects apps/api/src/main.ts reaching __qa transitively through app.ts', async () => {
+    const root = createFixtureProject({
+      'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
+      'apps/api/src/app.ts':
+        "import { reset } from './__qa/reset.js';\nexport const app = reset;\n",
+      'apps/api/src/main.ts': "import { app } from './app.js';\nexport const main = app;\n",
+    });
+
+    const violations = await runCruise(root, ['apps/api/src']);
+    expect(violations).toContain('api-main-no-qa-imports');
+  });
+
+  it('allows apps/api/src/qa-main.ts to reach __qa and qa-auth modules', async () => {
+    const root = createFixtureProject({
+      'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
+      'apps/api/src/adapter/infrastructure/auth/qa-auth-adapter.ts': 'export const qaAuth = {};\n',
+      'apps/api/src/app.ts': 'export const app = {};\n',
+      'apps/api/src/main.ts': "import { app } from './app.js';\nexport const main = app;\n",
+      'apps/api/src/qa-main.ts':
+        "import { reset } from './__qa/reset.js';\nimport { qaAuth } from './adapter/infrastructure/auth/qa-auth-adapter.js';\nimport { app } from './app.js';\nexport const qaMain = [reset, qaAuth, app];\n",
+    });
+
+    const violations = await runCruise(root, ['apps/api/src']);
+    expect(violations).not.toContain('api-main-no-qa-imports');
+  });
+
   it('rejects di importing presentation', async () => {
     const root = createFixtureProject({
       'apps/api/src/adapter/presentation/routes/clients.ts': 'export const routes = {};\n',
@@ -492,6 +530,11 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'apps/api/src/domain/__qa/reset.ts': 'export const reset = {};\n',
     'apps/api/src/adapter/presentation/routes/clients.ts':
       "import { reset } from '../../../domain/__qa/reset.js';\nexport const bad = reset;\n",
+  },
+  'api-main-no-qa-imports': {
+    'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
+    'apps/api/src/main.ts':
+      "import { reset } from './__qa/reset.js';\nexport const main = reset;\n",
   },
   'web-no-cross-feature-imports': {
     'apps/web/src/features/clients/api.ts': 'export const listClients = () => {};\n',

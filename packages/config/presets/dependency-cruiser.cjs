@@ -91,6 +91,16 @@ module.exports = {
       to: { path: '^apps/api/src/(adapter/presentation|__qa)/' },
     },
     {
+      name: 'api-main-no-qa-imports',
+      severity: 'error',
+      comment: 'apps/api/src/main.ts must not reach apps/api/src/__qa/ or qa-auth modules',
+      from: { path: '^apps/api/src/main\\.ts$' },
+      to: {
+        path: '^apps/api/src/__qa/|(^|/)qa-auth[^/]*$',
+        reachable: true,
+      },
+    },
+    {
       name: 'api-qa-top-level-only',
       severity: 'error',
       comment: '__qa is only allowed directly under apps/api/src so the __qa isolation rules apply to it',

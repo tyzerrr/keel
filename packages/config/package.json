@@ -27,6 +27,7 @@
   "dependencies": {
     "@keel/eslint-plugin": "workspace:*",
     "eslint-plugin-functional": "^10.0.1",
+    "eslint-plugin-playwright": "^2.12.3",
     "typescript-eslint": "^8.76.0"
   },
   "peerDependencies": {

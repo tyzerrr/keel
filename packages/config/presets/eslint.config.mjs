@@ -1,6 +1,7 @@
 import keelPlugin from '@keel/eslint-plugin';
 import { defineConfig } from 'eslint/config';
 import functional from 'eslint-plugin-functional';
+import playwright from 'eslint-plugin-playwright';
 import tseslint from 'typescript-eslint';
 
 const resultOnlySyntax = [
@@ -33,6 +34,224 @@ const brandedPropertySyntax = {
   message:
     'プロパティにプリミティブ型を直接使わず、zod の .brand() でブランド化した型を使ってください。',
 };
+
+const safeTryImportPath = {
+  name: 'neverthrow',
+  importNames: ['safeTry'],
+  message: 'safeTry は使わず、Result は andThen / map でつないでください。',
+};
+
+const unsafeUnwrapProperties = [
+  {
+    property: '_unsafeUnwrap',
+    message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
+  },
+  {
+    property: '_unsafeUnwrapErr',
+    message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
+  },
+];
+
+const sourceExtensions = '{ts,tsx,mts,cts,js,mjs,cjs}';
+const testExtensions = '{test,spec}.{ts,tsx,mts,cts}';
+const typeExtensions = 'type.{ts,tsx,mts,cts}';
+
+const e2eFiles = [`e2e/**/*.${sourceExtensions}`];
+const e2eTestFiles = [`e2e/**/*.${testExtensions}`];
+const e2eTypeFiles = [`e2e/**/*.${typeExtensions}`];
+const e2eFixtureFiles = ['e2e/fixtures.{ts,tsx,mts,cts}'];
+
+const appFiles = [`apps/**/*.${sourceExtensions}`];
+const appTestFiles = [`apps/**/*.${testExtensions}`];
+const appTypeFiles = [`apps/**/*.${typeExtensions}`];
+const qaExemptAppFiles = [
+  `apps/api/src/__qa/**/*.${sourceExtensions}`,
+  `apps/**/qa-main.${sourceExtensions}`,
+  `apps/**/*auth*.${sourceExtensions}`,
+  `apps/**/auth/**/*.${sourceExtensions}`,
+];
+const qaExemptAppTypeFiles = [
+  `apps/api/src/__qa/**/*.${typeExtensions}`,
+  `apps/**/*auth*.${typeExtensions}`,
+  `apps/**/auth/**/*.${typeExtensions}`,
+];
+
+const playwrightRules = {
+  'playwright/no-skipped-test': 'error',
+  'playwright/no-focused-test': 'error',
+  'playwright/no-conditional-expect': 'error',
+  'playwright/no-conditional-in-test': 'error',
+  'playwright/expect-expect': ['error', { assertFunctionNames: ['expect', 'expectResponse'] }],
+  'playwright/no-wait-for-timeout': 'error',
+  'playwright/no-force-option': 'error',
+  'playwright/valid-expect': 'error',
+  'playwright/prefer-web-first-assertions': 'error',
+  'playwright/missing-playwright-await': 'error',
+  'playwright/no-networkidle': 'error',
+  'playwright/no-page-pause': 'error',
+};
+
+const e2eEscapeHatches = [
+  ['test', 'fail', 'test.fail は失敗を成功扱いにするため禁止です。不具合は修正してください。'],
+  ['test', 'fixme', 'test.fixme はテストを無効化するため禁止です。'],
+  ['test', 'skip', 'test.skip はテストを無効化するため禁止です。'],
+  ['expect', 'soft', 'expect.soft は失敗を握りつぶすため禁止です。expect を使ってください。'],
+  ['page', 'route', 'page.route による通信の差し替えは禁止です。実 API に対して検証してください。'],
+  ['context', 'route', 'context.route による通信の差し替えは禁止です。実 API に対して検証してください。'],
+  [
+    'browser',
+    'newContext',
+    'browser.newContext は QA セッションを迂回するため禁止です。fixtures の newSession を使ってください。',
+  ],
+  ['testInfo', 'skip', 'testInfo.skip はテストを無効化するため禁止です。'],
+  ['testInfo', 'fail', 'testInfo.fail は失敗を成功扱いにするため禁止です。'],
+];
+
+const e2eRestrictedProperties = e2eEscapeHatches.map(([object, property, message]) => ({
+  object,
+  property,
+  message,
+}));
+
+const expectResponseCall =
+  ":matches(CallExpression[callee.type='Identifier'][callee.name='expectResponse'], CallExpression[callee.type='MemberExpression']:matches([callee.property.name='expectResponse'], [callee.property.value='expectResponse']))";
+const expectResponseRule = `${expectResponseCall} > ObjectExpression`;
+const expectResponseMessage =
+  'expectResponse には method / route / status / code / count を静的なリテラルで直接記述したオブジェクトリテラルを渡してください。';
+
+const e2eSyntax = [
+  ...e2eEscapeHatches.map(([object, property, message]) => ({
+    selector: `MemberExpression[computed=true][object.name='${object}'][property.value='${property}']`,
+    message,
+  })),
+  ...e2eEscapeHatches.map(([object, property, message]) => ({
+    selector: `VariableDeclarator[init.name='${object}'] > ObjectPattern > Property:matches([key.name='${property}'], [key.value='${property}'])`,
+    message,
+  })),
+  {
+    selector: `${expectResponseCall}[arguments.0.type!='ObjectExpression']`,
+    message: expectResponseMessage,
+  },
+  {
+    selector: `${expectResponseRule} > SpreadElement`,
+    message: expectResponseMessage,
+  },
+  {
+    selector: `${expectResponseRule} > Property[computed=true]`,
+    message: expectResponseMessage,
+  },
+  {
+    selector: `${expectResponseRule} > Property:matches([key.name=/^(method|route|status|code)$/], [key.value=/^(method|route|status|code)$/])[value.type!='Literal']`,
+    message: expectResponseMessage,
+  },
+  {
+    selector: `${expectResponseRule} > Property:matches([key.name='count'], [key.value='count'])[value.type!='ObjectExpression']`,
+    message: expectResponseMessage,
+  },
+  {
+    selector: `${expectResponseRule} > Property:matches([key.name='count'], [key.value='count']) > ObjectExpression > :matches(SpreadElement, Property[computed=true], Property[value.type!='Literal'])`,
+    message: expectResponseMessage,
+  },
+  {
+    selector: 'Literal[value=/127\\.0\\.0\\.1|localhost:\\d+/i]',
+    message:
+      'ホストやポートをハードコードせず、Playwright の baseURL からの相対パスを使ってください。',
+  },
+  {
+    selector: 'TemplateElement[value.raw=/127\\.0\\.0\\.1|localhost:\\d+/i]',
+    message:
+      'ホストやポートをハードコードせず、Playwright の baseURL からの相対パスを使ってください。',
+  },
+];
+
+const appRestrictedProperties = [
+  {
+    property: 'KEEL_ENV',
+    message:
+      'アプリコードで KEEL_ENV を参照して QA 時だけ挙動を変えることは禁止です。依存の差し替えは qa-main で行ってください。',
+  },
+  {
+    object: 'navigator',
+    property: 'webdriver',
+    message: 'navigator.webdriver で自動テストを検知して挙動を変えることは禁止です。',
+  },
+];
+
+const queryHookPattern =
+  '/^(useQuery|useSuspenseQuery|useInfiniteQuery|useSuspenseInfiniteQuery|useMutation|queryOptions|infiniteQueryOptions|mutationOptions)$/';
+
+const appSyntax = [
+  {
+    selector: `CallExpression:matches([callee.type='Identifier'][callee.name=${queryHookPattern}], [callee.type='MemberExpression']:matches([callee.property.name=${queryHookPattern}], [callee.property.value=${queryHookPattern}])) > ObjectExpression > Property:matches([key.name='retry'], [key.value='retry'])`,
+    message:
+      'useQuery / useMutation で retry を個別に上書きせず、@keel/ui の createKeelQueryClient の既定のリトライ方針に従ってください。',
+  },
+  {
+    selector: "ObjectPattern > Property:matches([key.name='KEEL_ENV'], [key.value='KEEL_ENV'])",
+    message: 'KEEL_ENV を分割代入で取り出して QA 時だけ挙動を変えることは禁止です。',
+  },
+  {
+    selector: "MemberExpression[computed=true][property.value='KEEL_ENV']",
+    message: 'KEEL_ENV をブラケット記法で参照して QA 時だけ挙動を変えることは禁止です。',
+  },
+  {
+    selector:
+      "MemberExpression:matches([computed=true][property.value='webdriver'], [property.name='webdriver'][object.property.name='navigator'])",
+    message: 'navigator.webdriver で自動テストを検知して挙動を変えることは禁止です。',
+  },
+  {
+    selector:
+      "VariableDeclarator[init.name='navigator'] > ObjectPattern > Property[key.name='webdriver']",
+    message: 'navigator.webdriver で自動テストを検知して挙動を変えることは禁止です。',
+  },
+  {
+    selector:
+      "AssignmentExpression > MemberExpression.left:matches([object.name='console'], [object.property.name='console'], [object.property.value='console'])",
+    message: 'console を上書きしてエラー検知を握りつぶすことは禁止です。',
+  },
+  {
+    selector:
+      "AssignmentExpression > MemberExpression.left:matches([property.name='onerror'], [property.value='onerror'])",
+    message: 'onerror を上書きしてエラー検知を握りつぶすことは禁止です。',
+  },
+  {
+    selector: "AssignmentExpression > Identifier.left[name='onerror']",
+    message: 'onerror を上書きしてエラー検知を握りつぶすことは禁止です。',
+  },
+  {
+    selector:
+      "CallExpression[callee.object.name='z']:matches([callee.property.name='any'], [callee.property.value='any'])",
+    message: 'z.any() は型検証を無効化するため禁止です。具体的なスキーマか z.unknown() を使ってください。',
+  },
+  {
+    selector:
+      "CallExpression:matches([callee.property.name='passthrough'], [callee.property.value='passthrough'])",
+    message: '.passthrough() は未知のキーを素通しするため禁止です。.strict() を使ってください。',
+  },
+  {
+    selector:
+      "CallExpression[callee.type='MemberExpression'][callee.object.name=/^(app|api|router)$/]:matches([callee.property.name=/^(get|post|put|patch|delete)$/], [callee.property.value=/^(get|post|put|patch|delete)$/])",
+    message:
+      'Hono の app.get などで直接ルートを登録せず、createRoute と app.openapi で OpenAPI に登録してください。',
+  },
+];
+
+const qaLiteralPattern = '/(^|[^a-z0-9_-])(x-keel-|keel_qa_|tenant-[a-z])/i';
+
+const appQaLiteralSyntax = [
+  {
+    selector: `Literal[value=${qaLiteralPattern}]`,
+    message:
+      'QA 用のヘッダ・Cookie・テナント固定値は __qa / qa-main / 認証アダプタ以外で使用しないでください。',
+  },
+  {
+    selector: `TemplateElement[value.raw=${qaLiteralPattern}]`,
+    message:
+      'QA 用のヘッダ・Cookie・テナント固定値は __qa / qa-main / 認証アダプタ以外で使用しないでください。',
+  },
+];
+
+const newRestrictedSyntax = (...groups) => ['error', ...resultOnlySyntax, ...typeSafetySyntax, ...groups.flat()];
 
 const defaultIgnores = [
   '**/node_modules/**',
@@ -76,29 +295,8 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         '@typescript-eslint/no-unsafe-function-type': 'error',
         'prefer-const': 'error',
         'no-restricted-syntax': ['error', ...resultOnlySyntax, ...typeSafetySyntax],
-        'no-restricted-imports': [
-          'error',
-          {
-            paths: [
-              {
-                name: 'neverthrow',
-                importNames: ['safeTry'],
-                message: 'safeTry は使わず、Result は andThen / map でつないでください。',
-              },
-            ],
-          },
-        ],
-        'no-restricted-properties': [
-          'error',
-          {
-            property: '_unsafeUnwrap',
-            message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
-          },
-          {
-            property: '_unsafeUnwrapErr',
-            message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
-          },
-        ],
+        'no-restricted-imports': ['error', { paths: [safeTryImportPath] }],
+        'no-restricted-properties': ['error', ...unsafeUnwrapProperties],
       },
     },
     {
@@ -120,6 +318,113 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       rules: {
         'functional/no-throw-statements': 'off',
         'no-restricted-properties': 'off',
+      },
+    },
+    {
+      files: e2eFiles,
+      plugins: { playwright },
+      rules: {
+        ...playwrightRules,
+        'no-restricted-imports': [
+          'error',
+          {
+            paths: [
+              safeTryImportPath,
+              {
+                name: '@playwright/test',
+                message:
+                  '@playwright/test を直接 import せず、e2e/fixtures.ts が公開する test / expect を使ってください。',
+              },
+            ],
+            patterns: [
+              {
+                group: ['@playwright/test/*'],
+                message:
+                  '@playwright/test を直接 import せず、e2e/fixtures.ts が公開する test / expect を使ってください。',
+              },
+            ],
+          },
+        ],
+        'no-restricted-properties': ['error', ...unsafeUnwrapProperties, ...e2eRestrictedProperties],
+        'no-restricted-syntax': newRestrictedSyntax(e2eSyntax),
+      },
+    },
+    {
+      files: e2eTestFiles,
+      rules: {
+        'no-restricted-properties': ['error', ...e2eRestrictedProperties],
+      },
+    },
+    {
+      files: e2eTypeFiles,
+      rules: {
+        'no-restricted-syntax': newRestrictedSyntax(e2eSyntax, [brandedPropertySyntax]),
+      },
+    },
+    {
+      files: e2eFixtureFiles,
+      rules: {
+        'no-restricted-imports': ['error', { paths: [safeTryImportPath] }],
+      },
+    },
+    {
+      files: appFiles,
+      rules: {
+        'no-restricted-imports': [
+          'error',
+          {
+            paths: [
+              safeTryImportPath,
+              {
+                name: '@tanstack/react-query',
+                importNames: ['QueryClient'],
+                message:
+                  'QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。',
+              },
+              {
+                name: '@tanstack/query-core',
+                importNames: ['QueryClient'],
+                message:
+                  'QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。',
+              },
+            ],
+          },
+        ],
+        'no-restricted-properties': ['error', ...unsafeUnwrapProperties, ...appRestrictedProperties],
+      },
+    },
+    {
+      files: appFiles,
+      ignores: qaExemptAppFiles,
+      rules: {
+        'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax),
+      },
+    },
+    {
+      files: qaExemptAppFiles,
+      rules: {
+        'no-restricted-syntax': newRestrictedSyntax(appSyntax),
+      },
+    },
+    {
+      files: appTypeFiles,
+      ignores: qaExemptAppTypeFiles,
+      rules: {
+        'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax, [
+          brandedPropertySyntax,
+        ]),
+      },
+    },
+    {
+      files: qaExemptAppTypeFiles,
+      rules: {
+        'no-restricted-syntax': newRestrictedSyntax(appSyntax, [brandedPropertySyntax]),
+      },
+    },
+    {
+      files: appTestFiles,
+      rules: {
+        'no-restricted-properties': ['error', ...appRestrictedProperties],
       },
     },
   );

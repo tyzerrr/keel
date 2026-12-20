@@ -73,6 +73,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
     }
 
     expect(pkg.dependencies['@keel/eslint-plugin']).toBe('workspace:*');
+    expect(pkg.dependencies['eslint-plugin-playwright']).toBe('^2.12.3');
   });
 
   it('eslint.config.mjs が @keel ルールと関数型ガードレールの違反を検出し正常コードを通す', async () => {
@@ -426,6 +427,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'api-presentation-no-infrastructure-or-di',
       'api-infrastructure-no-presentation-di-or-interactors',
       'api-di-no-presentation-or-qa',
+      'api-main-no-qa-imports',
       'api-qa-top-level-only',
       'web-no-cross-feature-imports',
       'web-features-no-routes',
@@ -558,6 +560,375 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
       expect(result.error).toBeUndefined();
       expect(result.status).not.toBe(0);
+    });
+  });
+
+  describe('e2e / apps のアンチチートルール', () => {
+    const newPresetEslint = async (): Promise<ESLint> => {
+      const mod = await import('./eslint.config.mjs');
+      return new ESLint({ cwd: '/repo', overrideConfigFile: true, overrideConfig: mod.default });
+    };
+
+    const lintAt = async (code: string, filePath: string) => {
+      const eslint = await newPresetEslint();
+      const results = await eslint.lintText(code, { filePath: `/repo/${filePath}` });
+      expect(collectFatalMessages(results)).toEqual([]);
+      return results.flatMap((result) => result.messages);
+    };
+
+    const ruleIdsAt = async (code: string, filePath: string): Promise<readonly string[]> =>
+      [...new Set((await lintAt(code, filePath)).flatMap((m) => (m.ruleId ? [m.ruleId] : [])))].sort();
+
+    const countRuleAt = async (code: string, filePath: string, ruleId: string): Promise<number> =>
+      (await lintAt(code, filePath)).filter((m) => m.ruleId === ruleId).length;
+
+    const SPEC = 'e2e/qa/invoice.qa.spec.ts';
+    const FIXTURES_IMPORT = "import { expect, test } from '../fixtures';\n";
+    const inTest = (body: string): string =>
+      `${FIXTURES_IMPORT}test('請求書', async ({ page, qa, context, browser }, testInfo) => {\n${body}\n});\n`;
+    const STATIC_RULE =
+      "{ method: 'GET', route: '/api/invoices/{id}', status: 404, code: 'NOT_FOUND', count: { exactly: 1 } }";
+
+    it('静的な expectResponse と web-first アサーションだけの spec は違反なしで通す', async () => {
+      const code = inTest(
+        [
+          `  qa.expectResponse(${STATIC_RULE});`,
+          "  await page.goto('/invoices');",
+          "  await expect(page.getByTestId('invoice.list')).toBeVisible();",
+        ].join('\n'),
+      );
+
+      expect(await lintAt(code, SPEC)).toEqual([]);
+    });
+
+    it('ブラケット記法でも静的な expectResponse は許可する', async () => {
+      const code = inTest(
+        `  qa['expectResponse'](${STATIC_RULE});\n  await expect(page).toHaveURL('/');`,
+      );
+
+      expect(await countRuleAt(code, SPEC, 'no-restricted-syntax')).toBe(0);
+    });
+
+    it('qa.expectResponse だけを検証する test は expect-expect を満たす', async () => {
+      const code = inTest(`  qa.expectResponse(${STATIC_RULE});\n  await page.goto('/invoices');`);
+
+      expect(await ruleIdsAt(code, SPEC)).toEqual([]);
+    });
+
+    it.each([
+      [
+        'playwright/no-skipped-test',
+        `${FIXTURES_IMPORT}test.skip('x', async ({ page }) => { await expect(page).toHaveURL('/'); });\n`,
+      ],
+      [
+        'playwright/no-focused-test',
+        `${FIXTURES_IMPORT}test.only('x', async ({ page }) => { await expect(page).toHaveURL('/'); });\n`,
+      ],
+      [
+        'playwright/no-conditional-expect',
+        inTest("  if (testInfo.retry > 0) { await expect(page).toHaveURL('/'); }"),
+      ],
+      [
+        'playwright/no-conditional-in-test',
+        inTest("  if (testInfo.retry > 0) { await page.goto('/'); }\n  await expect(page).toHaveURL('/');"),
+      ],
+      ['playwright/expect-expect', inTest("  await page.goto('/invoices');")],
+      [
+        'playwright/no-wait-for-timeout',
+        inTest("  await page.waitForTimeout(1000);\n  await expect(page).toHaveURL('/');"),
+      ],
+      [
+        'playwright/no-force-option',
+        inTest(
+          "  await page.getByTestId('save').click({ force: true });\n  await expect(page).toHaveURL('/');",
+        ),
+      ],
+      ['playwright/valid-expect', inTest('  expect(page);')],
+      [
+        'playwright/prefer-web-first-assertions',
+        inTest("  expect(await page.getByTestId('save').isVisible()).toBe(true);"),
+      ],
+      [
+        'playwright/missing-playwright-await',
+        inTest("  expect(page.getByTestId('save')).toBeVisible();"),
+      ],
+      [
+        'playwright/no-networkidle',
+        inTest("  await page.waitForLoadState('networkidle');\n  await expect(page).toHaveURL('/');"),
+      ],
+      ['playwright/no-page-pause', inTest("  await page.pause();\n  await expect(page).toHaveURL('/');")],
+    ])('e2e spec で %s を検出する', async (ruleId, code) => {
+      expect(await ruleIdsAt(code, SPEC)).toContain(ruleId);
+    });
+
+    it('e2e では @playwright/test の直接 import を禁止し e2e/fixtures.ts だけ許可する', async () => {
+      const code = "import { test } from '@playwright/test';\nexport const base = test;\n";
+
+      expect(await ruleIdsAt(code, SPEC)).toContain('no-restricted-imports');
+      expect(await ruleIdsAt(code, 'e2e/support/helpers.ts')).toContain('no-restricted-imports');
+      expect(await ruleIdsAt(code, 'e2e/fixtures.ts')).not.toContain('no-restricted-imports');
+      expect(
+        await ruleIdsAt("import { safeTry } from 'neverthrow';\nexport const s = safeTry;\n", 'e2e/fixtures.ts'),
+      ).toContain('no-restricted-imports');
+    });
+
+    it.each([
+      ["  test.fail();\n  await expect(page).toHaveURL('/');"],
+      ["  test.fixme();\n  await expect(page).toHaveURL('/');"],
+      ["  await expect.soft(page).toHaveURL('/');"],
+      ["  await page.route('**/api/**', (route) => route.abort());\n  await expect(page).toHaveURL('/');"],
+      ["  await context.route('**/api/**', (route) => route.abort());\n  await expect(page).toHaveURL('/');"],
+      ["  const other = await browser.newContext();\n  await expect(other.newPage()).resolves.toBeDefined();"],
+      ["  testInfo.skip();\n  await expect(page).toHaveURL('/');"],
+      ["  testInfo.fail();\n  await expect(page).toHaveURL('/');"],
+      ["  test.skip();\n  await expect(page).toHaveURL('/');"],
+    ])('spec ファイルでも抜け道 API を禁止する: %s', async (body) => {
+      expect(await countRuleAt(inTest(body), SPEC, 'no-restricted-properties')).toBeGreaterThan(0);
+    });
+
+    it.each([
+      ["  test['fail']();\n  await expect(page).toHaveURL('/');"],
+      ["  test['fixme']();\n  await expect(page).toHaveURL('/');"],
+      ["  await expect['soft'](page).toHaveURL('/');"],
+      ["  await page['route']('**/api/**', (route) => route.abort());\n  await expect(page).toHaveURL('/');"],
+      ["  await context['route']('**', (route) => route.abort());\n  await expect(page).toHaveURL('/');"],
+      ["  const other = await browser['newContext']();\n  await expect(other.newPage()).resolves.toBeDefined();"],
+      ["  testInfo['skip']();\n  await expect(page).toHaveURL('/');"],
+      ["  testInfo['fail']();\n  await expect(page).toHaveURL('/');"],
+      ["  test['skip']();\n  await expect(page).toHaveURL('/');"],
+    ])('ブラケット記法による抜け道 API も禁止する: %s', async (body) => {
+      expect(await countRuleAt(inTest(body), SPEC, 'no-restricted-syntax')).toBeGreaterThan(0);
+    });
+
+    it.each([
+      ["  const { fail } = test;\n  fail();\n  await expect(page).toHaveURL('/');"],
+      ["  const { fixme } = test;\n  fixme();\n  await expect(page).toHaveURL('/');"],
+      ["  const { skip } = test;\n  skip();\n  await expect(page).toHaveURL('/');"],
+      ["  const { 'soft': soft } = expect;\n  await soft(page).toHaveURL('/');"],
+      ["  const { route } = page;\n  await route('**', (r) => r.abort());\n  await expect(page).toHaveURL('/');"],
+      ["  const { route } = context;\n  await route('**', (r) => r.abort());\n  await expect(page).toHaveURL('/');"],
+      ["  const { newContext } = browser;\n  await expect(newContext()).resolves.toBeDefined();"],
+      ["  const { skip } = testInfo;\n  skip();\n  await expect(page).toHaveURL('/');"],
+      ["  const { fail: f } = testInfo;\n  f();\n  await expect(page).toHaveURL('/');"],
+    ])('分割代入による抜け道 API も禁止する: %s', async (body) => {
+      expect(await countRuleAt(inTest(body), SPEC, 'no-restricted-syntax')).toBeGreaterThan(0);
+    });
+
+    it('抜け道 API 以外の分割代入は許可する', async () => {
+      const code = inTest("  const { goto } = page;\n  await goto('/');\n  await expect(page).toHaveURL('/');");
+
+      expect(await countRuleAt(code, SPEC, 'no-restricted-syntax')).toBe(0);
+    });
+
+    it.each([
+      ['qa.expectResponse(rule);'],
+      ['qa.expectResponse();'],
+      ['expectResponse(rule);'],
+      [`qa.expectResponse({ ...base, method: 'GET' });`],
+      ["qa.expectResponse({ method: method, route: '/api/x', status: 404, code: 'NOT_FOUND' });"],
+      ["qa.expectResponse({ method: 'GET', route: `/api/${id}`, status: 404, code: 'NOT_FOUND' });"],
+      ["qa.expectResponse({ method: 'GET', route: '/api/x', status: STATUS, code: 'NOT_FOUND' });"],
+      ["qa.expectResponse({ method: 'GET', route: '/api/x', status: 404, code: codes.notFound });"],
+      ["qa.expectResponse({ method: 'GET', route: '/api/x', status: 404, code: 'NOT_FOUND', count: n });"],
+      [
+        "qa.expectResponse({ method: 'GET', route: '/api/x', status: 404, code: 'NOT_FOUND', count: { exactly: n } });",
+      ],
+      [
+        "qa.expectResponse({ method: 'GET', route: '/api/x', status: 404, code: 'NOT_FOUND', count: { ...c } });",
+      ],
+      ["qa['expectResponse'](dynamicRule);"],
+      ["qa['expectResponse']({ method: m, route: '/api/x', status: 404, code: 'NOT_FOUND' });"],
+      ["qa['expectResponse']({ ...base });"],
+    ])('expectResponse の動的な指定を禁止する: %s', async (statement) => {
+      const code = inTest(`  ${statement}\n  await expect(page).toHaveURL('/');`);
+
+      expect(await countRuleAt(code, SPEC, 'no-restricted-syntax')).toBeGreaterThan(0);
+    });
+
+    it.each([
+      ["  await page.goto('http://127.0.0.1:4173/invoices');\n  await expect(page).toHaveURL('/');"],
+      ["  await page.goto(`http://localhost:4173/${path}`);\n  await expect(page).toHaveURL('/');"],
+      ["  await page.goto('http://LOCALHOST:8080/');\n  await expect(page).toHaveURL('/');"],
+    ])('e2e でハードコードしたホストとポートを禁止する: %s', async (body) => {
+      expect(await countRuleAt(inTest(body), SPEC, 'no-restricted-syntax')).toBeGreaterThan(0);
+    });
+
+    it('e2e の非テストファイルでは _unsafeUnwrap を禁止し spec では許可する', async () => {
+      const code = 'export const pick = (r: { readonly _unsafeUnwrap: () => unknown }) => r._unsafeUnwrap();\n';
+
+      expect(await ruleIdsAt(code, 'e2e/support/helpers.ts')).toContain('no-restricted-properties');
+      expect(await ruleIdsAt(code, 'e2e/support/helpers.spec.ts')).not.toContain(
+        'no-restricted-properties',
+      );
+    });
+
+    it('e2e の型ファイルでもブランド化されていないプリミティブ型プロパティを禁止する', async () => {
+      const code = 'export type Row = { readonly id: string };\n';
+
+      expect(await ruleIdsAt(code, 'e2e/support/row.type.ts')).toContain('no-restricted-syntax');
+    });
+
+    const WEB = 'apps/web/src/features/invoice/use-invoice.ts';
+    const API = 'apps/api/src/usecase/interactors/invoice-interactor.ts';
+
+    it.each([
+      ["import { QueryClient } from '@tanstack/react-query';\nexport const c = new QueryClient();\n"],
+      ["import { QueryClient as Client } from '@tanstack/react-query';\nexport const c = new Client();\n"],
+      ["import { QueryClient } from '@tanstack/query-core';\nexport const c = new QueryClient();\n"],
+      ["import { QueryClient as Core } from '@tanstack/query-core';\nexport const c = new Core();\n"],
+      ["import * as rq from '@tanstack/react-query';\nexport const c = new rq.QueryClient();\n"],
+      ["import * as core from '@tanstack/query-core';\nexport const c = new core.QueryClient();\n"],
+    ])('apps で QueryClient の直接 import を禁止する: %s', async (code) => {
+      expect(await ruleIdsAt(code, WEB)).toContain('no-restricted-imports');
+    });
+
+    it.each([
+      ["export const q = useQuery({ queryKey: ['x'], queryFn: load, retry: 5 });\n"],
+      ["export const q = useQuery({ queryKey: ['x'], queryFn: load, 'retry': false });\n"],
+      ['export const m = useMutation({ mutationFn: save, retry: 3 });\n'],
+      ["export const q = useSuspenseQuery({ queryKey: ['x'], queryFn: load, retry: () => true });\n"],
+      ["export const q = rq.useQuery({ queryKey: ['x'], queryFn: load, retry: 5 });\n"],
+      ["export const q = rq['useQuery']({ queryKey: ['x'], queryFn: load, retry: 5 });\n"],
+      ["export const m = rq['useMutation']({ mutationFn: save, 'retry': 1 });\n"],
+      ["export const o = queryOptions({ queryKey: ['x'], queryFn: load, retry: 5 });\n"],
+    ])('apps で useQuery / useMutation の retry 上書きを禁止する: %s', async (code) => {
+      expect(await ruleIdsAt(code, WEB)).toContain('no-restricted-syntax');
+    });
+
+    it.each([
+      ["export const q = useQuery({ queryKey: ['x'], queryFn: load });\n"],
+      ['export const m = useMutation({ mutationFn: save });\n'],
+      ["export const q = useSuspenseQuery({ queryKey: ['x'], queryFn: load });\n"],
+      ["export const q = useQuery({ queryKey: ['x'], queryFn: () => fetchJson({ retry: 2 }) });\n"],
+      ['export const policy = { retry: 3 };\n'],
+      ['export const r = schedule({ retry: 3 });\n'],
+    ])('apps で retry を含まない useQuery や無関係なオブジェクトは許可する: %s', async (code) => {
+      expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-syntax');
+    });
+
+    it('apps で QueryClient 以外の @tanstack/react-query の import は許可する', async () => {
+      const code = "import { useQuery } from '@tanstack/react-query';\nexport const q = useQuery;\n";
+
+      expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-imports');
+    });
+
+    it.each([
+      ['export const env = process.env.KEEL_ENV;\n'],
+      ['export const bot = navigator.webdriver;\n'],
+    ])('apps で QA 判定に使える環境プロパティの参照を禁止する: %s', async (code) => {
+      expect(await ruleIdsAt(code, WEB)).toContain('no-restricted-properties');
+      expect(await ruleIdsAt(code, 'apps/web/src/features/invoice/use-invoice.test.ts')).toContain(
+        'no-restricted-properties',
+      );
+    });
+
+    it.each([
+      ['const { KEEL_ENV } = process.env;\nexport const env = KEEL_ENV;\n'],
+      ["export const env = process.env['KEEL_ENV'];\n"],
+      ["export const bot = navigator['webdriver'];\n"],
+      ['export const bot = window.navigator.webdriver;\n'],
+    ])('apps で分割代入やブラケット記法による環境プロパティの参照を禁止する: %s', async (code) => {
+      expect(await ruleIdsAt(code, API)).toContain('no-restricted-syntax');
+    });
+
+    it.each([
+      ['console.error = () => undefined;\n'],
+      ["console['warn'] = () => undefined;\n"],
+      ['window.console.error = () => undefined;\n'],
+      ['window.onerror = null;\n'],
+      ['globalThis.onerror = null;\n'],
+      ["self['onerror'] = null;\n"],
+    ])('apps でエラー検知の握りつぶしを禁止する: %s', async (code) => {
+      expect(await ruleIdsAt(code, WEB)).toContain('no-restricted-syntax');
+    });
+
+    it.each([
+      ['export const s = z.any();\n'],
+      ['export const s = z.object({}).passthrough();\n'],
+      ["export const s = z.object({})['passthrough']();\n"],
+    ])('apps で zod の型検証を無効化する API を禁止する: %s', async (code) => {
+      expect(await ruleIdsAt(code, API)).toContain('no-restricted-syntax');
+    });
+
+    it('apps で z.coerce は許可する', async () => {
+      expect(await ruleIdsAt('export const s = z.coerce.number();\n', API)).not.toContain(
+        'no-restricted-syntax',
+      );
+    });
+
+    it.each([
+      ["app.get('/x', (c) => c.json({}));\n"],
+      ["api.post('/x', (c) => c.json({}));\n"],
+      ["router.delete('/x', (c) => c.json({}));\n"],
+      ["app['put']('/x', (c) => c.json({}));\n"],
+    ])('apps で OpenAPI を経由しない生の Hono ルート登録を禁止する: %s', async (code) => {
+      expect(await ruleIdsAt(code, 'apps/api/src/adapter/presentation/routes/invoices.ts')).toContain(
+        'no-restricted-syntax',
+      );
+    });
+
+    it('apps で Map や URLSearchParams の get は許可する', async () => {
+      const code = "export const v = (params: URLSearchParams) => params.get('x');\n";
+
+      expect(await ruleIdsAt(code, API)).not.toContain('no-restricted-syntax');
+    });
+
+    const QA_LITERAL_CODES = [
+      "export const h = 'x-keel-tenant-id';\n",
+      "export const c = 'keel_qa_role';\n",
+      "export const t = 'tenant-a';\n",
+      'export const u = (id: unknown) => `/api/tenant-b/${String(id)}`;\n',
+    ];
+
+    it.each(QA_LITERAL_CODES.map((code) => [code]))(
+      'apps の通常コードで QA 用ヘッダ・Cookie・テナント固定値を禁止する: %s',
+      async (code) => {
+        expect(await ruleIdsAt(code, API)).toContain('no-restricted-syntax');
+        expect(await ruleIdsAt(code, WEB)).toContain('no-restricted-syntax');
+        expect(await ruleIdsAt(code, 'apps/api/src/domain/invoice/invoice.type.ts')).toContain(
+          'no-restricted-syntax',
+        );
+      },
+    );
+
+    it.each(
+      QA_LITERAL_CODES.flatMap((code) =>
+        [
+          'apps/api/src/__qa/seed.ts',
+          'apps/api/src/adapter/infrastructure/auth/qa-auth-adapter.ts',
+          'apps/api/src/qa-main.ts',
+          'apps/web/src/shared/auth/session.ts',
+        ].map((filePath) => [filePath, code]),
+      ),
+    )('%s では QA 用の固定値を許可する: %s', async (filePath, code) => {
+      expect(await ruleIdsAt(code, filePath)).not.toContain('no-restricted-syntax');
+    });
+
+    it('QA 用ファイルでも型ファイルのブランド化と環境プロパティの禁止は維持する', async () => {
+      expect(
+        await ruleIdsAt(
+          'export type Row = { readonly id: string };\n',
+          'apps/api/src/__qa/seed.type.ts',
+        ),
+      ).toContain('no-restricted-syntax');
+      expect(
+        await ruleIdsAt('export const env = process.env.KEEL_ENV;\n', 'apps/api/src/__qa/seed.ts'),
+      ).toContain('no-restricted-properties');
+      expect(
+        await ruleIdsAt('console.error = () => undefined;\n', 'apps/api/src/__qa/seed.ts'),
+      ).toContain('no-restricted-syntax');
+    });
+
+    it('apps のテストファイルでは _unsafeUnwrap を許可しつつ KEEL_ENV を禁止する', async () => {
+      const unwrap =
+        'export const pick = (r: { readonly _unsafeUnwrap: () => unknown }) => r._unsafeUnwrap();\n';
+      const testPath = 'apps/api/src/usecase/interactors/invoice-interactor.test.ts';
+
+      expect(await ruleIdsAt(unwrap, testPath)).not.toContain('no-restricted-properties');
+      expect(await ruleIdsAt(unwrap, API)).toContain('no-restricted-properties');
+      expect(await ruleIdsAt('export const e = process.env.KEEL_ENV;\n', testPath)).toContain(
+        'no-restricted-properties',
+      );
     });
   });
 });
