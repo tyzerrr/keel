@@ -1,5 +1,5 @@
 {
-  "plugins": ["typescript", "unicorn", "oxc", "react"],
+  "plugins": ["typescript", "unicorn", "oxc", "react", "jsx-a11y"],
   "categories": {
     "correctness": "error",
     "suspicious": "error"
@@ -14,6 +14,30 @@
     "react/rules-of-hooks": "error",
     "react/no-array-index-key": "error",
     "react/react-in-jsx-scope": "off",
+    "react/jsx-no-constructed-context-values": "error",
+    "react/no-object-type-as-default-prop": "error",
+    "react/no-danger": "error",
+    "react/exhaustive-deps": "error",
+    "react/static-components": "error",
+    "react/no-unstable-nested-components": "error",
+    "react/set-state-in-effect": "error",
+    "react/set-state-in-render": "error",
+    "react/immutability": "error",
+    "react/jsx-key": "error",
+    "react/jsx-no-script-url": "error",
+    "react/purity": "error",
+    "react/refs": "error",
+    "react/no-danger-with-children": "error",
+    "jsx-a11y/prefer-tag-over-role": "off",
+    "jsx-a11y/no-static-element-interactions": "error",
+    "jsx-a11y/click-events-have-key-events": "error",
+    "jsx-a11y/no-noninteractive-element-interactions": "error",
+    "jsx-a11y/interactive-supports-focus": "error",
+    "jsx-a11y/label-has-associated-control": "error",
+    "jsx-a11y/control-has-associated-label": "error",
+    "jsx-a11y/role-has-required-aria-props": "error",
+    "unicorn/no-array-sort": ["error", { "allowExpressionStatement": false }],
+    "unicorn/no-array-reverse": ["error", { "allowExpressionStatement": false }],
     "no-console": "off"
   }
 }

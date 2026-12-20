@@ -85,14 +85,49 @@ describe('フォーマット・型設定プリセット', () => {
   it('oxlint.json がカテゴリとプラグインを定義し、継承されない ignorePatterns を持たない', () => {
     const config = readJsonFile(join(presetsDir, 'oxlint.json'));
 
-    expect(config).toMatchObject({
-      plugins: ['typescript', 'unicorn', 'oxc', 'react'],
+    expect(config).toEqual({
+      plugins: ['typescript', 'unicorn', 'oxc', 'react', 'jsx-a11y'],
       categories: {
         correctness: 'error',
         suspicious: 'error',
       },
+      rules: {
+        'typescript/no-explicit-any': 'error',
+        'typescript/no-non-null-assertion': 'error',
+        'typescript/ban-ts-comment': [
+          'error',
+          { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true },
+        ],
+        'react/rules-of-hooks': 'error',
+        'react/no-array-index-key': 'error',
+        'react/react-in-jsx-scope': 'off',
+        'react/jsx-no-constructed-context-values': 'error',
+        'react/no-object-type-as-default-prop': 'error',
+        'react/no-danger': 'error',
+        'react/exhaustive-deps': 'error',
+        'react/static-components': 'error',
+        'react/no-unstable-nested-components': 'error',
+        'react/set-state-in-effect': 'error',
+        'react/set-state-in-render': 'error',
+        'react/immutability': 'error',
+        'react/jsx-key': 'error',
+        'react/jsx-no-script-url': 'error',
+        'react/purity': 'error',
+        'react/refs': 'error',
+        'react/no-danger-with-children': 'error',
+        'jsx-a11y/prefer-tag-over-role': 'off',
+        'jsx-a11y/no-static-element-interactions': 'error',
+        'jsx-a11y/click-events-have-key-events': 'error',
+        'jsx-a11y/no-noninteractive-element-interactions': 'error',
+        'jsx-a11y/interactive-supports-focus': 'error',
+        'jsx-a11y/label-has-associated-control': 'error',
+        'jsx-a11y/control-has-associated-label': 'error',
+        'jsx-a11y/role-has-required-aria-props': 'error',
+        'unicorn/no-array-sort': ['error', { allowExpressionStatement: false }],
+        'unicorn/no-array-reverse': ['error', { allowExpressionStatement: false }],
+        'no-console': 'off',
+      },
     });
-    expect(config).not.toHaveProperty('ignorePatterns');
   });
 
   it('tsconfig.base.json を TypeScript API がエラーなく読み込める', () => {
@@ -168,10 +203,12 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
   };
 
   const runOxlint = (dir: string, paths: readonly string[]) =>
-    spawnSync(oxlintBin, ['-c', 'oxlint.json', '--deny-warnings', ...paths], {
+    spawnSync(oxlintBin, ['-c', 'oxlint.json', '-f', 'json', '--deny-warnings', ...paths], {
       cwd: dir,
       encoding: 'utf8',
     });
+
+  const parseReport = (stdout: string): unknown => JSON.parse(stdout);
 
   afterEach(() => {
     for (const dir of createdWorkspaces.splice(0)) {
@@ -180,28 +217,28 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
   });
 
   it.each([
-    ['any', 'no-explicit-any', 'src/any.ts', 'export const value: any = 1;\n'],
+    ['any', 'typescript(no-explicit-any)', 'src/any.ts', 'export const value: any = 1;\n'],
     [
       '非 null アサーション',
-      'no-non-null-assertion',
+      'typescript(no-non-null-assertion)',
       'src/non-null.ts',
       'export const pick = (value: string | undefined): string => value!;\n',
     ],
     [
       '@ts-expect-error',
-      'ban-ts-comment',
+      'typescript(ban-ts-comment)',
       'src/ts-expect.ts',
       ['// @ts-expect-error', 'export const value: number = 1;', ''].join('\n'),
     ],
     [
       '@ts-ignore',
-      'ban-ts-comment',
+      'typescript(ban-ts-comment)',
       'src/ts-ignore.ts',
       ['// @ts-ignore', 'export const value: number = 1;', ''].join('\n'),
     ],
     [
       '条件付き Hooks',
-      'rules-of-hooks',
+      'react-hooks(rules-of-hooks)',
       'src/hooks.tsx',
       [
         "import { useState } from 'react';",
@@ -216,7 +253,7 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
     ],
     [
       '配列 index の key',
-      'no-array-index-key',
+      'react(no-array-index-key)',
       'src/index-key.tsx',
       [
         'export const List = ({ items }: { readonly items: readonly string[] }) => (',
@@ -225,10 +262,280 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
         '',
       ].join('\n'),
     ],
-  ])('%s を %s で検出して exit 1 にする', (_label, rule, path, source) => {
+    [
+      '文としての破壊的 sort',
+      'unicorn(no-array-sort)',
+      'src/sort.ts',
+      [
+        'export const sortInPlace = (xs: number[], cmp: (a: number, b: number) => number): void => {',
+        '  xs.sort(cmp);',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      '文としての破壊的 reverse',
+      'unicorn(no-array-reverse)',
+      'src/reverse.ts',
+      ['export const reverseInPlace = (xs: number[]): void => {', '  xs.reverse();', '};', ''].join(
+        '\n',
+      ),
+    ],
+    [
+      'Context value のインライン生成',
+      'react(jsx-no-constructed-context-values)',
+      'src/context.tsx',
+      [
+        "import { createContext } from 'react';",
+        'const Ctx = createContext({ a: 0 });',
+        'export const Provider = ({ a }: { readonly a: number }) => <Ctx value={{ a }}><div /></Ctx>;',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'dangerouslySetInnerHTML',
+      'react(no-danger)',
+      'src/danger.tsx',
+      [
+        'export const Html = ({ html }: { readonly html: string }) => (',
+        '  <div dangerouslySetInnerHTML={{ __html: html }} />',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'role のない div の onClick',
+      'jsx-a11y(no-static-element-interactions)',
+      'src/click.tsx',
+      [
+        'export const Clickable = ({ onSelect }: { readonly onSelect: () => void }) => (',
+        '  <div onClick={onSelect} />',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'キーボード操作のない onClick',
+      'jsx-a11y(click-events-have-key-events)',
+      'src/click-key.tsx',
+      [
+        'export const Clickable = ({ onSelect }: { readonly onSelect: () => void }) => (',
+        '  <div onClick={onSelect} />',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'オブジェクトリテラルの default prop',
+      'react(no-object-type-as-default-prop)',
+      'src/default-prop.tsx',
+      [
+        'export const Options = ({ opts = {} }: { readonly opts?: object }) => (',
+        '  <div>{String(opts)}</div>',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'javascript: URL',
+      'react(jsx-no-script-url)',
+      'src/script-url.tsx',
+      'export const Link = () => <a href="javascript:void(0)">x</a>;\n',
+    ],
+    [
+      '依存配列の不足',
+      'react-hooks(exhaustive-deps)',
+      'src/exhaustive-deps.tsx',
+      [
+        "import { useEffect } from 'react';",
+        'export const Ticker = ({',
+        '  value,',
+        '  onTick,',
+        '}: {',
+        '  readonly value: number;',
+        '  readonly onTick: (v: number) => void;',
+        '}) => {',
+        '  useEffect(() => {',
+        '    onTick(value);',
+        '  }, []);',
+        '  return <div />;',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'render 中のコンポーネント定義',
+      'react(static-components)',
+      'src/static-components.tsx',
+      [
+        'export const Outer = ({ label }: { readonly label: string }) => {',
+        '  const Inner = () => <span>{label}</span>;',
+        '  return <Inner />;',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'ネストしたコンポーネント定義',
+      'react(no-unstable-nested-components)',
+      'src/nested-components.tsx',
+      [
+        'export const Outer = ({ label }: { readonly label: string }) => {',
+        '  const Inner = () => <span>{label}</span>;',
+        '  return <Inner />;',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'Effect 内の同期 setState',
+      'react(set-state-in-effect)',
+      'src/set-state-in-effect.tsx',
+      [
+        "import { useEffect, useState } from 'react';",
+        'export const Counter = () => {',
+        '  const [count, setCount] = useState(0);',
+        '  useEffect(() => {',
+        '    setCount(1);',
+        '  }, []);',
+        '  return <div>{count}</div>;',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'render 中の setState',
+      'react(set-state-in-render)',
+      'src/set-state-in-render.tsx',
+      [
+        "import { useState } from 'react';",
+        'export const Counter = () => {',
+        '  const [count, setCount] = useState(0);',
+        '  setCount(1);',
+        '  return <div>{count}</div>;',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'props の破壊的変更',
+      'react(immutability)',
+      'src/immutability.tsx',
+      [
+        'export const List = ({ items }: { readonly items: { name: string }[] }) => {',
+        '  const first = items[0];',
+        '  if (first) {',
+        "    first.name = 'x';",
+        '  }',
+        '  return <ul>{items.length}</ul>;',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'key のないリスト要素',
+      'react(jsx-key)',
+      'src/jsx-key.tsx',
+      [
+        'export const List = ({ items }: { readonly items: readonly string[] }) => (',
+        '  <ul>{items.map((item) => <li>{item}</li>)}</ul>',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      '非インタラクティブ要素のイベント',
+      'jsx-a11y(no-noninteractive-element-interactions)',
+      'src/noninteractive.tsx',
+      [
+        'export const Item = ({ onSelect }: { readonly onSelect: () => void }) => (',
+        '  <li onClick={onSelect} onKeyDown={onSelect}>',
+        '    x',
+        '  </li>',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'フォーカスできない role="button"',
+      'jsx-a11y(interactive-supports-focus)',
+      'src/focus.tsx',
+      [
+        'export const Button = ({ onSelect }: { readonly onSelect: () => void }) => (',
+        '  <div role="button" onClick={onSelect} onKeyDown={onSelect}>',
+        '    x',
+        '  </div>',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'コントロールのない label',
+      'jsx-a11y(label-has-associated-control)',
+      'src/label.tsx',
+      ['export const Field = () => <label>Name</label>;', ''].join('\n'),
+    ],
+    [
+      'ラベルのない button',
+      'jsx-a11y(control-has-associated-label)',
+      'src/control-label.tsx',
+      ['export const Button = () => <button type="button" />;', ''].join('\n'),
+    ],
+    [
+      '必須 aria 属性のない role',
+      'jsx-a11y(role-has-required-aria-props)',
+      'src/aria-props.tsx',
+      [
+        'export const Box = () => (',
+        '  <span role="checkbox" tabIndex={0}>',
+        '    x',
+        '  </span>',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'render 中の非純粋な呼び出し',
+      'react(purity)',
+      'src/purity.tsx',
+      [
+        'export const Clock = () => {',
+        '  const now = Date.now();',
+        '  return <div>{now}</div>;',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'render 中の ref.current 読み取り',
+      'react(refs)',
+      'src/refs.tsx',
+      [
+        "import { useRef } from 'react';",
+        'export const Field = () => {',
+        '  const ref = useRef(0);',
+        '  return <div>{ref.current}</div>;',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'children と dangerouslySetInnerHTML の併用',
+      'react(no-danger-with-children)',
+      'src/danger-children.tsx',
+      [
+        'export const Html = ({ html }: { readonly html: string }) => (',
+        '  <div dangerouslySetInnerHTML={{ __html: html }}>x</div>',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+  ])('%s を %s で error として検出して exit 1 にする', (_label, code, path, source) => {
     const dir = createWorkspace();
     const result = runOxlint(dir, [writeSource(dir, path, source)]);
-    expect(result.stdout).toContain(rule);
+    expect(parseReport(result.stdout)).toMatchObject({
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code, severity: 'error' })]),
+    });
     expect(result.status).toBe(1);
   });
 
@@ -248,6 +555,39 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
     );
     const result = runOxlint(dir, [path]);
     expect(result.stderr).toBe('');
+    expect(parseReport(result.stdout)).toHaveProperty('diagnostics', []);
+    expect(result.status).toBe(0);
+  });
+
+  it('React 19 の useEffectEvent / useId / createFileRoute と role 付き要素は exit 0 で通る', () => {
+    const dir = createWorkspace();
+    const path = writeSource(
+      dir,
+      'src/react19.tsx',
+      [
+        "import { useEffect, useEffectEvent, useId } from 'react';",
+        "import { createFileRoute } from '@tanstack/react-router';",
+        "export const Route = createFileRoute('/settings')({ component: () => <main /> });",
+        'export const Ticker = ({ onTick }: { readonly onTick: () => void }) => {',
+        '  const titleId = useId();',
+        '  const tick = useEffectEvent(() => onTick());',
+        '  useEffect(() => {',
+        '    const timer = setInterval(() => tick(), 1000);',
+        '    return () => clearInterval(timer);',
+        '  }, []);',
+        '  return (',
+        '    <section>',
+        '      <div role="dialog" aria-labelledby={titleId}><h2 id={titleId}>t</h2></div>',
+        '      <div role="status">ok</div>',
+        '    </section>',
+        '  );',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const result = runOxlint(dir, [path]);
+    expect(result.stderr).toBe('');
+    expect(parseReport(result.stdout)).toHaveProperty('diagnostics', []);
     expect(result.status).toBe(0);
   });
 
@@ -260,6 +600,7 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
     writeSource(dir, 'test-results/result.ts', 'export const value: any = 1;\n');
     const result = runOxlint(dir, ['.']);
     expect(result.stderr).toBe('');
+    expect(parseReport(result.stdout)).toHaveProperty('diagnostics', []);
     expect(result.status).toBe(0);
   });
 });

@@ -11,7 +11,7 @@
     "build": "pnpm -r --if-present build",
     "test": "pnpm -r --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
-    "lint": "pnpm --filter @keel/eslint-plugin build && eslint ."
+    "lint": "pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && eslint ."
   },
   "devDependencies": {
     "@keel/eslint-plugin": "workspace:*",
