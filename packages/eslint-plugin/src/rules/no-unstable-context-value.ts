@@ -11,7 +11,7 @@ const VALUE_PROPERTY = 'value';
 const ELEMENT_FACTORIES: ReadonlySet<string> = new Set(['createElement', 'jsx', 'jsxs', 'jsxDEV']);
 const STATE_TUPLE_HOOKS: ReadonlySet<string> = new Set(['useState', 'useReducer']);
 const FRESH_STATIC_CALLS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['Object', new Set(['assign', 'fromEntries', 'create'])],
+  ['Object', new Set(['assign', 'fromEntries', 'create', 'keys', 'values', 'entries'])],
   ['Array', new Set(['from', 'of'])],
 ]);
 const FRESH_GLOBAL_CALLS: ReadonlySet<string> = new Set(['structuredClone']);
@@ -19,11 +19,21 @@ const FRESH_METHODS: ReadonlySet<string> = new Set([
   'map',
   'filter',
   'flatMap',
+  'flat',
   'toSorted',
   'toReversed',
   'toSpliced',
   'with',
   'bind',
+]);
+const FUNCTION_NODE_TYPES: ReadonlySet<string> = new Set([
+  AST_NODE_TYPES.FunctionDeclaration,
+  AST_NODE_TYPES.FunctionExpression,
+  AST_NODE_TYPES.ArrowFunctionExpression,
+]);
+const LOOP_BINDING_NODE_TYPES: ReadonlySet<string> = new Set([
+  AST_NODE_TYPES.ForOfStatement,
+  AST_NODE_TYPES.ForInStatement,
 ]);
 const UNSTABLE_NODE_KINDS: ReadonlyMap<string, string> = new Map([
   [AST_NODE_TYPES.ObjectExpression, 'オブジェクトリテラル'],
@@ -147,7 +157,11 @@ const readDestructuredSource = (
 
 const readWriteExpressions = (variable: TSESLint.Scope.Variable): readonly TSESTree.Node[] =>
   variable.references.flatMap((reference) =>
-    reference.isWrite() && reference.writeExpr ? [reference.writeExpr] : [],
+    reference.isWrite() &&
+    reference.writeExpr &&
+    !LOOP_BINDING_NODE_TYPES.has(reference.writeExpr.parent?.type ?? '')
+      ? [reference.writeExpr]
+      : [],
   );
 
 export const noUnstableContextValueRule = createRule({
@@ -167,6 +181,11 @@ export const noUnstableContextValueRule = createRule({
   create(context) {
     const findVariable = (node: TSESTree.Node, name: string) =>
       ASTUtils.findVariable(context.sourceCode.getScope(node), name);
+
+    const isEvaluatedPerCall = (node: TSESTree.Node): boolean =>
+      context.sourceCode
+        .getAncestors(node)
+        .some((ancestor) => FUNCTION_NODE_TYPES.has(ancestor.type));
 
     const isContextExpression = (node: TSESTree.Node, depth: number): boolean => {
       if (depth > MAX_TRACE_DEPTH) {
@@ -246,6 +265,9 @@ export const noUnstableContextValueRule = createRule({
       ) {
         return null;
       }
+      if (definition.name.parent?.type === AST_NODE_TYPES.RestElement) {
+        return 'rest 要素';
+      }
       if (definition.type === 'FunctionName') {
         return '関数宣言';
       }
@@ -274,7 +296,7 @@ export const noUnstableContextValueRule = createRule({
     };
 
     const unstableKindOf = (node: TSESTree.Node, depth: number): string | null => {
-      if (depth > MAX_TRACE_DEPTH) {
+      if (depth > MAX_TRACE_DEPTH || !isEvaluatedPerCall(node)) {
         return null;
       }
       const target = unwrapExpression(node);

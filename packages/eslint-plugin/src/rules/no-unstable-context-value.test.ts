@@ -70,6 +70,16 @@ ruleTester.run('no-unstable-context-value', noUnstableContextValueRule, {
       filename: FILE,
       code: `${CTX}const STATIC_PROPS = { value: 1 };\nexport const P = ({ a, children }: Props) => { const value = useMemo(() => ({ a }), [a]); const props = { value }; return <><Ctx {...props}>{children}</Ctx><Ctx {...STATIC_PROPS}>{children}</Ctx></>; };`,
     },
+    {
+      name: 'モジュール読み込み時に 1 回だけ評価される値は報告しない',
+      filename: FILE,
+      code: `${CTX}const STATIC_PROPS = { value: { a: 1 } };\nexport const tree = <Ctx value={{ a: 1 }} />;\nexport const el = createElement(Ctx, STATIC_PROPS);\nexport const P = ({ children }: Props) => <Ctx {...STATIC_PROPS}>{children}</Ctx>;\ncreateRoot(root).render(<Ctx value={[1]}><App /></Ctx>);`,
+    },
+    {
+      name: 'for...of / for...in の反復変数は反復元の式として扱わない',
+      filename: FILE,
+      code: `${CTX}export const List = ({ xs, map }: Props) => { const out = []; for (const x of xs.filter(Boolean)) { out.push(<Ctx value={x} />); } for (const key in Object.fromEntries(map)) { out.push(<Ctx value={key} />); } return out; };`,
+    },
   ],
   invalid: [
     {
@@ -143,6 +153,27 @@ ruleTester.run('no-unstable-context-value', noUnstableContextValueRule, {
       filename: FILE,
       code: `${CTX}export const View = ({ a }: Props) => { const props = { value: [a] }; return [createElement(Ctx.Provider, { value: { a } }), React.createElement(Ctx, { value: [a] }), jsx(Ctx, { value: {} }), jsxs(Ctx, { value: () => a }), jsxDEV(Ctx, { value: new Set() }), createElement(Ctx, props)]; };`,
       errors: Array.from({ length: 6 }, () => ({ messageId: 'noUnstableContextValue' as const })),
+    },
+    {
+      name: 'rest 要素は毎レンダー新しいオブジェクト / 配列になるため検出する',
+      filename: FILE,
+      code: `${CTX}export const A = ({ children, ...value }: Props) => <Ctx value={value}>{children}</Ctx>;\nexport const B = (props: Props) => { const { children, ...value } = props; const [first, ...others] = props.xs; return <><Ctx value={value}>{children}</Ctx><Ctx value={others}>{first}</Ctx></>; };`,
+      errors: [
+        { messageId: 'noUnstableContextValue', data: { kind: 'rest 要素' } },
+        { messageId: 'noUnstableContextValue', data: { kind: 'rest 要素' } },
+        { messageId: 'noUnstableContextValue', data: { kind: 'rest 要素' } },
+      ],
+    },
+    {
+      name: 'Object.keys / values / entries と flat() の結果を検出する',
+      filename: FILE,
+      code: `${CTX}export const P = ({ a, xs, children }: Props) => <><Ctx value={Object.keys(a)}>{children}</Ctx><Ctx value={Object.values(a)}>{children}</Ctx><Ctx value={Object.entries(a)}>{children}</Ctx><Ctx value={xs.flat()}>{children}</Ctx></>;`,
+      errors: [
+        { messageId: 'noUnstableContextValue', data: { kind: 'keys() の結果' } },
+        { messageId: 'noUnstableContextValue', data: { kind: 'values() の結果' } },
+        { messageId: 'noUnstableContextValue', data: { kind: 'entries() の結果' } },
+        { messageId: 'noUnstableContextValue', data: { kind: 'flat() の結果' } },
+      ],
     },
   ],
 });
