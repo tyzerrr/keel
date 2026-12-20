@@ -45,7 +45,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(22);
-    expect(strictKeys.size).toBe(31);
+    expect(strictKeys.size).toBe(32);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(53);
+    expect(severities).toHaveLength(54);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -258,5 +258,16 @@ describe('@keel/eslint-plugin', () => {
 
     expect(webEffectRuleIds.has('@keel/no-api-call-outside-query')).toBe(true);
     expect(configs.recommended.rules).not.toHaveProperty('@keel/no-api-call-outside-query');
+
+    const webApiResults = await eslint.lintText(
+      "import { ResultAsync } from 'neverthrow';\nexport const fetchInvoices = (): ResultAsync<Invoice, Error> => apiClient.get();\n",
+      { filePath: '/repo/apps/web/src/features/invoices/api.ts' },
+    );
+    const webApiRuleIds = new Set(
+      webApiResults.flatMap((result) => result.messages.map((message) => message.ruleId)),
+    );
+
+    expect(webApiRuleIds.has('@keel/no-untyped-web-api')).toBe(true);
+    expect(configs.recommended.rules).not.toHaveProperty('@keel/no-untyped-web-api');
   });
 });

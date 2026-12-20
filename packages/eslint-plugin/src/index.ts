@@ -22,6 +22,7 @@ import { noReactDataMutationRule } from './rules/no-react-data-mutation.js';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.js';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.js';
 import { noUnstableContextValueRule } from './rules/no-unstable-context-value.js';
+import { noUntypedWebApiRule } from './rules/no-untyped-web-api.js';
 import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.js';
 import { noZodParseRule } from './rules/no-zod-parse.js';
 import { parseReturnsResultRule } from './rules/parse-returns-result.js';
@@ -64,6 +65,7 @@ export const rules = {
   'no-react-data-mutation': noReactDataMutationRule,
   'no-unstable-context-value': noUnstableContextValueRule,
   'no-query-cache-call-in-render': noQueryCacheCallInRenderRule,
+  'no-untyped-web-api': noUntypedWebApiRule,
 };
 
 const basePlugin = {
@@ -110,6 +112,7 @@ const strictRules = {
   '@keel/no-weak-result-assertion': 'error',
   '@keel/no-default-export': 'error',
   '@keel/no-api-call-outside-query': 'error',
+  '@keel/no-untyped-web-api': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
