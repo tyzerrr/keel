@@ -5,7 +5,9 @@ description: >-
   repository (tyzerrr/keel) to merge-readiness autonomously: a read-only Review
   Swarm and a single-writer Worker Swarm loop through review, risk/* labeling,
   fixes, and lint ratcheting until every open PR carries exactly the `mergable`
-  label, then audit the final state programmatically and, only on an explicit
+  label (in either Autonomous Ratchet Mode, which implements proposed keel lint
+  rules as PRs, or Human-Review Proposal Mode, which only writes the proposals
+  into PR comments and stops without merging), then audit the final state programmatically and, only on an explicit
   user instruction, merge the stack bottom-up with `--merge --match-head-commit`.
   For reviewing a single PR, use `keel-review` instead.
 ---
@@ -29,6 +31,7 @@ description: >-
 - **マーカー** — レビューコメントの 1 行目は必ず `<!-- keel-review sha=<40文字headRefOid> -->` とする。7 桁の短縮 SHA は使わない。終了判定は「最新マーカーの SHA == 現在の `headRefOid`」で行う。
 - **スタック** — Open PR は `main` から 1 本の線で連なる（`baseRefName` が 1 つ下の PR の `headRefName`）。分岐したスタックはこのスキルの対象外であり、先に一本化する。
 - **ページャ** — 全 Agent はすべての `gh` / `git` 呼び出しの先頭に `GH_PAGER=cat PAGER=cat` を付け、`git` には `--no-pager` を渡す。ページャ待ちで Agent が停止するのを防ぐためである。
+- **ラチェット運用モード** — ループを起動する呼び出し元（人間またはオーケストレータ）が、§3.1 の **自律ラチェットモード** と **人間レビュー提案モード** のどちらで回すかを必ず指定する。未指定のまま起動しない。
 
 ## 1. Swarm 構成とモデル指定
 
@@ -142,20 +145,49 @@ GH_PAGER=cat PAGER=cat gh pr edit <PR番号> --add-label risk/<low|mid|high>
    - 前回指摘・下位 PR 指摘の解消を `git show` で検証した結果（PR 番号と SHA）
    - `baseRefName` に対する `MERGEABLE` の確認結果
    - スタック最上段での検証結果
+   - **`### keel lint 追加ルール提案`** — `must 0 / should 0` でも省略しない。`keel-review` Step 6 の評価結果を `R1`、`R2`、… の表と `RuleTester` の `invalid` / `valid` を含む仕様案として書くか、`なし — <確認した範囲と既存ルールで十分な理由>` と書く（§3）。
 
 `gh pr review --approve`、`gh pr merge`、`gh pr close` は、ユーザーの明示的な指示がない限り **絶対に実行しない**。
 
 ## 3. Linter ラチェット原則（`1 ミス = 1 ルール`）
 
-レビュー中に、`keel lint` で機械的に検出できる再発パターン（`keel-review` Step 6 の 1〜5）を見つけたら、レビューコメントでの指摘に留めずルール化する。
+レビュー中に、`keel lint` で機械的に検出できる再発パターン（`keel-review` Step 6 の 1〜5）を見つけたら、レビューコメントでの指摘に留めずルール化する。指摘が 0 件の PR でも、作者が手作業で安全に書いたパターンや、まだ機械強制されていない不変条件を `keel lint` のルール候補として評価する（`keel-review` Step 6「`keel lint` 追加ルール提案」）。
 
-1. Review Swarm が、ラチェット候補として観点 ID と検出条件をオーケストレータへ返す。
-2. Worker Swarm が、`<= 5` ファイルの新しい stacked PR として実装する（プロンプトは `swarm-templates.md` §5）。
+Review Swarm は、差し戻しコメント（`review-template.md`）と `✅ マージ可` 根拠コメント（`swarm-templates.md` §6）の **両方** に、必ず **`### keel lint 追加ルール提案`** を記載する。
+
+- 提案がある場合 — `R1`、`R2`、… の表（`# | 種別 | ルール名 / 設定 | 対象パターン・元の指摘 | 追加先`）と、`<details><summary>R1 <ルール名> の仕様案</summary>` に禁止する形・エラーメッセージ・`RuleTester` の `invalid` / `valid`・既知のすり抜けパターン・設定変更の要否を書く。
+- 提案がない場合 — `なし — <確認した範囲と既存ルールで十分な理由>` と書く。見出しは削除しない。
+
+提案をどう扱うかは、§3.1 のラチェット運用モードで決まる。
+
+### 3.1 ラチェット運用モード
+
+呼び出し元（人間、または Review / Worker Swarm オーケストレータを起動するオーケストレータ）が、ループ開始時にどちらかを指定する。指定は `swarm-templates.md` §1・§2・§3 の `ラチェット運用モード:` 欄に書いて全 Agent へ伝える。
+
+| | 自律ラチェットモード（Autonomous Ratchet Mode） | 人間レビュー提案モード（Human-Review Proposal Mode） |
+|---|---|---|
+| `ラチェット運用モード:` の値 | `自律ラチェット（Worker Swarm でルール PR 実装）` | `コメント提案のみ（PR コメントに提案を記載し人間レビュー待ち）` |
+| `### keel lint 追加ルール提案` | 全レビューコメントに記載する | 全レビューコメントに記載する（最終の `## keel Review — ✅ マージ可` コメントを含む） |
+| ルールの実装 | Worker Swarm が新しい stacked PR として実装する | 実装しない。提案は PR コメントに残すだけ |
+| 終了状態 | 実装したルール PR を含む全 PR が `mergable`。ユーザーの事前許可がある場合のみ §5 でマージし、`dist/` を再ビルドする | 全 PR が `mergable` になった時点で **マージせずに停止** し、人間へ報告する |
+
+#### 自律ラチェットモード（Autonomous Ratchet Mode）
+
+1. Review Swarm が、`### keel lint 追加ルール提案` に書いた各 `R` 番号を、ラチェット候補（観点 ID・検出条件・元の PR 番号・コメント URL）としてオーケストレータへ返す。
+2. Worker Swarm が、`tyzerrr/keel` 上の `<= 5` ファイルの新しい stacked PR として実装する（プロンプトは `swarm-templates.md` §5）。
    - `@keel/eslint-plugin` の新ルール — `RuleTester` で `invalid` → `valid` の順に TDD で書く（`LINT-01`〜`LINT-06`）。
-   - `dependency-cruiser` のルール、またはパッケージ境界テスト。
+   - `dependency-cruiser` / `ls-lint` のルール、既存 ESLint / oxlint ルールの有効化、またはパッケージ境界テスト。
 3. `node packages/cli/dist/bin.js lint --json` でスタック全体をドッグフーディングし、新ルールが既存コードに誤検知を出さないことを確認する。
 4. 同じ PR で `.claude/skills/keel-review/antipatterns.md` を更新する（機械強制が完了した項目は削除、ラチェット候補欄の更新）。
 5. 新しい PR も他の PR と同じく、このループで `mergable` まで収束させる。
+6. ユーザーがマージを **事前に明示的に許可している場合に限り**、§4 の監査通過後に §5 の手順で `tyzerrr/keel` の `main` へマージし、`main` で `pnpm build` を実行して `dist/`（`packages/cli/dist/bin.js` など）を再ビルドする。許可がなければ `mergable` で停止する。
+
+#### 人間レビュー提案モード（Human-Review Proposal Mode）
+
+1. Review Swarm は、各 PR のレビューコメント（差し戻しコメントと、最終の `## keel Review — ✅ マージ可` コメントの両方）に、`### keel lint 追加ルール提案` として `R1`、`R2`、… と `RuleTester` の `invalid` / `valid` を含む仕様案、または `なし — <確認した範囲と既存ルールで十分な理由>` を直接書き込む。
+2. Worker Swarm は、コード PR の指摘修正だけを行い、ルール PR（`swarm-templates.md` §5）は起動しない。
+3. コード PR のスタックを `mergable` まで収束させ、§4 の監査で終了コード 0 を確認する。
+4. **マージせずに停止する**。人間のレビュアーがコード PR と `keel lint` ルール提案を同時に確認できるよう、PR 番号・`headRefOid`・各 PR の `R` 番号一覧を人間へ報告する。§5 のマージは、人間がレビューしたうえで改めて明示的に指示した場合にのみ実行する。採用された提案のルール PR 化は、次回のループを自律ラチェットモードで起動して行う。
 
 ## 4. 終了条件とプログラム監査
 

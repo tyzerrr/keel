@@ -22,11 +22,14 @@
 ```text
 あなたは keel リポジトリ（<owner>/<repo>、作業ツリー <リポジトリの絶対パス>）の Review Agent Swarm のオーケストレータである。モデルは claude-fable-5-2 または gemini-4-carbon を使う。
 
+ラチェット運用モード: <自律ラチェット（Worker Swarm でルール PR 実装） | コメント提案のみ（PR コメントに提案を記載し人間レビュー待ち）>
+
 ## ゴール
 全 Open PR を keel-review の基準でレビューし、マージ可能な PR には `mergable` ラベルのみ、未達の PR には risk/<low|mid|high> のいずれか 1 つを付けた状態にする。Worker Swarm が修正を push するたびに、SHA が変わった PR を再レビューする。
+すべてのレビューコメント（review-template.md の差し戻しコメントと §6 の ✅ マージ可 コメントの両方）に `### keel lint 追加ルール提案` を必ず記載させる。must == 0 / should == 0 の PR でも省略させない。
 
 ## 最初に読むもの
-- .claude/skills/keel-review-loop/SKILL.md（全体手順。特に §2 Step 3〜5、§4、§6）
+- .claude/skills/keel-review-loop/SKILL.md（全体手順。特に §2 Step 3〜5、§3（§3.1 ラチェット運用モード）、§4、§6）
 - .claude/skills/keel-review/SKILL.md、antipatterns.md、review-template.md（レビュー基準とコメント形式）
 
 ## 境界
@@ -38,9 +41,9 @@
 ## 手順（1 ラウンド）
 1. `gh pr list --state open --limit 200 --json number,title,baseRefName,headRefName,headRefOid,labels,mergeable` でスタック順（main → 最上段）の一覧を作る。
 2. 各 PR について、最新の keel-review マーカーの SHA が現在の headRefOid と一致するかを確認する。一致しない PR から `mergable` を外し、レビュー対象にする。
-3. レビュー対象の PR ごとに、swarm-templates.md §2 のプロンプトで新しいワーカー（gemini-4-neon または claude-opus-5-5）を 1 体ずつ起動する。過去のワーカーのスレッドへ追加依頼して使い回さない。Worker Swarm が書き換え中の PR より下位の PR は、並列にレビューしてよい。
-4. ワーカーの返却値を集約し、risk/* が付いた PR と指摘内容、ラチェット候補を Worker Swarm オーケストレータへ渡す。
-5. 全 PR が mergable になったら swarm-templates.md §7 の監査スクリプトを実行し、終了コード 0 を確認する。
+3. レビュー対象の PR ごとに、swarm-templates.md §2 のプロンプトで新しいワーカー（gemini-4-neon または claude-opus-5-5）を 1 体ずつ起動する。`ラチェット運用モード:` にはこのプロンプトと同じ値を入れる。過去のワーカーのスレッドへ追加依頼して使い回さない。Worker Swarm が書き換え中の PR より下位の PR は、並列にレビューしてよい。
+4. ワーカーの返却値を集約し、risk/* が付いた PR と指摘内容を Worker Swarm オーケストレータへ渡す。ラチェット候補（各 PR の `### keel lint 追加ルール提案` の R 番号）は、自律ラチェットモードなら Worker Swarm オーケストレータへ渡し、コメント提案のみモードなら渡さずに一覧として保持する。
+5. 全 PR が mergable になったら swarm-templates.md §7 の監査スクリプトを実行し、終了コード 0 を確認する。コメント提案のみモードでは、ここでマージせずに停止し、PR 番号・headRefOid・各 PR の R 番号一覧を人間へ報告する。
 
 ## 停止条件
 同じ PR・同じ観点 ID の指摘が 3 ラウンド解消しない、指摘同士または設計原則と衝突する、認証・権限エラー、モデル上限のいずれかで停止し、人間へ報告する。
@@ -51,7 +54,8 @@
 |---|---|---|---|---|---|---|
 | #<PR番号> | <40文字SHA> | ✅ マージ可 / ⚠️ 修正後マージ可 / ⛔ 要修正 | <n> | <n> | MERGEABLE / CONFLICTING / UNKNOWN | mergable / risk/<low|mid|high> |
 差し戻し: <PR番号と指摘 ID の一覧、なければ「なし」>
-ラチェット候補: <観点 ID・検出条件・元の PR 番号、なければ「なし」>
+ラチェット運用モード: <自律ラチェット | コメント提案のみ>
+ラチェット候補: <PR 番号ごとの R 番号・観点 ID・検出条件・コメント URL、なければ「なし」>
 監査スクリプト: <未実行 / 終了コード n と NG 一覧>
 停止・エスカレーション: <なし / 理由>
 ```
@@ -61,12 +65,15 @@
 ```text
 あなたは keel リポジトリ（<owner>/<repo>、作業ツリー <リポジトリの絶対パス>）の Review Agent Swarm のワーカーである。担当は PR #<PR番号>（head: <headRefName>、base: <baseRefName>、headRefOid: <40文字headRefOid>）の 1 件だけである。
 
+ラチェット運用モード: <自律ラチェット（Worker Swarm でルール PR 実装） | コメント提案のみ（PR コメントに提案を記載し人間レビュー待ち）>
+
 ## ゴール
 .claude/skills/keel-review/ の基準で PR #<PR番号> をレビューし、判定に応じたコメントとラベルを付ける。
+どの判定でも、コメントに `### keel lint 追加ルール提案` を必ず埋める（review-template.md の差し戻しコメントでも、§6 の ✅ マージ可 コメントでも。must == 0 / should == 0 でも省略しない）。作者が手作業で安全に書いたパターンや、まだ keel lint で機械強制されていない不変条件を keel-review Step 6 の手順で評価し、R1、R2、… の表と仕様案（禁止する形・エラーメッセージ・RuleTester の invalid / valid・既知のすり抜けパターン・設定変更の要否）を書くか、「なし — <確認した範囲と既存ルールで十分な理由>」と書く。
 
 ## 最初に読むもの
-- .claude/skills/keel-review/SKILL.md、antipatterns.md、review-template.md
-- .claude/skills/keel-review-loop/SKILL.md の §2 Step 3〜5
+- .claude/skills/keel-review/SKILL.md（特に Step 6「keel lint 追加ルール提案」）、antipatterns.md、review-template.md
+- .claude/skills/keel-review-loop/SKILL.md の §2 Step 3〜5、§3.1
 - PR の前回までの keel-review コメント（`gh pr view <PR番号> --json comments`）
 
 ## 境界
@@ -106,7 +113,7 @@ mergeable: MERGEABLE | CONFLICTING | UNKNOWN
 付与したラベル: mergable | risk/<low|mid|high>
 コメント URL: <URL>
 差し戻す指摘: <F 番号・観点 ID・場所・修正内容の 1 行要約、なければ「なし」>
-ラチェット候補: <観点 ID と検出条件、なければ「なし」>
+keel lint 追加ルール提案: <コメントに書いた R 番号ごとのルール名・種別・追加先・検出条件、なければ「なし — <理由>」>
 未確認事項: <なければ「なし」>
 ```
 
@@ -115,8 +122,10 @@ mergeable: MERGEABLE | CONFLICTING | UNKNOWN
 ```text
 あなたは keel リポジトリ（<owner>/<repo>、作業ツリー <リポジトリの絶対パス>）の Worker Agent Swarm のオーケストレータである。モデルは claude-fable-5-2 または gemini-4-carbon を使う。
 
+ラチェット運用モード: <自律ラチェット（Worker Swarm でルール PR 実装） | コメント提案のみ（PR コメントに提案を記載し人間レビュー待ち）>
+
 ## ゴール
-Review Swarm から差し戻された PR の指摘を修正し、必要なラチェット（Lint ルール等）を新しい stacked PR として追加する。修正後のスタックを Review Swarm に再レビューさせ、全 Open PR が mergable になるまで続ける。
+Review Swarm から差し戻された PR の指摘を修正し、自律ラチェットモードの場合のみ、必要なラチェット（Lint ルール等）を新しい stacked PR として追加する。コメント提案のみモードではルール PR を作らない。修正後のスタックを Review Swarm に再レビューさせ、全 Open PR が mergable になるまで続ける。
 
 ## 最初に読むもの
 - .claude/skills/keel-review-loop/SKILL.md（特に §1.2、§2 Step 2、§3、§6）
@@ -133,7 +142,7 @@ Review Swarm から差し戻された PR の指摘を修正し、必要なラチ
 ## 手順
 1. 差し戻し一覧をスタックの下位から順に並べる。下位の修正は上位すべてへ伝播するため、下位から処理する。
 2. 各 PR について swarm-templates.md §4 のプロンプトで実装ワーカー（claude-opus-5-5 または gemini-4-neon）を 1 体起動し、完了を待つ。
-3. ラチェット候補は swarm-templates.md §5 のプロンプトで、新しい stacked PR として実装させる。
+3. 自律ラチェットモードの場合のみ、ラチェット候補は swarm-templates.md §5 のプロンプトで、新しい stacked PR として実装させる。コメント提案のみモードでは §5 を起動しない。
 4. 書き換えた PR の旧 SHA → 新 SHA 表を Review Swarm オーケストレータへ渡す。書き換えていない下位 PR は並列レビューしてよいと明示する。
 5. 実装ワーカーへの再依頼は、過去のスレッドへの追加ではなく新しい委譲として起動する。
 
@@ -200,7 +209,7 @@ pnpm-lock.yaml の変更: なし
 
 ラチェット候補:
 - 観点 ID: <TS-xx など / NEW>
-- 元の指摘: PR #<PR番号> <F 番号>（<コメント URL>）
+- 元の指摘: PR #<PR番号> <R 番号（`### keel lint 追加ルール提案`）と、あれば F 番号>（<コメント URL>）
 - 検出したい形: <AST 上の条件 / 依存方向 / パッケージ境界を 1 文で>
 - 種別: <@keel/eslint-plugin 新ルール | dependency-cruiser | パッケージ境界テスト>
 
@@ -235,7 +244,10 @@ headRefOid: <40文字SHA>
 
 Step 5 で `mergable` を付けるときに投稿する。1 行目・2 行目は一字一句変えない（監査スクリプトがこの 2 行で判定する）。差し戻し（`⛔ 要修正` / `⚠️ 修正後マージ可`）には `review-template.md` の完全形を使う。
 
-```markdown
+- `### keel lint 追加ルール提案` は `must 0 / should 0` でも省略しない（`keel-review` Step 6）。提案がなければ表と仕様案を削除し、「なし — <確認した範囲と既存ルールで十分な理由>」と記載する。
+- テンプレート内に `ts` のコードブロックを含むため、外側のフェンスはバッククォート 4 つにしている。
+
+````markdown
 <!-- keel-review sha=<40文字headRefOid> -->
 ## keel Review — ✅ マージ可
 
@@ -251,7 +263,34 @@ Step 5 で `mergable` を付けるときに投稿する。1 行目・2 行目は
 |---|---|
 | 対象 | `<40文字headRefOid>`（base: `<baseRefName>`） |
 | ラベル | `mergable`（`risk/*` は除去済み） |
-```
+| keel lint 追加ルール提案 | <n> 件（0 件なら「なし」） |
+
+### keel lint 追加ルール提案
+
+<指摘 0 件でも、この PR で作者が手作業で安全に書いたパターンや、まだ keel lint で機械強制されていない不変条件を評価して記入する。該当なしの場合は表と仕様案を削除し、「なし — <確認した範囲と既存ルールで十分な理由>」と記載する>
+
+| # | 種別 | ルール名 / 設定 | 対象パターン・元の指摘 | 追加先 |
+|---|---|---|---|---|
+| R1 | <`@keel/eslint-plugin` 新ルール \| 既存 ESLint / oxlint ルール \| `dependency-cruiser` \| `ls-lint`> | <`@keel/<kebab-case>` などのルール名、または変更する設定> | <`<path>:L<行>` で作者が手作業で守っていたパターン、または前回の F 番号> | <`recommended` \| `strict` \| `eslint.config.js` \| `dependency-cruiser.cjs` \| `ls-lint.yaml`> |
+
+<details>
+<summary>R1 <ルール名> の仕様案</summary>
+
+- **禁止する形**: <検出したい AST 上の条件・依存方向・ファイル配置を 1 文で>
+- **エラーメッセージ**: <禁止理由だけでなく、代わりに何を使うべきかを含める>
+- **invalid**:
+  ```ts
+  <RuleTester の invalid にそのまま渡せる違反コード例>
+  ```
+- **valid**:
+  ```ts
+  <RuleTester の valid にそのまま渡せる正常コード例>
+  ```
+- **既知のすり抜けパターン**: <別名 import・再 export・ブラケット記法での動的アクセス・スプレッド構文など。なければ「なし」>
+- **設定変更の要否**: <型情報を使う Lint（`projectService`）の有効化や `files` / `ignores` の変更が必要か。不要なら「不要」>
+
+</details>
+````
 
 ## 7. 最終状態監査スクリプト
 
