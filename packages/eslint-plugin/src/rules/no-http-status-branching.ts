@@ -1,9 +1,14 @@
 import { ASTUtils, AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName } from '../ast.js';
+import {
+  findObjectProperty,
+  normalizeFilename,
+  readMemberPropertyName,
+  readStaticString,
+} from '../ast.js';
 import { createRule } from '../create-rule.js';
 
 const WEB_SRC_PATTERN = /(?:^|\/)apps\/web\/src\//;
-const API_CLIENT_PATTERN = /(?:^|\/)apps\/web\/src\/shared\/api-client\.[^/]+$/;
+const API_CLIENT_PATTERN = /(?:^|\/)apps\/web\/src\/shared\/api-client\.[cm]?[jt]sx?$/;
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 
 const COMPARISON_OPERATORS: ReadonlySet<string> = new Set([
@@ -43,12 +48,20 @@ const unwrapExpression = (node: TSESTree.Node): TSESTree.Node => {
   return node;
 };
 
-const findConstDeclarator = (
+const MAX_TRACK_DEPTH = 5;
+
+const findConstVariable = (
   identifier: TSESTree.Identifier,
   scope: TSESLint.Scope.Scope,
-): TSESTree.VariableDeclarator | null => {
-  const definition = ASTUtils.findVariable(scope, identifier.name)?.defs[0];
+): {
+  readonly declarator: TSESTree.VariableDeclarator;
+  readonly definition: TSESLint.Scope.Definition;
+  readonly scope: TSESLint.Scope.Scope;
+} | null => {
+  const variable = ASTUtils.findVariable(scope, identifier);
+  const definition = variable?.defs[0];
   if (
+    variable === null ||
     definition === undefined ||
     definition.type !== 'Variable' ||
     definition.node.type !== AST_NODE_TYPES.VariableDeclarator ||
@@ -57,54 +70,112 @@ const findConstDeclarator = (
   ) {
     return null;
   }
-  return definition.node;
+  return { declarator: definition.node, definition, scope: variable.scope };
 };
 
 const isStatusMember = (node: TSESTree.Node): boolean =>
   node.type === AST_NODE_TYPES.MemberExpression && readMemberPropertyName(node) === STATUS_PROPERTY;
 
-const readPatternKeyName = (property: TSESTree.Property): string | null => {
-  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
-    return property.key.name;
+const readPatternKeyName = (property: TSESTree.Property): string | null =>
+  !property.computed && property.key.type === AST_NODE_TYPES.Identifier
+    ? property.key.name
+    : readStaticString(property.key);
+
+const readDestructuredPropertyKey = (nameNode: TSESTree.Node): string | null => {
+  const parent = nameNode.parent;
+  if (parent === undefined) {
+    return null;
   }
-  if (property.key.type === AST_NODE_TYPES.Literal && typeof property.key.value === 'string') {
-    return property.key.value;
+  const candidate =
+    parent.type === AST_NODE_TYPES.AssignmentPattern && parent.left === nameNode
+      ? parent.parent
+      : parent;
+  if (
+    candidate === undefined ||
+    candidate.type !== AST_NODE_TYPES.Property ||
+    candidate.parent?.type !== AST_NODE_TYPES.ObjectPattern
+  ) {
+    return null;
   }
-  return null;
+  const valueNode =
+    candidate.value.type === AST_NODE_TYPES.AssignmentPattern
+      ? candidate.value.left
+      : candidate.value;
+  return valueNode === nameNode ? readPatternKeyName(candidate) : null;
 };
 
-const isDestructuredStatus = (
-  declarator: TSESTree.VariableDeclarator,
-  identifier: TSESTree.Identifier,
+const isGlobalNumberCoercion = (
+  node: TSESTree.CallExpression,
+  scope: TSESLint.Scope.Scope,
 ): boolean =>
-  declarator.id.type === AST_NODE_TYPES.ObjectPattern &&
-  declarator.id.properties.some(
-    (property) =>
-      property.type === AST_NODE_TYPES.Property &&
-      readPatternKeyName(property) === STATUS_PROPERTY &&
-      property.value.type === AST_NODE_TYPES.Identifier &&
-      property.value.name === identifier.name,
-  );
+  node.callee.type === AST_NODE_TYPES.Identifier &&
+  node.callee.name === 'Number' &&
+  node.arguments.length === 1 &&
+  (ASTUtils.findVariable(scope, node.callee)?.defs.length ?? 0) === 0;
 
-const isTrackedStatus = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
+const isTrackedStatusIdentifier = (
+  identifier: TSESTree.Identifier,
+  scope: TSESLint.Scope.Scope,
+  depth: number,
+): boolean => {
+  const variable = ASTUtils.findVariable(scope, identifier);
+  const definition = variable?.defs[0];
+  if (variable === null || definition === undefined) {
+    return false;
+  }
+  if (definition.type === 'Parameter') {
+    const isReassigned = variable.references.some(
+      (reference) => reference.isWrite() && reference.identifier !== definition.name,
+    );
+    return !isReassigned && readDestructuredPropertyKey(definition.name) === STATUS_PROPERTY;
+  }
+  const found = findConstVariable(identifier, scope);
+  if (found === null) {
+    return false;
+  }
+  if (readDestructuredPropertyKey(found.definition.name) === STATUS_PROPERTY) {
+    return true;
+  }
+  return (
+    found.declarator.id.type === AST_NODE_TYPES.Identifier &&
+    found.declarator.init !== null &&
+    isTrackedStatus(found.declarator.init, found.scope, depth + 1)
+  );
+};
+
+const isTrackedStatus = (node: TSESTree.Node, scope: TSESLint.Scope.Scope, depth = 0): boolean => {
+  if (depth > MAX_TRACK_DEPTH) {
+    return false;
+  }
   const target = unwrapExpression(node);
   if (isStatusMember(target)) {
     return true;
   }
-  if (target.type !== AST_NODE_TYPES.Identifier) {
-    return false;
+  if (target.type === AST_NODE_TYPES.UnaryExpression && target.operator === '+') {
+    return isTrackedStatus(target.argument, scope, depth + 1);
   }
-  const declarator = findConstDeclarator(target, scope);
-  if (declarator === null) {
-    return false;
+  if (target.type === AST_NODE_TYPES.CallExpression && isGlobalNumberCoercion(target, scope)) {
+    const [first] = target.arguments;
+    return (
+      first !== undefined &&
+      first.type !== AST_NODE_TYPES.SpreadElement &&
+      isTrackedStatus(first, scope, depth + 1)
+    );
   }
-  if (isDestructuredStatus(declarator, target)) {
-    return true;
+  if (target.type === AST_NODE_TYPES.LogicalExpression) {
+    return target.operator === '&&'
+      ? isTrackedStatus(target.right, scope, depth + 1)
+      : isTrackedStatus(target.left, scope, depth + 1) ||
+          isTrackedStatus(target.right, scope, depth + 1);
+  }
+  if (target.type === AST_NODE_TYPES.ConditionalExpression) {
+    return (
+      isTrackedStatus(target.consequent, scope, depth + 1) ||
+      isTrackedStatus(target.alternate, scope, depth + 1)
+    );
   }
   return (
-    declarator.id.type === AST_NODE_TYPES.Identifier &&
-    declarator.init !== null &&
-    isStatusMember(unwrapExpression(declarator.init))
+    target.type === AST_NODE_TYPES.Identifier && isTrackedStatusIdentifier(target, scope, depth)
   );
 };
 
@@ -122,46 +193,143 @@ const readHttpStatusLiteral = (node: TSESTree.Node): number | null => {
   return null;
 };
 
-const readHttpStatus = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): number | null => {
-  const literal = readHttpStatusLiteral(node);
-  if (literal !== null) {
-    return literal;
+const unwrapObjectExpression = (node: TSESTree.Node): TSESTree.ObjectExpression | null => {
+  const target = unwrapExpression(node);
+  if (target.type === AST_NODE_TYPES.ObjectExpression) {
+    return target;
+  }
+  if (
+    target.type !== AST_NODE_TYPES.CallExpression ||
+    target.callee.type !== AST_NODE_TYPES.MemberExpression ||
+    target.callee.object.type !== AST_NODE_TYPES.Identifier ||
+    target.callee.object.name !== 'Object' ||
+    readMemberPropertyName(target.callee) !== 'freeze'
+  ) {
+    return null;
+  }
+  const [first] = target.arguments;
+  if (first === undefined || first.type === AST_NODE_TYPES.SpreadElement) {
+    return null;
+  }
+  const inner = unwrapExpression(first);
+  return inner.type === AST_NODE_TYPES.ObjectExpression ? inner : null;
+};
+
+const resolveConstObject = (
+  node: TSESTree.Node,
+  scope: TSESLint.Scope.Scope,
+  depth: number,
+): { readonly object: TSESTree.ObjectExpression; readonly scope: TSESLint.Scope.Scope } | null => {
+  if (depth > MAX_TRACK_DEPTH) {
+    return null;
+  }
+  const direct = unwrapObjectExpression(node);
+  if (direct !== null) {
+    return { object: direct, scope };
   }
   const target = unwrapExpression(node);
   if (target.type !== AST_NODE_TYPES.Identifier) {
     return null;
   }
-  const declarator = findConstDeclarator(target, scope);
+  const found = findConstVariable(target, scope);
   if (
-    declarator === null ||
-    declarator.id.type !== AST_NODE_TYPES.Identifier ||
-    declarator.init === null
+    found === null ||
+    found.declarator.id.type !== AST_NODE_TYPES.Identifier ||
+    found.declarator.init === null
   ) {
     return null;
   }
-  return readHttpStatusLiteral(declarator.init);
+  return resolveConstObject(found.declarator.init, found.scope, depth + 1);
+};
+
+const readConstObjectStatus = (
+  objectNode: TSESTree.Node,
+  key: string,
+  scope: TSESLint.Scope.Scope,
+  depth: number,
+): number | null => {
+  const resolved = resolveConstObject(objectNode, scope, depth + 1);
+  const property = resolved === null ? undefined : findObjectProperty(resolved.object, key);
+  return property === undefined || resolved === null
+    ? null
+    : readHttpStatus(property.value, resolved.scope, depth + 1);
+};
+
+const readHttpStatus = (
+  node: TSESTree.Node,
+  scope: TSESLint.Scope.Scope,
+  depth = 0,
+): number | null => {
+  if (depth > MAX_TRACK_DEPTH) {
+    return null;
+  }
+  const literal = readHttpStatusLiteral(node);
+  if (literal !== null) {
+    return literal;
+  }
+  const target = unwrapExpression(node);
+  if (target.type === AST_NODE_TYPES.MemberExpression) {
+    const propertyName = readMemberPropertyName(target);
+    return propertyName === null
+      ? null
+      : readConstObjectStatus(target.object, propertyName, scope, depth);
+  }
+  if (target.type !== AST_NODE_TYPES.Identifier) {
+    return null;
+  }
+  const found = findConstVariable(target, scope);
+  if (found === null || found.declarator.init === null) {
+    return null;
+  }
+  if (found.declarator.id.type === AST_NODE_TYPES.Identifier) {
+    return readHttpStatus(found.declarator.init, found.scope, depth + 1);
+  }
+  const destructuredKey = readDestructuredPropertyKey(found.definition.name);
+  return destructuredKey !== null && found.declarator.id.type === AST_NODE_TYPES.ObjectPattern
+    ? readConstObjectStatus(found.declarator.init, destructuredKey, found.scope, depth)
+    : null;
 };
 
 const readStatusArrayElement = (
   node: TSESTree.Node,
   scope: TSESLint.Scope.Scope,
+  depth = 0,
 ): number | null => {
+  if (depth > MAX_TRACK_DEPTH) {
+    return null;
+  }
   const target = unwrapExpression(node);
+  if (target.type === AST_NODE_TYPES.Identifier) {
+    const found = findConstVariable(target, scope);
+    return found !== null &&
+      found.declarator.id.type === AST_NODE_TYPES.Identifier &&
+      found.declarator.init !== null
+      ? readStatusArrayElement(found.declarator.init, found.scope, depth + 1)
+      : null;
+  }
   if (target.type !== AST_NODE_TYPES.ArrayExpression) {
     return null;
   }
   for (const element of target.elements) {
-    if (element !== null && element.type !== AST_NODE_TYPES.SpreadElement) {
-      const status = readHttpStatus(element, scope);
-      if (status !== null) {
-        return status;
-      }
+    if (element === null) {
+      continue;
+    }
+    const status =
+      element.type === AST_NODE_TYPES.SpreadElement
+        ? readStatusArrayElement(element.argument, scope, depth + 1)
+        : readHttpStatus(element, scope, depth + 1);
+    if (status !== null) {
+      return status;
     }
   }
   return null;
 };
 
-const readStatusSetElement = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): number | null => {
+const readStatusSetElement = (
+  node: TSESTree.Node,
+  scope: TSESLint.Scope.Scope,
+  depth: number,
+): number | null => {
   const target = unwrapExpression(node);
   if (
     target.type !== AST_NODE_TYPES.NewExpression ||
@@ -171,16 +339,24 @@ const readStatusSetElement = (node: TSESTree.Node, scope: TSESLint.Scope.Scope):
     return null;
   }
   const [first] = target.arguments;
-  return first === undefined ? null : readStatusArrayElement(first, scope);
+  return first === undefined || first.type === AST_NODE_TYPES.SpreadElement
+    ? null
+    : readStatusArrayElement(first, scope, depth + 1);
 };
 
 const readStatusCollection = (
   receiver: TSESTree.Node,
-  method: string,
+  method: 'includes' | 'has',
   scope: TSESLint.Scope.Scope,
+  depth = 0,
 ): number | null => {
-  const read = method === 'includes' ? readStatusArrayElement : readStatusSetElement;
-  const direct = read(receiver, scope);
+  if (depth > MAX_TRACK_DEPTH) {
+    return null;
+  }
+  if (method === 'includes') {
+    return readStatusArrayElement(receiver, scope, depth);
+  }
+  const direct = readStatusSetElement(receiver, scope, depth);
   if (direct !== null) {
     return direct;
   }
@@ -188,15 +364,12 @@ const readStatusCollection = (
   if (target.type !== AST_NODE_TYPES.Identifier) {
     return null;
   }
-  const declarator = findConstDeclarator(target, scope);
-  if (
-    declarator === null ||
-    declarator.id.type !== AST_NODE_TYPES.Identifier ||
-    declarator.init === null
-  ) {
-    return null;
-  }
-  return read(declarator.init, scope);
+  const found = findConstVariable(target, scope);
+  return found !== null &&
+    found.declarator.id.type === AST_NODE_TYPES.Identifier &&
+    found.declarator.init !== null
+    ? readStatusCollection(found.declarator.init, method, found.scope, depth + 1)
+    : null;
 };
 
 export const noHttpStatusBranchingRule = createRule({
