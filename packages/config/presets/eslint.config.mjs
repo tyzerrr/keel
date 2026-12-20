@@ -91,6 +91,20 @@ const webTestFiles = [`apps/web/**/*.${testExtensions}`];
 const webApiClientFiles = ['apps/web/src/shared/api-client.ts'];
 const webFetchAllowedFiles = [...webApiClientFiles, ...webTestFiles];
 
+const webSourceFiles = [`apps/web/src/**/*.${sourceExtensions}`];
+const webSourceTestFiles = [`apps/web/src/**/*.{test,spec}.${sourceExtensions}`];
+const webSourceTypeFiles = [`apps/web/src/**/*.${typeExtensions}`];
+const webSourceQaExemptFiles = [
+  `apps/web/src/**/qa-main.${sourceExtensions}`,
+  `apps/web/src/**/qa-auth*.${sourceExtensions}`,
+  `apps/web/src/**/qa-auth/**/*.${sourceExtensions}`,
+];
+const webSourceQaExemptTypeFiles = [
+  `apps/web/src/**/qa-auth*.${typeExtensions}`,
+  `apps/web/src/**/qa-auth/**/*.${typeExtensions}`,
+];
+const webSourceApiClientFiles = [`apps/web/src/shared/api-client.${sourceExtensions}`];
+
 const playwrightRules = {
   'playwright/no-skipped-test': 'error',
   'playwright/no-focused-test': 'error',
@@ -385,7 +399,83 @@ const appQaLiteralSyntax = [
   },
 ];
 
+const webTestIdMessage =
+  'data-testid は Feature Map と E2E の静的解析のため、ドット区切りの文字列リテラル（例: data-testid="shell.nav-home"）で直接書いてください。操作系 UI は @keel/ui コンポーネントの testId prop を使ってください。';
+const webTestIdAttribute = 'JSXAttribute[name.name=/^data-testid$/i]';
+
+const webTestIdSyntax = [
+  {
+    selector: `${webTestIdAttribute}[value.type!='Literal']`,
+    message: webTestIdMessage,
+  },
+  {
+    selector: `${webTestIdAttribute} > Literal[value!=/^[^\\s.]+(?:\\.[^\\s.]+)+$/]`,
+    message: webTestIdMessage,
+  },
+  {
+    selector: "JSXSpreadAttribute > ObjectExpression > Property[key.value=/^data-testid$/i]",
+    message: webTestIdMessage,
+  },
+];
+
+const newApiErrorKindProperty = (kindPattern) =>
+  `Property:matches([key.name='kind'], [key.value='kind']):matches([value.value=${kindPattern}], [value.expression.value=${kindPattern}], [value.quasis.0.value.cooked=${kindPattern}])`;
+const apiErrorFieldPattern = '/^(status|code|message|cause|fieldErrors|retryable)$/';
+const webApiErrorMessage =
+  '画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。';
+
+const webApiErrorSyntax = [
+  {
+    selector: `ObjectExpression:has(> ${newApiErrorKindProperty('/^NetworkError$/')})`,
+    message: webApiErrorMessage,
+  },
+  {
+    selector: `ObjectExpression:has(> ${newApiErrorKindProperty('/^(UnexpectedResponse|ApiError)$/')}):has(> :matches(SpreadElement, Property[key.name=${apiErrorFieldPattern}], Property[key.value=${apiErrorFieldPattern}]))`,
+    message: webApiErrorMessage,
+  },
+];
+
 const newRestrictedSyntax = (...groups) => ['error', ...resultOnlySyntax, ...typeSafetySyntax, ...groups.flat()];
+
+const newAppRestrictedSyntaxConfigs = ({
+  files,
+  typeFiles,
+  qaExemptFiles,
+  qaExemptTypeFiles,
+  ignores,
+  syntax,
+}) => [
+  {
+    files,
+    ignores: [...ignores, ...qaExemptFiles],
+    rules: {
+      'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax, syntax),
+    },
+  },
+  {
+    files: qaExemptFiles,
+    ignores,
+    rules: {
+      'no-restricted-syntax': newRestrictedSyntax(appSyntax, syntax),
+    },
+  },
+  {
+    files: typeFiles,
+    ignores: [...ignores, ...qaExemptTypeFiles],
+    rules: {
+      'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax, [
+        brandedPropertySyntax,
+      ], syntax),
+    },
+  },
+  {
+    files: qaExemptTypeFiles,
+    ignores,
+    rules: {
+      'no-restricted-syntax': newRestrictedSyntax(appSyntax, [brandedPropertySyntax], syntax),
+    },
+  },
+];
 
 const defaultIgnores = [
   '**/node_modules/**',
@@ -527,32 +617,27 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         'no-restricted-properties': ['error', ...unsafeUnwrapProperties, ...appRestrictedProperties],
       },
     },
-    {
+    newAppRestrictedSyntaxConfigs({
       files: appFiles,
-      ignores: qaExemptAppFiles,
-      rules: {
-        'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax),
-      },
-    },
+      typeFiles: appTypeFiles,
+      qaExemptFiles: qaExemptAppFiles,
+      qaExemptTypeFiles: qaExemptAppTypeFiles,
+      ignores: [],
+      syntax: [],
+    }),
+    newAppRestrictedSyntaxConfigs({
+      files: webSourceFiles,
+      typeFiles: webSourceTypeFiles,
+      qaExemptFiles: webSourceQaExemptFiles,
+      qaExemptTypeFiles: webSourceQaExemptTypeFiles,
+      ignores: [...webSourceTestFiles, ...webSourceApiClientFiles],
+      syntax: [...webTestIdSyntax, ...webApiErrorSyntax],
+    }),
     {
-      files: qaExemptAppFiles,
+      files: webSourceApiClientFiles,
+      ignores: webSourceTestFiles,
       rules: {
-        'no-restricted-syntax': newRestrictedSyntax(appSyntax),
-      },
-    },
-    {
-      files: appTypeFiles,
-      ignores: qaExemptAppTypeFiles,
-      rules: {
-        'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax, [
-          brandedPropertySyntax,
-        ]),
-      },
-    },
-    {
-      files: qaExemptAppTypeFiles,
-      rules: {
-        'no-restricted-syntax': newRestrictedSyntax(appSyntax, [brandedPropertySyntax]),
+        'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax, webTestIdSyntax),
       },
     },
     {
