@@ -1,0 +1,375 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { newTsProject } from './featuremap-ast.js';
+import { extractRouteEntries } from './featuremap-routes.js';
+import { ExtractedRouteEntrySchema } from './featuremap.type.js';
+
+const tempDirs: string[] = [];
+
+const createTempProject = (files: Readonly<Record<string, string>>): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'keel-fm-routes-'));
+  tempDirs.push(dir);
+  mkdirSync(join(dir, 'apps/web/src/routes'), { recursive: true });
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  }
+  return dir;
+};
+
+const routeSource = (importLines: string, featureId: string, component: string): string => `
+${importLines}
+export const Route = createFileRoute('/${featureId}')({
+  staticData: {
+    featureId: '${featureId}',
+    title: '画面',
+    allowedRoles: ['admin'],
+    seedScenario: 'default',
+  },
+  component: ${component},
+});
+`;
+
+const extractOk = (cwd: string) => extractRouteEntries(newTsProject(), cwd)._unsafeUnwrap();
+
+const extractErr = (cwd: string) => extractRouteEntries(newTsProject(), cwd)._unsafeUnwrapErr();
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('extractRouteEntries', () => {
+  it('createFileRoute の staticData と到達可能なコンポーネントの testId を抽出する', () => {
+    const cwd = createTempProject({
+      'apps/web/src/features/invoice/InvoiceForm.tsx': `
+import { Button, TextField } from '@keel/ui';
+export const InvoiceForm = () => (
+  <div>
+    <TextField testId="invoice.edit.title" label="件名" />
+    <Button testId="invoice.edit.save">保存</Button>
+    <div data-testid="invoice.edit.note">{"long".repeat(20)}</div>
+  </div>
+);
+`,
+      'apps/web/src/routes/__root.tsx': `
+export const Route = createRootRoute({});
+`,
+      'apps/web/src/routes/invoices.$id.edit.tsx': `
+import { InvoiceForm } from '@/features/invoice/InvoiceForm';
+export const Route = createFileRoute('/invoices/$id/edit')({
+  staticData: {
+    featureId: 'invoice.edit',
+    title: '請求書編集',
+    allowedRoles: ['admin', 'accounting'],
+    seedScenario: 'invoice-editable',
+  },
+  component: InvoiceForm,
+});
+`,
+    });
+
+    const entries = extractOk(cwd);
+
+    expect(entries).toHaveLength(1);
+    const entry = entries[0];
+    expect(entry).toBeDefined();
+    expect(ExtractedRouteEntrySchema.safeParse(entry).success).toBe(true);
+    expect(entry).toEqual({
+      id: 'invoice.edit',
+      title: '請求書編集',
+      route: '/invoices/$id/edit',
+      allowedRoles: ['admin', 'accounting'],
+      seedScenario: 'invoice-editable',
+      sourceFile: 'apps/web/src/routes/invoices.$id.edit.tsx',
+      ui: [
+        { testId: 'invoice.edit.note', kind: 'div' },
+        { testId: 'invoice.edit.save', kind: 'Button', label: '保存' },
+        { testId: 'invoice.edit.title', kind: 'TextField', label: '件名' },
+      ],
+    });
+  });
+
+  it('循環インポートを含むコンポーネント群でも無限ループせずに testId を収集する', () => {
+    const cwd = createTempProject({
+      'apps/web/src/components/A.tsx': `
+import { B } from './B.js';
+export const A = () => <div testId="cycle.a"><B /></div>;
+`,
+      'apps/web/src/components/B.tsx': `
+import { A } from './A.js';
+export const B = () => <span testId="cycle.b">{String(Boolean(A))}</span>;
+`,
+      'apps/web/src/routes/cycle.tsx': routeSource(
+        "import { A } from '../components/A.js';",
+        'cycle.view',
+        'A',
+      ),
+    });
+
+    expect(extractOk(cwd)[0]?.ui.map((el) => el.testId)).toEqual(['cycle.a', 'cycle.b']);
+  });
+
+  it('apps/web/src が存在しない場合は空配列を返す', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'keel-fm-routes-'));
+    tempDirs.push(dir);
+
+    expect(extractOk(dir)).toEqual([]);
+  });
+
+  it('バレルファイルの再 export を辿って testId を収集する', () => {
+    const cwd = createTempProject({
+      'apps/web/src/features/invoice/InvoiceForm.tsx': `
+export const InvoiceForm = () => <form testId="invoice.form" />;
+`,
+      'apps/web/src/features/invoice/InvoiceList.tsx': `
+export const InvoiceList = () => <ul testId="invoice.list" />;
+`,
+      'apps/web/src/features/invoice/index.ts': `
+export { InvoiceForm } from './InvoiceForm.js';
+export * from './InvoiceList.js';
+`,
+      'apps/web/src/routes/invoices.tsx': routeSource(
+        "import { InvoiceForm, InvoiceList } from '@/features/invoice';",
+        'invoice.list',
+        'InvoiceForm',
+      ),
+    });
+
+    expect(extractOk(cwd)[0]?.ui.map((el) => el.testId)).toEqual([
+      'invoice.form',
+      'invoice.list',
+    ]);
+  });
+
+  it('拡張子付きの @/ import を解決し、import type の参照先は含めない', () => {
+    const cwd = createTempProject({
+      'apps/web/src/features/invoice/InvoiceForm.tsx': `
+export const InvoiceForm = () => <form testId="invoice.form" />;
+`,
+      'apps/web/src/features/invoice/Unused.tsx': `
+export type UnusedProps = { readonly id: string };
+export const Unused = () => <div testId="invoice.unused" />;
+`,
+      'apps/web/src/routes/invoices.tsx': routeSource(
+        [
+          "import { InvoiceForm } from '@/features/invoice/InvoiceForm.js';",
+          "import type { UnusedProps } from '@/features/invoice/Unused.js';",
+        ].join('\n'),
+        'invoice.list',
+        'InvoiceForm',
+      ),
+    });
+
+    expect(extractOk(cwd)[0]?.ui.map((el) => el.testId)).toEqual(['invoice.form']);
+  });
+
+  it('ルートでないファイル（テスト・- 接頭辞・対になる lazy ルート）は対象外にする', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/invoices.tsx': routeSource('', 'invoice.list', 'undefined'),
+      'apps/web/src/routes/invoices.lazy.tsx': `
+export const Route = createLazyFileRoute('/invoices')({ component: () => null });
+`,
+      'apps/web/src/routes/invoices.test.tsx': `
+export const sample = 1;
+`,
+      'apps/web/src/routes/-components/Header.tsx': `
+export const Header = () => <header testId="header" />;
+`,
+    });
+
+    expect(extractOk(cwd).map((entry) => entry.id)).toEqual(['invoice.list']);
+  });
+
+  it('.ts 拡張子の __root ルートは対象外にして他のルートを抽出する', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/__root.ts': `
+export const Route = createRootRoute({});
+`,
+      'apps/web/src/routes/invoices.tsx': routeSource('', 'invoice.list', 'undefined'),
+    });
+
+    expect(extractOk(cwd).map((entry) => entry.id)).toEqual(['invoice.list']);
+  });
+
+  it('対になる lazy ルートのコンポーネントから到達できる testId も抽出する', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/invoices.tsx': `
+export const Route = createFileRoute('/invoices')({
+  staticData: {
+    featureId: 'invoice.list',
+    title: '請求書一覧',
+    allowedRoles: ['admin'],
+    seedScenario: 'default',
+  },
+});
+`,
+      'apps/web/src/routes/invoices.lazy.tsx': `
+import { Button } from '@keel/ui';
+export const Route = createLazyFileRoute('/invoices')({
+  component: () => <Button testId="invoice.list.create">新規</Button>,
+});
+`,
+    });
+
+    expect(extractOk(cwd)[0]?.ui).toEqual([
+      { testId: 'invoice.list.create', kind: 'Button', label: '新規' },
+    ]);
+  });
+
+  it('対になる通常ルートがない lazy ルートは InvalidArgument エラーを返す', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/invoices.lazy.tsx': `
+export const Route = createLazyFileRoute('/invoices')({ component: () => null });
+`,
+    });
+
+    const error = extractErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('apps/web/src/routes/invoices.lazy.tsx');
+  });
+
+  it('staticData が欠落したルートはファイルパス付きの InvalidArgument エラーを返す', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/invoices.tsx': `
+export const Route = createFileRoute('/invoices')({ component: () => null });
+`,
+    });
+
+    const error = extractErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('apps/web/src/routes/invoices.tsx');
+  });
+
+  it('staticData が変数参照のルートは InvalidArgument エラーを返す', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/invoices.tsx': `
+const ROUTE_META = { featureId: 'invoice.list', title: '一覧', allowedRoles: ['admin'], seedScenario: 'default' };
+export const Route = createFileRoute('/invoices')({ staticData: ROUTE_META });
+`,
+    });
+
+    const error = extractErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('apps/web/src/routes/invoices.tsx');
+  });
+
+  it('createFileRoute を含まないルートファイル（別名 import 等）は InvalidArgument エラーを返す', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/invoices.tsx': `
+import { createFileRoute as route } from '@tanstack/react-router';
+export const Route = route('/invoices')({
+  staticData: { featureId: 'invoice.list', title: '一覧', allowedRoles: ['admin'], seedScenario: 'default' },
+});
+`,
+    });
+
+    const error = extractErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('apps/web/src/routes/invoices.tsx');
+  });
+
+  it('allowedRoles が空・空文字を含む場合は例外ではなく InvalidArgument エラーを返す', () => {
+    const emptyRoles = createTempProject({
+      'apps/web/src/routes/invoices.tsx': `
+export const Route = createFileRoute('/invoices')({
+  staticData: { featureId: 'invoice.list', title: '一覧', allowedRoles: [], seedScenario: 'default' },
+});
+`,
+    });
+    const blankRole = createTempProject({
+      'apps/web/src/routes/invoices.tsx': `
+export const Route = createFileRoute('/invoices')({
+  staticData: { featureId: 'invoice.list', title: '一覧', allowedRoles: [''], seedScenario: 'default' },
+});
+`,
+    });
+
+    expect(extractErr(emptyRoles).kind).toBe('InvalidArgument');
+    expect(extractErr(blankRole).kind).toBe('InvalidArgument');
+    expect(extractErr(blankRole).message).toContain('apps/web/src/routes/invoices.tsx');
+  });
+
+  it('動的な testId は InvalidArgument エラーを返す', () => {
+    const cwd = createTempProject({
+      'apps/web/src/components/Dynamic.tsx': `
+const dynamicId = 'invoice.' + String(1);
+export const Dynamic = () => <div testId={dynamicId} />;
+`,
+      'apps/web/src/routes/invoices.tsx': routeSource(
+        "import { Dynamic } from '../components/Dynamic.js';",
+        'invoice.list',
+        'Dynamic',
+      ),
+    });
+
+    const error = extractErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('apps/web/src/components/Dynamic.tsx');
+  });
+
+  it('@keel/ui 以外の要素でも props 経由の動的な data-testid は InvalidArgument エラーを返す', () => {
+    const cwd = createTempProject({
+      'apps/web/src/components/Card.tsx': `
+export const Card = ({ testId }: { readonly testId: string }) => <section data-testid={testId} />;
+`,
+      'apps/web/src/routes/invoices.tsx': routeSource(
+        "import { Card } from '../components/Card.js';",
+        'invoice.list',
+        'Card',
+      ),
+    });
+
+    const error = extractErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('apps/web/src/components/Card.tsx');
+    expect(error.message).toContain('<section>');
+  });
+
+  it('import の記述順やロケールに依存せず同一の出力を返す', () => {
+    const components = {
+      'apps/web/src/components/First.tsx': `
+export const First = () => <button testId="shared.action">先</button>;
+`,
+      'apps/web/src/components/Second.tsx': `
+export const Second = () => (
+  <div>
+    <button testId="shared.action">後</button>
+    <span testId="shared.a" />
+    <span testId="shared.B" />
+  </div>
+);
+`,
+    };
+    const forward = createTempProject({
+      ...components,
+      'apps/web/src/routes/page.tsx': routeSource(
+        "import { First } from '../components/First.js';\nimport { Second } from '../components/Second.js';",
+        'page.view',
+        'First',
+      ),
+    });
+    const backward = createTempProject({
+      ...components,
+      'apps/web/src/routes/page.tsx': routeSource(
+        "import { Second } from '../components/Second.js';\nimport { First } from '../components/First.js';",
+        'page.view',
+        'First',
+      ),
+    });
+
+    const forwardUi = extractOk(forward)[0]?.ui;
+
+    expect(extractOk(backward)[0]?.ui).toEqual(forwardUi);
+    expect(forwardUi?.map((el) => el.testId)).toEqual(['shared.B', 'shared.a', 'shared.action']);
+  });
+});
