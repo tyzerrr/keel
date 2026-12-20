@@ -19,6 +19,7 @@ import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.js';
 import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.js';
 import { noZodParseRule } from './rules/no-zod-parse.js';
 import { parseReturnsResultRule } from './rules/parse-returns-result.js';
+import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.js';
 import { staticApiRouteRule } from './rules/static-api-route.js';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.js';
 import { staticTestIdRule } from './rules/static-testid.js';
@@ -50,6 +51,7 @@ export const rules = {
   'api-directory-structure': apiDirectoryStructureRule,
   'web-directory-structure': webDirectoryStructureRule,
   'no-orm-name-in-db-repository': noOrmNameInDbRepositoryRule,
+  'require-keel-env-guard': requireKeelEnvGuardRule,
 };
 
 const basePlugin = {
@@ -77,6 +79,7 @@ const recommendedRules = {
   '@keel/api-directory-structure': 'error',
   '@keel/web-directory-structure': 'error',
   '@keel/no-orm-name-in-db-repository': 'error',
+  '@keel/require-keel-env-guard': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
@@ -99,6 +102,7 @@ const sharedLanguageOptions = {
 
 const sharedLinterOptions = {
   noInlineConfig: true,
+  reportUnusedDisableDirectives: 'error',
 } satisfies TSESLint.FlatConfig.LinterOptions;
 
 export const configs = {
