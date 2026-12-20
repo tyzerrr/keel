@@ -17,6 +17,7 @@ import { noPhysicalDeleteRule } from './rules/no-physical-delete.js';
 import { noRawDateFormatRule } from './rules/no-raw-date-format.js';
 import { noRawDbRule } from './rules/no-raw-db.js';
 import { noRawFormElementsRule } from './rules/no-raw-form-elements.js';
+import { noReactDataMutationRule } from './rules/no-react-data-mutation.js';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.js';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.js';
 import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.js';
@@ -58,6 +59,7 @@ export const rules = {
   'no-neverthrow-instanceof': noNeverthrowInstanceofRule,
   'no-http-status-branching': noHttpStatusBranchingRule,
   'no-api-call-outside-query': noApiCallOutsideQueryRule,
+  'no-react-data-mutation': noReactDataMutationRule,
 };
 
 const basePlugin = {
@@ -88,6 +90,7 @@ const recommendedRules = {
   '@keel/require-keel-env-guard': 'error',
   '@keel/no-neverthrow-instanceof': 'error',
   '@keel/no-http-status-branching': 'error',
+  '@keel/no-react-data-mutation': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
