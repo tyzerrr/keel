@@ -44,13 +44,15 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(16);
-    expect(strictKeys.size).toBe(24);
+    expect(recommendedKeys.size).toBe(17);
+    expect(strictKeys.size).toBe(25);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
     expect(configs.recommended.files).toEqual(configs.strict.files);
     expect(configs.recommended.files).not.toBe(configs.strict.files);
+    expect(configs.recommended.linterOptions.reportUnusedDisableDirectives).toBe('error');
+    expect(configs.strict.linterOptions.reportUnusedDisableDirectives).toBe('error');
   });
 
   it('プリセットのすべてのルールが error で有効化されている', () => {
@@ -59,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(40);
+    expect(severities).toHaveLength(42);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -163,6 +165,15 @@ describe('@keel/eslint-plugin', () => {
     expect(
       ormRepoMessages.filter((message) => message.ruleId === '@keel/no-orm-name-in-db-repository'),
     ).toHaveLength(2);
+
+    const qaEntrypointMessages = linter.verify(
+      'export const start = () => 1;\n',
+      [configs.recommended],
+      { filename: '/repo/apps/api/src/qa-main.ts' },
+    );
+    expect(
+      qaEntrypointMessages.some((message) => message.ruleId === '@keel/require-keel-env-guard'),
+    ).toBe(true);
   });
 
   it('strict プリセットを ESLint クラスに渡すと型分離と命名規約の違反も報告される', async () => {
