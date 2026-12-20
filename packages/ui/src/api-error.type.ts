@@ -53,9 +53,7 @@ export const ParsedApiErrorPayloadSchema = z
         code: ErrorCodeSchema,
         message: ApiErrorMessageSchema,
         fieldErrors: z
-          .array(
-            z.object({ field: ApiFieldPathSchema, message: ApiErrorMessageSchema }).readonly(),
-          )
+          .array(z.object({ field: ApiFieldPathSchema, message: ApiErrorMessageSchema }).readonly())
           .readonly()
           .default([]),
         retryable: z.boolean(),

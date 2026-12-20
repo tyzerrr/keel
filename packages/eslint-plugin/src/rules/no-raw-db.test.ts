@@ -82,7 +82,10 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       name: '生 db の別名 import とその呼び出しはどちらもエラーになる',
       filename: '/repo/apps/api/src/features/invoice/service.ts',
       code: "import { db as rawDb } from '../db/index.js'; rawDb.select().from(invoices);",
-      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbCall', data: { method: 'select' } }],
+      errors: [
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+      ],
     },
     {
       name: 'db モジュールからのデフォルト import db はエラーになる',
@@ -143,13 +146,19 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       name: 'db クライアントモジュールからの任意名のデフォルト import とその呼び出しはエラーになる',
       filename: '/repo/apps/api/src/features/invoice/service.ts',
       code: "import client from '../../db/client.js'; client.select().from(invoices);",
-      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbCall', data: { method: 'select' } }],
+      errors: [
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+      ],
     },
     {
       name: 'db クライアントモジュールの名前空間 import とその経由の呼び出しはエラーになる',
       filename: '/repo/apps/api/src/features/invoice/service.ts',
       code: "import * as dbMod from '../../db/client.js'; dbMod.db.select();",
-      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbCall', data: { method: 'select' } }],
+      errors: [
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+      ],
     },
     {
       name: '生 db の再 export はエラーになる',
@@ -235,7 +244,10 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       name: '名前付き default import で受けた db クライアントとその呼び出しはエラーになる',
       filename: '/repo/apps/api/src/features/invoice/service.ts',
       code: "import { default as client } from '../../db/client.js'; client.select().from(invoices);",
-      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbCall', data: { method: 'select' } }],
+      errors: [
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+      ],
     },
     {
       name: '静的な算出キーの分割代入で別名にした生 db の呼び出しはエラーになる',
@@ -335,12 +347,19 @@ const lintWithAllow = (allow: readonly string[]) =>
   );
 
 describe('no-raw-db の allow オプション', () => {
-  it.each([['/'], ['src'], ['src/'], ['index.ts'], ['../src/db/'], ['/repo/apps/'], ['api/src/'], ['apps/api/'], ['api/src/features/']])(
-    '広域パターン %s はスキーマで拒否される',
-    (pattern) => {
-      expect(() => lintWithAllow([pattern])).toThrow(/should match pattern/);
-    },
-  );
+  it.each([
+    ['/'],
+    ['src'],
+    ['src/'],
+    ['index.ts'],
+    ['../src/db/'],
+    ['/repo/apps/'],
+    ['api/src/'],
+    ['apps/api/'],
+    ['api/src/features/'],
+  ])('広域パターン %s はスキーマで拒否される', (pattern) => {
+    expect(() => lintWithAllow([pattern])).toThrow(/should match pattern/);
+  });
 
   it.each([['src/index.ts'], ['src/db/'], ['apps/api/src/db/'], ['apps/api/src/db/client.ts']])(
     '限定パターン %s は受理される',

@@ -7,12 +7,7 @@ import {
   validate,
 } from '@keel/runtime';
 import { okAsync, type ResultAsync } from 'neverthrow';
-import {
-  type LintDeps,
-  LintOptionsSchema,
-  type LintReport,
-  type LintTask,
-} from './lint.type.js';
+import { type LintDeps, LintOptionsSchema, type LintReport, type LintTask } from './lint.type.js';
 import { parseExecParams, resolveBin, runExec } from './runner.js';
 import {
   type CheckResult,

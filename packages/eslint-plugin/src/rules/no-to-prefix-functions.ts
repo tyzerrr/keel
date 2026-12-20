@@ -35,10 +35,17 @@ const isValueImportDefinition = (definition: TSESLint.Scope.Definition): boolean
     return false;
   }
   if (definition.node.type === AST_NODE_TYPES.ImportDefaultSpecifier) {
-    return definition.parent.type === AST_NODE_TYPES.ImportDeclaration && definition.parent.importKind !== 'type';
+    return (
+      definition.parent.type === AST_NODE_TYPES.ImportDeclaration &&
+      definition.parent.importKind !== 'type'
+    );
   }
   if (definition.node.type === AST_NODE_TYPES.ImportSpecifier) {
-    return definition.node.importKind !== 'type' && definition.parent.type === AST_NODE_TYPES.ImportDeclaration && definition.parent.importKind !== 'type';
+    return (
+      definition.node.importKind !== 'type' &&
+      definition.parent.type === AST_NODE_TYPES.ImportDeclaration &&
+      definition.parent.importKind !== 'type'
+    );
   }
   return false;
 };
@@ -70,7 +77,10 @@ const readPropertyKeyName = (property: TSESTree.Property): string | null => {
 };
 
 const readBindingName = (node: TSESTree.Node): string | null => {
-  if (node.type === AST_NODE_TYPES.VariableDeclarator && node.id.type === AST_NODE_TYPES.Identifier) {
+  if (
+    node.type === AST_NODE_TYPES.VariableDeclarator &&
+    node.id.type === AST_NODE_TYPES.Identifier
+  ) {
     return node.id.name;
   }
   if (node.type === AST_NODE_TYPES.Property) {

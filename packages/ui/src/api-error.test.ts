@@ -114,21 +114,21 @@ describe('parseApiError', () => {
       message: '入力エラー',
       fieldErrors: [{ field: 'title', message: '' }],
     },
-  ])('$label を含むレスポンスは reject せず UnexpectedResponse を返す', async ({
-    message,
-    fieldErrors,
-  }) => {
-    const response = new Response(
-      JSON.stringify({
-        error: { code: 'INVALID_ARGUMENT', message, fieldErrors, retryable: false },
-      }),
-      { status: 400 },
-    );
+  ])(
+    '$label を含むレスポンスは reject せず UnexpectedResponse を返す',
+    async ({ message, fieldErrors }) => {
+      const response = new Response(
+        JSON.stringify({
+          error: { code: 'INVALID_ARGUMENT', message, fieldErrors, retryable: false },
+        }),
+        { status: 400 },
+      );
 
-    const parsed = await parseApiError(response);
+      const parsed = await parseApiError(response);
 
-    expect(parsed).toEqual({ kind: 'UnexpectedResponse', status: 400 });
-  });
+      expect(parsed).toEqual({ kind: 'UnexpectedResponse', status: 400 });
+    },
+  );
 
   it('相関チェックなどルートレベルのエラーは空のフィールドパスでもフォーム全体のエラーとして保持する', async () => {
     const response = new Response(

@@ -70,8 +70,7 @@ const isCreateFileRouteReference = (
     node.object.type === AST_NODE_TYPES.Identifier
   ) {
     return (
-      readMemberPropertyName(node) === CREATE_FILE_ROUTE &&
-      isRouterNamespace(node.object, scope)
+      readMemberPropertyName(node) === CREATE_FILE_ROUTE && isRouterNamespace(node.object, scope)
     );
   }
   return false;
@@ -164,7 +163,10 @@ export const staticRouteMetadataRule = createRule({
         if (!isCreateFileRouteReference(node.callee, context.sourceCode.getScope(node))) {
           return;
         }
-        if (node.callee.type !== AST_NODE_TYPES.Identifier || node.callee.name !== CREATE_FILE_ROUTE) {
+        if (
+          node.callee.type !== AST_NODE_TYPES.Identifier ||
+          node.callee.name !== CREATE_FILE_ROUTE
+        ) {
           context.report({ node, messageId: 'aliasedCreateFileRoute' });
           return;
         }
@@ -193,7 +195,10 @@ export const staticRouteMetadataRule = createRule({
 
         const staticDataObject = staticDataProp.value;
 
-        if (hasOverridingMember(staticDataObject) || hasOverridingMemberAfter(configArg, staticDataProp)) {
+        if (
+          hasOverridingMember(staticDataObject) ||
+          hasOverridingMemberAfter(configArg, staticDataProp)
+        ) {
           context.report({ node: staticDataObject, messageId: 'dynamicStaticData' });
           return;
         }

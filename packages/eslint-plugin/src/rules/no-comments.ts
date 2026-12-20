@@ -25,7 +25,8 @@ export const noCommentsRule = createRule({
   meta: {
     type: 'problem',
     docs: {
-      description: 'Disallow source code comments except a leading shebang and leading types/lib triple-slash references in declaration files',
+      description:
+        'Disallow source code comments except a leading shebang and leading types/lib triple-slash references in declaration files',
     },
     schema: [],
     messages: {
@@ -38,7 +39,9 @@ export const noCommentsRule = createRule({
     return {
       Program(programNode) {
         const firstStatementStart = programNode.body[0]?.range[0];
-        const inDeclarationFile = DECLARATION_FILE_PATTERN.test(normalizeFilename(context.filename));
+        const inDeclarationFile = DECLARATION_FILE_PATTERN.test(
+          normalizeFilename(context.filename),
+        );
         for (const comment of sourceCode.getAllComments()) {
           if (
             isLeadingShebang(comment, sourceCode.text) ||

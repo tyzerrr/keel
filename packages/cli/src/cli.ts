@@ -64,7 +64,11 @@ const setCode = (io: CliIo, code: number): void => {
 
 const emitFailure = (
   io: CliIo,
-  params: { readonly command: CliCommandName; readonly json: boolean; readonly failure: CliFailure },
+  params: {
+    readonly command: CliCommandName;
+    readonly json: boolean;
+    readonly failure: CliFailure;
+  },
 ): void => {
   if (params.json) {
     const report: CliErrorReport = { command: params.command, ok: false, error: params.failure };
@@ -120,10 +124,7 @@ const writeHumanReport = (
   });
 };
 
-export const runCli = (
-  argv: readonly string[],
-  io: CliIo,
-): ResultAsync<void, never> => {
+export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, never> => {
   const defaultCwd = io.cwd ?? process.cwd();
 
   const lintCommand = define({

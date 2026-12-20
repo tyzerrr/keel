@@ -130,7 +130,7 @@ ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
     {
       name: 'Intl からの DateTimeFormat の分割代入はエラーになる',
       filename: '/repo/apps/web/src/features/invoice/View.tsx',
-      code: "const { DateTimeFormat } = Intl; const { DateTimeFormat: F } = globalThis.Intl;",
+      code: 'const { DateTimeFormat } = Intl; const { DateTimeFormat: F } = globalThis.Intl;',
       errors: [{ messageId: 'noIntlDateTimeFormat' }, { messageId: 'noIntlDateTimeFormat' }],
     },
     {
@@ -164,7 +164,7 @@ ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
     {
       name: 'グローバルオブジェクトからのネストした分割代入による DateTimeFormat はエラーになる',
       filename: '/repo/apps/web/src/features/invoice/View.tsx',
-      code: "const { Intl: { DateTimeFormat } } = globalThis; const { Intl: { DateTimeFormat: F } } = window;",
+      code: 'const { Intl: { DateTimeFormat } } = globalThis; const { Intl: { DateTimeFormat: F } } = window;',
       errors: [{ messageId: 'noIntlDateTimeFormat' }, { messageId: 'noIntlDateTimeFormat' }],
     },
   ],

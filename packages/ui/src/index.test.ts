@@ -34,7 +34,9 @@ describe('@keel/ui public API', () => {
 
   it('利用側が判別・注釈に使う公開型をエクスポートする', () => {
     expectTypeOf<NetworkApiError>().toExtend<ApiError>();
-    expectTypeOf<Extract<AppMutationState<number>, { kind: 'success' }>['data']>().toEqualTypeOf<number>();
+    expectTypeOf<
+      Extract<AppMutationState<number>, { kind: 'success' }>['data']
+    >().toEqualTypeOf<number>();
     const RoleSchema = z.enum(['admin', 'member']);
     expectTypeOf<KeelRouteStaticDataForSchema<typeof RoleSchema>>().toEqualTypeOf<
       KeelRouteStaticData<'admin' | 'member'>

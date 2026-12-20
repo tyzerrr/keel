@@ -439,7 +439,9 @@ describe('static-route-metadata のメッセージ', () => {
     expect(staticRouteMetadataRule.meta.messages.aliasedCreateFileRoute).toContain(
       'import { createFileRoute } from',
     );
-    expect(staticRouteMetadataRule.meta.messages.aliasedCreateFileRoute).toContain('Router.createFileRoute');
+    expect(staticRouteMetadataRule.meta.messages.aliasedCreateFileRoute).toContain(
+      'Router.createFileRoute',
+    );
   });
 
   it('missingStaticData は必須キーを揃えた具体的な記述例を含む', () => {

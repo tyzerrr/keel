@@ -93,7 +93,9 @@ describe('parsePaginationQuery', () => {
 
 describe('parsePaginationQuery の入力境界', () => {
   const invalidPage = err(newInvalidArgumentError('ページ番号は1以上の整数で指定してください'));
-  const invalidLimit = err(newInvalidArgumentError('取得件数は1以上100以下の整数で指定してください'));
+  const invalidLimit = err(
+    newInvalidArgumentError('取得件数は1以上100以下の整数で指定してください'),
+  );
 
   it('プリミティブに変換できない値でも例外を投げず InvalidArgument を返す', () => {
     expect(parsePaginationQuery({ page: Object.create(null) })).toEqual(invalidPage);

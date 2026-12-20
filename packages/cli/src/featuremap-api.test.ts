@@ -383,8 +383,8 @@ app.openapi(createRoute({ method: 'patch', path: '/api/x', ['middleware']: [admi
   it('apps/api が存在しない場合は空配列を返す', () => {
     const cwd = createTempProject();
 
-    expect(
-      extractApiEndpoints(newTsProject(), join(cwd, 'apps', 'api'))._unsafeUnwrap(),
-    ).toEqual([]);
+    expect(extractApiEndpoints(newTsProject(), join(cwd, 'apps', 'api'))._unsafeUnwrap()).toEqual(
+      [],
+    );
   });
 });

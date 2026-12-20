@@ -47,7 +47,7 @@ ruleTester.run('no-comments', noCommentsRule, {
     {
       name: '型宣言ファイル先頭の lib 参照ディレクティブは許可される',
       filename: '/repo/apps/web/src/env.d.mts',
-      code: "/// <reference lib='dom' />\n/// <reference types=\"vite/client\" />\nexport {};",
+      code: '/// <reference lib=\'dom\' />\n/// <reference types="vite/client" />\nexport {};',
     },
     {
       name: '文を含まない型宣言ファイルの types 参照ディレクティブは許可される',

@@ -94,9 +94,7 @@ describe('Select', () => {
     const select = screen.getByLabelText('ステータス');
     const alert = screen.getByRole('alert');
 
-    expect(select.getAttribute('aria-describedby')).toBe(
-      `status-hint ${alert.getAttribute('id')}`,
-    );
+    expect(select.getAttribute('aria-describedby')).toBe(`status-hint ${alert.getAttribute('id')}`);
   });
 
   it('選択変更時に onValueChange へ選択肢の値を型付きで渡す', async () => {
@@ -167,13 +165,21 @@ describe('Select', () => {
   });
 
   it('value と defaultValue と onValueChange を選択肢の型に限定し multiple と data-testid を受け付けない', () => {
-    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['value']>().toEqualTypeOf<InvoiceStatus | undefined>();
+    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['value']>().toEqualTypeOf<
+      InvoiceStatus | undefined
+    >();
     expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['defaultValue']>().toEqualTypeOf<
       InvoiceStatus | undefined
     >();
-    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['multiple']>().toEqualTypeOf<undefined>();
-    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['children']>().toEqualTypeOf<undefined>();
-    expectTypeOf<SelectProps<'invoice.status', InvoiceStatus>['data-testid']>().toEqualTypeOf<undefined>();
+    expectTypeOf<
+      SelectProps<'invoice.status', InvoiceStatus>['multiple']
+    >().toEqualTypeOf<undefined>();
+    expectTypeOf<
+      SelectProps<'invoice.status', InvoiceStatus>['children']
+    >().toEqualTypeOf<undefined>();
+    expectTypeOf<
+      SelectProps<'invoice.status', InvoiceStatus>['data-testid']
+    >().toEqualTypeOf<undefined>();
     expectTypeOf<
       NonNullable<SelectProps<'invoice.status', InvoiceStatus>['onValueChange']>
     >().parameters.toEqualTypeOf<[InvoiceStatus]>();

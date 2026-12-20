@@ -118,9 +118,7 @@ describe('Table', () => {
 
     expect(screen.queryAllByTestId('invoice.table.row')).toHaveLength(0);
     expect(screen.getByText('請求書はまだありません')).toBeTruthy();
-    expect(screen.getByTestId('invoice.table.summary').textContent).toBe(
-      '全 0 件（1 / 1 ページ）',
-    );
+    expect(screen.getByTestId('invoice.table.summary').textContent).toBe('全 0 件（1 / 1 ページ）');
     expect(screen.getByTestId('invoice.table.prev-page').hasAttribute('disabled')).toBe(true);
     expect(screen.getByTestId('invoice.table.next-page').hasAttribute('disabled')).toBe(true);
   });
@@ -226,7 +224,9 @@ describe('Table', () => {
 
   it('列定義に空配列を渡せない', () => {
     expectTypeOf<readonly []>().not.toExtend<NonEmptyTableColumns<InvoiceRow>>();
-    expectTypeOf<typeof columns>().toExtend<NonEmptyTableColumns<InvoiceRow, 'number' | 'amount'>>();
+    expectTypeOf<typeof columns>().toExtend<
+      NonEmptyTableColumns<InvoiceRow, 'number' | 'amount'>
+    >();
   });
 
   it('空セグメントや大文字始まりを含む testId を型で拒否する', () => {

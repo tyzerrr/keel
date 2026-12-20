@@ -112,9 +112,7 @@ const cfg = {
     expect(extractStaticString(getObjectPropertyInitializer(obj, 'featureId'))).toBe(
       'invoice.list',
     );
-    expect(extractStaticString(getObjectPropertyInitializer(obj, 'seedScenario'))).toBe(
-      'default',
-    );
+    expect(extractStaticString(getObjectPropertyInitializer(obj, 'seedScenario'))).toBe('default');
     const nested = getObjectPropertyInitializer(obj, 'nested');
     expect(nested?.getKind()).toBe(SyntaxKind.ObjectLiteralExpression);
   });

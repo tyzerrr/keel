@@ -90,7 +90,7 @@ ruleTester.run('no-naive-timestamp', noNaiveTimestampRule, {
     {
       name: '1 引数形式で as const を付けたオプションに withTimezone: true を指定した場合は許可される',
       filename: '/repo/apps/api/src/db/schema.ts',
-      code: "const col = timestamp({ withTimezone: true } as const);",
+      code: 'const col = timestamp({ withTimezone: true } as const);',
     },
     {
       name: 'satisfies を付けたオプションで withTimezone: true を指定した場合は許可される',
@@ -152,19 +152,19 @@ ruleTester.run('no-naive-timestamp', noNaiveTimestampRule, {
     {
       name: '1 引数構文で空オブジェクトを渡した timestamp はエラーになる',
       filename: '/repo/apps/api/src/db/schema.ts',
-      code: "const col = timestamp({});",
+      code: 'const col = timestamp({});',
       errors: [{ messageId: 'requireTimezone' }],
     },
     {
       name: '1 引数構文で withTimezone: false を指定した timestamp はエラーになる',
       filename: '/repo/apps/api/src/db/schema.ts',
-      code: "const col = timestamp({ withTimezone: false });",
+      code: 'const col = timestamp({ withTimezone: false });',
       errors: [{ messageId: 'requireTimezone' }],
     },
     {
       name: '引数なしの timestamp はエラーになる',
       filename: '/repo/apps/api/src/db/schema.ts',
-      code: "const col = timestamp();",
+      code: 'const col = timestamp();',
       errors: [{ messageId: 'requireTimezone' }],
     },
     {

@@ -195,12 +195,16 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
 
 describe('no-to-prefix-functions の allow オプション', () => {
   const verifyWithAllow = (allow: readonly string[]) =>
-    new TSESLint.Linter({ configType: 'flat', cwd: '/repo' }).verify('export const value = 1;', {
-      files: ['**/*.ts'],
-      languageOptions: { parser: tsParser },
-      plugins: { keel: { rules: { 'no-to-prefix-functions': noToPrefixFunctionsRule } } },
-      rules: { 'keel/no-to-prefix-functions': ['error', { allow }] },
-    }, '/repo/packages/runtime/src/value.ts');
+    new TSESLint.Linter({ configType: 'flat', cwd: '/repo' }).verify(
+      'export const value = 1;',
+      {
+        files: ['**/*.ts'],
+        languageOptions: { parser: tsParser },
+        plugins: { keel: { rules: { 'no-to-prefix-functions': noToPrefixFunctionsRule } } },
+        rules: { 'keel/no-to-prefix-functions': ['error', { allow }] },
+      },
+      '/repo/packages/runtime/src/value.ts',
+    );
 
   it('承認済みの toHttpResponse は設定できる', () => {
     expect(verifyWithAllow(['toHttpResponse'])).toEqual([]);

@@ -70,8 +70,7 @@ describe('ドメインエラーの生成', () => {
   it('newAbortedError はメッセージ省略時に既定の文言を使う', () => {
     expect(newAbortedError()).toEqual({
       kind: 'Aborted',
-      message:
-        '他のユーザーによって更新されています。画面を再読み込みして再度お試しください',
+      message: '他のユーザーによって更新されています。画面を再読み込みして再度お試しください',
     });
   });
 
