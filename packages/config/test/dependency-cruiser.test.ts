@@ -110,6 +110,52 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     expect(violations).toContain('api-domain-no-outer-layers');
   });
 
+  it.each([
+    ['api-domain-no-outer-layers', 'apps/api/src/domain/client/client.ts', '../..'],
+    [
+      'api-usecase-interfaces-only-domain',
+      'apps/api/src/usecase/interfaces/client-port.ts',
+      '../..',
+    ],
+    [
+      'api-usecase-interactors-only-domain-and-interfaces',
+      'apps/api/src/usecase/interactors/client-interactor.ts',
+      '../..',
+    ],
+    [
+      'api-usecase-services-no-adapter-or-interactors',
+      'apps/api/src/usecase/services/client-service.ts',
+      '../..',
+    ],
+    [
+      'api-usecase-repositories-no-adapter-or-upper',
+      'apps/api/src/usecase/repositories/client-repository.ts',
+      '../..',
+    ],
+  ])(
+    'rejects %s importing main.ts, qa-main.ts, main.type.ts, or qa-main.type.ts',
+    async (expectedRule, sourcePath, relToSrc) => {
+      const root = createFixtureProject({
+        'apps/api/src/main.ts': 'export const main = 1;\n',
+        'apps/api/src/qa-main.ts': 'export const qaMain = 1;\n',
+        'apps/api/src/main.type.ts': 'export type MainType = { readonly id: string };\n',
+        'apps/api/src/qa-main.type.ts': 'export type QaMainType = { readonly id: string };\n',
+        [sourcePath]: [
+          `import { main } from '${relToSrc}/main.js';`,
+          `import { qaMain } from '${relToSrc}/qa-main.js';`,
+          `import type { MainType } from '${relToSrc}/main.type.js';`,
+          `import type { QaMainType } from '${relToSrc}/qa-main.type.js';`,
+          'export type Leaked = readonly [MainType, QaMainType];',
+          'export const leaked = [main, qaMain];',
+          '',
+        ].join('\n'),
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations.filter((rule) => rule === expectedRule)).toHaveLength(4);
+    },
+  );
+
   it('rejects domain and usecase core importing HTTP frameworks or ORM libraries', async () => {
     const root = createFixtureProject({
       'node_modules/drizzle-orm/package.json': '{"name":"drizzle-orm","main":"index.js"}\n',
