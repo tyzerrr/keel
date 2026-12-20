@@ -236,7 +236,7 @@ const appSyntax = [
   },
 ];
 
-const qaLiteralPattern = '/(^|[^a-z0-9_-])(x-keel-|keel_qa_|tenant-[a-z])/i';
+const qaLiteralPattern = '/(^|[^a-z0-9_-])(x-keel-|keel_qa_|tenant-[a-z]($|[^a-z0-9_-]))/i';
 
 const appQaLiteralSyntax = [
   {
@@ -425,6 +425,21 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       files: appTestFiles,
       rules: {
         'no-restricted-properties': ['error', ...appRestrictedProperties],
+      },
+    },
+    {
+      files: ['apps/api/src/adapter/infrastructure/db/client.ts'],
+      rules: {
+        '@keel/no-raw-db': [
+          'error',
+          { allow: ['apps/api/src/adapter/infrastructure/db/client.ts'] },
+        ],
+      },
+    },
+    {
+      files: [`apps/api/src/__qa/**/*.${sourceExtensions}`],
+      rules: {
+        '@keel/no-raw-db': 'off',
       },
     },
   );
