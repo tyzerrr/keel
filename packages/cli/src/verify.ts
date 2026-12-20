@@ -8,29 +8,71 @@ import {
 } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import { runLint } from './lint.js';
-import { parseExecParams, runExec } from './runner.js';
+import { parseExecParams, resolveBin, runExec } from './runner.js';
 import {
   CheckNameSchema,
-  CheckResultSchema,
   type CheckResult,
+  CheckResultSchema,
+  CommandNameSchema,
   type DirectoryPath,
   type ExecRunner,
+  type ProcessOutput,
+  ProcessOutputSchema,
 } from './runner.type.js';
 import {
   PackageJsonScriptsSchema,
-  VerifyOptionsSchema,
-  VerifyReportSchema,
   type PackageScriptsError,
   type ScriptCommand,
   type VerifyDeps,
   type VerifyError,
+  VerifyOptionsSchema,
   type VerifyReport,
+  VerifyReportSchema,
 } from './verify.type.js';
 
 const ROOT_PACKAGE_JSON = 'package.json';
 const API_DIR = 'apps/api';
 const API_PACKAGE_JSON = `${API_DIR}/package.json`;
 const SETUP_FAILURE_EXIT_CODE = 2;
+const FEATURE_MAP_FILE = 'featuremap.json';
+const KEEL_BIN = CommandNameSchema.parse('keel');
+const CONTINUATION_BYTE_MASK = 0xc0;
+const CONTINUATION_BYTE_TAG = 0x80;
+
+export const MAX_VERIFY_OUTPUT_BYTES = 4096;
+
+const newTruncationMarker = (omittedBytes: number): string =>
+  `...[truncated ${omittedBytes} bytes]\n`;
+
+const findCodepointStart = (bytes: Buffer, index: number): number =>
+  index < bytes.length && ((bytes[index] ?? 0) & CONTINUATION_BYTE_MASK) === CONTINUATION_BYTE_TAG
+    ? findCodepointStart(bytes, index + 1)
+    : index;
+
+const findTailStart = (bytes: Buffer, markerOmittedBytes: number): number =>
+  findCodepointStart(
+    bytes,
+    bytes.length -
+      (MAX_VERIFY_OUTPUT_BYTES -
+        Buffer.byteLength(newTruncationMarker(markerOmittedBytes), 'utf8')),
+  );
+
+const newProcessOutput = (text: string): ProcessOutput => ProcessOutputSchema.parse(text);
+
+const newTailOutput = (output: ProcessOutput): ProcessOutput => {
+  const bytes = Buffer.from(output, 'utf8');
+  if (bytes.length <= MAX_VERIFY_OUTPUT_BYTES) {
+    return output;
+  }
+  const start = findTailStart(bytes, findTailStart(bytes, bytes.length));
+  return newProcessOutput(`${newTruncationMarker(start)}${bytes.subarray(start).toString('utf8')}`);
+};
+
+const newTruncatedCheck = (check: CheckResult): CheckResult => ({
+  ...check,
+  stdout: newTailOutput(check.stdout),
+  stderr: newTailOutput(check.stderr),
+});
 
 const readJsonFile = Result.fromThrowable(
   (filePath: string): unknown => JSON.parse(readFileSync(filePath, 'utf8')),
@@ -124,6 +166,21 @@ const runOpenApiCheck = (
       }).map((check) => [check])
     : okAsync([]);
 
+const runFeatureMapCheck = (
+  exec: ExecRunner,
+  cwd: DirectoryPath,
+): ResultAsync<readonly CheckResult[], VerifyError> =>
+  existsSync(join(cwd, FEATURE_MAP_FILE))
+    ? parseExecParams({
+        name: 'featuremap',
+        command: resolveBin(cwd, KEEL_BIN),
+        args: ['featuremap', '--check', '--json'],
+        cwd,
+      })
+        .asyncAndThen(exec)
+        .map((check) => [check])
+    : okAsync([]);
+
 export const runVerify = (
   rawOptions: { readonly cwd: string },
   deps: VerifyDeps = {},
@@ -153,6 +210,13 @@ export const runVerify = (
       .andThen((priorChecks) =>
         runOpenApiCheck(exec, cwd).map((openApiChecks) => [...priorChecks, ...openApiChecks]),
       )
+      .andThen((priorChecks) =>
+        runFeatureMapCheck(exec, cwd).map((featureMapChecks) => [
+          ...priorChecks,
+          ...featureMapChecks,
+        ]),
+      )
+      .map((checks) => checks.map(newTruncatedCheck))
       .andThen((checks) =>
         validate(VerifyReportSchema, {
           command: 'verify',
