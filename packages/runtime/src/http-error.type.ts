@@ -10,6 +10,7 @@ export const ErrorCodeSchema = z.enum([
   'ALREADY_EXISTS',
   'ABORTED',
   'INTERNAL',
+  'UNAVAILABLE',
 ]);
 
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
@@ -32,7 +33,7 @@ export const ApiErrorResponseSchema = z
 
 export type ApiErrorResponse = z.infer<typeof ApiErrorResponseSchema>;
 
-export type HttpErrorStatus = 400 | 401 | 403 | 404 | 409 | 500;
+export type HttpErrorStatus = 400 | 401 | 403 | 404 | 409 | 500 | 503;
 
 export type HttpErrorResponse = {
   readonly status: HttpErrorStatus;
