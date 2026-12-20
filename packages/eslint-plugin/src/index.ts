@@ -3,6 +3,7 @@ import type { TSESLint } from '@typescript-eslint/utils';
 import { noAmbientInputsRule } from './rules/no-ambient-inputs.js';
 import { noBooleanPositionalParamsRule } from './rules/no-boolean-positional-params.js';
 import { noCommentsRule } from './rules/no-comments.js';
+import { noDefaultExportRule } from './rules/no-default-export.js';
 import { noExportAllRule } from './rules/no-export-all.js';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.js';
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.js';
@@ -42,6 +43,7 @@ export const rules = {
   'no-ambient-inputs': noAmbientInputsRule,
   'static-api-route': staticApiRouteRule,
   'no-weak-result-assertion': noWeakResultAssertionRule,
+  'no-default-export': noDefaultExportRule,
 };
 
 const basePlugin = {
@@ -77,6 +79,7 @@ const strictRules = {
   '@keel/no-boolean-positional-params': 'error',
   '@keel/no-ambient-inputs': 'error',
   '@keel/no-weak-result-assertion': 'error',
+  '@keel/no-default-export': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];

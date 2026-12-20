@@ -147,12 +147,6 @@ export default defineConfig(
     },
   },
   {
-    files: ['packages/e2e/src/keel-test.test.ts'],
-    rules: {
-      '@keel/no-to-prefix-functions': 'off',
-    },
-  },
-  {
     files: ['**/*.{test,spec}.{ts,tsx,mts,cts}'],
     rules: {
       'functional/no-throw-statements': 'off',
