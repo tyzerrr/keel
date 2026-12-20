@@ -1,5 +1,6 @@
 import tsParser from '@typescript-eslint/parser';
 import type { TSESLint } from '@typescript-eslint/utils';
+import { apiDirectoryStructureRule } from './rules/api-directory-structure.js';
 import { noAmbientInputsRule } from './rules/no-ambient-inputs.js';
 import { noBooleanPositionalParamsRule } from './rules/no-boolean-positional-params.js';
 import { noCommentsRule } from './rules/no-comments.js';
@@ -8,6 +9,7 @@ import { noExportAllRule } from './rules/no-export-all.js';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.js';
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.js';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.js';
+import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.js';
 import { noPhysicalDeleteRule } from './rules/no-physical-delete.js';
 import { noRawDateFormatRule } from './rules/no-raw-date-format.js';
 import { noRawDbRule } from './rules/no-raw-db.js';
@@ -21,6 +23,7 @@ import { staticApiRouteRule } from './rules/static-api-route.js';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.js';
 import { staticTestIdRule } from './rules/static-testid.js';
 import { typesInTypeFilesRule } from './rules/types-in-type-files.js';
+import { webDirectoryStructureRule } from './rules/web-directory-structure.js';
 
 export const rules = {
   'no-raw-db': noRawDbRule,
@@ -44,6 +47,9 @@ export const rules = {
   'static-api-route': staticApiRouteRule,
   'no-weak-result-assertion': noWeakResultAssertionRule,
   'no-default-export': noDefaultExportRule,
+  'api-directory-structure': apiDirectoryStructureRule,
+  'web-directory-structure': webDirectoryStructureRule,
+  'no-orm-name-in-db-repository': noOrmNameInDbRepositoryRule,
 };
 
 const basePlugin = {
@@ -68,6 +74,9 @@ const recommendedRules = {
   '@keel/no-zod-parse': 'error',
   '@keel/no-swallowed-result': 'error',
   '@keel/static-api-route': 'error',
+  '@keel/api-directory-structure': 'error',
+  '@keel/web-directory-structure': 'error',
+  '@keel/no-orm-name-in-db-repository': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {

@@ -155,20 +155,20 @@ describe('アーキテクチャ・Lint プリセット', () => {
       '};',
     ].join('\n');
     const testFileResults = await eslint.lintText(testFileCode, {
-      filePath: '/repo/apps/api/src/features/invoice/service.test.ts',
+      filePath: '/repo/apps/api/src/usecase/interactors/invoice.test.ts',
     });
     expect(testFileResults.flatMap((result) => result.messages)).toEqual([]);
 
     const goodTsCode = 'export const identity = <T>(value: T): T => value;\n';
     const goodTsResults = await eslint.lintText(goodTsCode, {
-      filePath: '/repo/apps/api/src/features/invoice/service.ts',
+      filePath: '/repo/apps/api/src/usecase/interactors/invoice.ts',
     });
     expect(goodTsResults.flatMap((result) => result.messages)).toEqual([]);
 
     const goodTsxCode =
       'export const InvoiceBadge = ({ label }: { readonly label: unknown }) => <span data-testid="invoice-badge">{String(label)}</span>;\n';
     const goodTsxResults = await eslint.lintText(goodTsxCode, {
-      filePath: '/repo/apps/web/src/features/invoice/invoice-badge.tsx',
+      filePath: '/repo/apps/web/src/features/invoice/components/invoice-badge.tsx',
     });
     expect(goodTsxResults.flatMap((result) => result.messages)).toEqual([]);
 
@@ -213,7 +213,8 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(collectRuleIds(moduleResults).has('functional/no-classes')).toBe(true);
     }
 
-    const typeAliasCode = 'export type InvoiceTitle = string & { readonly __brand: "InvoiceTitle" };\n';
+    const typeAliasCode =
+      'export type InvoiceTitle = string & { readonly __brand: "InvoiceTitle" };\n';
     const testWithTypeCode = [
       'type Row = { readonly id: unknown };',
       'export const fail = (row: Row): never => {',
@@ -253,17 +254,17 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
     for (const extension of ['ts', 'tsx', 'mts', 'cts']) {
       const typeAliasResults = await eslint.lintText(typeAliasCode, {
-        filePath: `/repo/apps/web/src/features/invoice/invoice.type.${extension}`,
+        filePath: `/repo/apps/web/src/shared/invoice.type.${extension}`,
       });
       expect(typeAliasResults.flatMap((result) => result.messages)).toEqual([]);
       const brandedRules = collectRuleIds(
         await eslint.lintText(badTypeCode, {
-          filePath: `/repo/apps/web/src/features/invoice/invoice.type.${extension}`,
+          filePath: `/repo/apps/web/src/shared/invoice.type.${extension}`,
         }),
       );
       expect([extension, brandedRules.has('no-restricted-syntax')]).toEqual([extension, true]);
       const testResults = await eslint.lintText(testWithTypeCode, {
-        filePath: `/repo/apps/web/src/features/invoice/service.test.${extension}`,
+        filePath: `/repo/apps/web/src/shared/service.test.${extension}`,
       });
       expect(testResults.flatMap((result) => result.messages)).toEqual([]);
     }
@@ -273,9 +274,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       overrideConfigFile: true,
       overrideConfig: mod.newKeelEslintConfig(['**/generated/**']),
     });
-    expect(
-      await customEslint.isPathIgnored('/repo/apps/web/src/generated/client.ts'),
-    ).toBe(true);
+    expect(await customEslint.isPathIgnored('/repo/apps/web/src/generated/client.ts')).toBe(true);
   });
 
   it('eslint.config.mjs が標準の型安全ルールと追加の @keel ルールの違反を検出する', async () => {
@@ -329,7 +328,9 @@ describe('アーキテクチャ・Lint プリセット', () => {
     ).toEqual([]);
     const restrictedSyntaxMessages = collectRestrictedSyntaxMessages(unsafeTypeResults);
     expect(restrictedSyntaxMessages).toHaveLength(3);
-    expect(restrictedSyntaxMessages.filter((message) => message.startsWith('enum '))).toHaveLength(1);
+    expect(restrictedSyntaxMessages.filter((message) => message.startsWith('enum '))).toHaveLength(
+      1,
+    );
     expect(
       restrictedSyntaxMessages.filter((message) => message.startsWith('namespace ')),
     ).toHaveLength(2);
@@ -340,7 +341,9 @@ describe('アーキテクチャ・Lint プリセット', () => {
     );
     const typeFileRestrictedSyntax = collectRestrictedSyntaxMessages(typeFileResults);
     expect(typeFileRestrictedSyntax).toHaveLength(2);
-    expect(typeFileRestrictedSyntax.filter((message) => message.startsWith('enum '))).toHaveLength(1);
+    expect(typeFileRestrictedSyntax.filter((message) => message.startsWith('enum '))).toHaveLength(
+      1,
+    );
     expect(
       typeFileRestrictedSyntax.filter((message) => message.startsWith('namespace ')),
     ).toHaveLength(1);
@@ -373,12 +376,35 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
     const weakAssertionResults = await eslint.lintText(
       "it('a', () => { expect(value).toBeTruthy(); expect(parseInvoice(raw).isErr()).toBe(true); });\n",
-      { filePath: '/repo/apps/api/src/features/invoice/service.test.ts' },
+      { filePath: '/repo/apps/api/src/usecase/interactors/service.test.ts' },
     );
     expect(
       weakAssertionResults
         .flatMap((result) => result.messages)
         .filter((message) => message.ruleId === '@keel/no-weak-result-assertion'),
+    ).toHaveLength(2);
+
+    const apiStructureResults = await eslint.lintText('export const x = 1;\n', {
+      filePath: '/repo/apps/api/src/features/invoice/service.ts',
+    });
+    expect(collectRuleIds(apiStructureResults).has('@keel/api-directory-structure')).toBe(true);
+
+    const webStructureResults = await eslint.lintText('export const x = 1;\n', {
+      filePath: '/repo/apps/web/src/components/Button.tsx',
+    });
+    expect(collectRuleIds(webStructureResults).has('@keel/web-directory-structure')).toBe(true);
+
+    const ormRepoResults = await eslint.lintText(
+      'export const createDrizzleClientRepository = () => ({});\n',
+      {
+        filePath:
+          '/repo/apps/api/src/adapter/infrastructure/db/repositories/drizzle-client-repository.ts',
+      },
+    );
+    expect(
+      ormRepoResults
+        .flatMap((result) => result.messages)
+        .filter((message) => message.ruleId === '@keel/no-orm-name-in-db-repository'),
     ).toHaveLength(2);
   });
 
@@ -457,7 +483,10 @@ describe('アーキテクチャ・Lint プリセット', () => {
     const runLsLintOn = (files: readonly string[]) => {
       const dir = mkdtempSync(join(tmpdir(), 'keel-lslint-'));
       createdDirs.push(dir);
-      writeFileSync(join(dir, '.ls-lint.yml'), readFileSync(join(presetsDir, 'ls-lint.yaml'), 'utf8'));
+      writeFileSync(
+        join(dir, '.ls-lint.yml'),
+        readFileSync(join(presetsDir, 'ls-lint.yaml'), 'utf8'),
+      );
       files.forEach((file) => {
         mkdirSync(dirname(join(dir, file)), { recursive: true });
         writeFileSync(join(dir, file), 'export const x = 1;\n');
