@@ -5,14 +5,34 @@
   "exports": {
     "./biome.json": "./presets/biome.json",
     "./oxlint.json": "./presets/oxlint.json",
-    "./tsconfig.base.json": "./presets/tsconfig.base.json"
+    "./tsconfig.base.json": "./presets/tsconfig.base.json",
+    "./eslint": {
+      "types": "./presets/eslint.config.d.mts",
+      "import": "./presets/eslint.config.mjs"
+    },
+    "./depcruise": "./presets/dependency-cruiser.cjs",
+    "./ls-lint.yaml": "./presets/ls-lint.yaml"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@keel/eslint-plugin": "workspace:*",
+    "eslint-plugin-functional": "^10.0.1",
+    "typescript-eslint": "^8.76.0"
+  },
+  "peerDependencies": {
+    "eslint": "^10.0.0"
+  },
   "devDependencies": {
+    "@ls-lint/ls-lint": "^2.3.2",
+    "@types/js-yaml": "^4.0.9",
+    "dependency-cruiser": "^18.9.1",
+    "eslint": "^10.17.0",
+    "js-yaml": "^4.3.3",
     "oxlint": "^1.98.0",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "zod": "^3.25.0"
   }
 }
