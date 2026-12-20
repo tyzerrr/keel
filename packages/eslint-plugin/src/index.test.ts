@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(17);
-    expect(strictKeys.size).toBe(25);
+    expect(recommendedKeys.size).toBe(18);
+    expect(strictKeys.size).toBe(26);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(42);
+    expect(severities).toHaveLength(44);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -173,6 +173,15 @@ describe('@keel/eslint-plugin', () => {
     );
     expect(
       qaEntrypointMessages.some((message) => message.ruleId === '@keel/require-keel-env-guard'),
+    ).toBe(true);
+
+    const instanceofMessages = linter.verify(
+      "import { ResultAsync } from 'neverthrow';\nexport const check = (v: unknown) => v instanceof ResultAsync;\n",
+      [configs.recommended],
+      { filename: '/repo/packages/runtime/src/qa-seed.ts' },
+    );
+    expect(
+      instanceofMessages.some((message) => message.ruleId === '@keel/no-neverthrow-instanceof'),
     ).toBe(true);
   });
 
