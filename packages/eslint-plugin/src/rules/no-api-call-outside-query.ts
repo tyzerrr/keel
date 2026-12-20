@@ -7,8 +7,9 @@ const WEB_SRC_PATTERN = /(?:^|\/)apps\/web\/src\//;
 const API_FILE_PATTERN =
   /(?:^|\/)apps\/web\/src\/(?:features\/[^/]+\/api|shared\/(?:[^/]*[-_.])?api(?:[-_.][^/]*)?)\.[cm]?[jt]sx?$/;
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const ROUTE_FILE_PATTERN = /(?:^|\/)apps\/web\/src\/routes\//;
 const API_MODULE_PATTERN =
-  /(?:^|\/)(?:features\/[^/]+\/api|shared\/(?:[^/]*[-_.])?api(?:[-_.][^/]*)?)$/;
+  /(?:^|[/@~#])(?:features\/[^/]+\/api|shared\/(?:[^/]*[-_.])?api(?:[-_.][^/]*)?)$/;
 const SOURCE_EXTENSION_PATTERN = /\.[cm]?[jt]sx?$/;
 
 const QUERY_CARRIERS: ReadonlySet<string> = new Set([
@@ -29,8 +30,9 @@ const QUERY_CLIENT_METHODS: ReadonlySet<string> = new Set([
   'ensureInfiniteQueryData',
 ]);
 const QUERIES_CARRIERS: ReadonlySet<string> = new Set(['useQueries', 'useSuspenseQueries']);
-const MUTATION_CARRIERS: ReadonlySet<string> = new Set(['useAppMutation', 'mutationOptions']);
+const MUTATION_CARRIERS: ReadonlySet<string> = new Set(['useAppMutation']);
 const QUERY_FN_KEY = 'queryFn';
+const SKIP_TOKEN_NAME = 'skipToken';
 const MUTATION_FN_KEY = 'mutationFn';
 const MIN_BRANCHING_API_COUNT = 2;
 
@@ -108,7 +110,10 @@ const readCarrierCallName = (node: TSESTree.Node): string | null => {
   return readCalleeName(parent.callee);
 };
 
-const isQueryClientMethodArgument = (node: TSESTree.Node): boolean => {
+const isQueryClientMethodArgument = (node: TSESTree.Node, filename: string): boolean => {
+  if (!ROUTE_FILE_PATTERN.test(filename)) {
+    return false;
+  }
   const outer = climbWrappers(node);
   const parent = outer.parent;
   if (parent?.type !== AST_NODE_TYPES.CallExpression || parent.arguments[0] !== outer) {
@@ -177,16 +182,44 @@ const isUseQueriesElement = (objectExpression: TSESTree.Node): boolean => {
   return fn !== null && isQueriesMapCallback(fn);
 };
 
-const isQueryCarrierObject = (objectExpression: TSESTree.ObjectExpression): boolean =>
+const isQueryCarrierObject = (
+  objectExpression: TSESTree.ObjectExpression,
+  filename: string,
+): boolean =>
   QUERY_CARRIERS.has(readCarrierCallName(objectExpression) ?? '') ||
-  isQueryClientMethodArgument(objectExpression) ||
+  isQueryClientMethodArgument(objectExpression, filename) ||
   isUseQueriesElement(objectExpression);
 
 const isMutationCarrierObject = (objectExpression: TSESTree.ObjectExpression): boolean =>
   MUTATION_CARRIERS.has(readCarrierCallName(objectExpression) ?? '');
 
-const findAllowedCarrierProperty = (value: TSESTree.Node): TSESTree.Property | null => {
-  const outer = climbWrappers(value);
+const isSkipToken = (node: TSESTree.Node): boolean => {
+  const target = unwrapExpression(node);
+  if (target.type === AST_NODE_TYPES.Identifier) {
+    return target.name === SKIP_TOKEN_NAME;
+  }
+  return (
+    target.type === AST_NODE_TYPES.MemberExpression &&
+    readMemberPropertyName(target) === SKIP_TOKEN_NAME
+  );
+};
+
+const climbSkipTokenConditional = (node: TSESTree.Node): TSESTree.Node | null => {
+  const parent = node.parent;
+  if (parent?.type !== AST_NODE_TYPES.ConditionalExpression || parent.test === node) {
+    return null;
+  }
+  const other = parent.consequent === node ? parent.alternate : parent.consequent;
+  return isSkipToken(other) ? climbWrappers(parent) : null;
+};
+
+const findAllowedCarrierProperty = (
+  value: TSESTree.Node,
+  filename: string,
+): TSESTree.Property | null => {
+  const wrapped = climbWrappers(value);
+  const skipTokenBranch = climbSkipTokenConditional(wrapped);
+  const outer = skipTokenBranch ?? wrapped;
   const property = outer.parent;
   if (
     property?.type !== AST_NODE_TYPES.Property ||
@@ -196,10 +229,14 @@ const findAllowedCarrierProperty = (value: TSESTree.Node): TSESTree.Property | n
     return null;
   }
   const key = readPropertyKey(property);
-  if (key === QUERY_FN_KEY && isQueryCarrierObject(property.parent)) {
+  if (key === QUERY_FN_KEY && isQueryCarrierObject(property.parent, filename)) {
     return property;
   }
-  if (key === MUTATION_FN_KEY && isMutationCarrierObject(property.parent)) {
+  if (
+    skipTokenBranch === null &&
+    key === MUTATION_FN_KEY &&
+    isMutationCarrierObject(property.parent)
+  ) {
     return property;
   }
   return null;
@@ -224,7 +261,10 @@ const hasTypeQueryAncestor = (node: TSESTree.Node): boolean => {
   return parent.type === AST_NODE_TYPES.TSTypeQuery || hasTypeQueryAncestor(parent);
 };
 
-const findEnclosingCarrierProperty = (node: TSESTree.Node): TSESTree.Property | null => {
+const findEnclosingCarrierProperty = (
+  node: TSESTree.Node,
+  filename: string,
+): TSESTree.Property | null => {
   const parent = node.parent;
   if (!parent) {
     return null;
@@ -233,24 +273,39 @@ const findEnclosingCarrierProperty = (node: TSESTree.Node): TSESTree.Property | 
     parent.type === AST_NODE_TYPES.ArrowFunctionExpression ||
     parent.type === AST_NODE_TYPES.FunctionExpression
   ) {
-    const carrier = findAllowedCarrierProperty(parent);
+    const carrier = findAllowedCarrierProperty(parent, filename);
     if (carrier !== null) {
       return carrier;
     }
   }
-  return findEnclosingCarrierProperty(parent);
+  return findEnclosingCarrierProperty(parent, filename);
+};
+
+const readNamespaceMember = (
+  identifier: TSESTree.Identifier,
+  qualified: string | null,
+): TSESTree.MemberExpression | null => {
+  const parent = identifier.parent;
+  return qualified !== null &&
+    parent?.type === AST_NODE_TYPES.MemberExpression &&
+    parent.object === identifier
+    ? parent
+    : null;
 };
 
 const readApiSymbolKey = (identifier: TSESTree.Identifier, qualified: string | null): string => {
-  const parent = identifier.parent;
-  if (
-    qualified !== null &&
-    parent?.type === AST_NODE_TYPES.MemberExpression &&
-    parent.object === identifier
-  ) {
-    return `${identifier.name}.${readMemberPropertyName(parent) ?? '?'}`;
-  }
-  return identifier.name;
+  const member = readNamespaceMember(identifier, qualified);
+  return member === null
+    ? identifier.name
+    : `${identifier.name}.${readMemberPropertyName(member) ?? '?'}`;
+};
+
+const isDynamicNamespaceAccess = (
+  identifier: TSESTree.Identifier,
+  qualified: string | null,
+): boolean => {
+  const member = readNamespaceMember(identifier, qualified);
+  return member !== null && readMemberPropertyName(member) === null;
 };
 
 const hasValueSpecifier = (
@@ -276,7 +331,7 @@ export const noApiCallOutsideQueryRule = createRule({
     schema: [],
     messages: {
       noApiCallOutsideQuery:
-        'API 関数 {{name}} は useQuery / queryOptions などの queryFn、または useAppMutation / mutationOptions の mutationFn に渡す関数の中でのみ参照してください。useEffect やイベントハンドラ、レンダー中に直接呼ばないでください。',
+        'API 関数 {{name}} は useQuery / queryOptions などの queryFn、または useAppMutation の mutationFn に渡す関数の中でのみ参照してください。useEffect やイベントハンドラ、レンダー中に直接呼ばないでください。',
       noBranchingMutationFn:
         'mutationFn の中で複数の API 関数 ({{names}}) を呼び分けないでください。作成と更新などは別々の useAppMutation に分けてください。',
       noApiReexport:
@@ -308,9 +363,13 @@ export const noApiCallOutsideQueryRule = createRule({
       }
       const symbolKey = readApiSymbolKey(identifier, qualified);
       const carrier =
-        findAllowedCarrierProperty(climbMemberChain(identifier)) ??
-        findEnclosingCarrierProperty(identifier);
-      if (carrier === null) {
+        findAllowedCarrierProperty(climbMemberChain(identifier), filename) ??
+        findEnclosingCarrierProperty(identifier, filename);
+      const isDynamicInMutationFn =
+        carrier !== null &&
+        readPropertyKey(carrier) === MUTATION_FN_KEY &&
+        isDynamicNamespaceAccess(identifier, qualified);
+      if (carrier === null || isDynamicInMutationFn) {
         context.report({
           node: identifier,
           messageId: 'noApiCallOutsideQuery',
@@ -323,7 +382,7 @@ export const noApiCallOutsideQueryRule = createRule({
 
     const checkVariable = (variable: TSESLint.Scope.Variable, qualified: string | null): void => {
       for (const reference of variable.references) {
-        if (reference.identifier.type === AST_NODE_TYPES.Identifier) {
+        if (reference.isValueReference && reference.identifier.type === AST_NODE_TYPES.Identifier) {
           checkReference(reference.identifier, qualified);
         }
       }

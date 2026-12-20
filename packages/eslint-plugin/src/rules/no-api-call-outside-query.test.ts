@@ -63,9 +63,9 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
       code: "import { fetchClients } from '../../features/clients/api';\nexport const loader = ({ context }: { context: { queryClient: QueryClient } }) => Promise.all([context.queryClient.prefetchQuery({ queryKey: ['c'], queryFn: fetchClients }), context.queryClient.fetchQuery({ queryKey: ['c'], queryFn: () => fetchClients() }), context.queryClient.ensureQueryData({ queryKey: ['c'], queryFn: () => fetchClients() })]);",
     },
     {
-      name: 'useAppMutation / mutationOptions の mutationFn で 1 つの API 関数を参照できる',
+      name: 'useAppMutation の mutationFn で 1 つの API 関数を参照できる',
       filename: COMPONENT,
-      code: `${CLIENTS_API}export const a = () => useAppMutation({ mutationFn: (input: Input) => createClient(input) });\nexport const b = () => useAppMutation({ mutationFn: deleteClient });\nexport const c = mutationOptions({ mutationFn: (id: string) => deleteClient(id).orElse(() => deleteClient(id)) });`,
+      code: `${CLIENTS_API}export const a = () => useAppMutation({ mutationFn: (input: Input) => createClient(input) });\nexport const b = () => useAppMutation({ mutationFn: deleteClient });\nexport const c = () => useAppMutation({ mutationFn: (id: string) => deleteClient(id).orElse(() => deleteClient(id)) });`,
     },
     {
       name: 'satisfies を挟んだオプションオブジェクトでも参照できる',
@@ -111,6 +111,16 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
       name: 'API モジュールからの型の再エクスポートは許可される',
       filename: BARREL,
       code: "export type { Client } from './api';\nexport { type ClientId } from './api';",
+    },
+    {
+      name: '値として import した型名を型注釈で使っても API 関数として報告しない',
+      filename: COMPONENT,
+      code: "import { fetchClients, Client } from '../api';\nexport const pick = (c: Client) => c;\nexport const useClients = () => useQuery({ queryKey: ['c'], queryFn: fetchClients });",
+    },
+    {
+      name: 'queryFn の三項演算子で skipToken と API を呼ぶ関数を切り替えられる',
+      filename: COMPONENT,
+      code: `import { skipToken } from '@tanstack/react-query';\n${CLIENTS_API}export const a = (id: string | null) => useQuery({ queryKey: ['c', id], queryFn: id === null ? skipToken : () => fetchClient(id) });\nexport const b = (id: string | null) => useQuery({ queryKey: ['c', id], queryFn: id !== null ? () => fetchClient(id) : skipToken });\nexport const c = (enabled: boolean) => useQuery({ queryKey: ['c'], queryFn: enabled ? fetchClients : skipToken });`,
     },
   ],
   invalid: [
@@ -215,6 +225,52 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
       filename: PAGE,
       code: "import { fetchInvoices } from '@/features/invoices/api';\nimport { fetchMe } from '../../../shared/session-api';\nexport const run = () => [fetchInvoices(), fetchMe()];",
       errors: [{ messageId: 'noApiCallOutsideQuery' }, { messageId: 'noApiCallOutsideQuery' }],
+    },
+    {
+      name: '同名のローカル mutationOptions はキャリアとして扱わず検出する',
+      filename: COMPONENT,
+      code: "import { deleteClient } from '../api';\nconst mutationOptions = <T,>(options: T) => options;\nexport const run = () => mutationOptions({ mutationFn: () => deleteClient('1') }).mutationFn();",
+      errors: outside,
+    },
+    {
+      name: 'ルート以外の useEffect から qc.fetchQuery の queryFn で API を呼ぶと検出する',
+      filename: COMPONENT,
+      code: "import { deleteClient, fetchClients } from '../api';\nexport const List = () => { const qc = useQueryClient(); const [s, setS] = useState(null); useEffect(() => { void qc.fetchQuery({ queryKey: ['c'], queryFn: () => fetchClients() }).then(setS); }, [qc]); return s; };",
+      errors: outside,
+    },
+    {
+      name: 'ルート以外の onClick から qc.fetchQuery の queryFn で API を呼ぶと検出する',
+      filename: COMPONENT,
+      code: "import { deleteClient } from '../api';\nexport const Row = () => { const qc = useQueryClient(); return <button type='button' onClick={() => { void qc.fetchQuery({ queryKey: ['d'], queryFn: () => deleteClient('1') }); }}>x</button>; };",
+      errors: outside,
+    },
+    {
+      name: '@ / # で始まるエイリアスパスの API モジュールも検出する',
+      filename: COMPONENT,
+      code: "import { fetchClients } from '@features/clients/api';\nimport { fetchClient } from '#features/clients/api';\nimport { apiFetch } from '@shared/api-client';\nexport const run = () => [fetchClients(), fetchClient('1'), apiFetch('/x')];",
+      errors: [
+        { messageId: 'noApiCallOutsideQuery' },
+        { messageId: 'noApiCallOutsideQuery' },
+        { messageId: 'noApiCallOutsideQuery' },
+      ],
+    },
+    {
+      name: 'mutationFn の中で名前空間 import を動的なキーで呼び分けると検出する',
+      filename: COMPONENT,
+      code: "import * as api from '../api';\nexport const useSave = (id: string | null) => useAppMutation({ mutationFn: (input: Input) => api[id === null ? 'createClient' : 'updateClient'](input) });",
+      errors: outside,
+    },
+    {
+      name: 'skipToken との三項演算子で API 関数をその場で呼ぶと検出する',
+      filename: COMPONENT,
+      code: `import { skipToken } from '@tanstack/react-query';\n${CLIENTS_API}export const a = (id: string | null) => useQuery({ queryKey: ['c', id], queryFn: id === null ? skipToken : fetchClient(id) });\nexport const b = (id: string | null) => useQuery({ queryKey: ['c', id], queryFn: id !== null ? fetchClient(id) : skipToken });`,
+      errors: [{ messageId: 'noApiCallOutsideQuery' }, { messageId: 'noApiCallOutsideQuery' }],
+    },
+    {
+      name: 'skipToken との三項演算子は mutationFn では許可しない',
+      filename: COMPONENT,
+      code: `import { skipToken } from '@tanstack/react-query';\n${CLIENTS_API}export const a = (on: boolean) => useAppMutation({ mutationFn: on ? () => deleteClient('1') : skipToken });`,
+      errors: outside,
     },
   ],
 });
