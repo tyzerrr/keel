@@ -24,6 +24,8 @@ export type ToastContextValue = {
   readonly dismiss: (id: ToastId) => void;
 };
 
+export type ToastActions = Pick<ToastContextValue, 'push' | 'dismiss'>;
+
 export type ToastProviderProps = {
   readonly children: ReactNode;
 };

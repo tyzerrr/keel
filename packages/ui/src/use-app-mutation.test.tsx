@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
-import { type ReactNode, useState } from 'react';
+import { Profiler, type ReactNode, useEffect, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiErrorMessageSchema,
@@ -10,10 +10,14 @@ import {
   HttpStatusCodeSchema,
   type ApiError,
 } from './api-error.type.js';
-import { ToastProvider } from './toast.js';
+import { ToastProvider, useToast } from './toast.js';
 import { useAppMutation } from './use-app-mutation.js';
+import type { AppMutationResult } from './use-app-mutation.type.js';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 const renderWithProviders = (ui: ReactNode) => {
   const queryClient = new QueryClient({
@@ -429,5 +433,161 @@ describe('useAppMutation', () => {
     expect(screen.getByTestId('title-error').textContent).toBe('件名は必須です');
     expect(onSuccess).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('useAppMutation の利用側は兄弟のトースト追加と 5 秒後の自動消去で再レンダリングしない', () => {
+    vi.useFakeTimers();
+    const onRender = vi.fn();
+
+    const MutationConsumer = () => {
+      const mutation = useAppMutation<string>({ mutationFn: () => okAsync('done') });
+      return <span data-testid="consumer-state">{mutation.state.kind}</span>;
+    };
+
+    const SiblingNotifier = () => {
+      const { push } = useToast();
+      return (
+        <button type="button" onClick={() => push('info', '別の通知')}>
+          通知
+        </button>
+      );
+    };
+
+    renderWithProviders(
+      <>
+        <Profiler id="mutation-consumer" onRender={onRender}>
+          <MutationConsumer />
+        </Profiler>
+        <SiblingNotifier />
+      </>,
+    );
+    const rendersAfterMount = onRender.mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: '通知' }));
+    expect(screen.getByTestId('keel.toast.info').textContent).toBe('別の通知');
+
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.queryByTestId('keel.toast.info')).toBeNull();
+    expect(onRender).toHaveBeenCalledTimes(rendersAfterMount);
+    expect(screen.getByTestId('consumer-state').textContent).toBe('idle');
+  });
+
+  it('無関係な親の再レンダリングでは state・fieldErrors・戻り値の参照を保つ', async () => {
+    const user = userEvent.setup();
+    const seen: AppMutationResult<string>[] = [];
+    const record = (result: AppMutationResult<string>) => {
+      seen.push(result);
+    };
+
+    const Child = ({
+      tick,
+      onResult,
+    }: {
+      readonly tick: number;
+      readonly onResult: (result: AppMutationResult<string>) => void;
+    }) => {
+      const mutation = useAppMutation<string>({ mutationFn: () => okAsync('saved') });
+      useEffect(() => {
+        onResult(mutation);
+      });
+      return (
+        <div>
+          <button type="button" onClick={() => mutation.mutate()}>
+            保存
+          </button>
+          <span data-testid="tick">{tick}</span>
+          <span data-testid="state">{mutation.state.kind}</span>
+        </div>
+      );
+    };
+
+    const Parent = () => {
+      const [tick, setTick] = useState(0);
+      return (
+        <div>
+          <button type="button" onClick={() => setTick((n) => n + 1)}>
+            再描画
+          </button>
+          <Child tick={tick} onResult={record} />
+        </div>
+      );
+    };
+
+    renderWithProviders(<Parent />);
+    await user.click(screen.getByRole('button', { name: '再描画' }));
+    await user.click(screen.getByRole('button', { name: '再描画' }));
+    expect(screen.getByTestId('tick').textContent).toBe('2');
+
+    const idleResults = seen.splice(0);
+    expect(idleResults.length).toBeGreaterThanOrEqual(3);
+    const [firstIdle] = idleResults;
+    expect(idleResults.every((result) => Object.is(result, firstIdle))).toBe(true);
+    expect(idleResults.every((result) => Object.is(result.state, firstIdle?.state))).toBe(true);
+    expect(
+      idleResults.every((result) => Object.is(result.fieldErrors, firstIdle?.fieldErrors)),
+    ).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('state').textContent).toBe('success');
+    });
+    seen.splice(0);
+
+    await user.click(screen.getByRole('button', { name: '再描画' }));
+    await user.click(screen.getByRole('button', { name: '再描画' }));
+    expect(screen.getByTestId('tick').textContent).toBe('4');
+
+    const successResults = seen.splice(0);
+    expect(successResults.length).toBeGreaterThanOrEqual(2);
+    const [firstSuccess] = successResults;
+    expect(firstSuccess?.state).toEqual({ kind: 'success', data: 'saved' });
+    expect(successResults.every((result) => Object.is(result, firstSuccess))).toBe(true);
+    expect(successResults.every((result) => Object.is(result.state, firstSuccess?.state))).toBe(
+      true,
+    );
+    expect(Object.is(firstSuccess?.fieldErrors, firstIdle?.fieldErrors)).toBe(true);
+  });
+
+  it('fieldErrors が空のまま clearFieldErrors や Ok の再実行をしても fieldErrors の参照を保つ', async () => {
+    const user = userEvent.setup();
+    const seen: AppMutationResult<string>[] = [];
+    const record = (result: AppMutationResult<string>) => {
+      seen.push(result);
+    };
+
+    const Harness = ({
+      onResult,
+    }: {
+      readonly onResult: (result: AppMutationResult<string>) => void;
+    }) => {
+      const mutation = useAppMutation<string>({ mutationFn: () => okAsync('saved') });
+      useEffect(() => {
+        onResult(mutation);
+      });
+      return (
+        <div>
+          <button type="button" onClick={() => mutation.mutate()}>
+            保存
+          </button>
+          <button type="button" onClick={() => mutation.clearFieldErrors()}>
+            クリア
+          </button>
+          <span data-testid="state">{mutation.state.kind}</span>
+        </div>
+      );
+    };
+
+    renderWithProviders(<Harness onResult={record} />);
+    await user.click(screen.getByRole('button', { name: 'クリア' }));
+    await user.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('state').textContent).toBe('success');
+    });
+
+    const [first] = seen;
+    expect(first?.fieldErrors.size).toBe(0);
+    expect(seen.every((result) => Object.is(result.fieldErrors, first?.fieldErrors))).toBe(true);
   });
 });

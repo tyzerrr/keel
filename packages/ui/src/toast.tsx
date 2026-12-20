@@ -10,6 +10,7 @@ import {
 } from 'react';
 import {
   ToastIdSchema,
+  type ToastActions,
   type ToastContextValue,
   type ToastId,
   type ToastKind,
@@ -20,8 +21,7 @@ import {
 const TOAST_AUTO_DISMISS_MS = 5000;
 const MISSING_PROVIDER_MESSAGE = 'useToast は ToastProvider の内部で使用してください';
 
-const fallbackToastContextValue: ToastContextValue = {
-  toasts: [],
+const fallbackToastActions: ToastActions = {
   push: () => {
     console.error(MISSING_PROVIDER_MESSAGE);
     return null;
@@ -31,7 +31,16 @@ const fallbackToastContextValue: ToastContextValue = {
   },
 };
 
-const ToastContext = createContext<ToastContextValue | null>(null);
+const fallbackToastContextValue: ToastContextValue = {
+  toasts: [],
+  ...fallbackToastActions,
+};
+
+const ToastActionsContext = createContext<ToastActions | null>(null);
+const ToastStateContext = createContext<readonly ToastItem[]>([]);
+
+const withoutToast = (toasts: readonly ToastItem[], id: ToastId): readonly ToastItem[] =>
+  toasts.some((item) => item.id === id) ? toasts.filter((item) => item.id !== id) : toasts;
 
 export const ToastProvider = ({ children }: ToastProviderProps) => {
   const [toasts, setToasts] = useState<readonly ToastItem[]>([]);
@@ -44,7 +53,7 @@ export const ToastProvider = ({ children }: ToastProviderProps) => {
       clearTimeout(timer);
       timersRef.current.delete(id);
     }
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+    setToasts((prev) => withoutToast(prev, id));
   }, []);
 
   const push = useCallback((kind: ToastKind, message: ReactNode): ToastId | null => {
@@ -70,7 +79,7 @@ export const ToastProvider = ({ children }: ToastProviderProps) => {
       if (!timersRef.current.has(toast.id)) {
         const timer = setTimeout(() => {
           timersRef.current.delete(toast.id);
-          setToasts((prev) => prev.filter((item) => item.id !== toast.id));
+          setToasts((prev) => withoutToast(prev, toast.id));
         }, TOAST_AUTO_DISMISS_MS);
         timersRef.current.set(toast.id, timer);
       }
@@ -87,36 +96,52 @@ export const ToastProvider = ({ children }: ToastProviderProps) => {
     };
   }, []);
 
-  const value = useMemo<ToastContextValue>(
-    () => ({ toasts, push, dismiss }),
-    [toasts, push, dismiss],
-  );
+  const actions = useMemo<ToastActions>(() => ({ push, dismiss }), [push, dismiss]);
 
   return (
-    <ToastContext.Provider value={value}>
-      {children}
-      <div className="keel-toast-viewport" data-testid="keel.toast-viewport" aria-live="polite">
-        {toasts.map((toast) => (
-          <div
-            key={toast.id}
-            role="status"
-            data-testid={`keel.toast.${toast.kind}`}
-            className={`keel-toast keel-toast--${toast.kind}`}
-          >
-            {toast.message}
-          </div>
-        ))}
-      </div>
-    </ToastContext.Provider>
+    <ToastActionsContext.Provider value={actions}>
+      <ToastStateContext.Provider value={toasts}>
+        {children}
+        <div className="keel-toast-viewport" data-testid="keel.toast-viewport" aria-live="polite">
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              role="status"
+              data-testid={`keel.toast.${toast.kind}`}
+              className={`keel-toast keel-toast--${toast.kind}`}
+            >
+              {toast.message}
+            </div>
+          ))}
+        </div>
+      </ToastStateContext.Provider>
+    </ToastActionsContext.Provider>
   );
 };
 
-export const useToast = (): ToastContextValue => {
-  const context = useContext(ToastContext);
+const useMissingProviderWarning = (actions: ToastActions | null): void => {
   useEffect(() => {
-    if (context === null) {
+    if (actions === null) {
       console.error(MISSING_PROVIDER_MESSAGE);
     }
-  }, [context]);
-  return context ?? fallbackToastContextValue;
+  }, [actions]);
+};
+
+export const useToastActions = (): ToastActions => {
+  const actions = useContext(ToastActionsContext);
+  useMissingProviderWarning(actions);
+  return actions ?? fallbackToastActions;
+};
+
+export const useToast = (): ToastContextValue => {
+  const actions = useContext(ToastActionsContext);
+  const toasts = useContext(ToastStateContext);
+  useMissingProviderWarning(actions);
+  return useMemo<ToastContextValue>(
+    () =>
+      actions === null
+        ? fallbackToastContextValue
+        : { toasts, push: actions.push, dismiss: actions.dismiss },
+    [actions, toasts],
+  );
 };
