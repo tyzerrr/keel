@@ -149,7 +149,7 @@ module.exports = {
       name: 'web-no-node-builtins',
       severity: 'error',
       comment: 'Web app code runs in the browser and must not import Node.js built-in modules',
-      from: { path: '^apps/web/' },
+      from: { path: '^apps/web/src/' },
       to: { dependencyTypes: ['core'] },
     },
     {
@@ -157,7 +157,7 @@ module.exports = {
       severity: 'error',
       comment:
         'Web app code must not import server-only packages (drizzle-orm, pg, hono) or the @keel/runtime root; use @keel/runtime/auth-context, /http-error or /pagination instead',
-      from: { path: '^apps/web/' },
+      from: { path: '^apps/web/src/' },
       to: {
         path: '(^|node_modules/)(drizzle-orm|pg|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(dist|src)/index(\\.d)?\\.[cm]?[jt]s$)|(^|/)packages/runtime/(dist|src)/index(\\.d)?\\.[cm]?[jt]s$',
       },

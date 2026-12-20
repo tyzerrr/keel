@@ -1032,6 +1032,9 @@ describe('アーキテクチャ・Lint プリセット', () => {
       ["import type { HttpError } from '@keel/runtime/http-error';\nexport type E = HttpError;\n"],
       ["import { paginate } from '@keel/runtime/pagination';\nexport const p = paginate;\n"],
       ["import { join } from '../../shared/path';\nexport const j = join;\n"],
+      ["import { pool } from './pg';\nexport const p = pool;\n"],
+      ["import { client } from '../../shared/hono';\nexport const c = client;\n"],
+      ["import { orm } from '../drizzle-orm/client';\nexport const o = orm;\n"],
     ])('apps/web でブラウザ向けの import は許可する: %s', async (code) => {
       expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-imports');
     });
@@ -1050,6 +1053,8 @@ describe('アーキテクチャ・Lint プリセット', () => {
       ["export const load = () => globalThis.fetch('/api/invoices');\n", 'no-restricted-properties'],
       ["export const load = () => self.fetch('/api/invoices');\n", 'no-restricted-properties'],
       ["export const beacon = () => navigator.sendBeacon('/api/log');\n", 'no-restricted-properties'],
+      ['export const xhr = () => new window.XMLHttpRequest();\n', 'no-restricted-properties'],
+      ['export const xhr = () => new globalThis.XMLHttpRequest();\n', 'no-restricted-properties'],
     ])('apps/web の画面コードで API 通信の直接呼び出しを禁止する: %s', async (code, ruleId) => {
       expect(await ruleIdsAt(code, WEB)).toContain(ruleId);
       expect(await ruleIdsAt(code, WEB_TYPE)).toContain(ruleId);
@@ -1071,6 +1076,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
           "export const a = () => fetch('/api/invoices');",
           "export const b = () => globalThis.fetch('/api/invoices');",
           "export const c = () => window.fetch('/api/invoices');",
+          'export const d = () => new window.XMLHttpRequest();',
           'export const helpers = [newNetworkError, parseApiError, parseApiResponse];',
           '',
         ].join('\n');
@@ -1158,6 +1164,12 @@ describe('アーキテクチャ・Lint プリセット', () => {
       [WEB, "export const add = (el: HTMLElement, html: string) => el['insertAdjacentHTML']('beforeend', html);\n"],
       [WEB, 'export const w = (html: string) => document.write(html);\n'],
       [WEB, "export const w = (html: string) => document['writeln'](html);\n"],
+      [WEB, 'export const w = (html: string) => window.document.write(html);\n'],
+      [WEB, 'export const w = (html: string) => globalThis.document.writeln(html);\n'],
+      [WEB, 'export const w = (el: HTMLElement, html: string) => el.ownerDocument.write(html);\n'],
+      [WEB, "export const add = (el: HTMLElement, html: string) => el.insertAdjacentHTML.call(el, 'beforeend', html);\n"],
+      [WEB, 'export const bind = (el: HTMLElement) => el.insertAdjacentHTML.bind(el);\n'],
+      [WEB, 'export const set = (el: HTMLElement, html: string) => Object.assign(el, { innerHTML: html });\n'],
       [WEB_TSX, 'export const Link = () => <a href="javascript:void(0)">x</a>;\n'],
       [WEB, "export const href = ' JavaScript:alert(1)';\n"],
       [WEB, "export const href = '\\tjavascript:alert(1)';\n"],

@@ -255,12 +255,17 @@ const appSyntax = [
   },
   {
     selector:
-      "CallExpression > MemberExpression.callee:matches([property.name='insertAdjacentHTML'], [property.value='insertAdjacentHTML'])",
+      "CallExpression[callee.object.name='Object'][callee.property.name='assign'] > ObjectExpression > Property:matches([key.name=/^(innerHTML|outerHTML)$/], [key.value=/^(innerHTML|outerHTML)$/])",
+    message: 'innerHTML / outerHTML への代入は XSS の原因になるため禁止です。textContent か JSX を使ってください。',
+  },
+  {
+    selector:
+      "MemberExpression:matches([property.name='insertAdjacentHTML'], [property.value='insertAdjacentHTML'])",
     message: 'insertAdjacentHTML は XSS の原因になるため禁止です。JSX で描画してください。',
   },
   {
     selector:
-      "CallExpression[callee.object.name='document']:matches([callee.property.name=/^(write|writeln)$/], [callee.property.value=/^(write|writeln)$/])",
+      "CallExpression:matches([callee.object.name='document'], [callee.object.property.name=/^(document|ownerDocument|contentDocument)$/], [callee.object.property.value=/^(document|ownerDocument|contentDocument)$/]):matches([callee.property.name=/^(write|writeln)$/], [callee.property.value=/^(write|writeln)$/])",
     message: 'document.write / document.writeln は XSS の原因になるため禁止です。JSX で描画してください。',
   },
   {
@@ -316,7 +321,7 @@ const newWebRestrictedImports = (keelUiPaths) => [
         message: 'web はブラウザで動くため Node.js の組み込みモジュールを import できません。',
       },
       {
-        group: ['drizzle-orm', 'drizzle-orm/*', 'pg', 'pg/*', 'hono', 'hono/*', '@hono/*'],
+        regex: '^(drizzle-orm|pg|hono)(/|$)|^@hono/',
         message:
           'web からサーバー専用パッケージ (drizzle-orm / pg / hono) を import できません。API は features/*/api.ts 経由で呼んでください。',
       },
@@ -344,11 +349,19 @@ const webFetchGlobals = [
 ];
 
 const webFetchProperties = [
-  ...['window', 'globalThis', 'self'].map((object) => ({
-    object,
-    property: 'fetch',
-    message: 'fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。',
-  })),
+  ...['window', 'globalThis', 'self'].flatMap((object) => [
+    {
+      object,
+      property: 'fetch',
+      message: 'fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。',
+    },
+    {
+      object,
+      property: 'XMLHttpRequest',
+      message:
+        'XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。',
+    },
+  ]),
   {
     object: 'navigator',
     property: 'sendBeacon',

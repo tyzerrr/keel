@@ -503,6 +503,40 @@ describe('dependency-cruiser preset (Web browser boundary)', () => {
     expect(violations).toEqual([]);
   });
 
+  it('allows Node-executed apps/web config files to import Node.js built-ins when cruising apps', async () => {
+    const root = createFixtureProject({
+      ...keelRuntimePackage,
+      'apps/web/vite.config.ts': [
+        "import { resolve } from 'node:path';",
+        "import { fileURLToPath } from 'node:url';",
+        "export default { root: resolve(fileURLToPath(new URL('.', import.meta.url))) };",
+        '',
+      ].join('\n'),
+      'apps/web/vitest.config.ts': [
+        "import { dirname } from 'node:path';",
+        "import { fileURLToPath } from 'node:url';",
+        'export default { root: dirname(fileURLToPath(import.meta.url)) };',
+        '',
+      ].join('\n'),
+      'apps/web/src/main.tsx': 'export const main = () => null;\n',
+    });
+
+    const violations = await runCruise(root, ['apps']);
+    expect(violations).toEqual([]);
+  });
+
+  it('still fires web-no-node-builtins for apps/web/src when cruising apps', async () => {
+    const root = createFixtureProject({
+      ...keelRuntimePackage,
+      'apps/web/vite.config.ts': "import { resolve } from 'node:path';\nexport default resolve;\n",
+      'apps/web/src/main.tsx':
+        "import { readFileSync } from 'node:fs';\nexport const bad = readFileSync;\n",
+    });
+
+    const violations = await runCruise(root, ['apps']);
+    expect(violations).toEqual(['web-no-node-builtins']);
+  });
+
   it('keeps allowing apps/api to import Node.js built-ins and the @keel/runtime root', async () => {
     const root = createFixtureProject({
       ...keelRuntimePackage,
