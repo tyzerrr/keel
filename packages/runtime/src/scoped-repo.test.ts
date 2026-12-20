@@ -1,7 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
 import { asc, desc, eq, sql } from 'drizzle-orm';
-import { integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
+import { err } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { parseTenantId, parseUserId } from './auth-context.js';
 import type { AuthContext } from './auth-context.type.js';
@@ -9,12 +10,13 @@ import {
   newAbortedError,
   newAlreadyExistsError,
   newInternalError,
+  newInvalidArgumentError,
   newNotFoundError,
   newUnavailableError,
 } from './errors.js';
 import { parsePaginationQuery } from './pagination.js';
 import { DEFAULT_PAGE_LIMIT } from './pagination.type.js';
-import { createScopedRepo, mapDatabaseError } from './scoped-repo.js';
+import { createScopedRepo, mapDatabaseError, mapWriteDatabaseError } from './scoped-repo.js';
 import { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.js';
 import type { RecordId, RecordVersion } from './table.type.js';
 
@@ -22,6 +24,12 @@ const invoicesTable = pgTable('invoices', {
   ...keelBaseColumns(),
   title: text('title').notNull(),
   amount: integer('amount').notNull(),
+});
+
+const lineItemsTable = pgTable('line_items', {
+  ...keelBaseColumns(),
+  invoiceId: uuid('invoice_id').notNull(),
+  quantity: integer('quantity').notNull(),
 });
 
 const authContext = (tenant: string): AuthContext<'admin'> => ({
@@ -43,6 +51,21 @@ const createInvoicesTableSql = `
     UNIQUE (tenant_id, title)
   );
 `;
+
+const createLineItemsTableSql = `
+  CREATE TABLE line_items (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id text NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz,
+    invoice_id uuid NOT NULL REFERENCES invoices (id),
+    quantity integer NOT NULL CONSTRAINT line_items_quantity_positive CHECK (quantity > 0)
+  );
+`;
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const ID_TENANT_A_1 = '11111111-1111-4111-8111-111111111111';
 const ID_TENANT_A_2 = '22222222-2222-4222-8222-222222222222';
@@ -108,6 +131,50 @@ describe('mapDatabaseError', () => {
     expect(mapDatabaseError(plainError)).toEqual(newInternalError(plainError));
     expect(mapDatabaseError('raw string')).toEqual(newInternalError('raw string'));
     expect(mapDatabaseError(null)).toEqual(newInternalError(null));
+  });
+});
+
+describe('mapWriteDatabaseError', () => {
+  const invalidArgument = newInvalidArgumentError('入力内容を確認してください');
+
+  it.each([
+    ['23503', '外部キー制約違反'],
+    ['22003', '数値の範囲外'],
+    ['22P02', '不正な入力表現'],
+    ['23514', 'CHECK 制約違反'],
+  ])('SQLSTATE %s (%s) は InvalidArgument に変換する', (code) => {
+    expect(mapWriteDatabaseError({ code })).toEqual(invalidArgument);
+  });
+
+  it.each(['23503', '22003', '22P02', '23514'])(
+    'cause にラップされた SQLSTATE %s も InvalidArgument に変換する',
+    (code) => {
+      const nested = new Error('drizzle', { cause: new Error('pg', { cause: { code } }) });
+
+      expect(mapWriteDatabaseError(nested)).toEqual(invalidArgument);
+    },
+  );
+
+  it('制約名や SQL などの生のエラー内容をメッセージに含めない', () => {
+    const cause = {
+      code: '23514',
+      message: 'new row for relation "line_items" violates check constraint "secret_check"',
+      constraint: 'secret_check',
+    };
+
+    expect(mapWriteDatabaseError(cause)).toEqual(invalidArgument);
+    expect(JSON.stringify(mapWriteDatabaseError(cause))).not.toContain('secret_check');
+  });
+
+  it('一意制約違反 (23505) は引き続き AlreadyExists に変換する', () => {
+    expect(mapWriteDatabaseError({ code: '23505' })).toEqual(newAlreadyExistsError());
+  });
+
+  it('接続障害は Unavailable、その他は Internal に変換する', () => {
+    const syntaxError = { code: '42601' };
+
+    expect(mapWriteDatabaseError({ code: '57P01' })).toEqual(newUnavailableError());
+    expect(mapWriteDatabaseError(syntaxError)).toEqual(newInternalError(syntaxError));
   });
 });
 
@@ -438,6 +505,39 @@ describe('createScopedRepo (書き込み)', () => {
       expect(inserted.title).toBe('Delta');
     });
 
+    it.each([
+      ['別テナント', ID_TENANT_B_1],
+      ['自テナント', ID_TENANT_A_1],
+    ])(
+      'Object.assign で%sの既存 id を紛れ込ませても id を無視して新しい UUID で作成する',
+      async (_label, existingId) => {
+        const db = drizzle(client);
+        const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+        const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+        const values = Object.assign({ title: 'Injected', amount: 4000 }, { id: existingId });
+
+        const inserted = (await repoA.insert(values))._unsafeUnwrap();
+
+        expect(inserted.id).not.toBe(existingId);
+        expect(inserted.id).toMatch(UUID_PATTERN);
+        expect(inserted.tenantId).toBe('tenant_a');
+        expect(inserted.title).toBe('Injected');
+        expect((await repoA.findById(inserted.id))._unsafeUnwrap().title).toBe('Injected');
+        expect((await repoB.findById(recordId(ID_TENANT_B_1)))._unsafeUnwrap()).toMatchObject({
+          tenantId: 'tenant_b',
+          version: 1,
+          title: 'OtherTenant',
+          amount: 5000,
+        });
+        expect((await repoA.findById(recordId(ID_TENANT_A_1)))._unsafeUnwrap()).toMatchObject({
+          tenantId: 'tenant_a',
+          version: 1,
+          title: 'Alpha',
+          amount: 1000,
+        });
+      },
+    );
+
     it('注入した時刻を createdAt と updatedAt に設定する', async () => {
       const db = drizzle(client);
       const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable, fixedClock);
@@ -621,6 +721,62 @@ describe('createScopedRepo (書き込み)', () => {
       const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
 
       expect('delete' in repoA).toBe(false);
+    });
+  });
+});
+
+describe('createScopedRepo (書き込み時の制約違反)', () => {
+  let client: PGlite;
+  const invalidArgument = newInvalidArgumentError('入力内容を確認してください');
+
+  beforeEach(async () => {
+    client = new PGlite();
+    await client.exec(createInvoicesTableSql);
+    await client.exec(createLineItemsTableSql);
+    await client.exec(`
+      INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES
+        ('${ID_TENANT_A_1}', 'tenant_a', 1, 'Alpha', 1000, NULL);
+      INSERT INTO line_items (id, tenant_id, version, invoice_id, quantity) VALUES
+        ('${ID_TENANT_A_2}', 'tenant_a', 1, '${ID_TENANT_A_1}', 1);
+    `);
+  });
+
+  afterEach(async () => {
+    if (!client.closed) {
+      await client.close();
+    }
+  });
+
+  it.each([
+    ['CHECK 制約違反 (23514)', { invoiceId: ID_TENANT_A_1, quantity: 0 }],
+    ['外部キー制約違反 (23503)', { invoiceId: ID_MISSING, quantity: 1 }],
+    ['integer の範囲外 (22003)', { invoiceId: ID_TENANT_A_1, quantity: 2 ** 31 }],
+    ['UUID として不正な文字列 (22P02)', { invoiceId: 'not-a-uuid', quantity: 1 }],
+  ])('insert で %s が起きたら InvalidArgument を返し行を作成しない', async (_label, values) => {
+    const db = drizzle(client);
+    const repoA = createScopedRepo(db, authContext('tenant_a'), lineItemsTable);
+
+    expect(await repoA.insert(values)).toEqual(err(invalidArgument));
+    expect((await repoA.count())._unsafeUnwrap()).toBe(1);
+  });
+
+  it.each([
+    ['CHECK 制約違反 (23514)', { quantity: -1 }],
+    ['外部キー制約違反 (23503)', { invoiceId: ID_MISSING }],
+    ['integer の範囲外 (22003)', { quantity: 2 ** 31 }],
+    ['UUID として不正な文字列 (22P02)', { invoiceId: 'not-a-uuid' }],
+  ])('update で %s が起きたら InvalidArgument を返し行を変更しない', async (_label, values) => {
+    const db = drizzle(client);
+    const repoA = createScopedRepo(db, authContext('tenant_a'), lineItemsTable);
+
+    expect(await repoA.update(recordId(ID_TENANT_A_2), recordVersion(1), values)).toEqual(
+      err(invalidArgument),
+    );
+
+    expect((await repoA.findById(recordId(ID_TENANT_A_2)))._unsafeUnwrap()).toMatchObject({
+      version: 1,
+      invoiceId: ID_TENANT_A_1,
+      quantity: 1,
     });
   });
 });
