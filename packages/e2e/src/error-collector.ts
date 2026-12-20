@@ -95,7 +95,7 @@ const describeUnknownPageError = (error: unknown): string => {
         .orElse(() => stringifyAsPrimitive(error))
         .match(
           (text) => text,
-          (fallback) => fallback,
+          () => UNSERIALIZABLE_PAGE_ERROR,
         );
 };
 

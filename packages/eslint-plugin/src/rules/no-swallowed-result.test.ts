@@ -52,9 +52,29 @@ ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
       code: `${neverthrowImport}export const f = (r: R) => r.orElse((e) => (e.kind === 'NotFound' ? ok(DEFAULT) : err(e)));`,
     },
     {
-      name: 'orElse がエラー引数を使ってフォールバックするのは許可される',
+      name: 'match の onErr がエラーを記録してから返すブロックなら許可される',
       filename,
-      code: `${neverthrowImport}export const f = (r: R) => r.orElse((fallbackText) => okAsync(fallbackText));`,
+      code: 'export const f = (r: R) => r.match((v) => v, (e) => { log(e); return e; });',
+    },
+    {
+      name: 'match に異なる名前付きハンドラを渡すのは許可される',
+      filename,
+      code: 'export const f = (r: R) => r.match(handleOk, handleErr);',
+    },
+    {
+      name: 'orElse がエラーを記録してから既定値を返すのは許可される',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((e) => { log(e); return okAsync(''); });`,
+    },
+    {
+      name: 'orElse がエラー引数を変換してから ok / okAsync に包むのは許可される',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => [r.orElse((e) => ok(describeError(e))), r.orElse((e) => okAsync(describeError(e)))];`,
+    },
+    {
+      name: 'orElse がエラー引数を別変数へ変換して ok で返すのは許可される',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((e) => { const message = describeError(e); return ok(message); });`,
     },
     {
       name: 'orElse がエラー引数で分岐して条件式で ok / err を返すのは許可される',
@@ -74,7 +94,27 @@ ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
     {
       name: 'neverthrow 以外のローカル ok 関数は対象外',
       filename,
-      code: 'const ok = (v: number) => v; export const f = (r: R) => r.orElse(() => ok(1));',
+      code: 'const ok = (v: unknown) => v; export const f = (r: R) => [r.orElse(() => ok(1)), r.orElse((e) => ok(e))];',
+    },
+    {
+      name: 'neverthrow 以外のローカル ok 関数を orElse に直接渡すのは対象外',
+      filename,
+      code: 'const ok = (v: unknown) => v; export const f = (r: R) => r.orElse(ok);',
+    },
+    {
+      name: 'orElse に名前付きの回復関数を直接渡すのは許可される',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse(recoverNotFound);`,
+    },
+    {
+      name: 'isOk() の三項で失敗時に業務上の既定値を返すのは許可される',
+      filename,
+      code: 'export const f = (r: R) => (r.isOk() ? r.value : DEFAULT_LABEL);',
+    },
+    {
+      name: '別の Result の値とエラーを組み合わせる三項は対象外',
+      filename,
+      code: 'export const f = (r: R, s: R) => [r.isOk() ? s.value : s.error, r.isOk() ? r.value : s.error];',
     },
     {
       name: 'ネストした関数内の ok 返却は orElse コールバックの戻り値として扱わない',
@@ -238,6 +278,84 @@ ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
       filename,
       code: `${neverthrowImport}export const f = (r?: R) => [r?.orElse(() => ok(0)), r?.['orElse'](() => ok(0))];`,
       errors: [{ messageId: 'noSilentOrElse' }, { messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'orElse がエラー引数をそのまま ok / okAsync で包み直すのは禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => [r.orElse((e) => ok(e)), r.orElse((e) => okAsync(e)), r.orElse((fallbackText) => okAsync(fallbackText))];`,
+      errors: [
+        { messageId: 'noIdentityOrElse' },
+        { messageId: 'noIdentityOrElse' },
+        { messageId: 'noIdentityOrElse' },
+      ],
+    },
+    {
+      name: 'ブロック本体・function 式でエラー引数をそのまま ok / okAsync で返す orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => [r.orElse((e) => { return ok(e); }), r.orElse(function (e) { return okAsync(e); })];`,
+      errors: [{ messageId: 'noIdentityOrElse' }, { messageId: 'noIdentityOrElse' }],
+    },
+    {
+      name: '条件式や分岐でエラー引数をそのまま ok に包む orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R, flag: boolean) => [r.orElse((e) => (flag ? ok(e) : err(e))), r.orElse((e) => { if (flag) { return okAsync(e); } return err(e); })];`,
+      errors: [{ messageId: 'noIdentityOrElse' }, { messageId: 'noIdentityOrElse' }],
+    },
+    {
+      name: '別名・名前空間・require の ok / okAsync にエラー引数をそのまま渡す orElse も禁止',
+      filename: '/repo/packages/cli/scripts/build.cjs',
+      code: "const { ok } = require('neverthrow'); const nt = require('neverthrow'); module.exports = (r) => [r.orElse((e) => ok(e)), r.orElse((e) => nt.okAsync(e))];",
+      errors: [{ messageId: 'noIdentityOrElse' }, { messageId: 'noIdentityOrElse' }],
+    },
+    {
+      name: 'ES import の別名・名前空間でエラー引数をそのまま okAsync に渡す orElse も禁止',
+      filename,
+      code: "import * as neverthrow from 'neverthrow'; import { ok as succeed } from 'neverthrow'; export const f = (r: R) => [r.orElse((e) => neverthrow.okAsync(e)), r.orElse((e) => succeed(e))];",
+      errors: [{ messageId: 'noIdentityOrElse' }, { messageId: 'noIdentityOrElse' }],
+    },
+    {
+      name: 'orElse に ok / okAsync を関数のまま渡す point-free 形も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => [r.orElse(ok), r.orElse(okAsync), r?.['orElse'](ok)];`,
+      errors: [
+        { messageId: 'noIdentityOrElse' },
+        { messageId: 'noIdentityOrElse' },
+        { messageId: 'noIdentityOrElse' },
+      ],
+    },
+    {
+      name: '名前空間・別名 import の ok ファクトリを関数のまま orElse に渡すのも禁止',
+      filename,
+      code: "import * as nt from 'neverthrow'; import { okAsync as succeed } from 'neverthrow'; export const f = (r: R) => [r.orElse(nt.okAsync), r.orElse(succeed)];",
+      errors: [{ messageId: 'noIdentityOrElse' }, { messageId: 'noIdentityOrElse' }],
+    },
+    {
+      name: 'isOk() / isErr() の三項で値とエラーをそのまま畳み込むのは禁止',
+      filename,
+      code: 'export const f = (r: R) => [r.isOk() ? r.value : r.error, r.isErr() ? r.error : r.value];',
+      errors: [{ messageId: 'noIdentityMatchErr' }, { messageId: 'noIdentityMatchErr' }],
+    },
+    {
+      name: '否定・オプショナルチェーン・ブラケット記法の恒等三項も禁止',
+      filename,
+      code: "export const f = (r?: R) => [!r?.isOk() ? r?.error : r?.value, r['isErr']() ? r['error'] : r['value']];",
+      errors: [{ messageId: 'noIdentityMatchErr' }, { messageId: 'noIdentityMatchErr' }],
+    },
+    {
+      name: 'match の onErr がエラー引数をそのまま返す恒等関数なのは禁止',
+      filename,
+      code: 'export const f = (r: R) => [r.match((v) => v, (e) => e), r.match((v) => v, (e) => { return e; }), r.match((v) => v, function (e) { return e; })];',
+      errors: [
+        { messageId: 'noIdentityMatchErr' },
+        { messageId: 'noIdentityMatchErr' },
+        { messageId: 'noIdentityMatchErr' },
+      ],
+    },
+    {
+      name: 'match で onOk と onErr に同じ識別子を渡すのは禁止',
+      filename,
+      code: 'const id = <T>(x: T) => x; export const f = (r: R) => [r.match(id, id), r.match(identity, identity)];',
+      errors: [{ messageId: 'noIdentityMatchErr' }, { messageId: 'noIdentityMatchErr' }],
     },
     {
       name: 'match の onErr が空ブロックなのは禁止',

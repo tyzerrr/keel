@@ -3,8 +3,8 @@ import {
   type ApiError,
   type ApiErrorMessage,
   type FieldErrorMap,
-  HttpStatusCodeSchema,
   type HttpStatusCode,
+  HttpStatusCodeSchema,
   type NetworkApiError,
   ParsedApiErrorPayloadSchema,
   type UnexpectedResponseError,
@@ -42,7 +42,7 @@ export const parseApiError = (response: Response): Promise<ApiError> => {
     newUnexpectedResponseError(status),
   ).match<ApiError>(
     (body) => parseHttpErrorBody(status, body),
-    (unexpected) => unexpected,
+    () => newUnexpectedResponseError(status),
   );
 };
 
