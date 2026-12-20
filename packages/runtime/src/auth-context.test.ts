@@ -56,3 +56,14 @@ describe('authorize', () => {
     expect(authorize<'admin' | 'guest'>(['admin'])(ctx)).toEqual(err(newPermissionDeniedError()));
   });
 });
+
+describe('@keel/runtime/auth-context subpath', () => {
+  it('TenantIdSchema と UserIdSchema のみを公開し空文字を拒否する', async () => {
+    const mod = await import('./auth-context.type.js');
+    expect(Object.keys(mod).sort()).toEqual(['TenantIdSchema', 'UserIdSchema']);
+    expect(mod.TenantIdSchema.safeParse('t_1').success).toBe(true);
+    expect(mod.TenantIdSchema.safeParse('').success).toBe(false);
+    expect(mod.UserIdSchema.safeParse('u_1').success).toBe(true);
+    expect(mod.UserIdSchema.safeParse('').success).toBe(false);
+  });
+});

@@ -1,4 +1,5 @@
 const { builtinModules } = require('node:module');
+const runtimePackage = require('./packages/runtime/package.json');
 
 const LLM_SDKS =
   '(^|node_modules/)(@anthropic-ai/|@ai-sdk/|@langchain/|@mistralai/|(openai|@google/genai|@google/generative-ai|ai|langchain|ollama|cohere-ai)(/|$))';
@@ -12,7 +13,13 @@ const NODE_BUILTINS = `^(node:)?(${builtinModules
 
 const NODE_OR_DRIZZLE = `(^node:|${NODE_BUILTINS}|(^|node_modules/)drizzle-orm(/|$))`;
 
-const BROWSER_SUBPATHS = '^packages/runtime/src/(http-error\\.type|pagination\\.browser)\\.ts$';
+const browserSubpathFiles = Object.entries(runtimePackage.exports ?? {})
+  .filter(([key]) => key !== '.')
+  .map(([, entry]) => (typeof entry === 'string' ? entry : entry.import))
+  .filter((target) => typeof target === 'string' && target.startsWith('./dist/'))
+  .map((target) => target.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts'));
+
+const BROWSER_SUBPATHS = `^packages/runtime/src/(${browserSubpathFiles.map(escapeRegExp).join('|')})$`;
 
 const packageTarget = (names) => `(^packages/(${names})/|(^|node_modules/)@keel/(${names})(/|$))`;
 

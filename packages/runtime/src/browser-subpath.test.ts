@@ -1,5 +1,27 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+
+const PackageExportsSchema = z.object({
+  exports: z.record(z.string(), z.union([z.string(), z.object({ import: z.string().optional() })])),
+});
+
+const readBrowserSubpathFiles = (): readonly string[] => {
+  const parsed = PackageExportsSchema.safeParse(
+    JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')),
+  );
+  if (!parsed.success) {
+    throw new Error(`Invalid runtime package.json: ${parsed.error.message}`);
+  }
+  return Object.entries(parsed.data.exports)
+    .filter(([key]) => key !== '.')
+    .map(([, entry]) => (typeof entry === 'string' ? entry : (entry.import ?? '')))
+    .filter((target) => target.startsWith('./dist/'))
+    .map((target) => target.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts'))
+    .sort();
+};
+
+const browserSubpathFiles = readBrowserSubpathFiles();
 
 const specifierPattern =
   /(?:import|export)\s[^'"]*?from\s+['"]([^'"]+)['"]|import\s+['"]([^'"]+)['"]/g;
@@ -46,7 +68,15 @@ describe('browser-safe subpath entries', () => {
     ).toContain('node:crypto');
   });
 
-  it.each(['http-error.type.ts', 'pagination.browser.ts'])(
+  it('package.json の非ルート exports からブラウザ安全サブパス一覧を導出できる', () => {
+    expect(browserSubpathFiles).toEqual([
+      'auth-context.type.ts',
+      'http-error.type.ts',
+      'pagination.browser.ts',
+    ]);
+  });
+
+  it.each(browserSubpathFiles)(
     '%s は推移的にも drizzle-orm や node: 組み込みモジュールを import しない',
     (fileName) => {
       expect(
