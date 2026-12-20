@@ -44,10 +44,10 @@
 | FN-01 | `class` / `this` / プロトタイプ操作 | データ（値）と振る舞い（関数）を分離する設計方針に反する | `functional/no-classes`、`functional/no-this-expressions` |
 | FN-02 | ミュータブルな状態（`let`、`push` / `splice` / `sort` などの破壊的操作、引数の書き換え、モジュールスコープの可変変数） | 呼び出し順序で結果が変わり、並列実行時の競合バグを招く | `functional/no-let`、`functional/immutable-data`、`prefer-const` |
 | FN-03 | 暗黙の外部入力（`Date.now()`、`new Date()`、`Math.random()`、`process.env`、`process.cwd()` をロジック内で直接参照する） | 関数の出力が決定的（deterministic）でなくなり、テストがモック頼みになる | 引数として外部から渡す。新ルール候補：`@keel/no-ambient-inputs`（エントリポイント以外で禁止） |
-| FN-04 | 副作用と純粋な計算の混在（I/O を行う関数の中に業務判定ロジックが埋め込まれている） | I/O を伴わずに業務ロジック単体をテストできない | 判定ロジックを純粋関数へ切り出し、I/O は境界層へ寄せる。`dependency-cruiser` でレイヤー依存を固定 |
+| FN-04 | 副作用と純粋な計算の混在（I/O を行う関数の中に業務判定ロジックが埋め込まれている） | I/O を伴わずに業務ロジック単体をテストできない | 判定ロジックを純粋関数へ切り出し、I/O は境界層へ寄せる。`dependency-cruiser` に加え、`@keel/api-directory-structure`・`@keel/web-directory-structure`・`@keel/no-orm-name-in-db-repository` でレイヤー配置と ORM 境界を機械強制 |
 | FN-05 | `*.type.ts` 以外での型定義、`*.type.ts` 内での関数実装、`toXxx` 命名の関数 | `keel` のファイル分割・命名規約への違反 | `@keel/types-in-type-files`、`@keel/no-functions-in-type-files`、`@keel/no-to-prefix-functions` |
 | FN-06 | コンストラクタ関数の命名と責務の不一致（`newXxx` 内でバリデーションする、`parseXxx` が無検証で値を返す） | 関数名から「失敗し得るかどうか」を判別できなくなる | 検証を伴う `parseXxx` は `Result` を返し、失敗しない生成のみ `newXxx` とする。新ルール候補：`@keel/parse-returns-result` |
-| FN-07 | `default export`、`index.ts` 内への実装直書き、循環 import | パッケージの公開 API 境界が曖昧になり、初期化順序バグの原因にもなる | `no-default-export`、`dependency-cruiser` の `no-circular` |
+| FN-07 | `default export`、`index.ts` 内への実装直書き、循環 import | パッケージの公開 API 境界が曖昧になり、初期化順序バグの原因にもなる | `@keel/no-default-export`、`dependency-cruiser` の `no-circular` |
 
 ## DOM — keel の B2B 不変条件
 
@@ -113,9 +113,9 @@
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| PKG-02 | `package.json` の `exports` / サブパス設定の不整合（型定義と実体ファイルのパス不一致、ブラウザ向けサブパスへの Node.js 専用依存の混入） | 利用側でのビルドエラーや、フロントエンドバンドルへのサーバー専用コード混入を招く | `publint` / `attw` によるパッケージ検証、`dependency-cruiser` によるサブパス単位の依存制限 |
-| PKG-03 | 依存定義の種別誤り（`dependencies` / `peerDependencies` / `devDependencies`）やパッケージバージョンの重複 | 利用側で `zod`・`react`・`neverthrow` などの実体が二重ロードされ、`instanceof` 判定や Context・型整合性が壊れる | 適切な `peerDependencies` 化、`pnpm dedupe --check` |
-| PKG-04 | Node.js 26 / pnpm 12 以外を前提とした記述、または `engines` フィールドとの不一致 | ローカル・CI・本番コンテナ間でランタイム挙動の差異が生じる | 全 `package.json` の `engines` と `flake.nix` のバージョン一致を機械チェックする |
+| PKG-02 | `package.json` の `exports` / サブパス設定の不整合（型定義と実体ファイルのパス不一致、ブラウザ向けサブパスへの Node.js 専用依存の混入） | 利用側でのビルドエラーや、フロントエンドバンドルへのサーバー専用コード混入を招く | `packages/config/presets/package-boundaries.test.ts` で全ワークスペースの `exports` 実在と `@keel/config` 依存宣言を機械検証。`publint` / `attw`・`dependency-cruiser` によるサブパス単位の依存制限も併用 |
+| PKG-03 | 依存定義の種別誤り（`dependencies` / `peerDependencies` / `devDependencies`）やパッケージバージョンの重複 | 利用側で `zod`・`react`・`neverthrow` などの実体が二重ロードされ、`instanceof` 判定や Context・型整合性が壊れる | `packages/config/presets/package-boundaries.test.ts` で `@keel/runtime`・`@keel/e2e` の `peerDependencies` 境界と `@keel/config` の外部 import 宣言を機械検証。`pnpm dedupe --check` も併用 |
+| PKG-04 | Node.js 26 / pnpm 12 以外を前提とした記述、または `engines` フィールドとの不一致 | ローカル・CI・本番コンテナ間でランタイム挙動の差異が生じる | `packages/config/presets/package-boundaries.test.ts` で全 `package.json` の `engines.node`（`>=26`）一致を機械検証し、`flake.nix` とも整合を保つ |
 | PKG-05 | 既存の固定技術スタックと役割が重複する新規ライブラリの追加 | 「A 案と B 案のどちらで書くか」という迷いを再び持ち込んでしまう | 新規依存追加時は PR 本文に理由明記を必須化し、`dependency-cruiser` で許可パッケージを制御する |
 
 ## PR — PR の構成と Non-Goals

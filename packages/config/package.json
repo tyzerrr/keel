@@ -2,6 +2,9 @@
   "name": "@keel/config",
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
   "exports": {
     "./biome.json": "./presets/biome.json",
     "./oxlint.json": "./presets/oxlint.json",
@@ -33,6 +36,7 @@
     "js-yaml": "^4.3.3",
     "oxlint": "^1.98.0",
     "typescript": "^5.8.3",
+    "vitest": "^3.2.4",
     "zod": "^3.25.0"
   }
 }
