@@ -1,0 +1,321 @@
+import tsParser from '@typescript-eslint/parser';
+import { RuleTester } from '@typescript-eslint/rule-tester';
+import { afterAll, describe, it } from 'vitest';
+import { noSwallowedResultRule } from './no-swallowed-result.js';
+
+RuleTester.afterAll = afterAll;
+RuleTester.describe = describe;
+RuleTester.it = it;
+
+const ruleTester = new RuleTester({
+  languageOptions: {
+    parser: tsParser,
+    ecmaVersion: 2023,
+    sourceType: 'module',
+  },
+});
+
+const filename = '/repo/packages/runtime/src/invoice.ts';
+
+const neverthrowImport = "import { ok, okAsync, err, errAsync } from 'neverthrow';\n";
+
+ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
+  valid: [
+    {
+      name: 'match の両方のハンドラで値を扱うのは許可される',
+      filename,
+      code: 'export const label = (r: R) => r.match((v) => v.name, (e) => describeError(e));',
+    },
+    {
+      name: 'match の onErr が意味のある処理を持つブロックなら許可される',
+      filename,
+      code: 'r.match(() => {}, (e) => { report(e); });',
+    },
+    {
+      name: 'match の onErr が null を返すのは UI の描画分岐として許可される',
+      filename,
+      code: 'export const View = (r: R) => r.match((v) => v.label, () => null);',
+    },
+    {
+      name: 'match の onErr が名前付きのフォールバック関数なら許可される',
+      filename,
+      code: 'export const port = (r: R) => r.match((v) => v, fallbackPort);',
+    },
+    {
+      name: '1 引数の String.prototype.match は対象外',
+      filename,
+      code: 'export const digits = (s: string) => s.match(/\\d+/);',
+    },
+    {
+      name: 'orElse がエラーを受け取って変換するのは許可される',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((e) => (e.kind === 'NotFound' ? ok(DEFAULT) : err(e)));`,
+    },
+    {
+      name: 'orElse がエラー引数を使ってフォールバックするのは許可される',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((fallbackText) => okAsync(fallbackText));`,
+    },
+    {
+      name: 'orElse がエラー引数で分岐して条件式で ok / err を返すのは許可される',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((e) => (e.kind === 'NotFound' ? ok(0) : err(e)));`,
+    },
+    {
+      name: '0 引数でも ok 以外 (別の Result 生成関数) を返す orElse は許可される',
+      filename,
+      code: 'export const f = (r: R, error: unknown) => r.orElse(() => stringifyAsPrimitive(error));',
+    },
+    {
+      name: '0 引数で err を返す orElse はエラーを握りつぶさないため許可される',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse(() => err(newUnavailableError()));`,
+    },
+    {
+      name: 'neverthrow 以外のローカル ok 関数は対象外',
+      filename,
+      code: 'const ok = (v: number) => v; export const f = (r: R) => r.orElse(() => ok(1));',
+    },
+    {
+      name: 'ネストした関数内の ok 返却は orElse コールバックの戻り値として扱わない',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse(() => { const g = () => ok(1); return retry(g); });`,
+    },
+    {
+      name: 'catch でエラーを記録・再変換するのは許可される',
+      filename,
+      code: 'export const f = (p: Promise<number>) => p.catch((e) => newUnavailableError(e));',
+    },
+    {
+      name: 'catch で名前付きのフォールバック関数を渡すのは許可される',
+      filename,
+      code: 'export const f = (p: Promise<number>) => p.catch(fallbackToCachedValue);',
+    },
+    {
+      name: 'catch が意味のある値を返すのは許可される',
+      filename,
+      code: 'export const f = (p: Promise<readonly number[]>) => p.catch(() => []);',
+    },
+    {
+      name: 'unwrapOr という名前のプロパティを持つオブジェクトリテラル定義は対象外',
+      filename,
+      code: 'export const fake = { unwrapOr: () => 1 };',
+    },
+    {
+      name: 'テストファイル (*.test.ts) は対象外',
+      filename: '/repo/packages/runtime/src/invoice.test.ts',
+      code: 'r.unwrapOr(0); r.match((v) => v, () => {}); p.catch(() => {});',
+    },
+    {
+      name: 'テストファイル (*.spec.tsx) は対象外',
+      filename: '/repo/apps/web/src/features/invoice/View.spec.tsx',
+      code: `${neverthrowImport}r.orElse(() => ok(1));`,
+    },
+  ],
+  invalid: [
+    {
+      name: 'unwrapOr の呼び出しは禁止',
+      filename,
+      code: 'export const port = (r: R) => r.unwrapOr(3000);',
+      errors: [{ messageId: 'noUnwrapOr' }],
+    },
+    {
+      name: 'ブラケット記法の unwrapOr は禁止',
+      filename,
+      code: "export const port = (r: R) => r['unwrapOr'](3000);",
+      errors: [{ messageId: 'noUnwrapOr' }],
+    },
+    {
+      name: 'テンプレートリテラルのブラケット記法の unwrapOr は禁止',
+      filename,
+      code: 'export const port = (r: R) => r[`unwrapOr`](3000);',
+      errors: [{ messageId: 'noUnwrapOr' }],
+    },
+    {
+      name: 'オプショナルチェーンの unwrapOr は禁止',
+      filename,
+      code: 'export const port = (r?: R) => r?.unwrapOr(3000);',
+      errors: [{ messageId: 'noUnwrapOr' }],
+    },
+    {
+      name: 'unwrapOr を変数へ取り出す別名化は禁止',
+      filename,
+      code: 'export const port = (r: R) => { const fallback = r.unwrapOr; return fallback.call(r, 3000); };',
+      errors: [{ messageId: 'noUnwrapOr' }],
+    },
+    {
+      name: 'unwrapOr の分割代入は禁止',
+      filename,
+      code: 'export const port = (r: R) => { const { unwrapOr } = r; const { unwrapOr: or } = r; return [unwrapOr, or]; };',
+      errors: [{ messageId: 'noUnwrapOr' }, { messageId: 'noUnwrapOr' }],
+    },
+    {
+      name: '文字列キーでの unwrapOr の分割代入は禁止',
+      filename,
+      code: "export const port = (r: R) => { const { 'unwrapOr': or } = r; return or; };",
+      errors: [{ messageId: 'noUnwrapOr' }],
+    },
+    {
+      name: '0 引数の orElse で ok を返す (式本体) のは禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse(() => ok(0));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '0 引数の orElse で okAsync を返す (式本体) のは禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse(() => okAsync(''));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '0 引数の orElse で ok を返す (ブロック本体) のは禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse(() => { return ok(0); });`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '条件分岐の中で ok を返す 0 引数の orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R, flag: boolean) => r.orElse(() => { if (flag) { return ok(0); } return okAsync(1); });`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'エラー引数を _e として受け取るが使わない orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((_e) => ok(0));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'エラー引数を受け取るが参照しない orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse((e) => ok(0));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'エラー引数を受け取るが関数式で参照しない orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse(function (e) { return okAsync(0); });`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '0 引数の orElse で条件式の両分岐が ok / okAsync なのも禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R, flag: boolean) => r.orElse(() => (flag ? ok(0) : okAsync(1)));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '0 引数の orElse で条件式の片方の分岐だけが ok なのも禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R, flag: boolean) => r.orElse(() => (flag ? ok(0) : err(newUnavailableError())));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'function 式の 0 引数 orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r: R) => r.orElse(function () { return okAsync(0); });`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '別名 import した ok / okAsync を返す 0 引数 orElse も禁止',
+      filename,
+      code: "import { ok as succeed, okAsync as succeedAsync } from 'neverthrow'; export const f = (r: R) => [r.orElse(() => succeed(0)), r.orElse(() => succeedAsync(0))];",
+      errors: [{ messageId: 'noSilentOrElse' }, { messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '名前空間 import の neverthrow.ok / neverthrow.okAsync を返す 0 引数 orElse も禁止',
+      filename,
+      code: "import * as neverthrow from 'neverthrow'; export const f = (r: R) => [r.orElse(() => neverthrow.ok(0)), r.orElse(() => neverthrow['okAsync'](0))];",
+      errors: [{ messageId: 'noSilentOrElse' }, { messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'require した neverthrow の ok を返す 0 引数 orElse も禁止',
+      filename: '/repo/packages/cli/scripts/build.cjs',
+      code: "const { ok } = require('neverthrow'); const nt = require('neverthrow'); module.exports = (r) => [r.orElse(() => ok(0)), r.orElse(() => nt.okAsync(0))];",
+      errors: [{ messageId: 'noSilentOrElse' }, { messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'ブラケット記法・オプショナルチェーンの orElse も禁止',
+      filename,
+      code: `${neverthrowImport}export const f = (r?: R) => [r?.orElse(() => ok(0)), r?.['orElse'](() => ok(0))];`,
+      errors: [{ messageId: 'noSilentOrElse' }, { messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'match の onErr が空ブロックなのは禁止',
+      filename,
+      code: 'r.match((v) => use(v), () => {}); r.match((v) => use(v), (e) => {});',
+      errors: [{ messageId: 'noEmptyMatchErr' }, { messageId: 'noEmptyMatchErr' }],
+    },
+    {
+      name: 'match の onErr が return; / return undefined; だけなのは禁止',
+      filename,
+      code: 'r.match((v) => use(v), () => { return; }); r.match((v) => use(v), () => { return undefined; });',
+      errors: [{ messageId: 'noEmptyMatchErr' }, { messageId: 'noEmptyMatchErr' }],
+    },
+    {
+      name: 'match の onErr が undefined / void 0 を返すだけなのは禁止',
+      filename,
+      code: 'r.match((v) => v, () => undefined); r.match((v) => v, (e) => undefined); r.match((v) => v, () => void 0);',
+      errors: [
+        { messageId: 'noEmptyMatchErr' },
+        { messageId: 'noEmptyMatchErr' },
+        { messageId: 'noEmptyMatchErr' },
+      ],
+    },
+    {
+      name: 'function 式・ブラケット記法・オプショナルチェーンの空 match も禁止',
+      filename,
+      code: "r['match']((v) => v, function () {}); r?.match((v) => v, () => {});",
+      errors: [{ messageId: 'noEmptyMatchErr' }, { messageId: 'noEmptyMatchErr' }],
+    },
+    {
+      name: 'catch で空ブロックを渡すのは禁止',
+      filename,
+      code: 'p.catch(() => {}); p.catch((e) => {}); p.catch(function () {});',
+      errors: [
+        { messageId: 'noEmptyCatch' },
+        { messageId: 'noEmptyCatch' },
+        { messageId: 'noEmptyCatch' },
+      ],
+    },
+    {
+      name: 'catch で undefined / void 0 / null / {} を返すのは禁止',
+      filename,
+      code: 'p.catch(() => undefined); p.catch(() => void 0); p.catch(() => null); p.catch(() => ({}));',
+      errors: [
+        { messageId: 'noEmptyCatch' },
+        { messageId: 'noEmptyCatch' },
+        { messageId: 'noEmptyCatch' },
+        { messageId: 'noEmptyCatch' },
+      ],
+    },
+    {
+      name: 'catch で return; / return undefined; / return null; / return {}; だけのブロックは禁止',
+      filename,
+      code: 'p.catch(() => { return; }); p.catch(() => { return undefined; }); p.catch(() => { return null; }); p.catch(() => { return {}; });',
+      errors: [
+        { messageId: 'noEmptyCatch' },
+        { messageId: 'noEmptyCatch' },
+        { messageId: 'noEmptyCatch' },
+        { messageId: 'noEmptyCatch' },
+      ],
+    },
+    {
+      name: 'ブラケット記法・オプショナルチェーンの空 catch も禁止',
+      filename,
+      code: "p['catch'](() => {}); p?.catch(() => undefined);",
+      errors: [{ messageId: 'noEmptyCatch' }, { messageId: 'noEmptyCatch' }],
+    },
+    {
+      name: '.js / .mjs ファイルでも禁止される',
+      filename: '/repo/packages/cli/scripts/run.mjs',
+      code: 'p.catch(() => {}); r.unwrapOr(0);',
+      errors: [{ messageId: 'noEmptyCatch' }, { messageId: 'noUnwrapOr' }],
+    },
+    {
+      name: 'テストに似た名前でも .test. / .spec. でないファイルは対象',
+      filename: '/repo/packages/runtime/src/test-helpers.ts',
+      code: 'r.unwrapOr(0);',
+      errors: [{ messageId: 'noUnwrapOr' }],
+    },
+  ],
+});
