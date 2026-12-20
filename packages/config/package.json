@@ -13,6 +13,10 @@
       "types": "./presets/eslint.config.d.mts",
       "import": "./presets/eslint.config.mjs"
     },
+    "./eslint-arch": {
+      "types": "./presets/architecture-eslint.d.mts",
+      "import": "./presets/architecture-eslint.mjs"
+    },
     "./depcruise": "./presets/dependency-cruiser.cjs",
     "./ls-lint.yaml": "./presets/ls-lint.yaml"
   },
