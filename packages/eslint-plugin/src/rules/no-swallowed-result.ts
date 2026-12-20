@@ -8,13 +8,27 @@ const NEVERTHROW_MODULE = 'neverthrow';
 
 const OK_FACTORIES: ReadonlySet<string> = new Set(['ok', 'okAsync']);
 
+const unwrapExpression = (node: TSESTree.Node): TSESTree.Node =>
+  node.type === AST_NODE_TYPES.ChainExpression ||
+  node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
+  node.type === AST_NODE_TYPES.TSNonNullExpression ||
+  node.type === AST_NODE_TYPES.TSAsExpression ||
+  node.type === AST_NODE_TYPES.TSTypeAssertion
+    ? unwrapExpression(node.expression)
+    : node;
+
 const readFunctionArgument = (
   node: TSESTree.Node | undefined,
-): TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression | null =>
-  node?.type === AST_NODE_TYPES.ArrowFunctionExpression ||
-  node?.type === AST_NODE_TYPES.FunctionExpression
-    ? node
+): TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression | null => {
+  if (node === undefined) {
+    return null;
+  }
+  const target = unwrapExpression(node);
+  return target.type === AST_NODE_TYPES.ArrowFunctionExpression ||
+    target.type === AST_NODE_TYPES.FunctionExpression
+    ? target
     : null;
+};
 
 const readCalleeMethodName = (call: TSESTree.CallExpression): string | null =>
   call.callee.type === AST_NODE_TYPES.MemberExpression ? readMemberPropertyName(call.callee) : null;
@@ -83,13 +97,6 @@ const isNeverthrowNamespaceDefinition = (definition: TSESLint.Scope.Definition):
     isRequireOfNeverthrow(node.init)
   );
 };
-
-const unwrapExpression = (node: TSESTree.Node): TSESTree.Node =>
-  node.type === AST_NODE_TYPES.ChainExpression ||
-  node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-  node.type === AST_NODE_TYPES.TSNonNullExpression
-    ? unwrapExpression(node.expression)
-    : node;
 
 const isUndefinedIdentifier = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean =>
   node.type === AST_NODE_TYPES.Identifier &&
@@ -198,13 +205,118 @@ const isOkFactoryCallee = (callee: TSESTree.Node, scope: TSESLint.Scope.Scope): 
 const isParameterVariable = (variable: TSESLint.Scope.Variable): boolean =>
   variable.defs.some((definition) => definition.type === TSESLint.Scope.DefinitionType.Parameter);
 
+const readFirstParamVariable = (
+  handler: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): TSESLint.Scope.Variable | null => {
+  const firstParam = handler.params[0];
+  if (firstParam?.type !== AST_NODE_TYPES.Identifier) {
+    return null;
+  }
+  return (
+    sourceCode
+      .getDeclaredVariables(handler)
+      .find(
+        (variable) => isParameterVariable(variable) && variable.identifiers.includes(firstParam),
+      ) ?? null
+  );
+};
+
+const isReferenceToVariable = (node: TSESTree.Node, variable: TSESLint.Scope.Variable): boolean => {
+  const target = unwrapExpression(node);
+  return (
+    target.type === AST_NODE_TYPES.Identifier &&
+    variable.references.some((reference) => reference.identifier === target)
+  );
+};
+
+const isIdentityHandler = (
+  handler: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean => {
+  const paramVariable = readFirstParamVariable(handler, sourceCode);
+  if (paramVariable === null) {
+    return false;
+  }
+  if (handler.body.type !== AST_NODE_TYPES.BlockStatement) {
+    return isReferenceToVariable(handler.body, paramVariable);
+  }
+  const statements = handler.body.body;
+  const [only] = statements;
+  return (
+    statements.length === 1 &&
+    only?.type === AST_NODE_TYPES.ReturnStatement &&
+    only.argument !== null &&
+    isReferenceToVariable(only.argument, paramVariable)
+  );
+};
+
+const isSameIdentifierArgument = (
+  firstArg: TSESTree.Node | undefined,
+  secondArg: TSESTree.Node | undefined,
+  scope: TSESLint.Scope.Scope,
+): boolean => {
+  if (firstArg === undefined || secondArg === undefined) {
+    return false;
+  }
+  const left = unwrapExpression(firstArg);
+  const right = unwrapExpression(secondArg);
+  if (left.type !== AST_NODE_TYPES.Identifier || right.type !== AST_NODE_TYPES.Identifier) {
+    return false;
+  }
+  const leftVar = ASTUtils.findVariable(scope, left);
+  const rightVar = ASTUtils.findVariable(scope, right);
+  if (leftVar !== null || rightVar !== null) {
+    return leftVar === rightVar;
+  }
+  return left.name === right.name;
+};
+
+const RESULT_BRANCH_METHODS: ReadonlyMap<string, boolean> = new Map([
+  ['isOk', true],
+  ['isErr', false],
+]);
+
+const readResultBranchCheck = (
+  test: TSESTree.Node,
+): { readonly receiver: TSESTree.Node; readonly okFirst: boolean } | null => {
+  const target = unwrapExpression(test);
+  if (target.type === AST_NODE_TYPES.UnaryExpression && target.operator === '!') {
+    const inner = readResultBranchCheck(target.argument);
+    return inner === null ? null : { receiver: inner.receiver, okFirst: !inner.okFirst };
+  }
+  if (target.type !== AST_NODE_TYPES.CallExpression || target.arguments.length > 0) {
+    return null;
+  }
+  const callee = unwrapExpression(target.callee);
+  if (callee.type !== AST_NODE_TYPES.MemberExpression) {
+    return null;
+  }
+  const okFirst = RESULT_BRANCH_METHODS.get(readMemberPropertyName(callee) ?? '');
+  return okFirst === undefined ? null : { receiver: callee.object, okFirst };
+};
+
+const isResultPropertyOf = (
+  node: TSESTree.Node,
+  propertyName: string,
+  receiver: TSESTree.Node,
+  scope: TSESLint.Scope.Scope,
+): boolean => {
+  const target = unwrapExpression(node);
+  return (
+    target.type === AST_NODE_TYPES.MemberExpression &&
+    readMemberPropertyName(target) === propertyName &&
+    isSameIdentifierArgument(target.object, receiver, scope)
+  );
+};
+
 export const noSwallowedResultRule = createRule({
   name: 'no-swallowed-result',
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Disallow silently swallowing Result / Promise failures with unwrapOr, orElse(() => ok(...)) that ignores the error, empty match onErr and empty catch handlers',
+        'Disallow silently swallowing Result / Promise failures with unwrapOr, silent or identity orElse(() => ok(...)) / orElse((e) => ok(e)) / orElse(ok), empty or identity match onErr, identity isOk() ? value : error ternaries, and empty catch handlers',
     },
     schema: [],
     messages: {
@@ -212,8 +324,12 @@ export const noSwallowedResultRule = createRule({
         'Result の unwrapOr(...) は失敗の理由を捨てて既定値に置き換えるため禁止です。失敗はバグや設定ミスの兆候であり、握りつぶすと原因が追えなくなります。match / mapErr でドメインエラーとして明示的に扱うか、業務仕様としての既定値なら名前付きのフォールバック関数に切り出してテストしてください。',
       noSilentOrElse:
         'エラー引数を受け取らない、または受け取っても使わない orElse(() => ok(...)) / orElse((_e) => ok(...)) は、どんな失敗でも成功として握りつぶすため禁止です。失敗の種類を見て回復すべきものだけ ok に変換し、それ以外は err のまま返してください。業務仕様としての既定値なら、エラーを受け取る名前付きのフォールバック関数に切り出してテストしてください。',
+      noIdentityOrElse:
+        'orElse((e) => ok(e)) / orElse((e) => okAsync(e)) は失敗値をそのまま成功値へ包み直してエラーを握りつぶすため禁止です。回復可能なエラーのみ分岐して有効なフォールバック値へ変換し、それ以外は err のまま返してください。',
       noEmptyMatchErr:
         'match(onOk, onErr) の onErr が空のため、Result の失敗が何も起きなかったかのように握りつぶされます。失敗はバグや外部障害の兆候です。onErr でドメインエラーを記録・通知・変換するか、業務仕様としての挙動なら名前付きの関数に切り出してテストしてください。',
+      noIdentityMatchErr:
+        'match(onOk, onErr) の onErr がエラー引数をそのまま返す恒等関数 (e) => e や onOk と同じハンドラの使い回しになっているため、成功値と失敗値の区別が失われます。onErr でドメインエラーを記録・通知・変換するか、業務仕様としての挙動なら名前付きの関数に切り出してテストしてください。',
       noEmptyCatch:
         '.catch(...) で何もしない・undefined / null / {} を返すハンドラは、Promise の失敗を握りつぶしてバグを隠すため禁止です。ResultAsync.fromPromise(promise, newXxxError) で明示的なドメインエラーへ変換するか、業務仕様としての既定値なら名前付きのフォールバック関数に切り出してテストしてください。',
     },
@@ -234,6 +350,27 @@ export const noSwallowedResultRule = createRule({
       );
     };
 
+    const isIdentityOkFactoryCall = (
+      node: TSESTree.Node,
+      errorParam: TSESLint.Scope.Variable,
+    ): boolean => {
+      const target = unwrapExpression(node);
+      if (target.type === AST_NODE_TYPES.ConditionalExpression) {
+        return (
+          isIdentityOkFactoryCall(target.consequent, errorParam) ||
+          isIdentityOkFactoryCall(target.alternate, errorParam)
+        );
+      }
+      if (
+        target.type !== AST_NODE_TYPES.CallExpression ||
+        !isOkFactoryCallee(target.callee, context.sourceCode.getScope(target))
+      ) {
+        return false;
+      }
+      const firstArgument = target.arguments[0];
+      return firstArgument !== undefined && isReferenceToVariable(firstArgument, errorParam);
+    };
+
     const ignoresError = (
       callback: TSESTree.ArrowFunctionExpression | TSESTree.FunctionExpression,
     ): boolean =>
@@ -244,22 +381,55 @@ export const noSwallowedResultRule = createRule({
         .some((variable) => variable.references.some((reference) => reference.isRead()));
 
     const checkOrElse = (call: TSESTree.CallExpression): void => {
-      const callback = readFunctionArgument(call.arguments[0]);
-      if (callback === null || !ignoresError(callback)) {
+      const firstArg = call.arguments[0];
+      if (
+        firstArg !== undefined &&
+        firstArg.type !== AST_NODE_TYPES.SpreadElement &&
+        isOkFactoryCallee(firstArg, context.sourceCode.getScope(call))
+      ) {
+        context.report({ node: call, messageId: 'noIdentityOrElse' });
         return;
       }
-      if (readFunctionResults(callback).some(isOkFactoryCall)) {
-        context.report({ node: call, messageId: 'noSilentOrElse' });
+      const callback = readFunctionArgument(firstArg);
+      if (callback === null) {
+        return;
+      }
+      const results = readFunctionResults(callback);
+      if (ignoresError(callback)) {
+        if (results.some(isOkFactoryCall)) {
+          context.report({ node: call, messageId: 'noSilentOrElse' });
+        }
+        return;
+      }
+      const errorParam = readFirstParamVariable(callback, context.sourceCode);
+      if (
+        errorParam !== null &&
+        results.some((result) => isIdentityOkFactoryCall(result, errorParam))
+      ) {
+        context.report({ node: call, messageId: 'noIdentityOrElse' });
       }
     };
 
     const checkMatch = (call: TSESTree.CallExpression): void => {
-      const onErr = readFunctionArgument(call.arguments[1]);
+      const secondArg = call.arguments[1];
+      if (secondArg === undefined) {
+        return;
+      }
+      const onErr = readFunctionArgument(secondArg);
+      if (onErr !== null) {
+        if (isEmptyHandler(onErr, context.sourceCode.getScope(onErr), isUndefinedValue)) {
+          context.report({ node: onErr, messageId: 'noEmptyMatchErr' });
+          return;
+        }
+        if (isIdentityHandler(onErr, context.sourceCode)) {
+          context.report({ node: onErr, messageId: 'noIdentityMatchErr' });
+        }
+        return;
+      }
       if (
-        onErr !== null &&
-        isEmptyHandler(onErr, context.sourceCode.getScope(onErr), isUndefinedValue)
+        isSameIdentifierArgument(call.arguments[0], secondArg, context.sourceCode.getScope(call))
       ) {
-        context.report({ node: onErr, messageId: 'noEmptyMatchErr' });
+        context.report({ node: secondArg, messageId: 'noIdentityMatchErr' });
       }
     };
 
@@ -273,7 +443,27 @@ export const noSwallowedResultRule = createRule({
       }
     };
 
+    const checkIdentityConditional = (node: TSESTree.ConditionalExpression): void => {
+      const check = readResultBranchCheck(node.test);
+      if (check === null) {
+        return;
+      }
+      const [okBranch, errBranch] = check.okFirst
+        ? [node.consequent, node.alternate]
+        : [node.alternate, node.consequent];
+      const scope = context.sourceCode.getScope(node);
+      if (
+        isResultPropertyOf(okBranch, 'value', check.receiver, scope) &&
+        isResultPropertyOf(errBranch, 'error', check.receiver, scope)
+      ) {
+        context.report({ node, messageId: 'noIdentityMatchErr' });
+      }
+    };
+
     return {
+      ConditionalExpression(node) {
+        checkIdentityConditional(node);
+      },
       MemberExpression(node) {
         if (readMemberPropertyName(node) === 'unwrapOr') {
           context.report({ node, messageId: 'noUnwrapOr' });

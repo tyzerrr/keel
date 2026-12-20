@@ -29,7 +29,7 @@
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
 | ERR-01 | `throw` / `try` / `Promise.reject` / reject し得る生 `Promise` をそのまま返す関数 | 失敗の可能性が戻り値の型に現れず、呼び出し側にエラーハンドリングを強制できない | `functional/no-throw-statements` ほか。非同期処理は `ResultAsync` に統一する |
-| ERR-02 | エラーの握りつぶし（安易な `unwrapOr(デフォルト値)`、`orElse(() => ok(...))`、`match` の err 側が空実装、`.catch(() => undefined)`） | 本来異常であるはずの失敗が正常値に化けたまま後続処理へ進んでしまう | 新ルール候補：`@keel/no-swallowed-result`。フォールバック値が業務仕様なら名前付き関数に切り出してテストで固定する |
+| ERR-02 | エラーの握りつぶし（安易な `unwrapOr(デフォルト値)`、`orElse(() => ok(...))`、`match` の err 側が空実装、`.catch(() => undefined)`） | 本来異常であるはずの失敗が正常値に化けたまま後続処理へ進んでしまう | `@keel/no-swallowed-result`（`unwrapOr`・silent / identity `orElse`（point-free の `orElse(ok)` を含む）・空 / 恒等 `match`・`isOk()` / `isErr()` の恒等三項・空 `.catch` を検出済み）。恒等関数を変数に入れてから渡す形など、データフローを追わないと分からない握りつぶしは検出できないため、引き続きレビューで確認する。フォールバック値が業務仕様なら名前付き関数に切り出してテストで固定する |
 | ERR-03 | 戻り値の `Result` の放置 / `await` されない `Promise` | 発生したエラーが誰にも検知されず黙殺される | `no-floating-promises`、`neverthrow/must-use-result` 相当（型情報を使う Lint） |
 | ERR-04 | エラー型が素の `string` / `Error` / `unknown`、または判別用の `kind` を持たないオブジェクト | 呼び出し側がエラー種別ごとに型安全に分岐できない | `AppError` の判別可能なユニオン型に限定し、`Result<T, E>` の `E` を型で制約する |
 | ERR-05 | `fromPromise` / `fromThrowable` のエラー変換での型キャスト（`(e) => e as DbError`） | 実行時に捕捉される例外の実体は任意の値（`unknown`）であり、想定外の値が来ると壊れる | エラー変換時は Zod でパースし、想定外の形式なら `Internal` エラーへ落とす |
