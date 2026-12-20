@@ -167,7 +167,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
     expect(goodTsResults.flatMap((result) => result.messages)).toEqual([]);
 
     const goodTsxCode =
-      'export const InvoiceBadge = ({ label }: { readonly label: unknown }) => <span data-testid="invoice-badge">{String(label)}</span>;\n';
+      'export const InvoiceBadge = ({ label }: { readonly label: unknown }) => <span data-testid="invoice.badge">{String(label)}</span>;\n';
     const goodTsxResults = await eslint.lintText(goodTsxCode, {
       filePath: '/repo/apps/web/src/features/invoice/components/invoice-badge.tsx',
     });
@@ -1190,6 +1190,124 @@ describe('アーキテクチャ・Lint プリセット', () => {
       [WEB, 'export const write = (stream: { readonly write: (s: string) => void }) => stream.write("x");\n'],
     ])('%s で DOM XSS シンクではないコードは許可する: %s', async (filePath, code) => {
       expect(await ruleIdsAt(code, filePath)).not.toContain('no-restricted-syntax');
+    });
+
+    const TEST_ID_MESSAGE = 'data-testid は Feature Map と E2E の静的解析のため';
+    const API_ERROR_MESSAGE = '画面側で ApiError を手組みしないでください';
+    const WEB_API_CLIENT_TSX = 'apps/web/src/shared/api-client.tsx';
+    const WEB_QA_AUTH_TSX = 'apps/web/src/shared/qa-auth.tsx';
+    const WEB_TSX_TEST = 'apps/web/src/features/invoice/components/InvoiceView.test.tsx';
+    const UI_TSX = 'packages/ui/src/button.tsx';
+    const UI_API_ERROR = 'packages/ui/src/api-error.ts';
+
+    const countSyntaxMessageAt = async (
+      code: string,
+      filePath: string,
+      messagePrefix: string,
+    ): Promise<number> =>
+      (await lintAt(code, filePath)).filter(
+        (m) => m.ruleId === 'no-restricted-syntax' && m.message.startsWith(messagePrefix),
+      ).length;
+
+    it.each([
+      'export const View = ({ id }: { readonly id: string }) => <div data-testid={id} />;\n',
+      "export const View = () => <div data-testid={'shell.nav-home'} />;\n",
+      'export const View = ({ name }: { readonly name: string }) => <div data-testid={`shell.${name}`} />;\n',
+      'export const View = () => <div data-testid="shellnav" />;\n',
+      'export const View = () => <div data-testid="shell. nav" />;\n',
+      'export const View = () => <div data-testid=".shell" />;\n',
+      'export const View = () => <div data-testid="shell." />;\n',
+      'export const View = () => <div data-testid="" />;\n',
+      'export const View = () => <div data-testid />;\n',
+      'export const View = ({ id }: { readonly id: string }) => <div data-testId={id} />;\n',
+      "export const View = ({ id }: { readonly id: string }) => <div {...{ 'data-testid': id }} />;\n",
+      "export const View = ({ id }: { readonly id: string }) => <div {...({ 'data-testid': id } satisfies Record<string, string>)} />;\n",
+      "export const View = ({ id }: { readonly id: string }) => <div {...({ 'data-testid': id } as const)} />;\n",
+      "export const View = ({ id }: { readonly id: string }) => <div {...{ ...{ 'data-testid': id } }} />;\n",
+      "export const View = ({ id }: { readonly id: string }) => <div {...{ ...({ 'data-testid': id } satisfies Record<string, string>) }} />;\n",
+      "export const View = ({ id }: { readonly id: string }) => <div {...{ ...{ ...{ 'data-testid': id } } }} />;\n",
+    ])('apps/web/src で静的なドット区切り以外の data-testid を禁止する: %s', async (code) => {
+      expect(await countSyntaxMessageAt(code, WEB_TSX, TEST_ID_MESSAGE)).toBe(1);
+      expect(await countSyntaxMessageAt(code, WEB_API_CLIENT_TSX, TEST_ID_MESSAGE)).toBe(1);
+      expect(await countSyntaxMessageAt(code, WEB_QA_AUTH_TSX, TEST_ID_MESSAGE)).toBe(1);
+    });
+
+    it.each([
+      [WEB_TSX, 'export const View = () => <div data-testid="shell.nav-home" />;\n'],
+      [WEB_TSX, 'export const View = () => <div data-testid="invoice.list.row-1" />;\n'],
+      [WEB_TSX, "export const attrs = (id: string) => ({ 'data-testid': id });\n"],
+      [WEB_TSX, 'export const View = (props: Readonly<Record<string, unknown>>) => <div {...props} />;\n'],
+      [WEB_TSX, "export const View = ({ id }: { readonly id: string }) => <div {...{ child: { 'data-testid': id } }} />;\n"],
+      [WEB_TSX_TEST, 'export const View = ({ id }: { readonly id: string }) => <div data-testid={id} />;\n'],
+      [UI_TSX, 'export const View = ({ id }: { readonly id: string }) => <div data-testid={id} />;\n'],
+    ])('%s で許可された data-testid は通す: %s', async (filePath, code) => {
+      expect(await countSyntaxMessageAt(code, filePath, TEST_ID_MESSAGE)).toBe(0);
+    });
+
+    it.each([
+      "export const e = { kind: 'NetworkError' };\n",
+      "export const e = { kind: 'NetworkError' as const };\n",
+      "export const e = { kind: 'NetworkError' satisfies string };\n",
+      "export const e = { 'kind': 'NetworkError' };\n",
+      "export const e = { ['kind']: 'NetworkError' };\n",
+      'export const e = { kind: `NetworkError` };\n',
+      "export const e = { kind: `NetworkError` satisfies 'NetworkError' };\n",
+      'export const e = { kind: `NetworkError` as const };\n',
+      "export const e = (status: number) => ({ kind: 'UnexpectedResponse', status });\n",
+      "export const e = (cause: unknown) => ({ kind: 'UnexpectedResponse' as const, cause });\n",
+      "export const e = (code: string, message: string) => ({ kind: 'ApiError', status: 400, code, message, fieldErrors: [], retryable: false });\n",
+      "export const e = (message: string) => ({ 'kind': 'ApiError', 'message': message });\n",
+      "export const e = (message: string) => ({ kind: 'ApiError', ['message']: message });\n",
+      "export const e = (base: object) => ({ kind: 'ApiError', ...base });\n",
+    ])('apps/web/src の画面コードで ApiError の手組みを禁止する: %s', async (code) => {
+      expect(await countSyntaxMessageAt(code, WEB, API_ERROR_MESSAGE)).toBe(1);
+      expect(await countSyntaxMessageAt(code, WEB_TYPE, API_ERROR_MESSAGE)).toBe(1);
+      expect(await countSyntaxMessageAt(code, WEB_QA_AUTH, API_ERROR_MESSAGE)).toBe(1);
+      expect(await countSyntaxMessageAt(`${code}export const View = () => <div />;\n`, WEB_TSX, API_ERROR_MESSAGE)).toBe(1);
+    });
+
+    it.each([WEB_API_CLIENT, WEB_API_CLIENT_TEST, WEB_FEATURE_TEST, UI_API_ERROR])(
+      '%s では ApiError の組み立てを許可する',
+      async (filePath) => {
+        const code = [
+          "export const a = { kind: 'NetworkError' };",
+          "export const b = (status: number) => ({ kind: 'UnexpectedResponse', status });",
+          "export const c = (message: string) => ({ kind: 'ApiError', status: 400, message });",
+          '',
+        ].join('\n');
+
+        expect(await countSyntaxMessageAt(code, filePath, API_ERROR_MESSAGE)).toBe(0);
+      },
+    );
+
+    it.each([
+      "export const e = { kind: 'ApiError' };\n",
+      "export const e = { kind: 'invoice', status: 'draft' };\n",
+      "export const e = (message: string) => ({ type: 'NetworkError', message });\n",
+      "const kind = 'type';\nexport const e = { [kind]: 'NetworkError' };\n",
+      "const message = 'label';\nexport const e = { kind: 'ApiError', [message]: 'hello' };\n",
+      'export const e = (suffix: string) => ({ kind: `NetworkError${suffix}Event` });\n',
+      "export const isNetwork = (error: { readonly kind: string }) => error.kind === 'NetworkError';\n",
+    ])('apps/web/src で ApiError を組み立てていないオブジェクトは許可する: %s', async (code) => {
+      expect(await countSyntaxMessageAt(code, WEB, API_ERROR_MESSAGE)).toBe(0);
+    });
+
+    it('apps/web/src の新ルール追加後も既存の no-restricted-syntax を維持する', async () => {
+      const qaLiteral = "export const h = 'x-keel-tenant-id';\n";
+      const unbranded = 'export type Row = { readonly id: string };\n';
+      const javascriptUrl = "export const href = 'javascript:alert(1)';\n";
+      const generator = 'export function* gen() { yield 1; }\n';
+
+      expect(await ruleIdsAt(qaLiteral, WEB)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(qaLiteral, WEB_API_CLIENT)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(qaLiteral, WEB_QA_AUTH)).not.toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(qaLiteral, WEB_QA_AUTH_TYPE)).not.toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(unbranded, WEB_TYPE)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(unbranded, WEB_QA_AUTH_TYPE)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(javascriptUrl, WEB_API_CLIENT)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(javascriptUrl, WEB_QA_AUTH)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(generator, WEB)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(generator, WEB_API_CLIENT)).toContain('no-restricted-syntax');
     });
 
     it('packages/shared 配下の型ファイル・通常ファイル双方で z.any() と .passthrough() を禁止する', async () => {
