@@ -8,10 +8,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./http-error": {
+      "types": "./dist/http-error.type.d.ts",
+      "import": "./dist/http-error.type.js"
+    },
+    "./pagination": {
+      "types": "./dist/pagination.browser.d.ts",
+      "import": "./dist/pagination.browser.js"
     }
   },
   "scripts": {
-    "build": "tsdown src/index.ts --format esm --out-dir dist --clean && tsc --emitDeclarationOnly",
+    "build": "tsdown src/index.ts src/http-error.type.ts src/pagination.browser.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
