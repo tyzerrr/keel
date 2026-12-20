@@ -1,33 +1,47 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
+  type InternalError,
+  type InvalidArgumentError,
   newInternalError,
   newInvalidArgumentError,
   validate,
-  type InternalError,
-  type InvalidArgumentError,
 } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
-import { extractApiEndpoints } from './featuremap-api.js';
-import { newTsProject } from './featuremap-ast.js';
-import { extractRouteEntries } from './featuremap-routes.js';
 import {
-  FeatureMapSchema,
-  KeelProjectConfigSchema,
-  RoleNameSchema,
+  type ExtractedFeatureSources,
   type ExtractedRouteEntry,
   type ExtractedSources,
   type FeatureApiEndpoint,
   type FeatureEntry,
   type FeatureMap,
+  type FeatureMapCheckReason,
+  type FeatureMapCheckReport,
+  FeatureMapCheckReportSchema,
+  type FeatureMapDiagnostics,
+  FeatureMapSchema,
+  type FeatureMissingSeedScenarioDiagnostic,
+  KeelProjectConfigSchema,
   type RoleName,
+  RoleNameSchema,
+  type SeedScenario,
+  type SeedScenarioRegistryScan,
 } from './featuremap.type.js';
+import {
+  extractApiEndpointsWithDiagnostics,
+  extractSeedScenarioRegistry,
+} from './featuremap-api.js';
+import { newTsProject } from './featuremap-ast.js';
+import { extractRoutesWithDiagnostics } from './featuremap-routes.js';
 
 const DEFAULT_ROLES: readonly RoleName[] = [
   RoleNameSchema.parse('admin'),
   RoleNameSchema.parse('accounting'),
   RoleNameSchema.parse('viewer'),
 ];
+
+const FEATURE_MAP_FILE = 'featuremap.json';
 
 const readUtf8File = Result.fromThrowable(
   (filePath: string): string => readFileSync(filePath, 'utf8'),
@@ -129,20 +143,25 @@ const newRoleViolationMessages = (
   ];
 };
 
-const validateRoleInvariants = (
+const validateRoleInvariants = <T extends ExtractedSources>(
   roles: readonly RoleName[],
-  sources: ExtractedSources,
-): Result<ExtractedSources, InvalidArgumentError> => {
+  sources: T,
+): Result<T, InvalidArgumentError> => {
   const [firstViolation] = newRoleViolationMessages(roles, sources.routeEntries, sources.allApis);
   return firstViolation === undefined ? ok(sources) : err(newInvalidArgumentError(firstViolation));
 };
 
 const runExtraction = Result.fromThrowable(
-  (cwd: string): Result<ExtractedSources, InvalidArgumentError> => {
+  (cwd: string): Result<ExtractedFeatureSources, InvalidArgumentError> => {
     const project = newTsProject();
-    const apiRoot = resolve(cwd, 'apps', 'api');
-    return extractApiEndpoints(project, apiRoot).andThen((allApis) =>
-      extractRouteEntries(project, cwd).map((routeEntries) => ({ allApis, routeEntries })),
+    return extractApiEndpointsWithDiagnostics(project, cwd).andThen((api) =>
+      extractRoutesWithDiagnostics(project, cwd).andThen((routes) =>
+        extractSeedScenarioRegistry(project, cwd).map((seedScenarios) => ({
+          ...api,
+          ...routes,
+          seedScenarios,
+        })),
+      ),
     );
   },
   (cause): InternalError => newInternalError(cause),
@@ -150,8 +169,36 @@ const runExtraction = Result.fromThrowable(
 
 const extractSources = (
   cwd: string,
-): Result<ExtractedSources, InvalidArgumentError | InternalError> =>
+): Result<ExtractedFeatureSources, InvalidArgumentError | InternalError> =>
   runExtraction(cwd).andThen((sources) => sources);
+
+const compareStrings = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
+
+const compareMissingSeedScenarios = (
+  a: FeatureMissingSeedScenarioDiagnostic,
+  b: FeatureMissingSeedScenarioDiagnostic,
+): number =>
+  compareStrings(a.featureId, b.featureId) ||
+  compareStrings(a.seedScenario, b.seedScenario) ||
+  compareStrings(a.sourceFile, b.sourceFile);
+
+const newMissingSeedScenarios = (
+  routeEntries: readonly ExtractedRouteEntry[],
+  scan: SeedScenarioRegistryScan,
+): readonly FeatureMissingSeedScenarioDiagnostic[] => {
+  if (scan.kind === 'absent') {
+    return [];
+  }
+  const registered: ReadonlySet<SeedScenario> = new Set(scan.names);
+  return routeEntries
+    .filter((entry) => !registered.has(entry.seedScenario))
+    .map((entry) => ({
+      featureId: entry.id,
+      seedScenario: entry.seedScenario,
+      sourceFile: entry.sourceFile,
+    }))
+    .toSorted(compareMissingSeedScenarios);
+};
 
 export const extractFeatureMap = (
   cwd: string,
@@ -159,13 +206,96 @@ export const extractFeatureMap = (
   readRolesConfig(cwd).andThen((roles) =>
     extractSources(cwd)
       .andThen((sources) => validateRoleInvariants(roles, sources))
-      .andThen(({ allApis, routeEntries }) => {
+      .andThen(({ allApis, routeEntries, authMissing, unmapped, seedScenarios }) => {
         const features = routeEntries.map((entry) => buildFeatureEntry(entry, roles, allApis));
         return validate(FeatureMapSchema, {
           schemaVersion: 1,
           roles,
           features,
           allApis,
+          diagnostics: {
+            authMissing,
+            missingSeedScenarios: newMissingSeedScenarios(routeEntries, seedScenarios),
+            unmapped,
+          },
         });
       }),
+  );
+
+const parseStoredJson = Result.fromThrowable(
+  (text: string): unknown => JSON.parse(text),
+  (): FeatureMapCheckReason => 'featuremap_invalid_json',
+);
+
+const newPlainJson = Result.fromThrowable(
+  (map: FeatureMap): unknown => JSON.parse(JSON.stringify(map)),
+  (cause): InternalError => newInternalError(cause),
+);
+
+const compareStoredText = (text: string, freshJson: unknown): readonly FeatureMapCheckReason[] =>
+  parseStoredJson(text)
+    .andThen((raw) =>
+      validate(FeatureMapSchema, raw)
+        .map(() => raw)
+        .mapErr((): FeatureMapCheckReason => 'featuremap_schema_invalid'),
+    )
+    .match(
+      (raw): readonly FeatureMapCheckReason[] =>
+        isDeepStrictEqual(raw, freshJson) ? [] : ['featuremap_drifted'],
+      (reason) => [reason],
+    );
+
+const inspectStoredFeatureMap = (
+  cwd: string,
+  fresh: FeatureMap,
+): Result<readonly FeatureMapCheckReason[], InternalError> => {
+  const filePath = join(cwd, FEATURE_MAP_FILE);
+  if (!existsSync(filePath)) {
+    return ok(['featuremap_missing']);
+  }
+  return readUtf8File(filePath).andThen((text) =>
+    newPlainJson(fresh).map((freshJson) => compareStoredText(text, freshJson)),
+  );
+};
+
+const newDiagnosticReasons = (
+  diagnostics: FeatureMapDiagnostics,
+): readonly FeatureMapCheckReason[] => {
+  const reasonByDiagnostic: readonly (readonly [FeatureMapCheckReason, number])[] = [
+    ['auth_missing', diagnostics.authMissing.length],
+    ['missing_seed_scenarios', diagnostics.missingSeedScenarios.length],
+    ['unmapped_routes', diagnostics.unmapped.length],
+  ];
+  return reasonByDiagnostic.flatMap(([reason, count]) => (count > 0 ? [reason] : []));
+};
+
+export const checkFeatureMap = (
+  cwd: string,
+): Result<FeatureMapCheckReport, InvalidArgumentError | InternalError> =>
+  extractFeatureMap(cwd).andThen((fresh) =>
+    inspectStoredFeatureMap(cwd, fresh).andThen((storedReasons) => {
+      const reasons = [...storedReasons, ...newDiagnosticReasons(fresh.diagnostics)];
+      return validate(
+        FeatureMapCheckReportSchema,
+        reasons.length === 0
+          ? {
+              command: 'featuremap',
+              ok: true,
+              exitCode: 0,
+              category: 'ok',
+              drifted: false,
+              diagnostics: fresh.diagnostics,
+              reasons,
+            }
+          : {
+              command: 'featuremap',
+              ok: false,
+              exitCode: 1,
+              category: 'check_failed',
+              drifted: storedReasons.length > 0,
+              diagnostics: fresh.diagnostics,
+              reasons,
+            },
+      );
+    }),
   );

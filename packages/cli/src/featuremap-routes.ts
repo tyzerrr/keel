@@ -1,30 +1,34 @@
 import { existsSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { newInvalidArgumentError, validate, type InvalidArgumentError } from '@keel/runtime';
+import { type InvalidArgumentError, newInvalidArgumentError, validate } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
-import type { z } from 'zod';
 import {
-  Node,
-  SyntaxKind,
   type CallExpression,
   type ExportDeclaration,
   type ImportDeclaration,
   type JsxOpeningElement,
   type JsxSelfClosingElement,
+  Node,
   type Project,
   type SourceFile,
+  SyntaxKind,
 } from 'ts-morph';
+import type { z } from 'zod';
+import {
+  type ExtractedRouteEntry,
+  ExtractedRouteEntrySchema,
+  type FeatureUiElement,
+  FeatureUiElementSchema,
+  type FeatureUnmappedRouteDiagnostic,
+  FeatureUnmappedRouteDiagnosticSchema,
+  type RouteCallOutcome,
+  type RouteExtraction,
+} from './featuremap.type.js';
 import {
   extractStaticString,
   extractStringArray,
   getObjectPropertyInitializer,
 } from './featuremap-ast.js';
-import {
-  ExtractedRouteEntrySchema,
-  FeatureUiElementSchema,
-  type ExtractedRouteEntry,
-  type FeatureUiElement,
-} from './featuremap.type.js';
 
 const MAX_INLINE_LABEL_LENGTH = 60;
 
@@ -216,21 +220,6 @@ const isCreateFileRouteCall = (call: CallExpression): boolean => {
   return Node.isCallExpression(inner) && inner.getExpression().getText() === 'createFileRoute';
 };
 
-const extractAllowedRoles = (
-  node: Node | undefined,
-  relFilePath: string,
-): Result<readonly string[], InvalidArgumentError> => {
-  const roles = extractStringArray(node);
-  return roles !== null && roles.length > 0
-    ? ok(roles)
-    : err(
-        newFileError(
-          relFilePath,
-          'staticData.allowedRoles は空でない文字列リテラル配列で指定してください',
-        ),
-      );
-};
-
 const lazySiblingsOf = (sourceFile: SourceFile): readonly SourceFile[] => {
   const base = resolve(sourceFile.getFilePath()).replace(/\.tsx?$/, '');
   return [`${base}.lazy.tsx`, `${base}.lazy.ts`].flatMap((candidate) => {
@@ -239,20 +228,34 @@ const lazySiblingsOf = (sourceFile: SourceFile): readonly SourceFile[] => {
   });
 };
 
-const extractRouteEntryFromCall = (
+const newUnmappedOutcome = (
+  relFilePath: string,
+  reason: string,
+): Result<RouteCallOutcome, InvalidArgumentError> =>
+  validateInFile(
+    FeatureUnmappedRouteDiagnosticSchema,
+    { sourceFile: relFilePath, reason },
+    relFilePath,
+  ).map((diagnostic): RouteCallOutcome => ({ kind: 'unmapped', diagnostic }));
+
+const ALLOWED_ROLES_REASON =
+  'staticData.allowedRoles は空でない文字列リテラル配列で指定してください';
+
+const extractRouteOutcomeFromCall = (
   call: CallExpression,
   sourceFile: SourceFile,
   cwd: string,
   webSrcRoot: string,
-): Result<ExtractedRouteEntry, InvalidArgumentError> => {
+): Result<RouteCallOutcome, InvalidArgumentError> => {
   const relFilePath = newRelativePath(cwd, sourceFile.getFilePath());
   const inner = call.getExpression();
   const routePath = Node.isCallExpression(inner)
     ? extractStaticString(inner.getArguments()[0])
     : null;
   if (routePath === null) {
-    return err(
-      newFileError(relFilePath, 'createFileRoute のパスは文字列リテラルで指定してください'),
+    return newUnmappedOutcome(
+      relFilePath,
+      'createFileRoute のパスは文字列リテラルで指定してください',
     );
   }
 
@@ -262,11 +265,9 @@ const extractRouteEntryFromCall = (
       ? getObjectPropertyInitializer(configObj, 'staticData')
       : undefined;
   if (!staticDataInit || !Node.isObjectLiteralExpression(staticDataInit)) {
-    return err(
-      newFileError(
-        relFilePath,
-        'createFileRoute の staticData はオブジェクトリテラルで指定してください',
-      ),
+    return newUnmappedOutcome(
+      relFilePath,
+      'createFileRoute の staticData はオブジェクトリテラルで指定してください',
     );
   }
 
@@ -276,20 +277,25 @@ const extractRouteEntryFromCall = (
     getObjectPropertyInitializer(staticDataInit, 'seedScenario'),
   );
   if (featureId === null || title === null || seedScenario === null) {
-    return err(
-      newFileError(
-        relFilePath,
-        'staticData の featureId / title / seedScenario は文字列リテラルで指定してください',
-      ),
+    return newUnmappedOutcome(
+      relFilePath,
+      'staticData の featureId / title / seedScenario は文字列リテラルで指定してください',
     );
   }
 
-  const uiRoots = [sourceFile, ...lazySiblingsOf(sourceFile)];
-  return extractAllowedRoles(
+  const allowedRoles = extractStringArray(
     getObjectPropertyInitializer(staticDataInit, 'allowedRoles'),
-    relFilePath,
-  ).andThen((allowedRoles) =>
-    collectReachableUiElements(uiRoots, webSrcRoot, cwd).andThen((ui) =>
+  );
+  if (allowedRoles === null) {
+    return newUnmappedOutcome(relFilePath, ALLOWED_ROLES_REASON);
+  }
+  if (allowedRoles.length === 0) {
+    return err(newFileError(relFilePath, ALLOWED_ROLES_REASON));
+  }
+
+  const uiRoots = [sourceFile, ...lazySiblingsOf(sourceFile)];
+  return collectReachableUiElements(uiRoots, webSrcRoot, cwd)
+    .andThen((ui) =>
       validateInFile(
         ExtractedRouteEntrySchema,
         {
@@ -303,29 +309,28 @@ const extractRouteEntryFromCall = (
         },
         relFilePath,
       ),
-    ),
-  );
+    )
+    .map((entry): RouteCallOutcome => ({ kind: 'mapped', entry }));
 };
 
-const extractRouteEntriesFromFile = (
+const MISSING_ROUTE_REASON =
+  'createFileRoute(...)({ staticData }) によるルート定義が見つかりません';
+
+const extractRouteOutcomesFromFile = (
   sourceFile: SourceFile,
   cwd: string,
   webSrcRoot: string,
-): Result<readonly ExtractedRouteEntry[], InvalidArgumentError> => {
+): readonly Result<RouteCallOutcome, InvalidArgumentError>[] => {
+  const relFilePath = newRelativePath(cwd, sourceFile.getFilePath());
   const calls = sourceFile
     .getDescendantsOfKind(SyntaxKind.CallExpression)
     .filter((call) => isCreateFileRouteCall(call));
-  if (calls.length === 0) {
-    return err(
-      newFileError(
-        newRelativePath(cwd, sourceFile.getFilePath()),
-        'createFileRoute(...)({ staticData }) によるルート定義が見つかりません',
-      ),
-    );
+  if (calls.length > 0) {
+    return calls.map((call) => extractRouteOutcomeFromCall(call, sourceFile, cwd, webSrcRoot));
   }
-  return Result.combine(
-    calls.map((call) => extractRouteEntryFromCall(call, sourceFile, cwd, webSrcRoot)),
-  );
+  return LAZY_ROUTE_FILE_PATTERN.test(sourceFile.getFilePath())
+    ? [err(newFileError(relFilePath, MISSING_ROUTE_REASON))]
+    : [newUnmappedOutcome(relFilePath, MISSING_ROUTE_REASON)];
 };
 
 const isRouteFile = (filePath: string, routesRoot: string): boolean =>
@@ -347,23 +352,56 @@ const isPairedLazyRoute = (sourceFile: SourceFile): boolean => {
   );
 };
 
-export const extractRouteEntries = (
+const collectRouteOutcomes = (
   project: Project,
   cwd: string,
-): Result<readonly ExtractedRouteEntry[], InvalidArgumentError> => {
+): readonly Result<RouteCallOutcome, InvalidArgumentError>[] => {
   const webSrcRoot = resolve(cwd, 'apps', 'web', 'src');
   if (!existsSync(webSrcRoot)) {
-    return ok([]);
+    return [];
   }
 
   project.addSourceFilesAtPaths(join(webSrcRoot, '**', '*.{ts,tsx}'));
   const routesRoot = join(webSrcRoot, 'routes');
-  const routeFiles = project
+  return project
     .getSourceFiles()
     .filter((sf) => isRouteFile(resolve(sf.getFilePath()), routesRoot) && !isPairedLazyRoute(sf))
-    .toSorted((a, b) => compareStrings(a.getFilePath(), b.getFilePath()));
-
-  return Result.combine(
-    routeFiles.map((sf) => extractRouteEntriesFromFile(sf, cwd, webSrcRoot)),
-  ).map((perFile) => perFile.flat().toSorted((a, b) => compareStrings(a.id, b.id)));
+    .toSorted((a, b) => compareStrings(a.getFilePath(), b.getFilePath()))
+    .flatMap((sf) => extractRouteOutcomesFromFile(sf, cwd, webSrcRoot));
 };
+
+const compareRouteEntries = (a: ExtractedRouteEntry, b: ExtractedRouteEntry): number =>
+  compareStrings(a.id, b.id);
+
+const compareUnmapped = (
+  a: FeatureUnmappedRouteDiagnostic,
+  b: FeatureUnmappedRouteDiagnostic,
+): number => compareStrings(a.sourceFile, b.sourceFile) || compareStrings(a.reason, b.reason);
+
+const requireMapped = (
+  outcome: RouteCallOutcome,
+): Result<ExtractedRouteEntry, InvalidArgumentError> =>
+  outcome.kind === 'mapped'
+    ? ok(outcome.entry)
+    : err(newFileError(outcome.diagnostic.sourceFile, outcome.diagnostic.reason));
+
+export const extractRouteEntries = (
+  project: Project,
+  cwd: string,
+): Result<readonly ExtractedRouteEntry[], InvalidArgumentError> =>
+  Result.combine(
+    collectRouteOutcomes(project, cwd).map((outcome) => outcome.andThen(requireMapped)),
+  ).map((entries) => entries.toSorted(compareRouteEntries));
+
+export const extractRoutesWithDiagnostics = (
+  project: Project,
+  cwd: string,
+): Result<RouteExtraction, InvalidArgumentError> =>
+  Result.combine(collectRouteOutcomes(project, cwd)).map((outcomes) => ({
+    routeEntries: outcomes
+      .flatMap((outcome) => (outcome.kind === 'mapped' ? [outcome.entry] : []))
+      .toSorted(compareRouteEntries),
+    unmapped: outcomes
+      .flatMap((outcome) => (outcome.kind === 'unmapped' ? [outcome.diagnostic] : []))
+      .toSorted(compareUnmapped),
+  }));
