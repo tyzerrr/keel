@@ -897,7 +897,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
           'apps/api/src/__qa/seed.ts',
           'apps/api/src/adapter/infrastructure/auth/qa-auth-adapter.ts',
           'apps/api/src/qa-main.ts',
-          'apps/web/src/shared/auth/session.ts',
+          'apps/web/src/shared/qa-auth/session.ts',
         ].map((filePath) => [filePath, code]),
       ),
     )('%s では QA 用の固定値を許可する: %s', async (filePath, code) => {
@@ -960,6 +960,53 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(await ruleIdsAt(unwrap, API)).toContain('no-restricted-properties');
       expect(await ruleIdsAt('export const e = process.env.KEEL_ENV;\n', testPath)).toContain(
         'no-restricted-properties',
+      );
+    });
+
+    it('本番の auth.ts や auth/・dev-qa-auth.ts は QA 用固定値を禁止し、qa-auth* / qa-auth/** のみ許可する', async () => {
+      const code = "export const h = 'x-keel-tenant-id';\n";
+
+      expect(
+        await ruleIdsAt(code, 'apps/api/src/adapter/presentation/middleware/auth.ts'),
+      ).toContain('no-restricted-syntax');
+      expect(
+        await ruleIdsAt(code, 'apps/api/src/adapter/presentation/middleware/auth.type.ts'),
+      ).toContain('no-restricted-syntax');
+      expect(
+        await ruleIdsAt(code, 'apps/api/src/adapter/infrastructure/auth/auth.ts'),
+      ).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(code, 'apps/web/src/shared/auth/session.ts')).toContain(
+        'no-restricted-syntax',
+      );
+      expect(
+        await ruleIdsAt(code, 'apps/api/src/adapter/presentation/middleware/dev-qa-auth.ts'),
+      ).toContain('no-restricted-syntax');
+      expect(
+        await ruleIdsAt(code, 'apps/api/src/adapter/presentation/middleware/qa-auth.ts'),
+      ).not.toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(code, 'apps/web/src/shared/qa-auth.ts')).not.toContain(
+        'no-restricted-syntax',
+      );
+      expect(await ruleIdsAt(code, 'apps/web/src/shared/qa-auth/session.ts')).not.toContain(
+        'no-restricted-syntax',
+      );
+    });
+
+    it('packages/shared 配下の型ファイル・通常ファイル双方で z.any() と .passthrough() を禁止する', async () => {
+      const anyCode = 'export const s = z.any();\n';
+      const passthroughCode = 'export const s = z.object({}).passthrough();\n';
+
+      expect(await ruleIdsAt(anyCode, 'packages/shared/src/index.type.ts')).toContain(
+        'no-restricted-syntax',
+      );
+      expect(await ruleIdsAt(passthroughCode, 'packages/shared/src/index.type.ts')).toContain(
+        'no-restricted-syntax',
+      );
+      expect(await ruleIdsAt(anyCode, 'packages/shared/src/schema.ts')).toContain(
+        'no-restricted-syntax',
+      );
+      expect(await ruleIdsAt(passthroughCode, 'packages/shared/src/schema.ts')).toContain(
+        'no-restricted-syntax',
       );
     });
   });

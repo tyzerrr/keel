@@ -26,6 +26,16 @@ const typeSafetySyntax = [
     message:
       'namespace / module / declare global は宣言マージやグローバル名前空間の汚染を招くため禁止です。ES Modules の import / export で公開範囲を明示してください。',
   },
+  {
+    selector:
+      "CallExpression[callee.object.name='z']:matches([callee.property.name='any'], [callee.property.value='any'])",
+    message: 'z.any() は型検証を無効化するため禁止です。具体的なスキーマか z.unknown() を使ってください。',
+  },
+  {
+    selector:
+      "CallExpression:matches([callee.property.name='passthrough'], [callee.property.value='passthrough'])",
+    message: '.passthrough() は未知のキーを素通しするため禁止です。.strict() を使ってください。',
+  },
 ];
 
 const brandedPropertySyntax = {
@@ -67,13 +77,13 @@ const appTypeFiles = [`apps/**/*.${typeExtensions}`];
 const qaExemptAppFiles = [
   `apps/api/src/__qa/**/*.${sourceExtensions}`,
   `apps/**/qa-main.${sourceExtensions}`,
-  `apps/**/*auth*.${sourceExtensions}`,
-  `apps/**/auth/**/*.${sourceExtensions}`,
+  `apps/**/qa-auth*.${sourceExtensions}`,
+  `apps/**/qa-auth/**/*.${sourceExtensions}`,
 ];
 const qaExemptAppTypeFiles = [
   `apps/api/src/__qa/**/*.${typeExtensions}`,
-  `apps/**/*auth*.${typeExtensions}`,
-  `apps/**/auth/**/*.${typeExtensions}`,
+  `apps/**/qa-auth*.${typeExtensions}`,
+  `apps/**/qa-auth/**/*.${typeExtensions}`,
 ];
 
 const playwrightRules = {
@@ -217,16 +227,6 @@ const appSyntax = [
   {
     selector: "AssignmentExpression > Identifier.left[name='onerror']",
     message: 'onerror を上書きしてエラー検知を握りつぶすことは禁止です。',
-  },
-  {
-    selector:
-      "CallExpression[callee.object.name='z']:matches([callee.property.name='any'], [callee.property.value='any'])",
-    message: 'z.any() は型検証を無効化するため禁止です。具体的なスキーマか z.unknown() を使ってください。',
-  },
-  {
-    selector:
-      "CallExpression:matches([callee.property.name='passthrough'], [callee.property.value='passthrough'])",
-    message: '.passthrough() は未知のキーを素通しするため禁止です。.strict() を使ってください。',
   },
   {
     selector:
