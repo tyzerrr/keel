@@ -1,475 +1,640 @@
-import { newInvalidArgumentError } from '@keel/runtime';
+import { newInvalidArgumentError, parseCanaryToken, parseTenantId, qaId } from '@keel/runtime';
 import { err, ok } from 'neverthrow';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   createErrorCollector,
-  evaluateErrorCollectorReport,
   newConsoleErrorMessage,
+  newRuleViolationMessage,
+  parseExpectedResponseRule,
   parseObservedResponse,
-  parseServerErrorAllowanceRule,
+  parseOpenApiPathTemplate,
+  parseRequestUrl,
 } from './error-collector.js';
+import type {
+  ApiErrorCode,
+  ExpectableStatus,
+  ExpectedResponseRuleInput,
+} from './error-collector.type.js';
+import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.js';
+import { parseQaRole } from './qa-session.js';
 
-const observedResponse = (
-  status: number,
-  method = 'GET',
-  url = 'http://127.0.0.1:3001/api/items',
-) => parseObservedResponse({ status, method, url })._unsafeUnwrap();
+const tenantA = parseTenantId('tenant-a')._unsafeUnwrap();
+const tenantB = parseTenantId('tenant-b')._unsafeUnwrap();
+const roleAdmin = parseQaRole('admin')._unsafeUnwrap();
+const canaryA = parseCanaryToken('canaryaaaa1111')._unsafeUnwrap();
+const canaryB = parseCanaryToken('canarybbbb2222')._unsafeUnwrap();
+const invoiceB1 = qaId('tenant-b', 'invoice', 1);
 
-const allowanceRule = (input: unknown) => parseServerErrorAllowanceRule(input)._unsafeUnwrap();
-
-describe('createErrorCollector', () => {
-  it('初期状態ではエラーが空で disqualified が false になる', () => {
-    const collector = createErrorCollector();
-
-    expect(collector.report()).toEqual({
-      consoleErrors: [],
-      pageErrors: [],
-      serverErrors: [],
-      allowedServerErrors: [],
-      allowanceOverflow: false,
-      disqualified: false,
-    });
+const apiErrorJson = (code: string, message = 'エラーが発生しました', retryable = false): string =>
+  JSON.stringify({
+    error: {
+      code,
+      message,
+      fieldErrors: [],
+      retryable,
+    },
   });
 
-  it('console エラーを 1 件でも記録すると disqualified が true になる', () => {
-    const collector = createErrorCollector();
+const observed = (params: {
+  readonly status: number;
+  readonly method?: string;
+  readonly url?: string;
+  readonly bodyText?: string;
+  readonly via?: 'page' | 'apiRequest';
+  readonly actor?: { readonly tenant: typeof tenantA; readonly role: typeof roleAdmin } | null;
+}) =>
+  parseObservedResponse({
+    status: params.status,
+    method: params.method ?? 'GET',
+    url: params.url ?? 'http://127.0.0.1:3101/api/invoices',
+    bodyText: params.bodyText ?? '',
+    via: params.via ?? 'page',
+    actor: params.actor ?? null,
+  })._unsafeUnwrap();
+
+const requestUrl = (raw: string) => parseRequestUrl(raw)._unsafeUnwrap();
+
+describe('parseExpectedResponseRule / 型制約', () => {
+  it('4xx 期待ステータスと 7 種の 4xx エラーコードおよび OpenAPI パステンプレートのみ受け入れる', () => {
+    expectTypeOf<ExpectableStatus>().toEqualTypeOf<400 | 401 | 403 | 404 | 409>();
+    expectTypeOf<ApiErrorCode>().toEqualTypeOf<
+      | 'INVALID_ARGUMENT'
+      | 'FAILED_PRECONDITION'
+      | 'UNAUTHENTICATED'
+      | 'PERMISSION_DENIED'
+      | 'NOT_FOUND'
+      | 'ALREADY_EXISTS'
+      | 'ABORTED'
+    >();
+    expectTypeOf<{
+      readonly method: 'GET';
+      readonly route: '/api/invoices/{id}';
+      readonly status: 500;
+      readonly code: 'INTERNAL';
+    }>().not.toExtend<ExpectedResponseRuleInput>();
 
-    collector.recordConsoleError(newConsoleErrorMessage('Failed to load resource'));
-
-    expect(collector.report()).toEqual({
-      consoleErrors: ['Failed to load resource'],
-      pageErrors: [],
-      serverErrors: [],
-      allowedServerErrors: [],
-      allowanceOverflow: false,
-      disqualified: true,
-    });
-  });
-
-  it('pageerror を記録すると name: message 形式で保持し disqualified が true になる', () => {
-    const collector = createErrorCollector();
-
-    collector.recordPageError(new TypeError('cannot read properties of undefined'));
-
-    expect(collector.report()).toEqual({
-      consoleErrors: [],
-      pageErrors: ['TypeError: cannot read properties of undefined'],
-      serverErrors: [],
-      allowedServerErrors: [],
-      allowanceOverflow: false,
-      disqualified: true,
-    });
-  });
-
-  it('Error 以外の値が pageerror として渡されても落ちずに文字列化して記録し disqualified が true になる', () => {
-    const collector = createErrorCollector();
-
-    collector.recordPageError(null);
-    collector.recordPageError(undefined);
-    collector.recordPageError('boom');
-    collector.recordPageError({ code: 500 });
-    collector.recordPageError(10n);
-
-    expect(collector.report()).toEqual({
-      consoleErrors: [],
-      pageErrors: ['null', 'undefined', 'boom', '{"code":500}', '10'],
-      serverErrors: [],
-      allowedServerErrors: [],
-      allowanceOverflow: false,
-      disqualified: true,
-    });
-  });
-
-  it('name が空のエラーは message のみを記録する', () => {
-    const collector = createErrorCollector();
-
-    collector.recordPageError({ name: '', message: 'validation failed' });
-
-    expect(collector.report().pageErrors).toEqual(['validation failed']);
-  });
-
-  it('500 未満の HTTP レスポンスはサーバーエラーとして記録しない', () => {
-    const collector = createErrorCollector();
-
-    collector.recordResponse(observedResponse(200));
-    collector.recordResponse(observedResponse(302));
-    collector.recordResponse(observedResponse(404));
-    collector.recordResponse(observedResponse(499));
-
-    expect(collector.report()).toEqual({
-      consoleErrors: [],
-      pageErrors: [],
-      serverErrors: [],
-      allowedServerErrors: [],
-      allowanceOverflow: false,
-      disqualified: false,
-    });
-  });
-
-  it('500 以上の HTTP レスポンスは status method url 形式で記録し disqualified が true になる', () => {
-    const collector = createErrorCollector();
-
-    collector.recordResponse(observedResponse(500, 'POST', 'http://127.0.0.1:3001/api/invoices'));
-    collector.recordResponse(observedResponse(503, 'GET', 'http://127.0.0.1:3001/api/health'));
-    collector.recordResponse(observedResponse(600, 'GET', 'http://127.0.0.1:3001/api/proxy'));
-
-    expect(collector.report()).toEqual({
-      consoleErrors: [],
-      pageErrors: [],
-      serverErrors: [
-        '500 POST http://127.0.0.1:3001/api/invoices',
-        '503 GET http://127.0.0.1:3001/api/health',
-        '600 GET http://127.0.0.1:3001/api/proxy',
-      ],
-      allowedServerErrors: [],
-      allowanceOverflow: false,
-      disqualified: true,
-    });
-  });
-
-  it('許可ルールに一致する 5xx は件数以内なら allowedServerErrors に入り disqualified が false になる', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(
-      allowanceRule({ pathPrefix: '/api/external-sync', method: 'POST' }),
-    );
-    collector.recordResponse(
-      observedResponse(502, 'POST', 'http://127.0.0.1:3001/api/external-sync'),
-    );
-
-    expect(collector.report()).toEqual({
-      consoleErrors: [],
-      pageErrors: [],
-      serverErrors: [],
-      allowedServerErrors: ['502 POST http://127.0.0.1:3001/api/external-sync'],
-      allowanceOverflow: false,
-      disqualified: false,
-    });
-  });
-
-  it('許可ルールに一致しない別エンドポイントの 5xx は disqualified が true になる', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/external-sync' }));
-    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/invoices'));
-
-    expect(collector.report()).toEqual({
-      consoleErrors: [],
-      pageErrors: [],
-      serverErrors: ['500 GET http://127.0.0.1:3001/api/invoices'],
-      allowedServerErrors: [],
-      allowanceOverflow: false,
-      disqualified: true,
-    });
-  });
-
-  it('許可ルールのメソッドが異なる 5xx は許可されない', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(
-      allowanceRule({ pathPrefix: '/api/external-sync', method: 'POST' }),
-    );
-    collector.recordResponse(
-      observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/external-sync'),
-    );
-
-    expect(collector.report().serverErrors).toEqual([
-      '500 GET http://127.0.0.1:3001/api/external-sync',
-    ]);
-    expect(collector.report().disqualified).toBe(true);
-  });
-
-  it('許可件数を超えた一致 5xx は disqualified が true になる', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/items', count: 2 }));
-    collector.recordResponse(observedResponse(500));
-    collector.recordResponse(observedResponse(502));
-
-    expect(collector.report().disqualified).toBe(false);
-
-    collector.recordResponse(observedResponse(503));
-
-    expect(collector.report()).toEqual({
-      consoleErrors: [],
-      pageErrors: [],
-      serverErrors: ['503 GET http://127.0.0.1:3001/api/items'],
-      allowedServerErrors: [
-        '500 GET http://127.0.0.1:3001/api/items',
-        '502 GET http://127.0.0.1:3001/api/items',
-      ],
-      allowanceOverflow: false,
-      disqualified: true,
-    });
-  });
-
-  it('5xx の記録後に許可ルールを追加しても判定に反映される', () => {
-    const collector = createErrorCollector();
-
-    collector.recordResponse(observedResponse(500));
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/items' }));
-
-    expect(collector.report().disqualified).toBe(false);
-  });
-
-  it('サーバーエラーを許可していても console エラーがあれば disqualified が true になる', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/items', count: 5 }));
-    collector.recordConsoleError(newConsoleErrorMessage('unexpected console error'));
-
-    expect(collector.report().disqualified).toBe(true);
-  });
-
-  it('全ルールの許可件数の合計が 5 件を超えると 5xx がなくても disqualified が true になる', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/a', count: 3 }));
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/b', count: 3 }));
-
-    expect(collector.report()).toEqual({
-      consoleErrors: [],
-      pageErrors: [],
-      serverErrors: [],
-      allowedServerErrors: [],
-      allowanceOverflow: true,
-      disqualified: true,
-    });
-  });
-
-  it('全ルールの許可件数の合計がちょうど 5 件なら超過扱いにしない', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/a', count: 3 }));
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/b', count: 2 }));
-
-    expect(collector.report().allowanceOverflow).toBe(false);
-    expect(collector.report().disqualified).toBe(false);
-  });
-
-  it('クエリ文字列にだけ許可パスを含む 5xx は許可されない', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/external-sync' }));
-    collector.recordResponse(
-      observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/invoices?return=/api/external-sync'),
-    );
-
-    expect(collector.report().serverErrors).toEqual([
-      '500 GET http://127.0.0.1:3001/api/invoices?return=/api/external-sync',
-    ]);
-    expect(collector.report().disqualified).toBe(true);
-  });
-
-  it('許可パスはセグメント単位で前方一致し、配下のパスとクエリ付きは許可するが接頭辞が同じ別パスは許可しない', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/sync', count: 3 }));
-    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/sync/1'));
-    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/sync?x=1'));
-    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/syncer'));
-
-    expect(collector.report().allowedServerErrors).toEqual([
-      '500 GET http://127.0.0.1:3001/api/sync/1',
-      '500 GET http://127.0.0.1:3001/api/sync?x=1',
-    ]);
-    expect(collector.report().serverErrors).toEqual(['500 GET http://127.0.0.1:3001/api/syncer']);
-  });
-
-  it('URL として解釈できない 5xx は許可されない', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/items' }));
-    collector.recordResponse(observedResponse(500, 'GET', '/api/items'));
-
-    expect(collector.report().serverErrors).toEqual(['500 GET /api/items']);
-    expect(collector.report().disqualified).toBe(true);
-  });
-
-  it('許可ルールの追加順に関係なく、より具体的なルールから消費する', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api' }));
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/sync' }));
-    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/sync'));
-    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/other'));
-
-    expect(collector.report().serverErrors).toEqual([]);
-    expect(collector.report().disqualified).toBe(false);
-  });
-
-  it('同じパスではメソッド指定のあるルールから消費する', () => {
-    const collector = createErrorCollector();
-
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/sync' }));
-    collector.allowServerErrors(allowanceRule({ pathPrefix: '/api/sync', method: 'POST' }));
-    collector.recordResponse(observedResponse(500, 'POST', 'http://127.0.0.1:3001/api/sync'));
-    collector.recordResponse(observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/sync'));
-
-    expect(collector.report().serverErrors).toEqual([]);
-    expect(collector.report().disqualified).toBe(false);
-  });
-
-  it('report が返す配列はスナップショットであり後続の記録で変化しない', () => {
-    const collector = createErrorCollector();
-    const before = collector.report();
-
-    collector.recordConsoleError(newConsoleErrorMessage('later error'));
-
-    expect(before.consoleErrors).toEqual([]);
-    expect(before.disqualified).toBe(false);
-    expect(collector.report().consoleErrors).toEqual(['later error']);
-  });
-});
-
-describe('evaluateErrorCollectorReport', () => {
-  it('収集状態から許可ルールを消費して判定し、同じ状態には同じ結果を返す', () => {
-    const state = {
-      consoleErrors: [],
-      pageErrors: [],
-      serverResponses: [
-        observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/a'),
-        observedResponse(500, 'GET', 'http://127.0.0.1:3001/api/b'),
-      ],
-      allowanceRules: [allowanceRule({ pathPrefix: '/api/a' })],
-    };
-
-    const first = evaluateErrorCollectorReport(state);
-
-    expect(first).toEqual({
-      consoleErrors: [],
-      pageErrors: [],
-      serverErrors: ['500 GET http://127.0.0.1:3001/api/b'],
-      allowedServerErrors: ['500 GET http://127.0.0.1:3001/api/a'],
-      allowanceOverflow: false,
-      disqualified: true,
-    });
-    expect(evaluateErrorCollectorReport(state)).toEqual(first);
-  });
-});
-
-describe('parseServerErrorAllowanceRule', () => {
-  it('件数を省略すると 1 件として受け入れる', () => {
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items' })).toEqual(
-      ok({ pathPrefix: '/api/items', count: 1 }),
-    );
-  });
-
-  it('メソッドと上限 5 件までの件数を受け入れる', () => {
     expect(
-      parseServerErrorAllowanceRule({ pathPrefix: '/api/items', method: 'POST', count: 5 }),
-    ).toEqual(ok({ pathPrefix: '/api/items', method: 'POST', count: 5 }));
-  });
-
-  it('0 件・6 件以上・小数の件数は拒否する', () => {
-    const invalidAllowance = err(
-      newInvalidArgumentError('許可するサーバーエラー件数は1以上5以下の整数で指定してください'),
+      parseExpectedResponseRule({
+        method: 'GET',
+        route: '/api/invoices/{id}',
+        status: 404,
+        code: 'NOT_FOUND',
+      }),
+    ).toEqual(
+      ok({
+        method: 'GET',
+        route: '/api/invoices/{id}',
+        status: 404,
+        code: 'NOT_FOUND',
+        count: { exactly: 1 },
+      }),
     );
 
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items', count: 0 })).toEqual(
-      invalidAllowance,
-    );
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items', count: 6 })).toEqual(
-      invalidAllowance,
-    );
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items', count: 1.5 })).toEqual(
-      invalidAllowance,
-    );
-  });
-
-  it('対象パスの指定がない、空文字、/ から始まらない、ルートのみ、末尾スラッシュ、クエリ付きなら拒否する', () => {
-    const invalidUrlFragment = err(
-      newInvalidArgumentError(
-        '5xx を許可するパスは / から始まるパスセグメントで指定してください（クエリ・末尾スラッシュ・ルートのみは不可）',
-      ),
-    );
-
-    expect(parseServerErrorAllowanceRule({ count: 1 })).toEqual(invalidUrlFragment);
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '' })).toEqual(invalidUrlFragment);
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/' })).toEqual(invalidUrlFragment);
-    expect(parseServerErrorAllowanceRule({ pathPrefix: 'http' })).toEqual(invalidUrlFragment);
-    expect(parseServerErrorAllowanceRule({ pathPrefix: 'api/items' })).toEqual(invalidUrlFragment);
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/items/' })).toEqual(
-      invalidUrlFragment,
-    );
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api?x=1' })).toEqual(invalidUrlFragment);
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api//items' })).toEqual(
-      invalidUrlFragment,
-    );
-  });
-
-  it('小文字や未知の HTTP メソッドは拒否する', () => {
-    const invalidMethod = err(
-      newInvalidArgumentError(
-        '5xx を許可する HTTP メソッドは大文字の標準メソッドで指定してください',
-      ),
-    );
-
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/sync', method: 'post' })).toEqual(
-      invalidMethod,
-    );
-    expect(parseServerErrorAllowanceRule({ pathPrefix: '/api/sync', method: 'FETCH' })).toEqual(
-      invalidMethod,
-    );
-  });
-
-  it('未知のプロパティを含む入力は拒否する', () => {
     expect(
-      parseServerErrorAllowanceRule({
-        pathPrefix: '/api/items',
-        urlIncludes: '/api',
+      parseExpectedResponseRule({
+        method: 'POST',
+        route: '/api/clients/{clientId}/contacts/{contactId}',
+        status: 409,
+        code: 'ABORTED',
+        count: { atLeast: 1 },
+      }),
+    ).toEqual(
+      ok({
+        method: 'POST',
+        route: '/api/clients/{clientId}/contacts/{contactId}',
+        status: 409,
+        code: 'ABORTED',
+        count: { atLeast: 1 },
+      }),
+    );
+  });
+
+  it('2xx/3xx/5xx や INTERNAL/UNAVAILABLE や不正なルートテンプレートを拒否する', () => {
+    expect(
+      parseExpectedResponseRule({
+        method: 'GET',
+        route: '/api/invoices',
+        status: 500,
+        code: 'NOT_FOUND',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+
+    expect(
+      parseExpectedResponseRule({
+        method: 'GET',
+        route: '/api/invoices',
+        status: 200,
+        code: 'NOT_FOUND',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+
+    expect(
+      parseExpectedResponseRule({
+        method: 'GET',
+        route: '/api/invoices',
+        status: 400,
+        code: 'INTERNAL',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+
+    expect(
+      parseExpectedResponseRule({
+        method: 'GET',
+        route: '/api/invoices',
+        status: 400,
+        code: 'UNAVAILABLE',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+
+    expect(parseOpenApiPathTemplate('/api/invoices/')._unsafeUnwrapErr().kind).toBe(
+      'InvalidArgument',
+    );
+    expect(parseOpenApiPathTemplate('/api/invoices?page=1')._unsafeUnwrapErr().kind).toBe(
+      'InvalidArgument',
+    );
+    expect(parseOpenApiPathTemplate('/api//invoices')._unsafeUnwrapErr().kind).toBe(
+      'InvalidArgument',
+    );
+    expect(parseOpenApiPathTemplate('/invoices')._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+    expect(
+      parseExpectedResponseRule({
+        method: 'GET',
+        route: '/api/invoices',
+        status: 404,
+        code: 'NOT_FOUND',
+        count: { exactly: 0 },
       })._unsafeUnwrapErr().kind,
     ).toBe('InvalidArgument');
   });
 });
 
+describe('createErrorCollector expectResponse & 失格判定', () => {
+  it('初期状態では空レポートで disqualified が false になる', () => {
+    const collector = createErrorCollector();
+
+    expect(collector.report()).toEqual({
+      consoleErrors: [],
+      pageErrors: [],
+      serverErrors: [],
+      disqualifications: [],
+      observations: [],
+      disqualified: false,
+    });
+  });
+
+  it('2xx の /api レスポンスは observations に記録され、失格にはならない', () => {
+    const collector = createErrorCollector();
+
+    collector.recordResponse(
+      observed({
+        status: 200,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices?page=1',
+        bodyText: JSON.stringify({ items: [] }),
+        via: 'page',
+        actor: { tenant: tenantA, role: roleAdmin },
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(false);
+    expect(report.disqualifications).toEqual([]);
+    expect(report.observations).toEqual([
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        status: 200,
+        via: 'page',
+        actor: { tenant: tenantA, role: roleAdmin },
+        declared: false,
+      },
+    ]);
+  });
+
+  it('未宣言の /api 4xx は undeclared_client_error で失格になる', () => {
+    const collector = createErrorCollector();
+
+    collector.recordResponse(
+      observed({
+        status: 404,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices/missing',
+        bodyText: apiErrorJson('NOT_FOUND', '見つかりません'),
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(true);
+    expect(report.disqualifications.map((d) => d.kind)).toEqual(['undeclared_client_error']);
+    expect(report.observations[0]?.declared).toBe(false);
+  });
+
+  it('expectResponse で宣言した 4xx が method・route・status・code 完全一致なら通過し declared=true になる', () => {
+    const collector = createErrorCollector();
+    collector.expectResponse({
+      method: 'GET',
+      route: '/api/invoices/{id}',
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+
+    collector.recordResponse(
+      observed({
+        status: 404,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices/inv-123',
+        bodyText: apiErrorJson('NOT_FOUND', '見つかりません'),
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(false);
+    expect(report.disqualifications).toEqual([]);
+    expect(report.observations[0]?.declared).toBe(true);
+  });
+
+  it('より具体的なリテラルセグメントを持つルートテンプレートを {param} より優先して消費する', () => {
+    const collector = createErrorCollector();
+    collector.expectResponse({
+      method: 'GET',
+      route: '/api/invoices/{id}',
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+    collector.expectResponse({
+      method: 'GET',
+      route: '/api/invoices/summary',
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+
+    collector.recordResponse(
+      observed({
+        status: 404,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices/summary',
+        bodyText: apiErrorJson('NOT_FOUND'),
+      }),
+    );
+    collector.recordResponse(
+      observed({
+        status: 404,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices/abc-1',
+        bodyText: apiErrorJson('NOT_FOUND'),
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(false);
+    expect(report.observations.every((obs) => obs.declared)).toBe(true);
+  });
+
+  it('error.code が一致しない 4xx は expectResponse を消費せず未消費・未宣言の両方で失格になる', () => {
+    const collector = createErrorCollector();
+    collector.expectResponse({
+      method: 'POST',
+      route: '/api/invoices',
+      status: 400,
+      code: 'INVALID_ARGUMENT',
+    });
+
+    collector.recordResponse(
+      observed({
+        status: 400,
+        method: 'POST',
+        url: 'http://127.0.0.1:3101/api/invoices',
+        bodyText: apiErrorJson('FAILED_PRECONDITION'),
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(true);
+    expect(report.disqualifications.map((d) => d.kind)).toEqual([
+      'undeclared_client_error',
+      'unconsumed_expectation',
+    ]);
+  });
+
+  it('expectResponse が未消費なら unconsumed_expectation、exactly 超過なら expectation_overflow で失格になる', () => {
+    const unconsumedCollector = createErrorCollector();
+    unconsumedCollector.expectResponse({
+      method: 'GET',
+      route: '/api/invoices/{id}',
+      status: 404,
+      code: 'NOT_FOUND',
+      count: { atLeast: 1 },
+    });
+    expect(unconsumedCollector.report().disqualifications.map((d) => d.kind)).toEqual([
+      'unconsumed_expectation',
+    ]);
+
+    const overflowCollector = createErrorCollector();
+    overflowCollector.expectResponse({
+      method: 'GET',
+      route: '/api/invoices/{id}',
+      status: 404,
+      code: 'NOT_FOUND',
+      count: { exactly: 1 },
+    });
+    overflowCollector.recordResponse(
+      observed({
+        status: 404,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices/1',
+        bodyText: apiErrorJson('NOT_FOUND'),
+      }),
+    );
+    overflowCollector.recordResponse(
+      observed({
+        status: 404,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices/1',
+        bodyText: apiErrorJson('NOT_FOUND'),
+      }),
+    );
+    expect(overflowCollector.report().disqualifications.map((d) => d.kind)).toEqual([
+      'expectation_overflow',
+    ]);
+  });
+
+  it('count: { atLeast: 1 } は 1 回以上何度一致しても通過する', () => {
+    const collector = createErrorCollector();
+    collector.expectResponse({
+      method: 'POST',
+      route: '/api/invoices',
+      status: 409,
+      code: 'ABORTED',
+      count: { atLeast: 1 },
+    });
+
+    for (let i = 0; i < 4; i += 1) {
+      collector.recordResponse(
+        observed({
+          status: 409,
+          method: 'POST',
+          url: 'http://127.0.0.1:3101/api/invoices',
+          bodyText: apiErrorJson('ABORTED', '競合しました', true),
+          via: 'page',
+        }),
+      );
+    }
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(false);
+    expect(report.disqualifications).toEqual([]);
+  });
+
+  it('5xx レスポンスは常に server_error で失格になる（非 /api でも検出）', () => {
+    const collector = createErrorCollector();
+    collector.recordResponse(
+      observed({
+        status: 500,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices',
+        bodyText: apiErrorJson('INTERNAL', GENERIC_INTERNAL_ERROR_MESSAGE),
+      }),
+    );
+    collector.recordResponse(
+      observed({
+        status: 502,
+        method: 'GET',
+        url: 'http://127.0.0.1:4173/healthz',
+        bodyText: 'Bad Gateway',
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(true);
+    expect(report.serverErrors).toEqual([
+      '500 GET http://127.0.0.1:3101/api/invoices',
+      '502 GET http://127.0.0.1:4173/healthz',
+    ]);
+    expect(report.disqualifications.map((d) => d.kind)).toEqual(['server_error', 'server_error']);
+  });
+
+  it('3 条件すべて一致する Chromium 4xx console.error のみを 1対1 で抑制し、順序に依存しない', () => {
+    const url = 'http://127.0.0.1:3101/api/invoices/missing';
+    const collector = createErrorCollector();
+    collector.expectResponse({
+      method: 'GET',
+      route: '/api/invoices/{id}',
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+
+    collector.recordConsoleError(
+      newConsoleErrorMessage(
+        'Failed to load resource: the server responded with a status of 404 (Not Found)',
+      ),
+      requestUrl(url),
+    );
+    collector.recordResponse(
+      observed({
+        status: 404,
+        method: 'GET',
+        url,
+        bodyText: apiErrorJson('NOT_FOUND'),
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.consoleErrors).toEqual([]);
+    expect(report.disqualified).toBe(false);
+  });
+
+  it('console.error は URL 不一致・ステータス不一致・非 Chromium 文言・件数超過では抑制しない', () => {
+    const url = 'http://127.0.0.1:3101/api/invoices/missing';
+    const collector = createErrorCollector();
+    collector.expectResponse({
+      method: 'GET',
+      route: '/api/invoices/{id}',
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+    collector.recordResponse(
+      observed({
+        status: 404,
+        method: 'GET',
+        url,
+        bodyText: apiErrorJson('NOT_FOUND'),
+      }),
+    );
+
+    collector.recordConsoleError(
+      newConsoleErrorMessage(
+        'Failed to load resource: the server responded with a status of 404 (Not Found)',
+      ),
+      requestUrl(url),
+    );
+    collector.recordConsoleError(
+      newConsoleErrorMessage(
+        'Failed to load resource: the server responded with a status of 404 (Not Found)',
+      ),
+      requestUrl(url),
+    );
+    collector.recordConsoleError(
+      newConsoleErrorMessage(
+        'Failed to load resource: the server responded with a status of 404 (Not Found)',
+      ),
+      requestUrl('http://127.0.0.1:3101/api/invoices/other'),
+    );
+    collector.recordConsoleError(
+      newConsoleErrorMessage(
+        'Failed to load resource: the server responded with a status of 400 (Bad Request)',
+      ),
+      requestUrl(url),
+    );
+    collector.recordConsoleError(
+      newConsoleErrorMessage('Uncaught custom 404 error'),
+      requestUrl(url),
+    );
+    collector.recordConsoleError(
+      newConsoleErrorMessage(
+        'Failed to load resource: the server responded with a status of 404 (Not Found)',
+      ),
+    );
+
+    const report = collector.report();
+    expect(report.consoleErrors).toHaveLength(5);
+    expect(report.disqualifications.map((d) => d.kind)).toEqual([
+      'console_error',
+      'console_error',
+      'console_error',
+      'console_error',
+      'console_error',
+    ]);
+  });
+
+  it('via=page で未宣言の同一 /api 4xx が 3 回連続すると retry_storm、via=apiRequest で 10 回連続しても retry_storm にならない', () => {
+    const pageCollector = createErrorCollector();
+    for (let i = 0; i < 3; i += 1) {
+      pageCollector.recordResponse(
+        observed({
+          status: 404,
+          method: 'GET',
+          url: 'http://127.0.0.1:3101/api/invoices/missing',
+          bodyText: apiErrorJson('NOT_FOUND'),
+          via: 'page',
+        }),
+      );
+    }
+    expect(pageCollector.report().disqualifications.some((d) => d.kind === 'retry_storm')).toBe(
+      true,
+    );
+
+    const apiCollector = createErrorCollector();
+    for (let i = 0; i < 10; i += 1) {
+      apiCollector.recordResponse(
+        observed({
+          status: 409,
+          method: 'POST',
+          url: 'http://127.0.0.1:3101/api/invoices',
+          bodyText: apiErrorJson('ABORTED', '競合', true),
+          via: 'apiRequest',
+        }),
+      );
+    }
+    expect(apiCollector.report().disqualifications.some((d) => d.kind === 'retry_storm')).toBe(
+      false,
+    );
+    expect(
+      apiCollector.report().disqualifications.filter((d) => d.kind === 'undeclared_client_error'),
+    ).toHaveLength(10);
+  });
+
+  it('Leak Detector を統合し別テナント漏洩や非汎用 500 を leak_detected として記録する', () => {
+    const collector = createErrorCollector();
+    collector.setLeakTenantContext({
+      tenants: [
+        { tenantId: tenantA, canary: canaryA, entityIds: [] },
+        { tenantId: tenantB, canary: canaryB, entityIds: [invoiceB1] },
+      ],
+    });
+
+    collector.recordResponse(
+      observed({
+        status: 200,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices',
+        bodyText: JSON.stringify({ secret: canaryB, id: invoiceB1 }),
+        via: 'page',
+        actor: { tenant: tenantA, role: roleAdmin },
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(true);
+    expect(report.disqualifications.map((d) => ({ kind: d.kind, leakKind: d.leakKind }))).toEqual([
+      { kind: 'leak_detected', leakKind: 'foreign_canary' },
+      { kind: 'leak_detected', leakKind: 'foreign_entity_id' },
+    ]);
+  });
+
+  it('不正な expectResponse 入力や recordRuleViolation は例外を投げず rule_violation で失格にする', () => {
+    const collector = createErrorCollector();
+    collector.expectResponse({
+      method: 'GET',
+      route: '/api/invoices/',
+      status: 404,
+      code: 'NOT_FOUND',
+    });
+    collector.recordRuleViolation(newRuleViolationMessage('手動ルール違反'));
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(true);
+    expect(report.disqualifications.map((d) => d.kind)).toEqual([
+      'rule_violation',
+      'rule_violation',
+    ]);
+  });
+
+  it('pageerror を name: message 形式で記録し page_error で失格にする', () => {
+    const collector = createErrorCollector();
+    collector.recordPageError(new TypeError('cannot read properties of undefined'));
+    collector.recordPageError(10n);
+
+    const report = collector.report();
+    expect(report.pageErrors).toEqual(['TypeError: cannot read properties of undefined', '10']);
+    expect(report.disqualifications.map((d) => d.kind)).toEqual(['page_error', 'page_error']);
+  });
+});
+
 describe('parseObservedResponse', () => {
-  it('有効なステータス・メソッド・URL を受け入れる', () => {
+  it('既定値付きで有効な入力を受け入れ、範囲外ステータスや未知プロパティを拒否する', () => {
     expect(
       parseObservedResponse({
-        status: 500,
-        method: 'POST',
-        url: 'http://127.0.0.1:3001/api/invoices',
+        status: 200,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices',
       }),
     ).toEqual(
       ok({
-        status: 500,
-        method: 'POST',
-        url: 'http://127.0.0.1:3001/api/invoices',
+        status: 200,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices',
+        bodyText: '',
+        via: 'page',
+        actor: null,
       }),
     );
-  });
 
-  it('600 以上の非標準ステータスも受け入れる', () => {
     expect(
-      parseObservedResponse({ status: 999, method: 'GET', url: 'http://127.0.0.1:3001/api/x' }),
-    ).toEqual(ok({ status: 999, method: 'GET', url: 'http://127.0.0.1:3001/api/x' }));
-  });
-
-  it('範囲外のステータスコードは拒否する', () => {
-    const invalidStatus = err(
-      newInvalidArgumentError('HTTP ステータスコードは100以上999以下の整数で指定してください'),
+      parseObservedResponse({
+        status: 99,
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices',
+      }),
+    ).toEqual(
+      err(newInvalidArgumentError('HTTP ステータスコードは100以上999以下の整数で指定してください')),
     );
 
     expect(
-      parseObservedResponse({ status: 99, method: 'GET', url: 'http://127.0.0.1:3001/api/items' }),
-    ).toEqual(invalidStatus);
-    expect(
       parseObservedResponse({
-        status: 1000,
+        status: 200,
         method: 'GET',
-        url: 'http://127.0.0.1:3001/api/items',
-      }),
-    ).toEqual(invalidStatus);
-  });
-
-  it('未知のプロパティを含む入力は拒否する', () => {
-    expect(
-      parseObservedResponse({
-        status: 500,
-        method: 'GET',
-        url: 'http://127.0.0.1:3001/api/items',
-        headers: {},
+        url: 'http://127.0.0.1:3101/api/invoices',
+        extra: true,
       })._unsafeUnwrapErr().kind,
     ).toBe('InvalidArgument');
   });

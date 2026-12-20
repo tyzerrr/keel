@@ -1,13 +1,22 @@
+import { TenantIdSchema } from '@keel/runtime';
 import { z } from 'zod';
+import { type LeakDetectorContext, LeakFindingKindSchema } from './leak-detector.type.js';
+import { QaRoleSchema } from './qa-session.type.js';
 
 const INVALID_HTTP_STATUS = 'HTTP ステータスコードは100以上999以下の整数で指定してください';
 const INVALID_REQUEST_METHOD = 'HTTP メソッドが不正です';
 const INVALID_REQUEST_URL = 'リクエスト URL が不正です';
-const INVALID_ALLOWANCE = '許可するサーバーエラー件数は1以上5以下の整数で指定してください';
-const INVALID_PATH_PREFIX =
-  '5xx を許可するパスは / から始まるパスセグメントで指定してください（クエリ・末尾スラッシュ・ルートのみは不可）';
-const INVALID_ALLOWANCE_METHOD =
-  '5xx を許可する HTTP メソッドは大文字の標準メソッドで指定してください';
+const INVALID_QA_HTTP_METHOD =
+  'HTTP メソッドは GET/POST/PATCH/PUT/DELETE のいずれかで指定してください';
+const INVALID_EXPECTABLE_STATUS =
+  '期待レスポンスのステータスは 400/401/403/404/409 のいずれかで指定してください';
+const INVALID_EXPECTABLE_ERROR_CODE =
+  '期待レスポンスのエラーコードは 4xx 系コードのいずれかで指定してください';
+const INVALID_OPENAPI_PATH_TEMPLATE =
+  'ルートテンプレートは /api または /api/... 形式で指定してください（クエリ・末尾スラッシュ・空セグメントは不可）';
+const INVALID_POSITIVE_INT = '件数は 1 以上の安全な整数で指定してください';
+const INVALID_EXPECTED_COUNT =
+  'count は { exactly: 1以上の整数 } または { atLeast: 1 } で指定してください';
 
 export const ConsoleErrorMessageSchema = z.string().brand<'ConsoleErrorMessage'>();
 
@@ -20,6 +29,10 @@ export type PageErrorMessage = z.infer<typeof PageErrorMessageSchema>;
 export const ServerErrorMessageSchema = z.string().brand<'ServerErrorMessage'>();
 
 export type ServerErrorMessage = z.infer<typeof ServerErrorMessageSchema>;
+
+export const RuleViolationMessageSchema = z.string().min(1).brand<'RuleViolationMessage'>();
+
+export type RuleViolationMessage = z.infer<typeof RuleViolationMessageSchema>;
 
 export const HttpStatusCodeSchema = z
   .number({ invalid_type_error: INVALID_HTTP_STATUS })
@@ -44,84 +57,198 @@ export const RequestUrlSchema = z
 
 export type RequestUrl = z.infer<typeof RequestUrlSchema>;
 
+export const QaRequestViaSchema = z.enum(['page', 'apiRequest']);
+
+export type QaRequestVia = z.infer<typeof QaRequestViaSchema>;
+
+export const QaObservationActorSchema = z
+  .object({
+    tenant: TenantIdSchema,
+    role: QaRoleSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaObservationActor = z.infer<typeof QaObservationActorSchema>;
+
 export const ObservedResponseSchema = z
   .object({
     status: HttpStatusCodeSchema,
     method: RequestMethodSchema,
     url: RequestUrlSchema,
+    bodyText: z.string().default(''),
+    via: QaRequestViaSchema.default('page'),
+    actor: QaObservationActorSchema.nullable().default(null),
   })
   .strict()
   .readonly();
 
 export type ObservedResponse = z.infer<typeof ObservedResponseSchema>;
 
-export const ServerErrorAllowanceSchema = z
-  .number({ invalid_type_error: INVALID_ALLOWANCE })
-  .int(INVALID_ALLOWANCE)
-  .min(1, INVALID_ALLOWANCE)
-  .max(5, INVALID_ALLOWANCE)
-  .brand<'ServerErrorAllowance'>();
+export const ExpectedHttpMethodSchema = z.enum(['GET', 'POST', 'PATCH', 'PUT', 'DELETE'], {
+  message: INVALID_QA_HTTP_METHOD,
+});
 
-export type ServerErrorAllowance = z.infer<typeof ServerErrorAllowanceSchema>;
+export type ExpectedHttpMethod = z.infer<typeof ExpectedHttpMethodSchema>;
 
-export const MAX_TOTAL_SERVER_ERROR_ALLOWANCE = 5;
-
-export const ServerErrorPathPrefixSchema = z
-  .string({ required_error: INVALID_PATH_PREFIX, invalid_type_error: INVALID_PATH_PREFIX })
-  .regex(/^(\/[^/?#\s]+)+$/, INVALID_PATH_PREFIX)
-  .brand<'ServerErrorPathPrefix'>();
-
-export type ServerErrorPathPrefix = z.infer<typeof ServerErrorPathPrefixSchema>;
-
-export const AllowanceRequestMethodSchema = z.enum(
-  ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'],
-  { message: INVALID_ALLOWANCE_METHOD },
+export const ExpectableStatusSchema = z.union(
+  [z.literal(400), z.literal(401), z.literal(403), z.literal(404), z.literal(409)],
+  { message: INVALID_EXPECTABLE_STATUS },
 );
 
-export type AllowanceRequestMethod = z.infer<typeof AllowanceRequestMethodSchema>;
+export type ExpectableStatus = z.infer<typeof ExpectableStatusSchema>;
 
-export const ServerErrorAllowanceRuleSchema = z
+export const ExpectableErrorCodeSchema = z.enum(
+  [
+    'INVALID_ARGUMENT',
+    'FAILED_PRECONDITION',
+    'UNAUTHENTICATED',
+    'PERMISSION_DENIED',
+    'NOT_FOUND',
+    'ALREADY_EXISTS',
+    'ABORTED',
+  ],
+  { message: INVALID_EXPECTABLE_ERROR_CODE },
+);
+
+export type ApiErrorCode = z.infer<typeof ExpectableErrorCodeSchema>;
+
+export const OpenApiPathTemplateSchema = z
+  .string({
+    required_error: INVALID_OPENAPI_PATH_TEMPLATE,
+    invalid_type_error: INVALID_OPENAPI_PATH_TEMPLATE,
+  })
+  .regex(
+    /^\/api(?:\/(?:[A-Za-z0-9._~-]+|\{[A-Za-z_][A-Za-z0-9_-]*\}))*$/,
+    INVALID_OPENAPI_PATH_TEMPLATE,
+  )
+  .brand<'OpenApiPathTemplate'>();
+
+export type OpenApiPathTemplate = z.infer<typeof OpenApiPathTemplateSchema>;
+
+export const PositiveIntSchema = z
+  .number({ invalid_type_error: INVALID_POSITIVE_INT })
+  .int(INVALID_POSITIVE_INT)
+  .min(1, INVALID_POSITIVE_INT)
+  .safe(INVALID_POSITIVE_INT);
+
+export const ExpectedResponseCountSchema = z.union(
+  [
+    z.object({ exactly: PositiveIntSchema }).strict().readonly(),
+    z
+      .object({ atLeast: z.literal(1) })
+      .strict()
+      .readonly(),
+  ],
+  { message: INVALID_EXPECTED_COUNT },
+);
+
+export type ExpectedResponseCount = z.infer<typeof ExpectedResponseCountSchema>;
+
+export const ExpectedResponseRuleSchema = z
   .object({
-    pathPrefix: ServerErrorPathPrefixSchema,
-    method: AllowanceRequestMethodSchema.optional(),
-    count: ServerErrorAllowanceSchema.default(1),
+    method: ExpectedHttpMethodSchema,
+    route: OpenApiPathTemplateSchema,
+    status: ExpectableStatusSchema,
+    code: ExpectableErrorCodeSchema,
+    count: ExpectedResponseCountSchema.default({ exactly: 1 }),
   })
   .strict()
   .readonly();
 
-export type ServerErrorAllowanceRule = z.infer<typeof ServerErrorAllowanceRuleSchema>;
+export type ExpectedResponseRule = z.infer<typeof ExpectedResponseRuleSchema>;
+
+type ApiRouteTemplateInput = OpenApiPathTemplate | '/api' | `/api/${string}`;
+
+export type ExpectedResponseRuleInput = {
+  readonly method: ExpectedHttpMethod;
+  readonly route: ApiRouteTemplateInput;
+  readonly status: ExpectableStatus;
+  readonly code: ApiErrorCode;
+  readonly count?: ExpectedResponseCount;
+};
 
 export const ErrorLikeSchema = z.object({
   name: z.string(),
   message: z.string(),
 });
 
-export type ErrorCollectorState = {
-  readonly consoleErrors: readonly ConsoleErrorMessage[];
-  readonly pageErrors: readonly PageErrorMessage[];
-  readonly serverResponses: readonly ObservedResponse[];
-  readonly allowanceRules: readonly ServerErrorAllowanceRule[];
+export type ConsoleErrorRecord = {
+  readonly text: ConsoleErrorMessage;
+  readonly locationUrl?: RequestUrl;
 };
 
-export type ServerErrorClassification = {
-  readonly remainingAllowances: readonly ServerErrorAllowanceRule[];
-  readonly allowedServerErrors: readonly ServerErrorMessage[];
-  readonly serverErrors: readonly ServerErrorMessage[];
+export const QaDisqualificationKindSchema = z.enum([
+  'console_error',
+  'page_error',
+  'server_error',
+  'undeclared_client_error',
+  'unconsumed_expectation',
+  'expectation_overflow',
+  'retry_storm',
+  'leak_detected',
+  'rule_violation',
+]);
+
+export type QaDisqualificationKind = z.infer<typeof QaDisqualificationKindSchema>;
+
+export const QaDisqualificationSchema = z
+  .object({
+    kind: QaDisqualificationKindSchema,
+    message: z.string().min(1),
+    method: z.string().optional(),
+    url: z.string().optional(),
+    path: z.string().optional(),
+    status: z.number().int().min(100).max(999).optional(),
+    leakKind: LeakFindingKindSchema.optional(),
+  })
+  .strict()
+  .readonly();
+
+export type QaDisqualification = z.infer<typeof QaDisqualificationSchema>;
+
+export const QaApiObservationSchema = z
+  .object({
+    method: RequestMethodSchema,
+    path: z.string().min(1),
+    status: HttpStatusCodeSchema,
+    via: QaRequestViaSchema,
+    actor: QaObservationActorSchema.nullable(),
+    declared: z.boolean(),
+  })
+  .strict()
+  .readonly();
+
+export type QaApiObservation = z.infer<typeof QaApiObservationSchema>;
+
+export type ErrorCollectorState = {
+  readonly consoleErrors: readonly ConsoleErrorRecord[];
+  readonly pageErrors: readonly PageErrorMessage[];
+  readonly responses: readonly ObservedResponse[];
+  readonly expectedRules: readonly ExpectedResponseRule[];
+  readonly ruleViolations: readonly RuleViolationMessage[];
+  readonly leakContext: LeakDetectorContext;
+};
+
+export type ErrorCollectorOptions = {
+  readonly leakContext?: LeakDetectorContext;
 };
 
 export type ErrorCollectorReport = {
   readonly consoleErrors: readonly ConsoleErrorMessage[];
   readonly pageErrors: readonly PageErrorMessage[];
   readonly serverErrors: readonly ServerErrorMessage[];
-  readonly allowedServerErrors: readonly ServerErrorMessage[];
-  readonly allowanceOverflow: boolean;
+  readonly disqualifications: readonly QaDisqualification[];
+  readonly observations: readonly QaApiObservation[];
   readonly disqualified: boolean;
 };
 
 export type ErrorCollector = {
-  readonly recordConsoleError: (message: ConsoleErrorMessage) => void;
+  readonly recordConsoleError: (message: ConsoleErrorMessage, locationUrl?: RequestUrl) => void;
   readonly recordPageError: (error: unknown) => void;
   readonly recordResponse: (response: ObservedResponse) => void;
-  readonly allowServerErrors: (rule: ServerErrorAllowanceRule) => void;
+  readonly expectResponse: (rule: ExpectedResponseRuleInput | ExpectedResponseRule) => void;
+  readonly recordRuleViolation: (message: RuleViolationMessage) => void;
+  readonly setLeakTenantContext: (context: LeakDetectorContext) => void;
   readonly report: () => ErrorCollectorReport;
 };
