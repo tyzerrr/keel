@@ -403,6 +403,29 @@ const webTestIdMessage =
   'data-testid は Feature Map と E2E の静的解析のため、ドット区切りの文字列リテラル（例: data-testid="shell.nav-home"）で直接書いてください。操作系 UI は @keel/ui コンポーネントの testId prop を使ってください。';
 const webTestIdAttribute = 'JSXAttribute[name.name=/^data-testid$/i]';
 
+const typeWrapperSelector =
+  ':matches(TSAsExpression, TSSatisfiesExpression, TSTypeAssertion, TSNonNullExpression)';
+const wrappedObjectPaths = (prefix) => [
+  `${prefix} > ObjectExpression`,
+  `${prefix} > ${typeWrapperSelector} > ObjectExpression`,
+  `${prefix} > ${typeWrapperSelector} > ${typeWrapperSelector} > ObjectExpression`,
+];
+const webTestIdSpreadProperty = 'Property[key.value=/^data-testid$/i]';
+const webTestIdSpreadDepth0 = wrappedObjectPaths('JSXSpreadAttribute');
+const webTestIdSpreadDepth1 = webTestIdSpreadDepth0.flatMap((path) =>
+  wrappedObjectPaths(`${path} > SpreadElement`),
+);
+const webTestIdSpreadDepth2 = webTestIdSpreadDepth1.flatMap((path) =>
+  wrappedObjectPaths(`${path} > SpreadElement`),
+);
+const webTestIdSpreadSelector = [
+  ...webTestIdSpreadDepth0,
+  ...webTestIdSpreadDepth1,
+  ...webTestIdSpreadDepth2,
+]
+  .map((path) => `${path} > ${webTestIdSpreadProperty}`)
+  .join(', ');
+
 const webTestIdSyntax = [
   {
     selector: `${webTestIdAttribute}[value.type!='Literal']`,
@@ -413,13 +436,13 @@ const webTestIdSyntax = [
     message: webTestIdMessage,
   },
   {
-    selector: "JSXSpreadAttribute > ObjectExpression > Property[key.value=/^data-testid$/i]",
+    selector: webTestIdSpreadSelector,
     message: webTestIdMessage,
   },
 ];
 
 const newApiErrorKindProperty = (kindPattern) =>
-  `Property:matches([key.name='kind'], [key.value='kind']):matches([value.value=${kindPattern}], [value.expression.value=${kindPattern}], [value.quasis.0.value.cooked=${kindPattern}])`;
+  `Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=${kindPattern}], [value.expression.value=${kindPattern}], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=${kindPattern}], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=${kindPattern}])`;
 const apiErrorFieldPattern = '/^(status|code|message|cause|fieldErrors|retryable)$/';
 const webApiErrorMessage =
   '画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。';
@@ -430,7 +453,7 @@ const webApiErrorSyntax = [
     message: webApiErrorMessage,
   },
   {
-    selector: `ObjectExpression:has(> ${newApiErrorKindProperty('/^(UnexpectedResponse|ApiError)$/')}):has(> :matches(SpreadElement, Property[key.name=${apiErrorFieldPattern}], Property[key.value=${apiErrorFieldPattern}]))`,
+    selector: `ObjectExpression:has(> ${newApiErrorKindProperty('/^(UnexpectedResponse|ApiError)$/')}):has(> :matches(SpreadElement, Property[computed=false][key.name=${apiErrorFieldPattern}], Property[key.value=${apiErrorFieldPattern}]))`,
     message: webApiErrorMessage,
   },
 ];
