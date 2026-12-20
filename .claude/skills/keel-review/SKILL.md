@@ -169,3 +169,15 @@ gh pr edit <N> --add-label risk/<low|mid|high>
 - レビューで `NEW`（既存カタログにない観点）が出た場合は、別 PR で `antipatterns.md` への項目追加を提案する。
 - カタログ内の項目が Lint ルールや型によって **完全に** 機械強制されたら、その項目をカタログから削除する。このカタログは項目を増やし続けるためのものではなく、機械的な強制へ移して減らしていくためのリストである。
 - 同じ観点 ID の指摘が 2 件以上の PR で繰り返し発生した場合は、ラチェット提案の Issue 化・実装の優先度を引き上げるべき旨をレビューコメントに明記する。
+
+## 4. 複数 PR の自律収束ループ連携
+
+このスキルは **1 PR を 1 回レビューする** ための基準である。多数の Open PR（Stacked PR）を、Review Swarm と Worker Swarm の協調で「全 PR に `mergable` ラベルが付いた状態」まで回し続ける場合は、`.claude/skills/keel-review-loop/SKILL.md` に従う。
+
+| | `keel-review`（このスキル） | `keel-review-loop` |
+|---|---|---|
+| 対象 | 1 PR（`baseRefName` との差分） | `main` から一本線で連なる全 Open PR |
+| ラベル | `risk/<low\|mid\|high>` のいずれか 1 つ | 未達は `risk/*`、達成時は `risk/*` を外して `mergable` のみ |
+| 出力 | `review-template.md` のコメント | 差し戻しは `review-template.md`、達成時は `✅ マージ可` 根拠コメント、終了判定は監査スクリプト |
+
+レビュー基準・観点 ID・重大度・コメント形式は、ループ中もこのスキルが正本である。`keel-review-loop` はループの回し方・役割分担・終了条件・マージ手順だけを定め、この 3 ファイルの基準を上書きしない。
