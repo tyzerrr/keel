@@ -433,6 +433,8 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'web-features-no-routes',
       'web-shared-no-features-or-routes',
       'web-routes-no-direct-api-client',
+      'web-no-node-builtins',
+      'web-no-server-runtime-or-packages',
       'shared-must-not-import-apps',
       'no-cross-app-imports',
     ]);
@@ -990,6 +992,192 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(await ruleIdsAt(code, 'apps/web/src/shared/qa-auth/session.ts')).not.toContain(
         'no-restricted-syntax',
       );
+    });
+
+    const WEB_TSX = 'apps/web/src/features/invoice/components/InvoiceView.tsx';
+    const WEB_API_CLIENT = 'apps/web/src/shared/api-client.ts';
+    const WEB_API_CLIENT_TEST = 'apps/web/src/shared/api-client.test.ts';
+    const WEB_FEATURE_TEST = 'apps/web/src/features/invoice/api.test.ts';
+    const WEB_TYPE = 'apps/web/src/features/invoice/invoice.type.ts';
+    const WEB_QA_AUTH = 'apps/web/src/shared/qa-auth.ts';
+    const WEB_QA_AUTH_TYPE = 'apps/web/src/shared/qa-auth.type.ts';
+
+    it.each([
+      ["import { useMutation } from '@tanstack/react-query';\nexport const m = useMutation;\n"],
+      ["import { mutationOptions } from '@tanstack/react-query';\nexport const m = mutationOptions;\n"],
+      ["import * as rq from '@tanstack/react-query';\nexport const m = rq.useMutation;\n"],
+      ["import { MutationObserver } from '@tanstack/query-core';\nexport const m = MutationObserver;\n"],
+      ["import { createScopedRepo } from '@keel/runtime';\nexport const r = createScopedRepo;\n"],
+      ["import { newNetworkError } from '@keel/ui';\nexport const e = newNetworkError;\n"],
+      ["import { parseApiError } from '@keel/ui';\nexport const e = parseApiError;\n"],
+      ["import { parseApiResponse } from '@keel/ui';\nexport const e = parseApiResponse;\n"],
+      ["import { readFileSync } from 'node:fs';\nexport const r = readFileSync;\n"],
+      ["import { sql } from 'drizzle-orm';\nexport const q = sql;\n"],
+      ["import { drizzle } from 'drizzle-orm/node-postgres';\nexport const q = drizzle;\n"],
+      ["import { Pool } from 'pg';\nexport const p = Pool;\n"],
+      ["import { Hono } from 'hono';\nexport const h = Hono;\n"],
+      ["import { cors } from 'hono/cors';\nexport const h = cors;\n"],
+      ["import { zValidator } from '@hono/zod-validator';\nexport const h = zValidator;\n"],
+    ])('apps/web でブラウザ境界を越える import を禁止する: %s', async (code) => {
+      expect(await ruleIdsAt(code, WEB)).toContain('no-restricted-imports');
+    });
+
+    it.each([
+      [
+        "import { useQuery } from '@tanstack/react-query';\nimport { useAppMutation, useToast } from '@keel/ui';\nexport const hooks = [useQuery, useAppMutation, useToast];\n",
+      ],
+      [
+        "import type { AuthContext } from '@keel/runtime/auth-context';\nexport type Ctx = AuthContext;\n",
+      ],
+      ["import type { HttpError } from '@keel/runtime/http-error';\nexport type E = HttpError;\n"],
+      ["import { paginate } from '@keel/runtime/pagination';\nexport const p = paginate;\n"],
+      ["import { join } from '../../shared/path';\nexport const j = join;\n"],
+    ])('apps/web でブラウザ向けの import は許可する: %s', async (code) => {
+      expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-imports');
+    });
+
+    it('apps/api では Node.js 組み込みや @keel/runtime のルート import を禁止しない', async () => {
+      const code =
+        "import { readFileSync } from 'node:fs';\nimport { createScopedRepo } from '@keel/runtime';\nexport const ok = [readFileSync, createScopedRepo];\n";
+
+      expect(await ruleIdsAt(code, API)).not.toContain('no-restricted-imports');
+    });
+
+    it.each([
+      ["export const load = () => fetch('/api/invoices');\n", 'no-restricted-globals'],
+      ['export const xhr = () => new XMLHttpRequest();\n', 'no-restricted-globals'],
+      ["export const load = () => window.fetch('/api/invoices');\n", 'no-restricted-properties'],
+      ["export const load = () => globalThis.fetch('/api/invoices');\n", 'no-restricted-properties'],
+      ["export const load = () => self.fetch('/api/invoices');\n", 'no-restricted-properties'],
+      ["export const beacon = () => navigator.sendBeacon('/api/log');\n", 'no-restricted-properties'],
+    ])('apps/web の画面コードで API 通信の直接呼び出しを禁止する: %s', async (code, ruleId) => {
+      expect(await ruleIdsAt(code, WEB)).toContain(ruleId);
+      expect(await ruleIdsAt(code, WEB_TYPE)).toContain(ruleId);
+      expect(await ruleIdsAt(code, WEB_QA_AUTH)).toContain(ruleId);
+    });
+
+    it('apps/web で fetch という名前の引数は誤検知しない', async () => {
+      const code = 'export const run = (fetch: () => void) => fetch();\n';
+
+      expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-globals');
+      expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-properties');
+    });
+
+    it.each([WEB_API_CLIENT, WEB_API_CLIENT_TEST, WEB_FEATURE_TEST])(
+      '%s では fetch と API レスポンスの組み立てを許可する',
+      async (filePath) => {
+        const code = [
+          "import { newNetworkError, parseApiError, parseApiResponse } from '@keel/ui';",
+          "export const a = () => fetch('/api/invoices');",
+          "export const b = () => globalThis.fetch('/api/invoices');",
+          "export const c = () => window.fetch('/api/invoices');",
+          'export const helpers = [newNetworkError, parseApiError, parseApiResponse];',
+          '',
+        ].join('\n');
+        const ruleIds = await ruleIdsAt(code, filePath);
+
+        expect(ruleIds).not.toContain('no-restricted-globals');
+        expect(ruleIds).not.toContain('no-restricted-properties');
+        expect(ruleIds).not.toContain('no-restricted-imports');
+      },
+    );
+
+    it('テストファイルでは vi.spyOn(globalThis, "fetch") を許可する', async () => {
+      const code = [
+        "import { vi } from 'vitest';",
+        "export const spy = () => vi.spyOn(globalThis, 'fetch');",
+        '',
+      ].join('\n');
+
+      expect(await ruleIdsAt(code, WEB_API_CLIENT_TEST)).toEqual([]);
+    });
+
+    it.each([WEB_API_CLIENT, WEB_API_CLIENT_TEST, WEB_FEATURE_TEST])(
+      '%s でもサーバー専用 import・useMutation・KEEL_ENV の禁止は維持する',
+      async (filePath) => {
+        expect(
+          await ruleIdsAt(
+            "import { createScopedRepo } from '@keel/runtime';\nexport const r = createScopedRepo;\n",
+            filePath,
+          ),
+        ).toContain('no-restricted-imports');
+        expect(
+          await ruleIdsAt(
+            "import { useMutation } from '@tanstack/react-query';\nexport const m = useMutation;\n",
+            filePath,
+          ),
+        ).toContain('no-restricted-imports');
+        expect(
+          await ruleIdsAt("import { Pool } from 'pg';\nexport const p = Pool;\n", filePath),
+        ).toContain('no-restricted-imports');
+        expect(await ruleIdsAt('export const env = process.env.KEEL_ENV;\n', filePath)).toContain(
+          'no-restricted-properties',
+        );
+        expect(await ruleIdsAt("export const h = 'x-keel-tenant-id';\n", filePath)).toContain(
+          'no-restricted-syntax',
+        );
+      },
+    );
+
+    it('api-client.ts では _unsafeUnwrap の禁止を維持し、テストファイルでは許可する', async () => {
+      const unwrap =
+        'export const pick = (r: { readonly _unsafeUnwrap: () => unknown }) => r._unsafeUnwrap();\n';
+
+      expect(await ruleIdsAt(unwrap, WEB_API_CLIENT)).toContain('no-restricted-properties');
+      expect(await ruleIdsAt(unwrap, WEB)).toContain('no-restricted-properties');
+      expect(await ruleIdsAt(unwrap, WEB_API_CLIENT_TEST)).not.toContain(
+        'no-restricted-properties',
+      );
+    });
+
+    it('apps/web の型ファイル・qa-auth でもブランド化・QA 固定値・KEEL_ENV の既存ルールを維持する', async () => {
+      const unbranded = 'export type Row = { readonly id: string };\n';
+      const qaLiteral = "export const h = 'x-keel-tenant-id';\n";
+      const keelEnv = 'export const env = process.env.KEEL_ENV;\n';
+
+      expect(await ruleIdsAt(unbranded, WEB_TYPE)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(qaLiteral, WEB_TYPE)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(keelEnv, WEB_TYPE)).toContain('no-restricted-properties');
+      expect(await ruleIdsAt(unbranded, WEB_QA_AUTH_TYPE)).toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(qaLiteral, WEB_QA_AUTH_TYPE)).not.toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(qaLiteral, WEB_QA_AUTH)).not.toContain('no-restricted-syntax');
+      expect(await ruleIdsAt(keelEnv, WEB_QA_AUTH)).toContain('no-restricted-properties');
+      expect(await ruleIdsAt(keelEnv, WEB_QA_AUTH_TYPE)).toContain('no-restricted-properties');
+      expect(await ruleIdsAt('console.error = () => undefined;\n', WEB_QA_AUTH)).toContain(
+        'no-restricted-syntax',
+      );
+    });
+
+    it.each([
+      [WEB_TSX, 'export const View = ({ html }: { readonly html: string }) => <div dangerouslySetInnerHTML={{ __html: html }} />;\n'],
+      [WEB_TSX, "export const View = ({ html }: { readonly html: string }) => createElement('div', { dangerouslySetInnerHTML: { __html: html } });\n"],
+      [WEB_TSX, "export const View = ({ html }: { readonly html: string }) => createElement('div', { 'dangerouslySetInnerHTML': { __html: html } });\n"],
+      [WEB, 'export const set = (el: HTMLElement, html: string) => { el.innerHTML = html; };\n'],
+      [WEB, "export const set = (el: HTMLElement, html: string) => { el['outerHTML'] = html; };\n"],
+      [WEB, "export const add = (el: HTMLElement, html: string) => el.insertAdjacentHTML('beforeend', html);\n"],
+      [WEB, "export const add = (el: HTMLElement, html: string) => el['insertAdjacentHTML']('beforeend', html);\n"],
+      [WEB, 'export const w = (html: string) => document.write(html);\n'],
+      [WEB, "export const w = (html: string) => document['writeln'](html);\n"],
+      [WEB_TSX, 'export const Link = () => <a href="javascript:void(0)">x</a>;\n'],
+      [WEB, "export const href = ' JavaScript:alert(1)';\n"],
+      [WEB, "export const href = '\\tjavascript:alert(1)';\n"],
+      [WEB, 'export const href = (code: string) => `javascript:${code}`;\n'],
+      [WEB_QA_AUTH, 'export const set = (el: HTMLElement, html: string) => { el.innerHTML = html; };\n'],
+      [WEB_API_CLIENT_TEST, 'export const set = (el: HTMLElement, html: string) => { el.innerHTML = html; };\n'],
+      [WEB_TYPE, "export const href = 'javascript:alert(1)';\n"],
+    ])('%s で DOM XSS シンクを禁止する: %s', async (filePath, code) => {
+      expect(await ruleIdsAt(code, filePath)).toContain('no-restricted-syntax');
+    });
+
+    it.each([
+      [WEB, 'export const set = (el: HTMLElement, text: string) => { el.textContent = text; };\n'],
+      [WEB, 'export const read = (el: HTMLElement) => el.innerHTML;\n'],
+      [WEB, "export const lang = 'javascript';\n"],
+      [WEB, "export const doc = 'see javascript: the good parts';\n"],
+      [WEB_TSX, 'export const Link = () => <a href="/invoices">x</a>;\n'],
+      [WEB, 'export const write = (stream: { readonly write: (s: string) => void }) => stream.write("x");\n'],
+    ])('%s で DOM XSS シンクではないコードは許可する: %s', async (filePath, code) => {
+      expect(await ruleIdsAt(code, filePath)).not.toContain('no-restricted-syntax');
     });
 
     it('packages/shared 配下の型ファイル・通常ファイル双方で z.any() と .passthrough() を禁止する', async () => {

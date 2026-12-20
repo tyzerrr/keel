@@ -428,6 +428,97 @@ describe('dependency-cruiser preset (Frontend Feature-based Architecture)', () =
   });
 });
 
+const keelRuntimePackage = {
+  'node_modules/@keel/runtime/package.json': JSON.stringify({
+    name: '@keel/runtime',
+    type: 'module',
+    main: './dist/index.js',
+    exports: {
+      '.': './dist/index.js',
+      './auth-context': './dist/auth-context.type.js',
+      './http-error': './dist/http-error.type.js',
+      './pagination': './dist/pagination.browser.js',
+    },
+  }),
+  'node_modules/@keel/runtime/dist/index.js': 'export const createScopedRepo = () => {};\n',
+  'node_modules/@keel/runtime/dist/auth-context.type.js': 'export {};\n',
+  'node_modules/@keel/runtime/dist/http-error.type.js': 'export {};\n',
+  'node_modules/@keel/runtime/dist/pagination.browser.js': 'export const paginate = () => {};\n',
+};
+
+describe('dependency-cruiser preset (Web browser boundary)', () => {
+  it.each([
+    [
+      'web-no-server-runtime-or-packages',
+      "import { createScopedRepo } from '@keel/runtime';\nexport const bad = createScopedRepo;\n",
+    ],
+    [
+      'web-no-node-builtins',
+      "import { DatabaseSync } from 'node:sqlite';\nexport const bad = DatabaseSync;\n",
+    ],
+    [
+      'web-no-node-builtins',
+      "import { readFileSync } from 'fs';\nexport const bad = readFileSync;\n",
+    ],
+    [
+      'web-no-server-runtime-or-packages',
+      "import { drizzle } from 'drizzle-orm/node-postgres';\nexport const bad = drizzle;\n",
+    ],
+    [
+      'web-no-server-runtime-or-packages',
+      "import { Hono } from 'hono';\nexport const bad = Hono;\n",
+    ],
+    [
+      'web-no-server-runtime-or-packages',
+      "import { zValidator } from '@hono/zod-validator';\nexport const bad = zValidator;\n",
+    ],
+  ])('fires %s for apps/web importing: %s', async (ruleName, source) => {
+    const root = createFixtureProject({
+      ...keelRuntimePackage,
+      'apps/web/src/features/clients/api.ts': source,
+    });
+
+    const violations = await runCruise(root, ['apps/web/src']);
+    expect(violations).toContain(ruleName);
+  });
+
+  it('allows @keel/runtime browser subpaths and a local shared/path.ts in apps/web', async () => {
+    const root = createFixtureProject({
+      ...keelRuntimePackage,
+      'apps/web/src/shared/path.ts': 'export const join = (a: string, b: string) => `${a}/${b}`;\n',
+      'apps/web/src/shared/events.ts': 'export const emit = () => {};\n',
+      'apps/web/src/features/clients/api.ts': [
+        "import type { AuthContext } from '@keel/runtime/auth-context';",
+        "import type { HttpError } from '@keel/runtime/http-error';",
+        "import { paginate } from '@keel/runtime/pagination';",
+        "import { join } from '../../shared/path.js';",
+        "import { emit } from '../../shared/events.js';",
+        'export type Ctx = readonly [AuthContext, HttpError];',
+        'export const ok = [paginate, join, emit];',
+        '',
+      ].join('\n'),
+    });
+
+    const violations = await runCruise(root, ['apps/web/src']);
+    expect(violations).toEqual([]);
+  });
+
+  it('keeps allowing apps/api to import Node.js built-ins and the @keel/runtime root', async () => {
+    const root = createFixtureProject({
+      ...keelRuntimePackage,
+      'apps/api/src/adapter/infrastructure/db/client.ts': [
+        "import { readFileSync } from 'node:fs';",
+        "import { createScopedRepo } from '@keel/runtime';",
+        'export const ok = [readFileSync, createScopedRepo];',
+        '',
+      ].join('\n'),
+    });
+
+    const violations = await runCruise(root, ['apps/api/src']);
+    expect(violations).toEqual([]);
+  });
+});
+
 describe('dependency-cruiser preset (Monorepo Boundary)', () => {
   it('rejects shared package importing apps and apps importing each other', async () => {
     const root = createFixtureProject({
@@ -601,6 +692,13 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'apps/web/src/shared/api-client.ts': 'export const apiFetch = () => {};\n',
     'apps/web/src/routes/invoices/index.tsx':
       "import { apiFetch } from '../../shared/api-client.js';\nexport const bad = apiFetch;\n",
+  },
+  'web-no-node-builtins': {
+    'apps/web/src/shared/storage.ts':
+      "import { readFileSync } from 'node:fs';\nexport const bad = readFileSync;\n",
+  },
+  'web-no-server-runtime-or-packages': {
+    'apps/web/src/shared/db.ts': "import { Pool } from 'pg';\nexport const bad = Pool;\n",
   },
   'shared-must-not-import-apps': {
     'apps/api/src/app.ts': 'export const app = 1;\n',
