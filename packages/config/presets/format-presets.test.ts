@@ -86,7 +86,7 @@ describe('フォーマット・型設定プリセット', () => {
     const config = readJsonFile(join(presetsDir, 'oxlint.json'));
 
     expect(config).toMatchObject({
-      plugins: ['typescript', 'unicorn', 'oxc', 'react'],
+      plugins: ['typescript', 'unicorn', 'oxc', 'react', 'jsx-a11y'],
       categories: {
         correctness: 'error',
         suspicious: 'error',
@@ -225,6 +225,86 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
         '',
       ].join('\n'),
     ],
+    [
+      '文としての破壊的 sort',
+      'no-array-sort',
+      'src/sort.ts',
+      [
+        'export const sortInPlace = (xs: number[], cmp: (a: number, b: number) => number): void => {',
+        '  xs.sort(cmp);',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      '文としての破壊的 reverse',
+      'no-array-reverse',
+      'src/reverse.ts',
+      ['export const reverseInPlace = (xs: number[]): void => {', '  xs.reverse();', '};', ''].join(
+        '\n',
+      ),
+    ],
+    [
+      'Context value のインライン生成',
+      'jsx-no-constructed-context-values',
+      'src/context.tsx',
+      [
+        "import { createContext } from 'react';",
+        'const Ctx = createContext({ a: 0 });',
+        'export const Provider = ({ a }: { readonly a: number }) => <Ctx value={{ a }}><div /></Ctx>;',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'dangerouslySetInnerHTML',
+      'no-danger',
+      'src/danger.tsx',
+      [
+        'export const Html = ({ html }: { readonly html: string }) => (',
+        '  <div dangerouslySetInnerHTML={{ __html: html }} />',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'role のない div の onClick',
+      'no-static-element-interactions',
+      'src/click.tsx',
+      [
+        'export const Clickable = ({ onSelect }: { readonly onSelect: () => void }) => (',
+        '  <div onClick={onSelect} />',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'キーボード操作のない onClick',
+      'click-events-have-key-events',
+      'src/click-key.tsx',
+      [
+        'export const Clickable = ({ onSelect }: { readonly onSelect: () => void }) => (',
+        '  <div onClick={onSelect} />',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'オブジェクトリテラルの default prop',
+      'no-object-type-as-default-prop',
+      'src/default-prop.tsx',
+      [
+        'export const Options = ({ opts = {} }: { readonly opts?: object }) => (',
+        '  <div>{String(opts)}</div>',
+        ');',
+        '',
+      ].join('\n'),
+    ],
+    [
+      'javascript: URL',
+      'jsx-no-script-url',
+      'src/script-url.tsx',
+      "export const Link = () => <a href=\"javascript:void(0)\">x</a>;\n",
+    ],
   ])('%s を %s で検出して exit 1 にする', (_label, rule, path, source) => {
     const dir = createWorkspace();
     const result = runOxlint(dir, [writeSource(dir, path, source)]);
@@ -247,6 +327,38 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
       ].join('\n'),
     );
     const result = runOxlint(dir, [path]);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  });
+
+  it('React 19 の useEffectEvent / useId / createFileRoute と role 付き要素は exit 0 で通る', () => {
+    const dir = createWorkspace();
+    const path = writeSource(
+      dir,
+      'src/react19.tsx',
+      [
+        "import { useEffect, useEffectEvent, useId } from 'react';",
+        "import { createFileRoute } from '@tanstack/react-router';",
+        "export const Route = createFileRoute('/settings')({ component: () => <main /> });",
+        'export const Ticker = ({ onTick }: { readonly onTick: () => void }) => {',
+        '  const titleId = useId();',
+        '  const tick = useEffectEvent(() => onTick());',
+        '  useEffect(() => {',
+        '    const timer = setInterval(() => tick(), 1000);',
+        '    return () => clearInterval(timer);',
+        '  }, []);',
+        '  return (',
+        '    <section>',
+        '      <div role="dialog" aria-labelledby={titleId}><h2 id={titleId}>t</h2></div>',
+        '      <div role="status">ok</div>',
+        '    </section>',
+        '  );',
+        '};',
+        '',
+      ].join('\n'),
+    );
+    const result = runOxlint(dir, [path]);
+    expect(result.stdout).toBe('');
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
   });
