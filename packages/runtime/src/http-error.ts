@@ -10,6 +10,7 @@ const httpErrorMapping: HttpErrorMapping = {
   AlreadyExists: { status: 409, code: 'ALREADY_EXISTS', retryable: false },
   Aborted: { status: 409, code: 'ABORTED', retryable: true },
   Internal: { status: 500, code: 'INTERNAL', retryable: false },
+  Unavailable: { status: 503, code: 'UNAVAILABLE', retryable: true },
 };
 
 export const toHttpResponse = (error: AppError): HttpErrorResponse => {

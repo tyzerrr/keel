@@ -10,6 +10,7 @@ import {
   newNotFoundError,
   newPermissionDeniedError,
   newUnauthenticatedError,
+  newUnavailableError,
 } from './errors.js';
 
 describe('ドメインエラーの生成', () => {
@@ -80,6 +81,13 @@ describe('ドメインエラーの生成', () => {
     expect(newInternalError(cause)).toEqual({
       kind: 'Internal',
       cause,
+    });
+  });
+
+  it('newUnavailableError はメッセージ省略時に既定の文言を使う', () => {
+    expect(newUnavailableError()).toEqual({
+      kind: 'Unavailable',
+      message: '一時的に利用できません。しばらくしてから再度お試しください',
     });
   });
 });
