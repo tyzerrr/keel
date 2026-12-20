@@ -1,41 +1,66 @@
 import { existsSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { newInvalidArgumentError, validate, type InvalidArgumentError } from '@keel/runtime';
+import { join, relative, resolve } from 'node:path';
+import { type InvalidArgumentError, newInvalidArgumentError, validate } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
 import {
-  Node,
-  SyntaxKind,
   type CallExpression,
   type Identifier,
+  Node,
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type Project,
   type SourceFile,
+  SyntaxKind,
 } from 'ts-morph';
+import {
+  type ApiEndpointRecord,
+  type ApiExtraction,
+  type FeatureApiEndpoint,
+  FeatureApiEndpointSchema,
+  type FeatureAuthMissingDiagnostic,
+  FeatureAuthMissingDiagnosticSchema,
+  type RoleName,
+  RoleNameSchema,
+  type SeedScenario,
+  type SeedScenarioRegistryScan,
+  SeedScenarioSchema,
+} from './featuremap.type.js';
 import {
   extractStaticString,
   extractStringArray,
   getObjectPropertyInitializer,
   unwrapExpression,
 } from './featuremap-ast.js';
-import {
-  FeatureApiEndpointSchema,
-  RoleNameSchema,
-  type FeatureApiEndpoint,
-  type RoleName,
-} from './featuremap.type.js';
 
 const newExtractionError = (filePath: string, reason: string): InvalidArgumentError =>
   newInvalidArgumentError(`${filePath}: ${reason}`);
 
 const compareStrings = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
 
-const compareEndpoints = (a: FeatureApiEndpoint, b: FeatureApiEndpoint): number =>
+const compareEndpoints = (
+  a: Pick<FeatureApiEndpoint, 'path' | 'method' | 'feature'>,
+  b: Pick<FeatureApiEndpoint, 'path' | 'method' | 'feature'>,
+): number =>
   compareStrings(a.path, b.path) ||
   compareStrings(a.method, b.method) ||
   compareStrings(a.feature, b.feature);
 
+const compareAuthMissing = (
+  a: FeatureAuthMissingDiagnostic,
+  b: FeatureAuthMissingDiagnostic,
+): number => compareEndpoints(a, b) || compareStrings(a.sourceFile, b.sourceFile);
+
 const MAX_OPENAPI_ARGUMENTS = 3;
+
+const PUBLIC_MIDDLEWARE_NAMES: readonly string[] = ['publicRoute', 'allowPublic'];
+
+const NON_SOURCE_FILE_PATTERN = /\.(?:test|spec|type)\.[cm]?tsx?$|\.d\.[cm]?ts$/;
+
+const SOURCE_EXTENSION_PATTERN = /\.[cm]?tsx?$/;
+
+const SEED_REGISTRY_FUNCTION = 'defineSeedScenarios';
+
+const SEED_REGISTRY_VARIABLE = 'SEED_SCENARIOS';
 
 const resolveImportedName = (identifier: Identifier): string =>
   identifier.getSymbol()?.getDeclarations().find(Node.isImportSpecifier)?.getName() ??
@@ -184,11 +209,23 @@ const resolveRouteObject = (
       );
 };
 
-const extractEndpoint = (
+const isPublicRouteObject = (
+  routeObject: ObjectLiteralExpression,
+  middlewareCalls: readonly CallExpression[],
+): boolean => {
+  const publicFlag = getObjectPropertyInitializer(routeObject, 'public');
+  return (
+    extractStaticString(getObjectPropertyInitializer(routeObject, 'auth')) === 'public' ||
+    (publicFlag !== undefined && Node.isTrueLiteral(publicFlag)) ||
+    middlewareCalls.some((call) => PUBLIC_MIDDLEWARE_NAMES.some((name) => isNamedCall(call, name)))
+  );
+};
+
+const extractEndpointRecord = (
   call: CallExpression,
   filePath: string,
   feature: string,
-): Result<FeatureApiEndpoint, InvalidArgumentError> => {
+): Result<ApiEndpointRecord, InvalidArgumentError> => {
   const [routeArg, ...restArgs] = call.getArguments();
   if (!routeArg) {
     return err(newExtractionError(filePath, 'app.openapi にルートが指定されていません'));
@@ -221,16 +258,18 @@ const extractEndpoint = (
       );
     }
     const middleware = getObjectPropertyInitializer(routeObject, 'middleware');
-    return collectMiddlewareCalls(middleware, filePath)
-      .andThen((calls) => extractRoles(calls, filePath))
-      .andThen((roles) =>
-        validate(FeatureApiEndpointSchema, {
-          method: method.toUpperCase(),
-          path,
-          roles,
-          feature,
-        }).mapErr((error) => newExtractionError(filePath, error.message)),
-      );
+    return collectMiddlewareCalls(middleware, filePath).andThen((calls) =>
+      extractRoles(calls, filePath)
+        .andThen((roles) =>
+          validate(FeatureApiEndpointSchema, {
+            method: method.toUpperCase(),
+            path,
+            roles,
+            feature,
+          }).mapErr((error) => newExtractionError(filePath, error.message)),
+        )
+        .map((endpoint) => ({ endpoint, isPublic: isPublicRouteObject(routeObject, calls) })),
+    );
   });
 };
 
@@ -246,17 +285,28 @@ const isOpenApiRegistration = (call: CallExpression): boolean => {
   );
 };
 
-const extractEndpointsFromFile = (
+const newRelativePath = (root: string, filePath: string): string =>
+  relative(root, filePath).replaceAll('\\', '/');
+
+const extractRecordsFromFile = (
   sourceFile: SourceFile,
-  apiFeaturesRoot: string,
-): readonly Result<FeatureApiEndpoint, InvalidArgumentError>[] => {
-  const filePath = relative(apiFeaturesRoot, sourceFile.getFilePath()).replaceAll('\\', '/');
-  const feature = filePath.split('/')[0] ?? '';
+  scanRoot: string,
+): readonly Result<ApiEndpointRecord, InvalidArgumentError>[] => {
+  const filePath = newRelativePath(scanRoot, sourceFile.getFilePath());
+  const feature = (filePath.split('/')[0] ?? '').replace(SOURCE_EXTENSION_PATTERN, '');
   return sourceFile
     .getDescendantsOfKind(SyntaxKind.CallExpression)
     .filter(isOpenApiRegistration)
-    .map((call) => extractEndpoint(call, filePath, feature));
+    .map((call) => extractEndpointRecord(call, filePath, feature));
 };
+
+const extractEndpointsFromFile = (
+  sourceFile: SourceFile,
+  apiFeaturesRoot: string,
+): readonly Result<FeatureApiEndpoint, InvalidArgumentError>[] =>
+  extractRecordsFromFile(sourceFile, apiFeaturesRoot).map((record) =>
+    record.map(({ endpoint }) => endpoint),
+  );
 
 export const extractApiEndpoints = (
   project: Project,
@@ -272,4 +322,122 @@ export const extractApiEndpoints = (
   return Result.combine(files.flatMap((sf) => extractEndpointsFromFile(sf, apiFeaturesRoot))).map(
     (endpoints) => endpoints.toSorted(compareEndpoints),
   );
+};
+
+const isSourceFile = (sourceFile: SourceFile): boolean =>
+  !NON_SOURCE_FILE_PATTERN.test(sourceFile.getFilePath());
+
+const newAuthMissingDiagnostics = (
+  records: readonly ApiEndpointRecord[],
+  sourceFile: string,
+): Result<readonly FeatureAuthMissingDiagnostic[], InvalidArgumentError> =>
+  Result.combine(
+    records
+      .filter((record) => record.endpoint.roles.length === 0 && !record.isPublic)
+      .map(({ endpoint }) =>
+        validate(FeatureAuthMissingDiagnosticSchema, {
+          method: endpoint.method,
+          path: endpoint.path,
+          feature: endpoint.feature,
+          sourceFile,
+        }),
+      ),
+  );
+
+const extractApiFile = (
+  sourceFile: SourceFile,
+  scanRoot: string,
+  cwd: string,
+): Result<ApiExtraction, InvalidArgumentError> =>
+  Result.combine(extractRecordsFromFile(sourceFile, scanRoot)).andThen((records) =>
+    newAuthMissingDiagnostics(records, newRelativePath(cwd, sourceFile.getFilePath())).map(
+      (authMissing) => ({ allApis: records.map(({ endpoint }) => endpoint), authMissing }),
+    ),
+  );
+
+export const extractApiEndpointsWithDiagnostics = (
+  project: Project,
+  cwd: string,
+): Result<ApiExtraction, InvalidArgumentError> => {
+  const apiRoot = resolve(cwd, 'apps', 'api');
+  if (!existsSync(apiRoot)) {
+    return ok({ allApis: [], authMissing: [] });
+  }
+  const featuresRoot = join(apiRoot, 'src', 'features');
+  const adapterRoutesRoot = join(apiRoot, 'src', 'adapter', 'presentation', 'routes');
+  const featureFiles = project.addSourceFilesAtPaths(join(featuresRoot, '**', 'routes.ts'));
+  const adapterFiles = project
+    .addSourceFilesAtPaths(join(adapterRoutesRoot, '**', '*.{ts,tsx,mts,cts}'))
+    .filter(isSourceFile);
+
+  return Result.combine([
+    ...featureFiles.map((sf) => extractApiFile(sf, featuresRoot, cwd)),
+    ...adapterFiles.map((sf) => extractApiFile(sf, adapterRoutesRoot, cwd)),
+  ]).map((perFile) => ({
+    allApis: perFile.flatMap((file) => file.allApis).toSorted(compareEndpoints),
+    authMissing: perFile.flatMap((file) => file.authMissing).toSorted(compareAuthMissing),
+  }));
+};
+
+const unwrapRegistryExpression = (node: Node | undefined): Node | undefined => {
+  const unwrapped = unwrapExpression(node);
+  return unwrapped !== undefined && Node.isAsExpression(unwrapped)
+    ? unwrapRegistryExpression(unwrapped.getExpression())
+    : unwrapped;
+};
+
+const getStaticPropertyName = (prop: ObjectLiteralElementLike): readonly string[] => {
+  if (Node.isSpreadAssignment(prop)) {
+    return [];
+  }
+  const nameNode = prop.getNameNode();
+  if (Node.isIdentifier(nameNode)) {
+    return [nameNode.getText()];
+  }
+  return Node.isStringLiteral(nameNode) || Node.isNoSubstitutionTemplateLiteral(nameNode)
+    ? [nameNode.getLiteralValue()]
+    : [];
+};
+
+const extractRegistryNames = (node: Node | undefined): readonly string[] | null => {
+  const target = unwrapRegistryExpression(node);
+  if (target !== undefined && Node.isObjectLiteralExpression(target)) {
+    return target.getProperties().flatMap(getStaticPropertyName);
+  }
+  return extractStringArray(target);
+};
+
+const extractSeedNamesFromFile = (sourceFile: SourceFile): readonly (readonly string[])[] => [
+  ...sourceFile
+    .getDescendantsOfKind(SyntaxKind.CallExpression)
+    .filter((call) => isNamedCall(call, SEED_REGISTRY_FUNCTION))
+    .map((call) => extractRegistryNames(call.getArguments()[0]) ?? []),
+  ...sourceFile
+    .getDescendantsOfKind(SyntaxKind.VariableDeclaration)
+    .filter((declaration) => declaration.getName() === SEED_REGISTRY_VARIABLE)
+    .map((declaration) => extractRegistryNames(declaration.getInitializer()) ?? []),
+];
+
+export const extractSeedScenarioRegistry = (
+  project: Project,
+  cwd: string,
+): Result<SeedScenarioRegistryScan, InvalidArgumentError> => {
+  const qaRoot = resolve(cwd, 'apps', 'api', 'src', '__qa');
+  if (!existsSync(qaRoot)) {
+    return ok({ kind: 'absent' });
+  }
+  const registries = project
+    .addSourceFilesAtPaths(join(qaRoot, '**', '*.{ts,tsx,mts,cts}'))
+    .filter(isSourceFile)
+    .toSorted((a, b) => compareStrings(a.getFilePath(), b.getFilePath()))
+    .flatMap(extractSeedNamesFromFile);
+  if (registries.length === 0) {
+    return ok({ kind: 'absent' });
+  }
+  const uniqueNames = [...new Set(registries.flat())].toSorted(compareStrings);
+  return Result.combine(
+    uniqueNames.map(
+      (name): Result<SeedScenario, InvalidArgumentError> => validate(SeedScenarioSchema, name),
+    ),
+  ).map((names): SeedScenarioRegistryScan => ({ kind: 'registered', names }));
 };

@@ -54,6 +54,14 @@ export const RouteVarNameSchema = z.string().min(1).brand<'RouteVarName'>();
 
 export type RouteVarName = z.infer<typeof RouteVarNameSchema>;
 
+export const PortSchema = z.number().int().min(1).max(65_535).brand<'Port'>();
+
+export type Port = z.infer<typeof PortSchema>;
+
+export const DiagnosticReasonSchema = z.string().min(1).brand<'DiagnosticReason'>();
+
+export type DiagnosticReason = z.infer<typeof DiagnosticReasonSchema>;
+
 export const FeatureUiElementSchema = z
   .object({
     testId: TestIdSchema,
@@ -91,12 +99,55 @@ export const FeatureEntrySchema = z
 
 export type FeatureEntry = z.infer<typeof FeatureEntrySchema>;
 
+export const FeatureAuthMissingDiagnosticSchema = z
+  .object({
+    method: HttpMethodSchema,
+    path: ApiPathSchema,
+    feature: FeatureKeySchema,
+    sourceFile: RelativeFilePathSchema,
+  })
+  .readonly();
+
+export type FeatureAuthMissingDiagnostic = z.infer<typeof FeatureAuthMissingDiagnosticSchema>;
+
+export const FeatureMissingSeedScenarioDiagnosticSchema = z
+  .object({
+    featureId: FeatureIdSchema,
+    seedScenario: SeedScenarioSchema,
+    sourceFile: RelativeFilePathSchema,
+  })
+  .readonly();
+
+export type FeatureMissingSeedScenarioDiagnostic = z.infer<
+  typeof FeatureMissingSeedScenarioDiagnosticSchema
+>;
+
+export const FeatureUnmappedRouteDiagnosticSchema = z
+  .object({
+    sourceFile: RelativeFilePathSchema,
+    reason: DiagnosticReasonSchema,
+  })
+  .readonly();
+
+export type FeatureUnmappedRouteDiagnostic = z.infer<typeof FeatureUnmappedRouteDiagnosticSchema>;
+
+export const FeatureMapDiagnosticsSchema = z
+  .object({
+    authMissing: z.array(FeatureAuthMissingDiagnosticSchema).readonly(),
+    missingSeedScenarios: z.array(FeatureMissingSeedScenarioDiagnosticSchema).readonly(),
+    unmapped: z.array(FeatureUnmappedRouteDiagnosticSchema).readonly(),
+  })
+  .readonly();
+
+export type FeatureMapDiagnostics = z.infer<typeof FeatureMapDiagnosticsSchema>;
+
 export const FeatureMapSchema = z
   .object({
     schemaVersion: z.literal(1),
     roles: z.array(RoleNameSchema).readonly(),
     features: z.array(FeatureEntrySchema).readonly(),
     allApis: z.array(FeatureApiEndpointSchema).readonly(),
+    diagnostics: FeatureMapDiagnosticsSchema,
   })
   .readonly();
 
@@ -105,6 +156,15 @@ export type FeatureMap = z.infer<typeof FeatureMapSchema>;
 export const KeelProjectConfigSchema = z
   .object({
     roles: z.array(RoleNameSchema).min(1).readonly().optional(),
+    qa: z
+      .object({
+        backend: z.enum(['docker', 'nix']).optional(),
+        apiPort: PortSchema.optional(),
+        webPort: PortSchema.optional(),
+      })
+      .strict()
+      .readonly()
+      .optional(),
   })
   .strict()
   .readonly();
@@ -129,6 +189,75 @@ export type ExtractedSources = {
   readonly allApis: readonly FeatureApiEndpoint[];
   readonly routeEntries: readonly ExtractedRouteEntry[];
 };
+
+export type ApiExtraction = {
+  readonly allApis: readonly FeatureApiEndpoint[];
+  readonly authMissing: readonly FeatureAuthMissingDiagnostic[];
+};
+
+export type ApiEndpointRecord = {
+  readonly endpoint: FeatureApiEndpoint;
+  readonly isPublic: boolean;
+};
+
+export type RouteExtraction = {
+  readonly routeEntries: readonly ExtractedRouteEntry[];
+  readonly unmapped: readonly FeatureUnmappedRouteDiagnostic[];
+};
+
+export type RouteCallOutcome =
+  | { readonly kind: 'mapped'; readonly entry: ExtractedRouteEntry }
+  | { readonly kind: 'unmapped'; readonly diagnostic: FeatureUnmappedRouteDiagnostic };
+
+export type SeedScenarioRegistryScan =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'registered'; readonly names: readonly SeedScenario[] };
+
+export type ExtractedFeatureSources = ApiExtraction &
+  RouteExtraction & {
+    readonly seedScenarios: SeedScenarioRegistryScan;
+  };
+
+export const FeatureMapCheckReasonSchema = z.enum([
+  'featuremap_missing',
+  'featuremap_invalid_json',
+  'featuremap_schema_invalid',
+  'featuremap_drifted',
+  'auth_missing',
+  'missing_seed_scenarios',
+  'unmapped_routes',
+]);
+
+export type FeatureMapCheckReason = z.infer<typeof FeatureMapCheckReasonSchema>;
+
+export const FeatureMapCheckReportSchema = z
+  .discriminatedUnion('ok', [
+    z
+      .object({
+        command: z.literal('featuremap'),
+        ok: z.literal(true),
+        exitCode: z.literal(0),
+        category: z.literal('ok'),
+        drifted: z.literal(false),
+        diagnostics: FeatureMapDiagnosticsSchema,
+        reasons: z.array(FeatureMapCheckReasonSchema).max(0).readonly(),
+      })
+      .strict(),
+    z
+      .object({
+        command: z.literal('featuremap'),
+        ok: z.literal(false),
+        exitCode: z.literal(1),
+        category: z.literal('check_failed'),
+        drifted: z.boolean(),
+        diagnostics: FeatureMapDiagnosticsSchema,
+        reasons: z.array(FeatureMapCheckReasonSchema).min(1).readonly(),
+      })
+      .strict(),
+  ])
+  .readonly();
+
+export type FeatureMapCheckReport = z.infer<typeof FeatureMapCheckReportSchema>;
 
 export const ApiRouteDefinitionSchema = z
   .object({
