@@ -1,0 +1,277 @@
+import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
+import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
+import { createRule } from '../create-rule.js';
+
+const RAW_DB_METHODS: ReadonlySet<string> = new Set([
+  'select',
+  'selectDistinct',
+  'selectDistinctOn',
+  'insert',
+  'update',
+  'delete',
+  'execute',
+  'transaction',
+  'query',
+  'with',
+  '$with',
+  '$count',
+  'batch',
+]);
+
+const RAW_DB_IDENTIFIERS: ReadonlySet<string> = new Set(['db', 'tx', 'trx']);
+
+const DB_MODULE_PATTERN = /(?:^|\/)db(?:\/|\.(?:[cm]?[jt]s)|$)/;
+
+const DB_CLIENT_SOURCE_PATTERN = /(?:^|\/)db(?:\/(?:client|index|connection))?(?:\.[cm]?[jt]s)?$/;
+
+const DRIZZLE_SOURCE_PATTERN = /^drizzle-orm(?:\/|$)/;
+
+const DRIZZLE_DRIVER_PATTERN = /^drizzle-orm\/(?![a-z]+-core(?:\/|$))[^/]+/;
+
+const ALLOW_SEGMENT = '[A-Za-z0-9_-][A-Za-z0-9_.-]*';
+
+const SAFE_ALLOW_PATTERN = `^(?:${ALLOW_SEGMENT}/)+(?:${ALLOW_SEGMENT}\\.[cm]?[jt]sx?|db/)$`;
+
+const matchesAllowPattern = (normalizedFilename: string, pattern: string): boolean => {
+  if (pattern.endsWith('/')) {
+    return normalizedFilename.startsWith(pattern) || normalizedFilename.includes(`/${pattern}`);
+  }
+  return normalizedFilename === pattern || normalizedFilename.endsWith(`/${pattern}`);
+};
+
+const unwrapChain = (expression: TSESTree.Expression): TSESTree.Expression =>
+  expression.type === AST_NODE_TYPES.ChainExpression ? expression.expression : expression;
+
+const isRawDbObject = (rawObject: TSESTree.Expression): boolean => {
+  const object = unwrapChain(rawObject);
+  if (object.type === AST_NODE_TYPES.Identifier) {
+    return RAW_DB_IDENTIFIERS.has(object.name);
+  }
+  if (object.type === AST_NODE_TYPES.MemberExpression) {
+    const propertyName = readMemberPropertyName(object);
+    return propertyName !== null && RAW_DB_IDENTIFIERS.has(propertyName);
+  }
+  return false;
+};
+
+const readPropertyKeyName = (property: TSESTree.Property): string | null => {
+  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
+    return property.key.name;
+  }
+  return readStaticString(property.key);
+};
+
+const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
+  name.type === AST_NODE_TYPES.Identifier ? name.name : name.value;
+
+export const noRawDbRule = createRule<
+  [{ readonly allow?: readonly string[] }],
+  'noRawDbImport' | 'noRawDbCall'
+>({
+  name: 'no-raw-db',
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow importing or calling the raw Drizzle db handle in application code; use createScopedRepo instead',
+    },
+    defaultOptions: [{ allow: [] }],
+    schema: [
+      {
+        type: 'object',
+        properties: {
+          allow: {
+            type: 'array',
+            items: { type: 'string', pattern: SAFE_ALLOW_PATTERN },
+          },
+        },
+        additionalProperties: false,
+      },
+    ],
+    messages: {
+      noRawDbImport:
+        '生の db を直接 import / export できません。createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
+      noRawDbCall:
+        '生の db.{{method}} は直接使用できません。createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
+    },
+  },
+  create(context, [options]) {
+    const normalizedFilename = normalizeFilename(context.filename);
+    const allowList = options.allow ?? [];
+    if (allowList.some((pattern) => matchesAllowPattern(normalizedFilename, pattern))) {
+      return {};
+    }
+
+    const aliasVariables = new Set<TSESLint.Scope.Variable>();
+
+    const reportImport = (node: TSESTree.Node): void => {
+      context.report({ node, messageId: 'noRawDbImport' });
+    };
+
+    const reportCall = (node: TSESTree.Node, method: string): void => {
+      context.report({ node, messageId: 'noRawDbCall', data: { method } });
+    };
+
+    const reportAliasReference = (identifier: TSESTree.Node): void => {
+      const parent = identifier.parent;
+      if (parent === undefined) {
+        return;
+      }
+      if (parent.type === AST_NODE_TYPES.MemberExpression && parent.object === identifier) {
+        const method = readMemberPropertyName(parent);
+        if (method !== null && RAW_DB_METHODS.has(method)) {
+          reportCall(parent, method);
+        }
+        return;
+      }
+      if (parent.type === AST_NODE_TYPES.VariableDeclarator && parent.init === identifier) {
+        bindPattern(parent, parent.id, true);
+        return;
+      }
+      if (parent.type === AST_NODE_TYPES.ExportSpecifier && parent.local === identifier) {
+        reportImport(parent);
+      }
+    };
+
+    const trackAlias = (declaration: TSESTree.Node, name: string): void => {
+      if (RAW_DB_IDENTIFIERS.has(name)) {
+        return;
+      }
+      for (const variable of context.sourceCode.getDeclaredVariables(declaration)) {
+        if (variable.name !== name || aliasVariables.has(variable)) {
+          continue;
+        }
+        aliasVariables.add(variable);
+        for (const reference of variable.references) {
+          reportAliasReference(reference.identifier);
+        }
+      }
+    };
+
+    const bindAlias = (
+      declarator: TSESTree.VariableDeclarator,
+      identifier: TSESTree.Identifier,
+    ): void => {
+      if (declarator.parent.parent?.type === AST_NODE_TYPES.ExportNamedDeclaration) {
+        reportImport(identifier);
+      }
+      trackAlias(declarator, identifier.name);
+    };
+
+    const bindPattern = (
+      declarator: TSESTree.VariableDeclarator,
+      pattern: TSESTree.Node,
+      valueIsRawDb: boolean,
+    ): void => {
+      const target = pattern.type === AST_NODE_TYPES.AssignmentPattern ? pattern.left : pattern;
+      if (target.type === AST_NODE_TYPES.Identifier) {
+        if (valueIsRawDb) {
+          bindAlias(declarator, target);
+        }
+        return;
+      }
+      if (target.type !== AST_NODE_TYPES.ObjectPattern) {
+        return;
+      }
+      for (const property of target.properties) {
+        if (property.type !== AST_NODE_TYPES.Property) {
+          continue;
+        }
+        const keyName = readPropertyKeyName(property);
+        if (keyName === null) {
+          continue;
+        }
+        if (valueIsRawDb) {
+          if (RAW_DB_METHODS.has(keyName)) {
+            reportCall(property, keyName);
+          }
+          continue;
+        }
+        bindPattern(declarator, property.value, RAW_DB_IDENTIFIERS.has(keyName));
+      }
+    };
+
+    return {
+      ImportDeclaration(node) {
+        if (node.importKind === 'type') {
+          return;
+        }
+        const source = node.source.value;
+        for (const specifier of node.specifiers) {
+          if (specifier.type === AST_NODE_TYPES.ImportSpecifier) {
+            if (specifier.importKind === 'type') {
+              continue;
+            }
+            const importedName = readModuleExportName(specifier.imported);
+            const isDefaultDbImport =
+              importedName === 'default' &&
+              (DB_CLIENT_SOURCE_PATTERN.test(source) ||
+                (specifier.local.name === 'db' && DB_MODULE_PATTERN.test(source)));
+            if (importedName === 'db' || isDefaultDbImport) {
+              reportImport(specifier);
+              trackAlias(specifier, specifier.local.name);
+            } else if (importedName === 'drizzle' && DRIZZLE_SOURCE_PATTERN.test(source)) {
+              reportImport(specifier);
+            }
+          } else if (specifier.type === AST_NODE_TYPES.ImportDefaultSpecifier) {
+            if (
+              DB_CLIENT_SOURCE_PATTERN.test(source) ||
+              (specifier.local.name === 'db' && DB_MODULE_PATTERN.test(source))
+            ) {
+              reportImport(specifier);
+              trackAlias(specifier, specifier.local.name);
+            }
+          } else if (DB_CLIENT_SOURCE_PATTERN.test(source) || DRIZZLE_DRIVER_PATTERN.test(source)) {
+            reportImport(specifier);
+          }
+        }
+      },
+      ExportNamedDeclaration(node) {
+        if (node.exportKind === 'type') {
+          return;
+        }
+        const source = node.source?.value ?? null;
+        for (const specifier of node.specifiers) {
+          if (specifier.exportKind === 'type') {
+            continue;
+          }
+          const localName = readModuleExportName(specifier.local);
+          const exportsRawDb =
+            source === null
+              ? RAW_DB_IDENTIFIERS.has(localName)
+              : localName === 'db' ||
+                (localName === 'default' && DB_CLIENT_SOURCE_PATTERN.test(source)) ||
+                (localName === 'drizzle' && DRIZZLE_DRIVER_PATTERN.test(source));
+          if (exportsRawDb) {
+            reportImport(specifier);
+          }
+        }
+      },
+      ExportAllDeclaration(node) {
+        if (node.exportKind === 'type') {
+          return;
+        }
+        const source = node.source.value;
+        if (DB_CLIENT_SOURCE_PATTERN.test(source) || DRIZZLE_DRIVER_PATTERN.test(source)) {
+          reportImport(node);
+        }
+      },
+      VariableDeclarator(node) {
+        if (node.init === null) {
+          return;
+        }
+        bindPattern(node, node.id, isRawDbObject(node.init));
+      },
+      MemberExpression(node) {
+        const method = readMemberPropertyName(node);
+        if (method === null || !RAW_DB_METHODS.has(method)) {
+          return;
+        }
+        if (!isRawDbObject(node.object)) {
+          return;
+        }
+        reportCall(node, method);
+      },
+    };
+  },
+});
