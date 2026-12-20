@@ -630,4 +630,75 @@ describe('dependency-cruiser preset (rule coverage)', () => {
       expect(violations).toContain(ruleName);
     },
   );
+
+  const appQaIsolationCases: readonly {
+    readonly label: string;
+    readonly files: Readonly<Record<string, string>>;
+  }[] = [
+    {
+      label: 'apps/api/src/app.ts importing __qa',
+      files: {
+        'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
+        'apps/api/src/app.ts':
+          "import { reset } from './__qa/reset.js';\nexport const app = reset;\n",
+      },
+    },
+    {
+      label: 'apps/api/src/app.ts importing qa-auth',
+      files: {
+        'apps/api/src/adapter/presentation/middleware/qa-auth.ts':
+          'export const qaAuth = () => undefined;\n',
+        'apps/api/src/app.ts':
+          "import { qaAuth } from './adapter/presentation/middleware/qa-auth.js';\nexport const app = qaAuth;\n",
+      },
+    },
+    {
+      label: 'apps/api/src/app.type.ts importing __qa',
+      files: {
+        'apps/api/src/__qa/seed.type.ts': 'export type Seed = { readonly ok: boolean };\n',
+        'apps/api/src/app.type.ts':
+          "import type { Seed } from './__qa/seed.type.js';\nexport type App = { readonly seed: Seed };\n",
+      },
+    },
+    {
+      label: 'apps/api/src/main.ts importing qa-auth directory',
+      files: {
+        'apps/api/src/adapter/presentation/qa-auth/session.ts':
+          'export const qaSession = () => undefined;\n',
+        'apps/api/src/main.ts':
+          "import { qaSession } from './adapter/presentation/qa-auth/session.js';\nexport const main = qaSession;\n",
+      },
+    },
+    {
+      label: 'apps/api/src/index.ts importing qa-auth',
+      files: {
+        'apps/api/src/adapter/presentation/middleware/qa-auth.ts':
+          'export const qaAuth = () => undefined;\n',
+        'apps/api/src/index.ts':
+          "import { qaAuth } from './adapter/presentation/middleware/qa-auth.js';\nexport const idx = qaAuth;\n",
+      },
+    },
+    {
+      label: 'apps/api/src/openapi-check.ts importing __qa',
+      files: {
+        'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
+        'apps/api/src/openapi-check.ts':
+          "import { reset } from './__qa/reset.js';\nexport const check = reset;\n",
+      },
+    },
+    {
+      label: 'apps/api/src/main.type.ts importing __qa',
+      files: {
+        'apps/api/src/__qa/seed.type.ts': 'export type Seed = { readonly ok: boolean };\n',
+        'apps/api/src/main.type.ts':
+          "import type { Seed } from './__qa/seed.type.js';\nexport type Main = { readonly seed: Seed };\n",
+      },
+    },
+  ];
+
+  it.each(appQaIsolationCases)('fires api-main-no-qa-imports for $label', async ({ files }) => {
+    const root = createFixtureProject(files);
+    const violations = await runCruise(root, ['apps/api/src']);
+    expect(violations).toContain('api-main-no-qa-imports');
+  });
 });

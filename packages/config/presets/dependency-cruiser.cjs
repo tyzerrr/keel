@@ -95,10 +95,11 @@ module.exports = {
     {
       name: 'api-main-no-qa-imports',
       severity: 'error',
-      comment: 'apps/api/src/main.ts must not reach apps/api/src/__qa/ or qa-auth modules',
-      from: { path: '^apps/api/src/main\\.ts$' },
+      comment:
+        'Non-QA API entrypoints (main, app, index, openapi-check) must not reach apps/api/src/__qa/ or qa-auth modules',
+      from: { path: '^apps/api/src/(app|index|main|openapi-check)(\\.type)?\\.ts$' },
       to: {
-        path: '^apps/api/src/__qa/|(^|/)qa-auth[^/]*$',
+        path: '^apps/api/src/__qa/|(^|/)qa-auth([^/]*$|/)',
         reachable: true,
       },
     },
