@@ -2,6 +2,7 @@ import tsParser from '@typescript-eslint/parser';
 import type { TSESLint } from '@typescript-eslint/utils';
 import { apiDirectoryStructureRule } from './rules/api-directory-structure.js';
 import { noAmbientInputsRule } from './rules/no-ambient-inputs.js';
+import { noApiCallOutsideQueryRule } from './rules/no-api-call-outside-query.js';
 import { noBooleanPositionalParamsRule } from './rules/no-boolean-positional-params.js';
 import { noCommentsRule } from './rules/no-comments.js';
 import { noDefaultExportRule } from './rules/no-default-export.js';
@@ -56,6 +57,7 @@ export const rules = {
   'require-keel-env-guard': requireKeelEnvGuardRule,
   'no-neverthrow-instanceof': noNeverthrowInstanceofRule,
   'no-http-status-branching': noHttpStatusBranchingRule,
+  'no-api-call-outside-query': noApiCallOutsideQueryRule,
 };
 
 const basePlugin = {
@@ -98,6 +100,7 @@ const strictRules = {
   '@keel/no-ambient-inputs': 'error',
   '@keel/no-weak-result-assertion': 'error',
   '@keel/no-default-export': 'error',
+  '@keel/no-api-call-outside-query': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];

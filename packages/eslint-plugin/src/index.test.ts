@@ -45,7 +45,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(19);
-    expect(strictKeys.size).toBe(27);
+    expect(strictKeys.size).toBe(28);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(46);
+    expect(severities).toHaveLength(47);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -240,5 +240,16 @@ describe('@keel/eslint-plugin', () => {
 
     expect(testFileMessages).toHaveLength(2);
     expect(configs.recommended.rules).not.toHaveProperty('@keel/no-weak-result-assertion');
+
+    const webEffectResults = await eslint.lintText(
+      "import { fetchInvoices } from '../api';\nexport const load = () => fetchInvoices();\n",
+      { filePath: '/repo/apps/web/src/features/invoices/components/InvoiceList.tsx' },
+    );
+    const webEffectRuleIds = new Set(
+      webEffectResults.flatMap((result) => result.messages.map((message) => message.ruleId)),
+    );
+
+    expect(webEffectRuleIds.has('@keel/no-api-call-outside-query')).toBe(true);
+    expect(configs.recommended.rules).not.toHaveProperty('@keel/no-api-call-outside-query');
   });
 });
