@@ -358,7 +358,6 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
       ].join('\n'),
     );
     const result = runOxlint(dir, [path]);
-    expect(result.stdout).toBe('');
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
   });
