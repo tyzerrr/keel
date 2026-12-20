@@ -17,6 +17,7 @@ import {
   newAbortedError,
   newAlreadyExistsError,
   newInternalError,
+  newInvalidArgumentError,
   newNotFoundError,
   newUnavailableError,
 } from './errors.js';
@@ -24,6 +25,7 @@ import type {
   AbortedError,
   AlreadyExistsError,
   InternalError,
+  InvalidArgumentError,
   NotFoundError,
   UnavailableError,
 } from './errors.type.js';
@@ -63,6 +65,13 @@ const UNAVAILABLE_ERROR_CODES = new Set([
   '57P02',
   '57P03',
   '53300',
+]);
+
+const INVALID_ARGUMENT_ERROR_CODES: ReadonlySet<string> = new Set([
+  '23503',
+  '22003',
+  '22P02',
+  '23514',
 ]);
 
 const UNIQUE_VIOLATION_CODE = '23505';
@@ -117,9 +126,13 @@ export const mapDatabaseError = (cause: unknown): UnavailableError | InternalErr
 
 export const mapWriteDatabaseError = (
   cause: unknown,
-): AlreadyExistsError | UnavailableError | InternalError => {
+): AlreadyExistsError | InvalidArgumentError | UnavailableError | InternalError => {
   const code = extractDatabaseErrorCode(cause);
-  return code === UNIQUE_VIOLATION_CODE ? newAlreadyExistsError() : mapDatabaseError(cause);
+  return code === UNIQUE_VIOLATION_CODE
+    ? newAlreadyExistsError()
+    : code !== undefined && INVALID_ARGUMENT_ERROR_CODES.has(code)
+      ? newInvalidArgumentError('入力内容を確認してください')
+      : mapDatabaseError(cause);
 };
 
 export const createScopedRepo = <

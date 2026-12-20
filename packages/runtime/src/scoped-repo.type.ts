@@ -17,6 +17,7 @@ import type {
   AbortedError,
   AlreadyExistsError,
   InternalError,
+  InvalidArgumentError,
   NotFoundError,
   UnavailableError,
 } from './errors.type.js';
@@ -94,14 +95,22 @@ export type ScopedRepo<TReadRow, TInsertValues, TInsertRow = TReadRow, TUpdateRo
   readonly count: (where?: SQL) => ResultAsync<TotalCount, UnavailableError | InternalError>;
   readonly insert: (
     values: TInsertValues,
-  ) => ResultAsync<TInsertRow, AlreadyExistsError | UnavailableError | InternalError>;
+  ) => ResultAsync<
+    TInsertRow,
+    AlreadyExistsError | InvalidArgumentError | UnavailableError | InternalError
+  >;
   readonly update: (
     id: RecordId,
     expectedVersion: RecordVersion,
     values: AtLeastOne<TInsertValues>,
   ) => ResultAsync<
     TUpdateRow,
-    NotFoundError | AbortedError | AlreadyExistsError | UnavailableError | InternalError
+    | NotFoundError
+    | AbortedError
+    | AlreadyExistsError
+    | InvalidArgumentError
+    | UnavailableError
+    | InternalError
   >;
   readonly softDelete: (
     id: RecordId,
