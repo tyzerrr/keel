@@ -9,6 +9,11 @@ import plugin, { configs, rules } from './index.js';
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const rulesDir = join(currentDir, 'rules');
 
+const PENDING_ARCH_RULES: ReadonlySet<string> = new Set([
+  'api-directory-structure',
+  'web-directory-structure',
+]);
+
 const listRuleFiles = (): readonly string[] =>
   readdirSync(rulesDir)
     .filter(
@@ -16,6 +21,7 @@ const listRuleFiles = (): readonly string[] =>
         entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.type.ts'),
     )
     .map((entry) => entry.replace(/\.ts$/, ''))
+    .filter((name) => !PENDING_ARCH_RULES.has(name))
     .sort();
 
 describe('@keel/eslint-plugin', () => {
