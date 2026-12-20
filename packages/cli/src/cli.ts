@@ -1,29 +1,33 @@
+import { randomUUID } from 'node:crypto';
 import { statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  newInternalError,
-  validate,
   type InternalError,
   type InvalidArgumentError,
+  newInternalError,
+  validate,
 } from '@keel/runtime';
 import { cli, define, isArgsValidationError, isCommandNotFoundError } from 'gunshi';
 import { err, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import {
-  StreamTextSchema,
   type CliCommandName,
   type CliErrorReport,
   type CliFailure,
   type CliIo,
   type StreamText,
+  StreamTextSchema,
 } from './cli.type.js';
-import { extractFeatureMap } from './featuremap.js';
+import { checkFeatureMap, extractFeatureMap } from './featuremap.js';
+import type { FeatureMapCheckReport } from './featuremap.type.js';
 import { runLint } from './lint.js';
+import { parseQaUsageErrorReport, runQa } from './qa.js';
+import { type QaExitCode, type QaRunId, QaRunIdSchema, type QaRunReport } from './qa.type.js';
 import {
-  DirectoryPathSchema,
-  ExitCodeSchema,
   type CheckResult,
   type DirectoryPath,
+  DirectoryPathSchema,
   type ExitCode,
+  ExitCodeSchema,
 } from './runner.type.js';
 import { runVerify } from './verify.js';
 
@@ -63,6 +67,33 @@ const newStreamText = (text: string): StreamText => StreamTextSchema.parse(text)
 
 const newExitCode = (code: 0 | 1): ExitCode => ExitCodeSchema.parse(code);
 
+const newQaExitCode = (code: QaExitCode): ExitCode => ExitCodeSchema.parse(code);
+
+const newQaRunId = (): QaRunId => {
+  const iso = new Date(Date.now()).toISOString();
+  const stamp = `${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}_${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}`;
+  return QaRunIdSchema.parse(`qr_${stamp}_${randomUUID().replaceAll('-', '').slice(0, 8)}`);
+};
+
+const newInterruptionFlag = (): {
+  readonly isInterrupted: () => boolean;
+  readonly dispose: () => void;
+} => {
+  let interrupted = false;
+  const onSignal = (): void => {
+    interrupted = true;
+  };
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
+  return {
+    isInterrupted: () => interrupted,
+    dispose: () => {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+    },
+  };
+};
+
 const writeStdout = (io: CliIo, text: string): void => {
   io.stdout(newStreamText(text));
 };
@@ -81,6 +112,7 @@ const emitFailure = (
     readonly command: CliCommandName;
     readonly json: boolean;
     readonly failure: CliFailure;
+    readonly exitCode: ExitCode;
   },
 ): void => {
   if (params.json) {
@@ -89,7 +121,7 @@ const emitFailure = (
   } else {
     writeStderr(io, `${params.failure.message}\n`);
   }
-  setCode(io, 1);
+  io.setExitCode(params.exitCode);
 };
 
 const collectArgumentMessages = (cause: unknown): readonly string[] => {
@@ -116,6 +148,26 @@ const isJsonFlag = (arg: string): boolean =>
 const isJsonRequested = (argv: readonly string[]): boolean =>
   argv.some(isJsonFlag) || (argv[0] === 'featuremap' && !argv.includes('--no-json'));
 
+const emitQaUsageFailure = (io: CliIo, argv: readonly string[], failure: CliFailure): void => {
+  const exitCode = newQaExitCode(2);
+  if (!isJsonRequested(argv)) {
+    emitFailure(io, { command: 'qa', json: false, failure, exitCode });
+    return;
+  }
+  parseQaUsageErrorReport({
+    runId: (io.qa?.newRunId ?? newQaRunId)(),
+    message: failure.message,
+  }).match(
+    (report) => {
+      writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+      io.setExitCode(exitCode);
+    },
+    () => {
+      emitFailure(io, { command: 'qa', json: true, failure, exitCode });
+    },
+  );
+};
+
 const writeHumanReport = (
   io: CliIo,
   title: string,
@@ -135,6 +187,36 @@ const writeHumanReport = (
       }
     }
   });
+};
+
+const writeFeatureMapCheckSummary = (io: CliIo, report: FeatureMapCheckReport): void => {
+  writeStdout(io, `[keel featuremap --check] ${report.ok ? 'PASS' : 'FAIL'}\n`);
+  report.reasons.forEach((reason) => {
+    writeStdout(io, `  - ${reason}\n`);
+  });
+};
+
+const writeQaHumanReport = (io: CliIo, report: QaRunReport): void => {
+  writeStdout(
+    io,
+    `[keel qa run] ${report.ok ? 'PASS' : 'FAIL'} exit=${report.exitCode} category=${report.category} runId=${report.runId}\n`,
+  );
+  report.phases.forEach((phase) => {
+    writeStdout(io, `  - ${phase.name}: ${phase.ok ? 'PASS' : 'FAIL'} (${phase.durationMs}ms)\n`);
+  });
+  writeStdout(
+    io,
+    `  tests: listed=${report.tests.listed} executed=${report.tests.executed} passed=${report.tests.passed} failed=${report.tests.failed} skipped=${report.tests.skipped} pending=${report.tests.pending.join(',') || '-'}\n`,
+  );
+  report.tests.failures.forEach((failure) => {
+    writeStdout(io, `  ✗ ${failure.testId} [${failure.kind}] ${failure.reproduce}\n`);
+  });
+  if (report.error !== null) {
+    writeStderr(
+      io,
+      `${report.error.phase} ${report.error.code}: ${report.error.message}${report.error.logPath === undefined ? '' : ` (log: ${report.error.logPath})`}\n`,
+    );
+  }
 };
 
 export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, never> => {
@@ -165,7 +247,12 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
             setCode(io, report.ok ? 0 : 1);
           },
           (failure) => {
-            emitFailure(io, { command: 'lint', json: ctx.values.json, failure });
+            emitFailure(io, {
+              command: 'lint',
+              json: ctx.values.json,
+              failure,
+              exitCode: newExitCode(1),
+            });
           },
         );
     },
@@ -195,7 +282,12 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
             setCode(io, report.ok ? 0 : 1);
           },
           (failure) => {
-            emitFailure(io, { command: 'verify', json: ctx.values.json, failure });
+            emitFailure(io, {
+              command: 'verify',
+              json: ctx.values.json,
+              failure,
+              exitCode: newExitCode(1),
+            });
           },
         );
     },
@@ -212,10 +304,43 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
         description: 'JSON 形式で出力する（--no-json で人間向け要約）',
       },
       out: { type: 'string', default: '', description: 'Feature Map JSON の出力先ファイルパス' },
+      check: {
+        type: 'boolean',
+        default: false,
+        description:
+          '保存済み featuremap.json とのドリフトと診断を検査し、問題があれば終了コード 1 にする',
+      },
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
     run: (ctx) => {
       const outPath = ctx.values.out;
+      if (ctx.values.check) {
+        parseExistingDirectory(resolve(ctx.values.cwd || defaultCwd))
+          .andThen((targetCwd) =>
+            checkFeatureMap(targetCwd).mapErr((error) =>
+              describeCommandError(error, 'Feature Map の検査に失敗しました'),
+            ),
+          )
+          .match(
+            (report) => {
+              if (ctx.values.json) {
+                writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+              } else {
+                writeFeatureMapCheckSummary(io, report);
+              }
+              setCode(io, report.exitCode);
+            },
+            (failure) => {
+              emitFailure(io, {
+                command: 'featuremap',
+                json: ctx.values.json,
+                failure,
+                exitCode: newExitCode(1),
+              });
+            },
+          );
+        return;
+      }
       parseExistingDirectory(resolve(ctx.values.cwd || defaultCwd))
         .andThen((targetCwd) =>
           extractFeatureMap(targetCwd)
@@ -249,9 +374,82 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
             setCode(io, 0);
           },
           (failure) => {
-            emitFailure(io, { command: 'featuremap', json: ctx.values.json, failure });
+            emitFailure(io, {
+              command: 'featuremap',
+              json: ctx.values.json,
+              failure,
+              exitCode: newExitCode(1),
+            });
           },
         );
+    },
+  });
+
+  const qaRunCommand = define({
+    name: 'run',
+    description:
+      'keel_qa 専用 DB・固定 QA ポート・keel 固有 Playwright 設定で QA スイートを実行し keel.qa.run/v1 を出力する',
+    args: {
+      json: { type: 'boolean', default: false, description: 'keel.qa.run/v1 JSON のみを出力する' },
+      'qa-sha': {
+        type: 'string',
+        default: '',
+        description: '凍結済み QA スイートのコミット SHA（改ざんガード (a)〜(d) を有効化）',
+      },
+      spec: { type: 'string', default: '', description: '実行するスペック (file[:line])' },
+      grep: { type: 'string', default: '', description: 'テストタイトルの絞り込みパターン' },
+      cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
+    },
+    run: (ctx) => {
+      const interruption = newInterruptionFlag();
+      return runQa(
+        {
+          cwd: resolve(ctx.values.cwd || defaultCwd),
+          qaSha: ctx.values['qa-sha'],
+          spec: ctx.values.spec,
+          grep: ctx.values.grep,
+        },
+        {
+          now: () => Date.now(),
+          newRunId: newQaRunId,
+          env: process.env,
+          exec: io.exec,
+          isInterrupted: interruption.isInterrupted,
+          ...io.qa,
+        },
+      ).match(
+        (report) => {
+          interruption.dispose();
+          if (ctx.values.json) {
+            writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+          } else {
+            writeQaHumanReport(io, report);
+          }
+          io.setExitCode(newQaExitCode(report.exitCode));
+        },
+        (error) => {
+          interruption.dispose();
+          emitFailure(io, {
+            command: 'qa',
+            json: ctx.values.json,
+            failure: describeCommandError(error, 'keel qa run の実行に失敗しました'),
+            exitCode: newQaExitCode(3),
+          });
+        },
+      );
+    },
+  });
+
+  const qaCommand = define({
+    name: 'qa',
+    description: '独立 QA ハーネス（keel qa run）',
+    subCommands: { run: qaRunCommand },
+    run: () => {
+      writeStdout(
+        io,
+        'Usage: keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--cwd <dir>]\n',
+      );
+      setCode(io, 0);
     },
   });
 
@@ -259,7 +457,10 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     name: 'keel',
     description: 'B2B 自律型 AI 開発ガードレールの決定的 CLI',
     run: () => {
-      writeStdout(io, 'Usage: keel <lint|verify|featuremap> [options]\n');
+      writeStdout(
+        io,
+        'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n',
+      );
       setCode(io, 0);
     },
   });
@@ -272,6 +473,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
         lint: lintCommand,
         verify: verifyCommand,
         featuremap: featuremapCommand,
+        qa: qaCommand,
       },
       renderHeader: null,
       usageSilent: true,
@@ -286,7 +488,16 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
       }
     })
     .orElse((failure) => {
-      emitFailure(io, { command: 'keel', json: isJsonRequested(argv), failure });
+      if (argv[0] === 'qa' && failure.kind === 'InvalidArgument') {
+        emitQaUsageFailure(io, argv, failure);
+      } else {
+        emitFailure(io, {
+          command: 'keel',
+          json: isJsonRequested(argv),
+          failure,
+          exitCode: newExitCode(1),
+        });
+      }
       return okAsync(undefined);
     });
 };
