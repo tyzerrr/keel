@@ -13,6 +13,7 @@ import { noRawDbRule } from './rules/no-raw-db.js';
 import { noRawFormElementsRule } from './rules/no-raw-form-elements.js';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.js';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.js';
+import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.js';
 import { noZodParseRule } from './rules/no-zod-parse.js';
 import { parseReturnsResultRule } from './rules/parse-returns-result.js';
 import { staticApiRouteRule } from './rules/static-api-route.js';
@@ -40,6 +41,7 @@ export const rules = {
   'no-boolean-positional-params': noBooleanPositionalParamsRule,
   'no-ambient-inputs': noAmbientInputsRule,
   'static-api-route': staticApiRouteRule,
+  'no-weak-result-assertion': noWeakResultAssertionRule,
 };
 
 const basePlugin = {
@@ -74,6 +76,7 @@ const strictRules = {
   '@keel/parse-returns-result': 'error',
   '@keel/no-boolean-positional-params': 'error',
   '@keel/no-ambient-inputs': 'error',
+  '@keel/no-weak-result-assertion': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
