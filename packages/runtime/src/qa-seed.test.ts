@@ -1,4 +1,4 @@
-import { err, errAsync, ok, okAsync, type Result, type ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { TenantIdSchema, UserIdSchema } from './auth-context.type.js';
@@ -701,6 +701,25 @@ describe('defineSeedScenarios', () => {
 
   it('ResultAsync を返すハンドラのマニフェストを検証して返す', async () => {
     expect(await registry.run('empty')).toEqual(ok(emptyManifest));
+  });
+
+  it('別インスタンスの neverthrow が生成した ResultAsync (instanceof false) でも正しく解決する', async () => {
+    const foreignOk = new Proxy(okAsync(emptyManifest), {
+      getPrototypeOf: () => Object.prototype,
+    });
+    const foreignErr = new Proxy(errAsync(newNotFoundError()), {
+      getPrototypeOf: () => Object.prototype,
+    });
+    expect(foreignOk instanceof ResultAsync).toBe(false);
+    expect(foreignErr instanceof ResultAsync).toBe(false);
+
+    const crossRealm = defineSeedScenarios({
+      empty: (): ResultAsync<Manifest, NotFoundError> => foreignOk,
+      default: (): ResultAsync<Manifest, NotFoundError> => foreignErr,
+    });
+
+    expect(await crossRealm.run('empty')).toEqual(ok(emptyManifest));
+    expect(await crossRealm.run('default')).toEqual(err(newNotFoundError()));
   });
 
   it('未登録のシナリオはハンドラを呼ばずに InvalidArgument を返す', async () => {

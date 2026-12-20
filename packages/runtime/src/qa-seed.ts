@@ -313,9 +313,17 @@ export const validateSeedManifest = <TRole extends string, TEntities extends See
 
 const loadManifest = <TManifest extends SeedManifest, TError>(
   handler: SeedScenarioHandler<TManifest, TError>,
-): ResultAsync<TManifest, TError> => {
+): ResultAsync<TManifest, TError | InternalError> => {
   const source = handler();
-  return source instanceof ResultAsync ? source : okAsync(source);
+  if (!('then' in source)) {
+    return okAsync(source);
+  }
+  return ResultAsync.fromPromise(Promise.resolve(source), newInternalError).andThen((resolved) =>
+    resolved.match<Result<TManifest, TError | InternalError>>(
+      (manifest) => ok(manifest),
+      (error) => err(error),
+    ),
+  );
 };
 
 const verifyScenarioManifest = <TManifest extends SeedManifest>(
