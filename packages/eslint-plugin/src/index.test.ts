@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(27);
-    expect(strictKeys.size).toBe(39);
+    expect(recommendedKeys.size).toBe(28);
+    expect(strictKeys.size).toBe(40);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(66);
+    expect(severities).toHaveLength(68);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -308,6 +308,12 @@ describe('@keel/eslint-plugin', () => {
       'require-keel-base-columns',
       '/repo/apps/api/src/adapter/infrastructure/db/schema.ts',
       "import { pgTable, text } from 'drizzle-orm/pg-core'; export const invoices = pgTable('invoices', { title: text('title') });",
+    ],
+    [
+      'recommended',
+      'no-optional-openapi-body',
+      '/repo/apps/api/src/adapter/presentation/routes/invoices.ts',
+      "import { createRoute } from '@hono/zod-openapi'; export const a = createRoute({ method: 'post', path: '/api/invoices', request: { body: { content: { 'application/json': { schema: CreateInvoiceSchema } } } }, responses: {} });",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
