@@ -10,23 +10,32 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./auth-context": {
       "types": "./dist/auth-context.type.d.ts",
-      "import": "./dist/auth-context.type.js"
+      "import": "./dist/auth-context.type.js",
+      "default": "./dist/auth-context.type.js"
     },
     "./http-error": {
       "types": "./dist/http-error.type.d.ts",
-      "import": "./dist/http-error.type.js"
+      "import": "./dist/http-error.type.js",
+      "default": "./dist/http-error.type.js"
     },
     "./pagination": {
       "types": "./dist/pagination.browser.d.ts",
-      "import": "./dist/pagination.browser.js"
+      "import": "./dist/pagination.browser.js",
+      "default": "./dist/pagination.browser.js"
+    },
+    "./table": {
+      "types": "./dist/table.d.ts",
+      "import": "./dist/table.js",
+      "default": "./dist/table.js"
     }
   },
   "scripts": {
-    "build": "tsdown src/index.ts src/auth-context.type.ts src/http-error.type.ts src/pagination.browser.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "build": "tsdown src/index.ts src/auth-context.type.ts src/http-error.type.ts src/pagination.browser.ts src/table.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
