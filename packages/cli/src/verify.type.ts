@@ -32,6 +32,22 @@ export const VerifyReportSchema = z
 
 export type VerifyReport = z.infer<typeof VerifyReportSchema>;
 
+const FlakeLockNodeSchema = z.object({}).passthrough().readonly();
+
+export const FlakeLockSchema = z
+  .object({
+    version: z.number().int().positive().safe(),
+    root: z.string().min(1),
+    nodes: z.record(z.string(), FlakeLockNodeSchema).readonly(),
+  })
+  .readonly()
+  .refine((lock) => Object.hasOwn(lock.nodes, lock.root), {
+    message: 'flake.lock の nodes に root ノードが存在しません',
+    path: ['root'],
+  });
+
+export type FlakeLock = z.infer<typeof FlakeLockSchema>;
+
 export type VerifyDeps = {
   readonly exec?: ExecRunner;
 };
