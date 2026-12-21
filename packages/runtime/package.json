@@ -28,6 +28,11 @@
       "import": "./dist/pagination.browser.js",
       "default": "./dist/pagination.browser.js"
     },
+    "./idempotency": {
+      "types": "./dist/idempotency.browser.d.ts",
+      "import": "./dist/idempotency.browser.js",
+      "default": "./dist/idempotency.browser.js"
+    },
     "./table": {
       "types": "./dist/table.d.ts",
       "import": "./dist/table.js",
@@ -40,7 +45,7 @@
     }
   },
   "scripts": {
-    "build": "tsdown src/index.ts src/auth-context.type.ts src/http-error.type.ts src/pagination.browser.ts src/table.ts src/http.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "build": "tsdown src/index.ts src/auth-context.type.ts src/http-error.type.ts src/idempotency.browser.ts src/pagination.browser.ts src/table.ts src/http.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

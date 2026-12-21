@@ -13,7 +13,7 @@ const NODE_BUILTINS = `^(node:)?(${builtinModules
 
 const NODE_OR_DRIZZLE = `(^node:|${NODE_BUILTINS}|(^|node_modules/)drizzle-orm(/|$))`;
 
-const BROWSER_SUBPATH_KEYS = ['./auth-context', './http-error', './pagination'];
+const BROWSER_SUBPATH_KEYS = ['./auth-context', './http-error', './idempotency', './pagination'];
 
 const browserSubpathFiles = Object.entries(runtimePackage.exports ?? {})
   .filter(([key]) => BROWSER_SUBPATH_KEYS.includes(key))
