@@ -153,4 +153,4 @@ export {
   type RecordId,
   type RecordVersion,
 } from './table.type.ts';
-export { validate } from './validate.ts';
+export { validateZodSchema } from './validate-zod-schema.ts';

@@ -96,7 +96,7 @@ describe('@keel/runtime public API', () => {
         'parseUserId',
         'sumMoney',
         'toHttpResponse',
-        'validate',
+        'validateZodSchema',
       ].sort(),
     );
   });

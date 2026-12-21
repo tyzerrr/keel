@@ -4,7 +4,7 @@ import {
   type InternalError,
   type InvalidArgumentError,
   newInternalError,
-  validate,
+  validateZodSchema,
 } from '@keel/runtime';
 import { okAsync, type ResultAsync } from 'neverthrow';
 import { type LintDeps, LintOptionsSchema, type LintReport, type LintTask } from './lint.type.ts';
@@ -42,7 +42,7 @@ const findExisting = (cwd: DirectoryPath, candidates: readonly string[]): readon
 const newMissingTask =
   (name: string, message: string): LintTask =>
   () =>
-    validate(CheckResultSchema, {
+    validateZodSchema(CheckResultSchema, {
       status: 'failed',
       ok: false,
       name,
@@ -57,7 +57,7 @@ const newMissingTask =
 const newExecTask =
   (cwd: DirectoryPath, name: string, binName: string, args: readonly string[]): LintTask =>
   (exec) =>
-    validate(CommandNameSchema, binName)
+    validateZodSchema(CommandNameSchema, binName)
       .andThen((command) => parseExecParams({ name, command: resolveBin(cwd, command), args, cwd }))
       .mapErr(newInternalError)
       .asyncAndThen(exec);
@@ -136,7 +136,7 @@ export const runLint = (
   options: { readonly cwd: string; readonly fix?: boolean },
   deps: LintDeps = {},
 ): ResultAsync<LintReport, InvalidArgumentError | InternalError> =>
-  validate(LintOptionsSchema, options).asyncAndThen((parsed) =>
+  validateZodSchema(LintOptionsSchema, options).asyncAndThen((parsed) =>
     runSequentially(buildLintTasks(parsed.cwd, parsed.fix ?? false), deps.exec ?? runExec).map(
       (checks) => ({
         command: 'lint',

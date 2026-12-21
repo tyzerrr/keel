@@ -175,11 +175,11 @@ export const noZodParseRule = createRule({
     schema: [],
     messages: {
       noZodParse:
-        'Zod の .parse(...) は検証失敗時に例外を投げるため禁止です。外部入力は validate(schema, value) または .safeParse(...) で Result として扱ってください。失敗しないブランド値の生成は async でない newXxx 関数の直下、または静的リテラルを渡すトップレベル const でのみ .parse を使えます。',
+        'Zod の .parse(...) は検証失敗時に例外を投げるため禁止です。外部入力は validateZodSchema(schema, value) または .safeParse(...) で Result として扱ってください。失敗しないブランド値の生成は async でない newXxx 関数の直下、または静的リテラルを渡すトップレベル const でのみ .parse を使えます。',
       noZodParseAsync:
         'Zod の .parseAsync(...) は検証失敗時に reject されるため禁止です。.safeParseAsync(...) の結果を Result に変換して扱ってください。',
       noUnboundZodParse:
-        'Zod の parse をメソッド呼び出し以外の形 (変数への代入・分割代入・call / apply / bind) で使うことは禁止です。validate(schema, value) または .safeParse(...) を使ってください。',
+        'Zod の parse をメソッド呼び出し以外の形 (変数への代入・分割代入・call / apply / bind) で使うことは禁止です。validateZodSchema(schema, value) または .safeParse(...) を使ってください。',
     },
   },
   create(context) {

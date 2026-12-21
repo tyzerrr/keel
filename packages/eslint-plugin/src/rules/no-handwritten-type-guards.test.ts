@@ -35,9 +35,9 @@ ruleTester.run('no-handwritten-type-guards', noHandwrittenTypeGuardsRule, {
       code: 'export const read = (raw: unknown) => { const parsed = InvoiceSchema.safeParse(raw); return parsed.success ? parsed.data : undefined; };',
     },
     {
-      name: 'validate(schema, value) で Result を得るのは許可される',
+      name: 'validateZodSchema(schema, value) で Result を得るのは許可される',
       filename,
-      code: 'export const read = (raw: unknown) => validate(InvoiceSchema, raw);',
+      code: 'export const read = (raw: unknown) => validateZodSchema(InvoiceSchema, raw);',
     },
     {
       name: 'kind タグの判別共用体で絞り込むのは許可される',

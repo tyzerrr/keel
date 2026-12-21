@@ -14,14 +14,14 @@ import {
   type TotalCount,
   type TotalPages,
 } from './pagination.type.ts';
-import { validate } from './validate.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 export const parsePaginationQuery = (
   input: unknown,
-): Result<PaginationQuery, InvalidArgumentError> => validate(PaginationQuerySchema, input);
+): Result<PaginationQuery, InvalidArgumentError> => validateZodSchema(PaginationQuerySchema, input);
 
 export const parseTotalCount = (value: number): Result<TotalCount, InvalidArgumentError> =>
-  validate(TotalCountSchema, value);
+  validateZodSchema(TotalCountSchema, value);
 
 const newPaginationOffset = (query: PaginationQuery): PaginationOffset =>
   PaginationOffsetSchema.parse((query.page - 1) * query.limit);

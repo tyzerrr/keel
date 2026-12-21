@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import { newInvalidArgumentError } from './errors.ts';
 import type { InvalidArgumentError } from './errors.type.ts';
 
-export const validate = <T>(
+export const validateZodSchema = <T>(
   schema: z.ZodType<T, z.ZodTypeDef, unknown>,
   value: unknown,
 ): Result<T, InvalidArgumentError> => {

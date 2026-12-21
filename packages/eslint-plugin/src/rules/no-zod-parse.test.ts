@@ -110,9 +110,9 @@ ruleTester.run('no-zod-parse', noZodParseRule, {
       code: "const { parse } = require('node:path'); const { parse: parsePath } = require('path'); module.exports = (p) => [parse(p), parsePath(p)];",
     },
     {
-      name: 'safeParse / safeParseAsync と validate は許可される',
+      name: 'safeParse / safeParseAsync と validateZodSchema は許可される',
       filename,
-      code: 'export const read = async (raw: unknown) => [InvoiceSchema.safeParse(raw), await InvoiceSchema.safeParseAsync(raw), validate(InvoiceSchema, raw)];',
+      code: 'export const read = async (raw: unknown) => [InvoiceSchema.safeParse(raw), await InvoiceSchema.safeParseAsync(raw), validateZodSchema(InvoiceSchema, raw)];',
     },
     {
       name: 'parse で始まる別名のメソッドは対象外',

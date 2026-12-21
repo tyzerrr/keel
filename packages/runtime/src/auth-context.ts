@@ -8,13 +8,13 @@ import {
 } from './auth-context.type.ts';
 import { newPermissionDeniedError } from './errors.ts';
 import type { InvalidArgumentError, PermissionDeniedError } from './errors.type.ts';
-import { validate } from './validate.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 export const parseTenantId = (value: string): Result<TenantId, InvalidArgumentError> =>
-  validate(TenantIdSchema, value);
+  validateZodSchema(TenantIdSchema, value);
 
 export const parseUserId = (value: string): Result<UserId, InvalidArgumentError> =>
-  validate(UserIdSchema, value);
+  validateZodSchema(UserIdSchema, value);
 
 export const authorize =
   <TRole extends string>(allowedRoles: readonly TRole[]) =>

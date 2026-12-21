@@ -9,13 +9,13 @@ import {
   type RecordId,
   type RecordVersion,
 } from './table.type.ts';
-import { validate } from './validate.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 export const parseRecordId = (value: string): Result<RecordId, InvalidArgumentError> =>
-  validate(RecordIdSchema, value);
+  validateZodSchema(RecordIdSchema, value);
 
 export const parseRecordVersion = (value: number): Result<RecordVersion, InvalidArgumentError> =>
-  validate(RecordVersionSchema, value);
+  validateZodSchema(RecordVersionSchema, value);
 
 export const keelBaseColumns = (): KeelBaseColumnBuilders => ({
   id: uuid('id').defaultRandom().primaryKey().$type<RecordId>(),

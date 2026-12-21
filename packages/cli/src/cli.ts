@@ -5,7 +5,7 @@ import {
   type InternalError,
   type InvalidArgumentError,
   newInternalError,
-  validate,
+  validateZodSchema,
 } from '@keel/runtime';
 import { cli, define, isArgsValidationError, isCommandNotFoundError } from 'gunshi';
 import { err, ok, okAsync, Result, ResultAsync } from 'neverthrow';
@@ -51,7 +51,7 @@ const parseExistingDirectory = (path: string): Result<DirectoryPath, CliFailure>
   return isDirectory(path)
     .mapErr(() => failure)
     .andThen((directory) =>
-      directory ? validate(DirectoryPathSchema, path).mapErr(() => failure) : err(failure),
+      directory ? validateZodSchema(DirectoryPathSchema, path).mapErr(() => failure) : err(failure),
     );
 };
 
