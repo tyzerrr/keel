@@ -42,9 +42,23 @@ module.exports = {
       severity: 'error',
       comment:
         'usecase/interactors must depend only on domain and usecase/interfaces (inject concrete implementations via IContainer)',
-      from: { path: '^apps/api/src/usecase/interactors/' },
+      from: {
+        path: '^apps/api/src/usecase/interactors/',
+        pathNot: '\\.(test|spec)\\.[cm]?tsx?$',
+      },
       to: {
         path: `^apps/api/src/(adapter|usecase/(interactors|services|repositories)|__qa)/|${API_ENTRYPOINT_PATTERN}`,
+      },
+    },
+    {
+      name: 'api-usecase-interactor-tests-only-own-subject',
+      severity: 'error',
+      comment:
+        '#32 R1: an interactor test may depend on domain and usecase/interfaces plus its own subject only; other interactors, services, repositories, adapter and __qa must be replaced by IContainer fakes',
+      from: { path: '^apps/api/src/usecase/interactors/(.+)\\.(test|spec)\\.[cm]?tsx?$' },
+      to: {
+        path: `^apps/api/src/(adapter|usecase/(interactors|services|repositories)|__qa)/|${API_ENTRYPOINT_PATTERN}`,
+        pathNot: '^apps/api/src/usecase/interactors/$1\\.ts$',
       },
     },
     {
@@ -111,6 +125,34 @@ module.exports = {
       to: { path: '^apps/api/src/.+/__qa/' },
     },
     {
+      name: 'api-runtime-no-dev-deps',
+      severity: 'error',
+      comment:
+        '#37 R2: apps/api production code must not import devDependencies at runtime (type-only imports and test files are exempt)',
+      from: { path: '^apps/api/src/', pathNot: '\\.(test|spec)\\.[cm]?tsx?$' },
+      to: { dependencyTypes: ['npm-dev'], dependencyTypesNot: ['type-only'] },
+    },
+    {
+      name: 'api-runtime-no-static-pglite-driver',
+      severity: 'error',
+      comment:
+        '#37 R2: apps/api production code must not statically import the drizzle-orm/pglite driver; load it with a dynamic import() only on the QA / test path',
+      from: { path: '^apps/api/src/', pathNot: '\\.(test|spec)\\.[cm]?tsx?$' },
+      to: {
+        path: '(^|node_modules/)drizzle-orm/pglite(/|$)',
+        dynamic: false,
+        dependencyTypesNot: ['type-only'],
+      },
+    },
+    {
+      name: 'api-no-direct-hono-import',
+      severity: 'error',
+      comment:
+        'apps/api must not import hono directly; use KeelContext / createKeelApp / requireRole / publicRoute from @keel/runtime/http',
+      from: { path: '^apps/api/src/' },
+      to: { path: '(^|node_modules/)hono(/|$)' },
+    },
+    {
       name: 'web-no-cross-feature-imports',
       severity: 'error',
       comment: 'Web features must not import internals of other web features',
@@ -156,10 +198,10 @@ module.exports = {
       name: 'web-no-server-runtime-or-packages',
       severity: 'error',
       comment:
-        'Web app code must not import server-only packages (drizzle-orm, pg, hono) or the @keel/runtime root; use @keel/runtime/auth-context, /http-error or /pagination instead',
+        'Web app code must not import server-only packages (drizzle-orm, pg, hono), the @keel/runtime root, or its /http and /table subpaths; use @keel/runtime/auth-context, /http-error or /pagination instead',
       from: { path: '^apps/web/src/' },
       to: {
-        path: '(^|node_modules/)(drizzle-orm|pg|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(dist|src)/index(\\.d)?\\.[cm]?[jt]s$)|(^|/)packages/runtime/(dist|src)/index(\\.d)?\\.[cm]?[jt]s$',
+        path: '(^|node_modules/)(drizzle-orm|pg|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(http|table)(/|$)|/(dist|src)/(index|http|table)(/|\\.|$))|(^|/)packages/runtime/(dist|src)/(index|http|table)(/|\\.|$)',
       },
     },
     {
