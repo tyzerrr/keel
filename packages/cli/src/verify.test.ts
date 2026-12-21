@@ -443,3 +443,210 @@ describe('runVerify', () => {
     expect(byteLength(check?.stdout ?? '')).toBeLessThanOrEqual(MAX_VERIFY_OUTPUT_BYTES);
   });
 });
+
+const VALID_FLAKE_LOCK = JSON.stringify({ version: 7, nodes: { root: {} }, root: 'root' });
+
+const writeFlakeProject = (files: Readonly<Record<string, string>>): string => {
+  const cwd = createVerifyReadyProject();
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(cwd, name), content);
+  }
+  return cwd;
+};
+
+describe('runVerify flake-lock チェック', () => {
+  it('flake.nix も use flake の .envrc も無い場合は flake-lock チェックを含めない', async () => {
+    const cwd = writeFlakeProject({ '.envrc': 'export FOO=bar\n' });
+    const { calls, exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.map((c) => c.name)).not.toContain('flake-lock');
+    expect(calls.map((c) => c.name)).not.toContain('flake-lock');
+  });
+
+  it('flake.nix があり flake.lock が無い場合は nix flake lock を促して失敗する', async () => {
+    const cwd = writeFlakeProject({ 'flake.nix': '{ }' });
+    const { calls, exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'flake-lock');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ ok: false, exitCode: 2 });
+    expect(check?.stderr).toContain('nix flake lock');
+    expect(check?.stderr).toContain('git add flake.lock');
+    expect(calls.map((c) => c.name)).not.toContain('flake-lock');
+  });
+
+  it('flake.lock が壊れた JSON の場合は失敗する', async () => {
+    const cwd = writeFlakeProject({ 'flake.nix': '{ }', 'flake.lock': '{broken' });
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'flake-lock');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ ok: false, exitCode: 2 });
+    expect(check?.stderr).toContain('flake.lock');
+  });
+
+  it('flake.lock のスキーマが不正な場合は失敗する', async () => {
+    const cwd = writeFlakeProject({
+      'flake.nix': '{ }',
+      'flake.lock': JSON.stringify({ version: '7', nodes: [] }),
+    });
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({
+      ok: false,
+      exitCode: 2,
+    });
+  });
+
+  it('flake.lock が git 未追跡の場合は git add を促して失敗する', async () => {
+    const cwd = writeFlakeProject({ 'flake.nix': '{ }', 'flake.lock': VALID_FLAKE_LOCK });
+    mkdirSync(join(cwd, '.git'));
+    const { calls, exec } = newScriptedExec({
+      'flake-lock': { ok: false, stdout: '', stderr: "error: pathspec 'flake.lock' did not match" },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'flake-lock');
+    const gitCall = calls.find((c) => c.name === 'flake-lock');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ ok: false, exitCode: 1 });
+    expect(check?.stderr).toContain('git add flake.lock');
+    expect(check?.stderr).toContain('did not match');
+    expect(gitCall?.command).toBe('git');
+    expect(gitCall?.args).toEqual(['ls-files', '--error-unmatch', 'flake.lock']);
+    expect(gitCall?.cwd).toBe(cwd);
+  });
+
+  it('git で追跡済みの正しい flake.lock は成功する', async () => {
+    const cwd = writeFlakeProject({ 'flake.nix': '{ }', 'flake.lock': VALID_FLAKE_LOCK });
+    writeFileSync(join(cwd, '.git'), 'gitdir: /somewhere/worktrees/x\n');
+    const { calls, exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({
+      ok: true,
+      exitCode: 0,
+    });
+    expect(calls.filter((c) => c.name === 'flake-lock')).toHaveLength(1);
+  });
+
+  it('.envrc に use flake がある場合は flake.nix が無くてもチェックする', async () => {
+    const cwd = writeFlakeProject({ '.envrc': 'dotenv\n  use flake\n' });
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({
+      ok: false,
+      exitCode: 2,
+    });
+  });
+
+  it('.git が無い場合は git を呼ばず JSON 検証のみで成功する', async () => {
+    const cwd = writeFlakeProject({ 'flake.nix': '{ }', 'flake.lock': VALID_FLAKE_LOCK });
+    const { calls, exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({
+      status: 'passed',
+      ok: true,
+    });
+    expect(calls.map((c) => c.name)).not.toContain('flake-lock');
+  });
+
+  it('.envrc が読み込めない場合は flake-lock チェックを飛ばさず失敗として記録する', async () => {
+    const cwd = createVerifyReadyProject();
+    mkdirSync(join(cwd, '.envrc'));
+    const { calls, exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'flake-lock');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ ok: false, exitCode: 2 });
+    expect(check?.stderr).toContain('.envrc');
+    expect(calls.map((c) => c.name)).not.toContain('flake-lock');
+  });
+
+  it('親ディレクトリに .git があるサブディレクトリでも git ls-files で追跡状態を検証する', async () => {
+    const root = createTempProject();
+    mkdirSync(join(root, '.git'));
+    const cwd = join(root, 'subapp');
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, 'biome.json'), '{}');
+    writeFileSync(join(cwd, 'oxlint.json'), '{}');
+    writeFileSync(join(cwd, 'eslint.config.mjs'), 'export default [];');
+    writeFileSync(join(cwd, '.dependency-cruiser.cjs'), 'module.exports = {};');
+    writeFileSync(join(cwd, '.ls-lint.yml'), 'ls: {}');
+    mkdirSync(join(cwd, 'packages'));
+    writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
+    writeFileSync(join(cwd, 'flake.nix'), '{ }');
+    writeFileSync(join(cwd, 'flake.lock'), VALID_FLAKE_LOCK);
+    const { calls, exec } = newScriptedExec({
+      'flake-lock': { ok: false, stdout: '', stderr: "error: pathspec 'flake.lock' did not match" },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const gitCall = calls.find((c) => c.name === 'flake-lock');
+
+    expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({
+      ok: false,
+      exitCode: 1,
+    });
+    expect(gitCall?.args).toEqual(['ls-files', '--error-unmatch', 'flake.lock']);
+    expect(gitCall?.cwd).toBe(cwd);
+  });
+
+  it.each([
+    ['version が 0', { version: 0, nodes: { root: {} }, root: 'root' }],
+    ['version が負数', { version: -1, nodes: { root: {} }, root: 'root' }],
+    ['version が小数', { version: 7.5, nodes: { root: {} }, root: 'root' }],
+    ['version が安全な整数の範囲外', { version: 2 ** 53, nodes: { root: {} }, root: 'root' }],
+    ['root が欠落', { version: 7, nodes: {} }],
+    ['root が空文字', { version: 7, nodes: { '': {} }, root: '' }],
+    ['nodes に root ノードが無い', { version: 7, nodes: { other: {} }, root: 'root' }],
+    ['ノードがオブジェクトでない', { version: 7, nodes: { root: 'x' }, root: 'root' }],
+    ['ノードが配列', { version: 7, nodes: { root: [] }, root: 'root' }],
+    ['root がプロトタイプ由来のキー', { version: 7, nodes: {}, root: 'toString' }],
+  ])('flake.lock の %s 場合は失敗する', async (_label, lock) => {
+    const cwd = writeFlakeProject({ 'flake.nix': '{ }', 'flake.lock': JSON.stringify(lock) });
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({
+      ok: false,
+      exitCode: 2,
+    });
+  });
+
+  it('version が 1 で入力を持つノードを含む flake.lock は成功する', async () => {
+    const cwd = writeFlakeProject({
+      'flake.nix': '{ }',
+      'flake.lock': JSON.stringify({
+        version: 1,
+        nodes: { root: { inputs: { nixpkgs: 'nixpkgs' } }, nixpkgs: { locked: { rev: 'abc' } } },
+        root: 'root',
+      }),
+    });
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({ ok: true });
+  });
+});
