@@ -13,8 +13,7 @@ const isLocalSpecifier = (specifier: string): boolean =>
 
 const isAliasSpecifier = (specifier: string): boolean => specifier.startsWith('@/');
 
-const stripJsExtension = (specifier: string): string =>
-  specifier.replace(JS_EXTENSION_PATTERN, '');
+const stripJsExtension = (specifier: string): string => specifier.replace(JS_EXTENSION_PATTERN, '');
 
 const suggestTsSpecifier = (specifier: string): string =>
   specifier.replace(JS_EXTENSION_PATTERN, (_match, extension: string) =>
