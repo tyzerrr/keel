@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { err, ok } from 'neverthrow';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import * as runtime from './index.ts';
+import type { ScopedQueryResultHKT } from './scoped-repo.type.ts';
 
 describe('@keel/runtime public API', () => {
   it('内部専用スキーマを公開しない', () => {
@@ -71,6 +73,7 @@ describe('@keel/runtime public API', () => {
         'calcTotalWithTax',
         'createPaginatedResponseSchema',
         'createScopedRepo',
+        'escapeLikePattern',
         'formatYen',
         'fromZodError',
         'getPaginationOffset',
@@ -82,6 +85,7 @@ describe('@keel/runtime public API', () => {
         'newAlreadyExistsError',
         'newFailedPreconditionError',
         'newInternalError',
+        'newIntegerQueryParamSchema',
         'newInvalidArgumentError',
         'newNotFoundError',
         'newPermissionDeniedError',
@@ -99,5 +103,30 @@ describe('@keel/runtime public API', () => {
         'validateZodSchema',
       ].sort(),
     );
+  });
+});
+
+describe('@keel/runtime の公開ヘルパー', () => {
+  it('escapeLikePattern は LIKE のワイルドカードとエスケープ文字をエスケープする', () => {
+    expect(runtime.escapeLikePattern('100%_off\\')).toBe('100\\%\\_off\\\\');
+    expect(runtime.escapeLikePattern('plain')).toBe('plain');
+  });
+
+  it('newIntegerQueryParamSchema で検証した結果を validateZodSchema で Result として受け取れる', () => {
+    const quantitySchema = runtime.newIntegerQueryParamSchema({
+      min: 1,
+      max: 100,
+      defaultValue: 20,
+    });
+
+    expect(runtime.validateZodSchema(quantitySchema, undefined)).toEqual(ok(20));
+    expect(runtime.validateZodSchema(quantitySchema, '42')).toEqual(ok(42));
+    expect(runtime.validateZodSchema(quantitySchema, '1e2')).toEqual(
+      err(runtime.newInvalidArgumentError('整数で指定してください')),
+    );
+  });
+
+  it('ScopedQueryResultHKT を型として公開する', () => {
+    expectTypeOf<runtime.ScopedQueryResultHKT>().toEqualTypeOf<ScopedQueryResultHKT>();
   });
 });

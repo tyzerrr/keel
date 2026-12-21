@@ -17,6 +17,9 @@ export const parseRecordId = (value: string): Result<RecordId, InvalidArgumentEr
 export const parseRecordVersion = (value: number): Result<RecordVersion, InvalidArgumentError> =>
   validateZodSchema(RecordVersionSchema, value);
 
+export const escapeLikePattern = (pattern: string): string =>
+  pattern.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
+
 export const keelBaseColumns = (): KeelBaseColumnBuilders => ({
   id: uuid('id').defaultRandom().primaryKey().$type<RecordId>(),
   tenantId: text('tenant_id').notNull().$type<TenantId>(),

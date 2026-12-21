@@ -23,6 +23,61 @@ export const parsePaginationQuery = (
 export const parseTotalCount = (value: number): Result<TotalCount, InvalidArgumentError> =>
   validateZodSchema(TotalCountSchema, value);
 
+const INTEGER_QUERY_PARAM_MESSAGE = '整数で指定してください';
+
+const DECIMAL_INTEGER_PATTERN = /^-?\d+$/;
+
+const newBoundedIntSchema = (options: {
+  readonly min: number;
+  readonly max?: number;
+}): z.ZodNumber => {
+  const boundedMin = z
+    .number()
+    .int(INTEGER_QUERY_PARAM_MESSAGE)
+    .min(options.min, `${options.min}以上の整数で指定してください`)
+    .safe(INTEGER_QUERY_PARAM_MESSAGE);
+  return options.max !== undefined
+    ? boundedMin.max(options.max, `${options.max}以下の整数で指定してください`)
+    : boundedMin;
+};
+
+const newStrictIntPipe = (options: {
+  readonly min: number;
+  readonly max?: number;
+}): z.ZodType<number, z.ZodTypeDef, string> =>
+  z
+    .string({
+      required_error: INTEGER_QUERY_PARAM_MESSAGE,
+      invalid_type_error: INTEGER_QUERY_PARAM_MESSAGE,
+    })
+    .regex(DECIMAL_INTEGER_PATTERN, INTEGER_QUERY_PARAM_MESSAGE)
+    .transform((value) => Number(value))
+    .pipe(newBoundedIntSchema(options));
+
+export function newIntegerQueryParamSchema(options: {
+  readonly min: number;
+  readonly max?: number;
+  readonly defaultValue: number;
+}): z.ZodType<number, z.ZodTypeDef, string | undefined>;
+export function newIntegerQueryParamSchema(options: {
+  readonly min: number;
+  readonly max?: number;
+}): z.ZodType<number, z.ZodTypeDef, string>;
+export function newIntegerQueryParamSchema(options: {
+  readonly min: number;
+  readonly max?: number;
+  readonly defaultValue?: number;
+}): z.ZodType<number, z.ZodTypeDef, string | undefined> | z.ZodType<number, z.ZodTypeDef, string> {
+  const strictIntPipe = newStrictIntPipe(options);
+  return options.defaultValue !== undefined
+    ? z
+        .string({ invalid_type_error: INTEGER_QUERY_PARAM_MESSAGE })
+        .optional()
+        .default(String(options.defaultValue))
+        .pipe(strictIntPipe)
+    : strictIntPipe;
+}
+
 const newPaginationOffset = (query: PaginationQuery): PaginationOffset =>
   PaginationOffsetSchema.parse((query.page - 1) * query.limit);
 

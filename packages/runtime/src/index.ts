@@ -78,6 +78,7 @@ export {
   buildPaginatedResponse,
   createPaginatedResponseSchema,
   getPaginationOffset,
+  newIntegerQueryParamSchema,
   parsePaginationQuery,
   parseTotalCount,
 } from './pagination.ts';
@@ -137,13 +138,14 @@ export { createScopedRepo, mapDatabaseError, mapWriteDatabaseError } from './sco
 export type {
   FindManyOptions,
   ScopedInsertValues,
+  ScopedQueryResultHKT,
   ScopedRepo,
   ScopedRepoDb,
   ScopedRepoOptions,
   ScopedRepoRow,
   ScopedUpdateValues,
 } from './scoped-repo.type.ts';
-export { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
+export { escapeLikePattern, keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
 export {
   RecordIdSchema,
   RecordVersionSchema,
