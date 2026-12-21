@@ -1,0 +1,308 @@
+import { createHash } from 'node:crypto';
+import {
+  and,
+  eq,
+  isNull,
+  sql,
+  type ExtractTablesWithRelations,
+  type SQL,
+  type TablesRelationalConfig,
+} from 'drizzle-orm';
+import type { PgTable } from 'drizzle-orm/pg-core';
+import { errAsync, okAsync, ResultAsync } from 'neverthrow';
+import { newInternalError, newUnavailableError } from './errors.ts';
+import {
+  type IdempotencyAcquireOutcome,
+  type IdempotencyCompleteInput,
+  type IdempotencyKeyInput,
+  type IdempotencyRequestHash,
+  IdempotencyRequestHashSchema,
+  type IdempotencyResponseBody,
+  IdempotencyResponseBodySchema,
+  type IdempotencyStatusCode,
+  IdempotencyStatusCodeSchema,
+  type IdempotencyStore,
+  type IdempotencyStoreError,
+} from './idempotency.type.ts';
+import { mapDatabaseError } from './scoped-repo.ts';
+import type { ScopedQueryResultHKT, ScopedRepoDb, ScopedRepoOptions } from './scoped-repo.type.ts';
+import { type KeelIdempotencyTable, RecordVersionSchema } from './table.type.ts';
+
+export {
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
+  IdempotencyKeySchema,
+  IdempotencyRecordStatusSchema,
+  IdempotencyRequestHashSchema,
+  IdempotencyResponseBodySchema,
+  IdempotencyScopeSchema,
+  IdempotencyStatusCodeSchema,
+  type IdempotencyAcquireOutcome,
+  type IdempotencyCompleteInput,
+  type IdempotencyKey,
+  type IdempotencyKeyInput,
+  type IdempotencyRecordStatus,
+  type IdempotencyRequestHash,
+  type IdempotencyResponseBody,
+  type IdempotencyScope,
+  type IdempotencyStatusCode,
+  type IdempotencyStore,
+  type IdempotencyStoreError,
+} from './idempotency.type.ts';
+export { parseIdempotencyKey } from './idempotency.browser.ts';
+
+const INITIAL_VERSION = RecordVersionSchema.parse(1);
+
+const MAX_ACQUIRE_ATTEMPTS = 3;
+
+const defaultNow = (): Date => new Date();
+
+const entryKeyOf = (input: IdempotencyKeyInput): string =>
+  `${input.tenantId.length}:${input.tenantId}\0${input.scope.length}:${input.scope}\0${input.key}`;
+
+const newIdempotencyRequestHash = (digestHex: string): IdempotencyRequestHash =>
+  IdempotencyRequestHashSchema.parse(digestHex);
+
+export const hashIdempotencyPayload = (input: {
+  readonly method: string;
+  readonly path: string;
+  readonly bodyBytes: Uint8Array;
+}): IdempotencyRequestHash => {
+  const normalizedMethod = input.method.toUpperCase();
+  const hasher = createHash('sha256');
+  hasher.update(`${normalizedMethod.length}:${normalizedMethod}\0`);
+  hasher.update(`${input.path.length}:${input.path}\0`);
+  hasher.update(`${input.bodyBytes.byteLength}:`);
+  hasher.update(input.bodyBytes);
+  return newIdempotencyRequestHash(hasher.digest('hex'));
+};
+
+export const createAsyncMutex = (): {
+  readonly run: <TValue, TError>(
+    task: () => ResultAsync<TValue, TError>,
+  ) => ResultAsync<TValue, TError>;
+} => {
+  const state = new Map<'tail', Promise<void>>();
+  return {
+    run: (task) => {
+      const previous = state.get('tail') ?? Promise.resolve();
+      const execution = previous.then(async () => task());
+      const nextTail = execution.then(
+        () => undefined,
+        () => undefined,
+      );
+      state.set('tail', nextTail);
+      return ResultAsync.fromSafePromise(execution).andThen((result) => result);
+    },
+  };
+};
+
+export const createMemoryIdempotencyStore = (): IdempotencyStore => {
+  const entries = new Map<
+    string,
+    | {
+        readonly status: 'in_progress';
+        readonly requestHash: IdempotencyRequestHash;
+      }
+    | {
+        readonly status: 'completed';
+        readonly requestHash: IdempotencyRequestHash;
+        readonly responseStatus: IdempotencyStatusCode;
+        readonly responseBody: IdempotencyResponseBody;
+      }
+  >();
+  return {
+    acquire: (input) => {
+      const entryKey = entryKeyOf(input);
+      const existing = entries.get(entryKey);
+      if (existing === undefined) {
+        entries.set(entryKey, { status: 'in_progress', requestHash: input.requestHash });
+        return okAsync({ kind: 'acquired' });
+      }
+      if (existing.requestHash !== input.requestHash) {
+        return okAsync({ kind: 'conflict' });
+      }
+      if (existing.status === 'in_progress') {
+        return okAsync({ kind: 'inProgress' });
+      }
+      return okAsync({
+        kind: 'replay',
+        status: existing.responseStatus,
+        body: existing.responseBody,
+      });
+    },
+    complete: (input: IdempotencyCompleteInput) => {
+      const entryKey = entryKeyOf(input);
+      const existing = entries.get(entryKey);
+      if (existing?.status === 'in_progress' && existing.requestHash === input.requestHash) {
+        entries.set(entryKey, {
+          status: 'completed',
+          requestHash: input.requestHash,
+          responseStatus: input.status,
+          responseBody: input.body,
+        });
+      }
+      return okAsync(undefined);
+    },
+    release: (input) => {
+      const entryKey = entryKeyOf(input);
+      const existing = entries.get(entryKey);
+      if (existing?.status === 'in_progress' && existing.requestHash === input.requestHash) {
+        entries.delete(entryKey);
+      }
+      return okAsync(undefined);
+    },
+  };
+};
+
+const failUnavailableIdempotency = (): ResultAsync<never, IdempotencyStoreError> =>
+  errAsync(newUnavailableError('冪等性ストアが設定されていません'));
+
+export const createUnavailableIdempotencyStore = (): IdempotencyStore => ({
+  acquire: failUnavailableIdempotency,
+  complete: failUnavailableIdempotency,
+  release: failUnavailableIdempotency,
+});
+
+const readCompletedOutcome = (row: {
+  readonly responseStatus: unknown;
+  readonly responseBody: unknown;
+}): ResultAsync<IdempotencyAcquireOutcome, IdempotencyStoreError> => {
+  const statusParsed = IdempotencyStatusCodeSchema.safeParse(row.responseStatus);
+  const bodyParsed = IdempotencyResponseBodySchema.safeParse(row.responseBody);
+  if (!statusParsed.success || !bodyParsed.success) {
+    return errAsync(newInternalError(new Error('Stored idempotency response is invalid')));
+  }
+  return okAsync({ kind: 'replay', status: statusParsed.data, body: bodyParsed.data });
+};
+
+export const createPostgresIdempotencyStore = <
+  TTable extends KeelIdempotencyTable,
+  TQueryResult extends ScopedQueryResultHKT,
+  TFullSchema extends Record<string, unknown>,
+  TSchema extends TablesRelationalConfig = ExtractTablesWithRelations<TFullSchema>,
+>(
+  db: ScopedRepoDb<TQueryResult, TFullSchema, TSchema>,
+  table: TTable,
+  options?: ScopedRepoOptions,
+): IdempotencyStore => {
+  const baseTable: PgTable = table;
+  const getNow = options?.now ?? defaultNow;
+
+  const activeKeyWhere = (input: IdempotencyKeyInput): SQL | undefined =>
+    and(
+      eq(table.tenantId, input.tenantId),
+      eq(table.idempotencyScope, input.scope),
+      eq(table.idempotencyKey, input.key),
+      isNull(table.deletedAt),
+    );
+
+  const attemptAcquire = (
+    input: IdempotencyKeyInput,
+    remainingAttempts: number,
+  ): ResultAsync<IdempotencyAcquireOutcome, IdempotencyStoreError> => {
+    const now = getNow();
+    const insertValues: Record<string, unknown> = {
+      tenantId: input.tenantId,
+      idempotencyScope: input.scope,
+      idempotencyKey: input.key,
+      requestHash: input.requestHash,
+      status: 'in_progress',
+      responseStatus: null,
+      responseBody: null,
+      version: INITIAL_VERSION,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+
+    return ResultAsync.fromPromise(
+      db
+        .insert(baseTable)
+        .values(insertValues)
+        .onConflictDoNothing({
+          target: [table.tenantId, table.idempotencyScope, table.idempotencyKey],
+          where: isNull(table.deletedAt),
+        })
+        .returning({ id: table.id }),
+      mapDatabaseError,
+    ).andThen((inserted) => {
+      if (Array.isArray(inserted) && inserted[0] !== undefined) {
+        return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'acquired' });
+      }
+      return ResultAsync.fromPromise(
+        db
+          .select({
+            requestHash: table.requestHash,
+            status: table.status,
+            responseStatus: table.responseStatus,
+            responseBody: table.responseBody,
+          })
+          .from(baseTable)
+          .where(activeKeyWhere(input))
+          .limit(1),
+        mapDatabaseError,
+      ).andThen((rows) => {
+        const existing = rows[0];
+        if (existing === undefined) {
+          return remainingAttempts > 1
+            ? attemptAcquire(input, remainingAttempts - 1)
+            : okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'inProgress' });
+        }
+        if (existing.requestHash !== input.requestHash) {
+          return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'conflict' });
+        }
+        if (existing.status === 'in_progress') {
+          return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'inProgress' });
+        }
+        return readCompletedOutcome(existing);
+      });
+    });
+  };
+
+  return {
+    acquire: (input) => attemptAcquire(input, MAX_ACQUIRE_ATTEMPTS),
+    complete: (input) => {
+      const now = getNow();
+      return ResultAsync.fromPromise(
+        db
+          .update(baseTable)
+          .set({
+            status: 'completed',
+            responseStatus: input.status,
+            responseBody: input.body,
+            updatedAt: now,
+            version: sql`${table.version} + 1`,
+          })
+          .where(
+            and(
+              activeKeyWhere(input),
+              eq(table.requestHash, input.requestHash),
+              eq(table.status, 'in_progress'),
+            ),
+          ),
+        mapDatabaseError,
+      ).map(() => undefined);
+    },
+    release: (input) => {
+      const now = getNow();
+      return ResultAsync.fromPromise(
+        db
+          .update(baseTable)
+          .set({
+            deletedAt: now,
+            updatedAt: now,
+            version: sql`${table.version} + 1`,
+          })
+          .where(
+            and(
+              activeKeyWhere(input),
+              eq(table.requestHash, input.requestHash),
+              eq(table.status, 'in_progress'),
+            ),
+          ),
+        mapDatabaseError,
+      ).map(() => undefined);
+    },
+  };
+};
