@@ -51,7 +51,7 @@ describe('dependency-cruiser preset loading', () => {
     const root = createFixtureProject({
       'apps/api/src/adapter/infrastructure/db/client.ts': 'export const db = {};\n',
       'apps/api/src/domain/client/client.ts':
-        "import { db } from '../../adapter/infrastructure/db/client.js';\nexport const leaked = db;\n",
+        "import { db } from '../../adapter/infrastructure/db/client.ts';\nexport const leaked = db;\n",
     });
 
     const result = spawnSync(
@@ -73,26 +73,26 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/domain/client/client.ts': 'export interface Client { id: string; }\n',
       'apps/api/src/usecase/interfaces/repositories/client-repository.ts':
-        "import type { Client } from '../../../domain/client/client.js';\nexport interface IClientRepository { findAll(): Promise<Client[]>; }\n",
+        "import type { Client } from '../../../domain/client/client.ts';\nexport interface IClientRepository { findAll(): Promise<Client[]>; }\n",
       'apps/api/src/usecase/interfaces/services/external-client-service.ts':
         'export interface IExternalClientService { sync(): Promise<void>; }\n',
       'apps/api/src/usecase/interfaces/container.ts':
-        "import type { IClientRepository } from './repositories/client-repository.js';\nimport type { IExternalClientService } from './services/external-client-service.js';\nexport interface IContainer { clientRepository: IClientRepository; externalClientService: IExternalClientService; }\n",
+        "import type { IClientRepository } from './repositories/client-repository.ts';\nimport type { IExternalClientService } from './services/external-client-service.ts';\nexport interface IContainer { clientRepository: IClientRepository; externalClientService: IExternalClientService; }\n",
       'apps/api/src/usecase/repositories/external-client-repository.ts':
         'export async function fetchExternal(): Promise<void> {}\n',
       'apps/api/src/usecase/services/external-client-service.ts':
-        "import type { IExternalClientService } from '../interfaces/services/external-client-service.js';\nimport { fetchExternal } from '../repositories/external-client-repository.js';\nexport function createExternalClientService(): IExternalClientService { return { sync: fetchExternal }; }\n",
+        "import type { IExternalClientService } from '../interfaces/services/external-client-service.ts';\nimport { fetchExternal } from '../repositories/external-client-repository.ts';\nexport function createExternalClientService(): IExternalClientService { return { sync: fetchExternal }; }\n",
       'apps/api/src/usecase/interactors/client-interactor.ts':
-        "import type { IContainer } from '../interfaces/container.js';\nexport function createClientInteractor(container: IContainer) { return { list: () => container.clientRepository.findAll() }; }\n",
+        "import type { IContainer } from '../interfaces/container.ts';\nexport function createClientInteractor(container: IContainer) { return { list: () => container.clientRepository.findAll() }; }\n",
       'apps/api/src/adapter/infrastructure/db/client.ts': 'export const db = {};\n',
       'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts':
-        "import type { IClientRepository } from '../../../../usecase/interfaces/repositories/client-repository.js';\nimport { db } from '../client.js';\nexport function createClientRepository(): IClientRepository { void db; return { findAll: async () => [] }; }\n",
+        "import type { IClientRepository } from '../../../../usecase/interfaces/repositories/client-repository.ts';\nimport { db } from '../client.ts';\nexport function createClientRepository(): IClientRepository { void db; return { findAll: async () => [] }; }\n",
       'apps/api/src/adapter/presentation/routes/clients.ts':
-        "import type { createClientInteractor } from '../../../usecase/interactors/client-interactor.js';\nexport function registerClientRoutes(interactor: ReturnType<typeof createClientInteractor>) { return interactor; }\n",
+        "import type { createClientInteractor } from '../../../usecase/interactors/client-interactor.ts';\nexport function registerClientRoutes(interactor: ReturnType<typeof createClientInteractor>) { return interactor; }\n",
       'apps/api/src/adapter/di/container.ts':
-        "import type { IContainer } from '../../usecase/interfaces/container.js';\nimport { createExternalClientService } from '../../usecase/services/external-client-service.js';\nimport { createClientRepository } from '../infrastructure/db/repositories/client-repository.js';\nexport function createContainer(): IContainer { return { clientRepository: createClientRepository(), externalClientService: createExternalClientService() }; }\n",
+        "import type { IContainer } from '../../usecase/interfaces/container.ts';\nimport { createExternalClientService } from '../../usecase/services/external-client-service.ts';\nimport { createClientRepository } from '../infrastructure/db/repositories/client-repository.ts';\nexport function createContainer(): IContainer { return { clientRepository: createClientRepository(), externalClientService: createExternalClientService() }; }\n",
       'apps/api/src/app.ts':
-        "import { createContainer } from './adapter/di/container.js';\nimport { registerClientRoutes } from './adapter/presentation/routes/clients.js';\nimport { createClientInteractor } from './usecase/interactors/client-interactor.js';\nexport const app = registerClientRoutes(createClientInteractor(createContainer()));\n",
+        "import { createContainer } from './adapter/di/container.ts';\nimport { registerClientRoutes } from './adapter/presentation/routes/clients.ts';\nimport { createClientInteractor } from './usecase/interactors/client-interactor.ts';\nexport const app = registerClientRoutes(createClientInteractor(createContainer()));\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -103,7 +103,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/adapter/infrastructure/db/client.ts': 'export const db = {};\n',
       'apps/api/src/domain/client/client.ts':
-        "import { db } from '../../adapter/infrastructure/db/client.js';\nexport const leaked = db;\n",
+        "import { db } from '../../adapter/infrastructure/db/client.ts';\nexport const leaked = db;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -141,10 +141,10 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
         'apps/api/src/main.type.ts': 'export type MainType = { readonly id: string };\n',
         'apps/api/src/qa-main.type.ts': 'export type QaMainType = { readonly id: string };\n',
         [sourcePath]: [
-          `import { main } from '${relToSrc}/main.js';`,
-          `import { qaMain } from '${relToSrc}/qa-main.js';`,
-          `import type { MainType } from '${relToSrc}/main.type.js';`,
-          `import type { QaMainType } from '${relToSrc}/qa-main.type.js';`,
+          `import { main } from '${relToSrc}/main.ts';`,
+          `import { qaMain } from '${relToSrc}/qa-main.ts';`,
+          `import type { MainType } from '${relToSrc}/main.type.ts';`,
+          `import type { QaMainType } from '${relToSrc}/qa-main.type.ts';`,
           'export type Leaked = readonly [MainType, QaMainType];',
           'export const leaked = [main, qaMain];',
           '',
@@ -188,9 +188,9 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/adapter/infrastructure/db/client.ts': 'export const db = {};\n',
       'apps/api/dist/domain/client/client.js':
-        "import { db } from '../../../src/adapter/infrastructure/db/client.js';\nexport const leaked = db;\n",
+        "import { db } from '../../../src/adapter/infrastructure/db/client.ts';\nexport const leaked = db;\n",
       'packages/shared/dist/index.js':
-        "import { db } from '../../../apps/api/src/adapter/infrastructure/db/client.js';\nexport const leaked = db;\n",
+        "import { db } from '../../../apps/api/src/adapter/infrastructure/db/client.ts';\nexport const leaked = db;\n",
     });
 
     const violations = await runCruise(root, ['apps', 'packages']);
@@ -201,7 +201,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/usecase/interactors/client-interactor.ts': 'export const interactor = {};\n',
       'apps/api/src/usecase/interfaces/container.ts':
-        "import { interactor } from '../interactors/client-interactor.js';\nexport const bad = interactor;\n",
+        "import { interactor } from '../interactors/client-interactor.ts';\nexport const bad = interactor;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -214,7 +214,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
         'export const repo = {};\n',
       'apps/api/src/usecase/services/external-service.ts': 'export const svc = {};\n',
       'apps/api/src/usecase/interactors/client-interactor.ts':
-        "import { repo } from '../../adapter/infrastructure/db/repositories/client-repository.js';\nimport { svc } from '../services/external-service.js';\nexport const bad = [repo, svc];\n",
+        "import { repo } from '../../adapter/infrastructure/db/repositories/client-repository.ts';\nimport { svc } from '../services/external-service.ts';\nexport const bad = [repo, svc];\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -226,7 +226,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
       'apps/api/src/usecase/interactors/invoice-interactor.ts':
         'export const invoiceInteractor = {};\n',
       'apps/api/src/usecase/interactors/client-interactor.ts':
-        "import { invoiceInteractor } from './invoice-interactor.js';\nexport const bad = invoiceInteractor;\n",
+        "import { invoiceInteractor } from './invoice-interactor.ts';\nexport const bad = invoiceInteractor;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -237,7 +237,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/adapter/infrastructure/db/client.ts': 'export const db = {};\n',
       'apps/api/src/usecase/services/external-service.ts':
-        "import { db } from '../../adapter/infrastructure/db/client.js';\nexport const bad = db;\n",
+        "import { db } from '../../adapter/infrastructure/db/client.ts';\nexport const bad = db;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -248,7 +248,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/usecase/services/external-service.ts': 'export const svc = {};\n',
       'apps/api/src/usecase/repositories/external-repository.ts':
-        "import { svc } from '../services/external-service.js';\nexport const bad = svc;\n",
+        "import { svc } from '../services/external-service.ts';\nexport const bad = svc;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -261,7 +261,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
         'export const repo = {};\n',
       'apps/api/src/adapter/di/container.ts': 'export const container = {};\n',
       'apps/api/src/adapter/presentation/routes/clients.ts':
-        "import { container } from '../../di/container.js';\nimport { repo } from '../../infrastructure/db/repositories/client-repository.js';\nexport const bad = [repo, container];\n",
+        "import { container } from '../../di/container.ts';\nimport { repo } from '../../infrastructure/db/repositories/client-repository.ts';\nexport const bad = [repo, container];\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -272,7 +272,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/usecase/interactors/client-interactor.ts': 'export const interactor = {};\n',
       'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts':
-        "import { interactor } from '../../../../usecase/interactors/client-interactor.js';\nexport const bad = interactor;\n",
+        "import { interactor } from '../../../../usecase/interactors/client-interactor.ts';\nexport const bad = interactor;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -283,11 +283,11 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
       'apps/api/src/adapter/presentation/routes/clients.ts':
-        "import { reset } from '../../../__qa/reset.js';\nexport const bad = reset;\n",
+        "import { reset } from '../../../__qa/reset.ts';\nexport const bad = reset;\n",
       'apps/api/src/adapter/infrastructure/db/client.ts':
-        "import { reset } from '../../../__qa/reset.js';\nexport const bad = reset;\n",
+        "import { reset } from '../../../__qa/reset.ts';\nexport const bad = reset;\n",
       'apps/api/src/adapter/di/container.ts':
-        "import { reset } from '../../__qa/reset.js';\nexport const bad = reset;\n",
+        "import { reset } from '../../__qa/reset.ts';\nexport const bad = reset;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -300,7 +300,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/domain/__qa/reset.ts': 'export const reset = {};\n',
       'apps/api/src/adapter/presentation/routes/clients.ts':
-        "import { reset } from '../../../domain/__qa/reset.js';\nexport const bad = reset;\n",
+        "import { reset } from '../../../domain/__qa/reset.ts';\nexport const bad = reset;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -311,7 +311,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
       'apps/api/src/app.ts':
-        "import { reset } from './__qa/reset.js';\nexport const app = reset;\n",
+        "import { reset } from './__qa/reset.ts';\nexport const app = reset;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -323,7 +323,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
       'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
       'apps/api/src/adapter/infrastructure/auth/qa-auth-adapter.ts': 'export const qaAuth = {};\n',
       'apps/api/src/main.ts':
-        "import { reset } from './__qa/reset.js';\nimport { qaAuth } from './adapter/infrastructure/auth/qa-auth-adapter.js';\nexport const main = [reset, qaAuth];\n",
+        "import { reset } from './__qa/reset.ts';\nimport { qaAuth } from './adapter/infrastructure/auth/qa-auth-adapter.ts';\nexport const main = [reset, qaAuth];\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -334,8 +334,8 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
       'apps/api/src/app.ts':
-        "import { reset } from './__qa/reset.js';\nexport const app = reset;\n",
-      'apps/api/src/main.ts': "import { app } from './app.js';\nexport const main = app;\n",
+        "import { reset } from './__qa/reset.ts';\nexport const app = reset;\n",
+      'apps/api/src/main.ts': "import { app } from './app.ts';\nexport const main = app;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -347,9 +347,9 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
       'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
       'apps/api/src/adapter/infrastructure/auth/qa-auth-adapter.ts': 'export const qaAuth = {};\n',
       'apps/api/src/app.ts': 'export const app = {};\n',
-      'apps/api/src/main.ts': "import { app } from './app.js';\nexport const main = app;\n",
+      'apps/api/src/main.ts': "import { app } from './app.ts';\nexport const main = app;\n",
       'apps/api/src/qa-main.ts':
-        "import { reset } from './__qa/reset.js';\nimport { qaAuth } from './adapter/infrastructure/auth/qa-auth-adapter.js';\nimport { app } from './app.js';\nexport const qaMain = [reset, qaAuth, app];\n",
+        "import { reset } from './__qa/reset.ts';\nimport { qaAuth } from './adapter/infrastructure/auth/qa-auth-adapter.ts';\nimport { app } from './app.ts';\nexport const qaMain = [reset, qaAuth, app];\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -360,7 +360,7 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
     const root = createFixtureProject({
       'apps/api/src/adapter/presentation/routes/clients.ts': 'export const routes = {};\n',
       'apps/api/src/adapter/di/container.ts':
-        "import { routes } from '../presentation/routes/clients.js';\nexport const bad = routes;\n",
+        "import { routes } from '../presentation/routes/clients.ts';\nexport const bad = routes;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -369,8 +369,8 @@ describe('dependency-cruiser preset (Backend Clean Architecture)', () => {
 
   it('rejects circular dependencies', async () => {
     const root = createFixtureProject({
-      'apps/api/src/domain/a.ts': "import { b } from './b.js';\nexport const a = () => b;\n",
-      'apps/api/src/domain/b.ts': "import { a } from './a.js';\nexport const b = () => a;\n",
+      'apps/api/src/domain/a.ts': "import { b } from './b.ts';\nexport const a = () => b;\n",
+      'apps/api/src/domain/b.ts': "import { a } from './a.ts';\nexport const b = () => a;\n",
     });
 
     const violations = await runCruise(root, ['apps/api/src']);
@@ -383,15 +383,15 @@ describe('dependency-cruiser preset (Frontend Feature-based Architecture)', () =
     const root = createFixtureProject({
       'apps/web/src/shared/api-client.ts': 'export const apiFetch = () => {};\n',
       'apps/web/src/features/clients/api.ts':
-        "import { apiFetch } from '../../shared/api-client.js';\nexport const listClients = () => apiFetch();\n",
+        "import { apiFetch } from '../../shared/api-client.ts';\nexport const listClients = () => apiFetch();\n",
       'apps/web/src/features/clients/pages/ClientsPage.tsx':
-        "import { listClients } from '../api.js';\nexport const ClientsPage = () => listClients();\n",
+        "import { listClients } from '../api.ts';\nexport const ClientsPage = () => listClients();\n",
       'apps/web/src/features/clients/index.ts':
-        "export { ClientsPage } from './pages/ClientsPage.js';\n",
+        "export { ClientsPage } from './pages/ClientsPage.ts';\n",
       'apps/web/src/routes/__root.tsx':
-        "import { apiFetch } from '../shared/api-client.js';\nexport const Root = () => apiFetch();\n",
+        "import { apiFetch } from '../shared/api-client.ts';\nexport const Root = () => apiFetch();\n",
       'apps/web/src/routes/clients/index.tsx':
-        "import { ClientsPage } from '../../features/clients/index.js';\nexport const Route = ClientsPage;\n",
+        "import { ClientsPage } from '../../features/clients/index.ts';\nexport const Route = ClientsPage;\n",
     });
 
     const violations = await runCruise(root, ['apps/web/src']);
@@ -403,9 +403,9 @@ describe('dependency-cruiser preset (Frontend Feature-based Architecture)', () =
       'apps/web/src/shared/api-client.ts': 'export const apiFetch = () => {};\n',
       'apps/web/src/features/clients/api.ts': 'export const listClients = () => {};\n',
       'apps/web/src/features/invoices/api.ts':
-        "import { listClients } from '../clients/api.js';\nexport const bad = listClients;\n",
+        "import { listClients } from '../clients/api.ts';\nexport const bad = listClients;\n",
       'apps/web/src/routes/invoices/index.tsx':
-        "import { apiFetch } from '../../shared/api-client.js';\nexport const badRoute = apiFetch;\n",
+        "import { apiFetch } from '../../shared/api-client.ts';\nexport const badRoute = apiFetch;\n",
     });
 
     const violations = await runCruise(root, ['apps/web/src']);
@@ -417,9 +417,9 @@ describe('dependency-cruiser preset (Frontend Feature-based Architecture)', () =
     const root = createFixtureProject({
       'apps/web/src/routes/index.tsx': 'export const Home = () => {};\n',
       'apps/web/src/features/clients/api.ts':
-        "import { Home } from '../../routes/index.js';\nexport const badFeature = Home;\n",
+        "import { Home } from '../../routes/index.tsx';\nexport const badFeature = Home;\n",
       'apps/web/src/shared/nav.ts':
-        "import { badFeature } from '../features/clients/api.js';\nexport const badShared = badFeature;\n",
+        "import { badFeature } from '../features/clients/api.ts';\nexport const badShared = badFeature;\n",
     });
 
     const violations = await runCruise(root, ['apps/web/src']);
@@ -438,12 +438,16 @@ const keelRuntimePackage = {
       './auth-context': './dist/auth-context.type.js',
       './http-error': './dist/http-error.type.js',
       './pagination': './dist/pagination.browser.js',
+      './http': './dist/http.js',
+      './table': './dist/table.js',
     },
   }),
   'node_modules/@keel/runtime/dist/index.js': 'export const createScopedRepo = () => {};\n',
   'node_modules/@keel/runtime/dist/auth-context.type.js': 'export {};\n',
   'node_modules/@keel/runtime/dist/http-error.type.js': 'export {};\n',
   'node_modules/@keel/runtime/dist/pagination.browser.js': 'export const paginate = () => {};\n',
+  'node_modules/@keel/runtime/dist/http.js': 'export const createKeelApp = () => {};\n',
+  'node_modules/@keel/runtime/dist/table.js': 'export const newTable = () => {};\n',
 };
 
 describe('dependency-cruiser preset (Web browser boundary)', () => {
@@ -472,6 +476,18 @@ describe('dependency-cruiser preset (Web browser boundary)', () => {
       'web-no-server-runtime-or-packages',
       "import { zValidator } from '@hono/zod-validator';\nexport const bad = zValidator;\n",
     ],
+    [
+      'web-no-server-runtime-or-packages',
+      "import { createKeelApp } from '@keel/runtime/http';\nexport const bad = createKeelApp;\n",
+    ],
+    [
+      'web-no-server-runtime-or-packages',
+      "import { newTable } from '@keel/runtime/table';\nexport const bad = newTable;\n",
+    ],
+    [
+      'web-no-server-runtime-or-packages',
+      "import type { KeelApp } from '@keel/runtime/http';\nexport type Bad = KeelApp;\n",
+    ],
   ])('fires %s for apps/web importing: %s', async (ruleName, source) => {
     const root = createFixtureProject({
       ...keelRuntimePackage,
@@ -480,6 +496,41 @@ describe('dependency-cruiser preset (Web browser boundary)', () => {
 
     const violations = await runCruise(root, ['apps/web/src']);
     expect(violations).toContain(ruleName);
+  });
+
+  it.each([
+    ["import { createKeelApp } from '@keel/runtime/http';\nexport const bad = createKeelApp;\n"],
+    ["import { newTable } from '@keel/runtime/table';\nexport const bad = newTable;\n"],
+  ])(
+    'fires web-no-server-runtime-or-packages for unresolvable @keel/runtime server subpaths: %s',
+    async (source) => {
+      const root = createFixtureProject({ 'apps/web/src/features/clients/api.ts': source });
+
+      const violations = await runCruise(root, ['apps/web/src']);
+      expect(violations).toContain('web-no-server-runtime-or-packages');
+    },
+  );
+
+  it('fires web-no-server-runtime-or-packages for a workspace-linked packages/runtime http or table source', async () => {
+    const root = createFixtureProject({
+      'packages/runtime/src/http.ts': 'export const createKeelApp = () => {};\n',
+      'packages/runtime/src/table.ts': 'export const newTable = () => {};\n',
+      'packages/runtime/src/auth-context.type.ts':
+        'export type AuthContext = { readonly id: string };\n',
+      'apps/web/src/features/clients/api.ts': [
+        "import { createKeelApp } from '../../../../../packages/runtime/src/http.ts';",
+        "import { newTable } from '../../../../../packages/runtime/src/table.ts';",
+        "import type { AuthContext } from '../../../../../packages/runtime/src/auth-context.type.ts';",
+        'export type Bad = AuthContext;',
+        'export const bad = [createKeelApp, newTable];',
+        '',
+      ].join('\n'),
+    });
+
+    const violations = await runCruise(root, ['apps/web/src', 'packages/runtime']);
+    expect(violations.filter((name) => name === 'web-no-server-runtime-or-packages')).toHaveLength(
+      2,
+    );
   });
 
   it('allows @keel/runtime browser subpaths and a local shared/path.ts in apps/web', async () => {
@@ -491,8 +542,8 @@ describe('dependency-cruiser preset (Web browser boundary)', () => {
         "import type { AuthContext } from '@keel/runtime/auth-context';",
         "import type { HttpError } from '@keel/runtime/http-error';",
         "import { paginate } from '@keel/runtime/pagination';",
-        "import { join } from '../../shared/path.js';",
-        "import { emit } from '../../shared/events.js';",
+        "import { join } from '../../shared/path.ts';",
+        "import { emit } from '../../shared/events.ts';",
         'export type Ctx = readonly [AuthContext, HttpError];',
         'export const ok = [paginate, join, emit];',
         '',
@@ -553,14 +604,400 @@ describe('dependency-cruiser preset (Web browser boundary)', () => {
   });
 });
 
+describe('dependency-cruiser preset (API runtime boundary)', () => {
+  const apiPackageJson = JSON.stringify({
+    name: '@keel/api',
+    dependencies: { 'drizzle-orm': '0.43.1', hono: '4.0.0', '@hono/zod-openapi': '1.0.0' },
+    devDependencies: { '@electric-sql/pglite': '0.6.3', vitest: '3.0.0' },
+  });
+  const installedPackages = {
+    'package.json': apiPackageJson,
+    'node_modules/@electric-sql/pglite/package.json':
+      '{"name":"@electric-sql/pglite","main":"index.js"}\n',
+    'node_modules/@electric-sql/pglite/index.js': 'exports.PGlite = function PGlite() {};\n',
+    'node_modules/vitest/package.json': '{"name":"vitest","main":"index.js"}\n',
+    'node_modules/vitest/index.js': 'exports.vi = {};\n',
+    'node_modules/drizzle-orm/package.json': '{"name":"drizzle-orm","main":"index.js"}\n',
+    'node_modules/drizzle-orm/index.js': 'exports.sql = {};\n',
+    'node_modules/drizzle-orm/pglite/index.js': 'exports.drizzle = function drizzle() {};\n',
+    'node_modules/hono/package.json': '{"name":"hono","main":"index.js"}\n',
+    'node_modules/hono/index.js': 'exports.Hono = function Hono() {};\n',
+    'node_modules/hono/cors/index.js': 'exports.cors = function cors() {};\n',
+    'node_modules/@hono/zod-openapi/package.json':
+      '{"name":"@hono/zod-openapi","main":"index.js"}\n',
+    'node_modules/@hono/zod-openapi/index.js': 'exports.createRoute = function createRoute() {};\n',
+  };
+  const clientPath = 'apps/api/src/adapter/infrastructure/db/client.ts';
+  const clientTestPath = 'apps/api/src/adapter/infrastructure/db/client.test.ts';
+
+  it('keeps allowing apps/api to import @keel/runtime/http and /table', async () => {
+    const root = createFixtureProject({
+      ...keelRuntimePackage,
+      'apps/api/src/adapter/presentation/routes/clients.ts': [
+        "import { createKeelApp } from '@keel/runtime/http';",
+        "import { newTable } from '@keel/runtime/table';",
+        'export const ok = [createKeelApp, newTable];',
+        '',
+      ].join('\n'),
+    });
+
+    const violations = await runCruise(root, ['apps/api/src']);
+    expect(violations).toEqual([]);
+  });
+
+  describe('api-usecase-interactor-tests-only-own-subject', () => {
+    const interactorBase = {
+      'apps/api/src/domain/client/client.ts': 'export interface Client { id: string; }\n',
+      'apps/api/src/usecase/interfaces/container.ts':
+        "import type { Client } from '../../domain/client/client.ts';\nexport interface IContainer { clients: Client[]; }\n",
+      'apps/api/src/usecase/interactors/client-interactor.ts':
+        "import type { IContainer } from '../interfaces/container.ts';\nexport const listClients = (container: IContainer) => container.clients;\n",
+      'apps/api/src/usecase/interactors/invoice-interactor.ts':
+        'export const listInvoices = () => [];\n',
+      'apps/api/src/usecase/services/mailer.ts': 'export const send = () => {};\n',
+      'apps/api/src/usecase/repositories/audit.ts': 'export const audit = () => {};\n',
+      'apps/api/src/adapter/infrastructure/db/client.ts': 'export const db = {};\n',
+      'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
+      'apps/api/src/main.ts': 'export const main = 1;\n',
+    };
+
+    it('allows an interactor test to import its own subject, domain and usecase/interfaces', async () => {
+      const root = createFixtureProject({
+        ...interactorBase,
+        'apps/api/src/usecase/interactors/client-interactor.test.ts': [
+          "import { listClients } from './client-interactor.ts';",
+          "import type { Client } from '../../domain/client/client.ts';",
+          "import type { IContainer } from '../interfaces/container.ts';",
+          'export const fake: IContainer = { clients: [] };',
+          'export const run = (c: Client) => [listClients(fake), c];',
+          '',
+        ].join('\n'),
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual([]);
+    });
+
+    it.each([
+      [
+        'another interactor',
+        "import { listInvoices } from './invoice-interactor.ts';",
+        'listInvoices',
+      ],
+      ['a service', "import { send } from '../services/mailer.ts';", 'send'],
+      ['a repository', "import { audit } from '../repositories/audit.ts';", 'audit'],
+      ['the adapter', "import { db } from '../../adapter/infrastructure/db/client.ts';", 'db'],
+      ['__qa', "import { reset } from '../../__qa/reset.ts';", 'reset'],
+      ['main.ts', "import { main } from '../../main.ts';", 'main'],
+    ])('rejects an interactor test importing %s', async (_label, importLine, name) => {
+      const root = createFixtureProject({
+        ...interactorBase,
+        'apps/api/src/usecase/interactors/client-interactor.test.ts': [
+          "import { listClients } from './client-interactor.ts';",
+          importLine,
+          `export const run = [listClients, ${name}];`,
+          '',
+        ].join('\n'),
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual(['api-usecase-interactor-tests-only-own-subject']);
+    });
+
+    it('rejects a spec file importing a sibling interactor and a test importing the wrong subject', async () => {
+      const root = createFixtureProject({
+        ...interactorBase,
+        'apps/api/src/usecase/interactors/client-interactor.spec.ts':
+          "import { listInvoices } from './invoice-interactor.ts';\nexport const run = listInvoices;\n",
+        'apps/api/src/usecase/interactors/invoice-interactor.test.tsx':
+          "import { listClients } from './client-interactor.ts';\nexport const run = listClients;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual([
+        'api-usecase-interactor-tests-only-own-subject',
+        'api-usecase-interactor-tests-only-own-subject',
+      ]);
+    });
+
+    it('matches the subject of a test in a nested interactor directory', async () => {
+      const root = createFixtureProject({
+        ...interactorBase,
+        'apps/api/src/usecase/interactors/billing/charge-interactor.ts':
+          'export const charge = () => {};\n',
+        'apps/api/src/usecase/interactors/billing/charge-interactor.test.ts':
+          "import { charge } from './charge-interactor.ts';\nexport const run = charge;\n",
+        'apps/api/src/usecase/interactors/billing/refund-interactor.test.ts':
+          "import { charge } from './charge-interactor.ts';\nexport const run = charge;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual(['api-usecase-interactor-tests-only-own-subject']);
+    });
+
+    it('does not apply api-usecase-interactors-only-domain-and-interfaces to test files', async () => {
+      const root = createFixtureProject({
+        ...interactorBase,
+        'apps/api/src/usecase/interactors/client-interactor.test.ts':
+          "import { db } from '../../adapter/infrastructure/db/client.ts';\nexport const run = db;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).not.toContain('api-usecase-interactors-only-domain-and-interfaces');
+      expect(violations).toContain('api-usecase-interactor-tests-only-own-subject');
+    });
+
+    it('keeps applying api-usecase-interactors-only-domain-and-interfaces to non-test interactors', async () => {
+      const root = createFixtureProject({
+        ...interactorBase,
+        'apps/api/src/usecase/interactors/billing-interactor.ts':
+          "import { db } from '../../adapter/infrastructure/db/client.ts';\nexport const run = db;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual(['api-usecase-interactors-only-domain-and-interfaces']);
+    });
+
+    it('does not apply to tests outside usecase/interactors', async () => {
+      const root = createFixtureProject({
+        ...interactorBase,
+        'apps/api/src/usecase/services/mailer.test.ts':
+          "import { send } from './mailer.ts';\nimport { listInvoices } from '../interactors/invoice-interactor.ts';\nexport const run = [send, listInvoices];\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).not.toContain('api-usecase-interactor-tests-only-own-subject');
+    });
+  });
+
+  describe('api-runtime-no-dev-deps', () => {
+    it('allows a type-only devDependency import in client.ts and a value import in client.test.ts', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        [clientPath]:
+          "import type { PGlite } from '@electric-sql/pglite';\nexport type Handle = PGlite;\n",
+        [clientTestPath]:
+          "import { PGlite } from '@electric-sql/pglite';\nimport { vi } from 'vitest';\nexport const run = [PGlite, vi];\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual([]);
+    });
+
+    it.each([
+      [
+        'a static value import',
+        "import { PGlite } from '@electric-sql/pglite';\nexport const run = PGlite;\n",
+      ],
+      ['a dynamic import', "export const load = () => import('@electric-sql/pglite');\n"],
+      ['a side-effect import of a test runner', "import 'vitest';\nexport const run = 1;\n"],
+    ])('rejects %s of a devDependency in production code', async (_label, source) => {
+      const root = createFixtureProject({ ...installedPackages, [clientPath]: source });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual(['api-runtime-no-dev-deps']);
+    });
+
+    it('also rejects a devDependency value import in a __qa module and a non-db production module', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        'apps/api/src/__qa/reset.ts':
+          "import { PGlite } from '@electric-sql/pglite';\nexport const reset = PGlite;\n",
+        'apps/api/src/qa-main.ts': "import { vi } from 'vitest';\nexport const qaMain = vi;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual(['api-runtime-no-dev-deps', 'api-runtime-no-dev-deps']);
+    });
+
+    it('allows production dependencies and test/spec files importing devDependencies', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        'apps/api/src/adapter/infrastructure/db/repo.ts':
+          "import { sql } from 'drizzle-orm';\nexport const q = sql;\n",
+        'apps/api/src/adapter/infrastructure/db/repo.spec.ts':
+          "import { vi } from 'vitest';\nimport { PGlite } from '@electric-sql/pglite';\nexport const q = [vi, PGlite];\n",
+        'apps/api/src/adapter/infrastructure/db/repo.test.tsx':
+          "import { vi } from 'vitest';\nexport const q = vi;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual([]);
+    });
+
+    it('does not apply to apps/web production code', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        'apps/web/src/shared/dev.ts': "import { vi } from 'vitest';\nexport const dev = vi;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/web/src']);
+      expect(violations).not.toContain('api-runtime-no-dev-deps');
+    });
+  });
+
+  describe('api-runtime-no-static-pglite-driver', () => {
+    it('rejects a static value import of drizzle-orm/pglite in production code', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        [clientPath]:
+          "import { drizzle } from 'drizzle-orm/pglite';\nexport const makeDb = drizzle;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual(['api-runtime-no-static-pglite-driver']);
+    });
+
+    it('rejects a static pglite driver import even when it is also imported dynamically', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        [clientPath]: [
+          "import { drizzle } from 'drizzle-orm/pglite';",
+          "export const load = () => import('drizzle-orm/pglite');",
+          'export const makeDb = drizzle;',
+          '',
+        ].join('\n'),
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toContain('api-runtime-no-static-pglite-driver');
+    });
+
+    it('allows loading drizzle-orm/pglite with a dynamic import()', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        [clientPath]: [
+          'export const loadPgliteDriver = async () => {',
+          "  const { drizzle } = await import('drizzle-orm/pglite');",
+          '  return drizzle;',
+          '};',
+          '',
+        ].join('\n'),
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual([]);
+    });
+
+    it('allows a type-only import of the pglite driver', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        [clientPath]:
+          "import type { PgliteDatabase } from 'drizzle-orm/pglite';\nexport type Db = PgliteDatabase;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual([]);
+    });
+
+    it('allows test files to import the pglite driver statically', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        [clientTestPath]:
+          "import { drizzle } from 'drizzle-orm/pglite';\nexport const makeDb = drizzle;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual([]);
+    });
+
+    it('allows importing the drizzle-orm root and other non-pglite drivers', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        'node_modules/drizzle-orm/node-postgres/index.js':
+          'exports.drizzle = function drizzle() {};\n',
+        [clientPath]:
+          "import { sql } from 'drizzle-orm';\nimport { drizzle } from 'drizzle-orm/node-postgres';\nexport const ok = [sql, drizzle];\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual([]);
+    });
+  });
+
+  describe('api-no-direct-hono-import', () => {
+    it.each([
+      [
+        'a route file',
+        'apps/api/src/adapter/presentation/routes/clients.ts',
+        "import { Hono } from 'hono';\nexport const bad = Hono;\n",
+      ],
+      [
+        'a middleware file',
+        'apps/api/src/adapter/presentation/middleware/cors.ts',
+        "import { cors } from 'hono/cors';\nexport const bad = cors;\n",
+      ],
+      [
+        'a __qa module',
+        'apps/api/src/__qa/reset.ts',
+        "import { Hono } from 'hono';\nexport const bad = Hono;\n",
+      ],
+      [
+        'a test file',
+        'apps/api/src/adapter/presentation/routes/clients.test.ts',
+        "import { Hono } from 'hono';\nexport const bad = Hono;\n",
+      ],
+      [
+        'a type-only import',
+        'apps/api/src/adapter/presentation/routes/clients.type.ts',
+        "import type { Context } from 'hono';\nexport type Bad = Context;\n",
+      ],
+    ])('rejects %s importing hono', async (_label, filePath, source) => {
+      const root = createFixtureProject({ ...installedPackages, [filePath]: source });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toContain('api-no-direct-hono-import');
+    });
+
+    it('rejects hono even when it cannot be resolved from node_modules', async () => {
+      const root = createFixtureProject({
+        'apps/api/src/adapter/presentation/routes/clients.ts':
+          "import { Hono } from 'hono';\nimport { cors } from 'hono/cors';\nexport const bad = [Hono, cors];\n",
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations.filter((name) => name === 'api-no-direct-hono-import')).toHaveLength(2);
+    });
+
+    it('allows @hono/zod-openapi, @keel/runtime/http and hono-like local modules', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        ...keelRuntimePackage,
+        'apps/api/src/adapter/presentation/hono-like/client.ts': 'export const client = {};\n',
+        'apps/api/src/adapter/presentation/routes/clients.ts': [
+          "import { createRoute } from '@hono/zod-openapi';",
+          "import { createKeelApp } from '@keel/runtime/http';",
+          "import { client } from '../hono-like/client.ts';",
+          'export const ok = [createRoute, createKeelApp, client];',
+          '',
+        ].join('\n'),
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toEqual([]);
+    });
+
+    it('does not apply to apps/web, where the web boundary rule applies instead', async () => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        'apps/web/src/shared/server.ts': "import { Hono } from 'hono';\nexport const bad = Hono;\n",
+      });
+
+      const violations = await runCruise(root, ['apps/web/src']);
+      expect(violations).not.toContain('api-no-direct-hono-import');
+      expect(violations).toContain('web-no-server-runtime-or-packages');
+    });
+  });
+});
+
 describe('dependency-cruiser preset (Monorepo Boundary)', () => {
   it('rejects shared package importing apps and apps importing each other', async () => {
     const root = createFixtureProject({
       'apps/api/src/app.ts': 'export const app = 1;\n',
       'apps/web/src/features/clients/api.ts':
-        "import { app } from '../../../../api/src/app.js';\nexport const bad = app;\n",
+        "import { app } from '../../../../api/src/app.ts';\nexport const bad = app;\n",
       'packages/shared/src/bad.ts':
-        "import { app } from '../../../apps/api/src/app.js';\nexport const bad = app;\n",
+        "import { app } from '../../../apps/api/src/app.ts';\nexport const bad = app;\n",
     });
 
     const violations = await runCruise(root, ['apps', 'packages']);
@@ -570,7 +1007,7 @@ describe('dependency-cruiser preset (Monorepo Boundary)', () => {
 
   it('allows imports within the same app', async () => {
     const root = createFixtureProject({
-      'apps/api/src/app.ts': "import { x } from './lib.js';\nexport const app = x;\n",
+      'apps/api/src/app.ts': "import { x } from './lib.ts';\nexport const app = x;\n",
       'apps/api/src/lib.ts': 'export const x = 1;\n',
     });
 
@@ -650,13 +1087,13 @@ describe('ls-lint preset', () => {
 
 const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'no-circular': {
-    'apps/api/src/domain/a.ts': "import { b } from './b.js';\nexport const a = () => b;\n",
-    'apps/api/src/domain/b.ts': "import { a } from './a.js';\nexport const b = () => a;\n",
+    'apps/api/src/domain/a.ts': "import { b } from './b.ts';\nexport const a = () => b;\n",
+    'apps/api/src/domain/b.ts': "import { a } from './a.ts';\nexport const b = () => a;\n",
   },
   'api-domain-no-outer-layers': {
     'apps/api/src/adapter/infrastructure/db/client.ts': 'export const db = {};\n',
     'apps/api/src/domain/client/client.ts':
-      "import { db } from '../../adapter/infrastructure/db/client.js';\nexport const bad = db;\n",
+      "import { db } from '../../adapter/infrastructure/db/client.ts';\nexport const bad = db;\n",
   },
   'api-core-no-framework-or-orm': {
     'apps/api/src/domain/client/client.ts':
@@ -665,67 +1102,94 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
   'api-usecase-interfaces-only-domain': {
     'apps/api/src/usecase/interactors/client-interactor.ts': 'export const interactor = {};\n',
     'apps/api/src/usecase/interfaces/container.ts':
-      "import { interactor } from '../interactors/client-interactor.js';\nexport const bad = interactor;\n",
+      "import { interactor } from '../interactors/client-interactor.ts';\nexport const bad = interactor;\n",
   },
   'api-usecase-interactors-only-domain-and-interfaces': {
     'apps/api/src/usecase/services/external-service.ts': 'export const svc = {};\n',
     'apps/api/src/usecase/interactors/client-interactor.ts':
-      "import { svc } from '../services/external-service.js';\nexport const bad = svc;\n",
+      "import { svc } from '../services/external-service.ts';\nexport const bad = svc;\n",
   },
   'api-usecase-services-no-adapter-or-interactors': {
     'apps/api/src/adapter/infrastructure/db/client.ts': 'export const db = {};\n',
     'apps/api/src/usecase/services/external-service.ts':
-      "import { db } from '../../adapter/infrastructure/db/client.js';\nexport const bad = db;\n",
+      "import { db } from '../../adapter/infrastructure/db/client.ts';\nexport const bad = db;\n",
   },
   'api-usecase-repositories-no-adapter-or-upper': {
     'apps/api/src/usecase/services/external-service.ts': 'export const svc = {};\n',
     'apps/api/src/usecase/repositories/external-repository.ts':
-      "import { svc } from '../services/external-service.js';\nexport const bad = svc;\n",
+      "import { svc } from '../services/external-service.ts';\nexport const bad = svc;\n",
   },
   'api-presentation-no-infrastructure-or-di': {
     'apps/api/src/adapter/di/container.ts': 'export const container = {};\n',
     'apps/api/src/adapter/presentation/routes/clients.ts':
-      "import { container } from '../../di/container.js';\nexport const bad = container;\n",
+      "import { container } from '../../di/container.ts';\nexport const bad = container;\n",
   },
   'api-infrastructure-no-presentation-di-or-interactors': {
     'apps/api/src/usecase/interactors/client-interactor.ts': 'export const interactor = {};\n',
     'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts':
-      "import { interactor } from '../../../../usecase/interactors/client-interactor.js';\nexport const bad = interactor;\n",
+      "import { interactor } from '../../../../usecase/interactors/client-interactor.ts';\nexport const bad = interactor;\n",
   },
   'api-di-no-presentation-or-qa': {
     'apps/api/src/adapter/presentation/routes/clients.ts': 'export const routes = {};\n',
     'apps/api/src/adapter/di/container.ts':
-      "import { routes } from '../presentation/routes/clients.js';\nexport const bad = routes;\n",
+      "import { routes } from '../presentation/routes/clients.ts';\nexport const bad = routes;\n",
   },
   'api-qa-top-level-only': {
     'apps/api/src/domain/__qa/reset.ts': 'export const reset = {};\n',
     'apps/api/src/adapter/presentation/routes/clients.ts':
-      "import { reset } from '../../../domain/__qa/reset.js';\nexport const bad = reset;\n",
+      "import { reset } from '../../../domain/__qa/reset.ts';\nexport const bad = reset;\n",
   },
   'api-main-no-qa-imports': {
     'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
     'apps/api/src/main.ts':
-      "import { reset } from './__qa/reset.js';\nexport const main = reset;\n",
+      "import { reset } from './__qa/reset.ts';\nexport const main = reset;\n",
+  },
+  'api-usecase-interactor-tests-only-own-subject': {
+    'apps/api/src/usecase/interactors/invoice-interactor.ts':
+      'export const listInvoices = () => [];\n',
+    'apps/api/src/usecase/interactors/client-interactor.ts':
+      'export const listClients = () => [];\n',
+    'apps/api/src/usecase/interactors/client-interactor.test.ts':
+      "import { listInvoices } from './invoice-interactor.ts';\nexport const bad = listInvoices;\n",
+  },
+  'api-runtime-no-dev-deps': {
+    'package.json': '{"name":"fixture","devDependencies":{"vitest":"3.0.0"}}\n',
+    'node_modules/vitest/package.json': '{"name":"vitest","main":"index.js"}\n',
+    'node_modules/vitest/index.js': 'exports.vi = {};\n',
+    'apps/api/src/adapter/infrastructure/db/client.ts':
+      "import { vi } from 'vitest';\nexport const bad = vi;\n",
+  },
+  'api-runtime-no-static-pglite-driver': {
+    'package.json': '{"name":"fixture","dependencies":{"drizzle-orm":"0.43.1"}}\n',
+    'node_modules/drizzle-orm/package.json': '{"name":"drizzle-orm","main":"index.js"}\n',
+    'node_modules/drizzle-orm/index.js': 'exports.sql = {};\n',
+    'node_modules/drizzle-orm/pglite/index.js': 'exports.drizzle = function drizzle() {};\n',
+    'apps/api/src/adapter/infrastructure/db/client.ts':
+      "import { drizzle } from 'drizzle-orm/pglite';\nexport const bad = drizzle;\n",
+  },
+  'api-no-direct-hono-import': {
+    'apps/api/src/adapter/presentation/routes/clients.ts':
+      "import { Hono } from 'hono';\nexport const bad = Hono;\n",
   },
   'web-no-cross-feature-imports': {
     'apps/web/src/features/clients/api.ts': 'export const listClients = () => {};\n',
     'apps/web/src/features/invoices/api.ts':
-      "import { listClients } from '../clients/api.js';\nexport const bad = listClients;\n",
+      "import { listClients } from '../clients/api.ts';\nexport const bad = listClients;\n",
   },
   'web-features-no-routes': {
     'apps/web/src/routes/index.tsx': 'export const Home = () => {};\n',
     'apps/web/src/features/clients/api.ts':
-      "import { Home } from '../../routes/index.js';\nexport const bad = Home;\n",
+      "import { Home } from '../../routes/index.tsx';\nexport const bad = Home;\n",
   },
   'web-shared-no-features-or-routes': {
     'apps/web/src/features/clients/api.ts': 'export const listClients = () => {};\n',
     'apps/web/src/shared/nav.ts':
-      "import { listClients } from '../features/clients/api.js';\nexport const bad = listClients;\n",
+      "import { listClients } from '../features/clients/api.ts';\nexport const bad = listClients;\n",
   },
   'web-routes-no-direct-api-client': {
     'apps/web/src/shared/api-client.ts': 'export const apiFetch = () => {};\n',
     'apps/web/src/routes/invoices/index.tsx':
-      "import { apiFetch } from '../../shared/api-client.js';\nexport const bad = apiFetch;\n",
+      "import { apiFetch } from '../../shared/api-client.ts';\nexport const bad = apiFetch;\n",
   },
   'web-no-node-builtins': {
     'apps/web/src/shared/storage.ts':
@@ -737,12 +1201,12 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
   'shared-must-not-import-apps': {
     'apps/api/src/app.ts': 'export const app = 1;\n',
     'packages/shared/src/bad.ts':
-      "import { app } from '../../../apps/api/src/app.js';\nexport const bad = app;\n",
+      "import { app } from '../../../apps/api/src/app.ts';\nexport const bad = app;\n",
   },
   'no-cross-app-imports': {
     'apps/api/src/app.ts': 'export const app = 1;\n',
     'apps/web/src/features/clients/api.ts':
-      "import { app } from '../../../../api/src/app.js';\nexport const bad = app;\n",
+      "import { app } from '../../../../api/src/app.ts';\nexport const bad = app;\n",
   },
 };
 
@@ -757,7 +1221,9 @@ describe('dependency-cruiser preset (rule coverage)', () => {
     'fires %s for its violation fixture',
     async (ruleName, files) => {
       const root = createFixtureProject(files);
-      const targets = [...new Set(Object.keys(files).map((path) => path.split('/')[0] ?? path))];
+      const targets = [
+        ...new Set(Object.keys(files).map((path) => path.split('/')[0] ?? path)),
+      ].filter((target) => target === 'apps' || target === 'packages');
       const violations = await runCruise(root, targets);
       expect(violations).toContain(ruleName);
     },
@@ -772,7 +1238,7 @@ describe('dependency-cruiser preset (rule coverage)', () => {
       files: {
         'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
         'apps/api/src/app.ts':
-          "import { reset } from './__qa/reset.js';\nexport const app = reset;\n",
+          "import { reset } from './__qa/reset.ts';\nexport const app = reset;\n",
       },
     },
     {
@@ -781,7 +1247,7 @@ describe('dependency-cruiser preset (rule coverage)', () => {
         'apps/api/src/adapter/presentation/middleware/qa-auth.ts':
           'export const qaAuth = () => undefined;\n',
         'apps/api/src/app.ts':
-          "import { qaAuth } from './adapter/presentation/middleware/qa-auth.js';\nexport const app = qaAuth;\n",
+          "import { qaAuth } from './adapter/presentation/middleware/qa-auth.ts';\nexport const app = qaAuth;\n",
       },
     },
     {
@@ -789,7 +1255,7 @@ describe('dependency-cruiser preset (rule coverage)', () => {
       files: {
         'apps/api/src/__qa/seed.type.ts': 'export type Seed = { readonly ok: boolean };\n',
         'apps/api/src/app.type.ts':
-          "import type { Seed } from './__qa/seed.type.js';\nexport type App = { readonly seed: Seed };\n",
+          "import type { Seed } from './__qa/seed.type.ts';\nexport type App = { readonly seed: Seed };\n",
       },
     },
     {
@@ -798,7 +1264,7 @@ describe('dependency-cruiser preset (rule coverage)', () => {
         'apps/api/src/adapter/presentation/qa-auth/session.ts':
           'export const qaSession = () => undefined;\n',
         'apps/api/src/main.ts':
-          "import { qaSession } from './adapter/presentation/qa-auth/session.js';\nexport const main = qaSession;\n",
+          "import { qaSession } from './adapter/presentation/qa-auth/session.ts';\nexport const main = qaSession;\n",
       },
     },
     {
@@ -807,7 +1273,7 @@ describe('dependency-cruiser preset (rule coverage)', () => {
         'apps/api/src/adapter/presentation/middleware/qa-auth.ts':
           'export const qaAuth = () => undefined;\n',
         'apps/api/src/index.ts':
-          "import { qaAuth } from './adapter/presentation/middleware/qa-auth.js';\nexport const idx = qaAuth;\n",
+          "import { qaAuth } from './adapter/presentation/middleware/qa-auth.ts';\nexport const idx = qaAuth;\n",
       },
     },
     {
@@ -815,7 +1281,7 @@ describe('dependency-cruiser preset (rule coverage)', () => {
       files: {
         'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
         'apps/api/src/openapi-check.ts':
-          "import { reset } from './__qa/reset.js';\nexport const check = reset;\n",
+          "import { reset } from './__qa/reset.ts';\nexport const check = reset;\n",
       },
     },
     {
@@ -823,7 +1289,7 @@ describe('dependency-cruiser preset (rule coverage)', () => {
       files: {
         'apps/api/src/__qa/seed.type.ts': 'export type Seed = { readonly ok: boolean };\n',
         'apps/api/src/main.type.ts':
-          "import type { Seed } from './__qa/seed.type.js';\nexport type Main = { readonly seed: Seed };\n",
+          "import type { Seed } from './__qa/seed.type.ts';\nexport type Main = { readonly seed: Seed };\n",
       },
     },
   ];
