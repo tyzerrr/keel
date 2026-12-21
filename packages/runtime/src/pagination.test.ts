@@ -6,6 +6,7 @@ import {
   buildPaginatedResponse,
   createPaginatedResponseSchema,
   getPaginationOffset,
+  newIntegerQueryParamSchema,
   parsePaginationQuery,
   parseTotalCount,
 } from './pagination.ts';
@@ -22,6 +23,7 @@ import {
   type TotalCount,
   type TotalPages,
 } from './pagination.type.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 const query = (input: unknown): PaginationQuery => parsePaginationQuery(input)._unsafeUnwrap();
 const totalCount = (value: number): TotalCount => parseTotalCount(value)._unsafeUnwrap();
@@ -214,5 +216,92 @@ describe('createPaginatedResponseSchema', () => {
       pagination: { page: 0, limit: 20, total: 1, totalPages: 1 },
     });
     expect(invalid.success).toBe(false);
+  });
+});
+
+describe('newIntegerQueryParamSchema', () => {
+  const pageSchema = newIntegerQueryParamSchema({ min: 1, max: 100, defaultValue: 20 });
+  const offsetSchema = newIntegerQueryParamSchema({ min: 0 });
+
+  it('10 進整数の文字列を数値に変換して受け入れる', () => {
+    expect(validateZodSchema(pageSchema, '50')).toEqual(ok(50));
+    expect(validateZodSchema(offsetSchema, '0')).toEqual(ok(0));
+    expect(validateZodSchema(offsetSchema, '123456')).toEqual(ok(123456));
+  });
+
+  it('min と max の境界値を受け入れる', () => {
+    expect(validateZodSchema(pageSchema, '1')).toEqual(ok(1));
+    expect(validateZodSchema(pageSchema, '100')).toEqual(ok(100));
+  });
+
+  it('defaultValue を指定した場合は値の省略を既定値で補う', () => {
+    expect(validateZodSchema(pageSchema, undefined)).toEqual(ok(20));
+    expectTypeOf<z.input<typeof pageSchema>>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<z.output<typeof pageSchema>>().toEqualTypeOf<number>();
+  });
+
+  it('defaultValue を指定しない場合は値を必須とする', () => {
+    expect(validateZodSchema(offsetSchema, undefined)).toEqual(
+      err(newInvalidArgumentError('整数で指定してください')),
+    );
+    expectTypeOf<z.input<typeof offsetSchema>>().toEqualTypeOf<string>();
+    expectTypeOf<z.output<typeof offsetSchema>>().toEqualTypeOf<number>();
+  });
+
+  it('max を省略した場合は上限なしで min のみ検証する', () => {
+    expect(validateZodSchema(offsetSchema, '9007199254740991')).toEqual(ok(9007199254740991));
+    expect(validateZodSchema(offsetSchema, '-1')).toEqual(
+      err(newInvalidArgumentError('0以上の整数で指定してください')),
+    );
+  });
+
+  it('安全な整数を超える値は InvalidArgument を返す', () => {
+    expect(validateZodSchema(offsetSchema, '9007199254740992')).toEqual(
+      err(newInvalidArgumentError('整数で指定してください')),
+    );
+    expect(validateZodSchema(offsetSchema, '9007199254740993')).toEqual(
+      err(newInvalidArgumentError('整数で指定してください')),
+    );
+    expect(validateZodSchema(offsetSchema, '99999999999999999999')).toEqual(
+      err(newInvalidArgumentError('整数で指定してください')),
+    );
+  });
+
+  it('負の整数も min 以上であれば受け入れる', () => {
+    const signedSchema = newIntegerQueryParamSchema({ min: -10, max: 10 });
+    expect(validateZodSchema(signedSchema, '-10')).toEqual(ok(-10));
+    expect(validateZodSchema(signedSchema, '-11')).toEqual(
+      err(newInvalidArgumentError('-10以上の整数で指定してください')),
+    );
+  });
+
+  it.each(['0x10', '1e2', ' 1 ', '', '1.5', '+1', '1_000', 'abc', '١'])(
+    '10 進整数でない文字列 %j は InvalidArgument を返す',
+    (value) => {
+      expect(validateZodSchema(pageSchema, value)).toEqual(
+        err(newInvalidArgumentError('整数で指定してください')),
+      );
+      expect(validateZodSchema(offsetSchema, value)).toEqual(
+        err(newInvalidArgumentError('整数で指定してください')),
+      );
+    },
+  );
+
+  it('min 未満と max 超過は InvalidArgument を返す', () => {
+    expect(validateZodSchema(pageSchema, '0')).toEqual(
+      err(newInvalidArgumentError('1以上の整数で指定してください')),
+    );
+    expect(validateZodSchema(pageSchema, '101')).toEqual(
+      err(newInvalidArgumentError('100以下の整数で指定してください')),
+    );
+  });
+
+  it('文字列以外の入力は InvalidArgument を返す', () => {
+    expect(validateZodSchema(pageSchema, 5)).toEqual(
+      err(newInvalidArgumentError('整数で指定してください')),
+    );
+    expect(validateZodSchema(offsetSchema, null)).toEqual(
+      err(newInvalidArgumentError('整数で指定してください')),
+    );
   });
 });
