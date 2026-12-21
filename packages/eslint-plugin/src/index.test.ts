@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(29);
-    expect(strictKeys.size).toBe(41);
+    expect(recommendedKeys.size).toBe(30);
+    expect(strictKeys.size).toBe(42);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(70);
+    expect(severities).toHaveLength(72);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -320,6 +320,12 @@ describe('@keel/eslint-plugin', () => {
       'require-route-auth-middleware',
       '/repo/apps/api/src/adapter/presentation/routes/invoices.ts',
       "import { createRoute } from '@hono/zod-openapi'; export const listRoute = createRoute({ method: 'get', path: '/api/invoices', responses: {} });",
+    ],
+    [
+      'recommended',
+      'no-late-wildcard-middleware',
+      '/repo/apps/api/src/app.ts',
+      "export const createApp = () => { const app = createHono(); registerInvoiceRoutes(app); app.use('*', authMiddleware); return app; };",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
