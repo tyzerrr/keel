@@ -86,6 +86,13 @@ const qaExemptAppTypeFiles = [
   `apps/**/qa-auth/**/*.${typeExtensions}`,
 ];
 
+const apiSourceFiles = [`apps/api/src/**/*.${sourceExtensions}`];
+const apiRouteTypeFiles = [`apps/api/src/adapter/presentation/routes/**/*.${typeExtensions}`];
+const apiRouteQaExemptTypeFiles = [
+  `apps/api/src/adapter/presentation/routes/**/qa-auth*.${typeExtensions}`,
+  `apps/api/src/adapter/presentation/routes/**/qa-auth/**/*.${typeExtensions}`,
+];
+
 const webFiles = [`apps/web/**/*.${sourceExtensions}`];
 const webTestFiles = [`apps/web/**/*.${testExtensions}`];
 const webApiClientFiles = ['apps/web/src/shared/api-client.ts'];
@@ -294,8 +301,34 @@ const appSyntax = [
 
 const queryClientMessage =
   'QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。';
+const queryClientPaths = ['@tanstack/react-query', '@tanstack/query-core'].map((name) => ({
+  name,
+  importNames: ['QueryClient'],
+  message: queryClientMessage,
+}));
+const honoImportMessage =
+  'apps/api では hono を直接 import せず、@keel/runtime/http の KeelContext / newKeelContext / createKeelApp / requireRole / publicRoute を使ってください。';
+const apiRestrictedImports = [
+  'error',
+  {
+    paths: [
+      safeTryImportPath,
+      ...queryClientPaths,
+      {
+        name: '@hono/zod-openapi',
+        importNames: ['OpenAPIHono'],
+        message:
+          'OpenAPIHono を直接生成せず、@keel/runtime/http の createKeelApp / KeelApp を使ってください。',
+      },
+    ],
+    patterns: [{ regex: '^hono(/|$)', message: honoImportMessage }],
+  },
+];
 const mutationMessage =
   'useMutation / mutationOptions / MutationObserver を直接使わず、@keel/ui の useAppMutation を使ってください。';
+
+const webRuntimeMessage =
+  '@keel/runtime のルート・/http・/table はサーバー専用 (drizzle-orm / pg / hono を含む) です。web ではブラウザで安全な @keel/runtime/auth-context・@keel/runtime/http-error・@keel/runtime/pagination だけを使ってください。';
 
 const newWebRestrictedImports = (keelUiPaths) => [
   'error',
@@ -322,11 +355,10 @@ const newWebRestrictedImports = (keelUiPaths) => [
         importNames: ['MutationObserver'],
         message: mutationMessage,
       },
-      {
-        name: '@keel/runtime',
-        message:
-          '@keel/runtime のルートはサーバー専用 (drizzle-orm / pg を含む) です。web では @keel/runtime/auth-context・@keel/runtime/http-error・@keel/runtime/pagination を使ってください。',
-      },
+      ...['@keel/runtime', '@keel/runtime/http', '@keel/runtime/table'].map((name) => ({
+        name,
+        message: webRuntimeMessage,
+      })),
       ...keelUiPaths,
     ],
     patterns: [
@@ -455,6 +487,25 @@ const webApiErrorSyntax = [
   {
     selector: `ObjectExpression:has(> ${newApiErrorKindProperty('/^(UnexpectedResponse|ApiError)$/')}):has(> :matches(SpreadElement, Property[computed=false][key.name=${apiErrorFieldPattern}], Property[key.value=${apiErrorFieldPattern}]))`,
     message: webApiErrorMessage,
+  },
+];
+
+const zCoerceMessage =
+  'z.coerce は空文字や null を黙って 0 に変換するため、ルートの型ファイルでは禁止です。クエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema を使ってください。';
+const zCoerceSyntax = [
+  {
+    selector:
+      "MemberExpression:matches([computed=false][property.name='coerce'], [computed=true][property.value='coerce'])",
+    message: zCoerceMessage,
+  },
+  {
+    selector:
+      "VariableDeclarator > ObjectPattern > Property:matches([key.name='coerce'], [key.value='coerce'])",
+    message: zCoerceMessage,
+  },
+  {
+    selector: "ImportDeclaration[source.value=/^zod/] > ImportSpecifier[imported.name='coerce']",
+    message: zCoerceMessage,
   },
 ];
 
@@ -620,24 +671,16 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         'no-restricted-imports': [
           'error',
           {
-            paths: [
-              safeTryImportPath,
-              {
-                name: '@tanstack/react-query',
-                importNames: ['QueryClient'],
-                message:
-                  'QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。',
-              },
-              {
-                name: '@tanstack/query-core',
-                importNames: ['QueryClient'],
-                message:
-                  'QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。',
-              },
-            ],
+            paths: [safeTryImportPath, ...queryClientPaths],
           },
         ],
         'no-restricted-properties': ['error', ...unsafeUnwrapProperties, ...appRestrictedProperties],
+      },
+    },
+    {
+      files: apiSourceFiles,
+      rules: {
+        'no-restricted-imports': apiRestrictedImports,
       },
     },
     newAppRestrictedSyntaxConfigs({
@@ -648,6 +691,24 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       ignores: [],
       syntax: [],
     }),
+    {
+      files: apiRouteTypeFiles,
+      ignores: qaExemptAppTypeFiles,
+      rules: {
+        'no-restricted-syntax': newRestrictedSyntax(
+          appSyntax,
+          appQaLiteralSyntax,
+          [brandedPropertySyntax],
+          zCoerceSyntax,
+        ),
+      },
+    },
+    {
+      files: apiRouteQaExemptTypeFiles,
+      rules: {
+        'no-restricted-syntax': newRestrictedSyntax(appSyntax, [brandedPropertySyntax], zCoerceSyntax),
+      },
+    },
     newAppRestrictedSyntaxConfigs({
       files: webSourceFiles,
       typeFiles: webSourceTypeFiles,
