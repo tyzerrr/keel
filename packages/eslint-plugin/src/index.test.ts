@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(26);
-    expect(strictKeys.size).toBe(38);
+    expect(recommendedKeys.size).toBe(27);
+    expect(strictKeys.size).toBe(39);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(64);
+    expect(severities).toHaveLength(66);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -302,6 +302,12 @@ describe('@keel/eslint-plugin', () => {
       'no-promise-in-usecase',
       '/repo/apps/api/src/usecase/interactors/create-invoice.ts',
       'export const execute = async () => 1;',
+    ],
+    [
+      'recommended',
+      'require-keel-base-columns',
+      '/repo/apps/api/src/adapter/infrastructure/db/schema.ts',
+      "import { pgTable, text } from 'drizzle-orm/pg-core'; export const invoices = pgTable('invoices', { title: text('title') });",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });

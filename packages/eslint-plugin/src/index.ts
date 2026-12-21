@@ -31,6 +31,7 @@ import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.ts';
 import { noZodParseRule } from './rules/no-zod-parse.ts';
 import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
+import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts';
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
@@ -78,6 +79,7 @@ export const rules = {
   'no-unescaped-like-pattern': noUnescapedLikePatternRule,
   'no-non-strict-zod-object': noNonStrictZodObjectRule,
   'no-promise-in-usecase': noPromiseInUsecaseRule,
+  'require-keel-base-columns': requireKeelBaseColumnsRule,
 };
 
 const basePlugin = {
@@ -115,6 +117,7 @@ const recommendedRules = {
   '@keel/require-keel-context': 'error',
   '@keel/no-zod-trim-after-check': 'error',
   '@keel/no-unescaped-like-pattern': 'error',
+  '@keel/require-keel-base-columns': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
