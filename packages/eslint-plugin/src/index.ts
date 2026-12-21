@@ -16,6 +16,7 @@ import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.ts'
 import { noNonStrictZodObjectRule } from './rules/no-non-strict-zod-object.ts';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.ts';
 import { noPhysicalDeleteRule } from './rules/no-physical-delete.ts';
+import { noPromiseInUsecaseRule } from './rules/no-promise-in-usecase.ts';
 import { noQueryCacheCallInRenderRule } from './rules/no-query-cache-call-in-render.ts';
 import { noRawDateFormatRule } from './rules/no-raw-date-format.ts';
 import { noRawDbRule } from './rules/no-raw-db.ts';
@@ -76,6 +77,7 @@ export const rules = {
   'no-zod-trim-after-check': noZodTrimAfterCheckRule,
   'no-unescaped-like-pattern': noUnescapedLikePatternRule,
   'no-non-strict-zod-object': noNonStrictZodObjectRule,
+  'no-promise-in-usecase': noPromiseInUsecaseRule,
 };
 
 const basePlugin = {
@@ -128,6 +130,7 @@ const strictRules = {
   '@keel/no-api-call-outside-query': 'error',
   '@keel/no-untyped-web-api': 'error',
   '@keel/no-non-strict-zod-object': 'error',
+  '@keel/no-promise-in-usecase': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
