@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(32);
-    expect(strictKeys.size).toBe(45);
+    expect(recommendedKeys.size).toBe(33);
+    expect(strictKeys.size).toBe(46);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(77);
+    expect(severities).toHaveLength(79);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -344,6 +344,12 @@ describe('@keel/eslint-plugin', () => {
       'no-unparameterized-sql',
       '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.ts',
       "export const run = () => db.execute('SELECT * FROM invoices');",
+    ],
+    [
+      'recommended',
+      'no-handwritten-ddl-in-tests',
+      '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.test.ts',
+      "export const setup = () => client.exec('CREATE TABLE invoices (id uuid primary key)');",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });

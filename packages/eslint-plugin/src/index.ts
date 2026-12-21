@@ -9,6 +9,7 @@ import { noCommentsRule } from './rules/no-comments.ts';
 import { noDefaultExportRule } from './rules/no-default-export.ts';
 import { noExportAllRule } from './rules/no-export-all.ts';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.ts';
+import { noHandwrittenDdlInTestsRule } from './rules/no-handwritten-ddl-in-tests.ts';
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.ts';
 import { noHttpStatusBranchingRule } from './rules/no-http-status-branching.ts';
 import { noJsImportExtensionRule } from './rules/no-js-import-extension.ts';
@@ -92,6 +93,7 @@ export const rules = {
   'no-ambiguous-http-error-assertion': noAmbiguousHttpErrorAssertionRule,
   'static-seed-scenarios': staticSeedScenariosRule,
   'no-unparameterized-sql': noUnparameterizedSqlRule,
+  'no-handwritten-ddl-in-tests': noHandwrittenDdlInTestsRule,
 };
 
 const basePlugin = {
@@ -135,6 +137,7 @@ const recommendedRules = {
   '@keel/no-late-wildcard-middleware': 'error',
   '@keel/static-seed-scenarios': 'error',
   '@keel/no-unparameterized-sql': 'error',
+  '@keel/no-handwritten-ddl-in-tests': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
