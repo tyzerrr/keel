@@ -11,7 +11,7 @@ import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { TenantId } from './auth-context.type.ts';
 import { newInvalidArgumentError } from './errors.ts';
-import { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
+import { escapeLikePattern, keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
 import type { KeelBaseColumnBuilders, KeelTable, RecordId, RecordVersion } from './table.type.ts';
 
 describe('parseRecordId', () => {
@@ -62,7 +62,36 @@ describe('parseRecordVersion', () => {
   });
 });
 
+describe('escapeLikePattern', () => {
+  it('LIKE のワイルドカード % と _ をバックスラッシュでエスケープする', () => {
+    expect(escapeLikePattern('100%')).toBe('100\\%');
+    expect(escapeLikePattern('user_name')).toBe('user\\_name');
+    expect(escapeLikePattern('%_%')).toBe('\\%\\_\\%');
+  });
+
+  it('エスケープ文字のバックスラッシュ自体を先にエスケープし二重エスケープしない', () => {
+    expect(escapeLikePattern('C:\\path')).toBe('C:\\\\path');
+    expect(escapeLikePattern('\\%')).toBe('\\\\\\%');
+  });
+
+  it('ワイルドカードを含まない文字列と空文字列はそのまま返す', () => {
+    expect(escapeLikePattern('請求書 2026-12')).toBe('請求書 2026-12');
+    expect(escapeLikePattern('')).toBe('');
+  });
+});
+
 describe('keelBaseColumns', () => {
+  it('呼び出しごとに 6 つの基底カラムの新しいビルダーを返す', () => {
+    const first = keelBaseColumns();
+    const second = keelBaseColumns();
+
+    expect(Object.keys(first).sort()).toEqual(
+      ['createdAt', 'deletedAt', 'id', 'tenantId', 'updatedAt', 'version'].sort(),
+    );
+    expect(first.id).not.toBe(second.id);
+    expect(first.tenantId).not.toBe(second.tenantId);
+  });
+
   const sampleTable = pgTable('sample_items', {
     ...keelBaseColumns(),
     name: text('name').notNull(),

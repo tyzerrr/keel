@@ -13,8 +13,10 @@ const NODE_BUILTINS = `^(node:)?(${builtinModules
 
 const NODE_OR_DRIZZLE = `(^node:|${NODE_BUILTINS}|(^|node_modules/)drizzle-orm(/|$))`;
 
+const BROWSER_SUBPATH_KEYS = ['./auth-context', './http-error', './pagination'];
+
 const browserSubpathFiles = Object.entries(runtimePackage.exports ?? {})
-  .filter(([key]) => key !== '.')
+  .filter(([key]) => BROWSER_SUBPATH_KEYS.includes(key))
   .map(([, entry]) => (typeof entry === 'string' ? entry : entry.import))
   .filter((target) => typeof target === 'string' && target.startsWith('./dist/'))
   .map((target) => target.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts'));
