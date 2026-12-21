@@ -14,6 +14,7 @@ import { noJsImportExtensionRule } from './rules/no-js-import-extension.ts';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.ts';
 import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.ts';
 import { noNonStrictZodObjectRule } from './rules/no-non-strict-zod-object.ts';
+import { noOptionalOpenapiBodyRule } from './rules/no-optional-openapi-body.ts';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.ts';
 import { noPhysicalDeleteRule } from './rules/no-physical-delete.ts';
 import { noPromiseInUsecaseRule } from './rules/no-promise-in-usecase.ts';
@@ -80,6 +81,7 @@ export const rules = {
   'no-non-strict-zod-object': noNonStrictZodObjectRule,
   'no-promise-in-usecase': noPromiseInUsecaseRule,
   'require-keel-base-columns': requireKeelBaseColumnsRule,
+  'no-optional-openapi-body': noOptionalOpenapiBodyRule,
 };
 
 const basePlugin = {
@@ -118,6 +120,7 @@ const recommendedRules = {
   '@keel/no-zod-trim-after-check': 'error',
   '@keel/no-unescaped-like-pattern': 'error',
   '@keel/require-keel-base-columns': 'error',
+  '@keel/no-optional-openapi-body': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
