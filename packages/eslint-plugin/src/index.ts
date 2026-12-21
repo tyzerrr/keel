@@ -22,6 +22,7 @@ import { noRawFormElementsRule } from './rules/no-raw-form-elements.ts';
 import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.ts';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.ts';
+import { noUnescapedLikePatternRule } from './rules/no-unescaped-like-pattern.ts';
 import { noUnstableContextValueRule } from './rules/no-unstable-context-value.ts';
 import { noUntypedWebApiRule } from './rules/no-untyped-web-api.ts';
 import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.ts';
@@ -72,6 +73,7 @@ export const rules = {
   'no-js-import-extension': noJsImportExtensionRule,
   'require-keel-context': requireKeelContextRule,
   'no-zod-trim-after-check': noZodTrimAfterCheckRule,
+  'no-unescaped-like-pattern': noUnescapedLikePatternRule,
 };
 
 const basePlugin = {
@@ -108,6 +110,7 @@ const recommendedRules = {
   '@keel/no-js-import-extension': 'error',
   '@keel/require-keel-context': 'error',
   '@keel/no-zod-trim-after-check': 'error',
+  '@keel/no-unescaped-like-pattern': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
