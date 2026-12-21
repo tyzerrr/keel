@@ -109,10 +109,6 @@ export type ScopedRepo<TReadRow, TInsertValues, TInsertRow = TReadRow, TUpdateRo
   readonly findById: (
     id: RecordId,
   ) => ResultAsync<TReadRow, NotFoundError | UnavailableError | InternalError>;
-  readonly lockById: (
-    id: RecordId,
-    options?: KeelLockOptions,
-  ) => ResultAsync<TReadRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
   readonly findMany: (
     options?: FindManyOptions,
   ) => ResultAsync<readonly TReadRow[], UnavailableError | InternalError>;
@@ -140,4 +136,16 @@ export type ScopedRepo<TReadRow, TInsertValues, TInsertRow = TReadRow, TUpdateRo
     id: RecordId,
     expectedVersion: RecordVersion,
   ) => ResultAsync<TUpdateRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
+};
+
+export type TransactionalScopedRepo<
+  TReadRow,
+  TInsertValues,
+  TInsertRow = TReadRow,
+  TUpdateRow = TReadRow,
+> = ScopedRepo<TReadRow, TInsertValues, TInsertRow, TUpdateRow> & {
+  readonly lockById: (
+    id: RecordId,
+    options?: KeelLockOptions,
+  ) => ResultAsync<TReadRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
 };

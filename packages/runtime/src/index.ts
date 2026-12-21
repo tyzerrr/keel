@@ -155,6 +155,7 @@ export type {
   ScopedRepoRow,
   ScopedRepoTransaction,
   ScopedUpdateValues,
+  TransactionalScopedRepo,
 } from './scoped-repo.type.ts';
 export { escapeLikePattern, keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
 export {
