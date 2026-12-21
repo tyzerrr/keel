@@ -34,6 +34,9 @@ const PackageManifestSchema = z.object({
   exports: z.record(z.string(), ExportEntrySchema).optional(),
   dependencies: z.record(z.string(), z.string()).optional(),
   peerDependencies: z.record(z.string(), z.string()).optional(),
+  peerDependenciesMeta: z
+    .record(z.string(), z.object({ optional: z.boolean().optional() }))
+    .optional(),
   devDependencies: z.record(z.string(), z.string()).optional(),
 });
 
@@ -195,11 +198,17 @@ describe('パッケージ境界と依存マニフェスト検証', () => {
     const e2eManifest = readManifest(join(packagesDir, 'e2e', 'package.json'));
 
     expect(Object.keys(runtimeManifest.peerDependencies ?? {}).sort()).toEqual([
+      '@hono/zod-openapi',
       'drizzle-orm',
+      'hono',
       'neverthrow',
       'zod',
     ]);
     expect(runtimeManifest.dependencies).toBeUndefined();
+    expect(runtimeManifest.peerDependenciesMeta).toEqual({
+      '@hono/zod-openapi': { optional: true },
+      hono: { optional: true },
+    });
 
     expect(Object.keys(e2eManifest.peerDependencies ?? {}).sort()).toEqual([
       '@playwright/test',

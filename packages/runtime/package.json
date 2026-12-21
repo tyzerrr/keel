@@ -32,21 +32,38 @@
       "types": "./dist/table.d.ts",
       "import": "./dist/table.js",
       "default": "./dist/table.js"
+    },
+    "./http": {
+      "types": "./dist/http.d.ts",
+      "import": "./dist/http.js",
+      "default": "./dist/http.js"
     }
   },
   "scripts": {
-    "build": "tsdown src/index.ts src/auth-context.type.ts src/http-error.type.ts src/pagination.browser.ts src/table.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "build": "tsdown src/index.ts src/auth-context.type.ts src/http-error.type.ts src/pagination.browser.ts src/table.ts src/http.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "peerDependencies": {
+    "@hono/zod-openapi": "^0.19.0",
     "drizzle-orm": "^0.43.1",
+    "hono": "^4.7.0",
     "neverthrow": "^8.2.0",
     "zod": "^3.25.0"
   },
+  "peerDependenciesMeta": {
+    "@hono/zod-openapi": {
+      "optional": true
+    },
+    "hono": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
+    "@hono/zod-openapi": "^0.19.9",
     "drizzle-orm": "^0.43.1",
+    "hono": "^4.7.11",
     "neverthrow": "^8.2.0",
     "zod": "^3.25.0"
   }
