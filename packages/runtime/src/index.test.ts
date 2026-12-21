@@ -7,6 +7,7 @@ describe('@keel/runtime public API', () => {
   it('内部専用スキーマを公開しない', () => {
     const internalSymbols = [
       'DatabaseErrorCauseSchema',
+      'InternalErrorCauseSchema',
       'KeelEnvRecordSchema',
       'SeedManifestShapeSchema',
       'SeedTenantSchema',
@@ -79,6 +80,7 @@ describe('@keel/runtime public API', () => {
         'getPaginationOffset',
         'keelBaseColumns',
         'mapDatabaseError',
+        'mapTransactionError',
         'mapWriteDatabaseError',
         'multiplyMoney',
         'newAbortedError',
@@ -101,6 +103,7 @@ describe('@keel/runtime public API', () => {
         'sumMoney',
         'toHttpResponse',
         'validateZodSchema',
+        'withKeelTransaction',
       ].sort(),
     );
   });
