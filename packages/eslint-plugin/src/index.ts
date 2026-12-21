@@ -11,6 +11,7 @@ import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.t
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.ts';
 import { noHttpStatusBranchingRule } from './rules/no-http-status-branching.ts';
 import { noJsImportExtensionRule } from './rules/no-js-import-extension.ts';
+import { noLateWildcardMiddlewareRule } from './rules/no-late-wildcard-middleware.ts';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.ts';
 import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.ts';
 import { noNonStrictZodObjectRule } from './rules/no-non-strict-zod-object.ts';
@@ -84,6 +85,7 @@ export const rules = {
   'require-keel-base-columns': requireKeelBaseColumnsRule,
   'no-optional-openapi-body': noOptionalOpenapiBodyRule,
   'require-route-auth-middleware': requireRouteAuthMiddlewareRule,
+  'no-late-wildcard-middleware': noLateWildcardMiddlewareRule,
 };
 
 const basePlugin = {
@@ -124,6 +126,7 @@ const recommendedRules = {
   '@keel/require-keel-base-columns': 'error',
   '@keel/no-optional-openapi-body': 'error',
   '@keel/require-route-auth-middleware': 'error',
+  '@keel/no-late-wildcard-middleware': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
