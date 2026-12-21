@@ -1,6 +1,9 @@
 import {
   type ErrorMessage,
   ErrorMessageSchema,
+  IDEMPOTENCY_KEY_HEADER,
+  type IdempotencyKey,
+  IdempotencyKeySchema,
   type InvalidArgumentError,
   newFailedPreconditionError,
   newInternalError,
@@ -46,6 +49,7 @@ import {
   type QaHttpMethod,
   type QaIsoDateTime,
   QaIsoDateTimeSchema,
+  type QaRequestHeaders,
   type QaScenario,
   QaScenarioSchema,
   QaSeedResultSchema,
@@ -62,6 +66,7 @@ import {
   QaBaseUrlSchema,
   type QaSession,
   type QaSessionCookie,
+  type QaSessionHeaders,
 } from './qa-session.type.ts';
 
 export const DEFAULT_QA_API_URL: QaBaseUrl = QaBaseUrlSchema.parse('http://127.0.0.1:3101');
@@ -260,6 +265,23 @@ const closeChildContexts = async <TPage extends KeelPage>(
   );
 };
 
+const WRITE_HTTP_METHODS: ReadonlySet<QaHttpMethod> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+const newGeneratedIdempotencyKey = (): IdempotencyKey =>
+  IdempotencyKeySchema.parse(crypto.randomUUID());
+
+const buildQaRequestHeaders = (
+  sessionHeaders: QaSessionHeaders | undefined,
+  idempotencyKey: IdempotencyKey | undefined,
+): QaRequestHeaders | undefined => {
+  if (sessionHeaders === undefined) {
+    return idempotencyKey === undefined ? undefined : { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey };
+  }
+  return idempotencyKey === undefined
+    ? sessionHeaders
+    : { ...sessionHeaders, [IDEMPOTENCY_KEY_HEADER]: idempotencyKey };
+};
+
 const runQaFixture = async <
   TResponse extends KeelApiResponse,
   TPage extends KeelPage,
@@ -299,7 +321,17 @@ const runQaFixture = async <
   ): ResultAsync<TResponse, QaApiRequestError> => {
     const effectiveSession =
       requestOptions?.session === undefined ? fallbackSession : requestOptions.session;
-    const headers = effectiveSession === null ? undefined : newQaSessionHeaders(effectiveSession);
+    const sessionHeaders =
+      effectiveSession === null ? undefined : newQaSessionHeaders(effectiveSession);
+    const idempotencyKey =
+      requestOptions?.idempotencyKey === null
+        ? undefined
+        : requestOptions?.idempotencyKey !== undefined
+          ? requestOptions.idempotencyKey
+          : WRITE_HTTP_METHODS.has(method)
+            ? newGeneratedIdempotencyKey()
+            : undefined;
+    const headers = buildQaRequestHeaders(sessionHeaders, idempotencyKey);
     const actor = actorFromSession(effectiveSession);
 
     return buildApiUrl(path, options, envApiUrl).asyncAndThen((url) =>

@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  IDEMPOTENCY_KEY_HEADER,
+  IdempotencyKeySchema,
   newFailedPreconditionError,
   newInternalError,
   newInvalidArgumentError,
@@ -46,9 +48,15 @@ import type {
   PlaywrightKeelTest,
   QaAutoFixtureOption,
   QaHelper,
+  QaRequestHeaders,
 } from './keel-test.type.ts';
 import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.ts';
-import { parseQaBaseUrl, parseQaSession } from './qa-session.ts';
+import {
+  DEFAULT_QA_SESSION,
+  newQaSessionHeaders,
+  parseQaBaseUrl,
+  parseQaSession,
+} from './qa-session.ts';
 import type { QaBaseUrl, QaSessionCookie } from './qa-session.type.ts';
 
 type FakeAttachment = {
@@ -921,5 +929,60 @@ describe('newKeelQaPlaywrightConfig', () => {
     expect(config.use.baseURL).toBe(customUrl);
     expect(config.testDir).toBe('./e2e');
     expect(config.timeout).toBe(30_000);
+  });
+});
+
+describe('apiRequest Idempotency-Key', () => {
+  it('POST / PUT / PATCH / DELETE では自動生成、明示値指定、null 省略を反映し GET では付与しない', async () => {
+    const harness = createFakeHarness();
+    const explicitKey = IdempotencyKeySchema.parse('explicit-idem-key');
+    const expectedSessionHeaders = newQaSessionHeaders(DEFAULT_QA_SESSION);
+    const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+    expectTypeOf<Record<string, never>>().not.toExtend<QaRequestHeaders>();
+    expectTypeOf<{ readonly 'x-keel-tenant-id': string }>().not.toExtend<QaRequestHeaders>();
+
+    await harness.runTest(async (qa) => {
+      await qa.apiRequest('GET', parseQaApiPath('/api/clients')._unsafeUnwrap());
+      await qa.apiRequest('POST', parseQaApiPath('/api/clients')._unsafeUnwrap(), {
+        data: { companyName: 'Acme' },
+      });
+      await qa.apiRequest('PATCH', parseQaApiPath('/api/clients/1')._unsafeUnwrap(), {
+        idempotencyKey: explicitKey,
+        data: { companyName: 'Acme 2' },
+      });
+      await qa.apiRequest('DELETE', parseQaApiPath('/api/clients/1')._unsafeUnwrap(), {
+        idempotencyKey: null,
+      });
+      await qa.apiRequest('PUT', parseQaApiPath('/api/clients/1')._unsafeUnwrap(), {
+        session: null,
+        data: { companyName: 'NoSession' },
+      });
+      await qa.apiRequest('DELETE', parseQaApiPath('/api/clients/1')._unsafeUnwrap(), {
+        session: null,
+        idempotencyKey: null,
+      });
+    });
+
+    expect(harness.fetchCalls).toHaveLength(6);
+    const postKey = harness.fetchCalls[1]?.options?.headers?.[IDEMPOTENCY_KEY_HEADER];
+    const putKey = harness.fetchCalls[4]?.options?.headers?.[IDEMPOTENCY_KEY_HEADER];
+    expect(postKey).toMatch(uuidV4Pattern);
+    expect(putKey).toMatch(uuidV4Pattern);
+    expect(postKey).not.toBe(putKey);
+    expect(harness.fetchCalls[0]?.options?.headers).toEqual(expectedSessionHeaders);
+    expect(harness.fetchCalls[1]?.options?.headers).toEqual({
+      ...expectedSessionHeaders,
+      [IDEMPOTENCY_KEY_HEADER]: postKey,
+    });
+    expect(harness.fetchCalls[2]?.options?.headers).toEqual({
+      ...expectedSessionHeaders,
+      [IDEMPOTENCY_KEY_HEADER]: explicitKey,
+    });
+    expect(harness.fetchCalls[3]?.options?.headers).toEqual(expectedSessionHeaders);
+    expect(harness.fetchCalls[4]?.options?.headers).toEqual({
+      [IDEMPOTENCY_KEY_HEADER]: putKey,
+    });
+    expect(harness.fetchCalls[5]?.options?.headers).toBeUndefined();
   });
 });

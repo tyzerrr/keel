@@ -2,6 +2,8 @@ import {
   CanaryTokenSchema,
   type ErrorMessage,
   type FailedPreconditionError,
+  type IDEMPOTENCY_KEY_HEADER,
+  type IdempotencyKey,
   type InternalError,
   type InvalidArgumentError,
   SeedEntityCountsSchema,
@@ -118,9 +120,14 @@ export const QaSeedResultSchema = z
 
 export type QaSeedResult = z.infer<typeof QaSeedResultSchema>;
 
+export type QaRequestHeaders =
+  | (QaSessionHeaders & { readonly [IDEMPOTENCY_KEY_HEADER]?: IdempotencyKey })
+  | { readonly [IDEMPOTENCY_KEY_HEADER]: IdempotencyKey };
+
 export type QaApiRequestOptions = {
   readonly session?: QaSession | null;
   readonly data?: unknown;
+  readonly idempotencyKey?: IdempotencyKey | null;
 };
 
 export type QaLoginError = InvalidArgumentError | InternalError;
@@ -178,7 +185,7 @@ export type KeelRequestPostOptions = {
 export type KeelRequestFetchOptions = {
   readonly method?: QaHttpMethod;
   readonly data?: unknown;
-  readonly headers?: QaSessionHeaders;
+  readonly headers?: QaRequestHeaders;
 };
 
 export type KeelRequest<TResponse extends KeelApiResponse = APIResponse> = {
