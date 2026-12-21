@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { type QaDeps } from './qa.type.js';
-import { type DirectoryPath, type ExecRunner, type ExitCode } from './runner.type.js';
+import { type QaDeps } from './qa.type.ts';
+import { type DirectoryPath, type ExecRunner, type ExitCode } from './runner.type.ts';
 
 export const StreamTextSchema = z.string().brand<'StreamText'>();
 

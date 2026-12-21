@@ -1,5 +1,5 @@
-import type { AppError } from './errors.type.js';
-import type { HttpErrorMapping, HttpErrorResponse } from './http-error.type.js';
+import type { AppError } from './errors.type.ts';
+import type { HttpErrorMapping, HttpErrorResponse } from './http-error.type.ts';
 
 const httpErrorMapping: HttpErrorMapping = {
   InvalidArgument: { status: 400, code: 'INVALID_ARGUMENT', retryable: false },

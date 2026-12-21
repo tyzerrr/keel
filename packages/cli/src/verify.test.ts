@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { newInternalError, validate } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.js';
-import { MAX_VERIFY_OUTPUT_BYTES, runVerify } from './verify.js';
-import { VerifyReportSchema } from './verify.type.js';
+import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
+import { MAX_VERIFY_OUTPUT_BYTES, runVerify } from './verify.ts';
+import { VerifyReportSchema } from './verify.type.ts';
 
 const tempDirs: string[] = [];
 

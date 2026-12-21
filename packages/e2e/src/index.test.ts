@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 describe('@keel/e2e 公開 API', () => {
   it('内部スキーマや旧 allowServerErrors を公開せず利用者向けの関数と定数のみを named export する', async () => {
-    const publicApi = await import('./index.js');
+    const publicApi = await import('./index.ts');
 
     expect(Object.keys(publicApi).sort()).toEqual([
       'DEFAULT_QA_API_URL',

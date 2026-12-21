@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { FieldErrorContent, TextFieldProps } from './text-field.type.js';
+import type { FieldErrorContent, TextFieldProps } from './text-field.type.ts';
 
 export const resolveFieldId = (id: string | undefined, fallbackId: string): string =>
   id !== undefined && id.length > 0 && !/\s/.test(id) ? id : fallbackId;

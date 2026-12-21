@@ -2,9 +2,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { Button } from './button.js';
-import { Modal } from './modal.js';
-import type { ModalProps } from './modal.type.js';
+import { Button } from './button.tsx';
+import { Modal } from './modal.tsx';
+import type { ModalProps } from './modal.type.ts';
 
 const ModalWithTrigger = ({
   open,

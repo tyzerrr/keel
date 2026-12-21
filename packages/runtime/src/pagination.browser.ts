@@ -16,4 +16,4 @@ export {
   type PaginationQuery,
   type TotalCount,
   type TotalPages,
-} from './pagination.type.js';
+} from './pagination.type.ts';

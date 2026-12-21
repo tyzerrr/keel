@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { readMemberPropertyName, readStaticString } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { readMemberPropertyName, readStaticString } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const OPENAPI_MODULE = '@hono/zod-openapi';
 const CREATE_ROUTE = 'createRoute';

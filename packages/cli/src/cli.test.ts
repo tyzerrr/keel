@@ -3,18 +3,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runCli } from './cli.js';
-import { CliErrorReportSchema, type CliIo } from './cli.type.js';
-import { FeatureMapSchema } from './featuremap.type.js';
-import { LintReportSchema } from './lint.type.js';
-import { QaRunReportSchema } from './qa.type.js';
+import { runCli } from './cli.ts';
+import { CliErrorReportSchema, type CliIo } from './cli.type.ts';
+import { FeatureMapSchema } from './featuremap.type.ts';
+import { LintReportSchema } from './lint.type.ts';
+import { QaRunReportSchema } from './qa.type.ts';
 import {
   CheckResultSchema,
   type CheckResult,
   type ExecParams,
   type ExecRunner,
-} from './runner.type.js';
-import { VerifyReportSchema } from './verify.type.js';
+} from './runner.type.ts';
+import { VerifyReportSchema } from './verify.type.ts';
 
 const newCheckResult = (params: {
   readonly name: string;

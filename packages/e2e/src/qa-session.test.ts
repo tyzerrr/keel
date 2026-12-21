@@ -9,14 +9,14 @@ import {
   parseQaBaseUrl,
   parseQaRole,
   parseQaSession,
-} from './qa-session.js';
+} from './qa-session.ts';
 import type {
   QaCookieDomain,
   QaCookiePath,
   QaRole,
   QaSession,
   QaSessionCookie,
-} from './qa-session.type.js';
+} from './qa-session.type.ts';
 
 describe('parseQaSession', () => {
   it('tenantId・role・userId が揃っている場合はそのまま QaSession を返す', () => {

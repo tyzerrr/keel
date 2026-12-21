@@ -5,7 +5,7 @@ import {
   extractStringArray,
   getObjectPropertyInitializer,
   newTsProject,
-} from './featuremap-ast.js';
+} from './featuremap-ast.ts';
 
 describe('featuremap-ast ヘルパー', () => {
   it('extractStaticString は文字列リテラル・テンプレートリテラル・JSX 式から静的文字列を取り出す', () => {

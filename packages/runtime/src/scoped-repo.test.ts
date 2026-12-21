@@ -4,8 +4,8 @@ import { integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { err } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { parseTenantId, parseUserId } from './auth-context.js';
-import type { AuthContext } from './auth-context.type.js';
+import { parseTenantId, parseUserId } from './auth-context.ts';
+import type { AuthContext } from './auth-context.type.ts';
 import {
   newAbortedError,
   newAlreadyExistsError,
@@ -13,12 +13,12 @@ import {
   newInvalidArgumentError,
   newNotFoundError,
   newUnavailableError,
-} from './errors.js';
-import { parsePaginationQuery } from './pagination.js';
-import { DEFAULT_PAGE_LIMIT } from './pagination.type.js';
-import { createScopedRepo, mapDatabaseError, mapWriteDatabaseError } from './scoped-repo.js';
-import { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.js';
-import type { RecordId, RecordVersion } from './table.type.js';
+} from './errors.ts';
+import { parsePaginationQuery } from './pagination.ts';
+import { DEFAULT_PAGE_LIMIT } from './pagination.type.ts';
+import { createScopedRepo, mapDatabaseError, mapWriteDatabaseError } from './scoped-repo.ts';
+import { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
+import type { RecordId, RecordVersion } from './table.type.ts';
 
 const invoicesTable = pgTable('invoices', {
   ...keelBaseColumns(),

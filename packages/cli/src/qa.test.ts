@@ -13,11 +13,11 @@ import { pathToFileURL } from 'node:url';
 import { newInternalError } from '@keel/runtime';
 import { err, errAsync, ok, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runCli } from './cli.js';
-import type { CliIo } from './cli.type.js';
-import { extractFeatureMap } from './featuremap.js';
-import { FeatureMapCheckReportSchema } from './featuremap.type.js';
-import { runQa } from './qa.js';
+import { runCli } from './cli.ts';
+import type { CliIo } from './cli.type.ts';
+import { extractFeatureMap } from './featuremap.ts';
+import { FeatureMapCheckReportSchema } from './featuremap.type.ts';
+import { runQa } from './qa.ts';
 import {
   ProcessIdSchema,
   type QaDaemonParams,
@@ -31,15 +31,15 @@ import {
   type QaRunReport,
   QaRunReportSchema,
   type QaServiceName,
-} from './qa.type.js';
+} from './qa.type.ts';
 import {
   type CheckResult,
   CheckResultSchema,
   type ExecParams,
   type ExitCode,
   ExitCodeSchema,
-} from './runner.type.js';
-import { VerifyReportSchema } from './verify.type.js';
+} from './runner.type.ts';
+import { VerifyReportSchema } from './verify.type.ts';
 
 const RUN_ID = QaRunIdSchema.parse('qr_20261220_090000_c0ffee');
 const RUN_DIR = `.keel/qa-runs/${RUN_ID}`;

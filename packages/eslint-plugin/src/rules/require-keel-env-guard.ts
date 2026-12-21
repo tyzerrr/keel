@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const QA_ENTRYPOINT_PATTERN =
   /(?:^|\/)apps\/(?:[^/]+\/)*(?:__qa\/main|qa-main)\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/;

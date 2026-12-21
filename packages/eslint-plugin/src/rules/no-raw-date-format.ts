@@ -6,8 +6,8 @@ import {
   type TSESLint,
   type TSESTree,
 } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const FORBIDDEN_DATE_METHODS: ReadonlySet<string> = new Set([
   'toDateString',

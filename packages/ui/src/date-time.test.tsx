@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { DateTime, parseIsoDateTime, parseIsoDateTimeFromDate } from './date-time.js';
-import type { DateTimeProps, IsoDateTime } from './date-time.type.js';
+import { DateTime, parseIsoDateTime, parseIsoDateTimeFromDate } from './date-time.tsx';
+import type { DateTimeProps, IsoDateTime } from './date-time.type.ts';
 
 afterEach(cleanup);
 

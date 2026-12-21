@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
-import { noOrmNameInDbRepositoryRule } from './no-orm-name-in-db-repository.js';
+import { noOrmNameInDbRepositoryRule } from './no-orm-name-in-db-repository.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

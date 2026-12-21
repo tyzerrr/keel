@@ -12,7 +12,7 @@ import {
   type QaSession,
   type QaSessionCookies,
   type QaSessionHeaders,
-} from './qa-session.type.js';
+} from './qa-session.type.ts';
 
 const COOKIE_ROOT_PATH: QaCookiePath = QaCookiePathSchema.parse('/');
 

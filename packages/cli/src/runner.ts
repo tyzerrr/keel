@@ -19,7 +19,7 @@ import {
   type DirectoryPath,
   type ExecParams,
   type ExecParamsInput,
-} from './runner.type.js';
+} from './runner.type.ts';
 
 const TIMEOUT_EXIT_CODE = 124;
 const SPAWN_FAILURE_EXIT_CODE = 127;

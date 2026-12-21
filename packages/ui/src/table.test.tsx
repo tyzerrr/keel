@@ -2,8 +2,8 @@ import { PaginationMetaSchema, type PaginationMeta } from '@keel/runtime/paginat
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { Table } from './table.js';
-import type { NonEmptyTableColumns, TableProps } from './table.type.js';
+import { Table } from './table.tsx';
+import type { NonEmptyTableColumns, TableProps } from './table.type.ts';
 
 afterEach(cleanup);
 

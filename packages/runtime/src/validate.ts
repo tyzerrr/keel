@@ -1,7 +1,7 @@
 import { err, ok, type Result } from 'neverthrow';
 import type { z } from 'zod';
-import { newInvalidArgumentError } from './errors.js';
-import type { InvalidArgumentError } from './errors.type.js';
+import { newInvalidArgumentError } from './errors.ts';
+import type { InvalidArgumentError } from './errors.type.ts';
 
 export const validate = <T>(
   schema: z.ZodType<T, z.ZodTypeDef, unknown>,

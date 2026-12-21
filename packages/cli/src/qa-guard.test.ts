@@ -23,7 +23,7 @@ import {
   QaRunIdSchema,
   QaShaSchema,
   QaTestsReportSchema,
-} from './qa.type.js';
+} from './qa.type.ts';
 import {
   acquireQaLaneLock,
   categoryForQaExitCode,
@@ -41,9 +41,9 @@ import {
   validateQaRunArgs,
   verifyPostRunGuard,
   verifyQaShaGuards,
-} from './qa-guard.js';
-import { runExec } from './runner.js';
-import { type DirectoryPath, DirectoryPathSchema } from './runner.type.js';
+} from './qa-guard.ts';
+import { runExec } from './runner.ts';
+import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
 const tempDirs: string[] = [];
 

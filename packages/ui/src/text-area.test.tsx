@@ -2,8 +2,8 @@ import { cleanup, render, screen } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { TextArea } from './text-area.js';
-import type { TextAreaProps } from './text-area.type.js';
+import { TextArea } from './text-area.tsx';
+import type { TextAreaProps } from './text-area.type.ts';
 
 afterEach(cleanup);
 

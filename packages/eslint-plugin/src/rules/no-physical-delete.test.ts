@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, expect, it } from 'vitest';
-import { noPhysicalDeleteRule } from './no-physical-delete.js';
+import { noPhysicalDeleteRule } from './no-physical-delete.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

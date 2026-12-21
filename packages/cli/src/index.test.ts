@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import * as publicApi from './index.js';
+import * as publicApi from './index.ts';
 
 describe('@keel/cli の公開 API', () => {
   it('CLI 実行・各コマンド・レポートスキーマのみを公開し内部ヘルパーを公開しない', () => {

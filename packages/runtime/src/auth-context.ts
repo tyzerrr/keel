@@ -5,10 +5,10 @@ import {
   type AuthContext,
   type TenantId,
   type UserId,
-} from './auth-context.type.js';
-import { newPermissionDeniedError } from './errors.js';
-import type { InvalidArgumentError, PermissionDeniedError } from './errors.type.js';
-import { validate } from './validate.js';
+} from './auth-context.type.ts';
+import { newPermissionDeniedError } from './errors.ts';
+import type { InvalidArgumentError, PermissionDeniedError } from './errors.type.ts';
+import { validate } from './validate.ts';
 
 export const parseTenantId = (value: string): Result<TenantId, InvalidArgumentError> =>
   validate(TenantIdSchema, value);

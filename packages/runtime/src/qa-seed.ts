@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { err, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import { TenantIdSchema, UserIdSchema } from './auth-context.type.js';
-import { newInternalError, newInvalidArgumentError } from './errors.js';
-import type { InternalError, InvalidArgumentError } from './errors.type.js';
+import { TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
+import { newInternalError, newInvalidArgumentError } from './errors.ts';
+import type { InternalError, InvalidArgumentError } from './errors.type.ts';
 import {
   type CanaryToken,
   CanaryTokenSchema,
@@ -20,9 +20,9 @@ import {
   type SeedScenarioHandlers,
   SeedScenarioNameSchema,
   type SeedScenarioRegistry,
-} from './qa-seed.type.js';
-import { type RecordId, RecordIdSchema } from './table.type.js';
-import { validate } from './validate.js';
+} from './qa-seed.type.ts';
+import { type RecordId, RecordIdSchema } from './table.type.ts';
+import { validate } from './validate.ts';
 
 const QA_ID_NAMESPACE = Buffer.from(
   '6b1f3c2e-8d4a-4f7b-9e05-2c7a1d9b3e64'.replaceAll('-', ''),

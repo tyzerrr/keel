@@ -50,8 +50,8 @@ import {
   type QaTestsReport,
   type QaTitleWarning,
   type QaTitleWarningReason,
-} from './qa.type.js';
-import { type CheckResult, type DirectoryPath, ExecParamsSchema } from './runner.type.js';
+} from './qa.type.ts';
+import { type CheckResult, type DirectoryPath, ExecParamsSchema } from './runner.type.ts';
 
 const QA_FAILURE_EXIT_CODES: Readonly<Record<QaFailureCategory, QaFailureExitCode>> = {
   check_failed: 1,

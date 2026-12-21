@@ -1,10 +1,10 @@
 import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
-import { TenantIdSchema, UserIdSchema } from './auth-context.type.js';
-import { newInternalError, newInvalidArgumentError, newNotFoundError } from './errors.js';
-import type { InternalError, InvalidArgumentError, NotFoundError } from './errors.type.js';
-import { defineSeedScenarios, parseCanaryToken, qaId, validateSeedManifest } from './qa-seed.js';
+import { TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
+import { newInternalError, newInvalidArgumentError, newNotFoundError } from './errors.ts';
+import type { InternalError, InvalidArgumentError, NotFoundError } from './errors.type.ts';
+import { defineSeedScenarios, parseCanaryToken, qaId, validateSeedManifest } from './qa-seed.ts';
 import {
   type CanaryToken,
   CanaryTokenSchema,
@@ -17,8 +17,8 @@ import {
   SeedEpochSchema,
   type SeedManifest,
   SeedScenarioNameSchema,
-} from './qa-seed.type.js';
-import { type RecordId, RecordIdSchema } from './table.type.js';
+} from './qa-seed.type.ts';
+import { type RecordId, RecordIdSchema } from './table.type.ts';
 
 type Role = 'admin' | 'viewer';
 

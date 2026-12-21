@@ -1,8 +1,8 @@
 import type { Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import type { TenantId, UserId } from './auth-context.type.js';
-import type { InternalError, InvalidArgumentError } from './errors.type.js';
-import { RecordIdSchema, RecordVersionSchema } from './table.type.js';
+import type { TenantId, UserId } from './auth-context.type.ts';
+import type { InternalError, InvalidArgumentError } from './errors.type.ts';
+import { RecordIdSchema, RecordVersionSchema } from './table.type.ts';
 
 const INVALID_CANARY_TOKEN = 'カナリアトークンは8文字以上の半角英小文字・数字で指定してください';
 const INVALID_SEED_ENTITY_LABEL = 'シードデータのラベルは1文字以上で指定してください';

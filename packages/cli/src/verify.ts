@@ -7,8 +7,8 @@ import {
   validate,
 } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
-import { runLint } from './lint.js';
-import { parseExecParams, resolveBin, runExec } from './runner.js';
+import { runLint } from './lint.ts';
+import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   CheckNameSchema,
   type CheckResult,
@@ -18,7 +18,7 @@ import {
   type ExecRunner,
   type ProcessOutput,
   ProcessOutputSchema,
-} from './runner.type.js';
+} from './runner.type.ts';
 import {
   PackageJsonScriptsSchema,
   type PackageScriptsError,
@@ -28,7 +28,7 @@ import {
   VerifyOptionsSchema,
   type VerifyReport,
   VerifyReportSchema,
-} from './verify.type.js';
+} from './verify.type.ts';
 
 const ROOT_PACKAGE_JSON = 'package.json';
 const API_DIR = 'apps/api';

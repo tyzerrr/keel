@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
-import { noWeakResultAssertionRule } from './no-weak-result-assertion.js';
+import { noWeakResultAssertionRule } from './no-weak-result-assertion.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

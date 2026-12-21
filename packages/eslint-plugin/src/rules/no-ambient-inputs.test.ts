@@ -2,7 +2,7 @@ import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { Linter } from '@typescript-eslint/utils/ts-eslint';
 import { afterAll, describe, expect, it } from 'vitest';
-import { noAmbientInputsRule } from './no-ambient-inputs.js';
+import { noAmbientInputsRule } from './no-ambient-inputs.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

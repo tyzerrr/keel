@@ -6,7 +6,7 @@ export {
   parseObservedResponse,
   parseOpenApiPathTemplate,
   parseRequestUrl,
-} from './error-collector.js';
+} from './error-collector.ts';
 export type {
   ApiErrorCode,
   ConsoleErrorMessage,
@@ -32,7 +32,7 @@ export type {
   RequestUrl,
   RuleViolationMessage,
   ServerErrorMessage,
-} from './error-collector.type.js';
+} from './error-collector.type.ts';
 export {
   createKeelTest,
   DEFAULT_QA_API_URL,
@@ -42,7 +42,7 @@ export {
   parseQaApiPath,
   parseQaIsoDateTime,
   parseQaScenario,
-} from './keel-test.js';
+} from './keel-test.ts';
 export type {
   CreateKeelTest,
   KeelApiResponse,
@@ -70,19 +70,19 @@ export type {
   QaScenario,
   QaSeedResult,
   QaSetNowError,
-} from './keel-test.type.js';
+} from './keel-test.type.ts';
 export {
   extractLeakDetectorTenantContext,
   GENERIC_INTERNAL_ERROR_MESSAGE,
   inspectApiResponseLeaks,
-} from './leak-detector.js';
+} from './leak-detector.ts';
 export type {
   LeakDetectorContext,
   LeakFinding,
   LeakFindingKind,
   LeakInspectionInput,
   LeakTenantProfile,
-} from './leak-detector.type.js';
+} from './leak-detector.type.ts';
 export {
   DEFAULT_QA_BASE_URL,
   DEFAULT_QA_SESSION,
@@ -91,7 +91,7 @@ export {
   parseQaBaseUrl,
   parseQaRole,
   parseQaSession,
-} from './qa-session.js';
+} from './qa-session.ts';
 export type {
   QaBaseUrl,
   QaCookieDomain,
@@ -101,4 +101,4 @@ export type {
   QaSessionCookie,
   QaSessionCookies,
   QaSessionHeaders,
-} from './qa-session.type.js';
+} from './qa-session.type.ts';

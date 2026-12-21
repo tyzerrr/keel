@@ -1,5 +1,5 @@
 import type { Result } from 'neverthrow';
-import type { InvalidArgumentError } from './errors.type.js';
+import type { InvalidArgumentError } from './errors.type.ts';
 import {
   MoneySchema,
   QuantitySchema,
@@ -7,8 +7,8 @@ import {
   TaxRateSchema,
   type Money,
   type TaxBreakdown,
-} from './money.type.js';
-import { validate } from './validate.js';
+} from './money.type.ts';
+import { validate } from './validate.ts';
 
 export const DEFAULT_TAX_RATE_PERCENT = 10;
 

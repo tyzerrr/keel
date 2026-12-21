@@ -1,6 +1,6 @@
 import { type ReactNode, useId } from 'react';
-import type { SelectProps } from './select.type.js';
-import { resolveFieldId } from './text-field.js';
+import type { SelectProps } from './select.type.ts';
+import { resolveFieldId } from './text-field.tsx';
 
 const isRenderableError = (error: ReactNode): boolean => {
   if (error === undefined || error === null || typeof error === 'boolean') {

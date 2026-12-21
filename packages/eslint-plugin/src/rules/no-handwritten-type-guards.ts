@@ -1,4 +1,4 @@
-import { createRule } from '../create-rule.js';
+import { createRule } from '../create-rule.ts';
 
 export const noHandwrittenTypeGuardsRule = createRule({
   name: 'no-handwritten-type-guards',

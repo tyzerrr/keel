@@ -1,8 +1,8 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { TextField } from './text-field.js';
-import type { TextFieldProps } from './text-field.type.js';
+import { TextField } from './text-field.tsx';
+import type { TextFieldProps } from './text-field.type.ts';
 
 afterEach(cleanup);
 

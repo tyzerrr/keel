@@ -2,7 +2,7 @@ import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { TSESLint } from '@typescript-eslint/utils';
 import { afterAll, describe, expect, it } from 'vitest';
-import { noToPrefixFunctionsRule } from './no-to-prefix-functions.js';
+import { noToPrefixFunctionsRule } from './no-to-prefix-functions.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

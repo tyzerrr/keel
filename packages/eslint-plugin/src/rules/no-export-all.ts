@@ -1,5 +1,5 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { createRule } from '../create-rule.js';
+import { createRule } from '../create-rule.ts';
 
 const unwrapExpression = (node: TSESTree.Node | null | undefined): TSESTree.Node | null => {
   if (!node) {

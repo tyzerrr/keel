@@ -5,7 +5,7 @@ import {
   type DateTimeProps,
   type InvalidIsoDateTimeError,
   type IsoDateTime,
-} from './date-time.type.js';
+} from './date-time.type.ts';
 
 const jstDateFormatter = new Intl.DateTimeFormat('ja-JP', {
   timeZone: 'Asia/Tokyo',

@@ -12,7 +12,7 @@ import {
 } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import { err, ok, okAsync, ResultAsync, type Result } from 'neverthrow';
-import type { AuthContext } from './auth-context.type.js';
+import type { AuthContext } from './auth-context.type.ts';
 import {
   newAbortedError,
   newAlreadyExistsError,
@@ -20,7 +20,7 @@ import {
   newInvalidArgumentError,
   newNotFoundError,
   newUnavailableError,
-} from './errors.js';
+} from './errors.ts';
 import type {
   AbortedError,
   AlreadyExistsError,
@@ -28,9 +28,9 @@ import type {
   InvalidArgumentError,
   NotFoundError,
   UnavailableError,
-} from './errors.type.js';
-import { getPaginationOffset } from './pagination.js';
-import { PaginationQuerySchema, TotalCountSchema } from './pagination.type.js';
+} from './errors.type.ts';
+import { getPaginationOffset } from './pagination.ts';
+import { PaginationQuerySchema, TotalCountSchema } from './pagination.type.ts';
 import {
   DatabaseErrorCauseSchema,
   type FindManyOptions,
@@ -44,14 +44,14 @@ import {
   type ScopedTableColumns,
   type ScopedUpdateRow,
   type ScopedUpdateValues,
-} from './scoped-repo.type.js';
-import { parseRecordVersion } from './table.js';
+} from './scoped-repo.type.ts';
+import { parseRecordVersion } from './table.ts';
 import {
   RecordVersionSchema,
   type KeelTable,
   type RecordId,
   type RecordVersion,
-} from './table.type.js';
+} from './table.type.ts';
 
 const UNAVAILABLE_ERROR_CODES = new Set([
   'ECONNREFUSED',

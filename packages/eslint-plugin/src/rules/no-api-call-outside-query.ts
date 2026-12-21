@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const WEB_SRC_PATTERN = /(?:^|\/)apps\/web\/src\//;
 const API_FILE_PATTERN =

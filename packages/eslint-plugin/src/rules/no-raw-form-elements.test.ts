@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
-import { noRawFormElementsRule } from './no-raw-form-elements.js';
+import { noRawFormElementsRule } from './no-raw-form-elements.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

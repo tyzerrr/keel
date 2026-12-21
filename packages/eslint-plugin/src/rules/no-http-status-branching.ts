@@ -4,8 +4,8 @@ import {
   normalizeFilename,
   readMemberPropertyName,
   readStaticString,
-} from '../ast.js';
-import { createRule } from '../create-rule.js';
+} from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const WEB_SRC_PATTERN = /(?:^|\/)apps\/web\/src\//;
 const API_CLIENT_PATTERN = /(?:^|\/)apps\/web\/src\/shared\/api-client\.[cm]?[jt]sx?$/;

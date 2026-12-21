@@ -13,7 +13,7 @@ import {
   type PermissionDeniedError,
   type UnauthenticatedError,
   type UnavailableError,
-} from './errors.type.js';
+} from './errors.type.ts';
 
 const newErrorMessage = (message: string): ErrorMessage => ErrorMessageSchema.parse(message);
 

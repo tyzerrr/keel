@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
-import { noUnstableContextValueRule } from './no-unstable-context-value.js';
+import { noUnstableContextValueRule } from './no-unstable-context-value.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

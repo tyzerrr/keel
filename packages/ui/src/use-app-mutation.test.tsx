@@ -9,10 +9,10 @@ import {
   ApiFieldPathSchema,
   HttpStatusCodeSchema,
   type ApiError,
-} from './api-error.type.js';
-import { ToastProvider, useToast } from './toast.js';
-import { useAppMutation } from './use-app-mutation.js';
-import type { AppMutationResult } from './use-app-mutation.type.js';
+} from './api-error.type.ts';
+import { ToastProvider, useToast } from './toast.tsx';
+import { useAppMutation } from './use-app-mutation.ts';
+import type { AppMutationResult } from './use-app-mutation.type.ts';
 
 afterEach(() => {
   cleanup();

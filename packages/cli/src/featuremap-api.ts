@@ -24,13 +24,13 @@ import {
   type SeedScenario,
   type SeedScenarioRegistryScan,
   SeedScenarioSchema,
-} from './featuremap.type.js';
+} from './featuremap.type.ts';
 import {
   extractStaticString,
   extractStringArray,
   getObjectPropertyInitializer,
   unwrapExpression,
-} from './featuremap-ast.js';
+} from './featuremap-ast.ts';
 
 const newExtractionError = (filePath: string, reason: string): InvalidArgumentError =>
   newInvalidArgumentError(`${filePath}: ${reason}`);

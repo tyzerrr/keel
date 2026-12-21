@@ -4,8 +4,8 @@ import {
   createKeelQueryClient,
   parseKeelQueryRetryLimit,
   shouldRetryKeelQuery,
-} from './query-client.js';
-import { MAX_KEEL_QUERY_RETRIES } from './query-client.type.js';
+} from './query-client.ts';
+import { MAX_KEEL_QUERY_RETRIES } from './query-client.type.ts';
 
 const failing = (error: unknown): Promise<never> =>
   Promise.resolve().then(() => {

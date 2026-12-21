@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { isFunctionValue, isTypeFile, readMemberPropertyName } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { isFunctionValue, isTypeFile, readMemberPropertyName } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const SCHEMA_CALLBACK_METHODS: ReadonlySet<string> = new Set([
   'refine',

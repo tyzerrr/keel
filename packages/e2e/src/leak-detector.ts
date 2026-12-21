@@ -9,7 +9,7 @@ import {
   LooseApiErrorBodySchema,
   SeedManifestLeakSourceSchema,
   StrictApiErrorBodySchema,
-} from './leak-detector.type.js';
+} from './leak-detector.type.ts';
 
 export const GENERIC_INTERNAL_ERROR_MESSAGE = 'サーバーエラーが発生しました';
 

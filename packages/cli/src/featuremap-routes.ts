@@ -23,12 +23,12 @@ import {
   FeatureUnmappedRouteDiagnosticSchema,
   type RouteCallOutcome,
   type RouteExtraction,
-} from './featuremap.type.js';
+} from './featuremap.type.ts';
 import {
   extractStaticString,
   extractStringArray,
   getObjectPropertyInitializer,
-} from './featuremap-ast.js';
+} from './featuremap-ast.ts';
 
 const MAX_INLINE_LABEL_LENGTH = 60;
 

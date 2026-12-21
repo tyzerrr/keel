@@ -4,7 +4,7 @@ import type {
   KeelRouteStaticData,
   KeelRouteStaticDataForSchema,
   RouteRoleLiteral,
-} from './route-static-data.type.js';
+} from './route-static-data.type.ts';
 
 const AppRoleSchema = z.enum(['admin', 'accounting', 'viewer']).brand<'AppRole'>();
 

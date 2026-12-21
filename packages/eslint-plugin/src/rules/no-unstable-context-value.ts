@@ -1,6 +1,6 @@
 import { ASTUtils, AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { findObjectProperty, readMemberPropertyName } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { findObjectProperty, readMemberPropertyName } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const CONTEXT_NAME_PATTERN = /(?:Context|Ctx)$/;
 const COMPONENT_NAME_PATTERN = /^[A-Z]/;

@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { extractApiEndpoints } from './featuremap-api.js';
-import { newTsProject } from './featuremap-ast.js';
-import { FeatureApiEndpointSchema } from './featuremap.type.js';
+import { extractApiEndpoints } from './featuremap-api.ts';
+import { newTsProject } from './featuremap-ast.ts';
+import { FeatureApiEndpointSchema } from './featuremap.type.ts';
 
 const tempDirs: string[] = [];
 

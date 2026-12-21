@@ -1,14 +1,14 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
-import { newInvalidArgumentError } from './errors.js';
+import { newInvalidArgumentError } from './errors.ts';
 import {
   buildPaginatedResponse,
   createPaginatedResponseSchema,
   getPaginationOffset,
   parsePaginationQuery,
   parseTotalCount,
-} from './pagination.js';
+} from './pagination.ts';
 import {
   DEFAULT_PAGE_LIMIT,
   MAX_PAGE_LIMIT,
@@ -21,7 +21,7 @@ import {
   type PaginationQuery,
   type TotalCount,
   type TotalPages,
-} from './pagination.type.js';
+} from './pagination.type.ts';
 
 const query = (input: unknown): PaginationQuery => parsePaginationQuery(input)._unsafeUnwrap();
 const totalCount = (value: number): TotalCount => parseTotalCount(value)._unsafeUnwrap();

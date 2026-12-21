@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react';
-import type { TestIdProps } from './test-id.type.js';
-import type { FieldErrorContent, FieldLabel } from './text-field.type.js';
+import type { TestIdProps } from './test-id.type.ts';
+import type { FieldErrorContent, FieldLabel } from './text-field.type.ts';
 
 export type TextAreaLabel = FieldLabel;
 

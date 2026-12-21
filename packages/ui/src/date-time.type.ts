@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { z } from 'zod';
-import type { TestIdProps } from './test-id.type.js';
+import type { TestIdProps } from './test-id.type.ts';
 
 export const IsoDateTimeSchema = z
   .string()

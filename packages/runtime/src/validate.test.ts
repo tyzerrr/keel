@@ -1,8 +1,8 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { newInvalidArgumentError } from './errors.js';
-import { validate } from './validate.js';
+import { newInvalidArgumentError } from './errors.ts';
+import { validate } from './validate.ts';
 
 describe('validate', () => {
   it('検証に通れば値を ok で返す', () => {

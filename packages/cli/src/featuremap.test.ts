@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkFeatureMap, extractFeatureMap } from './featuremap.js';
-import { FeatureMapCheckReportSchema, FeatureMapSchema } from './featuremap.type.js';
+import { checkFeatureMap, extractFeatureMap } from './featuremap.ts';
+import { FeatureMapCheckReportSchema, FeatureMapSchema } from './featuremap.type.ts';
 
 const tempDirs: string[] = [];
 

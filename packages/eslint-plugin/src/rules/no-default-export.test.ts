@@ -2,7 +2,7 @@ import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { TSESLint } from '@typescript-eslint/utils';
 import { afterAll, describe, expect, it } from 'vitest';
-import { noDefaultExportRule } from './no-default-export.js';
+import { noDefaultExportRule } from './no-default-export.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

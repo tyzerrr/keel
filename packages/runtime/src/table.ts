@@ -1,15 +1,15 @@
 import { integer, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import type { Result } from 'neverthrow';
-import type { TenantId } from './auth-context.type.js';
-import type { InvalidArgumentError } from './errors.type.js';
+import type { TenantId } from './auth-context.type.ts';
+import type { InvalidArgumentError } from './errors.type.ts';
 import {
   type KeelBaseColumnBuilders,
   RecordIdSchema,
   RecordVersionSchema,
   type RecordId,
   type RecordVersion,
-} from './table.type.js';
-import { validate } from './validate.js';
+} from './table.type.ts';
+import { validate } from './validate.ts';
 
 export const parseRecordId = (value: string): Result<RecordId, InvalidArgumentError> =>
   validate(RecordIdSchema, value);

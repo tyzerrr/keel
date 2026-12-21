@@ -8,7 +8,7 @@ import {
   normalizeFilename,
   readMemberPropertyName,
   readStaticString,
-} from './ast.js';
+} from './ast.ts';
 
 const parseExpression = (code: string): TSESTree.Expression => {
   const program = parse(`(${code});`, {

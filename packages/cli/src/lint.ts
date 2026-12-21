@@ -7,15 +7,15 @@ import {
   validate,
 } from '@keel/runtime';
 import { okAsync, type ResultAsync } from 'neverthrow';
-import { type LintDeps, LintOptionsSchema, type LintReport, type LintTask } from './lint.type.js';
-import { parseExecParams, resolveBin, runExec } from './runner.js';
+import { type LintDeps, LintOptionsSchema, type LintReport, type LintTask } from './lint.type.ts';
+import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   type CheckResult,
   CheckResultSchema,
   CommandNameSchema,
   type DirectoryPath,
   type ExecRunner,
-} from './runner.type.js';
+} from './runner.type.ts';
 
 const BIOME_CONFIGS = ['biome.json', 'biome.jsonc'];
 const OXLINT_CONFIGS = ['oxlint.json', '.oxlintrc.json'];
