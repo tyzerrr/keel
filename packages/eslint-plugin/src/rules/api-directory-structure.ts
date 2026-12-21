@@ -9,7 +9,7 @@ const ALLOWED_API_PATHS: readonly RegExp[] = [
   /^adapter\/(di|presentation|infrastructure)\/.+/,
   /^__qa\/.+/,
   /^(app|index|main|qa-main|openapi-check)(\.type)?\.ts$/,
-  /^[^/]+\.test\.ts$/,
+  /^(app|index|main|qa-main|openapi-check)\.(test|spec)\.ts$/,
 ];
 
 const extractRelativeSegment = (filePath: string, marker: string): string | null => {
@@ -32,7 +32,7 @@ export const apiDirectoryStructureRule = createRule({
     schema: [],
     messages: {
       invalidLocation:
-        'File "apps/api/src/{{relPath}}" violates Clean Architecture layout. Place files in domain/, usecase/{interfaces,interactors,services,repositories}/, adapter/{di,presentation,infrastructure}/, or __qa/.',
+        'File "apps/api/src/{{relPath}}" violates Clean Architecture layout. Place files in domain/, usecase/{interfaces,interactors,services,repositories}/, adapter/{di,presentation,infrastructure}/, or __qa/. Directly under apps/api/src/, only the entrypoints {app,index,main,qa-main,openapi-check}.ts and their tests {app,index,main,qa-main,openapi-check}.{test,spec}.ts are allowed; co-locate every other test with its implementation (e.g. usecase/interactors/client-interactor.test.ts).',
     },
   },
   create(context) {
