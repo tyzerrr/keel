@@ -40,6 +40,7 @@ import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
 import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.ts';
+import { staticSeedScenariosRule } from './rules/static-seed-scenarios.ts';
 import { staticTestIdRule } from './rules/static-testid.ts';
 import { typesInTypeFilesRule } from './rules/types-in-type-files.ts';
 import { webDirectoryStructureRule } from './rules/web-directory-structure.ts';
@@ -88,6 +89,7 @@ export const rules = {
   'require-route-auth-middleware': requireRouteAuthMiddlewareRule,
   'no-late-wildcard-middleware': noLateWildcardMiddlewareRule,
   'no-ambiguous-http-error-assertion': noAmbiguousHttpErrorAssertionRule,
+  'static-seed-scenarios': staticSeedScenariosRule,
 };
 
 const basePlugin = {
@@ -129,6 +131,7 @@ const recommendedRules = {
   '@keel/no-optional-openapi-body': 'error',
   '@keel/require-route-auth-middleware': 'error',
   '@keel/no-late-wildcard-middleware': 'error',
+  '@keel/static-seed-scenarios': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
