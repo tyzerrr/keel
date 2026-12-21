@@ -1,7 +1,7 @@
 import { createRoute } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { err, errAsync, ok, type ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, ResultAsync } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { type AuthContext, TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
@@ -12,17 +12,22 @@ import {
   newNotFoundError,
   newPermissionDeniedError,
   newUnauthenticatedError,
+  newUnavailableError,
 } from './errors.ts';
 import type { InternalError } from './errors.type.ts';
 import * as httpSubpath from './http.ts';
 import {
   createKeelApp,
+  createMemoryIdempotencyStore,
   createQaAuthMiddleware,
   extractOpenApiEndpoints,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
   keelErrorResponses,
   mountKeelQaResetRoute,
   newKeelContext,
   publicRoute,
+  requireIdempotency,
   requireRole,
   unauthenticatedMiddleware,
 } from './http.ts';
@@ -1315,5 +1320,353 @@ describe('cross-realm Zod body validation', () => {
     expect(await readApiError(res500)).toEqual(
       apiError('INTERNAL', 'サーバーエラーが発生しました'),
     );
+  });
+});
+
+describe('requireIdempotency', () => {
+  const CreateItemSchema = z.object({ name: z.string().min(1) }).strict();
+  const ItemResponseSchema = z.object({ id: z.string(), name: z.string(), count: z.number() });
+
+  const newIdempotentApp = (options?: {
+    readonly omitStore?: boolean;
+    readonly runId?: string;
+    readonly onCreate?: (name: string) => Promise<'fail' | undefined>;
+  }) => {
+    const app = createKeelApp<Role>({
+      authMiddleware: createQaAuthMiddleware({
+        keelEnv: QA_ENV,
+        roleSchema: RoleSchema,
+        ...(options?.runId !== undefined ? { runId: options.runId } : {}),
+      }),
+      ...(options?.omitStore === true ? {} : { idempotencyStore: createMemoryIdempotencyStore() }),
+    });
+    const state = { count: 0 };
+    const route = createRoute({
+      method: 'post',
+      path: '/api/items',
+      middleware: [requireRole(['admin']), requireIdempotency<Role>()],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: CreateItemSchema } },
+        },
+      },
+      responses: {
+        201: {
+          description: 'Created item',
+          content: { 'application/json': { schema: ItemResponseSchema } },
+        },
+        400: keelErrorResponses[400],
+        401: keelErrorResponses[401],
+        403: keelErrorResponses[403],
+        409: keelErrorResponses[409],
+        500: keelErrorResponses[500],
+        503: keelErrorResponses[503],
+      },
+    });
+    app.openapi(route, async (c) => {
+      const keel = newKeelContext(c);
+      const body = keel.valid('json');
+      const custom = await options?.onCreate?.(body.name);
+      if (custom === 'fail') {
+        return keel.internalError(newInternalError(new Error('boom')));
+      }
+      state.count += 1;
+      return keel.json({ id: `item-${state.count}`, name: body.name, count: state.count }, 201);
+    });
+    return { app, getCount: () => state.count };
+  };
+
+  it('認証 401 と認可 403 は Idempotency-Key 検証 400 より先に判定される', async () => {
+    const { app } = newIdempotentApp();
+
+    const res401 = await app.request('/api/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'A' }),
+    });
+    expect(res401.status).toBe(401);
+
+    const res403 = await app.request('/api/items', {
+      method: 'POST',
+      headers: {
+        ...qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'A' }),
+    });
+    expect(res403.status).toBe(403);
+
+    const res400 = await app.request('/api/items', {
+      method: 'POST',
+      headers: {
+        ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'A' }),
+    });
+    expect(res400.status).toBe(400);
+    expect((await readApiError(res400))._unsafeUnwrap().error.code).toBe('INVALID_ARGUMENT');
+  });
+
+  it('同一キーの再送はハンドラを再実行せず replay ヘッダと外側ヘッダ付きで同じレスポンスを返す', async () => {
+    const { app, getCount } = newIdempotentApp({ runId: 'qa-run-123' });
+    const headers = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+      [IDEMPOTENCY_KEY_HEADER]: 'idem-create-1',
+    };
+
+    const first = await app.request('/api/items', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(first.status).toBe(201);
+    expect(first.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(first.headers.get('x-keel-qa-run-id')).toBe('qa-run-123');
+    const firstBody = await readJson(first);
+    expect(firstBody).toEqual({ id: 'item-1', name: 'Acme', count: 1 });
+
+    const second = await app.request('/api/items', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(second.status).toBe(201);
+    expect(second.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe('true');
+    expect(second.headers.get('x-keel-qa-run-id')).toBe('qa-run-123');
+    expect(await readJson(second)).toEqual(firstBody);
+    expect(getCount()).toBe(1);
+  });
+
+  it('同一キーで異なる本文を送ると 400、別テナントなら独立して 201 になる', async () => {
+    const { app, getCount } = newIdempotentApp();
+    const baseHeaders = {
+      'content-type': 'application/json',
+      [IDEMPOTENCY_KEY_HEADER]: 'idem-shared',
+    };
+
+    const resA = await app.request('/api/items', {
+      method: 'POST',
+      headers: { ...baseHeaders, ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }) },
+      body: JSON.stringify({ name: 'Alpha' }),
+    });
+    expect(resA.status).toBe(201);
+
+    const resConflict = await app.request('/api/items', {
+      method: 'POST',
+      headers: { ...baseHeaders, ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }) },
+      body: JSON.stringify({ name: 'Beta' }),
+    });
+    expect(resConflict.status).toBe(400);
+    expect((await readApiError(resConflict))._unsafeUnwrap().error.code).toBe('INVALID_ARGUMENT');
+
+    const resB = await app.request('/api/items', {
+      method: 'POST',
+      headers: { ...baseHeaders, ...qaHeaders({ tenant: 'tenant-b', role: 'admin' }) },
+      body: JSON.stringify({ name: 'Beta' }),
+    });
+    expect(resB.status).toBe(201);
+    expect(getCount()).toBe(2);
+  });
+
+  it('同時実行中の同一キーは 409 ABORTED を返し、失敗時 (400/500) はキーを解放して再試行を許可する', async () => {
+    const gateResolvers: Array<() => void> = [];
+    const attempts = { count: 0 };
+    const { app } = newIdempotentApp({
+      onCreate: async (name) => {
+        attempts.count += 1;
+        if (name === 'slow') {
+          await new Promise<void>((resolve) => {
+            gateResolvers.push(resolve);
+          });
+          return undefined;
+        }
+        if (name === 'fail-once' && attempts.count === 1) {
+          return 'fail';
+        }
+        return undefined;
+      },
+    });
+    const baseHeaders = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+    };
+
+    const p1 = app.request('/api/items', {
+      method: 'POST',
+      headers: { ...baseHeaders, [IDEMPOTENCY_KEY_HEADER]: 'idem-race' },
+      body: JSON.stringify({ name: 'slow' }),
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    const res2 = await app.request('/api/items', {
+      method: 'POST',
+      headers: { ...baseHeaders, [IDEMPOTENCY_KEY_HEADER]: 'idem-race' },
+      body: JSON.stringify({ name: 'slow' }),
+    });
+    expect(res2.status).toBe(409);
+    expect((await readApiError(res2))._unsafeUnwrap().error.code).toBe('ABORTED');
+    gateResolvers[0]?.();
+    expect((await p1).status).toBe(201);
+
+    attempts.count = 0;
+    const resFail = await app.request('/api/items', {
+      method: 'POST',
+      headers: { ...baseHeaders, [IDEMPOTENCY_KEY_HEADER]: 'idem-retry' },
+      body: JSON.stringify({ name: 'fail-once' }),
+    });
+    expect(resFail.status).toBe(500);
+    const resRetry = await app.request('/api/items', {
+      method: 'POST',
+      headers: { ...baseHeaders, [IDEMPOTENCY_KEY_HEADER]: 'idem-retry' },
+      body: JSON.stringify({ name: 'fail-once' }),
+    });
+    expect(resRetry.status).toBe(201);
+  });
+
+  it('idempotencyStore 未設定時は 503 UNAVAILABLE で fail-closed する', async () => {
+    const { app } = newIdempotentApp({ omitStore: true });
+
+    const res = await app.request('/api/items', {
+      method: 'POST',
+      headers: {
+        ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+        'content-type': 'application/json',
+        [IDEMPOTENCY_KEY_HEADER]: 'idem-no-store',
+      },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(res.status).toBe(503);
+    expect((await readApiError(res))._unsafeUnwrap().error.code).toBe('UNAVAILABLE');
+  });
+
+  it('store.release が失敗したら元のエラーではなく 503 UNAVAILABLE を返す', async () => {
+    const baseStore = createMemoryIdempotencyStore();
+    const app = createKeelApp<Role>({
+      authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
+      idempotencyStore: {
+        ...baseStore,
+        release: () => errAsync(newUnavailableError('ストア障害')),
+      },
+    });
+    const route = createRoute({
+      method: 'post',
+      path: '/api/items',
+      middleware: [requireRole(['admin']), requireIdempotency<Role>()],
+      request: {
+        body: {
+          required: true,
+          content: { 'application/json': { schema: CreateItemSchema } },
+        },
+      },
+      responses: {
+        201: {
+          description: 'Created item',
+          content: { 'application/json': { schema: ItemResponseSchema } },
+        },
+        400: keelErrorResponses[400],
+        401: keelErrorResponses[401],
+        403: keelErrorResponses[403],
+        409: keelErrorResponses[409],
+        503: keelErrorResponses[503],
+      },
+    });
+    app.openapi(route, (c) =>
+      newKeelContext(c).invalidArgument(newInvalidArgumentError('業務エラー')),
+    );
+
+    const res = await app.request('/api/items', {
+      method: 'POST',
+      headers: {
+        ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+        'content-type': 'application/json',
+        [IDEMPOTENCY_KEY_HEADER]: 'idem-release-fail',
+      },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(res.status).toBe(503);
+    expect((await readApiError(res))._unsafeUnwrap().error.code).toBe('UNAVAILABLE');
+  });
+
+  it('同一キー・同一本文で query string が異なる場合は 400 INVALID_ARGUMENT を返し再実行しない', async () => {
+    const { app, getCount } = newIdempotentApp();
+    const headers = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+      [IDEMPOTENCY_KEY_HEADER]: 'idem-query-diff',
+    };
+
+    const first = await app.request('/api/items?mode=a', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(first.status).toBe(201);
+
+    const second = await app.request('/api/items?mode=b', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(second.status).toBe(400);
+    expect((await readApiError(second))._unsafeUnwrap().error.code).toBe('INVALID_ARGUMENT');
+    expect(getCount()).toBe(1);
+  });
+
+  it('POST /__qa/reset は同時実行時に FIFO で直列化される', async () => {
+    const events: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const app = createKeelApp<Role>();
+    mountKeelQaResetRoute(app, {
+      keelEnv: QA_ENV,
+      manifestSchema: ManifestSchema,
+      seedRegistry: defineSeedScenarios({
+        default: () => {
+          events.push('default:start');
+          return ResultAsync.fromSafePromise(
+            new Promise<Manifest>((resolve) => {
+              resolvers.push(() => {
+                events.push('default:end');
+                resolve(defaultManifest);
+              });
+            }),
+          );
+        },
+        empty: () => {
+          events.push('empty:start');
+          return ResultAsync.fromSafePromise(
+            new Promise<Manifest>((resolve) => {
+              events.push('empty:end');
+              resolve(emptyManifest);
+            }),
+          );
+        },
+      }),
+    })._unsafeUnwrap();
+
+    const firstRequest = app.request('/__qa/reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scenario: 'default' }),
+    });
+    const secondRequest = app.request('/__qa/reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ scenario: 'empty' }),
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(events).toEqual(['default:start']);
+    resolvers[0]?.();
+
+    const [firstRes, secondRes] = await Promise.all([firstRequest, secondRequest]);
+    expect(firstRes.status).toBe(200);
+    expect(secondRes.status).toBe(200);
+    expect(events).toEqual(['default:start', 'default:end', 'empty:start', 'empty:end']);
   });
 });

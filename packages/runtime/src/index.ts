@@ -45,6 +45,33 @@ export {
   type HttpErrorResponse,
   type HttpErrorStatus,
 } from './http-error.type.ts';
+export {
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
+  IdempotencyKeySchema,
+  IdempotencyRecordStatusSchema,
+  IdempotencyRequestHashSchema,
+  IdempotencyResponseBodySchema,
+  IdempotencyScopeSchema,
+  IdempotencyStatusCodeSchema,
+  createAsyncMutex,
+  createMemoryIdempotencyStore,
+  createPostgresIdempotencyStore,
+  createUnavailableIdempotencyStore,
+  hashIdempotencyPayload,
+  parseIdempotencyKey,
+  type IdempotencyAcquireOutcome,
+  type IdempotencyCompleteInput,
+  type IdempotencyKey,
+  type IdempotencyKeyInput,
+  type IdempotencyRecordStatus,
+  type IdempotencyRequestHash,
+  type IdempotencyResponseBody,
+  type IdempotencyScope,
+  type IdempotencyStatusCode,
+  type IdempotencyStore,
+  type IdempotencyStoreError,
+} from './idempotency.ts';
 export { parseAllowedKeelEnv, parseKeelEnv } from './keel-env.ts';
 export {
   KEEL_ENV_VALUES,
@@ -158,11 +185,20 @@ export type {
   ScopedUpdateValues,
   TransactionalScopedRepo,
 } from './scoped-repo.type.ts';
-export { escapeLikePattern, keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
+export {
+  escapeLikePattern,
+  keelBaseColumns,
+  keelIdempotencyColumns,
+  parseRecordId,
+  parseRecordVersion,
+} from './table.ts';
 export {
   RecordIdSchema,
   RecordVersionSchema,
   type KeelBaseColumnBuilders,
+  type KeelIdempotencyColumnBuilders,
+  type KeelIdempotencyTable,
+  type KeelIdempotencyTableColumns,
   type KeelTable,
   type KeelTableColumns,
   type RecordId,

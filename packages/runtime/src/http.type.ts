@@ -10,11 +10,13 @@ import type {
   UnauthenticatedError,
 } from './errors.type.ts';
 import type { ApiErrorResponse, HttpErrorStatus } from './http-error.type.ts';
+import type { IdempotencyStore } from './idempotency.type.ts';
 import type { KeelEnv } from './keel-env.type.ts';
 import type { SeedManifest, SeedScenarioRegistry } from './qa-seed.type.ts';
 
 export type KeelHttpVariables<TRole extends string = string> = {
   readonly ctx: AuthContext<TRole> | null | undefined;
+  readonly idempotencyStore: IdempotencyStore;
 };
 
 export type KeelHttpEnv<TRole extends string = string> = {
@@ -83,6 +85,7 @@ export type OpenApiDocumentConfig = Parameters<KeelApp['getOpenAPIDocument']>[0]
 
 export type CreateKeelAppOptions<TRole extends string = string> = {
   readonly authMiddleware?: KeelMiddleware<TRole>;
+  readonly idempotencyStore?: IdempotencyStore;
 };
 
 export type QaAuthMiddlewareOptions<TRole extends string, TRunId extends string = string> = {
