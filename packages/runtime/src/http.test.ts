@@ -1,0 +1,993 @@
+import { createRoute } from '@hono/zod-openapi';
+import type { Context } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import { err, errAsync, ok, type ResultAsync } from 'neverthrow';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
+import { TenantIdSchema, UserIdSchema, type AuthContext } from './auth-context.type.ts';
+import {
+  newFailedPreconditionError,
+  newInternalError,
+  newInvalidArgumentError,
+  newNotFoundError,
+  newPermissionDeniedError,
+  newUnauthenticatedError,
+} from './errors.ts';
+import type { InternalError } from './errors.type.ts';
+import { ApiErrorResponseSchema } from './http-error.type.ts';
+import {
+  createKeelApp,
+  createQaAuthMiddleware,
+  extractOpenApiEndpoints,
+  keelErrorResponses,
+  mountKeelQaResetRoute,
+  newKeelContext,
+  publicRoute,
+  requireRole,
+  unauthenticatedMiddleware,
+} from './http.ts';
+import * as httpSubpath from './http.ts';
+import {
+  KeelQaResetRequestSchema,
+  OpenApiEndpointSchema,
+  type KeelApp,
+  type KeelContext,
+  type KeelHttpEnv,
+  type MountKeelQaResetRouteOptions,
+  type OpenApiEndpoint,
+  type QaAuthMiddlewareOptions,
+} from './http.type.ts';
+import { KeelEnvSchema, type KeelEnv, type KeelEnvValue } from './keel-env.type.ts';
+import { newIntegerQueryParamSchema } from './pagination.ts';
+import { defineSeedScenarios, qaId } from './qa-seed.ts';
+import {
+  CanaryTokenSchema,
+  SeedEntityCountsSchema,
+  SeedEntityRefSchema,
+  SeedEpochSchema,
+  SeedScenarioNameSchema,
+} from './qa-seed.type.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
+
+const RoleSchema = z.enum(['admin', 'viewer']);
+
+type Role = z.infer<typeof RoleSchema>;
+
+const DOC_CONFIG = { openapi: '3.0.0', info: { version: '0.1.0', title: 'keel test api' } };
+
+const readJson = async (response: Response): Promise<unknown> => response.json();
+
+const readApiError = async (response: Response) =>
+  validateZodSchema(ApiErrorResponseSchema, await readJson(response));
+
+const apiError = (
+  code: z.infer<typeof ApiErrorResponseSchema>['error']['code'],
+  message: string,
+  options: {
+    readonly retryable?: boolean;
+    readonly fieldErrors?: readonly { readonly field: string; readonly message: string }[];
+  } = {},
+) =>
+  ok({
+    error: {
+      code,
+      message,
+      fieldErrors: options.fieldErrors ?? [],
+      retryable: options.retryable ?? false,
+    },
+  });
+
+const qaHeaders = (values: {
+  readonly tenant?: string;
+  readonly role?: string;
+  readonly user?: string;
+  readonly cookie?: string;
+}): Record<string, string> =>
+  Object.fromEntries(
+    [
+      ['x-keel-tenant-id', values.tenant],
+      ['x-keel-role', values.role],
+      ['x-keel-user-id', values.user],
+      ['cookie', values.cookie],
+    ].flatMap(([name, value]) =>
+      name !== undefined && value !== undefined ? [[name, value]] : [],
+    ),
+  );
+
+const newSessionApp = (app: KeelApp<Role>): KeelApp<Role> => {
+  app.get('/session', (c) => {
+    const keel = newKeelContext(c);
+    return keel.json({ session: keel.auth }, 200);
+  });
+  return app;
+};
+
+const keelEnv = (value: KeelEnvValue): KeelEnv => KeelEnvSchema.parse(value);
+
+const QA_ENV = keelEnv('qa');
+
+const newQaApp = (runId?: string | null, env: KeelEnv = QA_ENV): KeelApp<Role> =>
+  newSessionApp(
+    createKeelApp<Role>({
+      authMiddleware: createQaAuthMiddleware({
+        keelEnv: env,
+        roleSchema: RoleSchema,
+        ...(runId === undefined ? {} : { runId }),
+      }),
+    }),
+  );
+
+const readSession = async (response: Response) =>
+  validateZodSchema(
+    z.object({
+      session: z
+        .object({ tenantId: TenantIdSchema, userId: UserIdSchema, role: RoleSchema })
+        .nullable(),
+    }),
+    await readJson(response),
+  );
+
+const session = (tenantId: string, userId: string, role: Role) =>
+  ok({
+    session: {
+      tenantId: TenantIdSchema.parse(tenantId),
+      userId: UserIdSchema.parse(userId),
+      role,
+    },
+  });
+
+describe('newKeelContext', () => {
+  const itemRoute = createRoute({
+    method: 'get',
+    path: '/api/items/{id}',
+    middleware: [requireRole<Role>(['admin', 'viewer'])],
+    request: {
+      params: z.object({ id: z.string().min(1) }),
+      query: z.object({
+        limit: newIntegerQueryParamSchema({ min: 1, max: 10, defaultValue: 5 }),
+      }),
+    },
+    responses: {
+      200: {
+        description: 'item',
+        content: {
+          'application/json': {
+            schema: z.object({ id: z.string(), limit: z.number(), tenantId: z.string() }),
+          },
+        },
+      },
+      ...keelErrorResponses,
+    },
+  });
+
+  const newItemApp = (): KeelApp<Role> => {
+    const app = createKeelApp<Role>({
+      authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
+    });
+    app.openapi(itemRoute, (c) => {
+      const keel = newKeelContext(c);
+      expectTypeOf(keel.valid('param')).toEqualTypeOf<{ id: string }>();
+      expectTypeOf(keel.valid('query')).toEqualTypeOf<{ limit: number }>();
+      expectTypeOf(keel.auth).toEqualTypeOf<AuthContext<Role> | null>();
+      const { id } = keel.valid('param');
+      const { limit } = keel.valid('query');
+      return keel.requireAuth().match(
+        (auth) => keel.json({ id, limit, tenantId: auth.tenantId }, 200),
+        (error) => keel.unauthenticated(error),
+      );
+    });
+    return app;
+  };
+
+  it('app.openapi のハンドラで検証済みの入力と認証情報を型付きで扱える', async () => {
+    const response = await newItemApp().request('/api/items/inv-1?limit=3', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await readJson(response)).toEqual({ id: 'inv-1', limit: 3, tenantId: 'tenant-a' });
+  });
+
+  it('クエリの既定値と defaultHook による 400 応答が newKeelContext 経由でも効く', async () => {
+    const app = newItemApp();
+    const defaulted = await app.request('/api/items/inv-1', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+    });
+    const invalid = await app.request('/api/items/inv-1?limit=1e2', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+    });
+
+    expect(await readJson(defaulted)).toEqual({ id: 'inv-1', limit: 5, tenantId: 'tenant-a' });
+    expect(invalid.status).toBe(400);
+    expect(await readApiError(invalid)).toEqual(
+      apiError('INVALID_ARGUMENT', '入力内容を確認してください', {
+        fieldErrors: [{ field: 'limit', message: '整数で指定してください' }],
+      }),
+    );
+  });
+
+  it('KeelContext の型は Hono の Context の req.valid と json をそのまま公開する', () => {
+    expectTypeOf<KeelContext<Role>['auth']>().toEqualTypeOf<AuthContext<Role> | null>();
+    expectTypeOf<KeelHttpEnv<Role>['Variables']['ctx']>().toEqualTypeOf<
+      AuthContext<Role> | null | undefined
+    >();
+  });
+
+  it('認証されていなければ auth は null で requireAuth は Unauthenticated を返す', async () => {
+    const app = createKeelApp<Role>();
+    app.get('/me', (c) => {
+      const keel = newKeelContext(c);
+      expect(keel.auth).toBeNull();
+      expect(keel.requireAuth()).toEqual(err(newUnauthenticatedError('認証が必要です')));
+      return keel.requireAuth().match(
+        (auth) => keel.json(auth, 200),
+        (error) => keel.unauthenticated(error),
+      );
+    });
+
+    const response = await app.request('/me');
+
+    expect(response.status).toBe(401);
+    expect(await readApiError(response)).toEqual(apiError('UNAUTHENTICATED', '認証が必要です'));
+  });
+
+  it.each([
+    [newNotFoundError(), 404, apiError('NOT_FOUND', '対象データが見つかりません')],
+    [
+      newPermissionDeniedError(),
+      403,
+      apiError('PERMISSION_DENIED', 'この操作を行う権限がありません'),
+    ],
+    [
+      newInvalidArgumentError('入力内容を確認してください', [
+        { field: 'name', message: '必須です' },
+      ]),
+      400,
+      apiError('INVALID_ARGUMENT', '入力内容を確認してください', {
+        fieldErrors: [{ field: 'name', message: '必須です' }],
+      }),
+    ],
+    [
+      newInternalError(new Error('SECRET')),
+      500,
+      apiError('INTERNAL', 'サーバーエラーが発生しました'),
+    ],
+  ])(
+    'error は %o を対応する HTTP ステータスの ApiErrorResponse に変換する',
+    async (error, status, body) => {
+      const app = createKeelApp<Role>();
+      app.get('/error', (c) => newKeelContext(c).error(error));
+
+      const response = await app.request('/error');
+
+      expect(response.status).toBe(status);
+      expect(await readApiError(response)).toEqual(body);
+    },
+  );
+
+  it('invalidArgument・internalError は固定のステータスで応答し内部原因を漏らさない', async () => {
+    const app = createKeelApp<Role>();
+    app.get('/invalid', (c) =>
+      newKeelContext(c).invalidArgument(newInvalidArgumentError('不正です')),
+    );
+    app.get('/internal', (c) =>
+      newKeelContext(c).internalError(newInternalError(new Error('SECRET_CAUSE'))),
+    );
+
+    const invalid = await app.request('/invalid');
+    const internal = await app.request('/internal');
+    const internalText = await internal.text();
+
+    expect(invalid.status).toBe(400);
+    expect(await readApiError(invalid)).toEqual(apiError('INVALID_ARGUMENT', '不正です'));
+    expect(internal.status).toBe(500);
+    expect(internalText).not.toContain('SECRET_CAUSE');
+    expect(validateZodSchema(ApiErrorResponseSchema, JSON.parse(internalText))).toEqual(
+      apiError('INTERNAL', 'サーバーエラーが発生しました'),
+    );
+  });
+
+  it('rawText はリクエスト本文を ResultAsync で返す', async () => {
+    const app = createKeelApp<Role>();
+    app.post('/echo', async (c) => {
+      const keel = newKeelContext(c);
+      return (await keel.rawText()).match(
+        (text) => keel.json({ text }, 200),
+        (error) => keel.invalidArgument(error),
+      );
+    });
+
+    const response = await app.request('/echo', { method: 'POST', body: 'hello keel' });
+
+    expect(await readJson(response)).toEqual({ text: 'hello keel' });
+  });
+});
+
+describe('createKeelApp', () => {
+  it('defaultHook は Zod の検証エラーを fieldErrors 付きの 400 に変換する', async () => {
+    const app = createKeelApp<Role>();
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/search',
+        middleware: [publicRoute<Role>()],
+        request: { query: z.object({ q: z.string().min(2, '2文字以上で指定してください') }) },
+        responses: {
+          200: {
+            description: 'search',
+            content: { 'application/json': { schema: z.object({ q: z.string() }) } },
+          },
+          ...keelErrorResponses,
+        },
+      }),
+      (c) => newKeelContext(c).json(newKeelContext(c).valid('query'), 200),
+    );
+
+    const response = await app.request('/api/search?q=a');
+
+    expect(response.status).toBe(400);
+    expect(await readApiError(response)).toEqual(
+      apiError('INVALID_ARGUMENT', '入力内容を確認してください', {
+        fieldErrors: [{ field: 'q', message: '2文字以上で指定してください' }],
+      }),
+    );
+  });
+
+  it('onError は status 400 の HTTPException を InvalidArgument に変換する', async () => {
+    const app = createKeelApp<Role>();
+    app.get('/broken-body', () => {
+      throw new HTTPException(400, { message: 'Malformed JSON in request body' });
+    });
+
+    const response = await app.request('/broken-body');
+
+    expect(response.status).toBe(400);
+    expect(await readApiError(response)).toEqual(
+      apiError('INVALID_ARGUMENT', 'リクエスト形式が不正です'),
+    );
+  });
+
+  it('onError はそれ以外の例外を内部原因を隠した 500 に変換する', async () => {
+    const app = createKeelApp<Role>();
+    app.get('/crash', () => {
+      throw new Error('SECRET_STACK');
+    });
+    app.get('/forbidden', () => {
+      throw new HTTPException(403, { message: 'SECRET_FORBIDDEN' });
+    });
+
+    const crash = await app.request('/crash');
+    const forbidden = await app.request('/forbidden');
+    const crashText = await crash.text();
+
+    expect(crash.status).toBe(500);
+    expect(crashText).not.toContain('SECRET_STACK');
+    expect(validateZodSchema(ApiErrorResponseSchema, JSON.parse(crashText))).toEqual(
+      apiError('INTERNAL', 'サーバーエラーが発生しました'),
+    );
+    expect(forbidden.status).toBe(500);
+    expect(await readApiError(forbidden)).toEqual(
+      apiError('INTERNAL', 'サーバーエラーが発生しました'),
+    );
+  });
+
+  it('notFound は未定義のパスを NotFound の 404 に変換する', async () => {
+    const response = await createKeelApp<Role>().request('/missing');
+
+    expect(response.status).toBe(404);
+    expect(await readApiError(response)).toEqual(
+      apiError('NOT_FOUND', '対象データが見つかりません'),
+    );
+  });
+
+  it('認証ミドルウェアが ctx を設定しなくても ctx は null で初期化される', async () => {
+    const app = createKeelApp<Role>({
+      authMiddleware: async (_c, next) => {
+        await next();
+      },
+    });
+    app.get('/ctx', (c) => c.json({ isNull: c.get('ctx') === null }, 200));
+
+    expect(await readJson(await app.request('/ctx'))).toEqual({ isNull: true });
+  });
+
+  it('authMiddleware を省略すると QA ヘッダを無視して未認証として扱う', async () => {
+    const response = await newSessionApp(createKeelApp<Role>()).request('/session', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+    });
+
+    expect(await readSession(response)).toEqual(ok({ session: null }));
+  });
+});
+
+describe('publicRoute / requireRole / unauthenticatedMiddleware', () => {
+  const newGuardedApp = (): KeelApp<Role> => {
+    const app = createKeelApp<Role>({
+      authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
+    });
+    app.get('/public', publicRoute<Role>(), (c) => c.json({ ok: true }, 200));
+    app.get('/admin', requireRole<Role>(['admin']), (c) => c.json({ ok: true }, 200));
+    return app;
+  };
+
+  it('publicRoute は認証なしでも次のハンドラへ進む', async () => {
+    const response = await newGuardedApp().request('/public');
+
+    expect(response.status).toBe(200);
+    expect(await readJson(response)).toEqual({ ok: true });
+  });
+
+  it('requireRole は未認証なら 401 を返す', async () => {
+    const response = await newGuardedApp().request('/admin');
+
+    expect(response.status).toBe(401);
+    expect(await readApiError(response)).toEqual(apiError('UNAUTHENTICATED', '認証が必要です'));
+  });
+
+  it('requireRole は許可されていないロールなら 403 を返す', async () => {
+    const response = await newGuardedApp().request('/admin', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+    });
+
+    expect(response.status).toBe(403);
+    expect(await readApiError(response)).toEqual(
+      apiError('PERMISSION_DENIED', 'この操作を行う権限がありません'),
+    );
+  });
+
+  it('requireRole は許可されたロールなら次のハンドラへ進む', async () => {
+    const response = await newGuardedApp().request('/admin', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await readJson(response)).toEqual({ ok: true });
+  });
+
+  it('requireRole は上流が ctx を初期化しなくても fail-closed で 401 を返す', async () => {
+    const app = createKeelApp<Role>();
+    app.get('/raw', async (c, next) => {
+      c.set('ctx', undefined);
+      await next();
+    });
+    app.get('/raw', requireRole<Role>(['admin']), (c) => c.json({ ok: true }, 200));
+
+    expect((await app.request('/raw')).status).toBe(401);
+  });
+
+  it('unauthenticatedMiddleware は先に設定された ctx も null に戻す', async () => {
+    const app = newSessionApp(
+      createKeelApp<Role>({
+        authMiddleware: async (c, next) => {
+          c.set('ctx', {
+            tenantId: TenantIdSchema.parse('tenant-a'),
+            userId: UserIdSchema.parse('user-1'),
+            role: 'admin',
+          });
+          await unauthenticatedMiddleware(c, next);
+        },
+      }),
+    );
+
+    expect(await readSession(await app.request('/session'))).toEqual(ok({ session: null }));
+  });
+
+  it('unauthenticatedMiddleware は任意のロール型の authMiddleware として渡せる', () => {
+    expectTypeOf(createKeelApp<Role>({ authMiddleware: unauthenticatedMiddleware })).toEqualTypeOf<
+      KeelApp<Role>
+    >();
+  });
+});
+
+describe('createQaAuthMiddleware', () => {
+  it('ヘッダも Cookie もなければ未認証として扱う', async () => {
+    expect(await readSession(await newQaApp().request('/session'))).toEqual(ok({ session: null }));
+  });
+
+  it.each([
+    ['テナントだけ', { tenant: 'tenant-a' }],
+    ['ロールだけ', { role: 'admin' }],
+    ['ユーザーだけ', { user: 'user-1' }],
+  ])('%s のヘッダは未認証として扱う', async (_label, headers) => {
+    const response = await newQaApp().request('/session', { headers: qaHeaders(headers) });
+
+    expect(await readSession(response)).toEqual(ok({ session: null }));
+  });
+
+  it('未定義のロールは他のロールへフォールバックせず未認証として扱う', async () => {
+    const response = await newQaApp().request('/session', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'owner' }),
+    });
+
+    expect(await readSession(response)).toEqual(ok({ session: null }));
+  });
+
+  it('ヘッダと Cookie の値が矛盾していれば未認証として扱う', async () => {
+    const response = await newQaApp().request('/session', {
+      headers: qaHeaders({
+        tenant: 'tenant-a',
+        role: 'admin',
+        cookie: 'keel_qa_tenant=tenant-b; keel_qa_role=admin',
+      }),
+    });
+
+    expect(await readSession(response)).toEqual(ok({ session: null }));
+  });
+
+  it('同名 Cookie の重複は未認証として扱う', async () => {
+    const response = await newQaApp().request('/session', {
+      headers: qaHeaders({
+        cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=admin; keel_qa_tenant=tenant-b',
+      }),
+    });
+
+    expect(await readSession(response)).toEqual(ok({ session: null }));
+  });
+
+  it('カンマで連結された重複ヘッダは未認証として扱う', async () => {
+    const response = await newQaApp().request('/session', {
+      headers: qaHeaders({ tenant: 'tenant-a, tenant-b', role: 'admin' }),
+    });
+
+    expect(await readSession(response)).toEqual(ok({ session: null }));
+  });
+
+  it('URI エンコードが不正な Cookie は未認証として扱う', async () => {
+    const response = await newQaApp().request('/session', {
+      headers: qaHeaders({ cookie: 'keel_qa_tenant=%E0%A4%A; keel_qa_role=admin' }),
+    });
+
+    expect(await readSession(response)).toEqual(ok({ session: null }));
+  });
+
+  it('空白だけの値は未指定として扱う', async () => {
+    const response = await newQaApp().request('/session', {
+      headers: qaHeaders({ tenant: '   ', role: 'admin', cookie: 'keel_qa_tenant=%20' }),
+    });
+
+    expect(await readSession(response)).toEqual(ok({ session: null }));
+  });
+
+  it('Cookie だけでも認証でき、ユーザー ID を省略するとロールとテナントから導出する', async () => {
+    const response = await newQaApp().request('/session', {
+      headers: qaHeaders({ cookie: 'keel_qa_tenant=tenant-b; keel_qa_role=viewer' }),
+    });
+
+    expect(await readSession(response)).toEqual(
+      session('tenant-b', 'user-viewer-tenant-b', 'viewer'),
+    );
+  });
+
+  it('明示されたユーザー ID を使い、ヘッダと Cookie が一致していれば受け入れる', async () => {
+    const response = await newQaApp().request('/session', {
+      headers: qaHeaders({
+        tenant: 'tenant-a',
+        role: 'admin',
+        user: 'user-42',
+        cookie: 'keel_qa_tenant=tenant-a; keel_qa_user=user-42',
+      }),
+    });
+
+    expect(await readSession(response)).toEqual(session('tenant-a', 'user-42', 'admin'));
+  });
+
+  it('runId を指定すると x-keel-qa-run-id レスポンスヘッダを付ける', async () => {
+    const withRunId = await newQaApp('qr_2026_test').request('/session');
+    const withNull = await newQaApp(null).request('/session');
+    const withoutRunId = await newQaApp().request('/session');
+
+    expect(withRunId.headers.get('x-keel-qa-run-id')).toBe('qr_2026_test');
+    expect(withNull.headers.get('x-keel-qa-run-id')).toBeNull();
+    expect(withoutRunId.headers.get('x-keel-qa-run-id')).toBeNull();
+  });
+
+  it.each(['local', 'qa', 'fuzz'] as const)(
+    'keelEnv が %s のときは QA ヘッダで認証できる',
+    async (envValue) => {
+      const response = await newQaApp(undefined, keelEnv(envValue)).request('/session', {
+        headers: qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      });
+
+      expect(await readSession(response)).toEqual(
+        session('tenant-a', 'user-admin-tenant-a', 'admin'),
+      );
+    },
+  );
+
+  it.each(['staging', 'production'] as const)(
+    'keelEnv が %s のときは QA ヘッダ・Cookie・runId を無効化して未認証として扱う',
+    async (envValue) => {
+      const response = await newQaApp('qr_blocked', keelEnv(envValue)).request('/session', {
+        headers: qaHeaders({
+          tenant: 'tenant-a',
+          role: 'admin',
+          user: 'user-1',
+          cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=admin; keel_qa_user=user-1',
+        }),
+      });
+
+      expect(await readSession(response)).toEqual(ok({ session: null }));
+      expect(response.headers.get('x-keel-qa-run-id')).toBeNull();
+    },
+  );
+
+  it('QaAuthMiddlewareOptions の keelEnv は必須の KeelEnv 型である', () => {
+    expectTypeOf<QaAuthMiddlewareOptions<Role>['keelEnv']>().toEqualTypeOf<KeelEnv>();
+  });
+});
+
+const SeedTenantTestSchema = z
+  .object({
+    tenantId: TenantIdSchema,
+    canary: CanaryTokenSchema,
+    users: z.object({ admin: UserIdSchema, viewer: UserIdSchema }).readonly(),
+  })
+  .readonly();
+
+const SeedInvoicesTestSchema = z
+  .object({ invoices: z.record(z.string(), SeedEntityRefSchema).readonly() })
+  .readonly();
+
+const SeedCountsTestSchema = z.object({ invoices: SeedEntityCountsSchema }).readonly();
+
+const ManifestSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    scenario: SeedScenarioNameSchema,
+    epoch: SeedEpochSchema,
+    tenants: z
+      .object({ 'tenant-a': SeedTenantTestSchema, 'tenant-b': SeedTenantTestSchema })
+      .readonly(),
+    entities: z
+      .object({ 'tenant-a': SeedInvoicesTestSchema, 'tenant-b': SeedInvoicesTestSchema })
+      .readonly(),
+    counts: z
+      .object({ 'tenant-a': SeedCountsTestSchema, 'tenant-b': SeedCountsTestSchema })
+      .readonly(),
+  })
+  .readonly();
+
+type Manifest = z.infer<typeof ManifestSchema>;
+
+const CANARY_A = 'cnrya1x9q3';
+const CANARY_B = 'cnryb7f4k2';
+
+const invoice = (
+  tenantKey: 'tenant-a' | 'tenant-b',
+  index: number,
+  state: 'active' | 'softDeleted',
+  version: number,
+  label: string,
+) => ({ id: qaId(tenantKey, 'invoice', index), state, version, label });
+
+const tenant = (tenantKey: 'tenant-a' | 'tenant-b', canary: string) => ({
+  tenantId: tenantKey,
+  canary,
+  users: { admin: `user-admin-${tenantKey}`, viewer: `user-viewer-${tenantKey}` },
+});
+
+const defaultManifest: Manifest = ManifestSchema.parse({
+  schemaVersion: 1,
+  scenario: 'default',
+  epoch: '2026-01-01T09:00:00+09:00',
+  tenants: { 'tenant-a': tenant('tenant-a', CANARY_A), 'tenant-b': tenant('tenant-b', CANARY_B) },
+  entities: {
+    'tenant-a': {
+      invoices: {
+        first: invoice('tenant-a', 1, 'active', 1, '請求書 A-001'),
+        edited: invoice('tenant-a', 2, 'active', 2, '請求書 A-002 (更新済み)'),
+        removed: invoice('tenant-a', 3, 'softDeleted', 2, '請求書 A-003 (削除済み)'),
+        marker: invoice('tenant-a', 4, 'active', 1, `A社 ${CANARY_A}`),
+      },
+    },
+    'tenant-b': {
+      invoices: {
+        first: invoice('tenant-b', 1, 'active', 1, '請求書 B-001'),
+        marker: invoice('tenant-b', 2, 'active', 1, `B社 ${CANARY_B}`),
+        removed: invoice('tenant-b', 3, 'softDeleted', 2, '請求書 B-003 (削除済み)'),
+      },
+    },
+  },
+  counts: {
+    'tenant-a': { invoices: { active: 23, softDeleted: 1 } },
+    'tenant-b': { invoices: { active: 3, softDeleted: 1 } },
+  },
+});
+
+const emptyManifest: Manifest = ManifestSchema.parse({
+  ...defaultManifest,
+  scenario: 'empty',
+  entities: { 'tenant-a': { invoices: {} }, 'tenant-b': { invoices: {} } },
+  counts: {
+    'tenant-a': { invoices: { active: 0, softDeleted: 0 } },
+    'tenant-b': { invoices: { active: 0, softDeleted: 0 } },
+  },
+});
+
+const seedRegistry = defineSeedScenarios({
+  default: () => defaultManifest,
+  empty: () => emptyManifest,
+});
+
+const UNKNOWN_SCENARIO =
+  'シナリオ名が不正です。登録済みのシナリオ (default / empty) から指定してください';
+
+describe('mountKeelQaResetRoute', () => {
+  const newResetApp = (): KeelApp<Role> => {
+    const app = newQaApp('qr_reset');
+    return mountKeelQaResetRoute(app, {
+      keelEnv: QA_ENV,
+      manifestSchema: ManifestSchema,
+      seedRegistry,
+    })._unsafeUnwrap();
+  };
+
+  const postReset = (app: KeelApp<Role>, body?: string) =>
+    app.request('/__qa/reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      ...(body === undefined ? {} : { body }),
+    });
+
+  it('本文が空なら default シナリオでリセットしマニフェストを 200 で返す', async () => {
+    const response = await postReset(newResetApp());
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-keel-qa-run-id')).toBe('qr_reset');
+    expect(validateZodSchema(ManifestSchema, await readJson(response))).toEqual(
+      ok(defaultManifest),
+    );
+  });
+
+  it('指定したシナリオでリセットする', async () => {
+    const response = await postReset(newResetApp(), JSON.stringify({ scenario: 'empty' }));
+
+    expect(response.status).toBe(200);
+    expect(validateZodSchema(ManifestSchema, await readJson(response))).toEqual(ok(emptyManifest));
+  });
+
+  it('JSON として不正な本文は 400 を返す', async () => {
+    const response = await postReset(newResetApp(), '{bad');
+
+    expect(response.status).toBe(400);
+    expect(await readApiError(response)).toEqual(
+      apiError('INVALID_ARGUMENT', 'JSON 形式が不正です'),
+    );
+  });
+
+  it('未知のキーを含む本文は 400 を返す', async () => {
+    const response = await postReset(
+      newResetApp(),
+      JSON.stringify({ scenario: 'default', extra: 1 }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await readApiError(response)).toEqual(
+      ok(expect.objectContaining({ error: expect.objectContaining({ code: 'INVALID_ARGUMENT' }) })),
+    );
+  });
+
+  it('未登録のシナリオは 400 を返す', async () => {
+    const response = await postReset(newResetApp(), JSON.stringify({ scenario: 'missing' }));
+
+    expect(response.status).toBe(400);
+    expect(await readApiError(response)).toEqual(
+      apiError('INVALID_ARGUMENT', UNKNOWN_SCENARIO, {
+        fieldErrors: [{ field: 'scenario', message: UNKNOWN_SCENARIO }],
+      }),
+    );
+  });
+
+  it('シードの内部エラーは原因を漏らさず 500 を返す', async () => {
+    const app = createKeelApp<Role>();
+    mountKeelQaResetRoute(app, {
+      keelEnv: QA_ENV,
+      manifestSchema: ManifestSchema,
+      seedRegistry: defineSeedScenarios({
+        default: (): ResultAsync<Manifest, InternalError> =>
+          errAsync(newInternalError(new Error('SECRET_QA_DB_FAILURE'))),
+      }),
+    })._unsafeUnwrap();
+
+    const response = await postReset(app);
+    const text = await response.text();
+
+    expect(response.status).toBe(500);
+    expect(text).not.toContain('SECRET_QA_DB_FAILURE');
+    expect(validateZodSchema(ApiErrorResponseSchema, JSON.parse(text))).toEqual(
+      apiError('INTERNAL', 'サーバーエラーが発生しました'),
+    );
+  });
+
+  it('requestSchema を渡すと既定シナリオや受け付ける本文を差し替えられる', async () => {
+    const app = createKeelApp<Role>();
+    mountKeelQaResetRoute(app, {
+      keelEnv: QA_ENV,
+      manifestSchema: ManifestSchema,
+      seedRegistry,
+      requestSchema: z.object({
+        scenario: z.string().default('empty'),
+        seed: z.number().optional(),
+      }),
+    })._unsafeUnwrap();
+
+    const empty = await postReset(app);
+    const withExtra = await postReset(app, JSON.stringify({ scenario: 'default', seed: 1 }));
+
+    expect(validateZodSchema(ManifestSchema, await readJson(empty))).toEqual(ok(emptyManifest));
+    expect(validateZodSchema(ManifestSchema, await readJson(withExtra))).toEqual(
+      ok(defaultManifest),
+    );
+  });
+
+  it.each(['staging', 'production'] as const)(
+    'keelEnv が %s のときは FailedPrecondition を返しルートを登録しない',
+    async (envValue) => {
+      const app = createKeelApp<Role>();
+      const mounted = mountKeelQaResetRoute(app, {
+        keelEnv: keelEnv(envValue),
+        manifestSchema: ManifestSchema,
+        seedRegistry,
+      });
+
+      expect(mounted).toEqual(
+        err(
+          newFailedPreconditionError(
+            '/__qa/reset は KEEL_ENV が local / qa / fuzz のときだけ登録できます',
+          ),
+        ),
+      );
+      expect((await postReset(app)).status).toBe(404);
+    },
+  );
+
+  it('MountKeelQaResetRouteOptions の keelEnv は必須の KeelEnv 型である', () => {
+    expectTypeOf<
+      MountKeelQaResetRouteOptions<'default' | 'empty', Manifest>['keelEnv']
+    >().toEqualTypeOf<KeelEnv>();
+  });
+});
+
+describe('@keel/runtime/http サブパス', () => {
+  it('http.type.ts のスキーマと型を http.ts から再公開する', () => {
+    expect(httpSubpath.OpenApiEndpointSchema).toBe(OpenApiEndpointSchema);
+    expect(httpSubpath.KeelQaResetRequestSchema).toBe(KeelQaResetRequestSchema);
+    expectTypeOf<httpSubpath.KeelContext<Role>>().toEqualTypeOf<KeelContext<Role>>();
+    expectTypeOf<httpSubpath.KeelApp<Role>>().toEqualTypeOf<KeelApp<Role>>();
+  });
+
+  it('KeelQaResetRequestSchema は scenario を既定で default にし未知のキーを拒否する', () => {
+    expect(validateZodSchema(KeelQaResetRequestSchema, {})).toEqual(ok({ scenario: 'default' }));
+    expect(
+      validateZodSchema(KeelQaResetRequestSchema, { scenario: 'default', extra: 1 }).mapErr(
+        (error) => error.kind,
+      ),
+    ).toEqual(err('InvalidArgument'));
+  });
+});
+
+describe('keelErrorResponses', () => {
+  it('400・401・403・404・409・500・503 の ApiErrorResponse を定義する', () => {
+    expect(Object.keys(keelErrorResponses)).toEqual([
+      '400',
+      '401',
+      '403',
+      '404',
+      '409',
+      '500',
+      '503',
+    ]);
+    expect(
+      Object.values(keelErrorResponses).map(
+        (response) => response.content['application/json'].schema,
+      ),
+    ).toEqual(Array.from({ length: 7 }, () => ApiErrorResponseSchema));
+  });
+});
+
+describe('extractOpenApiEndpoints', () => {
+  const okResponse = {
+    200: {
+      description: 'ok',
+      content: { 'application/json': { schema: z.object({ ok: z.boolean() }) } },
+    },
+    ...keelErrorResponses,
+  };
+
+  const newDocumentedApp = (): KeelApp<Role> => {
+    const app = createKeelApp<Role>();
+    const okHandler = (c: Context<KeelHttpEnv<Role>>) => c.json({ ok: true }, 200);
+    app.openapi(
+      createRoute({ method: 'post', path: '/api/invoices', responses: okResponse }),
+      okHandler,
+    );
+    app.openapi(
+      createRoute({ method: 'get', path: '/api/invoices/{id}', responses: okResponse }),
+      okHandler,
+    );
+    app.openapi(
+      createRoute({ method: 'get', path: '/api/invoices', responses: okResponse }),
+      okHandler,
+    );
+    app.openapi(
+      createRoute({ method: 'delete', path: '/api/invoices/{id}', responses: okResponse }),
+      okHandler,
+    );
+    app.openapi(
+      createRoute({ method: 'patch', path: '/api/invoices/{id}', responses: okResponse }),
+      okHandler,
+    );
+    app.openapi(
+      createRoute({ method: 'put', path: '/api/clients/{id}', responses: okResponse }),
+      okHandler,
+    );
+    app.openapi(
+      createRoute({ method: 'options', path: '/api/clients', responses: okResponse }),
+      okHandler,
+    );
+    app.openapi(
+      createRoute({ method: 'head', path: '/api/clients', responses: okResponse }),
+      okHandler,
+    );
+    app.openapi(
+      createRoute({ method: 'trace', path: '/api/clients', responses: okResponse }),
+      okHandler,
+    );
+    app.get('/plain', (c) => c.json({ ok: true }, 200));
+    mountKeelQaResetRoute(app, {
+      keelEnv: QA_ENV,
+      manifestSchema: ManifestSchema,
+      seedRegistry,
+    })._unsafeUnwrap();
+    return app;
+  };
+
+  it('全 HTTP メソッドの OpenAPI 操作を大文字化し path → method の順で決定的に並べる', () => {
+    const expected: readonly (readonly [OpenApiEndpoint['method'], string])[] = [
+      ['POST', '/__qa/reset'],
+      ['HEAD', '/api/clients'],
+      ['OPTIONS', '/api/clients'],
+      ['TRACE', '/api/clients'],
+      ['PUT', '/api/clients/{id}'],
+      ['GET', '/api/invoices'],
+      ['POST', '/api/invoices'],
+      ['DELETE', '/api/invoices/{id}'],
+      ['GET', '/api/invoices/{id}'],
+      ['PATCH', '/api/invoices/{id}'],
+    ];
+
+    expect(
+      extractOpenApiEndpoints(newDocumentedApp(), DOC_CONFIG).map((endpoints) =>
+        endpoints.map((endpoint) => [endpoint.method, endpoint.path]),
+      ),
+    ).toEqual(ok(expected));
+  });
+
+  it('OpenAPI ルートがなければ空配列を返す', () => {
+    const app = createKeelApp<Role>();
+    app.get('/plain', (c) => c.json({ ok: true }, 200));
+
+    expect(extractOpenApiEndpoints(app, DOC_CONFIG)).toEqual(ok([]));
+  });
+
+  it('OpenAPI ドキュメントの生成に失敗したら InternalError を返す', () => {
+    const app = createKeelApp<Role>();
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/broken',
+        responses: {
+          200: {
+            description: 'broken',
+            content: { 'application/json': { schema: z.object({ run: z.function() }) } },
+          },
+        },
+      }),
+      (c) => c.json({ run: {} }, 200),
+    );
+
+    expect(extractOpenApiEndpoints(app, DOC_CONFIG).mapErr((error) => error.kind)).toEqual(
+      err('Internal'),
+    );
+  });
+});
