@@ -1,4 +1,4 @@
-import { type InvalidArgumentError, validate } from '@keel/runtime';
+import { type InvalidArgumentError, validateZodSchema } from '@keel/runtime';
 import { Result } from 'neverthrow';
 import { z } from 'zod';
 import {
@@ -72,20 +72,22 @@ export const newRuleViolationMessage = (text: string): RuleViolationMessage =>
   RuleViolationMessageSchema.parse(text);
 
 export const parseRequestUrl = (input: unknown): Result<RequestUrl, InvalidArgumentError> =>
-  validate(RequestUrlSchema, input);
+  validateZodSchema(RequestUrlSchema, input);
 
 export const parseOpenApiPathTemplate = (
   input: unknown,
-): Result<OpenApiPathTemplate, InvalidArgumentError> => validate(OpenApiPathTemplateSchema, input);
+): Result<OpenApiPathTemplate, InvalidArgumentError> =>
+  validateZodSchema(OpenApiPathTemplateSchema, input);
 
 export const parseExpectedResponseRule = (
   input: unknown,
 ): Result<ExpectedResponseRule, InvalidArgumentError> =>
-  validate(ExpectedResponseRuleSchema, input);
+  validateZodSchema(ExpectedResponseRuleSchema, input);
 
 export const parseObservedResponse = (
   input: unknown,
-): Result<ObservedResponse, InvalidArgumentError> => validate(ObservedResponseSchema, input);
+): Result<ObservedResponse, InvalidArgumentError> =>
+  validateZodSchema(ObservedResponseSchema, input);
 
 const describeUnknownPageError = (error: unknown): string => {
   const asString = z.string().safeParse(error);

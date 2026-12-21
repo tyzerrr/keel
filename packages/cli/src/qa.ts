@@ -13,7 +13,7 @@ import { createServer } from 'node:net';
 import { constants } from 'node:os';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { type InternalError, newInternalError, validate } from '@keel/runtime';
+import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
 import { KeelProjectConfigSchema, type Port, PortSchema } from './featuremap.type.ts';
@@ -169,7 +169,7 @@ const parseJsonText = Result.fromThrowable(
 
 const readRunIdFromBody = (text: string): string | null =>
   parseJsonText(text)
-    .andThen((raw) => validate(HealthBodySchema, raw))
+    .andThen((raw) => validateZodSchema(HealthBodySchema, raw))
     .match(
       (body) => body.runId,
       () => null,
@@ -221,7 +221,7 @@ const defaultSpawnDaemon = (params: QaDaemonParams): Result<QaDaemonHandle, Inte
         exitCode = newExitCode(SPAWN_FAILURE_EXIT_CODE);
       });
       child.unref();
-      return validate(ProcessIdSchema, child.pid)
+      return validateZodSchema(ProcessIdSchema, child.pid)
         .mapErr(newInternalError)
         .map(
           (pid): QaDaemonHandle => ({
@@ -366,7 +366,9 @@ const readQaConfig = (
         .andThen((text) => parseJsonText(text).mapErr(describeCause))
     : ok({});
   return raw
-    .andThen((value) => validate(KeelProjectConfigSchema, value).mapErr((error) => error.message))
+    .andThen((value) =>
+      validateZodSchema(KeelProjectConfigSchema, value).mapErr((error) => error.message),
+    )
     .mapErr(configFailure)
     .andThen((config) =>
       (config.qa?.backend ?? 'docker') === 'nix'
@@ -378,8 +380,8 @@ const readQaConfig = (
             ),
           )
         : Result.combine([
-            validate(PortSchema, config.qa?.apiPort ?? DEFAULT_API_PORT),
-            validate(PortSchema, config.qa?.webPort ?? DEFAULT_WEB_PORT),
+            validateZodSchema(PortSchema, config.qa?.apiPort ?? DEFAULT_API_PORT),
+            validateZodSchema(PortSchema, config.qa?.webPort ?? DEFAULT_WEB_PORT),
           ])
             .mapErr((error) => configFailure(error.message))
             .andThen(([apiPort, webPort]) =>
@@ -454,7 +456,7 @@ const resolveE2eEntryUrl = (cwd: DirectoryPath, phase: QaPhaseName): Result<stri
         .andThen(parseJsonText)
         .mapErr((cause) => unresolved(`package.json を読めません: ${describeCause(cause)}`))
         .andThen((raw) =>
-          validate(KeelE2ePackageManifestSchema, raw).mapErr((error) =>
+          validateZodSchema(KeelE2ePackageManifestSchema, raw).mapErr((error) =>
             unresolved(`package.json が不正です: ${error.message}`),
           ),
         )
@@ -506,7 +508,7 @@ export const parseQaUsageErrorReport = (params: {
   readonly runId: QaRunId;
   readonly message: string;
 }): Result<QaRunReport, InternalError> =>
-  validate(QaRunReportSchema, {
+  validateZodSchema(QaRunReportSchema, {
     schema: 'keel.qa.run/v1',
     command: 'keel qa run',
     ok: false,
@@ -593,7 +595,7 @@ export const runQa = (
       envArgs.length === 0
         ? { command: params.command, args: params.args }
         : { command: 'env', args: [...envArgs, params.command, ...params.args] };
-    return validate(ExecParamsSchema, {
+    return validateZodSchema(ExecParamsSchema, {
       name: params.name,
       command: invocation.command,
       args: invocation.args,
@@ -844,9 +846,9 @@ export const runQa = (
     env: Readonly<Record<string, string>>,
   ): Result<QaDaemonParams, QaFailure> => {
     const logPath = logPathFor(name);
-    return validate(QaFilePathSchema, logPath)
+    return validateZodSchema(QaFilePathSchema, logPath)
       .andThen((path) =>
-        validate(ExecParamsSchema, { name, command, args: commandArgs, cwd: cwdOf() }).map(
+        validateZodSchema(ExecParamsSchema, { name, command, args: commandArgs, cwd: cwdOf() }).map(
           (exec) => ({
             name,
             command: exec.command,
@@ -921,7 +923,7 @@ export const runQa = (
     { readonly ready: boolean; readonly mismatch: string | null; readonly detail: string },
     never
   > =>
-    validate(QaUrlSchema, url)
+    validateZodSchema(QaUrlSchema, url)
       .mapErr(newInternalError)
       .asyncAndThen(deps.probeHealth)
       .map((health) => ({
@@ -1265,7 +1267,7 @@ export const runQa = (
             },
       teardown: { ok: teardownOk },
     };
-    return validate(QaRunReportSchema, report).mapErr(newInternalError);
+    return validateZodSchema(QaRunReportSchema, report).mapErr(newInternalError);
   };
 
   return runMainPhases(0)

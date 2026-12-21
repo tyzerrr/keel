@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { validate } from '@keel/runtime';
+import { validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import {
   ErrnoLikeSchema,
@@ -174,7 +174,7 @@ const blankToNull = (value: string | undefined): string | null =>
   value === undefined || value.trim().length === 0 ? null : value.trim();
 
 export const validateQaRunArgs = (raw: QaRunOptionsInput): Result<QaRunArgs, QaFailure> =>
-  validate(QaRunOptionsSchema, raw)
+  validateZodSchema(QaRunOptionsSchema, raw)
     .mapErr((error) => usageFailure('invalid_options', error.message))
     .andThen((options) => {
       const qaSha = blankToNull(options.qaSha)?.toLowerCase() ?? null;
@@ -205,8 +205,8 @@ export const validateQaRunArgs = (raw: QaRunOptionsInput): Result<QaRunArgs, QaF
           ),
         );
       }
-      return validate(QaRunArgsSchema, { cwd: options.cwd, qaSha, spec, grep }).mapErr((error) =>
-        usageFailure('invalid_options', error.message),
+      return validateZodSchema(QaRunArgsSchema, { cwd: options.cwd, qaSha, spec, grep }).mapErr(
+        (error) => usageFailure('invalid_options', error.message),
       );
     });
 
@@ -288,7 +288,9 @@ const readLockFile = (path: string): Result<QaLockFile, 'missing' | 'corrupt'> =
     .andThen((text) =>
       parseJsonValue(text)
         .mapErr((): 'corrupt' => 'corrupt')
-        .andThen((raw) => validate(QaLockFileSchema, raw).mapErr((): 'corrupt' => 'corrupt')),
+        .andThen((raw) =>
+          validateZodSchema(QaLockFileSchema, raw).mapErr((): 'corrupt' => 'corrupt'),
+        ),
     );
 
 const serializeLock = (lock: QaLockFile): string => `${JSON.stringify(lock, null, 2)}\n`;
@@ -416,7 +418,7 @@ const runGit = (
   cwd: DirectoryPath,
   args: readonly string[],
 ): ResultAsync<CheckResult, QaFailure> =>
-  validate(ExecParamsSchema, {
+  validateZodSchema(ExecParamsSchema, {
     name: 'git',
     command: 'git',
     args: [...GIT_ISOLATION_ARGS, ...args],
@@ -598,7 +600,7 @@ const parseProtectedPackageJson = (text: string | null): ReadonlyMap<string, unk
     return null;
   }
   return parseJsonValue(text)
-    .andThen((raw) => validate(PackageJsonProtectedSourceSchema, raw))
+    .andThen((raw) => validateZodSchema(PackageJsonProtectedSourceSchema, raw))
     .match(newProtectedPackageView, () => null);
 };
 
@@ -663,7 +665,7 @@ export const verifyQaShaGuards = (
 const flattenSuites = (suites: readonly unknown[]): Result<readonly PlaywrightSpec[], string> =>
   Result.combine(
     suites.map((raw) =>
-      validate(PlaywrightSuiteSchema, raw)
+      validateZodSchema(PlaywrightSuiteSchema, raw)
         .mapErr((error) => error.message)
         .andThen((suite) =>
           flattenSuites(suite.suites).map((nested) => [...suite.specs, ...nested]),
@@ -683,7 +685,9 @@ export const parsePlaywrightJsonReport = (
   phase: QaPhaseName,
 ): Result<QaPlaywrightReport, QaFailure> =>
   parseReportJson(text)
-    .andThen((raw) => validate(PlaywrightJsonReportSchema, raw).mapErr((error) => error.message))
+    .andThen((raw) =>
+      validateZodSchema(PlaywrightJsonReportSchema, raw).mapErr((error) => error.message),
+    )
     .andThen((report) =>
       flattenSuites(report.suites).map(
         (specs): QaPlaywrightReport => ({
@@ -884,7 +888,7 @@ const readDisqualificationKind = (
   const decoded =
     attachment.body === undefined ? null : Buffer.from(attachment.body, 'base64').toString('utf8');
   return (decoded === null ? err('missing') : parseJsonValue(decoded))
-    .andThen((raw) => validate(QaDisqualificationAttachmentSchema, raw))
+    .andThen((raw) => validateZodSchema(QaDisqualificationAttachmentSchema, raw))
     .match(
       (entries): QaFailureKind => {
         const kind = entries[0]?.kind;

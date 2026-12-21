@@ -6,7 +6,7 @@ import {
   type InvalidArgumentError,
   newInternalError,
   newInvalidArgumentError,
-  validate,
+  validateZodSchema,
 } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
 import {
@@ -62,7 +62,7 @@ const readRolesConfig = (
   }
   return readUtf8File(cfgPath)
     .andThen((text) => parseJsonText(text))
-    .andThen((raw) => validate(KeelProjectConfigSchema, raw))
+    .andThen((raw) => validateZodSchema(KeelProjectConfigSchema, raw))
     .map((config) => config.roles ?? DEFAULT_ROLES);
 };
 
@@ -208,7 +208,7 @@ export const extractFeatureMap = (
       .andThen((sources) => validateRoleInvariants(roles, sources))
       .andThen(({ allApis, routeEntries, authMissing, unmapped, seedScenarios }) => {
         const features = routeEntries.map((entry) => buildFeatureEntry(entry, roles, allApis));
-        return validate(FeatureMapSchema, {
+        return validateZodSchema(FeatureMapSchema, {
           schemaVersion: 1,
           roles,
           features,
@@ -235,7 +235,7 @@ const newPlainJson = Result.fromThrowable(
 const compareStoredText = (text: string, freshJson: unknown): readonly FeatureMapCheckReason[] =>
   parseStoredJson(text)
     .andThen((raw) =>
-      validate(FeatureMapSchema, raw)
+      validateZodSchema(FeatureMapSchema, raw)
         .map(() => raw)
         .mapErr((): FeatureMapCheckReason => 'featuremap_schema_invalid'),
     )
@@ -275,7 +275,7 @@ export const checkFeatureMap = (
   extractFeatureMap(cwd).andThen((fresh) =>
     inspectStoredFeatureMap(cwd, fresh).andThen((storedReasons) => {
       const reasons = [...storedReasons, ...newDiagnosticReasons(fresh.diagnostics)];
-      return validate(
+      return validateZodSchema(
         FeatureMapCheckReportSchema,
         reasons.length === 0
           ? {

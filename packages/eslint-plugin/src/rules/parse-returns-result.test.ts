@@ -25,7 +25,7 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
     {
       name: 'parseXxx が Result<T, E> を明示的に返すのは許可される',
       filename,
-      code: `${resultImport}export const parseMoney = (value: number): Result<Money, InvalidArgumentError> => validate(MoneySchema, value);`,
+      code: `${resultImport}export const parseMoney = (value: number): Result<Money, InvalidArgumentError> => validateZodSchema(MoneySchema, value);`,
     },
     {
       name: 'parseXxx が ResultAsync<T, E> を明示的に返すのは許可される',
@@ -35,27 +35,27 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
     {
       name: '別名 import した Result / ResultAsync も許可される',
       filename,
-      code: "import type { Result as R, ResultAsync as RA } from 'neverthrow'; export const parseA = (v: string): R<A, E> => validate(A, v); export const parseB = (v: string): RA<B, E> => fetchB(v);",
+      code: "import type { Result as R, ResultAsync as RA } from 'neverthrow'; export const parseA = (v: string): R<A, E> => validateZodSchema(A, v); export const parseB = (v: string): RA<B, E> => fetchB(v);",
     },
     {
       name: '名前空間 import の neverthrow.Result / neverthrow.ResultAsync も許可される',
       filename,
-      code: "import * as neverthrow from 'neverthrow'; export const parseA = (v: string): neverthrow.Result<A, E> => validate(A, v); export const parseB = (v: string): neverthrow.ResultAsync<B, E> => fetchB(v);",
+      code: "import * as neverthrow from 'neverthrow'; export const parseA = (v: string): neverthrow.Result<A, E> => validateZodSchema(A, v); export const parseB = (v: string): neverthrow.ResultAsync<B, E> => fetchB(v);",
     },
     {
       name: '変数の関数型注釈で Result を返すと宣言していれば許可される',
       filename,
-      code: `${resultImport}export const parseA: (v: string) => Result<A, E> = (v) => validate(A, v);`,
+      code: `${resultImport}export const parseA: (v: string) => Result<A, E> = (v) => validateZodSchema(A, v);`,
     },
     {
       name: 'satisfies で包んだ parseXxx も Result 注釈があれば許可される',
       filename,
-      code: `${resultImport}export const parseA = ((v: string): Result<A, E> => validate(A, v)) satisfies Parser;`,
+      code: `${resultImport}export const parseA = ((v: string): Result<A, E> => validateZodSchema(A, v)) satisfies Parser;`,
     },
     {
       name: 'export { fn as parseFoo } で公開する関数が Result を返すのは許可される',
       filename,
-      code: `${resultImport}const impl = (v: string): Result<Foo, E> => validate(Foo, v); function implB(v: string): Result<Bar, E> { return validate(Bar, v); } export { impl as parseFoo, implB as parseBar };`,
+      code: `${resultImport}const impl = (v: string): Result<Foo, E> => validateZodSchema(Foo, v); function implB(v: string): Result<Bar, E> { return validateZodSchema(Bar, v); } export { impl as parseFoo, implB as parseBar };`,
     },
     {
       name: 'newXxx がプレーンな値を返すのは許可される',
@@ -89,14 +89,14 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
       code: 'export const parseApiError = (response: Response): Promise<ApiError> => readApiError(response);',
     },
     {
-      name: 'neverthrow / @keel/runtime から import していないローカルの validate / ok を返す newXxx は許可される',
+      name: 'neverthrow / @keel/runtime から import していないローカルの validateZodSchema / ok を返す newXxx は許可される',
       filename,
-      code: 'const validate = (s: string) => s.trim(); const ok = (v: number) => v; export const newLabel = (s: string) => validate(s); export const newCount = () => ok(1);',
+      code: 'const validateZodSchema = (s: string) => s.trim(); const ok = (v: number) => v; export const newLabel = (s: string) => validateZodSchema(s); export const newCount = () => ok(1);',
     },
     {
       name: '注釈のない helper を別名で公開しても変数の関数型注釈が Result なら parseXxx は許可される',
       filename,
-      code: `${resultImport}const impl = (s: string) => validate(S, s); export const parsePort: (s: string) => Result<number, string> = impl;`,
+      code: `${resultImport}const impl = (s: string) => validateZodSchema(S, s); export const parsePort: (s: string) => Result<number, string> = impl;`,
     },
     {
       name: '呼び出し結果で初期化しても変数の関数型注釈が Result なら parseXxx は許可される',
@@ -128,7 +128,7 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
     {
       name: '戻り値の型注釈がない parseXxx は禁止',
       filename,
-      code: 'export const parseMoney = (value: number) => validate(MoneySchema, value);',
+      code: 'export const parseMoney = (value: number) => validateZodSchema(MoneySchema, value);',
       errors: [{ messageId: 'parseMustReturnResult', data: { name: 'parseMoney' } }],
     },
     {
@@ -210,7 +210,7 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
     {
       name: 'newXxx が Result を返すと注釈するのは禁止',
       filename,
-      code: `${resultImport}export const newMoney = (v: number): Result<Money, E> => validate(MoneySchema, v); export function newRemote(v: string): ResultAsync<Remote, E> { return fetchRemote(v); }`,
+      code: `${resultImport}export const newMoney = (v: number): Result<Money, E> => validateZodSchema(MoneySchema, v); export function newRemote(v: string): ResultAsync<Remote, E> { return fetchRemote(v); }`,
       errors: [
         { messageId: 'newMustNotReturnResult', data: { name: 'newMoney' } },
         { messageId: 'newMustNotReturnResult', data: { name: 'newRemote' } },
@@ -225,7 +225,7 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
     {
       name: 'newXxx が名前空間 neverthrow.Result を返すと注釈するのは禁止',
       filename,
-      code: "import * as neverthrow from 'neverthrow'; export const newMoney = (v: number): neverthrow.Result<Money, E> => validate(MoneySchema, v);",
+      code: "import * as neverthrow from 'neverthrow'; export const newMoney = (v: number): neverthrow.Result<Money, E> => validateZodSchema(MoneySchema, v);",
       errors: [{ messageId: 'newMustNotReturnResult' }],
     },
     {
@@ -235,9 +235,9 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
       errors: [{ messageId: 'newMustNotReturnResult' }, { messageId: 'newMustNotReturnResult' }],
     },
     {
-      name: '注釈のない newXxx が okAsync / errAsync / validate を返すのは禁止',
+      name: '注釈のない newXxx が okAsync / errAsync / validateZodSchema を返すのは禁止',
       filename: '/repo/packages/runtime/src/factory.mjs',
-      code: 'export const newA = () => okAsync(1); export const newB = () => errAsync(1); export const newC = (v) => validate(CSchema, v);',
+      code: 'export const newA = () => okAsync(1); export const newB = () => errAsync(1); export const newC = (v) => validateZodSchema(CSchema, v);',
       errors: [
         { messageId: 'newMustNotReturnResult' },
         { messageId: 'newMustNotReturnResult' },
@@ -257,7 +257,7 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
     {
       name: '注釈のない newXxx が Result のメソッドチェーンを返すのも禁止',
       filename,
-      code: 'export const newA = (v: unknown) => validate(ASchema, v).map((a) => a.id);',
+      code: 'export const newA = (v: unknown) => validateZodSchema(ASchema, v).map((a) => a.id);',
       errors: [{ messageId: 'newMustNotReturnResult' }],
     },
     {
@@ -304,9 +304,9 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
       ],
     },
     {
-      name: '@keel/runtime から import した validate を返す newXxx は禁止',
+      name: '@keel/runtime から import した validateZodSchema を返す newXxx は禁止',
       filename,
-      code: "import { validate as check } from '@keel/runtime'; import * as runtime from '@keel/runtime'; export const newA = (v: unknown) => check(S, v); export const newB = (v: unknown) => runtime.validate(S, v);",
+      code: "import { validateZodSchema as check } from '@keel/runtime'; import * as runtime from '@keel/runtime'; export const newA = (v: unknown) => check(S, v); export const newB = (v: unknown) => runtime.validateZodSchema(S, v);",
       errors: [
         { messageId: 'newMustNotReturnResult', data: { name: 'newA' } },
         { messageId: 'newMustNotReturnResult', data: { name: 'newB' } },
@@ -315,7 +315,7 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
     {
       name: 'require した neverthrow / @keel/runtime の生成関数を返す newXxx は禁止',
       filename,
-      code: "const { ok: succeed } = require('neverthrow'); const runtime = require('@keel/runtime'); export const newA = () => succeed(1); export const newB = (v: unknown) => runtime['validate'](S, v);",
+      code: "const { ok: succeed } = require('neverthrow'); const runtime = require('@keel/runtime'); export const newA = () => succeed(1); export const newB = (v: unknown) => runtime['validateZodSchema'](S, v);",
       errors: [
         { messageId: 'newMustNotReturnResult', data: { name: 'newA' } },
         { messageId: 'newMustNotReturnResult', data: { name: 'newB' } },

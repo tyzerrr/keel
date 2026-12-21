@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { newInternalError, validate } from '@keel/runtime';
+import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runLint } from './lint.ts';
@@ -30,7 +30,7 @@ const createRecordingExec = (calls: ExecParams[], failingName?: string): ExecRun
   return (params) => {
     calls.push(params);
     const failed = params.name === failingName;
-    return validate(CheckResultSchema, {
+    return validateZodSchema(CheckResultSchema, {
       status: failed ? 'failed' : 'passed',
       ok: !failed,
       name: params.name,

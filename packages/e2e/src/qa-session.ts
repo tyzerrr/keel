@@ -1,4 +1,4 @@
-import { validate, type InvalidArgumentError } from '@keel/runtime';
+import { validateZodSchema, type InvalidArgumentError } from '@keel/runtime';
 import type { Result } from 'neverthrow';
 import {
   QaBaseUrlSchema,
@@ -24,13 +24,13 @@ export const DEFAULT_QA_SESSION: QaSession = QaSessionSchema.parse({
 });
 
 export const parseQaRole = (value: unknown): Result<QaRole, InvalidArgumentError> =>
-  validate(QaRoleSchema, value);
+  validateZodSchema(QaRoleSchema, value);
 
 export const parseQaBaseUrl = (value: unknown): Result<QaBaseUrl, InvalidArgumentError> =>
-  validate(QaBaseUrlSchema, value);
+  validateZodSchema(QaBaseUrlSchema, value);
 
 export const parseQaSession = (input: unknown): Result<QaSession, InvalidArgumentError> =>
-  validate(QaSessionSchema, input);
+  validateZodSchema(QaSessionSchema, input);
 
 export const newQaSessionHeaders = (session: QaSession): QaSessionHeaders => ({
   'x-keel-tenant-id': session.tenantId,

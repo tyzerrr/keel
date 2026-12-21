@@ -8,12 +8,12 @@ import {
   type Money,
   type TaxBreakdown,
 } from './money.type.ts';
-import { validate } from './validate.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 export const DEFAULT_TAX_RATE_PERCENT = 10;
 
 export const parseMoney = (value: number): Result<Money, InvalidArgumentError> =>
-  validate(MoneySchema, value);
+  validateZodSchema(MoneySchema, value);
 
 export const addMoney = (a: Money, b: Money): Result<Money, InvalidArgumentError> =>
   parseMoney(a + b);
@@ -34,14 +34,14 @@ export const multiplyMoney = (
   money: Money,
   quantity: number,
 ): Result<Money, InvalidArgumentError> =>
-  validate(QuantitySchema, quantity).andThen((q) => parseMoney(mulDivTrunc(money, q, 0)));
+  validateZodSchema(QuantitySchema, quantity).andThen((q) => parseMoney(mulDivTrunc(money, q, 0)));
 
 export const calcTax = (
   subtotal: Money,
   ratePercent = DEFAULT_TAX_RATE_PERCENT,
 ): Result<Money, InvalidArgumentError> =>
-  validate(TaxableSchema, subtotal)
-    .andThen(() => validate(TaxRateSchema, ratePercent))
+  validateZodSchema(TaxableSchema, subtotal)
+    .andThen(() => validateZodSchema(TaxRateSchema, ratePercent))
     .andThen((rate) => parseMoney(mulDivTrunc(subtotal, rate, 2)));
 
 export const calcTotalWithTax = (

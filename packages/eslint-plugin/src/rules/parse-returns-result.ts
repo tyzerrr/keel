@@ -17,7 +17,7 @@ const RESULT_FACTORY_NAMES: ReadonlySet<string> = new Set([
   'err',
   'okAsync',
   'errAsync',
-  'validate',
+  'validateZodSchema',
 ]);
 
 const KEEL_RUNTIME_MODULE = '@keel/runtime';
@@ -26,7 +26,7 @@ const NO_FACTORY_NAMES: ReadonlySet<string> = new Set();
 
 const MODULE_FACTORY_NAMES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [NEVERTHROW_MODULE, new Set(['ok', 'err', 'okAsync', 'errAsync'])],
-  [KEEL_RUNTIME_MODULE, new Set(['validate'])],
+  [KEEL_RUNTIME_MODULE, new Set(['validateZodSchema'])],
 ]);
 
 const RESULT_STATIC_FACTORIES: ReadonlySet<string> = new Set([

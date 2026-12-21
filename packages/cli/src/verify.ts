@@ -4,7 +4,7 @@ import {
   type InvalidArgumentError,
   newInternalError,
   newNotFoundError,
-  validate,
+  validateZodSchema,
 } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import { runLint } from './lint.ts';
@@ -86,7 +86,7 @@ const readPackageScripts = (
   const pkgPath = join(cwd, relativePath);
   return existsSync(pkgPath)
     ? readJsonFile(pkgPath)
-        .andThen((raw) => validate(PackageJsonScriptsSchema, raw))
+        .andThen((raw) => validateZodSchema(PackageJsonScriptsSchema, raw))
         .map((parsed) => parsed.scripts ?? {})
     : err(newNotFoundError(`${relativePath} が見つかりません`));
 };
@@ -112,7 +112,7 @@ const newSetupFailedCheck = (
   name: string,
   message: string,
 ): Result<CheckResult, InvalidArgumentError> =>
-  validate(CheckResultSchema, {
+  validateZodSchema(CheckResultSchema, {
     status: 'failed',
     name,
     ok: false,
@@ -145,7 +145,7 @@ const runScriptCheck = (params: {
   );
 
 const prefixLintCheck = (check: CheckResult): Result<CheckResult, InvalidArgumentError> =>
-  validate(CheckNameSchema, `lint:${check.name}`).map((name) => ({ ...check, name }));
+  validateZodSchema(CheckNameSchema, `lint:${check.name}`).map((name) => ({ ...check, name }));
 
 const runOpenApiCheck = (
   exec: ExecRunner,
@@ -185,7 +185,7 @@ export const runVerify = (
   rawOptions: { readonly cwd: string },
   deps: VerifyDeps = {},
 ): ResultAsync<VerifyReport, VerifyError> =>
-  validate(VerifyOptionsSchema, rawOptions).asyncAndThen(({ cwd }) => {
+  validateZodSchema(VerifyOptionsSchema, rawOptions).asyncAndThen(({ cwd }) => {
     const exec = deps.exec ?? runExec;
     const rootScripts = readPackageScripts(cwd, ROOT_PACKAGE_JSON);
     const runRootScript = (name: string): ResultAsync<CheckResult, VerifyError> =>
@@ -218,7 +218,7 @@ export const runVerify = (
       )
       .map((checks) => checks.map(newTruncatedCheck))
       .andThen((checks) =>
-        validate(VerifyReportSchema, {
+        validateZodSchema(VerifyReportSchema, {
           command: 'verify',
           ok: checks.every((check) => check.ok),
           checks,

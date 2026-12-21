@@ -1,6 +1,10 @@
 import { existsSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { type InvalidArgumentError, newInvalidArgumentError, validate } from '@keel/runtime';
+import {
+  type InvalidArgumentError,
+  newInvalidArgumentError,
+  validateZodSchema,
+} from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
 import {
   type CallExpression,
@@ -105,7 +109,9 @@ const parseRoleLiteralArray = (
   }
   return Result.combine(
     roles.map((role) =>
-      validate(RoleNameSchema, role).mapErr((error) => newExtractionError(filePath, error.message)),
+      validateZodSchema(RoleNameSchema, role).mapErr((error) =>
+        newExtractionError(filePath, error.message),
+      ),
     ),
   );
 };
@@ -261,7 +267,7 @@ const extractEndpointRecord = (
     return collectMiddlewareCalls(middleware, filePath).andThen((calls) =>
       extractRoles(calls, filePath)
         .andThen((roles) =>
-          validate(FeatureApiEndpointSchema, {
+          validateZodSchema(FeatureApiEndpointSchema, {
             method: method.toUpperCase(),
             path,
             roles,
@@ -335,7 +341,7 @@ const newAuthMissingDiagnostics = (
     records
       .filter((record) => record.endpoint.roles.length === 0 && !record.isPublic)
       .map(({ endpoint }) =>
-        validate(FeatureAuthMissingDiagnosticSchema, {
+        validateZodSchema(FeatureAuthMissingDiagnosticSchema, {
           method: endpoint.method,
           path: endpoint.path,
           feature: endpoint.feature,
@@ -437,7 +443,8 @@ export const extractSeedScenarioRegistry = (
   const uniqueNames = [...new Set(registries.flat())].toSorted(compareStrings);
   return Result.combine(
     uniqueNames.map(
-      (name): Result<SeedScenario, InvalidArgumentError> => validate(SeedScenarioSchema, name),
+      (name): Result<SeedScenario, InvalidArgumentError> =>
+        validateZodSchema(SeedScenarioSchema, name),
     ),
   ).map((names): SeedScenarioRegistryScan => ({ kind: 'registered', names }));
 };

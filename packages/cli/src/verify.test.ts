@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { newInternalError, validate } from '@keel/runtime';
+import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
@@ -40,7 +40,7 @@ const newRecordingExec = (): { readonly calls: ExecParams[]; readonly exec: Exec
   const calls: ExecParams[] = [];
   const exec: ExecRunner = (params) => {
     calls.push(params);
-    return validate(CheckResultSchema, {
+    return validateZodSchema(CheckResultSchema, {
       status: 'passed',
       ok: true,
       name: params.name,
@@ -68,7 +68,7 @@ const newScriptedExec = (
   const exec: ExecRunner = (params) => {
     calls.push(params);
     const output = outputs[params.name] ?? { ok: true, stdout: '', stderr: '' };
-    return validate(CheckResultSchema, {
+    return validateZodSchema(CheckResultSchema, {
       status: output.ok ? 'passed' : 'failed',
       ok: output.ok,
       name: params.name,

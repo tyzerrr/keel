@@ -6,7 +6,7 @@ import {
   newInternalError,
   newInvalidArgumentError,
   newUnavailableError,
-  validate,
+  validateZodSchema,
 } from '@keel/runtime';
 import type { APIResponse, BrowserContext, Page } from '@playwright/test';
 import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
@@ -71,13 +71,13 @@ export const DEFAULT_QA_WEB_URL: QaBaseUrl = QaBaseUrlSchema.parse('http://127.0
 export const DEFAULT_QA_SCENARIO: QaScenario = QaScenarioSchema.parse('default');
 
 export const parseQaScenario = (value: unknown): Result<QaScenario, InvalidArgumentError> =>
-  validate(QaScenarioSchema, value);
+  validateZodSchema(QaScenarioSchema, value);
 
 export const parseQaApiPath = (value: unknown): Result<QaApiPath, InvalidArgumentError> =>
-  validate(QaApiPathSchema, value);
+  validateZodSchema(QaApiPathSchema, value);
 
 export const parseQaIsoDateTime = (value: unknown): Result<QaIsoDateTime, InvalidArgumentError> =>
-  validate(QaIsoDateTimeSchema, value);
+  validateZodSchema(QaIsoDateTimeSchema, value);
 
 const resolveApiBaseUrl = (
   options: KeelTestOptions,
@@ -105,9 +105,9 @@ const buildApiUrl = (
   envApiUrl: string | undefined,
 ): Result<RequestUrl, InvalidArgumentError> =>
   /^https?:\/\//i.test(path)
-    ? validate(RequestUrlSchema, path)
+    ? validateZodSchema(RequestUrlSchema, path)
     : resolveApiBaseUrl(options, envApiUrl).andThen((apiBaseUrl) =>
-        validate(RequestUrlSchema, `${apiBaseUrl.replace(/\/+$/, '')}${path}`),
+        validateZodSchema(RequestUrlSchema, `${apiBaseUrl.replace(/\/+$/, '')}${path}`),
       );
 
 const actorFromSession = (session: QaSession | null): QaObservationActor | null =>
@@ -345,7 +345,7 @@ const runQaFixture = async <
     resetAndSeed: (scenario = DEFAULT_QA_SCENARIO) =>
       resolveApiBaseUrl(options, envApiUrl)
         .andThen((apiBaseUrl) =>
-          validate(RequestUrlSchema, `${apiBaseUrl.replace(/\/+$/, '')}/__qa/reset`),
+          validateZodSchema(RequestUrlSchema, `${apiBaseUrl.replace(/\/+$/, '')}/__qa/reset`),
         )
         .asyncAndThen((resetUrl) =>
           ResultAsync.fromPromise(args.request.post(resetUrl, { data: { scenario } }), () =>
@@ -367,7 +367,7 @@ const runQaFixture = async <
             return ResultAsync.fromPromise(response.json(), () =>
               newInvalidArgumentError('QA リセットのレスポンス JSON の解析に失敗しました'),
             )
-              .andThen((body) => validate(QaSeedResultSchema, body))
+              .andThen((body) => validateZodSchema(QaSeedResultSchema, body))
               .andThen((seedResult) => {
                 const leakContext = extractLeakDetectorTenantContext(seedResult);
                 if (leakContext === undefined) {

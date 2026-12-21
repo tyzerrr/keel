@@ -22,7 +22,7 @@ import {
   type SeedScenarioRegistry,
 } from './qa-seed.type.ts';
 import { type RecordId, RecordIdSchema } from './table.type.ts';
-import { validate } from './validate.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 const QA_ID_NAMESPACE = Buffer.from(
   '6b1f3c2e-8d4a-4f7b-9e05-2c7a1d9b3e64'.replaceAll('-', ''),
@@ -92,7 +92,7 @@ export const qaId = (tenantKey: QaTenantKey, entity: string, index: number): Rec
 };
 
 export const parseCanaryToken = (value: unknown): Result<CanaryToken, InvalidArgumentError> =>
-  validate(CanaryTokenSchema, value);
+  validateZodSchema(CanaryTokenSchema, value);
 
 const violation = (
   field: string,

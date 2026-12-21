@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   newInternalError,
-  validate,
+  validateZodSchema,
   type InternalError,
   type InvalidArgumentError,
 } from '@keel/runtime';
@@ -77,7 +77,7 @@ const signalProcessGroup = (leaderPid: number | undefined, signal: NodeJS.Signal
 };
 
 export const parseExecParams = (raw: ExecParamsInput): Result<ExecParams, InvalidArgumentError> =>
-  validate(ExecParamsSchema, raw);
+  validateZodSchema(ExecParamsSchema, raw);
 
 export const resolveBin = (cwd: DirectoryPath, binName: CommandName): CommandName => {
   const candidates = [
@@ -88,7 +88,7 @@ export const resolveBin = (cwd: DirectoryPath, binName: CommandName): CommandNam
   const found = candidates.find((candidate) => existsSync(candidate));
   return found === undefined
     ? binName
-    : validate(CommandNameSchema, found).match(
+    : validateZodSchema(CommandNameSchema, found).match(
         (command) => command,
         () => binName,
       );
@@ -101,7 +101,7 @@ export const runExec = (params: ExecParams): ResultAsync<CheckResult, InternalEr
     stdout: string,
     stderr: string,
   ): Result<CheckResult, InternalError> =>
-    validate(CheckResultSchema, {
+    validateZodSchema(CheckResultSchema, {
       status: exitCode === 0 ? 'passed' : 'failed',
       ok: exitCode === 0,
       name: params.name,

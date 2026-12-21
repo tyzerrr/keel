@@ -11,7 +11,7 @@ export const noHandwrittenTypeGuardsRule = createRule({
     schema: [],
     messages: {
       noHandwrittenTypeGuard:
-        '手書きの型述語 (x is T / asserts x) は型と実装の乖離を検出できないため禁止です。外部入力は Zod の validate(schema, value) / .safeParse(...) で検証し、内部の分岐は kind タグ付きの判別共用体で絞り込んでください。',
+        '手書きの型述語 (x is T / asserts x) は型と実装の乖離を検出できないため禁止です。外部入力は Zod の validateZodSchema(schema, value) / .safeParse(...) で検証し、内部の分岐は kind タグ付きの判別共用体で絞り込んでください。',
     },
   },
   create(context) {

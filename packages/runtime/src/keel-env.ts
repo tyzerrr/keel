@@ -7,16 +7,16 @@ import {
   KeelEnvSchema,
   type KeelEnvValue,
 } from './keel-env.type.ts';
-import { validate } from './validate.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 export const parseKeelEnv = (env: unknown): Result<KeelEnv, InvalidArgumentError> => {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) {
-    return validate(KeelEnvSchema, env);
+    return validateZodSchema(KeelEnvSchema, env);
   }
   if (!Object.hasOwn(env, 'KEEL_ENV')) {
-    return validate(KeelEnvSchema, undefined);
+    return validateZodSchema(KeelEnvSchema, undefined);
   }
-  return validate(KeelEnvRecordSchema, env).map((record) => record.KEEL_ENV);
+  return validateZodSchema(KeelEnvRecordSchema, env).map((record) => record.KEEL_ENV);
 };
 
 const describeAllowed = (allowed: readonly KeelEnvValue[]): string =>

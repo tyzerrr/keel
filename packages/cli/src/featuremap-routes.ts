@@ -1,6 +1,10 @@
 import { existsSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { type InvalidArgumentError, newInvalidArgumentError, validate } from '@keel/runtime';
+import {
+  type InvalidArgumentError,
+  newInvalidArgumentError,
+  validateZodSchema,
+} from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
 import {
   type CallExpression,
@@ -56,7 +60,7 @@ const validateInFile = <T>(
   value: unknown,
   relFilePath: string,
 ): Result<T, InvalidArgumentError> =>
-  validate(schema, value).mapErr((error) => newFileError(relFilePath, error.message));
+  validateZodSchema(schema, value).mapErr((error) => newFileError(relFilePath, error.message));
 
 const inspectJsxTag = (
   tag: JsxOpeningElement | JsxSelfClosingElement,

@@ -19,7 +19,7 @@ import {
   type UnitPrice,
   UnitPriceSchema,
 } from './money.type.ts';
-import { validate } from './validate.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 const yen = (value: number): Money => parseMoney(value)._unsafeUnwrap();
 
@@ -172,11 +172,13 @@ describe('UnitPriceSchema', () => {
   });
 
   it.each([0, 1, 99_999_999])('%d を単価として受け付ける', (value) => {
-    expect(validate(UnitPriceSchema, value)).toEqual(ok(value));
+    expect(validateZodSchema(UnitPriceSchema, value)).toEqual(ok(value));
   });
 
   it('-0 は 0 に正規化される', () => {
-    expect(validate(UnitPriceSchema, -0).map((value) => Object.is(value, 0))).toEqual(ok(true));
+    expect(validateZodSchema(UnitPriceSchema, -0).map((value) => Object.is(value, 0))).toEqual(
+      ok(true),
+    );
   });
 
   it.each([
@@ -190,7 +192,7 @@ describe('UnitPriceSchema', () => {
     '100',
     null,
   ])('%s は単価として受け付けない', (value) => {
-    expect(validate(UnitPriceSchema, value)).toEqual(err(INVALID_UNIT_PRICE));
+    expect(validateZodSchema(UnitPriceSchema, value)).toEqual(err(INVALID_UNIT_PRICE));
   });
 });
 
@@ -204,7 +206,7 @@ describe('LineQuantitySchema', () => {
   });
 
   it.each([1, 2, 99_999])('%d を数量として受け付ける', (value) => {
-    expect(validate(LineQuantitySchema, value)).toEqual(ok(value));
+    expect(validateZodSchema(LineQuantitySchema, value)).toEqual(ok(value));
   });
 
   it.each([
@@ -219,7 +221,7 @@ describe('LineQuantitySchema', () => {
     '1',
     undefined,
   ])('%s は数量として受け付けない', (value) => {
-    expect(validate(LineQuantitySchema, value)).toEqual(err(INVALID_LINE_QUANTITY));
+    expect(validateZodSchema(LineQuantitySchema, value)).toEqual(err(INVALID_LINE_QUANTITY));
   });
 });
 
