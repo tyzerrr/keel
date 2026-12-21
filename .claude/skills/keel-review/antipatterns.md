@@ -60,6 +60,7 @@
 | DOM-05 | タイムゾーンなしの `timestamp` カラム、生 `Date` メソッドでの文字列整形、実行環境のローカルタイムゾーンへの依存 | サーバー・CI・ブラウザのタイムゾーン差で日付がずれる | `@keel/no-naive-timestamp`、`@keel/no-raw-date-format`、`<DateTime>` コンポーネント |
 | DOM-06 | 件数無制限の一覧取得、ページサイズの上限未設定、デフォルト 20 件以外の独自設定 | 大量レコードの全件取得による DB・メモリ負荷、および案件ごとの仕様ブレが生じる | `PaginationSchema` を必須引数とし、`findMany` の型でページネーションを強制する |
 | DOM-07 | ロール認可チェックの位置がハンドラごとにバラバラ、`Role` が素の `string` 型 | 認可漏れ（BFLA）が起きても型チェックで検出できない | `requireRole` ミドルウェアと `Role` ブランド型。ルートの `allowedRoles` と API 側の認可定義を Feature Map で突合する |
+| DOM-08 | 書き込み系 API（`POST` / `PUT` / `PATCH` / `DELETE`）に `requireIdempotency()` が欠落している、または認証ガードより前に配置している | 二重クリックやネットワーク再送で重複登録・二重更新が発生し、認証前の 400 で情報漏洩も起きる | `@keel/require-idempotency-key`（`recommended`）と `@keel/static-api-route`（リテラル `method`・静的 `middleware` 配列）で機械強制済み。`@hono/zod-openapi` のローカル再 export 経由や `idempotencyStore` 配線漏れ（`503` fail-closed）をレビューで確認する |
 
 ## UI — `@keel/ui` と画面コード
 
