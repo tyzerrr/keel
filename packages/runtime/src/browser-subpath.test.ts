@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import * as idempotencySubpath from './idempotency.browser.ts';
 import * as tableSubpath from './table.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
-const BROWSER_SUBPATH_KEYS = ['./auth-context', './http-error', './pagination'];
+const BROWSER_SUBPATH_KEYS = ['./auth-context', './http-error', './idempotency', './pagination'];
 
 const ExportConditionsSchema = z.object({
   types: z.string().optional(),
@@ -86,6 +88,7 @@ describe('browser-safe subpath entries', () => {
     expect(browserSubpathFiles).toEqual([
       'auth-context.type.ts',
       'http-error.type.ts',
+      'idempotency.browser.ts',
       'pagination.browser.ts',
     ]);
   });
@@ -141,5 +144,106 @@ describe('server-only table subpath', () => {
     expect(tableSubpath.keelBaseColumns).toBeTypeOf('function');
     expect(tableSubpath.escapeLikePattern).toBeTypeOf('function');
     expect(tableSubpath.escapeLikePattern('a%b')).toBe('a\\%b');
+  });
+
+  it('idempotency サブパスはヘッダ定数と parseIdempotencyKey を公開する', () => {
+    expect(idempotencySubpath.IDEMPOTENCY_KEY_HEADER).toBe('idempotency-key');
+    expect(idempotencySubpath.IDEMPOTENCY_REPLAYED_HEADER).toBe('x-keel-idempotent-replayed');
+    expect(idempotencySubpath.parseIdempotencyKey('  req-001  ')._unsafeUnwrap()).toBe('req-001');
+    expect(idempotencySubpath.parseIdempotencyKey('')._unsafeUnwrapErr().kind).toBe(
+      'InvalidArgument',
+    );
+    expect(idempotencySubpath.parseIdempotencyKey('bad key!')._unsafeUnwrapErr().kind).toBe(
+      'InvalidArgument',
+    );
+  });
+});
+
+describe('idempotency スキーマの境界値', () => {
+  it.each(['a'.repeat(128), 'abc.DEF_1:2-3'])('IdempotencyKeySchema は %s を受理する', (value) => {
+    expect(validateZodSchema(idempotencySubpath.IdempotencyKeySchema, value)._unsafeUnwrap()).toBe(
+      value,
+    );
+  });
+
+  it.each(['a'.repeat(129), '日本語', ''])('IdempotencyKeySchema は %s を拒否する', (value) => {
+    expect(
+      validateZodSchema(idempotencySubpath.IdempotencyKeySchema, value)._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+  });
+
+  it('IdempotencyScopeSchema は 256 文字まで受理し、257 文字と空白のみを拒否する', () => {
+    expect(
+      validateZodSchema(idempotencySubpath.IdempotencyScopeSchema, 'x'.repeat(256))._unsafeUnwrap(),
+    ).toBe('x'.repeat(256));
+    expect(
+      validateZodSchema(
+        idempotencySubpath.IdempotencyScopeSchema,
+        'x'.repeat(257),
+      )._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+    expect(
+      validateZodSchema(idempotencySubpath.IdempotencyScopeSchema, '   ')._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+  });
+
+  it('IdempotencyRequestHashSchema は小文字 64 桁のみ受理する', () => {
+    expect(
+      validateZodSchema(
+        idempotencySubpath.IdempotencyRequestHashSchema,
+        '0'.repeat(64),
+      )._unsafeUnwrap(),
+    ).toBe('0'.repeat(64));
+    expect(
+      validateZodSchema(
+        idempotencySubpath.IdempotencyRequestHashSchema,
+        '0'.repeat(63),
+      )._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+    expect(
+      validateZodSchema(
+        idempotencySubpath.IdempotencyRequestHashSchema,
+        '0'.repeat(65),
+      )._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+    expect(
+      validateZodSchema(
+        idempotencySubpath.IdempotencyRequestHashSchema,
+        'A'.repeat(64),
+      )._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+  });
+
+  it.each([200, 299])('IdempotencyStatusCodeSchema は %s を受理する', (value) => {
+    expect(
+      validateZodSchema(idempotencySubpath.IdempotencyStatusCodeSchema, value)._unsafeUnwrap(),
+    ).toBe(value);
+  });
+
+  it.each([199, 300, 304, 200.5])('IdempotencyStatusCodeSchema は %s を拒否する', (value) => {
+    expect(
+      validateZodSchema(idempotencySubpath.IdempotencyStatusCodeSchema, value)._unsafeUnwrapErr(),
+    ).toEqual(
+      expect.objectContaining({
+        kind: 'InvalidArgument',
+        message: 'HTTP ステータスコードは 200〜299 の整数で指定してください',
+      }),
+    );
+  });
+
+  it('IdempotencyResponseBodySchema は文字列を受理し非文字列を拒否する', () => {
+    expect(
+      validateZodSchema(idempotencySubpath.IdempotencyResponseBodySchema, '')._unsafeUnwrap(),
+    ).toBe('');
+    expect(
+      validateZodSchema(
+        idempotencySubpath.IdempotencyResponseBodySchema,
+        '{"ok":true}',
+      )._unsafeUnwrap(),
+    ).toBe('{"ok":true}');
+    expect(
+      validateZodSchema(idempotencySubpath.IdempotencyResponseBodySchema, 123)._unsafeUnwrapErr()
+        .kind,
+    ).toBe('InvalidArgument');
   });
 });
