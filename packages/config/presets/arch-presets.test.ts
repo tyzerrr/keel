@@ -92,7 +92,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
     const badTsCode = [
       '// stale comment',
       "import { safeTry } from 'neverthrow';",
-      "import { db } from '../../db/client.js';",
+      "import { db } from '../../db/client.ts';",
       'db.delete(invoices);',
       "const col = timestamp('created_at');",
       'class BadService {',
@@ -351,7 +351,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
     const keelRuleResults = await eslint.lintText(
       [
-        "export * from './internal.js';",
+        "export * from './internal.ts';",
         "export const isInvoice = (x: unknown): x is object => typeof x === 'object';",
         'export const readInvoice = (raw: unknown) => InvoiceSchema.parse(raw);',
         'export const port = (raw: { readonly unwrapOr: (n: number) => number }) => raw.unwrapOr(3000);',
@@ -1326,6 +1326,223 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(await ruleIdsAt(passthroughCode, 'packages/shared/src/schema.ts')).toContain(
         'no-restricted-syntax',
       );
+    });
+
+    describe('apps/api の Hono 直接依存・ルート型ファイルの z.coerce・web のサーバーサブパス', () => {
+      const API_ROUTE = 'apps/api/src/adapter/presentation/routes/invoice/invoice.route.ts';
+      const API_ROUTE_TYPE = 'apps/api/src/adapter/presentation/routes/invoice/invoice.type.ts';
+      const API_ROUTE_QA_AUTH_TYPE =
+        'apps/api/src/adapter/presentation/routes/invoice/qa-auth.type.ts';
+      const API_NON_ROUTE_TYPE = 'apps/api/src/usecase/interactors/invoice.type.ts';
+      const API_QA = 'apps/api/src/__qa/reset.ts';
+      const API_MAIN = 'apps/api/src/main.ts';
+      const API_TEST = 'apps/api/src/usecase/interactors/invoice-interactor.test.ts';
+      const API_FILES = [API_ROUTE, API_ROUTE_TYPE, API_QA, API_MAIN, API_TEST];
+      const HONO_MESSAGE = 'apps/api では hono を直接 import せず';
+      const OPENAPI_HONO_MESSAGE = 'OpenAPIHono を直接生成せず';
+      const COERCE_MESSAGE = 'z.coerce は空文字や null を黙って 0 に変換する';
+      const WEB_RUNTIME_MESSAGE = '@keel/runtime のルート・/http・/table はサーバー専用';
+
+      const countImportMessageAt = async (
+        code: string,
+        filePath: string,
+        messagePrefix: string,
+      ): Promise<number> =>
+        (await lintAt(code, filePath)).filter(
+          (m) => m.ruleId === 'no-restricted-imports' && m.message.includes(messagePrefix),
+        ).length;
+
+      it.each([
+        ["import { Hono } from 'hono';\nexport const h = Hono;\n"],
+        ["import type { Context } from 'hono';\nexport type C = Context;\n"],
+        ["import { cors } from 'hono/cors';\nexport const h = cors;\n"],
+        ["import { HTTPException } from 'hono/http-exception';\nexport const h = HTTPException;\n"],
+        ["import type { MiddlewareHandler } from 'hono/types';\nexport type M = MiddlewareHandler;\n"],
+        ["export { Hono } from 'hono';\n"],
+      ])('apps/api/src 配下では hono と hono/* の直接 import を禁止する: %s', async (code) => {
+        for (const filePath of API_FILES) {
+          expect([filePath, await countImportMessageAt(code, filePath, HONO_MESSAGE)]).toEqual([
+            filePath,
+            1,
+          ]);
+        }
+      });
+
+      it.each([
+        ["import { OpenAPIHono } from '@hono/zod-openapi';\nexport const a = OpenAPIHono;\n"],
+        [
+          "import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';\nexport const a = [OpenAPIHono, createRoute, z];\n",
+        ],
+        ["import type { OpenAPIHono } from '@hono/zod-openapi';\nexport type A = OpenAPIHono;\n"],
+      ])('apps/api/src 配下では OpenAPIHono の直接 import を禁止する: %s', async (code) => {
+        for (const filePath of API_FILES) {
+          expect([filePath, await countImportMessageAt(code, filePath, OPENAPI_HONO_MESSAGE)]).toEqual([
+            filePath,
+            1,
+          ]);
+        }
+      });
+
+      it.each([
+        ["import { createRoute, z } from '@hono/zod-openapi';\nexport const r = [createRoute, z];\n"],
+        [
+          "import { createKeelApp, requireRole, publicRoute } from '@keel/runtime/http';\nexport const a = [createKeelApp, requireRole, publicRoute];\n",
+        ],
+        [
+          "import { createQaAuthMiddleware, mountKeelQaResetRoute } from '@keel/runtime/http';\nexport const q = [createQaAuthMiddleware, mountKeelQaResetRoute];\n",
+        ],
+        ["import { client } from './hono';\nexport const c = client;\n"],
+        ["import { honoLike } from '../hono-like/client';\nexport const c = honoLike;\n"],
+        ["import { zValidator } from '@hono/zod-validator';\nexport const v = zValidator;\n"],
+      ])('apps/api/src 配下で Hono 以外の import は許可する: %s', async (code) => {
+        for (const filePath of API_FILES) {
+          expect([filePath, await ruleIdsAt(code, filePath)]).toEqual([
+            filePath,
+            (await ruleIdsAt(code, filePath)).filter((id) => id !== 'no-restricted-imports'),
+          ]);
+        }
+      });
+
+      it('apps/api/src でも neverthrow の safeTry と QueryClient の禁止を維持する', async () => {
+        const codes = [
+          "import { safeTry } from 'neverthrow';\nexport const s = safeTry;\n",
+          "import { QueryClient } from '@tanstack/react-query';\nexport const q = QueryClient;\n",
+          "import { QueryClient } from '@tanstack/query-core';\nexport const q = QueryClient;\n",
+        ];
+
+        for (const filePath of [API_ROUTE, API_QA, API_MAIN, API_TEST]) {
+          for (const code of codes) {
+            expect([filePath, await ruleIdsAt(code, filePath)]).toEqual([
+              filePath,
+              ['no-restricted-imports'],
+            ]);
+          }
+        }
+      });
+
+      it('apps/web の Hono 禁止は apps/api 向けメッセージではなく web 向けのまま維持する', async () => {
+        const code = "import { Hono } from 'hono';\nexport const h = Hono;\n";
+
+        expect(await countImportMessageAt(code, WEB, HONO_MESSAGE)).toBe(0);
+        expect(await ruleIdsAt(code, WEB)).toContain('no-restricted-imports');
+      });
+
+      it.each([
+        ['z.coerce.number()', 'export const Query = z.object({ page: z.coerce.number() });\n'],
+        ['z["coerce"]', "export const Query = z.object({ page: z['coerce'].number() });\n"],
+        ['名前空間経由の z.coerce', 'export const Query = zod.z.coerce.number();\n'],
+        [
+          'z の別名の coerce',
+          "import { z as zod } from 'zod';\nexport const Query = zod.coerce.number();\n",
+        ],
+        ['coerce の分割代入', 'const { coerce } = z;\nexport const Query = coerce.number();\n'],
+        [
+          'coerce の分割代入 (リネーム)',
+          'const { coerce: c } = z;\nexport const Query = c.number();\n',
+        ],
+        [
+          'zod からの coerce import',
+          "import { coerce } from 'zod';\nexport const Query = coerce.number();\n",
+        ],
+      ])('ルートの型ファイルでは %s を禁止する', async (_label, code) => {
+        expect(await countSyntaxMessageAt(code, API_ROUTE_TYPE, COERCE_MESSAGE)).toBeGreaterThan(0);
+        expect(
+          await countSyntaxMessageAt(code, API_ROUTE_QA_AUTH_TYPE, COERCE_MESSAGE),
+        ).toBeGreaterThan(0);
+      });
+
+      it('z.coerce を 1 か所使うと 1 件だけ報告し、newIntegerQueryParamSchema を案内する', async () => {
+        const code = 'export const Query = z.object({ page: z.coerce.number() });\n';
+        const messages = (await lintAt(code, API_ROUTE_TYPE)).filter(
+          (m) => m.ruleId === 'no-restricted-syntax' && m.message.startsWith(COERCE_MESSAGE),
+        );
+
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.message).toContain('newIntegerQueryParamSchema');
+      });
+
+      it.each([
+        [
+          "import { newIntegerQueryParamSchema } from '@keel/runtime';\nexport const Query = newIntegerQueryParamSchema;\n",
+        ],
+        ['export const Query = z.object({ page: z.number().int() });\n'],
+        ['export const Query = z.object({ name: z.string().min(1) });\n'],
+        ['export const coerce = 1;\nexport const other = { coerce };\n'],
+      ])('ルートの型ファイルで z.coerce を使わないコードは許可する: %s', async (code) => {
+        expect(await countSyntaxMessageAt(code, API_ROUTE_TYPE, COERCE_MESSAGE)).toBe(0);
+      });
+
+      it.each([
+        API_ROUTE,
+        API_NON_ROUTE_TYPE,
+        API_TEST,
+        'apps/web/src/features/invoice/query.type.ts',
+      ])('ルートの型ファイル以外 (%s) の z.coerce は禁止しない', async (filePath) => {
+        const code = 'export const Query = z.object({ page: z.coerce.number() });\n';
+
+        expect(await countSyntaxMessageAt(code, filePath, COERCE_MESSAGE)).toBe(0);
+      });
+
+      it('ルートの型ファイルでも既存の no-restricted-syntax の禁止を維持する', async () => {
+        const unbranded = 'export type Row = { readonly id: string };\n';
+        const qaLiteral = "export const h = 'x-keel-tenant-id';\n";
+        const zAny = 'export const s = z.any();\n';
+        const generator = 'export function* gen() { yield 1; }\n';
+        const retry = 'export const q = useQuery({ retry: 3 });\n';
+
+        for (const code of [unbranded, qaLiteral, zAny, generator, retry]) {
+          expect(await ruleIdsAt(code, API_ROUTE_TYPE)).toContain('no-restricted-syntax');
+        }
+        expect(await ruleIdsAt(unbranded, API_ROUTE_QA_AUTH_TYPE)).toContain(
+          'no-restricted-syntax',
+        );
+        expect(await ruleIdsAt(qaLiteral, API_ROUTE_QA_AUTH_TYPE)).not.toContain(
+          'no-restricted-syntax',
+        );
+      });
+
+      it.each([
+        ["import { createKeelApp } from '@keel/runtime/http';\nexport const r = createKeelApp;\n"],
+        ["import { newTable } from '@keel/runtime/table';\nexport const t = newTable;\n"],
+        ["import type { KeelApp } from '@keel/runtime/http';\nexport type A = KeelApp;\n"],
+      ])('apps/web では @keel/runtime のサーバーサブパスを禁止する: %s', async (code) => {
+        for (const filePath of [WEB, WEB_API_CLIENT, WEB_API_CLIENT_TEST, WEB_FEATURE_TEST, WEB_TSX]) {
+          expect([filePath, await countImportMessageAt(code, filePath, WEB_RUNTIME_MESSAGE)]).toEqual([
+            filePath,
+            1,
+          ]);
+        }
+      });
+
+      it('apps/web のサーバー専用メッセージはブラウザで安全な 3 つのサブパスだけを案内する', async () => {
+        const messages = (
+          await lintAt("import { x } from '@keel/runtime/http';\nexport const y = x;\n", WEB)
+        ).filter((m) => m.ruleId === 'no-restricted-imports');
+
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.message).toContain('@keel/runtime/auth-context');
+        expect(messages[0]?.message).toContain('@keel/runtime/http-error');
+        expect(messages[0]?.message).toContain('@keel/runtime/pagination');
+      });
+
+      it.each([
+        [
+          "import type { AuthContext } from '@keel/runtime/auth-context';\nexport type C = AuthContext;\n",
+        ],
+        ["import type { HttpError } from '@keel/runtime/http-error';\nexport type E = HttpError;\n"],
+        ["import { paginate } from '@keel/runtime/pagination';\nexport const p = paginate;\n"],
+        ["import { client } from '../../shared/http';\nexport const c = client;\n"],
+        ["import { tableView } from './table';\nexport const t = tableView;\n"],
+      ])('apps/web でブラウザで安全な import は許可する: %s', async (code) => {
+        expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-imports');
+      });
+
+      it('apps/api では @keel/runtime/http と @keel/runtime/table の import を禁止しない', async () => {
+        const code =
+          "import { createKeelApp } from '@keel/runtime/http';\nimport { newTable } from '@keel/runtime/table';\nexport const ok = [createKeelApp, newTable];\n";
+
+        expect(await ruleIdsAt(code, API_ROUTE)).not.toContain('no-restricted-imports');
+      });
     });
   });
 });
