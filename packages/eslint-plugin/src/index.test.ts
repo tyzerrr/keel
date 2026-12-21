@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(34);
-    expect(strictKeys.size).toBe(47);
+    expect(recommendedKeys.size).toBe(35);
+    expect(strictKeys.size).toBe(48);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(81);
+    expect(severities).toHaveLength(83);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -356,6 +356,12 @@ describe('@keel/eslint-plugin', () => {
       'require-idempotency-key',
       '/repo/apps/api/src/adapter/presentation/routes/invoices.ts',
       "import { createRoute } from '@hono/zod-openapi'; import { requireRole } from '@keel/runtime/http'; export const createInvoice = createRoute({ method: 'post', path: '/api/invoices', middleware: [requireRole(['admin'])], responses: {} });",
+    ],
+    [
+      'recommended',
+      'require-transaction-for-multi-write',
+      '/repo/apps/api/src/usecase/interactors/invoice-interactor.ts',
+      'export const run = (container, ctx, input) => container.invoiceRepo.insert(ctx, input).andThen(() => container.itemRepo.insert(ctx, input));',
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
