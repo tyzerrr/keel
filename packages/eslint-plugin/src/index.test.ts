@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(25);
-    expect(strictKeys.size).toBe(35);
+    expect(recommendedKeys.size).toBe(26);
+    expect(strictKeys.size).toBe(36);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(60);
+    expect(severities).toHaveLength(62);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -284,6 +284,12 @@ describe('@keel/eslint-plugin', () => {
       'no-zod-trim-after-check',
       '/repo/apps/api/src/domain/invoice.ts',
       "import { z } from 'zod'; export const Name = z.string().min(1).trim();",
+    ],
+    [
+      'recommended',
+      'no-unescaped-like-pattern',
+      '/repo/apps/api/src/adapter/infrastructure/invoice-repository.ts',
+      "import { like } from 'drizzle-orm'; export const run = (q: string) => like(col, `%${q}%`);",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
