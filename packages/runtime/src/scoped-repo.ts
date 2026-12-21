@@ -6,6 +6,7 @@ import {
   getTableColumns,
   isNull,
   sql,
+  TransactionRollbackError,
   type ExtractTablesWithRelations,
   type SQL,
   type TablesRelationalConfig,
@@ -34,6 +35,8 @@ import { PaginationQuerySchema, TotalCountSchema } from './pagination.type.ts';
 import {
   DatabaseErrorCauseSchema,
   type FindManyOptions,
+  type KeelLockOptions,
+  type KeelTransactionConfig,
   type ScopedInsertRow,
   type ScopedInsertValues,
   type ScopedQueryResultHKT,
@@ -41,6 +44,7 @@ import {
   type ScopedRepoDb,
   type ScopedRepoOptions,
   type ScopedRepoRow,
+  type ScopedRepoTransaction,
   type ScopedTableColumns,
   type ScopedUpdateRow,
   type ScopedUpdateValues,
@@ -73,6 +77,8 @@ const INVALID_ARGUMENT_ERROR_CODES: ReadonlySet<string> = new Set([
   '22P02',
   '23514',
 ]);
+
+const TRANSACTION_ABORT_ERROR_CODES: ReadonlySet<string> = new Set(['40001', '40P01', '55P03']);
 
 const UNIQUE_VIOLATION_CODE = '23505';
 const DEFAULT_PAGINATION = PaginationQuerySchema.parse({});
@@ -122,6 +128,57 @@ export const mapDatabaseError = (cause: unknown): UnavailableError | InternalErr
   return code !== undefined && isUnavailableErrorCode(code)
     ? newUnavailableError()
     : newInternalError(cause);
+};
+
+export const mapTransactionError = (
+  cause: unknown,
+): AbortedError | UnavailableError | InternalError => {
+  const code = extractDatabaseErrorCode(cause);
+  return code !== undefined && TRANSACTION_ABORT_ERROR_CODES.has(code)
+    ? newAbortedError()
+    : mapDatabaseError(cause);
+};
+
+const isTransactionRollbackError = (cause: unknown): boolean =>
+  cause instanceof TransactionRollbackError ||
+  (cause instanceof Error && cause.constructor.name === 'TransactionRollbackError');
+
+export const withKeelTransaction = <
+  TQueryResult extends ScopedQueryResultHKT,
+  TFullSchema extends Record<string, unknown>,
+  TValue,
+  TError,
+  TSchema extends TablesRelationalConfig = ExtractTablesWithRelations<TFullSchema>,
+>(
+  db: ScopedRepoDb<TQueryResult, TFullSchema, TSchema>,
+  run: (
+    tx: ScopedRepoTransaction<TQueryResult, TFullSchema, TSchema>,
+  ) => ResultAsync<TValue, TError>,
+  config?: KeelTransactionConfig,
+): ResultAsync<TValue, TError | AbortedError | UnavailableError | InternalError> => {
+  const rollbackBox = new Map<'rolledBack', { readonly error: TError }>();
+  const runBody = async (
+    tx: ScopedRepoTransaction<TQueryResult, TFullSchema, TSchema>,
+  ): Promise<TValue> => {
+    const result = await run(tx);
+    return result.match(
+      (value) => value,
+      (error) => {
+        rollbackBox.set('rolledBack', { error });
+        return tx.rollback();
+      },
+    );
+  };
+  return ResultAsync.fromPromise(
+    config !== undefined ? db.transaction(runBody, config) : db.transaction(runBody),
+    (cause): TError | AbortedError | UnavailableError | InternalError => {
+      const captured = rollbackBox.get('rolledBack');
+      if (isTransactionRollbackError(cause) && captured !== undefined) {
+        return captured.error;
+      }
+      return mapTransactionError(cause);
+    },
+  );
 };
 
 export const mapWriteDatabaseError = (
@@ -180,6 +237,31 @@ export const createScopedRepo = <
       const row = rows[0];
       return row === undefined ? err(newNotFoundError()) : ok(row);
     });
+
+  const lockById: ScopedRepo<
+    ScopedRepoRow<TTable>,
+    ScopedInsertValues<TTable>,
+    ScopedInsertRow<TTable>,
+    ScopedUpdateRow<TTable>
+  >['lockById'] = (id: RecordId, options?: KeelLockOptions) => {
+    const strength = options?.strength ?? 'update';
+    const baseQuery = db
+      .select(columns)
+      .from(baseTable)
+      .$dynamic()
+      .where(scopedWhere(eq(table.id, id)))
+      .limit(1);
+    const query =
+      options?.waitMode === 'noWait'
+        ? baseQuery.for(strength, { noWait: true })
+        : baseQuery.for(strength);
+    return ResultAsync.fromPromise(query, mapTransactionError).andThen(
+      (rows): Result<ScopedRepoRow<TTable>, NotFoundError> => {
+        const row = rows[0];
+        return row === undefined ? err(newNotFoundError()) : ok(row);
+      },
+    );
+  };
 
   const findMany: ScopedRepo<
     ScopedRepoRow<TTable>,
@@ -317,6 +399,7 @@ export const createScopedRepo = <
   return {
     tenantId: ctx.tenantId,
     findById,
+    lockById,
     findMany,
     count,
     insert,

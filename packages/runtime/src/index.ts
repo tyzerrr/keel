@@ -134,15 +134,26 @@ export {
   type SeedTenantEntities,
   type SeedTenants,
 } from './qa-seed.type.ts';
-export { createScopedRepo, mapDatabaseError, mapWriteDatabaseError } from './scoped-repo.ts';
+export {
+  createScopedRepo,
+  mapDatabaseError,
+  mapTransactionError,
+  mapWriteDatabaseError,
+  withKeelTransaction,
+} from './scoped-repo.ts';
 export type {
   FindManyOptions,
+  KeelLockOptions,
+  KeelLockStrength,
+  KeelLockWaitMode,
+  KeelTransactionConfig,
   ScopedInsertValues,
   ScopedQueryResultHKT,
   ScopedRepo,
   ScopedRepoDb,
   ScopedRepoOptions,
   ScopedRepoRow,
+  ScopedRepoTransaction,
   ScopedUpdateValues,
 } from './scoped-repo.type.ts';
 export { escapeLikePattern, keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';

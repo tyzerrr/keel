@@ -1,5 +1,6 @@
 import type { ExtractTablesWithRelations, SQL, TablesRelationalConfig } from 'drizzle-orm';
 import type {
+  LockStrength,
   PgColumn,
   PgDatabase,
   PgInsertBase,
@@ -7,6 +8,8 @@ import type {
   PgQueryResultHKT,
   PgSelectBase,
   PgTable,
+  PgTransaction,
+  PgTransactionConfig,
   PgUpdateBase,
   PgUpdateReturning,
 } from 'drizzle-orm/pg-core';
@@ -84,11 +87,32 @@ export type FindManyOptions = {
   readonly pagination?: PaginationQuery;
 };
 
+export type KeelLockStrength = LockStrength;
+
+export type KeelLockWaitMode = 'wait' | 'noWait';
+
+export type KeelLockOptions = {
+  readonly strength?: KeelLockStrength;
+  readonly waitMode?: KeelLockWaitMode;
+};
+
+export type KeelTransactionConfig = Readonly<PgTransactionConfig>;
+
+export type ScopedRepoTransaction<
+  TQueryResult extends ScopedQueryResultHKT,
+  TFullSchema extends Record<string, unknown>,
+  TSchema extends TablesRelationalConfig = ExtractTablesWithRelations<TFullSchema>,
+> = PgTransaction<TQueryResult, TFullSchema, TSchema>;
+
 export type ScopedRepo<TReadRow, TInsertValues, TInsertRow = TReadRow, TUpdateRow = TReadRow> = {
   readonly tenantId: TenantId;
   readonly findById: (
     id: RecordId,
   ) => ResultAsync<TReadRow, NotFoundError | UnavailableError | InternalError>;
+  readonly lockById: (
+    id: RecordId,
+    options?: KeelLockOptions,
+  ) => ResultAsync<TReadRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
   readonly findMany: (
     options?: FindManyOptions,
   ) => ResultAsync<readonly TReadRow[], UnavailableError | InternalError>;

@@ -79,6 +79,7 @@ describe('@keel/runtime public API', () => {
         'getPaginationOffset',
         'keelBaseColumns',
         'mapDatabaseError',
+        'mapTransactionError',
         'mapWriteDatabaseError',
         'multiplyMoney',
         'newAbortedError',
@@ -101,6 +102,7 @@ describe('@keel/runtime public API', () => {
         'sumMoney',
         'toHttpResponse',
         'validateZodSchema',
+        'withKeelTransaction',
       ].sort(),
     );
   });
