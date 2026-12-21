@@ -1,4 +1,4 @@
-import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
+import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 
@@ -27,6 +27,90 @@ const DB_CLIENT_SOURCE_PATTERN = /(?:^|\/)db(?:\/(?:client|index|connection))?(?
 const DRIZZLE_SOURCE_PATTERN = /^drizzle-orm(?:\/|$)/;
 
 const DRIZZLE_DRIVER_PATTERN = /^drizzle-orm\/(?![a-z]+-core(?:\/|$))[^/]+/;
+
+const DRIZZLE_DYNAMIC_SUBPATH_PREFIX = 'drizzle-orm/';
+
+const isRawDbSource = (source: string): boolean =>
+  DB_CLIENT_SOURCE_PATTERN.test(source) || DRIZZLE_DRIVER_PATTERN.test(source);
+
+const DB_CLIENT_DYNAMIC_SUFFIX_PATTERN = /\/db(?:\/(?:client|index|connection))?(?:\.[cm]?[jt]s)?$/;
+
+const MAX_DYNAMIC_SOURCE_DEPTH = 5;
+
+const isRawDbDynamicPrefix = (prefix: string): boolean =>
+  prefix === DRIZZLE_DYNAMIC_SUBPATH_PREFIX || DRIZZLE_DRIVER_PATTERN.test(prefix);
+
+const unwrapTypeWrapper = (node: TSESTree.Node): TSESTree.Node =>
+  node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
+  node.type === AST_NODE_TYPES.TSAsExpression ||
+  node.type === AST_NODE_TYPES.TSNonNullExpression ||
+  node.type === AST_NODE_TYPES.TSTypeAssertion
+    ? unwrapTypeWrapper(node.expression)
+    : node;
+
+const resolveConstInit = (
+  identifier: TSESTree.Identifier,
+  scope: TSESLint.Scope.Scope,
+): { readonly init: TSESTree.Expression; readonly scope: TSESLint.Scope.Scope } | null => {
+  const variable = ASTUtils.findVariable(scope, identifier);
+  const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
+  return variable !== null &&
+    definition !== undefined &&
+    definition.node.type === AST_NODE_TYPES.VariableDeclarator &&
+    definition.node.id.type === AST_NODE_TYPES.Identifier &&
+    definition.parent?.type === AST_NODE_TYPES.VariableDeclaration &&
+    definition.parent.kind === 'const' &&
+    definition.node.init !== null
+    ? { init: definition.node.init, scope: variable.scope }
+    : null;
+};
+
+const evaluateSourceSegments = (
+  node: TSESTree.Node,
+  scope: TSESLint.Scope.Scope,
+  depth: number,
+): readonly (string | null)[] => {
+  const target = unwrapTypeWrapper(node);
+  if (target.type === AST_NODE_TYPES.Literal) {
+    return [typeof target.value === 'string' ? target.value : null];
+  }
+  if (target.type === AST_NODE_TYPES.Identifier) {
+    const resolved = depth < MAX_DYNAMIC_SOURCE_DEPTH ? resolveConstInit(target, scope) : null;
+    return resolved === null
+      ? [null]
+      : evaluateSourceSegments(resolved.init, resolved.scope, depth + 1);
+  }
+  if (target.type === AST_NODE_TYPES.BinaryExpression && target.operator === '+') {
+    return [
+      ...evaluateSourceSegments(target.left, scope, depth),
+      ...evaluateSourceSegments(target.right, scope, depth),
+    ];
+  }
+  if (target.type === AST_NODE_TYPES.TemplateLiteral) {
+    return target.quasis.flatMap((quasi, index) => {
+      const expression = target.expressions[index];
+      const text = quasi.value.cooked ?? null;
+      return expression === undefined
+        ? [text]
+        : [text, ...evaluateSourceSegments(expression, scope, depth)];
+    });
+  }
+  return [null];
+};
+
+const isRawDbDynamicSource = (
+  source: TSESTree.Expression,
+  scope: TSESLint.Scope.Scope,
+): boolean => {
+  const segments = evaluateSourceSegments(source, scope, 0);
+  const firstDynamicIndex = segments.indexOf(null);
+  if (firstDynamicIndex === -1) {
+    return isRawDbSource(segments.join(''));
+  }
+  const prefix = segments.slice(0, firstDynamicIndex).join('');
+  const suffix = segments.slice(segments.lastIndexOf(null) + 1).join('');
+  return isRawDbDynamicPrefix(prefix) || DB_CLIENT_DYNAMIC_SUFFIX_PATTERN.test(suffix);
+};
 
 const ALLOW_SEGMENT = '[A-Za-z0-9_-][A-Za-z0-9_.-]*';
 
@@ -252,7 +336,12 @@ export const noRawDbRule = createRule<
           return;
         }
         const source = node.source.value;
-        if (DB_CLIENT_SOURCE_PATTERN.test(source) || DRIZZLE_DRIVER_PATTERN.test(source)) {
+        if (isRawDbSource(source)) {
+          reportImport(node);
+        }
+      },
+      ImportExpression(node) {
+        if (isRawDbDynamicSource(node.source, context.sourceCode.getScope(node))) {
           reportImport(node);
         }
       },

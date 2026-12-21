@@ -70,6 +70,27 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
       code: 'const run = () => { const raw = ctx.db; return createScopedRepo(raw, ctx, invoices); }; const view = (raw) => raw.select();',
     },
+    {
+      name: 'allow オプションで許可された db クライアントは drizzle ドライバを動的 import できる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/client.ts',
+      options: [{ allow: ['apps/api/src/adapter/infrastructure/db/client.ts'] }],
+      code: "const { drizzle } = await import('drizzle-orm/pglite'); export const load = () => import(`drizzle-orm/node-postgres`);",
+    },
+    {
+      name: 'drizzle-orm の *-core やルート、無関係なモジュールの動的 import は許可される',
+      filename: '/repo/apps/api/src/features/invoice/schema.ts',
+      code: "const core = await import('drizzle-orm/pg-core'); const orm = await import(`drizzle-orm`); const zod = await import('zod'); const mod = await import(path);",
+    },
+    {
+      name: 'const や連結で組み立てた *-core や db/schema の動的 import は許可される',
+      filename: '/repo/apps/api/src/features/invoice/schema.ts',
+      code: "const core = 'drizzle-orm/pg-core'; const a = await import(core); const b = await import('drizzle-orm/' + 'pg-core'); const c = await import(`${base}/db/schema.ts`); const d = await import(root + '/db/schema.js');",
+    },
+    {
+      name: '関数引数で受け取ったパスの動的 import は許可される',
+      filename: '/repo/apps/api/src/features/invoice/loader.ts',
+      code: 'const driver = path; export const load = (driver) => import(driver); const e = await import(driver);',
+    },
   ],
   invalid: [
     {
@@ -329,6 +350,63 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
       code: 'export { store }; const store = ctx.db;',
       errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'テストファイルから drizzle ドライバを動的 import するとエラーになる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/client-repository.test.ts',
+      code: "const { drizzle } = await import('drizzle-orm/pglite');",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'テンプレートリテラルで drizzle ドライバを動的 import するとエラーになる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/client-repository.test.ts',
+      code: 'const a = await import(`drizzle-orm/pglite`); const b = await import(`drizzle-orm/${driver}`); const c = await import(`drizzle-orm/node-postgres${suffix}`);',
+      errors: [
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbImport' },
+      ],
+    },
+    {
+      name: 'db クライアントモジュールを動的 import するとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "const { db } = await import('../../db/client.js');",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'allow に一致しないファイルからの動的 import はエラーになる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/client-repository.ts',
+      options: [{ allow: ['apps/api/src/adapter/infrastructure/db/client.ts'] }],
+      code: "export const load = () => import('drizzle-orm/pglite');",
+      errors: [{ messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'const 変数に入れた drizzle ドライバを動的 import するとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "const driver = 'drizzle-orm/pglite'; const { drizzle } = await import(driver); const base = 'drizzle-orm'; const nested = `${base}/node-postgres`; const alias = nested; const m = await import(alias);",
+      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbImport' }],
+    },
+    {
+      name: '文字列連結で組み立てた drizzle ドライバを動的 import するとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "const a = await import('drizzle-orm/' + 'pglite'); const b = await import('drizzle-orm/' + driver);",
+      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbImport' }],
+    },
+    {
+      name: 'satisfies でラップした drizzle ドライバを動的 import するとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "const { drizzle } = await import('drizzle-orm/pglite' satisfies string); const spec = `drizzle-orm/${driver}` satisfies string; const m = await import(spec);",
+      errors: [{ messageId: 'noRawDbImport' }, { messageId: 'noRawDbImport' }],
+    },
+    {
+      name: '動的な接頭辞に続く db クライアントパスを動的 import するとエラーになる',
+      filename: '/repo/apps/api/src/features/invoice/service.ts',
+      code: "const { db } = await import(`${base}/db/client.ts`); const b = await import(root + '/db/index.js'); const c = await import(`${base}/db`);",
+      errors: [
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbImport' },
+      ],
     },
   ],
 });
