@@ -96,17 +96,17 @@ ruleTester.run('no-js-import-extension', noJsImportExtensionRule, {
       ],
     },
     {
-      name: '@/ エイリアスの .js / .jsx はエラーになる',
+      name: '@/ エイリアスの .js / .jsx はエラーになり、拡張子なしまたは相対パスを案内する',
       filename: '/repo/apps/web/src/features/invoice/View.tsx',
       code: "import { api } from '@/lib/api.js'; import { Button } from '@/components/Button.jsx';",
       errors: [
         {
-          messageId: 'noJsImportExtension',
-          data: { specifier: '@/lib/api.js', suggestion: '@/lib/api.ts' },
+          messageId: 'noJsImportExtensionAlias',
+          data: { specifier: '@/lib/api.js', suggestion: '@/lib/api' },
         },
         {
-          messageId: 'noJsImportExtension',
-          data: { specifier: '@/components/Button.jsx', suggestion: '@/components/Button.tsx' },
+          messageId: 'noJsImportExtensionAlias',
+          data: { specifier: '@/components/Button.jsx', suggestion: '@/components/Button' },
         },
       ],
     },
@@ -144,8 +144,8 @@ ruleTester.run('no-js-import-extension', noJsImportExtensionRule, {
           data: { specifier: '../b.jsx', suggestion: '../b.tsx' },
         },
         {
-          messageId: 'noJsImportExtension',
-          data: { specifier: '@/lib/api.js', suggestion: '@/lib/api.ts' },
+          messageId: 'noJsImportExtensionAlias',
+          data: { specifier: '@/lib/api.js', suggestion: '@/lib/api' },
         },
       ],
     },
