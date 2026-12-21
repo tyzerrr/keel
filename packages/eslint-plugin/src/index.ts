@@ -36,6 +36,7 @@ import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.ts';
 import { noZodParseRule } from './rules/no-zod-parse.ts';
 import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
+import { requireIdempotencyKeyRule } from './rules/require-idempotency-key.ts';
 import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts';
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
@@ -94,6 +95,7 @@ export const rules = {
   'static-seed-scenarios': staticSeedScenariosRule,
   'no-unparameterized-sql': noUnparameterizedSqlRule,
   'no-handwritten-ddl-in-tests': noHandwrittenDdlInTestsRule,
+  'require-idempotency-key': requireIdempotencyKeyRule,
 };
 
 const basePlugin = {
@@ -138,6 +140,7 @@ const recommendedRules = {
   '@keel/static-seed-scenarios': 'error',
   '@keel/no-unparameterized-sql': 'error',
   '@keel/no-handwritten-ddl-in-tests': 'error',
+  '@keel/require-idempotency-key': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
