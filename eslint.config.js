@@ -100,12 +100,19 @@ export default defineConfig(
     },
   },
   {
-    files: ['packages/runtime/src/scoped-repo.ts', 'packages/runtime/src/scoped-repo.test.ts'],
+    files: [
+      'packages/runtime/src/idempotency.ts',
+      'packages/runtime/src/idempotency.test.ts',
+      'packages/runtime/src/scoped-repo.ts',
+      'packages/runtime/src/scoped-repo.test.ts',
+    ],
     rules: {
       '@keel/no-raw-db': [
         'error',
         {
           allow: [
+            'packages/runtime/src/idempotency.ts',
+            'packages/runtime/src/idempotency.test.ts',
             'packages/runtime/src/scoped-repo.ts',
             'packages/runtime/src/scoped-repo.test.ts',
           ],
@@ -124,6 +131,7 @@ export default defineConfig(
       'packages/cli/src/cli.ts',
       'packages/cli/src/runner.ts',
       'packages/e2e/src/keel-test.ts',
+      'packages/runtime/src/idempotency.ts',
       'packages/runtime/src/scoped-repo.ts',
     ],
     rules: {
@@ -134,6 +142,7 @@ export default defineConfig(
             'packages/cli/src/cli.ts',
             'packages/cli/src/runner.ts',
             'packages/e2e/src/keel-test.ts',
+            'packages/runtime/src/idempotency.ts',
             'packages/runtime/src/scoped-repo.ts',
           ],
         },

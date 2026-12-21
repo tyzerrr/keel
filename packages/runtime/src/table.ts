@@ -2,8 +2,17 @@ import { integer, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import type { Result } from 'neverthrow';
 import type { TenantId } from './auth-context.type.ts';
 import type { InvalidArgumentError } from './errors.type.ts';
+import type {
+  IdempotencyKey,
+  IdempotencyRecordStatus,
+  IdempotencyRequestHash,
+  IdempotencyResponseBody,
+  IdempotencyScope,
+  IdempotencyStatusCode,
+} from './idempotency.type.ts';
 import {
   type KeelBaseColumnBuilders,
+  type KeelIdempotencyColumnBuilders,
   RecordIdSchema,
   RecordVersionSchema,
   type RecordId,
@@ -27,4 +36,13 @@ export const keelBaseColumns = (): KeelBaseColumnBuilders => ({
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
+});
+
+export const keelIdempotencyColumns = (): KeelIdempotencyColumnBuilders => ({
+  idempotencyScope: text('idempotency_scope').notNull().$type<IdempotencyScope>(),
+  idempotencyKey: text('idempotency_key').notNull().$type<IdempotencyKey>(),
+  requestHash: text('request_hash').notNull().$type<IdempotencyRequestHash>(),
+  status: text('status').notNull().$type<IdempotencyRecordStatus>(),
+  responseStatus: integer('response_status').$type<IdempotencyStatusCode>(),
+  responseBody: text('response_body').$type<IdempotencyResponseBody>(),
 });

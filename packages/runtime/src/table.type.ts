@@ -16,6 +16,14 @@ import type {
 } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { TenantId } from './auth-context.type.ts';
+import type {
+  IdempotencyKey,
+  IdempotencyRecordStatus,
+  IdempotencyRequestHash,
+  IdempotencyResponseBody,
+  IdempotencyScope,
+  IdempotencyStatusCode,
+} from './idempotency.type.ts';
 
 const INVALID_RECORD_ID = 'レコード ID は UUID 形式で指定してください';
 const INVALID_RECORD_VERSION = 'バージョンは1以上の整数で指定してください';
@@ -74,4 +82,39 @@ export type KeelBaseColumnBuilders = {
   readonly createdAt: HasDefault<NotNull<PgTimestampBuilderInitial<'created_at'>>>;
   readonly updatedAt: HasDefault<NotNull<PgTimestampBuilderInitial<'updated_at'>>>;
   readonly deletedAt: PgTimestampBuilderInitial<'deleted_at'>;
+};
+
+export type KeelIdempotencyTableColumns = {
+  readonly idempotencyScope: TypedPgColumn<IdempotencyScope, true, 'string', 'PgText'>;
+  readonly idempotencyKey: TypedPgColumn<IdempotencyKey, true, 'string', 'PgText'>;
+  readonly requestHash: TypedPgColumn<IdempotencyRequestHash, true, 'string', 'PgText'>;
+  readonly status: TypedPgColumn<IdempotencyRecordStatus, true, 'string', 'PgText'>;
+  readonly responseStatus: TypedPgColumn<IdempotencyStatusCode, false, 'number', 'PgInteger'>;
+  readonly responseBody: TypedPgColumn<IdempotencyResponseBody, false, 'string', 'PgText'>;
+};
+
+export type KeelIdempotencyTable = KeelTable & KeelIdempotencyTableColumns;
+
+export type KeelIdempotencyColumnBuilders = {
+  readonly idempotencyScope: $Type<
+    NotNull<PgTextBuilderInitial<'idempotency_scope', NonEmptyTextEnum>>,
+    IdempotencyScope
+  >;
+  readonly idempotencyKey: $Type<
+    NotNull<PgTextBuilderInitial<'idempotency_key', NonEmptyTextEnum>>,
+    IdempotencyKey
+  >;
+  readonly requestHash: $Type<
+    NotNull<PgTextBuilderInitial<'request_hash', NonEmptyTextEnum>>,
+    IdempotencyRequestHash
+  >;
+  readonly status: $Type<
+    NotNull<PgTextBuilderInitial<'status', NonEmptyTextEnum>>,
+    IdempotencyRecordStatus
+  >;
+  readonly responseStatus: $Type<PgIntegerBuilderInitial<'response_status'>, IdempotencyStatusCode>;
+  readonly responseBody: $Type<
+    PgTextBuilderInitial<'response_body', NonEmptyTextEnum>,
+    IdempotencyResponseBody
+  >;
 };
