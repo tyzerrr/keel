@@ -311,18 +311,18 @@ const newForeignBodyValidator = <TRole extends string>(
   validator(target, async (value: unknown, c: Context<KeelHttpEnv<TRole>>) => {
     const rawResult: unknown = await safeParseAsync(value);
     const parsed = validateZodSchema(ForeignZodResultSchema, rawResult);
-    if (typeof hook === 'function' && parsed.isOk()) {
-      const hookResult: unknown = await Reflect.apply(hook, undefined, [
-        { data: value, ...parsed.value, target },
-        c,
-      ]);
-      const hookResponse = readHookResponse(hookResult);
-      if (hookResponse !== null) {
-        return hookResponse;
-      }
-    }
     return parsed.match(
-      (result) => {
+      async (result) => {
+        if (typeof hook === 'function') {
+          const hookPayload = result.success
+            ? { data: result.data, success: true, target }
+            : { data: value, success: false, error: readProperty(rawResult, 'error'), target };
+          const hookResult: unknown = await Reflect.apply(hook, undefined, [hookPayload, c]);
+          const hookResponse = readHookResponse(hookResult);
+          if (hookResponse !== null) {
+            return hookResponse;
+          }
+        }
         if (!result.success) {
           const response = toHttpResponse(
             newInvalidArgumentError(
@@ -425,7 +425,7 @@ const attachCrossRealmZodBodyValidation = <TRole extends string>(
         }
       };
       await runAt(0);
-      return c.res;
+      return c.finalized ? c.res : undefined;
     };
     Reflect.apply(baseOpenapi, app, [route, wrappedHandler, hook]);
     return app;
