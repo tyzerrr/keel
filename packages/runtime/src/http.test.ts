@@ -4,7 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import { err, errAsync, ok, type ResultAsync } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
-import { TenantIdSchema, UserIdSchema, type AuthContext } from './auth-context.type.ts';
+import { type AuthContext, TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
 import {
   newFailedPreconditionError,
   newInternalError,
@@ -14,7 +14,7 @@ import {
   newUnauthenticatedError,
 } from './errors.ts';
 import type { InternalError } from './errors.type.ts';
-import { ApiErrorResponseSchema } from './http-error.type.ts';
+import * as httpSubpath from './http.ts';
 import {
   createKeelApp,
   createQaAuthMiddleware,
@@ -26,18 +26,18 @@ import {
   requireRole,
   unauthenticatedMiddleware,
 } from './http.ts';
-import * as httpSubpath from './http.ts';
 import {
-  KeelQaResetRequestSchema,
-  OpenApiEndpointSchema,
   type KeelApp,
   type KeelContext,
   type KeelHttpEnv,
+  KeelQaResetRequestSchema,
   type MountKeelQaResetRouteOptions,
   type OpenApiEndpoint,
+  OpenApiEndpointSchema,
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
-import { KeelEnvSchema, type KeelEnv, type KeelEnvValue } from './keel-env.type.ts';
+import { ApiErrorResponseSchema } from './http-error.type.ts';
+import { type KeelEnv, KeelEnvSchema, type KeelEnvValue } from './keel-env.type.ts';
 import { newIntegerQueryParamSchema } from './pagination.ts';
 import { defineSeedScenarios, qaId } from './qa-seed.ts';
 import {
@@ -988,6 +988,184 @@ describe('extractOpenApiEndpoints', () => {
 
     expect(extractOpenApiEndpoints(app, DOC_CONFIG).mapErr((error) => error.kind)).toEqual(
       err('Internal'),
+    );
+  });
+});
+
+describe('cross-realm Zod body validation', () => {
+  const newForeignSchema = <TOutput>(schema: z.ZodType<TOutput>) => ({
+    safeParseAsync: (value: unknown) => schema.safeParseAsync(value),
+  });
+
+  const registerForeignRoute = (
+    app: KeelApp<Role>,
+    path: string,
+    foreignSchema: { readonly safeParseAsync: (value: unknown) => Promise<unknown> },
+    options?: {
+      readonly middleware?: readonly ReturnType<typeof publicRoute<Role>>[];
+      readonly hook?: (
+        result: { readonly success: boolean },
+        c: Context<KeelHttpEnv<Role>>,
+      ) => Response | undefined;
+    },
+  ): void => {
+    const foreignRoute = {
+      method: 'post',
+      path,
+      middleware: options?.middleware ? [...options.middleware] : [publicRoute<Role>()],
+      request: {
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: foreignSchema,
+            },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description: 'echo',
+          content: {
+            'application/json': {
+              schema: z.object({ doubled: z.number() }),
+            },
+          },
+        },
+        ...keelErrorResponses,
+      },
+    };
+    const handler = (
+      c: Context<KeelHttpEnv<Role>, string, { in: { json: unknown }; out: { json: unknown } }>,
+    ) => {
+      const keel = newKeelContext(c);
+      const body = keel.valid('json');
+      const amount =
+        typeof body === 'object' &&
+        body !== null &&
+        'amount' in body &&
+        typeof body['amount'] === 'number'
+          ? body['amount']
+          : 0;
+      return keel.json({ doubled: amount * 2 }, 200);
+    };
+    Reflect.apply(app.openapi, app, [foreignRoute, handler, options?.hook]);
+  };
+
+  it('別インスタンスの Zod スキーマでも valid/invalid/malformed JSON を正しく検証する', async () => {
+    const foreignAmountSchema = newForeignSchema(
+      z
+        .object({
+          amount: z.number().int().positive(),
+        })
+        .strict(),
+    );
+    const app = createKeelApp<Role>();
+    registerForeignRoute(app, '/api/echo', foreignAmountSchema);
+
+    const validRes = await app.request('/api/echo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount: 7 }),
+    });
+    expect(validRes.status).toBe(200);
+    expect(await readJson(validRes)).toEqual({ doubled: 14 });
+
+    const invalidRes = await app.request('/api/echo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount: -3 }),
+    });
+    expect(invalidRes.status).toBe(400);
+    expect(await readApiError(invalidRes)).toEqual(
+      apiError('INVALID_ARGUMENT', '入力内容を確認してください', {
+        fieldErrors: [{ field: 'amount', message: 'Number must be greater than 0' }],
+      }),
+    );
+
+    const malformedRes = await app.request('/api/echo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{bad',
+    });
+    expect(malformedRes.status).toBe(400);
+    expect(await readApiError(malformedRes)).toEqual(
+      apiError('INVALID_ARGUMENT', 'リクエスト形式が不正です'),
+    );
+  });
+
+  it('認可ミドルウェアがボディ解析より先に走り、未認証の不正 JSON は 401 になる', async () => {
+    const foreignAmountSchema = newForeignSchema(z.object({ amount: z.number() }).strict());
+    const app = createKeelApp<Role>();
+    registerForeignRoute(app, '/api/protected', foreignAmountSchema, {
+      middleware: [requireRole<Role>(['admin'])],
+    });
+
+    const res = await app.request('/api/protected', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{bad',
+    });
+    expect(res.status).toBe(401);
+    expect(await readApiError(res)).toEqual(apiError('UNAUTHENTICATED', '認証が必要です'));
+  });
+
+  it('カスタム hook が返したレスポンスを優先し、basePath 経由でも別インスタンス検証を維持する', async () => {
+    const foreignAmountSchema = newForeignSchema(
+      z.object({ amount: z.number().positive() }).strict(),
+    );
+    const root = createKeelApp<Role>();
+    const sub = root.basePath('/v1');
+    registerForeignRoute(sub, '/echo', foreignAmountSchema, {
+      hook: (result, c) =>
+        result.success
+          ? undefined
+          : c.json(
+              {
+                error: {
+                  code: 'INVALID_ARGUMENT',
+                  message: 'カスタムエラー',
+                  fieldErrors: [],
+                  retryable: false,
+                },
+              },
+              400,
+            ),
+    });
+    root.route('/', sub);
+
+    const validRes = await root.request('/v1/echo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount: 4 }),
+    });
+    expect(validRes.status).toBe(200);
+    expect(await readJson(validRes)).toEqual({ doubled: 8 });
+
+    const invalidRes = await root.request('/v1/echo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ amount: 0 }),
+    });
+    expect(invalidRes.status).toBe(400);
+    expect(await readApiError(invalidRes)).toEqual(apiError('INVALID_ARGUMENT', 'カスタムエラー'));
+  });
+
+  it('onError が別インスタンス相当の 400 HTTPException を 400 INVALID_ARGUMENT に変換する', async () => {
+    const app = createKeelApp<Role>();
+    const foreignHttpError = Object.assign(new Error('bad request'), {
+      status: 400,
+      getResponse: () => new Response('bad'),
+      constructor: { name: 'HTTPException' },
+    });
+    app.get('/cross-realm-400', () => {
+      throw foreignHttpError;
+    });
+
+    const res = await app.request('/cross-realm-400');
+    expect(res.status).toBe(400);
+    expect(await readApiError(res)).toEqual(
+      apiError('INVALID_ARGUMENT', 'リクエスト形式が不正です'),
     );
   });
 });

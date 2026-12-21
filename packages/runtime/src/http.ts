@@ -1,8 +1,9 @@
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import type { Context, Env, Input, Next } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { validator } from 'hono/validator';
 import { err, ok, Result, ResultAsync } from 'neverthrow';
-import type { z } from 'zod';
+import { ZodType, z } from 'zod';
 import { authorize, parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthContext } from './auth-context.type.ts';
 import {
@@ -19,32 +20,27 @@ import type {
   InvalidArgumentError,
   UnauthenticatedError,
 } from './errors.type.ts';
-import { toHttpResponse } from './http-error.ts';
-import { ApiErrorResponseSchema } from './http-error.type.ts';
 import {
-  KeelQaResetRequestSchema,
-  OpenApiEndpointsSchema,
-  OpenApiMethodSchema,
   type CreateKeelAppOptions,
   type KeelApp,
   type KeelContext,
   type KeelHttpEnv,
   type KeelMiddleware,
+  KeelQaResetRequestSchema,
   type MountKeelQaResetRouteOptions,
   type OpenApiDocumentConfig,
   type OpenApiEndpoints,
+  OpenApiEndpointsSchema,
+  OpenApiMethodSchema,
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
+import { toHttpResponse } from './http-error.ts';
+import { ApiErrorResponseSchema } from './http-error.type.ts';
 import type { KeelEnvValue } from './keel-env.type.ts';
 import type { SeedManifest } from './qa-seed.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
 export {
-  KeelQaResetRequestSchema,
-  OpenApiEndpointSchema,
-  OpenApiEndpointsSchema,
-  OpenApiMethodSchema,
-  OpenApiPathSchema,
   type CreateKeelAppOptions,
   type KeelApp,
   type KeelContext,
@@ -53,14 +49,19 @@ export {
   type KeelHttpVariables,
   type KeelMiddleware,
   type KeelQaResetRequest,
+  KeelQaResetRequestSchema,
   type KeelQaResetSeedError,
   type KeelRequestText,
   type MountKeelQaResetRouteOptions,
   type OpenApiDocumentConfig,
   type OpenApiEndpoint,
+  OpenApiEndpointSchema,
   type OpenApiEndpoints,
+  OpenApiEndpointsSchema,
   type OpenApiMethod,
+  OpenApiMethodSchema,
   type OpenApiPath,
+  OpenApiPathSchema,
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
 
@@ -235,6 +236,213 @@ export const createQaAuthMiddleware = <TRole extends string, TRunId extends stri
       }
     : unauthenticatedMiddleware;
 
+const JSON_CONTENT_TYPE_PATTERN = /^application\/([a-z-.]+\+)?json/i;
+
+const isJsonContentType = (contentType: string): boolean =>
+  JSON_CONTENT_TYPE_PATTERN.test(contentType);
+
+const isFormContentType = (contentType: string): boolean =>
+  contentType.startsWith('multipart/form-data') ||
+  contentType.startsWith('application/x-www-form-urlencoded');
+
+const ForeignZodIssueSchema = z.object({
+  path: z.array(z.union([z.string(), z.number()])),
+  message: z.string(),
+});
+
+const ForeignZodResultSchema = z.union([
+  z.object({ success: z.literal(true), data: z.unknown() }),
+  z.object({
+    success: z.literal(false),
+    error: z.object({ issues: z.array(ForeignZodIssueSchema) }),
+  }),
+]);
+
+const readProperty = (value: unknown, key: string): unknown =>
+  typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
+
+const readForeignSafeParseAsync = (value: unknown): ((input: unknown) => unknown) | null => {
+  if (typeof value !== 'object' || value === null || value instanceof ZodType) {
+    return null;
+  }
+  const candidate = readProperty(value, 'safeParseAsync');
+  if (typeof candidate !== 'function') {
+    return null;
+  }
+  return (input: unknown): unknown => Reflect.apply(candidate, value, [input]);
+};
+
+const isBadRequestHttpException = (error: Error): boolean =>
+  (error instanceof HTTPException && error.status === 400) ||
+  (error.constructor.name === 'HTTPException' &&
+    readProperty(error, 'status') === 400 &&
+    typeof readProperty(error, 'getResponse') === 'function');
+
+const readBodyConfig = (
+  route: unknown,
+): {
+  readonly required: boolean;
+  readonly content: readonly (readonly [string, unknown])[];
+} | null => {
+  const body = readProperty(readProperty(route, 'request'), 'body');
+  const content = readProperty(body, 'content');
+  if (typeof content !== 'object' || content === null) {
+    return null;
+  }
+  return {
+    required: readProperty(body, 'required') === true,
+    content: Object.entries(content),
+  };
+};
+
+const readHookResponse = (hookResult: unknown): Response | null => {
+  if (hookResult instanceof Response) {
+    return hookResult;
+  }
+  const nested = readProperty(hookResult, 'response');
+  return nested instanceof Response ? nested : null;
+};
+
+const newForeignBodyValidator = <TRole extends string>(
+  target: 'json' | 'form',
+  safeParseAsync: (input: unknown) => unknown,
+  hook: unknown,
+): KeelMiddleware<TRole> =>
+  validator(target, async (value: unknown, c: Context<KeelHttpEnv<TRole>>) => {
+    const rawResult: unknown = await safeParseAsync(value);
+    const parsed = validateZodSchema(ForeignZodResultSchema, rawResult);
+    if (typeof hook === 'function' && parsed.isOk()) {
+      const hookResult: unknown = await Reflect.apply(hook, undefined, [
+        { data: value, ...parsed.value, target },
+        c,
+      ]);
+      const hookResponse = readHookResponse(hookResult);
+      if (hookResponse !== null) {
+        return hookResponse;
+      }
+    }
+    return parsed.match(
+      (result) => {
+        if (!result.success) {
+          const response = toHttpResponse(
+            newInvalidArgumentError(
+              '入力内容を確認してください',
+              result.error.issues.map((issue) => ({
+                field: issue.path.join('.'),
+                message: issue.message,
+              })),
+            ),
+          );
+          return c.json(response.body, response.status);
+        }
+        return result.data;
+      },
+      (error) => {
+        const response = toHttpResponse(newInternalError(error));
+        return c.json(response.body, response.status);
+      },
+    );
+  });
+
+const newOptionalBodyMiddleware =
+  <TRole extends string>(
+    target: 'json' | 'form',
+    matcher: (contentType: string) => boolean,
+    bodyValidator: KeelMiddleware<TRole>,
+  ): KeelMiddleware<TRole> =>
+  async (c, next) => {
+    const contentType = c.req.header('content-type');
+    if (contentType !== undefined && matcher(contentType)) {
+      return bodyValidator(c, next);
+    }
+    c.req.addValidatedData(target, {});
+    await next();
+    return undefined;
+  };
+
+const collectForeignBodyValidators = <TRole extends string>(
+  route: unknown,
+  hook: unknown,
+): readonly KeelMiddleware<TRole>[] => {
+  const bodyConfig = readBodyConfig(route);
+  if (bodyConfig === null) {
+    return [];
+  }
+  return bodyConfig.content.flatMap(([mediaType, entry]) => {
+    const safeParseAsync = readForeignSafeParseAsync(readProperty(entry, 'schema'));
+    if (safeParseAsync === null) {
+      return [];
+    }
+    const jsonMiddleware = isJsonContentType(mediaType)
+      ? (() => {
+          const bodyValidator = newForeignBodyValidator<TRole>('json', safeParseAsync, hook);
+          return bodyConfig.required
+            ? [bodyValidator]
+            : [newOptionalBodyMiddleware('json', isJsonContentType, bodyValidator)];
+        })()
+      : [];
+    const formMiddleware = isFormContentType(mediaType)
+      ? (() => {
+          const bodyValidator = newForeignBodyValidator<TRole>('form', safeParseAsync, hook);
+          return bodyConfig.required
+            ? [bodyValidator]
+            : [newOptionalBodyMiddleware('form', isFormContentType, bodyValidator)];
+        })()
+      : [];
+    return [...jsonMiddleware, ...formMiddleware];
+  });
+};
+
+const attachCrossRealmZodBodyValidation = <TRole extends string>(
+  app: KeelApp<TRole>,
+): KeelApp<TRole> => {
+  const baseOpenapi = app.openapi;
+  const baseBasePath = app.basePath.bind(app);
+  const wrappedOpenapi = (route: unknown, handler: unknown, hook?: unknown): unknown => {
+    const foreignValidators = collectForeignBodyValidators<TRole>(route, hook);
+    if (foreignValidators.length === 0) {
+      return Reflect.apply(baseOpenapi, app, [route, handler, hook]);
+    }
+    const wrappedHandler = async (
+      c: Context<KeelHttpEnv<TRole>>,
+      next: Next,
+    ): Promise<Response | void> => {
+      const runAt = async (index: number): Promise<void> => {
+        const mw = foreignValidators[index];
+        if (mw !== undefined) {
+          const res = await mw(c, () => runAt(index + 1));
+          if (res instanceof Response) {
+            c.res = res;
+          }
+          return;
+        }
+        if (typeof handler !== 'function') {
+          return;
+        }
+        const res: unknown = await Reflect.apply(handler, undefined, [c, next]);
+        if (res instanceof Response) {
+          c.res = res;
+        }
+      };
+      await runAt(0);
+      return c.res;
+    };
+    Reflect.apply(baseOpenapi, app, [route, wrappedHandler, hook]);
+    return app;
+  };
+  Object.defineProperty(app, 'openapi', {
+    value: wrappedOpenapi,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(app, 'basePath', {
+    value: (path: string): KeelApp<TRole> => attachCrossRealmZodBodyValidation(baseBasePath(path)),
+    configurable: true,
+    writable: true,
+  });
+  return app;
+};
+
 export const createKeelApp = <TRole extends string = string>(
   options?: CreateKeelAppOptions<TRole>,
 ): KeelApp<TRole> => {
@@ -250,7 +458,7 @@ export const createKeelApp = <TRole extends string = string>(
 
   app.onError((error, c) => {
     const response = toHttpResponse(
-      error instanceof HTTPException && error.status === 400
+      isBadRequestHttpException(error)
         ? newInvalidArgumentError('リクエスト形式が不正です')
         : newInternalError(error),
     );
@@ -269,7 +477,7 @@ export const createKeelApp = <TRole extends string = string>(
 
   app.use('*', options?.authMiddleware ?? unauthenticatedMiddleware);
 
-  return app;
+  return attachCrossRealmZodBodyValidation(app);
 };
 
 export const keelErrorResponses = {
