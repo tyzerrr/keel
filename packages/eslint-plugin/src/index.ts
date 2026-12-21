@@ -13,6 +13,7 @@ import { noHttpStatusBranchingRule } from './rules/no-http-status-branching.ts';
 import { noJsImportExtensionRule } from './rules/no-js-import-extension.ts';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.ts';
 import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.ts';
+import { noNonStrictZodObjectRule } from './rules/no-non-strict-zod-object.ts';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.ts';
 import { noPhysicalDeleteRule } from './rules/no-physical-delete.ts';
 import { noQueryCacheCallInRenderRule } from './rules/no-query-cache-call-in-render.ts';
@@ -74,6 +75,7 @@ export const rules = {
   'require-keel-context': requireKeelContextRule,
   'no-zod-trim-after-check': noZodTrimAfterCheckRule,
   'no-unescaped-like-pattern': noUnescapedLikePatternRule,
+  'no-non-strict-zod-object': noNonStrictZodObjectRule,
 };
 
 const basePlugin = {
@@ -125,6 +127,7 @@ const strictRules = {
   '@keel/no-default-export': 'error',
   '@keel/no-api-call-outside-query': 'error',
   '@keel/no-untyped-web-api': 'error',
+  '@keel/no-non-strict-zod-object': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
