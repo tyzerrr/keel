@@ -45,7 +45,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(30);
-    expect(strictKeys.size).toBe(42);
+    expect(strictKeys.size).toBe(43);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(72);
+    expect(severities).toHaveLength(73);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -326,6 +326,12 @@ describe('@keel/eslint-plugin', () => {
       'no-late-wildcard-middleware',
       '/repo/apps/api/src/app.ts',
       "export const createApp = () => { const app = createHono(); registerInvoiceRoutes(app); app.use('*', authMiddleware); return app; };",
+    ],
+    [
+      'strict',
+      'no-ambiguous-http-error-assertion',
+      '/repo/apps/api/src/features/invoices/routes.test.ts',
+      "import { expect, it } from 'vitest'; it('409 only', async () => { const res = await app.request('/api/invoices'); expect(res.status).toBe(409); });",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
