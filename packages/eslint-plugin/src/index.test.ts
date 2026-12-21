@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(30);
-    expect(strictKeys.size).toBe(43);
+    expect(recommendedKeys.size).toBe(31);
+    expect(strictKeys.size).toBe(44);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(73);
+    expect(severities).toHaveLength(75);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -332,6 +332,12 @@ describe('@keel/eslint-plugin', () => {
       'no-ambiguous-http-error-assertion',
       '/repo/apps/api/src/features/invoices/routes.test.ts',
       "import { expect, it } from 'vitest'; it('409 only', async () => { const res = await app.request('/api/invoices'); expect(res.status).toBe(409); });",
+    ],
+    [
+      'recommended',
+      'static-seed-scenarios',
+      '/repo/apps/api/src/__qa/seed.ts',
+      "import { defineSeedScenarios } from '@keel/runtime'; const register = defineSeedScenarios; export const registry = register(handlers);",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
