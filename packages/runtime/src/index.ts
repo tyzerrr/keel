@@ -154,6 +154,7 @@ export type {
   ScopedRepoOptions,
   ScopedRepoRow,
   ScopedRepoTransaction,
+  ScopedTxRepo,
   ScopedUpdateValues,
   TransactionalScopedRepo,
 } from './scoped-repo.type.ts';

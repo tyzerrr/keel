@@ -1,6 +1,13 @@
 import { runInNewContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
-import { asc, desc, eq, sql, type ExtractTablesWithRelations, type TablesRelationalConfig } from 'drizzle-orm';
+import {
+  asc,
+  desc,
+  eq,
+  sql,
+  type ExtractTablesWithRelations,
+  type TablesRelationalConfig,
+} from 'drizzle-orm';
 import { integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { err, errAsync } from 'neverthrow';
@@ -929,7 +936,7 @@ describe('withKeelTransaction と lockById', () => {
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     );
 
-    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: 'Internal' });
+    expect(result._unsafeUnwrapErr().kind).toBe('Internal');
   });
 
   it('ネストされた withKeelTransaction は内側だけ savepoint でロールバックできる', async () => {
@@ -1023,6 +1030,143 @@ describe('withKeelTransaction と lockById', () => {
     expect(capturedQueries.some((q) => q.toLowerCase().includes('for share nowait'))).toBe(true);
   });
 
+  it('lockById が 55P03 (lock_not_available) を受け取ったら Aborted を返す', async () => {
+    const db = drizzle(client);
+    const ctxA = authContext('tenant_a');
+    const failWith = (reason: unknown): never => {
+      throw reason;
+    };
+
+    const result = await withKeelTransaction(db, (tx) => {
+      const failingTx = new Proxy(tx, {
+        get(target, prop) {
+          if (prop === 'select') {
+            return () => ({
+              from: () => ({
+                $dynamic: () => ({
+                  where: () => ({
+                    limit: () => ({
+                      for: () => Promise.resolve().then(() => failWith({ code: '55P03' })),
+                    }),
+                  }),
+                }),
+              }),
+            });
+          }
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      expectTypeOf(failingTx).not.toBeAny();
+      return createScopedRepo(failingTx, ctxA, invoicesTable).lockById(recordId(ID_TENANT_A_1), {
+        waitMode: 'noWait',
+      });
+    });
+
+    expect(result).toEqual(err(newAbortedError()));
+  });
+
+  it('非トランザクション db の ScopedRepo には lockById を公開せず、tx では公開する', async () => {
+    const db = drizzle(client);
+    const ctxA = authContext('tenant_a');
+    const outerRepo = createScopedRepo(db, ctxA, invoicesTable);
+    expectTypeOf(outerRepo).not.toHaveProperty('lockById');
+    expect('lockById' in outerRepo).toBe(false);
+
+    const txHasLock = await withKeelTransaction(db, (tx) => {
+      const txRepo = createScopedRepo(tx, ctxA, invoicesTable);
+      expectTypeOf(txRepo).toHaveProperty('lockById');
+      expect('lockById' in txRepo).toBe(true);
+      return txRepo.lockById(recordId(ID_TENANT_A_1));
+    });
+    expect(txHasLock._unsafeUnwrap().id).toBe(ID_TENANT_A_1);
+  });
+
+  it.each(['40001', '40P01'])(
+    'update / softDelete 単体および withKeelTransaction 内の insert / findById で SQLSTATE %s が Aborted に変換される',
+    async (code) => {
+      const db = drizzle(client);
+      const ctxA = authContext('tenant_a');
+      const failWith = (reason: unknown): never => {
+        throw reason;
+      };
+      const failingChain = () => Promise.resolve().then(() => failWith({ code }));
+      const makeFailingTarget = <T extends object>(source: T): T =>
+        new Proxy(source, {
+          get(target, prop) {
+            if (prop === 'update') {
+              return () => ({
+                set: () => ({
+                  where: () => ({
+                    returning: failingChain,
+                  }),
+                }),
+              });
+            }
+            if (prop === 'insert') {
+              return () => ({
+                values: () => ({
+                  returning: failingChain,
+                }),
+              });
+            }
+            if (prop === 'select') {
+              return () => ({
+                from: () => ({
+                  $dynamic: () => ({
+                    where: () => ({
+                      limit: failingChain,
+                    }),
+                  }),
+                }),
+              });
+            }
+            const value: unknown = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+
+      const failingDb = makeFailingTarget(db);
+      const outerRepo = createScopedRepo(failingDb, ctxA, invoicesTable);
+      expect(
+        await outerRepo.update(recordId(ID_TENANT_A_1), recordVersion(1), { amount: 2000 }),
+      ).toEqual(err(newAbortedError()));
+      expect(await outerRepo.softDelete(recordId(ID_TENANT_A_1), recordVersion(1))).toEqual(
+        err(newAbortedError()),
+      );
+
+      const txInsert = await withKeelTransaction(db, (tx) =>
+        createScopedRepo(makeFailingTarget(tx), ctxA, invoicesTable).insert({
+          title: 'AbortInsert',
+          amount: 100,
+        }),
+      );
+      const txFind = await withKeelTransaction(db, (tx) =>
+        createScopedRepo(makeFailingTarget(tx), ctxA, invoicesTable).findById(
+          recordId(ID_TENANT_A_1),
+        ),
+      );
+      const txUpdate = await withKeelTransaction(db, (tx) =>
+        createScopedRepo(makeFailingTarget(tx), ctxA, invoicesTable).update(
+          recordId(ID_TENANT_A_1),
+          recordVersion(1),
+          { amount: 2000 },
+        ),
+      );
+      const txDelete = await withKeelTransaction(db, (tx) =>
+        createScopedRepo(makeFailingTarget(tx), ctxA, invoicesTable).softDelete(
+          recordId(ID_TENANT_A_1),
+          recordVersion(1),
+        ),
+      );
+
+      expect(txInsert).toEqual(err(newAbortedError()));
+      expect(txFind).toEqual(err(newAbortedError()));
+      expect(txUpdate).toEqual(err(newAbortedError()));
+      expect(txDelete).toEqual(err(newAbortedError()));
+    },
+  );
+
   it('ネストされた withKeelTransaction に config を渡すと拒否され書き込みも実行されない', async () => {
     const db = drizzle(client);
     const ctxA = authContext('tenant_a');
@@ -1046,51 +1190,11 @@ describe('withKeelTransaction と lockById', () => {
       ),
     );
 
-    expect(result._unsafeUnwrapErr()).toMatchObject({ kind: 'Internal' });
+    expect(result._unsafeUnwrapErr().kind).toBe('Internal');
     const repoA = createScopedRepo(db, ctxA, invoicesTable);
     expect(
       (await repoA.count(eq(invoicesTable.title, 'ShouldBeRejectedNestedConfig')))._unsafeUnwrap(),
     ).toBe(0);
-  });
-
-  it('非トランザクションの ScopedRepo には lockById が公開されない', () => {
-    const db = drizzle(client);
-    const ctxA = authContext('tenant_a');
-    const repo = createScopedRepo(db, ctxA, invoicesTable);
-
-    expect('lockById' in repo).toBe(false);
-    expectTypeOf(repo).not.toHaveProperty('lockById');
-  });
-
-  it('lockById が 55P03 (lock_not_available) を受け取ったら Aborted を返す', async () => {
-    const db = drizzle(client);
-    const ctxA = authContext('tenant_a');
-    const failWith = (reason: unknown): never => {
-      throw reason;
-    };
-
-    const result = await withKeelTransaction(db, (tx) => {
-      const failingTx: typeof tx = Object.create(tx);
-      Object.defineProperty(failingTx, 'select', {
-        value: () => ({
-          from: () => ({
-            $dynamic: () => ({
-              where: () => ({
-                limit: () => ({
-                  for: () => Promise.resolve().then(() => failWith({ code: '55P03' })),
-                }),
-              }),
-            }),
-          }),
-        }),
-      });
-
-      return createScopedRepo(failingTx, ctxA, invoicesTable).lockById(recordId(ID_TENANT_A_1), {
-        waitMode: 'noWait',
-      });
-    });
-
-    expect(result).toEqual(err(newAbortedError()));
   });
 
   it('別 realm の TransactionRollbackError でも捕捉した domain エラーを返す', async () => {
@@ -1101,19 +1205,24 @@ describe('withKeelTransaction と lockById', () => {
       );
     const foreignError = createForeignRollbackError();
     expect(foreignError instanceof Error).toBe(false);
-
     const db = drizzle(client);
-    const fakeDb = Object.create(db);
-    Object.defineProperty(fakeDb, 'transaction', {
-      value: async (fn: (tx: unknown) => Promise<unknown>) => {
-        const fakeTx = {
-          rollback: (): never => {
-            throw foreignError;
-          },
-        };
-        return fn(fakeTx);
+    const fakeDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return async (fn: (tx: unknown) => Promise<unknown>) => {
+            const fakeTx = {
+              rollback: (): never => {
+                throw foreignError;
+              },
+            };
+            return fn(fakeTx);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
       },
     });
+    expectTypeOf(fakeDb).not.toBeAny();
 
     const result = await withKeelTransaction(fakeDb, () => errAsync(domainError));
 

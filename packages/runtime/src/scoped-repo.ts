@@ -35,6 +35,7 @@ import { getPaginationOffset } from './pagination.ts';
 import { PaginationQuerySchema, TotalCountSchema } from './pagination.type.ts';
 import {
   DatabaseErrorCauseSchema,
+  InternalErrorCauseSchema,
   type FindManyOptions,
   type KeelLockOptions,
   type KeelTransactionConfig,
@@ -132,14 +133,28 @@ export const mapDatabaseError = (cause: unknown): UnavailableError | InternalErr
     : newInternalError(cause);
 };
 
+const isTransactionAbortCode = (cause: unknown): boolean => {
+  const code = extractDatabaseErrorCode(cause);
+  return code !== undefined && TRANSACTION_ABORT_ERROR_CODES.has(code);
+};
+
 export const mapTransactionError = (
   cause: unknown,
-): AbortedError | UnavailableError | InternalError => {
-  const code = extractDatabaseErrorCode(cause);
-  return code !== undefined && TRANSACTION_ABORT_ERROR_CODES.has(code)
-    ? newAbortedError()
-    : mapDatabaseError(cause);
+): AbortedError | UnavailableError | InternalError =>
+  isTransactionAbortCode(cause) ? newAbortedError() : mapDatabaseError(cause);
+
+const mapWriteTransactionError = (
+  cause: unknown,
+): AbortedError | AlreadyExistsError | InvalidArgumentError | UnavailableError | InternalError =>
+  isTransactionAbortCode(cause) ? newAbortedError() : mapWriteDatabaseError(cause);
+
+const promoteTransactionAbortError = <TError>(error: TError): TError | AbortedError => {
+  const parsed = InternalErrorCauseSchema.safeParse(error);
+  return parsed.success && isTransactionAbortCode(parsed.data.cause) ? newAbortedError() : error;
 };
+
+const isTransactionDb = (db: object): boolean =>
+  is(db, PgTransaction) || typeof Reflect.get(db, 'rollback') === 'function';
 
 const isTransactionRollbackError = (cause: unknown): boolean =>
   cause instanceof TransactionRollbackError ||
@@ -167,7 +182,7 @@ export const withKeelTransaction = <
     ? never
     : KeelTransactionConfig,
 ): ResultAsync<TValue, TError | AbortedError | UnavailableError | InternalError> => {
-  if (config !== undefined && is(db, PgTransaction)) {
+  if (config !== undefined && isTransactionDb(db)) {
     return errAsync(newInternalError(new Error('Nested transactions do not support config')));
   }
   const rollbackBox = new Map<'rolledBack', { readonly error: TError }>();
@@ -188,7 +203,7 @@ export const withKeelTransaction = <
     (cause): TError | AbortedError | UnavailableError | InternalError => {
       const captured = rollbackBox.get('rolledBack');
       if (isTransactionRollbackError(cause) && captured !== undefined) {
-        return captured.error;
+        return promoteTransactionAbortError(captured.error);
       }
       return mapTransactionError(cause);
     },
@@ -429,7 +444,7 @@ export function createScopedRepo<
         version: nextVersion,
         updatedAt: now,
       }),
-      mapWriteDatabaseError,
+      mapWriteTransactionError,
     );
 
   const softDelete: ScopedRepo<
@@ -446,7 +461,7 @@ export function createScopedRepo<
         updatedAt: now,
         version: nextVersion,
       }),
-      mapDatabaseError,
+      mapTransactionError,
     );
 
   const baseRepo: ScopedRepo<
@@ -464,5 +479,5 @@ export function createScopedRepo<
     softDelete,
   };
 
-  return is(db, PgTransaction) ? { ...baseRepo, lockById } : baseRepo;
+  return isTransactionDb(db) ? { ...baseRepo, lockById } : baseRepo;
 }

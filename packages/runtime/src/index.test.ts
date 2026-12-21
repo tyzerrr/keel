@@ -7,6 +7,7 @@ describe('@keel/runtime public API', () => {
   it('内部専用スキーマを公開しない', () => {
     const internalSymbols = [
       'DatabaseErrorCauseSchema',
+      'InternalErrorCauseSchema',
       'KeelEnvRecordSchema',
       'SeedManifestShapeSchema',
       'SeedTenantSchema',

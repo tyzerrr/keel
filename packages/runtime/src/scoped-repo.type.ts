@@ -32,6 +32,14 @@ export const DatabaseErrorCauseSchema = z.object({
   cause: z.unknown().optional(),
 });
 
+export const InternalErrorCauseSchema = z
+  .object({
+    kind: z.literal('Internal'),
+    cause: z.unknown(),
+  })
+  .strict()
+  .readonly();
+
 export type ScopedQueryResultHKT = PgQueryResultHKT & {
   readonly type: { readonly rows: unknown };
 };
@@ -149,3 +157,10 @@ export type TransactionalScopedRepo<
     options?: KeelLockOptions,
   ) => ResultAsync<TReadRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
 };
+
+export type ScopedTxRepo<
+  TReadRow,
+  TInsertValues,
+  TInsertRow = TReadRow,
+  TUpdateRow = TReadRow,
+> = TransactionalScopedRepo<TReadRow, TInsertValues, TInsertRow, TUpdateRow>;
