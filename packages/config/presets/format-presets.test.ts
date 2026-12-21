@@ -165,6 +165,7 @@ describe('フォーマット・型設定プリセット', () => {
     expect(parsed.options.esModuleInterop).toBe(true);
     expect(parsed.options.resolveJsonModule).toBe(true);
     expect(parsed.options.isolatedModules).toBe(true);
+    expect(parsed.options.rewriteRelativeImportExtensions).toBe(true);
   });
 });
 
