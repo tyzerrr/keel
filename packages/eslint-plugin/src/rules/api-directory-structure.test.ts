@@ -1,6 +1,6 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { apiDirectoryStructureRule } from './api-directory-structure.ts';
 
 RuleTester.afterAll = afterAll;
@@ -88,8 +88,48 @@ ruleTester.run('api-directory-structure', apiDirectoryStructureRule, {
       code: 'export type X = number;',
     },
     {
-      name: 'ルート直下の *.test.ts は許可される',
+      name: 'ルート直下のエントリポイントテスト app.test.ts は許可される',
       filename: '/repo/apps/api/src/app.test.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: 'ルート直下のエントリポイントテスト index.test.ts は許可される',
+      filename: '/repo/apps/api/src/index.test.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: 'ルート直下のエントリポイントテスト main.spec.ts は許可される',
+      filename: '/repo/apps/api/src/main.spec.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: 'ルート直下のエントリポイントテスト qa-main.test.ts は許可される',
+      filename: '/repo/apps/api/src/qa-main.test.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: 'ルート直下のエントリポイントテスト openapi-check.spec.ts は許可される',
+      filename: '/repo/apps/api/src/openapi-check.spec.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: '相対パス先頭のエントリポイントテストも許可される',
+      filename: 'apps/api/src/app.test.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: '実装と同じレイヤーに置いたテストは許可される',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.test.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: '相対パス先頭のレイヤー配下テストも許可される',
+      filename: 'apps/api/src/usecase/interactors/client-interactor.test.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: 'apps/api/src 以外の src 直下テストは対象外',
+      filename: '/repo/packages/runtime/src/client-interactor.test.ts',
       code: 'export const x = 1;',
     },
     {
@@ -181,6 +221,83 @@ ruleTester.run('api-directory-structure', apiDirectoryStructureRule, {
       ],
     },
     {
+      name: 'ルート直下のエントリポイント以外のテストは禁止',
+      filename: '/repo/apps/api/src/client-interactor.test.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'client-interactor.test.ts' },
+        },
+      ],
+    },
+    {
+      name: '相対パス先頭のエントリポイント以外のテストも禁止',
+      filename: 'apps/api/src/client-interactor.test.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'client-interactor.test.ts' },
+        },
+      ],
+    },
+    {
+      name: 'ルート直下のエントリポイント以外の *.spec.ts も禁止',
+      filename: '/repo/apps/api/src/client-interactor.spec.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'client-interactor.spec.ts' },
+        },
+      ],
+    },
+    {
+      name: 'エントリポイント名を接尾辞に持つだけのテストは禁止',
+      filename: '/repo/apps/api/src/foo-main.test.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'foo-main.test.ts' },
+        },
+      ],
+    },
+    {
+      name: 'エントリポイント名を接頭辞に持つだけのテストは禁止',
+      filename: '/repo/apps/api/src/app-helpers.test.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'app-helpers.test.ts' },
+        },
+      ],
+    },
+    {
+      name: 'エントリポイントの型ファイルに対するテスト名は禁止',
+      filename: '/repo/apps/api/src/app.type.test.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'app.type.test.ts' },
+        },
+      ],
+    },
+    {
+      name: 'Windows パス区切りのルート直下テストも検出される',
+      filename: 'C:\\repo\\apps\\api\\src\\client-interactor.test.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'client-interactor.test.ts' },
+        },
+      ],
+    },
+    {
       name: 'Windows パス区切りの不正配置も検出される',
       filename: 'C:\\repo\\nested\\apps\\api\\src\\features\\invoice\\service.ts',
       code: 'export const x = 1;',
@@ -203,4 +320,13 @@ ruleTester.run('api-directory-structure', apiDirectoryStructureRule, {
       ],
     },
   ],
+});
+
+describe('api-directory-structure messages', () => {
+  it('src 直下に置けるテストがエントリポイントに限られることと移動先を示す', () => {
+    const message = apiDirectoryStructureRule.meta.messages.invalidLocation;
+    expect(message).toContain('violates Clean Architecture layout');
+    expect(message).toContain('{app,index,main,qa-main,openapi-check}.{test,spec}.ts');
+    expect(message).toContain('usecase/interactors/client-interactor.test.ts');
+  });
 });
