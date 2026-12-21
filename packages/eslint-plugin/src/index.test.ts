@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(31);
-    expect(strictKeys.size).toBe(44);
+    expect(recommendedKeys.size).toBe(32);
+    expect(strictKeys.size).toBe(45);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(75);
+    expect(severities).toHaveLength(77);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -338,6 +338,12 @@ describe('@keel/eslint-plugin', () => {
       'static-seed-scenarios',
       '/repo/apps/api/src/__qa/seed.ts',
       "import { defineSeedScenarios } from '@keel/runtime'; const register = defineSeedScenarios; export const registry = register(handlers);",
+    ],
+    [
+      'recommended',
+      'no-unparameterized-sql',
+      '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.ts',
+      "export const run = () => db.execute('SELECT * FROM invoices');",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });

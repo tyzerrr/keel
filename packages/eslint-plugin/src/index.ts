@@ -28,6 +28,7 @@ import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.ts';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.ts';
 import { noUnescapedLikePatternRule } from './rules/no-unescaped-like-pattern.ts';
+import { noUnparameterizedSqlRule } from './rules/no-unparameterized-sql.ts';
 import { noUnstableContextValueRule } from './rules/no-unstable-context-value.ts';
 import { noUntypedWebApiRule } from './rules/no-untyped-web-api.ts';
 import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.ts';
@@ -90,6 +91,7 @@ export const rules = {
   'no-late-wildcard-middleware': noLateWildcardMiddlewareRule,
   'no-ambiguous-http-error-assertion': noAmbiguousHttpErrorAssertionRule,
   'static-seed-scenarios': staticSeedScenariosRule,
+  'no-unparameterized-sql': noUnparameterizedSqlRule,
 };
 
 const basePlugin = {
@@ -132,6 +134,7 @@ const recommendedRules = {
   '@keel/require-route-auth-middleware': 'error',
   '@keel/no-late-wildcard-middleware': 'error',
   '@keel/static-seed-scenarios': 'error',
+  '@keel/no-unparameterized-sql': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
