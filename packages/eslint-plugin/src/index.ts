@@ -41,6 +41,7 @@ import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
 import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
+import { requireTransactionForMultiWriteRule } from './rules/require-transaction-for-multi-write.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.ts';
 import { staticSeedScenariosRule } from './rules/static-seed-scenarios.ts';
@@ -96,6 +97,7 @@ export const rules = {
   'no-unparameterized-sql': noUnparameterizedSqlRule,
   'no-handwritten-ddl-in-tests': noHandwrittenDdlInTestsRule,
   'require-idempotency-key': requireIdempotencyKeyRule,
+  'require-transaction-for-multi-write': requireTransactionForMultiWriteRule,
 };
 
 const basePlugin = {
@@ -141,6 +143,7 @@ const recommendedRules = {
   '@keel/no-unparameterized-sql': 'error',
   '@keel/no-handwritten-ddl-in-tests': 'error',
   '@keel/require-idempotency-key': 'error',
+  '@keel/require-transaction-for-multi-write': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
