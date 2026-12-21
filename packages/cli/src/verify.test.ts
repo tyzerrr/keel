@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
@@ -648,5 +648,376 @@ describe('runVerify flake-lock チェック', () => {
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
 
     expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({ ok: true });
+  });
+});
+
+const writeJson = (filePath: string, value: unknown): void => {
+  mkdirSync(join(filePath, '..'), { recursive: true });
+  writeFileSync(filePath, JSON.stringify(value));
+};
+
+const writeInstalledPackage = (nodeModulesDir: string, name: string, version: string): void => {
+  writeJson(join(nodeModulesDir, name, 'package.json'), { name, version });
+};
+
+const PEER_A = 'keel-verify-peer-a';
+const PEER_B = '@keel-verify/peer-b';
+const PEER_OPTIONAL = 'keel-verify-peer-optional';
+
+const createPeerProject = (): { readonly cwd: string; readonly runtimeDir: string } => {
+  const cwd = createVerifyReadyProject();
+  writeApiPackageJson(
+    cwd,
+    JSON.stringify({ name: 'api', scripts: { 'openapi:check': 'tsx check.ts' } }),
+  );
+  const runtimeDir = join(cwd, 'packages', 'runtime');
+  writeJson(join(runtimeDir, 'package.json'), {
+    name: '@keel/runtime',
+    version: '0.1.0',
+    peerDependencies: { [PEER_A]: '^1.0.0', [PEER_B]: '^2.0.0', [PEER_OPTIONAL]: '*' },
+  });
+  mkdirSync(join(cwd, 'apps', 'api', 'node_modules', '@keel'), { recursive: true });
+  symlinkSync(runtimeDir, join(cwd, 'apps', 'api', 'node_modules', '@keel', 'runtime'), 'dir');
+  return { cwd, runtimeDir };
+};
+
+describe('runVerify peer-versions チェック', () => {
+  it('@keel/runtime がインストールされていない場合は peer-versions チェックを含めない', async () => {
+    const cwd = createVerifyReadyProject();
+    writeApiPackageJson(
+      cwd,
+      JSON.stringify({ name: 'api', scripts: { 'openapi:check': 'tsx check.ts' } }),
+    );
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.map((c) => c.name)).not.toContain('peer-versions');
+  });
+
+  it('apps/api/package.json が無い場合はルートに @keel/runtime があっても含めない', async () => {
+    const cwd = createVerifyReadyProject();
+    writeJson(join(cwd, 'node_modules', '@keel', 'runtime', 'package.json'), {
+      name: '@keel/runtime',
+      version: '0.1.0',
+      peerDependencies: { [PEER_A]: '^1.0.0' },
+    });
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.map((c) => c.name)).not.toContain('peer-versions');
+  });
+
+  it('apps/api と @keel/runtime が同じ peer バージョンを解決する場合は成功する', async () => {
+    const { cwd, runtimeDir } = createPeerProject();
+    writeInstalledPackage(join(cwd, 'apps', 'api', 'node_modules'), PEER_A, '1.2.3');
+    writeInstalledPackage(join(runtimeDir, 'node_modules'), PEER_A, '1.2.3');
+    writeInstalledPackage(join(cwd, 'node_modules'), PEER_B, '2.0.0');
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'peer-versions')).toMatchObject({
+      status: 'passed',
+      ok: true,
+    });
+    expect(report.checks.map((c) => c.name).at(-1)).toBe('peer-versions');
+  });
+
+  it('ルートの node_modules に @keel/runtime があり両者が同一の peer を解決する場合は成功する', async () => {
+    const cwd = createVerifyReadyProject();
+    writeApiPackageJson(
+      cwd,
+      JSON.stringify({ name: 'api', scripts: { 'openapi:check': 'tsx check.ts' } }),
+    );
+    writeJson(join(cwd, 'node_modules', '@keel', 'runtime', 'package.json'), {
+      name: '@keel/runtime',
+      version: '0.1.0',
+      peerDependencies: { [PEER_A]: '^1.0.0', [PEER_OPTIONAL]: '*' },
+    });
+    writeInstalledPackage(join(cwd, 'node_modules'), PEER_A, '1.2.3');
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'peer-versions')).toMatchObject({
+      status: 'passed',
+      ok: true,
+    });
+  });
+
+  it('peer のバージョンが食い違う場合はパッケージ名と双方のバージョンを示して失敗する', async () => {
+    const { cwd, runtimeDir } = createPeerProject();
+    writeInstalledPackage(join(cwd, 'apps', 'api', 'node_modules'), PEER_A, '1.2.3');
+    writeInstalledPackage(join(runtimeDir, 'node_modules'), PEER_A, '1.3.0');
+    writeInstalledPackage(join(cwd, 'apps', 'api', 'node_modules'), PEER_B, '2.0.0');
+    writeInstalledPackage(join(runtimeDir, 'node_modules'), PEER_B, '2.1.0');
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'peer-versions');
+    const stderr = check?.stderr ?? '';
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ ok: false, exitCode: 1 });
+    expect(stderr).toContain(`${PEER_A}: apps/api=1.2.3 / @keel/runtime=1.3.0`);
+    expect(stderr).toContain(`${PEER_B}: apps/api=2.0.0 / @keel/runtime=2.1.0`);
+    expect(stderr.indexOf(PEER_B)).toBeLessThan(stderr.indexOf(PEER_A));
+    expect(stderr).not.toContain(PEER_OPTIONAL);
+  });
+
+  it('片側にしか無い optional peer は比較対象から外す', async () => {
+    const { cwd, runtimeDir } = createPeerProject();
+    writeInstalledPackage(join(cwd, 'node_modules'), PEER_A, '1.2.3');
+    writeInstalledPackage(join(cwd, 'node_modules'), PEER_B, '2.0.0');
+    writeInstalledPackage(join(runtimeDir, 'node_modules'), PEER_OPTIONAL, '9.9.9');
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'peer-versions')).toMatchObject({
+      status: 'passed',
+    });
+  });
+
+  it('@keel/runtime の package.json が壊れている場合は失敗する', async () => {
+    const { cwd, runtimeDir } = createPeerProject();
+    writeFileSync(join(runtimeDir, 'package.json'), '{broken');
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'peer-versions')).toMatchObject({
+      ok: false,
+      exitCode: 2,
+    });
+  });
+});
+
+const newFeatureMapJson = (apis: readonly { readonly method: string; readonly path: string }[]) =>
+  JSON.stringify({
+    schemaVersion: 1,
+    roles: ['admin'],
+    features: [],
+    allApis: apis.map((api) => ({ ...api, roles: ['admin'], feature: 'invoices' })),
+    diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
+  });
+
+const FEATURE_APIS = [
+  { method: 'GET', path: '/api/invoices' },
+  { method: 'POST', path: '/api/invoices' },
+];
+
+const createOpenApiSyncProject = (
+  apis: readonly { readonly method: string; readonly path: string }[],
+): string => {
+  const cwd = createVerifyReadyProject();
+  writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+  writeFileSync(join(cwd, 'featuremap.json'), newFeatureMapJson(apis));
+  return cwd;
+};
+
+const newOpenApiStdout = (
+  endpoints: readonly { readonly method: string; readonly path: string }[],
+): string =>
+  `> api@0.0.0 openapi:check\n> tsx check.ts\n\n${JSON.stringify({ ok: true, count: endpoints.length, endpoints })}\n`;
+
+describe('runVerify openapi と featuremap の突合', () => {
+  it('featuremap.json が無い場合は openapi:check の stdout を解釈しない', async () => {
+    const cwd = createVerifyReadyProject();
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+    const { exec } = newScriptedExec({ openapi: { ok: true, stdout: 'not json', stderr: '' } });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({
+      ok: true,
+      stdout: 'not json',
+    });
+  });
+
+  it('エンドポイント集合が一致する場合は成功する', async () => {
+    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+    const { exec } = newScriptedExec({
+      openapi: {
+        ok: true,
+        stdout: newOpenApiStdout([
+          { method: 'post', path: '/api/invoices' },
+          { method: 'get', path: '/api/invoices' },
+        ]),
+        stderr: '',
+      },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({ status: 'passed' });
+  });
+
+  it('複数行に整形された JSON 出力も解釈できる', async () => {
+    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+    const body = JSON.stringify({ ok: true, count: 2, endpoints: FEATURE_APIS }, null, 2);
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: `> api openapi:check\n${body}\n`, stderr: '' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({ status: 'passed' });
+  });
+
+  it('featuremap にあって OpenAPI に無いエンドポイントを列挙して失敗する', async () => {
+    const cwd = createOpenApiSyncProject([
+      ...FEATURE_APIS,
+      { method: 'DELETE', path: '/api/invoices/{id}' },
+    ]);
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: newOpenApiStdout(FEATURE_APIS), stderr: '' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'openapi');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ ok: false, exitCode: 1 });
+    expect(check?.stderr).toContain('- OpenAPI に未登録: DELETE /api/invoices/{id}');
+    expect(check?.stderr).not.toContain('featuremap.json に未登録');
+  });
+
+  it('OpenAPI にだけあるエンドポイントをソート順に列挙して失敗する', async () => {
+    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+    const { exec } = newScriptedExec({
+      openapi: {
+        ok: true,
+        stdout: newOpenApiStdout([
+          ...FEATURE_APIS,
+          { method: 'PATCH', path: '/api/users' },
+          { method: 'GET', path: '/api/users' },
+        ]),
+        stderr: '',
+      },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const stderr = report.checks.find((c) => c.name === 'openapi')?.stderr ?? '';
+
+    expect(report.ok).toBe(false);
+    expect(stderr.split('\n').slice(1)).toEqual([
+      '- featuremap.json に未登録: GET /api/users',
+      '- featuremap.json に未登録: PATCH /api/users',
+    ]);
+  });
+
+  it('openapi:check の stdout に JSON が無い場合は出力形式を案内して失敗する', async () => {
+    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: 'OpenAPI OK\n', stderr: '' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'openapi');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ ok: false, exitCode: 2 });
+    expect(check?.stderr).toContain('"endpoints"');
+  });
+
+  it('/__qa/ 配下と /doc は突合対象から外す', async () => {
+    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+    const { exec } = newScriptedExec({
+      openapi: {
+        ok: true,
+        stdout: newOpenApiStdout([
+          ...FEATURE_APIS,
+          { method: 'POST', path: '/__qa/reset' },
+          { method: 'GET', path: '/doc' },
+        ]),
+        stderr: '',
+      },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({ status: 'passed' });
+  });
+
+  it('openapi:check 自体が失敗した場合は突合せずそのまま失敗を返す', async () => {
+    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+    const { exec } = newScriptedExec({
+      openapi: { ok: false, stdout: '', stderr: 'spec error' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      stderr: 'spec error',
+    });
+  });
+
+  it('featuremap.json のスキーマが不正な場合は失敗する', async () => {
+    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+    writeFileSync(join(cwd, 'featuremap.json'), '{}');
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: newOpenApiStdout(FEATURE_APIS), stderr: '' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'openapi');
+
+    expect(check).toMatchObject({ ok: false, exitCode: 2 });
+    expect(check?.stderr).toContain('featuremap.json');
+  });
+
+  it('@keel/runtime の package.json が壊れている場合はそのファイルを示す', async () => {
+    const { cwd, runtimeDir } = createPeerProject();
+    writeFileSync(join(runtimeDir, 'package.json'), '{broken');
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'peer-versions')?.stderr).toContain(
+      '@keel/runtime の package.json を読み込めません',
+    );
+  });
+
+  it('peer の package.json に version が無い場合は peer 名と解決元・パスを示して失敗する', async () => {
+    const { cwd, runtimeDir } = createPeerProject();
+    writeInstalledPackage(join(cwd, 'apps', 'api', 'node_modules'), PEER_A, '1.2.3');
+    writeJson(join(runtimeDir, 'node_modules', PEER_A, 'package.json'), { name: PEER_A });
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'peer-versions');
+    const stderr = check?.stderr ?? '';
+
+    expect(check).toMatchObject({ ok: false, exitCode: 2 });
+    expect(stderr).toContain(
+      `@keel/runtime が解決する peer 依存 ${PEER_A} の node_modules/${PEER_A}/package.json の形式が不正です`,
+    );
+    expect(stderr).not.toContain('@keel/runtime の package.json');
+    expect(stderr).not.toContain(cwd);
+  });
+
+  it('peer の package.json が壊れた JSON の場合は apps/api 側の peer 名とパスを示す', async () => {
+    const { cwd, runtimeDir } = createPeerProject();
+    mkdirSync(join(cwd, 'apps', 'api', 'node_modules', PEER_A), { recursive: true });
+    writeFileSync(join(cwd, 'apps', 'api', 'node_modules', PEER_A, 'package.json'), '{broken');
+    writeInstalledPackage(join(runtimeDir, 'node_modules'), PEER_A, '1.2.3');
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'peer-versions')?.stderr).toContain(
+      `apps/api が解決する peer 依存 ${PEER_A} の node_modules/${PEER_A}/package.json を読み込めません`,
+    );
   });
 });

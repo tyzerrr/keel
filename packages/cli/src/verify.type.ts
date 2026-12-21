@@ -48,6 +48,47 @@ export const FlakeLockSchema = z
 
 export type FlakeLock = z.infer<typeof FlakeLockSchema>;
 
+export const PackageNameSchema = z.string().min(1).brand<'PackageName'>();
+
+export type PackageName = z.infer<typeof PackageNameSchema>;
+
+export const PackageVersionSchema = z.string().min(1).brand<'PackageVersion'>();
+
+export type PackageVersion = z.infer<typeof PackageVersionSchema>;
+
+export const PackageJsonVersionSchema = z
+  .object({
+    version: PackageVersionSchema,
+  })
+  .readonly();
+
+export type PackageJsonVersion = z.infer<typeof PackageJsonVersionSchema>;
+
+export const PackageJsonPeerDependenciesSchema = z
+  .object({
+    peerDependencies: z.record(PackageNameSchema, z.string()).readonly().optional(),
+  })
+  .readonly();
+
+export type PackageJsonPeerDependencies = z.infer<typeof PackageJsonPeerDependenciesSchema>;
+
+export const OpenApiEndpointSchema = z
+  .object({
+    method: z.string().min(1),
+    path: z.string().min(1),
+  })
+  .readonly();
+
+export type OpenApiEndpoint = z.infer<typeof OpenApiEndpointSchema>;
+
+export const OpenApiCheckOutputSchema = z
+  .object({
+    endpoints: z.array(OpenApiEndpointSchema).readonly(),
+  })
+  .readonly();
+
+export type OpenApiCheckOutput = z.infer<typeof OpenApiCheckOutputSchema>;
+
 export type VerifyDeps = {
   readonly exec?: ExecRunner;
 };

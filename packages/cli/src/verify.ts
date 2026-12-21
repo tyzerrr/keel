@@ -1,13 +1,16 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import {
   type InternalError,
   type InvalidArgumentError,
   newInternalError,
+  newInvalidArgumentError,
   newNotFoundError,
   validateZodSchema,
 } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
+import { FeatureMapSchema } from './featuremap.type.ts';
 import { runLint } from './lint.ts';
 import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
@@ -22,8 +25,15 @@ import {
 } from './runner.type.ts';
 import {
   FlakeLockSchema,
+  OpenApiCheckOutputSchema,
+  type OpenApiEndpoint,
+  PackageJsonPeerDependenciesSchema,
   PackageJsonScriptsSchema,
+  PackageJsonVersionSchema,
+  type PackageName,
+  PackageNameSchema,
   type PackageScriptsError,
+  type PackageVersion,
   type ScriptCommand,
   type VerifyDeps,
   type VerifyError,
@@ -46,6 +56,14 @@ const FLAKE_LOCK_FILE = 'flake.lock';
 const ENVRC_FILE = '.envrc';
 const GIT_ENTRY = '.git';
 const USE_FLAKE_PATTERN = /^\s*use\s+flake\b/m;
+const PEER_VERSIONS_CHECK = 'peer-versions';
+const OPENAPI_CHECK = 'openapi';
+const RUNTIME_PACKAGE = '@keel/runtime';
+const PACKAGE_JSON = 'package.json';
+const NODE_MODULES = 'node_modules';
+const OPENAPI_DRIFT_EXIT_CODE = 1;
+const OPENAPI_IGNORED_PATH_PREFIX = '/__qa/';
+const OPENAPI_IGNORED_PATHS: ReadonlySet<string> = new Set(['/doc']);
 
 export const MAX_VERIFY_OUTPUT_BYTES = 4096;
 
@@ -179,6 +197,136 @@ const runScriptCheck = (params: {
 const prefixLintCheck = (check: CheckResult): Result<CheckResult, InvalidArgumentError> =>
   validateZodSchema(CheckNameSchema, `lint:${check.name}`).map((name) => ({ ...check, name }));
 
+const compareStrings = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;
+
+const newSortedUnique = (values: readonly string[]): readonly string[] =>
+  [...new Set(values)].toSorted(compareStrings);
+
+const newFailedCheck = (params: {
+  readonly name: string;
+  readonly exitCode: number;
+  readonly durationMs: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}): Result<CheckResult, InvalidArgumentError> =>
+  validateZodSchema(CheckResultSchema, { status: 'failed', ok: false, ...params });
+
+const parseJsonText = Result.fromThrowable(
+  (text: string): unknown => JSON.parse(text),
+  (cause) => newInternalError(cause),
+);
+
+const OPENAPI_OUTPUT_HINT =
+  'openapi:check は標準出力に JSON { "ok": true, "count": <件数>, "endpoints": [{ "method": "GET", "path": "/api/..." }] } を出力してください。';
+
+const parseOpenApiCheckOutput = (
+  stdout: string,
+): Result<readonly OpenApiEndpoint[], InvalidArgumentError> => {
+  const lines = stdout.split('\n');
+  const jsonSuffixes = lines
+    .map((_, index) => lines.slice(index).join('\n').trim())
+    .filter((text) => text.startsWith('{'))
+    .toReversed();
+  const jsonLines = lines
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('{'))
+    .toReversed();
+  const candidates = [stdout.trim(), ...jsonSuffixes, ...jsonLines].map((text) =>
+    parseJsonText(text).andThen((raw) => validateZodSchema(OpenApiCheckOutputSchema, raw)),
+  );
+  const [endpoints] = candidates.flatMap((candidate) =>
+    candidate.match(
+      (output) => [output.endpoints],
+      () => [],
+    ),
+  );
+  return endpoints === undefined
+    ? err(
+        newInvalidArgumentError(
+          `openapi:check の出力からエンドポイント一覧の JSON を読み取れません。${OPENAPI_OUTPUT_HINT}`,
+        ),
+      )
+    : ok(endpoints);
+};
+
+const isComparedOpenApiPath = (path: string): boolean =>
+  !path.startsWith(OPENAPI_IGNORED_PATH_PREFIX) && !OPENAPI_IGNORED_PATHS.has(path);
+
+const newEndpointKey = (endpoint: OpenApiEndpoint): string =>
+  `${endpoint.method.toUpperCase()} ${endpoint.path}`;
+
+const readFeatureMapEndpoints = (
+  cwd: DirectoryPath,
+): Result<readonly string[], InvalidArgumentError> =>
+  readJsonFile(join(cwd, FEATURE_MAP_FILE))
+    .mapErr((error) =>
+      newInvalidArgumentError(
+        `${FEATURE_MAP_FILE} を JSON として読み込めません: ${describeCause(error.cause)}`,
+      ),
+    )
+    .andThen((raw) =>
+      validateZodSchema(FeatureMapSchema, raw).mapErr((error) =>
+        newInvalidArgumentError(`${FEATURE_MAP_FILE} の形式が不正です: ${error.message}`),
+      ),
+    )
+    .map((featureMap) => newSortedUnique(featureMap.allApis.map(newEndpointKey)));
+
+const describeEndpointDrift = (
+  featureMapEndpoints: readonly string[],
+  openApiEndpoints: readonly string[],
+): readonly string[] => {
+  const featureMapSet: ReadonlySet<string> = new Set(featureMapEndpoints);
+  const openApiSet: ReadonlySet<string> = new Set(openApiEndpoints);
+  const missingInOpenApi = featureMapEndpoints.filter((endpoint) => !openApiSet.has(endpoint));
+  const extraInOpenApi = openApiEndpoints.filter((endpoint) => !featureMapSet.has(endpoint));
+  return [
+    ...missingInOpenApi.map((endpoint) => `- OpenAPI に未登録: ${endpoint}`),
+    ...extraInOpenApi.map((endpoint) => `- ${FEATURE_MAP_FILE} に未登録: ${endpoint}`),
+  ];
+};
+
+const syncFeatureMapWithOpenApi = (
+  cwd: DirectoryPath,
+  check: CheckResult,
+): Result<CheckResult, VerifyError> => {
+  if (!check.ok || !existsSync(join(cwd, FEATURE_MAP_FILE))) {
+    return ok(check);
+  }
+  const failWith = (exitCode: number, message: string): Result<CheckResult, VerifyError> =>
+    newFailedCheck({
+      name: OPENAPI_CHECK,
+      exitCode,
+      durationMs: check.durationMs,
+      stdout: check.stdout,
+      stderr: message,
+    });
+  return readFeatureMapEndpoints(cwd)
+    .andThen((featureMapEndpoints) =>
+      parseOpenApiCheckOutput(check.stdout).map((endpoints) => ({
+        featureMapEndpoints,
+        openApiEndpoints: newSortedUnique(
+          endpoints.filter((endpoint) => isComparedOpenApiPath(endpoint.path)).map(newEndpointKey),
+        ),
+      })),
+    )
+    .match(
+      ({ featureMapEndpoints, openApiEndpoints }) => {
+        const drift = describeEndpointDrift(featureMapEndpoints, openApiEndpoints);
+        return drift.length === 0
+          ? ok(check)
+          : failWith(
+              OPENAPI_DRIFT_EXIT_CODE,
+              [
+                `${FEATURE_MAP_FILE} と OpenAPI のエンドポイントが一致しません。keel featuremap を再生成するか、OpenAPI へのルート登録を見直してください。`,
+                ...drift,
+              ].join('\n'),
+            );
+      },
+      (error) => failWith(SETUP_FAILURE_EXIT_CODE, error.message),
+    );
+};
+
 const runOpenApiCheck = (
   exec: ExecRunner,
   cwd: DirectoryPath,
@@ -187,7 +335,7 @@ const runOpenApiCheck = (
     ? runScriptCheck({
         exec,
         cwd,
-        name: 'openapi',
+        name: OPENAPI_CHECK,
         args: ['--dir', API_DIR, 'run', 'openapi:check'],
         relativePath: API_PACKAGE_JSON,
         script: requireScript(
@@ -195,7 +343,9 @@ const runOpenApiCheck = (
           API_PACKAGE_JSON,
           'openapi:check',
         ),
-      }).map((check) => [check])
+      })
+        .andThen((check) => syncFeatureMapWithOpenApi(cwd, check))
+        .map((check) => [check])
     : okAsync([]);
 
 const runFeatureMapCheck = (
@@ -306,6 +456,134 @@ const runFlakeLockCheck = (
       ),
   );
 
+const readRealPath = Result.fromThrowable(
+  (targetPath: string): string => realpathSync(targetPath),
+  (cause) => newInternalError(cause),
+);
+
+const listModuleLookupPaths = Result.fromThrowable(
+  (fromFile: string, name: PackageName): readonly string[] =>
+    createRequire(fromFile).resolve.paths(name) ?? [],
+  (cause) => newInternalError(cause),
+);
+
+const findRuntimeDir = (cwd: DirectoryPath): string | undefined =>
+  [
+    resolve(cwd, API_DIR, NODE_MODULES, RUNTIME_PACKAGE),
+    resolve(cwd, NODE_MODULES, RUNTIME_PACKAGE),
+  ].find((dir) => existsSync(join(dir, PACKAGE_JSON)));
+
+const findInstalledPackageJson = (
+  fromFile: string,
+  name: PackageName,
+): Result<string | undefined, VerifyError> =>
+  listModuleLookupPaths(fromFile, name).map((lookupPaths) =>
+    lookupPaths
+      .map((lookupPath) => join(lookupPath, name, PACKAGE_JSON))
+      .find((candidate) => existsSync(candidate)),
+  );
+
+const describePeerPackageError = (label: string, error: VerifyError): string =>
+  error.kind === 'Internal'
+    ? `${label} を読み込めません: ${describeCause(error.cause)}`
+    : `${label} の形式が不正です: ${error.message}`;
+
+const readPeerVersion = (
+  resolvedBy: string,
+  name: PackageName,
+  packageJsonPath: string,
+): Result<PackageVersion, VerifyError> =>
+  readJsonFile(packageJsonPath)
+    .andThen((raw) => validateZodSchema(PackageJsonVersionSchema, raw))
+    .map((parsed) => parsed.version)
+    .mapErr((error) =>
+      newInvalidArgumentError(
+        describePeerPackageError(
+          `${resolvedBy} が解決する peer 依存 ${name} の ${NODE_MODULES}/${name}/${PACKAGE_JSON}`,
+          error,
+        ),
+      ),
+    );
+
+const findPeerVersionMismatch = (
+  appPackageJson: string,
+  runtimePackageJson: string,
+  name: PackageName,
+): Result<readonly string[], VerifyError> =>
+  Result.combine([
+    findInstalledPackageJson(appPackageJson, name),
+    findInstalledPackageJson(runtimePackageJson, name),
+  ]).andThen(([appPeerPath, runtimePeerPath]) =>
+    appPeerPath === undefined || runtimePeerPath === undefined
+      ? ok([])
+      : Result.combine([
+          readPeerVersion(API_DIR, name, appPeerPath),
+          readPeerVersion(RUNTIME_PACKAGE, name, runtimePeerPath),
+        ]).map(([appVersion, runtimeVersion]) =>
+          appVersion === runtimeVersion
+            ? []
+            : [`- ${name}: ${API_DIR}=${appVersion} / ${RUNTIME_PACKAGE}=${runtimeVersion}`],
+        ),
+  );
+
+const describePeerVersionError = (error: VerifyError): string =>
+  error.kind === 'Internal'
+    ? `${RUNTIME_PACKAGE} の peer 依存を読み込めません: ${describeCause(error.cause)}`
+    : error.message;
+
+const newPeerVersionCheck = (
+  mismatches: readonly string[],
+): Result<CheckResult, InvalidArgumentError> =>
+  mismatches.length === 0
+    ? newPassedCheck(PEER_VERSIONS_CHECK)
+    : newFailedCheck({
+        name: PEER_VERSIONS_CHECK,
+        exitCode: 1,
+        durationMs: 0,
+        stdout: '',
+        stderr: [
+          `${API_DIR} と ${RUNTIME_PACKAGE} が解決する peer 依存のバージョンが一致しません。複数バージョンが混在すると型やランタイムの不整合が起きるため、${API_DIR}/package.json の依存バージョンを ${RUNTIME_PACKAGE} の peerDependencies に揃えて pnpm install を実行してください。`,
+          ...mismatches,
+        ].join('\n'),
+      });
+
+const runPeerVersionCheck = (
+  cwd: DirectoryPath,
+): ResultAsync<readonly CheckResult[], VerifyError> => {
+  const appPackageJson = resolve(cwd, API_PACKAGE_JSON);
+  const runtimeDir = findRuntimeDir(cwd);
+  if (!existsSync(appPackageJson) || runtimeDir === undefined) {
+    return okAsync([]);
+  }
+  return readRealPath(runtimeDir)
+    .map((realRuntimeDir) => join(realRuntimeDir, PACKAGE_JSON))
+    .andThen((runtimePackageJson) =>
+      readJsonFile(runtimePackageJson)
+        .andThen((raw) => validateZodSchema(PackageJsonPeerDependenciesSchema, raw))
+        .mapErr((error) =>
+          newInvalidArgumentError(
+            describePeerPackageError(`${RUNTIME_PACKAGE} の ${PACKAGE_JSON}`, error),
+          ),
+        )
+        .andThen((parsed) =>
+          Result.combine(
+            Object.keys(parsed.peerDependencies ?? {})
+              .toSorted(compareStrings)
+              .map((name) =>
+                validateZodSchema(PackageNameSchema, name).andThen((peerName) =>
+                  findPeerVersionMismatch(appPackageJson, runtimePackageJson, peerName),
+                ),
+              ),
+          ),
+        ),
+    )
+    .match(
+      (mismatches) => liftCheck(newPeerVersionCheck(mismatches.flat())),
+      (error) =>
+        liftCheck(newSetupFailedCheck(PEER_VERSIONS_CHECK, describePeerVersionError(error))),
+    );
+};
+
 export const runVerify = (
   rawOptions: { readonly cwd: string },
   deps: VerifyDeps = {},
@@ -343,6 +621,9 @@ export const runVerify = (
       )
       .andThen((priorChecks) =>
         runFlakeLockCheck(exec, cwd).map((flakeLockChecks) => [...priorChecks, ...flakeLockChecks]),
+      )
+      .andThen((priorChecks) =>
+        runPeerVersionCheck(cwd).map((peerVersionChecks) => [...priorChecks, ...peerVersionChecks]),
       )
       .map((checks) => checks.map(newTruncatedCheck))
       .andThen((checks) =>
