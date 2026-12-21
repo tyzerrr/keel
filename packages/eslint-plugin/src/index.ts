@@ -10,6 +10,7 @@ import { noExportAllRule } from './rules/no-export-all.ts';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.ts';
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.ts';
 import { noHttpStatusBranchingRule } from './rules/no-http-status-branching.ts';
+import { noJsImportExtensionRule } from './rules/no-js-import-extension.ts';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.ts';
 import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.ts';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.ts';
@@ -66,6 +67,7 @@ export const rules = {
   'no-unstable-context-value': noUnstableContextValueRule,
   'no-query-cache-call-in-render': noQueryCacheCallInRenderRule,
   'no-untyped-web-api': noUntypedWebApiRule,
+  'no-js-import-extension': noJsImportExtensionRule,
 };
 
 const basePlugin = {
@@ -99,6 +101,7 @@ const recommendedRules = {
   '@keel/no-react-data-mutation': 'error',
   '@keel/no-unstable-context-value': 'error',
   '@keel/no-query-cache-call-in-render': 'error',
+  '@keel/no-js-import-extension': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
