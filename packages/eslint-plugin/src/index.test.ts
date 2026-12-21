@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(23);
-    expect(strictKeys.size).toBe(33);
+    expect(recommendedKeys.size).toBe(24);
+    expect(strictKeys.size).toBe(34);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(56);
+    expect(severities).toHaveLength(58);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -270,5 +270,23 @@ describe('@keel/eslint-plugin', () => {
 
     expect(webApiRuleIds.has('@keel/no-untyped-web-api')).toBe(true);
     expect(configs.recommended.rules).not.toHaveProperty('@keel/no-untyped-web-api');
+  });
+
+  it.each([
+    [
+      'recommended',
+      'require-keel-context',
+      '/repo/apps/api/src/adapter/presentation/invoice/routes.ts',
+      "import { OpenAPIHono } from '@hono/zod-openapi'; const app = new OpenAPIHono(); app.openapi(listRoute, (c) => c.json([]));",
+    ],
+  ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
+    const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
+    const preset = presetName === 'recommended' ? configs.recommended : configs.strict;
+    const messages = linter.verify(code, [preset], { filename });
+
+    expect(messages.some((message) => message.ruleId === `@keel/${ruleName}`)).toBe(true);
+    if (presetName === 'strict') {
+      expect(configs.recommended.rules).not.toHaveProperty(`@keel/${ruleName}`);
+    }
   });
 });
