@@ -16,20 +16,20 @@ import {
   type CliIo,
   type StreamText,
   StreamTextSchema,
-} from './cli.type.js';
-import { checkFeatureMap, extractFeatureMap } from './featuremap.js';
-import type { FeatureMapCheckReport } from './featuremap.type.js';
-import { runLint } from './lint.js';
-import { parseQaUsageErrorReport, runQa } from './qa.js';
-import { type QaExitCode, type QaRunId, QaRunIdSchema, type QaRunReport } from './qa.type.js';
+} from './cli.type.ts';
+import { checkFeatureMap, extractFeatureMap } from './featuremap.ts';
+import type { FeatureMapCheckReport } from './featuremap.type.ts';
+import { runLint } from './lint.ts';
+import { parseQaUsageErrorReport, runQa } from './qa.ts';
+import { type QaExitCode, type QaRunId, QaRunIdSchema, type QaRunReport } from './qa.type.ts';
 import {
   type CheckResult,
   type DirectoryPath,
   DirectoryPathSchema,
   type ExitCode,
   ExitCodeSchema,
-} from './runner.type.js';
-import { runVerify } from './verify.js';
+} from './runner.type.ts';
+import { runVerify } from './verify.ts';
 
 const writeTextFile = Result.fromThrowable(
   (filePath: string, content: string): void => {

@@ -27,13 +27,13 @@ import {
   RoleNameSchema,
   type SeedScenario,
   type SeedScenarioRegistryScan,
-} from './featuremap.type.js';
+} from './featuremap.type.ts';
 import {
   extractApiEndpointsWithDiagnostics,
   extractSeedScenarioRegistry,
-} from './featuremap-api.js';
-import { newTsProject } from './featuremap-ast.js';
-import { extractRoutesWithDiagnostics } from './featuremap-routes.js';
+} from './featuremap-api.ts';
+import { newTsProject } from './featuremap-ast.ts';
+import { extractRoutesWithDiagnostics } from './featuremap-routes.ts';
 
 const DEFAULT_ROLES: readonly RoleName[] = [
   RoleNameSchema.parse('admin'),

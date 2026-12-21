@@ -35,7 +35,7 @@ const readSpecifiers = (fileName: string): readonly string[] =>
   );
 
 const localFileName = (specifier: string): string =>
-  specifier.replace(/^\.\//, '').replace(/\.js$/, '.ts');
+  specifier.replace(/^\.\//, '').replace(/\.(?:js|ts)$/, '.ts');
 
 const collectExternalSpecifiers = (
   fileName: string,

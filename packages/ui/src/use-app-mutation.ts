@@ -1,16 +1,16 @@
 import { useMutation } from '@tanstack/react-query';
 import { type Result, ResultAsync } from 'neverthrow';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { newFieldErrorMap } from './api-error.js';
-import type { ApiError, ApiErrorMessage, FieldErrorMap } from './api-error.type.js';
-import { useToastActions } from './toast.js';
+import { newFieldErrorMap } from './api-error.ts';
+import type { ApiError, ApiErrorMessage, FieldErrorMap } from './api-error.type.ts';
+import { useToastActions } from './toast.tsx';
 import {
   type AppMutationContext,
   type AppMutationOptions,
   type AppMutationResult,
   type AppMutationState,
   MutationRequestSeqSchema,
-} from './use-app-mutation.type.js';
+} from './use-app-mutation.type.ts';
 
 const UNEXPECTED_RESPONSE_MESSAGE = '通信エラーが発生しました。時間をおいて再度お試しください。';
 

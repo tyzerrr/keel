@@ -1,6 +1,6 @@
 import type { PageNumber, PaginationMeta } from '@keel/runtime/pagination';
 import type { ReactNode } from 'react';
-import type { TestIdProps } from './test-id.type.js';
+import type { TestIdProps } from './test-id.type.ts';
 
 export type TableColumn<TRow, TColumnKey extends string = string> = {
   readonly key: TColumnKey;

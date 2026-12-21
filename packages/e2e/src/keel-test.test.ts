@@ -26,7 +26,7 @@ import {
   parseQaApiPath,
   parseQaIsoDateTime,
   parseQaScenario,
-} from './keel-test.js';
+} from './keel-test.ts';
 import type {
   KeelApiResponse,
   KeelBrowser,
@@ -46,10 +46,10 @@ import type {
   PlaywrightKeelTest,
   QaAutoFixtureOption,
   QaHelper,
-} from './keel-test.type.js';
-import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.js';
-import { parseQaBaseUrl, parseQaSession } from './qa-session.js';
-import type { QaBaseUrl, QaSessionCookie } from './qa-session.type.js';
+} from './keel-test.type.ts';
+import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.ts';
+import { parseQaBaseUrl, parseQaSession } from './qa-session.ts';
+import type { QaBaseUrl, QaSessionCookie } from './qa-session.type.ts';
 
 type FakeAttachment = {
   readonly name: string;

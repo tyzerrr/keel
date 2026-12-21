@@ -1,6 +1,6 @@
 import type { Result } from 'neverthrow';
 import { z } from 'zod';
-import type { InvalidArgumentError } from './errors.type.js';
+import type { InvalidArgumentError } from './errors.type.ts';
 import {
   PaginationMetaSchema,
   PaginationOffsetSchema,
@@ -13,8 +13,8 @@ import {
   type PaginationQuery,
   type TotalCount,
   type TotalPages,
-} from './pagination.type.js';
-import { validate } from './validate.js';
+} from './pagination.type.ts';
+import { validate } from './validate.ts';
 
 export const parsePaginationQuery = (
   input: unknown,

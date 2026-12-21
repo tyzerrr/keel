@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
-import { noSwallowedResultRule } from './no-swallowed-result.js';
+import { noSwallowedResultRule } from './no-swallowed-result.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

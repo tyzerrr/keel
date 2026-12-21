@@ -4,14 +4,14 @@ import { join } from 'node:path';
 import type { InternalError } from '@keel/runtime';
 import { Result, type ResultAsync } from 'neverthrow';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { parseExecParams, resolveBin, runExec } from './runner.js';
+import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   CheckResultSchema,
   CommandNameSchema,
   DirectoryPathSchema,
   type CheckResult,
   type ExecParams,
-} from './runner.type.js';
+} from './runner.type.ts';
 
 const tempDirs: string[] = [];
 

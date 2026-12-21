@@ -16,7 +16,7 @@ import {
   type ToastKind,
   type ToastItem,
   type ToastProviderProps,
-} from './toast.type.js';
+} from './toast.type.ts';
 
 const TOAST_AUTO_DISMISS_MS = 5000;
 const MISSING_PROVIDER_MESSAGE = 'useToast は ToastProvider の内部で使用してください';

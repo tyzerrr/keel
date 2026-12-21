@@ -35,8 +35,8 @@ import type {
   ExpectedResponseRule,
   ExpectedResponseRuleInput,
   RequestUrl,
-} from './error-collector.type.js';
-import type { QaBaseUrl, QaSession, QaSessionCookie, QaSessionHeaders } from './qa-session.type.js';
+} from './error-collector.type.ts';
+import type { QaBaseUrl, QaSession, QaSessionCookie, QaSessionHeaders } from './qa-session.type.ts';
 
 const INVALID_QA_SCENARIO = 'シナリオ名が不正です';
 const INVALID_QA_API_PATH = 'API パスが不正です';

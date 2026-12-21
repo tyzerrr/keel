@@ -1,5 +1,5 @@
-import { isTypeFile, normalizeFilename } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { isTypeFile, normalizeFilename } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const EXEMPT_TYPE_OR_TEST_FILE_PATTERN = /\.(?:type|test|spec)\.(?:[cm]?ts|tsx)$/;
 const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/;

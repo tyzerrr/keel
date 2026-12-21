@@ -1,6 +1,6 @@
 import type { DefaultOptions } from '@tanstack/react-query';
 import { z } from 'zod';
-import { HttpStatusCodeSchema } from './api-error.type.js';
+import { HttpStatusCodeSchema } from './api-error.type.ts';
 
 const INVALID_QUERY_RETRY_LIMIT = 'クエリのリトライ回数は 0 以上 2 以下の整数で指定してください';
 

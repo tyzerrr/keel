@@ -2,7 +2,7 @@ import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { TSESLint } from '@typescript-eslint/utils';
 import { afterAll, describe, expect, it } from 'vitest';
-import { noCommentsRule } from './no-comments.js';
+import { noCommentsRule } from './no-comments.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

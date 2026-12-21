@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import tsParser from '@typescript-eslint/parser';
 import { TSESLint } from '@typescript-eslint/utils';
 import { describe, expect, it } from 'vitest';
-import plugin, { configs, rules } from './index.js';
+import plugin, { configs, rules } from './index.ts';
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const rulesDir = join(currentDir, 'rules');

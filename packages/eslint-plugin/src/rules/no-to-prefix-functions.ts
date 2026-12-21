@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { isFunctionValue } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { isFunctionValue } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const TO_PREFIX_PATTERN = /^to[A-Z]/;
 

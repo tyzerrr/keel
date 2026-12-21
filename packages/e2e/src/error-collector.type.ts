@@ -1,7 +1,7 @@
 import { TenantIdSchema } from '@keel/runtime';
 import { z } from 'zod';
-import { type LeakDetectorContext, LeakFindingKindSchema } from './leak-detector.type.js';
-import { QaRoleSchema } from './qa-session.type.js';
+import { type LeakDetectorContext, LeakFindingKindSchema } from './leak-detector.type.ts';
+import { QaRoleSchema } from './qa-session.type.ts';
 
 const INVALID_HTTP_STATUS = 'HTTP ステータスコードは100以上999以下の整数で指定してください';
 const INVALID_REQUEST_METHOD = 'HTTP メソッドが不正です';

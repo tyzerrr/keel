@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AppError } from './errors.type.js';
+import type { AppError } from './errors.type.ts';
 
 export const ErrorCodeSchema = z.enum([
   'INVALID_ARGUMENT',

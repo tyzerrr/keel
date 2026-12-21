@@ -1,9 +1,9 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { Button } from './button.js';
-import type { ButtonProps } from './button.type.js';
-import type { TestId } from './test-id.type.js';
+import { Button } from './button.tsx';
+import type { ButtonProps } from './button.type.ts';
+import type { TestId } from './test-id.type.ts';
 
 afterEach(cleanup);
 

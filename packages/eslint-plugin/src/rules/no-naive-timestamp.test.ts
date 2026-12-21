@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, expect, it } from 'vitest';
-import { noNaiveTimestampRule } from './no-naive-timestamp.js';
+import { noNaiveTimestampRule } from './no-naive-timestamp.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

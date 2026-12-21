@@ -1,13 +1,13 @@
 import { err, ok, type Result } from 'neverthrow';
-import { newInvalidArgumentError } from './errors.js';
-import type { InvalidArgumentError } from './errors.type.js';
+import { newInvalidArgumentError } from './errors.ts';
+import type { InvalidArgumentError } from './errors.type.ts';
 import {
   type KeelEnv,
   KeelEnvRecordSchema,
   KeelEnvSchema,
   type KeelEnvValue,
-} from './keel-env.type.js';
-import { validate } from './validate.js';
+} from './keel-env.type.ts';
+import { validate } from './validate.ts';
 
 export const parseKeelEnv = (env: unknown): Result<KeelEnv, InvalidArgumentError> => {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) {

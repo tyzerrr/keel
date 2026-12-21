@@ -1,6 +1,6 @@
 import { ASTUtils, AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const COMPONENT_NAME_PATTERN = /^[A-Z]/;

@@ -1,8 +1,8 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { authorize, parseTenantId, parseUserId } from './auth-context.js';
-import type { AuthContext, TenantId, UserId } from './auth-context.type.js';
-import { newInvalidArgumentError, newPermissionDeniedError } from './errors.js';
+import { authorize, parseTenantId, parseUserId } from './auth-context.ts';
+import type { AuthContext, TenantId, UserId } from './auth-context.type.ts';
+import { newInvalidArgumentError, newPermissionDeniedError } from './errors.ts';
 
 const authContext = <TRole extends string>(role: TRole): AuthContext<TRole> => ({
   tenantId: parseTenantId('t_1')._unsafeUnwrap(),
@@ -59,7 +59,7 @@ describe('authorize', () => {
 
 describe('@keel/runtime/auth-context subpath', () => {
   it('TenantIdSchema と UserIdSchema のみを公開し空文字を拒否する', async () => {
-    const mod = await import('./auth-context.type.js');
+    const mod = await import('./auth-context.type.ts');
     expect(Object.keys(mod).sort()).toEqual(['TenantIdSchema', 'UserIdSchema']);
     expect(mod.TenantIdSchema.safeParse('t_1').success).toBe(true);
     expect(mod.TenantIdSchema.safeParse('').success).toBe(false);

@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
-import { noNeverthrowInstanceofRule } from './no-neverthrow-instanceof.js';
+import { noNeverthrowInstanceofRule } from './no-neverthrow-instanceof.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

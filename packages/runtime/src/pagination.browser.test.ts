@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import * as paginationBrowser from './pagination.browser.js';
+import * as paginationBrowser from './pagination.browser.ts';
 
 describe('@keel/runtime/pagination public API', () => {
   it('内部専用スキーマを公開しない', () => {

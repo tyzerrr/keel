@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import * as runtime from './index.js';
+import * as runtime from './index.ts';
 
 describe('@keel/runtime public API', () => {
   it('内部専用スキーマを公開しない', () => {

@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { newInternalError, validate } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runLint } from './lint.js';
-import { LintReportSchema } from './lint.type.js';
-import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.js';
+import { runLint } from './lint.ts';
+import { LintReportSchema } from './lint.type.ts';
+import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
 
 const tempDirs: string[] = [];
 

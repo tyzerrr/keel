@@ -9,7 +9,7 @@ import {
   type NetworkApiError,
   ParsedApiErrorPayloadSchema,
   type UnexpectedResponseError,
-} from './api-error.type.js';
+} from './api-error.type.ts';
 
 export const newNetworkError = (): NetworkApiError => ({ kind: 'NetworkError' });
 

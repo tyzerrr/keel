@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HttpMethodSchema, KeelProjectConfigSchema } from './featuremap.type.js';
+import { HttpMethodSchema, KeelProjectConfigSchema } from './featuremap.type.ts';
 
 describe('HttpMethodSchema', () => {
   it.each(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD', 'TRACE'])(

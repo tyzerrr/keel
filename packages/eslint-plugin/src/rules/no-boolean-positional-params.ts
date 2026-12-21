@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
-import { isTypeFile, normalizeFilename } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { isTypeFile, normalizeFilename } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/;
 

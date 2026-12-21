@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
-import { newFieldErrorMap, newNetworkError, parseApiError, parseApiResponse } from './api-error.js';
-import type { ApiErrorMessage, HttpStatusCode } from './api-error.type.js';
+import { newFieldErrorMap, newNetworkError, parseApiError, parseApiResponse } from './api-error.ts';
+import type { ApiErrorMessage, HttpStatusCode } from './api-error.type.ts';
 
 describe('parseApiError', () => {
   it('ApiErrorResponseSchema に一致するレスポンスを構造化された ApiError に変換する', async () => {

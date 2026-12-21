@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
-import { apiDirectoryStructureRule } from './api-directory-structure.js';
+import { apiDirectoryStructureRule } from './api-directory-structure.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

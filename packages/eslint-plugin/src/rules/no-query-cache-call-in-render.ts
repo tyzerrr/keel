@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { normalizeFilename, readMemberPropertyName } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const WEB_SOURCE_PATTERN = /(?:^|\/)apps\/web\/src\/.+\.[cm]?[jt]sx?$/;
 const EXCLUDED_FILE_PATTERN = /\.(?:test|spec|type)\.[cm]?[jt]sx?$/;

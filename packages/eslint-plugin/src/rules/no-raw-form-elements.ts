@@ -1,7 +1,7 @@
 import { ASTUtils, AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.js';
-import { createRule } from '../create-rule.js';
-import type { ScopeVariable } from './no-raw-form-elements.type.js';
+import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
+import type { ScopeVariable } from './no-raw-form-elements.type.ts';
 
 const ELEMENT_REPLACEMENTS: ReadonlyMap<string, string> = new Map([
   ['button', 'Button'],

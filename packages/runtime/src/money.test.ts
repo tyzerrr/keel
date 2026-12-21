@@ -1,6 +1,6 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { newInvalidArgumentError } from './errors.js';
+import { newInvalidArgumentError } from './errors.ts';
 import {
   addMoney,
   calcTax,
@@ -9,7 +9,7 @@ import {
   multiplyMoney,
   parseMoney,
   sumMoney,
-} from './money.js';
+} from './money.ts';
 import {
   type LineQuantity,
   LineQuantitySchema,
@@ -18,8 +18,8 @@ import {
   type Money,
   type UnitPrice,
   UnitPriceSchema,
-} from './money.type.js';
-import { validate } from './validate.js';
+} from './money.type.ts';
+import { validate } from './validate.ts';
 
 const yen = (value: number): Money => parseMoney(value)._unsafeUnwrap();
 

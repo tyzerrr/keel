@@ -16,7 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { type InternalError, newInternalError, validate } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import { KeelProjectConfigSchema, type Port, PortSchema } from './featuremap.type.js';
+import { KeelProjectConfigSchema, type Port, PortSchema } from './featuremap.type.ts';
 import {
   ErrnoLikeSchema,
   type KeelE2ePackageManifest,
@@ -43,7 +43,7 @@ import {
   type QaTestsReport,
   type QaUrl,
   QaUrlSchema,
-} from './qa.type.js';
+} from './qa.type.ts';
 import {
   acquireQaLaneLock,
   extractQaSuiteMetadata,
@@ -54,8 +54,8 @@ import {
   validateQaRunArgs,
   verifyPostRunGuard,
   verifyQaShaGuards,
-} from './qa-guard.js';
-import { runExec } from './runner.js';
+} from './qa-guard.ts';
+import { runExec } from './runner.ts';
 import {
   type CheckResult,
   type DirectoryPath,
@@ -64,7 +64,7 @@ import {
   ExecParamsSchema,
   type ExitCode,
   ExitCodeSchema,
-} from './runner.type.js';
+} from './runner.type.ts';
 
 const DEFAULT_API_PORT = 3101;
 const DEFAULT_WEB_PORT = 4173;

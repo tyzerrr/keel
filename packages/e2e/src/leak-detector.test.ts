@@ -4,7 +4,7 @@ import {
   extractLeakDetectorTenantContext,
   GENERIC_INTERNAL_ERROR_MESSAGE,
   inspectApiResponseLeaks,
-} from './leak-detector.js';
+} from './leak-detector.ts';
 
 const tenantAId = parseTenantId('tenant-a')._unsafeUnwrap();
 const tenantBId = parseTenantId('tenant-b')._unsafeUnwrap();

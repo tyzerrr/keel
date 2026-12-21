@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, expect, it } from 'vitest';
-import { staticRouteMetadataRule } from './static-route-metadata.js';
+import { staticRouteMetadataRule } from './static-route-metadata.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

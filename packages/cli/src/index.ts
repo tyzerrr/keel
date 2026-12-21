@@ -1,4 +1,4 @@
-export { runCli } from './cli.js';
+export { runCli } from './cli.ts';
 export {
   type CliArg,
   CliArgSchema,
@@ -9,8 +9,8 @@ export {
   type CliIo,
   type StreamText,
   StreamTextSchema,
-} from './cli.type.js';
-export { checkFeatureMap, extractFeatureMap } from './featuremap.js';
+} from './cli.type.ts';
+export { checkFeatureMap, extractFeatureMap } from './featuremap.ts';
 export {
   type FeatureApiEndpoint,
   FeatureApiEndpointSchema,
@@ -28,16 +28,16 @@ export {
   FeatureUiElementSchema,
   type KeelProjectConfig,
   KeelProjectConfigSchema,
-} from './featuremap.type.js';
-export { runLint } from './lint.js';
+} from './featuremap.type.ts';
+export { runLint } from './lint.ts';
 export {
   type LintDeps,
   type LintOptions,
   LintOptionsSchema,
   type LintReport,
   LintReportSchema,
-} from './lint.type.js';
-export { runQa } from './qa.js';
+} from './lint.type.ts';
+export { runQa } from './qa.ts';
 export {
   type QaCategory,
   QaCategorySchema,
@@ -59,15 +59,15 @@ export {
   QaTestFailureSchema,
   type QaTestsReport,
   QaTestsReportSchema,
-} from './qa.type.js';
+} from './qa.type.ts';
 export {
   categoryForQaExitCode,
   compareQaExitCodePriority,
   exitCodeForQaCategory,
   parseQaTestTitle,
   redactDatabaseUrl,
-} from './qa-guard.js';
-export { parseExecParams, runExec } from './runner.js';
+} from './qa-guard.ts';
+export { parseExecParams, runExec } from './runner.ts';
 export {
   type CheckResult,
   CheckResultSchema,
@@ -78,12 +78,12 @@ export {
   type ExecRunner,
   type ExitCode,
   ExitCodeSchema,
-} from './runner.type.js';
-export { runVerify } from './verify.js';
+} from './runner.type.ts';
+export { runVerify } from './verify.ts';
 export {
   type VerifyDeps,
   type VerifyOptions,
   VerifyOptionsSchema,
   type VerifyReport,
   VerifyReportSchema,
-} from './verify.type.js';
+} from './verify.type.ts';

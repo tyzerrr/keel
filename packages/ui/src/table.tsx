@@ -1,5 +1,5 @@
 import { PageNumberSchema } from '@keel/runtime/pagination';
-import type { TableProps } from './table.type.js';
+import type { TableProps } from './table.type.ts';
 
 export const Table = <
   TTestId extends string,

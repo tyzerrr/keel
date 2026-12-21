@@ -2,8 +2,8 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { Select } from './select.js';
-import type { SelectOption, SelectProps } from './select.type.js';
+import { Select } from './select.tsx';
+import type { SelectOption, SelectProps } from './select.type.ts';
 
 afterEach(cleanup);
 

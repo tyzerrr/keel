@@ -11,7 +11,7 @@ import {
   newPermissionDeniedError,
   newUnauthenticatedError,
   newUnavailableError,
-} from './errors.js';
+} from './errors.ts';
 
 describe('ドメインエラーの生成', () => {
   it('newInvalidArgumentError は指定したメッセージと項目エラーを持つ', () => {

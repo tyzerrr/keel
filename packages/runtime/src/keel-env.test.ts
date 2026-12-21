@@ -1,13 +1,13 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { newInvalidArgumentError } from './errors.js';
-import { parseAllowedKeelEnv, parseKeelEnv } from './keel-env.js';
+import { newInvalidArgumentError } from './errors.ts';
+import { parseAllowedKeelEnv, parseKeelEnv } from './keel-env.ts';
 import {
   KEEL_ENV_VALUES,
   type KeelEnv,
   KeelEnvSchema,
   type KeelEnvValue,
-} from './keel-env.type.js';
+} from './keel-env.type.ts';
 
 const INVALID_KEEL_ENV = newInvalidArgumentError(
   'KEEL_ENV には local / qa / fuzz / staging / production のいずれかを指定してください',

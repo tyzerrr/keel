@@ -1,6 +1,6 @@
 import { AST_TOKEN_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { normalizeFilename } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/;
 

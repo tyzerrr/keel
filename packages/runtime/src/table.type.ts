@@ -15,7 +15,7 @@ import type {
   PgUUIDBuilderInitial,
 } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
-import type { TenantId } from './auth-context.type.js';
+import type { TenantId } from './auth-context.type.ts';
 
 const INVALID_RECORD_ID = 'レコード ID は UUID 形式で指定してください';
 const INVALID_RECORD_VERSION = 'バージョンは1以上の整数で指定してください';

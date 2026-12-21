@@ -9,9 +9,9 @@ import {
   newPermissionDeniedError,
   newUnauthenticatedError,
   newUnavailableError,
-} from './errors.js';
-import { toHttpResponse } from './http-error.js';
-import { ApiErrorResponseSchema } from './http-error.type.js';
+} from './errors.ts';
+import { toHttpResponse } from './http-error.ts';
+import { ApiErrorResponseSchema } from './http-error.type.ts';
 
 describe('toHttpResponse', () => {
   it('InvalidArgument は 400 と項目エラーを返し、リトライ不可とする', () => {

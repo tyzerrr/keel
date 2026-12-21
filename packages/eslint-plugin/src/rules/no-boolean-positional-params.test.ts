@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
-import { noBooleanPositionalParamsRule } from './no-boolean-positional-params.js';
+import { noBooleanPositionalParamsRule } from './no-boolean-positional-params.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

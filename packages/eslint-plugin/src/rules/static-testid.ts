@@ -1,7 +1,7 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { readMemberPropertyName, readStaticString } from '../ast.js';
-import { createRule } from '../create-rule.js';
-import type { TestIdAttributeState } from './static-testid.type.js';
+import { readMemberPropertyName, readStaticString } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
+import type { TestIdAttributeState } from './static-testid.type.ts';
 
 const KEEL_UI_INTERACTIVE: ReadonlySet<string> = new Set([
   'Button',

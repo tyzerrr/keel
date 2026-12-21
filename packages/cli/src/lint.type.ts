@@ -6,7 +6,7 @@ import {
   CheckResultSchema,
   DirectoryPathSchema,
   type ExecRunner,
-} from './runner.type.js';
+} from './runner.type.ts';
 
 export const LintOptionsSchema = z
   .object({

@@ -1,4 +1,4 @@
-import type { ButtonProps } from './button.type.js';
+import type { ButtonProps } from './button.type.ts';
 
 export const Button = <T extends string>({
   testId,

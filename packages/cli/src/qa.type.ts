@@ -1,7 +1,7 @@
 import type { InternalError } from '@keel/runtime';
 import type { Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import type { Port } from './featuremap.type.js';
+import type { Port } from './featuremap.type.ts';
 import {
   CommandArgSchema,
   CommandNameSchema,
@@ -10,7 +10,7 @@ import {
   DurationMsSchema,
   type ExecRunner,
   type ExitCode,
-} from './runner.type.js';
+} from './runner.type.ts';
 
 export const QaExitCodeSchema = z.union([
   z.literal(0),

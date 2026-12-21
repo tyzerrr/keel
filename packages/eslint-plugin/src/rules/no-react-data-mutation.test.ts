@@ -1,7 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
-import { noReactDataMutationRule } from './no-react-data-mutation.js';
+import { noReactDataMutationRule } from './no-react-data-mutation.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;

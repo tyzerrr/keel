@@ -12,7 +12,7 @@ import type {
 } from 'drizzle-orm/pg-core';
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import type { TenantId } from './auth-context.type.js';
+import type { TenantId } from './auth-context.type.ts';
 import type {
   AbortedError,
   AlreadyExistsError,
@@ -20,9 +20,9 @@ import type {
   InvalidArgumentError,
   NotFoundError,
   UnavailableError,
-} from './errors.type.js';
-import type { PaginationQuery, TotalCount } from './pagination.type.js';
-import type { KeelTable, KeelTableColumns, RecordId, RecordVersion } from './table.type.js';
+} from './errors.type.ts';
+import type { PaginationQuery, TotalCount } from './pagination.type.ts';
+import type { KeelTable, KeelTableColumns, RecordId, RecordVersion } from './table.type.ts';
 
 export const DatabaseErrorCauseSchema = z.object({
   code: z.unknown().optional(),

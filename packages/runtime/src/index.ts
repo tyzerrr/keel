@@ -1,11 +1,11 @@
-export { authorize, parseTenantId, parseUserId } from './auth-context.js';
+export { authorize, parseTenantId, parseUserId } from './auth-context.ts';
 export {
   TenantIdSchema,
   UserIdSchema,
   type AuthContext,
   type TenantId,
   type UserId,
-} from './auth-context.type.js';
+} from './auth-context.type.ts';
 export {
   fromZodError,
   newAbortedError,
@@ -17,7 +17,7 @@ export {
   newPermissionDeniedError,
   newUnauthenticatedError,
   newUnavailableError,
-} from './errors.js';
+} from './errors.ts';
 export {
   ErrorMessageSchema,
   FieldPathSchema,
@@ -34,8 +34,8 @@ export {
   type PermissionDeniedError,
   type UnauthenticatedError,
   type UnavailableError,
-} from './errors.type.js';
-export { toHttpResponse } from './http-error.js';
+} from './errors.type.ts';
+export { toHttpResponse } from './http-error.ts';
 export {
   ApiErrorResponseSchema,
   ErrorCodeSchema,
@@ -44,15 +44,15 @@ export {
   type HttpErrorMapping,
   type HttpErrorResponse,
   type HttpErrorStatus,
-} from './http-error.type.js';
-export { parseAllowedKeelEnv, parseKeelEnv } from './keel-env.js';
+} from './http-error.type.ts';
+export { parseAllowedKeelEnv, parseKeelEnv } from './keel-env.ts';
 export {
   KEEL_ENV_VALUES,
   KeelEnvSchema,
   KeelEnvValueSchema,
   type KeelEnv,
   type KeelEnvValue,
-} from './keel-env.type.js';
+} from './keel-env.type.ts';
 export {
   DEFAULT_TAX_RATE_PERCENT,
   addMoney,
@@ -62,7 +62,7 @@ export {
   multiplyMoney,
   parseMoney,
   sumMoney,
-} from './money.js';
+} from './money.ts';
 export {
   LineQuantitySchema,
   MAX_LINE_QUANTITY,
@@ -73,14 +73,14 @@ export {
   type Money,
   type TaxBreakdown,
   type UnitPrice,
-} from './money.type.js';
+} from './money.type.ts';
 export {
   buildPaginatedResponse,
   createPaginatedResponseSchema,
   getPaginationOffset,
   parsePaginationQuery,
   parseTotalCount,
-} from './pagination.js';
+} from './pagination.ts';
 export {
   DEFAULT_PAGE_LIMIT,
   MAX_PAGE_LIMIT,
@@ -99,8 +99,8 @@ export {
   type PaginationQuery,
   type TotalCount,
   type TotalPages,
-} from './pagination.type.js';
-export { defineSeedScenarios, parseCanaryToken, qaId, validateSeedManifest } from './qa-seed.js';
+} from './pagination.type.ts';
+export { defineSeedScenarios, parseCanaryToken, qaId, validateSeedManifest } from './qa-seed.ts';
 export {
   CanaryTokenSchema,
   QaTenantKeySchema,
@@ -132,8 +132,8 @@ export {
   type SeedTenantCounts,
   type SeedTenantEntities,
   type SeedTenants,
-} from './qa-seed.type.js';
-export { createScopedRepo, mapDatabaseError, mapWriteDatabaseError } from './scoped-repo.js';
+} from './qa-seed.type.ts';
+export { createScopedRepo, mapDatabaseError, mapWriteDatabaseError } from './scoped-repo.ts';
 export type {
   FindManyOptions,
   ScopedInsertValues,
@@ -142,8 +142,8 @@ export type {
   ScopedRepoOptions,
   ScopedRepoRow,
   ScopedUpdateValues,
-} from './scoped-repo.type.js';
-export { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.js';
+} from './scoped-repo.type.ts';
+export { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
 export {
   RecordIdSchema,
   RecordVersionSchema,
@@ -152,5 +152,5 @@ export {
   type KeelTableColumns,
   type RecordId,
   type RecordVersion,
-} from './table.type.js';
-export { validate } from './validate.js';
+} from './table.type.ts';
+export { validate } from './validate.ts';

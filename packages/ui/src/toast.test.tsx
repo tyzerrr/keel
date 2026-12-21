@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Profiler, useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ToastProvider, useToast, useToastActions } from './toast.js';
-import { type ToastActions, type ToastId, ToastIdSchema } from './toast.type.js';
+import { ToastProvider, useToast, useToastActions } from './toast.tsx';
+import { type ToastActions, type ToastId, ToastIdSchema } from './toast.type.ts';
 
 afterEach(() => {
   cleanup();

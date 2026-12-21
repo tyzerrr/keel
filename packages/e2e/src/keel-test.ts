@@ -16,7 +16,7 @@ import {
   newRuleViolationMessage,
   parseObservedResponse,
   parseRequestUrl,
-} from './error-collector.js';
+} from './error-collector.ts';
 import {
   type ErrorCollector,
   type QaDisqualification,
@@ -24,7 +24,7 @@ import {
   type QaRequestVia,
   type RequestUrl,
   RequestUrlSchema,
-} from './error-collector.type.js';
+} from './error-collector.type.ts';
 import {
   type CreateKeelTest,
   type KeelApiResponse,
@@ -49,20 +49,20 @@ import {
   type QaScenario,
   QaScenarioSchema,
   QaSeedResultSchema,
-} from './keel-test.type.js';
-import { extractLeakDetectorTenantContext, isApiUrl } from './leak-detector.js';
+} from './keel-test.type.ts';
+import { extractLeakDetectorTenantContext, isApiUrl } from './leak-detector.ts';
 import {
   DEFAULT_QA_SESSION,
   newQaSessionCookies,
   newQaSessionHeaders,
   parseQaBaseUrl,
-} from './qa-session.js';
+} from './qa-session.ts';
 import {
   type QaBaseUrl,
   QaBaseUrlSchema,
   type QaSession,
   type QaSessionCookie,
-} from './qa-session.type.js';
+} from './qa-session.type.ts';
 
 export const DEFAULT_QA_API_URL: QaBaseUrl = QaBaseUrlSchema.parse('http://127.0.0.1:3101');
 

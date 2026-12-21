@@ -28,13 +28,13 @@ import {
   RuleViolationMessageSchema,
   type ServerErrorMessage,
   ServerErrorMessageSchema,
-} from './error-collector.type.js';
+} from './error-collector.type.ts';
 import {
   EMPTY_LEAK_DETECTOR_CONTEXT,
   inspectApiResponseLeaks,
   isApiPathname,
-} from './leak-detector.js';
-import { type LeakDetectorContext, StrictApiErrorBodySchema } from './leak-detector.type.js';
+} from './leak-detector.ts';
+import { type LeakDetectorContext, StrictApiErrorBodySchema } from './leak-detector.type.ts';
 
 const UNSERIALIZABLE_PAGE_ERROR = '[unserializable page error]';
 const RETRY_STORM_THRESHOLD = 3;

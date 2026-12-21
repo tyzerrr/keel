@@ -1,6 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 import { err, ok, type Result } from 'neverthrow';
-import type { HttpStatusCode } from './api-error.type.js';
+import type { HttpStatusCode } from './api-error.type.ts';
 import {
   CauseHttpStatusErrorSchema,
   DirectHttpStatusErrorSchema,
@@ -10,7 +10,7 @@ import {
   KeelQueryRetryLimitErrorMessageSchema,
   KeelQueryRetryLimitSchema,
   ResponseHttpStatusErrorSchema,
-} from './query-client.type.js';
+} from './query-client.type.ts';
 
 const INVALID_QUERY_RETRY_LIMIT = 'クエリのリトライ回数は 0 以上 2 以下の整数で指定してください';
 const HTTP_SERVER_ERROR_MIN = 500;

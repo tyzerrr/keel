@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename } from '../ast.js';
-import { createRule } from '../create-rule.js';
+import { normalizeFilename } from '../ast.ts';
+import { createRule } from '../create-rule.ts';
 
 const FEATURE_API_PATTERN = /(?:^|\/)apps\/web\/src\/features\/[^/]+\/api\.[cm]?[jt]sx?$/;
 const EXCLUDED_FILE_PATTERN = /\.(?:test|spec|type)\.[cm]?[jt]sx?$/;

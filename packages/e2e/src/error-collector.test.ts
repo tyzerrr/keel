@@ -9,14 +9,14 @@ import {
   parseObservedResponse,
   parseOpenApiPathTemplate,
   parseRequestUrl,
-} from './error-collector.js';
+} from './error-collector.ts';
 import type {
   ApiErrorCode,
   ExpectableStatus,
   ExpectedResponseRuleInput,
-} from './error-collector.type.js';
-import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.js';
-import { parseQaRole } from './qa-session.js';
+} from './error-collector.type.ts';
+import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.ts';
+import { parseQaRole } from './qa-session.ts';
 
 const tenantA = parseTenantId('tenant-a')._unsafeUnwrap();
 const tenantB = parseTenantId('tenant-b')._unsafeUnwrap();

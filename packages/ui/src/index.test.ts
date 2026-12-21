@@ -11,8 +11,8 @@ import type {
   NonEmptyTableColumns,
   TableColumn,
   TableProps,
-} from './index.js';
-import * as uiPublicApi from './index.js';
+} from './index.ts';
+import * as uiPublicApi from './index.ts';
 
 describe('@keel/ui public API', () => {
   it('公開ランタイムシンボルのみをエクスポートし内部スキーマを含まない', () => {

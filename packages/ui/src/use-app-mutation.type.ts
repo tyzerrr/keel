@@ -1,7 +1,7 @@
 import type { ResultAsync } from 'neverthrow';
 import type { ReactNode } from 'react';
 import { z } from 'zod';
-import type { ApiError, FieldErrorMap } from './api-error.type.js';
+import type { ApiError, FieldErrorMap } from './api-error.type.ts';
 
 export type AppMutationOptions<TData, TVariables = void> = {
   readonly mutationFn: (variables: TVariables) => ResultAsync<TData, ApiError>;
