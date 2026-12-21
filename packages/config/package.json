@@ -31,7 +31,8 @@
     "typescript-eslint": "^8.76.0"
   },
   "peerDependencies": {
-    "eslint": "^10.0.0"
+    "eslint": "^10.0.0",
+    "typescript": ">=5.7.0"
   },
   "devDependencies": {
     "@ls-lint/ls-lint": "^2.3.2",

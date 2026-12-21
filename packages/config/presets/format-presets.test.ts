@@ -31,6 +31,9 @@ describe('フォーマット・型設定プリセット', () => {
       name: '@keel/config',
       type: 'module',
       exports: Object.fromEntries(expectedExports),
+      peerDependencies: {
+        typescript: '>=5.7.0',
+      },
     });
     for (const [, target] of expectedExports) {
       expect(existsSync(resolve(packageDir, target))).toBe(true);
@@ -165,6 +168,7 @@ describe('フォーマット・型設定プリセット', () => {
     expect(parsed.options.esModuleInterop).toBe(true);
     expect(parsed.options.resolveJsonModule).toBe(true);
     expect(parsed.options.isolatedModules).toBe(true);
+    expect(parsed.options.rewriteRelativeImportExtensions).toBe(true);
   });
 });
 
