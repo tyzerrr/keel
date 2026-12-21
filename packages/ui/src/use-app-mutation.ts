@@ -1,3 +1,4 @@
+import { type IdempotencyKey, IdempotencyKeySchema } from '@keel/runtime/idempotency';
 import { useMutation } from '@tanstack/react-query';
 import { type Result, ResultAsync } from 'neverthrow';
 import { useCallback, useMemo, useRef, useState } from 'react';
@@ -6,6 +7,7 @@ import type { ApiError, ApiErrorMessage, FieldErrorMap } from './api-error.type.
 import { useToastActions } from './toast.tsx';
 import {
   type AppMutationContext,
+  type AppMutationInvocation,
   type AppMutationOptions,
   type AppMutationResult,
   type AppMutationState,
@@ -23,6 +25,9 @@ const IDLE_MUTATION_STATE: AppMutationState<never> = { kind: 'idle' };
 
 const PENDING_MUTATION_STATE: AppMutationState<never> = { kind: 'pending' };
 
+const newDefaultIdempotencyKey = (): IdempotencyKey =>
+  IdempotencyKeySchema.parse(crypto.randomUUID());
+
 const keepEmptyFieldErrors = (prev: FieldErrorMap): FieldErrorMap =>
   prev.size === 0 ? prev : EMPTY_FIELD_ERROR_MAP;
 
@@ -36,6 +41,9 @@ const errorToastMessageOf = (error: ApiError): string => {
       return NETWORK_ERROR_MESSAGE;
   }
 };
+
+const shouldResetIdempotencyKeyOnError = (error: ApiError): boolean =>
+  error.kind === 'ApiError' && !error.retryable;
 
 const newAppMutationState = <TData>(
   isPending: boolean,
@@ -59,18 +67,53 @@ export const useAppMutation = <TData, TVariables = void>(
   const toast = useToastActions();
   const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>(EMPTY_FIELD_ERROR_MAP);
   const latestRequestSeq = useRef(0);
+  const inFlightRef = useRef(false);
+  const inFlightPromiseRef = useRef<ResultAsync<TData, ApiError> | null>(null);
+  const idempotencyKeyRef = useRef<IdempotencyKey | null>(null);
+  const concurrency = options.concurrency ?? 'dropWhilePending';
 
   const clearFieldErrors = useCallback(() => {
     setFieldErrors(keepEmptyFieldErrors);
   }, []);
 
+  const resetIdempotencyKey = useCallback(() => {
+    idempotencyKeyRef.current = null;
+  }, []);
+
+  const { newIdempotencyKey } = options;
+
+  const createIdempotencyKey = useCallback(
+    (): IdempotencyKey => (newIdempotencyKey ?? newDefaultIdempotencyKey)(),
+    [newIdempotencyKey],
+  );
+
+  const ensureIdempotencyKey = useCallback((): IdempotencyKey => {
+    const existing = idempotencyKeyRef.current;
+    if (existing !== null) {
+      return existing;
+    }
+    const generated = createIdempotencyKey();
+    idempotencyKeyRef.current = generated;
+    return generated;
+  }, [createIdempotencyKey]);
+
+  const releaseFlightLock = useCallback((input: AppMutationInvocation<TVariables>): void => {
+    if (input.releaseFlightLock) {
+      inFlightRef.current = false;
+      inFlightPromiseRef.current = null;
+    }
+  }, []);
+
   const mutation = useMutation<
     Result<TData, ApiError>,
     never,
-    TVariables,
+    AppMutationInvocation<TVariables>,
     AppMutationContext | undefined
   >({
-    mutationFn: async (variables) => options.mutationFn(variables),
+    mutationFn: async (input) =>
+      options.mutationFn(input.variables, {
+        idempotencyKey: input.idempotencyKey,
+      }),
     onMutate: () => {
       const nextRequestSeq = latestRequestSeq.current + 1;
       latestRequestSeq.current = nextRequestSeq;
@@ -78,9 +121,13 @@ export const useAppMutation = <TData, TVariables = void>(
       const parsedRequestSeq = MutationRequestSeqSchema.safeParse(nextRequestSeq);
       return parsedRequestSeq.success ? { requestSeq: parsedRequestSeq.data } : undefined;
     },
-    onSuccess: (result, variables, context) => {
+    onSuccess: (result, input, context) => {
       result.match(
         (data) => {
+          if (input.releaseFlightLock && idempotencyKeyRef.current === input.idempotencyKey) {
+            idempotencyKeyRef.current = null;
+          }
+          releaseFlightLock(input);
           const hasMessage =
             options.successMessage !== undefined &&
             options.successMessage !== null &&
@@ -89,9 +136,17 @@ export const useAppMutation = <TData, TVariables = void>(
           if (hasMessage) {
             toast.push('success', options.successMessage);
           }
-          options.onSuccess?.(data, variables);
+          options.onSuccess?.(data, input.variables);
         },
         (error) => {
+          if (
+            input.releaseFlightLock &&
+            shouldResetIdempotencyKeyOnError(error) &&
+            idempotencyKeyRef.current === input.idempotencyKey
+          ) {
+            idempotencyKeyRef.current = null;
+          }
+          releaseFlightLock(input);
           toast.push('error', errorToastMessageOf(error));
           if (context?.requestSeq === latestRequestSeq.current) {
             const nextErrors = newFieldErrorMap(error);
@@ -99,32 +154,64 @@ export const useAppMutation = <TData, TVariables = void>(
               prev.size === 0 && nextErrors.size === 0 ? prev : nextErrors,
             );
           }
-          options.onError?.(error, variables);
+          options.onError?.(error, input.variables);
         },
       );
     },
+    onError: (_error, input) => {
+      releaseFlightLock(input);
+    },
   });
 
-  const { mutate: runMutation, mutateAsync: runMutationAsync } = mutation;
+  const { mutateAsync: runMutationAsync } = mutation;
+
+  const startMutation = useCallback(
+    (variables: TVariables): ResultAsync<TData, ApiError> => {
+      const shouldLockFlight = concurrency === 'dropWhilePending';
+      const idempotencyKey = shouldLockFlight ? ensureIdempotencyKey() : createIdempotencyKey();
+      if (shouldLockFlight) {
+        inFlightRef.current = true;
+      }
+      const resultPromise = ResultAsync.fromPromise(
+        runMutationAsync({ variables, idempotencyKey, releaseFlightLock: shouldLockFlight }),
+        (): ApiError => ({ kind: 'NetworkError' }),
+      ).andThen((result) => result);
+      if (shouldLockFlight) {
+        inFlightPromiseRef.current = resultPromise;
+      }
+      return resultPromise;
+    },
+    [concurrency, createIdempotencyKey, ensureIdempotencyKey, runMutationAsync],
+  );
 
   const mutate = useCallback(
     (variables: TVariables) => {
-      runMutation(variables);
+      if (concurrency === 'dropWhilePending' && inFlightRef.current) {
+        return;
+      }
+      void startMutation(variables);
     },
-    [runMutation],
+    [concurrency, startMutation],
   );
 
   const mutateAsync = useCallback(
-    (variables: TVariables): ResultAsync<TData, ApiError> =>
-      ResultAsync.fromSafePromise(runMutationAsync(variables)).andThen((result) => result),
-    [runMutationAsync],
+    (variables: TVariables): ResultAsync<TData, ApiError> => {
+      if (concurrency === 'dropWhilePending') {
+        const active = inFlightPromiseRef.current;
+        if (active !== null) {
+          return active;
+        }
+      }
+      return startMutation(variables);
+    },
+    [concurrency, startMutation],
   );
 
   const { isPending, data } = mutation;
   const state = useMemo(() => newAppMutationState(isPending, data), [isPending, data]);
 
   return useMemo<AppMutationResult<TData, TVariables>>(
-    () => ({ mutate, mutateAsync, state, fieldErrors, clearFieldErrors }),
-    [mutate, mutateAsync, state, fieldErrors, clearFieldErrors],
+    () => ({ mutate, mutateAsync, resetIdempotencyKey, state, fieldErrors, clearFieldErrors }),
+    [mutate, mutateAsync, resetIdempotencyKey, state, fieldErrors, clearFieldErrors],
   );
 };

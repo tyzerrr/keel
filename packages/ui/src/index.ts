@@ -64,6 +64,8 @@ export type {
 } from './toast.type.ts';
 export { useAppMutation } from './use-app-mutation.ts';
 export type {
+  AppMutationConcurrency,
+  AppMutationExecutionMeta,
   AppMutationOptions,
   AppMutationResult,
   AppMutationState,

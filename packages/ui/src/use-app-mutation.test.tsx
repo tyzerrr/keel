@@ -1,3 +1,4 @@
+import { IdempotencyKeySchema } from '@keel/runtime/idempotency';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -331,6 +332,7 @@ describe('useAppMutation', () => {
 
     const Harness = () => {
       const mutation = useAppMutation<string>({
+        concurrency: 'allow',
         mutationFn: () =>
           ResultAsync.fromSafePromise(
             new Promise<Result<string, ApiError>>((resolve) => {
@@ -386,6 +388,7 @@ describe('useAppMutation', () => {
 
     const Harness = () => {
       const mutation = useAppMutation<string, string>({
+        concurrency: 'allow',
         mutationFn: () =>
           ResultAsync.fromSafePromise(
             new Promise<Result<string, ApiError>>((resolve) => {
@@ -589,5 +592,297 @@ describe('useAppMutation', () => {
     const [first] = seen;
     expect(first?.fieldErrors.size).toBe(0);
     expect(seen.every((result) => Object.is(result.fieldErrors, first?.fieldErrors))).toBe(true);
+  });
+
+  it('既定の dropWhilePending は再レンダリング前の連続 mutate を同期的に無視する', async () => {
+    const resolvers: Array<(value: Result<string, ApiError>) => void> = [];
+    const seenKeys: string[] = [];
+
+    const Harness = () => {
+      const mutation = useAppMutation<string>({
+        mutationFn: (_variables, meta) => {
+          seenKeys.push(meta.idempotencyKey);
+          return ResultAsync.fromSafePromise(
+            new Promise<Result<string, ApiError>>((resolve) => {
+              resolvers.push(resolve);
+            }),
+          ).andThen((result) => result);
+        },
+      });
+
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              mutation.mutate();
+              mutation.mutate();
+            }}
+          >
+            二重送信
+          </button>
+          <span data-testid="state">{mutation.state.kind}</span>
+        </div>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: '二重送信' }));
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(1);
+    });
+    expect(seenKeys).toHaveLength(1);
+    expect(seenKeys[0]).toMatch(/^[0-9a-f-]{36}$/);
+
+    resolvers[0]?.(ok('saved'));
+    await waitFor(() => {
+      expect(screen.getByTestId('state').textContent).toBe('success');
+    });
+  });
+
+  it('既定の dropWhilePending は同時 mutateAsync 呼び出しを単一実行に集約する', async () => {
+    const resolvers: Array<(value: Result<string, ApiError>) => void> = [];
+    const results: string[] = [];
+
+    const Harness = () => {
+      const mutation = useAppMutation<string>({
+        mutationFn: () =>
+          ResultAsync.fromSafePromise(
+            new Promise<Result<string, ApiError>>((resolve) => {
+              resolvers.push(resolve);
+            }),
+          ).andThen((result) => result),
+      });
+
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            const first = mutation.mutateAsync();
+            const second = mutation.mutateAsync();
+            void Promise.all([first, second]).then(([r1, r2]) => {
+              results.push(`${r1._unsafeUnwrap()}:${r2._unsafeUnwrap()}`);
+            });
+          }}
+        >
+          並列実行
+        </button>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: '並列実行' }));
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(1);
+    });
+
+    resolvers[0]?.(ok('shared'));
+    await waitFor(() => {
+      expect(results).toEqual(['shared:shared']);
+    });
+  });
+
+  it('IdempotencyKey は NetworkError・UnexpectedResponse・retryable で再利用し Ok・非 retryable・resetIdempotencyKey で更新する', async () => {
+    const seq = { value: 0 };
+    const seenKeys: string[] = [];
+    const outcomes: Result<string, ApiError>[] = [
+      err({ kind: 'NetworkError' }),
+      err({ kind: 'UnexpectedResponse', status: HttpStatusCodeSchema.parse(502) }),
+      err({
+        kind: 'ApiError',
+        status: HttpStatusCodeSchema.parse(503),
+        code: 'UNAVAILABLE',
+        message: ApiErrorMessageSchema.parse('一時的に利用できません'),
+        fieldErrors: [],
+        retryable: true,
+      }),
+      ok('saved-1'),
+      err({
+        kind: 'ApiError',
+        status: HttpStatusCodeSchema.parse(400),
+        code: 'INVALID_ARGUMENT',
+        message: ApiErrorMessageSchema.parse('入力エラー'),
+        fieldErrors: [],
+        retryable: false,
+      }),
+      err({ kind: 'NetworkError' }),
+      ok('saved-3'),
+    ];
+    const index = { value: 0 };
+    const apiRef = new Map<'api', AppMutationResult<string>>();
+
+    const Harness = () => {
+      const mutation = useAppMutation<string>({
+        newIdempotencyKey: () => {
+          seq.value += 1;
+          return IdempotencyKeySchema.parse(`key-${seq.value}`);
+        },
+        mutationFn: (_variables, meta) => {
+          seenKeys.push(meta.idempotencyKey);
+          const next = outcomes[index.value] ?? ok('extra');
+          index.value += 1;
+          return ResultAsync.fromSafePromise(Promise.resolve(next)).andThen((result) => result);
+        },
+      });
+      apiRef.set('api', mutation);
+      return (
+        <button type="button" onClick={() => mutation.mutate()}>
+          実行
+        </button>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    const button = screen.getByRole('button', { name: '実行' });
+    const clickAndWait = async (expectedCount: number) => {
+      fireEvent.click(button);
+      await waitFor(() => {
+        expect(seenKeys).toHaveLength(expectedCount);
+      });
+      await waitFor(() => {
+        expect(apiRef.get('api')?.state.kind).not.toBe('pending');
+      });
+    };
+
+    await clickAndWait(1);
+    await clickAndWait(2);
+    await clickAndWait(3);
+    await clickAndWait(4);
+    await clickAndWait(5);
+    await clickAndWait(6);
+    act(() => {
+      apiRef.get('api')?.resetIdempotencyKey();
+    });
+    await clickAndWait(7);
+
+    expect(seenKeys).toEqual(['key-1', 'key-1', 'key-1', 'key-1', 'key-2', 'key-3', 'key-4']);
+  });
+
+  it('concurrency: allow の重複呼び出しは互いに異なる IdempotencyKey を割り当てる', async () => {
+    const seq = { value: 0 };
+    const seenKeys: string[] = [];
+    const resolvers: Array<(value: Result<string, ApiError>) => void> = [];
+
+    const Harness = () => {
+      const mutation = useAppMutation<string, string>({
+        concurrency: 'allow',
+        newIdempotencyKey: () => {
+          seq.value += 1;
+          return IdempotencyKeySchema.parse(`allow-${seq.value}`);
+        },
+        mutationFn: (_variables, meta) => {
+          seenKeys.push(meta.idempotencyKey);
+          return ResultAsync.fromSafePromise(
+            new Promise<Result<string, ApiError>>((resolve) => {
+              resolvers.push(resolve);
+            }),
+          ).andThen((result) => result);
+        },
+      });
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            mutation.mutate('A');
+            mutation.mutate('B');
+          }}
+        >
+          並列送信
+        </button>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: '並列送信' }));
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(2);
+    });
+    expect(seenKeys).toEqual(['allow-1', 'allow-2']);
+    resolvers[0]?.(ok('A'));
+    resolvers[1]?.(ok('B'));
+  });
+
+  it('onSuccess 内で即座に次の mutate を呼ぶと新しい IdempotencyKey で実行される', async () => {
+    const seq = { value: 0 };
+    const seenKeys: string[] = [];
+    const apiRef = new Map<'api', AppMutationResult<string>>();
+
+    const Harness = () => {
+      const mutation = useAppMutation<string>({
+        newIdempotencyKey: () => {
+          seq.value += 1;
+          return IdempotencyKeySchema.parse(`chain-${seq.value}`);
+        },
+        mutationFn: (_variables, meta) => {
+          seenKeys.push(meta.idempotencyKey);
+          return okAsync('saved');
+        },
+        onSuccess: () => {
+          if (seenKeys.length === 1) {
+            apiRef.get('api')?.mutate();
+          }
+        },
+      });
+      apiRef.set('api', mutation);
+      return (
+        <button type="button" onClick={() => mutation.mutate()}>
+          連続保存
+        </button>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: '連続保存' }));
+    await waitFor(() => {
+      expect(seenKeys).toEqual(['chain-1', 'chain-2']);
+    });
+  });
+
+  it('mutationFn が予期せず reject してもロックが解放され次の mutate が実行できる', async () => {
+    const calls = { count: 0 };
+    const apiRef = new Map<'api', AppMutationResult<string>>();
+
+    const Harness = () => {
+      const mutation = useAppMutation<string>({
+        mutationFn: () => {
+          calls.count += 1;
+          if (calls.count === 1) {
+            return ResultAsync.fromSafePromise(
+              Promise.resolve().then(() => {
+                throw new Error('unexpected boom');
+              }),
+            );
+          }
+          return okAsync('recovered');
+        },
+      });
+      apiRef.set('api', mutation);
+      return (
+        <div>
+          <button type="button" onClick={() => mutation.mutate()}>
+            実行
+          </button>
+          <span data-testid="state">{mutation.state.kind}</span>
+        </div>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    const button = screen.getByRole('button', { name: '実行' });
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(calls.count).toBe(1);
+    });
+    await waitFor(() => {
+      expect(apiRef.get('api')?.state.kind).not.toBe('pending');
+    });
+
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(calls.count).toBe(2);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('state').textContent).toBe('success');
+    });
   });
 });
