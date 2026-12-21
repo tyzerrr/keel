@@ -26,6 +26,7 @@ import { noUnstableContextValueRule } from './rules/no-unstable-context-value.ts
 import { noUntypedWebApiRule } from './rules/no-untyped-web-api.ts';
 import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.ts';
 import { noZodParseRule } from './rules/no-zod-parse.ts';
+import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
@@ -70,6 +71,7 @@ export const rules = {
   'no-untyped-web-api': noUntypedWebApiRule,
   'no-js-import-extension': noJsImportExtensionRule,
   'require-keel-context': requireKeelContextRule,
+  'no-zod-trim-after-check': noZodTrimAfterCheckRule,
 };
 
 const basePlugin = {
@@ -105,6 +107,7 @@ const recommendedRules = {
   '@keel/no-query-cache-call-in-render': 'error',
   '@keel/no-js-import-extension': 'error',
   '@keel/require-keel-context': 'error',
+  '@keel/no-zod-trim-after-check': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {

@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(24);
-    expect(strictKeys.size).toBe(34);
+    expect(recommendedKeys.size).toBe(25);
+    expect(strictKeys.size).toBe(35);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(58);
+    expect(severities).toHaveLength(60);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -278,6 +278,12 @@ describe('@keel/eslint-plugin', () => {
       'require-keel-context',
       '/repo/apps/api/src/adapter/presentation/invoice/routes.ts',
       "import { OpenAPIHono } from '@hono/zod-openapi'; const app = new OpenAPIHono(); app.openapi(listRoute, (c) => c.json([]));",
+    ],
+    [
+      'recommended',
+      'no-zod-trim-after-check',
+      '/repo/apps/api/src/domain/invoice.ts',
+      "import { z } from 'zod'; export const Name = z.string().min(1).trim();",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
