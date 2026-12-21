@@ -133,6 +133,7 @@ export default defineConfig(
       'packages/e2e/src/keel-test.ts',
       'packages/runtime/src/idempotency.ts',
       'packages/runtime/src/scoped-repo.ts',
+      'packages/ui/src/use-app-mutation.ts',
     ],
     rules: {
       '@keel/no-ambient-inputs': [
@@ -144,6 +145,7 @@ export default defineConfig(
             'packages/e2e/src/keel-test.ts',
             'packages/runtime/src/idempotency.ts',
             'packages/runtime/src/scoped-repo.ts',
+            'packages/ui/src/use-app-mutation.ts',
           ],
         },
       ],
