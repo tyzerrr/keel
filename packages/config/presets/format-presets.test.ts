@@ -31,6 +31,9 @@ describe('フォーマット・型設定プリセット', () => {
       name: '@keel/config',
       type: 'module',
       exports: Object.fromEntries(expectedExports),
+      peerDependencies: {
+        typescript: '>=5.7.0',
+      },
     });
     for (const [, target] of expectedExports) {
       expect(existsSync(resolve(packageDir, target))).toBe(true);
