@@ -2,6 +2,7 @@ import tsParser from '@typescript-eslint/parser';
 import type { TSESLint } from '@typescript-eslint/utils';
 import { apiDirectoryStructureRule } from './rules/api-directory-structure.ts';
 import { noAmbientInputsRule } from './rules/no-ambient-inputs.ts';
+import { noAmbiguousHttpErrorAssertionRule } from './rules/no-ambiguous-http-error-assertion.ts';
 import { noApiCallOutsideQueryRule } from './rules/no-api-call-outside-query.ts';
 import { noBooleanPositionalParamsRule } from './rules/no-boolean-positional-params.ts';
 import { noCommentsRule } from './rules/no-comments.ts';
@@ -86,6 +87,7 @@ export const rules = {
   'no-optional-openapi-body': noOptionalOpenapiBodyRule,
   'require-route-auth-middleware': requireRouteAuthMiddlewareRule,
   'no-late-wildcard-middleware': noLateWildcardMiddlewareRule,
+  'no-ambiguous-http-error-assertion': noAmbiguousHttpErrorAssertionRule,
 };
 
 const basePlugin = {
@@ -143,6 +145,7 @@ const strictRules = {
   '@keel/no-untyped-web-api': 'error',
   '@keel/no-non-strict-zod-object': 'error',
   '@keel/no-promise-in-usecase': 'error',
+  '@keel/no-ambiguous-http-error-assertion': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
