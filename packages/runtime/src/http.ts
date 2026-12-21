@@ -8,6 +8,7 @@ import { authorize, parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthContext } from './auth-context.type.ts';
 import {
   fromZodError,
+  newAbortedError,
   newFailedPreconditionError,
   newInternalError,
   newInvalidArgumentError,
@@ -36,9 +37,33 @@ import {
 } from './http.type.ts';
 import { toHttpResponse } from './http-error.ts';
 import { ApiErrorResponseSchema } from './http-error.type.ts';
+import {
+  createAsyncMutex,
+  createMemoryIdempotencyStore,
+  createPostgresIdempotencyStore,
+  createUnavailableIdempotencyStore,
+  hashIdempotencyPayload,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
+  IdempotencyResponseBodySchema,
+  IdempotencyScopeSchema,
+  IdempotencyStatusCodeSchema,
+  parseIdempotencyKey,
+} from './idempotency.ts';
+import type { IdempotencyKeyInput, IdempotencyStore } from './idempotency.type.ts';
 import type { KeelEnvValue } from './keel-env.type.ts';
 import type { SeedManifest } from './qa-seed.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
+
+export {
+  createMemoryIdempotencyStore,
+  createPostgresIdempotencyStore,
+  createUnavailableIdempotencyStore,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
+  parseIdempotencyKey,
+  type IdempotencyStore,
+};
 
 export {
   type CreateKeelAppOptions,
@@ -132,6 +157,136 @@ export const requireRole =
         },
         (error) => keel.error(error),
       );
+  };
+
+const buildReplayResponse = <TRole extends string>(
+  c: Context<KeelHttpEnv<TRole>>,
+  status: number,
+  body: string,
+): Response => {
+  const baseResponse = c.body(body);
+  const headers = new Headers(baseResponse.headers);
+  headers.set(IDEMPOTENCY_REPLAYED_HEADER, 'true');
+  headers.delete('content-length');
+  const isEmptyBodyStatus = status === 204 || status === 205;
+  if (isEmptyBodyStatus) {
+    headers.delete('content-type');
+  } else {
+    headers.set('content-type', 'application/json; charset=UTF-8');
+  }
+  return new Response(isEmptyBodyStatus ? null : body, {
+    status,
+    headers,
+  });
+};
+
+const handleAcquiredIdempotency = async <TRole extends string>(
+  c: Context<KeelHttpEnv<TRole>>,
+  next: Next,
+  store: IdempotencyStore,
+  keyInput: IdempotencyKeyInput,
+): Promise<Response | undefined> => {
+  const keel = newKeelContext(c);
+  const nextResult = await ResultAsync.fromPromise(next(), newInternalError);
+  if (nextResult.isErr()) {
+    const response = (await store.release(keyInput)).match(
+      () => keel.internalError(nextResult.error),
+      (error) => keel.error(error),
+    );
+    c.res = response;
+    return response;
+  }
+  const responseStatus = c.res.status;
+  if (responseStatus < 200 || responseStatus >= 300) {
+    return (await store.release(keyInput)).match(
+      () => undefined,
+      (error) => {
+        const response = keel.error(error);
+        c.res = response;
+        return response;
+      },
+    );
+  }
+  const bodyResult = await ResultAsync.fromPromise(c.res.clone().text(), newInternalError);
+  return bodyResult
+    .andThen((bodyText) =>
+      Result.combine([
+        validateZodSchema(IdempotencyStatusCodeSchema, responseStatus).mapErr(newInternalError),
+        validateZodSchema(IdempotencyResponseBodySchema, bodyText).mapErr(newInternalError),
+      ]),
+    )
+    .asyncAndThen(([status, body]) => store.complete({ ...keyInput, status, body }))
+    .match(
+      () => undefined,
+      (error) => {
+        const response = keel.error(error);
+        c.res = response;
+        return response;
+      },
+    );
+};
+
+export const requireIdempotency =
+  <TRole extends string = string>(): KeelMiddleware<TRole> =>
+  async (c, next) => {
+    const keel = newKeelContext(c);
+    const store = c.get('idempotencyStore');
+    const resolvedInput = await keel.requireAuth().asyncAndThen((auth) => {
+      const rawKey = c.req.header(IDEMPOTENCY_KEY_HEADER);
+      return parseIdempotencyKey(rawKey).asyncAndThen((key) =>
+        validateZodSchema(
+          IdempotencyScopeSchema,
+          `${c.req.method.toUpperCase()}:${c.req.path}`,
+        ).asyncAndThen((scope) =>
+          ResultAsync.fromPromise(c.req.raw.clone().arrayBuffer(), () =>
+            newInvalidArgumentError('リクエスト本文を読み取れません'),
+          ).map((buffer): IdempotencyKeyInput => {
+            const queryIndex = c.req.url.indexOf('?');
+            const rawSearch = queryIndex >= 0 ? c.req.url.slice(queryIndex) : '';
+            const hashIndex = rawSearch.indexOf('#');
+            const search = hashIndex >= 0 ? rawSearch.slice(0, hashIndex) : rawSearch;
+            return {
+              tenantId: auth.tenantId,
+              scope,
+              key,
+              requestHash: hashIdempotencyPayload({
+                method: c.req.method,
+                path: `${c.req.path}${search}`,
+                bodyBytes: new Uint8Array(buffer),
+              }),
+            };
+          }),
+        ),
+      );
+    });
+
+    return resolvedInput.match(
+      async (keyInput) => {
+        const acquired = await store.acquire(keyInput);
+        return acquired.match(
+          async (outcome) => {
+            switch (outcome.kind) {
+              case 'acquired':
+                return handleAcquiredIdempotency(c, next, store, keyInput);
+              case 'replay':
+                return buildReplayResponse(c, outcome.status, outcome.body);
+              case 'conflict':
+                return keel.invalidArgument(
+                  newInvalidArgumentError(
+                    '同じ Idempotency-Key に異なるリクエスト内容は指定できません',
+                  ),
+                );
+              case 'inProgress':
+                return keel.error(
+                  newAbortedError('同じリクエストが処理中です。しばらくしてから再度お試しください'),
+                );
+            }
+          },
+          (error) => keel.error(error),
+        );
+      },
+      (error) => keel.error(error),
+    );
   };
 
 export const unauthenticatedMiddleware = async <TRole extends string>(
@@ -470,8 +625,11 @@ export const createKeelApp = <TRole extends string = string>(
     return c.json(response.body, response.status);
   });
 
+  const idempotencyStore = options?.idempotencyStore ?? createUnavailableIdempotencyStore();
+
   app.use('*', async (c, next) => {
     c.set('ctx', null);
+    c.set('idempotencyStore', idempotencyStore);
     await next();
   });
 
@@ -541,6 +699,8 @@ const registerQaResetRoute = <
     },
   });
 
+  const resetMutex = createAsyncMutex();
+
   app.openapi(route, async (c) => {
     const keel = newKeelContext(c);
     const body = await keel
@@ -552,7 +712,7 @@ const registerQaResetRoute = <
       );
     return body.match(
       async (request) =>
-        (await options.seedRegistry.run(request.scenario)).match(
+        (await resetMutex.run(() => options.seedRegistry.run(request.scenario))).match(
           (manifest: SeedManifest) => keel.json(manifest, 200),
           (error) =>
             error.kind === 'InvalidArgument'
