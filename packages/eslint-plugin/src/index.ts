@@ -35,6 +35,7 @@ import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
 import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts';
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
+import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.ts';
 import { staticTestIdRule } from './rules/static-testid.ts';
@@ -82,6 +83,7 @@ export const rules = {
   'no-promise-in-usecase': noPromiseInUsecaseRule,
   'require-keel-base-columns': requireKeelBaseColumnsRule,
   'no-optional-openapi-body': noOptionalOpenapiBodyRule,
+  'require-route-auth-middleware': requireRouteAuthMiddlewareRule,
 };
 
 const basePlugin = {
@@ -121,6 +123,7 @@ const recommendedRules = {
   '@keel/no-unescaped-like-pattern': 'error',
   '@keel/require-keel-base-columns': 'error',
   '@keel/no-optional-openapi-body': 'error',
+  '@keel/require-route-auth-middleware': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
