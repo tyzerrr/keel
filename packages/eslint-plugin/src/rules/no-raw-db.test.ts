@@ -91,6 +91,36 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       filename: '/repo/apps/api/src/features/invoice/loader.ts',
       code: 'const driver = path; export const load = (driver) => import(driver); const e = await import(driver);',
     },
+    {
+      name: 'db(ctx) を createScopedRepo へ渡す呼び出しは許可される',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+      code: 'export const findClient = (db, ctx, id) => createScopedRepo(db(ctx), ctx, clientsTable).findById(id);',
+    },
+    {
+      name: 'db.readOnlyTransaction の呼び出しは許可される',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: 'export const runInTx = (db, ctx) => db.readOnlyTransaction(ctx, (txCtx) => repo.findById(txCtx, id));',
+    },
+    {
+      name: 'usecase 層で KeelDatabase 型のみを import するのは許可される',
+      filename: '/repo/apps/api/src/usecase/interfaces/container.type.ts',
+      code: "import type { KeelDatabase } from '@keel/runtime'; export type AppContainer = { readonly db: KeelDatabase };",
+    },
+    {
+      name: 'repository 層やテストファイルで KeelDatabaseClient 型を import するのは許可される',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+      code: "import type { KeelDatabaseClient } from '@keel/runtime'; export type RepoDb = KeelDatabaseClient;",
+    },
+    {
+      name: 'usecase 層のテストファイルで ScopedRepoDb 型を import するのは許可される',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.test.ts',
+      code: "import type { ScopedRepoDb } from '@keel/runtime'; export type TestDb = ScopedRepoDb;",
+    },
+    {
+      name: 'usecase 層で @keel/runtime 名前空間から無関係な型を参照するのは許可される',
+      filename: '/repo/apps/api/src/usecase/interfaces/container.type.ts',
+      code: "import type * as rt from '@keel/runtime'; export type AppContainer = { readonly db: rt.KeelDatabase };",
+    },
   ],
   invalid: [
     {
@@ -407,6 +437,75 @@ ruleTester.run('no-raw-db', noRawDbRule, {
         { messageId: 'noRawDbImport' },
         { messageId: 'noRawDbImport' },
       ],
+    },
+    {
+      name: 'db(ctx) や deps.db(ctx) に対する生メソッド呼び出しとブラケット参照はエラーになる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+      code: "export const a = (db, ctx) => db(ctx).select().from(clientsTable); export const b = (deps, ctx) => deps.db(ctx)['delete'](clientsTable); export const c = (deps, ctx) => deps.db(ctx)?.insert(clientsTable);",
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+        { messageId: 'noRawDbCall', data: { method: 'delete' } },
+        { messageId: 'noRawDbCall', data: { method: 'insert' } },
+      ],
+    },
+    {
+      name: 'deps.db(ctx) の戻り値エイリアスや分割代入からの生メソッド取得はエラーになる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+      code: 'export const del = (deps, ctx) => { const conn = deps.db(ctx); return conn.delete(clientsTable); }; export const grab = (db, ctx) => { const { select } = db(ctx); return select; };',
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'delete' } },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+      ],
+    },
+    {
+      name: 'resolver 別名変数経由の呼び出し (resolver(ctx).insert) と戻り値別名はエラーになる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+      code: 'export const a = (deps, ctx) => { const resolver = deps.db; return resolver(ctx).insert(clientsTable); }; export const b = (deps, ctx) => { const resolver = deps.db; const conn = resolver(ctx); return conn.update(clientsTable); };',
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'insert' } },
+        { messageId: 'noRawDbCall', data: { method: 'update' } },
+      ],
+    },
+    {
+      name: 'usecase 層での KeelDatabaseClient / KeelDatabaseResolver / ScopedRepoDb / ScopedRepoTransaction の import type はエラーになる',
+      filename: '/repo/apps/api/src/usecase/interfaces/container.type.ts',
+      code: "import type { KeelDatabaseClient, KeelDatabaseResolver as Resolver, ScopedRepoDb, ScopedRepoTransaction } from '@keel/runtime';",
+      errors: [
+        { messageId: 'noResolverDbInUsecase', data: { name: 'KeelDatabaseClient' } },
+        { messageId: 'noResolverDbInUsecase', data: { name: 'KeelDatabaseResolver' } },
+        { messageId: 'noResolverDbInUsecase', data: { name: 'ScopedRepoDb' } },
+        { messageId: 'noResolverDbInUsecase', data: { name: 'ScopedRepoTransaction' } },
+      ],
+    },
+    {
+      name: 'usecase 層での @keel/runtime 名前空間・再 export・TSImportType 経由の参照はエラーになる',
+      filename: '/repo/apps/api/src/usecase/interfaces/container.type.ts',
+      code: "import type * as rt from '@keel/runtime'; export type { ScopedRepoDb } from '@keel/runtime'; export type A = rt.KeelDatabaseClient; export type B = import('@keel/runtime/scoped-repo').ScopedRepoTransaction;",
+      errors: [
+        { messageId: 'noResolverDbInUsecase', data: { name: 'ScopedRepoDb' } },
+        { messageId: 'noResolverDbInUsecase', data: { name: 'KeelDatabaseClient' } },
+        { messageId: 'noResolverDbInUsecase', data: { name: 'ScopedRepoTransaction' } },
+      ],
+    },
+    {
+      name: 'db.call / deps.db.apply / db.bind / resolver 別名経由の間接呼び出しと satisfies ラップはエラーになる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+      code: 'export const a = (db, ctx) => db.call(undefined, ctx).select(); export const b = (deps, ctx) => deps.db.apply(deps, [ctx]).delete(clientsTable); export const c = (db, ctx) => db.bind(undefined)(ctx).insert(clientsTable); export const d = (deps, ctx) => { const r = deps.db; return r.call(undefined, ctx).select(); }; export const e = (deps, ctx) => { const r = deps.db; return r.bind(undefined)(ctx).insert(clientsTable); }; export const f = (db, ctx) => (db(ctx) satisfies unknown).select(); export const g = (deps, ctx) => { const conn = deps.db(ctx) satisfies unknown; return conn.delete(clientsTable); };',
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+        { messageId: 'noRawDbCall', data: { method: 'delete' } },
+        { messageId: 'noRawDbCall', data: { method: 'insert' } },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+        { messageId: 'noRawDbCall', data: { method: 'insert' } },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+        { messageId: 'noRawDbCall', data: { method: 'delete' } },
+      ],
+    },
+    {
+      name: 'usecase 層で import type * as rt が型参照より後ろにある場合もエラーになる',
+      filename: '/repo/apps/api/src/usecase/interfaces/container.type.ts',
+      code: "export type A = rt.KeelDatabaseClient; import type * as rt from '@keel/runtime';",
+      errors: [{ messageId: 'noResolverDbInUsecase', data: { name: 'KeelDatabaseClient' } }],
     },
   ],
 });
