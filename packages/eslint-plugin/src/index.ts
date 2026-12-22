@@ -41,6 +41,7 @@ import { noZodParseRule } from './rules/no-zod-parse.ts';
 import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
 import { requireIdempotencyKeyRule } from './rules/require-idempotency-key.ts';
+import { requireIdempotencyStoreInAppRule } from './rules/require-idempotency-store-in-app.ts';
 import { requireIdempotencyUniqueIndexRule } from './rules/require-idempotency-unique-index.ts';
 import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts';
 import { requireKeelDatabaseClientInRepositoryRule } from './rules/require-keel-database-client-in-repository.ts';
@@ -112,6 +113,7 @@ export const rules = {
   'no-duplicate-keel-database': noDuplicateKeelDatabaseRule,
   'require-read-transaction-for-paginated-read': requireReadTransactionForPaginatedReadRule,
   'no-parallel-queries-in-transaction': noParallelQueriesInTransactionRule,
+  'require-idempotency-store-in-app': requireIdempotencyStoreInAppRule,
 };
 
 const basePlugin = {
@@ -182,6 +184,7 @@ const strictRules = {
   '@keel/no-non-strict-zod-object': 'error',
   '@keel/no-promise-in-usecase': 'error',
   '@keel/no-ambiguous-http-error-assertion': 'error',
+  '@keel/require-idempotency-store-in-app': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
