@@ -28,6 +28,7 @@ import { noQueryCacheCallInRenderRule } from './rules/no-query-cache-call-in-ren
 import { noRawDateFormatRule } from './rules/no-raw-date-format.ts';
 import { noRawDbRule } from './rules/no-raw-db.ts';
 import { noRawFormElementsRule } from './rules/no-raw-form-elements.ts';
+import { noRealTimeWaitInTestsRule } from './rules/no-real-time-wait-in-tests.ts';
 import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.ts';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.ts';
@@ -114,6 +115,7 @@ export const rules = {
   'require-read-transaction-for-paginated-read': requireReadTransactionForPaginatedReadRule,
   'no-parallel-queries-in-transaction': noParallelQueriesInTransactionRule,
   'require-idempotency-store-in-app': requireIdempotencyStoreInAppRule,
+  'no-real-time-wait-in-tests': noRealTimeWaitInTestsRule,
 };
 
 const basePlugin = {
@@ -185,6 +187,7 @@ const strictRules = {
   '@keel/no-promise-in-usecase': 'error',
   '@keel/no-ambiguous-http-error-assertion': 'error',
   '@keel/require-idempotency-store-in-app': 'error',
+  '@keel/no-real-time-wait-in-tests': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
