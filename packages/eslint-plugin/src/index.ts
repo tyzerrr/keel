@@ -21,6 +21,7 @@ import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.ts'
 import { noNonStrictZodObjectRule } from './rules/no-non-strict-zod-object.ts';
 import { noOptionalOpenapiBodyRule } from './rules/no-optional-openapi-body.ts';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.ts';
+import { noParallelQueriesInTransactionRule } from './rules/no-parallel-queries-in-transaction.ts';
 import { noPhysicalDeleteRule } from './rules/no-physical-delete.ts';
 import { noPromiseInUsecaseRule } from './rules/no-promise-in-usecase.ts';
 import { noQueryCacheCallInRenderRule } from './rules/no-query-cache-call-in-render.ts';
@@ -110,6 +111,7 @@ export const rules = {
   'require-keel-database-client-in-repository': requireKeelDatabaseClientInRepositoryRule,
   'no-duplicate-keel-database': noDuplicateKeelDatabaseRule,
   'require-read-transaction-for-paginated-read': requireReadTransactionForPaginatedReadRule,
+  'no-parallel-queries-in-transaction': noParallelQueriesInTransactionRule,
 };
 
 const basePlugin = {
@@ -162,6 +164,7 @@ const recommendedRules = {
   '@keel/require-keel-database-client-in-repository': 'error',
   '@keel/no-duplicate-keel-database': 'error',
   '@keel/require-read-transaction-for-paginated-read': 'error',
+  '@keel/no-parallel-queries-in-transaction': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
