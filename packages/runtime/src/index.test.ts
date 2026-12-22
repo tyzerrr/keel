@@ -1,7 +1,12 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import * as runtime from './index.ts';
-import type { ScopedQueryResultHKT } from './scoped-repo.type.ts';
+import type {
+  KeelDatabase,
+  KeelDatabaseClient,
+  KeelDatabaseResolver,
+  ScopedQueryResultHKT,
+} from './scoped-repo.type.ts';
 
 describe('@keel/runtime public API', () => {
   it('内部専用スキーマを公開しない', () => {
@@ -81,11 +86,13 @@ describe('@keel/runtime public API', () => {
         'calcTax',
         'calcTotalWithTax',
         'createAsyncMutex',
+        'createKeelDatabase',
         'createMemoryIdempotencyStore',
         'createPaginatedResponseSchema',
         'createPostgresIdempotencyStore',
         'createScopedRepo',
         'createUnavailableIdempotencyStore',
+        'createUnavailableKeelDatabase',
         'escapeLikePattern',
         'formatYen',
         'fromZodError',
@@ -118,7 +125,6 @@ describe('@keel/runtime public API', () => {
         'sumMoney',
         'toHttpResponse',
         'validateZodSchema',
-        'withKeelTransaction',
       ].sort(),
     );
   });
@@ -144,7 +150,14 @@ describe('@keel/runtime の公開ヘルパー', () => {
     );
   });
 
-  it('ScopedQueryResultHKT を型として公開する', () => {
+  it('ScopedQueryResultHKT / KeelDatabase / KeelDatabaseClient / KeelDatabaseResolver を型として公開する', () => {
     expectTypeOf<runtime.ScopedQueryResultHKT>().toEqualTypeOf<ScopedQueryResultHKT>();
+    expectTypeOf<runtime.KeelDatabase>().toEqualTypeOf<KeelDatabase>();
+    expectTypeOf<runtime.KeelDatabaseClient<ScopedQueryResultHKT>>().toEqualTypeOf<
+      KeelDatabaseClient<ScopedQueryResultHKT>
+    >();
+    expectTypeOf<runtime.KeelDatabaseResolver<ScopedQueryResultHKT>>().toEqualTypeOf<
+      KeelDatabaseResolver<ScopedQueryResultHKT>
+    >();
   });
 });
