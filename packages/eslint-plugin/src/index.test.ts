@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(38);
-    expect(strictKeys.size).toBe(51);
+    expect(recommendedKeys.size).toBe(39);
+    expect(strictKeys.size).toBe(52);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(89);
+    expect(severities).toHaveLength(91);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -380,6 +380,12 @@ describe('@keel/eslint-plugin', () => {
       'require-idempotency-unique-index',
       '/repo/apps/api/src/adapter/infrastructure/db/schema.ts',
       "import { keelIdempotencyColumns } from '@keel/runtime/table'; import { pgTable } from 'drizzle-orm/pg-core'; export const t = pgTable('t', { ...keelIdempotencyColumns() });",
+    ],
+    [
+      'recommended',
+      'require-keel-database-client-in-repository',
+      '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+      "import type { ScopedRepoDb } from '@keel/runtime'; export type Db = ScopedRepoDb;",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
