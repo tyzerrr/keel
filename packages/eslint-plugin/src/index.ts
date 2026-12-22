@@ -45,6 +45,7 @@ import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts
 import { requireKeelDatabaseClientInRepositoryRule } from './rules/require-keel-database-client-in-repository.ts';
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
+import { requireReadTransactionForPaginatedReadRule } from './rules/require-read-transaction-for-paginated-read.ts';
 import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
 import { requireTransactionForMultiWriteRule } from './rules/require-transaction-for-multi-write.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
@@ -108,6 +109,7 @@ export const rules = {
   'require-idempotency-unique-index': requireIdempotencyUniqueIndexRule,
   'require-keel-database-client-in-repository': requireKeelDatabaseClientInRepositoryRule,
   'no-duplicate-keel-database': noDuplicateKeelDatabaseRule,
+  'require-read-transaction-for-paginated-read': requireReadTransactionForPaginatedReadRule,
 };
 
 const basePlugin = {
@@ -159,6 +161,7 @@ const recommendedRules = {
   '@keel/require-idempotency-unique-index': 'error',
   '@keel/require-keel-database-client-in-repository': 'error',
   '@keel/no-duplicate-keel-database': 'error',
+  '@keel/require-read-transaction-for-paginated-read': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
