@@ -45,7 +45,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(42);
-    expect(strictKeys.size).toBe(57);
+    expect(strictKeys.size).toBe(58);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(99);
+    expect(severities).toHaveLength(100);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -416,6 +416,12 @@ describe('@keel/eslint-plugin', () => {
       'no-real-time-wait-in-tests',
       '/repo/apps/api/src/app.test.ts',
       'await new Promise((resolve) => setTimeout(resolve, 50));',
+    ],
+    [
+      'strict',
+      'no-blind-async-wait-in-tests',
+      '/repo/apps/api/src/app.test.ts',
+      'await Promise.resolve();',
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
