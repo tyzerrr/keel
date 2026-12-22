@@ -162,18 +162,21 @@ export {
   type SeedTenants,
 } from './qa-seed.type.ts';
 export {
+  createKeelDatabase,
   createScopedRepo,
+  createUnavailableKeelDatabase,
   mapDatabaseError,
   mapTransactionError,
   mapWriteDatabaseError,
-  withKeelTransaction,
 } from './scoped-repo.ts';
 export type {
   FindManyOptions,
+  KeelDatabase,
+  KeelDatabaseClient,
+  KeelDatabaseResolver,
   KeelLockOptions,
   KeelLockStrength,
   KeelLockWaitMode,
-  KeelTransactionConfig,
   ScopedInsertValues,
   ScopedQueryResultHKT,
   ScopedRepo,
@@ -181,9 +184,7 @@ export type {
   ScopedRepoOptions,
   ScopedRepoRow,
   ScopedRepoTransaction,
-  ScopedTxRepo,
   ScopedUpdateValues,
-  TransactionalScopedRepo,
 } from './scoped-repo.type.ts';
 export {
   escapeLikePattern,
