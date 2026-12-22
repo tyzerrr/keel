@@ -42,6 +42,7 @@ import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.ts';
 import { noZodParseRule } from './rules/no-zod-parse.ts';
 import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
+import { requireIdempotencyHeaderInMutatingFetchRule } from './rules/require-idempotency-header-in-mutating-fetch.ts';
 import { requireIdempotencyKeyRule } from './rules/require-idempotency-key.ts';
 import { requireIdempotencyStoreInAppRule } from './rules/require-idempotency-store-in-app.ts';
 import { requireIdempotencyUniqueIndexRule } from './rules/require-idempotency-unique-index.ts';
@@ -118,6 +119,7 @@ export const rules = {
   'require-idempotency-store-in-app': requireIdempotencyStoreInAppRule,
   'no-real-time-wait-in-tests': noRealTimeWaitInTestsRule,
   'no-blind-async-wait-in-tests': noBlindAsyncWaitInTestsRule,
+  'require-idempotency-header-in-mutating-fetch': requireIdempotencyHeaderInMutatingFetchRule,
 };
 
 const basePlugin = {
@@ -171,6 +173,7 @@ const recommendedRules = {
   '@keel/no-duplicate-keel-database': 'error',
   '@keel/require-read-transaction-for-paginated-read': 'error',
   '@keel/no-parallel-queries-in-transaction': 'error',
+  '@keel/require-idempotency-header-in-mutating-fetch': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
