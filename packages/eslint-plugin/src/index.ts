@@ -39,6 +39,7 @@ import { noZodParseRule } from './rules/no-zod-parse.ts';
 import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
 import { requireIdempotencyKeyRule } from './rules/require-idempotency-key.ts';
+import { requireIdempotencyUniqueIndexRule } from './rules/require-idempotency-unique-index.ts';
 import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts';
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
@@ -102,6 +103,7 @@ export const rules = {
   'require-transaction-for-multi-write': requireTransactionForMultiWriteRule,
   'no-cloned-tx-context': noClonedTxContextRule,
   'no-transaction-outside-usecase': noTransactionOutsideUsecaseRule,
+  'require-idempotency-unique-index': requireIdempotencyUniqueIndexRule,
 };
 
 const basePlugin = {
@@ -150,6 +152,7 @@ const recommendedRules = {
   '@keel/require-transaction-for-multi-write': 'error',
   '@keel/no-cloned-tx-context': 'error',
   '@keel/no-transaction-outside-usecase': 'error',
+  '@keel/require-idempotency-unique-index': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
