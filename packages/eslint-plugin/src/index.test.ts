@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(39);
-    expect(strictKeys.size).toBe(52);
+    expect(recommendedKeys.size).toBe(40);
+    expect(strictKeys.size).toBe(53);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(91);
+    expect(severities).toHaveLength(93);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -386,6 +386,12 @@ describe('@keel/eslint-plugin', () => {
       'require-keel-database-client-in-repository',
       '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
       "import type { ScopedRepoDb } from '@keel/runtime'; export type Db = ScopedRepoDb;",
+    ],
+    [
+      'recommended',
+      'no-duplicate-keel-database',
+      '/repo/apps/api/src/adapter/di/container.ts',
+      "import { createKeelDatabase } from '@keel/runtime'; export const make = (rawDb) => ({ a: createKeelDatabase(rawDb), b: createKeelDatabase(rawDb) });",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
