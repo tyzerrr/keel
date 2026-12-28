@@ -16,6 +16,7 @@ const SHA_PINNED_USES_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^\s@]+)?
 const LOCAL_USES_PATTERN =
   /^\.\/\.github\/(?:actions\/(?!\.\.?(?:\/|$))[^\s@/]+(?:\/(?!\.\.?(?:\/|$))[^\s@/]+)*\/?|workflows\/[^\s@/]+\.ya?ml)$/;
 const DOCKER_PINNED_PATTERN = /^docker:\/\/[^\s@]+@sha256:[0-9a-f]{64}$/;
+const CONTAINER_IMAGE_DIGEST_PATTERN = /^[^\s@$]+@sha256:[0-9a-f]{64}$/;
 const VALID_SHA = '3d3c42e5aac5ba805825da76410c181273ba90b1';
 const VALID_DOCKER_DIGEST =
   'sha256:6457d53fb065d6f250e1504b9bc42d5b6c65941d57532c072d929dd0628977d0';
@@ -245,6 +246,71 @@ const checkWorkflowTriggers = (filePath: string, onValue: unknown): readonly str
   ];
 };
 
+const checkContainerImageDigest = (
+  filePath: string,
+  location: string,
+  rawImage: unknown,
+): readonly string[] => {
+  if (typeof rawImage !== 'string') {
+    return [
+      `${filePath} (${location}): image は文字列で指定し、@sha256:<64 桁のダイジェスト> で固定してください`,
+    ];
+  }
+  const image = rawImage.trim();
+  return CONTAINER_IMAGE_DIGEST_PATTERN.test(image)
+    ? []
+    : [
+        `${filePath} (${location}): ${image} はタグ指定ではなく @sha256:<64 桁のダイジェスト> で固定してください`,
+      ];
+};
+
+const checkJobContainerSecurity = (
+  filePath: string,
+  jobId: string,
+  rawContainer: unknown,
+): readonly string[] => {
+  if (rawContainer === undefined) {
+    return [];
+  }
+  const location = `jobs.${jobId}.container`;
+  if (typeof rawContainer === 'string') {
+    return checkContainerImageDigest(filePath, location, rawContainer);
+  }
+  const parsedContainer = UnknownRecordSchema.safeParse(rawContainer);
+  if (!parsedContainer.success) {
+    return [
+      `${filePath} (${location}): container は文字列または image を含むオブジェクトで指定し、@sha256:<64 桁のダイジェスト> で固定してください`,
+    ];
+  }
+  return checkContainerImageDigest(filePath, location, parsedContainer.data['image']);
+};
+
+const checkJobServicesSecurity = (
+  filePath: string,
+  jobId: string,
+  rawServices: unknown,
+): readonly string[] => {
+  if (rawServices === undefined) {
+    return [];
+  }
+  const parsedServices = UnknownRecordSchema.safeParse(rawServices);
+  if (!parsedServices.success) {
+    return [
+      `${filePath} (jobs.${jobId}.services): services はオブジェクトで指定し、各 image を @sha256:<64 桁のダイジェスト> で固定してください`,
+    ];
+  }
+  return Object.entries(parsedServices.data).flatMap(([serviceName, rawService]) => {
+    const location = `jobs.${jobId}.services.${serviceName}.image`;
+    const parsedService = UnknownRecordSchema.safeParse(rawService);
+    if (!parsedService.success) {
+      return [
+        `${filePath} (${location}): service 定義は image を含むオブジェクトで指定し、@sha256:<64 桁のダイジェスト> で固定してください`,
+      ];
+    }
+    return checkContainerImageDigest(filePath, location, parsedService.data['image']);
+  });
+};
+
 const checkWorkflowSecurity = (
   filePath: string,
   rawYaml: string,
@@ -281,13 +347,29 @@ const checkWorkflowSecurity = (
           job['uses'] !== undefined
             ? checkUsesReference(filePath, `jobs.${jobId}.uses`, job['uses'])
             : [];
+        const jobContainerViolations = checkJobContainerSecurity(
+          filePath,
+          jobId,
+          job['container'],
+        );
+        const jobServicesViolations = checkJobServicesSecurity(
+          filePath,
+          jobId,
+          job['services'],
+        );
         const rawSteps = job['steps'];
         const stepViolations = Array.isArray(rawSteps)
           ? rawSteps.flatMap((rawStep, index) =>
               checkStepSecurity(filePath, `jobs.${jobId}.steps[${index + 1}]`, rawStep),
             )
           : [];
-        return [...jobPermViolations, ...jobUsesViolations, ...stepViolations];
+        return [
+          ...jobPermViolations,
+          ...jobUsesViolations,
+          ...jobContainerViolations,
+          ...jobServicesViolations,
+          ...stepViolations,
+        ];
       })
     : [`${filePath}: jobs がオブジェクトとして定義されていません`];
 
@@ -637,6 +719,62 @@ describe('ワークフロー安全境界テスト (R1)', () => {
         undefined,
         ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'uses は文字列で指定', '40 桁のコミット SHA'],
       ],
+      [
+        'ジョブの container（文字列）がタグ指定のまま',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { container: "node:26", steps: [{ run: pnpm test }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.container', 'node:26', '@sha256:'],
+      ],
+      [
+        'ジョブの container.image がタグ指定のまま',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { container: { image: "node:26" }, steps: [{ run: pnpm test }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.container', 'node:26', '@sha256:'],
+      ],
+      [
+        'ジョブの container.image が式 (${{ matrix.image }}) のまま',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { container: { image: "${{ matrix.image }}" }, steps: [{ run: pnpm test }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.container', '${{ matrix.image }}', '@sha256:'],
+      ],
+      [
+        'ジョブの container.image が短縮ダイジェストのまま',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { container: { image: "node@sha256:deadbeef" }, steps: [{ run: pnpm test }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.container', 'node@sha256:deadbeef', '@sha256:'],
+      ],
+      [
+        'ジョブの container オブジェクトに image が欠落している',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { container: { env: { CI: "1" } }, steps: [{ run: pnpm test }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.container', '@sha256:'],
+      ],
+      [
+        'ジョブの services.<name>.image がタグ指定のまま',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { services: { db: { image: "postgres:17" } }, steps: [{ run: pnpm test }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.services.db', 'postgres:17', '@sha256:'],
+      ],
+      [
+        'ジョブの services.<name>.image が式 (${{ matrix.db }}) のまま',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { services: { db: { image: "${{ matrix.db }}" } }, steps: [{ run: pnpm test }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.services.db', '${{ matrix.db }}', '@sha256:'],
+      ],
+      [
+        'ジョブの services がオブジェクトではない',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { services: [], steps: [{ run: pnpm test }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.services', '@sha256:'],
+      ],
     ])('%s', (_label, filePath, yaml, extraPermissions, expectedFragments) => {
       const violations = checkWorkflowSecurity(filePath, yaml, extraPermissions);
       expect(violations.length).toBeGreaterThan(0);
@@ -782,6 +920,18 @@ describe('ワークフロー安全境界テスト (R1)', () => {
         '.github/workflows/pr-policy.yml',
         'on: { pull_request: null }\npermissions: { contents: read }\njobs: { check: { permissions: { contents: read, pull-requests: read }, steps: [{ run: pnpm test }] } }',
         sampleExtraPermissions,
+      ],
+      [
+        'sha256 ダイジェスト固定の container（文字列）',
+        '.github/workflows/ci.yml',
+        `on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { container: "node@${VALID_DOCKER_DIGEST}", steps: [{ run: pnpm test }] } }`,
+        undefined,
+      ],
+      [
+        'sha256 ダイジェスト固定の container.image（オブジェクト）と services.<name>.image',
+        '.github/workflows/ci.yml',
+        `on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { container: { image: "node:26@${VALID_DOCKER_DIGEST}" }, services: { db: { image: "postgres:17@${VALID_DOCKER_DIGEST}" } }, steps: [{ run: pnpm test }] } }`,
+        undefined,
       ],
     ])('%s は違反 0 件で通る', (_label, filePath, yaml, extraPermissions) => {
       expect(checkWorkflowSecurity(filePath, yaml, extraPermissions)).toEqual([]);
