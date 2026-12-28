@@ -1784,3 +1784,17 @@ describe('renderQaReportMarkdown のすべての欄に敵対的な値を入れ�
     },
   );
 });
+
+describe('renderQaReportMarkdown の長い入力', () => {
+  const renderLong = (text: string): string =>
+    render(
+      newReport({
+        cases: [{ ...FAILED_CASE, oracle: text, expectation: text }],
+        failures: [newFailure({ artifacts: { trace: text, screenshots: [] } })],
+      }),
+    );
+
+  it('バッククォートの並びが 200,000 個あっても、例外にせずに描画する', () => {
+    expect(renderLong('`a'.repeat(200_000))).toContain('本文の末尾');
+  });
+});

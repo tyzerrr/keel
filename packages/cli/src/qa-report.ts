@@ -367,7 +367,7 @@ const renderQuote = (text: QaNoteText, localPaths: QaLocalPaths): readonly QaMar
         .map((line) => newBlock(line.length === 0 ? '>' : `> ${line}`));
 
 const longestBacktickRun = (text: string): number =>
-  Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
+  [...text.matchAll(/`+/g)].reduce((longest, match) => Math.max(longest, match[0].length), 0);
 
 const renderCodeSpan = (text: string, localPaths: QaLocalPaths): QaMarkdownInline => {
   const line = joinLines(redactLocalPaths(text, localPaths));
