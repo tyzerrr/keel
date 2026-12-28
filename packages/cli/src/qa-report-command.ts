@@ -70,6 +70,7 @@ const GITHUB_ENV_NAMES: readonly string[] = [
   'GITHUB_ENTERPRISE_TOKEN',
   'GH_HOST',
   'GH_CONFIG_DIR',
+  'XDG_CONFIG_HOME',
 ];
 
 const NOT_ANCESTOR_EXIT_CODE = 1;

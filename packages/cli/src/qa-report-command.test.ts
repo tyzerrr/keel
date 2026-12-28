@@ -695,7 +695,7 @@ describe('runQaReport の投稿', () => {
     },
   );
 
-  it('GitHub の認証情報は gh にだけ環境変数名で引き継ぎ、git には渡さない', async () => {
+  it('GitHub の認証情報と gh の設定の場所は gh にだけ環境変数名で引き継ぎ、git には渡さない', async () => {
     const { exec, calls } = createExec();
 
     await run(createRun(), { postPr: '53' }, exec);
@@ -707,6 +707,7 @@ describe('runQaReport の投稿', () => {
       'GITHUB_ENTERPRISE_TOKEN',
       'GH_HOST',
       'GH_CONFIG_DIR',
+      'XDG_CONFIG_HOME',
     ];
     expect(calls.map((call) => ({ name: call.name, passEnv: call.passEnv }))).toEqual([
       { name: 'gh pr view', passEnv: githubEnv },
@@ -714,7 +715,9 @@ describe('runQaReport の投稿', () => {
       { name: 'git log', passEnv: undefined },
       { name: 'gh pr comment', passEnv: githubEnv },
     ]);
-    expect(calls.map(describeCall).join('\n')).not.toMatch(/TOKEN|GH_HOST|GH_CONFIG_DIR/);
+    expect(calls.map(describeCall).join('\n')).not.toMatch(
+      /TOKEN|GH_HOST|GH_CONFIG_DIR|XDG_CONFIG_HOME/,
+    );
   });
 
   it('--repo を省略すると gh にリポジトリを渡さない', async () => {
