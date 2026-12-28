@@ -436,3 +436,27 @@ describe('項目 4: アプリ向けプリセットで no-repeated-empty-count-in
     }
   });
 });
+
+describe('項目 5: アプリ向けプリセットで no-implicit-partial-search-in-e2e を e2e-spec のみ有効にする', () => {
+  const RULE_ID = '@keel/no-implicit-partial-search-in-e2e';
+
+  it('e2e/**/*.spec.* では有効で、検索語と異なる文字列の期待を検出する', async () => {
+    const code = [
+      "import { expect, test } from '../fixtures.ts';",
+      "test('[QA-clients.list-C01][B2B:optimistic-lock] t', async ({ page }) => {",
+      "  await page.getByTestId('clients.search-input').fill('甲商事');",
+      "  await expect(page.getByTestId('clients.table')).toContainText('甲商事_先勝');",
+      '});',
+      '',
+    ].join('\n');
+    const messages = await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts');
+    expect(messages.filter((m) => m.ruleId === RULE_ID)).toHaveLength(1);
+  });
+
+  it('e2e-spec 以外のファイルではプリセット上でルールが無効 (off) である', async () => {
+    for (const filePath of ['e2e/fixtures.ts', 'e2e/helpers/table.ts', 'apps/web/src/x.test.ts']) {
+      const config = await appEslint.calculateConfigForFile(`/repo/${filePath}`);
+      expect({ filePath, entry: config?.rules?.[RULE_ID] }).toEqual({ filePath, entry: [0] });
+    }
+  });
+});
