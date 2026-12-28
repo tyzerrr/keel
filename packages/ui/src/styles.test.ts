@@ -37,17 +37,6 @@ type SplitState = {
   readonly parts: readonly string[];
 };
 
-type TsxScanMode =
-  'code' | 'lineComment' | 'blockComment' | 'singleString' | 'doubleString' | 'template';
-
-type TsxScanState = {
-  readonly mode: TsxScanMode;
-  readonly braceStack: readonly ('code' | 'templateExpr')[];
-  readonly buffer: string;
-  readonly literals: readonly string[];
-  readonly prevEndedWithIdent: boolean;
-};
-
 const uiSrcDir = import.meta.dirname;
 const readStylesCss = (): string => readFileSync(resolve(uiSrcDir, './styles.css'), 'utf8');
 
@@ -406,146 +395,14 @@ const extractDefinedKeelClasses = (rules: readonly CssRule[]): ReadonlySet<strin
     ),
   );
 
-const TSX_DELIM_PATTERN = /\\[\s\S]|\/\/|\/\*|\*\/|\$\{|\n|[`"'{}]|[^\\/`"'${}\n]+|./g;
-const IDENT_END_PATTERN = /[A-Za-z0-9_$]$/;
-
-const extractTsxStaticLiterals = (source: string): readonly string[] => {
-  const initialState: TsxScanState = {
-    mode: 'code',
-    braceStack: [],
-    buffer: '',
-    literals: [],
-    prevEndedWithIdent: false,
-  };
-
-  const finalState = Array.from(source.matchAll(TSX_DELIM_PATTERN), (match) => match[0]).reduce(
-    (state, token): TsxScanState => {
-      const endsWithIdent = IDENT_END_PATTERN.test(token);
-
-      if (state.mode === 'lineComment') {
-        return token === '\n'
-          ? { ...state, mode: 'code', prevEndedWithIdent: false }
-          : { ...state, prevEndedWithIdent: false };
-      }
-      if (state.mode === 'blockComment') {
-        return token === '*/'
-          ? { ...state, mode: 'code', prevEndedWithIdent: false }
-          : { ...state, prevEndedWithIdent: false };
-      }
-      if (state.mode === 'singleString') {
-        if (token === "'") {
-          return {
-            ...state,
-            mode: 'code',
-            buffer: '',
-            literals: [...state.literals, state.buffer],
-            prevEndedWithIdent: false,
-          };
-        }
-        if (token === '\n') {
-          return {
-            ...state,
-            mode: 'code',
-            buffer: '',
-            prevEndedWithIdent: false,
-          };
-        }
-        return { ...state, buffer: `${state.buffer}${token}`, prevEndedWithIdent: false };
-      }
-      if (state.mode === 'doubleString') {
-        if (token === '"') {
-          return {
-            ...state,
-            mode: 'code',
-            buffer: '',
-            literals: [...state.literals, state.buffer],
-            prevEndedWithIdent: false,
-          };
-        }
-        return { ...state, buffer: `${state.buffer}${token}`, prevEndedWithIdent: false };
-      }
-      if (state.mode === 'template') {
-        if (token === '`') {
-          return {
-            ...state,
-            mode: 'code',
-            buffer: '',
-            literals: [...state.literals, state.buffer],
-            prevEndedWithIdent: false,
-          };
-        }
-        if (token === '${') {
-          return {
-            ...state,
-            mode: 'code',
-            braceStack: [...state.braceStack, 'templateExpr'],
-            buffer: '',
-            literals: [...state.literals, state.buffer],
-            prevEndedWithIdent: false,
-          };
-        }
-        return { ...state, buffer: `${state.buffer}${token}`, prevEndedWithIdent: false };
-      }
-
-      if (token === '//') {
-        return { ...state, mode: 'lineComment', prevEndedWithIdent: false };
-      }
-      if (token === '/*') {
-        return { ...state, mode: 'blockComment', prevEndedWithIdent: false };
-      }
-      if (token === '"') {
-        return { ...state, mode: 'doubleString', buffer: '', prevEndedWithIdent: false };
-      }
-      if (token === "'" && !state.prevEndedWithIdent) {
-        return { ...state, mode: 'singleString', buffer: '', prevEndedWithIdent: false };
-      }
-      if (token === '`') {
-        return { ...state, mode: 'template', buffer: '', prevEndedWithIdent: false };
-      }
-      if (token === '{') {
-        return {
-          ...state,
-          braceStack: [...state.braceStack, 'code'],
-          prevEndedWithIdent: false,
-        };
-      }
-      if (token === '}') {
-        const top = state.braceStack.at(-1);
-        const nextStack = state.braceStack.slice(0, -1);
-        if (top === 'templateExpr') {
-          return {
-            ...state,
-            mode: 'template',
-            braceStack: nextStack,
-            buffer: '',
-            prevEndedWithIdent: false,
-          };
-        }
-        return {
-          ...state,
-          braceStack: nextStack,
-          prevEndedWithIdent: false,
-        };
-      }
-
-      return { ...state, prevEndedWithIdent: endsWithIdent };
-    },
-    initialState,
-  );
-
-  return finalState.literals;
-};
-
-const KEEL_CLASS_TOKEN_PATTERN = /^keel-[A-Za-z0-9_-]+$/;
+const KEEL_CLASS_IN_SOURCE_PATTERN = /(?<![A-Za-z0-9_-])keel-[A-Za-z0-9_-]+/g;
 const INTERPOLATION_FRAGMENT_END_PATTERN = /(?:--|__)$/;
 
 const isComponentTsxFile = (fileName: string): boolean =>
   fileName.endsWith('.tsx') && !fileName.endsWith('.test.tsx') && !fileName.endsWith('.spec.tsx');
 
 const extractTargetBemClasses = (source: string): readonly string[] => {
-  const tokens = extractTsxStaticLiterals(source)
-    .flatMap((literal) => literal.split(/\s+/))
-    .filter((token) => KEEL_CLASS_TOKEN_PATTERN.test(token))
+  const tokens = Array.from(source.matchAll(KEEL_CLASS_IN_SOURCE_PATTERN), (match) => match[0])
     .filter((token) => !INTERPOLATION_FRAGMENT_END_PATTERN.test(token))
     .filter((token) => token.includes('__') || token.includes('--'));
 
@@ -578,23 +435,81 @@ const checkBemClassDefinitions = (
 
 describe('styles.css', () => {
   describe('フラット CSS の前提検査', () => {
-    it.each([
-      ['CSS ネスト（入れ子ブロック）', '.keel-btn { color: red; &:hover { outline: none; } }'],
-      ['@media ルール', '@media (min-width: 640px) { .keel-btn { color: red; } }'],
-      ['@layer ルール', '@layer base { .keel-btn { color: red; } }'],
-      ['@import ステートメント', '@import "./other.css";\n.keel-btn { color: red; }'],
-      ['閉じられていない { ブロック', '.keel-btn { color: red;'],
-      ['対応する { のない }', '.keel-btn { color: red; } }'],
-      ['閉じられていない /* コメント', '.keel-btn { color: red; } /* unclosed'],
-      ['対応する /* のない */', '.keel-btn { color: red; } */'],
-      ['閉じられていない文字列リテラル', '.keel-btn::after { content: "unclosed; }'],
-      ['ブロックに属さない末尾トークン', '.keel-btn { color: red; } .orphan'],
-      ['空のセレクタ', '{ color: red; }'],
-      ['コロンのない宣言', '.keel-btn { invalid-declaration; }'],
-    ])('%s を黙って読み飛ばさずエラーとして検出する', (_label, css) => {
-      expect(analyzeFlatCss(css).syntaxErrors.length).toBeGreaterThan(0);
-      expect(checkOutlineRules(css).length).toBeGreaterThan(0);
-      expect(checkBemClassDefinitions(css, []).length).toBeGreaterThan(0);
+    it.each<readonly [string, string, readonly string[]]>([
+      [
+        'CSS ネスト（入れ子ブロック）',
+        '.keel-btn { color: red; &:hover { outline: none; } }',
+        [
+          '入れ子になった CSS ブロック ({ ... }) はフラット CSS の前提外です。styles.test.ts のパーサを拡張してください',
+        ],
+      ],
+      [
+        '@media ルール',
+        '@media (min-width: 640px) { .keel-btn { color: red; } }',
+        [
+          '@ ルール（@media / @layer / @import 等）はフラット CSS の前提外です。styles.test.ts のパーサを拡張してください',
+          '入れ子になった CSS ブロック ({ ... }) はフラット CSS の前提外です。styles.test.ts のパーサを拡張してください',
+        ],
+      ],
+      [
+        '@layer ルール',
+        '@layer base { .keel-btn { color: red; } }',
+        [
+          '@ ルール（@media / @layer / @import 等）はフラット CSS の前提外です。styles.test.ts のパーサを拡張してください',
+          '入れ子になった CSS ブロック ({ ... }) はフラット CSS の前提外です。styles.test.ts のパーサを拡張してください',
+        ],
+      ],
+      [
+        '@import ステートメント',
+        '@import "./other.css";\n.keel-btn { color: red; }',
+        [
+          '@ ルール（@media / @layer / @import 等）はフラット CSS の前提外です。styles.test.ts のパーサを拡張してください',
+          'トップレベルのセミコロン（@import 等のステートメント）はフラット CSS の前提外です',
+        ],
+      ],
+      [
+        '@font-face ルール',
+        '@font-face { font-family: x; }',
+        [
+          '@ ルール（@media / @layer / @import 等）はフラット CSS の前提外です。styles.test.ts のパーサを拡張してください',
+        ],
+      ],
+      [
+        '閉じられていない { ブロック',
+        '.keel-btn { color: red;',
+        ['閉じられていない CSS ブロック ({) があります'],
+      ],
+      ['対応する { のない }', '.keel-btn { color: red; } }', ['対応する { のない } があります']],
+      [
+        '閉じられていない /* コメント',
+        '.keel-btn { color: red; } /* unclosed',
+        ['閉じられていない CSS コメント (/*) があります'],
+      ],
+      [
+        '対応する /* のない */',
+        '.keel-btn { color: red; } */',
+        ['対応する /* のない */ があります'],
+      ],
+      [
+        '閉じられていない文字列リテラル',
+        '.keel-btn::after { content: "unclosed; }',
+        ['閉じられていない CSS 文字列リテラルがあります'],
+      ],
+      [
+        'ブロックに属さない末尾トークン',
+        '.keel-btn { color: red; } .orphan',
+        ['ブロック ({ ... }) に属さない CSS トークンが残っています'],
+      ],
+      ['空のセレクタ', '{ color: red; }', ['セレクタが空の CSS ブロックがあります']],
+      [
+        'コロンのない宣言',
+        '.keel-btn { invalid-declaration; }',
+        ['不正な CSS 宣言（コロン欠落またはプロパティ名空）: invalid-declaration'],
+      ],
+    ])('%s を黙って読み飛ばさずエラーとして検出する', (_label, css, expectedErrors) => {
+      expect(analyzeFlatCss(css).syntaxErrors).toEqual(expectedErrors);
+      expect(checkOutlineRules(css)).toEqual(expectedErrors);
+      expect(checkBemClassDefinitions(css, [])).toEqual(expectedErrors);
     });
 
     it('コメントと文字列内の記号・括弧付きセレクタを含むフラット CSS を正しく解釈する', () => {
@@ -802,6 +717,44 @@ describe('styles.css', () => {
           },
         ],
         'keel-checkbox__control',
+        'checkbox.tsx',
+      ],
+      [
+        '引用符を含む正規表現リテラルの後ろにある未定義クラス',
+        '.keel-checkbox__input { width: 16px; }',
+        [
+          {
+            fileName: 'checkbox.tsx',
+            content:
+              'const r = /"/;\nconst Sample = () => <div className="keel-checkbox__nope" />;',
+          },
+        ],
+        'keel-checkbox__nope',
+        'checkbox.tsx',
+      ],
+      [
+        'JSX 式の直後にアポストロフィがある行の未定義クラス',
+        '.keel-checkbox__input { width: 16px; }',
+        [
+          {
+            fileName: 'checkbox.tsx',
+            content:
+              'const Sample = ({ n }: { n: string }) => <p>{n}\'s <b className="keel-checkbox__nope" /></p>;',
+          },
+        ],
+        'keel-checkbox__nope',
+        'checkbox.tsx',
+      ],
+      [
+        'ブロックコメントの後ろにある未定義クラス',
+        '.keel-checkbox__input { width: 16px; }',
+        [
+          {
+            fileName: 'checkbox.tsx',
+            content: '/* note */\nconst Sample = () => <div className="keel-checkbox__nope" />;',
+          },
+        ],
+        'keel-checkbox__nope',
         'checkbox.tsx',
       ],
     ])(
