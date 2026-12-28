@@ -349,7 +349,7 @@ const describeVerdict = (report: QaRunReport): string => {
   return headings[classifyQaReportVerdict(report)];
 };
 
-const joinLines = (text: string): string => text.replace(/\s*\r?\n\s*/g, ' ');
+const joinLines = (text: string): string => text.replace(/\s*[\r\n]\s*/g, ' ');
 
 const escapeDelimiter = (token: string): string => (token.length % 2 === 1 ? `\\${token}` : token);
 
@@ -495,7 +495,7 @@ const renderNoteLine = (
 };
 
 const renderNoteText = (text: string): QaNoteText => {
-  const { context, lines } = text.split('\n').reduce<{
+  const { context, lines } = text.split(/\r\n?|\n/).reduce<{
     readonly context: QaNoteContext;
     readonly lines: readonly string[];
   }>(

@@ -1251,6 +1251,25 @@ describe('renderQaReportMarkdown の GitHub メンションの無効化', () => 
     expect(markdown).toContain(['', '所見', '', ...expected, '', '### 再現', ''].join('\n'));
   });
 
+  it.each([
+    { label: 'CRLF', newline: '\r\n' },
+    { label: 'CR だけ', newline: '\r' },
+  ])('notes の改行が $label でも、フェンスの閉じを認識して後の名前を無効化する', ({ newline }) => {
+    const preface = ['```ts', 'const x = 1;', '```', '@octocat'].join(newline);
+
+    expect(render(newReport(), newNotes({ preface }))).toContain(
+      '\n```ts\nconst x = 1;\n```\n`@octocat`\n\n### 再現\n',
+    );
+  });
+
+  it('1 行に描画する文字列の CR だけの改行も、空白にする', () => {
+    const subject = 'a\r```\r@octocat';
+
+    expect(render(newReport(), null, newTarget([{ sha: SHA, subject }]))).toContain(
+      '\n> - `1111111` a \\`\\`\\` `@octocat`\n',
+    );
+  });
+
   it('表のセルのエスケープ済みの | を二重にエスケープして、列を割らない', () => {
     const title = '`a\\|b @octocat` c|d';
     const titleWarnings = [{ file: SPEC, line: 1, title, reason: 'malformed_title' }];
