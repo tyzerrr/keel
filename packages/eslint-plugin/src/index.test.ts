@@ -8,6 +8,7 @@ import * as allowPattern from './allow-pattern.ts';
 import * as ast from './ast.ts';
 import * as dbHandle from './db-handle.ts';
 import * as expression from './expression.ts';
+import * as fakeTimers from './fake-timers.ts';
 import * as fileTarget from './file-target.ts';
 import * as globalObject from './global-object.ts';
 import plugin, { configs, rules } from './index.ts';
@@ -72,6 +73,11 @@ const SUPERSEDED_HELPER_NAMES: readonly string[] = [
   'ELEMENT_FACTORIES',
   'HOOK_NAME_PATTERN',
   'UPPERCASE_INITIAL_PATTERN',
+  'isVitestTimerObject',
+  'readCallBaseName',
+  'readEnclosingContainers',
+  'readTimerEventOwner',
+  'readVitestMethodName',
 ];
 
 const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
@@ -80,6 +86,7 @@ const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
     ast,
     dbHandle,
     expression,
+    fakeTimers,
     fileTarget,
     globalObject,
     invocation,
