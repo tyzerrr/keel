@@ -22,6 +22,8 @@ import type { FeatureMapCheckReport } from './featuremap.type.ts';
 import { runLint } from './lint.ts';
 import { parseQaUsageErrorReport, runQa } from './qa.ts';
 import { type QaExitCode, type QaRunId, QaRunIdSchema, type QaRunReport } from './qa.type.ts';
+import { parseQaReportUsageFailure, runQaReport } from './qa-report-command.ts';
+import type { QaReportResult } from './qa-report-command.type.ts';
 import {
   type CheckResult,
   type DirectoryPath,
@@ -167,6 +169,51 @@ const emitQaUsageFailure = (io: CliIo, argv: readonly string[], failure: CliFail
     },
   );
 };
+
+const emitQaReportResult = (
+  io: CliIo,
+  params: { readonly json: boolean; readonly result: QaReportResult },
+): void => {
+  const { json, result } = params;
+  if (json) {
+    writeStdout(io, `${JSON.stringify(result, null, 2)}\n`);
+  } else if (result.ok) {
+    writeStdout(io, result.markdown);
+    if (result.posted !== null) {
+      writeStderr(io, `PR #${result.posted.pr} に投稿しました: ${result.posted.url}\n`);
+    }
+  } else {
+    writeStderr(io, `${result.error.code}: ${result.error.message}\n`);
+  }
+  io.setExitCode(newQaExitCode(result.exitCode));
+};
+
+const emitQaReportInternalFailure = (io: CliIo, json: boolean): void => {
+  emitFailure(io, {
+    command: 'qa',
+    json,
+    failure: { kind: 'Internal', message: 'qa-report.md を作成できませんでした' },
+    exitCode: newQaExitCode(3),
+  });
+};
+
+const emitQaReportUsageFailure = (
+  io: CliIo,
+  params: { readonly json: boolean; readonly message: string; readonly cwd: string },
+): void => {
+  const { json, message, cwd } = params;
+  parseQaReportUsageFailure({ message, cwd }).match(
+    (result) => {
+      emitQaReportResult(io, { json, result });
+    },
+    () => {
+      emitQaReportInternalFailure(io, json);
+    },
+  );
+};
+
+const isQaReportRequested = (argv: readonly string[]): boolean =>
+  argv[0] === 'qa' && argv.slice(1).find((arg) => !arg.startsWith('-')) === 'report';
 
 const writeHumanReport = (
   io: CliIo,
@@ -448,14 +495,70 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     },
   });
 
+  const qaReportCommand = define({
+    name: 'report',
+    description:
+      'keel qa run の結果を PR コメント用の Markdown に描画し、--post-pr 指定時は GitHub の PR に投稿する',
+    args: {
+      run: {
+        type: 'string',
+        description: '対象の実行 ID（省略時は report.json を持つ最後の実行）',
+      },
+      notes: { type: 'string', description: 'QA Agent が書いた判定案の Markdown ファイル' },
+      'post-pr': { type: 'string', description: '描画結果をコメントとして投稿する PR 番号' },
+      repo: {
+        type: 'string',
+        description: 'gh に渡すリポジトリ <owner/name>（省略時は gh が cwd から推定）',
+      },
+      json: {
+        type: 'boolean',
+        default: false,
+        description: 'keel.qa.report/v1 JSON のみを出力する',
+      },
+      cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
+    },
+    run: (ctx) => {
+      const { json } = ctx.values;
+      const cwd = resolve(ctx.values.cwd || defaultCwd);
+      const unexpectedArgs = [...ctx.positionals.slice(2), ...ctx.rest];
+      if (unexpectedArgs.length > 0) {
+        emitQaReportUsageFailure(io, {
+          json,
+          message: `keel qa report は未知の位置引数または "--" 以降の引数を受け付けません: ${unexpectedArgs.join(' ')}`,
+          cwd,
+        });
+        return;
+      }
+      const readOption = (name: 'run' | 'notes' | 'post-pr' | 'repo'): string | undefined =>
+        ctx.values[name] ?? (ctx.explicit[name] ? '' : undefined);
+      return runQaReport(
+        {
+          cwd,
+          run: readOption('run'),
+          notes: readOption('notes'),
+          postPr: readOption('post-pr'),
+          repo: readOption('repo'),
+        },
+        { exec: io.exec },
+      ).match(
+        (result) => {
+          emitQaReportResult(io, { json, result });
+        },
+        () => {
+          emitQaReportInternalFailure(io, json);
+        },
+      );
+    },
+  });
+
   const qaCommand = define({
     name: 'qa',
-    description: '独立 QA ハーネス（keel qa run）',
-    subCommands: { run: qaRunCommand },
+    description: '独立 QA ハーネス（keel qa run / keel qa report）',
+    subCommands: { run: qaRunCommand, report: qaReportCommand },
     run: () => {
       writeStdout(
         io,
-        'Usage: keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--cwd <dir>]\n',
+        'Usage: keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--cwd <dir>]\n       keel qa report [--run <runId>] [--notes <file>] [--post-pr <number>] [--repo <owner/name>] [--json] [--cwd <dir>]\n',
       );
       setCode(io, 0);
     },
@@ -467,7 +570,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     run: () => {
       writeStdout(
         io,
-        'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n',
+        'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n',
       );
       setCode(io, 0);
     },
@@ -496,7 +599,13 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
       }
     })
     .orElse((failure) => {
-      if (argv[0] === 'qa' && failure.kind === 'InvalidArgument') {
+      if (isQaReportRequested(argv) && failure.kind === 'InvalidArgument') {
+        emitQaReportUsageFailure(io, {
+          json: isJsonRequested(argv),
+          message: failure.message,
+          cwd: defaultCwd,
+        });
+      } else if (argv[0] === 'qa' && failure.kind === 'InvalidArgument') {
         emitQaUsageFailure(io, argv, failure);
       } else {
         emitFailure(io, {

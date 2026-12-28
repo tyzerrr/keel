@@ -39,6 +39,8 @@ export {
 } from './lint.type.ts';
 export { runQa } from './qa.ts';
 export {
+  type QaCaseStatus,
+  QaCaseStatusSchema,
   type QaCategory,
   QaCategorySchema,
   type QaDeps,
@@ -55,6 +57,8 @@ export {
   type QaRunOptionsInput,
   type QaRunReport,
   QaRunReportSchema,
+  type QaTestCase,
+  QaTestCaseSchema,
   type QaTestFailure,
   QaTestFailureSchema,
   type QaTestsReport,
@@ -67,6 +71,19 @@ export {
   parseQaTestTitle,
   redactDatabaseUrl,
 } from './qa-guard.ts';
+export {
+  type QaReportErrorCode,
+  QaReportErrorCodeSchema,
+  type QaReportVerdict,
+  QaReportVerdictSchema,
+} from './qa-report.type.ts';
+export { runQaReport } from './qa-report-command.ts';
+export {
+  type QaReportDeps,
+  type QaReportOptionsInput,
+  type QaReportResult,
+  QaReportResultSchema,
+} from './qa-report-command.type.ts';
 export { parseExecParams, runExec } from './runner.ts';
 export {
   type CheckResult,
