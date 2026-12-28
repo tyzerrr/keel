@@ -1,19 +1,8 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { requireRouteAuthMiddlewareRule } from './require-route-auth-middleware.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const adapterRouteFile = '/repo/apps/api/src/adapter/presentation/routes/invoices.ts';
 const featureRouteFile = '/repo/apps/api/src/features/invoices/routes.ts';
@@ -21,8 +10,34 @@ const featureRouteFile = '/repo/apps/api/src/features/invoices/routes.ts';
 const baseImports =
   "import { createRoute } from '@hono/zod-openapi'; import { publicRoute, requireRole } from '../middleware/auth.ts';";
 
+const unguardedRoute = "{ method: 'get', path: '/api/invoices', responses: {} }";
+
+const guardedRoute =
+  "{ method: 'get', path: '/api/invoices', middleware: [requireRole(['admin'])], responses: {} }";
+
 ruleTester.run('require-route-auth-middleware', requireRouteAuthMiddlewareRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'createRoute',
+      args: guardedRoute,
+      prelude: baseImports,
+      use: (call) => `export const route = ${call};`,
+      filename: adapterRouteFile,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'createRoute',
+      args: "{ path: '/invoices' }",
+      prelude: "import { createRoute } from '@tanstack/react-router';",
+      use: (call) => `export const route = ${call};`,
+      filename: adapterRouteFile,
+      covers: ['wrapper', 'branch', 'alias', 'container', 'invocation'],
+    }),
+    {
+      name: 'as const を付けたロール配列は許可される',
+      filename: adapterRouteFile,
+      code: `${baseImports} export const a = createRoute({ method: 'get', path: '/api/a', middleware: [requireRole(['admin'] as const)], responses: {} });`,
+    },
     {
       name: 'createRoute で定義したルート（直接呼び出し・変数参照）を app.openapi に渡すのは許可される',
       filename: featureRouteFile,
@@ -95,6 +110,62 @@ ruleTester.run('require-route-auth-middleware', requireRouteAuthMiddlewareRule, 
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'createRoute',
+      args: unguardedRoute,
+      prelude: baseImports,
+      use: (call) => `export const route = ${call};`,
+      filename: adapterRouteFile,
+      covers: ['wrapper', 'branch', 'alias', 'container', 'invocation'],
+      errors: [{ messageId: 'missingAuthMiddleware' }],
+    }),
+    ...newBypassCases({
+      target: 'OpenApi.createRoute',
+      args: unguardedRoute,
+      prelude: "import * as OpenApi from '@hono/zod-openapi';",
+      use: (call) => `export const route = ${call};`,
+      filename: adapterRouteFile,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'missingAuthMiddleware' }],
+    }),
+    ...newBypassCases({
+      target: 'app.openapi',
+      args: `${unguardedRoute}, handler`,
+      use: (call) => `${call};`,
+      filename: adapterRouteFile,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'inlineOpenapiRoute' }],
+    }),
+    ...newBypassCases({
+      target: unguardedRoute,
+      use: (x) => `app.openapi(${x}, handler);`,
+      filename: adapterRouteFile,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'inlineOpenapiRoute' }],
+    }),
+    ...['tsx', 'js', 'jsx', 'mjs', 'cjs'].flatMap((extension) => [
+      {
+        name: `.${extension} のルートファイルでも認可指定なしの createRoute はエラーになる`,
+        filename: `/repo/apps/api/src/adapter/presentation/routes/a.${extension}`,
+        code: `${baseImports} export const route = createRoute(${unguardedRoute}); app.openapi(${unguardedRoute}, handler);`,
+        errors: [
+          { messageId: 'missingAuthMiddleware' as const },
+          { messageId: 'inlineOpenapiRoute' as const },
+        ],
+      },
+    ]),
+    {
+      name: 'let に代入した createRoute 経由でもエラーになる',
+      filename: adapterRouteFile,
+      code: `${baseImports} let route; route = createRoute; export const a = route(${unguardedRoute});`,
+      errors: [{ messageId: 'missingAuthMiddleware' }],
+    },
+    {
+      name: '型表明で包んだ認可指定は認可指定とみなされない',
+      filename: adapterRouteFile,
+      code: `${baseImports} export const a = createRoute({ method: 'get', path: '/api/a', middleware: [requireRole(['admin']) as never], responses: {} }); export const b = createRoute({ method: 'get', path: '/api/b', middleware: [(0, publicRoute)()], responses: {} });`,
+      errors: [{ messageId: 'missingAuthMiddleware' }, { messageId: 'missingAuthMiddleware' }],
+    },
     {
       name: 'ルートファイル以外（adapter/presentation 配下の別ファイル）で定義した認可指定なしの createRoute もエラーになる',
       filename: '/repo/apps/api/src/adapter/presentation/openapi/invoices.ts',
