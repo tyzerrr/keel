@@ -13,6 +13,8 @@ const repoRoot = resolve(packagesDir, '..');
 const WORKFLOW_FILE_PATTERN = /\.ya?ml$/;
 const ACTION_FILE_PATTERN = /^action\.ya?ml$/;
 const SHA_PINNED_USES_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^\s@]+)?@[0-9a-f]{40}$/;
+const LOCAL_USES_PATTERN =
+  /^\.\/\.github\/(?:actions\/(?!\.\.?(?:\/|$))[^\s@/]+(?:\/(?!\.\.?(?:\/|$))[^\s@/]+)*\/?|workflows\/[^\s@/]+\.ya?ml)$/;
 const DOCKER_PINNED_PATTERN = /^docker:\/\/[^\s@]+@sha256:[0-9a-f]{64}$/;
 const VALID_SHA = '3d3c42e5aac5ba805825da76410c181273ba90b1';
 const VALID_DOCKER_DIGEST =
@@ -89,7 +91,11 @@ const checkUsesReference = (
   }
   const uses = rawUses.trim();
   if (uses.startsWith('./')) {
-    return [];
+    return LOCAL_USES_PATTERN.test(uses)
+      ? []
+      : [
+          `${filePath} (${location}): ${uses} は安全境界の検査対象外です。ローカル Action は ./.github/actions/<name>、再利用ワークフローは ./.github/workflows/<name>.yml に置いてください`,
+        ];
   }
   if (uses.startsWith('docker://')) {
     if (DOCKER_PINNED_PATTERN.test(uses)) {
@@ -572,6 +578,65 @@ describe('ワークフロー安全境界テスト (R1)', () => {
         undefined,
         ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'docker://alpine@sha256:deadbeef', '@sha256:'],
       ],
+      [
+        '.github/actions/ の外のローカル Action を参照している',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ uses: ./tools/setup }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', './tools/setup', './.github/actions/<name>'],
+      ],
+      [
+        'リポジトリ直下 (./) のローカル Action を参照している',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ uses: ./ }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', './', './.github/actions/<name>'],
+      ],
+      [
+        'パストラバーサル (..) を含むローカル Action を参照している',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ uses: ./.github/actions/../../tools/setup }] } }',
+        undefined,
+        [
+          '.github/workflows/ci.yml',
+          'jobs.a.steps[1]',
+          './.github/actions/../../tools/setup',
+          './.github/actions/<name>',
+        ],
+      ],
+      [
+        '.github/workflows/ 配下で .yml/.yaml 以外のローカル参照を使っている',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { call: { uses: ./.github/workflows/nested } }',
+        undefined,
+        [
+          '.github/workflows/ci.yml',
+          'jobs.call.uses',
+          './.github/workflows/nested',
+          './.github/workflows/<name>.yml',
+        ],
+      ],
+      [
+        'トップレベルの on が欠落している',
+        '.github/workflows/ci.yml',
+        'permissions: { contents: read }\njobs: { a: { steps: [{ run: pnpm test }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'トップレベルの on が未指定', 'pull_request'],
+      ],
+      [
+        'jobs がオブジェクトではない',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: []',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs がオブジェクトとして定義されていません'],
+      ],
+      [
+        'ステップの uses が文字列ではない',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ uses: 123 }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'uses は文字列で指定', '40 桁のコミット SHA'],
+      ],
     ])('%s', (_label, filePath, yaml, extraPermissions, expectedFragments) => {
       const violations = checkWorkflowSecurity(filePath, yaml, extraPermissions);
       expect(violations.length).toBeGreaterThan(0);
@@ -622,6 +687,23 @@ describe('ワークフロー安全境界テスト (R1)', () => {
         '.github/actions/container/action.yml',
         'name: Container\nruns:\n  using: docker\n  image: docker://alpine:3.19\n',
         ['.github/actions/container/action.yml', 'runs.image', 'docker://alpine:3.19', '@sha256:'],
+      ],
+      [
+        '.github/actions/**/action.yml 内から .github/actions/ の外のローカル Action を参照している',
+        '.github/actions/setup/action.yml',
+        'name: Setup\nruns:\n  using: composite\n  steps:\n    - uses: ./tools/setup\n',
+        [
+          '.github/actions/setup/action.yml',
+          'runs.steps[1]',
+          './tools/setup',
+          './.github/actions/<name>',
+        ],
+      ],
+      [
+        'composite action の runs.steps が配列ではない',
+        '.github/actions/setup/action.yml',
+        'name: Setup\nruns:\n  using: composite\n  steps: {}\n',
+        ['.github/actions/setup/action.yml', 'runs.steps が配列ではありません'],
       ],
     ])('%s', (_label, filePath, yaml, expectedFragments) => {
       const violations = checkActionSecurity(filePath, yaml);
