@@ -14,7 +14,7 @@ import {
 } from 'drizzle-orm';
 import { PgTransaction, type PgTable, type PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { err, errAsync, ok, okAsync, ResultAsync, type Result } from 'neverthrow';
-import type { AuthContext } from './auth-context.type.ts';
+import type { AuthContext, TenantId } from './auth-context.type.ts';
 import {
   newAbortedError,
   newAlreadyExistsError,
@@ -40,23 +40,16 @@ import {
   InternalErrorCauseSchema,
   MaxRowsSchema,
   type FindAllBoundedOptions,
-  type FindPageOptions,
-  type KeelDatabase,
-  type KeelDatabaseClient,
-  type KeelDatabaseResolver,
-  type KeelLockOptions,
   type MaxRows,
   type ScopedInsertRow,
   type ScopedInsertValues,
   type ScopedQueryResultHKT,
+  type ScopedReader,
   type ScopedRepo,
   type ScopedRepoDb,
-  type ScopedRepoOptions,
   type ScopedRepoRow,
-  type ScopedRepoTransaction,
   type ScopedTableColumns,
   type ScopedUpdateRow,
-  type ScopedUpdateValues,
 } from './scoped-repo.type.ts';
 import { parseRecordVersion } from './table.ts';
 import {
@@ -65,6 +58,17 @@ import {
   type RecordId,
   type RecordVersion,
 } from './table.type.ts';
+import { hasTxHandle, openTx, resolveTx, resolveWritableTx } from './tx-context.ts';
+import type {
+  KeelDatabase,
+  KeelDatabaseOptions,
+  RoTxContext,
+  RwTxContext,
+  TxContext,
+  TxFailure,
+  TxState,
+} from './tx-context.type.ts';
+import type { TxMode } from './tx-handle.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
 const UNAVAILABLE_ERROR_CODES = new Set([
@@ -115,8 +119,6 @@ const pickEditableValues = (
 
 export const parseMaxRows = (value: number): Result<MaxRows, InvalidArgumentError> =>
   validateZodSchema(MaxRowsSchema, value);
-
-const defaultNow = (): Date => new Date();
 
 const MAX_ERROR_CAUSE_DEPTH = 5;
 
@@ -180,19 +182,8 @@ const READ_WRITE_TX_CONFIG: PgTransactionConfig = {
   accessMode: 'read write',
 };
 
-const activeTxContexts = new WeakSet<AuthContext>();
-const settledTxContexts = new WeakSet<AuthContext>();
-const settledTxDatabases = new WeakSet<object>();
-const readOnlyTransactions = new WeakSet<object>();
-
 const failUnavailableDatabase = (): ResultAsync<never, UnavailableError> =>
   errAsync(newUnavailableError());
-
-const newSettledTransactionError = (): InternalError =>
-  newInternalError(new Error('Transaction context has already settled'));
-
-const newReadOnlyWriteError = (): InternalError =>
-  newInternalError(new Error('Write operations are not allowed inside readOnlyTransaction'));
 
 export const createKeelDatabase = <
   TQueryResult extends ScopedQueryResultHKT,
@@ -200,102 +191,46 @@ export const createKeelDatabase = <
   TSchema extends TablesRelationalConfig = ExtractTablesWithRelations<TFullSchema>,
 >(
   pool: ScopedRepoDb<TQueryResult, TFullSchema, TSchema>,
-): KeelDatabaseClient<TQueryResult, TFullSchema, TSchema> => {
-  const instanceTxns = new WeakMap<
-    AuthContext,
-    ScopedRepoTransaction<TQueryResult, TFullSchema, TSchema>
-  >();
-  const settledProxy = new Proxy(pool, {
-    get(target, prop): unknown {
-      const descriptor = Reflect.getOwnPropertyDescriptor(target, prop);
-      return descriptor !== undefined && !descriptor.configurable && !descriptor.writable
-        ? descriptor.value
-        : undefined;
-    },
-  });
-  settledTxDatabases.add(settledProxy);
-
-  const resolveDb: KeelDatabaseResolver<TQueryResult, TFullSchema, TSchema> = (ctx) => {
-    const tx = instanceTxns.get(ctx);
-    if (tx !== undefined) {
-      return tx;
-    }
-    if (activeTxContexts.has(ctx) || settledTxContexts.has(ctx)) {
-      return settledProxy;
-    }
-    return pool;
-  };
-
-  const runTransaction = <TCtx extends AuthContext, TValue, TError>(
-    ctx: TCtx,
-    mode: 'readOnly' | 'readWrite',
-    fn: (ctx: TCtx) => ResultAsync<TValue, TError>,
-  ): ResultAsync<TValue, TError | AbortedError | UnavailableError | InternalError> => {
-    if (settledTxDatabases.has(pool) || settledTxContexts.has(ctx)) {
-      return errAsync(newSettledTransactionError());
-    }
-    if (isTransactionDb(pool) || activeTxContexts.has(ctx)) {
+  { now }: KeelDatabaseOptions,
+): KeelDatabase => {
+  const runTransaction = <TRole extends string, TMode extends TxMode, TValue, TError>(
+    ctx: AuthContext<TRole>,
+    mode: TMode,
+    config: PgTransactionConfig,
+    fn: (tx: TxContext<TRole, TMode>) => ResultAsync<TValue, TError>,
+  ): ResultAsync<TValue, TError | TxFailure> => {
+    if (isTransactionDb(pool) || hasTxHandle(ctx)) {
       return errAsync(newInternalError(new Error('Nested transactions are not allowed')));
     }
-    const txCtx: TCtx = { ...ctx };
     const rollbackBox = new Map<'rolledBack', { readonly error: TError }>();
-    const activeTxBox = new Map<'tx', ScopedRepoTransaction<TQueryResult, TFullSchema, TSchema>>();
-    const settleContext = (): void => {
-      const activeTx = activeTxBox.get('tx');
-      if (activeTx !== undefined && typeof activeTx === 'object' && activeTx !== null) {
-        settledTxDatabases.add(activeTx);
-      }
-      instanceTxns.delete(txCtx);
-      activeTxContexts.delete(txCtx);
-      settledTxContexts.add(txCtx);
-    };
-    const config = mode === 'readOnly' ? READ_ONLY_TX_CONFIG : READ_WRITE_TX_CONFIG;
     const runBody = async (
-      tx: ScopedRepoTransaction<TQueryResult, TFullSchema, TSchema>,
+      db: Parameters<Parameters<typeof pool.transaction>[0]>[0],
     ): Promise<TValue> => {
-      activeTxBox.set('tx', tx);
-      if (mode === 'readOnly') {
-        readOnlyTransactions.add(tx);
-      }
-      activeTxContexts.add(txCtx);
-      instanceTxns.set(txCtx, tx);
-      const result = await fn(txCtx);
+      const { tx, settle } = openTx(ctx, mode, { executor: db, now });
+      const result = await Promise.resolve(tx).then(fn).finally(settle);
       return result.match(
-        (value) => {
-          settleContext();
-          return value;
-        },
+        (value) => value,
         (error) => {
           rollbackBox.set('rolledBack', { error });
-          settleContext();
-          return tx.rollback();
+          return db.rollback();
         },
       );
     };
     return ResultAsync.fromPromise(
-      Promise.resolve()
-        .then(() => pool.transaction(runBody, config))
-        .then((value) => {
-          settleContext();
-          return value;
-        }),
-      (cause): TError | AbortedError | UnavailableError | InternalError => {
-        settleContext();
+      Promise.resolve().then(() => pool.transaction(runBody, config)),
+      (cause): TError | TxFailure => {
         const captured = rollbackBox.get('rolledBack');
-        if (isTransactionRollbackError(cause) && captured !== undefined) {
-          return promoteTransactionAbortError(captured.error);
-        }
-        return mapTransactionError(cause);
+        return isTransactionRollbackError(cause) && captured !== undefined
+          ? promoteTransactionAbortError(captured.error)
+          : mapTransactionError(cause);
       },
     );
   };
 
-  const methods: KeelDatabase = {
-    readOnlyTransaction: (ctx, fn) => runTransaction(ctx, 'readOnly', fn),
-    readWriteTransaction: (ctx, fn) => runTransaction(ctx, 'readWrite', fn),
+  return {
+    readOnlyTransaction: (ctx, fn) => runTransaction(ctx, 'readOnly', READ_ONLY_TX_CONFIG, fn),
+    readWriteTransaction: (ctx, fn) => runTransaction(ctx, 'readWrite', READ_WRITE_TX_CONFIG, fn),
   };
-
-  return Object.assign(resolveDb, methods);
 };
 
 export const createUnavailableKeelDatabase = (): KeelDatabase => ({
@@ -314,129 +249,74 @@ export const mapWriteDatabaseError = (
       : mapDatabaseError(cause);
 };
 
-export const createScopedRepo = <
-  TTable extends KeelTable,
-  TQueryResult extends ScopedQueryResultHKT,
-  TFullSchema extends Record<string, unknown> = Record<string, never>,
-  TSchema extends TablesRelationalConfig = ExtractTablesWithRelations<TFullSchema>,
->(
-  dbOrClient:
-    | ScopedRepoDb<TQueryResult, TFullSchema, TSchema>
-    | KeelDatabaseResolver<TQueryResult, TFullSchema, TSchema>,
-  ctx: AuthContext,
+const scopedWhere = (
+  table: KeelTable,
+  tenantId: TenantId,
+  ...extra: readonly (SQL | undefined)[]
+): SQL | undefined =>
+  and(
+    eq(table.tenantId, tenantId),
+    isNull(table.deletedAt),
+    ...extra.map((condition) => (condition === undefined ? undefined : sql`(${condition})`)),
+  );
+
+const firstOrNotFound = <TRow>(rows: readonly TRow[]): Result<TRow, NotFoundError> => {
+  const row = rows[0];
+  return row === undefined ? err(newNotFoundError()) : ok(row);
+};
+
+export const createScopedReader = <TTable extends KeelTable>(
+  tx: RoTxContext,
   table: TTable,
-  options?: ScopedRepoOptions,
-): ScopedRepo<
-  ScopedRepoRow<TTable>,
-  ScopedInsertValues<TTable>,
-  ScopedInsertRow<TTable>,
-  ScopedUpdateRow<TTable>
-> => {
-  const db = typeof dbOrClient === 'function' ? dbOrClient(ctx) : dbOrClient;
+): ScopedReader<ScopedRepoRow<TTable>> => {
   const baseTable: PgTable = table;
   const columns: ScopedTableColumns<TTable> = getTableColumns(table);
-  const getNow = options?.now ?? defaultNow;
-  const isSettled = (): boolean => settledTxDatabases.has(db) || settledTxContexts.has(ctx);
 
-  const scopedWhere = (...extra: readonly (SQL | undefined)[]): SQL | undefined =>
-    and(
-      eq(table.tenantId, ctx.tenantId),
-      isNull(table.deletedAt),
-      ...extra.map((condition) => (condition === undefined ? undefined : sql`(${condition})`)),
-    );
-
-  const selectOrdered = (where: SQL | undefined, orderBy: FindAllBoundedOptions['orderBy'] = []) =>
-    db
+  const selectOrdered = (
+    { executor, tenantId }: TxState,
+    where: SQL | undefined,
+    orderBy: FindAllBoundedOptions['orderBy'] = [],
+  ) =>
+    executor
       .select(columns)
       .from(baseTable)
       .$dynamic()
-      .where(scopedWhere(where))
+      .where(scopedWhere(table, tenantId, where))
       .orderBy(...orderBy, asc(table.id));
 
-  const findById: ScopedRepo<
-    ScopedRepoRow<TTable>,
-    ScopedInsertValues<TTable>,
-    ScopedInsertRow<TTable>,
-    ScopedUpdateRow<TTable>
-  >['findById'] = (id: RecordId) =>
-    isSettled()
-      ? errAsync(newSettledTransactionError())
-      : ResultAsync.fromPromise(
-          db
-            .select(columns)
-            .from(baseTable)
-            .$dynamic()
-            .where(scopedWhere(eq(table.id, id)))
-            .limit(1),
-          mapDatabaseError,
-        ).andThen((rows): Result<ScopedRepoRow<TTable>, NotFoundError> => {
-          const row = rows[0];
-          return row === undefined ? err(newNotFoundError()) : ok(row);
-        });
-
-  const lockById: ScopedRepo<
-    ScopedRepoRow<TTable>,
-    ScopedInsertValues<TTable>,
-    ScopedInsertRow<TTable>,
-    ScopedUpdateRow<TTable>
-  >['lockById'] = (id: RecordId, lockOptions?: KeelLockOptions) => {
-    if (isSettled()) {
-      return errAsync(newSettledTransactionError());
-    }
-    if (!isTransactionDb(db)) {
-      return errAsync(newInternalError(new Error('lockById requires readWriteTransaction')));
-    }
-    if (readOnlyTransactions.has(db)) {
-      return errAsync(
-        newInternalError(new Error('lockById is not allowed inside readOnlyTransaction')),
-      );
-    }
-    const strength = lockOptions?.strength ?? 'update';
-    const baseQuery = db
-      .select(columns)
-      .from(baseTable)
-      .$dynamic()
-      .where(scopedWhere(eq(table.id, id)))
-      .limit(1);
-    const query =
-      lockOptions?.waitMode === 'noWait'
-        ? baseQuery.for(strength, { noWait: true })
-        : baseQuery.for(strength);
-    return ResultAsync.fromPromise(query, mapTransactionError).andThen(
-      (rows): Result<ScopedRepoRow<TTable>, NotFoundError> => {
-        const row = rows[0];
-        return row === undefined ? err(newNotFoundError()) : ok(row);
-      },
-    );
-  };
-
-  const findPage: ScopedRepo<
-    ScopedRepoRow<TTable>,
-    ScopedInsertValues<TTable>,
-    ScopedInsertRow<TTable>,
-    ScopedUpdateRow<TTable>
-  >['findPage'] = ({ where, orderBy, pagination }: FindPageOptions) =>
-    isSettled()
-      ? errAsync(newSettledTransactionError())
-      : ResultAsync.fromPromise(
-          selectOrdered(where, orderBy)
+  return {
+    findById: (id) =>
+      resolveTx(tx)
+        .asyncAndThen(({ executor, tenantId }) =>
+          ResultAsync.fromPromise(
+            executor
+              .select(columns)
+              .from(baseTable)
+              .$dynamic()
+              .where(scopedWhere(table, tenantId, eq(table.id, id)))
+              .limit(1),
+            mapDatabaseError,
+          ),
+        )
+        .andThen((rows): Result<ScopedRepoRow<TTable>, NotFoundError> => firstOrNotFound(rows)),
+    findPage: ({ where, orderBy, pagination }) =>
+      resolveTx(tx).asyncAndThen((state) =>
+        ResultAsync.fromPromise(
+          selectOrdered(state, where, orderBy)
             .limit(pagination.limit)
             .offset(getPaginationOffset(pagination)),
           mapDatabaseError,
-        );
-
-  const findAllBounded: ScopedRepo<
-    ScopedRepoRow<TTable>,
-    ScopedInsertValues<TTable>,
-    ScopedInsertRow<TTable>,
-    ScopedUpdateRow<TTable>
-  >['findAllBounded'] = ({ where, orderBy, max }: FindAllBoundedOptions) =>
-    isSettled()
-      ? errAsync(newSettledTransactionError())
-      : ResultAsync.fromPromise(
-          selectOrdered(where, orderBy).limit(max + 1),
-          mapDatabaseError,
-        ).andThen(
+        ),
+      ),
+    findAllBounded: ({ where, orderBy, max }) =>
+      resolveTx(tx)
+        .asyncAndThen((state) =>
+          ResultAsync.fromPromise(
+            selectOrdered(state, where, orderBy).limit(max + 1),
+            mapDatabaseError,
+          ),
+        )
+        .andThen(
           (rows): Result<readonly ScopedRepoRow<TTable>[], FailedPreconditionError> =>
             rows.length > max
               ? err(
@@ -445,143 +325,141 @@ export const createScopedRepo = <
                   ),
                 )
               : ok(rows),
-        );
-
-  const count: ScopedRepo<
-    ScopedRepoRow<TTable>,
-    ScopedInsertValues<TTable>,
-    ScopedInsertRow<TTable>,
-    ScopedUpdateRow<TTable>
-  >['count'] = (where?: SQL) =>
-    isSettled()
-      ? errAsync(newSettledTransactionError())
-      : ResultAsync.fromPromise(
-          db.select({ value: drizzleCount() }).from(baseTable).where(scopedWhere(where)),
-          mapDatabaseError,
-        ).andThen((rows) => {
+        ),
+    count: (where) =>
+      resolveTx(tx)
+        .asyncAndThen(({ executor, tenantId }) =>
+          ResultAsync.fromPromise(
+            executor
+              .select({ value: drizzleCount() })
+              .from(baseTable)
+              .where(scopedWhere(table, tenantId, where)),
+            mapDatabaseError,
+          ),
+        )
+        .andThen((rows) => {
           const parsed = TotalCountSchema.safeParse(rows[0]?.value ?? 0);
           return parsed.success ? ok(parsed.data) : err(newInternalError(parsed.error));
-        });
-
-  const insert: ScopedRepo<
-    ScopedRepoRow<TTable>,
-    ScopedInsertValues<TTable>,
-    ScopedInsertRow<TTable>,
-    ScopedUpdateRow<TTable>
-  >['insert'] = (values: ScopedInsertValues<TTable>) => {
-    if (isSettled()) {
-      return errAsync(newSettledTransactionError());
-    }
-    if (readOnlyTransactions.has(db)) {
-      return errAsync(newReadOnlyWriteError());
-    }
-    const now = getNow();
-    const payload: Record<string, unknown> = {
-      ...pickEditableValues(columns, values),
-      tenantId: ctx.tenantId,
-      version: INITIAL_VERSION,
-      createdAt: now,
-      updatedAt: now,
-      deletedAt: null,
-    };
-
-    return ResultAsync.fromPromise(
-      db.insert(baseTable).values(payload).returning(columns),
-      mapWriteDatabaseError,
-    ).andThen((result): Result<ScopedInsertRow<TTable>, InternalError> => {
-      const inserted = Array.isArray(result) ? result[0] : undefined;
-      return inserted === undefined
-        ? err(newInternalError(new Error('Insert returned no rows')))
-        : ok(inserted);
-    });
+        }),
   };
+};
+
+export const createScopedRepo = <TTable extends KeelTable>(
+  tx: RwTxContext,
+  table: TTable,
+): ScopedRepo<
+  ScopedRepoRow<TTable>,
+  ScopedInsertValues<TTable>,
+  ScopedInsertRow<TTable>,
+  ScopedUpdateRow<TTable>
+> => {
+  const baseTable: PgTable = table;
+  const columns: ScopedTableColumns<TTable> = getTableColumns(table);
+  const reader = createScopedReader(tx, table);
 
   const updateWithVersion = <TError>(
     id: RecordId,
     expectedVersion: RecordVersion,
-    buildPayload: (nextVersion: RecordVersion, now: Date) => Record<string, unknown>,
+    newPayload: (nextVersion: RecordVersion, at: Date) => Record<string, unknown>,
     mapError: (cause: unknown) => TError,
   ): ResultAsync<
     ScopedUpdateRow<TTable>,
     TError | NotFoundError | AbortedError | UnavailableError | InternalError
   > =>
-    isSettled()
-      ? errAsync(newSettledTransactionError())
-      : readOnlyTransactions.has(db)
-        ? errAsync(newReadOnlyWriteError())
-        : parseRecordVersion(expectedVersion + 1)
-            .mapErr(newInternalError)
-            .asyncAndThen((nextVersion) =>
-              ResultAsync.fromPromise(
-                db
-                  .update(baseTable)
-                  .set(buildPayload(nextVersion, getNow()))
-                  .where(scopedWhere(eq(table.id, id), eq(table.version, expectedVersion)))
-                  .returning(columns),
-                mapError,
-              ),
+    resolveWritableTx(tx)
+      .andThen((state) =>
+        parseRecordVersion(expectedVersion + 1)
+          .map((nextVersion) => ({ ...state, nextVersion }))
+          .mapErr(newInternalError),
+      )
+      .asyncAndThen(({ executor, tenantId, now, nextVersion }) =>
+        ResultAsync.fromPromise(
+          executor
+            .update(baseTable)
+            .set(newPayload(nextVersion, now()))
+            .where(
+              scopedWhere(table, tenantId, eq(table.id, id), eq(table.version, expectedVersion)),
             )
-            .andThen(
-              (
-                result,
-              ): ResultAsync<
-                ScopedUpdateRow<TTable>,
-                NotFoundError | AbortedError | UnavailableError | InternalError
-              > => {
-                const updated = Array.isArray(result) ? result[0] : undefined;
-                return updated !== undefined
-                  ? okAsync(updated)
-                  : findById(id).andThen(() => err(newAbortedError()));
-              },
-            );
-
-  const update: ScopedRepo<
-    ScopedRepoRow<TTable>,
-    ScopedInsertValues<TTable>,
-    ScopedInsertRow<TTable>,
-    ScopedUpdateRow<TTable>
-  >['update'] = (
-    id: RecordId,
-    expectedVersion: RecordVersion,
-    values: ScopedUpdateValues<TTable>,
-  ) =>
-    updateWithVersion(
-      id,
-      expectedVersion,
-      (nextVersion, now) => ({
-        ...pickEditableValues(columns, values),
-        version: nextVersion,
-        updatedAt: now,
-      }),
-      mapWriteTransactionError,
-    );
-
-  const softDelete: ScopedRepo<
-    ScopedRepoRow<TTable>,
-    ScopedInsertValues<TTable>,
-    ScopedInsertRow<TTable>,
-    ScopedUpdateRow<TTable>
-  >['softDelete'] = (id: RecordId, expectedVersion: RecordVersion) =>
-    updateWithVersion(
-      id,
-      expectedVersion,
-      (nextVersion, now) => ({
-        deletedAt: now,
-        updatedAt: now,
-        version: nextVersion,
-      }),
-      mapTransactionError,
-    );
+            .returning(columns),
+          mapError,
+        ),
+      )
+      .andThen(
+        (
+          rows,
+        ): ResultAsync<
+          ScopedUpdateRow<TTable>,
+          NotFoundError | AbortedError | UnavailableError | InternalError
+        > => {
+          const updated = Array.isArray(rows) ? rows[0] : undefined;
+          return updated !== undefined
+            ? okAsync(updated)
+            : reader.findById(id).andThen(() => err(newAbortedError()));
+        },
+      );
 
   return {
-    tenantId: ctx.tenantId,
-    findById,
-    findPage,
-    findAllBounded,
-    count,
-    insert,
-    update,
-    softDelete,
-    lockById,
+    ...reader,
+    insert: (values) =>
+      resolveWritableTx(tx)
+        .asyncAndThen(({ executor, tenantId, now }) => {
+          const at = now();
+          return ResultAsync.fromPromise(
+            executor
+              .insert(baseTable)
+              .values({
+                ...pickEditableValues(columns, values),
+                tenantId,
+                version: INITIAL_VERSION,
+                createdAt: at,
+                updatedAt: at,
+                deletedAt: null,
+              })
+              .returning(columns),
+            mapWriteDatabaseError,
+          );
+        })
+        .andThen((rows): Result<ScopedInsertRow<TTable>, InternalError> => {
+          const inserted = Array.isArray(rows) ? rows[0] : undefined;
+          return inserted === undefined
+            ? err(newInternalError(new Error('Insert returned no rows')))
+            : ok(inserted);
+        }),
+    update: (id, expectedVersion, values) =>
+      updateWithVersion(
+        id,
+        expectedVersion,
+        (nextVersion, at) => ({
+          ...pickEditableValues(columns, values),
+          version: nextVersion,
+          updatedAt: at,
+        }),
+        mapWriteTransactionError,
+      ),
+    softDelete: (id, expectedVersion) =>
+      updateWithVersion(
+        id,
+        expectedVersion,
+        (nextVersion, at) => ({ deletedAt: at, updatedAt: at, version: nextVersion }),
+        mapTransactionError,
+      ),
+    lockById: (id, lockOptions) =>
+      resolveWritableTx(tx)
+        .asyncAndThen(({ executor, tenantId }) => {
+          const strength = lockOptions?.strength ?? 'update';
+          const query = executor
+            .select(columns)
+            .from(baseTable)
+            .$dynamic()
+            .where(scopedWhere(table, tenantId, eq(table.id, id)))
+            .limit(1);
+          return ResultAsync.fromPromise(
+            lockOptions?.waitMode === 'noWait'
+              ? query.for(strength, { noWait: true })
+              : query.for(strength),
+            mapTransactionError,
+          );
+        })
+        .andThen((rows): Result<ScopedRepoRow<TTable>, NotFoundError> => firstOrNotFound(rows)),
   };
 };

@@ -3,10 +3,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { asc, desc, eq, sql, TransactionRollbackError } from 'drizzle-orm';
 import { integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
-import { err, errAsync, okAsync } from 'neverthrow';
+import { err, errAsync, okAsync, type ResultAsync } from 'neverthrow';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
 import { parseTenantId, parseUserId } from './auth-context.ts';
-import type { AuthContext } from './auth-context.type.ts';
+import type { AuthClaims, AuthContext } from './auth-context.type.ts';
 import {
   newAbortedError,
   newAlreadyExistsError,
@@ -20,6 +21,7 @@ import type { FailedPreconditionError, InternalError, UnavailableError } from '.
 import { parsePaginationQuery } from './pagination.ts';
 import {
   createKeelDatabase,
+  createScopedReader,
   createScopedRepo,
   createUnavailableKeelDatabase,
   mapDatabaseError,
@@ -27,9 +29,12 @@ import {
   mapWriteDatabaseError,
   parseMaxRows,
 } from './scoped-repo.ts';
-import type { KeelDatabaseResolver, MaxRows, ScopedQueryResultHKT } from './scoped-repo.type.ts';
+import type { MaxRows } from './scoped-repo.type.ts';
 import { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
-import type { RecordId, RecordVersion } from './table.type.ts';
+import type { KeelTable, RecordId, RecordVersion } from './table.type.ts';
+import { openTx } from './tx-context.ts';
+import type { RoTxContext, RwTxContext, TxExecutor } from './tx-context.type.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 const invoicesTable = pgTable('invoices', {
   ...keelBaseColumns(),
@@ -94,6 +99,13 @@ const firstPage = parsePaginationQuery({})._unsafeUnwrap();
 
 const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
 const fixedClock = { now: () => FIXED_NOW };
+
+const openRepo = <TTable extends KeelTable>(
+  tenant: string,
+  table: TTable,
+  executor: TxExecutor = drizzle(client),
+) =>
+  createScopedRepo(openTx(authContext(tenant), 'readWrite', { executor, ...fixedClock }).tx, table);
 
 const PGLITE_STARTUP_TIMEOUT_MS = 60_000;
 
@@ -251,8 +263,7 @@ describe('createScopedRepo (読み取り)', () => {
 
   describe('findById', () => {
     it('自テナントの有効な行を型付きで取得できる', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.findById(recordId(ID_TENANT_A_1));
 
@@ -270,8 +281,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('別テナントの行は NotFound を返す', async () => {
-      const db = drizzle(client);
-      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+      const repoB = openRepo('tenant_b', invoicesTable);
 
       const result = await repoB.findById(recordId(ID_TENANT_A_1));
 
@@ -280,8 +290,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('論理削除済みの行は NotFound を返す', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.findById(recordId(ID_TENANT_A_DELETED));
 
@@ -290,8 +299,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('存在しない ID は NotFound を返す', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.findById(recordId(ID_MISSING));
 
@@ -302,9 +310,8 @@ describe('createScopedRepo (読み取り)', () => {
 
   describe('findPage', () => {
     it('自テナントの未削除行のみを取得し、別テナント行と論理削除行を除外する', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
-      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
+      const repoB = openRepo('tenant_b', invoicesTable);
 
       const rowsA = (
         await repoA.findPage({ orderBy: [asc(invoicesTable.amount)], pagination: firstPage })
@@ -316,8 +323,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('追加の where 条件と並び順・ページネーションを適用する', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const filtered = (
         await repoA.findPage({
@@ -337,8 +343,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('追加の where で別テナントの ID を指定しても取得できない', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const rows = (
         await repoA.findPage({
@@ -351,8 +356,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('括弧なしの OR を含む where でも別テナント行と論理削除行を返さない', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const rows = (
         await repoA.findPage({
@@ -384,8 +388,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('指定したページの件数だけを返し、count は全件を返す', async () => {
-      const db = drizzle(client);
-      const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
+      const repoC = openRepo('tenant_c', invoicesTable);
 
       const rows = (await repoC.findPage({ pagination: firstPage }))._unsafeUnwrap();
       const total = (await repoC.count())._unsafeUnwrap();
@@ -395,7 +398,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('pagination は必須で、引数や pagination を省略した呼び出しは型エラーになる', () => {
-      const repoC = createScopedRepo(drizzle(client), authContext('tenant_c'), invoicesTable);
+      const repoC = openRepo('tenant_c', invoicesTable);
       type FindPageParams = Parameters<typeof repoC.findPage>;
 
       expectTypeOf<[]>().not.toExtend<FindPageParams>();
@@ -404,8 +407,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('orderBy のキーが同値でも主キーで決定的に並び、ページ間で重複や欠落がない', async () => {
-      const db = drizzle(client);
-      const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
+      const repoC = openRepo('tenant_c', invoicesTable);
       const orderBy = [asc(invoicesTable.amount)];
 
       const page1 = (
@@ -425,8 +427,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('orderBy を省略しても主キー順で決定的に並ぶ', async () => {
-      const db = drizzle(client);
-      const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
+      const repoC = openRepo('tenant_c', invoicesTable);
 
       const rows = (
         await repoC.findPage({
@@ -451,7 +452,7 @@ describe('createScopedRepo (読み取り)', () => {
       await client.exec(
         `INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES ${values};`,
       );
-      const repoC = createScopedRepo(drizzle(client), authContext('tenant_c'), invoicesTable);
+      const repoC = openRepo('tenant_c', invoicesTable);
 
       const rows = await repoC.findAllBounded({
         orderBy: [asc(invoicesTable.amount)],
@@ -462,7 +463,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('max を 1 件でも超えると切り詰めた配列ではなく FailedPrecondition を返す', async () => {
-      const repoA = createScopedRepo(drizzle(client), authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.findAllBounded({ max: maxRows(2) });
 
@@ -480,7 +481,7 @@ describe('createScopedRepo (読み取り)', () => {
       const db = drizzle(client, {
         logger: { logQuery: (query, params) => captured.push({ query, params }) },
       });
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable, db);
 
       await repoA.findAllBounded({ max: maxRows(2) });
 
@@ -490,7 +491,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('別テナント行と論理削除行を返さず、上限の件数にも数えない', async () => {
-      const repoA = createScopedRepo(drizzle(client), authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const rows = await repoA.findAllBounded({
         where: sql`${invoicesTable.amount} = 1000 OR ${invoicesTable.amount} >= 5000`,
@@ -501,7 +502,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('該当行がなければ空配列を返す', async () => {
-      const repoA = createScopedRepo(drizzle(client), authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const rows = await repoA.findAllBounded({
         where: eq(invoicesTable.title, 'Missing'),
@@ -512,7 +513,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('max は必須で素の number を受け付けず、超過エラーが戻り値の型に現れる', () => {
-      const repoA = createScopedRepo(drizzle(client), authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
       type FindAllBounded = typeof repoA.findAllBounded;
       type Failure = ReturnType<Awaited<ReturnType<FindAllBounded>>['_unsafeUnwrapErr']>;
 
@@ -529,17 +530,15 @@ describe('createScopedRepo (読み取り)', () => {
 
   describe('count', () => {
     it('自テナントの未削除行のみを件数カウントする', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
-      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
+      const repoB = openRepo('tenant_b', invoicesTable);
 
       expect((await repoA.count())._unsafeUnwrap()).toBe(3);
       expect((await repoB.count())._unsafeUnwrap()).toBe(1);
     });
 
     it('追加の where 条件を適用して件数を数える', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const total = (await repoA.count(eq(invoicesTable.title, 'Alpha')))._unsafeUnwrap();
 
@@ -547,8 +546,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
 
     it('括弧なしの OR を含む where でも別テナント行と論理削除行を数えない', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const total = (
         await repoA.count(sql`${invoicesTable.amount} = 1000 OR ${invoicesTable.amount} >= 5000`)
@@ -575,7 +573,7 @@ describe('createScopedRepo (読み取り)', () => {
 
     it('クローズ済みの PGlite へのクエリは reject せず Err を返す', async () => {
       const db = drizzle(closedClient);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable, db);
       await closedClient.close();
 
       const byId = await repoA.findById(recordId(ID_TENANT_A_1));
@@ -605,8 +603,7 @@ describe('createScopedRepo (書き込み)', () => {
 
   describe('insert', () => {
     it('ctx のテナント ID と version 1 を自動付与して行を作成する', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.insert({ title: 'Delta', amount: 4000 });
 
@@ -631,8 +628,7 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('一意制約違反 (23505) のときは AlreadyExists を返す', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.insert({ title: 'Alpha', amount: 1500 });
 
@@ -641,8 +637,7 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('values に紛れた id や基底カラム・テーブル外のキーは無視して新しい ID で作成する', async () => {
-      const db = drizzle(client);
-      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+      const repoB = openRepo('tenant_b', invoicesTable);
       const forged = {
         id: ID_TENANT_A_1,
         tenantId: 'tenant_a',
@@ -669,9 +664,8 @@ describe('createScopedRepo (書き込み)', () => {
     ])(
       'Object.assign で%sの既存 id を紛れ込ませても id を無視して新しい UUID で作成する',
       async (_label, existingId) => {
-        const db = drizzle(client);
-        const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
-        const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+        const repoA = openRepo('tenant_a', invoicesTable);
+        const repoB = openRepo('tenant_b', invoicesTable);
         const values = Object.assign({ title: 'Injected', amount: 4000 }, { id: existingId });
 
         const inserted = (await repoA.insert(values))._unsafeUnwrap();
@@ -697,8 +691,7 @@ describe('createScopedRepo (書き込み)', () => {
     );
 
     it('注入した時刻を createdAt と updatedAt に設定する', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable, fixedClock);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const inserted = (await repoA.insert({ title: 'Delta', amount: 4000 }))._unsafeUnwrap();
 
@@ -709,8 +702,7 @@ describe('createScopedRepo (書き込み)', () => {
 
   describe('update', () => {
     it('一致するバージョンで更新すると値が反映され version が 1 増える', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable, fixedClock);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.update(recordId(ID_TENANT_A_1), recordVersion(1), {
         amount: 1500,
@@ -726,8 +718,7 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('values に紛れた id や基底カラム・テーブル外のキーは無視する', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
       const forged = {
         id: ID_MISSING,
         tenantId: 'tenant_b',
@@ -749,8 +740,7 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('更新値は 1 つ以上の業務カラムの指定を型で要求する', () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       expectTypeOf<{ amount: number }>().toExtend<Parameters<typeof repoA.update>[2]>();
       expectTypeOf<{ title: string }>().toExtend<Parameters<typeof repoA.update>[2]>();
@@ -758,8 +748,7 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('古いバージョンを指定すると Aborted を返し行を変更しない', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.update(recordId(ID_TENANT_A_1), recordVersion(2), {
         amount: 9999,
@@ -778,8 +767,7 @@ describe('createScopedRepo (書き込み)', () => {
         INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES
           ('${ID_TENANT_A_2}', 'tenant_a', 1, 'Beta', 2000, NULL);
       `);
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.update(recordId(ID_TENANT_A_1), recordVersion(1), {
         title: 'Beta',
@@ -794,9 +782,8 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('別テナントの行は NotFound を返し元の行を変更しない', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
-      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
+      const repoB = openRepo('tenant_b', invoicesTable);
 
       const result = await repoB.update(recordId(ID_TENANT_A_1), recordVersion(1), {
         amount: 9999,
@@ -811,8 +798,7 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('論理削除済みや存在しない行の更新は NotFound を返す', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const deletedResult = await repoA.update(recordId(ID_TENANT_A_DELETED), recordVersion(1), {
         amount: 100,
@@ -828,8 +814,7 @@ describe('createScopedRepo (書き込み)', () => {
 
   describe('softDelete', () => {
     it('一致するバージョンで論理削除すると deletedAt が設定され読み取りから除外される', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable, fixedClock);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.softDelete(recordId(ID_TENANT_A_1), recordVersion(1));
 
@@ -848,8 +833,7 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('古いバージョンでの論理削除は Aborted を返し行を削除しない', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       const result = await repoA.softDelete(recordId(ID_TENANT_A_1), recordVersion(2));
 
@@ -861,9 +845,8 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('別テナントの行の論理削除は NotFound を返し元の行を削除しない', async () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
-      const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
+      const repoB = openRepo('tenant_b', invoicesTable);
 
       const result = await repoB.softDelete(recordId(ID_TENANT_A_1), recordVersion(1));
 
@@ -875,8 +858,7 @@ describe('createScopedRepo (書き込み)', () => {
     });
 
     it('物理削除メソッドは提供しない', () => {
-      const db = drizzle(client);
-      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+      const repoA = openRepo('tenant_a', invoicesTable);
 
       expect('delete' in repoA).toBe(false);
     });
@@ -903,8 +885,7 @@ describe('createScopedRepo (書き込み時の制約違反)', () => {
     ['integer の範囲外 (22003)', { invoiceId: ID_TENANT_A_1, quantity: 2 ** 31 }],
     ['UUID として不正な文字列 (22P02)', { invoiceId: 'not-a-uuid', quantity: 1 }],
   ])('insert で %s が起きたら InvalidArgument を返し行を作成しない', async (_label, values) => {
-    const db = drizzle(client);
-    const repoA = createScopedRepo(db, authContext('tenant_a'), lineItemsTable);
+    const repoA = openRepo('tenant_a', lineItemsTable);
 
     expect(await repoA.insert(values)).toEqual(err(invalidArgument));
     expect((await repoA.count())._unsafeUnwrap()).toBe(1);
@@ -916,8 +897,7 @@ describe('createScopedRepo (書き込み時の制約違反)', () => {
     ['integer の範囲外 (22003)', { quantity: 2 ** 31 }],
     ['UUID として不正な文字列 (22P02)', { invoiceId: 'not-a-uuid' }],
   ])('update で %s が起きたら InvalidArgument を返し行を変更しない', async (_label, values) => {
-    const db = drizzle(client);
-    const repoA = createScopedRepo(db, authContext('tenant_a'), lineItemsTable);
+    const repoA = openRepo('tenant_a', lineItemsTable);
 
     expect(await repoA.update(recordId(ID_TENANT_A_2), recordVersion(1), values)).toEqual(
       err(invalidArgument),
@@ -954,7 +934,44 @@ describe('mapTransactionError', () => {
   });
 });
 
+describe('createScopedReader', () => {
+  it('読み取りのメソッドだけを持つ', () => {
+    const { tx } = openTx(authContext('tenant_a'), 'readOnly', {
+      executor: drizzle(client),
+      ...fixedClock,
+    });
+
+    expect(Object.keys(createScopedReader(tx, invoicesTable))).toEqual([
+      'findById',
+      'findPage',
+      'findAllBounded',
+      'count',
+    ]);
+  });
+});
+
 describe('createKeelDatabase と lockById', () => {
+  const ctxA = authContext('tenant_a');
+
+  const newDatabase = () => createKeelDatabase(drizzle(client), fixedClock);
+
+  const countByTitle = async (title: string): Promise<number> =>
+    (
+      await openRepo('tenant_a', invoicesTable).count(eq(invoicesTable.title, title))
+    )._unsafeUnwrap();
+
+  const disguiseAsAuthContext = (tx: RoTxContext<'admin'>): AuthContext<'admin'> =>
+    validateZodSchema(
+      z.custom<AuthContext<'admin'>>(() => true),
+      tx,
+    )._unsafeUnwrap();
+
+  const disguiseAsRwTxContext = (ctx: AuthClaims<'admin'>): RwTxContext<'admin'> =>
+    validateZodSchema(
+      z.custom<RwTxContext<'admin'>>(() => true),
+      ctx,
+    )._unsafeUnwrap();
+
   beforeEach(async () => {
     await client.exec(`
       ROLLBACK;
@@ -966,29 +983,8 @@ describe('createKeelDatabase と lockById', () => {
     `);
   });
 
-  it('db(ctx) は Txn 外で pool を返し、Txn 内では ctx を汚染せず TxnObject を返す', async () => {
-    const rawDb = drizzle(client);
-    const db = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
-
-    expect(db(ctxA)).toBe(rawDb);
-
-    const txResult = await db.readWriteTransaction(ctxA, (txCtx) => {
-      expect(txCtx).not.toBe(ctxA);
-      expect(Object.keys(txCtx)).toEqual(['tenantId', 'userId', 'role']);
-      expect(JSON.parse(JSON.stringify(txCtx))).toEqual(ctxA);
-      expect(db(txCtx)).not.toBe(rawDb);
-      expect(db(ctxA)).toBe(rawDb);
-      const repo = createScopedRepo(db, txCtx, invoicesTable, fixedClock);
-      return repo.findById(recordId(ID_TENANT_A_1));
-    });
-
-    expect(txResult._unsafeUnwrap().title).toBe('Alpha');
-  });
-
   it('createUnavailableKeelDatabase は readOnlyTransaction / readWriteTransaction ともに Unavailable を返す', async () => {
     const db = createUnavailableKeelDatabase();
-    const ctxA = authContext('tenant_a');
 
     expect(await db.readOnlyTransaction(ctxA, () => okAsync('unused'))).toEqual(
       err(newUnavailableError()),
@@ -999,371 +995,256 @@ describe('createKeelDatabase と lockById', () => {
   });
 
   it('readWriteTransaction が Ok を返すと複数テーブルへの全書き込みをコミットする', async () => {
-    const rawDb = drizzle(client);
-    const db = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
-
-    const result = await db.readWriteTransaction(ctxA, (txCtx) => {
-      const invoiceRepo = createScopedRepo(db(txCtx), txCtx, invoicesTable, fixedClock);
-      const itemRepo = createScopedRepo(db(txCtx), txCtx, lineItemsTable, fixedClock);
-      return invoiceRepo
+    const result = await newDatabase().readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(tx, invoicesTable)
         .insert({ title: 'TxInvoice', amount: 1200 })
         .andThen((invoice) =>
-          itemRepo
+          createScopedRepo(tx, lineItemsTable)
             .insert({ invoiceId: invoice.id, quantity: 3 })
             .map((item) => ({ invoice, item })),
-        );
-    });
+        ),
+    );
 
-    expect(result.isOk()).toBe(true);
     const { invoice } = result._unsafeUnwrap();
-    const outerInvoiceRepo = createScopedRepo(db, ctxA, invoicesTable);
-    const outerItemRepo = createScopedRepo(db, ctxA, lineItemsTable);
-    expect((await outerInvoiceRepo.findById(invoice.id))._unsafeUnwrap().title).toBe('TxInvoice');
-    expect(
-      (await outerItemRepo.count(eq(lineItemsTable.invoiceId, invoice.id)))._unsafeUnwrap(),
-    ).toBe(1);
+    const itemRepo = openRepo('tenant_a', lineItemsTable);
+    expect(await countByTitle('TxInvoice')).toBe(1);
+    expect((await itemRepo.count(eq(lineItemsTable.invoiceId, invoice.id)))._unsafeUnwrap()).toBe(
+      1,
+    );
+  });
+
+  it('作成時に渡した時計を、トランザクション内の書き込みに使う', async () => {
+    const inserted = await newDatabase().readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(tx, invoicesTable).insert({ title: 'Clock', amount: 1 }),
+    );
+
+    expect(inserted._unsafeUnwrap().createdAt).toEqual(FIXED_NOW);
+    expect(inserted._unsafeUnwrap().updatedAt).toEqual(FIXED_NOW);
   });
 
   it('readWriteTransaction が Err を返すと先行書き込みをロールバックし Err をそのまま返す', async () => {
-    const rawDb = drizzle(client);
-    const db = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
     const domainError = newInvalidArgumentError('明細が不正です');
 
-    const result = await db.readWriteTransaction(ctxA, (txCtx) => {
-      const invoiceRepo = createScopedRepo(db(txCtx), txCtx, invoicesTable, fixedClock);
-      const itemRepo = createScopedRepo(db(txCtx), txCtx, lineItemsTable, fixedClock);
-      return invoiceRepo
+    const result = await newDatabase().readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(tx, invoicesTable)
         .insert({ title: 'RollbackInvoice', amount: 1500 })
         .andThen((invoice) =>
-          itemRepo.insert({ invoiceId: invoice.id, quantity: 0 }).mapErr(() => domainError),
-        );
-    });
+          createScopedRepo(tx, lineItemsTable)
+            .insert({ invoiceId: invoice.id, quantity: 0 })
+            .mapErr(() => domainError),
+        ),
+    );
 
     expect(result).toEqual(err(domainError));
-    const outerInvoiceRepo = createScopedRepo(db, ctxA, invoicesTable);
-    expect(
-      (await outerInvoiceRepo.count(eq(invoicesTable.title, 'RollbackInvoice')))._unsafeUnwrap(),
-    ).toBe(0);
+    expect(await countByTitle('RollbackInvoice')).toBe(0);
   });
 
   it('Err 値が undefined の場合でもロールバックして err(undefined) を返す', async () => {
-    const rawDb = drizzle(client);
-    const db = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
-
-    const result = await db.readWriteTransaction(ctxA, (txCtx) => {
-      const invoiceRepo = createScopedRepo(db(txCtx), txCtx, invoicesTable, fixedClock);
-      return invoiceRepo
+    const result = await newDatabase().readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(tx, invoicesTable)
         .insert({ title: 'UndefinedErrInvoice', amount: 500 })
-        .andThen(() => err<never, undefined>(undefined));
-    });
+        .andThen(() => err<never, undefined>(undefined)),
+    );
 
     expect(result).toEqual(err(undefined));
-    const outerInvoiceRepo = createScopedRepo(db, ctxA, invoicesTable);
+    expect(await countByTitle('UndefinedErrInvoice')).toBe(0);
+  });
+
+  it('コールバックが例外を投げたら、先行書き込みをロールバックして Internal を返す', async () => {
+    const thrown = new Error('callback failure');
+
+    const result = await newDatabase().readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(tx, invoicesTable)
+        .insert({ title: 'ThrownInvoice', amount: 500 })
+        .map(() => {
+          throw thrown;
+        }),
+    );
+
+    expect(result).toEqual(err(newInternalError(thrown)));
+    expect(await countByTitle('ThrownInvoice')).toBe(0);
+  });
+
+  it('スプレッドや Object.assign で複製した tx も、同じトランザクションで動きロールバックに従う', async () => {
+    const result = await newDatabase().readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo({ ...tx }, invoicesTable)
+        .insert({ title: 'Cloned1', amount: 1 })
+        .andThen(() =>
+          createScopedRepo(Object.assign({}, tx), invoicesTable).insert({
+            title: 'Cloned2',
+            amount: 1,
+          }),
+        )
+        .andThen(() => createScopedReader(tx, invoicesTable).count())
+        .andThen((visible) => errAsync({ visible })),
+    );
+
+    expect(result).toEqual(err({ visible: 3 }));
+    expect(await countByTitle('Cloned1')).toBe(0);
+    expect(await countByTitle('Cloned2')).toBe(0);
+  });
+
+  it('structuredClone した tx と、別テナントに差し替えた tx での書き込みは Internal で拒否する', async () => {
+    const db = newDatabase();
+    const { tenantId } = authContext('tenant_b');
+
+    const cloned = await db.readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(structuredClone(tx), invoicesTable).insert({ title: 'Forged', amount: 1 }),
+    );
+    const swapped = await db.readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo({ ...tx, tenantId }, invoicesTable).insert({ title: 'Forged', amount: 1 }),
+    );
+
+    expect(cloned._unsafeUnwrapErr().kind).toBe('Internal');
+    expect(swapped._unsafeUnwrapErr().kind).toBe('Internal');
+    const { rows } = await client.query("SELECT id FROM invoices WHERE title = 'Forged'");
+    expect(rows).toEqual([]);
+  });
+
+  it('readOnlyTransaction は repeatable read / read only で読み取りを実行する', async () => {
+    const capturedQueries: string[] = [];
+    const db = createKeelDatabase(
+      drizzle(client, { logger: { logQuery: (query) => capturedQueries.push(query) } }),
+      fixedClock,
+    );
+
+    const result = await db.readOnlyTransaction(ctxA, (tx) =>
+      createScopedReader(tx, invoicesTable).findById(recordId(ID_TENANT_A_1)),
+    );
+
+    expect(result._unsafeUnwrap().title).toBe('Alpha');
+    expect(capturedQueries[0]?.toLowerCase()).toMatch(/repeatable read.*read only/);
+  });
+
+  it('型をすり抜けて readOnlyTransaction 内で書き込みや lockById をしても Internal で拒否する', async () => {
+    const db = newDatabase();
+    const inReadOnly = <TValue, TError>(
+      run: (repo: ReturnType<typeof openRepo<typeof invoicesTable>>) => ResultAsync<TValue, TError>,
+    ) =>
+      db.readOnlyTransaction(ctxA, (tx) =>
+        run(createScopedRepo(disguiseAsRwTxContext(tx), invoicesTable)),
+      );
+    const rejection = err(
+      newInternalError(
+        new Error('Write operations and row locks are not allowed inside readOnlyTransaction'),
+      ),
+    );
+    const id = recordId(ID_TENANT_A_1);
+
+    expect(await inReadOnly((repo) => repo.insert({ title: 'X', amount: 1 }))).toEqual(rejection);
+    expect(await inReadOnly((repo) => repo.update(id, recordVersion(1), { amount: 1 }))).toEqual(
+      rejection,
+    );
+    expect(await inReadOnly((repo) => repo.softDelete(id, recordVersion(1)))).toEqual(rejection);
+    expect(await inReadOnly((repo) => repo.lockById(id))).toEqual(rejection);
+  });
+
+  it('型をすり抜けてトランザクション外の ctx を渡しても、pool に流さず Internal で拒否する', async () => {
+    const repo = createScopedRepo(disguiseAsRwTxContext(ctxA), invoicesTable);
+    const id = recordId(ID_TENANT_A_1);
+
+    expect((await repo.findById(id))._unsafeUnwrapErr().kind).toBe('Internal');
+    expect((await repo.findPage({ pagination: firstPage }))._unsafeUnwrapErr().kind).toBe(
+      'Internal',
+    );
+    expect((await repo.findAllBounded({ max: maxRows(1) }))._unsafeUnwrapErr().kind).toBe(
+      'Internal',
+    );
+    expect((await repo.count())._unsafeUnwrapErr().kind).toBe('Internal');
+    expect((await repo.insert({ title: 'X', amount: 1 }))._unsafeUnwrapErr().kind).toBe('Internal');
+    expect((await repo.lockById(id))._unsafeUnwrapErr().kind).toBe('Internal');
+  });
+
+  it('型をすり抜けたネスト（RO/RW の全組み合わせ・別インスタンス・複製）をすべて Internal で拒否する', async () => {
+    const db = newDatabase();
+    const otherDb = newDatabase();
+    const never = () => okAsync('never');
+    const nested = err(newInternalError(new Error('Nested transactions are not allowed')));
+
+    expect(
+      await db.readOnlyTransaction(ctxA, (tx) =>
+        db.readOnlyTransaction(disguiseAsAuthContext(tx), never),
+      ),
+    ).toEqual(nested);
+    expect(
+      await db.readOnlyTransaction(ctxA, (tx) =>
+        db.readWriteTransaction(disguiseAsAuthContext(tx), never),
+      ),
+    ).toEqual(nested);
+    expect(
+      await db.readWriteTransaction(ctxA, (tx) =>
+        db.readOnlyTransaction(disguiseAsAuthContext(tx), never),
+      ),
+    ).toEqual(nested);
+    expect(
+      await db.readWriteTransaction(ctxA, (tx) =>
+        db.readWriteTransaction(disguiseAsAuthContext({ ...tx }), never),
+      ),
+    ).toEqual(nested);
+    expect(
+      await db.readWriteTransaction(ctxA, (tx) =>
+        otherDb.readWriteTransaction(disguiseAsAuthContext(tx), never),
+      ),
+    ).toEqual(nested);
+  });
+
+  it('drizzle のトランザクションを pool として渡された場合も、ネストとして拒否する', async () => {
+    const result = await drizzle(client).transaction(async (rawTx) =>
+      createKeelDatabase(rawTx, fixedClock).readWriteTransaction(ctxA, () => okAsync('never')),
+    );
+
+    expect(result).toEqual(err(newInternalError(new Error('Nested transactions are not allowed'))));
+  });
+
+  it('コミット後に持ち出した tx とリポジトリは、読み取りも書き込みも Internal で拒否する', async () => {
+    const db = newDatabase();
+    const escaped = await db.readWriteTransaction(ctxA, (tx) =>
+      okAsync({ tx, repo: createScopedRepo(tx, invoicesTable) }),
+    );
+    const { tx, repo } = escaped._unsafeUnwrap();
+    const settled = err(
+      newInternalError(new Error('Transaction context is unknown or has already settled')),
+    );
+
+    expect(await repo.findById(recordId(ID_TENANT_A_1))).toEqual(settled);
+    expect(await repo.findPage({ pagination: firstPage })).toEqual(settled);
+    expect(await repo.findAllBounded({ max: maxRows(10) })).toEqual(settled);
+    expect(
+      await createScopedRepo(tx, invoicesTable).insert({ title: 'Leaked', amount: 1 }),
+    ).toEqual(settled);
     expect(
       (
-        await outerInvoiceRepo.count(eq(invoicesTable.title, 'UndefinedErrInvoice'))
-      )._unsafeUnwrap(),
-    ).toBe(0);
+        await db.readWriteTransaction(disguiseAsAuthContext(tx), () => okAsync('never'))
+      )._unsafeUnwrapErr().kind,
+    ).toBe('Internal');
+    expect(await countByTitle('Leaked')).toBe(0);
   });
 
-  it('readOnlyTransaction は repeatable read / read only で読み取りを実行し、書き込みと lockById を拒否する', async () => {
+  it('ロールバック後に持ち出した tx も Internal で拒否する', async () => {
+    const rolledBack = await newDatabase().readWriteTransaction(ctxA, (tx) => errAsync({ tx }));
+    const { tx } = validateZodSchema(
+      z.object({ tx: z.custom<RwTxContext<'admin'>>(() => true) }),
+      rolledBack._unsafeUnwrapErr(),
+    )._unsafeUnwrap();
+
+    const inserted = await createScopedRepo(tx, invoicesTable).insert({
+      title: 'Leaked',
+      amount: 1,
+    });
+
+    expect(inserted._unsafeUnwrapErr().kind).toBe('Internal');
+    expect(await countByTitle('Leaked')).toBe(0);
+  });
+
+  it('lockById は FOR ... SQL で行をロックする', async () => {
     const capturedQueries: string[] = [];
-    const rawDb = drizzle(client, {
-      logger: {
-        logQuery: (query) => {
-          capturedQueries.push(query);
-        },
-      },
-    });
-    const db = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
-
-    const readResult = await db.readOnlyTransaction(ctxA, (txCtx) =>
-      createScopedRepo(db(txCtx), txCtx, invoicesTable).findById(recordId(ID_TENANT_A_1)),
-    );
-    expect(readResult._unsafeUnwrap().title).toBe('Alpha');
-    expect(
-      capturedQueries.some((q) => {
-        const lower = q.toLowerCase();
-        return lower.includes('repeatable read') && lower.includes('read only');
-      }),
-    ).toBe(true);
-
-    const writeResult = await db.readOnlyTransaction(ctxA, (txCtx) =>
-      createScopedRepo(db(txCtx), txCtx, invoicesTable).insert({
-        title: 'ShouldFailReadOnly',
-        amount: 100,
-      }),
-    );
-    expect(writeResult._unsafeUnwrapErr().kind).toBe('Internal');
-
-    const updateResult = await db.readOnlyTransaction(ctxA, (txCtx) =>
-      createScopedRepo(db(txCtx), txCtx, invoicesTable).update(
-        recordId(ID_TENANT_A_1),
-        recordVersion(1),
-        { amount: 9999 },
-      ),
-    );
-    expect(updateResult._unsafeUnwrapErr().kind).toBe('Internal');
-
-    const deleteResult = await db.readOnlyTransaction(ctxA, (txCtx) =>
-      createScopedRepo(db(txCtx), txCtx, invoicesTable).softDelete(
-        recordId(ID_TENANT_A_1),
-        recordVersion(1),
-      ),
-    );
-    expect(deleteResult._unsafeUnwrapErr().kind).toBe('Internal');
-
-    const lockResult = await db.readOnlyTransaction(ctxA, (txCtx) =>
-      createScopedRepo(db(txCtx), txCtx, invoicesTable).lockById(recordId(ID_TENANT_A_1)),
-    );
-    expect(lockResult._unsafeUnwrapErr().kind).toBe('Internal');
-
-    const outerRepo = createScopedRepo(db, ctxA, invoicesTable);
-    expect(
-      (await outerRepo.count(eq(invoicesTable.title, 'ShouldFailReadOnly')))._unsafeUnwrap(),
-    ).toBe(0);
-  });
-
-  it('ネストされたトランザクション（RO/RW の全組み合わせ・別インスタンス・tx ラップ）をすべて Internal で拒否する', async () => {
-    const rawDb = drizzle(client);
-    const db = createKeelDatabase(rawDb);
-    const otherDb = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
-
-    const roInRo = await db.readOnlyTransaction(ctxA, (txCtx) =>
-      db.readOnlyTransaction(txCtx, () => okAsync('never')),
-    );
-    const rwInRo = await db.readOnlyTransaction(ctxA, (txCtx) =>
-      db.readWriteTransaction(txCtx, () => okAsync('never')),
-    );
-    const roInRw = await db.readWriteTransaction(ctxA, (txCtx) =>
-      db.readOnlyTransaction(txCtx, () => okAsync('never')),
-    );
-    const rwInRw = await db.readWriteTransaction(ctxA, (txCtx) =>
-      db.readWriteTransaction(txCtx, () => okAsync('never')),
-    );
-    const crossInstance = await db.readWriteTransaction(ctxA, (txCtx) =>
-      otherDb.readWriteTransaction(txCtx, () => okAsync('never')),
-    );
-    const wrappedTx = await db.readWriteTransaction(ctxA, (txCtx) =>
-      createKeelDatabase(db(txCtx)).readWriteTransaction(txCtx, () => okAsync('never')),
-    );
-    const wrappedTxOuterCtx = await db.readWriteTransaction(ctxA, (txCtx) =>
-      createKeelDatabase(db(txCtx)).readWriteTransaction(ctxA, () => okAsync('never')),
-    );
-    const wrappedCrossInstanceProxy = await db.readWriteTransaction(ctxA, (txCtx) => {
-      const proxy = otherDb(txCtx);
-      expect(Reflect.get(proxy, 'select')).toBeUndefined();
-      expect(Reflect.get(proxy, 'insert')).toBeUndefined();
-      expect(Reflect.get(proxy, 'transaction')).toBeUndefined();
-      return createKeelDatabase(proxy).readWriteTransaction(ctxA, () => okAsync('never'));
-    });
-
-    expect(roInRo._unsafeUnwrapErr().kind).toBe('Internal');
-    expect(rwInRo._unsafeUnwrapErr().kind).toBe('Internal');
-    expect(roInRw._unsafeUnwrapErr().kind).toBe('Internal');
-    expect(rwInRw._unsafeUnwrapErr().kind).toBe('Internal');
-    expect(crossInstance._unsafeUnwrapErr().kind).toBe('Internal');
-    expect(wrappedTx._unsafeUnwrapErr().kind).toBe('Internal');
-    expect(wrappedTxOuterCtx._unsafeUnwrapErr().kind).toBe('Internal');
-    expect(wrappedCrossInstanceProxy._unsafeUnwrapErr().kind).toBe('Internal');
-  });
-
-  it('別インスタンスへアクティブな txCtx を渡しても pool にフォールバックせず拒否する', async () => {
-    const rawDb = drizzle(client);
-    const db = createKeelDatabase(rawDb);
-    const otherDb = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
-
-    const result = await db.readWriteTransaction(ctxA, (txCtx) =>
-      createScopedRepo(otherDb, txCtx, invoicesTable).findById(recordId(ID_TENANT_A_1)),
+    const db = createKeelDatabase(
+      drizzle(client, { logger: { logQuery: (query) => capturedQueries.push(query) } }),
+      fixedClock,
     );
 
-    expect(result._unsafeUnwrapErr().kind).toBe('Internal');
-  });
-
-  it('トランザクション終了後に txCtx・settledProxy・捕捉済み tx を再利用すると commit / rollback どちらの後でも Internal で拒否する', async () => {
-    const rawDb = drizzle(client);
-    const db = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
-    const captured: {
-      committed?: AuthContext;
-      rolledBack?: AuthContext;
-      committedTx?: ReturnType<typeof db>;
-      rolledBackTx?: ReturnType<typeof db>;
-    } = {};
-
-    const committed = await db.readWriteTransaction(ctxA, (txCtx) => {
-      captured.committed = txCtx;
-      captured.committedTx = db(txCtx);
-      return createScopedRepo(db(txCtx), txCtx, invoicesTable).findById(recordId(ID_TENANT_A_1));
-    });
-    expect(committed._unsafeUnwrap().title).toBe('Alpha');
-
-    const rolledBack = await db.readWriteTransaction(ctxA, (txCtx) => {
-      captured.rolledBack = txCtx;
-      captured.rolledBackTx = db(txCtx);
-      return errAsync(newInvalidArgumentError('rollback'));
-    });
-    expect(rolledBack._unsafeUnwrapErr().kind).toBe('InvalidArgument');
-
-    const committedCtx = captured.committed;
-    const rolledBackCtx = captured.rolledBack;
-    const committedTx = captured.committedTx;
-    const rolledBackTx = captured.rolledBackTx;
-    expect(committedCtx).toBeDefined();
-    expect(rolledBackCtx).toBeDefined();
-    expect(committedTx).toBeDefined();
-    expect(rolledBackTx).toBeDefined();
-    if (
-      committedCtx !== undefined &&
-      rolledBackCtx !== undefined &&
-      committedTx !== undefined &&
-      rolledBackTx !== undefined
-    ) {
-      expect(
-        (
-          await createScopedRepo(db, committedCtx, invoicesTable).findById(recordId(ID_TENANT_A_1))
-        )._unsafeUnwrapErr().kind,
-      ).toBe('Internal');
-      expect(
-        (
-          await createScopedRepo(db, committedCtx, invoicesTable).findPage({
-            pagination: firstPage,
-          })
-        )._unsafeUnwrapErr(),
-      ).toEqual(newInternalError(new Error('Transaction context has already settled')));
-      expect(
-        (
-          await createScopedRepo(db, committedCtx, invoicesTable).findAllBounded({
-            max: maxRows(10),
-          })
-        )._unsafeUnwrapErr(),
-      ).toEqual(newInternalError(new Error('Transaction context has already settled')));
-      expect(
-        (
-          await createScopedRepo(rolledBackTx, ctxA, invoicesTable).findAllBounded({
-            max: maxRows(10),
-          })
-        )._unsafeUnwrapErr(),
-      ).toEqual(newInternalError(new Error('Transaction context has already settled')));
-      expect(
-        (
-          await createScopedRepo(db, rolledBackCtx, invoicesTable).insert({
-            title: 'StaleCtx',
-            amount: 100,
-          })
-        )._unsafeUnwrapErr().kind,
-      ).toBe('Internal');
-      expect(
-        (await db.readOnlyTransaction(committedCtx, () => okAsync('never')))._unsafeUnwrapErr()
-          .kind,
-      ).toBe('Internal');
-      expect(
-        (await db.readWriteTransaction(rolledBackCtx, () => okAsync('never')))._unsafeUnwrapErr()
-          .kind,
-      ).toBe('Internal');
-
-      const settledProxy = db(committedCtx);
-      expect(Reflect.get(settledProxy, 'select')).toBeUndefined();
-      expect(Reflect.get(settledProxy, 'insert')).toBeUndefined();
-      expect(Reflect.get(settledProxy, 'transaction')).toBeUndefined();
-      expect(
-        (
-          await createKeelDatabase(settledProxy).readWriteTransaction(ctxA, () =>
-            createScopedRepo(rawDb, ctxA, invoicesTable).insert({
-              title: 'SettledProxyWrite',
-              amount: 100,
-            }),
-          )
-        )._unsafeUnwrapErr().kind,
-      ).toBe('Internal');
-
-      expect(
-        (
-          await createScopedRepo(committedTx, ctxA, invoicesTable).findById(recordId(ID_TENANT_A_1))
-        )._unsafeUnwrapErr().kind,
-      ).toBe('Internal');
-      expect(
-        (
-          await createScopedRepo(committedTx, ctxA, invoicesTable).insert({
-            title: 'LeakedCommittedTx',
-            amount: 100,
-          })
-        )._unsafeUnwrapErr().kind,
-      ).toBe('Internal');
-      expect(
-        (
-          await createScopedRepo(rolledBackTx, ctxA, invoicesTable).findById(
-            recordId(ID_TENANT_A_1),
-          )
-        )._unsafeUnwrapErr().kind,
-      ).toBe('Internal');
-      expect(
-        (
-          await createScopedRepo(rolledBackTx, ctxA, invoicesTable).insert({
-            title: 'LeakedRolledBackTx',
-            amount: 100,
-          })
-        )._unsafeUnwrapErr().kind,
-      ).toBe('Internal');
-
-      const outerRepo = createScopedRepo(db, ctxA, invoicesTable);
-      expect(
-        (await outerRepo.count(eq(invoicesTable.title, 'SettledProxyWrite')))._unsafeUnwrap(),
-      ).toBe(0);
-      expect(
-        (await outerRepo.count(eq(invoicesTable.title, 'LeakedCommittedTx')))._unsafeUnwrap(),
-      ).toBe(0);
-      expect(
-        (await outerRepo.count(eq(invoicesTable.title, 'LeakedRolledBackTx')))._unsafeUnwrap(),
-      ).toBe(0);
-    }
-  });
-
-  it('createScopedRepo は最小権限型 KeelDatabaseResolver を直接受け取れる', async () => {
-    const rawDb = drizzle(client);
-    const db = createKeelDatabase(rawDb);
-    const narrowToResolver = <Q extends ScopedQueryResultHKT, S extends Record<string, unknown>>(
-      resolver: KeelDatabaseResolver<Q, S>,
-    ): KeelDatabaseResolver<Q, S> => resolver;
-    const resolver = narrowToResolver(db);
-    const ctxA = authContext('tenant_a');
-
-    const outside = await createScopedRepo(resolver, ctxA, invoicesTable).findById(
-      recordId(ID_TENANT_A_1),
-    );
-    expect(outside._unsafeUnwrap().title).toBe('Alpha');
-
-    const inside = await db.readOnlyTransaction(ctxA, (txCtx) =>
-      createScopedRepo(resolver, txCtx, invoicesTable).findById(recordId(ID_TENANT_A_1)),
-    );
-    expect(inside._unsafeUnwrap().title).toBe('Alpha');
-  });
-
-  it('readWriteTransaction 外では lockById を Internal で拒否し、内では FOR ... SQL で行をロックする', async () => {
-    const capturedQueries: string[] = [];
-    const rawDb = drizzle(client, {
-      logger: {
-        logQuery: (query) => {
-          capturedQueries.push(query);
-        },
-      },
-    });
-    const db = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
-
-    const outsideLock = await createScopedRepo(db, ctxA, invoicesTable).lockById(
-      recordId(ID_TENANT_A_1),
-    );
-    expect(outsideLock._unsafeUnwrapErr().kind).toBe('Internal');
-
-    const result = await db.readWriteTransaction(ctxA, (txCtx) => {
-      const repo = createScopedRepo(db(txCtx), txCtx, invoicesTable);
+    const result = await db.readWriteTransaction(ctxA, (tx) => {
+      const repo = createScopedRepo(tx, invoicesTable);
       return repo
         .lockById(recordId(ID_TENANT_A_1))
         .andThen(() =>
@@ -1376,38 +1257,20 @@ describe('createKeelDatabase と lockById', () => {
     expect(capturedQueries.some((q) => q.toLowerCase().includes('for share nowait'))).toBe(true);
   });
 
-  it('lockById は別テナント・論理削除済み・存在しない行で NotFound を返す', async () => {
-    const rawDb = drizzle(client);
-    const db = createKeelDatabase(rawDb);
-    const ctxA = authContext('tenant_a');
-
-    const results = await db.readWriteTransaction(ctxA, (txCtx) => {
-      const repo = createScopedRepo(db(txCtx), txCtx, invoicesTable);
-      return repo
-        .lockById(recordId(ID_TENANT_B_1))
-        .orElse((otherTenantErr) =>
-          repo
-            .lockById(recordId(ID_TENANT_A_DELETED))
-            .orElse((deletedErr) =>
-              repo
-                .lockById(recordId(ID_MISSING))
-                .orElse((missingErr) => err({ otherTenantErr, deletedErr, missingErr })),
-            ),
-        );
-    });
-
-    expect(results).toEqual(
-      err({
-        otherTenantErr: newNotFoundError(),
-        deletedErr: newNotFoundError(),
-        missingErr: newNotFoundError(),
-      }),
+  it.each([
+    ['別テナント', ID_TENANT_B_1],
+    ['論理削除済み', ID_TENANT_A_DELETED],
+    ['存在しない', ID_MISSING],
+  ])('lockById は%sの行で NotFound を返す', async (_label, id) => {
+    const result = await newDatabase().readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(tx, invoicesTable).lockById(recordId(id)),
     );
+
+    expect(result).toEqual(err(newNotFoundError()));
   });
 
   it('lockById が 55P03 (lock_not_available) を受け取ったら Aborted を返す', async () => {
     const rawDb = drizzle(client);
-    const ctxA = authContext('tenant_a');
     const failWith = (reason: unknown): never => {
       throw reason;
     };
@@ -1444,10 +1307,10 @@ describe('createKeelDatabase と lockById', () => {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    const db = createKeelDatabase(fakePool);
+    const db = createKeelDatabase(fakePool, fixedClock);
 
-    const result = await db.readWriteTransaction(ctxA, (txCtx) =>
-      createScopedRepo(db(txCtx), txCtx, invoicesTable).lockById(recordId(ID_TENANT_A_1), {
+    const result = await db.readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(tx, invoicesTable).lockById(recordId(ID_TENANT_A_1), {
         waitMode: 'noWait',
       }),
     );
@@ -1459,7 +1322,6 @@ describe('createKeelDatabase と lockById', () => {
     'update / softDelete 単体および readWriteTransaction 内の insert / findById で SQLSTATE %s が Aborted に変換される',
     async (code) => {
       const rawDb = drizzle(client);
-      const ctxA = authContext('tenant_a');
       const failWith = (reason: unknown): never => {
         throw reason;
       };
@@ -1541,7 +1403,7 @@ describe('createKeelDatabase と lockById', () => {
         });
 
       const failingDb = makeFailingTarget(rawDb);
-      const outerRepo = createScopedRepo(failingDb, ctxA, invoicesTable);
+      const outerRepo = openRepo('tenant_a', invoicesTable, failingDb);
       expect(
         await outerRepo.update(recordId(ID_TENANT_A_1), recordVersion(1), { amount: 2000 }),
       ).toEqual(err(newAbortedError()));
@@ -1549,35 +1411,30 @@ describe('createKeelDatabase と lockById', () => {
         err(newAbortedError()),
       );
 
-      const db = createKeelDatabase(failingDb);
+      const db = createKeelDatabase(failingDb, fixedClock);
       expect(
-        await db.readWriteTransaction(ctxA, (txCtx) =>
-          createScopedRepo(db(txCtx), txCtx, invoicesTable).insert({
+        await db.readWriteTransaction(ctxA, (tx) =>
+          createScopedRepo(tx, invoicesTable).insert({
             title: 'AbortInsert',
             amount: 100,
           }),
         ),
       ).toEqual(err(newAbortedError()));
       expect(
-        await db.readWriteTransaction(ctxA, (txCtx) =>
-          createScopedRepo(db(txCtx), txCtx, invoicesTable).findById(recordId(ID_TENANT_A_1)),
+        await db.readWriteTransaction(ctxA, (tx) =>
+          createScopedRepo(tx, invoicesTable).findById(recordId(ID_TENANT_A_1)),
         ),
       ).toEqual(err(newAbortedError()));
       expect(
-        await db.readWriteTransaction(ctxA, (txCtx) =>
-          createScopedRepo(db(txCtx), txCtx, invoicesTable).update(
-            recordId(ID_TENANT_A_1),
-            recordVersion(1),
-            { amount: 2000 },
-          ),
+        await db.readWriteTransaction(ctxA, (tx) =>
+          createScopedRepo(tx, invoicesTable).update(recordId(ID_TENANT_A_1), recordVersion(1), {
+            amount: 2000,
+          }),
         ),
       ).toEqual(err(newAbortedError()));
       expect(
-        await db.readWriteTransaction(ctxA, (txCtx) =>
-          createScopedRepo(db(txCtx), txCtx, invoicesTable).softDelete(
-            recordId(ID_TENANT_A_1),
-            recordVersion(1),
-          ),
+        await db.readWriteTransaction(ctxA, (tx) =>
+          createScopedRepo(tx, invoicesTable).softDelete(recordId(ID_TENANT_A_1), recordVersion(1)),
         ),
       ).toEqual(err(newAbortedError()));
     },
@@ -1597,8 +1454,8 @@ describe('createKeelDatabase と lockById', () => {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    const db = createKeelDatabase(failingPool);
-    const result = await db.readWriteTransaction(authContext('tenant_a'), () => okAsync('never'));
+    const db = createKeelDatabase(failingPool, fixedClock);
+    const result = await db.readWriteTransaction(ctxA, () => okAsync('never'));
 
     expect(result).toEqual(err(newInternalError(syncError)));
   });
@@ -1629,11 +1486,9 @@ describe('createKeelDatabase と lockById', () => {
       },
     });
     expectTypeOf(fakePool).not.toBeAny();
-    const db = createKeelDatabase(fakePool);
+    const db = createKeelDatabase(fakePool, fixedClock);
 
-    const result = await db.readWriteTransaction(authContext('tenant_a'), () =>
-      errAsync(domainError),
-    );
+    const result = await db.readWriteTransaction(ctxA, () => errAsync(domainError));
 
     expect(result).toEqual(err(domainError));
   });
