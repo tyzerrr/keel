@@ -460,3 +460,27 @@ describe('項目 5: アプリ向けプリセットで no-implicit-partial-search
     }
   });
 });
+
+describe('項目 6: アプリ向けプリセットで require-count-before-read-all-in-e2e を e2e-spec のみ有効にする', () => {
+  const RULE_ID = '@keel/require-count-before-read-all-in-e2e';
+
+  it('e2e/**/*.spec.* では有効で、toHaveCount なしの allTextContents() を検出する', async () => {
+    const code = [
+      "import { expect, test } from '../fixtures.ts';",
+      "test('t', async ({ page }) => {",
+      "  const rows = await page.getByTestId('clients.table.row').allTextContents();",
+      '  expect(rows).toBeDefined();',
+      '});',
+      '',
+    ].join('\n');
+    const messages = await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts');
+    expect(messages.filter((m) => m.ruleId === RULE_ID)).toHaveLength(1);
+  });
+
+  it('e2e-spec 以外のファイルではプリセット上でルールが無効 (off) である', async () => {
+    for (const filePath of ['e2e/fixtures.ts', 'e2e/helpers/table.ts', 'apps/web/src/x.test.ts']) {
+      const config = await appEslint.calculateConfigForFile(`/repo/${filePath}`);
+      expect({ filePath, entry: config?.rules?.[RULE_ID] }).toEqual({ filePath, entry: [0] });
+    }
+  });
+});
