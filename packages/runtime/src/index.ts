@@ -193,6 +193,7 @@ export {
 } from './qa-seed.type.ts';
 export {
   createKeelDatabase,
+  createScopedReader,
   createScopedRepo,
   createUnavailableKeelDatabase,
   mapDatabaseError,

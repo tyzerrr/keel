@@ -113,6 +113,7 @@ describe('@keel/runtime public API', () => {
         'createMemoryIdempotencyStore',
         'createPaginatedResponseSchema',
         'createPostgresIdempotencyStore',
+        'createScopedReader',
         'createScopedRepo',
         'createUnavailableIdempotencyStore',
         'createUnavailableKeelDatabase',
