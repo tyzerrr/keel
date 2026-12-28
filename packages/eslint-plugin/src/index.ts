@@ -56,6 +56,7 @@ import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts
 import { requireKeelDatabaseClientInRepositoryRule } from './rules/require-keel-database-client-in-repository.ts';
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
+import { requireQueryKeyFactoryRule } from './rules/require-query-key-factory.ts';
 import { requireReadTransactionForPaginatedReadRule } from './rules/require-read-transaction-for-paginated-read.ts';
 import { requireRelativeImportExtensionRule } from './rules/require-relative-import-extension.ts';
 import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
@@ -134,6 +135,7 @@ export const rules = {
   'no-repeated-empty-count-in-e2e': noRepeatedEmptyCountInE2eRule,
   'no-implicit-partial-search-in-e2e': noImplicitPartialSearchInE2eRule,
   'require-count-before-read-all-in-e2e': requireCountBeforeReadAllInE2eRule,
+  'require-query-key-factory': requireQueryKeyFactoryRule,
 };
 
 const basePlugin = {
@@ -215,6 +217,7 @@ const strictRules = {
   '@keel/no-repeated-empty-count-in-e2e': 'error',
   '@keel/no-implicit-partial-search-in-e2e': 'error',
   '@keel/require-count-before-read-all-in-e2e': 'error',
+  '@keel/require-query-key-factory': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
