@@ -86,7 +86,7 @@
   margin: 0;
   accent-color: var(--keel-primary);
 }
-.keel-checkbox__input--error {
+.keel-checkbox__input--error:not(:focus-visible) {
   outline: 1px solid var(--keel-danger);
   outline-offset: 2px;
 }
@@ -129,6 +129,10 @@
   font-size: 14px;
   color: var(--keel-text);
   cursor: pointer;
+}
+.keel-checkbox__input:disabled + .keel-checkbox__label,
+.keel-radio-group__input:disabled + .keel-radio-group__label {
+  cursor: not-allowed;
 }
 
 .keel-file-input__input {
