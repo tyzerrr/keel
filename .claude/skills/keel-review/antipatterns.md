@@ -53,7 +53,7 @@
 
 | ID | 疑うこと | なぜ壊れるか | ラチェット候補 |
 |---|---|---|---|
-| DOM-01 | テナント分離の迂回（生 `db` の直接利用、`scopedRepo` を通らないクエリ、`where` 条件で `tenantId` を上書き・省略できる API、JOIN 先テーブルの `tenantId` 未検証） | 他テナントのデータを閲覧・改ざんできる重大事故（IDOR）につながる | `@keel/no-raw-db`。`scopedRepo` の型で呼び出し側から `tenantId` を上書き不可にする。テナント越境の自動テスト |
+| DOM-01 | テナント分離の迂回（生 `db` の直接利用、`scopedRepo` を通らないクエリ、`where` 条件で `tenantId` を上書き・省略できる API、JOIN 先テーブルの `tenantId` 未検証） | 他テナントのデータを閲覧・改ざんできる重大事故（IDOR）につながる | `@keel/no-raw-db`（`db(ctx)` リゾルバ呼び出し経由の生メソッド呼び出し、および `apps/api/src/usecase/` での `KeelDatabaseClient` / `KeelDatabaseResolver` / `ScopedRepoDb` / `ScopedRepoTransaction` import・型参照禁止を含む）。`scopedRepo` の型で呼び出し側から `tenantId` を上書き不可にする。テナント越境の自動テスト |
 | DOM-02 | 物理削除（`DELETE`）、または `deletedAt` をフィルタしない読み取り | 論理削除を前提とする監査・復元・整合性が崩れる | `@keel/no-physical-delete`。読み取り時は `scopedRepo` で論理削除済みレコードを常に除外する |
 | DOM-03 | `version` チェックを伴わない更新、`expectedVersion` 引数が省略可能 | 同時編集時に後から保存した内容で静かに上書き（ロストアップデート）される | `update` の型引数で `expectedVersion` を必須化。競合時に `Aborted` を返すテスト |
 | DOM-04 | 金額の生 `number` 演算、四捨五入・切り上げ、浮動小数点数による税率計算、負数・`NaN`・`MAX_SAFE_INTEGER` 超過 | 請求金額や消費税額に 1 円単位の誤差が生じる | `Money` ブランド型と `calcTax` ユーティリティ。新ルール候補：`@keel/no-raw-money-arithmetic`。`fast-check` による Property-Based Test |

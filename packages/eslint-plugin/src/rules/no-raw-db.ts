@@ -37,6 +37,54 @@ const DB_CLIENT_DYNAMIC_SUFFIX_PATTERN = /\/db(?:\/(?:client|index|connection))?
 
 const MAX_DYNAMIC_SOURCE_DEPTH = 5;
 
+const USECASE_FILE_PATTERN = /(?:^|\/)apps\/api\/src\/usecase\/.+\.[cm]?[jt]sx?$/;
+
+const TEST_OR_DECL_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/;
+
+const RUNTIME_SOURCE_PATTERN = /^@keel\/runtime(?:\/|$)/;
+
+const FORBIDDEN_USECASE_DB_EXPORTS: ReadonlySet<string> = new Set([
+  'KeelDatabaseClient',
+  'KeelDatabaseResolver',
+  'ScopedRepoDb',
+  'ScopedRepoTransaction',
+]);
+
+const isUsecaseFile = (normalizedFilename: string): boolean =>
+  USECASE_FILE_PATTERN.test(normalizedFilename) &&
+  !TEST_OR_DECL_FILE_PATTERN.test(normalizedFilename);
+
+const readLeftmostIdentifier = (node: TSESTree.EntityName): TSESTree.Identifier | null => {
+  if (node.type === AST_NODE_TYPES.Identifier) {
+    return node;
+  }
+  if (node.type === AST_NODE_TYPES.TSQualifiedName) {
+    return readLeftmostIdentifier(node.left);
+  }
+  return null;
+};
+
+const readTsImportSource = (node: TSESTree.TSImportType): string | null => {
+  const sourceNode = node.source;
+  if (sourceNode.type === AST_NODE_TYPES.Literal && typeof sourceNode.value === 'string') {
+    return sourceNode.value;
+  }
+  return null;
+};
+
+const readQualifierRightName = (qualifier: TSESTree.EntityName | null): string | null => {
+  if (qualifier === null) {
+    return null;
+  }
+  if (qualifier.type === AST_NODE_TYPES.Identifier) {
+    return qualifier.name;
+  }
+  if (qualifier.type === AST_NODE_TYPES.TSQualifiedName) {
+    return qualifier.right.name;
+  }
+  return null;
+};
+
 const isRawDbDynamicPrefix = (prefix: string): boolean =>
   prefix === DRIZZLE_DYNAMIC_SUBPATH_PREFIX || DRIZZLE_DRIVER_PATTERN.test(prefix);
 
@@ -123,11 +171,41 @@ const matchesAllowPattern = (normalizedFilename: string, pattern: string): boole
   return normalizedFilename === pattern || normalizedFilename.endsWith(`/${pattern}`);
 };
 
-const unwrapChain = (expression: TSESTree.Expression): TSESTree.Expression =>
-  expression.type === AST_NODE_TYPES.ChainExpression ? expression.expression : expression;
+const FUNCTION_INVOKE_METHODS: ReadonlySet<string> = new Set(['call', 'apply', 'bind']);
+
+const isRuntimeNamespaceVariable = (variable: TSESLint.Scope.Variable): boolean =>
+  variable.defs.some(
+    (def) =>
+      def.node.type === AST_NODE_TYPES.ImportNamespaceSpecifier &&
+      def.parent?.type === AST_NODE_TYPES.ImportDeclaration &&
+      RUNTIME_SOURCE_PATTERN.test(def.parent.source.value),
+  );
+
+const unwrapExpression = (expression: TSESTree.Expression): TSESTree.Expression =>
+  expression.type === AST_NODE_TYPES.ChainExpression ||
+  expression.type === AST_NODE_TYPES.TSSatisfiesExpression ||
+  expression.type === AST_NODE_TYPES.TSAsExpression ||
+  expression.type === AST_NODE_TYPES.TSNonNullExpression ||
+  expression.type === AST_NODE_TYPES.TSTypeAssertion
+    ? unwrapExpression(expression.expression)
+    : expression;
+
+const isRawDbCallee = (callee: TSESTree.Expression): boolean => {
+  const unwrapped = unwrapExpression(callee);
+  if (isRawDbObject(unwrapped)) {
+    return true;
+  }
+  if (unwrapped.type === AST_NODE_TYPES.MemberExpression) {
+    const method = readMemberPropertyName(unwrapped);
+    return (
+      method !== null && FUNCTION_INVOKE_METHODS.has(method) && isRawDbObject(unwrapped.object)
+    );
+  }
+  return false;
+};
 
 const isRawDbObject = (rawObject: TSESTree.Expression): boolean => {
-  const object = unwrapChain(rawObject);
+  const object = unwrapExpression(rawObject);
   if (object.type === AST_NODE_TYPES.Identifier) {
     return RAW_DB_IDENTIFIERS.has(object.name);
   }
@@ -135,7 +213,30 @@ const isRawDbObject = (rawObject: TSESTree.Expression): boolean => {
     const propertyName = readMemberPropertyName(object);
     return propertyName !== null && RAW_DB_IDENTIFIERS.has(propertyName);
   }
+  if (
+    object.type === AST_NODE_TYPES.CallExpression &&
+    object.callee.type !== AST_NODE_TYPES.Super
+  ) {
+    return isRawDbCallee(object.callee);
+  }
   return false;
+};
+
+const unwrapParentChain = (
+  node: TSESTree.Node,
+): { readonly node: TSESTree.Node; readonly parent: TSESTree.Node | undefined } => {
+  if (
+    node.parent !== undefined &&
+    (node.parent.type === AST_NODE_TYPES.ChainExpression ||
+      node.parent.type === AST_NODE_TYPES.TSSatisfiesExpression ||
+      node.parent.type === AST_NODE_TYPES.TSAsExpression ||
+      node.parent.type === AST_NODE_TYPES.TSNonNullExpression ||
+      node.parent.type === AST_NODE_TYPES.TSTypeAssertion) &&
+    node.parent.expression === node
+  ) {
+    return unwrapParentChain(node.parent);
+  }
+  return { node, parent: node.parent };
 };
 
 const readPropertyKeyName = (property: TSESTree.Property): string | null => {
@@ -150,7 +251,7 @@ const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral
 
 export const noRawDbRule = createRule<
   [{ readonly allow?: readonly string[] }],
-  'noRawDbImport' | 'noRawDbCall'
+  'noRawDbImport' | 'noRawDbCall' | 'noResolverDbInUsecase'
 >({
   name: 'no-raw-db',
   meta: {
@@ -177,6 +278,8 @@ export const noRawDbRule = createRule<
         '生の db を直接 import / export できません。createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
       noRawDbCall:
         '生の db.{{method}} は直接使用できません。createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
+      noResolverDbInUsecase:
+        'usecase 層では {{name}} を import / 参照できません。トランザクション境界のみを公開する KeelDatabase 型を使用してください。',
     },
   },
   create(context, [options]) {
@@ -186,6 +289,7 @@ export const noRawDbRule = createRule<
       return {};
     }
 
+    const inUsecase = isUsecaseFile(normalizedFilename);
     const aliasVariables = new Set<TSESLint.Scope.Variable>();
 
     const reportImport = (node: TSESTree.Node): void => {
@@ -196,23 +300,41 @@ export const noRawDbRule = createRule<
       context.report({ node, messageId: 'noRawDbCall', data: { method } });
     };
 
+    const reportResolverDb = (node: TSESTree.Node, name: string): void => {
+      context.report({ node, messageId: 'noResolverDbInUsecase', data: { name } });
+    };
+
     const reportAliasReference = (identifier: TSESTree.Node): void => {
-      const parent = identifier.parent;
+      const { node: unwrappedNode, parent } = unwrapParentChain(identifier);
       if (parent === undefined) {
         return;
       }
-      if (parent.type === AST_NODE_TYPES.MemberExpression && parent.object === identifier) {
+      if (parent.type === AST_NODE_TYPES.MemberExpression && parent.object === unwrappedNode) {
         const method = readMemberPropertyName(parent);
         if (method !== null && RAW_DB_METHODS.has(method)) {
           reportCall(parent, method);
+        } else if (method !== null && FUNCTION_INVOKE_METHODS.has(method)) {
+          reportAliasReference(parent);
         }
         return;
       }
-      if (parent.type === AST_NODE_TYPES.VariableDeclarator && parent.init === identifier) {
+      if (parent.type === AST_NODE_TYPES.CallExpression && parent.callee === unwrappedNode) {
+        const { node: callNode, parent: callParent } = unwrapParentChain(parent);
+        if (
+          callParent?.type === AST_NODE_TYPES.VariableDeclarator &&
+          callParent.init === callNode
+        ) {
+          bindPattern(callParent, callParent.id, true);
+          return;
+        }
+        reportAliasReference(parent);
+        return;
+      }
+      if (parent.type === AST_NODE_TYPES.VariableDeclarator && parent.init === unwrappedNode) {
         bindPattern(parent, parent.id, true);
         return;
       }
-      if (parent.type === AST_NODE_TYPES.ExportSpecifier && parent.local === identifier) {
+      if (parent.type === AST_NODE_TYPES.ExportSpecifier && parent.local === unwrappedNode) {
         reportImport(parent);
       }
     };
@@ -277,10 +399,20 @@ export const noRawDbRule = createRule<
 
     return {
       ImportDeclaration(node) {
+        const source = node.source.value;
+        if (inUsecase && RUNTIME_SOURCE_PATTERN.test(source)) {
+          for (const specifier of node.specifiers) {
+            if (specifier.type === AST_NODE_TYPES.ImportSpecifier) {
+              const importedName = readModuleExportName(specifier.imported);
+              if (FORBIDDEN_USECASE_DB_EXPORTS.has(importedName)) {
+                reportResolverDb(specifier, importedName);
+              }
+            }
+          }
+        }
         if (node.importKind === 'type') {
           return;
         }
-        const source = node.source.value;
         for (const specifier of node.specifiers) {
           if (specifier.type === AST_NODE_TYPES.ImportSpecifier) {
             if (specifier.importKind === 'type') {
@@ -311,10 +443,18 @@ export const noRawDbRule = createRule<
         }
       },
       ExportNamedDeclaration(node) {
+        const source = node.source?.value ?? null;
+        if (inUsecase && source !== null && RUNTIME_SOURCE_PATTERN.test(source)) {
+          for (const specifier of node.specifiers) {
+            const localName = readModuleExportName(specifier.local);
+            if (FORBIDDEN_USECASE_DB_EXPORTS.has(localName)) {
+              reportResolverDb(specifier, localName);
+            }
+          }
+        }
         if (node.exportKind === 'type') {
           return;
         }
-        const source = node.source?.value ?? null;
         for (const specifier of node.specifiers) {
           if (specifier.exportKind === 'type') {
             continue;
@@ -329,6 +469,38 @@ export const noRawDbRule = createRule<
           if (exportsRawDb) {
             reportImport(specifier);
           }
+        }
+      },
+      TSQualifiedName(node) {
+        if (!inUsecase) {
+          return;
+        }
+        const leftId = readLeftmostIdentifier(node.left);
+        if (leftId === null) {
+          return;
+        }
+        const variable = ASTUtils.findVariable(context.sourceCode.getScope(node), leftId);
+        if (
+          variable !== null &&
+          isRuntimeNamespaceVariable(variable) &&
+          FORBIDDEN_USECASE_DB_EXPORTS.has(node.right.name)
+        ) {
+          reportResolverDb(node, node.right.name);
+        }
+      },
+      TSImportType(node) {
+        if (!inUsecase) {
+          return;
+        }
+        const source = readTsImportSource(node);
+        const qualifierName = readQualifierRightName(node.qualifier);
+        if (
+          source !== null &&
+          RUNTIME_SOURCE_PATTERN.test(source) &&
+          qualifierName !== null &&
+          FORBIDDEN_USECASE_DB_EXPORTS.has(qualifierName)
+        ) {
+          reportResolverDb(node, qualifierName);
         }
       },
       ExportAllDeclaration(node) {
