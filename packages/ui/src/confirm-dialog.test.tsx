@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import type { ConfirmDialogProps } from './confirm-dialog.type.ts';
+import { Modal } from './modal.tsx';
 
 afterEach(cleanup);
 
@@ -138,6 +139,49 @@ describe('ConfirmDialog', () => {
     await user.keyboard('{Escape}');
 
     expect(handleConfirm).not.toHaveBeenCalled();
+    expect(handleCancel).not.toHaveBeenCalled();
+  });
+
+  it('開いている Modal に loading の ConfirmDialog を重ねたとき Escape で背面の onClose も onCancel も呼ばれない', async () => {
+    const user = userEvent.setup();
+    const rearClose = vi.fn();
+    const handleCancel = vi.fn();
+    const { rerender } = render(
+      <>
+        <Modal testId="invoice.detail-modal" open title="請求書詳細" onClose={rearClose}>
+          <p>詳細</p>
+        </Modal>
+        <ConfirmDialog
+          testId="invoice.delete-confirm"
+          open={false}
+          title="請求書を削除"
+          description="削除中です"
+          loading
+          onConfirm={vi.fn()}
+          onCancel={handleCancel}
+        />
+      </>,
+    );
+
+    rerender(
+      <>
+        <Modal testId="invoice.detail-modal" open title="請求書詳細" onClose={rearClose}>
+          <p>詳細</p>
+        </Modal>
+        <ConfirmDialog
+          testId="invoice.delete-confirm"
+          open
+          title="請求書を削除"
+          description="削除中です"
+          loading
+          onConfirm={vi.fn()}
+          onCancel={handleCancel}
+        />
+      </>,
+    );
+
+    await user.keyboard('{Escape}');
+    expect(rearClose).not.toHaveBeenCalled();
     expect(handleCancel).not.toHaveBeenCalled();
   });
 
