@@ -5,6 +5,7 @@ import {
   QaHttpStatusSchema,
   QaTestCategorySchema,
   QaTestIdSchema,
+  QaUnreadableObservationSchema,
 } from './qa.type.ts';
 
 export {

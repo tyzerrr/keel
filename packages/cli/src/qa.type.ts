@@ -497,12 +497,16 @@ export const QaMismatchedObligationSchema = z
 
 export type QaMismatchedObligation = z.infer<typeof QaMismatchedObligationSchema>;
 
+const qaCoverageReportFields = {
+  total: QaCountSchema,
+  covered: z.array(QaCoveredObligationSchema).readonly(),
+  mismatched: z.array(QaMismatchedObligationSchema).readonly(),
+  untested: z.array(QaObligationSchema).readonly(),
+};
+
 export const QaCoverageReportSchema = z
   .object({
-    total: QaCountSchema,
-    covered: z.array(QaCoveredObligationSchema).readonly(),
-    mismatched: z.array(QaMismatchedObligationSchema).readonly(),
-    untested: z.array(QaObligationSchema).readonly(),
+    ...qaCoverageReportFields,
   })
   .strict()
   .readonly();
@@ -516,22 +520,27 @@ export const QaCoverageUnavailableReasonSchema = z.enum([
 
 export type QaCoverageUnavailableReason = z.infer<typeof QaCoverageUnavailableReasonSchema>;
 
+export const QaCoverageUnavailableMessageSchema = z
+  .string()
+  .min(1)
+  .brand<'QaCoverageUnavailableMessage'>();
+
+export type QaCoverageUnavailableMessage = z.infer<typeof QaCoverageUnavailableMessageSchema>;
+
 export const QaRunCoverageSchema = z
   .discriminatedUnion('status', [
     z
       .object({
         status: z.literal('evaluated'),
-        total: QaCountSchema,
-        covered: z.array(QaCoveredObligationSchema).readonly(),
-        mismatched: z.array(QaMismatchedObligationSchema).readonly(),
-        untested: z.array(QaObligationSchema).readonly(),
+        ...qaCoverageReportFields,
+        unreadable: z.array(QaUnreadableObservationSchema).readonly(),
       })
       .strict(),
     z
       .object({
         status: z.literal('unavailable'),
         reason: QaCoverageUnavailableReasonSchema,
-        message: z.string().min(1),
+        message: QaCoverageUnavailableMessageSchema,
       })
       .strict(),
   ])

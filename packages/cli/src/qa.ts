@@ -29,6 +29,8 @@ import {
   KeelE2ePackageManifestSchema,
   type ProcessId,
   ProcessIdSchema,
+  type QaCoverageUnavailableMessage,
+  QaCoverageUnavailableMessageSchema,
   type QaDaemonHandle,
   type QaDaemonParams,
   type QaExtractFeatureMap,
@@ -109,7 +111,9 @@ const EMPTY_TESTS: QaTestsReport = {
 const TESTS_NOT_RUN_COVERAGE: QaRunCoverage = {
   status: 'unavailable',
   reason: 'tests_not_run',
-  message: 'TEST フェーズを実行しなかったため権限マトリクスの網羅を評価できませんでした',
+  message: QaCoverageUnavailableMessageSchema.parse(
+    'TEST の Playwright レポートが無いため権限マトリクスの網羅を評価できませんでした',
+  ),
 };
 
 const newExitCode = (code: number): ExitCode => ExitCodeSchema.parse(Math.max(0, Math.trunc(code)));
@@ -269,9 +273,13 @@ const resolveQaDeps = (deps: QaRunDeps) => ({
   extractFeatureMap: deps.extractFeatureMap ?? extractFeatureMap,
 });
 
-const describeFeatureMapError = (error: InvalidArgumentError | InternalError): string => {
+const newCoverageUnavailableMessage = (
+  error: InvalidArgumentError | InternalError,
+): QaCoverageUnavailableMessage => {
   const detail = error.kind === 'Internal' ? describeCause(error.cause) : error.message;
-  return detail.length > 0 ? detail : 'Feature Map の抽出に失敗しました';
+  return QaCoverageUnavailableMessageSchema.parse(
+    detail.length > 0 ? detail : 'Feature Map の抽出に失敗しました',
+  );
 };
 
 const evaluateRunCoverage = (params: {
@@ -285,17 +293,22 @@ const evaluateRunCoverage = (params: {
   const cwd = params.cwd;
   const report = params.testReport;
   return params.extractFeatureMap(cwd).match(
-    (featureMap): QaRunCoverage => ({
-      status: 'evaluated',
-      ...evaluateQaCoverage({
-        obligations: newQaObligations(featureMap),
-        observations: extractQaObservedCalls({ report, cwd }),
-      }),
-    }),
+    (featureMap): QaRunCoverage => {
+      const { calls, unreadable } = extractQaObservedCalls({ report, cwd });
+      return {
+        status: 'evaluated',
+        ...evaluateQaCoverage({
+          endpoints: featureMap.allApis,
+          obligations: newQaObligations(featureMap),
+          observations: calls,
+        }),
+        unreadable,
+      };
+    },
     (error): QaRunCoverage => ({
       status: 'unavailable',
       reason: 'featuremap_unavailable',
-      message: describeFeatureMapError(error),
+      message: newCoverageUnavailableMessage(error),
     }),
   );
 };

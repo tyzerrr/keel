@@ -1144,6 +1144,7 @@ describe('runQa の coverage（権限マトリクス網羅）', () => {
           expect: { status: 404, code: 'NOT_FOUND' },
         },
       ],
+      unreadable: [],
     });
     expect(savedReport.coverage).toEqual(report.coverage);
     expect('coverage' in savedTests).toBe(false);
@@ -1197,6 +1198,132 @@ describe('runQa の coverage（権限マトリクス網羅）', () => {
     expect(report.coverage.status === 'evaluated' ? report.coverage.untested : []).toHaveLength(3);
   });
 
+  it('TEST が失敗した実行でも coverage を評価し、終了コードは TEST の失敗のままにする', async () => {
+    const tDeny = '[QA-clients.detail-R02][B2B:error-order-401-403-400-404] 閲覧者は更新できない';
+    const world = createWorld({
+      extractFeatureMap: () => ok(sampleFeatureMap),
+      listTests: [{ title: tDeny }],
+      runTests: [
+        {
+          title: tDeny,
+          status: 'unexpected',
+          results: [
+            {
+              ...failed,
+              attachments: [
+                encodeObservationAttachment([
+                  {
+                    method: 'PATCH',
+                    path: '/api/clients/c-1',
+                    status: 200,
+                    via: 'apiRequest',
+                    actor: { tenant: 'tenant-a', role: 'viewer' },
+                    declared: false,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const report = await run(world);
+
+    expect(report).toMatchObject({ ok: false, exitCode: 1, category: 'check_failed' });
+    expect(report.coverage).toMatchObject({
+      status: 'evaluated',
+      total: 4,
+      covered: [],
+      mismatched: [
+        {
+          obligation: { id: 'role_deny:PATCH /api/clients/{id}:viewer' },
+          observed: [{ status: 200, testId: 'QA-clients.detail-R02' }],
+        },
+      ],
+      unreadable: [],
+    });
+  });
+
+  it('読めない観測添付は coverage.unreadable に理由付きで記録し、公開 API は保護対象に誤照合しない', async () => {
+    const tBroken = '[QA-clients.detail-R01][SPEC:"管理者は更新できる"] 管理者は更新できる';
+    const tPublic = '[QA-clients.detail-H01][SPEC:"公開サマリが見られる"] 公開サマリが見られる';
+    const featureMapWithPublic = FeatureMapSchema.parse({
+      ...sampleFeatureMap,
+      allApis: [
+        ...sampleFeatureMap.allApis,
+        {
+          method: 'PATCH',
+          path: '/api/clients/summary',
+          roles: [],
+          feature: 'clients',
+        },
+      ],
+    });
+    const world = createWorld({
+      extractFeatureMap: () => ok(featureMapWithPublic),
+      listTests: [{ title: tBroken }, { title: tPublic }],
+      runTests: [
+        {
+          title: tBroken,
+          status: 'expected',
+          results: [
+            {
+              status: 'passed',
+              errors: [],
+              attachments: [
+                {
+                  name: 'keel-api-observations',
+                  contentType: 'application/json',
+                  body: Buffer.from('{broken-json', 'utf8').toString('base64'),
+                },
+              ],
+            },
+          ],
+        },
+        {
+          title: tPublic,
+          status: 'expected',
+          results: [
+            {
+              status: 'passed',
+              errors: [],
+              attachments: [
+                encodeObservationAttachment([
+                  {
+                    method: 'PATCH',
+                    path: '/api/clients/summary',
+                    status: 200,
+                    via: 'apiRequest',
+                    actor: { tenant: 'tenant-a', role: 'admin' },
+                    declared: false,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const report = await run(world);
+
+    expect(report).toMatchObject({ ok: true, exitCode: 0, category: 'ok' });
+    expect(report.coverage).toMatchObject({
+      status: 'evaluated',
+      total: 4,
+      covered: [],
+      mismatched: [],
+      unreadable: [
+        {
+          caseKey: `e2e/qa/invoice.qa.spec.ts:10:${tBroken}`,
+          testId: 'QA-clients.detail-R01',
+          reason: 'invalid_json',
+        },
+      ],
+    });
+  });
+
   it('TEST まで進まなかった実行は coverage を unavailable (tests_not_run) にする', async () => {
     const world = createWorld({
       extractFeatureMap: () => ok(sampleFeatureMap),
@@ -1206,9 +1333,30 @@ describe('runQa の coverage（権限マトリクス網羅）', () => {
     const report = await run(world);
 
     expect(report.exitCode).toBe(4);
-    expect(report.coverage).toMatchObject({
+    expect(report.coverage).toEqual({
       status: 'unavailable',
       reason: 'tests_not_run',
+      message: 'TEST の Playwright レポートが無いため権限マトリクスの網羅を評価できませんでした',
+    });
+  });
+
+  it('TEST の Playwright JSON が読めなかった場合も実態に合う unavailable message を返す', async () => {
+    const world = createWorld({
+      extractFeatureMap: () => ok(sampleFeatureMap),
+      steps: { 'playwright-test': { exitCode: 1, stdout: '{not-json' } },
+    });
+
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      error: { phase: 'TEST', code: 'playwright_report_invalid' },
+    });
+    expect(report.coverage).toEqual({
+      status: 'unavailable',
+      reason: 'tests_not_run',
+      message: 'TEST の Playwright レポートが無いため権限マトリクスの網羅を評価できませんでした',
     });
   });
 
