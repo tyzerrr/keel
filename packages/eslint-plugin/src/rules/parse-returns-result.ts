@@ -1,8 +1,20 @@
-import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { createRule } from '../create-rule.ts';
+import { climbWrappers } from '../expression.ts';
+import { isTestFile } from '../file-target.ts';
+import { readInvocation } from '../invocation.ts';
+import {
+  reachesOrigin,
+  readModuleExport,
+  readTypeModulePath,
+  traceBindingTarget,
+  traceOrigins,
+} from '../origin.ts';
+import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
 
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/;
+const TRACE_OPTIONS: TraceOptions = { mutable: true };
+
+const TYPESCRIPT_FILE_PATTERN = /\.(?:tsx?|[cm]ts)$/;
 
 const PARSE_NAME_PATTERN = /^parse[A-Z]/;
 
@@ -10,7 +22,10 @@ const NEW_NAME_PATTERN = /^new[A-Z]/;
 
 const NEVERTHROW_MODULE = 'neverthrow';
 
-const RESULT_TYPE_NAMES: ReadonlySet<string> = new Set(['Result', 'ResultAsync']);
+const RESULT_TYPE_NAMES: ReadonlySet<string | null | undefined> = new Set([
+  'Result',
+  'ResultAsync',
+]);
 
 const RESULT_FACTORY_NAMES: ReadonlySet<string> = new Set([
   'ok',
@@ -22,13 +37,6 @@ const RESULT_FACTORY_NAMES: ReadonlySet<string> = new Set([
 
 const KEEL_RUNTIME_MODULE = '@keel/runtime';
 
-const NO_FACTORY_NAMES: ReadonlySet<string> = new Set();
-
-const MODULE_FACTORY_NAMES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  [NEVERTHROW_MODULE, new Set(['ok', 'err', 'okAsync', 'errAsync'])],
-  [KEEL_RUNTIME_MODULE, new Set(['validateZodSchema'])],
-]);
-
 const RESULT_STATIC_FACTORIES: ReadonlySet<string> = new Set([
   'Result.fromThrowable',
   'ResultAsync.fromPromise',
@@ -36,7 +44,12 @@ const RESULT_STATIC_FACTORIES: ReadonlySet<string> = new Set([
   'ResultAsync.fromThrowable',
 ]);
 
-const RESULT_CHAIN_METHODS: ReadonlySet<string> = new Set([
+const MODULE_FACTORY_NAMES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [NEVERTHROW_MODULE, new Set(['ok', 'err', 'okAsync', 'errAsync', ...RESULT_STATIC_FACTORIES])],
+  [KEEL_RUNTIME_MODULE, new Set(['validateZodSchema'])],
+]);
+
+const RESULT_CHAIN_METHODS: ReadonlySet<string | null | undefined> = new Set([
   'map',
   'mapErr',
   'andThen',
@@ -48,203 +61,106 @@ const RESULT_CHAIN_METHODS: ReadonlySet<string> = new Set([
   'andThrough',
 ]);
 
-const MAX_ALIAS_DEPTH = 5;
-
-const readImportSource = (definition: TSESLint.Scope.Definition): string | null =>
-  definition.parent?.type === AST_NODE_TYPES.ImportDeclaration
-    ? definition.parent.source.value
-    : null;
-
-const isNeverthrowResultImport = (definition: TSESLint.Scope.Definition): boolean => {
-  const node = definition.node;
-  if (node.type !== AST_NODE_TYPES.ImportSpecifier) {
-    return false;
-  }
-  const importedName =
-    node.imported.type === AST_NODE_TYPES.Identifier ? node.imported.name : node.imported.value;
-  return readImportSource(definition) === NEVERTHROW_MODULE && RESULT_TYPE_NAMES.has(importedName);
-};
-
-const isNeverthrowNamespaceImport = (definition: TSESLint.Scope.Definition): boolean =>
-  (definition.node.type === AST_NODE_TYPES.ImportNamespaceSpecifier ||
-    definition.node.type === AST_NODE_TYPES.ImportDefaultSpecifier) &&
-  readImportSource(definition) === NEVERTHROW_MODULE;
-
 const isNeverthrowResultType = (
   typeNode: TSESTree.TypeNode,
-  scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean => {
   if (typeNode.type !== AST_NODE_TYPES.TSTypeReference) {
     return false;
   }
-  const typeName = typeNode.typeName;
-  if (typeName.type === AST_NODE_TYPES.Identifier) {
-    const definitions = ASTUtils.findVariable(scope, typeName)?.defs ?? [];
-    if (definitions.length === 0) {
-      return RESULT_TYPE_NAMES.has(typeName.name);
-    }
-    return definitions.every(isNeverthrowResultImport);
-  }
+  const { typeName } = typeNode;
   if (
-    typeName.type !== AST_NODE_TYPES.TSQualifiedName ||
-    !RESULT_TYPE_NAMES.has(typeName.right.name) ||
-    typeName.left.type !== AST_NODE_TYPES.Identifier
+    typeName.type === AST_NODE_TYPES.Identifier &&
+    (ASTUtils.findVariable(sourceCode.getScope(typeName), typeName)?.defs ?? []).length === 0
   ) {
-    return false;
+    return RESULT_TYPE_NAMES.has(typeName.name);
   }
-  const namespaceDefinitions = ASTUtils.findVariable(scope, typeName.left)?.defs ?? [];
-  return namespaceDefinitions.length > 0 && namespaceDefinitions.every(isNeverthrowNamespaceImport);
+  const modulePath = readTypeModulePath(typeName, sourceCode);
+  return (
+    modulePath?.source === NEVERTHROW_MODULE &&
+    modulePath.path.length === 1 &&
+    RESULT_TYPE_NAMES.has(modulePath.path[0])
+  );
 };
 
 const referencesResultType = (
   typeNode: TSESTree.TypeNode,
-  scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean => {
   if (
     typeNode.type === AST_NODE_TYPES.TSUnionType ||
     typeNode.type === AST_NODE_TYPES.TSIntersectionType
   ) {
-    return typeNode.types.some((member) => referencesResultType(member, scope));
+    return typeNode.types.some((member) => referencesResultType(member, sourceCode));
   }
   if (
     typeNode.type === AST_NODE_TYPES.TSTypeReference &&
     typeNode.typeName.type === AST_NODE_TYPES.Identifier &&
     typeNode.typeName.name === 'Promise' &&
-    (ASTUtils.findVariable(scope, typeNode.typeName)?.defs.length ?? 0) === 0
+    (ASTUtils.findVariable(sourceCode.getScope(typeNode), typeNode.typeName)?.defs.length ?? 0) ===
+      0
   ) {
     return (typeNode.typeArguments?.params ?? []).some((param) =>
-      referencesResultType(param, scope),
+      referencesResultType(param, sourceCode),
     );
   }
-  return isNeverthrowResultType(typeNode, scope);
+  return isNeverthrowResultType(typeNode, sourceCode);
 };
 
-const readFactoryNames = (source: string | null): ReadonlySet<string> =>
-  MODULE_FACTORY_NAMES.get(source ?? '') ?? NO_FACTORY_NAMES;
-
-const readRequireSource = (node: TSESTree.Expression | null): string | null =>
-  node?.type === AST_NODE_TYPES.CallExpression &&
-  node.callee.type === AST_NODE_TYPES.Identifier &&
-  node.callee.name === 'require' &&
-  node.arguments.length === 1
-    ? readStaticString(node.arguments[0])
-    : null;
-
-const readPatternKeyName = (property: TSESTree.Property): string | null =>
-  !property.computed && property.key.type === AST_NODE_TYPES.Identifier
-    ? property.key.name
-    : readStaticString(property.key);
-
-const isFactoryDefinition = (definition: TSESLint.Scope.Definition, localName: string): boolean => {
-  const node = definition.node;
-  if (node.type === AST_NODE_TYPES.ImportSpecifier) {
-    const importedName =
-      node.imported.type === AST_NODE_TYPES.Identifier ? node.imported.name : node.imported.value;
-    return readFactoryNames(readImportSource(definition)).has(importedName);
-  }
-  if (
-    node.type !== AST_NODE_TYPES.VariableDeclarator ||
-    node.id.type !== AST_NODE_TYPES.ObjectPattern
-  ) {
+const isModuleFactory = (origin: ValueOrigin): boolean => {
+  const moduleExport = readModuleExport(origin);
+  if (moduleExport === null) {
     return false;
   }
-  const factoryNames = readFactoryNames(readRequireSource(node.init));
-  return node.id.properties.some((property) => {
-    if (property.type !== AST_NODE_TYPES.Property) {
-      return false;
-    }
-    const value =
-      property.value.type === AST_NODE_TYPES.AssignmentPattern
-        ? property.value.left
-        : property.value;
-    return (
-      value.type === AST_NODE_TYPES.Identifier &&
-      value.name === localName &&
-      factoryNames.has(readPatternKeyName(property) ?? '')
-    );
-  });
+  const path = [moduleExport.name, ...moduleExport.path];
+  const exported = path[0] === 'default' ? path.slice(1) : path;
+  return MODULE_FACTORY_NAMES.get(moduleExport.source)?.has(exported.join('.')) === true;
 };
 
-const readNamespaceSource = (definition: TSESLint.Scope.Definition): string | null => {
-  const node = definition.node;
-  if (
-    node.type === AST_NODE_TYPES.ImportNamespaceSpecifier ||
-    node.type === AST_NODE_TYPES.ImportDefaultSpecifier
-  ) {
-    return readImportSource(definition);
-  }
-  return node.type === AST_NODE_TYPES.VariableDeclarator &&
-    node.id.type === AST_NODE_TYPES.Identifier
-    ? readRequireSource(node.init)
-    : null;
-};
-
-const isFactoryCallee = (callee: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
-  if (callee.type === AST_NODE_TYPES.Identifier) {
-    const definitions = ASTUtils.findVariable(scope, callee)?.defs ?? [];
-    return definitions.length === 0
-      ? RESULT_FACTORY_NAMES.has(callee.name)
-      : definitions.some((definition) => isFactoryDefinition(definition, callee.name));
-  }
-  if (
-    callee.type !== AST_NODE_TYPES.MemberExpression ||
-    callee.object.type !== AST_NODE_TYPES.Identifier
-  ) {
-    return false;
-  }
-  const propertyName = readMemberPropertyName(callee) ?? '';
-  const namespaceDefinitions = ASTUtils.findVariable(scope, callee.object)?.defs ?? [];
-  return namespaceDefinitions.some((definition) =>
-    readFactoryNames(readNamespaceSource(definition)).has(propertyName),
-  );
-};
-
-const readStaticCalleeName = (callee: TSESTree.MemberExpression): string | null => {
-  const propertyName = readMemberPropertyName(callee);
-  return callee.object.type === AST_NODE_TYPES.Identifier && propertyName !== null
-    ? `${callee.object.name}.${propertyName}`
-    : null;
-};
-
-const unwrapExpression = (node: TSESTree.Node): TSESTree.Node =>
-  node.type === AST_NODE_TYPES.ChainExpression ||
-  node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-  node.type === AST_NODE_TYPES.TSNonNullExpression
-    ? unwrapExpression(node.expression)
-    : node;
-
-const isResultFactoryCall = (
-  node: TSESTree.Node,
+const isFactoryOrigin = (
+  origin: ValueOrigin,
   sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean => {
-  const target = unwrapExpression(node);
-  if (target.type === AST_NODE_TYPES.ConditionalExpression) {
-    return (
-      isResultFactoryCall(target.consequent, sourceCode) ||
-      isResultFactoryCall(target.alternate, sourceCode)
-    );
+  const { node, path } = origin;
+  if (node.type !== AST_NODE_TYPES.Identifier) {
+    return isModuleFactory(origin);
   }
-  if (target.type !== AST_NODE_TYPES.CallExpression) {
-    return false;
+  if (path.length > 0) {
+    return RESULT_STATIC_FACTORIES.has([node.name, ...path].join('.'));
   }
-  const callee = unwrapExpression(target.callee);
-  if (callee.type === AST_NODE_TYPES.CallExpression) {
-    return isResultFactoryCall(callee, sourceCode);
-  }
-  if (isFactoryCallee(callee, sourceCode.getScope(target))) {
-    return true;
-  }
-  if (callee.type !== AST_NODE_TYPES.MemberExpression) {
-    return false;
-  }
-  if (RESULT_STATIC_FACTORIES.has(readStaticCalleeName(callee) ?? '')) {
-    return true;
-  }
-  return (
-    RESULT_CHAIN_METHODS.has(readMemberPropertyName(callee) ?? '') &&
-    isResultFactoryCall(callee.object, sourceCode)
-  );
+  const definitions = ASTUtils.findVariable(sourceCode.getScope(node), node)?.defs ?? [];
+  return definitions.length === 0 && RESULT_FACTORY_NAMES.has(node.name);
 };
+
+const readCallOrigins = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): readonly ValueOrigin[] => {
+  const invocation = node.type === AST_NODE_TYPES.CallExpression ? readInvocation(node) : null;
+  return invocation === null || invocation.kind === 'bind'
+    ? []
+    : traceOrigins(invocation.callee, sourceCode, TRACE_OPTIONS);
+};
+
+const returnsFactoryResult = (
+  result: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  reachesOrigin(
+    traceOrigins(result, sourceCode, TRACE_OPTIONS),
+    ({ node, path }) =>
+      path.length === 0 &&
+      readCallOrigins(node, sourceCode).some((origin) => isFactoryOrigin(origin, sourceCode)),
+    (node) =>
+      readCallOrigins(node, sourceCode).flatMap((origin) => {
+        if (origin.path.length === 0) {
+          return [origin];
+        }
+        return RESULT_CHAIN_METHODS.has(origin.path.at(-1))
+          ? [{ node: origin.node, path: origin.path.slice(0, -1) }]
+          : [];
+      }),
+  );
 
 const collectReturnArguments = (
   statement: TSESTree.Statement | null | undefined,
@@ -311,12 +227,41 @@ const readDeclaredReturnType = (
   if (fn.returnType) {
     return fn.returnType.typeAnnotation;
   }
-  const holder = fn.parent?.type === AST_NODE_TYPES.TSSatisfiesExpression ? fn.parent : fn;
+  const holder = climbWrappers(fn, { branches: true });
   const declarator = holder.parent;
   if (declarator?.type !== AST_NODE_TYPES.VariableDeclarator || declarator.init !== holder) {
     return null;
   }
   return readDeclaratorReturnType(declarator);
+};
+
+const findAnnotatedDeclarator = (
+  { node, path }: ValueOrigin,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): TSESTree.VariableDeclarator | null => {
+  if (path.length > 0 || node.type !== AST_NODE_TYPES.Identifier) {
+    return null;
+  }
+  const definitions = ASTUtils.findVariable(sourceCode.getScope(node), node)?.defs ?? [];
+  const declarators = definitions.flatMap((definition) =>
+    definition.node.type === AST_NODE_TYPES.VariableDeclarator &&
+    readDeclaratorReturnType(definition.node) !== null
+      ? [definition.node]
+      : [],
+  );
+  return declarators[0] ?? null;
+};
+
+const findDeclaredFunction = (
+  identifier: TSESTree.Identifier,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): TSESTree.Node | null => {
+  const definitions =
+    ASTUtils.findVariable(sourceCode.getScope(identifier), identifier)?.defs ?? [];
+  return (
+    definitions.find((definition) => definition.type === TSESLint.Scope.DefinitionType.FunctionName)
+      ?.node ?? null
+  );
 };
 
 export const parseReturnsResultRule = createRule<
@@ -352,129 +297,87 @@ export const parseReturnsResultRule = createRule<
     },
   },
   create(context, [options]) {
-    if (TEST_FILE_PATTERN.test(normalizeFilename(context.filename))) {
+    if (isTestFile(context.filename) && TYPESCRIPT_FILE_PATTERN.test(context.filename)) {
       return {};
     }
+    const { sourceCode } = context;
 
     const allowedNames: ReadonlySet<string> = new Set(options.allow ?? []);
 
-    const resolveFunction = (
-      node: TSESTree.Node | null | undefined,
-      depth: number,
-    ):
-      | TSESTree.ArrowFunctionExpression
-      | TSESTree.FunctionExpression
-      | TSESTree.FunctionDeclaration
-      | TSESTree.TSDeclareFunction
-      | null => {
-      if (!node) {
-        return null;
+    const readViolation = (
+      name: string,
+      returnType: TSESTree.TypeNode | null,
+      results: readonly TSESTree.Node[],
+    ): 'parseMustReturnResult' | 'newMustNotReturnResult' | null => {
+      if (PARSE_NAME_PATTERN.test(name)) {
+        return returnType === null || !isNeverthrowResultType(returnType, sourceCode)
+          ? 'parseMustReturnResult'
+          : null;
       }
+      const returnsResult =
+        returnType === null
+          ? results.some((result) => returnsFactoryResult(result, sourceCode))
+          : referencesResultType(returnType, sourceCode);
+      return NEW_NAME_PATTERN.test(name) && returnsResult ? 'newMustNotReturnResult' : null;
+    };
+
+    const readNodeViolation = (
+      name: string,
+      node: TSESTree.Node,
+    ): ReturnType<typeof readViolation> => {
       if (
         node.type === AST_NODE_TYPES.ArrowFunctionExpression ||
         node.type === AST_NODE_TYPES.FunctionExpression ||
         node.type === AST_NODE_TYPES.FunctionDeclaration ||
         node.type === AST_NODE_TYPES.TSDeclareFunction
       ) {
-        return node;
+        return readViolation(name, readDeclaredReturnType(node), readFunctionResults(node));
       }
-      if (node.type === AST_NODE_TYPES.TSSatisfiesExpression) {
-        return resolveFunction(node.expression, depth);
-      }
-      if (node.type !== AST_NODE_TYPES.Identifier || depth >= MAX_ALIAS_DEPTH) {
-        return null;
-      }
-      const variable = ASTUtils.findVariable(context.sourceCode.getScope(node), node);
-      for (const definition of variable?.defs ?? []) {
-        const resolved =
-          definition.node.type === AST_NODE_TYPES.VariableDeclarator
-            ? resolveFunction(definition.node.init, depth + 1)
-            : resolveFunction(definition.node, depth + 1);
-        if (resolved !== null) {
-          return resolved;
-        }
-      }
-      return null;
+      return node.type === AST_NODE_TYPES.VariableDeclarator
+        ? readViolation(name, readDeclaratorReturnType(node), [])
+        : null;
     };
 
-    const checkReturn = (
+    const listExportedNodes = (identifier: TSESTree.Identifier): readonly TSESTree.Node[] => {
+      const origins = traceOrigins(identifier, sourceCode, TRACE_OPTIONS);
+      const annotated = origins.flatMap((origin) => {
+        const declarator = findAnnotatedDeclarator(origin, sourceCode);
+        return declarator === null ? [] : [declarator];
+      });
+      const declaredAsResult = annotated.filter((declarator) => {
+        const returnType = readDeclaratorReturnType(declarator);
+        return returnType !== null && isNeverthrowResultType(returnType, sourceCode);
+      });
+      const hiddenByAnnotation = new Set(
+        declaredAsResult.flatMap(({ id }) =>
+          traceBindingTarget(id, sourceCode, TRACE_OPTIONS).map(({ node }) => node),
+        ),
+      );
+      const functions = origins.flatMap(({ node, path }) => {
+        if (path.length > 0 || hiddenByAnnotation.has(node)) {
+          return [];
+        }
+        const declared =
+          node.type === AST_NODE_TYPES.Identifier ? findDeclaredFunction(node, sourceCode) : node;
+        return declared === null ? [] : [declared];
+      });
+      return [...annotated, ...functions];
+    };
+
+    const checkExport = (
       name: string,
-      returnType: TSESTree.TypeNode | null,
-      results: readonly TSESTree.Node[],
-      scope: TSESLint.Scope.Scope,
+      nodes: readonly TSESTree.Node[],
       reportNode: TSESTree.Node,
     ): void => {
       if (allowedNames.has(name)) {
         return;
       }
-      if (PARSE_NAME_PATTERN.test(name)) {
-        if (returnType === null || !isNeverthrowResultType(returnType, scope)) {
-          context.report({ node: reportNode, messageId: 'parseMustReturnResult', data: { name } });
-        }
-        return;
+      const messageId = nodes
+        .map((node) => readNodeViolation(name, node))
+        .find((violation) => violation !== null);
+      if (messageId) {
+        context.report({ node: reportNode, messageId, data: { name } });
       }
-      if (!NEW_NAME_PATTERN.test(name)) {
-        return;
-      }
-      const returnsResult =
-        returnType === null
-          ? results.some((result) => isResultFactoryCall(result, context.sourceCode))
-          : referencesResultType(returnType, scope);
-      if (returnsResult) {
-        context.report({ node: reportNode, messageId: 'newMustNotReturnResult', data: { name } });
-      }
-    };
-
-    const checkFunction = (
-      name: string,
-      fn:
-        | TSESTree.ArrowFunctionExpression
-        | TSESTree.FunctionExpression
-        | TSESTree.FunctionDeclaration
-        | TSESTree.TSDeclareFunction
-        | null,
-      reportNode: TSESTree.Node,
-    ): void => {
-      if (fn === null) {
-        return;
-      }
-      checkReturn(
-        name,
-        readDeclaredReturnType(fn),
-        readFunctionResults(fn),
-        context.sourceCode.getScope(fn),
-        reportNode,
-      );
-    };
-
-    const checkDeclarator = (
-      name: string,
-      declarator: TSESTree.VariableDeclarator,
-      reportNode: TSESTree.Node,
-    ): void => {
-      const annotatedReturnType = readDeclaratorReturnType(declarator);
-      if (annotatedReturnType === null) {
-        checkFunction(name, resolveFunction(declarator.init, 0), reportNode);
-        return;
-      }
-      checkReturn(
-        name,
-        annotatedReturnType,
-        [],
-        context.sourceCode.getScope(declarator),
-        reportNode,
-      );
-    };
-
-    const readLocalDeclarator = (
-      local: TSESTree.Identifier,
-    ): TSESTree.VariableDeclarator | null => {
-      const definitions =
-        ASTUtils.findVariable(context.sourceCode.getScope(local), local)?.defs ?? [];
-      const [declarator] = definitions.flatMap((definition) =>
-        definition.node.type === AST_NODE_TYPES.VariableDeclarator ? [definition.node] : [],
-      );
-      return declarator ?? null;
     };
 
     return {
@@ -488,12 +391,12 @@ export const parseReturnsResultRule = createRule<
             declaration?.type === AST_NODE_TYPES.TSDeclareFunction) &&
           declaration.id
         ) {
-          checkFunction(declaration.id.name, declaration, declaration.id);
+          checkExport(declaration.id.name, [declaration], declaration.id);
         }
         if (declaration?.type === AST_NODE_TYPES.VariableDeclaration) {
           for (const declarator of declaration.declarations) {
             if (declarator.id.type === AST_NODE_TYPES.Identifier) {
-              checkDeclarator(declarator.id.name, declarator, declarator.id);
+              checkExport(declarator.id.name, listExportedNodes(declarator.id), declarator.id);
             }
           }
         }
@@ -508,16 +411,11 @@ export const parseReturnsResultRule = createRule<
           ) {
             continue;
           }
-          const localDeclarator = readLocalDeclarator(specifier.local);
-          if (localDeclarator === null) {
-            checkFunction(
-              specifier.exported.name,
-              resolveFunction(specifier.local, 0),
-              specifier.exported,
-            );
-          } else {
-            checkDeclarator(specifier.exported.name, localDeclarator, specifier.exported);
-          }
+          checkExport(
+            specifier.exported.name,
+            listExportedNodes(specifier.local),
+            specifier.exported,
+          );
         }
       },
     };
