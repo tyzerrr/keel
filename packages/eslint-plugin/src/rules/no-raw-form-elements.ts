@@ -1,14 +1,37 @@
-import { ASTUtils, AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
+import {
+  normalizeFilename,
+  readMemberPropertyName,
+  readPropertyKeyName,
+  readStaticString,
+} from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-import type { ScopeVariable } from './no-raw-form-elements.type.ts';
+import type {
+  InputTypeResolution,
+  RawFormElementReplacement,
+  RawInputReplacement,
+  ScopeVariable,
+} from './no-raw-form-elements.type.ts';
 
-const ELEMENT_REPLACEMENTS: ReadonlyMap<string, string> = new Map([
+const ELEMENT_REPLACEMENTS: ReadonlyMap<string, RawFormElementReplacement> = new Map([
   ['button', 'Button'],
   ['input', 'TextField'],
   ['select', 'Select'],
   ['textarea', 'TextArea'],
 ]);
+
+const INPUT_TYPE_REPLACEMENTS: ReadonlyMap<string, RawInputReplacement> = new Map([
+  ['checkbox', 'Checkbox'],
+  ['radio', 'RadioGroup'],
+  ['file', 'FileInput'],
+]);
+
+const DYNAMIC_INPUT_REPLACEMENT = 'TextField / Checkbox / RadioGroup / FileInput';
+
+const DEFAULT_INPUT_RESOLUTION: InputTypeResolution = {
+  kind: 'static',
+  replacement: 'TextField',
+};
 
 const CREATE_ELEMENT_CALLEES: ReadonlySet<string> = new Set([
   'createElement',
@@ -80,6 +103,57 @@ const readConstStringInit = (variable: ScopeVariable): string | null => {
   return readStaticString(definitionNode.init);
 };
 
+const resolveInputReplacementFromStaticType = (staticType: string | null): InputTypeResolution =>
+  staticType === null
+    ? { kind: 'dynamic' }
+    : {
+        kind: 'static',
+        replacement: INPUT_TYPE_REPLACEMENTS.get(staticType.toLowerCase()) ?? 'TextField',
+      };
+
+const resolveJsxInputType = (
+  attributes: readonly (TSESTree.JSXAttribute | TSESTree.JSXSpreadAttribute)[],
+): InputTypeResolution =>
+  attributes.reduce<InputTypeResolution>((state, attribute) => {
+    if (attribute.type === AST_NODE_TYPES.JSXSpreadAttribute) {
+      return { kind: 'dynamic' };
+    }
+    if (attribute.name.type === AST_NODE_TYPES.JSXIdentifier && attribute.name.name === 'type') {
+      return resolveInputReplacementFromStaticType(readStaticString(attribute.value));
+    }
+    return state;
+  }, DEFAULT_INPUT_RESOLUTION);
+
+const resolvePropsArgumentInputType = (
+  propsArg: TSESTree.CallExpressionArgument | undefined,
+): InputTypeResolution => {
+  if (propsArg === undefined) {
+    return DEFAULT_INPUT_RESOLUTION;
+  }
+  if (propsArg.type === AST_NODE_TYPES.Literal && propsArg.value === null) {
+    return DEFAULT_INPUT_RESOLUTION;
+  }
+  if (propsArg.type === AST_NODE_TYPES.Identifier && propsArg.name === 'undefined') {
+    return DEFAULT_INPUT_RESOLUTION;
+  }
+  if (propsArg.type !== AST_NODE_TYPES.ObjectExpression) {
+    return { kind: 'dynamic' };
+  }
+  return propsArg.properties.reduce<InputTypeResolution>((state, property) => {
+    if (property.type === AST_NODE_TYPES.SpreadElement) {
+      return { kind: 'dynamic' };
+    }
+    const keyName = readPropertyKeyName(property);
+    if (keyName === null) {
+      return { kind: 'dynamic' };
+    }
+    if (keyName === 'type') {
+      return resolveInputReplacementFromStaticType(readStaticString(property.value));
+    }
+    return state;
+  }, DEFAULT_INPUT_RESOLUTION);
+};
+
 export const noRawFormElementsRule = createRule({
   name: 'no-raw-form-elements',
   meta: {
@@ -91,6 +165,8 @@ export const noRawFormElementsRule = createRule({
     messages: {
       noRawElement:
         '生の <{{name}}> は禁止されています。@keel/ui の <{{replacement}}>（testId 必須）を使用してください。',
+      noRawDynamicInput:
+        '生の <{{name}}> は禁止されています。type に応じて @keel/ui の {{replacement}}（いずれも testId 必須）を使用してください。',
     },
   },
   create(context) {
@@ -99,8 +175,29 @@ export const noRawFormElementsRule = createRule({
       return {};
     }
 
-    const reportIfForbidden = (node: TSESTree.Node, rawName: string | null): void => {
+    const reportIfForbidden = (
+      node: TSESTree.Node,
+      rawName: string | null,
+      resolveInputType: () => InputTypeResolution,
+    ): void => {
       if (rawName === null) {
+        return;
+      }
+      if (rawName === 'input') {
+        const resolution = resolveInputType();
+        if (resolution.kind === 'dynamic') {
+          context.report({
+            node,
+            messageId: 'noRawDynamicInput',
+            data: { name: rawName, replacement: DYNAMIC_INPUT_REPLACEMENT },
+          });
+          return;
+        }
+        context.report({
+          node,
+          messageId: 'noRawElement',
+          data: { name: rawName, replacement: resolution.replacement },
+        });
         return;
       }
       const replacement = ELEMENT_REPLACEMENTS.get(rawName);
@@ -126,7 +223,9 @@ export const noRawFormElementsRule = createRule({
 
     return {
       JSXOpeningElement(node) {
-        reportIfForbidden(node, resolveJsxTagName(node));
+        reportIfForbidden(node, resolveJsxTagName(node), () =>
+          resolveJsxInputType(node.attributes),
+        );
       },
       CallExpression(node) {
         const calleeName = readReactCalleeName(node.callee, (name) =>
@@ -135,7 +234,9 @@ export const noRawFormElementsRule = createRule({
         if (calleeName === null || !CREATE_ELEMENT_CALLEES.has(calleeName)) {
           return;
         }
-        reportIfForbidden(node, readStaticString(node.arguments[0]));
+        reportIfForbidden(node, readStaticString(node.arguments[0]), () =>
+          resolvePropsArgumentInputType(node.arguments[1]),
+        );
       },
     };
   },

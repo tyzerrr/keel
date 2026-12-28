@@ -1,6 +1,6 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { noRawFormElementsRule } from './no-raw-form-elements.ts';
 
 RuleTester.afterAll = afterAll;
@@ -24,6 +24,26 @@ ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
       name: '@keel/ui のコンポーネントは許可される',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
       code: "import { Button, TextField } from '@keel/ui'; export const Form = () => <form><TextField testId='invoice.title' /><Button testId='invoice.save'>保存</Button></form>;",
+    },
+    {
+      name: '@keel/ui の Checkbox は許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Checkbox } from '@keel/ui'; export const Form = () => <Checkbox testId='invoice.agree' label='同意' />;",
+    },
+    {
+      name: '@keel/ui の RadioGroup は許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'import { RadioGroup } from \'@keel/ui\'; export const Form = () => <RadioGroup testId="invoice.payment" label="支払方法" options={[]} />;',
+    },
+    {
+      name: '@keel/ui の FileInput は許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'import { FileInput } from \'@keel/ui\'; export const Form = () => <FileInput testId="invoice.attachment" label="添付" />;',
+    },
+    {
+      name: '@keel/ui の ConfirmDialog は許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'import { ConfirmDialog } from \'@keel/ui\'; export const Form = () => <ConfirmDialog testId="invoice.delete" open={false} title="削除" description="削除します" onConfirm={() => {}} onCancel={() => {}} />;',
     },
     {
       name: 'form や div などのレイアウト・ラッパー要素は許可される',
@@ -150,5 +170,185 @@ ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
       code: 'export const Form = () => <button type="button">保存</button>;',
       errors: [{ messageId: 'noRawElement', data: { name: 'button', replacement: 'Button' } }],
     },
+    {
+      name: 'type 属性のない input には TextField を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = () => <input />;',
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'TextField' } }],
+    },
+    {
+      name: 'checkbox 以外の静的 type を持つ input には TextField を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = () => <input type="email" />;',
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'TextField' } }],
+    },
+    {
+      name: 'type="checkbox" の input には Checkbox を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = () => <input type="checkbox" />;',
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'Checkbox' } }],
+    },
+    {
+      name: 'type="radio" の input には RadioGroup を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = () => <input type="radio" name="payment" value="bank_transfer" />;',
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'RadioGroup' } }],
+    },
+    {
+      name: 'type="file" の input には FileInput を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = () => <input type="file" />;',
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'FileInput' } }],
+    },
+    {
+      name: '式コンテナ・テンプレートリテラル・大文字の静的 type でも対応部品を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "export const Form = () => <><input type={'checkbox'} /><input type={`file`} /><input type='RADIO' /></>;",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'Checkbox' } },
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'FileInput' } },
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'RadioGroup' } },
+      ],
+    },
+    {
+      name: '定数タグの input でも type に応じた部品を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "const Tag = 'input'; export const Form = () => <Tag type='checkbox' />;",
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'Checkbox' } }],
+    },
+    {
+      name: 'type が動的な式の input には候補部品を並べて案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = ({ kind }: { kind: string }) => <input type={kind} />;',
+      errors: [
+        {
+          messageId: 'noRawDynamicInput',
+          data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
+        },
+      ],
+    },
+    {
+      name: 'スプレッド属性だけの input には候補部品を並べて案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = (props: Record<string, unknown>) => <input {...props} />;',
+      errors: [
+        {
+          messageId: 'noRawDynamicInput',
+          data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
+        },
+      ],
+    },
+    {
+      name: 'type の後ろにスプレッド属性がある input には候補部品を並べて案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = (props: Record<string, unknown>) => <input type="checkbox" {...props} />;',
+      errors: [
+        {
+          messageId: 'noRawDynamicInput',
+          data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
+        },
+      ],
+    },
+    {
+      name: 'スプレッド属性より後ろに静的な type がある input にはその部品を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = (props: Record<string, unknown>) => <input {...props} type="checkbox" />;',
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'Checkbox' } }],
+    },
+    {
+      name: '重複した type 属性がある input は後勝ちで案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'export const Form = () => <input type="checkbox" type="file" />;',
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'FileInput' } }],
+    },
+    {
+      name: 'createElement の checkbox input には Checkbox を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { createElement } from 'react'; export const F = () => createElement('input', { type: 'checkbox' });",
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'Checkbox' } }],
+    },
+    {
+      name: 'createElement の radio input には RadioGroup を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { createElement } from 'react'; export const F = () => createElement('input', { type: 'radio' });",
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'RadioGroup' } }],
+    },
+    {
+      name: 'createElement の file input には FileInput を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { createElement } from 'react'; export const F = () => createElement('input', { type: 'file' });",
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'FileInput' } }],
+    },
+    {
+      name: 'jsx ランタイム関数の checkbox / file input にも対応部品を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { jsx } from 'react/jsx-runtime'; import { jsxDEV } from 'react/jsx-dev-runtime'; export const F = () => [jsx('input', { type: 'checkbox' }), jsxDEV('input', { type: 'file' })];",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'Checkbox' } },
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'FileInput' } },
+      ],
+    },
+    {
+      name: 'createElement で props や type がない input には TextField を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { createElement } from 'react'; export const F = () => [createElement('input'), createElement('input', {}), createElement('input', undefined)];",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'TextField' } },
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'TextField' } },
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'TextField' } },
+      ],
+    },
+    {
+      name: 'createElement で動的な type を渡した input には候補部品を並べて案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { createElement } from 'react'; export const F = (kind: string) => createElement('input', { type: kind });",
+      errors: [
+        {
+          messageId: 'noRawDynamicInput',
+          data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
+        },
+      ],
+    },
+    {
+      name: 'createElement で type の後ろにスプレッドがある input には候補部品を並べて案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { createElement } from 'react'; export const F = (props: Record<string, unknown>) => createElement('input', { type: 'checkbox', ...props });",
+      errors: [
+        {
+          messageId: 'noRawDynamicInput',
+          data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
+        },
+      ],
+    },
+    {
+      name: 'createElement でスプレッドより後ろに静的な type がある input にはその部品を案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { createElement } from 'react'; export const F = (props: Record<string, unknown>) => createElement('input', { ...props, type: 'radio' });",
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'RadioGroup' } }],
+    },
+    {
+      name: 'createElement で動的オブジェクトや動的キーを渡した input には候補部品を並べて案内する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { createElement } from 'react'; export const F = (props: Record<string, unknown>, key: string) => [createElement('input', props), createElement('input', { [key]: 'checkbox' })];",
+      errors: [
+        {
+          messageId: 'noRawDynamicInput',
+          data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
+        },
+        {
+          messageId: 'noRawDynamicInput',
+          data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
+        },
+      ],
+    },
   ],
+});
+
+describe('no-raw-form-elements messages', () => {
+  it('代替コンポーネントと testId 必須の案内をメッセージに含める', () => {
+    expect(noRawFormElementsRule.meta.messages.noRawElement).toContain('{{replacement}}');
+    expect(noRawFormElementsRule.meta.messages.noRawElement).toContain('testId 必須');
+    expect(noRawFormElementsRule.meta.messages.noRawDynamicInput).toContain('{{replacement}}');
+    expect(noRawFormElementsRule.meta.messages.noRawDynamicInput).toContain('testId 必須');
+  });
 });
