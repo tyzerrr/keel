@@ -24,12 +24,12 @@ ruleTester.run('no-promise-in-usecase', noPromiseInUsecaseRule, {
     {
       name: 'usecase で ResultAsync<T, E> を返す関数やアロー関数は許可される',
       filename: usecaseFile,
-      code: "import type { ResultAsync } from 'neverthrow'; export function execute(id: string): ResultAsync<Invoice, AppError> { return repo.findById(id); } export const list = (): ResultAsync<readonly Invoice[], AppError> => repo.findMany();",
+      code: "import type { ResultAsync } from 'neverthrow'; export function execute(id: string): ResultAsync<Invoice, AppError> { return repo.findById(id); } export const list = (): ResultAsync<readonly Invoice[], AppError> => repo.findPage(query);",
     },
     {
       name: 'usecase のインターフェース定義で ResultAsync<T, E> を返す関数型・メソッドシグネチャは許可される',
       filename: usecaseInterfaceFile,
-      code: "import type { ResultAsync } from 'neverthrow'; export type InvoiceRepository = { readonly findById: (id: string) => ResultAsync<Invoice, AppError>; findMany(): ResultAsync<readonly Invoice[], AppError>; };",
+      code: "import type { ResultAsync } from 'neverthrow'; export type InvoiceRepository = { readonly findById: (id: string) => ResultAsync<Invoice, AppError>; findPage(query: PaginationQuery): ResultAsync<readonly Invoice[], AppError>; };",
     },
     {
       name: 'domain の同期関数と Result<T, E> は許可される',

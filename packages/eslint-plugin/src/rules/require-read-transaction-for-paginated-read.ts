@@ -8,7 +8,7 @@ const TEST_OR_DECL_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/
 const QA_SEGMENT_PATTERN = /(?:^|\/)__qa\//;
 const REPO_RECEIVER_PATTERN = /(?:Repo|Repository)$/i;
 const TX_METHODS: ReadonlySet<string> = new Set(['readOnlyTransaction', 'readWriteTransaction']);
-const LIST_METHODS: ReadonlySet<string> = new Set(['list', 'findMany']);
+const LIST_METHODS: ReadonlySet<string> = new Set(['list', 'findPage', 'findAllBounded']);
 const COUNT_METHOD = 'count';
 const INDIRECT_CALL_METHODS: ReadonlySet<string> = new Set(['call', 'apply', 'bind']);
 const MAX_ALIAS_DEPTH = 5;
@@ -492,12 +492,12 @@ export const requireReadTransactionForPaginatedReadRule = createRule<
     type: 'problem',
     docs: {
       description:
-        'Require repository list/findMany + count calls in the same usecase function frame to execute inside readOnlyTransaction or readWriteTransaction',
+        'Require repository list/findPage/findAllBounded + count calls in the same usecase function frame to execute inside readOnlyTransaction or readWriteTransaction',
     },
     schema: [],
     messages: {
       paginatedReadWithoutTransaction:
-        '同一ユースケース内でリポジトリの list / findMany と count をトランザクション外で実行すると並行更新時に一覧と件数のスナップショット不整合が起きます。container.db.readOnlyTransaction(ctx, (txCtx) => ...)（書き込みも伴う場合は readWriteTransaction）の内側で txCtx を渡して実行してください。',
+        '同一ユースケース内でリポジトリの list / findPage / findAllBounded と count をトランザクション外で実行すると並行更新時に一覧と件数のスナップショット不整合が起きます。container.db.readOnlyTransaction(ctx, (txCtx) => ...)（書き込みも伴う場合は readWriteTransaction）の内側で txCtx を渡して実行してください。',
     },
   },
   defaultOptions: [],

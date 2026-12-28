@@ -26,14 +26,19 @@ ruleTester.run(
         code: 'export const listClients = (container, ctx, query) => container.db.readOnlyTransaction(ctx, (txCtx) => container.clientRepository.list(txCtx, query).andThen((items) => container.clientRepository.count(txCtx, query).map((total) => ({ items, total }))));',
       },
       {
-        name: 'readWriteTransaction 内で findMany と count を実行する記述は許可される',
+        name: 'readWriteTransaction 内で findPage と count を実行する記述は許可される',
         filename: '/repo/apps/api/src/usecase/services/client-service.ts',
-        code: 'export const syncClients = (container, ctx, query) => container.db.readWriteTransaction(ctx, (txCtx) => container.clientRepo.findMany(txCtx, query).andThen((items) => container.clientRepo.count(txCtx, query).map((total) => ({ items, total }))));',
+        code: 'export const syncClients = (container, ctx, query) => container.db.readWriteTransaction(ctx, (txCtx) => container.clientRepo.findPage(txCtx, query).andThen((items) => container.clientRepo.count(txCtx, query).map((total) => ({ items, total }))));',
       },
       {
         name: 'list 単体または count 単体はトランザクション外でも許可される',
         filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
         code: 'export const onlyList = (container, ctx, query) => container.clientRepository.list(ctx, query); export const onlyCount = (container, ctx, query) => container.clientRepository.count(ctx, query);',
+      },
+      {
+        name: 'findAllBounded 単体および readOnlyTransaction 内の findAllBounded と count は許可される',
+        filename: '/repo/apps/api/src/usecase/services/client-service.ts',
+        code: 'export const readAll = (container, ctx, query) => container.clientRepo.findAllBounded(ctx, query); export const exportClients = (container, ctx, query) => container.db.readOnlyTransaction(ctx, (txCtx) => container.clientRepo.findAllBounded(txCtx, query).andThen((items) => container.clientRepo.count(txCtx, query).map((total) => ({ items, total }))));',
       },
       {
         name: 'テストファイル・__qa 配下・interactors/services 外は対象外',
@@ -79,9 +84,15 @@ ruleTester.run(
         errors: [{ messageId: 'paginatedReadWithoutTransaction' }],
       },
       {
-        name: 'count の後に findMany を呼ぶ順序でもエラーになる',
+        name: 'count の後に findPage を呼ぶ順序でもエラーになる',
         filename: '/repo/apps/api/src/usecase/services/client-service.ts',
-        code: 'export const listClients = (container, ctx, query) => container.clientRepo.count(ctx, query).andThen((total) => container.clientRepo.findMany(ctx, query).map((items) => ({ items, total })));',
+        code: 'export const listClients = (container, ctx, query) => container.clientRepo.count(ctx, query).andThen((total) => container.clientRepo.findPage(ctx, query).map((items) => ({ items, total })));',
+        errors: [{ messageId: 'paginatedReadWithoutTransaction' }],
+      },
+      {
+        name: 'トランザクション外の findAllBounded + count も全件と件数がずれるため検出する',
+        filename: '/repo/apps/api/src/usecase/services/client-service.ts',
+        code: 'export const exportClients = (container, ctx, query) => container.clientRepo.findAllBounded(ctx, query).andThen((items) => container.clientRepo.count(ctx, query).map((total) => ({ items, total })));',
         errors: [{ messageId: 'paginatedReadWithoutTransaction' }],
       },
       {
