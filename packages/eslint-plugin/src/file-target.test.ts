@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractRelativeSegment,
   isApiProductionFile,
   isApiRouteFile,
   isApiSourceFile,
@@ -105,5 +106,19 @@ describe('isApiUsecaseFile', () => {
     expect(isApiUsecaseFile('/repo/apps/api/src/usecase/interfaces/container.type.ts')).toBe(true);
     expect(isApiUsecaseFile('/repo/apps/api/src/usecase/interactors/a.jsx')).toBe(true);
     expect(isApiUsecaseFile('/repo/apps/api/src/domain/usecase/a.ts')).toBe(false);
+  });
+});
+
+describe('extractRelativeSegment', () => {
+  it.each([
+    ['/repo/apps/api/src/usecase/a.ts', 'usecase/a.ts'],
+    ['apps/api/src/usecase/a.ts', 'usecase/a.ts'],
+    ['C:\\repo\\apps\\api\\src\\a.ts', 'a.ts'],
+    ['/apps/api/src/old/apps/api/src/a.ts', 'a.ts'],
+    ['/repo/apps/api/src/', ''],
+    ['/repo/myapps/api/src/a.ts', null],
+    ['/repo/apps/web/src/a.ts', null],
+  ])('%s から apps/api/src/ より後ろの %s を取り出す', (filename, expected) => {
+    expect(extractRelativeSegment(filename, 'apps/api/src/')).toBe(expected);
   });
 });
