@@ -18,7 +18,11 @@
       "import": "./presets/architecture-eslint.mjs"
     },
     "./depcruise": "./presets/dependency-cruiser.cjs",
-    "./ls-lint.yaml": "./presets/ls-lint.yaml"
+    "./ls-lint.yaml": "./presets/ls-lint.yaml",
+    "./vite": {
+      "types": "./presets/vite.d.mts",
+      "import": "./presets/vite.mjs"
+    }
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
