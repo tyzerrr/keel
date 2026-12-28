@@ -1,6 +1,12 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { IdempotencyLeaseDurationMs, IdempotencyStoreOptions } from './idempotency.type.ts';
+import type {
+  IdempotencyFencingToken,
+  IdempotencyLeaseDurationMs,
+  IdempotencyLeaseInput,
+  IdempotencySettleOutcome,
+  IdempotencyStoreOptions,
+} from './idempotency.type.ts';
 import * as runtime from './index.ts';
 import type {
   KeelDatabase,
@@ -63,6 +69,7 @@ describe('@keel/runtime public API', () => {
         'FieldPathSchema',
         'IDEMPOTENCY_KEY_HEADER',
         'IDEMPOTENCY_REPLAYED_HEADER',
+        'IdempotencyFencingTokenSchema',
         'IdempotencyKeySchema',
         'IdempotencyLeaseDurationMsSchema',
         'IdempotencyRecordStatusSchema',
@@ -154,9 +161,12 @@ describe('@keel/runtime の公開ヘルパー', () => {
     );
   });
 
-  it('冪等性ストアの生成に必要な型を公開する', () => {
+  it('冪等性ストアの実装と生成に必要な型を公開する', () => {
     expectTypeOf<runtime.IdempotencyStoreOptions>().toEqualTypeOf<IdempotencyStoreOptions>();
     expectTypeOf<runtime.IdempotencyLeaseDurationMs>().toEqualTypeOf<IdempotencyLeaseDurationMs>();
+    expectTypeOf<runtime.IdempotencyLeaseInput>().toEqualTypeOf<IdempotencyLeaseInput>();
+    expectTypeOf<runtime.IdempotencyFencingToken>().toEqualTypeOf<IdempotencyFencingToken>();
+    expectTypeOf<runtime.IdempotencySettleOutcome>().toEqualTypeOf<IdempotencySettleOutcome>();
   });
 
   it('ScopedQueryResultHKT / KeelDatabase / KeelDatabaseClient / KeelDatabaseResolver を型として公開する', () => {

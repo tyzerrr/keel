@@ -865,6 +865,7 @@ describe('@keel/runtime/http サブパス', () => {
   it('http.type.ts のスキーマと型を http.ts から再公開する', () => {
     expect(httpSubpath.OpenApiEndpointSchema).toBe(OpenApiEndpointSchema);
     expect(httpSubpath.KeelQaResetRequestSchema).toBe(KeelQaResetRequestSchema);
+    expect(httpSubpath.IdempotencyLeaseDurationMsSchema).toBe(IdempotencyLeaseDurationMsSchema);
     expectTypeOf<httpSubpath.KeelContext<Role>>().toEqualTypeOf<KeelContext<Role>>();
     expectTypeOf<httpSubpath.KeelApp<Role>>().toEqualTypeOf<KeelApp<Role>>();
   });
