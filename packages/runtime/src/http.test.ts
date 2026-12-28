@@ -42,6 +42,7 @@ import {
   type KeelApp,
   type KeelContext,
   type KeelHttpEnv,
+  type KeelMiddleware,
   KeelQaResetRequestSchema,
   type MountKeelQaResetRouteOptions,
   type OpenApiDocumentJson,
@@ -3143,5 +3144,345 @@ describe('renderOpenApiDocument', () => {
     expect(renderOpenApiDocument(app, DOC_CONFIG).mapErr((error) => error.kind)).toEqual(
       err('Internal'),
     );
+  });
+});
+
+describe('createKeelApp リクエストパスの正規表記検証', () => {
+  const INVALID_PATH_MESSAGE = 'リクエストパスの形式が不正です';
+
+  const newCanonicalPathApp = (options?: {
+    readonly reportInternalError?: InternalErrorReporter;
+    readonly authMiddleware?: KeelMiddleware<Role>;
+    readonly idempotencyStore?: IdempotencyStore;
+  }) => {
+    const state = { getCalls: 0, patchCalls: 0 };
+    const app = newTestApp({
+      authMiddleware:
+        options?.authMiddleware ??
+        createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
+      ...(options?.reportInternalError === undefined
+        ? {}
+        : { reportInternalError: options.reportInternalError }),
+      ...(options?.idempotencyStore === undefined
+        ? {}
+        : { idempotencyStore: options.idempotencyStore }),
+    });
+
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/items/{id}',
+        middleware: [requireRole<Role>(['admin', 'viewer'])],
+        request: {
+          params: z.object({ id: z.string().min(1) }),
+        },
+        responses: {
+          200: {
+            description: 'item',
+            content: {
+              'application/json': {
+                schema: z.object({ id: z.string(), query: z.string().nullable() }),
+              },
+            },
+          },
+          ...keelErrorResponses,
+        },
+      }),
+      (c) => {
+        const keel = newKeelContext(c);
+        state.getCalls += 1;
+        const { id } = keel.valid('param');
+        return keel.json({ id, query: c.req.query('q') ?? null }, 200);
+      },
+    );
+
+    app.openapi(
+      createRoute({
+        method: 'patch',
+        path: '/api/items/{id}',
+        middleware: [requireRole<Role>(['admin']), requireIdempotency<Role>()],
+        request: {
+          params: z.object({ id: z.string().min(1) }),
+          body: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: z.object({ name: z.string().min(1) }).strict(),
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: 'updated',
+            content: {
+              'application/json': {
+                schema: z.object({ id: z.string(), name: z.string(), count: z.number() }),
+              },
+            },
+          },
+          ...keelErrorResponses,
+        },
+      }),
+      (c) => {
+        const keel = newKeelContext(c);
+        state.patchCalls += 1;
+        const { id } = keel.valid('param');
+        const { name } = keel.valid('json');
+        return keel.json({ id, name, count: state.patchCalls }, 200);
+      },
+    );
+
+    return { app, state };
+  };
+
+  it.each([
+    { category: '予約文字のエンコード（大文字）', segment: 'a%3Ab' },
+    { category: '予約文字のエンコード（大文字）', segment: 'a%40b' },
+    { category: '予約文字のエンコード（大文字）', segment: 'a%2Bb' },
+    { category: '予約文字のエンコード（大文字）', segment: 'a%2Cb' },
+    { category: '予約文字のエンコード（大文字）', segment: 'a%3Db' },
+    { category: '予約文字のエンコード（大文字）', segment: 'a%24b' },
+    { category: '予約文字のエンコード（大文字）', segment: 'a%26b' },
+    { category: '予約文字のエンコード（大文字）', segment: 'a%3Bb' },
+    { category: '予約文字のエンコード（大文字）', segment: '1%2F2' },
+    { category: '予約文字のエンコード（大文字）', segment: 'a%3Fb' },
+    { category: '予約文字のエンコード（大文字）', segment: 'a%23b' },
+    { category: '予約文字のエンコード（小文字）', segment: 'a%3ab' },
+    { category: '予約文字のエンコード（小文字）', segment: 'a%2bb' },
+    { category: '予約文字のエンコード（小文字）', segment: 'a%2cb' },
+    { category: '予約文字のエンコード（小文字）', segment: 'a%3db' },
+    { category: '予約文字のエンコード（小文字）', segment: 'a%3bb' },
+    { category: '予約文字のエンコード（小文字）', segment: '1%2f2' },
+    { category: '予約文字のエンコード（小文字）', segment: 'a%3fb' },
+    { category: '壊れたエンコード', segment: '%' },
+    { category: '壊れたエンコード', segment: '%2' },
+    { category: '壊れたエンコード', segment: '%zz' },
+    { category: '壊れたエンコード', segment: '%E3%81' },
+    { category: '制御文字', segment: 'a%00b' },
+    { category: '制御文字', segment: 'a%09b' },
+    { category: '制御文字', segment: 'a%0Ab' },
+    { category: '制御文字', segment: 'a%0Db' },
+    { category: '制御文字', segment: 'a%1Fb' },
+    { category: '制御文字', segment: 'a%7Fb' },
+    { category: '%25 と不正な % の混在', segment: '%25%2F' },
+    { category: '%25 と不正な % の混在', segment: '%25%' },
+    { category: '%25 と不正な % の混在', segment: '%%25' },
+  ] as const)(
+    '[$category] /api/items/$segment は 400 INVALID_ARGUMENT で拒否しハンドラを呼ばない',
+    async ({ segment }) => {
+      const reports: InternalErrorReport[] = [];
+      const { app, state } = newCanonicalPathApp({
+        reportInternalError: (report) => {
+          reports.push(report);
+        },
+      });
+
+      const response = await app.request(`/api/items/${segment}`, {
+        headers: qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+      });
+
+      expect(response.status).toBe(400);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBeNull();
+      expect(response.headers.get('expires')).toBeNull();
+      expect(response.headers.get('vary')).toBeNull();
+      expect(await readApiError(response)).toEqual(
+        apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE),
+      );
+      expect(state.getCalls).toBe(0);
+      expect(reports).toEqual([]);
+    },
+  );
+
+  it.each([
+    { category: '% という文字', segment: '%25', expectedId: '%' },
+    { category: '% という文字', segment: '%2525', expectedId: '%25' },
+    { category: '% という文字', segment: '%252F', expectedId: '%2F' },
+    { category: '生の予約文字', segment: 'a:b', expectedId: 'a:b' },
+    { category: '生の予約文字', segment: 'a@b', expectedId: 'a@b' },
+    { category: '生の予約文字', segment: 'a+b', expectedId: 'a+b' },
+    { category: '生の予約文字', segment: 'a,b', expectedId: 'a,b' },
+    { category: '生の予約文字', segment: 'a=b', expectedId: 'a=b' },
+    { category: '生の予約文字', segment: 'a$b', expectedId: 'a$b' },
+    { category: '生の予約文字', segment: 'a&b', expectedId: 'a&b' },
+    { category: '生の予約文字', segment: 'a;b', expectedId: 'a;b' },
+    { category: '予約文字でないエンコード', segment: '%31', expectedId: '1' },
+    { category: '予約文字でないエンコード', segment: '%E3%81%82', expectedId: 'あ' },
+    { category: '予約文字でないエンコード', segment: '%e3%81%82', expectedId: 'あ' },
+    { category: '予約文字でないエンコード', segment: 'a%20b', expectedId: 'a b' },
+    { category: '予約文字でないエンコード', segment: 'a%7Eb', expectedId: 'a~b' },
+  ] as const)(
+    '[$category] /api/items/$segment は 200 で通り id が "$expectedId" になる',
+    async ({ segment, expectedId }) => {
+      const { app, state } = newCanonicalPathApp();
+
+      const response = await app.request(`/api/items/${segment}`, {
+        headers: qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(await readJson(response)).toEqual({ id: expectedId, query: null });
+      expect(state.getCalls).toBe(1);
+    },
+  );
+
+  it('一致するルートがないパスでも正規表記でない場合は 404 ではなく 400 になる', async () => {
+    const reports: InternalErrorReport[] = [];
+    const app = newTestApp({
+      reportInternalError: (report) => {
+        reports.push(report);
+      },
+    });
+
+    const encodedSlash = await app.request('/api/unknown/1%2F2');
+    const controlChar = await app.request('/api/unknown/a%00b');
+
+    expect(encodedSlash.status).toBe(400);
+    expect(encodedSlash.headers.get('cache-control')).toBe('no-store');
+    expect(await readApiError(encodedSlash)).toEqual(
+      apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE),
+    );
+
+    expect(controlChar.status).toBe(400);
+    expect(controlChar.headers.get('cache-control')).toBe('no-store');
+    expect(await readApiError(controlChar)).toEqual(
+      apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE),
+    );
+    expect(reports).toEqual([]);
+  });
+
+  it('認証ミドルウェアより前に判定し、未認証でも 401 ではなく 400 を返して認証処理を呼ばない', async () => {
+    const authState = { calls: 0 };
+    const { app: strictAuthApp, state: strictState } = newCanonicalPathApp({
+      authMiddleware: async (c) => {
+        authState.calls += 1;
+        return newKeelContext(c).unauthenticated(newUnauthenticatedError('認証が必要です'));
+      },
+    });
+    const { app: qaAuthApp, state: qaState } = newCanonicalPathApp();
+
+    const strictEncoded = await strictAuthApp.request('/api/items/1%2F2');
+    const strictControl = await strictAuthApp.request('/api/items/a%00b');
+    const qaUnauthenticated = await qaAuthApp.request('/api/items/1%2F2');
+
+    expect(strictEncoded.status).toBe(400);
+    expect(strictEncoded.headers.get('cache-control')).toBe('no-store');
+    expect(await readApiError(strictEncoded)).toEqual(
+      apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE),
+    );
+
+    expect(strictControl.status).toBe(400);
+    expect(strictControl.headers.get('cache-control')).toBe('no-store');
+    expect(await readApiError(strictControl)).toEqual(
+      apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE),
+    );
+    expect(authState.calls).toBe(0);
+    expect(strictState.getCalls).toBe(0);
+
+    expect(qaUnauthenticated.status).toBe(400);
+    expect(qaUnauthenticated.headers.get('cache-control')).toBe('no-store');
+    expect(await readApiError(qaUnauthenticated)).toEqual(
+      apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE),
+    );
+    expect(qaState.getCalls).toBe(0);
+  });
+
+  it('拒否時のエラー応答には送られてきたパスを含めない', async () => {
+    const { app } = newCanonicalPathApp();
+
+    const encodedRes = await app.request('/api/items/secret-path-token%2F1', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+    });
+    const controlRes = await app.request('/api/items/secret-path-token%001', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+    });
+
+    const encodedText = await encodedRes.text();
+    const controlText = await controlRes.text();
+
+    expect(encodedRes.status).toBe(400);
+    expect(encodedText).not.toContain('secret-path-token');
+    expect(validateZodSchema(ApiErrorResponseSchema, JSON.parse(encodedText))).toEqual(
+      apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE),
+    );
+
+    expect(controlRes.status).toBe(400);
+    expect(controlText).not.toContain('secret-path-token');
+    expect(validateZodSchema(ApiErrorResponseSchema, JSON.parse(controlText))).toEqual(
+      apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE),
+    );
+  });
+
+  it('クエリ文字列に %2F や %00 や壊れた % が含まれていてもパスが正規表記なら拒否しない', async () => {
+    const { app, state } = newCanonicalPathApp();
+
+    const response = await app.request('/api/items/1?q=1%2F2&nul=a%00b&broken=%', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await readJson(response)).toEqual({ id: '1', query: '1/2' });
+    expect(state.getCalls).toBe(1);
+  });
+
+  it('冪等性: 同じキー・同じ本文で 1%2F2 と 1%2f2 を順に送るとどちらも 400 でハンドラは 1 回も実行されない', async () => {
+    const { app, state } = newCanonicalPathApp({
+      idempotencyStore: newTestIdempotencyStore(),
+    });
+    const headers = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+      [IDEMPOTENCY_KEY_HEADER]: 'idem-path-canonical-reject',
+    };
+    const body = JSON.stringify({ name: 'Acme' });
+
+    const upper = await app.request('/api/items/1%2F2', { method: 'PATCH', headers, body });
+    const lower = await app.request('/api/items/1%2f2', { method: 'PATCH', headers, body });
+
+    expect(upper.status).toBe(400);
+    expect(upper.headers.get('cache-control')).toBe('no-store');
+    expect(await readApiError(upper)).toEqual(apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE));
+
+    expect(lower.status).toBe(400);
+    expect(lower.headers.get('cache-control')).toBe('no-store');
+    expect(await readApiError(lower)).toEqual(apiError('INVALID_ARGUMENT', INVALID_PATH_MESSAGE));
+    expect(state.patchCalls).toBe(0);
+  });
+
+  it('冪等性: 予約文字でないエンコード %31 は 1 と同じスコープになり同一キー再送が再生される', async () => {
+    const { app, state } = newCanonicalPathApp({
+      idempotencyStore: newTestIdempotencyStore(),
+    });
+    const headers = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+      [IDEMPOTENCY_KEY_HEADER]: 'idem-path-canonical-replay',
+    };
+    const body = JSON.stringify({ name: 'Acme' });
+
+    const first = await app.request('/api/items/%31', { method: 'PATCH', headers, body });
+    const second = await app.request('/api/items/1', { method: 'PATCH', headers, body });
+
+    expect(first.status).toBe(200);
+    expect(first.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(await readJson(first)).toEqual({ id: '1', name: 'Acme', count: 1 });
+
+    expect(second.status).toBe(200);
+    expect(second.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe('true');
+    expect(await readJson(second)).toEqual({ id: '1', name: 'Acme', count: 1 });
+    expect(state.patchCalls).toBe(1);
+  });
+
+  it('静的な部分のエンコード (/api/%69tems/1) は従来どおり通る', async () => {
+    const { app, state } = newCanonicalPathApp();
+
+    const response = await app.request('/api/%69tems/1', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await readJson(response)).toEqual({ id: '1', query: null });
+    expect(state.getCalls).toBe(1);
   });
 });

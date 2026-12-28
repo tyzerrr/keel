@@ -72,6 +72,7 @@ import {
   type QaInputSource,
 } from './qa-protocol.type.ts';
 import type { SeedManifest } from './qa-seed.type.ts';
+import { isCanonicalRequestPath } from './request-path.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
 export {
@@ -685,8 +686,14 @@ export const createKeelApp = <TRole extends string = string>(
     c.set('ctx', null);
     c.set('idempotencyStore', idempotencyStore);
     c.set('reportInternalError', options.reportInternalError);
+    if (!isCanonicalRequestPath(c.req.path)) {
+      const response = toHttpResponse(newInvalidArgumentError('リクエストパスの形式が不正です'));
+      c.header('Cache-Control', 'no-store');
+      return c.json(response.body, response.status);
+    }
     await next();
     c.header('Cache-Control', 'no-store');
+    return undefined;
   });
 
   app.use('*', options.authMiddleware ?? unauthenticatedMiddleware);
