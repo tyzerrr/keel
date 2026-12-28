@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { TenantId, UserId } from './auth-context.type.ts';
 import type { KeelEnvValue } from './keel-env.type.ts';
-import { RecordIdValueSchema } from './record-id.type.ts';
+import { RecordIdValueSchema, RecordVersionSchema } from './record-id.type.ts';
 
 export const QA_KEEL_ENVS = ['local', 'qa', 'fuzz'] as const satisfies readonly KeelEnvValue[];
 
@@ -50,7 +50,6 @@ export type QaInputSource =
 
 export const QA_RESET_PATH = '/__qa/reset';
 
-const INVALID_RECORD_VERSION = 'バージョンは1以上の整数で指定してください';
 const INVALID_CANARY_TOKEN = 'カナリアトークンは8文字以上の半角英小文字・数字で指定してください';
 const INVALID_SEED_ENTITY_LABEL = 'シードデータのラベルは1文字以上で指定してください';
 const INVALID_SEED_COUNT = 'シードデータの件数は0以上の整数で指定してください';
@@ -58,13 +57,6 @@ const INVALID_SEED_EPOCH = 'シードの基準時刻はタイムゾーン付き�
 const INVALID_SEED_SCENARIO_NAME = 'シナリオ名は1文字以上で指定してください';
 
 export const SeedRecordIdSchema = RecordIdValueSchema.brand<`RecordId:${string}`>();
-
-const SeedRecordVersionSchema = z
-  .number({ invalid_type_error: INVALID_RECORD_VERSION })
-  .int(INVALID_RECORD_VERSION)
-  .min(1, INVALID_RECORD_VERSION)
-  .safe(INVALID_RECORD_VERSION)
-  .brand<'RecordVersion'>();
 
 export const KeelQaResetRequestSchema = z
   .object({
@@ -130,7 +122,7 @@ export const SeedEntityRefSchema = z
   .object({
     id: SeedRecordIdSchema,
     state: SeedEntityStateSchema,
-    version: SeedRecordVersionSchema,
+    version: RecordVersionSchema,
     label: SeedEntityLabelSchema,
   })
   .strict()
