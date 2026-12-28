@@ -782,6 +782,46 @@ describe('runCli の qa report', () => {
     expect(error?.message).not.toContain(homedir());
   });
 
+  it.each([
+    {
+      label: '--json ありは標準出力の JSON だけ',
+      flags: ['--json'],
+      parseStdout: (text: string): unknown => CliErrorReportSchema.parse(JSON.parse(text)),
+      expected: {
+        stdout: {
+          command: 'qa',
+          ok: false,
+          error: { kind: 'Internal', message: 'qa-report.md を作成できませんでした' },
+        },
+        stderr: '',
+      },
+    },
+    {
+      label: '--json なしは標準エラー出力だけ',
+      flags: [],
+      parseStdout: (text: string): unknown => text,
+      expected: {
+        stdout: '',
+        stderr: expect.stringContaining('qa-report.md を作成できませんでした'),
+      },
+    },
+  ])(
+    'qa-report.md を保存できない内部エラーは、$label で知らせて終了コード 3 を設定する',
+    async ({ flags, parseStdout, expected }) => {
+      const cwd = createQaRun();
+      mkdirSync(join(cwd, '.keel', 'qa-runs', RUN_ID, 'qa-report.md'));
+      const { io, read } = createCapturingIo();
+
+      await runCli(['qa', 'report', ...flags, '--cwd', cwd], io);
+
+      const { stdout, stderr, exitCode } = read();
+      expect({ stdout: parseStdout(stdout), stderr, exitCode }).toEqual({
+        ...expected,
+        exitCode: 3,
+      });
+    },
+  );
+
   it('--json なしの引数エラーは標準エラー出力にメッセージを書き終了コード 2 を設定する', async () => {
     const { io, read } = createCapturingIo();
 
