@@ -1,19 +1,39 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { validateZodSchema } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
-import type { FeatureApiEndpoint, FeatureMap } from './featuremap.type.ts';
-import type { PlaywrightAttachment, PlaywrightSpec, QaPlaywrightReport } from './qa.type.ts';
+import type {
+  ApiPath,
+  FeatureApiEndpoint,
+  FeatureId,
+  FeatureMap,
+  HttpMethod,
+  RoleName,
+} from './featuremap.type.ts';
+import {
+  type PlaywrightAttachment,
+  type PlaywrightSpec,
+  type QaPlaywrightReport,
+  type QaTestCategory,
+  type QaTestId,
+  QaTestIdSchema,
+} from './qa.type.ts';
 import { parseQaTestTitle } from './qa-guard.ts';
 import {
   type QaApiObservationAttachmentEntry,
   QaApiObservationAttachmentSchema,
+  type QaCaseKey,
+  QaCaseKeySchema,
   type QaCoverageReport,
   type QaCoveredObligation,
   type QaMismatchedObligation,
   type QaObligation,
+  type QaObligationId,
+  QaObligationIdSchema,
   type QaObligationKind,
+  type QaObservationExtraction,
   type QaObservedCall,
   type QaObservedStatus,
+  type QaUnreadableObservationReason,
 } from './qa-plan.type.ts';
 import type { DirectoryPath } from './runner.type.ts';
 
@@ -62,25 +82,33 @@ const hasTemplateSegment = (route: string): boolean =>
 
 const newObligationId = (params: {
   readonly kind: QaObligationKind;
-  readonly method: string;
-  readonly route: string;
-  readonly role: string | null;
-}): string =>
-  params.role === null
-    ? `${params.kind}:${params.method} ${params.route}`
-    : `${params.kind}:${params.method} ${params.route}:${params.role}`;
+  readonly method: HttpMethod;
+  readonly route: ApiPath;
+  readonly role: RoleName | null;
+}): QaObligationId =>
+  QaObligationIdSchema.parse(
+    params.role === null
+      ? `${params.kind}:${params.method} ${params.route}`
+      : `${params.kind}:${params.method} ${params.route}:${params.role}`,
+  );
 
-const collectFeatureIdsForApi = (
-  featureMap: FeatureMap,
-  method: string,
-  route: string,
-): readonly string[] =>
+const newCaseKey = (params: {
+  readonly file: string;
+  readonly line: number;
+  readonly title: string;
+}): QaCaseKey => QaCaseKeySchema.parse(`${params.file}:${params.line}:${params.title}`);
+
+const collectFeatureIdsForApi = (params: {
+  readonly featureMap: FeatureMap;
+  readonly method: HttpMethod;
+  readonly route: ApiPath;
+}): readonly FeatureId[] =>
   [
     ...new Set(
-      featureMap.features
+      params.featureMap.features
         .filter((feature) =>
           feature.apis.some(
-            (featureApi) => featureApi.method.toUpperCase() === method && featureApi.path === route,
+            (featureApi) => featureApi.method === params.method && featureApi.path === params.route,
           ),
         )
         .map((feature) => feature.id),
@@ -93,19 +121,20 @@ const compareObligations = (left: QaObligation, right: QaObligation): number =>
   OBLIGATION_KIND_ORDER[left.kind] - OBLIGATION_KIND_ORDER[right.kind] ||
   compareNullableStrings(left.role, right.role);
 
-const newObligationsForApi = (
-  featureMap: FeatureMap,
-  roles: readonly string[],
-  api: FeatureApiEndpoint,
-): readonly QaObligation[] => {
+const newObligationsForApi = (params: {
+  readonly featureMap: FeatureMap;
+  readonly roles: readonly RoleName[];
+  readonly api: FeatureApiEndpoint;
+}): readonly QaObligation[] => {
+  const { featureMap, roles, api } = params;
   if (api.roles.length === 0) {
     return [];
   }
-  const method = api.method.toUpperCase();
+  const method = api.method;
   const route = api.path;
-  const featureIds = collectFeatureIdsForApi(featureMap, method, route);
+  const featureIds = collectFeatureIdsForApi({ featureMap, method, route });
   const apiFeature = api.feature;
-  const allowedRoles: ReadonlySet<string> = new Set(api.roles);
+  const allowedRoles: ReadonlySet<RoleName> = new Set(api.roles);
 
   const unauthenticatedObligation: QaObligation = {
     id: newObligationId({ kind: 'unauthenticated', method, route, role: null }),
@@ -168,14 +197,14 @@ const newObligationsForApi = (
 export const newQaObligations = (featureMap: FeatureMap): readonly QaObligation[] => {
   const roles = [...new Set(featureMap.roles)];
   return featureMap.allApis
-    .flatMap((api) => newObligationsForApi(featureMap, roles, api))
+    .flatMap((api) => newObligationsForApi({ featureMap, roles, api }))
     .toSorted(compareObligations);
 };
 
-const matchRouteCandidate = (
-  route: string,
+const matchRouteCandidate = <TRoute extends string>(
+  route: TRoute,
   target: { readonly hasLeadingSlash: boolean; readonly segments: readonly string[] },
-): { readonly route: string; readonly staticCount: number } | null => {
+): { readonly route: TRoute; readonly staticCount: number } | null => {
   if (route.length === 0) {
     return null;
   }
@@ -200,10 +229,10 @@ const matchRouteCandidate = (
   return { route, staticCount };
 };
 
-export const matchApiRoute = (params: {
-  readonly routes: readonly string[];
+export const matchApiRoute = <TRoute extends string>(params: {
+  readonly routes: readonly TRoute[];
   readonly path: string;
-}): string | null => {
+}): TRoute | null => {
   const withoutQuery = stripQueryString(params.path);
   if (withoutQuery.length === 0) {
     return null;
@@ -222,10 +251,10 @@ export const matchApiRoute = (params: {
 
 const parseJsonText = Result.fromThrowable(
   (text: string): unknown => JSON.parse(text),
-  () => 'invalid_json',
+  (): QaUnreadableObservationReason => 'invalid_json',
 );
 
-const decodeBase64Utf8 = (body: string): Result<string, 'invalid_base64'> => {
+const decodeBase64Utf8 = (body: string): Result<string, QaUnreadableObservationReason> => {
   const compact = body.replace(/\s+/g, '');
   if (compact.length === 0 || compact.length % 4 !== 0 || !BASE64_PATTERN.test(compact)) {
     return err('invalid_base64');
@@ -249,54 +278,68 @@ const resolveSpecFile = (
     cwd,
   );
 
+const unparsedTitleIdentity = (): {
+  readonly testId: QaTestId | null;
+  readonly category: QaTestCategory | null;
+} => ({
+  testId: null,
+  category: null,
+});
+
+const readParsedTitleIdentity = (
+  spec: PlaywrightSpec,
+): { readonly testId: QaTestId | null; readonly category: QaTestCategory | null } =>
+  parseQaTestTitle(spec.title, spec.tags).match((title) => {
+    const parsedTestId = QaTestIdSchema.safeParse(title.testId);
+    return {
+      testId: parsedTestId.success ? parsedTestId.data : null,
+      category: title.category,
+    };
+  }, unparsedTitleIdentity);
+
 const readObservationAttachment = (
   attachment: PlaywrightAttachment,
-): readonly QaApiObservationAttachmentEntry[] => {
-  if (attachment.body === undefined) {
-    return [];
-  }
-  return decodeBase64Utf8(attachment.body)
+): Result<readonly QaApiObservationAttachmentEntry[], QaUnreadableObservationReason> =>
+  decodeBase64Utf8(attachment.body ?? '')
     .andThen(parseJsonText)
     .andThen((raw) =>
-      validateZodSchema(QaApiObservationAttachmentSchema, raw).mapErr(() => 'invalid_schema'),
-    )
-    .match(
-      (entries) => entries,
-      () => [],
+      validateZodSchema(QaApiObservationAttachmentSchema, raw).mapErr(
+        (): QaUnreadableObservationReason => 'schema_mismatch',
+      ),
     );
-};
 
 export const extractQaObservedCalls = (params: {
   readonly report: QaPlaywrightReport;
   readonly cwd: DirectoryPath;
-}): readonly QaObservedCall[] =>
-  params.report.specs.flatMap((spec) => {
+}): QaObservationExtraction => {
+  const outcomes = params.report.specs.flatMap((spec) => {
     const file = resolveSpecFile(params.report, spec, params.cwd);
-    const caseKey = `${file}:${spec.line}:${spec.title}`;
-    const parsedTitle = parseQaTestTitle(spec.title, spec.tags);
-    const testId = parsedTitle.match(
-      (title) => title.testId,
-      () => null,
-    );
-    const category = parsedTitle.match(
-      (title) => title.category,
-      () => null,
-    );
+    const caseKey = newCaseKey({ file, line: spec.line, title: spec.title });
+    const { testId, category } = readParsedTitleIdentity(spec);
     return spec.tests.flatMap((test) =>
       test.results.flatMap((result) =>
         result.attachments
           .filter((attachment) => attachment.name === API_OBSERVATIONS_ATTACHMENT)
-          .flatMap((attachment) =>
-            readObservationAttachment(attachment).map(
-              (entry): QaObservedCall => ({
-                caseKey,
-                testId,
-                category,
-                method: entry.method,
-                path: entry.path,
-                status: entry.status,
-                role: entry.actor?.role ?? null,
-                tenant: entry.actor?.tenant ?? null,
+          .map((attachment) =>
+            readObservationAttachment(attachment).match<QaObservationExtraction>(
+              (entries) => ({
+                calls: entries.map(
+                  (entry): QaObservedCall => ({
+                    caseKey,
+                    testId,
+                    category,
+                    method: entry.method,
+                    path: entry.path,
+                    status: entry.status,
+                    role: entry.actor?.role ?? null,
+                    tenant: entry.actor?.tenant ?? null,
+                  }),
+                ),
+                unreadable: [],
+              }),
+              (reason) => ({
+                calls: [],
+                unreadable: [{ caseKey, testId, reason }],
               }),
             ),
           ),
@@ -304,46 +347,55 @@ export const extractQaObservedCalls = (params: {
     );
   });
 
+  return {
+    calls: outcomes.flatMap((outcome) => outcome.calls),
+    unreadable: outcomes.flatMap((outcome) => outcome.unreadable),
+  };
+};
+
 const is2xxStatus = (status: number): boolean =>
   Number.isInteger(status) && status >= 200 && status <= 299;
 
+const isSuccessfulDelete = (call: QaObservedCall): boolean =>
+  call.method.toUpperCase() === 'DELETE' && is2xxStatus(call.status);
+
 const normalizeConcretePath = (path: string): string => stripTrailingSlash(stripQueryString(path));
 
-const concretePathKey = (caseKey: string, path: string): string =>
-  JSON.stringify([caseKey, normalizeConcretePath(path)]);
-
-const buildExistingTenantsIndex = (
-  observations: readonly QaObservedCall[],
-): ReadonlyMap<string, ReadonlySet<string>> =>
-  observations.reduce((index, observation) => {
-    if (observation.tenant === null || !is2xxStatus(observation.status)) {
-      return index;
-    }
-    const key = concretePathKey(observation.caseKey, observation.path);
-    const current = index.get(key) ?? new Set<string>();
-    current.add(observation.tenant);
-    index.set(key, current);
-    return index;
-  }, new Map<string, Set<string>>());
-
-const hasCrossTenantEvidence = (
-  observation: QaObservedCall,
-  existingTenantsByCasePath: ReadonlyMap<string, ReadonlySet<string>>,
-): boolean => {
+const hasCrossTenantEvidence = (params: {
+  readonly observation: QaObservedCall;
+  readonly index: number;
+  readonly observations: readonly QaObservedCall[];
+}): boolean => {
+  const { observation, index, observations } = params;
   if (observation.tenant === null) {
     return false;
   }
-  const tenants = existingTenantsByCasePath.get(
-    concretePathKey(observation.caseKey, observation.path),
+  const targetPath = normalizeConcretePath(observation.path);
+  const priorSameResource = observations
+    .slice(0, index)
+    .filter(
+      (call) =>
+        call.caseKey === observation.caseKey && normalizeConcretePath(call.path) === targetPath,
+    );
+  const lastDeletionIndex = priorSameResource.findLastIndex(isSuccessfulDelete);
+  const sinceLastDeletion =
+    lastDeletionIndex === -1 ? priorSameResource : priorSameResource.slice(lastDeletionIndex + 1);
+  return sinceLastDeletion.some(
+    (call) =>
+      call.tenant !== null &&
+      call.tenant !== observation.tenant &&
+      is2xxStatus(call.status) &&
+      call.method.toUpperCase() !== 'DELETE',
   );
-  return tenants !== undefined && [...tenants].some((tenant) => tenant !== observation.tenant);
 };
 
-const isCandidateForObligation = (
-  obligation: QaObligation,
-  observation: QaObservedCall,
-  existingTenantsByCasePath: ReadonlyMap<string, ReadonlySet<string>>,
-): boolean => {
+const isCandidateForObligation = (params: {
+  readonly obligation: QaObligation;
+  readonly observation: QaObservedCall;
+  readonly index: number;
+  readonly observations: readonly QaObservedCall[];
+}): boolean => {
+  const { obligation, observation, index, observations } = params;
   switch (obligation.kind) {
     case 'role_allow':
     case 'role_deny':
@@ -351,7 +403,7 @@ const isCandidateForObligation = (
     case 'unauthenticated':
       return observation.role === null;
     case 'cross_tenant':
-      return hasCrossTenantEvidence(observation, existingTenantsByCasePath);
+      return hasCrossTenantEvidence({ observation, index, observations });
   }
 };
 
@@ -368,9 +420,6 @@ const satisfiesCandidate = (obligation: QaObligation, observation: QaObservedCal
   }
 };
 
-const normalizeObservedTestId = (testId: string | null): string | null =>
-  testId === null || testId.length === 0 ? null : testId;
-
 const compareObservedStatuses = (left: QaObservedStatus, right: QaObservedStatus): number =>
   left.status - right.status || compareNullableStrings(left.testId, right.testId);
 
@@ -380,7 +429,7 @@ const collectMismatchedObserved = (
   const entries = candidates.map(
     (candidate): QaObservedStatus => ({
       status: candidate.status,
-      testId: normalizeObservedTestId(candidate.testId),
+      testId: candidate.testId,
     }),
   );
   return [
@@ -391,26 +440,42 @@ const collectMismatchedObserved = (
 };
 
 export const evaluateQaCoverage = (params: {
+  readonly endpoints: readonly FeatureApiEndpoint[];
   readonly obligations: readonly QaObligation[];
   readonly observations: readonly QaObservedCall[];
 }): QaCoverageReport => {
-  const routes = [...new Set(params.obligations.map((obligation) => obligation.route))];
-  const existingTenantsByCasePath = buildExistingTenantsIndex(params.observations);
-  const resolvedObservations = params.observations.flatMap((observation) => {
+  const routesByMethod = new Map<string, readonly ApiPath[]>(
+    [...new Set(params.endpoints.map((endpoint) => endpoint.method))].map((method) => [
+      method,
+      [
+        ...new Set(
+          params.endpoints
+            .filter((endpoint) => endpoint.method === method)
+            .map((endpoint) => endpoint.path),
+        ),
+      ],
+    ]),
+  );
+
+  const resolvedObservations = params.observations.flatMap((observation, index) => {
+    const method = observation.method.toUpperCase();
+    const routes = routesByMethod.get(method) ?? [];
     const matchedRoute = matchApiRoute({ routes, path: observation.path });
-    return matchedRoute === null
-      ? []
-      : [{ observation, method: observation.method.toUpperCase(), route: matchedRoute }];
+    return matchedRoute === null ? [] : [{ observation, index, method, route: matchedRoute }];
   });
 
   const evaluated = params.obligations.map((obligation) => {
-    const expectedMethod = obligation.method.toUpperCase();
     const candidates = resolvedObservations
       .filter(
         (entry) =>
-          entry.method === expectedMethod &&
+          entry.method === obligation.method &&
           entry.route === obligation.route &&
-          isCandidateForObligation(obligation, entry.observation, existingTenantsByCasePath),
+          isCandidateForObligation({
+            obligation,
+            observation: entry.observation,
+            index: entry.index,
+            observations: params.observations,
+          }),
       )
       .map((entry) => entry.observation);
     if (candidates.length === 0) {
@@ -426,12 +491,11 @@ export const evaluateQaCoverage = (params: {
       };
       return { kind: 'mismatched' as const, mismatched };
     }
-    const testIds = [
+    const testIds: readonly QaTestId[] = [
       ...new Set(
-        satisfied.flatMap((observation) => {
-          const id = normalizeObservedTestId(observation.testId);
-          return id === null ? [] : [id];
-        }),
+        satisfied.flatMap((observation) =>
+          observation.testId === null ? [] : [observation.testId],
+        ),
       ),
     ].toSorted(compareStrings);
     const covered: QaCoveredObligation = { id: obligation.id, testIds };

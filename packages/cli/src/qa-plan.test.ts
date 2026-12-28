@@ -11,10 +11,14 @@ import {
 import {
   QaCoverageReportSchema,
   QaObligationSchema,
+  QaObservationExtractionSchema,
   type QaObservedCall,
   QaObservedCallSchema,
+  QaUnreadableObservationSchema,
 } from './qa-plan.type.ts';
 import { DirectoryPathSchema } from './runner.type.ts';
+
+const newObservedCall = (raw: unknown): QaObservedCall => QaObservedCallSchema.parse(raw);
 
 const newKeelPocFeatureMap = (): FeatureMap => {
   const clientApis = [
@@ -573,10 +577,14 @@ describe('extractQaObservedCalls', () => {
       },
     ]);
 
-    const calls = extractQaObservedCalls({ report, cwd });
+    const extracted = extractQaObservedCalls({ report, cwd });
 
-    expect(calls.every((call) => QaObservedCallSchema.safeParse(call).success)).toBe(true);
-    expect(calls).toEqual([
+    expect(QaObservationExtractionSchema.safeParse(extracted).success).toBe(true);
+    expect(extracted.unreadable).toEqual([]);
+    expect(extracted.calls.every((call) => QaObservedCallSchema.safeParse(call).success)).toBe(
+      true,
+    );
+    expect(extracted.calls).toEqual([
       {
         caseKey: `e2e/qa/clients.qa.spec.ts:25:${titleValid}`,
         testId: 'QA-clients.detail-T01',
@@ -620,8 +628,9 @@ describe('extractQaObservedCalls', () => {
     ]);
   });
 
-  it('添付欠落・壊れた base64・壊れた JSON・スキーマ不一致の result は観測 0 件として扱う', () => {
+  it('添付欠落・壊れた base64・壊れた JSON・スキーマ不一致の result は calls を空にし unreadable に理由を残す（添付無しは含めない）', () => {
     const title = '[QA-clients.list-R01][B2B:error-order-401-403-400-404] 検証';
+    const unparsedTitle = '規約外のテスト';
     const report = newPlaywrightReport([
       {
         title,
@@ -691,9 +700,49 @@ describe('extractQaObservedCalls', () => {
           },
         ],
       },
+      {
+        title: unparsedTitle,
+        file: 'qa/unparsed.qa.spec.ts',
+        line: 5,
+        tags: [],
+        tests: [
+          {
+            expectedStatus: 'passed',
+            results: [
+              {
+                status: 'passed',
+                attachments: [
+                  {
+                    name: 'keel-api-observations',
+                    contentType: 'application/json',
+                    body: Buffer.from('{broken', 'utf8').toString('base64'),
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
     ]);
 
-    expect(extractQaObservedCalls({ report, cwd })).toEqual([]);
+    const extracted = extractQaObservedCalls({ report, cwd });
+    const caseKey = `e2e/qa/clients.qa.spec.ts:10:${title}`;
+    expect(extracted.calls).toEqual([]);
+    expect(
+      extracted.unreadable.every((item) => QaUnreadableObservationSchema.safeParse(item).success),
+    ).toBe(true);
+    expect(extracted.unreadable).toEqual([
+      { caseKey, testId: 'QA-clients.list-R01', reason: 'invalid_base64' },
+      { caseKey, testId: 'QA-clients.list-R01', reason: 'invalid_base64' },
+      { caseKey, testId: 'QA-clients.list-R01', reason: 'invalid_json' },
+      { caseKey, testId: 'QA-clients.list-R01', reason: 'schema_mismatch' },
+      { caseKey, testId: 'QA-clients.list-R01', reason: 'schema_mismatch' },
+      {
+        caseKey: `e2e/qa/unparsed.qa.spec.ts:5:${unparsedTitle}`,
+        testId: null,
+        reason: 'invalid_json',
+      },
+    ]);
   });
 });
 
@@ -819,9 +868,13 @@ describe('evaluateQaCoverage', () => {
         role: null,
         tenant: null,
       },
-    ];
+    ].map(newObservedCall);
 
-    const report = evaluateQaCoverage({ obligations, observations });
+    const report = evaluateQaCoverage({
+      endpoints: featureMap.allApis,
+      obligations,
+      observations,
+    });
 
     expect(QaCoverageReportSchema.safeParse(report).success).toBe(true);
     expect(report).toEqual({
@@ -957,9 +1010,13 @@ describe('evaluateQaCoverage', () => {
         role: 'admin',
         tenant: 'tenant-a',
       },
-    ];
+    ].map(newObservedCall);
 
-    const report = evaluateQaCoverage({ obligations, observations });
+    const report = evaluateQaCoverage({
+      endpoints: featureMap.allApis,
+      obligations,
+      observations,
+    });
 
     expect(QaCoverageReportSchema.safeParse(report).success).toBe(true);
     expect(report.total).toBe(7);
@@ -1019,6 +1076,7 @@ describe('evaluateQaCoverage', () => {
     const obligations = newQaObligations(featureMap);
 
     const separateCases = evaluateQaCoverage({
+      endpoints: featureMap.allApis,
       obligations,
       observations: [
         {
@@ -1041,13 +1099,14 @@ describe('evaluateQaCoverage', () => {
           role: 'admin',
           tenant: 'tenant-b',
         },
-      ],
+      ].map(newObservedCall),
     });
     expect(separateCases.untested.map((item) => item.id)).toContain(
       'cross_tenant:DELETE /api/clients/{id}',
     );
 
     const sameTenantOnly = evaluateQaCoverage({
+      endpoints: featureMap.allApis,
       obligations,
       observations: [
         {
@@ -1070,13 +1129,14 @@ describe('evaluateQaCoverage', () => {
           role: 'admin',
           tenant: 'tenant-a',
         },
-      ],
+      ].map(newObservedCall),
     });
     expect(sameTenantOnly.untested.map((item) => item.id)).toContain(
       'cross_tenant:DELETE /api/clients/{id}',
     );
 
     const wrongStatus = evaluateQaCoverage({
+      endpoints: featureMap.allApis,
       obligations,
       observations: [
         {
@@ -1099,7 +1159,7 @@ describe('evaluateQaCoverage', () => {
           role: 'admin',
           tenant: 'tenant-b',
         },
-      ],
+      ].map(newObservedCall),
     });
     expect(
       wrongStatus.mismatched.find(
@@ -1110,12 +1170,466 @@ describe('evaluateQaCoverage', () => {
     });
   });
 
+  it('公開 API への観測は保護対象 API のテンプレートに誤照合されない', () => {
+    const featureMap = FeatureMapSchema.parse({
+      schemaVersion: 1,
+      roles: ['admin'],
+      features: [],
+      allApis: [
+        {
+          method: 'GET',
+          path: '/api/clients/{id}',
+          roles: ['admin'],
+          feature: 'clients',
+        },
+        {
+          method: 'GET',
+          path: '/api/clients/summary',
+          roles: [],
+          feature: 'clients',
+        },
+      ],
+      diagnostics: {
+        authMissing: [],
+        missingSeedScenarios: [],
+        unmapped: [],
+      },
+    });
+    const obligations = newQaObligations(featureMap);
+    const report = evaluateQaCoverage({
+      endpoints: featureMap.allApis,
+      obligations,
+      observations: [
+        newObservedCall({
+          caseKey: 'e2e/qa/clients.qa.spec.ts:10:summary',
+          testId: 'QA-clients-H01',
+          category: 'H',
+          method: 'GET',
+          path: '/api/clients/summary',
+          status: 200,
+          role: 'admin',
+          tenant: 'tenant-a',
+        }),
+      ],
+    });
+    expect(report.covered).toEqual([]);
+    expect(report.untested.map((item) => item.id)).toContain(
+      'role_allow:GET /api/clients/{id}:admin',
+    );
+  });
+
+  it('メソッドごとにルート照合するため、パラメータ名違いや別メソッドの静的ルートで観測が捨てられない', () => {
+    const diffParamFeatureMap = FeatureMapSchema.parse({
+      schemaVersion: 1,
+      roles: ['admin'],
+      features: [],
+      allApis: [
+        {
+          method: 'GET',
+          path: '/api/clients/{id}',
+          roles: ['admin'],
+          feature: 'clients',
+        },
+        {
+          method: 'DELETE',
+          path: '/api/clients/{clientId}',
+          roles: ['admin'],
+          feature: 'clients',
+        },
+      ],
+      diagnostics: {
+        authMissing: [],
+        missingSeedScenarios: [],
+        unmapped: [],
+      },
+    });
+    const diffParamReport = evaluateQaCoverage({
+      endpoints: diffParamFeatureMap.allApis,
+      obligations: newQaObligations(diffParamFeatureMap),
+      observations: [
+        {
+          caseKey: 'e2e/qa/clients.qa.spec.ts:10:get',
+          testId: 'QA-clients-R01',
+          category: 'R',
+          method: 'GET',
+          path: '/api/clients/c-1',
+          status: 401,
+          role: null,
+          tenant: null,
+        },
+        {
+          caseKey: 'e2e/qa/clients.qa.spec.ts:10:get',
+          testId: 'QA-clients-H01',
+          category: 'H',
+          method: 'GET',
+          path: '/api/clients/c-1',
+          status: 200,
+          role: 'admin',
+          tenant: 'tenant-a',
+        },
+        {
+          caseKey: 'e2e/qa/clients.qa.spec.ts:10:get',
+          testId: 'QA-clients-T01',
+          category: 'T',
+          method: 'GET',
+          path: '/api/clients/c-1',
+          status: 404,
+          role: 'admin',
+          tenant: 'tenant-b',
+        },
+      ].map(newObservedCall),
+    });
+    expect(diffParamReport.covered.map((item) => item.id)).toEqual([
+      'unauthenticated:GET /api/clients/{id}',
+      'role_allow:GET /api/clients/{id}:admin',
+      'cross_tenant:GET /api/clients/{id}',
+    ]);
+
+    const otherMethodStaticFeatureMap = FeatureMapSchema.parse({
+      schemaVersion: 1,
+      roles: ['admin'],
+      features: [],
+      allApis: [
+        {
+          method: 'POST',
+          path: '/api/clients/export',
+          roles: ['admin'],
+          feature: 'clients',
+        },
+        {
+          method: 'GET',
+          path: '/api/clients/{id}',
+          roles: ['admin'],
+          feature: 'clients',
+        },
+      ],
+      diagnostics: {
+        authMissing: [],
+        missingSeedScenarios: [],
+        unmapped: [],
+      },
+    });
+    const otherMethodStaticReport = evaluateQaCoverage({
+      endpoints: otherMethodStaticFeatureMap.allApis,
+      obligations: newQaObligations(otherMethodStaticFeatureMap),
+      observations: [
+        newObservedCall({
+          caseKey: 'e2e/qa/clients.qa.spec.ts:20:export',
+          testId: 'QA-clients-R02',
+          category: 'R',
+          method: 'GET',
+          path: '/api/clients/export',
+          status: 404,
+          role: 'admin',
+          tenant: 'tenant-a',
+        }),
+      ],
+    });
+    expect(
+      otherMethodStaticReport.mismatched.find(
+        (item) => item.obligation.id === 'role_allow:GET /api/clients/{id}:admin',
+      ),
+    ).toMatchObject({
+      observed: [{ status: 404, testId: 'QA-clients-R02' }],
+    });
+  });
+
+  it('cross_tenant は o より前の非 DELETE 2xx 実在証拠があり間に 2xx DELETE が無い場合のみ候補にする', () => {
+    const featureMap = FeatureMapSchema.parse({
+      schemaVersion: 1,
+      roles: ['admin'],
+      features: [],
+      allApis: [
+        {
+          method: 'GET',
+          path: '/api/clients/{id}',
+          roles: ['admin'],
+          feature: 'clients',
+        },
+        {
+          method: 'DELETE',
+          path: '/api/clients/{id}',
+          roles: ['admin'],
+          feature: 'clients',
+        },
+      ],
+      diagnostics: {
+        authMissing: [],
+        missingSeedScenarios: [],
+        unmapped: [],
+      },
+    });
+    const obligations = newQaObligations(featureMap);
+    const evalCase = (observations: readonly Record<string, unknown>[]) =>
+      evaluateQaCoverage({
+        endpoints: featureMap.allApis,
+        obligations,
+        observations: observations.map(newObservedCall),
+      });
+
+    const deleteThenOther = evalCase([
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:10:del-first',
+        testId: 'QA-clients-T01',
+        category: 'T',
+        method: 'DELETE',
+        path: '/api/clients/c-1',
+        status: 204,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:10:del-first',
+        testId: 'QA-clients-T01',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 404,
+        role: 'admin',
+        tenant: 'tenant-b',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:10:del-first',
+        testId: 'QA-clients-T01',
+        category: 'T',
+        method: 'DELETE',
+        path: '/api/clients/c-1',
+        status: 404,
+        role: 'admin',
+        tenant: 'tenant-b',
+      },
+    ]);
+    expect(deleteThenOther.untested.map((item) => item.id)).toContain(
+      'cross_tenant:GET /api/clients/{id}',
+    );
+    expect(deleteThenOther.untested.map((item) => item.id)).toContain(
+      'cross_tenant:DELETE /api/clients/{id}',
+    );
+
+    const getThenDeleteThenOther = evalCase([
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:20:get-del-other',
+        testId: 'QA-clients-T02',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 200,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:20:get-del-other',
+        testId: 'QA-clients-T02',
+        category: 'T',
+        method: 'DELETE',
+        path: '/api/clients/c-1',
+        status: 204,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:20:get-del-other',
+        testId: 'QA-clients-T02',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 404,
+        role: 'admin',
+        tenant: 'tenant-b',
+      },
+    ]);
+    expect(getThenDeleteThenOther.untested.map((item) => item.id)).toContain(
+      'cross_tenant:GET /api/clients/{id}',
+    );
+
+    const otherBeforeOwner = evalCase([
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:30:other-before-owner',
+        testId: 'QA-clients-T03',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 404,
+        role: 'admin',
+        tenant: 'tenant-b',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:30:other-before-owner',
+        testId: 'QA-clients-T03',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 200,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+    ]);
+    expect(otherBeforeOwner.untested.map((item) => item.id)).toContain(
+      'cross_tenant:GET /api/clients/{id}',
+    );
+
+    const unauthDeleteInBetween = evalCase([
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:35:unauth-del',
+        testId: 'QA-clients-T04',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 200,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:35:unauth-del',
+        testId: 'QA-clients-T04',
+        category: 'T',
+        method: 'DELETE',
+        path: '/api/clients/c-1',
+        status: 204,
+        role: null,
+        tenant: null,
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:35:unauth-del',
+        testId: 'QA-clients-T04',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 404,
+        role: 'admin',
+        tenant: 'tenant-b',
+      },
+    ]);
+    expect(unauthDeleteInBetween.untested.map((item) => item.id)).toContain(
+      'cross_tenant:GET /api/clients/{id}',
+    );
+
+    const getThenOtherDeleteThenOwnerDelete = evalCase([
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:40:valid-delete',
+        testId: 'QA-clients-T05',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 200,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:40:valid-delete',
+        testId: 'QA-clients-T05',
+        category: 'T',
+        method: 'DELETE',
+        path: '/api/clients/c-1',
+        status: 404,
+        role: 'admin',
+        tenant: 'tenant-b',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:40:valid-delete',
+        testId: 'QA-clients-T05',
+        category: 'T',
+        method: 'DELETE',
+        path: '/api/clients/c-1',
+        status: 204,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+    ]);
+    expect(getThenOtherDeleteThenOwnerDelete.covered.map((item) => item.id)).toContain(
+      'cross_tenant:DELETE /api/clients/{id}',
+    );
+
+    const failedDeleteDoesNotInvalidate = evalCase([
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:50:failed-del',
+        testId: 'QA-clients-T06',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 200,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:50:failed-del',
+        testId: 'QA-clients-T06',
+        category: 'T',
+        method: 'DELETE',
+        path: '/api/clients/c-1',
+        status: 403,
+        role: 'admin',
+        tenant: 'tenant-b',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:50:failed-del',
+        testId: 'QA-clients-T06',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 404,
+        role: 'admin',
+        tenant: 'tenant-b',
+      },
+    ]);
+    expect(failedDeleteDoesNotInvalidate.covered.map((item) => item.id)).toContain(
+      'cross_tenant:GET /api/clients/{id}',
+    );
+
+    const recreatedAfterDelete = evalCase([
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:60:recreate',
+        testId: 'QA-clients-T07',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 200,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:60:recreate',
+        testId: 'QA-clients-T07',
+        category: 'T',
+        method: 'DELETE',
+        path: '/api/clients/c-1',
+        status: 204,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:60:recreate',
+        testId: 'QA-clients-T07',
+        category: 'T',
+        method: 'PUT',
+        path: '/api/clients/c-1',
+        status: 200,
+        role: 'admin',
+        tenant: 'tenant-a',
+      },
+      {
+        caseKey: 'e2e/qa/t.qa.spec.ts:60:recreate',
+        testId: 'QA-clients-T07',
+        category: 'T',
+        method: 'GET',
+        path: '/api/clients/c-1',
+        status: 404,
+        role: 'admin',
+        tenant: 'tenant-b',
+      },
+    ]);
+    expect(recreatedAfterDelete.covered.map((item) => item.id)).toContain(
+      'cross_tenant:GET /api/clients/{id}',
+    );
+  });
+
   it('義務が空のときは空のレポートを返す', () => {
     expect(
       evaluateQaCoverage({
+        endpoints: [],
         obligations: [],
         observations: [
-          {
+          newObservedCall({
             caseKey: 'e2e/qa/clients.qa.spec.ts:10:h01',
             testId: 'QA-clients-H01',
             category: 'H',
@@ -1124,7 +1638,7 @@ describe('evaluateQaCoverage', () => {
             status: 200,
             role: 'admin',
             tenant: 'tenant-a',
-          },
+          }),
         ],
       }),
     ).toEqual({
