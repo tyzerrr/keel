@@ -1,13 +1,18 @@
 import {
-  ASTUtils,
   AST_NODE_TYPES,
   ESLintUtils,
   type ParserServices,
-  type TSESLint,
   type TSESTree,
 } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { normalizeFilename } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import {
+  readResolvedMemberName,
+  readResolvedPropertyKeyName,
+  traceBindingTarget,
+  traceOrigins,
+} from '../origin.ts';
+import type { ValueOrigin } from '../origin.type.ts';
 
 const FORBIDDEN_DATE_METHODS: ReadonlySet<string> = new Set([
   'toDateString',
@@ -17,7 +22,12 @@ const FORBIDDEN_DATE_METHODS: ReadonlySet<string> = new Set([
   'toTimeString',
 ]);
 
-const GLOBAL_RECEIVERS: ReadonlySet<string> = new Set(['globalThis', 'window', 'self']);
+const GLOBAL_RECEIVERS: ReadonlySet<string | null> = new Set([
+  'globalThis',
+  'global',
+  'window',
+  'self',
+]);
 
 const EXEMPT_FILE_SUFFIXES: readonly string[] = ['packages/ui/src/date-time.tsx'];
 
@@ -54,66 +64,13 @@ const isTypedNumericReceiver = (
   return isNumericType(type);
 };
 
-const readPropertyKeyName = (property: TSESTree.Property): string | null =>
-  !property.computed && property.key.type === AST_NODE_TYPES.Identifier
-    ? property.key.name
-    : readStaticString(property.key);
-
-const isGlobalObjectPattern = (pattern: TSESTree.Node | undefined): boolean =>
-  pattern?.type === AST_NODE_TYPES.ObjectPattern &&
-  pattern.parent.type === AST_NODE_TYPES.VariableDeclarator &&
-  pattern.parent.init?.type === AST_NODE_TYPES.Identifier &&
-  GLOBAL_RECEIVERS.has(pattern.parent.init.name);
-
-const isIntlFromGlobalPattern = (value: TSESTree.Node): boolean =>
-  value.parent?.type === AST_NODE_TYPES.Property &&
-  value.parent.value === value &&
-  readPropertyKeyName(value.parent) === 'Intl' &&
-  isGlobalObjectPattern(value.parent.parent);
-
-const isIntlObject = (
-  expression: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
-  visited: ReadonlySet<string>,
-): boolean => {
-  if (!expression) {
+const isIntlOrigin = ({ node, path }: ValueOrigin): boolean => {
+  if (node.type !== AST_NODE_TYPES.Identifier) {
     return false;
   }
-  if (expression.type === AST_NODE_TYPES.MemberExpression) {
-    return (
-      expression.object.type === AST_NODE_TYPES.Identifier &&
-      GLOBAL_RECEIVERS.has(expression.object.name) &&
-      readMemberPropertyName(expression) === 'Intl'
-    );
-  }
-  if (expression.type !== AST_NODE_TYPES.Identifier) {
-    return false;
-  }
-  if (expression.name === 'Intl') {
-    return true;
-  }
-  if (visited.has(expression.name)) {
-    return false;
-  }
-  const variable = ASTUtils.findVariable(scope, expression.name);
-  const nextVisited = new Set([...visited, expression.name]);
-  return (variable?.defs ?? []).some(
-    (definition) =>
-      definition.node.type === AST_NODE_TYPES.VariableDeclarator &&
-      ((definition.node.id.type === AST_NODE_TYPES.Identifier &&
-        isIntlObject(definition.node.init, scope, nextVisited)) ||
-        isIntlFromGlobalPattern(definition.name)),
-  );
+  const names = [node.name, ...path];
+  return names.at(-1) === 'Intl' && names.slice(0, -1).every((name) => GLOBAL_RECEIVERS.has(name));
 };
-
-const isIntlObjectPattern = (
-  pattern: TSESTree.ObjectPattern,
-  scope: TSESLint.Scope.Scope,
-): boolean =>
-  (pattern.parent.type === AST_NODE_TYPES.VariableDeclarator &&
-    pattern.parent.id === pattern &&
-    isIntlObject(pattern.parent.init, scope, new Set())) ||
-  isIntlFromGlobalPattern(pattern);
 
 export const noRawDateFormatRule = createRule({
   name: 'no-raw-date-format',
@@ -135,11 +92,12 @@ export const noRawDateFormatRule = createRule({
     if (isExemptDateTimeModule(normalizeFilename(context.filename))) {
       return {};
     }
+    const { sourceCode } = context;
     const services = ESLintUtils.getParserServices(context, true);
 
     return {
       MemberExpression(node) {
-        const property = readMemberPropertyName(node);
+        const property = readResolvedMemberName(node, sourceCode);
         if (property === null) {
           return;
         }
@@ -159,7 +117,7 @@ export const noRawDateFormatRule = createRule({
         }
         if (
           property === 'DateTimeFormat' &&
-          isIntlObject(node.object, context.sourceCode.getScope(node), new Set())
+          traceOrigins(node.object, sourceCode, { mutable: true }).some(isIntlOrigin)
         ) {
           context.report({
             node,
@@ -171,7 +129,7 @@ export const noRawDateFormatRule = createRule({
         if (node.parent.type !== AST_NODE_TYPES.ObjectPattern) {
           return;
         }
-        const key = readPropertyKeyName(node);
+        const key = readResolvedPropertyKeyName(node, sourceCode);
         if (key === null) {
           return;
         }
@@ -185,7 +143,7 @@ export const noRawDateFormatRule = createRule({
         }
         if (
           key === 'DateTimeFormat' &&
-          isIntlObjectPattern(node.parent, context.sourceCode.getScope(node))
+          traceBindingTarget(node.parent, sourceCode, { mutable: true }).some(isIntlOrigin)
         ) {
           context.report({
             node,

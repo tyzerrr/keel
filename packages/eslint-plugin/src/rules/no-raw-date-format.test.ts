@@ -1,26 +1,41 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
-import { newTypedRuleTester } from '../testing/rule-tester.ts';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester, newTypedRuleTester } from '../testing/rule-tester.ts';
 import { noRawDateFormatRule } from './no-raw-date-format.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const API_FILE = '/repo/apps/api/src/export.ts';
 
 ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'date.toISOString',
+      args: 'undefined',
+      use: (call) => `export const text = ${call};`,
+      filename: API_FILE,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+    }),
+    ...newBypassSnippets({
+      target: 'globalThis.Intl',
+      use: (x) => `export const yen = new ${x}.NumberFormat('ja-JP');`,
+      filename: API_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'registry.Intl',
+      use: (x) => `export const formatter = new ${x}.DateTimeFormat('ja-JP');`,
+      filename: API_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+    }),
     {
       name: '@keel/ui の DateTime コンポーネントによる表示は許可される',
       filename: '/repo/apps/web/src/features/invoice/View.tsx',
@@ -58,6 +73,64 @@ ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'date.toLocaleDateString',
+      args: "'ja-JP'",
+      use: (call) => `export const text = ${call};`,
+      filename: API_FILE,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+      except: ['nullishSelf'],
+      errors: [{ messageId: 'noRawDateFormat', data: { method: 'toLocaleDateString' } }],
+    }),
+    ...newBypassCases({
+      target: 'Intl.DateTimeFormat',
+      use: (x) => `export const formatter = new ${x}('ja-JP');`,
+      filename: API_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      except: ['nullishSelf'],
+      errors: [{ messageId: 'noIntlDateTimeFormat' }],
+    }),
+    ...newBypassCases({
+      target: 'globalThis.Intl',
+      use: (x) => `export const formatter = new ${x}.DateTimeFormat('ja-JP');`,
+      filename: API_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'noIntlDateTimeFormat' }],
+    }),
+    ...newBypassCases({
+      target: 'window.Intl',
+      use: (x) => `const { DateTimeFormat: F } = ${x}; export const formatter = new F('ja-JP');`,
+      filename: API_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'noIntlDateTimeFormat' }],
+    }),
+    {
+      name: 'global や多段の globalThis、入れ子の分割代入、引数の既定値を経由した Intl もエラーになる',
+      filename: API_FILE,
+      code: 'const a = global.Intl.DateTimeFormat(); const b = globalThis.window.Intl.DateTimeFormat(); const { window: { Intl: { DateTimeFormat: c } } } = globalThis; const d = ({ DateTimeFormat } = Intl) => DateTimeFormat; let e; ({ DateTimeFormat: e } = Intl);',
+      errors: [
+        { messageId: 'noIntlDateTimeFormat' },
+        { messageId: 'noIntlDateTimeFormat' },
+        { messageId: 'noIntlDateTimeFormat' },
+        { messageId: 'noIntlDateTimeFormat' },
+        { messageId: 'noIntlDateTimeFormat' },
+      ],
+    },
+    {
+      name: '引数や import で受け取った Intl と window でも、これまでどおりエラーになる',
+      filename: API_FILE,
+      code: "import { Intl as I } from './intl.ts'; import { Intl } from './polyfill.ts'; export const a = Intl.DateTimeFormat(); export const b = (window: Window) => new window.Intl.DateTimeFormat(); export const c = I.DateTimeFormat();",
+      errors: [{ messageId: 'noIntlDateTimeFormat' }, { messageId: 'noIntlDateTimeFormat' }],
+    },
     {
       name: 'toLocaleString の呼び出しはエラーになる',
       filename: '/repo/apps/web/src/features/invoice/View.tsx',
