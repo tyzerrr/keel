@@ -41,6 +41,7 @@ import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
 import { requireIdempotencyKeyRule } from './rules/require-idempotency-key.ts';
 import { requireIdempotencyUniqueIndexRule } from './rules/require-idempotency-unique-index.ts';
 import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts';
+import { requireKeelDatabaseClientInRepositoryRule } from './rules/require-keel-database-client-in-repository.ts';
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
 import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
@@ -104,6 +105,7 @@ export const rules = {
   'no-cloned-tx-context': noClonedTxContextRule,
   'no-transaction-outside-usecase': noTransactionOutsideUsecaseRule,
   'require-idempotency-unique-index': requireIdempotencyUniqueIndexRule,
+  'require-keel-database-client-in-repository': requireKeelDatabaseClientInRepositoryRule,
 };
 
 const basePlugin = {
@@ -153,6 +155,7 @@ const recommendedRules = {
   '@keel/no-cloned-tx-context': 'error',
   '@keel/no-transaction-outside-usecase': 'error',
   '@keel/require-idempotency-unique-index': 'error',
+  '@keel/require-keel-database-client-in-repository': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
