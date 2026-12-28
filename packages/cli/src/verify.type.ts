@@ -1,10 +1,67 @@
 import type { InternalError, InvalidArgumentError, NotFoundError } from '@keel/runtime';
 import { z } from 'zod';
-import { CheckResultSchema, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
+import {
+  CheckNameSchema,
+  DirectoryPathSchema,
+  DurationMsSchema,
+  type ExecRunner,
+  ProcessOutputSchema,
+} from './runner.type.ts';
 
 export const ScriptCommandSchema = z.string().min(1).brand<'ScriptCommand'>();
 
 export type ScriptCommand = z.infer<typeof ScriptCommandSchema>;
+
+export const SkipReasonSchema = z.string().min(1).brand<'SkipReason'>();
+
+export type SkipReason = z.infer<typeof SkipReasonSchema>;
+
+const SuccessExitCodeSchema = z.literal(0).brand<'ExitCode'>();
+
+const FailureExitCodeSchema = z.number().int().positive().brand<'ExitCode'>();
+
+const verifyCheckBaseFields = {
+  name: CheckNameSchema,
+  durationMs: DurationMsSchema,
+  stdout: ProcessOutputSchema,
+  stderr: ProcessOutputSchema,
+};
+
+export const VerifyCheckResultSchema = z
+  .discriminatedUnion('status', [
+    z
+      .object({
+        status: z.literal('passed'),
+        ok: z.literal(true),
+        exitCode: SuccessExitCodeSchema,
+        ...verifyCheckBaseFields,
+      })
+      .strict(),
+    z
+      .object({
+        status: z.literal('skipped'),
+        ok: z.literal(true),
+        skipped: z.literal(true),
+        reason: SkipReasonSchema,
+        exitCode: SuccessExitCodeSchema,
+        ...verifyCheckBaseFields,
+      })
+      .strict(),
+    z
+      .object({
+        status: z.literal('failed'),
+        ok: z.literal(false),
+        exitCode: FailureExitCodeSchema,
+        ...verifyCheckBaseFields,
+      })
+      .strict(),
+  ])
+  .readonly();
+
+export type VerifyCheckResult = z.infer<typeof VerifyCheckResultSchema>;
+
+export type VerifyCheckApplicability =
+  { readonly kind: 'applicable' } | { readonly kind: 'skipped'; readonly reason: SkipReason };
 
 export const PackageJsonScriptsSchema = z
   .object({
@@ -20,15 +77,20 @@ export const VerifyOptionsSchema = z
   })
   .readonly();
 
-export type VerifyOptions = z.infer<typeof VerifyOptionsSchema>;
-
 export const VerifyReportSchema = z
   .object({
     command: z.literal('verify'),
     ok: z.boolean(),
-    checks: z.array(CheckResultSchema).readonly(),
+    checks: z.array(VerifyCheckResultSchema).readonly(),
   })
-  .readonly();
+  .strict()
+  .readonly()
+  .refine((report) => report.ok === report.checks.every((check) => check.ok), {
+    message: 'VerifyReport の ok は全チェックの成否と一致している必要があります',
+    path: ['ok'],
+  });
+
+export type VerifyOptions = z.infer<typeof VerifyOptionsSchema>;
 
 export type VerifyReport = z.infer<typeof VerifyReportSchema>;
 
@@ -71,6 +133,16 @@ export const PackageJsonPeerDependenciesSchema = z
   .readonly();
 
 export type PackageJsonPeerDependencies = z.infer<typeof PackageJsonPeerDependenciesSchema>;
+
+export const PackageJsonDependenciesSchema = z
+  .object({
+    dependencies: z.record(PackageNameSchema, z.string()).readonly().optional(),
+    devDependencies: z.record(PackageNameSchema, z.string()).readonly().optional(),
+    peerDependencies: z.record(PackageNameSchema, z.string()).readonly().optional(),
+  })
+  .readonly();
+
+export type PackageJsonDependencies = z.infer<typeof PackageJsonDependenciesSchema>;
 
 export const OpenApiEndpointSchema = z
   .object({

@@ -6,7 +6,7 @@ import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
 import { MAX_VERIFY_OUTPUT_BYTES, runVerify } from './verify.ts';
-import { VerifyReportSchema } from './verify.type.ts';
+import { VerifyCheckResultSchema, VerifyReportSchema } from './verify.type.ts';
 
 const tempDirs: string[] = [];
 
@@ -89,6 +89,16 @@ const createVerifyReadyProject = (): string => {
   return cwd;
 };
 
+const EMPTY_FEATURE_MAP_JSON = JSON.stringify({
+  schemaVersion: 1,
+  roles: ['admin'],
+  features: [],
+  allApis: [],
+  diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
+});
+
+const EMPTY_OPENAPI_STDOUT = `${JSON.stringify({ ok: true, count: 0, endpoints: [] })}\n`;
+
 const byteLength = (text: string): number => Buffer.byteLength(text, 'utf8');
 
 afterEach(() => {
@@ -97,12 +107,78 @@ afterEach(() => {
   }
 });
 
+describe('VerifyReportSchema / VerifyCheckResultSchema', () => {
+  it('skipped チェックは空でない reason を必須とする', () => {
+    expect(
+      VerifyCheckResultSchema.safeParse({
+        status: 'skipped',
+        ok: true,
+        skipped: true,
+        reason: 'apps/api ディレクトリが存在しないため対象外です',
+        name: 'openapi',
+        durationMs: 0,
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+      }).success,
+    ).toBe(true);
+    expect(
+      VerifyCheckResultSchema.safeParse({
+        status: 'skipped',
+        ok: true,
+        skipped: true,
+        name: 'openapi',
+        durationMs: 0,
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+      }).success,
+    ).toBe(false);
+    expect(
+      VerifyCheckResultSchema.safeParse({
+        status: 'skipped',
+        ok: true,
+        skipped: true,
+        reason: '',
+        name: 'openapi',
+        durationMs: 0,
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('VerifyReportSchema は ok と各チェック成否の矛盾を拒否する', () => {
+    expect(
+      VerifyReportSchema.safeParse({
+        command: 'verify',
+        ok: true,
+        checks: [
+          {
+            status: 'failed',
+            ok: false,
+            name: 'featuremap',
+            durationMs: 0,
+            exitCode: 2,
+            stdout: '',
+            stderr: 'missing',
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe('runVerify', () => {
   it('ルート scripts と apps/api の openapi:check が定義されている場合はそれらを実行し lint チェックに lint: 接頭辞を付ける', async () => {
     const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
     writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
-    const { calls, exec } = newRecordingExec();
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    const { calls, exec } = newScriptedExec({
+      openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
+    });
 
     const result = await runVerify({ cwd }, { exec });
     const report = result._unsafeUnwrap();
@@ -119,7 +195,20 @@ describe('runVerify', () => {
       'lint:ls-lint',
       'test',
       'openapi',
+      'featuremap',
+      'flake-lock',
+      'peer-versions',
     ]);
+    expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      skipped: true,
+    });
+    expect(report.checks.find((c) => c.name === 'peer-versions')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      skipped: true,
+    });
     expect(calls[0]?.args).toEqual(['run', 'typecheck']);
     expect(calls[6]?.args).toEqual(['run', 'test']);
     expect(calls[7]?.command).toBe('pnpm');
@@ -166,15 +255,29 @@ describe('runVerify', () => {
     expect(calls.some((c) => c.name === 'openapi')).toBe(false);
   });
 
-  it('apps/api が無い場合は openapi チェックを含めない', async () => {
+  it('apps/api が無い場合は openapi と peer-versions をスキップ理由付きでレポートに含める', async () => {
     const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
-    const { exec } = newRecordingExec();
+    const { calls, exec } = newRecordingExec();
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
 
     expect(report.ok).toBe(true);
-    expect(report.checks.map((c) => c.name)).not.toContain('openapi');
+    expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      skipped: true,
+      exitCode: 0,
+      reason: expect.stringContaining('apps/api'),
+    });
+    expect(report.checks.find((c) => c.name === 'peer-versions')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      skipped: true,
+      exitCode: 0,
+      reason: expect.stringContaining('apps/api'),
+    });
+    expect(calls.some((c) => c.name === 'openapi')).toBe(false);
   });
 
   it('lint の設定ファイルが無い場合は lint チェックが失敗し ok=false になる', async () => {
@@ -402,17 +505,61 @@ describe('runVerify', () => {
     expect(check?.stderr).toMatch(/^\.\.\.\[truncated \d+ bytes\]\ne+$/);
   });
 
-  it('featuremap.json が無い場合は featuremap チェックを実行しない', async () => {
+  it('apps/web・apps/api・featuremap.json がいずれも無い場合は featuremap をスキップ理由付きで記録し実行しない', async () => {
     const cwd = createVerifyReadyProject();
     const { calls, exec } = newScriptedExec({});
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
 
-    expect(report.checks.map((c) => c.name)).not.toContain('featuremap');
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'featuremap')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      skipped: true,
+      exitCode: 0,
+      reason: expect.stringContaining('featuremap.json'),
+    });
     expect(calls.map((c) => c.name)).not.toContain('featuremap');
   });
 
-  it('featuremap.json がある場合は keel featuremap --check --json を最後のチェックとして実行する', async () => {
+  it('apps/web があるのに featuremap.json が無い場合は fail-closed で失敗し生成コマンドを案内する', async () => {
+    const cwd = createVerifyReadyProject();
+    mkdirSync(join(cwd, 'apps', 'web'), { recursive: true });
+    const { calls, exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'featuremap');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({
+      status: 'failed',
+      ok: false,
+      exitCode: 2,
+    });
+    expect(check?.stderr).toContain('keel featuremap --out featuremap.json');
+    expect(calls.map((c) => c.name)).not.toContain('featuremap');
+  });
+
+  it('apps/api があるのに featuremap.json が無い場合は featuremap と openapi の両方が fail-closed で失敗する', async () => {
+    const cwd = createVerifyReadyProject();
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+    const { calls, exec } = newScriptedExec({
+      openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const featuremapCheck = report.checks.find((c) => c.name === 'featuremap');
+    const openApiCheck = report.checks.find((c) => c.name === 'openapi');
+
+    expect(report.ok).toBe(false);
+    expect(featuremapCheck).toMatchObject({ status: 'failed', ok: false, exitCode: 2 });
+    expect(featuremapCheck?.stderr).toContain('keel featuremap --out featuremap.json');
+    expect(openApiCheck).toMatchObject({ status: 'failed', ok: false, exitCode: 2 });
+    expect(openApiCheck?.stderr).toContain('keel featuremap --out featuremap.json');
+    expect(calls.map((c) => c.name)).not.toContain('featuremap');
+  });
+
+  it('featuremap.json がある場合は keel featuremap --check --json を実行する', async () => {
     const cwd = createVerifyReadyProject();
     writeFileSync(join(cwd, 'featuremap.json'), '{}');
     const { calls, exec } = newScriptedExec({});
@@ -421,7 +568,10 @@ describe('runVerify', () => {
     const featuremapCall = calls.find((c) => c.name === 'featuremap');
 
     expect(report.ok).toBe(true);
-    expect(report.checks.map((c) => c.name).at(-1)).toBe('featuremap');
+    expect(report.checks.find((c) => c.name === 'featuremap')).toMatchObject({
+      status: 'passed',
+      ok: true,
+    });
     expect(featuremapCall?.args).toEqual(['featuremap', '--check', '--json']);
     expect(featuremapCall?.command).toMatch(/(^|[\\/])keel$/);
     expect(featuremapCall?.cwd).toBe(cwd);
@@ -455,14 +605,20 @@ const writeFlakeProject = (files: Readonly<Record<string, string>>): string => {
 };
 
 describe('runVerify flake-lock チェック', () => {
-  it('flake.nix も use flake の .envrc も無い場合は flake-lock チェックを含めない', async () => {
+  it('flake.nix も use flake の .envrc も無い場合は flake-lock をスキップ理由付きでレポートに含める', async () => {
     const cwd = writeFlakeProject({ '.envrc': 'export FOO=bar\n' });
     const { calls, exec } = newScriptedExec({});
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
 
     expect(report.ok).toBe(true);
-    expect(report.checks.map((c) => c.name)).not.toContain('flake-lock');
+    expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      skipped: true,
+      exitCode: 0,
+      reason: expect.stringContaining('flake.nix'),
+    });
     expect(calls.map((c) => c.name)).not.toContain('flake-lock');
   });
 
@@ -668,8 +824,13 @@ const createPeerProject = (): { readonly cwd: string; readonly runtimeDir: strin
   const cwd = createVerifyReadyProject();
   writeApiPackageJson(
     cwd,
-    JSON.stringify({ name: 'api', scripts: { 'openapi:check': 'tsx check.ts' } }),
+    JSON.stringify({
+      name: 'api',
+      scripts: { 'openapi:check': 'tsx check.ts' },
+      dependencies: { '@keel/runtime': '0.1.0' },
+    }),
   );
+  writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
   const runtimeDir = join(cwd, 'packages', 'runtime');
   writeJson(join(runtimeDir, 'package.json'), {
     name: '@keel/runtime',
@@ -682,20 +843,53 @@ const createPeerProject = (): { readonly cwd: string; readonly runtimeDir: strin
 };
 
 describe('runVerify peer-versions チェック', () => {
-  it('@keel/runtime がインストールされていない場合は peer-versions チェックを含めない', async () => {
+  it('apps/api が @keel/runtime に依存しておらずインストールも無い場合は skipped として記録する', async () => {
     const cwd = createVerifyReadyProject();
     writeApiPackageJson(
       cwd,
       JSON.stringify({ name: 'api', scripts: { 'openapi:check': 'tsx check.ts' } }),
     );
-    const { exec } = newScriptedExec({});
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
+    });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
 
-    expect(report.checks.map((c) => c.name)).not.toContain('peer-versions');
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'peer-versions')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      skipped: true,
+      exitCode: 0,
+      reason: expect.stringContaining('@keel/runtime'),
+    });
   });
 
-  it('apps/api/package.json が無い場合はルートに @keel/runtime があっても含めない', async () => {
+  it('apps/api が @keel/runtime に依存しているのにインストールされていない場合は fail-closed で失敗する', async () => {
+    const cwd = createVerifyReadyProject();
+    writeApiPackageJson(
+      cwd,
+      JSON.stringify({
+        name: 'api',
+        scripts: { 'openapi:check': 'tsx check.ts' },
+        dependencies: { '@keel/runtime': '^0.1.0' },
+      }),
+    );
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'peer-versions');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ status: 'failed', ok: false, exitCode: 2 });
+    expect(check?.stderr).toContain('pnpm install');
+  });
+
+  it('apps/api が無い場合はルートに @keel/runtime があっても skipped として記録する', async () => {
     const cwd = createVerifyReadyProject();
     writeJson(join(cwd, 'node_modules', '@keel', 'runtime', 'package.json'), {
       name: '@keel/runtime',
@@ -706,7 +900,13 @@ describe('runVerify peer-versions チェック', () => {
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
 
-    expect(report.checks.map((c) => c.name)).not.toContain('peer-versions');
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'peer-versions')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      skipped: true,
+      reason: expect.stringContaining('apps/api'),
+    });
   });
 
   it('apps/api と @keel/runtime が同じ peer バージョンを解決する場合は成功する', async () => {
@@ -714,7 +914,9 @@ describe('runVerify peer-versions チェック', () => {
     writeInstalledPackage(join(cwd, 'apps', 'api', 'node_modules'), PEER_A, '1.2.3');
     writeInstalledPackage(join(runtimeDir, 'node_modules'), PEER_A, '1.2.3');
     writeInstalledPackage(join(cwd, 'node_modules'), PEER_B, '2.0.0');
-    const { exec } = newScriptedExec({});
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
+    });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
 
@@ -730,15 +932,22 @@ describe('runVerify peer-versions チェック', () => {
     const cwd = createVerifyReadyProject();
     writeApiPackageJson(
       cwd,
-      JSON.stringify({ name: 'api', scripts: { 'openapi:check': 'tsx check.ts' } }),
+      JSON.stringify({
+        name: 'api',
+        scripts: { 'openapi:check': 'tsx check.ts' },
+        dependencies: { '@keel/runtime': '^0.1.0' },
+      }),
     );
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
     writeJson(join(cwd, 'node_modules', '@keel', 'runtime', 'package.json'), {
       name: '@keel/runtime',
       version: '0.1.0',
       peerDependencies: { [PEER_A]: '^1.0.0', [PEER_OPTIONAL]: '*' },
     });
     writeInstalledPackage(join(cwd, 'node_modules'), PEER_A, '1.2.3');
-    const { exec } = newScriptedExec({});
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
+    });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
 
@@ -774,7 +983,9 @@ describe('runVerify peer-versions チェック', () => {
     writeInstalledPackage(join(cwd, 'node_modules'), PEER_A, '1.2.3');
     writeInstalledPackage(join(cwd, 'node_modules'), PEER_B, '2.0.0');
     writeInstalledPackage(join(runtimeDir, 'node_modules'), PEER_OPTIONAL, '9.9.9');
-    const { exec } = newScriptedExec({});
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
+    });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
 
@@ -827,18 +1038,21 @@ const newOpenApiStdout = (
   `> api@0.0.0 openapi:check\n> tsx check.ts\n\n${JSON.stringify({ ok: true, count: endpoints.length, endpoints })}\n`;
 
 describe('runVerify openapi と featuremap の突合', () => {
-  it('featuremap.json が無い場合は openapi:check の stdout を解釈しない', async () => {
+  it('featuremap.json が無い場合は openapi:check が成功しても fail-closed で失敗し生成コマンドを案内する', async () => {
     const cwd = createVerifyReadyProject();
     writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
     const { exec } = newScriptedExec({ openapi: { ok: true, stdout: 'not json', stderr: '' } });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'openapi');
 
-    expect(report.ok).toBe(true);
-    expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({
-      ok: true,
-      stdout: 'not json',
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({
+      status: 'failed',
+      ok: false,
+      exitCode: 2,
     });
+    expect(check?.stderr).toContain('keel featuremap --out featuremap.json');
   });
 
   it('エンドポイント集合が一致する場合は成功する', async () => {
