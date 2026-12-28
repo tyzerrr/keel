@@ -9,6 +9,7 @@ import * as ast from './ast.ts';
 import * as dbHandle from './db-handle.ts';
 import * as expression from './expression.ts';
 import * as fileTarget from './file-target.ts';
+import * as globalObject from './global-object.ts';
 import plugin, { configs, rules } from './index.ts';
 import * as invocation from './invocation.ts';
 import * as origin from './origin.ts';
@@ -49,12 +50,22 @@ const SUPERSEDED_HELPER_NAMES: readonly string[] = [
   'SAFE_ALLOW_FILE_PATTERN',
   'matchesAllowFile',
   'matchesAllowPattern',
+  'GLOBAL_OBJECTS',
+  'isGlobalBuiltin',
+  'isGlobalObjectExpr',
 ];
 
 const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
-  ...[allowPattern, ast, dbHandle, expression, fileTarget, invocation, origin].flatMap((module) =>
-    Object.keys(module),
-  ),
+  ...[
+    allowPattern,
+    ast,
+    dbHandle,
+    expression,
+    fileTarget,
+    globalObject,
+    invocation,
+    origin,
+  ].flatMap((module) => Object.keys(module)),
   ...SUPERSEDED_HELPER_NAMES,
 ]);
 
