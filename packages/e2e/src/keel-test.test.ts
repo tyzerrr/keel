@@ -1606,4 +1606,26 @@ describe('apiRequest Idempotency-Key', () => {
       expect(harness.fetchCalls[4]?.options?.headers).toEqual(expectedSessionHeaders);
     });
   });
+
+  it('別テナントの子セッションと session 指定でも、渡した同じキーをそのまま送る', async () => {
+    const harness = createFakeHarness({ baseURL: 'http://127.0.0.1:4174' });
+    const sessionB = parseQaSession({ tenantId: 'tenant-b', role: 'admin' })._unsafeUnwrap();
+    const path = parseQaApiPath('/api/clients')._unsafeUnwrap();
+    const data = { companyName: 'Acme' };
+
+    await harness.runTest(async (qa) => {
+      const replayKey = qa.newIdempotencyKey();
+      const child = (await qa.newSession(sessionB))._unsafeUnwrap();
+
+      await qa.apiRequest('POST', path, { data, idempotencyKey: replayKey });
+      await child.apiRequest('POST', path, { data, idempotencyKey: replayKey });
+      await qa.apiRequest('POST', path, { data, idempotencyKey: replayKey, session: sessionB });
+
+      expect(harness.fetchCalls.map((call) => call.options?.headers)).toEqual([
+        { ...newQaSessionHeaders(DEFAULT_QA_SESSION), [IDEMPOTENCY_KEY_HEADER]: replayKey },
+        { ...newQaSessionHeaders(sessionB), [IDEMPOTENCY_KEY_HEADER]: replayKey },
+        { ...newQaSessionHeaders(sessionB), [IDEMPOTENCY_KEY_HEADER]: replayKey },
+      ]);
+    });
+  });
 });
