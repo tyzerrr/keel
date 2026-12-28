@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { resolve } from 'node:path';
+import { normalize, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type InternalError, newInternalError } from '@keel/runtime';
 import { Result } from 'neverthrow';
@@ -25,6 +25,8 @@ const NOT_URL_AUTHORITY = String.raw`(?<!:(?=//)|://\[[\da-fA-F:.]*\])`;
 
 const PATH_START = `(?:${EMBEDDED_PATH_PREFIXES.join('|')}|(?=/)${NOT_URL_AUTHORITY}(?:${PATH_BOUNDARIES.join('|')}))`;
 
+const SEPARATOR = String.raw`/(?:\.?/|(?!\.\.?/)[^/\s]+/\.\./)*`;
+
 const PATH_END = String.raw`(?![\w@+%~-]|\.\w)`;
 
 const AFTER_PATH_CHARACTERS = String.raw`\s\x00-\x1f'"\x60)\]},;:<>|?&\\、。，．！？：；）］｝」』】〉》…`;
@@ -41,9 +43,10 @@ const readRealPath = Result.fromThrowable(
 const readHomeDirectory = Result.fromThrowable((): string => homedir(), newInternalError);
 
 const listResolvablePaths = (path: string): readonly QaLocalPath[] => {
+  const normalized = normalize(path).replace(/\/+$/, '');
   const paths = readRealPath(path).match(
-    (realPath) => [path, realPath],
-    () => [path],
+    (realPath) => [normalized, realPath],
+    () => [normalized],
   );
   return [...new Set(paths)].flatMap((candidate) => {
     const parsed = QaLocalPathSchema.safeParse(candidate);
@@ -73,7 +76,11 @@ const replacePaths = (params: {
   if (forms.length === 0) {
     return params.text;
   }
-  const names = forms.map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join('|');
+  const names = forms
+    .map((form) =>
+      form.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`).replace(/\/+/g, () => SEPARATOR),
+    )
+    .join('|');
   return params.text.replace(
     new RegExp(`${PATH_START}(?:${names})${params.end}`, 'g'),
     params.replacement,

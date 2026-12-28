@@ -1,7 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import { QaLocalPathSchema, type QaLocalPaths, QaLocalPathsSchema } from './qa-redact.type.ts';
 
@@ -15,6 +15,7 @@ const PATHS = newPaths({ projects: ['/abs/project'], homes: ['/home/tester'] });
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   tempDirs.splice(0).forEach((dir) => {
     rmSync(dir, { recursive: true, force: true });
   });
@@ -31,6 +32,20 @@ describe('QaLocalPathSchema', () => {
     '絶対パスでない値やルートそのもの "%s" は受け付けない',
     (path) => {
       expect(QaLocalPathSchema.safeParse(path).success).toBe(false);
+    },
+  );
+
+  it.each(['/.', '/..', '/./', '/a/..', '/a/./b', '/a/../b', '//abs/project'])(
+    'ルートや別の場所に縮まり得る、正規化されていない "%s" は受け付けない',
+    (path) => {
+      expect(QaLocalPathSchema.safeParse(path).success).toBe(false);
+    },
+  );
+
+  it.each(['/.hidden', '/..hidden', '/abs/.config/app', '/abs/a..b', '/abs/project/'])(
+    '点を名前に含むだけの絶対パス "%s" は受け付ける',
+    (path) => {
+      expect(QaLocalPathSchema.safeParse(path).success).toBe(true);
     },
   );
 });
@@ -223,6 +238,18 @@ describe('redactLocalPaths', () => {
     expect(redactLocalPaths('/abs/project/a.ts /home/tester/b.ts', paths)).toBe('a.ts ~/b.ts');
   });
 
+  it.each([
+    { text: '//home/tester/a.ts', expected: '~/a.ts' },
+    { text: '/home//tester/a.ts', expected: '~/a.ts' },
+    { text: '/home/./tester/a.ts', expected: '~/a.ts' },
+    { text: '/home/x/../tester/a.ts', expected: '~/a.ts' },
+    { text: '/mnt/../home/tester/a.ts', expected: '~/a.ts' },
+    { text: 'file:////home/tester/a.ts', expected: '~/a.ts' },
+    { text: '//abs//project/a.ts', expected: 'a.ts' },
+  ])('正規化されていない表記 $text も、同じパスとして伏せる', ({ text, expected }) => {
+    expect(redactLocalPaths(text, PATHS)).toBe(expected);
+  });
+
   it('伏せる対象が無ければ何も変えず、伏せた結果をもう一度通しても変わらない', () => {
     const text = 'at /abs/project/a.ts /home/tester/b.ts /home/tester';
     const once = redactLocalPaths(text, PATHS);
@@ -233,15 +260,31 @@ describe('redactLocalPaths', () => {
 });
 
 describe('readQaLocalPaths', () => {
-  it('プロジェクトはリンク経由のパスと実パスの両方、ホームは OS のホームを返す', () => {
+  it('プロジェクトとホームのどちらも、リンク経由のパスと実パスの両方を返す', () => {
     const project = createTempDir();
     const linked = join(createTempDir(), 'linked');
     symlinkSync(project, linked);
+    vi.stubEnv('HOME', linked);
 
-    const paths = readQaLocalPaths(linked)._unsafeUnwrap();
+    expect(readQaLocalPaths(linked)._unsafeUnwrap()).toEqual({
+      projects: [linked, project],
+      homes: [linked, project],
+    });
+  });
 
-    expect(paths.projects).toEqual([linked, project]);
-    expect(paths.homes).toEqual([...new Set([homedir(), realpathSync(homedir())])]);
+  it.each([
+    { home: '/.', homes: [] },
+    { home: '/a/..', homes: [] },
+    { home: '//', homes: [] },
+    { home: '//home/no-such-user', homes: ['/home/no-such-user'] },
+    { home: '/home/./x/../no-such-user/', homes: ['/home/no-such-user'] },
+  ])('ホームが $home のときは、正規化した $homes を伏せる対象にする', ({ home, homes }) => {
+    vi.stubEnv('HOME', home);
+
+    expect(readQaLocalPaths('/abs/project')._unsafeUnwrap()).toEqual({
+      projects: ['/abs/project'],
+      homes,
+    });
   });
 
   it('存在しないディレクトリは実パスが無いので、解決前のパスだけを返す', () => {
