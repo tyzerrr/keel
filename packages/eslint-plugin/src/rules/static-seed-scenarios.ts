@@ -1,10 +1,10 @@
 import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { readMemberPropertyName, readModuleExportName, readPropertyKeyName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { climbWrappers, unwrapExpression } from '../expression.ts';
+import { extractRelativeSegment, isQaFile, isTestFile } from '../file-target.ts';
 
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/;
-
-const QA_DIRECTORY_PATTERN = /(?:^|\/)apps\/(?:[^/]+\/)*src\/__qa\//;
+const TS_FILE_PATTERN = /\.(?:[cm]?ts|tsx)$/;
 
 const RUNTIME_MODULE = '@keel/runtime';
 
@@ -14,49 +14,31 @@ const REQUIRED_SCENARIOS: readonly string[] = ['default', 'empty'];
 
 const REGISTRY_KEYS: readonly string[] = ['scenarios', 'names', 'resolve', 'run'];
 
-const climbWrappers = (node: TSESTree.Node): TSESTree.Node =>
-  node.parent !== undefined &&
-  (node.parent.type === AST_NODE_TYPES.ChainExpression ||
-    node.parent.type === AST_NODE_TYPES.TSAsExpression ||
-    node.parent.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.parent.type === AST_NODE_TYPES.TSNonNullExpression)
-    ? climbWrappers(node.parent)
-    : node;
+const isTsTestFile = (filename: string): boolean =>
+  isTestFile(filename) && TS_FILE_PATTERN.test(filename);
 
-const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
-  name.type === AST_NODE_TYPES.Identifier ? name.name : name.value;
-
-const readPatternKeyName = (property: TSESTree.Property): string | null =>
-  !property.computed && property.key.type === AST_NODE_TYPES.Identifier
-    ? property.key.name
-    : readStaticString(property.key);
-
-const readStaticObjectKey = (property: TSESTree.Property): string | null => {
-  if (property.computed) {
-    return null;
+const isAppQaDirectory = (filename: string): boolean => {
+  const relative = extractRelativeSegment(filename, 'apps/');
+  if (relative === null || !isQaFile(relative)) {
+    return false;
   }
-  if (property.key.type === AST_NODE_TYPES.Identifier) {
-    return property.key.name;
-  }
-  if (property.key.type === AST_NODE_TYPES.Literal) {
-    return String(property.key.value);
-  }
-  return null;
+  const segments = relative.split('/');
+  return segments.some(
+    (segment, index) =>
+      segment === 'src' && segments[index + 1] === '__qa' && index + 2 < segments.length,
+  );
 };
 
 const collectStaticKeys = (objectExpression: TSESTree.ObjectExpression): ReadonlySet<string> =>
   new Set(
     objectExpression.properties.flatMap((property) => {
-      if (property.type !== AST_NODE_TYPES.Property) {
+      if (property.type !== AST_NODE_TYPES.Property || property.computed) {
         return [];
       }
-      const key = readStaticObjectKey(property);
+      const key = readPropertyKeyName(property);
       return key === null ? [] : [key];
     }),
   );
-
-const unwrapSatisfies = (node: TSESTree.Node): TSESTree.Node =>
-  node.type === AST_NODE_TYPES.TSSatisfiesExpression ? unwrapSatisfies(node.expression) : node;
 
 export const staticSeedScenariosRule = createRule<
   [],
@@ -92,11 +74,10 @@ export const staticSeedScenariosRule = createRule<
   },
   defaultOptions: [],
   create(context) {
-    const filename = normalizeFilename(context.filename);
-    if (TEST_FILE_PATTERN.test(filename)) {
+    if (isTsTestFile(context.filename)) {
       return {};
     }
-    const isQaFile = QA_DIRECTORY_PATTERN.test(filename);
+    const inQaDirectory = isAppQaDirectory(context.filename);
     const visitedVariables = new Set<TSESLint.Scope.Variable>();
 
     const reportAlias = (node: TSESTree.Node): void => {
@@ -109,7 +90,7 @@ export const staticSeedScenariosRule = createRule<
         context.report({ node: call, messageId: 'nonObjectScenarios' });
         return;
       }
-      const scenarios = unwrapSatisfies(firstArgument);
+      const scenarios = unwrapExpression(firstArgument, { wrappers: 'checked' });
       if (scenarios.type !== AST_NODE_TYPES.ObjectExpression) {
         context.report({ node: firstArgument, messageId: 'nonObjectScenarios' });
         return;
@@ -121,7 +102,7 @@ export const staticSeedScenariosRule = createRule<
           context.report({ node: property.key, messageId: 'noComputedScenarioKey' });
         }
       }
-      if (!isQaFile) {
+      if (!inQaDirectory) {
         return;
       }
       const keys = collectStaticKeys(scenarios);
@@ -133,7 +114,7 @@ export const staticSeedScenariosRule = createRule<
     };
 
     const handleSeedFunctionUsage = (node: TSESTree.Node): void => {
-      const outermost = climbWrappers(node);
+      const outermost = climbWrappers(node, { wrappers: 'checked' });
       const parent = outermost.parent;
       if (parent === undefined) {
         return;
@@ -141,7 +122,11 @@ export const staticSeedScenariosRule = createRule<
       if (parent.type === AST_NODE_TYPES.TSTypeQuery) {
         return;
       }
-      if (parent.type === AST_NODE_TYPES.CallExpression && parent.callee === outermost) {
+      if (
+        parent.type === AST_NODE_TYPES.CallExpression &&
+        !parent.optional &&
+        parent.callee === outermost
+      ) {
         checkScenarios(parent);
         return;
       }
@@ -158,7 +143,7 @@ export const staticSeedScenariosRule = createRule<
           reportAlias(property);
           continue;
         }
-        const keyName = readPatternKeyName(property);
+        const keyName = readPropertyKeyName(property);
         if (keyName === null || keyName === SEED_FUNCTION_NAME) {
           reportAlias(property);
         }
@@ -181,7 +166,7 @@ export const staticSeedScenariosRule = createRule<
       if (reference.init === true) {
         return;
       }
-      const outermost = climbWrappers(reference.identifier);
+      const outermost = climbWrappers(reference.identifier, { wrappers: 'checked' });
       const parent = outermost.parent;
       if (
         parent === undefined ||
@@ -191,11 +176,16 @@ export const staticSeedScenariosRule = createRule<
         return;
       }
       if (parent.type === AST_NODE_TYPES.MemberExpression && parent.object === outermost) {
-        if (parent.computed && readMemberPropertyName(parent) === null) {
+        const propertyName = readMemberPropertyName(parent);
+        if (parent.computed && propertyName === null) {
           reportAlias(parent);
           return;
         }
-        if (readMemberPropertyName(parent) === SEED_FUNCTION_NAME) {
+        if (propertyName === SEED_FUNCTION_NAME) {
+          if (parent.optional) {
+            reportAlias(parent);
+            return;
+          }
           handleSeedFunctionUsage(parent);
         }
         return;
@@ -254,7 +244,7 @@ export const staticSeedScenariosRule = createRule<
         }
       },
       ObjectExpression(node) {
-        if (!isQaFile) {
+        if (!inQaDirectory) {
           return;
         }
         const keys = collectStaticKeys(node);
