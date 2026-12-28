@@ -20,6 +20,7 @@ import {
   keelIdempotencyColumns,
   keelIdempotencyTable,
   keelTable,
+  optionalTenantRef,
   tenantRef,
 } from './table.ts';
 import type {
@@ -40,6 +41,8 @@ type ColumnsParameter<TColumns extends KeelTableDomainColumns> = Parameters<
 const CLIENT_A = '00000000-0000-4000-8000-00000000000a';
 
 const CLIENT_B = '00000000-0000-4000-8000-00000000000b';
+
+const MISSING_ID = '00000000-0000-4000-8000-00000000000f';
 
 const dialect = new PgDialect();
 
@@ -71,6 +74,17 @@ const renderCreateTable = (table: PgTable): string => {
     }),
   ].join(', ')});`;
 };
+
+const readForeignKeys = (table: PgTable) =>
+  getTableConfig(table).foreignKeys.map((constraint) => {
+    const { columns, foreignColumns, foreignTable } = constraint.reference();
+    return {
+      name: constraint.getName(),
+      columns: columns.map((column) => column.name),
+      foreignTable: getTableConfig(foreignTable).name,
+      foreignColumns: foreignColumns.map((column) => column.name),
+    };
+  });
 
 const readIndexes = (table: PgTable) =>
   getTableConfig(table).indexes.map(({ config }) => ({
@@ -104,6 +118,10 @@ const invoicesTable = keelTable(
   (t) => [index('invoices_tenant_client_idx').on(t.tenantId, t.clientId)],
 );
 
+const projectsTable = keelTable('projects', {
+  clientId: optionalTenantRef(clientsTable, 'client_id'),
+});
+
 const idempotencyKeysTable = keelIdempotencyTable('idempotency_keys');
 
 const PGLITE_STARTUP_TIMEOUT_MS = 60_000;
@@ -117,6 +135,7 @@ beforeAll(async () => {
   await client.exec(renderCreateIndexes(idempotencyKeysTable));
   await client.exec(renderCreateTable(clientsTable));
   await client.exec(renderCreateTable(invoicesTable));
+  await client.exec(renderCreateTable(projectsTable));
 }, PGLITE_STARTUP_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -291,6 +310,7 @@ describe('keelTable', () => {
     const empty = {};
     const references = {
       clientId: tenantRef(clientsTable, 'client_id'),
+      ownerId: optionalTenantRef(clientsTable, 'owner_id'),
     };
     const idempotency = keelIdempotencyColumns();
 
@@ -303,8 +323,10 @@ describe('keelTable', () => {
 
   it('参照カラムの SQL 名に基本カラムの SQL 名を使うと引数の型を満たさない', () => {
     const required = { owner: tenantRef(clientsTable, 'tenant_id') };
+    const optional = { owner: optionalTenantRef(clientsTable, 'id') };
 
     expectTypeOf(required).not.toExtend<ColumnsParameter<typeof required>>();
+    expectTypeOf(optional).not.toExtend<ColumnsParameter<typeof optional>>();
   });
 
   it('extra は読み取り専用の配列を返せる', () => {
@@ -316,17 +338,7 @@ describe('keelTable', () => {
 
 describe('tenantRef', () => {
   it('参照カラムごとに (tenant_id, 列) から (tenant_id, id) への複合外部キーを張る', () => {
-    expect(
-      getTableConfig(invoicesTable).foreignKeys.map((constraint) => {
-        const { columns, foreignColumns, foreignTable } = constraint.reference();
-        return {
-          name: constraint.getName(),
-          columns: columns.map((column) => column.name),
-          foreignTable: getTableConfig(foreignTable).name,
-          foreignColumns: foreignColumns.map((column) => column.name),
-        };
-      }),
-    ).toEqual([
+    expect(readForeignKeys(invoicesTable)).toEqual([
       {
         name: 'invoices_client_id_tenant_fk',
         columns: ['tenant_id', 'client_id'],
@@ -383,6 +395,40 @@ describe('tenantRef', () => {
     const builder = tenantRef(clientsTable, 'client_id');
 
     expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_'>();
+  });
+});
+
+describe('optionalTenantRef', () => {
+  it('NULL を許す uuid カラムに、tenantRef と同じ複合外部キーを張る', () => {
+    expect(projectsTable.clientId.getSQLType()).toBe('uuid');
+    expect(projectsTable.clientId.notNull).toBe(false);
+    expect(readForeignKeys(projectsTable)).toEqual([
+      {
+        name: 'projects_client_id_tenant_fk',
+        columns: ['tenant_id', 'client_id'],
+        foreignTable: 'clients',
+        foreignColumns: ['tenant_id', 'id'],
+      },
+    ]);
+  });
+
+  it('行の型は参照先テーブルの ID か null になり、INSERT では省略できる', () => {
+    expectTypeOf(projectsTable).toExtend<KeelTable>();
+    expectTypeOf<
+      (typeof projectsTable)['$inferSelect']['clientId']
+    >().toEqualTypeOf<RecordId | null>();
+    expectTypeOf<(typeof projectsTable)['$inferInsert']['clientId']>().toEqualTypeOf<
+      RecordId | null | undefined
+    >();
+  });
+
+  it('テナントを持たないテーブルは参照先の型を満たさない', () => {
+    const countriesTable = pgTable('countries', {
+      id: uuid('id').defaultRandom().primaryKey().$type<RecordId>(),
+    });
+
+    expectTypeOf(clientsTable).toExtend<Parameters<typeof optionalTenantRef>[0]>();
+    expectTypeOf(countriesTable).not.toExtend<Parameters<typeof optionalTenantRef>[0]>();
   });
 });
 
@@ -473,7 +519,7 @@ describe('keelTable を適用した DB', () => {
   beforeEach(async () => {
     await client.exec(`
       ROLLBACK;
-      TRUNCATE invoices, clients RESTART IDENTITY CASCADE;
+      TRUNCATE invoices, projects, clients RESTART IDENTITY CASCADE;
       INSERT INTO clients (id, tenant_id, company_name, created_at, updated_at) VALUES
         ('${CLIENT_A}', 'tenant-a', 'A 社', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z'),
         ('${CLIENT_B}', 'tenant-b', 'B 社', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z');
@@ -539,5 +585,40 @@ describe('keelTable を適用した DB', () => {
     await expect(
       client.query(`UPDATE invoices SET client_id = $1 WHERE tenant_id = 'tenant-b'`, [CLIENT_A]),
     ).rejects.toMatchObject({ code: '23503', constraint: 'invoices_client_id_tenant_fk' });
+  });
+
+  const insertProject = (tenantId: string, clientId: string | null) =>
+    client.query(
+      `INSERT INTO projects (tenant_id, client_id, created_at, updated_at)
+       VALUES ($1, $2, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')
+       RETURNING tenant_id, client_id`,
+      [tenantId, clientId],
+    );
+
+  it('任意の参照は、NULL と同じテナントの行を受け付ける', async () => {
+    expect((await insertProject('tenant-a', null)).rows).toEqual([
+      { tenant_id: 'tenant-a', client_id: null },
+    ]);
+    expect((await insertProject('tenant-a', CLIENT_A)).rows).toEqual([
+      { tenant_id: 'tenant-a', client_id: CLIENT_A },
+    ]);
+  });
+
+  it.each([
+    ['別テナントの行', CLIENT_B],
+    ['存在しない行', MISSING_ID],
+  ])('任意の参照でも、%s の ID を拒否する', async (_label, clientId) => {
+    await expect(insertProject('tenant-a', clientId)).rejects.toMatchObject({
+      code: '23503',
+      constraint: 'projects_client_id_tenant_fk',
+    });
+  });
+
+  it('NULL の任意の参照を、別テナントの行へ付け替える UPDATE を拒否する', async () => {
+    await insertProject('tenant-a', null);
+
+    await expect(
+      client.query('UPDATE projects SET client_id = $1', [CLIENT_B]),
+    ).rejects.toMatchObject({ code: '23503', constraint: 'projects_client_id_tenant_fk' });
   });
 });

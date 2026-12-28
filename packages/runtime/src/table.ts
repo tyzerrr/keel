@@ -31,6 +31,7 @@ import {
   type KeelTableExtraConfig,
   type KeelTableReservedColumns,
   type KeelTableReservedSqlColumns,
+  type OptionalTenantRefColumnBuilder,
   type TenantRefColumnBuilder,
   RecordIdSchema,
   RecordVersionSchema,
@@ -79,6 +80,15 @@ export const tenantRef = <TTarget extends KeelTable, TColumnName extends string>
   columnName: TColumnName,
 ): TenantRefColumnBuilder<TTarget, TColumnName> => {
   const builder = uuid(columnName).notNull().$type<TTarget['id']['_']['data']>();
+  tenantRefTargets.set(builder, target);
+  return builder;
+};
+
+export const optionalTenantRef = <TTarget extends KeelTable, TColumnName extends string>(
+  target: TTarget,
+  columnName: TColumnName,
+): OptionalTenantRefColumnBuilder<TTarget, TColumnName> => {
+  const builder = uuid(columnName).$type<TTarget['id']['_']['data']>();
   tenantRefTargets.set(builder, target);
   return builder;
 };
