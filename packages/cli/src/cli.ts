@@ -215,6 +215,12 @@ const emitQaReportUsageFailure = (
 const isQaReportRequested = (argv: readonly string[]): boolean =>
   argv[0] === 'qa' && argv.slice(1).find((arg) => !arg.startsWith('-')) === 'report';
 
+const CHECK_STATUS_LABELS = {
+  passed: 'PASS',
+  skipped: 'SKIP',
+  failed: 'FAIL',
+} as const satisfies Readonly<Record<CheckResult['status'], string>>;
+
 const writeHumanReport = (
   io: CliIo,
   title: string,
@@ -223,7 +229,7 @@ const writeHumanReport = (
 ): void => {
   writeStdout(io, `[keel ${title}] ${ok ? 'PASS' : 'FAIL'}\n`);
   checks.forEach((check) => {
-    const status = check.ok ? 'PASS' : 'FAIL';
+    const status = CHECK_STATUS_LABELS[check.status];
     writeStdout(io, `  - ${check.name}: ${status} (${check.durationMs}ms)\n`);
     if (!check.ok) {
       if (check.stdout.length > 0) {
