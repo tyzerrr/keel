@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(41);
-    expect(strictKeys.size).toBe(54);
+    expect(recommendedKeys.size).toBe(42);
+    expect(strictKeys.size).toBe(55);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(95);
+    expect(severities).toHaveLength(97);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -398,6 +398,12 @@ describe('@keel/eslint-plugin', () => {
       'require-read-transaction-for-paginated-read',
       '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
       'export const listClients = (container, ctx, query) => container.clientRepository.list(ctx, query).andThen(() => container.clientRepository.count(ctx, query));',
+    ],
+    [
+      'recommended',
+      'no-parallel-queries-in-transaction',
+      '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      "import { ResultAsync } from 'neverthrow'; export const run = (container, ctx, a, b) => container.db.readOnlyTransaction(ctx, (txCtx) => ResultAsync.combine([a, b]));",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });

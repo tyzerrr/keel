@@ -1,0 +1,97 @@
+import tsParser from '@typescript-eslint/parser';
+import { RuleTester } from '@typescript-eslint/rule-tester';
+import { afterAll, describe, it } from 'vitest';
+import { noParallelQueriesInTransactionRule } from './no-parallel-queries-in-transaction.ts';
+
+RuleTester.afterAll = afterAll;
+RuleTester.describe = describe;
+RuleTester.it = it;
+
+const ruleTester = new RuleTester({
+  languageOptions: {
+    parser: tsParser,
+    ecmaVersion: 2023,
+    sourceType: 'module',
+  },
+});
+
+ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransactionRule, {
+  valid: [
+    {
+      name: 'トランザクション内で .andThen による直列実行は許可される',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: 'export const listClients = (container, ctx, query) => container.db.readOnlyTransaction(ctx, (txCtx) => container.clientRepository.list(txCtx, query).andThen((items) => container.clientRepository.count(txCtx, query).map((total) => ({ items, total }))));',
+    },
+    {
+      name: 'トランザクション内での同期 Result.combine は許可される',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: "import { Result } from 'neverthrow'; export const run = (container, ctx, a, b) => container.db.readWriteTransaction(ctx, (txCtx) => Result.combine([a, b]));",
+    },
+    {
+      name: 'トランザクション外での ResultAsync.combine や Promise.all は許可される',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: "import { ResultAsync } from 'neverthrow'; export const run = (a, b) => ResultAsync.combine([a, b]); export const runP = (a, b) => Promise.all([a, b]);",
+    },
+    {
+      name: 'ローカルでシャドーイングした ResultAsync.combine は誤検知しない',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: 'const ResultAsync = { combine: (xs) => xs }; export const run = (container, ctx, a, b) => container.db.readOnlyTransaction(ctx, (txCtx) => ResultAsync.combine([a, b]));',
+    },
+    {
+      name: 'テストファイルは対象外',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.test.ts',
+      code: "import { ResultAsync } from 'neverthrow'; export const run = (container, ctx, a, b) => container.db.readOnlyTransaction(ctx, (txCtx) => ResultAsync.combine([a, b]));",
+    },
+    {
+      name: 'TX 外専用ヘルパーおよびローカルシャドーイングされた Promise.all は誤検知しない',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: "import { ResultAsync } from 'neverthrow'; export const outerOnly = (a, b) => ResultAsync.combine([a, b]); export const runOuter = (a, b) => outerOnly(a, b); export const shadowed = (container, ctx, a, b) => { const Promise = { all: (xs) => xs }; return container.db.readOnlyTransaction(ctx, (txCtx) => Promise.all([a, b])); };",
+    },
+  ],
+  invalid: [
+    {
+      name: 'readOnlyTransaction 内の ResultAsync.combine はエラーになる',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: "import { ResultAsync } from 'neverthrow'; export const listClients = (container, ctx, query) => container.db.readOnlyTransaction(ctx, (txCtx) => ResultAsync.combine([container.clientRepository.list(txCtx, query), container.clientRepository.count(txCtx, query)]));",
+      errors: [{ messageId: 'parallelQueriesInTransaction' }],
+    },
+    {
+      name: '別名・名前空間・分割代入・ブラケット・別名代入・.call 経由の ResultAsync.combineWithAllErrors も検出する',
+      filename: '/repo/apps/api/src/usecase/services/client-service.ts',
+      code: "import { ResultAsync as RA } from 'neverthrow'; import * as nt from 'neverthrow'; export const run = (container, ctx, a, b) => { const { combineWithAllErrors: cwe } = nt.ResultAsync; const c = RA['combine']; return container.db.readWriteTransaction(ctx, (txCtx) => cwe([a, b]).andThen(() => c.call(RA, [a, b]))); };",
+      errors: [
+        { messageId: 'parallelQueriesInTransaction' },
+        { messageId: 'parallelQueriesInTransaction' },
+      ],
+    },
+    {
+      name: 'トランザクション内の Promise.all / Promise.allSettled や名前付きコールバック内も検出する',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: 'export const run = (container, ctx, a, b) => { const body = (txCtx) => Promise.all([a, b]).then(() => globalThis.Promise.allSettled([a, b])); return container.db.readOnlyTransaction(ctx, body); };',
+      errors: [
+        { messageId: 'parallelQueriesInTransaction' },
+        { messageId: 'parallelQueriesInTransaction' },
+      ],
+    },
+    {
+      name: 'TX 内外共有ヘルパー・2 段ヘルパー・再帰ヘルパー内の並列クエリを検出する',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: "import { ResultAsync } from 'neverthrow'; const fetchPair = (a, b) => ResultAsync.combine([a, b]); const inner = (a, b) => Promise.all([a, b]); const middle = (a, b) => inner(a, b); const walk = (n, a, b) => (n > 0 ? walk(n - 1, a, b) : ResultAsync.combine([a, b])); export const outside = (a, b) => fetchPair(a, b).andThen(() => middle(a, b)); export const inside = (container, ctx, a, b) => container.db.readOnlyTransaction(ctx, () => fetchPair(a, b).andThen(() => middle(a, b)).andThen(() => walk(1, a, b)));",
+      errors: [
+        { messageId: 'parallelQueriesInTransaction' },
+        { messageId: 'parallelQueriesInTransaction' },
+        { messageId: 'parallelQueriesInTransaction' },
+      ],
+    },
+    {
+      name: 'TX 外で .bind 束縛した ResultAsync.combine / Promise.all 別名と TX 内直接 .bind を二重報告なく検出する',
+      filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
+      code: "import { ResultAsync } from 'neverthrow'; const combine = ResultAsync.combine.bind(ResultAsync); const all = Promise.all.bind(Promise); export const run = (container, ctx, a, b) => container.db.readOnlyTransaction(ctx, () => combine([a, b]).andThen(() => all([a, b])).andThen(() => ResultAsync.combine.bind(ResultAsync)([a, b])));",
+      errors: [
+        { messageId: 'parallelQueriesInTransaction' },
+        { messageId: 'parallelQueriesInTransaction' },
+        { messageId: 'parallelQueriesInTransaction' },
+      ],
+    },
+  ],
+});
