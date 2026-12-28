@@ -2,8 +2,14 @@ import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint
 import { createRule } from '../create-rule.ts';
 import { climbWrappers, unwrapExpression } from '../expression.ts';
 import { isApiProductionFile } from '../file-target.ts';
-import { readInvocation } from '../invocation.ts';
-import { readModuleExport, readStaticStringValue, traceOrigins } from '../origin.ts';
+import type { Invocation } from '../invocation.type.ts';
+import {
+  isMethodReference,
+  listPossibleInvocations,
+  readModuleExport,
+  readStaticStringValue,
+  traceOrigins,
+} from '../origin.ts';
 
 const REGISTER_ROUTES_PATTERN = /^(?:register.*Routes?|mount.*Routes?)$/;
 const ROUTE_METHOD = 'route';
@@ -15,42 +21,34 @@ const ROUTE_REGISTRATION_METHODS: ReadonlySet<string> = new Set([OPENAPI_METHOD,
 const UNKNOWN_RECEIVER = '<unknown>';
 const EMPTY_STATE: ReadonlySet<string> = new Set();
 
-const readMethodNames = (
-  callee: TSESTree.Node,
-  sourceCode: TSESLint.SourceCode,
-): ReadonlySet<string | null | undefined> =>
-  new Set(traceOrigins(callee, sourceCode).map(({ path }) => path.at(-1)));
-
 const isRegisterRoutesReference = (
   callee: TSESTree.Node,
   sourceCode: TSESLint.SourceCode,
 ): boolean =>
-  traceOrigins(callee, sourceCode).some((origin) => {
+  traceOrigins(callee, sourceCode, { mutable: true }).some((origin) => {
     const localName = origin.node.type === AST_NODE_TYPES.Identifier ? origin.node.name : undefined;
     const name = origin.path.at(-1) ?? readModuleExport(origin)?.name ?? localName;
     return name !== undefined && REGISTER_ROUTES_PATTERN.test(name);
   });
 
 const isRouteRegistrationCall = (
-  call: TSESTree.CallExpression,
+  { kind, callee, arguments: args }: Invocation,
   sourceCode: TSESLint.SourceCode,
 ): boolean => {
-  const { kind, callee, arguments: args } = readInvocation(call);
   if (kind === 'bind') {
     return false;
   }
   if (isRegisterRoutesReference(callee, sourceCode)) {
     return true;
   }
-  const methodNames = readMethodNames(callee, sourceCode);
   const hasUnknownArguments =
     args === null || args.some((arg) => arg.type === AST_NODE_TYPES.SpreadElement);
-  if (methodNames.has(ROUTE_METHOD)) {
+  if (isMethodReference(callee, sourceCode, ROUTE_METHOD)) {
     return hasUnknownArguments || args.length >= 1;
   }
   const [routeArgument, handlerArgument] = args ?? [];
   return (
-    methodNames.has(OPENAPI_METHOD) &&
+    isMethodReference(callee, sourceCode, OPENAPI_METHOD) &&
     (hasUnknownArguments ||
       (routeArgument !== undefined &&
         handlerArgument !== undefined &&
@@ -59,11 +57,10 @@ const isRouteRegistrationCall = (
 };
 
 const isWildcardUseCall = (
-  call: TSESTree.CallExpression,
+  { kind, callee, arguments: args }: Invocation,
   sourceCode: TSESLint.SourceCode,
 ): boolean => {
-  const { kind, callee, arguments: args } = readInvocation(call);
-  if (kind === 'bind' || !readMethodNames(callee, sourceCode).has(USE_METHOD)) {
+  if (kind === 'bind' || !isMethodReference(callee, sourceCode, USE_METHOD)) {
     return false;
   }
   if (args === null) {
@@ -100,28 +97,41 @@ const readReceiverRoot = (node: TSESTree.Node | null | undefined): string | null
   return null;
 };
 
+const readArgumentReceivers = (
+  node: TSESTree.Node | null | undefined,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] =>
+  node === null || node === undefined
+    ? []
+    : [
+        node,
+        ...traceOrigins(node, sourceCode, { mutable: true })
+          .map((origin) => origin.node)
+          .filter(({ type }) => type !== AST_NODE_TYPES.CallExpression),
+      ]
+        .map(readReceiverRoot)
+        .filter((receiver) => receiver !== null)
+        .filter((receiver) => receiver !== 'undefined');
+
 const readMethodReceivers = (
-  callee: TSESTree.Node,
+  { kind, callee, thisArgument }: Invocation,
   methodNames: ReadonlySet<string>,
   sourceCode: TSESLint.SourceCode,
 ): readonly string[] =>
-  traceOrigins(callee, sourceCode)
-    .filter(({ path }) => methodNames.has(path.at(-1) ?? ''))
-    .map(({ node }) => readReceiverRoot(node))
-    .filter((receiver) => receiver !== null);
+  kind === 'direct'
+    ? traceOrigins(callee, sourceCode, { mutable: true })
+        .filter(({ path }) => methodNames.has(path.at(-1) ?? ''))
+        .map(({ node }) => readReceiverRoot(node))
+        .filter((receiver) => receiver !== null)
+    : readArgumentReceivers(thisArgument, sourceCode);
 
 const readRegisteredReceivers = (
-  call: TSESTree.CallExpression,
+  invocation: Invocation,
   sourceCode: TSESLint.SourceCode,
 ): readonly string[] => {
-  const { callee, arguments: args } = readInvocation(call);
-  const registeredApp = isRegisterRoutesReference(callee, sourceCode)
-    ? readReceiverRoot(args?.[0])
-    : null;
-  const receivers =
-    registeredApp === null
-      ? readMethodReceivers(callee, ROUTE_REGISTRATION_METHODS, sourceCode)
-      : [registeredApp];
+  const receivers = isRegisterRoutesReference(invocation.callee, sourceCode)
+    ? readArgumentReceivers(invocation.arguments?.[0], sourceCode)
+    : readMethodReceivers(invocation, ROUTE_REGISTRATION_METHODS, sourceCode);
   return receivers.length === 0 ? [UNKNOWN_RECEIVER] : receivers;
 };
 
@@ -194,20 +204,29 @@ export const noLateWildcardMiddlewareRule = createRule<[], 'lateWildcardMiddlewa
           nextState = inspectExpression(arg, nextState);
         }
         const { sourceCode } = context;
+        const invocations = listPossibleInvocations(node, sourceCode, { mutable: true });
         if (
-          isWildcardUseCall(node, sourceCode) &&
-          isLateForReceivers(
-            nextState,
-            readMethodReceivers(readInvocation(node).callee, USE_METHODS, sourceCode),
+          invocations.some(
+            (invocation) =>
+              isWildcardUseCall(invocation, sourceCode) &&
+              isLateForReceivers(
+                nextState,
+                readMethodReceivers(invocation, USE_METHODS, sourceCode),
+              ),
           )
         ) {
           context.report({ node, messageId: 'lateWildcardMiddleware' });
         }
-        if (isRouteRegistrationCall(node, sourceCode)) {
+        const registrations = invocations.filter((invocation) =>
+          isRouteRegistrationCall(invocation, sourceCode),
+        );
+        if (registrations.length > 0) {
           const assigned = readAssignedBinding(node);
           return new Set([
             ...nextState,
-            ...readRegisteredReceivers(node, sourceCode),
+            ...registrations.flatMap((registration) =>
+              readRegisteredReceivers(registration, sourceCode),
+            ),
             ...(assigned === null ? [] : [assigned]),
           ]);
         }
