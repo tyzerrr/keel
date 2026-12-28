@@ -233,6 +233,33 @@ describe('useAppMutation', () => {
     expect(screen.getByTestId('field-count').textContent).toBe('0');
   });
 
+  it.each([
+    [
+      'RequestInFlight',
+      '前の操作を処理しているため、この操作は実行しませんでした。完了してからもう一度お試しください。',
+    ],
+    [
+      'InvalidRequest',
+      '送信する内容を作成できなかったため、この操作は実行しませんでした。画面を読み込み直してもう一度お試しください。',
+    ],
+  ] as const)('NotSent（%s）では、送信しなかった理由を表示する', async (reason, message) => {
+    const Harness = () => {
+      const mutation = useAppMutation<string>({
+        mutationFn: () => errAsync({ kind: 'NotSent', reason }),
+      });
+      return (
+        <button type="button" onClick={() => mutation.mutate()}>
+          送信
+        </button>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: '送信' }));
+
+    expect((await screen.findByTestId('keel.toast.error')).textContent).toBe(message);
+  });
+
   it('新しいミューテーション開始時に前回の fieldErrors をクリアし state を pending から success へ遷移させる', async () => {
     const user = userEvent.setup();
     const apiError = makeValidationError();
