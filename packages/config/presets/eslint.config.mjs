@@ -246,6 +246,7 @@ const e2eSpecOnlyRules = [
   '@keel/no-repeated-empty-count-in-e2e',
   '@keel/no-implicit-partial-search-in-e2e',
   '@keel/require-count-before-read-all-in-e2e',
+  '@keel/no-inconsistent-idempotency-key-in-e2e',
 ];
 
 const e2eSpecGroup = {
