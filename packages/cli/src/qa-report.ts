@@ -66,6 +66,8 @@ const MAX_AHEAD_COMMITS = 20;
 
 const SHORT_SHA_LENGTH = 7;
 
+const MAX_MARKER_VALUE_LENGTH = 64;
+
 const FULL_LIMITS = QaReportLimitsSchema.parse({
   showPhases: true,
   showCoverageLists: true,
@@ -402,7 +404,9 @@ const renderTable = (params: {
 ];
 
 const renderMarkerValue = (value: string, localPaths: QaLocalPaths): QaMarkdownInline => {
-  const safe = redactLocalPaths(value, localPaths).replace(/[^A-Za-z0-9_-]/g, '');
+  const safe = redactLocalPaths(value, localPaths)
+    .replace(/[^A-Za-z0-9_-]/g, '')
+    .slice(0, MAX_MARKER_VALUE_LENGTH);
   return newInline(safe.length === 0 ? 'invalid' : safe);
 };
 
@@ -1049,7 +1053,8 @@ const renderWithLimits = (params: {
 
 const cutAtLineBoundary = (markdown: string): string => {
   const head = markdown.slice(0, MAX_REPORT_LENGTH);
-  return head.slice(0, head.lastIndexOf('\n') + 1);
+  const lastNewline = head.lastIndexOf('\n');
+  return lastNewline >= 0 ? head.slice(0, lastNewline + 1) : head;
 };
 
 export const renderQaReportMarkdown = (params: {

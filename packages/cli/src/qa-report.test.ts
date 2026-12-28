@@ -1681,6 +1681,31 @@ describe('renderQaReportMarkdown のマーカーの値', () => {
     );
     expect(heading).toBe('## keel QA — ✅ 合格');
   });
+
+  it('64 文字の SHA は、そのまま載せる', () => {
+    const sha = 'a'.repeat(64);
+
+    expect(markerOf(render(newReport({ git: { sha, dirty: false } })))).toContain(
+      ` tested=${sha} `,
+    );
+  });
+
+  it.each([65, 59_000, 60_000, 200_000])(
+    'git.sha が %i 文字でも、閉じたマーカーを 1 行目に置き、上限に収める',
+    (length) => {
+      const markdown = render(
+        newReport({ git: { sha: 'a'.repeat(length), dirty: false } }),
+        null,
+        TARGET,
+      );
+
+      expect(markerOf(markdown)).toBe(
+        `<!-- keel-qa run=${RUN_ID} tested=${'a'.repeat(64)} qa-sha=${QA_SHA} pr-head=${HEAD_SHA} -->`,
+      );
+      expect(markdown).toContain('\n## keel QA — ✅ 合格\n');
+      expect(markdown.length).toBeLessThanOrEqual(60_000);
+    },
+  );
 });
 
 describe('renderQaReportMarkdown のすべての欄に敵対的な値を入れたとき', () => {
