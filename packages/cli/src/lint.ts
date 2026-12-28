@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   type InternalError,
   type InvalidArgumentError,
@@ -35,9 +36,44 @@ const DEPCRUISE_CONFIGS = [
 const DEPCRUISE_TARGET_DIRS = ['apps', 'packages', 'src'];
 const LSLINT_CONFIGS = ['.ls-lint.yml', '.ls-lint.yaml', 'ls-lint.yml', 'ls-lint.yaml'];
 const MISSING_REQUIREMENT_EXIT_CODE = 2;
+const MISSING_TSGOLINT_MARKER = 'Failed to find type-aware linter executable';
+const MISSING_TSGOLINT_GUIDANCE =
+  '解決方法: ルートの package.json に oxlint-tsgolint を追加してください (pnpm add -D oxlint-tsgolint)';
+const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const findExisting = (cwd: DirectoryPath, candidates: readonly string[]): readonly string[] =>
   candidates.filter((name) => existsSync(join(cwd, name)));
+
+const findBundledTsgolint = (dir: string): string | undefined => {
+  const candidate = join(dir, 'node_modules', 'oxlint-tsgolint', 'bin', 'tsgolint.js');
+  if (existsSync(candidate)) {
+    return candidate;
+  }
+  const parent = dirname(dir);
+  return parent === dir ? undefined : findBundledTsgolint(parent);
+};
+
+const defaultResolveTsgolint = (cwd: DirectoryPath): string | undefined => {
+  const localBin = join(cwd, 'node_modules', '.bin', 'tsgolint');
+  return existsSync(localBin) ? undefined : findBundledTsgolint(cliRoot);
+};
+
+const enrichOxlintResult = (result: CheckResult): ResultAsync<CheckResult, InternalError> => {
+  if (result.ok) {
+    return okAsync(result);
+  }
+  const combined = `${result.stdout}\n${result.stderr}`;
+  if (!combined.includes(MISSING_TSGOLINT_MARKER)) {
+    return okAsync(result);
+  }
+  const stderr =
+    result.stderr === ''
+      ? MISSING_TSGOLINT_GUIDANCE
+      : `${result.stderr}\n${MISSING_TSGOLINT_GUIDANCE}`;
+  return validateZodSchema(CheckResultSchema, { ...result, stderr })
+    .mapErr(newInternalError)
+    .asyncAndThen((enriched) => okAsync(enriched));
+};
 
 const newMissingTask =
   (name: string, message: string): LintTask =>
@@ -80,6 +116,37 @@ const newConfiguredTask = (
     : newExecTask(cwd, spec.name, spec.binName, spec.newArgs(configName));
 };
 
+const newOxlintTask = (
+  cwd: DirectoryPath,
+  resolveTsgolint: (targetCwd: DirectoryPath) => string | undefined,
+): LintTask => {
+  const [configName] = findExisting(cwd, OXLINT_CONFIGS);
+  if (configName === undefined) {
+    return newMissingTask(
+      'oxlint',
+      `設定ファイルが見つかりません。次のいずれかを配置してください: ${OXLINT_CONFIGS.join(', ')}`,
+    );
+  }
+  const oxlintArgs = ['-c', configName, '--type-aware', '--type-check', '--deny-warnings', '.'];
+  const tsgolintPath = resolveTsgolint(cwd);
+  return (exec) =>
+    validateZodSchema(CommandNameSchema, 'oxlint')
+      .andThen((command) => {
+        const resolvedOxlint = resolveBin(cwd, command);
+        return tsgolintPath === undefined
+          ? parseExecParams({ name: 'oxlint', command: resolvedOxlint, args: oxlintArgs, cwd })
+          : parseExecParams({
+              name: 'oxlint',
+              command: 'env',
+              args: [`OXLINT_TSGOLINT_PATH=${tsgolintPath}`, resolvedOxlint, ...oxlintArgs],
+              cwd,
+            });
+      })
+      .mapErr(newInternalError)
+      .asyncAndThen(exec)
+      .andThen(enrichOxlintResult);
+};
+
 const newDepCruiseTask = (cwd: DirectoryPath): LintTask => {
   const targets = findExisting(cwd, DEPCRUISE_TARGET_DIRS);
   return targets.length === 0
@@ -95,19 +162,18 @@ const newDepCruiseTask = (cwd: DirectoryPath): LintTask => {
       });
 };
 
-const buildLintTasks = (cwd: DirectoryPath, fix: boolean): readonly LintTask[] => [
+const buildLintTasks = (
+  cwd: DirectoryPath,
+  fix: boolean,
+  resolveTsgolint: (targetCwd: DirectoryPath) => string | undefined,
+): readonly LintTask[] => [
   newConfiguredTask(cwd, {
     name: 'biome',
     binName: 'biome',
     candidates: BIOME_CONFIGS,
     newArgs: () => ['format', ...(fix ? ['--write'] : []), '.'],
   }),
-  newConfiguredTask(cwd, {
-    name: 'oxlint',
-    binName: 'oxlint',
-    candidates: OXLINT_CONFIGS,
-    newArgs: (configName) => ['-c', configName, '--deny-warnings', '.'],
-  }),
+  newOxlintTask(cwd, resolveTsgolint),
   newConfiguredTask(cwd, {
     name: 'eslint',
     binName: 'eslint',
@@ -134,14 +200,19 @@ const runSequentially = (
 
 export const runLint = (
   options: { readonly cwd: string; readonly fix?: boolean },
-  deps: LintDeps = {},
+  deps: LintDeps & { readonly resolveTsgolint?: (cwd: DirectoryPath) => string | undefined } = {},
 ): ResultAsync<LintReport, InvalidArgumentError | InternalError> =>
   validateZodSchema(LintOptionsSchema, options).asyncAndThen((parsed) =>
-    runSequentially(buildLintTasks(parsed.cwd, parsed.fix ?? false), deps.exec ?? runExec).map(
-      (checks) => ({
-        command: 'lint',
-        ok: checks.length > 0 && checks.every((check) => check.ok),
-        checks,
-      }),
-    ),
+    runSequentially(
+      buildLintTasks(
+        parsed.cwd,
+        parsed.fix ?? false,
+        deps.resolveTsgolint ?? defaultResolveTsgolint,
+      ),
+      deps.exec ?? runExec,
+    ).map((checks) => ({
+      command: 'lint',
+      ok: checks.length > 0 && checks.every((check) => check.ok),
+      checks,
+    })),
   );
