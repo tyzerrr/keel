@@ -31,7 +31,9 @@ import {
   type KeelTableExtraConfig,
   type KeelTableReservedColumns,
   type KeelTableReservedSqlColumns,
+  type KeelTableSelfRefColumns,
   type OptionalTenantRefColumnBuilder,
+  type OptionalTenantSelfRefColumnBuilder,
   type TenantRefColumnBuilder,
   RecordIdSchema,
   RecordVersionSchema,
@@ -73,7 +75,7 @@ const newKeelTableBaseColumns = (): KeelTableBaseColumnBuilders => ({
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
 });
 
-const tenantRefTargets = new WeakMap<object, KeelTable>();
+const tenantRefTargets = new WeakMap<object, KeelTable | string>();
 
 export const tenantRef = <TTarget extends KeelTable, TColumnName extends string>(
   target: TTarget,
@@ -93,9 +95,21 @@ export const optionalTenantRef = <TTarget extends KeelTable, TColumnName extends
   return builder;
 };
 
+export const optionalTenantSelfRef = <TName extends string, TColumnName extends string>(
+  tableName: TName,
+  columnName: TColumnName,
+): OptionalTenantSelfRefColumnBuilder<TName, TColumnName> => {
+  const builder = uuid(columnName).$type<RecordId>();
+  tenantRefTargets.set(builder, tableName);
+  return builder;
+};
+
 export const keelTable = <TName extends string, TColumns extends KeelTableDomainColumns>(
   name: TName,
-  columns: TColumns & KeelTableReservedColumns & KeelTableReservedSqlColumns<TColumns>,
+  columns: TColumns &
+    KeelTableReservedColumns &
+    KeelTableReservedSqlColumns<TColumns> &
+    KeelTableSelfRefColumns<TName, TColumns>,
   extra?: KeelTableExtraConfig<TColumns>,
 ): KeelTableDefinition<TName, TColumns> => {
   const domainColumns: TColumns = columns;
@@ -104,15 +118,17 @@ export const keelTable = <TName extends string, TColumns extends KeelTableDomain
     const tenantForeignKeys = Object.entries(columnsByKey).flatMap(([key, column]) => {
       const builder = domainColumns[key];
       const target = builder === undefined ? undefined : tenantRefTargets.get(builder);
-      return target === undefined
-        ? []
-        : [
-            foreignKey({
-              name: `${name}_${column.name}_tenant_fk`,
-              columns: [self.tenantId, column],
-              foreignColumns: [target.tenantId, target.id],
-            }),
-          ];
+      if (target === undefined) {
+        return [];
+      }
+      const { tenantId, id } = typeof target === 'string' ? self : target;
+      return [
+        foreignKey({
+          name: `${name}_${column.name}_tenant_fk`,
+          columns: [self.tenantId, column],
+          foreignColumns: [tenantId, id],
+        }),
+      ];
     });
     return [
       unique(`${name}_tenant_id_id_unique`).on(self.tenantId, self.id),
