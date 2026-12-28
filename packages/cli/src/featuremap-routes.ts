@@ -48,10 +48,12 @@ const LAZY_ROUTE_FILE_PATTERN = /\.lazy\.[cm]?tsx?$/;
 
 const MODULE_EXTENSION_PATTERN = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/;
 
-const NON_CODE_ASSET_PATTERN =
-  /\.(?:css|scss|sass|less|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|json|txt|md|wasm|graphql|gql)$/i;
+const RESOURCE_QUERY_PATTERN = /\?.*$/;
 
-const ROUTER_MODULE = '@tanstack/react-router';
+const LOCAL_DYNAMIC_IMPORT_PATTERN = /^(?:[./~#]|@\/)/;
+
+const NON_CODE_ASSET_PATTERN =
+  /\.(?:css|scss|sass|less|pcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|pdf|csv|json|txt|md|wasm|webmanifest|graphql|gql)$/i;
 
 const CREATE_FILE_ROUTE = 'createFileRoute';
 
@@ -198,7 +200,8 @@ const resolveLocalModule = (
   if (isTypeOnlyDeclaration(decl)) {
     return ok(undefined);
   }
-  const modSpec = decl.getModuleSpecifierValue();
+  const rawModSpec = decl.getModuleSpecifierValue();
+  const modSpec = rawModSpec?.replace(RESOURCE_QUERY_PATTERN, '');
   if (!modSpec || (!modSpec.startsWith('.') && !modSpec.startsWith('@/'))) {
     return ok(undefined);
   }
@@ -240,7 +243,7 @@ const resolveLocalModule = (
   return err(
     newFileError(
       newRelativePath(cwd, sourceFile.getFilePath()),
-      `インポート先モジュール '${modSpec}' を解決できません`,
+      `インポート先モジュール '${rawModSpec ?? modSpec}' を解決できません`,
     ),
   );
 };
@@ -285,13 +288,24 @@ const collectReachableFiles = (
   );
 };
 
+const isPackageDynamicImport = (call: CallExpression): boolean => {
+  const specifier = extractStaticString(call.getArguments()[0]);
+  return (
+    specifier !== null && specifier.length > 0 && !LOCAL_DYNAMIC_IMPORT_PATTERN.test(specifier)
+  );
+};
+
 const checkDynamicImportsInFile = (
   sourceFile: SourceFile,
   cwd: string,
 ): Result<void, InvalidArgumentError> => {
   const dynamicImport = sourceFile
     .getDescendantsOfKind(SyntaxKind.CallExpression)
-    .find((call) => call.getExpression().getKind() === SyntaxKind.ImportKeyword);
+    .find(
+      (call) =>
+        call.getExpression().getKind() === SyntaxKind.ImportKeyword &&
+        !isPackageDynamicImport(call),
+    );
   return dynamicImport === undefined
     ? ok(undefined)
     : err(
@@ -330,17 +344,12 @@ export const collectReachableUiElements = (
     });
   });
 
-const readRouterImportName = (identifier: Node): string | null => {
+const readImportedName = (identifier: Node): string | null => {
   if (!Node.isIdentifier(identifier)) {
     return null;
   }
   const importSpec = identifier.getSymbol()?.getDeclarations().find(Node.isImportSpecifier);
-  if (!importSpec) {
-    return null;
-  }
-  return importSpec.getImportDeclaration().getModuleSpecifierValue() === ROUTER_MODULE
-    ? importSpec.getName()
-    : null;
+  return importSpec ? importSpec.getName() : null;
 };
 
 const classifyCreateFileRouteCallee = (callee: Node): 'direct' | 'aliased' | 'none' => {
@@ -349,8 +358,8 @@ const classifyCreateFileRouteCallee = (callee: Node): 'direct' | 'aliased' | 'no
     return 'none';
   }
   if (Node.isIdentifier(target)) {
-    const routerImportName = readRouterImportName(target);
-    if (routerImportName === CREATE_FILE_ROUTE) {
+    const importedName = readImportedName(target);
+    if (importedName === CREATE_FILE_ROUTE) {
       return target.getText() === CREATE_FILE_ROUTE ? 'direct' : 'aliased';
     }
     return target.getText() === CREATE_FILE_ROUTE ? 'direct' : 'none';
@@ -386,10 +395,12 @@ const findCurriedOuterCall = (innerCall: CallExpression): CallExpression | undef
 
 const lazySiblingsOf = (sourceFile: SourceFile): readonly SourceFile[] => {
   const base = resolve(sourceFile.getFilePath()).replace(/\.[cm]?tsx?$/, '');
-  return [`${base}.lazy.tsx`, `${base}.lazy.ts`].flatMap((candidate) => {
-    const sibling = sourceFile.getProject().getSourceFile(candidate);
-    return sibling ? [sibling] : [];
-  });
+  return [`${base}.lazy.tsx`, `${base}.lazy.ts`, `${base}.lazy.mts`, `${base}.lazy.cts`].flatMap(
+    (candidate) => {
+      const sibling = sourceFile.getProject().getSourceFile(candidate);
+      return sibling ? [sibling] : [];
+    },
+  );
 };
 
 const newUnmappedOutcome = (
@@ -593,7 +604,7 @@ const isPairedLazyRoute = (sourceFile: SourceFile): boolean => {
     return false;
   }
   const base = filePath.replace(LAZY_ROUTE_FILE_PATTERN, '');
-  return [`${base}.tsx`, `${base}.ts`].some(
+  return [`${base}.tsx`, `${base}.ts`, `${base}.mts`, `${base}.cts`].some(
     (candidate) => sourceFile.getProject().getSourceFile(candidate) !== undefined,
   );
 };
