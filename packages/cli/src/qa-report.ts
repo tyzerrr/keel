@@ -22,6 +22,10 @@ import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
   AT_SIGN_PATTERN,
   type QaCoverageWaiver,
+  type QaMarkdownBlock,
+  QaMarkdownBlockSchema,
+  type QaMarkdownInline,
+  QaMarkdownInlineSchema,
   type QaNoteText,
   QaNoteTextSchema,
   type QaReportErrorCode,
@@ -40,6 +44,21 @@ import {
   QaTriageVerdictSchema,
   QaWaiverVerdictSchema,
 } from './qa-report.type.ts';
+
+const newInline = (text: string): QaMarkdownInline => QaMarkdownInlineSchema.parse(text);
+
+const newBlock = (text: string): QaMarkdownBlock => QaMarkdownBlockSchema.parse(text);
+
+const inline = (
+  strings: TemplateStringsArray,
+  ...values: readonly (QaMarkdownInline | number)[]
+): QaMarkdownInline =>
+  newInline(strings.map((text, index) => `${text}${values[index] ?? ''}`).join(''));
+
+const joinInline = (
+  items: readonly QaMarkdownInline[],
+  separator: QaMarkdownInline,
+): QaMarkdownInline => newInline(items.join(separator));
 
 const MAX_REPORT_LENGTH = 60_000;
 
@@ -78,31 +97,35 @@ const REDUCTION_STEPS: readonly QaReportLimits[] = [
 ];
 
 const CATEGORY_LABELS = {
-  H: '正常系',
-  V: '検証',
-  B: '境界値',
-  R: '権限',
-  T: 'テナント越え',
-  S: '状態遷移',
-  C: '競合・発散',
-  G: '仕様ギャップ',
-} as const satisfies Record<QaTestCategory, string>;
+  H: inline`正常系`,
+  V: inline`検証`,
+  B: inline`境界値`,
+  R: inline`権限`,
+  T: inline`テナント越え`,
+  S: inline`状態遷移`,
+  C: inline`競合・発散`,
+  G: inline`仕様ギャップ`,
+} satisfies Record<QaTestCategory, QaMarkdownInline>;
+
+const COMMA = inline`, `;
+
+const SLASH = inline` / `;
 
 const STATUS_MARKS = {
-  passed: '✅',
-  failed: '❌',
-  skipped: '⏭',
-  not_run: '➖',
-} as const satisfies Record<QaCaseStatus, string>;
+  passed: inline`✅`,
+  failed: inline`❌`,
+  skipped: inline`⏭`,
+  not_run: inline`➖`,
+} satisfies Record<QaCaseStatus, QaMarkdownInline>;
 
 const OBLIGATION_KIND_LABELS = {
-  unauthenticated: '未認証',
-  role_allow: 'ロール許可',
-  role_deny: 'ロール拒否',
-  cross_tenant: '他テナント',
-} as const satisfies Record<QaObligationKind, string>;
+  unauthenticated: inline`未認証`,
+  role_allow: inline`ロール許可`,
+  role_deny: inline`ロール拒否`,
+  cross_tenant: inline`他テナント`,
+} satisfies Record<QaObligationKind, QaMarkdownInline>;
 
-const COVERAGE_HEADING = '### 権限マトリクスの網羅';
+const COVERAGE_HEADING = inline`### 権限マトリクスの網羅`;
 
 const UNPARSED_FEATURE_LABEL = '（タイトル規約外）';
 
@@ -263,27 +286,44 @@ export const checkQaTriageCoverage = (params: {
     : ok(undefined);
 };
 
-const listCoverageGaps = (coverage: QaRunCoverage): readonly string[] =>
+const listCoverageGaps = (coverage: QaRunCoverage): readonly QaMarkdownInline[] =>
   coverage.status === 'unavailable'
-    ? ['権限マトリクス判定不能']
+    ? [inline`権限マトリクス判定不能`]
     : [
         ...(coverage.untested.length === 0
           ? []
-          : [`権限マトリクス未実施 ${coverage.untested.length} 件`]),
-        ...(coverage.total === 0 ? ['権限マトリクス必須 0 件'] : []),
+          : [inline`権限マトリクス未実施 ${coverage.untested.length} 件`]),
+        ...(coverage.total === 0 ? [inline`権限マトリクス必須 0 件`] : []),
         ...(coverage.unreadable.length === 0
           ? []
-          : [`観測を読めないテスト ${coverage.unreadable.length} 件`]),
+          : [inline`観測を読めないテスト ${coverage.unreadable.length} 件`]),
       ];
 
-const listOpenPoints = ({ tests, coverage }: QaRunReport): readonly string[] => [
-  ...(tests.pending.length === 0 ? [] : [`人間承認待ち: ${tests.pending.join(', ')}`]),
+const hasOpenPoints = ({ tests, coverage }: QaRunReport): boolean =>
+  tests.pending.length > 0 || listCoverageGaps(coverage).length > 0;
+
+const joinPending = (
+  pending: readonly QaAssumptionId[],
+  localPaths: QaLocalPaths,
+): QaMarkdownInline =>
+  joinInline(
+    pending.map((id) => renderText(id, localPaths)),
+    COMMA,
+  );
+
+const listOpenPoints = (
+  { tests, coverage }: QaRunReport,
+  localPaths: QaLocalPaths,
+): readonly QaMarkdownInline[] => [
+  ...(tests.pending.length === 0
+    ? []
+    : [inline`人間承認待ち: ${joinPending(tests.pending, localPaths)}`]),
   ...listCoverageGaps(coverage),
 ];
 
 export const classifyQaReportVerdict = (report: QaRunReport): QaReportVerdict => {
   if (report.ok) {
-    return listOpenPoints(report).length === 0 ? 'passed' : 'passed_with_pending';
+    return hasOpenPoints(report) ? 'passed_with_pending' : 'passed';
   }
   return report.category === 'check_failed'
     ? 'failed'
@@ -292,14 +332,14 @@ export const classifyQaReportVerdict = (report: QaRunReport): QaReportVerdict =>
       : 'not_run';
 };
 
-const describeVerdict = (report: QaRunReport): string => {
+const describeVerdict = (report: QaRunReport, localPaths: QaLocalPaths): QaMarkdownInline => {
   const headings = {
-    passed: '✅ 合格',
-    passed_with_pending: `⚠️ 合格（${listOpenPoints(report).join(' / ')}）`,
-    failed: `⛔ 不合格（失敗 ${report.tests.failed} 件）`,
-    guard_violation: '🚫 ガード違反',
-    not_run: `❔ 実行不能（${report.category}）`,
-  } satisfies Record<QaReportVerdict, string>;
+    passed: inline`✅ 合格`,
+    passed_with_pending: inline`⚠️ 合格（${joinInline(listOpenPoints(report, localPaths), SLASH)}）`,
+    failed: inline`⛔ 不合格（失敗 ${report.tests.failed} 件）`,
+    guard_violation: inline`🚫 ガード違反`,
+    not_run: inline`❔ 実行不能（${renderText(report.category, localPaths)}）`,
+  } satisfies Record<QaReportVerdict, QaMarkdownInline>;
   return headings[classifyQaReportVerdict(report)];
 };
 
@@ -307,67 +347,77 @@ const joinLines = (text: string): string => text.replace(/\s*[\r\n]\s*/g, ' ');
 
 const escapeDelimiter = (token: string): string => (token.length % 2 === 1 ? `\\${token}` : token);
 
-const renderPlainText = (text: string, localPaths: QaLocalPaths): string =>
-  joinLines(redactLocalPaths(text, localPaths));
+const renderText = (text: string, localPaths: QaLocalPaths): QaMarkdownInline =>
+  newInline(joinLines(redactLocalPaths(text, localPaths)));
 
-const renderQuote = (text: QaNoteText, localPaths: QaLocalPaths): readonly string[] =>
+const renderQuote = (text: QaNoteText, localPaths: QaLocalPaths): readonly QaMarkdownBlock[] =>
   text.length === 0
     ? []
     : redactLocalPaths(text, localPaths)
         .replaceAll('<', '＜')
         .split('\n')
-        .map((line) => (line.length === 0 ? '>' : `> ${line}`));
+        .map((line) => newBlock(line.length === 0 ? '>' : `> ${line}`));
 
 const longestBacktickRun = (text: string): number =>
   Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
 
-const renderCodeSpan = (text: string): string => {
+const renderCodeSpan = (text: string): QaMarkdownInline => {
   const longest = longestBacktickRun(text);
   const delimiter = '`'.repeat(longest + 1);
   const padding = longest === 0 ? '' : ' ';
-  return `${delimiter}${padding}${joinLines(text)}${padding}${delimiter}`;
+  return newInline(`${delimiter}${padding}${joinLines(text)}${padding}${delimiter}`);
 };
 
-const escapeCell = (text: string, localPaths: QaLocalPaths): string =>
-  renderPlainText(text, localPaths).replace(PIPE_PATTERN, escapeDelimiter);
+const renderCodeBlock = (text: string): readonly QaMarkdownBlock[] => {
+  const fence = '`'.repeat(Math.max(3, longestBacktickRun(text) + 1));
+  return [`${fence}text`, text, fence].map(newBlock);
+};
+
+const escapeCell = (cell: QaMarkdownInline): QaMarkdownInline =>
+  newInline(cell.replace(PIPE_PATTERN, escapeDelimiter));
+
+const renderRow = (cells: readonly QaMarkdownInline[]): QaMarkdownInline =>
+  inline`| ${joinInline(cells.map(escapeCell), inline` | `)} |`;
 
 const renderTable = (params: {
-  readonly header: readonly string[];
-  readonly rows: readonly (readonly string[])[];
-  readonly localPaths: QaLocalPaths;
-}): readonly string[] => {
-  const { header, rows, localPaths } = params;
-  const renderRow = (cells: readonly string[]): string =>
-    `| ${cells.map((cell) => escapeCell(cell, localPaths)).join(' | ')} |`;
-  return [renderRow(header), `|${header.map(() => '---').join('|')}|`, ...rows.map(renderRow)];
-};
+  readonly header: readonly QaMarkdownInline[];
+  readonly rows: readonly (readonly QaMarkdownInline[])[];
+}): readonly QaMarkdownInline[] => [
+  renderRow(params.header),
+  inline`|${joinInline(
+    params.header.map(() => inline`---`),
+    inline`|`,
+  )}|`,
+  ...params.rows.map(renderRow),
+];
 
-const renderMarkerValue = (value: string): string => {
+const renderMarkerValue = (value: string): QaMarkdownInline => {
   const safe = value.replace(/[^A-Za-z0-9_-]/g, '');
-  return safe.length === 0 ? 'invalid' : safe;
+  return newInline(safe.length === 0 ? 'invalid' : safe);
 };
 
 const renderMarker = (params: {
   readonly report: QaRunReport;
   readonly testedSha: string;
   readonly target: QaReportTarget | null;
-}): string => {
+}): QaMarkdownInline => {
   const { report, testedSha, target } = params;
-  const values = {
-    run: renderMarkerValue(report.runId),
-    tested: renderMarkerValue(testedSha),
-    qaSha: renderMarkerValue(report.guard.qaSha ?? 'none'),
-    prHead: renderMarkerValue(target?.headSha ?? 'none'),
-  };
-  return `<!-- keel-qa run=${values.run} tested=${values.tested} qa-sha=${values.qaSha} pr-head=${values.prHead} -->`;
+  const run = renderMarkerValue(report.runId);
+  const tested = renderMarkerValue(testedSha);
+  const qaSha = renderMarkerValue(report.guard.qaSha ?? 'none');
+  const prHead = renderMarkerValue(target?.headSha ?? 'none');
+  return inline`<!-- keel-qa run=${run} tested=${tested} qa-sha=${qaSha} pr-head=${prHead} -->`;
 };
 
-const renderDetails = (summary: string, body: readonly string[]): readonly string[] => [
-  `<details><summary>${summary}</summary>`,
-  '',
+const renderDetails = (
+  summary: QaMarkdownInline,
+  body: readonly QaMarkdownBlock[],
+): readonly QaMarkdownBlock[] => [
+  inline`<details><summary>${summary}</summary>`,
+  inline``,
   ...body,
-  '',
-  '</details>',
+  inline``,
+  inline`</details>`,
 ];
 
 const truncateText = (text: string, maxLength: number): string => {
@@ -375,47 +425,60 @@ const truncateText = (text: string, maxLength: number): string => {
   return characters.length <= maxLength ? text : `${characters.slice(0, maxLength).join('')}…`;
 };
 
-const formatDuration = (durationMs: number | null): string => {
+const renderTenths = (value: number): QaMarkdownInline => newInline(value.toFixed(1));
+
+const formatDuration = (durationMs: number | null): QaMarkdownInline => {
   if (durationMs === null) {
-    return '-';
+    return inline`-`;
   }
-  return durationMs < 1_000 ? `${durationMs}ms` : `${(durationMs / 1_000).toFixed(1)}s`;
+  return durationMs < 1_000
+    ? inline`${durationMs}ms`
+    : inline`${renderTenths(durationMs / 1_000)}s`;
 };
 
-const describeGuard = (report: QaRunReport, localPaths: QaLocalPaths): string => {
+const describeGuard = (report: QaRunReport, localPaths: QaLocalPaths): QaMarkdownInline => {
   if (report.guard.ok) {
-    return '✅ 違反なし';
+    return inline`✅ 違反なし`;
   }
   const reason =
-    report.error === null ? '' : `: ${renderPlainText(report.error.message, localPaths)}`;
-  const diff = report.guard.protectedDiff.map(renderCodeSpan).join(', ');
-  return `🚫 違反あり${reason}${diff.length === 0 ? '' : `（${diff}）`}`;
+    report.error === null ? inline`` : inline`: ${renderText(report.error.message, localPaths)}`;
+  const { protectedDiff } = report.guard;
+  const diff =
+    protectedDiff.length === 0
+      ? inline``
+      : inline`（${joinInline(protectedDiff.map(renderCodeSpan), COMMA)}）`;
+  return inline`🚫 違反あり${reason}${diff}`;
 };
 
-const describeCoverage = (coverage: QaRunCoverage): string => {
+const describeCoverage = (coverage: QaRunCoverage, localPaths: QaLocalPaths): QaMarkdownInline => {
   if (coverage.status === 'unavailable') {
-    return `判定できず（${coverage.reason}）`;
+    return inline`判定できず（${renderText(coverage.reason, localPaths)}）`;
   }
   const { total, covered, mismatched, untested, unreadable } = coverage;
-  return [
-    `必須 ${total} 件`,
-    `宣言どおり ${covered.length}`,
-    `宣言と不一致 ${mismatched.length}`,
-    `未実施 ${untested.length}`,
-    ...(unreadable.length === 0 ? [] : [`観測を読めないテスト ${unreadable.length} 件`]),
-  ].join(' / ');
+  return joinInline(
+    [
+      inline`必須 ${total} 件`,
+      inline`宣言どおり ${covered.length}`,
+      inline`宣言と不一致 ${mismatched.length}`,
+      inline`未実施 ${untested.length}`,
+      ...(unreadable.length === 0 ? [] : [inline`観測を読めないテスト ${unreadable.length} 件`]),
+    ],
+    SLASH,
+  );
 };
 
-const renderTargetRows = (target: QaReportTarget | null): readonly (readonly string[])[] =>
+const renderTargetRows = (
+  target: QaReportTarget | null,
+): readonly (readonly QaMarkdownInline[])[] =>
   target === null
     ? []
     : [
-        ['対象 PR', `#${target.pr}（head ${renderCodeSpan(target.headSha)}）`],
+        [inline`対象 PR`, inline`#${target.pr}（head ${renderCodeSpan(target.headSha)}）`],
         [
-          'PR head との差',
+          inline`PR head との差`,
           target.ahead.length === 0
-            ? 'なし（PR head そのものを検証）'
-            : `PR head より **${target.ahead.length} コミット先**を検証（下記）`,
+            ? inline`なし（PR head そのものを検証）`
+            : inline`PR head より **${target.ahead.length} コミット先**を検証（下記）`,
         ],
       ];
 
@@ -423,40 +486,46 @@ const renderSummary = (params: {
   readonly report: QaRunReport;
   readonly target: QaReportTarget | null;
   readonly localPaths: QaLocalPaths;
-}): readonly string[] => {
+}): readonly QaMarkdownBlock[] => {
   const { report, target, localPaths } = params;
   const { git, guard, tests } = report;
-  const dirtyMark = git.dirty ? '（未コミット変更あり）' : '';
+  const dirtyMark = git.dirty ? inline`（未コミット変更あり）` : inline``;
   return renderTable({
-    header: ['項目', '値'],
+    header: [inline`項目`, inline`値`],
     rows: [
       ...renderTargetRows(target),
-      ['QA 実行コミット', `${renderCodeSpan(git.sha ?? 'unknown')}${dirtyMark}`],
-      ['QA_SHA（凍結スイート）', guard.qaSha === null ? '未指定' : renderCodeSpan(guard.qaSha)],
-      ['実行 ID', renderCodeSpan(report.runId)],
-      ['終了コード', `\`${report.exitCode}\`（\`${report.category}\`）`],
+      [inline`QA 実行コミット`, inline`${renderCodeSpan(git.sha ?? 'unknown')}${dirtyMark}`],
       [
-        'テスト',
-        `listed ${tests.listed} / executed ${tests.executed} / passed ${tests.passed} / failed ${tests.failed} / skipped ${tests.skipped}`,
+        inline`QA_SHA（凍結スイート）`,
+        guard.qaSha === null ? inline`未指定` : renderCodeSpan(guard.qaSha),
       ],
-      ['改ざんガード', describeGuard(report, localPaths)],
-      ['権限マトリクス', describeCoverage(report.coverage)],
+      [inline`実行 ID`, renderCodeSpan(report.runId)],
       [
-        '人間承認待ち（`@pending`）',
-        tests.pending.length === 0 ? 'なし' : tests.pending.join(', '),
+        inline`終了コード`,
+        inline`${renderCodeSpan(String(report.exitCode))}（${renderCodeSpan(report.category)}）`,
+      ],
+      [
+        inline`テスト`,
+        inline`listed ${tests.listed} / executed ${tests.executed} / passed ${tests.passed} / failed ${tests.failed} / skipped ${tests.skipped}`,
+      ],
+      [inline`改ざんガード`, describeGuard(report, localPaths)],
+      [inline`権限マトリクス`, describeCoverage(report.coverage, localPaths)],
+      [
+        inline`人間承認待ち（\`@pending\`）`,
+        tests.pending.length === 0 ? inline`なし` : joinPending(tests.pending, localPaths),
       ],
     ],
-    localPaths,
   });
 };
 
-const shortenSha = (sha: string): string => renderCodeSpan(sha.slice(0, SHORT_SHA_LENGTH));
+const shortenSha = (sha: string): QaMarkdownInline =>
+  renderCodeSpan(sha.slice(0, SHORT_SHA_LENGTH));
 
 const renderAheadNotice = (params: {
   readonly testedSha: string;
   readonly target: QaReportTarget | null;
   readonly localPaths: QaLocalPaths;
-}): readonly string[] => {
+}): readonly QaMarkdownBlock[] => {
   const { testedSha, target, localPaths } = params;
   if (target === null || target.ahead.length === 0) {
     return [];
@@ -464,23 +533,29 @@ const renderAheadNotice = (params: {
   const { pr, ahead } = target;
   const rest = ahead.length - MAX_AHEAD_COMMITS;
   return [
-    `> ⚠️ この結果は PR #${pr} の head そのものではなく、その上に ${ahead.length} コミットを積んだ ${shortenSha(testedSha)} に対するものです。下のコミットが取り込まれるまで、この PR 単体には当てはまりません。`,
-    '>',
+    inline`> ⚠️ この結果は PR #${pr} の head そのものではなく、その上に ${ahead.length} コミットを積んだ ${shortenSha(testedSha)} に対するものです。下のコミットが取り込まれるまで、この PR 単体には当てはまりません。`,
+    inline`>`,
     ...ahead
       .slice(0, MAX_AHEAD_COMMITS)
-      .map(({ sha, subject }) => `> - ${shortenSha(sha)} ${escapeCell(subject, localPaths)}`),
-    ...(rest > 0 ? [`> - …ほか ${rest} 件`] : []),
+      .map(
+        ({ sha, subject }) =>
+          inline`> - ${shortenSha(sha)} ${escapeCell(renderText(subject, localPaths))}`,
+      ),
+    ...(rest > 0 ? [inline`> - …ほか ${rest} 件`] : []),
   ];
 };
 
-const renderRunError = (report: QaRunReport, localPaths: QaLocalPaths): readonly string[] => {
+const renderRunError = (
+  report: QaRunReport,
+  localPaths: QaLocalPaths,
+): readonly QaMarkdownBlock[] => {
   if (report.ok || report.category === 'check_failed') {
     return [];
   }
   const { code, phase, message, logPath } = report.error;
-  const log = logPath === undefined ? '' : `（ログ: ${renderCodeSpan(logPath)}）`;
+  const log = logPath === undefined ? inline`` : inline`（ログ: ${renderCodeSpan(logPath)}）`;
   return [
-    `> **実行エラー** ${renderCodeSpan(code)}（フェーズ ${renderCodeSpan(phase)}）: ${renderPlainText(message.trim(), localPaths)}${log}`,
+    inline`> **実行エラー** ${renderCodeSpan(code)}（フェーズ ${renderCodeSpan(phase)}）: ${renderText(message.trim(), localPaths)}${log}`,
   ];
 };
 
@@ -490,65 +565,72 @@ const describeFeature = (testCase: QaTestCase): string =>
 const renderFeatureCounts = (
   cases: readonly QaTestCase[],
   localPaths: QaLocalPaths,
-): readonly string[] => {
+): readonly QaMarkdownBlock[] => {
   const labels = [...new Set(cases.map(describeFeature))].toSorted();
   return [
-    '### 実施内容（カテゴリ別件数）',
-    '',
+    inline`### 実施内容（カテゴリ別件数）`,
+    inline``,
     ...renderTable({
       header: [
-        'featureId',
+        inline`featureId`,
         ...QaTestCategorySchema.options.map(
-          (category) => `${category} ${CATEGORY_LABELS[category]}`,
+          (category) => inline`${renderText(category, localPaths)} ${CATEGORY_LABELS[category]}`,
         ),
-        '計',
-        '失敗',
+        inline`計`,
+        inline`失敗`,
       ],
       rows: labels.map((label) => {
         const group = cases.filter((testCase) => describeFeature(testCase) === label);
         return [
-          label,
-          ...QaTestCategorySchema.options.map((category) =>
-            String(group.filter((testCase) => testCase.category === category).length),
+          renderText(label, localPaths),
+          ...QaTestCategorySchema.options.map(
+            (category) =>
+              inline`${group.filter((testCase) => testCase.category === category).length}`,
           ),
-          String(group.length),
-          String(group.filter((testCase) => testCase.status === 'failed').length),
+          inline`${group.length}`,
+          inline`${group.filter((testCase) => testCase.status === 'failed').length}`,
         ];
       }),
-      localPaths,
     }),
   ];
 };
 
-const describeExpect = ({ expect }: QaObligation): string =>
-  expect.status === '2xx' ? expect.status : `${expect.status} ${renderCodeSpan(expect.code)}`;
+const describeExpect = ({ expect }: QaObligation, localPaths: QaLocalPaths): QaMarkdownInline =>
+  expect.status === '2xx'
+    ? renderText(expect.status, localPaths)
+    : inline`${expect.status} ${renderCodeSpan(expect.code)}`;
 
-const listObligationCells = (obligation: QaObligation): readonly string[] => {
+const listObligationCells = (
+  obligation: QaObligation,
+  localPaths: QaLocalPaths,
+): readonly QaMarkdownInline[] => {
   const kind = OBLIGATION_KIND_LABELS[obligation.kind];
   return [
     kind,
     renderCodeSpan(`${obligation.method} ${obligation.route}`),
-    obligation.role ?? kind,
-    describeExpect(obligation),
+    obligation.role === null ? kind : renderText(obligation.role, localPaths),
+    describeExpect(obligation, localPaths),
   ];
 };
 
-const joinBlocks = (blocks: readonly (readonly string[])[]): readonly string[] =>
+const joinBlocks = (blocks: readonly (readonly QaMarkdownBlock[])[]): readonly QaMarkdownBlock[] =>
   blocks
     .filter((block) => block.length > 0)
-    .flatMap((block, index) => (index === 0 ? block : ['', ...block]));
+    .flatMap((block, index) => (index === 0 ? block : [inline``, ...block]));
 
 const renderWaivers = (
   waivers: readonly QaCoverageWaiver[],
   localPaths: QaLocalPaths,
-): readonly string[] =>
+): readonly QaMarkdownBlock[] =>
   waivers.length === 0
     ? []
     : renderDetails(
-        `未実施の申告（${waivers.length} 件）`,
+        inline`未実施の申告（${waivers.length} 件）`,
         joinBlocks(
           waivers.flatMap((waiver) => [
-            [`**${renderCodeSpan(waiver.obligationId)}** — ${waiver.verdict}`],
+            [
+              inline`**${renderCodeSpan(waiver.obligationId)}** — ${renderText(waiver.verdict, localPaths)}`,
+            ],
             renderQuote(waiver.body, localPaths),
           ]),
         ),
@@ -559,7 +641,7 @@ const renderUntested = (params: {
   readonly waivers: readonly QaCoverageWaiver[];
   readonly showLists: boolean;
   readonly localPaths: QaLocalPaths;
-}): readonly string[] => {
+}): readonly QaMarkdownBlock[] => {
   const { untested, showLists, localPaths } = params;
   if (untested.length === 0) {
     return [];
@@ -568,15 +650,17 @@ const renderUntested = (params: {
     params.waivers.map((waiver) => [waiver.obligationId, waiver]),
   );
   return joinBlocks([
-    [`**未実施（${untested.length} 件）** — スイートが試していない組み合わせ`],
+    [inline`**未実施（${untested.length} 件）** — スイートが試していない組み合わせ`],
     showLists
       ? renderTable({
-          header: ['種別', 'API', '操作者', '宣言上の期待', '判定案'],
-          rows: untested.map((obligation) => [
-            ...listObligationCells(obligation),
-            waivers.get(obligation.id)?.verdict ?? '（未記入）',
-          ]),
-          localPaths,
+          header: [inline`種別`, inline`API`, inline`操作者`, inline`宣言上の期待`, inline`判定案`],
+          rows: untested.map((obligation) => {
+            const waiver = waivers.get(obligation.id);
+            return [
+              ...listObligationCells(obligation, localPaths),
+              waiver === undefined ? inline`（未記入）` : renderText(waiver.verdict, localPaths),
+            ];
+          }),
         })
       : [],
     showLists
@@ -595,26 +679,34 @@ const renderMismatched = (params: {
   readonly mismatched: readonly QaMismatchedObligation[];
   readonly showLists: boolean;
   readonly localPaths: QaLocalPaths;
-}): readonly string[] => {
+}): readonly QaMarkdownBlock[] => {
   const { mismatched, showLists, localPaths } = params;
   return mismatched.length === 0
     ? []
     : joinBlocks([
         [
-          `**宣言と不一致（${mismatched.length} 件）** — 試したが、宣言どおりの応答が 1 回も観測されなかった組み合わせ`,
+          inline`**宣言と不一致（${mismatched.length} 件）** — 試したが、宣言どおりの応答が 1 回も観測されなかった組み合わせ`,
         ],
         showLists
           ? renderTable({
-              header: ['種別', 'API', '操作者', '宣言上の期待', '観測'],
+              header: [
+                inline`種別`,
+                inline`API`,
+                inline`操作者`,
+                inline`宣言上の期待`,
+                inline`観測`,
+              ],
               rows: mismatched.map(({ obligation, observed }) => [
-                ...listObligationCells(obligation),
-                observed
-                  .map(({ status, testId }) =>
-                    testId === null ? String(status) : `${status}（${testId}）`,
-                  )
-                  .join(', '),
+                ...listObligationCells(obligation, localPaths),
+                joinInline(
+                  observed.map(({ status, testId }) =>
+                    testId === null
+                      ? inline`${status}`
+                      : inline`${status}（${renderText(testId, localPaths)}）`,
+                  ),
+                  COMMA,
+                ),
               ]),
-              localPaths,
             })
           : [],
       ]);
@@ -624,22 +716,21 @@ const renderUnreadable = (params: {
   readonly unreadable: readonly QaUnreadableObservation[];
   readonly showLists: boolean;
   readonly localPaths: QaLocalPaths;
-}): readonly string[] => {
+}): readonly QaMarkdownBlock[] => {
   const { unreadable, showLists, localPaths } = params;
   return unreadable.length === 0
     ? []
     : joinBlocks([
         [
-          `**観測を読めなかったテスト（${unreadable.length} 件）** — このテストの API 呼び出しは網羅の判定に入っていない`,
+          inline`**観測を読めなかったテスト（${unreadable.length} 件）** — このテストの API 呼び出しは網羅の判定に入っていない`,
         ],
         showLists
           ? renderTable({
-              header: ['テスト', '理由'],
+              header: [inline`テスト`, inline`理由`],
               rows: unreadable.map(({ caseKey, testId, reason }) => [
-                testId ?? caseKey,
+                renderText(testId ?? caseKey, localPaths),
                 renderCodeSpan(reason),
               ]),
-              localPaths,
             })
           : [],
       ]);
@@ -648,10 +739,10 @@ const renderUnreadable = (params: {
 const renderUnavailableCoverage = (
   coverage: { readonly reason: QaCoverageUnavailableReason; readonly message: string },
   localPaths: QaLocalPaths,
-): readonly string[] => [
+): readonly QaMarkdownBlock[] => [
   COVERAGE_HEADING,
-  '',
-  `網羅を判定できなかった（${coverage.reason}）: ${renderPlainText(coverage.message.trim(), localPaths)}`,
+  inline``,
+  inline`網羅を判定できなかった（${renderText(coverage.reason, localPaths)}）: ${renderText(coverage.message.trim(), localPaths)}`,
 ];
 
 const renderCoverage = (params: {
@@ -659,7 +750,7 @@ const renderCoverage = (params: {
   readonly waivers: readonly QaCoverageWaiver[];
   readonly showLists: boolean;
   readonly localPaths: QaLocalPaths;
-}): readonly string[] => {
+}): readonly QaMarkdownBlock[] => {
   const { coverage, waivers, showLists, localPaths } = params;
   if (coverage.status === 'unavailable') {
     return renderUnavailableCoverage(coverage, localPaths);
@@ -670,7 +761,7 @@ const renderCoverage = (params: {
     : joinBlocks([
         [COVERAGE_HEADING],
         [
-          'Feature Map の宣言（API ごとの許可ロール）から導出した必須ケースを、実行中の API 観測と突き合わせた結果。',
+          inline`Feature Map の宣言（API ごとの許可ロール）から導出した必須ケースを、実行中の API 観測と突き合わせた結果。`,
         ],
         renderUntested({ untested, waivers, showLists, localPaths }),
         renderMismatched({ mismatched, showLists, localPaths }),
@@ -703,33 +794,36 @@ const renderFailure = (params: {
   readonly entry: QaTriageEntry | undefined;
   readonly maxMessageLength: number;
   readonly localPaths: QaLocalPaths;
-}): readonly string[] => {
+}): readonly QaMarkdownBlock[] => {
   const { failure, entry, localPaths } = params;
   const expectations = findExpectations(failure, params.cases);
   const { trace, screenshots } = failure.artifacts;
   const evidence = [
-    ...(trace === null ? [] : [`trace ${renderCodeSpan(trace)}`]),
-    ...screenshots.map((screenshot) => `screenshot ${renderCodeSpan(screenshot)}`),
+    ...(trace === null ? [] : [inline`trace ${renderCodeSpan(trace)}`]),
+    ...screenshots.map((screenshot) => inline`screenshot ${renderCodeSpan(screenshot)}`),
   ];
-  const body = entry === undefined ? [] : renderQuote(entry.body, localPaths);
+  const body: readonly QaMarkdownBlock[] =
+    entry === undefined ? [] : renderQuote(entry.body, localPaths);
   const message = truncateText(failure.message, params.maxMessageLength);
-  const fence = '`'.repeat(Math.max(3, longestBacktickRun(message) + 1));
   return [
-    `#### ${renderPlainText(failure.testId, localPaths)} — ${renderCodeSpan(failure.kind)}`,
-    '',
-    `- 判定案: ${entry === undefined ? '（未記入）' : `**${entry.verdict}**`}`,
-    ...(failure.oracle === null ? [] : [`- oracle: ${renderCodeSpan(failure.oracle)}`]),
+    inline`#### ${renderText(failure.testId, localPaths)} — ${renderCodeSpan(failure.kind)}`,
+    inline``,
+    inline`- 判定案: ${entry === undefined ? inline`（未記入）` : inline`**${renderText(entry.verdict, localPaths)}**`}`,
+    ...(failure.oracle === null ? [] : [inline`- oracle: ${renderCodeSpan(failure.oracle)}`]),
     ...(expectations.length === 0
       ? []
       : [
-          `- 期待挙動: ${expectations.map((text) => renderPlainText(text, localPaths)).join(' / ')}`,
+          inline`- 期待挙動: ${joinInline(
+            expectations.map((text) => renderText(text, localPaths)),
+            SLASH,
+          )}`,
         ]),
-    ...(body.length === 0 ? [] : ['', ...body, '']),
-    `- 再現コマンド: ${renderCodeSpan(failure.reproduce)}`,
-    ...(evidence.length === 0 ? [] : [`- 証跡: ${evidence.join(' / ')}`]),
-    `- fingerprint: ${renderCodeSpan(failure.fingerprint)}`,
-    '',
-    ...renderDetails('エラーメッセージ', [`${fence}text`, message, fence]),
+    ...(body.length === 0 ? [] : [inline``, ...body, inline``]),
+    inline`- 再現コマンド: ${renderCodeSpan(failure.reproduce)}`,
+    ...(evidence.length === 0 ? [] : [inline`- 証跡: ${joinInline(evidence, SLASH)}`]),
+    inline`- fingerprint: ${renderCodeSpan(failure.fingerprint)}`,
+    inline``,
+    ...renderDetails(inline`エラーメッセージ`, renderCodeBlock(message)),
   ];
 };
 
@@ -738,20 +832,23 @@ const readAssumptionNumber = (id: QaAssumptionId): number => Number(id.slice(1))
 const renderPending = (
   cases: readonly QaTestCase[],
   localPaths: QaLocalPaths,
-): readonly string[] => {
+): readonly QaMarkdownBlock[] => {
   const ids = [...new Set(cases.flatMap((testCase) => testCase.pending))].toSorted(
     (left, right) => readAssumptionNumber(left) - readAssumptionNumber(right),
   );
   return ids.length === 0
     ? []
     : [
-        '### 人間承認待ち（`@pending`）',
-        '',
+        inline`### 人間承認待ち（\`@pending\`）`,
+        inline``,
         ...ids.map((id) => {
           const testIds = cases
             .filter((testCase) => testCase.pending.includes(id))
             .map((testCase) => testCase.testId);
-          return `- ${id}: ${[...new Set(testIds)].map((testId) => renderPlainText(testId, localPaths)).join(', ')}`;
+          return inline`- ${renderText(id, localPaths)}: ${joinInline(
+            [...new Set(testIds)].map((testId) => renderText(testId, localPaths)),
+            COMMA,
+          )}`;
         }),
       ];
 };
@@ -759,21 +856,20 @@ const renderPending = (
 const renderTitleWarnings = (
   warnings: readonly QaTitleWarning[],
   localPaths: QaLocalPaths,
-): readonly string[] =>
+): readonly QaMarkdownBlock[] =>
   warnings.length === 0
     ? []
     : [
-        `### タイトル規約違反（${warnings.length} 件）`,
-        '',
+        inline`### タイトル規約違反（${warnings.length} 件）`,
+        inline``,
         ...renderTable({
-          header: ['ファイル', '行', '理由', 'タイトル'],
+          header: [inline`ファイル`, inline`行`, inline`理由`, inline`タイトル`],
           rows: warnings.map((warning) => [
-            warning.file,
-            String(warning.line),
+            renderText(warning.file, localPaths),
+            inline`${warning.line}`,
             renderCodeSpan(warning.reason),
-            warning.title,
+            renderText(warning.title, localPaths),
           ]),
-          localPaths,
         }),
       ];
 
@@ -781,24 +877,25 @@ const renderCases = (params: {
   readonly cases: readonly QaTestCase[];
   readonly maxCases: number | null;
   readonly localPaths: QaLocalPaths;
-}): readonly string[] => {
+}): readonly QaMarkdownBlock[] => {
   const { cases, maxCases, localPaths } = params;
   return cases.length === 0
     ? []
     : renderDetails(
-        `全テストケース（${cases.length} 件）`,
+        inline`全テストケース（${cases.length} 件）`,
         renderTable({
-          header: ['ID', '結果', 'oracle', '期待挙動', '所要'],
+          header: [inline`ID`, inline`結果`, inline`oracle`, inline`期待挙動`, inline`所要`],
           rows: cases
             .slice(0, maxCases ?? cases.length)
             .map((testCase) => [
-              testCase.testId,
+              renderText(testCase.testId, localPaths),
               STATUS_MARKS[testCase.status],
-              testCase.oracle === null ? '-' : renderCodeSpan(testCase.oracle),
-              testCase.expectation ?? '-',
+              testCase.oracle === null ? inline`-` : renderCodeSpan(testCase.oracle),
+              testCase.expectation === null
+                ? inline`-`
+                : renderText(testCase.expectation, localPaths),
               formatDuration(testCase.durationMs),
             ]),
-          localPaths,
         }),
       );
 };
@@ -806,23 +903,25 @@ const renderCases = (params: {
 const renderPhases = (
   phases: readonly QaPhaseResult[],
   localPaths: QaLocalPaths,
-): readonly string[] =>
+): readonly QaMarkdownBlock[] =>
   phases.length === 0
     ? []
     : renderDetails(
-        'フェーズ',
+        inline`フェーズ`,
         renderTable({
-          header: ['フェーズ', '結果', '所要'],
+          header: [inline`フェーズ`, inline`結果`, inline`所要`],
           rows: phases.map((phase) => [
-            phase.name,
-            phase.ok ? '✅' : '❌',
+            renderText(phase.name, localPaths),
+            phase.ok ? inline`✅` : inline`❌`,
             formatDuration(phase.durationMs),
           ]),
-          localPaths,
         }),
       );
 
-const describeOmissions = (report: QaRunReport, limits: QaReportLimits): readonly string[] => {
+const describeOmissions = (
+  report: QaRunReport,
+  limits: QaReportLimits,
+): readonly QaMarkdownInline[] => {
   const { cases, failures } = report.tests;
   const { coverage } = report;
   const { maxCases, maxFailures, maxMessageLength } = limits;
@@ -831,19 +930,19 @@ const describeOmissions = (report: QaRunReport, limits: QaReportLimits): readonl
     maxMessageLength < FULL_LIMITS.maxMessageLength &&
     shownFailures.some((failure) => [...failure.message].length > maxMessageLength);
   return [
-    ...(limits.showPhases || report.phases.length === 0 ? [] : ['フェーズ']),
+    ...(limits.showPhases || report.phases.length === 0 ? [] : [inline`フェーズ`]),
     ...(maxCases === null || cases.length <= maxCases
       ? []
-      : [`全テストケース（先頭 ${maxCases} 件のみ）`]),
+      : [inline`全テストケース（先頭 ${maxCases} 件のみ）`]),
     ...(limits.showCoverageLists ||
     coverage.status === 'unavailable' ||
     coverage.untested.length + coverage.mismatched.length + coverage.unreadable.length === 0
       ? []
-      : ['権限マトリクスの一覧（件数のみ）']),
+      : [inline`権限マトリクスの一覧（件数のみ）`]),
     ...(maxFailures === null || failures.length <= maxFailures
       ? []
-      : [`失敗の詳細（先頭 ${maxFailures} 件のみ）`]),
-    ...(messagesCut ? [`エラーメッセージ（${maxMessageLength} 文字まで）`] : []),
+      : [inline`失敗の詳細（先頭 ${maxFailures} 件のみ）`]),
+    ...(messagesCut ? [inline`エラーメッセージ（${maxMessageLength} 文字まで）`] : []),
   ];
 };
 
@@ -863,7 +962,7 @@ const renderWithLimits = (params: {
   readonly notes: QaTriageNotes | null;
   readonly target: QaReportTarget | null;
   readonly limits: QaReportLimits;
-  readonly extraOmissions: readonly string[];
+  readonly extraOmissions: readonly QaMarkdownInline[];
   readonly localPaths: QaLocalPaths;
 }): string => {
   const { report, notes, target, limits, localPaths } = params;
@@ -875,14 +974,17 @@ const renderWithLimits = (params: {
   const entries = new Map<string, QaTriageEntry>(
     notes?.entries.map((entry) => [entry.testId, entry]),
   );
-  const blocks: readonly (readonly string[])[] = [
-    [renderMarker({ report, testedSha, target }), `## keel QA — ${describeVerdict(report)}`],
+  const blocks: readonly (readonly QaMarkdownBlock[])[] = [
+    [
+      renderMarker({ report, testedSha, target }),
+      inline`## keel QA — ${describeVerdict(report, localPaths)}`,
+    ],
     renderSummary({ report, target, localPaths }),
     renderAheadNotice({ testedSha, target, localPaths }),
     renderRunError(report, localPaths),
     omissions.length === 0
       ? []
-      : [`> 60,000 文字の上限に収めるため省略しました: ${omissions.join(' / ')}`],
+      : [inline`> 60,000 文字の上限に収めるため省略しました: ${joinInline(omissions, SLASH)}`],
     renderFeatureCounts(cases, localPaths),
     renderCoverage({
       coverage: report.coverage,
@@ -890,7 +992,7 @@ const renderWithLimits = (params: {
       showLists: limits.showCoverageLists,
       localPaths,
     }),
-    failures.length === 0 ? [] : [`### 失敗（${failures.length} 件）`],
+    failures.length === 0 ? [] : [inline`### 失敗（${failures.length} 件）`],
     ...failures.slice(0, limits.maxFailures ?? failures.length).map((failure) =>
       renderFailure({
         failure,
@@ -904,13 +1006,13 @@ const renderWithLimits = (params: {
     renderTitleWarnings(titleWarnings, localPaths),
     renderCases({ cases, maxCases: limits.maxCases, localPaths }),
     limits.showPhases ? renderPhases(report.phases, localPaths) : [],
-    preface.length === 0 ? [] : ['### QA Agent 所見', '', ...preface],
+    preface.length === 0 ? [] : [inline`### QA Agent 所見`, inline``, ...preface],
     qaSha === null
       ? []
       : [
-          '### 再現',
-          '',
-          `\`pnpm exec keel qa run --json --qa-sha ${qaSha}\`（コミット ${renderCodeSpan(testedSha)} 上で実行）`,
+          inline`### 再現`,
+          inline``,
+          inline`${renderCodeSpan(`pnpm exec keel qa run --json --qa-sha ${qaSha}`)}（コミット ${renderCodeSpan(testedSha)} 上で実行）`,
         ],
   ];
   return `${blocks
@@ -932,7 +1034,10 @@ export const renderQaReportMarkdown = (params: {
 }): QaReportMarkdown => {
   const { notes, target, localPaths } = params;
   const report = redactFailureMessages(params.report, localPaths);
-  const renderFinal = (limits: QaReportLimits, extraOmissions: readonly string[] = []): string =>
+  const renderFinal = (
+    limits: QaReportLimits,
+    extraOmissions: readonly QaMarkdownInline[] = [],
+  ): string =>
     redactLocalPaths(
       renderWithLimits({ report, notes, target, limits, extraOmissions, localPaths }).replace(
         AT_SIGN_PATTERN,
@@ -944,6 +1049,6 @@ export const renderQaReportMarkdown = (params: {
     (markdown) => markdown.length <= MAX_REPORT_LENGTH,
   );
   return newReportMarkdown(
-    fitting ?? cutAtLineBoundary(renderFinal(TIGHTEST_LIMITS, ['本文の末尾'])),
+    fitting ?? cutAtLineBoundary(renderFinal(TIGHTEST_LIMITS, [inline`本文の末尾`])),
   );
 };

@@ -8,6 +8,8 @@ import {
   renderQaReportMarkdown,
 } from './qa-report.ts';
 import {
+  type QaMarkdownBlock,
+  type QaMarkdownInline,
   QaNoteTextSchema,
   type QaReportMarkdown,
   QaReportMarkdownSchema,
@@ -1207,6 +1209,15 @@ describe('renderQaReportMarkdown のメンションの無効化', () => {
   ])('$labelがあっても、どの欄にも @ を残さない', ({ text }) => {
     expect(renderHostile(text)).toContain('＠octocat');
     expect(renderUnavailable(text)).toContain('＠octocat');
+  });
+});
+
+describe('renderQaReportMarkdown の行に置ける型', () => {
+  it('生の文字列は、行にも表のセルにも置けない型にする', () => {
+    expectTypeOf<string>().not.toMatchTypeOf<QaMarkdownInline>();
+    expectTypeOf<string>().not.toMatchTypeOf<QaMarkdownBlock>();
+    expectTypeOf<QaMarkdownBlock>().not.toMatchTypeOf<QaMarkdownInline>();
+    expectTypeOf<QaMarkdownInline>().toMatchTypeOf<QaMarkdownBlock>();
   });
 });
 

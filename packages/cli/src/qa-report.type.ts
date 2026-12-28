@@ -28,6 +28,18 @@ export const QaReportMarkdownSchema = z
 
 export type QaReportMarkdown = z.infer<typeof QaReportMarkdownSchema>;
 
+export const QaMarkdownBlockSchema = z.string().brand<'QaMarkdownBlock'>();
+
+export type QaMarkdownBlock = z.infer<typeof QaMarkdownBlockSchema>;
+
+export const QaMarkdownInlineSchema = z
+  .string()
+  .regex(/^[^\r\n]*$/)
+  .brand<'QaMarkdownBlock'>()
+  .brand<'QaMarkdownInline'>();
+
+export type QaMarkdownInline = z.infer<typeof QaMarkdownInlineSchema>;
+
 export const QaNoteTextSchema = z
   .string()
   .regex(/^[^\r]*$/)
