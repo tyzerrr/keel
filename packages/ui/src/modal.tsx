@@ -4,6 +4,11 @@ import type { ModalProps } from './modal.type.ts';
 const FOCUSABLE_SELECTOR =
   'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), [tabindex]';
 
+const OPEN_MODAL_SELECTOR = '[role="dialog"][aria-modal="true"]';
+
+const isTopmostModal = (dialog: HTMLElement): boolean =>
+  Array.from(document.querySelectorAll(OPEN_MODAL_SELECTOR)).at(-1) === dialog;
+
 const findFocusableElements = (container: HTMLElement): readonly HTMLElement[] =>
   Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).flatMap((element) =>
     element instanceof HTMLElement &&
@@ -60,13 +65,17 @@ export const Modal = <T extends string>({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      const current = dialogRef.current;
+      if (current === null || !isTopmostModal(current)) {
+        return;
+      }
       if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
         event.preventDefault();
         handleClose();
         return;
       }
-      if (event.key === 'Tab' && dialogRef.current !== null) {
-        trapTabFocus(event, dialogRef.current);
+      if (event.key === 'Tab') {
+        trapTabFocus(event, current);
       }
     };
     document.addEventListener('keydown', handleKeyDown);
