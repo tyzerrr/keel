@@ -3,7 +3,7 @@ import { isNull } from 'drizzle-orm';
 import { pgTable, uniqueIndex } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { errAsync, okAsync, ResultAsync } from 'neverthrow';
-import { afterAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { parseTenantId } from './auth-context.ts';
 import { newInvalidArgumentError } from './errors.ts';
 import {
@@ -98,6 +98,7 @@ const createdResponse = (body: string) => ({
 });
 
 const LEASE_DURATION_MS = IdempotencyLeaseDurationMsSchema.parse(600_000);
+const PGLITE_STARTUP_TIMEOUT_MS = 60_000;
 
 const newManualClock = () => {
   const current = new Map([['now', new Date('2026-01-01T00:00:00.000Z')]]);
@@ -211,14 +212,21 @@ describe('IdempotencyLeaseDurationMsSchema', () => {
 });
 
 describe('IdempotencyStore の共通仕様', () => {
-  const client = new PGlite();
+  let client: PGlite;
+
+  beforeAll(async () => {
+    client = new PGlite();
+    await client.waitReady;
+  }, PGLITE_STARTUP_TIMEOUT_MS);
 
   beforeEach(async () => {
     await client.exec(createIdempotencyTableSql);
   });
 
   afterAll(async () => {
-    await client.close();
+    if (client !== undefined && !client.closed) {
+      await client.close();
+    }
   });
 
   const newMemoryStore = (now: () => Date): IdempotencyStore =>

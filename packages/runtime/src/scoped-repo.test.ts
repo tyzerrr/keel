@@ -4,7 +4,7 @@ import { asc, desc, eq, sql, TransactionRollbackError } from 'drizzle-orm';
 import { integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { err, errAsync, okAsync } from 'neverthrow';
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthContext } from './auth-context.type.ts';
 import {
@@ -94,6 +94,23 @@ const firstPage = parsePaginationQuery({})._unsafeUnwrap();
 
 const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
 const fixedClock = { now: () => FIXED_NOW };
+
+const PGLITE_STARTUP_TIMEOUT_MS = 60_000;
+
+let client: PGlite;
+
+beforeAll(async () => {
+  client = new PGlite();
+  await client.waitReady;
+  await client.exec(createInvoicesTableSql);
+  await client.exec(createLineItemsTableSql);
+}, PGLITE_STARTUP_TIMEOUT_MS);
+
+afterAll(async () => {
+  if (client !== undefined && !client.closed) {
+    await client.close();
+  }
+});
 
 describe('mapDatabaseError', () => {
   it('接続障害を示す Node エラーコードは Unavailable に変換する', () => {
@@ -209,12 +226,10 @@ describe('parseMaxRows', () => {
 });
 
 describe('createScopedRepo (読み取り)', () => {
-  let client: PGlite;
-
   beforeEach(async () => {
-    client = new PGlite();
-    await client.exec(createInvoicesTableSql);
     await client.exec(`
+      ROLLBACK;
+      TRUNCATE line_items, invoices RESTART IDENTITY CASCADE;
       INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES
         ('${ID_TENANT_A_1}', 'tenant_a', 1, 'Alpha', 1000, NULL),
         ('${ID_TENANT_A_2}', 'tenant_a', 2, 'Beta', 2000, NULL),
@@ -222,12 +237,6 @@ describe('createScopedRepo (読み取り)', () => {
         ('${ID_TENANT_A_DELETED}', 'tenant_a', 1, 'Deleted', 9999, now()),
         ('${ID_TENANT_B_1}', 'tenant_b', 1, 'OtherTenant', 5000, NULL);
     `);
-  });
-
-  afterEach(async () => {
-    if (!client.closed) {
-      await client.close();
-    }
   });
 
   describe('findById', () => {
@@ -540,10 +549,24 @@ describe('createScopedRepo (読み取り)', () => {
   });
 
   describe('DB 障害時のエラーハンドリング', () => {
+    let closedClient: PGlite;
+
+    beforeAll(async () => {
+      closedClient = new PGlite();
+      await closedClient.waitReady;
+      await closedClient.exec(createInvoicesTableSql);
+    }, PGLITE_STARTUP_TIMEOUT_MS);
+
+    afterAll(async () => {
+      if (closedClient !== undefined && !closedClient.closed) {
+        await closedClient.close();
+      }
+    });
+
     it('クローズ済みの PGlite へのクエリは reject せず Err を返す', async () => {
-      const db = drizzle(client);
+      const db = drizzle(closedClient);
       const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
-      await client.close();
+      await closedClient.close();
 
       const byId = await repoA.findById(recordId(ID_TENANT_A_1));
       const page = await repoA.findPage({ pagination: firstPage });
@@ -559,23 +582,15 @@ describe('createScopedRepo (読み取り)', () => {
 });
 
 describe('createScopedRepo (書き込み)', () => {
-  let client: PGlite;
-
   beforeEach(async () => {
-    client = new PGlite();
-    await client.exec(createInvoicesTableSql);
     await client.exec(`
+      ROLLBACK;
+      TRUNCATE line_items, invoices RESTART IDENTITY CASCADE;
       INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES
         ('${ID_TENANT_A_1}', 'tenant_a', 1, 'Alpha', 1000, NULL),
         ('${ID_TENANT_A_DELETED}', 'tenant_a', 1, 'Deleted', 9999, now()),
         ('${ID_TENANT_B_1}', 'tenant_b', 1, 'OtherTenant', 5000, NULL);
     `);
-  });
-
-  afterEach(async () => {
-    if (!client.closed) {
-      await client.close();
-    }
   });
 
   describe('insert', () => {
@@ -859,25 +874,17 @@ describe('createScopedRepo (書き込み)', () => {
 });
 
 describe('createScopedRepo (書き込み時の制約違反)', () => {
-  let client: PGlite;
   const invalidArgument = newInvalidArgumentError('入力内容を確認してください');
 
   beforeEach(async () => {
-    client = new PGlite();
-    await client.exec(createInvoicesTableSql);
-    await client.exec(createLineItemsTableSql);
     await client.exec(`
+      ROLLBACK;
+      TRUNCATE line_items, invoices RESTART IDENTITY CASCADE;
       INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES
         ('${ID_TENANT_A_1}', 'tenant_a', 1, 'Alpha', 1000, NULL);
       INSERT INTO line_items (id, tenant_id, version, invoice_id, quantity) VALUES
         ('${ID_TENANT_A_2}', 'tenant_a', 1, '${ID_TENANT_A_1}', 1);
     `);
-  });
-
-  afterEach(async () => {
-    if (!client.closed) {
-      await client.close();
-    }
   });
 
   it.each([
@@ -938,24 +945,15 @@ describe('mapTransactionError', () => {
 });
 
 describe('createKeelDatabase と lockById', () => {
-  let client: PGlite;
-
   beforeEach(async () => {
-    client = new PGlite();
-    await client.exec(createInvoicesTableSql);
-    await client.exec(createLineItemsTableSql);
     await client.exec(`
+      ROLLBACK;
+      TRUNCATE line_items, invoices RESTART IDENTITY CASCADE;
       INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES
         ('${ID_TENANT_A_1}', 'tenant_a', 1, 'Alpha', 1000, NULL),
         ('${ID_TENANT_A_DELETED}', 'tenant_a', 1, 'Deleted', 9999, now()),
         ('${ID_TENANT_B_1}', 'tenant_b', 1, 'OtherTenant', 5000, NULL);
     `);
-  });
-
-  afterEach(async () => {
-    if (!client.closed) {
-      await client.close();
-    }
   });
 
   it('db(ctx) は Txn 外で pool を返し、Txn 内では ctx を汚染せず TxnObject を返す', async () => {
