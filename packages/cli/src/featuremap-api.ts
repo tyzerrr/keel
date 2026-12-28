@@ -232,11 +232,22 @@ const extractEndpointRecord = (
   filePath: string,
   feature: string,
 ): Result<ApiEndpointRecord, InvalidArgumentError> => {
-  const [routeArg, ...restArgs] = call.getArguments();
+  const args = call.getArguments();
+  if (args.some(Node.isSpreadElement)) {
+    return err(
+      newExtractionError(filePath, 'app.openapi の引数にスプレッド構文を使用しないでください'),
+    );
+  }
+  const [routeArg, handlerArg, ...restArgs] = args;
   if (!routeArg) {
     return err(newExtractionError(filePath, 'app.openapi にルートが指定されていません'));
   }
-  if (call.getArguments().length > MAX_OPENAPI_ARGUMENTS) {
+  if (!handlerArg) {
+    return err(
+      newExtractionError(filePath, 'app.openapi にはルートとハンドラの 2 引数を指定してください'),
+    );
+  }
+  if (args.length > MAX_OPENAPI_ARGUMENTS) {
     return err(
       newExtractionError(
         filePath,
@@ -244,7 +255,7 @@ const extractEndpointRecord = (
       ),
     );
   }
-  if (findRequireRoleCalls(restArgs).length > 0) {
+  if (findRequireRoleCalls([handlerArg, ...restArgs]).length > 0) {
     return err(
       newExtractionError(
         filePath,
@@ -279,16 +290,28 @@ const extractEndpointRecord = (
   });
 };
 
+const isOpenApiPropertyAccess = (expr: Node): boolean =>
+  (Node.isPropertyAccessExpression(expr) && expr.getName() === 'openapi') ||
+  (Node.isElementAccessExpression(expr) &&
+    extractStaticString(expr.getArgumentExpression()) === 'openapi');
+
 const isOpenApiRegistration = (call: CallExpression): boolean => {
   const expr = call.getExpression();
-  const [routeArg, handlerArg] = call.getArguments();
-  return (
-    Node.isPropertyAccessExpression(expr) &&
-    expr.getName() === 'openapi' &&
-    handlerArg !== undefined &&
-    routeArg !== undefined &&
-    extractStaticString(routeArg) === null
-  );
+  if (!isOpenApiPropertyAccess(expr)) {
+    return false;
+  }
+  const args = call.getArguments();
+  if (args.some(Node.isSpreadElement)) {
+    return true;
+  }
+  const [routeArg, handlerArg] = args;
+  if (routeArg === undefined) {
+    return false;
+  }
+  if (handlerArg === undefined) {
+    return findCreateRouteCall(routeArg) !== undefined;
+  }
+  return extractStaticString(routeArg) === null;
 };
 
 const newRelativePath = (root: string, filePath: string): string =>
@@ -392,37 +415,72 @@ const unwrapRegistryExpression = (node: Node | undefined): Node | undefined => {
     : unwrapped;
 };
 
-const getStaticPropertyName = (prop: ObjectLiteralElementLike): readonly string[] => {
+const extractStaticPropertyName = (
+  prop: ObjectLiteralElementLike,
+  filePath: string,
+): Result<string, InvalidArgumentError> => {
   if (Node.isSpreadAssignment(prop)) {
-    return [];
+    return err(
+      newExtractionError(filePath, 'シードシナリオ定義ではスプレッド構文を使用しないでください'),
+    );
   }
   const nameNode = prop.getNameNode();
   if (Node.isIdentifier(nameNode)) {
-    return [nameNode.getText()];
+    return ok(nameNode.getText());
   }
-  return Node.isStringLiteral(nameNode) || Node.isNoSubstitutionTemplateLiteral(nameNode)
-    ? [nameNode.getLiteralValue()]
-    : [];
+  if (Node.isStringLiteral(nameNode) || Node.isNoSubstitutionTemplateLiteral(nameNode)) {
+    return ok(nameNode.getLiteralValue());
+  }
+  return err(
+    newExtractionError(
+      filePath,
+      `シードシナリオ名は静的なキーで指定してください: ${prop.getText()}`,
+    ),
+  );
 };
 
-const extractRegistryNames = (node: Node | undefined): readonly string[] | null => {
+const extractRegistryNames = (
+  node: Node | undefined,
+  filePath: string,
+  label: string,
+): Result<readonly string[], InvalidArgumentError> => {
   const target = unwrapRegistryExpression(node);
   if (target !== undefined && Node.isObjectLiteralExpression(target)) {
-    return target.getProperties().flatMap(getStaticPropertyName);
+    return Result.combine(
+      target.getProperties().map((prop) => extractStaticPropertyName(prop, filePath)),
+    );
   }
-  return extractStringArray(target);
+  const names = extractStringArray(target);
+  return names === null
+    ? err(
+        newExtractionError(
+          filePath,
+          `${label} は静的なオブジェクトリテラルまたは文字列リテラル配列で指定してください`,
+        ),
+      )
+    : ok(names);
 };
 
-const extractSeedNamesFromFile = (sourceFile: SourceFile): readonly (readonly string[])[] => [
-  ...sourceFile
-    .getDescendantsOfKind(SyntaxKind.CallExpression)
-    .filter((call) => isNamedCall(call, SEED_REGISTRY_FUNCTION))
-    .map((call) => extractRegistryNames(call.getArguments()[0]) ?? []),
-  ...sourceFile
-    .getDescendantsOfKind(SyntaxKind.VariableDeclaration)
-    .filter((declaration) => declaration.getName() === SEED_REGISTRY_VARIABLE)
-    .map((declaration) => extractRegistryNames(declaration.getInitializer()) ?? []),
-];
+const extractSeedNamesFromFile = (
+  sourceFile: SourceFile,
+  cwd: string,
+): readonly Result<readonly string[], InvalidArgumentError>[] => {
+  const filePath = newRelativePath(cwd, sourceFile.getFilePath());
+  return [
+    ...sourceFile
+      .getDescendantsOfKind(SyntaxKind.CallExpression)
+      .filter((call) => isNamedCall(call, SEED_REGISTRY_FUNCTION))
+      .map((call) =>
+        extractRegistryNames(call.getArguments()[0], filePath, SEED_REGISTRY_FUNCTION),
+      ),
+    ...sourceFile
+      .getDescendantsOfKind(SyntaxKind.VariableDeclaration)
+      .filter((declaration) => declaration.getName() === SEED_REGISTRY_VARIABLE)
+      .map((declaration) =>
+        extractRegistryNames(declaration.getInitializer(), filePath, SEED_REGISTRY_VARIABLE),
+      ),
+  ];
+};
 
 export const extractSeedScenarioRegistry = (
   project: Project,
@@ -432,19 +490,21 @@ export const extractSeedScenarioRegistry = (
   if (!existsSync(qaRoot)) {
     return ok({ kind: 'absent' });
   }
-  const registries = project
+  const results = project
     .addSourceFilesAtPaths(join(qaRoot, '**', '*.{ts,tsx,mts,cts}'))
     .filter(isSourceFile)
     .toSorted((a, b) => compareStrings(a.getFilePath(), b.getFilePath()))
-    .flatMap(extractSeedNamesFromFile);
-  if (registries.length === 0) {
+    .flatMap((sourceFile) => extractSeedNamesFromFile(sourceFile, cwd));
+  if (results.length === 0) {
     return ok({ kind: 'absent' });
   }
-  const uniqueNames = [...new Set(registries.flat())].toSorted(compareStrings);
-  return Result.combine(
-    uniqueNames.map(
-      (name): Result<SeedScenario, InvalidArgumentError> =>
-        validateZodSchema(SeedScenarioSchema, name),
-    ),
-  ).map((names): SeedScenarioRegistryScan => ({ kind: 'registered', names }));
+  return Result.combine(results).andThen((registries) => {
+    const uniqueNames = [...new Set(registries.flat())].toSorted(compareStrings);
+    return Result.combine(
+      uniqueNames.map(
+        (name): Result<SeedScenario, InvalidArgumentError> =>
+          validateZodSchema(SeedScenarioSchema, name),
+      ),
+    ).map((names): SeedScenarioRegistryScan => ({ kind: 'registered', names }));
+  });
 };
