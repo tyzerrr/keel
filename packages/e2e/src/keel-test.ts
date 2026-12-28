@@ -117,9 +117,6 @@ const buildApiUrl = (
         validateZodSchema(RequestUrlSchema, `${apiBaseUrl.replace(/\/+$/, '')}${path}`),
       );
 
-const actorFromSession = (session: QaSession | null): QaObservationActor | null =>
-  session === null ? null : { tenant: session.tenantId, role: session.role };
-
 const recordRawResponse = (
   collector: ErrorCollector,
   params: {
@@ -200,6 +197,7 @@ const attachContextMonitoring = <TPage extends KeelPage>(
   targetContext: KeelContext<TPage>,
   collector: ErrorCollector,
   trackRead: (promise: Promise<void>) => void,
+  roleSchema: KeelTestOptions['roleSchema'],
 ): void => {
   targetContext.on('console', (message) => {
     if (message.type() === 'error') {
@@ -237,7 +235,7 @@ const attachContextMonitoring = <TPage extends KeelPage>(
               url,
               bodyText,
               via: 'page',
-              actor: resolveQaActorFromHeaders(headers),
+              actor: resolveQaActorFromHeaders({ headers, roleSchema }),
             });
           },
           (violation) => {
@@ -292,6 +290,17 @@ const WRITE_HTTP_METHODS: ReadonlySet<QaHttpMethod> = new Set(['POST', 'PUT', 'P
 const newGeneratedIdempotencyKey = (): IdempotencyKey =>
   IdempotencyKeySchema.parse(crypto.randomUUID());
 
+const collectSentHeaders = (
+  headers: QaRequestHeaders | undefined,
+): Readonly<Record<string, string>> =>
+  headers === undefined
+    ? {}
+    : Object.fromEntries(
+        Object.entries(headers).flatMap(([key, value]) =>
+          value === undefined ? [] : [[key, value]],
+        ),
+      );
+
 const buildQaRequestHeaders = (
   sessionHeaders: QaSessionHeaders | undefined,
   idempotencyKey: IdempotencyKey | undefined,
@@ -328,7 +337,7 @@ const runQaFixture = async <
     pendingReads.push(promise);
   };
 
-  attachContextMonitoring(args.context, collector, trackRead);
+  attachContextMonitoring(args.context, collector, trackRead, options.roleSchema);
 
   await disableHttpCache(args.context).match(
     () => undefined,
@@ -358,7 +367,10 @@ const runQaFixture = async <
             ? newGeneratedIdempotencyKey()
             : undefined;
     const headers = buildQaRequestHeaders(sessionHeaders, idempotencyKey);
-    const actor = actorFromSession(effectiveSession);
+    const actor = resolveQaActorFromHeaders({
+      headers: collectSentHeaders(headers),
+      roleSchema: options.roleSchema,
+    });
 
     return buildApiUrl(path, options, envApiUrl).asyncAndThen((url) =>
       ResultAsync.fromPromise(
@@ -476,7 +488,7 @@ const runQaFixture = async <
             newInternalError,
           ).andThen((childContext) => {
             childContexts.push(childContext);
-            attachContextMonitoring(childContext, collector, trackRead);
+            attachContextMonitoring(childContext, collector, trackRead, options.roleSchema);
             return disableHttpCache(childContext)
               .andThen(() =>
                 ResultAsync.fromPromise(childContext.addCookies(cookies), newInternalError),
@@ -574,7 +586,7 @@ export const newQaFixture = <
   { auto: true },
 ];
 
-export const createKeelTest: CreateKeelTest = (base, expect, options = {}) =>
+export const createKeelTest: CreateKeelTest = (base, expect, options) =>
   base.extend<KeelTestFixtures<APIResponse, Page, BrowserContext>>({
     qa: newQaFixture<APIResponse, Page, BrowserContext>(
       expect,

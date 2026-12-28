@@ -18,6 +18,7 @@ import {
 import { type Expect, expect as playwrightExpect, type Route } from '@playwright/test';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
 import {
   createKeelTest,
   DEFAULT_QA_API_URL,
@@ -30,10 +31,12 @@ import {
   parseQaScenario,
 } from './keel-test.ts';
 import type {
+  CreateKeelTest,
   KeelApiResponse,
   KeelBrowser,
   KeelConsoleMessage,
   KeelContext,
+  KeelExpect,
   KeelFixtureArgs,
   KeelNewContextOptions,
   KeelPage,
@@ -176,7 +179,10 @@ const validSeedManifest = {
   },
 };
 
+const DEFAULT_TEST_ROLE_SCHEMA = z.enum(['admin', 'accounting', 'viewer']);
+
 const createFakeHarness = (options?: {
+  readonly roleSchema?: KeelTestOptions['roleSchema'];
   readonly baseURL?: unknown;
   readonly apiBaseUrl?: QaBaseUrl;
   readonly envApiUrl?: string;
@@ -376,7 +382,10 @@ const createFakeHarness = (options?: {
 
   const [fixture, fixtureOption] = newQaFixture<KeelApiResponse, KeelPage, KeelContext<KeelPage>>(
     playwrightExpect,
-    { apiBaseUrl: options?.apiBaseUrl },
+    {
+      roleSchema: options?.roleSchema ?? DEFAULT_TEST_ROLE_SCHEMA,
+      apiBaseUrl: options?.apiBaseUrl,
+    },
     options?.envApiUrl,
     options?.envWebUrl,
   );
@@ -465,11 +474,25 @@ describe('デフォルト URL とパーサー', () => {
 });
 
 describe('createKeelTest 型互換性と Playwright ローダー', () => {
-  it('Playwright 本体の test と expect をそのまま渡せて qa フィクスチャ付き TestType を返す', () => {
-    const check = (base: PlaywrightBaseTest, pwExpect: Expect) => createKeelTest(base, pwExpect);
+  it('Playwright 本体の test・expect と必須の roleSchema を渡せて qa フィクスチャ付き TestType を返す', () => {
+    const roleSchema = z.enum(['admin', 'accounting', 'viewer']);
+    const check = (base: PlaywrightBaseTest, pwExpect: Expect) =>
+      createKeelTest(base, pwExpect, { roleSchema });
     expectTypeOf(check).returns.toEqualTypeOf<PlaywrightKeelTest>();
-    expectTypeOf<{ readonly apiBaseUrl: QaBaseUrl }>().toExtend<KeelTestOptions>();
-    expectTypeOf<{ readonly apiBaseUrl: string }>().not.toExtend<KeelTestOptions>();
+    expectTypeOf<Parameters<CreateKeelTest>>().toEqualTypeOf<
+      [PlaywrightBaseTest, KeelExpect, KeelTestOptions]
+    >();
+    expectTypeOf<[PlaywrightBaseTest, Expect]>().not.toExtend<Parameters<CreateKeelTest>>();
+    expectTypeOf<{
+      readonly roleSchema: typeof roleSchema;
+      readonly apiBaseUrl: QaBaseUrl;
+    }>().toExtend<KeelTestOptions>();
+    expectTypeOf<{ readonly apiBaseUrl: QaBaseUrl }>().not.toExtend<KeelTestOptions>();
+    expectTypeOf<Record<string, never>>().not.toExtend<KeelTestOptions>();
+    expectTypeOf<{
+      readonly roleSchema: typeof roleSchema;
+      readonly apiBaseUrl: string;
+    }>().not.toExtend<KeelTestOptions>();
   });
 
   it('auto: true かつ第 1 引数が { browser, context, page, request, baseURL } の分割代入である', () => {
@@ -491,8 +514,9 @@ describe('createKeelTest 型互換性と Playwright ローダー', () => {
       join(specDir, 'loader.spec.ts'),
       [
         "import { expect, test as base } from '@playwright/test';",
+        "import { z } from 'zod';",
         `import { createKeelTest } from ${JSON.stringify(keelTestPath)};`,
-        'const test = createKeelTest(base, expect);',
+        "const test = createKeelTest(base, expect, { roleSchema: z.enum(['admin', 'viewer']) });",
         "test('qa を要求しないテスト', async ({ page }) => { await page.close(); });",
         '',
       ].join('\n'),
@@ -921,6 +945,133 @@ describe('createKeelTest resetAndSeed と Leak Detector 自動連携', () => {
         leakKind: d.leakKind,
       })),
     ).toEqual([{ kind: 'leak_detected', leakKind: 'foreign_canary' }]);
+  });
+
+  it('ページ由来の応答で Cookie のロールが roleSchema に無い場合、tenant-a のカナリアが含まれたら foreign_canary で失格にする', async () => {
+    const harness = createFakeHarness({
+      roleSchema: z.enum(['admin', 'accounting', 'viewer']),
+    });
+    const unknownRoleSession = parseQaSession({
+      tenantId: 'tenant-a',
+      role: 'superuser',
+    })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect((await qa.resetAndSeed())._unsafeUnwrap().scenario).toBe('default');
+        expect(await qa.loginAs(unknownRoleSession)).toEqual(ok(undefined));
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/invoices`,
+          bodyText: JSON.stringify({ leak: 'canaryaaaa1111' }),
+        });
+      }),
+    ).rejects.toThrow('foreign_canary');
+
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        status: 200,
+        via: 'page',
+        actor: null,
+        declared: false,
+      },
+    ]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(
+      disqBody.map((d: { readonly kind: string; readonly leakKind?: string }) => ({
+        kind: d.kind,
+        leakKind: d.leakKind,
+      })),
+    ).toEqual([{ kind: 'leak_detected', leakKind: 'foreign_canary' }]);
+  });
+
+  it('qa.apiRequest でセッションのロールが roleSchema に無い場合、tenant-a のカナリアが含まれたら foreign_canary で失格にする', async () => {
+    const harness = createFakeHarness({
+      roleSchema: z.enum(['admin', 'accounting', 'viewer']),
+      fetchImpl: async () =>
+        createFakeResponse({
+          ok: true,
+          status: 200,
+          text: JSON.stringify({ leak: 'canaryaaaa1111' }),
+        }),
+    });
+    const unknownRoleSession = parseQaSession({
+      tenantId: 'tenant-a',
+      role: 'superuser',
+    })._unsafeUnwrap();
+    const path = parseQaApiPath('/api/invoices')._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect((await qa.resetAndSeed())._unsafeUnwrap().scenario).toBe('default');
+        const res = await qa.apiRequest('GET', path, { session: unknownRoleSession });
+        expect(res.map((r) => r.status())).toEqual(ok(200));
+      }),
+    ).rejects.toThrow('foreign_canary');
+
+    expect(harness.fetchCalls[0]?.options?.headers).toEqual(
+      newQaSessionHeaders(unknownRoleSession),
+    );
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        status: 200,
+        via: 'apiRequest',
+        actor: null,
+        declared: false,
+      },
+    ]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(
+      disqBody.map((d: { readonly kind: string; readonly leakKind?: string }) => ({
+        kind: d.kind,
+        leakKind: d.leakKind,
+      })),
+    ).toEqual([{ kind: 'leak_detected', leakKind: 'foreign_canary' }]);
+  });
+
+  it('qa.apiRequest で roleSchema に含まれる有効なセッションの応答では自テナントのカナリアで失格にならない', async () => {
+    const harness = createFakeHarness({
+      roleSchema: z.enum(['admin', 'accounting', 'viewer']),
+      fetchImpl: async () =>
+        createFakeResponse({
+          ok: true,
+          status: 200,
+          text: JSON.stringify({ own: 'canaryaaaa1111' }),
+        }),
+    });
+    const validSession = parseQaSession({
+      tenantId: 'tenant-a',
+      role: 'admin',
+    })._unsafeUnwrap();
+    const path = parseQaApiPath('/api/invoices')._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect((await qa.resetAndSeed())._unsafeUnwrap().scenario).toBe('default');
+        const res = await qa.apiRequest('GET', path, { session: validSession });
+        expect(res.map((r) => r.status())).toEqual(ok(200));
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(harness.attachments.map((a) => a.name)).toEqual(['keel-api-observations']);
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        status: 200,
+        via: 'apiRequest',
+        actor: { tenant: 'tenant-a', role: 'admin' },
+        declared: false,
+      },
+    ]);
   });
 
   it('resetAndSeed が失敗した場合は適切な Result エラーを返す', async () => {

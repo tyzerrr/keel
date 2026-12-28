@@ -270,7 +270,8 @@ export type PlaywrightKeelTest = TestType<
   PlaywrightWorkerArgs & PlaywrightWorkerOptions
 >;
 
-export type KeelTestOptions = {
+export type KeelTestOptions<TRole extends string = string> = {
+  readonly roleSchema: z.ZodType<TRole, z.ZodTypeDef, unknown>;
   readonly apiBaseUrl?: QaBaseUrl | undefined;
 };
 
@@ -297,7 +298,7 @@ export type QaFixtureTuple<
 export type CreateKeelTest = (
   base: PlaywrightBaseTest,
   expect: KeelExpect,
-  options?: KeelTestOptions,
+  options: KeelTestOptions,
 ) => PlaywrightKeelTest;
 
 export type KeelQaPlaywrightConfigOptions = {

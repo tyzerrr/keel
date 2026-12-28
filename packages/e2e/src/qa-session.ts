@@ -7,6 +7,7 @@ import {
   validateZodSchema,
 } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
+import type { z } from 'zod';
 import type { QaObservationActor } from './error-collector.type.ts';
 import {
   type QaBaseUrl,
@@ -108,9 +109,13 @@ const readSingleCredentialValue = (
 const failClosedAsUnauthenticated = (_error: UnauthenticatedError | InvalidArgumentError): null =>
   null;
 
-export const resolveQaActorFromHeaders = (
-  headers: Readonly<Record<string, string>>,
-): QaObservationActor | null =>
+export const resolveQaActorFromHeaders = ({
+  headers,
+  roleSchema,
+}: {
+  readonly headers: Readonly<Record<string, string>>;
+  readonly roleSchema: z.ZodType<string, z.ZodTypeDef, unknown>;
+}): QaObservationActor | null =>
   Result.combine([
     readSingleCredentialValue(headers, QA_TENANT_SOURCE),
     readSingleCredentialValue(headers, QA_ROLE_SOURCE),
@@ -124,11 +129,13 @@ export const resolveQaActorFromHeaders = (
         tenantValue === null || roleValue === null
           ? ok(null)
           : parseTenantId(tenantValue).andThen((tenant) =>
-              parseQaRole(roleValue).andThen((role) =>
-                parseUserId(userValue ?? `user-${role}-${tenant}`).map(
-                  (): QaObservationActor => ({ tenant, role }),
+              validateZodSchema(roleSchema, roleValue)
+                .andThen(parseQaRole)
+                .andThen((role) =>
+                  parseUserId(userValue ?? `user-${role}-${tenant}`).map(
+                    (): QaObservationActor => ({ tenant, role }),
+                  ),
                 ),
-              ),
             ),
     )
     .match((actor) => actor, failClosedAsUnauthenticated);
