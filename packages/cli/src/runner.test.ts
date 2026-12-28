@@ -334,6 +334,27 @@ describe('runExec', () => {
     expect(JSON.parse(result._unsafeUnwrap().stdout)).toEqual(expected);
   });
 
+  it('passEnv に Object.prototype のプロパティ名を指定しても、親に無ければ子プロセスへ渡さない', async () => {
+    const names = ['toString', 'constructor', 'hasOwnProperty', '__proto__'];
+
+    const result = await runExec(
+      execParams({
+        name: 'env',
+        command: process.execPath,
+        args: [
+          '-e',
+          'process.stdout.write(JSON.stringify(process.argv.slice(1).filter((name) => Object.hasOwn(process.env, name))))',
+          ...names,
+        ],
+        cwd: createTempDir(),
+        passEnv: names,
+      }),
+    );
+
+    expect(names.filter((name) => Object.hasOwn(process.env, name))).toEqual([]);
+    expect(JSON.parse(result._unsafeUnwrap().stdout)).toEqual([]);
+  });
+
   it('passEnv を指定しても既定の環境変数はそのまま渡し、CI=1 は上書きさせない', async () => {
     const result = await runExec(
       execParams({

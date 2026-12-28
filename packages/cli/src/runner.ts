@@ -50,7 +50,7 @@ const buildChildEnv = (params: {
 }): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(
     [...ALLOWED_ENV_KEYS, ...params.passEnv].flatMap((key) => {
-      const value = params.sourceEnv[key];
+      const value = Object.hasOwn(params.sourceEnv, key) ? params.sourceEnv[key] : undefined;
       return value === undefined ? [] : [[key, value]];
     }),
   ),
