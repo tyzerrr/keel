@@ -612,3 +612,73 @@ describe('項目 8: e2e/** 全体での createKeelTest roleSchema 直書き禁�
     expect(hits).toEqual([]);
   });
 });
+
+describe('項目 9: e2e/** 全体での apiRequest idempotencyKey への newIdempotencyKey() 直書き禁止', () => {
+  const IDEMPOTENCY_FRAGMENT =
+    'idempotencyKey に newIdempotencyKey() を直接書くと、毎回別のキーになり再送になりません。const key = qa.newIdempotencyKey(); で変数に取り、同じ key を各 apiRequest に渡してください。再送を検証しない場合は idempotencyKey を省略してください（自動で付きます）。';
+  const ALL_E2E_FILES = ['e2e/qa/clients.list.qa.spec.ts', 'e2e/fixtures.ts', 'e2e/helpers/api.ts'];
+
+  it.each([
+    [
+      'qa.apiRequest での直書き',
+      "await qa.apiRequest('POST', path, { data, idempotencyKey: qa.newIdempotencyKey() });\n",
+    ],
+    [
+      'child.apiRequest での直書き',
+      "await child.apiRequest('POST', path, { data, idempotencyKey: qa.newIdempotencyKey() });\n",
+    ],
+    [
+      'ブラケット記法・文字列キーでの直書き',
+      "await qa['apiRequest']('POST', path, { data, 'idempotencyKey': qa['newIdempotencyKey']() });\n",
+    ],
+    [
+      '関数直接呼び出しの直書き',
+      "await apiRequest('POST', path, { data, idempotencyKey: newIdempotencyKey() });\n",
+    ],
+  ])('e2e/** 全体で %s を禁止する', async (_label, code) => {
+    for (const filePath of ALL_E2E_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-syntax'],
+        IDEMPOTENCY_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    [
+      '変数に取って同じキーを渡す形',
+      "const key = qa.newIdempotencyKey();\nawait qa.apiRequest('POST', path, { data, idempotencyKey: key });\nawait child.apiRequest('POST', path, { data, idempotencyKey: key });\n",
+    ],
+    ['idempotencyKey を省略する形', "await qa.apiRequest('POST', path, { data });\n"],
+    [
+      'idempotencyKey に null を渡す形',
+      "await qa.apiRequest('POST', path, { data, idempotencyKey: null });\n",
+    ],
+  ])('正当な書き方 (%s) は許可する', async (_label, code) => {
+    for (const filePath of ALL_E2E_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-syntax'],
+        IDEMPOTENCY_FRAGMENT,
+      );
+      expect({ filePath, hits }).toEqual({ filePath, hits: [] });
+    }
+  });
+
+  it('既知の制限: オプション変数経由やスプレッド経由の直書きは検出しない', async () => {
+    const code = [
+      'const options = { data, idempotencyKey: qa.newIdempotencyKey() };',
+      "await qa.apiRequest('POST', path, options);",
+      "await qa.apiRequest('POST', path, { data, ...{ idempotencyKey: qa.newIdempotencyKey() } });",
+      '',
+    ].join('\n');
+    const hits = matchingMessages(
+      await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts'),
+      ['no-restricted-syntax'],
+      IDEMPOTENCY_FRAGMENT,
+    );
+    expect(hits).toEqual([]);
+  });
+});
