@@ -158,6 +158,7 @@ export const QaTitleWarningReasonSchema = z.enum([
   'malformed_title',
   'unknown_b2b_oracle',
   'invalid_oracle',
+  'duplicate_test_id',
 ]);
 
 export type QaTitleWarningReason = z.infer<typeof QaTitleWarningReasonSchema>;
@@ -502,6 +503,7 @@ export const QaPostRunViolationSchema = z.enum([
   'expected_status_not_passed',
   'forbidden_annotations',
   'no_tests_listed',
+  'title_contract_violated',
 ]);
 
 export type QaPostRunViolation = z.infer<typeof QaPostRunViolationSchema>;

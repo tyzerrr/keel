@@ -1120,13 +1120,15 @@ export const runQa = (
       );
 
   const runGuard = (): ResultAsync<void, QaFailure> => {
-    if (listReport === null || testReport === null) {
+    const cwd = cwdOf();
+    if (listReport === null || testReport === null || cwd === null) {
       return okAsync(undefined);
     }
     const outcome = verifyPostRunGuard({
       list: listReport,
       test: testReport,
       qaSha: args?.qaSha ?? null,
+      cwd,
     });
     guardSummary = outcome.summary;
     return outcome.failure === null ? okAsync(undefined) : errAsync(outcome.failure);
