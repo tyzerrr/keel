@@ -141,7 +141,7 @@ const TRIAGE_VERDICT_PATTERN = /^- 判定案:(.*)$/;
 
 const SYMBOL_PATTERN = /[!-/:-?[-`{-~]/g;
 
-const PIPE_PATTERN = /\\*\|/g;
+const PIPE_PATTERN = /(?<!\\)((?:\\\\)*)\|/g;
 
 const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
   code,
@@ -354,8 +354,6 @@ const joinLines = (text: string): string => {
   return lines.map((line, index) => (index < lines.length - 1 ? line.trimEnd() : line)).join(' ');
 };
 
-const escapeDelimiter = (token: string): string => (token.length % 2 === 1 ? `\\${token}` : token);
-
 const renderText = (text: string, localPaths: QaLocalPaths): QaMarkdownInline =>
   newInline(
     joinLines(redactLocalPaths(text, localPaths)).trim().replace(SYMBOL_PATTERN, String.raw`\$&`),
@@ -389,7 +387,7 @@ const renderCodeBlock = (text: string): readonly QaMarkdownBlock[] => {
 };
 
 const escapeCell = (cell: QaMarkdownInline): QaMarkdownInline =>
-  newInline(cell.replace(PIPE_PATTERN, escapeDelimiter));
+  newInline(cell.replace(PIPE_PATTERN, String.raw`$1\|`));
 
 const renderRow = (cells: readonly QaMarkdownInline[]): QaMarkdownInline =>
   inline`| ${joinInline(cells.map(escapeCell), inline` | `)} |`;

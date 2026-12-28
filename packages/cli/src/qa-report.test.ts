@@ -1843,10 +1843,10 @@ describe('renderQaReportMarkdown の長い入力', () => {
     expect(renderLong('`a'.repeat(200_000))).toContain('本文の末尾');
   });
 
-  it.each([{ label: '改行の無い空白', text: `a${' '.repeat(300_000)}b` }])(
-    '$labelが 300,000 文字続いても、時間内に描画する',
-    ({ text }) => {
-      expect(renderLong(text)).toContain('本文の末尾');
-    },
-  );
+  it.each([
+    { label: '改行の無い空白', text: `a${' '.repeat(300_000)}b` },
+    { label: '縦棒の無い \\', text: '\\'.repeat(300_000) },
+  ])('$labelが 300,000 文字続いても、時間内に描画する', ({ text }) => {
+    expect(renderLong(text)).toContain('本文の末尾');
+  });
 });
