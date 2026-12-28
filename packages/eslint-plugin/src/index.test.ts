@@ -13,6 +13,7 @@ import * as globalObject from './global-object.ts';
 import plugin, { configs, rules } from './index.ts';
 import * as invocation from './invocation.ts';
 import * as origin from './origin.ts';
+import * as reactName from './react-name.ts';
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const rulesDir = join(currentDir, 'rules');
@@ -65,6 +66,12 @@ const SUPERSEDED_HELPER_NAMES: readonly string[] = [
   'isFunctionBoundary',
   'isFunctionNode',
   'readLastName',
+  'COMPONENT_NAME_PATTERN',
+  'COMPONENT_WRAPPERS',
+  'CREATE_ELEMENT_CALLEES',
+  'ELEMENT_FACTORIES',
+  'HOOK_NAME_PATTERN',
+  'UPPERCASE_INITIAL_PATTERN',
 ];
 
 const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
@@ -77,6 +84,7 @@ const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
     globalObject,
     invocation,
     origin,
+    reactName,
   ].flatMap((module) => Object.keys(module)),
   ...SUPERSEDED_HELPER_NAMES,
 ]);
