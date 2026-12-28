@@ -1,14 +1,23 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-import { isDbHandleOrigin, isDrizzleSource } from '../db-handle.ts';
+import { isDbHandleOrigin, isDrizzleSource, listMethodOwners } from '../db-handle.ts';
 import { unwrapExpression } from '../expression.ts';
 import { isQaFile } from '../file-target.ts';
 import { readInvocation } from '../invocation.ts';
-import { readModuleExport, traceOrigins } from '../origin.ts';
-import type { ValueOrigin } from '../origin.type.ts';
+import type { Invocation } from '../invocation.type.ts';
+import {
+  listFirstArgumentCalls,
+  listPossibleInvocations,
+  reachesOrigin,
+  readModuleExport,
+  traceOrigins,
+} from '../origin.ts';
+import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
 
 const DB_HANDLES: ReadonlySet<string> = new Set(['db', 'tx', 'database', 'drizzle', 'trx']);
+
+const TRACE_OPTIONS: TraceOptions = { mutable: true };
 
 const PHYSICAL_DELETE_SQL_PATTERN = /\b(?:DELETE\s+FROM|TRUNCATE)\b/i;
 
@@ -40,11 +49,6 @@ const isSqlTagOrigin = (origin: ValueOrigin): boolean => {
     isDrizzleSource(moduleExport.source)
   );
 };
-
-const dropMethodName = (origin: ValueOrigin): ValueOrigin => ({
-  ...origin,
-  path: origin.path.slice(0, -1),
-});
 
 const stripSqlStringLiterals = (text: string): string =>
   text.replace(SQL_STRING_LITERAL_PATTERN, "''");
@@ -90,24 +94,33 @@ export const noPhysicalDeleteRule = createRule({
     const { sourceCode } = context;
 
     const readOrigins = (node: TSESTree.Node): readonly ValueOrigin[] =>
-      traceOrigins(node, sourceCode, { mutable: true });
+      traceOrigins(node, sourceCode, TRACE_OPTIONS);
 
-    const isHandleOrigin = (origin: ValueOrigin): boolean =>
-      isDbHandleOrigin(origin, DB_HANDLES, sourceCode) || isCteBuilderOrigin(origin);
+    const readOwners = (callee: TSESTree.Node, methodName: string): readonly ValueOrigin[] =>
+      listMethodOwners(callee, methodName, sourceCode, TRACE_OPTIONS);
 
-    const isCteBuilderOrigin = ({ node, path }: ValueOrigin): boolean =>
-      path.length === 0 &&
-      node.type === AST_NODE_TYPES.CallExpression &&
-      readOrigins(readInvocation(node).callee).some(
-        (origin) => origin.path.at(-1) === 'with' && isHandleOrigin(dropMethodName(origin)),
+    const listCteBuilderSources = (node: TSESTree.Node): readonly ValueOrigin[] => {
+      const invocation = node.type === AST_NODE_TYPES.CallExpression ? readInvocation(node) : null;
+      return invocation === null || invocation.kind === 'bind'
+        ? []
+        : readOwners(invocation.callee, 'with');
+    };
+
+    const isAnyHandle = (origins: readonly ValueOrigin[]): boolean =>
+      reachesOrigin(
+        origins,
+        (origin) => isDbHandleOrigin(origin, DB_HANDLES, sourceCode),
+        listCteBuilderSources,
       );
 
-    const isRawSqlOrigin = (origin: ValueOrigin): boolean => {
-      const method = origin.path.at(-1);
-      const receiver = dropMethodName(origin);
+    const callsHandleMethod = (
+      { callee, thisArgument }: Pick<Invocation, 'callee' | 'thisArgument'>,
+      methodName: string,
+    ): boolean => {
+      const owners = readOwners(callee, methodName);
       return (
-        (method === 'raw' && isSqlTagOrigin(receiver)) ||
-        (method === 'execute' && isHandleOrigin(receiver))
+        isAnyHandle(owners) ||
+        (owners.length > 0 && thisArgument !== null && isAnyHandle(readOrigins(thisArgument)))
       );
     };
 
@@ -118,24 +131,21 @@ export const noPhysicalDeleteRule = createRule({
 
     return {
       CallExpression(node) {
-        const invocation = readInvocation(node);
-        if (invocation.kind === 'bind') {
-          return;
-        }
-        const origins = readOrigins(invocation.callee);
         if (
-          origins.some(
-            (origin) => origin.path.at(-1) === 'delete' && isHandleOrigin(dropMethodName(origin)),
+          listPossibleInvocations(node, sourceCode, TRACE_OPTIONS).some(
+            (invocation) => invocation.kind !== 'bind' && callsHandleMethod(invocation, 'delete'),
           )
         ) {
           context.report({ node, messageId: 'noPhysicalDelete' });
           return;
         }
-        const sqlText = invocation.arguments?.[0];
         if (
-          sqlText !== undefined &&
-          origins.some(isRawSqlOrigin) &&
-          isPhysicalDeleteText(sqlText)
+          listFirstArgumentCalls(node, sourceCode, TRACE_OPTIONS).some(
+            (call) =>
+              isPhysicalDeleteText(call.firstArgument) &&
+              (readOwners(call.callee, 'raw').some(isSqlTagOrigin) ||
+                callsHandleMethod(call, 'execute')),
+          )
         ) {
           context.report({ node, messageId: 'noRawSqlDelete' });
         }
