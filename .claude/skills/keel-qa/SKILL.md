@@ -29,7 +29,7 @@ description: >-
 
 オーケストレーターは `qa-templates.md` §1 のプロンプトに以下をすべて埋めて新しい QA ワーカーを起動する。
 
-1. **作業ディレクトリ（QA レーン）**: 指定された QA 用ブランチが開始コミットでチェックアウト済みで、作業ツリーがクリーンなパス。前提として、案件リポジトリの `e2e/fixtures.ts` がいまの `@keel/e2e` に合っていること（操作者のロール判定をサーバーと一致させるため、`createKeelTest(base, expect, { roleSchema })` のように必須の `roleSchema` を渡していること）。合っていなければ、QA ワーカーは `e2e/fixtures.ts` を直さず（変更許可範囲の外）、`ENV` として返却する。
+1. **作業ディレクトリ（QA レーン）**: 指定された QA 用ブランチが開始コミットでチェックアウト済みで、作業ツリーがクリーンなパス。前提として、案件リポジトリに既存の E2E の spec が 1 件以上あること、および `e2e/fixtures.ts` がいまの `@keel/e2e` に合っていること（操作者のロール判定をサーバーと一致させるため、`createKeelTest(base, expect, { roleSchema })` のように必須の `roleSchema` を渡していること）。満たしていなければ、QA ワーカーは `e2e/fixtures.ts` 等を直さず（変更許可範囲の外）、`ENV` として返却する。
 2. **QA 対象**: リポジトリ（`<owner>/<repo>`）、対象 PR 番号（Stacked PR なら最上段の PR）、その `headRefOid`（40 桁）、対象 PR の head ブランチ名。
 3. **開始コミット**: オーケストレーターが指定する作業開始時点の `HEAD`（40 桁）。初回は対象 PR の `headRefOid` と同じ値になり、スイートの改訂（`v2` 以降）や未公開の版への追加では指定された QA ブランチの head になる。
 4. **差分の基準点**: `git diff <基準点>...HEAD --stat` に使うタグまたはブランチ（例: `stage1-baseline`、`origin/main`）。
@@ -69,7 +69,8 @@ description: >-
 1. `docker info` が成功すること（失敗時は `ENV` として返却）。
 2. `GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空で、`GH_PAGER=cat PAGER=cat git --no-pager rev-parse HEAD` がオーケストレーターが渡した開始コミット（初回は対象 PR の `headRefOid`、改訂では指定された QA ブランチの head）と一致すること、および `e2e/fixtures.ts` が `createKeelTest(base, expect, { roleSchema })`（`roleSchema` 必須）の形になっていること（不一致・未対応時は `e2e/fixtures.ts` を直さず `ENV` として返却）。
 3. 既存スイートの基準実行 `pnpm qa:json`（= `keel qa run --json`）を 1 回行い、終了コードと `coverage` を読む。
-   - 終了コード `3`・`4`・`5`: 環境またはアプリ起動の問題。最大 2 回まで再試行し、解消しなければ何も書かずに返却する。
+   - 終了コード `3` で `error.phase === "LIST"` の場合（既存の spec が 1 件も無く `No tests found` になる場合を含む）: 再試行せず、`ENV` として `error.message` を添えて何も書かずに返却する。
+   - 終了コード `3`（`error.phase` が `LIST` 以外）・`4`・`5`: 環境またはアプリ起動の問題。最大 2 回まで再試行し、解消しなければ何も書かずに返却する。
    - `coverage.status === "unavailable"`: 網羅を判定できない状態では合格を投稿できないため、何も書かずに `coverage.reason`（`tests_not_run` / `featuremap_unavailable`）と `coverage.message` を返却に書いて止まる。
    - `coverage.status === "evaluated"`: `coverage.untested`（「まだ誰も試していない権限マトリクスの必須ケース」の一覧）を作業リストとして控え、`coverage.mismatched` も確認する。終了コード `0` ならそのまま Step 1 へ進み、終了コード `1` なら「対象コミット時点で既存の回帰テスト失敗がある」事実として `runId` と `tests.failedIds` を記録して Step 1 へ進む（最終報告と notes 前文に含める）。終了コード `6` のときは `tests.titleWarnings[].file`（`titleWarnings` が空の違反では `tests.cases` の `file` と `guard`）を見て分ける。`e2e/qa/**` の外に違反がある場合は、QA ワーカーには直せず以後の実行もすべて `6` になるため、何も書かずに違反の一覧（`file`・`line`・`reason`、または `guard` と `error.message`）を返却して止まる。違反が `e2e/qa/**` の中だけなら、Step 2 で直す対象として `runId`・`error`・`guard`・`tests.titleWarnings` を記録して Step 1 へ進む（最終報告と notes 前文に含める）。
 
@@ -138,7 +139,7 @@ description: >-
 | `0` | `ok` | 次の `featureId` または Step 5 へ進む（全体実行後は `coverage.untested` と `coverage.mismatched` も確認し、未実施の申告や所見が要れば Step 4 で記録する） |
 | `1` | `check_failed` | Step 4（判定）へ進む |
 | `2` | `usage_error` | オプションや設定の誤りを直して再実行する |
-| `3` | `infra_error` | `error.phase === "LIST"` のときは `error.message` と `error.logPath` を読む。`LIST` の失敗（同じファイルの中でタイトル全体が同じ、`--grep` / `--spec` に一致するテストが無い、spec の読み込み時の例外、`test.only` の消し忘れ）は QA 側の誤りなので、直して再実行する（`ENV` にしない。環境要因の再試行の回数にも数えない）。`error.phase !== "LIST"` のときは環境要因として最大 2 回まで再試行し、直らなければ `ENV` で返却する |
+| `3` | `infra_error` | `error.phase === "LIST"` のときは `error.message` と `error.logPath` を読む。列挙した原因（同じファイルの中でタイトル全体が同じ、`--grep` / `--spec` に一致するテストが無い、spec の読み込み時の例外、`test.only` の消し忘れ）に当たる `LIST` の失敗は QA 側の誤りなので、直して再実行する（`ENV` にしない。環境要因の再試行の回数にも数えない）。列挙した原因に当てはまらない `LIST` の失敗は、環境要因として扱う（最大 2 回まで再試行し、直らなければ `ENV` で返却する）。`error.phase !== "LIST"` のときも環境要因として最大 2 回まで再試行し、直らなければ `ENV` で返却する |
 | `4` | `app_setup_error` | スキーマ反映やビルド・起動の失敗。QA 側では直せないため `error.logPath` を添えて返却する |
 | `5` | `lock_unavailable` | 同一レーンで他の QA が実行中。完了を待って再試行する |
 | `6` | `guard_violation` | `error`・`guard`・`tests.titleWarnings` で原因を切り分ける。(1) `error.phase === "PREFLIGHT"`（`error.code`: `qa_sha_not_ancestor` / `protected_e2e_modified` / `protected_config_modified`）は改ざん・保護対象変更であり `guard.protectedDiff` を確認する。(2) `error.code === "post_run_guard_failed"`（`GUARD` フェーズ）はテスト実行後の違反で、同じ JSON の `tests`・`coverage` も読める。`tests.titleWarnings` が非空ならタイトル規約違反（`malformed_title` / `unknown_b2b_oracle` / `invalid_oracle` / `duplicate_test_id`）、空なら `guard`（`executedEqualsListed` / `skipped` / `allExpectedPassed`）と `error.message` を見て QA 側の違反を直し再実行する |
@@ -158,6 +159,8 @@ description: >-
 
 ### Step 5 — 凍結（`QA_SHA` の確定）
 
+追加・修正したテストがある場合（`GH_PAGER=cat PAGER=cat git --no-pager status --porcelain -- e2e/qa` の出力が空でない場合）は、`e2e/qa/**` をコミットして凍結する。
+
 ```bash
 GH_PAGER=cat PAGER=cat git --no-pager add e2e/qa
 GH_PAGER=cat PAGER=cat git --no-pager commit -m "qa(<scope>): suite v<k>"
@@ -166,6 +169,15 @@ GH_PAGER=cat PAGER=cat git --no-pager rev-parse HEAD
 
 - コミットに含めるのは `e2e/qa/**` だけである（既存の `e2e/*.spec.ts`・`e2e/fixtures.ts` に変更がないことを確認する）。
 - このコミットの **40 桁の SHA** が `QA_SHA` になる。凍結後は `e2e/**` を変更しない（修正が必要なら `amend` せず、`v<k+1>` の新コミット＝新しい `QA_SHA` にする）。
+- **追加・修正するテストが 1 つも無い場合**:
+  - **条件**: Step 1〜4 を終えた時点で、`GH_PAGER=cat PAGER=cat git --no-pager status --porcelain -- e2e/qa` の出力が空である。
+  - **使ってよい場面**: 計画表（Step 1）のすべてのケースに対応するテストが開始コミットの時点で既にスイートにあり、`coverage.untested` にもテストを書くべきケース（期待が `SPEC`・`B2B` 既定・`Assumptions` で決まるケース）が残っていない場合だけである。書くべきテストを省く手段にしない。QA のテストがまだ 1 件も無い場合は当てはまらない（テストを書く）。
+  - **すること**:
+    1. コミットしない（空のコミットも作らない）。
+    2. **開始コミットを `QA_SHA` とする**。
+    3. Step 6 の検証実行を、`--qa-sha <開始コミット>` で行う。
+    4. Step 7 の 1（QA スイート PR の作成）を飛ばす。`.keel/qa-notes.md` の前文に書く QA スイート PR 番号は、`変更なし` と書く。Step 7 の 2・3 は、いまのとおり「投稿の扱い」の指定に従う。
+    5. Step 8 の返却では、`QA_SHA` に開始コミットを書き、QA スイート PR の欄に `変更なし` と書く。
 
 ### Step 6 — 検証実行
 
@@ -175,17 +187,19 @@ GH_PAGER=cat PAGER=cat git --no-pager rev-parse HEAD
 pnpm exec keel qa run --json --qa-sha <QA_SHA>
 ```
 
-- Step 3 の最後の実行から失敗の集合（`tests.failedIds`）が変わった場合は、不安定なテストがあるため Step 4 に戻る。
+- Step 3 の最後の実行（追加・修正するテストが無く Step 3 を行わなかった場合は Step 0 の基準実行）から失敗の集合（`tests.failedIds`）が変わった場合は、不安定なテストがあるため Step 4 に戻る。
 - `coverage` を確認する。合格（終了コード `0`）なのに申告の無い `coverage.untested` が残っていれば、投稿は `coverage_incomplete` で止まるため、テストを足して Step 5 から凍結し直す（新しい `QA_SHA`）か、仕様の空白なら未実施の申告を書く。失敗がある実行（`check_failed`）では、失敗の報告を止めないためこの前提条件は検査されない。
 - `coverage.unreadable`（API 観測の添付があるのに読めなかったテスト）が 1 件でもあると、合格（終了コード `0`）の投稿は `coverage_incomplete` で止まる。これはテストの書き方では直せないため、同じコミットで 1 回だけ実行し直す（Step 3 で検出したときも同じ）。それでも残れば、該当の `testId`（`null` なら `caseKey`）と理由（`invalid_base64` / `invalid_json` / `schema_mismatch`）を返却に書いて止まる（ハーネスの不具合として `keel` 側へ上げる）。
 
 ### Step 7 — 報告と投稿
 
-投稿をオーケストレーターが行う指定の場合は、下の 1（QA スイート PR の作成）と、3 の `--post-pr` 付きの実行だけを飛ばす。2 で `.keel/qa-notes.md` を仕上げ（QA スイートの PR 番号は `未作成` と書く）、3 のプレビュー（`pnpm exec keel qa report --notes .keel/qa-notes.md --json`）が終了コード `0` になることを確かめ、その `verdict` を Step 8 の「判定」に書いて Step 8 へ進む。
+「投稿の扱い」と Step 5 の結果に応じて、飛ばす手順は次のとおりとする。
+- **投稿をオーケストレーターが行う指定の場合**: 下の 1（QA スイート PR の作成）と、3 の `--post-pr` 付きの実行だけを飛ばす。2 で `.keel/qa-notes.md` を仕上げ（QA スイートの PR 番号は、追加・修正するテストが無い場合は `変更なし`、ある場合は `未作成` と書く）、3 のプレビュー（`pnpm exec keel qa report --notes .keel/qa-notes.md --json`）が下の 3 の確認条件（終了コード `0` と `markdown` の `（未記入）` 確認）を満たすことを確かめ、その `verdict` を Step 8 の「判定」に書いて Step 8 へ進む。
+- **QA ワーカーが投稿まで行う指定で、Step 5 で追加・修正するテストが無かった場合**: 下の 1（QA スイート PR の作成）だけを飛ばす。2 で QA スイートの PR 番号を `変更なし` と書き、3 はプレビューの確認と `--post-pr` 付きの投稿の両方を行って Step 8 へ進む。
 
-1. **QA スイート PR の作成**: QA ブランチを push し、**対象 PR の head ブランチを `--base`** にして PR を作る（1 PR は 5 ファイル以内。タイトルは `test(e2e): <featureId> の独立 QA スイート v<k>`、本文は `qa-templates.md` §5）。
-2. **notes の仕上げ**: `.keel/qa-notes.md` の前文（最初の `### ` より前）に、総評・QA スイート PR 番号（オーケストレーター投稿指定時は `未作成`）・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と宣言の食い違い（テスト合格かつ `mismatched` があれば）を書く。
-3. **プレビューと投稿**: コメントの Markdown（網羅の状況や、投稿時の検証コミットと PR head の差の明示を含む）は CLI が決定的に描画する（直近以外の実行は `--run <Step 6 の runId>` を添える）。まず 1 行目のプレビューを実行して終了コード `0` を確かめ、出力 JSON の `verdict` を Step 8 の「判定」に転記する（QA ワーカーが投稿まで行う指定のときだけ続けて 2 行目の `--post-pr` 付きを実行する）。合格でも、`@pending:A<n>` がある場合・未実施の申告がある合格・`coverage` が `unavailable`（`権限マトリクス判定不能`）の場合・`coverage.total === 0`（`権限マトリクス必須 0 件`：Feature Map から必須ケースを 1 件も導出できなかった）の場合・`coverage.unreadable` が非空（`観測を読めないテスト N 件`）の場合、判定 `verdict` は `passed_with_pending` になる（`total === 0` だけでは投稿は止まらない）。
+1. **QA スイート PR の作成**: QA ブランチを push し、**対象 PR の head ブランチを `--base`** にして PR を作る（1 PR は 5 ファイル以内。タイトルは `test(e2e): <featureId> の独立 QA スイート v<k>`、本文は `qa-templates.md` §5）。Step 5 で追加・修正するテストが無くコミットしなかった場合は飛ばす。
+2. **notes の仕上げ**: `.keel/qa-notes.md` の前文（最初の `### ` より前）に、総評・QA スイート PR 番号（追加・修正するテストが無い場合は `変更なし`、追加・修正がありオーケストレーター投稿指定時は `未作成`）・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と宣言の食い違い（テスト合格かつ `mismatched` があれば）を書く。
+3. **プレビューと投稿**: コメントの Markdown（網羅の状況や、投稿時の検証コミットと PR head の差の明示を含む）は CLI が決定的に描画する（直近以外の実行は `--run <Step 6 の runId>` を添える）。まず 1 行目のプレビューを実行し、終了コード `0` であることと、出力 JSON の `markdown` に `（未記入）` が残っていないこと（ただし Step 6 が `check_failed` の実行では、失敗によって到達できなかった必須ケースが未実施の表で `（未記入）` になることは投稿を止めないため、失敗の節に `- 判定案: （未記入）` が残っていないこと）を確かめる。`--post-pr` を付けないプレビューは判定案や申告の書き漏れがあっても終了コード `0` になるため、書き漏れの `（未記入）` が残っていた場合は Step 4 に戻って notes を直す（合格時にテストを書くべき未実施が残っていた場合は Step 6 に従いテストを足して Step 5 から凍結し直す）。確認できたら出力 JSON の `verdict` を Step 8 の「判定」に転記する（QA ワーカーが投稿まで行う指定のときだけ続けて 2 行目の `--post-pr` 付きを実行する）。合格でも、`@pending:A<n>` がある場合・未実施の申告がある合格・`coverage` が `unavailable`（`権限マトリクス判定不能`）の場合・`coverage.total === 0`（`権限マトリクス必須 0 件`：Feature Map から必須ケースを 1 件も導出できなかった）の場合・`coverage.unreadable` が非空（`観測を読めないテスト N 件`）の場合、判定 `verdict` は `passed_with_pending` になる（`total === 0` だけでは投稿は止まらない）。
    ```bash
    pnpm exec keel qa report --notes .keel/qa-notes.md --json
    pnpm exec keel qa report --notes .keel/qa-notes.md --post-pr <対象PR番号> --json
