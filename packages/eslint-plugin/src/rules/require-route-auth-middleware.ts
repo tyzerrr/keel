@@ -9,8 +9,12 @@ import {
 import { createRule } from '../create-rule.ts';
 import { listPossibleValues, unwrapExpression } from '../expression.ts';
 import { isApiProductionFile, isApiRouteFile, isQaFile } from '../file-target.ts';
-import { readInvocation } from '../invocation.ts';
-import { isModuleExportReference, traceOrigins } from '../origin.ts';
+import {
+  isMethodReference,
+  isModuleExportReference,
+  listPossibleInvocations,
+  traceOrigins,
+} from '../origin.ts';
 
 const OPENAPI_MODULE = '@hono/zod-openapi';
 const CREATE_ROUTE = 'createRoute';
@@ -182,13 +186,10 @@ export const requireRouteAuthMiddlewareRule = createRule<
     const inRouteFile = isApiRouteFile(context.filename);
 
     const isInlineRouteObject = (node: TSESTree.Node): boolean =>
-      traceOrigins(node, sourceCode).some(
+      traceOrigins(node, sourceCode, { mutable: true }).some(
         (origin) =>
           origin.path.length === 0 && origin.node.type === AST_NODE_TYPES.ObjectExpression,
       );
-
-    const isOpenApiMethod = (callee: TSESTree.Node): boolean =>
-      traceOrigins(callee, sourceCode).some(({ path }) => path.at(-1) === OPENAPI_METHOD);
 
     const checkCreateRoute = (call: TSESTree.CallExpression, scope: TSESLint.Scope.Scope): void => {
       const routeObject = unwrapCheckedExpression(call.arguments[0]);
@@ -237,25 +238,32 @@ export const requireRouteAuthMiddlewareRule = createRule<
         }
       },
       CallExpression(node) {
-        const { kind, callee, arguments: args } = readInvocation(node);
-        if (isModuleExportReference(callee, sourceCode, isOpenApiModule, CREATE_ROUTE)) {
-          if (kind === 'direct') {
+        const invocations = listPossibleInvocations(node, sourceCode, { mutable: true });
+        const createRouteCall = invocations.find(({ callee }) =>
+          isModuleExportReference(callee, sourceCode, isOpenApiModule, CREATE_ROUTE),
+        );
+        if (createRouteCall !== undefined) {
+          if (createRouteCall.kind === 'direct') {
             checkCreateRoute(node, sourceCode.getScope(node));
-          } else if (kind !== 'bound') {
+          } else if (createRouteCall.kind !== 'bound') {
             context.report({ node, messageId: 'missingAuthMiddleware' });
           }
           return;
         }
-        const [routeArgument, handlerArgument] = args ?? [];
-        if (
-          inRouteFile &&
-          kind !== 'bind' &&
-          routeArgument !== undefined &&
-          handlerArgument !== undefined &&
-          isOpenApiMethod(callee) &&
-          isInlineRouteObject(routeArgument)
-        ) {
-          context.report({ node: routeArgument, messageId: 'inlineOpenapiRoute' });
+        if (!inRouteFile) {
+          return;
+        }
+        const inlineRoute = invocations
+          .filter(
+            ({ kind, callee, arguments: args }) =>
+              kind !== 'bind' &&
+              args?.[1] !== undefined &&
+              isMethodReference(callee, sourceCode, OPENAPI_METHOD),
+          )
+          .flatMap(({ arguments: args }) => args?.[0] ?? [])
+          .find(isInlineRouteObject);
+        if (inlineRoute !== undefined) {
+          context.report({ node: inlineRoute, messageId: 'inlineOpenapiRoute' });
         }
       },
     };
