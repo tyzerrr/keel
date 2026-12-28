@@ -199,7 +199,7 @@ const strictRules = {
   '@keel/no-blind-async-wait-in-tests': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
-const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
+const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
 
 const sharedLanguageOptions = {
   parser: tsParser,
