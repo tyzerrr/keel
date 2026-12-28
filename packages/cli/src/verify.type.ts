@@ -78,8 +78,10 @@ export type DiagnosticMessage = z.infer<typeof DiagnosticMessageSchema>;
 export const ViteConfigFileNameSchema = z.enum([
   'vite.config.ts',
   'vite.config.mts',
+  'vite.config.cts',
   'vite.config.js',
   'vite.config.mjs',
+  'vite.config.cjs',
 ]);
 
 export type ViteConfigFileName = z.infer<typeof ViteConfigFileNameSchema>;
