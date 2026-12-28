@@ -1,23 +1,40 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
 import { Linter } from '@typescript-eslint/utils/ts-eslint';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noBlindAsyncWaitInTestsRule } from './no-blind-async-wait-in-tests.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const filename = '/repo/apps/api/src/routes.test.ts';
 
 ruleTester.run('no-blind-async-wait-in-tests', noBlindAsyncWaitInTestsRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'gate.resolve',
+      args: '',
+      prelude: 'const gate = Promise.withResolvers();',
+      use: (call) => `await ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+    }),
+    ...newBypassSnippets({
+      target: 'setTimeout',
+      args: 'resolve, 0',
+      use: (call) => `await new Promise((resolve) => ${call});`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+    }),
+    {
+      name: '実際の処理を待つ可能性がある await は許可される',
+      filename,
+      code: 'await (enabled ? run() : Promise.resolve()); await (pending ?? Promise.resolve()); let settled = Promise.resolve(); settled = run(); await settled; const check = async (given = Promise.resolve()) => { await given; };',
+    },
+    {
+      name: 'オブジェクトから取り出した vi による偽タイマーも認識される',
+      filename,
+      code: "import * as vitest from 'vitest'; const { vi: v } = vitest; it('a', () => { v.useFakeTimers(); return new Promise((resolve) => setTimeout(resolve, 50)); });",
+    },
     {
       name: 'Promise.withResolvers の同期バリアは許可される',
       filename: '/repo/apps/api/src/routes.test.ts',
@@ -56,6 +73,79 @@ ruleTester.run('no-blind-async-wait-in-tests', noBlindAsyncWaitInTestsRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'Promise.resolve',
+      args: '',
+      use: (call) => `await ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noBlindAsyncWaitInTests' }],
+    }),
+    ...newBypassCases({
+      target: 'globalThis.Promise',
+      use: (x) => `await ${x}.resolve();`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'noBlindAsyncWaitInTests' }],
+    }),
+    ...newBypassCases({
+      target: 'Promise.resolve()',
+      use: (x) => `await ${x};`,
+      filename,
+      covers: ['wrapper', 'await', 'alias', 'container'],
+      except: ['branchedAlias', 'reassignedAlias'],
+      errors: [{ messageId: 'noBlindAsyncWaitInTests' }],
+    }),
+    ...newBypassCases({
+      target: 'Promise',
+      use: (x) => `await new ${x}((resolve) => setTimeout(resolve, 50));`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noBlindAsyncWaitInTests' }],
+    }),
+    ...newBypassCases({
+      target: 'globalThis.setTimeout',
+      args: 'resolve, 50',
+      use: (call) => `await new Promise((resolve) => ${call});`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noBlindAsyncWaitInTests' }],
+    }),
+    ...newBypassCases({
+      target: '((resolve) => setTimeout(resolve, 50))',
+      use: (x) => `await new Promise(${x});`,
+      filename,
+      covers: ['wrapper'],
+      errors: [{ messageId: 'noBlindAsyncWaitInTests' }],
+    }),
+    {
+      name: '後から Promise.resolve() だけを代入した変数の await もエラーになる',
+      filename,
+      code: 'let settled; settled = Promise.resolve(); await settled;',
+      errors: [{ messageId: 'noBlindAsyncWaitInTests' }],
+    },
+    {
+      name: '型検査を弱めた遅延 0 は 0 と認めない',
+      filename,
+      code: 'await new Promise((resolve) => setTimeout(resolve, 0 as number)); await new Promise((resolve) => setTimeout(resolve, 0 as const));',
+      errors: [{ messageId: 'noBlindAsyncWaitInTests', column: 7 }],
+    },
+    {
+      name: 'テストファイルなら .jsx も対象になる',
+      filename: '/repo/apps/web/src/App.test.jsx',
+      code: 'await Promise.resolve();',
+      errors: [{ messageId: 'noBlindAsyncWaitInTests' }],
+    },
+    {
+      name: '一部だけの偽タイマー・実時間で進む偽タイマー・間接的な復帰の後では免除されない',
+      filename,
+      code: "it('a', () => { vi.useFakeTimers({ toFake: ['Date'] }); return new Promise((resolve) => setTimeout(resolve, 50)); }); it('b', () => { vi.useFakeTimers({ shouldAdvanceTime: true }); return new Promise((resolve) => setTimeout(resolve, 50)); }); it('c', () => { vi.useFakeTimers(); vi.useRealTimers.call(vi); return new Promise((resolve) => setTimeout(resolve, 50)); });",
+      errors: [
+        { messageId: 'noBlindAsyncWaitInTests' },
+        { messageId: 'noBlindAsyncWaitInTests' },
+        { messageId: 'noBlindAsyncWaitInTests' },
+      ],
+    },
     {
       name: '式文の await Promise.resolve() はエラーになる',
       filename: '/repo/apps/api/src/routes.test.ts',
