@@ -349,7 +349,10 @@ const describeVerdict = (report: QaRunReport, localPaths: QaLocalPaths): QaMarkd
   return headings[classifyQaReportVerdict(report)];
 };
 
-const joinLines = (text: string): string => text.replace(/\s*[\r\n]\s*/g, ' ');
+const joinLines = (text: string): string => {
+  const lines = text.replace(/[\r\n]\s*/g, '\n').split('\n');
+  return lines.map((line, index) => (index < lines.length - 1 ? line.trimEnd() : line)).join(' ');
+};
 
 const escapeDelimiter = (token: string): string => (token.length % 2 === 1 ? `\\${token}` : token);
 

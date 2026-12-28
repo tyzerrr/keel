@@ -1305,6 +1305,51 @@ describe('renderQaReportMarkdown のコードスパン', () => {
   });
 });
 
+describe('renderQaReportMarkdown の改行と縦棒の変換', () => {
+  const renderOracle = (oracle: string): string =>
+    render(
+      newReport({
+        cases: [{ ...FAILED_CASE, oracle, expectation: oracle }],
+        failures: [newFailure({ oracle })],
+      }),
+    );
+
+  it.each([
+    { text: 'a\nb', line: 'a b' },
+    { text: 'a\r\nb', line: 'a b' },
+    { text: 'a\rb', line: 'a b' },
+    { text: 'a \t\n \t b', line: 'a b' },
+    { text: 'a\n\n\r\n\nb', line: 'a b' },
+    { text: 'a\n  \n\t\nb', line: 'a b' },
+    { text: 'a\nb\nc', line: 'a b c' },
+    { text: '\n a', line: ' a' },
+    { text: 'a \n', line: 'a ' },
+    { text: ' \n a \n ', line: ' a ' },
+    { text: '  a  b  ', line: '  a  b  ' },
+    { text: '  a \n b  ', line: '  a b  ' },
+    { text: 'a\t\tb', line: 'a\t\tb' },
+  ])('$text の改行を、前後の空白ごと空白 1 つにし、ほかの空白は変えない', ({ text, line }) => {
+    const markdown = renderOracle(text);
+
+    expect(markdown).toContain(`\n- oracle: \`${line}\`\n`);
+    expect(markdown).toContain(`\n- 期待挙動: ${line.trim()}\n`);
+  });
+
+  it.each([
+    { text: 'a|b', cell: 'a\\|b' },
+    { text: 'a\\|b', cell: 'a\\|b' },
+    { text: 'a\\\\|b', cell: 'a\\\\\\|b' },
+    { text: 'a\\\\\\|b', cell: 'a\\\\\\|b' },
+    { text: '|a||b|', cell: '\\|a\\|\\|b\\|' },
+    { text: '$1\\\\a', cell: '$1\\\\a' },
+  ])('表のセルの $text は、縦棒の前の \\ を奇数個にし、ほかは変えない', ({ text, cell }) => {
+    const markdown = renderOracle(text);
+
+    expect(markdown).toContain(` | ❌ | \`${cell}\` | `);
+    expect(markdown).toContain(`\n- oracle: \`${text}\`\n`);
+  });
+});
+
 describe('renderQaReportMarkdown の notes の引用', () => {
   const LINES = [
     '```ts',
@@ -1797,4 +1842,11 @@ describe('renderQaReportMarkdown の長い入力', () => {
   it('バッククォートの並びが 200,000 個あっても、例外にせずに描画する', () => {
     expect(renderLong('`a'.repeat(200_000))).toContain('本文の末尾');
   });
+
+  it.each([{ label: '改行の無い空白', text: `a${' '.repeat(300_000)}b` }])(
+    '$labelが 300,000 文字続いても、時間内に描画する',
+    ({ text }) => {
+      expect(renderLong(text)).toContain('本文の末尾');
+    },
+  );
 });
