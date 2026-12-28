@@ -25,6 +25,7 @@ describe('newBypassSnippets', () => {
         '(enabled ? fallback : db).select();',
         '(await db).select();',
         'const alias = db; alias.select();',
+        'let alias = fallback; alias = db; alias.select();',
       ]),
     );
   });
@@ -66,6 +67,56 @@ describe('newBypassSnippets', () => {
         `${prelude} export const route = createRoute.apply(undefined, [{}]);`,
         `${prelude} export const route = createRoute.bind(undefined)({});`,
         `${prelude} export const route = Reflect.apply(createRoute, undefined, [{}]);`,
+      ]),
+    );
+  });
+
+  it('変数に入れた bind で引数を先に束縛する変種を生成する', () => {
+    expect(
+      readCodes({
+        target: 'createRoute',
+        args: '{}',
+        use: (call) => `export const route = ${call};`,
+        filename: '/repo/a.ts',
+        covers: ['invocation'],
+      }),
+    ).toContain('const bound = createRoute.bind(undefined, {}); export const route = bound();');
+  });
+
+  it('循環した再代入・呼び出し・算出キーの変種を生成する', () => {
+    const codes = readCodes({
+      target: 'db',
+      use: (x) => `${x}.select();`,
+      filename: '/repo/a.ts',
+      covers: ['cycle'],
+    });
+
+    expect(codes).toEqual(
+      expect.arrayContaining([
+        'let alias = db; alias = alias(input); alias.select();',
+        'let alias = db; alias = alias.with(input); alias.select();',
+        'const first = second(input); const second = first(input); (first ?? db).select();',
+      ]),
+    );
+  });
+
+  it('this を差し替えて別のオブジェクトのメソッドを呼ぶ変種を生成する', () => {
+    const codes = readCodes({
+      target: 'app.use',
+      args: "'*', auth",
+      use: (call) => `${call};`,
+      filename: '/repo/a.ts',
+      covers: ['receiver'],
+    });
+
+    expect(codes).toEqual(
+      expect.arrayContaining([
+        "app.use.call(app, '*', auth);",
+        "fallback.use.call(app, '*', auth);",
+        "fallback.use.apply(app, ['*', auth]);",
+        "fallback.use.bind(app)('*', auth);",
+        "Reflect.apply(fallback.use, app, ['*', auth]);",
+        "const bound = fallback.use.bind(app, '*', auth); bound();",
       ]),
     );
   });
@@ -142,6 +193,9 @@ describe('newBypassSnippets', () => {
     };
     expect(() => newBypassSnippets({ ...subject, covers: ['member'] })).toThrow(/グループ/);
     expect(() => newBypassSnippets({ ...subject, covers: ['invocation'] })).toThrow(/グループ/);
+    expect(() => newBypassSnippets({ ...subject, args: 'ctx', covers: ['receiver'] })).toThrow(
+      /グループ/,
+    );
     expect(() =>
       newBypassSnippets({ ...subject, covers: ['wrapper'], except: ['awaited'] }),
     ).toThrow(/except/);
@@ -153,7 +207,18 @@ describe('newBypassSnippets', () => {
       args: 'ctx',
       use: (call) => `${call}.select();`,
       filename: '/repo/a.ts',
-      covers: ['wrapper', 'branch', 'await', 'alias', 'member', 'container', 'invocation', 'copy'],
+      covers: [
+        'wrapper',
+        'branch',
+        'await',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+        'copy',
+      ],
     });
 
     for (const code of codes) {

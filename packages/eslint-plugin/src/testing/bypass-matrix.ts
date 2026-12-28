@@ -2,10 +2,11 @@ import type { InvalidTestCase } from '@typescript-eslint/rule-tester';
 import { expect } from 'vitest';
 import type {
   BypassGroup,
-  BypassRendering,
   BypassSubject,
   BypassVariant,
+  CallRendering,
   SourceText,
+  ValueRendering,
 } from './bypass-matrix.type.ts';
 
 const MEMBER_TARGET_PATTERN = /^(?<owner>.+)\.(?<property>[A-Za-z_$][\w$]*)$/;
@@ -14,21 +15,32 @@ const JSX_FILE_PATTERN = /\.(?:[jt]sx|[cm]?js)$/;
 
 const newValueVariant = (
   group: BypassGroup,
-  render: (target: SourceText) => BypassRendering,
-): BypassVariant => ({ group, render: ({ target }) => render(target) });
+  render: (target: SourceText) => ValueRendering,
+): BypassVariant => ({ group, render: ({ target }) => ({ kind: 'value', ...render(target) }) });
 
 const newMemberVariant = (
-  render: (owner: SourceText, property: SourceText) => BypassRendering,
+  render: (owner: SourceText, property: SourceText) => ValueRendering,
 ): BypassVariant => ({
   group: 'member',
-  render: ({ member }) => (member === null ? null : render(member.owner, member.property)),
+  render: ({ member }) =>
+    member === null ? null : { kind: 'value', ...render(member.owner, member.property) },
 });
 
 const newInvocationVariant = (
-  render: (target: SourceText, args: SourceText) => BypassRendering,
+  render: (target: SourceText, args: SourceText) => CallRendering,
 ): BypassVariant => ({
   group: 'invocation',
-  render: ({ target, args }) => (args === null ? null : render(target, args)),
+  render: ({ target, args }) => (args === null ? null : { kind: 'call', ...render(target, args) }),
+});
+
+const newReceiverVariant = (
+  render: (owner: SourceText, property: SourceText, args: SourceText) => CallRendering,
+): BypassVariant => ({
+  group: 'receiver',
+  render: ({ member, args }) =>
+    member === null || args === null
+      ? null
+      : { kind: 'call', ...render(member.owner, member.property, args) },
 });
 
 const BYPASS_VARIANTS = {
@@ -68,6 +80,34 @@ const BYPASS_VARIANTS = {
   branchedAlias: newValueVariant('alias', (x) => ({
     setup: `const alias = enabled ? ${x} : fallback;`,
     value: 'alias',
+  })),
+  reassignedAlias: newValueVariant('alias', (x) => ({
+    setup: `let alias = fallback; alias = ${x};`,
+    value: 'alias',
+  })),
+  cyclicAlias: newValueVariant('cycle', (x) => ({
+    setup: `let alias = ${x}; alias = alias ?? fallback;`,
+    value: 'alias',
+  })),
+  cyclicCall: newValueVariant('cycle', (x) => ({
+    setup: `let alias = ${x}; alias = alias(input);`,
+    value: 'alias',
+  })),
+  cyclicMethodCall: newValueVariant('cycle', (x) => ({
+    setup: `let alias = ${x}; alias = alias.with(input);`,
+    value: 'alias',
+  })),
+  cyclicMutualCall: newValueVariant('cycle', (x) => ({
+    setup: 'const first = second(input); const second = first(input);',
+    value: `(first ?? ${x})`,
+  })),
+  cyclicCallbackParameter: newValueVariant('cycle', (x) => ({
+    setup: `let alias = ${x}; alias.transaction((inner) => { alias = inner; });`,
+    value: 'alias',
+  })),
+  cyclicKey: newValueVariant('cycle', (x) => ({
+    setup: 'const KEYS = { [KEY]: input }; const KEY = KEYS.held;',
+    value: `(fallback[KEY] ?? ${x})`,
   })),
   bracketKey: newMemberVariant((owner, key) => ({ value: `${owner}['${key}']` })),
   templateKey: newMemberVariant((owner, key) => ({ value: `${owner}[\`${key}\`]` })),
@@ -113,6 +153,29 @@ const BYPASS_VARIANTS = {
   })),
   reflectApply: newInvocationVariant((x, args) => ({
     call: `Reflect.apply(${x}, undefined, [${args}])`,
+  })),
+  boundAliasArguments: newInvocationVariant((x, args) => ({
+    setup: `const bound = ${x}.bind(undefined, ${args});`,
+    call: 'bound()',
+  })),
+  ownerCall: newReceiverVariant((owner, key, args) => ({
+    call: `${owner}.${key}.call(${owner}, ${args})`,
+  })),
+  borrowedCall: newReceiverVariant((owner, key, args) => ({
+    call: `fallback.${key}.call(${owner}, ${args})`,
+  })),
+  borrowedApply: newReceiverVariant((owner, key, args) => ({
+    call: `fallback.${key}.apply(${owner}, [${args}])`,
+  })),
+  borrowedBind: newReceiverVariant((owner, key, args) => ({
+    call: `fallback.${key}.bind(${owner})(${args})`,
+  })),
+  borrowedReflectApply: newReceiverVariant((owner, key, args) => ({
+    call: `Reflect.apply(fallback.${key}, ${owner}, [${args}])`,
+  })),
+  borrowedBoundAlias: newReceiverVariant((owner, key, args) => ({
+    setup: `const bound = fallback.${key}.bind(${owner}, ${args});`,
+    call: 'bound()',
   })),
   objectSpread: newValueVariant('copy', (x) => ({ value: `({ ...${x} })` })),
   objectAssign: newValueVariant('copy', (x) => ({ value: `Object.assign({}, ${x})` })),
@@ -169,12 +232,14 @@ export const newBypassSnippets = ({
       ({ name }) =>
         !excepted.has(name) && !(name === 'typeAssertion' && JSX_FILE_PATTERN.test(filename)),
     )
-    .map(({ name, rendering: { setup, value, call } }) => {
-      const expression = call ?? (args === undefined ? value : `${value}(${args})`) ?? target;
+    .map(({ name, rendering }) => {
+      const callArguments = args === undefined ? '' : `(${args})`;
+      const expression =
+        rendering.kind === 'call' ? rendering.call : `${rendering.value}${callArguments}`;
       return {
         name: `${target} の変種 ${name}`,
         filename,
-        code: [prelude, setup, use(expression)].filter(Boolean).join(' '),
+        code: [prelude, rendering.setup, use(expression)].filter(Boolean).join(' '),
       };
     });
 };

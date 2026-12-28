@@ -1,7 +1,16 @@
 import type { PropertyName } from '../origin.type.ts';
 
 export type BypassGroup =
-  'wrapper' | 'branch' | 'await' | 'alias' | 'member' | 'container' | 'invocation' | 'copy';
+  | 'wrapper'
+  | 'branch'
+  | 'await'
+  | 'alias'
+  | 'cycle'
+  | 'member'
+  | 'container'
+  | 'invocation'
+  | 'receiver'
+  | 'copy';
 
 export type SourceText = PropertyName;
 
@@ -11,11 +20,18 @@ export type BypassSubject = {
   readonly args: SourceText | null;
 };
 
-export type BypassRendering = {
+export type ValueRendering = {
   readonly setup?: SourceText;
-  readonly value?: SourceText;
-  readonly call?: SourceText;
+  readonly value: SourceText;
 };
+
+export type CallRendering = {
+  readonly setup?: SourceText;
+  readonly call: SourceText;
+};
+
+export type BypassRendering =
+  (ValueRendering & { readonly kind: 'value' }) | (CallRendering & { readonly kind: 'call' });
 
 export type BypassVariant = {
   readonly group: BypassGroup;
