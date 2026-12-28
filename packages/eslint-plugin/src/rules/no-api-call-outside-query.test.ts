@@ -1,22 +1,8 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noApiCallOutsideQueryRule } from './no-api-call-outside-query.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const ruleTester = newRuleTester();
 
 const COMPONENT = '/repo/apps/web/src/features/clients/components/ClientsList.tsx';
 const PAGE = '/repo/apps/web/src/features/invoices/pages/InvoicesPage.tsx';
@@ -27,6 +13,19 @@ const outside = [{ messageId: 'noApiCallOutsideQuery' }] as const;
 
 ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
   valid: [
+    ...newBypassSnippets({
+      target: "'./other'",
+      use: (x) => `export const load = () => import(${x});`,
+      filename: BARREL,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'capitalize',
+      prelude: "import { capitalize } from '../../../shared/capitalize';",
+      use: (x) => `export const run = () => ${x}('a');`,
+      filename: COMPONENT,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
     {
       name: 'useQuery の queryFn に渡したアロー関数の中で API 関数を呼べる',
       filename: COMPONENT,
@@ -124,6 +123,38 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: "'./api'",
+      use: (x) => `export const load = () => import(${x});`,
+      filename: BARREL,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noDynamicApiImport' }],
+    }),
+    ...newBypassCases({
+      target: 'fetchClients',
+      prelude: "import { fetchClients } from './api';",
+      use: (x) => `export const run = () => ${x}();`,
+      filename: BARREL,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      except: ['nullishSelf'],
+      errors: [{ messageId: 'noApiCallOutsideQuery' }],
+    }),
+    {
+      name: '型表明・非 null 表明・コンマ演算子で包んだ queryFn / オプションオブジェクトは許可しない',
+      filename: COMPONENT,
+      code: `${CLIENTS_API}export const a = () => useQuery({ queryKey: ['c'], queryFn: fetchClients as unknown }); export const b = () => useQuery({ queryKey: ['c'], queryFn: fetchClients! }); export const c = () => useQuery(({ queryKey: ['c'], queryFn: () => fetchClients() }) as unknown);`,
+      errors: [
+        { messageId: 'noApiCallOutsideQuery' },
+        { messageId: 'noApiCallOutsideQuery' },
+        { messageId: 'noApiCallOutsideQuery' },
+      ],
+    },
+    {
+      name: 'ラッパーで包んだ名前空間 import による mutationFn 内の呼び分けも検出する',
+      filename: COMPONENT,
+      code: "import * as api from '../api';\nexport const useSave = (id: string | null) => useAppMutation({ mutationFn: (input: Input) => (id === null ? (0, api).createClient(input) : (api as typeof api).updateClient(id, input)) });",
+      errors: [{ messageId: 'noBranchingMutationFn' }],
+    },
     {
       name: 'useEffect の中で API 関数を直接呼ぶと検出する',
       filename: PAGE,
