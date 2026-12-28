@@ -4,16 +4,13 @@ import { createRule } from '../create-rule.ts';
 import { unwrapExpression } from '../expression.ts';
 import { isApiProductionFile } from '../file-target.ts';
 import { readInvocation } from '../invocation.ts';
-import { traceOrigins } from '../origin.ts';
+import { isMethodReference } from '../origin.ts';
 
 const OPENAPI_METHOD = 'openapi';
 
 const KEEL_HTTP_MODULE = '@keel/runtime/http';
 
 const NEW_KEEL_CONTEXT = 'newKeelContext';
-
-const isOpenApiMethod = (node: TSESTree.Node, sourceCode: TSESLint.SourceCode): boolean =>
-  traceOrigins(node, sourceCode).some(({ path }) => path.at(-1) === OPENAPI_METHOD);
 
 const isRouteRegistrationArguments = (call: TSESTree.CallExpression): boolean => {
   const [firstArg, secondArg] = call.arguments;
@@ -241,7 +238,7 @@ export const requireKeelContextRule = createRule({
     return {
       CallExpression(node) {
         const { kind, callee } = readInvocation(node);
-        if (kind === 'bound' || !isOpenApiMethod(callee, context.sourceCode)) {
+        if (kind === 'bound' || !isMethodReference(callee, context.sourceCode, OPENAPI_METHOD)) {
           return;
         }
         if (kind !== 'direct') {

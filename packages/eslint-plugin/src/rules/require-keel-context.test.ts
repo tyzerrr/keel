@@ -17,14 +17,14 @@ ruleTester.run('require-keel-context', requireKeelContextRule, {
       prelude: imports,
       use: (call) => `${call};`,
       filename,
-      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
     }),
     ...newBypassSnippets({
       target: 'Note.openapi',
       args: "'Note', { description: 'note' }",
       use: (call) => `${call};`,
       filename,
-      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
     }),
     {
       name: 'c を newKeelContext(c) に渡すだけのハンドラは許可される',
@@ -114,7 +114,7 @@ ruleTester.run('require-keel-context', requireKeelContextRule, {
       prelude: imports,
       use: (call) => `${call};`,
       filename,
-      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
       errors: [{ messageId: 'noDirectContextAccess', data: { name: 'c' } }],
     }),
     ...newBypassCases({
@@ -123,10 +123,16 @@ ruleTester.run('require-keel-context', requireKeelContextRule, {
       prelude: imports,
       use: (call) => `${call};`,
       filename,
-      covers: ['invocation'],
+      covers: ['invocation', 'receiver'],
       except: ['optionalCall'],
       errors: [{ messageId: 'requireInlineHandler' }],
     }),
+    {
+      name: 'オプショナル呼び出しの app.openapi?.(...) でもエラーになる',
+      filename,
+      code: `${imports} app.openapi?.(listRoute, (c) => c.json([]));`,
+      errors: [{ messageId: 'noDirectContextAccess', data: { name: 'c' } }],
+    },
     ...newBypassCases({
       target: '((c) => c.json([]))',
       prelude: imports,
