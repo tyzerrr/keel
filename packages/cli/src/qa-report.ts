@@ -555,11 +555,12 @@ const formatDuration = (durationMs: number | null): string => {
   return durationMs < 1_000 ? `${durationMs}ms` : `${(durationMs / 1_000).toFixed(1)}s`;
 };
 
-const describeGuard = (report: QaRunReport): string => {
+const describeGuard = (report: QaRunReport, localPaths: QaLocalPaths): string => {
   if (report.guard.ok) {
     return '✅ 違反なし';
   }
-  const reason = report.error === null ? '' : `: ${report.error.message}`;
+  const reason =
+    report.error === null ? '' : `: ${renderPlainText(report.error.message, localPaths)}`;
   const diff = report.guard.protectedDiff.map(renderCodeSpan).join(', ');
   return `🚫 違反あり${reason}${diff.length === 0 ? '' : `（${diff}）`}`;
 };
@@ -611,7 +612,7 @@ const renderSummary = (params: {
         'テスト',
         `listed ${tests.listed} / executed ${tests.executed} / passed ${tests.passed} / failed ${tests.failed} / skipped ${tests.skipped}`,
       ],
-      ['改ざんガード', describeGuard(report)],
+      ['改ざんガード', describeGuard(report, localPaths)],
       ['権限マトリクス', describeCoverage(report.coverage)],
       [
         '人間承認待ち（`@pending`）',

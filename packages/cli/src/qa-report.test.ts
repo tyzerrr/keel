@@ -1270,6 +1270,18 @@ describe('renderQaReportMarkdown の GitHub メンションの無効化', () => 
     );
   });
 
+  it('ガードの理由の閉じていないバッククォートで、変更ファイルの一覧を崩さない', () => {
+    const report = newReport({
+      category: 'guard_violation',
+      message: 'bad `',
+      guard: { ok: false, protectedDiff: ['e2e/a.ts', 'e2e/b.ts'] },
+    });
+
+    expect(rowOf(render(report), '改ざんガード')).toBe(
+      '| 改ざんガード | 🚫 違反あり: bad \\`（`e2e/a.ts`, `e2e/b.ts`） |',
+    );
+  });
+
   it('表のセルのエスケープ済みの | を二重にエスケープして、列を割らない', () => {
     const title = '`a\\|b @octocat` c|d';
     const titleWarnings = [{ file: SPEC, line: 1, title, reason: 'malformed_title' }];
