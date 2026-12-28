@@ -12,6 +12,7 @@ import type {
   CalleeTarget,
   FirstArgumentCall,
   ModuleExport,
+  ModulePath,
   TraceOptions,
   TraceState,
   TraceStep,
@@ -457,3 +458,65 @@ export const isModuleExportReference = (
       matchesModule(moduleExport.source)
     );
   });
+
+export const isSamePath = (path: ValueOrigin['path'], expected: readonly string[]): boolean =>
+  path.length === expected.length && path.every((name, index) => name === expected[index]);
+
+const newModulePath = (source: string, path: ValueOrigin['path']): ModulePath => ({
+  source,
+  path: path[0] === 'default' ? path.slice(1) : path,
+});
+
+const readImportPath = (node: TSESTree.Node, path: ValueOrigin['path']): ModulePath | null => {
+  if (node.parent?.type !== AST_NODE_TYPES.ImportDeclaration) {
+    return null;
+  }
+  const source = node.parent.source.value;
+  return node.type === AST_NODE_TYPES.ImportSpecifier
+    ? newModulePath(source, [readImportedName(node), ...path])
+    : newModulePath(source, path);
+};
+
+const isTypeOnlyImport = (node: TSESTree.Node): boolean =>
+  (node.type === AST_NODE_TYPES.ImportSpecifier && node.importKind === 'type') ||
+  (node.parent?.type === AST_NODE_TYPES.ImportDeclaration && node.parent.importKind === 'type');
+
+const readModulePath = ({ node, path }: ValueOrigin): ModulePath | null => {
+  const dynamicSource = readDynamicModuleSource(node);
+  if (dynamicSource !== null) {
+    return newModulePath(dynamicSource, path);
+  }
+  return isTypeOnlyImport(node) ? null : readImportPath(node, path);
+};
+
+export const isModuleReference = (
+  node: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+  matchesModule: (source: string) => boolean,
+  path: readonly string[],
+  options: TraceOptions = {},
+): boolean =>
+  traceOrigins(node, sourceCode, options).some((origin) => {
+    const modulePath = readModulePath(origin);
+    return (
+      modulePath !== null && matchesModule(modulePath.source) && isSamePath(modulePath.path, path)
+    );
+  });
+
+export const readTypeModulePath = (
+  typeName: TSESTree.EntityName,
+  sourceCode: TraceState['sourceCode'],
+  path: ValueOrigin['path'] = [],
+): ModulePath | null => {
+  if (typeName.type === AST_NODE_TYPES.TSQualifiedName) {
+    return readTypeModulePath(typeName.left, sourceCode, [typeName.right.name, ...path]);
+  }
+  if (typeName.type !== AST_NODE_TYPES.Identifier) {
+    return null;
+  }
+  const definitions = ASTUtils.findVariable(sourceCode.getScope(typeName), typeName)?.defs ?? [];
+  const [definition] = definitions;
+  return definition === undefined || definitions.length > 1
+    ? null
+    : readImportPath(definition.node, path);
+};

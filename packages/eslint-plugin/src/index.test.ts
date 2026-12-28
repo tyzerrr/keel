@@ -53,6 +53,13 @@ const SUPERSEDED_HELPER_NAMES: readonly string[] = [
   'GLOBAL_OBJECTS',
   'isGlobalBuiltin',
   'isGlobalObjectExpr',
+  'isModuleObject',
+  'isModuleObjectDefinition',
+  'isRequireOf',
+  'isRequireOfNeverthrow',
+  'isRequireOfPathModule',
+  'readImportSource',
+  'readRequireSource',
 ];
 
 const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([

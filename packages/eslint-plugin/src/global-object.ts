@@ -1,5 +1,5 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { traceOrigins } from './origin.ts';
+import { isSamePath, traceOrigins } from './origin.ts';
 import type { TraceOptions, TraceState, ValueOrigin } from './origin.type.ts';
 
 const GLOBAL_OBJECT_NAMES: ReadonlySet<string | null> = new Set([
@@ -64,11 +64,7 @@ export const isGlobalReference = (
 ): boolean =>
   traceOrigins(node, sourceCode, options).some((origin) => {
     const globalPath = readGlobalPath(origin, sourceCode);
-    return (
-      globalPath !== null &&
-      globalPath.length === path.length &&
-      globalPath.every((name, index) => name === path[index])
-    );
+    return globalPath !== null && isSamePath(globalPath, path);
   });
 
 export const isGlobalObject = (

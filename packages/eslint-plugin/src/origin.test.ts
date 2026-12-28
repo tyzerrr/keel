@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   isMethodReference,
   isModuleExportReference,
+  isModuleReference,
   listFirstArgumentCalls,
   listPossibleInvocations,
   reachesOrigin,
   readModuleExport,
   readResolvedMemberName,
   readStaticStringValue,
+  readTypeModulePath,
   traceBindingTarget,
   traceOrigins,
 } from './origin.ts';
@@ -215,6 +217,97 @@ describe('isModuleExportReference', () => {
 
   it('ノードが無い場合は false を返す', () => {
     expect(isModuleExportReference(null, inspectCode(''), () => true, 'createRoute')).toBe(false);
+  });
+});
+
+describe('isModuleReference', () => {
+  const probesModule = (code: string, path: readonly string[], options?: TraceOptions): boolean => {
+    const { sourceCode, argument } = locateArgument(code);
+    return isModuleReference(argument, sourceCode, (source) => source === 'zod', path, options);
+  };
+
+  it.each([
+    ["import * as zod from 'zod'; probe(zod)"],
+    ["import zod from 'zod'; probe(zod)"],
+    ["import { default as zod } from 'zod'; probe(zod)"],
+    ["import * as zod from 'zod'; probe(zod.default)"],
+    ["import * as zod from 'zod'; const alias = zod; probe(alias!)"],
+    ["probe(require('zod'))"],
+    ["const zod = await import('zod'); probe(zod)"],
+    ["probe((await import('zod')).default)"],
+  ])('%s は zod モジュールそのものを指す', (code) => {
+    expect(probesModule(code, [])).toBe(true);
+    expect(probesModule(code, ['z'])).toBe(false);
+  });
+
+  it.each([
+    ["import { z } from 'zod'; probe(z.object)"],
+    ["import { z as schema } from 'zod'; const { object: o } = schema; probe(o)"],
+    ["import * as zod from 'zod'; probe(zod.z['object'])"],
+    ["import zod from 'zod'; probe(zod.z.object)"],
+    ["const { z } = require('zod'); probe(z.object)"],
+  ])('%s は z.object を指す', (code) => {
+    expect(probesModule(code, ['z', 'object'])).toBe(true);
+    expect(probesModule(code, ['z'])).toBe(false);
+  });
+
+  it.each([
+    ["import type * as zod from 'zod'; probe(zod)"],
+    ["import type zod from 'zod'; probe(zod)"],
+    ["import { type default as zod } from 'zod'; probe(zod)"],
+    ["import * as zod from 'valibot'; probe(zod)"],
+    ["import * as zod from 'zod'; probe(zod[key])"],
+    ["import * as zod from 'zod'; const run = (zod) => probe(zod);"],
+    ['probe(require(name))'],
+    ['probe(zod)'],
+  ])('%s は zod モジュールへの値の参照ではない', (code) => {
+    expect(probesModule(code, [])).toBe(false);
+  });
+
+  it('let の別名は mutable を指定したときだけ追う', () => {
+    const code = "import * as zod from 'zod'; let alias = zod; probe(alias)";
+
+    expect(probesModule(code, [])).toBe(false);
+    expect(probesModule(code, [], { mutable: true })).toBe(true);
+  });
+});
+
+describe('readTypeModulePath', () => {
+  const readReturnTypePath = (code: string) => {
+    const { sourceCode, node } = locate(code, 'Probed');
+    const declaration = node.parent;
+    if (
+      declaration?.type !== 'TSTypeAliasDeclaration' ||
+      declaration.typeAnnotation.type !== 'TSTypeReference'
+    ) {
+      throw new Error('前提条件: type Probed = 型参照 があるはず');
+    }
+    return readTypeModulePath(declaration.typeAnnotation.typeName, sourceCode);
+  };
+
+  it.each([
+    ["import { Result } from 'neverthrow'; type Probed = Result;"],
+    ["import type { Result as R } from 'neverthrow'; type Probed = R<A, B>;"],
+    ["import { type Result } from 'neverthrow'; type Probed = Result;"],
+    ["import type * as nt from 'neverthrow'; type Probed = nt.Result;"],
+    ["import nt from 'neverthrow'; type Probed = nt.Result;"],
+  ])('%s は neverthrow の Result と判定する', (code) => {
+    expect(readReturnTypePath(code)).toEqual({ source: 'neverthrow', path: ['Result'] });
+  });
+
+  it('入れ子の修飾名は順にすべて返す', () => {
+    expect(
+      readReturnTypePath("import * as nt from 'neverthrow'; type Probed = nt.Inner.Result;"),
+    ).toEqual({ source: 'neverthrow', path: ['Inner', 'Result'] });
+  });
+
+  it.each([
+    ['type Probed = Result;'],
+    ['type Result = string; type Probed = Result;'],
+    ["import { Result } from 'neverthrow'; const run = <Result,>() => { type Probed = Result; };"],
+    ['declare namespace nt { type Result = string } type Probed = nt.Result;'],
+  ])('%s は import した型ではない', (code) => {
+    expect(readReturnTypePath(code)).toBeNull();
   });
 });
 
