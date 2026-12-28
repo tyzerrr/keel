@@ -22,13 +22,6 @@ import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
   AT_SIGN_PATTERN,
   type QaCoverageWaiver,
-  type QaNoteContext,
-  QaNoteContextSchema,
-  type QaNoteFence,
-  QaNoteFenceSchema,
-  type QaNoteHtmlBlock,
-  type QaNoteIndent,
-  QaNoteIndentSchema,
   type QaNoteText,
   QaNoteTextSchema,
   type QaReportErrorCode,
@@ -120,34 +113,6 @@ const WAIVER_HEADING_PATTERN = /^### 未実施:(.*)$/;
 const TRIAGE_VERDICT_PATTERN = /^- 判定案:(.*)$/;
 
 const PIPE_PATTERN = /\\*\|/g;
-
-const BLANK_LINE_PATTERN = /^[ \t]*$/;
-
-const FENCE_START_PATTERN = /^[ \t]*(`{3,}(?=[^`]*$)|~{3,})/;
-
-const FENCE_END_PATTERN = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
-
-const MAX_FENCE_INDENT = 3;
-
-const LIST_ITEM_PATTERN = /^ {0,3}(?:[-*+]|1[.)]) {1,4}(?=\S)/;
-
-const HTML_START_PATTERN =
-  /^[\s>*+\-\d.)]*<(?:(!--)|(!\[CDATA\[)|(\?)|((?:pre|script|style|textarea)(?:[\s>]|$))|[a-z/!])/i;
-
-const HTML_END_PATTERNS = {
-  until_blank_line: BLANK_LINE_PATTERN,
-  comment: /-->/,
-  cdata: /\]\]>/,
-  instruction: /\?>/,
-  raw_text: /<\/(?:pre|script|style|textarea)>/i,
-} as const satisfies Record<QaNoteHtmlBlock, RegExp>;
-
-const INITIAL_NOTE_CONTEXT = QaNoteContextSchema.parse({
-  fence: null,
-  htmlBlock: null,
-  listItemIndent: null,
-  isAfterBlankLine: false,
-});
 
 const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
   code,
@@ -244,7 +209,7 @@ const isWaiverSection = (lines: readonly string[]): boolean =>
   WAIVER_HEADING_PATTERN.test(lines[0] ?? '');
 
 export const parseQaTriageNotes = (markdown: string): Result<QaTriageNotes, QaReportIssue> => {
-  const lines = markdown.split(/\r?\n/);
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
   const starts = lines.flatMap((line, index) => (TRIAGE_HEADING_PATTERN.test(line) ? [index] : []));
   const sections = starts.map((start, index) => lines.slice(start, starts[index + 1]));
   return Result.combine(
@@ -345,125 +310,13 @@ const escapeDelimiter = (token: string): string => (token.length % 2 === 1 ? `\\
 const renderPlainText = (text: string, localPaths: QaLocalPaths): string =>
   joinLines(redactLocalPaths(text, localPaths));
 
-const newNoteFence = (marker: string, indent: number): QaNoteFence =>
-  QaNoteFenceSchema.parse({ marker, indent });
-
-const newNoteIndent = (prefix: string): QaNoteIndent => QaNoteIndentSchema.parse(prefix.length);
-
-const measureIndent = (line: string): number =>
-  [...(/^[ \t]*/.exec(line)?.[0] ?? '')].reduce(
-    (width, character) => (character === '\t' ? width + 4 - (width % 4) : width + 1),
-    0,
-  );
-
-const readFenceStart = (line: string, context: QaNoteContext): QaNoteFence | null => {
-  const { htmlBlock, listItemIndent, isAfterBlankLine } = context;
-  const marker = FENCE_START_PATTERN.exec(line)?.[1];
-  const indent = measureIndent(line);
-  const isInsideListItem =
-    listItemIndent !== null &&
-    indent >= listItemIndent &&
-    indent <= listItemIndent + MAX_FENCE_INDENT;
-  const canStart = indent <= MAX_FENCE_INDENT || isAfterBlankLine || isInsideListItem;
-  return marker === undefined || htmlBlock !== null || !canStart
-    ? null
-    : newNoteFence(marker, indent);
-};
-
-const isFenceEnd = (line: string, fence: QaNoteFence): boolean =>
-  (FENCE_END_PATTERN.exec(line)?.[1] ?? '').startsWith(fence.marker) &&
-  measureIndent(line) <= fence.indent + MAX_FENCE_INDENT;
-
-const renderFenceEnd = (fence: QaNoteFence, marker: string = fence.marker): string =>
-  `${' '.repeat(fence.indent)}${marker}`;
-
-const readHtmlBlockStart = (line: string): QaNoteHtmlBlock | null => {
-  const match = HTML_START_PATTERN.exec(line);
-  if (match === null) {
-    return null;
-  }
-  const [, comment, cdata, instruction, rawText] = match;
-  const block =
-    comment !== undefined
-      ? 'comment'
-      : cdata !== undefined
-        ? 'cdata'
-        : instruction !== undefined
-          ? 'instruction'
-          : rawText !== undefined
-            ? 'raw_text'
-            : 'until_blank_line';
-  return HTML_END_PATTERNS[block].test(line) ? 'until_blank_line' : block;
-};
-
-const readHtmlBlock = (line: string, current: QaNoteHtmlBlock | null): QaNoteHtmlBlock | null => {
-  if (current === null || current === 'until_blank_line') {
-    return BLANK_LINE_PATTERN.test(line) ? null : (readHtmlBlockStart(line) ?? current);
-  }
-  return HTML_END_PATTERNS[current].test(line) ? 'until_blank_line' : current;
-};
-
-const readListItemIndent = (
-  line: string,
-  current: QaNoteContext['listItemIndent'],
-): QaNoteContext['listItemIndent'] => {
-  const item = LIST_ITEM_PATTERN.exec(line)?.[0];
-  if (item !== undefined) {
-    return newNoteIndent(item);
-  }
-  const continues = BLANK_LINE_PATTERN.test(line) || measureIndent(line) >= (current ?? 0);
-  return continues ? current : null;
-};
-
-const renderNoteLine = (
-  line: string,
-  context: QaNoteContext,
-): { readonly lines: readonly string[]; readonly context: QaNoteContext } => {
-  const { fence } = context;
-  const isBlank = BLANK_LINE_PATTERN.test(line);
-  if (fence === null) {
-    const started = readFenceStart(line, context);
-    if (started !== null) {
-      return { lines: [line], context: { ...context, fence: started } };
-    }
-    const htmlBlock = readHtmlBlock(line, context.htmlBlock);
-    return {
-      lines: [line],
-      context: {
-        fence: null,
-        htmlBlock,
-        listItemIndent: readListItemIndent(line, context.listItemIndent),
-        isAfterBlankLine: isBlank,
-      },
-    };
-  }
-  const closed = { ...context, fence: null, isAfterBlankLine: false };
-  if (isFenceEnd(line, fence)) {
-    return { lines: [renderFenceEnd(fence, line.trim())], context: closed };
-  }
-  if (isBlank || measureIndent(line) >= fence.indent) {
-    return { lines: [line], context };
-  }
-  const next = renderNoteLine(line, closed);
-  return { ...next, lines: [renderFenceEnd(fence), ...next.lines] };
-};
-
-const renderNoteText = (text: string): QaNoteText => {
-  const { context, lines } = text.split(/\r\n?|\n/).reduce<{
-    readonly context: QaNoteContext;
-    readonly lines: readonly string[];
-  }>(
-    (state, line) => {
-      const next = renderNoteLine(line, state.context);
-      return { context: next.context, lines: [...state.lines, ...next.lines] };
-    },
-    { context: INITIAL_NOTE_CONTEXT, lines: [] },
-  );
-  return newNoteText([
-    ...lines,
-    ...(context.fence === null ? [] : [renderFenceEnd(context.fence)]),
-  ]);
-};
+const renderQuote = (text: QaNoteText, localPaths: QaLocalPaths): readonly string[] =>
+  text.length === 0
+    ? []
+    : redactLocalPaths(text, localPaths)
+        .replaceAll('<', '＜')
+        .split('\n')
+        .map((line) => (line.length === 0 ? '>' : `> ${line}`));
 
 const longestBacktickRun = (text: string): number =>
   Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
@@ -685,7 +538,10 @@ const joinBlocks = (blocks: readonly (readonly string[])[]): readonly string[] =
     .filter((block) => block.length > 0)
     .flatMap((block, index) => (index === 0 ? block : ['', ...block]));
 
-const renderWaivers = (waivers: readonly QaCoverageWaiver[]): readonly string[] =>
+const renderWaivers = (
+  waivers: readonly QaCoverageWaiver[],
+  localPaths: QaLocalPaths,
+): readonly string[] =>
   waivers.length === 0
     ? []
     : renderDetails(
@@ -693,7 +549,7 @@ const renderWaivers = (waivers: readonly QaCoverageWaiver[]): readonly string[] 
         joinBlocks(
           waivers.flatMap((waiver) => [
             [`**${renderCodeSpan(waiver.obligationId)}** — ${waiver.verdict}`],
-            waiver.body.length === 0 ? [] : [waiver.body],
+            renderQuote(waiver.body, localPaths),
           ]),
         ),
       );
@@ -729,6 +585,7 @@ const renderUntested = (params: {
             const waiver = waivers.get(obligation.id);
             return waiver === undefined ? [] : [waiver];
           }),
+          localPaths,
         )
       : [],
   ]);
@@ -854,6 +711,7 @@ const renderFailure = (params: {
     ...(trace === null ? [] : [`trace ${renderCodeSpan(trace)}`]),
     ...screenshots.map((screenshot) => `screenshot ${renderCodeSpan(screenshot)}`),
   ];
+  const body = entry === undefined ? [] : renderQuote(entry.body, localPaths);
   const message = truncateText(failure.message, params.maxMessageLength);
   const fence = '`'.repeat(Math.max(3, longestBacktickRun(message) + 1));
   return [
@@ -866,7 +724,7 @@ const renderFailure = (params: {
       : [
           `- 期待挙動: ${expectations.map((text) => renderPlainText(text, localPaths)).join(' / ')}`,
         ]),
-    ...(entry === undefined || entry.body.length === 0 ? [] : [entry.body]),
+    ...(body.length === 0 ? [] : ['', ...body, '']),
     `- 再現コマンド: ${renderCodeSpan(failure.reproduce)}`,
     ...(evidence.length === 0 ? [] : [`- 証跡: ${evidence.join(' / ')}`]),
     `- fingerprint: ${renderCodeSpan(failure.fingerprint)}`,
@@ -1000,16 +858,6 @@ const redactFailureMessages = (report: QaRunReport, localPaths: QaLocalPaths): Q
   },
 });
 
-const renderNotes = (notes: QaTriageNotes, localPaths: QaLocalPaths): QaTriageNotes => {
-  const renderText = (text: QaNoteText): QaNoteText =>
-    renderNoteText(redactLocalPaths(text, localPaths));
-  return {
-    preface: renderText(notes.preface),
-    entries: notes.entries.map((entry) => ({ ...entry, body: renderText(entry.body) })),
-    waivers: notes.waivers.map((waiver) => ({ ...waiver, body: renderText(waiver.body) })),
-  };
-};
-
 const renderWithLimits = (params: {
   readonly report: QaRunReport;
   readonly notes: QaTriageNotes | null;
@@ -1022,6 +870,7 @@ const renderWithLimits = (params: {
   const { cases, failures, titleWarnings } = report.tests;
   const testedSha = report.git.sha ?? 'unknown';
   const { qaSha } = report.guard;
+  const preface = notes === null ? [] : renderQuote(notes.preface, localPaths);
   const omissions = [...describeOmissions(report, limits), ...params.extraOmissions];
   const entries = new Map<string, QaTriageEntry>(
     notes?.entries.map((entry) => [entry.testId, entry]),
@@ -1055,7 +904,7 @@ const renderWithLimits = (params: {
     renderTitleWarnings(titleWarnings, localPaths),
     renderCases({ cases, maxCases: limits.maxCases, localPaths }),
     limits.showPhases ? renderPhases(report.phases, localPaths) : [],
-    notes === null || notes.preface.length === 0 ? [] : ['### QA Agent 所見', '', notes.preface],
+    preface.length === 0 ? [] : ['### QA Agent 所見', '', ...preface],
     qaSha === null
       ? []
       : [
@@ -1081,8 +930,7 @@ export const renderQaReportMarkdown = (params: {
   readonly target: QaReportTarget | null;
   readonly localPaths: QaLocalPaths;
 }): QaReportMarkdown => {
-  const { target, localPaths } = params;
-  const notes = params.notes === null ? null : renderNotes(params.notes, localPaths);
+  const { notes, target, localPaths } = params;
   const report = redactFailureMessages(params.report, localPaths);
   const renderFinal = (limits: QaReportLimits, extraOmissions: readonly string[] = []): string =>
     redactLocalPaths(

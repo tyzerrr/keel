@@ -8,6 +8,7 @@ import {
   renderQaReportMarkdown,
 } from './qa-report.ts';
 import {
+  QaNoteTextSchema,
   type QaReportMarkdown,
   QaReportMarkdownSchema,
   type QaReportTarget,
@@ -268,6 +269,18 @@ describe('parseQaTriageNotes', () => {
     expect(
       parseQaTriageNotes('所見\r\n\r\n### QA-a-H01\r\n- 判定案: ENV\r\n- 実際: 停止\r\n'),
     ).toEqual(parseQaTriageNotes('所見\n\n### QA-a-H01\n- 判定案: ENV\n- 実際: 停止\n'));
+  });
+
+  it('CR だけの改行でも、見出しと判定案と未実施の申告を LF と同じに読む', () => {
+    const lines = ['所見', '', '### QA-a-H01', '- 判定案: ENV', '- 実際: 停止', '### 未実施: x'];
+    const markdown = [...lines, '- 判定案: ESCALATE'].join('\n');
+
+    expect(parseQaTriageNotes(markdown.replaceAll('\n', '\r'))._unsafeUnwrap()).toEqual(
+      parseQaTriageNotes(markdown)._unsafeUnwrap(),
+    );
+    expect(parseQaTriageNotes('### QA-a-H01\r- 判定案: X')._unsafeUnwrapErr().code).toBe(
+      'triage_invalid',
+    );
   });
 
   it('見出しが無ければ全体を前文として扱う', () => {
@@ -726,7 +739,7 @@ describe('renderQaReportMarkdown の権限マトリクスの網羅', () => {
         '',
         '**`role_allow:DELETE /api/clients/{id}:accounting`** — ASSUMPTION_MISSING',
         '',
-        '- 理由: 削除の可否が決まっていない。',
+        '> - 理由: 削除の可否が決まっていない。',
         '',
         '**`unauthenticated:DELETE /api/clients/{id}`** — ESCALATE',
         '',
@@ -883,8 +896,10 @@ describe('renderQaReportMarkdown の失敗', () => {
         '- 判定案: **BUG**',
         '- oracle: `B2B:error-order-401-403-400-404`',
         '- 期待挙動: viewer は取引先を登録できない',
-        '- 期待: 403',
-        '- 実際: 201 が返った',
+        '',
+        '> - 期待: 403',
+        '> - 実際: 201 が返った',
+        '',
         `- 再現コマンド: \`keel qa run --spec ${SPEC}:42\``,
         '- 証跡: trace `out/trace.zip` / screenshot `out/1.png` / screenshot `out/2.png`',
         '- fingerprint: `sha1:0123456789ab`',
@@ -1074,9 +1089,9 @@ describe('renderQaReportMarkdown の一覧', () => {
         '',
         '### QA Agent 所見',
         '',
-        '所見の 1 行目',
-        '',
-        '- 箇条書き | そのまま',
+        '> 所見の 1 行目',
+        '>',
+        '> - 箇条書き | そのまま',
         '',
         '### 再現',
         '',
@@ -1164,7 +1179,7 @@ describe('renderQaReportMarkdown のメンションの無効化', () => {
   ])('%s は、notes では全角の ＠ にし、どの欄に入れても残さない', (text) => {
     expect(QaReportMarkdownSchema.safeParse(text).success).toBe(false);
     expect(render(newReport(), newNotes({ preface: `所見 ${text} さん` }))).toContain(
-      '\n所見 ＠octocat さん\n',
+      '\n> 所見 ＠octocat さん\n',
     );
     expect(renderHostile(text)).toContain('＠octocat');
     expect(renderUnavailable(text)).toContain('octocat');
@@ -1174,7 +1189,7 @@ describe('renderQaReportMarkdown のメンションの無効化', () => {
     '@ を表さない %s は変えない',
     (text) => {
       expect(QaReportMarkdownSchema.safeParse(text).success).toBe(true);
-      expect(render(newReport(), newNotes({ preface: text }))).toContain(`\n${text}\n`);
+      expect(render(newReport(), newNotes({ preface: text }))).toContain(`\n> ${text}\n`);
     },
   );
 
@@ -1195,19 +1210,74 @@ describe('renderQaReportMarkdown のメンションの無効化', () => {
   });
 });
 
-describe('renderQaReportMarkdown の notes のフェンス', () => {
-  it('notes の閉じ忘れたフェンスは閉じ、後続の描画を巻き込まない', () => {
-    const markdown = render(newReport(), newNotes({ preface: '~~~~\n@a' }));
+describe('renderQaReportMarkdown の notes の引用', () => {
+  const LINES = [
+    '```ts',
+    'const x = <T>() => 1;',
+    '',
+    '<!-- 閉じていない',
+    '~~~',
+    '<details><summary>x</summary>',
+    '    @octocat',
+    '- | ` |',
+  ];
+  const QUOTED = [
+    '> ```ts',
+    '> const x = ＜T>() => 1;',
+    '>',
+    '> ＜!-- 閉じていない',
+    '> ~~~',
+    '> ＜details>＜summary>x＜/summary>',
+    '>     ＠octocat',
+    '> - | ` |',
+  ];
 
-    expect(markdown).toContain('\n~~~~\n＠a\n~~~~\n\n### 再現\n');
+  it('前文・判定案の本文・申告の本文を、すべての行に > を付け、前後に空行を置いて載せる', () => {
+    const body = LINES.join('\n');
+    const markdown = render(
+      newReport({
+        cases: [FAILED_CASE],
+        failures: [newFailure()],
+        coverage: { ...COVERED, total: 2, untested: [DENY_VIEWER] },
+      }),
+      newNotes({
+        preface: body,
+        entries: [{ testId: 'QA-clients.list-R03', verdict: 'BUG', body }],
+        waivers: [{ obligationId: DENY_VIEWER.id, verdict: 'ESCALATE', body }],
+      }),
+    );
+
+    expect(markdown).toContain(['### QA Agent 所見', '', ...QUOTED, '', '### 再現'].join('\n'));
+    expect(markdown).toContain(
+      ['- 期待挙動: viewer は取引先を登録できない', '', ...QUOTED, '', '- 再現コマンド: '].join(
+        '\n',
+      ),
+    );
+    expect(markdown).toContain(['— ESCALATE', '', ...QUOTED, '', '</details>'].join('\n'));
   });
 
-  it('notes のインデントされたフェンスは壊さない', () => {
-    const lines = ['- 例:', '', '    ```', '    const x = 1;', '    ```'];
-
-    expect(render(newReport(), newNotes({ preface: lines.join('\n') }))).toContain(
-      lines.join('\n'),
+  it('空の本文は、引用の記号も出さない', () => {
+    const markdown = render(
+      newReport({
+        cases: [FAILED_CASE],
+        failures: [newFailure()],
+        coverage: { ...COVERED, total: 2, untested: [DENY_VIEWER] },
+      }),
+      newNotes({
+        entries: [{ testId: 'QA-clients.list-R03', verdict: 'BUG', body: '' }],
+        waivers: [{ obligationId: DENY_VIEWER.id, verdict: 'ESCALATE', body: '' }],
+      }),
     );
+
+    expect(markdown).not.toMatch(/^>/m);
+    expect(markdown).not.toContain('### QA Agent 所見');
+    expect(markdown).toContain('— ESCALATE\n\n</details>');
+  });
+
+  it('改行に CR を含む文字列は、notes の本文の型にできない', () => {
+    expect(QaNoteTextSchema.safeParse('a\r# b').success).toBe(false);
+    expect(QaNoteTextSchema.safeParse('a\r\nb').success).toBe(false);
+    expect(QaNoteTextSchema.safeParse('a\nb').success).toBe(true);
   });
 });
 
@@ -1324,7 +1394,7 @@ describe('renderQaReportMarkdown の文字数上限', () => {
       }),
     );
   const noticeOf = (markdown: string): string | undefined =>
-    markdown.split('\n').find((line) => line.startsWith('> '));
+    markdown.split('\n').find((line) => line.startsWith('> 60,000 文字'));
   const caseRowsOf = (markdown: string): number =>
     markdown.split('\n').filter((line) => line.startsWith('| QA-clients.list-H01 |')).length;
 
