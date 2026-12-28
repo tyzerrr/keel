@@ -24,9 +24,10 @@
 ```text
 あなたは独立 QA ワーカーである。実装の会話や意図は一切知らない状態で、対象 PR の head をブラインド検証する。
 
-最初に .claude/skills/keel-qa/SKILL.md と .claude/skills/keel-qa/qa-templates.md を読み、Step 0〜8 とブラインド規則を厳守して実行せよ。
+最初に <スキルの場所>/SKILL.md と <スキルの場所>/qa-templates.md を読み、Step 0〜8 とブラインド規則を厳守して実行せよ。
 
 ## 入力
+- スキルの場所: <keel-qa スキルのディレクトリの絶対パス（keel のチェックアウト内。案件リポジトリへ未追跡のままコピーしない）>
 - リポジトリ: <owner>/<repo>
 - 作業ディレクトリ（QA レーン）: <QA 用 worktree の絶対パス（チェックアウト済み・クリーン）>
 - QA ブランチ: <qa/feature-name など>
@@ -55,7 +56,7 @@
 
 ## 2. 計画表の形式と記入例（Step 1）
 
-ファイルは作成せず、作業メモとして以下の 4 列で整理する。1 つの `featureId` あたり 1 回の執筆は **15 ケースまで**（`coverage.untested` に指定外の `featureId` の API が含まれる場合は、その `featureId` ごとに分けて計画する）。
+ファイルは作成せず、作業メモとして以下の 4 列で整理する。1 つの `featureId` あたり 1 回の執筆は **15 ケースまで**とする（`coverage.untested` に指定外の `featureId` の API が含まれる場合はその `featureId` ごとに分けて計画し、1 つの `featureId` で 15 ケースを超える分は Step 3 の実行を挟んで次の回に分けて書く）。
 
 ### 記入例（`keel-poc` の `clients.list`）
 
@@ -275,7 +276,7 @@ test('[QA-clients.list-C02][B2B:idempotency] 同じ Idempotency-Key と同じ本
 
 記述ルール:
 
-- 最初の `### ` 見出しより前の文章は、PR コメントの `### QA Agent 所見` セクションにそのまま出力される。総評・QA スイート PR 番号・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と Feature Map 宣言の食い違い（対応するテストが合格しているのに `coverage.mismatched` に出た項目）・Step 0 の既存失敗（あれば）を簡潔に書く。
+- 最初の `### ` 見出しより前の文章は、PR コメントの `### QA Agent 所見` セクションにそのまま出力される。総評・QA スイート PR 番号（オーケストレーター投稿指定時は `未作成`）・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と Feature Map 宣言の食い違い（対応するテストが合格しているのに `coverage.mismatched` に出た項目）・Step 0 の既存失敗（あれば）を簡潔に書く。
 - **失敗の判定案**: 失敗がある場合は、`tests.failedIds` の**全件**に対して `### <testId>` 見出しを 1 つずつ書く。失敗していない `testId` を書くと `triage_unknown_test`、同じ `testId` を 2 回書くと `triage_duplicate`、失敗が漏れると投稿時に `triage_missing`（いずれも終了コード `2`）になる。失敗が 0 件のときは `### <testId>` 見出しを 1 つも書かない。
   - 各 `### <testId>` 節には `- 判定案: <BUG|ASSUMPTION_MISSING|ESCALATE|ENV>` の行が 1 行必須（語彙外や欠落は `triage_invalid`）。
     - `BUG`: 仕様の正本（`SPEC`）または B2B 既定（`B2B`）に反する実装の誤り
@@ -391,19 +392,19 @@ QA ワーカーがオーケストレーターへ返す最終報告の固定フ�
 
 ```text
 対象: <owner>/<repo> PR #<対象PR番号>（head: <対象PRのheadRefName>, headRefOid: <40桁SHA>, featureId: <対象featureId一覧>）
-基準実行（Step 0）: <exit 0（既存スイート合格） | exit 1/6（既存失敗・ガード違反: runId=<runId>, failedIds=<一覧>） | coverage unavailable 停止（reason=<reason>: <message>） | ENV 停止（理由）>
+基準実行（Step 0）: <exit 0（既存スイート合格） | exit 1（既存失敗: runId=<runId>, failedIds=<一覧>） | exit 6（e2e/qa/** 内の既存ガード違反: runId=<runId>, titleWarnings=<file:line:reason 一覧>） | exit 6 停止（e2e/qa/** 外のガード違反: runId=<runId>, 違反=<file:line:reason 一覧>） | coverage unavailable 停止（reason=<reason>: <message>） | ENV 停止（理由）>
 QA ブランチ: <QAブランチ名>
 開始コミット: <40桁SHA（初回は headRefOid と同じ値、改訂・追加時は指定された QA ブランチの head）>
 QA_SHA: <40桁SHA（Step 0 停止時は「未作成」）>
 QA スイート PR: <#<PR番号> <URL> | 未作成（オーケストレーター投稿指定 / Step 0 停止）>
 検証実行: runId=<runId> / exitCode=<0|1|2|3|4|5|6|130>（<category>） / listed=<n> executed=<n> passed=<n> failed=<n> skipped=<n>
 権限マトリクス網羅: <必須=<total> / 宣言どおり=<covered> / 不一致=<mismatched> / 未実施=<untested>（未実施の申告=<n>） / 読めない観測=<n> | unavailable（reason=<reason>）>
-判定: <passed | passed_with_pending | failed | guard_violation | not_run>
+判定: <passed | passed_with_pending | failed | guard_violation | not_run>（keel qa report --notes .keel/qa-notes.md --json の verdict を転記。Step 0 停止時は guard_violation または not_run）
 失敗ごとの判定案:
 - <testId>: <BUG | ASSUMPTION_MISSING | ESCALATE | ENV> — <1行要約>
 （失敗 0 件なら「なし」）
 人間承認待ちの Assumption（`@pending`）: <A3, A5 など | なし>
-QA コメント URL: <<URL> | 未投稿（オーケストレーター投稿指定: notes=.keel/qa-notes.md / 理由）>
+QA コメント URL: <<URL> | 未投稿（オーケストレーター投稿指定: notes=.keel/qa-notes.md, report --json exit 0 確認済み / 停止理由）>
 QA 側の修正履歴:
 - <testId またはファイル>: <何をなぜ直したかの1行記録>
 （なければ「なし」）

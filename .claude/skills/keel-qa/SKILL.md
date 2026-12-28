@@ -37,6 +37,7 @@ description: >-
 6. **Assumptions**: 実装側が記録した仮決定 `A<n>` の一覧（無ければ `なし`）。
 7. **対象の `featureId`**: 主に検証する `featureId`（複数可）。機能テスト（`H`・`V`・`B`・`S`・`C`・`G`）は指定された `featureId` だけを扱う（ただし権限マトリクスの網羅はアプリ全体が不変条件のため、`coverage.untested` に残る未実施は指定外の `featureId` の API も含めて扱う）。
 8. **投稿の扱い**: `QA ワーカーが投稿まで行う`（既定）または `凍結と検証実行まで行って返却し、投稿はオーケストレーターが行う`。
+9. **スキルの場所**: `keel-qa` スキルのディレクトリの絶対パス（`keel` のチェックアウト内。案件リポジトリへ未追跡のままコピーしない）。オーケストレーターが確定値で渡す。
 
 ## 2. ブラインド規則（情報境界）
 
@@ -70,11 +71,11 @@ description: >-
 3. 既存スイートの基準実行 `pnpm qa:json`（= `keel qa run --json`）を 1 回行い、終了コードと `coverage` を読む。
    - 終了コード `3`・`4`・`5`: 環境またはアプリ起動の問題。最大 2 回まで再試行し、解消しなければ何も書かずに返却する。
    - `coverage.status === "unavailable"`: 網羅を判定できない状態では合格を投稿できないため、何も書かずに `coverage.reason`（`tests_not_run` / `featuremap_unavailable`）と `coverage.message` を返却に書いて止まる。
-   - `coverage.status === "evaluated"`: `coverage.untested`（「まだ誰も試していない権限マトリクスの必須ケース」の一覧）を作業リストとして控え、`coverage.mismatched` も確認する。終了コード `0` ならそのまま Step 1 へ進み、終了コード `1`・`6` なら「対象コミット時点で既存の回帰テスト失敗またはガード違反がある」事実として `runId` と `tests.failedIds`（終了コード `6` は `error`・`guard`・`tests.titleWarnings` も）を記録して Step 1 へ進む（最終報告と notes 前文に含める）。
+   - `coverage.status === "evaluated"`: `coverage.untested`（「まだ誰も試していない権限マトリクスの必須ケース」の一覧）を作業リストとして控え、`coverage.mismatched` も確認する。終了コード `0` ならそのまま Step 1 へ進み、終了コード `1` なら「対象コミット時点で既存の回帰テスト失敗がある」事実として `runId` と `tests.failedIds` を記録して Step 1 へ進む（最終報告と notes 前文に含める）。終了コード `6` のときは `tests.titleWarnings[].file`（`titleWarnings` が空の違反では `tests.cases` の `file` と `guard`）を見て分ける。`e2e/qa/**` の外に違反がある場合は、QA ワーカーには直せず以後の実行もすべて `6` になるため、何も書かずに違反の一覧（`file`・`line`・`reason`、または `guard` と `error.message`）を返却して止まる。違反が `e2e/qa/**` の中だけなら、Step 2 で直す対象として `runId`・`error`・`guard`・`tests.titleWarnings` を記録して Step 1 へ進む（最終報告と notes 前文に含める）。
 
 ### Step 1 — 計画
 
-ファイルは作らない。作業メモとして `ID | 期待挙動 | oracle | 操作者（tenant / role）` の表を作る（例は `qa-templates.md` §2）。**1 つの `featureId` につき 1 回の執筆は 15 ケースまで**とする。
+ファイルは作らない。作業メモとして `ID | 期待挙動 | oracle | 操作者（tenant / role）` の表を作る（例は `qa-templates.md` §2）。**1 つの `featureId` につき 1 回の執筆は 15 ケースまで**とする（`coverage.untested` の必須ケースや仕様項目が多く 15 ケースを超える場合は、まず 15 ケースまでを Step 2 で書いて Step 3 の実行を挟み、残りは次の回に分けて同じファイルへ追記する。上限を理由に `coverage.untested` を未実施のまま残さない）。
 
 1. **`R`（権限）・`T`（テナント越え）と権限マトリクスの網羅**:
    - Step 0 の `coverage.untested` をそのまま作業リストにする。スイート全体でアプリ全体の権限マトリクスを網羅することが投稿の不変条件であるため、**対象の `featureId` 以外の API の未実施も作業リストに入れ、その API が属する `featureId`（`untested[].featureIds`、空なら `apiFeature`）のテストとして書く**。あわせて対象 `featureId` の画面ルート × 各ロール（`R`）も計画に含める。
@@ -108,14 +109,14 @@ description: >-
 `e2e/qa/<featureId>.qa.spec.ts` に書く（1 `featureId` = 1 ファイル。雛形は `qa-templates.md` §3）。複数 `featureId` がある場合は **1 ファイルずつ**書き、Lint・型チェック・Step 3 の実行で確かめてから次のファイルへ進む。
 
 - **import**: `test`・`expect`・`parseQaScenario`・`parseQaSession`・`parseQaApiPath` は `../fixtures` から import する（`@playwright/test` の直接 import は Lint が禁止）。
-- **タイトル**: `[QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動`。1 テスト 1 ID でスイート全体の重複を禁止する（重複は `duplicate_test_id` でガード違反になる）。`<CAT>` は `H|V|B|R|T|S|C|G`、`<nn>` はカテゴリごとの 2 桁連番（`01`〜）。`[<oracle>]` の内側に `]` や `@pending:A<n>` を入れない（`malformed_title` / `invalid_oracle` でガード違反になるため）。
+- **タイトル**: `[QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動`。1 テスト 1 ID でスイート全体の重複を禁止する（ID の重複は `duplicate_test_id` でガード違反になり、同じファイルの中でタイトル全体が同じ場合は `LIST` で失敗し、終了コード `3` になる）。`<CAT>` は `H|V|B|R|T|S|C|G`、`<nn>` はカテゴリごとの 2 桁連番（`01`〜）。`[<oracle>]` の内側に `]` や `@pending:A<n>` を入れない（`malformed_title` / `invalid_oracle` でガード違反になるため）。
 - **独立性と事前確認**:
   - 各テストは `qa.resetAndSeed(...)` から始め、他テストの結果に依存しない。
   - `R`・`T` は、**先に許可される側で同じ具体パスの成功（`2xx`）を確かめてから**拒否側を試す（未実装ルートや ID 誤りの偽エラーを防ぎ、`cross_tenant` の「他テナントの証拠」を満たすため）。
   - 攻撃対象のデータはシードの固定データに依存せず、テスト内で `qa.apiRequest` を使って作成する。
 - **期待する `4xx` の宣言と自動失格**:
   - 期待する `4xx` は操作前に `qa.expectResponse({ method, route, status, code, count })` で宣言する。`method`（`GET|POST|PATCH|PUT|DELETE`）、`route`（`/api` または `/api/...` の OpenAPI テンプレート。実 ID・クエリ・末尾 `/` は不可）、`status`（`400|401|403|404|409`）、`code`（`INVALID_ARGUMENT|FAILED_PRECONDITION|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|ALREADY_EXISTS|ABORTED`）、`count`（`{ exactly: <正整数> }` または `{ atLeast: 1 }`）はすべて**静的なリテラル**で直接書く。
-  - `count` の選び方: `{ exactly: <n> }` は、リクエストの回数をテスト自身が決めている場合（`qa.apiRequest` で自分が送る回数）にだけ使う。ページの操作で起きるリクエスト（画面の再取得を含む `GET` など）は、アプリの実装しだいで回数が変わるため `{ atLeast: 1 }` を使う（実例: 画面遷移で起きる `GET` の `404` を `{ exactly: 1 }` で宣言していたテストがレビューで指摘された）。宣言は、そのリクエストが起きる操作より前に書く。
+  - `count` の選び方: `{ exactly: <n> }` は、リクエストの回数をテスト自身が決めている場合（`qa.apiRequest` で自分が送る回数）にだけ使う。ページの操作で起きるリクエスト（画面の再取得を含む `GET` など）は、**その `4xx` が自分のテストの oracle から導ける場合に限り**、アプリの実装しだいで回数が変わるため `{ atLeast: 1 }` を使う（実例: 画面遷移で起きる `GET` の `404` を `{ exactly: 1 }` で宣言していたテストがレビューで指摘された）。oracle から導けないページ由来の `4xx`（画面の不要な再取得などアプリの不具合が疑われるもの）には宣言を足さず、失敗のまま残して Step 4 で判定案を書く。宣言は、そのリクエストが起きる操作より前に書く。
   - `console.error`、`pageerror`、`5xx`、未宣言の `4xx`、未使用の `expectResponse`、宣言回数を超える `4xx`、過度なリトライ、他テナントのカナリア／ID 漏洩や不正エラーボディ、ハーネス規約違反（`rule_violation`）は自動失格（`disqualified_*`）になる。
 - **セッション・時刻・UI 操作**:
   - ログインは `qa.loginAs(session)`、別テナント・別ロールの同時操作は `qa.newSession(session)`、未認証の API 呼び出しは `qa.apiRequest(method, path, { session: null })` を使う（`ResultAsync` を返すため結果を取り出して検証する）。
@@ -124,7 +125,8 @@ description: >-
   - 既知の限界（HTTP キャッシュ）: QA のブラウザコンテキストでは、キャッシュ応答による操作者判定の狂いを防ぐため HTTP キャッシュが無効になる。そのため、API の応答がブラウザにキャッシュされることで起きる不具合（テナントを切り替えて戻ると前の応答が見える、など）は、QA の実行では現れない。ブラウザバックやリロードのテスト（`C`）は、これまでどおり書ける。
   - 画面操作は `featuremap.json` の `testId`（および `@keel/ui` が付与する `<testId>.error`、`<tableId>.row` / `.summary` / `.prev-page` / `.next-page`、`<modalId>.close-btn`、`keel.toast.<success|error|info>`）を `page.getByTestId()` で使う。CSS セレクタでの要素探索やホスト・ポートのハードコードはしない。
 - **検索・絞り込みを使う検証**: 仕様（および Assumptions）に照合方法（部分一致・前方一致・対象の項目など）が書かれていないときは、それに頼る期待を書かない。未規定の照合方法に依存すると実装しだいで結果が変わるため、結果に出ることを確かめたい行は期待する値の**全文**で検索し、照合方法そのものは仕様の空白として報告する（実例: 名称を変更した取引先を、変更前後に共通する一部の文字列で検索して確かめていたテストがレビューで指摘された）。
-- **禁止（Lint と実行後ガードが落とす）**: `skip`・`only`・`fixme`・`fail`・`waitForTimeout`（および実時間／盲目的待機・`networkidle`）・`page.pause`・`{ force: true }`・`expect.soft`・`toBeTruthy` / `toBeFalsy`・`try-catch`・`page.route` / `context.route`・`browser.newContext`・条件分岐とその中の `expect`・`as` キャスト・`!`・コード内コメント・spec 内の `type` / `interface` 宣言。
+- **禁止（Lint と実行後ガードが落とす）**: `skip`・`only`・`fixme`・`fail`・`waitForTimeout`（および実時間／盲目的待機・`networkidle`）・`page.pause`・`{ force: true }`・`expect.soft`・`toBeTruthy` / `toBeFalsy`・`try-catch`・`page.route` / `context.route`・`browser.newContext`・条件分岐とその中の `expect`・`as` キャスト・`!`・コード内コメント。
+- **禁止（Lint では落ちないが、書かない）**: spec の中の `type` / `interface` の宣言。
 - **静的検証**: 執筆後に `pnpm lint` と `pnpm typecheck` を通す。
 
 ### Step 3 — 実行
@@ -136,7 +138,7 @@ description: >-
 | `0` | `ok` | 次の `featureId` または Step 5 へ進む（全体実行後は `coverage.untested` と `coverage.mismatched` も確認し、未実施の申告や所見が要れば Step 4 で記録する） |
 | `1` | `check_failed` | Step 4（判定）へ進む |
 | `2` | `usage_error` | オプションや設定の誤りを直して再実行する |
-| `3` | `infra_error` | 環境要因。最大 2 回まで再試行し、直らなければ `ENV` で返却する |
+| `3` | `infra_error` | `error.phase === "LIST"` のときは `error.message` と `error.logPath` を読む。`LIST` の失敗（同じファイルの中でタイトル全体が同じ、`--grep` / `--spec` に一致するテストが無い、spec の読み込み時の例外、`test.only` の消し忘れ）は QA 側の誤りなので、直して再実行する（`ENV` にしない。環境要因の再試行の回数にも数えない）。`error.phase !== "LIST"` のときは環境要因として最大 2 回まで再試行し、直らなければ `ENV` で返却する |
 | `4` | `app_setup_error` | スキーマ反映やビルド・起動の失敗。QA 側では直せないため `error.logPath` を添えて返却する |
 | `5` | `lock_unavailable` | 同一レーンで他の QA が実行中。完了を待って再試行する |
 | `6` | `guard_violation` | `error`・`guard`・`tests.titleWarnings` で原因を切り分ける。(1) `error.phase === "PREFLIGHT"`（`error.code`: `qa_sha_not_ancestor` / `protected_e2e_modified` / `protected_config_modified`）は改ざん・保護対象変更であり `guard.protectedDiff` を確認する。(2) `error.code === "post_run_guard_failed"`（`GUARD` フェーズ）はテスト実行後の違反で、同じ JSON の `tests`・`coverage` も読める。`tests.titleWarnings` が非空ならタイトル規約違反（`malformed_title` / `unknown_b2b_oracle` / `invalid_oracle` / `duplicate_test_id`）、空なら `guard`（`executedEqualsListed` / `skipped` / `allExpectedPassed`）と `error.message` を見て QA 側の違反を直し再実行する |
@@ -146,7 +148,7 @@ description: >-
 
 失敗と網羅結果を切り分け、`.keel/qa-notes.md`（git 管理外、`qa-templates.md` §4 の形式）に記録する。
 
-1. **QA 側のテスト誤りの修正**: `testId` やクエリパラメータの誤り、`expectResponse` の宣言漏れ、oracle に根拠のない期待、テスト間依存など QA 側の誤りであれば直して Step 3 を再実行する。直すたびに理由を 1 行で記録する（最終報告の「QA 側の修正履歴」）。
+1. **QA 側のテスト誤りの修正**: `testId` やクエリパラメータの誤り、`expectResponse` の宣言漏れ（**その `4xx` が自分のテストの oracle から導ける場合だけ**。導けない場合は宣言を足さず、失敗のまま残して 3 の判定案を書く。ページが自動で送ったリクエストの `4xx` は、画面の不要な再取得などアプリの不具合を先に疑う）、oracle に根拠のない期待、テスト間依存など QA 側の誤りであれば直して Step 3 を再実行する。直すたびに理由を 1 行で記録する（最終報告の「QA 側の修正履歴」）。
 2. **assert を弱めない**: 観測した挙動に期待値を合わせない。期待値を変えてよいのは、その期待が自分の oracle と矛盾していたときだけである（根拠を引用する）。たまに通るテストを通るまで再実行して合格にすることもしない。
 3. **失敗の判定案の記入**: 残った全失敗（`tests.failedIds`）に対し、`### <testId>` と `- 判定案: <BUG|ASSUMPTION_MISSING|ESCALATE|ENV>` を書く。失敗していない `testId`（`triage_unknown_test`）や重複見出し（`triage_duplicate`）は `keel qa report` が終了コード `2` で拒否するため書かない。
 4. **未実施の申告と `mismatched` の扱い**:
@@ -157,7 +159,7 @@ description: >-
 ### Step 5 — 凍結（`QA_SHA` の確定）
 
 ```bash
-GH_PAGER=cat PAGER=cat git --no-pager add e2e
+GH_PAGER=cat PAGER=cat git --no-pager add e2e/qa
 GH_PAGER=cat PAGER=cat git --no-pager commit -m "qa(<scope>): suite v<k>"
 GH_PAGER=cat PAGER=cat git --no-pager rev-parse HEAD
 ```
@@ -179,13 +181,13 @@ pnpm exec keel qa run --json --qa-sha <QA_SHA>
 
 ### Step 7 — 報告と投稿
 
-投稿をオーケストレーターが行う指定の場合は、`.keel/qa-notes.md` を整えたうえで以下 1〜3 を飛ばして Step 8 へ進む。
+投稿をオーケストレーターが行う指定の場合は、下の 1（QA スイート PR の作成）と、3 の `--post-pr` 付きの実行だけを飛ばす。2 で `.keel/qa-notes.md` を仕上げ（QA スイートの PR 番号は `未作成` と書く）、3 のプレビュー（`pnpm exec keel qa report --notes .keel/qa-notes.md --json`）が終了コード `0` になることを確かめ、その `verdict` を Step 8 の「判定」に書いて Step 8 へ進む。
 
 1. **QA スイート PR の作成**: QA ブランチを push し、**対象 PR の head ブランチを `--base`** にして PR を作る（1 PR は 5 ファイル以内。タイトルは `test(e2e): <featureId> の独立 QA スイート v<k>`、本文は `qa-templates.md` §5）。
-2. **notes の仕上げ**: `.keel/qa-notes.md` の前文（最初の `### ` より前）に、総評・QA スイート PR 番号・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と宣言の食い違い（テスト合格かつ `mismatched` があれば）を書く。
-3. **プレビューと投稿**: コメントの Markdown（網羅の状況や、投稿時の検証コミットと PR head の差の明示を含む）は CLI が決定的に描画する（直近以外の実行は `--run <Step 6 の runId>` を添える）。合格でも、`@pending:A<n>` がある場合・未実施の申告がある合格・`coverage` が `unavailable`（`権限マトリクス判定不能`）の場合・`coverage.total === 0`（`権限マトリクス必須 0 件`：Feature Map から必須ケースを 1 件も導出できなかった）の場合・`coverage.unreadable` が非空（`観測を読めないテスト N 件`）の場合、判定 `verdict` は `passed_with_pending` になる（`total === 0` だけでは投稿は止まらない）。
+2. **notes の仕上げ**: `.keel/qa-notes.md` の前文（最初の `### ` より前）に、総評・QA スイート PR 番号（オーケストレーター投稿指定時は `未作成`）・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と宣言の食い違い（テスト合格かつ `mismatched` があれば）を書く。
+3. **プレビューと投稿**: コメントの Markdown（網羅の状況や、投稿時の検証コミットと PR head の差の明示を含む）は CLI が決定的に描画する（直近以外の実行は `--run <Step 6 の runId>` を添える）。まず 1 行目のプレビューを実行して終了コード `0` を確かめ、出力 JSON の `verdict` を Step 8 の「判定」に転記する（QA ワーカーが投稿まで行う指定のときだけ続けて 2 行目の `--post-pr` 付きを実行する）。合格でも、`@pending:A<n>` がある場合・未実施の申告がある合格・`coverage` が `unavailable`（`権限マトリクス判定不能`）の場合・`coverage.total === 0`（`権限マトリクス必須 0 件`：Feature Map から必須ケースを 1 件も導出できなかった）の場合・`coverage.unreadable` が非空（`観測を読めないテスト N 件`）の場合、判定 `verdict` は `passed_with_pending` になる（`total === 0` だけでは投稿は止まらない）。
    ```bash
-   pnpm exec keel qa report --notes .keel/qa-notes.md
+   pnpm exec keel qa report --notes .keel/qa-notes.md --json
    pnpm exec keel qa report --notes .keel/qa-notes.md --post-pr <対象PR番号> --json
    ```
    CLI が前提条件不足（終了コード `2`）で拒否した場合（`run_not_reportable` / `run_dirty` / `qa_sha_required` / `triage_missing`・`triage_invalid`・`triage_unknown_test`・`triage_duplicate`・`triage_unknown_obligation` 等の notes 不備 / `coverage_incomplete`：未申告の未実施・網羅判定不能・`coverage.unreadable` 残存）は原因を直してやり直す（`coverage.unreadable` は Step 6 に従う）。`pr_head_not_tested`（対象 PR の head が進行し QA 実行コミットの祖先でなくなった）の場合は rebase せず、その旨を Step 8 で返却する。
