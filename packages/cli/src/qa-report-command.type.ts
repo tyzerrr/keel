@@ -1,0 +1,162 @@
+import { z } from 'zod';
+import {
+  QaFilePathSchema,
+  type QaRunId,
+  QaRunIdSchema,
+  type QaRunReport,
+  QaShaSchema,
+  QaUrlSchema,
+} from './qa.type.ts';
+import {
+  QaPullRequestNumberSchema,
+  type QaReportIssue,
+  QaReportIssueSchema,
+  type QaReportVerdict,
+  QaReportVerdictSchema,
+} from './qa-report.type.ts';
+import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
+
+export const QaRepositoryNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][\w.-]*\/[\w.-]+$/)
+  .brand<'QaRepositoryName'>();
+
+export type QaRepositoryName = z.infer<typeof QaRepositoryNameSchema>;
+
+export const QaReportMarkdownSchema = z.string().min(1).brand<'QaReportMarkdown'>();
+
+export type QaReportMarkdown = z.infer<typeof QaReportMarkdownSchema>;
+
+export const QaRunDirectoryNameSchema = z.string().min(1).brand<'QaRunDirectoryName'>();
+
+export type QaRunDirectoryName = z.infer<typeof QaRunDirectoryNameSchema>;
+
+export const QaReportOptionsSchema = z
+  .object({
+    cwd: DirectoryPathSchema,
+    run: QaRunIdSchema.optional(),
+    notes: QaFilePathSchema.optional(),
+    postPr: z
+      .string()
+      .regex(/^[1-9]\d{0,8}$/)
+      .transform(Number)
+      .pipe(QaPullRequestNumberSchema)
+      .optional(),
+    repo: QaRepositoryNameSchema.optional(),
+  })
+  .strict()
+  .readonly();
+
+export type QaReportOptionsInput = z.input<typeof QaReportOptionsSchema>;
+
+export type QaReportOptions = z.infer<typeof QaReportOptionsSchema>;
+
+export const QaReportOptionNameSchema = z.enum(['cwd', 'run', 'notes', 'postPr', 'repo']);
+
+export type QaReportOptionName = z.infer<typeof QaReportOptionNameSchema>;
+
+export const QaReportFailureExitCodeSchema = z.union([z.literal(2), z.literal(3)]);
+
+export type QaReportFailureExitCode = z.infer<typeof QaReportFailureExitCodeSchema>;
+
+export const QaReportPostedSchema = z
+  .object({
+    pr: QaPullRequestNumberSchema,
+    url: QaUrlSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaReportPosted = z.infer<typeof QaReportPostedSchema>;
+
+const headFields = {
+  schema: z.literal('keel.qa.report/v1'),
+  command: z.literal('keel qa report'),
+};
+
+export const QaReportResultSchema = z
+  .discriminatedUnion('ok', [
+    z
+      .object({
+        ...headFields,
+        ok: z.literal(true),
+        exitCode: z.literal(0),
+        runId: QaRunIdSchema,
+        verdict: QaReportVerdictSchema,
+        markdownPath: QaFilePathSchema,
+        markdown: QaReportMarkdownSchema,
+        posted: QaReportPostedSchema.nullable(),
+        error: z.null(),
+      })
+      .strict(),
+    z
+      .object({
+        ...headFields,
+        ok: z.literal(false),
+        exitCode: QaReportFailureExitCodeSchema,
+        runId: QaRunIdSchema.nullable(),
+        verdict: QaReportVerdictSchema.nullable(),
+        markdownPath: QaFilePathSchema.nullable(),
+        markdown: QaReportMarkdownSchema.nullable(),
+        posted: z.null(),
+        error: QaReportIssueSchema,
+      })
+      .strict(),
+  ])
+  .readonly();
+
+export type QaReportResult = z.infer<typeof QaReportResultSchema>;
+
+export const GhPullRequestSchema = z
+  .object({
+    number: QaPullRequestNumberSchema,
+    url: QaUrlSchema,
+    headRefOid: QaShaSchema,
+  })
+  .strict()
+  .readonly();
+
+export type GhPullRequest = z.infer<typeof GhPullRequestSchema>;
+
+export const QaRunLocationSchema = z
+  .object({
+    directory: DirectoryPathSchema,
+    name: QaRunDirectoryNameSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaRunLocation = z.infer<typeof QaRunLocationSchema>;
+
+export const QaRenderedReportSchema = z
+  .object({
+    markdown: QaReportMarkdownSchema,
+    markdownPath: QaFilePathSchema,
+    markdownFile: QaFilePathSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaRenderedReport = z.infer<typeof QaRenderedReportSchema>;
+
+export type QaReportDeps = {
+  readonly exec?: ExecRunner;
+};
+
+export type QaReportProgress = {
+  readonly runId: QaRunId | null;
+  readonly verdict: QaReportVerdict | null;
+  readonly rendered: QaRenderedReport | null;
+};
+
+export type QaReportFailure = {
+  readonly kind: 'QaReportFailure';
+  readonly issue: QaReportIssue;
+  readonly progress: QaReportProgress;
+};
+
+export type QaReportSource = {
+  readonly cwd: DirectoryPath;
+  readonly location: QaRunLocation;
+  readonly report: QaRunReport;
+};
