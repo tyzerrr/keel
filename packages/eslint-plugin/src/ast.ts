@@ -1,4 +1,5 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
+import { unwrapExpression } from './expression.ts';
 
 export const normalizeFilename = (filename: string): string => filename.replaceAll('\\', '/');
 
@@ -27,14 +28,14 @@ export const readMemberPropertyName = (member: TSESTree.MemberExpression): strin
     return member.property.name;
   }
   if (member.computed) {
-    return readStaticString(member.property);
+    return readStaticString(unwrapExpression(member.property));
   }
   return null;
 };
 
-const readPropertyStaticKey = (property: TSESTree.Property): string | null => {
+export const readPropertyKeyName = (property: TSESTree.Property): string | null => {
   if (property.computed) {
-    return readStaticString(property.key);
+    return readStaticString(unwrapExpression(property.key));
   }
   if (property.key.type === AST_NODE_TYPES.Identifier) {
     return property.key.name;
@@ -45,6 +46,12 @@ const readPropertyStaticKey = (property: TSESTree.Property): string | null => {
   return null;
 };
 
+export const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
+  name.type === AST_NODE_TYPES.Identifier ? name.name : name.value;
+
+export const readImportedName = (specifier: TSESTree.ImportSpecifier): string =>
+  readModuleExportName(specifier.imported);
+
 export const findObjectProperty = (
   objectExpression: TSESTree.ObjectExpression,
   keyName: string,
@@ -53,7 +60,7 @@ export const findObjectProperty = (
     if (property.type !== AST_NODE_TYPES.Property) {
       return undefined;
     }
-    const staticKey = readPropertyStaticKey(property);
+    const staticKey = readPropertyKeyName(property);
     if (staticKey === null) {
       return undefined;
     }

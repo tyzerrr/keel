@@ -6,7 +6,9 @@ import {
   isFunctionValue,
   isTypeFile,
   normalizeFilename,
+  readImportedName,
   readMemberPropertyName,
+  readPropertyKeyName,
   readStaticString,
 } from './ast.ts';
 
@@ -88,12 +90,63 @@ describe('readMemberPropertyName', () => {
     expect(readMemberPropertyName(expr)).toBe('select');
   });
 
+  it.each([
+    ["db[('select' as const)]"],
+    ["db['select'!]"],
+    ["db[(0, 'select')]"],
+    ['db[`select`]'],
+  ])('型表明や式の並びで包んだキー %s のプロパティ名を取得できる', (code) => {
+    const expr = parseExpression(code);
+    if (expr.type !== AST_NODE_TYPES.MemberExpression) {
+      throw new Error('前提条件: MemberExpression のはず');
+    }
+    expect(readMemberPropertyName(expr)).toBe('select');
+  });
+
   it('動的なブラケットアクセスは null を返す', () => {
     const expr = parseExpression('db[methodName]');
     if (expr.type !== AST_NODE_TYPES.MemberExpression) {
       throw new Error('前提条件: MemberExpression のはず');
     }
     expect(readMemberPropertyName(expr)).toBeNull();
+  });
+});
+
+describe('readPropertyKeyName', () => {
+  it.each([
+    ['{ select: 1 }', 'select'],
+    ["{ 'select': 1 }", 'select'],
+    ["{ ['select']: 1 }", 'select'],
+    ['{ [`select`]: 1 }', 'select'],
+    ["{ ['select' as const]: 1 }", 'select'],
+    ['{ 1: 1 }', '1'],
+    ['{ [select]: 1 }', null],
+  ])('%s のキー名は %s になる', (code, expected) => {
+    const expr = parseExpression(code);
+    const property = expr.type === AST_NODE_TYPES.ObjectExpression ? expr.properties[0] : undefined;
+    if (property?.type !== AST_NODE_TYPES.Property) {
+      throw new Error('前提条件: Property のはず');
+    }
+    expect(readPropertyKeyName(property)).toBe(expected);
+  });
+});
+
+describe('readImportedName', () => {
+  it.each([
+    ["import { db } from './db.ts';", 'db'],
+    ["import { db as raw } from './db.ts';", 'db'],
+    ["import { 'db' as raw } from './db.ts';", 'db'],
+    ["import { default as raw } from './db.ts';", 'default'],
+  ])('%s では export 側の名前 %s を返す', (code, expected) => {
+    const [declaration] = parse(code, { ecmaVersion: 2023, sourceType: 'module' }).body;
+    const specifier =
+      declaration?.type === AST_NODE_TYPES.ImportDeclaration
+        ? declaration.specifiers[0]
+        : undefined;
+    if (specifier?.type !== AST_NODE_TYPES.ImportSpecifier) {
+      throw new Error('前提条件: ImportSpecifier のはず');
+    }
+    expect(readImportedName(specifier)).toBe(expected);
   });
 });
 
