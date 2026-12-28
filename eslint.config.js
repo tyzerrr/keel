@@ -158,6 +158,17 @@ export default defineConfig(
     },
   },
   {
+    files: ['packages/cli/src/runner.test.ts', 'packages/e2e/src/keel-test.test.ts'],
+    rules: {
+      '@keel/no-real-time-wait-in-tests': [
+        'error',
+        {
+          allow: ['packages/cli/src/runner.test.ts', 'packages/e2e/src/keel-test.test.ts'],
+        },
+      ],
+    },
+  },
+  {
     files: ['**/*.{test,spec}.{ts,tsx,mts,cts}'],
     rules: {
       'functional/no-throw-statements': 'off',
