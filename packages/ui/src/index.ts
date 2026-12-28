@@ -64,6 +64,13 @@ export type {
   KeelQueryRetryLimitErrorMessage,
 } from './query-client.type.ts';
 export { MAX_KEEL_QUERY_RETRIES } from './query-client.type.ts';
+export { defineQueryKeys, queryParams } from './query-keys.ts';
+export type {
+  QueryKeyScope,
+  QueryKeyScopes,
+  QueryKeys,
+  QueryParams,
+} from './query-keys.type.ts';
 export { RadioGroup } from './radio-group.tsx';
 export type {
   RadioGroupErrorContent,
