@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isMethodReference,
   isModuleExportReference,
+  listFirstArgumentCalls,
+  listPossibleInvocations,
+  reachesOrigin,
   readModuleExport,
   readResolvedMemberName,
   readStaticStringValue,
   traceBindingTarget,
   traceOrigins,
 } from './origin.ts';
-import type { TraceOptions } from './origin.type.ts';
+import type { TraceOptions, ValueOrigin } from './origin.type.ts';
 import { inspectCode } from './testing/inspect-code.ts';
 
 const locate = (code: string, marker: string) => {
@@ -254,5 +258,134 @@ describe('readResolvedMemberName', () => {
       throw new Error('前提条件: メンバーアクセスのはず');
     }
     expect(readResolvedMemberName(argument, sourceCode)).toBe(expected);
+  });
+});
+
+describe('isMethodReference', () => {
+  it.each([
+    ['probe(app.openapi)', true],
+    ['const { openapi: register } = app; probe(register)', true],
+    ['let register = fallback; register = app.openapi; probe(register)', true],
+    ['probe(app.openapi.name)', false],
+    ['probe(openapi)', false],
+  ])('%s が openapi メソッドかどうかの判定は %s になる', (code, expected) => {
+    const { sourceCode, argument } = locateArgument(code);
+    expect(isMethodReference(argument, sourceCode, 'openapi')).toBe(expected);
+  });
+});
+
+describe('listPossibleInvocations', () => {
+  const listProbe = (code: string, options?: TraceOptions) => {
+    const { sourceCode, argument } = locateArgument(code);
+    if (argument.type !== 'CallExpression') {
+      throw new Error('前提条件: 呼び出し式のはず');
+    }
+    return listPossibleInvocations(argument, sourceCode, options).map((invocation) => ({
+      kind: invocation.kind,
+      callee: sourceCode.getText(invocation.callee),
+      thisArgument:
+        invocation.thisArgument === null ? null : sourceCode.getText(invocation.thisArgument),
+      arguments: invocation.arguments?.map((arg) => sourceCode.getText(arg)) ?? null,
+    }));
+  };
+
+  it.each([
+    ['probe(f(a))', 'direct', null, ['a']],
+    ['probe(f.call(self, a))', 'call', 'self', ['a']],
+    ['probe(f.bind(self, a))', 'bind', 'self', ['a']],
+    ['const run = f.bind(self, a); probe(run(b))', 'bound', 'self', ['a', 'b']],
+    ['const run = f.bind(self, a); probe(run.call(other, b))', 'bound', 'self', ['a', 'b']],
+    ['probe(f.bind(self, a).bind(other, b)())', 'bound', 'self', ['a', 'b']],
+    ['const run = f.bind(...all); probe(run(b))', 'bound', '...all', null],
+    ['const run = f.bind(self, a); probe(run(...rest))', 'bound', 'self', ['a', '...rest']],
+  ])('%s は事前に束縛した引数も含めて読む', (code, kind, thisArgument, args) => {
+    expect(listProbe(code)).toEqual([{ kind, callee: 'f', thisArgument, arguments: args }]);
+  });
+
+  it('分岐で束縛が分かれる場合は、候補をすべて返す', () => {
+    expect(
+      listProbe('const run = enabled ? f.bind(self, a) : g.bind(self, b); probe(run())'),
+    ).toEqual([
+      { kind: 'bound', callee: 'f', thisArgument: 'self', arguments: ['a'] },
+      { kind: 'bound', callee: 'g', thisArgument: 'self', arguments: ['b'] },
+    ]);
+  });
+
+  it('変数を挟んで bind を重ねた場合は、外側の引数を不明にする', () => {
+    expect(
+      listProbe('const first = f.bind(self, a); const run = first.bind(self, b); probe(run())'),
+    ).toEqual([
+      { kind: 'bound', callee: 'first', thisArgument: 'self', arguments: null },
+      { kind: 'bound', callee: 'f', thisArgument: 'self', arguments: ['a'] },
+    ]);
+  });
+
+  it('let に入れた束縛は mutable を指定したときだけ読み、循環していても停止する', () => {
+    const code = 'let run = f; run = run.bind(self, a); probe(run())';
+    expect(listProbe(code)).toMatchObject([{ kind: 'direct', callee: 'run' }]);
+    expect(listProbe(code, { mutable: true })).toMatchObject([
+      { kind: 'bound', callee: 'run', arguments: null },
+    ]);
+  });
+});
+
+describe('listFirstArgumentCalls', () => {
+  const listFirstArguments = (code: string): readonly (readonly string[])[] => {
+    const sourceCode = inspectCode(code);
+    return sourceCode.ast.body
+      .flatMap((statement) =>
+        statement.type === 'ExpressionStatement' ? [statement.expression] : [],
+      )
+      .flatMap((expression) => (expression.type === 'CallExpression' ? [expression] : []))
+      .flatMap((call) => [call, call.callee])
+      .flatMap((node) =>
+        node.type === 'CallExpression' ? listFirstArgumentCalls(node, sourceCode) : [],
+      )
+      .map(({ callee, firstArgument }) => [
+        sourceCode.getText(callee),
+        sourceCode.getText(firstArgument),
+      ]);
+  };
+
+  it.each([
+    ['f(a, b);', [['f', 'a']]],
+    ['f.bind(self, a)(b);', [['f', 'a']]],
+    ['f.bind(self)(b);', [['f', 'b']]],
+    ['f.bind(self, a);', [['f', 'a']]],
+    ['const run = f.bind(self, a); run(b);', []],
+    ['const run = f.bind(self); run(b);', [['f', 'b']]],
+    ['f();', []],
+    ['f.apply(self, args);', []],
+  ])('%s では、第 1 引数を渡した呼び出しだけを返す', (code, expected) => {
+    expect(listFirstArguments(code)).toEqual(expected);
+  });
+});
+
+describe('reachesOrigin', () => {
+  const reachesDb = (code: string): boolean => {
+    const { sourceCode, argument } = locateArgument(code);
+    const trace = (node: ValueOrigin['node']): readonly ValueOrigin[] =>
+      traceOrigins(node, sourceCode, { mutable: true });
+    return reachesOrigin(
+      trace(argument),
+      ({ path }) => path.at(-1) === 'db',
+      (node) => (node.type === 'CallExpression' ? trace(node.callee) : []),
+    );
+  };
+
+  it.each([
+    ['probe(ctx.db)', true],
+    ['probe(ctx.db(a)(b))', true],
+    ['let f = ctx.db; f = f(a); probe(f)', true],
+    ['probe(ctx.cache(a))', false],
+    ['let f = init(); f = f(a); probe(f)', false],
+    ['const a = b(); const b = a(); probe(a)', false],
+  ])('%s から呼び出しをさかのぼって ctx.db に届くかの判定は %s になる', (code, expected) => {
+    expect(reachesDb(code)).toBe(expected);
+  });
+
+  it('同じ変数へ何度も再代入していても、各ノードを 1 度だけ調べる', () => {
+    const steps = Array.from({ length: 40 }, (_, index) => `f = f(a${index});`).join(' ');
+    expect(reachesDb(`let f = init(); ${steps} probe(f)`)).toBe(false);
   });
 });

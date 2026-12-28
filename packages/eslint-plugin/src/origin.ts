@@ -6,8 +6,15 @@ import {
   readStaticString,
 } from './ast.ts';
 import { listPossibleValues, unwrapExpression } from './expression.ts';
-import { readInvocation } from './invocation.ts';
-import type { ModuleExport, TraceOptions, TraceState, ValueOrigin } from './origin.type.ts';
+import { isImmediatelyInvoked, readInvocation } from './invocation.ts';
+import type { Invocation } from './invocation.type.ts';
+import type {
+  FirstArgumentCall,
+  ModuleExport,
+  TraceOptions,
+  TraceState,
+  ValueOrigin,
+} from './origin.type.ts';
 
 const MAX_TRACED_VARIABLES = 8;
 
@@ -251,6 +258,89 @@ export const readResolvedPropertyKeyName = (
   property: TSESTree.Property,
   sourceCode: TraceState['sourceCode'],
 ): string | null => resolvePropertyKeyName(property, newTraceState(sourceCode, {}));
+
+export const isMethodReference = (
+  node: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+  methodName: string,
+): boolean =>
+  traceOrigins(node, sourceCode, { mutable: true }).some(({ path }) => path.at(-1) === methodName);
+
+const listBindings = (
+  callee: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+  options: TraceOptions,
+): readonly Invocation[] =>
+  traceOrigins(callee, sourceCode, options).flatMap(({ node, path }) => {
+    const invocation =
+      path.length === 0 && node.type === AST_NODE_TYPES.CallExpression
+        ? readInvocation(node)
+        : null;
+    return invocation?.kind === 'bind' ? [invocation] : [];
+  });
+
+export const listPossibleInvocations = (
+  call: TSESTree.CallExpression,
+  sourceCode: TraceState['sourceCode'],
+  options: TraceOptions = {},
+): readonly Invocation[] => {
+  const invocation = readInvocation(call);
+  const bindings =
+    invocation.kind === 'bind' ? [] : listBindings(invocation.callee, sourceCode, options);
+  if (bindings.length === 0) {
+    return [invocation];
+  }
+  return bindings.map((binding) => {
+    const isRebound = listBindings(binding.callee, sourceCode, options).length > 0;
+    return {
+      ...binding,
+      kind: 'bound',
+      arguments:
+        isRebound || binding.arguments === null || invocation.arguments === null
+          ? null
+          : [...binding.arguments, ...invocation.arguments],
+    };
+  });
+};
+
+export const listFirstArgumentCalls = (
+  call: TSESTree.CallExpression,
+  sourceCode: TraceState['sourceCode'],
+  options: TraceOptions = {},
+): readonly FirstArgumentCall[] => {
+  const { kind, arguments: supplied } = readInvocation(call);
+  if (supplied === null || (kind === 'bind' && isImmediatelyInvoked(call))) {
+    return [];
+  }
+  return listPossibleInvocations(call, sourceCode, options).flatMap(
+    ({ callee, thisArgument, arguments: args }) => {
+      const firstArgument = args?.[0];
+      return firstArgument !== undefined && supplied.includes(firstArgument)
+        ? [{ callee, thisArgument, firstArgument }]
+        : [];
+    },
+  );
+};
+
+export const reachesOrigin = (
+  origins: readonly ValueOrigin[],
+  matches: (origin: ValueOrigin) => boolean,
+  expand: (node: ValueOrigin['node']) => readonly ValueOrigin[],
+  expanded: ReadonlySet<ValueOrigin['node']> = new Set(),
+): boolean => {
+  if (origins.some(matches)) {
+    return true;
+  }
+  const pending = new Set(
+    origins
+      .filter(({ node, path }) => path.length === 0 && !expanded.has(node))
+      .map(({ node }) => node),
+  );
+  return (
+    pending.size > 0 &&
+    reachesOrigin([...pending].flatMap(expand), matches, expand, new Set([...expanded, ...pending]))
+  );
+};
 
 const readDynamicModuleSource = (node: TSESTree.Node): string | null => {
   if (node.type === AST_NODE_TYPES.ImportExpression) {

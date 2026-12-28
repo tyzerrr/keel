@@ -1,4 +1,5 @@
 import type { TSESLint, TSESTree } from '@typescript-eslint/utils';
+import type { Invocation } from './invocation.type.ts';
 
 export type PropertyName = TSESTree.Identifier['name'];
 
@@ -21,4 +22,8 @@ export type ModuleExport = {
   readonly source: PropertyName;
   readonly name: PropertyName;
   readonly path: ValueOrigin['path'];
+};
+
+export type FirstArgumentCall = Pick<Invocation, 'callee' | 'thisArgument'> & {
+  readonly firstArgument: TSESTree.CallExpressionArgument;
 };
