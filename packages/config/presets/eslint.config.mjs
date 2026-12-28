@@ -73,6 +73,8 @@ const expectResponseCall =
 const expectResponseRule = `${expectResponseCall} > ObjectExpression`;
 const expectResponseMessage =
   'expectResponse には method / route / status / code / count を静的なリテラルで直接記述したオブジェクトリテラルを渡してください。';
+const e2eRoleSchemaMessage =
+  'roleSchema を e2e 側で定義しないでください。サーバーと食い違うと操作者の判定が誤ります。サーバーの認証ミドルウェアに渡しているのと同じスキーマを import して渡してください。';
 
 const e2eSyntax = [
   ...e2eEscapeHatches.map(([object, property, message]) => ({
@@ -116,6 +118,11 @@ const e2eSyntax = [
     selector: 'TemplateElement[value.raw=/127\\.0\\.0\\.1|localhost:\\d+/i]',
     message:
       'ホストやポートをハードコードせず、Playwright の baseURL からの相対パスを使ってください。',
+  },
+  {
+    selector:
+      "CallExpression[callee.name='createKeelTest'] > ObjectExpression > Property:matches([key.name='roleSchema'], [key.value='roleSchema'])[value.type!='Identifier']",
+    message: e2eRoleSchemaMessage,
   },
 ];
 
