@@ -1036,6 +1036,19 @@ describe('runQa が結果に残す文字列のローカルパスの秘匿', () =
     vi.unstubAllEnvs();
   });
 
+  it('存在しない --cwd を知らせる文は、ホームを伏せたうえで、どのパスかを残す', async () => {
+    const world = createWorld();
+
+    const report = QaRunReportSchema.parse(
+      (await runQa({ cwd: `${HOME}/work/missing` }, world.deps))._unsafeUnwrap(),
+    );
+
+    expect(report.error).toMatchObject({
+      code: 'cwd_invalid',
+      message: '--cwd が存在しません: ~/work/missing',
+    });
+  });
+
   const expectNoHome = (world: World, report: QaRunReport): void => {
     const saved = ['report.json', 'tests.json'].map((name) =>
       readFileSync(join(world.cwd, RUN_DIR, name), 'utf8'),
