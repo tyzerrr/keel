@@ -47,6 +47,7 @@ import {
   type QaSha,
   type QaShaGuardReport,
   type QaTestCase,
+  QaTestCaseSchema,
   QaTestCategorySchema,
   type QaTestFailure,
   type QaTestsReport,
@@ -1037,7 +1038,7 @@ const newTestCase = (params: {
       expectation: null,
     }),
   );
-  return {
+  return QaTestCaseSchema.parse({
     ...parsed,
     title: spec.title,
     pending: extractPendingAssumptions(spec.title, spec.tags),
@@ -1045,15 +1046,21 @@ const newTestCase = (params: {
     line: spec.line,
     status: classifyCaseStatus(ranTests),
     durationMs: readCaseDuration(ranTests),
-  };
+  });
 };
 
-const compareTestCases = (left: QaTestCase, right: QaTestCase): number => {
-  if (left.file !== right.file) {
-    return left.file < right.file ? -1 : 1;
-  }
-  return left.line - right.line;
-};
+const compareStrings = (left: string, right: string): number =>
+  left === right ? 0 : left < right ? -1 : 1;
+
+const compareKeyedTestCases = (
+  left: { readonly key: string; readonly testCase: QaTestCase },
+  right: { readonly key: string; readonly testCase: QaTestCase },
+): number =>
+  compareStrings(left.testCase.file, right.testCase.file) ||
+  left.testCase.line - right.testCase.line ||
+  compareStrings(left.testCase.testId, right.testCase.testId) ||
+  compareStrings(left.testCase.title, right.testCase.title) ||
+  compareStrings(left.key, right.key);
 
 const newTestCases = (params: {
   readonly list: QaPlaywrightReport | null;
@@ -1071,10 +1078,12 @@ const newTestCases = (params: {
   const ranTestsByKey = new Map(ran.map(({ key, spec }) => [key, spec.tests]));
   const entries = new Map([...keySpecs(params.list), ...ran].map((entry) => [entry.key, entry]));
   return [...entries.values()]
-    .map(({ key, spec, file }) =>
-      newTestCase({ spec, file, ranTests: ranTestsByKey.get(key) ?? [] }),
-    )
-    .toSorted(compareTestCases);
+    .map(({ key, spec, file }) => ({
+      key,
+      testCase: newTestCase({ spec, file, ranTests: ranTestsByKey.get(key) ?? [] }),
+    }))
+    .toSorted(compareKeyedTestCases)
+    .map(({ testCase }) => testCase);
 };
 
 export const extractQaSuiteMetadata = (params: {

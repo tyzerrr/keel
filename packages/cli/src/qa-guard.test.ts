@@ -1214,6 +1214,38 @@ describe('extractQaSuiteMetadata の cases', () => {
     ]);
   });
 
+  it('同じ file・同じ line の複数 spec を逆順に入力しても cases の並び順が一致する', () => {
+    const specA: FakeTest = {
+      title: T1,
+      id: 'spec-a',
+      line: 10,
+      status: 'expected',
+      results: [passedResult],
+    };
+    const specB: FakeTest = {
+      title: T2,
+      id: 'spec-b',
+      line: 10,
+      status: 'unexpected',
+      results: [{ status: 'failed' }],
+    };
+    const specAAlt: FakeTest = {
+      title: T1,
+      id: 'spec-z',
+      line: 10,
+      status: 'skipped',
+      results: [{ status: 'skipped' }],
+    };
+    const forward = casesOf({ list: null, test: [specA, specAAlt, specB] });
+    const reversed = casesOf({ list: null, test: [specB, specAAlt, specA] });
+    expect(reversed).toEqual(forward);
+    expect(forward.map(({ testId, status }) => [testId, status])).toEqual([
+      ['QA-invoice.create-B02', 'failed'],
+      ['QA-invoice.create-H01', 'passed'],
+      ['QA-invoice.create-H01', 'skipped'],
+    ]);
+  });
+
   it('1 つの spec が複数 project で走ったら 1 件にまとめ、失敗を優先する', () => {
     const newMultiProjectReport = (statuses: readonly string[]): QaPlaywrightReport =>
       parsePlaywrightJsonReport(
