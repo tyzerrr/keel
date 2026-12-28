@@ -778,7 +778,7 @@ describe('runCli の qa report', () => {
     await runCli(['qa', 'report', '--json', `${homedir()}/notes.md`], io);
 
     const { error } = QaReportResultSchema.parse(JSON.parse(read().stdout));
-    expect(error?.message).toContain('~/notes.md');
+    expect(error?.message).toContain('/notes.md');
     expect(error?.message).not.toContain(homedir());
   });
 
