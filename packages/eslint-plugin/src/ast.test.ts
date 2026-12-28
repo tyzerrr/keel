@@ -8,6 +8,7 @@ import {
   normalizeFilename,
   readImportedName,
   readMemberPropertyName,
+  readPatternBindingName,
   readPropertyKeyName,
   readStaticString,
 } from './ast.ts';
@@ -128,6 +129,30 @@ describe('readPropertyKeyName', () => {
       throw new Error('前提条件: Property のはず');
     }
     expect(readPropertyKeyName(property)).toBe(expected);
+  });
+});
+
+describe('readPatternBindingName', () => {
+  it.each([
+    ['const { select } = db;', 'select'],
+    ['const { select: run } = db;', 'run'],
+    ["const { ['select']: run } = db;", 'run'],
+    ['const { select = fallback } = db;', 'select'],
+    ['const { select: run = fallback } = db;', 'run'],
+    ['const { query: { select } } = db;', null],
+    ['const { rows: [first] } = db;', null],
+  ])('%s が束縛する変数名は %s になる', (code, expected) => {
+    const [declaration] = parse(code, { ecmaVersion: 2023, sourceType: 'module' }).body;
+    const pattern =
+      declaration?.type === AST_NODE_TYPES.VariableDeclaration
+        ? declaration.declarations[0]?.id
+        : undefined;
+    const property =
+      pattern?.type === AST_NODE_TYPES.ObjectPattern ? pattern.properties[0] : undefined;
+    if (property?.type !== AST_NODE_TYPES.Property) {
+      throw new Error('前提条件: 分割代入の Property のはず');
+    }
+    expect(readPatternBindingName(property)).toBe(expected);
   });
 });
 
