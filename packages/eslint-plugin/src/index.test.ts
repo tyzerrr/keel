@@ -1,10 +1,16 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import tsParser from '@typescript-eslint/parser';
-import { TSESLint } from '@typescript-eslint/utils';
+import tsParser, { parse } from '@typescript-eslint/parser';
+import { AST_TOKEN_TYPES, TSESLint } from '@typescript-eslint/utils';
 import { describe, expect, it } from 'vitest';
+import * as ast from './ast.ts';
+import * as dbHandle from './db-handle.ts';
+import * as expression from './expression.ts';
+import * as fileTarget from './file-target.ts';
 import plugin, { configs, rules } from './index.ts';
+import * as invocation from './invocation.ts';
+import * as origin from './origin.ts';
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const rulesDir = join(currentDir, 'rules');
@@ -17,6 +23,129 @@ const listRuleFiles = (): readonly string[] =>
     )
     .map((entry) => entry.replace(/\.ts$/, ''))
     .sort();
+
+const SUPERSEDED_HELPER_NAMES: readonly string[] = [
+  'climbExpressionWrappers',
+  'unwrapCallee',
+  'unwrapCalleeWrapper',
+  'unwrapParentChain',
+  'unwrapParentWrappers',
+  'unwrapSatisfies',
+  'unwrapTypeExpression',
+  'unwrapTypeOnly',
+  'unwrapTypeOnlyExpression',
+  'unwrapTypeWrapper',
+  'readDestructuredKeyForBinding',
+  'readDestructuredKeyForIdentifier',
+  'readDestructuredKeyName',
+  'readPatternKeyName',
+  'readPropertyKey',
+  'readPropertyStaticKey',
+  'resolveStaticStringValue',
+  'INDIRECT_CALL_METHODS',
+  'MAX_ALIAS_DEPTH',
+];
+
+const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
+  ...[ast, dbHandle, expression, fileTarget, invocation, origin].flatMap((module) =>
+    Object.keys(module),
+  ),
+  ...SUPERSEDED_HELPER_NAMES,
+]);
+
+const SHARED_FILE_TARGET_PATTERN = /\(\?:test\|spec|__qa|apps\\\/(?:api|web)\\\/src/;
+
+const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set(['const', 'let', 'function']);
+
+const listReinventedHelpers = (source: string): readonly string[] => {
+  const tokens =
+    parse(source, { ecmaVersion: 2023, sourceType: 'module', tokens: true }).tokens ?? [];
+  return tokens.flatMap((token, index) => {
+    if (token.type === AST_TOKEN_TYPES.RegularExpression) {
+      return SHARED_FILE_TARGET_PATTERN.test(token.value) ? [token.value] : [];
+    }
+    const isDeclaredName = DECLARATION_KEYWORDS.has(tokens[index - 1]?.value ?? '');
+    return isDeclaredName && SHARED_HELPER_NAMES.has(token.value) ? [token.value] : [];
+  });
+};
+
+const UNMIGRATED_RULES: readonly string[] = [
+  'api-directory-structure',
+  'no-ambient-inputs',
+  'no-ambiguous-http-error-assertion',
+  'no-api-call-outside-query',
+  'no-blind-async-wait-in-tests',
+  'no-boolean-positional-params',
+  'no-cloned-tx-context',
+  'no-duplicate-keel-database',
+  'no-export-all',
+  'no-handwritten-ddl-in-tests',
+  'no-http-status-branching',
+  'no-naive-timestamp',
+  'no-neverthrow-instanceof',
+  'no-non-strict-zod-object',
+  'no-optional-openapi-body',
+  'no-parallel-queries-in-transaction',
+  'no-promise-in-usecase',
+  'no-query-cache-call-in-render',
+  'no-raw-date-format',
+  'no-raw-form-elements',
+  'no-react-data-mutation',
+  'no-real-time-wait-in-tests',
+  'no-swallowed-result',
+  'no-to-prefix-functions',
+  'no-transaction-outside-usecase',
+  'no-unescaped-like-pattern',
+  'no-unstable-context-value',
+  'no-untyped-web-api',
+  'no-weak-result-assertion',
+  'no-zod-parse',
+  'no-zod-trim-after-check',
+  'parse-returns-result',
+  'require-idempotency-header-in-mutating-fetch',
+  'require-idempotency-key-in-app-mutation',
+  'require-idempotency-store-in-app',
+  'require-idempotency-unique-index',
+  'require-keel-base-columns',
+  'require-keel-database-client-in-repository',
+  'require-keel-env-guard',
+  'require-read-transaction-for-paginated-read',
+  'require-transaction-for-multi-write',
+  'static-api-route',
+  'static-route-metadata',
+  'static-seed-scenarios',
+  'static-testid',
+];
+
+describe('共通基盤の再実装を防ぐラチェット', () => {
+  it('共通の補助関数や対象ファイルの判定を自前で持つルールは、未移行の一覧と一致する', () => {
+    const reinventingRules = listRuleFiles().filter(
+      (name) =>
+        listReinventedHelpers(readFileSync(join(rulesDir, `${name}.ts`), 'utf8')).length > 0,
+    );
+
+    expect(reinventingRules).toEqual(UNMIGRATED_RULES);
+  });
+
+  it.each([
+    ['const unwrapExpression = (node) => node;', ['unwrapExpression']],
+    ['function traceOrigins() {}', ['traceOrigins']],
+    ['export const create = () => { const readPatternKeyName = 1; };', ['readPatternKeyName']],
+    ['const FILES = /\\.(?:test|spec)\\.ts$/;', ['/\\.(?:test|spec)\\.ts$/']],
+    ['const FILES = /(?:^|\\/)apps\\/api\\/src\\/a/;', ['/(?:^|\\/)apps\\/api\\/src\\/a/']],
+    ['const FILES = /(?:^|\\/)__qa\\//;', ['/(?:^|\\/)__qa\\//']],
+  ])('%s は再実装として検出される', (source, expected) => {
+    expect(listReinventedHelpers(source)).toEqual(expected);
+  });
+
+  it('import した共通関数の利用や無関係な宣言は検出されない', () => {
+    expect(
+      listReinventedHelpers(
+        "import { unwrapExpression } from '../expression.ts'; const target = unwrapExpression(node); const SEED = /seeds?/;",
+      ),
+    ).toEqual([]);
+  });
+});
 
 describe('@keel/eslint-plugin', () => {
   it('meta にパッケージ名とバージョンを持つ', () => {
