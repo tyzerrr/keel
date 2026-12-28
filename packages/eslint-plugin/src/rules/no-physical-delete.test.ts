@@ -1,22 +1,29 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noPhysicalDeleteRule } from './no-physical-delete.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const REPOSITORY_FILE = '/repo/apps/api/src/features/invoice/repository.ts';
+
+const DB_CLIENT_FILE = '/repo/apps/api/src/adapter/infrastructure/db/client.ts';
 
 ruleTester.run('no-physical-delete', noPhysicalDeleteRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'cache.delete',
+      args: 'key',
+      use: (call) => `${call};`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+    }),
+    ...newBypassSnippets({
+      target: 'createScopedRepo(ctx.db, ctx, invoices)',
+      use: (x) => `${x}.delete(id);`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'container'],
+    }),
     {
       name: 'scopedRepo の softDelete 呼び出しは許可される',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
@@ -94,6 +101,66 @@ ruleTester.run('no-physical-delete', noPhysicalDeleteRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'ctx.db',
+      use: (x) => `${x}.delete(invoices);`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noPhysicalDelete' }],
+    }),
+    ...newBypassCases({
+      target: 'db.delete',
+      args: 'invoices',
+      use: (call) => `${call};`,
+      filename: DB_CLIENT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noPhysicalDelete' }],
+    }),
+    ...newBypassCases({
+      target: 'deps.db',
+      args: 'ctx',
+      use: (call) => `${call}.delete(invoices);`,
+      filename: DB_CLIENT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noPhysicalDelete' }],
+    }),
+    ...newBypassCases({
+      target: 'db.execute',
+      args: "'DELETE FROM invoices'",
+      use: (call) => `${call};`,
+      filename: DB_CLIENT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noRawSqlDelete' }],
+    }),
+    ...newBypassCases({
+      target: 'orm.sql',
+      prelude: "import * as orm from 'drizzle-orm';",
+      use: (x) => `${x}.raw('DELETE FROM invoices');`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noRawSqlDelete' }],
+    }),
+    ...newBypassCases({
+      target: 's',
+      prelude: "import { sql as s } from 'drizzle-orm';",
+      use: (x) => `${x}\`DELETE FROM invoices\`;`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'noRawSqlDelete' }],
+    }),
+    ...newBypassCases({
+      target: "'DELETE FROM invoices'",
+      use: (x) => `db.execute(${x});`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'noRawSqlDelete' }],
+    }),
+    {
+      name: '分割代入・ラップした transaction の任意名引数の delete もエラーになる',
+      filename: REPOSITORY_FILE,
+      code: '(0, ctx.db).transaction(async (t) => (t satisfies unknown).delete(invoices)); export const run = ({ db: raw }) => raw.delete(invoices);',
+      errors: [{ messageId: 'noPhysicalDelete' }, { messageId: 'noPhysicalDelete' }],
+    },
     {
       name: 'db.delete の呼び出しはエラーになる',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
