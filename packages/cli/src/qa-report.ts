@@ -365,11 +365,12 @@ const renderQuote = (text: QaNoteText, localPaths: QaLocalPaths): readonly QaMar
 const longestBacktickRun = (text: string): number =>
   Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
 
-const renderCodeSpan = (text: string): QaMarkdownInline => {
-  const longest = longestBacktickRun(text);
+const renderCodeSpan = (text: string, localPaths: QaLocalPaths): QaMarkdownInline => {
+  const line = joinLines(redactLocalPaths(text, localPaths));
+  const longest = longestBacktickRun(line);
   const delimiter = '`'.repeat(longest + 1);
   const padding = longest === 0 ? '' : ' ';
-  return newInline(`${delimiter}${padding}${joinLines(text)}${padding}${delimiter}`);
+  return newInline(`${delimiter}${padding}${line}${padding}${delimiter}`);
 };
 
 const renderCodeBlock = (text: string): readonly QaMarkdownBlock[] => {
@@ -450,7 +451,10 @@ const describeGuard = (report: QaRunReport, localPaths: QaLocalPaths): QaMarkdow
   const diff =
     protectedDiff.length === 0
       ? inline``
-      : inline`（${joinInline(protectedDiff.map(renderCodeSpan), COMMA)}）`;
+      : inline`（${joinInline(
+          protectedDiff.map((path) => renderCodeSpan(path, localPaths)),
+          COMMA,
+        )}）`;
   return inline`🚫 違反あり${reason}${diff}`;
 };
 
@@ -473,11 +477,15 @@ const describeCoverage = (coverage: QaRunCoverage, localPaths: QaLocalPaths): Qa
 
 const renderTargetRows = (
   target: QaReportTarget | null,
+  localPaths: QaLocalPaths,
 ): readonly (readonly QaMarkdownInline[])[] =>
   target === null
     ? []
     : [
-        [inline`対象 PR`, inline`#${target.pr}（head ${renderCodeSpan(target.headSha)}）`],
+        [
+          inline`対象 PR`,
+          inline`#${target.pr}（head ${renderCodeSpan(target.headSha, localPaths)}）`,
+        ],
         [
           inline`PR head との差`,
           target.ahead.length === 0
@@ -497,16 +505,19 @@ const renderSummary = (params: {
   return renderTable({
     header: [inline`項目`, inline`値`],
     rows: [
-      ...renderTargetRows(target),
-      [inline`QA 実行コミット`, inline`${renderCodeSpan(git.sha ?? 'unknown')}${dirtyMark}`],
+      ...renderTargetRows(target, localPaths),
+      [
+        inline`QA 実行コミット`,
+        inline`${renderCodeSpan(git.sha ?? 'unknown', localPaths)}${dirtyMark}`,
+      ],
       [
         inline`QA_SHA（凍結スイート）`,
-        guard.qaSha === null ? inline`未指定` : renderCodeSpan(guard.qaSha),
+        guard.qaSha === null ? inline`未指定` : renderCodeSpan(guard.qaSha, localPaths),
       ],
-      [inline`実行 ID`, renderCodeSpan(report.runId)],
+      [inline`実行 ID`, renderCodeSpan(report.runId, localPaths)],
       [
         inline`終了コード`,
-        inline`${renderCodeSpan(String(report.exitCode))}（${renderCodeSpan(report.category)}）`,
+        inline`${renderCodeSpan(String(report.exitCode), localPaths)}（${renderCodeSpan(report.category, localPaths)}）`,
       ],
       [
         inline`テスト`,
@@ -522,8 +533,8 @@ const renderSummary = (params: {
   });
 };
 
-const shortenSha = (sha: string): QaMarkdownInline =>
-  renderCodeSpan(sha.slice(0, SHORT_SHA_LENGTH));
+const shortenSha = (sha: string, localPaths: QaLocalPaths): QaMarkdownInline =>
+  renderCodeSpan(redactLocalPaths(sha, localPaths).slice(0, SHORT_SHA_LENGTH), localPaths);
 
 const renderAheadNotice = (params: {
   readonly testedSha: string;
@@ -537,11 +548,14 @@ const renderAheadNotice = (params: {
   const { pr, ahead } = target;
   const rest = ahead.length - MAX_AHEAD_COMMITS;
   return [
-    inline`> ⚠️ この結果は PR #${pr} の head そのものではなく、その上に ${ahead.length} コミットを積んだ ${shortenSha(testedSha)} に対するものです。下のコミットが取り込まれるまで、この PR 単体には当てはまりません。`,
+    inline`> ⚠️ この結果は PR #${pr} の head そのものではなく、その上に ${ahead.length} コミットを積んだ ${shortenSha(testedSha, localPaths)} に対するものです。下のコミットが取り込まれるまで、この PR 単体には当てはまりません。`,
     inline`>`,
     ...ahead
       .slice(0, MAX_AHEAD_COMMITS)
-      .map(({ sha, subject }) => inline`> - ${shortenSha(sha)} ${renderText(subject, localPaths)}`),
+      .map(
+        ({ sha, subject }) =>
+          inline`> - ${shortenSha(sha, localPaths)} ${renderText(subject, localPaths)}`,
+      ),
     ...(rest > 0 ? [inline`> - …ほか ${rest} 件`] : []),
   ];
 };
@@ -554,9 +568,10 @@ const renderRunError = (
     return [];
   }
   const { code, phase, message, logPath } = report.error;
-  const log = logPath === undefined ? inline`` : inline`（ログ: ${renderCodeSpan(logPath)}）`;
+  const log =
+    logPath === undefined ? inline`` : inline`（ログ: ${renderCodeSpan(logPath, localPaths)}）`;
   return [
-    inline`> **実行エラー** ${renderCodeSpan(code)}（フェーズ ${renderCodeSpan(phase)}）: ${renderText(message, localPaths)}${log}`,
+    inline`> **実行エラー** ${renderCodeSpan(code, localPaths)}（フェーズ ${renderCodeSpan(phase, localPaths)}）: ${renderText(message, localPaths)}${log}`,
   ];
 };
 
@@ -599,7 +614,7 @@ const renderFeatureCounts = (
 const describeExpect = ({ expect }: QaObligation, localPaths: QaLocalPaths): QaMarkdownInline =>
   expect.status === '2xx'
     ? renderText(expect.status, localPaths)
-    : inline`${expect.status} ${renderCodeSpan(expect.code)}`;
+    : inline`${expect.status} ${renderCodeSpan(expect.code, localPaths)}`;
 
 const listObligationCells = (
   obligation: QaObligation,
@@ -608,7 +623,7 @@ const listObligationCells = (
   const kind = OBLIGATION_KIND_LABELS[obligation.kind];
   return [
     kind,
-    renderCodeSpan(`${obligation.method} ${obligation.route}`),
+    renderCodeSpan(`${obligation.method} ${obligation.route}`, localPaths),
     obligation.role === null ? kind : renderText(obligation.role, localPaths),
     describeExpect(obligation, localPaths),
   ];
@@ -630,7 +645,7 @@ const renderWaivers = (
         joinBlocks(
           waivers.flatMap((waiver) => [
             [
-              inline`**${renderCodeSpan(waiver.obligationId)}** — ${renderText(waiver.verdict, localPaths)}`,
+              inline`**${renderCodeSpan(waiver.obligationId, localPaths)}** — ${renderText(waiver.verdict, localPaths)}`,
             ],
             renderQuote(waiver.body, localPaths),
           ]),
@@ -730,7 +745,7 @@ const renderUnreadable = (params: {
               header: [inline`テスト`, inline`理由`],
               rows: unreadable.map(({ caseKey, testId, reason }) => [
                 renderText(testId ?? caseKey, localPaths),
-                renderCodeSpan(reason),
+                renderCodeSpan(reason, localPaths),
               ]),
             })
           : [],
@@ -800,17 +815,21 @@ const renderFailure = (params: {
   const expectations = findExpectations(failure, params.cases);
   const { trace, screenshots } = failure.artifacts;
   const evidence = [
-    ...(trace === null ? [] : [inline`trace ${renderCodeSpan(trace)}`]),
-    ...screenshots.map((screenshot) => inline`screenshot ${renderCodeSpan(screenshot)}`),
+    ...(trace === null ? [] : [inline`trace ${renderCodeSpan(trace, localPaths)}`]),
+    ...screenshots.map(
+      (screenshot) => inline`screenshot ${renderCodeSpan(screenshot, localPaths)}`,
+    ),
   ];
   const body: readonly QaMarkdownBlock[] =
     entry === undefined ? [] : renderQuote(entry.body, localPaths);
   const message = truncateText(failure.message, params.maxMessageLength);
   return [
-    inline`#### ${renderText(failure.testId, localPaths)} — ${renderCodeSpan(failure.kind)}`,
+    inline`#### ${renderText(failure.testId, localPaths)} — ${renderCodeSpan(failure.kind, localPaths)}`,
     inline``,
     inline`- 判定案: ${entry === undefined ? inline`（未記入）` : inline`**${renderText(entry.verdict, localPaths)}**`}`,
-    ...(failure.oracle === null ? [] : [inline`- oracle: ${renderCodeSpan(failure.oracle)}`]),
+    ...(failure.oracle === null
+      ? []
+      : [inline`- oracle: ${renderCodeSpan(failure.oracle, localPaths)}`]),
     ...(expectations.length === 0
       ? []
       : [
@@ -820,9 +839,9 @@ const renderFailure = (params: {
           )}`,
         ]),
     ...(body.length === 0 ? [] : [inline``, ...body, inline``]),
-    inline`- 再現コマンド: ${renderCodeSpan(failure.reproduce)}`,
+    inline`- 再現コマンド: ${renderCodeSpan(failure.reproduce, localPaths)}`,
     ...(evidence.length === 0 ? [] : [inline`- 証跡: ${joinInline(evidence, SLASH)}`]),
-    inline`- fingerprint: ${renderCodeSpan(failure.fingerprint)}`,
+    inline`- fingerprint: ${renderCodeSpan(failure.fingerprint, localPaths)}`,
     inline``,
     ...renderDetails(inline`エラーメッセージ`, renderCodeBlock(message)),
   ];
@@ -868,7 +887,7 @@ const renderTitleWarnings = (
           rows: warnings.map((warning) => [
             renderText(warning.file, localPaths),
             inline`${warning.line}`,
-            renderCodeSpan(warning.reason),
+            renderCodeSpan(warning.reason, localPaths),
             renderText(warning.title, localPaths),
           ]),
         }),
@@ -891,7 +910,7 @@ const renderCases = (params: {
             .map((testCase) => [
               renderText(testCase.testId, localPaths),
               STATUS_MARKS[testCase.status],
-              testCase.oracle === null ? inline`-` : renderCodeSpan(testCase.oracle),
+              testCase.oracle === null ? inline`-` : renderCodeSpan(testCase.oracle, localPaths),
               testCase.expectation === null
                 ? inline`-`
                 : renderText(testCase.expectation, localPaths),
@@ -1013,7 +1032,7 @@ const renderWithLimits = (params: {
       : [
           inline`### 再現`,
           inline``,
-          inline`${renderCodeSpan(`pnpm exec keel qa run --json --qa-sha ${qaSha}`)}（コミット ${renderCodeSpan(testedSha)} 上で実行）`,
+          inline`${renderCodeSpan(`pnpm exec keel qa run --json --qa-sha ${qaSha}`, localPaths)}（コミット ${renderCodeSpan(testedSha, localPaths)} 上で実行）`,
         ],
   ];
   return `${blocks

@@ -1149,7 +1149,7 @@ const newHostileReport = (text: string): QaRunReport =>
     },
   });
 
-const renderHostile = (text: string): string =>
+const renderHostile = (text: string, localPaths: QaLocalPaths = LOCAL_PATHS): string =>
   render(
     newHostileReport(text),
     newNotes({
@@ -1158,6 +1158,7 @@ const renderHostile = (text: string): string =>
       waivers: [{ obligationId: text, verdict: 'ESCALATE', body: text }],
     }),
     newTarget([{ sha: SHA, subject: text }]),
+    localPaths,
   );
 
 const renderUnavailable = (message: string): string =>
@@ -1429,6 +1430,32 @@ describe('renderQaReportMarkdown のローカルパスの秘匿', () => {
     expect(markdown).toContain('b\\.ts');
   });
 
+  it.each([
+    { label: 'ホームに @', projects: [], homes: ['/srv/user@corp.example.com'] },
+    { label: 'プロジェクトに @', projects: ['/srv/@org/app'], homes: [] },
+    { label: 'ホームに |', projects: [], homes: ['/srv/a|b'] },
+    { label: 'プロジェクトに |', projects: ['/srv/a|b/app'], homes: [] },
+  ])('$labelを含むパスは、どの欄に入れても、変換した形でも断片でも残さない', (paths) => {
+    const localPaths = QaLocalPathsSchema.parse({ projects: paths.projects, homes: paths.homes });
+    const markdown = [...paths.projects, ...paths.homes]
+      .map((path) => renderHostile(`${path}/trace.zip`, localPaths))
+      .join('\n');
+
+    expect(markdown).toContain('trace.zip');
+    expect(markdown).not.toContain('/srv');
+  });
+
+  it('全角の ＠ を含むパスは、@ を置き換えた後で初めて一致する表記も残さない', () => {
+    const localPaths = QaLocalPathsSchema.parse({ projects: ['/srv/＠org/app'], homes: [] });
+
+    ['/srv/＠org/app/trace.zip', '/srv/@org/app/trace.zip'].forEach((text) => {
+      const markdown = renderHostile(text, localPaths);
+
+      expect(markdown).toContain('trace.zip');
+      expect(markdown).not.toContain('/srv/＠org/app');
+    });
+  });
+
   it.each([1, 10, 14, 20, 30])(
     '1,500 文字の切り詰め位置から %i 文字前に始まるパスも断片を残さない',
     (offset) => {
@@ -1608,13 +1635,18 @@ describe('renderQaReportMarkdown のすべての欄に敵対的な値を入れ�
     '~~~',
     '| a | b |',
     '<div title="',
-    'at /home/tester/work/app/a.ts:1:2 /home/tester/.npmrc',
+    'at /home/tester/work/app/a.ts:1:2 /home/tester/.npmrc /srv/user@corp.example.com/.npmrc',
   ].join('\n');
+  const HOSTILE_PATHS = QaLocalPathsSchema.parse({
+    ...LOCAL_PATHS,
+    homes: [...LOCAL_PATHS.homes, '/srv/user@corp.example.com'],
+  });
 
   it('ローカルパスを残さず、最後の節まで出力する', () => {
-    const markdown = renderHostile(HOSTILE);
+    const markdown = renderHostile(HOSTILE, HOSTILE_PATHS);
 
     expect(markdown).not.toContain('/home/tester');
+    expect(markdown).not.toContain('/srv');
     expect(markdown.match(/^#{2,3} .*$/gm)).toEqual([
       '## keel QA — 🚫 ガード違反',
       '### 実施内容（カテゴリ別件数）',
@@ -1628,7 +1660,7 @@ describe('renderQaReportMarkdown のすべての欄に敵対的な値を入れ�
   });
 
   it('CLI が書いた折りたたみとマーカーのほかに、HTML をコードの外へ出さない', () => {
-    const markdown = renderHostile(HOSTILE);
+    const markdown = renderHostile(HOSTILE, HOSTILE_PATHS);
 
     const withoutCode = markdown.replace(
       /^(`{3,})text\n[\s\S]*?\n\1$|(?<![\\`])(`+)(?!`).*?(?<!`)\2(?!`)/gm,
@@ -1647,7 +1679,7 @@ describe('renderQaReportMarkdown のすべての欄に敵対的な値を入れ�
   });
 
   it('どの表も、すべての行の列数が見出しの行と一致する', () => {
-    const markdown = renderHostile(HOSTILE);
+    const markdown = renderHostile(HOSTILE, HOSTILE_PATHS);
 
     const tables = markdown
       .split('\n\n')
