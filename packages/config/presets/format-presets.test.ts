@@ -98,6 +98,7 @@ describe('フォーマット・型設定プリセット', () => {
         'typescript/no-explicit-any': 'error',
         'typescript/no-non-null-assertion': 'error',
         'typescript/no-require-imports': 'error',
+        'typescript/explicit-module-boundary-types': 'error',
         'typescript/ban-ts-comment': [
           'error',
           { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true },
@@ -657,8 +658,8 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
       dir,
       'src/ok.tsx',
       [
-        "import { useState } from 'react';",
-        'export const List = ({ items }: { readonly items: readonly string[] }) => {',
+        "import { type ReactElement, useState } from 'react';",
+        'export const List = ({ items }: { readonly items: readonly string[] }): ReactElement => {',
         '  const [count] = useState(0);',
         '  return <ul>{items.map((item) => <li key={item}>{item}{count}</li>)}</ul>;',
         '};',
@@ -677,10 +678,10 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
       dir,
       'src/react19.tsx',
       [
-        "import { useEffect, useEffectEvent, useId } from 'react';",
+        "import { type ReactElement, useEffect, useEffectEvent, useId } from 'react';",
         "import { createFileRoute } from '@tanstack/react-router';",
         "export const Route = createFileRoute('/settings')({ component: () => <main /> });",
-        'export const Ticker = ({ onTick }: { readonly onTick: () => void }) => {',
+        'export const Ticker = ({ onTick }: { readonly onTick: () => void }): ReactElement => {',
         '  const titleId = useId();',
         '  const tick = useEffectEvent(() => onTick());',
         '  useEffect(() => {',
