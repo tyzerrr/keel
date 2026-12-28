@@ -594,7 +594,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       (await lintAt(code, filePath)).filter((m) => m.ruleId === ruleId).length;
 
     const SPEC = 'e2e/qa/invoice.qa.spec.ts';
-    const FIXTURES_IMPORT = "import { expect, test } from '../fixtures';\n";
+    const FIXTURES_IMPORT = "import { expect, test } from '../fixtures.ts';\n";
     const inTest = (body: string): string =>
       `${FIXTURES_IMPORT}test('請求書', async ({ page, qa, context, browser }, testInfo) => {\n${body}\n});\n`;
     const STATIC_RULE =
@@ -1414,9 +1414,9 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
       it('apps/api/src でも neverthrow の safeTry と QueryClient の禁止を維持する', async () => {
         const codes = [
-          "import { safeTry } from 'neverthrow';\nexport const s = safeTry;\n",
-          "import { QueryClient } from '@tanstack/react-query';\nexport const q = QueryClient;\n",
-          "import { QueryClient } from '@tanstack/query-core';\nexport const q = QueryClient;\n",
+          "import { safeTry } from 'neverthrow';\nexport const s = () => safeTry;\n",
+          "import { QueryClient } from '@tanstack/react-query';\nexport const q = () => QueryClient;\n",
+          "import { QueryClient } from '@tanstack/query-core';\nexport const q = () => QueryClient;\n",
         ];
 
         for (const filePath of [API_ROUTE, API_QA, API_MAIN, API_TEST]) {
