@@ -245,8 +245,10 @@ describe('FileInput', () => {
     await user.upload(input, new File(['x'], 'bad.txt', { type: 'text/plain' }));
     expect(screen.getByRole('alert').textContent).toContain('bad.txt');
 
+    handleChange.mockClear();
     fireEvent.change(input, { target: { files: [] } });
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(handleChange).toHaveBeenCalledTimes(1);
     expect(handleChange).toHaveBeenCalledWith([]);
   });
 
