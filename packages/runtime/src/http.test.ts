@@ -120,6 +120,19 @@ const newTestIdempotencyStore = (
 ): IdempotencyStore =>
   createMemoryIdempotencyStore({ leaseDurationMs: IDEMPOTENCY_LEASE_DURATION_MS, now });
 
+const newSignal = (): { readonly promise: Promise<void>; readonly resolve: () => void } => {
+  const callbacks: Array<() => void> = [];
+  const promise = new Promise<void>((resolve) => {
+    callbacks.push(resolve);
+  });
+  return {
+    promise,
+    resolve: () => {
+      callbacks[0]?.();
+    },
+  };
+};
+
 const newSessionApp = (app: KeelApp<Role>): KeelApp<Role> => {
   app.get('/session', (c) => {
     const keel = newKeelContext(c);
@@ -1673,15 +1686,15 @@ describe('requireIdempotency', () => {
   });
 
   it('同時実行中の同一キーは 409 ABORTED を返し、失敗時 (400/500) はキーを解放して再試行を許可する', async () => {
-    const gateResolvers: Array<() => void> = [];
+    const firstEntered = newSignal();
+    const releaseFirst = newSignal();
     const attempts = { count: 0 };
     const { app } = newIdempotentApp({
       onCreate: async (name) => {
         attempts.count += 1;
         if (name === 'slow') {
-          await new Promise<void>((resolve) => {
-            gateResolvers.push(resolve);
-          });
+          firstEntered.resolve();
+          await releaseFirst.promise;
           return undefined;
         }
         if (name === 'fail-once' && attempts.count === 1) {
@@ -1700,9 +1713,7 @@ describe('requireIdempotency', () => {
       headers: { ...baseHeaders, [IDEMPOTENCY_KEY_HEADER]: 'idem-race' },
       body: JSON.stringify({ name: 'slow' }),
     });
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
+    await firstEntered.promise;
     const res2 = await app.request('/api/items', {
       method: 'POST',
       headers: { ...baseHeaders, [IDEMPOTENCY_KEY_HEADER]: 'idem-race' },
@@ -1710,7 +1721,7 @@ describe('requireIdempotency', () => {
     });
     expect(res2.status).toBe(409);
     expect((await readApiError(res2))._unsafeUnwrap().error.code).toBe('ABORTED');
-    gateResolvers[0]?.();
+    releaseFirst.resolve();
     expect((await p1).status).toBe(201);
 
     attempts.count = 0;
@@ -2367,7 +2378,8 @@ describe('requireIdempotency', () => {
 
   it('POST /__qa/reset は同時実行時に FIFO で直列化される', async () => {
     const events: string[] = [];
-    const resolvers: Array<() => void> = [];
+    const defaultStarted = newSignal();
+    const releaseDefault = newSignal();
     const app = newTestApp();
     mountKeelQaResetRoute(app, {
       keelEnv: QA_ENV,
@@ -2375,12 +2387,11 @@ describe('requireIdempotency', () => {
       seedRegistry: defineSeedScenarios({
         default: () => {
           events.push('default:start');
+          defaultStarted.resolve();
           return ResultAsync.fromSafePromise(
-            new Promise<Manifest>((resolve) => {
-              resolvers.push(() => {
-                events.push('default:end');
-                resolve(defaultManifest);
-              });
+            releaseDefault.promise.then(() => {
+              events.push('default:end');
+              return defaultManifest;
             }),
           );
         },
@@ -2407,11 +2418,9 @@ describe('requireIdempotency', () => {
       body: JSON.stringify({ scenario: 'empty' }),
     });
 
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
+    await defaultStarted.promise;
     expect(events).toEqual(['default:start']);
-    resolvers[0]?.();
+    releaseDefault.resolve();
 
     const [firstRes, secondRes] = await Promise.all([firstRequest, secondRequest]);
     expect(firstRes.status).toBe(200);
