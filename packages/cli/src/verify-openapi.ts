@@ -8,7 +8,7 @@ import {
   validateZodSchema,
 } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
-import { FeatureMapSchema } from './featuremap.type.ts';
+import { type FeatureApiEndpoint, FeatureMapSchema } from './featuremap.type.ts';
 import { parseExecParams } from './runner.ts';
 import type { CheckResult, DirectoryPath, ExecRunner } from './runner.type.ts';
 import {
@@ -27,6 +27,7 @@ import {
   VerifyCheckResultSchema,
   type VerifyError,
 } from './verify.type.ts';
+import { describeOpenApiAccessDrift } from './verify-openapi-access.ts';
 
 const OPENAPI_CHECK = 'openapi';
 const API_DIR = 'apps/api';
@@ -175,9 +176,9 @@ const extractDocumentEndpoints = (doc: OpenApiDocument): readonly string[] =>
       ),
   );
 
-const readFeatureMapEndpoints = (
+const readFeatureMapApis = (
   cwd: DirectoryPath,
-): Result<readonly string[], InvalidArgumentError> =>
+): Result<readonly FeatureApiEndpoint[], InvalidArgumentError> =>
   readJsonFile(join(cwd, FEATURE_MAP_FILE))
     .mapErr((error) =>
       newInvalidArgumentError(
@@ -191,7 +192,7 @@ const readFeatureMapEndpoints = (
         ),
       ),
     )
-    .map((featureMap) => newSortedUnique(featureMap.allApis.map(newEndpointKey)));
+    .map((featureMap) => featureMap.allApis);
 
 const describeEndpointDrift = (
   featureMapEndpoints: readonly string[],
@@ -257,9 +258,15 @@ const verifyFeatureMapAndCommittedFile = (
       stderr: `${FEATURE_MAP_FILE} が見つからないため OpenAPI と突合できません。${FEATURE_MAP_GENERATE_COMMAND} を実行して生成してください。`,
     });
   }
-  return readFeatureMapEndpoints(cwd).match(
-    (featureMapEndpoints) => {
-      const drift = describeEndpointDrift(featureMapEndpoints, extractDocumentEndpoints(doc));
+  return readFeatureMapApis(cwd).match(
+    (apis) => {
+      const drift = [
+        ...describeEndpointDrift(
+          newSortedUnique(apis.map(newEndpointKey)),
+          extractDocumentEndpoints(doc),
+        ),
+        ...describeOpenApiAccessDrift(doc, apis),
+      ];
       return drift.length === 0
         ? verifyCommittedOpenApiFile(cwd, check)
         : newFailedCheck({
@@ -268,7 +275,7 @@ const verifyFeatureMapAndCommittedFile = (
             durationMs: check.durationMs,
             stdout: check.stdout,
             stderr: [
-              `${FEATURE_MAP_FILE} と OpenAPI のエンドポイントが一致しません。${FEATURE_MAP_GENERATE_COMMAND} を再実行するか、OpenAPI へのルート登録を見直してください。`,
+              `${FEATURE_MAP_FILE} と OpenAPI のエンドポイントまたはロールが一致しません。${FEATURE_MAP_GENERATE_COMMAND} を再実行するか、OpenAPI へのルート登録を見直してください。`,
               ...drift,
             ].join('\n'),
           });
