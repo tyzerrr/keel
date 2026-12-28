@@ -106,6 +106,25 @@ const invoicesTable = keelTable(
 
 const idempotencyKeysTable = keelIdempotencyTable('idempotency_keys');
 
+const PGLITE_STARTUP_TIMEOUT_MS = 60_000;
+
+let client: PGlite;
+
+beforeAll(async () => {
+  client = new PGlite();
+  await client.waitReady;
+  await client.exec(renderCreateTable(idempotencyKeysTable));
+  await client.exec(renderCreateIndexes(idempotencyKeysTable));
+  await client.exec(renderCreateTable(clientsTable));
+  await client.exec(renderCreateTable(invoicesTable));
+}, PGLITE_STARTUP_TIMEOUT_MS);
+
+afterAll(async () => {
+  if (client !== undefined && !client.closed) {
+    await client.close();
+  }
+});
+
 describe('keelTable', () => {
   it('基本カラムと業務カラムを持ち、作成・更新日時には DB の既定値を付けない', () => {
     const columns = getTableConfig(clientsTable).columns.map((column) => ({
@@ -403,19 +422,8 @@ describe('keelIdempotencyTable', () => {
 });
 
 describe('keelIdempotencyTable を適用した DB', () => {
-  const client = new PGlite();
-
-  beforeAll(async () => {
-    await client.exec(renderCreateTable(idempotencyKeysTable));
-    await client.exec(renderCreateIndexes(idempotencyKeysTable));
-  });
-
   beforeEach(async () => {
-    await client.exec('TRUNCATE idempotency_keys');
-  });
-
-  afterAll(async () => {
-    await client.close();
+    await client.exec('ROLLBACK; TRUNCATE idempotency_keys RESTART IDENTITY CASCADE;');
   });
 
   const insertKey = (tenantId: string, scope: string, key: string, onConflict = '') =>
@@ -462,20 +470,14 @@ describe('keelIdempotencyTable を適用した DB', () => {
 });
 
 describe('keelTable を適用した DB', () => {
-  const client = new PGlite();
-
-  beforeAll(async () => {
-    await client.exec(renderCreateTable(clientsTable));
-    await client.exec(renderCreateTable(invoicesTable));
+  beforeEach(async () => {
     await client.exec(`
+      ROLLBACK;
+      TRUNCATE invoices, clients RESTART IDENTITY CASCADE;
       INSERT INTO clients (id, tenant_id, company_name, created_at, updated_at) VALUES
         ('${CLIENT_A}', 'tenant-a', 'A 社', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z'),
         ('${CLIENT_B}', 'tenant-b', 'B 社', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z');
     `);
-  });
-
-  afterAll(async () => {
-    await client.close();
   });
 
   it('時刻を明示した INSERT は ID とバージョンだけを DB の既定値で補う', async () => {
