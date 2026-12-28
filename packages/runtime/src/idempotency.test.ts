@@ -32,7 +32,7 @@ import { validateZodSchema } from './validate-zod-schema.ts';
 const idempotencyKeysTable = pgTable(
   'idempotency_keys',
   {
-    ...keelBaseColumns(),
+    ...keelBaseColumns('idempotency_keys'),
     ...keelIdempotencyColumns(),
   },
   (table) => [

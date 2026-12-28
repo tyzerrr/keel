@@ -26,6 +26,11 @@ const imports = `${pgCore} ${keelTable}`;
 ruleTester.run('require-keel-base-columns', requireKeelBaseColumnsRule, {
   valid: [
     {
+      name: 'テーブル名を渡した keelBaseColumns() の展開も許可される',
+      filename,
+      code: `${pgCore} ${keelTable} export const invoices = pgTable('invoices', { ...keelBaseColumns('invoices'), title: text('title').notNull() });`,
+    },
+    {
       name: '@keel/runtime/table の keelBaseColumns() を展開した pgTable は許可される',
       filename,
       code: `${imports} export const invoices = pgTable('invoices', { ...keelBaseColumns(), title: text('title').notNull() });`,

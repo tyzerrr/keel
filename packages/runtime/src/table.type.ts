@@ -82,8 +82,11 @@ export type KeelTable = PgTable & KeelTableColumns;
 
 type NonEmptyTextEnum = [string, ...string[]];
 
-export type KeelBaseColumnBuilders = {
-  readonly id: $Type<IsPrimaryKey<NotNull<HasDefault<PgUUIDBuilderInitial<'id'>>>>, RecordId>;
+export type KeelBaseColumnBuilders<TName extends string> = {
+  readonly id: $Type<
+    IsPrimaryKey<NotNull<HasDefault<PgUUIDBuilderInitial<'id'>>>>,
+    TableRecordId<TName>
+  >;
   readonly tenantId: $Type<NotNull<PgTextBuilderInitial<'tenant_id', NonEmptyTextEnum>>, TenantId>;
   readonly version: $Type<HasDefault<NotNull<PgIntegerBuilderInitial<'version'>>>, RecordVersion>;
   readonly createdAt: HasDefault<NotNull<PgTimestampBuilderInitial<'created_at'>>>;
@@ -92,13 +95,9 @@ export type KeelBaseColumnBuilders = {
 };
 
 export type KeelTableBaseColumnBuilders<TName extends string> = Omit<
-  KeelBaseColumnBuilders,
-  'id' | 'createdAt' | 'updatedAt'
+  KeelBaseColumnBuilders<TName>,
+  'createdAt' | 'updatedAt'
 > & {
-  readonly id: $Type<
-    IsPrimaryKey<NotNull<HasDefault<PgUUIDBuilderInitial<'id'>>>>,
-    TableRecordId<TName>
-  >;
   readonly createdAt: NotNull<PgTimestampBuilderInitial<'created_at'>>;
   readonly updatedAt: NotNull<PgTimestampBuilderInitial<'updated_at'>>;
 };
