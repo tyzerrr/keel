@@ -84,12 +84,11 @@ const acquireLease = async (
   input: IdempotencyKeyInput,
 ): Promise<IdempotencyLeaseInput> => {
   const outcome = (await store.acquire(input))._unsafeUnwrap();
-  expect(outcome.kind).toBe('acquired');
+  const claim = outcome.kind === 'acquired' ? outcome.claim : undefined;
+  expect(claim).toEqual({ ...input, fencingToken: expect.any(String) });
   return {
     ...input,
-    fencingToken: IdempotencyFencingTokenSchema.parse(
-      outcome.kind === 'acquired' ? outcome.fencingToken : undefined,
-    ),
+    fencingToken: IdempotencyFencingTokenSchema.parse(claim?.fencingToken),
   };
 };
 

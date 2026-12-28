@@ -158,7 +158,7 @@ export const createMemoryIdempotencyStore = (
       fencingToken,
       leasedAt,
     });
-    return { kind: 'acquired', fencingToken };
+    return { kind: 'acquired', claim: { ...input, fencingToken } };
   };
 
   const holdsLease = (input: IdempotencyLeaseInput): boolean => {
@@ -233,10 +233,13 @@ const newRowFencingToken = (row: {
   readonly version: RecordVersion;
 }): IdempotencyFencingToken => newFencingToken(`${row.id}:${row.version}`);
 
-const newAcquiredOutcome = (row: {
-  readonly id: RecordId;
-  readonly version: RecordVersion;
-}): IdempotencyAcquireOutcome => ({ kind: 'acquired', fencingToken: newRowFencingToken(row) });
+const newAcquiredOutcome = (
+  input: IdempotencyKeyInput,
+  row: { readonly id: RecordId; readonly version: RecordVersion },
+): IdempotencyAcquireOutcome => ({
+  kind: 'acquired',
+  claim: { ...input, fencingToken: newRowFencingToken(row) },
+});
 
 const readCompletedOutcome = (row: {
   readonly responseStatus: unknown;
@@ -335,7 +338,7 @@ export const createPostgresIdempotencyStore = <
       const inserted = insertedRows[0];
       if (inserted !== undefined) {
         return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>(
-          newAcquiredOutcome(inserted),
+          newAcquiredOutcome(input, inserted),
         );
       }
       return ResultAsync.fromPromise(
@@ -373,7 +376,7 @@ export const createPostgresIdempotencyStore = <
               ).andThen((takenOver) =>
                 takenOver === null
                   ? retryAcquire(input, remainingAttempts)
-                  : okAsync(newAcquiredOutcome(takenOver)),
+                  : okAsync(newAcquiredOutcome(input, takenOver)),
               )
             : okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'inProgress' });
         }
