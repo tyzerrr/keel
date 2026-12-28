@@ -1,4 +1,4 @@
-import { ESLint } from 'eslint';
+import { ESLint, type Linter } from 'eslint';
 import { defineConfig } from 'eslint/config';
 import { describe, expect, it } from 'vitest';
 import {
@@ -11,11 +11,16 @@ const lintMessages = async (
   exemptions: readonly Exemption[],
   filePath: string,
   code: string,
+  customConfigs: Linter.Config[] = [],
 ): Promise<readonly string[]> => {
   const eslint = new ESLint({
     cwd: '/repo',
     overrideConfigFile: true,
-    overrideConfig: defineConfig(crossCuttingConfigs, newExemptionConfigs(exemptions)),
+    overrideConfig: defineConfig(
+      crossCuttingConfigs,
+      customConfigs,
+      newExemptionConfigs(exemptions),
+    ),
   });
   const results = await eslint.lintText(code, { filePath: `/repo/${filePath}` });
   return results.flatMap(({ messages }) =>
@@ -112,6 +117,78 @@ describe('newExemptionConfigs', () => {
     ).toEqual([]);
     expect(await lintMessages(exemptions, 'src/a.ts', 'export const toJson = () => 1;\n')).toEqual([
       '@keel/no-to-prefix-functions',
+    ]);
+  });
+
+  it('同じファイルの同じルールに名前つきの免除が複数あれば、すべての名前を許可する', async () => {
+    const exemptions = [
+      {
+        files: ['src/a.ts'],
+        exempt: { rule: 'no-console', names: ['warn', 'info'] },
+        reason: '検証用',
+      },
+      {
+        files: ['src/a.ts', 'src/b.ts'],
+        exempt: { rule: 'no-console', names: ['info', 'error'] },
+        reason: '検証用',
+      },
+    ];
+    const allowedCode = 'console.warn(1);\nconsole.info(1);\nconsole.error(1);\n';
+
+    expect(await lintMessages(exemptions, 'src/a.ts', allowedCode)).toEqual([]);
+    expect(await lintMessages(exemptions, 'src/a.ts', 'console.log(1);\n')).toEqual(['no-console']);
+    expect(await lintMessages(exemptions, 'src/b.ts', allowedCode)).toEqual(['no-console']);
+  });
+
+  it.each([
+    { order: '前', names: [undefined, ['toHttpResponse']] },
+    { order: '後', names: [['toHttpResponse'], undefined] },
+  ])('ルール全体の免除は、名前つきの免除の$orderにあっても維持する', async ({ names }) => {
+    const exemptions = names.map((allowed) => ({
+      files: ['src/a.ts'],
+      exempt: {
+        rule: '@keel/no-to-prefix-functions',
+        ...(allowed === undefined ? {} : { names: allowed }),
+      },
+      reason: '検証用',
+    }));
+
+    expect(await lintMessages(exemptions, 'src/a.ts', 'export const toJson = () => 1;\n')).toEqual(
+      [],
+    );
+  });
+
+  it('ルールだけの免除は、先に置いた独自のリスト型ルールを消さない', async () => {
+    const exemptions = [
+      { files: ['src/a.ts'], exempt: { rule: '@keel/no-ambient-inputs' }, reason: '検証用' },
+    ];
+    const customConfigs: Linter.Config[] = [
+      {
+        files: ['src/**/*.ts'],
+        rules: {
+          'no-restricted-imports': ['error', { paths: ['lodash'] }],
+          'no-restricted-syntax': [
+            'error',
+            { selector: 'DebuggerStatement', message: '独自の禁止' },
+          ],
+          'no-restricted-properties': ['error', { property: 'innerHTML' }],
+          'no-restricted-globals': ['error', 'alert'],
+        },
+      },
+    ];
+    const code = [
+      "import { map } from 'lodash';",
+      'export const now = Date.now();',
+      'debugger;',
+      'alert(map(element.innerHTML));',
+      '',
+    ].join('\n');
+
+    expect(await lintMessages(exemptions, 'src/a.ts', code, customConfigs)).toEqual([
+      'no-restricted-imports',
+      '独自の禁止',
+      'no-restricted-globals',
+      'no-restricted-properties',
     ]);
   });
 });
