@@ -29,6 +29,7 @@ export type AffectedQueries = {
 
 type RequestSource<TData, TVariables> = {
   readonly request: (variables: TVariables) => ApiMutationRequest<TData>;
+  readonly affectedQueries: (variables: TVariables) => AffectedQueries;
   readonly mutationFn?: never;
 };
 
@@ -38,6 +39,7 @@ type MutationFnSource<TData, TVariables> = {
     meta: AppMutationExecutionMeta,
   ) => ResultAsync<TData, ApiError>;
   readonly request?: never;
+  readonly affectedQueries?: never;
 };
 
 export type AppMutationOptions<TData, TVariables = void> = {

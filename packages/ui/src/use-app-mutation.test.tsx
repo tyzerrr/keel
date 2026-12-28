@@ -1,5 +1,5 @@
 import { IDEMPOTENCY_KEY_HEADER, IdempotencyKeySchema } from '@keel/runtime/idempotency';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, skipToken, useQuery } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
@@ -12,11 +12,13 @@ import {
   HttpStatusCodeSchema,
   type ApiError,
 } from './api-error.type.ts';
-import { apiMutation } from './api-request.ts';
+import { apiGet, apiMutation } from './api-request.ts';
 import type { ApiMutationRequest } from './api-request.type.ts';
+import { createKeelQueryClient } from './query-client.ts';
+import { defineQueryKeys, queryParams } from './query-keys.ts';
 import { ToastProvider, useToast } from './toast.tsx';
 import { useAppMutation } from './use-app-mutation.ts';
-import type { AppMutationResult } from './use-app-mutation.type.ts';
+import type { AffectedQueries, AppMutationResult } from './use-app-mutation.type.ts';
 
 afterEach(() => {
   cleanup();
@@ -937,6 +939,7 @@ describe('useAppMutation の request', () => {
     const Harness = () => {
       const mutation = useAppMutation({
         request: updateClient,
+        affectedQueries: () => ({ invalidate: [] }),
         newIdempotencyKey: () => {
           seq.value += 1;
           return IdempotencyKeySchema.parse(`key-${seq.value}`);
@@ -990,6 +993,7 @@ describe('useAppMutation の request', () => {
     const Harness = () => {
       const mutation = useAppMutation({
         request: updateClient,
+        affectedQueries: () => ({ invalidate: [] }),
         onSuccess: (data, variables) => {
           expectTypeOf(data).toEqualTypeOf<Client>();
           expectTypeOf(variables).toEqualTypeOf<Client>();
@@ -1015,5 +1019,203 @@ describe('useAppMutation の request', () => {
         ],
       ]);
     });
+  });
+});
+
+const clientQueryKeys = defineQueryKeys('clients', {
+  list: queryParams<[]>(),
+  detail: queryParams<[id: string | null]>(),
+});
+
+const deleteClient = ({ id, version }: Client): ApiMutationRequest<Client> =>
+  apiMutation({
+    method: 'DELETE',
+    path: '/api/clients/{id}',
+    params: { id },
+    query: { version },
+    schema: ClientSchema,
+  });
+
+const LIST_REQUEST = 'GET /api/clients';
+const DETAIL_REQUEST = 'GET /api/clients/c-1';
+const DELETE_REQUEST = 'DELETE /api/clients/c-1?version=1';
+
+const DELETED_CLIENT: (client: Client) => AffectedQueries = ({ id }) => ({
+  invalidate: [{ queryKey: clientQueryKeys.list.all }],
+  remove: [{ queryKey: clientQueryKeys.detail.key(id) }],
+});
+
+const openClientDetail = async (options: {
+  readonly affectedQueries: (client: Client) => AffectedQueries;
+  readonly deleteResponse: () => Response;
+  readonly closesOnSuccess: boolean;
+}) => {
+  const requests: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>(async (input, init) => {
+      requests.push(`${init?.method} ${String(input)}`);
+      return init?.method === 'DELETE' ? options.deleteResponse() : newClientResponse(1);
+    }),
+  );
+
+  const Detail = ({ onClose }: { readonly onClose: () => void }) => {
+    const detail = useQuery({
+      queryKey: clientQueryKeys.detail.key('c-1'),
+      queryFn: async () =>
+        apiGet({ path: '/api/clients/{id}', params: { id: 'c-1' }, schema: ClientSchema }),
+    });
+    const mutation = useAppMutation({
+      request: deleteClient,
+      affectedQueries: options.affectedQueries,
+      onSuccess: () => {
+        if (options.closesOnSuccess) {
+          onClose();
+        }
+      },
+    });
+    return (
+      <>
+        <span data-testid="detail">{detail.isSuccess ? 'loaded' : 'loading'}</span>
+        <span data-testid="state">{mutation.state.kind}</span>
+        <button type="button" onClick={() => mutation.mutate({ id: 'c-1', version: 1 })}>
+          削除
+        </button>
+      </>
+    );
+  };
+
+  const Page = () => {
+    const [open, setOpen] = useState(true);
+    const list = useQuery({
+      queryKey: clientQueryKeys.list.key(),
+      queryFn: async () => apiGet({ path: '/api/clients', schema: ClientSchema }),
+    });
+    useQuery({ queryKey: clientQueryKeys.detail.key(null), queryFn: skipToken });
+    return (
+      <>
+        <span data-testid="list">{list.isSuccess && !list.isFetching ? 'loaded' : 'loading'}</span>
+        <button type="button" onClick={() => setOpen(!open)}>
+          開閉
+        </button>
+        {open ? <Detail onClose={() => setOpen(false)} /> : null}
+      </>
+    );
+  };
+
+  const queryClient = createKeelQueryClient();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ToastProvider>
+        <Page />
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+  await waitFor(() => {
+    expect(screen.getByTestId('list').textContent).toBe('loaded');
+    expect(screen.getByTestId('detail').textContent).toBe('loaded');
+  });
+  requests.splice(0);
+
+  return {
+    requests,
+    toggleDetail: () => fireEvent.click(screen.getByRole('button', { name: '開閉' })),
+    deleteAndSettle: async (settled: string | null) => {
+      fireEvent.click(screen.getByRole('button', { name: '削除' }));
+      await waitFor(() => {
+        expect(screen.queryByTestId('state')?.textContent ?? null).toBe(settled);
+        expect(queryClient.isFetching()).toBe(0);
+        expect(screen.getByTestId('list').textContent).toBe('loaded');
+      });
+    },
+    isDetailCached: () => queryClient.getQueryData(clientQueryKeys.detail.key('c-1')) !== undefined,
+  };
+};
+
+describe('useAppMutation の affectedQueries', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('削除した対象を表示したままでも再取得せず、表示をやめた時点でキャッシュから消す', async () => {
+    const page = await openClientDetail({
+      affectedQueries: DELETED_CLIENT,
+      deleteResponse: () => newClientResponse(1),
+      closesOnSuccess: false,
+    });
+
+    await page.deleteAndSettle('success');
+    expect(page.requests).toEqual([DELETE_REQUEST, LIST_REQUEST]);
+
+    page.toggleDetail();
+    expect(page.isDetailCached()).toBe(false);
+
+    page.toggleDetail();
+    expect(screen.getByTestId('detail').textContent).toBe('loading');
+    await waitFor(() => {
+      expect(screen.getByTestId('detail').textContent).toBe('loaded');
+    });
+    expect(page.requests).toEqual([DELETE_REQUEST, LIST_REQUEST, DETAIL_REQUEST]);
+    page.toggleDetail();
+    expect(page.isDetailCached()).toBe(true);
+  });
+
+  it('onSuccess で詳細を閉じると、一覧だけを再取得し、削除した対象をキャッシュに残さない', async () => {
+    const page = await openClientDetail({
+      affectedQueries: DELETED_CLIENT,
+      deleteResponse: () => newClientResponse(1),
+      closesOnSuccess: true,
+    });
+
+    await page.deleteAndSettle(null);
+
+    expect(page.requests).toEqual([DELETE_REQUEST, LIST_REQUEST]);
+    expect(page.isDetailCached()).toBe(false);
+  });
+
+  it('機能全体を無効化しても、削除した対象は再取得しない', async () => {
+    const page = await openClientDetail({
+      affectedQueries: (client) => ({
+        ...DELETED_CLIENT(client),
+        invalidate: [{ queryKey: clientQueryKeys.all }],
+      }),
+      deleteResponse: () => newClientResponse(1),
+      closesOnSuccess: false,
+    });
+
+    await page.deleteAndSettle('success');
+
+    expect(page.requests).toEqual([DELETE_REQUEST, LIST_REQUEST]);
+  });
+
+  it('競合（ABORTED）では何も消さず、影響するクエリを 1 回ずつ再取得する', async () => {
+    const page = await openClientDetail({
+      affectedQueries: (client) => ({
+        ...DELETED_CLIENT(client),
+        invalidate: [{ queryKey: clientQueryKeys.all }],
+      }),
+      deleteResponse: () => newErrorResponse('ABORTED', 409, false),
+      closesOnSuccess: false,
+    });
+
+    await page.deleteAndSettle('error');
+
+    expect(page.requests.toSorted()).toEqual(
+      [DELETE_REQUEST, LIST_REQUEST, DETAIL_REQUEST].toSorted(),
+    );
+    expect(page.isDetailCached()).toBe(true);
+  });
+
+  it('競合以外の失敗では再取得しない', async () => {
+    const page = await openClientDetail({
+      affectedQueries: DELETED_CLIENT,
+      deleteResponse: () => newErrorResponse('PERMISSION_DENIED', 403, false),
+      closesOnSuccess: false,
+    });
+
+    await page.deleteAndSettle('error');
+
+    expect(page.requests).toEqual([DELETE_REQUEST]);
+    expect(page.isDetailCached()).toBe(true);
   });
 });

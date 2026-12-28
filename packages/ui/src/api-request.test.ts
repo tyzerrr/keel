@@ -277,6 +277,7 @@ const ClientSchema = z.object({ id: z.string().brand<'ClientId'>() }).strict().r
 type Client = z.infer<typeof ClientSchema>;
 declare const id: Client['id'];
 declare const text: string;
+declare const affectedQueries: () => { readonly invalidate: readonly [] };
 declare const archive: (id: Client['id']) => ApiMutationRequest<Client>;
 declare const input: { readonly version: number; readonly name: Client['id']; readonly memo?: string };
 declare const query: { readonly page: number; readonly q: string | undefined };
@@ -292,7 +293,8 @@ const VALID: Readonly<Record<string, string>> = {
     "apiMutation({ method: 'POST', path: '/api/clients/{id}/archive', params: { id }, schema: ClientSchema });",
   'クエリを渡す DELETE':
     "apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params: { id }, query: { version: 1 }, schema: ClientSchema });",
-  '更新の記述を useAppMutation に渡す': 'useAppMutation({ request: archive }).mutate(id);',
+  '更新の記述を useAppMutation に渡す':
+    'useAppMutation({ request: archive, affectedQueries }).mutate(id);',
 };
 
 const NOT_ASSIGNABLE = 2322;
@@ -470,25 +472,25 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   ],
   [
     '1 回の更新で 2 つの記述を返す',
-    'useAppMutation({ request: (id: Client["id"]) => [archive(id), archive(id)] });',
+    'useAppMutation({ request: (id: Client["id"]) => [archive(id), archive(id)], affectedQueries });',
     NOT_ASSIGNABLE,
     'ApiMutationRequest',
   ],
   [
     '更新の前に別の API を待つ',
-    'useAppMutation({ request: async (id: Client["id"]) => archive(id) });',
+    'useAppMutation({ request: async (id: Client["id"]) => archive(id), affectedQueries });',
     NOT_ASSIGNABLE,
     'ApiMutationRequest',
   ],
   [
     '更新の中で GET を送って返す',
-    "useAppMutation({ request: () => apiGet({ path: '/api/clients', schema: ClientSchema }) });",
+    "useAppMutation({ request: () => apiGet({ path: '/api/clients', schema: ClientSchema }), affectedQueries });",
     NOT_ASSIGNABLE,
     'ApiMutationRequest',
   ],
   [
     'request と mutationFn を両方渡す',
-    'useAppMutation({ request: archive, mutationFn: () => apiGet({ path: "/api/me", schema: ClientSchema }) });',
+    'useAppMutation({ request: archive, affectedQueries, mutationFn: () => apiGet({ path: "/api/me", schema: ClientSchema }) });',
     NOT_ASSIGNABLE_ARGUMENT,
     'undefined',
   ],
@@ -496,11 +498,17 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     'request も mutationFn も渡さない',
     "useAppMutation({ successMessage: '保存しました' });",
     NOT_ASSIGNABLE_ARGUMENT,
-    "'request' is missing",
+    "missing the following properties from type 'RequestSource",
+  ],
+  [
+    '更新が影響するクエリを書き忘れる',
+    'useAppMutation({ request: archive });',
+    NOT_ASSIGNABLE_ARGUMENT,
+    "'affectedQueries' is missing",
   ],
   [
     '別の種類の変数で更新を始める',
-    'useAppMutation({ request: archive }).mutate({ id });',
+    'useAppMutation({ request: archive, affectedQueries }).mutate({ id });',
     NOT_ASSIGNABLE_ARGUMENT,
     'BRAND<"ClientId">',
   ],
