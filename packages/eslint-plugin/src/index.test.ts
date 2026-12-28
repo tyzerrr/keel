@@ -137,7 +137,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-handwritten-ddl-in-tests',
   'no-http-status-branching',
   'no-naive-timestamp',
-  'no-neverthrow-instanceof',
   'no-non-strict-zod-object',
   'no-optional-openapi-body',
   'no-parallel-queries-in-transaction',
