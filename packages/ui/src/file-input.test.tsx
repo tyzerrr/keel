@@ -120,7 +120,8 @@ describe('FileInput', () => {
     const badExe = new File(['mz'], 'malware.pdf.exe', { type: 'application/octet-stream' });
     await user.upload(input, badExe);
 
-    expect(handleChange).not.toHaveBeenCalled();
+    expect(handleChange).toHaveBeenCalledTimes(1);
+    expect(handleChange).toHaveBeenCalledWith([]);
     expect(handleReject).toHaveBeenCalledTimes(1);
     expect(handleReject).toHaveBeenCalledWith([{ kind: 'InvalidFileType', file: badExe }]);
 
@@ -161,7 +162,8 @@ describe('FileInput', () => {
     handleChange.mockClear();
     const overFile = new File(['123456'], 'over.txt', { type: 'text/plain' });
     await user.upload(input, overFile);
-    expect(handleChange).not.toHaveBeenCalled();
+    expect(handleChange).toHaveBeenCalledTimes(1);
+    expect(handleChange).toHaveBeenCalledWith([]);
     expect(handleReject).toHaveBeenCalledWith([{ kind: 'FileTooLarge', file: overFile, maxBytes }]);
 
     const alert = screen.getByRole('alert');
@@ -192,7 +194,8 @@ describe('FileInput', () => {
     const invalidFile = new File(['12345'], 'bad.txt', { type: 'text/plain' });
     await user.upload(input, [validFile, invalidFile]);
 
-    expect(handleChange).not.toHaveBeenCalled();
+    expect(handleChange).toHaveBeenCalledTimes(1);
+    expect(handleChange).toHaveBeenCalledWith([]);
     expect(handleReject).toHaveBeenCalledWith([
       { kind: 'InvalidFileType', file: invalidFile },
       { kind: 'FileTooLarge', file: invalidFile, maxBytes },
@@ -220,7 +223,8 @@ describe('FileInput', () => {
 
     fireEvent.change(input, { target: { files: [first, second] } });
 
-    expect(handleChange).not.toHaveBeenCalled();
+    expect(handleChange).toHaveBeenCalledTimes(1);
+    expect(handleChange).toHaveBeenCalledWith([]);
     expect(handleReject).toHaveBeenCalledWith([{ kind: 'TooManyFiles', file: second }]);
     expect(screen.getByRole('alert').textContent).toContain('1 件まで');
   });
@@ -244,6 +248,55 @@ describe('FileInput', () => {
     fireEvent.change(input, { target: { files: [] } });
     expect(screen.queryByRole('alert')).toBeNull();
     expect(handleChange).toHaveBeenCalledWith([]);
+  });
+
+  it('有効なファイルを選択した後に違反ファイルを選ぶと onChange の最後の呼び出しが空配列になる', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    const handleChange = vi.fn<(files: readonly File[]) => void>();
+    render(
+      <FileInput
+        testId="invoice.attachment"
+        label="添付ファイル"
+        accept=".pdf"
+        onChange={handleChange}
+      />,
+    );
+
+    const input = screen.getByLabelText('添付ファイル');
+    const goodPdf = new File(['pdf'], 'good.pdf', { type: 'application/pdf' });
+    await user.upload(input, goodPdf);
+    expect(handleChange).toHaveBeenNthCalledWith(1, [goodPdf]);
+
+    const badExe = new File(['mz'], 'bad.exe', { type: 'application/octet-stream' });
+    await user.upload(input, badExe);
+    expect(handleChange).toHaveBeenCalledTimes(2);
+    expect(handleChange).toHaveBeenLastCalledWith([]);
+    expect(input).toHaveProperty('value', '');
+  });
+
+  it('外部 error 表示中に違反ファイルを選ぶと拒否理由を優先表示し有効ファイル選択で外部 error に戻る', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    const maxBytes = mustParseMaxBytes(4);
+    render(
+      <FileInput
+        testId="invoice.attachment"
+        label="添付ファイル"
+        accept=".pdf"
+        maxBytes={maxBytes}
+        error="添付ファイルは必須です"
+      />,
+    );
+
+    const input = screen.getByLabelText('添付ファイル');
+    expect(screen.getByRole('alert').textContent).toBe('添付ファイルは必須です');
+
+    const overFile = new File(['12345'], 'huge.pdf', { type: 'application/pdf' });
+    await user.upload(input, overFile);
+    expect(screen.getByRole('alert').textContent).toContain('huge.pdf');
+
+    const validFile = new File(['1234'], 'ok.pdf', { type: 'application/pdf' });
+    await user.upload(input, validFile);
+    expect(screen.getByRole('alert').textContent).toBe('添付ファイルは必須です');
   });
 
   it('明示的な id・外部 error・既存 aria-describedby・className を反映し空白 id や空白 error を安全に扱う', () => {

@@ -112,7 +112,7 @@ export const FileInput = <T extends string>({
   const generatedId = useId();
   const inputId = resolveFieldId(id, generatedId);
   const [validationError, setValidationError] = useState<string | undefined>(undefined);
-  const effectiveError = isRenderableFieldError(error) ? error : validationError;
+  const effectiveError = validationError ?? error;
   const hasError = isRenderableFieldError(effectiveError);
   const errorId = `${inputId}-error`;
   const describedBy = hasError
@@ -134,6 +134,7 @@ export const FileInput = <T extends string>({
     if (rejections.length > 0) {
       event.currentTarget.value = '';
       setValidationError(formatRejections(rejections));
+      onChange?.([]);
       onReject?.(rejections);
       return;
     }
