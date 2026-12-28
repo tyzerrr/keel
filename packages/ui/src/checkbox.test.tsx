@@ -144,7 +144,7 @@ describe('Checkbox', () => {
     consoleError.mockRestore();
   });
 
-  it('type・children・空の label・boolean や配列の error・data-testid の直接指定を型で拒否する', () => {
+  it('type・children・undefined の label・boolean や配列の error・data-testid の直接指定を型で拒否する', () => {
     expectTypeOf<{
       readonly testId: 'invoice.agree';
       readonly label: string;
