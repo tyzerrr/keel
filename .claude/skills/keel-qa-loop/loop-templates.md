@@ -3,7 +3,7 @@
 `SKILL.md` から参照する起動プロンプト・確認コマンド・修正 PR 本文・notes 書き直し例・最終報告フォーマットの置き場。
 
 - **L1 の QA ワーカー起動プロンプトはここには置かない**: 初回 QA ラウンドおよびスイート改訂ラウンド（L1）では `.claude/skills/keel-qa/qa-templates.md` §1 のプロンプトを使い、返却は同 §6 の形式で受け取る（スイート改訂時にレビュー指摘を渡す場合は、`SKILL.md` §6 に従いアプリ実装の説明を除いたテストの書き方に関する指摘だけを添える）。
-- プロンプトテンプレート内の `<...>` はすべてオーケストレーターが確定値で埋めてから新しいワーカーへ渡す。過去のワーカーセッションへ追加送信して使い回さない。
+- プロンプトテンプレート内の `<...>` はすべてオーケストレーターが確定値で埋めてから新しいワーカーへ渡す。ただし、「すべてのエラーを読むコマンド」の `<testId>`・`<runId>` と、「同じ失敗」の定義の中の `<runId>`・`<testId>`・`<種類>`・`<UUID-1>` などは、ワーカーが読み替えるものなので、埋めずにそのまま残す。過去のワーカーセッションへ追加送信して使い回さない。
 
 | § | 内容 | 使う人 |
 |---|---|---|
@@ -21,9 +21,9 @@
 
 オーケストレーターが守る前提:
 
-- 修正ラウンド開始前に、QA レーンで**直前のラウンドのブランチの head**（QA スイートブランチ、直前の修正ブランチ、またはスイート変更なし時の取り込み／ハーネス整合／対象 PR head ブランチ）から `fix/<scope>-qa-r<n>`（スイートの版をまたぐ通し番号）を作成してチェックアウトし、`GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空であることを確かめる（同一ラウンド内で異議棄却後に再開する場合は、同じ修正ブランチの現在の head 上で残り試行回数を明示して新しい修正ワーカーを起動する）。
+- 修正ラウンド開始前に、QA レーンで**直前のラウンドのブランチの head**（QA スイートブランチ、直前の修正ブランチ、または公開すべきコミットが無い「変更なし」時の取り込み／ハーネス整合／対象 PR head ブランチ）から `fix/<scope>-qa-r<n>`（スイートの版をまたぐ通し番号）を作成してチェックアウトし、`GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空であることを確かめる（同一ラウンド内で異議棄却後に再開する場合は、同じ修正ブランチの現在の head 上で残り試行回数を明示して新しい修正ワーカーを起動する）。
 - 「テストを書き換えてよい」と絶対に伝えない。また、同一マシンで別の `keel qa run` や参照先 `keel` 本体の再ビルドを並行させない。
-- 失敗の一覧には、**今回直すべき `BUG` の `testId`・失敗の種類（`kind`）・`fingerprint`・エラーメッセージ（1 行目、`Locator` / `Expected` / `Received`、自動失格なら `[<種類>]` で始まる検出内容の行を含む）**、**手をつけずに残してよい `BUG` 以外（`ASSUMPTION_MISSING` / `ESCALATE`）の `testId`・失敗の種類（`kind`）・`fingerprint`・エラーメッセージ**、および**比較の基準にする実行（テストが最後まで実行された［`category` が `ok` または `check_failed` の］直近の検証実行）で合格していたテストの範囲**が判別できるよう情報を渡す（`fingerprint` は `testId`・`kind`・エラーメッセージの 1 行目だけから作られる手がかりにすぎないため、終了コード `1` の 3 通りの分岐を失敗の中身を表す行から実行ごとに変わる値を除いて一意に判断させるため）。
+- 失敗の一覧は QA コメントの Markdown からは写さず（`@` の全角化や記号エスケープが含まれるため）、**比較の基準にする実行（対象 PR の最新の QA コメント［1 行目が `<!-- keel-qa run=... -->` のコメント。§4.4 で取得］の `run`。修正ラウンドの途中の試行は基準にしない）**の `.keel/qa-runs/<runId>/report.json`（および 2 件目以降のエラーがある失敗では `playwright-test.log`。いずれも §4.6 のコマンド）と `.keel/qa-notes.md` から写す。渡す情報には、**今回直すべき `BUG` の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行（各エラーの 1 行目、`Locator` / `Expected` / `Received`、自動失格なら `[<種類>]` で始まる検出内容の行、待っていた要素を表す `waiting for <ロケーター>` の行）**、**手をつけずに残してよい `BUG` 以外（`ASSUMPTION_MISSING` / `ESCALATE`）の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行**、および**比較の基準にする実行で合格していたテストの範囲**が判別できるよう揃える（`fingerprint` は `testId`・`kind`・1 件目のエラーの 1 行目だけから作られる手がかりにすぎないため、終了コード `1` の 3 通りの分岐を失敗の中身を表す行から実行ごとに変わる値を除いて一意に判断させるため）。
 
 ```text
 あなたは案件リポジトリの修正ワーカーである。独立 QA が検出した `BUG` をアプリ側のコード修正と単体・結合テスト追加（TDD）によって解消せよ。この時点で QA レーンに書き込んでよいのはあなただけである。
@@ -34,16 +34,16 @@
 - 作業ブランチ: <fix/<scope>-qa-r<n>（チェックアウト済み）>
 - 直前の土台ブランチ（PR の base）: <qa/<scope>-suite-v<k>・fix/<scope>-qa-r<n-1>・chore/<scope>-sync-target・chore/<scope>-e2e-harness など直前の公開済みブランチ>
 - 凍結済み QA_SHA（40 桁）: <40桁のQA_SHA>
-- 比較の基準にする実行 runId: <テストが最後まで実行された（category が ok または check_failed の）直近の runId>
+- 比較の基準にする実行 runId: <対象 PR の最新の QA コメント（1 行目が `<!-- keel-qa run=... -->` のコメント。§4.4 で取得）の run。修正ラウンドの途中の試行は基準にしない>
 - 直前のラウンドを止めた失敗: <category / error.code / error.message / error.logPath（guard_violation では guard・tests も） | なし>
 - このラウンドの試行上限: <3（異議棄却後の再開時は残り回数 1 または 2）> 回
 - 異議（DISPUTE）棄却済みの testId（再異議不可）: <testId 一覧 | なし>
 
 ## 修正対象の失敗（判定案: BUG — 対象の失敗をすべて解消すること）
-<対象 PR の最新 QA コメントから、判定案が BUG の各失敗節（testId・failure kind・oracle・期待挙動・期待／実際・再現・再現コマンド・証跡パス・fingerprint・エラーメッセージ）をそのまま貼る>
+<QA コメントの Markdown からは写さず、比較の基準にする実行（最新 QA コメントの run）の .keel/qa-runs/<runId>/report.json から §4.6 のコマンドで取り出した、判定案が BUG の各失敗の情報（testId・kind・oracle・expectation・reproduce・artifacts・fingerprint・message）、2 件目以降のエラーがある失敗では §4.6 の playwright-test.log 抽出コマンドの出力（待っていた要素を表す行や 2 件目以降の失敗の中身を表す行を含む）、および .keel/qa-notes.md の該当する ### <testId> の節（判定案・期待・実際・再現）をそのまま貼る>
 
 ## 修正対象外の既存失敗（判定案: ASSUMPTION_MISSING / ESCALATE — 人間の判断待ち）
-<残っていてよい失敗の testId・failure kind・fingerprint・エラーメッセージ（1 行目と Locator / Expected / Received、自動失格なら検出内容を含む数行）の一覧を貼る。無ければ「なし」>
+<QA コメントの Markdown からは写さず、比較の基準にする実行の .keel/qa-runs/<runId>/report.json から §4.6 のコマンドで取り出した、判定案が ASSUMPTION_MISSING / ESCALATE の各失敗の情報（testId・kind・oracle・expectation・reproduce・artifacts・fingerprint・message）、2 件目以降のエラーがある失敗では §4.6 の playwright-test.log 抽出コマンドの出力（待っていた要素を表す行や 2 件目以降の失敗の中身を表す行を含む）、および .keel/qa-notes.md の該当する ### <testId> の節をそのまま貼る。無ければ「なし」>
 
 ## 仕様の正本と Assumptions
 <SPEC.md のパスまたは Linear Issue 本文、および Assumptions 一覧をそのまま貼る>
@@ -58,6 +58,16 @@
 - 5 ファイルを超える修正になる場合は、1 PR = 1 変更意図・5 ファイル以内で分割できるよう、意図ごとにコミットを分けること。`pnpm-lock.yaml` は変更しない。
 - `pnpm-lock.yaml` と上記保護対象の依存指定は変更できない。依存の追加・更新が必要だと分かった修正は行わず（`pnpm-lock.yaml` は独立した PR にする決まりのため）、必要な依存と理由を返却に書いて止まること（人間の判断待ちになる）。
 
+## すべてのエラーを読むコマンド（「同じ失敗」を比べるときに使う）
+次のコマンドは、1 つのテストのすべてのエラーを、1 件目から順に出力する。`<testId>` は調べるテストの ID（`QA-clients.list-H01` の形。角括弧なし）に、`<runId>` は調べる実行の ID に、あなたが置き換える。
+jq -r --arg id '<testId>' '
+  [ .. | objects | select(has("specs")) | .specs[]
+    | select(.title | startswith("[" + $id + "]"))
+    | .tests[].results[] | (.errors // [])[] | (.message // "")
+    | gsub("\u001b\\[[0-9;]*m"; "") ]
+  | to_entries[] | "--- エラー \(.key + 1)\n\(.value)"
+' .keel/qa-runs/<runId>/playwright-test.log
+
 ## 修正と試行の規則
 1. 根本原因を直す。「直前のラウンドを止めた失敗」が `なし` でない場合は、その失敗（スキーマ反映・Web ビルド・アプリ起動の失敗、またはガード違反）も今回直す対象に含める。テストを通すためだけの特別分岐（特定の入力値やテスト用ヘッダーのハードコード）やエラーの握りつぶしを入れない。直した不具合を再現・防止する単体または結合テストをアプリ側に追加する。
 2. リポジトリの AGENTS.md と既存のコーディング規約（関数型・`Result` ベース・`class` / `this` / 本番 `throw` / `as` キャスト / コード内コメント禁止）を守る。
@@ -68,21 +78,25 @@
        `pnpm exec keel qa run --json --qa-sha <40桁のQA_SHA>`
 4. `keel qa run` の終了コードに応じた扱い:
    - `0`（`ok`）: 全件合格。試行は消費せず作業を終了して返却する。
-   - `1`（`check_failed`）: `tests.failures` の `testId`・`kind`・`message`（および手がかりとしての `fingerprint`）を比較の基準にする実行（`<比較の基準にする実行 runId>`）と突き合わせ、下の「同じ失敗」の定義に従って次の 3 通りで扱う:
-     - **同じ失敗の定義**: 2 つの実行の失敗を比べて、次の 3 つが**すべて同じ**ものを「同じ失敗」とし、1 つでも違えば「別の失敗」とする。
+   - `1`（`check_failed`）: `tests.failures` の `testId`・`kind`・`message` と `.keel/qa-runs/<runId>/playwright-test.log` の 2 件目以降のエラー（および手がかりとしての `fingerprint`）を比較の基準にする実行（`<比較の基準にする実行 runId>`）と突き合わせ、下の「同じ失敗」の定義に従って次の 3 通りで扱う:
+     - **同じ失敗の定義**: 2 つの実行の失敗を比べて、次の 3 つが**すべて同じ**ものを「同じ失敗」とし、1 つでも違えば「別の失敗」とする（「別の失敗」は試行を消費せず、L7 で判定し直す）。
        1. `testId`
        2. 失敗の種類（`tests.failures[].kind`）
-       3. エラーメッセージ（`tests.failures[].message`）のうち、**失敗の中身を表す行**:
-          - 1 行目
-          - `Locator`・`Expected`・`Received` の各行（差分で表示される場合は、その差分の行）
-          - 自動失格の場合は、`[<種類>]` で始まる検出内容の行
+       3. エラーメッセージのうち、**失敗の中身を表す行**。そのテストの**すべてのエラー**について比べる:
+          - 1 件目のエラーは `tests.failures[].message` で読む。2 件目以降のエラーは、`.keel/qa-runs/<runId>/playwright-test.log`（Playwright の JSON レポート。入れ子の `suites[]` → `specs[]`［`title` が `[<testId>]` で始まる要素］→ `tests[].results[].errors[].message`）から読む（`tests.failures[].message` には 1 件目しか入っていない。取り出すコマンドは `loop-templates.md` §4.6 の 2 にある。ワーカーへ渡すプロンプトには、同じコマンドを「すべてのエラーを読むコマンド」として載せてある）。
+          - 失敗の中身を表す行は、次の 4 種類である:
+            - 各エラーの 1 行目
+            - `Locator`・`Expected`・`Received` の各行（差分で表示される場合は、その差分の行）
+            - 自動失格の、`[<種類>]` で始まる検出内容の行。**同じ内容の行が重なる数と、行の順序は比べない**
+            - 待っていた要素を表す行（`waiting for getByTestId('...')` のように、`waiting for` の後ろにロケーターが続く行）
        - **3 を比べるときの決まり**:
          - **実行ごとに変わる値は除いて比べる**。実行ごとに変わる値とは、UUID などの生成された ID、日時、所要時間である。URL は、ID の部分を `{id}` に置き換えて比べる（`404 GET /api/clients/<UUID-1>` と `404 GET /api/clients/<UUID-2>` は同じ失敗）。
-         - **比べない行**: `Call log` とそれ以降の行（再試行の回数を含む）、コードの抜粋、スタックトレース。
+         - **比べない行**: `Call log` とそれ以降の行のうち、上の「待っていた要素を表す行」以外（`2 × waiting for element to be visible, enabled and stable` のように再試行の回数を表す行を含む）、コードの抜粋、スタックトレース。
          - ステータス・エラーコード・メソッド・ルート・画面の文言のどれかが違えば、「別の失敗」である。
+         - **どちらかの実行で、`.keel/qa-runs/<runId>/playwright-test.log` が無い、またはそのテストが見つからない場合**は、「別の失敗」として扱う（L7 で判定し直すことになり、試行は消費しない）。
        - **`fingerprint` との関係**:
-         - `fingerprint` は、上の 1・2 と、3 の 1 行目だけから作られる。「同じ失敗」かどうかを決めるものではなく、手がかりである。
-         - `fingerprint` が同じでも、`Locator`・`Expected`・`Received`・検出内容の行が違えば「別の失敗」である。
+         - `fingerprint` は、上の 1・2 と、1 件目のエラーの 1 行目だけから作られる。「同じ失敗」かどうかを決めるものではなく、手がかりである。
+         - `fingerprint` が同じでも、`Locator`・`Expected`・`Received`・検出内容の行・待っていた要素を表す行・2 件目以降のエラーが違えば「別の失敗」である（テスト全体の時間切れでは、待っていた要素が違っても、`fingerprint` は同じになる）。
          - `fingerprint` が違っても、違いが 1 行目に含まれる「実行ごとに変わる値」だけなら「同じ失敗」である。
      1. 修正対象の失敗と上の定義の**同じ失敗**が 1 件でも残っている → まだ直っていない。試行を 1 回消費して次の試行へ進む。
      2. 比較の基準にする実行で**合格していたテストが新たに失敗した** → 自分の変更による退行である。試行を 1 回消費して次の試行で直す。
@@ -112,7 +126,7 @@ keel verify --json: <ok: true（時間切れ単独再確認があればそのフ
 - error（exitCode が 0・1 以外のとき。0・1 なら「なし」）: code=<code> / phase=<phase> / message=<message> / logPath=<logPath | なし>
 - tests: listed=<n> executed=<n> passed=<n> failed=<n> skipped=<n>
 - 残った失敗（0 件なら「なし」）:
-  - <testId> / <kind> / <fingerprint>: <1 行目と Locator / Expected / Received、自動失格なら検出内容を含む数行>
+  - <testId> / <kind> / <fingerprint>: <すべてのエラー（2 件目以降を含む）の 1 行目、Locator / Expected / Received、自動失格なら検出内容、待っていた要素を表す行を含む数行>
 異議（DISPUTE）:
 - DISPUTE: <testId>
   矛盾する仕様・oracle の逐語引用: "<仕様の正本・B2B 既定・Assumptions からの逐語引用>"
@@ -222,11 +236,21 @@ notes 更新内容: <変更なし | 前文追記 | 判定案を ASSUMPTION_MISSI
 - 再判定の目的: <(a) 修正後に残った別の失敗（または単独再実行でも落ちた ENV 失敗）の再判定 | (b) 全件合格後の未申告 coverage.untested の仕分けと未実施の申告>
 - これまでの経緯（結果の事実のみ）: <初回と直前ラウンドで何が合格に変わり、何が残ったかを 2〜4 行で>
 - 再判定の対象一覧:
-  - 残存失敗（(a) のとき）: <testId / failure kind / fingerprint / message の一覧 | なし>
+  - 残存失敗（(a) のとき）: <report.json（および 2 件目以降のエラーがある場合は §4.6 の playwright-test.log）から写した testId / failure kind / fingerprint / 全エラーの失敗の中身を表す行の一覧 | なし>
   - 未申告の未実施（(b) のとき）: <coverage.untested[].id の一覧 | なし>
 
 ## 仕様の正本と Assumptions
 <SPEC.md のパスまたは Linear Issue 本文、および Assumptions 一覧をそのまま貼る>
+
+## すべてのエラーを読むコマンド（「同じ失敗」を比べるときに使う）
+次のコマンドは、1 つのテストのすべてのエラーを、1 件目から順に出力する。`<testId>` は調べるテストの ID（`QA-clients.list-H01` の形。角括弧なし）に、`<runId>` は調べる実行の ID に、あなたが置き換える。
+jq -r --arg id '<testId>' '
+  [ .. | objects | select(has("specs")) | .specs[]
+    | select(.title | startswith("[" + $id + "]"))
+    | .tests[].results[] | (.errors // [])[] | (.message // "")
+    | gsub("\u001b\\[[0-9;]*m"; "") ]
+  | to_entries[] | "--- エラー \(.key + 1)\n\(.value)"
+' .keel/qa-runs/<runId>/playwright-test.log
 
 ## やること
 1. 読んでよいのは `<スキルの場所>/SKILL.md` §2 が許すもの（仕様の正本・`featuremap.json`・B2B 既定・Assumptions・許可された `*.type.ts`・`e2e/**`）と、`.keel/qa-runs/<runId>/` の証跡（`report.json`・`tests.json`・`playwright-test.log`・trace・screenshot）だけである。アプリの実装コードは読まない。`playwright-test.log` 内の添付 `keel-api-observations`（base64 の JSON 配列）を復号すると API 呼び出しの時系列を確認できる。
@@ -236,20 +260,24 @@ notes 更新内容: <変更なし | 前文追記 | 判定案を ASSUMPTION_MISSI
 3. `.keel/qa-notes.md` を今回の `<runId>` に合わせて書き直す:
    - 1 行目（QA スイート PR と `QA_SHA` の参照）は残し、前文の要約を今回の実行の事実に書き換える。
    - `### <testId>` の節は今回の `tests.failedIds` の全件について揃える。直前ラウンドから下の定義の**同じ失敗**のまま残っている既存の `ASSUMPTION_MISSING` / `ESCALATE` があればその節は維持し、「別の失敗」に変わったものは今回の証跡から判定し直し、合格に変わった節は削除する（「テスト側の誤り」と判断した `testId` には語彙外の判定案を書くと `triage_invalid` になるため節を省き、前文にその旨を記す）。
-     - **同じ失敗の定義**: 2 つの実行の失敗を比べて、次の 3 つが**すべて同じ**ものを「同じ失敗」とし、1 つでも違えば「別の失敗」とする。
+     - **同じ失敗の定義**: 2 つの実行の失敗を比べて、次の 3 つが**すべて同じ**ものを「同じ失敗」とし、1 つでも違えば「別の失敗」とする（「別の失敗」は試行を消費せず、L7 で判定し直す）。
        1. `testId`
        2. 失敗の種類（`tests.failures[].kind`）
-       3. エラーメッセージ（`tests.failures[].message`）のうち、**失敗の中身を表す行**:
-          - 1 行目
-          - `Locator`・`Expected`・`Received` の各行（差分で表示される場合は、その差分の行）
-          - 自動失格の場合は、`[<種類>]` で始まる検出内容の行
+       3. エラーメッセージのうち、**失敗の中身を表す行**。そのテストの**すべてのエラー**について比べる:
+          - 1 件目のエラーは `tests.failures[].message` で読む。2 件目以降のエラーは、`.keel/qa-runs/<runId>/playwright-test.log`（Playwright の JSON レポート。入れ子の `suites[]` → `specs[]`［`title` が `[<testId>]` で始まる要素］→ `tests[].results[].errors[].message`）から読む（`tests.failures[].message` には 1 件目しか入っていない。取り出すコマンドは `loop-templates.md` §4.6 の 2 にある。ワーカーへ渡すプロンプトには、同じコマンドを「すべてのエラーを読むコマンド」として載せてある）。
+          - 失敗の中身を表す行は、次の 4 種類である:
+            - 各エラーの 1 行目
+            - `Locator`・`Expected`・`Received` の各行（差分で表示される場合は、その差分の行）
+            - 自動失格の、`[<種類>]` で始まる検出内容の行。**同じ内容の行が重なる数と、行の順序は比べない**
+            - 待っていた要素を表す行（`waiting for getByTestId('...')` のように、`waiting for` の後ろにロケーターが続く行）
        - **3 を比べるときの決まり**:
          - **実行ごとに変わる値は除いて比べる**。実行ごとに変わる値とは、UUID などの生成された ID、日時、所要時間である。URL は、ID の部分を `{id}` に置き換えて比べる（`404 GET /api/clients/<UUID-1>` と `404 GET /api/clients/<UUID-2>` は同じ失敗）。
-         - **比べない行**: `Call log` とそれ以降の行（再試行の回数を含む）、コードの抜粋、スタックトレース。
+         - **比べない行**: `Call log` とそれ以降の行のうち、上の「待っていた要素を表す行」以外（`2 × waiting for element to be visible, enabled and stable` のように再試行の回数を表す行を含む）、コードの抜粋、スタックトレース。
          - ステータス・エラーコード・メソッド・ルート・画面の文言のどれかが違えば、「別の失敗」である。
+         - **どちらかの実行で、`.keel/qa-runs/<runId>/playwright-test.log` が無い、またはそのテストが見つからない場合**は、「別の失敗」として扱う（L7 で判定し直すことになり、試行は消費しない）。
        - **`fingerprint` との関係**:
-         - `fingerprint` は、上の 1・2 と、3 の 1 行目だけから作られる。「同じ失敗」かどうかを決めるものではなく、手がかりである。
-         - `fingerprint` が同じでも、`Locator`・`Expected`・`Received`・検出内容の行が違えば「別の失敗」である。
+         - `fingerprint` は、上の 1・2 と、1 件目のエラーの 1 行目だけから作られる。「同じ失敗」かどうかを決めるものではなく、手がかりである。
+         - `fingerprint` が同じでも、`Locator`・`Expected`・`Received`・検出内容の行・待っていた要素を表す行・2 件目以降のエラーが違えば「別の失敗」である（テスト全体の時間切れでは、待っていた要素が違っても、`fingerprint` は同じになる）。
          - `fingerprint` が違っても、違いが 1 行目に含まれる「実行ごとに変わる値」だけなら「同じ失敗」である。
    - `### 未実施: <id>` の節は今回の `coverage.untested` のうち仕様の空白と判定した分（既存の妥当な申告を含む）だけにし、解消済みの古い申告は削除する（テストを足すべきケースに偽の申告を書かない）。
 4. `pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --json` を実行し、`ok: true`（終了コード `0`）で描画できることと、「テスト側の誤り」「テストを足すべき」として節を省いた項目が無い場合は出力 JSON の `markdown` に `（未記入）` が残っていないこと（ただし `check_failed` の実行では、失敗によって到達できなかった必須ケースが未実施の表で `（未記入）` になることは投稿を止めないため、失敗の節に `- 判定案: （未記入）` が残っていないこと）を確かめる（`--post-pr` は付けない。投稿はオーケストレーターが行う）。
@@ -333,7 +361,7 @@ GH_PAGER=cat PAGER=cat git --no-pager diff <直前のラウンドのブランチ
 
 ### 4.3 L2 — QA スイート PR の確認（`e2e/qa/**` のみ・5 ファイル以内・正しい base）
 
-L1 が「変更なし」（スイートを直すためではない L1 で、追加・修正するテストが 0 件だった場合）のときは、新しいスイート PR を作らないためこの確認は行わない。
+L1 で公開すべきコミットが無かった場合（返却が `変更なし` で、開始コミットが公開済みであり、スイートを直すためではない L1 の 1 だった場合）は、新しいスイート PR を作らないためこの確認は行わない。
 
 ```bash
 GH_PAGER=cat PAGER=cat gh pr view <QAスイートPR番号> --repo <owner>/<repo> \
@@ -387,7 +415,7 @@ GH_PAGER=cat PAGER=cat gh pr view <対象PR番号> --repo <owner>/<repo> \
 
 - `latestQaComment` が `null` でないこと。
 - `parsed.run` == 検証実行の `<runId>`。
-- `parsed.tested` == `expectedTestedBranchHead`（**その検証実行をしたブランチの head** = `report.git.sha`。初回 L2 では QA スイート PR の `headRefOid`、修正ラウンド後はその修正 PR の `headRefOid`、スイート改訂後は改訂スイート PR の `headRefOid`。L1 が「変更なし」だった場合は `<検証実行したブランチのPR番号>` に取り込み PR・ハーネス整合 PR・初回なら対象 PR の番号を指定し、`parsed.tested` と `parsed.qaSha` の両方がその開始コミットと一致すること）。
+- `parsed.tested` == `expectedTestedBranchHead`（**その検証実行をしたブランチの head** = `report.git.sha`。初回 L2 では QA スイート PR の `headRefOid`、修正ラウンド後はその修正 PR の `headRefOid`、スイート改訂後は改訂スイート PR の `headRefOid`。L1 で公開すべきコミットが無く「変更なし」［開始コミットが公開済み］だった場合は `<検証実行したブランチのPR番号>` に取り込み PR・ハーネス整合 PR・初回なら対象 PR の番号を指定し、`parsed.tested` と `parsed.qaSha` の両方がその開始コミットと一致すること）。
 - `parsed.qaSha` == 現在の `<QA_SHA>`（40 桁）。
 - `parsed.prHead` == `prHeadRefOid`（対象 PR の `headRefOid`）。
 - コメント数が多い PR で `gh pr view --json comments` が切り詰められる場合は、`GH_PAGER=cat PAGER=cat gh api --paginate repos/<owner>/<repo>/issues/<対象PR番号>/comments` を使って同じ `<!-- keel-qa ` 先頭行の末尾要素を取得する。
@@ -395,20 +423,49 @@ GH_PAGER=cat PAGER=cat gh pr view <対象PR番号> --repo <owner>/<repo> \
 ### 4.5 L2・L6・L7 — `keel qa report --json` による `verdict` の取得と投稿
 
 ```bash
-# プレビューと verdict の読み取り
+# プレビューと verdict・未記入行の読み取り
 pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --json \
-  | jq '{ ok, exitCode, runId, verdict, markdownPath, error }'
+  | jq '{ ok, exitCode, runId, verdict, markdownPath, error,
+          unfilled: ((.markdown // "") | split("\n") | map(select(contains("（未記入）")))) }'
 
 # 対象 PR へのコメント投稿（PR head より先のコミット一覧が自動でコメントに明示される）
 pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --post-pr <対象PR番号> --repo <owner>/<repo> --json \
   | jq '{ ok, exitCode, runId, verdict, posted, error }'
 ```
 
+確認基準（投稿へ進む前のプレビュー）: `ok == true`（`exitCode == 0`）であり、`unfilled` が空配列 `[]` であること（`check_failed` の実行では、失敗によって到達できなかった必須ケースが未実施の表で `（未記入）` になることは投稿を止めないため、`unfilled` に `- 判定案: （未記入）` の行が無いこと）。
+
+### 4.6 L5・L6・L7 — 失敗の一覧と 2 件目以降のエラーの取得
+
+QA コメントの Markdown は人が GitHub の画面で読むための形式（`@` の全角 `＠` 化や記号のエスケープ、引用化）であるため、ワーカーへのプロンプトや「同じ失敗」の比較には使わず、以下のコマンドで `report.json` と `playwright-test.log`（および `.keel/qa-notes.md`）から取り出す。
+
+1. 失敗ごとの情報の一覧（比較の基準にする実行＝対象 PR の最新 QA コメントの `run` の `report.json` から取得）:
+
+```bash
+jq '[ .tests.failures[] as $f
+      | { testId: $f.testId, kind: $f.kind, oracle: $f.oracle,
+          expectation: ([ .tests.cases[] | select(.testId == $f.testId) | .expectation ] | first),
+          reproduce: $f.reproduce, artifacts: $f.artifacts,
+          fingerprint: $f.fingerprint, message: $f.message } ]' .keel/qa-runs/<runId>/report.json
+```
+
+2. 該当テストのすべてのエラー（2 件目以降のエラーを含む。`<testId>` は `QA-clients.list-H01` のように角括弧なしで指定）:
+
+```bash
+jq -r --arg id '<testId>' '
+  [ .. | objects | select(has("specs")) | .specs[]
+    | select(.title | startswith("[" + $id + "]"))
+    | .tests[].results[] | (.errors // [])[] | (.message // "")
+    | gsub("\u001b\\[[0-9;]*m"; "") ]
+  | to_entries[] | "--- エラー \(.key + 1)\n\(.value)"
+' .keel/qa-runs/<runId>/playwright-test.log
+```
+
 ---
 
 ## 5. 修正の PR 作成コマンドと本文テンプレート（L6）
 
-- **base ブランチ**: **直前のラウンドのブランチ**（例: `fix/<scope>-qa-r1` なら `qa/<scope>-suite-v1`、`fix/<scope>-qa-r2` なら `fix/<scope>-qa-r1`、`suite-v2` の直後の `fix/<scope>-qa-r3` なら `qa/<scope>-suite-v2`。L1 が「変更なし」だった直後は `chore/<scope>-sync-target`・`chore/<scope>-e2e-harness`・または対象 PR の head ブランチ。コミットが 0 件や未公開で飛ばしたブランチがある場合はその 1 つ下の公開済みブランチ、1 ラウンド内で 5 ファイルを超えて分割した 2 本目以降は 1 つ下の分割ブランチ）。
+- **base ブランチ**: **直前のラウンドのブランチ**（例: `fix/<scope>-qa-r1` なら `qa/<scope>-suite-v1`、`fix/<scope>-qa-r2` なら `fix/<scope>-qa-r1`、`suite-v2` の直後の `fix/<scope>-qa-r3` なら `qa/<scope>-suite-v2`。L1 で公開すべきコミットが無く「変更なし」［開始コミットが公開済み］だった直後は `chore/<scope>-sync-target`・`chore/<scope>-e2e-harness`・または対象 PR の head ブランチ。コミットが 0 件や未公開で飛ばしたブランチがある場合はその 1 つ下の公開済みブランチ、1 ラウンド内で 5 ファイルを超えて分割した 2 本目以降は 1 つ下の分割ブランチ）。
 - **粒度**: 1 修正ラウンド = 1 ブランチ = 1 PR（**5 ファイル以内**、**1 PR = 1 変更意図**、`create-pr` 準拠）。
 
 ```bash
