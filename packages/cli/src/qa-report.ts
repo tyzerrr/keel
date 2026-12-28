@@ -139,6 +139,8 @@ const WAIVER_HEADING_PATTERN = /^### 未実施:(.*)$/;
 
 const TRIAGE_VERDICT_PATTERN = /^- 判定案:(.*)$/;
 
+const BLANK_LINE_PATTERN = /^[ \t]*$/;
+
 const SYMBOL_PATTERN = /[!-/:-?[-`{-~]/g;
 
 const PIPE_PATTERN = /(?<!\\)((?:\\\\)*)\|/g;
@@ -151,13 +153,15 @@ const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
 const newReportMarkdown = (markdown: string): QaReportMarkdown =>
   QaReportMarkdownSchema.parse(markdown);
 
-const newNoteText = (lines: readonly string[]): QaNoteText =>
-  QaNoteTextSchema.parse(
+const newNoteText = (lines: readonly string[]): QaNoteText => {
+  const start = lines.findIndex((line) => !BLANK_LINE_PATTERN.test(line));
+  return QaNoteTextSchema.parse(
     lines
+      .slice(start === -1 ? lines.length : start)
       .join('\n')
-      .replace(/^(?:[ \t]*\n)+/, '')
       .trimEnd(),
   );
+};
 
 const newNoteBody = (lines: readonly string[]): QaNoteText =>
   newNoteText(lines.filter((line) => !TRIAGE_VERDICT_PATTERN.test(line)));

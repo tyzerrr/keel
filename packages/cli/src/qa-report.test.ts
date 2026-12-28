@@ -323,6 +323,31 @@ describe('parseQaTriageNotes', () => {
   });
 });
 
+describe('parseQaTriageNotes の先頭と末尾の空行', () => {
+  it.each([
+    { label: '空行が無い', text: '  a\n\nb', body: '  a\n\nb' },
+    { label: '先頭の空行', text: '\n\n  a', body: '  a' },
+    { label: '空白だけの行', text: '  \n \na', body: 'a' },
+    { label: 'タブだけの行', text: '\t\n \t \n\ta', body: '\ta' },
+    { label: '全角空白だけの行', text: '\n\u3000\n\na', body: '\u3000\n\na' },
+    { label: '途中と末尾の空行', text: '\na\n \nb \n\n \n', body: 'a\n \nb' },
+    { label: 'すべて空の行', text: '\n \n\t\n  ', body: '' },
+    { label: '全角空白だけ', text: '\n\u3000\n', body: '' },
+    { label: '空文字', text: '', body: '' },
+  ])('$labelのとき、先頭の空白とタブだけの行と、末尾の空白だけを除く', ({ text, body }) => {
+    const notes = parseQaTriageNotes(
+      `${text}\n### QA-a-H01\n- 判定案: BUG\n${text}`,
+    )._unsafeUnwrap();
+
+    expect(notes.preface).toBe(body);
+    expect(notes.entries.map((entry) => entry.body)).toEqual([body]);
+  });
+
+  it('先頭の空行が 4,000,000 行あっても、例外にせずに除く', () => {
+    expect(parseQaTriageNotes(`${'\n'.repeat(4_000_000)}x`)._unsafeUnwrap().preface).toBe('x');
+  });
+});
+
 describe('parseQaTriageNotes の未実施の申告', () => {
   it('「### 未実施: <id>」の見出しを申告として、失敗の判定案とは別に取り出す', () => {
     const markdown = [
