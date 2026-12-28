@@ -27,8 +27,10 @@ export const openTx = <TRole extends string, TMode extends TxMode>(
   };
 };
 
+const readTxHandle = (context: RoTxContext): TxHandle => context[KEEL_TX];
+
 export const resolveTx = (tx: RoTxContext): Result<TxState, InternalError> => {
-  const session = openSessions.get(tx[KEEL_TX]);
+  const session = openSessions.get(readTxHandle(tx));
   if (session === undefined) {
     return failTx('Transaction context is unknown or has already settled');
   }
@@ -41,7 +43,7 @@ export const resolveTx = (tx: RoTxContext): Result<TxState, InternalError> => {
     : ok({ executor, now, tenantId });
 };
 
-const isReadOnlyTx = (tx: RoTxContext): boolean => tx[KEEL_TX].mode === 'readOnly';
+const isReadOnlyTx = (tx: RoTxContext): boolean => readTxHandle(tx).mode === 'readOnly';
 
 export const resolveWritableTx = (tx: RwTxContext): Result<TxState, InternalError> =>
   resolveTx(tx).andThen((state) =>

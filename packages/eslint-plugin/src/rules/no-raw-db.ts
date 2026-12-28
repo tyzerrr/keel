@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { isAllowedFile, newSafeAllowPattern } from '../allow-pattern.ts';
-import { readImportedName, readModuleExportName } from '../ast.ts';
+import { readImportedName, readModuleExportName, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { isDbClientSource, isDbHandle, isDbHandleOrigin, isDrizzleSource } from '../db-handle.ts';
 import { unwrapExpression } from '../expression.ts';
@@ -9,6 +9,7 @@ import {
   readResolvedMemberName,
   readResolvedPropertyKeyName,
   traceBindingTarget,
+  traceOrigins,
 } from '../origin.ts';
 
 const RAW_DB_METHODS: ReadonlySet<string> = new Set([
@@ -153,6 +154,35 @@ const isRawDbDynamicSource = (
 };
 
 const ALLOW_PATTERN = newSafeAllowPattern(['db']);
+
+const COMPUTED_METHOD_LABEL = '[computed]';
+
+const readUnresolvedMethod = (
+  key: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): string | null => {
+  const target = unwrapExpression(key);
+  if (target.type === AST_NODE_TYPES.Literal && typeof target.value !== 'string') {
+    return null;
+  }
+  const candidates = traceOrigins(target, sourceCode, { mutable: true }).map(({ node, path }) =>
+    path.length === 0 ? readStaticString(node) : null,
+  );
+  return (
+    candidates.find((name) => name !== null && RAW_DB_METHODS.has(name)) ?? COMPUTED_METHOD_LABEL
+  );
+};
+
+const readForbiddenMethod = (
+  resolvedName: string | null,
+  computedKey: TSESTree.Node | null,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): string | null => {
+  if (resolvedName !== null) {
+    return RAW_DB_METHODS.has(resolvedName) ? resolvedName : null;
+  }
+  return computedKey === null ? null : readUnresolvedMethod(computedKey, sourceCode);
+};
 
 const isRuntimeNamespaceVariable = (variable: TSESLint.Scope.Variable): boolean =>
   variable.defs.some(
@@ -353,22 +383,26 @@ export const noRawDbRule = createRule<
           return;
         }
         for (const property of node.properties) {
-          const keyName =
+          const method =
             property.type === AST_NODE_TYPES.Property
-              ? readResolvedPropertyKeyName(property, sourceCode)
+              ? readForbiddenMethod(
+                  readResolvedPropertyKeyName(property, sourceCode),
+                  property.computed ? property.key : null,
+                  sourceCode,
+                )
               : null;
-          if (keyName !== null && RAW_DB_METHODS.has(keyName)) {
-            reportCall(property, keyName);
+          if (method !== null) {
+            reportCall(property, method);
           }
         }
       },
       MemberExpression(node) {
-        const method = readResolvedMemberName(node, sourceCode);
-        if (
-          method !== null &&
-          RAW_DB_METHODS.has(method) &&
-          isDbHandle(node.object, RAW_DB_IDENTIFIERS, sourceCode)
-        ) {
+        const method = readForbiddenMethod(
+          readResolvedMemberName(node, sourceCode),
+          node.computed ? node.property : null,
+          sourceCode,
+        );
+        if (method !== null && isDbHandle(node.object, RAW_DB_IDENTIFIERS, sourceCode)) {
           reportCall(node, method);
         }
       },
