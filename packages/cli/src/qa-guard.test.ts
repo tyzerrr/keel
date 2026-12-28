@@ -1169,7 +1169,7 @@ describe('extractQaSuiteMetadata', () => {
 
   it('失敗メッセージのローカルパスを伏せる', () => {
     expect(messageOf('Error\n  at /repo/e2e/a.ts:1:2\n  at /home/tester/work/lib/b.ts:3:4')).toBe(
-      'Error\n  at e2e/a.ts:1:2\n  at ~/work/lib/b.ts:3:4',
+      'Error\n  at ./e2e/a.ts:1:2\n  at ~/work/lib/b.ts:3:4',
     );
   });
 

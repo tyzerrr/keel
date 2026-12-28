@@ -1152,7 +1152,7 @@ describe('runQa が結果に残す文字列のローカルパスの秘匿', () =
 
     const report = await run(world);
 
-    expect(report.error?.message.startsWith('node_modules/@keel/e2e から')).toBe(true);
+    expect(report.error?.message.startsWith('./node_modules/@keel/e2e から')).toBe(true);
     expect(JSON.stringify(report)).not.toContain(world.cwd);
   });
 
