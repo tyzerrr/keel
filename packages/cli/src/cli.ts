@@ -515,11 +515,13 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
         default: false,
         description: 'keel.qa.report/v1 JSON のみを出力する',
       },
-      cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
+      cwd: { type: 'string', description: '対象プロジェクトのディレクトリ' },
     },
     run: (ctx) => {
       const { json } = ctx.values;
-      const cwd = resolve(ctx.values.cwd || defaultCwd);
+      const readOption = (name: 'cwd' | 'run' | 'notes' | 'post-pr' | 'repo'): string | undefined =>
+        ctx.values[name] ?? (ctx.explicit[name] ? '' : undefined);
+      const cwd = readOption('cwd') ?? defaultCwd;
       const unexpectedArgs = [...ctx.positionals.slice(2), ...ctx.rest];
       if (unexpectedArgs.length > 0) {
         emitQaReportUsageFailure(io, {
@@ -529,8 +531,6 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
         });
         return;
       }
-      const readOption = (name: 'run' | 'notes' | 'post-pr' | 'repo'): string | undefined =>
-        ctx.values[name] ?? (ctx.explicit[name] ? '' : undefined);
       return runQaReport(
         {
           cwd,

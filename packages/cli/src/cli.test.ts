@@ -10,8 +10,9 @@ import { LintReportSchema } from './lint.type.ts';
 import { QaRunReportSchema } from './qa.type.ts';
 import { QaReportResultSchema } from './qa-report-command.type.ts';
 import {
-  CheckResultSchema,
   type CheckResult,
+  CheckResultSchema,
+  DirectoryPathSchema,
   type ExecParams,
   type ExecRunner,
 } from './runner.type.ts';
@@ -734,6 +735,9 @@ describe('runCli の qa report', () => {
     { label: '空の --post-pr', args: ['--post-pr', ''], fragment: '--post-pr' },
     { label: '値の無い --post-pr', args: ['--post-pr'], fragment: 'post-pr' },
     { label: '空の --notes', args: ['--notes='], fragment: 'notes' },
+    { label: '空の --cwd', args: ['--post-pr', '53', '--cwd', ''], fragment: '--cwd' },
+    { label: '= の後が空の --cwd', args: ['--post-pr', '53', '--cwd='], fragment: '--cwd' },
+    { label: '値の無い --cwd', args: ['--post-pr', '53', '--cwd'], fragment: 'cwd' },
   ])(
     '$label は keel.qa.report/v1 の invalid_options と終了コード 2 を返し外部コマンドを呼ばない',
     async ({ args, fragment }) => {
@@ -754,6 +758,19 @@ describe('runCli の qa report', () => {
       expect(calls).toHaveLength(0);
     },
   );
+
+  it('--cwd を省略すると io.cwd の実行を描画する', async () => {
+    const { io, read } = createCapturingIo();
+
+    await runCli(['qa', 'report', '--json'], {
+      ...io,
+      cwd: DirectoryPathSchema.parse(createQaRun()),
+    });
+
+    const { stdout, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(QaReportResultSchema.parse(JSON.parse(stdout)).runId).toBe(RUN_ID);
+  });
 
   it('引数エラーのメッセージにローカルの絶対パスを残さない', async () => {
     const { io, read } = createCapturingIo();
