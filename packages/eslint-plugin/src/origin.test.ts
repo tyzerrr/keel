@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isModuleExportReference,
   readModuleExport,
+  readResolvedMemberName,
   readStaticStringValue,
   traceBindingTarget,
   traceOrigins,
@@ -109,6 +110,15 @@ describe('traceOrigins', () => {
     expect(traceProbe('const a = b; const b = a; probe(a)')).toEqual(['a', 'b', 'a']);
   });
 
+  it.each([
+    ['const o = { [k]: 1 }; const k = o.x; probe(k);', 'o > x'],
+    ['const k = obj[k]; probe(obj[k]);', 'obj > ?'],
+    ['const { [k]: v } = obj; const k = v; probe(v);', 'obj > ?'],
+  ])('%s のように算出キーが循環していても停止する', (code, expected) => {
+    expect(traceProbe(code)).toContain(expected);
+    expect(traceProbe(code, { mutable: true })).toContain(expected);
+  });
+
   it('長い別名の連鎖は 8 段までたどる', () => {
     const chain = (length: number): string =>
       Array.from({ length }, (_, index) => `const v${index + 1} = v${index};`).join(' ');
@@ -154,6 +164,11 @@ describe('readModuleExport', () => {
     ["import * as orm from 'drizzle-orm'; const { sql: q } = orm; probe(q['raw'])"],
     ["const orm = await import('drizzle-orm'); probe(orm.sql.raw)"],
     ["const { sql } = require('drizzle-orm'); probe(sql.raw)"],
+    ["const orm = await import('drizzle-orm' as const); probe(orm.sql.raw)"],
+    ["const orm = await import((0, 'drizzle-orm')); probe(orm.sql.raw)"],
+    ["const { sql } = require('drizzle-orm' as const); probe(sql.raw)"],
+    ["const { sql } = (0, require)('drizzle-orm'); probe(sql.raw)"],
+    ["const { sql } = require.call(null, 'drizzle-orm'); probe(sql.raw)"],
   ])('%s は drizzle-orm の sql の raw と判定する', (code) => {
     expect(readProbeExports(code)).toEqual([{ source: 'drizzle-orm', name: 'sql', path: ['raw'] }]);
   });
@@ -170,6 +185,8 @@ describe('readModuleExport', () => {
     ["import type * as orm from 'drizzle-orm'; probe(orm.sql)"],
     ["import * as orm from 'drizzle-orm'; probe(orm)"],
     ['probe(sql)'],
+    ["probe(require.bind(null, 'drizzle-orm').sql)"],
+    ['probe(require().sql)'],
   ])('%s は値の export 参照とみなさない', (code) => {
     expect(readProbeExports(code)).toEqual([]);
   });
@@ -203,12 +220,39 @@ describe('readStaticStringValue', () => {
     ["probe('post' as const)", 'post'],
     ["const METHOD = 'post'; probe(METHOD)", 'post'],
     ["const METHODS = { create: 'post' }; probe(METHODS.create)", 'post'],
+    ["const { create } = { create: 'post' }; probe(create)", 'post'],
+    ["const KEY = 'create'; probe({ [KEY]: 'post' }.create)", 'post'],
+    ["probe({ method: 'get', method: 'post' }.method)", 'post'],
+    ["probe({ ...override, method: 'post' }.method)", 'post'],
     ["let method = 'post'; probe(method)", null],
+    ["probe(enabled ? 'post' : method)", null],
+    ["probe(method ?? 'post')", null],
+    ["probe(enabled && 'post')", null],
+    ["const { method = 'post' } = config; probe(method)", null],
+    ["const cfg = { method: 'post', ...override }; probe(cfg.method)", null],
+    ["const cfg = { method: 'post', [key]: 'get' }; probe(cfg.method)", null],
+    ["const cfg = { method: 'post' }; probe(cfg)", null],
+    ["const cfg = { method: 'post' }; probe(cfg.path)", null],
+    ["const run = (method = 'post') => probe(method)", null],
+    ['const a = b; const b = a; probe(a)', null],
     ["probe(enabled ? 'post' : 'get')", null],
     ['probe(method)', null],
     ['probe(`${method}`)', null],
   ])('%s の値は %s になる', (code, expected) => {
     const { sourceCode, argument } = locateArgument(code);
     expect(readStaticStringValue(argument, sourceCode)).toBe(expected);
+  });
+});
+
+describe('readResolvedMemberName', () => {
+  it.each([
+    ["const KEY = 'db'; probe(ctx[KEY])", 'db'],
+    ["probe(ctx[dynamicKey ?? 'other'])", null],
+  ])('%s のプロパティ名は %s になる', (code, expected) => {
+    const { sourceCode, argument } = locateArgument(code);
+    if (argument.type !== 'MemberExpression') {
+      throw new Error('前提条件: メンバーアクセスのはず');
+    }
+    expect(readResolvedMemberName(argument, sourceCode)).toBe(expected);
   });
 });

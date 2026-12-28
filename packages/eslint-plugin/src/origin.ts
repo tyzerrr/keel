@@ -5,7 +5,7 @@ import {
   readPropertyKeyName,
   readStaticString,
 } from './ast.ts';
-import { listPossibleValues } from './expression.ts';
+import { listPossibleValues, unwrapExpression } from './expression.ts';
 import { readInvocation } from './invocation.ts';
 import type { ModuleExport, TraceOptions, TraceState, ValueOrigin } from './origin.type.ts';
 
@@ -13,19 +13,98 @@ const MAX_TRACED_VARIABLES = 8;
 
 const TRACED_ASSIGNMENT_OPERATORS: ReadonlySet<string> = new Set(['=', '??=', '||=', '&&=']);
 
-export const readResolvedMemberName = (
-  member: TSESTree.MemberExpression,
-  sourceCode: TraceState['sourceCode'],
-): string | null =>
+const resolveMemberName = (member: TSESTree.MemberExpression, state: TraceState): string | null =>
   readMemberPropertyName(member) ??
-  (member.computed ? readStaticStringValue(member.property, sourceCode) : null);
+  (member.computed ? resolveStaticString(member.property, [], state) : null);
 
-export const readResolvedPropertyKeyName = (
-  property: TSESTree.Property,
-  sourceCode: TraceState['sourceCode'],
-): string | null =>
+const resolvePropertyKeyName = (property: TSESTree.Property, state: TraceState): string | null =>
   readPropertyKeyName(property) ??
-  (property.computed ? readStaticStringValue(property.key, sourceCode) : null);
+  (property.computed ? resolveStaticString(property.key, [], state) : null);
+
+const visitVariable = (
+  identifier: TSESTree.Identifier,
+  state: TraceState,
+): { readonly variable: TSESLint.Scope.Variable; readonly next: TraceState } | null => {
+  const variable = ASTUtils.findVariable(state.sourceCode.getScope(identifier), identifier);
+  return variable === null ||
+    state.visited.has(variable) ||
+    state.visited.size >= MAX_TRACED_VARIABLES
+    ? null
+    : { variable, next: { ...state, visited: new Set([...state.visited, variable]) } };
+};
+
+const resolveObjectPropertyString = (
+  object: TSESTree.ObjectExpression,
+  path: ValueOrigin['path'],
+  state: TraceState,
+): string | null => {
+  const [key, ...rest] = path;
+  for (const property of object.properties.toReversed()) {
+    const propertyKey =
+      property.type === AST_NODE_TYPES.SpreadElement
+        ? null
+        : resolvePropertyKeyName(property, state);
+    if (property.type === AST_NODE_TYPES.SpreadElement || propertyKey === null) {
+      return null;
+    }
+    if (propertyKey === key) {
+      return resolveStaticString(property.value, rest, state);
+    }
+  }
+  return null;
+};
+
+const resolveBindingString = (
+  target: TSESTree.Node,
+  path: ValueOrigin['path'],
+  state: TraceState,
+): string | null => {
+  const { parent } = target;
+  if (parent?.type === AST_NODE_TYPES.Property) {
+    return resolveBindingString(
+      parent.parent,
+      [resolvePropertyKeyName(parent, state), ...path],
+      state,
+    );
+  }
+  return parent?.type === AST_NODE_TYPES.VariableDeclarator && parent.init !== null
+    ? resolveStaticString(parent.init, path, state)
+    : null;
+};
+
+const resolveVariableString = (
+  identifier: TSESTree.Identifier,
+  path: ValueOrigin['path'],
+  state: TraceState,
+): string | null => {
+  const visit = visitVariable(identifier, state);
+  const definition = visit?.variable.defs.length === 1 ? visit.variable.defs[0] : undefined;
+  return visit !== null &&
+    definition?.type === TSESLint.Scope.DefinitionType.Variable &&
+    definition.parent.kind === 'const'
+    ? resolveBindingString(definition.name, path, visit.next)
+    : null;
+};
+
+const resolveStaticString = (
+  node: TSESTree.Node,
+  path: ValueOrigin['path'],
+  state: TraceState,
+): string | null => {
+  const value = unwrapExpression(node);
+  if (value.type === AST_NODE_TYPES.MemberExpression) {
+    return resolveStaticString(value.object, [resolveMemberName(value, state), ...path], state);
+  }
+  if (value.type === AST_NODE_TYPES.Identifier) {
+    return resolveVariableString(value, path, state);
+  }
+  if (path.length === 0) {
+    return readStaticString(value);
+  }
+  return value.type === AST_NODE_TYPES.ObjectExpression
+    ? resolveObjectPropertyString(value, path, state)
+    : null;
+};
 
 const traceObjectLiteral = (
   object: TSESTree.ObjectExpression,
@@ -37,7 +116,7 @@ const traceObjectLiteral = (
   for (const property of object.properties.toReversed()) {
     if (property.type === AST_NODE_TYPES.SpreadElement) {
       origins.push(...traceNode(property.argument, path, state));
-    } else if (key !== null && readResolvedPropertyKeyName(property, state.sourceCode) === key) {
+    } else if (key !== null && resolvePropertyKeyName(property, state) === key) {
       return [...origins, ...traceNode(property.value, rest, state)];
     }
   }
@@ -54,7 +133,7 @@ const traceBinding = (
     case AST_NODE_TYPES.AssignmentPattern:
       return [...traceNode(parent.right, path, state), ...traceBinding(parent, path, state)];
     case AST_NODE_TYPES.Property: {
-      const key = readResolvedPropertyKeyName(parent, state.sourceCode);
+      const key = resolvePropertyKeyName(parent, state);
       return traceBinding(parent.parent, [key, ...path], state);
     }
     case AST_NODE_TYPES.RestElement:
@@ -98,15 +177,11 @@ const traceVariable = (
   path: ValueOrigin['path'],
   state: TraceState,
 ): readonly ValueOrigin[] => {
-  const variable = ASTUtils.findVariable(state.sourceCode.getScope(identifier), identifier);
-  if (
-    variable === null ||
-    state.visited.has(variable) ||
-    state.visited.size >= MAX_TRACED_VARIABLES
-  ) {
+  const visit = visitVariable(identifier, state);
+  if (visit === null) {
     return [];
   }
-  const next: TraceState = { ...state, visited: new Set([...state.visited, variable]) };
+  const { variable, next } = visit;
   const reassignments = state.mutable
     ? variable.references.filter((reference) => reference.isWrite() && reference.init !== true)
     : [];
@@ -122,11 +197,7 @@ const traceValue = (
   state: TraceState,
 ): readonly ValueOrigin[] => {
   if (value.type === AST_NODE_TYPES.MemberExpression) {
-    return traceNode(
-      value.object,
-      [readResolvedMemberName(value, state.sourceCode), ...path],
-      state,
-    );
+    return traceNode(value.object, [resolveMemberName(value, state), ...path], state);
   }
   const origin: ValueOrigin = { node: value, path };
   if (value.type === AST_NODE_TYPES.Identifier) {
@@ -169,23 +240,29 @@ export const traceBindingTarget = (
 export const readStaticStringValue = (
   node: TSESTree.Node,
   sourceCode: TraceState['sourceCode'],
-): string | null => {
-  const values = traceOrigins(node, sourceCode)
-    .filter(({ path }) => path.length === 0)
-    .map((origin) => readStaticString(origin.node))
-    .filter((value) => value !== null);
-  const [value] = values;
-  return values.length === 1 && value !== undefined ? value : null;
-};
+): string | null => resolveStaticString(node, [], newTraceState(sourceCode, {}));
+
+export const readResolvedMemberName = (
+  member: TSESTree.MemberExpression,
+  sourceCode: TraceState['sourceCode'],
+): string | null => resolveMemberName(member, newTraceState(sourceCode, {}));
+
+export const readResolvedPropertyKeyName = (
+  property: TSESTree.Property,
+  sourceCode: TraceState['sourceCode'],
+): string | null => resolvePropertyKeyName(property, newTraceState(sourceCode, {}));
 
 const readDynamicModuleSource = (node: TSESTree.Node): string | null => {
   if (node.type === AST_NODE_TYPES.ImportExpression) {
-    return readStaticString(node.source);
+    return readStaticString(unwrapExpression(node.source));
   }
-  return node.type === AST_NODE_TYPES.CallExpression &&
-    node.callee.type === AST_NODE_TYPES.Identifier &&
-    node.callee.name === 'require'
-    ? readStaticString(node.arguments[0])
+  if (node.type !== AST_NODE_TYPES.CallExpression) {
+    return null;
+  }
+  const { kind, callee, arguments: args } = readInvocation(node);
+  const target = unwrapExpression(callee);
+  return kind !== 'bind' && target.type === AST_NODE_TYPES.Identifier && target.name === 'require'
+    ? readStaticString(unwrapExpression(args?.[0]))
     : null;
 };
 
