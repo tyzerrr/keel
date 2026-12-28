@@ -1,5 +1,7 @@
 import type {
   $Type,
+  BuildColumns,
+  BuildExtraConfigColumns,
   ColumnBaseConfig,
   ColumnDataType,
   HasDefault,
@@ -8,8 +10,11 @@ import type {
 } from 'drizzle-orm';
 import type {
   PgColumn,
+  PgColumnBuilderBase,
   PgIntegerBuilderInitial,
   PgTable,
+  PgTableExtraConfigValue,
+  PgTableWithColumns,
   PgTextBuilderInitial,
   PgTimestampBuilderInitial,
   PgUUIDBuilderInitial,
@@ -83,6 +88,34 @@ export type KeelBaseColumnBuilders = {
   readonly updatedAt: HasDefault<NotNull<PgTimestampBuilderInitial<'updated_at'>>>;
   readonly deletedAt: PgTimestampBuilderInitial<'deleted_at'>;
 };
+
+export type KeelTableBaseColumnBuilders = Omit<
+  KeelBaseColumnBuilders,
+  'createdAt' | 'updatedAt'
+> & {
+  readonly createdAt: NotNull<PgTimestampBuilderInitial<'created_at'>>;
+  readonly updatedAt: NotNull<PgTimestampBuilderInitial<'updated_at'>>;
+};
+
+export type KeelTableDomainColumns = Readonly<Record<string, PgColumnBuilderBase>>;
+
+export type KeelTableReservedColumns = {
+  readonly [K in keyof KeelTableColumns]?: never;
+};
+
+export type KeelTableExtraConfig<TColumns extends KeelTableDomainColumns> = (
+  self: BuildExtraConfigColumns<string, TColumns & KeelTableBaseColumnBuilders, 'pg'>,
+) => PgTableExtraConfigValue[];
+
+export type KeelTableDefinition<
+  TName extends string,
+  TColumns extends KeelTableDomainColumns,
+> = PgTableWithColumns<{
+  name: TName;
+  schema: undefined;
+  columns: BuildColumns<TName, TColumns & KeelTableBaseColumnBuilders, 'pg'>;
+  dialect: 'pg';
+}>;
 
 export type KeelIdempotencyTableColumns = {
   readonly idempotencyScope: TypedPgColumn<IdempotencyScope, true, 'string', 'PgText'>;

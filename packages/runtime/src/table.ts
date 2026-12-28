@@ -1,4 +1,4 @@
-import { integer, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { integer, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 import type { Result } from 'neverthrow';
 import type { TenantId } from './auth-context.type.ts';
 import type { InvalidArgumentError } from './errors.type.ts';
@@ -13,6 +13,11 @@ import type {
 import {
   type KeelBaseColumnBuilders,
   type KeelIdempotencyColumnBuilders,
+  type KeelTableBaseColumnBuilders,
+  type KeelTableDefinition,
+  type KeelTableDomainColumns,
+  type KeelTableExtraConfig,
+  type KeelTableReservedColumns,
   RecordIdSchema,
   RecordVersionSchema,
   type RecordId,
@@ -46,3 +51,21 @@ export const keelIdempotencyColumns = (): KeelIdempotencyColumnBuilders => ({
   responseStatus: integer('response_status').$type<IdempotencyStatusCode>(),
   responseBody: text('response_body').$type<IdempotencyResponseBody>(),
 });
+
+const newKeelTableBaseColumns = (): KeelTableBaseColumnBuilders => ({
+  ...keelBaseColumns(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+});
+
+export const keelTable = <TName extends string, TColumns extends KeelTableDomainColumns>(
+  name: TName,
+  columns: TColumns & KeelTableReservedColumns,
+  extra?: KeelTableExtraConfig<TColumns>,
+): KeelTableDefinition<TName, TColumns> => {
+  const domainColumns: TColumns = columns;
+  return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns() }, (self) => [
+    unique(`${name}_tenant_id_id_unique`).on(self.tenantId, self.id),
+    ...(extra?.(self) ?? []),
+  ]);
+};
