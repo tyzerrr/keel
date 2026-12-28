@@ -29,6 +29,7 @@ import { noRawFormElementsRule } from './rules/no-raw-form-elements.ts';
 import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.ts';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.ts';
+import { noTransactionOutsideUsecaseRule } from './rules/no-transaction-outside-usecase.ts';
 import { noUnescapedLikePatternRule } from './rules/no-unescaped-like-pattern.ts';
 import { noUnparameterizedSqlRule } from './rules/no-unparameterized-sql.ts';
 import { noUnstableContextValueRule } from './rules/no-unstable-context-value.ts';
@@ -100,6 +101,7 @@ export const rules = {
   'require-idempotency-key': requireIdempotencyKeyRule,
   'require-transaction-for-multi-write': requireTransactionForMultiWriteRule,
   'no-cloned-tx-context': noClonedTxContextRule,
+  'no-transaction-outside-usecase': noTransactionOutsideUsecaseRule,
 };
 
 const basePlugin = {
@@ -147,6 +149,7 @@ const recommendedRules = {
   '@keel/require-idempotency-key': 'error',
   '@keel/require-transaction-for-multi-write': 'error',
   '@keel/no-cloned-tx-context': 'error',
+  '@keel/no-transaction-outside-usecase': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
