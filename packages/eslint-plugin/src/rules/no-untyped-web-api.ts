@@ -1,9 +1,12 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename } from '../ast.ts';
+import { readModuleExportName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { unwrapExpression } from '../expression.ts';
+import { extractRelativeSegment } from '../file-target.ts';
+import { isSamePath, readTypeModulePath } from '../origin.ts';
 
-const FEATURE_API_PATTERN = /(?:^|\/)apps\/web\/src\/features\/[^/]+\/api\.[cm]?[jt]sx?$/;
-const EXCLUDED_FILE_PATTERN = /\.(?:test|spec|type)\.[cm]?[jt]sx?$/;
+const WEB_SOURCE_DIRECTORY = 'apps/web/src/';
+const FEATURE_API_PATTERN = /^features\/[^/]+\/api\.[cm]?[jt]sx?$/;
 const RESULT_ASYNC_SOURCE = 'neverthrow';
 const RESULT_ASYNC_NAME = 'ResultAsync';
 const API_ERROR_SOURCE = '@keel/ui';
@@ -13,68 +16,16 @@ const DEFAULT_EXPORT_NAME = 'default';
 const EXPORT_ALL_NAME = '*';
 
 const isTargetFile = (filename: string): boolean =>
-  FEATURE_API_PATTERN.test(filename) && !EXCLUDED_FILE_PATTERN.test(filename);
+  FEATURE_API_PATTERN.test(extractRelativeSegment(filename, WEB_SOURCE_DIRECTORY) ?? '');
 
-const unwrapExpression = (node: TSESTree.Node): TSESTree.Node => {
-  if (
-    node.type === AST_NODE_TYPES.TSAsExpression ||
-    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.type === AST_NODE_TYPES.TSNonNullExpression ||
-    node.type === AST_NODE_TYPES.TSTypeAssertion
-  ) {
-    return unwrapExpression(node.expression);
-  }
-  return node;
-};
-
-const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
-  name.type === AST_NODE_TYPES.Identifier ? name.name : name.value;
-
-const collectImportedNames = (
-  program: TSESTree.Program,
+const isImportedType = (
+  node: TSESTree.TSTypeReference,
+  sourceCode: Readonly<TSESLint.SourceCode>,
   source: string,
-  importedName: string,
-): { readonly names: ReadonlySet<string>; readonly namespaces: ReadonlySet<string> } => {
-  const specifiers = program.body.flatMap((statement) =>
-    statement.type === AST_NODE_TYPES.ImportDeclaration && statement.source.value === source
-      ? statement.specifiers
-      : [],
-  );
-  return {
-    names: new Set(
-      specifiers.flatMap((specifier) =>
-        specifier.type === AST_NODE_TYPES.ImportSpecifier &&
-        readModuleExportName(specifier.imported) === importedName
-          ? [specifier.local.name]
-          : [],
-      ),
-    ),
-    namespaces: new Set(
-      specifiers.flatMap((specifier) =>
-        specifier.type === AST_NODE_TYPES.ImportNamespaceSpecifier ? [specifier.local.name] : [],
-      ),
-    ),
-  };
-};
-
-const isImportedTypeReference = (
-  node: TSESTree.TypeNode,
-  imported: { readonly names: ReadonlySet<string>; readonly namespaces: ReadonlySet<string> },
-  importedName: string,
+  exportName: string,
 ): boolean => {
-  if (node.type !== AST_NODE_TYPES.TSTypeReference) {
-    return false;
-  }
-  const typeName = node.typeName;
-  if (typeName.type === AST_NODE_TYPES.Identifier) {
-    return imported.names.has(typeName.name);
-  }
-  return (
-    typeName.type === AST_NODE_TYPES.TSQualifiedName &&
-    typeName.left.type === AST_NODE_TYPES.Identifier &&
-    imported.namespaces.has(typeName.left.name) &&
-    typeName.right.name === importedName
-  );
+  const modulePath = readTypeModulePath(node.typeName, sourceCode);
+  return modulePath?.source === source && isSamePath(modulePath.path, [exportName]);
 };
 
 const isTypeOnlyDefinition = (definition: TSESLint.Scope.Definition): boolean =>
@@ -96,22 +47,16 @@ export const noUntypedWebApiRule = createRule({
     },
   },
   create(context) {
-    if (!isTargetFile(normalizeFilename(context.filename))) {
+    if (!isTargetFile(context.filename)) {
       return {};
     }
 
-    const program = context.sourceCode.ast;
-    const resultAsyncImports = collectImportedNames(
-      program,
-      RESULT_ASYNC_SOURCE,
-      RESULT_ASYNC_NAME,
-    );
-    const apiErrorImports = collectImportedNames(program, API_ERROR_SOURCE, API_ERROR_NAME);
+    const { sourceCode } = context;
 
     const isApiResultType = (node: TSESTree.TypeNode | undefined): boolean => {
       if (
         node?.type !== AST_NODE_TYPES.TSTypeReference ||
-        !isImportedTypeReference(node, resultAsyncImports, RESULT_ASYNC_NAME)
+        !isImportedType(node, sourceCode, RESULT_ASYNC_SOURCE, RESULT_ASYNC_NAME)
       ) {
         return false;
       }
@@ -121,7 +66,7 @@ export const noUntypedWebApiRule = createRule({
         params.length === RESULT_ASYNC_TYPE_ARGUMENT_COUNT &&
         errorType?.type === AST_NODE_TYPES.TSTypeReference &&
         errorType.typeArguments === undefined &&
-        isImportedTypeReference(errorType, apiErrorImports, API_ERROR_NAME)
+        isImportedType(errorType, sourceCode, API_ERROR_SOURCE, API_ERROR_NAME)
       );
     };
 
@@ -136,7 +81,14 @@ export const noUntypedWebApiRule = createRule({
       scopeNode: TSESTree.Node,
       visited: ReadonlySet<TSESTree.Node>,
     ): boolean => {
-      const target = unwrapExpression(node);
+      const target = unwrapExpression(node, { wrappers: 'checked' });
+      if (
+        target.type === AST_NODE_TYPES.TSAsExpression ||
+        target.type === AST_NODE_TYPES.TSNonNullExpression ||
+        target.type === AST_NODE_TYPES.TSTypeAssertion
+      ) {
+        return isTypedValue(target.expression, scopeNode, visited);
+      }
       if (
         target.type === AST_NODE_TYPES.ArrowFunctionExpression ||
         target.type === AST_NODE_TYPES.FunctionExpression ||
@@ -184,7 +136,7 @@ export const noUntypedWebApiRule = createRule({
       scopeNode: TSESTree.Node,
       visited: ReadonlySet<TSESTree.Node>,
     ): boolean => {
-      const variable = ASTUtils.findVariable(context.sourceCode.getScope(scopeNode), name);
+      const variable = ASTUtils.findVariable(sourceCode.getScope(scopeNode), name);
       const valueDefinitions = (variable?.defs ?? []).filter(
         (definition) => !isTypeOnlyDefinition(definition),
       );
@@ -195,7 +147,7 @@ export const noUntypedWebApiRule = createRule({
     };
 
     const isTypeOnlyBinding = (name: string, scopeNode: TSESTree.Node): boolean => {
-      const variable = ASTUtils.findVariable(context.sourceCode.getScope(scopeNode), name);
+      const variable = ASTUtils.findVariable(sourceCode.getScope(scopeNode), name);
       return (
         variable !== null &&
         variable.defs.length > 0 &&
@@ -215,7 +167,7 @@ export const noUntypedWebApiRule = createRule({
               declarator.id,
               declarator.id.type === AST_NODE_TYPES.Identifier
                 ? declarator.id.name
-                : context.sourceCode.getText(declarator.id),
+                : sourceCode.getText(declarator.id),
             );
           }
         }
