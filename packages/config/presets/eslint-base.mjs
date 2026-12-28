@@ -191,6 +191,32 @@ export const newRestrictionConfigs = ({
   ];
 };
 
+const newRuleExemption = ({ rule, names }) => [
+  rule,
+  names === undefined ? 'off' : ['error', { allow: names }],
+];
+
+export const newExemptionConfigs = (exemptions) => {
+  const files = [...new Set(exemptions.flatMap((exemption) => exemption.files))];
+  return files.flatMap((file) => {
+    const targets = exemptions.flatMap((exemption) =>
+      exemption.files.includes(file) ? [exemption.exempt] : [],
+    );
+    return [
+      ...newRestrictionConfigs({
+        files: [file],
+        exemptGroupNames: targets.flatMap(({ group }) => (group === undefined ? [] : [group])),
+      }),
+      {
+        files: [file],
+        rules: Object.fromEntries(
+          targets.flatMap((target) => (target.rule === undefined ? [] : [newRuleExemption(target)])),
+        ),
+      },
+    ];
+  });
+};
+
 export const crossCuttingConfigs = [
   keelPlugin.configs.strict,
   {
