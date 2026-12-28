@@ -31,7 +31,7 @@ ruleTester.run('require-idempotency-key', requireIdempotencyKeyRule, {
       prelude: "import { createRoute } from '@tanstack/react-router';",
       use: (call) => `export const route = ${call};`,
       filename: ROUTE_FILE,
-      covers: ['wrapper', 'branch', 'alias', 'container', 'invocation'],
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
     }),
     {
       name: 'const に入れた読み取りメソッドは対象外',
@@ -112,7 +112,7 @@ ruleTester.run('require-idempotency-key', requireIdempotencyKeyRule, {
       prelude: baseImports,
       use: (call) => `export const route = ${call};`,
       filename: ROUTE_FILE,
-      covers: ['wrapper', 'branch', 'alias', 'container', 'invocation'],
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
       errors: [{ messageId: 'missingIdempotencyMiddleware' }],
     }),
     ...newBypassCases({
@@ -130,7 +130,7 @@ ruleTester.run('require-idempotency-key', requireIdempotencyKeyRule, {
       use: (x) =>
         `export const route = createRoute({ method: ${x}, path: '/api/clients', middleware: [requireRole(['admin'])], responses: {} });`,
       filename: ROUTE_FILE,
-      covers: ['wrapper', 'branch', 'alias', 'container'],
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
       errors: [{ messageId: 'missingIdempotencyMiddleware' }],
     }),
     ...newBypassCases({
