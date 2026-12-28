@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { type QaRunReport, QaRunReportSchema } from './qa.type.ts';
-import { QaLocalPathsSchema } from './qa-redact.type.ts';
+import { type QaLocalPaths, QaLocalPathsSchema } from './qa-redact.type.ts';
 import {
   checkQaTriageCoverage,
   classifyQaReportVerdict,
@@ -8,6 +8,8 @@ import {
   renderQaReportMarkdown,
 } from './qa-report.ts';
 import {
+  type QaReportMarkdown,
+  QaReportMarkdownSchema,
   type QaReportTarget,
   QaReportTargetSchema,
   type QaTriageNotes,
@@ -34,6 +36,8 @@ const LOCAL_PATHS = QaLocalPathsSchema.parse({
   projects: ['/home/tester/work/app'],
   homes: ['/home/tester'],
 });
+
+const AT_SIGN_PATTERN = /@|&#0*64(?![0-9])|&#[xX]0*40(?![0-9a-fA-F])|&commat;/;
 
 const newNotes = (
   params: {
@@ -213,7 +217,12 @@ const render = (
   report: QaRunReport,
   notes: QaTriageNotes | null = null,
   target: QaReportTarget | null = null,
-): string => renderQaReportMarkdown({ report, notes, target, localPaths: LOCAL_PATHS });
+  localPaths: QaLocalPaths = LOCAL_PATHS,
+): string => {
+  const markdown = renderQaReportMarkdown({ report, notes, target, localPaths });
+  expect(markdown).not.toMatch(AT_SIGN_PATTERN);
+  return markdown;
+};
 
 const rowOf = (markdown: string, label: string): string | undefined =>
   markdown.split('\n').find((line) => line.startsWith(`| ${label} |`));
@@ -531,7 +540,7 @@ describe('renderQaReportMarkdown の冒頭', () => {
       '| テスト | listed 2 / executed 2 / passed 1 / failed 1 / skipped 0 |',
       '| 改ざんガード | ✅ 違反なし |',
       '| 権限マトリクス | 必須 1 件 / 宣言どおり 1 / 宣言と不一致 0 / 未実施 0 |',
-      '| 人間承認待ち（`@pending`） | A3, A5 |',
+      '| 人間承認待ち（`＠pending`） | A3, A5 |',
     ]);
   });
 
@@ -541,8 +550,8 @@ describe('renderQaReportMarkdown の冒頭', () => {
     expect(rowOf(markdown, 'QA 実行コミット')).toBe(
       `| QA 実行コミット | \`${SHA}\`（未コミット変更あり） |`,
     );
-    expect(rowOf(markdown, '人間承認待ち（`@pending`）')).toBe(
-      '| 人間承認待ち（`@pending`） | なし |',
+    expect(rowOf(markdown, '人間承認待ち（`＠pending`）')).toBe(
+      '| 人間承認待ち（`＠pending`） | なし |',
     );
   });
 
@@ -770,7 +779,7 @@ describe('renderQaReportMarkdown の権限マトリクスの網羅', () => {
         '| テスト | 理由 |',
         '|---|---|',
         '| QA-clients.list-H01 | `invalid_json` |',
-        `| ${SPEC}:80:\`@octocat\` の\\|題名 | \`schema_mismatch\` |`,
+        `| ${SPEC}:80:＠octocat の\\|題名 | \`schema_mismatch\` |`,
         '',
         '',
       ].join('\n'),
@@ -983,7 +992,7 @@ describe('renderQaReportMarkdown の一覧', () => {
       }),
     );
 
-    expect(sectionOf(markdown, '### 人間承認待ち（`@pending`）').split('\n')).toEqual([
+    expect(sectionOf(markdown, '### 人間承認待ち（`＠pending`）').split('\n')).toEqual([
       '- A3: QA-a-T02, QA-a-R05',
       '- A10: QA-a-T02',
     ]);
@@ -1038,7 +1047,7 @@ describe('renderQaReportMarkdown の一覧', () => {
       newReport({ cases: [newCase({ expectation: '切り捨てる @pending:A3', pending: ['A3'] })] }),
     );
 
-    expect(markdown).toContain('| 切り捨てる `@pending:A3` |');
+    expect(markdown).toContain('| 切り捨てる ＠pending:A3 |');
   });
 
   it('フェーズ・所見・再現を最後に固定の順で描画する', () => {
@@ -1078,62 +1087,119 @@ describe('renderQaReportMarkdown の一覧', () => {
   });
 });
 
-describe('renderQaReportMarkdown の GitHub メンションの無効化', () => {
-  const MENTION_CASES = [
-    { label: 'パッケージ名', text: 'fix: @keel/ui の依存', expected: 'fix: `@keel/ui` の依存' },
-    { label: '括弧の中', text: '(@octocat) が報告', expected: '(`@octocat`) が報告' },
-    { label: '行頭', text: '@name さん', expected: '`@name` さん' },
-    { label: '日本語の直後', text: '担当@org/team-a.', expected: '担当`@org/team-a`.' },
-    { label: 'メールアドレス', text: 'foo@example.com へ', expected: 'foo@example.com へ' },
-    { label: 'コードスパンの中', text: '`npm i @keel/ui` と `@a`', expected: null },
-    { label: '長い区切りのコードスパンの中', text: '``a ` @b`` を実行', expected: null },
-    {
-      label: '承認待ちのタグ',
-      text: '切り捨てる @pending:A3',
-      expected: '切り捨てる `@pending:A3`',
+const newHostileReport = (text: string): QaRunReport =>
+  newReport({
+    category: 'guard_violation',
+    exitCode: 6,
+    message: text,
+    error: { logPath: text },
+    git: { sha: text, dirty: false },
+    guard: { ok: false, protectedDiff: [text] },
+    cases: [
+      { ...FAILED_CASE, testId: text, featureId: text, oracle: text, expectation: text },
+      { ...FAILED_CASE, testId: text, pending: ['A3'] },
+    ],
+    failures: [
+      newFailure({
+        testId: text,
+        oracle: text,
+        message: text,
+        artifacts: { trace: text, screenshots: [text] },
+        reproduce: text,
+      }),
+    ],
+    tests: {
+      pending: ['A3'],
+      titleWarnings: [{ file: text, line: 1, title: text, reason: 'malformed_title' }],
     },
-    { label: '対にならないバッククォート', text: 'it`s @a', expected: 'it\\`s `@a`' },
-    { label: 'バッククォートの直後', text: '`@a だけ', expected: '\\` `@a` だけ' },
-    { label: 'コードスパンの隣', text: '`x`@a`y`', expected: '`x` `@a` `y`' },
-    { label: 'エスケープしたバッククォート', text: '\\`@a\\`', expected: '\\` `@a`\\`' },
-    { label: 'エスケープした @', text: '\\@a', expected: '`@a`' },
-  ];
-
-  it.each(MENTION_CASES)('コミットの件名: $label', ({ text, expected }) => {
-    const markdown = render(newReport(), null, newTarget([{ sha: SHA, subject: text }]));
-
-    expect(markdown).toContain(`\n> - \`1111111\` ${expected ?? text}\n`);
+    coverage: {
+      status: 'evaluated',
+      total: 2,
+      covered: [],
+      untested: [{ ...DENY_VIEWER, id: text, role: text, route: text }],
+      mismatched: [
+        {
+          obligation: { ...ALLOW_ACCOUNTING, role: text, route: text },
+          observed: [{ status: 200, testId: text }],
+        },
+      ],
+      unreadable: [
+        { caseKey: text, testId: text, reason: 'invalid_json' },
+        { caseKey: text, testId: null, reason: 'schema_mismatch' },
+      ],
+    },
   });
 
-  it.each(MENTION_CASES)('notes の前文: $label', ({ text, expected }) => {
-    const markdown = render(newReport(), newNotes({ preface: `所見\n${text}\n以上` }));
+const renderHostile = (text: string): string =>
+  render(
+    newHostileReport(text),
+    newNotes({
+      preface: text,
+      entries: [{ testId: text, verdict: 'BUG', body: text }],
+      waivers: [{ obligationId: text, verdict: 'ESCALATE', body: text }],
+    }),
+    newTarget([{ sha: SHA, subject: text }]),
+  );
 
-    expect(markdown).toContain(`\n所見\n${expected ?? text}\n以上\n`);
+const renderUnavailable = (message: string): string =>
+  render(newReport({ coverage: { ...UNAVAILABLE, message } }));
+
+describe('renderQaReportMarkdown のメンションの無効化', () => {
+  it('戻り値を、@ を含まないことを検査したブランド付きの型にする', () => {
+    expectTypeOf(renderQaReportMarkdown).returns.toEqualTypeOf<QaReportMarkdown>();
+    expectTypeOf<string>().not.toMatchTypeOf<QaReportMarkdown>();
   });
 
   it.each([
-    { label: '```', lines: ['```ts', 'x(`@a`, @b)', '```'] },
-    { label: '~~~', lines: ['~~~', '@b', '```', '@c', '~~~'] },
-    { label: '長いフェンス', lines: ['````', '```', '@b', '```', '````'] },
-  ])('notes のフェンス $label の中は変えず、閉じた後は無効化する', ({ lines }) => {
-    const markdown = render(
-      newReport(),
-      newNotes({ preface: ['@before', ...lines, '@after'].join('\n') }),
+    '@octocat',
+    '&#64;octocat',
+    '&#64octocat',
+    '&#00064;octocat',
+    '&#0000000064;octocat',
+    '&#x40;octocat',
+    '&#x40octocat',
+    '&#X40;octocat',
+    '&#x00040;octocat',
+    '&commat;octocat',
+  ])('%s は、notes では全角の ＠ にし、どの欄に入れても残さない', (text) => {
+    expect(QaReportMarkdownSchema.safeParse(text).success).toBe(false);
+    expect(render(newReport(), newNotes({ preface: `所見 ${text} さん` }))).toContain(
+      '\n所見 ＠octocat さん\n',
     );
-
-    expect(markdown).toContain(['', '`@before`', ...lines, '`@after`', ''].join('\n'));
+    expect(renderHostile(text)).toContain('＠octocat');
+    expect(renderUnavailable(text)).toContain('octocat');
   });
 
-  it('同じ行で閉じるバッククォート 3 つはフェンスとみなさない', () => {
-    const markdown = render(newReport(), newNotes({ preface: '``` x ``` の例\n@after' }));
+  it.each(['&#640;', '&#0641;', '&#x40a;', '&#x40F;', '&#65;', '&commat', '＠octocat'])(
+    '@ を表さない %s は変えない',
+    (text) => {
+      expect(QaReportMarkdownSchema.safeParse(text).success).toBe(true);
+      expect(render(newReport(), newNotes({ preface: text }))).toContain(`\n${text}\n`);
+    },
+  );
 
-    expect(markdown).toContain('\n``` x ``` の例\n`@after`\n');
+  it.each([
+    { label: '行をまたぐ 3 連バッククォート', text: 'a ```\n``` @octocat ```' },
+    { label: '行をまたいで対になる 3 連バッククォート', text: 'foo ```bar\nbaz ```@octocat```' },
+    { label: '属性の中の >', text: 'x <a title=">`">x</a> @octocat `y`' },
+    { label: 'コメントの中の >', text: 'x <!-- > ` --> @octocat `y`' },
+    { label: 'リンクの題名の中の )', text: '[a](/u ")`") @octocat `y`' },
+    { label: 'リンクの URL の中の括弧', text: '[a](/u(x) "`") @octocat `y`' },
+    { label: '山括弧の URL の中の )', text: '[a](<http://example.com/)`>) @octocat `y`' },
+    { label: '- の水平線の後の字下げ', text: '- - -\n  text\n    ~~~\n    @octocat\n    ~~~' },
+    { label: '* の水平線の後の字下げ', text: '* * *\n  text\n    ~~~\n    @octocat\n    ~~~' },
+    { label: 'エスケープした @', text: '\\@octocat' },
+  ])('$labelがあっても、どの欄にも @ を残さない', ({ text }) => {
+    expect(renderHostile(text)).toContain('＠octocat');
+    expect(renderUnavailable(text)).toContain('＠octocat');
   });
+});
 
+describe('renderQaReportMarkdown の notes のフェンス', () => {
   it('notes の閉じ忘れたフェンスは閉じ、後続の描画を巻き込まない', () => {
     const markdown = render(newReport(), newNotes({ preface: '~~~~\n@a' }));
 
-    expect(markdown).toContain('\n~~~~\n@a\n~~~~\n\n### 再現\n');
+    expect(markdown).toContain('\n~~~~\n＠a\n~~~~\n\n### 再現\n');
   });
 
   it('notes のインデントされたフェンスは壊さない', () => {
@@ -1141,198 +1207,6 @@ describe('renderQaReportMarkdown の GitHub メンションの無効化', () => 
 
     expect(render(newReport(), newNotes({ preface: lines.join('\n') }))).toContain(
       lines.join('\n'),
-    );
-  });
-
-  it.each([
-    {
-      label: '閉じていない 3 連バッククォートの次の行のコードスパン',
-      lines: ['a ```', '``` @octocat ```'],
-      expected: ['a \\`\\`\\`', '``` @octocat ```'],
-    },
-    {
-      label: '行をまたいで対になる 3 連バッククォート',
-      lines: ['foo ```bar', 'baz ```@octocat```'],
-      expected: ['foo \\`\\`\\`bar', 'baz ```@octocat```'],
-    },
-    {
-      label: '段落の続きの行にある 4 文字字下げの 3 連バッククォート',
-      lines: ['a', '    ```', '``` @octocat ```'],
-      expected: ['a', '    \\`\\`\\`', '``` @octocat ```'],
-    },
-    {
-      label: 'リスト項目の続きの段落（コードブロックではない 4 文字字下げ）',
-      lines: ['- a', '', '    @octocat'],
-      expected: ['- a', '', '    `@octocat`'],
-    },
-    {
-      label: 'リスト項目の終わりで閉じるフェンス',
-      lines: ['- a', '  ```', '  @code', '@octocat'],
-      expected: ['- a', '  ```', '  @code', '  ```', '`@octocat`'],
-    },
-    {
-      label: 'リスト項目の中の 4 文字字下げのフェンス',
-      lines: ['1. a', '    ```', '    @code', '    ```', '    @octocat'],
-      expected: ['1. a', '    ```', '    @code', '    ```', '    `@octocat`'],
-    },
-    {
-      label: '開いた行より深く字下げして閉じるフェンス',
-      lines: ['- a', '', '    ```', '    @code', '      ```', '    @octocat'],
-      expected: ['- a', '', '    ```', '    @code', '    ```', '    `@octocat`'],
-    },
-    {
-      label: 'リストの記号と同じ行で始まるチルダのフェンス',
-      lines: ['- ~~~', '  x', '  ~~~', '  @octocat', '  ~~~'],
-      expected: ['- \\~\\~\\~', '  x', '  ~~~', '  @octocat', '  ~~~'],
-    },
-    {
-      label: 'HTML ブロックの中のフェンス',
-      lines: ['<details><summary>x</summary>', '```', '@octocat', '```', '</details>'],
-      expected: [
-        '<details><summary>x</summary>',
-        '\\`\\`\\`',
-        '`@octocat`',
-        '\\`\\`\\`',
-        '</details>',
-      ],
-    },
-    {
-      label: 'HTML ブロックの中のコードスパン',
-      lines: ['<div>', '`x @octocat y`', '</div>'],
-      expected: ['<div>', '\\`x `@octocat` y\\`', '</div>'],
-    },
-    {
-      label: '空行を挟む HTML コメントの中のフェンス',
-      lines: ['<!--', '', '```', '', '-->', '@octocat'],
-      expected: ['<!--', '', '\\`\\`\\`', '', '-->', '`@octocat`'],
-    },
-    {
-      label: '空行を挟む <pre> の中の --> とフェンス',
-      lines: ['<pre>', '--> a.rs', '', '```', '</pre>', '@octocat'],
-      expected: ['<pre>', '--> a.rs', '', '\\`\\`\\`', '</pre>', '`@octocat`'],
-    },
-    {
-      label: 'HTML ブロックを空行で終えた後のフェンス',
-      lines: ['<details>', '', '```', '@code', '```', '', '</details>'],
-      expected: ['<details>', '', '```', '@code', '```', '', '</details>'],
-    },
-    {
-      label: 'HTML の属性の中のバッククォート',
-      lines: ['<a title="`">x</a> @octocat `y`'],
-      expected: ['<a title="\\`">x</a> `@octocat` `y`'],
-    },
-    {
-      label: 'リンクの題名の中のバッククォート',
-      lines: ['[a](/u "`") @octocat `y`'],
-      expected: ['[a](/u "\\`") `@octocat` `y`'],
-    },
-    {
-      label: '表の列をまたぐバッククォート',
-      lines: ['| a | b |', '|---|---|', '| `a @octocat | b` |'],
-      expected: ['| a | b |', '|---|---|', '| \\`a `@octocat` | b\\` |'],
-    },
-    {
-      label: '表の列の中で閉じるコードスパン',
-      lines: ['| `@keel/ui` | `npm i @keel/e2e` |'],
-      expected: ['| `@keel/ui` | `npm i @keel/e2e` |'],
-    },
-    {
-      label: '下線での強調',
-      lines: ['_@octocat_ foo_@bar'],
-      expected: ['_`@octocat`_ foo_@bar'],
-    },
-    {
-      label: '続けて書いた名前',
-      lines: ['@octocat@hubot'],
-      expected: ['`@octocat@hubot`'],
-    },
-  ])('notes の$labelがあっても、名前をコードの外に出さない', ({ lines, expected }) => {
-    const markdown = render(newReport(), newNotes({ preface: ['所見', '', ...lines].join('\n') }));
-
-    expect(markdown).toContain(['', '所見', '', ...expected, '', '### 再現', ''].join('\n'));
-  });
-
-  it.each([
-    { label: 'CRLF', newline: '\r\n' },
-    { label: 'CR だけ', newline: '\r' },
-  ])('notes の改行が $label でも、フェンスの閉じを認識して後の名前を無効化する', ({ newline }) => {
-    const preface = ['```ts', 'const x = 1;', '```', '@octocat'].join(newline);
-
-    expect(render(newReport(), newNotes({ preface }))).toContain(
-      '\n```ts\nconst x = 1;\n```\n`@octocat`\n\n### 再現\n',
-    );
-  });
-
-  it('1 行に描画する文字列の CR だけの改行も、空白にする', () => {
-    const subject = 'a\r```\r@octocat';
-
-    expect(render(newReport(), null, newTarget([{ sha: SHA, subject }]))).toContain(
-      '\n> - `1111111` a \\`\\`\\` `@octocat`\n',
-    );
-  });
-
-  it('ガードの理由の閉じていないバッククォートで、変更ファイルの一覧を崩さない', () => {
-    const report = newReport({
-      category: 'guard_violation',
-      message: 'bad `',
-      guard: { ok: false, protectedDiff: ['e2e/a.ts', 'e2e/b.ts'] },
-    });
-
-    expect(rowOf(render(report), '改ざんガード')).toBe(
-      '| 改ざんガード | 🚫 違反あり: bad \\`（`e2e/a.ts`, `e2e/b.ts`） |',
-    );
-  });
-
-  it('表のセルのエスケープ済みの | を二重にエスケープして、列を割らない', () => {
-    const title = '`a\\|b @octocat` c|d';
-    const titleWarnings = [{ file: SPEC, line: 1, title, reason: 'malformed_title' }];
-
-    expect(render(newReport({ tests: { titleWarnings } }))).toContain(
-      '| `malformed_title` | `a\\|b @octocat` c\\|d |',
-    );
-  });
-
-  it('描画のどの箇所に入った名前も、コードの外に残さない', () => {
-    const report = newReport({
-      category: 'guard_violation',
-      message: '@guard が変更した',
-      guard: { ok: false },
-      cases: [{ ...FAILED_CASE, testId: '@case', featureId: '@feature', pending: ['A3'] }],
-      failures: [newFailure({ message: '@fenced', testId: '@case' })],
-      tests: {
-        titleWarnings: [{ file: '@file', line: 1, title: '@title', reason: 'malformed_title' }],
-      },
-      coverage: {
-        ...COVERED,
-        total: 3,
-        untested: [{ ...DENY_VIEWER, role: '@role' }],
-        mismatched: [
-          { obligation: CROSS_TENANT, observed: [{ status: 200, testId: '@observed' }] },
-        ],
-      },
-    });
-    const markdown = render(
-      report,
-      newNotes({
-        preface: '@preface',
-        entries: [{ testId: '@case', verdict: 'BUG', body: '- 実際: @body' }],
-        waivers: [{ obligationId: DENY_VIEWER.id, verdict: 'ESCALATE', body: '- 理由: @waiver' }],
-      }),
-    );
-    const names = 'guard case feature file title role observed preface body waiver';
-
-    names.split(' ').forEach((name) => {
-      expect(markdown).toContain(`\`@${name}\``);
-    });
-    expect(markdown).toContain('```text\n@fenced\n```');
-    expect(markdown.replace(/```text\n[^`]*```|`[^`\n]*`/g, '')).not.toContain('@');
-  });
-
-  it('網羅を判定できなかった理由の中の名前も無効化する', () => {
-    const coverage = { ...UNAVAILABLE, message: '@keel/runtime が無い' };
-
-    expect(render(newReport({ coverage }))).toContain(
-      '網羅を判定できなかった（featuremap_unavailable）: `@keel/runtime` が無い\n',
     );
   });
 });
@@ -1386,12 +1260,12 @@ describe('renderQaReportMarkdown のローカルパスの秘匿', () => {
       homes: ['/home/@tester'],
     });
     const renderReport = (report: QaRunReport): string =>
-      renderQaReportMarkdown({
+      render(
         report,
-        notes: newNotes({ preface: `${file}#preface` }),
-        target: newTarget([{ sha: SHA, subject: `fix: ${file}#subject /home/@tester/b.ts` }]),
+        newNotes({ preface: `${file}#preface` }),
+        newTarget([{ sha: SHA, subject: `fix: ${file}#subject /home/@tester/b.ts` }]),
         localPaths,
-      });
+      );
     const markdown = [
       newReport({ category: 'infra_error', message: `ENOENT: ${file}#error` }),
       newReport({

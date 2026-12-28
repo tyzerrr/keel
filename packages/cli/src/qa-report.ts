@@ -20,6 +20,7 @@ import {
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
+  AT_SIGN_PATTERN,
   type QaCoverageWaiver,
   type QaNoteContext,
   QaNoteContextSchema,
@@ -34,6 +35,8 @@ import {
   type QaReportIssue,
   type QaReportLimits,
   QaReportLimitsSchema,
+  type QaReportMarkdown,
+  QaReportMarkdownSchema,
   QaReportMessageSchema,
   type QaReportTarget,
   type QaReportVerdict,
@@ -116,24 +119,7 @@ const WAIVER_HEADING_PATTERN = /^### 未実施:(.*)$/;
 
 const TRIAGE_VERDICT_PATTERN = /^- 判定案:(.*)$/;
 
-const INLINE_TOKEN_PATTERN =
-  /\\[\\`~]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|`+|(?<=^[\s>*+\-\d.)]*)~{3,}|(?:\\|(?<![A-Za-z0-9]_*))@(?:pending:A\d+|[A-Za-z0-9](?:[\w./@-]*[A-Za-z0-9])?)/g;
-
-const CODE_SPAN_PATTERN = /^(`+)[^`](?:.*[^`])?\1$/;
-
-const UNPAIRED_MARKER_PATTERN = /^(?:`+|~+)$/;
-
-const MENTION_TOKEN_PATTERN = /^\\?(@.*)$/;
-
-const MENTION_PATTERN = /(?<![A-Za-z0-9]_*)@[A-Za-z0-9]/;
-
-const BACKTICK_PATTERN = /\\*`/g;
-
-const OPEN_MARKUP_PATTERN = /<[A-Za-z/!?][^<>]*|\]\([^)]*/g;
-
 const PIPE_PATTERN = /\\*\|/g;
-
-const TABLE_CELL_BOUNDARY_PATTERN = /(?<!\\)(?=\|)/;
 
 const BLANK_LINE_PATTERN = /^[ \t]*$/;
 
@@ -167,6 +153,9 @@ const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
   code,
   message: QaReportMessageSchema.parse(message),
 });
+
+const newReportMarkdown = (markdown: string): QaReportMarkdown =>
+  QaReportMarkdownSchema.parse(markdown);
 
 const newNoteText = (lines: readonly string[]): QaNoteText =>
   QaNoteTextSchema.parse(
@@ -353,43 +342,8 @@ const joinLines = (text: string): string => text.replace(/\s*[\r\n]\s*/g, ' ');
 
 const escapeDelimiter = (token: string): string => (token.length % 2 === 1 ? `\\${token}` : token);
 
-const escapeBackticks = (text: string): string => text.replace(BACKTICK_PATTERN, escapeDelimiter);
-
-const neutralizeMentions = (text: string, isInsideHtml = false): string =>
-  text
-    .replace(OPEN_MARKUP_PATTERN, escapeBackticks)
-    .replace(
-      INLINE_TOKEN_PATTERN,
-      (token: string, _delimiter: string | undefined, offset: number, source: string): string => {
-        if (UNPAIRED_MARKER_PATTERN.test(token)) {
-          return token.replace(/[`~]/g, String.raw`\$&`);
-        }
-        if (isInsideHtml && CODE_SPAN_PATTERN.test(token) && MENTION_PATTERN.test(token)) {
-          return neutralizeMentions(escapeBackticks(token), true);
-        }
-        const mention = MENTION_TOKEN_PATTERN.exec(token)?.[1];
-        if (mention === undefined) {
-          return token;
-        }
-        const before = source[offset - 1] === '`' ? ' ' : '';
-        const after = source[offset + token.length] === '`' ? ' ' : '';
-        return `${before}\`${mention}\`${after}`;
-      },
-    );
-
 const renderPlainText = (text: string, localPaths: QaLocalPaths): string =>
-  neutralizeMentions(joinLines(redactLocalPaths(text, localPaths)));
-
-const neutralizeNoteLine = (line: string, isInsideHtml: boolean): string => {
-  const hasSplittableSpan =
-    MENTION_PATTERN.test(line) &&
-    [...line.matchAll(INLINE_TOKEN_PATTERN)].some(
-      ([token]) => CODE_SPAN_PATTERN.test(token) && token.includes('|'),
-    );
-  return (hasSplittableSpan ? line.split(TABLE_CELL_BOUNDARY_PATTERN) : [line])
-    .map((part) => neutralizeMentions(part, isInsideHtml))
-    .join('');
-};
+  joinLines(redactLocalPaths(text, localPaths));
 
 const newNoteFence = (marker: string, indent: number): QaNoteFence =>
   QaNoteFenceSchema.parse({ marker, indent });
@@ -474,7 +428,7 @@ const renderNoteLine = (
     }
     const htmlBlock = readHtmlBlock(line, context.htmlBlock);
     return {
-      lines: [neutralizeNoteLine(line, htmlBlock !== null)],
+      lines: [line],
       context: {
         fence: null,
         htmlBlock,
@@ -1126,17 +1080,22 @@ export const renderQaReportMarkdown = (params: {
   readonly notes: QaTriageNotes | null;
   readonly target: QaReportTarget | null;
   readonly localPaths: QaLocalPaths;
-}): string => {
+}): QaReportMarkdown => {
   const { target, localPaths } = params;
   const notes = params.notes === null ? null : renderNotes(params.notes, localPaths);
   const report = redactFailureMessages(params.report, localPaths);
-  const renderRedacted = (limits: QaReportLimits, extraOmissions: readonly string[] = []): string =>
+  const renderFinal = (limits: QaReportLimits, extraOmissions: readonly string[] = []): string =>
     redactLocalPaths(
-      renderWithLimits({ report, notes, target, limits, extraOmissions, localPaths }),
+      renderWithLimits({ report, notes, target, limits, extraOmissions, localPaths }).replace(
+        AT_SIGN_PATTERN,
+        '＠',
+      ),
       localPaths,
     );
-  const fitting = REDUCTION_STEPS.map((limits) => renderRedacted(limits)).find(
+  const fitting = REDUCTION_STEPS.map((limits) => renderFinal(limits)).find(
     (markdown) => markdown.length <= MAX_REPORT_LENGTH,
   );
-  return fitting ?? cutAtLineBoundary(renderRedacted(TIGHTEST_LIMITS, ['本文の末尾']));
+  return newReportMarkdown(
+    fitting ?? cutAtLineBoundary(renderFinal(TIGHTEST_LIMITS, ['本文の末尾'])),
+  );
 };

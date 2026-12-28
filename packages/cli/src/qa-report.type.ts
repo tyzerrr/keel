@@ -16,6 +16,18 @@ export const QaTriageTestIdSchema = z.string().min(1).brand<'QaTriageTestId'>();
 
 export type QaTriageTestId = z.infer<typeof QaTriageTestIdSchema>;
 
+export const AT_SIGN_PATTERN = /@|&#0*64(?!\d);?|&#[xX]0*40(?![\dA-Fa-f]);?|&commat;/g;
+
+export const QaReportMarkdownSchema = z
+  .string()
+  .min(1)
+  .refine((markdown) => markdown.search(AT_SIGN_PATTERN) === -1, {
+    message: '@ と、@ を表す文字参照は、全角の ＠ に置き換えてください',
+  })
+  .brand<'QaReportMarkdown'>();
+
+export type QaReportMarkdown = z.infer<typeof QaReportMarkdownSchema>;
+
 export const QaNoteTextSchema = z.string().brand<'QaNoteText'>();
 
 export type QaNoteText = z.infer<typeof QaNoteTextSchema>;
