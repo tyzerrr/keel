@@ -1,0 +1,923 @@
+import { err, ok, Result } from 'neverthrow';
+import {
+  type QaAssumptionId,
+  type QaCaseStatus,
+  type QaCoverageUnavailableReason,
+  type QaMismatchedObligation,
+  type QaObligation,
+  QaObligationIdSchema,
+  type QaObligationKind,
+  type QaPhaseResult,
+  type QaRunCoverage,
+  type QaRunReport,
+  type QaTestCase,
+  type QaTestCategory,
+  QaTestCategorySchema,
+  type QaTestFailure,
+  type QaTitleWarning,
+  type QaUnreadableObservation,
+} from './qa.type.ts';
+import { redactLocalPaths } from './qa-redact.ts';
+import type { QaLocalPaths } from './qa-redact.type.ts';
+import {
+  type QaCoverageWaiver,
+  type QaNoteText,
+  QaNoteTextSchema,
+  type QaReportErrorCode,
+  type QaReportIssue,
+  type QaReportLimits,
+  QaReportLimitsSchema,
+  QaReportMessageSchema,
+  type QaReportTarget,
+  type QaReportVerdict,
+  type QaTriageEntry,
+  type QaTriageNotes,
+  QaTriageTestIdSchema,
+  type QaTriageVerdict,
+  QaTriageVerdictSchema,
+  QaWaiverVerdictSchema,
+} from './qa-report.type.ts';
+
+const MAX_REPORT_LENGTH = 60_000;
+
+const MAX_AHEAD_COMMITS = 20;
+
+const SHORT_SHA_LENGTH = 7;
+
+const FULL_LIMITS = QaReportLimitsSchema.parse({
+  showPhases: true,
+  showCoverageLists: true,
+  maxCases: null,
+  maxFailures: null,
+  maxMessageLength: 1_500,
+});
+
+const TIGHTEST_LIMITS = QaReportLimitsSchema.parse({
+  showPhases: false,
+  showCoverageLists: false,
+  maxCases: 200,
+  maxFailures: 30,
+  maxMessageLength: 300,
+});
+
+const REDUCTION_STEPS: readonly QaReportLimits[] = [
+  FULL_LIMITS,
+  { ...FULL_LIMITS, showPhases: false },
+  { ...FULL_LIMITS, showPhases: false, maxCases: TIGHTEST_LIMITS.maxCases },
+  {
+    ...FULL_LIMITS,
+    showPhases: false,
+    maxCases: TIGHTEST_LIMITS.maxCases,
+    showCoverageLists: false,
+  },
+  { ...TIGHTEST_LIMITS, maxMessageLength: FULL_LIMITS.maxMessageLength },
+  TIGHTEST_LIMITS,
+];
+
+const CATEGORY_LABELS = {
+  H: '正常系',
+  V: '検証',
+  B: '境界値',
+  R: '権限',
+  T: 'テナント越え',
+  S: '状態遷移',
+  C: '競合・発散',
+  G: '仕様ギャップ',
+} as const satisfies Record<QaTestCategory, string>;
+
+const STATUS_MARKS = {
+  passed: '✅',
+  failed: '❌',
+  skipped: '⏭',
+  not_run: '➖',
+} as const satisfies Record<QaCaseStatus, string>;
+
+const OBLIGATION_KIND_LABELS = {
+  unauthenticated: '未認証',
+  role_allow: 'ロール許可',
+  role_deny: 'ロール拒否',
+  cross_tenant: '他テナント',
+} as const satisfies Record<QaObligationKind, string>;
+
+const COVERAGE_HEADING = '### 権限マトリクスの網羅';
+
+const UNPARSED_FEATURE_LABEL = '（タイトル規約外）';
+
+const TRIAGE_HEADING_PATTERN = /^### (.*)$/;
+
+const WAIVER_HEADING_PATTERN = /^### 未実施:(.*)$/;
+
+const TRIAGE_VERDICT_PATTERN = /^- 判定案:(.*)$/;
+
+const INLINE_TOKEN_PATTERN =
+  /\\[\\`]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|`+|(?:\\|(?<!\w))@(?:pending:A\d+|[A-Za-z0-9](?:[\w./-]*\w)?)/g;
+
+const UNPAIRED_BACKTICKS_PATTERN = /^`{1,2}$/;
+
+const MENTION_TOKEN_PATTERN = /^\\?(@.*)$/;
+
+const FENCE_START_PATTERN = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
+
+const FENCE_END_PATTERN = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+
+const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
+  code,
+  message: QaReportMessageSchema.parse(message),
+});
+
+const newNoteText = (lines: readonly string[]): QaNoteText =>
+  QaNoteTextSchema.parse(
+    lines
+      .join('\n')
+      .replace(/^(?:[ \t]*\n)+/, '')
+      .trimEnd(),
+  );
+
+const newNoteBody = (lines: readonly string[]): QaNoteText =>
+  newNoteText(lines.filter((line) => !TRIAGE_VERDICT_PATTERN.test(line)));
+
+const parseVerdictLine = <Verdict extends QaTriageVerdict>(params: {
+  readonly label: string;
+  readonly lines: readonly string[];
+  readonly allowed: readonly Verdict[];
+}): Result<Verdict, QaReportIssue> => {
+  const { label, lines, allowed } = params;
+  const verdicts = lines.flatMap((line) => {
+    const value = TRIAGE_VERDICT_PATTERN.exec(line)?.[1];
+    return value === undefined ? [] : [value.trim()];
+  });
+  const expected = `"- 判定案: <${allowed.join('|')}>"`;
+  if (verdicts.length !== 1) {
+    return err(
+      newIssue(
+        'triage_invalid',
+        `${label}: ${expected} の行がちょうど 1 つ必要です（${verdicts.length} 行ありました）`,
+      ),
+    );
+  }
+  const verdict = allowed.find((candidate) => candidate === verdicts[0]);
+  return verdict === undefined
+    ? err(
+        newIssue(
+          'triage_invalid',
+          `${label}: 判定案 "${verdicts[0] ?? ''}" は使えません。${expected} のいずれかを書いてください`,
+        ),
+      )
+    : ok(verdict);
+};
+
+const readHeading = (lines: readonly string[], pattern: RegExp): string =>
+  (pattern.exec(lines[0] ?? '')?.[1] ?? '').trim();
+
+const parseTriageEntry = (lines: readonly string[]): Result<QaTriageEntry, QaReportIssue> => {
+  const testId = QaTriageTestIdSchema.safeParse(readHeading(lines, TRIAGE_HEADING_PATTERN));
+  if (!testId.success) {
+    return err(newIssue('triage_invalid', '判定案の見出し "### <testId>" に testId がありません'));
+  }
+  const rest = lines.slice(1);
+  return parseVerdictLine({
+    label: testId.data,
+    lines: rest,
+    allowed: QaTriageVerdictSchema.options,
+  }).map((verdict) => ({ testId: testId.data, verdict, body: newNoteBody(rest) }));
+};
+
+const parseCoverageWaiver = (lines: readonly string[]): Result<QaCoverageWaiver, QaReportIssue> => {
+  const obligationId = QaObligationIdSchema.safeParse(readHeading(lines, WAIVER_HEADING_PATTERN));
+  if (!obligationId.success) {
+    return err(
+      newIssue('triage_invalid', '申告の見出し "### 未実施: <必須ケースの id>" に id がありません'),
+    );
+  }
+  const rest = lines.slice(1);
+  return parseVerdictLine({
+    label: `未実施: ${obligationId.data}`,
+    lines: rest,
+    allowed: QaWaiverVerdictSchema.options,
+  }).map((verdict) => ({ obligationId: obligationId.data, verdict, body: newNoteBody(rest) }));
+};
+
+const requireUnique = (params: {
+  readonly ids: readonly string[];
+  readonly label: string;
+}): Result<void, QaReportIssue> => {
+  const { ids, label } = params;
+  const duplicated = [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))];
+  return duplicated.length === 0
+    ? ok(undefined)
+    : err(newIssue('triage_duplicate', `${label}が複数あります: ${duplicated.join(', ')}`));
+};
+
+const isWaiverSection = (lines: readonly string[]): boolean =>
+  WAIVER_HEADING_PATTERN.test(lines[0] ?? '');
+
+export const parseQaTriageNotes = (markdown: string): Result<QaTriageNotes, QaReportIssue> => {
+  const lines = markdown.split(/\r?\n/);
+  const starts = lines.flatMap((line, index) => (TRIAGE_HEADING_PATTERN.test(line) ? [index] : []));
+  const sections = starts.map((start, index) => lines.slice(start, starts[index + 1]));
+  return Result.combine(
+    sections.filter((section) => !isWaiverSection(section)).map(parseTriageEntry),
+  )
+    .andThen((entries) =>
+      Result.combine(sections.filter(isWaiverSection).map(parseCoverageWaiver)).map((waivers) => ({
+        preface: newNoteText(lines.slice(0, starts[0])),
+        entries,
+        waivers,
+      })),
+    )
+    .andThen((notes) =>
+      requireUnique({
+        ids: notes.entries.map((entry) => entry.testId),
+        label: '同じ testId の判定案',
+      })
+        .andThen(() =>
+          requireUnique({
+            ids: notes.waivers.map((waiver) => waiver.obligationId),
+            label: '同じ id の未実施の申告',
+          }),
+        )
+        .map(() => notes),
+    );
+};
+
+export const checkQaTriageCoverage = (params: {
+  readonly notes: QaTriageNotes | null;
+  readonly failedIds: readonly string[];
+  readonly requireAll: boolean;
+}): Result<void, QaReportIssue> => {
+  const triaged: readonly string[] = params.notes?.entries.map((entry) => entry.testId) ?? [];
+  const unknown = triaged.filter((testId) => !params.failedIds.includes(testId));
+  if (unknown.length > 0) {
+    return err(
+      newIssue(
+        'triage_unknown_test',
+        `失敗していないテストの判定案があります: ${unknown.join(', ')}`,
+      ),
+    );
+  }
+  const missing = params.failedIds.filter((testId) => !triaged.includes(testId));
+  return params.requireAll && missing.length > 0
+    ? err(
+        newIssue(
+          'triage_missing',
+          `判定案の無い失敗があります。--notes のファイルに追記してください: ${missing.join(', ')}`,
+        ),
+      )
+    : ok(undefined);
+};
+
+const listCoverageGaps = (coverage: QaRunCoverage): readonly string[] =>
+  coverage.status === 'unavailable'
+    ? ['権限マトリクス判定不能']
+    : [
+        ...(coverage.untested.length === 0
+          ? []
+          : [`権限マトリクス未実施 ${coverage.untested.length} 件`]),
+        ...(coverage.total === 0 ? ['権限マトリクス必須 0 件'] : []),
+        ...(coverage.unreadable.length === 0
+          ? []
+          : [`観測を読めないテスト ${coverage.unreadable.length} 件`]),
+      ];
+
+const listOpenPoints = ({ tests, coverage }: QaRunReport): readonly string[] => [
+  ...(tests.pending.length === 0 ? [] : [`人間承認待ち: ${tests.pending.join(', ')}`]),
+  ...listCoverageGaps(coverage),
+];
+
+export const classifyQaReportVerdict = (report: QaRunReport): QaReportVerdict => {
+  if (report.ok) {
+    return listOpenPoints(report).length === 0 ? 'passed' : 'passed_with_pending';
+  }
+  return report.category === 'check_failed'
+    ? 'failed'
+    : report.category === 'guard_violation'
+      ? 'guard_violation'
+      : 'not_run';
+};
+
+const describeVerdict = (report: QaRunReport): string => {
+  const headings = {
+    passed: '✅ 合格',
+    passed_with_pending: `⚠️ 合格（${listOpenPoints(report).join(' / ')}）`,
+    failed: `⛔ 不合格（失敗 ${report.tests.failed} 件）`,
+    guard_violation: '🚫 ガード違反',
+    not_run: `❔ 実行不能（${report.category}）`,
+  } satisfies Record<QaReportVerdict, string>;
+  return headings[classifyQaReportVerdict(report)];
+};
+
+const joinLines = (text: string): string => text.replace(/\s*\r?\n\s*/g, ' ');
+
+const neutralizeMentions = (line: string): string =>
+  line.replace(
+    INLINE_TOKEN_PATTERN,
+    (token: string, _delimiter: string | undefined, offset: number, source: string): string => {
+      if (UNPAIRED_BACKTICKS_PATTERN.test(token)) {
+        return token.replaceAll('`', '\\`');
+      }
+      const mention = MENTION_TOKEN_PATTERN.exec(token)?.[1];
+      if (mention === undefined) {
+        return token;
+      }
+      const before = source[offset - 1] === '`' ? ' ' : '';
+      const after = source[offset + token.length] === '`' ? ' ' : '';
+      return `${before}\`${mention}\`${after}`;
+    },
+  );
+
+const renderPlainText = (text: string): string => neutralizeMentions(joinLines(text));
+
+const readNextFence = (params: {
+  readonly line: string;
+  readonly fence: string | null;
+}): string | null => {
+  const { line, fence } = params;
+  if (fence === null) {
+    return FENCE_START_PATTERN.exec(line)?.[1] ?? null;
+  }
+  return (FENCE_END_PATTERN.exec(line)?.[1] ?? '').startsWith(fence) ? null : fence;
+};
+
+const renderNoteText = (text: string): QaNoteText => {
+  const { fence, lines } = text.split('\n').reduce<{
+    readonly fence: string | null;
+    readonly lines: readonly string[];
+  }>(
+    (state, line) => {
+      const next = readNextFence({ line, fence: state.fence });
+      const isCode = state.fence !== null || next !== null;
+      return { fence: next, lines: [...state.lines, isCode ? line : neutralizeMentions(line)] };
+    },
+    { fence: null, lines: [] },
+  );
+  return newNoteText([...lines, ...(fence === null ? [] : [fence])]);
+};
+
+const longestBacktickRun = (text: string): number =>
+  Math.max(0, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
+
+const renderCodeSpan = (text: string): string => {
+  const longest = longestBacktickRun(text);
+  const delimiter = '`'.repeat(longest + 1);
+  const padding = longest === 0 ? '' : ' ';
+  return `${delimiter}${padding}${joinLines(text)}${padding}${delimiter}`;
+};
+
+const escapeCell = (text: string): string => renderPlainText(text).replaceAll('|', '\\|');
+
+const renderRow = (cells: readonly string[]): string => `| ${cells.map(escapeCell).join(' | ')} |`;
+
+const renderTable = (
+  header: readonly string[],
+  rows: readonly (readonly string[])[],
+): readonly string[] => [
+  renderRow(header),
+  `|${header.map(() => '---').join('|')}|`,
+  ...rows.map(renderRow),
+];
+
+const renderDetails = (summary: string, body: readonly string[]): readonly string[] => [
+  `<details><summary>${summary}</summary>`,
+  '',
+  ...body,
+  '',
+  '</details>',
+];
+
+const truncateText = (text: string, maxLength: number): string => {
+  const characters = [...text];
+  return characters.length <= maxLength ? text : `${characters.slice(0, maxLength).join('')}…`;
+};
+
+const formatDuration = (durationMs: number | null): string => {
+  if (durationMs === null) {
+    return '-';
+  }
+  return durationMs < 1_000 ? `${durationMs}ms` : `${(durationMs / 1_000).toFixed(1)}s`;
+};
+
+const describeGuard = (report: QaRunReport): string => {
+  if (report.guard.ok) {
+    return '✅ 違反なし';
+  }
+  const reason = report.error === null ? '' : `: ${report.error.message}`;
+  const diff = report.guard.protectedDiff.map(renderCodeSpan).join(', ');
+  return `🚫 違反あり${reason}${diff.length === 0 ? '' : `（${diff}）`}`;
+};
+
+const describeCoverage = (coverage: QaRunCoverage): string => {
+  if (coverage.status === 'unavailable') {
+    return `判定できず（${coverage.reason}）`;
+  }
+  const { total, covered, mismatched, untested, unreadable } = coverage;
+  return [
+    `必須 ${total} 件`,
+    `宣言どおり ${covered.length}`,
+    `宣言と不一致 ${mismatched.length}`,
+    `未実施 ${untested.length}`,
+    ...(unreadable.length === 0 ? [] : [`観測を読めないテスト ${unreadable.length} 件`]),
+  ].join(' / ');
+};
+
+const renderTargetRows = (target: QaReportTarget | null): readonly (readonly string[])[] =>
+  target === null
+    ? []
+    : [
+        ['対象 PR', `#${target.pr}（head ${renderCodeSpan(target.headSha)}）`],
+        [
+          'PR head との差',
+          target.ahead.length === 0
+            ? 'なし（PR head そのものを検証）'
+            : `PR head より **${target.ahead.length} コミット先**を検証（下記）`,
+        ],
+      ];
+
+const renderSummary = (report: QaRunReport, target: QaReportTarget | null): readonly string[] => {
+  const { git, guard, tests } = report;
+  const dirtyMark = git.dirty ? '（未コミット変更あり）' : '';
+  return renderTable(
+    ['項目', '値'],
+    [
+      ...renderTargetRows(target),
+      ['QA 実行コミット', `${renderCodeSpan(git.sha ?? 'unknown')}${dirtyMark}`],
+      ['QA_SHA（凍結スイート）', guard.qaSha === null ? '未指定' : renderCodeSpan(guard.qaSha)],
+      ['実行 ID', renderCodeSpan(report.runId)],
+      ['終了コード', `\`${report.exitCode}\`（\`${report.category}\`）`],
+      [
+        'テスト',
+        `listed ${tests.listed} / executed ${tests.executed} / passed ${tests.passed} / failed ${tests.failed} / skipped ${tests.skipped}`,
+      ],
+      ['改ざんガード', describeGuard(report)],
+      ['権限マトリクス', describeCoverage(report.coverage)],
+      [
+        '人間承認待ち（`@pending`）',
+        tests.pending.length === 0 ? 'なし' : tests.pending.join(', '),
+      ],
+    ],
+  );
+};
+
+const shortenSha = (sha: string): string => renderCodeSpan(sha.slice(0, SHORT_SHA_LENGTH));
+
+const renderAheadNotice = (params: {
+  readonly testedSha: string;
+  readonly target: QaReportTarget | null;
+}): readonly string[] => {
+  const { testedSha, target } = params;
+  if (target === null || target.ahead.length === 0) {
+    return [];
+  }
+  const { pr, ahead } = target;
+  const rest = ahead.length - MAX_AHEAD_COMMITS;
+  return [
+    `> ⚠️ この結果は PR #${pr} の head そのものではなく、その上に ${ahead.length} コミットを積んだ ${shortenSha(testedSha)} に対するものです。下のコミットが取り込まれるまで、この PR 単体には当てはまりません。`,
+    '>',
+    ...ahead
+      .slice(0, MAX_AHEAD_COMMITS)
+      .map(({ sha, subject }) => `> - ${shortenSha(sha)} ${escapeCell(subject)}`),
+    ...(rest > 0 ? [`> - …ほか ${rest} 件`] : []),
+  ];
+};
+
+const renderRunError = (report: QaRunReport): readonly string[] => {
+  if (report.ok || report.category === 'check_failed') {
+    return [];
+  }
+  const { code, phase, message, logPath } = report.error;
+  const log = logPath === undefined ? '' : `（ログ: ${renderCodeSpan(logPath)}）`;
+  return [
+    `> **実行エラー** ${renderCodeSpan(code)}（フェーズ ${renderCodeSpan(phase)}）: ${renderPlainText(message.trim())}${log}`,
+  ];
+};
+
+const describeFeature = (testCase: QaTestCase): string =>
+  testCase.featureId ?? UNPARSED_FEATURE_LABEL;
+
+const renderFeatureCounts = (cases: readonly QaTestCase[]): readonly string[] => {
+  const labels = [...new Set(cases.map(describeFeature))].toSorted();
+  return [
+    '### 実施内容（カテゴリ別件数）',
+    '',
+    ...renderTable(
+      [
+        'featureId',
+        ...QaTestCategorySchema.options.map(
+          (category) => `${category} ${CATEGORY_LABELS[category]}`,
+        ),
+        '計',
+        '失敗',
+      ],
+      labels.map((label) => {
+        const group = cases.filter((testCase) => describeFeature(testCase) === label);
+        return [
+          label,
+          ...QaTestCategorySchema.options.map((category) =>
+            String(group.filter((testCase) => testCase.category === category).length),
+          ),
+          String(group.length),
+          String(group.filter((testCase) => testCase.status === 'failed').length),
+        ];
+      }),
+    ),
+  ];
+};
+
+const describeExpect = ({ expect }: QaObligation): string =>
+  expect.status === '2xx' ? expect.status : `${expect.status} ${renderCodeSpan(expect.code)}`;
+
+const listObligationCells = (obligation: QaObligation): readonly string[] => {
+  const kind = OBLIGATION_KIND_LABELS[obligation.kind];
+  return [
+    kind,
+    renderCodeSpan(`${obligation.method} ${obligation.route}`),
+    obligation.role ?? kind,
+    describeExpect(obligation),
+  ];
+};
+
+const joinBlocks = (blocks: readonly (readonly string[])[]): readonly string[] =>
+  blocks
+    .filter((block) => block.length > 0)
+    .flatMap((block, index) => (index === 0 ? block : ['', ...block]));
+
+const renderWaivers = (waivers: readonly QaCoverageWaiver[]): readonly string[] =>
+  waivers.length === 0
+    ? []
+    : renderDetails(
+        `未実施の申告（${waivers.length} 件）`,
+        joinBlocks(
+          waivers.flatMap((waiver) => [
+            [`**${renderCodeSpan(waiver.obligationId)}** — ${waiver.verdict}`],
+            waiver.body.length === 0 ? [] : [waiver.body],
+          ]),
+        ),
+      );
+
+const renderUntested = (params: {
+  readonly untested: readonly QaObligation[];
+  readonly waivers: readonly QaCoverageWaiver[];
+  readonly showLists: boolean;
+}): readonly string[] => {
+  const { untested, showLists } = params;
+  if (untested.length === 0) {
+    return [];
+  }
+  const waivers = new Map<string, QaCoverageWaiver>(
+    params.waivers.map((waiver) => [waiver.obligationId, waiver]),
+  );
+  return joinBlocks([
+    [`**未実施（${untested.length} 件）** — スイートが試していない組み合わせ`],
+    showLists
+      ? renderTable(
+          ['種別', 'API', '操作者', '宣言上の期待', '判定案'],
+          untested.map((obligation) => [
+            ...listObligationCells(obligation),
+            waivers.get(obligation.id)?.verdict ?? '（未記入）',
+          ]),
+        )
+      : [],
+    showLists
+      ? renderWaivers(
+          untested.flatMap((obligation) => {
+            const waiver = waivers.get(obligation.id);
+            return waiver === undefined ? [] : [waiver];
+          }),
+        )
+      : [],
+  ]);
+};
+
+const renderMismatched = (params: {
+  readonly mismatched: readonly QaMismatchedObligation[];
+  readonly showLists: boolean;
+}): readonly string[] => {
+  const { mismatched, showLists } = params;
+  return mismatched.length === 0
+    ? []
+    : joinBlocks([
+        [
+          `**宣言と不一致（${mismatched.length} 件）** — 試したが、宣言どおりの応答が 1 回も観測されなかった組み合わせ`,
+        ],
+        showLists
+          ? renderTable(
+              ['種別', 'API', '操作者', '宣言上の期待', '観測'],
+              mismatched.map(({ obligation, observed }) => [
+                ...listObligationCells(obligation),
+                observed
+                  .map(({ status, testId }) =>
+                    testId === null ? String(status) : `${status}（${testId}）`,
+                  )
+                  .join(', '),
+              ]),
+            )
+          : [],
+      ]);
+};
+
+const renderUnreadable = (params: {
+  readonly unreadable: readonly QaUnreadableObservation[];
+  readonly showLists: boolean;
+}): readonly string[] => {
+  const { unreadable, showLists } = params;
+  return unreadable.length === 0
+    ? []
+    : joinBlocks([
+        [
+          `**観測を読めなかったテスト（${unreadable.length} 件）** — このテストの API 呼び出しは網羅の判定に入っていない`,
+        ],
+        showLists
+          ? renderTable(
+              ['テスト', '理由'],
+              unreadable.map(({ caseKey, testId, reason }) => [
+                testId ?? caseKey,
+                renderCodeSpan(reason),
+              ]),
+            )
+          : [],
+      ]);
+};
+
+const renderUnavailableCoverage = (params: {
+  readonly reason: QaCoverageUnavailableReason;
+  readonly message: string;
+}): readonly string[] => [
+  COVERAGE_HEADING,
+  '',
+  `網羅を判定できなかった（${params.reason}）: ${renderPlainText(params.message.trim())}`,
+];
+
+const renderCoverage = (params: {
+  readonly coverage: QaRunCoverage;
+  readonly waivers: readonly QaCoverageWaiver[];
+  readonly showLists: boolean;
+}): readonly string[] => {
+  const { coverage, waivers, showLists } = params;
+  if (coverage.status === 'unavailable') {
+    return renderUnavailableCoverage(coverage);
+  }
+  const { untested, mismatched, unreadable } = coverage;
+  return untested.length + mismatched.length + unreadable.length === 0
+    ? []
+    : joinBlocks([
+        [COVERAGE_HEADING],
+        [
+          'Feature Map の宣言（API ごとの許可ロール）から導出した必須ケースを、実行中の API 観測と突き合わせた結果。',
+        ],
+        renderUntested({ untested, waivers, showLists }),
+        renderMismatched({ mismatched, showLists }),
+        renderUnreadable({ unreadable, showLists }),
+      ]);
+};
+
+const findExpectations = (
+  failure: QaTestFailure,
+  cases: readonly QaTestCase[],
+): readonly string[] => {
+  const located = cases.filter(
+    (testCase) =>
+      testCase.file === failure.file &&
+      testCase.line === failure.line &&
+      testCase.status === 'failed',
+  );
+  const identified = located.filter((testCase) => testCase.testId === failure.testId);
+  const matched = identified.length > 0 ? identified : located;
+  return [
+    ...new Set(
+      matched.flatMap((testCase) => (testCase.expectation === null ? [] : [testCase.expectation])),
+    ),
+  ];
+};
+
+const renderFailure = (params: {
+  readonly failure: QaTestFailure;
+  readonly cases: readonly QaTestCase[];
+  readonly entry: QaTriageEntry | undefined;
+  readonly maxMessageLength: number;
+}): readonly string[] => {
+  const { failure, entry } = params;
+  const expectations = findExpectations(failure, params.cases);
+  const { trace, screenshots } = failure.artifacts;
+  const evidence = [
+    ...(trace === null ? [] : [`trace ${renderCodeSpan(trace)}`]),
+    ...screenshots.map((screenshot) => `screenshot ${renderCodeSpan(screenshot)}`),
+  ];
+  const message = truncateText(failure.message, params.maxMessageLength);
+  const fence = '`'.repeat(Math.max(3, longestBacktickRun(message) + 1));
+  return [
+    `#### ${renderPlainText(failure.testId)} — ${renderCodeSpan(failure.kind)}`,
+    '',
+    `- 判定案: ${entry === undefined ? '（未記入）' : `**${entry.verdict}**`}`,
+    ...(failure.oracle === null ? [] : [`- oracle: ${renderCodeSpan(failure.oracle)}`]),
+    ...(expectations.length === 0
+      ? []
+      : [`- 期待挙動: ${expectations.map(renderPlainText).join(' / ')}`]),
+    ...(entry === undefined || entry.body.length === 0 ? [] : [entry.body]),
+    `- 再現コマンド: ${renderCodeSpan(failure.reproduce)}`,
+    ...(evidence.length === 0 ? [] : [`- 証跡: ${evidence.join(' / ')}`]),
+    `- fingerprint: ${renderCodeSpan(failure.fingerprint)}`,
+    '',
+    ...renderDetails('エラーメッセージ', [`${fence}text`, message, fence]),
+  ];
+};
+
+const readAssumptionNumber = (id: QaAssumptionId): number => Number(id.slice(1));
+
+const renderPending = (cases: readonly QaTestCase[]): readonly string[] => {
+  const ids = [...new Set(cases.flatMap((testCase) => testCase.pending))].toSorted(
+    (left, right) => readAssumptionNumber(left) - readAssumptionNumber(right),
+  );
+  return ids.length === 0
+    ? []
+    : [
+        '### 人間承認待ち（`@pending`）',
+        '',
+        ...ids.map((id) => {
+          const testIds = cases
+            .filter((testCase) => testCase.pending.includes(id))
+            .map((testCase) => testCase.testId);
+          return `- ${id}: ${[...new Set(testIds)].map(renderPlainText).join(', ')}`;
+        }),
+      ];
+};
+
+const renderTitleWarnings = (warnings: readonly QaTitleWarning[]): readonly string[] =>
+  warnings.length === 0
+    ? []
+    : [
+        `### タイトル規約違反（${warnings.length} 件）`,
+        '',
+        ...renderTable(
+          ['ファイル', '行', '理由', 'タイトル'],
+          warnings.map((warning) => [
+            warning.file,
+            String(warning.line),
+            renderCodeSpan(warning.reason),
+            warning.title,
+          ]),
+        ),
+      ];
+
+const renderCases = (cases: readonly QaTestCase[], maxCases: number | null): readonly string[] =>
+  cases.length === 0
+    ? []
+    : renderDetails(
+        `全テストケース（${cases.length} 件）`,
+        renderTable(
+          ['ID', '結果', 'oracle', '期待挙動', '所要'],
+          cases
+            .slice(0, maxCases ?? cases.length)
+            .map((testCase) => [
+              testCase.testId,
+              STATUS_MARKS[testCase.status],
+              testCase.oracle === null ? '-' : renderCodeSpan(testCase.oracle),
+              testCase.expectation ?? '-',
+              formatDuration(testCase.durationMs),
+            ]),
+        ),
+      );
+
+const renderPhases = (phases: readonly QaPhaseResult[]): readonly string[] =>
+  phases.length === 0
+    ? []
+    : renderDetails(
+        'フェーズ',
+        renderTable(
+          ['フェーズ', '結果', '所要'],
+          phases.map((phase) => [
+            phase.name,
+            phase.ok ? '✅' : '❌',
+            formatDuration(phase.durationMs),
+          ]),
+        ),
+      );
+
+const describeOmissions = (report: QaRunReport, limits: QaReportLimits): readonly string[] => {
+  const { cases, failures } = report.tests;
+  const { coverage } = report;
+  const { maxCases, maxFailures, maxMessageLength } = limits;
+  const shownFailures = failures.slice(0, maxFailures ?? failures.length);
+  const messagesCut =
+    maxMessageLength < FULL_LIMITS.maxMessageLength &&
+    shownFailures.some((failure) => [...failure.message].length > maxMessageLength);
+  return [
+    ...(limits.showPhases || report.phases.length === 0 ? [] : ['フェーズ']),
+    ...(maxCases === null || cases.length <= maxCases
+      ? []
+      : [`全テストケース（先頭 ${maxCases} 件のみ）`]),
+    ...(limits.showCoverageLists ||
+    coverage.status === 'unavailable' ||
+    coverage.untested.length + coverage.mismatched.length + coverage.unreadable.length === 0
+      ? []
+      : ['権限マトリクスの一覧（件数のみ）']),
+    ...(maxFailures === null || failures.length <= maxFailures
+      ? []
+      : [`失敗の詳細（先頭 ${maxFailures} 件のみ）`]),
+    ...(messagesCut ? [`エラーメッセージ（${maxMessageLength} 文字まで）`] : []),
+  ];
+};
+
+const redactFailureMessages = (report: QaRunReport, localPaths: QaLocalPaths): QaRunReport => ({
+  ...report,
+  tests: {
+    ...report.tests,
+    failures: report.tests.failures.map((failure) => ({
+      ...failure,
+      message: redactLocalPaths(failure.message, localPaths),
+    })),
+  },
+});
+
+const renderNotes = (notes: QaTriageNotes, localPaths: QaLocalPaths): QaTriageNotes => {
+  const renderText = (text: QaNoteText): QaNoteText =>
+    renderNoteText(redactLocalPaths(text, localPaths));
+  return {
+    preface: renderText(notes.preface),
+    entries: notes.entries.map((entry) => ({ ...entry, body: renderText(entry.body) })),
+    waivers: notes.waivers.map((waiver) => ({ ...waiver, body: renderText(waiver.body) })),
+  };
+};
+
+const renderWithLimits = (params: {
+  readonly report: QaRunReport;
+  readonly notes: QaTriageNotes | null;
+  readonly target: QaReportTarget | null;
+  readonly limits: QaReportLimits;
+  readonly extraOmissions: readonly string[];
+}): string => {
+  const { report, notes, target, limits } = params;
+  const { cases, failures, titleWarnings } = report.tests;
+  const testedSha = report.git.sha ?? 'unknown';
+  const { qaSha } = report.guard;
+  const omissions = [...describeOmissions(report, limits), ...params.extraOmissions];
+  const entries = new Map<string, QaTriageEntry>(
+    notes?.entries.map((entry) => [entry.testId, entry]),
+  );
+  const blocks: readonly (readonly string[])[] = [
+    [
+      `<!-- keel-qa run=${report.runId} tested=${testedSha} qa-sha=${qaSha ?? 'none'} pr-head=${target?.headSha ?? 'none'} -->`,
+      `## keel QA — ${describeVerdict(report)}`,
+    ],
+    renderSummary(report, target),
+    renderAheadNotice({ testedSha, target }),
+    renderRunError(report),
+    omissions.length === 0
+      ? []
+      : [`> 60,000 文字の上限に収めるため省略しました: ${omissions.join(' / ')}`],
+    renderFeatureCounts(cases),
+    renderCoverage({
+      coverage: report.coverage,
+      waivers: notes?.waivers ?? [],
+      showLists: limits.showCoverageLists,
+    }),
+    failures.length === 0 ? [] : [`### 失敗（${failures.length} 件）`],
+    ...failures.slice(0, limits.maxFailures ?? failures.length).map((failure) =>
+      renderFailure({
+        failure,
+        cases,
+        entry: entries.get(failure.testId),
+        maxMessageLength: limits.maxMessageLength,
+      }),
+    ),
+    renderPending(cases),
+    renderTitleWarnings(titleWarnings),
+    renderCases(cases, limits.maxCases),
+    limits.showPhases ? renderPhases(report.phases) : [],
+    notes === null || notes.preface.length === 0 ? [] : ['### QA Agent 所見', '', notes.preface],
+    qaSha === null
+      ? []
+      : [
+          '### 再現',
+          '',
+          `\`pnpm exec keel qa run --json --qa-sha ${qaSha}\`（コミット ${renderCodeSpan(testedSha)} 上で実行）`,
+        ],
+  ];
+  return `${blocks
+    .filter((block) => block.length > 0)
+    .map((block) => block.join('\n'))
+    .join('\n\n')}\n`;
+};
+
+const cutAtLineBoundary = (markdown: string): string => {
+  const head = markdown.slice(0, MAX_REPORT_LENGTH);
+  return head.slice(0, head.lastIndexOf('\n') + 1);
+};
+
+export const renderQaReportMarkdown = (params: {
+  readonly report: QaRunReport;
+  readonly notes: QaTriageNotes | null;
+  readonly target: QaReportTarget | null;
+  readonly localPaths: QaLocalPaths;
+}): string => {
+  const { target, localPaths } = params;
+  const notes = params.notes === null ? null : renderNotes(params.notes, localPaths);
+  const report = redactFailureMessages(params.report, localPaths);
+  const renderRedacted = (limits: QaReportLimits, extraOmissions: readonly string[] = []): string =>
+    redactLocalPaths(
+      renderWithLimits({ report, notes, target, limits, extraOmissions }),
+      localPaths,
+    );
+  const fitting = REDUCTION_STEPS.map((limits) => renderRedacted(limits)).find(
+    (markdown) => markdown.length <= MAX_REPORT_LENGTH,
+  );
+  return fitting ?? cutAtLineBoundary(renderRedacted(TIGHTEST_LIMITS, ['本文の末尾']));
+};

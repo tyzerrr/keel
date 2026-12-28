@@ -1,0 +1,1389 @@
+import { describe, expect, it } from 'vitest';
+import { type QaRunReport, QaRunReportSchema } from './qa.type.ts';
+import { QaLocalPathsSchema } from './qa-redact.type.ts';
+import {
+  checkQaTriageCoverage,
+  classifyQaReportVerdict,
+  parseQaTriageNotes,
+  renderQaReportMarkdown,
+} from './qa-report.ts';
+import {
+  type QaReportTarget,
+  QaReportTargetSchema,
+  type QaTriageNotes,
+  QaTriageNotesSchema,
+} from './qa-report.type.ts';
+
+const SHA = '1111111111111111111111111111111111111111';
+const QA_SHA = '2222222222222222222222222222222222222222';
+const HEAD_SHA = '3333333333333333333333333333333333333333';
+const RUN_ID = 'qr_20261229_101500_ab12cd34';
+const SPEC = 'e2e/qa/clients.list.qa.spec.ts';
+
+const newTarget = (ahead: readonly unknown[] = []): QaReportTarget =>
+  QaReportTargetSchema.parse({
+    pr: 53,
+    url: 'https://github.com/example/app/pull/53',
+    headSha: HEAD_SHA,
+    ahead,
+  });
+
+const TARGET = newTarget();
+
+const LOCAL_PATHS = QaLocalPathsSchema.parse({
+  projects: ['/home/tester/work/app'],
+  homes: ['/home/tester'],
+});
+
+const newNotes = (
+  params: {
+    readonly preface?: string;
+    readonly entries?: readonly unknown[];
+    readonly waivers?: readonly unknown[];
+  } = {},
+): QaTriageNotes => QaTriageNotesSchema.parse({ preface: '', entries: [], waivers: [], ...params });
+
+const COVERED = {
+  status: 'evaluated',
+  total: 1,
+  covered: [{ id: 'a', testIds: ['QA-a-R01'] }],
+  mismatched: [],
+  untested: [],
+  unreadable: [],
+};
+
+const UNREADABLE = [
+  { caseKey: `${SPEC}:10:一覧`, testId: 'QA-clients.list-H01', reason: 'invalid_json' },
+  { caseKey: `${SPEC}:80:@octocat の|題名`, testId: null, reason: 'schema_mismatch' },
+];
+
+const DELETE_CLIENT = {
+  featureIds: ['clients.list'],
+  apiFeature: 'clients',
+  method: 'DELETE',
+  route: '/api/clients/{id}',
+};
+
+const ALLOW_ACCOUNTING = {
+  ...DELETE_CLIENT,
+  id: 'role_allow:DELETE /api/clients/{id}:accounting',
+  kind: 'role_allow',
+  category: 'R',
+  role: 'accounting',
+  expect: { status: '2xx' },
+};
+
+const DENY_VIEWER = {
+  ...DELETE_CLIENT,
+  id: 'role_deny:DELETE /api/clients/{id}:viewer',
+  kind: 'role_deny',
+  category: 'R',
+  role: 'viewer',
+  expect: { status: 403, code: 'PERMISSION_DENIED' },
+};
+
+const UNAUTHENTICATED = {
+  ...DELETE_CLIENT,
+  id: 'unauthenticated:DELETE /api/clients/{id}',
+  kind: 'unauthenticated',
+  category: 'R',
+  role: null,
+  expect: { status: 401, code: 'UNAUTHENTICATED' },
+};
+
+const CROSS_TENANT = {
+  ...DELETE_CLIENT,
+  id: 'cross_tenant:DELETE /api/clients/{id}',
+  kind: 'cross_tenant',
+  category: 'T',
+  role: null,
+  expect: { status: 404, code: 'NOT_FOUND' },
+};
+
+const UNAVAILABLE = {
+  status: 'unavailable',
+  reason: 'featuremap_unavailable',
+  message: 'Feature Map を\n抽出できません',
+};
+
+const newCase = (overrides: Readonly<Record<string, unknown>> = {}) => ({
+  testId: 'QA-clients.list-H01',
+  title: '[QA-clients.list-H01][SPEC:"一覧が見られること"] 一覧に 20 件表示される',
+  featureId: 'clients.list',
+  category: 'H',
+  oracle: 'SPEC:"一覧が見られること"',
+  oracleKind: 'spec',
+  expectation: '一覧に 20 件表示される',
+  pending: [],
+  file: SPEC,
+  line: 10,
+  status: 'passed',
+  durationMs: 1200,
+  ...overrides,
+});
+
+const newFailure = (overrides: Readonly<Record<string, unknown>> = {}) => ({
+  testId: 'QA-clients.list-R03',
+  oracle: 'B2B:error-order-401-403-400-404',
+  file: SPEC,
+  line: 42,
+  kind: 'assertion_failed',
+  fingerprint: 'sha1:0123456789ab',
+  message: 'Error: expect(received).toBe(expected)',
+  artifacts: { trace: null, screenshots: [] },
+  reproduce: `keel qa run --spec ${SPEC}:42`,
+  ...overrides,
+});
+
+const FAILED_CASE = newCase({
+  testId: 'QA-clients.list-R03',
+  category: 'R',
+  oracle: 'B2B:error-order-401-403-400-404',
+  oracleKind: 'b2b',
+  expectation: 'viewer は取引先を登録できない',
+  line: 42,
+  status: 'failed',
+});
+
+const newReport = (
+  params: {
+    readonly category?: string;
+    readonly exitCode?: number;
+    readonly message?: string;
+    readonly error?: Readonly<Record<string, unknown>>;
+    readonly git?: unknown;
+    readonly guard?: Readonly<Record<string, unknown>>;
+    readonly phases?: readonly unknown[];
+    readonly cases?: readonly unknown[];
+    readonly failures?: readonly { readonly testId: string }[];
+    readonly tests?: Readonly<Record<string, unknown>>;
+    readonly coverage?: Readonly<Record<string, unknown>>;
+  } = {},
+): QaRunReport => {
+  const cases = params.cases ?? [newCase()];
+  const failures = params.failures ?? [];
+  const category = params.category ?? (failures.length > 0 ? 'check_failed' : 'ok');
+  const passed = category === 'ok';
+  return QaRunReportSchema.parse({
+    schema: 'keel.qa.run/v1',
+    command: 'keel qa run',
+    ok: passed,
+    exitCode: params.exitCode ?? (passed ? 0 : 1),
+    category,
+    runId: RUN_ID,
+    git: params.git ?? { sha: SHA, dirty: false },
+    env: { webUrl: 'http://web', apiUrl: 'http://api', databaseUrl: 'postgresql://db' },
+    phases: params.phases ?? [{ name: 'PREFLIGHT', ok: true, durationMs: 29 }],
+    guard: {
+      ok: true,
+      qaSha: QA_SHA,
+      protectedDiff: [],
+      executedEqualsListed: true,
+      allExpectedPassed: passed,
+      skipped: 0,
+      ...params.guard,
+    },
+    tests: {
+      listed: cases.length,
+      executed: cases.length,
+      passed: Math.max(0, cases.length - failures.length),
+      failed: failures.length,
+      skipped: 0,
+      failedIds: [...new Set(failures.map((failure) => failure.testId))],
+      pending: [],
+      titleWarnings: [],
+      failures,
+      cases,
+      ...params.tests,
+    },
+    coverage: params.coverage ?? COVERED,
+    error: passed
+      ? null
+      : {
+          phase: 'TEST',
+          code: 'test_failed',
+          message: params.message ?? 'テストが失敗しました',
+          ...params.error,
+        },
+    teardown: { ok: true },
+  });
+};
+
+const render = (
+  report: QaRunReport,
+  notes: QaTriageNotes | null = null,
+  target: QaReportTarget | null = null,
+): string => renderQaReportMarkdown({ report, notes, target, localPaths: LOCAL_PATHS });
+
+const rowOf = (markdown: string, label: string): string | undefined =>
+  markdown.split('\n').find((line) => line.startsWith(`| ${label} |`));
+
+const sectionOf = (markdown: string, heading: string): string => {
+  const [, rest] = markdown.split(`\n${heading}\n`);
+  return rest?.split(/\n(?=### |<details>)/)[0]?.trim() ?? '';
+};
+
+describe('parseQaTriageNotes', () => {
+  it('最初の見出しより前を前文、各見出しの判定案と残りの行を項目として取り出す', () => {
+    const markdown = [
+      '権限まわりに不具合があります。',
+      '',
+      '### QA-clients.list-R03',
+      '- 判定案: BUG',
+      '- 期待: 403',
+      '- 実際: 201',
+      '',
+      '### QA-clients.list-T02',
+      '- 期待: 404',
+      '- 判定案: ESCALATE',
+      '',
+    ].join('\n');
+
+    expect(parseQaTriageNotes(markdown)._unsafeUnwrap()).toEqual({
+      preface: '権限まわりに不具合があります。',
+      entries: [
+        { testId: 'QA-clients.list-R03', verdict: 'BUG', body: '- 期待: 403\n- 実際: 201' },
+        { testId: 'QA-clients.list-T02', verdict: 'ESCALATE', body: '- 期待: 404' },
+      ],
+      waivers: [],
+    });
+  });
+
+  it.each(['BUG', 'ASSUMPTION_MISSING', 'ESCALATE', 'ENV'])('判定案 %s を受け付ける', (verdict) => {
+    const notes = parseQaTriageNotes(`### QA-a-H01\n- 判定案: ${verdict}`)._unsafeUnwrap();
+
+    expect(notes.entries).toEqual([{ testId: 'QA-a-H01', verdict, body: '' }]);
+  });
+
+  it('CRLF の改行でも同じ結果になる', () => {
+    expect(
+      parseQaTriageNotes('所見\r\n\r\n### QA-a-H01\r\n- 判定案: ENV\r\n- 実際: 停止\r\n'),
+    ).toEqual(parseQaTriageNotes('所見\n\n### QA-a-H01\n- 判定案: ENV\n- 実際: 停止\n'));
+  });
+
+  it('見出しが無ければ全体を前文として扱う', () => {
+    expect(parseQaTriageNotes('## 概要\n問題なし\n')._unsafeUnwrap()).toEqual({
+      preface: '## 概要\n問題なし',
+      entries: [],
+      waivers: [],
+    });
+  });
+
+  it.each([
+    { label: '判定案の行が無い', markdown: '### QA-a-H01\n- 期待: 403', fragment: 'QA-a-H01' },
+    { label: '語彙外の判定案', markdown: '### QA-a-H01\n- 判定案: FLAKY', fragment: 'FLAKY' },
+    {
+      label: '判定案の行が 2 つある',
+      markdown: '### QA-a-H01\n- 判定案: BUG\n- 判定案: ENV',
+      fragment: 'QA-a-H01',
+    },
+    { label: 'testId の無い見出し', markdown: '### \n- 判定案: BUG', fragment: 'testId' },
+  ])('$label 場合は triage_invalid を返す', ({ markdown, fragment }) => {
+    const issue = parseQaTriageNotes(markdown)._unsafeUnwrapErr();
+
+    expect(issue.code).toBe('triage_invalid');
+    expect(issue.message).toContain(fragment);
+  });
+
+  it('同じ testId の見出しが 2 つある場合は triage_duplicate を返す', () => {
+    const issue = parseQaTriageNotes(
+      '### QA-a-H01\n- 判定案: BUG\n\n### QA-a-H01\n- 判定案: ENV',
+    )._unsafeUnwrapErr();
+
+    expect(issue.code).toBe('triage_duplicate');
+    expect(issue.message).toContain('QA-a-H01');
+  });
+});
+
+describe('parseQaTriageNotes の未実施の申告', () => {
+  it('「### 未実施: <id>」の見出しを申告として、失敗の判定案とは別に取り出す', () => {
+    const markdown = [
+      '所見',
+      '',
+      `### 未実施: ${ALLOW_ACCOUNTING.id}  `,
+      '- 判定案: ASSUMPTION_MISSING',
+      '- 理由: 削除の可否が決まっていない',
+      '',
+      '### QA-a-H01',
+      '- 判定案: BUG',
+      '',
+      `### 未実施:${CROSS_TENANT.id}`,
+      '- 判定案: ESCALATE',
+    ].join('\n');
+
+    expect(parseQaTriageNotes(markdown)._unsafeUnwrap()).toEqual({
+      preface: '所見',
+      entries: [{ testId: 'QA-a-H01', verdict: 'BUG', body: '' }],
+      waivers: [
+        {
+          obligationId: 'role_allow:DELETE /api/clients/{id}:accounting',
+          verdict: 'ASSUMPTION_MISSING',
+          body: '- 理由: 削除の可否が決まっていない',
+        },
+        {
+          obligationId: 'cross_tenant:DELETE /api/clients/{id}',
+          verdict: 'ESCALATE',
+          body: '',
+        },
+      ],
+    });
+  });
+
+  it.each([
+    { label: 'BUG', lines: ['### 未実施: a', '- 判定案: BUG'], fragment: 'BUG' },
+    { label: 'ENV', lines: ['### 未実施: a', '- 判定案: ENV'], fragment: 'ENV' },
+    { label: '語彙外', lines: ['### 未実施: a', '- 判定案: LATER'], fragment: 'LATER' },
+    { label: '判定案の行なし', lines: ['### 未実施: a', '- 理由: x'], fragment: '未実施: a' },
+    { label: 'id なし', lines: ['### 未実施: ', '- 判定案: ESCALATE'], fragment: 'id' },
+  ])('$label の申告は triage_invalid とし、使える判定案を示す', ({ lines, fragment }) => {
+    const issue = parseQaTriageNotes(lines.join('\n'))._unsafeUnwrapErr();
+
+    expect(issue.code).toBe('triage_invalid');
+    expect(issue.message).toContain(fragment);
+    expect(issue.message).not.toContain('ASSUMPTION_MISSING|ESCALATE|ENV');
+  });
+
+  it('同じ id の申告が 2 つある場合は triage_duplicate を返す', () => {
+    const waiver = `### 未実施: ${DENY_VIEWER.id}\n- 判定案: ESCALATE\n`;
+    const issue = parseQaTriageNotes(`${waiver}\n${waiver}`)._unsafeUnwrapErr();
+
+    expect(issue.code).toBe('triage_duplicate');
+    expect(issue.message).toContain(DENY_VIEWER.id);
+  });
+});
+
+describe('checkQaTriageCoverage', () => {
+  const notes = newNotes({ entries: [{ testId: 'QA-a-H01', verdict: 'BUG', body: '' }] });
+
+  it('失敗した全テストに判定案があれば ok を返す', () => {
+    expect(
+      checkQaTriageCoverage({
+        notes,
+        failedIds: ['QA-a-H01'],
+        requireAll: true,
+      })._unsafeUnwrap(),
+    ).toBeUndefined();
+  });
+
+  it.each([true, false])(
+    '失敗していない testId の見出しがあれば requireAll=%s でも triage_unknown_test を返す',
+    (requireAll) => {
+      const issue = checkQaTriageCoverage({
+        notes,
+        failedIds: ['QA-a-H02'],
+        requireAll,
+      })._unsafeUnwrapErr();
+
+      expect(issue.code).toBe('triage_unknown_test');
+      expect(issue.message).toContain('QA-a-H01');
+    },
+  );
+
+  it('requireAll が真なら不足している testId だけを列挙して triage_missing を返す', () => {
+    const issue = checkQaTriageCoverage({
+      notes,
+      failedIds: ['QA-a-H01', 'QA-a-H02', 'QA-a-H03'],
+      requireAll: true,
+    })._unsafeUnwrapErr();
+
+    expect(issue.code).toBe('triage_missing');
+    expect(issue.message).toContain('QA-a-H02, QA-a-H03');
+    expect(issue.message).not.toContain('QA-a-H01');
+  });
+
+  it('notes が無く失敗がある場合、requireAll が真のときだけ triage_missing を返す', () => {
+    const params = { notes: null, failedIds: ['QA-a-H01'] };
+
+    expect(checkQaTriageCoverage({ ...params, requireAll: true })._unsafeUnwrapErr().code).toBe(
+      'triage_missing',
+    );
+    expect(checkQaTriageCoverage({ ...params, requireAll: false })._unsafeUnwrap()).toBeUndefined();
+  });
+
+  it('失敗も notes も無ければ requireAll が真でも ok を返す', () => {
+    expect(
+      checkQaTriageCoverage({ notes: null, failedIds: [], requireAll: true })._unsafeUnwrap(),
+    ).toBeUndefined();
+  });
+});
+
+describe('classifyQaReportVerdict と判定見出し', () => {
+  it.each([
+    { report: newReport(), verdict: 'passed', heading: '✅ 合格' },
+    {
+      report: newReport({ tests: { pending: ['A3', 'A5'] } }),
+      verdict: 'passed_with_pending',
+      heading: '⚠️ 合格（人間承認待ち: A3, A5）',
+    },
+    {
+      report: newReport({ coverage: { ...COVERED, total: 2, untested: [DENY_VIEWER] } }),
+      verdict: 'passed_with_pending',
+      heading: '⚠️ 合格（権限マトリクス未実施 1 件）',
+    },
+    {
+      report: newReport({ coverage: UNAVAILABLE }),
+      verdict: 'passed_with_pending',
+      heading: '⚠️ 合格（権限マトリクス判定不能）',
+    },
+    {
+      report: newReport({ coverage: { ...COVERED, total: 0, covered: [] } }),
+      verdict: 'passed_with_pending',
+      heading: '⚠️ 合格（権限マトリクス必須 0 件）',
+    },
+    {
+      report: newReport({ coverage: { ...COVERED, unreadable: UNREADABLE } }),
+      verdict: 'passed_with_pending',
+      heading: '⚠️ 合格（観測を読めないテスト 2 件）',
+    },
+    {
+      report: newReport({
+        tests: { pending: ['A3'] },
+        coverage: { ...COVERED, total: 2, untested: [DENY_VIEWER], unreadable: UNREADABLE },
+      }),
+      verdict: 'passed_with_pending',
+      heading: '⚠️ 合格（人間承認待ち: A3 / 権限マトリクス未実施 1 件 / 観測を読めないテスト 2 件）',
+    },
+    {
+      report: newReport({
+        tests: { pending: ['A3'] },
+        coverage: { ...COVERED, total: 3, untested: [DENY_VIEWER, ALLOW_ACCOUNTING] },
+      }),
+      verdict: 'passed_with_pending',
+      heading: '⚠️ 合格（人間承認待ち: A3 / 権限マトリクス未実施 2 件）',
+    },
+    {
+      report: newReport({
+        coverage: {
+          ...COVERED,
+          total: 2,
+          mismatched: [{ obligation: DENY_VIEWER, observed: [{ status: 200, testId: null }] }],
+        },
+      }),
+      verdict: 'passed',
+      heading: '✅ 合格',
+    },
+    {
+      report: newReport({ cases: [FAILED_CASE], failures: [newFailure()] }),
+      verdict: 'failed',
+      heading: '⛔ 不合格（失敗 1 件）',
+    },
+    {
+      report: newReport({ category: 'guard_violation', exitCode: 6, guard: { ok: false } }),
+      verdict: 'guard_violation',
+      heading: '🚫 ガード違反',
+    },
+    {
+      report: newReport({ category: 'infra_error', exitCode: 3 }),
+      verdict: 'not_run',
+      heading: '❔ 実行不能（infra_error）',
+    },
+  ])('$verdict は「$heading」と描画する', ({ report, verdict, heading }) => {
+    expect(classifyQaReportVerdict(report)).toBe(verdict);
+    expect(render(report).split('\n')[1]).toBe(`## keel QA — ${heading}`);
+  });
+});
+
+describe('renderQaReportMarkdown の冒頭', () => {
+  it('1 行目に機械可読マーカーを置き、改行で終わる', () => {
+    const markdown = render(newReport(), null, TARGET);
+
+    expect(markdown.split('\n')[0]).toBe(
+      `<!-- keel-qa run=${RUN_ID} tested=${SHA} qa-sha=${QA_SHA} pr-head=${HEAD_SHA} -->`,
+    );
+    expect(markdown.endsWith('\n')).toBe(true);
+    expect(markdown.endsWith('\n\n')).toBe(false);
+  });
+
+  it('値が無い項目は unknown / none / 未指定 とし、対象 PR の行と再現の節を出さない', () => {
+    const markdown = render(
+      newReport({ git: { sha: null, dirty: false }, guard: { qaSha: null } }),
+    );
+
+    expect(markdown.split('\n')[0]).toBe(
+      `<!-- keel-qa run=${RUN_ID} tested=unknown qa-sha=none pr-head=none -->`,
+    );
+    expect(rowOf(markdown, 'QA 実行コミット')).toBe('| QA 実行コミット | `unknown` |');
+    expect(rowOf(markdown, 'QA_SHA（凍結スイート）')).toBe('| QA_SHA（凍結スイート） | 未指定 |');
+    expect(rowOf(markdown, '対象 PR')).toBeUndefined();
+    expect(markdown).not.toContain('### 再現');
+  });
+
+  it('表の全行を固定の順で描画する', () => {
+    const markdown = render(
+      newReport({
+        cases: [newCase(), FAILED_CASE],
+        failures: [newFailure()],
+        tests: { pending: ['A3', 'A5'] },
+      }),
+      null,
+      TARGET,
+    );
+
+    expect(markdown.split('\n').slice(3, 15)).toEqual([
+      '| 項目 | 値 |',
+      '|---|---|',
+      `| 対象 PR | #53（head \`${HEAD_SHA}\`） |`,
+      '| PR head との差 | なし（PR head そのものを検証） |',
+      `| QA 実行コミット | \`${SHA}\` |`,
+      `| QA_SHA（凍結スイート） | \`${QA_SHA}\` |`,
+      `| 実行 ID | \`${RUN_ID}\` |`,
+      '| 終了コード | `1`（`check_failed`） |',
+      '| テスト | listed 2 / executed 2 / passed 1 / failed 1 / skipped 0 |',
+      '| 改ざんガード | ✅ 違反なし |',
+      '| 権限マトリクス | 必須 1 件 / 宣言どおり 1 / 宣言と不一致 0 / 未実施 0 |',
+      '| 人間承認待ち（`@pending`） | A3, A5 |',
+    ]);
+  });
+
+  it('未コミット変更と承認待ちなしを明記する', () => {
+    const markdown = render(newReport({ git: { sha: SHA, dirty: true } }));
+
+    expect(rowOf(markdown, 'QA 実行コミット')).toBe(
+      `| QA 実行コミット | \`${SHA}\`（未コミット変更あり） |`,
+    );
+    expect(rowOf(markdown, '人間承認待ち（`@pending`）')).toBe(
+      '| 人間承認待ち（`@pending`） | なし |',
+    );
+  });
+
+  it('ガード違反は理由と保護対象の差分を続けて書く', () => {
+    const report = newReport({
+      category: 'guard_violation',
+      exitCode: 6,
+      message: '保護対象の\nファイルが変更されています',
+      guard: { ok: false, protectedDiff: ['e2e/a.ts', 'e2e/b.ts'] },
+    });
+
+    expect(rowOf(render(report), '改ざんガード')).toBe(
+      '| 改ざんガード | 🚫 違反あり: 保護対象の ファイルが変更されています（`e2e/a.ts`, `e2e/b.ts`） |',
+    );
+  });
+});
+
+describe('renderQaReportMarkdown の実行エラー', () => {
+  const blockAfterSummary = (markdown: string): string | undefined => markdown.split('\n\n')[2];
+
+  it('実行不能のとき、冒頭の表の直後にコード・フェーズ・メッセージ・ログのパスを 1 段落で出す', () => {
+    const report = newReport({
+      category: 'app_setup_error',
+      exitCode: 4,
+      error: {
+        phase: 'READINESS',
+        code: 'readiness_timeout',
+        message: 'API が起動しません\n  GET /health: 503\n',
+        logPath: '.keel/qa-runs/x/api.log',
+      },
+    });
+
+    expect(blockAfterSummary(render(report))).toBe(
+      '> **実行エラー** `readiness_timeout`（フェーズ `READINESS`）: API が起動しません GET /health: 503（ログ: `.keel/qa-runs/x/api.log`）',
+    );
+  });
+
+  it('ガード違反でも出し、ログのパスが無ければ省く', () => {
+    const report = newReport({
+      category: 'guard_violation',
+      exitCode: 6,
+      guard: { ok: false },
+      error: { phase: 'GUARD', code: 'post_run_guard_failed', message: 'skip があります' },
+    });
+
+    expect(blockAfterSummary(render(report))).toBe(
+      '> **実行エラー** `post_run_guard_failed`（フェーズ `GUARD`）: skip があります',
+    );
+  });
+
+  it('メッセージ内の絶対パスも取り除く', () => {
+    const report = newReport({
+      category: 'infra_error',
+      exitCode: 3,
+      message: 'ENOENT: /home/tester/work/app/a.json /home/tester/.npmrc',
+    });
+
+    expect(blockAfterSummary(render(report))).toBe(
+      '> **実行エラー** `test_failed`（フェーズ `TEST`）: ENOENT: a.json ~/.npmrc',
+    );
+  });
+
+  it.each([
+    { label: '合格', report: newReport() },
+    { label: 'テスト失敗', report: newReport({ cases: [FAILED_CASE], failures: [newFailure()] }) },
+  ])('$label のときは出さない', ({ report }) => {
+    expect(render(report)).not.toContain('実行エラー');
+  });
+});
+
+describe('renderQaReportMarkdown の PR head との差', () => {
+  const newCommits = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      sha: String(index + 10).padEnd(40, '0'),
+      subject: `commit ${index + 1}`,
+    }));
+
+  it('差があるとき、表に件数を書き、表の直後にコミットを古い順に並べた注意書きを出す', () => {
+    const markdown = render(
+      newReport(),
+      null,
+      newTarget([
+        { sha: '10f05e2000000000000000000000000000000000', subject: 'qa(clients.list): suite v1' },
+        { sha: 'abc1234000000000000000000000000000000000', subject: 'fix(web): a|b を直す' },
+      ]),
+    );
+
+    expect(rowOf(markdown, 'PR head との差')).toBe(
+      '| PR head との差 | PR head より **2 コミット先**を検証（下記） |',
+    );
+    expect(markdown.split('\n\n')[2]).toBe(
+      [
+        '> ⚠️ この結果は PR #53 の head そのものではなく、その上に 2 コミットを積んだ `1111111` に対するものです。下のコミットが取り込まれるまで、この PR 単体には当てはまりません。',
+        '>',
+        '> - `10f05e2` qa(clients.list): suite v1',
+        '> - `abc1234` fix(web): a\\|b を直す',
+      ].join('\n'),
+    );
+  });
+
+  it.each([
+    { count: 20, listed: 20, rest: undefined },
+    { count: 23, listed: 20, rest: '> - …ほか 3 件' },
+  ])('$count 件のとき古い順に $listed 件だけ並べる', ({ count, listed, rest }) => {
+    const lines = render(newReport(), null, newTarget(newCommits(count))).split('\n');
+
+    expect(lines.filter((line) => line.startsWith('> - `'))).toHaveLength(listed);
+    expect(lines).toContain('> - `1000000` commit 1');
+    expect(lines.find((line) => line.startsWith('> - …'))).toBe(rest);
+  });
+
+  it('差が無ければ注意書きを出さず、対象 PR が分からなければ行も出さない', () => {
+    expect(render(newReport(), null, TARGET)).not.toContain('⚠️');
+    expect(rowOf(render(newReport()), 'PR head との差')).toBeUndefined();
+  });
+});
+
+describe('renderQaReportMarkdown の権限マトリクスの網羅', () => {
+  const HEADING = '### 権限マトリクスの網羅';
+  const blockOf = (markdown: string): string =>
+    markdown.slice(markdown.indexOf(HEADING), markdown.indexOf('<details><summary>全テストケース'));
+
+  it('未実施・申告・宣言との不一致を、表と折りたたみで描画する', () => {
+    const markdown = render(
+      newReport({
+        coverage: {
+          ...COVERED,
+          total: 5,
+          untested: [ALLOW_ACCOUNTING, DENY_VIEWER, UNAUTHENTICATED],
+          mismatched: [
+            {
+              obligation: CROSS_TENANT,
+              observed: [
+                { status: 200, testId: 'QA-clients.list-T01' },
+                { status: 500, testId: null },
+              ],
+            },
+          ],
+        },
+      }),
+      newNotes({
+        waivers: [
+          { obligationId: UNAUTHENTICATED.id, verdict: 'ESCALATE', body: '' },
+          {
+            obligationId: ALLOW_ACCOUNTING.id,
+            verdict: 'ASSUMPTION_MISSING',
+            body: '- 理由: 削除の可否が決まっていない。',
+          },
+        ],
+      }),
+    );
+
+    expect(rowOf(markdown, '権限マトリクス')).toBe(
+      '| 権限マトリクス | 必須 5 件 / 宣言どおり 1 / 宣言と不一致 1 / 未実施 3 |',
+    );
+    expect(blockOf(markdown)).toBe(
+      [
+        HEADING,
+        '',
+        'Feature Map の宣言（API ごとの許可ロール）から導出した必須ケースを、実行中の API 観測と突き合わせた結果。',
+        '',
+        '**未実施（3 件）** — スイートが試していない組み合わせ',
+        '',
+        '| 種別 | API | 操作者 | 宣言上の期待 | 判定案 |',
+        '|---|---|---|---|---|',
+        '| ロール許可 | `DELETE /api/clients/{id}` | accounting | 2xx | ASSUMPTION_MISSING |',
+        '| ロール拒否 | `DELETE /api/clients/{id}` | viewer | 403 `PERMISSION_DENIED` | （未記入） |',
+        '| 未認証 | `DELETE /api/clients/{id}` | 未認証 | 401 `UNAUTHENTICATED` | ESCALATE |',
+        '',
+        '<details><summary>未実施の申告（2 件）</summary>',
+        '',
+        '**`role_allow:DELETE /api/clients/{id}:accounting`** — ASSUMPTION_MISSING',
+        '',
+        '- 理由: 削除の可否が決まっていない。',
+        '',
+        '**`unauthenticated:DELETE /api/clients/{id}`** — ESCALATE',
+        '',
+        '</details>',
+        '',
+        '**宣言と不一致（1 件）** — 試したが、宣言どおりの応答が 1 回も観測されなかった組み合わせ',
+        '',
+        '| 種別 | API | 操作者 | 宣言上の期待 | 観測 |',
+        '|---|---|---|---|---|',
+        '| 他テナント | `DELETE /api/clients/{id}` | 他テナント | 404 `NOT_FOUND` | 200（QA-clients.list-T01）, 500 |',
+        '',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('申告も不一致も無ければ、その折りたたみと表を出さない', () => {
+    const block = blockOf(
+      render(newReport({ coverage: { ...COVERED, total: 2, untested: [DENY_VIEWER] } })),
+    );
+
+    expect(block).toContain('**未実施（1 件）**');
+    expect(block).not.toContain('未実施の申告');
+    expect(block).not.toContain('宣言と不一致');
+  });
+
+  it('全件が宣言どおりなら節を出さない', () => {
+    const markdown = render(newReport());
+
+    expect(rowOf(markdown, '権限マトリクス')).toBe(
+      '| 権限マトリクス | 必須 1 件 / 宣言どおり 1 / 宣言と不一致 0 / 未実施 0 |',
+    );
+    expect(markdown).not.toContain(HEADING);
+  });
+
+  it('観測を読めなかったテストがあれば、他が宣言どおりでも件数と理由の表を出す', () => {
+    const markdown = render(newReport({ coverage: { ...COVERED, unreadable: UNREADABLE } }));
+
+    expect(rowOf(markdown, '権限マトリクス')).toBe(
+      '| 権限マトリクス | 必須 1 件 / 宣言どおり 1 / 宣言と不一致 0 / 未実施 0 / 観測を読めないテスト 2 件 |',
+    );
+    expect(blockOf(markdown)).toBe(
+      [
+        HEADING,
+        '',
+        'Feature Map の宣言（API ごとの許可ロール）から導出した必須ケースを、実行中の API 観測と突き合わせた結果。',
+        '',
+        '**観測を読めなかったテスト（2 件）** — このテストの API 呼び出しは網羅の判定に入っていない',
+        '',
+        '| テスト | 理由 |',
+        '|---|---|',
+        '| QA-clients.list-H01 | `invalid_json` |',
+        `| ${SPEC}:80:\`@octocat\` の\\|題名 | \`schema_mismatch\` |`,
+        '',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('判定できなかったときは理由を 1 行で書き、申告は描画しない', () => {
+    const markdown = render(
+      newReport({ coverage: UNAVAILABLE }),
+      newNotes({
+        waivers: [{ obligationId: DENY_VIEWER.id, verdict: 'ESCALATE', body: '申告の本文' }],
+      }),
+    );
+
+    expect(rowOf(markdown, '権限マトリクス')).toBe(
+      '| 権限マトリクス | 判定できず（featuremap_unavailable） |',
+    );
+    expect(sectionOf(markdown, HEADING)).toBe(
+      '網羅を判定できなかった（featuremap_unavailable）: Feature Map を 抽出できません',
+    );
+    expect(markdown).not.toContain('申告の本文');
+  });
+});
+
+describe('renderQaReportMarkdown の実施内容', () => {
+  it('featureId 昇順にカテゴリ別件数と失敗数を集計し、規約外は 1 行にまとめる', () => {
+    const unparsed = {
+      testId: `${SPEC}:80`,
+      title: '取引先を登録できる',
+      featureId: null,
+      category: null,
+      oracle: null,
+      oracleKind: null,
+      expectation: null,
+    };
+    const markdown = render(
+      newReport({
+        cases: [
+          newCase({ ...unparsed, line: 80 }),
+          newCase({ ...unparsed, line: 81, status: 'failed' }),
+          newCase({ featureId: 'invoices.new', category: 'C' }),
+          newCase(),
+          newCase({ category: 'V' }),
+          FAILED_CASE,
+        ],
+      }),
+    );
+
+    expect(sectionOf(markdown, '### 実施内容（カテゴリ別件数）').split('\n')).toEqual([
+      '| featureId | H 正常系 | V 検証 | B 境界値 | R 権限 | T テナント越え | S 状態遷移 | C 競合・発散 | G 仕様ギャップ | 計 | 失敗 |',
+      '|---|---|---|---|---|---|---|---|---|---|---|',
+      '| clients.list | 1 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 3 | 1 |',
+      '| invoices.new | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0 |',
+      '| （タイトル規約外） | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 1 |',
+    ]);
+  });
+
+  it('該当データの無い節は出さず、冒頭の表と実施内容だけは常に出す', () => {
+    const markdown = render(
+      newReport({
+        category: 'infra_error',
+        exitCode: 3,
+        guard: { qaSha: null },
+        phases: [],
+        cases: [],
+      }),
+    );
+
+    expect(markdown.match(/^#+ .*$/gm)).toEqual([
+      '## keel QA — ❔ 実行不能（infra_error）',
+      '### 実施内容（カテゴリ別件数）',
+    ]);
+    expect(markdown).not.toContain('<details>');
+  });
+});
+
+describe('renderQaReportMarkdown の失敗', () => {
+  const failedReport = newReport({
+    cases: [newCase(), FAILED_CASE],
+    failures: [
+      newFailure({
+        artifacts: { trace: 'out/trace.zip', screenshots: ['out/1.png', 'out/2.png'] },
+      }),
+    ],
+  });
+  const notes = newNotes({
+    entries: [
+      { testId: 'QA-clients.list-R03', verdict: 'BUG', body: '- 期待: 403\n- 実際: 201 が返った' },
+    ],
+  });
+
+  it('判定案・期待挙動・notes の本文・証跡・エラーメッセージを固定の順で描画する', () => {
+    const markdown = render(failedReport, notes);
+
+    expect(markdown).toContain(
+      [
+        '### 失敗（1 件）',
+        '',
+        '#### QA-clients.list-R03 — `assertion_failed`',
+        '',
+        '- 判定案: **BUG**',
+        '- oracle: `B2B:error-order-401-403-400-404`',
+        '- 期待挙動: viewer は取引先を登録できない',
+        '- 期待: 403',
+        '- 実際: 201 が返った',
+        `- 再現コマンド: \`keel qa run --spec ${SPEC}:42\``,
+        '- 証跡: trace `out/trace.zip` / screenshot `out/1.png` / screenshot `out/2.png`',
+        '- fingerprint: `sha1:0123456789ab`',
+        '',
+        '<details><summary>エラーメッセージ</summary>',
+        '',
+        '```text',
+        'Error: expect(received).toBe(expected)',
+        '```',
+        '',
+        '</details>',
+      ].join('\n'),
+    );
+  });
+
+  it.each([
+    { label: 'notes が無い', value: null },
+    { label: 'notes に該当の見出しが無い', value: newNotes({ preface: '所見' }) },
+  ])('$label 失敗は判定案を（未記入）とする', ({ value }) => {
+    expect(render(failedReport, value)).toContain('- 判定案: （未記入）\n- oracle:');
+  });
+
+  it('証跡・oracle・期待挙動が無い行は省略する', () => {
+    const markdown = render(
+      newReport({ cases: [], failures: [newFailure({ testId: '規約外の題名', oracle: null })] }),
+    );
+
+    expect(markdown).toContain('#### 規約外の題名 — `assertion_failed`');
+    expect(markdown).not.toContain('- 証跡:');
+    expect(markdown).not.toContain('- oracle:');
+    expect(markdown).not.toContain('- 期待挙動:');
+  });
+
+  it('testId が一致しなくても file と line で cases と突き合わせ、別ファイルの同じ行は使わない', () => {
+    const markdown = render(
+      newReport({
+        cases: [
+          newCase({ file: 'e2e/qa/a.qa.spec.ts', line: 42, expectation: '別ファイルの期待挙動' }),
+          FAILED_CASE,
+        ],
+        failures: [newFailure({ testId: '題名そのもの' })],
+      }),
+    );
+
+    expect(markdown).toContain('- 期待挙動: viewer は取引先を登録できない');
+    expect(markdown).not.toContain('- 期待挙動: 別ファイルの期待挙動');
+  });
+
+  it('同じ行から生成された複数のケースは testId が一致するものを優先する', () => {
+    const markdown = render(
+      newReport({
+        cases: [
+          newCase({ testId: 'QA-clients.list-R02', line: 42, expectation: 'member の期待挙動' }),
+          FAILED_CASE,
+        ],
+        failures: [newFailure()],
+      }),
+    );
+
+    expect(markdown).toContain('- 期待挙動: viewer は取引先を登録できない\n');
+  });
+
+  it('同じ行・同じ testId で期待挙動が異なる失敗ケースは併記し、成功したケースは含めない', () => {
+    const markdown = render(
+      newReport({
+        cases: [
+          { ...FAILED_CASE, expectation: 'viewer は登録できない' },
+          { ...FAILED_CASE, expectation: 'guest は登録できない' },
+          { ...FAILED_CASE, expectation: 'admin は登録できる', status: 'passed' },
+        ],
+        failures: [newFailure(), newFailure()],
+      }),
+    );
+
+    expect(markdown).toContain('- 期待挙動: viewer は登録できない / guest は登録できない\n');
+  });
+
+  it('エラーメッセージを 1,500 文字で切り、超えない場合はそのまま載せる', () => {
+    const renderMessage = (message: string): string =>
+      render(newReport({ cases: [FAILED_CASE], failures: [newFailure({ message })] }));
+
+    expect(renderMessage('x'.repeat(1500))).toContain(`\n${'x'.repeat(1500)}\n`);
+    expect(renderMessage('x'.repeat(1501))).toContain(`\n${'x'.repeat(1500)}…\n`);
+  });
+
+  it('エラーメッセージ内のコードフェンスより長いフェンスで囲む', () => {
+    const markdown = render(
+      newReport({ cases: [FAILED_CASE], failures: [newFailure({ message: '```\nabc\n```' })] }),
+    );
+
+    expect(markdown).toContain('````text\n```\nabc\n```\n````');
+  });
+});
+
+describe('renderQaReportMarkdown の一覧', () => {
+  it('Assumption ごとに番号順で testId を重複なく集める', () => {
+    const markdown = render(
+      newReport({
+        cases: [
+          newCase({ testId: 'QA-a-T02', pending: ['A3', 'A10'] }),
+          newCase({ testId: 'QA-a-R05', pending: ['A3'] }),
+          newCase({ testId: 'QA-a-R05', pending: ['A3'] }),
+        ],
+        tests: { pending: ['A3', 'A10'] },
+      }),
+    );
+
+    expect(sectionOf(markdown, '### 人間承認待ち（`@pending`）').split('\n')).toEqual([
+      '- A3: QA-a-T02, QA-a-R05',
+      '- A10: QA-a-T02',
+    ]);
+  });
+
+  it('タイトル規約違反を表にし、縦棒と改行をエスケープする', () => {
+    const markdown = render(
+      newReport({
+        tests: {
+          titleWarnings: [{ file: SPEC, line: 12, title: 'a|b\nc', reason: 'malformed_title' }],
+        },
+      }),
+    );
+
+    expect(sectionOf(markdown, '### タイトル規約違反（1 件）').split('\n')).toEqual([
+      '| ファイル | 行 | 理由 | タイトル |',
+      '|---|---|---|---|',
+      `| ${SPEC} | 12 | \`malformed_title\` | a\\|b c |`,
+    ]);
+  });
+
+  it('全テストケースの結果と所要時間を書式どおりに描画する', () => {
+    const markdown = render(
+      newReport({
+        cases: [
+          newCase({ oracle: 'SPEC:"a|b"', durationMs: 999 }),
+          newCase({ status: 'failed', durationMs: 1000 }),
+          newCase({ status: 'skipped', durationMs: 61_240 }),
+          newCase({ status: 'not_run', durationMs: null, oracle: null, expectation: null }),
+        ],
+      }),
+    );
+
+    expect(markdown).toContain(
+      [
+        '<details><summary>全テストケース（4 件）</summary>',
+        '',
+        '| ID | 結果 | oracle | 期待挙動 | 所要 |',
+        '|---|---|---|---|---|',
+        '| QA-clients.list-H01 | ✅ | `SPEC:"a\\|b"` | 一覧に 20 件表示される | 999ms |',
+        '| QA-clients.list-H01 | ❌ | `SPEC:"一覧が見られること"` | 一覧に 20 件表示される | 1.0s |',
+        '| QA-clients.list-H01 | ⏭ | `SPEC:"一覧が見られること"` | 一覧に 20 件表示される | 61.2s |',
+        '| QA-clients.list-H01 | ➖ | - | - | - |',
+        '',
+        '</details>',
+      ].join('\n'),
+    );
+  });
+
+  it('期待挙動に残る @pending タグを GitHub のメンションにならない形で描画する', () => {
+    const markdown = render(
+      newReport({ cases: [newCase({ expectation: '切り捨てる @pending:A3', pending: ['A3'] })] }),
+    );
+
+    expect(markdown).toContain('| 切り捨てる `@pending:A3` |');
+  });
+
+  it('フェーズ・所見・再現を最後に固定の順で描画する', () => {
+    const markdown = render(
+      newReport({
+        phases: [
+          { name: 'PREFLIGHT', ok: true, durationMs: 29 },
+          { name: 'TEST', ok: false, durationMs: 2500 },
+        ],
+      }),
+      newNotes({ preface: '所見の 1 行目\n\n- 箇条書き | そのまま' }),
+    );
+
+    expect(markdown.slice(markdown.indexOf('<details><summary>フェーズ'))).toBe(
+      [
+        '<details><summary>フェーズ</summary>',
+        '',
+        '| フェーズ | 結果 | 所要 |',
+        '|---|---|---|',
+        '| PREFLIGHT | ✅ | 29ms |',
+        '| TEST | ❌ | 2.5s |',
+        '',
+        '</details>',
+        '',
+        '### QA Agent 所見',
+        '',
+        '所見の 1 行目',
+        '',
+        '- 箇条書き | そのまま',
+        '',
+        '### 再現',
+        '',
+        `\`pnpm exec keel qa run --json --qa-sha ${QA_SHA}\`（コミット \`${SHA}\` 上で実行）`,
+        '',
+      ].join('\n'),
+    );
+  });
+});
+
+describe('renderQaReportMarkdown の GitHub メンションの無効化', () => {
+  const MENTION_CASES = [
+    { label: 'パッケージ名', text: 'fix: @keel/ui の依存', expected: 'fix: `@keel/ui` の依存' },
+    { label: '括弧の中', text: '(@octocat) が報告', expected: '(`@octocat`) が報告' },
+    { label: '行頭', text: '@name さん', expected: '`@name` さん' },
+    { label: '日本語の直後', text: '担当@org/team-a.', expected: '担当`@org/team-a`.' },
+    { label: 'メールアドレス', text: 'foo@example.com へ', expected: 'foo@example.com へ' },
+    { label: 'コードスパンの中', text: '`npm i @keel/ui` と `@a`', expected: null },
+    { label: '長い区切りのコードスパンの中', text: '``a ` @b`` を実行', expected: null },
+    {
+      label: '承認待ちのタグ',
+      text: '切り捨てる @pending:A3',
+      expected: '切り捨てる `@pending:A3`',
+    },
+    { label: '対にならないバッククォート', text: 'it`s @a', expected: 'it\\`s `@a`' },
+    { label: 'バッククォートの直後', text: '`@a だけ', expected: '\\` `@a` だけ' },
+    { label: 'コードスパンの隣', text: '`x`@a`y`', expected: '`x` `@a` `y`' },
+    { label: 'エスケープしたバッククォート', text: '\\`@a\\`', expected: '\\` `@a`\\`' },
+    { label: 'エスケープした @', text: '\\@a', expected: '`@a`' },
+  ];
+
+  it.each(MENTION_CASES)('コミットの件名: $label', ({ text, expected }) => {
+    const markdown = render(newReport(), null, newTarget([{ sha: SHA, subject: text }]));
+
+    expect(markdown).toContain(`\n> - \`1111111\` ${expected ?? text}\n`);
+  });
+
+  it.each(MENTION_CASES)('notes の前文: $label', ({ text, expected }) => {
+    const markdown = render(newReport(), newNotes({ preface: `所見\n${text}\n以上` }));
+
+    expect(markdown).toContain(`\n所見\n${expected ?? text}\n以上\n`);
+  });
+
+  it.each([
+    { label: '```', lines: ['```ts', 'x(`@a`, @b)', '```'] },
+    { label: '~~~', lines: ['~~~', '@b', '```', '@c', '~~~'] },
+    { label: '長いフェンス', lines: ['````', '```', '@b', '```', '````'] },
+  ])('notes のフェンス $label の中は変えず、閉じた後は無効化する', ({ lines }) => {
+    const markdown = render(
+      newReport(),
+      newNotes({ preface: ['@before', ...lines, '@after'].join('\n') }),
+    );
+
+    expect(markdown).toContain(['', '`@before`', ...lines, '`@after`', ''].join('\n'));
+  });
+
+  it('同じ行で閉じるバッククォート 3 つはフェンスとみなさない', () => {
+    const markdown = render(newReport(), newNotes({ preface: '``` x ``` の例\n@after' }));
+
+    expect(markdown).toContain('\n``` x ``` の例\n`@after`\n');
+  });
+
+  it('notes の閉じ忘れたフェンスは閉じ、後続の描画を巻き込まない', () => {
+    const markdown = render(newReport(), newNotes({ preface: '~~~~\n@a' }));
+
+    expect(markdown).toContain('\n~~~~\n@a\n~~~~\n\n### 再現\n');
+  });
+
+  it('notes のインデントされたフェンスは壊さない', () => {
+    const lines = ['- 例:', '', '    ```', '    const x = 1;', '    ```'];
+
+    expect(render(newReport(), newNotes({ preface: lines.join('\n') }))).toContain(
+      lines.join('\n'),
+    );
+  });
+
+  it('描画のどの箇所に入った名前も、コードの外に残さない', () => {
+    const report = newReport({
+      category: 'guard_violation',
+      message: '@guard が変更した',
+      guard: { ok: false },
+      cases: [{ ...FAILED_CASE, testId: '@case', featureId: '@feature', pending: ['A3'] }],
+      failures: [newFailure({ message: '@fenced', testId: '@case' })],
+      tests: {
+        titleWarnings: [{ file: '@file', line: 1, title: '@title', reason: 'malformed_title' }],
+      },
+      coverage: {
+        ...COVERED,
+        total: 3,
+        untested: [{ ...DENY_VIEWER, role: '@role' }],
+        mismatched: [
+          { obligation: CROSS_TENANT, observed: [{ status: 200, testId: '@observed' }] },
+        ],
+      },
+    });
+    const markdown = render(
+      report,
+      newNotes({
+        preface: '@preface',
+        entries: [{ testId: '@case', verdict: 'BUG', body: '- 実際: @body' }],
+        waivers: [{ obligationId: DENY_VIEWER.id, verdict: 'ESCALATE', body: '- 理由: @waiver' }],
+      }),
+    );
+    const names = 'guard case feature file title role observed preface body waiver';
+
+    names.split(' ').forEach((name) => {
+      expect(markdown).toContain(`\`@${name}\``);
+    });
+    expect(markdown).toContain('```text\n@fenced\n```');
+    expect(markdown.replace(/```text\n[^`]*```|`[^`\n]*`/g, '')).not.toContain('@');
+  });
+
+  it('網羅を判定できなかった理由の中の名前も無効化する', () => {
+    const coverage = { ...UNAVAILABLE, message: '@keel/runtime が無い' };
+
+    expect(render(newReport({ coverage }))).toContain(
+      '網羅を判定できなかった（featuremap_unavailable）: `@keel/runtime` が無い\n',
+    );
+  });
+});
+
+describe('renderQaReportMarkdown のローカルパスの秘匿', () => {
+  const PROJECT = '/home/tester/work/app';
+
+  it('失敗のメッセージ・notes・証跡・ガードの理由のどこにあっても絶対パスを残さない', () => {
+    const report = newReport({
+      cases: [FAILED_CASE],
+      category: 'guard_violation',
+      message: `${PROJECT}/keel.config.json が変更されています`,
+      guard: { ok: false },
+      coverage: { ...COVERED, total: 2, untested: [ALLOW_ACCOUNTING] },
+      failures: [
+        newFailure({
+          message: `Error: x\n    at ${PROJECT}/${SPEC}:30:51\n    at /home/tester/work/keel/packages/e2e/dist/index.js:1:2`,
+          artifacts: { trace: `${PROJECT}/trace.zip`, screenshots: [] },
+        }),
+      ],
+    });
+    const markdown = render(
+      report,
+      newNotes({
+        preface: `${PROJECT}/a.ts を確認した`,
+        entries: [
+          { testId: 'QA-clients.list-R03', verdict: 'BUG', body: `- 実際: ${PROJECT}/b.ts` },
+        ],
+        waivers: [
+          {
+            obligationId: ALLOW_ACCOUNTING.id,
+            verdict: 'ESCALATE',
+            body: `- 理由: ${PROJECT}/c.ts`,
+          },
+        ],
+      }),
+      newTarget([{ sha: SHA, subject: `fix: ${PROJECT}/d.ts を直す` }]),
+    );
+
+    expect(markdown).not.toContain('/home/');
+    expect(markdown).toContain(`    at ${SPEC}:30:51\n    at ~/work/keel/packages/e2e/dist`);
+    expect(markdown).toContain('trace `trace.zip`');
+    expect(markdown).toContain('🚫 違反あり: keel.config.json が変更されています');
+    expect(markdown).toContain('\na.ts を確認した\n');
+    expect(markdown).toContain('- 実際: b.ts');
+    expect(markdown).toContain('- 理由: c.ts');
+    expect(markdown).toContain('fix: d.ts を直す');
+  });
+
+  it.each([1, 10, 14, 20, 30])(
+    '1,500 文字の切り詰め位置から %i 文字前に始まるパスも断片を残さない',
+    (offset) => {
+      const message = `${'x'.repeat(1499 - offset)} ${PROJECT}/${SPEC}:30:51`;
+
+      expect(
+        render(newReport({ cases: [FAILED_CASE], failures: [newFailure({ message })] })),
+      ).not.toContain('/hom');
+    },
+  );
+});
+
+describe('renderQaReportMarkdown の文字数上限', () => {
+  const MAX_LENGTH = 60_000;
+  const newCases = (count: number, width: number) =>
+    Array.from({ length: count }, (_, index) =>
+      newCase({ line: index + 1, expectation: 'x'.repeat(width) }),
+    );
+  const newFailures = (count: number, messageLength: number) =>
+    Array.from({ length: count }, (_, index) =>
+      newFailure({
+        testId: `QA-clients.list-R${index}`,
+        line: 1000 + index,
+        message: 'm'.repeat(messageLength),
+      }),
+    );
+  const noticeOf = (markdown: string): string | undefined =>
+    markdown.split('\n').find((line) => line.startsWith('> '));
+  const caseRowsOf = (markdown: string): number =>
+    markdown.split('\n').filter((line) => line.startsWith('| QA-clients.list-H01 |')).length;
+
+  it('上限に収まる場合は何も削らず、省略の注記も出さない', () => {
+    const markdown = render(newReport({ cases: newCases(250, 10) }));
+
+    expect(caseRowsOf(markdown)).toBe(250);
+    expect(markdown).toContain('<summary>フェーズ</summary>');
+    expect(noticeOf(markdown)).toBeUndefined();
+  });
+
+  it('最初にフェーズだけを省く', () => {
+    const base = render(newReport({ cases: newCases(100, 10), phases: [] })).length;
+    const width = 10 + Math.floor((MAX_LENGTH - base - 80) / 100);
+    const phases = Array.from({ length: 11 }, () => ({
+      name: 'PREFLIGHT',
+      ok: true,
+      durationMs: 29,
+    }));
+    const markdown = render(newReport({ cases: newCases(100, width), phases }));
+
+    expect(markdown.length).toBeLessThanOrEqual(MAX_LENGTH);
+    expect(markdown.includes('<summary>フェーズ</summary>')).toBe(false);
+    expect(caseRowsOf(markdown)).toBe(100);
+    expect(noticeOf(markdown)).toBe('> 60,000 文字の上限に収めるため省略しました: フェーズ');
+  });
+
+  it('次に全テストケースを先頭 200 行に切り、件数の見出しは総数のままにする', () => {
+    const markdown = render(newReport({ cases: newCases(300, 150) }));
+
+    expect(markdown.length).toBeLessThanOrEqual(MAX_LENGTH);
+    expect(caseRowsOf(markdown)).toBe(200);
+    expect(markdown).toContain('全テストケース（300 件）');
+    expect(noticeOf(markdown)).toBe(
+      '> 60,000 文字の上限に収めるため省略しました: フェーズ / 全テストケース（先頭 200 件のみ）',
+    );
+  });
+
+  it('次に権限マトリクスの表と折りたたみを省き、件数だけを残す', () => {
+    const untested = Array.from({ length: 400 }, (_, index) => ({
+      ...DENY_VIEWER,
+      id: `role_deny:${index}`,
+      route: `/api/${'r'.repeat(100)}/${index}`,
+    }));
+    const markdown = render(
+      newReport({
+        cases: newCases(250, 10),
+        coverage: { ...COVERED, total: 401, untested, unreadable: UNREADABLE },
+      }),
+      newNotes({
+        waivers: [{ obligationId: 'role_deny:0', verdict: 'ESCALATE', body: '申告の本文' }],
+      }),
+    );
+
+    expect(markdown.length).toBeLessThanOrEqual(MAX_LENGTH);
+    expect(caseRowsOf(markdown)).toBe(200);
+    expect(markdown).toContain('**未実施（400 件）**');
+    expect(markdown).toContain('**観測を読めなかったテスト（2 件）**');
+    expect(markdown).not.toContain('| ロール拒否 |');
+    expect(markdown).not.toContain('`invalid_json`');
+    expect(markdown).not.toContain('申告の本文');
+    expect(noticeOf(markdown)).toBe(
+      '> 60,000 文字の上限に収めるため省略しました: フェーズ / 全テストケース（先頭 200 件のみ） / 権限マトリクスの一覧（件数のみ）',
+    );
+  });
+
+  it('次に失敗の詳細を先頭 30 件に切り、エラーメッセージは 1,500 文字のまま残す', () => {
+    const markdown = render(newReport({ failures: newFailures(40, 1500) }));
+
+    expect(markdown.length).toBeLessThanOrEqual(MAX_LENGTH);
+    expect(markdown.match(/^#### /gm)).toHaveLength(30);
+    expect(markdown).toContain('### 失敗（40 件）');
+    expect(markdown).toContain(`\n${'m'.repeat(1500)}\n`);
+    expect(noticeOf(markdown)).toBe(
+      '> 60,000 文字の上限に収めるため省略しました: フェーズ / 失敗の詳細（先頭 30 件のみ）',
+    );
+  });
+
+  it('最後にエラーメッセージを 300 文字に切る', () => {
+    const markdown = render(
+      newReport({ cases: newCases(200, 100), failures: newFailures(30, 1500) }),
+    );
+
+    expect(markdown.length).toBeLessThanOrEqual(MAX_LENGTH);
+    expect(markdown.match(/^#### /gm)).toHaveLength(30);
+    expect(markdown).toContain(`\n${'m'.repeat(300)}…\n`);
+    expect(noticeOf(markdown)).toBe(
+      '> 60,000 文字の上限に収めるため省略しました: フェーズ / エラーメッセージ（300 文字まで）',
+    );
+  });
+
+  it('5 段階で収まらない場合は末尾を行単位で切り、上限を必ず守る', () => {
+    const markdown = render(
+      newReport(),
+      newNotes({
+        preface: Array.from({ length: 2000 }, () => 'y'.repeat(50)).join('\n'),
+      }),
+    );
+
+    expect(markdown.length).toBeLessThanOrEqual(MAX_LENGTH);
+    expect(markdown.length).toBeGreaterThan(MAX_LENGTH - 100);
+    expect(noticeOf(markdown)).toBe(
+      '> 60,000 文字の上限に収めるため省略しました: フェーズ / 本文の末尾',
+    );
+    expect(markdown).toContain('### 実施内容（カテゴリ別件数）');
+  });
+
+  it('上限の判定は置換後の文字列に対して行う', () => {
+    const line = '/home/tester/work/app/a.ts';
+    const markdown = render(
+      newReport(),
+      newNotes({
+        preface: Array.from({ length: 2500 }, () => line).join('\n'),
+      }),
+    );
+
+    expect(markdown.match(/^a\.ts$/gm)).toHaveLength(2500);
+    expect(noticeOf(markdown)).toBeUndefined();
+  });
+
+  it('同じ入力からは常に同じ Markdown を返す', () => {
+    const report = newReport({ cases: newCases(300, 150), failures: newFailures(40, 1500) });
+
+    expect(render(report, null, TARGET)).toBe(render(report, null, TARGET));
+  });
+});
