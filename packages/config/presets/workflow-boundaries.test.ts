@@ -831,6 +831,15 @@ const RootPackageJsonSchema = z.object({
   }),
 });
 
+const MainPushConfigSchema = z.union([
+  z.null(),
+  z.strictObject({
+    branches: z
+      .array(z.string())
+      .refine((names) => names.includes('main') && !names.some((name) => name.startsWith('!'))),
+  }),
+]);
+
 const FORBIDDEN_PR_FILTERS = ['branches', 'branches-ignore', 'paths', 'paths-ignore'] as const;
 const DEFAULT_PR_EVENT_TYPES = ['opened', 'synchronize', 'reopened'] as const;
 const REQUIRED_VERIFY_COMMANDS = [
@@ -948,6 +957,34 @@ const checkCiPullRequestTrigger = (filePath: string, onValue: unknown): readonly
   return [...filterViolations, ...typesViolations];
 };
 
+const checkCiMainPushTrigger = (filePath: string, onValue: unknown): readonly string[] => {
+  const parsedArray = StringArraySchema.safeParse(onValue);
+  const parsedRecord = UnknownRecordSchema.safeParse(onValue);
+  const runsOnMainPush =
+    onValue === 'push' ||
+    (parsedArray.success && parsedArray.data.includes('push')) ||
+    (parsedRecord.success &&
+      Object.hasOwn(parsedRecord.data, 'push') &&
+      MainPushConfigSchema.safeParse(parsedRecord.data['push']).success);
+  return runsOnMainPush
+    ? []
+    : [
+        `${filePath}: main への push で CI が起動しないため、厳格な "${STRICT_INSTALL_COMMAND}" が実行されません。on.push を branches: [main] で指定してください`,
+      ];
+};
+
+const findKeyViolations = (
+  location: string,
+  target: Readonly<Record<string, unknown>>,
+  forbiddenKeys: readonly string[],
+): readonly string[] =>
+  forbiddenKeys
+    .filter((key) => Object.hasOwn(target, key) && target[key] !== undefined)
+    .map(
+      (key) =>
+        `${location}: 必須検証ステップの実行範囲を変える ${key} があります。${key} を削除し、リポジトリルートで常時実行してください`,
+    );
+
 const checkCiJobsScope = (
   filePath: string,
   rawJobs: unknown,
@@ -1024,6 +1061,7 @@ const checkCiJobsScope = (
             `${filePath} (jobs.${jobId}): 必須検証ステップ "${command}" を含むジョブに continue-on-error があります。continue-on-error を削除して失敗を検知してください`,
           ]
         : []),
+      ...findKeyViolations(`${filePath} (jobs.${jobId})`, job, ['needs', 'defaults']),
       ...(step['if'] !== undefined
         ? [
             `${filePath} (${location}): 必須検証ステップ "${command}" に if 条件があります。if を削除して常時実行してください`,
@@ -1034,6 +1072,7 @@ const checkCiJobsScope = (
             `${filePath} (${location}): 必須検証ステップ "${command}" に continue-on-error があります。continue-on-error を削除して失敗を検知してください`,
           ]
         : []),
+      ...findKeyViolations(`${filePath} (${location})`, step, ['working-directory']),
     ]);
 
     if (exactMatches.length === 0 && nonExactMatches.length === 0) {
@@ -1048,12 +1087,15 @@ const checkCiJobsScope = (
   const hasValidNonPrStrictInstall = jobs.some(
     ({ job, steps }) =>
       job['continue-on-error'] === undefined &&
+      job['needs'] === undefined &&
+      job['defaults'] === undefined &&
       isNonPrStrictInstallCondition(job['if']) &&
       steps.some(
         ({ step }) =>
           typeof step['run'] === 'string' &&
           step['run'].trim() === STRICT_INSTALL_COMMAND &&
           step['continue-on-error'] === undefined &&
+          step['working-directory'] === undefined &&
           isNonPrStrictInstallCondition(step['if']),
       ),
   );
@@ -1125,22 +1167,28 @@ const checkCiWorkflowScope = (
   const doc = parsedDoc.data;
   return [
     ...checkCiPullRequestTrigger(filePath, doc['on']),
+    ...checkCiMainPushTrigger(filePath, doc['on']),
+    ...findKeyViolations(filePath, doc, ['defaults']),
     ...checkCiJobsScope(filePath, doc['jobs'], enginesNode),
   ];
 };
 
 const buildBaseCiYaml = (overrides?: {
   readonly onSection?: string;
+  readonly workflowHeaderExtra?: string;
   readonly jobHeaderExtra?: string;
   readonly setupNodeWith?: string;
   readonly includeSetupNode?: boolean;
   readonly strictInstallStep?: string;
   readonly verifySteps?: string;
+  readonly extraJobs?: string;
 }): string => {
   const onSection =
     overrides?.onSection ??
     ['on:', '  pull_request:', '  push:', '    branches:', '      - main'].join('\n');
+  const workflowHeaderExtra = overrides?.workflowHeaderExtra ?? '';
   const jobHeaderExtra = overrides?.jobHeaderExtra ? `${overrides.jobHeaderExtra}\n` : '';
+  const extraJobs = overrides?.extraJobs ?? '';
   const setupNodeStep =
     overrides?.includeSetupNode === false
       ? ''
@@ -1176,6 +1224,7 @@ const buildBaseCiYaml = (overrides?: {
     onSection,
     'permissions:',
     '  contents: read',
+    workflowHeaderExtra,
     'jobs:',
     '  verify:',
     '    runs-on: ubuntu-latest',
@@ -1183,6 +1232,7 @@ const buildBaseCiYaml = (overrides?: {
     setupNodeStep,
     strictInstallStep,
     verifySteps,
+    extraJobs,
   ]
     .filter((section) => section !== '')
     .join('\n');
@@ -1525,6 +1575,117 @@ describe('CI 検証範囲テスト (R2)', () => {
         '>=26',
         ['.github/workflows/ci.yml', 'node-version', '26'],
       ],
+      [
+        'on に push がない（pull_request マップのみ）',
+        buildBaseCiYaml({
+          onSection: ['on:', '  pull_request:'].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'push', 'branches: [main]'],
+      ],
+      [
+        'on が文字列記法 (pull_request) のみで push がない',
+        buildBaseCiYaml({
+          onSection: 'on: pull_request',
+          strictInstallStep: [
+            '      - name: Install dependencies',
+            '        run: pnpm install --frozen-lockfile',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'push', 'branches: [main]'],
+      ],
+      [
+        'on.push.branches が release のみで main を含まない',
+        buildBaseCiYaml({
+          onSection: ['on:', '  pull_request:', '  push:', '    branches:', '      - release'].join(
+            '\n',
+          ),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'push', 'branches: [main]'],
+      ],
+      [
+        'on.push に paths フィルタがある',
+        buildBaseCiYaml({
+          onSection: [
+            'on:',
+            '  pull_request:',
+            '  push:',
+            '    branches:',
+            '      - main',
+            '    paths:',
+            '      - packages/**',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'push', 'branches: [main]'],
+      ],
+      [
+        'on.push.branches に否定パターン (!main) がある',
+        buildBaseCiYaml({
+          onSection: [
+            'on:',
+            '  pull_request:',
+            '  push:',
+            '    branches:',
+            '      - main',
+            '      - "!main"',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'push', 'branches: [main]'],
+      ],
+      [
+        '検証ステップを含むジョブに needs がある',
+        buildBaseCiYaml({
+          jobHeaderExtra: '    needs: gate',
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'needs'],
+      ],
+      [
+        '検証ステップを含むジョブに defaults.run.working-directory がある',
+        buildBaseCiYaml({
+          jobHeaderExtra: [
+            '    defaults:',
+            '      run:',
+            '        working-directory: packages/ui',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'defaults'],
+      ],
+      [
+        'ワークフローのルートに defaults.run.working-directory がある',
+        buildBaseCiYaml({
+          workflowHeaderExtra: ['defaults:', '  run:', '    working-directory: packages/ui'].join(
+            '\n',
+          ),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'defaults'],
+      ],
+      [
+        '必須検証ステップに working-directory がある',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build',
+            '        run: pnpm build',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Test',
+            '        working-directory: packages/ui',
+            '        run: pnpm test',
+            '      - name: Dogfood keel lint',
+            '        run: node packages/cli/dist/bin.js lint --json',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'working-directory'],
+      ],
     ])('%s', (_label, yaml, enginesNode, expectedFragments) => {
       const violations = checkCiWorkflowScope('.github/workflows/ci.yml', yaml, enginesNode);
       expect(violations.length).toBeGreaterThan(0);
@@ -1539,13 +1700,20 @@ describe('CI 検証範囲テスト (R2)', () => {
     it.each([
       ['標準構成の CI ワークフロー', buildBaseCiYaml(), '>=26'],
       [
-        'on の文字列記法 (pull_request) と無条件の pnpm install --frozen-lockfile',
+        'on の配列記法 ([pull_request, push]) と無条件の pnpm install --frozen-lockfile',
         buildBaseCiYaml({
-          onSection: 'on: pull_request',
+          onSection: 'on: [pull_request, push]',
           strictInstallStep: [
             '      - name: Install dependencies',
             '        run: pnpm install --frozen-lockfile',
           ].join('\n'),
+        }),
+        '>=26',
+      ],
+      [
+        'on.push が絞り込みなし (push: null)',
+        buildBaseCiYaml({
+          onSection: ['on:', '  pull_request:', '  push:'].join('\n'),
         }),
         '>=26',
       ],
@@ -1557,7 +1725,7 @@ describe('CI 検証範囲テスト (R2)', () => {
         '>=26',
       ],
       [
-        'on.pull_request.types に既定 3 イベントすべてと追加イベントを含む',
+        'on.pull_request.types に既定 3 イベントすべてと追加イベントを含み push もある',
         buildBaseCiYaml({
           onSection: [
             'on:',
@@ -1567,6 +1735,22 @@ describe('CI 検証範囲テスト (R2)', () => {
             '      - synchronize',
             '      - reopened',
             '      - ready_for_review',
+            '  push:',
+            '    branches:',
+            '      - main',
+          ].join('\n'),
+        }),
+        '>=26',
+      ],
+      [
+        '必須検証を含まない別ジョブの needs は誤検知しない',
+        buildBaseCiYaml({
+          extraJobs: [
+            '  report:',
+            '    runs-on: ubuntu-latest',
+            '    needs: verify',
+            '    steps:',
+            '      - run: echo done',
           ].join('\n'),
         }),
         '>=26',
