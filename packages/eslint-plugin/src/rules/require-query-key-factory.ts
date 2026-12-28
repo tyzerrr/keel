@@ -21,6 +21,8 @@ const WEB_SRC_MARKER = 'apps/web/src/';
 
 const QUERY_KEYS_FILE_PATTERN = /^(?:features\/[^/]+|shared(?:\/.+)?)\/query-keys\.ts$/;
 
+const FEATURE_DIRECTORY_PATTERN = /^features\/(?<directory>[^/]+)\//;
+
 const UI_MODULE = '@keel/ui';
 
 const DEFINE_QUERY_KEYS = 'defineQueryKeys';
@@ -41,6 +43,10 @@ const CHECKED_WRAPPERS = { wrappers: 'checked' } as const;
 
 const isQueryKeysFile = (filename: string): boolean =>
   QUERY_KEYS_FILE_PATTERN.test(extractRelativeSegment(filename, WEB_SRC_MARKER) ?? '');
+
+const readFeatureDirectory = (filename: string): string | null =>
+  FEATURE_DIRECTORY_PATTERN.exec(extractRelativeSegment(filename, WEB_SRC_MARKER) ?? '')?.groups
+    ?.directory ?? null;
 
 const isFactoryPath = (path: readonly string[], member: string): boolean =>
   path.length === 3 && path[1] !== 'all' && path.at(-1) === member;
@@ -99,6 +105,8 @@ export const requireQueryKeyFactoryRule = createRule({
         'クエリキーは query-keys.ts から import した値を、clientQueryKeys.list.key(page, q)・clientQueryKeys.list.all・clientQueryKeys.all の形でこの場所に直接書いてください。配列や変数で渡すと、一覧と詳細を区別できないキーが混ざり、無効化で無関係なクエリまで再取得します。',
       invalidQueryKeysFile:
         "query-keys.ts には、'@keel/ui' から直接 import した defineQueryKeys と queryParams だけを使い、export const clientQueryKeys = defineQueryKeys('clients', { list: queryParams<[page: number]>() }) の形で書いてください。第 1 引数は空でない文字列リテラル、スコープの値は型引数を付けた queryParams の呼び出しにします（引数のないクエリは queryParams<[]>()）。ほかに書けるのは型の import と export だけです。",
+      featureNameMismatch:
+        "defineQueryKeys の第 1 引数を、このファイルが置かれた機能のディレクトリ名 '{{directory}}' にしてください（今は '{{feature}}'）。別の機能と同じ名前になると、無効化がその機能のクエリまで再取得します。機能をまたぐキーは shared/query-keys.ts に定義してください。",
     },
   },
   create(context) {
@@ -136,15 +144,16 @@ export const requireQueryKeyFactoryRule = createRule({
         return call !== null && call.typeArguments !== undefined && call.arguments.length === 0;
       };
 
-      const isFactoryCall = (node: TSESTree.Expression | null): boolean => {
+      const directory = readFeatureDirectory(filename);
+
+      const readFeatureName = (node: TSESTree.Expression | null): string | null => {
         const [feature, scopes, ...rest] = readUiCall(node, DEFINE_QUERY_KEYS)?.arguments ?? [];
         const scopeObject = unwrapExpression(scopes, CHECKED_WRAPPERS);
-        return (
-          (readStaticString(feature) ?? '') !== '' &&
+        const hasValidScopes =
           scopeObject?.type === AST_NODE_TYPES.ObjectExpression &&
           scopeObject.properties.every(isParamsScope) &&
-          rest.length === 0
-        );
+          rest.length === 0;
+        return hasValidScopes ? readStaticString(feature) || null : null;
       };
 
       const isAllowedExport = (node: TSESTree.ExportNamedDeclaration): boolean =>
@@ -152,7 +161,8 @@ export const requireQueryKeyFactoryRule = createRule({
         (node.declaration?.type === AST_NODE_TYPES.VariableDeclaration &&
           node.declaration.kind === 'const' &&
           node.declaration.declarations.every(
-            ({ id, init }) => id.type === AST_NODE_TYPES.Identifier && isFactoryCall(init),
+            ({ id, init }) =>
+              id.type === AST_NODE_TYPES.Identifier && readFeatureName(init) !== null,
           ));
 
       const isAllowedStatement = (node: TSESTree.ProgramStatement): boolean =>
@@ -165,6 +175,18 @@ export const requireQueryKeyFactoryRule = createRule({
             if (!isAllowedStatement(node)) {
               context.report({ node, messageId: 'invalidQueryKeysFile' });
             }
+          }
+        },
+        'ExportNamedDeclaration > VariableDeclaration > VariableDeclarator'(
+          node: TSESTree.VariableDeclarator,
+        ) {
+          const feature = readFeatureName(node.init);
+          if (directory !== null && feature !== null && feature !== directory) {
+            context.report({
+              node,
+              messageId: 'featureNameMismatch',
+              data: { directory, feature },
+            });
           }
         },
       };
