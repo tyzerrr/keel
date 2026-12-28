@@ -6,7 +6,24 @@ import { type InternalError, newInternalError } from '@keel/runtime';
 import { Result } from 'neverthrow';
 import { type QaLocalPath, QaLocalPathSchema, type QaLocalPaths } from './qa-redact.type.ts';
 
-const NOT_INSIDE_ANOTHER_PATH = String.raw`(?<!/[\w.~@+%-]*)`;
+const SEGMENT_CHARACTERS = String.raw`/\w.~@+%-`;
+
+const EMBEDDED_PATH_PREFIXES = [
+  'file://',
+  String.raw`(?:https?://[^\s/]+)?/@fs`,
+  String.raw`(?<![${SEGMENT_CHARACTERS}])(?:\./)?\.\.(?:/\.\.)*`,
+];
+
+const PATH_BOUNDARIES = [
+  `(?<![${SEGMENT_CHARACTERS}])`,
+  String.raw`(?<=(?<![${SEGMENT_CHARACTERS}])(?:[_@+%-]+|~{2,}|\.{3,}|--?[A-Za-z]+))`,
+  String.raw`(?<=\[[\d;]*m|\\[nrt])`,
+  String.raw`(?<=[^:/]/|://)`,
+];
+
+const NOT_URL_AUTHORITY = String.raw`(?<!:(?=//)|://\[[\da-fA-F:.]*\])`;
+
+const PATH_START = `(?:${EMBEDDED_PATH_PREFIXES.join('|')}|(?=/)${NOT_URL_AUTHORITY}(?:${PATH_BOUNDARIES.join('|')}))`;
 
 const PROJECT_END = '/';
 
@@ -53,9 +70,8 @@ const replacePaths = (params: {
     return params.text;
   }
   const names = forms.map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join('|');
-  const target = `(?:file://)?(?:${names})${params.end}`;
   return params.text.replace(
-    new RegExp(`(?=${target})${NOT_INSIDE_ANOTHER_PATH}${target}`, 'g'),
+    new RegExp(`${PATH_START}(?:${names})${params.end}`, 'g'),
     params.replacement,
   );
 };

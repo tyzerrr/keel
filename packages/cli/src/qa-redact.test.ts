@@ -81,8 +81,69 @@ describe('redactLocalPaths', () => {
     '/home/tester2/a.ts',
     '/mnt/home/tester/a.ts',
     'https://example.com/home/tester/a',
+    'https://example.com:8080/home/tester/a',
+    'http://localhost:3000/abs/project/a.ts',
+    'http://[::1]/home/tester/a',
+    'https://home/tester/a',
+    'foo/home/tester/a.ts',
+    'bar/abs/project/a.ts',
+    './home/tester/a.ts',
+    '~/home/tester/a.ts',
+    'my-app/home/tester/a.ts',
+    '/dir with space/home/tester/a.ts',
   ])('前後が一致するだけの別のパス %s は変えない', (text) => {
     expect(redactLocalPaths(text, PATHS)).toBe(text);
+  });
+
+  it.each([
+    {
+      label: '色付けの制御文字',
+      text: '\u001b[36m/home/tester/a.ts\u001b[0m \u001b[2m/abs/project/b.ts',
+      expected: '\u001b[36m~/a.ts\u001b[0m \u001b[2mb.ts',
+    },
+    {
+      label: 'JSON の中で文字のまま残った改行',
+      text: String.raw`"at x\n/home/tester/a.ts\n/abs/project/b.ts"`,
+      expected: String.raw`"at x\n~/a.ts\nb.ts"`,
+    },
+    {
+      label: '空白を挟まないコマンドの引数',
+      text: 'cc -I/home/tester/include -L/abs/project/lib -d @/home/tester/body.json',
+      expected: 'cc -I~/include -Llib -d @~/body.json',
+    },
+    {
+      label: '差分の行頭の記号',
+      text: '+/home/tester/a.ts\n-/home/tester/b.ts',
+      expected: '+~/a.ts\n-~/b.ts',
+    },
+    {
+      label: 'Markdown の強調記号',
+      text: '_/home/tester/a.ts_ ~~/home/tester/b.ts~~',
+      expected: '_~/a.ts_ ~~~/b.ts~~',
+    },
+    {
+      label: '省略記号',
+      text: '.../home/tester/a.ts',
+      expected: '...~/a.ts',
+    },
+  ])('$label の直後にある絶対パスは伏せる', ({ text, expected }) => {
+    expect(redactLocalPaths(text, PATHS)).toBe(expected);
+  });
+
+  it.each([
+    { text: '../home/tester/a.ts', expected: '~/a.ts' },
+    { text: 'at ../../../home/tester/a.ts:1:2', expected: 'at ~/a.ts:1:2' },
+    { text: '(../../abs/project/a.ts)', expected: '(a.ts)' },
+    { text: 'http://localhost:5173/@fs/home/tester/a.js:1', expected: '~/a.js:1' },
+    { text: 'http://localhost:5173/@fs/abs/project/a.js:1', expected: 'a.js:1' },
+    { text: 'sqlite:///home/tester/a.db', expected: 'sqlite://~/a.db' },
+    { text: '/mnt/app//home/tester/a.ts', expected: '/mnt/app/~/a.ts' },
+    { text: '/abs/project//abs/project/a.ts', expected: 'a.ts' },
+  ])('別の表記の中に絶対パスが丸ごと入っている $text も伏せる', ({ text, expected }) => {
+    const once = redactLocalPaths(text, PATHS);
+
+    expect(once).toBe(expected);
+    expect(redactLocalPaths(once, PATHS)).toBe(once);
   });
 
   it('ホーム配下のプロジェクトはホームより先にプロジェクト相対へ置換する', () => {
