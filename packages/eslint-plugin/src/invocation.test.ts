@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { describe, expect, it } from 'vitest';
-import { isImmediatelyInvoked, readInvocation } from './invocation.ts';
+import { hasSpreadBefore, isImmediatelyInvoked, readInvocation } from './invocation.ts';
 import { inspectCode } from './testing/inspect-code.ts';
 
 const locateCall = (code: string) => {
@@ -106,5 +106,26 @@ describe('isImmediatelyInvoked', () => {
       throw new Error('前提条件: bind の呼び出しがあるはず');
     }
     expect(isImmediatelyInvoked(bind)).toBe(expected);
+  });
+});
+
+describe('hasSpreadBefore', () => {
+  it.each([
+    ['run(...args, 0)', 1, true],
+    ['run(a, ...args)', 1, false],
+    ['run(a, ...args)', 2, true],
+    ['run(...args)', 0, false],
+    ['run(a, 0)', 1, false],
+    ['run()', 1, false],
+  ])('%s の %i 番目より前の判定は %s になる', (code, index, expected) => {
+    const call = inspectCode(code).getNodeByRangeIndex(code.indexOf('('));
+    if (call?.type !== 'CallExpression') {
+      throw new Error('前提条件: 呼び出し式のはず');
+    }
+    expect(hasSpreadBefore(call.arguments, index)).toBe(expected);
+  });
+
+  it('配列の空要素は展開とみなさない', () => {
+    expect(hasSpreadBefore([null], 1)).toBe(false);
   });
 });

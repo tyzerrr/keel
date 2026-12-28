@@ -103,3 +103,9 @@ export const isImmediatelyInvoked = (call: TSESTree.CallExpression): boolean => 
   const { parent } = outermost;
   return parent?.type === AST_NODE_TYPES.CallExpression && parent.callee === outermost;
 };
+
+export const hasSpreadBefore = (
+  elements: readonly (TSESTree.Node | null)[],
+  index: number,
+): boolean =>
+  elements.slice(0, index).some((element) => element?.type === AST_NODE_TYPES.SpreadElement);
