@@ -2,7 +2,13 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from '
 import { join, relative, resolve, sep } from 'node:path';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
-import { QaRunIdSchema, type QaRunReport, QaRunReportSchema } from './qa.type.ts';
+import {
+  QaRunIdSchema,
+  type QaRunReport,
+  QaRunReportSchema,
+  type QaSha,
+  QaShaSchema,
+} from './qa.type.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
@@ -208,7 +214,7 @@ const readNotes = (options: QaReportOptions): Result<QaTriageNotes | null, QaRep
     .andThen(parseQaTriageNotes);
 };
 
-const requirePostableRun = (report: QaRunReport): Result<string, QaReportIssue> => {
+const requirePostableRun = (report: QaRunReport): Result<QaSha, QaReportIssue> => {
   if (!REPORTABLE_CATEGORIES.has(report.category)) {
     return err(
       newIssue(
@@ -217,22 +223,25 @@ const requirePostableRun = (report: QaRunReport): Result<string, QaReportIssue> 
       ),
     );
   }
-  if (report.git.sha === null || report.git.dirty) {
-    return err(
-      newIssue(
-        'run_dirty',
-        '未コミットの変更がある、またはコミットを特定できない実行は投稿できません。コミットしてから keel qa run を実行し直してください',
-      ),
-    );
+  const dirtyRun = newIssue(
+    'run_dirty',
+    '未コミットの変更がある、またはコミットを特定できない実行は投稿できません。コミットしてから keel qa run を実行し直してください',
+  );
+  if (report.git.dirty) {
+    return err(dirtyRun);
   }
-  return report.guard.qaSha === null
-    ? err(
-        newIssue(
-          'qa_sha_required',
-          '--qa-sha 付きで実行した結果だけを投稿できます。keel qa run --qa-sha <sha> を実行してください',
-        ),
-      )
-    : ok(report.git.sha);
+  return validateZodSchema(QaShaSchema, report.git.sha)
+    .mapErr(() => dirtyRun)
+    .andThen((testedSha) =>
+      report.guard.qaSha === null
+        ? err(
+            newIssue(
+              'qa_sha_required',
+              '--qa-sha 付きで実行した結果だけを投稿できます。keel qa run --qa-sha <sha> を実行してください',
+            ),
+          )
+        : ok(testedSha),
+    );
 };
 
 const checkCoverageWaivers = (params: {
@@ -379,7 +388,7 @@ const requireTestedHead = (params: {
   readonly exec: ExecRunner;
   readonly cwd: DirectoryPath;
   readonly pullRequest: GhPullRequest;
-  readonly testedSha: string;
+  readonly testedSha: QaSha;
 }): ResultAsync<void, QaReportIssue> => {
   const { exec, cwd, pullRequest, testedSha } = params;
   const headSha = pullRequest.headRefOid;
@@ -426,7 +435,7 @@ const listAheadCommits = (params: {
   readonly exec: ExecRunner;
   readonly cwd: DirectoryPath;
   readonly pullRequest: GhPullRequest;
-  readonly testedSha: string;
+  readonly testedSha: QaSha;
 }): ResultAsync<readonly QaAheadCommit[], QaReportIssue> =>
   runCommand({
     exec: params.exec,
@@ -448,7 +457,7 @@ const lookUpTarget = (params: {
   readonly exec: ExecRunner;
   readonly options: QaReportOptions;
   readonly pr: QaPullRequestNumber;
-  readonly testedSha: string;
+  readonly testedSha: QaSha;
 }): ResultAsync<QaReportTarget, QaReportIssue> => {
   const { exec, options, testedSha } = params;
   const { cwd } = options;

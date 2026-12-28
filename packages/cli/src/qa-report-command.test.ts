@@ -684,6 +684,10 @@ describe('runQaReport の投稿', () => {
     { code: 'run_not_reportable', params: { category: 'interrupted', exitCode: 130 } },
     { code: 'run_dirty', params: { dirty: true } },
     { code: 'run_dirty', params: { sha: null } },
+    { code: 'run_dirty', params: { sha: 'HEAD' } },
+    { code: 'run_dirty', params: { sha: 'main' } },
+    { code: 'run_dirty', params: { sha: '--all' } },
+    { code: 'run_dirty', params: { sha: SHA.slice(0, 7) } },
     { code: 'qa_sha_required', params: { qaSha: null } },
     { code: 'triage_missing', params: { failed: true } },
     { code: 'coverage_incomplete', params: { coverage: newCoverage([OBLIGATION_ID]) } },
@@ -729,6 +733,20 @@ describe('runQaReport の投稿', () => {
       fragment: 'gh pr view',
       callCount: 1,
     },
+    ...['HEAD', '--all', HEAD_SHA.slice(0, 7)].map((headRefOid) => ({
+      label: `headRefOid が ${headRefOid} の gh pr view`,
+      outputs: {
+        'gh pr view': {
+          stdout: JSON.stringify({
+            number: 53,
+            url: 'https://github.com/example/app/pull/53',
+            headRefOid,
+          }),
+        },
+      },
+      fragment: 'gh pr view',
+      callCount: 1,
+    })),
     {
       label: '祖先判定そのものの失敗',
       outputs: { 'merge-base': { exitCode: 128, stderr: 'Not a valid commit name' } },
