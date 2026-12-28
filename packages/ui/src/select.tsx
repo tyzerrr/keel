@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from 'react';
+import { type ReactElement, type ReactNode, useId } from 'react';
 import type { SelectProps } from './select.type.ts';
 import { resolveFieldId } from './text-field.tsx';
 
@@ -25,7 +25,7 @@ export const Select = <T extends string, TValue extends string = string>({
   onChange,
   onValueChange,
   ...rest
-}: SelectProps<T, TValue>) => {
+}: SelectProps<T, TValue>): ReactElement => {
   const generatedId = useId();
   const selectId = resolveFieldId(id, generatedId);
   const hasError = isRenderableError(error);
