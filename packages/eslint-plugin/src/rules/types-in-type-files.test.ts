@@ -1,25 +1,60 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { typesInTypeFilesRule } from './types-in-type-files.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const typeCode = 'export type InvoiceId = string;';
+
+const EXEMPT_FILES: readonly string[] = [
+  '/repo/src/a.type.ts',
+  '/repo/src/a.type.tsx',
+  '/repo/src/a.type.mts',
+  '/repo/src/a.type.cts',
+  '/repo/src/a.test.ts',
+  '/repo/src/a.test.tsx',
+  '/repo/src/a.test.mts',
+  '/repo/src/a.test.cts',
+  '/repo/src/a.spec.ts',
+  '/repo/src/a.spec.tsx',
+  '/repo/src/a.spec.mts',
+  '/repo/src/a.spec.cts',
+  '/repo/src/a.d.ts',
+  '/repo/src/a.d.mts',
+  '/repo/src/a.d.cts',
+  'C:\\repo\\src\\a.type.ts',
+  'C:\\repo\\src\\a.test.ts',
+  'C:\\repo\\src\\a.d.ts',
+];
+
+const CHECKED_FILES: readonly string[] = [
+  '/repo/src/a.test.js',
+  '/repo/src/a.test.jsx',
+  '/repo/src/a.test.mjs',
+  '/repo/src/a.test.cjs',
+  '/repo/src/a.spec.js',
+  '/repo/src/a.spec.jsx',
+  '/repo/src/a.spec.mjs',
+  '/repo/src/a.spec.cjs',
+  '/repo/src/a.type.js',
+  '/repo/src/a.ts',
+  '/repo/src/a.tsx',
+  '/repo/src/a.mts',
+  '/repo/src/test.ts',
+  '/repo/src/type.ts',
+  '/repo/src/a.testing.ts',
+  '/repo/src/a.test.util.ts',
+  '/repo/src/a.test.ts/b.ts',
+  'C:\\repo\\src\\a.ts',
+  'C:\\repo\\src\\a.test.js',
+];
 
 ruleTester.run('types-in-type-files', typesInTypeFilesRule, {
   valid: [
+    ...EXEMPT_FILES.map((filename) => ({
+      name: `${filename} は免除される`,
+      filename,
+      code: typeCode,
+    })),
     {
       name: '*.type.ts での type / interface 宣言は許可される',
       filename: '/repo/packages/runtime/src/invoice.type.ts',
@@ -92,6 +127,12 @@ ruleTester.run('types-in-type-files', typesInTypeFilesRule, {
     },
   ],
   invalid: [
+    ...CHECKED_FILES.map((filename) => ({
+      name: `${filename} は免除されない`,
+      filename,
+      code: typeCode,
+      errors: [{ messageId: 'typesInTypeFiles' as const }],
+    })),
     {
       name: '通常 .ts ファイルの type エイリアス宣言はエラーになる',
       filename: '/repo/packages/runtime/src/invoice.ts',
