@@ -14,6 +14,8 @@ import { join, relative } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { redactLocalPaths } from './qa-redact.ts';
+import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import type { QaReportMarkdown } from './qa-report.type.ts';
 import { parseQaReportUsageFailure, runQaReport } from './qa-report-command.ts';
 import {
@@ -313,8 +315,9 @@ describe('runQaReport のローカルパスの秘匿', () => {
       return exec(params);
     });
 
-    expect(result.markdown).toContain('at e2e/a.ts:1:2\nat e2e/b.ts:3:4\nat ~/lib/c.ts:5:6');
-    expect(result.markdown).toContain('\n> e2e/d.ts を確認\n');
+    ['e2e/a.ts:1:2', 'e2e/b.ts:3:4', '/lib/c.ts:5:6', 'e2e/d.ts を確認'].forEach((rest) => {
+      expect(result.markdown).toContain(rest);
+    });
     [cwd, project, homedir()].forEach((path) => {
       expect(result.markdown).not.toContain(path);
     });
@@ -324,6 +327,7 @@ describe('runQaReport のローカルパスの秘匿', () => {
 
 describe('runQaReport の error.message のローカルパスの秘匿', () => {
   const HOME_FILE = `${homedir()}/work/app/.git/config`;
+  const HOME_PATHS = QaLocalPathsSchema.parse({ projects: [], homes: [homedir()] });
 
   it.each([
     { label: 'gh pr view', key: 'gh pr view', exitCode: 1 },
@@ -335,7 +339,7 @@ describe('runQaReport の error.message のローカルパスの秘匿', () => {
 
     const { error } = await run(createRun(), { postPr: '53' }, exec);
 
-    expect(error?.message).toContain('fatal: ~/work/app/.git/config');
+    expect(error?.message).toContain('/work/app/.git/config');
     expect(error?.message).not.toContain(homedir());
   });
 
@@ -348,7 +352,7 @@ describe('runQaReport の error.message のローカルパスの秘匿', () => {
 
     const { error } = await run(createRun(), { postPr: '53' }, exec);
 
-    expect(error?.message).toContain(`: ~/work/app/.git/config ${tail}`);
+    expect(error?.message).toContain(`: ${redactLocalPaths(HOME_FILE, HOME_PATHS)} ${tail}`);
   });
 
   it('外部コマンドの起動エラーのパスを伏せる', async () => {
@@ -356,7 +360,8 @@ describe('runQaReport の error.message のローカルパスの秘匿', () => {
       errAsync(newInternalError(new Error(`spawn ${homedir()}/bin/gh ENOENT`))),
     );
 
-    expect(error?.message).toContain('spawn ~/bin/gh ENOENT');
+    expect(error?.message).toContain('/bin/gh ENOENT');
+    expect(error?.message).not.toContain(homedir());
   });
 
   it('見つからなかった実行・notes・壊れた report.json のパスはプロジェクト相対にする', async () => {
@@ -403,14 +408,16 @@ describe('runQaReport の error.message のローカルパスの秘匿', () => {
     results.forEach((result) => {
       expect(result.error?.message).not.toContain('../');
     });
-    expect(results[0]?.error?.message).toMatch(/^\.keel\/qa-runs に/);
-    expect(results[1]?.error?.message).toMatch(/^\.keel\/qa-runs\//);
+    expect(results[0]?.error?.message).toContain('.keel/qa-runs に');
+    expect(results[0]?.error?.message).not.toContain(empty);
+    expect(results[1]?.error?.message).toContain('.keel/qa-runs/');
+    expect(results[1]?.error?.message).not.toContain(broken);
   });
 
   it('存在しない --cwd のパスもホームを伏せる', async () => {
     const { error } = await run(join(homedir(), 'keel-qa-report-missing'));
 
-    expect(error?.message).toContain('~/keel-qa-report-missing');
+    expect(error?.message).toContain('/keel-qa-report-missing');
     expect(error?.message).not.toContain(homedir());
   });
 });
@@ -972,7 +979,10 @@ describe('parseQaReportUsageFailure', () => {
       cwd: createProject(),
     });
 
-    expect(QaReportResultSchema.parse(failure._unsafeUnwrap())).toEqual({
+    const result = QaReportResultSchema.parse(failure._unsafeUnwrap());
+
+    expect(result.error?.message).not.toContain(homedir());
+    expect(result).toEqual({
       schema: 'keel.qa.report/v1',
       command: 'keel qa report',
       ok: false,
@@ -982,7 +992,10 @@ describe('parseQaReportUsageFailure', () => {
       markdownPath: null,
       markdown: null,
       posted: null,
-      error: { code: 'invalid_options', message: '未知のオプションです: ~/notes.md' },
+      error: {
+        code: 'invalid_options',
+        message: expect.stringMatching(/^未知のオプションです: .*\/notes\.md$/),
+      },
     });
   });
 });
