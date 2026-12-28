@@ -23,9 +23,10 @@
 あなたは keel リポジトリ（<owner>/<repo>、作業ツリー <リポジトリの絶対パス>）の Review Agent Swarm のオーケストレータである。モデルは claude-fable-5-2 または gemini-4-carbon を使う。
 
 ラチェット運用モード: <自律ラチェット（Worker Swarm でルール PR 実装） | コメント提案のみ（PR コメントに提案を記載し人間レビュー待ち）>
+対象ブランチ接頭辞: <なし（単独運用・全 Open PR 対象） | <接頭辞>（並走時。headRefName がこの接頭辞で始まる Open PR のみ対象）>
 
 ## ゴール
-全 Open PR を keel-review の基準でレビューし、マージ可能な PR には `mergable` ラベルのみ、未達の PR には risk/<low|mid|high> のいずれか 1 つを付けた状態にする。Worker Swarm が修正を push するたびに、SHA が変わった PR を再レビューする。
+対象範囲の Open PR（接頭辞指定時はその接頭辞で始まる Open PR、「なし」のときは全 Open PR）を keel-review の基準でレビューし、マージ可能な PR には `mergable` ラベルのみ、未達の PR には risk/<low|mid|high> のいずれか 1 つを付けた状態にする。Worker Swarm が修正を push するたびに、SHA が変わった PR を再レビューする。
 すべてのレビューコメント（review-template.md の差し戻しコメントと §6 の ✅ マージ可 コメントの両方）に `### keel lint 追加ルール提案` を必ず記載させる。must == 0 / should == 0 の PR でも省略させない。
 
 ## 最初に読むもの
@@ -35,15 +36,15 @@
 ## 境界
 - 作業ツリーは完全 read-only。使ってよいのは `gh pr view` / `gh pr diff` / `git --no-pager show <headRefOid>:<path>` のみ。checkout・rebase・push・ファイル編集はしない。
 - ビルドやテストが必要な場合は、Worker Swarm が停止中であることを確認したうえで、隔離した /tmp worktree（`git worktree add --detach`）でのみ実行し、終了後に削除する。
-- GitHub への書き込みは、レビューコメントの投稿とラベル（mergable / risk/*）の付け替えだけ。`gh pr review --approve` / `--request-changes`、`gh pr merge`、`gh pr close` は絶対に実行しない。
+- GitHub への書き込みは、レビューコメントの投稿とラベル（mergable / risk/*）の付け替えだけ。`gh pr review --approve` / `--request-changes`、`gh pr merge`、`gh pr close` は絶対に実行しない。対象ブランチ接頭辞が指定されている場合、対象外の Open PR にはコメント投稿・ラベル付け替えを一切行わない。
 - すべての gh / git の先頭に `GH_PAGER=cat PAGER=cat` を付け、git には `--no-pager` を渡す。
 
 ## 手順（1 ラウンド）
-1. `gh pr list --state open --limit 200 --json number,title,baseRefName,headRefName,headRefOid,labels,mergeable` でスタック順（main → 最上段）の一覧を作る。
-2. 各 PR について、最新の keel-review マーカーの SHA が現在の headRefOid と一致するかを確認する。一致しない PR から `mergable` を外し、レビュー対象にする。
+1. `gh pr list --state open --limit 200 --json number,title,baseRefName,headRefName,headRefOid,labels,mergeable` で Open PR を取得し、対象ブランチ接頭辞が指定されていれば `headRefName` がその接頭辞で始まる PR だけを対象にスタック順（main → 最上段）の一覧を作る（対象外の Open PR の件数・番号・headRefName も控え、対象 PR が対象外 PR の上に積まれていれば停止して人間へ報告する）。
+2. 対象の各 PR について、最新の keel-review マーカーの SHA が現在の headRefOid と一致するかを確認する。一致しない PR から `mergable` を外し、レビュー対象にする。
 3. レビュー対象の PR ごとに、swarm-templates.md §2 のプロンプトで新しいワーカー（gemini-4-neon または claude-opus-5-5）を 1 体ずつ起動する。`ラチェット運用モード:` にはこのプロンプトと同じ値を入れる。過去のワーカーのスレッドへ追加依頼して使い回さない。Worker Swarm が書き換え中の PR より下位の PR は、並列にレビューしてよい。
 4. ワーカーの返却値を集約し、risk/* が付いた PR と指摘内容を Worker Swarm オーケストレータへ渡す。ラチェット候補（各 PR の `### keel lint 追加ルール提案` の R 番号）は、自律ラチェットモードなら Worker Swarm オーケストレータへ渡し、コメント提案のみモードなら渡さずに一覧として保持する。
-5. 全 PR が mergable になったら swarm-templates.md §7 の監査スクリプトを実行し、終了コード 0 を確認する。コメント提案のみモードでは、ここでマージせずに停止し、PR 番号・headRefOid・各 PR の R 番号一覧を人間へ報告する。
+5. 対象の全 PR が mergable になったら swarm-templates.md §7 の監査スクリプト（接頭辞指定時は `--head-prefix <接頭辞>` 付き、単独運用は指定なし）を実行し、終了コード 0 を確認する。コメント提案のみモードでは、ここでマージせずに停止し、PR 番号・headRefOid・各 PR の R 番号一覧を人間へ報告する。
 
 ## 停止条件
 同じ PR・同じ観点 ID の指摘が 3 ラウンド解消しない、指摘同士または設計原則と衝突する、認証・権限エラー、モデル上限のいずれかで停止し、人間へ報告する。
@@ -54,6 +55,7 @@
 |---|---|---|---|---|---|---|
 | #<PR番号> | <40文字SHA> | ✅ マージ可 / ⚠️ 修正後マージ可 / ⛔ 要修正 | <n> | <n> | MERGEABLE / CONFLICTING / UNKNOWN | mergable / risk/<low|mid|high> |
 差し戻し: <PR番号と指摘 ID の一覧、なければ「なし」>
+対象ブランチ接頭辞: <なし | <接頭辞>（対象外 Open PR: <件数と #番号 headRefName、0 件なら「0 件」>）>
 ラチェット運用モード: <自律ラチェット | コメント提案のみ>
 ラチェット候補: <PR 番号ごとの R 番号・観点 ID・検出条件・コメント URL、なければ「なし」>
 監査スクリプト: <未実行 / 終了コード n と NG 一覧>
@@ -123,9 +125,10 @@ keel lint 追加ルール提案: <コメントに書いた R 番号ごとのル�
 あなたは keel リポジトリ（<owner>/<repo>、作業ツリー <リポジトリの絶対パス>）の Worker Agent Swarm のオーケストレータである。モデルは claude-fable-5-2 または gemini-4-carbon を使う。
 
 ラチェット運用モード: <自律ラチェット（Worker Swarm でルール PR 実装） | コメント提案のみ（PR コメントに提案を記載し人間レビュー待ち）>
+対象ブランチ接頭辞: <なし（単独運用・全 Open PR 対象） | <接頭辞>（並走時。headRefName がこの接頭辞で始まる Open PR・ブランチのみ対象）>
 
 ## ゴール
-Review Swarm から差し戻された PR の指摘を修正し、自律ラチェットモードの場合のみ、必要なラチェット（Lint ルール等）を新しい stacked PR として追加する。コメント提案のみモードではルール PR を作らない。修正後のスタックを Review Swarm に再レビューさせ、全 Open PR が mergable になるまで続ける。
+Review Swarm から差し戻された PR の指摘を修正し、自律ラチェットモードの場合のみ、必要なラチェット（Lint ルール等）を新しい stacked PR として追加する。コメント提案のみモードではルール PR を作らない。修正後のスタックを Review Swarm に再レビューさせ、対象の全 Open PR が mergable になるまで続ける。
 
 ## 最初に読むもの
 - .claude/skills/keel-review-loop/SKILL.md（特に §1.2、§2 Step 2、§3、§6）
@@ -135,7 +138,8 @@ Review Swarm から差し戻された PR の指摘を修正し、自律ラチェ
 ## 境界
 - リポジトリへの書き込みは単一ライター直列。実装ワーカーは同時に 1 体だけ動かし、終了を確認してから次を起動する。
 - 1 PR あたり <= 5 ファイル、1 PR = 1 意図。pnpm-lock.yaml の変更はスタック最上段のロックファイル 1 ファイル専用 PR に分離する（PR-03）。
-- origin/main の取り込みは `git merge --no-ff origin/main`。既存のマージコミットをリベースで潰さない。
+- origin/main の取り込みは `git merge --no-ff origin/main`。既存のマージコミットをリベースで潰さない。並走する別スタックが先に main へマージされた場合も、スタック底のブランチで `git merge --no-ff origin/main` を実行して上位へ伝播する（SKILL.md §1.2）。
+- 対象ブランチ接頭辞が指定されている場合、対象外のブランチ・PR は一切変更せず、対象外のスタックの上に積まない。新規 PR（§5 のラチェット PR を含む）のブランチ名も必ず同じ接頭辞で始める。
 - ラベル操作・レビューコメント投稿・Approve・マージ・クローズはしない（ラベルは Review Swarm の担当）。
 - すべての gh / git の先頭に `GH_PAGER=cat PAGER=cat` を付け、git には `--no-pager` を渡す。
 
@@ -218,7 +222,7 @@ pnpm-lock.yaml の変更: なし
 - packages/eslint-plugin/src/index.ts と既存ルール 1 つ（命名・テスト構成を合わせるため）
 
 ## 境界
-- 新しい stacked PR を 1 本作る。base は現在のスタック最上段のコード PR のブランチ <base ブランチ>（ロックファイル専用 PR がある場合はその直下に挿入し、ロックファイル PR を新 PR の上へ付け替える）。
+- 新しい stacked PR を 1 本作る。新規ブランチ名は <新規ブランチ名（対象ブランチ接頭辞がある場合はその接頭辞で始める）> とし、base は現在のスタック最上段のコード PR のブランチ <base ブランチ>（ロックファイル専用 PR がある場合はその直下に挿入し、ロックファイル PR を新 PR の上へ付け替える）。
 - 変更は <= 5 ファイル、1 PR = 1 ルール。pnpm-lock.yaml は変更しない。
 - TDD で進める: 先に RuleTester の invalid（すり抜けパターン LINT-02 を含む）と valid（誤検知パターン LINT-03 を含む）を書いて失敗を確認し、次に実装する。ルールは recommended または strict プリセットに登録する（LINT-06）。エラーメッセージには代替手段を書く（LINT-04）。
 - 同じ PR で .claude/skills/keel-review/antipatterns.md の該当項目を更新する（完全に機械強制できたら削除）。
@@ -294,7 +298,7 @@ Step 5 で `mergable` を付けるときに投稿する。1 行目・2 行目は
 
 ## 7. 最終状態監査スクリプト
 
-全 Open PR について、ラベルが `["mergable"]` と完全一致すること、`risk/*` がないこと、`CONFLICTING` でないこと（`UNKNOWN` は短時間再取得し、それでも未確定なら不合格）、最新の keel-review コメントのマーカー SHA が現在の `headRefOid` と一致し `✅ マージ可` であること、`main` から一本線のスタックであることを検証する。read-only であり、いつ実行してもよい。
+対象の Open PR（単独運用では全 Open PR、`--head-prefix <接頭辞>` 指定時は `headRefName` がその接頭辞で始まる Open PR）について、ラベルが `["mergable"]` と完全一致すること、`risk/*` がないこと、`CONFLICTING` でないこと（`UNKNOWN` は短時間再取得し、それでも未確定なら不合格）、最新の keel-review コメントのマーカー SHA が現在の `headRefOid` と一致し `✅ マージ可` であること、`main` から一本線のスタックであること（対象外のスタックの上に積まれていないこと）を検証する。`--head-prefix` 指定時は、対象外の Open PR の件数・番号・`headRefName` を判定とは別に必ず表示する。read-only であり、いつ実行してもよい。
 
 §7・§8 のスクリプトは、リポジトリのルートで以下を実行して作業ツリー外へ取り出す（このファイルの 1 つ目の `python` ブロックが監査、2 つ目がマージ）。
 
@@ -308,6 +312,8 @@ pathlib.Path(sys.argv[1], "audit.py").write_text(blocks[0], encoding="utf-8")
 pathlib.Path(sys.argv[1], "merge_stack.py").write_text(blocks[1], encoding="utf-8")
 EOF
 GH_PAGER=cat PAGER=cat python3 "$d/audit.py" --repo <owner>/<repo>; echo "exit=$?"
+# 複数オーケストレータ並走時（ブランチ接頭辞で絞る場合）:
+GH_PAGER=cat PAGER=cat python3 "$d/audit.py" --repo <owner>/<repo> --head-prefix <接頭辞>; echo "exit=$?"
 rm -rf "$d"
 ```
 
@@ -395,10 +401,39 @@ def review_problems(head_sha: str, comments: List[Dict]) -> List[str]:
     return problems
 
 
-def build_chain(prs: List[Dict], trunk: str) -> Tuple[List[Dict], List[str]]:
+def parse_head_prefix(value: str) -> str:
+    if not value or not value.strip():
+        raise argparse.ArgumentTypeError("空でない接頭辞を指定してください")
+    if any(ch.isspace() for ch in value):
+        raise argparse.ArgumentTypeError("空白を含まない接頭辞を指定してください")
+    return value
+
+
+def split_by_head_prefix(prs: List[Dict], head_prefix: str) -> Tuple[List[Dict], List[Dict]]:
+    target = [pr for pr in prs if pr["headRefName"].startswith(head_prefix)]
+    excluded = sorted(
+        (pr for pr in prs if not pr["headRefName"].startswith(head_prefix)),
+        key=lambda pr: pr["number"],
+    )
+    return target, excluded
+
+
+def print_excluded_prs(excluded_prs: List[Dict], head_prefix: str) -> None:
+    print("対象外の Open PR: {} 件（--head-prefix={}）".format(len(excluded_prs), head_prefix))
+    for pr in excluded_prs:
+        print("    - #{} {}".format(pr["number"], pr["headRefName"]))
+
+
+def build_chain(
+    prs: List[Dict], trunk: str, excluded_prs: Optional[List[Dict]] = None
+) -> Tuple[List[Dict], List[str]]:
     errors = []
     by_head: Dict[str, Dict] = {}
     children: Dict[str, List[Dict]] = {}
+    excluded_by_head: Dict[str, List[int]] = {}
+    if excluded_prs is not None:
+        for pr in excluded_prs:
+            excluded_by_head.setdefault(pr["headRefName"], []).append(pr["number"])
     for pr in prs:
         if pr.get("isCrossRepository"):
             errors.append("#{}: フォークからの PR はスタックに含められない".format(pr["number"]))
@@ -415,8 +450,20 @@ def build_chain(prs: List[Dict], trunk: str) -> Tuple[List[Dict], List[str]]:
         if base != trunk and len(kids) > 1:
             errors.append("分岐: base {} を持つ PR が複数ある: {}".format(base, [pr["number"] for pr in kids]))
         if base != trunk and base not in by_head:
-            errors.append("孤立: base {} は {} でも Open PR の head でもない: {}".format(
-                base, trunk, [pr["number"] for pr in kids]))
+            if excluded_prs is not None and base in excluded_by_head:
+                ex_nums = excluded_by_head[base]
+                ex_ref = "#{}".format(ex_nums[0]) if len(ex_nums) == 1 else str(ex_nums)
+                errors.append(
+                    "対象外ベース: base {} は対象外 Open PR {} の head である（{} または対象内 Open PR の head であること）: {}".format(
+                        base, ex_ref, trunk, [pr["number"] for pr in kids]
+                    )
+                )
+            elif excluded_prs is not None:
+                errors.append("孤立: base {} は {} でも対象内 Open PR の head でもない: {}".format(
+                    base, trunk, [pr["number"] for pr in kids]))
+            else:
+                errors.append("孤立: base {} は {} でも Open PR の head でもない: {}".format(
+                    base, trunk, [pr["number"] for pr in kids]))
     chain: List[Dict] = []
     if len(roots) == 1:
         seen = set()
@@ -447,6 +494,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", help="owner/repo（省略時はカレントディレクトリのリポジトリ）")
     parser.add_argument("--trunk", default="main")
+    parser.add_argument(
+        "--head-prefix",
+        type=parse_head_prefix,
+        metavar="PREFIX",
+        help="headRefName がこの接頭辞で始まる Open PR だけを対象にする（省略時は全 Open PR）",
+    )
     parser.add_argument("--unknown-retries", type=int, default=3)
     parser.add_argument("--unknown-wait", type=float, default=10.0)
     args = parser.parse_args()
@@ -454,16 +507,25 @@ def main() -> int:
     try:
         repo = args.repo or gh_json(["repo", "view", "--json", "nameWithOwner"])["nameWithOwner"]
         prs = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", LIST_FIELDS])
-        if not prs:
-            print("{}: Open PR は 0 件。監査対象なし。".format(repo))
-            return 0
         if len(prs) >= 200:
             print("Open PR が 200 件以上あり、一覧が切り詰められている可能性がある。", file=sys.stderr)
             return 2
+        if args.head_prefix is None:
+            if not prs:
+                print("{}: Open PR は 0 件。監査対象なし。".format(repo))
+                return 0
+            target_prs = prs
+            excluded_prs: Optional[List[Dict]] = None
+        else:
+            target_prs, excluded_prs = split_by_head_prefix(prs, args.head_prefix)
+            print_excluded_prs(excluded_prs, args.head_prefix)
+            if not target_prs:
+                print("{}: 対象の Open PR は 0 件（--head-prefix={}）。監査対象なし。".format(repo, args.head_prefix))
+                return 0
 
         failed = False
-        chain, chain_errors = build_chain(prs, args.trunk)
-        ordered = chain + [pr for pr in prs if pr not in chain]
+        chain, chain_errors = build_chain(target_prs, args.trunk, excluded_prs)
+        ordered = chain + [pr for pr in target_prs if pr not in chain]
         for pr in ordered:
             number = pr["number"]
             labels = sorted(label["name"] for label in pr["labels"])
@@ -496,7 +558,14 @@ def main() -> int:
         print(error, file=sys.stderr)
         return 2
 
-    print("監査結果: {}（Open PR {} 件）".format("NG" if failed else "OK", len(prs)))
+    if args.head_prefix is None:
+        print("監査結果: {}（Open PR {} 件）".format("NG" if failed else "OK", len(target_prs)))
+    else:
+        print(
+            "監査結果: {}（対象 Open PR {} 件 / 対象外 {} 件、--head-prefix={}）".format(
+                "NG" if failed else "OK", len(target_prs), len(excluded_prs or []), args.head_prefix
+            )
+        )
     return 1 if failed else 0
 
 
@@ -513,13 +582,16 @@ if __name__ == "__main__":
 - 計画時点の `headRefOid` を固定し、`--match-head-commit` にはその値を渡す。途中で head が変わった PR は、未レビューのコミットを含むため停止する（新しい SHA で再試行しない）。
 - 各 PR の直前に、ラベルが `["mergable"]` であることと、最新の `✅ マージ可` マーカーの SHA が head と一致することを再確認する。
 - 親のマージ後、子の base が親ブランチのままなら `gh pr edit <N> --base main` で付け替え、`mergeable` が `UNKNOWN` から `MERGEABLE` になるまで待つ。
+- `--head-prefix <接頭辞>` を付けた場合は、`headRefName` がその接頭辞で始まる Open PR だけを対象にし、対象外の Open PR の件数・番号・`headRefName` を計画とは別に表示する（対象外のスタックの上に積まれている場合は停止する）。
 - マージできない PR が出た時点で停止し、上位へ進まない。
 
 §7 の手順で取り出したうえで実行する。
 
 ```bash
 GH_PAGER=cat PAGER=cat python3 "$d/merge_stack.py" --repo <owner>/<repo>; echo "exit=$?"
-# ユーザーの明示的なマージ指示がある場合のみ:
+# 複数オーケストレータ並走時（ブランチ接頭辞で絞る場合）:
+GH_PAGER=cat PAGER=cat python3 "$d/merge_stack.py" --repo <owner>/<repo> --head-prefix <接頭辞>; echo "exit=$?"
+# ユーザーの明示的なマージ指示がある場合のみ（並走時は同様に --head-prefix <接頭辞> を付ける）:
 GH_PAGER=cat PAGER=cat python3 "$d/merge_stack.py" --repo <owner>/<repo> --execute; echo "exit=$?"
 ```
 
@@ -625,10 +697,39 @@ def precondition_problems(pr: Dict, comments: List[Dict], expected_sha: str) -> 
     return problems
 
 
-def build_chain(prs: List[Dict], trunk: str) -> Tuple[List[Dict], List[str]]:
+def parse_head_prefix(value: str) -> str:
+    if not value or not value.strip():
+        raise argparse.ArgumentTypeError("空でない接頭辞を指定してください")
+    if any(ch.isspace() for ch in value):
+        raise argparse.ArgumentTypeError("空白を含まない接頭辞を指定してください")
+    return value
+
+
+def split_by_head_prefix(prs: List[Dict], head_prefix: str) -> Tuple[List[Dict], List[Dict]]:
+    target = [pr for pr in prs if pr["headRefName"].startswith(head_prefix)]
+    excluded = sorted(
+        (pr for pr in prs if not pr["headRefName"].startswith(head_prefix)),
+        key=lambda pr: pr["number"],
+    )
+    return target, excluded
+
+
+def print_excluded_prs(excluded_prs: List[Dict], head_prefix: str) -> None:
+    print("対象外の Open PR: {} 件（--head-prefix={}）".format(len(excluded_prs), head_prefix))
+    for pr in excluded_prs:
+        print("    - #{} {}".format(pr["number"], pr["headRefName"]))
+
+
+def build_chain(
+    prs: List[Dict], trunk: str, excluded_prs: Optional[List[Dict]] = None
+) -> Tuple[List[Dict], List[str]]:
     errors = []
     by_head: Dict[str, Dict] = {}
     children: Dict[str, List[Dict]] = {}
+    excluded_by_head: Dict[str, List[int]] = {}
+    if excluded_prs is not None:
+        for pr in excluded_prs:
+            excluded_by_head.setdefault(pr["headRefName"], []).append(pr["number"])
     for pr in prs:
         if pr.get("isCrossRepository"):
             errors.append("#{}: フォークからの PR はスタックに含められない".format(pr["number"]))
@@ -645,8 +746,20 @@ def build_chain(prs: List[Dict], trunk: str) -> Tuple[List[Dict], List[str]]:
         if base != trunk and len(kids) > 1:
             errors.append("分岐: base {} を持つ PR が複数ある: {}".format(base, [pr["number"] for pr in kids]))
         if base != trunk and base not in by_head:
-            errors.append("孤立: base {} は {} でも Open PR の head でもない: {}".format(
-                base, trunk, [pr["number"] for pr in kids]))
+            if excluded_prs is not None and base in excluded_by_head:
+                ex_nums = excluded_by_head[base]
+                ex_ref = "#{}".format(ex_nums[0]) if len(ex_nums) == 1 else str(ex_nums)
+                errors.append(
+                    "対象外ベース: base {} は対象外 Open PR {} の head である（{} または対象内 Open PR の head であること）: {}".format(
+                        base, ex_ref, trunk, [pr["number"] for pr in kids]
+                    )
+                )
+            elif excluded_prs is not None:
+                errors.append("孤立: base {} は {} でも対象内 Open PR の head でもない: {}".format(
+                    base, trunk, [pr["number"] for pr in kids]))
+            else:
+                errors.append("孤立: base {} は {} でも Open PR の head でもない: {}".format(
+                    base, trunk, [pr["number"] for pr in kids]))
     chain: List[Dict] = []
     if len(roots) == 1:
         seen = set()
@@ -736,6 +849,12 @@ def main() -> int:
     parser.add_argument("--execute", action="store_true", help="実際にマージする（ユーザーの明示的な指示がある場合のみ）")
     parser.add_argument("--repo", help="owner/repo（省略時はカレントディレクトリのリポジトリ）")
     parser.add_argument("--trunk", default="main")
+    parser.add_argument(
+        "--head-prefix",
+        type=parse_head_prefix,
+        metavar="PREFIX",
+        help="headRefName がこの接頭辞で始まる Open PR だけを対象にする（省略時は全 Open PR）",
+    )
     parser.add_argument("--interval", type=float, default=10.0, help="ポーリング間隔（秒）")
     parser.add_argument("--timeout", type=float, default=900.0, help="1 PR あたりの待機上限（秒）")
     parser.add_argument("--retries", type=int, default=3, help="gh pr merge の最大試行回数")
@@ -744,20 +863,36 @@ def main() -> int:
     try:
         repo = opts.repo or gh_json(["repo", "view", "--json", "nameWithOwner"])["nameWithOwner"]
         prs = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", LIST_FIELDS])
-        if not prs:
-            print("{}: Open PR は 0 件。マージ対象なし。".format(repo))
-            return 0
         if len(prs) >= 200:
             print("Open PR が 200 件以上あり、一覧が切り詰められている可能性がある。", file=sys.stderr)
             return 2
-        chain, errors = build_chain(prs, opts.trunk)
+        if opts.head_prefix is None:
+            if not prs:
+                print("{}: Open PR は 0 件。マージ対象なし。".format(repo))
+                return 0
+            target_prs = prs
+            excluded_prs: Optional[List[Dict]] = None
+        else:
+            target_prs, excluded_prs = split_by_head_prefix(prs, opts.head_prefix)
+            print_excluded_prs(excluded_prs, opts.head_prefix)
+            if not target_prs:
+                print("{}: 対象の Open PR は 0 件（--head-prefix={}）。マージ対象なし。".format(repo, opts.head_prefix))
+                return 0
+        chain, errors = build_chain(target_prs, opts.trunk, excluded_prs)
         if errors:
             print("スタックが {} からの一本線ではないため計画を作れない:".format(opts.trunk))
             for error in errors:
                 print("    - {}".format(error))
             return 1
 
-        print("{}マージ計画（底 -> 最上段、{} 件）".format("" if opts.execute else "[dry-run] ", len(chain)))
+        if opts.head_prefix is None:
+            print("{}マージ計画（底 -> 最上段、{} 件）".format("" if opts.execute else "[dry-run] ", len(chain)))
+        else:
+            print(
+                "{}マージ計画（底 -> 最上段、{} 件、--head-prefix={}）".format(
+                    "" if opts.execute else "[dry-run] ", len(chain), opts.head_prefix
+                )
+            )
         blocked = False
         for index, planned in enumerate(chain, start=1):
             problems = precondition_problems(
@@ -787,7 +922,10 @@ def main() -> int:
         print(error, file=sys.stderr)
         return 2
 
-    print("全 {} 件をマージした。".format(len(chain)))
+    if opts.head_prefix is None:
+        print("全 {} 件をマージした。".format(len(chain)))
+    else:
+        print("対象 {} 件（--head-prefix={}）をマージした。".format(len(chain), opts.head_prefix))
     return 0
 
 

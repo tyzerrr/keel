@@ -29,7 +29,7 @@ description: >-
 
 - **ラベル** — レビュー中の PR には `risk/low` / `risk/mid` / `risk/high` のいずれか 1 つ、マージ可能と判定した PR には `mergable` のみを付ける。綴りは **`mergable` で固定** であり、`mergeable` というラベルは作らない（GitHub API の `mergeable` フィールド値 `MERGEABLE` / `CONFLICTING` / `UNKNOWN` とは別物）。
 - **マーカー** — レビューコメントの 1 行目は必ず `<!-- keel-review sha=<40文字headRefOid> -->` とする。7 桁の短縮 SHA は使わない。終了判定は「最新マーカーの SHA == 現在の `headRefOid`」で行う。
-- **スタック** — Open PR は `main` から 1 本の線で連なる（`baseRefName` が 1 つ下の PR の `headRefName`）。分岐したスタックはこのスキルの対象外であり、先に一本化する。
+- **スタック** — 対象の Open PR は `main` から 1 本の線で連なる（`baseRefName` が 1 つ下の PR の `headRefName`）。単独運用ではリポジトリの全 Open PR を対象とする。複数のオーケストレータが並走する場合は、オーケストレータごとに重ならないブランチ接頭辞（例: `improve/`・`qa/`）をループ開始時に決め、`headRefName` がその接頭辞で始まる Open PR だけを対象とする（「一本線」は接頭辞ごとに `main` から成り立てばよく、対象外のスタックの上に積むことはできない）。同じ対象範囲の中で分岐したスタックはこのスキルの対象外であり、先に一本化する。
 - **ページャ** — 全 Agent はすべての `gh` / `git` 呼び出しの先頭に `GH_PAGER=cat PAGER=cat` を付け、`git` には `--no-pager` を渡す。ページャ待ちで Agent が停止するのを防ぐためである。
 - **ラチェット運用モード** — ループを起動する呼び出し元（人間またはオーケストレータ）が、§3.1 の **自律ラチェットモード** と **人間レビュー提案モード** のどちらで回すかを必ず指定する。未指定のまま起動しない。
 
@@ -73,7 +73,7 @@ description: >-
 
 ## 2. 自律収束ループ（5 ステップ）
 
-Step 2 → Step 3 → Step 4（または Step 5）を、§4 の終了条件を満たすまで繰り返す。各ラウンドの開始時に、オーケストレータは全 Open PR の `headRefOid` を取得し直す。
+Step 2 → Step 3 → Step 4（または Step 5）を、§4 の終了条件を満たすまで繰り返す。各ラウンドの開始時に、オーケストレータは対象の全 Open PR の `headRefOid` を取得し直す。
 
 ### Step 1 — 準備
 
@@ -85,7 +85,8 @@ GH_PAGER=cat PAGER=cat gh label create risk/high --color d73a4a --description "M
 GH_PAGER=cat PAGER=cat gh pr list --state open --limit 200 --json number,title,baseRefName,headRefName,headRefOid,labels,mergeable
 ```
 
-- `baseRefName` ← `headRefName` の連鎖を `main` から辿り、スタック順（底 → 最上段）の一覧を作る。base が `main` の PR がちょうど 1 件で、分岐・孤立・循環がないことを確認する（`swarm-templates.md` §7 の監査スクリプトの連鎖チェックがそのまま使える）。
+- 複数のオーケストレータが並走する場合は、ループ開始時にブランチ接頭辞を決め、`headRefName` がその接頭辞で始まる Open PR だけを対象とする（対象外の Open PR の番号と `headRefName` も把握しておく）。単独運用では接頭辞を指定せず全 Open PR を対象とする。
+- 対象 Open PR について `baseRefName` ← `headRefName` の連鎖を `main` から辿り、スタック順（底 → 最上段）の一覧を作る。対象内で base が `main` の PR がちょうど 1 件であり、対象外のスタックの上に積まれた PR・分岐・孤立・循環がないことを確認する（`swarm-templates.md` §7 の監査スクリプトに、並走時は `--head-prefix <接頭辞>` を渡すことでそのまま検査できる）。
 - 一本線になっていない場合は、ループを始める前に人間へ報告する。
 
 ### Step 2 — 対応（Worker Swarm）
@@ -191,12 +192,12 @@ Review Swarm は、差し戻しコメント（`review-template.md`）と `✅ �
 
 ## 4. 終了条件とプログラム監査
 
-以下をすべて満たしたときにループを終了する。目視ではなく `swarm-templates.md` §7 の監査スクリプトで判定し、終了コード 0 を確認する。
+以下をすべて満たしたときにループを終了する。目視ではなく `swarm-templates.md` §7 の監査スクリプト（並走時は `--head-prefix <接頭辞>` 付き、単独運用は指定なし）で判定し、終了コード 0 を確認する。並走時は対象外の Open PR の件数・番号・`headRefName` が判定とは別に表示されることも確認する。
 
-- 全 Open PR のラベルが `["mergable"]` と完全一致する（`risk/*` は 0 件）。
-- `mergeable == "CONFLICTING"` の PR が 0 件（`UNKNOWN` は未確定として扱い、時間をおいて再監査する）。
-- 全 PR に、現在の `headRefOid` と完全一致するマーカーを持つ `✅ マージ可` コメントがあり、それがその PR の最新の keel-review コメントである。
-- Open PR が `main` から一本線のスタックを成している。
+- 対象の全 Open PR のラベルが `["mergable"]` と完全一致する（`risk/*` は 0 件）。
+- 対象内に `mergeable == "CONFLICTING"` の PR が 0 件（`UNKNOWN` は未確定として扱い、時間をおいて再監査する）。
+- 対象の全 PR に、現在の `headRefOid` と完全一致するマーカーを持つ `✅ マージ可` コメントがあり、それがその PR の最新の keel-review コメントである。
+- 対象の Open PR が `main` から一本線のスタックを成している（対象外のスタックの上に積まれていない）。
 - スタック最上段の隔離 worktree で以下がすべて成功している。
 
   ```bash
@@ -208,7 +209,7 @@ Review Swarm は、差し戻しコメント（`review-template.md`）と `✅ �
 
 ## 5. ボトムアップ・スタックマージ手順
 
-**ユーザーから明示的なマージ指示があった場合のみ** 実行する。§4 の監査が通っていることが前提である。`swarm-templates.md` §8 のスクリプトを使い、まず引数なし（dry-run）で計画を確認してから `--execute` を付ける。
+**ユーザーから明示的なマージ指示があった場合のみ** 実行する。§4 の監査が通っていることが前提である。`swarm-templates.md` §8 のスクリプトを使い（並走時は §4 と同じ `--head-prefix <接頭辞>` を付け、単独運用では付けない）、まず `--execute` なし（dry-run）で計画と対象外 Open PR を確認してから `--execute` を付ける。
 
 スタックの底から 1 PR ずつ、以下を順に行う。
 
@@ -223,7 +224,7 @@ GH_PAGER=cat PAGER=cat gh pr merge <PR番号> --merge --match-head-commit <headR
 
 マージコミット方式を使うのは、各 PR のコミット SHA をそのまま `main` に残すためである。squash すると上位 PR から見た親コミットが `main` に存在しなくなり、付け替えのたびにコンフリクトが起きる。
 
-1 件でもマージできない PR があればその時点で停止し、上位 PR へ進まない。
+1 件でもマージできない PR があればその時点で停止し、上位 PR へ進まない。複数のオーケストレータが並走しており、一方のスタックが先に `main` へマージされた場合は、もう一方の Worker Swarm がスタック底のブランチで `git merge --no-ff origin/main` を実行し、§1.2 の手順で上位へ伝播する。
 
 ## 6. 運用上の禁止事項と安全弁
 
@@ -233,6 +234,6 @@ GH_PAGER=cat PAGER=cat gh pr merge <PR番号> --merge --match-head-commit <headR
   - 認証・権限エラー（`gh auth`、push 拒否、ブランチ保護）。
   - モデルのレート制限・コンテキスト上限で作業を継続できない。
 - **レビューを使い回さない**。新しい SHA のレビューや再チェックは、必ず新しい委譲として起動する。`t3_thread_send` で過去のレビュースレッドに追加依頼して再利用しない。前回の文脈に引きずられて、新しい差分を見落とすためである。
-- **Review Swarm は作業ツリーに書き込まない**。Worker Swarm は 2 つ以上のライターを同時に動かさない。
+- **Review Swarm は作業ツリーに書き込まない**。Worker Swarm は同じスタックに対して 2 つ以上のライターを同時に動かさない。複数のオーケストレータが並走する場合は、別々の worktree と重ならないブランチ接頭辞を使い、互いのスタックの上に積まず、対象外の PR・ブランチには一切書き込まない。
 - **`mergable` 以外のゴールを作らない**。ラベル付けはこのループの判定結果の表明であり、Approve・マージ・クローズはユーザーの明示的な指示があるときだけ行う。
 - **ページャで止めない**。すべての `gh` / `git` に `GH_PAGER=cat PAGER=cat` を付け、`git` には `--no-pager` を渡す。
