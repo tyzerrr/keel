@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useRef } from 'react';
+import { type ReactElement, useEffect, useEffectEvent, useId, useRef } from 'react';
 import type { ModalProps } from './modal.type.ts';
 
 const FOCUSABLE_SELECTOR =
@@ -46,7 +46,7 @@ export const Modal = <T extends string>({
   title,
   onClose,
   children,
-}: ModalProps<T>) => {
+}: ModalProps<T>): ReactElement | null => {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const handleClose = useEffectEvent(() => {

@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react';
 import type { ButtonProps } from './button.type.ts';
 
 export const Button = <T extends string>({
@@ -9,7 +10,7 @@ export const Button = <T extends string>({
   type = 'button',
   children,
   ...rest
-}: ButtonProps<T>) => (
+}: ButtonProps<T>): ReactElement => (
   <button
     {...rest}
     type={type}

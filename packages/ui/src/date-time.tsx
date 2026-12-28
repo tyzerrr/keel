@@ -1,4 +1,5 @@
 import { err, ok, type Result } from 'neverthrow';
+import type { ReactElement } from 'react';
 import {
   IsoDateTimeErrorMessageSchema,
   IsoDateTimeSchema,
@@ -53,7 +54,7 @@ export const DateTime = <T extends string>({
   value,
   format = 'datetime',
   fallback = '-',
-}: DateTimeProps<T>) => {
+}: DateTimeProps<T>): ReactElement => {
   if (value === null || value === undefined) {
     return <span data-testid={testId}>{fallback}</span>;
   }

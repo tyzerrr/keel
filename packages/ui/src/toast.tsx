@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
 } from 'react';
 import {
@@ -42,7 +43,7 @@ const ToastStateContext = createContext<readonly ToastItem[]>([]);
 const withoutToast = (toasts: readonly ToastItem[], id: ToastId): readonly ToastItem[] =>
   toasts.some((item) => item.id === id) ? toasts.filter((item) => item.id !== id) : toasts;
 
-export const ToastProvider = ({ children }: ToastProviderProps) => {
+export const ToastProvider = ({ children }: ToastProviderProps): ReactElement => {
   const [toasts, setToasts] = useState<readonly ToastItem[]>([]);
   const nextCounterRef = useRef(1);
   const timersRef = useRef<Map<ToastId, ReturnType<typeof setTimeout>>>(new Map());
