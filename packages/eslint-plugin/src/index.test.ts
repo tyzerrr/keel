@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(35);
-    expect(strictKeys.size).toBe(48);
+    expect(recommendedKeys.size).toBe(36);
+    expect(strictKeys.size).toBe(49);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(83);
+    expect(severities).toHaveLength(85);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -362,6 +362,12 @@ describe('@keel/eslint-plugin', () => {
       'require-transaction-for-multi-write',
       '/repo/apps/api/src/usecase/interactors/invoice-interactor.ts',
       'export const run = (container, ctx, input) => container.invoiceRepo.insert(ctx, input).andThen(() => container.itemRepo.insert(ctx, input));',
+    ],
+    [
+      'recommended',
+      'no-cloned-tx-context',
+      '/repo/apps/api/src/usecase/interactors/invoice-interactor.ts',
+      'export const run = (container, ctx, input) => container.db.readWriteTransaction(ctx, (txCtx) => container.invoiceRepo.insert({ ...txCtx }, input));',
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });

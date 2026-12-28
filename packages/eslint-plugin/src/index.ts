@@ -5,6 +5,7 @@ import { noAmbientInputsRule } from './rules/no-ambient-inputs.ts';
 import { noAmbiguousHttpErrorAssertionRule } from './rules/no-ambiguous-http-error-assertion.ts';
 import { noApiCallOutsideQueryRule } from './rules/no-api-call-outside-query.ts';
 import { noBooleanPositionalParamsRule } from './rules/no-boolean-positional-params.ts';
+import { noClonedTxContextRule } from './rules/no-cloned-tx-context.ts';
 import { noCommentsRule } from './rules/no-comments.ts';
 import { noDefaultExportRule } from './rules/no-default-export.ts';
 import { noExportAllRule } from './rules/no-export-all.ts';
@@ -98,6 +99,7 @@ export const rules = {
   'no-handwritten-ddl-in-tests': noHandwrittenDdlInTestsRule,
   'require-idempotency-key': requireIdempotencyKeyRule,
   'require-transaction-for-multi-write': requireTransactionForMultiWriteRule,
+  'no-cloned-tx-context': noClonedTxContextRule,
 };
 
 const basePlugin = {
@@ -144,6 +146,7 @@ const recommendedRules = {
   '@keel/no-handwritten-ddl-in-tests': 'error',
   '@keel/require-idempotency-key': 'error',
   '@keel/require-transaction-for-multi-write': 'error',
+  '@keel/no-cloned-tx-context': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
