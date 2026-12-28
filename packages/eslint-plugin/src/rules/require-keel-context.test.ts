@@ -1,19 +1,8 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { requireKeelContextRule } from './require-keel-context.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const filename = '/repo/apps/api/src/adapter/presentation/invoice/routes.ts';
 
@@ -22,6 +11,21 @@ const imports =
 
 ruleTester.run('require-keel-context', requireKeelContextRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'app.openapi',
+      args: 'listRoute, (c) => newKeelContext(c).json([])',
+      prelude: imports,
+      use: (call) => `${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'Note.openapi',
+      args: "'Note', { description: 'note' }",
+      use: (call) => `${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+    }),
     {
       name: 'c を newKeelContext(c) に渡すだけのハンドラは許可される',
       filename,
@@ -98,12 +102,60 @@ ruleTester.run('require-keel-context', requireKeelContextRule, {
       code: 'app.openapi(listRoute, (c) => c.json([]));',
     },
     {
-      name: 'tsx ファイルは対象外',
-      filename: '/repo/apps/api/src/adapter/presentation/view.tsx',
+      name: '宣言ファイルは対象外',
+      filename: '/repo/apps/api/src/adapter/presentation/view.d.ts',
       code: 'app.openapi(listRoute, (c) => c.json([]));',
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'app.openapi',
+      args: 'listRoute, (c) => c.json([])',
+      prelude: imports,
+      use: (call) => `${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noDirectContextAccess', data: { name: 'c' } }],
+    }),
+    ...newBypassCases({
+      target: 'app.openapi',
+      args: 'listRoute, (c) => c.json([])',
+      prelude: imports,
+      use: (call) => `${call};`,
+      filename,
+      covers: ['invocation'],
+      except: ['optionalCall'],
+      errors: [{ messageId: 'requireInlineHandler' }],
+    }),
+    ...newBypassCases({
+      target: '((c) => c.json([]))',
+      prelude: imports,
+      use: (x) => `app.openapi(listRoute, ${x});`,
+      filename,
+      covers: ['wrapper'],
+      errors: [{ messageId: 'noDirectContextAccess' }],
+    }),
+    ...newBypassCases({
+      target: 'c',
+      prelude: imports,
+      use: (x) => `app.openapi(listRoute, (c) => ${x}.json([]));`,
+      filename,
+      covers: ['wrapper'],
+      errors: [{ messageId: 'requireNewKeelContext' }],
+    }),
+    ...[
+      'routes.tsx',
+      'routes.js',
+      'routes.jsx',
+      'routes.mjs',
+      'a.type.impl.ts',
+      'a.test.util.ts',
+    ].map((name) => ({
+      name: `${name} は実装ファイルなのでエラーになる`,
+      filename: `/repo/apps/api/src/routes/${name}`,
+      code: 'app.openapi(listRoute, (c) => c.json([]));',
+      errors: [{ messageId: 'noDirectContextAccess' as const }],
+    })),
     {
       name: 'c.json の直接呼び出しはエラーになる',
       filename,

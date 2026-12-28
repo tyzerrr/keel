@@ -1,12 +1,10 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { readImportedName, readMemberPropertyName, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-
-const API_SRC_PATTERN = /(?:^|\/)apps\/api\/src\//;
-
-const API_SOURCE_FILE_PATTERN = /\.(?:ts|mts|cts)$/;
-
-const EXCLUDED_FILE_PATTERN = /\.(?:test|spec|type)\.[^/]+$/;
+import { unwrapExpression } from '../expression.ts';
+import { isApiProductionFile } from '../file-target.ts';
+import { readInvocation } from '../invocation.ts';
+import { traceOrigins } from '../origin.ts';
 
 const OPENAPI_METHOD = 'openapi';
 
@@ -14,70 +12,22 @@ const KEEL_HTTP_MODULE = '@keel/runtime/http';
 
 const NEW_KEEL_CONTEXT = 'newKeelContext';
 
-const isTargetFile = (filename: string): boolean => {
-  const normalized = normalizeFilename(filename);
-  return (
-    API_SRC_PATTERN.test(normalized) &&
-    API_SOURCE_FILE_PATTERN.test(normalized) &&
-    !EXCLUDED_FILE_PATTERN.test(normalized)
-  );
-};
+const isOpenApiMethod = (node: TSESTree.Node, sourceCode: TSESLint.SourceCode): boolean =>
+  traceOrigins(node, sourceCode).some(({ path }) => path.at(-1) === OPENAPI_METHOD);
 
-const INDIRECT_CALL_METHODS: ReadonlySet<string> = new Set(['call', 'apply', 'bind']);
-
-const unwrapExpression = (node: TSESTree.Node | undefined): TSESTree.Node | undefined => {
-  if (!node) {
-    return undefined;
+const isRouteRegistrationArguments = (call: TSESTree.CallExpression): boolean => {
+  const [firstArg, secondArg] = call.arguments;
+  if (firstArg?.type === AST_NODE_TYPES.SpreadElement) {
+    return true;
   }
   if (
-    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.type === AST_NODE_TYPES.TSAsExpression ||
-    node.type === AST_NODE_TYPES.TSNonNullExpression ||
-    node.type === AST_NODE_TYPES.TSTypeAssertion ||
-    node.type === AST_NODE_TYPES.TSInstantiationExpression ||
-    node.type === AST_NODE_TYPES.ChainExpression
+    firstArg === undefined ||
+    secondArg === undefined ||
+    readStaticString(unwrapExpression(firstArg)) !== null
   ) {
-    return unwrapExpression(node.expression);
-  }
-  return node;
-};
-
-const isOpenApiMember = (node: TSESTree.Node | undefined): boolean => {
-  const target = unwrapExpression(node);
-  return (
-    target?.type === AST_NODE_TYPES.MemberExpression &&
-    readMemberPropertyName(target) === OPENAPI_METHOD
-  );
-};
-
-const isOpenApiIndirectCall = (call: TSESTree.CallExpression): boolean => {
-  const callee = unwrapExpression(call.callee);
-  if (callee?.type !== AST_NODE_TYPES.MemberExpression) {
     return false;
   }
-  const method = readMemberPropertyName(callee);
-  return method !== null && INDIRECT_CALL_METHODS.has(method) && isOpenApiMember(callee.object);
-};
-
-const isOpenApiRouteRegistration = (call: TSESTree.CallExpression): boolean => {
-  if (!isOpenApiMember(call.callee)) {
-    return false;
-  }
-  const firstArg = call.arguments[0];
-  if (!firstArg) {
-    return false;
-  }
-  if (firstArg.type === AST_NODE_TYPES.SpreadElement) {
-    return true;
-  }
-  if (call.arguments.length < 2 || readStaticString(unwrapExpression(firstArg)) !== null) {
-    return false;
-  }
-  const secondArg = call.arguments[1];
-  if (secondArg?.type === AST_NODE_TYPES.SpreadElement) {
-    return true;
-  }
-  return unwrapExpression(secondArg)?.type !== AST_NODE_TYPES.ObjectExpression;
+  return unwrapExpression(secondArg).type !== AST_NODE_TYPES.ObjectExpression;
 };
 
 const readInlineFunction = (
@@ -95,11 +45,6 @@ const readInlineFunction = (
 
 const unwrapDefaultParameter = (parameter: TSESTree.Parameter): TSESTree.Node =>
   parameter.type === AST_NODE_TYPES.AssignmentPattern ? parameter.left : parameter;
-
-const readImportedName = (specifier: TSESTree.ImportSpecifier): string =>
-  specifier.imported.type === AST_NODE_TYPES.Identifier
-    ? specifier.imported.name
-    : specifier.imported.value;
 
 const findDefinitionNode = (
   identifier: TSESTree.Identifier,
@@ -183,7 +128,7 @@ export const requireKeelContextRule = createRule({
     },
   },
   create(context) {
-    if (!isTargetFile(context.filename)) {
+    if (!isApiProductionFile(context.filename)) {
       return {};
     }
 
@@ -295,11 +240,15 @@ export const requireKeelContextRule = createRule({
 
     return {
       CallExpression(node) {
-        if (isOpenApiIndirectCall(node)) {
+        const { kind, callee } = readInvocation(node);
+        if (kind === 'bound' || !isOpenApiMethod(callee, context.sourceCode)) {
+          return;
+        }
+        if (kind !== 'direct') {
           context.report({ node, messageId: 'requireInlineHandler' });
           return;
         }
-        if (!isOpenApiRouteRegistration(node)) {
+        if (!isRouteRegistrationArguments(node)) {
           return;
         }
         const firstArg = node.arguments[0];
