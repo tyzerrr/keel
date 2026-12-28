@@ -249,4 +249,5 @@ export const newBypassCases = <MessageIds extends string>({
   ...subject
 }: Parameters<typeof newBypassSnippets>[0] & {
   readonly errors: InvalidTestCase<MessageIds, []>['errors'];
-}) => newBypassSnippets(subject).map((snippet) => ({ ...snippet, errors }));
+}): readonly Pick<InvalidTestCase<MessageIds, []>, 'name' | 'filename' | 'code' | 'errors'>[] =>
+  newBypassSnippets(subject).map((snippet) => ({ ...snippet, errors }));
