@@ -5,8 +5,9 @@ import { z } from 'zod';
 import { parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthContext } from './auth-context.type.ts';
 import { newInternalError, newNotFoundError } from './errors.ts';
+import { parseRecordId } from './record-id.ts';
 import { createScopedReader, createScopedRepo } from './scoped-repo.ts';
-import { keelTable, parseRecordId } from './table.ts';
+import { keelTable } from './table.ts';
 import * as testingSubpath from './testing.ts';
 import type { RoTxContext, RwTxContext } from './tx-context.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
@@ -17,7 +18,7 @@ const ctx: AuthContext<'admin'> = {
   role: 'admin',
 };
 const clientsTable = keelTable('clients', {});
-const recordId = parseRecordId('11111111-1111-4111-8111-111111111111')._unsafeUnwrap();
+const recordId = parseRecordId('clients', '11111111-1111-4111-8111-111111111111')._unsafeUnwrap();
 
 const newFakeDatabase = () =>
   testingSubpath.createFakeKeelDatabase({ now: () => new Date('2026-01-01T00:00:00.000Z') });
