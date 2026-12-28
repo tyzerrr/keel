@@ -201,6 +201,7 @@ export {
   escapeLikePattern,
   keelBaseColumns,
   keelIdempotencyColumns,
+  keelIdempotencyTable,
   keelTable,
   parseRecordId,
   parseRecordVersion,

@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { is, SQL } from 'drizzle-orm';
+import { getTableColumns, is, SQL } from 'drizzle-orm';
 import {
   getTableConfig,
   index,
@@ -12,12 +12,21 @@ import {
   timestamp,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import type { z } from 'zod';
 import type { TenantId } from './auth-context.type.ts';
-import { keelBaseColumns, keelIdempotencyColumns, keelTable, tenantRef } from './table.ts';
+import {
+  keelBaseColumns,
+  keelIdempotencyColumns,
+  keelIdempotencyTable,
+  keelTable,
+  tenantRef,
+} from './table.ts';
 import type {
+  KeelIdempotencyTable,
+  KeelIdempotencyTableColumns,
   KeelTable,
+  KeelTableColumns,
   KeelTableDomainColumns,
   KeelTableExtraConfig,
   RecordId,
@@ -63,6 +72,24 @@ const renderCreateTable = (table: PgTable): string => {
   ].join(', ')});`;
 };
 
+const readIndexes = (table: PgTable) =>
+  getTableConfig(table).indexes.map(({ config }) => ({
+    name: config.name,
+    unique: config.unique,
+    columns: config.columns.map((column) => ('name' in column ? column.name : null)),
+    where: config.where === undefined ? null : renderSql(config.where),
+  }));
+
+const renderCreateIndexes = (table: PgTable): string =>
+  readIndexes(table)
+    .map(
+      (item) =>
+        `CREATE ${item.unique ? 'UNIQUE ' : ''}INDEX "${item.name}" ON "${getTableConfig(table).name}" (${item.columns
+          .map((name) => `"${name}"`)
+          .join(', ')})${item.where === null ? '' : ` WHERE ${item.where}`};`,
+    )
+    .join('\n');
+
 const clientsTable = keelTable('clients', { companyName: text('company_name').notNull() }, (t) => [
   index('clients_tenant_updated_idx').on(t.tenantId, t.updatedAt, t.companyName),
 ]);
@@ -76,6 +103,8 @@ const invoicesTable = keelTable(
   },
   (t) => [index('invoices_tenant_client_idx').on(t.tenantId, t.clientId)],
 );
+
+const idempotencyKeysTable = keelIdempotencyTable('idempotency_keys');
 
 describe('keelTable', () => {
   it('基本カラムと業務カラムを持ち、作成・更新日時には DB の既定値を付けない', () => {
@@ -335,6 +364,100 @@ describe('tenantRef', () => {
     const builder = tenantRef(clientsTable, 'client_id');
 
     expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_'>();
+  });
+});
+
+describe('keelIdempotencyTable', () => {
+  it('論理削除されていない行だけを対象に、テナント・スコープ・キーの一意インデックスを付ける', () => {
+    expect(readIndexes(idempotencyKeysTable)).toEqual([
+      {
+        name: 'idempotency_keys_active_unique_idx',
+        unique: true,
+        columns: ['tenant_id', 'idempotency_scope', 'idempotency_key'],
+        where: '"idempotency_keys"."deleted_at" is null',
+      },
+    ]);
+  });
+
+  it('基本カラムと冪等キーのカラムだけを持ち、KeelIdempotencyTable 制約を満たす', () => {
+    expect(Object.keys(getTableColumns(idempotencyKeysTable)).toSorted()).toEqual([
+      'createdAt',
+      'deletedAt',
+      'id',
+      'idempotencyKey',
+      'idempotencyScope',
+      'requestHash',
+      'responseBody',
+      'responseStatus',
+      'status',
+      'tenantId',
+      'updatedAt',
+      'version',
+    ]);
+    expectTypeOf(idempotencyKeysTable).toExtend<KeelIdempotencyTable>();
+    expectTypeOf<(typeof idempotencyKeysTable)['_']['name']>().toEqualTypeOf<'idempotency_keys'>();
+    expectTypeOf<keyof (typeof idempotencyKeysTable)['$inferSelect']>().toEqualTypeOf<
+      keyof KeelTableColumns | keyof KeelIdempotencyTableColumns
+    >();
+  });
+});
+
+describe('keelIdempotencyTable を適用した DB', () => {
+  const client = new PGlite();
+
+  beforeAll(async () => {
+    await client.exec(renderCreateTable(idempotencyKeysTable));
+    await client.exec(renderCreateIndexes(idempotencyKeysTable));
+  });
+
+  beforeEach(async () => {
+    await client.exec('TRUNCATE idempotency_keys');
+  });
+
+  afterAll(async () => {
+    await client.close();
+  });
+
+  const insertKey = (tenantId: string, scope: string, key: string, onConflict = '') =>
+    client.query(
+      `INSERT INTO idempotency_keys
+         (tenant_id, idempotency_scope, idempotency_key, request_hash, status, created_at, updated_at)
+       VALUES ($1, $2, $3, 'hash', 'in_progress', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')
+       ${onConflict}
+       RETURNING version`,
+      [tenantId, scope, key],
+    );
+
+  it('有効な行と同じテナント・スコープ・キーの INSERT を拒否する', async () => {
+    await insertKey('tenant-a', 'POST /clients', 'key-1');
+
+    await expect(insertKey('tenant-a', 'POST /clients', 'key-1')).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'idempotency_keys_active_unique_idx',
+    });
+  });
+
+  it('テナント・スコープ・キーのどれかが違えば別の行として受け付ける', async () => {
+    await insertKey('tenant-a', 'POST /clients', 'key-1');
+
+    expect((await insertKey('tenant-b', 'POST /clients', 'key-1')).rows).toEqual([{ version: 1 }]);
+    expect((await insertKey('tenant-a', 'POST /invoices', 'key-1')).rows).toEqual([{ version: 1 }]);
+    expect((await insertKey('tenant-a', 'POST /clients', 'key-2')).rows).toEqual([{ version: 1 }]);
+  });
+
+  it('論理削除した行と同じキーは取り直せる', async () => {
+    await insertKey('tenant-a', 'POST /clients', 'key-1');
+    await client.exec(`UPDATE idempotency_keys SET deleted_at = '2026-01-02T03:04:06Z'`);
+
+    expect((await insertKey('tenant-a', 'POST /clients', 'key-1')).rows).toEqual([{ version: 1 }]);
+  });
+
+  it('ストアが使う ON CONFLICT の対象として一意インデックスが選ばれる', async () => {
+    const onConflict = `ON CONFLICT (tenant_id, idempotency_scope, idempotency_key)
+      WHERE deleted_at IS NULL DO NOTHING`;
+    await insertKey('tenant-a', 'POST /clients', 'key-1', onConflict);
+
+    expect((await insertKey('tenant-a', 'POST /clients', 'key-1', onConflict)).rows).toEqual([]);
   });
 });
 
