@@ -1,6 +1,6 @@
-import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import { QaLocalPathSchema, type QaLocalPaths, QaLocalPathsSchema } from './qa-redact.type.ts';
@@ -290,23 +290,43 @@ describe('readQaLocalPaths', () => {
     { home: '//home/no-such-user', homes: ['/home/no-such-user'] },
     { home: '/home/./x/../no-such-user/', homes: ['/home/no-such-user'] },
   ])('ホームが $home のときは、正規化した $homes を伏せる対象にする', ({ home, homes }) => {
+    const project = createTempDir();
     vi.stubEnv('HOME', home);
 
-    expect(readQaLocalPaths('/abs/project')._unsafeUnwrap()).toEqual({
-      projects: ['/abs/project'],
-      homes,
-    });
+    expect(readQaLocalPaths(project)._unsafeUnwrap()).toEqual({ projects: [project], homes });
   });
 
-  it('存在しないディレクトリは実パスが無いので、解決前のパスだけを返す', () => {
+  it('存在しないパスはプロジェクトではないので、伏せる対象に含めない', () => {
     const missing = join(createTempDir(), 'missing');
 
-    expect(readQaLocalPaths(missing)._unsafeUnwrap().projects).toEqual([missing]);
+    expect(readQaLocalPaths(missing)._unsafeUnwrap().projects).toEqual([]);
+  });
+
+  it('ディレクトリではないパスも、伏せる対象に含めない', () => {
+    const file = join(createTempDir(), 'file.txt');
+    writeFileSync(file, '');
+
+    expect(readQaLocalPaths(file)._unsafeUnwrap().projects).toEqual([]);
+  });
+
+  it('存在しない --cwd を知らせる文では、ホームだけを伏せて、どのパスかを残す', () => {
+    const home = createTempDir();
+    vi.stubEnv('HOME', home);
+    const missing = join(home, 'work', 'missing');
+
+    expect(
+      redactLocalPaths(
+        `--cwd が存在しません: ${missing}`,
+        readQaLocalPaths(missing)._unsafeUnwrap(),
+      ),
+    ).toBe('--cwd が存在しません: ~/work/missing');
   });
 
   it('相対パスは絶対パスに直し、ルートそのものは伏せる対象に含めない', () => {
-    expect(readQaLocalPaths('missing-dir')._unsafeUnwrap().projects).toEqual([
-      resolve('missing-dir'),
+    const project = createTempDir();
+
+    expect(readQaLocalPaths(relative(process.cwd(), project))._unsafeUnwrap().projects).toEqual([
+      project,
     ]);
     expect(readQaLocalPaths('/')._unsafeUnwrap().projects).toEqual([]);
   });

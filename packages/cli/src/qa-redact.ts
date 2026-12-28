@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { normalize, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -40,6 +40,11 @@ const readRealPath = Result.fromThrowable(
   newInternalError,
 );
 
+const isDirectory = Result.fromThrowable(
+  (path: string): boolean => statSync(path).isDirectory(),
+  newInternalError,
+);
+
 const readHomeDirectory = Result.fromThrowable((): string => homedir(), newInternalError);
 
 const listResolvablePaths = (path: string): readonly QaLocalPath[] => {
@@ -54,9 +59,15 @@ const listResolvablePaths = (path: string): readonly QaLocalPath[] => {
   });
 };
 
+const listProjectPaths = (path: string): readonly QaLocalPath[] =>
+  isDirectory(path).match(
+    (directory) => (directory ? listResolvablePaths(path) : []),
+    () => [],
+  );
+
 export const readQaLocalPaths = (cwd: string): Result<QaLocalPaths, InternalError> =>
   readHomeDirectory().map((home) => ({
-    projects: listResolvablePaths(resolve(cwd)),
+    projects: listProjectPaths(resolve(cwd)),
     homes: listResolvablePaths(home),
   }));
 
