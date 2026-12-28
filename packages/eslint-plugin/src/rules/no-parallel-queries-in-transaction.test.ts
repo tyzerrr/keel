@@ -1,22 +1,42 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noParallelQueriesInTransactionRule } from './no-parallel-queries-in-transaction.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const INTERACTOR_FILE = '/repo/apps/api/src/usecase/interactors/client-interactor.ts';
+
+const parallelError: { readonly messageId: 'parallelQueriesInTransaction' } = {
+  messageId: 'parallelQueriesInTransaction',
+};
 
 ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransactionRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'Result.combine',
+      args: '[a, b]',
+      prelude: "import { Result } from 'neverthrow';",
+      use: (call) => `container.db.readWriteTransaction(ctx, () => { ${call}; });`,
+      filename: INTERACTOR_FILE,
+      covers: ['wrapper', 'branch', 'member', 'invocation'],
+    }),
+    ...newBypassSnippets({
+      target: 'container.queue.runAll',
+      args: 'ctx, () => Promise.all([a, b])',
+      use: (call) => `${call};`,
+      filename: INTERACTOR_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+    }),
+    {
+      name: '自分自身や互いを呼び続ける関数があっても停止し、トランザクション外なら許可される',
+      filename: INTERACTOR_FILE,
+      code: 'const ping = () => pong(); const pong = () => ping(); let run = ping; run = run(run); export const outer = (a, b) => { ping(); return Promise.all([a, b]); };',
+    },
+    {
+      name: '__qa 配下と宣言ファイルは対象外',
+      filename: '/repo/apps/api/src/usecase/services/__qa/seed.ts',
+      code: 'container.db.readWriteTransaction(ctx, () => Promise.all([a, b]));',
+    },
     {
       name: 'トランザクション内で .andThen による直列実行は許可される',
       filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
@@ -49,6 +69,61 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'ResultAsync.combine',
+      args: '[a, b]',
+      prelude: "import { ResultAsync } from 'neverthrow';",
+      use: (call) => `container.db.readWriteTransaction(ctx, async () => { ${call}; });`,
+      filename: INTERACTOR_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [parallelError],
+    }),
+    ...newBypassCases({
+      target: 'Promise.all',
+      args: '[a, b]',
+      use: (call) => `container.db.readOnlyTransaction(ctx, async () => { ${call}; });`,
+      filename: INTERACTOR_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [parallelError],
+    }),
+    ...newBypassCases({
+      target: 'container.db.readOnlyTransaction',
+      args: 'ctx, () => Promise.all([a, b])',
+      use: (call) => `const run = async () => { ${call}; };`,
+      filename: INTERACTOR_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [parallelError],
+    }),
+    ...newBypassCases({
+      target: 'body',
+      prelude: 'const body = () => Promise.all([a, b]);',
+      use: (callback) =>
+        `const run = async () => { container.db.readOnlyTransaction(ctx, ${callback}); };`,
+      filename: INTERACTOR_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+      errors: [parallelError],
+    }),
+    ...newBypassCases({
+      target: 'helpers.fetchPair',
+      args: 'txCtx',
+      prelude: 'const helpers = { fetchPair: (tx) => Promise.all([a, b]) };',
+      use: (call) => `container.db.readOnlyTransaction(ctx, async (txCtx) => { ${call}; });`,
+      filename: INTERACTOR_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [parallelError],
+    }),
+    {
+      name: '関数宣言のコールバックと、その中から呼ばれる関数宣言も検出する',
+      filename: INTERACTOR_FILE,
+      code: 'function fetchPair(a, b) { return Promise.all([a, b]); } function body(txCtx) { return fetchPair(1, 2); } export const run = (container, ctx) => container.db.readOnlyTransaction(ctx, body);',
+      errors: [parallelError],
+    },
+    {
+      name: '分割代入したトランザクションの入口と、呼び出さずに束縛だけした並列クエリも検出する',
+      filename: INTERACTOR_FILE,
+      code: 'export const run = ({ readOnlyTransaction }, ctx, a, b) => readOnlyTransaction(ctx, () => retry(Promise.all.bind(Promise, [a, b])));',
+      errors: [parallelError],
+    },
     {
       name: 'readOnlyTransaction 内の ResultAsync.combine はエラーになる',
       filename: '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
