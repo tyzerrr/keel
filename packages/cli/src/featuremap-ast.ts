@@ -65,6 +65,7 @@ export const getObjectPropertyInitializer = (
   const matched = obj
     .getProperties()
     .filter(Node.isPropertyAssignment)
+    .toReversed()
     .find((prop) => getPropertyKeyName(prop.getNameNode()) === name);
   return unwrapExpression(matched?.getInitializer());
 };

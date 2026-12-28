@@ -116,4 +116,21 @@ const cfg = {
     const nested = getObjectPropertyInitializer(obj, 'nested');
     expect(nested?.getKind()).toBe(SyntaxKind.ObjectLiteralExpression);
   });
+
+  it('getObjectPropertyInitializer は重複キーがある場合に後勝ちの初期化子を返す', () => {
+    const project = newTsProject();
+    const sf = project.createSourceFile(
+      'dup.ts',
+      `
+const dynamicId = buildId();
+const cfg = {
+  featureId: 'invoice.list',
+  featureId: dynamicId,
+};
+`,
+    );
+
+    const obj = sf.getFirstDescendantByKindOrThrow(SyntaxKind.ObjectLiteralExpression);
+    expect(extractStaticString(getObjectPropertyInitializer(obj, 'featureId'))).toBeNull();
+  });
 });

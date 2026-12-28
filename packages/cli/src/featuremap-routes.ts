@@ -10,9 +10,12 @@ import {
   type CallExpression,
   type ExportDeclaration,
   type ImportDeclaration,
+  type JsxAttribute,
   type JsxOpeningElement,
   type JsxSelfClosingElement,
   Node,
+  type ObjectLiteralElementLike,
+  type ObjectLiteralExpression,
   type Project,
   type SourceFile,
   SyntaxKind,
@@ -32,17 +35,25 @@ import {
   extractStaticString,
   extractStringArray,
   getObjectPropertyInitializer,
+  unwrapExpression,
 } from './featuremap-ast.ts';
 
 const MAX_INLINE_LABEL_LENGTH = 60;
 
-const NON_ROUTE_FILE_PATTERN = /\.(?:test|spec|type)\.tsx?$|\.d\.ts$/;
+const NON_ROUTE_FILE_PATTERN = /\.(?:test|spec|type)\.[cm]?tsx?$|\.d\.[cm]?ts$/;
 
-const ROOT_ROUTE_FILE_PATTERN = /^__root\.tsx?$/;
+const ROOT_ROUTE_FILE_PATTERN = /^__root\.[cm]?tsx?$/;
 
-const LAZY_ROUTE_FILE_PATTERN = /\.lazy\.tsx?$/;
+const LAZY_ROUTE_FILE_PATTERN = /\.lazy\.[cm]?tsx?$/;
 
 const MODULE_EXTENSION_PATTERN = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/;
+
+const NON_CODE_ASSET_PATTERN =
+  /\.(?:css|scss|sass|less|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|json|txt|md|wasm|graphql|gql)$/i;
+
+const ROUTER_MODULE = '@tanstack/react-router';
+
+const CREATE_FILE_ROUTE = 'createFileRoute';
 
 const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -62,22 +73,53 @@ const validateInFile = <T>(
 ): Result<T, InvalidArgumentError> =>
   validateZodSchema(schema, value).mapErr((error) => newFileError(relFilePath, error.message));
 
+const resolveTestIdAttributeState = (
+  tag: JsxOpeningElement | JsxSelfClosingElement,
+):
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'overwritten' }
+  | { readonly kind: 'found'; readonly attr: JsxAttribute } =>
+  tag
+    .getAttributes()
+    .reduce<
+      | { readonly kind: 'missing' }
+      | { readonly kind: 'overwritten' }
+      | { readonly kind: 'found'; readonly attr: JsxAttribute }
+    >(
+      (state, attr) => {
+        if (Node.isJsxSpreadAttribute(attr)) {
+          return state.kind === 'missing' ? state : { kind: 'overwritten' };
+        }
+        if (Node.isJsxAttribute(attr)) {
+          const attrName = attr.getNameNode().getText();
+          if (attrName === 'testId' || attrName === 'data-testid') {
+            return { kind: 'found', attr };
+          }
+        }
+        return state;
+      },
+      { kind: 'missing' },
+    );
+
 const inspectJsxTag = (
   tag: JsxOpeningElement | JsxSelfClosingElement,
   parentText: string | undefined,
   relFilePath: string,
 ): Result<readonly FeatureUiElement[], InvalidArgumentError> => {
   const kind = tag.getTagNameNode().getText();
-  const attributes = tag.getAttributes().filter((attr) => Node.isJsxAttribute(attr));
-
-  const testIdAttr = attributes.find((attr) => {
-    const attrName = attr.getNameNode().getText();
-    return attrName === 'testId' || attrName === 'data-testid';
-  });
-  if (!testIdAttr) {
+  const testIdState = resolveTestIdAttributeState(tag);
+  if (testIdState.kind === 'missing') {
     return ok([]);
   }
-  const testId = extractStaticString(testIdAttr.getInitializer());
+  if (testIdState.kind === 'overwritten') {
+    return err(
+      newFileError(
+        relFilePath,
+        `<${kind}> の testId がスプレッド属性で上書きされる可能性があります。スプレッド属性より後ろに静的な testId を指定してください`,
+      ),
+    );
+  }
+  const testId = extractStaticString(testIdState.attr.getInitializer());
   if (testId === null || testId.trim().length === 0) {
     return err(
       newFileError(
@@ -87,7 +129,11 @@ const inspectJsxTag = (
     );
   }
 
-  const labelAttr = attributes.find((attr) => attr.getNameNode().getText() === 'label');
+  const labelAttr = tag
+    .getAttributes()
+    .filter((attr) => Node.isJsxAttribute(attr))
+    .toReversed()
+    .find((attr) => attr.getNameNode().getText() === 'label');
   const attrLabel = labelAttr ? extractStaticString(labelAttr.getInitializer()) : null;
   const fallbackLabel =
     parentText && parentText.length <= MAX_INLINE_LABEL_LENGTH ? parentText : undefined;
@@ -126,23 +172,41 @@ const extractUiElementsFromFile = (
   return Result.combine([...selfClosingElements, ...jsxElements]).map((perTag) => perTag.flat());
 };
 
+const isTypeOnlyDeclaration = (decl: ImportDeclaration | ExportDeclaration): boolean => {
+  if (decl.isTypeOnly()) {
+    return true;
+  }
+  if (Node.isImportDeclaration(decl)) {
+    const namedImports = decl.getNamedImports();
+    return (
+      namedImports.length > 0 &&
+      decl.getDefaultImport() === undefined &&
+      decl.getNamespaceImport() === undefined &&
+      namedImports.every((spec) => spec.isTypeOnly())
+    );
+  }
+  const namedExports = decl.getNamedExports();
+  return namedExports.length > 0 && namedExports.every((spec) => spec.isTypeOnly());
+};
+
 const resolveLocalModule = (
   sourceFile: SourceFile,
   decl: ImportDeclaration | ExportDeclaration,
   webSrcRoot: string,
-): SourceFile | undefined => {
-  if (decl.isTypeOnly()) {
-    return undefined;
+  cwd: string,
+): Result<SourceFile | undefined, InvalidArgumentError> => {
+  if (isTypeOnlyDeclaration(decl)) {
+    return ok(undefined);
   }
   const modSpec = decl.getModuleSpecifierValue();
   if (!modSpec || (!modSpec.startsWith('.') && !modSpec.startsWith('@/'))) {
-    return undefined;
+    return ok(undefined);
   }
 
   const direct = decl.getModuleSpecifierSourceFile();
   if (direct) {
     const targetPath = resolve(direct.getFilePath());
-    return isInsideRoot(targetPath, webSrcRoot) ? direct : undefined;
+    return ok(isInsideRoot(targetPath, webSrcRoot) ? direct : undefined);
   }
 
   const strippedSpec = modSpec.replace(MODULE_EXTENSION_PATTERN, '');
@@ -151,63 +215,111 @@ const resolveLocalModule = (
     ? join(webSrcRoot, strippedSpec.slice(2))
     : resolve(dirname(currentFilePath), strippedSpec);
 
-  const candidates = [`${base}.tsx`, `${base}.ts`, join(base, 'index.tsx'), join(base, 'index.ts')];
-  return candidates
+  const candidates = [
+    `${base}.tsx`,
+    `${base}.ts`,
+    `${base}.mts`,
+    `${base}.cts`,
+    join(base, 'index.tsx'),
+    join(base, 'index.ts'),
+    join(base, 'index.mts'),
+    join(base, 'index.cts'),
+  ];
+  const resolved = candidates
     .flatMap((candidate) => {
       const candidateFile = sourceFile.getProject().getSourceFile(candidate);
       return candidateFile ? [candidateFile] : [];
     })
     .find((candidateFile) => isInsideRoot(resolve(candidateFile.getFilePath()), webSrcRoot));
+  if (resolved) {
+    return ok(resolved);
+  }
+  if (!isInsideRoot(base, webSrcRoot) || NON_CODE_ASSET_PATTERN.test(modSpec)) {
+    return ok(undefined);
+  }
+  return err(
+    newFileError(
+      newRelativePath(cwd, sourceFile.getFilePath()),
+      `インポート先モジュール '${modSpec}' を解決できません`,
+    ),
+  );
 };
 
 const collectReachableFiles = (
   sourceFile: SourceFile,
   webSrcRoot: string,
+  cwd: string,
   visited: ReadonlySet<string>,
-): ReadonlyMap<string, SourceFile> => {
+): Result<ReadonlyMap<string, SourceFile>, InvalidArgumentError> => {
   const filePath = resolve(sourceFile.getFilePath());
   if (visited.has(filePath)) {
-    return new Map();
+    return ok(new Map());
   }
   const nextVisited = new Set([...visited, filePath]);
-  const initial = new Map<string, SourceFile>([[filePath, sourceFile]]);
+  const initial: ReadonlyMap<string, SourceFile> = new Map([[filePath, sourceFile]]);
   const declarations: readonly (ImportDeclaration | ExportDeclaration)[] = [
     ...sourceFile.getImportDeclarations(),
     ...sourceFile.getExportDeclarations(),
   ];
 
-  return declarations.reduce<ReadonlyMap<string, SourceFile>>((acc, decl) => {
-    const target = resolveLocalModule(sourceFile, decl, webSrcRoot);
-    if (!target) {
-      return acc;
-    }
-    const targetPath = resolve(target.getFilePath());
-    if (acc.has(targetPath) || nextVisited.has(targetPath)) {
-      return acc;
-    }
-    const nested = collectReachableFiles(
-      target,
-      webSrcRoot,
-      new Set([...nextVisited, ...acc.keys()]),
-    );
-    return new Map([...acc, ...nested]);
-  }, initial);
+  return declarations.reduce<Result<ReadonlyMap<string, SourceFile>, InvalidArgumentError>>(
+    (accResult, decl) =>
+      accResult.andThen((acc) =>
+        resolveLocalModule(sourceFile, decl, webSrcRoot, cwd).andThen((target) => {
+          if (!target) {
+            return ok(acc);
+          }
+          const targetPath = resolve(target.getFilePath());
+          if (acc.has(targetPath) || nextVisited.has(targetPath)) {
+            return ok(acc);
+          }
+          return collectReachableFiles(
+            target,
+            webSrcRoot,
+            cwd,
+            new Set([...nextVisited, ...acc.keys()]),
+          ).map((nested) => new Map([...acc, ...nested]));
+        }),
+      ),
+    ok(initial),
+  );
+};
+
+const checkDynamicImportsInFile = (
+  sourceFile: SourceFile,
+  cwd: string,
+): Result<void, InvalidArgumentError> => {
+  const dynamicImport = sourceFile
+    .getDescendantsOfKind(SyntaxKind.CallExpression)
+    .find((call) => call.getExpression().getKind() === SyntaxKind.ImportKeyword);
+  return dynamicImport === undefined
+    ? ok(undefined)
+    : err(
+        newFileError(
+          newRelativePath(cwd, sourceFile.getFilePath()),
+          `動的 import() は Feature Map で静的解析できないため使用しないでください: ${dynamicImport.getText()}`,
+        ),
+      );
 };
 
 export const collectReachableUiElements = (
   roots: readonly SourceFile[],
   webSrcRoot: string,
   cwd: string,
-): Result<readonly FeatureUiElement[], InvalidArgumentError> => {
-  const reachable = new Map(
-    roots.flatMap((root) => [...collectReachableFiles(root, webSrcRoot, new Set()).entries()]),
-  );
-  const files = [...reachable.entries()]
-    .toSorted(([pathA], [pathB]) => compareStrings(pathA, pathB))
-    .map(([, file]) => file);
+): Result<readonly FeatureUiElement[], InvalidArgumentError> =>
+  Result.combine(
+    roots.map((root) => collectReachableFiles(root, webSrcRoot, cwd, new Set())),
+  ).andThen((maps) => {
+    const reachable = new Map(maps.flatMap((map) => [...map.entries()]));
+    const files = [...reachable.entries()]
+      .toSorted(([pathA], [pathB]) => compareStrings(pathA, pathB))
+      .map(([, file]) => file);
 
-  return Result.combine(files.map((file) => extractUiElementsFromFile(file, cwd))).map(
-    (perFile) => {
+    return Result.combine(
+      files.map((file) =>
+        checkDynamicImportsInFile(file, cwd).andThen(() => extractUiElementsFromFile(file, cwd)),
+      ),
+    ).map((perFile) => {
       const byTestId = perFile
         .flat()
         .reduce<ReadonlyMap<string, FeatureUiElement>>(
@@ -215,17 +327,65 @@ export const collectReachableUiElements = (
           new Map(),
         );
       return [...byTestId.values()].toSorted((a, b) => compareStrings(a.testId, b.testId));
-    },
-  );
+    });
+  });
+
+const readRouterImportName = (identifier: Node): string | null => {
+  if (!Node.isIdentifier(identifier)) {
+    return null;
+  }
+  const importSpec = identifier.getSymbol()?.getDeclarations().find(Node.isImportSpecifier);
+  if (!importSpec) {
+    return null;
+  }
+  return importSpec.getImportDeclaration().getModuleSpecifierValue() === ROUTER_MODULE
+    ? importSpec.getName()
+    : null;
 };
 
-const isCreateFileRouteCall = (call: CallExpression): boolean => {
-  const inner = call.getExpression();
-  return Node.isCallExpression(inner) && inner.getExpression().getText() === 'createFileRoute';
+const classifyCreateFileRouteCallee = (callee: Node): 'direct' | 'aliased' | 'none' => {
+  const target = unwrapExpression(callee);
+  if (!target) {
+    return 'none';
+  }
+  if (Node.isIdentifier(target)) {
+    const routerImportName = readRouterImportName(target);
+    if (routerImportName === CREATE_FILE_ROUTE) {
+      return target.getText() === CREATE_FILE_ROUTE ? 'direct' : 'aliased';
+    }
+    return target.getText() === CREATE_FILE_ROUTE ? 'direct' : 'none';
+  }
+  if (Node.isPropertyAccessExpression(target) && target.getName() === CREATE_FILE_ROUTE) {
+    return 'aliased';
+  }
+  if (
+    Node.isElementAccessExpression(target) &&
+    extractStaticString(target.getArgumentExpression()) === CREATE_FILE_ROUTE
+  ) {
+    return 'aliased';
+  }
+  return 'none';
+};
+
+const findCurriedOuterCall = (innerCall: CallExpression): CallExpression | undefined => {
+  const climb = (node: Node): Node => {
+    const parent = node.getParent();
+    return parent !== undefined &&
+      (Node.isParenthesizedExpression(parent) || Node.isSatisfiesExpression(parent))
+      ? climb(parent)
+      : node;
+  };
+  const outermost = climb(innerCall);
+  const parent = outermost.getParent();
+  return parent !== undefined &&
+    Node.isCallExpression(parent) &&
+    parent.getExpression() === outermost
+    ? parent
+    : undefined;
 };
 
 const lazySiblingsOf = (sourceFile: SourceFile): readonly SourceFile[] => {
-  const base = resolve(sourceFile.getFilePath()).replace(/\.tsx?$/, '');
+  const base = resolve(sourceFile.getFilePath()).replace(/\.[cm]?tsx?$/, '');
   return [`${base}.lazy.tsx`, `${base}.lazy.ts`].flatMap((candidate) => {
     const sibling = sourceFile.getProject().getSourceFile(candidate);
     return sibling ? [sibling] : [];
@@ -245,17 +405,82 @@ const newUnmappedOutcome = (
 const ALLOWED_ROLES_REASON =
   'staticData.allowedRoles は空でない文字列リテラル配列で指定してください';
 
+const isDynamicObjectMember = (prop: ObjectLiteralElementLike): boolean =>
+  Node.isSpreadAssignment(prop) || Node.isComputedPropertyName(prop.getNameNode());
+
+const isUnsupportedStaticDataMember = (prop: ObjectLiteralElementLike): boolean =>
+  isDynamicObjectMember(prop) || !Node.isPropertyAssignment(prop);
+
+const readPlainPropertyName = (prop: ObjectLiteralElementLike): string | null => {
+  if (Node.isSpreadAssignment(prop)) {
+    return null;
+  }
+  const nameNode = prop.getNameNode();
+  if (Node.isComputedPropertyName(nameNode)) {
+    return null;
+  }
+  if (Node.isIdentifier(nameNode)) {
+    return nameNode.getText();
+  }
+  if (Node.isStringLiteral(nameNode) || Node.isNoSubstitutionTemplateLiteral(nameNode)) {
+    return nameNode.getLiteralValue();
+  }
+  return null;
+};
+
+const resolveStaticDataObject = (
+  configObj: ObjectLiteralExpression,
+):
+  | { readonly kind: 'ok'; readonly object: ObjectLiteralExpression }
+  | { readonly kind: 'invalid'; readonly reason: string } => {
+  const properties = configObj.getProperties();
+  const staticDataIndex = properties.findLastIndex(
+    (prop) => readPlainPropertyName(prop) === 'staticData',
+  );
+  if (staticDataIndex === -1) {
+    return {
+      kind: 'invalid',
+      reason: 'createFileRoute の staticData はオブジェクトリテラルで指定してください',
+    };
+  }
+  const staticDataProp = properties[staticDataIndex];
+  if (!staticDataProp || !Node.isPropertyAssignment(staticDataProp)) {
+    return {
+      kind: 'invalid',
+      reason: 'createFileRoute の staticData はオブジェクトリテラルで指定してください',
+    };
+  }
+  if (properties.slice(staticDataIndex + 1).some(isDynamicObjectMember)) {
+    return {
+      kind: 'invalid',
+      reason: 'createFileRoute の staticData はスプレッド構文や計算プロパティ名で上書きできません',
+    };
+  }
+  const staticDataInit = unwrapExpression(staticDataProp.getInitializer());
+  if (!staticDataInit || !Node.isObjectLiteralExpression(staticDataInit)) {
+    return {
+      kind: 'invalid',
+      reason: 'createFileRoute の staticData はオブジェクトリテラルで指定してください',
+    };
+  }
+  if (staticDataInit.getProperties().some(isUnsupportedStaticDataMember)) {
+    return {
+      kind: 'invalid',
+      reason: 'staticData 内ではスプレッド構文・計算プロパティ名・省略記法を使用しないでください',
+    };
+  }
+  return { kind: 'ok', object: staticDataInit };
+};
+
 const extractRouteOutcomeFromCall = (
   call: CallExpression,
+  innerCall: CallExpression,
   sourceFile: SourceFile,
   cwd: string,
   webSrcRoot: string,
 ): Result<RouteCallOutcome, InvalidArgumentError> => {
   const relFilePath = newRelativePath(cwd, sourceFile.getFilePath());
-  const inner = call.getExpression();
-  const routePath = Node.isCallExpression(inner)
-    ? extractStaticString(inner.getArguments()[0])
-    : null;
+  const routePath = extractStaticString(innerCall.getArguments()[0]);
   if (routePath === null) {
     return newUnmappedOutcome(
       relFilePath,
@@ -263,17 +488,19 @@ const extractRouteOutcomeFromCall = (
     );
   }
 
-  const configObj = call.getArguments()[0];
-  const staticDataInit =
-    configObj && Node.isObjectLiteralExpression(configObj)
-      ? getObjectPropertyInitializer(configObj, 'staticData')
-      : undefined;
-  if (!staticDataInit || !Node.isObjectLiteralExpression(staticDataInit)) {
+  const configObj = unwrapExpression(call.getArguments()[0]);
+  if (!configObj || !Node.isObjectLiteralExpression(configObj)) {
     return newUnmappedOutcome(
       relFilePath,
       'createFileRoute の staticData はオブジェクトリテラルで指定してください',
     );
   }
+
+  const staticDataResolution = resolveStaticDataObject(configObj);
+  if (staticDataResolution.kind === 'invalid') {
+    return newUnmappedOutcome(relFilePath, staticDataResolution.reason);
+  }
+  const staticDataInit = staticDataResolution.object;
 
   const featureId = extractStaticString(getObjectPropertyInitializer(staticDataInit, 'featureId'));
   const title = extractStaticString(getObjectPropertyInitializer(staticDataInit, 'title'));
@@ -326,11 +553,26 @@ const extractRouteOutcomesFromFile = (
   webSrcRoot: string,
 ): readonly Result<RouteCallOutcome, InvalidArgumentError>[] => {
   const relFilePath = newRelativePath(cwd, sourceFile.getFilePath());
-  const calls = sourceFile
-    .getDescendantsOfKind(SyntaxKind.CallExpression)
-    .filter((call) => isCreateFileRouteCall(call));
-  if (calls.length > 0) {
-    return calls.map((call) => extractRouteOutcomeFromCall(call, sourceFile, cwd, webSrcRoot));
+  const routeCalls = sourceFile.getDescendantsOfKind(SyntaxKind.CallExpression).flatMap((call) => {
+    const kind = classifyCreateFileRouteCallee(call.getExpression());
+    return kind === 'none' ? [] : [{ call, kind }];
+  });
+  if (routeCalls.length > 0) {
+    return routeCalls.map(({ call, kind }) => {
+      if (kind === 'aliased') {
+        return newUnmappedOutcome(
+          relFilePath,
+          'createFileRoute は別名 import や名前空間経由にせず直接呼び出してください',
+        );
+      }
+      const outerCall = findCurriedOuterCall(call);
+      return outerCall === undefined
+        ? newUnmappedOutcome(
+            relFilePath,
+            'createFileRoute(...)({ staticData }) を同じ式のカリー化呼び出しで記述してください',
+          )
+        : extractRouteOutcomeFromCall(outerCall, call, sourceFile, cwd, webSrcRoot);
+    });
   }
   return LAZY_ROUTE_FILE_PATTERN.test(sourceFile.getFilePath())
     ? [err(newFileError(relFilePath, MISSING_ROUTE_REASON))]
@@ -365,7 +607,7 @@ const collectRouteOutcomes = (
     return [];
   }
 
-  project.addSourceFilesAtPaths(join(webSrcRoot, '**', '*.{ts,tsx}'));
+  project.addSourceFilesAtPaths(join(webSrcRoot, '**', '*.{ts,tsx,mts,cts}'));
   const routesRoot = join(webSrcRoot, 'routes');
   return project
     .getSourceFiles()
