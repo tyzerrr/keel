@@ -53,16 +53,29 @@ const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
   ...SUPERSEDED_HELPER_NAMES,
 ]);
 
-const SHARED_FILE_TARGET_PATTERN = /\(\?:test\|spec|__qa|apps\\\/(?:api|web)\\\/src/;
+const SHARED_FILE_TARGET_PATTERN =
+  /test\|spec|(?<![A-Za-z0-9_-])\\\.d\\\.|__qa|apps\\\/(?:api|web)\\\/src/;
+
+const ALLOWED_LAYOUT_PATTERNS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [
+    'api-directory-structure',
+    new Set(['/^__qa\\/.+/', '/^(app|index|main|qa-main|openapi-check)\\.(test|spec)\\.ts$/']),
+  ],
+]);
 
 const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set(['const', 'let', 'function']);
 
-const listReinventedHelpers = (source: string): readonly string[] => {
+const listReinventedHelpers = (
+  source: string,
+  allowedPatterns: ReadonlySet<string> = new Set(),
+): readonly string[] => {
   const tokens =
     parse(source, { ecmaVersion: 2023, sourceType: 'module', tokens: true }).tokens ?? [];
   return tokens.flatMap((token, index) => {
     if (token.type === AST_TOKEN_TYPES.RegularExpression) {
-      return SHARED_FILE_TARGET_PATTERN.test(token.value) ? [token.value] : [];
+      return !allowedPatterns.has(token.value) && SHARED_FILE_TARGET_PATTERN.test(token.value)
+        ? [token.value]
+        : [];
     }
     const isDeclaredName = DECLARATION_KEYWORDS.has(tokens[index - 1]?.value ?? '');
     return isDeclaredName && SHARED_HELPER_NAMES.has(token.value) ? [token.value] : [];
@@ -70,13 +83,13 @@ const listReinventedHelpers = (source: string): readonly string[] => {
 };
 
 const UNMIGRATED_RULES: readonly string[] = [
-  'api-directory-structure',
   'no-ambient-inputs',
   'no-ambiguous-http-error-assertion',
   'no-api-call-outside-query',
   'no-blind-async-wait-in-tests',
   'no-boolean-positional-params',
   'no-cloned-tx-context',
+  'no-comments',
   'no-duplicate-keel-database',
   'no-export-all',
   'no-handwritten-ddl-in-tests',
@@ -115,13 +128,17 @@ const UNMIGRATED_RULES: readonly string[] = [
   'static-route-metadata',
   'static-seed-scenarios',
   'static-testid',
+  'types-in-type-files',
 ];
 
 describe('共通基盤の再実装を防ぐラチェット', () => {
   it('共通の補助関数や対象ファイルの判定を自前で持つルールは、未移行の一覧と一致する', () => {
     const reinventingRules = listRuleFiles().filter(
       (name) =>
-        listReinventedHelpers(readFileSync(join(rulesDir, `${name}.ts`), 'utf8')).length > 0,
+        listReinventedHelpers(
+          readFileSync(join(rulesDir, `${name}.ts`), 'utf8'),
+          ALLOWED_LAYOUT_PATTERNS.get(name),
+        ).length > 0,
     );
 
     expect(reinventingRules).toEqual(UNMIGRATED_RULES);
@@ -134,14 +151,34 @@ describe('共通基盤の再実装を防ぐラチェット', () => {
     ['const FILES = /\\.(?:test|spec)\\.ts$/;', ['/\\.(?:test|spec)\\.ts$/']],
     ['const FILES = /(?:^|\\/)apps\\/api\\/src\\/a/;', ['/(?:^|\\/)apps\\/api\\/src\\/a/']],
     ['const FILES = /(?:^|\\/)__qa\\//;', ['/(?:^|\\/)__qa\\//']],
+    ['const FILES = /\\.(?:type|test|spec)\\.ts$/;', ['/\\.(?:type|test|spec)\\.ts$/']],
+    ['const FILES = /\\.(test|spec)\\.ts$/;', ['/\\.(test|spec)\\.ts$/']],
+    ['const FILES = /\\.d\\.[cm]?ts$/;', ['/\\.d\\.[cm]?ts$/']],
   ])('%s は再実装として検出される', (source, expected) => {
     expect(listReinventedHelpers(source)).toEqual(expected);
+  });
+
+  it('許可した配置の正規表現は、すべて対象のルールに実在する', () => {
+    for (const [name, patterns] of ALLOWED_LAYOUT_PATTERNS) {
+      expect(listReinventedHelpers(readFileSync(join(rulesDir, `${name}.ts`), 'utf8'))).toEqual([
+        ...patterns,
+      ]);
+    }
+  });
+
+  it('許可した正規表現だけを除き、ほかの正規表現と補助関数の再実装は検出する', () => {
+    expect(
+      listReinventedHelpers(
+        'const LAYOUT = /^__qa\\/.+/; const QA = /(?:^|\\/)__qa\\//; const traceOrigins = 1;',
+        new Set(['/^__qa\\/.+/']),
+      ),
+    ).toEqual(['/(?:^|\\/)__qa\\//', 'traceOrigins']);
   });
 
   it('import した共通関数の利用や無関係な宣言は検出されない', () => {
     expect(
       listReinventedHelpers(
-        "import { unwrapExpression } from '../expression.ts'; const target = unwrapExpression(node); const SEED = /seeds?/;",
+        "import { unwrapExpression } from '../expression.ts'; const target = unwrapExpression(node); const SEED = /seeds?/; const VITE_ENV = /^vite-env\\.d\\.ts$/;",
       ),
     ).toEqual([]);
   });
