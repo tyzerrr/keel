@@ -44,8 +44,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(42);
-    expect(strictKeys.size).toBe(58);
+    expect(recommendedKeys.size).toBe(43);
+    expect(strictKeys.size).toBe(59);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(100);
+    expect(severities).toHaveLength(102);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -422,6 +422,12 @@ describe('@keel/eslint-plugin', () => {
       'no-blind-async-wait-in-tests',
       '/repo/apps/api/src/app.test.ts',
       'await Promise.resolve();',
+    ],
+    [
+      'recommended',
+      'require-idempotency-header-in-mutating-fetch',
+      '/repo/apps/web/src/features/clients/api.ts',
+      "import { apiFetch } from '../../shared/api-client.ts'; export const create = () => apiFetch('/api/clients', Schema, { method: 'POST' });",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
