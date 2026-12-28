@@ -1,0 +1,85 @@
+import type { ResultAsync } from 'neverthrow';
+import type { z } from 'zod';
+import type { AuthContext } from './auth-context.type.ts';
+import type { AppError } from './errors.type.ts';
+
+export const KEEL_ROUTE: unique symbol = Symbol('@keel/runtime/route');
+
+export type KeelRoutePath = `/${string}`;
+
+export type KeelRouteDescription = string;
+
+export type KeelRouteQueryKey = string;
+
+export type KeelRouteAccess<TRole extends string> = readonly [TRole, ...TRole[]];
+
+export type KeelRouteRequest = z.ZodRawShape & {
+  readonly params?: z.AnyZodObject;
+  readonly query?: z.AnyZodObject;
+};
+
+type OnlyRequestKeys<TRequest> = {
+  readonly [K in Exclude<keyof TRequest, 'params' | 'query'>]: never;
+};
+
+export type KeelRouteInput<TRequest extends KeelRouteRequest> = z.output<
+  z.ZodObject<TRequest, 'strict'>
+>;
+
+export type KeelJsonResponse = {
+  readonly status: 200;
+  readonly description: KeelRouteDescription;
+  readonly schema: z.ZodTypeAny;
+};
+
+export type KeelEmptyResponse = {
+  readonly status: 204;
+  readonly description: KeelRouteDescription;
+  readonly schema?: never;
+};
+
+export type KeelRouteResponse = KeelJsonResponse | KeelEmptyResponse;
+
+export type KeelRouteResponseBody<TResponse extends KeelRouteResponse> =
+  TResponse extends KeelJsonResponse ? z.output<TResponse['schema']> : void;
+
+type RouteConfigBase<TRequest extends KeelRouteRequest, TResponse extends KeelRouteResponse> = {
+  readonly method: 'get';
+  readonly path: KeelRoutePath;
+  readonly request: TRequest & OnlyRequestKeys<TRequest>;
+  readonly response: TResponse;
+};
+
+export type KeelPublicRouteConfig<
+  TRequest extends KeelRouteRequest,
+  TResponse extends KeelRouteResponse,
+> = RouteConfigBase<TRequest, TResponse> & {
+  readonly handler: (args: {
+    readonly input: KeelRouteInput<TRequest>;
+  }) => ResultAsync<KeelRouteResponseBody<TResponse>, AppError>;
+};
+
+export type RouteInvocation = {
+  readonly auth: AuthContext | null;
+  readonly params: Readonly<Record<KeelRouteQueryKey, unknown>>;
+  readonly queries: Readonly<Record<KeelRouteQueryKey, readonly unknown[]>>;
+};
+
+export type JsonText = string;
+
+export type RouteReply =
+  | { readonly kind: 'json'; readonly status: KeelJsonResponse['status']; readonly body: JsonText }
+  | { readonly kind: 'empty'; readonly status: KeelEmptyResponse['status'] };
+
+export type RouteDefinition<TRole extends string> = {
+  readonly method: 'get';
+  readonly path: KeelRoutePath;
+  readonly access: 'public' | KeelRouteAccess<TRole>;
+  readonly request: KeelRouteRequest;
+  readonly response: KeelRouteResponse;
+  readonly run: (invocation: RouteInvocation) => ResultAsync<RouteReply, AppError>;
+};
+
+export type KeelRoute<TRole extends string> = {
+  readonly [KEEL_ROUTE]: RouteDefinition<TRole>;
+};

@@ -1,6 +1,6 @@
 import { emitWarning } from 'node:process';
 import { inspect } from 'node:util';
-import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
+import { createRoute, OpenAPIHono, type RouteConfig } from '@hono/zod-openapi';
 import type { Context, Env, Input, Next } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { validator } from 'hono/validator';
@@ -61,6 +61,7 @@ import type {
   IdempotencyStore,
   IdempotencyStoreOptions,
 } from './idempotency.type.ts';
+import { KEEL_ROUTE, type KeelRoute, type RouteDefinition } from './keel-route.type.ts';
 import {
   KeelQaResetRequestSchema,
   QA_KEEL_ENVS,
@@ -115,6 +116,21 @@ export {
   OpenApiPathSchema,
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
+
+export { keelPublicRoute } from './keel-route.ts';
+
+export type {
+  KeelEmptyResponse,
+  KeelJsonResponse,
+  KeelPublicRouteConfig,
+  KeelRoute,
+  KeelRouteAccess,
+  KeelRouteInput,
+  KeelRoutePath,
+  KeelRouteRequest,
+  KeelRouteResponse,
+  KeelRouteResponseBody,
+} from './keel-route.type.ts';
 
 export { type KeelQaResetRequest, KeelQaResetRequestSchema } from './qa-protocol.type.ts';
 
@@ -654,6 +670,52 @@ const attachCrossRealmZodBodyValidation = <TRole extends string>(
   return app;
 };
 
+const newOpenApiRouteConfig = ({
+  method,
+  path,
+  access,
+  request: { params, query },
+  response,
+}: RouteDefinition<string>): RouteConfig => ({
+  method,
+  path,
+  'x-keel-access': access,
+  request: {
+    ...(params === undefined ? {} : { params }),
+    ...(query === undefined ? {} : { query }),
+  },
+  responses: {
+    [response.status]: {
+      description: response.description,
+      ...(response.status === 204
+        ? {}
+        : { content: { 'application/json': { schema: response.schema } } }),
+    },
+    ...keelErrorResponses,
+  },
+});
+
+const mountKeelRoute = <TRole extends string>(
+  app: KeelApp<TRole>,
+  { [KEEL_ROUTE]: definition }: KeelRoute<TRole>,
+): void => {
+  app.openAPIRegistry.registerPath(newOpenApiRouteConfig(definition));
+  app.on(definition.method, definition.path.replaceAll(/\/{(.+?)}/g, '/:$1'), async (c) => {
+    const reply = await definition.run({
+      auth: c.get('ctx') ?? null,
+      params: c.req.param(),
+      queries: c.req.queries(),
+    });
+    return reply.match(
+      (success) =>
+        success.kind === 'empty'
+          ? c.body(null, success.status)
+          : c.body(success.body, success.status, { 'content-type': 'application/json' }),
+      (error) => newKeelContext(c).error(error),
+    );
+  });
+};
+
 export const createKeelApp = <TRole extends string = string>(
   options: CreateKeelAppOptions<TRole>,
 ): KeelApp<TRole> => {
@@ -697,6 +759,8 @@ export const createKeelApp = <TRole extends string = string>(
   });
 
   app.use('*', options.authMiddleware ?? unauthenticatedMiddleware);
+
+  options.routes?.forEach((route) => mountKeelRoute(app, route));
 
   return attachCrossRealmZodBodyValidation(app);
 };

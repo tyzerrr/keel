@@ -12,6 +12,7 @@ import type {
 import type { ApiErrorResponse, HttpErrorStatus } from './http-error.type.ts';
 import type { IdempotencyStore } from './idempotency.type.ts';
 import type { KeelEnv } from './keel-env.type.ts';
+import type { KeelRoute } from './keel-route.type.ts';
 import type { KeelQaResetRequest } from './qa-protocol.type.ts';
 import type { SeedManifest, SeedScenarioRegistry } from './qa-seed.type.ts';
 
@@ -109,6 +110,7 @@ export type CreateKeelAppOptions<TRole extends string = string> = {
   readonly reportInternalError: InternalErrorReporter;
   readonly authMiddleware?: KeelMiddleware<TRole>;
   readonly idempotencyStore?: IdempotencyStore;
+  readonly routes?: readonly KeelRoute<TRole>[];
 };
 
 export type QaAuthMiddlewareOptions<TRole extends string, TRunId extends string = string> = {

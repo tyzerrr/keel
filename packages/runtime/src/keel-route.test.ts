@@ -1,0 +1,762 @@
+import { fileURLToPath } from 'node:url';
+import { createRoute, extendZodWithOpenApi } from '@hono/zod-openapi';
+import { errAsync, okAsync, type ResultAsync } from 'neverthrow';
+import ts from 'typescript';
+import { beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
+import { z as foreignZod } from '../node_modules/zod/index.cjs';
+import { newInternalError, newNotFoundError, newUnavailableError } from './errors.ts';
+import {
+  createKeelApp,
+  extractOpenApiEndpoints,
+  keelErrorResponses,
+  keelPublicRoute,
+  newKeelContext,
+  publicRoute,
+  renderOpenApiDocument,
+} from './http.ts';
+import type { CreateKeelAppOptions, InternalErrorReport, KeelApp, KeelRoute } from './http.ts';
+import { ApiErrorResponseSchema } from './http-error.type.ts';
+import { newIntegerQueryParamSchema } from './pagination.ts';
+import { newRecordIdSchema } from './record-id.ts';
+import type { RecordId } from './record-id.type.ts';
+
+type Role = 'admin' | 'accounting' | 'viewer';
+
+const DOC_CONFIG = { openapi: '3.0.0', info: { version: '0.1.0', title: 'keel route test' } };
+
+const CLIENT_ID = '550e8400-e29b-41d4-a716-446655440000';
+
+const okResponse = {
+  status: 200,
+  description: 'ok',
+  schema: z.object({ ok: z.boolean() }).strict(),
+} as const;
+
+const newApp = (
+  routes: readonly KeelRoute<Role>[],
+  options: Omit<CreateKeelAppOptions<Role>, 'reportInternalError' | 'routes'> = {},
+): { readonly app: KeelApp<Role>; readonly reports: readonly InternalErrorReport[] } => {
+  const reports: InternalErrorReport[] = [];
+  const app = createKeelApp<Role>({
+    reportInternalError: (report) => {
+      reports.push(report);
+    },
+    routes,
+    ...options,
+  });
+  return { app, reports };
+};
+
+const readError = async (response: Response) =>
+  ApiErrorResponseSchema.parse(await response.json()).error;
+
+describe('keelPublicRoute', () => {
+  it('認証なしで handler の値を 200 の JSON で返し、Cache-Control: no-store を付ける', async () => {
+    const { app } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/health',
+        request: {},
+        response: okResponse,
+        handler: () => okAsync({ ok: true }),
+      }),
+    ]);
+
+    const response = await app.request('/api/health');
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
+  it('検証済みの params と query を、スキーマの出力型で handler に渡す', async () => {
+    const { app } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/clients/{id}/notes',
+        request: {
+          params: z.object({ id: newRecordIdSchema('clients') }).strict(),
+          query: z
+            .object({ page: newIntegerQueryParamSchema({ min: 1, defaultValue: 1 }) })
+            .strict(),
+        },
+        response: {
+          status: 200,
+          description: 'notes',
+          schema: z.object({ id: newRecordIdSchema('clients'), page: z.number() }).strict(),
+        },
+        handler: ({ input }) => {
+          expectTypeOf(input.params.id).toEqualTypeOf<RecordId<'clients'>>();
+          expectTypeOf(input.query.page).toEqualTypeOf<number>();
+          return okAsync({ id: input.params.id, page: input.query.page });
+        },
+      }),
+    ]);
+
+    const withDefault = await app.request(`/api/clients/${CLIENT_ID}/notes`);
+    const withPage = await app.request(`/api/clients/${CLIENT_ID}/notes?page=3`);
+
+    expect(await withDefault.json()).toEqual({ id: CLIENT_ID, page: 1 });
+    expect(await withPage.json()).toEqual({ id: CLIENT_ID, page: 3 });
+  });
+
+  it('入力の誤りは、params と query をまとめて、接頭辞のない項目名で 400 にし、handler を呼ばない', async () => {
+    const calls: string[] = [];
+    const { app } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/clients/{id}',
+        request: {
+          params: z.object({ id: z.string().uuid('ID が不正です') }).strict(),
+          query: z.object({ filter: z.object({ name: z.string() }).optional() }).strict(),
+        },
+        response: okResponse,
+        handler: () => {
+          calls.push('handler');
+          return okAsync({ ok: true });
+        },
+      }),
+    ]);
+
+    const response = await app.request('/api/clients/x?filter=a&unknown=1');
+
+    expect(response.status).toBe(400);
+    expect(await readError(response)).toEqual({
+      code: 'INVALID_ARGUMENT',
+      message: '入力内容を確認してください',
+      fieldErrors: [
+        { field: 'id', message: 'ID が不正です' },
+        { field: 'filter', message: 'Expected object, received string' },
+        { field: '', message: "Unrecognized key(s) in object: 'unknown'" },
+      ],
+      retryable: false,
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('非同期の検証を含むスキーマでも入力を検証する', async () => {
+    const { app } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/search',
+        request: {
+          query: z
+            .object({ q: z.string().refine(async (value) => value !== 'ng', '使えない語です') })
+            .strict(),
+        },
+        response: okResponse,
+        handler: () => okAsync({ ok: true }),
+      }),
+    ]);
+
+    expect((await app.request('/api/search?q=ok')).status).toBe(200);
+    const rejected = await app.request('/api/search?q=ng');
+    expect(rejected.status).toBe(400);
+    expect((await readError(rejected)).fieldErrors).toEqual([
+      { field: 'q', message: '使えない語です' },
+    ]);
+  });
+
+  it('検証の処理が例外を投げたら 500 にして原因を報告する', async () => {
+    const cause = new Error('refine failed');
+    const { app, reports } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/search',
+        request: {
+          query: z
+            .object({
+              q: z.string().refine(() => {
+                throw cause;
+              }),
+            })
+            .strict(),
+        },
+        response: okResponse,
+        handler: () => okAsync({ ok: true }),
+      }),
+    ]);
+
+    expect((await app.request('/api/search?q=a')).status).toBe(500);
+    expect(reports).toEqual([{ cause, method: 'GET', path: '/api/search', auth: null }]);
+  });
+});
+
+describe('クエリ文字列の同名キー', () => {
+  const Status = z.enum(['open', 'closed']);
+  const Statuses = z.array(Status);
+
+  const requestStatus = async (schema: z.ZodTypeAny, search: string) => {
+    const { app } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/invoices',
+        request: { query: z.object({ status: schema }).strict() },
+        response: {
+          status: 200,
+          description: 'echo',
+          schema: z.object({ status: z.unknown() }).strict(),
+        },
+        handler: ({ input }) => okAsync({ status: input.query['status'] }),
+      }),
+    ]);
+    const response = await app.request(`/api/invoices${search}`);
+    return { status: response.status, body: await response.json() };
+  };
+
+  it.each<readonly [string, z.ZodTypeAny]>([
+    ['配列', Statuses],
+    ['optional', Statuses.optional()],
+    ['nullable', Statuses.nullable()],
+    ['default', Statuses.default(['open'])],
+    ['catch', Statuses.catch([])],
+    ['readonly', Statuses.readonly()],
+    ['brand', Statuses.brand<'Statuses'>()],
+    ['refine', Statuses.refine((values) => values.length < 5)],
+    ['transform', Statuses.transform((values) => [...values])],
+    ['pipe', z.array(z.string()).pipe(Statuses)],
+    ['文字列との union', z.union([z.literal('all'), Statuses])],
+    ['重ねた修飾', Statuses.min(1).readonly().optional().default(['open'])],
+  ])('配列を宣言したスキーマ（%s）には、1 個でも複数でも配列で渡す', async (_name, schema) => {
+    expect(await requestStatus(schema, '?status=open')).toEqual({
+      status: 200,
+      body: { status: ['open'] },
+    });
+    expect(await requestStatus(schema, '?status=open&status=closed')).toEqual({
+      status: 200,
+      body: { status: ['open', 'closed'] },
+    });
+  });
+
+  it('タプルを宣言したスキーマにも配列で渡す', async () => {
+    expect(await requestStatus(z.tuple([Status]), '?status=open')).toEqual({
+      status: 200,
+      body: { status: ['open'] },
+    });
+  });
+
+  it('配列でないスキーマには文字列で渡し、繰り返しは 2 つ目を捨てずに 400 にする', async () => {
+    expect(await requestStatus(Status, '?status=open')).toEqual({
+      status: 200,
+      body: { status: 'open' },
+    });
+    expect((await requestStatus(Status, '?status=open&status=closed')).status).toBe(400);
+  });
+
+  it('配列を宣言したキーが無ければ、空配列を補わずスキーマに任せる', async () => {
+    expect((await requestStatus(Statuses, '')).status).toBe(400);
+    expect(await requestStatus(Statuses.default(['closed']), '')).toEqual({
+      status: 200,
+      body: { status: ['closed'] },
+    });
+  });
+});
+
+describe('応答', () => {
+  const requestClient = async (schema: z.ZodType<{ readonly id: string }>) => {
+    const row = { id: CLIENT_ID, secret: 'internal-note' };
+    const { app, reports } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/client',
+        request: {},
+        response: { status: 200, description: 'client', schema },
+        handler: () => okAsync(row),
+      }),
+    ]);
+    const response = await app.request('/api/client');
+    return { status: response.status, text: await response.text(), reports };
+  };
+
+  it('スキーマにない項目は送信前に取り除く', async () => {
+    const { status, text } = await requestClient(z.object({ id: z.string() }));
+
+    expect(status).toBe(200);
+    expect(text).toBe(JSON.stringify({ id: CLIENT_ID }));
+  });
+
+  it('strict なスキーマに合わない応答は、値を漏らさず 500 にして原因を報告する', async () => {
+    const { status, text, reports } = await requestClient(z.object({ id: z.string() }).strict());
+
+    expect(status).toBe(500);
+    expect(text).not.toContain('internal-note');
+    expect(reports).toEqual([
+      { cause: expect.any(z.ZodError), method: 'GET', path: '/api/client', auth: null },
+    ]);
+  });
+
+  it('204 は本文も Content-Type も持たない', async () => {
+    const { app } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/ping',
+        request: {},
+        response: { status: 204, description: 'alive' },
+        handler: () => okAsync(undefined),
+      }),
+    ]);
+
+    const response = await app.request('/api/ping');
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('content-type')).toBeNull();
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.text()).toBe('');
+  });
+
+  it('JSON にできない値は 500 にして原因を報告する', async () => {
+    const { app, reports } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/bigint',
+        request: {},
+        response: {
+          status: 200,
+          description: 'bigint',
+          schema: z.object({ total: z.bigint() }).strict(),
+        },
+        handler: () => okAsync({ total: 1n }),
+      }),
+    ]);
+
+    expect((await app.request('/api/bigint')).status).toBe(500);
+    expect(reports).toEqual([
+      { cause: expect.any(TypeError), method: 'GET', path: '/api/bigint', auth: null },
+    ]);
+  });
+});
+
+describe('handler の失敗', () => {
+  const requestFailing = async (handler: () => ResultAsync<{ ok: boolean }, never>) => {
+    const { app, reports } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/fail',
+        request: {},
+        response: okResponse,
+        handler,
+      }),
+    ]);
+    const response = await app.request('/api/fail');
+    return { status: response.status, error: await readError(response), reports };
+  };
+
+  it('ドメインエラーは対応する HTTP ステータスで返し、報告しない', async () => {
+    const { app, reports } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/missing',
+        request: {},
+        response: okResponse,
+        handler: () => errAsync(newNotFoundError('取引先が見つかりません')),
+      }),
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/busy',
+        request: {},
+        response: okResponse,
+        handler: () => errAsync(newUnavailableError()),
+      }),
+    ]);
+
+    const missing = await app.request('/api/missing');
+    const busy = await app.request('/api/busy');
+
+    expect([missing.status, busy.status]).toEqual([404, 503]);
+    expect(await readError(missing)).toEqual({
+      code: 'NOT_FOUND',
+      message: '取引先が見つかりません',
+      fieldErrors: [],
+      retryable: false,
+    });
+    expect(reports).toEqual([]);
+  });
+
+  it('Internal エラーは原因を隠した 500 にして 1 回だけ報告する', async () => {
+    const { app, reports } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/internal',
+        request: {},
+        response: okResponse,
+        handler: () => errAsync(newInternalError('db password')),
+      }),
+    ]);
+
+    const response = await app.request('/api/internal');
+
+    expect(response.status).toBe(500);
+    expect((await readError(response)).message).toBe('サーバーエラーが発生しました');
+    expect(reports).toEqual([
+      { cause: 'db password', method: 'GET', path: '/api/internal', auth: null },
+    ]);
+  });
+
+  it.each<readonly [string, (cause: Error) => ResultAsync<{ ok: boolean }, never>]>([
+    [
+      '同期の例外',
+      (cause) => {
+        throw cause;
+      },
+    ],
+    [
+      'reject した Promise ',
+      (cause) =>
+        okAsync({ ok: true }).map(() => {
+          throw cause;
+        }),
+    ],
+  ])('%sも 500 にして 1 回だけ報告する', async (_name, fail) => {
+    const cause = new Error('boom');
+
+    const { status, error, reports } = await requestFailing(() => fail(cause));
+
+    expect(status).toBe(500);
+    expect(error.code).toBe('INTERNAL');
+    expect(reports).toEqual([{ cause, method: 'GET', path: '/api/fail', auth: null }]);
+  });
+});
+
+describe('OpenAPI 文書', () => {
+  const searchRoute = keelPublicRoute({
+    method: 'get',
+    path: '/api/clients/{id}',
+    request: {
+      params: z.object({ id: z.string().uuid() }).strict(),
+      query: z.object({ status: z.array(z.string()).optional() }).strict(),
+    },
+    response: okResponse,
+    handler: () => okAsync({ ok: true }),
+  });
+
+  it('入力・成功応答・標準エラー応答・アクセス制御を載せる', () => {
+    const { app } = newApp([
+      searchRoute,
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/ping',
+        request: {},
+        response: { status: 204, description: 'alive' },
+        handler: () => okAsync(undefined),
+      }),
+    ]);
+
+    const { paths } = app.getOpenAPIDocument(DOC_CONFIG);
+
+    expect(Object.keys(paths)).toEqual(['/api/clients/{id}', '/api/ping']);
+    const search = paths['/api/clients/{id}']?.get;
+    expect(search).toMatchObject({
+      'x-keel-access': 'public',
+      parameters: [
+        { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        {
+          name: 'status',
+          in: 'query',
+          required: false,
+          schema: { type: 'array', items: { type: 'string' } },
+        },
+      ],
+      responses: {
+        200: { description: 'ok', content: { 'application/json': { schema: { type: 'object' } } } },
+      },
+    });
+    expect(Object.keys(search?.responses ?? {})).toEqual([
+      '200',
+      ...Object.keys(keelErrorResponses),
+    ]);
+    expect(paths['/api/ping']?.get?.responses['204']).toEqual({ description: 'alive' });
+  });
+
+  it('旧形式のルートと並行して動き、同じ文書に並ぶ', async () => {
+    const { app } = newApp([searchRoute]);
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/legacy',
+        middleware: [publicRoute<Role>()],
+        responses: {
+          200: {
+            description: 'legacy',
+            content: { 'application/json': { schema: okResponse.schema } },
+          },
+        },
+      }),
+      (c) => newKeelContext(c).json({ ok: true }, 200),
+    );
+
+    expect((await app.request(`/api/clients/${CLIENT_ID}`)).status).toBe(200);
+    expect((await app.request('/api/legacy')).status).toBe(200);
+    expect(extractOpenApiEndpoints(app, DOC_CONFIG)._unsafeUnwrap()).toEqual([
+      { method: 'GET', path: '/api/clients/{id}' },
+      { method: 'GET', path: '/api/legacy' },
+    ]);
+    expect(renderOpenApiDocument(app, DOC_CONFIG)._unsafeUnwrap()).toContain(
+      '"x-keel-access": "public"',
+    );
+  });
+});
+
+describe('アプリ側の Zod が別インスタンスのとき', () => {
+  extendZodWithOpenApi(foreignZod);
+
+  const { app, reports } = newApp([
+    keelPublicRoute({
+      method: 'get',
+      path: '/api/clients/{id}',
+      request: {
+        params: foreignZod.object({ id: foreignZod.string().uuid() }).strict(),
+        query: foreignZod
+          .object({
+            limit: foreignZod
+              .string()
+              .regex(/^\d+$/)
+              .transform(Number)
+              .pipe(foreignZod.number().max(100)),
+            tag: foreignZod.array(foreignZod.string()).optional().default([]),
+          })
+          .strict(),
+      },
+      response: {
+        status: 200,
+        description: 'echo',
+        schema: foreignZod
+          .object({
+            limit: foreignZod.number().min(10),
+            tag: foreignZod.array(foreignZod.string()),
+          })
+          .strict(),
+      },
+      handler: ({ input }) => okAsync({ limit: input.query.limit, tag: input.query.tag }),
+    }),
+  ]);
+
+  it('前提: 比較に使う Zod は実際に別インスタンスである', () => {
+    expect(foreignZod.string()).not.toBeInstanceOf(z.ZodType);
+  });
+
+  it('入力の変換と配列のクエリが動き、誤りは項目名付きの 400 になる', async () => {
+    const valid = await app.request(`/api/clients/${CLIENT_ID}?limit=20&tag=a`);
+    const invalid = await app.request('/api/clients/x?limit=101');
+
+    expect(await valid.json()).toEqual({ limit: 20, tag: ['a'] });
+    expect(invalid.status).toBe(400);
+    expect((await readError(invalid)).fieldErrors).toEqual([
+      { field: 'id', message: 'Invalid uuid' },
+      { field: 'limit', message: 'Number must be less than or equal to 100' },
+    ]);
+  });
+
+  it('応答の検証も動く', async () => {
+    expect((await app.request(`/api/clients/${CLIENT_ID}?limit=5`)).status).toBe(500);
+    expect(reports.map(({ cause }) => cause)).toEqual([expect.any(foreignZod.ZodError)]);
+  });
+
+  it('OpenAPI 文書に入力と応答のスキーマが載る', () => {
+    expect(
+      app.getOpenAPIDocument(DOC_CONFIG).paths['/api/clients/{id}']?.get?.parameters,
+    ).toMatchObject([
+      { name: 'id', in: 'path', schema: { type: 'string', format: 'uuid' } },
+      { name: 'limit', in: 'query', required: true },
+      { name: 'tag', in: 'query', required: false, schema: { type: 'array' } },
+    ]);
+  });
+});
+
+const COMPILE_TIMEOUT_MS = 60_000;
+
+const packageRoot = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
+const snippetDirectory = `${packageRoot}/route-misuse-snippets/`;
+const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
+
+const PRELUDE = `
+import { createKeelApp, keelPublicRoute, type KeelRoute } from '@keel/runtime/http';
+import { z } from '@hono/zod-openapi';
+import { okAsync } from 'neverthrow';
+type Role = 'admin' | 'viewer';
+const path = '/api/x';
+const response = { status: 200, description: 'ok', schema: z.object({ ok: z.boolean() }).strict() } as const;
+const handler = () => okAsync({ ok: true });
+const reportInternalError = () => undefined;
+`;
+
+const VALID: Readonly<Record<string, string>> = {
+  公開ルートの定義と登録: `
+    const routes: readonly KeelRoute<Role>[] = [
+      keelPublicRoute({ method: 'get', path, request: {}, response, handler }),
+    ];
+    createKeelApp<Role>({ reportInternalError, routes });`,
+  本文のない応答: `
+    keelPublicRoute({
+      method: 'get', path, request: {}, response: { status: 204, description: 'none' },
+      handler: () => okAsync(undefined),
+    });`,
+};
+
+const MISUSES: readonly (readonly [string, string, number, string])[] = [
+  [
+    '公開ルートで更新メソッドを宣言する',
+    `keelPublicRoute({ method: 'post', path, request: {}, response, handler });`,
+    2322,
+    `'"post"'`,
+  ],
+  [
+    '公開ルートで認証コンテキストを使う',
+    `keelPublicRoute({ method: 'get', path, request: {}, response, handler: ({ ctx }) => okAsync({ ok: ctx !== undefined }) });`,
+    2339,
+    "'ctx' does not exist",
+  ],
+  [
+    '公開ルートに access を書く',
+    `keelPublicRoute({ method: 'get', path, access: ['admin'], request: {}, response, handler });`,
+    2353,
+    "'access' does not exist",
+  ],
+  [
+    'レスポンスのスキーマと違う形を返す',
+    `keelPublicRoute({ method: 'get', path, request: {}, response, handler: () => okAsync({ ok: 'yes' }) });`,
+    2322,
+    "'string' is not assignable to type 'boolean'",
+  ],
+  [
+    'request に未知のキーを書く',
+    `keelPublicRoute({ method: 'get', path, request: { headers: z.object({}).strict() }, response, handler });`,
+    2322,
+    "'never'",
+  ],
+  [
+    'GET のルートに body を宣言する',
+    `keelPublicRoute({ method: 'get', path, request: { body: z.object({}).strict() }, response, handler });`,
+    2322,
+    "'never'",
+  ],
+  [
+    '宣言していない入力を読む',
+    `keelPublicRoute({ method: 'get', path, request: {}, response, handler: ({ input }) => okAsync({ ok: input.query !== undefined }) });`,
+    2339,
+    "'query' does not exist",
+  ],
+  [
+    '/ で始まらない path',
+    `keelPublicRoute({ method: 'get', path: 'api/x', request: {}, response, handler });`,
+    2322,
+    `'"api/x"'`,
+  ],
+  [
+    '200 の応答にスキーマを書かない',
+    `keelPublicRoute({ method: 'get', path, request: {}, response: { status: 200, description: 'ok' }, handler });`,
+    2322,
+    "'schema' is missing",
+  ],
+  [
+    '204 の応答にスキーマを書く',
+    `keelPublicRoute({ method: 'get', path, request: {}, response: { ...response, status: 204 }, handler: () => okAsync(undefined) });`,
+    2322,
+    "'KeelEmptyResponse'",
+  ],
+  [
+    '204 の応答で値を返す',
+    `keelPublicRoute({ method: 'get', path, request: {}, response: { status: 204, description: 'none' }, handler });`,
+    2322,
+    "'void'",
+  ],
+  [
+    'ルートの定義を手で組み立てる',
+    `const routes: readonly KeelRoute<Role>[] = [{ method: 'get', path, access: 'public', handler }];`,
+    2353,
+    "'method' does not exist in type 'KeelRoute<Role>'",
+  ],
+];
+
+const readBuildConfig = (): ts.ParsedCommandLine => {
+  const parsed = ts.getParsedCommandLineOfConfigFile(
+    `${packageRoot}/tsconfig.build.json`,
+    { emitDeclarationOnly: true },
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined },
+  );
+  if (parsed === undefined) {
+    throw new Error('tsconfig.build.json を読めませんでした');
+  }
+  return parsed;
+};
+
+const emitDeclarations = ({
+  fileNames,
+  options,
+}: ts.ParsedCommandLine): ReadonlyMap<string, string> => {
+  const declarations = new Map<string, string>();
+  ts.createProgram(fileNames, options).emit(undefined, (fileName, text) => {
+    declarations.set(fileName, text);
+  });
+  return declarations;
+};
+
+const listDiagnostics = (
+  virtualFiles: ReadonlyMap<string, string>,
+  options: ts.CompilerOptions,
+): readonly ts.Diagnostic[] => {
+  const host = ts.createCompilerHost(options);
+  return ts.getPreEmitDiagnostics(
+    ts.createProgram(
+      [...virtualFiles.keys()].filter((fileName) => fileName.startsWith(snippetDirectory)),
+      options,
+      {
+        ...host,
+        fileExists: (fileName) => virtualFiles.has(fileName) || host.fileExists(fileName),
+        readFile: (fileName) => virtualFiles.get(fileName) ?? host.readFile(fileName),
+        directoryExists: undefined,
+        getSourceFile: (fileName, languageVersion) => {
+          const text = virtualFiles.get(fileName);
+          return text === undefined
+            ? host.getSourceFile(fileName, languageVersion)
+            : ts.createSourceFile(fileName, text, languageVersion);
+        },
+      },
+    ),
+  );
+};
+
+describe('公開した型定義（.d.ts）を使う側での、ルート定義の誤用', () => {
+  const messages = new Map<string, readonly string[]>();
+
+  beforeAll(() => {
+    const config = readBuildConfig();
+    const snippets = [
+      ...Object.entries(VALID),
+      ...MISUSES.map(([name, code]): readonly [string, string] => [name, code]),
+    ];
+    const diagnostics = listDiagnostics(
+      new Map([
+        ...emitDeclarations(config),
+        ...snippets.map(([, code], index): readonly [string, string] => [
+          snippetPath(`case-${index}`),
+          `${PRELUDE}${code}\n`,
+        ]),
+      ]),
+      { ...config.options, rootDir: packageRoot, noEmit: true, emitDeclarationOnly: false },
+    );
+    for (const [index, [name]] of snippets.entries()) {
+      messages.set(
+        name,
+        diagnostics
+          .filter(
+            ({ file }) => file === undefined || file.fileName === snippetPath(`case-${index}`),
+          )
+          .map(
+            ({ code, messageText }) =>
+              `TS${code}: ${ts.flattenDiagnosticMessageText(messageText, ' ')}`,
+          ),
+      );
+    }
+  }, COMPILE_TIMEOUT_MS);
+
+  it.each(Object.keys(VALID))('正しい使い方はコンパイルできる: %s', (name) => {
+    expect(messages.get(name)).toEqual([]);
+  });
+
+  it.each(MISUSES)('コンパイルエラーになる: %s', (name, _code, errorCode, expected) => {
+    expect(messages.get(name)).toEqual([expect.stringMatching(`^TS${errorCode}: `)]);
+    expect(messages.get(name)?.[0]).toContain(expected);
+  });
+});
