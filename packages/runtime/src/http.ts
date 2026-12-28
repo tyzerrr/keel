@@ -684,6 +684,7 @@ export const createKeelApp = <TRole extends string = string>(
     c.set('idempotencyStore', idempotencyStore);
     c.set('reportInternalError', options.reportInternalError);
     await next();
+    c.header('Cache-Control', 'no-store');
   });
 
   app.use('*', options.authMiddleware ?? unauthenticatedMiddleware);

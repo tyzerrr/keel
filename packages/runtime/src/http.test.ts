@@ -2076,3 +2076,338 @@ describe('requireIdempotency', () => {
     expect(events).toEqual(['default:start', 'default:end', 'empty:start', 'empty:end']);
   });
 });
+
+describe('createKeelApp Cache-Control: no-store', () => {
+  const expectNoStoreHeaders = (response: Response): void => {
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('pragma')).toBeNull();
+    expect(response.headers.get('expires')).toBeNull();
+    expect(response.headers.get('vary')).toBeNull();
+  };
+
+  it('正常な JSON 応答 (200) に Cache-Control: no-store を付け、Pragma・Expires・Vary は足さない', async () => {
+    const app = newTestApp();
+    app.get('/api/ping', (c) => c.json({ ok: true }, 200));
+
+    const response = await app.request('/api/ping');
+    const headResponse = await app.request('/api/ping', { method: 'HEAD' });
+
+    expect(response.status).toBe(200);
+    expectNoStoreHeaders(response);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(await readJson(response)).toEqual({ ok: true });
+
+    expect(headResponse.status).toBe(200);
+    expectNoStoreHeaders(headResponse);
+    expect(await headResponse.text()).toBe('');
+  });
+
+  it('defaultHook による入力検証エラー (400) にも Cache-Control: no-store を付ける', async () => {
+    const app = newTestApp();
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/search',
+        middleware: [publicRoute<Role>()],
+        request: { query: z.object({ q: z.string().min(2, '2文字以上で指定してください') }) },
+        responses: {
+          200: {
+            description: 'search',
+            content: { 'application/json': { schema: z.object({ q: z.string() }) } },
+          },
+          ...keelErrorResponses,
+        },
+      }),
+      (c) => newKeelContext(c).json(newKeelContext(c).valid('query'), 200),
+    );
+
+    const response = await app.request('/api/search?q=a');
+
+    expect(response.status).toBe(400);
+    expectNoStoreHeaders(response);
+    expect(await readApiError(response)).toEqual(
+      apiError('INVALID_ARGUMENT', '入力内容を確認してください', {
+        fieldErrors: [{ field: 'q', message: '2文字以上で指定してください' }],
+      }),
+    );
+  });
+
+  it('未認証 (401) と権限不足 (403) の応答にも Cache-Control: no-store を付ける', async () => {
+    const app = newTestApp({
+      authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
+    });
+    app.get('/api/admin', requireRole<Role>(['admin']), (c) => c.json({ ok: true }, 200));
+
+    const unauthenticated = await app.request('/api/admin');
+    const forbidden = await app.request('/api/admin', {
+      headers: qaHeaders({ tenant: 'tenant-a', role: 'viewer' }),
+    });
+
+    expect(unauthenticated.status).toBe(401);
+    expectNoStoreHeaders(unauthenticated);
+    expect(await readApiError(unauthenticated)).toEqual(
+      apiError('UNAUTHENTICATED', '認証が必要です'),
+    );
+
+    expect(forbidden.status).toBe(403);
+    expectNoStoreHeaders(forbidden);
+    expect(await readApiError(forbidden)).toEqual(
+      apiError('PERMISSION_DENIED', 'この操作を行う権限がありません'),
+    );
+  });
+
+  it('存在しないパス (404 / notFound) にも Cache-Control: no-store を付ける', async () => {
+    const response = await newTestApp().request('/api/not-found');
+
+    expect(response.status).toBe(404);
+    expectNoStoreHeaders(response);
+    expect(await readApiError(response)).toEqual(
+      apiError('NOT_FOUND', '対象データが見つかりません'),
+    );
+  });
+
+  it('ハンドラの例外 (500 / onError) にも Cache-Control: no-store を付け、例外前の Cache-Control を上書きする', async () => {
+    const app = newTestApp();
+    app.get('/api/crash', (c) => {
+      c.header('Cache-Control', 'public, max-age=60');
+      throw new Error('SECRET_CRASH');
+    });
+
+    const response = await app.request('/api/crash');
+    const text = await response.text();
+
+    expect(response.status).toBe(500);
+    expectNoStoreHeaders(response);
+    expect(text).not.toContain('SECRET_CRASH');
+    expect(validateZodSchema(ApiErrorResponseSchema, JSON.parse(text))).toEqual(
+      apiError('INTERNAL', 'サーバーエラーが発生しました'),
+    );
+  });
+
+  it('冪等キー付き更新の初回・再送 (buildReplayResponse)・内容不一致 (400)・キーなし (400) のすべてに Cache-Control: no-store を付ける', async () => {
+    const app = newTestApp({
+      authMiddleware: createQaAuthMiddleware({
+        keelEnv: QA_ENV,
+        roleSchema: RoleSchema,
+        runId: 'qr_no_store',
+      }),
+      idempotencyStore: newTestIdempotencyStore(),
+    });
+    const state = { count: 0 };
+    app.openapi(
+      createRoute({
+        method: 'post',
+        path: '/api/items',
+        middleware: [requireRole<Role>(['admin']), requireIdempotency<Role>()],
+        request: {
+          body: {
+            required: true,
+            content: {
+              'application/json': { schema: z.object({ name: z.string().min(1) }).strict() },
+            },
+          },
+        },
+        responses: {
+          201: {
+            description: 'created',
+            content: {
+              'application/json': { schema: z.object({ id: z.string(), name: z.string() }) },
+            },
+          },
+          ...keelErrorResponses,
+        },
+      }),
+      (c) => {
+        const keel = newKeelContext(c);
+        const body = keel.valid('json');
+        state.count += 1;
+        return keel.json({ id: `item-${state.count}`, name: body.name }, 201);
+      },
+    );
+    const adminHeaders = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+    };
+
+    const first = await app.request('/api/items', {
+      method: 'POST',
+      headers: { ...adminHeaders, [IDEMPOTENCY_KEY_HEADER]: 'idem-no-store-1' },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    const replay = await app.request('/api/items', {
+      method: 'POST',
+      headers: { ...adminHeaders, [IDEMPOTENCY_KEY_HEADER]: 'idem-no-store-1' },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    const conflict = await app.request('/api/items', {
+      method: 'POST',
+      headers: { ...adminHeaders, [IDEMPOTENCY_KEY_HEADER]: 'idem-no-store-1' },
+      body: JSON.stringify({ name: 'Other' }),
+    });
+    const missingKey = await app.request('/api/items', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+
+    expect(first.status).toBe(201);
+    expectNoStoreHeaders(first);
+    expect(first.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(first.headers.get('x-keel-qa-run-id')).toBe('qr_no_store');
+    expect(await readJson(first)).toEqual({ id: 'item-1', name: 'Acme' });
+
+    expect(replay.status).toBe(201);
+    expectNoStoreHeaders(replay);
+    expect(replay.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe('true');
+    expect(replay.headers.get('x-keel-qa-run-id')).toBe('qr_no_store');
+    expect(await readJson(replay)).toEqual({ id: 'item-1', name: 'Acme' });
+
+    expect(conflict.status).toBe(400);
+    expectNoStoreHeaders(conflict);
+    expect(await readApiError(conflict)).toEqual(
+      apiError('INVALID_ARGUMENT', '同じ Idempotency-Key に異なるリクエスト内容は指定できません'),
+    );
+
+    expect(missingKey.status).toBe(400);
+    expectNoStoreHeaders(missingKey);
+    expect(await readApiError(missingKey)).toEqual(apiError('INVALID_ARGUMENT', 'Required'));
+    expect(state.count).toBe(1);
+  });
+
+  it('ハンドラや後続ミドルウェアが付けた Cache-Control を no-store で上書きし、他のヘッダーは保つ', async () => {
+    const app = newTestApp();
+    app.use('/api/cached', async (c, next) => {
+      await next();
+      c.header('Cache-Control', 'private, max-age=60');
+      c.header('x-after', 'kept');
+    });
+    app.get('/api/cached', (c) => {
+      c.header('Cache-Control', 'public, max-age=60');
+      c.header('x-custom', 'preserved');
+      return c.json({ ok: true }, 200);
+    });
+
+    const response = await app.request('/api/cached');
+
+    expect(response.status).toBe(200);
+    expectNoStoreHeaders(response);
+    expect(response.headers.get('x-custom')).toBe('preserved');
+    expect(response.headers.get('x-after')).toBe('kept');
+    expect(await readJson(response)).toEqual({ ok: true });
+  });
+
+  it('new Response の直接返却・本文なし (204)・不変ヘッダーの Response.redirect でも Cache-Control: no-store にする', async () => {
+    const app = newTestApp();
+    app.get(
+      '/api/raw',
+      () =>
+        new Response('plain body', {
+          status: 200,
+          headers: {
+            'content-type': 'text/plain; charset=UTF-8',
+            'cache-control': 'public, max-age=300',
+            'x-direct': 'yes',
+          },
+        }),
+    );
+    app.get(
+      '/api/empty-raw',
+      () => new Response(null, { status: 204, headers: { 'x-empty': 'raw' } }),
+    );
+    app.get('/api/empty-body', (c) => {
+      c.header('x-empty', 'helper');
+      return c.body(null, 204);
+    });
+    app.get('/api/redirect', () => Response.redirect('https://example.com/next', 302));
+
+    const raw = await app.request('/api/raw');
+    const emptyRaw = await app.request('/api/empty-raw');
+    const emptyBody = await app.request('/api/empty-body');
+    const redirect = await app.request('/api/redirect');
+
+    expect(raw.status).toBe(200);
+    expectNoStoreHeaders(raw);
+    expect(raw.headers.get('content-type')).toBe('text/plain; charset=UTF-8');
+    expect(raw.headers.get('x-direct')).toBe('yes');
+    expect(await raw.text()).toBe('plain body');
+
+    expect(emptyRaw.status).toBe(204);
+    expectNoStoreHeaders(emptyRaw);
+    expect(emptyRaw.headers.get('x-empty')).toBe('raw');
+    expect(await emptyRaw.text()).toBe('');
+
+    expect(emptyBody.status).toBe(204);
+    expectNoStoreHeaders(emptyBody);
+    expect(emptyBody.headers.get('x-empty')).toBe('helper');
+    expect(await emptyBody.text()).toBe('');
+
+    expect(redirect.status).toBe(302);
+    expectNoStoreHeaders(redirect);
+    expect(redirect.headers.get('location')).toBe('https://example.com/next');
+  });
+
+  it('mountKeelQaResetRoute の POST /__qa/reset の応答にも Cache-Control: no-store を付ける', async () => {
+    const app = newQaApp('qr_reset_no_store');
+    mountKeelQaResetRoute(app, {
+      keelEnv: QA_ENV,
+      manifestSchema: ManifestSchema,
+      seedRegistry,
+    })._unsafeUnwrap();
+
+    const response = await app.request('/__qa/reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+    });
+
+    expect(response.status).toBe(200);
+    expectNoStoreHeaders(response);
+    expect(response.headers.get('x-keel-qa-run-id')).toBe('qr_reset_no_store');
+    expect(validateZodSchema(ManifestSchema, await readJson(response))).toEqual(
+      ok(defaultManifest),
+    );
+  });
+
+  it('OpenAPI 文書の生成結果に影響しない', () => {
+    const app = newTestApp();
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/health',
+        middleware: [publicRoute<Role>()],
+        responses: {
+          200: {
+            description: 'ok',
+            content: { 'application/json': { schema: z.object({ ok: z.boolean() }) } },
+          },
+        },
+      }),
+      (c) => c.json({ ok: true }, 200),
+    );
+
+    expect(app.getOpenAPIDocument(DOC_CONFIG)).toEqual({
+      openapi: '3.0.0',
+      info: { version: '0.1.0', title: 'keel test api' },
+      components: { schemas: {}, parameters: {} },
+      paths: {
+        '/api/health': {
+          get: {
+            responses: {
+              '200': {
+                description: 'ok',
+                content: {
+                  'application/json': {
+                    schema: {
+                      type: 'object',
+                      properties: { ok: { type: 'boolean' } },
+                      required: ['ok'],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+});
