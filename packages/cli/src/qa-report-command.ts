@@ -46,6 +46,7 @@ import { runExec } from './runner.ts';
 import {
   type CheckResult,
   type DirectoryPath,
+  DirectoryPathSchema,
   ExecParamsSchema,
   type ExecRunner,
   ProcessOutputSchema,
@@ -139,14 +140,19 @@ const parseReportOptions = (raw: QaReportOptionsInput): Result<QaReportOptions, 
       ),
     );
   }
-  const options = parsed.data;
+  const cwd = resolve(parsed.data.cwd);
   const invalidCwd = newIssue(
     'invalid_options',
-    `--cwd が存在するディレクトリではありません: ${options.cwd}`,
+    `--cwd が存在するディレクトリではありません: ${cwd}`,
   );
-  return isDirectory(options.cwd)
+  return isDirectory(cwd)
     .mapErr(() => invalidCwd)
-    .andThen((directory) => (directory ? ok(options) : err(invalidCwd)));
+    .andThen((directory) =>
+      directory
+        ? validateZodSchema(DirectoryPathSchema, cwd).mapErr(() => invalidCwd)
+        : err(invalidCwd),
+    )
+    .map((directoryPath) => ({ ...parsed.data, cwd: directoryPath }));
 };
 
 const findRun = (options: QaReportOptions): Result<QaRunLocation, QaReportIssue> => {

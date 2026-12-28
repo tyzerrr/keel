@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -376,6 +376,32 @@ describe('runQaReport の error.message のローカルパスの秘匿', () => {
     });
   });
 
+  it('相対パスの cwd でも、見つからなかったパスに親ディレクトリをたどる表記を残さない', async () => {
+    const empty = createProject();
+    const broken = createProject();
+    writeRun(broken, RUN_ID, '{');
+    const fromWorkingDirectory = (path: string): string => relative(process.cwd(), path);
+
+    const results = [
+      await run(fromWorkingDirectory(empty)),
+      await run(fromWorkingDirectory(broken)),
+      await run(fromWorkingDirectory(createRun()), { notes: 'missing.md' }),
+      await run(fromWorkingDirectory(join(empty, 'missing'))),
+    ];
+
+    expect(results.map((result) => result.error?.code)).toEqual([
+      'run_not_found',
+      'report_invalid',
+      'notes_unreadable',
+      'invalid_options',
+    ]);
+    results.forEach((result) => {
+      expect(result.error?.message).not.toContain('../');
+    });
+    expect(results[0]?.error?.message).toMatch(/^\.keel\/qa-runs に/);
+    expect(results[1]?.error?.message).toMatch(/^\.keel\/qa-runs\//);
+  });
+
   it('存在しない --cwd のパスもホームを伏せる', async () => {
     const { error } = await run(join(homedir(), 'keel-qa-report-missing'));
 
@@ -545,6 +571,23 @@ describe('runQaReport の投稿', () => {
     expect(result).toMatchObject({ ok: true, posted: { pr: 53, url: COMMENT_URL } });
     expect(result.markdown).toContain(`| 対象 PR | #53（head \`${HEAD_SHA}\`） |`);
     expect(readFileSync(markdownFile, 'utf8')).toBe(result.markdown);
+  });
+
+  it('相対パスの cwd でも、gh と git に絶対パスを渡し、保存した qa-report.md を投稿する', async () => {
+    const cwd = createRun({ failed: true }, NOTES);
+    const { exec, calls } = createExec();
+
+    const result = await run(
+      relative(process.cwd(), cwd),
+      { notes: 'notes.md', postPr: '53' },
+      exec,
+    );
+
+    const markdownPath = `.keel/qa-runs/${RUN_ID}/qa-report.md`;
+    expect(calls.map((call) => call.cwd)).toEqual([cwd, cwd, cwd, cwd]);
+    expect(calls.at(-1)?.args.slice(-2)).toEqual(['--body-file', join(cwd, markdownPath)]);
+    expect(result).toMatchObject({ ok: true, markdownPath, posted: { pr: 53 } });
+    expect(readFileSync(join(cwd, markdownPath), 'utf8')).toBe(result.markdown);
   });
 
   it('PR head より先のコミットを古い順にコメントへ載せる', async () => {
