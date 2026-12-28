@@ -1538,4 +1538,72 @@ describe('apiRequest Idempotency-Key', () => {
     });
     expect(harness.fetchCalls[5]?.options?.headers).toBeUndefined();
   });
+
+  it('qa.newIdempotencyKey は IdempotencyKeySchema を満たす一意なキーを毎回返す', async () => {
+    const harness = createFakeHarness();
+
+    await harness.runTest(async (qa) => {
+      const firstKey = qa.newIdempotencyKey();
+      const secondKey = qa.newIdempotencyKey();
+
+      expect(IdempotencyKeySchema.safeParse(firstKey)).toEqual({ success: true, data: firstKey });
+      expect(IdempotencyKeySchema.safeParse(secondKey)).toEqual({ success: true, data: secondKey });
+      expect(firstKey).not.toBe(secondKey);
+    });
+  });
+
+  it('qa.newIdempotencyKey で得た同じキーを 2 回の apiRequest に渡すと同一の Idempotency-Key ヘッダーを送り、後続の自動付与や null 省略にも影響しない', async () => {
+    const harness = createFakeHarness();
+    const expectedSessionHeaders = newQaSessionHeaders(DEFAULT_QA_SESSION);
+    const path = parseQaApiPath('/api/clients')._unsafeUnwrap();
+
+    await harness.runTest(async (qa) => {
+      const replayKey = qa.newIdempotencyKey();
+
+      const firstRes = await qa.apiRequest('POST', path, {
+        data: { companyName: 'Acme' },
+        idempotencyKey: replayKey,
+      });
+      const secondRes = await qa.apiRequest('POST', path, {
+        data: { companyName: 'Acme' },
+        idempotencyKey: replayKey,
+      });
+      const autoFirstRes = await qa.apiRequest('POST', path, {
+        data: { companyName: 'Auto 1' },
+      });
+      const autoSecondRes = await qa.apiRequest('POST', path, {
+        data: { companyName: 'Auto 2' },
+      });
+      const omittedRes = await qa.apiRequest('POST', path, {
+        data: { companyName: 'Omitted' },
+        idempotencyKey: null,
+      });
+
+      expect(firstRes.map((r) => r.status())).toEqual(ok(200));
+      expect(secondRes.map((r) => r.status())).toEqual(ok(200));
+      expect(autoFirstRes.map((r) => r.status())).toEqual(ok(200));
+      expect(autoSecondRes.map((r) => r.status())).toEqual(ok(200));
+      expect(omittedRes.map((r) => r.status())).toEqual(ok(200));
+
+      expect(harness.fetchCalls).toHaveLength(5);
+      expect(harness.fetchCalls[0]?.options?.headers).toEqual({
+        ...expectedSessionHeaders,
+        [IDEMPOTENCY_KEY_HEADER]: replayKey,
+      });
+      expect(harness.fetchCalls[1]?.options?.headers).toEqual({
+        ...expectedSessionHeaders,
+        [IDEMPOTENCY_KEY_HEADER]: replayKey,
+      });
+
+      const autoFirstKey = harness.fetchCalls[2]?.options?.headers?.[IDEMPOTENCY_KEY_HEADER];
+      const autoSecondKey = harness.fetchCalls[3]?.options?.headers?.[IDEMPOTENCY_KEY_HEADER];
+      expect(IdempotencyKeySchema.safeParse(autoFirstKey).success).toBe(true);
+      expect(IdempotencyKeySchema.safeParse(autoSecondKey).success).toBe(true);
+      expect(autoFirstKey).not.toBe(replayKey);
+      expect(autoSecondKey).not.toBe(replayKey);
+      expect(autoFirstKey).not.toBe(autoSecondKey);
+
+      expect(harness.fetchCalls[4]?.options?.headers).toEqual(expectedSessionHeaders);
+    });
+  });
 });
