@@ -34,13 +34,13 @@ import type {
   UnavailableError,
 } from './errors.type.ts';
 import { getPaginationOffset } from './pagination.ts';
-import { PaginationQuerySchema, TotalCountSchema } from './pagination.type.ts';
+import { TotalCountSchema } from './pagination.type.ts';
 import {
   DatabaseErrorCauseSchema,
   InternalErrorCauseSchema,
   MaxRowsSchema,
   type FindAllBoundedOptions,
-  type FindManyOptions,
+  type FindPageOptions,
   type KeelDatabase,
   type KeelDatabaseClient,
   type KeelDatabaseResolver,
@@ -91,7 +91,6 @@ const INVALID_ARGUMENT_ERROR_CODES: ReadonlySet<string> = new Set([
 const TRANSACTION_ABORT_ERROR_CODES: ReadonlySet<string> = new Set(['40001', '40P01', '55P03']);
 
 const UNIQUE_VIOLATION_CODE = '23505';
-const DEFAULT_PAGINATION = PaginationQuerySchema.parse({});
 const INITIAL_VERSION = RecordVersionSchema.parse(1);
 
 const BASE_COLUMN_KEYS: ReadonlySet<string> = new Set([
@@ -411,25 +410,20 @@ export const createScopedRepo = <
     );
   };
 
-  const findMany: ScopedRepo<
+  const findPage: ScopedRepo<
     ScopedRepoRow<TTable>,
     ScopedInsertValues<TTable>,
     ScopedInsertRow<TTable>,
     ScopedUpdateRow<TTable>
-  >['findMany'] = (findOptions?: FindManyOptions) => {
-    if (isSettled()) {
-      return errAsync(newSettledTransactionError());
-    }
-    const pagination = findOptions?.pagination ?? DEFAULT_PAGINATION;
-    const offset = getPaginationOffset(pagination);
-
-    return ResultAsync.fromPromise(
-      selectOrdered(findOptions?.where, findOptions?.orderBy)
-        .limit(pagination.limit)
-        .offset(offset),
-      mapDatabaseError,
-    );
-  };
+  >['findPage'] = ({ where, orderBy, pagination }: FindPageOptions) =>
+    isSettled()
+      ? errAsync(newSettledTransactionError())
+      : ResultAsync.fromPromise(
+          selectOrdered(where, orderBy)
+            .limit(pagination.limit)
+            .offset(getPaginationOffset(pagination)),
+          mapDatabaseError,
+        );
 
   const findAllBounded: ScopedRepo<
     ScopedRepoRow<TTable>,
@@ -582,7 +576,7 @@ export const createScopedRepo = <
   return {
     tenantId: ctx.tenantId,
     findById,
-    findMany,
+    findPage,
     findAllBounded,
     count,
     insert,

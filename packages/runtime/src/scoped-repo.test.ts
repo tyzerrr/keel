@@ -18,7 +18,6 @@ import {
 } from './errors.ts';
 import type { FailedPreconditionError, InternalError, UnavailableError } from './errors.type.ts';
 import { parsePaginationQuery } from './pagination.ts';
-import { DEFAULT_PAGE_LIMIT } from './pagination.type.ts';
 import {
   createKeelDatabase,
   createScopedRepo,
@@ -90,6 +89,8 @@ const recordId = (value: string): RecordId => parseRecordId(value)._unsafeUnwrap
 const recordVersion = (value: number): RecordVersion => parseRecordVersion(value)._unsafeUnwrap();
 
 const maxRows = (value: number): MaxRows => parseMaxRows(value)._unsafeUnwrap();
+
+const firstPage = parsePaginationQuery({})._unsafeUnwrap();
 
 const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
 const fixedClock = { now: () => FIXED_NOW };
@@ -280,16 +281,16 @@ describe('createScopedRepo (読み取り)', () => {
     });
   });
 
-  describe('findMany', () => {
+  describe('findPage', () => {
     it('自テナントの未削除行のみを取得し、別テナント行と論理削除行を除外する', async () => {
       const db = drizzle(client);
       const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
       const repoB = createScopedRepo(db, authContext('tenant_b'), invoicesTable);
 
       const rowsA = (
-        await repoA.findMany({ orderBy: [asc(invoicesTable.amount)] })
+        await repoA.findPage({ orderBy: [asc(invoicesTable.amount)], pagination: firstPage })
       )._unsafeUnwrap();
-      const rowsB = (await repoB.findMany())._unsafeUnwrap();
+      const rowsB = (await repoB.findPage({ pagination: firstPage }))._unsafeUnwrap();
 
       expect(rowsA.map((row) => row.title)).toEqual(['Alpha', 'Beta', 'Gamma']);
       expect(rowsB.map((row) => row.title)).toEqual(['OtherTenant']);
@@ -300,14 +301,15 @@ describe('createScopedRepo (読み取り)', () => {
       const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
 
       const filtered = (
-        await repoA.findMany({
+        await repoA.findPage({
           where: eq(invoicesTable.title, 'Beta'),
+          pagination: firstPage,
         })
       )._unsafeUnwrap();
       expect(filtered.map((row) => row.id)).toEqual([ID_TENANT_A_2]);
 
       const page2 = (
-        await repoA.findMany({
+        await repoA.findPage({
           orderBy: [desc(invoicesTable.amount)],
           pagination: parsePaginationQuery({ page: 2, limit: 2 })._unsafeUnwrap(),
         })
@@ -320,8 +322,9 @@ describe('createScopedRepo (読み取り)', () => {
       const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
 
       const rows = (
-        await repoA.findMany({
+        await repoA.findPage({
           where: eq(invoicesTable.id, recordId(ID_TENANT_B_1)),
+          pagination: firstPage,
         })
       )._unsafeUnwrap();
 
@@ -333,9 +336,10 @@ describe('createScopedRepo (読み取り)', () => {
       const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
 
       const rows = (
-        await repoA.findMany({
+        await repoA.findPage({
           where: sql`${invoicesTable.amount} = 1000 OR ${invoicesTable.amount} >= 5000`,
           orderBy: [asc(invoicesTable.amount)],
+          pagination: firstPage,
         })
       )._unsafeUnwrap();
 
@@ -343,7 +347,7 @@ describe('createScopedRepo (読み取り)', () => {
     });
   });
 
-  describe('findMany (ページ境界)', () => {
+  describe('findPage (ページ境界)', () => {
     const BULK_ROW_COUNT = 25;
     const bulkIds = Array.from(
       { length: BULK_ROW_COUNT },
@@ -360,15 +364,24 @@ describe('createScopedRepo (読み取り)', () => {
       );
     });
 
-    it('pagination を省略すると既定の 20 件だけを返し、count は全件を返す', async () => {
+    it('指定したページの件数だけを返し、count は全件を返す', async () => {
       const db = drizzle(client);
       const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
 
-      const rows = (await repoC.findMany())._unsafeUnwrap();
+      const rows = (await repoC.findPage({ pagination: firstPage }))._unsafeUnwrap();
       const total = (await repoC.count())._unsafeUnwrap();
 
-      expect(rows).toHaveLength(DEFAULT_PAGE_LIMIT);
+      expect(rows).toHaveLength(20);
       expect(total).toBe(BULK_ROW_COUNT);
+    });
+
+    it('pagination は必須で、引数や pagination を省略した呼び出しは型エラーになる', () => {
+      const repoC = createScopedRepo(drizzle(client), authContext('tenant_c'), invoicesTable);
+      type FindPageParams = Parameters<typeof repoC.findPage>;
+
+      expectTypeOf<[]>().not.toExtend<FindPageParams>();
+      expectTypeOf<Omit<FindPageParams[0], 'pagination'>>().not.toExtend<FindPageParams[0]>();
+      expectTypeOf<undefined>().not.toExtend<FindPageParams[0]['pagination']>();
     });
 
     it('orderBy のキーが同値でも主キーで決定的に並び、ページ間で重複や欠落がない', async () => {
@@ -377,13 +390,13 @@ describe('createScopedRepo (読み取り)', () => {
       const orderBy = [asc(invoicesTable.amount)];
 
       const page1 = (
-        await repoC.findMany({
+        await repoC.findPage({
           orderBy,
           pagination: parsePaginationQuery({ page: 1, limit: 20 })._unsafeUnwrap(),
         })
       )._unsafeUnwrap();
       const page2 = (
-        await repoC.findMany({
+        await repoC.findPage({
           orderBy,
           pagination: parsePaginationQuery({ page: 2, limit: 20 })._unsafeUnwrap(),
         })
@@ -397,7 +410,7 @@ describe('createScopedRepo (読み取り)', () => {
       const repoC = createScopedRepo(db, authContext('tenant_c'), invoicesTable);
 
       const rows = (
-        await repoC.findMany({
+        await repoC.findPage({
           pagination: parsePaginationQuery({ page: 1, limit: 100 })._unsafeUnwrap(),
         })
       )._unsafeUnwrap();
@@ -485,7 +498,9 @@ describe('createScopedRepo (読み取り)', () => {
       type Failure = ReturnType<Awaited<ReturnType<FindAllBounded>>['_unsafeUnwrapErr']>;
 
       expectTypeOf<[]>().not.toExtend<Parameters<FindAllBounded>>();
-      expectTypeOf<Record<string, never>>().not.toExtend<Parameters<FindAllBounded>[0]>();
+      expectTypeOf<Omit<Parameters<FindAllBounded>[0], 'max'>>().not.toExtend<
+        Parameters<FindAllBounded>[0]
+      >();
       expectTypeOf<number>().not.toExtend<Parameters<FindAllBounded>[0]['max']>();
       expectTypeOf<Failure>().toEqualTypeOf<
         FailedPreconditionError | UnavailableError | InternalError
@@ -531,13 +546,13 @@ describe('createScopedRepo (読み取り)', () => {
       await client.close();
 
       const byId = await repoA.findById(recordId(ID_TENANT_A_1));
-      const many = await repoA.findMany();
+      const page = await repoA.findPage({ pagination: firstPage });
       const all = await repoA.findAllBounded({ max: maxRows(10) });
       const total = await repoA.count();
 
       expect(all._unsafeUnwrapErr().kind).toBe('Internal');
       expect(byId._unsafeUnwrapErr().kind).toBe('Internal');
-      expect(many._unsafeUnwrapErr().kind).toBe('Internal');
+      expect(page._unsafeUnwrapErr().kind).toBe('Internal');
       expect(total._unsafeUnwrapErr().kind).toBe('Internal');
     });
   });
@@ -803,7 +818,7 @@ describe('createScopedRepo (書き込み)', () => {
       expect((await repoA.findById(recordId(ID_TENANT_A_1)))._unsafeUnwrapErr()).toEqual(
         newNotFoundError(),
       );
-      expect((await repoA.findMany())._unsafeUnwrap()).toEqual([]);
+      expect((await repoA.findPage({ pagination: firstPage }))._unsafeUnwrap()).toEqual([]);
       expect((await repoA.count())._unsafeUnwrap()).toBe(0);
     });
 
@@ -1207,6 +1222,13 @@ describe('createKeelDatabase と lockById', () => {
           await createScopedRepo(db, committedCtx, invoicesTable).findById(recordId(ID_TENANT_A_1))
         )._unsafeUnwrapErr().kind,
       ).toBe('Internal');
+      expect(
+        (
+          await createScopedRepo(db, committedCtx, invoicesTable).findPage({
+            pagination: firstPage,
+          })
+        )._unsafeUnwrapErr(),
+      ).toEqual(newInternalError(new Error('Transaction context has already settled')));
       expect(
         (
           await createScopedRepo(db, committedCtx, invoicesTable).findAllBounded({
