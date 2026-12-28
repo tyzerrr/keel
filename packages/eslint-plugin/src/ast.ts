@@ -1,4 +1,4 @@
-import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
+import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
 import { unwrapExpression } from './expression.ts';
 
 export const normalizeFilename = (filename: string): string => filename.replaceAll('\\', '/');
@@ -91,6 +91,20 @@ export const isFunctionValue = (node: TSESTree.Node | null | undefined): boolean
     return isFunctionValue(node.expression);
   }
   return false;
+};
+
+export const findEnclosingFunction = (
+  node: TSESTree.Node,
+):
+  | TSESTree.ArrowFunctionExpression
+  | TSESTree.FunctionDeclaration
+  | TSESTree.FunctionExpression
+  | null => {
+  const { parent } = node;
+  if (!parent) {
+    return null;
+  }
+  return ASTUtils.isFunction(parent) ? parent : findEnclosingFunction(parent);
 };
 
 const TYPE_FILE_PATTERN = /\.type\.(?:[cm]?ts|tsx)$/;

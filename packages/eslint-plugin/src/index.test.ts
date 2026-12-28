@@ -61,6 +61,9 @@ const SUPERSEDED_HELPER_NAMES: readonly string[] = [
   'readImportSource',
   'readRequireSource',
   'DECLARATION_FILE_PATTERN',
+  'findNearestFunction',
+  'isFunctionBoundary',
+  'isFunctionNode',
 ];
 
 const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
