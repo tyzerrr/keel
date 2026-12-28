@@ -135,7 +135,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-real-time-wait-in-tests',
   'no-swallowed-result',
   'no-unescaped-like-pattern',
-  'no-weak-result-assertion',
   'no-zod-parse',
   'no-zod-trim-after-check',
   'parse-returns-result',

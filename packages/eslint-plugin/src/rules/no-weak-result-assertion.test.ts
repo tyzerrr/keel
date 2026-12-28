@@ -1,19 +1,10 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noWeakResultAssertionRule } from './no-weak-result-assertion.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const TEST_BODY = "it('a', () => { const result = run();";
 
 const filename = '/repo/packages/runtime/src/invoice.test.ts';
 
@@ -21,6 +12,25 @@ const jsx = { parserOptions: { ecmaFeatures: { jsx: true } } };
 
 ruleTester.run('no-weak-result-assertion', noWeakResultAssertionRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'result.isOk()',
+      prelude: TEST_BODY,
+      use: (x) => `expect(${x}).toBe(true); expect(result._unsafeUnwrap()).toBe(1); });`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'result.length',
+      prelude: TEST_BODY,
+      use: (x) => `expect(${x}).toBe(true); });`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+    }),
+    {
+      name: '真偽値以外との比較や、matcher を実行していない bind は対象外',
+      filename,
+      code: "it('a', () => { const result = run(); expect(result.isOk()).toBe(expected); expect(result.isOk(1)).toBe(true); const check = expect(result.isOk()).toBe.bind(null); });",
+    },
     {
       name: '具体的な値を検証するマッチャーは許可される',
       filename,
@@ -84,6 +94,80 @@ ruleTester.run('no-weak-result-assertion', noWeakResultAssertionRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'expect(value).toBeTruthy',
+      args: '',
+      prelude: TEST_BODY,
+      use: (call) => `${call}; });`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      errors: [{ messageId: 'noTruthyMatcher' }],
+    }),
+    ...newBypassCases({
+      target: 'result.isOk()',
+      prelude: TEST_BODY,
+      use: (x) => `expect(${x}).toBe(true); });`,
+      filename,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'weakResultAssertion' }],
+    }),
+    ...newBypassCases({
+      target: 'result.isErr',
+      args: '',
+      prelude: TEST_BODY,
+      use: (call) => `expect(${call}).toBe(true); });`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      errors: [{ messageId: 'weakResultAssertion' }],
+    }),
+    ...newBypassCases({
+      target: 'expect',
+      args: 'result.isOk()',
+      prelude: TEST_BODY,
+      use: (call) => `${call}.toBe(true); });`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'container', 'invocation'],
+      errors: [{ messageId: 'weakResultAssertion' }],
+    }),
+    ...newBypassCases({
+      target: 'expect(result.isOk()).toBe',
+      args: 'true',
+      prelude: TEST_BODY,
+      use: (call) => `${call}; });`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'weakResultAssertion' }],
+    }),
+    ...newBypassCases({
+      target: 'true',
+      prelude: TEST_BODY,
+      use: (x) => `expect(result.isOk()).not.toEqual(${x}); });`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'weakResultAssertion' }],
+    }),
+    {
+      name: '別名 import した expect や、変数に入れた assertion 経由の検証もエラーになる',
+      filename,
+      code: "import { expect as check } from 'vitest'; it('a', () => { const result = run(); check(result.isOk()).toBe(true); check.soft(result.isErr()).toBe(false); const assertion = check(result.isOk()); assertion.not.toBe(false); });",
+      errors: [
+        { messageId: 'weakResultAssertion' },
+        { messageId: 'weakResultAssertion' },
+        { messageId: 'weakResultAssertion' },
+      ],
+    },
+    {
+      name: '別名の expect で Result 全体を比べても、中身の検証とはみなさない',
+      filename,
+      code: "it('a', () => { const result = run(); expect(result.isOk()).toBe(true); (enabled ? expect : fallback)(result).toEqual(ok(1)); });",
+      errors: [{ messageId: 'weakResultAssertion' }],
+    },
+    {
+      name: '.test.jsx でも toBeTruthy はエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/View.test.jsx',
+      code: 'expect(x).toBeTruthy();',
+      errors: [{ messageId: 'noTruthyMatcher' }],
+    },
     {
       name: 'toBeTruthy / toBeFalsy はエラーになる',
       filename,
