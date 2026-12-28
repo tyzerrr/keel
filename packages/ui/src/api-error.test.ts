@@ -1,6 +1,12 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
-import { newFieldErrorMap, newNetworkError, parseApiError, parseApiResponse } from './api-error.ts';
+import {
+  newFieldErrorMap,
+  newNetworkError,
+  parseApiError,
+  parseApiResponse,
+  parseNoContentResponse,
+} from './api-error.ts';
 import type { ApiErrorMessage, HttpStatusCode } from './api-error.type.ts';
 
 describe('parseApiError', () => {
@@ -317,4 +323,37 @@ describe('parseApiResponse', () => {
       expect(result._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status: 201 });
     },
   );
+});
+
+describe('parseNoContentResponse', () => {
+  it('204 を値のない成功にする', async () => {
+    const parsed = await parseNoContentResponse(new Response(null, { status: 204 }));
+
+    expect(parsed.isOk()).toBe(true);
+    expect(parsed._unsafeUnwrap()).toBeUndefined();
+  });
+
+  it.each([
+    ['本文のある 200', () => new Response('{"id":"c-1"}', { status: 200 }), 200],
+    ['本文が空の 200', () => new Response(null, { status: 200 }), 200],
+  ])('%s は、宣言と食い違うので UnexpectedResponse にする', async (_label, respond, status) => {
+    const parsed = await parseNoContentResponse(respond());
+
+    expect(parsed._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status });
+  });
+
+  it('API のエラー応答を ApiError にする', async () => {
+    const error = {
+      code: 'NOT_FOUND',
+      message: '見つかりません',
+      fieldErrors: [],
+      retryable: false,
+    };
+
+    const parsed = await parseNoContentResponse(
+      new Response(JSON.stringify({ error }), { status: 404 }),
+    );
+
+    expect(parsed._unsafeUnwrapErr()).toEqual({ kind: 'ApiError', status: 404, ...error });
+  });
 });
