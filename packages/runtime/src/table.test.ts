@@ -11,31 +11,9 @@ import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { TenantId } from './auth-context.type.ts';
 import { newInvalidArgumentError } from './errors.ts';
-import type { RecordId as TableRecordId } from './record-id.type.ts';
-import { escapeLikePattern, keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
-import type { KeelBaseColumnBuilders, KeelTable, RecordId, RecordVersion } from './table.type.ts';
-
-describe('parseRecordId', () => {
-  it('UUID 文字列から RecordId を作れる', () => {
-    const id = '550e8400-e29b-41d4-a716-446655440000';
-
-    expect(parseRecordId(id)).toEqual(ok(id));
-  });
-
-  it('UUID でない文字列は InvalidArgument を返す', () => {
-    expect(parseRecordId('not-a-uuid')).toEqual(
-      err(newInvalidArgumentError('レコード ID は UUID 形式で指定してください')),
-    );
-    expect(parseRecordId('')).toEqual(
-      err(newInvalidArgumentError('レコード ID は UUID 形式で指定してください')),
-    );
-  });
-
-  it('RecordId は TenantId や素の文字列と取り違えられない', () => {
-    expectTypeOf<RecordId>().not.toExtend<TenantId>();
-    expectTypeOf<string>().not.toExtend<RecordId>();
-  });
-});
+import type { RecordId } from './record-id.type.ts';
+import { escapeLikePattern, keelBaseColumns, parseRecordVersion } from './table.ts';
+import type { KeelBaseColumnBuilders, KeelTable, RecordVersion } from './table.type.ts';
 
 describe('parseRecordVersion', () => {
   it('1 以上の整数から RecordVersion を作れる', () => {
@@ -112,7 +90,7 @@ describe('keelBaseColumns', () => {
   it('KeelTable 制約を満たし、推論される行型にブランド型が付く', () => {
     expectTypeOf(sampleTable).toExtend<KeelTable>();
     expectTypeOf<(typeof sampleTable)['$inferSelect']['id']>().toEqualTypeOf<
-      TableRecordId<'sample_items'>
+      RecordId<'sample_items'>
     >();
     expectTypeOf<(typeof sampleTable)['$inferSelect']['tenantId']>().toEqualTypeOf<TenantId>();
     expectTypeOf<(typeof sampleTable)['$inferSelect']['version']>().toEqualTypeOf<RecordVersion>();
@@ -165,11 +143,11 @@ describe('keelBaseColumns', () => {
     const base = keelBaseColumns('items');
     const idWithoutDefault = pgTable('id_without_default', {
       ...base,
-      id: uuid('id').primaryKey().$type<TableRecordId<'items'>>(),
+      id: uuid('id').primaryKey().$type<RecordId<'items'>>(),
     });
     const idWithoutPrimaryKey = pgTable('id_without_primary_key', {
       ...base,
-      id: uuid('id').defaultRandom().notNull().$type<TableRecordId<'items'>>(),
+      id: uuid('id').defaultRandom().notNull().$type<RecordId<'items'>>(),
     });
 
     expectTypeOf(idWithoutDefault).not.toExtend<KeelTable>();

@@ -29,11 +29,11 @@ import {
   type IdempotencyStoreError,
   type IdempotencyStoreOptions,
 } from './idempotency.type.ts';
+import type { AnyTableRecordId } from './record-id.type.ts';
 import { mapDatabaseError } from './scoped-repo.ts';
 import type { ScopedQueryResultHKT, ScopedRepoDb } from './scoped-repo.type.ts';
 import {
   type KeelIdempotencyTable,
-  type RecordId,
   type RecordVersion,
   RecordVersionSchema,
 } from './table.type.ts';
@@ -229,13 +229,13 @@ export const createUnavailableIdempotencyStore = (): IdempotencyStore => ({
 });
 
 const newRowFencingToken = (row: {
-  readonly id: RecordId;
+  readonly id: AnyTableRecordId;
   readonly version: RecordVersion;
 }): IdempotencyFencingToken => newFencingToken(`${row.id}:${row.version}`);
 
 const newAcquiredOutcome = (
   input: IdempotencyKeyInput,
-  row: { readonly id: RecordId; readonly version: RecordVersion },
+  row: { readonly id: AnyTableRecordId; readonly version: RecordVersion },
 ): IdempotencyAcquireOutcome => ({
   kind: 'acquired',
   claim: { ...input, fencingToken: newRowFencingToken(row) },

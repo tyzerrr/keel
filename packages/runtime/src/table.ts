@@ -22,7 +22,7 @@ import type {
   IdempotencyScope,
   IdempotencyStatusCode,
 } from './idempotency.type.ts';
-import type { RecordId as TableRecordId } from './record-id.type.ts';
+import type { RecordId } from './record-id.type.ts';
 import {
   type KeelBaseColumnBuilders,
   type KeelIdempotencyColumnBuilders,
@@ -37,15 +37,10 @@ import {
   type OptionalTenantRefColumnBuilder,
   type OptionalTenantSelfRefColumnBuilder,
   type TenantRefColumnBuilder,
-  RecordIdSchema,
   RecordVersionSchema,
-  type RecordId,
   type RecordVersion,
 } from './table.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
-
-export const parseRecordId = (value: string): Result<RecordId, InvalidArgumentError> =>
-  validateZodSchema(RecordIdSchema, value);
 
 export const parseRecordVersion = (value: number): Result<RecordVersion, InvalidArgumentError> =>
   validateZodSchema(RecordVersionSchema, value);
@@ -56,7 +51,7 @@ export const escapeLikePattern = (pattern: string): string =>
 export const keelBaseColumns = <TName extends string>(
   _tableName: TName,
 ): KeelBaseColumnBuilders<TName> => ({
-  id: uuid('id').defaultRandom().primaryKey().$type<TableRecordId<TName>>(),
+  id: uuid('id').defaultRandom().primaryKey().$type<RecordId<TName>>(),
   tenantId: text('tenant_id').notNull().$type<TenantId>(),
   version: integer('version').notNull().default(1).$type<RecordVersion>(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -105,7 +100,7 @@ export const optionalTenantSelfRef = <TName extends string, TColumnName extends 
   tableName: TName,
   columnName: TColumnName,
 ): OptionalTenantSelfRefColumnBuilder<TName, TColumnName> => {
-  const builder = uuid(columnName).$type<TableRecordId<TName>>();
+  const builder = uuid(columnName).$type<RecordId<TName>>();
   tenantRefTargets.set(builder, tableName);
   return builder;
 };
