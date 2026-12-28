@@ -5,6 +5,7 @@ import type { ApiError, NetworkApiError } from './api-error.type.ts';
 import {
   API_MUTATION_REQUEST,
   type ApiGetRequest,
+  type ApiMutationContent,
   type ApiMutationDefinition,
   type ApiMutationRequest,
   type ApiPath,
@@ -117,3 +118,11 @@ export const sendApiMutation = <TData>(
   idempotencyKey: IdempotencyKey,
 ): ResultAsync<TData, ApiError> =>
   sendApiRequest(content, { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey });
+
+export const readApiMutationContent = <TData>({
+  [API_MUTATION_REQUEST]: content,
+}: ApiMutationRequest<TData>): ApiMutationContent | null =>
+  Result.combine([newRequestUrl(content), newRequestBody(content.body)]).match(
+    ([url, body]) => JSON.stringify([content.method, url, body]),
+    () => null,
+  );

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
 import { Profiler, type ReactNode, useEffect, useState } from 'react';
-import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, type Mock, vi } from 'vitest';
 import { z } from 'zod';
 import {
   ApiErrorMessageSchema,
@@ -984,6 +984,77 @@ describe('useAppMutation の request', () => {
     ).toEqual(['key-1', 'key-1', 'key-1', 'key-2', 'key-3']);
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/clients/c-1');
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'PATCH', body: '{"version":1}' });
+  });
+
+  type SaveInput = {
+    readonly id: string;
+    readonly notify: boolean;
+    readonly body: { readonly name?: string; readonly tag?: string };
+  };
+
+  const FIRST_INPUT: SaveInput = { id: 'c-1', notify: false, body: { name: 'A', tag: 'x' } };
+
+  const openSaveForm = (fetchMock: Mock<typeof fetch>) => {
+    vi.stubGlobal('fetch', fetchMock);
+    const results = new Map<'latest', AppMutationResult<Client, SaveInput>>();
+
+    const Harness = () => {
+      const mutation = useAppMutation({
+        request: ({ id, notify, body }: SaveInput) =>
+          apiMutation({
+            method: 'PUT',
+            path: '/api/clients/{id}',
+            params: { id },
+            query: { notify },
+            body,
+            schema: ClientSchema,
+          }),
+        affectedQueries: () => ({ invalidate: [] }),
+      });
+      results.set('latest', mutation);
+      return null;
+    };
+
+    renderWithProviders(<Harness />);
+    return {
+      save: async (input: SaveInput) => {
+        await act(async () => {
+          await results.get('latest')?.mutateAsync(input);
+        });
+      },
+      readKeys: () =>
+        fetchMock.mock.calls.map(([, init]) =>
+          new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
+        ),
+    };
+  };
+
+  it.each<readonly [string, SaveInput, boolean]>([
+    ['同じ内容', { ...FIRST_INPUT, body: { ...FIRST_INPUT.body } }, true],
+    ['本文のキーの順序だけが違う内容', { ...FIRST_INPUT, body: { tag: 'x', name: 'A' } }, true],
+    ['本文が違う内容', { ...FIRST_INPUT, body: { name: 'B', tag: 'x' } }, false],
+    ['クエリが違う内容', { ...FIRST_INPUT, notify: true }, false],
+    ['パスパラメータが違う内容', { ...FIRST_INPUT, id: 'c-2' }, false],
+  ])('通信エラーの後に%sを送るとき、同じキーを使うか: %#', async (_label, next, reusesKey) => {
+    const form = openSaveForm(vi.fn<typeof fetch>().mockRejectedValue(new TypeError('offline')));
+
+    await form.save(FIRST_INPUT);
+    await form.save(next);
+
+    const [first, second] = form.readKeys();
+    expect(second).toMatch(/^[0-9a-f-]{36}$/);
+    expect(first === second).toBe(reusesKey);
+  });
+
+  it('成功した後は、同じ内容でも新しいキーを使う', async () => {
+    const form = openSaveForm(vi.fn<typeof fetch>(async () => newClientResponse(1)));
+
+    await form.save(FIRST_INPUT);
+    await form.save(FIRST_INPUT);
+
+    const [first, second] = form.readKeys();
+    expect(second).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second).not.toBe(first);
   });
 
   it('request の型から、変数と応答の型を導く', async () => {

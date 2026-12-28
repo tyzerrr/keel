@@ -4,7 +4,7 @@ import type { ResultAsync } from 'neverthrow';
 import type { ReactNode } from 'react';
 import { z } from 'zod';
 import type { ApiError, FieldErrorMap } from './api-error.type.ts';
-import type { ApiMutationRequest } from './api-request.type.ts';
+import type { ApiMutationContent, ApiMutationRequest } from './api-request.type.ts';
 
 export type AppMutationConcurrency = 'dropWhilePending' | 'allow';
 
@@ -12,8 +12,14 @@ export type AppMutationExecutionMeta = {
   readonly idempotencyKey: IdempotencyKey;
 };
 
-export type AppMutationInvocation<TVariables> = {
+export type AppMutationTask<TData> = {
+  readonly content: ApiMutationContent | null;
+  readonly run: (idempotencyKey: IdempotencyKey) => ResultAsync<TData, ApiError>;
+};
+
+export type AppMutationInvocation<TData, TVariables> = {
   readonly variables: TVariables;
+  readonly run: AppMutationTask<TData>['run'];
   readonly idempotencyKey: IdempotencyKey;
   readonly releaseFlightLock: boolean;
 };
