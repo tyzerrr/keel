@@ -257,7 +257,10 @@ const e2eSpecGroup = {
   rules: Object.fromEntries(e2eSpecOnlyRules.map((ruleId) => [ruleId, 'error'])),
 };
 
-const e2eQaSpecOnlyRules = ['@keel/static-qa-test-title'];
+const e2eQaSpecOnlyRules = [
+  '@keel/static-qa-test-title',
+  '@keel/require-qa-reset-in-qa-spec',
+];
 
 const e2eQaSpecGroup = {
   name: 'e2e-qa-spec',
