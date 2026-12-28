@@ -439,6 +439,9 @@ export const registry = defineSeedScenarios({
   it.each([
     ["export const SEED_SCENARIOS = ['default', 'empty'] as const;"],
     ['export const SEED_SCENARIOS = { default: seedDefault, empty: seedEmpty };'],
+    [
+      "import { defineSeedScenarios } from '@keel/runtime';\nexport const SEED_SCENARIOS = defineSeedScenarios({ default: seedDefault, empty: seedEmpty });",
+    ],
   ])('SEED_SCENARIOS の登録を読み取る: %s', (source) => {
     const root = createTempProject();
     writeProjectFile(root, 'apps/api/src/__qa/scenarios.ts', source);
@@ -461,6 +464,12 @@ export const registry = defineSeedScenarios({
     ['export const SEED_SCENARIOS = buildScenarios();'],
     ['export const SEED_SCENARIOS = { default: seedDefault, ...extra };'],
     ['export const SEED_SCENARIOS = { [KEY]: seedDefault };'],
+    [
+      "import { defineSeedScenarios } from '@keel/runtime';\nexport const SEED_SCENARIOS = defineSeedScenarios({ default: seedDefault, ...extra });",
+    ],
+    [
+      "import { defineSeedScenarios } from '@keel/runtime';\nconst registry = defineSeedScenarios({ default: seedDefault });\nexport const SEED_SCENARIOS = registry.names;",
+    ],
     ['export const registry = defineSeedScenarios({ default: seedDefault, ...extra });'],
     ['export const registry = defineSeedScenarios({ [KEY]: seedDefault });'],
     ['export const registry = defineSeedScenarios(dynamicScenarios);'],
@@ -478,6 +487,22 @@ export const registry = defineSeedScenarios({
       });
     },
   );
+
+  it('SEED_SCENARIOS に変数参照を渡したときのエラーメッセージに直し方を示す', () => {
+    const root = createTempProject();
+    writeProjectFile(
+      root,
+      'apps/api/src/__qa/scenarios.ts',
+      "import { defineSeedScenarios } from '@keel/runtime';\nconst registry = defineSeedScenarios({ default: seedDefault });\nexport const SEED_SCENARIOS = registry.names;",
+    );
+
+    const error = extractFeatureMap(root)._unsafeUnwrapErr();
+
+    expect(error).toMatchObject({
+      kind: 'InvalidArgument',
+      message: expect.stringContaining('defineSeedScenarios'),
+    });
+  });
 
   it('.mts の __qa ファイルに書かれた SEED_SCENARIOS も読み取る', () => {
     const root = createTempProject();

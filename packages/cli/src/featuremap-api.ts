@@ -188,12 +188,9 @@ const findCreateRouteCall = (node: Node | undefined): CallExpression | undefined
     : undefined;
 };
 
-const resolveRouteObject = (
-  routeArg: Node,
-  filePath: string,
-): Result<ObjectLiteralExpression, InvalidArgumentError> => {
+const resolveCreateRouteCall = (routeArg: Node): CallExpression | undefined => {
   const unwrappedRoute = unwrapExpression(routeArg);
-  const resolved =
+  return (
     findCreateRouteCall(unwrappedRoute) ??
     (unwrappedRoute !== undefined && Node.isIdentifier(unwrappedRoute)
       ? unwrappedRoute
@@ -204,7 +201,15 @@ const resolveRouteObject = (
               : [],
           )
           .find((call) => call !== undefined)
-      : undefined);
+      : undefined)
+  );
+};
+
+const resolveRouteObject = (
+  routeArg: Node,
+  filePath: string,
+): Result<ObjectLiteralExpression, InvalidArgumentError> => {
+  const resolved = resolveCreateRouteCall(routeArg);
   return resolved
     ? parseCreateRouteObject(resolved, filePath)
     : err(
@@ -309,7 +314,7 @@ const isOpenApiRegistration = (call: CallExpression): boolean => {
     return false;
   }
   if (handlerArg === undefined) {
-    return findCreateRouteCall(routeArg) !== undefined;
+    return resolveCreateRouteCall(routeArg) !== undefined;
   }
   return extractStaticString(routeArg) === null;
 };
@@ -439,6 +444,20 @@ const extractStaticPropertyName = (
   );
 };
 
+const isSeedRegistryCall = (node: Node | undefined): boolean => {
+  const target = unwrapRegistryExpression(node);
+  return (
+    target !== undefined &&
+    Node.isCallExpression(target) &&
+    isNamedCall(target, SEED_REGISTRY_FUNCTION)
+  );
+};
+
+const describeInvalidRegistry = (label: string): string =>
+  label === SEED_REGISTRY_VARIABLE
+    ? `${label} は ${SEED_REGISTRY_FUNCTION} の直接呼び出し、または静的なオブジェクトリテラル・文字列リテラル配列で指定してください`
+    : `${label} は静的なオブジェクトリテラルまたは文字列リテラル配列で指定してください`;
+
 const extractRegistryNames = (
   node: Node | undefined,
   filePath: string,
@@ -452,12 +471,7 @@ const extractRegistryNames = (
   }
   const names = extractStringArray(target);
   return names === null
-    ? err(
-        newExtractionError(
-          filePath,
-          `${label} は静的なオブジェクトリテラルまたは文字列リテラル配列で指定してください`,
-        ),
-      )
+    ? err(newExtractionError(filePath, describeInvalidRegistry(label)))
     : ok(names);
 };
 
@@ -475,7 +489,11 @@ const extractSeedNamesFromFile = (
       ),
     ...sourceFile
       .getDescendantsOfKind(SyntaxKind.VariableDeclaration)
-      .filter((declaration) => declaration.getName() === SEED_REGISTRY_VARIABLE)
+      .filter(
+        (declaration) =>
+          declaration.getName() === SEED_REGISTRY_VARIABLE &&
+          !isSeedRegistryCall(declaration.getInitializer()),
+      )
       .map((declaration) =>
         extractRegistryNames(declaration.getInitializer(), filePath, SEED_REGISTRY_VARIABLE),
       ),

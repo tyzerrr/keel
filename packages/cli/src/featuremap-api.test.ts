@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { FeatureApiEndpointSchema } from './featuremap.type.ts';
 import { extractApiEndpoints } from './featuremap-api.ts';
 import { newTsProject } from './featuremap-ast.ts';
-import { FeatureApiEndpointSchema } from './featuremap.type.ts';
 
 const tempDirs: string[] = [];
 
@@ -330,6 +330,10 @@ app['openapi'](listRoute, () => {});
     [
       'ハンドラ欠落の createRoute 登録',
       `app.openapi(createRoute({ method: 'get', path: '/api/x' }));`,
+    ],
+    [
+      'ハンドラ欠落の変数参照による createRoute 登録',
+      `const r = createRoute({ method: 'get', path: '/api/x' }); app.openapi(r);`,
     ],
     ['プロパティアクセスによるルート参照', `app.openapi(routes.update, () => {});`],
     [
