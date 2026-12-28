@@ -203,7 +203,34 @@ describe('RadioGroup', () => {
     }
   });
 
-  it('空白を含む id や name は自動生成値にフォールバックし空白のみの error は描画しない', () => {
+  it('form 属性を fieldset と各ラジオへ渡しフォーム外からでも FormData に含まれる', () => {
+    const { container } = render(
+      <>
+        <form id="invoice-form" />
+        <RadioGroup<'invoice.payment', PaymentMethod>
+          testId="invoice.payment"
+          form="invoice-form"
+          name="payment"
+          label="支払方法"
+          options={paymentOptions}
+          defaultValue="bank_transfer"
+        />
+      </>,
+    );
+
+    const group = screen.getByRole('radiogroup', { name: '支払方法' });
+    expect(group.getAttribute('form')).toBe('invoice-form');
+    for (const radio of screen.getAllByRole('radio')) {
+      expect(radio.getAttribute('form')).toBe('invoice-form');
+    }
+    const form = container.querySelector('form');
+    expect(form).toBeInstanceOf(HTMLFormElement);
+    expect(form instanceof HTMLFormElement ? new FormData(form).get('payment') : null).toBe(
+      'bank_transfer',
+    );
+  });
+
+  it('空白を含む id は自動生成値にフォールバックし空白を含む name はそのまま反映し空白のみの error は描画しない', () => {
     render(
       <RadioGroup<'invoice.payment', PaymentMethod>
         testId="invoice.payment"
@@ -220,10 +247,27 @@ describe('RadioGroup', () => {
 
     expect(group.id).not.toBe('payment group');
     expect(/\s/.test(group.id)).toBe(false);
-    expect(bankRadio.getAttribute('name')).not.toBe('payment method');
-    expect(/\s/.test(bankRadio.getAttribute('name') ?? '')).toBe(false);
+    expect(bankRadio.getAttribute('name')).toBe('payment method');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(group.getAttribute('aria-invalid')).toBeNull();
+  });
+
+  it('空文字の name が指定されたときは自動生成値にフォールバックする', () => {
+    render(
+      <RadioGroup<'invoice.payment', PaymentMethod>
+        testId="invoice.payment"
+        name=""
+        label="支払方法"
+        options={paymentOptions}
+      />,
+    );
+
+    const group = screen.getByRole('radiogroup', { name: '支払方法' });
+    const bankRadio = screen.getByRole('radio', { name: '銀行振込' });
+    const cardRadio = screen.getByRole('radio', { name: 'クレジットカード' });
+
+    expect(bankRadio.getAttribute('name')).toBe(`${group.id}-radio`);
+    expect(cardRadio.getAttribute('name')).toBe(`${group.id}-radio`);
   });
 
   it('ハンドラなしで value を指定したとき React の読み取り専用警告を抑止しない', () => {

@@ -11,6 +11,7 @@ export const RadioGroup = <T extends string, TValue extends string = string>({
   error,
   id,
   name,
+  form,
   disabled,
   required,
   className,
@@ -21,7 +22,7 @@ export const RadioGroup = <T extends string, TValue extends string = string>({
   const generatedId = useId();
   const groupId = resolveFieldId(id, generatedId);
   const legendId = `${groupId}-legend`;
-  const radioName = resolveFieldId(name, `${groupId}-radio`);
+  const radioName = name !== undefined && name.length > 0 ? name : `${groupId}-radio`;
   const hasError = isRenderableFieldError(error);
   const errorId = `${groupId}-error`;
   const describedBy = hasError
@@ -42,6 +43,7 @@ export const RadioGroup = <T extends string, TValue extends string = string>({
     <fieldset
       {...rest}
       id={groupId}
+      form={form}
       role="radiogroup"
       disabled={disabled}
       data-testid={testId}
@@ -65,6 +67,7 @@ export const RadioGroup = <T extends string, TValue extends string = string>({
                 type="radio"
                 id={optionId}
                 name={radioName}
+                form={form}
                 value={option.value}
                 checked={isControlled ? value === option.value : undefined}
                 defaultChecked={isControlled ? undefined : defaultValue === option.value}
