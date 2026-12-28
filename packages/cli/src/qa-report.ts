@@ -21,6 +21,13 @@ import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
   type QaCoverageWaiver,
+  type QaNoteContext,
+  QaNoteContextSchema,
+  type QaNoteFence,
+  QaNoteFenceSchema,
+  type QaNoteHtmlBlock,
+  type QaNoteIndent,
+  QaNoteIndentSchema,
   type QaNoteText,
   QaNoteTextSchema,
   type QaReportErrorCode,
@@ -110,15 +117,51 @@ const WAIVER_HEADING_PATTERN = /^### 未実施:(.*)$/;
 const TRIAGE_VERDICT_PATTERN = /^- 判定案:(.*)$/;
 
 const INLINE_TOKEN_PATTERN =
-  /\\[\\`]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|`+|(?:\\|(?<!\w))@(?:pending:A\d+|[A-Za-z0-9](?:[\w./-]*\w)?)/g;
+  /\\[\\`~]|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|`+|(?<=^[\s>*+\-\d.)]*)~{3,}|(?:\\|(?<![A-Za-z0-9]_*))@(?:pending:A\d+|[A-Za-z0-9](?:[\w./@-]*[A-Za-z0-9])?)/g;
 
-const UNPAIRED_BACKTICKS_PATTERN = /^`{1,2}$/;
+const CODE_SPAN_PATTERN = /^(`+)[^`](?:.*[^`])?\1$/;
+
+const UNPAIRED_MARKER_PATTERN = /^(?:`+|~+)$/;
 
 const MENTION_TOKEN_PATTERN = /^\\?(@.*)$/;
 
-const FENCE_START_PATTERN = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
+const MENTION_PATTERN = /(?<![A-Za-z0-9]_*)@[A-Za-z0-9]/;
 
-const FENCE_END_PATTERN = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const BACKTICK_PATTERN = /\\*`/g;
+
+const OPEN_MARKUP_PATTERN = /<[A-Za-z/!?][^<>]*|\]\([^)]*/g;
+
+const PIPE_PATTERN = /\\*\|/g;
+
+const TABLE_CELL_BOUNDARY_PATTERN = /(?<!\\)(?=\|)/;
+
+const BLANK_LINE_PATTERN = /^[ \t]*$/;
+
+const FENCE_START_PATTERN = /^[ \t]*(`{3,}(?=[^`]*$)|~{3,})/;
+
+const FENCE_END_PATTERN = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+
+const MAX_FENCE_INDENT = 3;
+
+const LIST_ITEM_PATTERN = /^ {0,3}(?:[-*+]|1[.)]) {1,4}(?=\S)/;
+
+const HTML_START_PATTERN =
+  /^[\s>*+\-\d.)]*<(?:(!--)|(!\[CDATA\[)|(\?)|((?:pre|script|style|textarea)(?:[\s>]|$))|[a-z/!])/i;
+
+const HTML_END_PATTERNS = {
+  until_blank_line: BLANK_LINE_PATTERN,
+  comment: /-->/,
+  cdata: /\]\]>/,
+  instruction: /\?>/,
+  raw_text: /<\/(?:pre|script|style|textarea)>/i,
+} as const satisfies Record<QaNoteHtmlBlock, RegExp>;
+
+const INITIAL_NOTE_CONTEXT = QaNoteContextSchema.parse({
+  fence: null,
+  htmlBlock: null,
+  listItemIndent: null,
+  isAfterBlankLine: false,
+});
 
 const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
   code,
@@ -308,50 +351,164 @@ const describeVerdict = (report: QaRunReport): string => {
 
 const joinLines = (text: string): string => text.replace(/\s*\r?\n\s*/g, ' ');
 
-const neutralizeMentions = (line: string): string =>
-  line.replace(
-    INLINE_TOKEN_PATTERN,
-    (token: string, _delimiter: string | undefined, offset: number, source: string): string => {
-      if (UNPAIRED_BACKTICKS_PATTERN.test(token)) {
-        return token.replaceAll('`', '\\`');
-      }
-      const mention = MENTION_TOKEN_PATTERN.exec(token)?.[1];
-      if (mention === undefined) {
-        return token;
-      }
-      const before = source[offset - 1] === '`' ? ' ' : '';
-      const after = source[offset + token.length] === '`' ? ' ' : '';
-      return `${before}\`${mention}\`${after}`;
-    },
-  );
+const escapeDelimiter = (token: string): string => (token.length % 2 === 1 ? `\\${token}` : token);
+
+const escapeBackticks = (text: string): string => text.replace(BACKTICK_PATTERN, escapeDelimiter);
+
+const neutralizeMentions = (text: string, isInsideHtml = false): string =>
+  text
+    .replace(OPEN_MARKUP_PATTERN, escapeBackticks)
+    .replace(
+      INLINE_TOKEN_PATTERN,
+      (token: string, _delimiter: string | undefined, offset: number, source: string): string => {
+        if (UNPAIRED_MARKER_PATTERN.test(token)) {
+          return token.replace(/[`~]/g, String.raw`\$&`);
+        }
+        if (isInsideHtml && CODE_SPAN_PATTERN.test(token) && MENTION_PATTERN.test(token)) {
+          return neutralizeMentions(escapeBackticks(token), true);
+        }
+        const mention = MENTION_TOKEN_PATTERN.exec(token)?.[1];
+        if (mention === undefined) {
+          return token;
+        }
+        const before = source[offset - 1] === '`' ? ' ' : '';
+        const after = source[offset + token.length] === '`' ? ' ' : '';
+        return `${before}\`${mention}\`${after}`;
+      },
+    );
 
 const renderPlainText = (text: string, localPaths: QaLocalPaths): string =>
   neutralizeMentions(joinLines(redactLocalPaths(text, localPaths)));
 
-const readNextFence = (params: {
-  readonly line: string;
-  readonly fence: string | null;
-}): string | null => {
-  const { line, fence } = params;
-  if (fence === null) {
-    return FENCE_START_PATTERN.exec(line)?.[1] ?? null;
+const neutralizeNoteLine = (line: string, isInsideHtml: boolean): string => {
+  const hasSplittableSpan =
+    MENTION_PATTERN.test(line) &&
+    [...line.matchAll(INLINE_TOKEN_PATTERN)].some(
+      ([token]) => CODE_SPAN_PATTERN.test(token) && token.includes('|'),
+    );
+  return (hasSplittableSpan ? line.split(TABLE_CELL_BOUNDARY_PATTERN) : [line])
+    .map((part) => neutralizeMentions(part, isInsideHtml))
+    .join('');
+};
+
+const newNoteFence = (marker: string, indent: number): QaNoteFence =>
+  QaNoteFenceSchema.parse({ marker, indent });
+
+const newNoteIndent = (prefix: string): QaNoteIndent => QaNoteIndentSchema.parse(prefix.length);
+
+const measureIndent = (line: string): number =>
+  [...(/^[ \t]*/.exec(line)?.[0] ?? '')].reduce(
+    (width, character) => (character === '\t' ? width + 4 - (width % 4) : width + 1),
+    0,
+  );
+
+const readFenceStart = (line: string, context: QaNoteContext): QaNoteFence | null => {
+  const { htmlBlock, listItemIndent, isAfterBlankLine } = context;
+  const marker = FENCE_START_PATTERN.exec(line)?.[1];
+  const indent = measureIndent(line);
+  const isInsideListItem =
+    listItemIndent !== null &&
+    indent >= listItemIndent &&
+    indent <= listItemIndent + MAX_FENCE_INDENT;
+  const canStart = indent <= MAX_FENCE_INDENT || isAfterBlankLine || isInsideListItem;
+  return marker === undefined || htmlBlock !== null || !canStart
+    ? null
+    : newNoteFence(marker, indent);
+};
+
+const isFenceEnd = (line: string, fence: QaNoteFence): boolean =>
+  (FENCE_END_PATTERN.exec(line)?.[1] ?? '').startsWith(fence.marker) &&
+  measureIndent(line) <= fence.indent + MAX_FENCE_INDENT;
+
+const renderFenceEnd = (fence: QaNoteFence, marker: string = fence.marker): string =>
+  `${' '.repeat(fence.indent)}${marker}`;
+
+const readHtmlBlockStart = (line: string): QaNoteHtmlBlock | null => {
+  const match = HTML_START_PATTERN.exec(line);
+  if (match === null) {
+    return null;
   }
-  return (FENCE_END_PATTERN.exec(line)?.[1] ?? '').startsWith(fence) ? null : fence;
+  const [, comment, cdata, instruction, rawText] = match;
+  const block =
+    comment !== undefined
+      ? 'comment'
+      : cdata !== undefined
+        ? 'cdata'
+        : instruction !== undefined
+          ? 'instruction'
+          : rawText !== undefined
+            ? 'raw_text'
+            : 'until_blank_line';
+  return HTML_END_PATTERNS[block].test(line) ? 'until_blank_line' : block;
+};
+
+const readHtmlBlock = (line: string, current: QaNoteHtmlBlock | null): QaNoteHtmlBlock | null => {
+  if (current === null || current === 'until_blank_line') {
+    return BLANK_LINE_PATTERN.test(line) ? null : (readHtmlBlockStart(line) ?? current);
+  }
+  return HTML_END_PATTERNS[current].test(line) ? 'until_blank_line' : current;
+};
+
+const readListItemIndent = (
+  line: string,
+  current: QaNoteContext['listItemIndent'],
+): QaNoteContext['listItemIndent'] => {
+  const item = LIST_ITEM_PATTERN.exec(line)?.[0];
+  if (item !== undefined) {
+    return newNoteIndent(item);
+  }
+  const continues = BLANK_LINE_PATTERN.test(line) || measureIndent(line) >= (current ?? 0);
+  return continues ? current : null;
+};
+
+const renderNoteLine = (
+  line: string,
+  context: QaNoteContext,
+): { readonly lines: readonly string[]; readonly context: QaNoteContext } => {
+  const { fence } = context;
+  const isBlank = BLANK_LINE_PATTERN.test(line);
+  if (fence === null) {
+    const started = readFenceStart(line, context);
+    if (started !== null) {
+      return { lines: [line], context: { ...context, fence: started } };
+    }
+    const htmlBlock = readHtmlBlock(line, context.htmlBlock);
+    return {
+      lines: [neutralizeNoteLine(line, htmlBlock !== null)],
+      context: {
+        fence: null,
+        htmlBlock,
+        listItemIndent: readListItemIndent(line, context.listItemIndent),
+        isAfterBlankLine: isBlank,
+      },
+    };
+  }
+  const closed = { ...context, fence: null, isAfterBlankLine: false };
+  if (isFenceEnd(line, fence)) {
+    return { lines: [renderFenceEnd(fence, line.trim())], context: closed };
+  }
+  if (isBlank || measureIndent(line) >= fence.indent) {
+    return { lines: [line], context };
+  }
+  const next = renderNoteLine(line, closed);
+  return { ...next, lines: [renderFenceEnd(fence), ...next.lines] };
 };
 
 const renderNoteText = (text: string): QaNoteText => {
-  const { fence, lines } = text.split('\n').reduce<{
-    readonly fence: string | null;
+  const { context, lines } = text.split('\n').reduce<{
+    readonly context: QaNoteContext;
     readonly lines: readonly string[];
   }>(
     (state, line) => {
-      const next = readNextFence({ line, fence: state.fence });
-      const isCode = state.fence !== null || next !== null;
-      return { fence: next, lines: [...state.lines, isCode ? line : neutralizeMentions(line)] };
+      const next = renderNoteLine(line, state.context);
+      return { context: next.context, lines: [...state.lines, ...next.lines] };
     },
-    { fence: null, lines: [] },
+    { context: INITIAL_NOTE_CONTEXT, lines: [] },
   );
-  return newNoteText([...lines, ...(fence === null ? [] : [fence])]);
+  return newNoteText([
+    ...lines,
+    ...(context.fence === null ? [] : [renderFenceEnd(context.fence)]),
+  ]);
 };
 
 const longestBacktickRun = (text: string): number =>
@@ -365,7 +522,7 @@ const renderCodeSpan = (text: string): string => {
 };
 
 const escapeCell = (text: string, localPaths: QaLocalPaths): string =>
-  renderPlainText(text, localPaths).replaceAll('|', '\\|');
+  renderPlainText(text, localPaths).replace(PIPE_PATTERN, escapeDelimiter);
 
 const renderTable = (params: {
   readonly header: readonly string[];

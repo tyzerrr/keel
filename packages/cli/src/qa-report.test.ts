@@ -1143,6 +1143,123 @@ describe('renderQaReportMarkdown の GitHub メンションの無効化', () => 
     );
   });
 
+  it.each([
+    {
+      label: '閉じていない 3 連バッククォートの次の行のコードスパン',
+      lines: ['a ```', '``` @octocat ```'],
+      expected: ['a \\`\\`\\`', '``` @octocat ```'],
+    },
+    {
+      label: '行をまたいで対になる 3 連バッククォート',
+      lines: ['foo ```bar', 'baz ```@octocat```'],
+      expected: ['foo \\`\\`\\`bar', 'baz ```@octocat```'],
+    },
+    {
+      label: '段落の続きの行にある 4 文字字下げの 3 連バッククォート',
+      lines: ['a', '    ```', '``` @octocat ```'],
+      expected: ['a', '    \\`\\`\\`', '``` @octocat ```'],
+    },
+    {
+      label: 'リスト項目の続きの段落（コードブロックではない 4 文字字下げ）',
+      lines: ['- a', '', '    @octocat'],
+      expected: ['- a', '', '    `@octocat`'],
+    },
+    {
+      label: 'リスト項目の終わりで閉じるフェンス',
+      lines: ['- a', '  ```', '  @code', '@octocat'],
+      expected: ['- a', '  ```', '  @code', '  ```', '`@octocat`'],
+    },
+    {
+      label: 'リスト項目の中の 4 文字字下げのフェンス',
+      lines: ['1. a', '    ```', '    @code', '    ```', '    @octocat'],
+      expected: ['1. a', '    ```', '    @code', '    ```', '    `@octocat`'],
+    },
+    {
+      label: '開いた行より深く字下げして閉じるフェンス',
+      lines: ['- a', '', '    ```', '    @code', '      ```', '    @octocat'],
+      expected: ['- a', '', '    ```', '    @code', '    ```', '    `@octocat`'],
+    },
+    {
+      label: 'リストの記号と同じ行で始まるチルダのフェンス',
+      lines: ['- ~~~', '  x', '  ~~~', '  @octocat', '  ~~~'],
+      expected: ['- \\~\\~\\~', '  x', '  ~~~', '  @octocat', '  ~~~'],
+    },
+    {
+      label: 'HTML ブロックの中のフェンス',
+      lines: ['<details><summary>x</summary>', '```', '@octocat', '```', '</details>'],
+      expected: [
+        '<details><summary>x</summary>',
+        '\\`\\`\\`',
+        '`@octocat`',
+        '\\`\\`\\`',
+        '</details>',
+      ],
+    },
+    {
+      label: 'HTML ブロックの中のコードスパン',
+      lines: ['<div>', '`x @octocat y`', '</div>'],
+      expected: ['<div>', '\\`x `@octocat` y\\`', '</div>'],
+    },
+    {
+      label: '空行を挟む HTML コメントの中のフェンス',
+      lines: ['<!--', '', '```', '', '-->', '@octocat'],
+      expected: ['<!--', '', '\\`\\`\\`', '', '-->', '`@octocat`'],
+    },
+    {
+      label: '空行を挟む <pre> の中の --> とフェンス',
+      lines: ['<pre>', '--> a.rs', '', '```', '</pre>', '@octocat'],
+      expected: ['<pre>', '--> a.rs', '', '\\`\\`\\`', '</pre>', '`@octocat`'],
+    },
+    {
+      label: 'HTML ブロックを空行で終えた後のフェンス',
+      lines: ['<details>', '', '```', '@code', '```', '', '</details>'],
+      expected: ['<details>', '', '```', '@code', '```', '', '</details>'],
+    },
+    {
+      label: 'HTML の属性の中のバッククォート',
+      lines: ['<a title="`">x</a> @octocat `y`'],
+      expected: ['<a title="\\`">x</a> `@octocat` `y`'],
+    },
+    {
+      label: 'リンクの題名の中のバッククォート',
+      lines: ['[a](/u "`") @octocat `y`'],
+      expected: ['[a](/u "\\`") `@octocat` `y`'],
+    },
+    {
+      label: '表の列をまたぐバッククォート',
+      lines: ['| a | b |', '|---|---|', '| `a @octocat | b` |'],
+      expected: ['| a | b |', '|---|---|', '| \\`a `@octocat` | b\\` |'],
+    },
+    {
+      label: '表の列の中で閉じるコードスパン',
+      lines: ['| `@keel/ui` | `npm i @keel/e2e` |'],
+      expected: ['| `@keel/ui` | `npm i @keel/e2e` |'],
+    },
+    {
+      label: '下線での強調',
+      lines: ['_@octocat_ foo_@bar'],
+      expected: ['_`@octocat`_ foo_@bar'],
+    },
+    {
+      label: '続けて書いた名前',
+      lines: ['@octocat@hubot'],
+      expected: ['`@octocat@hubot`'],
+    },
+  ])('notes の$labelがあっても、名前をコードの外に出さない', ({ lines, expected }) => {
+    const markdown = render(newReport(), newNotes({ preface: ['所見', '', ...lines].join('\n') }));
+
+    expect(markdown).toContain(['', '所見', '', ...expected, '', '### 再現', ''].join('\n'));
+  });
+
+  it('表のセルのエスケープ済みの | を二重にエスケープして、列を割らない', () => {
+    const title = '`a\\|b @octocat` c|d';
+    const titleWarnings = [{ file: SPEC, line: 1, title, reason: 'malformed_title' }];
+
+    expect(render(newReport({ tests: { titleWarnings } }))).toContain(
+      '| `malformed_title` | `a\\|b @octocat` c\\|d |',
+    );
+  });
+
   it('描画のどの箇所に入った名前も、コードの外に残さない', () => {
     const report = newReport({
       category: 'guard_violation',

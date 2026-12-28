@@ -20,6 +20,49 @@ export const QaNoteTextSchema = z.string().brand<'QaNoteText'>();
 
 export type QaNoteText = z.infer<typeof QaNoteTextSchema>;
 
+export const QaNoteFenceMarkerSchema = z
+  .string()
+  .regex(/^(?:`{3,}|~{3,})$/)
+  .brand<'QaNoteFenceMarker'>();
+
+export type QaNoteFenceMarker = z.infer<typeof QaNoteFenceMarkerSchema>;
+
+export const QaNoteIndentSchema = z.number().int().nonnegative().brand<'QaNoteIndent'>();
+
+export type QaNoteIndent = z.infer<typeof QaNoteIndentSchema>;
+
+export const QaNoteFenceSchema = z
+  .object({
+    marker: QaNoteFenceMarkerSchema,
+    indent: QaNoteIndentSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaNoteFence = z.infer<typeof QaNoteFenceSchema>;
+
+export const QaNoteHtmlBlockSchema = z.enum([
+  'until_blank_line',
+  'comment',
+  'cdata',
+  'instruction',
+  'raw_text',
+]);
+
+export type QaNoteHtmlBlock = z.infer<typeof QaNoteHtmlBlockSchema>;
+
+export const QaNoteContextSchema = z
+  .object({
+    fence: QaNoteFenceSchema.nullable(),
+    htmlBlock: QaNoteHtmlBlockSchema.nullable(),
+    listItemIndent: QaNoteIndentSchema.nullable(),
+    isAfterBlankLine: z.boolean(),
+  })
+  .strict()
+  .readonly();
+
+export type QaNoteContext = z.infer<typeof QaNoteContextSchema>;
+
 export const QaTriageEntrySchema = z
   .object({
     testId: QaTriageTestIdSchema,
