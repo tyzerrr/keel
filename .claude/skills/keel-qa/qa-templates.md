@@ -276,7 +276,7 @@ test('[QA-clients.list-C02][B2B:idempotency] 同じ Idempotency-Key と同じ本
 
 記述ルール:
 
-- 最初の `### ` 見出しより前の文章は、PR コメントの `### QA Agent 所見` セクションにそのまま出力される。総評・QA スイート PR 番号（追加・修正するテストが無い場合は `変更なし`、追加・修正がありオーケストレーター投稿指定時は `未作成`）・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と Feature Map 宣言の食い違い（対応するテストが合格しているのに `coverage.mismatched` に出た項目）・Step 0 の既存失敗（あれば）を簡潔に書く。
+- 最初の `### ` 見出しより前の文章は、PR コメントの `### QA Agent 所見` セクションに引用（各行の頭に `> `）として出力される（そのとき、`<` は全角の `＜` に、`@` は全角の `＠` に置き換わる）。総評・QA スイート PR 番号（公開すべきコミットが無い場合は `変更なし`、公開すべきコミットがありオーケストレーター投稿指定時は `未作成`）・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と Feature Map 宣言の食い違い（対応するテストが合格しているのに `coverage.mismatched` に出た項目）・Step 0 の既存失敗（あれば）を簡潔に書く。
 - **失敗の判定案**: 失敗がある場合は、`tests.failedIds` の**全件**に対して `### <testId>` 見出しを 1 つずつ書く。失敗していない `testId` を書くと `triage_unknown_test`、同じ `testId` を 2 回書くと `triage_duplicate`、失敗が漏れると投稿時に `triage_missing`（いずれも終了コード `2`）になる。失敗が 0 件のときは `### <testId>` 見出しを 1 つも書かない。
   - 各 `### <testId>` 節には `- 判定案: <BUG|ASSUMPTION_MISSING|ESCALATE|ENV>` の行が 1 行必須（語彙外や欠落は `triage_invalid`）。
     - `BUG`: 仕様の正本（`SPEC`）または B2B 既定（`B2B`）に反する実装の誤り
@@ -319,7 +319,7 @@ QA スイート PR: <#<QAスイートPR番号> | 未作成 | 変更なし>（`QA
 qa(<scope>): suite v<k>
 ```
 
-例: `qa(clients.list): suite v1`（修正して再凍結する場合は `amend` せず `qa(clients.list): suite v2` を積む。追加・修正するテストが 1 つも無い場合はコミットせず、開始コミットをそのまま `QA_SHA` とし、QA スイート PR の作成も飛ばす）。
+例: `qa(clients.list): suite v1`（修正して再凍結する場合は `amend` せず `qa(clients.list): suite v2` を積む。追加・修正するテストが 1 つも無い場合はコミットせず、開始コミットをそのまま `QA_SHA` とする。QA スイート PR を作るかどうかは `SKILL.md` Step 5 の表で決まる。開始コミットが公開済みなら作らない。未公開なら、QA ワーカーが投稿まで行う指定のときは作り、投稿はオーケストレーターが行う指定のときは作らずに `未作成` と返す）。
 
 ### QA スイート PR 作成コマンドと本文（Step 7）
 
@@ -395,8 +395,8 @@ QA ワーカーがオーケストレーターへ返す最終報告の固定フ�
 基準実行（Step 0）: <exit 0（既存スイート合格） | exit 1（既存失敗: runId=<runId>, failedIds=<一覧>） | exit 6（e2e/qa/** 内の既存ガード違反: runId=<runId>, titleWarnings=<file:line:reason 一覧>） | exit 6 停止（e2e/qa/** 外のガード違反: runId=<runId>, 違反=<file:line:reason 一覧>） | coverage unavailable 停止（reason=<reason>: <message>） | ENV 停止（理由）>
 QA ブランチ: <QAブランチ名>
 開始コミット: <40桁SHA（初回は headRefOid と同じ値、改訂・追加時は指定された QA ブランチの head）>
-QA_SHA: <40桁SHA（追加・修正するテストが無い場合は開始コミット、Step 0 停止時は「未作成」）>
-QA スイート PR: <#<PR番号> <URL> | 未作成（オーケストレーター投稿指定 / Step 0 停止） | 変更なし（追加・修正するテストが無く、コミットしていない。QA_SHA は開始コミット）>
+QA_SHA: <40桁SHA（追加・修正するテストが無く Step 5 でコミットしなかった場合は開始コミット、Step 0 停止時は「未作成」）>
+QA スイート PR: <#<PR番号> <URL> | 未作成（公開すべきコミットがありオーケストレーター投稿指定 / Step 0 停止） | 変更なし（公開すべきコミットが無い［Step 5 でコミットしておらず、開始コミットが公開済み］。QA_SHA は開始コミット）>
 検証実行: runId=<runId> / exitCode=<0|1|2|3|4|5|6|130>（<category>） / listed=<n> executed=<n> passed=<n> failed=<n> skipped=<n>
 権限マトリクス網羅: <必須=<total> / 宣言どおり=<covered> / 不一致=<mismatched> / 未実施=<untested>（未実施の申告=<n>） / 読めない観測=<n> | unavailable（reason=<reason>）>
 判定: <passed | passed_with_pending | failed | guard_violation | not_run>（keel qa report --notes .keel/qa-notes.md --json の verdict を転記。Step 0 停止時は guard_violation または not_run）
