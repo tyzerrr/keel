@@ -10,11 +10,13 @@ import type { AuthContext } from './auth-context.type.ts';
 import {
   newAbortedError,
   newAlreadyExistsError,
+  newFailedPreconditionError,
   newInternalError,
   newInvalidArgumentError,
   newNotFoundError,
   newUnavailableError,
 } from './errors.ts';
+import type { FailedPreconditionError, InternalError, UnavailableError } from './errors.type.ts';
 import { parsePaginationQuery } from './pagination.ts';
 import { DEFAULT_PAGE_LIMIT } from './pagination.type.ts';
 import {
@@ -24,8 +26,9 @@ import {
   mapDatabaseError,
   mapTransactionError,
   mapWriteDatabaseError,
+  parseMaxRows,
 } from './scoped-repo.ts';
-import type { KeelDatabaseResolver, ScopedQueryResultHKT } from './scoped-repo.type.ts';
+import type { KeelDatabaseResolver, MaxRows, ScopedQueryResultHKT } from './scoped-repo.type.ts';
 import { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
 import type { RecordId, RecordVersion } from './table.type.ts';
 
@@ -85,6 +88,8 @@ const ID_MISSING = '99999999-9999-4999-8999-999999999999';
 
 const recordId = (value: string): RecordId => parseRecordId(value)._unsafeUnwrap();
 const recordVersion = (value: number): RecordVersion => parseRecordVersion(value)._unsafeUnwrap();
+
+const maxRows = (value: number): MaxRows => parseMaxRows(value)._unsafeUnwrap();
 
 const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
 const fixedClock = { now: () => FIXED_NOW };
@@ -185,6 +190,21 @@ describe('mapWriteDatabaseError', () => {
     expect(mapWriteDatabaseError({ code: '57P01' })).toEqual(newUnavailableError());
     expect(mapWriteDatabaseError(syntaxError)).toEqual(newInternalError(syntaxError));
   });
+});
+
+describe('parseMaxRows', () => {
+  it.each([1, 500, Number.MAX_SAFE_INTEGER - 1])('正の整数 %d を受け入れる', (value) => {
+    expect(parseMaxRows(value)._unsafeUnwrap()).toBe(value);
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER])(
+    '%d は InvalidArgument を返す',
+    (value) => {
+      expect(parseMaxRows(value)).toEqual(
+        err(newInvalidArgumentError('読み取り上限件数は1以上の整数で指定してください')),
+      );
+    },
+  );
 });
 
 describe('createScopedRepo (読み取り)', () => {
@@ -386,6 +406,93 @@ describe('createScopedRepo (読み取り)', () => {
     });
   });
 
+  describe('findAllBounded', () => {
+    it('max が既定のページサイズを超えていても、上限ちょうどの全件を主キー順で返す', async () => {
+      const ids = Array.from(
+        { length: 25 },
+        (_, index) => `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      );
+      const values = [...ids]
+        .reverse()
+        .map((id) => `('${id}', 'tenant_c', 1, 'Bulk ${id}', 500, NULL)`)
+        .join(',');
+      await client.exec(
+        `INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES ${values};`,
+      );
+      const repoC = createScopedRepo(drizzle(client), authContext('tenant_c'), invoicesTable);
+
+      const rows = await repoC.findAllBounded({
+        orderBy: [asc(invoicesTable.amount)],
+        max: maxRows(25),
+      });
+
+      expect(rows._unsafeUnwrap().map((row) => row.id)).toEqual(ids);
+    });
+
+    it('max を 1 件でも超えると切り詰めた配列ではなく FailedPrecondition を返す', async () => {
+      const repoA = createScopedRepo(drizzle(client), authContext('tenant_a'), invoicesTable);
+
+      const result = await repoA.findAllBounded({ max: maxRows(2) });
+
+      expect(result).toEqual(
+        err(
+          newFailedPreconditionError(
+            '対象データが上限の2件を超えています。条件を絞り込んでください',
+          ),
+        ),
+      );
+    });
+
+    it('読み取りは max + 1 件で打ち切る', async () => {
+      const captured: { readonly query: string; readonly params: readonly unknown[] }[] = [];
+      const db = drizzle(client, {
+        logger: { logQuery: (query, params) => captured.push({ query, params }) },
+      });
+      const repoA = createScopedRepo(db, authContext('tenant_a'), invoicesTable);
+
+      await repoA.findAllBounded({ max: maxRows(2) });
+
+      expect(captured).toHaveLength(1);
+      expect(captured[0]?.query).toMatch(/order by "invoices"\."id" asc limit \$2$/);
+      expect(captured[0]?.params).toEqual(['tenant_a', 3]);
+    });
+
+    it('別テナント行と論理削除行を返さず、上限の件数にも数えない', async () => {
+      const repoA = createScopedRepo(drizzle(client), authContext('tenant_a'), invoicesTable);
+
+      const rows = await repoA.findAllBounded({
+        where: sql`${invoicesTable.amount} = 1000 OR ${invoicesTable.amount} >= 5000`,
+        max: maxRows(1),
+      });
+
+      expect(rows._unsafeUnwrap().map((row) => row.id)).toEqual([ID_TENANT_A_1]);
+    });
+
+    it('該当行がなければ空配列を返す', async () => {
+      const repoA = createScopedRepo(drizzle(client), authContext('tenant_a'), invoicesTable);
+
+      const rows = await repoA.findAllBounded({
+        where: eq(invoicesTable.title, 'Missing'),
+        max: maxRows(1),
+      });
+
+      expect(rows._unsafeUnwrap()).toEqual([]);
+    });
+
+    it('max は必須で素の number を受け付けず、超過エラーが戻り値の型に現れる', () => {
+      const repoA = createScopedRepo(drizzle(client), authContext('tenant_a'), invoicesTable);
+      type FindAllBounded = typeof repoA.findAllBounded;
+      type Failure = ReturnType<Awaited<ReturnType<FindAllBounded>>['_unsafeUnwrapErr']>;
+
+      expectTypeOf<[]>().not.toExtend<Parameters<FindAllBounded>>();
+      expectTypeOf<Record<string, never>>().not.toExtend<Parameters<FindAllBounded>[0]>();
+      expectTypeOf<number>().not.toExtend<Parameters<FindAllBounded>[0]['max']>();
+      expectTypeOf<Failure>().toEqualTypeOf<
+        FailedPreconditionError | UnavailableError | InternalError
+      >();
+    });
+  });
+
   describe('count', () => {
     it('自テナントの未削除行のみを件数カウントする', async () => {
       const db = drizzle(client);
@@ -425,8 +532,10 @@ describe('createScopedRepo (読み取り)', () => {
 
       const byId = await repoA.findById(recordId(ID_TENANT_A_1));
       const many = await repoA.findMany();
+      const all = await repoA.findAllBounded({ max: maxRows(10) });
       const total = await repoA.count();
 
+      expect(all._unsafeUnwrapErr().kind).toBe('Internal');
       expect(byId._unsafeUnwrapErr().kind).toBe('Internal');
       expect(many._unsafeUnwrapErr().kind).toBe('Internal');
       expect(total._unsafeUnwrapErr().kind).toBe('Internal');
@@ -1098,6 +1207,20 @@ describe('createKeelDatabase と lockById', () => {
           await createScopedRepo(db, committedCtx, invoicesTable).findById(recordId(ID_TENANT_A_1))
         )._unsafeUnwrapErr().kind,
       ).toBe('Internal');
+      expect(
+        (
+          await createScopedRepo(db, committedCtx, invoicesTable).findAllBounded({
+            max: maxRows(10),
+          })
+        )._unsafeUnwrapErr(),
+      ).toEqual(newInternalError(new Error('Transaction context has already settled')));
+      expect(
+        (
+          await createScopedRepo(rolledBackTx, ctxA, invoicesTable).findAllBounded({
+            max: maxRows(10),
+          })
+        )._unsafeUnwrapErr(),
+      ).toEqual(newInternalError(new Error('Transaction context has already settled')));
       expect(
         (
           await createScopedRepo(db, rolledBackCtx, invoicesTable).insert({
