@@ -29,6 +29,7 @@ import type {
   IdempotencyScope,
   IdempotencyStatusCode,
 } from './idempotency.type.ts';
+import type { AnyTableRecordId, RecordId as TableRecordId } from './record-id.type.ts';
 
 const INVALID_RECORD_ID = 'レコード ID は UUID 形式で指定してください';
 const INVALID_RECORD_VERSION = 'バージョンは1以上の整数で指定してください';
@@ -36,7 +37,8 @@ const INVALID_RECORD_VERSION = 'バージョンは1以上の整数で指定し�
 export const RecordIdSchema = z
   .string({ invalid_type_error: INVALID_RECORD_ID })
   .uuid(INVALID_RECORD_ID)
-  .brand<'RecordId'>();
+  .brand<'RecordId'>()
+  .brand<'TableRecordId'>();
 
 export type RecordId = z.infer<typeof RecordIdSchema>;
 
@@ -68,7 +70,7 @@ type PrimaryKeyWithDefault = {
 };
 
 export type KeelTableColumns = {
-  readonly id: TypedPgColumn<RecordId, true, 'string', 'PgUUID', PrimaryKeyWithDefault>;
+  readonly id: TypedPgColumn<AnyTableRecordId, true, 'string', 'PgUUID', PrimaryKeyWithDefault>;
   readonly tenantId: TypedPgColumn<TenantId, true, 'string', 'PgText'>;
   readonly version: TypedPgColumn<RecordVersion, true, 'number', 'PgInteger'>;
   readonly createdAt: TypedPgColumn<Date, true, 'date', 'PgTimestamp'>;
@@ -89,10 +91,14 @@ export type KeelBaseColumnBuilders = {
   readonly deletedAt: PgTimestampBuilderInitial<'deleted_at'>;
 };
 
-export type KeelTableBaseColumnBuilders = Omit<
+export type KeelTableBaseColumnBuilders<TName extends string> = Omit<
   KeelBaseColumnBuilders,
-  'createdAt' | 'updatedAt'
+  'id' | 'createdAt' | 'updatedAt'
 > & {
+  readonly id: $Type<
+    IsPrimaryKey<NotNull<HasDefault<PgUUIDBuilderInitial<'id'>>>>,
+    TableRecordId<TName>
+  >;
   readonly createdAt: NotNull<PgTimestampBuilderInitial<'created_at'>>;
   readonly updatedAt: NotNull<PgTimestampBuilderInitial<'updated_at'>>;
 };
@@ -104,7 +110,7 @@ export type KeelTableReservedColumns = {
 };
 
 type KeelTableReservedSqlName =
-  KeelTableBaseColumnBuilders[keyof KeelTableBaseColumnBuilders]['_']['name'];
+  KeelTableBaseColumnBuilders<string>[keyof KeelTableBaseColumnBuilders<string>]['_']['name'];
 
 type ResolvedSqlName<TKey, TSqlName extends string> = TSqlName extends '' ? TKey : TSqlName;
 
@@ -122,8 +128,8 @@ export type KeelTableReservedSqlColumns<TColumns extends KeelTableDomainColumns>
   >;
 };
 
-export type KeelTableExtraConfig<TColumns extends KeelTableDomainColumns> = (
-  self: BuildExtraConfigColumns<string, TColumns & KeelTableBaseColumnBuilders, 'pg'>,
+export type KeelTableExtraConfig<TName extends string, TColumns extends KeelTableDomainColumns> = (
+  self: BuildExtraConfigColumns<string, TColumns & KeelTableBaseColumnBuilders<TName>, 'pg'>,
 ) => readonly PgTableExtraConfigValue[];
 
 export type KeelTableDefinition<
@@ -132,7 +138,7 @@ export type KeelTableDefinition<
 > = PgTableWithColumns<{
   name: TName;
   schema: undefined;
-  columns: BuildColumns<TName, TColumns & KeelTableBaseColumnBuilders, 'pg'>;
+  columns: BuildColumns<TName, TColumns & KeelTableBaseColumnBuilders<TName>, 'pg'>;
   dialect: 'pg';
 }>;
 
@@ -149,7 +155,7 @@ export type OptionalTenantRefColumnBuilder<
 export type OptionalTenantSelfRefColumnBuilder<
   TName extends string,
   TColumnName extends string,
-> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, RecordId>, '_'> & {
+> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, TableRecordId<TName>>, '_'> & {
   readonly keelSelfRefTable?: TName;
 };
 

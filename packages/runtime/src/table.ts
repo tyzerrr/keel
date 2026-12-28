@@ -22,6 +22,7 @@ import type {
   IdempotencyScope,
   IdempotencyStatusCode,
 } from './idempotency.type.ts';
+import type { RecordId as TableRecordId } from './record-id.type.ts';
 import {
   type KeelBaseColumnBuilders,
   type KeelIdempotencyColumnBuilders,
@@ -70,8 +71,9 @@ export const keelIdempotencyColumns = (): KeelIdempotencyColumnBuilders => ({
   responseBody: text('response_body').$type<IdempotencyResponseBody>(),
 });
 
-const newKeelTableBaseColumns = (): KeelTableBaseColumnBuilders => ({
+const newKeelTableBaseColumns = <TName extends string>(): KeelTableBaseColumnBuilders<TName> => ({
   ...keelBaseColumns(),
+  id: uuid('id').defaultRandom().primaryKey().$type<TableRecordId<TName>>(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
 });
@@ -100,7 +102,7 @@ export const optionalTenantSelfRef = <TName extends string, TColumnName extends 
   tableName: TName,
   columnName: TColumnName,
 ): OptionalTenantSelfRefColumnBuilder<TName, TColumnName> => {
-  const builder = uuid(columnName).$type<RecordId>();
+  const builder = uuid(columnName).$type<TableRecordId<TName>>();
   tenantRefTargets.set(builder, tableName);
   return builder;
 };
@@ -111,10 +113,10 @@ export const keelTable = <TName extends string, TColumns extends KeelTableDomain
     KeelTableReservedColumns &
     KeelTableReservedSqlColumns<TColumns> &
     KeelTableSelfRefColumns<TName, TColumns>,
-  extra?: KeelTableExtraConfig<TColumns>,
+  extra?: KeelTableExtraConfig<TName, TColumns>,
 ): KeelTableDefinition<TName, TColumns> => {
   const domainColumns: TColumns = columns;
-  return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns() }, (self) => {
+  return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns<TName>() }, (self) => {
     const columnsByKey: Readonly<Record<string, ExtraConfigColumn>> = self;
     const tenantRefConstraints = Object.entries(columnsByKey).flatMap(([key, column]) => {
       const builder = domainColumns[key];
