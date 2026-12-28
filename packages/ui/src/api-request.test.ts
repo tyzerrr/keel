@@ -195,13 +195,40 @@ describe('apiMutation', () => {
           {
             method,
             headers: { [IDEMPOTENCY_KEY_HEADER]: 'key-1', 'content-type': 'application/json' },
-            body: '{"version":2,"companyName":"株式会社更新"}',
+            body: '{"companyName":"株式会社更新","version":2}',
             credentials: 'same-origin',
           },
         ],
       ]);
     },
   );
+
+  it('クエリと本文のキーの順序だけが違う 2 つの記述を、同じ URL と本文で送る', async () => {
+    const fetchMock = stubJson(CLIENT);
+    const target = { method: 'POST', path: '/api/clients', schema: ClientSchema } as const;
+
+    await sendApiMutation(
+      apiMutation({
+        ...target,
+        query: { b: ['2', '1'], a: 1 },
+        body: { z: [{ d: 1, c: undefined, b: null }, 'x'], a: { y: 1, x: 2 } },
+      }),
+      KEY,
+    );
+    await sendApiMutation(
+      apiMutation({
+        ...target,
+        query: { a: 1, b: ['2', '1'] },
+        body: { a: { x: 2, y: 1 }, z: [{ b: null, d: 1 }, 'x'] },
+      }),
+      KEY,
+    );
+
+    const [first, second] = fetchMock.mock.calls;
+    expect(first).toEqual(second);
+    expect(first?.[0]).toBe('/api/clients?a=1&b=2&b=1');
+    expect(first?.[1]?.body).toBe('{"a":{"x":2,"y":1},"z":[{"b":null,"d":1},"x"]}');
+  });
 
   it('DELETE は楽観ロックの version をクエリで渡し、本文と content-type を付けない', async () => {
     const fetchMock = stubJson(CLIENT);
