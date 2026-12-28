@@ -28,6 +28,7 @@ import {
   mountKeelQaResetRoute,
   newKeelContext,
   publicRoute,
+  renderOpenApiDocument,
   requireIdempotency,
   requireRole,
   unauthenticatedMiddleware,
@@ -41,6 +42,8 @@ import {
   type KeelHttpEnv,
   KeelQaResetRequestSchema,
   type MountKeelQaResetRouteOptions,
+  type OpenApiDocumentJson,
+  OpenApiDocumentJsonSchema,
   type OpenApiEndpoint,
   OpenApiEndpointSchema,
   type QaAuthMiddlewareOptions,
@@ -1037,11 +1040,13 @@ describe('mountKeelQaResetRoute', () => {
 
 describe('@keel/runtime/http サブパス', () => {
   it('http.type.ts のスキーマと型を http.ts から再公開する', () => {
+    expect(httpSubpath.OpenApiDocumentJsonSchema).toBe(OpenApiDocumentJsonSchema);
     expect(httpSubpath.OpenApiEndpointSchema).toBe(OpenApiEndpointSchema);
     expect(httpSubpath.KeelQaResetRequestSchema).toBe(KeelQaResetRequestSchema);
     expect(httpSubpath.IdempotencyLeaseDurationMsSchema).toBe(IdempotencyLeaseDurationMsSchema);
     expectTypeOf<httpSubpath.KeelContext<Role>>().toEqualTypeOf<KeelContext<Role>>();
     expectTypeOf<httpSubpath.KeelApp<Role>>().toEqualTypeOf<KeelApp<Role>>();
+    expectTypeOf<httpSubpath.OpenApiDocumentJson>().toEqualTypeOf<OpenApiDocumentJson>();
   });
 
   it('KeelQaResetRequestSchema は scenario を既定で default にし未知のキーを拒否する', () => {
@@ -2409,5 +2414,257 @@ describe('createKeelApp Cache-Control: no-store', () => {
         },
       },
     });
+  });
+});
+
+describe('renderOpenApiDocument', () => {
+  const okResponse = {
+    200: {
+      description: 'ok',
+      content: { 'application/json': { schema: z.object({ ok: z.boolean() }) } },
+    },
+  };
+
+  it('ルート登録順が異なってもキーを再帰的にソートし 1 バイトも変わらない JSON 文字列を返す', () => {
+    const okHandler = (c: Context<KeelHttpEnv<Role>>) => c.json({ ok: true }, 200);
+    const appA = newTestApp();
+    appA.openapi(
+      createRoute({
+        method: 'post',
+        path: '/api/invoices',
+        responses: okResponse,
+      }),
+      okHandler,
+    );
+    appA.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/clients',
+        responses: okResponse,
+      }),
+      okHandler,
+    );
+    appA.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/invoices',
+        responses: okResponse,
+      }),
+      okHandler,
+    );
+
+    const appB = newTestApp();
+    appB.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/invoices',
+        responses: okResponse,
+      }),
+      okHandler,
+    );
+    appB.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/clients',
+        responses: okResponse,
+      }),
+      okHandler,
+    );
+    appB.openapi(
+      createRoute({
+        method: 'post',
+        path: '/api/invoices',
+        responses: okResponse,
+      }),
+      okHandler,
+    );
+
+    const first = renderOpenApiDocument(appA, DOC_CONFIG)._unsafeUnwrap();
+    const second = renderOpenApiDocument(appA, DOC_CONFIG)._unsafeUnwrap();
+    const fromReordered = renderOpenApiDocument(appB, DOC_CONFIG)._unsafeUnwrap();
+
+    expect(first).toBe(second);
+    expect(first).toBe(fromReordered);
+    expect(first.endsWith('\n')).toBe(true);
+    expect(first.endsWith('\n\n')).toBe(false);
+    expect(Object.keys(JSON.parse(first))).toEqual(['components', 'info', 'openapi', 'paths']);
+    expect(Object.keys(JSON.parse(first).paths)).toEqual(['/api/clients', '/api/invoices']);
+    expect(Object.keys(JSON.parse(first).paths['/api/invoices'])).toEqual(['get', 'post']);
+  });
+
+  it('必須・省略可クエリ、列挙値、形式付き文字列、必須項目のある本文、パスパラメータを出力し配列順を維持する', () => {
+    const app = newTestApp();
+    const route = createRoute({
+      method: 'post',
+      path: '/api/clients/{id}/invoices',
+      request: {
+        params: z.object({
+          id: z.string().uuid(),
+        }),
+        query: z.object({
+          status: z.enum(['zebra', 'alpha', 'middle']),
+          keyword: z.string().optional(),
+        }),
+        body: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: z
+                .object({
+                  issuedAt: z.string().datetime(),
+                  contactEmail: z.string().email(),
+                  currency: z.enum(['JPY', 'USD']),
+                  note: z.string().optional(),
+                })
+                .strict(),
+            },
+          },
+        },
+      },
+      responses: okResponse,
+    });
+    app.openapi(route, (c) => c.json({ ok: true }, 200));
+
+    const rendered = renderOpenApiDocument(app, DOC_CONFIG)._unsafeUnwrap();
+    const doc = JSON.parse(rendered);
+    const operation = doc.paths['/api/clients/{id}/invoices'].post;
+
+    expect(operation.parameters).toEqual([
+      {
+        in: 'path',
+        name: 'id',
+        required: true,
+        schema: {
+          format: 'uuid',
+          type: 'string',
+        },
+      },
+      {
+        in: 'query',
+        name: 'status',
+        required: true,
+        schema: {
+          enum: ['zebra', 'alpha', 'middle'],
+          type: 'string',
+        },
+      },
+      {
+        in: 'query',
+        name: 'keyword',
+        required: false,
+        schema: {
+          type: 'string',
+        },
+      },
+    ]);
+    expect(operation.requestBody).toEqual({
+      content: {
+        'application/json': {
+          schema: {
+            additionalProperties: false,
+            properties: {
+              contactEmail: {
+                format: 'email',
+                type: 'string',
+              },
+              currency: {
+                enum: ['JPY', 'USD'],
+                type: 'string',
+              },
+              issuedAt: {
+                format: 'date-time',
+                type: 'string',
+              },
+              note: {
+                type: 'string',
+              },
+            },
+            required: ['issuedAt', 'contactEmail', 'currency'],
+            type: 'object',
+          },
+        },
+      },
+      required: true,
+    });
+  });
+
+  it('短いプリミティブ配列は 1 行にまとめ、100 列を超える配列や全角文字で溢れる配列は複数行に展開する', () => {
+    const app = newTestApp();
+    const longEnumValues = [
+      'status_value_alpha_001',
+      'status_value_beta_002',
+      'status_value_gamma_003',
+      'status_value_delta_004',
+    ] as const;
+    const wideJapaneseEnum = [
+      'あいうえおかきくけこさしすせそたちつてと',
+      'なにぬねのはひふへほまみむめもやゆよらり',
+    ] as const;
+    app.openapi(
+      createRoute({
+        method: 'post',
+        path: '/api/format-check',
+        request: {
+          body: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: z.object({
+                  shortStatus: z.enum(['active', 'archived']),
+                  longStatus: z.enum(longEnumValues),
+                  japaneseStatus: z.enum(wideJapaneseEnum),
+                }),
+              },
+            },
+          },
+        },
+        responses: okResponse,
+      }),
+      (c) => c.json({ ok: true }, 200),
+    );
+
+    const rendered = renderOpenApiDocument(app, DOC_CONFIG)._unsafeUnwrap();
+
+    expect(rendered).toContain('"enum": ["active", "archived"],');
+    expect(rendered).toContain('"required": ["shortStatus", "longStatus", "japaneseStatus"],');
+    expect(rendered).toContain(
+      [
+        '"enum": [',
+        '                      "status_value_alpha_001",',
+        '                      "status_value_beta_002",',
+        '                      "status_value_gamma_003",',
+        '                      "status_value_delta_004"',
+        '                    ],',
+      ].join('\n'),
+    );
+    expect(rendered).toContain(
+      [
+        '"enum": [',
+        '                      "あいうえおかきくけこさしすせそたちつてと",',
+        '                      "なにぬねのはひふへほまみむめもやゆよらり"',
+        '                    ],',
+      ].join('\n'),
+    );
+  });
+
+  it('OpenAPI 文書の生成に失敗したら InternalError を返す', () => {
+    const app = newTestApp();
+    app.openapi(
+      createRoute({
+        method: 'get',
+        path: '/api/broken',
+        responses: {
+          200: {
+            description: 'broken',
+            content: { 'application/json': { schema: z.object({ run: z.function() }) } },
+          },
+        },
+      }),
+      (c) => c.json({ run: {} }, 200),
+    );
+
+    expect(renderOpenApiDocument(app, DOC_CONFIG).mapErr((error) => error.kind)).toEqual(
+      err('Internal'),
+    );
   });
 });
