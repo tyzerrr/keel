@@ -10,7 +10,11 @@ import {
 import { newFieldErrorMap } from './api-error.ts';
 import type { ApiError, ApiErrorMessage, FieldErrorMap, NotSentReason } from './api-error.type.ts';
 import { readApiMutationContent, sendApiMutation } from './api-request.ts';
-import type { ApiMutationContent } from './api-request.type.ts';
+import type {
+  ApiMutationContent,
+  ApiMutationMethod,
+  NonDeleteApiMutationMethod,
+} from './api-request.type.ts';
 import { useToastActions } from './toast.tsx';
 import {
   type AppMutationContext,
@@ -79,8 +83,8 @@ const newAppMutationState = <TData>(
   );
 };
 
-const newAppMutationTask = <TData, TVariables>(
-  options: AppMutationOptions<TData, TVariables>,
+const newAppMutationTask = <TData, TVariables, TMethod extends ApiMutationMethod>(
+  options: AppMutationOptions<TData, TVariables, TMethod>,
   variables: TVariables,
 ): AppMutationTask<TData> => {
   if (options.request === undefined) {
@@ -94,8 +98,12 @@ const newAppMutationTask = <TData, TVariables>(
   };
 };
 
-export const useAppMutation = <TData, TVariables = void>(
-  options: AppMutationOptions<TData, TVariables>,
+export const useAppMutation = <
+  TData,
+  TVariables = void,
+  TMethod extends ApiMutationMethod = NonDeleteApiMutationMethod,
+>(
+  options: AppMutationOptions<TData, TVariables, TMethod>,
 ): AppMutationResult<TData, TVariables> => {
   const toast = useToastActions();
   const queryClient = useQueryClient();

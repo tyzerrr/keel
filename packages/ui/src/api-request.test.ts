@@ -369,6 +369,8 @@ declare const id: Client['id'];
 declare const text: string;
 declare const affectedQueries: () => AffectedQueries;
 declare const archive: (id: Client['id']) => ApiMutationRequest<Client>;
+declare const removeClient: (id: Client['id']) => ApiMutationRequest<Client, 'DELETE'>;
+declare const archiveOrRemove: (id: Client['id']) => ApiMutationRequest<Client, 'POST' | 'DELETE'>;
 declare const input: { readonly version: number; readonly name: Client['id']; readonly memo?: string };
 declare const query: { readonly page: number; readonly q: string | undefined };
 `;
@@ -391,6 +393,12 @@ const VALID: Readonly<Record<string, string>> = {
     "const request: ApiMutationRequest<undefined> = apiMutation({ method: 'POST', path: '/api/clients/{id}/archive', params: { id }, schema: 'noContent' });",
   '更新の記述を useAppMutation に渡す':
     'useAppMutation({ request: archive, affectedQueries }).mutate(id);',
+  'DELETE で消すクエリがないことを書く':
+    'useAppMutation({ request: removeClient, affectedQueries: () => ({ invalidate: [], remove: [] }) }).mutate(id);',
+  'DELETE の affectedQueries を request より先に書く':
+    'useAppMutation({ affectedQueries: (id) => ({ invalidate: [], remove: [{ queryKey: [id] }] }), request: removeClient }).mutate(id);',
+  'DELETE の記述をその場で書く':
+    "useAppMutation({ request: (id: Client['id']) => apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params: { id }, schema: ClientSchema }), affectedQueries: (id) => ({ invalidate: [], remove: [{ queryKey: [id] }] }) }).mutate(id);",
 };
 
 const NOT_ASSIGNABLE = 2322;
@@ -619,6 +627,30 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     'useAppMutation({ request: archive });',
     NOT_ASSIGNABLE_ARGUMENT,
     "'affectedQueries' is missing",
+  ],
+  [
+    'DELETE で remove を書かない',
+    'useAppMutation({ request: removeClient, affectedQueries: () => ({ invalidate: [] }) });',
+    NOT_ASSIGNABLE,
+    "'remove' is missing",
+  ],
+  [
+    'DELETE で remove を書かず、affectedQueries を request より先に書く',
+    'useAppMutation({ affectedQueries: (_id) => ({ invalidate: [] }), request: removeClient });',
+    NOT_ASSIGNABLE,
+    "'remove' is missing",
+  ],
+  [
+    'その場で書いた DELETE で remove を書かない',
+    "useAppMutation({ request: (id: Client['id']) => apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params: { id }, schema: ClientSchema }), affectedQueries: () => ({ invalidate: [] }) });",
+    NOT_ASSIGNABLE,
+    "'remove' is missing",
+  ],
+  [
+    'DELETE になりうる更新で remove を書かない',
+    'useAppMutation({ request: archiveOrRemove, affectedQueries: () => ({ invalidate: [] }) });',
+    NOT_ASSIGNABLE,
+    "'remove' is missing",
   ],
   [
     '別の種類の変数で更新を始める',

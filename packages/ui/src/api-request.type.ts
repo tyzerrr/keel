@@ -89,7 +89,9 @@ export type JsonValue =
   | readonly JsonValue[]
   | { readonly [name: string]: JsonValue | undefined };
 
-export type ApiMutationMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+export type NonDeleteApiMutationMethod = 'POST' | 'PUT' | 'PATCH';
+
+export type ApiMutationMethod = NonDeleteApiMutationMethod | 'DELETE';
 
 export type ApiMutationMethodOption<TMethod extends ApiMutationMethod> = {
   readonly method: TMethod;
@@ -118,7 +120,7 @@ export const API_MUTATION_REQUEST: unique symbol = Symbol('@keel/ui/api-mutation
 
 export type ApiMutationRequest<
   TData,
-  TMethod extends ApiMutationMethod = Exclude<ApiMutationMethod, 'DELETE'>,
+  TMethod extends ApiMutationMethod = NonDeleteApiMutationMethod,
 > = {
   readonly [API_MUTATION_REQUEST]: ApiRequestContent<TData, TMethod>;
 };
