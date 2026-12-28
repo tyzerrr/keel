@@ -9,10 +9,12 @@ import { listPossibleValues, unwrapExpression } from './expression.ts';
 import { isImmediatelyInvoked, readInvocation } from './invocation.ts';
 import type { Invocation } from './invocation.type.ts';
 import type {
+  CalleeTarget,
   FirstArgumentCall,
   ModuleExport,
   TraceOptions,
   TraceState,
+  TraceStep,
   ValueOrigin,
 } from './origin.type.ts';
 
@@ -117,9 +119,9 @@ const traceObjectLiteral = (
   object: TSESTree.ObjectExpression,
   path: ValueOrigin['path'],
   state: TraceState,
-): readonly ValueOrigin[] => {
+): readonly TraceStep[] => {
   const [key, ...rest] = path;
-  const origins: ValueOrigin[] = [];
+  const origins: TraceStep[] = [];
   for (const property of object.properties.toReversed()) {
     if (property.type === AST_NODE_TYPES.SpreadElement) {
       origins.push(...traceNode(property.argument, path, state));
@@ -134,7 +136,7 @@ const traceBinding = (
   target: TSESTree.Node,
   path: ValueOrigin['path'],
   state: TraceState,
-): readonly ValueOrigin[] => {
+): readonly TraceStep[] => {
   const { parent } = target;
   switch (parent?.type) {
     case AST_NODE_TYPES.AssignmentPattern:
@@ -158,7 +160,7 @@ const traceBinding = (
     case AST_NODE_TYPES.ArrowFunctionExpression:
     case AST_NODE_TYPES.FunctionExpression:
     case AST_NODE_TYPES.FunctionDeclaration:
-      return [{ node: target, path }];
+      return [{ node: target, path, state, isTerminal: true }];
     default:
       return [];
   }
@@ -168,9 +170,9 @@ const traceDefinition = (
   definition: TSESLint.Scope.Definition,
   path: ValueOrigin['path'],
   state: TraceState,
-): readonly ValueOrigin[] => {
+): readonly TraceStep[] => {
   if (definition.type === TSESLint.Scope.DefinitionType.ImportBinding) {
-    return [{ node: definition.node, path }];
+    return [{ node: definition.node, path, state, isTerminal: true }];
   }
   const isTraceable =
     definition.type === TSESLint.Scope.DefinitionType.Parameter ||
@@ -183,7 +185,7 @@ const traceVariable = (
   identifier: TSESTree.Identifier,
   path: ValueOrigin['path'],
   state: TraceState,
-): readonly ValueOrigin[] => {
+): readonly TraceStep[] => {
   const visit = visitVariable(identifier, state);
   if (visit === null) {
     return [];
@@ -198,39 +200,64 @@ const traceVariable = (
   ];
 };
 
+const readBinding = ({ node, path }: ValueOrigin): Invocation | null => {
+  if (path.length > 0 || node.type !== AST_NODE_TYPES.CallExpression) {
+    return null;
+  }
+  const invocation = readInvocation(node);
+  return invocation.kind === 'bind' ? invocation : null;
+};
+
+const traceInnerValue = (
+  value: TSESTree.Node,
+  path: ValueOrigin['path'],
+  state: TraceState,
+): readonly TraceStep[] => {
+  if (value.type === AST_NODE_TYPES.Identifier) {
+    return traceVariable(value, path, state);
+  }
+  if (value.type === AST_NODE_TYPES.ObjectExpression && path.length > 0) {
+    return traceObjectLiteral(value, path, state);
+  }
+  const binding = state.binding === 'enter' ? readBinding({ node: value, path }) : null;
+  return binding === null ? [] : traceNode(binding.callee, path, state);
+};
+
 const traceValue = (
   value: TSESTree.Node,
   path: ValueOrigin['path'],
   state: TraceState,
-): readonly ValueOrigin[] => {
+): readonly TraceStep[] => {
   if (value.type === AST_NODE_TYPES.MemberExpression) {
     return traceNode(value.object, [resolveMemberName(value, state), ...path], state);
   }
-  const origin: ValueOrigin = { node: value, path };
-  if (value.type === AST_NODE_TYPES.Identifier) {
-    return [origin, ...traceVariable(value, path, state)];
-  }
-  if (value.type === AST_NODE_TYPES.ObjectExpression && path.length > 0) {
-    return [origin, ...traceObjectLiteral(value, path, state)];
-  }
-  if (value.type === AST_NODE_TYPES.CallExpression && path.length === 0) {
-    const { kind, callee } = readInvocation(value);
-    return kind === 'bind' ? [origin, ...traceNode(callee, path, state)] : [origin];
-  }
-  return [origin];
+  const inner = traceInnerValue(value, path, state);
+  return [{ node: value, path, state, isTerminal: inner.length === 0 }, ...inner];
 };
 
 const traceNode = (
   node: TSESTree.Node,
   path: ValueOrigin['path'],
   state: TraceState,
-): readonly ValueOrigin[] =>
-  listPossibleValues(node, { awaited: true }).flatMap((value) => traceValue(value, path, state));
+): readonly TraceStep[] =>
+  listPossibleValues(node, { awaited: true }).flatMap((value) =>
+    traceValue(
+      value,
+      path,
+      path.length === 0 ? { ...state, trail: [...state.trail, value] } : state,
+    ),
+  );
 
 const newTraceState = (
   sourceCode: TraceState['sourceCode'],
   options: TraceOptions,
-): TraceState => ({ sourceCode, mutable: options.mutable === true, visited: new Set() });
+): TraceState => ({
+  sourceCode,
+  mutable: options.mutable === true,
+  visited: new Set(),
+  binding: 'enter',
+  trail: [],
+});
 
 export const traceOrigins = (
   node: TSESTree.Node,
@@ -266,42 +293,68 @@ export const isMethodReference = (
 ): boolean =>
   traceOrigins(node, sourceCode, { mutable: true }).some(({ path }) => path.at(-1) === methodName);
 
-const listBindings = (
-  callee: TSESTree.Node,
-  sourceCode: TraceState['sourceCode'],
-  options: TraceOptions,
-): readonly Invocation[] =>
-  traceOrigins(callee, sourceCode, options).flatMap(({ node, path }) => {
-    const invocation =
-      path.length === 0 && node.type === AST_NODE_TYPES.CallExpression
-        ? readInvocation(node)
-        : null;
-    return invocation?.kind === 'bind' ? [invocation] : [];
+const listCalleeTargets = (callee: TSESTree.Node, state: TraceState): readonly CalleeTarget[] => {
+  const traced = traceNode(callee, [], { ...state, binding: 'stop', trail: [callee] }).map(
+    (origin) => ({ origin, binding: readBinding(origin) }),
+  );
+  const boundNodes = new Set(
+    traced.flatMap(({ origin, binding }) => (binding === null ? [] : origin.state.trail)),
+  );
+  const listed = new Set<TSESTree.Node>();
+  return traced.flatMap(({ origin, binding }): readonly CalleeTarget[] => {
+    if (binding !== null) {
+      return [{ kind: 'bind', binding, state: origin.state }];
+    }
+    const { trail } = origin.state;
+    const unbound = trail.find((node) => !boundNodes.has(node));
+    const target = unbound ?? trail.at(-1) ?? callee;
+    if (!origin.isTerminal || listed.has(target)) {
+      return [];
+    }
+    listed.add(target);
+    return [{ kind: unbound === undefined ? 'mixed' : 'unbound', callee: target }];
   });
+};
+
+const joinArguments = (
+  leading: Invocation['arguments'],
+  trailing: Invocation['arguments'],
+): Invocation['arguments'] =>
+  leading === null || trailing === null ? null : [...leading, ...trailing];
+
+const hasUntracedBinding = (target: CalleeTarget, state: TraceState): boolean =>
+  target.kind === 'unbound' &&
+  state.visited.size > 0 &&
+  traceNode(target.callee, [], { ...state, visited: new Set() }).some(
+    (origin) => readBinding(origin) !== null,
+  );
+
+const expandInvocation = (invocation: Invocation, state: TraceState): readonly Invocation[] =>
+  listCalleeTargets(invocation.callee, state).flatMap((target) =>
+    target.kind === 'bind'
+      ? expandInvocation(
+          {
+            ...target.binding,
+            kind: invocation.kind === 'bind' ? 'bind' : 'bound',
+            arguments: joinArguments(target.binding.arguments, invocation.arguments),
+          },
+          target.state,
+        )
+      : [
+          {
+            ...invocation,
+            callee: target.callee,
+            arguments: hasUntracedBinding(target, state) ? null : invocation.arguments,
+          },
+        ],
+  );
 
 export const listPossibleInvocations = (
   call: TSESTree.CallExpression,
   sourceCode: TraceState['sourceCode'],
   options: TraceOptions = {},
-): readonly Invocation[] => {
-  const invocation = readInvocation(call);
-  const bindings =
-    invocation.kind === 'bind' ? [] : listBindings(invocation.callee, sourceCode, options);
-  if (bindings.length === 0) {
-    return [invocation];
-  }
-  return bindings.map((binding) => {
-    const isRebound = listBindings(binding.callee, sourceCode, options).length > 0;
-    return {
-      ...binding,
-      kind: 'bound',
-      arguments:
-        isRebound || binding.arguments === null || invocation.arguments === null
-          ? null
-          : [...binding.arguments, ...invocation.arguments],
-    };
-  });
-};
+): readonly Invocation[] =>
+  expandInvocation(readInvocation(call), newTraceState(sourceCode, options));
 
 export const listFirstArgumentCalls = (
   call: TSESTree.CallExpression,

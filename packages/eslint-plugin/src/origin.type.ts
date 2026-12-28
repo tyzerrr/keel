@@ -16,7 +16,25 @@ export type TraceState = {
   readonly sourceCode: Readonly<TSESLint.SourceCode>;
   readonly mutable: boolean;
   readonly visited: ReadonlySet<TSESLint.Scope.Variable>;
+  readonly binding: 'enter' | 'stop';
+  readonly trail: readonly TSESTree.Node[];
 };
+
+export type TraceStep = ValueOrigin & {
+  readonly state: TraceState;
+  readonly isTerminal: boolean;
+};
+
+export type CalleeTarget =
+  | {
+      readonly kind: 'bind';
+      readonly binding: Invocation;
+      readonly state: TraceState;
+    }
+  | {
+      readonly kind: 'unbound' | 'mixed';
+      readonly callee: TSESTree.Node;
+    };
 
 export type ModuleExport = {
   readonly source: PropertyName;

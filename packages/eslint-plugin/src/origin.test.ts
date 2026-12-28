@@ -311,21 +311,104 @@ describe('listPossibleInvocations', () => {
     ]);
   });
 
-  it('変数を挟んで bind を重ねた場合は、外側の引数を不明にする', () => {
-    expect(
-      listProbe('const first = f.bind(self, a); const run = first.bind(self, b); probe(run())'),
-    ).toEqual([
-      { kind: 'bound', callee: 'first', thisArgument: 'self', arguments: null },
-      { kind: 'bound', callee: 'f', thisArgument: 'self', arguments: ['a'] },
+  it.each([
+    ['const run = enabled ? f.bind(self, a) : g; probe(run(b))'],
+    ['probe((enabled ? f.bind(self, a) : g)(b))'],
+    ['const runs = { run: enabled ? f.bind(self, a) : g }; probe(runs.run(b))'],
+  ])('%s のように bind と bind でない関数が混ざる場合は、両方を返す', (code) => {
+    expect(listProbe(code)).toEqual([
+      { kind: 'bound', callee: 'f', thisArgument: 'self', arguments: ['a', 'b'] },
+      { kind: 'direct', callee: 'g', thisArgument: null, arguments: ['b'] },
     ]);
+  });
+
+  it('let に bind と bind でない関数の両方が入る場合は、両方を返す', () => {
+    expect(
+      listProbe('let run = g; run = f.bind(self, a); probe(run(b))', { mutable: true }),
+    ).toEqual([
+      { kind: 'direct', callee: 'g', thisArgument: null, arguments: ['b'] },
+      { kind: 'bound', callee: 'f', thisArgument: 'self', arguments: ['a', 'b'] },
+    ]);
+  });
+
+  it.each([
+    ['const { run = f.bind(self, a) } = source; probe(run(b))', 'run'],
+    ['const all = { run: f.bind(self, a), ...source }; probe(all.run(b))', 'all.run'],
+  ])('%s のように bind でない側の式が無い場合は、呼び出し先の式をそのまま返す', (code, callee) => {
+    const invocations = listProbe(code);
+    expect(invocations).toHaveLength(2);
+    expect(invocations).toEqual(
+      expect.arrayContaining([
+        { kind: 'bound', callee: 'f', thisArgument: 'self', arguments: ['a', 'b'] },
+        { kind: 'direct', callee, thisArgument: null, arguments: ['b'] },
+      ]),
+    );
+  });
+
+  it.each([
+    ['const run = enabled ? f : g; probe(run(b))', 'run'],
+    ['const run = (value) => value; probe(run(b))', 'run'],
+    ['probe((enabled ? f : g)(b))', 'enabled ? f : g'],
+  ])('%s のように bind を含まない場合は、呼び出し先を置き換えない', (code, callee) => {
+    expect(listProbe(code)).toEqual([
+      { kind: 'direct', callee, thisArgument: null, arguments: ['b'] },
+    ]);
+  });
+
+  it.each([
+    [
+      'const first = f.bind(self, a); const run = first.bind(other, b); probe(run())',
+      'bound',
+      ['a', 'b'],
+    ],
+    [
+      'const first = f.bind(self, a); const run = first.bind(other, b); probe(run(c))',
+      'bound',
+      ['a', 'b', 'c'],
+    ],
+    ['probe(f.bind(self, a).bind(other, b).bind(third, c)(d))', 'bound', ['a', 'b', 'c', 'd']],
+    ['const first = f.bind(self, a); probe(first.bind(other, b))', 'bind', ['a', 'b']],
+    [
+      'const first = f.bind(self, ...rest); const run = first.bind(other, b); probe(run(c))',
+      'bound',
+      ['...rest', 'b', 'c'],
+    ],
+    ['const first = f.bind(self, a); const run = first.bind(...all); probe(run(c))', 'bound', null],
+  ])('%s は、最も内側の this と、内側から順に並べた引数を返す', (code, kind, args) => {
+    expect(listProbe(code)).toEqual([{ kind, callee: 'f', thisArgument: 'self', arguments: args }]);
   });
 
   it('let に入れた束縛は mutable を指定したときだけ読み、循環していても停止する', () => {
     const code = 'let run = f; run = run.bind(self, a); probe(run())';
     expect(listProbe(code)).toMatchObject([{ kind: 'direct', callee: 'run' }]);
     expect(listProbe(code, { mutable: true })).toMatchObject([
+      { kind: 'direct', callee: 'f', arguments: [] },
       { kind: 'bound', callee: 'run', arguments: null },
     ]);
+  });
+
+  it('bind の対象が同じ変数の別のプロパティなら、引数を不明にしない', () => {
+    expect(
+      listProbe('let all = { base: f }; all = { run: all.base.bind(self, a) }; probe(all.run(b))', {
+        mutable: true,
+      }),
+    ).toContainEqual({
+      kind: 'bound',
+      callee: 'all.base',
+      thisArgument: 'self',
+      arguments: ['a', 'b'],
+    });
+  });
+
+  it.each([
+    ['let a = b; let b = a; probe(a())', 1],
+    ['let a = b.bind(self); let b = a.bind(self); probe(a())', 1],
+    [
+      `let run = f; ${Array.from({ length: 40 }, (_, index) => `run = run.bind(self, a${index});`).join(' ')} probe(run())`,
+      41,
+    ],
+  ])('循環した束縛でも停止し、候補を増やし続けない（%#）', (code, count) => {
+    expect(listProbe(code, { mutable: true })).toHaveLength(count);
   });
 });
 
@@ -354,6 +437,10 @@ describe('listFirstArgumentCalls', () => {
     ['f.bind(self, a);', [['f', 'a']]],
     ['const run = f.bind(self, a); run(b);', []],
     ['const run = f.bind(self); run(b);', [['f', 'b']]],
+    ['const run = enabled ? f.bind(self, a) : g; run(b);', [['g', 'b']]],
+    ['const first = f.bind(self); const run = first.bind(other, a); run(b);', []],
+    ['const first = f.bind(self, a); first.bind(other, b);', []],
+    ['const first = f.bind(self); first.bind(other, b);', [['f', 'b']]],
     ['f();', []],
     ['f.apply(self, args);', []],
   ])('%s では、第 1 引数を渡した呼び出しだけを返す', (code, expected) => {
