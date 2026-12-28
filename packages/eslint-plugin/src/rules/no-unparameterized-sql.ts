@@ -1,10 +1,10 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { createRule } from '../create-rule.ts';
-import { isDbMethodReference, isDrizzleSource } from '../db-handle.ts';
+import { isDbMethodCall, isDrizzleSource } from '../db-handle.ts';
 import { climbWrappers, unwrapExpression } from '../expression.ts';
 import { isQaFile, isTestFile } from '../file-target.ts';
-import { readInvocation } from '../invocation.ts';
 import {
+  listFirstArgumentCalls,
   readModuleExport,
   readResolvedMemberName,
   readResolvedPropertyKeyName,
@@ -23,14 +23,24 @@ const TRUNCATE_PREFIX_PATTERN = /^\s*TRUNCATE\s+TABLE\s+/i;
 
 const DML_KEYWORD_PATTERN = /\b(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b/i;
 
-const isDrizzleSqlOrigin = (origin: ValueOrigin): boolean => {
+const readDrizzleSqlPath = (origin: ValueOrigin): ValueOrigin['path'] | null => {
   const moduleExport = readModuleExport(origin);
-  return (
-    moduleExport !== null &&
-    moduleExport.path.length === 0 &&
+  return moduleExport !== null &&
     moduleExport.name === SQL_EXPORT_NAME &&
     isDrizzleSource(moduleExport.source)
-  );
+    ? moduleExport.path
+    : null;
+};
+
+const isRawKey = (name: string | null | undefined): boolean =>
+  name === null || name === RAW_METHOD_NAME;
+
+const isDrizzleSqlOrigin = (origin: ValueOrigin): boolean =>
+  readDrizzleSqlPath(origin)?.length === 0;
+
+const isDrizzleSqlRawOrigin = (origin: ValueOrigin): boolean => {
+  const path = readDrizzleSqlPath(origin);
+  return path?.length === 1 && isRawKey(path[0]);
 };
 
 const isUnparameterizedSqlText = ({ node, path }: ValueOrigin): boolean => {
@@ -113,7 +123,7 @@ export const noUnparameterizedSqlRule = createRule<
         const isDynamicKey = node.computed && name === null;
         if (
           (name !== RAW_METHOD_NAME && !isDynamicKey) ||
-          !traceOrigins(node.object, sourceCode, { mutable: true }).some(isDrizzleSqlOrigin)
+          !traceOrigins(node, sourceCode, { mutable: true }).some(isDrizzleSqlRawOrigin)
         ) {
           return;
         }
@@ -132,29 +142,27 @@ export const noUnparameterizedSqlRule = createRule<
         }
       },
       ObjectPattern(node) {
-        if (!traceBindingTarget(node, sourceCode, { mutable: true }).some(isDrizzleSqlOrigin)) {
-          return;
-        }
         for (const property of node.properties) {
-          const keyName =
+          const takesRaw =
             property.type === AST_NODE_TYPES.Property
-              ? readResolvedPropertyKeyName(property, sourceCode)
-              : null;
-          if (keyName === null || keyName === RAW_METHOD_NAME) {
+              ? isRawKey(readResolvedPropertyKeyName(property, sourceCode)) &&
+                traceBindingTarget(property.value, sourceCode, { mutable: true }).some(
+                  isDrizzleSqlRawOrigin,
+                )
+              : traceBindingTarget(node, sourceCode, { mutable: true }).some(isDrizzleSqlOrigin);
+          if (takesRaw) {
             context.report({ node: property, messageId: 'noUnboundSqlRaw' });
           }
         }
       },
       CallExpression(node) {
-        const { kind, callee, arguments: args } = readInvocation(node);
-        const sqlText = args?.[0];
-        if (
-          kind !== 'bind' &&
-          sqlText !== undefined &&
-          isDbMethodReference(callee, 'execute', DB_HANDLES, sourceCode, { mutable: false }) &&
-          traceOrigins(sqlText, sourceCode).some(isUnparameterizedSqlText)
-        ) {
-          context.report({ node: sqlText, messageId: 'noRawExecuteString' });
+        const rawSqlCall = listFirstArgumentCalls(node, sourceCode).find(
+          (call) =>
+            isDbMethodCall(call, 'execute', DB_HANDLES, sourceCode, { mutable: false }) &&
+            traceOrigins(call.firstArgument, sourceCode).some(isUnparameterizedSqlText),
+        );
+        if (rawSqlCall !== undefined) {
+          context.report({ node: rawSqlCall.firstArgument, messageId: 'noRawExecuteString' });
         }
       },
     };
