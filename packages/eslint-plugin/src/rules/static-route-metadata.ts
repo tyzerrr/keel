@@ -1,8 +1,26 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { findObjectProperty, readMemberPropertyName, readStaticString } from '../ast.ts';
+import {
+  findObjectProperty,
+  readImportedName,
+  readPropertyKeyName,
+  readStaticString,
+} from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { unwrapExpression } from '../expression.ts';
+import { isGlobalReference } from '../global-object.ts';
+import {
+  isModuleReference,
+  listPossibleInvocations,
+  readResolvedPropertyKeyName,
+} from '../origin.ts';
+import type { TraceOptions } from '../origin.type.ts';
 
 const REQUIRED_STRING_FIELDS: readonly string[] = ['featureId', 'title', 'seedScenario'];
+const ROUTER_MODULE = '@tanstack/react-router';
+const CREATE_FILE_ROUTE = 'createFileRoute';
+const TRACE_OPTIONS: TraceOptions = { mutable: true };
+
+const isRouterModule = (source: string): boolean => source === ROUTER_MODULE;
 
 const isNonEmptyStaticString = (node: TSESTree.Node | null | undefined): boolean => {
   const value = readStaticString(node);
@@ -21,79 +39,50 @@ const isStaticRolesArray = (node: TSESTree.Node | null | undefined): boolean => 
   );
 };
 
-const ROUTER_MODULE = '@tanstack/react-router';
-const CREATE_FILE_ROUTE = 'createFileRoute';
-
-const readImportedName = (specifier: TSESTree.ImportSpecifier): string =>
-  specifier.imported.type === AST_NODE_TYPES.Identifier
-    ? specifier.imported.name
-    : specifier.imported.value;
-
-const findDefinitionNode = (
-  identifier: TSESTree.Identifier,
-  scope: TSESLint.Scope.Scope,
-): TSESTree.Node | undefined => ASTUtils.findVariable(scope, identifier)?.defs[0]?.node;
-
-const findRouterImport = (
-  definitionNode: TSESTree.Node | undefined,
-): TSESTree.ImportSpecifier | TSESTree.ImportNamespaceSpecifier | undefined => {
+const isDirectCreateFileRouteCallee = (
+  call: TSESTree.CallExpression,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean => {
   if (
-    definitionNode?.type !== AST_NODE_TYPES.ImportSpecifier &&
-    definitionNode?.type !== AST_NODE_TYPES.ImportNamespaceSpecifier
+    call.optional ||
+    call.callee.type !== AST_NODE_TYPES.Identifier ||
+    call.callee.name !== CREATE_FILE_ROUTE
   ) {
-    return undefined;
+    return false;
   }
-  return definitionNode.parent.source?.value === ROUTER_MODULE ? definitionNode : undefined;
+  const variable = ASTUtils.findVariable(sourceCode.getScope(call.callee), call.callee);
+  if (variable === null || variable.defs.length === 0) {
+    return true;
+  }
+  return variable.defs.some(
+    (definition) =>
+      definition.node.type === AST_NODE_TYPES.ImportSpecifier &&
+      definition.node.importKind !== 'type' &&
+      definition.parent?.type === AST_NODE_TYPES.ImportDeclaration &&
+      definition.parent.importKind !== 'type' &&
+      isRouterModule(definition.parent.source.value) &&
+      readImportedName(definition.node) === CREATE_FILE_ROUTE,
+  );
 };
-
-const isRouterNamespace = (identifier: TSESTree.Identifier, scope: TSESLint.Scope.Scope): boolean =>
-  findRouterImport(findDefinitionNode(identifier, scope))?.type ===
-  AST_NODE_TYPES.ImportNamespaceSpecifier;
 
 const isCreateFileRouteReference = (
-  node: TSESTree.Expression,
-  scope: TSESLint.Scope.Scope,
-): boolean => {
-  if (node.type === AST_NODE_TYPES.Identifier) {
-    const definitionNode = findDefinitionNode(node, scope);
-    if (!definitionNode) {
-      return node.name === CREATE_FILE_ROUTE;
-    }
-    const routerImport = findRouterImport(definitionNode);
-    return (
-      routerImport?.type === AST_NODE_TYPES.ImportSpecifier &&
-      readImportedName(routerImport) === CREATE_FILE_ROUTE
-    );
-  }
-  if (
-    node.type === AST_NODE_TYPES.MemberExpression &&
-    node.object.type === AST_NODE_TYPES.Identifier
-  ) {
-    return (
-      readMemberPropertyName(node) === CREATE_FILE_ROUTE && isRouterNamespace(node.object, scope)
-    );
-  }
-  return false;
-};
-
-const readPropertyKeyName = (property: TSESTree.Property): string | null => {
-  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
-    return property.key.name;
-  }
-  return readStaticString(property.key);
-};
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  isModuleReference(node, sourceCode, isRouterModule, [CREATE_FILE_ROUTE], TRACE_OPTIONS) ||
+  isGlobalReference(node, sourceCode, [CREATE_FILE_ROUTE], TRACE_OPTIONS);
 
 const isCreateFileRouteDestructuring = (
   declarator: TSESTree.VariableDeclarator,
-  scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean =>
   declarator.id.type === AST_NODE_TYPES.ObjectPattern &&
-  declarator.init?.type === AST_NODE_TYPES.Identifier &&
-  isRouterNamespace(declarator.init, scope) &&
+  declarator.init !== null &&
+  isModuleReference(declarator.init, sourceCode, isRouterModule, [], TRACE_OPTIONS) &&
   declarator.id.properties.some(
     (property) =>
       property.type === AST_NODE_TYPES.Property &&
-      readPropertyKeyName(property) === CREATE_FILE_ROUTE,
+      readResolvedPropertyKeyName(property, sourceCode) === CREATE_FILE_ROUTE,
   );
 
 const isOverridingMember = (property: TSESTree.ObjectLiteralElement): boolean =>
@@ -148,80 +137,116 @@ export const staticRouteMetadataRule = createRule({
     },
   },
   create(context) {
+    const { sourceCode } = context;
+    const reportedAliasVariables = new Set<TSESLint.Scope.Variable>();
+    const pendingCalls: TSESTree.CallExpression[] = [];
+
+    const markReportedAlias = (node: TSESTree.Node): void => {
+      for (const variable of sourceCode.getDeclaredVariables(node)) {
+        reportedAliasVariables.add(variable);
+      }
+    };
+
+    const isReportedAliasIdentifier = (node: TSESTree.Node): boolean => {
+      const target = unwrapExpression(node);
+      if (target.type !== AST_NODE_TYPES.Identifier) {
+        return false;
+      }
+      const variable = ASTUtils.findVariable(sourceCode.getScope(target), target);
+      return variable !== null && reportedAliasVariables.has(variable);
+    };
+
+    const checkCall = (node: TSESTree.CallExpression): void => {
+      if (isReportedAliasIdentifier(node.callee)) {
+        return;
+      }
+      const matched = listPossibleInvocations(node, sourceCode, TRACE_OPTIONS).find(
+        ({ kind, callee }) => kind !== 'bind' && isCreateFileRouteReference(callee, sourceCode),
+      );
+      if (matched === undefined) {
+        return;
+      }
+      if (matched.kind !== 'direct' || !isDirectCreateFileRouteCallee(node, sourceCode)) {
+        context.report({ node, messageId: 'aliasedCreateFileRoute' });
+        return;
+      }
+      if (!isNonEmptyStaticString(node.arguments[0])) {
+        context.report({ node, messageId: 'dynamicRoutePath' });
+      }
+      const outerCall = node.parent;
+      if (outerCall.type !== AST_NODE_TYPES.CallExpression || outerCall.callee !== node) {
+        context.report({ node, messageId: 'missingStaticData' });
+        return;
+      }
+      const configArg = outerCall.arguments[0];
+      if (!configArg || configArg.type !== AST_NODE_TYPES.ObjectExpression) {
+        context.report({ node: outerCall, messageId: 'missingStaticData' });
+        return;
+      }
+      const staticDataProp = findPlainProperty(configArg, 'staticData');
+      if (!staticDataProp) {
+        context.report({ node: configArg, messageId: 'missingStaticData' });
+        return;
+      }
+      if (staticDataProp.value.type !== AST_NODE_TYPES.ObjectExpression) {
+        context.report({ node: staticDataProp.value, messageId: 'missingStaticData' });
+        return;
+      }
+
+      const staticDataObject = staticDataProp.value;
+
+      if (
+        hasOverridingMember(staticDataObject) ||
+        hasOverridingMemberAfter(configArg, staticDataProp)
+      ) {
+        context.report({ node: staticDataObject, messageId: 'dynamicStaticData' });
+        return;
+      }
+
+      for (const field of REQUIRED_STRING_FIELDS) {
+        const fieldProp = findObjectProperty(staticDataObject, field);
+        if (!isNonEmptyStaticString(fieldProp?.value)) {
+          context.report({
+            node: fieldProp?.value ?? staticDataObject,
+            messageId: 'invalidField',
+            data: { field },
+          });
+        }
+      }
+
+      const rolesProp = findObjectProperty(staticDataObject, 'allowedRoles');
+      if (!isStaticRolesArray(rolesProp?.value)) {
+        context.report({
+          node: rolesProp?.value ?? staticDataObject,
+          messageId: 'invalidField',
+          data: { field: 'allowedRoles' },
+        });
+      }
+    };
+
     return {
       VariableDeclarator(node) {
-        const scope = context.sourceCode.getScope(node);
-        const isAliasedReference =
-          node.id.type === AST_NODE_TYPES.Identifier &&
-          node.init !== null &&
-          isCreateFileRouteReference(node.init, scope);
-        if (isAliasedReference || isCreateFileRouteDestructuring(node, scope)) {
+        if (node.id.type === AST_NODE_TYPES.Identifier && node.init !== null) {
+          if (isReportedAliasIdentifier(node.init)) {
+            markReportedAlias(node);
+            return;
+          }
+          if (isCreateFileRouteReference(node.init, sourceCode)) {
+            markReportedAlias(node);
+            context.report({ node, messageId: 'aliasedCreateFileRoute' });
+          }
+          return;
+        }
+        if (isCreateFileRouteDestructuring(node, sourceCode)) {
+          markReportedAlias(node);
           context.report({ node, messageId: 'aliasedCreateFileRoute' });
         }
       },
       CallExpression(node) {
-        if (!isCreateFileRouteReference(node.callee, context.sourceCode.getScope(node))) {
-          return;
-        }
-        if (
-          node.callee.type !== AST_NODE_TYPES.Identifier ||
-          node.callee.name !== CREATE_FILE_ROUTE
-        ) {
-          context.report({ node, messageId: 'aliasedCreateFileRoute' });
-          return;
-        }
-        if (!isNonEmptyStaticString(node.arguments[0])) {
-          context.report({ node, messageId: 'dynamicRoutePath' });
-        }
-        const outerCall = node.parent;
-        if (outerCall.type !== AST_NODE_TYPES.CallExpression || outerCall.callee !== node) {
-          context.report({ node, messageId: 'missingStaticData' });
-          return;
-        }
-        const configArg = outerCall.arguments[0];
-        if (!configArg || configArg.type !== AST_NODE_TYPES.ObjectExpression) {
-          context.report({ node: outerCall, messageId: 'missingStaticData' });
-          return;
-        }
-        const staticDataProp = findPlainProperty(configArg, 'staticData');
-        if (!staticDataProp) {
-          context.report({ node: configArg, messageId: 'missingStaticData' });
-          return;
-        }
-        if (staticDataProp.value.type !== AST_NODE_TYPES.ObjectExpression) {
-          context.report({ node: staticDataProp.value, messageId: 'missingStaticData' });
-          return;
-        }
-
-        const staticDataObject = staticDataProp.value;
-
-        if (
-          hasOverridingMember(staticDataObject) ||
-          hasOverridingMemberAfter(configArg, staticDataProp)
-        ) {
-          context.report({ node: staticDataObject, messageId: 'dynamicStaticData' });
-          return;
-        }
-
-        for (const field of REQUIRED_STRING_FIELDS) {
-          const fieldProp = findObjectProperty(staticDataObject, field);
-          if (!isNonEmptyStaticString(fieldProp?.value)) {
-            context.report({
-              node: fieldProp?.value ?? staticDataObject,
-              messageId: 'invalidField',
-              data: { field },
-            });
-          }
-        }
-
-        const rolesProp = findObjectProperty(staticDataObject, 'allowedRoles');
-        if (!isStaticRolesArray(rolesProp?.value)) {
-          context.report({
-            node: rolesProp?.value ?? staticDataObject,
-            messageId: 'invalidField',
-            data: { field: 'allowedRoles' },
-          });
-        }
+        pendingCalls.push(node);
+      },
+      'Program:exit'() {
+        pendingCalls.forEach(checkCall);
       },
     };
   },

@@ -1,25 +1,31 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { staticRouteMetadataRule } from './static-route-metadata.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const ROUTE_TS_FILE = '/repo/apps/web/src/routes/invoices.ts';
+const MOCK_HELPER_FILE = '/repo/apps/web/src/routes/helper.test.ts';
 
 ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'createFileRoute',
+      args: "'/invoices'",
+      prelude: "import { createFileRoute } from './mock-router.js';",
+      use: (call) => `export const route = ${call}({ component: Page });`,
+      filename: MOCK_HELPER_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+    }),
+    ...newBypassSnippets({
+      target: 'Mock.createFileRoute',
+      args: "'/invoices'",
+      prelude: "import * as Mock from './mock-router.js';",
+      use: (call) => `export const route = ${call}({ component: Page });`,
+      filename: MOCK_HELPER_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+    }),
     {
       name: '必須キーがすべて静的リテラルで定義された staticData は許可される',
       filename: '/repo/apps/web/src/routes/invoices.tsx',
@@ -125,6 +131,51 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'createFileRoute',
+      args: "'/invoices'",
+      prelude: "import { createFileRoute } from '@tanstack/react-router';",
+      use: (call) => `export const Route = ${call}({ component: Page });`,
+      filename: ROUTE_TS_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+      errors: [{ messageId: 'aliasedCreateFileRoute' }],
+    }),
+    ...newBypassCases({
+      target: 'Router.createFileRoute',
+      args: "'/invoices'",
+      prelude: "import * as Router from '@tanstack/react-router';",
+      use: (call) => `export const Route = ${call}({ component: Page });`,
+      filename: ROUTE_TS_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'aliasedCreateFileRoute' }],
+    }),
+    {
+      name: 'default import や require 経由の createFileRoute 呼び出しもエラーになる',
+      filename: ROUTE_TS_FILE,
+      code: [
+        "import Router from '@tanstack/react-router';",
+        "const { createFileRoute } = require('@tanstack/react-router');",
+        "export const RouteA = Router.createFileRoute('/a')({ component: Page });",
+        "export const RouteB = createFileRoute('/b')({ component: Page });",
+      ].join('\n'),
+      errors: [{ messageId: 'aliasedCreateFileRoute' }, { messageId: 'aliasedCreateFileRoute' }],
+    },
+    {
+      name: 'ラップされた未宣言 createFileRoute は staticData が揃っていてもエラーになる',
+      filename: ROUTE_TS_FILE,
+      code: `
+        export const Route = (0, createFileRoute)('/invoices')({
+          staticData: {
+            featureId: 'invoice.list',
+            title: '請求書一覧',
+            allowedRoles: ['admin'],
+            seedScenario: 'default',
+          },
+          component: Page,
+        });
+      `,
+      errors: [{ messageId: 'aliasedCreateFileRoute' }],
+    },
     {
       name: 'staticData が存在しない場合はエラーになる',
       filename: '/repo/apps/web/src/routes/invoices.tsx',
