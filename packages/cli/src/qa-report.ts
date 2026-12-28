@@ -535,6 +535,26 @@ const renderTable = (params: {
   return [renderRow(header), `|${header.map(() => '---').join('|')}|`, ...rows.map(renderRow)];
 };
 
+const renderMarkerValue = (value: string): string => {
+  const safe = value.replace(/[^A-Za-z0-9_-]/g, '');
+  return safe.length === 0 ? 'invalid' : safe;
+};
+
+const renderMarker = (params: {
+  readonly report: QaRunReport;
+  readonly testedSha: string;
+  readonly target: QaReportTarget | null;
+}): string => {
+  const { report, testedSha, target } = params;
+  const values = {
+    run: renderMarkerValue(report.runId),
+    tested: renderMarkerValue(testedSha),
+    qaSha: renderMarkerValue(report.guard.qaSha ?? 'none'),
+    prHead: renderMarkerValue(target?.headSha ?? 'none'),
+  };
+  return `<!-- keel-qa run=${values.run} tested=${values.tested} qa-sha=${values.qaSha} pr-head=${values.prHead} -->`;
+};
+
 const renderDetails = (summary: string, body: readonly string[]): readonly string[] => [
   `<details><summary>${summary}</summary>`,
   '',
@@ -1053,10 +1073,7 @@ const renderWithLimits = (params: {
     notes?.entries.map((entry) => [entry.testId, entry]),
   );
   const blocks: readonly (readonly string[])[] = [
-    [
-      `<!-- keel-qa run=${report.runId} tested=${testedSha} qa-sha=${qaSha ?? 'none'} pr-head=${target?.headSha ?? 'none'} -->`,
-      `## keel QA — ${describeVerdict(report)}`,
-    ],
+    [renderMarker({ report, testedSha, target }), `## keel QA — ${describeVerdict(report)}`],
     renderSummary({ report, target, localPaths }),
     renderAheadNotice({ testedSha, target, localPaths }),
     renderRunError(report, localPaths),

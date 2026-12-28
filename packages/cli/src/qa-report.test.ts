@@ -1580,3 +1580,21 @@ describe('renderQaReportMarkdown の文字数上限', () => {
     expect(render(report, null, TARGET)).toBe(render(report, null, TARGET));
   });
 });
+
+describe('renderQaReportMarkdown のマーカーの値', () => {
+  it.each([
+    { sha: 'a --> <b>\n# x', expected: 'a--bx' },
+    { sha: 'feat/x_1\r\n', expected: 'featx_1' },
+    { sha: ' >\n@', expected: 'invalid' },
+    { sha: SHA, expected: SHA },
+  ])('git.sha が $sha でも、1 行目は 1 行のままで形を変えない', ({ sha, expected }) => {
+    const [marker, heading] = render(newReport({ git: { sha, dirty: false } }), null, TARGET).split(
+      '\n',
+    );
+
+    expect(marker).toBe(
+      `<!-- keel-qa run=${RUN_ID} tested=${expected} qa-sha=${QA_SHA} pr-head=${HEAD_SHA} -->`,
+    );
+    expect(heading).toBe('## keel QA — ✅ 合格');
+  });
+});
