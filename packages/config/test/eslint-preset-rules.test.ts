@@ -47,6 +47,7 @@ const REPRESENTATIVE_PATHS = [
   'e2e/x.ts',
   'e2e/x.type.ts',
   'e2e/x.spec.ts',
+  'e2e/qa/x.qa.spec.ts',
   'e2e/fixtures.ts',
 ] as const;
 

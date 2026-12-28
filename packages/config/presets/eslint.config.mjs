@@ -6,6 +6,7 @@ const sourceExtensions = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
 const e2eFiles = [`e2e/**/*.${sourceExtensions}`];
 const e2eSpecFiles = [`e2e/**/*.spec.${sourceExtensions}`];
+const e2eQaSpecFiles = [`e2e/qa/**/*.qa.spec.${sourceExtensions}`];
 const e2eFixtureFiles = ['e2e/fixtures.{ts,tsx,mts,cts}'];
 
 const appFiles = [`apps/**/*.${sourceExtensions}`];
@@ -254,6 +255,14 @@ const e2eSpecGroup = {
   properties: e2eSpecProperties,
   syntax: e2eSpecSyntax,
   rules: Object.fromEntries(e2eSpecOnlyRules.map((ruleId) => [ruleId, 'error'])),
+};
+
+const e2eQaSpecOnlyRules = ['@keel/static-qa-test-title'];
+
+const e2eQaSpecGroup = {
+  name: 'e2e-qa-spec',
+  scope: 'all',
+  rules: Object.fromEntries(e2eQaSpecOnlyRules.map((ruleId) => [ruleId, 'error'])),
 };
 
 const appRestrictedProperties = [
@@ -634,6 +643,11 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       rules: Object.fromEntries(e2eSpecOnlyRules.map((ruleId) => [ruleId, 'off'])),
     },
     {
+      files: [`**/*.${sourceExtensions}`],
+      ignores: e2eQaSpecFiles,
+      rules: Object.fromEntries(e2eQaSpecOnlyRules.map((ruleId) => [ruleId, 'off'])),
+    },
+    {
       files: ['**/*.{tsx,jsx}'],
       languageOptions: {
         parserOptions: {
@@ -649,6 +663,10 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     newRestrictionConfigs({
       files: e2eSpecFiles,
       groups: [e2eGroup, playwrightImportGroup, e2eSpecGroup],
+    }),
+    newRestrictionConfigs({
+      files: e2eQaSpecFiles,
+      groups: [e2eGroup, playwrightImportGroup, e2eSpecGroup, e2eQaSpecGroup],
     }),
     newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
     newAppConfigs({ files: appFiles, groups: [] }),
