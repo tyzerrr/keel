@@ -9,13 +9,12 @@ import type {
   PgSelectBase,
   PgTable,
   PgTransaction,
-  PgTransactionConfig,
   PgUpdateBase,
   PgUpdateReturning,
 } from 'drizzle-orm/pg-core';
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import type { TenantId } from './auth-context.type.ts';
+import type { AuthContext, TenantId } from './auth-context.type.ts';
 import type {
   AbortedError,
   AlreadyExistsError,
@@ -104,13 +103,34 @@ export type KeelLockOptions = {
   readonly waitMode?: KeelLockWaitMode;
 };
 
-export type KeelTransactionConfig = Readonly<PgTransactionConfig>;
-
 export type ScopedRepoTransaction<
   TQueryResult extends ScopedQueryResultHKT,
   TFullSchema extends Record<string, unknown>,
   TSchema extends TablesRelationalConfig = ExtractTablesWithRelations<TFullSchema>,
 > = PgTransaction<TQueryResult, TFullSchema, TSchema>;
+
+export type KeelDatabase = {
+  readonly readOnlyTransaction: <TCtx extends AuthContext, TValue, TError>(
+    ctx: TCtx,
+    fn: (ctx: TCtx) => ResultAsync<TValue, TError>,
+  ) => ResultAsync<TValue, TError | AbortedError | UnavailableError | InternalError>;
+  readonly readWriteTransaction: <TCtx extends AuthContext, TValue, TError>(
+    ctx: TCtx,
+    fn: (ctx: TCtx) => ResultAsync<TValue, TError>,
+  ) => ResultAsync<TValue, TError | AbortedError | UnavailableError | InternalError>;
+};
+
+export type KeelDatabaseResolver<
+  TQueryResult extends ScopedQueryResultHKT,
+  TFullSchema extends Record<string, unknown> = Record<string, never>,
+  TSchema extends TablesRelationalConfig = ExtractTablesWithRelations<TFullSchema>,
+> = (ctx: AuthContext) => ScopedRepoDb<TQueryResult, TFullSchema, TSchema>;
+
+export type KeelDatabaseClient<
+  TQueryResult extends ScopedQueryResultHKT,
+  TFullSchema extends Record<string, unknown> = Record<string, never>,
+  TSchema extends TablesRelationalConfig = ExtractTablesWithRelations<TFullSchema>,
+> = KeelDatabaseResolver<TQueryResult, TFullSchema, TSchema> & KeelDatabase;
 
 export type ScopedRepo<TReadRow, TInsertValues, TInsertRow = TReadRow, TUpdateRow = TReadRow> = {
   readonly tenantId: TenantId;
@@ -144,23 +164,8 @@ export type ScopedRepo<TReadRow, TInsertValues, TInsertRow = TReadRow, TUpdateRo
     id: RecordId,
     expectedVersion: RecordVersion,
   ) => ResultAsync<TUpdateRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
-};
-
-export type TransactionalScopedRepo<
-  TReadRow,
-  TInsertValues,
-  TInsertRow = TReadRow,
-  TUpdateRow = TReadRow,
-> = ScopedRepo<TReadRow, TInsertValues, TInsertRow, TUpdateRow> & {
   readonly lockById: (
     id: RecordId,
     options?: KeelLockOptions,
   ) => ResultAsync<TReadRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
 };
-
-export type ScopedTxRepo<
-  TReadRow,
-  TInsertValues,
-  TInsertRow = TReadRow,
-  TUpdateRow = TReadRow,
-> = TransactionalScopedRepo<TReadRow, TInsertValues, TInsertRow, TUpdateRow>;
