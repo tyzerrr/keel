@@ -1106,7 +1106,7 @@ describe('renderQaReportMarkdown の一覧', () => {
   });
 });
 
-const newHostileReport = (text: string): QaRunReport =>
+const newHostileReport = (text: string, evidence: string): QaRunReport =>
   newReport({
     category: 'guard_violation',
     exitCode: 6,
@@ -1115,15 +1115,15 @@ const newHostileReport = (text: string): QaRunReport =>
     git: { sha: text, dirty: false },
     guard: { ok: false, protectedDiff: [text] },
     cases: [
-      { ...FAILED_CASE, testId: text, featureId: text, oracle: text, expectation: text },
+      { ...FAILED_CASE, testId: text, featureId: text, oracle: evidence, expectation: text },
       { ...FAILED_CASE, testId: text, expectation: null, pending: ['A3'] },
     ],
     failures: [
       newFailure({
         testId: text,
-        oracle: text,
+        oracle: evidence,
         message: text,
-        artifacts: { trace: text, screenshots: [text] },
+        artifacts: { trace: evidence, screenshots: [text, 'a`<details>b'] },
         reproduce: text,
       }),
     ],
@@ -1149,9 +1149,13 @@ const newHostileReport = (text: string): QaRunReport =>
     },
   });
 
-const renderHostile = (text: string, localPaths: QaLocalPaths = LOCAL_PATHS): string =>
+const renderHostile = (
+  text: string,
+  localPaths: QaLocalPaths = LOCAL_PATHS,
+  evidence: string = text,
+): string =>
   render(
-    newHostileReport(text),
+    newHostileReport(text, evidence),
     newNotes({
       preface: text,
       entries: [{ testId: text, verdict: 'BUG', body: text }],
@@ -1269,6 +1273,33 @@ describe('renderQaReportMarkdown の 1 行の文字', () => {
 
     expect(unescaped).toContain('a-b.ts');
     expect(unescaped).not.toContain('/home/tester');
+  });
+});
+
+describe('renderQaReportMarkdown のコードスパン', () => {
+  const renderEvidence = (oracle: string, trace: string, screenshots: readonly string[]): string =>
+    render(
+      newReport({
+        cases: [{ ...FAILED_CASE, oracle }],
+        failures: [newFailure({ oracle, artifacts: { trace, screenshots } })],
+      }),
+    );
+
+  it('空文字は、後ろのコードスパンを巻き込まないように、（空）と書く', () => {
+    const markdown = renderEvidence('', '', ['a`<details>`b', '']);
+
+    expect(markdown).toContain('\n- oracle: （空）\n');
+    expect(markdown).toContain(
+      '\n- 証跡: trace （空） / screenshot `` a`<details>`b `` / screenshot （空）\n',
+    );
+    expect(markdown).toContain('\n| QA\\-clients\\.list\\-R03 | ❌ | （空） | ');
+  });
+
+  it.each([' ', '\n', ' \r\n '])('空白だけの %j は、空白 1 つのコードスパンにする', (text) => {
+    const markdown = renderEvidence(text, text, []);
+
+    expect(markdown).toContain('\n- oracle: ` `\n');
+    expect(markdown).toContain('\n- 証跡: trace ` `\n');
   });
 });
 
@@ -1641,54 +1672,67 @@ describe('renderQaReportMarkdown のすべての欄に敵対的な値を入れ�
     ...LOCAL_PATHS,
     homes: [...LOCAL_PATHS.homes, '/srv/user@corp.example.com'],
   });
+  const EVIDENCES = [
+    { label: '敵対的な値', evidence: HOSTILE },
+    { label: '空文字', evidence: '' },
+  ];
 
-  it('ローカルパスを残さず、最後の節まで出力する', () => {
-    const markdown = renderHostile(HOSTILE, HOSTILE_PATHS);
+  it.each(EVIDENCES)(
+    'ローカルパスを残さず、最後の節まで出力する（証跡と oracle が $label）',
+    ({ evidence }) => {
+      const markdown = renderHostile(HOSTILE, HOSTILE_PATHS, evidence);
 
-    expect(markdown).not.toContain('/home/tester');
-    expect(markdown).not.toContain('/srv');
-    expect(markdown.match(/^#{2,3} .*$/gm)).toEqual([
-      '## keel QA — 🚫 ガード違反',
-      '### 実施内容（カテゴリ別件数）',
-      '### 権限マトリクスの網羅',
-      '### 失敗（1 件）',
-      '### 人間承認待ち（`＠pending`）',
-      '### タイトル規約違反（1 件）',
-      '### QA Agent 所見',
-      '### 再現',
-    ]);
-  });
+      expect(markdown).not.toContain('/home/tester');
+      expect(markdown).not.toContain('/srv');
+      expect(markdown.match(/^#{2,3} .*$/gm)).toEqual([
+        '## keel QA — 🚫 ガード違反',
+        '### 実施内容（カテゴリ別件数）',
+        '### 権限マトリクスの網羅',
+        '### 失敗（1 件）',
+        '### 人間承認待ち（`＠pending`）',
+        '### タイトル規約違反（1 件）',
+        '### QA Agent 所見',
+        '### 再現',
+      ]);
+    },
+  );
 
-  it('CLI が書いた折りたたみとマーカーのほかに、HTML をコードの外へ出さない', () => {
-    const markdown = renderHostile(HOSTILE, HOSTILE_PATHS);
+  it.each(EVIDENCES)(
+    'CLI が書いた折りたたみとマーカーのほかに、HTML をコードの外へ出さない（証跡と oracle が $label）',
+    ({ evidence }) => {
+      const markdown = renderHostile(HOSTILE, HOSTILE_PATHS, evidence);
 
-    const withoutCode = markdown.replace(
-      /^(`{3,})text\n[\s\S]*?\n\1$|(?<![\\`])(`+)(?!`).*?(?<!`)\2(?!`)/gm,
-      '',
-    );
+      const withoutCode = markdown.replace(
+        /^(`{3,})text\n[\s\S]*?\n\1$|(?<![\\`])(`+)(?!`).*?(?<!`)\2(?!`)/gm,
+        '',
+      );
 
-    expect(withoutCode.match(/(?<!\\)<[^\s>]+/g)).toEqual([
-      '<!--',
-      ...['未実施の申告', 'エラーメッセージ', '全テストケース', 'フェーズ'].flatMap(() => [
-        '<details',
-        '<summary',
-        '</summary',
-        '</details',
-      ]),
-    ]);
-  });
+      expect(withoutCode.match(/(?<!\\)<[^\s>]+/g)).toEqual([
+        '<!--',
+        ...['未実施の申告', 'エラーメッセージ', '全テストケース', 'フェーズ'].flatMap(() => [
+          '<details',
+          '<summary',
+          '</summary',
+          '</details',
+        ]),
+      ]);
+    },
+  );
 
-  it('どの表も、すべての行の列数が見出しの行と一致する', () => {
-    const markdown = renderHostile(HOSTILE, HOSTILE_PATHS);
+  it.each(EVIDENCES)(
+    'どの表も、すべての行の列数が見出しの行と一致する（証跡と oracle が $label）',
+    ({ evidence }) => {
+      const markdown = renderHostile(HOSTILE, HOSTILE_PATHS, evidence);
 
-    const tables = markdown
-      .split('\n\n')
-      .filter((block) => block.startsWith('| '))
-      .map((block) => block.split('\n').map((line) => line.split(/(?<!\\)\|/).length - 2));
+      const tables = markdown
+        .split('\n\n')
+        .filter((block) => block.startsWith('| '))
+        .map((block) => block.split('\n').map((line) => line.split(/(?<!\\)\|/).length - 2));
 
-    expect(tables.map((columns) => columns.length)).toEqual([12, 4, 3, 3, 4, 3, 4, 3]);
-    expect(tables.map((columns) => [...new Set(columns)])).toEqual(
-      [2, 11, 5, 5, 2, 4, 5, 3].map((count) => [count]),
-    );
-  });
+      expect(tables.map((columns) => columns.length)).toEqual([12, 4, 3, 3, 4, 3, 4, 3]);
+      expect(tables.map((columns) => [...new Set(columns)])).toEqual(
+        [2, 11, 5, 5, 2, 4, 5, 3].map((count) => [count]),
+      );
+    },
+  );
 });

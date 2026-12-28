@@ -111,6 +111,8 @@ const COMMA = inline`, `;
 
 const SLASH = inline` / `;
 
+const EMPTY_CODE = inline`（空）`;
+
 const STATUS_MARKS = {
   passed: inline`✅`,
   failed: inline`❌`,
@@ -367,6 +369,9 @@ const longestBacktickRun = (text: string): number =>
 
 const renderCodeSpan = (text: string, localPaths: QaLocalPaths): QaMarkdownInline => {
   const line = joinLines(redactLocalPaths(text, localPaths));
+  if (line.length === 0) {
+    return EMPTY_CODE;
+  }
   const longest = longestBacktickRun(line);
   const delimiter = '`'.repeat(longest + 1);
   const padding = longest === 0 ? '' : ' ';
