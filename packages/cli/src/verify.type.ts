@@ -17,6 +17,21 @@ export const SkipReasonSchema = z.string().min(1).brand<'SkipReason'>();
 
 export type SkipReason = z.infer<typeof SkipReasonSchema>;
 
+export const OpenApiFailureKindSchema = z.enum([
+  'openapi_script_missing',
+  'openapi_command_failed',
+  'openapi_invalid_json',
+  'openapi_invalid_document',
+  'openapi_featuremap_missing',
+  'openapi_featuremap_invalid',
+  'openapi_featuremap_mismatch',
+  'openapi_file_missing',
+  'openapi_file_unreadable',
+  'openapi_file_drifted',
+]);
+
+export type OpenApiFailureKind = z.infer<typeof OpenApiFailureKindSchema>;
+
 const SuccessExitCodeSchema = z.literal(0).brand<'ExitCode'>();
 
 const FailureExitCodeSchema = z.number().int().positive().brand<'ExitCode'>();
@@ -52,6 +67,7 @@ export const VerifyCheckResultSchema = z
       .object({
         status: z.literal('failed'),
         ok: z.literal(false),
+        failureKind: OpenApiFailureKindSchema.optional(),
         exitCode: FailureExitCodeSchema,
         ...verifyCheckBaseFields,
       })
@@ -192,13 +208,30 @@ export const OpenApiEndpointSchema = z
 
 export type OpenApiEndpoint = z.infer<typeof OpenApiEndpointSchema>;
 
-export const OpenApiCheckOutputSchema = z
+const OpenApiOperationSchema = z.record(z.string(), z.unknown()).readonly();
+
+export const OpenApiPathItemSchema = z
   .object({
-    endpoints: z.array(OpenApiEndpointSchema).readonly(),
+    get: OpenApiOperationSchema.optional(),
+    post: OpenApiOperationSchema.optional(),
+    put: OpenApiOperationSchema.optional(),
+    patch: OpenApiOperationSchema.optional(),
+    delete: OpenApiOperationSchema.optional(),
+    options: OpenApiOperationSchema.optional(),
+    head: OpenApiOperationSchema.optional(),
+    trace: OpenApiOperationSchema.optional(),
   })
   .readonly();
 
-export type OpenApiCheckOutput = z.infer<typeof OpenApiCheckOutputSchema>;
+export type OpenApiPathItem = z.infer<typeof OpenApiPathItemSchema>;
+
+export const OpenApiDocumentSchema = z
+  .object({
+    paths: z.record(z.string().min(1), OpenApiPathItemSchema).readonly(),
+  })
+  .readonly();
+
+export type OpenApiDocument = z.infer<typeof OpenApiDocumentSchema>;
 
 export type VerifyDeps = {
   readonly exec?: ExecRunner;

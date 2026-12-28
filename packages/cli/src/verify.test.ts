@@ -98,7 +98,19 @@ const EMPTY_FEATURE_MAP_JSON = JSON.stringify({
   diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
 });
 
-const EMPTY_OPENAPI_STDOUT = `${JSON.stringify({ ok: true, count: 0, endpoints: [] })}\n`;
+const newOpenApiDocJson = (
+  endpoints: readonly { readonly method: string; readonly path: string }[],
+): string => {
+  const paths: Record<string, Record<string, { readonly responses: Record<string, unknown> }>> = {};
+  for (const endpoint of endpoints) {
+    const existing = paths[endpoint.path] ?? {};
+    existing[endpoint.method.toLowerCase()] = { responses: { '200': { description: 'ok' } } };
+    paths[endpoint.path] = existing;
+  }
+  return `${JSON.stringify({ openapi: '3.0.0', info: { title: 'api', version: '0.1.0' }, paths }, null, 2)}\n`;
+};
+
+const EMPTY_OPENAPI_STDOUT = newOpenApiDocJson([]);
 
 const byteLength = (text: string): number => Buffer.byteLength(text, 'utf8');
 
@@ -172,11 +184,12 @@ describe('VerifyReportSchema / VerifyCheckResultSchema', () => {
 });
 
 describe('runVerify', () => {
-  it('ルート scripts と apps/api の openapi:check が定義されている場合はそれらを実行し lint チェックに lint: 接頭辞を付ける', async () => {
+  it('ルート scripts と apps/api の openapi:print が定義されている場合はそれらを実行し lint チェックに lint: 接頭辞を付ける', async () => {
     const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
-    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:print': 'tsx print.ts' } }));
     writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    writeFileSync(join(cwd, 'openapi.json'), EMPTY_OPENAPI_STDOUT);
     const { calls, exec } = newScriptedExec({
       openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
     });
@@ -219,13 +232,13 @@ describe('runVerify', () => {
     expect(calls[0]?.args).toEqual(['run', 'typecheck']);
     expect(calls[6]?.args).toEqual(['run', 'test']);
     expect(calls[7]?.command).toBe('pnpm');
-    expect(calls[7]?.args).toEqual(['--dir', 'apps/api', 'run', 'openapi:check']);
+    expect(calls[7]?.args).toEqual(['--silent', '--dir', 'apps/api', 'run', 'openapi:print']);
   });
 
   it('子プロセスの引数に cwd の絶対パスを含めない', async () => {
     const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
-    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:print': 'tsx print.ts' } }));
     const { calls, exec } = newRecordingExec();
 
     await runVerify({ cwd }, { exec });
@@ -237,7 +250,7 @@ describe('runVerify', () => {
   it('レポートに実行環境依存の cwd 絶対パスを含めない', async () => {
     const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
-    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:print': 'tsx print.ts' } }));
     const { exec } = newRecordingExec();
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
@@ -379,7 +392,7 @@ describe('runVerify', () => {
     });
   });
 
-  it('apps/api の package.json に openapi:check が無い場合は openapi チェックを失敗として記録する', async () => {
+  it('apps/api の package.json に openapi:print が無い場合は openapi チェックを失敗として記録する', async () => {
     const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
     writeApiPackageJson(cwd, JSON.stringify({ scripts: { build: 'tsc' } }));
@@ -391,6 +404,7 @@ describe('runVerify', () => {
     expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({
       ok: false,
       exitCode: 2,
+      failureKind: 'openapi_script_missing',
     });
     expect(calls.map((c) => c.name)).not.toContain('openapi');
   });
@@ -499,7 +513,7 @@ describe('runVerify', () => {
 
   it('openapi チェックの出力も切り詰める', async () => {
     const cwd = createVerifyReadyProject();
-    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:print': 'tsx print.ts' } }));
     const { exec } = newScriptedExec({
       openapi: { ok: false, stdout: 'o'.repeat(9_000), stderr: 'e'.repeat(9_000) },
     });
@@ -549,7 +563,7 @@ describe('runVerify', () => {
 
   it('apps/api があるのに featuremap.json が無い場合は featuremap と openapi の両方が fail-closed で失敗する', async () => {
     const cwd = createVerifyReadyProject();
-    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:print': 'tsx print.ts' } }));
     const { calls, exec } = newScriptedExec({
       openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
     });
@@ -561,7 +575,12 @@ describe('runVerify', () => {
     expect(report.ok).toBe(false);
     expect(featuremapCheck).toMatchObject({ status: 'failed', ok: false, exitCode: 2 });
     expect(featuremapCheck?.stderr).toContain('keel featuremap --out featuremap.json');
-    expect(openApiCheck).toMatchObject({ status: 'failed', ok: false, exitCode: 2 });
+    expect(openApiCheck).toMatchObject({
+      status: 'failed',
+      ok: false,
+      exitCode: 2,
+      failureKind: 'openapi_featuremap_missing',
+    });
     expect(openApiCheck?.stderr).toContain('keel featuremap --out featuremap.json');
     expect(calls.map((c) => c.name)).not.toContain('featuremap');
   });
@@ -833,11 +852,12 @@ const createPeerProject = (): { readonly cwd: string; readonly runtimeDir: strin
     cwd,
     JSON.stringify({
       name: 'api',
-      scripts: { 'openapi:check': 'tsx check.ts' },
+      scripts: { 'openapi:print': 'tsx print.ts' },
       dependencies: { '@keel/runtime': '0.1.0' },
     }),
   );
   writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+  writeFileSync(join(cwd, 'openapi.json'), EMPTY_OPENAPI_STDOUT);
   const runtimeDir = join(cwd, 'packages', 'runtime');
   writeJson(join(runtimeDir, 'package.json'), {
     name: '@keel/runtime',
@@ -854,9 +874,10 @@ describe('runVerify peer-versions チェック', () => {
     const cwd = createVerifyReadyProject();
     writeApiPackageJson(
       cwd,
-      JSON.stringify({ name: 'api', scripts: { 'openapi:check': 'tsx check.ts' } }),
+      JSON.stringify({ name: 'api', scripts: { 'openapi:print': 'tsx print.ts' } }),
     );
     writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    writeFileSync(join(cwd, 'openapi.json'), EMPTY_OPENAPI_STDOUT);
     const { exec } = newScriptedExec({
       openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
     });
@@ -879,11 +900,12 @@ describe('runVerify peer-versions チェック', () => {
       cwd,
       JSON.stringify({
         name: 'api',
-        scripts: { 'openapi:check': 'tsx check.ts' },
+        scripts: { 'openapi:print': 'tsx print.ts' },
         dependencies: { '@keel/runtime': '^0.1.0' },
       }),
     );
     writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    writeFileSync(join(cwd, 'openapi.json'), EMPTY_OPENAPI_STDOUT);
     const { exec } = newScriptedExec({
       openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
     });
@@ -903,11 +925,12 @@ describe('runVerify peer-versions チェック', () => {
       writeApiPackageJson(
         cwd,
         JSON.stringify({
-          scripts: { 'openapi:check': 'tsx check.ts' },
+          scripts: { 'openapi:print': 'tsx print.ts' },
           [field]: { '@keel/runtime': '^0.1.0' },
         }),
       );
       writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+      writeFileSync(join(cwd, 'openapi.json'), EMPTY_OPENAPI_STDOUT);
       const { exec } = newScriptedExec({
         openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
       });
@@ -926,11 +949,12 @@ describe('runVerify peer-versions チェック', () => {
     writeApiPackageJson(
       cwd,
       JSON.stringify({
-        scripts: { 'openapi:check': 'tsx check.ts' },
+        scripts: { 'openapi:print': 'tsx print.ts' },
         dependencies: { '@keel/runtime': 1 },
       }),
     );
     writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    writeFileSync(join(cwd, 'openapi.json'), EMPTY_OPENAPI_STDOUT);
     const { exec } = newScriptedExec({
       openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
     });
@@ -1001,11 +1025,12 @@ describe('runVerify peer-versions チェック', () => {
       cwd,
       JSON.stringify({
         name: 'api',
-        scripts: { 'openapi:check': 'tsx check.ts' },
+        scripts: { 'openapi:print': 'tsx print.ts' },
         dependencies: { '@keel/runtime': '^0.1.0' },
       }),
     );
     writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    writeFileSync(join(cwd, 'openapi.json'), EMPTY_OPENAPI_STDOUT);
     writeJson(join(cwd, 'node_modules', '@keel', 'runtime', 'package.json'), {
       name: '@keel/runtime',
       version: '0.1.0',
@@ -1093,23 +1118,23 @@ const FEATURE_APIS = [
 
 const createOpenApiSyncProject = (
   apis: readonly { readonly method: string; readonly path: string }[],
+  openApiFile?: string | null,
 ): string => {
   const cwd = createVerifyReadyProject();
-  writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
+  writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:print': 'tsx print.ts' } }));
   writeFileSync(join(cwd, 'featuremap.json'), newFeatureMapJson(apis));
+  if (openApiFile !== null) {
+    writeFileSync(join(cwd, 'openapi.json'), openApiFile ?? newOpenApiDocJson(apis));
+  }
   return cwd;
 };
 
-const newOpenApiStdout = (
-  endpoints: readonly { readonly method: string; readonly path: string }[],
-): string =>
-  `> api@0.0.0 openapi:check\n> tsx check.ts\n\n${JSON.stringify({ ok: true, count: endpoints.length, endpoints })}\n`;
-
-describe('runVerify openapi と featuremap の突合', () => {
-  it('featuremap.json が無い場合は openapi:check が成功しても fail-closed で失敗し生成コマンドを案内する', async () => {
+describe('runVerify openapi と featuremap・openapi.json の突合', () => {
+  it('featuremap.json が無い場合は openapi:print が成功しても fail-closed で失敗し生成コマンドを案内する', async () => {
     const cwd = createVerifyReadyProject();
-    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:check': 'tsx check.ts' } }));
-    const { exec } = newScriptedExec({ openapi: { ok: true, stdout: 'not json', stderr: '' } });
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:print': 'tsx print.ts' } }));
+    const stdout = newOpenApiDocJson(FEATURE_APIS);
+    const { exec } = newScriptedExec({ openapi: { ok: true, stdout, stderr: '' } });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
     const check = report.checks.find((c) => c.name === 'openapi');
@@ -1119,21 +1144,19 @@ describe('runVerify openapi と featuremap の突合', () => {
       status: 'failed',
       ok: false,
       exitCode: 2,
+      failureKind: 'openapi_featuremap_missing',
     });
     expect(check?.stderr).toContain('keel featuremap --out featuremap.json');
   });
 
-  it('エンドポイント集合が一致する場合は成功する', async () => {
-    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+  it('エンドポイント集合と openapi.json が一致する場合は成功する', async () => {
+    const stdout = newOpenApiDocJson([
+      { method: 'post', path: '/api/invoices' },
+      { method: 'get', path: '/api/invoices' },
+    ]);
+    const cwd = createOpenApiSyncProject(FEATURE_APIS, stdout);
     const { exec } = newScriptedExec({
-      openapi: {
-        ok: true,
-        stdout: newOpenApiStdout([
-          { method: 'post', path: '/api/invoices' },
-          { method: 'get', path: '/api/invoices' },
-        ]),
-        stderr: '',
-      },
+      openapi: { ok: true, stdout, stderr: '' },
     });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
@@ -1142,61 +1165,57 @@ describe('runVerify openapi と featuremap の突合', () => {
     expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({ status: 'passed' });
   });
 
-  it('複数行に整形された JSON 出力も解釈できる', async () => {
-    const cwd = createOpenApiSyncProject(FEATURE_APIS);
-    const body = JSON.stringify({ ok: true, count: 2, endpoints: FEATURE_APIS }, null, 2);
-    const { exec } = newScriptedExec({
-      openapi: { ok: true, stdout: `> api openapi:check\n${body}\n`, stderr: '' },
-    });
-
-    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
-
-    expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({ status: 'passed' });
-  });
-
   it('featuremap にあって OpenAPI に無いエンドポイントを列挙して失敗する', async () => {
-    const cwd = createOpenApiSyncProject([
-      ...FEATURE_APIS,
-      { method: 'DELETE', path: '/api/invoices/{id}' },
-    ]);
+    const stdout = newOpenApiDocJson(FEATURE_APIS);
+    const cwd = createOpenApiSyncProject(
+      [...FEATURE_APIS, { method: 'DELETE', path: '/api/invoices/{id}' }],
+      stdout,
+    );
     const { exec } = newScriptedExec({
-      openapi: { ok: true, stdout: newOpenApiStdout(FEATURE_APIS), stderr: '' },
+      openapi: { ok: true, stdout, stderr: '' },
     });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
     const check = report.checks.find((c) => c.name === 'openapi');
 
     expect(report.ok).toBe(false);
-    expect(check).toMatchObject({ ok: false, exitCode: 1 });
+    expect(check).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      failureKind: 'openapi_featuremap_mismatch',
+    });
     expect(check?.stderr).toContain('- OpenAPI に未登録: DELETE /api/invoices/{id}');
     expect(check?.stderr).not.toContain('featuremap.json に未登録');
   });
 
   it('OpenAPI にだけあるエンドポイントをソート順に列挙して失敗する', async () => {
-    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+    const stdout = newOpenApiDocJson([
+      ...FEATURE_APIS,
+      { method: 'PATCH', path: '/api/users' },
+      { method: 'GET', path: '/api/users' },
+    ]);
+    const cwd = createOpenApiSyncProject(FEATURE_APIS, stdout);
     const { exec } = newScriptedExec({
-      openapi: {
-        ok: true,
-        stdout: newOpenApiStdout([
-          ...FEATURE_APIS,
-          { method: 'PATCH', path: '/api/users' },
-          { method: 'GET', path: '/api/users' },
-        ]),
-        stderr: '',
-      },
+      openapi: { ok: true, stdout, stderr: '' },
     });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
-    const stderr = report.checks.find((c) => c.name === 'openapi')?.stderr ?? '';
+    const check = report.checks.find((c) => c.name === 'openapi');
+    const stderr = check?.stderr ?? '';
 
     expect(report.ok).toBe(false);
+    expect(check).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      failureKind: 'openapi_featuremap_mismatch',
+    });
     expect(stderr.split('\n').slice(1)).toEqual([
       '- featuremap.json に未登録: GET /api/users',
       '- featuremap.json に未登録: PATCH /api/users',
     ]);
   });
 
-  it('openapi:check の stdout に JSON が無い場合は出力形式を案内して失敗する', async () => {
+  it('openapi:print の stdout が JSON でない場合は openapi_invalid_json で失敗する', async () => {
     const cwd = createOpenApiSyncProject(FEATURE_APIS);
     const { exec } = newScriptedExec({
       openapi: { ok: true, stdout: 'OpenAPI OK\n', stderr: '' },
@@ -1206,22 +1225,65 @@ describe('runVerify openapi と featuremap の突合', () => {
     const check = report.checks.find((c) => c.name === 'openapi');
 
     expect(report.ok).toBe(false);
-    expect(check).toMatchObject({ ok: false, exitCode: 2 });
-    expect(check?.stderr).toContain('"endpoints"');
+    expect(check).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      failureKind: 'openapi_invalid_json',
+    });
+    expect(check?.stderr).toContain('JSON');
+  });
+
+  it('openapi.json が未生成の場合は openapi_file_missing で失敗し生成コマンドを案内する', async () => {
+    const stdout = newOpenApiDocJson(FEATURE_APIS);
+    const cwd = createOpenApiSyncProject(FEATURE_APIS, null);
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout, stderr: '' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'openapi');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      failureKind: 'openapi_file_missing',
+    });
+    expect(check?.stderr).toContain(
+      'pnpm --silent --dir apps/api run openapi:print > openapi.json',
+    );
+  });
+
+  it('openapi.json がずれている場合は openapi_file_drifted で失敗し生成コマンドを案内する', async () => {
+    const stdout = newOpenApiDocJson(FEATURE_APIS);
+    const cwd = createOpenApiSyncProject(FEATURE_APIS, `${stdout}\n`);
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout, stderr: '' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'openapi');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      failureKind: 'openapi_file_drifted',
+    });
+    expect(check?.stderr).toContain(
+      'pnpm --silent --dir apps/api run openapi:print > openapi.json',
+    );
   });
 
   it('/__qa/ 配下と /doc は突合対象から外す', async () => {
-    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+    const stdout = newOpenApiDocJson([
+      ...FEATURE_APIS,
+      { method: 'POST', path: '/__qa/reset' },
+      { method: 'GET', path: '/doc' },
+    ]);
+    const cwd = createOpenApiSyncProject(FEATURE_APIS, stdout);
     const { exec } = newScriptedExec({
-      openapi: {
-        ok: true,
-        stdout: newOpenApiStdout([
-          ...FEATURE_APIS,
-          { method: 'POST', path: '/__qa/reset' },
-          { method: 'GET', path: '/doc' },
-        ]),
-        stderr: '',
-      },
+      openapi: { ok: true, stdout, stderr: '' },
     });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
@@ -1230,7 +1292,7 @@ describe('runVerify openapi と featuremap の突合', () => {
     expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({ status: 'passed' });
   });
 
-  it('openapi:check 自体が失敗した場合は突合せずそのまま失敗を返す', async () => {
+  it('openapi:print 自体が失敗した場合は突合せず openapi_command_failed を返す', async () => {
     const cwd = createOpenApiSyncProject(FEATURE_APIS);
     const { exec } = newScriptedExec({
       openapi: { ok: false, stdout: '', stderr: 'spec error' },
@@ -1241,21 +1303,27 @@ describe('runVerify openapi と featuremap の突合', () => {
     expect(report.checks.find((c) => c.name === 'openapi')).toMatchObject({
       ok: false,
       exitCode: 1,
+      failureKind: 'openapi_command_failed',
       stderr: 'spec error',
     });
   });
 
-  it('featuremap.json のスキーマが不正な場合は失敗する', async () => {
-    const cwd = createOpenApiSyncProject(FEATURE_APIS);
+  it('featuremap.json のスキーマが不正な場合は openapi_featuremap_invalid で失敗する', async () => {
+    const stdout = newOpenApiDocJson(FEATURE_APIS);
+    const cwd = createOpenApiSyncProject(FEATURE_APIS, stdout);
     writeFileSync(join(cwd, 'featuremap.json'), '{}');
     const { exec } = newScriptedExec({
-      openapi: { ok: true, stdout: newOpenApiStdout(FEATURE_APIS), stderr: '' },
+      openapi: { ok: true, stdout, stderr: '' },
     });
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
     const check = report.checks.find((c) => c.name === 'openapi');
 
-    expect(check).toMatchObject({ ok: false, exitCode: 2 });
+    expect(check).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      failureKind: 'openapi_featuremap_invalid',
+    });
     expect(check?.stderr).toContain('featuremap.json');
   });
 
