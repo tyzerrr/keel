@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { KEEL_TX } from './tx-handle.type.ts';
 
 export const TenantIdSchema = z.string().min(1, 'テナント ID が不正です').brand<'TenantId'>();
 
@@ -8,8 +9,12 @@ export const UserIdSchema = z.string().min(1, 'ユーザー ID が不正です')
 
 export type UserId = z.infer<typeof UserIdSchema>;
 
-export interface AuthContext<TRole extends string = string> {
+export type AuthClaims<TRole extends string = string> = {
   readonly tenantId: TenantId;
   readonly userId: UserId;
   readonly role: TRole;
-}
+};
+
+export type AuthContext<TRole extends string = string> = AuthClaims<TRole> & {
+  readonly [KEEL_TX]?: never;
+};
