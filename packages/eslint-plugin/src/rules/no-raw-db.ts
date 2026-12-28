@@ -1,5 +1,6 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readImportedName, readModuleExportName } from '../ast.ts';
+import { isAllowedFile, newSafeAllowPattern } from '../allow-pattern.ts';
+import { readImportedName, readModuleExportName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { isDbClientSource, isDbHandle, isDbHandleOrigin, isDrizzleSource } from '../db-handle.ts';
 import { unwrapExpression } from '../expression.ts';
@@ -151,16 +152,7 @@ const isRawDbDynamicSource = (
   return isRawDbDynamicPrefix(prefix) || DB_CLIENT_DYNAMIC_SUFFIX_PATTERN.test(suffix);
 };
 
-const ALLOW_SEGMENT = '[A-Za-z0-9_-][A-Za-z0-9_.-]*';
-
-const SAFE_ALLOW_PATTERN = `^(?:${ALLOW_SEGMENT}/)+(?:${ALLOW_SEGMENT}\\.[cm]?[jt]sx?|db/)$`;
-
-const matchesAllowPattern = (normalizedFilename: string, pattern: string): boolean => {
-  if (pattern.endsWith('/')) {
-    return normalizedFilename.startsWith(pattern) || normalizedFilename.includes(`/${pattern}`);
-  }
-  return normalizedFilename === pattern || normalizedFilename.endsWith(`/${pattern}`);
-};
+const ALLOW_PATTERN = newSafeAllowPattern(['db']);
 
 const isRuntimeNamespaceVariable = (variable: TSESLint.Scope.Variable): boolean =>
   variable.defs.some(
@@ -188,7 +180,7 @@ export const noRawDbRule = createRule<
         properties: {
           allow: {
             type: 'array',
-            items: { type: 'string', pattern: SAFE_ALLOW_PATTERN },
+            items: { type: 'string', pattern: ALLOW_PATTERN },
           },
         },
         additionalProperties: false,
@@ -204,9 +196,7 @@ export const noRawDbRule = createRule<
     },
   },
   create(context, [options]) {
-    const normalizedFilename = normalizeFilename(context.filename);
-    const allowList = options.allow ?? [];
-    if (allowList.some((pattern) => matchesAllowPattern(normalizedFilename, pattern))) {
+    if (isAllowedFile(context.filename, options.allow)) {
       return {};
     }
 
