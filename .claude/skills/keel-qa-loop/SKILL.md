@@ -60,6 +60,7 @@ description: >-
     - **比べない行**: `Call log` とそれ以降の行のうち、上の「待っていた要素を表す行」以外（`2 × waiting for element to be visible, enabled and stable` のように再試行の回数を表す行を含む）、コードの抜粋、スタックトレース。
     - ステータス・エラーコード・メソッド・ルート・画面の文言のどれかが違えば、「別の失敗」である。
     - **どちらかの実行で、`.keel/qa-runs/<runId>/playwright-test.log` が無い、またはそのテストが見つからない場合**は、「別の失敗」として扱う（L7 で判定し直すことになり、試行は消費しない）。
+    - **どちらかの実行で、エラーが `Test timeout of ...ms exceeded.` の 1 件だけで、待っていた要素を表す行が無い場合**も、「別の失敗」として扱う（要素は有るが操作できないまま時間切れになると、止まった要素がログに出ない）。
   - **`fingerprint` との関係**:
     - `fingerprint` は、上の 1・2 と、1 件目のエラーの 1 行目だけから作られる。「同じ失敗」かどうかを決めるものではなく、手がかりである。
     - `fingerprint` が同じでも、`Locator`・`Expected`・`Received`・検出内容の行・待っていた要素を表す行・2 件目以降のエラーが違えば「別の失敗」である（テスト全体の時間切れでは、待っていた要素が違っても、`fingerprint` は同じになる）。
@@ -80,7 +81,7 @@ description: >-
 |---|---|---|---|
 | オーケストレーター | ブランチ準備、ワーカー起動、事実確認、push、PR 作成、コメント投稿と確認、状態管理、最終報告 | すべて | ブランチと PR のみ。テストもアプリのコードも自分では書かない |
 | QA ワーカー（L1） | `keel-qa` に従って独立ブラインド QA スイートを執筆・凍結・検証実行する | `keel-qa` `SKILL.md` §2 の範囲 | `e2e/qa/**` だけ（および `.keel/qa-notes.md`） |
-| 再判定 QA ワーカー（L7） | スイートを変えずに残存失敗や未申告の `coverage.untested` を判定し notes を書き直す | `keel-qa` `SKILL.md` §2 の範囲と指定 `runId` の実行証跡 | `.keel/qa-notes.md` のみ（追跡ファイル変更・`keel qa run` 実行不可） |
+| 再判定 QA ワーカー（L7） | スイートを変えずに残存失敗や未申告の `coverage.untested` を判定し notes を書き直す | `keel-qa` `SKILL.md` §2 の範囲と、指定された実行（判定対象の実行と、比較の基準にする実行）の証跡 | `.keel/qa-notes.md` のみ（追跡ファイル変更・`keel qa run` 実行不可） |
 | 修正ワーカー（L5） | QA が見つけた `BUG` をアプリ側で修正し、単体・結合テストを追加する | 実装・テスト・QA コメント・実行証跡 | `e2e/**`・保護対象設定・`apps/api/src/__qa/**`（`*.test.ts` を除く）以外のアプリコード |
 | 裁定 QA ワーカー（L5） | 修正ワーカーの `DISPUTE` を仕様・B2B 既定・Assumptions だけを根拠に裁定する | `keel-qa` `SKILL.md` §2 の範囲と異議が引用した仕様／oracle 原文 | 認容時に限り該当テスト（`e2e/qa/**`）のみ（および `.keel/qa-notes.md`） |
 | 人間 | 仕様の空白・`@pending:A<n>` の承認・`ESCALATE`・行き詰まりの判断、マージの指示 | — | — |
@@ -249,7 +250,7 @@ L0 準備 → L1 QA ラウンド → L2 公開の確認 → L3 分岐
 
 QA スイート（`QA_SHA`）を変えずに判定だけを行う。書き直す前の `.keel/qa-notes.md` をリポジトリ外に控え、`loop-templates.md` §3 のプロンプトで新しい **再判定 QA ワーカー**（ブラインド）を起動する。
 
-- **場面 (a) 未判定の残存失敗**: 指定 `runId` の証跡と oracle だけから、残存失敗を `BUG` / `ASSUMPTION_MISSING` / `ESCALATE` / `ENV` または「テスト側の誤り」に判定し、`.keel/qa-notes.md` を今回の実行に合わせて書き直す。
+- **場面 (a) 未判定の残存失敗**: 指定 `runId` の証跡と oracle だけから、残存失敗を `BUG` / `ASSUMPTION_MISSING` / `ESCALATE` / `ENV` または「テスト側の誤り」に判定し、`.keel/qa-notes.md` を今回の実行に合わせて書き直す。既存の判定案を残すかどうかを「同じ失敗」（§0）で決められるように、プロンプトには、比較の基準にする実行（対象 PR の最新の QA コメントの `run`。修正ラウンドの途中の試行は基準にしない）の `runId` も渡す。
 - **場面 (b) 未申告の `coverage.untested`（`coverage_incomplete`）**: 未実施の 1 件ずつについて、「期待が `SPEC`・`B2B` 既定・`Assumptions` で決まる → テストを足すべき（次の版が必要）」か「仕様の空白 → `### 未実施: <id>` の申告を書く」かを決め、後者を `.keel/qa-notes.md` に書いて `keel qa report --run <runId> --notes .keel/qa-notes.md --json` のプレビュー（終了コード `0`、および「テストを足すべき」として節を省いた項目が無ければ出力 JSON の `markdown` に `（未記入）` が残っていないこと）を確かめる。
 - **返却後の事実確認と分岐**: オーケストレーターは `git status --porcelain` が空で `HEAD` が不変であること、および `keel qa report --run <runId> --notes .keel/qa-notes.md --json` が終了コード `0` で通り、投稿へ進む場合は出力 JSON の `markdown` に書き漏れの `（未記入）` が残っていないこと（`loop-templates.md` §4.5 の `unfilled` が空であること。ただし `check_failed` の実行では `unfilled` に失敗の節の `- 判定案: （未記入）` の行が無いこと）を確かめ（`loop-templates.md` §4.2・§4.5）、次のとおり分岐する:
   - **「テスト側の誤り」または「テストを足すべき未実施」がある**: 投稿せず、スイートの次の版（**L1**、`qa/<scope>-suite-v<k+1>`）へ進む（上限到達なら行き詰まり）。

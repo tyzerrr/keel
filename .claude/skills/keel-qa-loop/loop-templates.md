@@ -59,7 +59,7 @@
 - `pnpm-lock.yaml` と上記保護対象の依存指定は変更できない。依存の追加・更新が必要だと分かった修正は行わず（`pnpm-lock.yaml` は独立した PR にする決まりのため）、必要な依存と理由を返却に書いて止まること（人間の判断待ちになる）。
 
 ## すべてのエラーを読むコマンド（「同じ失敗」を比べるときに使う）
-次のコマンドは、1 つのテストのすべてのエラーを、1 件目から順に出力する。`<testId>` は調べるテストの ID（`QA-clients.list-H01` の形。角括弧なし）に、`<runId>` は調べる実行の ID に、あなたが置き換える。
+次のコマンドは、1 つのテストのすべてのエラーを、1 件目から順に出力する。`<testId>` は調べるテストの ID（`QA-clients.list-H01` の形。角括弧なし）に、`<runId>` は調べる実行の ID に、あなたが置き換える。出力の後に `jq: parse error` が出ても、出力された内容はそのまま使ってよい（ログの JSON の後ろに、別の出力が続いている場合に出る）。
 jq -r --arg id '<testId>' '
   [ .. | objects | select(has("specs")) | .specs[]
     | select(.title | startswith("[" + $id + "]"))
@@ -78,7 +78,7 @@ jq -r --arg id '<testId>' '
        `pnpm exec keel qa run --json --qa-sha <40桁のQA_SHA>`
 4. `keel qa run` の終了コードに応じた扱い:
    - `0`（`ok`）: 全件合格。試行は消費せず作業を終了して返却する。
-   - `1`（`check_failed`）: `tests.failures` の `testId`・`kind`・`message` と `.keel/qa-runs/<runId>/playwright-test.log` の 2 件目以降のエラー（および手がかりとしての `fingerprint`）を比較の基準にする実行（`<比較の基準にする実行 runId>`）と突き合わせ、下の「同じ失敗」の定義に従って次の 3 通りで扱う:
+   - `1`（`check_failed`）: `tests.failures` の `testId`・`kind`・`message` と、今回の実行の `playwright-test.log` の 2 件目以降のエラー（および手がかりとしての `fingerprint`）を比較の基準にする実行（`<比較の基準にする実行 runId>`）と突き合わせ、下の「同じ失敗」の定義に従って次の 3 通りで扱う:
      - **同じ失敗の定義**: 2 つの実行の失敗を比べて、次の 3 つが**すべて同じ**ものを「同じ失敗」とし、1 つでも違えば「別の失敗」とする（「別の失敗」は試行を消費せず、L7 で判定し直す）。
        1. `testId`
        2. 失敗の種類（`tests.failures[].kind`）
@@ -94,6 +94,7 @@ jq -r --arg id '<testId>' '
          - **比べない行**: `Call log` とそれ以降の行のうち、上の「待っていた要素を表す行」以外（`2 × waiting for element to be visible, enabled and stable` のように再試行の回数を表す行を含む）、コードの抜粋、スタックトレース。
          - ステータス・エラーコード・メソッド・ルート・画面の文言のどれかが違えば、「別の失敗」である。
          - **どちらかの実行で、`.keel/qa-runs/<runId>/playwright-test.log` が無い、またはそのテストが見つからない場合**は、「別の失敗」として扱う（L7 で判定し直すことになり、試行は消費しない）。
+         - **どちらかの実行で、エラーが `Test timeout of ...ms exceeded.` の 1 件だけで、待っていた要素を表す行が無い場合**も、「別の失敗」として扱う（要素は有るが操作できないまま時間切れになると、止まった要素がログに出ない）。
        - **`fingerprint` との関係**:
          - `fingerprint` は、上の 1・2 と、1 件目のエラーの 1 行目だけから作られる。「同じ失敗」かどうかを決めるものではなく、手がかりである。
          - `fingerprint` が同じでも、`Locator`・`Expected`・`Received`・検出内容の行・待っていた要素を表す行・2 件目以降のエラーが違えば「別の失敗」である（テスト全体の時間切れでは、待っていた要素が違っても、`fingerprint` は同じになる）。
@@ -233,6 +234,7 @@ notes 更新内容: <変更なし | 前文追記 | 判定案を ASSUMPTION_MISSI
 - 作業ディレクトリ（QA レーン）: <QA 用 worktree のパス（クリーン）>
 - 対象 PR: #<対象PR番号> / QA スイート PR: <#<QAスイートPR番号> | 変更なし>（`QA_SHA`: <40桁のQA_SHA>）
 - 判定対象の実行 runId: <runId>（証跡: `.keel/qa-runs/<runId>/`）
+- 比較の基準にする実行 runId: <対象 PR の最新の QA コメントの run（この再判定の結果を投稿する前のもの）。修正ラウンドの途中の試行は基準にしない | (b) のときは「なし」>（証跡: `.keel/qa-runs/<その runId>/`）
 - 再判定の目的: <(a) 修正後に残った別の失敗（または単独再実行でも落ちた ENV 失敗）の再判定 | (b) 全件合格後の未申告 coverage.untested の仕分けと未実施の申告>
 - これまでの経緯（結果の事実のみ）: <初回と直前ラウンドで何が合格に変わり、何が残ったかを 2〜4 行で>
 - 再判定の対象一覧:
@@ -243,7 +245,7 @@ notes 更新内容: <変更なし | 前文追記 | 判定案を ASSUMPTION_MISSI
 <SPEC.md のパスまたは Linear Issue 本文、および Assumptions 一覧をそのまま貼る>
 
 ## すべてのエラーを読むコマンド（「同じ失敗」を比べるときに使う）
-次のコマンドは、1 つのテストのすべてのエラーを、1 件目から順に出力する。`<testId>` は調べるテストの ID（`QA-clients.list-H01` の形。角括弧なし）に、`<runId>` は調べる実行の ID に、あなたが置き換える。
+次のコマンドは、1 つのテストのすべてのエラーを、1 件目から順に出力する。`<testId>` は調べるテストの ID（`QA-clients.list-H01` の形。角括弧なし）に、`<runId>` は調べる実行の ID に、あなたが置き換える。出力の後に `jq: parse error` が出ても、出力された内容はそのまま使ってよい（ログの JSON の後ろに、別の出力が続いている場合に出る）。
 jq -r --arg id '<testId>' '
   [ .. | objects | select(has("specs")) | .specs[]
     | select(.title | startswith("[" + $id + "]"))
@@ -253,13 +255,13 @@ jq -r --arg id '<testId>' '
 ' .keel/qa-runs/<runId>/playwright-test.log
 
 ## やること
-1. 読んでよいのは `<スキルの場所>/SKILL.md` §2 が許すもの（仕様の正本・`featuremap.json`・B2B 既定・Assumptions・許可された `*.type.ts`・`e2e/**`）と、`.keel/qa-runs/<runId>/` の証跡（`report.json`・`tests.json`・`playwright-test.log`・trace・screenshot）だけである。アプリの実装コードは読まない。`playwright-test.log` 内の添付 `keel-api-observations`（base64 の JSON 配列）を復号すると API 呼び出しの時系列を確認できる。
+1. 読んでよいのは `<スキルの場所>/SKILL.md` §2 が許すもの（仕様の正本・`featuremap.json`・B2B 既定・Assumptions・許可された `*.type.ts`・`e2e/**`）と、判定対象の実行と比較の基準にする実行の証跡（`report.json`・`tests.json`・`playwright-test.log`・trace・screenshot）だけである。アプリの実装コードは読まない。`playwright-test.log` 内の添付 `keel-api-observations`（base64 の JSON 配列）を復号すると API 呼び出しの時系列を確認できる。
 2. 再判定の目的に応じて次を決める:
    - **(a) 残存失敗がある場合**: 各失敗を証跡と oracle に照らし、`BUG` / `ASSUMPTION_MISSING` / `ESCALATE` / `ENV`、または「テスト側の誤り」と判定する。「テスト側の誤り」と判断した場合はスイートを編集せず、どのテストをどう直すべきかを返却に書く（スイートの変更は凍結し直しが要るため別の QA ラウンドで行う）。時間切れ等で `ENV` と判定案を付けた場合は、オーケストレーターによる該当 spec の単独再実行での合格確認が必要である旨を返却に添える。
    - **(b) 未申告の `coverage.untested` がある場合**: 各 `id` について、「期待挙動が `SPEC`・`B2B` 既定・`Assumptions` で裏付けられる → **テストを足すべき**（スイートの次の版が必要）」か、「仕様が空白で人間の判断が必要 → **未実施の申告を書く**（`ASSUMPTION_MISSING` または `ESCALATE`）」かを 1 件ずつ決める。
 3. `.keel/qa-notes.md` を今回の `<runId>` に合わせて書き直す:
    - 1 行目（QA スイート PR と `QA_SHA` の参照）は残し、前文の要約を今回の実行の事実に書き換える。
-   - `### <testId>` の節は今回の `tests.failedIds` の全件について揃える。直前ラウンドから下の定義の**同じ失敗**のまま残っている既存の `ASSUMPTION_MISSING` / `ESCALATE` があればその節は維持し、「別の失敗」に変わったものは今回の証跡から判定し直し、合格に変わった節は削除する（「テスト側の誤り」と判断した `testId` には語彙外の判定案を書くと `triage_invalid` になるため節を省き、前文にその旨を記す）。
+   - `### <testId>` の節は今回の `tests.failedIds` の全件について揃える。比較の基準にする実行と比べて、下の定義の**同じ失敗**のまま残っている既存の `ASSUMPTION_MISSING` / `ESCALATE` があればその節は維持し、「別の失敗」に変わったものは今回の証跡から判定し直し、合格に変わった節は削除する（「テスト側の誤り」と判断した `testId` には語彙外の判定案を書くと `triage_invalid` になるため節を省き、前文にその旨を記す）。
      - **同じ失敗の定義**: 2 つの実行の失敗を比べて、次の 3 つが**すべて同じ**ものを「同じ失敗」とし、1 つでも違えば「別の失敗」とする（「別の失敗」は試行を消費せず、L7 で判定し直す）。
        1. `testId`
        2. 失敗の種類（`tests.failures[].kind`）
@@ -275,6 +277,7 @@ jq -r --arg id '<testId>' '
          - **比べない行**: `Call log` とそれ以降の行のうち、上の「待っていた要素を表す行」以外（`2 × waiting for element to be visible, enabled and stable` のように再試行の回数を表す行を含む）、コードの抜粋、スタックトレース。
          - ステータス・エラーコード・メソッド・ルート・画面の文言のどれかが違えば、「別の失敗」である。
          - **どちらかの実行で、`.keel/qa-runs/<runId>/playwright-test.log` が無い、またはそのテストが見つからない場合**は、「別の失敗」として扱う（L7 で判定し直すことになり、試行は消費しない）。
+         - **どちらかの実行で、エラーが `Test timeout of ...ms exceeded.` の 1 件だけで、待っていた要素を表す行が無い場合**も、「別の失敗」として扱う（要素は有るが操作できないまま時間切れになると、止まった要素がログに出ない）。
        - **`fingerprint` との関係**:
          - `fingerprint` は、上の 1・2 と、1 件目のエラーの 1 行目だけから作られる。「同じ失敗」かどうかを決めるものではなく、手がかりである。
          - `fingerprint` が同じでも、`Locator`・`Expected`・`Received`・検出内容の行・待っていた要素を表す行・2 件目以降のエラーが違えば「別の失敗」である（テスト全体の時間切れでは、待っていた要素が違っても、`fingerprint` は同じになる）。
@@ -449,7 +452,7 @@ jq '[ .tests.failures[] as $f
           fingerprint: $f.fingerprint, message: $f.message } ]' .keel/qa-runs/<runId>/report.json
 ```
 
-2. 該当テストのすべてのエラー（2 件目以降のエラーを含む。`<testId>` は `QA-clients.list-H01` のように角括弧なしで指定）:
+2. 該当テストのすべてのエラー（2 件目以降のエラーを含む。`<testId>` は `QA-clients.list-H01` のように角括弧なしで指定。出力の後に `jq: parse error` が出ても、出力された内容はそのまま使ってよい［ログの JSON の後ろに、別の出力が続いている場合に出る］）:
 
 ```bash
 jq -r --arg id '<testId>' '
