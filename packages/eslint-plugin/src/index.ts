@@ -4,6 +4,7 @@ import { apiDirectoryStructureRule } from './rules/api-directory-structure.ts';
 import { noAmbientInputsRule } from './rules/no-ambient-inputs.ts';
 import { noAmbiguousHttpErrorAssertionRule } from './rules/no-ambiguous-http-error-assertion.ts';
 import { noApiCallOutsideQueryRule } from './rules/no-api-call-outside-query.ts';
+import { noBlindAsyncWaitInTestsRule } from './rules/no-blind-async-wait-in-tests.ts';
 import { noBooleanPositionalParamsRule } from './rules/no-boolean-positional-params.ts';
 import { noClonedTxContextRule } from './rules/no-cloned-tx-context.ts';
 import { noCommentsRule } from './rules/no-comments.ts';
@@ -116,6 +117,7 @@ export const rules = {
   'no-parallel-queries-in-transaction': noParallelQueriesInTransactionRule,
   'require-idempotency-store-in-app': requireIdempotencyStoreInAppRule,
   'no-real-time-wait-in-tests': noRealTimeWaitInTestsRule,
+  'no-blind-async-wait-in-tests': noBlindAsyncWaitInTestsRule,
 };
 
 const basePlugin = {
@@ -188,6 +190,7 @@ const strictRules = {
   '@keel/no-ambiguous-http-error-assertion': 'error',
   '@keel/require-idempotency-store-in-app': 'error',
   '@keel/no-real-time-wait-in-tests': 'error',
+  '@keel/no-blind-async-wait-in-tests': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,mjs,cjs,mts,cts}'];
