@@ -5,6 +5,9 @@
   "engines": {
     "node": ">=26"
   },
+  "files": [
+    "dist"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

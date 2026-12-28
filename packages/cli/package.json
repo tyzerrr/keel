@@ -5,6 +5,11 @@
   "engines": {
     "node": ">=26"
   },
+  "files": [
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/**/*.spec.*"
+  ],
   "bin": {
     "keel": "./dist/bin.js"
   },
