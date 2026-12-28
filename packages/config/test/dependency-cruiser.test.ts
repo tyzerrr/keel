@@ -988,6 +988,79 @@ describe('dependency-cruiser preset (API runtime boundary)', () => {
       expect(violations).toContain('web-no-server-runtime-or-packages');
     });
   });
+
+  describe('api-no-raw-db-driver-import', () => {
+    it.each([
+      [
+        'repository importing pg',
+        'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+        "import { Pool } from 'pg';\nexport const bad = Pool;\n",
+      ],
+      [
+        'route importing pg-pool',
+        'apps/api/src/adapter/presentation/routes/clients.ts',
+        "import Pool from 'pg-pool';\nexport const bad = Pool;\n",
+      ],
+      [
+        'di container importing @electric-sql/pglite',
+        'apps/api/src/adapter/di/container.ts',
+        "import { PGlite } from '@electric-sql/pglite';\nexport const bad = PGlite;\n",
+      ],
+      [
+        'usecase service importing postgres',
+        'apps/api/src/usecase/services/billing-service.ts',
+        "import postgres from 'postgres';\nexport const bad = postgres;\n",
+      ],
+      [
+        'qa-main importing pg',
+        'apps/api/src/qa-main.ts',
+        "import { Pool } from 'pg';\nexport const bad = Pool;\n",
+      ],
+      [
+        'type-only import of pg in repository',
+        'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+        "import type { Pool } from 'pg';\nexport type Bad = Pool;\n",
+      ],
+    ])('rejects %s', async (_label, filePath, source) => {
+      const root = createFixtureProject({ ...installedPackages, [filePath]: source });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).toContain('api-no-raw-db-driver-import');
+    });
+
+    it.each([
+      [
+        'db/client.ts',
+        'apps/api/src/adapter/infrastructure/db/client.ts',
+        "import { Pool } from 'pg';\nimport type { PGlite } from '@electric-sql/pglite';\nexport type P = PGlite;\nexport const ok = Pool;\n",
+      ],
+      [
+        'db/client.type.ts',
+        'apps/api/src/adapter/infrastructure/db/client.type.ts',
+        "import type { Pool } from 'pg';\nexport type Client = { readonly pool: Pool };\n",
+      ],
+      [
+        '__qa module',
+        'apps/api/src/__qa/seed.ts',
+        "import { Pool } from 'pg';\nexport const ok = Pool;\n",
+      ],
+      [
+        'test file',
+        'apps/api/src/adapter/infrastructure/db/repositories/client-repository.test.ts',
+        "import { PGlite } from '@electric-sql/pglite';\nexport const ok = PGlite;\n",
+      ],
+    ])('allows %s to import raw database drivers', async (_label, filePath, source) => {
+      const root = createFixtureProject({
+        ...installedPackages,
+        'node_modules/pg/package.json': '{"name":"pg","main":"index.js"}\n',
+        'node_modules/pg/index.js': 'exports.Pool = function Pool() {};\n',
+        [filePath]: source,
+      });
+
+      const violations = await runCruise(root, ['apps/api/src']);
+      expect(violations).not.toContain('api-no-raw-db-driver-import');
+    });
+  });
 });
 
 describe('dependency-cruiser preset (Monorepo Boundary)', () => {
@@ -1170,6 +1243,10 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
   'api-no-direct-hono-import': {
     'apps/api/src/adapter/presentation/routes/clients.ts':
       "import { Hono } from 'hono';\nexport const bad = Hono;\n",
+  },
+  'api-no-raw-db-driver-import': {
+    'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts':
+      "import { Pool } from 'pg';\nexport const bad = Pool;\n",
   },
   'web-no-cross-feature-imports': {
     'apps/web/src/features/clients/api.ts': 'export const listClients = () => {};\n',

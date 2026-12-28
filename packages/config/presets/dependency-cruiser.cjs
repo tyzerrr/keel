@@ -153,6 +153,20 @@ module.exports = {
       to: { path: '(^|node_modules/)hono(/|$)' },
     },
     {
+      name: 'api-no-raw-db-driver-import',
+      severity: 'error',
+      comment:
+        'apps/api must not import raw database drivers (pg, pg-pool, @electric-sql/pglite, postgres) outside adapter/infrastructure/db/client(.type).ts, __qa/, and tests',
+      from: {
+        path: '^apps/api/src/',
+        pathNot:
+          '^(apps/api/src/adapter/infrastructure/db/client(\\.type)?\\.ts$|apps/api/src/__qa/)|\\.(test|spec)\\.[cm]?[jt]sx?$',
+      },
+      to: {
+        path: '(^|node_modules/)(pg|pg-pool|@electric-sql/pglite|postgres)(/|$)',
+      },
+    },
+    {
       name: 'web-no-cross-feature-imports',
       severity: 'error',
       comment: 'Web features must not import internals of other web features',
