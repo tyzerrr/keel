@@ -155,6 +155,7 @@ export const QaB2bOracleIdSchema = z.enum([
   'tenant-isolation',
   'error-order-401-403-400-404',
   'strict-body-400',
+  'idempotency',
 ]);
 
 export type QaB2bOracleId = z.infer<typeof QaB2bOracleIdSchema>;
