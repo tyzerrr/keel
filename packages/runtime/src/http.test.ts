@@ -42,7 +42,7 @@ import {
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
 import { ApiErrorResponseSchema } from './http-error.type.ts';
-import type { IdempotencyStore } from './idempotency.type.ts';
+import { IdempotencyLeaseDurationMsSchema, type IdempotencyStore } from './idempotency.type.ts';
 import { type KeelEnv, KeelEnvSchema, type KeelEnvValue } from './keel-env.type.ts';
 import { newIntegerQueryParamSchema } from './pagination.ts';
 import { defineSeedScenarios, qaId } from './qa-seed.ts';
@@ -99,6 +99,13 @@ const qaHeaders = (values: {
       name !== undefined && value !== undefined ? [[name, value]] : [],
     ),
   );
+
+const IDEMPOTENCY_LEASE_DURATION_MS = IdempotencyLeaseDurationMsSchema.parse(600_000);
+
+const newTestIdempotencyStore = (
+  now: () => Date = () => new Date('2026-01-01T00:00:00.000Z'),
+): IdempotencyStore =>
+  createMemoryIdempotencyStore({ leaseDurationMs: IDEMPOTENCY_LEASE_DURATION_MS, now });
 
 const newSessionApp = (app: KeelApp<Role>): KeelApp<Role> => {
   app.get('/session', (c) => {
@@ -1342,7 +1349,7 @@ describe('requireIdempotency', () => {
       }),
       ...(options?.omitStore === true
         ? {}
-        : { idempotencyStore: options?.store ?? createMemoryIdempotencyStore() }),
+        : { idempotencyStore: options?.store ?? newTestIdempotencyStore() }),
     });
     const state = { count: 0 };
     const route = createRoute({
@@ -1551,7 +1558,7 @@ describe('requireIdempotency', () => {
   });
 
   it('store.release が失敗したら元のエラーではなく 503 UNAVAILABLE を返す', async () => {
-    const baseStore = createMemoryIdempotencyStore();
+    const baseStore = newTestIdempotencyStore();
     const app = createKeelApp<Role>({
       authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
       idempotencyStore: {
@@ -1598,8 +1605,62 @@ describe('requireIdempotency', () => {
     expect((await readApiError(res))._unsafeUnwrap().error.code).toBe('UNAVAILABLE');
   });
 
+  it('応答しなくなったリクエストのキーは、リース内は 409、リース切れ後は再試行が業務処理を実行して完了できる', async () => {
+    const clock = new Map([['now', new Date('2026-01-01T00:00:00.000Z')]]);
+    const gateResolvers: Array<() => void> = [];
+    const enteredResolvers: Array<() => void> = [];
+    const entered = new Promise<void>((resolve) => {
+      enteredResolvers.push(resolve);
+    });
+    const attempts = { count: 0 };
+    const { app, getCount } = newIdempotentApp({
+      store: newTestIdempotencyStore(() => clock.get('now') ?? new Date(Number.NaN)),
+      onCreate: async () => {
+        attempts.count += 1;
+        if (attempts.count === 1) {
+          enteredResolvers[0]?.();
+          await new Promise<void>((resolve) => {
+            gateResolvers.push(resolve);
+          });
+        }
+        return undefined;
+      },
+    });
+    const send = () =>
+      app.request('/api/items', {
+        method: 'POST',
+        headers: {
+          ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+          'content-type': 'application/json',
+          [IDEMPOTENCY_KEY_HEADER]: 'idem-abandoned',
+        },
+        body: JSON.stringify({ name: 'Acme' }),
+      });
+
+    const abandoned = send();
+    await entered;
+    clock.set('now', new Date('2026-01-01T00:09:59.999Z'));
+    const withinLease = await send();
+    expect(withinLease.status).toBe(409);
+    expect(getCount()).toBe(0);
+
+    clock.set('now', new Date('2026-01-01T00:10:00.000Z'));
+    const successor = await send();
+    expect(successor.status).toBe(201);
+    expect(successor.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    const successorBody = await readJson(successor);
+    expect(successorBody).toEqual({ id: 'item-1', name: 'Acme', count: 1 });
+
+    gateResolvers[0]?.();
+    expect((await abandoned).status).toBe(409);
+
+    const replayed = await send();
+    expect(replayed.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe('true');
+    expect(await readJson(replayed)).toEqual(successorBody);
+  });
+
   it('処理中に処理権を失ったら、成功レスポンスではなく 409 ABORTED を返して再試行を促す', async () => {
-    const baseStore = createMemoryIdempotencyStore();
+    const baseStore = newTestIdempotencyStore();
     const { app } = newIdempotentApp({
       store: {
         ...baseStore,
@@ -1628,7 +1689,7 @@ describe('requireIdempotency', () => {
   });
 
   it('処理権を失っていても、業務エラーのレスポンスはそのまま返す', async () => {
-    const baseStore = createMemoryIdempotencyStore();
+    const baseStore = newTestIdempotencyStore();
     const { app } = newIdempotentApp({
       store: {
         ...baseStore,
