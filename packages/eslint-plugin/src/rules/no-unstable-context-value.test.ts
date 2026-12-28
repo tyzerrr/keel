@@ -1,25 +1,12 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noUnstableContextValueRule } from './no-unstable-context-value.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const ruleTester = newRuleTester();
 
 const FILE = '/repo/apps/web/src/shared/theme/theme-provider.tsx';
 const CTX = 'const Ctx = createContext(null);\n';
+const COMPONENT = 'export const P = ({ a, input, enabled, fallback }: Props) => {';
 const one = [{ messageId: 'noUnstableContextValue' }] as const;
 
 const inProvider = (body: string, value: string): string =>
@@ -27,6 +14,44 @@ const inProvider = (body: string, value: string): string =>
 
 ruleTester.run('no-unstable-context-value', noUnstableContextValueRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'STABLE',
+      prelude: `${CTX}const STABLE = { a: 1 }; ${COMPONENT}`,
+      use: (x) => `return createElement(Ctx, { value: ${x} }); };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      except: ['nullishEmptyObject', 'cyclicMethodCall'],
+    }),
+    ...newBypassSnippets({
+      target: 'Select',
+      prelude: `import { Select } from './select'; ${COMPONENT}`,
+      use: (x) => `return createElement(${x}, { value: [a] }); };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'React.createElement',
+      args: 'Ctx, { value: a }',
+      prelude: `${CTX}${COMPONENT}`,
+      use: (call) => `return ${call}; };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+    }),
+    {
+      name: '関数の中で 1 回だけ代入するモジュールスコープの変数は、レンダーごとの生成とみなさない',
+      filename: FILE,
+      code: `${CTX}let client; let sharedProps; const init = () => { client = new Client(); sharedProps = { value: { a: 1 } }; };\nexport const P = ({ children }: Props) => <><Ctx value={client}>{children}</Ctx><Ctx {...sharedProps}>{children}</Ctx></>;`,
+    },
+    {
+      name: 'props から取り出した同名の関数の戻り値は、配列メソッドの結果とみなさない',
+      filename: FILE,
+      code: `${CTX}export const P = ({ filter, children }: Props) => <Ctx value={filter(1)}>{children}</Ctx>;`,
+    },
+    {
+      name: '同じ変数へ何度も再代入していても、現実的な時間で判定が終わる',
+      filename: FILE,
+      code: inProvider(`let v = a; let w = b; ${'v = v ?? w; w = w ?? v; '.repeat(30)}`, 'v'),
+    },
     {
       name: 'useMemo / useCallback で安定化した値は許可される',
       filename: FILE,
@@ -82,6 +107,78 @@ ruleTester.run('no-unstable-context-value', noUnstableContextValueRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: '[a]',
+      prelude: `${CTX}${COMPONENT}`,
+      use: (x) => `return createElement(Ctx, { value: ${x} }); };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'React.createContext(null)',
+      prelude: COMPONENT,
+      use: (x) => `return createElement(${x}, { value: [a] }); };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'Ctx.Provider',
+      prelude: `${CTX}${COMPONENT}`,
+      use: (x) => `return createElement(${x}, { value: [a] }); };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'React.createElement',
+      args: 'Ctx, { value: [a] }',
+      prelude: `${CTX}${COMPONENT}`,
+      use: (call) => `return ${call}; };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: '{ value: [a] }',
+      prelude: `${CTX}${COMPONENT}`,
+      use: (x) => `return <Ctx {...${x}} />; };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'Object.assign',
+      args: '{}, a',
+      prelude: `${CTX}${COMPONENT}`,
+      use: (call) => `return <Ctx value={${call}} />; };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noUnstableContextValue', data: { kind: 'assign() の結果' } }],
+    }),
+    {
+      name: '再代入した let や import の別名を JSX のタグに使っても検出する',
+      filename: FILE,
+      code: "import Theme, { AuthContext } from './contexts';\nimport ThemeCtx from './theme';\nexport const P = ({ a }: Props) => { let Alias = Theme; Alias = AuthContext.Provider; const Other = ThemeCtx!; return <><Alias value={{ a }} /><Other value={{ a }} /></>; };",
+      errors: [{ messageId: 'noUnstableContextValue' }, { messageId: 'noUnstableContextValue' }],
+    },
+    {
+      name: 'let の分割代入・分割代入での再代入・引数の既定値と再代入も検出する',
+      filename: FILE,
+      code: `${CTX}export const P = ({ a, d = {}, e }: Props) => { let { x } = { x: { a } }; let y; ({ y } = { y: { a } }); e = [a]; return <><Ctx value={x} /><Ctx value={y} /><Ctx value={d} /><Ctx value={e} /></>; };`,
+      errors: Array.from({ length: 4 }, () => ({ messageId: 'noUnstableContextValue' as const })),
+    },
+    {
+      name: 'bind した配列メソッドの呼び出しや const のキーで読んだメソッドも検出する',
+      filename: FILE,
+      code: `${CTX}const KEY = 'filter';\nexport const P = ({ xs, fn }: Props) => <><Ctx value={xs.map.call(xs, fn)} /><Ctx value={xs.map.bind(xs)(fn)} /><Ctx value={xs[KEY](fn)} /></>;`,
+      errors: [
+        { messageId: 'noUnstableContextValue', data: { kind: 'map() の結果' } },
+        { messageId: 'noUnstableContextValue', data: { kind: 'map() の結果' } },
+        { messageId: 'noUnstableContextValue', data: { kind: 'filter() の結果' } },
+      ],
+    },
     {
       name: 'オブジェクトリテラルを直接渡すと検出する',
       filename: FILE,
