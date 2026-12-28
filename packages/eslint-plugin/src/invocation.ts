@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { readMemberPropertyName } from './ast.ts';
-import { unwrapExpression } from './expression.ts';
+import { climbWrappers, unwrapExpression } from './expression.ts';
 import type { Invocation } from './invocation.type.ts';
 
 const dropThisArgument = (
@@ -45,13 +45,19 @@ const readMemberInvocation = (
     const [target, receiver, list] = call.arguments;
     return target === undefined || target.type === AST_NODE_TYPES.SpreadElement
       ? null
-      : { kind: 'apply', callee: target, arguments: readApplyArguments(receiver, list) };
+      : {
+          kind: 'apply',
+          callee: target,
+          thisArgument: receiver ?? null,
+          arguments: readApplyArguments(receiver, list),
+        };
   }
   const method = readMemberPropertyName(callee);
   if (method === 'call' || method === 'bind') {
     return {
       kind: method,
       callee: callee.object,
+      thisArgument: call.arguments[0] ?? null,
       arguments: dropThisArgument(call.arguments),
     };
   }
@@ -60,6 +66,7 @@ const readMemberInvocation = (
     return {
       kind: 'apply',
       callee: callee.object,
+      thisArgument: receiver ?? null,
       arguments: readApplyArguments(receiver, list),
     };
   }
@@ -67,7 +74,12 @@ const readMemberInvocation = (
 };
 
 export const readInvocation = (call: TSESTree.CallExpression): Invocation => {
-  const direct: Invocation = { kind: 'direct', callee: call.callee, arguments: call.arguments };
+  const direct: Invocation = {
+    kind: 'direct',
+    callee: call.callee,
+    thisArgument: null,
+    arguments: call.arguments,
+  };
   const callee = unwrapExpression(call.callee);
   if (callee.type === AST_NODE_TYPES.MemberExpression) {
     return readMemberInvocation(call, callee) ?? direct;
@@ -80,7 +92,14 @@ export const readInvocation = (call: TSESTree.CallExpression): Invocation => {
     ? {
         kind: 'bound',
         callee: inner.callee,
+        thisArgument: inner.thisArgument,
         arguments: inner.arguments === null ? null : [...inner.arguments, ...call.arguments],
       }
     : direct;
+};
+
+export const isImmediatelyInvoked = (call: TSESTree.CallExpression): boolean => {
+  const outermost = climbWrappers(call);
+  const { parent } = outermost;
+  return parent?.type === AST_NODE_TYPES.CallExpression && parent.callee === outermost;
 };

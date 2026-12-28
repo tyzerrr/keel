@@ -1,9 +1,9 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { describe, expect, it } from 'vitest';
-import { readInvocation } from './invocation.ts';
+import { isImmediatelyInvoked, readInvocation } from './invocation.ts';
 import { inspectCode } from './testing/inspect-code.ts';
 
-const readCall = (code: string) => {
+const locateCall = (code: string) => {
   const sourceCode = inspectCode(`(${code});`);
   const [statement] = sourceCode.ast.body;
   const expression =
@@ -13,6 +13,11 @@ const readCall = (code: string) => {
   if (call?.type !== AST_NODE_TYPES.CallExpression) {
     throw new Error('前提条件: 呼び出し式のはず');
   }
+  return { sourceCode, call };
+};
+
+const readCall = (code: string) => {
+  const { sourceCode, call } = locateCall(code);
   const invocation = readInvocation(call);
   const readText = (node: TSESTree.Node): string => sourceCode.getText(node);
   return {
@@ -61,5 +66,45 @@ describe('readInvocation', () => {
       callee: 'Reflect.apply',
       arguments: [],
     });
+  });
+});
+
+describe('readInvocation の thisArgument', () => {
+  const readThisArgument = (code: string): string | null => {
+    const { sourceCode, call } = locateCall(code);
+    const { thisArgument } = readInvocation(call);
+    return thisArgument === null ? null : sourceCode.getText(thisArgument);
+  };
+
+  it.each([
+    ['f.call(self, a)', 'self'],
+    ['f.apply(self, [a])', 'self'],
+    ['f.bind(self, a)', 'self'],
+    ['f.bind(self, a)(b)', 'self'],
+    ['Reflect.apply(f, self, [a])', 'self'],
+    ['f.call(...all)', '...all'],
+    ['Reflect.apply(f, ...rest)', '...rest'],
+    ['f.call()', null],
+    ['a.b(c)', null],
+  ])('%s の this として渡す値は %s になる', (code, expected) => {
+    expect(readThisArgument(code)).toBe(expected);
+  });
+});
+
+describe('isImmediatelyInvoked', () => {
+  it.each([
+    ['f.bind(self)(a)', true],
+    ['(0, f.bind(self))!(a)', true],
+    ['f.bind(self)?.(a)', true],
+    ['run(f.bind(self))', false],
+    ['(enabled ? f.bind(self) : g)(a)', false],
+  ])('%s の bind がその場で呼ばれるかの判定は %s になる', (code, expected) => {
+    const sourceCode = inspectCode(`(${code});`);
+    const bind = sourceCode.getNodeByRangeIndex(sourceCode.getText().indexOf('bind'))?.parent
+      ?.parent;
+    if (bind?.type !== AST_NODE_TYPES.CallExpression) {
+      throw new Error('前提条件: bind の呼び出しがあるはず');
+    }
+    expect(isImmediatelyInvoked(bind)).toBe(expected);
   });
 });
