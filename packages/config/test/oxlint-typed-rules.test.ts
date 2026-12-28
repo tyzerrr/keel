@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -38,6 +39,7 @@ type OxlintOverride = z.infer<typeof OxlintOverrideSchema>;
 
 const EXPECTED_ENABLED_TYPED_RULES: Readonly<Record<string, unknown>> = {
   'typescript/no-floating-promises': ['error', { checkThenables: true, ignoreVoid: true }],
+  'typescript/no-misused-promises': 'error',
 };
 
 const readOxlintConfig = (configPath: string): OxlintConfig =>
@@ -414,5 +416,120 @@ describe('実バイナリの oxlint 型つきルール一覧ラチェット', ()
     expect(extractEnabledTypedRules({ typeAwareRules, rules: rootRules })).toEqual(
       EXPECTED_ENABLED_TYPED_RULES,
     );
+  });
+});
+
+describe('実バイナリの typescript/no-misused-promises 検出', () => {
+  const OxlintReportSchema = z.object({
+    diagnostics: z.array(z.object({ code: z.string(), severity: z.string() })),
+  });
+  const tsgolintBin = join(repoRoot, 'node_modules', '.bin', 'tsgolint');
+  const createdDirs: string[] = [];
+
+  const createTypedWorkspace = (source: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'keel-oxlint-misused-'));
+    createdDirs.push(dir);
+    const installedPresetsDir = join(dir, 'node_modules', '@keel', 'config', 'presets');
+    mkdirSync(installedPresetsDir, { recursive: true });
+    copyFileSync(presetConfigPath, join(installedPresetsDir, 'oxlint.json'));
+    writeFileSync(
+      join(dir, 'oxlint.json'),
+      JSON.stringify({
+        extends: ['./node_modules/@keel/config/presets/oxlint.json'],
+        ignorePatterns: ['**/dist/**', '**/node_modules/**'],
+      }),
+    );
+    writeFileSync(
+      join(dir, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2024',
+          module: 'ESNext',
+          moduleResolution: 'Bundler',
+          strict: true,
+          noEmit: true,
+        },
+        include: ['src'],
+      }),
+    );
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'sample.ts'), source);
+    return dir;
+  };
+
+  const runTypedOxlint = (dir: string) => {
+    const result = spawnSync(
+      oxlintBin,
+      ['-c', 'oxlint.json', '--type-aware', '--type-check', '-f', 'json', '--deny-warnings', '.'],
+      {
+        cwd: dir,
+        env: {
+          PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+          OXLINT_TSGOLINT_PATH: tsgolintBin,
+        },
+        encoding: 'utf8',
+      },
+    );
+    return {
+      status: result.status,
+      diagnostics: OxlintReportSchema.parse(JSON.parse(result.stdout)).diagnostics,
+    };
+  };
+
+  afterEach(() => {
+    for (const dir of createdDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('void を期待するコールバックへの async 関数渡しを typescript(no-misused-promises) で検出する', () => {
+    const dir = createTypedWorkspace(
+      [
+        'const register = (onClick: () => void): void => {',
+        '  onClick();',
+        '};',
+        'const handleAsync = async (): Promise<void> => {',
+        '  await Promise.resolve();',
+        '};',
+        'export const wire = (): void => {',
+        '  register(handleAsync);',
+        '};',
+        '',
+      ].join('\n'),
+    );
+
+    const { status, diagnostics } = runTypedOxlint(dir);
+    expect(status).toBe(1);
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'typescript(no-misused-promises)',
+          severity: 'error',
+        }),
+      ]),
+    );
+  });
+
+  it('void ラッパーで非同期呼び出しを包んだコールバックは許可する', () => {
+    const dir = createTypedWorkspace(
+      [
+        'const register = (onClick: () => void): void => {',
+        '  onClick();',
+        '};',
+        'const handleAsync = async (): Promise<void> => {',
+        '  await Promise.resolve();',
+        '};',
+        'export const wire = (): void => {',
+        '  register(() => {',
+        '    void handleAsync();',
+        '  });',
+        '};',
+        '',
+      ].join('\n'),
+    );
+
+    const { status, diagnostics } = runTypedOxlint(dir);
+    expect(status).toBe(0);
+    expect(diagnostics).toEqual([]);
   });
 });

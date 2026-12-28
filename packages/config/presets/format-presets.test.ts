@@ -180,7 +180,7 @@ describe('フォーマット・型設定プリセット', () => {
         'typescript/no-generated-empty-object-type': 'off',
         'typescript/no-implied-eval': 'off',
         'typescript/no-meaningless-void-operator': 'off',
-        'typescript/no-misused-promises': 'off',
+        'typescript/no-misused-promises': 'error',
         'typescript/no-misused-spread': 'off',
         'typescript/no-mixed-enums': 'off',
         'typescript/no-redundant-type-constituents': 'off',
