@@ -69,6 +69,7 @@ type FakeChildContextRecord = {
   readonly options?: KeelNewContextOptions;
   readonly emitter: EventEmitter;
   readonly addedCookies: Array<readonly QaSessionCookie[]>;
+  readonly cookieHeaders: () => Readonly<Record<string, string>>;
   readonly fixedTimes: Array<string | number | Date>;
   closed: boolean;
 };
@@ -87,6 +88,8 @@ type FakeHarness = {
     readonly bodyText?: string;
     readonly textDelayMs?: number;
     readonly textError?: Error;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly headersError?: Error;
   }) => void;
   readonly addedCookies: readonly (readonly QaSessionCookie[])[];
   readonly postCalls: readonly {
@@ -180,12 +183,28 @@ const createFakeHarness = (options?: {
 }): FakeHarness => {
   const emitter = new EventEmitter();
   const addedCookies: Array<readonly QaSessionCookie[]> = [];
+  const primaryCookies = new Map<string, string>();
   const postCalls: Array<{ readonly url: string; readonly options?: KeelRequestPostOptions }> = [];
   const fetchCalls: Array<{ readonly url: string; readonly options?: KeelRequestFetchOptions }> =
     [];
   const primaryFixedTimes: Array<string | number | Date> = [];
   const childContexts: FakeChildContextRecord[] = [];
   const attachments: FakeAttachment[] = [];
+
+  const formatCookieHeaders = (
+    cookies: ReadonlyMap<string, string>,
+  ): Readonly<Record<string, string>> =>
+    cookies.size === 0
+      ? {}
+      : {
+          cookie: [...cookies.entries()].map(([name, value]) => `${name}=${value}`).join('; '),
+        };
+
+  const applyCookies = (target: Map<string, string>, cookies: readonly QaSessionCookie[]): void => {
+    for (const cookie of cookies) {
+      target.set(cookie.name, cookie.value);
+    }
+  };
 
   const createOn =
     (targetEmitter: EventEmitter): KeelContext<KeelPage>['on'] =>
@@ -215,9 +234,11 @@ const createFakeHarness = (options?: {
       if (options?.addCookiesImpl) {
         return options.addCookiesImpl(cookies).then(() => {
           addedCookies.push(cookies);
+          applyCookies(primaryCookies, cookies);
         });
       }
       addedCookies.push(cookies);
+      applyCookies(primaryCookies, cookies);
       return Promise.resolve();
     },
     newPage: async () => primaryPage,
@@ -230,10 +251,12 @@ const createFakeHarness = (options?: {
         return options.newContextImpl(contextOptions);
       }
       const childEmitter = new EventEmitter();
+      const childCookies = new Map<string, string>();
       const childRecord: FakeChildContextRecord = {
         options: contextOptions,
         emitter: childEmitter,
         addedCookies: [],
+        cookieHeaders: () => formatCookieHeaders(childCookies),
         fixedTimes: [],
         closed: false,
       };
@@ -251,6 +274,7 @@ const createFakeHarness = (options?: {
         on: createOn(childEmitter),
         addCookies: async (cookies) => {
           childRecord.addedCookies.push(cookies);
+          applyCookies(childCookies, cookies);
         },
         newPage: async () => childPage,
         close: async () => {
@@ -327,11 +351,27 @@ const createFakeHarness = (options?: {
     emitWebError: (error) => {
       emitter.emit('weberror', { error: () => error });
     },
-    emitResponse: ({ status, method, url, bodyText = '', textDelayMs = 0, textError }) => {
+    emitResponse: ({
+      status,
+      method,
+      url,
+      bodyText = '',
+      textDelayMs = 0,
+      textError,
+      headers,
+      headersError,
+    }) => {
+      const resolvedHeaders = headers ?? formatCookieHeaders(primaryCookies);
       emitter.emit('response', {
         status: () => status,
         url: () => url,
-        request: () => ({ method: () => method }),
+        request: () => ({
+          method: () => method,
+          allHeaders: () =>
+            headersError === undefined
+              ? Promise.resolve({ ...resolvedHeaders })
+              : rejecting(headersError),
+        }),
         text: () => {
           if (textError !== undefined) {
             return rejecting(textError);
@@ -454,10 +494,148 @@ describe('createKeelTest 自動監視・expectResponse・添付ファイル', ()
         path: '/api/invoices',
         status: 200,
         via: 'page',
-        actor: { tenant: 'tenant-a', role: 'admin' },
+        actor: null,
         declared: false,
       },
     ]);
+  });
+
+  it('ページ由来の観測 actor はログイン前は null、loginAs 後はそのセッション、Cookie 変更後は変更後の値になる', async () => {
+    const harness = createFakeHarness();
+    const sessionA = parseQaSession({ tenantId: 'tenant-a', role: 'admin' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          bodyText: JSON.stringify({ user: null }),
+        });
+
+        expect(await qa.loginAs(sessionA)).toEqual(ok(undefined));
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          bodyText: JSON.stringify({ user: 'admin' }),
+        });
+
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          bodyText: JSON.stringify({ user: 'viewer' }),
+          headers: { cookie: 'keel_qa_tenant=tenant-b; keel_qa_role=viewer' },
+        });
+      }),
+    ).resolves.toBeUndefined();
+
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/me',
+        status: 200,
+        via: 'page',
+        actor: null,
+        declared: false,
+      },
+      {
+        method: 'GET',
+        path: '/api/me',
+        status: 200,
+        via: 'page',
+        actor: { tenant: 'tenant-a', role: 'admin' },
+        declared: false,
+      },
+      {
+        method: 'GET',
+        path: '/api/me',
+        status: 200,
+        via: 'page',
+        actor: { tenant: 'tenant-b', role: 'viewer' },
+        declared: false,
+      },
+    ]);
+  });
+
+  it('ページ由来の観測 actor は x-keel-* ヘッダーから解決でき、ヘッダーと Cookie が矛盾する場合はサーバーと同様に null になる', async () => {
+    const harness = createFakeHarness();
+
+    await expect(
+      harness.runTest(async () => {
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/clients`,
+          bodyText: JSON.stringify({ items: [] }),
+          headers: {
+            'x-keel-tenant-id': 'tenant-b',
+            'x-keel-role': 'viewer',
+            cookie: 'keel_qa_tenant=%20; keel_qa_role=%20',
+          },
+        });
+
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/clients`,
+          bodyText: JSON.stringify({ items: [] }),
+          headers: {
+            'x-keel-tenant-id': 'tenant-b',
+            'x-keel-role': 'viewer',
+            cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=admin',
+          },
+        });
+      }),
+    ).resolves.toBeUndefined();
+
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/clients',
+        status: 200,
+        via: 'page',
+        actor: { tenant: 'tenant-b', role: 'viewer' },
+        declared: false,
+      },
+      {
+        method: 'GET',
+        path: '/api/clients',
+        status: 200,
+        via: 'page',
+        actor: null,
+        declared: false,
+      },
+    ]);
+  });
+
+  it('request.allHeaders() が失敗した場合は actor を推測せず rule_violation で失格にする', async () => {
+    const harness = createFakeHarness();
+    const sessionA = parseQaSession({ tenantId: 'tenant-a', role: 'admin' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect(await qa.loginAs(sessionA)).toEqual(ok(undefined));
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/invoices`,
+          bodyText: JSON.stringify({ items: [] }),
+          headersError: new Error('request context disposed'),
+        });
+      }),
+    ).rejects.toThrow('操作者を特定できませんでした');
+
+    expect(harness.attachments.map((a) => a.name)).toEqual([
+      'keel-api-observations',
+      'keel-disqualified',
+    ]);
+    expect(JSON.parse(String(harness.attachments[0]?.body))).toEqual([]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(disqBody.map((d: { readonly kind: string }) => d.kind)).toEqual(['rule_violation']);
   });
 
   it('expectResponse で宣言した 4xx と対応する Chromium console.error は通過する', async () => {
@@ -622,6 +800,41 @@ describe('createKeelTest resetAndSeed と Leak Detector 自動連携', () => {
     ]);
   });
 
+  it('loginAs 前の未認証ページ応答に tenant-a のカナリアが含まれた場合も漏洩として検知する', async () => {
+    const harness = createFakeHarness();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect((await qa.resetAndSeed())._unsafeUnwrap().scenario).toBe('default');
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/invoices`,
+          bodyText: JSON.stringify({ leak: 'canaryaaaa1111' }),
+        });
+      }),
+    ).rejects.toThrow('foreign_canary');
+
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        status: 200,
+        via: 'page',
+        actor: null,
+        declared: false,
+      },
+    ]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(
+      disqBody.map((d: { readonly kind: string; readonly leakKind?: string }) => ({
+        kind: d.kind,
+        leakKind: d.leakKind,
+      })),
+    ).toEqual([{ kind: 'leak_detected', leakKind: 'foreign_canary' }]);
+  });
+
   it('resetAndSeed が失敗した場合は適切な Result エラーを返す', async () => {
     const harness = createFakeHarness({
       postImpl: async () =>
@@ -770,10 +983,25 @@ describe('createKeelTest qa.newSession', () => {
         if (childRes.isOk()) {
           expect(childRes.value.session).toEqual(sessionB);
         }
-        harness.childContexts[0]?.emitter.emit('response', {
+        const childRecord = harness.childContexts[0];
+        childRecord?.emitter.emit('response', {
           status: () => 200,
           url: () => `${DEFAULT_QA_API_URL}/api/invoices`,
-          request: () => ({ method: () => 'GET' }),
+          request: () => ({
+            method: () => 'GET',
+            allHeaders: async () => ({ ...childRecord.cookieHeaders() }),
+          }),
+          text: async () => JSON.stringify({ items: [] }),
+        });
+        childRecord?.emitter.emit('response', {
+          status: () => 200,
+          url: () => `${DEFAULT_QA_API_URL}/api/clients`,
+          request: () => ({
+            method: () => 'GET',
+            allHeaders: async () => ({
+              cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=admin',
+            }),
+          }),
           text: async () => JSON.stringify({ items: [] }),
         });
       }),
@@ -796,6 +1024,14 @@ describe('createKeelTest qa.newSession', () => {
         status: 200,
         via: 'page',
         actor: { tenant: 'tenant-b', role: 'viewer' },
+        declared: false,
+      },
+      {
+        method: 'GET',
+        path: '/api/clients',
+        status: 200,
+        via: 'page',
+        actor: { tenant: 'tenant-a', role: 'admin' },
         declared: false,
       },
     ]);

@@ -60,6 +60,7 @@ import {
   newQaSessionCookies,
   newQaSessionHeaders,
   parseQaBaseUrl,
+  resolveQaActorFromHeaders,
 } from './qa-session.ts';
 import {
   type QaBaseUrl,
@@ -187,7 +188,6 @@ const formatDisqualifications = (disqualifications: readonly QaDisqualification[
 const attachContextMonitoring = <TPage extends KeelPage>(
   targetContext: KeelContext<TPage>,
   collector: ErrorCollector,
-  getActor: () => QaObservationActor | null,
   trackRead: (promise: Promise<void>) => void,
 ): void => {
   targetContext.on('console', (message) => {
@@ -206,23 +206,34 @@ const attachContextMonitoring = <TPage extends KeelPage>(
 
   targetContext.on('response', (response) => {
     const status = response.status();
-    const method = response.request().method();
+    const request = response.request();
+    const method = request.method();
     const url = response.url();
-    const actor = getActor();
 
     if (isApiUrl(url)) {
-      const readTask = readResponseBody(collector, response, { status, method, url }).then(
-        (bodyText) => {
-          recordRawResponse(collector, {
-            status,
-            method,
-            url,
-            bodyText,
-            via: 'page',
-            actor,
-          });
-        },
+      const headersTask = ResultAsync.fromPromise(request.allHeaders(), (cause) =>
+        newRuleViolationMessage(
+          `API リクエストヘッダーの読み取りに失敗し、操作者を特定できませんでした: ${String(status)} ${method} ${url}: ${String(cause)}`,
+        ),
       );
+      const bodyTask = readResponseBody(collector, response, { status, method, url });
+      const readTask = Promise.all([headersTask, bodyTask]).then(([headersResult, bodyText]) => {
+        headersResult.match(
+          (headers) => {
+            recordRawResponse(collector, {
+              status,
+              method,
+              url,
+              bodyText,
+              via: 'page',
+              actor: resolveQaActorFromHeaders(headers),
+            });
+          },
+          (violation) => {
+            collector.recordRuleViolation(violation);
+          },
+        );
+      });
       trackRead(readTask);
       return;
     }
@@ -234,7 +245,7 @@ const attachContextMonitoring = <TPage extends KeelPage>(
         url,
         bodyText: '',
         via: 'page',
-        actor,
+        actor: null,
       });
     }
   });
@@ -306,12 +317,7 @@ const runQaFixture = async <
     pendingReads.push(promise);
   };
 
-  attachContextMonitoring(
-    args.context,
-    collector,
-    () => actorFromSession(currentSession),
-    trackRead,
-  );
+  attachContextMonitoring(args.context, collector, trackRead);
 
   const executeApiRequest = (
     method: QaHttpMethod,
@@ -450,12 +456,7 @@ const runQaFixture = async <
             newInternalError,
           ).andThen((childContext) => {
             childContexts.push(childContext);
-            attachContextMonitoring(
-              childContext,
-              collector,
-              () => actorFromSession(session),
-              trackRead,
-            );
+            attachContextMonitoring(childContext, collector, trackRead);
             return ResultAsync.fromPromise(childContext.addCookies(cookies), newInternalError)
               .andThen(() => ResultAsync.fromPromise(childContext.newPage(), newInternalError))
               .andThen((childPage) => {

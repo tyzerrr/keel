@@ -140,7 +140,7 @@ export type QaSetNowError = InvalidArgumentError | InternalError;
 
 export type KeelConsoleMessage = Pick<ConsoleMessage, 'type' | 'text' | 'location'>;
 
-export type KeelPageRequest = Pick<Request, 'method'>;
+export type KeelPageRequest = Pick<Request, 'method' | 'allHeaders'>;
 
 export type KeelPageResponse = Pick<Response, 'status' | 'url' | 'text'> & {
   readonly request: () => KeelPageRequest;
