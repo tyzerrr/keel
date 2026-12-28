@@ -1,24 +1,34 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noZodParseRule } from './no-zod-parse.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const filename = '/repo/packages/runtime/src/invoice.ts';
 
 ruleTester.run('no-zod-parse', noZodParseRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'S.safeParse',
+      args: 'raw',
+      use: (call) => `export const read = (raw: unknown) => ${call};`,
+      filename,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+    }),
+    {
+      name: 'const のキーで読んだ node:path や JSON の parse は許可される',
+      filename,
+      code: "import path from 'node:path'; const KEY = 'parse'; const { [KEY]: parseJson } = JSON; export const split = (p: string) => [path[KEY](p), JSON[KEY](p), parseJson(p)];",
+    },
     {
       name: 'トップレベル const の静的な文字列リテラルは許可される',
       filename,
@@ -136,6 +146,60 @@ ruleTester.run('no-zod-parse', noZodParseRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'S',
+      use: (x) => `export const read = (raw: unknown) => ${x}.parse(raw);`,
+      filename,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noZodParse' }],
+    }),
+    ...newBypassCases({
+      target: 'S.parse',
+      args: 'raw',
+      use: (call) => `export const read = (raw: unknown) => ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation', 'receiver'],
+      except: ['optionalCall', 'nullishSelf'],
+      errors: [{ messageId: 'noUnboundZodParse' }],
+    }),
+    ...newBypassCases({
+      target: 'S.parseAsync',
+      args: 'raw',
+      use: (call) => `export const read = (raw: unknown) => ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      except: ['nullishSelf'],
+      errors: [{ messageId: 'noZodParseAsync' }],
+    }),
+    {
+      name: 'const のキーで読んだ parse の呼び出し・退避・分割代入もエラーになる',
+      filename,
+      code: "const KEY = 'parse'; const KEYS = { async: 'parseAsync' } as const; export const read = (raw: unknown) => [S[KEY](raw), S[KEYS.async](raw)]; const run = S[KEY]; const { [KEY]: parse, [KEYS.async]: parseAsync } = S; export const newA = (x: string) => S[KEY](x);",
+      errors: [
+        { messageId: 'noZodParse' },
+        { messageId: 'noZodParseAsync' },
+        { messageId: 'noUnboundZodParse' },
+        { messageId: 'noUnboundZodParse' },
+        { messageId: 'noZodParseAsync' },
+        { messageId: 'noZodParse' },
+      ],
+    },
+    {
+      name: 'ラップ・分岐・間接呼び出しで得た node:path は許可リストとみなさない',
+      filename,
+      code: "import path from 'node:path'; export const read = (raw: unknown) => [(path ?? S).parse(raw), (path as typeof S).parse(raw), require.call(null, 'node:path').parse(raw)];",
+      errors: [
+        { messageId: 'noZodParse' },
+        { messageId: 'noZodParse' },
+        { messageId: 'noZodParse' },
+      ],
+    },
+    {
+      name: '.test.js のような JavaScript のテストは対象になる',
+      filename: '/repo/packages/cli/scripts/build.test.js',
+      code: 'export const read = (raw) => InvoiceSchema.parse(raw);',
+      errors: [{ messageId: 'noZodParse' }],
+    },
     {
       name: '通常の関数内での動的な parse はエラーになる',
       filename,

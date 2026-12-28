@@ -1,8 +1,14 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { findEnclosingFunction, readMemberPropertyName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { isTestFile } from '../file-target.ts';
+import {
+  readModuleExport,
+  readResolvedMemberName,
+  readResolvedPropertyKeyName,
+} from '../origin.ts';
 
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/;
+const TYPESCRIPT_FILE_PATTERN = /\.(?:tsx?|[cm]ts)$/;
 
 const CONSTRUCTOR_NAME_PATTERN = /^new[A-Z]/;
 
@@ -12,35 +18,26 @@ const PATH_MODULES: ReadonlySet<string> = new Set(['node:path', 'path']);
 
 const PATH_PLATFORM_PROPERTIES: ReadonlySet<string> = new Set(['posix', 'win32']);
 
-const isRequireOfPathModule = (node: TSESTree.Expression | null): boolean =>
+const isPathModuleValue = (node: TSESTree.Node): boolean =>
+  PATH_MODULES.has(readModuleExport({ node, path: ['parse'] })?.source ?? '');
+
+const isPathModuleCall = (node: TSESTree.Expression | null): boolean =>
   node?.type === AST_NODE_TYPES.CallExpression &&
   node.callee.type === AST_NODE_TYPES.Identifier &&
-  node.callee.name === 'require' &&
   node.arguments.length === 1 &&
-  PATH_MODULES.has(readStaticString(node.arguments[0]) ?? '');
+  isPathModuleValue(node);
 
-const isPathModuleDefinition = (definition: TSESLint.Scope.Definition): boolean => {
-  const node = definition.node;
-  if (
-    node.type === AST_NODE_TYPES.ImportDefaultSpecifier ||
-    node.type === AST_NODE_TYPES.ImportNamespaceSpecifier ||
-    node.type === AST_NODE_TYPES.ImportSpecifier
-  ) {
-    return PATH_MODULES.has(readStaticString(node.parent.source) ?? '');
-  }
-  return (
-    node.type === AST_NODE_TYPES.VariableDeclarator &&
-    node.id.type === AST_NODE_TYPES.Identifier &&
-    isRequireOfPathModule(node.init)
-  );
-};
+const isPathModuleDefinition = ({ node }: TSESLint.Scope.Definition): boolean =>
+  node.type === AST_NODE_TYPES.VariableDeclarator
+    ? node.id.type === AST_NODE_TYPES.Identifier && isPathModuleCall(node.init)
+    : isPathModuleValue(node);
 
 const isUnshadowedRequire = (scope: TSESLint.Scope.Scope): boolean =>
   (ASTUtils.findVariable(scope, 'require')?.defs.length ?? 0) === 0;
 
 const isBuiltinParseOwner = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
   if (node.type === AST_NODE_TYPES.CallExpression) {
-    return isRequireOfPathModule(node) && isUnshadowedRequire(scope);
+    return isPathModuleCall(node) && isUnshadowedRequire(scope);
   }
   if (node.type === AST_NODE_TYPES.Identifier) {
     const variable = ASTUtils.findVariable(scope, node.name);
@@ -91,11 +88,6 @@ const isStaticLiteral = (node: TSESTree.Node | null): boolean => {
   return false;
 };
 
-const isFunctionBoundary = (node: TSESTree.Node): boolean =>
-  node.type === AST_NODE_TYPES.ArrowFunctionExpression ||
-  node.type === AST_NODE_TYPES.FunctionExpression ||
-  node.type === AST_NODE_TYPES.FunctionDeclaration;
-
 const isTopLevelConstDeclaration = (declaration: TSESTree.VariableDeclaration): boolean =>
   declaration.kind === 'const' &&
   (declaration.parent.type === AST_NODE_TYPES.Program ||
@@ -103,7 +95,7 @@ const isTopLevelConstDeclaration = (declaration: TSESTree.VariableDeclaration): 
       declaration.parent.parent.type === AST_NODE_TYPES.Program));
 
 const isInTopLevelConstInit = (child: TSESTree.Node, node: TSESTree.Node | undefined): boolean => {
-  if (!node || node.type === AST_NODE_TYPES.Program || isFunctionBoundary(node)) {
+  if (!node || node.type === AST_NODE_TYPES.Program || ASTUtils.isFunction(node)) {
     return false;
   }
   if (node.type === AST_NODE_TYPES.VariableDeclarator) {
@@ -112,12 +104,7 @@ const isInTopLevelConstInit = (child: TSESTree.Node, node: TSESTree.Node | undef
   return isInTopLevelConstInit(node, node.parent);
 };
 
-const findNearestFunction = (node: TSESTree.Node | undefined): TSESTree.Node | undefined =>
-  !node || node.type === AST_NODE_TYPES.Program || isFunctionBoundary(node)
-    ? node
-    : findNearestFunction(node.parent);
-
-const isConstructorFunction = (node: TSESTree.Node | undefined): boolean => {
+const isConstructorFunction = (node: TSESTree.Node | null): boolean => {
   if (node?.type === AST_NODE_TYPES.FunctionDeclaration) {
     return !node.async && CONSTRUCTOR_NAME_PATTERN.test(node.id?.name ?? '');
   }
@@ -155,14 +142,9 @@ const isAllowedParseCall = (member: TSESTree.MemberExpression): boolean => {
   }
   return (
     (isStaticLiteral(argument) && isInTopLevelConstInit(call, call.parent)) ||
-    isConstructorFunction(findNearestFunction(call.parent))
+    isConstructorFunction(findEnclosingFunction(call))
   );
 };
-
-const readPatternPropertyName = (property: TSESTree.Property): string | null =>
-  !property.computed && property.key.type === AST_NODE_TYPES.Identifier
-    ? property.key.name
-    : readStaticString(property.key);
 
 export const noZodParseRule = createRule({
   name: 'no-zod-parse',
@@ -183,17 +165,18 @@ export const noZodParseRule = createRule({
     },
   },
   create(context) {
-    if (TEST_FILE_PATTERN.test(normalizeFilename(context.filename))) {
+    if (isTestFile(context.filename) && TYPESCRIPT_FILE_PATTERN.test(context.filename)) {
       return {};
     }
+    const { sourceCode } = context;
 
     return {
       MemberExpression(node) {
-        const propertyName = readMemberPropertyName(node);
+        const propertyName = readResolvedMemberName(node, sourceCode);
         if (propertyName !== 'parse' && propertyName !== 'parseAsync') {
           return;
         }
-        if (isBuiltinParseOwner(node.object, context.sourceCode.getScope(node))) {
+        if (isBuiltinParseOwner(node.object, sourceCode.getScope(node))) {
           return;
         }
         if (propertyName === 'parseAsync') {
@@ -209,7 +192,7 @@ export const noZodParseRule = createRule({
         }
       },
       'ObjectPattern > Property'(node: TSESTree.Property) {
-        const propertyName = readPatternPropertyName(node);
+        const propertyName = readResolvedPropertyKeyName(node, sourceCode);
         if (propertyName !== 'parse' && propertyName !== 'parseAsync') {
           return;
         }
@@ -219,7 +202,7 @@ export const noZodParseRule = createRule({
           declarator?.type === AST_NODE_TYPES.VariableDeclarator &&
           declarator.id === pattern &&
           declarator.init &&
-          isBuiltinParseOwner(declarator.init, context.sourceCode.getScope(declarator))
+          isBuiltinParseOwner(declarator.init, sourceCode.getScope(declarator))
         ) {
           return;
         }
