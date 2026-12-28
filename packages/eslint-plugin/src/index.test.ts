@@ -149,7 +149,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'require-idempotency-unique-index',
   'require-keel-base-columns',
   'require-keel-database-client-in-repository',
-  'require-keel-env-guard',
   'require-read-transaction-for-paginated-read',
   'require-transaction-for-multi-write',
   'static-api-route',

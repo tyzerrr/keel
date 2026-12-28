@@ -1,22 +1,31 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { requireKeelEnvGuardRule } from './require-keel-env-guard.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const QA_MAIN_FILE = '/repo/apps/api/src/qa-main.ts';
+const BASE_IMPORT = "import { parseAllowedKeelEnv } from '@keel/runtime';";
 
 ruleTester.run('require-keel-env-guard', requireKeelEnvGuardRule, {
   valid: [
+    ...newBypassSnippets({
+      target: "parseAllowedKeelEnv(process.env, ['qa'])",
+      prelude: BASE_IMPORT,
+      use: (expression) => `export const env = ${expression};`,
+      filename: QA_MAIN_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+    }),
+    {
+      name: 'as const を付けた許可環境配列と globalThis / global の process.env は許可される',
+      filename: QA_MAIN_FILE,
+      code: [
+        BASE_IMPORT,
+        "export const envA = parseAllowedKeelEnv(globalThis.process.env, ['local', 'qa'] as const);",
+        "export const envB = parseAllowedKeelEnv(global.process.env.KEEL_ENV, ['qa' as const]);",
+        "let envC; envC = parseAllowedKeelEnv(process.env, ['qa']);",
+      ].join('\n'),
+    },
     {
       filename: '/repo/apps/api/src/qa-main.ts',
       code: [
@@ -59,6 +68,74 @@ ruleTester.run('require-keel-env-guard', requireKeelEnvGuardRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: "parseAllowedKeelEnv(process.env, ['qa'])",
+      prelude: BASE_IMPORT,
+      use: (expression) => `${expression};`,
+      filename: QA_MAIN_FILE,
+      covers: ['wrapper'],
+      errors: [{ messageId: 'discardedResult' }],
+    }),
+    ...newBypassCases({
+      target: 'parseAllowedKeelEnv',
+      args: "process.env, ['qa']",
+      prelude: BASE_IMPORT,
+      use: (call) => `export const env = ${call};`,
+      filename: QA_MAIN_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+      except: ['satisfiesExpression'],
+      errors: [{ messageId: 'missingGuard' }],
+    }),
+    ...newBypassCases({
+      target: 'process.env',
+      prelude: BASE_IMPORT,
+      use: (expression) => `export const env = parseAllowedKeelEnv(${expression}, ['qa']);`,
+      filename: QA_MAIN_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      except: ['satisfiesExpression', 'bracketKey', 'templateKey'],
+      errors: [{ messageId: 'invalidEnvArg' }],
+    }),
+    ...newBypassCases({
+      target: "['local', 'qa']",
+      prelude: BASE_IMPORT,
+      use: (expression) => `export const env = parseAllowedKeelEnv(process.env, ${expression});`,
+      filename: QA_MAIN_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      except: ['satisfiesExpression', 'constAlias', 'chainedAlias'],
+      errors: [{ messageId: 'dynamicAllowedEnvs' }],
+    }),
+    {
+      name: 'ブラウザ由来のグローバルや分岐を含むグローバル経由の process.env は許可されない',
+      filename: QA_MAIN_FILE,
+      code: [
+        BASE_IMPORT,
+        "export const envA = parseAllowedKeelEnv(window.process.env, ['qa']);",
+        "export const envB = parseAllowedKeelEnv(self.process.env, ['qa']);",
+        "export const envC = parseAllowedKeelEnv((fake ?? globalThis).process.env, ['qa']);",
+      ].join('\n'),
+      errors: [
+        { messageId: 'invalidEnvArg' },
+        { messageId: 'invalidEnvArg' },
+        { messageId: 'invalidEnvArg' },
+      ],
+    },
+    {
+      name: '型表明で包んだ許可環境配列や要素は許可されない',
+      filename: QA_MAIN_FILE,
+      code: [
+        BASE_IMPORT,
+        "const ALLOWED = ['qa'];",
+        'export const envA = parseAllowedKeelEnv(process.env, ALLOWED as unknown);',
+        "export const envB = parseAllowedKeelEnv(process.env, ['qa' as unknown]);",
+      ].join('\n'),
+      errors: [{ messageId: 'dynamicAllowedEnvs' }, { messageId: 'dynamicAllowedEnvs' }],
+    },
+    {
+      name: '.jsx の QA エントリポイントでもガード欠落を検出する',
+      filename: '/repo/apps/api/src/__qa/main.jsx',
+      code: 'export const run = () => 1;',
+      errors: [{ messageId: 'missingGuard' }],
+    },
     {
       filename: '/repo/apps/api/src/__qa/main.ts',
       code: [
