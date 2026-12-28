@@ -401,8 +401,8 @@ const renderTable = (params: {
   ...params.rows.map(renderRow),
 ];
 
-const renderMarkerValue = (value: string): QaMarkdownInline => {
-  const safe = value.replace(/[^A-Za-z0-9_-]/g, '');
+const renderMarkerValue = (value: string, localPaths: QaLocalPaths): QaMarkdownInline => {
+  const safe = redactLocalPaths(value, localPaths).replace(/[^A-Za-z0-9_-]/g, '');
   return newInline(safe.length === 0 ? 'invalid' : safe);
 };
 
@@ -410,12 +410,13 @@ const renderMarker = (params: {
   readonly report: QaRunReport;
   readonly testedSha: string;
   readonly target: QaReportTarget | null;
+  readonly localPaths: QaLocalPaths;
 }): QaMarkdownInline => {
-  const { report, testedSha, target } = params;
-  const run = renderMarkerValue(report.runId);
-  const tested = renderMarkerValue(testedSha);
-  const qaSha = renderMarkerValue(report.guard.qaSha ?? 'none');
-  const prHead = renderMarkerValue(target?.headSha ?? 'none');
+  const { report, testedSha, target, localPaths } = params;
+  const run = renderMarkerValue(report.runId, localPaths);
+  const tested = renderMarkerValue(testedSha, localPaths);
+  const qaSha = renderMarkerValue(report.guard.qaSha ?? 'none', localPaths);
+  const prHead = renderMarkerValue(target?.headSha ?? 'none', localPaths);
   return inline`<!-- keel-qa run=${run} tested=${tested} qa-sha=${qaSha} pr-head=${prHead} -->`;
 };
 
@@ -1001,7 +1002,7 @@ const renderWithLimits = (params: {
   );
   const blocks: readonly (readonly QaMarkdownBlock[])[] = [
     [
-      renderMarker({ report, testedSha, target }),
+      renderMarker({ report, testedSha, target, localPaths }),
       inline`## keel QA — ${describeVerdict(report, localPaths)}`,
     ],
     renderSummary({ report, target, localPaths }),

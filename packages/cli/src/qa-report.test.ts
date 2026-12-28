@@ -232,6 +232,8 @@ const render = (
 const rowOf = (markdown: string, label: string): string | undefined =>
   markdown.split('\n').find((line) => line.startsWith(`| ${label} |`));
 
+const markerOf = (markdown: string): string => markdown.split('\n')[0] ?? '';
+
 const sectionOf = (markdown: string, heading: string): string => {
   const [, rest] = markdown.split(`\n${heading}\n`);
   return rest?.split(/\n(?=### |<details>)/)[0]?.trim() ?? '';
@@ -1474,6 +1476,27 @@ describe('renderQaReportMarkdown のローカルパスの秘匿', () => {
 
     expect(markdown).toContain('trace.zip');
     expect(markdown).not.toContain('/srv');
+    expect(markerOf(markdown)).not.toMatch(/srv|user|corp|example|org|app/);
+  });
+
+  it.each([
+    '/home/alice/work/secret-app/a.ts',
+    '/home/alice/work/secret-app',
+    '/home/alice/.npmrc',
+    '/srv/user@corp.example.com/trace.zip',
+    '/srv/@org/app/trace.zip',
+    'x /home/alice/a /srv/@org/app/b',
+  ])('git.sha が %s でも、1 行目のマーカーにパスの成分を残さない', (sha) => {
+    const localPaths = QaLocalPathsSchema.parse({
+      projects: ['/home/alice/work/secret-app', '/srv/@org/app'],
+      homes: ['/home/alice', '/srv/user@corp.example.com'],
+    });
+    const markdown = render(newReport({ git: { sha, dirty: false } }), null, TARGET, localPaths);
+
+    expect(markerOf(markdown)).toMatch(
+      /^<!-- keel-qa run=\S+ tested=\S+ qa-sha=\S+ pr-head=\S+ -->$/,
+    );
+    expect(markerOf(markdown)).not.toMatch(/home|alice|work|secret|srv|user|corp|example|org|app/);
   });
 
   it('全角の ＠ を含むパスは、@ を置き換えた後で初めて一致する表記も残さない', () => {
