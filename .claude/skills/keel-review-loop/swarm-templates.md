@@ -520,8 +520,8 @@ def main() -> int:
             target_prs, excluded_prs = split_by_head_prefix(prs, args.head_prefix)
             print_excluded_prs(excluded_prs, args.head_prefix)
             if not target_prs:
-                print("{}: 対象の Open PR は 0 件（--head-prefix={}）。監査対象なし。".format(repo, args.head_prefix))
-                return 0
+                print("{}: 対象の Open PR が 0 件（--head-prefix={}）。接頭辞の誤りの可能性があるため不合格とする。".format(repo, args.head_prefix))
+                return 1
 
         failed = False
         chain, chain_errors = build_chain(target_prs, args.trunk, excluded_prs)
@@ -573,7 +573,7 @@ if __name__ == "__main__":
     sys.exit(main())
 ```
 
-終了コードは `0` = 全項目合格、`1` = 違反あり、`2` = `gh` の失敗または一覧の切り詰めである。
+終了コードは `0` = 全項目合格、`1` = 違反あり・`--head-prefix` に一致する Open PR が 0 件、`2` = `gh` の失敗または一覧の切り詰めである。
 
 ## 8. ボトムアップ・スタックマージスクリプト
 
@@ -876,8 +876,8 @@ def main() -> int:
             target_prs, excluded_prs = split_by_head_prefix(prs, opts.head_prefix)
             print_excluded_prs(excluded_prs, opts.head_prefix)
             if not target_prs:
-                print("{}: 対象の Open PR は 0 件（--head-prefix={}）。マージ対象なし。".format(repo, opts.head_prefix))
-                return 0
+                print("{}: 対象の Open PR が 0 件（--head-prefix={}）。接頭辞の誤りの可能性があるため計画を作れない。".format(repo, opts.head_prefix))
+                return 1
         chain, errors = build_chain(target_prs, opts.trunk, excluded_prs)
         if errors:
             print("スタックが {} からの一本線ではないため計画を作れない:".format(opts.trunk))
@@ -933,4 +933,4 @@ if __name__ == "__main__":
     sys.exit(main())
 ```
 
-終了コードは `0` = 成功（dry-run では計画に問題なし）、`1` = 前提違反・スタック不整合・マージ停止、`2` = `gh` の失敗または一覧の切り詰めである。
+終了コードは `0` = 成功（dry-run では計画に問題なし）、`1` = 前提違反・スタック不整合・`--head-prefix` に一致する Open PR が 0 件・マージ停止、`2` = `gh` の失敗または一覧の切り詰めである。
