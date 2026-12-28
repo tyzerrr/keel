@@ -19,3 +19,14 @@ export const QaLocalPathsSchema = z
   .readonly();
 
 export type QaLocalPaths = z.infer<typeof QaLocalPathsSchema>;
+
+export type QaLocalPathForm = `/${string}`;
+
+export type QaRedactionMark = '.' | '~';
+
+export type QaRedaction = Readonly<{
+  form: QaLocalPathForm;
+  mark: QaRedactionMark;
+}>;
+
+export type QaRedactedText = readonly [chunk: string, rest: QaRedactedText, size: number] | null;

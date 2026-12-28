@@ -52,221 +52,331 @@ describe('QaLocalPathSchema', () => {
 
 describe('redactLocalPaths', () => {
   it.each([
-    {
-      label: 'プロジェクト配下はプロジェクト相対にする',
-      text: 'at /abs/project/e2e/qa/a.spec.ts:30:51',
-      expected: 'at e2e/qa/a.spec.ts:30:51',
-    },
-    {
-      label: '括弧や引用符の直後でも置換する',
-      text: 'at fn (/abs/project/a.ts:1:2) "/home/tester/b.ts"',
-      expected: 'at fn (a.ts:1:2) "~/b.ts"',
-    },
-    {
-      label: 'ホーム配下は ~ にする',
-      text: 'at /home/tester/work/keel/packages/e2e/x.ts:1:2',
-      expected: 'at ~/work/keel/packages/e2e/x.ts:1:2',
-    },
-    {
-      label: 'ホームそのものも、文末の句点や日本語が続いても置換する',
-      text: 'HOME=/home/tester, /home/tester. 場所は/home/testerです',
-      expected: 'HOME=~, ~. 場所は~です',
-    },
-    {
-      label: 'file URL は file:// ごと置換する',
-      text: 'at file:///abs/project/a.ts:1 / file:///home/tester/b.ts:2',
-      expected: 'at a.ts:1 / ~/b.ts:2',
-    },
-    {
-      label: '1 行に複数あっても、複数行でもすべて置換する',
-      text: '/abs/project/a.ts:/abs/project/b.ts\n/abs/project/c.ts',
-      expected: 'a.ts:b.ts\nc.ts',
-    },
-  ])('$label', ({ text, expected }) => {
+    { text: '/abs/project/a.ts', expected: './a.ts' },
+    { text: '/abs/project', expected: '.' },
+    { text: 'dir=/abs/project/', expected: 'dir=./' },
+    { text: '/home/tester/a.ts', expected: '~/a.ts' },
+    { text: '/home/tester', expected: '~' },
+    { text: 'file:///home/tester/a.ts', expected: 'file://~/a.ts' },
+    { text: 'file:///abs/project/a.ts:1', expected: 'file://./a.ts:1' },
+    { text: 'logfile:/home/tester/app.log', expected: 'logfile:~/app.log' },
+    { text: 'profile:/abs/project/a.ts', expected: 'profile:./a.ts' },
+    { text: '(/foo)/../home/tester/a.ts', expected: '(/foo)/..~/a.ts' },
+    { text: 'a=/other,b=/../home/tester/a.ts', expected: 'a=/other,b=/..~/a.ts' },
+    { text: '../../home/tester/a.ts', expected: '../..~/a.ts' },
+    { text: 'at fn (/abs/project/a.ts:1:2)', expected: 'at fn (./a.ts:1:2)' },
+    { text: '/abs/project/a.ts:/home/tester/b.ts\n/abs/project', expected: './a.ts:~/b.ts\n.' },
+    { text: '/abs/project/abs/project/a.ts', expected: '../a.ts' },
+  ])('$text は $expected になる', ({ text, expected }) => {
     expect(redactLocalPaths(text, PATHS)).toBe(expected);
   });
 
   it.each([
-    '/abs/project-other/a.ts',
-    '/abs/project.bak/a.ts',
-    '/abs/project2/a.ts',
-    '/mnt/abs/project/a.ts',
-    '/home/tester-else/a.ts',
-    '/home/tester.old/a.ts',
-    '/home/tester2/a.ts',
-    '/mnt/home/tester/a.ts',
-    'https://example.com/home/tester/a',
-    'https://example.com:8080/home/tester/a',
-    'http://localhost:3000/abs/project/a.ts',
-    'http://[::1]/home/tester/a',
-    'https://home/tester/a',
-    'foo/home/tester/a.ts',
-    'bar/abs/project/a.ts',
-    './home/tester/a.ts',
-    '~/home/tester/a.ts',
-    'my-app/home/tester/a.ts',
-    '/dir with space/home/tester/a.ts',
-  ])('前後が一致するだけの別のパス %s は変えない', (text) => {
-    expect(redactLocalPaths(text, PATHS)).toBe(text);
-  });
-
-  it.each([
     {
-      label: '色付けの制御文字',
-      text: '\u001b[36m/home/tester/a.ts\u001b[0m \u001b[2m/abs/project/b.ts',
-      expected: '\u001b[36m~/a.ts\u001b[0m \u001b[2mb.ts',
+      text: 'https://example.com:8080/home/tester/a',
+      expected: 'https://example.com:8080~/a',
     },
     {
-      label: 'JSON の中で文字のまま残った改行',
-      text: String.raw`"at x\n/home/tester/a.ts\n/abs/project/b.ts"`,
-      expected: String.raw`"at x\n~/a.ts\nb.ts"`,
+      text: 'http://localhost:5173/@fs/abs/project/a.js',
+      expected: 'http://localhost:5173/@fs./a.js',
     },
-    {
-      label: '空白を挟まないコマンドの引数',
-      text: 'cc -I/home/tester/include -L/abs/project/lib -d @/home/tester/body.json',
-      expected: 'cc -I~/include -Llib -d @~/body.json',
-    },
-    {
-      label: '差分の行頭の記号',
-      text: '+/home/tester/a.ts\n-/home/tester/b.ts',
-      expected: '+~/a.ts\n-~/b.ts',
-    },
-    {
-      label: 'Markdown の強調記号',
-      text: '_/home/tester/a.ts_ ~~/home/tester/b.ts~~',
-      expected: '_~/a.ts_ ~~~/b.ts~~',
-    },
-    {
-      label: '省略記号',
-      text: '.../home/tester/a.ts',
-      expected: '...~/a.ts',
-    },
-  ])('$label の直後にある絶対パスは伏せる', ({ text, expected }) => {
-    expect(redactLocalPaths(text, PATHS)).toBe(expected);
-  });
-
-  it.each([
-    { text: '../home/tester/a.ts', expected: '~/a.ts' },
-    { text: 'at ../../../home/tester/a.ts:1:2', expected: 'at ~/a.ts:1:2' },
-    { text: '(../../abs/project/a.ts)', expected: '(a.ts)' },
-    { text: 'http://localhost:5173/@fs/home/tester/a.js:1', expected: '~/a.js:1' },
-    { text: 'http://localhost:5173/@fs/abs/project/a.js:1', expected: 'a.js:1' },
-    { text: 'sqlite:///home/tester/a.db', expected: 'sqlite://~/a.db' },
-    { text: '/mnt/app//home/tester/a.ts', expected: '/mnt/app/~/a.ts' },
-    { text: '/abs/project//abs/project/a.ts', expected: 'a.ts' },
-  ])('別の表記の中に絶対パスが丸ごと入っている $text も伏せる', ({ text, expected }) => {
-    const once = redactLocalPaths(text, PATHS);
-
-    expect(once).toBe(expected);
-    expect(redactLocalPaths(once, PATHS)).toBe(once);
-  });
-
-  it.each([
-    { text: "scandir '/abs/project'", expected: "scandir '.'" },
-    { text: 'Error in /abs/project', expected: 'Error in .' },
-    { text: 'file:///abs/project', expected: '.' },
-    { text: 'dir=/abs/project/', expected: 'dir=.' },
-    { text: 'cwd: "/abs/project/", next', expected: 'cwd: ".", next' },
-    { text: '(/abs/project/) `/abs/project/`', expected: '(.) `.`' },
-    { text: '/abs/project:/abs/project/:/usr/bin', expected: '.:.:/usr/bin' },
-    { text: '/abs/project//', expected: '.' },
-    { text: '/abs/project/\n/abs/project\n', expected: '.\n.\n' },
-    { text: String.raw`"/abs/project/\n"`, expected: String.raw`".\n"` },
-    { text: '\u001b[2m/abs/project/\u001b[22m', expected: '\u001b[2m.\u001b[22m' },
-    { text: '場所は/abs/projectです。/abs/project/。', expected: '場所は.です。.。' },
-    { text: '<file:///abs/project/>', expected: '<.>' },
-  ])('プロジェクトルートそのものを指す $text は . にする', ({ text, expected }) => {
-    const once = redactLocalPaths(text, PATHS);
-
-    expect(once).toBe(expected);
-    expect(redactLocalPaths(once, PATHS)).toBe(once);
-  });
-
-  it.each([
-    { text: '/abs/project/.keel/a.json', expected: '.keel/a.json' },
-    { text: '/abs/project/(app)/[id].tsx', expected: '(app)/[id].tsx' },
-    { text: '/abs/project/*.ts', expected: '*.ts' },
-    { text: '/abs/project/../other/a.ts', expected: '../other/a.ts' },
-    { text: '/abs/project/資料/a.ts', expected: '資料/a.ts' },
-    { text: '/abs/project//home/tester/a.ts', expected: '~/a.ts' },
+    { text: 'foo/home/tester/a.ts', expected: 'foo~/a.ts' },
+    { text: '/dir with space/home/tester/a.ts', expected: '/dir with space~/a.ts' },
+    { text: '/home/tester2/a', expected: '~2/a' },
+    { text: '/abs/project-old/a.ts', expected: '.-old/a.ts' },
   ])(
-    'プロジェクト配下の $text は、記号や日本語で始まる名前でも相対にする',
+    'URL・別のパス・似た名前の途中でも、$text は表記の部分だけを置き換える',
     ({ text, expected }) => {
       expect(redactLocalPaths(text, PATHS)).toBe(expected);
     },
   );
 
-  it('ホーム配下にあるプロジェクトルートそのものは、親ディレクトリの構成を残さない', () => {
+  it('ルート直下の短いプロジェクトは、同じ並びを含む URL のパスも置き換える', () => {
+    const paths = newPaths({ projects: ['/app'], homes: ['/root'] });
+
+    expect(redactLocalPaths('http://localhost:3000/app/users /root/a.ts', paths)).toBe(
+      'http://localhost:3000./users ~/a.ts',
+    );
+  });
+
+  it.each([
+    '',
+    '/',
+    '{"a":"/home/other","b":"/../tester/a.ts"}',
+    'logfile:/var/log/app.log',
+    'profile:/abs/other/a.ts',
+    'config_file:config.json',
+    '(/foo)/../tester/a.ts',
+    'a=/other,b=/../tester/a.ts',
+    '/abs/projec/a.ts /home/teste',
+    'home/tester/a.ts abs/project/a.ts',
+    '/home/x/../tester/a.ts',
+    '/home//tester/a.ts',
+    '%2Fhome%2Ftester',
+    'https://example.com/a?b=c#d',
+    '\u001b[31m失敗\u001b[0m\r\n~/a.ts ./b.ts',
+  ])('伏せる対象の表記を含まない %j は変えない', (text) => {
+    expect(redactLocalPaths(text, PATHS)).toBe(text);
+  });
+
+  it('伏せる対象が無ければ何も変えない', () => {
+    const text = 'at /abs/project/a.ts /home/tester/b.ts /home/tester';
+
+    expect(redactLocalPaths(text, newPaths({ projects: [], homes: [] }))).toBe(text);
+  });
+
+  describe('どの文脈にある、どの表記も残さない', () => {
+    const PROJECT_FORMS = [
+      '/abs/\u30ac\u30a4\u30c9 (app)+[1]$&',
+      '/abs/\u30ab\u3099\u30a4\u30c8\u3099 (app)+[1]$&',
+      '/abs/%E3%82%AC%E3%82%A4%E3%83%89%20(app)+%5B1%5D$&',
+      '/abs/%E3%82%AB%E3%82%99%E3%82%A4%E3%83%88%E3%82%99%20(app)+%5B1%5D$&',
+    ];
+    const HOME_FORMS = [
+      '/home/caf\u00e9',
+      '/home/cafe\u0301',
+      '/home/caf%C3%A9',
+      '/home/cafe%CC%81',
+    ];
+    const FORMS = [...PROJECT_FORMS, ...HOME_FORMS];
+    const REPLACEMENTS = [
+      ...PROJECT_FORMS.map((form) => ({ form, replacement: '.' })),
+      ...HOME_FORMS.map((form) => ({ form, replacement: '~' })),
+    ];
+    const SPELLINGS = [
+      {
+        spelling: '合成済み（NFC）',
+        paths: newPaths({
+          projects: ['/abs/\u30ac\u30a4\u30c9 (app)+[1]$&'],
+          homes: ['/home/caf\u00e9'],
+        }),
+      },
+      {
+        spelling: '分解済み（NFD）',
+        paths: newPaths({
+          projects: ['/abs/\u30ab\u3099\u30a4\u30c8\u3099 (app)+[1]$&/'],
+          homes: ['/home/cafe\u0301/'],
+        }),
+      },
+    ];
+    const CONTEXTS: readonly {
+      readonly context: string;
+      readonly wrap: (path: string) => string;
+    }[] = [
+      { context: '単独', wrap: (path) => path },
+      { context: '引用符', wrap: (path) => `"${path}" '${path}/a.ts' \`${path}\`` },
+      { context: '括弧', wrap: (path) => `(${path}) [${path}/a.ts] <${path}> {${path}}` },
+      { context: '= の後ろ', wrap: (path) => `HOME=${path} --dir=${path}/` },
+      { context: 'コマンドの引数', wrap: (path) => `cc -I${path}/include @${path}/body.json` },
+      { context: 'URL', wrap: (path) => `https://example.com:8080${path}/a?b=${path}#${path}` },
+      { context: 'file URL', wrap: (path) => `file://${path}/a.ts file://localhost${path}` },
+      { context: 'JSON', wrap: (path) => `{"a":"${path}","b":"x\\n${path}/a.ts\\n"}` },
+      { context: '日本語', wrap: (path) => `場所は${path}です。${path}、${path}/資料` },
+      { context: '色付けの制御文字', wrap: (path) => `\u001b[36m${path}\u001b[0m${path}/a.ts` },
+      { context: '行頭と行末', wrap: (path) => `${path}\n${path}/a.ts\r\nat ${path}\n${path}` },
+      { context: '英数字や記号の間', wrap: (path) => `x${path}x_${path}_~${path}~.${path}.` },
+      { context: 'スラッシュの間', wrap: (path) => `//${path}//../${path}/../${path}/./` },
+      { context: '連続', wrap: (path) => `${path}${path}${path}` },
+    ];
+
+    it.each(
+      SPELLINGS.flatMap(({ spelling, paths }) =>
+        CONTEXTS.map(({ context, wrap }) => ({ spelling, paths, context, wrap })),
+      ),
+    )('$spelling のパス・文脈: $context', ({ paths, wrap }) => {
+      REPLACEMENTS.forEach(({ form, replacement }) => {
+        const redacted = redactLocalPaths(wrap(form), paths);
+
+        expect(redacted).toBe(wrap(replacement));
+        expect(FORMS.filter((candidate) => redacted.includes(candidate))).toEqual([]);
+        expect(redactLocalPaths(redacted, paths)).toBe(redacted);
+      });
+    });
+  });
+
+  it('プロジェクトがホーム配下にあるときは、長いプロジェクトの表記を先に当てる', () => {
     const paths = newPaths({ projects: ['/home/tester/client-a/app'], homes: ['/home/tester'] });
 
     expect(
       redactLocalPaths(
-        '/home/tester/client-a/app /home/tester/client-a/app/ /home/tester/client-a',
+        '/home/tester/client-a/app/a.ts /home/tester/client-a/app /home/tester/client-a',
         paths,
       ),
-    ).toBe('. . ~/client-a');
+    ).toBe('./a.ts . ~/client-a');
   });
 
-  it.each([
-    { text: 'at file://localhost/abs/project/a.ts:1', expected: 'at a.ts:1' },
-    { text: 'at file://localhost/home/tester/a.ts:1', expected: 'at ~/a.ts:1' },
-    { text: 'file://localhost/abs/project', expected: '.' },
-    { text: 'file://build-01.example/home/tester/a.ts', expected: '~/a.ts' },
-    { text: 'file:/home/tester/a.ts', expected: '~/a.ts' },
-    { text: 'file://home/tester/a.ts', expected: '~/a.ts' },
-  ])('file URL は、ホスト名やスラッシュの数によらず $text も伏せる', ({ text, expected }) => {
-    expect(redactLocalPaths(text, PATHS)).toBe(expected);
-  });
+  it('ホームがプロジェクト配下にあるときは、長いホームの表記を先に当てる', () => {
+    const paths = newPaths({ projects: ['/abs/project'], homes: ['/abs/project/home'] });
 
-  it('ホーム配下のプロジェクトはホームより先にプロジェクト相対へ置換する', () => {
-    const paths = newPaths({ projects: ['/home/tester/app'], homes: ['/home/tester'] });
-
-    expect(redactLocalPaths('/home/tester/app/a.ts /home/tester/app2/b.ts', paths)).toBe(
-      'a.ts ~/app2/b.ts',
+    expect(redactLocalPaths('/abs/project/home/a.ts /abs/project/b.ts', paths)).toBe(
+      '~/a.ts ./b.ts',
     );
   });
 
-  it('解決前のパスと実パスの両方を置換する', () => {
-    const paths = newPaths({ projects: ['/tmp/app', '/private/tmp/app'], homes: [] });
-
-    expect(redactLocalPaths('/tmp/app/a.ts /private/tmp/app/b.ts', paths)).toBe('a.ts b.ts');
-  });
-
-  it('正規表現の記号・空白・日本語を含むパスを、file URL の符号化された形も含めて置換する', () => {
-    const paths = newPaths({ projects: ['/abs/my (app)+[1]'], homes: ['/home/試験'] });
+  it('実パスが正規のパスを含むときは、並び順によらず長い実パスを先に当てる', () => {
+    const text = '/tmp/app/a.ts /private/tmp/app/b.ts';
 
     expect(
-      redactLocalPaths(
-        '/abs/my (app)+[1]/a.ts file:///abs/my%20(app)+%5B1%5D/b.ts file:///home/%E8%A9%A6%E9%A8%93/c.ts',
-        paths,
-      ),
-    ).toBe('a.ts b.ts ~/c.ts');
+      [
+        ['/tmp/app', '/private/tmp/app'],
+        ['/private/tmp/app', '/tmp/app'],
+      ].map((projects) => redactLocalPaths(text, newPaths({ projects, homes: [] }))),
+    ).toEqual(['./a.ts ./b.ts', './a.ts ./b.ts']);
+  });
+
+  it('プロジェクトとホームが同じ場所なら、プロジェクトとして扱う', () => {
+    const paths = newPaths({ projects: ['/home/tester/'], homes: ['/home/tester'] });
+
+    expect(redactLocalPaths('/home/tester/a.ts', paths)).toBe('./a.ts');
   });
 
   it('末尾の / の有無によらず同じ結果になる', () => {
-    const paths = newPaths({ projects: ['/abs/project/'], homes: ['/home/tester/'] });
+    const paths = newPaths({ projects: ['/abs/project//'], homes: ['/home/tester/'] });
 
-    expect(redactLocalPaths('/abs/project/a.ts /home/tester/b.ts', paths)).toBe('a.ts ~/b.ts');
+    expect(redactLocalPaths('/abs/project/a.ts /home/tester', paths)).toBe('./a.ts ~');
   });
 
-  it.each([
-    { text: '//home/tester/a.ts', expected: '~/a.ts' },
-    { text: '/home//tester/a.ts', expected: '~/a.ts' },
-    { text: '/home/./tester/a.ts', expected: '~/a.ts' },
-    { text: '/home/x/../tester/a.ts', expected: '~/a.ts' },
-    { text: '/mnt/../home/tester/a.ts', expected: '~/a.ts' },
-    { text: 'file:////home/tester/a.ts', expected: '~/a.ts' },
-    { text: '//abs//project/a.ts', expected: 'a.ts' },
-  ])('正規化されていない表記 $text も、同じパスとして伏せる', ({ text, expected }) => {
-    expect(redactLocalPaths(text, PATHS)).toBe(expected);
+  describe('置き換えで前後がつながって新しくできた表記も残さない', () => {
+    const NESTED = newPaths({ projects: ['/abs/my.app'], homes: ['/home/~me/x'] });
+
+    it.each([
+      { text: '/abs/my/abs/my.appapp', expected: '.' },
+      { text: 'at /abs/my/abs/my.appapp/a.ts:1', expected: 'at ./a.ts:1' },
+      { text: '/abs/my/abs/my/abs/my.appappapp', expected: '.' },
+      { text: '/abs/my/abs/my.appapp /abs/my/abs/my.appap', expected: '. /abs/my.ap' },
+      { text: '/home//home/~me/xme/x', expected: '~' },
+      { text: '/home//home/~me/xme/x/abs/my/abs/my.appapp', expected: '~.' },
+    ])('$text は $expected になる', ({ text, expected }) => {
+      const once = redactLocalPaths(text, NESTED);
+
+      expect(once).toBe(expected);
+      expect(redactLocalPaths(once, NESTED)).toBe(once);
+    });
+
+    it('当てはまる表記が複数あれば、いちばん長いものを置き換える', () => {
+      const paths = newPaths({ projects: ['/a.b', '/a.b/c'], homes: [] });
+
+      expect(redactLocalPaths('/a/a.bb/c/d', paths)).toBe('./d');
+    });
+
+    it('10 万段の入れ子でも、例外なく最後まで伏せる', () => {
+      const depth = 100_000;
+      const nested = `${'/abs/my'.repeat(depth)}/abs/my.app${'app'.repeat(depth)}`;
+
+      expect(redactLocalPaths(`at ${nested}/a.ts`, NESTED)).toBe('at ./a.ts');
+      expect(redactLocalPaths(`/abs/my${nested}ap/a.ts`, NESTED)).toBe('/abs/my.ap/a.ts');
+      expect(redactLocalPaths(`${nested}${'/a'.repeat(depth)}`, NESTED)).toBe(
+        `.${'/a'.repeat(depth)}`,
+      );
+    });
   });
 
-  it('伏せる対象が無ければ何も変えず、伏せた結果をもう一度通しても変わらない', () => {
-    const text = 'at /abs/project/a.ts /home/tester/b.ts /home/tester';
-    const once = redactLocalPaths(text, PATHS);
+  describe('短い文字列の総当たり', () => {
+    const CHARACTERS = ['/', 'a', '.', '~'];
+    const MAX_LENGTH = 8;
 
-    expect(redactLocalPaths(text, newPaths({ projects: [], homes: [] }))).toBe(text);
-    expect(redactLocalPaths(once, PATHS)).toBe(once);
+    const listTexts = (): readonly string[] => {
+      const texts = [''];
+      for (let index = 0; index < texts.length; index += 1) {
+        const prefix = texts[index] ?? '';
+        if (prefix.length < MAX_LENGTH) {
+          texts.push(...CHARACTERS.map((character) => prefix + character));
+        }
+      }
+      return texts;
+    };
+
+    const TEXTS = listTexts();
+
+    const replaceInOrder = (
+      text: string,
+      replacements: readonly (readonly [string, string])[],
+    ): string =>
+      replacements.reduce((current, [form, mark]) => current.split(form).join(mark), text);
+
+    const redactNaively = (
+      text: string,
+      replacements: readonly (readonly [string, string])[],
+    ): string => {
+      let processed = '';
+      for (let index = text.length - 1; index >= 0; index -= 1) {
+        processed = text.charAt(index) + processed;
+        const found = replacements.find(([form]) => processed.startsWith(form));
+        if (found !== undefined) {
+          processed = found[1] + processed.slice(found[0].length);
+        }
+      }
+      return processed;
+    };
+
+    it.each<{
+      readonly projects: readonly string[];
+      readonly homes: readonly string[];
+      readonly replacements: readonly (readonly [string, string])[];
+    }>([
+      {
+        projects: ['/a'],
+        homes: ['/~'],
+        replacements: [
+          ['/a', '.'],
+          ['/~', '~'],
+        ],
+      },
+      {
+        projects: ['/.a'],
+        homes: ['/a~'],
+        replacements: [
+          ['/.a', '.'],
+          ['/a~', '~'],
+        ],
+      },
+      {
+        projects: ['/a.a'],
+        homes: ['/~/a'],
+        replacements: [
+          ['/a.a', '.'],
+          ['/~/a', '~'],
+        ],
+      },
+      {
+        projects: ['/a/~'],
+        homes: ['/a.'],
+        replacements: [
+          ['/a/~', '.'],
+          ['/a.', '~'],
+        ],
+      },
+      {
+        projects: ['/a.', '/a./a'],
+        homes: ['/~a'],
+        replacements: [
+          ['/a./a', '.'],
+          ['/a.', '.'],
+          ['/~a', '~'],
+        ],
+      },
+    ])(
+      'プロジェクト $projects・ホーム $homes の表記を 1 つも残さず、素朴な走査と一致する',
+      ({ projects, homes, replacements }) => {
+        const paths = newPaths({ projects, homes });
+        const results = TEXTS.map((text) => {
+          const replaced = replaceInOrder(text, replacements);
+          return {
+            text,
+            replaced,
+            redacted: redactLocalPaths(text, paths),
+            expected: redactNaively(replaced, replacements),
+          };
+        });
+
+        expect(TEXTS).toHaveLength(87_381);
+        expect(results.filter(({ replaced, expected }) => replaced !== expected)).not.toEqual([]);
+        expect(
+          results.filter(({ redacted }) => replacements.some(([form]) => redacted.includes(form))),
+        ).toEqual([]);
+        expect(results.filter(({ redacted, expected }) => redacted !== expected)).toEqual([]);
+      },
+    );
   });
 });
 

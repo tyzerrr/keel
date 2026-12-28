@@ -4,36 +4,14 @@ import { normalize, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type InternalError, newInternalError } from '@keel/runtime';
 import { Result } from 'neverthrow';
-import { type QaLocalPath, QaLocalPathSchema, type QaLocalPaths } from './qa-redact.type.ts';
-
-const SEGMENT_CHARACTERS = String.raw`/\w.~@+%-`;
-
-const EMBEDDED_PATH_PREFIXES = [
-  String.raw`file:(?://[\w.-]*)?`,
-  String.raw`(?:https?://[^\s/]+)?/@fs`,
-  String.raw`(?<![${SEGMENT_CHARACTERS}])(?:\./)?\.\.(?:/\.\.)*`,
-];
-
-const PATH_BOUNDARIES = [
-  `(?<![${SEGMENT_CHARACTERS}])`,
-  String.raw`(?<=(?<![${SEGMENT_CHARACTERS}])(?:[_@+%-]+|~{2,}|\.{3,}|--?[A-Za-z]+))`,
-  String.raw`(?<=\[[\d;]*m|\\[nrt])`,
-  String.raw`(?<=[^:/]/|://)`,
-];
-
-const NOT_URL_AUTHORITY = String.raw`(?<!:(?=//)|://\[[\da-fA-F:.]*\])`;
-
-const PATH_START = `(?:${EMBEDDED_PATH_PREFIXES.join('|')}|(?=/)${NOT_URL_AUTHORITY}(?:${PATH_BOUNDARIES.join('|')}))`;
-
-const SEPARATOR = String.raw`/(?:\.?/|(?!\.\.?/)[^/\s]+/\.\./)*`;
-
-const PATH_END = String.raw`(?![\w@+%~-]|\.\w)`;
-
-const AFTER_PATH_CHARACTERS = String.raw`\s\x00-\x1f'"\x60)\]},;:<>|?&\\、。，．！？：；）］｝」』】〉》…`;
-
-const PROJECT_CHILD_END = `/(?!/*(?:[${AFTER_PATH_CHARACTERS}]|$))`;
-
-const PROJECT_SELF_END = `/*${PATH_END}`;
+import {
+  type QaLocalPath,
+  type QaLocalPathForm,
+  QaLocalPathSchema,
+  type QaLocalPaths,
+  type QaRedactedText,
+  type QaRedaction,
+} from './qa-redact.type.ts';
 
 const readRealPath = Result.fromThrowable(
   (path: string): string => realpathSync(path),
@@ -71,38 +49,86 @@ export const readQaLocalPaths = (cwd: string): Result<QaLocalPaths, InternalErro
     homes: listResolvablePaths(home),
   }));
 
-const listPathForms = (paths: readonly QaLocalPath[]): readonly string[] =>
-  paths
-    .map((path) => path.replace(/\/+$/, ''))
-    .flatMap((path) => [path, pathToFileURL(path).pathname])
-    .toSorted((left, right) => right.length - left.length);
+const newLocalPathForm = (name: string): QaLocalPathForm => `/${name}`;
 
-const replacePaths = (params: {
-  readonly text: string;
-  readonly paths: readonly QaLocalPath[];
-  readonly end: string;
-  readonly replacement: string;
-}): string => {
-  const forms = listPathForms(params.paths);
-  if (forms.length === 0) {
-    return params.text;
+const listLocalPathForms = (path: QaLocalPath): readonly QaLocalPathForm[] => {
+  const name = path.slice(1).replace(/\/+$/, '');
+  const names = new Set([name, name.normalize('NFC'), name.normalize('NFD')]);
+  return [...names]
+    .map(newLocalPathForm)
+    .flatMap((form) => [form, newLocalPathForm(pathToFileURL(form).pathname.slice(1))]);
+};
+
+const listRedactions = ({ projects, homes }: QaLocalPaths): readonly QaRedaction[] => {
+  const projectForms = new Set(projects.flatMap(listLocalPathForms));
+  const homeForms = new Set(homes.flatMap(listLocalPathForms));
+  return [
+    ...[...projectForms].map((form): QaRedaction => ({ form, mark: '.' })),
+    ...[...homeForms]
+      .filter((form) => !projectForms.has(form))
+      .map((form): QaRedaction => ({ form, mark: '~' })),
+  ].toSorted((left, right) => right.form.length - left.form.length);
+};
+
+const prependChunk = (chunk: string, rest: QaRedactedText): QaRedactedText => [
+  chunk,
+  rest,
+  rest === null ? 1 : rest[2] + 1,
+];
+
+const startsWithForm = (text: QaRedactedText, form: string): boolean => {
+  if (text === null) {
+    return false;
   }
-  const names = forms
-    .map((form) =>
-      form.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`).replace(/\/+/g, () => SEPARATOR),
-    )
-    .join('|');
-  return params.text.replace(
-    new RegExp(`${PATH_START}(?:${names})${params.end}`, 'g'),
-    params.replacement,
+  const [chunk, rest] = text;
+  return (
+    chunk.startsWith(form) ||
+    (form.startsWith(chunk) && startsWithForm(rest, form.slice(chunk.length)))
   );
 };
 
+const dropCharacters = (text: QaRedactedText, count: number): QaRedactedText => {
+  if (text === null) {
+    return null;
+  }
+  const [chunk, rest] = text;
+  return chunk.length > count
+    ? prependChunk(chunk.slice(count), rest)
+    : dropCharacters(rest, count - chunk.length);
+};
+
+const redactHead = (text: QaRedactedText, redactions: readonly QaRedaction[]): QaRedactedText => {
+  const found = redactions.find(({ form }) => startsWithForm(text, form));
+  return found === undefined
+    ? text
+    : prependChunk(found.mark, dropCharacters(text, found.form.length));
+};
+
+const joinChunks = (text: QaRedactedText): string =>
+  Array.from({ length: text === null ? 0 : text[2] }).reduce<
+    readonly [joined: string, rest: QaRedactedText]
+  >(
+    ([joined, rest]) => (rest === null ? [joined, rest] : [joined + rest[0], rest[1]]),
+    ['', text],
+  )[0];
+
+const redactFromEnd = (text: string, redactions: readonly QaRedaction[]): string =>
+  joinChunks(
+    text
+      .split(/(?=\/)/)
+      .reduceRight<QaRedactedText>(
+        (rest, chunk) => redactHead(prependChunk(chunk, rest), redactions),
+        null,
+      ),
+  );
+
 export const redactLocalPaths = (text: string, localPaths: QaLocalPaths): string => {
-  const { projects, homes } = localPaths;
-  return [
-    { paths: projects, end: PROJECT_CHILD_END, replacement: '' },
-    { paths: projects, end: PROJECT_SELF_END, replacement: '.' },
-    { paths: homes, end: PATH_END, replacement: '~' },
-  ].reduce((redacted, step) => replacePaths({ text: redacted, ...step }), text);
+  const redactions = listRedactions(localPaths);
+  const replaced = redactions.reduce(
+    (current, { form, mark }) => current.replaceAll(form, mark),
+    text,
+  );
+  return redactions.some(({ form }) => replaced.includes(form))
+    ? redactFromEnd(replaced, redactions)
+    : replaced;
 };
