@@ -1,20 +1,10 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
 import { Linter } from '@typescript-eslint/utils/ts-eslint';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noAmbientInputsRule } from './no-ambient-inputs.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const filename = '/repo/packages/runtime/src/invoice.ts';
 
@@ -23,6 +13,20 @@ const ambientCode =
 
 ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'clock',
+      use: (x) => `export const f = (clock: Clock) => ${x}.now();`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'FakeDate',
+      args: '',
+      prelude: 'const FakeDate = () => 0;',
+      use: (call) => `export const f = () => ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+    }),
     {
       name: '時計・乱数・環境変数・cwd を引数で受け取るのは許可される',
       filename,
@@ -121,6 +125,70 @@ ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'Date',
+      use: (x) => `export const f = () => ${x}.now();`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      except: ['cyclicCall'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'Date.now' } }],
+    }),
+    ...newBypassCases({
+      target: 'Date',
+      args: '',
+      use: (call) => `export const f = () => ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+      except: ['cyclicCall'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'Date()' } }],
+    }),
+    ...newBypassCases({
+      target: 'Date',
+      use: (x) => `export const f = () => new ${x}();`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      except: ['cyclicCall'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'new Date()' } }],
+    }),
+    ...newBypassCases({
+      target: 'globalThis.Date',
+      use: (x) => `export const f = () => ${x}.now();`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'Date.now' } }],
+    }),
+    ...newBypassCases({
+      target: 'Date.now',
+      use: (x) => `export const f = () => ${x}();`,
+      filename,
+      covers: ['member'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'Date.now' } }],
+    }),
+    ...newBypassCases({
+      target: 'nodeCrypto',
+      prelude: "import * as nodeCrypto from 'node:crypto';",
+      use: (x) => `export const f = () => ${x}.randomUUID();`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'crypto.randomUUID' } }],
+    }),
+    ...newBypassCases({
+      target: "require('node:process')",
+      use: (x) => `export const f = () => ${x}.env;`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'process.env' } }],
+    }),
+    {
+      name: 'const キーによる分割代入・間接 require・動的 import 経由の暗黙入力も禁止',
+      filename,
+      code: "const KEY = 'now'; const { [KEY]: now } = Date; export const f = async () => [now(), require.call(null, 'node:crypto').randomUUID(), (await import('node:process')).cwd()];",
+      errors: [
+        { messageId: 'noAmbientInput', data: { name: 'Date.now' } },
+        { messageId: 'noAmbientInput', data: { name: 'crypto.randomUUID' } },
+        { messageId: 'noAmbientInput', data: { name: 'process.cwd' } },
+      ],
+    },
     {
       name: 'Date.now() は禁止',
       filename,
