@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InternalError } from '@keel/runtime';
 import { Result, type ResultAsync } from 'neverthrow';
-import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   CheckResultSchema,
@@ -47,6 +47,7 @@ afterEach(() => {
   }
   delete process.env.KEEL_RUNNER_SECRET_FOR_TEST;
   delete process.env.KEEL_RUNNER_OTHER_FOR_TEST;
+  vi.unstubAllEnvs();
 });
 
 describe('parseExecParams', () => {
@@ -355,7 +356,10 @@ describe('runExec', () => {
     expect(JSON.parse(result._unsafeUnwrap().stdout)).toEqual([]);
   });
 
-  it('passEnv を指定しても既定の環境変数はそのまま渡し、CI=1 は上書きさせない', async () => {
+  it('passEnv を指定しても既定の環境変数はそのまま渡し、親の値で CI=1 と FORCE_COLOR=0 を上書きさせない', async () => {
+    vi.stubEnv('CI', '0');
+    vi.stubEnv('FORCE_COLOR', '3');
+
     const result = await runExec(
       execParams({
         name: 'env',
