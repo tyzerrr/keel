@@ -1,6 +1,7 @@
 import tsParser from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
 import { afterAll, describe, it } from 'vitest';
+import { newTypedRuleTester } from '../testing/rule-tester.ts';
 import { noRawDateFormatRule } from './no-raw-date-format.ts';
 
 RuleTester.afterAll = afterAll;
@@ -170,19 +171,7 @@ ruleTester.run('no-raw-date-format', noRawDateFormatRule, {
   ],
 });
 
-const typedRuleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      projectService: { allowDefaultProject: ['*.ts'] },
-      tsconfigRootDir: import.meta.dirname,
-    },
-  },
-});
-
-typedRuleTester.run('no-raw-date-format (typed)', noRawDateFormatRule, {
+newTypedRuleTester().run('no-raw-date-format (typed)', noRawDateFormatRule, {
   valid: [
     {
       name: '型情報で number と判定できる変数の toLocaleString は許可される',
