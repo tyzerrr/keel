@@ -275,16 +275,18 @@ describe('redactLocalPaths', () => {
     const CHARACTERS = ['/', 'a', '.', '~'];
     const MAX_LENGTH = 8;
 
-    const listTexts = (): readonly string[] => {
-      const texts = [''];
-      for (let index = 0; index < texts.length; index += 1) {
-        const prefix = texts[index] ?? '';
-        if (prefix.length < MAX_LENGTH) {
-          texts.push(...CHARACTERS.map((character) => prefix + character));
-        }
-      }
-      return texts;
-    };
+    const listTexts = (): readonly string[] =>
+      Array.from({ length: MAX_LENGTH }).reduce<
+        readonly [all: readonly string[], frontier: readonly string[]]
+      >(
+        ([all, frontier]) => {
+          const next = frontier.flatMap((prefix) =>
+            CHARACTERS.map((character) => prefix + character),
+          );
+          return [[...all, ...next], next];
+        },
+        [[''], ['']],
+      )[0];
 
     const TEXTS = listTexts();
 
@@ -297,17 +299,12 @@ describe('redactLocalPaths', () => {
     const redactNaively = (
       text: string,
       replacements: readonly (readonly [string, string])[],
-    ): string => {
-      let processed = '';
-      for (let index = text.length - 1; index >= 0; index -= 1) {
-        processed = text.charAt(index) + processed;
-        const found = replacements.find(([form]) => processed.startsWith(form));
-        if (found !== undefined) {
-          processed = found[1] + processed.slice(found[0].length);
-        }
-      }
-      return processed;
-    };
+    ): string =>
+      text.split('').reduceRight((processed, character) => {
+        const candidate = character + processed;
+        const found = replacements.find(([form]) => candidate.startsWith(form));
+        return found === undefined ? candidate : found[1] + candidate.slice(found[0].length);
+      }, '');
 
     it.each<{
       readonly projects: readonly string[];
