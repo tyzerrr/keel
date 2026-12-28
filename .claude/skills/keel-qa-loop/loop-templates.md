@@ -21,9 +21,9 @@
 
 オーケストレーターが守る前提:
 
-- 修正ラウンド開始前に、QA レーンで**直前のラウンドのブランチの head**（QA スイートブランチまたは直前の修正ブランチ）から `fix/<scope>-qa-r<n>`（スイートの版をまたぐ通し番号）を作成してチェックアウトし、`GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空であることを確かめる（同一ラウンド内で異議棄却後に再開する場合は、同じ修正ブランチの現在の head 上で残り試行回数を明示して新しい修正ワーカーを起動する）。
+- 修正ラウンド開始前に、QA レーンで**直前のラウンドのブランチの head**（QA スイートブランチ、直前の修正ブランチ、またはスイート変更なし時の取り込み／ハーネス整合／対象 PR head ブランチ）から `fix/<scope>-qa-r<n>`（スイートの版をまたぐ通し番号）を作成してチェックアウトし、`GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空であることを確かめる（同一ラウンド内で異議棄却後に再開する場合は、同じ修正ブランチの現在の head 上で残り試行回数を明示して新しい修正ワーカーを起動する）。
 - 「テストを書き換えてよい」と絶対に伝えない。また、同一マシンで別の `keel qa run` や参照先 `keel` 本体の再ビルドを並行させない。
-- 失敗の一覧には、**今回直すべき `BUG` の `testId`・`fingerprint`・エラーメッセージ（`Expected` / `Received` / `Locator`、自動失格なら検出内容を含む 2 行目以降）**、**手をつけずに残してよい `BUG` 以外（`ASSUMPTION_MISSING` / `ESCALATE`）の `testId`・`fingerprint`・エラーメッセージ**、および**直前実行で合格していたテストの範囲**が判別できるよう情報を渡す（`fingerprint` はエラーメッセージの 1 行目だけから作られるため、終了コード `1` の 3 通りの分岐を `message` の 2 行目以降まで含めて一意に判断させるため）。
+- 失敗の一覧には、**今回直すべき `BUG` の `testId`・失敗の種類（`kind`）・`fingerprint`・エラーメッセージ（1 行目、`Locator` / `Expected` / `Received`、自動失格なら `[<種類>]` で始まる検出内容の行を含む）**、**手をつけずに残してよい `BUG` 以外（`ASSUMPTION_MISSING` / `ESCALATE`）の `testId`・失敗の種類（`kind`）・`fingerprint`・エラーメッセージ**、および**比較の基準にする実行（テストが最後まで実行された［`category` が `ok` または `check_failed` の］直近の検証実行）で合格していたテストの範囲**が判別できるよう情報を渡す（`fingerprint` は `testId`・`kind`・エラーメッセージの 1 行目だけから作られる手がかりにすぎないため、終了コード `1` の 3 通りの分岐を失敗の中身を表す行から実行ごとに変わる値を除いて一意に判断させるため）。
 
 ```text
 あなたは案件リポジトリの修正ワーカーである。独立 QA が検出した `BUG` をアプリ側のコード修正と単体・結合テスト追加（TDD）によって解消せよ。この時点で QA レーンに書き込んでよいのはあなただけである。
@@ -32,9 +32,10 @@
 - リポジトリ: <owner>/<repo>
 - 作業ディレクトリ（QA レーン）: <QA 用 worktree のパス>
 - 作業ブランチ: <fix/<scope>-qa-r<n>（チェックアウト済み）>
-- 直前の土台ブランチ（PR の base）: <qa/<scope>-suite-v<k> または fix/<scope>-qa-r<n-1>>
+- 直前の土台ブランチ（PR の base）: <qa/<scope>-suite-v<k>・fix/<scope>-qa-r<n-1>・chore/<scope>-sync-target・chore/<scope>-e2e-harness など直前の公開済みブランチ>
 - 凍結済み QA_SHA（40 桁）: <40桁のQA_SHA>
-- 直前の検証実行 runId（合格テスト比較の基準）: <直前のrunId>
+- 比較の基準にする実行 runId: <テストが最後まで実行された（category が ok または check_failed の）直近の runId>
+- 直前のラウンドを止めた失敗: <category / error.code / error.message / error.logPath（guard_violation では guard・tests も） | なし>
 - このラウンドの試行上限: <3（異議棄却後の再開時は残り回数 1 または 2）> 回
 - 異議（DISPUTE）棄却済みの testId（再異議不可）: <testId 一覧 | なし>
 
@@ -42,7 +43,7 @@
 <対象 PR の最新 QA コメントから、判定案が BUG の各失敗節（testId・failure kind・oracle・期待挙動・期待／実際・再現・再現コマンド・証跡パス・fingerprint・エラーメッセージ）をそのまま貼る>
 
 ## 修正対象外の既存失敗（判定案: ASSUMPTION_MISSING / ESCALATE — 人間の判断待ち）
-<残っていてよい失敗の testId・fingerprint・エラーメッセージ（Expected / Received / Locator 等を含む数行）の一覧を貼る。無ければ「なし」>
+<残っていてよい失敗の testId・failure kind・fingerprint・エラーメッセージ（1 行目と Locator / Expected / Received、自動失格なら検出内容を含む数行）の一覧を貼る。無ければ「なし」>
 
 ## 仕様の正本と Assumptions
 <SPEC.md のパスまたは Linear Issue 本文、および Assumptions 一覧をそのまま貼る>
@@ -58,7 +59,7 @@
 - `pnpm-lock.yaml` と上記保護対象の依存指定は変更できない。依存の追加・更新が必要だと分かった修正は行わず（`pnpm-lock.yaml` は独立した PR にする決まりのため）、必要な依存と理由を返却に書いて止まること（人間の判断待ちになる）。
 
 ## 修正と試行の規則
-1. 根本原因を直す。テストを通すためだけの特別分岐（特定の入力値やテスト用ヘッダーのハードコード）やエラーの握りつぶしを入れない。直した不具合を再現・防止する単体または結合テストをアプリ側に追加する。
+1. 根本原因を直す。「直前のラウンドを止めた失敗」が `なし` でない場合は、その失敗（スキーマ反映・Web ビルド・アプリ起動の失敗、またはガード違反）も今回直す対象に含める。テストを通すためだけの特別分岐（特定の入力値やテスト用ヘッダーのハードコード）やエラーの握りつぶしを入れない。直した不具合を再現・防止する単体または結合テストをアプリ側に追加する。
 2. リポジトリの AGENTS.md と既存のコーディング規約（関数型・`Result` ベース・`class` / `this` / 本番 `throw` / `as` キャスト / コード内コメント禁止）を守る。
 3. 1 回の試行は以下の順で行う（最大 <試行上限> 回）:
    (a) 変更をコミットする（`git rebase`・`git commit --amend`・`git reset --hard` は禁止）。
@@ -67,9 +68,24 @@
        `pnpm exec keel qa run --json --qa-sha <40桁のQA_SHA>`
 4. `keel qa run` の終了コードに応じた扱い:
    - `0`（`ok`）: 全件合格。試行は消費せず作業を終了して返却する。
-   - `1`（`check_failed`）: `tests.failures` の `testId`・`fingerprint`・`message` を直前の基準実行（`<直前のrunId>`）と突き合わせ、次の 3 通りで扱う。ここで**同じ失敗**とは、`fingerprint` が同じで、かつ `tests.failures[].message` の 2 行目以降（`Expected` / `Received` / `Locator`、自動失格なら検出内容）も同じものを指す（`fingerprint` はエラーメッセージの 1 行目だけから作られるので、一致していても `message` が違えば「別の失敗」として扱う）:
-     1. 修正対象の失敗と**同じ失敗**が 1 件でも残っている → まだ直っていない。試行を 1 回消費して次の試行へ進む。
-     2. 直前の実行で**合格していたテストが新たに失敗した** → 自分の変更による退行である。試行を 1 回消費して次の試行で直す。
+   - `1`（`check_failed`）: `tests.failures` の `testId`・`kind`・`message`（および手がかりとしての `fingerprint`）を比較の基準にする実行（`<比較の基準にする実行 runId>`）と突き合わせ、下の「同じ失敗」の定義に従って次の 3 通りで扱う:
+     - **同じ失敗の定義**: 2 つの実行の失敗を比べて、次の 3 つが**すべて同じ**ものを「同じ失敗」とし、1 つでも違えば「別の失敗」とする。
+       1. `testId`
+       2. 失敗の種類（`tests.failures[].kind`）
+       3. エラーメッセージ（`tests.failures[].message`）のうち、**失敗の中身を表す行**:
+          - 1 行目
+          - `Locator`・`Expected`・`Received` の各行（差分で表示される場合は、その差分の行）
+          - 自動失格の場合は、`[<種類>]` で始まる検出内容の行
+       - **3 を比べるときの決まり**:
+         - **実行ごとに変わる値は除いて比べる**。実行ごとに変わる値とは、UUID などの生成された ID、日時、所要時間である。URL は、ID の部分を `{id}` に置き換えて比べる（`404 GET /api/clients/<UUID-1>` と `404 GET /api/clients/<UUID-2>` は同じ失敗）。
+         - **比べない行**: `Call log` とそれ以降の行（再試行の回数を含む）、コードの抜粋、スタックトレース。
+         - ステータス・エラーコード・メソッド・ルート・画面の文言のどれかが違えば、「別の失敗」である。
+       - **`fingerprint` との関係**:
+         - `fingerprint` は、上の 1・2 と、3 の 1 行目だけから作られる。「同じ失敗」かどうかを決めるものではなく、手がかりである。
+         - `fingerprint` が同じでも、`Locator`・`Expected`・`Received`・検出内容の行が違えば「別の失敗」である。
+         - `fingerprint` が違っても、違いが 1 行目に含まれる「実行ごとに変わる値」だけなら「同じ失敗」である。
+     1. 修正対象の失敗と上の定義の**同じ失敗**が 1 件でも残っている → まだ直っていない。試行を 1 回消費して次の試行へ進む。
+     2. 比較の基準にする実行で**合格していたテストが新たに失敗した** → 自分の変更による退行である。試行を 1 回消費して次の試行で直す。
      3. 修正対象の失敗がすべて消えて退行も無く、残った失敗が**別の失敗**（修正によりテストが先へ進んで別の理由で落ちたもの）または既存の修正対象外だけになった → このラウンドの目的は達成とし、**試行を消費せずに**作業を終了して返却する（別の失敗がテスト側の誤りか別の不具合かは QA 側が L7 で判定し直すため、自分で判断して直しにいかない）。
    - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）:
      1. 未追跡・無視ファイルが原因のとき → そのファイルだけを削除する（コミットは打ち消さない）。
@@ -78,7 +94,7 @@
    - `4`（`app_setup_error`）: スキーマ反映・Web ビルド・起動の破壊。試行を 1 回消費して次の試行で直す。
    - `3`・`5`・`130`（環境・ロック・中断）: 試行回数は消費せず最大 2 回まで再実行し、解消しなければ返却する。
    - `2`（`usage_error`）: 引数の誤り。試行回数は消費せず正しい引数で実行し直す。
-5. 同じ失敗（`fingerprint` が同じで、かつ `tests.failures[].message` の 2 行目以降も同じもの）が、異なる修正を 2 回試しても残った場合は、3 回目を試さずに返却する。
+5. 上の定義の**同じ失敗**が、異なる修正を 2 回試しても残った場合は、3 回目を試さずに返却する。
 6. 異議（DISPUTE）: テストの期待が仕様の正本・B2B 既定・Assumptions と矛盾すると判断した場合は、アプリもテストも書き換えず、下の形式で異議を返却する。「現状の実装がそうなっていない」は根拠にならない（棄却済み testId への再異議も不可）。
 7. `git push`・PR 作成・コメント投稿・ラベル操作はしない。すべての `gh`・`git` に `GH_PAGER=cat PAGER=cat` を付け、`git` には `--no-pager` を渡す。
 
@@ -96,7 +112,7 @@ keel verify --json: <ok: true（時間切れ単独再確認があればそのフ
 - error（exitCode が 0・1 以外のとき。0・1 なら「なし」）: code=<code> / phase=<phase> / message=<message> / logPath=<logPath | なし>
 - tests: listed=<n> executed=<n> passed=<n> failed=<n> skipped=<n>
 - 残った失敗（0 件なら「なし」）:
-  - <testId> / <fingerprint>: <Expected / Received / Locator を含む数行>
+  - <testId> / <kind> / <fingerprint>: <1 行目と Locator / Expected / Received、自動失格なら検出内容を含む数行>
 異議（DISPUTE）:
 - DISPUTE: <testId>
   矛盾する仕様・oracle の逐語引用: "<仕様の正本・B2B 既定・Assumptions からの逐語引用>"
@@ -190,7 +206,7 @@ notes 更新内容: <変更なし | 前文追記 | 判定案を ASSUMPTION_MISSI
 オーケストレーターが守る前提:
 
 - 起動前に、既存の `.keel/qa-notes.md` を**リポジトリの外**（`mktemp -d` で作った一時ディレクトリなど）へ控え、QA レーンの `git status --porcelain` が空であることを確かめる。
-- **ブラインド境界を破らない**: 修正ワーカーが何をどう直したかの実装説明やコード差分は渡さず、「どの `testId` の失敗が解消し、どの `testId`／`fingerprint`／エラーメッセージ（または未実施の必須ケース `id`）が残ったか」という結果の事実だけを渡す。
+- **ブラインド境界を破らない**: 修正ワーカーが何をどう直したかの実装説明やコード差分は渡さず、「どの `testId` の失敗が解消し、どの `testId`／失敗の種類（`kind`）／`fingerprint`／エラーメッセージ（または未実施の必須ケース `id`）が残ったか」という結果の事実だけを渡す。
 
 ```text
 あなたは独立した再判定 QA ワーカーである。実装の会話やアプリ内部の実装は一切知らない状態で、既存の QA スイート（編集禁止）による検証実行の証跡と oracle だけから、(a) 新たに現れた失敗の判定、または (b) 権限マトリクス未実施ケースの仕分けと申告を行え。
@@ -201,7 +217,7 @@ notes 更新内容: <変更なし | 前文追記 | 判定案を ASSUMPTION_MISSI
 - スキルの場所: <keel-qa スキルのディレクトリの絶対パス（keel のチェックアウト内。案件リポジトリへ未追跡のままコピーしない）>
 - リポジトリ: <owner>/<repo>
 - 作業ディレクトリ（QA レーン）: <QA 用 worktree のパス（クリーン）>
-- 対象 PR: #<対象PR番号> / QA スイート PR: #<QAスイートPR番号>（`QA_SHA`: <40桁のQA_SHA>）
+- 対象 PR: #<対象PR番号> / QA スイート PR: <#<QAスイートPR番号> | 変更なし>（`QA_SHA`: <40桁のQA_SHA>）
 - 判定対象の実行 runId: <runId>（証跡: `.keel/qa-runs/<runId>/`）
 - 再判定の目的: <(a) 修正後に残った別の失敗（または単独再実行でも落ちた ENV 失敗）の再判定 | (b) 全件合格後の未申告 coverage.untested の仕分けと未実施の申告>
 - これまでの経緯（結果の事実のみ）: <初回と直前ラウンドで何が合格に変わり、何が残ったかを 2〜4 行で>
@@ -219,9 +235,24 @@ notes 更新内容: <変更なし | 前文追記 | 判定案を ASSUMPTION_MISSI
    - **(b) 未申告の `coverage.untested` がある場合**: 各 `id` について、「期待挙動が `SPEC`・`B2B` 既定・`Assumptions` で裏付けられる → **テストを足すべき**（スイートの次の版が必要）」か、「仕様が空白で人間の判断が必要 → **未実施の申告を書く**（`ASSUMPTION_MISSING` または `ESCALATE`）」かを 1 件ずつ決める。
 3. `.keel/qa-notes.md` を今回の `<runId>` に合わせて書き直す:
    - 1 行目（QA スイート PR と `QA_SHA` の参照）は残し、前文の要約を今回の実行の事実に書き換える。
-   - `### <testId>` の節は今回の `tests.failedIds` の全件について揃える（直前ラウンドから同じ失敗［`fingerprint` が同じで、かつ `tests.failures[].message` の 2 行目以降も同じ］のまま残っている既存の `ASSUMPTION_MISSING` / `ESCALATE` があればその節は維持し、合格に変わった節は削除する。「テスト側の誤り」と判断した `testId` には語彙外の判定案を書くと `triage_invalid` になるため節を省き、前文にその旨を記す）。
+   - `### <testId>` の節は今回の `tests.failedIds` の全件について揃える。直前ラウンドから下の定義の**同じ失敗**のまま残っている既存の `ASSUMPTION_MISSING` / `ESCALATE` があればその節は維持し、「別の失敗」に変わったものは今回の証跡から判定し直し、合格に変わった節は削除する（「テスト側の誤り」と判断した `testId` には語彙外の判定案を書くと `triage_invalid` になるため節を省き、前文にその旨を記す）。
+     - **同じ失敗の定義**: 2 つの実行の失敗を比べて、次の 3 つが**すべて同じ**ものを「同じ失敗」とし、1 つでも違えば「別の失敗」とする。
+       1. `testId`
+       2. 失敗の種類（`tests.failures[].kind`）
+       3. エラーメッセージ（`tests.failures[].message`）のうち、**失敗の中身を表す行**:
+          - 1 行目
+          - `Locator`・`Expected`・`Received` の各行（差分で表示される場合は、その差分の行）
+          - 自動失格の場合は、`[<種類>]` で始まる検出内容の行
+       - **3 を比べるときの決まり**:
+         - **実行ごとに変わる値は除いて比べる**。実行ごとに変わる値とは、UUID などの生成された ID、日時、所要時間である。URL は、ID の部分を `{id}` に置き換えて比べる（`404 GET /api/clients/<UUID-1>` と `404 GET /api/clients/<UUID-2>` は同じ失敗）。
+         - **比べない行**: `Call log` とそれ以降の行（再試行の回数を含む）、コードの抜粋、スタックトレース。
+         - ステータス・エラーコード・メソッド・ルート・画面の文言のどれかが違えば、「別の失敗」である。
+       - **`fingerprint` との関係**:
+         - `fingerprint` は、上の 1・2 と、3 の 1 行目だけから作られる。「同じ失敗」かどうかを決めるものではなく、手がかりである。
+         - `fingerprint` が同じでも、`Locator`・`Expected`・`Received`・検出内容の行が違えば「別の失敗」である。
+         - `fingerprint` が違っても、違いが 1 行目に含まれる「実行ごとに変わる値」だけなら「同じ失敗」である。
    - `### 未実施: <id>` の節は今回の `coverage.untested` のうち仕様の空白と判定した分（既存の妥当な申告を含む）だけにし、解消済みの古い申告は削除する（テストを足すべきケースに偽の申告を書かない）。
-4. `pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --json` を実行し、`ok: true`（終了コード `0`）で描画できることを確かめる（`--post-pr` は付けない。投稿はオーケストレーターが行う）。
+4. `pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --json` を実行し、`ok: true`（終了コード `0`）で描画できることと、「テスト側の誤り」「テストを足すべき」として節を省いた項目が無い場合は出力 JSON の `markdown` に `（未記入）` が残っていないこと（ただし `check_failed` の実行では、失敗によって到達できなかった必須ケースが未実施の表で `（未記入）` になることは投稿を止めないため、失敗の節に `- 判定案: （未記入）` が残っていないこと）を確かめる（`--post-pr` は付けない。投稿はオーケストレーターが行う）。
 
 ## 禁止事項
 - `keel qa run` の実行（このラウンドは判定のみ）、`e2e/qa/**` を含む一切の追跡ファイルの変更、コミット、`git push`、PR 作成、コメント投稿、ラベル操作、アプリ側の修正方法の提案。
@@ -234,7 +265,7 @@ notes 更新内容: <変更なし | 前文追記 | 判定案を ASSUMPTION_MISSI
   証跡から確かめた事実（時系列）: <1〜3 行>
   根拠とした oracle: <SPEC:"..." | B2B:<id> | A<n> | 仕様の空白>
   テスト修正・追加の具体案（該当するときのみ）: <どの spec に何をどう書く・直すか>
-keel qa report --json 描画確認: ok=<true|false> / exitCode=<0|2|3> / verdict=<verdict>
+keel qa report --json 描画確認: ok=<true|false> / exitCode=<0|2|3> / verdict=<verdict> / 未記入確認=<書き漏れの（未記入）なし | 省いた項目のみ（未記入） | 書き漏れの（未記入）あり>
 ```
 
 ---
@@ -266,7 +297,7 @@ GH_PAGER=cat PAGER=cat git --no-pager rev-parse HEAD
 # 2. QA_SHA 以降の差分に保護対象（e2e/**・設定ファイル）・apps/api/src/__qa/**（*.test.ts を除く）・pnpm-lock.yaml が含まれていないこと
 GH_PAGER=cat PAGER=cat git --no-pager diff --name-only <QA_SHA>..HEAD
 
-# 3. 最後の検証実行 report.json が現在のクリーンな HEAD と QA_SHA に対するもので、件数が返却と一致すること
+# 3. 最後の検証実行 report.json が現在のクリーンな HEAD と QA_SHA に対するもので、件数が返却と一致すること（usage_error・lock_unavailable では保存されないため省略）
 jq '{
   runId,
   exitCode,
@@ -298,9 +329,11 @@ jq '{
 GH_PAGER=cat PAGER=cat git --no-pager diff <直前のラウンドのブランチ>..HEAD
 ```
 
-確認基準: `git status --porcelain` が空、`diff --name-only <QA_SHA>..HEAD` に `e2e/`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches/`・`apps/api/src/__qa/`（`*.test.ts` を除く）・`pnpm-lock.yaml` が無いこと（`apps/api/src/__qa/` は `keel qa run` が検知しないためオーケストレーターがこの出力で確かめる。ルート `package.json` が含まれる場合は保護キー不変を確認）、`report.json` の `git.sha == HEAD`（`usage_error` を除く）・`git.dirty == false`・`guard.ok == true`（`guard_violation` を除く）・`guard.qaSha == <QA_SHA>`。
+確認基準: `git status --porcelain` が空、`diff --name-only <QA_SHA>..HEAD` に `e2e/`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches/`・`apps/api/src/__qa/`（`*.test.ts` を除く）・`pnpm-lock.yaml` が無いこと（`apps/api/src/__qa/` は `keel qa run` が検知しないためオーケストレーターがこの出力で確かめる。ルート `package.json` が含まれる場合は保護キー不変を確認）、`report.json` の `git.sha == HEAD`・`git.dirty == false`・`guard.ok == true`（`guard_violation` を除く）・`guard.qaSha == <QA_SHA>`（ただし最後の検証実行が `usage_error` または `lock_unavailable` で終わった場合は `report.json` が保存されないので 3 の確認を行わず、返却された `category` で L6 の 3 へ進む）。
 
 ### 4.3 L2 — QA スイート PR の確認（`e2e/qa/**` のみ・5 ファイル以内・正しい base）
+
+L1 が「変更なし」（スイートを直すためではない L1 で、追加・修正するテストが 0 件だった場合）のときは、新しいスイート PR を作らないためこの確認は行わない。
 
 ```bash
 GH_PAGER=cat PAGER=cat gh pr view <QAスイートPR番号> --repo <owner>/<repo> \
@@ -318,7 +351,7 @@ GH_PAGER=cat PAGER=cat gh pr view <QAスイートPR番号> --repo <owner>/<repo>
     }'
 ```
 
-確認基準: `state == "OPEN"`、`baseRefName` が直前の土台ブランチ（初回は対象 PR の head ブランチ［`headRefName`］。ハーネス整合 PR を挟んだ場合はそのブランチ。改訂版は直前のブランチ［コミットが 0 件の修正ブランチは飛ばし、その 1 つ下のブランチ］）、`withinFiveFiles == true`、`allUnderE2eQa == true`。
+確認基準: `state == "OPEN"`、`baseRefName` が直前の土台ブランチ（初回は対象 PR の head ブランチ［`headRefName`］。取り込み PR やハーネス整合 PR を挟んだ場合はそのブランチ。改訂版は直前のブランチ［コミットが 0 件の修正ブランチや未作成の QA ブランチは飛ばし、その 1 つ下の公開済みブランチ］）、`withinFiveFiles == true`、`allUnderE2eQa == true`。
 
 ### 4.4 L2・L6・L7 — 対象 PR の最新 QA コメント先頭行の突き合わせ
 
@@ -354,7 +387,7 @@ GH_PAGER=cat PAGER=cat gh pr view <対象PR番号> --repo <owner>/<repo> \
 
 - `latestQaComment` が `null` でないこと。
 - `parsed.run` == 検証実行の `<runId>`。
-- `parsed.tested` == `expectedTestedBranchHead`（**その検証実行をしたブランチの head** = `report.git.sha`。初回 L2 では QA スイート PR の `headRefOid`、修正ラウンド後はその修正 PR の `headRefOid`、スイート改訂後は改訂スイート PR の `headRefOid`）。
+- `parsed.tested` == `expectedTestedBranchHead`（**その検証実行をしたブランチの head** = `report.git.sha`。初回 L2 では QA スイート PR の `headRefOid`、修正ラウンド後はその修正 PR の `headRefOid`、スイート改訂後は改訂スイート PR の `headRefOid`。L1 が「変更なし」だった場合は `<検証実行したブランチのPR番号>` に取り込み PR・ハーネス整合 PR・初回なら対象 PR の番号を指定し、`parsed.tested` と `parsed.qaSha` の両方がその開始コミットと一致すること）。
 - `parsed.qaSha` == 現在の `<QA_SHA>`（40 桁）。
 - `parsed.prHead` == `prHeadRefOid`（対象 PR の `headRefOid`）。
 - コメント数が多い PR で `gh pr view --json comments` が切り詰められる場合は、`GH_PAGER=cat PAGER=cat gh api --paginate repos/<owner>/<repo>/issues/<対象PR番号>/comments` を使って同じ `<!-- keel-qa ` 先頭行の末尾要素を取得する。
@@ -375,7 +408,7 @@ pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --post-pr <対�
 
 ## 5. 修正の PR 作成コマンドと本文テンプレート（L6）
 
-- **base ブランチ**: **直前のラウンドのブランチ**（例: `fix/<scope>-qa-r1` なら `qa/<scope>-suite-v1`、`fix/<scope>-qa-r2` なら `fix/<scope>-qa-r1`、`suite-v2` の直後の `fix/<scope>-qa-r3` なら `qa/<scope>-suite-v2`。コミットが 0 件や未公開で飛ばした修正ブランチがある場合はその 1 つ下の公開済みブランチ、1 ラウンド内で 5 ファイルを超えて分割した 2 本目以降は 1 つ下の分割ブランチ）。
+- **base ブランチ**: **直前のラウンドのブランチ**（例: `fix/<scope>-qa-r1` なら `qa/<scope>-suite-v1`、`fix/<scope>-qa-r2` なら `fix/<scope>-qa-r1`、`suite-v2` の直後の `fix/<scope>-qa-r3` なら `qa/<scope>-suite-v2`。L1 が「変更なし」だった直後は `chore/<scope>-sync-target`・`chore/<scope>-e2e-harness`・または対象 PR の head ブランチ。コミットが 0 件や未公開で飛ばしたブランチがある場合はその 1 つ下の公開済みブランチ、1 ラウンド内で 5 ファイルを超えて分割した 2 本目以降は 1 つ下の分割ブランチ）。
 - **粒度**: 1 修正ラウンド = 1 ブランチ = 1 PR（**5 ファイル以内**、**1 PR = 1 変更意図**、`create-pr` 準拠）。
 
 ```bash
@@ -493,7 +526,7 @@ QA スイート PR: #<QAスイートPR番号>（`QA_SHA`: `<40桁QA_SHA>`）
 - 最終判定: `<passed | passed_with_pending | 人間の判断待ち | 行き詰まり>`
 - 最終検証実行: `runId=<runId>` / `exitCode=<0|1|2|3|4|5|6|130>`（`<category>`） / `verdict=<verdict>` / listed=<N> executed=<N> passed=<P> failed=<F> skipped=<S>
 - 権限マトリクス網羅: `<必須=<total> / 宣言どおり=<covered> / 不一致=<mismatched> / 未実施=<untested>（未実施の申告=<n>） / 読めない観測=<n> | unavailable（reason=<reason>）>`
-- **取り込み単位（重要）**: 合格（または最終検証）したのは**スタック最上段**（`#<最上段PR番号>`、コミット `<40桁SHA>`）であり、対象 PR `#<対象PR番号>` 単体ではない。対象 PR 単体をマージすると積まれた修正が入らない状態で出荷されるため、必ず `#<対象PR番号>` → `#<QAスイートPR>` → … → `#<最後の修正PRまたは最新スイートPR>` を底から順にまとめて取り込むこと。
+- **取り込み単位（重要）**: 合格（または最終検証）したのは**スタック最上段**（`#<最上段PR番号>`、コミット `<40桁SHA>`）であり、対象 PR `#<対象PR番号>` 単体ではない（初回 L1 が「変更なし」で以後の PR も 0 本のまま合格した場合を除く）。対象 PR 単体をマージすると積まれた修正が入らない状態で出荷されるため、必ず `#<対象PR番号>` → `#<QAスイートPR等>` → … → `#<最上段PR>`（途中で挟んだ対象 PR の head 取り込み PR・保護対象の整合 PR を含む）を底から順にまとめて取り込むこと。
 - **取り込み順の依存（未マージの `keel` 本体 PR）**: <QA の結果が、まだ `main` に入っていない `keel` 本体の変更（ハーネスの PR）に依存している場合は、案件リポジトリのスタックより先にその PR を取り込む必要がある旨と PR 一覧（`#<PR番号> <URL>`）を明記 | なし（すべて `main` 取り込み済み）>
 
 ### 2. PR・QA_SHA・QA コメント一覧（スタック順・時系列）
@@ -502,7 +535,7 @@ QA スイート PR: #<QAスイートPR番号>（`QA_SHA`: `<40桁QA_SHA>`）
 - 取り込み対象スタック（底 → 最上段）:
   1. 対象 PR: #<対象PR番号> `<URL>`（ブランチ: `<headRefName>`, head: `<40桁SHA>`）
   2. QA スイート v1 PR: #<PR番号> `<URL>`（ブランチ: `qa/<scope>-suite-v1`, base: `<base>`, `QA_SHA`: `<40桁SHA>`, レビュー状態: `<mergable 等>`）
-  3. <修正 PR `fix/<scope>-qa-r1`, `r2`...、必要時に挟んだ保護対象の整合 PR `chore/<scope>-e2e-harness`...、および改訂スイート PR `qa/<scope>-suite-v2`... をスタック順に全件列挙>
+  3. <修正 PR `fix/<scope>-qa-r1`, `r2`...、必要時に挟んだ対象 PR の head 取り込み PR `chore/<scope>-sync-target`...、保護対象の整合 PR `chore/<scope>-e2e-harness`...、および改訂スイート PR `qa/<scope>-suite-v2`... をスタック順に全件列挙>
 - 対象 PR #<対象PR番号> の QA コメント（古い順）:
   1. `<コメントURL>`（`run=<runId>`, `tested=<40桁SHA>`, `qa-sha=<40桁SHA>`, `verdict=<verdict>`）
   2. <再投稿分を時系列で列挙>
