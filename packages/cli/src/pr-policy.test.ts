@@ -1,6 +1,36 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { checkPrPolicy, parseGitDiffNameStatus, parseGitHubPullRequestEvent } from './pr-policy.ts';
-import { PrPolicyReportSchema } from './pr-policy.type.ts';
+import { PrPolicyErrorSchema, PrPolicyReportSchema } from './pr-policy.type.ts';
+
+const prPolicyMainPath = resolve(dirname(fileURLToPath(import.meta.url)), 'pr-policy-main.ts');
+const EntrypointErrorOutputSchema = z
+  .object({
+    ok: z.literal(false),
+    error: PrPolicyErrorSchema,
+  })
+  .strict();
+const tempDirs: string[] = [];
+
+const createTempDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'keel-pr-policy-'));
+  tempDirs.push(dir);
+  return dir;
+};
+
+const runGit = (cwd: string, args: readonly string[]): string =>
+  execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const VALID_BODY = [
   '## 何を変更する PR か？',
@@ -634,5 +664,118 @@ describe('parseGitDiffNameStatus', () => {
     expect(parseGitDiffNameStatus('R100\tonly-one-path.ts')._unsafeUnwrapErr().kind).toBe(
       'InvalidArgument',
     );
+  });
+});
+
+describe('pr-policy-main.ts エントリポイント', () => {
+  const initRepoWithCommit = (
+    addedFiles: readonly { readonly path: string; readonly content: string }[],
+  ): { readonly repoDir: string; readonly baseSha: string } => {
+    const repoDir = createTempDir();
+    runGit(repoDir, ['init', '-b', 'main']);
+    writeFileSync(join(repoDir, 'README.md'), '# test\n');
+    runGit(repoDir, ['add', 'README.md']);
+    runGit(repoDir, [
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-m',
+      'init',
+    ]);
+    const baseSha = runGit(repoDir, ['rev-parse', 'HEAD']);
+
+    for (const file of addedFiles) {
+      const fullPath = join(repoDir, file.path);
+      mkdirSync(dirname(fullPath), { recursive: true });
+      writeFileSync(fullPath, file.content);
+    }
+    runGit(repoDir, ['add', '.']);
+    runGit(repoDir, [
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-m',
+      'pr',
+    ]);
+    return { repoDir, baseSha };
+  };
+
+  it('Node 26 でビルドなし直接実行でき、規約を満たす PR は終了コード 0 と JSON を返す', () => {
+    const { repoDir, baseSha } = initRepoWithCommit([
+      { path: 'packages/cli/src/sample.ts', content: 'export const x = 1;\n' },
+      { path: 'packages/cli/src/sample.test.ts', content: 'export const t = 1;\n' },
+    ]);
+    const eventPath = join(repoDir, 'event.json');
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          title: 'feat(cli): サンプルを追加',
+          body: VALID_BODY,
+          base: { sha: baseSha },
+        },
+      }),
+    );
+
+    const run = spawnSync(process.execPath, [prPolicyMainPath], {
+      cwd: repoDir,
+      env: { ...process.env, GITHUB_EVENT_PATH: eventPath },
+      encoding: 'utf8',
+    });
+
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout)).toEqual({ ok: true, violations: [] });
+  });
+
+  it('違反がある PR は終了コード 1 と違反一覧 JSON を標準出力に返す', () => {
+    const { repoDir, baseSha } = initRepoWithCommit([
+      { path: 'packages/cli/src/no-test.ts', content: 'export const x = 1;\n' },
+    ]);
+    const eventPath = join(repoDir, 'event.json');
+    writeFileSync(
+      eventPath,
+      JSON.stringify({
+        pull_request: {
+          title: 'bad title',
+          body: VALID_BODY,
+          base: { sha: baseSha },
+        },
+      }),
+    );
+
+    const run = spawnSync(process.execPath, [prPolicyMainPath], {
+      cwd: repoDir,
+      env: { ...process.env, GITHUB_EVENT_PATH: eventPath },
+      encoding: 'utf8',
+    });
+
+    expect(run.status).toBe(1);
+    const parsed = PrPolicyReportSchema.safeParse(JSON.parse(run.stdout));
+    expect(parsed.success).toBe(true);
+    expect(parsed.success ? parsed.data.ok : true).toBe(false);
+    expect(parsed.success ? parsed.data.violations.map((v) => v.code) : []).toEqual([
+      'INVALID_TITLE',
+      'MISSING_TEST_FILE',
+    ]);
+  });
+
+  it('GITHUB_EVENT_PATH が未設定のときは終了コード 1 とエラー JSON を返す', () => {
+    const repoDir = createTempDir();
+    const { GITHUB_EVENT_PATH: _unused, ...envWithoutEvent } = process.env;
+
+    const run = spawnSync(process.execPath, [prPolicyMainPath], {
+      cwd: repoDir,
+      env: envWithoutEvent,
+      encoding: 'utf8',
+    });
+
+    expect(run.status).toBe(1);
+    const parsed = EntrypointErrorOutputSchema.safeParse(JSON.parse(run.stdout));
+    expect(parsed.success).toBe(true);
+    expect(parsed.success ? parsed.data.error.kind : '').toBe('InvalidArgument');
   });
 });

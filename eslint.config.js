@@ -26,7 +26,11 @@ export const exemptions = [
     reason: '解析に失敗しても ApiError へ畳み込むため、Result を返す必要がない。',
   },
   {
-    files: ['packages/cli/src/cli.ts', 'packages/cli/src/runner.ts'],
+    files: [
+      'packages/cli/src/cli.ts',
+      'packages/cli/src/pr-policy-main.ts',
+      'packages/cli/src/runner.ts',
+    ],
     exempt: { rule: '@keel/no-ambient-inputs' },
     reason: 'CLI の入口とプロセス起動の境界で、時刻と環境変数を読んで内側へ渡す。',
   },
