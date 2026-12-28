@@ -226,7 +226,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(46);
-    expect(strictKeys.size).toBe(62);
+    expect(strictKeys.size).toBe(63);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -242,7 +242,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(108);
+    expect(severities).toHaveLength(109);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -627,6 +627,12 @@ describe('@keel/eslint-plugin', () => {
       'require-relative-import-extension',
       '/repo/packages/ui/src/invoice.ts',
       "import { a } from './a.type';",
+    ],
+    [
+      'strict',
+      'no-same-type-positional-params',
+      '/repo/packages/runtime/src/cookie.ts',
+      'export const writeCookie = (name: string, value: string) => name;',
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
