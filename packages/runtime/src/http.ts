@@ -1,3 +1,5 @@
+import { emitWarning } from 'node:process';
+import { inspect } from 'node:util';
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import type { Context, Env, Input, Next } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -23,6 +25,7 @@ import type {
 } from './errors.type.ts';
 import {
   type CreateKeelAppOptions,
+  type InternalErrorReport,
   type KeelApp,
   type KeelContext,
   type KeelHttpEnv,
@@ -75,6 +78,8 @@ export {
 
 export {
   type CreateKeelAppOptions,
+  type InternalErrorReport,
+  type InternalErrorReporter,
   type KeelApp,
   type KeelContext,
   type KeelErrorJsonResponse,
@@ -84,6 +89,8 @@ export {
   type KeelQaResetRequest,
   KeelQaResetRequestSchema,
   type KeelQaResetSeedError,
+  type KeelRequestMethod,
+  type KeelRequestPath,
   type KeelRequestText,
   type MountKeelQaResetRouteOptions,
   type OpenApiDocumentConfig,
@@ -122,6 +129,29 @@ const OPENAPI_OPERATION_KEYS = [
 const newUnauthenticatedResponseError = (): UnauthenticatedError =>
   newUnauthenticatedError('認証が必要です');
 
+const warnReportFailure = (failure: InternalError): void => {
+  emitWarning('reportInternalError が失敗したため、内部エラーを報告できませんでした', {
+    code: 'KEEL_INTERNAL_ERROR_REPORT_FAILED',
+    detail: inspect(failure.cause),
+  });
+};
+
+const reportInternalCause = <TRole extends string, TPath extends string, TInput extends Input>(
+  c: Context<KeelHttpEnv<TRole>, TPath, TInput>,
+  error: InternalError,
+): void => {
+  const report: InternalErrorReport = {
+    cause: error.cause,
+    method: c.req.method,
+    path: c.req.path,
+    auth: c.get('ctx') ?? null,
+  };
+  void ResultAsync.fromThrowable(
+    async () => c.get('reportInternalError')(report),
+    newInternalError,
+  )().match(() => undefined, warnReportFailure);
+};
+
 export const newKeelContext = <TRole extends string, TPath extends string, TInput extends Input>(
   c: Context<KeelHttpEnv<TRole>, TPath, TInput>,
 ): KeelContext<TRole, TPath, TInput> => {
@@ -132,12 +162,18 @@ export const newKeelContext = <TRole extends string, TPath extends string, TInpu
     valid: c.req.valid.bind(c.req),
     json: c.json.bind(c),
     error: (error) => {
+      if (error.kind === 'Internal') {
+        reportInternalCause(c, error);
+      }
       const response = toHttpResponse(error);
       return c.json(response.body, response.status);
     },
     unauthenticated: (error) => c.json(toHttpResponse(error).body, 401),
     invalidArgument: (error) => c.json(toHttpResponse(error).body, 400),
-    internalError: (error) => c.json(toHttpResponse(error).body, 500),
+    internalError: (error) => {
+      reportInternalCause(c, error);
+      return c.json(toHttpResponse(error).body, 500);
+    },
     rawText: () =>
       ResultAsync.fromPromise(c.req.text(), () =>
         newInvalidArgumentError('リクエスト本文を読み取れません'),
@@ -197,8 +233,9 @@ const handleAcquiredIdempotency = async <TRole extends string>(
   const keel = newKeelContext(c);
   const nextResult = await ResultAsync.fromPromise(next(), newInternalError);
   if (nextResult.isErr()) {
+    const internalErrorResponse = keel.internalError(nextResult.error);
     const response = (await store.release(lease)).match(
-      () => keel.internalError(nextResult.error),
+      () => internalErrorResponse,
       (error) => keel.error(error),
     );
     c.res = response;
@@ -517,10 +554,7 @@ const newForeignBodyValidator = <TRole extends string>(
         }
         return result.data;
       },
-      (error) => {
-        const response = toHttpResponse(newInternalError(error));
-        return c.json(response.body, response.status);
-      },
+      (error) => newKeelContext(c).internalError(newInternalError(error)),
     );
   });
 
@@ -624,7 +658,7 @@ const attachCrossRealmZodBodyValidation = <TRole extends string>(
 };
 
 export const createKeelApp = <TRole extends string = string>(
-  options?: CreateKeelAppOptions<TRole>,
+  options: CreateKeelAppOptions<TRole>,
 ): KeelApp<TRole> => {
   const app = new OpenAPIHono<KeelHttpEnv<TRole>>({
     defaultHook: (result, c) => {
@@ -636,29 +670,29 @@ export const createKeelApp = <TRole extends string = string>(
     },
   });
 
-  app.onError((error, c) => {
-    const response = toHttpResponse(
+  app.onError((error, c) =>
+    newKeelContext(c).error(
       isBadRequestHttpException(error)
         ? newInvalidArgumentError('リクエスト形式が不正です')
         : newInternalError(error),
-    );
-    return c.json(response.body, response.status);
-  });
+    ),
+  );
 
   app.notFound((c) => {
     const response = toHttpResponse(newNotFoundError());
     return c.json(response.body, response.status);
   });
 
-  const idempotencyStore = options?.idempotencyStore ?? createUnavailableIdempotencyStore();
+  const idempotencyStore = options.idempotencyStore ?? createUnavailableIdempotencyStore();
 
   app.use('*', async (c, next) => {
     c.set('ctx', null);
     c.set('idempotencyStore', idempotencyStore);
+    c.set('reportInternalError', options.reportInternalError);
     await next();
   });
 
-  app.use('*', options?.authMiddleware ?? unauthenticatedMiddleware);
+  app.use('*', options.authMiddleware ?? unauthenticatedMiddleware);
 
   return attachCrossRealmZodBodyValidation(app);
 };
