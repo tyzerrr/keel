@@ -15,8 +15,13 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       target: 'createScopedRepo(ctx.db, ctx, invoices)',
       use: (x) => `${x}.insert(data);`,
       filename: REPOSITORY_FILE,
-      covers: ['wrapper', 'branch', 'await', 'alias', 'container'],
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
     }),
+    {
+      name: 'DB と無関係な呼び出しが循環していても停止し、エラーにならない',
+      filename: REPOSITORY_FILE,
+      code: 'let fn = init(); fn = fn(ctx); fn.select(); const a = b(); const b = a(); a.select(); let client = getClient(); client.transaction((t) => { client = t; return t.select(); });',
+    },
     {
       name: '生 db の有無で分岐して作った ScopedRepo は生 db とみなさない',
       filename: REPOSITORY_FILE,
@@ -136,9 +141,39 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       target: 'db',
       use: (x) => `${x}.select().from(invoices);`,
       filename: REPOSITORY_FILE,
-      covers: ['wrapper', 'branch', 'await', 'alias', 'container'],
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+      except: ['cyclicMethodCall', 'cyclicCallbackParameter'],
       errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
     }),
+    {
+      name: '循環した再代入の途中で使う with と transaction もエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'let a = db; a = a.with(input); let b = db; b.transaction((inner) => { b = inner; });',
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'with' } },
+        { messageId: 'noRawDbCall', data: { method: 'transaction' } },
+      ],
+    },
+    {
+      name: '名前空間 import と動的 import の default から取り出した生 db の呼び出しはエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "import * as dbMod from '../../db/client.ts'; dbMod.default.select(); const { default: client } = await import('../../db/client.ts'); client.insert(invoices);",
+      errors: [
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+        { messageId: 'noRawDbImport' },
+        { messageId: 'noRawDbCall', data: { method: 'insert' } },
+      ],
+    },
+    {
+      name: 'apply で渡した transaction コールバックの仮引数も生 db とみなす',
+      filename: REPOSITORY_FILE,
+      code: 'ctx.db.transaction.apply(ctx.db, [async (t) => t.select()]);',
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'transaction' } },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+      ],
+    },
     ...newBypassCases({
       target: 'ctx.db',
       use: (x) => `${x}.select().from(invoices);`,
@@ -151,7 +186,7 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       args: 'ctx',
       use: (call) => `${call}.insert(invoices);`,
       filename: REPOSITORY_FILE,
-      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
       errors: [{ messageId: 'noRawDbCall', data: { method: 'insert' } }],
     }),
     ...newBypassCases({
