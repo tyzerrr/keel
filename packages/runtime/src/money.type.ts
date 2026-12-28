@@ -6,6 +6,10 @@ const INVALID_TAX_RATE = '税率が不正です';
 const INVALID_UNIT_PRICE = '単価は0以上99,999,999以下の整数で指定してください';
 const INVALID_LINE_QUANTITY = '数量は1以上99,999以下の整数で指定してください';
 
+declare const MONEY: unique symbol;
+
+export type Money = { readonly [MONEY]: 'Money' };
+
 export const MAX_UNIT_PRICE = 99_999_999;
 
 export const MAX_LINE_QUANTITY = 99_999;
@@ -15,9 +19,7 @@ export const MoneySchema = z
   .int(INVALID_MONEY)
   .safe(INVALID_MONEY)
   .transform((value) => (value === 0 ? 0 : value))
-  .brand<'Money'>();
-
-export type Money = z.infer<typeof MoneySchema>;
+  .pipe(z.custom<Money>((value) => typeof value === 'number'));
 
 export const QuantitySchema = z
   .number({ invalid_type_error: INVALID_QUANTITY })

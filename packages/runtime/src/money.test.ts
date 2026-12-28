@@ -1,5 +1,7 @@
+import { fileURLToPath } from 'node:url';
 import { err, ok } from 'neverthrow';
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import ts from 'typescript';
+import { beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
 import { newInvalidArgumentError } from './errors.ts';
 import {
   addMoney,
@@ -9,6 +11,7 @@ import {
   multiplyMoney,
   parseMoney,
   sumMoney,
+  yenOf,
 } from './money.ts';
 import {
   type LineQuantity,
@@ -76,6 +79,15 @@ describe('Money の表現', () => {
       err(newInvalidArgumentError('金額は整数で指定してください')),
     );
   });
+});
+
+describe('yenOf', () => {
+  it.each([Number.MIN_SAFE_INTEGER, -1, 0, 1100, Number.MAX_SAFE_INTEGER])(
+    '%d 円の金額から、同じ数値を取り出す',
+    (value) => {
+      expect(yenOf(yen(value))).toBe(value);
+    },
+  );
 });
 
 describe('addMoney', () => {
@@ -293,5 +305,151 @@ describe('有界な金額・数量のブランド型', () => {
     expectTypeOf<Money>().not.toExtend<UnitPrice>();
     expectTypeOf<UnitPrice>().not.toExtend<LineQuantity>();
     expectTypeOf<LineQuantity>().not.toExtend<UnitPrice>();
+  });
+});
+
+const COMPILE_TIMEOUT_MS = 60_000;
+
+const packageRoot = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
+const snippetDirectory = `${packageRoot}/money-misuse-snippets/`;
+const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
+
+const PRELUDE = `
+import {
+  addMoney, calcTax, createScopedRepo, formatYen, keelTable, multiplyMoney, parseMoney, sumMoney, yenOf,
+  type Money, type RwTxContext, type UnitPrice,
+} from '@keel/runtime';
+import { integer } from 'drizzle-orm/pg-core';
+const invoicesTable = keelTable('invoices', { total: integer('total').notNull().$type<Money>() });
+declare const tx: RwTxContext<'admin'>;
+declare const m: Money;
+declare const unitPrice: UnitPrice;
+`;
+
+const VALID: Readonly<Record<string, string>> = {
+  検証した金額と計算した金額を_Money_として使う: `
+    const parsed: Money = parseMoney(100)._unsafeUnwrap();
+    const added: Money = addMoney(parsed, m)._unsafeUnwrap();
+    const taxed: Money = multiplyMoney(added, 1.5).andThen((amount) => calcTax(amount))._unsafeUnwrap();
+    const label: string = formatYen(taxed);`,
+  yenOf_で取り出した数値を比べる: 'const over: boolean = yenOf(m) > yenOf(m);',
+  integer_カラムへの保存と読み出し: `
+    createScopedRepo(tx, invoicesTable).insert({ total: m }).map((row): Money => row.total);`,
+};
+
+const MISUSES: readonly (readonly [string, string, number, string])[] = [
+  ['端数の出る掛け算', 'm * 1.1;', 2362, 'left-hand side of an arithmetic operation'],
+  ['金額どうしの足し算', 'm + m;', 2365, "Operator '+' cannot be applied"],
+  ['生の数値との足し算', 'm + 1;', 2365, "Operator '+' cannot be applied"],
+  ['数値の関数での丸め', 'Math.floor(m);', 2345, "'Money' is not assignable"],
+  ['生の数値の代入', 'const n: Money = 100;', 2322, "'number' is not assignable to type 'Money'"],
+  [
+    '符号を反転した値の代入',
+    'const n: Money = -m;',
+    2322,
+    "'number' is not assignable to type 'Money'",
+  ],
+  ['生の数値との等値比較', 'm === 100;', 2367, "'Money' and 'number' have no overlap"],
+  ['計算関数に生の数値を渡す', 'addMoney(m, 100);', 2345, "parameter of type 'Money'"],
+  ['合計に生の数値を渡す', 'sumMoney([100]);', 2322, "'number' is not assignable to type 'Money'"],
+  ['yenOf に生の数値を渡す', 'yenOf(100);', 2345, "parameter of type 'Money'"],
+  ['単価をそのまま金額として使う', 'addMoney(m, unitPrice);', 2345, "parameter of type 'Money'"],
+  [
+    'integer カラムに生の数値を保存する',
+    'createScopedRepo(tx, invoicesTable).insert({ total: 100 });',
+    2322,
+    "'number' is not assignable to type",
+  ],
+];
+
+const readBuildConfig = (): ts.ParsedCommandLine => {
+  const parsed = ts.getParsedCommandLineOfConfigFile(
+    `${packageRoot}/tsconfig.build.json`,
+    { emitDeclarationOnly: true },
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined },
+  );
+  if (parsed === undefined) {
+    throw new Error('tsconfig.build.json を読めませんでした');
+  }
+  return parsed;
+};
+
+const emitDeclarations = ({
+  fileNames,
+  options,
+}: ts.ParsedCommandLine): ReadonlyMap<string, string> => {
+  const declarations = new Map<string, string>();
+  ts.createProgram(fileNames, options).emit(undefined, (fileName, text) => {
+    declarations.set(fileName, text);
+  });
+  return declarations;
+};
+
+const listDiagnostics = (
+  virtualFiles: ReadonlyMap<string, string>,
+  options: ts.CompilerOptions,
+): readonly ts.Diagnostic[] => {
+  const host = ts.createCompilerHost(options);
+  return ts.getPreEmitDiagnostics(
+    ts.createProgram(
+      [...virtualFiles.keys()].filter((fileName) => fileName.startsWith(snippetDirectory)),
+      options,
+      {
+        ...host,
+        fileExists: (fileName) => virtualFiles.has(fileName) || host.fileExists(fileName),
+        readFile: (fileName) => virtualFiles.get(fileName) ?? host.readFile(fileName),
+        directoryExists: undefined,
+        getSourceFile: (fileName, languageVersion) => {
+          const text = virtualFiles.get(fileName);
+          return text === undefined
+            ? host.getSourceFile(fileName, languageVersion)
+            : ts.createSourceFile(fileName, text, languageVersion);
+        },
+      },
+    ),
+  );
+};
+
+describe('公開した型定義（.d.ts）を使う側での、金額の誤用', () => {
+  const messages = new Map<string, readonly string[]>();
+
+  beforeAll(() => {
+    const config = readBuildConfig();
+    const snippets = [
+      ...Object.entries(VALID),
+      ...MISUSES.map(([name, code]): readonly [string, string] => [name, code]),
+    ];
+    const diagnostics = listDiagnostics(
+      new Map([
+        ...emitDeclarations(config),
+        ...snippets.map(([, code], index): readonly [string, string] => [
+          snippetPath(`case-${index}`),
+          `${PRELUDE}${code}\n`,
+        ]),
+      ]),
+      { ...config.options, rootDir: packageRoot, noEmit: true, emitDeclarationOnly: false },
+    );
+    for (const [index, [name]] of snippets.entries()) {
+      messages.set(
+        name,
+        diagnostics
+          .filter(
+            ({ file }) => file === undefined || file.fileName === snippetPath(`case-${index}`),
+          )
+          .map(
+            ({ code, messageText }) =>
+              `TS${code}: ${ts.flattenDiagnosticMessageText(messageText, ' ')}`,
+          ),
+      );
+    }
+  }, COMPILE_TIMEOUT_MS);
+
+  it.each(Object.keys(VALID))('正しい使い方はコンパイルできる: %s', (name) => {
+    expect(messages.get(name)).toEqual([]);
+  });
+
+  it.each(MISUSES)('コンパイルエラーになる: %s', (name, _code, errorCode, expected) => {
+    expect(messages.get(name)).toEqual([expect.stringMatching(`^TS${errorCode}: `)]);
+    expect(messages.get(name)?.[0]).toContain(expected);
   });
 });
