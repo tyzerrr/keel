@@ -564,7 +564,7 @@ describe('runQaReport の投稿', () => {
     expect(calls.map(describeCall)).toEqual([
       'env GH_PAGER=cat gh pr view 53 --repo example/app --json number,url,headRefOid',
       `git --no-pager merge-base --is-ancestor ${HEAD_SHA} ${SHA}`,
-      `git --no-pager log --format=%H%x09%s ${HEAD_SHA}..${SHA}`,
+      `git --no-pager log --format=%H%x09%s --no-show-signature --encoding=UTF-8 ${HEAD_SHA}..${SHA}`,
       `env GH_PAGER=cat gh pr comment 53 --repo example/app --body-file ${markdownFile}`,
     ]);
     expect(calls.map((call) => call.cwd)).toEqual([cwd, cwd, cwd, cwd]);
@@ -609,41 +609,79 @@ describe('runQaReport の投稿', () => {
     expect(result.markdown).toContain(expected);
   });
 
-  it('実際の git リポジトリで、祖先の判定とコミットの列挙が成り立つ', async () => {
-    const cwd = createProject();
-    const git = (...args: readonly string[]): string =>
-      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
-        cwd,
-        encoding: 'utf8',
-      }).trim();
-    const commit = (subject: string): string => {
-      git('-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', subject);
-      return git('rev-parse', 'HEAD');
-    };
-    git('init', '--quiet');
-    const head = commit('feat: PR の head');
-    const first = commit('qa: 1 つ目');
-    const sha = commit('fix: 2 つ目');
-    writeRun(cwd, RUN_ID, newReportJson({ sha }));
-    const fake = createExec({
-      'gh pr view': {
-        stdout: JSON.stringify({
-          number: 53,
-          url: 'https://github.com/example/app/pull/53',
-          headRefOid: head,
-        }),
-      },
-    });
+  const SIGNATURE_HEADER = [
+    'gpgsig -----BEGIN PGP SIGNATURE-----',
+    ' ',
+    ' dGVzdA==',
+    ' -----END PGP SIGNATURE-----',
+  ].join('\n');
 
-    const result = await run(cwd, { postPr: '53' }, (params) =>
-      params.command === 'git' ? runExec(params) : fake.exec(params),
-    );
+  it.each([
+    { label: '既定の設定', config: [] },
+    { label: '署名の検証結果を表示する設定', config: ['log.showSignature', 'true'] },
+    { label: 'ログを UTF-8 以外で出力する設定', config: ['i18n.logOutputEncoding', 'Shift_JIS'] },
+  ])(
+    '実際の git リポジトリで、$label でも祖先の判定とコミットの列挙が成り立つ',
+    async ({ config }) => {
+      const cwd = createProject();
+      const runGit = (params: {
+        readonly args: readonly string[];
+        readonly input?: string;
+      }): string =>
+        execFileSync(
+          'git',
+          ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...params.args],
+          {
+            cwd,
+            encoding: 'utf8',
+            env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+            input: params.input,
+          },
+        );
+      const commit = (subject: string): string => {
+        runGit({ args: ['commit', '--quiet', '--allow-empty', '-m', subject] });
+        return runGit({ args: ['rev-parse', 'HEAD'] }).trim();
+      };
+      const sign = (sha: string): string =>
+        runGit({
+          args: ['hash-object', '-t', 'commit', '-w', '--stdin'],
+          input: runGit({ args: ['cat-file', 'commit', sha] }).replace(
+            '\n\n',
+            `\n${SIGNATURE_HEADER}\n\n`,
+          ),
+        }).trim();
+      const verifier = join(createProject(), 'gpg');
+      writeFileSync(verifier, '#!/bin/sh\necho "gpg: Good signature" >&2\n', { mode: 0o755 });
+      runGit({ args: ['init', '--quiet'] });
+      runGit({ args: ['config', 'gpg.program', verifier] });
+      if (config.length > 0) {
+        runGit({ args: ['config', ...config] });
+      }
+      const head = commit('feat: PR の head');
+      const first = commit('qa: 1 つ目');
+      const sha = sign(commit('fix: 2 つ目'));
+      writeRun(cwd, RUN_ID, newReportJson({ sha }));
+      const fake = createExec({
+        'gh pr view': {
+          stdout: JSON.stringify({
+            number: 53,
+            url: 'https://github.com/example/app/pull/53',
+            headRefOid: head,
+          }),
+        },
+      });
 
-    expect(result.markdown).toContain(
-      `> - \`${first.slice(0, 7)}\` qa: 1 つ目\n> - \`${sha.slice(0, 7)}\` fix: 2 つ目\n`,
-    );
-    expect(result.markdown).not.toContain('feat: PR の head');
-  });
+      const result = await run(cwd, { postPr: '53' }, (params) =>
+        params.command === 'git' ? runExec(params) : fake.exec(params),
+      );
+
+      expect(result.error).toBeNull();
+      expect(result.markdown).toContain(
+        `> - \`${first.slice(0, 7)}\` qa: 1 つ目\n> - \`${sha.slice(0, 7)}\` fix: 2 つ目\n`,
+      );
+      expect(result.markdown).not.toContain('feat: PR の head');
+    },
+  );
 
   it('--repo を省略すると gh にリポジトリを渡さない', async () => {
     const { exec, calls } = createExec();

@@ -446,6 +446,8 @@ const listAheadCommits = (params: {
       '--no-pager',
       'log',
       '--format=%H%x09%s',
+      '--no-show-signature',
+      '--encoding=UTF-8',
       `${params.pullRequest.headRefOid}..${params.testedSha}`,
     ],
   })
