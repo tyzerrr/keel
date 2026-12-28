@@ -17,7 +17,7 @@ export const keelArchitectureEslintPlugin = {
 export const keelArchitectureEslintConfig = defineConfig(
   {
     name: '@keel/architecture',
-    files: ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'],
+    files: ['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
     languageOptions: {
       parser: tseslint.parser,
       sourceType: 'module',
@@ -31,7 +31,7 @@ export const keelArchitectureEslintConfig = defineConfig(
   },
   {
     name: '@keel/architecture/jsx',
-    files: ['**/*.tsx'],
+    files: ['**/*.{tsx,jsx}'],
     languageOptions: {
       parserOptions: {
         ecmaFeatures: { jsx: true },

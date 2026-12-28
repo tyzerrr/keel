@@ -2,7 +2,7 @@ import { defineConfig } from 'eslint/config';
 import playwright from 'eslint-plugin-playwright';
 import { crossCuttingConfigs, newFileIntersection, newRestrictionConfigs } from './eslint-base.mjs';
 
-const sourceExtensions = '{ts,tsx,mts,cts,js,mjs,cjs}';
+const sourceExtensions = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
 const e2eFiles = [`e2e/**/*.${sourceExtensions}`];
 const e2eFixtureFiles = ['e2e/fixtures.{ts,tsx,mts,cts}'];
@@ -484,7 +484,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     },
     crossCuttingConfigs,
     {
-      files: ['**/*.tsx'],
+      files: ['**/*.{tsx,jsx}'],
       languageOptions: {
         parserOptions: {
           ecmaFeatures: { jsx: true },

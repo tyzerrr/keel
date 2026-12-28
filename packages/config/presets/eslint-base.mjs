@@ -2,9 +2,9 @@ import keelPlugin from '@keel/eslint-plugin';
 import functional from 'eslint-plugin-functional';
 import tseslint from 'typescript-eslint';
 
-const sourceFiles = ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'];
+const sourceFiles = ['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'];
 const typeFiles = ['**/*.type.{ts,tsx,mts,cts}'];
-const testFiles = ['**/*.{test,spec}.{ts,tsx,mts,cts}'];
+const testFiles = ['**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'];
 
 const unsafeUnwrapMessage =
   'Result を無理に取り出さず、map / andThen / match で扱ってください。';

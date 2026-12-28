@@ -1,6 +1,9 @@
 import keelPlugin from '@keel/eslint-plugin';
 import { ESLint, type Linter } from 'eslint';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { keelArchitectureEslintConfig } from '../presets/architecture-eslint.mjs';
+import { newKeelEslintConfig } from '../presets/eslint.config.mjs';
 import { crossCuttingConfigs } from '../presets/eslint-base.mjs';
 
 const RAW_BUTTON_CODE =
@@ -18,6 +21,17 @@ const lint = async (config: readonly Linter.Config[], path: string, code: string
   );
 };
 
+const ComputedConfigSchema = z
+  .object({
+    rules: z.record(z.string(), z.unknown()),
+    linterOptions: z.unknown(),
+    languageOptions: z.object({ sourceType: z.unknown(), parserOptions: z.unknown() }),
+  })
+  .optional();
+
+const computeConfig = async (config: readonly Linter.Config[], path: string) =>
+  ComputedConfigSchema.parse(await newEslint(config).calculateConfigForFile(`/repo/${path}`));
+
 describe('@keel/eslint-plugin のプリセットの対象', () => {
   it.each(['recommended', 'strict'] as const)('%s が .jsx の違反を報告する', async (presetName) => {
     const { files, rules } = keelPlugin.configs[presetName];
@@ -27,5 +41,115 @@ describe('@keel/eslint-plugin のプリセットの対象', () => {
       RAW_BUTTON_CODE,
     );
     expect(messages.map(({ ruleId }) => ruleId)).toEqual(['@keel/no-raw-form-elements']);
+  });
+});
+
+describe('アプリ向けプリセットの対象', () => {
+  it('apps/web/src の .jsx に書いた生の <button> を報告する', async () => {
+    const messages = await lint(
+      newKeelEslintConfig(),
+      'apps/web/src/features/invoices/components/save-button.jsx',
+      RAW_BUTTON_CODE,
+    );
+    expect(messages.map(({ ruleId }) => ruleId)).toEqual(['@keel/no-raw-form-elements']);
+  });
+
+  it('違反のない .jsx を、解析エラーなしで受け入れる', async () => {
+    const messages = await lint(
+      newKeelEslintConfig(),
+      'apps/web/src/features/invoices/components/save-button.jsx',
+      [
+        "import { Button } from '@keel/ui';",
+        '',
+        'export const SaveButton = () => (',
+        '  <Button testId="invoice.save" type="button">',
+        '    保存',
+        '  </Button>',
+        ');',
+        '',
+      ].join('\n'),
+    );
+    expect(messages).toEqual([]);
+  });
+
+  it.each([
+    'packages/shared/src/x',
+    'packages/shared/src/x.test',
+    'apps/worker/src/qa-main',
+    'apps/api/src/x',
+    'apps/api/src/__qa/x',
+    'apps/api/src/adapter/presentation/routes/x',
+    'apps/web/x',
+    'apps/web/src/x',
+    'apps/web/src/x.test',
+    'apps/web/src/qa-auth',
+    'apps/web/src/shared/api-client',
+    'e2e/x',
+    'e2e/x.spec',
+  ])('%s.jsx の計算済み設定が .tsx と同じになる', async (basePath) => {
+    const tsxConfig = await computeConfig(newKeelEslintConfig(), `${basePath}.tsx`);
+    expect(tsxConfig).toMatchObject({
+      languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
+    });
+    expect(await computeConfig(newKeelEslintConfig(), `${basePath}.jsx`)).toEqual(tsxConfig);
+  });
+
+  it.each(['js', 'mjs', 'cjs'])(
+    '.test.%s の計算済み設定が .test.ts と同じになる',
+    async (extension) => {
+      expect(
+        await computeConfig(newKeelEslintConfig(), `apps/web/src/x.test.${extension}`),
+      ).toEqual(await computeConfig(newKeelEslintConfig(), 'apps/web/src/x.test.ts'));
+    },
+  );
+});
+
+describe('横断グループの対象', () => {
+  it.each(['x', 'x.test'])('%s.jsx の計算済み設定が .tsx と同じになる', async (baseName) => {
+    const tsxConfig = await computeConfig(crossCuttingConfigs, `packages/ui/src/${baseName}.tsx`);
+    expect(tsxConfig).toMatchObject({ rules: { 'functional/no-classes': [2] } });
+    expect(await computeConfig(crossCuttingConfigs, `packages/ui/src/${baseName}.jsx`)).toEqual(
+      tsxConfig,
+    );
+  });
+
+  it.each(['tsx', 'jsx'])('.%s に書いた throw とクラスを報告する', async (extension) => {
+    const messages = await lint(
+      crossCuttingConfigs,
+      `packages/ui/src/x.${extension}`,
+      [
+        'export class Panel {}',
+        'export const View = () => {',
+        '  throw new Error();',
+        '};',
+        'export const Label = () => <span>a</span>;',
+        '',
+      ].join('\n'),
+    );
+    expect(messages.map(({ ruleId }) => ruleId)).toEqual([
+      'functional/no-classes',
+      'functional/no-throw-statements',
+    ]);
+  });
+});
+
+describe('@keel/architecture の対象', () => {
+  it('配置の規約に反する .jsx を報告する', async () => {
+    const messages = await lint(
+      keelArchitectureEslintConfig,
+      'apps/web/src/components/label.jsx',
+      'export const Label = () => <span>a</span>;\n',
+    );
+    expect(messages.map(({ ruleId }) => ruleId)).toEqual(['@keel/web-directory-structure']);
+  });
+
+  it('.jsx の計算済み設定が .tsx と同じになる', async () => {
+    const tsxConfig = await computeConfig(keelArchitectureEslintConfig, 'apps/web/src/x.tsx');
+    expect(tsxConfig).toMatchObject({
+      languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
+    });
+    expect(await computeConfig(keelArchitectureEslintConfig, 'apps/web/src/x.jsx')).toEqual(
+      tsxConfig,
+    );
   });
 });
