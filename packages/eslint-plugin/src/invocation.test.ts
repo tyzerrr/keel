@@ -48,6 +48,8 @@ describe('readInvocation', () => {
     ['f.apply(...all)'],
     ['f.call(...all)'],
     ['Reflect.apply(f, self, args)'],
+    ['Reflect.apply(f, ...rest)'],
+    ['Reflect.apply(f, self, ...rest)'],
     ['f.bind(...all)(a)'],
   ])('%s は引数を静的に決められないため null になる', (code) => {
     expect(readCall(code)).toMatchObject({ callee: 'f', arguments: null });

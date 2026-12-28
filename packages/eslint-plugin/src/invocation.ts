@@ -22,6 +22,12 @@ const readArgumentList = (
   return elements.length === list.elements.length ? elements : null;
 };
 
+const readApplyArguments = (
+  receiver: TSESTree.CallExpressionArgument | undefined,
+  list: TSESTree.CallExpressionArgument | undefined,
+): Invocation['arguments'] =>
+  receiver?.type === AST_NODE_TYPES.SpreadElement ? null : readArgumentList(list);
+
 const isReflectApply = (callee: TSESTree.MemberExpression): boolean => {
   const receiver = unwrapExpression(callee.object);
   return (
@@ -36,10 +42,10 @@ const readMemberInvocation = (
   callee: TSESTree.MemberExpression,
 ): Invocation | null => {
   if (isReflectApply(callee)) {
-    const [target, , list] = call.arguments;
+    const [target, receiver, list] = call.arguments;
     return target === undefined || target.type === AST_NODE_TYPES.SpreadElement
       ? null
-      : { kind: 'apply', callee: target, arguments: readArgumentList(list) };
+      : { kind: 'apply', callee: target, arguments: readApplyArguments(receiver, list) };
   }
   const method = readMemberPropertyName(callee);
   if (method === 'call' || method === 'bind') {
@@ -54,7 +60,7 @@ const readMemberInvocation = (
     return {
       kind: 'apply',
       callee: callee.object,
-      arguments: receiver?.type === AST_NODE_TYPES.SpreadElement ? null : readArgumentList(list),
+      arguments: readApplyArguments(receiver, list),
     };
   }
   return null;
