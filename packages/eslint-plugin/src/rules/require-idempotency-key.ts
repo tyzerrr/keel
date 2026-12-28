@@ -1,232 +1,95 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import {
   findObjectProperty,
-  isTypeFile,
-  normalizeFilename,
   readMemberPropertyName,
+  readPropertyKeyName,
   readStaticString,
 } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { unwrapExpression } from '../expression.ts';
+import { isApiProductionFile, isQaFile } from '../file-target.ts';
+import { readInvocation } from '../invocation.ts';
+import { isModuleExportReference, readModuleExport, traceOrigins } from '../origin.ts';
+import type { ValueOrigin } from '../origin.type.ts';
 
 const OPENAPI_MODULE = '@hono/zod-openapi';
 const CREATE_ROUTE = 'createRoute';
 const REQUIRE_IDEMPOTENCY = 'requireIdempotency';
 const KEEL_HTTP_MODULES: ReadonlySet<string> = new Set(['@keel/runtime/http', '@keel/runtime']);
 const WRITE_METHODS: ReadonlySet<string> = new Set(['post', 'put', 'patch', 'delete']);
-const INDIRECT_CALL_METHODS: ReadonlySet<string> = new Set(['call', 'apply', 'bind']);
-const MAX_ALIAS_DEPTH = 5;
-
-const API_SOURCE_PATTERN = /(?:^|\/)apps\/api\/src\/.+\.[cm]?[jt]sx?$/;
-const TEST_OR_DECL_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/;
-const QA_SEGMENT_PATTERN = /(?:^|\/)__qa\//;
-
-const isTargetApiFile = (filename: string): boolean => {
-  const normalized = normalizeFilename(filename);
-  return (
-    !isTypeFile(normalized) &&
-    !TEST_OR_DECL_FILE_PATTERN.test(normalized) &&
-    !QA_SEGMENT_PATTERN.test(normalized) &&
-    API_SOURCE_PATTERN.test(normalized)
-  );
-};
-
-const unwrapExpression = (node: TSESTree.Node | null | undefined): TSESTree.Node | null => {
-  if (!node) {
-    return null;
-  }
-  if (
-    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.type === AST_NODE_TYPES.TSAsExpression ||
-    node.type === AST_NODE_TYPES.TSNonNullExpression ||
-    node.type === AST_NODE_TYPES.ChainExpression
-  ) {
-    return unwrapExpression(node.expression);
-  }
-  return node;
-};
-
-const readImportedName = (specifier: TSESTree.ImportSpecifier): string =>
-  specifier.imported.type === AST_NODE_TYPES.Identifier
-    ? specifier.imported.name
-    : specifier.imported.value;
-
-const readPropertyKeyName = (property: TSESTree.Property): string | null => {
-  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
-    return property.key.name;
-  }
-  return readStaticString(property.key);
-};
 
 const isPlainProperty = (property: TSESTree.Property): boolean =>
   property.kind === 'init' && !property.shorthand && !property.method && !property.computed;
-
-const isValueImportDeclaration = (node: TSESTree.Node | null | undefined): boolean =>
-  node?.type === AST_NODE_TYPES.ImportDeclaration && node.importKind !== 'type';
-
-const isModuleNamespaceNode = (
-  node: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
-  matchesModule: (source: string) => boolean,
-  depth = 0,
-): boolean => {
-  if (depth > MAX_ALIAS_DEPTH) {
-    return false;
-  }
-  const target = unwrapExpression(node);
-  if (target?.type !== AST_NODE_TYPES.Identifier) {
-    return false;
-  }
-  const variable = ASTUtils.findVariable(scope, target);
-  if (!variable || variable.defs.length === 0) {
-    return false;
-  }
-  if (
-    variable.defs.some(
-      (definition) =>
-        definition.node.type === AST_NODE_TYPES.ImportNamespaceSpecifier &&
-        isValueImportDeclaration(definition.parent) &&
-        definition.parent?.type === AST_NODE_TYPES.ImportDeclaration &&
-        matchesModule(definition.parent.source.value),
-    )
-  ) {
-    return true;
-  }
-  const [definition] = variable.defs;
-  return (
-    definition?.node.type === AST_NODE_TYPES.VariableDeclarator &&
-    definition.node.id.type === AST_NODE_TYPES.Identifier &&
-    definition.parent?.type === AST_NODE_TYPES.VariableDeclaration &&
-    definition.parent.kind === 'const' &&
-    isModuleNamespaceNode(definition.node.init, variable.scope, matchesModule, depth + 1)
-  );
-};
-
-const readDestructuredKeyForIdentifier = (identifier: TSESTree.Node): string | null => {
-  const parent = identifier.parent;
-  if (!parent) {
-    return null;
-  }
-  const propertyNode =
-    parent.type === AST_NODE_TYPES.AssignmentPattern && parent.left === identifier
-      ? parent.parent
-      : parent;
-  if (
-    propertyNode?.type !== AST_NODE_TYPES.Property ||
-    propertyNode.parent?.type !== AST_NODE_TYPES.ObjectPattern
-  ) {
-    return null;
-  }
-  const targetValue =
-    propertyNode.value.type === AST_NODE_TYPES.AssignmentPattern
-      ? propertyNode.value.left
-      : propertyNode.value;
-  return targetValue === identifier ? readPropertyKeyName(propertyNode) : null;
-};
-
-const isModuleExportReference = (
-  node: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
-  exportName: string,
-  matchesModule: (source: string) => boolean,
-  allowUnresolved: boolean,
-  depth = 0,
-): boolean => {
-  if (depth > MAX_ALIAS_DEPTH) {
-    return false;
-  }
-  const target = unwrapExpression(node);
-  if (!target) {
-    return false;
-  }
-  if (target.type === AST_NODE_TYPES.Identifier) {
-    const variable = ASTUtils.findVariable(scope, target);
-    if (!variable || variable.defs.length === 0) {
-      return allowUnresolved && target.name === exportName;
-    }
-    if (
-      variable.defs.some(
-        (definition) =>
-          definition.node.type === AST_NODE_TYPES.ImportSpecifier &&
-          definition.node.importKind !== 'type' &&
-          isValueImportDeclaration(definition.parent) &&
-          definition.parent?.type === AST_NODE_TYPES.ImportDeclaration &&
-          matchesModule(definition.parent.source.value) &&
-          readImportedName(definition.node) === exportName,
-      )
-    ) {
-      return true;
-    }
-    const [definition] = variable.defs;
-    if (
-      definition?.node.type !== AST_NODE_TYPES.VariableDeclarator ||
-      definition.parent?.type !== AST_NODE_TYPES.VariableDeclaration ||
-      definition.parent.kind !== 'const' ||
-      definition.node.init === null
-    ) {
-      return false;
-    }
-    if (definition.node.id.type === AST_NODE_TYPES.Identifier) {
-      return isModuleExportReference(
-        definition.node.init,
-        variable.scope,
-        exportName,
-        matchesModule,
-        allowUnresolved,
-        depth + 1,
-      );
-    }
-    if (definition.node.id.type === AST_NODE_TYPES.ObjectPattern) {
-      return (
-        readDestructuredKeyForIdentifier(definition.name) === exportName &&
-        isModuleNamespaceNode(definition.node.init, variable.scope, matchesModule, depth + 1)
-      );
-    }
-    return false;
-  }
-  if (
-    target.type === AST_NODE_TYPES.MemberExpression &&
-    readMemberPropertyName(target) === exportName
-  ) {
-    return isModuleNamespaceNode(target.object, scope, matchesModule, depth + 1);
-  }
-  return false;
-};
 
 const isOpenApiModule = (source: string): boolean => source === OPENAPI_MODULE;
 
 const isKeelHttpModule = (source: string): boolean => KEEL_HTTP_MODULES.has(source);
 
+const unwrapCheckedExpression = (node: TSESTree.Node | null | undefined): TSESTree.Node | null =>
+  unwrapExpression(node, { wrappers: 'checked' });
+
+const isKeelHttpNamespace = (node: TSESTree.Node, sourceCode: TSESLint.SourceCode): boolean =>
+  traceOrigins(node, sourceCode, { mutable: true }).some((origin) => {
+    const moduleExport = readModuleExport({
+      ...origin,
+      path: [...origin.path, REQUIRE_IDEMPOTENCY],
+    });
+    return (
+      moduleExport !== null &&
+      moduleExport.path.length === 0 &&
+      moduleExport.name === REQUIRE_IDEMPOTENCY &&
+      isKeelHttpModule(moduleExport.source)
+    );
+  });
+
+const isImportedIdempotencyGuard = (
+  identifier: TSESTree.Identifier,
+  path: ValueOrigin['path'],
+  sourceCode: TSESLint.SourceCode,
+): boolean => {
+  const variable = ASTUtils.findVariable(sourceCode.getScope(identifier), identifier);
+  return (variable?.defs ?? []).some((definition) => {
+    const moduleExport = readModuleExport({ node: definition.node, path });
+    return (
+      moduleExport !== null &&
+      moduleExport.path.length === 0 &&
+      moduleExport.name === REQUIRE_IDEMPOTENCY &&
+      isKeelHttpModule(moduleExport.source)
+    );
+  });
+};
+
+const isUndeclaredIdempotencyGuard = (
+  identifier: TSESTree.Identifier,
+  sourceCode: TSESLint.SourceCode,
+): boolean => {
+  const variable = ASTUtils.findVariable(sourceCode.getScope(identifier), identifier);
+  return (variable?.defs ?? []).length === 0 && identifier.name === REQUIRE_IDEMPOTENCY;
+};
+
 const isDirectRequireIdempotencyCall = (
   element: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
+  sourceCode: TSESLint.SourceCode,
 ): boolean => {
-  const target = unwrapExpression(element);
+  const target = unwrapCheckedExpression(element);
   if (target?.type !== AST_NODE_TYPES.CallExpression || target.arguments.length !== 0) {
     return false;
   }
-  const callee = unwrapExpression(target.callee);
+  const callee = unwrapCheckedExpression(target.callee);
   if (callee?.type === AST_NODE_TYPES.Identifier) {
-    const variable = ASTUtils.findVariable(scope, callee);
-    if (!variable || variable.defs.length === 0) {
-      return callee.name === REQUIRE_IDEMPOTENCY;
-    }
-    return variable.defs.some(
-      (definition) =>
-        definition.node.type === AST_NODE_TYPES.ImportSpecifier &&
-        definition.node.importKind !== 'type' &&
-        isValueImportDeclaration(definition.parent) &&
-        definition.parent?.type === AST_NODE_TYPES.ImportDeclaration &&
-        isKeelHttpModule(definition.parent.source.value) &&
-        readImportedName(definition.node) === REQUIRE_IDEMPOTENCY,
+    return (
+      isImportedIdempotencyGuard(callee, [], sourceCode) ||
+      isUndeclaredIdempotencyGuard(callee, sourceCode)
     );
   }
-  if (
-    callee?.type === AST_NODE_TYPES.MemberExpression &&
-    readMemberPropertyName(callee) === REQUIRE_IDEMPOTENCY
-  ) {
-    return isModuleNamespaceNode(callee.object, scope, isKeelHttpModule);
+  if (callee?.type !== AST_NODE_TYPES.MemberExpression) {
+    return false;
   }
-  return false;
+  const namespace = unwrapCheckedExpression(callee.object);
+  return (
+    namespace?.type === AST_NODE_TYPES.Identifier &&
+    isImportedIdempotencyGuard(namespace, [readMemberPropertyName(callee)], sourceCode)
+  );
 };
 
 const collectDestructuredIdempotencyProperties = (
@@ -247,24 +110,6 @@ const collectDestructuredIdempotencyProperties = (
         : [];
     return [...directMatch, ...nestedMatches];
   });
-
-const isIndirectCall = (
-  callee: TSESTree.Node,
-  scope: TSESLint.Scope.Scope,
-  exportName: string,
-  matchesModule: (source: string) => boolean,
-): boolean => {
-  const target = unwrapExpression(callee);
-  if (target?.type !== AST_NODE_TYPES.MemberExpression) {
-    return false;
-  }
-  const methodName = readMemberPropertyName(target);
-  return (
-    methodName !== null &&
-    INDIRECT_CALL_METHODS.has(methodName) &&
-    isModuleExportReference(target.object, scope, exportName, matchesModule, false)
-  );
-};
 
 export const requireIdempotencyKeyRule = createRule<
   [],
@@ -289,18 +134,24 @@ export const requireIdempotencyKeyRule = createRule<
   },
   defaultOptions: [],
   create(context) {
-    if (!isTargetApiFile(context.filename)) {
+    if (!isApiProductionFile(context.filename) || isQaFile(context.filename)) {
       return {};
     }
+    const { sourceCode } = context;
 
-    const checkCreateRoute = (call: TSESTree.CallExpression, scope: TSESLint.Scope.Scope): void => {
+    const isWriteMethod = (node: TSESTree.Node): boolean =>
+      traceOrigins(node, sourceCode, { mutable: true }).some(
+        ({ node: value, path }) =>
+          path.length === 0 && WRITE_METHODS.has(readStaticString(value)?.toLowerCase() ?? ''),
+      );
+
+    const checkCreateRoute = (call: TSESTree.CallExpression): void => {
       const routeObject = unwrapExpression(call.arguments[0]);
       if (routeObject?.type !== AST_NODE_TYPES.ObjectExpression) {
         return;
       }
       const methodProperty = findObjectProperty(routeObject, 'method');
-      const method = readStaticString(unwrapExpression(methodProperty?.value))?.toLowerCase();
-      if (method === undefined || !WRITE_METHODS.has(method)) {
+      if (!methodProperty || !isWriteMethod(methodProperty.value)) {
         return;
       }
       const middlewareProperty = findObjectProperty(routeObject, 'middleware');
@@ -311,27 +162,26 @@ export const requireIdempotencyKeyRule = createRule<
         });
         return;
       }
-      const middlewareArray = unwrapExpression(middlewareProperty.value);
+      const middlewareArray = unwrapCheckedExpression(middlewareProperty.value);
       if (middlewareArray?.type !== AST_NODE_TYPES.ArrayExpression) {
         context.report({ node: middlewareProperty, messageId: 'missingIdempotencyMiddleware' });
         return;
       }
       const [firstElement, ...restElements] = middlewareArray.elements;
-      if (firstElement && isDirectRequireIdempotencyCall(firstElement, scope)) {
+      if (firstElement && isDirectRequireIdempotencyCall(firstElement, sourceCode)) {
         context.report({ node: firstElement, messageId: 'idempotencyBeforeAuth' });
         return;
       }
-      if (!restElements.some((element) => isDirectRequireIdempotencyCall(element, scope))) {
+      if (!restElements.some((element) => isDirectRequireIdempotencyCall(element, sourceCode))) {
         context.report({ node: middlewareArray, messageId: 'missingIdempotencyMiddleware' });
       }
     };
 
     return {
       VariableDeclarator(node) {
-        const scope = context.sourceCode.getScope(node);
         if (node.id.type === AST_NODE_TYPES.Identifier) {
           if (
-            isModuleExportReference(node.init, scope, REQUIRE_IDEMPOTENCY, isKeelHttpModule, false)
+            isModuleExportReference(node.init, sourceCode, isKeelHttpModule, REQUIRE_IDEMPOTENCY)
           ) {
             context.report({ node, messageId: 'aliasedRequireIdempotency' });
           }
@@ -339,7 +189,8 @@ export const requireIdempotencyKeyRule = createRule<
         }
         if (
           node.id.type === AST_NODE_TYPES.ObjectPattern &&
-          isModuleNamespaceNode(node.init, scope, isKeelHttpModule)
+          node.init !== null &&
+          isKeelHttpNamespace(node.init, sourceCode)
         ) {
           collectDestructuredIdempotencyProperties(node.id).forEach((property) => {
             context.report({ node: property, messageId: 'aliasedRequireIdempotency' });
@@ -347,14 +198,23 @@ export const requireIdempotencyKeyRule = createRule<
         }
       },
       CallExpression(node) {
-        const scope = context.sourceCode.getScope(node);
-        if (isModuleExportReference(node.callee, scope, CREATE_ROUTE, isOpenApiModule, false)) {
-          checkCreateRoute(node, scope);
+        const { kind, callee } = readInvocation(node);
+        const isCreateRoute = isModuleExportReference(
+          callee,
+          sourceCode,
+          isOpenApiModule,
+          CREATE_ROUTE,
+        );
+        if (kind === 'direct') {
+          if (isCreateRoute) {
+            checkCreateRoute(node);
+          }
           return;
         }
         if (
-          isIndirectCall(node.callee, scope, CREATE_ROUTE, isOpenApiModule) ||
-          isIndirectCall(node.callee, scope, REQUIRE_IDEMPOTENCY, isKeelHttpModule)
+          kind !== 'bound' &&
+          (isCreateRoute ||
+            isModuleExportReference(callee, sourceCode, isKeelHttpModule, REQUIRE_IDEMPOTENCY))
         ) {
           context.report({ node, messageId: 'missingIdempotencyMiddleware' });
         }
