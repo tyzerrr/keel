@@ -59,6 +59,18 @@ export type KeelPublicRouteConfig<
   }) => ResultAsync<KeelRouteResponseBody<TResponse>, AppError>;
 };
 
+export type KeelReadRouteConfig<
+  TRole extends string,
+  TRequest extends KeelRouteRequest,
+  TResponse extends KeelRouteResponse,
+> = RouteConfigBase<TRequest, TResponse> & {
+  readonly access: KeelRouteAccess<TRole>;
+  readonly handler: (args: {
+    readonly ctx: AuthContext<TRole>;
+    readonly input: KeelRouteInput<TRequest>;
+  }) => ResultAsync<KeelRouteResponseBody<TResponse>, AppError>;
+};
+
 export type RouteInvocation = {
   readonly auth: AuthContext | null;
   readonly params: Readonly<Record<KeelRouteQueryKey, unknown>>;

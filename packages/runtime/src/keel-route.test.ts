@@ -5,12 +5,14 @@ import ts from 'typescript';
 import { beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { z as foreignZod } from '../node_modules/zod/index.cjs';
+import { type AuthContext, TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
 import { newInternalError, newNotFoundError, newUnavailableError } from './errors.ts';
 import {
   createKeelApp,
   extractOpenApiEndpoints,
   keelErrorResponses,
   keelPublicRoute,
+  keelRoute,
   newKeelContext,
   publicRoute,
   renderOpenApiDocument,
@@ -182,6 +184,107 @@ describe('keelPublicRoute', () => {
 
     expect((await app.request('/api/search?q=a')).status).toBe(500);
     expect(reports).toEqual([{ cause, method: 'GET', path: '/api/search', auth: null }]);
+  });
+});
+
+describe('keelRoute', () => {
+  const newAuth = <TRole extends Role>(role: TRole): AuthContext<TRole> => ({
+    tenantId: TenantIdSchema.parse('tenant-a'),
+    userId: UserIdSchema.parse('user-1'),
+    role,
+  });
+
+  const newMeApp = (auth: AuthContext<Role> | null) => {
+    const received: unknown[] = [];
+    const { app, reports } = newApp(
+      [
+        keelRoute({
+          method: 'get',
+          path: '/api/clients/{id}',
+          access: ['admin', 'viewer'],
+          request: { params: z.object({ id: z.string().uuid() }).strict() },
+          response: {
+            status: 200,
+            description: 'client',
+            schema: z.object({ id: z.string(), role: z.enum(['admin', 'viewer']) }).strict(),
+          },
+          handler: ({ ctx, input }) => {
+            expectTypeOf(ctx).toEqualTypeOf<AuthContext<'admin' | 'viewer'>>();
+            received.push(ctx);
+            return okAsync({ id: input.params.id, role: ctx.role });
+          },
+        }),
+      ],
+      {
+        authMiddleware: async (c, next) => {
+          c.set('ctx', auth);
+          await next();
+        },
+      },
+    );
+    return { app, received, reports };
+  };
+
+  it.each(['admin', 'viewer'] as const)(
+    'access に書いたロール %s なら、認証コンテキストと検証済みの入力を handler に渡す',
+    async (role) => {
+      const { app, received } = newMeApp(newAuth(role));
+
+      const response = await app.request(`/api/clients/${CLIENT_ID}`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ id: CLIENT_ID, role });
+      expect(received).toEqual([newAuth(role)]);
+    },
+  );
+
+  it.each([
+    ['未認証', null, 401, 'UNAUTHENTICATED'],
+    ['access にないロール', newAuth('accounting'), 403, 'PERMISSION_DENIED'],
+  ] as const)(
+    '%sなら、入力が誤っていても検証より先に拒否し、handler を呼ばない',
+    async (_name, auth, status, code) => {
+      const { app, received, reports } = newMeApp(auth);
+
+      const response = await app.request('/api/clients/not-a-uuid');
+
+      expect(response.status).toBe(status);
+      expect((await readError(response)).code).toBe(code);
+      expect(received).toEqual([]);
+      expect(reports).toEqual([]);
+    },
+  );
+
+  it('認証ミドルウェアを渡さないアプリでは 401 になる', async () => {
+    const { app } = newApp([
+      keelRoute({
+        method: 'get',
+        path: '/api/me',
+        access: ['admin'],
+        request: {},
+        response: okResponse,
+        handler: () => okAsync({ ok: true }),
+      }),
+    ]);
+
+    expect((await app.request('/api/me')).status).toBe(401);
+  });
+
+  it('認証コンテキストの余分な項目は handler に渡さない', async () => {
+    const authWithExtra = { ...newAuth('admin'), sessionToken: 'secret' };
+    const { app, received } = newMeApp(authWithExtra);
+
+    expect((await app.request(`/api/clients/${CLIENT_ID}`)).status).toBe(200);
+    expect(received).toEqual([newAuth('admin')]);
+  });
+
+  it('OpenAPI 文書に access のロールを載せる', () => {
+    const { app } = newMeApp(null);
+
+    expect(app.getOpenAPIDocument(DOC_CONFIG).paths['/api/clients/{id}']?.get).toMatchObject({
+      'x-keel-access': ['admin', 'viewer'],
+      parameters: [{ name: 'id', in: 'path' }],
+    });
   });
 });
 
@@ -591,7 +694,8 @@ const snippetDirectory = `${packageRoot}/route-misuse-snippets/`;
 const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
-import { createKeelApp, keelPublicRoute, type KeelRoute } from '@keel/runtime/http';
+import { createKeelApp, keelPublicRoute, keelRoute, type KeelRoute } from '@keel/runtime/http';
+import type { KeelDatabase, RwTxContext } from '@keel/runtime';
 import { z } from '@hono/zod-openapi';
 import { okAsync } from 'neverthrow';
 type Role = 'admin' | 'viewer';
@@ -599,14 +703,23 @@ const path = '/api/x';
 const response = { status: 200, description: 'ok', schema: z.object({ ok: z.boolean() }).strict() } as const;
 const handler = () => okAsync({ ok: true });
 const reportInternalError = () => undefined;
+declare const db: KeelDatabase;
+declare const readOnlyDb: Pick<KeelDatabase, 'readOnlyTransaction'>;
+declare const create: (tx: RwTxContext<Role>) => ReturnType<typeof handler>;
 `;
 
 const VALID: Readonly<Record<string, string>> = {
-  公開ルートの定義と登録: `
+  定義と登録: `
     const routes: readonly KeelRoute<Role>[] = [
+      keelRoute({ method: 'get', path, access: ['admin', 'viewer'], request: {}, response, handler }),
       keelPublicRoute({ method: 'get', path, request: {}, response, handler }),
     ];
     createKeelApp<Role>({ reportInternalError, routes });`,
+  読み取り専用トランザクションを張る読み取り: `
+    keelRoute({
+      method: 'get', path, access: ['admin'], request: {}, response,
+      handler: ({ ctx }) => db.readOnlyTransaction(ctx, handler),
+    });`,
   本文のない応答: `
     keelPublicRoute({
       method: 'get', path, request: {}, response: { status: 204, description: 'none' },
@@ -680,6 +793,54 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     `keelPublicRoute({ method: 'get', path, request: {}, response: { status: 204, description: 'none' }, handler });`,
     2322,
     "'void'",
+  ],
+  [
+    'access を書かない',
+    `keelRoute({ method: 'get', path, request: {}, response, handler });`,
+    2345,
+    "'access' is missing",
+  ],
+  [
+    'access に空の配列を書く',
+    `keelRoute({ method: 'get', path, access: [], request: {}, response, handler });`,
+    2322,
+    "'[]'",
+  ],
+  [
+    "access に 'public' を書く",
+    `keelRoute({ method: 'get', path, access: 'public', request: {}, response, handler });`,
+    2322,
+    'KeelRouteAccess',
+  ],
+  [
+    'ロールの必要な GET ルートで更新メソッドを宣言する',
+    `keelRoute({ method: 'post', path, access: ['admin'], request: {}, response, handler });`,
+    2322,
+    `'"post"'`,
+  ],
+  [
+    '存在しないロール名を登録する',
+    `createKeelApp<Role>({ reportInternalError, routes: [keelRoute({ method: 'get', path, access: ['admni'], request: {}, response, handler })] });`,
+    2322,
+    '"admni"',
+  ],
+  [
+    'access にないロールかどうかを handler で比べる',
+    `keelRoute({ method: 'get', path, access: ['admin'], request: {}, response, handler: ({ ctx }) => okAsync({ ok: ctx.role === 'viewer' }) });`,
+    2367,
+    '\'"admin"\' and \'"viewer"\' have no overlap',
+  ],
+  [
+    'ctx のままトランザクションの外で書き込む',
+    `keelRoute({ method: 'get', path, access: ['admin'], request: {}, response, handler: ({ ctx }) => create(ctx) });`,
+    2345,
+    "'RwTxContext<Role>'",
+  ],
+  [
+    '読み取り専用の入口だけを持つコンテナで書き込みトランザクションを張る',
+    `keelRoute({ method: 'get', path, access: ['admin'], request: {}, response, handler: ({ ctx }) => readOnlyDb.readWriteTransaction(ctx, handler) });`,
+    2339,
+    "'readWriteTransaction' does not exist",
   ],
   [
     'ルートの定義を手で組み立てる',

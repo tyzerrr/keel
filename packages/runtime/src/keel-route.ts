@@ -1,11 +1,25 @@
 import { err, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import { fromZodError, newInternalError } from './errors.ts';
-import type { AppError, InternalError, InvalidArgumentError } from './errors.type.ts';
+import type { AuthContext } from './auth-context.type.ts';
+import {
+  fromZodError,
+  newInternalError,
+  newPermissionDeniedError,
+  newUnauthenticatedError,
+} from './errors.ts';
+import type {
+  AppError,
+  InternalError,
+  InvalidArgumentError,
+  PermissionDeniedError,
+  UnauthenticatedError,
+} from './errors.type.ts';
 import {
   KEEL_ROUTE,
   type KeelPublicRouteConfig,
+  type KeelReadRouteConfig,
   type KeelRoute,
+  type KeelRouteAccess,
   type KeelRouteInput,
   type KeelRouteRequest,
   type KeelRouteResponse,
@@ -107,6 +121,19 @@ const newInputParser = <TRequest extends KeelRouteRequest>(
     ).andThen((parsed) => (parsed.success ? ok(parsed.data) : err(newInputError(parsed.error))));
 };
 
+const authorizeAs = <TRole extends string>(
+  access: KeelRouteAccess<TRole>,
+  auth: AuthContext | null,
+): Result<AuthContext<TRole>, UnauthenticatedError | PermissionDeniedError> => {
+  if (auth === null) {
+    return err(newUnauthenticatedError('認証が必要です'));
+  }
+  const role = access.find((allowed) => allowed === auth.role);
+  return role === undefined
+    ? err(newPermissionDeniedError())
+    : ok({ tenantId: auth.tenantId, userId: auth.userId, role });
+};
+
 const encodeReply = (
   response: KeelRouteResponse,
   body: unknown,
@@ -141,6 +168,31 @@ export const keelPublicRoute = <
       run: (invocation): ResultAsync<RouteReply, AppError> =>
         parseInput(invocation)
           .andThen((input) => config.handler({ input }))
+          .andThen((body) => encodeReply(config.response, body)),
+    },
+  };
+};
+
+export const keelRoute = <
+  const TRole extends string,
+  TRequest extends KeelRouteRequest,
+  TResponse extends KeelRouteResponse,
+>(
+  config: KeelReadRouteConfig<TRole, TRequest, TResponse>,
+): KeelRoute<TRole> => {
+  const parseInput = newInputParser<TRequest>(config.request);
+  return {
+    [KEEL_ROUTE]: {
+      method: config.method,
+      path: config.path,
+      access: config.access,
+      request: config.request,
+      response: config.response,
+      run: (invocation): ResultAsync<RouteReply, AppError> =>
+        authorizeAs(config.access, invocation.auth)
+          .asyncAndThen((ctx) =>
+            parseInput(invocation).andThen((input) => config.handler({ ctx, input })),
+          )
           .andThen((body) => encodeReply(config.response, body)),
     },
   };

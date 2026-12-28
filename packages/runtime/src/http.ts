@@ -117,12 +117,13 @@ export {
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
 
-export { keelPublicRoute } from './keel-route.ts';
+export { keelPublicRoute, keelRoute } from './keel-route.ts';
 
 export type {
   KeelEmptyResponse,
   KeelJsonResponse,
   KeelPublicRouteConfig,
+  KeelReadRouteConfig,
   KeelRoute,
   KeelRouteAccess,
   KeelRouteInput,
