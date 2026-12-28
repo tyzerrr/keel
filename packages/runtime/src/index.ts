@@ -204,8 +204,6 @@ export {
   type FindAllBoundedOptions,
   type FindPageOptions,
   type KeelDatabase,
-  type KeelDatabaseClient,
-  type KeelDatabaseResolver,
   type KeelLockOptions,
   type KeelLockStrength,
   type KeelLockWaitMode,
@@ -216,7 +214,6 @@ export {
   type ScopedRepoDb,
   type ScopedRepoOptions,
   type ScopedRepoRow,
-  type ScopedRepoTransaction,
   type ScopedUpdateValues,
 } from './scoped-repo.type.ts';
 export {
