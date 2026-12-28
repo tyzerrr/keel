@@ -1,15 +1,15 @@
 import { isTypeFile, normalizeFilename } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { isDeclarationFile } from '../file-target.ts';
 
 const EXEMPT_TYPE_OR_TEST_FILE_PATTERN = /\.(?:type|test|spec)\.(?:[cm]?ts|tsx)$/;
-const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/;
 
 const isExemptFile = (filename: string): boolean => {
   const normalized = normalizeFilename(filename);
   return (
     isTypeFile(normalized) ||
     EXEMPT_TYPE_OR_TEST_FILE_PATTERN.test(normalized) ||
-    DECLARATION_FILE_PATTERN.test(normalized)
+    isDeclarationFile(normalized)
   );
 };
 
