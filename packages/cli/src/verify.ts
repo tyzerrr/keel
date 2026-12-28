@@ -50,6 +50,7 @@ import {
   type VerifyReport,
   VerifyReportSchema,
 } from './verify.type.ts';
+import { runWebBundleCheck } from './verify-web-bundle.ts';
 
 const ROOT_PACKAGE_JSON = 'package.json';
 const API_DIR = 'apps/api';
@@ -763,6 +764,7 @@ export const runVerify = (
         runFlakeLockCheck(exec, cwd).map((check) => [...priorChecks, check]),
       )
       .andThen((priorChecks) => runPeerVersionCheck(cwd).map((check) => [...priorChecks, check]))
+      .andThen((priorChecks) => runWebBundleCheck(cwd).map((check) => [...priorChecks, check]))
       .map((checks) => checks.map(newTruncatedCheck))
       .andThen((checks) =>
         validateZodSchema(VerifyReportSchema, {
