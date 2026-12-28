@@ -1,11 +1,19 @@
 import { readFileSync } from 'node:fs';
+import { ok } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import * as idempotencySubpath from './idempotency.browser.ts';
+import * as qaProtocolSubpath from './qa-protocol.ts';
 import * as tableSubpath from './table.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
-const BROWSER_SUBPATH_KEYS = ['./auth-context', './http-error', './idempotency', './pagination'];
+const BROWSER_SUBPATH_KEYS = [
+  './auth-context',
+  './http-error',
+  './idempotency',
+  './pagination',
+  './qa-protocol',
+];
 
 const ExportConditionsSchema = z.object({
   types: z.string().optional(),
@@ -42,7 +50,7 @@ const browserSubpathFiles = readBrowserSubpathFiles();
 const specifierPattern =
   /(?:import|export)\s[^'"]*?from\s+['"]([^'"]+)['"]|import\s+['"]([^'"]+)['"]/g;
 
-const serverOnlyPattern = /^(?:drizzle-orm(?:\/|$)|node:)/;
+const serverOnlyPattern = /^(?:drizzle-orm(?:\/|$)|node:|hono(?:\/|$)|@hono\/)/;
 
 const readSpecifiers = (fileName: string): readonly string[] =>
   Array.from(
@@ -90,11 +98,12 @@ describe('browser-safe subpath entries', () => {
       'http-error.type.ts',
       'idempotency.browser.ts',
       'pagination.browser.ts',
+      'qa-protocol.ts',
     ]);
   });
 
   it.each(browserSubpathFiles)(
-    '%s は推移的にも drizzle-orm や node: 組み込みモジュールを import しない',
+    '%s は推移的にも drizzle-orm・hono・node: 組み込みモジュールを import しない',
     (fileName) => {
       expect(
         collectExternalSpecifiers(fileName).filter((specifier) =>
@@ -110,12 +119,39 @@ describe('browser-safe subpath entries', () => {
     expect(browserSubpathFiles).not.toContain('table.ts');
   });
 
-  it('サーバー専用の table サブパスは drizzle-orm に到達する', () => {
+  it('サーバー専用の table サブパスは drizzle-orm に到達し、http サブパスは hono と node: に到達する', () => {
     expect(
       collectExternalSpecifiers('table.ts').filter((specifier) =>
         serverOnlyPattern.test(specifier),
       ),
     ).not.toEqual([]);
+    expect(
+      collectExternalSpecifiers('http.ts').filter((specifier) => serverOnlyPattern.test(specifier)),
+    ).toEqual(expect.arrayContaining(['hono', '@hono/zod-openapi', 'node:process']));
+  });
+});
+
+describe('browser-safe qa-protocol subpath', () => {
+  it('package.json の exports に default 条件付きで ./qa-protocol を宣言する', () => {
+    expect(packageExports['./qa-protocol']).toEqual({
+      types: './dist/qa-protocol.d.ts',
+      import: './dist/qa-protocol.js',
+      default: './dist/qa-protocol.js',
+    });
+  });
+
+  it('qa-protocol サブパスは定数と要求・応答スキーマを公開する', () => {
+    expect(qaProtocolSubpath.QA_KEEL_ENVS).toEqual(['local', 'qa', 'fuzz']);
+    expect(qaProtocolSubpath.QA_RUN_ID_HEADER).toBe('x-keel-qa-run-id');
+    expect(qaProtocolSubpath.QA_RESET_PATH).toBe('/__qa/reset');
+    expect(qaProtocolSubpath.QA_NOW_SOURCE).toEqual({
+      headerName: 'x-keel-qa-now',
+      cookieName: 'keel_qa_now',
+    });
+    expect(validateZodSchema(qaProtocolSubpath.KeelQaResetRequestSchema, {})).toEqual(
+      ok({ scenario: 'default' }),
+    );
+    expect(qaProtocolSubpath.KeelQaResetResponseSchema.safeParse({}).success).toBe(false);
   });
 });
 
