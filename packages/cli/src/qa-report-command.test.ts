@@ -13,7 +13,8 @@ import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import type { QaReportMarkdown } from './qa-report.type.ts';
 import { parseQaReportUsageFailure, runQaReport } from './qa-report-command.ts';
 import {
   type QaReportOptionsInput,
@@ -244,6 +245,10 @@ const describeCall = (call: ExecParams | undefined): string =>
   [call?.command, ...(call?.args ?? [])].join(' ');
 
 describe('runQaReport のプレビュー', () => {
+  it('markdown は、描画の関数が返したブランド付きの型のまま返す', () => {
+    expectTypeOf<QaReportResult['markdown']>().toEqualTypeOf<QaReportMarkdown | null>();
+  });
+
   it('描画した Markdown を返し、同じ内容を qa-report.md に保存し、外部コマンドを呼ばない', async () => {
     const cwd = createRun({ failed: true }, NOTES);
     const { exec, calls } = createExec();
@@ -309,7 +314,7 @@ describe('runQaReport のローカルパスの秘匿', () => {
     });
 
     expect(result.markdown).toContain('at e2e/a.ts:1:2\nat e2e/b.ts:3:4\nat ~/lib/c.ts:5:6');
-    expect(result.markdown).toContain('\ne2e/d.ts を確認\n');
+    expect(result.markdown).toContain('\n> e2e/d.ts を確認\n');
     [cwd, project, homedir()].forEach((path) => {
       expect(result.markdown).not.toContain(path);
     });
@@ -594,7 +599,7 @@ describe('runQaReport の投稿', () => {
     const { markdown } = await run(createRun(), { postPr: '53' });
 
     expect(markdown).toContain('PR head より **2 コミット先**を検証');
-    expect(markdown).toContain('> - `4444444` qa: 1 つ目\t続き\n> - `1111111` fix: 2 つ目\n');
+    expect(markdown).toContain('> - `4444444` qa\\: 1 つ目\t続き\n> - `1111111` fix\\: 2 つ目\n');
   });
 
   it.each([
@@ -677,7 +682,7 @@ describe('runQaReport の投稿', () => {
 
       expect(result.error).toBeNull();
       expect(result.markdown).toContain(
-        `> - \`${first.slice(0, 7)}\` qa: 1 つ目\n> - \`${sha.slice(0, 7)}\` fix: 2 つ目\n`,
+        `> - \`${first.slice(0, 7)}\` qa\\: 1 つ目\n> - \`${sha.slice(0, 7)}\` fix\\: 2 つ目\n`,
       );
       expect(result.markdown).not.toContain('feat: PR の head');
     },

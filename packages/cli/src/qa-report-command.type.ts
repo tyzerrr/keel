@@ -11,6 +11,7 @@ import {
   QaPullRequestNumberSchema,
   type QaReportIssue,
   QaReportIssueSchema,
+  QaReportMarkdownSchema,
   type QaReportVerdict,
   QaReportVerdictSchema,
 } from './qa-report.type.ts';
@@ -22,10 +23,6 @@ export const QaRepositoryNameSchema = z
   .brand<'QaRepositoryName'>();
 
 export type QaRepositoryName = z.infer<typeof QaRepositoryNameSchema>;
-
-export const QaReportMarkdownSchema = z.string().min(1).brand<'QaReportMarkdown'>();
-
-export type QaReportMarkdown = z.infer<typeof QaReportMarkdownSchema>;
 
 export const QaRunDirectoryNameSchema = z.string().min(1).brand<'QaRunDirectoryName'>();
 

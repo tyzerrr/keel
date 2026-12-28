@@ -23,6 +23,7 @@ import {
   type QaPullRequestNumber,
   type QaReportErrorCode,
   type QaReportIssue,
+  type QaReportMarkdown,
   QaReportMessageSchema,
   type QaReportTarget,
   type QaTriageNotes,
@@ -517,7 +518,7 @@ const resolveTarget = (params: {
 
 const saveMarkdown = (
   source: QaReportSource,
-  markdown: string,
+  markdown: QaReportMarkdown,
 ): Result<QaRenderedReport, InternalError> => {
   const markdownFile = join(source.location.directory, 'qa-report.md');
   return validateZodSchema(QaRenderedReportSchema, {
