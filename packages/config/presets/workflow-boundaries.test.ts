@@ -824,3 +824,818 @@ describe('ワークフロー安全境界テスト (R1)', () => {
     expect(actionViolations).toEqual([]);
   });
 });
+
+const RootPackageJsonSchema = z.object({
+  engines: z.object({
+    node: z.string(),
+  }),
+});
+
+const FORBIDDEN_PR_FILTERS = ['branches', 'branches-ignore', 'paths', 'paths-ignore'] as const;
+const DEFAULT_PR_EVENT_TYPES = ['opened', 'synchronize', 'reopened'] as const;
+const REQUIRED_VERIFY_COMMANDS = [
+  'pnpm build',
+  'pnpm typecheck',
+  'pnpm lint',
+  'pnpm test',
+  'node packages/cli/dist/bin.js lint --json',
+] as const;
+const STRICT_INSTALL_COMMAND = 'pnpm install --frozen-lockfile';
+const ENGINES_NODE_MAJOR_PATTERN = /^(?:>=|\^|~|=)?(\d+)(?:\.\d+(?:\.\d+)?)?$/;
+const NODE_VERSION_MAJOR_PATTERN = /^(\d+)(?:\.(?:\d+|x)(?:\.(?:\d+|x))?)?$/;
+const FAILURE_SUPPRESSION_PATTERNS: readonly RegExp[] = [
+  /\|\|\s*(?:true|:|exit\s+0|echo\b)/,
+  /;\s*(?:true|:|exit\s+0)(?:\s|$)/,
+  /\bset\s+(?:-[a-zA-Z]*\s+)*\+e\b/,
+  /\bset\s+\+o\s+errexit\b/,
+  /\|\s*true(?:\s|$)/,
+];
+const ALLOWED_NON_PR_CONDITIONS: ReadonlySet<string> = new Set([
+  "github.event_name != 'pull_request'",
+  "github.event_name == 'push'",
+  "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+  "github.event_name == 'workflow_dispatch' || github.event_name == 'push'",
+]);
+
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const containsCommandReference = (runScript: string, command: string): boolean =>
+  new RegExp(`(?:^|[\\s;&|(])${escapeRegExp(command)}(?:$|[\\s;&|)])`).test(runScript);
+
+const hasFailureSuppression = (runScript: string): boolean =>
+  FAILURE_SUPPRESSION_PATTERNS.some((pattern) => pattern.test(runScript));
+
+const formatStepLocation = (
+  jobId: string,
+  index: number,
+  step: Readonly<Record<string, unknown>>,
+): string => {
+  const stepName =
+    typeof step['name'] === 'string' && step['name'].trim() !== ''
+      ? ` (${step['name'].trim()})`
+      : '';
+  return `jobs.${jobId}.steps[${index + 1}]${stepName}`;
+};
+
+const isNonPrStrictInstallCondition = (rawIf: unknown): boolean => {
+  if (rawIf === undefined) {
+    return true;
+  }
+  if (typeof rawIf !== 'string') {
+    return false;
+  }
+  const normalized = rawIf
+    .trim()
+    .replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, '$1')
+    .replaceAll('"', "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  return ALLOWED_NON_PR_CONDITIONS.has(normalized);
+};
+
+const checkCiPullRequestTrigger = (filePath: string, onValue: unknown): readonly string[] => {
+  const missingMessage = `${filePath}: on.pull_request が未指定です。Stacked PR の中間段を含む全 PR で CI が起動するよう、pull_request: を絞り込みなしで指定してください`;
+  if (typeof onValue === 'string') {
+    return onValue === 'pull_request' ? [] : [missingMessage];
+  }
+  const parsedArray = StringArraySchema.safeParse(onValue);
+  if (parsedArray.success) {
+    return parsedArray.data.includes('pull_request') ? [] : [missingMessage];
+  }
+  const parsedRecord = UnknownRecordSchema.safeParse(onValue);
+  if (!parsedRecord.success || !Object.hasOwn(parsedRecord.data, 'pull_request')) {
+    return [missingMessage];
+  }
+  const prConfig = parsedRecord.data['pull_request'];
+  if (prConfig === null || prConfig === undefined) {
+    return [];
+  }
+  const parsedPrConfig = UnknownRecordSchema.safeParse(prConfig);
+  if (!parsedPrConfig.success) {
+    return [
+      `${filePath}: on.pull_request の形式が不正です。pull_request: を絞り込みなしで指定してください`,
+    ];
+  }
+  const prData = parsedPrConfig.data;
+  const filterViolations = FORBIDDEN_PR_FILTERS.flatMap((filterKey) =>
+    Object.hasOwn(prData, filterKey) && prData[filterKey] !== undefined
+      ? [
+          `${filePath}: on.pull_request に ${filterKey} が指定されているため Stacked PR の中間段で CI が起動しなくなります。${filterKey} を削除し、pull_request: を絞り込みなしで指定してください`,
+        ]
+      : [],
+  );
+  const typesViolations =
+    Object.hasOwn(prData, 'types') && prData['types'] !== undefined
+      ? (() => {
+          const parsedTypes = StringArraySchema.safeParse(prData['types']);
+          if (!parsedTypes.success) {
+            return [
+              `${filePath}: on.pull_request.types の形式が不正です。types を省略するか、opened / synchronize / reopened をすべて含めてください`,
+            ];
+          }
+          const missingTypes = DEFAULT_PR_EVENT_TYPES.filter(
+            (eventType) => !parsedTypes.data.includes(eventType),
+          );
+          if (missingTypes.length === 0) {
+            return [];
+          }
+          return [
+            `${filePath}: on.pull_request.types に既定イベント (${missingTypes.join(', ')}) が含まれていないため PR の作成・更新時に CI が起動しなくなります。types を省略するか、opened / synchronize / reopened をすべて含めてください`,
+          ];
+        })()
+      : [];
+
+  return [...filterViolations, ...typesViolations];
+};
+
+const checkCiJobsScope = (
+  filePath: string,
+  rawJobs: unknown,
+  enginesNode: string,
+): readonly string[] => {
+  const parsedJobs = UnknownRecordSchema.safeParse(rawJobs);
+  if (!parsedJobs.success) {
+    return [`${filePath}: jobs がオブジェクトとして定義されていません`];
+  }
+
+  const expectedMajorMatch = ENGINES_NODE_MAJOR_PATTERN.exec(enginesNode.trim());
+  const expectedMajor = expectedMajorMatch?.[1] ?? null;
+
+  const jobs = Object.entries(parsedJobs.data).flatMap(([jobId, rawJob]) => {
+    const parsedJob = UnknownRecordSchema.safeParse(rawJob);
+    if (!parsedJob.success) {
+      return [];
+    }
+    const rawSteps = parsedJob.data['steps'];
+    const steps = Array.isArray(rawSteps)
+      ? rawSteps.flatMap((rawStep, index) => {
+          const parsedStep = UnknownRecordSchema.safeParse(rawStep);
+          return parsedStep.success
+            ? [{ index, step: parsedStep.data, location: formatStepLocation(jobId, index, parsedStep.data) }]
+            : [];
+        })
+      : [];
+    return [{ jobId, job: parsedJob.data, steps }];
+  });
+
+  const commandViolations = REQUIRED_VERIFY_COMMANDS.flatMap((command) => {
+    const exactMatches = jobs.flatMap(({ jobId, job, steps }) =>
+      steps
+        .filter(({ step }) => typeof step['run'] === 'string' && step['run'].trim() === command)
+        .map(({ step, location }) => ({ jobId, job, step, location })),
+    );
+
+    const nonExactMatches = jobs.flatMap(({ steps }) =>
+      steps
+        .filter(
+          ({ step }) =>
+            typeof step['run'] === 'string' &&
+            step['run'].trim() !== command &&
+            containsCommandReference(step['run'], command),
+        )
+        .map(({ step, location }) => ({
+          location,
+          runScript: typeof step['run'] === 'string' ? step['run'] : '',
+        })),
+    );
+
+    const nonExactViolations = nonExactMatches.flatMap(({ location, runScript }) => {
+      if (hasFailureSuppression(runScript)) {
+        return [
+          `${filePath} (${location}): "${command}" の失敗を握りつぶす記述があります。単独の run: ${command} にしてください`,
+        ];
+      }
+      if (exactMatches.length === 0) {
+        return [
+          `${filePath} (${location}): "${command}" が他のコマンドと連結されています。run: ${command} を独立したステップとして記述してください`,
+        ];
+      }
+      return [];
+    });
+
+    const exactConditionViolations = exactMatches.flatMap(({ jobId, job, step, location }) => [
+      ...(job['if'] !== undefined
+        ? [
+            `${filePath} (jobs.${jobId}): 必須検証ステップ "${command}" を含むジョブに if 条件があります。if を削除して常時実行してください`,
+          ]
+        : []),
+      ...(job['continue-on-error'] !== undefined
+        ? [
+            `${filePath} (jobs.${jobId}): 必須検証ステップ "${command}" を含むジョブに continue-on-error があります。continue-on-error を削除して失敗を検知してください`,
+          ]
+        : []),
+      ...(step['if'] !== undefined
+        ? [
+            `${filePath} (${location}): 必須検証ステップ "${command}" に if 条件があります。if を削除して常時実行してください`,
+          ]
+        : []),
+      ...(step['continue-on-error'] !== undefined
+        ? [
+            `${filePath} (${location}): 必須検証ステップ "${command}" に continue-on-error があります。continue-on-error を削除して失敗を検知してください`,
+          ]
+        : []),
+    ]);
+
+    if (exactMatches.length === 0 && nonExactMatches.length === 0) {
+      return [
+        `${filePath}: 必須検証コマンド "${command}" を単独で実行する run ステップがありません。run: ${command} を独立したステップとして追加してください`,
+      ];
+    }
+
+    return [...nonExactViolations, ...exactConditionViolations];
+  });
+
+  const hasValidNonPrStrictInstall = jobs.some(
+    ({ job, steps }) =>
+      job['continue-on-error'] === undefined &&
+      isNonPrStrictInstallCondition(job['if']) &&
+      steps.some(
+        ({ step }) =>
+          typeof step['run'] === 'string' &&
+          step['run'].trim() === STRICT_INSTALL_COMMAND &&
+          step['continue-on-error'] === undefined &&
+          isNonPrStrictInstallCondition(step['if']),
+      ),
+  );
+
+  const strictInstallViolations = hasValidNonPrStrictInstall
+    ? []
+    : [
+        `${filePath}: PR 以外のイベントで実行される "${STRICT_INSTALL_COMMAND}" ステップがありません。if: github.event_name != 'pull_request'（または無条件）かつ continue-on-error なしで run: ${STRICT_INSTALL_COMMAND} を追加してください`,
+      ];
+
+  const nodeVersionViolations =
+    expectedMajor === null
+      ? [
+          `${filePath}: ルート package.json の engines.node ("${enginesNode}") からメジャー版を判定できません`,
+        ]
+      : (() => {
+          const nodeSteps = jobs.flatMap(({ steps }) =>
+            steps.filter(({ step }) => {
+              const isSetupNode =
+                typeof step['uses'] === 'string' &&
+                step['uses'].trim().toLowerCase().startsWith('actions/setup-node@');
+              const parsedWith = UnknownRecordSchema.safeParse(step['with']);
+              const hasNodeVersion =
+                parsedWith.success && Object.hasOwn(parsedWith.data, 'node-version');
+              return isSetupNode || hasNodeVersion;
+            }),
+          );
+          if (nodeSteps.length === 0) {
+            return [
+              `${filePath}: node-version を指定する actions/setup-node ステップがありません。with.node-version: "${expectedMajor}" を指定してください`,
+            ];
+          }
+          return nodeSteps.flatMap(({ step, location }) => {
+            const parsedWith = UnknownRecordSchema.safeParse(step['with']);
+            const rawVersion = parsedWith.success ? parsedWith.data['node-version'] : undefined;
+            if (rawVersion === undefined) {
+              return [
+                `${filePath} (${location}): actions/setup-node に with.node-version が指定されていません。engines.node (${enginesNode}) に合わせて node-version: "${expectedMajor}" を指定してください`,
+              ];
+            }
+            if (typeof rawVersion !== 'string' && typeof rawVersion !== 'number') {
+              return [
+                `${filePath} (${location}): node-version の形式が不正です。node-version: "${expectedMajor}" を指定してください`,
+              ];
+            }
+            const normalizedVersion = String(rawVersion).trim();
+            const match = NODE_VERSION_MAJOR_PATTERN.exec(normalizedVersion);
+            if (match?.[1] !== expectedMajor) {
+              return [
+                `${filePath} (${location}): node-version (${normalizedVersion}) がルート package.json の engines.node (${enginesNode} → メジャー版 ${expectedMajor}) と一致しません。node-version: "${expectedMajor}" を指定してください`,
+              ];
+            }
+            return [];
+          });
+        })();
+
+  return [...commandViolations, ...strictInstallViolations, ...nodeVersionViolations];
+};
+
+const checkCiWorkflowScope = (
+  filePath: string,
+  rawYaml: string,
+  enginesNode: string,
+): readonly string[] => {
+  const parsedDoc = UnknownRecordSchema.safeParse(loadYaml(rawYaml));
+  if (!parsedDoc.success) {
+    return [`${filePath}: CI ワークフロー YAML のルートはオブジェクトである必要があります`];
+  }
+  const doc = parsedDoc.data;
+  return [
+    ...checkCiPullRequestTrigger(filePath, doc['on']),
+    ...checkCiJobsScope(filePath, doc['jobs'], enginesNode),
+  ];
+};
+
+const buildBaseCiYaml = (overrides?: {
+  readonly onSection?: string;
+  readonly jobHeaderExtra?: string;
+  readonly setupNodeWith?: string;
+  readonly includeSetupNode?: boolean;
+  readonly strictInstallStep?: string;
+  readonly verifySteps?: string;
+}): string => {
+  const onSection =
+    overrides?.onSection ??
+    ['on:', '  pull_request:', '  push:', '    branches:', '      - main'].join('\n');
+  const jobHeaderExtra = overrides?.jobHeaderExtra ? `${overrides.jobHeaderExtra}\n` : '';
+  const setupNodeStep =
+    overrides?.includeSetupNode === false
+      ? ''
+      : [
+          '      - name: Setup Node.js',
+          `        uses: actions/setup-node@${VALID_SHA}`,
+          overrides?.setupNodeWith ?? '        with:\n          node-version: "26"',
+        ].join('\n');
+  const strictInstallStep =
+    overrides?.strictInstallStep ??
+    [
+      '      - name: Install dependencies (strict lockfile)',
+      "        if: github.event_name != 'pull_request'",
+      '        run: pnpm install --frozen-lockfile',
+    ].join('\n');
+  const verifySteps =
+    overrides?.verifySteps ??
+    [
+      '      - name: Build',
+      '        run: pnpm build',
+      '      - name: Typecheck',
+      '        run: pnpm typecheck',
+      '      - name: Lint',
+      '        run: pnpm lint',
+      '      - name: Test',
+      '        run: pnpm test',
+      '      - name: Dogfood keel lint',
+      '        run: node packages/cli/dist/bin.js lint --json',
+    ].join('\n');
+
+  return [
+    'name: CI',
+    onSection,
+    'permissions:',
+    '  contents: read',
+    'jobs:',
+    '  verify:',
+    '    runs-on: ubuntu-latest',
+    `${jobHeaderExtra}    steps:`,
+    setupNodeStep,
+    strictInstallStep,
+    verifySteps,
+  ]
+    .filter((section) => section !== '')
+    .join('\n');
+};
+
+describe('CI 検証範囲テスト (R2)', () => {
+  describe('CI ワークフロー YAML の違反検出 (invalid)', () => {
+    it.each([
+      [
+        'on.pull_request がない',
+        buildBaseCiYaml({
+          onSection: ['on:', '  push:', '    branches:', '      - main'].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'pull_request', '絞り込みなし'],
+      ],
+      [
+        'on.pull_request が branches で絞られている',
+        buildBaseCiYaml({
+          onSection: ['on:', '  pull_request:', '    branches:', '      - main'].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'branches', 'Stacked PR'],
+      ],
+      [
+        'on.pull_request が branches-ignore で絞られている',
+        buildBaseCiYaml({
+          onSection: ['on:', '  pull_request:', '    branches-ignore:', '      - wip'].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'branches-ignore', 'Stacked PR'],
+      ],
+      [
+        'on.pull_request が paths で絞られている',
+        buildBaseCiYaml({
+          onSection: ['on:', '  pull_request:', '    paths:', '      - packages/**'].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'paths', 'Stacked PR'],
+      ],
+      [
+        'on.pull_request が paths-ignore で絞られている',
+        buildBaseCiYaml({
+          onSection: ['on:', '  pull_request:', '    paths-ignore:', '      - docs/**'].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'paths-ignore', 'Stacked PR'],
+      ],
+      [
+        'on.pull_request.types から synchronize が外れている',
+        buildBaseCiYaml({
+          onSection: ['on:', '  pull_request:', '    types:', '      - opened', '      - reopened'].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'types', 'synchronize'],
+      ],
+      [
+        'on.pull_request.types から opened が外れている',
+        buildBaseCiYaml({
+          onSection: ['on:', '  pull_request:', '    types:', '      - synchronize'].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'types', 'opened'],
+      ],
+      [
+        'pnpm test のステップが欠けている',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build',
+            '        run: pnpm build',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Dogfood keel lint',
+            '        run: node packages/cli/dist/bin.js lint --json',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'pnpm test', '独立した'],
+      ],
+      [
+        'node packages/cli/dist/bin.js lint --json のステップが欠けている',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build',
+            '        run: pnpm build',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Test',
+            '        run: pnpm test',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'node packages/cli/dist/bin.js lint --json', '独立した'],
+      ],
+      [
+        '検証コマンドを && で 1 ステップに連結している',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build and Test',
+            '        run: pnpm build && pnpm test',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Dogfood keel lint',
+            '        run: node packages/cli/dist/bin.js lint --json',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'pnpm build', 'pnpm test'],
+      ],
+      [
+        '検証ステップに continue-on-error: true がある',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build',
+            '        run: pnpm build',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Test',
+            '        continue-on-error: true',
+            '        run: pnpm test',
+            '      - name: Dogfood keel lint',
+            '        run: node packages/cli/dist/bin.js lint --json',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'continue-on-error'],
+      ],
+      [
+        '検証ステップに if 条件がある',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build',
+            '        run: pnpm build',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Test',
+            "        if: github.event_name == 'push'",
+            '        run: pnpm test',
+            '      - name: Dogfood keel lint',
+            '        run: node packages/cli/dist/bin.js lint --json',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'if'],
+      ],
+      [
+        '検証ステップを含むジョブに if 条件がある',
+        buildBaseCiYaml({
+          jobHeaderExtra: "    if: github.event_name == 'push'",
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'if'],
+      ],
+      [
+        '検証ステップを含むジョブに continue-on-error: true がある',
+        buildBaseCiYaml({
+          jobHeaderExtra: '    continue-on-error: true',
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'continue-on-error'],
+      ],
+      [
+        '検証コマンドに || true の失敗握りつぶしがある',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build',
+            '        run: pnpm build',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Test',
+            '        run: pnpm test || true',
+            '      - name: Dogfood keel lint',
+            '        run: node packages/cli/dist/bin.js lint --json',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'pnpm test', '握りつぶ'],
+      ],
+      [
+        '検証コマンドに ; true の失敗握りつぶしがある',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build',
+            '        run: pnpm build',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Test',
+            '        run: pnpm test; true',
+            '      - name: Dogfood keel lint',
+            '        run: node packages/cli/dist/bin.js lint --json',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'pnpm test', '握りつぶ'],
+      ],
+      [
+        '検証コマンドに set +e がある',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build',
+            '        run: pnpm build',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Test',
+            '        run: |',
+            '          set +e',
+            '          pnpm test',
+            '      - name: Dogfood keel lint',
+            '        run: node packages/cli/dist/bin.js lint --json',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'jobs.verify', 'pnpm test', '握りつぶ'],
+      ],
+      [
+        'PR 以外向けの pnpm install --frozen-lockfile ステップがない',
+        buildBaseCiYaml({
+          strictInstallStep: [
+            '      - name: Install dependencies',
+            '        run: pnpm install --no-frozen-lockfile',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'pnpm install --frozen-lockfile'],
+      ],
+      [
+        'pnpm install --frozen-lockfile が pull_request 専用になっている',
+        buildBaseCiYaml({
+          strictInstallStep: [
+            '      - name: Install dependencies',
+            "        if: github.event_name == 'pull_request'",
+            '        run: pnpm install --frozen-lockfile',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'pnpm install --frozen-lockfile'],
+      ],
+      [
+        'pnpm install --frozen-lockfile に continue-on-error: true がある',
+        buildBaseCiYaml({
+          strictInstallStep: [
+            '      - name: Install dependencies (strict lockfile)',
+            "        if: github.event_name != 'pull_request'",
+            '        continue-on-error: true',
+            '        run: pnpm install --frozen-lockfile',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'pnpm install --frozen-lockfile'],
+      ],
+      [
+        'pnpm install --frozen-lockfile が || true で失敗を握りつぶしている',
+        buildBaseCiYaml({
+          strictInstallStep: [
+            '      - name: Install dependencies (strict lockfile)',
+            "        if: github.event_name != 'pull_request'",
+            '        run: pnpm install --frozen-lockfile || true',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'pnpm install --frozen-lockfile'],
+      ],
+      [
+        'pnpm install --frozen-lockfile が --lockfile-only だけで依存を展開しない',
+        buildBaseCiYaml({
+          strictInstallStep: [
+            '      - name: Check lockfile only',
+            "        if: github.event_name != 'pull_request'",
+            '        run: pnpm install --frozen-lockfile --lockfile-only',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'pnpm install --frozen-lockfile'],
+      ],
+      [
+        'pnpm install --frozen-lockfile の if が false になっている',
+        buildBaseCiYaml({
+          strictInstallStep: [
+            '      - name: Install dependencies (strict lockfile)',
+            '        if: false',
+            '        run: pnpm install --frozen-lockfile',
+          ].join('\n'),
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'pnpm install --frozen-lockfile'],
+      ],
+      [
+        'node-version が engines.node のメジャー版と一致しない（文字列 "24"）',
+        buildBaseCiYaml({
+          setupNodeWith: '        with:\n          node-version: "24"',
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'node-version', '24', '26'],
+      ],
+      [
+        'node-version が engines.node のメジャー版と一致しない（数値 22）',
+        buildBaseCiYaml({
+          setupNodeWith: '        with:\n          node-version: 22',
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'node-version', '22', '26'],
+      ],
+      [
+        'node-version が lts/* でメジャー版固定されていない',
+        buildBaseCiYaml({
+          setupNodeWith: '        with:\n          node-version: "lts/*"',
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'node-version', 'lts/*', '26'],
+      ],
+      [
+        'actions/setup-node に node-version が指定されていない',
+        buildBaseCiYaml({
+          setupNodeWith: '        with:\n          cache: pnpm',
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'node-version', '26'],
+      ],
+      [
+        'actions/setup-node ステップ自体が存在しない',
+        buildBaseCiYaml({
+          includeSetupNode: false,
+        }),
+        '>=26',
+        ['.github/workflows/ci.yml', 'node-version', '26'],
+      ],
+    ])('%s', (_label, yaml, enginesNode, expectedFragments) => {
+      const violations = checkCiWorkflowScope('.github/workflows/ci.yml', yaml, enginesNode);
+      expect(violations.length).toBeGreaterThan(0);
+      const joined = violations.join('\n');
+      for (const fragment of expectedFragments) {
+        expect(joined).toContain(fragment);
+      }
+    });
+  });
+
+  describe('正しい CI ワークフロー YAML の通過 (valid)', () => {
+    it.each([
+      ['標準構成の CI ワークフロー', buildBaseCiYaml(), '>=26'],
+      [
+        'on の文字列記法 (pull_request) と無条件の pnpm install --frozen-lockfile',
+        buildBaseCiYaml({
+          onSection: 'on: pull_request',
+          strictInstallStep: [
+            '      - name: Install dependencies',
+            '        run: pnpm install --frozen-lockfile',
+          ].join('\n'),
+        }),
+        '>=26',
+      ],
+      [
+        'on の配列記法 ([pull_request, push])',
+        buildBaseCiYaml({
+          onSection: 'on: [pull_request, push]',
+        }),
+        '>=26',
+      ],
+      [
+        'on.pull_request.types に既定 3 イベントすべてと追加イベントを含む',
+        buildBaseCiYaml({
+          onSection: [
+            'on:',
+            '  pull_request:',
+            '    types:',
+            '      - opened',
+            '      - synchronize',
+            '      - reopened',
+            '      - ready_for_review',
+          ].join('\n'),
+        }),
+        '>=26',
+      ],
+      [
+        'node-version が数値 26 で engines.node (>=26) と一致する',
+        buildBaseCiYaml({
+          setupNodeWith: '        with:\n          node-version: 26',
+        }),
+        '>=26',
+      ],
+      [
+        'node-version が 26.x で engines.node (>=26) と一致する',
+        buildBaseCiYaml({
+          setupNodeWith: '        with:\n          node-version: "26.x"',
+        }),
+        '>=26',
+      ],
+      [
+        'strict install が ${{ github.event_name == \'push\' }} 条件で実行される',
+        buildBaseCiYaml({
+          strictInstallStep: [
+            '      - name: Install dependencies (strict lockfile)',
+            "        if: ${{ github.event_name == 'push' }}",
+            '        run: pnpm install --frozen-lockfile',
+          ].join('\n'),
+        }),
+        '>=26',
+      ],
+      [
+        '別名のスクリプト (pnpm test:e2e) が併置されても誤検知しない',
+        buildBaseCiYaml({
+          verifySteps: [
+            '      - name: Build',
+            '        run: pnpm build',
+            '      - name: Typecheck',
+            '        run: pnpm typecheck',
+            '      - name: Lint',
+            '        run: pnpm lint',
+            '      - name: Test',
+            '        run: pnpm test',
+            '      - name: Extra suite',
+            '        run: pnpm test:e2e',
+            '      - name: Dogfood keel lint',
+            '        run: node packages/cli/dist/bin.js lint --json',
+          ].join('\n'),
+        }),
+        '>=26',
+      ],
+    ])('%s は違反 0 件で通る', (_label, yaml, enginesNode) => {
+      expect(checkCiWorkflowScope('.github/workflows/ci.yml', yaml, enginesNode)).toEqual([]);
+    });
+  });
+
+  it('.github/workflows/ci.yml が存在し、すべての CI 検証範囲を満たしている', () => {
+    const ciWorkflowPath = join(repoRoot, '.github', 'workflows', 'ci.yml');
+    expect(existsSync(ciWorkflowPath)).toBe(true);
+
+    const parsedRootManifest = RootPackageJsonSchema.safeParse(
+      JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')),
+    );
+    expect(parsedRootManifest.success).toBe(true);
+    const enginesNode = parsedRootManifest.success ? parsedRootManifest.data.engines.node : '';
+
+    const violations = checkCiWorkflowScope(
+      '.github/workflows/ci.yml',
+      readFileSync(ciWorkflowPath, 'utf8'),
+      enginesNode,
+    );
+    expect(violations).toEqual([]);
+  });
+});
