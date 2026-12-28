@@ -5,6 +5,7 @@ import {
   index,
   integer,
   PgDialect,
+  pgTable,
   type PgTable,
   type PgTableExtraConfigValue,
   text,
@@ -12,8 +13,9 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
+import type { z } from 'zod';
 import type { TenantId } from './auth-context.type.ts';
-import { keelIdempotencyColumns, keelTable } from './table.ts';
+import { keelBaseColumns, keelIdempotencyColumns, keelTable, tenantRef } from './table.ts';
 import type {
   KeelTable,
   KeelTableDomainColumns,
@@ -25,6 +27,10 @@ import type {
 type ColumnsParameter<TColumns extends KeelTableDomainColumns> = Parameters<
   typeof keelTable<'items', TColumns>
 >[1];
+
+const CLIENT_A = '00000000-0000-4000-8000-00000000000a';
+
+const CLIENT_B = '00000000-0000-4000-8000-00000000000b';
 
 const dialect = new PgDialect();
 
@@ -50,12 +56,26 @@ const renderCreateTable = (table: PgTable): string => {
     ...config.uniqueConstraints.map(
       (constraint) => `CONSTRAINT "${constraint.name}" UNIQUE (${quoteNames(constraint.columns)})`,
     ),
+    ...config.foreignKeys.map((constraint) => {
+      const { columns, foreignColumns, foreignTable } = constraint.reference();
+      return `CONSTRAINT "${constraint.getName()}" FOREIGN KEY (${quoteNames(columns)}) REFERENCES "${getTableConfig(foreignTable).name}" (${quoteNames(foreignColumns)})`;
+    }),
   ].join(', ')});`;
 };
 
 const clientsTable = keelTable('clients', { companyName: text('company_name').notNull() }, (t) => [
   index('clients_tenant_updated_idx').on(t.tenantId, t.updatedAt, t.companyName),
 ]);
+
+const invoicesTable = keelTable(
+  'invoices',
+  {
+    clientId: tenantRef(clientsTable, 'client_id'),
+    billingClientId: tenantRef(clientsTable, 'billing_client_id'),
+    total: integer('total').notNull(),
+  },
+  (t) => [index('invoices_tenant_client_idx').on(t.tenantId, t.clientId)],
+);
 
 describe('keelTable', () => {
   it('基本カラムと業務カラムを持ち、作成・更新日時には DB の既定値を付けない', () => {
@@ -221,12 +241,22 @@ describe('keelTable', () => {
     const named = { companyName: text('company_name').notNull() };
     const keyAsName = { note: text(), owner_tenant_id: text() };
     const empty = {};
+    const references = {
+      clientId: tenantRef(clientsTable, 'client_id'),
+    };
     const idempotency = keelIdempotencyColumns();
 
     expectTypeOf(named).toExtend<ColumnsParameter<typeof named>>();
     expectTypeOf(keyAsName).toExtend<ColumnsParameter<typeof keyAsName>>();
     expectTypeOf(empty).toExtend<ColumnsParameter<typeof empty>>();
+    expectTypeOf(references).toExtend<ColumnsParameter<typeof references>>();
     expectTypeOf(idempotency).toExtend<ColumnsParameter<typeof idempotency>>();
+  });
+
+  it('参照カラムの SQL 名に基本カラムの SQL 名を使うと引数の型を満たさない', () => {
+    const required = { owner: tenantRef(clientsTable, 'tenant_id') };
+
+    expectTypeOf(required).not.toExtend<ColumnsParameter<typeof required>>();
   });
 
   it('extra は読み取り専用の配列を返せる', () => {
@@ -236,11 +266,83 @@ describe('keelTable', () => {
   });
 });
 
+describe('tenantRef', () => {
+  it('参照カラムごとに (tenant_id, 列) から (tenant_id, id) への複合外部キーを張る', () => {
+    expect(
+      getTableConfig(invoicesTable).foreignKeys.map((constraint) => {
+        const { columns, foreignColumns, foreignTable } = constraint.reference();
+        return {
+          name: constraint.getName(),
+          columns: columns.map((column) => column.name),
+          foreignTable: getTableConfig(foreignTable).name,
+          foreignColumns: foreignColumns.map((column) => column.name),
+        };
+      }),
+    ).toEqual([
+      {
+        name: 'invoices_client_id_tenant_fk',
+        columns: ['tenant_id', 'client_id'],
+        foreignTable: 'clients',
+        foreignColumns: ['tenant_id', 'id'],
+      },
+      {
+        name: 'invoices_billing_client_id_tenant_fk',
+        columns: ['tenant_id', 'billing_client_id'],
+        foreignTable: 'clients',
+        foreignColumns: ['tenant_id', 'id'],
+      },
+    ]);
+  });
+
+  it('参照を持つテーブルにも (tenant_id, id) の一意制約と extra のインデックスが残る', () => {
+    const config = getTableConfig(invoicesTable);
+
+    expect(config.uniqueConstraints.map((constraint) => constraint.name)).toEqual([
+      'invoices_tenant_id_id_unique',
+    ]);
+    expect(config.indexes.map((item) => item.config.name)).toEqual(['invoices_tenant_client_idx']);
+  });
+
+  it('参照カラムは NOT NULL の uuid で、参照先テーブルの ID 型を持つ', () => {
+    const narrowedTable = pgTable('narrowed', {
+      ...keelBaseColumns(),
+      id: uuid('id').defaultRandom().primaryKey().$type<RecordId & z.BRAND<'narrowed'>>(),
+    });
+    const childTable = keelTable('children', {
+      narrowedId: tenantRef(narrowedTable, 'narrowed_id'),
+    });
+
+    expect(invoicesTable.clientId.getSQLType()).toBe('uuid');
+    expect(invoicesTable.clientId.notNull).toBe(true);
+    expectTypeOf(invoicesTable).toExtend<KeelTable>();
+    expectTypeOf<(typeof invoicesTable)['$inferSelect']['clientId']>().toEqualTypeOf<RecordId>();
+    expectTypeOf<(typeof childTable)['$inferInsert']['narrowedId']>().toEqualTypeOf<
+      RecordId & z.BRAND<'narrowed'>
+    >();
+    expectTypeOf<RecordId>().not.toExtend<(typeof childTable)['$inferInsert']['narrowedId']>();
+  });
+
+  it('テナントを持たないテーブルは参照先の型を満たさない', () => {
+    const countriesTable = pgTable('countries', {
+      id: uuid('id').defaultRandom().primaryKey().$type<RecordId>(),
+    });
+
+    expectTypeOf(clientsTable).toExtend<Parameters<typeof tenantRef>[0]>();
+    expectTypeOf(countriesTable).not.toExtend<Parameters<typeof tenantRef>[0]>();
+  });
+});
+
 describe('keelTable を適用した DB', () => {
   const client = new PGlite();
 
   beforeAll(async () => {
     await client.exec(renderCreateTable(clientsTable));
+    await client.exec(renderCreateTable(invoicesTable));
+    await client.exec(`
+      INSERT INTO clients (id, tenant_id, company_name, created_at, updated_at) VALUES
+        ('${CLIENT_A}', 'tenant-a', 'A 社', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z'),
+        ('${CLIENT_B}', 'tenant-b', 'B 社', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z');
+    `);
   });
 
   afterAll(async () => {
@@ -273,5 +375,38 @@ describe('keelTable を適用した DB', () => {
         `INSERT INTO clients (tenant_id, company_name, updated_at) VALUES ('tenant-a', 'B 社', '2026-01-02T03:04:05Z')`,
       ),
     ).rejects.toMatchObject({ code: '23502', column: 'created_at' });
+  });
+
+  const insertInvoice = (tenantId: string, clientId: string, billingClientId: string) =>
+    client.query(
+      `INSERT INTO invoices (tenant_id, client_id, billing_client_id, total, created_at, updated_at)
+       VALUES ($1, $2, $3, 100, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')
+       RETURNING tenant_id, client_id`,
+      [tenantId, clientId, billingClientId],
+    );
+
+  it('同じテナントの行への参照は受け付ける', async () => {
+    const inserted = await insertInvoice('tenant-a', CLIENT_A, CLIENT_A);
+
+    expect(inserted.rows).toEqual([{ tenant_id: 'tenant-a', client_id: CLIENT_A }]);
+  });
+
+  it('別テナントの行を参照する INSERT を、どの参照カラムでも拒否する', async () => {
+    await expect(insertInvoice('tenant-b', CLIENT_A, CLIENT_B)).rejects.toMatchObject({
+      code: '23503',
+      constraint: 'invoices_client_id_tenant_fk',
+    });
+    await expect(insertInvoice('tenant-b', CLIENT_B, CLIENT_A)).rejects.toMatchObject({
+      code: '23503',
+      constraint: 'invoices_billing_client_id_tenant_fk',
+    });
+  });
+
+  it('参照先を別テナントの行へ付け替える UPDATE を拒否する', async () => {
+    await insertInvoice('tenant-b', CLIENT_B, CLIENT_B);
+
+    await expect(
+      client.query(`UPDATE invoices SET client_id = $1 WHERE tenant_id = 'tenant-b'`, [CLIENT_A]),
+    ).rejects.toMatchObject({ code: '23503', constraint: 'invoices_client_id_tenant_fk' });
   });
 });

@@ -136,6 +136,11 @@ export type KeelTableDefinition<
   dialect: 'pg';
 }>;
 
+export type TenantRefColumnBuilder<TTarget extends KeelTable, TColumnName extends string> = $Type<
+  NotNull<PgUUIDBuilderInitial<TColumnName>>,
+  TTarget['id']['_']['data']
+>;
+
 export type KeelIdempotencyTableColumns = {
   readonly idempotencyScope: TypedPgColumn<IdempotencyScope, true, 'string', 'PgText'>;
   readonly idempotencyKey: TypedPgColumn<IdempotencyKey, true, 'string', 'PgText'>;
