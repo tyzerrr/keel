@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { newInternalError, newInvalidArgumentError } from '@keel/runtime';
@@ -1019,6 +1019,111 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
       { pgid: 9102, signal: 'SIGKILL' },
     ]);
     expect(report.phases.find((phase) => phase.name === 'TEARDOWN')?.durationMs).toBe(5_000);
+  });
+});
+
+describe('runQa が結果に残す文字列のローカルパスの秘匿', () => {
+  const HOME_FILE = `${homedir()}/work/app/a.ts:1:2`;
+  const OFFSETS = [1, homedir().length - 2, homedir().length - 1];
+
+  const expectNoHome = (world: World, report: QaRunReport): void => {
+    const saved = ['report.json', 'tests.json'].map((name) =>
+      readFileSync(join(world.cwd, RUN_DIR, name), 'utf8'),
+    );
+    [JSON.stringify(report), ...saved].forEach((text) => {
+      expect(text).not.toContain(homedir());
+    });
+  };
+
+  it.each(OFFSETS)(
+    'コマンド出力の末尾 1,000 文字の切れ目がホームのパスの %i 文字目に来ても断片を残さない',
+    async (offset) => {
+      const tail = 'y'.repeat(1_000 - (HOME_FILE.length - offset) - 1);
+      const world = createWorld({
+        steps: { 'schema-push': { exitCode: 1, stderr: `${HOME_FILE} ${tail}` } },
+      });
+
+      const report = await run(world);
+
+      expect(report.error?.message).toBe(
+        `keel_qa への db:push に失敗しました (exit 1): ~/work/app/a.ts:1:2 ${tail}`,
+      );
+      expectNoHome(world, report);
+      expect(readFileSync(join(world.cwd, RUN_DIR, 'schema-push.log'), 'utf8')).toContain(
+        HOME_FILE,
+      );
+    },
+  );
+
+  it.each([
+    {
+      label: 'LIST の Playwright エラー（末尾 1,000 文字）',
+      step: 'playwright-list',
+      message: `${HOME_FILE} ${'y'.repeat(1_005 - HOME_FILE.length)}`,
+      expected: 'app/a.ts:1:2 y',
+    },
+    {
+      label: 'TEST の Playwright エラー（先頭 1,000 文字）',
+      step: 'playwright-test',
+      message: `${'y'.repeat(1_001 - homedir().length)} ${HOME_FILE}`,
+      expected: 'y ~/',
+    },
+  ])('$label も、切る前に伏せる', async ({ step, message, expected }) => {
+    const results = [
+      { title: T1, status: 'expected', results: [passed] },
+      { title: T2, status: 'expected', results: [passed] },
+    ];
+    const stdout = newPlaywrightJson('/repo', results).replace(
+      '"errors":[]}',
+      () => `"errors":${JSON.stringify([{ message }])}}`,
+    );
+    const world = createWorld({ steps: { [step]: { exitCode: 1, stdout } } });
+
+    const report = await run(world);
+
+    expect(report.error?.message).toContain(expected);
+    expect(report.error?.message).not.toContain(homedir().slice(0, 4));
+    expect(report.error?.message).not.toContain(homedir().slice(-3));
+    expectNoHome(world, report);
+  });
+
+  it('外部コマンドの起動エラーと Feature Map の抽出エラーのパスも伏せる', async () => {
+    const boot = createWorld();
+    const bootReport = await run({
+      ...boot,
+      deps: {
+        ...boot.deps,
+        spawnDaemon: () => err(newInternalError(new Error(`spawn ${homedir()}/bin/pnpm ENOENT`))),
+      },
+    });
+    const map = createWorld({
+      extractFeatureMap: () =>
+        err(newInternalError(new Error(`ENOENT: ${homedir()}/work/app/router.tsx`))),
+    });
+
+    expect(bootReport.error?.message).toContain('spawn ~/bin/pnpm ENOENT');
+    expect((await run(map)).coverage).toMatchObject({ message: 'ENOENT: ~/work/app/router.tsx' });
+  });
+
+  it('プロジェクト配下のパスはプロジェクト相対にする', async () => {
+    const world = createWorld();
+    rmSync(join(world.cwd, 'node_modules'), { recursive: true });
+
+    const report = await run(world);
+
+    expect(report.error?.message.startsWith('node_modules/@keel/e2e から')).toBe(true);
+    expect(JSON.stringify(report)).not.toContain(world.cwd);
+  });
+
+  it('壊れた LIST の出力は、抜粋の代わりにログのパスを示す', async () => {
+    const world = createWorld({
+      steps: { 'playwright-list': { stdout: `{ ${homedir()}/work/app` } },
+    });
+
+    expect((await run(world)).error).toMatchObject({
+      code: 'playwright_report_invalid',
+      logPath: `${RUN_DIR}/playwright-list.log`,
+    });
   });
 });
 

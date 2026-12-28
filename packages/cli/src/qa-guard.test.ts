@@ -43,8 +43,11 @@ import {
   verifyPostRunGuard,
   verifyQaShaGuards,
 } from './qa-guard.ts';
+import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import { runExec } from './runner.ts';
 import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
+
+const LOCAL_PATHS = QaLocalPathsSchema.parse({ projects: ['/repo'], homes: ['/home/tester'] });
 
 const tempDirs: string[] = [];
 
@@ -929,6 +932,17 @@ describe('parsePlaywrightJsonReport', () => {
       parsePlaywrightJsonReport('{"suites":[{"specs":[{"title":1}]}]}', 'TEST')._unsafeUnwrapErr(),
     ).toMatchObject({ code: 'playwright_report_invalid', phase: 'TEST' });
   });
+
+  it('壊れた JSON のメッセージに、パスの断片になり得る出力の抜粋を含めない', () => {
+    const failure = parsePlaywrightJsonReport(
+      '{"suites":[] /home/tester/work/app/e2e/a.spec.ts',
+      'TEST',
+    )._unsafeUnwrapErr();
+
+    expect(failure.message).toBe(
+      'Playwright JSON レポートを解釈できません: JSON として解釈できない出力です',
+    );
+  });
 });
 
 describe('parseQaTestTitle', () => {
@@ -1077,7 +1091,9 @@ describe('extractQaSuiteMetadata', () => {
         ],
       },
     ]);
-    const tests = QaTestsReportSchema.parse(extractQaSuiteMetadata({ list, test: ran, cwd }));
+    const tests = QaTestsReportSchema.parse(
+      extractQaSuiteMetadata({ list, test: ran, cwd, localPaths: LOCAL_PATHS }),
+    );
     expect(tests).toMatchObject({
       listed: 4,
       executed: 4,
@@ -1135,13 +1151,59 @@ describe('extractQaSuiteMetadata', () => {
           },
         ]),
         cwd,
+        localPaths: LOCAL_PATHS,
       }).failures[0]?.fingerprint;
     expect(failing('Expected 10 got 11')).toBe(failing('Expected 20 got 21'));
     expect(failing('Expected 10 got 11')).not.toBe(failing('Element not visible'));
   });
 
+  const messageOf = (message: string): string | undefined =>
+    extractQaSuiteMetadata({
+      list: null,
+      test: report([
+        { title: T1, status: 'unexpected', results: [{ status: 'failed', errors: [{ message }] }] },
+      ]),
+      cwd,
+      localPaths: LOCAL_PATHS,
+    }).failures[0]?.message;
+
+  it('失敗メッセージのローカルパスを伏せる', () => {
+    expect(messageOf('Error\n  at /repo/e2e/a.ts:1:2\n  at /home/tester/work/lib/b.ts:3:4')).toBe(
+      'Error\n  at e2e/a.ts:1:2\n  at ~/work/lib/b.ts:3:4',
+    );
+  });
+
+  it.each([1, 6, 9, 13, 20])(
+    '2,048 バイトの切れ目がパスの先頭から %i 文字目に来ても断片を残さない',
+    (offset) => {
+      const message = messageOf(`${'x'.repeat(2047 - offset)} /home/tester/work/app/a.ts:1:2`);
+
+      expect(message).toMatch(/^x+ (?:~[\w/.:]*)?$/);
+    },
+  );
+
+  it('fingerprint は実行した人のホームディレクトリに依存しない', () => {
+    const fingerprintAt = (home: string): string | undefined =>
+      extractQaSuiteMetadata({
+        list: null,
+        test: report([
+          {
+            title: T1,
+            status: 'unexpected',
+            results: [{ status: 'failed', errors: [{ message: `ENOENT: ${home}/work/a.json` }] }],
+          },
+        ]),
+        cwd,
+        localPaths: QaLocalPathsSchema.parse({ projects: [], homes: [home] }),
+      }).failures[0]?.fingerprint;
+
+    expect(fingerprintAt('/home/tester')).toBe(fingerprintAt('/home/reviewer'));
+  });
+
   it('レポートがない場合は 0 件の集計を返す', () => {
-    expect(extractQaSuiteMetadata({ list: null, test: null, cwd })).toEqual({
+    expect(
+      extractQaSuiteMetadata({ list: null, test: null, cwd, localPaths: LOCAL_PATHS }),
+    ).toEqual({
       listed: 0,
       executed: 0,
       passed: 0,
@@ -1165,7 +1227,9 @@ describe('extractQaSuiteMetadata', () => {
       { title: '解析不能 A', line: 40 },
       { title: '解析不能 B', line: 50 },
     ]);
-    const tests = QaTestsReportSchema.parse(extractQaSuiteMetadata({ list, test: null, cwd }));
+    const tests = QaTestsReportSchema.parse(
+      extractQaSuiteMetadata({ list, test: null, cwd, localPaths: LOCAL_PATHS }),
+    );
     expect(tests.titleWarnings).toEqual([
       {
         file: 'e2e/qa/invoice.qa.spec.ts',
@@ -1205,7 +1269,9 @@ describe('extractQaSuiteMetadata', () => {
       { id: 'loop-1', title: T1, line: 10 },
       { id: 'loop-2', title: T1, line: 10 },
     ]);
-    const tests = QaTestsReportSchema.parse(extractQaSuiteMetadata({ list, test: null, cwd }));
+    const tests = QaTestsReportSchema.parse(
+      extractQaSuiteMetadata({ list, test: null, cwd, localPaths: LOCAL_PATHS }),
+    );
     expect(tests.titleWarnings).toEqual([
       { file: 'e2e/qa/invoice.qa.spec.ts', line: 10, title: T1, reason: 'duplicate_test_id' },
       { file: 'e2e/qa/invoice.qa.spec.ts', line: 10, title: T1, reason: 'duplicate_test_id' },
@@ -1227,6 +1293,7 @@ describe('extractQaSuiteMetadata の cases', () => {
         list: params.list === null ? null : report(params.list),
         test: params.test === null ? null : report(params.test),
         cwd,
+        localPaths: LOCAL_PATHS,
       }),
     ).cases;
 
@@ -1442,6 +1509,7 @@ describe('extractQaSuiteMetadata の cases', () => {
         list: null,
         test: newMultiProjectReport(statuses),
         cwd,
+        localPaths: LOCAL_PATHS,
       }).cases.map(({ status }) => status);
     expect(statusesOf(['unexpected', 'expected'])).toEqual(['failed']);
     expect(statusesOf(['expected', 'expected'])).toEqual(['passed']);

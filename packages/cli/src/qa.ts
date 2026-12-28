@@ -66,6 +66,8 @@ import {
   verifyQaShaGuards,
 } from './qa-guard.ts';
 import { evaluateQaCoverage, extractQaObservedCalls, newQaObligations } from './qa-plan.ts';
+import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
+import type { QaLocalPaths } from './qa-redact.type.ts';
 import { runExec } from './runner.ts';
 import {
   type CheckResult,
@@ -92,6 +94,8 @@ const TEST_TIMEOUT_MS = 3_600_000;
 const SPAWN_FAILURE_EXIT_CODE = 127;
 const SIGNAL_EXIT_CODE_BASE = 128;
 const RUN_ID_HEADER = 'x-keel-qa-run-id';
+
+const OUTPUT_EXCERPT_LENGTH = 1_000;
 
 const HealthBodySchema = z.object({ runId: z.string() });
 
@@ -273,10 +277,15 @@ const resolveQaDeps = (deps: QaRunDeps) => ({
   extractFeatureMap: deps.extractFeatureMap ?? extractFeatureMap,
 });
 
-const newCoverageUnavailableMessage = (
-  error: InvalidArgumentError | InternalError,
-): QaCoverageUnavailableMessage => {
-  const detail = error.kind === 'Internal' ? describeCause(error.cause) : error.message;
+const newCoverageUnavailableMessage = (params: {
+  readonly error: InvalidArgumentError | InternalError;
+  readonly localPaths: QaLocalPaths;
+}): QaCoverageUnavailableMessage => {
+  const { error, localPaths } = params;
+  const detail = redactLocalPaths(
+    error.kind === 'Internal' ? describeCause(error.cause) : error.message,
+    localPaths,
+  );
   return QaCoverageUnavailableMessageSchema.parse(
     detail.length > 0 ? detail : 'Feature Map の抽出に失敗しました',
   );
@@ -286,6 +295,7 @@ const evaluateRunCoverage = (params: {
   readonly cwd: DirectoryPath | null;
   readonly testReport: QaPlaywrightReport | null;
   readonly extractFeatureMap: QaExtractFeatureMap;
+  readonly localPaths: QaLocalPaths;
 }): QaRunCoverage => {
   if (params.cwd === null || params.testReport === null) {
     return TESTS_NOT_RUN_COVERAGE;
@@ -308,7 +318,7 @@ const evaluateRunCoverage = (params: {
     (error): QaRunCoverage => ({
       status: 'unavailable',
       reason: 'featuremap_unavailable',
-      message: newCoverageUnavailableMessage(error),
+      message: newCoverageUnavailableMessage({ error, localPaths: params.localPaths }),
     }),
   );
 };
@@ -369,7 +379,14 @@ const interruptedFailure = (phase: QaPhaseName): QaFailure =>
     message: 'SIGINT / SIGTERM により中断しました（TEARDOWN 完了後に終了します）',
   });
 
-const stepFailure =
+const readOutputHead = (output: string, localPaths: QaLocalPaths): string =>
+  redactLocalPaths(output, localPaths).slice(0, OUTPUT_EXCERPT_LENGTH);
+
+const readOutputTail = (output: string, localPaths: QaLocalPaths): string =>
+  redactLocalPaths(output, localPaths).slice(-OUTPUT_EXCERPT_LENGTH);
+
+const newStepFailure =
+  (localPaths: QaLocalPaths) =>
   (
     phase: QaPhaseName,
     category: 'infra_error' | 'app_setup_error' | 'check_failed',
@@ -384,7 +401,7 @@ const stepFailure =
             category,
             code,
             phase,
-            message: `${message} (exit ${result.exitCode})${result.stderr.length > 0 ? `: ${result.stderr.slice(-1_000)}` : ''}`,
+            message: `${message} (exit ${result.exitCode})${result.stderr.length > 0 ? `: ${readOutputTail(result.stderr, localPaths)}` : ''}`,
             ...(logPath === null ? {} : { logPath }),
           }),
         );
@@ -608,11 +625,13 @@ export const parseQaUsageErrorReport = (params: {
     teardown: { ok: true },
   }).mapErr(newInternalError);
 
-export const runQa = (
+const runQaPhases = (
   rawOptions: QaRunOptionsInput,
   rawDeps: QaRunDeps,
+  localPaths: QaLocalPaths,
 ): ResultAsync<QaRunReport, InternalError> => {
   const deps = resolveQaDeps(rawDeps);
+  const stepFailure = newStepFailure(localPaths);
   const runId: QaRunId = deps.newRunId();
   const phases: {
     readonly name: QaPhaseName;
@@ -649,7 +668,10 @@ export const runQa = (
     runDir === null ? null : join(runDir, `${name}.log`);
 
   const recordFailure = (next: QaFailure): void => {
-    failure = pickHigherPriorityQaFailure(failure, next);
+    failure = pickHigherPriorityQaFailure(failure, {
+      ...next,
+      message: redactLocalPaths(next.message, localPaths),
+    });
   };
 
   const runStep = (params: {
@@ -1130,6 +1152,12 @@ export const runQa = (
       )
       .andThen(({ result, logPath }) =>
         parsePlaywrightJsonReport(result.stdout, 'LIST')
+          .mapErr(
+            (parseFailure): QaFailure => ({
+              ...parseFailure,
+              ...(logPath === null ? {} : { logPath }),
+            }),
+          )
           .andThen((parsed) =>
             result.ok && parsed.errors.length === 0
               ? ok(parsed)
@@ -1138,7 +1166,7 @@ export const runQa = (
                     category: 'infra_error',
                     code: 'playwright_list_failed',
                     phase: 'LIST',
-                    message: `playwright test --list に失敗しました (exit ${result.exitCode}): ${[...parsed.errors, result.stderr].join('\n').slice(-1_000)}`,
+                    message: `playwright test --list に失敗しました (exit ${result.exitCode}): ${readOutputTail([...parsed.errors, result.stderr].join('\n'), localPaths)}`,
                     ...(logPath === null ? {} : { logPath }),
                   }),
                 ),
@@ -1171,7 +1199,9 @@ export const runQa = (
             testReport = parsed;
             const cwd = cwdOf();
             const summary =
-              cwd === null ? null : extractQaSuiteMetadata({ list: listReport, test: parsed, cwd });
+              cwd === null
+                ? null
+                : extractQaSuiteMetadata({ list: listReport, test: parsed, cwd, localPaths });
             const failedCount = summary?.failed ?? 0;
             if (failedCount === 0 && parsed.errors.length === 0 && result.ok) {
               return ok(undefined);
@@ -1184,7 +1214,7 @@ export const runQa = (
                 message:
                   failedCount > 0
                     ? `${failedCount} 件のテストが失敗しました`
-                    : `Playwright がエラーで終了しました (exit ${result.exitCode}): ${parsed.errors.join('\n').slice(0, 1_000)}`,
+                    : `Playwright がエラーで終了しました (exit ${result.exitCode}): ${readOutputHead(parsed.errors.join('\n'), localPaths)}`,
                 ...(logPath === null ? {} : { logPath }),
               }),
             );
@@ -1256,7 +1286,12 @@ export const runQa = (
   const collect = (): ResultAsync<void, QaFailure> => {
     const cwd = cwdOf();
     if (runDir !== null && cwd !== null) {
-      const summary = extractQaSuiteMetadata({ list: listReport, test: testReport, cwd });
+      const summary = extractQaSuiteMetadata({
+        list: listReport,
+        test: testReport,
+        cwd,
+        localPaths,
+      });
       writeText(join(runDir, 'tests.json'), `${JSON.stringify(summary, null, 2)}\n`);
     }
     return okAsync(undefined);
@@ -1309,7 +1344,7 @@ export const runQa = (
     const tests =
       cwd === null
         ? EMPTY_TESTS
-        : extractQaSuiteMetadata({ list: listReport, test: testReport, cwd });
+        : extractQaSuiteMetadata({ list: listReport, test: testReport, cwd, localPaths });
     const finalFailure: QaFailure | null = failure;
     const guardViolation = finalFailure?.category === 'guard_violation';
     const report = {
@@ -1335,6 +1370,7 @@ export const runQa = (
         cwd,
         testReport,
         extractFeatureMap: deps.extractFeatureMap,
+        localPaths,
       }),
       error:
         finalFailure === null
@@ -1365,3 +1401,11 @@ export const runQa = (
       });
     });
 };
+
+export const runQa = (
+  rawOptions: QaRunOptionsInput,
+  rawDeps: QaRunDeps,
+): ResultAsync<QaRunReport, InternalError> =>
+  readQaLocalPaths(rawOptions.cwd).asyncAndThen((localPaths) =>
+    runQaPhases(rawOptions, rawDeps, localPaths),
+  );

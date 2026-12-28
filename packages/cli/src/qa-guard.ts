@@ -54,6 +54,8 @@ import {
   type QaTitleWarning,
   type QaTitleWarningReason,
 } from './qa.type.ts';
+import { redactLocalPaths } from './qa-redact.ts';
+import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
   type CheckResult,
   type DirectoryPath,
@@ -686,7 +688,7 @@ const parseReportJson = (text: string): Result<unknown, string> => {
   const start = text.indexOf('{');
   return start < 0
     ? err('JSON が出力されませんでした')
-    : parseJsonValue(text.slice(start)).mapErr(describeCause);
+    : parseJsonValue(text.slice(start)).mapErr(() => 'JSON として解釈できない出力です');
 };
 
 export const parsePlaywrightJsonReport = (
@@ -840,12 +842,19 @@ export const truncateUtf8 = (text: string, maxBytes: number): string => {
   return kept.text;
 };
 
-const readFailureMessage = (result: PlaywrightTestResult | undefined): string => {
+const readFailureMessage = (params: {
+  readonly result: PlaywrightTestResult | undefined;
+  readonly localPaths: QaLocalPaths;
+}): string => {
+  const { result, localPaths } = params;
   const raw =
     result?.errors.find((error) => error.message !== undefined)?.message ??
     result?.error?.message ??
     'テストが失敗しました';
-  return truncateUtf8(raw.replace(ANSI_PATTERN, '').trim(), MAX_FAILURE_MESSAGE_BYTES);
+  return truncateUtf8(
+    redactLocalPaths(raw.replace(ANSI_PATTERN, '').trim(), localPaths),
+    MAX_FAILURE_MESSAGE_BYTES,
+  );
 };
 
 const readDisqualificationKind = (
@@ -893,12 +902,14 @@ const isFailedTest = (test: PlaywrightTest): boolean =>
 
 const isPassedTest = (test: PlaywrightTest): boolean => isExecutedTest(test) && !isFailedTest(test);
 
-const newTestFailure = (
-  report: QaPlaywrightReport,
-  spec: PlaywrightSpec,
-  test: PlaywrightTest,
-  cwd: DirectoryPath,
-): QaTestFailure => {
+const newTestFailure = (params: {
+  readonly report: QaPlaywrightReport;
+  readonly spec: PlaywrightSpec;
+  readonly test: PlaywrightTest;
+  readonly cwd: DirectoryPath;
+  readonly localPaths: QaLocalPaths;
+}): QaTestFailure => {
+  const { report, spec, test, cwd, localPaths } = params;
   const parsed = parseQaTestTitle(spec.title, spec.tags);
   const testId = parsed.match(
     (title) => title.testId,
@@ -906,7 +917,7 @@ const newTestFailure = (
   );
   const result = test.results.at(-1);
   const kind = classifyFailure(result);
-  const message = readFailureMessage(result);
+  const message = readFailureMessage({ result, localPaths });
   const attachments = result?.attachments ?? [];
   const file = resolveSpecFile(report, spec, cwd);
   const trace = attachments.find((attachment) => attachment.name === 'trace')?.path;
@@ -1111,7 +1122,9 @@ export const extractQaSuiteMetadata = (params: {
   readonly list: QaPlaywrightReport | null;
   readonly test: QaPlaywrightReport | null;
   readonly cwd: DirectoryPath;
+  readonly localPaths: QaLocalPaths;
 }): QaTestsReport => {
+  const { cwd, localPaths } = params;
   const listed = collectTests(params.list);
   const testReport = params.test;
   const ran = collectTests(testReport);
@@ -1120,7 +1133,9 @@ export const extractQaSuiteMetadata = (params: {
       ? []
       : ran
           .filter(({ test }) => isFailedTest(test))
-          .map(({ spec, test }) => newTestFailure(testReport, spec, test, params.cwd));
+          .map(({ spec, test }) =>
+            newTestFailure({ report: testReport, spec, test, cwd, localPaths }),
+          );
   const pending = uniqueAssumptions(
     [...listed, ...ran].flatMap(({ spec }) => extractPendingAssumptions(spec.title, spec.tags)),
   );
@@ -1132,7 +1147,7 @@ export const extractQaSuiteMetadata = (params: {
     skipped: ran.filter(({ test }) => isSkippedTest(test)).length,
     failedIds: [...new Set(failures.map((failure) => failure.testId))].toSorted(),
     pending,
-    titleWarnings: newTitleWarnings(params.list ?? params.test, params.cwd),
+    titleWarnings: newTitleWarnings(params.list ?? params.test, cwd),
     failures,
     cases: newTestCases(params),
   };
