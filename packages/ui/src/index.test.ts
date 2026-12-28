@@ -40,6 +40,7 @@ describe('@keel/ui public API', () => {
       'TextField',
       'ToastProvider',
       'apiGet',
+      'apiMutation',
       'createKeelQueryClient',
       'defineQueryKeys',
       'newFieldErrorMap',

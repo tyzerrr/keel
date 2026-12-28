@@ -1,12 +1,17 @@
-import { err, Result, ResultAsync } from 'neverthrow';
+import { IDEMPOTENCY_KEY_HEADER, type IdempotencyKey } from '@keel/runtime/idempotency';
+import { err, ok, Result, ResultAsync } from 'neverthrow';
 import { newNetworkError, parseApiResponse } from './api-error.ts';
 import type { ApiError, NetworkApiError } from './api-error.type.ts';
-import type {
-  ApiGetRequest,
-  ApiPath,
-  ApiPathParamValue,
-  ApiQueryParams,
-  ApiRequestContent,
+import {
+  API_MUTATION_REQUEST,
+  type ApiGetRequest,
+  type ApiMutationDefinition,
+  type ApiMutationRequest,
+  type ApiPath,
+  type ApiPathParamValue,
+  type ApiQueryParams,
+  type ApiRequestContent,
+  type JsonValue,
 } from './api-request.type.ts';
 
 const PATH_PARAM_PATTERN = /\{([^{}]*)\}/g;
@@ -50,12 +55,32 @@ const newQueryString = (query: ApiQueryParams): string => {
 const newRequestUrl = (content: ApiRequestContent<unknown>): Result<string, NetworkApiError> =>
   newRequestPath(content).map((path) => `${path}${newQueryString(content.query ?? {})}`);
 
-const sendApiRequest = <TData>(content: ApiRequestContent<TData>): ResultAsync<TData, ApiError> =>
-  newRequestUrl(content).asyncAndThen((url) =>
-    ResultAsync.fromPromise(
-      fetch(url, { method: content.method, credentials: 'same-origin' }),
-      newNetworkError,
-    ).andThen((response) => parseApiResponse(response, content.schema)),
+const encodeJson = Result.fromThrowable(
+  (body: JsonValue): string => JSON.stringify(body),
+  newNetworkError,
+);
+
+const newRequestBody = (
+  body: JsonValue | undefined,
+): Result<string | undefined, NetworkApiError> =>
+  body === undefined ? ok(body) : encodeJson(body);
+
+const sendApiRequest = <TData>(
+  content: ApiRequestContent<TData>,
+  headers: Readonly<Record<string, string>> = {},
+): ResultAsync<TData, ApiError> =>
+  Result.combine([newRequestUrl(content), newRequestBody(content.body)]).asyncAndThen(
+    ([url, body]) =>
+      ResultAsync.fromPromise(
+        fetch(url, {
+          method: content.method,
+          headers:
+            body === undefined ? headers : { ...headers, 'content-type': 'application/json' },
+          body,
+          credentials: 'same-origin',
+        }),
+        newNetworkError,
+      ).andThen((response) => parseApiResponse(response, content.schema)),
   );
 
 export const apiGet = <const TPath extends ApiPath, TData>({
@@ -65,3 +90,20 @@ export const apiGet = <const TPath extends ApiPath, TData>({
   schema,
 }: ApiGetRequest<TPath, TData>): ResultAsync<TData, ApiError> =>
   sendApiRequest({ method: 'GET', path, params, query, schema });
+
+export const apiMutation = <const TPath extends ApiPath, TData>({
+  method,
+  path,
+  params,
+  query,
+  body,
+  schema,
+}: ApiMutationDefinition<TPath, TData>): ApiMutationRequest<TData> => ({
+  [API_MUTATION_REQUEST]: { method, path, params, query, body, schema },
+});
+
+export const sendApiMutation = <TData>(
+  { [API_MUTATION_REQUEST]: content }: ApiMutationRequest<TData>,
+  idempotencyKey: IdempotencyKey,
+): ResultAsync<TData, ApiError> =>
+  sendApiRequest(content, { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey });
