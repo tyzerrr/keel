@@ -1,22 +1,8 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noQueryCacheCallInRenderRule } from './no-query-cache-call-in-render.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const ruleTester = newRuleTester();
 
 const PAGE = '/repo/apps/web/src/features/clients/pages/ClientsPage.tsx';
 const HOOK = '/repo/apps/web/src/features/clients/hooks/use-clients.ts';
@@ -26,6 +12,31 @@ const inRender = (method: string) =>
 
 ruleTester.run('no-query-cache-call-in-render', noQueryCacheCallInRenderRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'qc.invalidateQueries',
+      args: '{}',
+      use: (call) =>
+        `export const useReload = () => { useEffect(() => { void ${call}; }, []); return null; };`,
+      filename: HOOK,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+    }),
+    ...newBypassSnippets({
+      target: 'qc.getQueryData',
+      args: "['clients']",
+      use: (call) => `export const useCached = () => ${call};`,
+      filename: HOOK,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+    }),
+    {
+      name: 'レンダー中に bind しただけで呼び出さなければ報告しない',
+      filename: HOOK,
+      code: `export const useReload = () => { ${QC} const reload = qc.invalidateQueries.bind(qc); return reload; };`,
+    },
+    {
+      name: '型ファイル (.type.ts) は対象外',
+      filename: '/repo/apps/web/src/features/clients/hooks/use-clients.type.ts',
+      code: `export const useHarness = () => { ${QC} qc.setQueryData(['c'], 1); };`,
+    },
     {
       name: 'useEffect / useLayoutEffect / useInsertionEffect のコールバックでは呼べる',
       filename: PAGE,
@@ -98,6 +109,49 @@ ruleTester.run('no-query-cache-call-in-render', noQueryCacheCallInRenderRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'qc.invalidateQueries',
+      args: '{}',
+      use: (call) => `export const useReload = () => { void ${call}; return null; };`,
+      filename: HOOK,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+      errors: inRender('invalidateQueries'),
+    }),
+    ...newBypassCases({
+      target: '(() => { void qc.resetQueries(); })',
+      use: (x) => `export const useReload = () => { ${x}(); return null; };`,
+      filename: HOOK,
+      covers: ['wrapper'],
+      errors: inRender('resetQueries'),
+    }),
+    ...newBypassCases({
+      target: "createElement('div')",
+      use: (x) => `export default () => { void qc.resetQueries(); return ${x}; };`,
+      filename: PAGE,
+      covers: ['wrapper', 'branch'],
+      errors: inRender('resetQueries'),
+    }),
+    {
+      name: '別名で取り出した refetch や、let へ入れ直した操作、入れ子の call でも元のメソッド名で報告する',
+      filename: PAGE,
+      code: `export const ClientsPage = () => { ${QC} const { refetch: reload } = useClients(); let run = noop; run = qc.removeQueries; void reload(); run(); qc.cancelQueries.call.call(qc.cancelQueries, qc); return <div />; };`,
+      errors: [...inRender('refetch'), ...inRender('removeQueries'), ...inRender('cancelQueries')],
+    },
+    {
+      name: '.type.js は型ファイルではないため対象になる',
+      filename: '/repo/apps/web/src/features/clients/hooks/use-clients.type.js',
+      code: 'export const useReset = () => { qc.resetQueries(); };',
+      errors: inRender('resetQueries'),
+    },
     {
       name: 'コンポーネント本体で invalidateQueries を呼ぶと報告する',
       filename: PAGE,

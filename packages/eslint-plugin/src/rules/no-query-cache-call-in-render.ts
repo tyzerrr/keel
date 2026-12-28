@@ -1,11 +1,17 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName } from '../ast.ts';
+import { findEnclosingFunction, isTypeFile, readCalleeName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-
-const WEB_SOURCE_PATTERN = /(?:^|\/)apps\/web\/src\/.+\.[cm]?[jt]sx?$/;
-const EXCLUDED_FILE_PATTERN = /\.(?:test|spec|type)\.[cm]?[jt]sx?$/;
-const COMPONENT_NAME_PATTERN = /^[A-Z]/;
-const HOOK_NAME_PATTERN = /^use[A-Z0-9]/;
+import { climbWrappers, listPossibleValues, unwrapExpression } from '../expression.ts';
+import { isTestFile, isWebSourceFile } from '../file-target.ts';
+import { readInvocation } from '../invocation.ts';
+import { traceOrigins } from '../origin.ts';
+import type { ValueOrigin } from '../origin.type.ts';
+import {
+  isComponentName,
+  isComponentWrapperName,
+  isElementFactoryName,
+  isHookName,
+} from '../react-name.ts';
 
 const QUERY_CACHE_METHODS: ReadonlySet<string> = new Set([
   'invalidateQueries',
@@ -17,7 +23,6 @@ const QUERY_CACHE_METHODS: ReadonlySet<string> = new Set([
   'setQueriesData',
   'refetch',
 ]);
-const INDIRECT_CALL_METHODS: ReadonlySet<string> = new Set(['call', 'apply']);
 const SYNC_ITERATION_METHODS: ReadonlySet<string> = new Set([
   'map',
   'forEach',
@@ -35,125 +40,36 @@ const SYNC_ITERATION_METHODS: ReadonlySet<string> = new Set([
   'toSorted',
 ]);
 const SYNC_RENDER_HOOKS: ReadonlySet<string> = new Set(['useMemo', 'useState', 'useReducer']);
-const COMPONENT_WRAPPERS: ReadonlySet<string> = new Set(['memo', 'forwardRef']);
-const ELEMENT_FACTORIES: ReadonlySet<string> = new Set(['createElement', 'jsx', 'jsxs', 'jsxDEV']);
 
 const isTargetFile = (filename: string): boolean =>
-  WEB_SOURCE_PATTERN.test(filename) && !EXCLUDED_FILE_PATTERN.test(filename);
+  isWebSourceFile(filename) && !isTestFile(filename) && !isTypeFile(filename);
 
-const isFunctionNode = (node: TSESTree.Node): boolean =>
-  node.type === AST_NODE_TYPES.ArrowFunctionExpression ||
-  node.type === AST_NODE_TYPES.FunctionDeclaration ||
-  node.type === AST_NODE_TYPES.FunctionExpression;
+const readReferencedName = ({ node, path }: ValueOrigin): string | null =>
+  path.length === 0
+    ? readCalleeName(node)
+    : (path.findLast((name) => name !== 'call' && name !== 'apply') ?? null);
 
-const unwrapExpression = (node: TSESTree.Node): TSESTree.Node => {
-  if (
-    node.type === AST_NODE_TYPES.TSAsExpression ||
-    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.type === AST_NODE_TYPES.TSNonNullExpression ||
-    node.type === AST_NODE_TYPES.TSTypeAssertion ||
-    node.type === AST_NODE_TYPES.ChainExpression
-  ) {
-    return unwrapExpression(node.expression);
-  }
-  return node;
-};
-
-const climbWrappers = (node: TSESTree.Node): TSESTree.Node => {
-  const parent = node.parent;
-  if (
-    parent &&
-    (parent.type === AST_NODE_TYPES.TSAsExpression ||
-      parent.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-      parent.type === AST_NODE_TYPES.TSNonNullExpression ||
-      parent.type === AST_NODE_TYPES.TSTypeAssertion) &&
-    parent.expression === node
-  ) {
-    return climbWrappers(parent);
-  }
-  return node;
-};
-
-const readCalleeName = (callee: TSESTree.Node): string | null => {
-  const target = unwrapExpression(callee);
-  if (target.type === AST_NODE_TYPES.Identifier) {
-    return target.name;
-  }
-  if (target.type === AST_NODE_TYPES.MemberExpression) {
-    return readMemberPropertyName(target);
-  }
-  return null;
-};
-
-const readQueryCacheMethod = (callee: TSESTree.Node): string | null => {
-  const target = unwrapExpression(callee);
-  const name = readCalleeName(target);
-  if (name !== null && QUERY_CACHE_METHODS.has(name)) {
-    return name;
-  }
-  if (
-    name !== null &&
-    INDIRECT_CALL_METHODS.has(name) &&
-    target.type === AST_NODE_TYPES.MemberExpression
-  ) {
-    return readQueryCacheMethod(target.object);
-  }
-  return null;
-};
-
-const readEnclosingCall = (fn: TSESTree.Node): TSESTree.CallExpression | null => {
+const runsDuringOwnerRender = (fn: TSESTree.Node): boolean => {
   const outer = climbWrappers(fn);
-  const parent = outer.parent;
-  return parent?.type === AST_NODE_TYPES.CallExpression ? parent : null;
-};
-
-const isImmediatelyInvoked = (fn: TSESTree.Node): boolean => {
-  const outer = climbWrappers(fn);
-  const call = readEnclosingCall(fn);
-  return call !== null && call.callee === outer;
-};
-
-const isSyncIterationCallback = (fn: TSESTree.Node): boolean => {
-  const call = readEnclosingCall(fn);
-  if (call === null || call.arguments[0] !== climbWrappers(fn)) {
+  const call = outer.parent;
+  if (call?.type !== AST_NODE_TYPES.CallExpression) {
     return false;
   }
-  const callee = unwrapExpression(call.callee);
+  if (call.callee === outer) {
+    return true;
+  }
+  const calleeName = readCalleeName(call.callee) ?? '';
   return (
-    callee.type === AST_NODE_TYPES.MemberExpression &&
-    SYNC_ITERATION_METHODS.has(readMemberPropertyName(callee) ?? '')
+    SYNC_RENDER_HOOKS.has(calleeName) ||
+    (call.arguments[0] === outer &&
+      unwrapExpression(call.callee).type === AST_NODE_TYPES.MemberExpression &&
+      SYNC_ITERATION_METHODS.has(calleeName))
   );
 };
-
-const isSyncRenderHookCallback = (fn: TSESTree.Node): boolean => {
-  const call = readEnclosingCall(fn);
-  return (
-    call !== null &&
-    call.callee !== climbWrappers(fn) &&
-    SYNC_RENDER_HOOKS.has(readCalleeName(call.callee) ?? '')
-  );
-};
-
-const runsDuringOwnerRender = (fn: TSESTree.Node): boolean =>
-  isImmediatelyInvoked(fn) || isSyncIterationCallback(fn) || isSyncRenderHookCallback(fn);
 
 const findRenderOwner = (node: TSESTree.Node): TSESTree.Node | null => {
-  const parent = node.parent;
-  if (!parent) {
-    return null;
-  }
-  if (isFunctionNode(parent) && !runsDuringOwnerRender(parent)) {
-    return parent;
-  }
-  return findRenderOwner(parent);
-};
-
-const findEnclosingFunction = (node: TSESTree.Node): TSESTree.Node | null => {
-  const parent = node.parent;
-  if (!parent) {
-    return null;
-  }
-  return isFunctionNode(parent) ? parent : findEnclosingFunction(parent);
+  const owner = findEnclosingFunction(node);
+  return owner !== null && runsDuringOwnerRender(owner) ? findRenderOwner(owner) : owner;
 };
 
 const readBindingName = (node: TSESTree.Node): string | null => {
@@ -169,7 +85,7 @@ const readBindingName = (node: TSESTree.Node): string | null => {
   if (
     parent?.type === AST_NODE_TYPES.CallExpression &&
     parent.arguments[0] === outer &&
-    COMPONENT_WRAPPERS.has(readCalleeName(parent.callee) ?? '')
+    isComponentWrapperName(readCalleeName(parent.callee))
   ) {
     return readBindingName(parent);
   }
@@ -187,28 +103,18 @@ const readFunctionName = (fn: TSESTree.Node): string | null => {
   return readBindingName(fn);
 };
 
-const isElementValue = (node: TSESTree.Node | null): boolean => {
-  if (node === null) {
-    return false;
-  }
-  const target = unwrapExpression(node);
-  if (target.type === AST_NODE_TYPES.JSXElement || target.type === AST_NODE_TYPES.JSXFragment) {
-    return true;
-  }
-  if (target.type === AST_NODE_TYPES.ConditionalExpression) {
-    return isElementValue(target.consequent) || isElementValue(target.alternate);
-  }
-  if (target.type === AST_NODE_TYPES.LogicalExpression) {
-    return isElementValue(target.left) || isElementValue(target.right);
-  }
-  return (
-    target.type === AST_NODE_TYPES.CallExpression &&
-    ELEMENT_FACTORIES.has(readCalleeName(target.callee) ?? '')
+const isElementValue = (node: TSESTree.Node | null): boolean =>
+  node !== null &&
+  listPossibleValues(node).some(
+    (value) =>
+      value.type === AST_NODE_TYPES.JSXElement ||
+      value.type === AST_NODE_TYPES.JSXFragment ||
+      (value.type === AST_NODE_TYPES.CallExpression &&
+        isElementFactoryName(readCalleeName(value.callee))),
   );
-};
 
 const isComponentOrHookName = (name: string | null): boolean =>
-  name !== null && (COMPONENT_NAME_PATTERN.test(name) || HOOK_NAME_PATTERN.test(name));
+  isComponentName(name) || isHookName(name);
 
 export const noQueryCacheCallInRenderRule = createRule({
   name: 'no-query-cache-call-in-render',
@@ -225,7 +131,7 @@ export const noQueryCacheCallInRenderRule = createRule({
     },
   },
   create(context) {
-    if (!isTargetFile(normalizeFilename(context.filename))) {
+    if (!isTargetFile(context.filename)) {
       return {};
     }
 
@@ -241,11 +147,21 @@ export const noQueryCacheCallInRenderRule = createRule({
       }
     };
 
+    const readQueryCacheMethod = (call: TSESTree.CallExpression): string | undefined => {
+      const { kind, callee } = readInvocation(call);
+      return kind === 'bind'
+        ? undefined
+        : traceOrigins(callee, context.sourceCode, { mutable: true })
+            .map(readReferencedName)
+            .filter((name) => name !== null)
+            .find((name) => QUERY_CACHE_METHODS.has(name));
+    };
+
     return {
       CallExpression(node) {
-        const method = readQueryCacheMethod(node.callee);
-        const owner = method === null ? null : findRenderOwner(node);
-        if (method !== null && owner !== null) {
+        const method = readQueryCacheMethod(node);
+        const owner = method === undefined ? null : findRenderOwner(node);
+        if (method !== undefined && owner !== null) {
           renderCallOwners.set(node, { owner, method });
         }
       },
