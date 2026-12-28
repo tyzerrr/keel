@@ -1,22 +1,48 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noTransactionOutsideUsecaseRule } from './no-transaction-outside-usecase.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const REPOSITORY_FILE = '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.ts';
+
+const INTERACTOR_FILE = '/repo/apps/api/src/usecase/interactors/invoice-interactor.ts';
 
 ruleTester.run('no-transaction-outside-usecase', noTransactionOutsideUsecaseRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'db.readWriteTransaction',
+      args: 'ctx, run',
+      use: (call) => `${call};`,
+      filename: INTERACTOR_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+    }),
+    ...newBypassSnippets({
+      target: 'db.transaction',
+      args: 'ctx, run',
+      use: (call) => `${call};`,
+      filename: REPOSITORY_FILE,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+    }),
+    {
+      name: '別のキーから取り出した同名の変数や、別の関数へ再束縛した const は誤検知しない',
+      filename: REPOSITORY_FILE,
+      code: 'export const run = ({ helper: readWriteTransaction }) => readWriteTransaction(1); const readOnlyTransaction = tools.helper; export const value = readOnlyTransaction(1);',
+    },
+    {
+      name: 'トランザクションの参照を渡すだけで呼び出さないコードは対象外',
+      filename: REPOSITORY_FILE,
+      code: 'export const newContainer = (db) => ({ run: db.readWriteTransaction, read: (0, db.readOnlyTransaction) });',
+    },
     {
       name: 'usecase/interactors 配下でのトランザクション呼び出しは許可される',
       filename: '/repo/apps/api/src/usecase/interactors/invoice-interactor.ts',
@@ -59,6 +85,64 @@ ruleTester.run('no-transaction-outside-usecase', noTransactionOutsideUsecaseRule
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'db.readWriteTransaction',
+      args: 'ctx, run',
+      use: (call) => `${call};`,
+      filename: REPOSITORY_FILE,
+      covers: [
+        'wrapper',
+        'branch',
+        'await',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+      except: ['cyclicCall'],
+      errors: [{ messageId: 'transactionOutsideUsecase' }],
+    }),
+    ...newBypassCases({
+      target: 'rw',
+      args: 'ctx, run',
+      prelude: "import { readOnlyTransaction as rw } from '../di/tx.ts';",
+      use: (call) => `${call};`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+      except: ['cyclicCall'],
+      errors: [{ messageId: 'transactionOutsideUsecase' }],
+    }),
+    {
+      name: '呼び出した結果を同じ変数へ再代入しても停止し、どちらの呼び出しもエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'let run = db.readWriteTransaction; run = run(ctx, work); run(ctx, work);',
+      errors: [
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+      ],
+    },
+    {
+      name: '反復変数・catch 節・配列の分割代入で受け取ったトランザクションの呼び出しもエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'for (const { readWriteTransaction } of dbs) { readWriteTransaction(ctx, run); } for (const { readOnlyTransaction: read = fallback } of dbs) { read(ctx, run); } try { load(); } catch ({ readOnlyTransaction }) { readOnlyTransaction(ctx, run); } const [readWriteTransaction] = tools; readWriteTransaction(ctx, run);',
+      errors: [
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+      ],
+    },
+    {
+      name: '片方の分岐だけを bind した変数の呼び出しは、bind した場所と呼び出した場所の両方がエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'const run = cached ? db.readOnlyTransaction : db.readWriteTransaction.bind(db); run(ctx, work);',
+      errors: [
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+      ],
+    },
     {
       name: 'repository 層での readWriteTransaction 呼び出しはエラーになる',
       filename: '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.ts',
