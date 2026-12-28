@@ -8,6 +8,7 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "@keel/no-inconsistent-idempotency-key-in-e2e off",
       "@keel/no-repeated-empty-count-in-e2e off",
       "@keel/require-count-before-read-all-in-e2e off",
+      "@keel/require-state-check-after-idempotent-write-in-e2e off",
     ],
     "paths": [
       "packages/shared/src/x.ts",
