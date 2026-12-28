@@ -50,7 +50,11 @@ import {
   IdempotencyStatusCodeSchema,
   parseIdempotencyKey,
 } from './idempotency.ts';
-import type { IdempotencyKeyInput, IdempotencyStore } from './idempotency.type.ts';
+import type {
+  IdempotencyKeyInput,
+  IdempotencyLeaseInput,
+  IdempotencyStore,
+} from './idempotency.type.ts';
 import type { KeelEnvValue } from './keel-env.type.ts';
 import type { SeedManifest } from './qa-seed.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
@@ -184,12 +188,12 @@ const handleAcquiredIdempotency = async <TRole extends string>(
   c: Context<KeelHttpEnv<TRole>>,
   next: Next,
   store: IdempotencyStore,
-  keyInput: IdempotencyKeyInput,
+  lease: IdempotencyLeaseInput,
 ): Promise<Response | undefined> => {
   const keel = newKeelContext(c);
   const nextResult = await ResultAsync.fromPromise(next(), newInternalError);
   if (nextResult.isErr()) {
-    const response = (await store.release(keyInput)).match(
+    const response = (await store.release(lease)).match(
       () => keel.internalError(nextResult.error),
       (error) => keel.error(error),
     );
@@ -198,7 +202,7 @@ const handleAcquiredIdempotency = async <TRole extends string>(
   }
   const responseStatus = c.res.status;
   if (responseStatus < 200 || responseStatus >= 300) {
-    return (await store.release(keyInput)).match(
+    return (await store.release(lease)).match(
       () => undefined,
       (error) => {
         const response = keel.error(error);
@@ -215,9 +219,23 @@ const handleAcquiredIdempotency = async <TRole extends string>(
         validateZodSchema(IdempotencyResponseBodySchema, bodyText).mapErr(newInternalError),
       ]),
     )
-    .asyncAndThen(([status, body]) => store.complete({ ...keyInput, status, body }))
+    .asyncAndThen(([status, body]) => store.complete({ ...lease, status, body }))
     .match(
-      () => undefined,
+      (outcome) => {
+        switch (outcome.kind) {
+          case 'settled':
+            return undefined;
+          case 'leaseLost': {
+            const response = keel.error(
+              newAbortedError(
+                '同じリクエストの処理が別の再試行に引き継がれました。しばらくしてから再度お試しください',
+              ),
+            );
+            c.res = response;
+            return response;
+          }
+        }
+      },
       (error) => {
         const response = keel.error(error);
         c.res = response;
@@ -267,7 +285,10 @@ export const requireIdempotency =
           async (outcome) => {
             switch (outcome.kind) {
               case 'acquired':
-                return handleAcquiredIdempotency(c, next, store, keyInput);
+                return handleAcquiredIdempotency(c, next, store, {
+                  ...keyInput,
+                  fencingToken: outcome.fencingToken,
+                });
               case 'replay':
                 return buildReplayResponse(c, outcome.status, outcome.body);
               case 'conflict':

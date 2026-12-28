@@ -13,12 +13,15 @@ import { errAsync, okAsync, ResultAsync } from 'neverthrow';
 import { newInternalError, newUnavailableError } from './errors.ts';
 import {
   type IdempotencyAcquireOutcome,
-  type IdempotencyCompleteInput,
+  type IdempotencyFencingToken,
+  IdempotencyFencingTokenSchema,
   type IdempotencyKeyInput,
+  type IdempotencyLeaseInput,
   type IdempotencyRequestHash,
   IdempotencyRequestHashSchema,
   type IdempotencyResponseBody,
   IdempotencyResponseBodySchema,
+  type IdempotencySettleOutcome,
   type IdempotencyStatusCode,
   IdempotencyStatusCodeSchema,
   type IdempotencyStore,
@@ -97,12 +100,21 @@ export const createAsyncMutex = (): {
   };
 };
 
+const newFencingToken = (value: string): IdempotencyFencingToken =>
+  IdempotencyFencingTokenSchema.parse(value);
+
+const SETTLED: IdempotencySettleOutcome = { kind: 'settled' };
+
+const LEASE_LOST: IdempotencySettleOutcome = { kind: 'leaseLost' };
+
 export const createMemoryIdempotencyStore = (): IdempotencyStore => {
+  const sequence = new Map<'last', number>();
   const entries = new Map<
     string,
     | {
         readonly status: 'in_progress';
         readonly requestHash: IdempotencyRequestHash;
+        readonly fencingToken: IdempotencyFencingToken;
       }
     | {
         readonly status: 'completed';
@@ -111,13 +123,34 @@ export const createMemoryIdempotencyStore = (): IdempotencyStore => {
         readonly responseBody: IdempotencyResponseBody;
       }
   >();
+
+  const issueFencingToken = (): IdempotencyFencingToken => {
+    const next = (sequence.get('last') ?? 0) + 1;
+    sequence.set('last', next);
+    return newFencingToken(`${next}`);
+  };
+
+  const holdsLease = (input: IdempotencyLeaseInput): boolean => {
+    const existing = entries.get(entryKeyOf(input));
+    return (
+      existing?.status === 'in_progress' &&
+      existing.requestHash === input.requestHash &&
+      existing.fencingToken === input.fencingToken
+    );
+  };
+
   return {
     acquire: (input) => {
       const entryKey = entryKeyOf(input);
       const existing = entries.get(entryKey);
       if (existing === undefined) {
-        entries.set(entryKey, { status: 'in_progress', requestHash: input.requestHash });
-        return okAsync({ kind: 'acquired' });
+        const fencingToken = issueFencingToken();
+        entries.set(entryKey, {
+          status: 'in_progress',
+          requestHash: input.requestHash,
+          fencingToken,
+        });
+        return okAsync({ kind: 'acquired', fencingToken });
       }
       if (existing.requestHash !== input.requestHash) {
         return okAsync({ kind: 'conflict' });
@@ -131,26 +164,24 @@ export const createMemoryIdempotencyStore = (): IdempotencyStore => {
         body: existing.responseBody,
       });
     },
-    complete: (input: IdempotencyCompleteInput) => {
-      const entryKey = entryKeyOf(input);
-      const existing = entries.get(entryKey);
-      if (existing?.status === 'in_progress' && existing.requestHash === input.requestHash) {
-        entries.set(entryKey, {
-          status: 'completed',
-          requestHash: input.requestHash,
-          responseStatus: input.status,
-          responseBody: input.body,
-        });
+    complete: (input) => {
+      if (!holdsLease(input)) {
+        return okAsync(LEASE_LOST);
       }
-      return okAsync(undefined);
+      entries.set(entryKeyOf(input), {
+        status: 'completed',
+        requestHash: input.requestHash,
+        responseStatus: input.status,
+        responseBody: input.body,
+      });
+      return okAsync(SETTLED);
     },
     release: (input) => {
-      const entryKey = entryKeyOf(input);
-      const existing = entries.get(entryKey);
-      if (existing?.status === 'in_progress' && existing.requestHash === input.requestHash) {
-        entries.delete(entryKey);
+      if (!holdsLease(input)) {
+        return okAsync(LEASE_LOST);
       }
-      return okAsync(undefined);
+      entries.delete(entryKeyOf(input));
+      return okAsync(SETTLED);
     },
   };
 };
@@ -197,6 +228,26 @@ export const createPostgresIdempotencyStore = <
       isNull(table.deletedAt),
     );
 
+  const settleHeldLease = (
+    input: IdempotencyLeaseInput,
+    values: Record<string, unknown>,
+  ): ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError> =>
+    ResultAsync.fromPromise(
+      db
+        .update(baseTable)
+        .set({ ...values, version: sql`${table.version} + 1` })
+        .where(
+          and(
+            activeKeyWhere(input),
+            eq(table.requestHash, input.requestHash),
+            eq(table.status, 'in_progress'),
+            sql`${table.id}::text || ':' || ${table.version}::text = ${input.fencingToken}`,
+          ),
+        )
+        .returning({ id: table.id }),
+      mapDatabaseError,
+    ).map((updated) => (updated[0] === undefined ? LEASE_LOST : SETTLED));
+
   const attemptAcquire = (
     input: IdempotencyKeyInput,
     remainingAttempts: number,
@@ -224,11 +275,15 @@ export const createPostgresIdempotencyStore = <
           target: [table.tenantId, table.idempotencyScope, table.idempotencyKey],
           where: isNull(table.deletedAt),
         })
-        .returning({ id: table.id }),
+        .returning({ id: table.id, version: table.version }),
       mapDatabaseError,
-    ).andThen((inserted) => {
-      if (Array.isArray(inserted) && inserted[0] !== undefined) {
-        return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'acquired' });
+    ).andThen((insertedRows) => {
+      const inserted = insertedRows[0];
+      if (inserted !== undefined) {
+        return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({
+          kind: 'acquired',
+          fencingToken: newFencingToken(`${inserted.id}:${inserted.version}`),
+        });
       }
       return ResultAsync.fromPromise(
         db
@@ -262,47 +317,16 @@ export const createPostgresIdempotencyStore = <
 
   return {
     acquire: (input) => attemptAcquire(input, MAX_ACQUIRE_ATTEMPTS),
-    complete: (input) => {
-      const now = getNow();
-      return ResultAsync.fromPromise(
-        db
-          .update(baseTable)
-          .set({
-            status: 'completed',
-            responseStatus: input.status,
-            responseBody: input.body,
-            updatedAt: now,
-            version: sql`${table.version} + 1`,
-          })
-          .where(
-            and(
-              activeKeyWhere(input),
-              eq(table.requestHash, input.requestHash),
-              eq(table.status, 'in_progress'),
-            ),
-          ),
-        mapDatabaseError,
-      ).map(() => undefined);
-    },
+    complete: (input) =>
+      settleHeldLease(input, {
+        status: 'completed',
+        responseStatus: input.status,
+        responseBody: input.body,
+        updatedAt: getNow(),
+      }),
     release: (input) => {
       const now = getNow();
-      return ResultAsync.fromPromise(
-        db
-          .update(baseTable)
-          .set({
-            deletedAt: now,
-            updatedAt: now,
-            version: sql`${table.version} + 1`,
-          })
-          .where(
-            and(
-              activeKeyWhere(input),
-              eq(table.requestHash, input.requestHash),
-              eq(table.status, 'in_progress'),
-            ),
-          ),
-        mapDatabaseError,
-      ).map(() => undefined);
+      return settleHeldLease(input, { deletedAt: now, updatedAt: now });
     },
   };
 };

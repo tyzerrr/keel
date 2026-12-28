@@ -42,6 +42,7 @@ import {
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
 import { ApiErrorResponseSchema } from './http-error.type.ts';
+import type { IdempotencyStore } from './idempotency.type.ts';
 import { type KeelEnv, KeelEnvSchema, type KeelEnvValue } from './keel-env.type.ts';
 import { newIntegerQueryParamSchema } from './pagination.ts';
 import { defineSeedScenarios, qaId } from './qa-seed.ts';
@@ -1330,7 +1331,8 @@ describe('requireIdempotency', () => {
   const newIdempotentApp = (options?: {
     readonly omitStore?: boolean;
     readonly runId?: string;
-    readonly onCreate?: (name: string) => Promise<'fail' | undefined>;
+    readonly store?: IdempotencyStore;
+    readonly onCreate?: (name: string) => Promise<'fail' | 'invalid' | undefined>;
   }) => {
     const app = createKeelApp<Role>({
       authMiddleware: createQaAuthMiddleware({
@@ -1338,7 +1340,9 @@ describe('requireIdempotency', () => {
         roleSchema: RoleSchema,
         ...(options?.runId !== undefined ? { runId: options.runId } : {}),
       }),
-      ...(options?.omitStore === true ? {} : { idempotencyStore: createMemoryIdempotencyStore() }),
+      ...(options?.omitStore === true
+        ? {}
+        : { idempotencyStore: options?.store ?? createMemoryIdempotencyStore() }),
     });
     const state = { count: 0 };
     const route = createRoute({
@@ -1370,6 +1374,9 @@ describe('requireIdempotency', () => {
       const custom = await options?.onCreate?.(body.name);
       if (custom === 'fail') {
         return keel.internalError(newInternalError(new Error('boom')));
+      }
+      if (custom === 'invalid') {
+        return keel.invalidArgument(newInvalidArgumentError('業務エラー'));
       }
       state.count += 1;
       return keel.json({ id: `item-${state.count}`, name: body.name, count: state.count }, 201);
@@ -1589,6 +1596,59 @@ describe('requireIdempotency', () => {
     });
     expect(res.status).toBe(503);
     expect((await readApiError(res))._unsafeUnwrap().error.code).toBe('UNAVAILABLE');
+  });
+
+  it('処理中に処理権を失ったら、成功レスポンスではなく 409 ABORTED を返して再試行を促す', async () => {
+    const baseStore = createMemoryIdempotencyStore();
+    const { app } = newIdempotentApp({
+      store: {
+        ...baseStore,
+        complete: (input) => baseStore.release(input).andThen(() => baseStore.complete(input)),
+      },
+    });
+
+    const res = await app.request('/api/items', {
+      method: 'POST',
+      headers: {
+        ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+        'content-type': 'application/json',
+        [IDEMPOTENCY_KEY_HEADER]: 'idem-lost-complete',
+      },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+
+    expect(res.status).toBe(409);
+    expect(await readApiError(res)).toEqual(
+      apiError(
+        'ABORTED',
+        '同じリクエストの処理が別の再試行に引き継がれました。しばらくしてから再度お試しください',
+        { retryable: true },
+      ),
+    );
+  });
+
+  it('処理権を失っていても、業務エラーのレスポンスはそのまま返す', async () => {
+    const baseStore = createMemoryIdempotencyStore();
+    const { app } = newIdempotentApp({
+      store: {
+        ...baseStore,
+        release: (input) => baseStore.release(input).andThen(() => baseStore.release(input)),
+      },
+      onCreate: async () => 'invalid',
+    });
+
+    const res = await app.request('/api/items', {
+      method: 'POST',
+      headers: {
+        ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+        'content-type': 'application/json',
+        [IDEMPOTENCY_KEY_HEADER]: 'idem-lost-release',
+      },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(await readApiError(res)).toEqual(apiError('INVALID_ARGUMENT', '業務エラー'));
   });
 
   it('同一キー・同一本文で query string が異なる場合は 400 INVALID_ARGUMENT を返し再実行しない', async () => {
