@@ -1,29 +1,44 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import tsParser, { parse } from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
+import { parse } from '@typescript-eslint/parser';
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { KEEL_UI_TESTID_EXEMPT_COMPONENTS, staticTestIdRule } from './static-testid.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const FORM_FILE = '/repo/apps/web/src/features/invoice/Form.tsx';
+const INDEX_FILE = '/repo/apps/web/src/features/invoice/index.ts';
 
 ruleTester.run('static-testid', staticTestIdRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'Button',
+      prelude: "import { Button } from './local-ui.js';",
+      use: (expression) =>
+        `const Target = ${expression}; export const F = () => <Target>保存</Target>;`,
+      filename: FORM_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'ToastProvider',
+      prelude: "import { ToastProvider } from '@keel/ui';",
+      use: (expression) =>
+        `const Target = ${expression}; export const F = () => <Target>x</Target>;`,
+      filename: FORM_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'Ui.ToastProvider',
+      prelude: "import * as Ui from '@keel/ui';",
+      use: (expression) =>
+        `const Target = ${expression}; export const F = () => <Target>x</Target>;`,
+      filename: FORM_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+    }),
     {
       name: '全対象コンポーネントに静的文字列リテラルの testId を渡せば許可される',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
@@ -180,6 +195,71 @@ ruleTester.run('static-testid', staticTestIdRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'Button',
+      prelude: "import { Button } from '@keel/ui';",
+      use: (expression) =>
+        `const Target = ${expression}; export const F = () => <Target>保存</Target>;`,
+      filename: FORM_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'missingTestId', data: { name: 'Target' } }],
+    }),
+    ...newBypassCases({
+      target: 'Ui.Button',
+      prelude: "import * as Ui from '@keel/ui';",
+      use: (expression) =>
+        `const Target = ${expression}; export const F = () => <Target>保存</Target>;`,
+      filename: FORM_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'missingTestId', data: { name: 'Target' } }],
+    }),
+    ...newBypassCases({
+      target: 'Button',
+      prelude: "import { Button } from '@keel/ui';",
+      use: (expression) => `export default ${expression};`,
+      filename: INDEX_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'reexportInteractive' }],
+    }),
+    ...newBypassCases({
+      target: 'Ui.Button',
+      prelude: "import * as Ui from '@keel/ui';",
+      use: (expression) => `export const Save = ${expression};`,
+      filename: INDEX_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'reexportInteractive' }],
+    }),
+    {
+      name: 'オブジェクト経由・スプレッド経由・名前空間ネスト経由の JSX メンバー呼び出しでも testId 欠落を検知する',
+      filename: FORM_FILE,
+      code: [
+        "import { Button } from '@keel/ui';",
+        "import * as Ui from '@keel/ui';",
+        'const box = { held: Button, ui: Ui };',
+        'const copied = { ...box };',
+        'export const F = () => <><box.held>a</box.held><copied.held>b</copied.held><box.ui.Button>c</box.ui.Button></>;',
+      ].join('\n'),
+      errors: [
+        { messageId: 'missingTestId', data: { name: 'box.held' } },
+        { messageId: 'missingTestId', data: { name: 'copied.held' } },
+        { messageId: 'missingTestId', data: { name: 'box.ui.Button' } },
+      ],
+    },
+    {
+      name: 'let 再代入や require 経由の @keel/ui コンポーネントでも testId 欠落を検知する',
+      filename: FORM_FILE,
+      code: [
+        "import { Button } from '@keel/ui';",
+        "const { TextField } = require('@keel/ui');",
+        'let Save = Fallback;',
+        'Save = Button;',
+        'export const F = () => <><Save>a</Save><TextField /></>;',
+      ].join('\n'),
+      errors: [
+        { messageId: 'missingTestId', data: { name: 'Save' } },
+        { messageId: 'missingTestId', data: { name: 'TextField' } },
+      ],
+    },
     {
       name: 'testId prop が欠落している場合はエラーになる',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',

@@ -1,16 +1,47 @@
-import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { readMemberPropertyName, readStaticString } from '../ast.ts';
+import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
+import { readModuleExportName, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import {
+  isModuleReference,
+  readModuleExport,
+  readResolvedPropertyKeyName,
+  traceBindingTarget,
+  traceOrigins,
+} from '../origin.ts';
+import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
 import type { TestIdAttributeState } from './static-testid.type.ts';
+
+const KEEL_UI_MODULE = '@keel/ui';
 
 const PASCAL_CASE_NAME_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
 
 export const KEEL_UI_TESTID_EXEMPT_COMPONENTS: ReadonlySet<string> = new Set(['ToastProvider']);
 
+const TRACE_OPTIONS: TraceOptions = { mutable: true };
+
+const isKeelUiModule = (source: string): boolean => source === KEEL_UI_MODULE;
+
 const isInteractiveKeelUiComponent = (name: string): boolean =>
   PASCAL_CASE_NAME_PATTERN.test(name) && !KEEL_UI_TESTID_EXEMPT_COMPONENTS.has(name);
 
 const VALID_TEST_ID_PATTERN = /^[^\s.]+(?:\.[^\s.]+)+$/;
+
+const isInteractiveKeelUiOrigin = (origin: ValueOrigin): boolean => {
+  const moduleExport = readModuleExport(origin);
+  return (
+    moduleExport !== null &&
+    isKeelUiModule(moduleExport.source) &&
+    moduleExport.path.length === 0 &&
+    isInteractiveKeelUiComponent(moduleExport.name)
+  );
+};
+
+const isInteractiveOrNamespaceReference = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  traceOrigins(node, sourceCode, TRACE_OPTIONS).some(isInteractiveKeelUiOrigin) ||
+  isModuleReference(node, sourceCode, isKeelUiModule, [], TRACE_OPTIONS);
 
 const resolveTestIdAttribute = (
   attributes: readonly (TSESTree.JSXAttribute | TSESTree.JSXSpreadAttribute)[],
@@ -31,67 +62,102 @@ const resolveTestIdAttribute = (
     { kind: 'missing' },
   );
 
-const resolveTargetComponentName = (
+const readJsxTagChain = (
   name: TSESTree.JSXTagNameExpression,
-  importedComponents: ReadonlySet<string>,
-  namespaceImports: ReadonlySet<string>,
-): string | null => {
+): {
+  readonly root: TSESTree.JSXIdentifier;
+  readonly path: readonly string[];
+  readonly displayName: string;
+} | null => {
   if (name.type === AST_NODE_TYPES.JSXIdentifier) {
-    return importedComponents.has(name.name) ? name.name : null;
+    return { root: name, path: [], displayName: name.name };
   }
-  if (
-    name.type === AST_NODE_TYPES.JSXMemberExpression &&
-    name.object.type === AST_NODE_TYPES.JSXIdentifier &&
-    namespaceImports.has(name.object.name) &&
-    isInteractiveKeelUiComponent(name.property.name)
-  ) {
-    return `${name.object.name}.${name.property.name}`;
-  }
-  return null;
-};
-
-const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
-  name.type === AST_NODE_TYPES.Identifier ? name.name : name.value;
-
-const readBindingName = (value: TSESTree.Property['value']): string | null => {
-  if (value.type === AST_NODE_TYPES.Identifier) {
-    return value.name;
-  }
-  if (
-    value.type === AST_NODE_TYPES.AssignmentPattern &&
-    value.left.type === AST_NODE_TYPES.Identifier
-  ) {
-    return value.left.name;
-  }
-  return null;
-};
-
-const readPropertyKeyName = (property: TSESTree.Property): string | null => {
-  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
-    return property.key.name;
-  }
-  return readStaticString(property.key);
-};
-
-const readDeclaredNames = (declaration: TSESTree.NamedExportDeclarations): readonly string[] => {
-  if (declaration.type !== AST_NODE_TYPES.VariableDeclaration) {
-    return [];
-  }
-  return declaration.declarations.flatMap((declarator) => {
-    if (declarator.id.type === AST_NODE_TYPES.Identifier) {
-      return [declarator.id.name];
+  if (name.type === AST_NODE_TYPES.JSXMemberExpression) {
+    const objectChain = readJsxTagChain(name.object);
+    if (objectChain === null) {
+      return null;
     }
-    if (declarator.id.type === AST_NODE_TYPES.ObjectPattern) {
-      return declarator.id.properties.flatMap((property) => {
-        if (property.type !== AST_NODE_TYPES.Property) {
-          return [];
-        }
-        const bindingName = readBindingName(property.value);
-        return bindingName === null ? [] : [bindingName];
-      });
+    return {
+      root: objectChain.root,
+      path: [...objectChain.path, name.property.name],
+      displayName: `${objectChain.displayName}.${name.property.name}`,
+    };
+  }
+  return null;
+};
+
+const traceVariableOrigins = (
+  variable: TSESLint.Scope.Variable,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): readonly ValueOrigin[] => {
+  const definitionOrigins = variable.defs.flatMap((definition): readonly ValueOrigin[] => {
+    if (definition.type === TSESLint.Scope.DefinitionType.ImportBinding) {
+      return [{ node: definition.node, path: [] }];
+    }
+    if (
+      definition.type === TSESLint.Scope.DefinitionType.Variable ||
+      definition.type === TSESLint.Scope.DefinitionType.Parameter
+    ) {
+      return traceBindingTarget(definition.name, sourceCode, TRACE_OPTIONS);
     }
     return [];
   });
+  const writeOrigins = variable.references
+    .filter((reference) => reference.isWrite() && reference.init !== true)
+    .flatMap((reference) => traceBindingTarget(reference.identifier, sourceCode, TRACE_OPTIONS));
+  return [...definitionOrigins, ...writeOrigins];
+};
+
+const stepPropertyKey = (
+  origins: readonly ValueOrigin[],
+  key: string,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  visitedObjects: ReadonlySet<TSESTree.ObjectExpression>,
+): readonly ValueOrigin[] =>
+  origins.flatMap((origin): readonly ValueOrigin[] => {
+    if (origin.path.length === 0 && origin.node.type === AST_NODE_TYPES.ObjectExpression) {
+      if (visitedObjects.has(origin.node)) {
+        return [];
+      }
+      const nextVisited = new Set([...visitedObjects, origin.node]);
+      const collected: ValueOrigin[] = [];
+      for (const property of origin.node.properties.toReversed()) {
+        if (property.type === AST_NODE_TYPES.SpreadElement) {
+          collected.push(
+            ...stepPropertyKey(
+              traceOrigins(property.argument, sourceCode, TRACE_OPTIONS),
+              key,
+              sourceCode,
+              nextVisited,
+            ),
+          );
+        } else if (readResolvedPropertyKeyName(property, sourceCode) === key) {
+          return [...collected, ...traceOrigins(property.value, sourceCode, TRACE_OPTIONS)];
+        }
+      }
+      return collected;
+    }
+    return [{ node: origin.node, path: [...origin.path, key] }];
+  });
+
+const resolveTargetComponentName = (
+  name: TSESTree.JSXTagNameExpression,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): string | null => {
+  const chain = readJsxTagChain(name);
+  if (chain === null) {
+    return null;
+  }
+  const variable = ASTUtils.findVariable(sourceCode.getScope(chain.root), chain.root.name);
+  if (variable === null) {
+    return null;
+  }
+  const rootOrigins = traceVariableOrigins(variable, sourceCode);
+  const resolvedOrigins = chain.path.reduce<readonly ValueOrigin[]>(
+    (current, key) => stepPropertyKey(current, key, sourceCode, new Set()),
+    rootOrigins,
+  );
+  return resolvedOrigins.some(isInteractiveKeelUiOrigin) ? chain.displayName : null;
 };
 
 export const staticTestIdRule = createRule({
@@ -114,122 +180,34 @@ export const staticTestIdRule = createRule({
     },
   },
   create(context) {
-    const importedComponents = new Set<string>();
-    const namespaceImports = new Set<string>();
-    const localExports = new Map<TSESTree.Node, readonly string[]>();
-    const openingElements: TSESTree.JSXOpeningElement[] = [];
-
-    const checkOpeningElement = (node: TSESTree.JSXOpeningElement): void => {
-      const componentName = resolveTargetComponentName(
-        node.name,
-        importedComponents,
-        namespaceImports,
-      );
-      if (!componentName) {
-        return;
-      }
-      const testIdAttribute = resolveTestIdAttribute(node.attributes);
-      if (testIdAttribute.kind === 'missing') {
-        context.report({
-          node,
-          messageId: 'missingTestId',
-          data: { name: componentName },
-        });
-        return;
-      }
-      if (testIdAttribute.kind === 'overwritten') {
-        context.report({
-          node: testIdAttribute.node,
-          messageId: 'overwrittenTestId',
-          data: { name: componentName },
-        });
-        return;
-      }
-      const staticValue = readStaticString(testIdAttribute.node.value);
-      if (staticValue === null || !VALID_TEST_ID_PATTERN.test(staticValue)) {
-        context.report({
-          node: testIdAttribute.node,
-          messageId: 'dynamicTestId',
-        });
-      }
-    };
+    const { sourceCode } = context;
 
     return {
-      ImportDeclaration(node) {
-        if (node.source.value !== '@keel/ui' || node.importKind === 'type') {
-          return;
-        }
-        for (const specifier of node.specifiers) {
-          if (specifier.type === AST_NODE_TYPES.ImportSpecifier) {
-            if (
-              specifier.importKind !== 'type' &&
-              isInteractiveKeelUiComponent(readModuleExportName(specifier.imported))
-            ) {
-              importedComponents.add(specifier.local.name);
-            }
-          } else if (specifier.type === AST_NODE_TYPES.ImportNamespaceSpecifier) {
-            namespaceImports.add(specifier.local.name);
-          }
-        }
-      },
-      VariableDeclarator(node) {
-        const init = node.init;
-        if (!init) {
-          return;
-        }
-        if (
-          node.id.type === AST_NODE_TYPES.ObjectPattern &&
-          init.type === AST_NODE_TYPES.Identifier &&
-          namespaceImports.has(init.name)
-        ) {
-          for (const property of node.id.properties) {
-            if (property.type !== AST_NODE_TYPES.Property) {
-              continue;
-            }
-            const keyName = readPropertyKeyName(property);
-            const bindingName = readBindingName(property.value);
-            if (keyName !== null && bindingName !== null && isInteractiveKeelUiComponent(keyName)) {
-              importedComponents.add(bindingName);
-            }
-          }
-          return;
-        }
-        if (node.id.type !== AST_NODE_TYPES.Identifier) {
-          return;
-        }
-        if (init.type === AST_NODE_TYPES.Identifier) {
-          if (importedComponents.has(init.name)) {
-            importedComponents.add(node.id.name);
-          } else if (namespaceImports.has(init.name)) {
-            namespaceImports.add(node.id.name);
-          }
-          return;
-        }
-        if (
-          init.type === AST_NODE_TYPES.MemberExpression &&
-          init.object.type === AST_NODE_TYPES.Identifier &&
-          namespaceImports.has(init.object.name)
-        ) {
-          const propertyName = readMemberPropertyName(init);
-          if (propertyName !== null && isInteractiveKeelUiComponent(propertyName)) {
-            importedComponents.add(node.id.name);
-          }
-        }
-      },
       ExportNamedDeclaration(node) {
         if (node.exportKind === 'type') {
           return;
         }
         if (node.source === null) {
-          localExports.set(node, [
-            ...node.specifiers
-              .filter((specifier) => specifier.exportKind !== 'type')
-              .map((specifier) => readModuleExportName(specifier.local)),
-            ...(node.declaration ? readDeclaredNames(node.declaration) : []),
-          ]);
+          const exportsFromSpecifiers = node.specifiers.some(
+            (specifier) =>
+              specifier.exportKind !== 'type' &&
+              isInteractiveOrNamespaceReference(specifier.local, sourceCode),
+          );
+          const exportsFromDeclaration =
+            node.declaration?.type === AST_NODE_TYPES.VariableDeclaration &&
+            sourceCode
+              .getDeclaredVariables(node.declaration)
+              .some((variable) =>
+                variable.identifiers.some((identifier) =>
+                  isInteractiveOrNamespaceReference(identifier, sourceCode),
+                ),
+              );
+          if (exportsFromSpecifiers || exportsFromDeclaration) {
+            context.report({ node, messageId: 'reexportInteractive' });
+          }
           return;
         }
-        if (node.source.value !== '@keel/ui') {
+        if (!isKeelUiModule(node.source.value)) {
           return;
         }
         const reexportsInteractive = node.specifiers.some(
@@ -242,28 +220,45 @@ export const staticTestIdRule = createRule({
         }
       },
       ExportDefaultDeclaration(node) {
-        if (node.declaration.type === AST_NODE_TYPES.Identifier) {
-          localExports.set(node, [node.declaration.name]);
+        if (isInteractiveOrNamespaceReference(node.declaration, sourceCode)) {
+          context.report({ node, messageId: 'reexportInteractive' });
         }
-      },
-      'Program:exit'() {
-        for (const [node, localNames] of localExports) {
-          if (
-            localNames.some((name) => importedComponents.has(name) || namespaceImports.has(name))
-          ) {
-            context.report({ node, messageId: 'reexportInteractive' });
-          }
-        }
-        openingElements.forEach(checkOpeningElement);
       },
       ExportAllDeclaration(node) {
-        if (node.source.value !== '@keel/ui' || node.exportKind === 'type') {
+        if (!isKeelUiModule(node.source.value) || node.exportKind === 'type') {
           return;
         }
         context.report({ node, messageId: 'reexportInteractive' });
       },
       JSXOpeningElement(node) {
-        openingElements.push(node);
+        const componentName = resolveTargetComponentName(node.name, sourceCode);
+        if (!componentName) {
+          return;
+        }
+        const testIdAttribute = resolveTestIdAttribute(node.attributes);
+        if (testIdAttribute.kind === 'missing') {
+          context.report({
+            node,
+            messageId: 'missingTestId',
+            data: { name: componentName },
+          });
+          return;
+        }
+        if (testIdAttribute.kind === 'overwritten') {
+          context.report({
+            node: testIdAttribute.node,
+            messageId: 'overwrittenTestId',
+            data: { name: componentName },
+          });
+          return;
+        }
+        const staticValue = readStaticString(testIdAttribute.node.value);
+        if (staticValue === null || !VALID_TEST_ID_PATTERN.test(staticValue)) {
+          context.report({
+            node: testIdAttribute.node,
+            messageId: 'dynamicTestId',
+          });
+        }
       },
     };
   },
