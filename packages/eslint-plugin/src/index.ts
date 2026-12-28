@@ -31,6 +31,7 @@ import { noRawDbRule } from './rules/no-raw-db.ts';
 import { noRawFormElementsRule } from './rules/no-raw-form-elements.ts';
 import { noRealTimeWaitInTestsRule } from './rules/no-real-time-wait-in-tests.ts';
 import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
+import { noReexportGuardedApiRule } from './rules/no-reexport-guarded-api.ts';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.ts';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.ts';
 import { noTransactionOutsideUsecaseRule } from './rules/no-transaction-outside-usecase.ts';
@@ -122,6 +123,7 @@ export const rules = {
   'no-blind-async-wait-in-tests': noBlindAsyncWaitInTestsRule,
   'require-idempotency-header-in-mutating-fetch': requireIdempotencyHeaderInMutatingFetchRule,
   'require-idempotency-key-in-app-mutation': requireIdempotencyKeyInAppMutationRule,
+  'no-reexport-guarded-api': noReexportGuardedApiRule,
 };
 
 const basePlugin = {
@@ -177,6 +179,7 @@ const recommendedRules = {
   '@keel/no-parallel-queries-in-transaction': 'error',
   '@keel/require-idempotency-header-in-mutating-fetch': 'error',
   '@keel/require-idempotency-key-in-app-mutation': 'error',
+  '@keel/no-reexport-guarded-api': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
