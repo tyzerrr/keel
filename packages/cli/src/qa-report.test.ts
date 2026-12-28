@@ -1233,6 +1233,51 @@ describe('renderQaReportMarkdown のローカルパスの秘匿', () => {
     expect(markdown).toContain('fix: d.ts を直す');
   });
 
+  it('@ で始まるディレクトリの下のプロジェクトでも、メンションの無効化より先に伏せる', () => {
+    const file = '/var/ci/@org/app/keel.config.json';
+    const cases = [{ ...FAILED_CASE, testId: `${file}#id`, expectation: `${file}#expectation` }];
+    const localPaths = QaLocalPathsSchema.parse({
+      projects: ['/var/ci/@org/app'],
+      homes: ['/home/@tester'],
+    });
+    const renderReport = (report: QaRunReport): string =>
+      renderQaReportMarkdown({
+        report,
+        notes: newNotes({ preface: `${file}#preface` }),
+        target: newTarget([{ sha: SHA, subject: `fix: ${file}#subject /home/@tester/b.ts` }]),
+        localPaths,
+      });
+    const markdown = [
+      newReport({ category: 'infra_error', message: `ENOENT: ${file}#error` }),
+      newReport({
+        category: 'guard_violation',
+        message: `${file}#guard`,
+        guard: { ok: false },
+        cases,
+        failures: [newFailure({ testId: `${file}#id` })],
+        tests: {
+          titleWarnings: [
+            { file: SPEC, line: 1, title: `${file}#title`, reason: 'malformed_title' },
+          ],
+        },
+        coverage: {
+          ...COVERED,
+          unreadable: [{ caseKey: `${file}#case`, testId: null, reason: 'invalid_json' }],
+        },
+      }),
+      newReport({ coverage: { ...UNAVAILABLE, message: `ENOENT: ${file}#coverage` } }),
+    ]
+      .map(renderReport)
+      .join('\n');
+
+    expect(markdown).not.toContain('/var/ci');
+    expect(markdown).not.toContain('/home/');
+    'id expectation preface subject error guard title case coverage'.split(' ').forEach((label) => {
+      expect(markdown).toContain(`keel.config.json#${label}`);
+    });
+    expect(markdown).toContain('fix: keel.config.json#subject ~/b.ts');
+  });
+
   it.each([1, 10, 14, 20, 30])(
     '1,500 文字の切り詰め位置から %i 文字前に始まるパスも断片を残さない',
     (offset) => {
