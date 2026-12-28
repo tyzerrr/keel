@@ -32,6 +32,9 @@ import {
 import {
   extractStaticString,
   extractStringArray,
+  getDestructuredKey,
+  getDirectCall,
+  getMemberName,
   getObjectPropertyInitializer,
   unwrapExpression,
 } from './featuremap-ast.ts';
@@ -74,13 +77,7 @@ const getCalleeName = (callee: Node): string | null => {
   if (Node.isIdentifier(callee)) {
     return resolveImportedName(callee);
   }
-  if (Node.isPropertyAccessExpression(callee)) {
-    return callee.getName();
-  }
-  if (Node.isElementAccessExpression(callee)) {
-    return extractStaticString(callee.getArgumentExpression());
-  }
-  return null;
+  return getMemberName(callee);
 };
 
 const isNamedCall = (call: CallExpression, name: string): boolean =>
@@ -295,14 +292,40 @@ const extractEndpointRecord = (
   });
 };
 
-const isOpenApiPropertyAccess = (expr: Node): boolean =>
-  (Node.isPropertyAccessExpression(expr) && expr.getName() === 'openapi') ||
-  (Node.isElementAccessExpression(expr) &&
-    extractStaticString(expr.getArgumentExpression()) === 'openapi');
+const OPENAPI_METHOD = 'openapi';
+
+const isDynamicOpenApiRegistration = (node: Node): boolean => {
+  if (!Node.isElementAccessExpression(node) || getMemberName(node) !== null) {
+    return false;
+  }
+  const routeArg = getDirectCall(node)?.getArguments()[0];
+  return routeArg !== undefined && resolveCreateRouteCall(routeArg) !== undefined;
+};
+
+const isIndirectOpenApiReference = (node: Node): boolean =>
+  getDestructuredKey(node) === OPENAPI_METHOD ||
+  (getMemberName(node) === OPENAPI_METHOD && getDirectCall(node) === null) ||
+  isDynamicOpenApiRegistration(node);
+
+const newIndirectOpenApiErrors = (
+  sourceFile: SourceFile,
+  filePath: string,
+): readonly Result<never, InvalidArgumentError>[] =>
+  sourceFile
+    .getDescendants()
+    .filter(isIndirectOpenApiReference)
+    .map((node) =>
+      err(
+        newExtractionError(
+          filePath,
+          `ルートは変数への代入・分割代入・bind・call などを介さず、app.openapi(route, handler) の形で直接呼び出してください: ${node.getText()}`,
+        ),
+      ),
+    );
 
 const isOpenApiRegistration = (call: CallExpression): boolean => {
-  const expr = call.getExpression();
-  if (!isOpenApiPropertyAccess(expr)) {
+  const callee = unwrapExpression(call.getExpression());
+  if (callee === undefined || getMemberName(callee) !== OPENAPI_METHOD) {
     return false;
   }
   const args = call.getArguments();
@@ -328,10 +351,13 @@ const extractRecordsFromFile = (
 ): readonly Result<ApiEndpointRecord, InvalidArgumentError>[] => {
   const filePath = newRelativePath(scanRoot, sourceFile.getFilePath());
   const feature = (filePath.split('/')[0] ?? '').replace(SOURCE_EXTENSION_PATTERN, '');
-  return sourceFile
-    .getDescendantsOfKind(SyntaxKind.CallExpression)
-    .filter(isOpenApiRegistration)
-    .map((call) => extractEndpointRecord(call, filePath, feature));
+  return [
+    ...newIndirectOpenApiErrors(sourceFile, filePath),
+    ...sourceFile
+      .getDescendantsOfKind(SyntaxKind.CallExpression)
+      .filter(isOpenApiRegistration)
+      .map((call) => extractEndpointRecord(call, filePath, feature)),
+  ];
 };
 
 const extractEndpointsFromFile = (

@@ -1,4 +1,11 @@
-import { Node, Project, ts, type ObjectLiteralExpression } from 'ts-morph';
+import {
+  type CallExpression,
+  Node,
+  type ObjectLiteralExpression,
+  Project,
+  SyntaxKind,
+  ts,
+} from 'ts-morph';
 
 export const newTsProject = (): Project =>
   new Project({
@@ -68,4 +75,53 @@ export const getObjectPropertyInitializer = (
     .toReversed()
     .find((prop) => getPropertyKeyName(prop.getNameNode()) === name);
   return unwrapExpression(matched?.getInitializer());
+};
+
+export const getMemberName = (node: Node): string | null => {
+  if (Node.isPropertyAccessExpression(node)) {
+    return node.getName();
+  }
+  return Node.isElementAccessExpression(node)
+    ? extractStaticString(node.getArgumentExpression())
+    : null;
+};
+
+export const getDirectCall = (callee: Node): CallExpression | null => {
+  const parent = callee.getParent();
+  if (Node.isParenthesizedExpression(parent) || Node.isSatisfiesExpression(parent)) {
+    return getDirectCall(parent);
+  }
+  return Node.isCallExpression(parent) && parent.getExpression() === callee ? parent : null;
+};
+
+const getStaticKeyName = (nameNode: Node): string | null =>
+  Node.isComputedPropertyName(nameNode)
+    ? extractStaticString(nameNode.getExpression())
+    : getPropertyKeyName(nameNode);
+
+const isAssignmentTarget = (node: Node): boolean => {
+  const parent = node.getParent();
+  if (Node.isBinaryExpression(parent)) {
+    return (
+      parent.getLeft() === node && parent.getOperatorToken().getKind() === SyntaxKind.EqualsToken
+    );
+  }
+  return (
+    (Node.isPropertyAssignment(parent) ||
+      Node.isObjectLiteralExpression(parent) ||
+      Node.isArrayLiteralExpression(parent)) &&
+    isAssignmentTarget(parent)
+  );
+};
+
+export const getDestructuredKey = (node: Node): string | null => {
+  if (Node.isBindingElement(node)) {
+    return Node.isObjectBindingPattern(node.getParent())
+      ? getStaticKeyName(node.getPropertyNameNode() ?? node.getNameNode())
+      : null;
+  }
+  return (Node.isShorthandPropertyAssignment(node) || Node.isPropertyAssignment(node)) &&
+    isAssignmentTarget(node.getParent())
+    ? getStaticKeyName(node.getNameNode())
+    : null;
 };
