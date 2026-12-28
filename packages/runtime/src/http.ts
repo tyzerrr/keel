@@ -231,26 +231,23 @@ const handleAcquiredIdempotency = async <TRole extends string>(
   claim: IdempotencyLeaseInput,
 ): Promise<Response | undefined> => {
   const keel = newKeelContext(c);
+  const releaseClaim = async (): Promise<void> =>
+    (await store.release(claim)).match(
+      () => undefined,
+      (error) =>
+        reportInternalCause(c, error.kind === 'Internal' ? error : newInternalError(error)),
+    );
   const nextResult = await ResultAsync.fromPromise(next(), newInternalError);
   if (nextResult.isErr()) {
-    const internalErrorResponse = keel.internalError(nextResult.error);
-    const response = (await store.release(claim)).match(
-      () => internalErrorResponse,
-      (error) => keel.error(error),
-    );
+    const response = keel.internalError(nextResult.error);
+    await releaseClaim();
     c.res = response;
     return response;
   }
   const responseStatus = c.res.status;
   if (responseStatus < 200 || responseStatus >= 300) {
-    return (await store.release(claim)).match(
-      () => undefined,
-      (error) => {
-        const response = keel.error(error);
-        c.res = response;
-        return response;
-      },
-    );
+    await releaseClaim();
+    return undefined;
   }
   const bodyResult = await ResultAsync.fromPromise(c.res.clone().text(), newInternalError);
   return bodyResult
