@@ -37,10 +37,12 @@ const listResolvablePaths = (path: string): readonly QaLocalPath[] => {
   });
 };
 
+const omitUnreadableProjectDirectory = (): readonly QaLocalPath[] => [];
+
 const listProjectPaths = (path: string): readonly QaLocalPath[] =>
   isDirectory(path).match(
     (directory) => (directory ? listResolvablePaths(path) : []),
-    () => [],
+    omitUnreadableProjectDirectory,
   );
 
 export const readQaLocalPaths = (cwd: string): Result<QaLocalPaths, InternalError> =>
