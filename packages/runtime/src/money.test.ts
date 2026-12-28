@@ -8,6 +8,7 @@ import {
   calcTax,
   calcTotalWithTax,
   formatYen,
+  moneyFromUnitPrice,
   multiplyMoney,
   parseMoney,
   sumMoney,
@@ -88,6 +89,21 @@ describe('yenOf', () => {
       expect(yenOf(yen(value))).toBe(value);
     },
   );
+});
+
+describe('moneyFromUnitPrice', () => {
+  const unitPrice = (value: number): UnitPrice =>
+    validateZodSchema(UnitPriceSchema, value)._unsafeUnwrap();
+
+  it.each([0, 1, 99_999_999])('単価 %d 円を同じ額の金額にする', (value) => {
+    expect(moneyFromUnitPrice(unitPrice(value))).toEqual(ok(value));
+  });
+
+  it('上限の単価と数量でも、明細の金額を誤差なく計算できる', () => {
+    expect(
+      moneyFromUnitPrice(unitPrice(99_999_999)).andThen((price) => multiplyMoney(price, 99_999)),
+    ).toEqual(ok(9_999_899_900_001));
+  });
 });
 
 describe('addMoney', () => {
@@ -316,14 +332,15 @@ const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
 import {
-  addMoney, calcTax, createScopedRepo, formatYen, keelTable, multiplyMoney, parseMoney, sumMoney, yenOf,
-  type Money, type RwTxContext, type UnitPrice,
+  addMoney, calcTax, createScopedRepo, formatYen, keelTable, moneyFromUnitPrice, multiplyMoney, parseMoney, sumMoney, yenOf,
+  type LineQuantity, type Money, type RwTxContext, type UnitPrice,
 } from '@keel/runtime';
 import { integer } from 'drizzle-orm/pg-core';
 const invoicesTable = keelTable('invoices', { total: integer('total').notNull().$type<Money>() });
 declare const tx: RwTxContext<'admin'>;
 declare const m: Money;
 declare const unitPrice: UnitPrice;
+declare const quantity: LineQuantity;
 `;
 
 const VALID: Readonly<Record<string, string>> = {
@@ -333,6 +350,9 @@ const VALID: Readonly<Record<string, string>> = {
     const taxed: Money = multiplyMoney(added, 1.5).andThen((amount) => calcTax(amount))._unsafeUnwrap();
     const label: string = formatYen(taxed);`,
   yenOf_で取り出した数値を比べる: 'const over: boolean = yenOf(m) > yenOf(m);',
+  単価と数量から明細の金額を計算する: `
+    const amount: Money = moneyFromUnitPrice(unitPrice)
+      .andThen((price) => multiplyMoney(price, quantity))._unsafeUnwrap();`,
   integer_カラムへの保存と読み出し: `
     createScopedRepo(tx, invoicesTable).insert({ total: m }).map((row): Money => row.total);`,
 };
@@ -371,6 +391,18 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   ['合計に生の数値を渡す', 'sumMoney([100]);', 2322, "'number' is not assignable to type 'Money'"],
   ['yenOf に生の数値を渡す', 'yenOf(100);', 2345, "parameter of type 'Money'"],
   ['単価をそのまま金額として使う', 'addMoney(m, unitPrice);', 2345, "parameter of type 'Money'"],
+  [
+    '単価として検証していない数値を金額にする',
+    'moneyFromUnitPrice(100);',
+    2345,
+    "'number' is not assignable to parameter",
+  ],
+  [
+    '数量を単価として金額にする',
+    'moneyFromUnitPrice(quantity);',
+    2345,
+    'not assignable to type \'BRAND<"UnitPrice">\'',
+  ],
   [
     'integer カラムに生の数値を保存する',
     'createScopedRepo(tx, invoicesTable).insert({ total: 100 });',

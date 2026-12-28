@@ -7,6 +7,7 @@ import {
   TaxRateSchema,
   type Money,
   type TaxBreakdown,
+  type UnitPrice,
 } from './money.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
@@ -16,6 +17,9 @@ export const parseMoney = (value: number): Result<Money, InvalidArgumentError> =
   validateZodSchema(MoneySchema, value);
 
 export const yenOf = (money: Money): number => Number(money);
+
+export const moneyFromUnitPrice = (unitPrice: UnitPrice): Result<Money, InvalidArgumentError> =>
+  parseMoney(unitPrice);
 
 export const addMoney = (a: Money, b: Money): Result<Money, InvalidArgumentError> =>
   parseMoney(yenOf(a) + yenOf(b));

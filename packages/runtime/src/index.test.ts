@@ -134,6 +134,7 @@ describe('@keel/runtime public API', () => {
         'mapDatabaseError',
         'mapTransactionError',
         'mapWriteDatabaseError',
+        'moneyFromUnitPrice',
         'multiplyMoney',
         'newAbortedError',
         'newAlreadyExistsError',
