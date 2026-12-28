@@ -1,4 +1,5 @@
-import { CanaryTokenSchema, ErrorCodeSchema, RecordIdSchema, TenantIdSchema } from '@keel/runtime';
+import { CanaryTokenSchema, ErrorCodeSchema, TenantIdSchema } from '@keel/runtime';
+import { SeedRecordIdSchema } from '@keel/runtime/qa-protocol';
 import { z } from 'zod';
 
 export const LeakFindingKindSchema = z.enum([
@@ -28,7 +29,7 @@ export const LeakTenantProfileSchema = z
   .object({
     tenantId: TenantIdSchema,
     canary: CanaryTokenSchema,
-    entityIds: z.array(RecordIdSchema).readonly(),
+    entityIds: z.array(SeedRecordIdSchema).readonly(),
   })
   .strict()
   .readonly();
@@ -103,7 +104,7 @@ const SeedTenantEntrySchema = z
 
 const SeedEntityEntrySchema = z
   .object({
-    id: RecordIdSchema,
+    id: SeedRecordIdSchema,
   })
   .readonly();
 
