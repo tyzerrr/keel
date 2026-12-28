@@ -135,6 +135,8 @@ const WAIVER_HEADING_PATTERN = /^### 未実施:(.*)$/;
 
 const TRIAGE_VERDICT_PATTERN = /^- 判定案:(.*)$/;
 
+const SYMBOL_PATTERN = /[!-/:-?[-`{-~]/g;
+
 const PIPE_PATTERN = /\\*\|/g;
 
 const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
@@ -348,7 +350,9 @@ const joinLines = (text: string): string => text.replace(/\s*[\r\n]\s*/g, ' ');
 const escapeDelimiter = (token: string): string => (token.length % 2 === 1 ? `\\${token}` : token);
 
 const renderText = (text: string, localPaths: QaLocalPaths): QaMarkdownInline =>
-  newInline(joinLines(redactLocalPaths(text, localPaths)));
+  newInline(
+    joinLines(redactLocalPaths(text, localPaths)).trim().replace(SYMBOL_PATTERN, String.raw`\$&`),
+  );
 
 const renderQuote = (text: QaNoteText, localPaths: QaLocalPaths): readonly QaMarkdownBlock[] =>
   text.length === 0
@@ -537,10 +541,7 @@ const renderAheadNotice = (params: {
     inline`>`,
     ...ahead
       .slice(0, MAX_AHEAD_COMMITS)
-      .map(
-        ({ sha, subject }) =>
-          inline`> - ${shortenSha(sha)} ${escapeCell(renderText(subject, localPaths))}`,
-      ),
+      .map(({ sha, subject }) => inline`> - ${shortenSha(sha)} ${renderText(subject, localPaths)}`),
     ...(rest > 0 ? [inline`> - …ほか ${rest} 件`] : []),
   ];
 };
@@ -555,7 +556,7 @@ const renderRunError = (
   const { code, phase, message, logPath } = report.error;
   const log = logPath === undefined ? inline`` : inline`（ログ: ${renderCodeSpan(logPath)}）`;
   return [
-    inline`> **実行エラー** ${renderCodeSpan(code)}（フェーズ ${renderCodeSpan(phase)}）: ${renderText(message.trim(), localPaths)}${log}`,
+    inline`> **実行エラー** ${renderCodeSpan(code)}（フェーズ ${renderCodeSpan(phase)}）: ${renderText(message, localPaths)}${log}`,
   ];
 };
 
@@ -742,7 +743,7 @@ const renderUnavailableCoverage = (
 ): readonly QaMarkdownBlock[] => [
   COVERAGE_HEADING,
   inline``,
-  inline`網羅を判定できなかった（${renderText(coverage.reason, localPaths)}）: ${renderText(coverage.message.trim(), localPaths)}`,
+  inline`網羅を判定できなかった（${renderText(coverage.reason, localPaths)}）: ${renderText(coverage.message, localPaths)}`,
 ];
 
 const renderCoverage = (params: {
