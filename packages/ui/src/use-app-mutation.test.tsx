@@ -1,16 +1,19 @@
-import { IdempotencyKeySchema } from '@keel/runtime/idempotency';
+import { IDEMPOTENCY_KEY_HEADER, IdempotencyKeySchema } from '@keel/runtime/idempotency';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
 import { Profiler, type ReactNode, useEffect, useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   ApiErrorMessageSchema,
   ApiFieldPathSchema,
   HttpStatusCodeSchema,
   type ApiError,
 } from './api-error.type.ts';
+import { apiMutation } from './api-request.ts';
+import type { ApiMutationRequest } from './api-request.type.ts';
 import { ToastProvider, useToast } from './toast.tsx';
 import { useAppMutation } from './use-app-mutation.ts';
 import type { AppMutationResult } from './use-app-mutation.type.ts';
@@ -883,6 +886,134 @@ describe('useAppMutation', () => {
     });
     await waitFor(() => {
       expect(screen.getByTestId('state').textContent).toBe('success');
+    });
+  });
+});
+
+const ClientSchema = z.object({ id: z.string(), version: z.number() }).strict().readonly();
+type Client = z.infer<typeof ClientSchema>;
+
+const updateClient = ({ id, version }: Client): ApiMutationRequest<Client> =>
+  apiMutation({
+    method: 'PATCH',
+    path: '/api/clients/{id}',
+    params: { id },
+    body: { version },
+    schema: ClientSchema,
+  });
+
+const newErrorResponse = (code: string, status: number, retryable: boolean): Response =>
+  new Response(
+    JSON.stringify({
+      error: {
+        code,
+        message: '更新できませんでした',
+        fieldErrors: [{ field: 'version', message: '版が古くなっています' }],
+        retryable,
+      },
+    }),
+    { status },
+  );
+
+const newClientResponse = (version: number): Response =>
+  new Response(JSON.stringify({ id: 'c-1', version }));
+
+describe('useAppMutation の request', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('1 回の mutate で 1 リクエストを送り、失敗の再試行では同じキー、成功後は新しいキーを付ける', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(newErrorResponse('UNAVAILABLE', 503, true))
+      .mockResolvedValueOnce(newClientResponse(2))
+      .mockResolvedValueOnce(newErrorResponse('INVALID_ARGUMENT', 400, false))
+      .mockResolvedValueOnce(newClientResponse(3));
+    vi.stubGlobal('fetch', fetchMock);
+    const seq = { value: 0 };
+
+    const Harness = () => {
+      const mutation = useAppMutation({
+        request: updateClient,
+        newIdempotencyKey: () => {
+          seq.value += 1;
+          return IdempotencyKeySchema.parse(`key-${seq.value}`);
+        },
+      });
+      const { state } = mutation;
+      return (
+        <>
+          <button type="button" onClick={() => mutation.mutate({ id: 'c-1', version: 1 })}>
+            保存
+          </button>
+          <span data-testid="state">
+            {state.kind === 'error' ? state.error.kind : state.kind}
+            {state.kind === 'success' ? state.data.version : ''}
+          </span>
+          <span data-testid="version-error">{mutation.fieldErrors.get('version') ?? ''}</span>
+        </>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    const saveAndRead = async (expectedCount: number) => {
+      fireEvent.click(screen.getByRole('button', { name: '保存' }));
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(expectedCount);
+        expect(screen.getByTestId('state').textContent).not.toBe('pending');
+      });
+      return screen.getByTestId('state').textContent;
+    };
+
+    expect(await saveAndRead(1)).toBe('NetworkError');
+    expect(await saveAndRead(2)).toBe('ApiError');
+    expect(await saveAndRead(3)).toBe('success2');
+    expect(await saveAndRead(4)).toBe('ApiError');
+    expect(screen.getByTestId('version-error').textContent).toBe('版が古くなっています');
+    expect(await saveAndRead(5)).toBe('success3');
+
+    expect(
+      fetchMock.mock.calls.map(([, init]) =>
+        new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
+      ),
+    ).toEqual(['key-1', 'key-1', 'key-1', 'key-2', 'key-3']);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/clients/c-1');
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'PATCH', body: '{"version":1}' });
+  });
+
+  it('request の型から、変数と応答の型を導く', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(newClientResponse(2)));
+    const onSuccess = vi.fn();
+
+    const Harness = () => {
+      const mutation = useAppMutation({
+        request: updateClient,
+        onSuccess: (data, variables) => {
+          expectTypeOf(data).toEqualTypeOf<Client>();
+          expectTypeOf(variables).toEqualTypeOf<Client>();
+          onSuccess(data, variables);
+        },
+      });
+      expectTypeOf(mutation).toEqualTypeOf<AppMutationResult<Client, Client>>();
+      return (
+        <button type="button" onClick={() => mutation.mutate({ id: 'c-1', version: 1 })}>
+          保存
+        </button>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      expect(onSuccess.mock.calls).toEqual([
+        [
+          { id: 'c-1', version: 2 },
+          { id: 'c-1', version: 1 },
+        ],
+      ]);
     });
   });
 });

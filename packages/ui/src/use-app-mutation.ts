@@ -4,6 +4,7 @@ import { type Result, ResultAsync } from 'neverthrow';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { newFieldErrorMap } from './api-error.ts';
 import type { ApiError, ApiErrorMessage, FieldErrorMap } from './api-error.type.ts';
+import { sendApiMutation } from './api-request.ts';
 import { useToastActions } from './toast.tsx';
 import {
   type AppMutationContext,
@@ -110,10 +111,10 @@ export const useAppMutation = <TData, TVariables = void>(
     AppMutationInvocation<TVariables>,
     AppMutationContext | undefined
   >({
-    mutationFn: async (input) =>
-      options.mutationFn(input.variables, {
-        idempotencyKey: input.idempotencyKey,
-      }),
+    mutationFn: async ({ variables, idempotencyKey }) =>
+      options.request === undefined
+        ? options.mutationFn(variables, { idempotencyKey })
+        : sendApiMutation(options.request(variables), idempotencyKey),
     onMutate: () => {
       const nextRequestSeq = latestRequestSeq.current + 1;
       latestRequestSeq.current = nextRequestSeq;
