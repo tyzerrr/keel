@@ -207,6 +207,17 @@ describe('redactLocalPaths', () => {
     ).toBe('. . ~/client-a');
   });
 
+  it.each([
+    { text: 'at file://localhost/abs/project/a.ts:1', expected: 'at a.ts:1' },
+    { text: 'at file://localhost/home/tester/a.ts:1', expected: 'at ~/a.ts:1' },
+    { text: 'file://localhost/abs/project', expected: '.' },
+    { text: 'file://build-01.example/home/tester/a.ts', expected: '~/a.ts' },
+    { text: 'file:/home/tester/a.ts', expected: '~/a.ts' },
+    { text: 'file://home/tester/a.ts', expected: '~/a.ts' },
+  ])('file URL は、ホスト名やスラッシュの数によらず $text も伏せる', ({ text, expected }) => {
+    expect(redactLocalPaths(text, PATHS)).toBe(expected);
+  });
+
   it('ホーム配下のプロジェクトはホームより先にプロジェクト相対へ置換する', () => {
     const paths = newPaths({ projects: ['/home/tester/app'], homes: ['/home/tester'] });
 

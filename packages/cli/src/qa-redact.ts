@@ -9,7 +9,7 @@ import { type QaLocalPath, QaLocalPathSchema, type QaLocalPaths } from './qa-red
 const SEGMENT_CHARACTERS = String.raw`/\w.~@+%-`;
 
 const EMBEDDED_PATH_PREFIXES = [
-  'file://',
+  String.raw`file:(?://[\w.-]*)?`,
   String.raw`(?:https?://[^\s/]+)?/@fs`,
   String.raw`(?<![${SEGMENT_CHARACTERS}])(?:\./)?\.\.(?:/\.\.)*`,
 ];
