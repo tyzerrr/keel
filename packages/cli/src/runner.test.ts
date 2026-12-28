@@ -46,6 +46,7 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   }
   delete process.env.KEEL_RUNNER_SECRET_FOR_TEST;
+  delete process.env.KEEL_RUNNER_OTHER_FOR_TEST;
 });
 
 describe('parseExecParams', () => {
@@ -75,6 +76,21 @@ describe('parseExecParams', () => {
 
     expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
   });
+
+  it.each(['', 'GH_TOKEN=dummy', '1TOKEN', 'GH TOKEN'])(
+    '環境変数名として不正な passEnv "%s" は Result のエラーとして返す',
+    (name) => {
+      const result = parseExecParams({
+        name: 'echo',
+        command: 'node',
+        args: [],
+        cwd: '/tmp',
+        passEnv: [name],
+      });
+
+      expect(result._unsafeUnwrapErr().kind).toBe('InvalidArgument');
+    },
+  );
 });
 
 describe('CheckResultSchema', () => {
@@ -283,6 +299,56 @@ describe('runExec', () => {
 
     expect(result.isOk()).toBe(true);
     expect(JSON.parse(result._unsafeUnwrap().stdout)).toEqual([null, '1']);
+  });
+
+  it.each([
+    {
+      label: '指定した名前だけを渡す',
+      passEnv: ['KEEL_RUNNER_SECRET_FOR_TEST'],
+      expected: ['dummy-a'],
+    },
+    {
+      label: '親に無い名前は無視し、ある名前だけを渡す',
+      passEnv: ['KEEL_RUNNER_MISSING_FOR_TEST', 'KEEL_RUNNER_OTHER_FOR_TEST'],
+      expected: ['dummy-b'],
+    },
+    { label: '空の指定では何も渡さない', passEnv: [], expected: [] },
+    { label: '未指定では何も渡さない', passEnv: undefined, expected: [] },
+  ])('passEnv: $label', async ({ passEnv, expected }) => {
+    process.env.KEEL_RUNNER_SECRET_FOR_TEST = 'dummy-a';
+    process.env.KEEL_RUNNER_OTHER_FOR_TEST = 'dummy-b';
+
+    const result = await runExec(
+      execParams({
+        name: 'env',
+        command: process.execPath,
+        args: [
+          '-e',
+          'process.stdout.write(JSON.stringify(Object.entries(process.env).filter(([key]) => key.startsWith("KEEL_RUNNER_")).map(([, value]) => value)))',
+        ],
+        cwd: createTempDir(),
+        passEnv,
+      }),
+    );
+
+    expect(JSON.parse(result._unsafeUnwrap().stdout)).toEqual(expected);
+  });
+
+  it('passEnv を指定しても既定の環境変数はそのまま渡し、CI=1 は上書きさせない', async () => {
+    const result = await runExec(
+      execParams({
+        name: 'env',
+        command: process.execPath,
+        args: [
+          '-e',
+          'process.stdout.write(JSON.stringify([process.env.PATH, process.env.CI, process.env.FORCE_COLOR]))',
+        ],
+        cwd: createTempDir(),
+        passEnv: ['CI', 'FORCE_COLOR'],
+      }),
+    );
+
+    expect(JSON.parse(result._unsafeUnwrap().stdout)).toEqual([process.env.PATH, '1', '0']);
   });
 
   it('呼び出し側が起こせない失敗は InvalidArgument ではなく Internal として型に表す', () => {

@@ -34,6 +34,13 @@ export const TimeoutMsSchema = z.number().int().positive().brand<'TimeoutMs'>();
 
 export type TimeoutMs = z.infer<typeof TimeoutMsSchema>;
 
+export const EnvNameSchema = z
+  .string()
+  .regex(/^[A-Za-z_]\w*$/)
+  .brand<'EnvName'>();
+
+export type EnvName = z.infer<typeof EnvNameSchema>;
+
 const SuccessExitCodeSchema = z.literal(0).brand<'ExitCode'>();
 
 const FailureExitCodeSchema = z.number().int().positive().brand<'ExitCode'>();
@@ -78,6 +85,7 @@ export const ExecParamsSchema = z
     args: z.array(CommandArgSchema).readonly(),
     cwd: DirectoryPathSchema,
     timeoutMs: TimeoutMsSchema.default(300_000),
+    passEnv: z.array(EnvNameSchema).readonly().optional(),
   })
   .readonly();
 
