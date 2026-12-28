@@ -2,6 +2,7 @@ import type { InternalError, InvalidArgumentError, NotFoundError } from '@keel/r
 import { z } from 'zod';
 import {
   CheckNameSchema,
+  type DirectoryPath,
   DirectoryPathSchema,
   DurationMsSchema,
   type ExecRunner,
@@ -60,8 +61,15 @@ export const VerifyCheckResultSchema = z
 
 export type VerifyCheckResult = z.infer<typeof VerifyCheckResultSchema>;
 
-export type VerifyCheckApplicability =
-  { readonly kind: 'applicable' } | { readonly kind: 'skipped'; readonly reason: SkipReason };
+export type SkippedApplicability = {
+  readonly kind: 'skipped';
+  readonly reason: SkipReason;
+};
+
+export type VerifyCheckApplicability = { readonly kind: 'applicable' } | SkippedApplicability;
+
+export type PeerVersionsApplicability =
+  { readonly kind: 'applicable'; readonly runtimeDir: DirectoryPath } | SkippedApplicability;
 
 export const PackageJsonScriptsSchema = z
   .object({

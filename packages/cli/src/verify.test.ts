@@ -889,6 +889,66 @@ describe('runVerify peer-versions チェック', () => {
     expect(check?.stderr).toContain('pnpm install');
   });
 
+  it.each(['devDependencies', 'peerDependencies'])(
+    '%s だけで @keel/runtime を宣言し未インストールの場合も失敗する',
+    async (field) => {
+      const cwd = createVerifyReadyProject();
+      writeApiPackageJson(
+        cwd,
+        JSON.stringify({
+          scripts: { 'openapi:check': 'tsx check.ts' },
+          [field]: { '@keel/runtime': '^0.1.0' },
+        }),
+      );
+      writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+      const { exec } = newScriptedExec({
+        openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
+      });
+
+      const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+      const check = report.checks.find((c) => c.name === 'peer-versions');
+
+      expect(report.ok).toBe(false);
+      expect(check).toMatchObject({ status: 'failed', ok: false, exitCode: 2 });
+      expect(check?.stderr).toContain('pnpm install');
+    },
+  );
+
+  it('apps/api/package.json の dependencies が不正な型の場合は失敗する', async () => {
+    const cwd = createVerifyReadyProject();
+    writeApiPackageJson(
+      cwd,
+      JSON.stringify({
+        scripts: { 'openapi:check': 'tsx check.ts' },
+        dependencies: { '@keel/runtime': 1 },
+      }),
+    );
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    const { exec } = newScriptedExec({
+      openapi: { ok: true, stdout: EMPTY_OPENAPI_STDOUT, stderr: '' },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'peer-versions');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ status: 'failed', ok: false, exitCode: 2 });
+    expect(check?.stderr).toContain('apps/api/package.json の形式が不正です');
+  });
+
+  it('apps/api はあるが package.json が無い場合は peer-versions も失敗する', async () => {
+    const cwd = createVerifyReadyProject();
+    mkdirSync(join(cwd, 'apps', 'api'), { recursive: true });
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'peer-versions');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ status: 'failed', ok: false, exitCode: 2 });
+    expect(check?.stderr).toContain('apps/api/package.json が見つかりません');
+  });
+
   it('apps/api が無い場合はルートに @keel/runtime があっても skipped として記録する', async () => {
     const cwd = createVerifyReadyProject();
     writeJson(join(cwd, 'node_modules', '@keel', 'runtime', 'package.json'), {

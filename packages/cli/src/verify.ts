@@ -18,6 +18,7 @@ import {
   type CheckResult,
   CommandNameSchema,
   type DirectoryPath,
+  DirectoryPathSchema,
   type ExecRunner,
   type ProcessOutput,
   ProcessOutputSchema,
@@ -35,7 +36,9 @@ import {
   PackageNameSchema,
   type PackageScriptsError,
   type PackageVersion,
+  type PeerVersionsApplicability,
   type ScriptCommand,
+  type SkippedApplicability,
   type SkipReason,
   SkipReasonSchema,
   type VerifyCheckApplicability,
@@ -208,7 +211,7 @@ const APPLICABLE: VerifyCheckApplicability = { kind: 'applicable' };
 
 const newSkippedApplicability = (
   reason: string,
-): Result<VerifyCheckApplicability, InvalidArgumentError> =>
+): Result<SkippedApplicability, InvalidArgumentError> =>
   validateZodSchema(SkipReasonSchema, reason).map((parsed) => ({
     kind: 'skipped',
     reason: parsed,
@@ -216,8 +219,7 @@ const newSkippedApplicability = (
 
 const liftCheck = (
   check: Result<VerifyCheckResult, VerifyError>,
-): ResultAsync<readonly VerifyCheckResult[], VerifyError> =>
-  check.asyncAndThen((value) => okAsync([value]));
+): ResultAsync<VerifyCheckResult, VerifyError> => check.asyncAndThen((value) => okAsync(value));
 
 const runScriptCheck = (params: {
   readonly exec: ExecRunner;
@@ -394,7 +396,7 @@ const evaluateOpenApiApplicability = (
 const runOpenApiCheck = (
   exec: ExecRunner,
   cwd: DirectoryPath,
-): ResultAsync<readonly VerifyCheckResult[], VerifyError> =>
+): ResultAsync<VerifyCheckResult, VerifyError> =>
   evaluateOpenApiApplicability(cwd).asyncAndThen((applicability) =>
     applicability.kind === 'skipped'
       ? liftCheck(newSkippedCheck(OPENAPI_CHECK, applicability.reason))
@@ -409,9 +411,7 @@ const runOpenApiCheck = (
             API_PACKAGE_JSON,
             'openapi:check',
           ),
-        })
-          .andThen((check) => syncFeatureMapWithOpenApi(cwd, check))
-          .map((check) => [check]),
+        }).andThen((check) => syncFeatureMapWithOpenApi(cwd, check)),
   );
 
 const evaluateFeatureMapApplicability = (
@@ -428,7 +428,7 @@ const evaluateFeatureMapApplicability = (
 const runFeatureMapCheck = (
   exec: ExecRunner,
   cwd: DirectoryPath,
-): ResultAsync<readonly VerifyCheckResult[], VerifyError> =>
+): ResultAsync<VerifyCheckResult, VerifyError> =>
   evaluateFeatureMapApplicability(cwd).asyncAndThen((applicability) => {
     if (applicability.kind === 'skipped') {
       return liftCheck(newSkippedCheck(FEATURE_MAP_CHECK, applicability.reason));
@@ -448,8 +448,7 @@ const runFeatureMapCheck = (
       cwd,
     })
       .asyncAndThen(exec)
-      .andThen(parseVerifyCheckResult)
-      .map((check) => [check]);
+      .andThen(parseVerifyCheckResult);
   });
 
 const detectFlakeUsage = (cwd: DirectoryPath): Result<boolean, InternalError> => {
@@ -502,7 +501,7 @@ const newUntrackedFlakeLockCheck = (check: VerifyCheckResult): VerifyCheckResult
 const runFlakeLockGitCheck = (
   exec: ExecRunner,
   cwd: DirectoryPath,
-): ResultAsync<readonly VerifyCheckResult[], VerifyError> =>
+): ResultAsync<VerifyCheckResult, VerifyError> =>
   hasGitDirectory(resolve(cwd))
     ? parseExecParams({
         name: FLAKE_LOCK_CHECK,
@@ -512,13 +511,13 @@ const runFlakeLockGitCheck = (
       })
         .asyncAndThen(exec)
         .andThen(parseVerifyCheckResult)
-        .map((check) => [newUntrackedFlakeLockCheck(check)])
+        .map(newUntrackedFlakeLockCheck)
     : liftCheck(newPassedCheck(FLAKE_LOCK_CHECK));
 
 const runFlakeLockFileCheck = (
   exec: ExecRunner,
   cwd: DirectoryPath,
-): ResultAsync<readonly VerifyCheckResult[], VerifyError> => {
+): ResultAsync<VerifyCheckResult, VerifyError> => {
   const lockPath = join(cwd, FLAKE_LOCK_FILE);
   if (!existsSync(lockPath)) {
     return liftCheck(
@@ -545,7 +544,7 @@ const runFlakeLockFileCheck = (
 const runFlakeLockCheck = (
   exec: ExecRunner,
   cwd: DirectoryPath,
-): ResultAsync<readonly VerifyCheckResult[], VerifyError> =>
+): ResultAsync<VerifyCheckResult, VerifyError> =>
   evaluateFlakeLockApplicability(cwd).match(
     (applicability) =>
       applicability.kind === 'skipped'
@@ -571,11 +570,15 @@ const listModuleLookupPaths = Result.fromThrowable(
   (cause) => newInternalError(cause),
 );
 
-const findRuntimeDir = (cwd: DirectoryPath): string | undefined =>
-  [
+const findRuntimeDir = (
+  cwd: DirectoryPath,
+): Result<DirectoryPath | undefined, InvalidArgumentError> => {
+  const dir = [
     resolve(cwd, API_DIR, NODE_MODULES, RUNTIME_PACKAGE),
     resolve(cwd, NODE_MODULES, RUNTIME_PACKAGE),
-  ].find((dir) => existsSync(join(dir, PACKAGE_JSON)));
+  ].find((candidate) => existsSync(join(candidate, PACKAGE_JSON)));
+  return dir === undefined ? ok(undefined) : validateZodSchema(DirectoryPathSchema, dir);
+};
 
 const hasDeclaredDependency = (deps: PackageJsonDependencies, name: string): boolean =>
   Object.hasOwn(deps.dependencies ?? {}, name) ||
@@ -659,8 +662,7 @@ const newPeerVersionCheck = (
 const evaluatePeerVersionsApplicability = (
   cwd: DirectoryPath,
   appPackageJson: string,
-  runtimeDir: string | undefined,
-): Result<VerifyCheckApplicability, VerifyError> => {
+): Result<PeerVersionsApplicability, VerifyError> => {
   if (!existsSync(join(cwd, API_DIR))) {
     return newSkippedApplicability(`${API_DIR} ディレクトリが存在しないため対象外です`);
   }
@@ -670,41 +672,32 @@ const evaluatePeerVersionsApplicability = (
   return readJsonFile(appPackageJson)
     .andThen((raw) => validateZodSchema(PackageJsonDependenciesSchema, raw))
     .mapErr((error) => newInvalidArgumentError(describePeerPackageError(API_PACKAGE_JSON, error)))
-    .andThen((deps) => {
-      if (runtimeDir !== undefined) {
-        return ok(APPLICABLE);
-      }
-      return hasDeclaredDependency(deps, RUNTIME_PACKAGE)
-        ? err(
-            newInvalidArgumentError(
-              `${API_PACKAGE_JSON} は ${RUNTIME_PACKAGE} に依存していますが ${NODE_MODULES}/${RUNTIME_PACKAGE} が見つかりません。pnpm install を実行してください。`,
-            ),
-          )
-        : newSkippedApplicability(
-            `${API_PACKAGE_JSON} に ${RUNTIME_PACKAGE} 依存が定義されていないため対象外です`,
-          );
-    });
+    .andThen((deps) =>
+      findRuntimeDir(cwd).andThen((runtimeDir) => {
+        if (runtimeDir !== undefined) {
+          return ok({ kind: 'applicable', runtimeDir } satisfies PeerVersionsApplicability);
+        }
+        return hasDeclaredDependency(deps, RUNTIME_PACKAGE)
+          ? err(
+              newInvalidArgumentError(
+                `${API_PACKAGE_JSON} は ${RUNTIME_PACKAGE} に依存していますが ${NODE_MODULES}/${RUNTIME_PACKAGE} が見つかりません。pnpm install を実行してください。`,
+              ),
+            )
+          : newSkippedApplicability(
+              `${API_PACKAGE_JSON} に ${RUNTIME_PACKAGE} 依存が定義されていないため対象外です`,
+            );
+      }),
+    );
 };
 
-const runPeerVersionCheck = (
-  cwd: DirectoryPath,
-): ResultAsync<readonly VerifyCheckResult[], VerifyError> => {
+const runPeerVersionCheck = (cwd: DirectoryPath): ResultAsync<VerifyCheckResult, VerifyError> => {
   const appPackageJson = resolve(cwd, API_PACKAGE_JSON);
-  const runtimeDir = findRuntimeDir(cwd);
-  return evaluatePeerVersionsApplicability(cwd, appPackageJson, runtimeDir).match(
+  return evaluatePeerVersionsApplicability(cwd, appPackageJson).match(
     (applicability) => {
       if (applicability.kind === 'skipped') {
         return liftCheck(newSkippedCheck(PEER_VERSIONS_CHECK, applicability.reason));
       }
-      if (runtimeDir === undefined) {
-        return liftCheck(
-          newSetupFailedCheck(
-            PEER_VERSIONS_CHECK,
-            `${NODE_MODULES}/${RUNTIME_PACKAGE} が見つかりません。pnpm install を実行してください。`,
-          ),
-        );
-      }
-      return readRealPath(runtimeDir)
+      return readRealPath(applicability.runtimeDir)
         .map((realRuntimeDir) => join(realRuntimeDir, PACKAGE_JSON))
         .andThen((runtimePackageJson) =>
           readJsonFile(runtimePackageJson)
@@ -762,21 +755,14 @@ export const runVerify = (
       .andThen((priorChecks) =>
         runRootScript('test').map((testResult) => [...priorChecks, testResult]),
       )
+      .andThen((priorChecks) => runOpenApiCheck(exec, cwd).map((check) => [...priorChecks, check]))
       .andThen((priorChecks) =>
-        runOpenApiCheck(exec, cwd).map((openApiChecks) => [...priorChecks, ...openApiChecks]),
+        runFeatureMapCheck(exec, cwd).map((check) => [...priorChecks, check]),
       )
       .andThen((priorChecks) =>
-        runFeatureMapCheck(exec, cwd).map((featureMapChecks) => [
-          ...priorChecks,
-          ...featureMapChecks,
-        ]),
+        runFlakeLockCheck(exec, cwd).map((check) => [...priorChecks, check]),
       )
-      .andThen((priorChecks) =>
-        runFlakeLockCheck(exec, cwd).map((flakeLockChecks) => [...priorChecks, ...flakeLockChecks]),
-      )
-      .andThen((priorChecks) =>
-        runPeerVersionCheck(cwd).map((peerVersionChecks) => [...priorChecks, ...peerVersionChecks]),
-      )
+      .andThen((priorChecks) => runPeerVersionCheck(cwd).map((check) => [...priorChecks, check]))
       .map((checks) => checks.map(newTruncatedCheck))
       .andThen((checks) =>
         validateZodSchema(VerifyReportSchema, {
