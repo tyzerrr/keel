@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { type ReactElement, useId } from 'react';
 import type { CheckboxProps } from './checkbox.type.ts';
 import { isRenderableFieldError, resolveFieldId } from './text-field.tsx';
 
@@ -11,7 +11,7 @@ export const Checkbox = <T extends string>({
   onChange,
   onCheckedChange,
   ...rest
-}: CheckboxProps<T>) => {
+}: CheckboxProps<T>): ReactElement => {
   const generatedId = useId();
   const inputId = resolveFieldId(id, generatedId);
   const hasError = isRenderableFieldError(error);

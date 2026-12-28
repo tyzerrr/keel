@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { type ReactElement, useId } from 'react';
 import type { RadioGroupProps } from './radio-group.type.ts';
 import { isRenderableFieldError, resolveFieldId } from './text-field.tsx';
 
@@ -18,7 +18,7 @@ export const RadioGroup = <T extends string, TValue extends string = string>({
   onChange,
   onValueChange,
   ...rest
-}: RadioGroupProps<T, TValue>) => {
+}: RadioGroupProps<T, TValue>): ReactElement => {
   const generatedId = useId();
   const groupId = resolveFieldId(id, generatedId);
   const legendId = `${groupId}-legend`;

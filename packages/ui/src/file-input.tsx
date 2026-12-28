@@ -1,5 +1,5 @@
 import { err, ok, type Result } from 'neverthrow';
-import { type ChangeEvent, useId, useState } from 'react';
+import { type ChangeEvent, type ReactElement, useId, useState } from 'react';
 import {
   type FileInputProps,
   type FileInputRejection,
@@ -108,7 +108,7 @@ export const FileInput = <T extends string>({
   onChange,
   onReject,
   ...rest
-}: FileInputProps<T>) => {
+}: FileInputProps<T>): ReactElement => {
   const generatedId = useId();
   const inputId = resolveFieldId(id, generatedId);
   const [validationError, setValidationError] = useState<string | undefined>(undefined);
