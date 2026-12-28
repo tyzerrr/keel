@@ -45,7 +45,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(42);
-    expect(strictKeys.size).toBe(55);
+    expect(strictKeys.size).toBe(56);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -61,7 +61,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(97);
+    expect(severities).toHaveLength(98);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -404,6 +404,12 @@ describe('@keel/eslint-plugin', () => {
       'no-parallel-queries-in-transaction',
       '/repo/apps/api/src/usecase/interactors/client-interactor.ts',
       "import { ResultAsync } from 'neverthrow'; export const run = (container, ctx, a, b) => container.db.readOnlyTransaction(ctx, (txCtx) => ResultAsync.combine([a, b]));",
+    ],
+    [
+      'strict',
+      'require-idempotency-store-in-app',
+      '/repo/apps/api/src/app.ts',
+      "import { createKeelApp } from '@keel/runtime/http'; export const createApp = () => createKeelApp({});",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
