@@ -1,20 +1,29 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { describe, expect, it } from 'vitest';
+import { unwrapExpression } from './expression.ts';
 import { newFakeTimerTracker } from './fake-timers.ts';
 import { inspectCode } from './testing/inspect-code.ts';
 
-const readProbes = (code: string): readonly boolean[] => {
-  const sourceCode = inspectCode(code);
+const listCalls = (
+  code: string,
+  sourceCode: ReturnType<typeof inspectCode>,
+): readonly TSESTree.CallExpression[] => {
   const calls = [...code.matchAll(/\(/g)].flatMap(
     ({ index }): readonly TSESTree.CallExpression[] => {
       const node = sourceCode.getNodeByRangeIndex(index);
       return node?.type === AST_NODE_TYPES.CallExpression ? [node] : [];
     },
   );
+  return [...new Set(calls)].toSorted((a, b) => a.range[0] - b.range[0] || b.range[1] - a.range[1]);
+};
+
+const readProbes = (code: string): readonly boolean[] => {
+  const sourceCode = inspectCode(code);
+  const calls = listCalls(code, sourceCode);
   const tracker = newFakeTimerTracker(sourceCode);
   const probes = calls.filter((call) => !tracker.recordSwitch(call));
   return probes
-    .filter((call) => sourceCode.getText(call.callee) === 'probe')
+    .filter((call) => sourceCode.getText(unwrapExpression(call.callee)) === 'probe')
     .map((call) => tracker.isFakeAt(call));
 };
 
@@ -89,6 +98,16 @@ describe('newFakeTimerTracker', () => {
     ['条件次第の切り替え', "it('a', () => { (enabled ? vi.useFakeTimers : noop)(); probe(); });"],
     ['let の別名', "let v = vi; v = other; it('a', () => { v.useFakeTimers(); probe(); });"],
     ['参照だけ', "it('a', () => { run(vi.useFakeTimers); probe(); });"],
+    ['call での切り替え', "it('a', () => { vi.useFakeTimers.call(vi); probe(); });"],
+    [
+      'Reflect.apply での切り替え',
+      "it('a', () => { Reflect.apply(vi.useFakeTimers, vi, []); probe(); });",
+    ],
+    [
+      'bind した関数での切り替え',
+      "const fake = vi.useFakeTimers.bind(vi); it('a', () => { fake(); probe(); });",
+    ],
+    ['再代入のない let の別名', "let v = vi; it('a', () => { v.useFakeTimers(); probe(); });"],
   ])('%s では偽タイマーを有効とみなさない', (_name, code) => {
     expect(readProbes(code)).toEqual([false]);
   });
@@ -317,5 +336,160 @@ describe('newFakeTimerTracker', () => {
         "it('a', () => { probe(); vi.useFakeTimers(); probe(); vi.useRealTimers(); probe(); });",
       ),
     ).toEqual([false, true, false]);
+  });
+
+  it.each([
+    ['call', 'vi.useRealTimers.call(vi);'],
+    ['apply', 'vi.useRealTimers.apply(vi, []);'],
+    ['Reflect.apply', 'Reflect.apply(vi.useRealTimers, vi, []);'],
+    ['カンマ式', '(0, vi.useRealTimers)();'],
+    ['bind の即時呼び出し', 'vi.useRealTimers.bind(vi)();'],
+    ['オプショナルチェーン', 'vi?.useRealTimers?.();'],
+    ['let の別名', 'let v = vi; v.useRealTimers();'],
+    ['再代入した別名', 'let v = other; v = vi; v.useRealTimers();'],
+    ['メソッドの let の別名', 'let back = vi.useRealTimers; back();'],
+    ['分割代入', 'const { useRealTimers } = vi; useRealTimers();'],
+    ['名前を変えた let の分割代入', 'let { useRealTimers: back } = vi; back();'],
+    ['残余の分割代入', 'const { fn, ...rest } = vi; rest.useRealTimers();'],
+    ['変数に入れた bind', 'const back = vi.useRealTimers.bind(vi); back();'],
+    ['別名の call', 'let back = vi.useRealTimers; back.call(vi);'],
+    [
+      '別の bind も代入される変数',
+      'let back = vi.useRealTimers; if (enabled) { back = other.run.bind(other); } back();',
+    ],
+    ['オブジェクトのプロパティ', 'const timers = { back: vi.useRealTimers }; timers.back();'],
+    ['定数のブラケット記法', "const name = 'useRealTimers'; vi[name]();"],
+    ['条件式', '(enabled ? vi.useRealTimers : noop)();'],
+    ['論理式', '(custom ?? vi.useRealTimers)();'],
+    ['二重の型アサーション', '(vi as unknown as Timers).useRealTimers();'],
+    ['非 null アサーション', 'vi!.useRealTimers();'],
+    ['出どころの分からないオブジェクト', 'const { vi: v } = context; v.useRealTimers();'],
+  ])('%s で実タイマーに戻した後は偽タイマーを有効とみなさない', (_name, restore) => {
+    expect(
+      readProbes(`it('a', () => { vi.useFakeTimers(); probe(); ${restore} probe(); });`),
+    ).toEqual([true, false]);
+  });
+
+  it.each([
+    ['別名 import', "import { vi as v } from 'vitest';", 'v', 'v.useRealTimers();'],
+    ['別名 import の call', "import { vi as v } from 'vitest';", 'v', 'v.useRealTimers.call(v);'],
+    ['名前空間 import', "import * as t from 'vitest';", 't.vi', 't.vi.useRealTimers();'],
+    [
+      '名前空間 import の let の別名',
+      "import * as t from 'vitest';",
+      't.vi',
+      'let v = t.vi; v.useRealTimers();',
+    ],
+  ])('%s で実タイマーに戻した後は偽タイマーを有効とみなさない', (_name, header, owner, restore) => {
+    expect(
+      readProbes(
+        `${header} it('a', () => { ${owner}.useFakeTimers(); probe(); ${restore} probe(); });`,
+      ),
+    ).toEqual([true, false]);
+  });
+
+  it.each([
+    [
+      '内側の beforeEach での間接的な復帰',
+      "beforeEach(() => { vi.useFakeTimers(); }); describe('s', () => { beforeEach(() => { vi.useRealTimers.call(vi); }); it('a', () => { probe(); }); });",
+      [false],
+    ],
+    [
+      '有効化に続けた復帰',
+      "it('a', () => { vi.useFakeTimers().useRealTimers(); probe(); });",
+      [false],
+    ],
+    [
+      '復帰後の再度の有効化',
+      "it('a', () => { vi.useFakeTimers(); vi.useRealTimers.call(vi); probe(); vi.useFakeTimers(); probe(); });",
+      [false, true],
+    ],
+    [
+      '呼び出すまでの bind',
+      "it('a', () => { vi.useFakeTimers(); const back = vi.useRealTimers.bind(vi); probe(); back(); probe(); });",
+      [true, false],
+    ],
+    [
+      'afterEach での間接的な復帰',
+      "beforeEach(() => { vi.useFakeTimers(); }); afterEach(() => { vi.useRealTimers.call(vi); }); it('a', () => { probe(); });",
+      [true],
+    ],
+    [
+      '別のメソッドの間接呼び出し',
+      "it('a', () => { vi.useFakeTimers(); vi.advanceTimersByTime.call(vi, 1); probe(); });",
+      [true],
+    ],
+  ])('%s を位置どおりに判定する', (_name, code, expected) => {
+    expect(readProbes(code)).toEqual(expected);
+  });
+
+  it.each([
+    ['引数での復帰', 'vi.useFakeTimers(); probe(vi.useRealTimers());', false],
+    ['引数での間接的な復帰', 'vi.useFakeTimers(); probe(vi.useRealTimers.call(vi));', false],
+    ['呼び出し先での復帰', 'vi.useFakeTimers(); (vi.useRealTimers(), probe)();', false],
+    ['復帰の引数', 'vi.useFakeTimers(); vi.useRealTimers(probe());', true],
+    ['間接的な復帰の引数', 'vi.useFakeTimers(); vi.useRealTimers.call(vi, probe());', true],
+    ['引数での有効化', 'probe(vi.useFakeTimers());', false],
+    ['呼び出し先での有効化', '(vi.useFakeTimers(), probe)();', false],
+    ['有効化の引数', 'vi.useFakeTimers({ now: probe() });', false],
+  ])('同じ式の中の切り替え（%s）を評価順に判定する', (_name, body, expected) => {
+    expect(readProbes(`it('a', () => { ${body} });`)).toEqual([expected]);
+    expect(readProbes(`describe('s', () => { ${body} });`)).toEqual([expected]);
+  });
+
+  it('待機かもしれない呼び出し自身の切り替えは、その呼び出しの判定に使わない', () => {
+    const code = "it('a', () => { vi.useFakeTimers(); (enabled ? vi.useRealTimers : probe)(); });";
+    const sourceCode = inspectCode(code);
+    const tracker = newFakeTimerTracker(sourceCode);
+    const calls = listCalls(code, sourceCode);
+    calls.forEach((call) => {
+      tracker.recordSwitch(call);
+    });
+    const last = calls.at(-1);
+    expect(last && sourceCode.getText(last)).toBe('(enabled ? vi.useRealTimers : probe)()');
+    expect(last && tracker.isFakeAt(last)).toBe(true);
+  });
+
+  it('new の呼び出し先での復帰の後は、偽タイマーを有効とみなさない', () => {
+    const code =
+      "it('a', () => { vi.useFakeTimers(); new (vi.useRealTimers(), Promise)((resolve) => setTimeout(resolve, 100)); });";
+    const sourceCode = inspectCode(code);
+    const tracker = newFakeTimerTracker(sourceCode);
+    listCalls(code, sourceCode).forEach((call) => {
+      tracker.recordSwitch(call);
+    });
+    const node = sourceCode.getNodeByRangeIndex(code.indexOf('new '));
+    expect(node?.type).toBe(AST_NODE_TYPES.NewExpression);
+    expect(node && tracker.isFakeAt(node)).toBe(false);
+  });
+
+  it.each([
+    ['互いに代入し合う変数', 'let a = b; let b = a; a.useRealTimers(); a(); a.call(b);'],
+    ['自分自身への再代入', 'let v = vi; v = v.next; v = v; v.other(); v();'],
+    ['bind の循環', 'let run = noop; run = run.bind(vi); run = run.bind(vi); run();'],
+    ['自分を含むオブジェクト', 'let o = { ...o, back: o.back }; o.back(); o.back.call(o);'],
+    [
+      '多数の再代入',
+      `let v = vi; ${Array.from({ length: 40 }, () => 'v = v.with(v);').join(' ')} v.other();`,
+    ],
+  ])('循環した束縛（%s）でも判定が終わる', (_name, cycle) => {
+    expect(
+      readProbes(
+        `it('a', () => { ${cycle} vi.useFakeTimers(); probe(); vi.useRealTimers(); probe(); });`,
+      ),
+    ).toEqual([true, false]);
+  });
+
+  it.each([
+    ['有効化', 'vi.useFakeTimers();', true],
+    ['復帰', 'vi.useRealTimers();', true],
+    ['タイマーかもしれない呼び出し', '(enabled ? vi.useRealTimers : setTimeout)(run, 10);', false],
+    ['無関係な呼び出し', 'setTimeout(run, 10);', false],
+  ])('%s が切り替えだけの呼び出しかを返す', (_name, code, expected) => {
+    const sourceCode = inspectCode(code);
+    const tracker = newFakeTimerTracker(sourceCode);
+    expect(listCalls(code, sourceCode).map((call) => tracker.recordSwitch(call))).toEqual([
+      expected,
+    ]);
   });
 });

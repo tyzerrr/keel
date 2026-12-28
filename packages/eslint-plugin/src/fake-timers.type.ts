@@ -10,7 +10,7 @@ export type TimerFrame = {
 export type TimerSwitch = TimerFrame & {
   readonly sourceHook: TSESTree.Node | null;
   readonly certainWithin: TSESTree.Node | null;
-  readonly position: TSESTree.Range[0];
+  readonly position: TSESTree.Range[1];
   readonly isFake: boolean;
 };
 
