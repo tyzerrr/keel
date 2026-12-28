@@ -4,6 +4,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   type IdempotencyKey,
   IdempotencyKeySchema,
+  type InternalError,
   type InvalidArgumentError,
   newFailedPreconditionError,
   newInternalError,
@@ -185,6 +186,16 @@ const newErrorMessage = (message: string): ErrorMessage => ErrorMessageSchema.pa
 const formatDisqualifications = (disqualifications: readonly QaDisqualification[]): string =>
   disqualifications.map((item) => `[${item.kind}] ${item.message}`).join('\n');
 
+const HTTP_CACHE_OFF_PATTERN = /^keel-http-cache-off:/;
+
+const disableHttpCache = <TPage extends KeelPage>(
+  targetContext: KeelContext<TPage>,
+): ResultAsync<void, InternalError> =>
+  ResultAsync.fromPromise(
+    targetContext.route(HTTP_CACHE_OFF_PATTERN, (route) => route.fallback()),
+    newInternalError,
+  ).map(() => undefined);
+
 const attachContextMonitoring = <TPage extends KeelPage>(
   targetContext: KeelContext<TPage>,
   collector: ErrorCollector,
@@ -318,6 +329,15 @@ const runQaFixture = async <
   };
 
   attachContextMonitoring(args.context, collector, trackRead);
+
+  await disableHttpCache(args.context).match(
+    () => undefined,
+    (error) => {
+      collector.recordRuleViolation(
+        newRuleViolationMessage(`HTTP キャッシュを無効化できませんでした: ${String(error.cause)}`),
+      );
+    },
+  );
 
   const executeApiRequest = (
     method: QaHttpMethod,
@@ -457,7 +477,10 @@ const runQaFixture = async <
           ).andThen((childContext) => {
             childContexts.push(childContext);
             attachContextMonitoring(childContext, collector, trackRead);
-            return ResultAsync.fromPromise(childContext.addCookies(cookies), newInternalError)
+            return disableHttpCache(childContext)
+              .andThen(() =>
+                ResultAsync.fromPromise(childContext.addCookies(cookies), newInternalError),
+              )
               .andThen(() => ResultAsync.fromPromise(childContext.newPage(), newInternalError))
               .andThen((childPage) => {
                 childPages.push(childPage);

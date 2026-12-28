@@ -26,6 +26,7 @@ import type {
   PlaywrightWorkerOptions,
   Request,
   Response,
+  Route,
   TestInfo,
   TestType,
   WebError,
@@ -159,6 +160,10 @@ export type KeelContext<TPage extends KeelPage = Page> = {
     ((event: 'weberror', listener: (webError: KeelWebError) => void) => unknown) &
     ((event: 'response', listener: (response: KeelPageResponse) => void) => unknown);
   readonly addCookies: (cookies: readonly QaSessionCookie[]) => Promise<void>;
+  readonly route: (
+    url: RegExp,
+    handler: (route: Pick<Route, 'fallback'>) => Promise<void>,
+  ) => Promise<unknown>;
   readonly newPage: () => Promise<TPage>;
   readonly close: () => Promise<void>;
 };

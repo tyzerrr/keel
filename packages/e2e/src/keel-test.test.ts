@@ -15,7 +15,7 @@ import {
   parseTenantId,
   qaId,
 } from '@keel/runtime';
-import { type Expect, expect as playwrightExpect } from '@playwright/test';
+import { type Expect, expect as playwrightExpect, type Route } from '@playwright/test';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
@@ -65,10 +65,17 @@ type FakeAttachment = {
   readonly body?: string | Buffer;
 };
 
+type FakeRouteRecord = {
+  readonly url: RegExp;
+  readonly handler: (route: Pick<Route, 'fallback'>) => Promise<void>;
+};
+
 type FakeChildContextRecord = {
   readonly options?: KeelNewContextOptions;
   readonly emitter: EventEmitter;
   readonly addedCookies: Array<readonly QaSessionCookie[]>;
+  readonly routes: FakeRouteRecord[];
+  readonly callOrder: Array<'route' | 'addCookies'>;
   readonly cookieHeaders: () => Readonly<Record<string, string>>;
   readonly fixedTimes: Array<string | number | Date>;
   closed: boolean;
@@ -92,6 +99,7 @@ type FakeHarness = {
     readonly headersError?: Error;
   }) => void;
   readonly addedCookies: readonly (readonly QaSessionCookie[])[];
+  readonly primaryRoutes: readonly FakeRouteRecord[];
   readonly postCalls: readonly {
     readonly url: string;
     readonly options?: KeelRequestPostOptions;
@@ -174,6 +182,14 @@ const createFakeHarness = (options?: {
   readonly envApiUrl?: string;
   readonly envWebUrl?: string;
   readonly addCookiesImpl?: (cookies: readonly QaSessionCookie[]) => Promise<void>;
+  readonly routeImpl?: (
+    url: RegExp,
+    handler: (route: Pick<Route, 'fallback'>) => Promise<void>,
+  ) => Promise<unknown>;
+  readonly childRouteImpl?: (
+    url: RegExp,
+    handler: (route: Pick<Route, 'fallback'>) => Promise<void>,
+  ) => Promise<unknown>;
   readonly postImpl?: (url: string, opts?: KeelRequestPostOptions) => Promise<KeelApiResponse>;
   readonly fetchImpl?: (url: string, opts?: KeelRequestFetchOptions) => Promise<KeelApiResponse>;
   readonly setFixedTimeImpl?: (time: string | number | Date) => Promise<void>;
@@ -183,6 +199,7 @@ const createFakeHarness = (options?: {
 }): FakeHarness => {
   const emitter = new EventEmitter();
   const addedCookies: Array<readonly QaSessionCookie[]> = [];
+  const primaryRoutes: FakeRouteRecord[] = [];
   const primaryCookies = new Map<string, string>();
   const postCalls: Array<{ readonly url: string; readonly options?: KeelRequestPostOptions }> = [];
   const fetchCalls: Array<{ readonly url: string; readonly options?: KeelRequestFetchOptions }> =
@@ -241,6 +258,16 @@ const createFakeHarness = (options?: {
       applyCookies(primaryCookies, cookies);
       return Promise.resolve();
     },
+    route: (url, handler) => {
+      if (options?.routeImpl) {
+        return options.routeImpl(url, handler).then((result) => {
+          primaryRoutes.push({ url, handler });
+          return result;
+        });
+      }
+      primaryRoutes.push({ url, handler });
+      return Promise.resolve();
+    },
     newPage: async () => primaryPage,
     close: async () => {},
   };
@@ -256,6 +283,8 @@ const createFakeHarness = (options?: {
         options: contextOptions,
         emitter: childEmitter,
         addedCookies: [],
+        routes: [],
+        callOrder: [],
         cookieHeaders: () => formatCookieHeaders(childCookies),
         fixedTimes: [],
         closed: false,
@@ -273,8 +302,20 @@ const createFakeHarness = (options?: {
       const childContext: KeelContext<KeelPage> = {
         on: createOn(childEmitter),
         addCookies: async (cookies) => {
+          childRecord.callOrder.push('addCookies');
           childRecord.addedCookies.push(cookies);
           applyCookies(childCookies, cookies);
+        },
+        route: (url, handler) => {
+          childRecord.callOrder.push('route');
+          if (options?.childRouteImpl) {
+            return options.childRouteImpl(url, handler).then((result) => {
+              childRecord.routes.push({ url, handler });
+              return result;
+            });
+          }
+          childRecord.routes.push({ url, handler });
+          return Promise.resolve();
         },
         newPage: async () => childPage,
         close: async () => {
@@ -385,6 +426,7 @@ const createFakeHarness = (options?: {
       });
     },
     addedCookies,
+    primaryRoutes,
     postCalls,
     fetchCalls,
     primaryFixedTimes,
@@ -733,6 +775,52 @@ describe('createKeelTest 自動監視・expectResponse・添付ファイル', ()
 
     expect(harness.attachments.map((a) => a.name)).toEqual(['keel-api-observations']);
   });
+
+  it('主コンテキストにどの URL にも一致しない経路を 1 つ登録し、ハンドラは route.fallback() に流す', async () => {
+    const harness = createFakeHarness();
+
+    await expect(harness.runTest(async () => {})).resolves.toBeUndefined();
+
+    expect(harness.primaryRoutes).toHaveLength(1);
+    const registered = harness.primaryRoutes[0];
+    expect(registered).toBeDefined();
+    if (registered !== undefined) {
+      expect(registered.url.test('http://127.0.0.1:4173/')).toBe(false);
+      expect(registered.url.test('http://127.0.0.1:3101/api/invoices')).toBe(false);
+      expect(registered.url.test('https://example.com/api/clients')).toBe(false);
+      expect(registered.url.test('about:blank')).toBe(false);
+
+      const fallbackCalls: number[] = [];
+      await registered.handler({
+        fallback: async () => {
+          fallbackCalls.push(1);
+        },
+      });
+      expect(fallbackCalls).toEqual([1]);
+    }
+  });
+
+  it('主コンテキストで HTTP キャッシュ無効化の経路登録に失敗したら rule_violation で失格にする', async () => {
+    const harness = createFakeHarness({
+      routeImpl: () => rejecting(new Error('route registration failed')),
+    });
+
+    await expect(harness.runTest(async () => {})).rejects.toThrow(
+      'HTTP キャッシュを無効化できませんでした: Error: route registration failed',
+    );
+
+    expect(harness.attachments.map((a) => a.name)).toEqual([
+      'keel-api-observations',
+      'keel-disqualified',
+    ]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(disqBody).toEqual([
+      {
+        kind: 'rule_violation',
+        message: 'HTTP キャッシュを無効化できませんでした: Error: route registration failed',
+      },
+    ]);
+  });
 });
 
 describe('createKeelTest resetAndSeed と Leak Detector 自動連携', () => {
@@ -1078,6 +1166,46 @@ describe('createKeelTest qa.newSession', () => {
       }),
     ).rejects.toThrow('child tab console boom');
 
+    expect(harness.childContexts[0]?.closed).toBe(true);
+  });
+
+  it('子コンテキストでも Cookie 投入より前に HTTP キャッシュ無効化の経路を登録する', async () => {
+    const harness = createFakeHarness({
+      baseURL: 'http://127.0.0.1:4174',
+    });
+    const sessionB = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        const childRes = await qa.newSession(sessionB);
+        expect(childRes._unsafeUnwrap().session).toEqual(sessionB);
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(harness.childContexts).toHaveLength(1);
+    const childRecord = harness.childContexts[0];
+    expect(childRecord?.routes).toHaveLength(1);
+    expect(childRecord?.callOrder).toEqual(['route', 'addCookies']);
+    expect(childRecord?.routes[0]?.url.test('http://127.0.0.1:3101/api/invoices')).toBe(false);
+  });
+
+  it('子コンテキストで経路登録に失敗したら err を返し、子コンテキストを閉じる', async () => {
+    const routeFailure = new Error('child route registration failed');
+    const harness = createFakeHarness({
+      baseURL: 'http://127.0.0.1:4174',
+      childRouteImpl: () => rejecting(routeFailure),
+    });
+    const sessionB = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        const childRes = await qa.newSession(sessionB);
+        expect(childRes).toEqual(err(newInternalError(routeFailure)));
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(harness.childContexts).toHaveLength(1);
+    expect(harness.childContexts[0]?.addedCookies).toEqual([]);
     expect(harness.childContexts[0]?.closed).toBe(true);
   });
 });
