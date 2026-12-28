@@ -25,9 +25,13 @@ const NOT_URL_AUTHORITY = String.raw`(?<!:(?=//)|://\[[\da-fA-F:.]*\])`;
 
 const PATH_START = `(?:${EMBEDDED_PATH_PREFIXES.join('|')}|(?=/)${NOT_URL_AUTHORITY}(?:${PATH_BOUNDARIES.join('|')}))`;
 
-const PROJECT_END = '/';
+const PATH_END = String.raw`(?![\w@+%~-]|\.\w)`;
 
-const HOME_END = String.raw`(?![\w@+%~-]|\.\w)`;
+const AFTER_PATH_CHARACTERS = String.raw`\s\x00-\x1f'"\x60)\]},;:<>|?&\\、。，．！？：；）］｝」』】〉》…`;
+
+const PROJECT_CHILD_END = `/(?!/*(?:[${AFTER_PATH_CHARACTERS}]|$))`;
+
+const PROJECT_SELF_END = `/*${PATH_END}`;
 
 const readRealPath = Result.fromThrowable(
   (path: string): string => realpathSync(path),
@@ -76,15 +80,11 @@ const replacePaths = (params: {
   );
 };
 
-export const redactLocalPaths = (text: string, localPaths: QaLocalPaths): string =>
-  replacePaths({
-    text: replacePaths({
-      text,
-      paths: localPaths.projects,
-      end: PROJECT_END,
-      replacement: '',
-    }),
-    paths: localPaths.homes,
-    end: HOME_END,
-    replacement: '~',
-  });
+export const redactLocalPaths = (text: string, localPaths: QaLocalPaths): string => {
+  const { projects, homes } = localPaths;
+  return [
+    { paths: projects, end: PROJECT_CHILD_END, replacement: '' },
+    { paths: projects, end: PROJECT_SELF_END, replacement: '.' },
+    { paths: homes, end: PATH_END, replacement: '~' },
+  ].reduce((redacted, step) => replacePaths({ text: redacted, ...step }), text);
+};

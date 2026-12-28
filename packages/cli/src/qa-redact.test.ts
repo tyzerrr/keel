@@ -146,6 +146,52 @@ describe('redactLocalPaths', () => {
     expect(redactLocalPaths(once, PATHS)).toBe(once);
   });
 
+  it.each([
+    { text: "scandir '/abs/project'", expected: "scandir '.'" },
+    { text: 'Error in /abs/project', expected: 'Error in .' },
+    { text: 'file:///abs/project', expected: '.' },
+    { text: 'dir=/abs/project/', expected: 'dir=.' },
+    { text: 'cwd: "/abs/project/", next', expected: 'cwd: ".", next' },
+    { text: '(/abs/project/) `/abs/project/`', expected: '(.) `.`' },
+    { text: '/abs/project:/abs/project/:/usr/bin', expected: '.:.:/usr/bin' },
+    { text: '/abs/project//', expected: '.' },
+    { text: '/abs/project/\n/abs/project\n', expected: '.\n.\n' },
+    { text: String.raw`"/abs/project/\n"`, expected: String.raw`".\n"` },
+    { text: '\u001b[2m/abs/project/\u001b[22m', expected: '\u001b[2m.\u001b[22m' },
+    { text: '場所は/abs/projectです。/abs/project/。', expected: '場所は.です。.。' },
+    { text: '<file:///abs/project/>', expected: '<.>' },
+  ])('プロジェクトルートそのものを指す $text は . にする', ({ text, expected }) => {
+    const once = redactLocalPaths(text, PATHS);
+
+    expect(once).toBe(expected);
+    expect(redactLocalPaths(once, PATHS)).toBe(once);
+  });
+
+  it.each([
+    { text: '/abs/project/.keel/a.json', expected: '.keel/a.json' },
+    { text: '/abs/project/(app)/[id].tsx', expected: '(app)/[id].tsx' },
+    { text: '/abs/project/*.ts', expected: '*.ts' },
+    { text: '/abs/project/../other/a.ts', expected: '../other/a.ts' },
+    { text: '/abs/project/資料/a.ts', expected: '資料/a.ts' },
+    { text: '/abs/project//home/tester/a.ts', expected: '~/a.ts' },
+  ])(
+    'プロジェクト配下の $text は、記号や日本語で始まる名前でも相対にする',
+    ({ text, expected }) => {
+      expect(redactLocalPaths(text, PATHS)).toBe(expected);
+    },
+  );
+
+  it('ホーム配下にあるプロジェクトルートそのものは、親ディレクトリの構成を残さない', () => {
+    const paths = newPaths({ projects: ['/home/tester/client-a/app'], homes: ['/home/tester'] });
+
+    expect(
+      redactLocalPaths(
+        '/home/tester/client-a/app /home/tester/client-a/app/ /home/tester/client-a',
+        paths,
+      ),
+    ).toBe('. . ~/client-a');
+  });
+
   it('ホーム配下のプロジェクトはホームより先にプロジェクト相対へ置換する', () => {
     const paths = newPaths({ projects: ['/home/tester/app'], homes: ['/home/tester'] });
 
