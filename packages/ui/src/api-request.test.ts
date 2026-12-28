@@ -385,6 +385,8 @@ const VALID: Readonly<Record<string, string>> = {
     "apiMutation({ method: 'POST', path: '/api/clients/{id}/archive', params: { id }, schema: ClientSchema });",
   'クエリを渡す DELETE':
     "apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params: { id }, query: { version: 1 }, schema: ClientSchema });",
+  'DELETE と書いた注釈の DELETE':
+    "const request: ApiMutationRequest<Client, 'DELETE'> = apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params: { id }, schema: ClientSchema });",
   本文のない応答を宣言する更新:
     "const request: ApiMutationRequest<undefined> = apiMutation({ method: 'POST', path: '/api/clients/{id}/archive', params: { id }, schema: 'noContent' });",
   '更新の記述を useAppMutation に渡す':
@@ -537,8 +539,14 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   [
     'DELETE に本文を渡す',
     "apiMutation({ method: 'DELETE', path: '/api/clients', body: input, schema: ClientSchema });",
-    NOT_ASSIGNABLE_ARGUMENT,
-    "'body' are incompatible",
+    NOT_ASSIGNABLE,
+    'undefined',
+  ],
+  [
+    'DELETE を、DELETE と書かない注釈で隠す',
+    "const request: ApiMutationRequest<Client> = apiMutation({ method: 'DELETE', path: '/api/clients', schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    '"DELETE"',
   ],
   [
     'JSON にできない本文を渡す',

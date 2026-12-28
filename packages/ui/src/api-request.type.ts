@@ -89,17 +89,24 @@ export type JsonValue =
   | readonly JsonValue[]
   | { readonly [name: string]: JsonValue | undefined };
 
-export type ApiMutationMethodOption =
-  | { readonly method: 'POST' | 'PUT' | 'PATCH'; readonly body?: JsonValue }
-  | { readonly method: 'DELETE'; readonly body?: never };
+export type ApiMutationMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+export type ApiMutationMethodOption<TMethod extends ApiMutationMethod> = {
+  readonly method: TMethod;
+  readonly body?: 'DELETE' extends TMethod ? never : JsonValue;
+};
 
 export type ApiMutationDefinition<
   TPath extends string,
   TResponse extends ApiResponseDeclaration,
-> = ApiRequestTarget<TPath, TResponse> & ApiMutationMethodOption;
+  TMethod extends ApiMutationMethod,
+> = ApiRequestTarget<TPath, TResponse> & ApiMutationMethodOption<TMethod>;
 
-export type ApiRequestContent<TData> = {
-  readonly method: 'GET' | ApiMutationMethodOption['method'];
+export type ApiRequestContent<
+  TData,
+  TMethod extends 'GET' | ApiMutationMethod = 'GET' | ApiMutationMethod,
+> = {
+  readonly method: TMethod;
   readonly path: ApiPath;
   readonly params?: ApiPathParams;
   readonly query?: ApiQueryParams;
@@ -109,8 +116,11 @@ export type ApiRequestContent<TData> = {
 
 export const API_MUTATION_REQUEST: unique symbol = Symbol('@keel/ui/api-mutation-request');
 
-export type ApiMutationRequest<TData> = {
-  readonly [API_MUTATION_REQUEST]: ApiRequestContent<TData>;
+export type ApiMutationRequest<
+  TData,
+  TMethod extends ApiMutationMethod = Exclude<ApiMutationMethod, 'DELETE'>,
+> = {
+  readonly [API_MUTATION_REQUEST]: ApiRequestContent<TData, TMethod>;
 };
 
 export type ApiMutationContent = string;

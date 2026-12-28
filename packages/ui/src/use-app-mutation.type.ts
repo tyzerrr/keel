@@ -4,7 +4,11 @@ import type { ResultAsync } from 'neverthrow';
 import type { ReactNode } from 'react';
 import { z } from 'zod';
 import type { ApiError, FieldErrorMap } from './api-error.type.ts';
-import type { ApiMutationContent, ApiMutationRequest } from './api-request.type.ts';
+import type {
+  ApiMutationContent,
+  ApiMutationMethod,
+  ApiMutationRequest,
+} from './api-request.type.ts';
 
 export type AppMutationConcurrency = 'dropWhilePending' | 'allow';
 
@@ -39,7 +43,7 @@ export type AffectedQueries = {
 };
 
 type RequestSource<TData, TVariables> = {
-  readonly request: (variables: TVariables) => ApiMutationRequest<TData>;
+  readonly request: (variables: TVariables) => ApiMutationRequest<TData, ApiMutationMethod>;
   readonly affectedQueries: (variables: TVariables) => AffectedQueries;
   readonly mutationFn?: never;
   readonly concurrency?: never;

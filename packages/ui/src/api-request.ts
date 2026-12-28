@@ -7,6 +7,7 @@ import {
   type ApiGetRequest,
   type ApiMutationContent,
   type ApiMutationDefinition,
+  type ApiMutationMethod,
   type ApiMutationRequest,
   type ApiPath,
   type ApiPathParamValue,
@@ -127,6 +128,7 @@ export const apiGet = <
 export const apiMutation = <
   const TPath extends ApiPath,
   const TResponse extends ApiResponseDeclaration,
+  const TMethod extends ApiMutationMethod,
 >({
   method,
   path,
@@ -134,7 +136,10 @@ export const apiMutation = <
   query = {},
   body,
   schema,
-}: ApiMutationDefinition<TPath, TResponse>): ApiMutationRequest<ApiResponseData<TResponse>> => ({
+}: ApiMutationDefinition<TPath, TResponse, TMethod>): ApiMutationRequest<
+  ApiResponseData<TResponse>,
+  TMethod
+> => ({
   [API_MUTATION_REQUEST]: {
     method,
     path,
@@ -146,14 +151,14 @@ export const apiMutation = <
 });
 
 export const sendApiMutation = <TData>(
-  { [API_MUTATION_REQUEST]: content }: ApiMutationRequest<TData>,
+  { [API_MUTATION_REQUEST]: content }: ApiMutationRequest<TData, ApiMutationMethod>,
   idempotencyKey: IdempotencyKey,
 ): ResultAsync<TData, ApiError> =>
   sendApiRequest(content, { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey });
 
 export const readApiMutationContent = <TData>({
   [API_MUTATION_REQUEST]: content,
-}: ApiMutationRequest<TData>): ApiMutationContent | null =>
+}: ApiMutationRequest<TData, ApiMutationMethod>): ApiMutationContent | null =>
   Result.combine([newRequestUrl(content), newRequestBody(content.body)]).match(
     ([url, body]) => JSON.stringify([content.method, url, body]),
     () => null,
