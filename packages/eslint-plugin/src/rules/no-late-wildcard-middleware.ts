@@ -1,12 +1,13 @@
 import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { createRule } from '../create-rule.ts';
-import { climbWrappers, unwrapExpression } from '../expression.ts';
+import { climbWrappers, listPossibleValues, unwrapExpression } from '../expression.ts';
 import { isApiProductionFile } from '../file-target.ts';
 import type { Invocation } from '../invocation.type.ts';
 import {
   isMethodReference,
   listPossibleInvocations,
   readModuleExport,
+  readResolvedMemberName,
   readStaticStringValue,
   traceOrigins,
 } from '../origin.ts';
@@ -18,6 +19,27 @@ const USE_METHOD = 'use';
 const USE_METHODS: ReadonlySet<string> = new Set([USE_METHOD]);
 const OPENAPI_METHOD = 'openapi';
 const ROUTE_REGISTRATION_METHODS: ReadonlySet<string> = new Set([OPENAPI_METHOD, ROUTE_METHOD]);
+const CHAINING_METHODS: ReadonlySet<string> = new Set([
+  USE_METHOD,
+  OPENAPI_METHOD,
+  ROUTE_METHOD,
+  'basePath',
+  'doc',
+  'doc31',
+  'mount',
+  'notFound',
+  'onError',
+]);
+const HANDLER_METHODS: ReadonlySet<string> = new Set([
+  'all',
+  'delete',
+  'get',
+  'on',
+  'options',
+  'patch',
+  'post',
+  'put',
+]);
 const UNKNOWN_RECEIVER = '<unknown>';
 const EMPTY_STATE: ReadonlySet<string> = new Set();
 
@@ -80,38 +102,60 @@ const isWildcardUseCall = (
   return unwrapExpression(firstArg).type !== AST_NODE_TYPES.TemplateLiteral;
 };
 
-const readReceiverRoot = (node: TSESTree.Node | null | undefined): string | null => {
+const isChainingCall = (
+  call: TSESTree.CallExpression,
+  callee: TSESTree.MemberExpression,
+  sourceCode: TSESLint.SourceCode,
+): boolean => {
+  const method = readResolvedMemberName(callee, sourceCode);
+  return (
+    method !== null &&
+    (CHAINING_METHODS.has(method) || (HANDLER_METHODS.has(method) && call.arguments.length >= 2))
+  );
+};
+
+const readReceiverRoot = (
+  node: TSESTree.Node | null | undefined,
+  sourceCode: TSESLint.SourceCode,
+): string | null => {
   const target = unwrapExpression(node);
   if (target?.type === AST_NODE_TYPES.Identifier) {
     return target.name;
   }
   if (target?.type === AST_NODE_TYPES.MemberExpression) {
-    return readReceiverRoot(target.object);
+    return readReceiverRoot(target.object, sourceCode);
   }
   if (target?.type === AST_NODE_TYPES.CallExpression) {
     const callee = unwrapExpression(target.callee);
-    return callee?.type === AST_NODE_TYPES.MemberExpression
-      ? readReceiverRoot(callee.object)
+    return callee.type === AST_NODE_TYPES.MemberExpression &&
+      isChainingCall(target, callee, sourceCode)
+      ? readReceiverRoot(callee.object, sourceCode)
       : null;
   }
   return null;
 };
 
+const readValueReceivers = (
+  value: TSESTree.Node,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] =>
+  [value, ...traceOrigins(value, sourceCode, { mutable: true }).map(({ node }) => node)]
+    .map((node) => readReceiverRoot(node, sourceCode))
+    .filter((receiver) => receiver !== null)
+    .filter((receiver) => receiver !== 'undefined');
+
 const readArgumentReceivers = (
   node: TSESTree.Node | null | undefined,
   sourceCode: TSESLint.SourceCode,
-): readonly string[] =>
-  node === null || node === undefined
-    ? []
-    : [
-        node,
-        ...traceOrigins(node, sourceCode, { mutable: true })
-          .map((origin) => origin.node)
-          .filter(({ type }) => type !== AST_NODE_TYPES.CallExpression),
-      ]
-        .map(readReceiverRoot)
-        .filter((receiver) => receiver !== null)
-        .filter((receiver) => receiver !== 'undefined');
+): readonly string[] => {
+  if (node === null || node === undefined) {
+    return [];
+  }
+  const receivers = listPossibleValues(node, { awaited: true }).map((value) =>
+    readValueReceivers(value, sourceCode),
+  );
+  return receivers.some((names) => names.length === 0) ? [] : receivers.flat();
+};
 
 const readMethodReceivers = (
   { kind, callee, thisArgument }: Invocation,
@@ -121,7 +165,7 @@ const readMethodReceivers = (
   kind === 'direct'
     ? traceOrigins(callee, sourceCode, { mutable: true })
         .filter(({ path }) => methodNames.has(path.at(-1) ?? ''))
-        .map(({ node }) => readReceiverRoot(node))
+        .map(({ node }) => readReceiverRoot(node, sourceCode))
         .filter((receiver) => receiver !== null)
     : readArgumentReceivers(thisArgument, sourceCode);
 
@@ -264,7 +308,7 @@ export const noLateWildcardMiddlewareRule = createRule<[], 'lateWildcardMiddlewa
         const afterLeft = inspectExpression(node.left, state);
         const afterRight = inspectExpression(node.right, afterLeft);
         if (node.left.type === AST_NODE_TYPES.Identifier) {
-          const rightRoot = readReceiverRoot(node.right);
+          const rightRoot = readReceiverRoot(node.right, context.sourceCode);
           if (rightRoot !== null && afterRight.has(rightRoot)) {
             return new Set([...afterRight, node.left.name]);
           }
@@ -318,7 +362,7 @@ export const noLateWildcardMiddlewareRule = createRule<[], 'lateWildcardMiddlewa
       for (const declarator of declaration.declarations) {
         nextState = inspectExpression(declarator.init, nextState);
         if (declarator.id.type === AST_NODE_TYPES.Identifier) {
-          const initRoot = readReceiverRoot(declarator.init);
+          const initRoot = readReceiverRoot(declarator.init, context.sourceCode);
           if (initRoot !== null && nextState.has(initRoot)) {
             nextState = new Set([...nextState, declarator.id.name]);
           }

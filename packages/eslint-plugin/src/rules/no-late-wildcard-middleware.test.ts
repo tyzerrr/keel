@@ -48,6 +48,23 @@ ruleTester.run('no-late-wildcard-middleware', noLateWildcardMiddlewareRule, {
       filename: apiAppFile,
       code: "const api = hono.createApp(); registerInvoiceRoutes(api); const app = hono.createApp(); app.use('*', authMiddleware); app.route('/api', api);",
     },
+    ...['api.openapi(healthRoute, healthHandler);', "api.route('/sub', subRouter);"].map(
+      (registration) => ({
+        name: `同じファクトリから作った別インスタンスは、${registration} の後でもルート登録済みとみなさない`,
+        filename: apiAppFile,
+        code: `const api = hono.createApp(); ${registration} const app = hono.createApp(); app.use('*', authMiddleware); app.route('/api', api);`,
+      }),
+    ),
+    {
+      name: 'ルート未登録のインスタンスに app.get(path, handler) からつないだ use は許可される',
+      filename: apiAppFile,
+      code: "const api = createHono(); registerInvoiceRoutes(api); const app = createHono(); app.get('/health', healthHandler).use('*', authMiddleware);",
+    },
+    {
+      name: 'this の候補がどれもルート未登録のインスタンスなら、分岐していても許可される',
+      filename: apiAppFile,
+      code: "const api = createHono(); registerInvoiceRoutes(api); const app = createHono(); const sub = createHono(); api.use.call(enabled ? app : sub, '*', authMiddleware);",
+    },
     {
       name: 'パス省略の app.use(mw) もルート登録より前なら許可される',
       filename: apiAppFile,
@@ -152,6 +169,13 @@ ruleTester.run('no-late-wildcard-middleware', noLateWildcardMiddlewareRule, {
       "Reflect.apply(OpenAPIHono.prototype.use, app, ['*', authMiddleware]);",
       "sub.use.call(app, '*', authMiddleware);",
       "sub.use.call(readApp(), '*', authMiddleware);",
+      "sub.use.call(container.readApp(), '*', authMiddleware);",
+      "sub.use.call(enabled ? sub : readApp(), '*', authMiddleware);",
+      "sub.use.call(readApp() ?? sub, '*', authMiddleware);",
+      "sub.use.call(app.onError(handleError), '*', authMiddleware);",
+      "sub.use.call(container.get('app'), '*', authMiddleware);",
+      "const configured = app.get('/health', healthHandler); configured.use('*', authMiddleware);",
+      "const configured = app.onError(handleError); configured.use('*', authMiddleware);",
       'sub.use.call(...callArguments);',
     ].map((late) => ({
       name: `this でルート登録済みのインスタンス（または不明な値）を渡す ${late} はエラーになる`,
@@ -165,6 +189,8 @@ ruleTester.run('no-late-wildcard-middleware', noLateWildcardMiddlewareRule, {
       "const register = app.route.bind(app, '/api/invoices', invoiceRouter); register();",
       'const alias = app; registerInvoiceRoutes(alias);',
       'const box = { app }; registerInvoiceRoutes(box.app);',
+      'registerInvoiceRoutes(container.readApp());',
+      'registerInvoiceRoutes(enabled ? sub : readApp());',
       'const register = registerInvoiceRoutes.bind(undefined, app); register();',
       'let register = fallback; register = registerInvoiceRoutes; register(app);',
     ].map((registration) => ({
