@@ -82,12 +82,17 @@ const UNAVAILABLE_ERROR_CODES = new Set([
   '53300',
 ]);
 
+const INVALID_CHARACTER_ERROR_CODES: ReadonlySet<string> = new Set(['22021', '22P05']);
+
 const INVALID_ARGUMENT_ERROR_CODES: ReadonlySet<string> = new Set([
   '23503',
   '22003',
   '22P02',
   '23514',
+  ...INVALID_CHARACTER_ERROR_CODES,
 ]);
+
+const INVALID_ARGUMENT_MESSAGE = '入力内容を確認してください';
 
 const TRANSACTION_ABORT_ERROR_CODES: ReadonlySet<string> = new Set(['40001', '40P01', '55P03']);
 
@@ -139,6 +144,15 @@ export const mapDatabaseError = (cause: unknown): UnavailableError | InternalErr
   return code !== undefined && isUnavailableErrorCode(code)
     ? newUnavailableError()
     : newInternalError(cause);
+};
+
+const mapReadDatabaseError = (
+  cause: unknown,
+): InvalidArgumentError | UnavailableError | InternalError => {
+  const code = extractDatabaseErrorCode(cause);
+  return code !== undefined && INVALID_CHARACTER_ERROR_CODES.has(code)
+    ? newInvalidArgumentError(INVALID_ARGUMENT_MESSAGE)
+    : mapDatabaseError(cause);
 };
 
 const isTransactionAbortCode = (cause: unknown): boolean => {
@@ -242,7 +256,7 @@ export const mapWriteDatabaseError = (
   return code === UNIQUE_VIOLATION_CODE
     ? newAlreadyExistsError()
     : code !== undefined && INVALID_ARGUMENT_ERROR_CODES.has(code)
-      ? newInvalidArgumentError('入力内容を確認してください')
+      ? newInvalidArgumentError(INVALID_ARGUMENT_MESSAGE)
       : mapDatabaseError(cause);
 };
 
@@ -302,7 +316,7 @@ const newScopedReader = <TTable extends KeelTable>(
           selectOrdered(state, where, orderBy)
             .limit(pagination.limit)
             .offset(getPaginationOffset(pagination)),
-          mapDatabaseError,
+          mapReadDatabaseError,
         ),
       ),
     findAllBounded: ({ where, orderBy, max }) =>
@@ -310,7 +324,7 @@ const newScopedReader = <TTable extends KeelTable>(
         .asyncAndThen((state) =>
           ResultAsync.fromPromise(
             selectOrdered(state, where, orderBy).limit(max + 1),
-            mapDatabaseError,
+            mapReadDatabaseError,
           ),
         )
         .andThen(
@@ -331,7 +345,7 @@ const newScopedReader = <TTable extends KeelTable>(
               .select({ value: drizzleCount() })
               .from(baseTable)
               .where(scopedWhere(table, tenantId, where)),
-            mapDatabaseError,
+            mapReadDatabaseError,
           ),
         )
         .andThen((rows) => {
