@@ -321,6 +321,14 @@ describe('parseQaTriageNotes', () => {
     expect(issue.code).toBe('triage_duplicate');
     expect(issue.message).toContain('QA-a-H01');
   });
+
+  it('重複した testId を、2 回目に現れた順に 1 回ずつ並べる', () => {
+    const markdown = ['a', 'b', 'c', 'b', 'a', 'b', '__proto__', '__proto__']
+      .map((testId) => `### ${testId}\n- 判定案: BUG`)
+      .join('\n');
+
+    expect(parseQaTriageNotes(markdown)._unsafeUnwrapErr().message).toMatch(/: b, a, __proto__$/);
+  });
 });
 
 describe('parseQaTriageNotes の先頭と末尾の空行', () => {
@@ -1006,6 +1014,38 @@ describe('renderQaReportMarkdown の失敗', () => {
     );
 
     expect(markdown).toContain('- 期待挙動: viewer は登録できない / guest は登録できない\n');
+  });
+
+  it('testId が一致したケースに期待挙動が無ければ、同じ行の別のケースの期待挙動は使わない', () => {
+    const markdown = render(
+      newReport({
+        cases: [
+          { ...FAILED_CASE, expectation: null },
+          { ...FAILED_CASE, testId: 'QA-clients.list-R02', expectation: 'member の期待挙動' },
+        ],
+        failures: [newFailure()],
+      }),
+    );
+
+    expect(markdown).not.toContain('- 期待挙動: ');
+  });
+
+  it('testId が一致しなければ、同じ行の失敗ケースの期待挙動を現れた順に重複なく並べる', () => {
+    const markdown = render(
+      newReport({
+        cases: ['乙', '甲', '乙'].map((expectation, index) => ({
+          ...FAILED_CASE,
+          testId: `QA-a-R0${index}`,
+          expectation,
+        })),
+        failures: [newFailure({ testId: 'x' }), newFailure({ testId: 'y' })],
+      }),
+    );
+
+    expect(markdown.match(/^- 期待挙動: .*$/gm)).toEqual([
+      '- 期待挙動: 乙 / 甲',
+      '- 期待挙動: 乙 / 甲',
+    ]);
   });
 
   it('エラーメッセージを 1,500 文字で切り、超えない場合はそのまま載せる', () => {
@@ -1873,5 +1913,91 @@ describe('renderQaReportMarkdown の長い入力', () => {
     { label: '縦棒の無い \\', text: '\\'.repeat(300_000) },
   ])('$labelが 300,000 文字続いても、時間内に描画する', ({ text }) => {
     expect(renderLong(text)).toContain('本文の末尾');
+  });
+});
+
+describe('renderQaReportMarkdown の失敗の件数と上限', () => {
+  it.each([499, 500])('失敗が %i 件あれば、最短の内容でも先頭 30 件に切る', (count) => {
+    const failures = Array.from({ length: count }, (_, index) =>
+      newFailure({
+        testId: 'a',
+        oracle: null,
+        line: index,
+        kind: 'timed_out',
+        message: '',
+        reproduce: 'r',
+      }),
+    );
+    const markdown = render(newReport({ cases: [], failures }));
+
+    expect(markdown).toContain('省略しました: フェーズ / 失敗の詳細（先頭 30 件のみ）\n');
+    expect(markdown).toContain(`\n### 失敗（${count} 件）\n`);
+    expect(markdown.match(/^#### /gm)).toHaveLength(30);
+  });
+});
+
+describe('件数の多い入力', () => {
+  const COUNT = 4_000;
+  const newIds = (prefix: string, count: number = COUNT): readonly string[] =>
+    Array.from({ length: count }, (_, index) => `${prefix}${index}`);
+  const newManyCases = (count: number, overrides: Readonly<Record<string, unknown>> = {}) =>
+    newIds('QA-a-R', count).map((testId, line) => ({
+      ...FAILED_CASE,
+      testId,
+      line,
+      expectation: testId,
+      ...overrides,
+    }));
+
+  it('featureId がすべて違うケースが多くても、時間内に描画する', () => {
+    const cases = newIds('f').map((featureId) => newCase({ featureId }));
+
+    expect(render(newReport({ cases }))).toContain('\n| f0 | 1 | ');
+  });
+
+  it('行がすべて違う失敗が多くても、時間内に描画する', () => {
+    const cases = newManyCases(6_000);
+    const failures = cases.map(({ testId, line }) => newFailure({ testId, line }));
+
+    expect(render(newReport({ cases, failures }))).toContain('\n- 期待挙動: QA\\-a\\-R0\n');
+  });
+
+  it.each([
+    { title: '一致する', prefix: 'QA-a-R', count: COUNT },
+    { title: '一致しない', prefix: 'x', count: 1_000 },
+  ])('同じ行の失敗とケースが多く、testId が $title ときも、時間内に描画する', (params) => {
+    const cases = newManyCases(params.count, { line: 42 });
+    const failures = newIds(params.prefix, params.count).map((testId) => newFailure({ testId }));
+
+    expect(render(newReport({ cases, failures }))).toContain('\n- 期待挙動: QA\\-a\\-R0');
+  });
+
+  it('@pending の ID が多くても、時間内に描画する', () => {
+    const cases = newIds('A').map((id) => newCase({ pending: [id] }));
+
+    expect(render(newReport({ cases }))).toContain('\n- A0: QA\\-clients\\.list\\-H01\n');
+  });
+
+  it('notes の見出しが多くても、時間内に読む', () => {
+    const markdown = newIds('QA-a-R', 100_000)
+      .map((testId) => `### ${testId}\n- 判定案: BUG`)
+      .join('\n');
+
+    expect(parseQaTriageNotes(markdown)._unsafeUnwrap().entries).toHaveLength(100_000);
+  });
+
+  it('失敗と判定案が多くても、時間内に突き合わせる', () => {
+    const ids = newIds('QA-a-R', 100_000);
+    const notes = newNotes({
+      entries: ids.map((testId) => ({ testId, verdict: 'BUG', body: '' })),
+    });
+
+    expect(
+      checkQaTriageCoverage({
+        notes,
+        failedIds: ids.toReversed(),
+        requireAll: true,
+      })._unsafeUnwrap(),
+    ).toBeUndefined();
   });
 });

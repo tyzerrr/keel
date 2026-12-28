@@ -64,6 +64,8 @@ const MAX_REPORT_LENGTH = 60_000;
 
 const MAX_AHEAD_COMMITS = 20;
 
+const OVERFLOWING_FAILURE_COUNT = 500;
+
 const SHORT_SHA_LENGTH = 7;
 
 const MAX_MARKER_VALUE_LENGTH = 64;
@@ -153,6 +155,24 @@ const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
 const newReportMarkdown = (markdown: string): QaReportMarkdown =>
   QaReportMarkdownSchema.parse(markdown);
 
+const groupByKey = <Item>(
+  items: readonly Item[],
+  readKey: (item: Item) => string,
+): ReadonlyMap<string, readonly Item[]> => {
+  const keyed = items
+    .map((item) => ({ key: readKey(item), item }))
+    .toSorted((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+  const starts = keyed.flatMap(({ key }, index) =>
+    key === keyed[index - 1]?.key ? [] : [{ key, index }],
+  );
+  return new Map(
+    starts.map(({ key, index }, order) => [
+      key,
+      keyed.slice(index, starts[order + 1]?.index).map(({ item }) => item),
+    ]),
+  );
+};
+
 const newNoteText = (lines: readonly string[]): QaNoteText => {
   const start = lines.findIndex((line) => !BLANK_LINE_PATTERN.test(line));
   return QaNoteTextSchema.parse(
@@ -232,7 +252,8 @@ const requireUnique = (params: {
   readonly label: string;
 }): Result<void, QaReportIssue> => {
   const { ids, label } = params;
-  const duplicated = [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))];
+  const firstIndexes = new Map(ids.map((id, index): [string, number] => [id, index]).toReversed());
+  const duplicated = [...new Set(ids.filter((id, index) => firstIndexes.get(id) !== index))];
   return duplicated.length === 0
     ? ok(undefined)
     : err(newIssue('triage_duplicate', `${label}が複数あります: ${duplicated.join(', ')}`));
@@ -275,8 +296,10 @@ export const checkQaTriageCoverage = (params: {
   readonly failedIds: readonly string[];
   readonly requireAll: boolean;
 }): Result<void, QaReportIssue> => {
-  const triaged: readonly string[] = params.notes?.entries.map((entry) => entry.testId) ?? [];
-  const unknown = triaged.filter((testId) => !params.failedIds.includes(testId));
+  const triagedIds: readonly string[] = params.notes?.entries.map((entry) => entry.testId) ?? [];
+  const triaged = new Set(triagedIds);
+  const failed = new Set(params.failedIds);
+  const unknown = triagedIds.filter((testId) => !failed.has(testId));
   if (unknown.length > 0) {
     return err(
       newIssue(
@@ -285,7 +308,7 @@ export const checkQaTriageCoverage = (params: {
       ),
     );
   }
-  const missing = params.failedIds.filter((testId) => !triaged.includes(testId));
+  const missing = params.failedIds.filter((testId) => !triaged.has(testId));
   return params.requireAll && missing.length > 0
     ? err(
         newIssue(
@@ -596,35 +619,28 @@ const describeFeature = (testCase: QaTestCase): string =>
 const renderFeatureCounts = (
   cases: readonly QaTestCase[],
   localPaths: QaLocalPaths,
-): readonly QaMarkdownBlock[] => {
-  const labels = [...new Set(cases.map(describeFeature))].toSorted();
-  return [
-    inline`### 実施内容（カテゴリ別件数）`,
-    inline``,
-    ...renderTable({
-      header: [
-        inline`featureId`,
-        ...QaTestCategorySchema.options.map(
-          (category) => inline`${renderText(category, localPaths)} ${CATEGORY_LABELS[category]}`,
-        ),
-        inline`計`,
-        inline`失敗`,
-      ],
-      rows: labels.map((label) => {
-        const group = cases.filter((testCase) => describeFeature(testCase) === label);
-        return [
-          renderText(label, localPaths),
-          ...QaTestCategorySchema.options.map(
-            (category) =>
-              inline`${group.filter((testCase) => testCase.category === category).length}`,
-          ),
-          inline`${group.length}`,
-          inline`${group.filter((testCase) => testCase.status === 'failed').length}`,
-        ];
-      }),
-    }),
-  ];
-};
+): readonly QaMarkdownBlock[] => [
+  inline`### 実施内容（カテゴリ別件数）`,
+  inline``,
+  ...renderTable({
+    header: [
+      inline`featureId`,
+      ...QaTestCategorySchema.options.map(
+        (category) => inline`${renderText(category, localPaths)} ${CATEGORY_LABELS[category]}`,
+      ),
+      inline`計`,
+      inline`失敗`,
+    ],
+    rows: [...groupByKey(cases, describeFeature)].map(([label, group]) => [
+      renderText(label, localPaths),
+      ...QaTestCategorySchema.options.map(
+        (category) => inline`${group.filter((testCase) => testCase.category === category).length}`,
+      ),
+      inline`${group.length}`,
+      inline`${group.filter((testCase) => testCase.status === 'failed').length}`,
+    ]),
+  }),
+];
 
 const describeExpect = ({ expect }: QaObligation, localPaths: QaLocalPaths): QaMarkdownInline =>
   expect.status === '2xx'
@@ -800,34 +816,39 @@ const renderCoverage = (params: {
       ]);
 };
 
-const findExpectations = (
-  failure: QaTestFailure,
+const locateTest = ({ file, line }: { readonly file: string; readonly line: number }): string =>
+  JSON.stringify([file, line]);
+
+const identifyTest = (test: {
+  readonly file: string;
+  readonly line: number;
+  readonly testId: string;
+}): string => JSON.stringify([test.file, test.line, test.testId]);
+
+const indexExpectations = (
   cases: readonly QaTestCase[],
-): readonly string[] => {
-  const located = cases.filter(
-    (testCase) =>
-      testCase.file === failure.file &&
-      testCase.line === failure.line &&
-      testCase.status === 'failed',
+  localPaths: QaLocalPaths,
+): ReadonlyMap<string, readonly QaMarkdownInline[]> => {
+  const failed = cases.filter((testCase) => testCase.status === 'failed');
+  return new Map(
+    [...groupByKey(failed, locateTest), ...groupByKey(failed, identifyTest)].map(([key, group]) => {
+      const expectations = new Set(
+        group.flatMap(({ expectation }) => (expectation === null ? [] : [expectation])),
+      );
+      const texts = [...expectations].map((text) => renderText(text, localPaths));
+      return [key, texts.length === 0 ? [] : [inline`- 期待挙動: ${joinInline(texts, SLASH)}`]];
+    }),
   );
-  const identified = located.filter((testCase) => testCase.testId === failure.testId);
-  const matched = identified.length > 0 ? identified : located;
-  return [
-    ...new Set(
-      matched.flatMap((testCase) => (testCase.expectation === null ? [] : [testCase.expectation])),
-    ),
-  ];
 };
 
 const renderFailure = (params: {
   readonly failure: QaTestFailure;
-  readonly cases: readonly QaTestCase[];
+  readonly expectations: ReadonlyMap<string, readonly QaMarkdownInline[]>;
   readonly entry: QaTriageEntry | undefined;
   readonly maxMessageLength: number;
   readonly localPaths: QaLocalPaths;
 }): readonly QaMarkdownBlock[] => {
-  const { failure, entry, localPaths } = params;
-  const expectations = findExpectations(failure, params.cases);
+  const { failure, expectations, entry, localPaths } = params;
   const { trace, screenshots } = failure.artifacts;
   const evidence = [
     ...(trace === null ? [] : [inline`trace ${renderCodeSpan(trace, localPaths)}`]),
@@ -845,14 +866,7 @@ const renderFailure = (params: {
     ...(failure.oracle === null
       ? []
       : [inline`- oracle: ${renderCodeSpan(failure.oracle, localPaths)}`]),
-    ...(expectations.length === 0
-      ? []
-      : [
-          inline`- 期待挙動: ${joinInline(
-            expectations.map((text) => renderText(text, localPaths)),
-            SLASH,
-          )}`,
-        ]),
+    ...(expectations.get(identifyTest(failure)) ?? expectations.get(locateTest(failure)) ?? []),
     ...(body.length === 0 ? [] : [inline``, ...body, inline``]),
     inline`- 再現コマンド: ${renderCodeSpan(failure.reproduce, localPaths)}`,
     ...(evidence.length === 0 ? [] : [inline`- 証跡: ${joinInline(evidence, SLASH)}`]),
@@ -868,7 +882,11 @@ const renderPending = (
   cases: readonly QaTestCase[],
   localPaths: QaLocalPaths,
 ): readonly QaMarkdownBlock[] => {
-  const ids = [...new Set(cases.flatMap((testCase) => testCase.pending))].toSorted(
+  const pendingTests = cases.flatMap(({ pending, testId }) =>
+    pending.map((id) => ({ id, testId })),
+  );
+  const testsById = groupByKey(pendingTests, ({ id }) => id);
+  const ids = [...new Set(pendingTests.map(({ id }) => id))].toSorted(
     (left, right) => readAssumptionNumber(left) - readAssumptionNumber(right),
   );
   return ids.length === 0
@@ -877,11 +895,9 @@ const renderPending = (
         inline`### 人間承認待ち（\`@pending\`）`,
         inline``,
         ...ids.map((id) => {
-          const testIds = cases
-            .filter((testCase) => testCase.pending.includes(id))
-            .map((testCase) => testCase.testId);
+          const testIds = new Set(testsById.get(id)?.map(({ testId }) => testId));
           return inline`- ${renderText(id, localPaths)}: ${joinInline(
-            [...new Set(testIds)].map((testId) => renderText(testId, localPaths)),
+            [...testIds].map((testId) => renderText(testId, localPaths)),
             COMMA,
           )}`;
         }),
@@ -1009,6 +1025,7 @@ const renderWithLimits = (params: {
   const entries = new Map<string, QaTriageEntry>(
     notes?.entries.map((entry) => [entry.testId, entry]),
   );
+  const expectations = indexExpectations(cases, localPaths);
   const blocks: readonly (readonly QaMarkdownBlock[])[] = [
     [
       renderMarker({ report, testedSha, target, localPaths }),
@@ -1031,7 +1048,7 @@ const renderWithLimits = (params: {
     ...failures.slice(0, limits.maxFailures ?? failures.length).map((failure) =>
       renderFailure({
         failure,
-        cases,
+        expectations,
         entry: entries.get(failure.testId),
         maxMessageLength: limits.maxMessageLength,
         localPaths,
@@ -1081,9 +1098,13 @@ export const renderQaReportMarkdown = (params: {
       ),
       localPaths,
     );
-  const fitting = REDUCTION_STEPS.map((limits) => renderFinal(limits)).find(
-    (markdown) => markdown.length <= MAX_REPORT_LENGTH,
-  );
+  const steps =
+    report.tests.failures.length < OVERFLOWING_FAILURE_COUNT
+      ? REDUCTION_STEPS
+      : REDUCTION_STEPS.filter(({ maxFailures }) => maxFailures !== null);
+  const fitting = steps
+    .map((limits) => renderFinal(limits))
+    .find((markdown) => markdown.length <= MAX_REPORT_LENGTH);
   return newReportMarkdown(
     fitting ?? cutAtLineBoundary(renderFinal(TIGHTEST_LIMITS, [inline`本文の末尾`])),
   );
