@@ -45,6 +45,7 @@ import {
   hashIdempotencyPayload,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_REPLAYED_HEADER,
+  IdempotencyLeaseDurationMsSchema,
   IdempotencyResponseBodySchema,
   IdempotencyScopeSchema,
   IdempotencyStatusCodeSchema,
@@ -54,6 +55,7 @@ import type {
   IdempotencyKeyInput,
   IdempotencyLeaseInput,
   IdempotencyStore,
+  IdempotencyStoreOptions,
 } from './idempotency.type.ts';
 import type { KeelEnvValue } from './keel-env.type.ts';
 import type { SeedManifest } from './qa-seed.type.ts';
@@ -65,8 +67,10 @@ export {
   createUnavailableIdempotencyStore,
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_REPLAYED_HEADER,
+  IdempotencyLeaseDurationMsSchema,
   parseIdempotencyKey,
   type IdempotencyStore,
+  type IdempotencyStoreOptions,
 };
 
 export {

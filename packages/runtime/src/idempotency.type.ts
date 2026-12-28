@@ -16,6 +16,12 @@ const INVALID_IDEMPOTENCY_HASH = 'リクエストハッシュは 64 桁の小文
 
 const INVALID_IDEMPOTENCY_FENCING_TOKEN = 'フェンシングトークンは 1 文字以上で指定してください';
 
+const MIN_IDEMPOTENCY_LEASE_DURATION_MS = 60_000;
+
+const MAX_IDEMPOTENCY_LEASE_DURATION_MS = 86_400_000;
+
+const INVALID_IDEMPOTENCY_LEASE_DURATION = `リース長は ${MIN_IDEMPOTENCY_LEASE_DURATION_MS}〜${MAX_IDEMPOTENCY_LEASE_DURATION_MS} ミリ秒（1 分〜24 時間）の整数で指定してください`;
+
 const INVALID_IDEMPOTENCY_STATUS = 'HTTP ステータスコードは 200〜299 の整数で指定してください';
 
 const INVALID_IDEMPOTENCY_BODY = 'レスポンス本文は文字列で指定してください';
@@ -52,6 +58,15 @@ export const IdempotencyFencingTokenSchema = z
   .brand<'IdempotencyFencingToken'>();
 
 export type IdempotencyFencingToken = z.infer<typeof IdempotencyFencingTokenSchema>;
+
+export const IdempotencyLeaseDurationMsSchema = z
+  .number({ invalid_type_error: INVALID_IDEMPOTENCY_LEASE_DURATION })
+  .int(INVALID_IDEMPOTENCY_LEASE_DURATION)
+  .min(MIN_IDEMPOTENCY_LEASE_DURATION_MS, INVALID_IDEMPOTENCY_LEASE_DURATION)
+  .max(MAX_IDEMPOTENCY_LEASE_DURATION_MS, INVALID_IDEMPOTENCY_LEASE_DURATION)
+  .brand<'IdempotencyLeaseDurationMs'>();
+
+export type IdempotencyLeaseDurationMs = z.infer<typeof IdempotencyLeaseDurationMsSchema>;
 
 export const IdempotencyStatusCodeSchema = z
   .number({ invalid_type_error: INVALID_IDEMPOTENCY_STATUS })
@@ -102,6 +117,11 @@ export type IdempotencySettleOutcome =
   { readonly kind: 'settled' } | { readonly kind: 'leaseLost' };
 
 export type IdempotencyStoreError = UnavailableError | InternalError;
+
+export type IdempotencyStoreOptions = {
+  readonly leaseDurationMs: IdempotencyLeaseDurationMs;
+  readonly now?: () => Date;
+};
 
 export type IdempotencyStore = {
   readonly acquire: (

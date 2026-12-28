@@ -1,5 +1,6 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { IdempotencyLeaseDurationMs, IdempotencyStoreOptions } from './idempotency.type.ts';
 import * as runtime from './index.ts';
 import type {
   KeelDatabase,
@@ -63,6 +64,7 @@ describe('@keel/runtime public API', () => {
         'IDEMPOTENCY_KEY_HEADER',
         'IDEMPOTENCY_REPLAYED_HEADER',
         'IdempotencyKeySchema',
+        'IdempotencyLeaseDurationMsSchema',
         'IdempotencyRecordStatusSchema',
         'IdempotencyRequestHashSchema',
         'IdempotencyResponseBodySchema',
@@ -150,6 +152,11 @@ describe('@keel/runtime の公開ヘルパー', () => {
     expect(runtime.validateZodSchema(quantitySchema, '1e2')).toEqual(
       err(runtime.newInvalidArgumentError('整数で指定してください')),
     );
+  });
+
+  it('冪等性ストアの生成に必要な型を公開する', () => {
+    expectTypeOf<runtime.IdempotencyStoreOptions>().toEqualTypeOf<IdempotencyStoreOptions>();
+    expectTypeOf<runtime.IdempotencyLeaseDurationMs>().toEqualTypeOf<IdempotencyLeaseDurationMs>();
   });
 
   it('ScopedQueryResultHKT / KeelDatabase / KeelDatabaseClient / KeelDatabaseResolver を型として公開する', () => {
