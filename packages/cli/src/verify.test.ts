@@ -1383,7 +1383,7 @@ describe('runVerify openapi と featuremap・openapi.json の突合', () => {
     });
   });
 
-  it('featuremap.json のスキーマが不正な場合は openapi_featuremap_invalid で失敗する', async () => {
+  it('featuremap.json のスキーマが不正な場合は openapi_featuremap_invalid で失敗し再生成コマンドを案内する', async () => {
     const stdout = newOpenApiDocJson(FEATURE_APIS);
     const cwd = createOpenApiSyncProject(FEATURE_APIS, stdout);
     writeFileSync(join(cwd, 'featuremap.json'), '{}');
@@ -1400,6 +1400,7 @@ describe('runVerify openapi と featuremap・openapi.json の突合', () => {
       failureKind: 'openapi_featuremap_invalid',
     });
     expect(check?.stderr).toContain('featuremap.json');
+    expect(check?.stderr).toContain('keel featuremap --out featuremap.json');
   });
 
   it('@keel/runtime の package.json が壊れている場合はそのファイルを示す', async () => {
