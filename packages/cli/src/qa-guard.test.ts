@@ -22,6 +22,7 @@ import {
   type QaPlaywrightReport,
   QaRunIdSchema,
   QaShaSchema,
+  type QaTestCase,
   QaTestsReportSchema,
 } from './qa.type.ts';
 import {
@@ -669,6 +670,8 @@ describe('diffProtectedPackageJson', () => {
 
 type FakeTest = {
   readonly title: string;
+  readonly id?: string;
+  readonly file?: string;
   readonly line?: number;
   readonly tags?: readonly string[];
   readonly expectedStatus?: string;
@@ -689,7 +692,8 @@ const newReportJson = (tests: readonly FakeTest[], rootDir = '/repo/e2e'): strin
             title: 'invoice',
             specs: tests.map((test, index) => ({
               title: test.title,
-              file: 'qa/invoice.qa.spec.ts',
+              ...(test.id === undefined ? {} : { id: test.id }),
+              file: test.file ?? 'qa/invoice.qa.spec.ts',
               line: test.line ?? 10 + index,
               tags: test.tags ?? [],
               tests: [
@@ -1037,6 +1041,210 @@ describe('extractQaSuiteMetadata', () => {
       pending: [],
       titleWarnings: [],
       failures: [],
+      cases: [],
     });
+  });
+});
+
+describe('extractQaSuiteMetadata の cases', () => {
+  const cwd = DirectoryPathSchema.parse('/repo');
+  const T3 = '[QA-invoice.create-R03][A2] 閲覧者は作成できない';
+  const listOnly = { status: 'skipped', results: [] };
+
+  const casesOf = (params: {
+    readonly list: readonly FakeTest[] | null;
+    readonly test: readonly FakeTest[] | null;
+  }): readonly QaTestCase[] =>
+    QaTestsReportSchema.parse(
+      extractQaSuiteMetadata({
+        list: params.list === null ? null : report(params.list),
+        test: params.test === null ? null : report(params.test),
+        cwd,
+      }),
+    ).cases;
+
+  it('タイトルを解析できるケースは解析結果・状態・所要時間を載せる', () => {
+    expect(
+      casesOf({
+        list: [{ title: T2, tags: ['pending:A1'], ...listOnly }],
+        test: [
+          {
+            title: T2,
+            tags: ['pending:A1'],
+            status: 'expected',
+            results: [{ ...passedResult, duration: 1234 }],
+          },
+        ],
+      }),
+    ).toEqual([
+      {
+        testId: 'QA-invoice.create-B02',
+        title: T2,
+        featureId: 'invoice.create',
+        category: 'B',
+        oracle: 'B2B:tax-floor',
+        oracleKind: 'b2b',
+        expectation: '税額を切り捨てる @pending:A3',
+        pending: ['A1', 'A3'],
+        file: 'e2e/qa/invoice.qa.spec.ts',
+        line: 10,
+        status: 'passed',
+        durationMs: 1234,
+      },
+    ]);
+  });
+
+  it('タイトルを解析できないケースは testId を file:line とし、解析項目を null にして pending は残す', () => {
+    expect(
+      casesOf({
+        list: null,
+        test: [
+          {
+            title: '請求書を作成できる @pending:A4',
+            line: 21,
+            status: 'expected',
+            results: [{ ...passedResult, duration: 0 }],
+          },
+        ],
+      }),
+    ).toEqual([
+      {
+        testId: 'e2e/qa/invoice.qa.spec.ts:21',
+        title: '請求書を作成できる @pending:A4',
+        featureId: null,
+        category: null,
+        oracle: null,
+        oracleKind: null,
+        expectation: null,
+        pending: ['A4'],
+        file: 'e2e/qa/invoice.qa.spec.ts',
+        line: 21,
+        status: 'passed',
+        durationMs: 0,
+      },
+    ]);
+  });
+
+  it('passed・failed・skipped・not_run を TEST の結果だけから判定する', () => {
+    const titles = [T1, T2, T3, '[QA-invoice.create-T04][A2] 他テナントは参照できない'];
+    const cases = casesOf({
+      list: titles.map((title) => ({ title, ...listOnly })),
+      test: [
+        { title: T1, status: 'expected', results: [{ ...passedResult, duration: 5 }] },
+        { title: T2, status: 'unexpected', results: [{ status: 'failed', duration: 7 }] },
+        { title: T3, status: 'skipped', results: [{ status: 'skipped', duration: 0 }] },
+      ],
+    });
+    expect(cases.map(({ testId, status, durationMs }) => [testId, status, durationMs])).toEqual([
+      ['QA-invoice.create-H01', 'passed', 5],
+      ['QA-invoice.create-B02', 'failed', 7],
+      ['QA-invoice.create-R03', 'skipped', 0],
+      ['QA-invoice.create-T04', 'not_run', null],
+    ]);
+  });
+
+  it('TEST まで到達しなかった実行は LIST の全ケースを not_run にする', () => {
+    expect(
+      casesOf({ list: [{ title: T1, ...listOnly }], test: null }).map(({ status, durationMs }) => [
+        status,
+        durationMs,
+      ]),
+    ).toEqual([['not_run', null]]);
+  });
+
+  it('LIST に無く TEST にだけあるケースも載せる', () => {
+    expect(
+      casesOf({
+        list: [{ title: T1, line: 10, ...listOnly }],
+        test: [
+          { title: T1, line: 10, status: 'expected', results: [passedResult] },
+          { title: T2, line: 11, status: 'expected', results: [passedResult] },
+        ],
+      }).map(({ testId, status }) => [testId, status]),
+    ).toEqual([
+      ['QA-invoice.create-H01', 'passed'],
+      ['QA-invoice.create-B02', 'passed'],
+    ]);
+  });
+
+  it('file 昇順、同じ file では line の数値昇順に並べる', () => {
+    const tests = [
+      { title: T1, file: 'qa/b.qa.spec.ts', line: 3 },
+      { title: T2, file: 'qa/a.qa.spec.ts', line: 100 },
+      { title: T3, file: 'qa/a.qa.spec.ts', line: 20 },
+    ];
+    expect(casesOf({ list: tests, test: null }).map(({ file, line }) => [file, line])).toEqual([
+      ['e2e/qa/a.qa.spec.ts', 20],
+      ['e2e/qa/a.qa.spec.ts', 100],
+      ['e2e/qa/b.qa.spec.ts', 3],
+    ]);
+  });
+
+  it('durationMs は最後の result の値で、値が無い・計測前の -1 なら null', () => {
+    const durationOf = (results: readonly unknown[]) =>
+      casesOf({ list: null, test: [{ title: T1, status: 'flaky', results }] })[0]?.durationMs;
+    expect(
+      durationOf([
+        { status: 'failed', duration: 900 },
+        { status: 'passed', duration: 40 },
+      ]),
+    ).toBe(40);
+    expect(durationOf([passedResult])).toBeNull();
+    expect(durationOf([{ ...passedResult, duration: -1 }])).toBeNull();
+  });
+
+  it('describe のループで file・line・title が同じになる spec を id で区別する', () => {
+    const generated = (id: string, rest: Omit<FakeTest, 'title' | 'id'>): FakeTest => ({
+      title: T1,
+      id,
+      line: 10,
+      ...rest,
+    });
+    expect(
+      casesOf({
+        list: [generated('spec-admin', listOnly), generated('spec-viewer', listOnly)],
+        test: [
+          generated('spec-admin', { status: 'expected', results: [passedResult] }),
+          generated('spec-viewer', { status: 'unexpected', results: [{ status: 'failed' }] }),
+        ],
+      }).map(({ testId, status }) => [testId, status]),
+    ).toEqual([
+      ['QA-invoice.create-H01', 'passed'],
+      ['QA-invoice.create-H01', 'failed'],
+    ]);
+  });
+
+  it('1 つの spec が複数 project で走ったら 1 件にまとめ、失敗を優先する', () => {
+    const newMultiProjectReport = (statuses: readonly string[]): QaPlaywrightReport =>
+      parsePlaywrightJsonReport(
+        JSON.stringify({
+          config: { rootDir: '/repo/e2e' },
+          suites: [
+            {
+              specs: [
+                {
+                  title: T1,
+                  file: 'qa/invoice.qa.spec.ts',
+                  line: 10,
+                  tests: statuses.map((status) => ({
+                    expectedStatus: 'passed',
+                    status,
+                    results: [{ status: status === 'expected' ? 'passed' : 'failed' }],
+                  })),
+                },
+              ],
+            },
+          ],
+        }),
+        'TEST',
+      )._unsafeUnwrap();
+    const statusesOf = (statuses: readonly string[]): readonly string[] =>
+      extractQaSuiteMetadata({
+        list: null,
+        test: newMultiProjectReport(statuses),
+        cwd,
+      }).cases.map(({ status }) => status);
+    expect(statusesOf(['unexpected', 'expected'])).toEqual(['failed']);
+    expect(statusesOf(['expected', 'expected'])).toEqual(['passed']);
   });
 });

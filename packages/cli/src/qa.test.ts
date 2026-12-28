@@ -804,8 +804,15 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
             reproduce: 'keel qa run --spec e2e/qa/invoice.qa.spec.ts:11',
           },
         ],
+        cases: [
+          { testId: 'QA-invoice.create-H01', status: 'passed' },
+          { testId: 'QA-invoice.create-B02', status: 'failed' },
+        ],
       },
     });
+    expect(JSON.parse(readFileSync(join(world.cwd, RUN_DIR, 'tests.json'), 'utf8'))).toEqual(
+      report.tests,
+    );
     expect(failedPhases(report)).toEqual(['TEST']);
     expect(phaseNames(report)).toEqual(ALL_PHASES);
     expectCollectAndTeardown(world, report);

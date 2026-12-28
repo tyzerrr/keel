@@ -252,6 +252,30 @@ export const QaTestFailureSchema = z
 
 export type QaTestFailure = z.infer<typeof QaTestFailureSchema>;
 
+export const QaCaseStatusSchema = z.enum(['passed', 'failed', 'skipped', 'not_run']);
+
+export type QaCaseStatus = z.infer<typeof QaCaseStatusSchema>;
+
+export const QaTestCaseSchema = z
+  .object({
+    testId: z.string().min(1),
+    title: z.string(),
+    featureId: z.string().min(1).nullable(),
+    category: QaTestCategorySchema.nullable(),
+    oracle: z.string().nullable(),
+    oracleKind: QaOracleKindSchema.nullable(),
+    expectation: z.string().nullable(),
+    pending: z.array(QaAssumptionIdSchema).readonly(),
+    file: z.string(),
+    line: QaCountSchema,
+    status: QaCaseStatusSchema,
+    durationMs: DurationMsSchema.nullable(),
+  })
+  .strict()
+  .readonly();
+
+export type QaTestCase = z.infer<typeof QaTestCaseSchema>;
+
 export const QaTestsReportSchema = z
   .object({
     listed: QaCountSchema,
@@ -263,6 +287,7 @@ export const QaTestsReportSchema = z
     pending: z.array(QaAssumptionIdSchema).readonly(),
     titleWarnings: z.array(QaTitleWarningSchema).readonly(),
     failures: z.array(QaTestFailureSchema).readonly(),
+    cases: z.array(QaTestCaseSchema).readonly(),
   })
   .strict()
   .readonly();
@@ -505,6 +530,7 @@ const PlaywrightErrorSchema = z.object({ message: z.string().optional() }).reado
 export const PlaywrightTestResultSchema = z
   .object({
     status: PlaywrightTestStatusSchema.optional(),
+    duration: z.number().optional(),
     errors: z.array(PlaywrightErrorSchema).readonly().default([]),
     error: PlaywrightErrorSchema.optional(),
     attachments: z.array(PlaywrightAttachmentSchema).readonly().default([]),
@@ -527,6 +553,7 @@ export type PlaywrightTest = z.infer<typeof PlaywrightTestSchema>;
 
 export const PlaywrightSpecSchema = z
   .object({
+    id: z.string().min(1).optional(),
     title: z.string(),
     file: z.string(),
     line: QaCountSchema,
