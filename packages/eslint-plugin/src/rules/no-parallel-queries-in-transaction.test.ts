@@ -6,12 +6,30 @@ const ruleTester = newRuleTester();
 
 const INTERACTOR_FILE = '/repo/apps/api/src/usecase/interactors/client-interactor.ts';
 
+const REPOSITORY_FILE =
+  '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts';
+
+const TX_TYPE_IMPORT = "import type { RoTxContext, RwTxContext } from '@keel/runtime';";
+
 const parallelError: { readonly messageId: 'parallelQueriesInTransaction' } = {
   messageId: 'parallelQueriesInTransaction',
 };
 
 ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransactionRule, {
   valid: [
+    ...[
+      ['トランザクション外の ctx', '(ctx: AuthContext<Role>) => Promise.all([a, b])'],
+      [
+        'tx を取る関数を引数に取るだけの関数',
+        '(run: (tx: RwTxContext<Role>) => Saved) => Promise.all([a, b])',
+      ],
+      ['tx の型を戻り値だけに持つ関数', '(): RwTxContext<Role> => Promise.all([a, b])'],
+      ['ファイル内で定義した無関係な型', '(tx: Loop) => Promise.all([a, b])'],
+    ].map(([label, fn]) => ({
+      name: `tx を引数に取らない関数の中の並列実行は許可される: ${label}`,
+      filename: INTERACTOR_FILE,
+      code: `import type { AuthContext } from '@keel/runtime'; ${TX_TYPE_IMPORT} type Loop = { readonly next: Loop }; export const run = ${fn};`,
+    })),
     ...newBypassSnippets({
       target: 'Result.combine',
       args: '[a, b]',
@@ -69,6 +87,61 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'Promise.all',
+      args: '[a, b]',
+      prelude: TX_TYPE_IMPORT,
+      use: (call) => `export const save = async (tx: RwTxContext<Role>) => { ${call}; };`,
+      filename: INTERACTOR_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [parallelError],
+    }),
+    ...[
+      ['読み取り用の tx', '(tx: RoTxContext<Role>) => Promise.all([a, b])'],
+      ['2 番目以降の引数の tx', '(container, tx: RwTxContext<Role>) => Promise.all([a, b])'],
+      ['既定値つきの引数の tx', '(tx: RwTxContext<Role> = current) => Promise.all([a, b])'],
+      ['分割代入した tx', '({ tenantId }: RwTxContext<Role>) => Promise.all([a, b])'],
+      [
+        'オブジェクトのプロパティの tx',
+        '({ tx, input }: { readonly tx: RwTxContext<Role>; readonly input: Input }) => Promise.all([a, b])',
+      ],
+      ['ユニオン型の tx', '(tx: RoTxContext<Role> | RwTxContext<Role>) => Promise.all([a, b])'],
+      ['ユーティリティ型で包んだ tx', '(tx: Readonly<RwTxContext<Role>>) => Promise.all([a, b])'],
+      [
+        'tx を取る関数の内側の関数',
+        '(tx: RwTxContext<Role>) => ids.map(() => Promise.all([a, b]))',
+      ],
+      ['関数式', 'function (tx: RwTxContext<Role>) { return Promise.all([a, b]); }'],
+    ].map(([label, fn]) => ({
+      name: `tx を引数に取る関数の中の並列クエリを検出する: ${label}`,
+      filename: INTERACTOR_FILE,
+      code: `${TX_TYPE_IMPORT} export const save = ${fn};`,
+      errors: [parallelError],
+    })),
+    {
+      name: '別名・名前空間・インライン import した tx の型と、ファイル内の型の別名やインターフェースも検出する',
+      filename: INTERACTOR_FILE,
+      code: "import type { RwTxContext as Tx } from '@keel/runtime'; import type * as keel from '@keel/runtime'; import { type RoTxContext } from '@keel/runtime'; type Local = Tx<Role>; interface Input { readonly tx: Local } export const f1 = (tx: Tx<Role>) => Promise.all([a]); export const f2 = (tx: keel.RwTxContext<Role>) => Promise.all([a]); export const f3 = (tx: RoTxContext<Role>) => Promise.all([a]); export const f4 = (tx: Local) => Promise.all([a]); export const f5 = (input: Input) => Promise.all([a]);",
+      errors: [parallelError, parallelError, parallelError, parallelError, parallelError],
+    },
+    {
+      name: '変数の型注釈で tx を受け取ると分かる関数も検出する',
+      filename: INTERACTOR_FILE,
+      code: `${TX_TYPE_IMPORT} export const save: (tx: RwTxContext<Role>) => Saved = (tx) => Promise.all([a, b]);`,
+      errors: [parallelError],
+    },
+    {
+      name: '関数宣言と、tx を取る関数から呼ばれるヘルパーの中も検出する',
+      filename: INTERACTOR_FILE,
+      code: `import { ResultAsync } from 'neverthrow'; ${TX_TYPE_IMPORT} const fetchPair = (a, b) => ResultAsync.combine([a, b]); export function save(tx: RwTxContext<Role>) { return fetchPair(1, 2); }`,
+      errors: [parallelError],
+    },
+    {
+      name: 'リポジトリの実装で、tx を取るメソッドの中の並列クエリも検出する',
+      filename: REPOSITORY_FILE,
+      code: `import { ResultAsync } from 'neverthrow'; ${TX_TYPE_IMPORT} export const clientRepository = { list: (tx: RoTxContext<Role>) => ResultAsync.combine([a, b]), count(tx: RoTxContext<Role>) { return Promise.all([a, b]); } };`,
+      errors: [parallelError, parallelError],
+    },
     ...newBypassCases({
       target: 'ResultAsync.combine',
       args: '[a, b]',
