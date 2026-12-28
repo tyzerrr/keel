@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ExtractedRouteEntrySchema } from './featuremap.type.ts';
 import { newTsProject } from './featuremap-ast.ts';
-import { extractRouteEntries } from './featuremap-routes.ts';
+import { extractRouteEntries, extractRoutesWithDiagnostics } from './featuremap-routes.ts';
 
 const tempDirs: string[] = [];
 
@@ -648,4 +648,257 @@ export const Extra = r('/b')({
     expect(error.message).toContain('apps/web/src/routes/a.tsx');
     expect(error.message).toContain('createFileRoute');
   });
+});
+
+describe('extractRoutesWithDiagnostics の shell 抽出', () => {
+  const extractWithDiagnosticsOk = (cwd: string) =>
+    extractRoutesWithDiagnostics(newTsProject(), cwd)._unsafeUnwrap();
+
+  const extractWithDiagnosticsErr = (cwd: string) =>
+    extractRoutesWithDiagnostics(newTsProject(), cwd)._unsafeUnwrapErr();
+
+  it('__root ファイルがない場合は shell を null にする', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/invoices.tsx': routeSource('', 'invoice.list', 'undefined'),
+    });
+
+    const result = extractWithDiagnosticsOk(cwd);
+
+    expect(result.shell).toBeNull();
+    expect(result.routeEntries.map((entry) => entry.id)).toEqual(['invoice.list']);
+  });
+
+  it('apps/web/src が存在しない場合も shell を null にする', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'keel-fm-routes-'));
+    tempDirs.push(dir);
+
+    const result = extractWithDiagnosticsOk(dir);
+
+    expect(result.shell).toBeNull();
+    expect(result.routeEntries).toEqual([]);
+    expect(result.unmapped).toEqual([]);
+  });
+
+  it('__root.tsx があるが testId がない場合は空配列の ui を返し unmapped に含めない', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/__root.tsx': `
+export const Route = createRootRoute({
+  component: () => <div><Outlet /></div>,
+});
+`,
+    });
+
+    const result = extractWithDiagnosticsOk(cwd);
+
+    expect(result.shell).toEqual({
+      sourceFile: 'apps/web/src/routes/__root.tsx',
+      ui: [],
+    });
+    expect(result.routeEntries).toEqual([]);
+    expect(result.unmapped).toEqual([]);
+  });
+
+  it('__root.tsx 直下の testId と data-testid を testId 順で抽出する', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/__root.tsx': `
+export const Route = createRootRoute({
+  component: () => (
+    <header>
+      <Select testId="shell.tenant-select" label="テナント" />
+      <Link data-testid="shell.nav-home">ホーム</Link>
+    </header>
+  ),
+});
+`,
+    });
+
+    const result = extractWithDiagnosticsOk(cwd);
+
+    expect(result.shell).toEqual({
+      sourceFile: 'apps/web/src/routes/__root.tsx',
+      ui: [
+        { testId: 'shell.nav-home', kind: 'Link', label: 'ホーム' },
+        { testId: 'shell.tenant-select', kind: 'Select', label: 'テナント' },
+      ],
+    });
+  });
+
+  it('__root.tsx からローカル import で到達するファイルの testId を抽出し、import type とルートファイルは含めない', () => {
+    const cwd = createTempProject({
+      'apps/web/src/shared/session-bar.tsx': `
+import { Select } from '@keel/ui';
+export const SessionBar = () => (
+  <header>
+    <Link data-testid="shell.nav-clients">取引先一覧</Link>
+    <Select testId="shell.role-select" label="ロール" />
+  </header>
+);
+`,
+      'apps/web/src/shared/unused.tsx': `
+export type UnusedProps = { readonly id: string };
+export const Unused = () => <div testId="shell.unused" />;
+`,
+      'apps/web/src/shared/index.ts': `
+export { SessionBar } from './session-bar.tsx';
+`,
+      'apps/web/src/routes/__root.tsx': `
+import { SessionBar } from '@/shared';
+import type { UnusedProps } from '../shared/unused.tsx';
+export const Route = createRootRoute({ component: SessionBar });
+`,
+      'apps/web/src/routes/invoices.tsx': `
+export const Route = createFileRoute('/invoices')({
+  staticData: {
+    featureId: 'invoice.list',
+    title: '請求書一覧',
+    allowedRoles: ['admin'],
+    seedScenario: 'default',
+  },
+  component: () => <Button testId="invoice.create">作成</Button>,
+});
+`,
+    });
+
+    const result = extractWithDiagnosticsOk(cwd);
+
+    expect(result.shell).toEqual({
+      sourceFile: 'apps/web/src/routes/__root.tsx',
+      ui: [
+        { testId: 'shell.nav-clients', kind: 'Link', label: '取引先一覧' },
+        { testId: 'shell.role-select', kind: 'Select', label: 'ロール' },
+      ],
+    });
+    expect(result.routeEntries[0]?.ui).toEqual([
+      { testId: 'invoice.create', kind: 'Button', label: '作成' },
+    ]);
+  });
+
+  it.each(['__root.ts', '__root.mts', '__root.cts'])(
+    '%s 拡張子のルートファイルからも到達可能な testId を抽出する',
+    (rootFileName) => {
+      const cwd = createTempProject({
+        'apps/web/src/shared/Header.tsx': `
+export const Header = () => <Button testId="shell.logout">ログアウト</Button>;
+`,
+        [`apps/web/src/routes/${rootFileName}`]: `
+import { Header } from '../shared/Header.tsx';
+export const Route = createRootRoute({ component: Header });
+`,
+      });
+
+      const result = extractWithDiagnosticsOk(cwd);
+
+      expect(result.shell).toEqual({
+        sourceFile: `apps/web/src/routes/${rootFileName}`,
+        ui: [{ testId: 'shell.logout', kind: 'Button', label: 'ログアウト' }],
+      });
+    },
+  );
+
+  it('対になる __root.lazy.tsx がある場合はその testId も shell.ui に含める', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/__root.tsx': `
+export const Route = createRootRoute({});
+`,
+      'apps/web/src/routes/__root.lazy.tsx': `
+export const Route = createLazyRootRoute({
+  component: () => <Button testId="shell.lazy-btn">切替</Button>,
+});
+`,
+    });
+
+    const result = extractWithDiagnosticsOk(cwd);
+
+    expect(result.shell).toEqual({
+      sourceFile: 'apps/web/src/routes/__root.tsx',
+      ui: [{ testId: 'shell.lazy-btn', kind: 'Button', label: '切替' }],
+    });
+    expect(result.routeEntries).toEqual([]);
+    expect(result.unmapped).toEqual([]);
+  });
+
+  it('サブディレクトリ配下の __root.tsx は shell として扱わない', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/admin/__root.tsx': `
+export const Route = createRootRoute({
+  component: () => <div testId="nested.root" />,
+});
+`,
+    });
+
+    const result = extractWithDiagnosticsOk(cwd);
+
+    expect(result.shell).toBeNull();
+  });
+
+  it('apps/web/src/routes 直下に複数の __root ファイルがある場合は InvalidArgument エラーを返す', () => {
+    const cwd = createTempProject({
+      'apps/web/src/routes/__root.tsx': 'export const Route = createRootRoute({});',
+      'apps/web/src/routes/__root.ts': 'export const Route = createRootRoute({});',
+    });
+
+    const error = extractWithDiagnosticsErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('__root');
+  });
+
+  it.each([
+    [
+      '動的 import()',
+      {
+        'apps/web/src/shared/SessionBar.tsx': "export const loadNav = () => import('./Nav.tsx');",
+        'apps/web/src/routes/__root.tsx': `
+import { loadNav } from '../shared/SessionBar.tsx';
+export const Route = createRootRoute({ component: () => <div>{String(Boolean(loadNav))}</div> });
+`,
+      },
+      'apps/web/src/shared/SessionBar.tsx',
+    ],
+    [
+      '解決できないローカル import',
+      {
+        'apps/web/src/routes/__root.tsx': `
+import { MissingBar } from '../shared/missing-bar.tsx';
+export const Route = createRootRoute({ component: MissingBar });
+`,
+      },
+      '../shared/missing-bar.tsx',
+    ],
+    [
+      'testId の後ろの JSX スプレッド',
+      {
+        'apps/web/src/shared/SessionBar.tsx': `
+export const SessionBar = (props: Record<string, unknown>) => (
+  <Button testId="shell.nav" {...props}>移動</Button>
+);
+`,
+        'apps/web/src/routes/__root.tsx': `
+import { SessionBar } from '../shared/SessionBar.tsx';
+export const Route = createRootRoute({ component: SessionBar });
+`,
+      },
+      'apps/web/src/shared/SessionBar.tsx',
+    ],
+    [
+      '動的な testId',
+      {
+        'apps/web/src/routes/__root.tsx': `
+const id = 'shell.' + String(1);
+export const Route = createRootRoute({ component: () => <div testId={id} /> });
+`,
+      },
+      'apps/web/src/routes/__root.tsx',
+    ],
+  ])(
+    '__root から到達するファイルに %s がある場合は InvalidArgument エラーを返す',
+    (_label, files, expectedFragment) => {
+      const cwd = createTempProject(files);
+
+      const error = extractWithDiagnosticsErr(cwd);
+
+      expect(error.kind).toBe('InvalidArgument');
+      expect(error.message).toContain(expectedFragment);
+    },
+  );
 });

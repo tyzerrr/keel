@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { HttpMethodSchema, KeelProjectConfigSchema } from './featuremap.type.ts';
+import {
+  FeatureShellSchema,
+  HttpMethodSchema,
+  KeelProjectConfigSchema,
+} from './featuremap.type.ts';
 
 describe('HttpMethodSchema', () => {
   it.each(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD', 'TRACE'])(
@@ -23,5 +27,33 @@ describe('KeelProjectConfigSchema', () => {
   it('キー名を誤記した未知のキーを拒否する', () => {
     expect(KeelProjectConfigSchema.safeParse({ role: ['owner'] }).success).toBe(false);
     expect(KeelProjectConfigSchema.safeParse({ allowedRoles: ['owner'] }).success).toBe(false);
+  });
+});
+
+describe('FeatureShellSchema', () => {
+  it('sourceFile と ui を持つ共有レイアウトを受け入れる', () => {
+    expect(
+      FeatureShellSchema.safeParse({
+        sourceFile: 'apps/web/src/routes/__root.tsx',
+        ui: [{ testId: 'shell.tenant-select', kind: 'Select', label: 'テナント' }],
+      }).success,
+    ).toBe(true);
+    expect(
+      FeatureShellSchema.safeParse({
+        sourceFile: 'apps/web/src/routes/__root.tsx',
+        ui: [],
+      }).success,
+    ).toBe(true);
+  });
+
+  it('空の sourceFile や未知のキーを拒否する', () => {
+    expect(FeatureShellSchema.safeParse({ sourceFile: '', ui: [] }).success).toBe(false);
+    expect(
+      FeatureShellSchema.safeParse({
+        sourceFile: 'apps/web/src/routes/__root.tsx',
+        ui: [],
+        extra: true,
+      }).success,
+    ).toBe(false);
   });
 });
