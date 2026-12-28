@@ -104,7 +104,7 @@ describe('apiGet', () => {
       schema: ClientSchema,
     });
 
-    expect(result._unsafeUnwrapErr()).toEqual({ kind: 'NetworkError' });
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: 'NotSent', reason: 'InvalidRequest' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -228,6 +228,25 @@ describe('apiMutation', () => {
     expect(first).toEqual(second);
     expect(first?.[0]).toBe('/api/clients?a=1&b=2&b=1');
     expect(first?.[1]?.body).toBe('{"a":{"x":2,"y":1},"z":[{"b":null,"d":1},"x"]}');
+  });
+
+  it('JSON にできない本文は送信せずに失敗にする', async () => {
+    const fetchMock = stubJson(CLIENT);
+    const cyclic: Record<string, unknown> = {};
+    cyclic['self'] = cyclic;
+
+    const result = await sendApiMutation(
+      apiMutation({
+        method: 'POST',
+        path: '/api/clients',
+        body: z.custom<string>().parse(cyclic),
+        schema: ClientSchema,
+      }),
+      KEY,
+    );
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: 'NotSent', reason: 'InvalidRequest' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('DELETE は楽観ロックの version をクエリで渡し、本文と content-type を付けない', async () => {
