@@ -15,6 +15,8 @@ export type {
   StructuredApiError,
   UnexpectedResponseError,
 } from './api-error.type.ts';
+export { apiGet } from './api-request.ts';
+export type { ApiGetRequest, ApiPath, ApiQueryParams } from './api-request.type.ts';
 export { Button } from './button.tsx';
 export type { ButtonProps, ButtonVariant } from './button.type.ts';
 export { Checkbox } from './checkbox.tsx';
