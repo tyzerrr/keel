@@ -30,7 +30,6 @@ import {
   FeatureUiElementSchema,
   type FeatureUnmappedRouteDiagnostic,
   FeatureUnmappedRouteDiagnosticSchema,
-  type RouteCallOutcome,
   type RouteExtraction,
 } from './featuremap.type.ts';
 import {
@@ -58,6 +57,8 @@ const NON_CODE_ASSET_PATTERN =
   /\.(?:css|scss|sass|less|pcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|pdf|csv|json|txt|md|wasm|webmanifest|graphql|gql)$/i;
 
 const CREATE_FILE_ROUTE = 'createFileRoute';
+
+const SHELL_TEST_ID_PREFIX = 'shell.';
 
 const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -318,11 +319,17 @@ const checkDynamicImportsInFile = (
       );
 };
 
-export const collectReachableUiElements = (
+const collectReachableUiElementsWithFiles = (
   roots: readonly SourceFile[],
   webSrcRoot: string,
   cwd: string,
-): Result<readonly FeatureUiElement[], InvalidArgumentError> =>
+): Result<
+  {
+    readonly ui: readonly FeatureUiElement[];
+    readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+  },
+  InvalidArgumentError
+> =>
   Result.combine(
     roots.map((root) => collectReachableFiles(root, webSrcRoot, cwd, new Set())),
   ).andThen((maps) => {
@@ -332,19 +339,41 @@ export const collectReachableUiElements = (
       .map(([, file]) => file);
 
     return Result.combine(
-      files.map((file) =>
-        checkDynamicImportsInFile(file, cwd).andThen(() => extractUiElementsFromFile(file, cwd)),
-      ),
+      files.map((file) => {
+        const relFilePath = newRelativePath(cwd, file.getFilePath());
+        return checkDynamicImportsInFile(file, cwd)
+          .andThen(() => extractUiElementsFromFile(file, cwd))
+          .map((elements) => elements.map((element) => ({ element, relFilePath })));
+      }),
     ).map((perFile) => {
-      const byTestId = perFile
-        .flat()
-        .reduce<ReadonlyMap<string, FeatureUiElement>>(
-          (acc, element) => new Map([...acc, [element.testId, element]]),
-          new Map(),
-        );
-      return [...byTestId.values()].toSorted((a, b) => compareStrings(a.testId, b.testId));
+      const entries = perFile.flat();
+      const byTestId = entries.reduce<ReadonlyMap<string, FeatureUiElement>>(
+        (acc, { element }) => new Map([...acc, [element.testId, element]]),
+        new Map(),
+      );
+      const definingFilesByTestId = entries.reduce<ReadonlyMap<string, readonly string[]>>(
+        (acc, { element, relFilePath }) => {
+          const existing = acc.get(element.testId) ?? [];
+          const next = existing.includes(relFilePath)
+            ? existing
+            : [...existing, relFilePath].toSorted(compareStrings);
+          return new Map([...acc, [element.testId, next]]);
+        },
+        new Map(),
+      );
+      return {
+        ui: [...byTestId.values()].toSorted((a, b) => compareStrings(a.testId, b.testId)),
+        definingFilesByTestId,
+      };
     });
   });
+
+export const collectReachableUiElements = (
+  roots: readonly SourceFile[],
+  webSrcRoot: string,
+  cwd: string,
+): Result<readonly FeatureUiElement[], InvalidArgumentError> =>
+  collectReachableUiElementsWithFiles(roots, webSrcRoot, cwd).map(({ ui }) => ui);
 
 const readImportedName = (identifier: Node): string | null => {
   if (!Node.isIdentifier(identifier)) {
@@ -408,12 +437,22 @@ const lazySiblingsOf = (sourceFile: SourceFile): readonly SourceFile[] => {
 const newUnmappedOutcome = (
   relFilePath: string,
   reason: string,
-): Result<RouteCallOutcome, InvalidArgumentError> =>
+): Result<
+  { readonly kind: 'unmapped'; readonly diagnostic: FeatureUnmappedRouteDiagnostic },
+  InvalidArgumentError
+> =>
   validateInFile(
     FeatureUnmappedRouteDiagnosticSchema,
     { sourceFile: relFilePath, reason },
     relFilePath,
-  ).map((diagnostic): RouteCallOutcome => ({ kind: 'unmapped', diagnostic }));
+  ).map(
+    (
+      diagnostic,
+    ): { readonly kind: 'unmapped'; readonly diagnostic: FeatureUnmappedRouteDiagnostic } => ({
+      kind: 'unmapped',
+      diagnostic,
+    }),
+  );
 
 const ALLOWED_ROLES_REASON =
   'staticData.allowedRoles は空でない文字列リテラル配列で指定してください';
@@ -491,7 +530,15 @@ const extractRouteOutcomeFromCall = (
   sourceFile: SourceFile,
   cwd: string,
   webSrcRoot: string,
-): Result<RouteCallOutcome, InvalidArgumentError> => {
+): Result<
+  | {
+      readonly kind: 'mapped';
+      readonly entry: ExtractedRouteEntry;
+      readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+    }
+  | { readonly kind: 'unmapped'; readonly diagnostic: FeatureUnmappedRouteDiagnostic },
+  InvalidArgumentError
+> => {
   const relFilePath = newRelativePath(cwd, sourceFile.getFilePath());
   const routePath = extractStaticString(innerCall.getArguments()[0]);
   if (routePath === null) {
@@ -538,8 +585,8 @@ const extractRouteOutcomeFromCall = (
   }
 
   const uiRoots = [sourceFile, ...lazySiblingsOf(sourceFile)];
-  return collectReachableUiElements(uiRoots, webSrcRoot, cwd)
-    .andThen((ui) =>
+  return collectReachableUiElementsWithFiles(uiRoots, webSrcRoot, cwd).andThen(
+    ({ ui, definingFilesByTestId }) =>
       validateInFile(
         ExtractedRouteEntrySchema,
         {
@@ -552,9 +599,16 @@ const extractRouteOutcomeFromCall = (
           ui,
         },
         relFilePath,
+      ).map(
+        (
+          entry,
+        ): {
+          readonly kind: 'mapped';
+          readonly entry: ExtractedRouteEntry;
+          readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+        } => ({ kind: 'mapped', entry, definingFilesByTestId }),
       ),
-    )
-    .map((entry): RouteCallOutcome => ({ kind: 'mapped', entry }));
+  );
 };
 
 const MISSING_ROUTE_REASON =
@@ -564,7 +618,15 @@ const extractRouteOutcomesFromFile = (
   sourceFile: SourceFile,
   cwd: string,
   webSrcRoot: string,
-): readonly Result<RouteCallOutcome, InvalidArgumentError>[] => {
+): readonly Result<
+  | {
+      readonly kind: 'mapped';
+      readonly entry: ExtractedRouteEntry;
+      readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+    }
+  | { readonly kind: 'unmapped'; readonly diagnostic: FeatureUnmappedRouteDiagnostic },
+  InvalidArgumentError
+>[] => {
   const relFilePath = newRelativePath(cwd, sourceFile.getFilePath());
   const routeCalls = sourceFile.getDescendantsOfKind(SyntaxKind.CallExpression).flatMap((call) => {
     const kind = classifyCreateFileRouteCallee(call.getExpression());
@@ -628,7 +690,13 @@ const extractShellFromLoadedProject = (
   project: Project,
   cwd: string,
   webSrcRoot: string,
-): Result<FeatureShell | null, InvalidArgumentError> => {
+): Result<
+  {
+    readonly shell: FeatureShell;
+    readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+  } | null,
+  InvalidArgumentError
+> => {
   const routesRoot = join(webSrcRoot, 'routes');
   const rootFiles = project
     .getSourceFiles()
@@ -651,8 +719,11 @@ const extractShellFromLoadedProject = (
   }
   const relFilePath = newRelativePath(cwd, rootFile.getFilePath());
   const uiRoots = [rootFile, ...lazySiblingsOf(rootFile)];
-  return collectReachableUiElements(uiRoots, webSrcRoot, cwd).andThen((ui) =>
-    validateInFile(FeatureShellSchema, { sourceFile: relFilePath, ui }, relFilePath),
+  return collectReachableUiElementsWithFiles(uiRoots, webSrcRoot, cwd).andThen(
+    ({ ui, definingFilesByTestId }) =>
+      validateInFile(FeatureShellSchema, { sourceFile: relFilePath, ui }, relFilePath).map(
+        (shell) => ({ shell, definingFilesByTestId }),
+      ),
   );
 };
 
@@ -660,7 +731,15 @@ const collectRouteOutcomesFromLoadedProject = (
   project: Project,
   cwd: string,
   webSrcRoot: string,
-): readonly Result<RouteCallOutcome, InvalidArgumentError>[] => {
+): readonly Result<
+  | {
+      readonly kind: 'mapped';
+      readonly entry: ExtractedRouteEntry;
+      readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+    }
+  | { readonly kind: 'unmapped'; readonly diagnostic: FeatureUnmappedRouteDiagnostic },
+  InvalidArgumentError
+>[] => {
   const routesRoot = join(webSrcRoot, 'routes');
   return project
     .getSourceFiles()
@@ -672,7 +751,15 @@ const collectRouteOutcomesFromLoadedProject = (
 const collectRouteOutcomes = (
   project: Project,
   cwd: string,
-): readonly Result<RouteCallOutcome, InvalidArgumentError>[] => {
+): readonly Result<
+  | {
+      readonly kind: 'mapped';
+      readonly entry: ExtractedRouteEntry;
+      readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+    }
+  | { readonly kind: 'unmapped'; readonly diagnostic: FeatureUnmappedRouteDiagnostic },
+  InvalidArgumentError
+>[] => {
   const webSrcRoot = loadWebSourceFiles(project, cwd);
   return webSrcRoot === undefined
     ? []
@@ -680,18 +767,145 @@ const collectRouteOutcomes = (
 };
 
 const compareRouteEntries = (a: ExtractedRouteEntry, b: ExtractedRouteEntry): number =>
-  compareStrings(a.id, b.id);
+  compareStrings(a.id, b.id) || compareStrings(a.sourceFile, b.sourceFile);
 
 const compareUnmapped = (
   a: FeatureUnmappedRouteDiagnostic,
   b: FeatureUnmappedRouteDiagnostic,
 ): number => compareStrings(a.sourceFile, b.sourceFile) || compareStrings(a.reason, b.reason);
 
+const formatShellTestIdLocation = (
+  shell: FeatureShell,
+  definingFilesByTestId: ReadonlyMap<string, readonly string[]>,
+  testId: string,
+): string => {
+  const files = definingFilesByTestId.get(testId) ?? [shell.sourceFile];
+  return files.length === 1 && files[0] === shell.sourceFile
+    ? shell.sourceFile
+    : `${files.join(', ')} (ルート: ${shell.sourceFile})`;
+};
+
+const formatFeatureTestIdLocation = (
+  entry: ExtractedRouteEntry,
+  definingFilesByTestId: ReadonlyMap<string, readonly string[]>,
+  testId: string,
+): string => {
+  const files = definingFilesByTestId.get(testId) ?? [entry.sourceFile];
+  return files.length === 1 && files[0] === entry.sourceFile
+    ? `${entry.sourceFile} [${entry.id}]`
+    : `${files.join(', ')} (ルート: ${entry.sourceFile}, 機能: ${entry.id})`;
+};
+
+const validateShellAndFeatureTestIds = (
+  shellWithFiles: {
+    readonly shell: FeatureShell;
+    readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+  } | null,
+  mappedEntries: readonly {
+    readonly entry: ExtractedRouteEntry;
+    readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+  }[],
+): Result<void, InvalidArgumentError> => {
+  const shellTestIds =
+    shellWithFiles === null
+      ? []
+      : shellWithFiles.shell.ui.map((element) => element.testId).toSorted(compareStrings);
+
+  const featureEntriesByTestId = mappedEntries.reduce<
+    ReadonlyMap<
+      string,
+      readonly {
+        readonly entry: ExtractedRouteEntry;
+        readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+      }[]
+    >
+  >(
+    (acc, item) =>
+      item.entry.ui.reduce((inner, element) => {
+        const existing = inner.get(element.testId) ?? [];
+        return new Map([...inner, [element.testId, [...existing, item]]]);
+      }, acc),
+    new Map(),
+  );
+
+  const collisionLines =
+    shellWithFiles === null
+      ? []
+      : shellTestIds.flatMap((testId) => {
+          const matchedFeatures = featureEntriesByTestId.get(testId);
+          if (matchedFeatures === undefined || matchedFeatures.length === 0) {
+            return [];
+          }
+          const shellLocation = formatShellTestIdLocation(
+            shellWithFiles.shell,
+            shellWithFiles.definingFilesByTestId,
+            testId,
+          );
+          const featureLocations = matchedFeatures
+            .map((item) =>
+              formatFeatureTestIdLocation(item.entry, item.definingFilesByTestId, testId),
+            )
+            .join(' / ');
+          return [
+            `- [衝突] '${testId}': 共有レイアウト (${shellLocation}) と画面 (${featureLocations}) の両方で定義されています`,
+          ];
+        });
+
+  const shellPrefixLines =
+    shellWithFiles === null
+      ? []
+      : shellTestIds
+          .filter((testId) => !testId.startsWith(SHELL_TEST_ID_PREFIX))
+          .map((testId) => {
+            const shellLocation = formatShellTestIdLocation(
+              shellWithFiles.shell,
+              shellWithFiles.definingFilesByTestId,
+              testId,
+            );
+            return `- [共有レイアウト接頭辞] '${testId}': 共有レイアウト (${shellLocation}) の要素は '${SHELL_TEST_ID_PREFIX}' で始めてください`;
+          });
+
+  const featurePrefixLines = [...featureEntriesByTestId.keys()]
+    .toSorted(compareStrings)
+    .filter((testId) => testId.startsWith(SHELL_TEST_ID_PREFIX))
+    .map((testId) => {
+      const featureLocations = (featureEntriesByTestId.get(testId) ?? [])
+        .map((item) => formatFeatureTestIdLocation(item.entry, item.definingFilesByTestId, testId))
+        .join(' / ');
+      return `- [画面接頭辞] '${testId}': 画面 (${featureLocations}) の要素は '${SHELL_TEST_ID_PREFIX}' で始めず機能名で始めてください`;
+    });
+
+  const violations = [...collisionLines, ...shellPrefixLines, ...featurePrefixLines];
+  if (violations.length === 0) {
+    return ok(undefined);
+  }
+  return err(
+    newInvalidArgumentError(
+      [
+        `共有レイアウトと画面の testId 規約に違反しています。共有レイアウトの要素は '${SHELL_TEST_ID_PREFIX}' で始め、画面の要素は機能名で始めてください。`,
+        ...violations,
+      ].join('\n'),
+    ),
+  );
+};
+
 const requireMapped = (
-  outcome: RouteCallOutcome,
-): Result<ExtractedRouteEntry, InvalidArgumentError> =>
+  outcome:
+    | {
+        readonly kind: 'mapped';
+        readonly entry: ExtractedRouteEntry;
+        readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+      }
+    | { readonly kind: 'unmapped'; readonly diagnostic: FeatureUnmappedRouteDiagnostic },
+): Result<
+  {
+    readonly entry: ExtractedRouteEntry;
+    readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
+  },
+  InvalidArgumentError
+> =>
   outcome.kind === 'mapped'
-    ? ok(outcome.entry)
+    ? ok({ entry: outcome.entry, definingFilesByTestId: outcome.definingFilesByTestId })
     : err(newFileError(outcome.diagnostic.sourceFile, outcome.diagnostic.reason));
 
 export const extractRouteEntries = (
@@ -700,7 +914,10 @@ export const extractRouteEntries = (
 ): Result<readonly ExtractedRouteEntry[], InvalidArgumentError> =>
   Result.combine(
     collectRouteOutcomes(project, cwd).map((outcome) => outcome.andThen(requireMapped)),
-  ).map((entries) => entries.toSorted(compareRouteEntries));
+  ).andThen((items) => {
+    const sorted = items.toSorted((a, b) => compareRouteEntries(a.entry, b.entry));
+    return validateShellAndFeatureTestIds(null, sorted).map(() => sorted.map(({ entry }) => entry));
+  });
 
 export const extractRoutesWithDiagnostics = (
   project: Project,
@@ -710,17 +927,25 @@ export const extractRoutesWithDiagnostics = (
   if (webSrcRoot === undefined) {
     return ok({ shell: null, routeEntries: [], unmapped: [] });
   }
-  return extractShellFromLoadedProject(project, cwd, webSrcRoot).andThen((shell) =>
-    Result.combine(collectRouteOutcomesFromLoadedProject(project, cwd, webSrcRoot)).map(
-      (outcomes) => ({
-        shell,
-        routeEntries: outcomes
-          .flatMap((outcome) => (outcome.kind === 'mapped' ? [outcome.entry] : []))
-          .toSorted(compareRouteEntries),
-        unmapped: outcomes
+  return extractShellFromLoadedProject(project, cwd, webSrcRoot).andThen((shellWithFiles) =>
+    Result.combine(collectRouteOutcomesFromLoadedProject(project, cwd, webSrcRoot)).andThen(
+      (outcomes) => {
+        const mapped = outcomes
+          .flatMap((outcome) =>
+            outcome.kind === 'mapped'
+              ? [{ entry: outcome.entry, definingFilesByTestId: outcome.definingFilesByTestId }]
+              : [],
+          )
+          .toSorted((a, b) => compareRouteEntries(a.entry, b.entry));
+        const unmapped = outcomes
           .flatMap((outcome) => (outcome.kind === 'unmapped' ? [outcome.diagnostic] : []))
-          .toSorted(compareUnmapped),
-      }),
+          .toSorted(compareUnmapped);
+        return validateShellAndFeatureTestIds(shellWithFiles, mapped).map(() => ({
+          shell: shellWithFiles?.shell ?? null,
+          routeEntries: mapped.map(({ entry }) => entry),
+          unmapped,
+        }));
+      },
     ),
   );
 };
