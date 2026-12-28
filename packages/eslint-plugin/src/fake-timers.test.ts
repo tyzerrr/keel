@@ -330,6 +330,238 @@ describe('newFakeTimerTracker', () => {
     expect(readProbes(code)).toEqual([true]);
   });
 
+  it.each([
+    ['undefined', 'vi.useFakeTimers(undefined);'],
+    ['空のオブジェクト', 'vi.useFakeTimers({});'],
+    ['toFake のないオプション', "vi.useFakeTimers({ now: 0, 'loopLimit': 5 });"],
+    ['両方を含む toFake', "vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'setInterval'] });"],
+    ['引用符付きのキー', "vi.useFakeTimers({ 'toFake': ['setInterval', `setTimeout`] });"],
+    [
+      '型のラッパー',
+      "vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] as const } satisfies Options);",
+    ],
+    ['const のオプション', 'const options = { now: 0 }; vi.useFakeTimers(options);'],
+    [
+      'const の別名のオプション',
+      "const base = { toFake: ['setTimeout', 'setInterval'] }; const options = base; vi.useFakeTimers(options);",
+    ],
+    [
+      '繰り返し使う const のオプション',
+      'const options = { now: 0 }; vi.useFakeTimers(options); vi.useRealTimers(); vi.useFakeTimers(options);',
+    ],
+  ])('引数が %s なら偽タイマーを有効とみなす', (_name, enable) => {
+    expect(readProbes(`it('a', () => { ${enable} probe(); });`)).toEqual([true]);
+  });
+
+  it.each([
+    ['Date だけの toFake', "vi.useFakeTimers({ toFake: ['Date'] });"],
+    ['setInterval の欠けた toFake', "vi.useFakeTimers({ toFake: ['setTimeout'] });"],
+    ['setTimeout の欠けた toFake', "vi.useFakeTimers({ toFake: ['setInterval'] });"],
+    ['空の toFake', 'vi.useFakeTimers({ toFake: [] });'],
+    ['配列でない toFake', 'vi.useFakeTimers({ toFake: timers });'],
+    [
+      '変数に入れた配列の toFake',
+      "const toFake = ['setTimeout', 'setInterval']; vi.useFakeTimers({ toFake });",
+    ],
+    [
+      '読めない要素を含む toFake',
+      "vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', name] });",
+    ],
+    [
+      'スプレッドを含む toFake',
+      "vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', ...rest] });",
+    ],
+    ['穴のある toFake', "vi.useFakeTimers({ toFake: ['setTimeout', , 'setInterval'] });"],
+    [
+      '重複した toFake',
+      "vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'], toFake: ['Date'] });",
+    ],
+    ['getter の toFake', "vi.useFakeTimers({ get toFake() { return ['Date']; } });"],
+    ['toNotFake', "vi.useFakeTimers({ toNotFake: ['setTimeout'] });"],
+    ['getter の now', 'vi.useFakeTimers({ get now() { return 0; } });'],
+    [
+      '一部だけを有効にする getter の now',
+      "vi.useFakeTimers({ get now() { vi.useFakeTimers({ toFake: ['Date'] }); return 0; } });",
+    ],
+    ['setter の now', 'vi.useFakeTimers({ set now(value) {} });'],
+    ['メソッドの now', 'vi.useFakeTimers({ now() { return 0; } });'],
+    ['__proto__ の toFake', "vi.useFakeTimers({ __proto__: { toFake: ['Date'] } });"],
+    ['引用符付きの __proto__', "vi.useFakeTimers({ '__proto__': { toFake: ['Date'] } });"],
+    [
+      '__proto__ を含む const のオプション',
+      "const options = { __proto__: { toFake: ['Date'] } }; vi.useFakeTimers(options);",
+    ],
+    ['スプレッドを含むオプション', 'vi.useFakeTimers({ now: 0, ...options });'],
+    ['算出キー', "vi.useFakeTimers({ [name]: ['Date'] });"],
+    ['引数のスプレッド', 'vi.useFakeTimers(...args);'],
+    ['関数の返り値', 'vi.useFakeTimers(newOptions());'],
+    ['条件式', 'vi.useFakeTimers(enabled ? { now: 0 } : { now: 1 });'],
+    ['宣言のない識別子', 'vi.useFakeTimers(options);'],
+    ['null', 'vi.useFakeTimers(null);'],
+    ['隠された undefined', 'const undefined = newOptions(); vi.useFakeTimers(undefined);'],
+    ['let のオプション', 'let options = { now: 0 }; vi.useFakeTimers(options);'],
+    [
+      '分岐を含む const のオプション',
+      'const options = enabled ? custom : { now: 0 }; vi.useFakeTimers(options);',
+    ],
+    [
+      '分割代入したオプション',
+      'const { options } = { options: { now: 0 } }; vi.useFakeTimers(options);',
+    ],
+    [
+      'Date だけの const のオプション',
+      "const options = { toFake: ['Date'] }; vi.useFakeTimers(options);",
+    ],
+    [
+      'プロパティを書き換えた const のオプション',
+      "const options = { now: 0 }; options.toFake = ['Date']; vi.useFakeTimers(options);",
+    ],
+    [
+      'ほかの関数に渡した const のオプション',
+      "const options = { now: 0 }; Object.assign(options, { toFake: ['Date'] }); vi.useFakeTimers(options);",
+    ],
+    [
+      '別名の元を書き換えた const のオプション',
+      "const base = { now: 0 }; const options = base; base.toFake = ['Date']; vi.useFakeTimers(options);",
+    ],
+    ['循環した const のオプション', 'const a = b; const b = a; vi.useFakeTimers(a);'],
+    ['自分自身を指す const のオプション', 'const a = a; vi.useFakeTimers(a);'],
+  ])('引数が %s なら偽タイマーを有効とみなさない', (_name, enable) => {
+    expect(readProbes(`it('a', () => { ${enable} probe(); });`).at(-1)).toBe(false);
+  });
+
+  it.each([
+    ['export const', 'export const options = { now: 0 };'],
+    ['export { }', 'const options = { now: 0 }; export { options };'],
+    ['export default', 'const options = { now: 0 }; export default options;'],
+    ['export const の別名', 'export const base = { now: 0 }; const options = base;'],
+  ])('ほかのモジュールへ公開したオプション（%s）では有効とみなさない', (_name, header) => {
+    expect(readProbes(`${header} it('a', () => { vi.useFakeTimers(options); probe(); });`)).toEqual(
+      [false],
+    );
+  });
+
+  it('公開していないファイル直下の const のオプションでは有効とみなす', () => {
+    expect(
+      readProbes(
+        "const options = { now: 0 }; it('a', () => { vi.useFakeTimers(options); probe(); });",
+      ),
+    ).toEqual([true]);
+  });
+
+  it('import したオプションでは偽タイマーを有効とみなさない', () => {
+    expect(
+      readProbes(
+        "import { options } from './options.ts'; it('a', () => { vi.useFakeTimers(options); probe(); });",
+      ),
+    ).toEqual([false]);
+  });
+
+  it.each([
+    [
+      '一部だけの有効化に続けた全部の有効化',
+      "it('a', () => { vi.useFakeTimers({ toFake: ['Date'] }); vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      '外側の beforeEach で一部だけ有効にした後の全部の有効化',
+      "beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); }); it('a', () => { vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      '実タイマーへの復帰を挟んだ全部の有効化',
+      "it('a', () => { vi.useFakeTimers({ toFake: ['Date'] }); vi.useRealTimers(); vi.useFakeTimers(); probe(); });",
+      [true],
+    ],
+    [
+      '内側での一部だけの有効化',
+      "beforeEach(() => { vi.useFakeTimers(); }); it('a', () => { probe(); vi.useRealTimers(); vi.useFakeTimers({ toFake: ['Date'] }); probe(); });",
+      [true, false],
+    ],
+    [
+      '一部だけの有効化から不確実に戻した後の全部の有効化',
+      "it('a', () => { vi.useFakeTimers({ toFake: ['Date'] }); (enabled ? vi.useRealTimers : noop)(); vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      '一部だけの有効化から分岐の中で戻した後の全部の有効化',
+      "it('a', () => { vi.useFakeTimers({ toFake: ['Date'] }); if (cond) { vi.useRealTimers(); } vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      '一部だけの有効化から && で戻した後の全部の有効化',
+      "it('a', () => { vi.useFakeTimers({ toFake: ['Date'] }); cond && vi.useRealTimers(); vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      '一部だけの有効化から同じ分岐の中で戻した後の全部の有効化',
+      "it('a', () => { vi.useFakeTimers({ toFake: ['Date'] }); if (cond) { vi.useRealTimers(); vi.useFakeTimers(); probe(); } });",
+      [true],
+    ],
+    [
+      '一部だけの有効化から finally で戻した後の全部の有効化',
+      "it('a', () => { vi.useFakeTimers({ toFake: ['Date'] }); try { noop(); } finally { vi.useRealTimers(); } vi.useFakeTimers(); probe(); });",
+      [true],
+    ],
+    [
+      '全部の有効化から不確実に戻した後の全部の有効化',
+      "it('a', () => { vi.useFakeTimers(); (enabled ? vi.useRealTimers : noop)(); probe(); vi.useFakeTimers(); probe(); });",
+      [false, true],
+    ],
+    [
+      '分岐の中の一部だけの有効化に続けた全部の有効化',
+      "it('a', () => { if (cond) { vi.useFakeTimers({ toFake: ['Date'] }); } vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      'call での一部だけの有効化に続けた全部の有効化',
+      "it('a', () => { vi.useFakeTimers.call(vi, { toFake: ['Date'] }); vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      'let の別名での一部だけの有効化に続けた全部の有効化',
+      "it('a', () => { let enable = vi.useFakeTimers; enable({ toFake: ['Date'] }); vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      '条件式での一部だけの有効化に続けた全部の有効化',
+      "it('a', () => { (enabled ? vi.useFakeTimers : noop)({ toFake: ['Date'] }); vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      '間接的な一部だけの有効化から実タイマーへ戻した後の全部の有効化',
+      "it('a', () => { vi.useFakeTimers.call(vi, { toFake: ['Date'] }); vi.useRealTimers(); vi.useFakeTimers(); probe(); });",
+      [true],
+    ],
+    [
+      '呼び出すまでの bind した有効化',
+      "it('a', () => { const enable = vi.useFakeTimers.bind(vi, { toFake: ['Date'] }); vi.useFakeTimers(); probe(); });",
+      [true],
+    ],
+    [
+      '引数での一部だけの有効化',
+      "it('a', () => { vi.useFakeTimers(); probe(vi.useFakeTimers({ toFake: ['Date'] })); });",
+      [false],
+    ],
+    [
+      'beforeAll での一部だけの有効化を afterEach で戻す',
+      "beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'] }); }); afterEach(() => { vi.useRealTimers(); }); it('a', () => { vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      'afterEach での一部だけの有効化に続く beforeEach',
+      "beforeEach(() => { vi.useFakeTimers(); }); afterEach(() => { vi.useRealTimers(); vi.useFakeTimers({ toFake: ['Date'] }); }); it('a', () => {}); it('b', () => { probe(); });",
+      [false],
+    ],
+    [
+      'テストの後ろに直書きした一部だけの有効化',
+      "it('a', () => { vi.useFakeTimers(); probe(); }); vi.useFakeTimers({ toFake: ['Date'] });",
+      [false],
+    ],
+  ])('%s を vitest の実行時の動きに合わせて判定する', (_name, code, expected) => {
+    expect(readProbes(code)).toEqual(expected);
+  });
+
   it('切り替えの前後で結果が変わる', () => {
     expect(
       readProbes(
@@ -482,8 +714,10 @@ describe('newFakeTimerTracker', () => {
 
   it.each([
     ['有効化', 'vi.useFakeTimers();', true],
+    ['一部だけの有効化', "vi.useFakeTimers({ toFake: ['Date'] });", true],
     ['復帰', 'vi.useRealTimers();', true],
     ['タイマーかもしれない呼び出し', '(enabled ? vi.useRealTimers : setTimeout)(run, 10);', false],
+    ['有効化かもしれない呼び出し', '(enabled ? vi.useFakeTimers : setTimeout)(run, 10);', false],
     ['無関係な呼び出し', 'setTimeout(run, 10);', false],
   ])('%s が切り替えだけの呼び出しかを返す', (_name, code, expected) => {
     const sourceCode = inspectCode(code);

@@ -4,14 +4,24 @@ import {
   readImportedName,
   readMemberPropertyName,
   readPropertyKeyName,
+  readStaticString,
 } from './ast.ts';
 import { climbWrappers, unwrapExpression } from './expression.ts';
-import type { FakeTimerTracker, TimerFrame, TimerPhase, TimerSwitch } from './fake-timers.type.ts';
+import type {
+  FakeTimerTracker,
+  TimerFrame,
+  TimerMode,
+  TimerPhase,
+  TimerState,
+  TimerSwitch,
+} from './fake-timers.type.ts';
 import { readInvocation } from './invocation.ts';
 import { isMethodReference } from './origin.ts';
 import type { TraceState, ValueOrigin } from './origin.type.ts';
 
 const VITEST_MODULE = 'vitest';
+
+const PROTOTYPE_KEY = '__proto__';
 
 const VITEST_OBJECT_NAMES: ReadonlySet<string | null> = new Set(['vi', 'vitest']);
 
@@ -56,6 +66,8 @@ const CONDITIONAL_PARENT_TYPES: ReadonlySet<AST_NODE_TYPES> = new Set([
 ]);
 
 const CONDITIONAL_ASSIGNMENT_OPERATORS: ReadonlySet<string> = new Set(['&&=', '||=', '??=']);
+
+const AWAITED_TIMER_NAMES: readonly string[] = ['setTimeout', 'setInterval'];
 
 const MAX_ALIASES = 8;
 
@@ -124,26 +136,130 @@ const readVitestPath = (
   return [...source, ...readDestructuredPath(definition.name, definition.node.id)];
 };
 
-const readSwitchedToFake = (
+const readSwitchMethod = (
   call: TSESTree.CallExpression,
   sourceCode: TraceState['sourceCode'],
-): boolean | null => {
+): 'useFakeTimers' | 'useRealTimers' | null => {
   const [owner, method, ...rest] = readVitestPath(call.callee, sourceCode) ?? [];
   if (rest.length > 0 || !VITEST_OBJECT_NAMES.has(owner ?? null)) {
     return null;
   }
-  if (method === 'useFakeTimers') {
-    return true;
-  }
-  return method === 'useRealTimers' ? false : null;
+  return method === 'useFakeTimers' || method === 'useRealTimers' ? method : null;
 };
 
-const mayRestoreRealTimers = (
-  call: TSESTree.CallExpression,
+const listsAwaitedTimers = (node: TSESTree.Node): boolean => {
+  const list = unwrapExpression(node);
+  if (list.type !== AST_NODE_TYPES.ArrayExpression) {
+    return false;
+  }
+  const names = list.elements.map((element) => readStaticString(unwrapExpression(element)));
+  return !names.includes(null) && AWAITED_TIMER_NAMES.every((name) => names.includes(name));
+};
+
+const keepsAwaitedTimersFake = (property: TSESTree.ObjectLiteralElement): boolean => {
+  if (
+    property.type === AST_NODE_TYPES.SpreadElement ||
+    property.computed ||
+    property.kind !== 'init' ||
+    property.method
+  ) {
+    return false;
+  }
+  const key = readPropertyKeyName(property);
+  if (key === 'toFake') {
+    return listsAwaitedTimers(property.value);
+  }
+  return key !== null && key !== 'toNotFake' && key !== PROTOTYPE_KEY;
+};
+
+const isFakeTimersArgument = (
+  node: TSESTree.Node,
   sourceCode: TraceState['sourceCode'],
 ): boolean => {
+  const argument = climbWrappers(node);
+  return (
+    argument.parent?.type === AST_NODE_TYPES.CallExpression &&
+    argument.parent.callee !== argument &&
+    readSwitchMethod(argument.parent, sourceCode) === 'useFakeTimers'
+  );
+};
+
+const readUnsharedConstValue = (
+  identifier: TSESTree.Identifier,
+  sourceCode: TraceState['sourceCode'],
+): TSESTree.Expression | null => {
+  const variable = ASTUtils.findVariable(sourceCode.getScope(identifier), identifier);
+  const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
+  if (
+    definition?.type !== TSESLint.Scope.DefinitionType.Variable ||
+    definition.parent.kind !== 'const' ||
+    definition.parent.parent.type === AST_NODE_TYPES.ExportNamedDeclaration ||
+    definition.node.id.type !== AST_NODE_TYPES.Identifier
+  ) {
+    return null;
+  }
+  const isUnshared = variable?.references.every(
+    (reference) =>
+      reference.init === true ||
+      reference.identifier === identifier ||
+      isFakeTimersArgument(reference.identifier, sourceCode),
+  );
+  return isUnshared === true ? definition.node.init : null;
+};
+
+const isUndefined = (node: TSESTree.Node, sourceCode: TraceState['sourceCode']): boolean =>
+  node.type === AST_NODE_TYPES.Identifier &&
+  node.name === 'undefined' &&
+  (ASTUtils.findVariable(sourceCode.getScope(node), node)?.defs ?? []).length === 0;
+
+const isFullyFakingConfig = (
+  node: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+  aliases = 0,
+): boolean => {
+  const config = unwrapExpression(node);
+  if (config.type === AST_NODE_TYPES.ObjectExpression) {
+    return config.properties.every(keepsAwaitedTimersFake);
+  }
+  if (config.type !== AST_NODE_TYPES.Identifier || aliases > MAX_ALIASES) {
+    return false;
+  }
+  if (isUndefined(config, sourceCode)) {
+    return true;
+  }
+  const value = readUnsharedConstValue(config, sourceCode);
+  return value !== null && isFullyFakingConfig(value, sourceCode, aliases + 1);
+};
+
+const readSwitchedMode = (
+  call: TSESTree.CallExpression,
+  sourceCode: TraceState['sourceCode'],
+): TimerMode | null => {
+  const method = readSwitchMethod(call, sourceCode);
+  if (method !== 'useFakeTimers') {
+    return method === null ? null : 'real';
+  }
+  const [config] = call.arguments;
+  return config === undefined || isFullyFakingConfig(config, sourceCode) ? 'fake' : 'uncertain';
+};
+
+const mayCallTimerMethod = (
+  call: TSESTree.CallExpression,
+  sourceCode: TraceState['sourceCode'],
+  method: 'useFakeTimers' | 'useRealTimers',
+): boolean => {
   const { kind, callee } = readInvocation(call);
-  return kind !== 'bind' && isMethodReference(callee, sourceCode, 'useRealTimers');
+  return kind !== 'bind' && isMethodReference(callee, sourceCode, method);
+};
+
+const nextTimerState = (state: TimerState, mode: TimerMode): TimerState => {
+  if (mode === 'real' || mode === 'uncertain') {
+    return mode;
+  }
+  if (state === 'uncertain') {
+    return 'uncertain';
+  }
+  return mode === 'fake' ? 'fake' : 'real';
 };
 
 const readRootName = (callee: TSESTree.Node): string | null => {
@@ -221,7 +337,7 @@ const findCertainScope = (node: TSESTree.Node, container: TSESTree.Node): TSESTr
 const listPlacements = (
   call: TSESTree.CallExpression,
   sourceCode: TraceState['sourceCode'],
-): readonly Omit<TimerSwitch, 'position' | 'isFake'>[] => {
+): readonly Omit<TimerSwitch, 'position' | 'mode'>[] => {
   const frame = findDirectFrame(call, sourceCode);
   if (frame === undefined) {
     return [];
@@ -249,6 +365,9 @@ const isCertainAt = ({ certainWithin }: TimerSwitch, node: TSESTree.Node): boole
   certainWithin !== null &&
   certainWithin.range[0] <= node.range[0] &&
   node.range[1] <= certainWithin.range[1];
+
+const readModeAt = (timerSwitch: TimerSwitch, node: TSESTree.Node): TimerMode =>
+  timerSwitch.mode === 'real' && !isCertainAt(timerSwitch, node) ? 'maybe-real' : timerSwitch.mode;
 
 const readPhase = (
   node: TSESTree.Node,
@@ -278,10 +397,10 @@ const listAppliedSwitches = (
     .filter((frame) => frame.phase !== 'collect')
     .map(({ container }) => container);
   const candidates = switches
-    .filter((candidate) => !candidate.isFake || isCertainAt(candidate, node))
+    .filter((candidate) => candidate.mode !== 'fake' || isCertainAt(candidate, node))
     .toSorted((a, b) => a.position - b.position);
-  const isBefore = ({ isFake, position }: TimerSwitch): boolean =>
-    isFake ? position <= node.range[0] : position < node.range[1];
+  const isBefore = ({ mode, position }: TimerSwitch): boolean =>
+    mode === 'fake' ? position <= node.range[0] : position < node.range[1];
   const listHooked = (hookPhase: TimerPhase): readonly TimerSwitch[] =>
     suites.flatMap((suite) =>
       candidates.filter(
@@ -298,7 +417,7 @@ const listAppliedSwitches = (
       (candidate) =>
         candidate.phase === 'collect' &&
         suites.includes(candidate.container) &&
-        (isBefore(candidate) || (phase !== 'collect' && !candidate.isFake)),
+        (isBefore(candidate) || (phase !== 'collect' && candidate.mode !== 'fake')),
     ),
     ...PRECEDING_HOOK_PHASES[phase].flatMap(listHooked),
     ...listHooked(phase).filter(
@@ -312,23 +431,32 @@ const listAppliedSwitches = (
 
 export const newFakeTimerTracker = (sourceCode: TraceState['sourceCode']): FakeTimerTracker => {
   const switches: TimerSwitch[] = [];
-  const addSwitch = (call: TSESTree.CallExpression, isFake: boolean): void => {
+  const addSwitch = (call: TSESTree.CallExpression, mode: TimerMode): void => {
     switches.push(
       ...listPlacements(call, sourceCode).map((placement) => ({
         ...placement,
         position: call.range[1],
-        isFake,
+        mode,
       })),
     );
   };
   return {
     recordSwitch: (call) => {
-      const switchedToFake = readSwitchedToFake(call, sourceCode);
-      if (switchedToFake !== null || mayRestoreRealTimers(call, sourceCode)) {
-        addSwitch(call, switchedToFake ?? false);
+      const mode = readSwitchedMode(call, sourceCode);
+      if (mode !== null) {
+        addSwitch(call, mode);
+        return true;
       }
-      return switchedToFake !== null;
+      if (mayCallTimerMethod(call, sourceCode, 'useFakeTimers')) {
+        addSwitch(call, 'uncertain');
+      } else if (mayCallTimerMethod(call, sourceCode, 'useRealTimers')) {
+        addSwitch(call, 'maybe-real');
+      }
+      return false;
     },
-    isFakeAt: (node) => listAppliedSwitches(node, switches, sourceCode).at(-1)?.isFake ?? false,
+    isFakeAt: (node) =>
+      listAppliedSwitches(node, switches, sourceCode)
+        .map((applied) => readModeAt(applied, node))
+        .reduce<TimerState>(nextTimerState, 'real') === 'fake',
   };
 };
