@@ -895,7 +895,7 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
         ],
       },
     });
-    expect(report.error?.message).toContain('1');
+    expect(report.error?.message).toContain('titleWarnings=1');
     expect(phaseNames(report)).toEqual(ALL_PHASES);
     expect(failedPhases(report)).toEqual(['GUARD']);
     expect(callNamed(world, 'playwright-test')).toBeDefined();
@@ -928,7 +928,7 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
         ],
       },
     });
-    expect(report.error?.message).toContain('2');
+    expect(report.error?.message).toContain('titleWarnings=2');
     expect(failedPhases(report)).toEqual(['TEST', 'GUARD']);
     expectCollectAndTeardown(world, report);
   });

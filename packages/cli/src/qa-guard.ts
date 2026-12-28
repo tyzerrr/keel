@@ -809,11 +809,12 @@ const normalizeReportPath = (path: string, cwd: DirectoryPath): string => {
 const resolveSpecFile = (
   report: QaPlaywrightReport,
   spec: PlaywrightSpec,
-  cwd?: DirectoryPath,
-): string => {
-  const resolved = report.rootDir === null ? spec.file : resolve(report.rootDir, spec.file);
-  return cwd === undefined ? resolved.split(sep).join('/') : normalizeReportPath(resolved, cwd);
-};
+  cwd: DirectoryPath,
+): string =>
+  normalizeReportPath(
+    report.rootDir === null ? spec.file : resolve(report.rootDir, spec.file),
+    cwd,
+  );
 
 const specIdentityKey = (spec: PlaywrightSpec, file: string): string =>
   spec.id ?? JSON.stringify([file, spec.line, spec.title]);
@@ -932,9 +933,17 @@ const newTestFailure = (
   };
 };
 
+const describeTitleContract = (
+  spec: PlaywrightSpec,
+): { readonly testId: string | null; readonly reasons: readonly QaTitleWarningReason[] } =>
+  parseQaTestTitle(spec.title, spec.tags).match(
+    (title) => ({ testId: title.testId, reasons: title.warnings }),
+    (reason) => ({ testId: null, reasons: [reason] }),
+  );
+
 const newTitleWarnings = (
   report: QaPlaywrightReport | null,
-  cwd?: DirectoryPath,
+  cwd: DirectoryPath,
 ): readonly QaTitleWarning[] => {
   if (report === null) {
     return [];
@@ -943,45 +952,29 @@ const newTitleWarnings = (
     ...new Map(
       report.specs.map((spec) => {
         const file = resolveSpecFile(report, spec, cwd);
-        return [
-          specIdentityKey(spec, file),
-          { spec, file, parsed: parseQaTestTitle(spec.title, spec.tags) },
-        ];
+        return [specIdentityKey(spec, file), { spec, file, ...describeTitleContract(spec) }];
       }),
     ).values(),
   ];
-  const testIdCounts = distinctSpecs.reduce((counts, entry) => {
-    const testId = entry.parsed.match(
-      (parsed) => parsed.testId,
-      () => null,
-    );
-    if (testId !== null) {
-      counts.set(testId, (counts.get(testId) ?? 0) + 1);
-    }
-    return counts;
-  }, new Map<string, number>());
-  return distinctSpecs.flatMap(({ spec, file, parsed }): readonly QaTitleWarning[] =>
-    parsed.match(
-      (title) => {
-        const duplicate: readonly QaTitleWarningReason[] =
-          (testIdCounts.get(title.testId) ?? 0) >= 2 ? ['duplicate_test_id'] : [];
-        return [...title.warnings, ...duplicate].map((reason) => ({
-          file,
-          line: spec.line,
-          title: spec.title,
-          reason,
-        }));
-      },
-      (reason) => [{ file, line: spec.line, title: spec.title, reason }],
-    ),
-  );
+  const testIds = distinctSpecs.flatMap(({ testId }) => (testId === null ? [] : [testId]));
+  const duplicated = new Set(testIds.filter((testId, index) => testIds.indexOf(testId) !== index));
+  return distinctSpecs.flatMap(({ spec, file, testId, reasons }): readonly QaTitleWarning[] => {
+    const duplicate: readonly QaTitleWarningReason[] =
+      testId !== null && duplicated.has(testId) ? ['duplicate_test_id'] : [];
+    return [...reasons, ...duplicate].map((reason) => ({
+      file,
+      line: spec.line,
+      title: spec.title,
+      reason,
+    }));
+  });
 };
 
 export const verifyPostRunGuard = (params: {
   readonly list: QaPlaywrightReport;
   readonly test: QaPlaywrightReport;
   readonly qaSha: QaSha | null;
-  readonly cwd?: DirectoryPath;
+  readonly cwd: DirectoryPath;
 }): QaPostRunGuardResult => {
   const listed = collectTests(params.list);
   const ran = collectTests(params.test);
