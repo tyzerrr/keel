@@ -23,6 +23,7 @@
               pkgs.bun
               pkgs.nodejs_26
               pkgs.pnpm
+              pkgs.python3
             ];
           };
         }
