@@ -18,7 +18,11 @@ import {
   type SeedScenarioHandlers,
   type SeedScenarioRegistry,
 } from './qa-seed.type.ts';
-import { type RecordId, RecordIdSchema } from './table.type.ts';
+import {
+  RecordIdValueSchema,
+  type RecordIdZodSchema,
+  type SingleRecordTableName,
+} from './record-id.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
 const QA_ID_NAMESPACE = Buffer.from(
@@ -37,7 +41,8 @@ const MIN_UPDATED_VERSION = 2;
 
 const QA_TENANT_KEYS = QaTenantKeySchema.options;
 
-const newQaRecordId = (uuid: string): RecordId => RecordIdSchema.parse(uuid);
+const newQaRecordId = <TName extends string>(uuid: string): z.output<RecordIdZodSchema<TName>> =>
+  RecordIdValueSchema.brand<`RecordId:${TName}`>().parse(uuid);
 
 const applyUuidV5Bits = (byte: number, index: number): number =>
   index === UUID_VERSION_BYTE
@@ -46,7 +51,11 @@ const applyUuidV5Bits = (byte: number, index: number): number =>
       ? (byte & 0x3f) | 0x80
       : byte;
 
-export const qaId = (tenantKey: QaTenantKey, entity: string, index: number): RecordId => {
+export const qaId = <TName extends string>(
+  tenantKey: QaTenantKey,
+  entity: string extends TName ? TName : SingleRecordTableName<TName>,
+  index: number,
+): z.output<RecordIdZodSchema<TName>> => {
   const digest = createHash('sha1')
     .update(QA_ID_NAMESPACE)
     .update(`${tenantKey}:${entity}:${String(index)}`)
@@ -56,7 +65,7 @@ export const qaId = (tenantKey: QaTenantKey, entity: string, index: number): Rec
     applyUuidV5Bits(byte, byteIndex).toString(16).padStart(2, '0'),
   ).join('');
 
-  return newQaRecordId(
+  return newQaRecordId<TName>(
     `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
   );
 };

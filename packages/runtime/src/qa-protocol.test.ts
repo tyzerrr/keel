@@ -46,7 +46,8 @@ import {
   SeedScenarioNameSchema,
 } from './qa-protocol.ts';
 import { defineSeedScenarios, validateSeedManifest } from './qa-seed.ts';
-import type { RecordId, RecordVersion } from './table.type.ts';
+import type { RecordId } from './record-id.type.ts';
+import type { RecordVersion } from './table.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
 const VALID_UUID_A = '96e038af-3fa3-54bc-8294-57df993ff158';
@@ -187,7 +188,9 @@ describe('KeelQaResetResponseSchema', () => {
 
     expect(parsed).toEqual(ok(validResetResponse));
     expectTypeOf<z.infer<typeof KeelQaResetResponseSchema>>().toEqualTypeOf<SeedManifest>();
-    expectTypeOf<SeedEntityRef['id']>().toEqualTypeOf<RecordId>();
+    expectTypeOf<SeedEntityRef['id']>().toEqualTypeOf<RecordId<string>>();
+    expectTypeOf<RecordId<'invoices'>>().toExtend<SeedEntityRef['id']>();
+    expectTypeOf<SeedEntityRef['id']>().not.toExtend<RecordId<'invoices'>>();
     expectTypeOf<SeedEntityRef['version']>().toEqualTypeOf<RecordVersion>();
     expectTypeOf<SeedManifest['tenants']['tenant-a']['tenantId']>().toEqualTypeOf<TenantId>();
     expectTypeOf<SeedManifest['tenants']['tenant-a']['users'][string]>().toEqualTypeOf<UserId>();

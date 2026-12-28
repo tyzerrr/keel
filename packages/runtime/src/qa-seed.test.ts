@@ -18,7 +18,8 @@ import {
   type SeedManifest,
   SeedScenarioNameSchema,
 } from './qa-seed.type.ts';
-import { type RecordId, RecordIdSchema } from './table.type.ts';
+import { newRecordIdSchema } from './record-id.ts';
+import type { RecordId } from './record-id.type.ts';
 
 type Role = 'admin' | 'viewer';
 
@@ -147,8 +148,17 @@ describe('qaId', () => {
     const id = qaId('tenant-a', 'invoice', 1);
 
     expect(id).toMatch(UUID_V5_PATTERN);
-    expect(RecordIdSchema.safeParse(id).success).toBe(true);
-    expectTypeOf(id).toEqualTypeOf<RecordId>();
+    expect(newRecordIdSchema('invoice').safeParse(id).success).toBe(true);
+    expectTypeOf(id).toEqualTypeOf<RecordId<'invoice'>>();
+  });
+
+  it('エンティティ名が決まらなければテーブルを問わない ID を返し、ユニオンや空文字は型エラーになる', () => {
+    const entity: string = 'invoice';
+
+    expectTypeOf(qaId('tenant-a', entity, 1)).toEqualTypeOf<RecordId<string>>();
+    expectTypeOf<Parameters<typeof qaId<'invoice'>>[1]>().toEqualTypeOf<'invoice'>();
+    expectTypeOf<Parameters<typeof qaId<'invoice' | 'client'>>[1]>().toBeNever();
+    expectTypeOf<Parameters<typeof qaId<''>>[1]>().toBeNever();
   });
 
   it('固定の名前空間で決定的に計算され、Python の uuid.uuid5 と一致する', () => {
