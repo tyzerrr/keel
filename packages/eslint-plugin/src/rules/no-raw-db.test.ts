@@ -1,23 +1,32 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
 import { Linter } from '@typescript-eslint/utils/ts-eslint';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noRawDbRule } from './no-raw-db.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const REPOSITORY_FILE =
+  '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts';
 
 ruleTester.run('no-raw-db', noRawDbRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'createScopedRepo(ctx.db, ctx, invoices)',
+      use: (x) => `${x}.insert(data);`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'container'],
+    }),
+    {
+      name: '生 db の有無で分岐して作った ScopedRepo は生 db とみなさない',
+      filename: REPOSITORY_FILE,
+      code: 'const repo = ctx.db && createScopedRepo(ctx.db, ctx, invoices); repo.insert(data);',
+    },
+    {
+      name: '生 db を持つオブジェクトの無関係なプロパティは生 db とみなさない',
+      filename: REPOSITORY_FILE,
+      code: 'const box = { db: ctx.db, cache }; box.cache.delete(key); const { db: raw, ...rest } = ctx; rest.cache.delete(key);',
+    },
     {
       name: 'createScopedRepo 経由のアクセスは許可される',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
@@ -53,7 +62,7 @@ ruleTester.run('no-raw-db', noRawDbRule, {
     {
       name: 'createScopedRepo の第 1 引数として db を渡すだけなら許可される',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
-      code: 'const repo = createScopedRepo(ctx.db, ctx, invoices); repo.findMany();',
+      code: 'const repo = createScopedRepo(ctx.db, ctx, invoices); repo.findPage(page);',
     },
     {
       name: 'drizzle-orm ルートや *-core の名前空間 import は許可される',
@@ -123,6 +132,56 @@ ruleTester.run('no-raw-db', noRawDbRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'db',
+      use: (x) => `${x}.select().from(invoices);`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'container'],
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    }),
+    ...newBypassCases({
+      target: 'ctx.db',
+      use: (x) => `${x}.select().from(invoices);`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    }),
+    ...newBypassCases({
+      target: 'deps.db',
+      args: 'ctx',
+      use: (call) => `${call}.insert(invoices);`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'insert' } }],
+    }),
+    ...newBypassCases({
+      target: 'ctx.db',
+      use: (x) => `const { select } = ${x};`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    }),
+    {
+      name: '仮引数の分割代入で別名にした生 db の呼び出しはエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'export const run = ({ db: raw }) => raw.select();',
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'select' } }],
+    },
+    {
+      name: 'let への再代入で受けた生 db の呼び出しはエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'let raw; raw = ctx.db; raw.select(); let query; ({ select: query } = ctx.db);',
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+        { messageId: 'noRawDbCall', data: { method: 'select' } },
+      ],
+    },
+    {
+      name: 'const に入れたメソッド名での呼び出しはエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "const METHOD = 'delete'; ctx.db[METHOD](invoices);",
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'delete' } }],
+    },
     {
       name: '生 db の名前付き import はエラーになる',
       filename: '/repo/apps/api/src/features/invoice/service.ts',
