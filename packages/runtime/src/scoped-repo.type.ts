@@ -41,12 +41,14 @@ export const InternalErrorCauseSchema = z
   .readonly();
 
 const INVALID_MAX_ROWS = '読み取り上限件数は1以上の整数で指定してください';
+const MAX_ROWS_LIMIT = 10_000;
+const EXCEEDED_MAX_ROWS = `読み取り上限件数は${MAX_ROWS_LIMIT}以下で指定してください。超える場合はページ単位で処理してください`;
 
 export const MaxRowsSchema = z
   .number({ invalid_type_error: INVALID_MAX_ROWS })
+  .max(MAX_ROWS_LIMIT, EXCEEDED_MAX_ROWS)
   .int(INVALID_MAX_ROWS)
   .min(1, INVALID_MAX_ROWS)
-  .max(Number.MAX_SAFE_INTEGER - 1, INVALID_MAX_ROWS)
   .brand<'MaxRows'>();
 
 export type MaxRows = z.infer<typeof MaxRowsSchema>;
