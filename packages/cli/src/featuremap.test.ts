@@ -110,6 +110,7 @@ app.openapi(updateInvoiceRoute, () => {});
     expect(FeatureMapSchema.safeParse(map).success).toBe(true);
     expect(map.schemaVersion).toBe(1);
     expect(map.roles).toEqual(['admin', 'accounting', 'viewer']);
+    expect(map.shell).toBeNull();
     expect(map.features).toHaveLength(1);
     expect(map.features[0]).toEqual({
       id: 'invoice.edit',
@@ -266,6 +267,112 @@ export const Route = createFileRoute('/settings')({
 
     expect(map.features[0]?.apis.map((api) => api.feature)).toEqual([apiFeature]);
   });
+
+  it('__root.tsx があるが testId がない場合は shell.ui を空配列で返す', () => {
+    const root = createTempProject();
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/__root.tsx',
+      'export const Route = createRootRoute({ component: () => <div><Outlet /></div> });',
+    );
+
+    const map = extractFeatureMap(root)._unsafeUnwrap();
+
+    expect(map.shell).toEqual({
+      sourceFile: 'apps/web/src/routes/__root.tsx',
+      ui: [],
+    });
+  });
+
+  it('__root.tsx 直下とローカル import 先の testId を shell.ui に抽出する', () => {
+    const root = createTempProject();
+    writeProjectFile(
+      root,
+      'apps/web/src/shared/session-bar.tsx',
+      `
+import { Select } from '@keel/ui';
+export const SessionBar = () => (
+  <header>
+    <Link data-testid="shell.nav-clients">取引先一覧</Link>
+    <Select testId="shell.tenant-select" label="テナント" />
+  </header>
+);
+`,
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/__root.tsx',
+      `
+import { SessionBar } from '../shared/session-bar.tsx';
+export const Route = createRootRoute({
+  component: () => (
+    <div data-testid="shell.frame">
+      <SessionBar />
+      <Outlet />
+    </div>
+  ),
+});
+`,
+    );
+    writeRoute(root, 'invoices.tsx', { featureId: 'invoice.list', allowedRoles: "['admin']" });
+
+    const map = extractFeatureMap(root)._unsafeUnwrap();
+
+    expect(map.shell).toEqual({
+      sourceFile: 'apps/web/src/routes/__root.tsx',
+      ui: [
+        { testId: 'shell.frame', kind: 'div' },
+        { testId: 'shell.nav-clients', kind: 'Link', label: '取引先一覧' },
+        { testId: 'shell.tenant-select', kind: 'Select', label: 'テナント' },
+      ],
+    });
+    expect(map.features.map((feature) => feature.id)).toEqual(['invoice.list']);
+  });
+
+  it.each([
+    [
+      '動的 import()',
+      {
+        'apps/web/src/shared/session-bar.tsx': "export const load = () => import('./nav.tsx');",
+        'apps/web/src/routes/__root.tsx':
+          "import { load } from '../shared/session-bar.tsx';\nexport const Route = createRootRoute({ component: () => <div>{String(Boolean(load))}</div> });",
+      },
+      'apps/web/src/shared/session-bar.tsx',
+    ],
+    [
+      '解決できないローカル import',
+      {
+        'apps/web/src/routes/__root.tsx':
+          "import { Missing } from '../shared/missing.tsx';\nexport const Route = createRootRoute({ component: Missing });",
+      },
+      '../shared/missing.tsx',
+    ],
+    [
+      'testId の後ろの JSX スプレッド',
+      {
+        'apps/web/src/shared/session-bar.tsx':
+          'export const SessionBar = (props: Record<string, unknown>) => <Button testId="shell.nav" {...props}>移動</Button>;',
+        'apps/web/src/routes/__root.tsx':
+          "import { SessionBar } from '../shared/session-bar.tsx';\nexport const Route = createRootRoute({ component: SessionBar });",
+      },
+      'apps/web/src/shared/session-bar.tsx',
+    ],
+  ])(
+    '__root.tsx から到達するファイルに %s がある場合は InvalidArgument エラーを返す',
+    (_label, files, expectedFragment) => {
+      const root = createTempProject();
+      for (const [relativePath, content] of Object.entries(files)) {
+        writeProjectFile(root, relativePath, content);
+      }
+
+      const error = extractFeatureMap(root)._unsafeUnwrapErr();
+
+      expect(error).toMatchObject({
+        kind: 'InvalidArgument',
+        message: expect.stringContaining(expectedFragment),
+      });
+    },
+  );
 });
 
 const writeProjectFile = (root: string, relativePath: string, content: string): void => {
@@ -738,6 +845,7 @@ describe('checkFeatureMap', () => {
       diagnostics: map.diagnostics,
       allApis: map.allApis,
       features: map.features,
+      shell: map.shell,
       roles: map.roles,
       schemaVersion: map.schemaVersion,
     };
@@ -776,7 +884,55 @@ describe('checkFeatureMap', () => {
     expect(checkFeatureMap(root)._unsafeUnwrap()).toMatchObject({
       ok: false,
       category: 'check_failed',
+      drifted: true,
       reasons: ['featuremap_schema_invalid'],
+      remediation: expect.stringContaining('keel featuremap --out featuremap.json'),
+    });
+  });
+
+  it('shell が欠落した旧形式の featuremap.json は featuremap_schema_invalid で失敗し再生成コマンドを案内する', () => {
+    const root = createCleanProject();
+    const map = extractFeatureMap(root)._unsafeUnwrap();
+    const withoutShell = {
+      schemaVersion: map.schemaVersion,
+      roles: map.roles,
+      features: map.features,
+      allApis: map.allApis,
+      diagnostics: map.diagnostics,
+    };
+    writeFileSync(join(root, 'featuremap.json'), JSON.stringify(withoutShell));
+
+    expect(checkFeatureMap(root)._unsafeUnwrap()).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      category: 'check_failed',
+      drifted: true,
+      reasons: ['featuremap_schema_invalid'],
+      remediation: expect.stringContaining('keel featuremap --out featuremap.json'),
+    });
+  });
+
+  it('__root.tsx の testId が変化した場合は featuremap_drifted と再生成コマンドを返す', () => {
+    const root = createCleanProject();
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/__root.tsx',
+      'export const Route = createRootRoute({ component: () => <Link data-testid="shell.nav-home">ホーム</Link> });',
+    );
+    writeFreshFeatureMap(root);
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/__root.tsx',
+      'export const Route = createRootRoute({ component: () => <Link data-testid="shell.nav-clients">取引先</Link> });',
+    );
+
+    expect(checkFeatureMap(root)._unsafeUnwrap()).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      category: 'check_failed',
+      drifted: true,
+      reasons: ['featuremap_drifted'],
+      remediation: expect.stringContaining('keel featuremap --out featuremap.json'),
     });
   });
 

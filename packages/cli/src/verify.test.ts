@@ -92,6 +92,7 @@ const createVerifyReadyProject = (): string => {
 const EMPTY_FEATURE_MAP_JSON = JSON.stringify({
   schemaVersion: 1,
   roles: ['admin'],
+  shell: null,
   features: [],
   allApis: [],
   diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
@@ -1073,6 +1074,7 @@ const newFeatureMapJson = (apis: readonly { readonly method: string; readonly pa
   JSON.stringify({
     schemaVersion: 1,
     roles: ['admin'],
+    shell: null,
     features: [],
     allApis: apis.map((api) => ({ ...api, roles: ['admin'], feature: 'invoices' })),
     diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
