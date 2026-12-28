@@ -1,25 +1,43 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noUnparameterizedSqlRule } from './no-unparameterized-sql.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const APP_FILE = '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.ts';
 const QA_FILE = '/repo/apps/api/src/__qa/reset.ts';
 
+const SQL_IMPORT = "import { sql } from 'drizzle-orm';";
+
 ruleTester.run('no-unparameterized-sql', noUnparameterizedSqlRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'sql',
+      prelude: "import { sql } from 'other-sql';",
+      use: (x) => `${x}.raw(text);`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'runner.execute',
+      args: "'build'",
+      use: (call) => `${call};`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+    }),
+    ...newBypassSnippets({
+      target: 'sql',
+      prelude: SQL_IMPORT,
+      use: (x) => `db.execute(${x}\`SELECT 1\`);`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+    }),
+    {
+      name: 'js のテストファイルも対象外',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.test.js',
+      code: "await db.execute('SELECT 1');",
+    },
     {
       name: 'sql タグ付きテンプレートでパラメータをバインドした execute は許可される',
       filename: APP_FILE,
@@ -92,6 +110,79 @@ ruleTester.run('no-unparameterized-sql', noUnparameterizedSqlRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'sql',
+      prelude: SQL_IMPORT,
+      use: (x) => `${x}.raw(text);`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'container'],
+      errors: [{ messageId: 'noSqlRaw' }],
+    }),
+    ...newBypassCases({
+      target: 'orm.sql',
+      prelude: "import * as orm from 'drizzle-orm';",
+      use: (x) => `${x}.raw(text);`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noSqlRaw' }],
+    }),
+    ...newBypassCases({
+      target: 'sql.raw',
+      args: 'text',
+      prelude: SQL_IMPORT,
+      use: (call) => `${call};`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'member'],
+      except: ['destructured', 'destructuredLiteralKey', 'destructuredDefault'],
+      errors: [{ messageId: 'noSqlRaw' }],
+    }),
+    ...newBypassCases({
+      target: 'sql.raw',
+      args: 'text',
+      prelude: SQL_IMPORT,
+      use: (call) => `${call};`,
+      filename: APP_FILE,
+      covers: ['alias', 'container', 'invocation'],
+      except: ['optionalCall'],
+      errors: [{ messageId: 'noUnboundSqlRaw' }],
+    }),
+    ...newBypassCases({
+      target: 'sql',
+      prelude: SQL_IMPORT,
+      use: (x) => `const { raw } = ${x};`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'noUnboundSqlRaw' }],
+    }),
+    ...newBypassCases({
+      target: 'db.execute',
+      args: "'SELECT 1'",
+      use: (call) => `${call};`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noRawExecuteString' }],
+    }),
+    ...newBypassCases({
+      target: 'deps.db',
+      args: 'ctx',
+      use: (call) => `${call}.execute('SELECT 1');`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noRawExecuteString' }],
+    }),
+    ...newBypassCases({
+      target: '`SELECT ${id}`',
+      use: (x) => `db.execute(${x});`,
+      filename: APP_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'noRawExecuteString' }],
+    }),
+    {
+      name: 'オブジェクトに入れた sql と残余プロパティ経由の raw もエラーになる',
+      filename: APP_FILE,
+      code: `${SQL_IMPORT} const o = { sql }; o.sql.raw(x); const { join, ...rest } = sql;`,
+      errors: [{ messageId: 'noSqlRaw' }, { messageId: 'noUnboundSqlRaw' }],
+    },
     {
       name: 'db.execute に文字列リテラルを渡すとエラーになる',
       filename: APP_FILE,
