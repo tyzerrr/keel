@@ -8,6 +8,7 @@ import { noBooleanPositionalParamsRule } from './rules/no-boolean-positional-par
 import { noClonedTxContextRule } from './rules/no-cloned-tx-context.ts';
 import { noCommentsRule } from './rules/no-comments.ts';
 import { noDefaultExportRule } from './rules/no-default-export.ts';
+import { noDuplicateKeelDatabaseRule } from './rules/no-duplicate-keel-database.ts';
 import { noExportAllRule } from './rules/no-export-all.ts';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.ts';
 import { noHandwrittenDdlInTestsRule } from './rules/no-handwritten-ddl-in-tests.ts';
@@ -106,6 +107,7 @@ export const rules = {
   'no-transaction-outside-usecase': noTransactionOutsideUsecaseRule,
   'require-idempotency-unique-index': requireIdempotencyUniqueIndexRule,
   'require-keel-database-client-in-repository': requireKeelDatabaseClientInRepositoryRule,
+  'no-duplicate-keel-database': noDuplicateKeelDatabaseRule,
 };
 
 const basePlugin = {
@@ -156,6 +158,7 @@ const recommendedRules = {
   '@keel/no-transaction-outside-usecase': 'error',
   '@keel/require-idempotency-unique-index': 'error',
   '@keel/require-keel-database-client-in-repository': 'error',
+  '@keel/no-duplicate-keel-database': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
