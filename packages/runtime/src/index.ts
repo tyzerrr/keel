@@ -154,6 +154,7 @@ export {
   QA_USER_COOKIE,
   QA_USER_HEADER,
   QA_USER_SOURCE,
+  SeedRecordIdSchema,
   type KeelQaResetRequest,
   type QaInputSource,
   type QaKeelEnv,
@@ -191,6 +192,15 @@ export {
   type SeedTenantEntities,
   type SeedTenants,
 } from './qa-seed.type.ts';
+export { newRecordIdSchema, parseRecordId } from './record-id.ts';
+export {
+  RecordVersionSchema,
+  type AnyTableRecordId,
+  type RecordId,
+  type RecordIdZodSchema,
+  type RecordVersion,
+  type SingleRecordTableName,
+} from './record-id.type.ts';
 export {
   createKeelDatabase,
   createScopedReader,
@@ -212,9 +222,11 @@ export {
   type ScopedInsertValues,
   type ScopedQueryResultHKT,
   type ScopedReader,
+  type ScopedRecordId,
   type ScopedRepo,
   type ScopedRepoDb,
   type ScopedRepoRow,
+  type ScopedTableIdGuard,
   type ScopedUpdateValues,
 } from './scoped-repo.type.ts';
 export {
@@ -225,13 +237,10 @@ export {
   keelTable,
   optionalTenantRef,
   optionalTenantSelfRef,
-  parseRecordId,
   parseRecordVersion,
   tenantRef,
 } from './table.ts';
 export {
-  RecordIdSchema,
-  RecordVersionSchema,
   type KeelBaseColumnBuilders,
   type KeelIdempotencyColumnBuilders,
   type KeelIdempotencyTable,
@@ -247,8 +256,6 @@ export {
   type KeelTableSelfRefColumns,
   type OptionalTenantRefColumnBuilder,
   type OptionalTenantSelfRefColumnBuilder,
-  type RecordId,
-  type RecordVersion,
   type TenantRefColumnBuilder,
 } from './table.type.ts';
 export {
