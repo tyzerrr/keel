@@ -604,3 +604,100 @@ describe('項目 6: 束縛への再代入を止めるルールがプリセット
     expect(codes).toEqual([]);
   });
 });
+
+describe('項目 2: アプリ全ファイルで bind・call・apply・Reflect.apply・Function.prototype を禁止する', () => {
+  const BIND_CALL_APPLY_FRAGMENT =
+    'bind・call・apply を使わないでください。this を使わない書き方では不要で';
+
+  it.each([
+    ['ドット記法 f.bind(x)', 'export const a = f.bind(x);\n'],
+    ['ドット記法 f.call(x)', 'export const a = f.call(x);\n'],
+    ['ドット記法 f.apply(x, [])', 'export const a = f.apply(x, []);\n'],
+    ['オプショナルチェーン f?.bind(x)', 'export const a = f?.bind(x);\n'],
+    ['ブラケット記法 f["bind"](x)', "export const a = f['bind'](x);\n"],
+    ['ブラケット記法 f["call"](x)', "export const a = f['call'](x);\n"],
+    ['ブラケット記法 f["apply"](x, [])', "export const a = f['apply'](x, []);\n"],
+    ['テンプレートブラケット記法 f[`bind`](x)', 'export const a = f[`bind`](x);\n'],
+    ['分割代入 const { bind } = f', 'const { bind } = f;\nexport const a = bind;\n'],
+    ['別名分割代入 const { call: c } = f', 'const { call: c } = f;\nexport const a = c;\n'],
+    [
+      '文字列キー分割代入 const { "apply": ap } = f',
+      "const { 'apply': ap } = f;\nexport const a = ap;\n",
+    ],
+    [
+      '引数分割代入 ({ bind }) => bind',
+      'export const g = ({ bind }: { readonly bind: unknown }) => bind;\n',
+    ],
+    ['Reflect.apply', 'export const a = Reflect.apply(f, x, []);\n'],
+    ['Reflect["apply"]', "export const a = Reflect['apply'](f, x, []);\n"],
+    ['const { apply } = Reflect', 'const { apply } = Reflect;\nexport const a = apply;\n'],
+    ['globalThis.Reflect.apply', 'export const a = globalThis.Reflect.apply(f, x, []);\n'],
+  ])('アプリ全ファイル（本番・テスト・e2e）で %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/api/src/app.test.ts',
+      'apps/web/src/routes/index.tsx',
+      'apps/web/src/shared/qa-auth.test.ts',
+      'packages/shared/src/index.ts',
+      'packages/shared/src/index.test.ts',
+      'e2e/smoke.spec.ts',
+      'e2e/fixtures.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-properties',
+        BIND_CALL_APPLY_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    ['Function.prototype', 'export const a = Function.prototype;\n'],
+    ['Function?.prototype', 'export const a = Function?.prototype;\n'],
+    ['Function["prototype"]', "export const a = Function['prototype'];\n"],
+    ['Function[`prototype`]', 'export const a = Function[`prototype`];\n'],
+    ['globalThis.Function.prototype', 'export const a = globalThis.Function.prototype;\n'],
+    ['globalThis["Function"].prototype', "export const a = globalThis['Function'].prototype;\n"],
+    [
+      'const { prototype } = Function',
+      'const { prototype } = Function;\nexport const a = prototype;\n',
+    ],
+    [
+      'const { prototype: p } = globalThis.Function',
+      'const { prototype: p } = globalThis.Function;\nexport const a = p;\n',
+    ],
+  ])('アプリ全ファイル（本番・テスト・e2e）で %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/api/src/app.test.ts',
+      'apps/web/src/shared/qa-auth.test.ts',
+      'packages/shared/src/index.ts',
+      'e2e/smoke.spec.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        BIND_CALL_APPLY_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    ['apps/web/src/shared/qa-auth.test.ts', "Reflect.deleteProperty(globalThis, 'document');\n"],
+    ['apps/api/src/app.ts', 'export const opts = { bind: 1, call: 2, apply: 3 };\n'],
+    ['apps/api/src/app.ts', 'export const run = (f: (x: number) => number) => f(1);\n'],
+    ['apps/api/src/app.test.ts', 'export const proto = Object.prototype;\n'],
+  ])('%s で対象外の正当な書き方は許可する: %s', async (filePath, code) => {
+    const messages = await lintApp(code, filePath);
+    expect(messages.filter((m) => m.message.includes(BIND_CALL_APPLY_FRAGMENT))).toEqual([]);
+  });
+
+  it('keel 本体のパッケージはアプリ専用ルールの対象外である', async () => {
+    const code =
+      'export const a = f.bind(x);\nexport const b = Reflect.apply(f, x, []);\nexport const p = Function.prototype;\n';
+    const messages = await lintKeel(code, 'packages/runtime/src/sample.ts');
+    expect(messages.filter((m) => m.message.includes(BIND_CALL_APPLY_FRAGMENT))).toEqual([]);
+  });
+});
