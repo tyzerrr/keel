@@ -1,121 +1,59 @@
-import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { createRule } from '../create-rule.ts';
-
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/;
-
-const QA_DIRECTORY_PATTERN = /(?:^|\/)__qa\//;
-
-const DRIZZLE_SOURCE_PATTERN = /^drizzle-orm(?:\/|$)/;
+import { isDbMethodCall, isDrizzleSource } from '../db-handle.ts';
+import { climbWrappers, unwrapExpression } from '../expression.ts';
+import { isQaFile, isTestFile } from '../file-target.ts';
+import {
+  listFirstArgumentCalls,
+  readModuleExport,
+  readResolvedMemberName,
+  readResolvedPropertyKeyName,
+  traceBindingTarget,
+  traceOrigins,
+} from '../origin.ts';
+import type { ValueOrigin } from '../origin.type.ts';
 
 const SQL_EXPORT_NAME = 'sql';
 
 const RAW_METHOD_NAME = 'raw';
 
-const DB_HANDLE_IDENTIFIERS: ReadonlySet<string> = new Set([
-  'db',
-  'tx',
-  'trx',
-  'database',
-  'drizzle',
-]);
-
-const DB_HANDLE_PROPERTIES: ReadonlySet<string> = new Set(['db', 'tx', 'trx', 'database']);
+const DB_HANDLES: ReadonlySet<string> = new Set(['db', 'tx', 'trx', 'database', 'drizzle']);
 
 const TRUNCATE_PREFIX_PATTERN = /^\s*TRUNCATE\s+TABLE\s+/i;
 
 const DML_KEYWORD_PATTERN = /\b(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b/i;
 
-const unwrapExpression = (node: TSESTree.Node): TSESTree.Node =>
-  node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-  node.type === AST_NODE_TYPES.TSAsExpression ||
-  node.type === AST_NODE_TYPES.TSNonNullExpression ||
-  node.type === AST_NODE_TYPES.ChainExpression
-    ? unwrapExpression(node.expression)
-    : node;
-
-const climbWrappers = (node: TSESTree.Node): TSESTree.Node =>
-  node.parent !== undefined &&
-  (node.parent.type === AST_NODE_TYPES.ChainExpression ||
-    node.parent.type === AST_NODE_TYPES.TSAsExpression ||
-    node.parent.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.parent.type === AST_NODE_TYPES.TSNonNullExpression)
-    ? climbWrappers(node.parent)
-    : node;
-
-const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
-  name.type === AST_NODE_TYPES.Identifier ? name.name : name.value;
-
-const readPatternKeyName = (property: TSESTree.Property): string | null =>
-  !property.computed && property.key.type === AST_NODE_TYPES.Identifier
-    ? property.key.name
-    : readStaticString(property.key);
-
-const isDirectDbHandle = (node: TSESTree.Node): boolean => {
-  const target = unwrapExpression(node);
-  if (target.type === AST_NODE_TYPES.Identifier) {
-    return DB_HANDLE_IDENTIFIERS.has(target.name);
-  }
-  if (target.type === AST_NODE_TYPES.MemberExpression) {
-    return DB_HANDLE_PROPERTIES.has(readMemberPropertyName(target) ?? '');
-  }
-  return false;
+const readDrizzleSqlPath = (origin: ValueOrigin): ValueOrigin['path'] | null => {
+  const moduleExport = readModuleExport(origin);
+  return moduleExport !== null &&
+    moduleExport.name === SQL_EXPORT_NAME &&
+    isDrizzleSource(moduleExport.source)
+    ? moduleExport.path
+    : null;
 };
 
-const isConstAliasOfDbHandle = (
-  identifier: TSESTree.Identifier,
-  scope: TSESLint.Scope.Scope,
-): boolean => {
-  const variable = ASTUtils.findVariable(scope, identifier);
-  if (variable === null || variable.defs.length !== 1) {
+const isRawKey = (name: string | null | undefined): boolean =>
+  name === null || name === RAW_METHOD_NAME;
+
+const isDrizzleSqlOrigin = (origin: ValueOrigin): boolean =>
+  readDrizzleSqlPath(origin)?.length === 0;
+
+const isDrizzleSqlRawOrigin = (origin: ValueOrigin): boolean => {
+  const path = readDrizzleSqlPath(origin);
+  return path?.length === 1 && isRawKey(path[0]);
+};
+
+const isUnparameterizedSqlText = ({ node, path }: ValueOrigin): boolean => {
+  if (path.length > 0) {
     return false;
   }
-  const [definition] = variable.defs;
+  if (node.type === AST_NODE_TYPES.Literal) {
+    return typeof node.value === 'string';
+  }
   return (
-    definition !== undefined &&
-    definition.node.type === AST_NODE_TYPES.VariableDeclarator &&
-    definition.node.id.type === AST_NODE_TYPES.Identifier &&
-    definition.parent?.type === AST_NODE_TYPES.VariableDeclaration &&
-    definition.parent.kind === 'const' &&
-    definition.node.init !== null &&
-    isDirectDbHandle(definition.node.init)
+    node.type === AST_NODE_TYPES.TemplateLiteral ||
+    (node.type === AST_NODE_TYPES.BinaryExpression && node.operator === '+')
   );
-};
-
-const isDbHandle = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
-  if (isDirectDbHandle(node)) {
-    return true;
-  }
-  const target = unwrapExpression(node);
-  return target.type === AST_NODE_TYPES.Identifier && isConstAliasOfDbHandle(target, scope);
-};
-
-const resolveConstInit = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): TSESTree.Node => {
-  const target = unwrapExpression(node);
-  if (target.type !== AST_NODE_TYPES.Identifier) {
-    return target;
-  }
-  const variable = ASTUtils.findVariable(scope, target);
-  const definition = variable?.defs.length === 1 ? variable.defs[0] : undefined;
-  return definition !== undefined &&
-    definition.node.type === AST_NODE_TYPES.VariableDeclarator &&
-    definition.node.id.type === AST_NODE_TYPES.Identifier &&
-    definition.parent?.type === AST_NODE_TYPES.VariableDeclaration &&
-    definition.parent.kind === 'const' &&
-    definition.node.init !== null
-    ? unwrapExpression(definition.node.init)
-    : target;
-};
-
-const isUnparameterizedSqlText = (node: TSESTree.Node): boolean => {
-  const target = unwrapExpression(node);
-  if (target.type === AST_NODE_TYPES.Literal) {
-    return typeof target.value === 'string';
-  }
-  if (target.type === AST_NODE_TYPES.TemplateLiteral) {
-    return true;
-  }
-  return target.type === AST_NODE_TYPES.BinaryExpression && target.operator === '+';
 };
 
 const readTemplateStaticParts = (node: TSESTree.Node): readonly string[] | null => {
@@ -173,174 +111,58 @@ export const noUnparameterizedSqlRule = createRule<
   },
   defaultOptions: [],
   create(context) {
-    const filename = normalizeFilename(context.filename);
-    if (TEST_FILE_PATTERN.test(filename)) {
+    if (isTestFile(context.filename)) {
       return {};
     }
-    const isQaFile = QA_DIRECTORY_PATTERN.test(filename);
-    const visitedVariables = new Set<TSESLint.Scope.Variable>();
-
-    const handleRawMember = (member: TSESTree.MemberExpression): void => {
-      const outermost = climbWrappers(member);
-      const parent = outermost.parent;
-      if (parent?.type === AST_NODE_TYPES.CallExpression && parent.callee === outermost) {
-        if (isQaFile && isAllowedTruncateCall(parent)) {
-          return;
-        }
-        context.report({ node: parent, messageId: 'noSqlRaw' });
-        return;
-      }
-      context.report({ node: outermost, messageId: 'noUnboundSqlRaw' });
-    };
-
-    const checkSqlPattern = (pattern: TSESTree.Node): void => {
-      const target = pattern.type === AST_NODE_TYPES.AssignmentPattern ? pattern.left : pattern;
-      if (target.type !== AST_NODE_TYPES.ObjectPattern) {
-        return;
-      }
-      for (const property of target.properties) {
-        if (property.type === AST_NODE_TYPES.RestElement) {
-          context.report({ node: property, messageId: 'noUnboundSqlRaw' });
-          continue;
-        }
-        const keyName = readPatternKeyName(property);
-        if (keyName === null || keyName === RAW_METHOD_NAME) {
-          context.report({ node: property, messageId: 'noUnboundSqlRaw' });
-        }
-      }
-    };
-
-    const trackVariables = (declaration: TSESTree.Node, isNamespace: boolean): void => {
-      for (const variable of context.sourceCode.getDeclaredVariables(declaration)) {
-        if (visitedVariables.has(variable)) {
-          continue;
-        }
-        visitedVariables.add(variable);
-        for (const reference of variable.references) {
-          if (reference.init === true) {
-            continue;
-          }
-          if (isNamespace) {
-            handleNamespaceUsage(reference.identifier);
-          } else {
-            handleSqlUsage(reference.identifier);
-          }
-        }
-      }
-    };
-
-    const handleSqlUsage = (node: TSESTree.Node): void => {
-      const outermost = climbWrappers(node);
-      const parent = outermost.parent;
-      if (parent === undefined) {
-        return;
-      }
-      if (parent.type === AST_NODE_TYPES.MemberExpression && parent.object === outermost) {
-        const propertyName = readMemberPropertyName(parent);
-        if (propertyName === RAW_METHOD_NAME) {
-          handleRawMember(parent);
-        } else if (parent.computed && propertyName === null) {
-          context.report({ node: parent, messageId: 'noUnboundSqlRaw' });
-        }
-        return;
-      }
-      if (parent.type === AST_NODE_TYPES.VariableDeclarator && parent.init === outermost) {
-        if (parent.id.type === AST_NODE_TYPES.Identifier) {
-          trackVariables(parent, false);
-          return;
-        }
-        checkSqlPattern(parent.id);
-      }
-    };
-
-    const handleNamespaceUsage = (node: TSESTree.Node): void => {
-      const outermost = climbWrappers(node);
-      const parent = outermost.parent;
-      if (parent === undefined) {
-        return;
-      }
-      if (parent.type === AST_NODE_TYPES.MemberExpression && parent.object === outermost) {
-        if (readMemberPropertyName(parent) === SQL_EXPORT_NAME) {
-          handleSqlUsage(parent);
-        }
-        return;
-      }
-      if (parent.type !== AST_NODE_TYPES.VariableDeclarator || parent.init !== outermost) {
-        return;
-      }
-      if (parent.id.type === AST_NODE_TYPES.Identifier) {
-        trackVariables(parent, true);
-        return;
-      }
-      if (parent.id.type !== AST_NODE_TYPES.ObjectPattern) {
-        return;
-      }
-      for (const property of parent.id.properties) {
-        if (
-          property.type === AST_NODE_TYPES.Property &&
-          readPatternKeyName(property) === SQL_EXPORT_NAME
-        ) {
-          const value =
-            property.value.type === AST_NODE_TYPES.AssignmentPattern
-              ? property.value.left
-              : property.value;
-          if (value.type === AST_NODE_TYPES.Identifier) {
-            trackSqlIdentifier(value);
-          } else {
-            checkSqlPattern(value);
-          }
-        }
-      }
-    };
-
-    const trackSqlIdentifier = (identifier: TSESTree.Identifier): void => {
-      const variable = ASTUtils.findVariable(context.sourceCode.getScope(identifier), identifier);
-      if (variable === null || visitedVariables.has(variable)) {
-        return;
-      }
-      visitedVariables.add(variable);
-      for (const reference of variable.references) {
-        if (reference.init !== true) {
-          handleSqlUsage(reference.identifier);
-        }
-      }
-    };
+    const { sourceCode } = context;
+    const isQa = isQaFile(context.filename);
 
     return {
-      ImportDeclaration(node) {
-        if (node.importKind === 'type' || !DRIZZLE_SOURCE_PATTERN.test(node.source.value)) {
+      MemberExpression(node) {
+        const name = readResolvedMemberName(node, sourceCode);
+        const isDynamicKey = node.computed && name === null;
+        if (
+          (name !== RAW_METHOD_NAME && !isDynamicKey) ||
+          !traceOrigins(node, sourceCode, { mutable: true }).some(isDrizzleSqlRawOrigin)
+        ) {
           return;
         }
-        for (const specifier of node.specifiers) {
-          if (specifier.type === AST_NODE_TYPES.ImportNamespaceSpecifier) {
-            trackVariables(specifier, true);
-          } else if (
-            specifier.type === AST_NODE_TYPES.ImportSpecifier &&
-            specifier.importKind !== 'type' &&
-            readModuleExportName(specifier.imported) === SQL_EXPORT_NAME
-          ) {
-            trackVariables(specifier, false);
+        const outermost = climbWrappers(node);
+        const { parent } = outermost;
+        if (
+          isDynamicKey ||
+          parent?.type !== AST_NODE_TYPES.CallExpression ||
+          parent.callee !== outermost
+        ) {
+          context.report({ node: outermost, messageId: 'noUnboundSqlRaw' });
+          return;
+        }
+        if (!isQa || !isAllowedTruncateCall(parent)) {
+          context.report({ node: parent, messageId: 'noSqlRaw' });
+        }
+      },
+      ObjectPattern(node) {
+        for (const property of node.properties) {
+          const takesRaw =
+            property.type === AST_NODE_TYPES.Property
+              ? isRawKey(readResolvedPropertyKeyName(property, sourceCode)) &&
+                traceBindingTarget(property.value, sourceCode, { mutable: true }).some(
+                  isDrizzleSqlRawOrigin,
+                )
+              : traceBindingTarget(node, sourceCode, { mutable: true }).some(isDrizzleSqlOrigin);
+          if (takesRaw) {
+            context.report({ node: property, messageId: 'noUnboundSqlRaw' });
           }
         }
       },
       CallExpression(node) {
-        const callee = unwrapExpression(node.callee);
-        if (
-          callee.type !== AST_NODE_TYPES.MemberExpression ||
-          readMemberPropertyName(callee) !== 'execute'
-        ) {
-          return;
-        }
-        const [firstArgument] = node.arguments;
-        const scope = context.sourceCode.getScope(node);
-        if (
-          firstArgument === undefined ||
-          !isUnparameterizedSqlText(resolveConstInit(firstArgument, scope))
-        ) {
-          return;
-        }
-        if (isDbHandle(callee.object, scope)) {
-          context.report({ node: firstArgument, messageId: 'noRawExecuteString' });
+        const rawSqlCall = listFirstArgumentCalls(node, sourceCode).find(
+          (call) =>
+            isDbMethodCall(call, 'execute', DB_HANDLES, sourceCode, { mutable: false }) &&
+            traceOrigins(call.firstArgument, sourceCode).some(isUnparameterizedSqlText),
+        );
+        if (rawSqlCall !== undefined) {
+          context.report({ node: rawSqlCall.firstArgument, messageId: 'noRawExecuteString' });
         }
       },
     };
