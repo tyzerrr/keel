@@ -140,11 +140,16 @@ export type ScopedReader<TId extends AnyTableRecordId, TReadRow> = {
   ) => ResultAsync<TReadRow, NotFoundError | UnavailableError | InternalError>;
   readonly findPage: (
     options: FindPageOptions,
-  ) => ResultAsync<readonly TReadRow[], UnavailableError | InternalError>;
+  ) => ResultAsync<readonly TReadRow[], InvalidArgumentError | UnavailableError | InternalError>;
   readonly findAllBounded: (
     options: FindAllBoundedOptions,
-  ) => ResultAsync<readonly TReadRow[], FailedPreconditionError | UnavailableError | InternalError>;
-  readonly count: (where?: SQL) => ResultAsync<TotalCount, UnavailableError | InternalError>;
+  ) => ResultAsync<
+    readonly TReadRow[],
+    FailedPreconditionError | InvalidArgumentError | UnavailableError | InternalError
+  >;
+  readonly count: (
+    where?: SQL,
+  ) => ResultAsync<TotalCount, InvalidArgumentError | UnavailableError | InternalError>;
 };
 
 export type ScopedRepo<

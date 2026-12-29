@@ -1,10 +1,11 @@
 import { runInNewContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
-import { asc, desc, eq, sql, TransactionRollbackError } from 'drizzle-orm';
-import { integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { escapeLikePattern } from '@keel/runtime';
+import { asc, desc, eq, ilike, sql, TransactionRollbackError } from 'drizzle-orm';
+import { integer, jsonb, pgTable, text } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { err, errAsync, okAsync, type ResultAsync } from 'neverthrow';
-import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod';
 import { parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthClaims, AuthContext } from './auth-context.type.ts';
@@ -17,7 +18,14 @@ import {
   newNotFoundError,
   newUnavailableError,
 } from './errors.ts';
-import type { FailedPreconditionError, InternalError, UnavailableError } from './errors.type.ts';
+import type {
+  FailedPreconditionError,
+  InternalError,
+  InvalidArgumentError,
+  UnavailableError,
+} from './errors.type.ts';
+import { createKeelApp, newKeelContext } from './http.ts';
+import { ApiErrorResponseSchema } from './http-error.type.ts';
 import { parsePaginationQuery } from './pagination.ts';
 import { parseRecordId } from './record-id.ts';
 import type { RecordId } from './record-id.type.ts';
@@ -46,6 +54,11 @@ const invoicesTable = keelTable('invoices', {
 const lineItemsTable = keelTable('line_items', {
   invoiceId: tenantRef(invoicesTable, 'invoice_id'),
   quantity: integer('quantity').notNull(),
+});
+
+const documentsTable = keelTable('documents', {
+  title: text('title').notNull(),
+  metadata: jsonb('metadata').notNull(),
 });
 
 const authContext = (tenant: string): AuthContext<'admin'> => ({
@@ -81,6 +94,19 @@ const createLineItemsTableSql = `
   );
 `;
 
+const createDocumentsTableSql = `
+  CREATE TABLE documents (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id text NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz,
+    title text NOT NULL,
+    metadata jsonb NOT NULL
+  );
+`;
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const ID_TENANT_A_1 = '11111111-1111-4111-8111-111111111111';
@@ -94,6 +120,8 @@ const recordId = (value: string): RecordId<'invoices'> =>
   parseRecordId('invoices', value)._unsafeUnwrap();
 const lineItemId = (value: string): RecordId<'line_items'> =>
   parseRecordId('line_items', value)._unsafeUnwrap();
+const documentId = (value: string): RecordId<'documents'> =>
+  parseRecordId('documents', value)._unsafeUnwrap();
 const malformedInvoiceId = validateZodSchema(
   z.custom<RecordId<'invoices'>>(() => true),
   'not-a-uuid',
@@ -126,6 +154,7 @@ beforeAll(async () => {
   await client.waitReady;
   await client.exec(createInvoicesTableSql);
   await client.exec(createLineItemsTableSql);
+  await client.exec(createDocumentsTableSql);
 }, PGLITE_STARTUP_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -186,6 +215,15 @@ describe('mapDatabaseError', () => {
     expect(mapDatabaseError('raw string')).toEqual(newInternalError('raw string'));
     expect(mapDatabaseError(null)).toEqual(newInternalError(null));
   });
+
+  it.each(['22021', '22P05'])(
+    'SQLSTATE %s は mapDatabaseError では Internal のまま保つ',
+    (code) => {
+      const cause = { code };
+
+      expect(mapDatabaseError(cause)).toEqual(newInternalError(cause));
+    },
+  );
 });
 
 describe('mapWriteDatabaseError', () => {
@@ -198,6 +236,37 @@ describe('mapWriteDatabaseError', () => {
     ['23514', 'CHECK 制約違反'],
   ])('SQLSTATE %s (%s) は InvalidArgument に変換する', (code) => {
     expect(mapWriteDatabaseError({ code })).toEqual(invalidArgument);
+  });
+
+  it.each([
+    ['22021', 'UTF-8 不正バイト列 (U+0000)'],
+    ['22P05', 'jsonb 非対応 Unicode エスケープ (\\u0000)'],
+  ])('SQLSTATE %s (%s) は InvalidArgument に変換する', (code) => {
+    expect(mapWriteDatabaseError({ code })).toEqual(invalidArgument);
+    const nested = new Error('drizzle', { cause: new Error('pg', { cause: { code } }) });
+    expect(mapWriteDatabaseError(nested)).toEqual(invalidArgument);
+  });
+
+  it('22021 / 22P05 の変換結果に生の DB エラー文や入力値を含めない', () => {
+    const utf8Cause = {
+      code: '22021',
+      message: 'invalid byte sequence for encoding "UTF8": 0x00 (secret-input)',
+    };
+    const jsonbCause = {
+      code: '22P05',
+      message: 'unsupported Unicode escape sequence',
+      detail: '\\u0000 cannot be converted to text. (secret-json)',
+    };
+
+    const utf8Mapped = mapWriteDatabaseError(utf8Cause);
+    const jsonbMapped = mapWriteDatabaseError(jsonbCause);
+
+    expect(utf8Mapped).toEqual(invalidArgument);
+    expect(jsonbMapped).toEqual(invalidArgument);
+    expect(JSON.stringify(utf8Mapped)).not.toContain('UTF8');
+    expect(JSON.stringify(utf8Mapped)).not.toContain('secret-input');
+    expect(JSON.stringify(jsonbMapped)).not.toContain('Unicode');
+    expect(JSON.stringify(jsonbMapped)).not.toContain('secret-json');
   });
 
   it.each(['23503', '22003', '22P02', '23514'])(
@@ -626,7 +695,7 @@ describe('createScopedRepo (読み取り)', () => {
       >();
       expectTypeOf<number>().not.toExtend<Parameters<FindAllBounded>[0]['max']>();
       expectTypeOf<Failure>().toEqualTypeOf<
-        FailedPreconditionError | UnavailableError | InternalError
+        FailedPreconditionError | InvalidArgumentError | UnavailableError | InternalError
       >();
     });
   });
@@ -1594,5 +1663,296 @@ describe('createKeelDatabase と lockById', () => {
     const result = await db.readWriteTransaction(ctxA, () => errAsync(domainError));
 
     expect(result).toEqual(err(domainError));
+  });
+});
+
+describe('U+0000 を含む入力のエラー変換 (22021 / 22P05)', () => {
+  const invalidArgument = newInvalidArgumentError('入力内容を確認してください');
+  const ctxA = authContext('tenant_a');
+  const newDatabase = () => createKeelDatabase(drizzle(client), fixedClock);
+
+  const openReader = <TTable extends KeelTable>(
+    tenant: string,
+    table: TTable & ScopedTableIdGuard<TTable>,
+    executor: TxExecutor = drizzle(client),
+  ) =>
+    createScopedReader<TTable>(
+      openTx(authContext(tenant), 'readOnly', { executor, ...fixedClock }).tx,
+      table,
+    );
+
+  beforeEach(async () => {
+    await client.exec(`
+      ROLLBACK;
+      TRUNCATE documents, line_items, invoices RESTART IDENTITY CASCADE;
+      INSERT INTO invoices (id, tenant_id, version, title, amount, deleted_at) VALUES
+        ('${ID_TENANT_A_1}', 'tenant_a', 1, 'Alpha', 1000, NULL);
+      INSERT INTO documents (id, tenant_id, version, title, metadata, deleted_at) VALUES
+        ('${ID_TENANT_A_2}', 'tenant_a', 1, 'DocAlpha', '{"note":"ok"}'::jsonb, NULL);
+    `);
+  });
+
+  it('text カラムへの insert / update に U+0000 を渡すと InvalidArgument を返し行を変更しない', async () => {
+    const repoA = openRepo('tenant_a', invoicesTable);
+
+    const inserted = await repoA.insert({ title: 'a\u0000b', amount: 2000 });
+    const updated = await repoA.update(recordId(ID_TENANT_A_1), recordVersion(1), {
+      title: 'a\u0000b',
+    });
+
+    expect(inserted).toEqual(err(invalidArgument));
+    expect(updated).toEqual(err(invalidArgument));
+    expect((await repoA.count())._unsafeUnwrap()).toBe(1);
+    expect((await repoA.findById(recordId(ID_TENANT_A_1)))._unsafeUnwrap()).toMatchObject({
+      version: 1,
+      title: 'Alpha',
+    });
+  });
+
+  it('検索条件 (ilike) に U+0000 を渡すと findPage / findAllBounded / count が InvalidArgument を返す', async () => {
+    const readerA = openReader('tenant_a', invoicesTable);
+    const pattern = `%${escapeLikePattern('a\u0000b')}%`;
+    const where = ilike(invoicesTable.title, pattern);
+
+    expect(await readerA.findPage({ where, pagination: firstPage })).toEqual(err(invalidArgument));
+    expect(await readerA.findAllBounded({ where, max: maxRows(10) })).toEqual(err(invalidArgument));
+    expect(await readerA.count(where)).toEqual(err(invalidArgument));
+  });
+
+  it('jsonb カラムへの \\u0000 書き込みと検索条件が 22P05 で InvalidArgument を返し行を変更しない', async () => {
+    const repoA = openRepo('tenant_a', documentsTable);
+    const readerA = openReader('tenant_a', documentsTable);
+    const nulPayload = { note: 'a\u0000b' };
+    const jsonbWhere = sql`${documentsTable.metadata} @> ${JSON.stringify(nulPayload)}::jsonb`;
+
+    const inserted = await repoA.insert({ title: 'NulDoc', metadata: nulPayload });
+    const updated = await repoA.update(documentId(ID_TENANT_A_2), recordVersion(1), {
+      metadata: nulPayload,
+    });
+    const page = await readerA.findPage({ where: jsonbWhere, pagination: firstPage });
+    const bounded = await readerA.findAllBounded({ where: jsonbWhere, max: maxRows(10) });
+    const total = await readerA.count(jsonbWhere);
+
+    expect(inserted).toEqual(err(invalidArgument));
+    expect(updated).toEqual(err(invalidArgument));
+    expect(page).toEqual(err(invalidArgument));
+    expect(bounded).toEqual(err(invalidArgument));
+    expect(total).toEqual(err(invalidArgument));
+    expect((await repoA.count())._unsafeUnwrap()).toBe(1);
+    expect((await repoA.findById(documentId(ID_TENANT_A_2)))._unsafeUnwrap()).toMatchObject({
+      version: 1,
+      metadata: { note: 'ok' },
+    });
+  });
+
+  it('読み取り側では既存の SQLSTATE (22P02 / 22003) の扱いを変えず Internal を返す', async () => {
+    const readerA = openReader('tenant_a', invoicesTable);
+
+    const invalidSyntax = await readerA.findPage({
+      where: sql`${invoicesTable.id} = ${'not-a-uuid'}::uuid`,
+      pagination: firstPage,
+    });
+    const outOfRange = await readerA.count(sql`${invoicesTable.amount} = ${2 ** 31}`);
+
+    expect(invalidSyntax._unsafeUnwrapErr().kind).toBe('Internal');
+    expect(outOfRange._unsafeUnwrapErr().kind).toBe('Internal');
+  });
+
+  it('readWriteTransaction 内で 22021 / 22P05 が起きるとロールバックされ後続トランザクションが正常に処理される', async () => {
+    const db = newDatabase();
+
+    const failedText = await db.readWriteTransaction(ctxA, (tx) => {
+      const repo = createScopedRepo(tx, invoicesTable);
+      return repo
+        .insert({ title: 'RolledBackText', amount: 100 })
+        .andThen(() => repo.insert({ title: 'a\u0000b', amount: 200 }));
+    });
+
+    const failedJsonb = await db.readWriteTransaction(ctxA, (tx) => {
+      const invoiceRepo = createScopedRepo(tx, invoicesTable);
+      const docRepo = createScopedRepo(tx, documentsTable);
+      return invoiceRepo
+        .insert({ title: 'RolledBackJsonb', amount: 100 })
+        .andThen(() => docRepo.insert({ title: 'BadDoc', metadata: { note: 'a\u0000b' } }));
+    });
+
+    const recovered = await db.readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(tx, invoicesTable).insert({ title: 'RecoveredAfterNul', amount: 300 }),
+    );
+
+    expect(failedText).toEqual(err(invalidArgument));
+    expect(failedJsonb).toEqual(err(invalidArgument));
+    expect(recovered._unsafeUnwrap().title).toBe('RecoveredAfterNul');
+
+    const titles = (
+      await db.readOnlyTransaction(ctxA, (tx) =>
+        createScopedReader(tx, invoicesTable).findPage({
+          orderBy: [asc(invoicesTable.title)],
+          pagination: firstPage,
+        }),
+      )
+    )
+      ._unsafeUnwrap()
+      .map((row) => row.title);
+    expect(titles).toEqual(['Alpha', 'RecoveredAfterNul']);
+  });
+
+  it('readOnlyTransaction 内で U+0000 検索が失敗しても後続の読み書きトランザクションが正常に処理される', async () => {
+    const db = newDatabase();
+
+    const failedRead = await db.readOnlyTransaction(ctxA, (tx) =>
+      createScopedReader(tx, invoicesTable).findPage({
+        where: ilike(invoicesTable.title, `%${escapeLikePattern('a\u0000b')}%`),
+        pagination: firstPage,
+      }),
+    );
+    const nextRead = await db.readOnlyTransaction(ctxA, (tx) =>
+      createScopedReader(tx, invoicesTable).findPage({ pagination: firstPage }),
+    );
+    const nextWrite = await db.readWriteTransaction(ctxA, (tx) =>
+      createScopedRepo(tx, invoicesTable).insert({ title: 'AfterReadNul', amount: 400 }),
+    );
+
+    expect(failedRead).toEqual(err(invalidArgument));
+    expect(nextRead._unsafeUnwrap().map((row) => row.title)).toEqual(['Alpha']);
+    expect(nextWrite._unsafeUnwrap().title).toBe('AfterReadNul');
+  });
+
+  it('HTTP 経由で U+0000 を含む書き込み・検索・jsonb 登録を送ると 400 を返し reportInternalError を呼ばない', async () => {
+    const db = newDatabase();
+    const reportInternalError = vi.fn();
+    const createInvoiceBody = z.object({ title: z.string(), amount: z.number().int() }).strict();
+    const createDocumentBody = z
+      .object({ title: z.string(), metadata: z.object({ note: z.string() }).strict() })
+      .strict();
+
+    const app = createKeelApp<'admin'>({
+      reportInternalError,
+      authMiddleware: async (c, next) => {
+        c.set('ctx', ctxA);
+        await next();
+      },
+    });
+
+    app.post('/api/invoices', async (c) => {
+      const keel = newKeelContext(c);
+      const parsed = validateZodSchema(createInvoiceBody, await c.req.json());
+      if (parsed.isErr()) {
+        return keel.error(parsed.error);
+      }
+      const saved = await db.readWriteTransaction(ctxA, (tx) => {
+        const repo = createScopedRepo(tx, invoicesTable);
+        return repo
+          .insert({ title: `tx-before-${parsed.value.amount}`, amount: 1 })
+          .andThen(() => repo.insert(parsed.value));
+      });
+      return saved.match(
+        (row) => keel.json(row, 201),
+        (error) => keel.error(error),
+      );
+    });
+
+    app.post('/api/documents', async (c) => {
+      const keel = newKeelContext(c);
+      const parsed = validateZodSchema(createDocumentBody, await c.req.json());
+      if (parsed.isErr()) {
+        return keel.error(parsed.error);
+      }
+      const saved = await db.readWriteTransaction(ctxA, (tx) =>
+        createScopedRepo(tx, documentsTable).insert(parsed.value),
+      );
+      return saved.match(
+        (row) => keel.json(row, 201),
+        (error) => keel.error(error),
+      );
+    });
+
+    app.get('/api/invoices', async (c) => {
+      const keel = newKeelContext(c);
+      const q = c.req.query('q');
+      const where =
+        q !== undefined && q.length > 0
+          ? ilike(invoicesTable.title, `%${escapeLikePattern(q)}%`)
+          : undefined;
+      const listed = await db.readOnlyTransaction(ctxA, (tx) => {
+        const reader = createScopedReader(tx, invoicesTable);
+        return reader
+          .findPage({ where, orderBy: [asc(invoicesTable.title)], pagination: firstPage })
+          .andThen((items) => reader.count(where).map((total) => ({ items, total })));
+      });
+      return listed.match(
+        (data) => keel.json(data, 200),
+        (error) => keel.error(error),
+      );
+    });
+
+    const expectedBadRequest = {
+      error: {
+        code: 'INVALID_ARGUMENT',
+        message: '入力内容を確認してください',
+        fieldErrors: [],
+        retryable: false,
+      },
+    };
+
+    const postTextRes = await app.request('/api/invoices', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'a\u0000b', amount: 250 }),
+    });
+    expect(postTextRes.status).toBe(400);
+    const postTextBody = validateZodSchema(
+      ApiErrorResponseSchema,
+      await postTextRes.json(),
+    )._unsafeUnwrap();
+    expect(postTextBody).toEqual(expectedBadRequest);
+    expect(JSON.stringify(postTextBody)).not.toContain('22021');
+    expect(JSON.stringify(postTextBody)).not.toContain('UTF8');
+
+    const getSearchRes = await app.request('/api/invoices?q=a%00b');
+    expect(getSearchRes.status).toBe(400);
+    expect(
+      validateZodSchema(ApiErrorResponseSchema, await getSearchRes.json())._unsafeUnwrap(),
+    ).toEqual(expectedBadRequest);
+
+    const postJsonbRes = await app.request('/api/documents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'DocBad', metadata: { note: 'a\u0000b' } }),
+    });
+    expect(postJsonbRes.status).toBe(400);
+    expect(
+      validateZodSchema(ApiErrorResponseSchema, await postJsonbRes.json())._unsafeUnwrap(),
+    ).toEqual(expectedBadRequest);
+
+    expect(reportInternalError).not.toHaveBeenCalled();
+
+    const followUpPost = await app.request('/api/invoices', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'NormalInvoice', amount: 500 }),
+    });
+    expect(followUpPost.status).toBe(201);
+
+    const followUpGet = await app.request('/api/invoices?q=NormalInvoice');
+    expect(followUpGet.status).toBe(200);
+    const followUpData = validateZodSchema(
+      z.object({
+        items: z.array(z.object({ title: z.string() })),
+        total: z.number(),
+      }),
+      await followUpGet.json(),
+    )._unsafeUnwrap();
+    expect(followUpData.total).toBe(1);
+    expect(followUpData.items.map((item) => item.title)).toEqual(['NormalInvoice']);
+
+    const rolledBackCheck = await app.request('/api/invoices?q=tx-before-250');
+    expect(rolledBackCheck.status).toBe(200);
+    const rolledBackData = validateZodSchema(
+      z.object({ items: z.array(z.unknown()), total: z.number() }),
+      await rolledBackCheck.json(),
+    )._unsafeUnwrap();
+    expect(rolledBackData.total).toBe(0);
+    expect(reportInternalError).not.toHaveBeenCalled();
   });
 });
