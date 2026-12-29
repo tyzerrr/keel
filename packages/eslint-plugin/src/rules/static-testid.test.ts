@@ -1,7 +1,11 @@
-import tsParser from '@typescript-eslint/parser';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import tsParser, { parse } from '@typescript-eslint/parser';
 import { RuleTester } from '@typescript-eslint/rule-tester';
+import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { afterAll, describe, expect, it } from 'vitest';
-import { staticTestIdRule } from './static-testid.ts';
+import { KEEL_UI_TESTID_EXEMPT_COMPONENTS, staticTestIdRule } from './static-testid.ts';
 
 RuleTester.afterAll = afterAll;
 RuleTester.describe = describe;
@@ -24,19 +28,60 @@ ruleTester.run('static-testid', staticTestIdRule, {
       name: '全対象コンポーネントに静的文字列リテラルの testId を渡せば許可される',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
       code: `
-        import { Button, TextField, TextArea, Select, Modal, Table, DateTime } from '@keel/ui';
+        import {
+          Button,
+          Checkbox,
+          ConfirmDialog,
+          DateTime,
+          FileInput,
+          Modal,
+          RadioGroup,
+          Select,
+          Table,
+          TextArea,
+          TextField,
+        } from '@keel/ui';
         export const Page = () => (
           <>
             <Button testId="invoice.save">保存</Button>
-            <TextField testId="invoice.title" />
-            <TextArea testId="invoice.note" />
-            <Select testId="invoice.status" />
-            <Modal testId="invoice.confirm" />
-            <Table testId="invoice.list" />
+            <Checkbox testId="invoice.agree" label="同意する" />
+            <ConfirmDialog testId="invoice.delete-confirm" />
             <DateTime testId="invoice.issuedAt" />
+            <FileInput testId="invoice.attachment" label="添付" />
+            <Modal testId="invoice.confirm" />
+            <RadioGroup testId="invoice.payment" label="支払方法" options={[]} />
+            <Select testId="invoice.status" />
+            <Table testId="invoice.list" />
+            <TextArea testId="invoice.note" />
+            <TextField testId="invoice.title" />
           </>
         );
       `,
+    },
+    {
+      name: 'Checkbox に静的な testId を渡せば許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Checkbox } from '@keel/ui'; export const F = () => <Checkbox testId='invoice.agree' label='同意' />;",
+    },
+    {
+      name: 'RadioGroup に静的な testId を渡せば許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'import { RadioGroup } from \'@keel/ui\'; export const F = () => <RadioGroup testId="invoice.payment" label="支払方法" options={[]} />;',
+    },
+    {
+      name: 'FileInput に静的な testId を渡せば許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'import { FileInput } from \'@keel/ui\'; export const F = () => <FileInput testId="invoice.attachment" label="添付" />;',
+    },
+    {
+      name: 'ConfirmDialog に静的な testId を渡せば許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { ConfirmDialog } from '@keel/ui'; export const F = () => <ConfirmDialog testId='invoice.delete-confirm' />;",
+    },
+    {
+      name: '一覧にない未知の PascalCase コンポーネントでも静的な testId を渡せば許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { FutureWidget } from '@keel/ui'; export const F = () => <FutureWidget testId='invoice.future' />;",
     },
     {
       name: 'JSX 式コンテナ内の文字列リテラルと式なしテンプレートリテラルは許可される',
@@ -49,9 +94,19 @@ ruleTester.run('static-testid', staticTestIdRule, {
       code: "import { Button } from './local-ui.js'; export const F = () => <Button>保存</Button>;",
     },
     {
-      name: '@keel/ui の対象外コンポーネントは testId なしでも許可される',
-      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
-      code: "import { Toast } from '@keel/ui'; export const F = () => <Toast />;",
+      name: 'testId を持たない ToastProvider は対象外',
+      filename: '/repo/apps/web/src/app.tsx',
+      code: "import { ToastProvider } from '@keel/ui'; export const App = () => <ToastProvider>x</ToastProvider>;",
+    },
+    {
+      name: '名前空間経由の ToastProvider は対象外',
+      filename: '/repo/apps/web/src/app.tsx',
+      code: "import * as Ui from '@keel/ui'; export const App = () => <Ui.ToastProvider>x</Ui.ToastProvider>;",
+    },
+    {
+      name: '名前空間から分割代入した ToastProvider は対象外',
+      filename: '/repo/apps/web/src/app.tsx',
+      code: "import * as Ui from '@keel/ui'; const { ToastProvider } = Ui; export const App = () => <ToastProvider>x</ToastProvider>;",
     },
     {
       name: '名前空間 import で静的な testId を渡せば許可される',
@@ -69,14 +124,39 @@ ruleTester.run('static-testid', staticTestIdRule, {
       code: 'import { Button } from \'@keel/ui\'; export const F = () => <Button testId="invoice.detail.save">保存</Button>;',
     },
     {
-      name: '@keel/ui の対象外コンポーネントのみの再 export は許可される',
+      name: '@keel/ui の対象外コンポーネント ToastProvider の再 export は許可される',
       filename: '/repo/apps/web/src/features/invoice/index.ts',
-      code: "export { Toast } from '@keel/ui';",
+      code: "export { ToastProvider } from '@keel/ui';",
     },
     {
-      name: '@keel/ui の対象外コンポーネントを import してローカル export するのは許可される',
+      name: '@keel/ui の対象外コンポーネント ToastProvider を import してローカル export するのは許可される',
       filename: '/repo/apps/web/src/features/invoice/index.ts',
-      code: "import { Toast } from '@keel/ui'; export { Toast };",
+      code: "import { ToastProvider } from '@keel/ui'; export { ToastProvider };",
+    },
+    {
+      name: '定数の再 export は対象外',
+      filename: '/repo/apps/web/src/query.ts',
+      code: "export { MAX_KEEL_QUERY_RETRIES } from '@keel/ui';",
+    },
+    {
+      name: '関数の再 export は対象外',
+      filename: '/repo/apps/web/src/query.ts',
+      code: "export { useToast, parseApiError } from '@keel/ui';",
+    },
+    {
+      name: '定数と関数を import してローカル export するのは対象外',
+      filename: '/repo/apps/web/src/query.ts',
+      code: "import { MAX_KEEL_QUERY_RETRIES, useToast, parseApiError } from '@keel/ui'; export { MAX_KEEL_QUERY_RETRIES, useToast, parseApiError };",
+    },
+    {
+      name: '型のみの再 export は対象外',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export type { Checkbox, CheckboxProps } from '@keel/ui';",
+    },
+    {
+      name: 'インライン type 指定子での再 export は対象外',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export { type Checkbox, type CheckboxProps } from '@keel/ui';",
     },
     {
       name: '@keel/ui の対象コンポーネントを型としてのみローカル export するのは許可される',
@@ -291,6 +371,108 @@ ruleTester.run('static-testid', staticTestIdRule, {
         { messageId: 'dynamicTestId' },
       ],
     },
+    {
+      name: 'Checkbox の testId が欠落するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Checkbox } from '@keel/ui'; export const F = () => <Checkbox label='同意' />;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'Checkbox' } }],
+    },
+    {
+      name: 'Checkbox の testId に変数を渡すとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { Checkbox } from '@keel/ui'; const id = 'invoice.agree'; export const F = () => <Checkbox testId={id} label='同意' />;",
+      errors: [{ messageId: 'dynamicTestId' }],
+    },
+    {
+      name: 'Checkbox を再 export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export { Checkbox } from '@keel/ui';",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: 'RadioGroup の testId が欠落するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'import { RadioGroup } from \'@keel/ui\'; export const F = () => <RadioGroup label="支払方法" options={[]} />;',
+      errors: [{ messageId: 'missingTestId', data: { name: 'RadioGroup' } }],
+    },
+    {
+      name: 'RadioGroup の testId に変数を渡すとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { RadioGroup } from '@keel/ui'; const id = 'invoice.payment'; export const F = () => <RadioGroup testId={id} label=\"支払方法\" options={[]} />;",
+      errors: [{ messageId: 'dynamicTestId' }],
+    },
+    {
+      name: 'RadioGroup を再 export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export { RadioGroup } from '@keel/ui';",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: 'FileInput の testId が欠落するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'import { FileInput } from \'@keel/ui\'; export const F = () => <FileInput label="添付" />;',
+      errors: [{ messageId: 'missingTestId', data: { name: 'FileInput' } }],
+    },
+    {
+      name: 'FileInput の testId に変数を渡すとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { FileInput } from '@keel/ui'; const id = 'invoice.attachment'; export const F = () => <FileInput testId={id} label=\"添付\" />;",
+      errors: [{ messageId: 'dynamicTestId' }],
+    },
+    {
+      name: 'FileInput を再 export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export { FileInput } from '@keel/ui';",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: 'ConfirmDialog の testId が欠落するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { ConfirmDialog } from '@keel/ui'; export const F = () => <ConfirmDialog />;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'ConfirmDialog' } }],
+    },
+    {
+      name: 'ConfirmDialog の testId に条件式を渡すとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { ConfirmDialog } from '@keel/ui'; export const F = ({ bulk }: { bulk: boolean }) => <ConfirmDialog testId={bulk ? 'invoice.bulk-delete' : 'invoice.delete'} />;",
+      errors: [{ messageId: 'dynamicTestId' }],
+    },
+    {
+      name: 'ConfirmDialog を再 export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export { ConfirmDialog } from '@keel/ui';",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: '一覧にない未知の PascalCase コンポーネントでも testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { FutureWidget } from '@keel/ui'; export const F = () => <FutureWidget />;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'FutureWidget' } }],
+    },
+    {
+      name: '一覧にない未知の PascalCase コンポーネントでも動的 testId を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { FutureWidget } from '@keel/ui'; const id = 'invoice.future'; export const F = () => <FutureWidget testId={id} />;",
+      errors: [{ messageId: 'dynamicTestId' }],
+    },
+    {
+      name: '一覧にない未知の PascalCase コンポーネントでも名前空間経由の testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; export const F = () => <Ui.FutureWidget />;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'Ui.FutureWidget' } }],
+    },
+    {
+      name: '一覧にない未知の PascalCase コンポーネントでも名前空間分割代入の testId 欠落を検知する',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import * as Ui from '@keel/ui'; const { FutureWidget } = Ui; export const F = () => <FutureWidget />;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'FutureWidget' } }],
+    },
+    {
+      name: '一覧にない未知の PascalCase コンポーネントの再 export を検知する',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export { FutureWidget } from '@keel/ui';",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
   ],
 });
 
@@ -299,5 +481,366 @@ describe('static-testid messages', () => {
     expect(staticTestIdRule.meta.messages.missingTestId).toContain('testId="invoice.save"');
     expect(staticTestIdRule.meta.messages.dynamicTestId).toContain('testId="invoice.save"');
     expect(staticTestIdRule.meta.messages.overwrittenTestId).toContain('testId="invoice.save"');
+  });
+});
+
+type ExportedUiComponent = {
+  readonly exportedName: string;
+  readonly localName: string;
+  readonly sourcePath: string;
+};
+
+type TestIdSupportStatus = 'has-testid' | 'no-testid' | 'unresolved';
+
+const PASCAL_CASE_NAME_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
+
+const currentDir = dirname(fileURLToPath(import.meta.url));
+const uiIndexPath = resolve(currentDir, '../../../ui/src/index.ts');
+
+const parseTsFile = (filePath: string): TSESTree.Program =>
+  parse(readFileSync(filePath, 'utf8'), {
+    ecmaVersion: 2023,
+    sourceType: 'module',
+    ecmaFeatures: { jsx: filePath.endsWith('.tsx') },
+  });
+
+const readExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
+  name.type === AST_NODE_TYPES.Identifier ? name.name : name.value;
+
+const readUiPascalCaseValueExports = (indexPath: string): readonly ExportedUiComponent[] => {
+  const program = parseTsFile(indexPath);
+  const indexDir = dirname(indexPath);
+
+  return program.body.flatMap((statement): readonly ExportedUiComponent[] => {
+    if (
+      statement.type !== AST_NODE_TYPES.ExportNamedDeclaration ||
+      statement.exportKind === 'type'
+    ) {
+      return [];
+    }
+    if (statement.source !== null) {
+      const sourcePath = resolve(indexDir, statement.source.value);
+      return statement.specifiers.flatMap((specifier) => {
+        if (specifier.exportKind === 'type') {
+          return [];
+        }
+        const exportedName = readExportName(specifier.exported);
+        if (!PASCAL_CASE_NAME_PATTERN.test(exportedName)) {
+          return [];
+        }
+        return [
+          {
+            exportedName,
+            localName: readExportName(specifier.local),
+            sourcePath,
+          },
+        ];
+      });
+    }
+    if (statement.declaration?.type === AST_NODE_TYPES.VariableDeclaration) {
+      return statement.declaration.declarations.flatMap((declarator) =>
+        declarator.id.type === AST_NODE_TYPES.Identifier &&
+        PASCAL_CASE_NAME_PATTERN.test(declarator.id.name)
+          ? [
+              {
+                exportedName: declarator.id.name,
+                localName: declarator.id.name,
+                sourcePath: indexPath,
+              },
+            ]
+          : [],
+      );
+    }
+    if (
+      statement.declaration?.type === AST_NODE_TYPES.FunctionDeclaration &&
+      statement.declaration.id !== null &&
+      PASCAL_CASE_NAME_PATTERN.test(statement.declaration.id.name)
+    ) {
+      return [
+        {
+          exportedName: statement.declaration.id.name,
+          localName: statement.declaration.id.name,
+          sourcePath: indexPath,
+        },
+      ];
+    }
+    return [];
+  });
+};
+
+const findComponentFunction = (
+  program: TSESTree.Program,
+  componentName: string,
+):
+  | TSESTree.ArrowFunctionExpression
+  | TSESTree.FunctionExpression
+  | TSESTree.FunctionDeclaration
+  | null => {
+  for (const statement of program.body) {
+    const declaration =
+      statement.type === AST_NODE_TYPES.ExportNamedDeclaration ? statement.declaration : statement;
+    if (
+      declaration?.type === AST_NODE_TYPES.FunctionDeclaration &&
+      declaration.id?.name === componentName
+    ) {
+      return declaration;
+    }
+    if (declaration?.type === AST_NODE_TYPES.VariableDeclaration) {
+      for (const declarator of declaration.declarations) {
+        if (
+          declarator.id.type === AST_NODE_TYPES.Identifier &&
+          declarator.id.name === componentName &&
+          (declarator.init?.type === AST_NODE_TYPES.ArrowFunctionExpression ||
+            declarator.init?.type === AST_NODE_TYPES.FunctionExpression)
+        ) {
+          return declarator.init;
+        }
+      }
+    }
+  }
+  return null;
+};
+
+const findLocalTypeDeclaration = (
+  program: TSESTree.Program,
+  typeName: string,
+): TSESTree.TSTypeAliasDeclaration | TSESTree.TSInterfaceDeclaration | null => {
+  for (const statement of program.body) {
+    const declaration =
+      statement.type === AST_NODE_TYPES.ExportNamedDeclaration ? statement.declaration : statement;
+    if (
+      (declaration?.type === AST_NODE_TYPES.TSTypeAliasDeclaration ||
+        declaration?.type === AST_NODE_TYPES.TSInterfaceDeclaration) &&
+      declaration.id.name === typeName
+    ) {
+      return declaration;
+    }
+  }
+  return null;
+};
+
+const findImportedTypeOrigin = (
+  program: TSESTree.Program,
+  filePath: string,
+  localTypeName: string,
+): { readonly sourcePath: string; readonly importedName: string } | null => {
+  const fileDir = dirname(filePath);
+  for (const statement of program.body) {
+    if (
+      statement.type !== AST_NODE_TYPES.ImportDeclaration ||
+      !statement.source.value.startsWith('.')
+    ) {
+      continue;
+    }
+    for (const specifier of statement.specifiers) {
+      if (
+        specifier.type === AST_NODE_TYPES.ImportSpecifier &&
+        specifier.local.name === localTypeName
+      ) {
+        return {
+          sourcePath: resolve(fileDir, statement.source.value),
+          importedName: readExportName(specifier.imported),
+        };
+      }
+    }
+  }
+  return null;
+};
+
+const readTypePropertyKey = (member: TSESTree.TSPropertySignature): string | null => {
+  if (!member.computed && member.key.type === AST_NODE_TYPES.Identifier) {
+    return member.key.name;
+  }
+  if (member.key.type === AST_NODE_TYPES.Literal && typeof member.key.value === 'string') {
+    return member.key.value;
+  }
+  return null;
+};
+
+const inspectTypeMembersAcceptTestId = (
+  members: readonly TSESTree.TypeElement[],
+): TestIdSupportStatus => {
+  const hasTestIdProperty = members.some(
+    (member) =>
+      member.type === AST_NODE_TYPES.TSPropertySignature &&
+      readTypePropertyKey(member) === 'testId' &&
+      member.typeAnnotation?.typeAnnotation.type !== AST_NODE_TYPES.TSNeverKeyword,
+  );
+  return hasTestIdProperty ? 'has-testid' : 'no-testid';
+};
+
+const includesTestIdLiteral = (typeNode: TSESTree.TypeNode): boolean => {
+  if (
+    typeNode.type === AST_NODE_TYPES.TSLiteralType &&
+    typeNode.literal.type === AST_NODE_TYPES.Literal &&
+    typeNode.literal.value === 'testId'
+  ) {
+    return true;
+  }
+  if (typeNode.type === AST_NODE_TYPES.TSUnionType) {
+    return typeNode.types.some(includesTestIdLiteral);
+  }
+  return false;
+};
+
+const inspectTypeNodeAcceptsTestId = (
+  typeNode: TSESTree.TypeNode,
+  program: TSESTree.Program,
+  filePath: string,
+  visited: ReadonlySet<string>,
+): TestIdSupportStatus => {
+  if (typeNode.type === AST_NODE_TYPES.TSTypeLiteral) {
+    return inspectTypeMembersAcceptTestId(typeNode.members);
+  }
+  if (
+    typeNode.type === AST_NODE_TYPES.TSIntersectionType ||
+    typeNode.type === AST_NODE_TYPES.TSUnionType
+  ) {
+    const statuses = typeNode.types.map((member) =>
+      inspectTypeNodeAcceptsTestId(member, program, filePath, visited),
+    );
+    if (statuses.includes('has-testid')) {
+      return 'has-testid';
+    }
+    return statuses.includes('unresolved') ? 'unresolved' : 'no-testid';
+  }
+  if (
+    typeNode.type === AST_NODE_TYPES.TSTypeReference &&
+    typeNode.typeName.type === AST_NODE_TYPES.Identifier
+  ) {
+    const name = typeNode.typeName.name;
+    if (name === 'TestIdProps') {
+      return 'has-testid';
+    }
+    if (name === 'ComponentProps') {
+      return 'no-testid';
+    }
+    if (name === 'Omit' || name === 'Pick') {
+      const targetArg = typeNode.typeArguments?.params[0];
+      const keyArg = typeNode.typeArguments?.params[1];
+      if (targetArg === undefined || keyArg === undefined) {
+        return 'unresolved';
+      }
+      if (name === 'Omit' && includesTestIdLiteral(keyArg)) {
+        return 'no-testid';
+      }
+      if (name === 'Pick' && !includesTestIdLiteral(keyArg)) {
+        return 'no-testid';
+      }
+      return inspectTypeNodeAcceptsTestId(targetArg, program, filePath, visited);
+    }
+    const visitKey = `${filePath}:${name}`;
+    if (visited.has(visitKey)) {
+      return 'no-testid';
+    }
+    const nextVisited = new Set([...visited, visitKey]);
+    const localDeclaration = findLocalTypeDeclaration(program, name);
+    if (localDeclaration !== null) {
+      return localDeclaration.type === AST_NODE_TYPES.TSTypeAliasDeclaration
+        ? inspectTypeNodeAcceptsTestId(
+            localDeclaration.typeAnnotation,
+            program,
+            filePath,
+            nextVisited,
+          )
+        : inspectTypeMembersAcceptTestId(localDeclaration.body.body);
+    }
+    const importedOrigin = findImportedTypeOrigin(program, filePath, name);
+    if (importedOrigin !== null) {
+      const targetProgram = parseTsFile(importedOrigin.sourcePath);
+      const targetDeclaration = findLocalTypeDeclaration(
+        targetProgram,
+        importedOrigin.importedName,
+      );
+      if (targetDeclaration === null) {
+        return 'unresolved';
+      }
+      return targetDeclaration.type === AST_NODE_TYPES.TSTypeAliasDeclaration
+        ? inspectTypeNodeAcceptsTestId(
+            targetDeclaration.typeAnnotation,
+            targetProgram,
+            importedOrigin.sourcePath,
+            nextVisited,
+          )
+        : inspectTypeMembersAcceptTestId(targetDeclaration.body.body);
+    }
+    return 'unresolved';
+  }
+  return 'unresolved';
+};
+
+const inspectComponentAcceptsTestId = (component: ExportedUiComponent): TestIdSupportStatus => {
+  const program = parseTsFile(component.sourcePath);
+  const fn = findComponentFunction(program, component.localName);
+  if (fn === null) {
+    return 'unresolved';
+  }
+  const firstParam = fn.params[0];
+  if (firstParam === undefined) {
+    return 'no-testid';
+  }
+  const paramNode =
+    firstParam.type === AST_NODE_TYPES.AssignmentPattern ? firstParam.left : firstParam;
+  if (!('typeAnnotation' in paramNode) || paramNode.typeAnnotation === undefined) {
+    return 'unresolved';
+  }
+  return inspectTypeNodeAcceptsTestId(
+    paramNode.typeAnnotation.typeAnnotation,
+    program,
+    component.sourcePath,
+    new Set(),
+  );
+};
+
+describe('static-testid の除外一覧と @keel/ui 公開部品の整合性', () => {
+  const exportedComponents = readUiPascalCaseValueExports(uiIndexPath);
+  const exportedNames = new Set(exportedComponents.map((component) => component.exportedName));
+
+  it('除外一覧の名前がすべて packages/ui/src/index.ts に値として実在する', () => {
+    const missingFromUi = [...KEEL_UI_TESTID_EXEMPT_COMPONENTS].filter(
+      (name) => !exportedNames.has(name),
+    );
+    expect(missingFromUi).toEqual([]);
+    expect(KEEL_UI_TESTID_EXEMPT_COMPONENTS.size).toBeGreaterThan(0);
+  });
+
+  it('除外一覧にない PascalCase の公開部品が 1 つ以上存在する', () => {
+    const interactiveNames = exportedComponents
+      .map((component) => component.exportedName)
+      .filter((name) => !KEEL_UI_TESTID_EXEMPT_COMPONENTS.has(name));
+    expect(interactiveNames.length).toBeGreaterThan(0);
+    expect(interactiveNames).toEqual(
+      expect.arrayContaining([
+        'Button',
+        'Checkbox',
+        'ConfirmDialog',
+        'DateTime',
+        'FileInput',
+        'Modal',
+        'RadioGroup',
+        'Select',
+        'Table',
+        'TextArea',
+        'TextField',
+      ]),
+    );
+  });
+
+  it('除外一覧の部品は testId を受け取らず、それ以外の公開部品は testId を受け取る', () => {
+    const results = exportedComponents.map((component) => ({
+      name: component.exportedName,
+      exempt: KEEL_UI_TESTID_EXEMPT_COMPONENTS.has(component.exportedName),
+      status: inspectComponentAcceptsTestId(component),
+    }));
+
+    expect(
+      results.filter((entry) => entry.exempt).map((entry) => [entry.name, entry.status]),
+    ).toEqual([['ToastProvider', 'no-testid']]);
+
+    expect(
+      results
+        .filter((entry) => !entry.exempt && entry.status !== 'has-testid')
+        .map((entry) => [entry.name, entry.status]),
+    ).toEqual([]);
   });
 });

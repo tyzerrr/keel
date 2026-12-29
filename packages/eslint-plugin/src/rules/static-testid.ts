@@ -3,15 +3,12 @@ import { readMemberPropertyName, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import type { TestIdAttributeState } from './static-testid.type.ts';
 
-const KEEL_UI_INTERACTIVE: ReadonlySet<string> = new Set([
-  'Button',
-  'TextField',
-  'TextArea',
-  'Select',
-  'Modal',
-  'Table',
-  'DateTime',
-]);
+const PASCAL_CASE_NAME_PATTERN = /^[A-Z][A-Za-z0-9]*$/;
+
+export const KEEL_UI_TESTID_EXEMPT_COMPONENTS: ReadonlySet<string> = new Set(['ToastProvider']);
+
+const isInteractiveKeelUiComponent = (name: string): boolean =>
+  PASCAL_CASE_NAME_PATTERN.test(name) && !KEEL_UI_TESTID_EXEMPT_COMPONENTS.has(name);
 
 const VALID_TEST_ID_PATTERN = /^[^\s.]+(?:\.[^\s.]+)+$/;
 
@@ -46,7 +43,7 @@ const resolveTargetComponentName = (
     name.type === AST_NODE_TYPES.JSXMemberExpression &&
     name.object.type === AST_NODE_TYPES.JSXIdentifier &&
     namespaceImports.has(name.object.name) &&
-    KEEL_UI_INTERACTIVE.has(name.property.name)
+    isInteractiveKeelUiComponent(name.property.name)
   ) {
     return `${name.object.name}.${name.property.name}`;
   }
@@ -166,7 +163,7 @@ export const staticTestIdRule = createRule({
           if (specifier.type === AST_NODE_TYPES.ImportSpecifier) {
             if (
               specifier.importKind !== 'type' &&
-              KEEL_UI_INTERACTIVE.has(readModuleExportName(specifier.imported))
+              isInteractiveKeelUiComponent(readModuleExportName(specifier.imported))
             ) {
               importedComponents.add(specifier.local.name);
             }
@@ -191,7 +188,7 @@ export const staticTestIdRule = createRule({
             }
             const keyName = readPropertyKeyName(property);
             const bindingName = readBindingName(property.value);
-            if (keyName !== null && bindingName !== null && KEEL_UI_INTERACTIVE.has(keyName)) {
+            if (keyName !== null && bindingName !== null && isInteractiveKeelUiComponent(keyName)) {
               importedComponents.add(bindingName);
             }
           }
@@ -214,7 +211,7 @@ export const staticTestIdRule = createRule({
           namespaceImports.has(init.object.name)
         ) {
           const propertyName = readMemberPropertyName(init);
-          if (propertyName !== null && KEEL_UI_INTERACTIVE.has(propertyName)) {
+          if (propertyName !== null && isInteractiveKeelUiComponent(propertyName)) {
             importedComponents.add(node.id.name);
           }
         }
@@ -238,7 +235,7 @@ export const staticTestIdRule = createRule({
         const reexportsInteractive = node.specifiers.some(
           (specifier) =>
             specifier.exportKind !== 'type' &&
-            KEEL_UI_INTERACTIVE.has(readModuleExportName(specifier.local)),
+            isInteractiveKeelUiComponent(readModuleExportName(specifier.local)),
         );
         if (reexportsInteractive) {
           context.report({ node, messageId: 'reexportInteractive' });
