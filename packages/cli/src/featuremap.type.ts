@@ -83,6 +83,20 @@ export const FeatureApiEndpointSchema = z
 
 export type FeatureApiEndpoint = z.infer<typeof FeatureApiEndpointSchema>;
 
+export const FeatureApiCallKindSchema = z.enum(['query', 'mutation']);
+
+export type FeatureApiCallKind = z.infer<typeof FeatureApiCallKindSchema>;
+
+export const FeatureApiCallSchema = z
+  .object({
+    method: HttpMethodSchema,
+    path: ApiPathSchema,
+    kind: FeatureApiCallKindSchema,
+  })
+  .readonly();
+
+export type FeatureApiCall = z.infer<typeof FeatureApiCallSchema>;
+
 export const FeatureEntrySchema = z
   .object({
     id: FeatureIdSchema,
