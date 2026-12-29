@@ -39,7 +39,7 @@ const hasValueDefinition = (scope: TSESLint.Scope.Scope | null, name: string): b
   return hasLocalValue || hasValueDefinition(scope.upper, name);
 };
 
-const isUnresolved = (
+export const isUnresolved = (
   identifier: TSESTree.Identifier,
   sourceCode: TraceState['sourceCode'],
 ): boolean => !hasValueDefinition(sourceCode.getScope(identifier), identifier.name);
