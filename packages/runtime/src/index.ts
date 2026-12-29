@@ -94,6 +94,7 @@ export {
   calcTax,
   calcTotalWithTax,
   formatYen,
+  moneyFromUnitPrice,
   multiplyMoney,
   parseMoney,
   sumMoney,
