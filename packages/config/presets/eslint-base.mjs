@@ -12,6 +12,9 @@ const unsafeUnwrapMessage =
 const zCoerceMessage =
   'z.coerce は空文字や null を黙って 0 に変換するため禁止です。API のクエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema、それ以外（web を含む）の整数は z.string().regex(/^-?\\d+$/).transform(Number).pipe(z.number().int().safe()) を使ってください。';
 
+const zPreprocessMessage =
+  'z.preprocess は任意の前処理で型検証を迂回できるため禁止です。API のクエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema、それ以外（web を含む）の整数は z.string().regex(/^-?\\d+$/).transform(Number).pipe(z.number().int().safe())、既定値は .default() と .pipe() を使ってください。';
+
 export const crossCuttingGroups = [
   {
     name: 'result-composition',
@@ -144,6 +147,32 @@ export const crossCuttingGroups = [
         selector:
           "ExportNamedDeclaration[source.value=/^zod/] > ExportSpecifier:matches([local.name='coerce'], [local.value='coerce'])",
         message: zCoerceMessage,
+      },
+    ],
+  },
+  {
+    name: 'no-zod-preprocess',
+    scope: 'all',
+    syntax: [
+      {
+        selector:
+          "MemberExpression:matches([computed=false][property.name=/^(preprocess|createWithPreprocess)$/], [computed=true][property.value=/^(preprocess|createWithPreprocess)$/], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(preprocess|createWithPreprocess)$/])",
+        message: zPreprocessMessage,
+      },
+      {
+        selector:
+          "ObjectPattern > Property:matches([key.name=/^(preprocess|createWithPreprocess)$/], [key.value=/^(preprocess|createWithPreprocess)$/], [computed=true][key.type='TemplateLiteral'][key.expressions.length=0][key.quasis.0.value.cooked=/^(preprocess|createWithPreprocess)$/])",
+        message: zPreprocessMessage,
+      },
+      {
+        selector:
+          "ImportDeclaration[source.value=/^zod/] > ImportSpecifier:matches([imported.name='preprocess'], [imported.value='preprocess'])",
+        message: zPreprocessMessage,
+      },
+      {
+        selector:
+          "ExportNamedDeclaration[source.value=/^zod/] > ExportSpecifier:matches([local.name='preprocess'], [local.value='preprocess'])",
+        message: zPreprocessMessage,
       },
     ],
   },
