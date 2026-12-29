@@ -447,6 +447,14 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'shared-must-not-import-apps',
       'no-cross-app-imports',
       'no-production-to-test-imports',
+      'packages-only-shared-from',
+      'packages-only-shared-orphan',
+      'packages-only-shared-to',
+      'packages-must-not-import-apps',
+      'shared-no-node-builtins',
+      'shared-no-server-runtime-or-packages',
+      'shared-runtime-no-qa-protocol',
+      'shared-runtime-no-dev-deps',
     ]);
 
     const extracted = await extractDepcruiseConfig(configPath);
