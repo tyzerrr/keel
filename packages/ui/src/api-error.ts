@@ -1,4 +1,4 @@
-import { err, errAsync, ok, ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, Result, ResultAsync } from 'neverthrow';
 import type { ZodType, ZodTypeDef } from 'zod';
 import {
   type ApiError,
@@ -61,10 +61,14 @@ export const parseApiResponse = <T>(
   const status = parsedStatus.data;
   return ResultAsync.fromPromise<unknown, ApiError>(response.json(), () =>
     newUnexpectedResponseError(status),
-  ).andThen((body) => {
-    const parsed = schema.safeParse(body);
-    return parsed.success ? ok(parsed.data) : err(newUnexpectedResponseError(status));
-  });
+  ).andThen((body) =>
+    Result.fromThrowable(
+      () => schema.safeParse(body),
+      () => newUnexpectedResponseError(status),
+    )().andThen((parsed) =>
+      parsed.success ? ok(parsed.data) : err(newUnexpectedResponseError(status)),
+    ),
+  );
 };
 
 export const newFieldErrorMap = (error: ApiError): FieldErrorMap => {
