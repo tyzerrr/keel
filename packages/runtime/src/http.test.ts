@@ -1736,13 +1736,17 @@ describe('requireIdempotency', () => {
     expect((await readApiError(res))._unsafeUnwrap().error.code).toBe('UNAVAILABLE');
   });
 
-  it('store.release が失敗したら元のエラーではなく 503 UNAVAILABLE を返す', async () => {
+  it('store.release が失敗しても元の業務エラーを返し、解放の失敗を報告する', async () => {
+    const reports: InternalErrorReport[] = [];
     const baseStore = newTestIdempotencyStore();
     const app = newTestApp({
       authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
       idempotencyStore: {
         ...baseStore,
         release: () => errAsync(newUnavailableError('ストア障害')),
+      },
+      reportInternalError: (report) => {
+        reports.push(report);
       },
     });
     const route = createRoute({
@@ -1780,8 +1784,9 @@ describe('requireIdempotency', () => {
       },
       body: JSON.stringify({ name: 'Acme' }),
     });
-    expect(res.status).toBe(503);
-    expect((await readApiError(res))._unsafeUnwrap().error.code).toBe('UNAVAILABLE');
+    expect(res.status).toBe(400);
+    expect(await readApiError(res)).toEqual(apiError('INVALID_ARGUMENT', '業務エラー'));
+    expect(reports.map((report) => report.cause)).toEqual([newUnavailableError('ストア障害')]);
   });
 
   it('応答しなくなったリクエストのキーは、リース内は 409、リース切れ後は再試行が業務処理を実行して完了できる', async () => {
@@ -1892,12 +1897,12 @@ describe('requireIdempotency', () => {
   });
 
   it.each([
-    { operation: 'acquire', onCreate: undefined },
-    { operation: 'complete', onCreate: undefined },
-    { operation: 'release', onCreate: async () => 'invalid' as const },
+    { operation: 'acquire', onCreate: undefined, status: 500 },
+    { operation: 'complete', onCreate: undefined, status: 500 },
+    { operation: 'release', onCreate: async () => 'invalid' as const, status: 400 },
   ] as const)(
-    'store.$operation の内部エラーを 500 で返し、元の cause を 1 回報告する',
-    async ({ operation, onCreate }) => {
+    'store.$operation の内部エラーの cause を 1 回報告し、$status を返す',
+    async ({ operation, onCreate, status }) => {
       const reports: InternalErrorReport[] = [];
       const cause = new Error('SECRET_STORE_FAILURE');
       const { app } = newIdempotentApp({
@@ -1921,7 +1926,7 @@ describe('requireIdempotency', () => {
         body: JSON.stringify({ name: 'Acme' }),
       });
 
-      expect(res.status).toBe(500);
+      expect(res.status).toBe(status);
       expect(await res.text()).not.toContain('SECRET_STORE_FAILURE');
       expect(reports).toEqual([
         {
