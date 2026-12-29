@@ -55,8 +55,18 @@ const newQueryString = (query: ApiQueryParams): string => {
 const newRequestUrl = (content: ApiRequestContent<unknown>): Result<string, NetworkApiError> =>
   newRequestPath(content).map((path) => `${path}${newQueryString(content.query ?? {})}`);
 
+const sortByName = <TValue>(
+  record: Readonly<Record<string, TValue>>,
+): Readonly<Record<string, TValue>> =>
+  Object.fromEntries(Object.entries(record).toSorted(([left], [right]) => (left < right ? -1 : 1)));
+
+const sortJsonNames = (_name: string, value: unknown): unknown =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? sortByName({ ...value })
+    : value;
+
 const encodeJson = Result.fromThrowable(
-  (body: JsonValue): string => JSON.stringify(body),
+  (body: JsonValue): string => JSON.stringify(body, sortJsonNames),
   newNetworkError,
 );
 
@@ -95,11 +105,11 @@ export const apiMutation = <const TPath extends ApiPath, TData>({
   method,
   path,
   params,
-  query,
+  query = {},
   body,
   schema,
 }: ApiMutationDefinition<TPath, TData>): ApiMutationRequest<TData> => ({
-  [API_MUTATION_REQUEST]: { method, path, params, query, body, schema },
+  [API_MUTATION_REQUEST]: { method, path, params, query: sortByName(query), body, schema },
 });
 
 export const sendApiMutation = <TData>(
