@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react';
 import type { ConfirmDialogProps } from './confirm-dialog.type.ts';
 import { Modal } from './modal.tsx';
 
@@ -12,7 +13,7 @@ export const ConfirmDialog = <T extends string>({
   loading = false,
   onConfirm,
   onCancel,
-}: ConfirmDialogProps<T>) => {
+}: ConfirmDialogProps<T>): ReactElement => {
   const handleCancel = () => {
     if (!loading) {
       onCancel();
