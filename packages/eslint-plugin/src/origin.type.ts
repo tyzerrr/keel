@@ -8,6 +8,8 @@ export type ValueOrigin = {
   readonly path: readonly (PropertyName | null)[];
 };
 
+export type HeldVariable = Pick<TSESLint.Scope.Variable, 'name' | 'defs' | 'references'>;
+
 export type TraceOptions = {
   readonly mutable?: boolean;
 };
