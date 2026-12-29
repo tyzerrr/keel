@@ -12,7 +12,17 @@ import * as expression from './expression.ts';
 import * as fakeTimers from './fake-timers.ts';
 import * as fileTarget from './file-target.ts';
 import * as globalObject from './global-object.ts';
-import plugin, { configs, rules } from './index.ts';
+import plugin, {
+  configs,
+  JS_SOURCE_EXTENSIONS,
+  JSX_EXTENSION_GLOB,
+  JSX_EXTENSIONS,
+  rules,
+  SOURCE_EXTENSION_GLOB,
+  SOURCE_EXTENSIONS,
+  TS_EXTENSION_GLOB,
+  TS_SOURCE_EXTENSIONS,
+} from './index.ts';
 import * as invocation from './invocation.ts';
 import * as origin from './origin.ts';
 import * as reactName from './react-name.ts';
@@ -706,5 +716,17 @@ describe('@keel/eslint-plugin', () => {
     if (presetName === 'strict') {
       expect(configs.recommended.rules).not.toHaveProperty(`@keel/${ruleName}`);
     }
+  });
+
+  it('対象拡張子の一覧と glob 定数を単一の定義元として公開している', () => {
+    expect(TS_SOURCE_EXTENSIONS).toEqual(['ts', 'tsx', 'mts', 'cts']);
+    expect(JS_SOURCE_EXTENSIONS).toEqual(['js', 'jsx', 'mjs', 'cjs']);
+    expect(SOURCE_EXTENSIONS).toEqual(['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs']);
+    expect(JSX_EXTENSIONS).toEqual(['tsx', 'jsx']);
+    expect(TS_EXTENSION_GLOB).toBe('{ts,tsx,mts,cts}');
+    expect(JSX_EXTENSION_GLOB).toBe('{tsx,jsx}');
+    expect(SOURCE_EXTENSION_GLOB).toBe('{ts,tsx,mts,cts,js,jsx,mjs,cjs}');
+    expect(configs.recommended.files).toEqual([`**/*.${SOURCE_EXTENSION_GLOB}`]);
+    expect(configs.strict.files).toEqual([`**/*.${SOURCE_EXTENSION_GLOB}`]);
   });
 });

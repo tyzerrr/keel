@@ -245,7 +245,21 @@ const strictRules = {
   '@keel/no-wide-record-lookup': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
-const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
+export const TS_SOURCE_EXTENSIONS = ['ts', 'tsx', 'mts', 'cts'] as const;
+
+export const JS_SOURCE_EXTENSIONS = ['js', 'jsx', 'mjs', 'cjs'] as const;
+
+export const SOURCE_EXTENSIONS = [...TS_SOURCE_EXTENSIONS, ...JS_SOURCE_EXTENSIONS] as const;
+
+export const JSX_EXTENSIONS = ['tsx', 'jsx'] as const;
+
+export const TS_EXTENSION_GLOB = `{${TS_SOURCE_EXTENSIONS.join(',')}}`;
+
+export const JSX_EXTENSION_GLOB = `{${JSX_EXTENSIONS.join(',')}}`;
+
+export const SOURCE_EXTENSION_GLOB = `{${SOURCE_EXTENSIONS.join(',')}}`;
+
+const defaultFiles: readonly string[] = [`**/*.${SOURCE_EXTENSION_GLOB}`];
 
 const sharedLanguageOptions = {
   parser: tsParser,
