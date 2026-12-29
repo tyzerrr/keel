@@ -74,11 +74,6 @@ ruleTester.run('no-http-status-branching', noHttpStatusBranchingRule, {
       code: 'export const f = (row: { count: number }) => row.count === 409;',
     },
     {
-      name: 'shared/api-client.ts では HTTP ステータスの判定が許可される',
-      filename: '/repo/apps/web/src/shared/api-client.ts',
-      code: 'export const isNoContent = (response: Response) => response.status === 204;',
-    },
-    {
       name: 'テストファイルでは HTTP ステータスの判定が許可される',
       filename: '/repo/apps/web/src/features/clients/api.test.ts',
       code: 'expect(error.status === 409).toBe(true);',
@@ -291,15 +286,15 @@ ruleTester.run('no-http-status-branching', noHttpStatusBranchingRule, {
       errors: error,
     },
     {
-      name: 'shared/ 配下の api-client 以外のファイルでも検出する',
+      name: 'shared/ 配下のファイルでも検出する',
       filename: '/repo/apps/web/src/shared/session.ts',
       code: 'export const f = (error: ApiError) => error.status === 401;',
       errors: error,
     },
     {
-      name: 'shared/api-client.helper.ts は API クライアント本体ではないので検出する',
-      filename: '/repo/apps/web/src/shared/api-client.helper.ts',
-      code: 'export const f = (error: ApiError) => error.status === 409;',
+      name: 'shared/api-client.ts も例外にしない',
+      filename: '/repo/apps/web/src/shared/api-client.ts',
+      code: 'export const isNoContent = (response: Response) => response.status === 204;',
       errors: error,
     },
     {

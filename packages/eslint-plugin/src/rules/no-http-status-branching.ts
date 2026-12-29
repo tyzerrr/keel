@@ -1,7 +1,7 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { createRule } from '../create-rule.ts';
 import { unwrapExpression } from '../expression.ts';
-import { extractRelativeSegment, isTestFile, isWebSourceFile } from '../file-target.ts';
+import { isTestFile, isWebSourceFile } from '../file-target.ts';
 import { isGlobalReference } from '../global-object.ts';
 import {
   listPossibleInvocations,
@@ -10,8 +10,6 @@ import {
   traceOrigins,
 } from '../origin.ts';
 import type { ValueOrigin } from '../origin.type.ts';
-
-const API_CLIENT_RELATIVE_PATTERN = /^shared\/api-client\.[cm]?[jt]sx?$/;
 
 const COMPARISON_OPERATORS: ReadonlySet<string> = new Set([
   '===',
@@ -226,13 +224,7 @@ export const noHttpStatusBranchingRule = createRule({
     },
   },
   create(context) {
-    const relativeWebPath = extractRelativeSegment(context.filename, 'apps/web/src/');
-    if (
-      !isWebSourceFile(context.filename) ||
-      relativeWebPath === null ||
-      API_CLIENT_RELATIVE_PATTERN.test(relativeWebPath) ||
-      isTestFile(context.filename)
-    ) {
+    if (!isWebSourceFile(context.filename) || isTestFile(context.filename)) {
       return {};
     }
 
