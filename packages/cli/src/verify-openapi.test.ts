@@ -322,7 +322,7 @@ describe('runOpenApiCheck', () => {
     expect(check.stderr).toContain('keel featuremap --out featuremap.json');
   });
 
-  it('featuremap.json の形式が不正な場合は openapi_featuremap_invalid で失敗する', async () => {
+  it('featuremap.json の形式が不正な場合は openapi_featuremap_invalid で失敗し再生成コマンドを案内する', async () => {
     const cwd = createReadyProject({ featureMapFile: '{}' });
     const { exec } = newFakeExec({ ok: true, stdout: SAMPLE_DOC_TEXT, stderr: '' });
 
@@ -334,6 +334,24 @@ describe('runOpenApiCheck', () => {
       exitCode: 2,
       failureKind: 'openapi_featuremap_invalid',
     });
+    expect(check.stderr).toContain('featuremap.json');
+    expect(check.stderr).toContain('keel featuremap --out featuremap.json');
+  });
+
+  it('featuremap.json が壊れた JSON の場合も openapi_featuremap_invalid で失敗し再生成コマンドを案内する', async () => {
+    const cwd = createReadyProject({ featureMapFile: '{broken' });
+    const { exec } = newFakeExec({ ok: true, stdout: SAMPLE_DOC_TEXT, stderr: '' });
+
+    const check = (await runOpenApiCheck(exec, cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      status: 'failed',
+      ok: false,
+      exitCode: 2,
+      failureKind: 'openapi_featuremap_invalid',
+    });
+    expect(check.stderr).toContain('featuremap.json');
+    expect(check.stderr).toContain('keel featuremap --out featuremap.json');
   });
 
   it('5. openapi.json がない場合は openapi_file_missing で失敗し生成コマンドを案内する', async () => {

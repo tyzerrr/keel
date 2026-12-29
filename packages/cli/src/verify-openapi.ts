@@ -181,12 +181,14 @@ const readFeatureMapEndpoints = (
   readJsonFile(join(cwd, FEATURE_MAP_FILE))
     .mapErr((error) =>
       newInvalidArgumentError(
-        `${FEATURE_MAP_FILE} を JSON として読み込めません: ${describeCause(error.cause)}`,
+        `${FEATURE_MAP_FILE} を JSON として読み込めません (${describeCause(error.cause)})。${FEATURE_MAP_GENERATE_COMMAND} を実行して再生成してください。`,
       ),
     )
     .andThen((raw) =>
       validateZodSchema(FeatureMapSchema, raw).mapErr((error) =>
-        newInvalidArgumentError(`${FEATURE_MAP_FILE} の形式が不正です: ${error.message}`),
+        newInvalidArgumentError(
+          `${FEATURE_MAP_FILE} の形式が不正です (${error.message})。${FEATURE_MAP_GENERATE_COMMAND} を実行して再生成してください。`,
+        ),
       ),
     )
     .map((featureMap) => newSortedUnique(featureMap.allApis.map(newEndpointKey)));
