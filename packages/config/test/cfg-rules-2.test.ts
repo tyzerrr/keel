@@ -703,3 +703,74 @@ describe('項目 11: アプリの apps/*/src 配下に JavaScript ソースを�
     expect(hits).toEqual([]);
   });
 });
+
+describe('項目 13: 本番コードからの @keel/runtime/testing の import 禁止（ファイル単位）', () => {
+  const RUNTIME_TESTING_FRAGMENT =
+    '@keel/runtime/testing はテスト専用です。本番コードから import しないでください。';
+
+  it.each([
+    [
+      '値 import',
+      "import { createFakeKeelDatabase } from '@keel/runtime/testing';\nexport const db = createFakeKeelDatabase;\n",
+    ],
+    [
+      '名前空間 import',
+      "import * as testing from '@keel/runtime/testing';\nexport const db = testing;\n",
+    ],
+    [
+      '型専用 import',
+      "import type { FakeKeelDatabase } from '@keel/runtime/testing';\nexport type Db = FakeKeelDatabase;\n",
+    ],
+    [
+      're-export (export ... from)',
+      "export { createFakeKeelDatabase } from '@keel/runtime/testing';\n",
+    ],
+    ['export type ... from', "export type { FakeKeelDatabase } from '@keel/runtime/testing';\n"],
+    [
+      'TS import = require',
+      "import testing = require('@keel/runtime/testing');\nexport const db = testing;\n",
+    ],
+  ])('アプリ本番コード（apps/*/src・packages/*/src）で %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/unused.ts',
+      'apps/api/src/main.ts',
+      'apps/api/src/qa-main.ts',
+      'apps/api/src/__qa/seed.ts',
+      'apps/api/src/adapter/infrastructure/db/client.ts',
+      'apps/api/src/adapter/di/container.ts',
+      'apps/web/src/features/clients/api.ts',
+      'apps/web/src/shared/api-client.ts',
+      'apps/worker/src/job.ts',
+      'packages/shared/src/index.ts',
+    ]) {
+      const hits = (await lintApp(code, filePath)).filter((message) =>
+        message.message.includes(RUNTIME_TESTING_FRAGMENT),
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    'apps/api/src/app.test.ts',
+    'apps/api/src/usecase/interactors/client-interactor.spec.ts',
+    'apps/web/src/features/clients/api.test.ts',
+    'packages/shared/src/index.test.ts',
+    'e2e/smoke.spec.ts',
+  ])('テストファイル %s からの @keel/runtime/testing import は許可する', async (filePath) => {
+    const code =
+      "import { createFakeKeelDatabase } from '@keel/runtime/testing';\nexport const db = createFakeKeelDatabase;\n";
+    const hits = (await lintApp(code, filePath)).filter((message) =>
+      message.message.includes(RUNTIME_TESTING_FRAGMENT),
+    );
+    expect(hits).toEqual([]);
+  });
+
+  it('本番コードからの通常の @keel/runtime import は影響を受けない', async () => {
+    const code =
+      "import { createKeelDatabase } from '@keel/runtime';\nexport const db = createKeelDatabase;\n";
+    const hits = (await lintApp(code, 'apps/api/src/adapter/di/container.ts')).filter((message) =>
+      message.message.includes(RUNTIME_TESTING_FRAGMENT),
+    );
+    expect(hits).toEqual([]);
+  });
+});
