@@ -15,9 +15,10 @@ import {
   parseTenantId,
   qaId,
 } from '@keel/runtime';
-import { type Expect, expect as playwrightExpect } from '@playwright/test';
+import { type Expect, expect as playwrightExpect, type Route } from '@playwright/test';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
 import {
   createKeelTest,
   DEFAULT_QA_API_URL,
@@ -30,10 +31,12 @@ import {
   parseQaScenario,
 } from './keel-test.ts';
 import type {
+  CreateKeelTest,
   KeelApiResponse,
   KeelBrowser,
   KeelConsoleMessage,
   KeelContext,
+  KeelExpect,
   KeelFixtureArgs,
   KeelNewContextOptions,
   KeelPage,
@@ -65,10 +68,18 @@ type FakeAttachment = {
   readonly body?: string | Buffer;
 };
 
+type FakeRouteRecord = {
+  readonly url: RegExp;
+  readonly handler: (route: Pick<Route, 'fallback'>) => Promise<void>;
+};
+
 type FakeChildContextRecord = {
   readonly options?: KeelNewContextOptions;
   readonly emitter: EventEmitter;
   readonly addedCookies: Array<readonly QaSessionCookie[]>;
+  readonly routes: FakeRouteRecord[];
+  readonly callOrder: Array<'route' | 'addCookies'>;
+  readonly cookieHeaders: () => Readonly<Record<string, string>>;
   readonly fixedTimes: Array<string | number | Date>;
   closed: boolean;
 };
@@ -87,8 +98,11 @@ type FakeHarness = {
     readonly bodyText?: string;
     readonly textDelayMs?: number;
     readonly textError?: Error;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly headersError?: Error;
   }) => void;
   readonly addedCookies: readonly (readonly QaSessionCookie[])[];
+  readonly primaryRoutes: readonly FakeRouteRecord[];
   readonly postCalls: readonly {
     readonly url: string;
     readonly options?: KeelRequestPostOptions;
@@ -165,12 +179,23 @@ const validSeedManifest = {
   },
 };
 
+const DEFAULT_TEST_ROLE_SCHEMA = z.enum(['admin', 'accounting', 'viewer']);
+
 const createFakeHarness = (options?: {
+  readonly roleSchema?: KeelTestOptions['roleSchema'];
   readonly baseURL?: unknown;
   readonly apiBaseUrl?: QaBaseUrl;
   readonly envApiUrl?: string;
   readonly envWebUrl?: string;
   readonly addCookiesImpl?: (cookies: readonly QaSessionCookie[]) => Promise<void>;
+  readonly routeImpl?: (
+    url: RegExp,
+    handler: (route: Pick<Route, 'fallback'>) => Promise<void>,
+  ) => Promise<unknown>;
+  readonly childRouteImpl?: (
+    url: RegExp,
+    handler: (route: Pick<Route, 'fallback'>) => Promise<void>,
+  ) => Promise<unknown>;
   readonly postImpl?: (url: string, opts?: KeelRequestPostOptions) => Promise<KeelApiResponse>;
   readonly fetchImpl?: (url: string, opts?: KeelRequestFetchOptions) => Promise<KeelApiResponse>;
   readonly setFixedTimeImpl?: (time: string | number | Date) => Promise<void>;
@@ -180,12 +205,29 @@ const createFakeHarness = (options?: {
 }): FakeHarness => {
   const emitter = new EventEmitter();
   const addedCookies: Array<readonly QaSessionCookie[]> = [];
+  const primaryRoutes: FakeRouteRecord[] = [];
+  const primaryCookies = new Map<string, string>();
   const postCalls: Array<{ readonly url: string; readonly options?: KeelRequestPostOptions }> = [];
   const fetchCalls: Array<{ readonly url: string; readonly options?: KeelRequestFetchOptions }> =
     [];
   const primaryFixedTimes: Array<string | number | Date> = [];
   const childContexts: FakeChildContextRecord[] = [];
   const attachments: FakeAttachment[] = [];
+
+  const formatCookieHeaders = (
+    cookies: ReadonlyMap<string, string>,
+  ): Readonly<Record<string, string>> =>
+    cookies.size === 0
+      ? {}
+      : {
+          cookie: [...cookies.entries()].map(([name, value]) => `${name}=${value}`).join('; '),
+        };
+
+  const applyCookies = (target: Map<string, string>, cookies: readonly QaSessionCookie[]): void => {
+    for (const cookie of cookies) {
+      target.set(cookie.name, cookie.value);
+    }
+  };
 
   const createOn =
     (targetEmitter: EventEmitter): KeelContext<KeelPage>['on'] =>
@@ -215,9 +257,21 @@ const createFakeHarness = (options?: {
       if (options?.addCookiesImpl) {
         return options.addCookiesImpl(cookies).then(() => {
           addedCookies.push(cookies);
+          applyCookies(primaryCookies, cookies);
         });
       }
       addedCookies.push(cookies);
+      applyCookies(primaryCookies, cookies);
+      return Promise.resolve();
+    },
+    route: (url, handler) => {
+      if (options?.routeImpl) {
+        return options.routeImpl(url, handler).then((result) => {
+          primaryRoutes.push({ url, handler });
+          return result;
+        });
+      }
+      primaryRoutes.push({ url, handler });
       return Promise.resolve();
     },
     newPage: async () => primaryPage,
@@ -230,10 +284,14 @@ const createFakeHarness = (options?: {
         return options.newContextImpl(contextOptions);
       }
       const childEmitter = new EventEmitter();
+      const childCookies = new Map<string, string>();
       const childRecord: FakeChildContextRecord = {
         options: contextOptions,
         emitter: childEmitter,
         addedCookies: [],
+        routes: [],
+        callOrder: [],
+        cookieHeaders: () => formatCookieHeaders(childCookies),
         fixedTimes: [],
         closed: false,
       };
@@ -250,7 +308,20 @@ const createFakeHarness = (options?: {
       const childContext: KeelContext<KeelPage> = {
         on: createOn(childEmitter),
         addCookies: async (cookies) => {
+          childRecord.callOrder.push('addCookies');
           childRecord.addedCookies.push(cookies);
+          applyCookies(childCookies, cookies);
+        },
+        route: (url, handler) => {
+          childRecord.callOrder.push('route');
+          if (options?.childRouteImpl) {
+            return options.childRouteImpl(url, handler).then((result) => {
+              childRecord.routes.push({ url, handler });
+              return result;
+            });
+          }
+          childRecord.routes.push({ url, handler });
+          return Promise.resolve();
         },
         newPage: async () => childPage,
         close: async () => {
@@ -311,7 +382,10 @@ const createFakeHarness = (options?: {
 
   const [fixture, fixtureOption] = newQaFixture<KeelApiResponse, KeelPage, KeelContext<KeelPage>>(
     playwrightExpect,
-    { apiBaseUrl: options?.apiBaseUrl },
+    {
+      roleSchema: options?.roleSchema ?? DEFAULT_TEST_ROLE_SCHEMA,
+      apiBaseUrl: options?.apiBaseUrl,
+    },
     options?.envApiUrl,
     options?.envWebUrl,
   );
@@ -327,11 +401,27 @@ const createFakeHarness = (options?: {
     emitWebError: (error) => {
       emitter.emit('weberror', { error: () => error });
     },
-    emitResponse: ({ status, method, url, bodyText = '', textDelayMs = 0, textError }) => {
+    emitResponse: ({
+      status,
+      method,
+      url,
+      bodyText = '',
+      textDelayMs = 0,
+      textError,
+      headers,
+      headersError,
+    }) => {
+      const resolvedHeaders = headers ?? formatCookieHeaders(primaryCookies);
       emitter.emit('response', {
         status: () => status,
         url: () => url,
-        request: () => ({ method: () => method }),
+        request: () => ({
+          method: () => method,
+          allHeaders: () =>
+            headersError === undefined
+              ? Promise.resolve({ ...resolvedHeaders })
+              : rejecting(headersError),
+        }),
         text: () => {
           if (textError !== undefined) {
             return rejecting(textError);
@@ -345,6 +435,7 @@ const createFakeHarness = (options?: {
       });
     },
     addedCookies,
+    primaryRoutes,
     postCalls,
     fetchCalls,
     primaryFixedTimes,
@@ -383,11 +474,25 @@ describe('デフォルト URL とパーサー', () => {
 });
 
 describe('createKeelTest 型互換性と Playwright ローダー', () => {
-  it('Playwright 本体の test と expect をそのまま渡せて qa フィクスチャ付き TestType を返す', () => {
-    const check = (base: PlaywrightBaseTest, pwExpect: Expect) => createKeelTest(base, pwExpect);
+  it('Playwright 本体の test・expect と必須の roleSchema を渡せて qa フィクスチャ付き TestType を返す', () => {
+    const roleSchema = z.enum(['admin', 'accounting', 'viewer']);
+    const check = (base: PlaywrightBaseTest, pwExpect: Expect) =>
+      createKeelTest(base, pwExpect, { roleSchema });
     expectTypeOf(check).returns.toEqualTypeOf<PlaywrightKeelTest>();
-    expectTypeOf<{ readonly apiBaseUrl: QaBaseUrl }>().toExtend<KeelTestOptions>();
-    expectTypeOf<{ readonly apiBaseUrl: string }>().not.toExtend<KeelTestOptions>();
+    expectTypeOf<Parameters<CreateKeelTest>>().toEqualTypeOf<
+      [PlaywrightBaseTest, KeelExpect, KeelTestOptions]
+    >();
+    expectTypeOf<[PlaywrightBaseTest, Expect]>().not.toExtend<Parameters<CreateKeelTest>>();
+    expectTypeOf<{
+      readonly roleSchema: typeof roleSchema;
+      readonly apiBaseUrl: QaBaseUrl;
+    }>().toExtend<KeelTestOptions>();
+    expectTypeOf<{ readonly apiBaseUrl: QaBaseUrl }>().not.toExtend<KeelTestOptions>();
+    expectTypeOf<Record<string, never>>().not.toExtend<KeelTestOptions>();
+    expectTypeOf<{
+      readonly roleSchema: typeof roleSchema;
+      readonly apiBaseUrl: string;
+    }>().not.toExtend<KeelTestOptions>();
   });
 
   it('auto: true かつ第 1 引数が { browser, context, page, request, baseURL } の分割代入である', () => {
@@ -409,8 +514,9 @@ describe('createKeelTest 型互換性と Playwright ローダー', () => {
       join(specDir, 'loader.spec.ts'),
       [
         "import { expect, test as base } from '@playwright/test';",
+        "import { z } from 'zod';",
         `import { createKeelTest } from ${JSON.stringify(keelTestPath)};`,
-        'const test = createKeelTest(base, expect);',
+        "const test = createKeelTest(base, expect, { roleSchema: z.enum(['admin', 'viewer']) });",
         "test('qa を要求しないテスト', async ({ page }) => { await page.close(); });",
         '',
       ].join('\n'),
@@ -454,10 +560,148 @@ describe('createKeelTest 自動監視・expectResponse・添付ファイル', ()
         path: '/api/invoices',
         status: 200,
         via: 'page',
-        actor: { tenant: 'tenant-a', role: 'admin' },
+        actor: null,
         declared: false,
       },
     ]);
+  });
+
+  it('ページ由来の観測 actor はログイン前は null、loginAs 後はそのセッション、Cookie 変更後は変更後の値になる', async () => {
+    const harness = createFakeHarness();
+    const sessionA = parseQaSession({ tenantId: 'tenant-a', role: 'admin' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          bodyText: JSON.stringify({ user: null }),
+        });
+
+        expect(await qa.loginAs(sessionA)).toEqual(ok(undefined));
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          bodyText: JSON.stringify({ user: 'admin' }),
+        });
+
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          bodyText: JSON.stringify({ user: 'viewer' }),
+          headers: { cookie: 'keel_qa_tenant=tenant-b; keel_qa_role=viewer' },
+        });
+      }),
+    ).resolves.toBeUndefined();
+
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/me',
+        status: 200,
+        via: 'page',
+        actor: null,
+        declared: false,
+      },
+      {
+        method: 'GET',
+        path: '/api/me',
+        status: 200,
+        via: 'page',
+        actor: { tenant: 'tenant-a', role: 'admin' },
+        declared: false,
+      },
+      {
+        method: 'GET',
+        path: '/api/me',
+        status: 200,
+        via: 'page',
+        actor: { tenant: 'tenant-b', role: 'viewer' },
+        declared: false,
+      },
+    ]);
+  });
+
+  it('ページ由来の観測 actor は x-keel-* ヘッダーから解決でき、ヘッダーと Cookie が矛盾する場合はサーバーと同様に null になる', async () => {
+    const harness = createFakeHarness();
+
+    await expect(
+      harness.runTest(async () => {
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/clients`,
+          bodyText: JSON.stringify({ items: [] }),
+          headers: {
+            'x-keel-tenant-id': 'tenant-b',
+            'x-keel-role': 'viewer',
+            cookie: 'keel_qa_tenant=%20; keel_qa_role=%20',
+          },
+        });
+
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/clients`,
+          bodyText: JSON.stringify({ items: [] }),
+          headers: {
+            'x-keel-tenant-id': 'tenant-b',
+            'x-keel-role': 'viewer',
+            cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=admin',
+          },
+        });
+      }),
+    ).resolves.toBeUndefined();
+
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/clients',
+        status: 200,
+        via: 'page',
+        actor: { tenant: 'tenant-b', role: 'viewer' },
+        declared: false,
+      },
+      {
+        method: 'GET',
+        path: '/api/clients',
+        status: 200,
+        via: 'page',
+        actor: null,
+        declared: false,
+      },
+    ]);
+  });
+
+  it('request.allHeaders() が失敗した場合は actor を推測せず rule_violation で失格にする', async () => {
+    const harness = createFakeHarness();
+    const sessionA = parseQaSession({ tenantId: 'tenant-a', role: 'admin' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect(await qa.loginAs(sessionA)).toEqual(ok(undefined));
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/invoices`,
+          bodyText: JSON.stringify({ items: [] }),
+          headersError: new Error('request context disposed'),
+        });
+      }),
+    ).rejects.toThrow('操作者を特定できませんでした');
+
+    expect(harness.attachments.map((a) => a.name)).toEqual([
+      'keel-api-observations',
+      'keel-disqualified',
+    ]);
+    expect(JSON.parse(String(harness.attachments[0]?.body))).toEqual([]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(disqBody.map((d: { readonly kind: string }) => d.kind)).toEqual(['rule_violation']);
   });
 
   it('expectResponse で宣言した 4xx と対応する Chromium console.error は通過する', async () => {
@@ -555,6 +799,52 @@ describe('createKeelTest 自動監視・expectResponse・添付ファイル', ()
 
     expect(harness.attachments.map((a) => a.name)).toEqual(['keel-api-observations']);
   });
+
+  it('主コンテキストにどの URL にも一致しない経路を 1 つ登録し、ハンドラは route.fallback() に流す', async () => {
+    const harness = createFakeHarness();
+
+    await expect(harness.runTest(async () => {})).resolves.toBeUndefined();
+
+    expect(harness.primaryRoutes).toHaveLength(1);
+    const registered = harness.primaryRoutes[0];
+    expect(registered).toBeDefined();
+    if (registered !== undefined) {
+      expect(registered.url.test('http://127.0.0.1:4173/')).toBe(false);
+      expect(registered.url.test('http://127.0.0.1:3101/api/invoices')).toBe(false);
+      expect(registered.url.test('https://example.com/api/clients')).toBe(false);
+      expect(registered.url.test('about:blank')).toBe(false);
+
+      const fallbackCalls: number[] = [];
+      await registered.handler({
+        fallback: async () => {
+          fallbackCalls.push(1);
+        },
+      });
+      expect(fallbackCalls).toEqual([1]);
+    }
+  });
+
+  it('主コンテキストで HTTP キャッシュ無効化の経路登録に失敗したら rule_violation で失格にする', async () => {
+    const harness = createFakeHarness({
+      routeImpl: () => rejecting(new Error('route registration failed')),
+    });
+
+    await expect(harness.runTest(async () => {})).rejects.toThrow(
+      'HTTP キャッシュを無効化できませんでした: Error: route registration failed',
+    );
+
+    expect(harness.attachments.map((a) => a.name)).toEqual([
+      'keel-api-observations',
+      'keel-disqualified',
+    ]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(disqBody).toEqual([
+      {
+        kind: 'rule_violation',
+        message: 'HTTP キャッシュを無効化できませんでした: Error: route registration failed',
+      },
+    ]);
+  });
 });
 
 describe('createKeelTest resetAndSeed と Leak Detector 自動連携', () => {
@@ -619,6 +909,168 @@ describe('createKeelTest resetAndSeed と Leak Detector 自動連携', () => {
     ).toEqual([
       { kind: 'leak_detected', leakKind: 'foreign_canary' },
       { kind: 'leak_detected', leakKind: 'foreign_entity_id' },
+    ]);
+  });
+
+  it('loginAs 前の未認証ページ応答に tenant-a のカナリアが含まれた場合も漏洩として検知する', async () => {
+    const harness = createFakeHarness();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect((await qa.resetAndSeed())._unsafeUnwrap().scenario).toBe('default');
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/invoices`,
+          bodyText: JSON.stringify({ leak: 'canaryaaaa1111' }),
+        });
+      }),
+    ).rejects.toThrow('foreign_canary');
+
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        status: 200,
+        via: 'page',
+        actor: null,
+        declared: false,
+      },
+    ]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(
+      disqBody.map((d: { readonly kind: string; readonly leakKind?: string }) => ({
+        kind: d.kind,
+        leakKind: d.leakKind,
+      })),
+    ).toEqual([{ kind: 'leak_detected', leakKind: 'foreign_canary' }]);
+  });
+
+  it('ページ由来の応答で Cookie のロールが roleSchema に無い場合、tenant-a のカナリアが含まれたら foreign_canary で失格にする', async () => {
+    const harness = createFakeHarness({
+      roleSchema: z.enum(['admin', 'accounting', 'viewer']),
+    });
+    const unknownRoleSession = parseQaSession({
+      tenantId: 'tenant-a',
+      role: 'superuser',
+    })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect((await qa.resetAndSeed())._unsafeUnwrap().scenario).toBe('default');
+        expect(await qa.loginAs(unknownRoleSession)).toEqual(ok(undefined));
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/invoices`,
+          bodyText: JSON.stringify({ leak: 'canaryaaaa1111' }),
+        });
+      }),
+    ).rejects.toThrow('foreign_canary');
+
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        status: 200,
+        via: 'page',
+        actor: null,
+        declared: false,
+      },
+    ]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(
+      disqBody.map((d: { readonly kind: string; readonly leakKind?: string }) => ({
+        kind: d.kind,
+        leakKind: d.leakKind,
+      })),
+    ).toEqual([{ kind: 'leak_detected', leakKind: 'foreign_canary' }]);
+  });
+
+  it('qa.apiRequest でセッションのロールが roleSchema に無い場合、tenant-a のカナリアが含まれたら foreign_canary で失格にする', async () => {
+    const harness = createFakeHarness({
+      roleSchema: z.enum(['admin', 'accounting', 'viewer']),
+      fetchImpl: async () =>
+        createFakeResponse({
+          ok: true,
+          status: 200,
+          text: JSON.stringify({ leak: 'canaryaaaa1111' }),
+        }),
+    });
+    const unknownRoleSession = parseQaSession({
+      tenantId: 'tenant-a',
+      role: 'superuser',
+    })._unsafeUnwrap();
+    const path = parseQaApiPath('/api/invoices')._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect((await qa.resetAndSeed())._unsafeUnwrap().scenario).toBe('default');
+        const res = await qa.apiRequest('GET', path, { session: unknownRoleSession });
+        expect(res.map((r) => r.status())).toEqual(ok(200));
+      }),
+    ).rejects.toThrow('foreign_canary');
+
+    expect(harness.fetchCalls[0]?.options?.headers).toEqual(
+      newQaSessionHeaders(unknownRoleSession),
+    );
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        status: 200,
+        via: 'apiRequest',
+        actor: null,
+        declared: false,
+      },
+    ]);
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(
+      disqBody.map((d: { readonly kind: string; readonly leakKind?: string }) => ({
+        kind: d.kind,
+        leakKind: d.leakKind,
+      })),
+    ).toEqual([{ kind: 'leak_detected', leakKind: 'foreign_canary' }]);
+  });
+
+  it('qa.apiRequest で roleSchema に含まれる有効なセッションの応答では自テナントのカナリアで失格にならない', async () => {
+    const harness = createFakeHarness({
+      roleSchema: z.enum(['admin', 'accounting', 'viewer']),
+      fetchImpl: async () =>
+        createFakeResponse({
+          ok: true,
+          status: 200,
+          text: JSON.stringify({ own: 'canaryaaaa1111' }),
+        }),
+    });
+    const validSession = parseQaSession({
+      tenantId: 'tenant-a',
+      role: 'admin',
+    })._unsafeUnwrap();
+    const path = parseQaApiPath('/api/invoices')._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect((await qa.resetAndSeed())._unsafeUnwrap().scenario).toBe('default');
+        const res = await qa.apiRequest('GET', path, { session: validSession });
+        expect(res.map((r) => r.status())).toEqual(ok(200));
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(harness.attachments.map((a) => a.name)).toEqual(['keel-api-observations']);
+    const obsBody = JSON.parse(String(harness.attachments[0]?.body));
+    expect(obsBody).toEqual([
+      {
+        method: 'GET',
+        path: '/api/invoices',
+        status: 200,
+        via: 'apiRequest',
+        actor: { tenant: 'tenant-a', role: 'admin' },
+        declared: false,
+      },
     ]);
   });
 
@@ -770,10 +1222,25 @@ describe('createKeelTest qa.newSession', () => {
         if (childRes.isOk()) {
           expect(childRes.value.session).toEqual(sessionB);
         }
-        harness.childContexts[0]?.emitter.emit('response', {
+        const childRecord = harness.childContexts[0];
+        childRecord?.emitter.emit('response', {
           status: () => 200,
           url: () => `${DEFAULT_QA_API_URL}/api/invoices`,
-          request: () => ({ method: () => 'GET' }),
+          request: () => ({
+            method: () => 'GET',
+            allHeaders: async () => ({ ...childRecord.cookieHeaders() }),
+          }),
+          text: async () => JSON.stringify({ items: [] }),
+        });
+        childRecord?.emitter.emit('response', {
+          status: () => 200,
+          url: () => `${DEFAULT_QA_API_URL}/api/clients`,
+          request: () => ({
+            method: () => 'GET',
+            allHeaders: async () => ({
+              cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=admin',
+            }),
+          }),
           text: async () => JSON.stringify({ items: [] }),
         });
       }),
@@ -796,6 +1263,14 @@ describe('createKeelTest qa.newSession', () => {
         status: 200,
         via: 'page',
         actor: { tenant: 'tenant-b', role: 'viewer' },
+        declared: false,
+      },
+      {
+        method: 'GET',
+        path: '/api/clients',
+        status: 200,
+        via: 'page',
+        actor: { tenant: 'tenant-a', role: 'admin' },
         declared: false,
       },
     ]);
@@ -842,6 +1317,46 @@ describe('createKeelTest qa.newSession', () => {
       }),
     ).rejects.toThrow('child tab console boom');
 
+    expect(harness.childContexts[0]?.closed).toBe(true);
+  });
+
+  it('子コンテキストでも Cookie 投入より前に HTTP キャッシュ無効化の経路を登録する', async () => {
+    const harness = createFakeHarness({
+      baseURL: 'http://127.0.0.1:4174',
+    });
+    const sessionB = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        const childRes = await qa.newSession(sessionB);
+        expect(childRes._unsafeUnwrap().session).toEqual(sessionB);
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(harness.childContexts).toHaveLength(1);
+    const childRecord = harness.childContexts[0];
+    expect(childRecord?.routes).toHaveLength(1);
+    expect(childRecord?.callOrder).toEqual(['route', 'addCookies']);
+    expect(childRecord?.routes[0]?.url.test('http://127.0.0.1:3101/api/invoices')).toBe(false);
+  });
+
+  it('子コンテキストで経路登録に失敗したら err を返し、子コンテキストを閉じる', async () => {
+    const routeFailure = new Error('child route registration failed');
+    const harness = createFakeHarness({
+      baseURL: 'http://127.0.0.1:4174',
+      childRouteImpl: () => rejecting(routeFailure),
+    });
+    const sessionB = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        const childRes = await qa.newSession(sessionB);
+        expect(childRes).toEqual(err(newInternalError(routeFailure)));
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(harness.childContexts).toHaveLength(1);
+    expect(harness.childContexts[0]?.addedCookies).toEqual([]);
     expect(harness.childContexts[0]?.closed).toBe(true);
   });
 });

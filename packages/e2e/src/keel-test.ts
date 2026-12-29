@@ -4,6 +4,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   type IdempotencyKey,
   IdempotencyKeySchema,
+  type InternalError,
   type InvalidArgumentError,
   newFailedPreconditionError,
   newInternalError,
@@ -60,6 +61,7 @@ import {
   newQaSessionCookies,
   newQaSessionHeaders,
   parseQaBaseUrl,
+  resolveQaActorFromHeaders,
 } from './qa-session.ts';
 import {
   type QaBaseUrl,
@@ -114,9 +116,6 @@ const buildApiUrl = (
     : resolveApiBaseUrl(options, envApiUrl).andThen((apiBaseUrl) =>
         validateZodSchema(RequestUrlSchema, `${apiBaseUrl.replace(/\/+$/, '')}${path}`),
       );
-
-const actorFromSession = (session: QaSession | null): QaObservationActor | null =>
-  session === null ? null : { tenant: session.tenantId, role: session.role };
 
 const recordRawResponse = (
   collector: ErrorCollector,
@@ -184,11 +183,21 @@ const newErrorMessage = (message: string): ErrorMessage => ErrorMessageSchema.pa
 const formatDisqualifications = (disqualifications: readonly QaDisqualification[]): string =>
   disqualifications.map((item) => `[${item.kind}] ${item.message}`).join('\n');
 
+const HTTP_CACHE_OFF_PATTERN = /^keel-http-cache-off:/;
+
+const disableHttpCache = <TPage extends KeelPage>(
+  targetContext: KeelContext<TPage>,
+): ResultAsync<void, InternalError> =>
+  ResultAsync.fromPromise(
+    targetContext.route(HTTP_CACHE_OFF_PATTERN, (route) => route.fallback()),
+    newInternalError,
+  ).map(() => undefined);
+
 const attachContextMonitoring = <TPage extends KeelPage>(
   targetContext: KeelContext<TPage>,
   collector: ErrorCollector,
-  getActor: () => QaObservationActor | null,
   trackRead: (promise: Promise<void>) => void,
+  roleSchema: KeelTestOptions['roleSchema'],
 ): void => {
   targetContext.on('console', (message) => {
     if (message.type() === 'error') {
@@ -206,23 +215,34 @@ const attachContextMonitoring = <TPage extends KeelPage>(
 
   targetContext.on('response', (response) => {
     const status = response.status();
-    const method = response.request().method();
+    const request = response.request();
+    const method = request.method();
     const url = response.url();
-    const actor = getActor();
 
     if (isApiUrl(url)) {
-      const readTask = readResponseBody(collector, response, { status, method, url }).then(
-        (bodyText) => {
-          recordRawResponse(collector, {
-            status,
-            method,
-            url,
-            bodyText,
-            via: 'page',
-            actor,
-          });
-        },
+      const headersTask = ResultAsync.fromPromise(request.allHeaders(), (cause) =>
+        newRuleViolationMessage(
+          `API リクエストヘッダーの読み取りに失敗し、操作者を特定できませんでした: ${String(status)} ${method} ${url}: ${String(cause)}`,
+        ),
       );
+      const bodyTask = readResponseBody(collector, response, { status, method, url });
+      const readTask = Promise.all([headersTask, bodyTask]).then(([headersResult, bodyText]) => {
+        headersResult.match(
+          (headers) => {
+            recordRawResponse(collector, {
+              status,
+              method,
+              url,
+              bodyText,
+              via: 'page',
+              actor: resolveQaActorFromHeaders({ headers, roleSchema }),
+            });
+          },
+          (violation) => {
+            collector.recordRuleViolation(violation);
+          },
+        );
+      });
       trackRead(readTask);
       return;
     }
@@ -234,7 +254,7 @@ const attachContextMonitoring = <TPage extends KeelPage>(
         url,
         bodyText: '',
         via: 'page',
-        actor,
+        actor: null,
       });
     }
   });
@@ -269,6 +289,17 @@ const WRITE_HTTP_METHODS: ReadonlySet<QaHttpMethod> = new Set(['POST', 'PUT', 'P
 
 const newGeneratedIdempotencyKey = (): IdempotencyKey =>
   IdempotencyKeySchema.parse(crypto.randomUUID());
+
+const collectSentHeaders = (
+  headers: QaRequestHeaders | undefined,
+): Readonly<Record<string, string>> =>
+  headers === undefined
+    ? {}
+    : Object.fromEntries(
+        Object.entries(headers).flatMap(([key, value]) =>
+          value === undefined ? [] : [[key, value]],
+        ),
+      );
 
 const buildQaRequestHeaders = (
   sessionHeaders: QaSessionHeaders | undefined,
@@ -306,11 +337,15 @@ const runQaFixture = async <
     pendingReads.push(promise);
   };
 
-  attachContextMonitoring(
-    args.context,
-    collector,
-    () => actorFromSession(currentSession),
-    trackRead,
+  attachContextMonitoring(args.context, collector, trackRead, options.roleSchema);
+
+  await disableHttpCache(args.context).match(
+    () => undefined,
+    (error) => {
+      collector.recordRuleViolation(
+        newRuleViolationMessage(`HTTP キャッシュを無効化できませんでした: ${String(error.cause)}`),
+      );
+    },
   );
 
   const executeApiRequest = (
@@ -332,7 +367,10 @@ const runQaFixture = async <
             ? newGeneratedIdempotencyKey()
             : undefined;
     const headers = buildQaRequestHeaders(sessionHeaders, idempotencyKey);
-    const actor = actorFromSession(effectiveSession);
+    const actor = resolveQaActorFromHeaders({
+      headers: collectSentHeaders(headers),
+      roleSchema: options.roleSchema,
+    });
 
     return buildApiUrl(path, options, envApiUrl).asyncAndThen((url) =>
       ResultAsync.fromPromise(
@@ -450,13 +488,11 @@ const runQaFixture = async <
             newInternalError,
           ).andThen((childContext) => {
             childContexts.push(childContext);
-            attachContextMonitoring(
-              childContext,
-              collector,
-              () => actorFromSession(session),
-              trackRead,
-            );
-            return ResultAsync.fromPromise(childContext.addCookies(cookies), newInternalError)
+            attachContextMonitoring(childContext, collector, trackRead, options.roleSchema);
+            return disableHttpCache(childContext)
+              .andThen(() =>
+                ResultAsync.fromPromise(childContext.addCookies(cookies), newInternalError),
+              )
               .andThen(() => ResultAsync.fromPromise(childContext.newPage(), newInternalError))
               .andThen((childPage) => {
                 childPages.push(childPage);
@@ -550,7 +586,7 @@ export const newQaFixture = <
   { auto: true },
 ];
 
-export const createKeelTest: CreateKeelTest = (base, expect, options = {}) =>
+export const createKeelTest: CreateKeelTest = (base, expect, options) =>
   base.extend<KeelTestFixtures<APIResponse, Page, BrowserContext>>({
     qa: newQaFixture<APIResponse, Page, BrowserContext>(
       expect,

@@ -1,6 +1,8 @@
-import { newInvalidArgumentError, type TenantId, type UserId } from '@keel/runtime';
+import { KeelEnvSchema, newInvalidArgumentError, type TenantId, type UserId } from '@keel/runtime';
+import { createKeelApp, createQaAuthMiddleware, newKeelContext } from '@keel/runtime/http';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
 import {
   DEFAULT_QA_BASE_URL,
   DEFAULT_QA_SESSION,
@@ -9,13 +11,15 @@ import {
   parseQaBaseUrl,
   parseQaRole,
   parseQaSession,
+  resolveQaActorFromHeaders,
 } from './qa-session.ts';
-import type {
-  QaCookieDomain,
-  QaCookiePath,
-  QaRole,
-  QaSession,
-  QaSessionCookie,
+import {
+  type QaCookieDomain,
+  type QaCookiePath,
+  type QaRole,
+  QaRoleSchema,
+  type QaSession,
+  type QaSessionCookie,
 } from './qa-session.type.ts';
 
 describe('parseQaSession', () => {
@@ -241,5 +245,169 @@ describe('newQaSessionCookies', () => {
     expect(newQaSessionCookies(DEFAULT_QA_SESSION, baseUrl).map((cookie) => cookie.domain)).toEqual(
       ['[::1]', '[::1]', '[::1]'],
     );
+  });
+});
+
+describe('resolveQaActorFromHeaders', () => {
+  const AppRoleSchema = z.enum(['admin', 'accounting', 'viewer']);
+
+  const newServerApp = <TRole extends string>(
+    roleSchema: z.ZodType<TRole, z.ZodTypeDef, unknown>,
+  ) => {
+    const app = createKeelApp<TRole>({
+      authMiddleware: createQaAuthMiddleware({
+        keelEnv: KeelEnvSchema.parse('qa'),
+        roleSchema,
+      }),
+    });
+    app.get('/session', (c) => {
+      const keel = newKeelContext(c);
+      return keel.json(
+        {
+          actor: keel.auth === null ? null : { tenant: keel.auth.tenantId, role: keel.auth.role },
+        },
+        200,
+      );
+    });
+    return app;
+  };
+
+  it.each<
+    [
+      string,
+      Readonly<Record<string, string>>,
+      { readonly tenant: string; readonly role: string } | null,
+    ]
+  >([
+    ['ヘッダーも Cookie も無い場合は null', {}, null],
+    [
+      'x-keel-tenant-id と x-keel-role ヘッダーから actor を解決する',
+      { 'x-keel-tenant-id': 'tenant-a', 'x-keel-role': 'admin' },
+      { tenant: 'tenant-a', role: 'admin' },
+    ],
+    [
+      'ヘッダー名の大文字小文字を区別せず解決する',
+      { 'X-Keel-Tenant-Id': 'tenant-b', 'X-Keel-Role': 'viewer' },
+      { tenant: 'tenant-b', role: 'viewer' },
+    ],
+    [
+      'Cookie のみから actor を解決する',
+      { cookie: 'other=1; keel_qa_tenant=tenant-b; keel_qa_role=viewer' },
+      { tenant: 'tenant-b', role: 'viewer' },
+    ],
+    [
+      'パーセントエンコードされた Cookie をデコードして解決する',
+      { cookie: 'keel_qa_tenant=tenant%2Db; keel_qa_role=accounting' },
+      { tenant: 'tenant-b', role: 'accounting' },
+    ],
+    [
+      'ヘッダーと一致する Cookie が両方ある場合は解決する',
+      {
+        'x-keel-tenant-id': 'tenant-a',
+        'x-keel-role': 'admin',
+        cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=admin',
+      },
+      { tenant: 'tenant-a', role: 'admin' },
+    ],
+    [
+      'ヘッダーと Cookie で別項目を補完している場合は両方から解決する',
+      {
+        'x-keel-tenant-id': 'tenant-a',
+        cookie: 'keel_qa_role=viewer',
+      },
+      { tenant: 'tenant-a', role: 'viewer' },
+    ],
+    [
+      'Cookie が空白のみでヘッダーがある場合はヘッダーを採用する',
+      {
+        'x-keel-tenant-id': 'tenant-a',
+        'x-keel-role': 'admin',
+        cookie: 'keel_qa_tenant=%20; keel_qa_role=%20',
+      },
+      { tenant: 'tenant-a', role: 'admin' },
+    ],
+    [
+      'ヘッダーと Cookie が矛盾している場合はサーバーと同様に null',
+      {
+        'x-keel-tenant-id': 'tenant-a',
+        'x-keel-role': 'admin',
+        cookie: 'keel_qa_tenant=tenant-b; keel_qa_role=admin',
+      },
+      null,
+    ],
+    ['テナントのみでは null', { 'x-keel-tenant-id': 'tenant-a' }, null],
+    ['ロールのみでは null', { 'x-keel-role': 'admin' }, null],
+    [
+      '同名 Cookie が重複している場合は null',
+      { cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=admin; keel_qa_tenant=tenant-b' },
+      null,
+    ],
+    [
+      'カンマで連結された重複ヘッダーは null',
+      { 'x-keel-tenant-id': 'tenant-a, tenant-b', 'x-keel-role': 'admin' },
+      null,
+    ],
+    [
+      '不正なパーセントエンコードの Cookie は例外を投げず null',
+      { cookie: 'keel_qa_tenant=%ZZ; keel_qa_role=admin' },
+      null,
+    ],
+    [
+      '不完全な UTF-8 パーセントエンコードの Cookie も null',
+      { cookie: 'keel_qa_tenant=%E0%A4%A; keel_qa_role=admin' },
+      null,
+    ],
+    [
+      '空白のみのヘッダーと Cookie は null',
+      { 'x-keel-tenant-id': '   ', 'x-keel-role': 'admin', cookie: 'keel_qa_tenant=%20' },
+      null,
+    ],
+    [
+      'ロールの形式が不正な場合は null',
+      { 'x-keel-tenant-id': 'tenant-a', 'x-keel-role': 'admin; Path=/' },
+      null,
+    ],
+    [
+      'roleSchema に含まれないロール（superuser）はサーバーと同様に null',
+      { cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=superuser' },
+      null,
+    ],
+    [
+      'roleSchema と大文字小文字が異なるロール（Admin）はサーバーと同様に null',
+      { cookie: 'keel_qa_tenant=tenant-a; keel_qa_role=Admin' },
+      null,
+    ],
+    [
+      'ユーザー ID のヘッダーと Cookie が矛盾している場合は null',
+      {
+        'x-keel-tenant-id': 'tenant-a',
+        'x-keel-role': 'admin',
+        'x-keel-user-id': 'user-1',
+        cookie: 'keel_qa_user=user-2',
+      },
+      null,
+    ],
+  ])('サーバーの QA 認証ミドルウェアと同じ結果を返す: %s', async (_label, headers, expected) => {
+    const app = newServerApp(AppRoleSchema);
+    const serverResponse = await app.request('/session', { headers });
+    const serverBody: unknown = await serverResponse.json();
+
+    expect(resolveQaActorFromHeaders({ headers, roleSchema: AppRoleSchema })).toEqual(expected);
+    expect(serverBody).toEqual({ actor: expected });
+  });
+
+  it('ハイフン・アンダースコアを含むロール形式（billing_admin-2）も対応する roleSchema でサーバーと同様に解決する', async () => {
+    const headers = { cookie: 'keel_qa_tenant=tenant%2Db; keel_qa_role=billing_admin%2D2' };
+    const app = newServerApp(QaRoleSchema);
+    const serverResponse = await app.request('/session', { headers });
+    const serverBody: unknown = await serverResponse.json();
+
+    expect(resolveQaActorFromHeaders({ headers, roleSchema: QaRoleSchema })).toEqual({
+      tenant: 'tenant-b',
+      role: 'billing_admin-2',
+    });
+    expect(serverBody).toEqual({
+      actor: { tenant: 'tenant-b', role: 'billing_admin-2' },
+    });
   });
 });
