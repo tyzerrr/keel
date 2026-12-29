@@ -420,3 +420,95 @@ describe('項目 3: node:module / module からの createRequire import 禁止',
     ).toEqual([]);
   });
 });
+
+describe('項目 4: テスト以外での動的 import() 禁止', () => {
+  const DYNAMIC_IMPORT_FRAGMENT =
+    '動的 import() は依存関係やガードレールの静的解析をすり抜けるため禁止です';
+
+  it.each([
+    ['静的文字列の動的 import', "export const load = () => import('zod');\n"],
+    ['変数を渡す動的 import', 'export const load = (p: string) => import(p);\n'],
+    [
+      'テンプレートリテラルの動的 import',
+      'export const load = () => import(`drizzle-orm/pglite`);\n',
+    ],
+    ['文字列連結の動的 import', "export const load = () => import('drizzle-orm/' + 'pglite');\n"],
+    [
+      'db/client.ts 以外での drizzle-orm/pglite 動的 import',
+      "export const load = () => import('drizzle-orm/pglite');\n",
+    ],
+  ])('アプリの本番ファイルで %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+      'apps/web/src/features/clients/api.ts',
+      'packages/shared/src/index.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        DYNAMIC_IMPORT_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('keel 本体の本番ファイルでは動的 import() を禁止し、テストファイルでは許可する', async () => {
+    const code = "export const load = () => import('./other.ts');\n";
+    expect(
+      matchingMessages(
+        await lintKeel(code, 'packages/runtime/src/sample.ts'),
+        'no-restricted-syntax',
+        DYNAMIC_IMPORT_FRAGMENT,
+      ),
+    ).toHaveLength(1);
+    expect(
+      matchingMessages(
+        await lintKeel(code, 'packages/runtime/src/sample.test.ts'),
+        'no-restricted-syntax',
+        DYNAMIC_IMPORT_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+
+  it('アプリのテストファイルでは動的 import() を許可する', async () => {
+    const code = "export const load = () => import('./other.ts');\n";
+    for (const filePath of ['apps/api/src/app.test.ts', 'apps/web/src/app.spec.tsx']) {
+      expect(
+        matchingMessages(
+          await lintApp(code, filePath),
+          'no-restricted-syntax',
+          DYNAMIC_IMPORT_FRAGMENT,
+        ),
+      ).toEqual([]);
+    }
+  });
+
+  it('apps/api/src/adapter/infrastructure/db/client.ts ではリテラルの drizzle-orm/pglite のみ許可する', async () => {
+    const clientPath = 'apps/api/src/adapter/infrastructure/db/client.ts';
+    const allowedCode = "export const load = () => import('drizzle-orm/pglite');\n";
+    expect(
+      matchingMessages(
+        await lintApp(allowedCode, clientPath),
+        'no-restricted-syntax',
+        DYNAMIC_IMPORT_FRAGMENT,
+      ),
+    ).toEqual([]);
+
+    for (const forbiddenCode of [
+      "export const load = () => import('drizzle-orm/node-postgres');\n",
+      'export const load = () => import(`drizzle-orm/pglite`);\n',
+      'export const load = (mod: string) => import(mod);\n',
+      "export const load = () => import('drizzle-orm/' + 'pglite');\n",
+      "export const load = () => import('drizzle-orm/pglite' satisfies string);\n",
+    ]) {
+      expect(
+        matchingMessages(
+          await lintApp(forbiddenCode, clientPath),
+          'no-restricted-syntax',
+          DYNAMIC_IMPORT_FRAGMENT,
+        ),
+      ).toHaveLength(1);
+    }
+  });
+});

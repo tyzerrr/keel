@@ -18,6 +18,9 @@ const zPreprocessMessage =
 const createRequireMessage =
   'createRequire は CommonJS の require を迂回導入できるため禁止です。静的な ES Modules の import を使ってください。';
 
+const dynamicImportMessage =
+  '動的 import() は依存関係やガードレールの静的解析をすり抜けるため禁止です。トップレベルの静的な import 文を使ってください。';
+
 export const crossCuttingGroups = [
   {
     name: 'result-composition',
@@ -187,6 +190,16 @@ export const crossCuttingGroups = [
       importNames: ['createRequire', 'default', 'Module', '_load'],
       message: createRequireMessage,
     })),
+  },
+  {
+    name: 'no-dynamic-import',
+    scope: 'non-test',
+    syntax: [
+      {
+        selector: 'ImportExpression',
+        message: dynamicImportMessage,
+      },
+    ],
   },
   {
     name: 'prefer-const',
