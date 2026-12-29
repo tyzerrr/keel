@@ -246,13 +246,13 @@ export const newMisplacedKeelRouteErrors = (
   sourceFile: SourceFile,
   filePath: string,
 ): readonly Result<never, InvalidArgumentError>[] =>
-  collectRouteFactoryReferences(sourceFile)
-    .filter(({ kind }) => kind === 'factory')
-    .map(({ node }) =>
-      err(
-        newRouteError(
-          filePath,
-          `ルートの定義は apps/api/src の features/**/routes.ts または adapter/presentation/routes/** に置いてください: ${node.getText()}`,
-        ),
+  collectRouteFactoryReferences(sourceFile).map(({ kind, node }) =>
+    err(
+      newRouteError(
+        filePath,
+        kind === 'factory'
+          ? `ルートの定義は apps/api/src の features/**/routes.ts または adapter/presentation/routes/** に置いてください: ${node.getText()}`
+          : `${ROUTE_MODULE} の名前空間 import は動的なキー・変数への代入・分割代入・再エクスポートなどに使わず、http.xxx の形で直接参照してください: ${node.getText()}`,
       ),
-    );
+    ),
+  );

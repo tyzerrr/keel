@@ -236,11 +236,37 @@ describe('新形式のルート定義の置き場所', () => {
     },
   );
 
-  it('新形式を使わない app.ts の名前空間 import はエラーにしない', () => {
+  it.each([
+    ['動的なキー', 'export const hidden = http[name]({});', 'http[name]'],
+    ['変数への代入', 'const h = http; h[name]({});', 'h = http'],
+    ['分割代入', 'const { [name]: define } = http; define({});', '= http'],
+    ['変数の再エクスポート', 'export const h = http;', 'h = http'],
+    ['名前の再エクスポート', 'export { http };', 'http'],
+    ['既定の再エクスポート', 'export default http;', 'export default http'],
+    ['関数への受け渡し', 'register(http);', 'register(http)'],
+    ['スプレッド構文', 'export const api = { ...http };', '...http'],
+  ])(
+    '一覧の読み取り対象ではないファイルで、名前空間 import を%sで使うとエラーを返す',
+    (_label, content, expected) => {
+      const error = extract({
+        'apps/api/src/lib/http.ts': `import * as http from '@keel/runtime/http'; ${content}`,
+      })._unsafeUnwrapErr();
+
+      expect(error.kind).toBe('InvalidArgument');
+      expect(error.message).toContain('apps/api/src/lib/http.ts');
+      expect(error.message).toContain('http.xxx の形で直接参照してください');
+      expect(error.message).toContain(expected);
+    },
+  );
+
+  it('app.ts の名前空間 import を、静的なメンバーと型の参照に使ってもエラーにしない', () => {
     const extraction = extract({
       'apps/api/src/app.ts': `
 import * as http from '@keel/runtime/http';
 export const app = http.createKeelApp({ routes });
+export const other = http['createKeelApp']({ routes });
+export type App = http.KeelApp;
+export type Http = typeof http;
 `,
       [FEATURE_ROUTES]: `${IMPORT} export const list = keelRoute(${LIST_CONFIG});`,
     })._unsafeUnwrap();
