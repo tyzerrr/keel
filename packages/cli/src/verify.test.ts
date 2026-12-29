@@ -199,6 +199,7 @@ describe('runVerify', () => {
       'featuremap',
       'flake-lock',
       'peer-versions',
+      'web-bundle',
     ]);
     expect(report.checks.find((c) => c.name === 'flake-lock')).toMatchObject({
       status: 'skipped',
@@ -206,6 +207,11 @@ describe('runVerify', () => {
       skipped: true,
     });
     expect(report.checks.find((c) => c.name === 'peer-versions')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      skipped: true,
+    });
+    expect(report.checks.find((c) => c.name === 'web-bundle')).toMatchObject({
       status: 'skipped',
       ok: true,
       skipped: true,
@@ -986,7 +992,7 @@ describe('runVerify peer-versions チェック', () => {
       status: 'passed',
       ok: true,
     });
-    expect(report.checks.map((c) => c.name).at(-1)).toBe('peer-versions');
+    expect(report.checks.map((c) => c.name).slice(-2)).toEqual(['peer-versions', 'web-bundle']);
   });
 
   it('ルートの node_modules に @keel/runtime があり両者が同一の peer を解決する場合は成功する', async () => {
@@ -1295,5 +1301,56 @@ describe('runVerify openapi と featuremap の突合', () => {
     expect(report.checks.find((c) => c.name === 'peer-versions')?.stderr).toContain(
       `apps/api が解決する peer 依存 ${PEER_A} の node_modules/${PEER_A}/package.json を読み込めません`,
     );
+  });
+});
+
+describe('runVerify web-bundle チェック', () => {
+  it('apps/web が @keel/ui に依存し vite.config.ts に keelVite() を持つ場合は成功する', async () => {
+    const cwd = createVerifyReadyProject();
+    writeJson(join(cwd, 'apps', 'web', 'package.json'), {
+      name: 'web',
+      dependencies: { '@keel/ui': '^0.1.0' },
+    });
+    writeFileSync(
+      join(cwd, 'apps', 'web', 'vite.config.ts'),
+      `import { keelVite } from '@keel/config/vite';\nimport { defineConfig } from 'vite';\nexport default defineConfig({ plugins: [keelVite()] });\n`,
+    );
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'web-bundle')).toMatchObject({
+      status: 'passed',
+      ok: true,
+      exitCode: 0,
+    });
+  });
+
+  it('apps/web が @keel/ui に依存し vite.config.ts に keelVite() が無い場合は ok=false になる', async () => {
+    const cwd = createVerifyReadyProject();
+    writeJson(join(cwd, 'apps', 'web', 'package.json'), {
+      name: 'web',
+      dependencies: { '@keel/ui': '^0.1.0' },
+    });
+    writeFileSync(
+      join(cwd, 'apps', 'web', 'vite.config.ts'),
+      `import { defineConfig } from 'vite';\nexport default defineConfig({ plugins: [] });\n`,
+    );
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'web-bundle');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+    });
+    expect(check?.stderr).toContain('@keel/config/vite');
+    expect(check?.stderr).toContain('keelVite()');
   });
 });

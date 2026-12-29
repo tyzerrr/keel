@@ -71,6 +71,26 @@ export type VerifyCheckApplicability = { readonly kind: 'applicable' } | Skipped
 export type PeerVersionsApplicability =
   { readonly kind: 'applicable'; readonly runtimeDir: DirectoryPath } | SkippedApplicability;
 
+export const DiagnosticMessageSchema = z.string().min(1).brand<'DiagnosticMessage'>();
+
+export type DiagnosticMessage = z.infer<typeof DiagnosticMessageSchema>;
+
+export const ViteConfigFileNameSchema = z.enum([
+  'vite.config.ts',
+  'vite.config.mts',
+  'vite.config.js',
+  'vite.config.mjs',
+]);
+
+export type ViteConfigFileName = z.infer<typeof ViteConfigFileNameSchema>;
+
+export type ViteConfigInspection =
+  { readonly kind: 'valid' } | { readonly kind: 'invalid'; readonly message: DiagnosticMessage };
+
+export type WebBundleApplicability =
+  | { readonly kind: 'applicable'; readonly configFileName: ViteConfigFileName }
+  | SkippedApplicability;
+
 export const PackageJsonScriptsSchema = z
   .object({
     scripts: z.record(z.string(), ScriptCommandSchema).readonly().optional(),
