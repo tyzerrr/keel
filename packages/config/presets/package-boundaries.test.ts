@@ -26,11 +26,14 @@ const ExportEntrySchema = z.union([
 
 const PackageManifestSchema = z.object({
   name: z.string(),
+  main: z.string().optional(),
+  types: z.string().optional(),
   engines: z
     .object({
       node: z.string().optional(),
     })
     .optional(),
+  scripts: z.record(z.string(), z.string()).optional(),
   exports: z.record(z.string(), ExportEntrySchema).optional(),
   dependencies: z.record(z.string(), z.string()).optional(),
   peerDependencies: z.record(z.string(), z.string()).optional(),
@@ -39,6 +42,139 @@ const PackageManifestSchema = z.object({
     .optional(),
   devDependencies: z.record(z.string(), z.string()).optional(),
 });
+
+type PackageManifest = z.infer<typeof PackageManifestSchema>;
+
+const REQUIRED_ROOT_RECURSIVE_SCRIPTS = ['build', 'typecheck', 'test'] as const;
+
+const NOOP_COMMAND_PATTERN = /^(?:true|:|exit\s+0|echo\b.*)$/;
+
+const NON_AND_OPERATOR_PATTERN = /[;|\n]|(?<!&)&(?!&)/;
+
+const hasScriptFailureSuppression = (command: string): boolean =>
+  NON_AND_OPERATOR_PATTERN.test(command);
+
+const isNoopCommand = (command: string): boolean => NOOP_COMMAND_PATTERN.test(command.trim());
+
+const splitAndSegments = (command: string): readonly string[] =>
+  command
+    .split('&&')
+    .map((segment) => segment.trim())
+    .filter((segment) => segment !== '');
+
+const publishesDistOutput = (
+  manifest: Pick<PackageManifest, 'main' | 'types' | 'exports'>,
+): boolean => {
+  const exportTargets = Object.values(manifest.exports ?? {}).flatMap(extractExportTargets);
+  return [manifest.main, manifest.types, ...exportTargets].some(
+    (target) => target !== undefined && target.startsWith('./dist/'),
+  );
+};
+
+const checkRootVerificationScripts = (
+  filePath: string,
+  scripts: Readonly<Record<string, string>> | undefined,
+): readonly string[] => {
+  const recursiveViolations = REQUIRED_ROOT_RECURSIVE_SCRIPTS.flatMap((name) => {
+    const expected = `pnpm -r --if-present ${name}`;
+    const actual = scripts?.[name]?.trim();
+    if (actual === undefined || actual === '') {
+      return [
+        `${filePath}: scripts.${name} が未定義です。"${name}": "${expected}" を指定してください`,
+      ];
+    }
+    return actual === expected
+      ? []
+      : [
+          `${filePath}: scripts.${name} ("${actual}") が規約と一致しません。"${name}": "${expected}" を指定してください`,
+        ];
+  });
+
+  const lintScript = scripts?.['lint']?.trim();
+  const lintViolations = (() => {
+    if (lintScript === undefined || lintScript === '') {
+      return [`${filePath}: scripts.lint が未定義です。oxlint と eslint を実行するコマンドを指定してください`];
+    }
+    if (isNoopCommand(lintScript) || hasScriptFailureSuppression(lintScript)) {
+      return [
+        `${filePath}: scripts.lint ("${lintScript}") が骨抜きまたは失敗握りつぶしになっています。oxlint --deny-warnings と eslint . を && だけでつないでください（; や | は失敗を握りつぶします）`,
+      ];
+    }
+    const segments = splitAndSegments(lintScript);
+    const hasOxlint = segments.some(
+      (segment) => /^(?:\.\/\S+\/)?oxlint\s/.test(segment) && segment.includes('--deny-warnings'),
+    );
+    const hasEslint = segments.includes('eslint .');
+    return [
+      ...(hasOxlint
+        ? []
+        : [`${filePath}: scripts.lint に --deny-warnings 付きの oxlint 実行が含まれていません`]),
+      ...(hasEslint ? [] : [`${filePath}: scripts.lint に eslint . 実行が含まれていません`]),
+    ];
+  })();
+
+  return [...recursiveViolations, ...lintViolations];
+};
+
+const checkPackageVerificationScripts = (
+  filePath: string,
+  manifest: Pick<PackageManifest, 'main' | 'types' | 'exports' | 'scripts'>,
+): readonly string[] => {
+  const scripts = manifest.scripts ?? {};
+  const typecheck = scripts['typecheck']?.trim();
+  const typecheckViolations =
+    typecheck === undefined || typecheck === ''
+      ? [
+          `${filePath}: scripts.typecheck がないため pnpm typecheck で検証されません。"typecheck": "tsc --noEmit" を指定してください`,
+        ]
+      : typecheck === 'tsc --noEmit'
+        ? []
+        : [
+            `${filePath}: scripts.typecheck ("${typecheck}") が骨抜きまたは規約外です。"typecheck": "tsc --noEmit" を指定してください`,
+          ];
+
+  const testScript = scripts['test']?.trim();
+  const testViolations =
+    testScript === undefined || testScript === ''
+      ? [
+          `${filePath}: scripts.test がないため pnpm test で検証されません。"test": "vitest run" を指定してください`,
+        ]
+      : testScript === 'vitest run'
+        ? []
+        : [
+            `${filePath}: scripts.test ("${testScript}") が骨抜きまたは規約外です。"test": "vitest run" を指定してください`,
+          ];
+
+  const buildScript = scripts['build']?.trim();
+  const needsBuild = publishesDistOutput(manifest);
+  const buildViolations = (() => {
+    if (buildScript === undefined || buildScript === '') {
+      return needsBuild
+        ? [
+            `${filePath}: ./dist/ を公開していますが scripts.build がありません。tsdown と tsc を実行する build スクリプトを指定してください`,
+          ]
+        : [];
+    }
+    if (isNoopCommand(buildScript) || hasScriptFailureSuppression(buildScript)) {
+      return [
+        `${filePath}: scripts.build ("${buildScript}") が骨抜きまたは失敗握りつぶしになっています。&& だけでつないでください（; や | は失敗を握りつぶします）`,
+      ];
+    }
+    if (!needsBuild) {
+      return [];
+    }
+    const segments = splitAndSegments(buildScript);
+    const hasTsdown = segments.some((segment) => /^tsdown\b/.test(segment));
+    const hasTsc = segments.some((segment) => /^tsc\b/.test(segment));
+    return hasTsdown && hasTsc
+      ? []
+      : [
+          `${filePath}: scripts.build ("${buildScript}") に tsdown と tsc の両方が含まれていません`,
+        ];
+  })();
+
+  return [...typecheckViolations, ...testViolations, ...buildViolations];
+};
 
 const readManifest = (manifestPath: string) => {
   const parsed = PackageManifestSchema.safeParse(JSON.parse(readFileSync(manifestPath, 'utf8')));
@@ -216,5 +352,290 @@ describe('パッケージ境界と依存マニフェスト検証', () => {
       'zod',
     ]);
     expect(Object.keys(e2eManifest.dependencies ?? {})).toEqual(['@keel/runtime']);
+  });
+});
+
+describe('検証スクリプト実体テスト (R3)', () => {
+  const validRootScripts: Readonly<Record<string, string>> = {
+    build: 'pnpm -r --if-present build',
+    typecheck: 'pnpm -r --if-present typecheck',
+    test: 'pnpm -r --if-present test',
+    lint: 'pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && eslint .',
+  };
+
+  describe('ルート package.json の違反検出 (invalid)', () => {
+    it.each([
+      [
+        'scripts.test が欠落している',
+        { build: validRootScripts['build'] ?? '', typecheck: validRootScripts['typecheck'] ?? '', lint: validRootScripts['lint'] ?? '' },
+        ['package.json', 'scripts.test', 'pnpm -r --if-present test'],
+      ],
+      [
+        'scripts.test が true に骨抜きされている',
+        { ...validRootScripts, test: 'true' },
+        ['package.json', 'scripts.test', 'pnpm -r --if-present test'],
+      ],
+      [
+        'scripts.typecheck が || true で失敗を握りつぶしている',
+        { ...validRootScripts, typecheck: 'pnpm -r --if-present typecheck || true' },
+        ['package.json', 'scripts.typecheck', 'pnpm -r --if-present typecheck'],
+      ],
+      [
+        'scripts.build が特定パッケージのみに絞られている',
+        { ...validRootScripts, build: 'pnpm --filter @keel/cli build' },
+        ['package.json', 'scripts.build', 'pnpm -r --if-present build'],
+      ],
+      [
+        'scripts.lint が true に骨抜きされている',
+        { ...validRootScripts, lint: 'true' },
+        ['package.json', 'scripts.lint'],
+      ],
+      [
+        'scripts.lint から eslint が抜かれている',
+        {
+          ...validRootScripts,
+          lint: 'pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings .',
+        },
+        ['package.json', 'scripts.lint', 'eslint'],
+      ],
+      [
+        'scripts.lint に echo eslint しかなく eslint . が含まれていない',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && echo eslint',
+        },
+        ['package.json', 'scripts.lint', 'eslint'],
+      ],
+      [
+        'scripts.lint から oxlint が抜かれている',
+        { ...validRootScripts, lint: 'eslint .' },
+        ['package.json', 'scripts.lint', 'oxlint'],
+      ],
+      [
+        'scripts.lint に @keel/oxlint フィルタしかなく oxlint 実行がない',
+        {
+          ...validRootScripts,
+          lint: 'pnpm --filter @keel/oxlint build --deny-warnings && eslint .',
+        },
+        ['package.json', 'scripts.lint', 'oxlint'],
+      ],
+      [
+        'scripts.lint に || true の失敗握りつぶしがある',
+        { ...validRootScripts, lint: `${validRootScripts['lint'] ?? ''} || true` },
+        ['package.json', 'scripts.lint'],
+      ],
+      [
+        'scripts.lint が ; でコマンドをつないでおり失敗を握りつぶし得る',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . ; eslint .',
+        },
+        ['package.json', 'scripts.lint', '&&'],
+      ],
+      [
+        'scripts.lint が | でパイプしており失敗を握りつぶし得る',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . | cat && eslint .',
+        },
+        ['package.json', 'scripts.lint', '&&'],
+      ],
+      [
+        'scripts.lint が || printf で失敗を握りつぶしている',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && eslint . || printf x',
+        },
+        ['package.json', 'scripts.lint', '&&'],
+      ],
+      [
+        'scripts.lint が単独の & でバックグラウンド実行している',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . & eslint .',
+        },
+        ['package.json', 'scripts.lint', '&&'],
+      ],
+      [
+        'scripts.lint が改行で複数コマンドをつないでいる',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings .\neslint .',
+        },
+        ['package.json', 'scripts.lint', '&&'],
+      ],
+    ])('%s', (_label, scripts, expectedFragments) => {
+      const violations = checkRootVerificationScripts('package.json', scripts);
+      expect(violations.length).toBeGreaterThan(0);
+      const joined = violations.join('\n');
+      for (const fragment of expectedFragments) {
+        expect(joined).toContain(fragment);
+      }
+    });
+  });
+
+  describe('ワークスペースパッケージの scripts 違反検出 (invalid)', () => {
+    it.each([
+      [
+        'scripts.test が欠落している',
+        'packages/ui/package.json',
+        { scripts: { typecheck: 'tsc --noEmit' } },
+        ['packages/ui/package.json', 'scripts.test', 'vitest run'],
+      ],
+      [
+        'scripts.test が true に骨抜きされている',
+        'packages/ui/package.json',
+        { scripts: { typecheck: 'tsc --noEmit', test: 'true' } },
+        ['packages/ui/package.json', 'scripts.test', 'vitest run'],
+      ],
+      [
+        'scripts.test が vitest run || true で失敗を握りつぶしている',
+        'packages/ui/package.json',
+        { scripts: { typecheck: 'tsc --noEmit', test: 'vitest run || true' } },
+        ['packages/ui/package.json', 'scripts.test', 'vitest run'],
+      ],
+      [
+        'scripts.test が vitest run --passWithNoTests になっている',
+        'packages/ui/package.json',
+        { scripts: { typecheck: 'tsc --noEmit', test: 'vitest run --passWithNoTests' } },
+        ['packages/ui/package.json', 'scripts.test', 'vitest run'],
+      ],
+      [
+        'scripts.typecheck が欠落している',
+        'packages/ui/package.json',
+        { scripts: { test: 'vitest run' } },
+        ['packages/ui/package.json', 'scripts.typecheck', 'tsc --noEmit'],
+      ],
+      [
+        'scripts.typecheck が echo skip に骨抜きされている',
+        'packages/ui/package.json',
+        { scripts: { typecheck: 'echo skip', test: 'vitest run' } },
+        ['packages/ui/package.json', 'scripts.typecheck', 'tsc --noEmit'],
+      ],
+      [
+        './dist/ を公開するパッケージに scripts.build がない',
+        'packages/cli/package.json',
+        {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: { typecheck: 'tsc --noEmit', test: 'vitest run' },
+        },
+        ['packages/cli/package.json', 'scripts.build'],
+      ],
+      [
+        './dist/ を公開するパッケージの scripts.build が true に骨抜きされている',
+        'packages/cli/package.json',
+        {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: { build: 'true', typecheck: 'tsc --noEmit', test: 'vitest run' },
+        },
+        ['packages/cli/package.json', 'scripts.build'],
+      ],
+      [
+        './dist/ を公開するパッケージの scripts.build に || true がある',
+        'packages/cli/package.json',
+        {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: {
+            build: 'tsdown src/index.ts --out-dir dist && tsc --emitDeclarationOnly || true',
+            typecheck: 'tsc --noEmit',
+            test: 'vitest run',
+          },
+        },
+        ['packages/cli/package.json', 'scripts.build'],
+      ],
+      [
+        './dist/ を公開するパッケージの scripts.build に ; echo done がある',
+        'packages/cli/package.json',
+        {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: {
+            build: 'tsdown a && tsc -p x ; echo done',
+            typecheck: 'tsc --noEmit',
+            test: 'vitest run',
+          },
+        },
+        ['packages/cli/package.json', 'scripts.build', '&&'],
+      ],
+      [
+        './dist/ を公開するパッケージの scripts.build に || printf x がある',
+        'packages/cli/package.json',
+        {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: {
+            build: 'tsdown a && tsc -p x || printf x',
+            typecheck: 'tsc --noEmit',
+            test: 'vitest run',
+          },
+        },
+        ['packages/cli/package.json', 'scripts.build', '&&'],
+      ],
+      [
+        './dist/ を公開するパッケージの scripts.build に | cat がある',
+        'packages/cli/package.json',
+        {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: {
+            build: 'tsdown a | cat && tsc -p x',
+            typecheck: 'tsc --noEmit',
+            test: 'vitest run',
+          },
+        },
+        ['packages/cli/package.json', 'scripts.build', '&&'],
+      ],
+    ])('%s', (_label, filePath, manifest, expectedFragments) => {
+      const violations = checkPackageVerificationScripts(filePath, manifest);
+      expect(violations.length).toBeGreaterThan(0);
+      const joined = violations.join('\n');
+      for (const fragment of expectedFragments) {
+        expect(joined).toContain(fragment);
+      }
+    });
+  });
+
+  describe('正しい検証スクリプトの通過 (valid)', () => {
+    it('ルート package.json の標準スクリプトは違反 0 件で通る', () => {
+      expect(checkRootVerificationScripts('package.json', validRootScripts)).toEqual([]);
+      expect(
+        checkRootVerificationScripts('package.json', {
+          ...validRootScripts,
+          lint: 'pnpm build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --type-aware --type-check --deny-warnings . && eslint .',
+        }),
+      ).toEqual([]);
+    });
+
+    it('ビルド出力を持たないパッケージは typecheck と test のみで通る', () => {
+      expect(
+        checkPackageVerificationScripts('packages/config/package.json', {
+          exports: { './eslint': './presets/eslint.config.mjs' },
+          scripts: { typecheck: 'tsc --noEmit', test: 'vitest run' },
+        }),
+      ).toEqual([]);
+    });
+
+    it('./dist/ を公開するパッケージは tsdown + tsc の build と typecheck・test で通る', () => {
+      expect(
+        checkPackageVerificationScripts('packages/ui/package.json', {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: {
+            build:
+              'tsdown src/index.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly',
+            typecheck: 'tsc --noEmit',
+            test: 'vitest run',
+          },
+        }),
+      ).toEqual([]);
+    });
+  });
+
+  it('リポジトリのルートと全ワークスペースパッケージの package.json が検証スクリプト実体規約を満たしている', () => {
+    const rootManifest = readManifest(join(repoRoot, 'package.json'));
+    const workspacePackages = listWorkspacePackages();
+
+    expect(checkRootVerificationScripts('package.json', rootManifest.scripts)).toEqual([]);
+
+    const packageViolations = workspacePackages.flatMap((pkg) =>
+      checkPackageVerificationScripts(`packages/${pkg.dirName}/package.json`, pkg.manifest),
+    );
+    expect(packageViolations).toEqual([]);
   });
 });
