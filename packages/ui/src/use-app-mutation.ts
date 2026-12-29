@@ -8,7 +8,7 @@ import {
   settleAffectedQueries,
 } from './affected-queries.ts';
 import { newFieldErrorMap } from './api-error.ts';
-import type { ApiError, ApiErrorMessage, FieldErrorMap } from './api-error.type.ts';
+import type { ApiError, ApiErrorMessage, FieldErrorMap, NotSentReason } from './api-error.type.ts';
 import { readApiMutationContent, sendApiMutation } from './api-request.ts';
 import type { ApiMutationContent } from './api-request.type.ts';
 import { useToastActions } from './toast.tsx';
@@ -26,6 +26,13 @@ const UNEXPECTED_RESPONSE_MESSAGE = '通信エラーが発生しました。時�
 
 const NETWORK_ERROR_MESSAGE =
   'ネットワークに接続できませんでした。接続を確認して再度お試しください。';
+
+const NOT_SENT_MESSAGES: Readonly<Record<NotSentReason, string>> = {
+  RequestInFlight:
+    '前の操作を処理しているため、この操作は実行しませんでした。完了してからもう一度お試しください。',
+  InvalidRequest:
+    '送信する内容を作成できなかったため、この操作は実行しませんでした。画面を読み込み直してもう一度お試しください。',
+};
 
 const EMPTY_FIELD_ERROR_MAP: FieldErrorMap = new Map<string, ApiErrorMessage>();
 
@@ -47,6 +54,8 @@ const errorToastMessageOf = (error: ApiError): string => {
       return UNEXPECTED_RESPONSE_MESSAGE;
     case 'NetworkError':
       return NETWORK_ERROR_MESSAGE;
+    case 'NotSent':
+      return NOT_SENT_MESSAGES[error.reason];
   }
 };
 

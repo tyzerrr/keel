@@ -12,6 +12,7 @@ export type {
   FieldErrorMap,
   HttpStatusCode,
   NetworkApiError,
+  NotSentApiError,
   StructuredApiError,
   UnexpectedResponseError,
 } from './api-error.type.ts';

@@ -44,7 +44,15 @@ export type NetworkApiError = {
   readonly kind: 'NetworkError';
 };
 
-export type ApiError = StructuredApiError | UnexpectedResponseError | NetworkApiError;
+export type NotSentReason = 'RequestInFlight' | 'InvalidRequest';
+
+export type NotSentApiError = {
+  readonly kind: 'NotSent';
+  readonly reason: NotSentReason;
+};
+
+export type ApiError =
+  StructuredApiError | UnexpectedResponseError | NetworkApiError | NotSentApiError;
 
 export const ParsedApiErrorPayloadSchema = z
   .object({
