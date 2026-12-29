@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type {
   ApiError,
   AppMutationState,
+  CheckboxChange,
+  CheckboxProps,
   KeelQueryClientOptions,
   KeelQueryRetryLimit,
   KeelRouteStaticData,
@@ -18,6 +20,7 @@ describe('@keel/ui public API', () => {
   it('公開ランタイムシンボルのみをエクスポートし内部スキーマを含まない', () => {
     expect(Object.keys(uiPublicApi).sort()).toEqual([
       'Button',
+      'Checkbox',
       'DateTime',
       'MAX_KEEL_QUERY_RETRIES',
       'Modal',
@@ -57,5 +60,8 @@ describe('@keel/ui public API', () => {
     expectTypeOf<readonly TableColumn<{ readonly id: string }, 'id'>[]>().not.toExtend<
       NonEmptyTableColumns<{ readonly id: string }, 'id'>
     >();
+    expectTypeOf<
+      NonNullable<CheckboxProps<'invoice.agree'>['onCheckedChange']>
+    >().parameters.toEqualTypeOf<[CheckboxChange]>();
   });
 });

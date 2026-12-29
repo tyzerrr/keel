@@ -17,6 +17,13 @@ export type {
 } from './api-error.type.ts';
 export { Button } from './button.tsx';
 export type { ButtonProps, ButtonVariant } from './button.type.ts';
+export { Checkbox } from './checkbox.tsx';
+export type {
+  CheckboxChange,
+  CheckboxErrorContent,
+  CheckboxLabel,
+  CheckboxProps,
+} from './checkbox.type.ts';
 export { DateTime, parseIsoDateTime, parseIsoDateTimeFromDate } from './date-time.tsx';
 export type {
   DateTimeFormat,
