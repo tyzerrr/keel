@@ -221,7 +221,7 @@ const verifyCommittedOpenApiFile = (
   }
   return readTextFile(openApiPath).match(
     (storedContent) =>
-      storedContent === check.stdout
+      storedContent === `${check.stdout}\n`
         ? ok(check)
         : newFailedCheck({
             failureKind: 'openapi_file_drifted',

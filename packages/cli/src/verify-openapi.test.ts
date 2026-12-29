@@ -83,8 +83,8 @@ const newFakeExec = (response: {
       name: params.name,
       durationMs: 3,
       exitCode: response.ok ? 0 : (response.exitCode ?? 1),
-      stdout: response.stdout,
-      stderr: response.stderr,
+      stdout: response.stdout.trim(),
+      stderr: response.stderr.trim(),
     })
       .mapErr(newInternalError)
       .asyncAndThen((result) => okAsync(result));
@@ -523,5 +523,18 @@ describe('runOpenApiCheck', () => {
     const { exec } = newFakeExec({ ok: true, stdout: rendered, stderr: '' });
     const verifyCheck = (await runOpenApiCheck(exec, cwd))._unsafeUnwrap();
     expect(verifyCheck).toMatchObject({ name: 'openapi', status: 'passed', ok: true, exitCode: 0 });
+  });
+
+  it('本物の runExec で実行しても、生成したままの openapi.json は passed になる', async () => {
+    const cwd = createReadyProject();
+    writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:print': 'node print.mjs' } }));
+    writeFileSync(
+      join(cwd, 'apps', 'api', 'print.mjs'),
+      `process.stdout.write(${JSON.stringify(SAMPLE_DOC_TEXT)});\n`,
+    );
+
+    const check = (await runOpenApiCheck(runExec, cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({ name: 'openapi', status: 'passed', ok: true, exitCode: 0 });
   });
 });

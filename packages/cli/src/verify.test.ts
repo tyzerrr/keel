@@ -74,8 +74,8 @@ const newScriptedExec = (
       name: params.name,
       durationMs: 2,
       exitCode: output.ok ? 0 : 1,
-      stdout: output.stdout,
-      stderr: output.stderr,
+      stdout: output.stdout.trim(),
+      stderr: output.stderr.trim(),
     })
       .mapErr(newInternalError)
       .asyncAndThen((result) => okAsync(result));
