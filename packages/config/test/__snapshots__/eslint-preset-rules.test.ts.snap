@@ -35,7 +35,11 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-imports [2] path {"name":"neverthrow","importNames":["safeTry"],"message":"safeTry は使わず、Result は andThen / map でつないでください。"}",
       "no-restricted-syntax [2] {"selector":"CallExpression:matches([callee.property.name='passthrough'], [callee.property.value='passthrough'])","message":".passthrough() は未知のキーを素通しするため禁止です。.strict() を使ってください。"}",
       "no-restricted-syntax [2] {"selector":"CallExpression[callee.object.name='z']:matches([callee.property.name='any'], [callee.property.value='any'])","message":"z.any() は型検証を無効化するため禁止です。具体的なスキーマか z.unknown() を使ってください。"}",
+      "no-restricted-syntax [2] {"selector":"ExportNamedDeclaration[source.value=/^zod/] > ExportSpecifier:matches([local.name='coerce'], [local.value='coerce'])","message":"z.coerce は空文字や null を黙って 0 に変換するため禁止です。API のクエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema、それ以外（web を含む）の整数は z.string().regex(/^-?\\\\d+$/).transform(Number).pipe(z.number().int().safe()) を使ってください。"}",
       "no-restricted-syntax [2] {"selector":"FunctionDeclaration[generator=true], FunctionExpression[generator=true]","message":"ジェネレータ関数は使わず、Result は andThen / map でつないでください。"}",
+      "no-restricted-syntax [2] {"selector":"ImportDeclaration[source.value=/^zod/] > ImportSpecifier:matches([imported.name='coerce'], [imported.value='coerce'])","message":"z.coerce は空文字や null を黙って 0 に変換するため禁止です。API のクエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema、それ以外（web を含む）の整数は z.string().regex(/^-?\\\\d+$/).transform(Number).pipe(z.number().int().safe()) を使ってください。"}",
+      "no-restricted-syntax [2] {"selector":"MemberExpression:matches([computed=false][property.name='coerce'], [computed=true][property.value='coerce'], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='coerce'])","message":"z.coerce は空文字や null を黙って 0 に変換するため禁止です。API のクエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema、それ以外（web を含む）の整数は z.string().regex(/^-?\\\\d+$/).transform(Number).pipe(z.number().int().safe()) を使ってください。"}",
+      "no-restricted-syntax [2] {"selector":"ObjectPattern > Property:matches([key.name='coerce'], [key.value='coerce'], [computed=true][key.type='TemplateLiteral'][key.expressions.length=0][key.quasis.0.value.cooked='coerce'])","message":"z.coerce は空文字や null を黙って 0 に変換するため禁止です。API のクエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema、それ以外（web を含む）の整数は z.string().regex(/^-?\\\\d+$/).transform(Number).pipe(z.number().int().safe()) を使ってください。"}",
       "no-restricted-syntax [2] {"selector":"TSEnumDeclaration","message":"enum はランタイムコードを生成し値と型の対応が崩れやすいため禁止です。z.enum([...]) か文字列リテラルのユニオン型 (type Role = 'admin' | 'viewer') を使ってください。"}",
       "no-restricted-syntax [2] {"selector":"TSModuleDeclaration","message":"namespace / module / declare global は宣言マージやグローバル名前空間の汚染を招くため禁止です。ES Modules の import / export で公開範囲を明示してください。"}",
       "no-restricted-syntax [2] {"selector":"YieldExpression","message":"yield は使わず、Result は andThen / map でつないでください。"}",
@@ -286,18 +290,6 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "e2e/x.type.ts",
       "e2e/x.spec.ts",
       "e2e/fixtures.ts",
-    ],
-  },
-  {
-    "entries": [
-      "no-restricted-syntax [2] {"selector":"ImportDeclaration[source.value=/^zod/] > ImportSpecifier[imported.name='coerce']","message":"z.coerce は空文字や null を黙って 0 に変換するため、ルートの型ファイルでは禁止です。クエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema を使ってください。"}",
-      "no-restricted-syntax [2] {"selector":"MemberExpression:matches([computed=false][property.name='coerce'], [computed=true][property.value='coerce'])","message":"z.coerce は空文字や null を黙って 0 に変換するため、ルートの型ファイルでは禁止です。クエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema を使ってください。"}",
-      "no-restricted-syntax [2] {"selector":"VariableDeclarator > ObjectPattern > Property:matches([key.name='coerce'], [key.value='coerce'])","message":"z.coerce は空文字や null を黙って 0 に変換するため、ルートの型ファイルでは禁止です。クエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema を使ってください。"}",
-    ],
-    "paths": [
-      "apps/api/src/adapter/presentation/routes/x.type.ts",
-      "apps/api/src/adapter/presentation/routes/qa-auth.type.ts",
-      "apps/api/src/adapter/presentation/routes/qa-auth/x.type.ts",
     ],
   },
   {
