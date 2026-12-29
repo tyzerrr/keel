@@ -18,6 +18,7 @@ import {
   type KeelTableDomainColumns,
   type KeelTableExtraConfig,
   type KeelTableReservedColumns,
+  type KeelTableReservedSqlColumns,
   RecordIdSchema,
   RecordVersionSchema,
   type RecordId,
@@ -60,7 +61,7 @@ const newKeelTableBaseColumns = (): KeelTableBaseColumnBuilders => ({
 
 export const keelTable = <TName extends string, TColumns extends KeelTableDomainColumns>(
   name: TName,
-  columns: TColumns & KeelTableReservedColumns,
+  columns: TColumns & KeelTableReservedColumns & KeelTableReservedSqlColumns<TColumns>,
   extra?: KeelTableExtraConfig<TColumns>,
 ): KeelTableDefinition<TName, TColumns> => {
   const domainColumns: TColumns = columns;

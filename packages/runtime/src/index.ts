@@ -219,6 +219,7 @@ export {
   type KeelTableDomainColumns,
   type KeelTableExtraConfig,
   type KeelTableReservedColumns,
+  type KeelTableReservedSqlColumns,
   type RecordId,
   type RecordVersion,
 } from './table.type.ts';

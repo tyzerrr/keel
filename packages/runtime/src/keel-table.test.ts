@@ -3,16 +3,24 @@ import { is, SQL } from 'drizzle-orm';
 import {
   getTableConfig,
   index,
+  integer,
   PgDialect,
   type PgTable,
+  type PgTableExtraConfigValue,
   text,
   timestamp,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
 import type { TenantId } from './auth-context.type.ts';
-import { keelTable } from './table.ts';
-import type { KeelTable, KeelTableDomainColumns, RecordId, RecordVersion } from './table.type.ts';
+import { keelIdempotencyColumns, keelTable } from './table.ts';
+import type {
+  KeelTable,
+  KeelTableDomainColumns,
+  KeelTableExtraConfig,
+  RecordId,
+  RecordVersion,
+} from './table.type.ts';
 
 type ColumnsParameter<TColumns extends KeelTableDomainColumns> = Parameters<
   typeof keelTable<'items', TColumns>
@@ -160,6 +168,71 @@ describe('keelTable', () => {
     expectTypeOf(createdAt).not.toExtend<ColumnsParameter<typeof createdAt>>();
     expectTypeOf(updatedAt).not.toExtend<ColumnsParameter<typeof updatedAt>>();
     expectTypeOf(deletedAt).not.toExtend<ColumnsParameter<typeof deletedAt>>();
+  });
+
+  it('基本カラムの SQL 名を別名のプロパティで使うカラム定義は引数の型を満たさない', () => {
+    const id = { legacyId: uuid('id') };
+    const tenantId = { ownerTenant: text('tenant_id').notNull() };
+    const version = { revision: integer('version').notNull() };
+    const createdAt = { created_at: timestamp('created_at', { withTimezone: true }).defaultNow() };
+    const updatedAt = { modifiedAt: timestamp('updated_at', { withTimezone: true }) };
+    const deletedAt = {
+      name: text('name'),
+      removedAt: timestamp('deleted_at', { withTimezone: true }),
+    };
+
+    expectTypeOf(id).not.toExtend<ColumnsParameter<typeof id>>();
+    expectTypeOf(tenantId).not.toExtend<ColumnsParameter<typeof tenantId>>();
+    expectTypeOf(version).not.toExtend<ColumnsParameter<typeof version>>();
+    expectTypeOf(createdAt).not.toExtend<ColumnsParameter<typeof createdAt>>();
+    expectTypeOf(updatedAt).not.toExtend<ColumnsParameter<typeof updatedAt>>();
+    expectTypeOf(deletedAt).not.toExtend<ColumnsParameter<typeof deletedAt>>();
+  });
+
+  it('名前を省いてキーが基本カラムの SQL 名になるカラム定義は引数の型を満たさない', () => {
+    const id = { id: uuid() };
+    const tenantId = { tenant_id: text().notNull() };
+    const version = { version: integer() };
+    const createdAt = { created_at: timestamp({ withTimezone: true }) };
+    const updatedAt = { updated_at: timestamp({ withTimezone: true }) };
+    const deletedAt = { deleted_at: timestamp({ withTimezone: true }) };
+
+    expectTypeOf(id).not.toExtend<ColumnsParameter<typeof id>>();
+    expectTypeOf(tenantId).not.toExtend<ColumnsParameter<typeof tenantId>>();
+    expectTypeOf(version).not.toExtend<ColumnsParameter<typeof version>>();
+    expectTypeOf(createdAt).not.toExtend<ColumnsParameter<typeof createdAt>>();
+    expectTypeOf(updatedAt).not.toExtend<ColumnsParameter<typeof updatedAt>>();
+    expectTypeOf(deletedAt).not.toExtend<ColumnsParameter<typeof deletedAt>>();
+  });
+
+  it('SQL 名やキーがリテラルに決まらないカラム定義は引数の型を満たさない', () => {
+    const readName = (name: string): string => name;
+    const readPrefixedName = (name: string): `tenant_${string}` => `tenant_${name}`;
+    const dynamicName = { note: text(readName('tenant_id')) };
+    const prefixedName = { note: text(readPrefixedName('id')) };
+    const dynamicKey: Record<string, ReturnType<typeof text>> = { tenant_id: text() };
+
+    expectTypeOf(dynamicName).not.toExtend<ColumnsParameter<typeof dynamicName>>();
+    expectTypeOf(prefixedName).not.toExtend<ColumnsParameter<typeof prefixedName>>();
+    expectTypeOf(dynamicKey).not.toExtend<ColumnsParameter<typeof dynamicKey>>();
+  });
+
+  it('基本カラムの SQL 名と重ならないカラム定義は引数の型を満たす', () => {
+    const named = { companyName: text('company_name').notNull() };
+    const keyAsName = { note: text(), owner_tenant_id: text() };
+    const empty = {};
+    const idempotency = keelIdempotencyColumns();
+
+    expectTypeOf(named).toExtend<ColumnsParameter<typeof named>>();
+    expectTypeOf(keyAsName).toExtend<ColumnsParameter<typeof keyAsName>>();
+    expectTypeOf(empty).toExtend<ColumnsParameter<typeof empty>>();
+    expectTypeOf(idempotency).toExtend<ColumnsParameter<typeof idempotency>>();
+  });
+
+  it('extra は読み取り専用の配列を返せる', () => {
+    type ItemsExtraConfig = KeelTableExtraConfig<Record<never, never>>;
+
+    expectTypeOf<readonly PgTableExtraConfigValue[]>().toExtend<ReturnType<ItemsExtraConfig>>();
   });
 });
 

@@ -103,9 +103,28 @@ export type KeelTableReservedColumns = {
   readonly [K in keyof KeelTableColumns]?: never;
 };
 
+type KeelTableReservedSqlName =
+  KeelTableBaseColumnBuilders[keyof KeelTableBaseColumnBuilders]['_']['name'];
+
+type ResolvedSqlName<TKey, TSqlName extends string> = TSqlName extends '' ? TKey : TSqlName;
+
+type ReservedSqlNameIn<TSqlName> = string extends TSqlName
+  ? 'リテラルに決まらない名前'
+  : Extract<KeelTableReservedSqlName, TSqlName>;
+
+type RejectReservedSqlName<TConflict extends string> = [TConflict] extends [never]
+  ? unknown
+  : `keelTable の基本カラムと重なる SQL のカラム名は使えません: ${TConflict}`;
+
+export type KeelTableReservedSqlColumns<TColumns extends KeelTableDomainColumns> = {
+  readonly [K in keyof TColumns]: RejectReservedSqlName<
+    ReservedSqlNameIn<ResolvedSqlName<K, TColumns[K]['_']['name']>>
+  >;
+};
+
 export type KeelTableExtraConfig<TColumns extends KeelTableDomainColumns> = (
   self: BuildExtraConfigColumns<string, TColumns & KeelTableBaseColumnBuilders, 'pg'>,
-) => PgTableExtraConfigValue[];
+) => readonly PgTableExtraConfigValue[];
 
 export type KeelTableDefinition<
   TName extends string,
