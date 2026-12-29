@@ -1,8 +1,6 @@
 import { AST_TOKEN_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-
-const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/;
+import { isDeclarationFile } from '../file-target.ts';
 
 const TRIPLE_SLASH_TYPES_OR_LIB_PATTERN =
   /^\/\s*<reference\s+(?:types|lib)\s*=\s*(?:"[^"\r\n]+"|'[^'\r\n]+')\s*\/>\s*$/;
@@ -39,9 +37,7 @@ export const noCommentsRule = createRule({
     return {
       Program(programNode) {
         const firstStatementStart = programNode.body[0]?.range[0];
-        const inDeclarationFile = DECLARATION_FILE_PATTERN.test(
-          normalizeFilename(context.filename),
-        );
+        const inDeclarationFile = isDeclarationFile(context.filename);
         for (const comment of sourceCode.getAllComments()) {
           if (
             isLeadingShebang(comment, sourceCode.text) ||

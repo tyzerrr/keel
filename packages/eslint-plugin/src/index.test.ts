@@ -60,6 +60,7 @@ const SUPERSEDED_HELPER_NAMES: readonly string[] = [
   'isRequireOfPathModule',
   'readImportSource',
   'readRequireSource',
+  'DECLARATION_FILE_PATTERN',
 ];
 
 const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
@@ -112,7 +113,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-blind-async-wait-in-tests',
   'no-boolean-positional-params',
   'no-cloned-tx-context',
-  'no-comments',
   'no-duplicate-keel-database',
   'no-export-all',
   'no-handwritten-ddl-in-tests',
