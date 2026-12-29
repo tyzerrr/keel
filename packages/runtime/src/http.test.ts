@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { resolve as resolvePath } from 'node:path';
-import { createRoute } from '@hono/zod-openapi';
+import { createRoute, extendZodWithOpenApi, OpenAPIHono } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { err, errAsync, ok, ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, okAsync, ResultAsync } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
+import { z as foreignZod } from '../node_modules/zod/index.cjs';
 import { type AuthContext, TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
 import {
   newFailedPreconditionError,
@@ -27,6 +28,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_REPLAYED_HEADER,
   keelErrorResponses,
+  keelPublicRoute,
   mountKeelQaResetRoute,
   newKeelContext,
   publicRoute,
@@ -1142,7 +1144,6 @@ describe('extractOpenApiEndpoints', () => {
       createRoute({ method: 'trace', path: '/api/clients', responses: okResponse }),
       okHandler,
     );
-    app.get('/plain', (c) => c.json({ ok: true }, 200));
     mountKeelQaResetRoute(app, {
       keelEnv: QA_ENV,
       manifestSchema: ManifestSchema,
@@ -1173,10 +1174,7 @@ describe('extractOpenApiEndpoints', () => {
   });
 
   it('OpenAPI ルートがなければ空配列を返す', () => {
-    const app = newTestApp();
-    app.get('/plain', (c) => c.json({ ok: true }, 200));
-
-    expect(extractOpenApiEndpoints(app, DOC_CONFIG)).toEqual(ok([]));
+    expect(extractOpenApiEndpoints(newTestApp(), DOC_CONFIG)).toEqual(ok([]));
   });
 
   it('OpenAPI ドキュメントの生成に失敗したら InternalError を返す', () => {
@@ -3153,6 +3151,153 @@ describe('renderOpenApiDocument', () => {
     expect(renderOpenApiDocument(app, DOC_CONFIG).mapErr((error) => error.kind)).toEqual(
       err('Internal'),
     );
+  });
+});
+
+describe('OpenAPI に宣言していない登録の検出', () => {
+  extendZodWithOpenApi(foreignZod);
+
+  const itemRoute = createRoute({
+    method: 'get',
+    path: '/api/items/{id}',
+    middleware: [requireRole<Role>(['admin']), publicRoute<Role>()],
+    request: { params: z.object({ id: z.string() }) },
+    responses: { ...keelErrorResponses, 204: { description: 'ok' } },
+  });
+  const noContent = async (c: Context): Promise<Response> => c.body(null, 204);
+  const newDeclaredApp = (options?: Partial<CreateKeelAppOptions<Role>>): KeelApp<Role> => {
+    const app = newTestApp(options);
+    app.openapi(itemRoute, noContent);
+    return app;
+  };
+
+  const checkApp = (app: OpenAPIHono<KeelHttpEnv<Role>>) => {
+    const describeError = (error: InternalError): string => String(error.cause);
+    return [
+      renderOpenApiDocument(app, DOC_CONFIG).match(() => 'ok', describeError),
+      extractOpenApiEndpoints(app, DOC_CONFIG).match(() => 'ok', describeError),
+    ];
+  };
+
+  it.each<readonly [string, () => OpenAPIHono<KeelHttpEnv<Role>>]>([
+    ['ルートごとの middleware を持つ app.openapi', newDeclaredApp],
+    [
+      'authMiddleware を渡したアプリ',
+      () =>
+        newDeclaredApp({
+          authMiddleware: async (_c, next) => {
+            await next();
+          },
+        }),
+    ],
+    [
+      'createKeelApp の routes と app.openapi の併用',
+      () =>
+        newDeclaredApp({
+          routes: [
+            keelPublicRoute({
+              method: 'get',
+              path: '/api/health',
+              request: {},
+              response: { status: 204, description: 'alive' },
+              handler: () => okAsync(undefined),
+            }),
+          ],
+        }),
+    ],
+    [
+      '別インスタンスの Zod の本文を検証するルート',
+      () => {
+        const app = newDeclaredApp();
+        app.openapi(
+          createRoute({
+            method: 'post',
+            path: '/api/items',
+            request: {
+              body: {
+                required: true,
+                content: { 'application/json': { schema: foreignZod.object({}) } },
+              },
+            },
+            responses: { 204: { description: 'ok' } },
+          }),
+          noContent,
+        );
+        return app;
+      },
+    ],
+    [
+      'mountKeelQaResetRoute を使ったアプリ',
+      () =>
+        mountKeelQaResetRoute(newDeclaredApp(), {
+          keelEnv: QA_ENV,
+          manifestSchema: ManifestSchema,
+          seedRegistry,
+        })._unsafeUnwrap(),
+    ],
+    [
+      'basePath の先で宣言し、そのアプリを出力',
+      () => {
+        const app = newTestApp().basePath('/v1');
+        app.openapi(itemRoute, noContent);
+        return app;
+      },
+    ],
+  ])('宣言した登録だけなら成功する: %s', (_name, newDeclared) => {
+    expect(checkApp(newDeclared())).toEqual(['ok', 'ok']);
+  });
+
+  it.each<readonly [string, string, (app: KeelApp<Role>) => unknown]>([
+    ['app.get', 'GET /api/raw', (app) => app.get('/api/raw', noContent)],
+    ['app.on', 'PURGE /api/raw', (app) => app.on('PURGE', '/api/raw', noContent)],
+    ['app.all', 'ALL /api/raw', (app) => app.all('/api/raw', noContent)],
+    ['パス付きの app.use', 'ALL /api/raw', (app) => app.use('/api/raw', noContent)],
+    ["app.use('*')", 'ALL /*', (app) => app.use('*', noContent)],
+    ['app.mount', 'ALL /raw/*', (app) => app.mount('/raw', () => new Response())],
+    ['app.doc', 'GET /doc', (app) => app.doc('/doc', DOC_CONFIG)],
+    [
+      '宣言済みのパスに重ねた app.get',
+      'GET /api/items/:id',
+      (app) => app.get('/api/items/:id', noContent),
+    ],
+    [
+      'hide: true のルート',
+      'GET /api/items/:id',
+      (app) => app.openapi({ ...itemRoute, hide: true }, noContent),
+    ],
+    [
+      'basePath の先で宣言したルート',
+      'GET /v1/api/items/:id',
+      (app) => app.basePath('/v1').openapi(itemRoute, noContent),
+    ],
+    [
+      '子のアプリをつなぐ app.route',
+      'ALL /sub/*, GET /sub/api/items/:id',
+      (app) => app.route('/sub', newDeclaredApp()),
+    ],
+  ])('%s で足した登録があれば、場所と直し方を示して失敗する', (_name, undeclared, register) => {
+    const app = newDeclaredApp();
+    register(app);
+
+    const message = `Error: OpenAPI に宣言していない登録があります: ${undeclared}。app.get・app.use・app.doc などで足した登録を消し、createRoute と app.openapi、または keelRoute で宣言してください`;
+    expect(checkApp(app)).toEqual([message, message]);
+  });
+
+  it('宣言より先に重ねた app.get も検出する（requireRole より先に応答してしまうため）', async () => {
+    const app = newTestApp();
+    app.get('/api/items/:id', noContent);
+    app.openapi(itemRoute, noContent);
+
+    expect((await app.request('/api/items/1')).status).toBe(204);
+    expect((await newDeclaredApp().request('/api/items/1')).status).toBe(401);
+    expect(checkApp(app)[0]).toContain('GET /api/items/:id');
+  });
+
+  it('createKeelApp を通さないアプリは、宣言の記録がないので失敗する', () => {
+    const app = new OpenAPIHono<KeelHttpEnv<Role>>();
+    app.openapi(itemRoute, noContent);
+
+    expect(checkApp(app)[0]).toContain('GET /api/items/:id');
   });
 });
 

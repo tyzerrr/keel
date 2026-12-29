@@ -3,6 +3,7 @@ import { inspect } from 'node:util';
 import { createRoute, OpenAPIHono, type RouteConfig } from '@hono/zod-openapi';
 import type { Context, Env, Input, Next } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import type { RouterRoute } from 'hono/types';
 import { validator } from 'hono/validator';
 import { err, ok, Result, ResultAsync } from 'neverthrow';
 import { ZodType, z } from 'zod';
@@ -622,6 +623,25 @@ const collectForeignBodyValidators = <TRole extends string>(
   });
 };
 
+const frameworkRoutes = new WeakSet<RouterRoute>();
+
+const declaredRoutes = new WeakMap<OpenAPIHono['openAPIRegistry'], WeakSet<RouterRoute>>();
+
+const recordDeclaredRoutes = <TEnv extends Env, T>(
+  { routes, openAPIRegistry }: OpenAPIHono<TEnv>,
+  register: () => T,
+): T => {
+  const routeCount = routes.length;
+  const definitionCount = openAPIRegistry.definitions.length;
+  const registered = register();
+  if (openAPIRegistry.definitions.length > definitionCount) {
+    const declared = declaredRoutes.get(openAPIRegistry) ?? new WeakSet();
+    routes.slice(routeCount).forEach((route) => declared.add(route));
+    declaredRoutes.set(openAPIRegistry, declared);
+  }
+  return registered;
+};
+
 const attachCrossRealmZodBodyValidation = <TRole extends string>(
   app: KeelApp<TRole>,
 ): KeelApp<TRole> => {
@@ -630,7 +650,9 @@ const attachCrossRealmZodBodyValidation = <TRole extends string>(
   const wrappedOpenapi = (route: unknown, handler: unknown, hook?: unknown): unknown => {
     const foreignValidators = collectForeignBodyValidators<TRole>(route, hook);
     if (foreignValidators.length === 0) {
-      return Reflect.apply(baseOpenapi, app, [route, handler, hook]);
+      return recordDeclaredRoutes(app, () =>
+        Reflect.apply(baseOpenapi, app, [route, handler, hook]),
+      );
     }
     const wrappedHandler = async (
       c: Context<KeelHttpEnv<TRole>>,
@@ -656,7 +678,7 @@ const attachCrossRealmZodBodyValidation = <TRole extends string>(
       await runAt(0);
       return c.finalized ? c.res : undefined;
     };
-    Reflect.apply(baseOpenapi, app, [route, wrappedHandler, hook]);
+    recordDeclaredRoutes(app, () => Reflect.apply(baseOpenapi, app, [route, wrappedHandler, hook]));
     return app;
   };
   Object.defineProperty(app, 'openapi', {
@@ -762,7 +784,9 @@ export const createKeelApp = <TRole extends string = string>(
 
   app.use('*', options.authMiddleware ?? unauthenticatedMiddleware);
 
-  options.routes?.forEach((route) => mountKeelRoute(app, route));
+  app.routes.forEach((route) => frameworkRoutes.add(route));
+
+  options.routes?.forEach((route) => recordDeclaredRoutes(app, () => mountKeelRoute(app, route)));
 
   return attachCrossRealmZodBodyValidation(app);
 };
@@ -872,11 +896,32 @@ export const mountKeelQaResetRoute = <
         ),
       );
 
+const newDeclaredDocument = <TEnv extends Env>(
+  app: OpenAPIHono<TEnv>,
+  config: OpenApiDocumentConfig,
+): Result<ReturnType<OpenAPIHono['getOpenAPIDocument']>, InternalError> => {
+  const declared = declaredRoutes.get(app.openAPIRegistry);
+  const undeclared = new Set(
+    app.routes
+      .filter((route) => !frameworkRoutes.has(route) && declared?.has(route) !== true)
+      .map(({ method, path }) => `${method} ${path}`),
+  );
+  return undeclared.size === 0
+    ? Result.fromThrowable(() => app.getOpenAPIDocument(config), newInternalError)()
+    : err(
+        newInternalError(
+          new Error(
+            `OpenAPI に宣言していない登録があります: ${[...undeclared].join(', ')}。app.get・app.use・app.doc などで足した登録を消し、createRoute と app.openapi、または keelRoute で宣言してください`,
+          ),
+        ),
+      );
+};
+
 export const extractOpenApiEndpoints = <TEnv extends Env>(
   app: OpenAPIHono<TEnv>,
   config: OpenApiDocumentConfig,
 ): Result<OpenApiEndpoints, InternalError> =>
-  Result.fromThrowable(() => app.getOpenAPIDocument(config), newInternalError)().andThen((doc) =>
+  newDeclaredDocument(app, config).andThen((doc) =>
     validateZodSchema(
       OpenApiEndpointsSchema,
       Object.entries(doc.paths ?? {})
@@ -1054,7 +1099,7 @@ export const renderOpenApiDocument = <TEnv extends Env>(
   app: OpenAPIHono<TEnv>,
   config: OpenApiDocumentConfig,
 ): Result<OpenApiDocumentJson, InternalError> =>
-  Result.fromThrowable(() => app.getOpenAPIDocument(config), newInternalError)()
+  newDeclaredDocument(app, config)
     .andThen(normalizeOpenApiDocument)
     .andThen((normalized) =>
       validateZodSchema(
