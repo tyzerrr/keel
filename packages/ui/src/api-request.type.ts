@@ -98,3 +98,5 @@ export const API_MUTATION_REQUEST: unique symbol = Symbol('@keel/ui/api-mutation
 export type ApiMutationRequest<TData> = {
   readonly [API_MUTATION_REQUEST]: ApiRequestContent<TData>;
 };
+
+export type ApiMutationContent = string;
