@@ -234,6 +234,117 @@ describe('Modal', () => {
     expect(latestClose).toHaveBeenCalledTimes(1);
   });
 
+  it('開いている Modal の子として別の Modal を重ねたとき Escape は最前面の onClose だけを呼ぶ', async () => {
+    const user = userEvent.setup();
+    const rearClose = vi.fn();
+    const frontClose = vi.fn();
+    const { rerender } = render(
+      <Modal testId="invoice.detail-modal" open title="請求書詳細" onClose={rearClose}>
+        <Button testId="invoice.detail-modal.delete-btn">削除</Button>
+        <Modal testId="invoice.delete-modal" open={false} title="削除確認" onClose={frontClose}>
+          <p>削除しますか？</p>
+        </Modal>
+      </Modal>,
+    );
+
+    rerender(
+      <Modal testId="invoice.detail-modal" open title="請求書詳細" onClose={rearClose}>
+        <Button testId="invoice.detail-modal.delete-btn">削除</Button>
+        <Modal testId="invoice.delete-modal" open title="削除確認" onClose={frontClose}>
+          <p>削除しますか？</p>
+        </Modal>
+      </Modal>,
+    );
+
+    await user.keyboard('{Escape}');
+    expect(frontClose).toHaveBeenCalledTimes(1);
+    expect(rearClose).not.toHaveBeenCalled();
+
+    rerender(
+      <Modal testId="invoice.detail-modal" open title="請求書詳細" onClose={rearClose}>
+        <Button testId="invoice.detail-modal.delete-btn">削除</Button>
+        <Modal testId="invoice.delete-modal" open={false} title="削除確認" onClose={frontClose}>
+          <p>削除しますか？</p>
+        </Modal>
+      </Modal>,
+    );
+
+    await user.keyboard('{Escape}');
+    expect(rearClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('開いている Modal の兄弟として別の Modal を重ねたとき Escape は最前面の onClose だけを呼ぶ', async () => {
+    const user = userEvent.setup();
+    const rearClose = vi.fn();
+    const frontClose = vi.fn();
+    const { rerender } = render(
+      <>
+        <Modal testId="invoice.detail-modal" open title="請求書詳細" onClose={rearClose}>
+          <Button testId="invoice.detail-modal.delete-btn">削除</Button>
+        </Modal>
+        <Modal testId="invoice.delete-modal" open={false} title="削除確認" onClose={frontClose}>
+          <p>削除しますか？</p>
+        </Modal>
+      </>,
+    );
+
+    rerender(
+      <>
+        <Modal testId="invoice.detail-modal" open title="請求書詳細" onClose={rearClose}>
+          <Button testId="invoice.detail-modal.delete-btn">削除</Button>
+        </Modal>
+        <Modal testId="invoice.delete-modal" open title="削除確認" onClose={frontClose}>
+          <p>削除しますか？</p>
+        </Modal>
+      </>,
+    );
+
+    await user.keyboard('{Escape}');
+    expect(frontClose).toHaveBeenCalledTimes(1);
+    expect(rearClose).not.toHaveBeenCalled();
+  });
+
+  it('開いている Modal の兄弟として別の Modal を重ねたとき Tab は最前面の全ボタンを順に巡回する', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <>
+        <Modal testId="invoice.detail-modal" open title="請求書詳細" onClose={vi.fn()}>
+          <Button testId="invoice.detail-modal.delete-btn">削除</Button>
+        </Modal>
+        <Modal testId="invoice.delete-modal" open={false} title="削除確認" onClose={vi.fn()}>
+          <Button testId="invoice.delete-modal.cancel-btn">キャンセル</Button>
+          <Button testId="invoice.delete-modal.confirm-btn">削除する</Button>
+        </Modal>
+      </>,
+    );
+
+    rerender(
+      <>
+        <Modal testId="invoice.detail-modal" open title="請求書詳細" onClose={vi.fn()}>
+          <Button testId="invoice.detail-modal.delete-btn">削除</Button>
+        </Modal>
+        <Modal testId="invoice.delete-modal" open title="削除確認" onClose={vi.fn()}>
+          <Button testId="invoice.delete-modal.cancel-btn">キャンセル</Button>
+          <Button testId="invoice.delete-modal.confirm-btn">削除する</Button>
+        </Modal>
+      </>,
+    );
+
+    const closeButton = screen.getByTestId('invoice.delete-modal.close-btn');
+    const cancelButton = screen.getByTestId('invoice.delete-modal.cancel-btn');
+    const confirmButton = screen.getByTestId('invoice.delete-modal.confirm-btn');
+
+    expect(document.activeElement).toBe(closeButton);
+    await user.tab();
+    expect(document.activeElement).toBe(cancelButton);
+    await user.tab();
+    expect(document.activeElement).toBe(confirmButton);
+    await user.tab();
+    expect(document.activeElement).toBe(closeButton);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(confirmButton);
+  });
+
   it('title に描画されない値や data-testid を渡せない型である', () => {
     expectTypeOf<undefined>().not.toExtend<ModalProps<'invoice.delete-modal'>['title']>();
     expectTypeOf<null>().not.toExtend<ModalProps<'invoice.delete-modal'>['title']>();
