@@ -110,6 +110,7 @@ describe('@keel/runtime public API', () => {
         'hashIdempotencyPayload',
         'keelBaseColumns',
         'keelIdempotencyColumns',
+        'keelIdempotencyTable',
         'keelTable',
         'mapDatabaseError',
         'mapTransactionError',

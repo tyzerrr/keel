@@ -1,3 +1,4 @@
+import { isNull } from 'drizzle-orm';
 import {
   type ExtraConfigColumn,
   foreignKey,
@@ -6,6 +7,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import type { Result } from 'neverthrow';
@@ -109,3 +111,12 @@ export const keelTable = <TName extends string, TColumns extends KeelTableDomain
     ];
   });
 };
+
+export const keelIdempotencyTable = <TName extends string>(
+  name: TName,
+): KeelTableDefinition<TName, KeelIdempotencyColumnBuilders> =>
+  keelTable(name, keelIdempotencyColumns(), (self) => [
+    uniqueIndex(`${name}_active_unique_idx`)
+      .on(self.tenantId, self.idempotencyScope, self.idempotencyKey)
+      .where(isNull(self.deletedAt)),
+  ]);
