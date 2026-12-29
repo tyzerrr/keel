@@ -429,6 +429,30 @@ const apiRawDbDriverGroup = {
   ],
 };
 
+const reportInternalErrorProperty =
+  "Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError'])";
+const emptyReportInternalErrorMessage =
+  'reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。';
+
+const apiReportInternalErrorGroup = {
+  name: 'api-report-internal-error',
+  scope: 'non-test',
+  syntax: [
+    {
+      selector: `${reportInternalErrorProperty} > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=0]`,
+      message: emptyReportInternalErrorMessage,
+    },
+    {
+      selector: `${reportInternalErrorProperty} > ArrowFunctionExpression:matches([body.type='Identifier'][body.name='undefined'], [body.type='UnaryExpression'][body.operator='void'][body.argument.type=/^(Literal|Identifier)$/])`,
+      message: emptyReportInternalErrorMessage,
+    },
+    {
+      selector: `${reportInternalErrorProperty} > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=1] > BlockStatement.body > ReturnStatement:matches([argument=null], [argument.type='Identifier'][argument.name='undefined'], [argument.type='UnaryExpression'][argument.operator='void'][argument.argument.type=/^(Literal|Identifier)$/])`,
+      message: emptyReportInternalErrorMessage,
+    },
+  ],
+};
+
 const mutationMessage =
   'useMutation / mutationOptions / MutationObserver を直接使わず、@keel/ui の useAppMutation を使ってください。';
 
@@ -700,13 +724,19 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     }),
     newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
     newAppConfigs({ files: appFiles, groups: [] }),
-    newAppConfigs({ files: apiSourceFiles, groups: [apiGroup, apiRawDbDriverGroup] }),
+    newAppConfigs({
+      files: apiSourceFiles,
+      groups: [apiGroup, apiRawDbDriverGroup, apiReportInternalErrorGroup],
+    }),
     newAppConfigs({
       files: apiDbClientFiles,
-      groups: [apiGroup, apiDbClientDynamicImportGroup],
+      groups: [apiGroup, apiReportInternalErrorGroup, apiDbClientDynamicImportGroup],
       exemptGroupNames: ['no-dynamic-import'],
     }),
-    newAppConfigs({ files: apiRawDbDriverExemptFiles, groups: [apiGroup] }),
+    newAppConfigs({
+      files: apiRawDbDriverExemptFiles,
+      groups: [apiGroup, apiReportInternalErrorGroup],
+    }),
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
     newAppConfigs({
       files: webSourceFiles,
