@@ -107,6 +107,25 @@ const failUnexpected = () => {
   process.exit(1);
 };
 
+const parseJsonFields = (fields) => {
+  const keys = fields.split(',');
+  if (keys.some((key) => key.length === 0)) {
+    failUnexpected();
+  }
+  return keys;
+};
+
+const pickJsonFields = (record, keys) => {
+  const selected = {};
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) {
+      failUnexpected();
+    }
+    selected[key] = record[key];
+  }
+  return selected;
+};
+
 if (args[0] === 'pr' && args[1] === 'list') {
   const repo = readFlagValue('--repo');
   const state = readFlagValue('--state');
@@ -115,7 +134,9 @@ if (args[0] === 'pr' && args[1] === 'list') {
   if (repo !== fixture.repo || state !== 'open' || limit !== '200' || !fields) {
     failUnexpected();
   }
-  process.stdout.write(JSON.stringify(fixture.prs) + '\\n');
+  const keys = parseJsonFields(fields);
+  const projected = fixture.prs.map((pr) => pickJsonFields(pr, keys));
+  process.stdout.write(JSON.stringify(projected) + '\\n');
   process.exit(0);
 }
 
@@ -126,11 +147,12 @@ if (args[0] === 'pr' && args[1] === 'view') {
   if (!Number.isInteger(number) || repo !== fixture.repo || !fields) {
     failUnexpected();
   }
+  const keys = parseJsonFields(fields);
   const pr = fixture.prs.find((item) => item.number === number);
   if (!pr) {
     failUnexpected();
   }
-  process.stdout.write(JSON.stringify({ state: 'OPEN', ...pr }) + '\\n');
+  process.stdout.write(JSON.stringify(pickJsonFields({ state: 'OPEN', ...pr }, keys)) + '\\n');
   process.exit(0);
 }
 
@@ -600,94 +622,94 @@ describe('keel-review-loop embedded python scripts', () => {
     SUBPROCESS_TIMEOUT_MS,
   );
 
-  it(
-    'fails audit with exit code 1 when a target PR violates label, review marker SHA, or mergeable checks',
-    () => {
+  it.each<{
+    readonly name: string;
+    readonly pr: Readonly<Partial<Pick<FakePr, 'labels' | 'mergeable'>>>;
+    readonly comments: readonly FakeComment[];
+    readonly problem: string;
+    readonly extraAuditOutputs: readonly string[];
+  }>([
+    {
+      name: 'extra risk label',
+      pr: { labels: [{ name: 'mergable' }, { name: 'risk/low' }] },
+      comments: [newApprovedComment(SHA_A)],
+      problem: "labels=['mergable', 'risk/low']",
+      extraAuditOutputs: ['risk/* ラベルが残っている'],
+    },
+    {
+      name: 'conflicting',
+      pr: { mergeable: 'CONFLICTING' },
+      comments: [newApprovedComment(SHA_A)],
+      problem: 'mergeable=CONFLICTING',
+      extraAuditOutputs: [],
+    },
+    {
+      name: 'stale marker',
+      pr: {},
+      comments: [newApprovedComment(SHA_OTHER)],
+      problem: `最新マーカー sha=${SHA_OTHER} が headRefOid=${SHA_A} と一致しない`,
+      extraAuditOutputs: [],
+    },
+    {
+      name: 'missing marker',
+      pr: {},
+      comments: [],
+      problem: 'keel-review マーカー付きコメントがない',
+      extraAuditOutputs: [],
+    },
+    {
+      name: 'approval superseded by rejection of the same head',
+      pr: {},
+      comments: [
+        newApprovedComment(SHA_A),
+        {
+          body: `<!-- keel-review sha=${SHA_A} -->\n## keel Review — ⛔ 要修正\n`,
+          createdAt: '2026-12-29T01:00:00Z',
+        },
+      ],
+      problem: '最新 keel-review の判定が ✅ マージ可 ではない',
+      extraAuditOutputs: [],
+    },
+  ])(
+    'rejects an unmergeable target PR in both scripts: $name',
+    ({ pr, comments, problem, extraAuditOutputs }) => {
       const harness = newScriptHarness(pythonBlocks);
+      const fixture: FakeGhFixture = {
+        repo: TEST_REPO,
+        prs: [
+          newPassingPr({
+            number: 101,
+            headRefName: 'improve/a',
+            baseRefName: 'main',
+            headRefOid: SHA_A,
+            ...pr,
+          }),
+        ],
+        commentsByPr: { '101': comments },
+      };
+      const cliArgs = ['--repo', TEST_REPO, '--head-prefix', 'improve/'];
 
-      const badLabelResult = runEmbeddedScript({
-        harness,
-        script: 'audit',
-        cliArgs: ['--repo', TEST_REPO, '--head-prefix', 'improve/'],
-        fixture: {
-          repo: TEST_REPO,
-          prs: [
-            newPassingPr({
-              number: 101,
-              headRefName: 'improve/a',
-              baseRefName: 'main',
-              headRefOid: SHA_A,
-              labels: [{ name: 'mergable' }, { name: 'risk/low' }],
-            }),
-          ],
-          commentsByPr: {
-            '101': [newApprovedComment(SHA_A)],
-          },
-        },
-      });
-      expect(badLabelResult.status).toBe(1);
-      expect(badLabelResult.stdout).toContain("labels=['mergable', 'risk/low']");
-      expect(badLabelResult.stdout).toContain('risk/* ラベルが残っている');
-      expect(badLabelResult.stdout).toContain('監査結果: NG');
-      expect(badLabelResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual([
+      const auditResult = runEmbeddedScript({ harness, script: 'audit', cliArgs, fixture });
+      expect(auditResult.status).toBe(1);
+      expect(auditResult.stderr).toBe('');
+      expect(auditResult.stdout).toContain(problem);
+      for (const extra of extraAuditOutputs) {
+        expect(auditResult.stdout).toContain(extra);
+      }
+      expect(auditResult.stdout).toContain('監査結果: NG');
+      expect(auditResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual([
         'pr list',
         'api --paginate',
       ]);
 
-      const staleShaResult = runEmbeddedScript({
-        harness,
-        script: 'audit',
-        cliArgs: ['--repo', TEST_REPO, '--head-prefix', 'improve/'],
-        fixture: {
-          repo: TEST_REPO,
-          prs: [
-            newPassingPr({
-              number: 101,
-              headRefName: 'improve/a',
-              baseRefName: 'main',
-              headRefOid: SHA_A,
-            }),
-          ],
-          commentsByPr: {
-            '101': [newApprovedComment(SHA_OTHER)],
-          },
-        },
-      });
-      expect(staleShaResult.status).toBe(1);
-      expect(staleShaResult.stdout).toContain(
-        `最新マーカー sha=${SHA_OTHER} が headRefOid=${SHA_A} と一致しない`,
-      );
-      expect(staleShaResult.stdout).toContain('監査結果: NG');
-      expect(staleShaResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual([
+      const mergeResult = runEmbeddedScript({ harness, script: 'merge', cliArgs, fixture });
+      expect(mergeResult.status).toBe(1);
+      expect(mergeResult.stderr).toBe('');
+      expect(mergeResult.stdout).toContain(problem);
+      expect(mergeResult.stdout).toContain('マージを開始しない');
+      expect(mergeResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual([
         'pr list',
-        'api --paginate',
-      ]);
-
-      const conflictingResult = runEmbeddedScript({
-        harness,
-        script: 'audit',
-        cliArgs: ['--repo', TEST_REPO, '--head-prefix', 'improve/'],
-        fixture: {
-          repo: TEST_REPO,
-          prs: [
-            newPassingPr({
-              number: 101,
-              headRefName: 'improve/a',
-              baseRefName: 'main',
-              headRefOid: SHA_A,
-              mergeable: 'CONFLICTING',
-            }),
-          ],
-          commentsByPr: {
-            '101': [newApprovedComment(SHA_A)],
-          },
-        },
-      });
-      expect(conflictingResult.status).toBe(1);
-      expect(conflictingResult.stdout).toContain('mergeable=CONFLICTING');
-      expect(conflictingResult.stdout).toContain('監査結果: NG');
-      expect(conflictingResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual([
-        'pr list',
+        'pr view',
         'api --paginate',
       ]);
     },
