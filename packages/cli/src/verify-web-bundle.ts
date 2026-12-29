@@ -28,6 +28,8 @@ import {
   PackageJsonPeerDependenciesSchema,
   type PackageName,
   PackageNameSchema,
+  type PackageType,
+  PackageTypeSchema,
   type SkippedApplicability,
   SkipReasonSchema,
   type VerifyCheckResult,
@@ -42,6 +44,8 @@ import {
 const WEB_BUNDLE_CHECK = 'web-bundle';
 const WEB_DIR = 'apps/web';
 const WEB_PACKAGE_JSON = `${WEB_DIR}/package.json`;
+const WEB_VITE_CONFIG_TS = `${WEB_DIR}/vite.config.ts`;
+const VITE_CONFIG_PREFIX = 'vite.config.';
 const UI_PACKAGE = '@keel/ui';
 const KEEL_VITE_MODULE = '@keel/config/vite';
 const KEEL_VITE_EXPORT = 'keelVite';
@@ -52,6 +56,15 @@ const NODE_MODULES = 'node_modules';
 const CHECK_FAILURE_EXIT_CODE = 1;
 const SETUP_FAILURE_EXIT_CODE = 2;
 const VITE_CONFIG_CANDIDATES: readonly ViteConfigFileName[] = ViteConfigFileNameSchema.options;
+
+const formatViteConfigCandidates = (candidates: readonly ViteConfigFileName[]): string =>
+  candidates.every((fileName) => fileName.startsWith(VITE_CONFIG_PREFIX))
+    ? `${WEB_DIR}/${VITE_CONFIG_PREFIX}{${candidates
+        .map((fileName) => fileName.slice(VITE_CONFIG_PREFIX.length))
+        .join(',')}}`
+    : candidates.map((fileName) => `${WEB_DIR}/${fileName}`).join(', ');
+
+const VITE_CONFIG_CANDIDATES_LABEL = formatViteConfigCandidates(VITE_CONFIG_CANDIDATES);
 
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
@@ -100,6 +113,32 @@ const newInvalidInspection = (
   kind: 'invalid',
   message: DiagnosticMessageSchema.parse(
     `${WEB_DIR}/${fileName}: ${detail} ${newFixInstruction(`${WEB_DIR}/${fileName}`)}`,
+  ),
+});
+
+const MODULE_PACKAGE_TYPE = PackageTypeSchema.parse('module');
+
+const isLoadedAsCommonJs = (
+  fileName: ViteConfigFileName,
+  packageType: PackageType | undefined,
+): boolean => {
+  switch (fileName) {
+    case 'vite.config.cts':
+    case 'vite.config.cjs':
+      return true;
+    case 'vite.config.mts':
+    case 'vite.config.mjs':
+      return false;
+    case 'vite.config.ts':
+    case 'vite.config.js':
+      return packageType !== MODULE_PACKAGE_TYPE;
+  }
+};
+
+const newCommonJsMigrationInspection = (fileName: ViteConfigFileName): ViteConfigInspection => ({
+  kind: 'invalid',
+  message: DiagnosticMessageSchema.parse(
+    `${WEB_DIR}/${fileName}: ${KEEL_VITE_MODULE} は ESM 専用のため、CommonJS として読み込まれる Vite 設定ファイルでは使えません。${WEB_PACKAGE_JSON} に "type": "module" を設定したうえで、${newFixInstruction(WEB_VITE_CONFIG_TS)}`,
   ),
 });
 
@@ -371,7 +410,11 @@ const inspectConfigValue = (
 export const inspectViteConfigSource = (
   source: string,
   fileName: ViteConfigFileName,
+  options: { readonly packageType?: PackageType } = { packageType: MODULE_PACKAGE_TYPE },
 ): ViteConfigInspection => {
+  if (isLoadedAsCommonJs(fileName, options.packageType)) {
+    return newCommonJsMigrationInspection(fileName);
+  }
   const project = newTsProject();
   project.compilerOptions.set({ allowJs: true, noLib: true });
   const sourceFile = project.createSourceFile(fileName, source, { overwrite: true });
@@ -420,6 +463,14 @@ const newSkippedApplicability = (
     reason: parsed,
   }));
 
+const findUiDir = (cwd: DirectoryPath): Result<DirectoryPath | undefined, InvalidArgumentError> => {
+  const dir = [
+    resolve(cwd, WEB_DIR, NODE_MODULES, UI_PACKAGE),
+    resolve(cwd, NODE_MODULES, UI_PACKAGE),
+  ].find((candidate) => existsSync(join(candidate, PACKAGE_JSON)));
+  return dir === undefined ? ok(undefined) : validateZodSchema(DirectoryPathSchema, dir);
+};
+
 const evaluateWebBundleApplicability = (
   cwd: DirectoryPath,
 ): Result<WebBundleApplicability, VerifyError> => {
@@ -434,42 +485,40 @@ const evaluateWebBundleApplicability = (
   return readJsonFile(webPackageJsonPath)
     .andThen((raw) => validateZodSchema(PackageJsonDependenciesSchema, raw))
     .mapErr((error) => newInvalidArgumentError(describeError(WEB_PACKAGE_JSON, error)))
-    .andThen((deps) => {
-      if (!hasDeclaredDependency(deps, UI_PACKAGE)) {
-        return newSkippedApplicability(
-          `${WEB_PACKAGE_JSON} に ${UI_PACKAGE} 依存が定義されていないため対象外です`,
+    .andThen((deps) =>
+      findUiDir(cwd).andThen((uiDir): Result<WebBundleApplicability, VerifyError> => {
+        if (uiDir === undefined && !hasDeclaredDependency(deps, UI_PACKAGE)) {
+          return newSkippedApplicability(
+            `${WEB_PACKAGE_JSON} に ${UI_PACKAGE} 依存が定義されておらず、${NODE_MODULES}/${UI_PACKAGE} の実体も見つからないため対象外です`,
+          );
+        }
+        const existingConfigs = VITE_CONFIG_CANDIDATES.filter((fileName) =>
+          existsSync(join(webDirPath, fileName)),
         );
-      }
-      const existingConfigs = VITE_CONFIG_CANDIDATES.filter((fileName) =>
-        existsSync(join(webDirPath, fileName)),
-      );
-      if (existingConfigs.length === 0) {
-        return err(
-          newInvalidArgumentError(
-            `${WEB_DIR}/vite.config.{ts,mts,js,mjs} が見つかりません。${newFixInstruction(`${WEB_DIR}/vite.config.ts`)}`,
-          ),
-        );
-      }
-      if (existingConfigs.length > 1) {
-        return err(
-          newInvalidArgumentError(
-            `${WEB_DIR} に複数の Vite 設定ファイルが存在します (${existingConfigs.join(', ')})。1 つに統一し、${newFixInstruction(`${WEB_DIR}/vite.config.ts`)}`,
-          ),
-        );
-      }
-      const [configFileName] = existingConfigs;
-      return configFileName === undefined
-        ? err(newInvalidArgumentError(`${WEB_DIR}/vite.config.{ts,mts,js,mjs} が見つかりません`))
-        : ok({ kind: 'applicable', configFileName } satisfies WebBundleApplicability);
-    });
-};
-
-const findUiDir = (cwd: DirectoryPath): Result<DirectoryPath | undefined, InvalidArgumentError> => {
-  const dir = [
-    resolve(cwd, WEB_DIR, NODE_MODULES, UI_PACKAGE),
-    resolve(cwd, NODE_MODULES, UI_PACKAGE),
-  ].find((candidate) => existsSync(join(candidate, PACKAGE_JSON)));
-  return dir === undefined ? ok(undefined) : validateZodSchema(DirectoryPathSchema, dir);
+        if (existingConfigs.length === 0) {
+          return err(
+            newInvalidArgumentError(
+              `${VITE_CONFIG_CANDIDATES_LABEL} が見つかりません。${newFixInstruction(WEB_VITE_CONFIG_TS)}`,
+            ),
+          );
+        }
+        if (existingConfigs.length > 1) {
+          return err(
+            newInvalidArgumentError(
+              `${WEB_DIR} に複数の Vite 設定ファイルが存在します (${existingConfigs.join(', ')})。1 つに統一し、${newFixInstruction(WEB_VITE_CONFIG_TS)}`,
+            ),
+          );
+        }
+        const [configFileName] = existingConfigs;
+        return configFileName === undefined
+          ? err(newInvalidArgumentError(`${VITE_CONFIG_CANDIDATES_LABEL} が見つかりません`))
+          : ok({
+              kind: 'applicable',
+              configFileName,
+              packageType: deps.type,
+            } satisfies WebBundleApplicability);
+      }),
+    );
 };
 
 const findInstalledPackageJson = (
@@ -594,7 +643,9 @@ export const runWebBundleCheck = (
       const configPath = join(cwd, WEB_DIR, applicability.configFileName);
       return readTextFile(configPath).match(
         (source) => {
-          const inspection = inspectViteConfigSource(source, applicability.configFileName);
+          const inspection = inspectViteConfigSource(source, applicability.configFileName, {
+            packageType: applicability.packageType,
+          });
           return inspection.kind === 'valid'
             ? liftCheck(newPassedCheck())
             : liftCheck(

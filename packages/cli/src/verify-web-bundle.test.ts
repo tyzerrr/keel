@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DirectoryPathSchema } from './runner.type.ts';
+import { ViteConfigFileNameSchema } from './verify.type.ts';
 import { inspectViteConfigSource, runWebBundleCheck } from './verify-web-bundle.ts';
 
 const tempDirs: string[] = [];
@@ -614,6 +615,9 @@ describe('runWebBundleCheck', () => {
       exitCode: 0,
       reason: expect.stringContaining('@keel/ui'),
     });
+    if (check.status === 'skipped') {
+      expect(check.reason).toContain('node_modules/@keel/ui');
+    }
   });
 
   it.each(['dependencies', 'devDependencies', 'peerDependencies'])(
@@ -630,6 +634,7 @@ describe('runWebBundleCheck', () => {
         ok: false,
         exitCode: 2,
       });
+      expect(check.stderr).toContain('apps/web/vite.config.{ts,mts,cts,js,mjs,cjs}');
       expect(check.stderr).toContain('@keel/config/vite');
       expect(check.stderr).toContain('keelVite()');
     },
@@ -676,6 +681,56 @@ describe('runWebBundleCheck', () => {
 
   it.each(['vite.config.ts', 'vite.config.mts', 'vite.config.js', 'vite.config.mjs'])(
     '%s に keelVite() が直接入っている場合は成功する',
+    async (fileName) => {
+      const cwd = DirectoryPathSchema.parse(createTempProject());
+      writeWebProject(
+        cwd,
+        { name: 'web', type: 'module', dependencies: { '@keel/ui': '^0.1.0' } },
+        { [fileName]: VALID_VITE_CONFIG },
+      );
+
+      const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+      expect(check).toMatchObject({
+        name: 'web-bundle',
+        status: 'passed',
+        ok: true,
+        exitCode: 0,
+      });
+    },
+  );
+
+  it.each(['vite.config.ts', 'vite.config.js'])(
+    'apps/web/package.json に "type": "module" がない場合、%s に keelVite() が直接入っていても CommonJS 扱いのため失敗し "type": "module" の設定を案内する',
+    async (fileName) => {
+      const cwd = DirectoryPathSchema.parse(createTempProject());
+      writeWebProject(
+        cwd,
+        { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
+        { [fileName]: VALID_VITE_CONFIG },
+      );
+
+      const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+      expect(check).toMatchObject({
+        name: 'web-bundle',
+        status: 'failed',
+        ok: false,
+        exitCode: 1,
+      });
+      expect(check.stderr).toContain(`apps/web/${fileName}`);
+      expect(check.stderr).toContain('ESM 専用');
+      expect(check.stderr).toContain('CommonJS');
+      expect(check.stderr).toContain('apps/web/package.json');
+      expect(check.stderr).toContain('"type": "module"');
+      expect(check.stderr).toContain('apps/web/vite.config.ts');
+      expect(check.stderr).toContain('@keel/config/vite');
+      expect(check.stderr).toContain('keelVite()');
+    },
+  );
+
+  it.each(['vite.config.mts', 'vite.config.mjs'])(
+    'apps/web/package.json に "type": "module" がなくても %s に keelVite() が直接入っている場合は成功する',
     async (fileName) => {
       const cwd = DirectoryPathSchema.parse(createTempProject());
       writeWebProject(
@@ -737,7 +792,7 @@ describe('runWebBundleCheck', () => {
 
     writeWebProject(
       cwd,
-      { name: 'web', dependencies: { '@keel/ui': 'link:../packages/ui' } },
+      { name: 'web', type: 'module', dependencies: { '@keel/ui': 'link:../packages/ui' } },
       {
         'vite.config.ts': `
 import react from '@vitejs/plugin-react';
@@ -785,7 +840,7 @@ export default defineConfig({ plugins: [react()] });
     symlinkSync(externalKeelUiDir, join(cwd, 'apps', 'web', 'node_modules', '@keel', 'ui'), 'dir');
     writeWebProject(
       cwd,
-      { name: 'web', dependencies: { '@keel/ui': 'link:../packages/ui' } },
+      { name: 'web', type: 'module', dependencies: { '@keel/ui': 'link:../packages/ui' } },
       { 'vite.config.ts': VALID_VITE_CONFIG },
     );
 
@@ -797,5 +852,235 @@ export default defineConfig({ plugins: [react()] });
       ok: true,
       exitCode: 0,
     });
+  });
+
+  it('apps/web/package.json に @keel/ui 宣言がなくてもルート node_modules/@keel/ui に実体があり keelVite() が無い場合は失敗する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeJson(join(cwd, 'node_modules', '@keel', 'ui', 'package.json'), {
+      name: '@keel/ui',
+      version: '0.1.0',
+    });
+    writeWebProject(
+      cwd,
+      { name: 'web', type: 'module', dependencies: { react: '^19.2.0' } },
+      {
+        'vite.config.ts': `
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+export default defineConfig({ plugins: [react()] });
+`,
+      },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+    });
+    expect(check.stderr).toContain('@keel/config/vite');
+    expect(check.stderr).toContain('keelVite()');
+  });
+
+  it('apps/web/package.json に @keel/ui 宣言がなくてもルート node_modules/@keel/ui に実体があり keelVite() がある場合は成功する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeJson(join(cwd, 'node_modules', '@keel', 'ui', 'package.json'), {
+      name: '@keel/ui',
+      version: '0.1.0',
+    });
+    writeWebProject(
+      cwd,
+      { name: 'web', type: 'module', dependencies: { react: '^19.2.0' } },
+      { 'vite.config.ts': VALID_VITE_CONFIG },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'passed',
+      ok: true,
+      exitCode: 0,
+    });
+  });
+
+  it('apps/web/package.json に @keel/ui 宣言がなくても apps/web/node_modules/@keel/ui に実体があり keelVite() が無い場合は失敗する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeJson(join(cwd, 'apps', 'web', 'node_modules', '@keel', 'ui', 'package.json'), {
+      name: '@keel/ui',
+      version: '0.1.0',
+    });
+    writeWebProject(
+      cwd,
+      { name: 'web', type: 'module', dependencies: { react: '^19.2.0' } },
+      {
+        'vite.config.ts': `
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+export default defineConfig({ plugins: [react()] });
+`,
+      },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+    });
+    expect(check.stderr).toContain('@keel/config/vite');
+    expect(check.stderr).toContain('keelVite()');
+  });
+
+  it('vite.config.cjs と keelVite() 入りの vite.config.mts が併存する場合は両方のファイル名を示して失敗する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeWebProject(
+      cwd,
+      { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
+      {
+        'vite.config.cjs': 'module.exports = { plugins: [] };\n',
+        'vite.config.mts': VALID_VITE_CONFIG,
+      },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'failed',
+      ok: false,
+      exitCode: 2,
+    });
+    expect(check.stderr).toContain('vite.config.cjs');
+    expect(check.stderr).toContain('vite.config.mts');
+  });
+
+  it('vite.config.cjs だけで module.exports 形式の場合は vite.config.ts への移行と keelVite() の組み込みを示して失敗する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeWebProject(
+      cwd,
+      { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
+      {
+        'vite.config.cjs': 'module.exports = { plugins: [] };\n',
+      },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+    });
+    expect(check.stderr).not.toContain('見つかりません');
+    expect(check.stderr).toContain('apps/web/vite.config.cjs');
+    expect(check.stderr).toContain('CommonJS');
+    expect(check.stderr).toContain('apps/web/package.json');
+    expect(check.stderr).toContain('"type": "module"');
+    expect(check.stderr).toContain('apps/web/vite.config.ts');
+    expect(check.stderr).toContain('@keel/config/vite');
+    expect(check.stderr).toContain('keelVite()');
+  });
+
+  it('vite.config.cts だけで export default に keelVite() を直接組み込んでいても ESM 専用のため vite.config.ts への移行を示して失敗する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeWebProject(
+      cwd,
+      { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
+      {
+        'vite.config.cts': VALID_VITE_CONFIG,
+      },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+    });
+    expect(check.stderr).toContain('apps/web/vite.config.cts');
+    expect(check.stderr).toContain('ESM 専用');
+    expect(check.stderr).toContain('CommonJS');
+    expect(check.stderr).toContain('apps/web/package.json');
+    expect(check.stderr).toContain('"type": "module"');
+    expect(check.stderr).toContain('apps/web/vite.config.ts');
+    expect(check.stderr).toContain('@keel/config/vite');
+    expect(check.stderr).toContain('keelVite()');
+    expect(check.stderr).not.toContain('apps/web/vite.config.cts の plugins 配列');
+  });
+
+  it('vite.config.cjs だけで export default に keelVite() を直接組み込んでいても ESM 専用のため vite.config.ts への移行を示して失敗する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeWebProject(
+      cwd,
+      { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
+      {
+        'vite.config.cjs': VALID_VITE_CONFIG,
+      },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+    });
+    expect(check.stderr).toContain('apps/web/vite.config.cjs');
+    expect(check.stderr).toContain('ESM 専用');
+    expect(check.stderr).toContain('CommonJS');
+    expect(check.stderr).toContain('apps/web/package.json');
+    expect(check.stderr).toContain('"type": "module"');
+    expect(check.stderr).toContain('apps/web/vite.config.ts');
+    expect(check.stderr).toContain('@keel/config/vite');
+    expect(check.stderr).toContain('keelVite()');
+    expect(check.stderr).not.toContain('apps/web/vite.config.cjs の plugins 配列');
+  });
+
+  it('vite.config.cts に export default があっても keelVite() がない場合は vite.config.cts への追記ではなく vite.config.ts への移行を示して失敗する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeWebProject(
+      cwd,
+      { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
+      {
+        'vite.config.cts': `
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+export default defineConfig({ plugins: [react()] });
+`,
+      },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+    });
+    expect(check.stderr).toContain('apps/web/vite.config.cts');
+    expect(check.stderr).toContain('ESM 専用');
+    expect(check.stderr).toContain('apps/web/vite.config.ts');
+    expect(check.stderr).not.toContain('apps/web/vite.config.cts の plugins 配列');
+  });
+
+  it('ViteConfigFileNameSchema は Vite の DEFAULT_CONFIG_FILES と一致する 6 候補を定義している', () => {
+    expect(ViteConfigFileNameSchema.options.toSorted()).toEqual([
+      'vite.config.cjs',
+      'vite.config.cts',
+      'vite.config.js',
+      'vite.config.mjs',
+      'vite.config.mts',
+      'vite.config.ts',
+    ]);
   });
 });

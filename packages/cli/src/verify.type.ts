@@ -78,8 +78,10 @@ export type DiagnosticMessage = z.infer<typeof DiagnosticMessageSchema>;
 export const ViteConfigFileNameSchema = z.enum([
   'vite.config.ts',
   'vite.config.mts',
+  'vite.config.cts',
   'vite.config.js',
   'vite.config.mjs',
+  'vite.config.cjs',
 ]);
 
 export type ViteConfigFileName = z.infer<typeof ViteConfigFileNameSchema>;
@@ -87,8 +89,16 @@ export type ViteConfigFileName = z.infer<typeof ViteConfigFileNameSchema>;
 export type ViteConfigInspection =
   { readonly kind: 'valid' } | { readonly kind: 'invalid'; readonly message: DiagnosticMessage };
 
+export const PackageTypeSchema = z.string().brand<'PackageType'>();
+
+export type PackageType = z.infer<typeof PackageTypeSchema>;
+
 export type WebBundleApplicability =
-  | { readonly kind: 'applicable'; readonly configFileName: ViteConfigFileName }
+  | {
+      readonly kind: 'applicable';
+      readonly configFileName: ViteConfigFileName;
+      readonly packageType: PackageType | undefined;
+    }
   | SkippedApplicability;
 
 export const PackageJsonScriptsSchema = z
@@ -164,6 +174,7 @@ export type PackageJsonPeerDependencies = z.infer<typeof PackageJsonPeerDependen
 
 export const PackageJsonDependenciesSchema = z
   .object({
+    type: PackageTypeSchema.optional(),
     dependencies: z.record(PackageNameSchema, z.string()).readonly().optional(),
     devDependencies: z.record(PackageNameSchema, z.string()).readonly().optional(),
     peerDependencies: z.record(PackageNameSchema, z.string()).readonly().optional(),
