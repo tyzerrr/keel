@@ -138,6 +138,12 @@ const e2eSpecDateMessage =
   "E2E の期待値を Date で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。";
 const e2eSpecTemporalMessage =
   "E2E の期待値を Temporal で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。";
+const e2eSpecConditionalMessage =
+  'E2E の spec では、ヘルパー関数を含めて条件分岐と既定値（??・||）を使わないでください。前提は expect で確かめ、分岐が必要ならテストを分けてください。';
+const e2eSpecDestructuringDefaultMessage =
+  'E2E の spec では、分割代入の既定値（{ a = 0 } / [a = 0]）で値の欠落を埋めないでください。値はそのまま取り出し、前提は expect で確かめてください。';
+const e2eSpecAwaitAndMessage =
+  'E2E の spec では、&& で操作や検証の実行を分岐させないでください。前提は expect で確かめ、分岐が必要ならテストを分けてください。';
 
 const e2eSpecGlobals = [
   { name: 'Date', message: e2eSpecDateMessage },
@@ -169,6 +175,20 @@ const e2eSpecSyntax = [
     selector:
       "VariableDeclarator[init.property.name=/^(globalThis|window|self|global)$/] > ObjectPattern > Property:matches([key.name='Temporal'], [key.value='Temporal'])",
     message: e2eSpecTemporalMessage,
+  },
+  {
+    selector:
+      'ConditionalExpression, IfStatement, SwitchStatement, LogicalExpression[operator=/^(\\|\\||\\?\\?)$/], AssignmentExpression[operator=/^(\\|\\|=|\\?\\?=)$/]',
+    message: e2eSpecConditionalMessage,
+  },
+  {
+    selector:
+      'ObjectPattern > Property > AssignmentPattern.value, ArrayPattern > AssignmentPattern',
+    message: e2eSpecDestructuringDefaultMessage,
+  },
+  {
+    selector: "LogicalExpression[operator='&&'][right.type='AwaitExpression']",
+    message: e2eSpecAwaitAndMessage,
   },
 ];
 
