@@ -122,6 +122,27 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
+      "no-restricted-globals [2] {"name":"Date","message":"E2E の期待値を Date で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-globals [2] {"name":"Temporal","message":"E2E の期待値を Temporal で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-properties [2] {"object":"global","property":"Date","message":"E2E の期待値を Date で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-properties [2] {"object":"global","property":"Temporal","message":"E2E の期待値を Temporal で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-properties [2] {"object":"globalThis","property":"Date","message":"E2E の期待値を Date で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-properties [2] {"object":"globalThis","property":"Temporal","message":"E2E の期待値を Temporal で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-properties [2] {"object":"self","property":"Date","message":"E2E の期待値を Date で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-properties [2] {"object":"self","property":"Temporal","message":"E2E の期待値を Temporal で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-properties [2] {"object":"window","property":"Date","message":"E2E の期待値を Date で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-properties [2] {"object":"window","property":"Temporal","message":"E2E の期待値を Temporal で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-syntax [2] {"selector":"MemberExpression[object.property.name=/^(globalThis|window|self|global)$/]:matches([computed=false][property.name='Date'], [computed=true][property.value='Date'])","message":"E2E の期待値を Date で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-syntax [2] {"selector":"MemberExpression[object.property.name=/^(globalThis|window|self|global)$/]:matches([computed=false][property.name='Temporal'], [computed=true][property.value='Temporal'])","message":"E2E の期待値を Temporal で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-syntax [2] {"selector":"VariableDeclarator[init.property.name=/^(globalThis|window|self|global)$/] > ObjectPattern > Property:matches([key.name='Date'], [key.value='Date'])","message":"E2E の期待値を Date で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+      "no-restricted-syntax [2] {"selector":"VariableDeclarator[init.property.name=/^(globalThis|window|self|global)$/] > ObjectPattern > Property:matches([key.name='Temporal'], [key.value='Temporal'])","message":"E2E の期待値を Temporal で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。"}",
+    ],
+    "paths": [
+      "e2e/x.spec.ts",
+    ],
+  },
+  {
+    "entries": [
       "no-restricted-globals [2] {"name":"XMLHttpRequest","message":"XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
       "no-restricted-globals [2] {"name":"fetch","message":"fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
       "no-restricted-imports [2] path {"name":"@keel/ui","importNames":["newNetworkError","parseApiError","parseApiResponse"],"message":"API エラーやレスポンスを画面側で組み立てず、shared/api-client.ts が返す Result を使ってください。"}",
