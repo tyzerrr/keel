@@ -40,12 +40,16 @@ export const isApiProductionFile = (filename: string): boolean =>
   !isTypeFile(filename) &&
   !isDeclarationFile(filename);
 
-export const extractRelativeSegment = (filePath: string, marker: string): string | null => {
+export const extractRelativeSegment = (filePath: string, marker: `${string}/`): string | null => {
   const normalized = normalizeFilename(filePath);
-  const bounded = `/${marker}`;
+  const directory = marker.replace(/^\/+/, '');
+  if (directory === '') {
+    return null;
+  }
+  const bounded = `/${directory}`;
   const idx = normalized.lastIndexOf(bounded);
   if (idx !== -1) {
     return normalized.slice(idx + bounded.length);
   }
-  return normalized.startsWith(marker) ? normalized.slice(marker.length) : null;
+  return normalized.startsWith(directory) ? normalized.slice(directory.length) : null;
 };

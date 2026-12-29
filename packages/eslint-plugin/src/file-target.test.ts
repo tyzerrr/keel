@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   extractRelativeSegment,
   isApiProductionFile,
@@ -120,5 +120,27 @@ describe('extractRelativeSegment', () => {
     ['/repo/apps/web/src/a.ts', null],
   ])('%s から apps/api/src/ より後ろの %s を取り出す', (filename, expected) => {
     expect(extractRelativeSegment(filename, 'apps/api/src/')).toBe(expected);
+  });
+
+  it.each([['/repo/apps/api/src/usecase/a.ts'], ['apps/api/src/usecase/a.ts']])(
+    '先頭スラッシュ付きのマーカーでも %s から相対パスを取り出す',
+    (filename) => {
+      expect(extractRelativeSegment(filename, '/apps/api/src/')).toBe('usecase/a.ts');
+    },
+  );
+
+  it.each([['/repo/a.ts'], ['a.ts']])(
+    'ルート単体のマーカーは %s に対して null を返す',
+    (filename) => {
+      expect(extractRelativeSegment(filename, '/')).toBeNull();
+    },
+  );
+
+  it('引数の入れ替え・末尾スラッシュのないマーカー・空文字のマーカーは型エラーになる', () => {
+    type Args = Parameters<typeof extractRelativeSegment>;
+    expectTypeOf<[string, 'apps/api/src/']>().toExtend<Args>();
+    expectTypeOf<['apps/api/src/', string]>().not.toExtend<Args>();
+    expectTypeOf<[string, 'apps/api/src']>().not.toExtend<Args>();
+    expectTypeOf<[string, '']>().not.toExtend<Args>();
   });
 });
