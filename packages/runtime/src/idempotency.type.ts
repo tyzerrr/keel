@@ -14,6 +14,8 @@ const INVALID_IDEMPOTENCY_SCOPE = '冪等キーのスコープは 1〜256 文字
 
 const INVALID_IDEMPOTENCY_HASH = 'リクエストハッシュは 64 桁の小文字 16 進数で指定してください';
 
+const INVALID_IDEMPOTENCY_FENCING_TOKEN = 'フェンシングトークンは 1 文字以上で指定してください';
+
 const INVALID_IDEMPOTENCY_STATUS = 'HTTP ステータスコードは 200〜299 の整数で指定してください';
 
 const INVALID_IDEMPOTENCY_BODY = 'レスポンス本文は文字列で指定してください';
@@ -44,6 +46,13 @@ export const IdempotencyRequestHashSchema = z
 
 export type IdempotencyRequestHash = z.infer<typeof IdempotencyRequestHashSchema>;
 
+export const IdempotencyFencingTokenSchema = z
+  .string({ invalid_type_error: INVALID_IDEMPOTENCY_FENCING_TOKEN })
+  .min(1, INVALID_IDEMPOTENCY_FENCING_TOKEN)
+  .brand<'IdempotencyFencingToken'>();
+
+export type IdempotencyFencingToken = z.infer<typeof IdempotencyFencingTokenSchema>;
+
 export const IdempotencyStatusCodeSchema = z
   .number({ invalid_type_error: INVALID_IDEMPOTENCY_STATUS })
   .int(INVALID_IDEMPOTENCY_STATUS)
@@ -70,13 +79,17 @@ export type IdempotencyKeyInput = {
   readonly requestHash: IdempotencyRequestHash;
 };
 
-export type IdempotencyCompleteInput = IdempotencyKeyInput & {
+export type IdempotencyLeaseInput = IdempotencyKeyInput & {
+  readonly fencingToken: IdempotencyFencingToken;
+};
+
+export type IdempotencyCompleteInput = IdempotencyLeaseInput & {
   readonly status: IdempotencyStatusCode;
   readonly body: IdempotencyResponseBody;
 };
 
 export type IdempotencyAcquireOutcome =
-  | { readonly kind: 'acquired' }
+  | { readonly kind: 'acquired'; readonly fencingToken: IdempotencyFencingToken }
   | {
       readonly kind: 'replay';
       readonly status: IdempotencyStatusCode;
@@ -85,12 +98,19 @@ export type IdempotencyAcquireOutcome =
   | { readonly kind: 'conflict' }
   | { readonly kind: 'inProgress' };
 
+export type IdempotencySettleOutcome =
+  { readonly kind: 'settled' } | { readonly kind: 'leaseLost' };
+
 export type IdempotencyStoreError = UnavailableError | InternalError;
 
 export type IdempotencyStore = {
   readonly acquire: (
     input: IdempotencyKeyInput,
   ) => ResultAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>;
-  readonly complete: (input: IdempotencyCompleteInput) => ResultAsync<void, IdempotencyStoreError>;
-  readonly release: (input: IdempotencyKeyInput) => ResultAsync<void, IdempotencyStoreError>;
+  readonly complete: (
+    input: IdempotencyCompleteInput,
+  ) => ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError>;
+  readonly release: (
+    input: IdempotencyLeaseInput,
+  ) => ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError>;
 };

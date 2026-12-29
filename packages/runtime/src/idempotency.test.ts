@@ -3,7 +3,7 @@ import { isNull } from 'drizzle-orm';
 import { pgTable, uniqueIndex } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { errAsync, okAsync, ResultAsync } from 'neverthrow';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseTenantId } from './auth-context.ts';
 import { newInvalidArgumentError } from './errors.ts';
 import {
@@ -14,11 +14,14 @@ import {
   hashIdempotencyPayload,
 } from './idempotency.ts';
 import {
+  IdempotencyFencingTokenSchema,
   IdempotencyKeySchema,
   IdempotencyResponseBodySchema,
   IdempotencyScopeSchema,
   IdempotencyStatusCodeSchema,
   type IdempotencyKeyInput,
+  type IdempotencyLeaseInput,
+  type IdempotencyStore,
 } from './idempotency.type.ts';
 import { keelBaseColumns, keelIdempotencyColumns } from './table.ts';
 
@@ -36,6 +39,7 @@ const idempotencyKeysTable = pgTable(
 );
 
 const createIdempotencyTableSql = `
+  DROP TABLE IF EXISTS idempotency_keys;
   CREATE TABLE idempotency_keys (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id text NOT NULL,
@@ -69,6 +73,25 @@ const keyInput = (overrides?: {
     path: '/api/clients',
     bodyBytes: new TextEncoder().encode(overrides?.body ?? '{"name":"Acme"}'),
   }),
+});
+
+const acquireLease = async (
+  store: IdempotencyStore,
+  input: IdempotencyKeyInput,
+): Promise<IdempotencyLeaseInput> => {
+  const outcome = (await store.acquire(input))._unsafeUnwrap();
+  expect(outcome.kind).toBe('acquired');
+  return {
+    ...input,
+    fencingToken: IdempotencyFencingTokenSchema.parse(
+      outcome.kind === 'acquired' ? outcome.fencingToken : undefined,
+    ),
+  };
+};
+
+const createdResponse = (body: string) => ({
+  status: IdempotencyStatusCodeSchema.parse(201),
+  body: IdempotencyResponseBodySchema.parse(body),
 });
 
 const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
@@ -134,145 +157,142 @@ describe('createAsyncMutex', () => {
   });
 });
 
-describe('createMemoryIdempotencyStore', () => {
-  it('acquire・inProgress・conflict・replay・release を正しく遷移させる', async () => {
-    const store = createMemoryIdempotencyStore();
-    const base = keyInput();
-    const diffBody = keyInput({ body: '{"name":"Other"}' });
-    const otherTenant = keyInput({ tenant: 'tenant-b' });
-
-    expect((await store.acquire(base))._unsafeUnwrap()).toEqual({ kind: 'acquired' });
-    expect((await store.acquire(base))._unsafeUnwrap()).toEqual({ kind: 'inProgress' });
-    expect((await store.acquire(diffBody))._unsafeUnwrap()).toEqual({ kind: 'conflict' });
-    expect((await store.acquire(otherTenant))._unsafeUnwrap()).toEqual({ kind: 'acquired' });
-
-    expect((await store.release(diffBody))._unsafeUnwrap()).toBeUndefined();
-    expect((await store.acquire(base))._unsafeUnwrap()).toEqual({ kind: 'inProgress' });
-
-    expect(
-      (
-        await store.complete({
-          ...base,
-          status: IdempotencyStatusCodeSchema.parse(201),
-          body: IdempotencyResponseBodySchema.parse('{"id":"1"}'),
-        })
-      )._unsafeUnwrap(),
-    ).toBeUndefined();
-
-    expect((await store.acquire(base))._unsafeUnwrap()).toEqual({
-      kind: 'replay',
-      status: 201,
-      body: '{"id":"1"}',
-    });
-    expect((await store.acquire(diffBody))._unsafeUnwrap()).toEqual({ kind: 'conflict' });
-
-    expect((await store.release(base))._unsafeUnwrap()).toBeUndefined();
-    expect((await store.acquire(base))._unsafeUnwrap()).toEqual({
-      kind: 'replay',
-      status: 201,
-      body: '{"id":"1"}',
-    });
-  });
-
-  it('release された in_progress キーは再取得できる', async () => {
-    const store = createMemoryIdempotencyStore();
-    const input = keyInput();
-
-    expect((await store.acquire(input))._unsafeUnwrap()).toEqual({ kind: 'acquired' });
-    expect((await store.release(input))._unsafeUnwrap()).toBeUndefined();
-    expect((await store.acquire(input))._unsafeUnwrap()).toEqual({ kind: 'acquired' });
-  });
-});
-
 describe('createUnavailableIdempotencyStore', () => {
   it('すべての操作で Unavailable を返す', async () => {
     const store = createUnavailableIdempotencyStore();
     const input = keyInput();
+    const lease = { ...input, fencingToken: IdempotencyFencingTokenSchema.parse('token-1') };
 
     expect((await store.acquire(input))._unsafeUnwrapErr().kind).toBe('Unavailable');
     expect(
-      (
-        await store.complete({
-          ...input,
-          status: IdempotencyStatusCodeSchema.parse(200),
-          body: IdempotencyResponseBodySchema.parse('{}'),
-        })
-      )._unsafeUnwrapErr().kind,
+      (await store.complete({ ...lease, ...createdResponse('{}') }))._unsafeUnwrapErr().kind,
     ).toBe('Unavailable');
-    expect((await store.release(input))._unsafeUnwrapErr().kind).toBe('Unavailable');
+    expect((await store.release(lease))._unsafeUnwrapErr().kind).toBe('Unavailable');
   });
 });
 
-describe('createPostgresIdempotencyStore', () => {
-  let client: PGlite;
+describe('IdempotencyStore の共通仕様', () => {
+  const client = new PGlite();
 
   beforeEach(async () => {
-    client = new PGlite();
     await client.exec(createIdempotencyTableSql);
   });
 
-  afterEach(async () => {
-    if (!client.closed) {
-      await client.close();
-    }
+  afterAll(async () => {
+    await client.close();
   });
 
-  it('並列 acquire で 1 件のみ acquired になり残りは inProgress になる', async () => {
-    const db = drizzle(client);
-    const store = createPostgresIdempotencyStore(db, idempotencyKeysTable, fixedClock);
-    const input = keyInput();
+  const newMemoryStore = (): IdempotencyStore => createMemoryIdempotencyStore();
 
-    const outcomes = await Promise.all([
-      store.acquire(input),
-      store.acquire(input),
-      store.acquire(input),
-    ]);
-    const kinds = outcomes.map((outcome) => outcome._unsafeUnwrap().kind).sort();
+  const newPostgresStore = (): IdempotencyStore =>
+    createPostgresIdempotencyStore(drizzle(client), idempotencyKeysTable, fixedClock);
 
-    expect(kinds).toEqual(['acquired', 'inProgress', 'inProgress']);
-  });
+  describe.each([
+    { name: 'memory', newStore: newMemoryStore },
+    { name: 'postgres', newStore: newPostgresStore },
+  ])('$name', ({ newStore }) => {
+    it('並列 acquire で 1 件のみ acquired になり残りは inProgress になる', async () => {
+      const store = newStore();
+      const input = keyInput();
 
-  it('complete 後に replay を返し、別本文は conflict、別テナントは独立する', async () => {
-    const db = drizzle(client);
-    const store = createPostgresIdempotencyStore(db, idempotencyKeysTable, fixedClock);
-    const input = keyInput();
-    const diffBody = keyInput({ body: '{"name":"Other"}' });
-    const otherTenant = keyInput({ tenant: 'tenant-b' });
+      const outcomes = await Promise.all([
+        store.acquire(input),
+        store.acquire(input),
+        store.acquire(input),
+      ]);
 
-    expect((await store.acquire(input))._unsafeUnwrap()).toEqual({ kind: 'acquired' });
-    expect((await store.acquire(otherTenant))._unsafeUnwrap()).toEqual({ kind: 'acquired' });
-    expect(
-      (
-        await store.complete({
-          ...input,
-          status: IdempotencyStatusCodeSchema.parse(201),
-          body: IdempotencyResponseBodySchema.parse('{"id":"c1"}'),
-        })
-      )._unsafeUnwrap(),
-    ).toBeUndefined();
-
-    expect((await store.acquire(input))._unsafeUnwrap()).toEqual({
-      kind: 'replay',
-      status: 201,
-      body: '{"id":"c1"}',
+      expect(outcomes.map((outcome) => outcome._unsafeUnwrap().kind).sort()).toEqual([
+        'acquired',
+        'inProgress',
+        'inProgress',
+      ]);
     });
-    expect((await store.acquire(diffBody))._unsafeUnwrap()).toEqual({ kind: 'conflict' });
+
+    it('処理中でも本文が違えば conflict、別テナントなら独立して acquired になる', async () => {
+      const store = newStore();
+      await acquireLease(store, keyInput());
+
+      expect((await store.acquire(keyInput({ body: '{"name":"Other"}' })))._unsafeUnwrap()).toEqual(
+        { kind: 'conflict' },
+      );
+      expect((await store.acquire(keyInput({ tenant: 'tenant-b' })))._unsafeUnwrap().kind).toBe(
+        'acquired',
+      );
+    });
+
+    it('complete 後は replay を返し、本文が違えば conflict を返す', async () => {
+      const store = newStore();
+      const lease = await acquireLease(store, keyInput());
+
+      expect(
+        (await store.complete({ ...lease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap(),
+      ).toEqual({ kind: 'settled' });
+
+      expect((await store.acquire(keyInput()))._unsafeUnwrap()).toEqual({
+        kind: 'replay',
+        status: 201,
+        body: '{"id":"c1"}',
+      });
+      expect((await store.acquire(keyInput({ body: '{"name":"Other"}' })))._unsafeUnwrap()).toEqual(
+        { kind: 'conflict' },
+      );
+    });
+
+    it('release 後は同じキーを再取得できる', async () => {
+      const store = newStore();
+      const lease = await acquireLease(store, keyInput());
+
+      expect((await store.release(lease))._unsafeUnwrap()).toEqual({ kind: 'settled' });
+
+      expect((await store.acquire(keyInput()))._unsafeUnwrap().kind).toBe('acquired');
+    });
+
+    it('complete 済みの記録は同じトークンの release でも消えない', async () => {
+      const store = newStore();
+      const lease = await acquireLease(store, keyInput());
+      (await store.complete({ ...lease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap();
+
+      expect((await store.release(lease))._unsafeUnwrap()).toEqual({ kind: 'leaseLost' });
+
+      expect((await store.acquire(keyInput()))._unsafeUnwrap().kind).toBe('replay');
+    });
+
+    it('release 後に別の保持者が再取得したら、以前のトークンの complete と release は leaseLost になり記録を変えない', async () => {
+      const store = newStore();
+      const stale = await acquireLease(store, keyInput());
+      (await store.release(stale))._unsafeUnwrap();
+      const current = await acquireLease(store, keyInput());
+
+      expect(
+        (await store.complete({ ...stale, ...createdResponse('{"id":"stale"}') }))._unsafeUnwrap(),
+      ).toEqual({ kind: 'leaseLost' });
+      expect((await store.release(stale))._unsafeUnwrap()).toEqual({ kind: 'leaseLost' });
+      expect((await store.acquire(keyInput()))._unsafeUnwrap()).toEqual({ kind: 'inProgress' });
+
+      expect(
+        (
+          await store.complete({ ...current, ...createdResponse('{"id":"current"}') })
+        )._unsafeUnwrap(),
+      ).toEqual({ kind: 'settled' });
+      expect((await store.acquire(keyInput()))._unsafeUnwrap()).toEqual({
+        kind: 'replay',
+        status: 201,
+        body: '{"id":"current"}',
+      });
+    });
   });
 
-  it('release は論理削除を行い同一キーの再取得を許可する', async () => {
-    const db = drizzle(client);
-    const store = createPostgresIdempotencyStore(db, idempotencyKeysTable, fixedClock);
-    const input = keyInput();
+  it('postgres の release は行を物理削除せず論理削除する', async () => {
+    const store = newPostgresStore();
+    const lease = await acquireLease(store, keyInput());
 
-    expect((await store.acquire(input))._unsafeUnwrap()).toEqual({ kind: 'acquired' });
-    expect((await store.release(input))._unsafeUnwrap()).toBeUndefined();
+    (await store.release(lease))._unsafeUnwrap();
+    await acquireLease(store, keyInput());
 
-    const rows = await db.select().from(idempotencyKeysTable);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.deletedAt).not.toBeNull();
-
-    expect((await store.acquire(input))._unsafeUnwrap()).toEqual({ kind: 'acquired' });
-    const rowsAfter = await db.select().from(idempotencyKeysTable);
-    expect(rowsAfter).toHaveLength(2);
+    const rows = await drizzle(client).select().from(idempotencyKeysTable);
+    expect(rows.map((row) => row.deletedAt).filter((deletedAt) => deletedAt === null)).toHaveLength(
+      1,
+    );
+    expect(rows).toHaveLength(2);
   });
 });
