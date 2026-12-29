@@ -3,6 +3,7 @@ import type { ResultAsync } from 'neverthrow';
 import type { ReactNode } from 'react';
 import { z } from 'zod';
 import type { ApiError, FieldErrorMap } from './api-error.type.ts';
+import type { ApiMutationRequest } from './api-request.type.ts';
 
 export type AppMutationConcurrency = 'dropWhilePending' | 'allow';
 
@@ -16,17 +17,26 @@ export type AppMutationInvocation<TVariables> = {
   readonly releaseFlightLock: boolean;
 };
 
-export type AppMutationOptions<TData, TVariables = void> = {
+type RequestSource<TData, TVariables> = {
+  readonly request: (variables: TVariables) => ApiMutationRequest<TData>;
+  readonly mutationFn?: never;
+};
+
+type MutationFnSource<TData, TVariables> = {
   readonly mutationFn: (
     variables: TVariables,
     meta: AppMutationExecutionMeta,
   ) => ResultAsync<TData, ApiError>;
+  readonly request?: never;
+};
+
+export type AppMutationOptions<TData, TVariables = void> = {
   readonly concurrency?: AppMutationConcurrency;
   readonly newIdempotencyKey?: () => IdempotencyKey;
   readonly successMessage?: ReactNode;
   readonly onSuccess?: (data: TData, variables: TVariables) => void;
   readonly onError?: (error: ApiError, variables: TVariables) => void;
-};
+} & (MutationFnSource<TData, TVariables> | RequestSource<TData, TVariables>);
 
 export type AppMutationState<TData> =
   | { readonly kind: 'idle' }
