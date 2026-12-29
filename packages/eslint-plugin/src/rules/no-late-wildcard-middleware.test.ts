@@ -115,6 +115,15 @@ ruleTester.run('no-late-wildcard-middleware', noLateWildcardMiddlewareRule, {
       filename: apiAppFile,
       code: "const app = createHono(); initializeContainer(app); registerMetricsCollector(app); app.use('*', authMiddleware); registerInvoiceRoutes(app);",
     },
+    ...[
+      "(enabled ? app : sub).use('*', authMiddleware);",
+      "(enabled ? sub.use : noop)('*', authMiddleware);",
+      "({ use: sub.use }).use('*', authMiddleware);",
+    ].map((late) => ({
+      name: `どの分岐もルート登録済みのインスタンスを指さない ${late} は許可される`,
+      filename: apiAppFile,
+      code: `const api = createHono(); registerInvoiceRoutes(api); const app = createHono(); const sub = createHono(); ${late}`,
+    })),
     {
       name: 'テストファイル (*.test.ts / *.spec.ts) や型ファイル (*.type.ts) は対象外',
       filename: '/repo/apps/api/src/app.test.ts',
@@ -197,6 +206,26 @@ ruleTester.run('no-late-wildcard-middleware', noLateWildcardMiddlewareRule, {
       name: `${registration} もルート登録とみなし、後置の use はエラーになる`,
       filename: apiAppFile,
       code: `const app = createHono(); ${registration} app.use('*', authMiddleware);`,
+      errors: [{ messageId: 'lateWildcardMiddleware' as const }],
+    })),
+    ...[
+      "(enabled ? sub : readApp()).use('*', authMiddleware);",
+      "(readApp() ?? sub).use('*', authMiddleware);",
+      "(enabled ? sub : container.readApp()).use('*', authMiddleware);",
+      "(enabled ? sub.use : readApp().use)('*', authMiddleware);",
+    ].map((late) => ({
+      name: `ルート登録済みかもしれない不明な値を分岐に含む ${late} はエラーになる`,
+      filename: apiAppFile,
+      code: `const app = createHono(); registerInvoiceRoutes(app); const sub = createHono(); ${late}`,
+      errors: [{ messageId: 'lateWildcardMiddleware' as const }],
+    })),
+    ...[
+      '(enabled ? sub : readApp()).openapi(healthRoute, healthHandler);',
+      "(enabled ? sub : readApp()).route('/sub', subRouter);",
+    ].map((registration) => ({
+      name: `不明な値を分岐に含む ${registration} は、どのインスタンスへのルート登録ともみなす`,
+      filename: apiAppFile,
+      code: `const app = createHono(); const sub = createHono(); ${registration} app.use('*', authMiddleware);`,
       errors: [{ messageId: 'lateWildcardMiddleware' as const }],
     })),
     ...['tsx', 'js', 'jsx', 'mjs', 'cjs'].map((extension) => ({

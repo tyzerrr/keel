@@ -157,16 +157,53 @@ const readArgumentReceivers = (
   return receivers.some((names) => names.length === 0) ? [] : receivers.flat();
 };
 
+const hasUnknownObjectBranch = (object: TSESTree.Node, sourceCode: TSESLint.SourceCode): boolean =>
+  listPossibleValues(object, { awaited: true }).some(
+    (value) =>
+      value.type !== AST_NODE_TYPES.ObjectExpression &&
+      readValueReceivers(value, sourceCode).length === 0,
+  );
+
+const readBranchReceivers = (
+  branch: TSESTree.Node,
+  methodNames: ReadonlySet<string>,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] | null => {
+  const origins = traceOrigins(branch, sourceCode, { mutable: true }).filter(({ path }) =>
+    methodNames.has(path.at(-1) ?? ''),
+  );
+  if (origins.length === 0) {
+    return null;
+  }
+  const isUnknown =
+    branch.type === AST_NODE_TYPES.MemberExpression &&
+    methodNames.has(readResolvedMemberName(branch, sourceCode) ?? '') &&
+    hasUnknownObjectBranch(branch.object, sourceCode);
+  return isUnknown
+    ? []
+    : origins
+        .map(({ node }) => readReceiverRoot(node, sourceCode))
+        .filter((receiver) => receiver !== null);
+};
+
+const readDirectMethodReceivers = (
+  callee: TSESTree.Node,
+  methodNames: ReadonlySet<string>,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] => {
+  const receivers = listPossibleValues(callee, { awaited: true })
+    .map((branch) => readBranchReceivers(branch, methodNames, sourceCode))
+    .filter((names) => names !== null);
+  return receivers.some((names) => names.length === 0) ? [] : receivers.flat();
+};
+
 const readMethodReceivers = (
   { kind, callee, thisArgument }: Invocation,
   methodNames: ReadonlySet<string>,
   sourceCode: TSESLint.SourceCode,
 ): readonly string[] =>
   kind === 'direct'
-    ? traceOrigins(callee, sourceCode, { mutable: true })
-        .filter(({ path }) => methodNames.has(path.at(-1) ?? ''))
-        .map(({ node }) => readReceiverRoot(node, sourceCode))
-        .filter((receiver) => receiver !== null)
+    ? readDirectMethodReceivers(callee, methodNames, sourceCode)
     : readArgumentReceivers(thisArgument, sourceCode);
 
 const readRegisteredReceivers = (
