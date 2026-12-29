@@ -14,29 +14,55 @@ export type TraceOptions = {
   readonly mutable?: boolean;
 };
 
+export type KeyState = {
+  readonly sourceCode: Readonly<TSESLint.SourceCode>;
+  readonly resolving: ReadonlySet<TSESLint.Scope.Variable>;
+};
+
+export type TraceSource =
+  (ValueOrigin & { readonly kind: 'value' | 'end' | 'cut' }) | { readonly kind: 'none' };
+
+export type TraceSources = readonly [TraceSource, ...(readonly TraceSource[])];
+
 export type TraceState = {
   readonly sourceCode: Readonly<TSESLint.SourceCode>;
   readonly mutable: boolean;
-  readonly visited: ReadonlySet<TSESLint.Scope.Variable>;
-  readonly binding: 'enter' | 'stop';
+  readonly view: 'values' | 'callee' | 'hidden';
+};
+
+export type VariablePath = {
+  readonly variable: HeldVariable;
+  readonly path: ValueOrigin['path'];
+};
+
+export type HiddenValue = ValueOrigin & {
+  readonly isOpen: boolean;
+};
+
+export type CalleeState = TraceState & {
+  readonly visited: ReadonlySet<TSESTree.Node | HeldVariable>;
+  readonly budget: CalleeState['trail']['length'];
   readonly trail: readonly TSESTree.Node[];
 };
 
-export type TraceStep = ValueOrigin & {
-  readonly state: TraceState;
-  readonly isTerminal: boolean;
+export type CalleeSplit = {
+  readonly values: readonly TraceSource[];
+  readonly branches: ReadonlySet<TraceSource>;
 };
 
+type BoundCallee = {
+  readonly kind: 'bind';
+  readonly binding: Invocation;
+  readonly state: CalleeState;
+};
+
+export type CalleeStep = { readonly trail: CalleeState['trail'] } & (
+  | BoundCallee
+  | { readonly kind: 'unbound' | 'untraced' }
+);
+
 export type CalleeTarget =
-  | {
-      readonly kind: 'bind';
-      readonly binding: Invocation;
-      readonly state: TraceState;
-    }
-  | {
-      readonly kind: 'unbound' | 'mixed';
-      readonly callee: TSESTree.Node;
-    };
+  BoundCallee | { readonly kind: 'unbound' | 'untraced'; readonly callee: TSESTree.Node };
 
 export type ModuleExport = {
   readonly source: PropertyName;
