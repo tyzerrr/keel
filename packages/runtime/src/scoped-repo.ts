@@ -50,6 +50,7 @@ import {
   type ScopedRepoDb,
   type ScopedRepoRow,
   type ScopedTableColumns,
+  type ScopedTableIdGuard,
   type ScopedUpdateRow,
 } from './scoped-repo.type.ts';
 import { parseRecordVersion } from './table.ts';
@@ -261,7 +262,7 @@ const firstOrNotFound = <TRow>(rows: readonly TRow[]): Result<TRow, NotFoundErro
   return row === undefined ? err(newNotFoundError()) : ok(row);
 };
 
-export const createScopedReader = <TTable extends KeelTable>(
+const newScopedReader = <TTable extends KeelTable>(
   tx: RoTxContext,
   table: TTable,
 ): ScopedReader<ScopedRecordId<TTable>, ScopedRepoRow<TTable>> => {
@@ -340,9 +341,15 @@ export const createScopedReader = <TTable extends KeelTable>(
   };
 };
 
+export const createScopedReader = <TTable extends KeelTable>(
+  tx: RoTxContext,
+  table: TTable & ScopedTableIdGuard<TTable>,
+): ScopedReader<ScopedRecordId<TTable>, ScopedRepoRow<TTable>> =>
+  newScopedReader<TTable>(tx, table);
+
 export const createScopedRepo = <TTable extends KeelTable>(
   tx: RwTxContext,
-  table: TTable,
+  table: TTable & ScopedTableIdGuard<TTable>,
 ): ScopedRepo<
   ScopedRecordId<TTable>,
   ScopedRepoRow<TTable>,
@@ -352,7 +359,7 @@ export const createScopedRepo = <TTable extends KeelTable>(
 > => {
   const baseTable: PgTable = table;
   const columns: ScopedTableColumns<TTable> = getTableColumns(table);
-  const reader = createScopedReader(tx, table);
+  const reader = newScopedReader<TTable>(tx, table);
 
   const updateWithVersion = <TError>(
     id: ScopedRecordId<TTable>,

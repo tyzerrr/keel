@@ -23,7 +23,7 @@ import type {
   UnavailableError,
 } from './errors.type.ts';
 import type { PaginationQuery, TotalCount } from './pagination.type.ts';
-import type { AnyTableRecordId } from './record-id.type.ts';
+import type { AnyTableRecordId, RecordId, SingleRecordTableName } from './record-id.type.ts';
 import type { KeelTable, KeelTableColumns, RecordVersion } from './table.type.ts';
 
 export const DatabaseErrorCauseSchema = z.object({
@@ -119,6 +119,20 @@ export type KeelLockOptions = {
 };
 
 export type ScopedRecordId<TTable extends KeelTable> = TTable['id']['_']['data'];
+
+type IsMutuallyAssignable<TLeft, TRight> = [TLeft] extends [TRight]
+  ? [TRight] extends [TLeft]
+    ? true
+    : false
+  : false;
+
+export type ScopedTableIdGuard<TTable extends KeelTable> = [
+  SingleRecordTableName<TTable['_']['name']>,
+] extends [never]
+  ? never
+  : IsMutuallyAssignable<ScopedRecordId<TTable>, RecordId<TTable['_']['name']>> extends true
+    ? unknown
+    : never;
 
 export type ScopedReader<TId extends AnyTableRecordId, TReadRow> = {
   readonly findById: (

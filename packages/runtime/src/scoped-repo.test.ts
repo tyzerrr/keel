@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 import { asc, desc, eq, sql, TransactionRollbackError } from 'drizzle-orm';
-import { integer, text } from 'drizzle-orm/pg-core';
+import { integer, pgTable, text } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { err, errAsync, okAsync, type ResultAsync } from 'neverthrow';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
@@ -31,8 +31,8 @@ import {
   mapWriteDatabaseError,
   parseMaxRows,
 } from './scoped-repo.ts';
-import type { MaxRows } from './scoped-repo.type.ts';
-import { keelTable, parseRecordVersion, tenantRef } from './table.ts';
+import type { MaxRows, ScopedTableIdGuard } from './scoped-repo.type.ts';
+import { keelBaseColumns, keelTable, parseRecordVersion, tenantRef } from './table.ts';
 import type { KeelTable, RecordVersion } from './table.type.ts';
 import { openTx } from './tx-context.ts';
 import type { RoTxContext, RwTxContext, TxExecutor } from './tx-context.type.ts';
@@ -109,10 +109,13 @@ const fixedClock = { now: () => FIXED_NOW };
 
 const openRepo = <TTable extends KeelTable>(
   tenant: string,
-  table: TTable,
+  table: TTable & ScopedTableIdGuard<TTable>,
   executor: TxExecutor = drizzle(client),
 ) =>
-  createScopedRepo(openTx(authContext(tenant), 'readWrite', { executor, ...fixedClock }).tx, table);
+  createScopedRepo<TTable>(
+    openTx(authContext(tenant), 'readWrite', { executor, ...fixedClock }).tx,
+    table,
+  );
 
 const PGLITE_STARTUP_TIMEOUT_MS = 60_000;
 
@@ -280,6 +283,45 @@ describe('テーブル別の ID', () => {
     expectTypeOf<[RecordId<'line_items'>]>().not.toExtend<FindByIdParameters>();
     expectTypeOf<[RecordId<string>]>().not.toExtend<FindByIdParameters>();
     expectTypeOf<[string]>().not.toExtend<FindByIdParameters>();
+  });
+
+  it('テーブル名と違う名前の ID を持つテーブルは、リポジトリの引数の型を満たさない', () => {
+    const matched = pgTable('clients', { ...keelBaseColumns('clients') });
+    const mismatched = pgTable('invoices', { ...keelBaseColumns('clients') });
+
+    expectTypeOf(matched).toExtend<Parameters<typeof createScopedReader<typeof matched>>[1]>();
+    expectTypeOf(matched).toExtend<Parameters<typeof createScopedRepo<typeof matched>>[1]>();
+    expectTypeOf(mismatched).toExtend<KeelTable>();
+    expectTypeOf(mismatched).not.toExtend<
+      Parameters<typeof createScopedReader<typeof mismatched>>[1]
+    >();
+    expectTypeOf(mismatched).not.toExtend<
+      Parameters<typeof createScopedRepo<typeof mismatched>>[1]
+    >();
+  });
+
+  it('テーブル名が決まらないテーブルは、リポジトリの引数の型を満たさない', () => {
+    const tableName: string = 'invoices';
+    const widened = pgTable(tableName, { ...keelBaseColumns('clients') });
+    const widenedBoth = pgTable(tableName, { ...keelBaseColumns(tableName) });
+
+    expectTypeOf<Parameters<typeof createScopedReader<KeelTable>>[1]>().toBeNever();
+    expectTypeOf<Parameters<typeof createScopedRepo<KeelTable>>[1]>().toBeNever();
+    expectTypeOf<Parameters<typeof createScopedReader<typeof widened>>[1]>().toBeNever();
+    expectTypeOf<Parameters<typeof createScopedRepo<typeof widened>>[1]>().toBeNever();
+    expectTypeOf<Parameters<typeof createScopedReader<typeof widenedBoth>>[1]>().toBeNever();
+    expectTypeOf<Parameters<typeof createScopedRepo<typeof widenedBoth>>[1]>().toBeNever();
+  });
+
+  it('テーブル名や ID の名前がユニオンのテーブルは、リポジトリの引数の型を満たさない', () => {
+    const readUnionName = (): 'invoices' | 'clients' => 'clients';
+    const unionId = pgTable('invoices', { ...keelBaseColumns(readUnionName()) });
+    const unionBoth = pgTable(readUnionName(), { ...keelBaseColumns(readUnionName()) });
+
+    expectTypeOf<Parameters<typeof createScopedReader<typeof unionId>>[1]>().toBeNever();
+    expectTypeOf<Parameters<typeof createScopedRepo<typeof unionId>>[1]>().toBeNever();
+    expectTypeOf<Parameters<typeof createScopedReader<typeof unionBoth>>[1]>().toBeNever();
+    expectTypeOf<Parameters<typeof createScopedRepo<typeof unionBoth>>[1]>().toBeNever();
   });
 
   it('参照カラムへの書き込みは、参照先のテーブルの ID だけを受け取る', () => {
