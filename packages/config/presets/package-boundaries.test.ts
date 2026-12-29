@@ -26,6 +26,7 @@ const ExportEntrySchema = z.union([
 
 const PackageManifestSchema = z.object({
   name: z.string(),
+  version: z.string().optional(),
   main: z.string().optional(),
   types: z.string().optional(),
   engines: z
@@ -40,6 +41,7 @@ const PackageManifestSchema = z.object({
   peerDependenciesMeta: z
     .record(z.string(), z.object({ optional: z.boolean().optional() }))
     .optional(),
+  optionalDependencies: z.record(z.string(), z.string()).optional(),
   devDependencies: z.record(z.string(), z.string()).optional(),
 });
 
@@ -175,6 +177,71 @@ const checkPackageVerificationScripts = (
 
   return [...typecheckViolations, ...testViolations, ...buildViolations];
 };
+
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+const DEPENDENCY_FIELDS = [
+  'dependencies',
+  'peerDependencies',
+  'optionalDependencies',
+  'devDependencies',
+] as const;
+
+const checkWorkspaceVersions = (
+  packages: readonly { readonly name: string; readonly version: string | undefined }[],
+): readonly string[] => {
+  if (packages.length === 0) {
+    return ['ワークスペースパッケージが 1 つも見つかりません'];
+  }
+  const invalidViolations = packages.flatMap((pkg) => {
+    if (pkg.version === undefined || pkg.version.trim() === '') {
+      return [`${pkg.name}: version が未定義です`];
+    }
+    if (!SEMVER_PATTERN.test(pkg.version)) {
+      return [`${pkg.name}: version ("${pkg.version}") が有効な SemVer ではありません`];
+    }
+    return [];
+  });
+  if (invalidViolations.length > 0) {
+    return invalidViolations;
+  }
+  const distinctVersions = [...new Set(packages.map((pkg) => pkg.version ?? ''))].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  if (distinctVersions.length <= 1) {
+    return [];
+  }
+  const breakdown = packages
+    .map((pkg) => `${pkg.name}@${pkg.version ?? ''}`)
+    .sort((a, b) => a.localeCompare(b))
+    .join(', ');
+  return [`全ワークスペースパッケージの version が一致していません: ${breakdown}`];
+};
+
+const checkInternalWorkspaceDependencies = ({
+  workspacePackageNames,
+  manifests,
+}: {
+  readonly workspacePackageNames: ReadonlySet<string>;
+  readonly manifests: readonly Pick<
+    PackageManifest,
+    'name' | 'dependencies' | 'peerDependencies' | 'optionalDependencies' | 'devDependencies'
+  >[];
+}): readonly string[] =>
+  manifests.flatMap((manifest) =>
+    DEPENDENCY_FIELDS.flatMap((field) =>
+      Object.entries(manifest[field] ?? {})
+        .sort(([a], [b]) => a.localeCompare(b))
+        .flatMap(([depName, specifier]) => {
+          if (!workspacePackageNames.has(depName) || specifier === 'workspace:*') {
+            return [];
+          }
+          return [
+            `${manifest.name}: ${field}.${depName} は "workspace:*" である必要があります (実際: "${specifier}")`,
+          ];
+        }),
+    ),
+  );
 
 const readManifest = (manifestPath: string) => {
   const parsed = PackageManifestSchema.safeParse(JSON.parse(readFileSync(manifestPath, 'utf8')));
@@ -352,6 +419,118 @@ describe('パッケージ境界と依存マニフェスト検証', () => {
       'zod',
     ]);
     expect(Object.keys(e2eManifest.dependencies ?? {})).toEqual(['@keel/runtime']);
+  });
+
+  it('全ワークスペースパッケージの version が一致している', () => {
+    const versionViolations = checkWorkspaceVersions(
+      workspacePackages.map((pkg) => ({
+        name: pkg.manifest.name,
+        version: pkg.manifest.version,
+      })),
+    );
+    expect(versionViolations).toEqual([]);
+  });
+
+  it('ワークスペースパッケージ間の依存がすべて workspace:* である', () => {
+    const workspacePackageNames = new Set(workspacePackages.map((pkg) => pkg.manifest.name));
+    const depViolations = checkInternalWorkspaceDependencies({
+      workspacePackageNames,
+      manifests: [rootManifest, ...workspacePackages.map((pkg) => pkg.manifest)],
+    });
+    expect(depViolations).toEqual([]);
+  });
+});
+
+describe('バージョン一致・内部依存検証ロジックの単体テスト', () => {
+  it('version の欠落・不正な SemVer・パッケージ間の不一致を検出する', () => {
+    expect(
+      checkWorkspaceVersions([
+        { name: '@keel/runtime', version: '0.1.0' },
+        { name: '@keel/ui', version: undefined },
+      ]),
+    ).toEqual(['@keel/ui: version が未定義です']);
+
+    expect(
+      checkWorkspaceVersions([
+        { name: '@keel/runtime', version: '0.1.0' },
+        { name: '@keel/ui', version: 'v0.1' },
+      ]),
+    ).toEqual(['@keel/ui: version ("v0.1") が有効な SemVer ではありません']);
+
+    expect(
+      checkWorkspaceVersions([
+        { name: '@keel/ui', version: '0.2.0' },
+        { name: '@keel/runtime', version: '0.1.0' },
+      ]),
+    ).toEqual([
+      '全ワークスペースパッケージの version が一致していません: @keel/runtime@0.1.0, @keel/ui@0.2.0',
+    ]);
+  });
+
+  it('全パッケージが同一の有効な SemVer なら違反 0 件で通る', () => {
+    expect(
+      checkWorkspaceVersions([
+        { name: '@keel/runtime', version: '0.1.0' },
+        { name: '@keel/ui', version: '0.1.0' },
+      ]),
+    ).toEqual([]);
+
+    expect(
+      checkWorkspaceVersions([
+        { name: '@keel/runtime', version: '0.2.0-rc.1' },
+        { name: '@keel/ui', version: '0.2.0-rc.1' },
+      ]),
+    ).toEqual([]);
+  });
+
+  it('パッケージ間依存が workspace:* 以外の場合は全依存セクションで検出する', () => {
+    const workspacePackageNames = new Set(['@keel/runtime', '@keel/eslint-plugin', '@keel/ui']);
+    const violations = checkInternalWorkspaceDependencies({
+      workspacePackageNames,
+      manifests: [
+        {
+          name: '@keel/ui',
+          dependencies: {
+            '@keel/runtime': '0.1.0',
+            zod: '^3.25.0',
+          },
+          peerDependencies: {
+            '@keel/eslint-plugin': 'workspace:^',
+          },
+          optionalDependencies: {
+            '@keel/runtime': 'link:../runtime',
+          },
+          devDependencies: {
+            '@keel/eslint-plugin': '^0.1.0',
+          },
+        },
+      ],
+    });
+
+    expect(violations).toEqual([
+      '@keel/ui: dependencies.@keel/runtime は "workspace:*" である必要があります (実際: "0.1.0")',
+      '@keel/ui: peerDependencies.@keel/eslint-plugin は "workspace:*" である必要があります (実際: "workspace:^")',
+      '@keel/ui: optionalDependencies.@keel/runtime は "workspace:*" である必要があります (実際: "link:../runtime")',
+      '@keel/ui: devDependencies.@keel/eslint-plugin は "workspace:*" である必要があります (実際: "^0.1.0")',
+    ]);
+  });
+
+  it('パッケージ間依存が workspace:* で外部依存が通常範囲なら違反 0 件で通る', () => {
+    const workspacePackageNames = new Set(['@keel/runtime', '@keel/ui']);
+    const violations = checkInternalWorkspaceDependencies({
+      workspacePackageNames,
+      manifests: [
+        {
+          name: '@keel/ui',
+          dependencies: {
+            '@keel/runtime': 'workspace:*',
+            zod: '^3.25.0',
+          },
+        },
+      ],
+    });
+
+    expect(violations).toEqual([]);
   });
 });
 
