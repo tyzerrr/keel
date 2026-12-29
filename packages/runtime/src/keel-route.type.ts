@@ -50,23 +50,73 @@ export type KeelRouteResponse = KeelJsonResponse | KeelEmptyResponse;
 export type KeelRouteResponseBody<TResponse extends KeelRouteResponse> =
   TResponse extends KeelJsonResponse ? z.output<TResponse['schema']> : void;
 
-type PathParamName<TPath extends string> = TPath extends `${string}{${infer TName}}${infer TRest}`
-  ? TName | PathParamName<TRest>
-  : never;
-
-type IsLiteralPath<TPath extends string> =
+type IsLiteralSinglePath<TPath extends string> =
   Record<never, never> extends Record<TPath, unknown> ? false : true;
 
-type ParamKey<TRequest> = TRequest extends {
-  readonly params: infer TParams extends KeelRouteInputSchema;
+type PathSegment<TPath extends string> = TPath extends `${infer THead}/${infer TTail}`
+  ? THead | PathSegment<TTail>
+  : TPath;
+
+type InvalidPathParamCharacter = '{' | '}' | '?' | '#';
+
+type IsValidParamSegment<TSegment extends string> = TSegment extends `{${infer TName}}`
+  ? TName extends '' | `${string}${InvalidPathParamCharacter}${string}`
+    ? false
+    : true
+  : TSegment extends `${string}${'{' | '}'}${string}`
+    ? false
+    : true;
+
+type HasValidPathSegments<TPath extends string> = [
+  TPath extends string
+    ? IsLiteralSinglePath<TPath> extends false
+      ? true
+      : false extends IsValidParamSegment<PathSegment<TPath>>
+        ? false
+        : true
+    : never,
+] extends [true]
+  ? true
+  : false;
+
+type ValidRoutePath<TPath extends string> =
+  HasValidPathSegments<TPath> extends true
+    ? unknown
+    : { readonly error: 'path の {名前} は /{名前} 形式のセグメントで書いてください' };
+
+type PathParamName<TPath extends string> =
+  PathSegment<TPath> extends infer TSegment
+    ? TSegment extends `{${infer TName}}`
+      ? TName
+      : never
+    : never;
+
+type ParamsMatch<TName extends string, TParams> = TParams extends KeelRouteInputSchema
+  ? [TName, keyof z.output<TParams>] extends [keyof z.output<TParams>, TName]
+    ? true
+    : false
+  : false;
+
+type RequestMatch<TName extends string, TRequest> = TRequest extends {
+  readonly params: infer TParams;
 }
-  ? keyof z.output<TParams>
+  ? ParamsMatch<TName, TParams>
+  : 'params' extends keyof TRequest
+    ? false
+    : [TName] extends [never]
+      ? true
+      : false;
+
+type SinglePathAndRequestMatch<TPath extends string, TRequest> = TPath extends string
+  ? IsLiteralSinglePath<TPath> extends false
+    ? true
+    : RequestMatch<PathParamName<TPath>, TRequest>
   : never;
 
 type PathParamsMatch<TPath extends string, TRequest> =
-  IsLiteralPath<TPath> extends false
+  HasValidPathSegments<TPath> extends false
     ? unknown
-    : [PathParamName<TPath>, ParamKey<TRequest>] extends [ParamKey<TRequest>, PathParamName<TPath>]
+    : [SinglePathAndRequestMatch<TPath, TRequest>] extends [true]
       ? unknown
       : {
           readonly params: {
@@ -78,7 +128,7 @@ type RouteConfigBase<
   TRequest extends KeelRouteRequest,
   TResponse extends KeelRouteResponse,
   TPath extends KeelRoutePath,
-> = {
+> = { readonly path: ValidRoutePath<TPath> } & {
   readonly method: 'get';
   readonly path: TPath;
   readonly request: TRequest & OnlyRequestKeys<TRequest> & PathParamsMatch<TPath, TRequest>;

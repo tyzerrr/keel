@@ -819,6 +819,10 @@ const VALID: Readonly<Record<string, string>> = {
       method: 'get', path, access: ['admin'], request: {}, response,
       handler: ({ ctx }) => db.readOnlyTransaction(ctx, handler),
     });`,
+  どの候補もparamsと一致するpathのユニオン: `
+    const request = { params: z.object({ id: z.string().uuid() }).strict() };
+    declare const either: '/api/clients/{id}' | '/api/invoices/{id}';
+    keelPublicRoute({ method: 'get', path: either, request, response, handler });`,
   本文のない応答: `
     keelPublicRoute({
       method: 'get', path, request: {}, response: { status: 204, description: 'none' },
@@ -912,6 +916,64 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     2322,
     'path の {名前} と params のキーを一致させてください',
   ],
+  [
+    'パラメータのある path とない path のユニオン',
+    `declare const either: '/api/clients/{id}' | '/api/clients';
+     keelPublicRoute({ method: 'get', path: either, request: { params: z.object({ id: z.string().uuid() }).strict() }, response, handler });`,
+    2322,
+    'path の {名前} と params のキーを一致させてください',
+  ],
+  [
+    '違うパラメータを持つ path のユニオン',
+    `declare const either: '/api/clients/{clientId}' | '/api/invoices/{invoiceId}';
+     const params = z.object({ clientId: z.string().uuid(), invoiceId: z.string().uuid() }).strict();
+     keelRoute({ method: 'get', path: either, access: ['admin'], request: { params }, response, handler });`,
+    2322,
+    'path の {名前} と params のキーを一致させてください',
+  ],
+  [
+    'path と一致しない候補を含む params のユニオン',
+    `const id = z.object({ id: z.string().uuid() }).strict();
+     declare const params: typeof id | z.ZodObject<{ id: z.ZodString; noteId: z.ZodString }, 'strict'>;
+     keelPublicRoute({ method: 'get', path: '/api/x/{id}', request: { params }, response, handler });`,
+    2322,
+    "Property 'noteId' is missing",
+  ],
+  [
+    'パラメータのない path に省略可能な params を渡す',
+    `const id = z.object({ id: z.string().uuid() }).strict();
+     declare const request: { readonly params?: typeof id };
+     keelPublicRoute({ method: 'get', path, request, response, handler });`,
+    2322,
+    "Types of property 'params' are incompatible",
+  ],
+  ...(
+    [
+      ['セグメントの途中から始まる', '/api/clients-{id}', 'id'],
+      ['後ろに文字が続く', '/api/clients/{id}.json', 'id'],
+      ['名前が空の', '/api/clients/{}', ''],
+      ['名前に予約文字を含む', '/api/clients/{id?}', 'id?'],
+    ] as const
+  ).flatMap(([name, invalidPath, key]) =>
+    (['keelPublicRoute({', "keelRoute({ access: ['admin'],"] as const).map(
+      (call) =>
+        [
+          `${name}プレースホルダを path に書く（${call}）`,
+          `${call} method: 'get', path: '${invalidPath}', request: { params: z.object({ '${key}': z.string() }).strict() }, response, handler });`,
+          2322,
+          'path の {名前} は /{名前} 形式のセグメントで書いてください',
+        ] as const,
+    ),
+  ),
+  ...(['/api/clients/{id', '/api/clients/id}'] as const).map(
+    (invalidPath) =>
+      [
+        `波括弧の片方がない path を書く（${invalidPath}）`,
+        `keelPublicRoute({ method: 'get', path: '${invalidPath}', request: {}, response, handler });`,
+        2322,
+        'path の {名前} は /{名前} 形式のセグメントで書いてください',
+      ] as const,
+  ),
   [
     'path にないパラメータを params に書く',
     `keelPublicRoute({ method: 'get', path, request: { params: z.object({ id: z.string().uuid() }).strict() }, response, handler });`,
@@ -1058,37 +1120,72 @@ const listDiagnostics = (
   );
 };
 
+const EXACT_OPTIONAL_VALID = 'どちらの候補も path と一致する request のユニオン';
+const EXACT_OPTIONAL_MISUSE = '片方の候補だけが params を持つ request のユニオン';
+
+const EXACT_OPTIONAL_SNIPPETS: Readonly<Record<string, string>> = {
+  [EXACT_OPTIONAL_VALID]: `
+    const params = z.object({ id: z.string().uuid() }).strict();
+    declare const cond: boolean;
+    const request = cond ? { params } : { params, query: z.object({ q: z.string() }).strict() };
+    keelPublicRoute({ method: 'get', path: '/api/clients/{id}', request, response, handler });`,
+  [EXACT_OPTIONAL_MISUSE]: `
+    const params = z.object({ id: z.string().uuid() }).strict();
+    declare const cond: boolean;
+    const request = cond ? { params } : {};
+    keelPublicRoute({ method: 'get', path: '/api/clients/{id}', request, response, handler });`,
+};
+
+const compileSnippets = (
+  snippets: readonly (readonly [string, string])[],
+  declarations: ReadonlyMap<string, string>,
+  options: ts.CompilerOptions,
+): ReadonlyMap<string, readonly string[]> => {
+  const diagnostics = listDiagnostics(
+    new Map([
+      ...declarations,
+      ...snippets.map(([, code], index): readonly [string, string] => [
+        snippetPath(`case-${index}`),
+        `${PRELUDE}${code}\n`,
+      ]),
+    ]),
+    { ...options, rootDir: packageRoot, noEmit: true, emitDeclarationOnly: false },
+  );
+  return new Map(
+    snippets.map(([name], index) => [
+      name,
+      diagnostics
+        .filter(({ file }) => file === undefined || file.fileName === snippetPath(`case-${index}`))
+        .map(
+          ({ code, messageText }) =>
+            `TS${code}: ${ts.flattenDiagnosticMessageText(messageText, ' ')}`,
+        ),
+    ]),
+  );
+};
+
 describe('公開した型定義（.d.ts）を使う側での、ルート定義の誤用', () => {
   const messages = new Map<string, readonly string[]>();
 
   beforeAll(() => {
     const config = readBuildConfig();
-    const snippets = [
-      ...Object.entries(VALID),
-      ...MISUSES.map(([name, code]): readonly [string, string] => [name, code]),
+    const declarations = emitDeclarations(config);
+    const compiled = [
+      ...compileSnippets(
+        [
+          ...Object.entries(VALID),
+          ...MISUSES.map(([name, code]): readonly [string, string] => [name, code]),
+        ],
+        declarations,
+        config.options,
+      ),
+      ...compileSnippets(Object.entries(EXACT_OPTIONAL_SNIPPETS), declarations, {
+        ...config.options,
+        exactOptionalPropertyTypes: true,
+      }),
     ];
-    const diagnostics = listDiagnostics(
-      new Map([
-        ...emitDeclarations(config),
-        ...snippets.map(([, code], index): readonly [string, string] => [
-          snippetPath(`case-${index}`),
-          `${PRELUDE}${code}\n`,
-        ]),
-      ]),
-      { ...config.options, rootDir: packageRoot, noEmit: true, emitDeclarationOnly: false },
-    );
-    for (const [index, [name]] of snippets.entries()) {
-      messages.set(
-        name,
-        diagnostics
-          .filter(
-            ({ file }) => file === undefined || file.fileName === snippetPath(`case-${index}`),
-          )
-          .map(
-            ({ code, messageText }) =>
-              `TS${code}: ${ts.flattenDiagnosticMessageText(messageText, ' ')}`,
-          ),
-      );
+    for (const [name, found] of compiled) {
+      messages.set(name, found);
     }
   }, COMPILE_TIMEOUT_MS);
 
@@ -1099,5 +1196,13 @@ describe('公開した型定義（.d.ts）を使う側での、ルート定義�
   it.each(MISUSES)('コンパイルエラーになる: %s', (name, _code, errorCode, expected) => {
     expect(messages.get(name)).toEqual([expect.stringMatching(`^TS${errorCode}: `)]);
     expect(messages.get(name)?.[0]).toContain(expected);
+  });
+
+  it('exactOptionalPropertyTypes を有効にしても、request のユニオンの全候補を path と照合する', () => {
+    expect(messages.get(EXACT_OPTIONAL_VALID)).toEqual([]);
+    expect(messages.get(EXACT_OPTIONAL_MISUSE)).toEqual([expect.stringMatching('^TS2322: ')]);
+    expect(messages.get(EXACT_OPTIONAL_MISUSE)?.[0]).toContain(
+      'path の {名前} と params のキーを一致させてください',
+    );
   });
 });
