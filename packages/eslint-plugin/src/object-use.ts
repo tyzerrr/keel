@@ -6,18 +6,21 @@ import {
   readStaticString,
 } from './ast.ts';
 import { climbWrappers, listPossibleValues, unwrapExpression } from './expression.ts';
-import type {
-  AliasUse,
-  FunctionNode,
-  HeldPath,
-  InsertedValue,
-  KeyReader,
-  ObjectUse,
-  ReturnedValue,
+import {
+  type AliasUse,
+  CALL_KEY,
+  type FunctionNode,
+  type HeldPath,
+  type HeldVariable,
+  type InsertedValue,
+  type KeyReader,
+  type ObjectUse,
+  type ReturnedValue,
+  type TracePathKey,
 } from './object-use.type.ts';
-import type { HeldVariable } from './origin.type.ts';
 
-export const CALL_KEY = '()';
+export const serializeTracePath = (path: readonly TracePathKey[]): string =>
+  JSON.stringify(path.map((segment) => (segment === CALL_KEY ? 0 : segment)));
 
 const ARRAY_INDEX_PATTERN = /^\d+$/;
 
@@ -69,8 +72,8 @@ const GLOBAL_OBJECT_NAMES: ReadonlySet<string | null> = new Set([
 export const isTracedAssignment = ({ operator }: TSESTree.AssignmentExpression): boolean =>
   TRACED_ASSIGNMENT_OPERATORS.has(operator);
 
-export const isElementKey = (key: string | null | undefined): boolean =>
-  key === null || (key !== undefined && ARRAY_INDEX_PATTERN.test(key));
+export const isElementKey = (key: TracePathKey | undefined): boolean =>
+  key === null || (typeof key === 'string' && ARRAY_INDEX_PATTERN.test(key));
 
 const isWriteTarget = (node: TSESTree.Node): boolean => {
   const { parent } = node;
@@ -105,7 +108,7 @@ const enterKey = ({ path, shared }: HeldPath): HeldPath => ({
   shared: Math.min(shared, path.length - 1),
 });
 
-const storeUnder = (key: string | null, { path, shared }: HeldPath): HeldPath => ({
+const storeUnder = (key: TracePathKey, { path, shared }: HeldPath): HeldPath => ({
   path: [key, ...path],
   shared,
 });
@@ -176,7 +179,11 @@ const listLiteralContainers = (
     if (property.type === AST_NODE_TYPES.SpreadElement) {
       return listContainerUses(property.argument, held, reader);
     }
-    if (!matchesKey(held, reader.readPropertyKey(property))) {
+    const key = reader.readPropertyKey(property);
+    if (key === '__proto__' && !property.computed && property.kind === 'init') {
+      return listContainerUses(property.value, held, reader);
+    }
+    if (!matchesKey(held, key)) {
       return [];
     }
     return property.kind === 'init'
@@ -388,9 +395,11 @@ const listArgumentValues = (
 
 const readDescriptorValue = (node: TSESTree.Node | undefined): TSESTree.Node | undefined => {
   const descriptor = unwrapExpression(node);
-  return descriptor?.type === AST_NODE_TYPES.ObjectExpression
-    ? findObjectProperty(descriptor, 'value')?.value
-    : undefined;
+  const property =
+    descriptor?.type === AST_NODE_TYPES.ObjectExpression
+      ? findObjectProperty(descriptor, 'value')
+      : undefined;
+  return property?.kind === 'init' ? property.value : undefined;
 };
 
 const listDefinedValues = (
@@ -407,6 +416,22 @@ const listDefinedValues = (
     value ? { kind: 'value', node: value, path: path.slice(1) } : { kind: 'cut', node: call, path },
   ];
 };
+
+const listCreatedValues = (
+  call: TSESTree.CallExpression,
+  path: HeldPath['path'],
+): readonly ReturnedValue[] => {
+  const prototypes = listArgumentValues(call.arguments.slice(0, 1), path);
+  return call.arguments.length > 1 && path.length > 0
+    ? [...prototypes, { kind: 'cut', node: call, path }]
+    : prototypes;
+};
+
+const listElementValues = (
+  iterable: readonly TSESTree.CallExpressionArgument[],
+  path: HeldPath['path'],
+): readonly ReturnedValue[] =>
+  isElementKey(path[0]) ? listArgumentValues(iterable, [null, ...path.slice(1)]) : [];
 
 export const listReturnedArguments = (
   call: TSESTree.CallExpression,
@@ -430,6 +455,14 @@ export const listReturnedArguments = (
       return listArgumentValues(path.length === 0 ? args.slice(0, 1) : args, path);
     case 'Object.setPrototypeOf':
       return listArgumentValues(args.slice(0, path.length === 0 ? 1 : 2), path);
+    case 'Object.create':
+      return listCreatedValues(call, path);
+    case 'Object.values':
+      return listElementValues(args.slice(0, 1), path);
+    case 'Array.from':
+      return args.length === 1 ? listElementValues(args, path) : [];
+    case 'Array.of':
+      return isElementKey(path[0]) ? listArgumentValues(args, path.slice(1)) : [];
     default:
       return [];
   }
@@ -848,16 +881,24 @@ const listBoundContainers = (
         ...listContainerUses(parent.right, held, reader),
         ...listBoundContainers(parent, held, reader),
       ];
-    case AST_NODE_TYPES.Property:
+    case AST_NODE_TYPES.Property: {
+      const key = reader.readPropertyKey(parent);
       return listBoundContainers(
         parent.parent,
-        storeUnder(reader.readPropertyKey(parent), held),
+        key === '__proto__' ? held : storeUnder(key, held),
         reader,
       );
+    }
     case AST_NODE_TYPES.ArrayPattern:
       return listBoundContainers(parent, storeUnder(null, held), reader);
     case AST_NODE_TYPES.RestElement:
-      return isStoredHere(held) ? [] : listBoundContainers(parent.parent, held, reader);
+      return isStoredHere(held)
+        ? []
+        : listBoundContainers(
+            parent.parent,
+            parent.parent.type === AST_NODE_TYPES.ArrayPattern ? copyElements(held) : held,
+            reader,
+          );
     case AST_NODE_TYPES.VariableDeclarator:
       return parent.init === null
         ? listLoopContainers(parent.parent, held, reader)

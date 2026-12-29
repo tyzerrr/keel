@@ -1,19 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import { readMemberPropertyName, readPropertyKeyName } from './ast.ts';
-import { listContainerSources, listObjectUses } from './object-use.ts';
-import type { KeyReader, ObjectUse } from './object-use.type.ts';
+import {
+  isGlobalName,
+  listContainerSources,
+  listObjectUses,
+  listReturnedArguments,
+  serializeTracePath,
+} from './object-use.ts';
+import { CALL_KEY, type KeyReader, type ObjectUse, type TracePathKey } from './object-use.type.ts';
 import { inspectCode } from './testing/inspect-code.ts';
+
+const describePath = (root: string, path: readonly TracePathKey[]): string =>
+  [root, ...path.map((key) => (key === CALL_KEY ? '()' : (key ?? '')))].join('.');
 
 const describeUse = (use: ObjectUse, sourceCode: KeyReader['sourceCode']): string => {
   if (use.kind === 'alias') {
-    return `alias ${[use.variable.name, ...use.path].join('.')}`;
+    return `alias ${describePath(use.variable.name, use.path)}`;
   }
   return use.kind === 'write' || use.kind === 'value'
-    ? `${use.kind} ${[sourceCode.getText(use.node), ...use.path].join('.')}`
+    ? `${use.kind} ${describePath(sourceCode.getText(use.node), use.path)}`
     : use.kind;
 };
 
-const listUses = (code: string, path: readonly string[] = ['in', 'run']): readonly string[] => {
+const listUses = (
+  code: string,
+  path: readonly TracePathKey[] = ['in', 'run'],
+): readonly string[] => {
   const sourceCode = inspectCode(
     `const obj = source; ${code}`,
     code.includes('/>') || code.includes('</') ? 'tsx' : 'ts',
@@ -30,7 +42,51 @@ const listUses = (code: string, path: readonly string[] = ['in', 'run']): readon
   );
 };
 
+const listBases = (
+  code: string,
+  path: readonly TracePathKey[] = ['inner', 'run'],
+): readonly string[] => {
+  const sourceCode = inspectCode(`const base = make(); const other = make(); ${code}`);
+  const uses = (sourceCode.scopeManager?.scopes ?? [])
+    .flatMap(({ variables }) => variables)
+    .filter(({ name }) => name === 'obj')
+    .flatMap((variable) =>
+      listContainerSources(
+        { kind: 'alias', variable, path, shared: 1, isContainer: true },
+        {
+          sourceCode,
+          readMemberName: readMemberPropertyName,
+          readPropertyKey: readPropertyKeyName,
+        },
+      ),
+    );
+  return uses.map((use) => describeUse(use, sourceCode));
+};
+
+describe('serializeTracePath', () => {
+  it('呼び出し結果・「()」という名前のプロパティ・不明なキー・添字を、別の文字列にする', () => {
+    const paths: readonly (readonly TracePathKey[])[] = [[CALL_KEY], ['()'], [null], ['0'], []];
+
+    expect(new Set(paths.map(serializeTracePath)).size).toBe(paths.length);
+  });
+});
+
 describe('listObjectUses', () => {
+  it.each([
+    ["obj['()'] = f;", ["write obj['()'].run"]],
+    ["const a = obj['()'];", ['alias a.run']],
+    ['obj().run = f;', []],
+  ])('%s では「()」という名前のプロパティを、呼び出し結果と混同しない', (code, expected) => {
+    expect(listUses(code, ['()', 'run'])).toEqual(expected);
+  });
+
+  it.each([
+    ["({ '()': obj })['()'].in.run = f;", ["write ({ '()': obj })['()'].in.run"]],
+    ["({ '()': obj })().in.run = f;", []],
+  ])('%s では「()」という名前のプロパティに入れても、書き換えを追う', (code, expected) => {
+    expect(listUses(code)).toEqual(expected);
+  });
+
   it.each([
     'obj.in;',
     'obj.other;',
@@ -186,6 +242,7 @@ describe('listObjectUses', () => {
     ['const a = {}; Object.assign(a, obj);', ['alias a.in.run']],
     ['const a = Object.assign({}, obj);', ['alias a.in.run']],
     ['const a = {}; ({ deep: a }).deep.inner = obj;', ['alias a.inner.in.run']],
+    ['const box = { a: {} }; ({ __proto__: box }).a.inner = obj;', ['alias box.a.inner.in.run']],
     ['const a = {}; [a][0].inner = obj;', ['alias a.inner.in.run']],
     ['const a = {}; [...[a]][0].inner = obj;', ['alias a.inner.in.run']],
     ["const a = {}; Reflect.set(a, 'inner', obj);", ['alias a.inner.in.run']],
@@ -234,6 +291,9 @@ describe('listObjectUses', () => {
     'const Object = { freeze: mutate }; Object.freeze(obj);',
     'const Reflect = { set: mutate }; Reflect.set(obj, key, f);',
     'const Array = { isArray: mutate }; Array.isArray(obj);',
+    'const globalThis = { Object: { freeze: mutate } }; globalThis.Object.freeze(obj);',
+    'const window = { Object: { freeze: mutate } }; window.Object.freeze(obj);',
+    'const self = { Object: { freeze: mutate } }; self.Object.freeze(obj);',
   ])('%s はビルトインではないので、外へ渡したこととする', (code) => {
     expect(listUses(code)).toEqual(['escape']);
   });
@@ -252,6 +312,8 @@ describe('listObjectUses', () => {
     'obj.__proto__ = other;',
     "Object.defineProperty(obj, 'in', descriptor);",
     "Object.defineProperty(obj, 'in', { get: read });",
+    "Object.defineProperty(obj, 'in', { get value() { return first; } });",
+    "Object.defineProperty(obj, 'in', { set value(v) {} });",
     'Object.defineProperties(obj, descriptors);',
     "Object.defineProperty(other, 'in', { get: () => obj });",
     "Reflect.deleteProperty(obj, 'in');",
@@ -318,20 +380,100 @@ describe('listContainerSources', () => {
     ['const obj = outside;', ['alias outside.inner.run']],
     ['const obj = make().inner;', ['unknown']],
   ])('%s の初期化元を、入れ物の別名とする', (code, expected) => {
-    const sourceCode = inspectCode(`const base = make(); const other = make(); ${code}`);
-    const uses = (sourceCode.scopeManager?.scopes ?? [])
-      .flatMap(({ variables }) => variables)
-      .filter(({ name }) => name === 'obj')
-      .flatMap((variable) =>
-        listContainerSources(
-          { kind: 'alias', variable, path: ['inner', 'run'], shared: 1, isContainer: true },
-          {
-            sourceCode,
-            readMemberName: readMemberPropertyName,
-            readPropertyKey: readPropertyKeyName,
-          },
-        ),
-      );
-    expect(uses.map((use) => describeUse(use, sourceCode))).toEqual(expected);
+    expect(listBases(code)).toEqual(expected);
+  });
+
+  it.each([
+    ['const obj = Object.assign({}, other);', ['alias other.sub.inner.run']],
+    ['const { a, ...obj } = base;', ['alias base.sub.inner.run']],
+  ])('%s で写したプロパティの値は、元と共有した入れ物の別名とする', (code, expected) => {
+    expect(listBases(code, ['sub', 'inner', 'run'])).toEqual(expected);
+  });
+
+  it.each([
+    ['const [, ...obj] = base;', ['0', 'inner', 'run'], ['alias base..inner.run']],
+    ['const { __proto__: obj } = base;', ['inner', 'run'], ['alias base.inner.run']],
+  ])('%s では、読み替わる前のキーで元の入れ物をたどる', (code, path, expected) => {
+    expect(listBases(code, path)).toEqual(expected);
+  });
+});
+
+describe('listReturnedArguments', () => {
+  const listReturned = (code: string, path: readonly TracePathKey[]): readonly string[] => {
+    const sourceCode = inspectCode(code);
+    const statement = sourceCode.ast.body.at(-1);
+    if (
+      statement?.type !== 'ExpressionStatement' ||
+      statement.expression.type !== 'CallExpression'
+    ) {
+      throw new Error('前提条件: 最後の文が関数呼び出しのはず');
+    }
+    return listReturnedArguments(statement.expression, path, sourceCode).map(
+      ({ kind, node, path: rest }) => `${kind} ${describePath(sourceCode.getText(node), rest)}`,
+    );
+  };
+
+  it.each([
+    ['Object.freeze(a);', ['run'], ['value a.run']],
+    ['Object.seal(a);', ['run'], ['value a.run']],
+    ['Object.preventExtensions(a);', ['run'], ['value a.run']],
+    ['Object.assign(a, b);', [], ['value a']],
+    ['Object.assign(a, ...b);', ['run'], ['value a.run', 'value b..run']],
+    ['Object.setPrototypeOf(a, b);', [], ['value a']],
+    ['Object.setPrototypeOf(a, b);', ['run'], ['value a.run', 'value b.run']],
+    ["Object.defineProperty(a, 'run', { value: b });", ['run'], ['value a.run', 'value b']],
+    ["Object.defineProperty(a, 'other', { value: b });", ['run'], ['value a.run']],
+    ['Object.defineProperties(a, b);', [], ['value a']],
+    [
+      'Object.defineProperties(a, b);',
+      ['run'],
+      ['value a.run', 'cut Object.defineProperties(a, b).run'],
+    ],
+    ['Object.create(a);', [], ['value a']],
+    ['Object.create(a);', ['run'], ['value a.run']],
+    ['Object.create(a, b);', [], ['value a']],
+    ['Object.create(a, b);', ['run'], ['value a.run', 'cut Object.create(a, b).run']],
+    ['Object.values(a);', ['0', 'run'], ['value a..run']],
+    ['Object.values(a);', ['length'], []],
+    ['Array.from(a);', ['0', 'run'], ['value a..run']],
+    ['Array.from(a);', ['length'], []],
+    ['Array.from(a, map);', ['0', 'run'], []],
+    ['Array.of(a, ...b);', ['0', 'run'], ['value a.run', 'value b..run']],
+    ['Array.of(a);', ['length'], []],
+    ['make(a);', ['run'], []],
+    ['const Object = { freeze }; Object.freeze(a);', ['run'], []],
+  ])('%s の戻り値の %j は、引数の値から %j を返す', (code, path, expected) => {
+    expect(listReturned(code, path)).toEqual(expected);
+  });
+
+  it.each(['{ get value() { return b; } }', '{ set value(v) {} }', '{ get: read }', 'descriptor'])(
+    'Object.defineProperty の記述子 %s の値は読めないので、追跡を打ち切る',
+    (descriptor) => {
+      const call = `Object.defineProperty(a, 'run', ${descriptor})`;
+
+      expect(listReturned(`${call};`, ['run'])).toEqual(['value a.run', `cut ${call}.run`]);
+    },
+  );
+});
+
+describe('isGlobalName', () => {
+  it.each([
+    ['Object;', true],
+    ['type Object = string; Object;', true],
+    ['interface Object {} Object;', true],
+    ['const Object = {}; Object;', false],
+    ['const run = (Object) => Object;', false],
+    ["import { Object } from './custom.ts'; Object;", false],
+  ])('%s の Object がグローバルかどうかの判定は %s になる', (code, expected) => {
+    const sourceCode = inspectCode(code);
+    const identifiers = (sourceCode.scopeManager?.scopes ?? [])
+      .flatMap(({ references }) => references)
+      .map(({ identifier }) => identifier)
+      .filter((identifier) => identifier.type === 'Identifier')
+      .filter(({ parent }) => parent.type !== 'VariableDeclarator');
+
+    expect(identifiers.map((identifier) => isGlobalName(identifier, sourceCode))).toEqual([
+      expected,
+    ]);
   });
 });
