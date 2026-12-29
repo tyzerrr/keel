@@ -78,6 +78,74 @@ describe('traceOrigins', () => {
     expect(traceProbe(code)).toContain('ctx > db');
   });
 
+  it.each([
+    ['Object.create', 'probe(Object.create(ctx.db))'],
+    ['Object.create の別名', 'const box = Object.create(ctx); probe(box.db)'],
+    ['Object.values', 'const [raw] = Object.values({ held: ctx.db }); probe(raw)'],
+    ['Array.from', 'const [raw] = Array.from([ctx.db]); probe(raw)'],
+    ['Array.of', 'const [raw] = Array.of(ctx.db); probe(raw)'],
+  ])('%s が包んで返した値からも ctx の db を突き止める', (_name, code) => {
+    expect(traceProbe(code)).toContain('ctx > db');
+  });
+
+  it.each([
+    [
+      '「()」という名前のプロパティの分割代入',
+      "const { '()': raw } = { '()': ctx.db }; probe(raw)",
+    ],
+    ['「()」という名前のプロパティの読み取り', "const box = { '()': ctx.db }; probe(box['()'])"],
+    [
+      '__proto__ の分割代入',
+      'const { __proto__: proto } = { __proto__: { raw: ctx.db } }; probe(proto.raw)',
+    ],
+    [
+      '__proto__ の読み取り',
+      'const box = { __proto__: { raw: ctx.db } }; probe(box.__proto__.raw)',
+    ],
+    ['__proto__ への動的なキー', 'const box = { __proto__: { raw: ctx.db } }; probe(box[key].raw)'],
+    [
+      '算出キーで定義した自前の __proto__',
+      "const box = { ['__proto__']: { raw: ctx.db } }; probe(box.__proto__.raw)",
+    ],
+    [
+      '短縮記法で定義した自前の __proto__',
+      'const __proto__ = { raw: ctx.db }; const box = { __proto__ }; probe(box.__proto__.raw)',
+    ],
+  ])('%s からも ctx の db を突き止める', (_name, code) => {
+    expect(traceProbe(code)).toContain('ctx > db');
+  });
+
+  it('短縮記法の __proto__ はプロトタイプを設定しないので、受け継いだ値の候補にしない', () => {
+    const code = 'const __proto__ = { raw: ctx.db }; const box = { __proto__ }; probe(box.raw)';
+
+    expect(traceProbe(code)).not.toContain('ctx > db');
+  });
+
+  it.each([
+    [
+      '配列の残余',
+      "const arr = [other, other]; arr['1'] = ctx.db; const [, ...rest] = arr; probe(rest['0'])",
+    ],
+    [
+      '__proto__ に入れた入れ物',
+      'const box = { a: {} }; ({ __proto__: box }).a.inner = ctx.db; probe(box.a.inner)',
+    ],
+    [
+      '配列の残余で受け取った入れ物',
+      "const outer = [{}, {}]; const [, ...rest] = outer; rest['0'].inner = ctx.db; probe(outer['1'].inner)",
+    ],
+    [
+      '配列の残余に入れた入れ物',
+      "const outer = [{}, { a: {} }]; const [, ...rest] = outer; const box = { inner: other }; rest['0'].a = box; outer['1'].a.inner = ctx.db; probe(box.inner)",
+    ],
+    [
+      '__proto__ の分割代入で受け取った入れ物',
+      'const outer = { a: {} }; const { __proto__: box } = outer; const held = { inner: other }; box.a = held; outer.a.inner = ctx.db; probe(held.inner)',
+    ],
+  ])('%s を通した代入でも ctx の db を突き止める', (_name, code) => {
+    expect(traceProbe(code, { mutable: true })).toContain('ctx > db');
+  });
+
   it('Object.assign の写し元は、写し先そのものの候補にしない', () => {
     expect(traceProbe('probe(Object.assign(target, source))')).toEqual([
       'Object.assign(target, source)',
@@ -457,6 +525,8 @@ describe('readStaticStringValue', () => {
     ['const a = b; const b = a; probe(a)', null],
     ["const cfg = { method: 'post' }; cfg.method = 'get'; probe(cfg.method)", null],
     ["const cfg = { method: 'post' }; cfg[key] = 'get'; probe(cfg.method)", null],
+    ["const cfg = { '()': 'get' }; cfg['()'] = 'post'; probe(cfg['()'])", null],
+    ["const cfg = { '()': 'get' }; probe(cfg['()'])", 'get'],
     ["const cfg = { method: 'post' }; cfg.path = 'get'; probe(cfg.method)", 'post'],
     ["probe(enabled ? 'post' : 'get')", null],
     ['probe(method)', null],
@@ -523,6 +593,42 @@ describe('listPossibleInvocations', () => {
   ])('%s は事前に束縛した引数も含めて読む', (code, kind, thisArgument, args) => {
     expect(listProbe(code)).toEqual([{ kind, callee: 'f', thisArgument, arguments: args }]);
   });
+
+  it.each([
+    [
+      '「()」という名前のプロパティ',
+      "const { '()': run } = { '()': f.bind(self, 'first') }; probe(run('second'))",
+    ],
+    [
+      '__proto__',
+      "const { __proto__: proto } = { __proto__: { run: f.bind(self, 'first') } }; probe(proto.run('second'))",
+    ],
+  ])('%s から取り出した bind の引数も読む', (_name, code) => {
+    expect(listProbe(code)).toEqual([
+      { kind: 'bound', callee: 'f', thisArgument: 'self', arguments: ["'first'", "'second'"] },
+    ]);
+  });
+
+  it('配列の残余で添字がずれても、代入した bind の引数を読む', () => {
+    const code =
+      "const arr = [other, other]; arr['1'] = f.bind(self, 'first'); const [, ...rest] = arr; probe(rest['0']('second'))";
+
+    expect(listProbe(code, { mutable: true })).toContainEqual({
+      kind: 'bound',
+      callee: 'f',
+      thisArgument: 'self',
+      arguments: ["'first'", "'second'"],
+    });
+  });
+
+  it.each(['{ get value() { return f.bind(self, a); } }', '{ set value(v) {} }'])(
+    'Object.defineProperty の記述子 %s の値は読めないので、引数を不明にした候補を加える',
+    (descriptor) => {
+      const code = `const all = Object.defineProperty({ run: g }, 'run', ${descriptor}); probe(all.run(b))`;
+
+      expect(listProbe(code)).toContainEqual(expect.objectContaining({ arguments: null }));
+    },
+  );
 
   it('分岐で束縛が分かれる場合は、候補をすべて返す', () => {
     expect(
@@ -1296,6 +1402,11 @@ describe('listPossibleInvocations', () => {
       "const NAME = 'call'; const make = () => ({ run: f.bind(null, a) }); probe(make[NAME](null).run(b))",
       'make[NAME](null).run',
     ],
+    [
+      '変数に入れた apply で呼んだ関数が返すオブジェクト',
+      "const NAME = 'apply'; const make = () => ({ run: f[key](null, a) }); probe(make[NAME](null, []).run(b))",
+      'make[NAME](null, []).run',
+    ],
   ])('%sに bind があるときは、引数を不明にする', (_name, code, callee) => {
     expect(listProbe(code, { mutable: true })).toEqual([
       { kind: 'direct', callee, thisArgument: null, arguments: null },
@@ -1316,9 +1427,23 @@ describe('listPossibleInvocations', () => {
       'const [create] = [make]; probe(create().run(b))',
       'create().run',
     ],
+    [
+      'リテラルの算出キーで分割代入して呼んだ',
+      'const all = { 0: make }; const { [0]: create } = all; probe(create().run(b))',
+      'create().run',
+    ],
   ])('%s関数が bind を返さなければ、引数を不明にしない', (_name, code, callee) => {
     expect(listProbe(`const make = () => ({ run: g }); ${code}`, { mutable: true })).toEqual([
       { kind: 'direct', callee, thisArgument: null, arguments: ['b'] },
+    ]);
+  });
+
+  it('リテラルの算出キーは動的なキーではないので、取り出した関数の戻り値の引数を不明にしない', () => {
+    const code =
+      'const make = () => g; const all = { 0: make }; const { [0]: create } = all; probe(create()(b))';
+
+    expect(listProbe(code, { mutable: true })).toEqual([
+      { kind: 'direct', callee: 'create()', thisArgument: null, arguments: ['b'] },
     ]);
   });
 

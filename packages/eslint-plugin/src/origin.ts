@@ -9,7 +9,6 @@ import { listPossibleValues, unwrapExpression } from './expression.ts';
 import { isImmediatelyInvoked, readInvocation } from './invocation.ts';
 import type { Invocation } from './invocation.type.ts';
 import {
-  CALL_KEY,
   findHeldVariable,
   isGlobalName,
   isElementKey,
@@ -17,15 +16,23 @@ import {
   listContainerSources,
   listObjectUses,
   listReturnedArguments,
+  serializeTracePath,
 } from './object-use.ts';
-import type { AliasUse, KeyReader, ObjectUse, UseCache } from './object-use.type.ts';
+import {
+  type AliasUse,
+  CALL_KEY,
+  type HeldVariable,
+  type KeyReader,
+  type ObjectUse,
+  type TraceOrigin,
+  type UseCache,
+} from './object-use.type.ts';
 import type {
   CalleeSplit,
   CalleeState,
   CalleeStep,
   CalleeTarget,
   FirstArgumentCall,
-  HeldVariable,
   HiddenValue,
   KeyState,
   ModuleExport,
@@ -173,7 +180,7 @@ const newSources = (sources: readonly TraceSource[], absent: TraceSource): Trace
 
 const readPropertySource = (
   property: TSESTree.Property,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
   scope: TraceState,
 ): TraceSource => {
   const rest = path.slice(1);
@@ -187,9 +194,28 @@ const readPropertySource = (
     : { kind: 'value', node: property.value, path: rest };
 };
 
+const isPrototypeSetter = (property: TSESTree.Property, key: string | null): boolean =>
+  key === '__proto__' &&
+  !property.computed &&
+  !property.shorthand &&
+  !property.method &&
+  property.kind === 'init';
+
+const listPrototypeSources = (
+  { value }: TSESTree.Property,
+  path: TraceOrigin['path'],
+): readonly TraceSource[] => {
+  const [key, ...rest] = path;
+  if (key === '__proto__') {
+    return [{ kind: 'value', node: value, path: rest }];
+  }
+  const inherited: TraceSource = { kind: 'value', node: value, path };
+  return key === null ? [{ kind: 'value', node: value, path: rest }, inherited] : [inherited];
+};
+
 const listObjectSources = (
   object: TSESTree.ObjectExpression,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
   scope: TraceState,
 ): TraceSources => {
   const [key] = path;
@@ -201,8 +227,8 @@ const listObjectSources = (
       continue;
     }
     const propertyKey = readResolvedPropertyKeyName(property, scope.sourceCode);
-    if (propertyKey === '__proto__' && !property.computed) {
-      sources.push({ kind: 'value', node: property.value, path });
+    if (isPrototypeSetter(property, propertyKey)) {
+      sources.push(...listPrototypeSources(property, path));
     } else if (propertyKey === null || key === null) {
       sources.push(readPropertySource(property, path, scope));
     } else if (propertyKey === key && property.kind === 'set') {
@@ -221,7 +247,7 @@ const listObjectSources = (
 
 const listArraySources = (
   array: TSESTree.ArrayExpression,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
 ): TraceSources => {
   const [index, ...rest] = path;
   const isElement = isElementKey(index);
@@ -238,7 +264,7 @@ const listArraySources = (
 
 const listDeclaratorSources = (
   declarator: TSESTree.VariableDeclarator,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
 ): TraceSources => {
   if (declarator.init !== null) {
     return [{ kind: 'value', node: declarator.init, path }];
@@ -256,7 +282,7 @@ const listDeclaratorSources = (
 
 const listMethodBindings = (
   property: TSESTree.Property,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
   scope: TraceState,
 ): readonly TraceSource[] => {
   if (path[0] !== CALL_KEY) {
@@ -269,7 +295,7 @@ const listMethodBindings = (
 
 const listBindingSources = (
   target: TSESTree.Node,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
   scope: TraceState,
 ): TraceSources => {
   const { parent } = target;
@@ -289,8 +315,11 @@ const listBindingSources = (
       ];
     }
     case AST_NODE_TYPES.RestElement:
-      return parent.parent.type === AST_NODE_TYPES.ObjectPattern ||
-        parent.parent.type === AST_NODE_TYPES.ArrayPattern
+      if (parent.parent.type === AST_NODE_TYPES.ArrayPattern) {
+        const shifted = isElementKey(path[0]) ? [null, ...path.slice(1)] : path;
+        return listBindingSources(parent.parent, shifted, scope);
+      }
+      return parent.parent.type === AST_NODE_TYPES.ObjectPattern
         ? listBindingSources(parent.parent, path, scope)
         : listBindingSources(parent, path, scope);
     case AST_NODE_TYPES.ArrayPattern:
@@ -323,7 +352,7 @@ const isLetVariable = (definition: TSESLint.Scope.Definition): boolean =>
 
 const listDefinitionSources = (
   definition: TSESLint.Scope.Definition,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
   scope: TraceState,
 ): TraceSources => {
   switch (definition.type) {
@@ -390,7 +419,7 @@ const listVariableUses = (
   }
   const cached = cache.get(variable) ?? new Map<string, readonly ObjectUse[]>();
   cache.set(variable, cached);
-  const key = JSON.stringify(path);
+  const key = serializeTracePath(path);
   const uses = cached.get(key) ?? searchVariableUses({ variable, path }, reader);
   cached.set(key, uses);
   return uses;
@@ -407,7 +436,7 @@ const isObjectLiteral = ({ defs }: HeldVariable): boolean =>
 const listUseSources = (
   use: ObjectUse,
   variable: HeldVariable,
-  { node, path }: ValueOrigin,
+  { node, path }: TraceOrigin,
   scope: TraceState,
 ): readonly TraceSource[] => {
   switch (use.kind) {
@@ -426,7 +455,7 @@ const listUseSources = (
 
 const listVariableSources = (
   variable: HeldVariable,
-  { node, path }: ValueOrigin,
+  { node, path }: TraceOrigin,
   scope: TraceState,
 ): TraceSources => {
   const rebinds = variable.references.filter(
@@ -474,7 +503,7 @@ const readCall = (
     : invocation;
 };
 
-const readBinding = ({ node, path }: ValueOrigin): Invocation | null => {
+const readBinding = ({ node, path }: TraceOrigin): Invocation | null => {
   if (path.length > 0 || node.type !== AST_NODE_TYPES.CallExpression) {
     return null;
   }
@@ -521,7 +550,7 @@ const listFunctionResults = (
 
 const listClassSources = (
   { body, superClass }: TSESTree.ClassDeclaration | TSESTree.ClassExpression,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
 ): readonly TraceSource[] => {
   const rest = path.slice(1);
   const isConstructed = path[0] === CALL_KEY;
@@ -546,7 +575,7 @@ const listClassSources = (
 
 const listHiddenSources = (
   value: TSESTree.Node,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
   { sourceCode }: TraceState,
 ): readonly TraceSource[] => {
   switch (value.type) {
@@ -555,11 +584,10 @@ const listHiddenSources = (
       return [{ kind: 'value', node: callee, path: kind === 'bind' ? path : [CALL_KEY, ...path] }];
     }
     case AST_NODE_TYPES.NewExpression:
-      return [path, [CALL_KEY, ...path]].map((held) => ({
-        kind: 'value',
-        node: value.callee,
-        path: held,
-      }));
+      return [
+        { kind: 'value', node: value.callee, path },
+        { kind: 'value', node: value.callee, path: [CALL_KEY, ...path] },
+      ];
     case AST_NODE_TYPES.ArrowFunctionExpression:
     case AST_NODE_TYPES.FunctionExpression:
     case AST_NODE_TYPES.FunctionDeclaration:
@@ -576,7 +604,7 @@ const listHiddenSources = (
 
 const listValueSources = (
   value: TSESTree.Node,
-  path: ValueOrigin['path'],
+  path: TraceOrigin['path'],
   scope: TraceState,
 ): TraceSources => {
   if (value.type === AST_NODE_TYPES.MemberExpression) {
@@ -605,7 +633,7 @@ const listValueSources = (
     : [{ kind: 'cut', node: value, path }];
 };
 
-const listSourceValues = ({ node, path }: ValueOrigin): readonly ValueOrigin[] =>
+const listSourceValues = ({ node, path }: TraceOrigin): readonly TraceOrigin[] =>
   listPossibleValues(node, { awaited: true }).map((value) => ({ node: value, path }));
 
 const readIdentity = (
@@ -627,11 +655,11 @@ const newVisitLog = () => {
     },
     visit: (
       target: TSESTree.Node | HeldVariable,
-      path: ValueOrigin['path'],
+      path: TraceOrigin['path'],
       depth = 0,
     ): boolean => {
       const depths = visits.get(target) ?? new Map<string, number>();
-      const key = JSON.stringify(path);
+      const key = serializeTracePath(path);
       const known = depths.get(key);
       const isWorthVisiting = known === undefined || depth < known;
       if (isWorthVisiting) {
@@ -642,11 +670,11 @@ const newVisitLog = () => {
   };
 };
 
-const listReachableOrigins = (sources: TraceSources, state: TraceState): readonly ValueOrigin[] => {
-  const origins: ValueOrigin[] = [];
+const listReachableOrigins = (sources: TraceSources, state: TraceState): readonly TraceOrigin[] => {
+  const origins: TraceOrigin[] = [];
   const listed = newVisitLog();
   const followed = newVisitLog();
-  const followValue = (value: ValueOrigin, depth: number): void => {
+  const followValue = (value: TraceOrigin, depth: number): void => {
     const { node, path } = value;
     if (node.type !== AST_NODE_TYPES.MemberExpression && listed.visit(node, path)) {
       origins.push({ node, path });
@@ -683,6 +711,11 @@ const listReachableOrigins = (sources: TraceSources, state: TraceState): readonl
   return origins;
 };
 
+const newValueOrigin = ({ node, path }: TraceOrigin): ValueOrigin => ({
+  node,
+  path: path.map((key) => (key === CALL_KEY ? null : key)),
+});
+
 const newTraceState = (
   sourceCode: TraceState['sourceCode'],
   options: TraceOptions,
@@ -693,7 +726,9 @@ export const traceOrigins = (
   sourceCode: TraceState['sourceCode'],
   options: TraceOptions = {},
 ): readonly ValueOrigin[] =>
-  listReachableOrigins([{ kind: 'value', node, path: [] }], newTraceState(sourceCode, options));
+  listReachableOrigins([{ kind: 'value', node, path: [] }], newTraceState(sourceCode, options)).map(
+    newValueOrigin,
+  );
 
 export const traceBindingTarget = (
   target: TSESTree.Node,
@@ -701,7 +736,7 @@ export const traceBindingTarget = (
   options: TraceOptions = {},
 ): readonly ValueOrigin[] => {
   const scope = newTraceState(sourceCode, options);
-  return listReachableOrigins(listBindingSources(target, [], scope), scope);
+  return listReachableOrigins(listBindingSources(target, [], scope), scope).map(newValueOrigin);
 };
 
 export const isMethodReference = (
@@ -712,7 +747,7 @@ export const isMethodReference = (
   traceOrigins(node, sourceCode, { mutable: true }).some(({ path }) => path.at(-1) === methodName);
 
 const newHiddenValue = (
-  { node, path }: ValueOrigin,
+  { node, path }: TraceOrigin,
   isOpen: boolean,
   maxLength: number,
 ): HiddenValue =>
@@ -736,7 +771,7 @@ const isBoundFunction = (
   (path[0] === CALL_KEY && path.length === 1 && isDynamicMember(node, sourceCode));
 
 const listMethodResults = (
-  { node, path }: ValueOrigin,
+  { node, path }: TraceOrigin,
   sourceCode: TraceState['sourceCode'],
 ): readonly TraceSource[] => {
   const [key, ...rest] = path;
@@ -760,7 +795,7 @@ const listMethodResults = (
 };
 
 const searchHiddenBinding = (
-  origin: ValueOrigin,
+  origin: TraceOrigin,
   sourceCode: TraceState['sourceCode'],
 ): boolean => {
   const scope: TraceState = { sourceCode, mutable: true, view: 'hidden' };
@@ -774,7 +809,7 @@ const searchHiddenBinding = (
       queue.push(value);
     }
   };
-  const enqueueAll = ({ node, path }: ValueOrigin, isOpen: boolean): void => {
+  const enqueueAll = ({ node, path }: TraceOrigin, isOpen: boolean): void => {
     for (const value of listPossibleValues(node, { awaited: true })) {
       enqueue(newHiddenValue({ node: value, path }, isOpen, maxLength));
       if (isOpen && path.length === 0) {
@@ -815,26 +850,26 @@ const hiddenBindings = new WeakMap<
   WeakMap<TSESTree.Node | HeldVariable, Map<string, boolean>>
 >();
 
-const hidesBinding = (origin: ValueOrigin, sourceCode: TraceState['sourceCode']): boolean => {
+const hidesBinding = (origin: TraceOrigin, sourceCode: TraceState['sourceCode']): boolean => {
   const searched = hiddenBindings.get(sourceCode) ?? new WeakMap();
   hiddenBindings.set(sourceCode, searched);
   const identity = readIdentity(origin.node, sourceCode);
   const results = searched.get(identity) ?? new Map<string, boolean>();
   searched.set(identity, results);
-  const key = JSON.stringify(origin.path);
+  const key = serializeTracePath(origin.path);
   const result = results.get(key) ?? searchHiddenBinding(origin, sourceCode);
   results.set(key, result);
   return result;
 };
 
 const listUnboundSteps = (
-  origin: ValueOrigin,
+  origin: TraceOrigin,
   { sourceCode, trail }: CalleeState,
 ): readonly CalleeStep[] => {
   const scope: TraceState = { sourceCode, mutable: true, view: 'values' };
   const maxLength = origin.path.length + MAX_TRACED_VARIABLES;
   const steps: CalleeStep[] = [];
-  const queue: ValueOrigin[] = [origin];
+  const queue: TraceOrigin[] = [origin];
   const queued = newVisitLog();
   for (const { node, path } of queue) {
     if (path.length === 0) {
@@ -886,11 +921,11 @@ const splitCalleeSources = (
 
 const calleeSplits = new WeakMap<TSESTree.Node | HeldVariable, Map<string, CalleeSplit>>();
 
-const readCalleeSplit = ({ node, path }: ValueOrigin, state: CalleeState): CalleeSplit => {
+const readCalleeSplit = ({ node, path }: TraceOrigin, state: CalleeState): CalleeSplit => {
   const identity = readIdentity(node, state.sourceCode);
   const splits = calleeSplits.get(identity) ?? new Map<string, CalleeSplit>();
   calleeSplits.set(identity, splits);
-  const key = JSON.stringify([state.mutable, ...path]);
+  const key = `${state.mutable} ${serializeTracePath(path)}`;
   const split =
     splits.get(key) ?? splitCalleeSources(listValueSources(node, path, state), state.sourceCode);
   splits.set(key, split);
@@ -923,7 +958,7 @@ const traceCalleeSplit = (
 };
 
 const returnsUnbound = (
-  { node, path }: ValueOrigin,
+  { node, path }: TraceOrigin,
   sourceCode: TraceState['sourceCode'],
 ): boolean =>
   node.type === AST_NODE_TYPES.CallExpression &&
@@ -933,7 +968,7 @@ const returnsUnbound = (
   );
 
 const traceCalleeValue = (
-  { node, path }: ValueOrigin,
+  { node, path }: TraceOrigin,
   state: CalleeState,
 ): readonly CalleeStep[] => {
   const trail = path.length === 0 ? [...state.trail, node] : state.trail;

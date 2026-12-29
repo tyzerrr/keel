@@ -1,5 +1,6 @@
 import type { TSESLint, TSESTree } from '@typescript-eslint/utils';
 import type { Invocation } from './invocation.type.ts';
+import type { HeldVariable, TraceOrigin } from './object-use.type.ts';
 
 export type PropertyName = TSESTree.Identifier['name'];
 
@@ -7,8 +8,6 @@ export type ValueOrigin = {
   readonly node: TSESTree.Node;
   readonly path: readonly (PropertyName | null)[];
 };
-
-export type HeldVariable = Pick<TSESLint.Scope.Variable, 'name' | 'defs' | 'references'>;
 
 export type TraceOptions = {
   readonly mutable?: boolean;
@@ -20,7 +19,7 @@ export type KeyState = {
 };
 
 export type TraceSource =
-  (ValueOrigin & { readonly kind: 'value' | 'end' | 'cut' }) | { readonly kind: 'none' };
+  (TraceOrigin & { readonly kind: 'value' | 'end' | 'cut' }) | { readonly kind: 'none' };
 
 export type TraceSources = readonly [TraceSource, ...(readonly TraceSource[])];
 
@@ -32,10 +31,10 @@ export type TraceState = {
 
 export type VariablePath = {
   readonly variable: HeldVariable;
-  readonly path: ValueOrigin['path'];
+  readonly path: TraceOrigin['path'];
 };
 
-export type HiddenValue = ValueOrigin & {
+export type HiddenValue = TraceOrigin & {
   readonly isOpen: boolean;
 };
 
