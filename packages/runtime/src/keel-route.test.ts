@@ -690,6 +690,49 @@ describe('OpenAPI 文書', () => {
     expect(paths['/api/ping']?.get?.responses['204']).toEqual({ description: 'alive' });
   });
 
+  it('整数のクエリは範囲と既定値を integer として載せ、ほかの項目と検証の動きは変えない', async () => {
+    const { app } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/invoices',
+        request: {
+          query: z
+            .object({
+              page: newIntegerQueryParamSchema({ min: 1, max: 100, defaultValue: 20 }),
+              q: z.string().max(5).optional(),
+              version: newIntegerQueryParamSchema({ min: 0 }),
+              offset: newIntegerQueryParamSchema({ min: -5 }).optional(),
+            })
+            .strict()
+            .readonly(),
+        },
+        response: {
+          status: 200,
+          description: 'echo',
+          schema: z.object({ page: z.number(), version: z.number() }).strict(),
+        },
+        handler: ({ input }) => okAsync({ page: input.query.page, version: input.query.version }),
+      }),
+    ]);
+
+    expect(app.getOpenAPIDocument(DOC_CONFIG).paths['/api/invoices']?.get?.parameters).toEqual([
+      {
+        name: 'page',
+        in: 'query',
+        required: false,
+        schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+      },
+      { name: 'q', in: 'query', required: false, schema: { type: 'string', maxLength: 5 } },
+      { name: 'version', in: 'query', required: true, schema: { type: 'integer', minimum: 0 } },
+      { name: 'offset', in: 'query', required: false, schema: { type: 'integer', minimum: -5 } },
+    ]);
+    const valid = await app.request('/api/invoices?version=3');
+    expect(await valid.json()).toEqual({ page: 20, version: 3 });
+    expect((await app.request('/api/invoices?version=3&page=101')).status).toBe(400);
+    expect((await app.request('/api/invoices?version=1e2')).status).toBe(400);
+    expect((await app.request('/api/invoices?version=3&unknown=1')).status).toBe(400);
+  });
+
   it('旧形式のルートと並行して動き、同じ文書に並ぶ', async () => {
     const { app } = newApp([searchRoute]);
     app.openapi(

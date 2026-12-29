@@ -63,6 +63,7 @@ import type {
   IdempotencyStoreOptions,
 } from './idempotency.type.ts';
 import { KEEL_ROUTE, type KeelRoute, type RouteDefinition } from './keel-route.type.ts';
+import { findIntegerQueryDocSchema } from './pagination.ts';
 import {
   KeelQaResetRequestSchema,
   QA_KEEL_ENVS,
@@ -694,6 +695,16 @@ const attachCrossRealmZodBodyValidation = <TRole extends string>(
   return app;
 };
 
+const newQueryDocSchema = (query: z.AnyZodObject): z.AnyZodObject =>
+  query.extend(
+    Object.fromEntries(
+      Object.entries<z.ZodTypeAny>(query.shape).flatMap(([key, schema]) => {
+        const docSchema = findIntegerQueryDocSchema(schema);
+        return docSchema === undefined ? [] : [[key, docSchema]];
+      }),
+    ),
+  );
+
 const newOpenApiRouteConfig = ({
   method,
   path,
@@ -706,7 +717,7 @@ const newOpenApiRouteConfig = ({
   'x-keel-access': access,
   request: {
     ...(params === undefined ? {} : { params }),
-    ...(query === undefined ? {} : { query }),
+    ...(query === undefined ? {} : { query: newQueryDocSchema(query) }),
   },
   responses: {
     [response.status]: {

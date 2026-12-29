@@ -54,6 +54,23 @@ const newStrictIntPipe = (options: {
     .transform((value) => Number(value))
     .pipe(newBoundedIntSchema(options));
 
+const integerQueryDocSchemas = new WeakMap<z.ZodTypeAny, z.ZodTypeAny>();
+
+const newIntegerQueryDocSchema = (options: {
+  readonly min: number;
+  readonly max?: number;
+  readonly defaultValue?: number;
+}): z.ZodTypeAny => {
+  const lowerBounded = z.number().int().min(options.min);
+  const bounded = options.max === undefined ? lowerBounded : lowerBounded.max(options.max);
+  return options.defaultValue === undefined ? bounded : bounded.default(options.defaultValue);
+};
+
+export const findIntegerQueryDocSchema = (schema: z.ZodTypeAny): z.ZodTypeAny | undefined =>
+  schema instanceof z.ZodOptional
+    ? findIntegerQueryDocSchema(schema.unwrap())?.optional()
+    : integerQueryDocSchemas.get(schema);
+
 export function newIntegerQueryParamSchema(options: {
   readonly min: number;
   readonly max?: number;
@@ -69,13 +86,16 @@ export function newIntegerQueryParamSchema(options: {
   readonly defaultValue?: number;
 }): z.ZodType<number, z.ZodTypeDef, string | undefined> | z.ZodType<number, z.ZodTypeDef, string> {
   const strictIntPipe = newStrictIntPipe(options);
-  return options.defaultValue !== undefined
-    ? z
-        .string({ invalid_type_error: INTEGER_QUERY_PARAM_MESSAGE })
-        .optional()
-        .default(String(options.defaultValue))
-        .pipe(strictIntPipe)
-    : strictIntPipe;
+  const schema =
+    options.defaultValue !== undefined
+      ? z
+          .string({ invalid_type_error: INTEGER_QUERY_PARAM_MESSAGE })
+          .optional()
+          .default(String(options.defaultValue))
+          .pipe(strictIntPipe)
+      : strictIntPipe;
+  integerQueryDocSchemas.set(schema, newIntegerQueryDocSchema(options));
+  return schema;
 }
 
 const newPaginationOffset = (query: PaginationQuery): PaginationOffset =>
