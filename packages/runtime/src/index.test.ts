@@ -71,6 +71,7 @@ describe('@keel/runtime public API', () => {
         'UnitPriceSchema',
         'defineSeedScenarios',
         'optionalTenantRef',
+        'optionalTenantSelfRef',
         'parseAllowedKeelEnv',
         'parseCanaryToken',
         'parseKeelEnv',

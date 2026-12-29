@@ -146,6 +146,22 @@ export type OptionalTenantRefColumnBuilder<
   TColumnName extends string,
 > = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, TTarget['id']['_']['data']>, '_'>;
 
+export type OptionalTenantSelfRefColumnBuilder<
+  TName extends string,
+  TColumnName extends string,
+> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, RecordId>, '_'> & {
+  readonly keelSelfRefTable?: TName;
+};
+
+export type KeelTableSelfRefColumns<
+  TName extends string,
+  TColumns extends KeelTableDomainColumns,
+> = {
+  readonly [K in keyof TColumns]: 'keelSelfRefTable' extends keyof TColumns[K]
+    ? { readonly keelSelfRefTable?: TName }
+    : unknown;
+};
+
 export type KeelIdempotencyTableColumns = {
   readonly idempotencyScope: TypedPgColumn<IdempotencyScope, true, 'string', 'PgText'>;
   readonly idempotencyKey: TypedPgColumn<IdempotencyKey, true, 'string', 'PgText'>;

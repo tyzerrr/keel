@@ -21,6 +21,7 @@ import {
   keelIdempotencyTable,
   keelTable,
   optionalTenantRef,
+  optionalTenantSelfRef,
   tenantRef,
 } from './table.ts';
 import type {
@@ -41,6 +42,10 @@ type ColumnsParameter<TColumns extends KeelTableDomainColumns> = Parameters<
 const CLIENT_A = '00000000-0000-4000-8000-00000000000a';
 
 const CLIENT_B = '00000000-0000-4000-8000-00000000000b';
+
+const DEPARTMENT_ROOT = '00000000-0000-4000-8000-0000000000d1';
+
+const DEPARTMENT_CHILD = '00000000-0000-4000-8000-0000000000d2';
 
 const MISSING_ID = '00000000-0000-4000-8000-00000000000f';
 
@@ -122,6 +127,10 @@ const projectsTable = keelTable('projects', {
   clientId: optionalTenantRef(clientsTable, 'client_id'),
 });
 
+const departmentsTable = keelTable('departments', {
+  parentId: optionalTenantSelfRef('departments', 'parent_id'),
+});
+
 const idempotencyKeysTable = keelIdempotencyTable('idempotency_keys');
 
 const PGLITE_STARTUP_TIMEOUT_MS = 60_000;
@@ -136,6 +145,7 @@ beforeAll(async () => {
   await client.exec(renderCreateTable(clientsTable));
   await client.exec(renderCreateTable(invoicesTable));
   await client.exec(renderCreateTable(projectsTable));
+  await client.exec(renderCreateTable(departmentsTable));
 }, PGLITE_STARTUP_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -311,6 +321,7 @@ describe('keelTable', () => {
     const references = {
       clientId: tenantRef(clientsTable, 'client_id'),
       ownerId: optionalTenantRef(clientsTable, 'owner_id'),
+      parentId: optionalTenantSelfRef('items', 'parent_id'),
     };
     const idempotency = keelIdempotencyColumns();
 
@@ -324,9 +335,11 @@ describe('keelTable', () => {
   it('参照カラムの SQL 名に基本カラムの SQL 名を使うと引数の型を満たさない', () => {
     const required = { owner: tenantRef(clientsTable, 'tenant_id') };
     const optional = { owner: optionalTenantRef(clientsTable, 'id') };
+    const self = { parent: optionalTenantSelfRef('items', 'deleted_at') };
 
     expectTypeOf(required).not.toExtend<ColumnsParameter<typeof required>>();
     expectTypeOf(optional).not.toExtend<ColumnsParameter<typeof optional>>();
+    expectTypeOf(self).not.toExtend<ColumnsParameter<typeof self>>();
   });
 
   it('extra は読み取り専用の配列を返せる', () => {
@@ -438,6 +451,42 @@ describe('optionalTenantRef', () => {
   });
 });
 
+describe('optionalTenantSelfRef', () => {
+  it('NULL を許す uuid カラムに、定義中のテーブル自身への複合外部キーを張る', () => {
+    expect(departmentsTable.parentId.getSQLType()).toBe('uuid');
+    expect(departmentsTable.parentId.notNull).toBe(false);
+    expect(readForeignKeys(departmentsTable)).toEqual([
+      {
+        name: 'departments_parent_id_tenant_fk',
+        columns: ['tenant_id', 'parent_id'],
+        foreignTable: 'departments',
+        foreignColumns: ['tenant_id', 'id'],
+      },
+    ]);
+  });
+
+  it('行の型は自分のテーブルの ID か null になる', () => {
+    type Department = (typeof departmentsTable)['$inferSelect'];
+
+    expectTypeOf(departmentsTable).toExtend<KeelTable>();
+    expectTypeOf<Department['parentId']>().toEqualTypeOf<Department['id'] | null>();
+  });
+
+  it('定義中のテーブルと違う名前の自己参照は、keelTable の引数の型を満たさない', () => {
+    const own = { parentId: optionalTenantSelfRef('items', 'parent_id') };
+    const other = { parentId: optionalTenantSelfRef('departments', 'parent_id') };
+
+    expectTypeOf(own).toExtend<ColumnsParameter<typeof own>>();
+    expectTypeOf(other).not.toExtend<ColumnsParameter<typeof other>>();
+  });
+
+  it('返すカラムビルダーは、参照や型を変えられるメソッドを公開しない', () => {
+    const builder = optionalTenantSelfRef('departments', 'parent_id');
+
+    expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_' | 'keelSelfRefTable'>();
+  });
+});
+
 describe('keelIdempotencyTable', () => {
   it('論理削除されていない行だけを対象に、テナント・スコープ・キーの一意インデックスを付ける', () => {
     expect(readIndexes(idempotencyKeysTable)).toEqual([
@@ -525,7 +574,7 @@ describe('keelTable を適用した DB', () => {
   beforeEach(async () => {
     await client.exec(`
       ROLLBACK;
-      TRUNCATE invoices, projects, clients RESTART IDENTITY CASCADE;
+      TRUNCATE invoices, projects, departments, clients RESTART IDENTITY CASCADE;
       INSERT INTO clients (id, tenant_id, company_name, created_at, updated_at) VALUES
         ('${CLIENT_A}', 'tenant-a', 'A 社', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z'),
         ('${CLIENT_B}', 'tenant-b', 'B 社', '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z');
@@ -626,5 +675,35 @@ describe('keelTable を適用した DB', () => {
     await expect(
       client.query('UPDATE projects SET client_id = $1', [CLIENT_B]),
     ).rejects.toMatchObject({ code: '23503', constraint: 'projects_client_id_tenant_fk' });
+  });
+
+  const insertDepartment = (tenantId: string, id: string, parentId: string | null) =>
+    client.query(
+      `INSERT INTO departments (id, tenant_id, parent_id, created_at, updated_at)
+       VALUES ($1, $2, $3, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')
+       RETURNING id, parent_id`,
+      [id, tenantId, parentId],
+    );
+
+  it('自己参照は、親のない根の行と、同じテナントの親を持つ行を受け付ける', async () => {
+    expect((await insertDepartment('tenant-a', DEPARTMENT_ROOT, null)).rows).toEqual([
+      { id: DEPARTMENT_ROOT, parent_id: null },
+    ]);
+    expect((await insertDepartment('tenant-a', DEPARTMENT_CHILD, DEPARTMENT_ROOT)).rows).toEqual([
+      { id: DEPARTMENT_CHILD, parent_id: DEPARTMENT_ROOT },
+    ]);
+  });
+
+  it.each([
+    ['別テナントの行', DEPARTMENT_ROOT],
+    ['存在しない行', MISSING_ID],
+    ['別テーブルの行', CLIENT_B],
+  ])('自己参照でも、%s の ID を拒否する', async (_label, parentId) => {
+    await insertDepartment('tenant-a', DEPARTMENT_ROOT, null);
+
+    await expect(insertDepartment('tenant-b', DEPARTMENT_CHILD, parentId)).rejects.toMatchObject({
+      code: '23503',
+      constraint: 'departments_parent_id_tenant_fk',
+    });
   });
 });
