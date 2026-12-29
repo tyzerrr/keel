@@ -255,6 +255,7 @@ describe('resolveQaActorFromHeaders', () => {
     roleSchema: z.ZodType<TRole, z.ZodTypeDef, unknown>,
   ) => {
     const app = createKeelApp<TRole>({
+      reportInternalError: () => undefined,
       authMiddleware: createQaAuthMiddleware({
         keelEnv: KeelEnvSchema.parse('qa'),
         roleSchema,
