@@ -6,111 +6,90 @@ import {
 
 export const exemptions = [
   {
-    files: ['packages/e2e/src/keel-test.type.ts'],
-    exempt: { group: 'no-zod-passthrough' },
-    reason:
-      'シード結果の未知のキーを QA セッションへ引き継いでいる。QA Agent 側の開発が落ち着いたら .strict() へ直す。',
-  },
-];
-
-export default defineConfig(
-  {
-    ignores: ['**/dist/**', '**/node_modules/**'],
-  },
-  crossCuttingConfigs,
-  {
-    linterOptions: {
-      noInlineConfig: true,
-      reportUnusedDisableDirectives: 'error',
-    },
+    files: ['packages/runtime/src/idempotency.ts', 'packages/runtime/src/scoped-repo.ts'],
+    exempt: { rule: '@keel/no-raw-db' },
+    reason: '生の db を包んで隠す側の実装なので、ここだけは db を直接呼ぶ。',
   },
   {
-    files: [
-      'packages/runtime/src/idempotency.ts',
-      'packages/runtime/src/idempotency.test.ts',
-      'packages/runtime/src/scoped-repo.ts',
-      'packages/runtime/src/scoped-repo.test.ts',
-    ],
-    rules: {
-      '@keel/no-raw-db': [
-        'error',
-        {
-          allow: [
-            'packages/runtime/src/idempotency.ts',
-            'packages/runtime/src/idempotency.test.ts',
-            'packages/runtime/src/scoped-repo.ts',
-            'packages/runtime/src/scoped-repo.test.ts',
-          ],
-        },
-      ],
-    },
+    files: ['packages/runtime/src/idempotency.test.ts', 'packages/runtime/src/scoped-repo.test.ts'],
+    exempt: { rule: '@keel/no-raw-db' },
+    reason: 'リポジトリを通さずに行の中身を確かめるため、テストから実 DB を直接読む。',
   },
   {
     files: ['packages/runtime/src/http-error.ts'],
-    rules: {
-      '@keel/no-to-prefix-functions': ['error', { allow: ['toHttpResponse'] }],
-    },
+    exempt: { rule: '@keel/no-to-prefix-functions', names: ['toHttpResponse'] },
+    reason: 'アプリが使っている公開 API の名前なので変えない。',
+  },
+  {
+    files: ['packages/ui/src/api-error.ts'],
+    exempt: { rule: '@keel/parse-returns-result', names: ['parseApiError'] },
+    reason: '解析に失敗しても ApiError へ畳み込むため、Result を返す必要がない。',
+  },
+  {
+    files: ['packages/cli/src/cli.ts', 'packages/cli/src/runner.ts'],
+    exempt: { rule: '@keel/no-ambient-inputs' },
+    reason: 'CLI の入口とプロセス起動の境界で、時刻と環境変数を読んで内側へ渡す。',
+  },
+  {
+    files: ['packages/e2e/src/keel-test.ts'],
+    exempt: { rule: '@keel/no-ambient-inputs' },
+    reason: 'Playwright フィクスチャの入口で、接続先の環境変数と冪等キーの乱数を読む。',
   },
   {
     files: [
-      'packages/cli/src/cli.ts',
-      'packages/cli/src/runner.ts',
-      'packages/e2e/src/keel-test.ts',
       'packages/runtime/src/idempotency.ts',
       'packages/runtime/src/scoped-repo.ts',
       'packages/ui/src/use-app-mutation.ts',
     ],
-    rules: {
-      '@keel/no-ambient-inputs': [
-        'error',
-        {
-          allow: [
-            'packages/cli/src/cli.ts',
-            'packages/cli/src/runner.ts',
-            'packages/e2e/src/keel-test.ts',
-            'packages/runtime/src/idempotency.ts',
-            'packages/runtime/src/scoped-repo.ts',
-            'packages/ui/src/use-app-mutation.ts',
-          ],
-        },
-      ],
-    },
+    exempt: { rule: '@keel/no-ambient-inputs' },
+    reason: '現在時刻と冪等キーの既定値をここで 1 度だけ作り、呼び出し側は差し替えられる。',
   },
   {
-    files: ['packages/ui/src/api-error.ts'],
-    rules: {
-      '@keel/parse-returns-result': ['error', { allow: ['parseApiError'] }],
-    },
+    files: ['packages/cli/src/runner.test.ts'],
+    exempt: { rule: '@keel/no-real-time-wait-in-tests' },
+    reason: '実際の子プロセスの終了を待つため、偽のタイマーを使えない。',
   },
   {
-    files: ['packages/cli/src/runner.test.ts', 'packages/e2e/src/keel-test.test.ts'],
-    rules: {
-      '@keel/no-real-time-wait-in-tests': [
-        'error',
-        {
-          allow: ['packages/cli/src/runner.test.ts', 'packages/e2e/src/keel-test.test.ts'],
-        },
-      ],
-    },
+    files: ['packages/e2e/src/keel-test.test.ts'],
+    exempt: { rule: '@keel/no-real-time-wait-in-tests' },
+    reason: 'レスポンス本文の到着の遅れを実時間で再現している。',
   },
   {
-    files: [
-      'packages/cli/src/runner.test.ts',
-      'packages/e2e/src/keel-test.test.ts',
-      'packages/runtime/src/idempotency.test.ts',
-    ],
-    rules: {
-      '@keel/no-blind-async-wait-in-tests': [
-        'error',
-        {
-          allow: [
-            'packages/cli/src/runner.test.ts',
-            'packages/e2e/src/keel-test.test.ts',
-            'packages/runtime/src/idempotency.test.ts',
-          ],
-        },
-      ],
-    },
+    files: ['packages/cli/src/runner.test.ts'],
+    exempt: { rule: '@keel/no-blind-async-wait-in-tests' },
+    reason: '子プロセスの終了を知らせるイベントがなく、間隔を空けて生存を確かめる。',
   },
-  newExemptionConfigs(exemptions),
-);
+  {
+    files: ['packages/e2e/src/keel-test.test.ts'],
+    exempt: { rule: '@keel/no-blind-async-wait-in-tests' },
+    reason: 'レスポンス本文の到着の遅れを実時間で再現している。',
+  },
+  {
+    files: ['packages/runtime/src/idempotency.test.ts'],
+    exempt: { rule: '@keel/no-blind-async-wait-in-tests' },
+    reason: 'ミューテックスの待ち行列が進む順序を、マイクロタスク 1 回分の待機で確かめている。',
+  },
+  {
+    files: ['packages/e2e/src/keel-test.type.ts'],
+    exempt: { group: 'no-zod-passthrough' },
+    reason:
+      'シード結果の未知のキーを受け入れている。QA Agent の開発が落ち着いたら .strict() へ直す。',
+  },
+];
+
+export const newRepositoryEslintConfig = (rows) =>
+  defineConfig(
+    {
+      ignores: ['**/dist/**', '**/node_modules/**'],
+    },
+    crossCuttingConfigs,
+    {
+      linterOptions: {
+        noInlineConfig: true,
+        reportUnusedDisableDirectives: 'error',
+      },
+    },
+    newExemptionConfigs(rows),
+  );
+
+export default newRepositoryEslintConfig(exemptions);
