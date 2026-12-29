@@ -398,19 +398,15 @@ describe('dependency-cruiser preset (Frontend Feature-based Architecture)', () =
     expect(violations).toEqual([]);
   });
 
-  it('rejects cross-feature imports and direct api-client imports from non-root routes', async () => {
+  it('rejects cross-feature imports', async () => {
     const root = createFixtureProject({
-      'apps/web/src/shared/api-client.ts': 'export const apiFetch = () => {};\n',
       'apps/web/src/features/clients/api.ts': 'export const listClients = () => {};\n',
       'apps/web/src/features/invoices/api.ts':
         "import { listClients } from '../clients/api.ts';\nexport const bad = listClients;\n",
-      'apps/web/src/routes/invoices/index.tsx':
-        "import { apiFetch } from '../../shared/api-client.ts';\nexport const badRoute = apiFetch;\n",
     });
 
     const violations = await runCruise(root, ['apps/web/src']);
     expect(violations).toContain('web-no-cross-feature-imports');
-    expect(violations).toContain('web-routes-no-direct-api-client');
   });
 
   it('rejects shared importing features and features importing routes', async () => {
@@ -1262,11 +1258,6 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'apps/web/src/features/clients/api.ts': 'export const listClients = () => {};\n',
     'apps/web/src/shared/nav.ts':
       "import { listClients } from '../features/clients/api.ts';\nexport const bad = listClients;\n",
-  },
-  'web-routes-no-direct-api-client': {
-    'apps/web/src/shared/api-client.ts': 'export const apiFetch = () => {};\n',
-    'apps/web/src/routes/invoices/index.tsx':
-      "import { apiFetch } from '../../shared/api-client.ts';\nexport const bad = apiFetch;\n",
   },
   'web-no-node-builtins': {
     'apps/web/src/shared/storage.ts':

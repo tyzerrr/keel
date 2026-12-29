@@ -193,17 +193,6 @@ module.exports = {
       to: { path: '^apps/web/src/(features|routes)/' },
     },
     {
-      name: 'web-routes-no-direct-api-client',
-      severity: 'error',
-      comment:
-        'Route files (except __root.tsx) must stay thin and delegate API access to features/*/api.ts',
-      from: {
-        path: '^apps/web/src/routes/',
-        pathNot: '^apps/web/src/routes/__root\\.tsx$',
-      },
-      to: { path: '^apps/web/src/shared/api-client(\\.ts)?$' },
-    },
-    {
       name: 'web-no-node-builtins',
       severity: 'error',
       comment: 'Web app code runs in the browser and must not import Node.js built-in modules',

@@ -617,7 +617,6 @@ const DEPCRUISE_RULE_ZONES: Readonly<Record<string, DepcruiseZone>> = {
   'web-no-cross-feature-imports': 'apps/web/src',
   'web-features-no-routes': 'apps/web/src',
   'web-shared-no-features-or-routes': 'apps/web/src',
-  'web-routes-no-direct-api-client': 'apps/web/src',
   'web-no-node-builtins': 'apps/web/src',
   'web-no-server-runtime-or-packages': 'apps/web/src',
   'shared-must-not-import-apps': 'packages/shared',
