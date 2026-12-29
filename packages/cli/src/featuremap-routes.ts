@@ -851,11 +851,31 @@ const validateShellAndFeatureTestIds = (
           ];
         });
 
+  const sharedFilesByTestId: ReadonlyMap<string, readonly string[]> = new Map(
+    shellTestIds.flatMap((testId): readonly (readonly [string, readonly string[]])[] => {
+      const featureItems = featureEntriesByTestId.get(testId) ?? [];
+      const files = (shellWithFiles?.definingFilesByTestId.get(testId) ?? [])
+        .filter((file) =>
+          featureItems.some((item) => item.definingFilesByTestId.get(testId)?.includes(file)),
+        )
+        .toSorted(compareStrings);
+      return files.length === 0 ? [] : [[testId, files]];
+    }),
+  );
+
+  const sharedFileLines = [...sharedFilesByTestId].map(
+    ([testId, files]) =>
+      `- [共有ファイル] '${testId}': ${files.join(', ')} が共有レイアウトと画面の両方から import されています。testId の変更では直りません。共有レイアウト用と画面用の部品を別ファイルに分け、再 export を経由せず、それぞれのファイルから直接 import してください`,
+  );
+
   const shellPrefixLines =
     shellWithFiles === null
       ? []
       : shellTestIds
-          .filter((testId) => !testId.startsWith(SHELL_TEST_ID_PREFIX))
+          .filter(
+            (testId) =>
+              !sharedFilesByTestId.has(testId) && !testId.startsWith(SHELL_TEST_ID_PREFIX),
+          )
           .map((testId) => {
             const shellLocation = formatShellTestIdLocation(
               shellWithFiles.shell,
@@ -867,7 +887,7 @@ const validateShellAndFeatureTestIds = (
 
   const featurePrefixLines = [...featureEntriesByTestId.keys()]
     .toSorted(compareStrings)
-    .filter((testId) => testId.startsWith(SHELL_TEST_ID_PREFIX))
+    .filter((testId) => !sharedFilesByTestId.has(testId) && testId.startsWith(SHELL_TEST_ID_PREFIX))
     .map((testId) => {
       const featureLocations = (featureEntriesByTestId.get(testId) ?? [])
         .map((item) => formatFeatureTestIdLocation(item.entry, item.definingFilesByTestId, testId))
@@ -875,7 +895,12 @@ const validateShellAndFeatureTestIds = (
       return `- [画面接頭辞] '${testId}': 画面 (${featureLocations}) の要素は '${SHELL_TEST_ID_PREFIX}' で始めず機能名で始めてください`;
     });
 
-  const violations = [...collisionLines, ...shellPrefixLines, ...featurePrefixLines];
+  const violations = [
+    ...collisionLines,
+    ...sharedFileLines,
+    ...shellPrefixLines,
+    ...featurePrefixLines,
+  ];
   if (violations.length === 0) {
     return ok(undefined);
   }

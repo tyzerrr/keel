@@ -932,6 +932,9 @@ export const ClientsPage = () => <Button testId="shell.nav-clients">一覧</Butt
     const error = extractWithDiagnosticsErr(cwd);
 
     expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('[衝突]');
+    expect(error.message).toContain('[画面接頭辞]');
+    expect(error.message).not.toContain('[共有ファイル]');
     expect(error.message).toContain('shell.nav-clients');
     expect(error.message).toContain('apps/web/src/shared/Header.tsx');
     expect(error.message).toContain('apps/web/src/routes/__root.tsx');
@@ -941,7 +944,7 @@ export const ClientsPage = () => <Button testId="shell.nav-clients">一覧</Butt
     expect(error.message).toContain('機能名');
   });
 
-  it('共有部品が __root と画面の両方から import されて非 shell. の testId が衝突する場合も検出する', () => {
+  it('共有部品が __root と画面の両方から import されて非 shell. の testId が衝突する場合は共有ファイル区分で案内し接頭辞案内を出さない', () => {
     const cwd = createTempProject({
       'apps/web/src/shared/Banner.tsx': `
 export const Banner = () => <div data-testid="common.banner">お知らせ</div>;
@@ -964,7 +967,83 @@ export const Route = createRootRoute({ component: Banner });
     expect(error.message).toContain('apps/web/src/shared/Banner.tsx');
     expect(error.message).toContain('apps/web/src/routes/__root.tsx');
     expect(error.message).toContain('apps/web/src/routes/clients.tsx');
-    expect(error.message).toContain('衝突');
+    expect(error.message).toContain('[衝突]');
+    expect(error.message).toContain('[共有ファイル]');
+    expect(error.message).toContain('testId の変更では直りません');
+    expect(error.message).not.toContain('[共有レイアウト接頭辞]');
+    expect(error.message).not.toContain('[画面接頭辞]');
+  });
+
+  it('部品と補助関数が同居するファイルから画面が補助関数だけ import した場合は共有ファイル区分で案内し接頭辞案内を出さない', () => {
+    const cwd = createTempProject({
+      'apps/web/src/shared/session-bar.tsx': `
+export const formatRole = (role: string): string => role.toUpperCase();
+export const SessionBar = () => <div data-testid="shell.role">{formatRole('admin')}</div>;
+`,
+      'apps/web/src/routes/__root.tsx': `
+import { SessionBar } from '../shared/session-bar.tsx';
+export const Route = createRootRoute({ component: SessionBar });
+`,
+      'apps/web/src/routes/clients.tsx': `
+import { formatRole } from '../shared/session-bar.tsx';
+export const Route = createFileRoute('/clients')({
+  staticData: { featureId: 'clients.list', title: '取引先一覧', allowedRoles: ['admin'], seedScenario: 'default' },
+  component: () => <div data-testid="clients.role">{formatRole('viewer')}</div>,
+});
+`,
+    });
+
+    const error = extractWithDiagnosticsErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('[衝突]');
+    expect(error.message).toContain('[共有ファイル]');
+    expect(error.message).toContain('shell.role');
+    expect(error.message).toContain('apps/web/src/shared/session-bar.tsx');
+    expect(error.message).toContain('apps/web/src/routes/__root.tsx');
+    expect(error.message).toContain('apps/web/src/routes/clients.tsx');
+    expect(error.message).toContain('testId の変更では直りません');
+    expect(error.message).not.toContain('[共有レイアウト接頭辞]');
+    expect(error.message).not.toContain('[画面接頭辞]');
+  });
+
+  it('バレルファイルが共有レイアウト部品と補助関数を名前付き再 export し画面が補助関数だけ import した場合は共有ファイル区分で案内する', () => {
+    const cwd = createTempProject({
+      'apps/web/src/shared/session-bar.tsx': `
+export const SessionBar = () => <div data-testid="shell.role">admin</div>;
+`,
+      'apps/web/src/shared/format-role.ts': `
+export const formatRole = (role: string): string => role.toUpperCase();
+`,
+      'apps/web/src/shared/index.ts': `
+export { SessionBar } from './session-bar.tsx';
+export { formatRole } from './format-role.ts';
+`,
+      'apps/web/src/routes/__root.tsx': `
+import { SessionBar } from '../shared/index.ts';
+export const Route = createRootRoute({ component: SessionBar });
+`,
+      'apps/web/src/routes/clients.tsx': `
+import { formatRole } from '../shared/index.ts';
+export const Route = createFileRoute('/clients')({
+  staticData: { featureId: 'clients.list', title: '取引先一覧', allowedRoles: ['admin'], seedScenario: 'default' },
+  component: () => <div data-testid="clients.role">{formatRole('viewer')}</div>,
+});
+`,
+    });
+
+    const error = extractWithDiagnosticsErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('[衝突]');
+    expect(error.message).toContain('[共有ファイル]');
+    expect(error.message).toContain('shell.role');
+    expect(error.message).toContain('apps/web/src/shared/session-bar.tsx');
+    expect(error.message).toContain('apps/web/src/routes/__root.tsx');
+    expect(error.message).toContain('apps/web/src/routes/clients.tsx');
+    expect(error.message).toContain('testId の変更では直りません');
+    expect(error.message).not.toContain('[共有レイアウト接頭辞]');
+    expect(error.message).not.toContain('[画面接頭辞]');
   });
 
   it.each([
