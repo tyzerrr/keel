@@ -238,3 +238,113 @@ describe('項目 2: z.preprocess の全ファイル禁止', () => {
     expect(await lintApp(guidedCode, filePath)).toEqual([]);
   });
 });
+
+describe('項目 12: QueryClient の型専用 import のみ許可', () => {
+  const QUERY_CLIENT_RULE = 'no-restricted-imports';
+  const QUERY_CLIENT_FRAGMENT = '型注釈だけなら import type { QueryClient }';
+
+  it.each([
+    [
+      '@tanstack/react-query の値 import',
+      "import { QueryClient } from '@tanstack/react-query';\nexport const c = new QueryClient();\n",
+    ],
+    [
+      '@tanstack/react-query の別名値 import',
+      "import { QueryClient as Q } from '@tanstack/react-query';\nexport const c = new Q();\n",
+    ],
+    [
+      '@tanstack/react-query の名前空間 import',
+      "import * as rq from '@tanstack/react-query';\nexport const c = new rq.QueryClient();\n",
+    ],
+    [
+      '@tanstack/query-core の値 import',
+      "import { QueryClient } from '@tanstack/query-core';\nexport const c = new QueryClient();\n",
+    ],
+    [
+      '@tanstack/query-core の別名値 import',
+      "import { QueryClient as Q } from '@tanstack/query-core';\nexport const c = new Q();\n",
+    ],
+  ])(
+    'QueryClient の値 import (%s) は引き続き禁止し、import type を案内する',
+    async (_label, code) => {
+      const hits = matchingMessages(
+        await lintApp(code, 'apps/web/src/features/clients/components/client-query-cache.ts'),
+        QUERY_CLIENT_RULE,
+        QUERY_CLIENT_FRAGMENT,
+      );
+      expect(hits.length).toBeGreaterThan(0);
+    },
+  );
+
+  it.each([
+    [
+      'import type (@tanstack/react-query)',
+      "import type { QueryClient } from '@tanstack/react-query';\nexport type C = QueryClient;\n",
+    ],
+    [
+      'inline type import (@tanstack/react-query)',
+      "import { type QueryClient, useQueryClient } from '@tanstack/react-query';\nexport type C = QueryClient;\nexport const q = useQueryClient;\n",
+    ],
+    [
+      'import type (@tanstack/query-core)',
+      "import type { QueryClient } from '@tanstack/query-core';\nexport type C = QueryClient;\n",
+    ],
+    [
+      'inline type import (@tanstack/query-core)',
+      "import { type QueryClient } from '@tanstack/query-core';\nexport type C = QueryClient;\n",
+    ],
+  ])('QueryClient の型専用 import (%s) は許可する', async (_label, code) => {
+    const hits = (
+      await lintApp(code, 'apps/web/src/features/clients/components/client-query-cache.ts')
+    ).filter((message) => message.ruleId === QUERY_CLIENT_RULE);
+    expect(hits).toEqual([]);
+  });
+
+  it.each([
+    [
+      'e2e での @playwright/test 型 import',
+      'e2e/clients.spec.ts',
+      "import type { Page } from '@playwright/test';\nexport type P = Page;\n",
+    ],
+    [
+      'api での OpenAPIHono 型 import',
+      'apps/api/src/adapter/presentation/routes/clients.ts',
+      "import type { OpenAPIHono } from '@hono/zod-openapi';\nexport type A = OpenAPIHono;\n",
+    ],
+    [
+      'web での @keel/runtime/http 型 import',
+      'apps/web/src/features/clients/api.ts',
+      "import type { KeelApp } from '@keel/runtime/http';\nexport type A = KeelApp;\n",
+    ],
+    [
+      'neverthrow の safeTry 型 import',
+      'apps/api/src/app.ts',
+      "import type { safeTry } from 'neverthrow';\nexport type S = typeof safeTry;\n",
+    ],
+    [
+      'web での MutationObserver 型 import',
+      'apps/web/src/features/clients/api.ts',
+      "import type { MutationObserver } from '@tanstack/query-core';\nexport type M = MutationObserver;\n",
+    ],
+    [
+      'web での useMutation 型 import',
+      'apps/web/src/features/clients/api.ts',
+      "import type { useMutation } from '@tanstack/react-query';\nexport type M = typeof useMutation;\n",
+    ],
+    [
+      'web での inline mutationOptions 型 import',
+      'apps/web/src/features/clients/api.ts',
+      "import { type mutationOptions } from '@tanstack/react-query';\nexport type M = typeof mutationOptions;\n",
+    ],
+    [
+      'web での MutationObserver 型再 export',
+      'apps/web/src/features/clients/api.ts',
+      "export type { MutationObserver } from '@tanstack/query-core';\n",
+    ],
+  ])('ほかの禁止項目 (%s) は型 import も禁止のまま維持する', async (_label, filePath, code) => {
+    const hits = (await lintApp(code, filePath)).filter(
+      (message) => message.ruleId === QUERY_CLIENT_RULE,
+    );
+    expect(hits.length).toBeGreaterThan(0);
+  });
+});
