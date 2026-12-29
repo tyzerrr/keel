@@ -6,7 +6,7 @@ import {
 
 export const exemptions = [
   {
-    files: ['packages/runtime/src/idempotency.ts', 'packages/runtime/src/scoped-repo.ts'],
+    files: ['packages/runtime/src/idempotency.ts'],
     exempt: { rule: '@keel/no-raw-db' },
     reason: '生の db を包んで隠す側の実装なので、ここだけは db を直接呼ぶ。',
   },
@@ -40,11 +40,7 @@ export const exemptions = [
     reason: 'Playwright フィクスチャの入口で、接続先の環境変数と冪等キーの乱数を読む。',
   },
   {
-    files: [
-      'packages/runtime/src/idempotency.ts',
-      'packages/runtime/src/scoped-repo.ts',
-      'packages/ui/src/use-app-mutation.ts',
-    ],
+    files: ['packages/runtime/src/idempotency.ts', 'packages/ui/src/use-app-mutation.ts'],
     exempt: { rule: '@keel/no-ambient-inputs' },
     reason: '現在時刻と冪等キーの既定値をここで 1 度だけ作り、呼び出し側は差し替えられる。',
   },

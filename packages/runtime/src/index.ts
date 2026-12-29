@@ -2,6 +2,7 @@ export { authorize, parseTenantId, parseUserId } from './auth-context.ts';
 export {
   TenantIdSchema,
   UserIdSchema,
+  type AuthClaims,
   type AuthContext,
   type TenantId,
   type UserId,
@@ -203,16 +204,15 @@ export {
   MaxRowsSchema,
   type FindAllBoundedOptions,
   type FindPageOptions,
-  type KeelDatabase,
   type KeelLockOptions,
   type KeelLockStrength,
   type KeelLockWaitMode,
   type MaxRows,
   type ScopedInsertValues,
   type ScopedQueryResultHKT,
+  type ScopedReader,
   type ScopedRepo,
   type ScopedRepoDb,
-  type ScopedRepoOptions,
   type ScopedRepoRow,
   type ScopedUpdateValues,
 } from './scoped-repo.type.ts';
@@ -245,4 +245,11 @@ export {
   type RecordVersion,
   type TenantRefColumnBuilder,
 } from './table.type.ts';
+export {
+  type KeelDatabase,
+  type KeelDatabaseOptions,
+  type RoTxContext,
+  type RwTxContext,
+  type TxFailure,
+} from './tx-context.type.ts';
 export { validateZodSchema } from './validate-zod-schema.ts';
