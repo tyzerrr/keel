@@ -17,16 +17,16 @@ const LOCAL_USES_PATTERN =
   /^\.\/\.github\/(?:actions\/(?!\.\.?(?:\/|$))[^\s@/]+(?:\/(?!\.\.?(?:\/|$))[^\s@/]+)*\/?|workflows\/[^\s@/]+\.ya?ml)$/;
 const DOCKER_PINNED_PATTERN = /^docker:\/\/[^\s@]+@sha256:[0-9a-f]{64}$/;
 const CONTAINER_IMAGE_DIGEST_PATTERN = /^[^\s@$]+@sha256:[0-9a-f]{64}$/;
-const GITHUB_EXPRESSION_BLOCK_PATTERN = /\$\{\{([\s\S]*?)\}\}/g;
-const BRACKET_PROPERTY_PATTERN = /\[\s*(['"])([A-Za-z0-9_-]+)\1\s*\]/g;
-const UNTRUSTED_EXPRESSION_PATTERNS: readonly RegExp[] = [
-  /\bgithub\.head_ref\b/i,
-  /\bgithub\.event\.pull_request\.(?:title|body|head\.ref|head\.label)\b/i,
-  /\bgithub\.event\.issue\.(?:title|body)\b/i,
-  /\bgithub\.event\.comment\.body\b/i,
-  /\bgithub\.event\.review\.body\b/i,
-  /\bgithub\.event\.head_commit\.message\b/i,
-  /\btojson\s*\(\s*github\.event(?:\.[a-z0-9_]+)*\s*\)/i,
+const GITHUB_EXPRESSION_BLOCK_PATTERN = /\$\{\{((?:'(?:[^']|'')*'|(?!\}\})[^'])*)\}\}/g;
+const ALLOWED_RUN_EXPRESSION_PATTERNS: readonly RegExp[] = [
+  /^matrix\.[a-z_][a-z0-9_-]*(?:\.[a-z_][a-z0-9_-]*)*$/i,
+  /^runner\.(?:os|arch|name|temp|tool_cache|debug|environment)$/i,
+  /^steps\.[a-z_][a-z0-9_-]*\.outputs\.[a-z_][a-z0-9_-]*$/i,
+  /^needs\.[a-z_][a-z0-9_-]*\.(?:outputs\.[a-z_][a-z0-9_-]*|result)$/i,
+  /^inputs\.[a-z_][a-z0-9_-]*$/i,
+  /^vars\.[a-z_][a-z0-9_-]*$/i,
+  /^github\.(?:sha|run_id|run_number|run_attempt|repository|repository_owner|repository_id|repository_owner_id|event_name|workflow|job|action|actor|actor_id|triggering_actor|retention_days)$/i,
+  /^github\.event\.(?:number|pull_request\.number|issue\.number)$/i,
 ];
 const VALID_SHA = '3d3c42e5aac5ba805825da76410c181273ba90b1';
 const VALID_DOCKER_DIGEST =
@@ -125,16 +125,13 @@ const checkUsesReference = (
   ];
 };
 
-const findUntrustedExpressions = (script: string): readonly string[] => {
+const findDisallowedExpressions = (script: string): readonly string[] => {
   const matches = [...script.matchAll(GITHUB_EXPRESSION_BLOCK_PATTERN)];
   return matches.flatMap((match) => {
     const rawExpression = (match[1] ?? '').trim();
-    const normalizedExpression = rawExpression
-      .replace(BRACKET_PROPERTY_PATTERN, '.$2')
-      .replace(/\s*\.\s*/g, '.');
-    return UNTRUSTED_EXPRESSION_PATTERNS.some((pattern) => pattern.test(normalizedExpression))
-      ? [rawExpression]
-      : [];
+    return ALLOWED_RUN_EXPRESSION_PATTERNS.some((pattern) => pattern.test(rawExpression))
+      ? []
+      : [rawExpression];
   });
 };
 
@@ -156,7 +153,7 @@ const checkStepSecurity = (
 
   const runViolations =
     typeof step['run'] === 'string'
-      ? findUntrustedExpressions(step['run']).map(
+      ? findDisallowedExpressions(step['run']).map(
           (expression) =>
             `${filePath} (${stepLocation}): ${expression} を run に直接埋め込むとシェルとして実行されます。env に渡して "$NAME" で参照してください`,
         )
@@ -185,7 +182,7 @@ const checkStepSecurity = (
         const parsedWith = UnknownRecordSchema.safeParse(step['with']);
         const script = parsedWith.success ? parsedWith.data['script'] : undefined;
         return typeof script === 'string'
-          ? findUntrustedExpressions(script).map(
+          ? findDisallowedExpressions(script).map(
               (expression) =>
                 `${filePath} (${stepLocation}): ${expression} を actions/github-script の with.script に直接埋め込むとコードとして実行されます。env に渡して process.env から参照してください`,
             )
@@ -893,6 +890,117 @@ describe('ワークフロー安全境界テスト (R1)', () => {
           'env',
         ],
       ],
+      [
+        'run に env.PR_TITLE を ${{ env.PR_TITLE }} で再展開している',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ env: { PR_TITLE: "${{ github.event.pull_request.title }}" }, run: "echo \\"${{ env.PR_TITLE }}\\"" }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'env.PR_TITLE', 'env'],
+      ],
+      [
+        "run にブラケット記法 ${{ env['PR_TITLE'] }} で再展開している",
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo \\"${{ env[\'PR_TITLE\'] }}\\"" }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', "env['PR_TITLE']", 'env'],
+      ],
+      [
+        'actions/github-script の with.script に ${{ env.PR_TITLE }} を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        `on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ uses: actions/github-script@${VALID_SHA}, env: { PR_TITLE: "\${{ github.event.pull_request.title }}" }, with: { script: "console.log('\${{ env.PR_TITLE }}')" } }] } }`,
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'env.PR_TITLE', 'with.script', 'env'],
+      ],
+      [
+        'run に toJSON(github) を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ toJSON(github) }}" }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'toJSON(github)', 'env'],
+      ],
+      [
+        'run に github.event.commits[0].message を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { push: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ github.event.commits[0].message }}" }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'github.event.commits[0].message', 'env'],
+      ],
+      [
+        'run に join(github.event.commits.*.message, ...) を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { push: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ join(github.event.commits.*.message, \' \') }}" }] } }',
+        undefined,
+        [
+          '.github/workflows/ci.yml',
+          'jobs.a.steps[1]',
+          "join(github.event.commits.*.message, ' ')",
+          'env',
+        ],
+      ],
+      [
+        'run に toJSON(github.event.commits[0]) を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { push: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ toJSON(github.event.commits[0]) }}" }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'toJSON(github.event.commits[0])', 'env'],
+      ],
+      [
+        'run に github.event.head_commit.author.name を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { push: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ github.event.head_commit.author.name }}" }] } }',
+        undefined,
+        [
+          '.github/workflows/ci.yml',
+          'jobs.a.steps[1]',
+          'github.event.head_commit.author.name',
+          'env',
+        ],
+      ],
+      [
+        'run に github.event.changes.title.from を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ github.event.changes.title.from }}" }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'github.event.changes.title.from', 'env'],
+      ],
+      [
+        'run に github.event.discussion.title を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { discussion: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ github.event.discussion.title }}" }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'github.event.discussion.title', 'env'],
+      ],
+      [
+        'run に github.event.pull_request.head.repo.default_branch を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ github.event.pull_request.head.repo.default_branch }}" }] } }',
+        undefined,
+        [
+          '.github/workflows/ci.yml',
+          'jobs.a.steps[1]',
+          'github.event.pull_request.head.repo.default_branch',
+          'env',
+        ],
+      ],
+      [
+        'run に文字列リテラル内の }} を含む式を埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ format(\'{{0}} {0}\', github.head_ref) }}" }] } }',
+        undefined,
+        [
+          '.github/workflows/ci.yml',
+          'jobs.a.steps[1]',
+          "format('{{0}} {0}', github.head_ref)",
+          'env',
+        ],
+      ],
+      [
+        'run に secrets.API_TOKEN を直接埋め込んでいる',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "curl -H ${{ secrets.API_TOKEN }}" }] } }',
+        undefined,
+        ['.github/workflows/ci.yml', 'jobs.a.steps[1]', 'secrets.API_TOKEN', 'env'],
+      ],
     ])('%s', (_label, filePath, yaml, extraPermissions, expectedFragments) => {
       const violations = checkWorkflowSecurity(filePath, yaml, extraPermissions);
       expect(violations.length).toBeGreaterThan(0);
@@ -1072,6 +1180,18 @@ describe('ワークフロー安全境界テスト (R1)', () => {
         '安全な数値式 (${{ github.event.pull_request.number }}) を参照する run ステップ',
         '.github/workflows/ci.yml',
         'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ github.event.pull_request.number }}" }] } }',
+        undefined,
+      ],
+      [
+        'ステップ ID が env の outputs (${{ steps.env.outputs.x }}) を参照する run ステップ',
+        '.github/workflows/ci.yml',
+        'on: { pull_request: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ steps.env.outputs.x }}" }] } }',
+        undefined,
+      ],
+      [
+        '許可一覧にある式 (github.sha / matrix.node / runner.os / needs / inputs / vars) を参照する run ステップ',
+        '.github/workflows/ci.yml',
+        'on: { workflow_dispatch: null }\npermissions: { contents: read }\njobs: { a: { steps: [{ run: "echo ${{ github.sha }} ${{ matrix.node }} ${{ runner.os }} ${{ needs.build.outputs.tag }} ${{ inputs.target }} ${{ vars.NODE_ENV }}" }] } }',
         undefined,
       ],
       [
