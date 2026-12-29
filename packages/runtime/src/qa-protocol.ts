@@ -33,6 +33,7 @@ export {
   SeedEntityRefSchema,
   SeedEntityStateSchema,
   SeedEpochSchema,
+  SeedRecordIdSchema,
   SeedScenarioNameSchema,
   type CanaryToken,
   type KeelQaResetRequest,
