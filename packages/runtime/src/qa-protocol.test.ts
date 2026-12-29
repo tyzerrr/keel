@@ -45,6 +45,7 @@ import {
   type SeedScenarioName,
   SeedScenarioNameSchema,
 } from './qa-protocol.ts';
+import { defineSeedScenarios, validateSeedManifest } from './qa-seed.ts';
 import type { RecordId, RecordVersion } from './table.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
@@ -353,5 +354,56 @@ describe('KeelQaResetResponseSchema', () => {
     expectTypeOf<SeedEntitiesMap>().toExtend<
       Readonly<Record<string, Readonly<Record<string, SeedEntityRef>>>>
     >();
+  });
+});
+
+describe('validateSeedManifest / defineSeedScenarios.run での未知キー拒否', () => {
+  it('validateSeedManifest はルートの未知のキーを取り除かずに InvalidArgument で拒否する', () => {
+    const manifest = validateZodSchema(KeelQaResetResponseSchema, {
+      ...validResetResponse,
+      scenario: 'empty',
+    });
+
+    expect(manifest.andThen(validateSeedManifest)).toEqual(manifest);
+    expect(
+      manifest.map((value) => ({ ...value, extra: true })).andThen(validateSeedManifest),
+    ).toEqual(
+      err({
+        kind: 'InvalidArgument',
+        message: 'シードマニフェストの形式が不正です',
+        fieldErrors: [{ field: '', message: "Unrecognized key(s) in object: 'extra'" }],
+      }),
+    );
+  });
+
+  it('defineSeedScenarios の run はルートの未知のキーを含むマニフェストを Internal として拒否する', async () => {
+    const manifest = validateZodSchema(KeelQaResetResponseSchema, {
+      ...validResetResponse,
+      scenario: 'empty',
+    })._unsafeUnwrap();
+    const validRegistry = defineSeedScenarios({
+      empty: () => manifest,
+    });
+    const invalidRegistry = defineSeedScenarios({
+      empty: () => ({ ...manifest, extra: true }),
+    });
+
+    expect(await validRegistry.run('empty')).toEqual(ok(manifest));
+    const failed = await invalidRegistry.run('empty');
+    expect(
+      failed.mapErr((error) => ({
+        kind: error.kind,
+        cause: error.kind === 'Internal' ? error.cause : undefined,
+      })),
+    ).toEqual(
+      err({
+        kind: 'Internal',
+        cause: {
+          kind: 'InvalidArgument',
+          message: 'シードマニフェストの形式が不正です',
+          fieldErrors: [{ field: '', message: "Unrecognized key(s) in object: 'extra'" }],
+        },
+      }),
+    );
   });
 });

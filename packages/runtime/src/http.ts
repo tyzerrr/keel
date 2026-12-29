@@ -30,7 +30,6 @@ import {
   type KeelContext,
   type KeelHttpEnv,
   type KeelMiddleware,
-  KeelQaResetRequestSchema,
   type MountKeelQaResetRouteOptions,
   type OpenApiDocumentConfig,
   type OpenApiEndpoints,
@@ -60,7 +59,16 @@ import type {
   IdempotencyStore,
   IdempotencyStoreOptions,
 } from './idempotency.type.ts';
-import type { KeelEnvValue } from './keel-env.type.ts';
+import {
+  KeelQaResetRequestSchema,
+  QA_KEEL_ENVS,
+  QA_RESET_PATH,
+  QA_ROLE_SOURCE,
+  QA_RUN_ID_HEADER,
+  QA_TENANT_SOURCE,
+  QA_USER_SOURCE,
+  type QaInputSource,
+} from './qa-protocol.type.ts';
 import type { SeedManifest } from './qa-seed.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
@@ -86,8 +94,6 @@ export {
   type KeelHttpEnv,
   type KeelHttpVariables,
   type KeelMiddleware,
-  type KeelQaResetRequest,
-  KeelQaResetRequestSchema,
   type KeelQaResetSeedError,
   type KeelRequestMethod,
   type KeelRequestPath,
@@ -105,15 +111,7 @@ export {
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
 
-const QA_KEEL_ENVS: readonly KeelEnvValue[] = ['local', 'qa', 'fuzz'];
-
-const QA_RUN_ID_HEADER = 'x-keel-qa-run-id';
-
-const QA_TENANT_SOURCE = { headerName: 'x-keel-tenant-id', cookieName: 'keel_qa_tenant' };
-
-const QA_ROLE_SOURCE = { headerName: 'x-keel-role', cookieName: 'keel_qa_role' };
-
-const QA_USER_SOURCE = { headerName: 'x-keel-user-id', cookieName: 'keel_qa_user' };
+export { type KeelQaResetRequest, KeelQaResetRequestSchema } from './qa-protocol.type.ts';
 
 const OPENAPI_OPERATION_KEYS = [
   'get',
@@ -385,7 +383,7 @@ const readSingleCookie = <TRole extends string>(
 
 const readSingleValue = <TRole extends string>(
   c: Context<KeelHttpEnv<TRole>>,
-  source: { readonly headerName: string; readonly cookieName: string },
+  source: QaInputSource,
 ): Result<string | null, UnauthenticatedError> => {
   const headerValue = c.req.header(source.headerName)?.trim();
   const normalizedHeader = headerValue !== undefined && headerValue.length > 0 ? headerValue : null;
@@ -437,7 +435,7 @@ const resolveQaAuthContext = <TRole extends string>(
 export const createQaAuthMiddleware = <TRole extends string, TRunId extends string = string>(
   options: QaAuthMiddlewareOptions<TRole, TRunId>,
 ): KeelMiddleware<TRole> =>
-  QA_KEEL_ENVS.includes(options.keelEnv)
+  QA_KEEL_ENVS.some((env) => env === options.keelEnv)
     ? async (c, next) => {
         if (options.runId !== null && options.runId !== undefined) {
           c.header(QA_RUN_ID_HEADER, options.runId);
@@ -742,7 +740,7 @@ const registerQaResetRoute = <
   const manifestSchema: z.ZodType<SeedManifest, z.ZodTypeDef, unknown> = options.manifestSchema;
   const route = createRoute({
     method: 'post',
-    path: '/__qa/reset',
+    path: '/__qa/reset' satisfies typeof QA_RESET_PATH,
     responses: {
       200: {
         description: 'QA 用データベースをリセットし、決定的なシードのマニフェストを返します',
@@ -789,11 +787,11 @@ export const mountKeelQaResetRoute = <
   app: KeelApp<TRole>,
   options: MountKeelQaResetRouteOptions<TScenario, TManifest, TRequest>,
 ): Result<KeelApp<TRole>, FailedPreconditionError> =>
-  QA_KEEL_ENVS.includes(options.keelEnv)
+  QA_KEEL_ENVS.some((env) => env === options.keelEnv)
     ? ok(registerQaResetRoute(app, options))
     : err(
         newFailedPreconditionError(
-          '/__qa/reset は KEEL_ENV が local / qa / fuzz のときだけ登録できます',
+          `${QA_RESET_PATH} は KEEL_ENV が local / qa / fuzz のときだけ登録できます`,
         ),
       );
 

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { err, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import { TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
 import { newInternalError, newInvalidArgumentError } from './errors.ts';
 import type { InternalError, InvalidArgumentError } from './errors.type.ts';
+import { KeelQaResetResponseSchema } from './qa-protocol.ts';
 import {
   type CanaryToken,
   CanaryTokenSchema,
@@ -11,14 +11,11 @@ import {
   type QaTenantKey,
   QaTenantKeySchema,
   type SeedEntitiesMap,
+  type SeedEntityCounts,
   type SeedEntityState,
-  SeedEntityCountsSchema,
-  SeedEntityRefSchema,
-  SeedEpochSchema,
   type SeedManifest,
   type SeedScenarioHandler,
   type SeedScenarioHandlers,
-  SeedScenarioNameSchema,
   type SeedScenarioRegistry,
 } from './qa-seed.type.ts';
 import { type RecordId, RecordIdSchema } from './table.type.ts';
@@ -39,33 +36,6 @@ const TENANT_B_ACTIVE_COUNT = 3;
 const MIN_UPDATED_VERSION = 2;
 
 const QA_TENANT_KEYS = QaTenantKeySchema.options;
-
-const SeedTenantSchema = z
-  .object({ tenantId: TenantIdSchema, canary: CanaryTokenSchema, users: z.record(UserIdSchema) })
-  .readonly();
-
-const SeedEntityCollectionsSchema = z.record(z.record(SeedEntityRefSchema));
-
-const SeedEntityCountsMapSchema = z.record(SeedEntityCountsSchema);
-
-const SeedManifestShapeSchema = z
-  .object({
-    schemaVersion: z.literal(1, {
-      errorMap: () => ({ message: 'シードマニフェストの schemaVersion は 1 を指定してください' }),
-    }),
-    scenario: SeedScenarioNameSchema,
-    epoch: SeedEpochSchema,
-    tenants: z.object({ 'tenant-a': SeedTenantSchema, 'tenant-b': SeedTenantSchema }),
-    entities: z.object({
-      'tenant-a': SeedEntityCollectionsSchema,
-      'tenant-b': SeedEntityCollectionsSchema,
-    }),
-    counts: z.object({
-      'tenant-a': SeedEntityCountsMapSchema,
-      'tenant-b': SeedEntityCountsMapSchema,
-    }),
-  })
-  .readonly();
 
 const newQaRecordId = (uuid: string): RecordId => RecordIdSchema.parse(uuid);
 
@@ -99,7 +69,7 @@ const violation = (
   message: string,
 ): { readonly field: string; readonly message: string } => ({ field, message });
 
-const collectRefs = (shape: z.infer<typeof SeedManifestShapeSchema>) =>
+const collectRefs = (shape: SeedManifest) =>
   QA_TENANT_KEYS.flatMap((tenantKey) =>
     Object.entries(shape.entities[tenantKey]).flatMap(([entity, refs]) =>
       Object.entries(refs).map(([name, ref]) => ({
@@ -111,7 +81,7 @@ const collectRefs = (shape: z.infer<typeof SeedManifestShapeSchema>) =>
     ),
   );
 
-const collectEntityKeys = (shape: z.infer<typeof SeedManifestShapeSchema>): readonly string[] =>
+const collectEntityKeys = (shape: SeedManifest): readonly string[] =>
   Array.from(
     new Set(
       QA_TENANT_KEYS.flatMap((tenantKey) => [
@@ -121,7 +91,7 @@ const collectEntityKeys = (shape: z.infer<typeof SeedManifestShapeSchema>): read
     ),
   ).toSorted();
 
-const checkTenants = (shape: z.infer<typeof SeedManifestShapeSchema>) => {
+const checkTenants = (shape: SeedManifest) => {
   const tenantA = shape.tenants['tenant-a'];
   const tenantB = shape.tenants['tenant-b'];
   return [
@@ -144,7 +114,7 @@ const checkTenants = (shape: z.infer<typeof SeedManifestShapeSchema>) => {
   ];
 };
 
-const checkRecordIds = (shape: z.infer<typeof SeedManifestShapeSchema>) => {
+const checkRecordIds = (shape: SeedManifest) => {
   const refs = collectRefs(shape);
   return refs
     .filter(
@@ -158,14 +128,14 @@ const checkRecordIds = (shape: z.infer<typeof SeedManifestShapeSchema>) => {
 };
 
 const ownCounts = (
-  shape: z.infer<typeof SeedManifestShapeSchema>,
+  shape: SeedManifest,
   tenantKey: QaTenantKey,
   entity: string,
-): z.infer<typeof SeedEntityCountsSchema> | undefined =>
+): SeedEntityCounts | undefined =>
   Object.hasOwn(shape.counts[tenantKey], entity) ? shape.counts[tenantKey][entity] : undefined;
 
 const countRefs = (
-  shape: z.infer<typeof SeedManifestShapeSchema>,
+  shape: SeedManifest,
   tenantKey: QaTenantKey,
   entity: string,
   state: SeedEntityState,
@@ -176,7 +146,7 @@ const countRefs = (
       : {},
   ).filter((ref) => ref.state === state).length;
 
-const checkCounts = (shape: z.infer<typeof SeedManifestShapeSchema>) =>
+const checkCounts = (shape: SeedManifest) =>
   QA_TENANT_KEYS.flatMap((tenantKey) =>
     collectEntityKeys(shape).flatMap((entity) => {
       const counts = ownCounts(shape, tenantKey, entity);
@@ -209,7 +179,7 @@ const checkCounts = (shape: z.infer<typeof SeedManifestShapeSchema>) =>
     }),
   );
 
-const checkCoverage = (shape: z.infer<typeof SeedManifestShapeSchema>) => {
+const checkCoverage = (shape: SeedManifest) => {
   const hasPaginatedEntity = collectEntityKeys(shape).some(
     (entity) =>
       (ownCounts(shape, 'tenant-a', entity)?.active ?? 0) >= MIN_PAGINATED_ACTIVE_COUNT &&
@@ -239,7 +209,7 @@ const checkCoverage = (shape: z.infer<typeof SeedManifestShapeSchema>) => {
   ];
 };
 
-const checkCanaryPresence = (shape: z.infer<typeof SeedManifestShapeSchema>) => {
+const checkCanaryPresence = (shape: SeedManifest) => {
   const canary = shape.tenants['tenant-b'].canary;
   return collectRefs(shape).some(
     (entry) => entry.tenantKey === 'tenant-b' && entry.ref.label.includes(canary),
@@ -258,7 +228,7 @@ const FOREIGN_TENANT: Readonly<Record<QaTenantKey, QaTenantKey>> = {
   'tenant-b': 'tenant-a',
 };
 
-const checkCanaryIsolation = (shape: z.infer<typeof SeedManifestShapeSchema>) => {
+const checkCanaryIsolation = (shape: SeedManifest) => {
   const foreignCanary: Readonly<Record<QaTenantKey, string>> = {
     'tenant-a': shape.tenants[FOREIGN_TENANT['tenant-a']].canary,
     'tenant-b': shape.tenants[FOREIGN_TENANT['tenant-b']].canary,
@@ -275,7 +245,7 @@ const checkCanaryIsolation = (shape: z.infer<typeof SeedManifestShapeSchema>) =>
     );
 };
 
-const findViolations = (shape: z.infer<typeof SeedManifestShapeSchema>) => [
+const findViolations = (shape: SeedManifest) => [
   ...checkTenants(shape),
   ...checkRecordIds(shape),
   ...checkCounts(shape),
@@ -285,10 +255,8 @@ const findViolations = (shape: z.infer<typeof SeedManifestShapeSchema>) => [
   ...checkCanaryIsolation(shape),
 ];
 
-const checkSeedManifest = (
-  manifest: unknown,
-): Result<z.infer<typeof SeedManifestShapeSchema>, InvalidArgumentError> => {
-  const parsed = SeedManifestShapeSchema.safeParse(manifest);
+const checkSeedManifest = (manifest: unknown): Result<SeedManifest, InvalidArgumentError> => {
+  const parsed = KeelQaResetResponseSchema.safeParse(manifest);
   if (!parsed.success) {
     return err(
       newInvalidArgumentError(
