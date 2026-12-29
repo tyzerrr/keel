@@ -42,6 +42,8 @@ const roles = ['admin', \`accounting\`];
 const satisfied = ['admin', 'accounting'] satisfies readonly string[];
 const parenthesized = (['admin']);
 const empty = [];
+const constant = ['admin', 'viewer'] as const;
+const constantSatisfied = (['admin'] as const) satisfies readonly string[];
 `,
     );
 
@@ -50,6 +52,8 @@ const empty = [];
     expect(extractStringArray(varDecls[1]?.getInitializer())).toEqual(['admin', 'accounting']);
     expect(extractStringArray(varDecls[2]?.getInitializer())).toEqual(['admin']);
     expect(extractStringArray(varDecls[3]?.getInitializer())).toEqual([]);
+    expect(extractStringArray(varDecls[4]?.getInitializer())).toEqual(['admin', 'viewer']);
+    expect(extractStringArray(varDecls[5]?.getInitializer())).toEqual(['admin']);
   });
 
   it('extractStringArray は静的に解析できない要素や非配列式を含む場合に null を返す', () => {
@@ -65,6 +69,7 @@ const withSpread = ['admin', ...extra];
 const withNumber = ['admin', 123];
 const notArrayIdentifier = ADMIN_ROLES;
 const notArrayString = 'admin';
+const widened = ['admin'] as string[];
 `,
     );
 
@@ -74,6 +79,7 @@ const notArrayString = 'admin';
     expect(extractStringArray(varDecls[5]?.getInitializer())).toBeNull();
     expect(extractStringArray(varDecls[6]?.getInitializer())).toBeNull();
     expect(extractStringArray(varDecls[7]?.getInitializer())).toBeNull();
+    expect(extractStringArray(varDecls[8]?.getInitializer())).toBeNull();
     expect(extractStringArray(undefined)).toBeNull();
   });
 

@@ -22,7 +22,11 @@ export const unwrapExpression = (node: Node | undefined): Node | undefined => {
   if (!node) {
     return undefined;
   }
-  if (Node.isParenthesizedExpression(node) || Node.isSatisfiesExpression(node)) {
+  if (
+    Node.isParenthesizedExpression(node) ||
+    Node.isSatisfiesExpression(node) ||
+    (Node.isAsExpression(node) && node.getTypeNode()?.getText() === 'const')
+  ) {
     return unwrapExpression(node.getExpression());
   }
   return node;
