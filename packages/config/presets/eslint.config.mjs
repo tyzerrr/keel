@@ -144,6 +144,19 @@ const e2eSpecDestructuringDefaultMessage =
   'E2E の spec では、分割代入の既定値（{ a = 0 } / [a = 0]）で値の欠落を埋めないでください。値はそのまま取り出し、前提は expect で確かめてください。';
 const e2eSpecAwaitAndMessage =
   'E2E の spec では、&& で操作や検証の実行を分岐させないでください。前提は expect で確かめ、分岐が必要ならテストを分けてください。';
+const e2eSpecVersionLiteralMessage =
+  'version の初期値と増え方は楽観ロックの仕様ではありません。作成時や更新前のレスポンスの version と比べてください。';
+
+const newVersionArgMatch = (prefix) =>
+  `:matches([${prefix}.computed=false][${prefix}.property.name='version'], [${prefix}.computed=true][${prefix}.property.value='version'], [${prefix}.expression.computed=false][${prefix}.expression.property.name='version'], [${prefix}.expression.computed=true][${prefix}.expression.property.value='version'])`;
+const e2eEqualityMatcherCall =
+  "CallExpression:matches([callee.property.name=/^(toBe|toEqual|toStrictEqual)$/], [callee.property.value=/^(toBe|toEqual|toStrictEqual)$/])[arguments.0.type='Literal'][arguments.0.value=type(number)]";
+const e2eExpectReceiver =
+  ":matches([callee.object.type='CallExpression'][callee.object.callee.name='expect'], [callee.object.type='MemberExpression']:matches([callee.object.property.name='not'], [callee.object.property.value='not'])[callee.object.object.type='CallExpression'][callee.object.object.callee.name='expect'])";
+const e2eObjectMatcherCall = `CallExpression:matches([callee.property.name=/^(toMatchObject|toEqual|toStrictEqual|toContainEqual)$/], [callee.property.value=/^(toMatchObject|toEqual|toStrictEqual|toContainEqual)$/])${e2eExpectReceiver}`;
+const e2eHavePropertyCall = `CallExpression:matches([callee.property.name='toHaveProperty'], [callee.property.value='toHaveProperty'])${e2eExpectReceiver}`;
+const e2eVersionLiteralProperty =
+  "Property:matches([computed=false][key.name='version'], [key.value='version'])[value.type='Literal'][value.value=type(number)]";
 
 const e2eSpecGlobals = [
   { name: 'Date', message: e2eSpecDateMessage },
@@ -189,6 +202,26 @@ const e2eSpecSyntax = [
   {
     selector: "LogicalExpression[operator='&&'][right.type='AwaitExpression']",
     message: e2eSpecAwaitAndMessage,
+  },
+  {
+    selector: `${e2eEqualityMatcherCall}[callee.object.callee.name='expect']${newVersionArgMatch('callee.object.arguments.0')}`,
+    message: e2eSpecVersionLiteralMessage,
+  },
+  {
+    selector: `${e2eEqualityMatcherCall}:matches([callee.object.property.name='not'], [callee.object.property.value='not'])[callee.object.object.callee.name='expect']${newVersionArgMatch('callee.object.object.arguments.0')}`,
+    message: e2eSpecVersionLiteralMessage,
+  },
+  {
+    selector: `${e2eObjectMatcherCall} > :matches(ObjectExpression, ArrayExpression).arguments ${e2eVersionLiteralProperty}`,
+    message: e2eSpecVersionLiteralMessage,
+  },
+  {
+    selector: `${e2eObjectMatcherCall} > CallExpression.arguments[callee.object.name='expect'][callee.property.name=/^(objectContaining|arrayContaining)$/] > :matches(ObjectExpression, ArrayExpression).arguments ${e2eVersionLiteralProperty}`,
+    message: e2eSpecVersionLiteralMessage,
+  },
+  {
+    selector: `${e2eHavePropertyCall}[arguments.0.value=/(^|\\.)version$/][arguments.1.type='Literal'][arguments.1.value=type(number)]`,
+    message: e2eSpecVersionLiteralMessage,
   },
 ];
 
