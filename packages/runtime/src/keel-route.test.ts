@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { createRoute, extendZodWithOpenApi } from '@hono/zod-openapi';
-import { errAsync, okAsync, type ResultAsync } from 'neverthrow';
+import { err, errAsync, okAsync, type ResultAsync } from 'neverthrow';
 import ts from 'typescript';
 import { beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
@@ -16,6 +16,7 @@ import {
   renderOpenApiDocument,
 } from './http.ts';
 import type { CreateKeelAppOptions, InternalErrorReport, KeelApp, KeelRoute } from './http.ts';
+import { KEEL_ROUTE } from './keel-route.type.ts';
 import { ApiErrorResponseSchema } from './http-error.type.ts';
 import { newIntegerQueryParamSchema } from './pagination.ts';
 import { newRecordIdSchema } from './record-id.ts';
@@ -306,26 +307,45 @@ describe('応答', () => {
     expect(await response.text()).toBe('');
   });
 
-  it('JSON にできない値は 500 にして原因を報告する', async () => {
-    const { app, reports } = newApp([
-      keelPublicRoute({
-        method: 'get',
-        path: '/api/bigint',
-        request: {},
-        response: {
-          status: 200,
-          description: 'bigint',
-          schema: z.object({ total: z.bigint() }).strict(),
-        },
-        handler: () => okAsync({ total: 1n }),
-      }),
-    ]);
+  const toJsonError = new TypeError('toJSON failed');
 
-    expect((await app.request('/api/bigint')).status).toBe(500);
-    expect(reports).toEqual([
-      { cause: expect.any(TypeError), method: 'GET', path: '/api/bigint', auth: null },
-    ]);
-  });
+  it.each<readonly [string, z.ZodTypeAny, unknown]>([
+    ['undefined', z.object({ id: z.string() }).strict().optional(), undefined],
+    ['BigInt', z.object({ total: z.bigint() }).strict(), { total: 1n }],
+    [
+      '例外を投げる toJSON',
+      z.object({ value: z.unknown() }).strict(),
+      {
+        value: {
+          toJSON: () => {
+            throw toJsonError;
+          },
+        },
+      },
+    ],
+  ])(
+    'JSON にできない値（%s）は、500 にして原因を 1 件だけ報告する',
+    async (_name, schema, body) => {
+      const route = keelPublicRoute({
+        method: 'get',
+        path: '/api/unserializable',
+        request: {},
+        response: { status: 200, description: 'unserializable', schema },
+        handler: () => okAsync(body),
+      });
+      const { app, reports } = newApp([route]);
+
+      const result = await route[KEEL_ROUTE].run({ auth: null, params: {}, queries: {} });
+      const response = await app.request('/api/unserializable');
+
+      expect(result).toEqual(err({ kind: 'Internal', cause: expect.any(TypeError) }));
+      expect(response.status).toBe(500);
+      expect((await readError(response)).code).toBe('INTERNAL');
+      expect(reports).toEqual([
+        { cause: expect.any(TypeError), method: 'GET', path: '/api/unserializable', auth: null },
+      ]);
+    },
+  );
 });
 
 describe('handler の失敗', () => {

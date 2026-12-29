@@ -1,4 +1,4 @@
-import { err, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
+import { err, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
 import { fromZodError, newInternalError } from './errors.ts';
 import type { AppError, InternalError, InvalidArgumentError } from './errors.type.ts';
@@ -77,6 +77,14 @@ const newQueryInput = (
     ]),
   );
 
+const serializeJson = (value: unknown): Result<string, InternalError> =>
+  Result.fromThrowable((): string | undefined => JSON.stringify(value), newInternalError)().andThen(
+    (text) =>
+      text === undefined
+        ? err(newInternalError(new TypeError('JSON に変換できない応答値です')))
+        : ok(text),
+  );
+
 const newInputError = (error: z.ZodError): InvalidArgumentError =>
   fromZodError(
     new z.ZodError(error.issues.map((issue) => ({ ...issue, path: issue.path.slice(1) }))),
@@ -108,7 +116,11 @@ const encodeReply = (
     : ResultAsync.fromPromise(response.schema.safeParseAsync(body), newInternalError).andThen(
         (parsed): Result<RouteReply, InternalError> =>
           parsed.success
-            ? ok({ kind: 'json', status: response.status, body: JSON.stringify(parsed.data) })
+            ? serializeJson(parsed.data).map((json) => ({
+                kind: 'json',
+                status: response.status,
+                body: json,
+              }))
             : err(newInternalError(parsed.error)),
       );
 
