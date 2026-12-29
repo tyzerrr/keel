@@ -769,6 +769,18 @@ const webApiErrorSyntax = [
 
 const webApiErrorGroup = { name: 'web-api-error', scope: 'all', syntax: webApiErrorSyntax };
 
+const webQueryCacheMessage =
+  'React Query のキャッシュを直接取り出さないでください。再取得の対象は useAppMutation の affectedQueries で宣言してください。';
+
+const webQueryCacheGroup = {
+  name: 'web-no-query-cache',
+  scope: 'all',
+  properties: [
+    { property: 'getQueryCache', message: webQueryCacheMessage },
+    { property: 'getMutationCache', message: webQueryCacheMessage },
+  ],
+};
+
 const apiDbClientDynamicImportGroup = {
   name: 'api-db-client-dynamic-import',
   scope: 'non-test',
@@ -965,12 +977,17 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
     newAppConfigs({
       files: webSourceFiles,
+      groups: [webGroup, webFetchGroup, webQueryCacheGroup, runtimeTestingImportGroup],
+    }),
+    newAppConfigs({
+      files: webSourceFiles,
       ignores: webSourceTestFiles,
       groups: [
         webGroup,
         webFetchGroup,
         webTestIdGroup,
         webApiErrorGroup,
+        webQueryCacheGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
       ],
@@ -981,13 +998,20 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         webGroup,
         webFetchGroup,
         webTestIdGroup,
+        webQueryCacheGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
       ],
     }),
     newAppConfigs({
       files: webApiClientFiles,
-      groups: [webGroup, webTestIdGroup, runtimeTestingImportGroup, appImmutableDataGroup],
+      groups: [
+        webGroup,
+        webTestIdGroup,
+        webQueryCacheGroup,
+        runtimeTestingImportGroup,
+        appImmutableDataGroup,
+      ],
     }),
     {
       files: ['apps/api/src/adapter/infrastructure/db/client.ts'],

@@ -572,6 +572,25 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
+      "no-restricted-properties [2] {"property":"getMutationCache","message":"React Query のキャッシュを直接取り出さないでください。再取得の対象は useAppMutation の affectedQueries で宣言してください。"}",
+      "no-restricted-properties [2] {"property":"getQueryCache","message":"React Query のキャッシュを直接取り出さないでください。再取得の対象は useAppMutation の affectedQueries で宣言してください。"}",
+    ],
+    "paths": [
+      "apps/web/src/x.tsx",
+      "apps/web/src/x.type.ts",
+      "apps/web/src/x.test.tsx",
+      "apps/web/src/x.test.js",
+      "apps/web/src/qa-main.tsx",
+      "apps/web/src/qa-auth.ts",
+      "apps/web/src/qa-auth.type.ts",
+      "apps/web/src/qa-auth.test.ts",
+      "apps/web/src/shared/api-client.ts",
+      "apps/web/src/shared/api-client.mts",
+      "apps/web/src/shared/api-client.test.ts",
+    ],
+  },
+  {
+    "entries": [
       "no-restricted-syntax [2] {"selector":"ArrayPattern > MemberExpression.elements, ObjectPattern > Property > MemberExpression.value, AssignmentPattern > MemberExpression.left, RestElement > MemberExpression.argument","message":"オブジェクトや配列を書き換えないでください。新しい値を作って返してください（スプレッド、toSorted、toSpliced など）。書き換えると、Lint が値の出どころを追えなくなります。"}",
       "no-restricted-syntax [2] {"selector":"AssignmentExpression > TSSatisfiesExpression.left, UpdateExpression > TSSatisfiesExpression.argument, ForInStatement > TSSatisfiesExpression.left, ForOfStatement > TSSatisfiesExpression.left, ArrayPattern > TSSatisfiesExpression.elements, ObjectPattern > Property > TSSatisfiesExpression.value, AssignmentPattern > TSSatisfiesExpression.left, RestElement > TSSatisfiesExpression.argument","message":"オブジェクトや配列を書き換えないでください。新しい値を作って返してください（スプレッド、toSorted、toSpliced など）。書き換えると、Lint が値の出どころを追えなくなります。"}",
       "no-restricted-syntax [2] {"selector":"AssignmentExpression[left.type='MemberExpression']","message":"オブジェクトや配列を書き換えないでください。新しい値を作って返してください（スプレッド、toSorted、toSpliced など）。書き換えると、Lint が値の出どころを追えなくなります。"}",
