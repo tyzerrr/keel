@@ -28,7 +28,11 @@ const newRequestPath = ({
   params = {},
 }: Pick<ApiRequestContent<unknown>, 'path' | 'params'>): Result<string, NetworkApiError> => {
   const names = [...path.matchAll(PATH_PARAM_PATTERN)].map(([, name = '']) => name);
-  return Result.combine(names.map((name) => newPathSegment(params[name]))).map((segments) =>
+  const isMalformed = /[{}]/.test(path.replaceAll(/\{[^{}]+\}/g, ''));
+  const encoded = isMalformed
+    ? [newPathSegment(undefined)]
+    : names.map((name) => newPathSegment(params[name]));
+  return Result.combine(encoded).map((segments) =>
     segments.reduce(
       (built, segment, index) => built.replace(`{${names[index]}}`, () => segment),
       path,

@@ -107,6 +107,28 @@ describe('apiGet', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each(['/api/clients/{}', '/api/clients/{a{b}', '/api/clients/{id', '/api/clients/id}'])(
+    '型を迂回して渡されたかっこの崩れたパス（%s）は、送信できないパラメータと同じ失敗にする',
+    async (path) => {
+      const fetchMock = stubJson(CLIENT);
+      const params = { '': 'c-1', b: 'c-1' };
+
+      const result = await apiGet({
+        path: z.custom<'/api/clients/{b}'>().parse(path),
+        params,
+        schema: ClientSchema,
+      });
+      const unsendable = await apiGet({
+        path: '/api/clients/{id}',
+        params: { id: '' },
+        schema: ClientSchema,
+      });
+
+      expect(result._unsafeUnwrapErr()).toEqual(unsendable._unsafeUnwrapErr());
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
   it('スキーマに合わない応答を UnexpectedResponse にする', async () => {
     stubJson({ id: 'c-1' });
 
@@ -155,6 +177,23 @@ describe('パスの型', () => {
     expectTypeOf<StaticApiPath<'/api/clients#top'>>().toBeNever();
     expectTypeOf<StaticApiPath<'/api/clients/{id'>>().toBeNever();
     expectTypeOf<StaticApiPath<'/api/clients/id}'>>().toBeNever();
+  });
+
+  it('空の名前と、予約文字や / を含む名前のプレースホルダを拒む', () => {
+    expectTypeOf<StaticApiPath<'/api/clients/{}'>>().toBeNever();
+    expectTypeOf<StaticApiPath<'/api/clients/{a{b}'>>().toBeNever();
+    expectTypeOf<StaticApiPath<'/api/clients/{a{b}/{b}'>>().toBeNever();
+    expectTypeOf<StaticApiPath<'/api/clients/{a?b}'>>().toBeNever();
+    expectTypeOf<StaticApiPath<'/api/clients/{a#b}'>>().toBeNever();
+    expectTypeOf<StaticApiPath<'/api/clients/{a/b}'>>().toBeNever();
+    expectTypeOf<StaticApiPath<'/api/clients/{id}/files/{}'>>().toBeNever();
+  });
+
+  it('複数のパスのユニオンを拒む', () => {
+    expectTypeOf<StaticApiPath<'/api/a' | '/api/b'>>().toBeNever();
+    expectTypeOf<StaticApiPath<'/api/a' | '/api/b?page=1'>>().toBeNever();
+    expectTypeOf<StaticApiPath<'/api/a' | `/api/b/${string}`>>().toBeNever();
+    expectTypeOf<StaticApiPath<'/api/a' | '/api/b/{id'>>().toBeNever();
   });
 });
 
@@ -228,6 +267,54 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   [
     'クエリをパスに直接書く',
     "apiGet({ path: '/api/clients?page=1', schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'never'",
+  ],
+  [
+    '条件式で 2 つのパスから選ぶ',
+    "declare const cond: boolean; apiGet({ path: cond ? '/api/a' : '/api/b', schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'never'",
+  ],
+  [
+    '条件式の片方でクエリをパスに書く',
+    "declare const cond: boolean; apiGet({ path: cond ? '/api/a' : '/api/b?page=1', schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'never'",
+  ],
+  [
+    '条件式の片方でテンプレート文字列を使う',
+    "declare const cond: boolean; apiGet({ path: cond ? '/api/a' : `/api/b/${id}`, schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'never'",
+  ],
+  [
+    '条件式の片方でかっこを閉じ忘れる',
+    "declare const cond: boolean; apiGet({ path: cond ? '/api/a' : '/api/b/{id', schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'never'",
+  ],
+  [
+    'プレースホルダの名前を書かない',
+    "apiGet({ path: '/api/clients/{}', params: { '': id }, schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'never'",
+  ],
+  [
+    'プレースホルダの名前に { を入れる',
+    "apiGet({ path: '/api/clients/{a{b}', params: { 'a{b': id }, schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'never'",
+  ],
+  [
+    'プレースホルダの名前に ? を入れる',
+    "apiGet({ path: '/api/clients/{a?b}', params: { 'a?b': id }, schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'never'",
+  ],
+  [
+    'プレースホルダの名前に / を入れる',
+    "apiGet({ path: '/api/clients/{a/b}', params: { 'a/b': id }, schema: ClientSchema });",
     NOT_ASSIGNABLE,
     "'never'",
   ],

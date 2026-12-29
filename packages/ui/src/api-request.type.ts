@@ -2,8 +2,17 @@ import type { ZodType, ZodTypeDef } from 'zod';
 
 export type ApiPath = `/api/${string}`;
 
-type IsStaticText<TText extends string> =
-  Record<never, never> extends Readonly<Record<TText, true>> ? false : true;
+type IsUnion<TValue, TAll = TValue> = TValue extends TAll
+  ? [TAll] extends [TValue]
+    ? false
+    : true
+  : never;
+
+type IsStaticText<TText extends string> = [IsUnion<TText>] extends [false]
+  ? Record<never, never> extends Readonly<Record<TText, true>>
+    ? false
+    : true
+  : false;
 
 type PathWithoutParams<TPath extends string> =
   TPath extends `${infer THead}{${string}}${infer TTail}`
@@ -12,11 +21,22 @@ type PathWithoutParams<TPath extends string> =
 
 type ReservedPathCharacter = '{' | '}' | '?' | '#';
 
+type InvalidPathParamCharacter = ReservedPathCharacter | '/';
+
+type HasInvalidPathParam<TPath extends string> =
+  TPath extends `${string}{${infer TName}}${infer TTail}`
+    ? TName extends '' | `${string}${InvalidPathParamCharacter}${string}`
+      ? true
+      : HasInvalidPathParam<TTail>
+    : false;
+
 export type StaticApiPath<TPath extends string> =
   IsStaticText<TPath> extends true
-    ? PathWithoutParams<TPath> extends `${string}${ReservedPathCharacter}${string}`
+    ? HasInvalidPathParam<TPath> extends true
       ? never
-      : TPath
+      : PathWithoutParams<TPath> extends `${string}${ReservedPathCharacter}${string}`
+        ? never
+        : TPath
     : never;
 
 export type ApiPathParamName<TPath extends string> =
