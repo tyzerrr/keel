@@ -142,6 +142,45 @@ describe('keelPublicRoute', () => {
     expect(calls).toEqual([]);
   });
 
+  it('.readonly() 付きの params と query をそのまま受け取り、検証と OpenAPI に使う', async () => {
+    const { app } = newApp([
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/clients/{id}/tags',
+        request: {
+          params: z
+            .object({ id: newRecordIdSchema('clients') })
+            .strict()
+            .readonly(),
+          query: z
+            .object({ tag: z.array(z.string()) })
+            .strict()
+            .readonly(),
+        },
+        response: {
+          status: 200,
+          description: 'tags',
+          schema: z.object({ id: z.string(), tag: z.array(z.string()) }).strict(),
+        },
+        handler: ({ input }) => {
+          expectTypeOf(input.params).toEqualTypeOf<{ readonly id: RecordId<'clients'> }>();
+          return okAsync({ id: input.params.id, tag: input.query.tag });
+        },
+      }),
+    ]);
+
+    const response = await app.request(`/api/clients/${CLIENT_ID}/tags?tag=a`);
+
+    expect(await response.json()).toEqual({ id: CLIENT_ID, tag: ['a'] });
+    expect((await app.request(`/api/clients/${CLIENT_ID}/tags?tag=a&x=1`)).status).toBe(400);
+    expect(
+      app.getOpenAPIDocument(DOC_CONFIG).paths['/api/clients/{id}/tags']?.get?.parameters,
+    ).toMatchObject([
+      { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+      { name: 'tag', in: 'query', required: true, schema: { type: 'array' } },
+    ]);
+  });
+
   it('非同期の検証を含むスキーマでも入力を検証する', async () => {
     const { app } = newApp([
       keelPublicRoute({
@@ -785,6 +824,12 @@ const VALID: Readonly<Record<string, string>> = {
       method: 'get', path, request: {}, response: { status: 204, description: 'none' },
       handler: () => okAsync(undefined),
     });`,
+  readonly付きの入力: `
+    const id = z.object({ id: z.string().uuid() }).strict().readonly();
+    keelPublicRoute({
+      method: 'get', path: '/api/x/{id}', request: { params: id, query: id }, response,
+      handler: ({ input }) => okAsync({ ok: input.params.id === input.query.id }),
+    });`,
   金額を含む応答: `
     keelPublicRoute({
       method: 'get', path, request: {}, response: invoice,
@@ -840,6 +885,12 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     `keelPublicRoute({ method: 'get', path, request: { body: z.object({}).strict() }, response, handler });`,
     2322,
     "'never'",
+  ],
+  [
+    'オブジェクトでない query を書く',
+    `keelPublicRoute({ method: 'get', path, request: { query: z.array(z.string()).readonly() }, response, handler });`,
+    2322,
+    '\'ZodReadonly<ZodArray<ZodString, "many">>\'',
   ],
   [
     '宣言していない入力を読む',

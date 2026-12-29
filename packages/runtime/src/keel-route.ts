@@ -21,9 +21,11 @@ import {
   type KeelRoute,
   type KeelRouteAccess,
   type KeelRouteInput,
+  type KeelRouteInputSchema,
   type KeelRouteRequest,
   type KeelRouteResponse,
   type RouteInvocation,
+  type RouteObjectSchemas,
   type RouteReply,
 } from './keel-route.type.ts';
 
@@ -73,7 +75,15 @@ const declaresArray = (schema: unknown): boolean => {
   return wrapped.success && wrapped.data.some(declaresArray);
 };
 
-const listArrayQueryKeys = ({ query }: KeelRouteRequest): ReadonlySet<string> =>
+const unwrapReadonly = (schema: KeelRouteInputSchema | undefined): z.AnyZodObject | undefined =>
+  schema !== undefined && 'unwrap' in schema ? schema.unwrap() : schema;
+
+const newObjectSchemas = ({ params, query }: KeelRouteRequest): RouteObjectSchemas => ({
+  params: unwrapReadonly(params),
+  query: unwrapReadonly(query),
+});
+
+const listArrayQueryKeys = ({ query }: RouteObjectSchemas): ReadonlySet<string> =>
   new Set(
     Object.entries(query?.shape ?? {}).flatMap(([key, schema]) =>
       declaresArray(schema) ? [key] : [],
@@ -110,7 +120,7 @@ const newInputParser = <TRequest extends KeelRouteRequest>(
   invocation: RouteInvocation,
 ) => ResultAsync<KeelRouteInput<TRequest>, InvalidArgumentError | InternalError>) => {
   const inputSchema = z.object(request).strict();
-  const arrayKeys = listArrayQueryKeys(request);
+  const arrayKeys = listArrayQueryKeys(newObjectSchemas(request));
   return ({ params, queries }) =>
     ResultAsync.fromPromise(
       inputSchema.safeParseAsync({
@@ -163,7 +173,7 @@ export const keelPublicRoute = <
       method: config.method,
       path: config.path,
       access: 'public',
-      request: config.request,
+      request: newObjectSchemas(config.request),
       response: config.response,
       run: (invocation): ResultAsync<RouteReply, AppError> =>
         parseInput(invocation)
@@ -186,7 +196,7 @@ export const keelRoute = <
       method: config.method,
       path: config.path,
       access: config.access,
-      request: config.request,
+      request: newObjectSchemas(config.request),
       response: config.response,
       run: (invocation): ResultAsync<RouteReply, AppError> =>
         authorizeAs(config.access, invocation.auth)
