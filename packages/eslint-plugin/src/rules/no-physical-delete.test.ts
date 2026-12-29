@@ -1,22 +1,58 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noPhysicalDeleteRule } from './no-physical-delete.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const REPOSITORY_FILE = '/repo/apps/api/src/features/invoice/repository.ts';
+
+const DB_CLIENT_FILE = '/repo/apps/api/src/adapter/infrastructure/db/client.ts';
 
 ruleTester.run('no-physical-delete', noPhysicalDeleteRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'cache.delete',
+      args: 'key',
+      use: (call) => `${call};`,
+      filename: REPOSITORY_FILE,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+    }),
+    ...newBypassSnippets({
+      target: 'createScopedRepo(ctx.db, ctx, invoices)',
+      use: (x) => `${x}.delete(id);`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+    }),
+    {
+      name: 'DB と無関係なビルダーが自身の with や戻り値で再代入されていても停止し、エラーにならない',
+      filename: REPOSITORY_FILE,
+      code: "let q = createBuilder(); q = q.with(cte); q.delete(id); const run = (p) => { p = p.with(cte); p.delete(id); }; let r = createRunner(); r = r.with(cte); r.execute('DELETE FROM invoices'); let f = getFn(); f = f(ctx); f.delete(id); let x; x.transaction((t) => { x = t; t.delete(id); });",
+    },
+    {
+      name: '同じビルダーへ with を何度も再代入していても、現実的な時間で判定が終わる',
+      filename: REPOSITORY_FILE,
+      code: `let q = createBuilder(); ${'q = q.with(cte); '.repeat(30)} q.delete(id);`,
+    },
+    {
+      name: '呼び出していない with の bind は CTE ビルダーとみなさない',
+      filename: REPOSITORY_FILE,
+      code: 'const fn = db.with.bind(db); fn.delete(invoices);',
+    },
+    {
+      name: '物理削除を含まない SQL を束縛した execute は許可される',
+      filename: REPOSITORY_FILE,
+      code: "const run = db.execute.bind(db, 'SELECT 1'); await run();",
+    },
     {
       name: 'scopedRepo の softDelete 呼び出しは許可される',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
@@ -94,6 +130,82 @@ ruleTester.run('no-physical-delete', noPhysicalDeleteRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'ctx.db',
+      use: (x) => `${x}.delete(invoices);`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'noPhysicalDelete' }],
+    }),
+    {
+      name: '分岐の片方だけが生 db から始まる with の再代入もエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'let q; if (cond) { q = q.with(cte2); } else { q = db.with(cte1); } q.delete(invoices);',
+      errors: [{ messageId: 'noPhysicalDelete' }],
+    },
+    {
+      name: '物理削除の SQL を束縛した execute は、変数や分岐へ退避しても渡してもエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "const run = db.execute.bind(db, 'DELETE FROM users'); await run(); (enabled ? db.execute.bind(db, 'TRUNCATE users') : fallback)(); retry(db.execute.bind(db, 'DELETE FROM users'));",
+      errors: [
+        { messageId: 'noRawSqlDelete' },
+        { messageId: 'noRawSqlDelete' },
+        { messageId: 'noRawSqlDelete' },
+      ],
+    },
+    ...newBypassCases({
+      target: 'db.delete',
+      args: 'invoices',
+      use: (call) => `${call};`,
+      filename: DB_CLIENT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      errors: [{ messageId: 'noPhysicalDelete' }],
+    }),
+    ...newBypassCases({
+      target: 'deps.db',
+      args: 'ctx',
+      use: (call) => `${call}.delete(invoices);`,
+      filename: DB_CLIENT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      errors: [{ messageId: 'noPhysicalDelete' }],
+    }),
+    ...newBypassCases({
+      target: 'db.execute',
+      args: "'DELETE FROM invoices'",
+      use: (call) => `${call};`,
+      filename: DB_CLIENT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      errors: [{ messageId: 'noRawSqlDelete' }],
+    }),
+    ...newBypassCases({
+      target: 'orm.sql',
+      prelude: "import * as orm from 'drizzle-orm';",
+      use: (x) => `${x}.raw('DELETE FROM invoices');`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noRawSqlDelete' }],
+    }),
+    ...newBypassCases({
+      target: 's',
+      prelude: "import { sql as s } from 'drizzle-orm';",
+      use: (x) => `${x}\`DELETE FROM invoices\`;`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'noRawSqlDelete' }],
+    }),
+    ...newBypassCases({
+      target: "'DELETE FROM invoices'",
+      use: (x) => `db.execute(${x});`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'noRawSqlDelete' }],
+    }),
+    {
+      name: '分割代入・ラップした transaction の任意名引数の delete もエラーになる',
+      filename: REPOSITORY_FILE,
+      code: '(0, ctx.db).transaction(async (t) => (t satisfies unknown).delete(invoices)); export const run = ({ db: raw }) => raw.delete(invoices);',
+      errors: [{ messageId: 'noPhysicalDelete' }, { messageId: 'noPhysicalDelete' }],
+    },
     {
       name: 'db.delete の呼び出しはエラーになる',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
