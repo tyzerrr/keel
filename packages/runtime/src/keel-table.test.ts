@@ -330,6 +330,12 @@ describe('tenantRef', () => {
     expectTypeOf(clientsTable).toExtend<Parameters<typeof tenantRef>[0]>();
     expectTypeOf(countriesTable).not.toExtend<Parameters<typeof tenantRef>[0]>();
   });
+
+  it('返すカラムビルダーは、参照や型を変えられるメソッドを公開しない', () => {
+    const builder = tenantRef(clientsTable, 'client_id');
+
+    expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_'>();
+  });
 });
 
 describe('keelTable を適用した DB', () => {
