@@ -1,7 +1,7 @@
 import type { InternalError } from '@keel/runtime';
 import type { Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import type { Port } from './featuremap.type.ts';
+import { FeatureIdSchema, type Port } from './featuremap.type.ts';
 import {
   CommandArgSchema,
   CommandNameSchema,
@@ -252,6 +252,58 @@ export const QaTestFailureSchema = z
 
 export type QaTestFailure = z.infer<typeof QaTestFailureSchema>;
 
+export const QaCaseStatusSchema = z.enum(['passed', 'failed', 'skipped', 'not_run']);
+
+export type QaCaseStatus = z.infer<typeof QaCaseStatusSchema>;
+
+export const QaTestIdSchema = z.string().min(1).brand<'QaTestId'>();
+
+export type QaTestId = z.infer<typeof QaTestIdSchema>;
+
+export const QaTestTitleSchema = z.string().brand<'QaTestTitle'>();
+
+export type QaTestTitle = z.infer<typeof QaTestTitleSchema>;
+
+export const QaOracleSchema = z.string().brand<'QaOracle'>();
+
+export type QaOracle = z.infer<typeof QaOracleSchema>;
+
+export const QaExpectationSchema = z.string().brand<'QaExpectation'>();
+
+export type QaExpectation = z.infer<typeof QaExpectationSchema>;
+
+export const QaSpecFileSchema = z.string().brand<'QaSpecFile'>();
+
+export type QaSpecFile = z.infer<typeof QaSpecFileSchema>;
+
+export const PlaywrightSpecIdSchema = z.string().min(1).brand<'PlaywrightSpecId'>();
+
+export type PlaywrightSpecId = z.infer<typeof PlaywrightSpecIdSchema>;
+
+export const PlaywrightDurationMsSchema = z.number().brand<'PlaywrightDurationMs'>();
+
+export type PlaywrightDurationMs = z.infer<typeof PlaywrightDurationMsSchema>;
+
+export const QaTestCaseSchema = z
+  .object({
+    testId: QaTestIdSchema,
+    title: QaTestTitleSchema,
+    featureId: FeatureIdSchema.nullable(),
+    category: QaTestCategorySchema.nullable(),
+    oracle: QaOracleSchema.nullable(),
+    oracleKind: QaOracleKindSchema.nullable(),
+    expectation: QaExpectationSchema.nullable(),
+    pending: z.array(QaAssumptionIdSchema).readonly(),
+    file: QaSpecFileSchema,
+    line: QaCountSchema,
+    status: QaCaseStatusSchema,
+    durationMs: DurationMsSchema.nullable(),
+  })
+  .strict()
+  .readonly();
+
+export type QaTestCase = z.infer<typeof QaTestCaseSchema>;
+
 export const QaTestsReportSchema = z
   .object({
     listed: QaCountSchema,
@@ -263,6 +315,7 @@ export const QaTestsReportSchema = z
     pending: z.array(QaAssumptionIdSchema).readonly(),
     titleWarnings: z.array(QaTitleWarningSchema).readonly(),
     failures: z.array(QaTestFailureSchema).readonly(),
+    cases: z.array(QaTestCaseSchema).readonly(),
   })
   .strict()
   .readonly();
@@ -505,6 +558,7 @@ const PlaywrightErrorSchema = z.object({ message: z.string().optional() }).reado
 export const PlaywrightTestResultSchema = z
   .object({
     status: PlaywrightTestStatusSchema.optional(),
+    duration: PlaywrightDurationMsSchema.optional(),
     errors: z.array(PlaywrightErrorSchema).readonly().default([]),
     error: PlaywrightErrorSchema.optional(),
     attachments: z.array(PlaywrightAttachmentSchema).readonly().default([]),
@@ -527,6 +581,7 @@ export type PlaywrightTest = z.infer<typeof PlaywrightTestSchema>;
 
 export const PlaywrightSpecSchema = z
   .object({
+    id: PlaywrightSpecIdSchema.optional(),
     title: z.string(),
     file: z.string(),
     line: QaCountSchema,

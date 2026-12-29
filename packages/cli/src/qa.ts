@@ -94,6 +94,7 @@ const EMPTY_TESTS: QaTestsReport = {
   pending: [],
   titleWarnings: [],
   failures: [],
+  cases: [],
 };
 
 const newExitCode = (code: number): ExitCode => ExitCodeSchema.parse(Math.max(0, Math.trunc(code)));

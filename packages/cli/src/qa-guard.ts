@@ -17,6 +17,7 @@ import {
   type ProcessId,
   type QaAssumptionId,
   QaB2bOracleIdSchema,
+  type QaCaseStatus,
   type QaCategory,
   QaDisqualificationAttachmentSchema,
   type QaErrorCode,
@@ -45,13 +46,21 @@ import {
   QaRunOptionsSchema,
   type QaSha,
   type QaShaGuardReport,
+  type QaTestCase,
+  QaTestCaseSchema,
   QaTestCategorySchema,
   type QaTestFailure,
   type QaTestsReport,
   type QaTitleWarning,
   type QaTitleWarningReason,
 } from './qa.type.ts';
-import { type CheckResult, type DirectoryPath, ExecParamsSchema } from './runner.type.ts';
+import {
+  type CheckResult,
+  type DirectoryPath,
+  type DurationMs,
+  DurationMsSchema,
+  ExecParamsSchema,
+} from './runner.type.ts';
 
 const QA_FAILURE_EXIT_CODES: Readonly<Record<QaFailureCategory, QaFailureExitCode>> = {
   check_failed: 1,
@@ -987,6 +996,96 @@ const newTitleWarnings = (
   });
 };
 
+const classifyCaseStatus = (tests: readonly PlaywrightTest[]): QaCaseStatus => {
+  if (tests.some(isFailedTest)) {
+    return 'failed';
+  }
+  if (tests.some(isSkippedTest)) {
+    return 'skipped';
+  }
+  return tests.length > 0 && tests.every(isPassedTest) ? 'passed' : 'not_run';
+};
+
+const readCaseDuration = (tests: readonly PlaywrightTest[]): DurationMs | null => {
+  const duration = tests.flatMap((test) => test.results).at(-1)?.duration;
+  const parsed = DurationMsSchema.safeParse(
+    duration === undefined ? undefined : Math.round(duration),
+  );
+  return parsed.success ? parsed.data : null;
+};
+
+const newTestCase = (params: {
+  readonly spec: PlaywrightSpec;
+  readonly file: string;
+  readonly ranTests: readonly PlaywrightTest[];
+}): QaTestCase => {
+  const { spec, file, ranTests } = params;
+  const parsed = parseQaTestTitle(spec.title, spec.tags).match(
+    ({ testId, featureId, category, oracle, oracleKind, expectation }) => ({
+      testId,
+      featureId,
+      category,
+      oracle,
+      oracleKind,
+      expectation,
+    }),
+    () => ({
+      testId: `${file}:${spec.line}`,
+      featureId: null,
+      category: null,
+      oracle: null,
+      oracleKind: null,
+      expectation: null,
+    }),
+  );
+  return QaTestCaseSchema.parse({
+    ...parsed,
+    title: spec.title,
+    pending: extractPendingAssumptions(spec.title, spec.tags),
+    file,
+    line: spec.line,
+    status: classifyCaseStatus(ranTests),
+    durationMs: readCaseDuration(ranTests),
+  });
+};
+
+const compareStrings = (left: string, right: string): number =>
+  left === right ? 0 : left < right ? -1 : 1;
+
+const compareKeyedTestCases = (
+  left: { readonly key: string; readonly testCase: QaTestCase },
+  right: { readonly key: string; readonly testCase: QaTestCase },
+): number =>
+  compareStrings(left.testCase.file, right.testCase.file) ||
+  left.testCase.line - right.testCase.line ||
+  compareStrings(left.testCase.testId, right.testCase.testId) ||
+  compareStrings(left.testCase.title, right.testCase.title) ||
+  compareStrings(left.key, right.key);
+
+const newTestCases = (params: {
+  readonly list: QaPlaywrightReport | null;
+  readonly test: QaPlaywrightReport | null;
+  readonly cwd: DirectoryPath;
+}): readonly QaTestCase[] => {
+  const keySpecs = (report: QaPlaywrightReport | null) =>
+    report === null
+      ? []
+      : report.specs.map((spec) => {
+          const file = resolveSpecFile(report, spec, params.cwd);
+          return { key: spec.id ?? JSON.stringify([file, spec.line, spec.title]), spec, file };
+        });
+  const ran = keySpecs(params.test);
+  const ranTestsByKey = new Map(ran.map(({ key, spec }) => [key, spec.tests]));
+  const entries = new Map([...keySpecs(params.list), ...ran].map((entry) => [entry.key, entry]));
+  return [...entries.values()]
+    .map(({ key, spec, file }) => ({
+      key,
+      testCase: newTestCase({ spec, file, ranTests: ranTestsByKey.get(key) ?? [] }),
+    }))
+    .toSorted(compareKeyedTestCases)
+    .map(({ testCase }) => testCase);
+};
+
 export const extractQaSuiteMetadata = (params: {
   readonly list: QaPlaywrightReport | null;
   readonly test: QaPlaywrightReport | null;
@@ -1014,5 +1113,6 @@ export const extractQaSuiteMetadata = (params: {
     pending,
     titleWarnings: newTitleWarnings(params.list ?? params.test, params.cwd),
     failures,
+    cases: newTestCases(params),
   };
 };
