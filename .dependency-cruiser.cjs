@@ -23,6 +23,9 @@ const browserSubpathFiles = Object.entries(runtimePackage.exports ?? {})
 
 const BROWSER_SUBPATHS = `^packages/runtime/src/(${browserSubpathFiles.map(escapeRegExp).join('|')})$`;
 
+const RUNTIME_TESTING =
+  '(^|/)(@keel/runtime/testing$|(@keel|packages)/runtime/(dist|src)/testing\\.)';
+
 const packageTarget = (names) => `(^packages/(${names})/|(^|node_modules/)@keel/(${names})(/|$))`;
 
 const layerRule = (name, from, forbiddenPackages) => ({
@@ -72,6 +75,14 @@ module.exports = {
         'PKG-02: @keel/runtime のブラウザ安全サブパスは推移的にも Node.js 組み込みモジュール・drizzle-orm・hono に依存できません。サーバー専用の処理は @keel/runtime/http か @keel/runtime/table に置いてください',
       from: { path: BROWSER_SUBPATHS },
       to: { path: NODE_OR_SERVER_PACKAGE, reachable: true },
+    },
+    {
+      name: 'runtime-testing-only-in-tests',
+      severity: 'error',
+      comment:
+        '@keel/runtime/testing is a fake database for tests; production code must not import it',
+      from: { path: '^packages/[^/]+/src/', pathNot: '\\.(test|spec)\\.[cm]?tsx?$' },
+      to: { path: RUNTIME_TESTING },
     },
     layerRule('runtime', '^packages/runtime/src/', 'eslint-plugin|config|ui|e2e|cli'),
     layerRule('eslint-plugin', '^packages/eslint-plugin/src/', 'runtime|config|ui|e2e|cli'),

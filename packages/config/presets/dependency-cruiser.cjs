@@ -110,10 +110,10 @@ module.exports = {
       name: 'api-main-no-qa-imports',
       severity: 'error',
       comment:
-        'Non-QA API entrypoints (main, app, index, openapi-check) must not reach apps/api/src/__qa/ or qa-auth modules',
+        'Non-QA API entrypoints (main, app, index, openapi-check) must not reach apps/api/src/__qa/, qa-auth modules, or the fake database in @keel/runtime/testing',
       from: { path: '^apps/api/src/(app|index|main|openapi-check)(\\.type)?\\.ts$' },
       to: {
-        path: '^apps/api/src/__qa/|(^|/)qa-auth([^/]*$|/)',
+        path: '^apps/api/src/__qa/|(^|/)qa-auth([^/]*$|/)|(^|/)(@keel/runtime/testing$|(@keel|packages)/runtime/(dist|src)/testing\\.)',
         reachable: true,
       },
     },
@@ -198,10 +198,10 @@ module.exports = {
       name: 'web-no-server-runtime-or-packages',
       severity: 'error',
       comment:
-        'Web app code must not import server-only packages (drizzle-orm, pg, hono), the @keel/runtime root, or its /http and /table subpaths; use @keel/runtime/auth-context, /http-error or /pagination instead',
+        'Web app code must not import server-only packages (drizzle-orm, pg, hono), the @keel/runtime root, or its /http, /table and /testing subpaths; use @keel/runtime/auth-context, /http-error or /pagination instead',
       from: { path: '^apps/web/src/' },
       to: {
-        path: '(^|node_modules/)(drizzle-orm|pg|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(http|table)(/|$)|/(dist|src)/(index|http|table)(/|\\.|$))|(^|/)packages/runtime/(dist|src)/(index|http|table)(/|\\.|$)',
+        path: '(^|node_modules/)(drizzle-orm|pg|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(http|table|testing)(/|$)|/(dist|src)/(index|http|table|testing)(/|\\.|$))|(^|/)packages/runtime/(dist|src)/(index|http|table|testing)(/|\\.|$)',
       },
     },
     {
