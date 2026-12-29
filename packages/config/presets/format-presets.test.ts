@@ -97,6 +97,7 @@ describe('フォーマット・型設定プリセット', () => {
       rules: {
         'typescript/no-explicit-any': 'error',
         'typescript/no-non-null-assertion': 'error',
+        'typescript/no-require-imports': 'error',
         'typescript/ban-ts-comment': [
           'error',
           { 'ts-expect-error': true, 'ts-ignore': true, 'ts-nocheck': true },
@@ -130,6 +131,14 @@ describe('フォーマット・型設定プリセット', () => {
         'unicorn/no-array-reverse': ['error', { allowExpressionStatement: false }],
         'no-console': 'off',
       },
+      overrides: [
+        {
+          files: ['**/*.cjs'],
+          rules: {
+            'typescript/no-require-imports': 'off',
+          },
+        },
+      ],
     });
   });
 
