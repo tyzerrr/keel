@@ -211,15 +211,25 @@ describe('mapWriteDatabaseError', () => {
 });
 
 describe('parseMaxRows', () => {
-  it.each([1, 500, Number.MAX_SAFE_INTEGER - 1])('正の整数 %d を受け入れる', (value) => {
+  it.each([1, 500, 10_000])('1 以上 10,000 以下の整数 %d を受け入れる', (value) => {
     expect(parseMaxRows(value)._unsafeUnwrap()).toBe(value);
   });
 
-  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER])(
-    '%d は InvalidArgument を返す',
+  it.each([0, -1, 1.5, Number.NaN])('%d は InvalidArgument を返す', (value) => {
+    expect(parseMaxRows(value)).toEqual(
+      err(newInvalidArgumentError('読み取り上限件数は1以上の整数で指定してください')),
+    );
+  });
+
+  it.each([10_001, 1_000_000_000, Number.MAX_SAFE_INTEGER, Number.POSITIVE_INFINITY])(
+    '基盤の上限を超える %d は、上限の値と代わりの方法を示して InvalidArgument を返す',
     (value) => {
       expect(parseMaxRows(value)).toEqual(
-        err(newInvalidArgumentError('読み取り上限件数は1以上の整数で指定してください')),
+        err(
+          newInvalidArgumentError(
+            '読み取り上限件数は10000以下で指定してください。超える場合はページ単位で処理してください',
+          ),
+        ),
       );
     },
   );
