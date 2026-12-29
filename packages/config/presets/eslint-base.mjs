@@ -9,6 +9,9 @@ const testFiles = ['**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'];
 const unsafeUnwrapMessage =
   'Result を無理に取り出さず、map / andThen / match で扱ってください。';
 
+const zCoerceMessage =
+  'z.coerce は空文字や null を黙って 0 に変換するため禁止です。API のクエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema、それ以外（web を含む）の整数は z.string().regex(/^-?\\d+$/).transform(Number).pipe(z.number().int().safe()) を使ってください。';
+
 export const crossCuttingGroups = [
   {
     name: 'result-composition',
@@ -115,6 +118,32 @@ export const crossCuttingGroups = [
           "CallExpression:matches([callee.property.name='passthrough'], [callee.property.value='passthrough'])",
         message:
           '.passthrough() は未知のキーを素通しするため禁止です。.strict() を使ってください。',
+      },
+    ],
+  },
+  {
+    name: 'no-zod-coerce',
+    scope: 'all',
+    syntax: [
+      {
+        selector:
+          "MemberExpression:matches([computed=false][property.name='coerce'], [computed=true][property.value='coerce'], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='coerce'])",
+        message: zCoerceMessage,
+      },
+      {
+        selector:
+          "ObjectPattern > Property:matches([key.name='coerce'], [key.value='coerce'], [computed=true][key.type='TemplateLiteral'][key.expressions.length=0][key.quasis.0.value.cooked='coerce'])",
+        message: zCoerceMessage,
+      },
+      {
+        selector:
+          "ImportDeclaration[source.value=/^zod/] > ImportSpecifier:matches([imported.name='coerce'], [imported.value='coerce'])",
+        message: zCoerceMessage,
+      },
+      {
+        selector:
+          "ExportNamedDeclaration[source.value=/^zod/] > ExportSpecifier:matches([local.name='coerce'], [local.value='coerce'])",
+        message: zCoerceMessage,
       },
     ],
   },

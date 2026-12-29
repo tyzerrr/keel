@@ -16,7 +16,6 @@ const qaExemptAppFiles = [
 ];
 
 const apiSourceFiles = [`apps/api/src/**/*.${sourceExtensions}`];
-const apiRouteFiles = [`apps/api/src/adapter/presentation/routes/**/*.${sourceExtensions}`];
 
 const webFiles = [`apps/web/**/*.${sourceExtensions}`];
 const webSourceFiles = [`apps/web/src/**/*.${sourceExtensions}`];
@@ -431,27 +430,6 @@ const webApiErrorSyntax = [
 
 const webApiErrorGroup = { name: 'web-api-error', scope: 'all', syntax: webApiErrorSyntax };
 
-const zCoerceMessage =
-  'z.coerce は空文字や null を黙って 0 に変換するため、ルートの型ファイルでは禁止です。クエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema を使ってください。';
-const zCoerceSyntax = [
-  {
-    selector:
-      "MemberExpression:matches([computed=false][property.name='coerce'], [computed=true][property.value='coerce'])",
-    message: zCoerceMessage,
-  },
-  {
-    selector:
-      "VariableDeclarator > ObjectPattern > Property:matches([key.name='coerce'], [key.value='coerce'])",
-    message: zCoerceMessage,
-  },
-  {
-    selector: "ImportDeclaration[source.value=/^zod/] > ImportSpecifier[imported.name='coerce']",
-    message: zCoerceMessage,
-  },
-];
-
-const routeTypeCoerceGroup = { name: 'route-type-coerce', scope: 'type', syntax: zCoerceSyntax };
-
 const newAppConfigs = ({ files, ignores = [], groups }) => [
   ...newRestrictionConfigs({
     files,
@@ -499,7 +477,6 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
     newAppConfigs({ files: appFiles, groups: [] }),
     newAppConfigs({ files: apiSourceFiles, groups: [apiGroup] }),
-    newAppConfigs({ files: apiRouteFiles, groups: [apiGroup, routeTypeCoerceGroup] }),
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
     newAppConfigs({
       files: webSourceFiles,

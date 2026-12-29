@@ -856,8 +856,8 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(await ruleIdsAt(code, API)).toContain('no-restricted-syntax');
     });
 
-    it('apps で z.coerce は許可する', async () => {
-      expect(await ruleIdsAt('export const s = z.coerce.number();\n', API)).not.toContain(
+    it('apps で z.coerce も禁止する', async () => {
+      expect(await ruleIdsAt('export const s = z.coerce.number();\n', API)).toContain(
         'no-restricted-syntax',
       );
     });
@@ -1481,10 +1481,10 @@ describe('アーキテクチャ・Lint プリセット', () => {
         API_NON_ROUTE_TYPE,
         API_TEST,
         'apps/web/src/features/invoice/query.type.ts',
-      ])('ルートの型ファイル以外 (%s) の z.coerce は禁止しない', async (filePath) => {
+      ])('ルートの型ファイル以外 (%s) でも z.coerce を禁止する', async (filePath) => {
         const code = 'export const Query = z.object({ page: z.coerce.number() });\n';
 
-        expect(await countSyntaxMessageAt(code, filePath, COERCE_MESSAGE)).toBe(0);
+        expect(await countSyntaxMessageAt(code, filePath, COERCE_MESSAGE)).toBe(1);
       });
 
       it('ルートの型ファイルでも既存の no-restricted-syntax の禁止を維持する', async () => {
