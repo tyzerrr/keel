@@ -3376,6 +3376,33 @@ describe('ルート定義の問題の検出', () => {
     );
   });
 
+  const sharedRoute = newRoute('/api/shared');
+
+  it.each<readonly [string, readonly KeelRoute<never>[]]>([
+    ['新形式', [newRoute('/api/a'), newRoute('/api/a')]],
+    ['同じルートの値を 2 回渡した新形式', [sharedRoute, sharedRoute]],
+    ['旧形式（app.openapi）', [newRoute('/api/legacy')]],
+  ])('新形式と%sの重複を見つける', (_name, routes) => {
+    const [first] = checkRoutes(routes, (app) =>
+      app.openapi(
+        createRoute({
+          method: 'get',
+          path: '/api/legacy',
+          middleware: [requireRole<Role>(['admin'])],
+          responses: { 204: { description: 'ok' } },
+        }),
+        (c) => c.body(null, 204),
+      ),
+    );
+
+    expect(first).toEqual([
+      'Error: ルートの定義に問題があります:',
+      expect.stringMatching(
+        /^- GET (\/api\/\w+): 先に登録した GET \1 と重複しています。どちらかを消すか、メソッドかパスを変えてください$/,
+      ),
+    ]);
+  });
+
   it('作ったルートの定義は、後から書き換えられない', () => {
     const { [KEEL_ROUTE]: definition } = newRoute('/api/a/{id}');
 

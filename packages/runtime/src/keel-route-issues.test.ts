@@ -116,6 +116,64 @@ describe('配列かどうかを判定できない query', () => {
   });
 });
 
+describe('同じメソッドとパスの重複', () => {
+  const newLegacyRoute = (path: string, method = 'GET'): RegisteredRoute => ({
+    method,
+    path,
+    definition: undefined,
+  });
+  const newRoute = (path: KeelRoutePath): RegisteredRoute =>
+    newRegisteredRoute(path, {
+      params: newParams(...[...path.matchAll(/\{(\w+)\}/g)].flatMap(([, name]) => name ?? [])),
+    });
+
+  it.each<readonly [string, readonly RegisteredRoute[], readonly string[]]>([
+    ['新形式どうし', [newRoute('/a'), newRoute('/a')], ['GET /a <- GET /a']],
+    [
+      '名前だけが違うパラメータ',
+      [newRoute('/a/{id}'), newRoute('/a/{key}')],
+      ['GET /a/{key} <- GET /a/{id}'],
+    ],
+    ['新形式の後の旧形式', [newRoute('/a'), newLegacyRoute('/a')], ['GET /a <- GET /a']],
+    [
+      '旧形式の後の新形式',
+      [newLegacyRoute('/a/{x}'), newRoute('/a/{id}')],
+      ['GET /a/{id} <- GET /a/{x}'],
+    ],
+    [
+      '3 つ以上の重複',
+      [newRoute('/a'), newRoute('/b'), newLegacyRoute('/a'), newRoute('/a')],
+      ['GET /a <- GET /a', 'GET /a <- GET /a'],
+    ],
+  ])('%sを、後から登録した側の問題として報告する', (_name, routes, expected) => {
+    expect(
+      listRouteIssues(routes).map(({ route, problem }) =>
+        problem.replace(/^先に登録した (.*) と重複しています$/, `${route} <- $1`),
+      ),
+    ).toEqual(expected);
+  });
+
+  it('同じ登録の参照を 2 回並べても、後のほうを重複として報告する', () => {
+    const route = newRoute('/a');
+
+    expect(listRouteIssues([route, route])).toEqual([
+      {
+        route: 'GET /a',
+        problem: '先に登録した GET /a と重複しています',
+        remedy: 'どちらかを消すか、メソッドかパスを変えてください',
+      },
+    ]);
+  });
+
+  it.each<readonly [string, readonly RegisteredRoute[]]>([
+    ['固定の文字列とパラメータ', [newRoute('/a/new'), newRoute('/a/{id}')]],
+    ['メソッドだけが違う', [newRoute('/a'), newLegacyRoute('/a', 'POST')]],
+    ['旧形式どうし', [newLegacyRoute('/a'), newLegacyRoute('/a')]],
+  ])('%sは重複としない', (_name, routes) => {
+    expect(listRouteIssues(routes)).toEqual([]);
+  });
+});
+
 describe('問題の一覧', () => {
   it('全ルートの全部の問題を、ルートと直し方を付けて登録の順に並べる', () => {
     expect(
