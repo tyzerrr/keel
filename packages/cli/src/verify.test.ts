@@ -211,6 +211,7 @@ describe('runVerify', () => {
       'test',
       'openapi',
       'featuremap',
+      'web-api-access',
       'flake-lock',
       'peer-versions',
       'web-bundle',
@@ -1441,6 +1442,31 @@ describe('runVerify openapi と featuremap・openapi.json の突合', () => {
     expect(report.checks.find((c) => c.name === 'peer-versions')?.stderr).toContain(
       `apps/api が解決する peer 依存 ${PEER_A} の node_modules/${PEER_A}/package.json を読み込めません`,
     );
+  });
+});
+
+describe('runVerify web-api-access チェック', () => {
+  it('画面が呼ぶ API のルート定義がないと、コミットされた featuremap.json が古いままでも ok=false になる', async () => {
+    const cwd = createVerifyReadyProject();
+    mkdirSync(join(cwd, 'apps/web/src/features/clients'), { recursive: true });
+    mkdirSync(join(cwd, 'apps/web/src/routes'), { recursive: true });
+    writeFileSync(
+      join(cwd, 'apps/web/src/features/clients/api.ts'),
+      "import { apiGet } from '@keel/ui';\nexport const listClients = () => apiGet({ path: '/api/clients', schema });\n",
+    );
+    writeFileSync(
+      join(cwd, 'apps/web/src/routes/clients.tsx'),
+      "import { listClients } from '../features/clients/api.ts';\nexport const Route = createFileRoute('/clients')({ staticData: { featureId: 'clients', title: '取引先', allowedRoles: ['admin'], seedScenario: 'default' } });\n",
+    );
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    const { exec } = newScriptedExec({});
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'web-api-access');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ status: 'failed', exitCode: 1 });
+    expect(check?.stderr).toContain('GET /api/clients');
   });
 });
 

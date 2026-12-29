@@ -48,6 +48,7 @@ import {
   VerifyReportSchema,
 } from './verify.type.ts';
 import { runOpenApiCheck } from './verify-openapi.ts';
+import { runWebApiAccessCheck } from './verify-web-api-access.ts';
 import { runWebBundleCheck } from './verify-web-bundle.ts';
 
 const ROOT_PACKAGE_JSON = 'package.json';
@@ -602,6 +603,7 @@ export const runVerify = (
       .andThen((priorChecks) =>
         runFeatureMapCheck(exec, cwd).map((check) => [...priorChecks, check]),
       )
+      .andThen((priorChecks) => runWebApiAccessCheck(cwd).map((check) => [...priorChecks, check]))
       .andThen((priorChecks) =>
         runFlakeLockCheck(exec, cwd).map((check) => [...priorChecks, check]),
       )
