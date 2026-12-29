@@ -52,7 +52,12 @@ const resolveMergedRules = (configPath: string): Readonly<Record<string, unknown
   return Object.fromEntries([...extendedEntries, ...Object.entries(config.rules ?? {})]);
 };
 
-const listTypeAwareRules = (): readonly string[] => {
+type OxlintRuleCatalog = {
+  readonly allRules: readonly string[];
+  readonly typeAwareRules: readonly string[];
+};
+
+const listOxlintRules = (): OxlintRuleCatalog => {
   const result = spawnSync(oxlintBin, ['--rules', '-f', 'json'], {
     cwd: repoRoot,
     encoding: 'utf8',
@@ -66,10 +71,15 @@ const listTypeAwareRules = (): readonly string[] => {
     );
   }
   const parsed = OxlintRulesOutputSchema.parse(JSON.parse(result.stdout));
-  return parsed
-    .filter((entry) => entry.type_aware)
-    .map((entry) => `${entry.scope}/${entry.value}`)
-    .sort((a, b) => a.localeCompare(b));
+  return {
+    allRules: parsed
+      .map((entry) => `${entry.scope}/${entry.value}`)
+      .sort((a, b) => a.localeCompare(b)),
+    typeAwareRules: parsed
+      .filter((entry) => entry.type_aware)
+      .map((entry) => `${entry.scope}/${entry.value}`)
+      .sort((a, b) => a.localeCompare(b)),
+  };
 };
 
 const classifyRuleSetting = (
@@ -179,6 +189,34 @@ const checkTypedRuleParity = ({
   return [...parityViolations, ...overrideViolations];
 };
 
+const ruleShortName = (ruleName: string): string => ruleName.slice(ruleName.lastIndexOf('/') + 1);
+
+const checkTypedRuleAliases = ({
+  allRules,
+  typeAwareRules,
+  config,
+}: {
+  readonly allRules: readonly string[];
+  readonly typeAwareRules: readonly string[];
+  readonly config: OxlintConfig;
+}): readonly string[] => {
+  const canonicalNames = new Set(allRules);
+  const typedByShortName = new Map(
+    typeAwareRules.map((ruleName): readonly [string, string] => [
+      ruleShortName(ruleName),
+      ruleName,
+    ]),
+  );
+  return [config.rules ?? {}, ...(config.overrides ?? []).map(({ rules }) => rules ?? {})]
+    .flatMap((rules) => Object.keys(rules))
+    .flatMap((key) => {
+      const typedRule = typedByShortName.get(ruleShortName(key));
+      return typedRule === undefined || canonicalNames.has(key)
+        ? []
+        : [`型つきルールの別名 "${key}" は使えません。正式名 "${typedRule}" で書いてください`];
+    });
+};
+
 describe('型つきルール明示ラチェットの単体テスト', () => {
   const sampleTypedRules = ['typescript/no-floating-promises', 'typescript/no-misused-promises'];
 
@@ -241,10 +279,93 @@ describe('型つきルール明示ラチェットの単体テスト', () => {
       }),
     ).toEqual([]);
   });
+
+  describe('checkTypedRuleAliases', () => {
+    const sampleAllRules = [
+      'eslint/require-await',
+      'typescript/no-floating-promises',
+      'typescript/no-misused-promises',
+      'typescript/require-await',
+    ];
+    const sampleAliasTypedRules = [
+      'typescript/no-floating-promises',
+      'typescript/no-misused-promises',
+      'typescript/require-await',
+    ];
+
+    it('overrides の短縮別名 no-floating-promises を違反として検出する', () => {
+      const violations = checkTypedRuleAliases({
+        allRules: sampleAllRules,
+        typeAwareRules: sampleAliasTypedRules,
+        config: {
+          overrides: [
+            {
+              files: ['**/*.test.ts'],
+              rules: { 'no-floating-promises': 'off' },
+            },
+          ],
+        },
+      });
+
+      expect(violations).toEqual([
+        '型つきルールの別名 "no-floating-promises" は使えません。正式名 "typescript/no-floating-promises" で書いてください',
+      ]);
+    });
+
+    it('rules の短縮別名 no-floating-promises を違反として検出する', () => {
+      const violations = checkTypedRuleAliases({
+        allRules: sampleAllRules,
+        typeAwareRules: sampleAliasTypedRules,
+        config: {
+          rules: { 'no-floating-promises': 'off' },
+        },
+      });
+
+      expect(violations).toEqual([
+        '型つきルールの別名 "no-floating-promises" は使えません。正式名 "typescript/no-floating-promises" で書いてください',
+      ]);
+    });
+
+    it('rules の @typescript-eslint/no-floating-promises を違反として検出する', () => {
+      const violations = checkTypedRuleAliases({
+        allRules: sampleAllRules,
+        typeAwareRules: sampleAliasTypedRules,
+        config: {
+          rules: { '@typescript-eslint/no-floating-promises': 'off' },
+        },
+      });
+
+      expect(violations).toEqual([
+        '型つきルールの別名 "@typescript-eslint/no-floating-promises" は使えません。正式名 "typescript/no-floating-promises" で書いてください',
+      ]);
+    });
+
+    it('同じ短い名前を持つ別スコープの正式名 eslint/require-await や非型つきルールの別名は違反にしない', () => {
+      const violations = checkTypedRuleAliases({
+        allRules: sampleAllRules,
+        typeAwareRules: sampleAliasTypedRules,
+        config: {
+          rules: {
+            'eslint/require-await': 'off',
+            'typescript/no-floating-promises': 'error',
+          },
+          overrides: [
+            {
+              files: ['**/*.test.ts'],
+              rules: { 'no-underscore-dangle': 'off' },
+            },
+          ],
+        },
+      });
+
+      expect(violations).toEqual([]);
+    });
+  });
 });
 
 describe('実バイナリの oxlint 型つきルール一覧ラチェット', () => {
-  const typeAwareRules = listTypeAwareRules();
+  const { allRules, typeAwareRules } = listOxlintRules();
+  const presetConfig = readOxlintConfig(presetConfigPath);
   const presetRules = resolveMergedRules(presetConfigPath);
   const rootConfig = readOxlintConfig(rootConfigPath);
   const rootRules = resolveMergedRules(rootConfigPath);
@@ -270,6 +391,11 @@ describe('実バイナリの oxlint 型つきルール一覧ラチェット', ()
         rules: rootRules,
       }),
     ).toEqual([]);
+  });
+
+  it('プリセットとルートの設定で型つきルールを別名で指定していない', () => {
+    expect(checkTypedRuleAliases({ allRules, typeAwareRules, config: presetConfig })).toEqual([]);
+    expect(checkTypedRuleAliases({ allRules, typeAwareRules, config: rootConfig })).toEqual([]);
   });
 
   it('プリセットとルートの設定で有効な型つきルールとオプションが一致している', () => {
