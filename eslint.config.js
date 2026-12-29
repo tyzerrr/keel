@@ -1,102 +1,27 @@
 import { defineConfig } from 'eslint/config';
-import keel from '@keel/eslint-plugin';
-import functional from 'eslint-plugin-functional';
-import tseslint from 'typescript-eslint';
+import {
+  crossCuttingConfigs,
+  newExemptionConfigs,
+} from './packages/config/presets/eslint-base.mjs';
 
-const resultOnlySyntax = [
+export const exemptions = [
   {
-    selector: 'FunctionDeclaration[generator=true], FunctionExpression[generator=true]',
-    message: 'ジェネレータ関数は使わず、Result は andThen / map でつないでください。',
-  },
-  {
-    selector: 'YieldExpression',
-    message: 'yield は使わず、Result は andThen / map でつないでください。',
+    files: ['packages/e2e/src/keel-test.type.ts'],
+    exempt: { group: 'no-zod-passthrough' },
+    reason:
+      'シード結果の未知のキーを QA セッションへ引き継いでいる。QA Agent 側の開発が落ち着いたら .strict() へ直す。',
   },
 ];
-
-const typeSafetySyntax = [
-  {
-    selector: 'TSEnumDeclaration',
-    message:
-      "enum はランタイムコードを生成し値と型の対応が崩れやすいため禁止です。z.enum([...]) か文字列リテラルのユニオン型 (type Role = 'admin' | 'viewer') を使ってください。",
-  },
-  {
-    selector: 'TSModuleDeclaration',
-    message:
-      'namespace / module / declare global は宣言マージやグローバル名前空間の汚染を招くため禁止です。ES Modules の import / export で公開範囲を明示してください。',
-  },
-];
-
-const brandedPropertySyntax = {
-  selector:
-    'TSPropertySignature TSStringKeyword, TSPropertySignature TSNumberKeyword, TSPropertySignature TSBigIntKeyword',
-  message:
-    'プロパティにプリミティブ型を直接使わず、zod の .brand() でブランド化した型を使ってください。',
-};
 
 export default defineConfig(
   {
     ignores: ['**/dist/**', '**/node_modules/**'],
   },
-  keel.configs.strict,
+  crossCuttingConfigs,
   {
     linterOptions: {
       noInlineConfig: true,
       reportUnusedDisableDirectives: 'error',
-    },
-  },
-  {
-    files: ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'],
-    extends: [tseslint.configs.base],
-    plugins: { functional },
-    rules: {
-      'functional/no-classes': 'error',
-      'functional/no-this-expressions': 'error',
-      'functional/no-throw-statements': 'error',
-      'functional/no-try-statements': 'error',
-      'functional/no-promise-reject': 'error',
-      '@typescript-eslint/consistent-type-assertions': ['error', { assertionStyle: 'never' }],
-      '@typescript-eslint/no-non-null-assertion': 'error',
-      '@typescript-eslint/method-signature-style': ['error', 'property'],
-      '@typescript-eslint/no-empty-object-type': 'error',
-      '@typescript-eslint/no-wrapper-object-types': 'error',
-      '@typescript-eslint/no-unsafe-function-type': 'error',
-      'prefer-const': 'error',
-      'no-restricted-syntax': ['error', ...resultOnlySyntax, ...typeSafetySyntax],
-      'no-restricted-imports': [
-        'error',
-        {
-          paths: [
-            {
-              name: 'neverthrow',
-              importNames: ['safeTry'],
-              message: 'safeTry は使わず、Result は andThen / map でつないでください。',
-            },
-          ],
-        },
-      ],
-      'no-restricted-properties': [
-        'error',
-        {
-          property: '_unsafeUnwrap',
-          message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
-        },
-        {
-          property: '_unsafeUnwrapErr',
-          message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
-        },
-      ],
-    },
-  },
-  {
-    files: ['**/*.type.{ts,tsx,mts,cts}'],
-    rules: {
-      'no-restricted-syntax': [
-        'error',
-        ...resultOnlySyntax,
-        ...typeSafetySyntax,
-        brandedPropertySyntax,
-      ],
     },
   },
   {
@@ -187,11 +112,5 @@ export default defineConfig(
       ],
     },
   },
-  {
-    files: ['**/*.{test,spec}.{ts,tsx,mts,cts}'],
-    rules: {
-      'functional/no-throw-statements': 'off',
-      'no-restricted-properties': 'off',
-    },
-  },
+  newExemptionConfigs(exemptions),
 );

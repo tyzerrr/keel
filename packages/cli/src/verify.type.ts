@@ -32,7 +32,7 @@ export const VerifyReportSchema = z
 
 export type VerifyReport = z.infer<typeof VerifyReportSchema>;
 
-const FlakeLockNodeSchema = z.object({}).passthrough().readonly();
+const FlakeLockNodeSchema = z.object({}).readonly();
 
 export const FlakeLockSchema = z
   .object({
