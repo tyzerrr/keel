@@ -1,0 +1,654 @@
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
+import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
+import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
+import {
+  QaRunIdSchema,
+  type QaRunReport,
+  QaRunReportSchema,
+  type QaSha,
+  QaShaSchema,
+} from './qa.type.ts';
+import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
+import type { QaLocalPaths } from './qa-redact.type.ts';
+import {
+  checkQaTriageCoverage,
+  classifyQaReportVerdict,
+  parseQaTriageNotes,
+  renderQaReportMarkdown,
+} from './qa-report.ts';
+import {
+  type QaAheadCommit,
+  QaAheadCommitSchema,
+  type QaPullRequestNumber,
+  type QaReportErrorCode,
+  type QaReportIssue,
+  type QaReportMarkdown,
+  QaReportMessageSchema,
+  type QaReportTarget,
+  type QaTriageNotes,
+} from './qa-report.type.ts';
+import {
+  type GhPullRequest,
+  GhPullRequestSchema,
+  type QaRenderedReport,
+  QaRenderedReportSchema,
+  type QaReportDeps,
+  type QaReportFailure,
+  type QaReportFailureExitCode,
+  type QaReportOptionName,
+  QaReportOptionNameSchema,
+  type QaReportOptions,
+  type QaReportOptionsInput,
+  QaReportOptionsSchema,
+  type QaReportPosted,
+  QaReportPostedSchema,
+  type QaReportProgress,
+  type QaReportResult,
+  type QaReportSource,
+  type QaRunLocation,
+  QaRunLocationSchema,
+} from './qa-report-command.type.ts';
+import { runExec } from './runner.ts';
+import {
+  type CheckResult,
+  type DirectoryPath,
+  DirectoryPathSchema,
+  ExecParamsSchema,
+  type ExecRunner,
+  ProcessOutputSchema,
+} from './runner.type.ts';
+
+const COMMAND_TIMEOUT_MS = 60_000;
+
+const MAX_LISTED_ITEMS = 5;
+
+const NOT_ANCESTOR_EXIT_CODE = 1;
+
+const REPORTABLE_CATEGORIES: ReadonlySet<QaRunReport['category']> = new Set([
+  'ok',
+  'check_failed',
+  'guard_violation',
+]);
+
+const NO_PROGRESS: QaReportProgress = { runId: null, verdict: null, rendered: null };
+
+const EXIT_CODES = {
+  run_not_found: 2,
+  report_invalid: 2,
+  notes_unreadable: 2,
+  triage_invalid: 2,
+  triage_unknown_test: 2,
+  triage_unknown_obligation: 2,
+  triage_duplicate: 2,
+  triage_missing: 2,
+  run_not_reportable: 2,
+  run_dirty: 2,
+  qa_sha_required: 2,
+  coverage_incomplete: 2,
+  pr_lookup_failed: 3,
+  pr_head_not_tested: 2,
+  post_failed: 3,
+  invalid_options: 2,
+} as const satisfies Record<QaReportErrorCode, QaReportFailureExitCode>;
+
+const OPTION_MESSAGES = {
+  cwd: '--cwd に対象プロジェクトのディレクトリを指定してください',
+  run: '--run には keel qa run の実行 ID（qr_YYYYMMDD_HHMMSS_xxxxxxxx）を指定してください',
+  notes: '--notes には判定案の Markdown ファイルを指定してください',
+  postPr: '--post-pr には PR 番号（正の整数）を指定してください',
+  repo: '--repo は <owner/name> の形式で指定してください',
+} as const satisfies Record<QaReportOptionName, string>;
+
+const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
+  code,
+  message: QaReportMessageSchema.parse(message),
+});
+
+const describeCause = (cause: unknown): string =>
+  cause instanceof Error ? cause.message : String(cause);
+
+const failAt =
+  (progress: QaReportProgress) =>
+  (issue: QaReportIssue): QaReportFailure => ({ kind: 'QaReportFailure', issue, progress });
+
+const isDirectory = Result.fromThrowable(
+  (path: string): boolean => statSync(path).isDirectory(),
+  (cause) => cause,
+);
+
+const listNames = Result.fromThrowable(
+  (path: string): readonly string[] => readdirSync(path),
+  (cause) => cause,
+);
+
+const readText = Result.fromThrowable(
+  (path: string): string => readFileSync(path, 'utf8'),
+  describeCause,
+);
+
+const writeText = Result.fromThrowable((path: string, content: string): void => {
+  writeFileSync(path, content, 'utf8');
+}, newInternalError);
+
+const parseJsonText = Result.fromThrowable(
+  (text: string): unknown => JSON.parse(text),
+  () => 'JSON として解釈できません',
+);
+
+const parseReportOptions = (raw: QaReportOptionsInput): Result<QaReportOptions, QaReportIssue> => {
+  const parsed = QaReportOptionsSchema.safeParse(raw);
+  if (!parsed.success) {
+    const name = QaReportOptionNameSchema.safeParse(parsed.error.issues[0]?.path[0]);
+    return err(
+      newIssue(
+        'invalid_options',
+        name.success ? OPTION_MESSAGES[name.data] : 'keel qa report のオプションが不正です',
+      ),
+    );
+  }
+  const cwd = resolve(parsed.data.cwd);
+  const invalidCwd = newIssue(
+    'invalid_options',
+    `--cwd が存在するディレクトリではありません: ${cwd}`,
+  );
+  return isDirectory(cwd)
+    .mapErr(() => invalidCwd)
+    .andThen((directory) =>
+      directory
+        ? validateZodSchema(DirectoryPathSchema, cwd).mapErr(() => invalidCwd)
+        : err(invalidCwd),
+    )
+    .map((directoryPath) => ({ ...parsed.data, cwd: directoryPath }));
+};
+
+const findRun = (options: QaReportOptions): Result<QaRunLocation, QaReportIssue> => {
+  const root = join(options.cwd, '.keel', 'qa-runs');
+  const hasReport = (name: string): boolean => existsSync(join(root, name, 'report.json'));
+  const missing = newIssue(
+    'run_not_found',
+    options.run === undefined
+      ? `${root} に report.json を持つ実行がありません。先に keel qa run を実行してください`
+      : `${join(root, options.run)} に report.json がありません。keel qa run の実行 ID を確認してください`,
+  );
+  const candidates =
+    options.run === undefined ? listNames(root).mapErr(() => missing) : ok([options.run]);
+  return candidates.andThen((names) => {
+    const name = names.filter(hasReport).toSorted().at(-1);
+    return validateZodSchema(QaRunLocationSchema, {
+      directory: join(root, name ?? ''),
+      name,
+    }).mapErr(() => missing);
+  });
+};
+
+const readRunReport = (location: QaRunLocation): Result<QaRunReport, QaReportIssue> => {
+  const path = join(location.directory, 'report.json');
+  return readText(path)
+    .andThen(parseJsonText)
+    .andThen((raw) => {
+      const parsed = QaRunReportSchema.safeParse(raw);
+      return parsed.success
+        ? ok(parsed.data)
+        : err(
+            parsed.error.issues
+              .slice(0, 3)
+              .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+              .join(', '),
+          );
+    })
+    .mapErr((detail) =>
+      newIssue(
+        'report_invalid',
+        `${path} を現在の keel.qa.run/v1 として読めません。keel qa run を実行し直してください（${detail}）`,
+      ),
+    );
+};
+
+const readNotes = (options: QaReportOptions): Result<QaTriageNotes | null, QaReportIssue> => {
+  if (options.notes === undefined) {
+    return ok(null);
+  }
+  const path = resolve(options.cwd, options.notes);
+  return readText(path)
+    .mapErr((detail) => newIssue('notes_unreadable', `--notes を読めません: ${path}（${detail}）`))
+    .andThen(parseQaTriageNotes);
+};
+
+const requirePostableRun = (report: QaRunReport): Result<QaSha, QaReportIssue> => {
+  if (!REPORTABLE_CATEGORIES.has(report.category)) {
+    return err(
+      newIssue(
+        'run_not_reportable',
+        `QA が最後まで実行されていないため投稿できません（category: ${report.category}）`,
+      ),
+    );
+  }
+  const dirtyRun = newIssue(
+    'run_dirty',
+    '未コミットの変更がある、またはコミットを特定できない実行は投稿できません。コミットしてから keel qa run を実行し直してください',
+  );
+  if (report.git.dirty) {
+    return err(dirtyRun);
+  }
+  return validateZodSchema(QaShaSchema, report.git.sha)
+    .mapErr(() => dirtyRun)
+    .andThen((testedSha) =>
+      report.guard.qaSha === null
+        ? err(
+            newIssue(
+              'qa_sha_required',
+              '--qa-sha 付きで実行した結果だけを投稿できます。keel qa run --qa-sha <sha> を実行してください',
+            ),
+          )
+        : ok(testedSha),
+    );
+};
+
+const checkCoverageWaivers = (params: {
+  readonly report: QaRunReport;
+  readonly notes: QaTriageNotes | null;
+}): Result<void, QaReportIssue> => {
+  const { coverage } = params.report;
+  if (coverage.status === 'unavailable') {
+    return ok(undefined);
+  }
+  const untested = new Set(coverage.untested.map((obligation) => obligation.id));
+  const unknown = (params.notes?.waivers ?? [])
+    .map((waiver) => waiver.obligationId)
+    .filter((id) => !untested.has(id));
+  return unknown.length === 0
+    ? ok(undefined)
+    : err(
+        newIssue(
+          'triage_unknown_obligation',
+          `未実施ではない必須ケースの申告があります。--notes のファイルから削除してください: ${unknown.join(', ')}`,
+        ),
+      );
+};
+
+const listItems = (items: readonly string[]): string =>
+  `${items.slice(0, MAX_LISTED_ITEMS).join(', ')}${items.length > MAX_LISTED_ITEMS ? ' ほか' : ''}`;
+
+const requireCompleteCoverage = (params: {
+  readonly report: QaRunReport;
+  readonly notes: QaTriageNotes | null;
+}): Result<void, QaReportIssue> => {
+  const { category, coverage } = params.report;
+  if (category !== 'ok') {
+    return ok(undefined);
+  }
+  if (coverage.status === 'unavailable') {
+    return err(
+      newIssue(
+        'coverage_incomplete',
+        `権限マトリクスの網羅を判定できない実行は、合格として投稿できません（${coverage.reason}）: ${coverage.message}`,
+      ),
+    );
+  }
+  if (coverage.unreadable.length > 0) {
+    return err(
+      newIssue(
+        'coverage_incomplete',
+        `API 観測を読めないテストが ${coverage.unreadable.length} 件あるため、合格として投稿できません。@keel/e2e のフィクスチャを確認して keel qa run を実行し直してください: ${listItems(
+          coverage.unreadable.map(
+            ({ caseKey, testId, reason }) => `${testId ?? caseKey}（${reason}）`,
+          ),
+        )}`,
+      ),
+    );
+  }
+  const waived = new Set<string>(params.notes?.waivers.map((waiver) => waiver.obligationId));
+  const missing = coverage.untested
+    .map((obligation) => obligation.id)
+    .filter((id) => !waived.has(id));
+  return missing.length === 0
+    ? ok(undefined)
+    : err(
+        newIssue(
+          'coverage_incomplete',
+          `権限マトリクスの必須ケースのうち、未実施で申告も無いものが ${missing.length} 件あります。テストを追加するか、--notes のファイルに "### 未実施: <id>" の申告を書いてください: ${listItems(missing)}`,
+        ),
+      );
+};
+
+const newRedactedCheckResult = (params: {
+  readonly result: CheckResult;
+  readonly localPaths: QaLocalPaths;
+}): CheckResult => ({
+  ...params.result,
+  stderr: ProcessOutputSchema.parse(redactLocalPaths(params.result.stderr, params.localPaths)),
+});
+
+const newRedactingExec =
+  (params: { readonly exec: ExecRunner; readonly localPaths: QaLocalPaths }): ExecRunner =>
+  (execParams) =>
+    params
+      .exec(execParams)
+      .map((result) => newRedactedCheckResult({ result, localPaths: params.localPaths }));
+
+const runCommand = (params: {
+  readonly exec: ExecRunner;
+  readonly cwd: DirectoryPath;
+  readonly name: string;
+  readonly command: string;
+  readonly args: readonly string[];
+}): ResultAsync<CheckResult, string> =>
+  validateZodSchema(ExecParamsSchema, {
+    name: params.name,
+    command: params.command,
+    args: params.args,
+    cwd: params.cwd,
+    timeoutMs: COMMAND_TIMEOUT_MS,
+  })
+    .mapErr(newInternalError)
+    .asyncAndThen(params.exec)
+    .mapErr((error) => `${params.name} を実行できません: ${describeCause(error.cause)}`);
+
+const requireSuccess =
+  (name: string) =>
+  (result: CheckResult): Result<string, string> =>
+    result.ok
+      ? ok(result.stdout)
+      : err(`${name} に失敗しました (exit ${result.exitCode}): ${result.stderr.slice(-1_000)}`);
+
+const runGhPr = (params: {
+  readonly exec: ExecRunner;
+  readonly options: QaReportOptions;
+  readonly pr: QaPullRequestNumber;
+  readonly action: 'view' | 'comment';
+  readonly args: readonly string[];
+}): ResultAsync<string, string> => {
+  const name = `gh pr ${params.action}`;
+  const { cwd, repo } = params.options;
+  return runCommand({
+    exec: params.exec,
+    cwd,
+    name,
+    command: 'env',
+    args: [
+      'GH_PAGER=cat',
+      'gh',
+      'pr',
+      params.action,
+      String(params.pr),
+      ...(repo === undefined ? [] : ['--repo', repo]),
+      ...params.args,
+    ],
+  }).andThen(requireSuccess(name));
+};
+
+const parsePullRequest = (text: string): Result<GhPullRequest, string> =>
+  parseJsonText(text)
+    .andThen((raw) =>
+      validateZodSchema(GhPullRequestSchema, raw).mapErr((error): string => error.message),
+    )
+    .mapErr((detail) => `gh pr view の出力を解釈できません: ${detail}`);
+
+const requireTestedHead = (params: {
+  readonly exec: ExecRunner;
+  readonly cwd: DirectoryPath;
+  readonly pullRequest: GhPullRequest;
+  readonly testedSha: QaSha;
+}): ResultAsync<void, QaReportIssue> => {
+  const { exec, cwd, pullRequest, testedSha } = params;
+  const headSha = pullRequest.headRefOid;
+  return runCommand({
+    exec,
+    cwd,
+    name: 'git merge-base',
+    command: 'git',
+    args: ['--no-pager', 'merge-base', '--is-ancestor', headSha, testedSha],
+  })
+    .mapErr((detail) => newIssue('pr_lookup_failed', detail))
+    .andThen((ancestry) => {
+      if (ancestry.ok) {
+        return ok(undefined);
+      }
+      return err(
+        ancestry.exitCode === NOT_ANCESTOR_EXIT_CODE
+          ? newIssue(
+              'pr_head_not_tested',
+              `PR #${pullRequest.number} の head ${headSha} は QA 実行コミット ${testedSha} に含まれていません。head を取り込んで keel qa run を実行し直してください`,
+            )
+          : newIssue(
+              'pr_lookup_failed',
+              `PR の head ${headSha} が QA 実行コミットの祖先か判定できません。head がローカルに無い場合は git fetch してから再実行してください (exit ${ancestry.exitCode}): ${ancestry.stderr.slice(-1_000)}`,
+            ),
+      );
+    });
+};
+
+const parseAheadCommits = (output: string): Result<readonly QaAheadCommit[], string> =>
+  Result.combine(
+    output
+      .split('\n')
+      .filter((line) => line.length > 0)
+      .map((line) => {
+        const [sha, ...subject] = line.split('\t');
+        return validateZodSchema(QaAheadCommitSchema, { sha, subject: subject.join('\t') });
+      }),
+  )
+    .map((commits) => commits.toReversed())
+    .mapErr((error) => `git log の出力を解釈できません: ${error.message}`);
+
+const listAheadCommits = (params: {
+  readonly exec: ExecRunner;
+  readonly cwd: DirectoryPath;
+  readonly pullRequest: GhPullRequest;
+  readonly testedSha: QaSha;
+}): ResultAsync<readonly QaAheadCommit[], QaReportIssue> =>
+  runCommand({
+    exec: params.exec,
+    cwd: params.cwd,
+    name: 'git log',
+    command: 'git',
+    args: [
+      '--no-pager',
+      'log',
+      '--format=%H%x09%s',
+      '--no-show-signature',
+      '--encoding=UTF-8',
+      `${params.pullRequest.headRefOid}..${params.testedSha}`,
+    ],
+  })
+    .andThen(requireSuccess('git log'))
+    .andThen(parseAheadCommits)
+    .mapErr((detail) => newIssue('pr_lookup_failed', detail));
+
+const lookUpTarget = (params: {
+  readonly exec: ExecRunner;
+  readonly options: QaReportOptions;
+  readonly pr: QaPullRequestNumber;
+  readonly testedSha: QaSha;
+}): ResultAsync<QaReportTarget, QaReportIssue> => {
+  const { exec, options, testedSha } = params;
+  const { cwd } = options;
+  return runGhPr({ ...params, action: 'view', args: ['--json', 'number,url,headRefOid'] })
+    .andThen(parsePullRequest)
+    .mapErr((detail) => newIssue('pr_lookup_failed', detail))
+    .andThen((pullRequest) =>
+      requireTestedHead({ exec, cwd, pullRequest, testedSha })
+        .andThen(() => listAheadCommits({ exec, cwd, pullRequest, testedSha }))
+        .map((ahead) => ({
+          pr: pullRequest.number,
+          url: pullRequest.url,
+          headSha: pullRequest.headRefOid,
+          ahead,
+        })),
+    );
+};
+
+const parseCommentUrl = (params: {
+  readonly pr: QaPullRequestNumber;
+  readonly output: string;
+}): Result<QaReportPosted, string> =>
+  validateZodSchema(QaReportPostedSchema, {
+    pr: params.pr,
+    url: params.output.trim().split(/\s+/).at(-1),
+  }).mapErr(
+    () =>
+      `gh pr comment は成功しましたが、コメント URL を読み取れません。PR #${params.pr} に投稿済みか確認してから再実行してください`,
+  );
+
+const resolveTarget = (params: {
+  readonly exec: ExecRunner;
+  readonly options: QaReportOptions;
+  readonly report: QaRunReport;
+  readonly notes: QaTriageNotes | null;
+}): ResultAsync<QaReportTarget | null, QaReportIssue> => {
+  const { exec, options, report, notes } = params;
+  const { postPr } = options;
+  const { failedIds } = report.tests;
+  if (postPr === undefined) {
+    return checkQaTriageCoverage({ notes, failedIds, requireAll: false })
+      .andThen(() => checkCoverageWaivers({ report, notes }))
+      .map(() => null)
+      .asyncAndThen((target) => okAsync(target));
+  }
+  return requirePostableRun(report)
+    .andThen((testedSha) =>
+      checkQaTriageCoverage({ notes, failedIds, requireAll: true })
+        .andThen(() => checkCoverageWaivers({ report, notes }))
+        .andThen(() => requireCompleteCoverage({ report, notes }))
+        .map(() => testedSha),
+    )
+    .asyncAndThen((testedSha) => lookUpTarget({ exec, options, pr: postPr, testedSha }));
+};
+
+const saveMarkdown = (
+  source: QaReportSource,
+  markdown: QaReportMarkdown,
+): Result<QaRenderedReport, InternalError> => {
+  const markdownFile = join(source.location.directory, 'qa-report.md');
+  return validateZodSchema(QaRenderedReportSchema, {
+    markdown,
+    markdownFile,
+    markdownPath: relative(source.cwd, markdownFile).split(sep).join('/'),
+  })
+    .mapErr(newInternalError)
+    .andThen((rendered) => writeText(markdownFile, markdown).map(() => rendered));
+};
+
+const postComment = (params: {
+  readonly exec: ExecRunner;
+  readonly options: QaReportOptions;
+  readonly target: QaReportTarget | null;
+  readonly rendered: QaRenderedReport;
+}): ResultAsync<QaReportPosted | null, QaReportIssue> => {
+  const { target, rendered } = params;
+  if (target === null) {
+    return okAsync(null);
+  }
+  return runGhPr({
+    exec: params.exec,
+    options: params.options,
+    pr: target.pr,
+    action: 'comment',
+    args: ['--body-file', rendered.markdownFile],
+  })
+    .andThen((output) => parseCommentUrl({ pr: target.pr, output }))
+    .mapErr((detail) => newIssue('post_failed', detail));
+};
+
+const newFailureResult = (params: {
+  readonly failure: QaReportFailure;
+  readonly localPaths: QaLocalPaths;
+}): QaReportResult => {
+  const { issue, progress } = params.failure;
+  return {
+    schema: 'keel.qa.report/v1',
+    command: 'keel qa report',
+    ok: false,
+    exitCode: EXIT_CODES[issue.code],
+    runId: progress.runId,
+    verdict: progress.verdict,
+    markdownPath: progress.rendered?.markdownPath ?? null,
+    markdown: progress.rendered?.markdown ?? null,
+    posted: null,
+    error: newIssue(issue.code, redactLocalPaths(issue.message, params.localPaths)),
+  };
+};
+
+export const parseQaReportUsageFailure = (params: {
+  readonly message: string;
+  readonly cwd: string;
+}): Result<QaReportResult, InternalError> =>
+  readQaLocalPaths(params.cwd).map((localPaths) =>
+    newFailureResult({
+      failure: failAt(NO_PROGRESS)(newIssue('invalid_options', params.message)),
+      localPaths,
+    }),
+  );
+
+const loadSource = (options: QaReportOptions): Result<QaReportSource, QaReportFailure> =>
+  findRun(options)
+    .mapErr(failAt(NO_PROGRESS))
+    .andThen((location) => {
+      const runId = QaRunIdSchema.safeParse(location.name);
+      return readRunReport(location)
+        .mapErr(failAt({ ...NO_PROGRESS, runId: runId.success ? runId.data : null }))
+        .map((report) => ({ cwd: options.cwd, location, report }));
+    });
+
+const publishReport = (params: {
+  readonly exec: ExecRunner;
+  readonly options: QaReportOptions;
+  readonly source: QaReportSource;
+  readonly localPaths: QaLocalPaths;
+}): ResultAsync<QaReportResult, QaReportFailure | InternalError> => {
+  const { exec, options, source, localPaths } = params;
+  const { report } = source;
+  const verdict = classifyQaReportVerdict(report);
+  const progress: QaReportProgress = { runId: report.runId, verdict, rendered: null };
+  return readNotes(options)
+    .asyncAndThen((notes) =>
+      resolveTarget({ exec, options, report, notes }).map((target) => ({ notes, target })),
+    )
+    .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))
+    .andThen(({ notes, target }) =>
+      saveMarkdown(source, renderQaReportMarkdown({ report, notes, target, localPaths })).map(
+        (rendered) => ({ target, rendered }),
+      ),
+    )
+    .andThen(({ target, rendered }) =>
+      postComment({ exec, options, target, rendered })
+        .mapErr(failAt({ ...progress, rendered }))
+        .map(
+          (posted): QaReportResult => ({
+            schema: 'keel.qa.report/v1',
+            command: 'keel qa report',
+            ok: true,
+            exitCode: 0,
+            runId: report.runId,
+            verdict,
+            markdownPath: rendered.markdownPath,
+            markdown: rendered.markdown,
+            posted,
+            error: null,
+          }),
+        ),
+    );
+};
+
+export const runQaReport = (
+  rawOptions: QaReportOptionsInput,
+  deps: QaReportDeps = {},
+): ResultAsync<QaReportResult, InternalError> =>
+  readQaLocalPaths(rawOptions.cwd).asyncAndThen((localPaths) =>
+    parseReportOptions(rawOptions)
+      .mapErr(failAt(NO_PROGRESS))
+      .andThen((options) => loadSource(options).map((source) => ({ options, source })))
+      .asyncAndThen((loaded) =>
+        publishReport({
+          ...loaded,
+          exec: newRedactingExec({ exec: deps.exec ?? runExec, localPaths }),
+          localPaths,
+        }),
+      )
+      .orElse((failure) =>
+        failure.kind === 'Internal'
+          ? errAsync(failure)
+          : okAsync(newFailureResult({ failure, localPaths })),
+      ),
+  );
