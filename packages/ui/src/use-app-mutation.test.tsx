@@ -1236,7 +1236,7 @@ const clientQueryKeys = defineQueryKeys('clients', {
   detail: queryParams<[id: string | null]>(),
 });
 
-const deleteClient = ({ id, version }: Client): ApiMutationRequest<Client> =>
+const deleteClient = ({ id, version }: Client): ApiMutationRequest<Client, 'DELETE'> =>
   apiMutation({
     method: 'DELETE',
     path: '/api/clients/{id}',
