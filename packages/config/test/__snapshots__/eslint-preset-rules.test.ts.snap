@@ -367,6 +367,7 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-imports [2] path {"name":"@tanstack/query-core","importNames":["MutationObserver"],"message":"useMutation / mutationOptions / MutationObserver を直接使わず、@keel/ui の useAppMutation を使ってください。"}",
       "no-restricted-imports [2] path {"name":"@tanstack/react-query","importNames":["useMutation","mutationOptions"],"message":"useMutation / mutationOptions / MutationObserver を直接使わず、@keel/ui の useAppMutation を使ってください。"}",
       "no-restricted-imports [2] pattern {"group":["node:*"],"message":"web はブラウザで動くため Node.js の組み込みモジュールを import できません。"}",
+      "no-restricted-imports [2] pattern {"regex":"^(axios|ky|ofetch|got|superagent|wretch|undici|cross-fetch|node-fetch|isomorphic-fetch|whatwg-fetch|graphql-request|socket\\\\.io-client|jquery)(/|$)","message":"web から HTTP クライアントのライブラリを import できません。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
       "no-restricted-imports [2] pattern {"regex":"^(drizzle-orm|pg|hono)(/|$)|^@hono/","message":"web からサーバー専用パッケージ (drizzle-orm / pg / hono) を import できません。API は features/*/api.ts 経由で呼んでください。"}",
     ],
     "paths": [

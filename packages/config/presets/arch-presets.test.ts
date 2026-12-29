@@ -1048,6 +1048,32 @@ describe('アーキテクチャ・Lint プリセット', () => {
     });
 
     it.each([
+      ["import axios from 'axios';\nexport const load = axios.get;\n"],
+      ["import ky from 'ky';\nexport const load = ky;\n"],
+      ["import { ofetch } from 'ofetch';\nexport const load = ofetch;\n"],
+      ["import { fetch } from 'undici';\nexport const load = fetch;\n"],
+      ["import request from 'graphql-request/build/entrypoints/main';\nexport const load = request;\n"],
+      ["import { io } from 'socket.io-client';\nexport const socket = io;\n"],
+    ])('apps/web で HTTP クライアントのライブラリの import を禁止する: %s', async (code) => {
+      for (const filePath of [WEB, WEB_API_CLIENT, WEB_FEATURE_TEST]) {
+        const messages = await lintAt(code, filePath);
+        expect(
+          messages.filter(
+            ({ ruleId, message }) =>
+              ruleId === 'no-restricted-imports' && message.includes('apiGet'),
+          ),
+        ).toHaveLength(1);
+      }
+    });
+
+    it.each([
+      ["import { sky } from './ky';\nexport const s = sky;\n"],
+      ["import { useSky } from 'ky-theme';\nexport const s = useSky;\n"],
+    ])('apps/web で HTTP クライアントに似た名前の import は許可する: %s', async (code) => {
+      expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-imports');
+    });
+
+    it.each([
       [
         "import { useQuery } from '@tanstack/react-query';\nimport { useAppMutation, useToast } from '@keel/ui';\nexport const hooks = [useQuery, useAppMutation, useToast];\n",
       ],
