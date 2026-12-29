@@ -560,6 +560,11 @@ const webTestIdSpreadSelector = [
   .map((path) => `${path} > ${webTestIdSpreadProperty}`)
   .join(', ');
 
+const webImportMetaGlobMessage =
+  'import.meta.glob は Feature Map の静的解析で追えないため禁止です。静的な import 文で明示的に読み込んでください。';
+const webTestIdSpreadAfterMessage =
+  'data-testid の後ろに JSX スプレッド属性を書くと、静的な testId が実行時に上書きされ Feature Map 抽出でもエラーになります。スプレッド属性を先に書き、後ろに静的な data-testid を配置してください。';
+
 const webTestIdSyntax = [
   {
     selector: `${webTestIdAttribute}[value.type!='Literal']`,
@@ -572,6 +577,20 @@ const webTestIdSyntax = [
   {
     selector: webTestIdSpreadSelector,
     message: webTestIdMessage,
+  },
+  {
+    selector: `JSXOpeningElement > ${webTestIdAttribute} ~ JSXSpreadAttribute`,
+    message: webTestIdSpreadAfterMessage,
+  },
+  {
+    selector:
+      "MemberExpression[object.type='MetaProperty'][object.meta.name='import'][object.property.name='meta']:matches([computed=false][property.name='glob'], [computed=true][property.value='glob'])",
+    message: webImportMetaGlobMessage,
+  },
+  {
+    selector:
+      "VariableDeclarator[init.type='MetaProperty'][init.meta.name='import'][init.property.name='meta'] > ObjectPattern > Property:matches([key.name='glob'], [key.value='glob'])",
+    message: webImportMetaGlobMessage,
   },
 ];
 

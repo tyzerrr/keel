@@ -336,3 +336,107 @@ describe('項目 6: 検証関数なしの z.custom() の全ファイル禁止 (#
     ).toEqual([]);
   });
 });
+
+describe('項目 7: apps/web/src での import.meta.glob と data-testid 後ろの JSX スプレッド禁止 (#236 R1・R2)', () => {
+  const GLOB_FRAGMENT = 'import.meta.glob は Feature Map の静的解析で追えないため禁止です';
+  const SPREAD_AFTER_TESTID_FRAGMENT =
+    'data-testid の後ろに JSX スプレッド属性を書くと、静的な testId が実行時に上書きされ';
+
+  it.each([
+    ['ドット記法', "export const pages = import.meta.glob('./pages/*.tsx');\n"],
+    ['ブラケット記法', "export const pages = import.meta['glob']('./pages/*.tsx');\n"],
+    ['オプショナルチェーン', "export const pages = import.meta?.glob('./pages/*.tsx');\n"],
+    ['分割代入', "const { glob } = import.meta;\nexport const pages = glob('./pages/*.tsx');\n"],
+    [
+      '別名分割代入',
+      "const { glob: load } = import.meta;\nexport const pages = load('./pages/*.tsx');\n",
+    ],
+  ])('apps/web/src の本番コードで import.meta.glob (%s) を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/web/src/routes/index.tsx',
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'apps/web/src/shared/api-client.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        GLOB_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    ['import.meta.env', 'export const mode = import.meta.env.MODE;\n'],
+    ['import.meta.url', 'export const url = import.meta.url;\n'],
+    ['glob という名前の変数', 'export const glob = 1;\nexport const obj = { glob };\n'],
+  ])('import.meta.glob 以外の正当な書き方 (%s) は許可する', async (_label, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/web/src/routes/index.tsx'),
+        'no-restricted-syntax',
+        GLOB_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+
+  it.each([
+    [
+      '直後のスプレッド',
+      'export const View = (props: Record<string, string>) => <div data-testid="clients.row" {...props} />;\n',
+    ],
+    [
+      '別属性を挟んだ後ろのスプレッド',
+      'export const View = (props: Record<string, string>) => <div data-testid="clients.row" className="x" {...props} />;\n',
+    ],
+    [
+      '大文字 data-testid の後ろのスプレッド',
+      'export const View = (props: Record<string, string>) => <div DATA-TESTID="clients.row" {...props} />;\n',
+    ],
+    [
+      '子要素を持つ開始タグでの後ろスプレッド',
+      'export const View = (props: Record<string, string>) => <section data-testid="clients.card" {...props}>ok</section>;\n',
+    ],
+  ])(
+    'apps/web/src の本番コードで data-testid の後ろの JSX スプレッド (%s) を禁止する',
+    async (_label, code) => {
+      const hits = matchingMessages(
+        await lintApp(code, 'apps/web/src/features/clients/pages/ClientsPage.tsx'),
+        'no-restricted-syntax',
+        SPREAD_AFTER_TESTID_FRAGMENT,
+      );
+      expect(hits).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'export const View = (props: Record<string, string>) => <div {...props} data-testid="clients.row" />;\n',
+    ],
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'export const View = (props: Record<string, string>) => <div {...props} className="x" data-testid="clients.row" />;\n',
+    ],
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'export const View = () => <div data-testid="clients.row" className="x" />;\n',
+    ],
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'export const View = (props: Record<string, string>) => <div {...props} />;\n',
+    ],
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.test.tsx',
+      'export const View = (props: Record<string, string>) => <div data-testid="clients.row" {...props} />;\n',
+    ],
+  ])('%s で正当な JSX 属性の並びは許可する: %s', async (filePath, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        SPREAD_AFTER_TESTID_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+});
