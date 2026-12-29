@@ -38,8 +38,6 @@ const apiRawDbDriverExemptFiles = [
 const webFiles = [`apps/web/**/*.${sourceExtensions}`];
 const webSourceFiles = [`apps/web/src/**/*.${sourceExtensions}`];
 const webSourceTestFiles = [`apps/web/src/**/*.{test,spec}.${sourceExtensions}`];
-const webSourceApiClientFiles = [`apps/web/src/shared/api-client.${sourceExtensions}`];
-const webApiClientFiles = ['apps/web/src/shared/api-client.ts'];
 
 const playwrightRules = {
   'playwright/no-skipped-test': 'error',
@@ -1100,29 +1098,6 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         webFetchGroup,
         webTestIdGroup,
         webApiErrorGroup,
-        webQueryCacheGroup,
-        runtimeTestingImportGroup,
-        appImmutableDataGroup,
-        appImmutableEntryGroup,
-      ],
-    }),
-    newAppConfigs({
-      files: webSourceApiClientFiles,
-      groups: [
-        webGroup,
-        webFetchGroup,
-        webTestIdGroup,
-        webQueryCacheGroup,
-        runtimeTestingImportGroup,
-        appImmutableDataGroup,
-        appImmutableEntryGroup,
-      ],
-    }),
-    newAppConfigs({
-      files: webApiClientFiles,
-      groups: [
-        webGroup,
-        webTestIdGroup,
         webQueryCacheGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,

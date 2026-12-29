@@ -232,13 +232,7 @@ const NON_APP_LOCATIONS = [ROOT_LOCATION, ...E2E_LOCATIONS] as const;
 const PACKAGE_LOCATIONS = ['packageSourceFiles', 'packageSrcJsFiles'] as const;
 const APP_OTHER_LOCATIONS = ['appFiles', 'appSourceFiles'] as const;
 const API_LOCATIONS = ['apiSourceFiles', 'apiDbClientFiles', 'apiRawDbDriverExemptFiles'] as const;
-const WEB_LOCATIONS = [
-  'webFiles',
-  'webSourceFiles',
-  'webSourceFiles!webSourceTestFiles',
-  'webSourceApiClientFiles',
-  'webApiClientFiles',
-] as const;
+const WEB_LOCATIONS = ['webFiles', 'webSourceFiles', 'webSourceFiles!webSourceTestFiles'] as const;
 
 const defaultOmissions: Readonly<
   Record<GroupName, { readonly omit: string; readonly locations: readonly string[] }>
@@ -342,7 +336,7 @@ const defaultOmissions: Readonly<
     locations: [...NON_APP_LOCATIONS, ...APP_OTHER_LOCATIONS, ...API_LOCATIONS],
   },
   'web-fetch': {
-    omit: '直接 fetch/XHR 禁止は apps/web（api-client.ts 除く）と packages/*/src 専用',
+    omit: '直接 fetch/XHR 禁止は apps/web と packages/*/src 専用',
     locations: [...NON_APP_LOCATIONS, ...APP_OTHER_LOCATIONS, ...API_LOCATIONS],
   },
   'app-qa-literal': {
@@ -354,7 +348,7 @@ const defaultOmissions: Readonly<
     locations: [...NON_APP_LOCATIONS, ...APP_OTHER_LOCATIONS, ...API_LOCATIONS, 'webFiles'],
   },
   'web-api-error': {
-    omit: 'ApiError 手組み禁止は apps/web/src（非テスト・api-client 除く）と packages/*/src 専用',
+    omit: 'ApiError 手組み禁止は apps/web/src（非テスト）と packages/*/src 専用',
     locations: [...NON_APP_LOCATIONS, ...APP_OTHER_LOCATIONS, ...API_LOCATIONS, 'webFiles'],
   },
   'web-no-query-cache': {
@@ -596,48 +590,6 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'app-immutable-data',
       'app-immutable-entries',
     ]),
-  },
-  {
-    key: 'webSourceApiClientFiles',
-    samplePath: 'apps/web/src/shared/api-client.mts',
-    isTestSample: false,
-    decisions: newDecisions(
-      'webSourceApiClientFiles',
-      [
-        ...APP_BASE_GROUPS,
-        'web',
-        'web-fetch',
-        'web-test-id',
-        'web-no-query-cache',
-        'no-runtime-testing-import',
-        'app-immutable-data',
-        'app-immutable-entries',
-      ],
-      {
-        'web-api-error': 'shared/api-client.* は ApiError Result を組み立てる正規境界',
-      },
-    ),
-  },
-  {
-    key: 'webApiClientFiles',
-    samplePath: 'apps/web/src/shared/api-client.ts',
-    isTestSample: false,
-    decisions: newDecisions(
-      'webApiClientFiles',
-      [
-        ...APP_BASE_GROUPS,
-        'web',
-        'web-test-id',
-        'web-no-query-cache',
-        'no-runtime-testing-import',
-        'app-immutable-data',
-        'app-immutable-entries',
-      ],
-      {
-        'web-fetch': 'shared/api-client.ts は fetch 呼び出しを集約する唯一の正規境界',
-        'web-api-error': 'shared/api-client.ts は ApiError Result を組み立てる正規境界',
-      },
-    ),
   },
 ];
 
