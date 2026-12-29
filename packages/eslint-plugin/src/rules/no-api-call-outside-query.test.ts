@@ -62,6 +62,11 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
       code: "import { fetchClients } from '../../features/clients/api';\nexport const loader = ({ context }: { context: { queryClient: QueryClient } }) => Promise.all([context.queryClient.prefetchQuery({ queryKey: ['c'], queryFn: fetchClients }), context.queryClient.fetchQuery({ queryKey: ['c'], queryFn: () => fetchClients() }), context.queryClient.ensureQueryData({ queryKey: ['c'], queryFn: () => fetchClients() })]);",
     },
     {
+      name: 'useAppMutation の request で 1 つの API 関数を参照できる',
+      filename: COMPONENT,
+      code: `${CLIENTS_API}export const a = () => useAppMutation({ request: deleteClient, affectedQueries });\nexport const b = () => useAppMutation({ request: (input: Input) => createClient(input), affectedQueries });`,
+    },
+    {
       name: 'useAppMutation の mutationFn で 1 つの API 関数を参照できる',
       filename: COMPONENT,
       code: `${CLIENTS_API}export const a = () => useAppMutation({ mutationFn: (input: Input) => createClient(input) });\nexport const b = () => useAppMutation({ mutationFn: deleteClient });\nexport const c = () => useAppMutation({ mutationFn: (id: string) => deleteClient(id).orElse(() => deleteClient(id)) });`,
@@ -284,6 +289,30 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
         { messageId: 'noApiCallOutsideQuery' },
         { messageId: 'noApiCallOutsideQuery' },
       ],
+    },
+    {
+      name: 'request の中で複数の API 関数を呼び分けると検出する',
+      filename: COMPONENT,
+      code: `${CLIENTS_API}export const useSave = (id: string | null) => useAppMutation({ request: (input: Input) => (id === null ? createClient(input) : updateClient(id, input)), affectedQueries });`,
+      errors: [{ messageId: 'noBranchingRequest', data: { names: 'createClient, updateClient' } }],
+    },
+    {
+      name: 'request でも名前空間 import の動的なキーは検出する',
+      filename: COMPONENT,
+      code: "import * as api from '../api';\nexport const useSave = (key: string) => useAppMutation({ request: (input: Input) => api[key](input), affectedQueries });",
+      errors: [{ messageId: 'noApiCallOutsideQuery' }],
+    },
+    {
+      name: 'useAppMutation 以外に渡した request は検出する',
+      filename: COMPONENT,
+      code: `${CLIENTS_API}export const a = () => useQuery({ queryKey: ['c'], request: deleteClient });\nexport const b = () => send({ request: deleteClient });`,
+      errors: [{ messageId: 'noApiCallOutsideQuery' }, { messageId: 'noApiCallOutsideQuery' }],
+    },
+    {
+      name: 'skipToken との三項演算子と、request に渡す前の別名は request でも許可しない',
+      filename: COMPONENT,
+      code: `import { skipToken } from '@tanstack/react-query';\n${CLIENTS_API}export const a = (on: boolean) => useAppMutation({ request: on ? deleteClient : skipToken, affectedQueries });\nconst alias = deleteClient;\nexport const b = () => useAppMutation({ request: alias, affectedQueries });`,
+      errors: [{ messageId: 'noApiCallOutsideQuery' }, { messageId: 'noApiCallOutsideQuery' }],
     },
     {
       name: 'mutationFn の中で名前空間 import を動的なキーで呼び分けると検出する',
