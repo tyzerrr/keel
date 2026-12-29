@@ -5,6 +5,8 @@ import type {
   AppMutationState,
   CheckboxChange,
   CheckboxProps,
+  ConfirmDialogProps,
+  ConfirmDialogVariant,
   FileInputProps,
   FileInputRejection,
   KeelQueryClientOptions,
@@ -26,6 +28,7 @@ describe('@keel/ui public API', () => {
     expect(Object.keys(uiPublicApi).sort()).toEqual([
       'Button',
       'Checkbox',
+      'ConfirmDialog',
       'DateTime',
       'FileInput',
       'MAX_KEEL_QUERY_RETRIES',
@@ -80,5 +83,8 @@ describe('@keel/ui public API', () => {
     expectTypeOf<
       Extract<FileInputRejection, { kind: 'FileTooLarge' }>['maxBytes']
     >().toEqualTypeOf<MaxFileBytes>();
+    expectTypeOf<ConfirmDialogVariant | undefined>().toEqualTypeOf<
+      ConfirmDialogProps<'invoice.delete-confirm'>['confirmVariant']
+    >();
   });
 });

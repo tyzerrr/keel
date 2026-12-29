@@ -24,6 +24,12 @@ export type {
   CheckboxLabel,
   CheckboxProps,
 } from './checkbox.type.ts';
+export { ConfirmDialog } from './confirm-dialog.tsx';
+export type {
+  ConfirmDialogDescription,
+  ConfirmDialogProps,
+  ConfirmDialogVariant,
+} from './confirm-dialog.type.ts';
 export { DateTime, parseIsoDateTime, parseIsoDateTimeFromDate } from './date-time.tsx';
 export type {
   DateTimeFormat,
