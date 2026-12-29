@@ -9,12 +9,7 @@ import type {
 } from './idempotency.type.ts';
 import * as runtime from './index.ts';
 import type { KeelQaResetRequest, QaInputSource, QaKeelEnv } from './qa-protocol.type.ts';
-import type {
-  KeelDatabase,
-  KeelDatabaseClient,
-  KeelDatabaseResolver,
-  ScopedQueryResultHKT,
-} from './scoped-repo.type.ts';
+import type { ScopedQueryResultHKT } from './scoped-repo.type.ts';
 
 describe('@keel/runtime public API', () => {
   it('内部専用スキーマを公開しない', () => {
@@ -196,14 +191,7 @@ describe('@keel/runtime の公開ヘルパー', () => {
     expectTypeOf<runtime.IdempotencySettleOutcome>().toEqualTypeOf<IdempotencySettleOutcome>();
   });
 
-  it('ScopedQueryResultHKT / KeelDatabase / KeelDatabaseClient / KeelDatabaseResolver を型として公開する', () => {
+  it('ScopedQueryResultHKT を型として公開する', () => {
     expectTypeOf<runtime.ScopedQueryResultHKT>().toEqualTypeOf<ScopedQueryResultHKT>();
-    expectTypeOf<runtime.KeelDatabase>().toEqualTypeOf<KeelDatabase>();
-    expectTypeOf<runtime.KeelDatabaseClient<ScopedQueryResultHKT>>().toEqualTypeOf<
-      KeelDatabaseClient<ScopedQueryResultHKT>
-    >();
-    expectTypeOf<runtime.KeelDatabaseResolver<ScopedQueryResultHKT>>().toEqualTypeOf<
-      KeelDatabaseResolver<ScopedQueryResultHKT>
-    >();
   });
 });
