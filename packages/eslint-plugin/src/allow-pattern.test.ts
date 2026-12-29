@@ -40,6 +40,23 @@ describe('newSafeAllowPattern', () => {
     expect(pattern.test('src/')).toBe(false);
     expect(pattern.test('src/mydb/')).toBe(false);
   });
+
+  it('ディレクトリ名のドットは文字どおりのドットだけに一致する', () => {
+    const pattern = new RegExp(newSafeAllowPattern(['db.v1']), 'u');
+
+    expect(pattern.test('src/db.v1/')).toBe(true);
+    expect(pattern.test('src/dbXv1/')).toBe(false);
+    expect(pattern.test('src/db-v1/')).toBe(false);
+  });
+
+  it.each([
+    ['.*', 'src/anything/'],
+    ['db|src/lib', 'src/db'],
+    ['(', 'src/db/'],
+    ['', 'src//'],
+  ])('ディレクトリ名 %j を渡しても %s を許さない', (directoryName, value) => {
+    expect(new RegExp(newSafeAllowPattern([directoryName]), 'u').test(value)).toBe(false);
+  });
 });
 
 describe('isAllowedFile', () => {

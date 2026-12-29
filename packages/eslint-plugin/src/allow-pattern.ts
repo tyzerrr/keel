@@ -4,8 +4,13 @@ const ALLOW_SEGMENT = '[A-Za-z0-9_-][A-Za-z0-9_.-]*';
 
 const SOURCE_FILE_SEGMENT = `${ALLOW_SEGMENT}\\.[cm]?[jt]sx?`;
 
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 export const newSafeAllowPattern = (directoryNames: readonly string[]): string =>
-  `^(?:${ALLOW_SEGMENT}/)+(?:${[SOURCE_FILE_SEGMENT, ...directoryNames.map((name) => `${name}/`)].join('|')})$`;
+  `^(?:${ALLOW_SEGMENT}/)+(?:${[
+    SOURCE_FILE_SEGMENT,
+    ...directoryNames.filter((name) => name !== '').map((name) => `${escapeRegExp(name)}/`),
+  ].join('|')})$`;
 
 export const SAFE_ALLOW_PATTERN = newSafeAllowPattern([]);
 
