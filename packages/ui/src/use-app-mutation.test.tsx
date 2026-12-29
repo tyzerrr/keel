@@ -1249,13 +1249,13 @@ const LIST_REQUEST = 'GET /api/clients';
 const DETAIL_REQUEST = 'GET /api/clients/c-1';
 const DELETE_REQUEST = 'DELETE /api/clients/c-1?version=1';
 
-const DELETED_CLIENT: (client: Client) => AffectedQueries = ({ id }) => ({
+const DELETED_CLIENT: (client: Client) => Required<AffectedQueries> = ({ id }) => ({
   invalidate: [{ queryKey: clientQueryKeys.list.all }],
   remove: [{ queryKey: clientQueryKeys.detail.key(id) }],
 });
 
 const openClientDetail = async (options: {
-  readonly affectedQueries: (client: Client) => AffectedQueries;
+  readonly affectedQueries: (client: Client) => Required<AffectedQueries>;
   readonly deleteResponse: () => Response;
   readonly closesOnSuccess: boolean;
 }) => {

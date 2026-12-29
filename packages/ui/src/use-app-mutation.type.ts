@@ -8,6 +8,7 @@ import type {
   ApiMutationContent,
   ApiMutationMethod,
   ApiMutationRequest,
+  NonDeleteApiMutationMethod,
 } from './api-request.type.ts';
 
 export type AppMutationConcurrency = 'dropWhilePending' | 'allow';
@@ -42,9 +43,13 @@ export type AffectedQueries = {
   readonly remove?: readonly AffectedQuery[];
 };
 
-type RequestSource<TData, TVariables> = {
-  readonly request: (variables: TVariables) => ApiMutationRequest<TData, ApiMutationMethod>;
-  readonly affectedQueries: (variables: TVariables) => AffectedQueries;
+export type AffectedQueriesFor<TMethod extends ApiMutationMethod> = 'DELETE' extends TMethod
+  ? Required<AffectedQueries>
+  : AffectedQueries;
+
+type RequestSource<TData, TVariables, TMethod extends ApiMutationMethod> = {
+  readonly request: (variables: TVariables) => ApiMutationRequest<TData, TMethod>;
+  readonly affectedQueries: (variables: TVariables) => AffectedQueriesFor<TMethod>;
   readonly mutationFn?: never;
   readonly concurrency?: never;
 };
@@ -59,12 +64,16 @@ type MutationFnSource<TData, TVariables> = {
   readonly affectedQueries?: never;
 };
 
-export type AppMutationOptions<TData, TVariables = void> = {
+export type AppMutationOptions<
+  TData,
+  TVariables = void,
+  TMethod extends ApiMutationMethod = NonDeleteApiMutationMethod,
+> = {
   readonly newIdempotencyKey?: () => IdempotencyKey;
   readonly successMessage?: ReactNode;
   readonly onSuccess?: (data: TData, variables: TVariables) => void;
   readonly onError?: (error: ApiError, variables: TVariables) => void;
-} & (MutationFnSource<TData, TVariables> | RequestSource<TData, TVariables>);
+} & (MutationFnSource<TData, TVariables> | RequestSource<TData, TVariables, TMethod>);
 
 export type AppMutationState<TData> =
   | { readonly kind: 'idle' }
