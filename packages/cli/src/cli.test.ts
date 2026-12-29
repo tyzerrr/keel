@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,9 +8,11 @@ import { CliErrorReportSchema, type CliIo } from './cli.type.ts';
 import { FeatureMapSchema } from './featuremap.type.ts';
 import { LintReportSchema } from './lint.type.ts';
 import { QaRunReportSchema } from './qa.type.ts';
+import { QaReportResultSchema } from './qa-report-command.type.ts';
 import {
-  CheckResultSchema,
   type CheckResult,
+  CheckResultSchema,
+  DirectoryPathSchema,
   type ExecParams,
   type ExecRunner,
 } from './runner.type.ts';
@@ -498,6 +500,20 @@ export const Route = createFileRoute('/invoices')({
     expect(result._unsafeUnwrap()).toBeUndefined();
     expect(exitCode).toBe(0);
     expect(stdout).toContain('Usage: keel <lint|verify|featuremap> [options]');
+    expect(stdout).toContain('keel qa report [options]');
+  });
+
+  it('qa をサブコマンドなしで実行すると run と report の使い方を出力する', async () => {
+    const { io, read } = createCapturingIo();
+
+    await runCli(['qa'], io);
+
+    const { stdout, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain('keel qa run [--json]');
+    expect(stdout).toContain(
+      'keel qa report [--run <runId>] [--notes <file>] [--post-pr <number>] [--repo <owner/name>] [--json] [--cwd <dir>]',
+    );
   });
 
   it.each([
@@ -537,6 +553,285 @@ export const Route = createFileRoute('/invoices')({
       }
     },
   );
+});
+
+describe('runCli の qa report', () => {
+  const RUN_ID = 'qr_20261229_101500_ab12cd34';
+  const SHA = '1111111111111111111111111111111111111111';
+  const HEAD_SHA = '3333333333333333333333333333333333333333';
+  const COMMENT_URL = 'https://github.com/example/app/pull/53#issuecomment-1';
+
+  const createQaRun = (): string => {
+    const cwd = createTempProject();
+    const runDir = join(cwd, '.keel', 'qa-runs', RUN_ID);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(
+      join(runDir, 'report.json'),
+      JSON.stringify({
+        schema: 'keel.qa.run/v1',
+        command: 'keel qa run',
+        ok: true,
+        exitCode: 0,
+        category: 'ok',
+        runId: RUN_ID,
+        git: { sha: SHA, dirty: false },
+        env: { webUrl: 'http://web', apiUrl: 'http://api', databaseUrl: 'postgresql://db' },
+        phases: [],
+        guard: {
+          ok: true,
+          qaSha: SHA,
+          protectedDiff: [],
+          executedEqualsListed: true,
+          allExpectedPassed: true,
+          skipped: 0,
+        },
+        tests: {
+          listed: 0,
+          executed: 0,
+          passed: 0,
+          failed: 0,
+          skipped: 0,
+          failedIds: [],
+          pending: [],
+          titleWarnings: [],
+          failures: [],
+          cases: [],
+        },
+        coverage: {
+          status: 'evaluated',
+          total: 1,
+          covered: [{ id: 'role_allow:GET /api/clients:viewer', testIds: ['QA-a-R01'] }],
+          mismatched: [],
+          untested: [],
+          unreadable: [],
+        },
+        error: null,
+        teardown: { ok: true },
+      }),
+    );
+    writeFileSync(join(cwd, 'notes.md'), 'QA Agent が書いた所見');
+    return cwd;
+  };
+
+  const githubOutputs = new Map<string, string>([
+    [
+      'gh pr view',
+      JSON.stringify({
+        number: 53,
+        url: 'https://github.com/example/app/pull/53',
+        headRefOid: HEAD_SHA,
+      }),
+    ],
+    ['gh pr comment', COMMENT_URL],
+  ]);
+
+  const githubExec: ExecRunner = (params) =>
+    okAsync(
+      newCheckResult({
+        name: params.name,
+        ok: true,
+        durationMs: 1,
+        exitCode: 0,
+        stdout: githubOutputs.get(params.name) ?? '',
+        stderr: '',
+      }),
+    );
+
+  it('--json なしの標準出力は保存した Markdown 本文と完全に一致する', async () => {
+    const cwd = createQaRun();
+    const { io, read } = createCapturingIo();
+
+    await runCli(['qa', 'report', '--cwd', cwd, '--notes', 'notes.md'], io);
+
+    const saved = readFileSync(join(cwd, '.keel', 'qa-runs', RUN_ID, 'qa-report.md'), 'utf8');
+    expect(read()).toEqual({ stdout: saved, stderr: '', exitCode: 0 });
+    expect(saved).toContain('QA Agent が書いた所見');
+  });
+
+  it('--json の標準出力は keel.qa.report/v1 の JSON だけにする', async () => {
+    const { io, read } = createCapturingIo();
+
+    await runCli(['qa', 'report', '--json', '--run', RUN_ID, '--cwd', createQaRun()], io);
+
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    expect(QaReportResultSchema.parse(JSON.parse(stdout))).toMatchObject({
+      ok: true,
+      runId: RUN_ID,
+      verdict: 'passed',
+      posted: null,
+    });
+  });
+
+  it('--post-pr と --repo を渡すと投稿し、--json なしでは URL を標準エラー出力に書く', async () => {
+    const cwd = createQaRun();
+    const calls: ExecParams[] = [];
+    const { io, read } = createCapturingIo((params) => {
+      calls.push(params);
+      return githubExec(params);
+    });
+
+    await runCli(['qa', 'report', '--cwd', cwd, '--post-pr', '53', '--repo', 'example/app'], io);
+
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stdout.startsWith('<!-- keel-qa ')).toBe(true);
+    expect(stdout).not.toContain(COMMENT_URL);
+    expect(stderr).toContain(COMMENT_URL);
+    expect(calls).toHaveLength(4);
+    expect(calls[3]?.args.slice(0, 7)).toEqual([
+      'GH_PAGER=cat',
+      'gh',
+      'pr',
+      'comment',
+      '53',
+      '--repo',
+      'example/app',
+    ]);
+  });
+
+  it('失敗時は --json なしなら標準エラー出力だけにメッセージを書き終了コード 2 を設定する', async () => {
+    const { io, read } = createCapturingIo();
+
+    await runCli(['qa', 'report', '--cwd', createTempProject()], io);
+
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(2);
+    expect(stdout).toBe('');
+    expect(stderr).toContain('keel qa run');
+  });
+
+  it('外部コマンドの失敗は終了コード 3 と post_failed / pr_lookup_failed の JSON を返す', async () => {
+    const { io, read } = createCapturingIo((params) =>
+      okAsync(
+        newCheckResult({
+          name: params.name,
+          ok: false,
+          durationMs: 1,
+          exitCode: 4,
+          stdout: '',
+          stderr: 'gh auth login',
+        }),
+      ),
+    );
+
+    await runCli(['qa', 'report', '--json', '--cwd', createQaRun(), '--post-pr', '53'], io);
+
+    const { stdout, exitCode } = read();
+    expect(exitCode).toBe(3);
+    expect(QaReportResultSchema.parse(JSON.parse(stdout))).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      runId: RUN_ID,
+      error: { code: 'pr_lookup_failed' },
+    });
+  });
+
+  it.each([
+    { label: '未知のオプション', args: ['--unknown'], fragment: 'unknown' },
+    { label: '余分な位置引数', args: ['extra'], fragment: 'extra' },
+    { label: '-- 以降の引数', args: ['--', '--post-pr', '53'], fragment: '--post-pr 53' },
+    { label: '空の --post-pr', args: ['--post-pr', ''], fragment: '--post-pr' },
+    { label: '値の無い --post-pr', args: ['--post-pr'], fragment: 'post-pr' },
+    { label: '空の --notes', args: ['--notes='], fragment: 'notes' },
+    { label: '空の --cwd', args: ['--post-pr', '53', '--cwd', ''], fragment: '--cwd' },
+    { label: '= の後が空の --cwd', args: ['--post-pr', '53', '--cwd='], fragment: '--cwd' },
+    { label: '値の無い --cwd', args: ['--post-pr', '53', '--cwd'], fragment: 'cwd' },
+  ])(
+    '$label は keel.qa.report/v1 の invalid_options と終了コード 2 を返し外部コマンドを呼ばない',
+    async ({ args, fragment }) => {
+      const calls: ExecParams[] = [];
+      const { io, read } = createCapturingIo((params) => {
+        calls.push(params);
+        return githubExec(params);
+      });
+
+      await runCli(['qa', 'report', '--json', '--cwd', createQaRun(), ...args], io);
+
+      const { stdout, stderr, exitCode } = read();
+      expect(exitCode).toBe(2);
+      expect(stderr).toBe('');
+      const report = QaReportResultSchema.parse(JSON.parse(stdout));
+      expect(report.error?.code).toBe('invalid_options');
+      expect(report.error?.message).toContain(fragment);
+      expect(calls).toHaveLength(0);
+    },
+  );
+
+  it('--cwd を省略すると io.cwd の実行を描画する', async () => {
+    const { io, read } = createCapturingIo();
+
+    await runCli(['qa', 'report', '--json'], {
+      ...io,
+      cwd: DirectoryPathSchema.parse(createQaRun()),
+    });
+
+    const { stdout, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(QaReportResultSchema.parse(JSON.parse(stdout)).runId).toBe(RUN_ID);
+  });
+
+  it('引数エラーのメッセージにローカルの絶対パスを残さない', async () => {
+    const { io, read } = createCapturingIo();
+
+    await runCli(['qa', 'report', '--json', `${homedir()}/notes.md`], io);
+
+    const { error } = QaReportResultSchema.parse(JSON.parse(read().stdout));
+    expect(error?.message).toContain('/notes.md');
+    expect(error?.message).not.toContain(homedir());
+  });
+
+  it.each([
+    {
+      label: '--json ありは標準出力の JSON だけ',
+      flags: ['--json'],
+      parseStdout: (text: string): unknown => CliErrorReportSchema.parse(JSON.parse(text)),
+      expected: {
+        stdout: {
+          command: 'qa',
+          ok: false,
+          error: { kind: 'Internal', message: 'qa-report.md を作成できませんでした' },
+        },
+        stderr: '',
+      },
+    },
+    {
+      label: '--json なしは標準エラー出力だけ',
+      flags: [],
+      parseStdout: (text: string): unknown => text,
+      expected: {
+        stdout: '',
+        stderr: expect.stringContaining('qa-report.md を作成できませんでした'),
+      },
+    },
+  ])(
+    'qa-report.md を保存できない内部エラーは、$label で知らせて終了コード 3 を設定する',
+    async ({ flags, parseStdout, expected }) => {
+      const cwd = createQaRun();
+      mkdirSync(join(cwd, '.keel', 'qa-runs', RUN_ID, 'qa-report.md'));
+      const { io, read } = createCapturingIo();
+
+      await runCli(['qa', 'report', ...flags, '--cwd', cwd], io);
+
+      const { stdout, stderr, exitCode } = read();
+      expect({ stdout: parseStdout(stdout), stderr, exitCode }).toEqual({
+        ...expected,
+        exitCode: 3,
+      });
+    },
+  );
+
+  it('--json なしの引数エラーは標準エラー出力にメッセージを書き終了コード 2 を設定する', async () => {
+    const { io, read } = createCapturingIo();
+
+    await runCli(['qa', 'report', '--unknown'], io);
+
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(2);
+    expect(stdout).toBe('');
+    expect(stderr).toContain('unknown');
+  });
 });
 
 describe('CliErrorReportSchema', () => {
