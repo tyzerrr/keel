@@ -10,6 +10,7 @@ import { noClonedTxContextRule } from './rules/no-cloned-tx-context.ts';
 import { noCommentsRule } from './rules/no-comments.ts';
 import { noDefaultExportRule } from './rules/no-default-export.ts';
 import { noDuplicateKeelDatabaseRule } from './rules/no-duplicate-keel-database.ts';
+import { noDynamicEnvLookupRule } from './rules/no-dynamic-env-lookup.ts';
 import { noExportAllRule } from './rules/no-export-all.ts';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.ts';
 import { noHandwrittenDdlInTestsRule } from './rules/no-handwritten-ddl-in-tests.ts';
@@ -149,6 +150,7 @@ export const rules = {
     requireStateCheckAfterIdempotentWriteInE2eRule,
   'no-raw-route-registration': noRawRouteRegistrationRule,
   'no-stateful-regexp-test': noStatefulRegexpTestRule,
+  'no-dynamic-env-lookup': noDynamicEnvLookupRule,
 };
 
 const basePlugin = {
@@ -237,6 +239,7 @@ const strictRules = {
   '@keel/require-state-check-after-idempotent-write-in-e2e': 'error',
   '@keel/no-raw-route-registration': 'error',
   '@keel/no-stateful-regexp-test': 'error',
+  '@keel/no-dynamic-env-lookup': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
