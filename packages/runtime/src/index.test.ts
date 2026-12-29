@@ -8,6 +8,7 @@ import type {
   IdempotencyStoreOptions,
 } from './idempotency.type.ts';
 import * as runtime from './index.ts';
+import type { KeelQaResetRequest, QaInputSource, QaKeelEnv } from './qa-protocol.type.ts';
 import type {
   KeelDatabase,
   KeelDatabaseClient,
@@ -44,9 +45,26 @@ describe('@keel/runtime public API', () => {
         'KEEL_ENV_VALUES',
         'KeelEnvSchema',
         'KeelEnvValueSchema',
+        'KeelQaResetRequestSchema',
+        'KeelQaResetResponseSchema',
         'LineQuantitySchema',
         'MAX_LINE_QUANTITY',
         'MAX_UNIT_PRICE',
+        'QA_KEEL_ENVS',
+        'QA_NOW_COOKIE',
+        'QA_NOW_HEADER',
+        'QA_NOW_SOURCE',
+        'QA_RESET_PATH',
+        'QA_ROLE_COOKIE',
+        'QA_ROLE_HEADER',
+        'QA_ROLE_SOURCE',
+        'QA_RUN_ID_HEADER',
+        'QA_TENANT_COOKIE',
+        'QA_TENANT_HEADER',
+        'QA_TENANT_SOURCE',
+        'QA_USER_COOKIE',
+        'QA_USER_HEADER',
+        'QA_USER_SOURCE',
         'QaTenantKeySchema',
         'SeedCountSchema',
         'SeedEntityCountsSchema',
@@ -141,6 +159,12 @@ describe('@keel/runtime public API', () => {
         'validateZodSchema',
       ].sort(),
     );
+  });
+
+  it('QA プロトコルの型をルートからも公開する', () => {
+    expectTypeOf<runtime.KeelQaResetRequest>().toEqualTypeOf<KeelQaResetRequest>();
+    expectTypeOf<runtime.QaInputSource>().toEqualTypeOf<QaInputSource>();
+    expectTypeOf<runtime.QaKeelEnv>().toEqualTypeOf<QaKeelEnv>();
   });
 });
 
