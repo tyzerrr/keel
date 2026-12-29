@@ -206,6 +206,11 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       filename: REPOSITORY_FILE,
       code: "({ ...other }).query.users.findMany(); const copied = { ...other }; copied.query.users.findMany(); copied.$with('a'); const { query, $with } = { ...other };",
     },
+    {
+      name: 'DB でないオブジェクトやスプレッドで上書きした $client の参照は許可される',
+      filename: REPOSITORY_FILE,
+      code: "other.$client.query('select 1'); const { $client } = other; ({ ...db, $client: safe }).$client.query('select 1'); const { $client: safeClient } = { ...db, $client: safe };",
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -880,6 +885,33 @@ ruleTester.run('no-raw-db', noRawDbRule, {
         { messageId: 'noRawDbCall', data: { method: 'query' } },
         { messageId: 'noRawDbCall', data: { method: '[computed]' } },
         { messageId: 'noRawDbCall', data: { method: 'query' } },
+      ],
+    },
+    {
+      name: '生 db の $client への直接参照・分割代入・ブラケット参照・別名代入はエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "db.$client.query('select 1'); const { $client } = db; db['$client'].query('select 1'); const raw = db.$client; raw.query('select 1'); const KEY = '$client'; db[KEY].query('select 1'); const { ['$client']: c } = db;",
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+      ],
+    },
+    {
+      name: 'スプレッド複製・tx・ctx.db・db(ctx) 経由の $client 参照もエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "({ ...db }).$client.query('select 1'); const copied = { ...db }; copied.$client.query('select 1'); const { $client } = { ...db }; tx.$client.query('select 1'); ({ ...tx }).$client.query('select 1'); ctx.db.$client.query('select 1'); db(ctx).$client.query('select 1');",
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
+        { messageId: 'noRawDbCall', data: { method: '$client' } },
       ],
     },
   ],
