@@ -185,9 +185,20 @@ const appSyntax = [
   },
   {
     selector:
-      "CallExpression[callee.type='MemberExpression'][callee.object.name=/^(app|api|router)$/]:matches([callee.property.name=/^(get|post|put|patch|delete)$/], [callee.property.value=/^(get|post|put|patch|delete)$/])",
+      "CallExpression[callee.type='MemberExpression'][callee.object.name=/^(app|api|router)$/]:matches([callee.property.name=/^(get|post|put|patch|delete|all|on|options|head)$/], [callee.property.value=/^(get|post|put|patch|delete|all|on|options|head)$/])",
     message:
       'Hono の app.get などで直接ルートを登録せず、createRoute と app.openapi で OpenAPI に登録してください。',
+  },
+  {
+    selector:
+      "VariableDeclarator[init.name=/^(app|api|router)$/] > ObjectPattern > Property:matches([key.name=/^(get|post|put|patch|delete|all|on|options|head)$/], [key.value=/^(get|post|put|patch|delete|all|on|options|head)$/])",
+    message:
+      'Hono の app.get などで直接ルートを登録せず、createRoute と app.openapi で OpenAPI に登録してください。',
+  },
+  {
+    selector:
+      "NewExpression:matches([callee.type='Identifier'][callee.name=/^(Hono|OpenAPIHono)$/], [callee.type='MemberExpression']:matches([callee.property.name=/^(Hono|OpenAPIHono)$/], [callee.property.value=/^(Hono|OpenAPIHono)$/]))",
+    message: 'Hono / OpenAPIHono を直接 new せず、@keel/runtime/http の createKeelApp を使ってください。',
   },
   {
     selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']",
