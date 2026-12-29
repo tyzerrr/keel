@@ -21,6 +21,18 @@ const createRequireMessage =
 const dynamicImportMessage =
   '動的 import() は依存関係やガードレールの静的解析をすり抜けるため禁止です。トップレベルの静的な import 文を使ってください。';
 
+const reflectProxyMessage =
+  'Reflect / Proxy は型検査や静的ガードレールを迂回するため禁止です。通常のプロパティ参照と明示的な型定義を使ってください。';
+
+const objectMutationMessage =
+  'Object.defineProperty / defineProperties / setPrototypeOf / assign は型や不変条件を壊すため禁止です。スプレッド構文で新しいオブジェクトを生成してください。';
+
+const typeofMemberFunctionMessage =
+  "typeof <メンバーアクセス> === 'function' による実行時のダックタイピングは禁止です。判別可能なユニオン型か Zod スキーマで型を絞ってください。";
+
+const instanceofFunctionMessage =
+  'instanceof Function による実行時の型判定は禁止です。判別可能なユニオン型か明示的な関数型を使ってください。';
+
 export const crossCuttingGroups = [
   {
     name: 'result-composition',
@@ -220,6 +232,62 @@ export const crossCuttingGroups = [
     ],
   },
   {
+    name: 'no-runtime-type-escape',
+    scope: 'non-test',
+    globals: [
+      { name: 'Reflect', message: reflectProxyMessage },
+      { name: 'Proxy', message: reflectProxyMessage },
+    ],
+    properties: [
+      ...['globalThis', 'window', 'self', 'global'].flatMap((object) => [
+        { object, property: 'Reflect', message: reflectProxyMessage },
+        { object, property: 'Proxy', message: reflectProxyMessage },
+      ]),
+      ...['defineProperty', 'defineProperties', 'setPrototypeOf', 'assign'].map((property) => ({
+        object: 'Object',
+        property,
+        message: objectMutationMessage,
+      })),
+    ],
+    syntax: [
+      {
+        selector:
+          "MemberExpression[computed=true]:matches([object.name=/^(globalThis|window|self)$/], [object.property.name=/^(globalThis|window|self)$/])[property.value=/^(Reflect|Proxy)$/]",
+        message: reflectProxyMessage,
+      },
+      {
+        selector:
+          "VariableDeclarator:matches([init.name=/^(globalThis|window|self)$/], [init.property.name=/^(globalThis|window|self)$/]) > ObjectPattern > Property:matches([key.name=/^(Reflect|Proxy)$/], [key.value=/^(Reflect|Proxy)$/])",
+        message: reflectProxyMessage,
+      },
+      {
+        selector:
+          "MemberExpression:matches([object.name='Object'], [object.property.name='Object'], [object.property.value='Object']):matches([computed=false][property.name=/^(defineProperty|defineProperties|setPrototypeOf|assign)$/], [computed=true][property.value=/^(defineProperty|defineProperties|setPrototypeOf|assign)$/])",
+        message: objectMutationMessage,
+      },
+      {
+        selector:
+          "VariableDeclarator:matches([init.name='Object'], [init.property.name='Object'], [init.property.value='Object']) > ObjectPattern > Property:matches([key.name=/^(defineProperty|defineProperties|setPrototypeOf|assign)$/], [key.value=/^(defineProperty|defineProperties|setPrototypeOf|assign)$/])",
+        message: objectMutationMessage,
+      },
+      {
+        selector:
+          "BinaryExpression[operator=/^[!=]==?$/]:matches([left.type='UnaryExpression'][left.operator='typeof'][left.argument.type='MemberExpression'][right.type='Literal'][right.value='function'], [left.type='UnaryExpression'][left.operator='typeof'][left.argument.type='ChainExpression'][left.argument.expression.type='MemberExpression'][right.type='Literal'][right.value='function'], [right.type='UnaryExpression'][right.operator='typeof'][right.argument.type='MemberExpression'][left.type='Literal'][left.value='function'], [right.type='UnaryExpression'][right.operator='typeof'][right.argument.type='ChainExpression'][right.argument.expression.type='MemberExpression'][left.type='Literal'][left.value='function'])",
+        message: typeofMemberFunctionMessage,
+      },
+      {
+        selector:
+          "SwitchStatement[discriminant.type='UnaryExpression'][discriminant.operator='typeof']:matches([discriminant.argument.type='MemberExpression'], [discriminant.argument.type='ChainExpression']) > SwitchCase[test.value='function']",
+        message: typeofMemberFunctionMessage,
+      },
+      {
+        selector:
+          "BinaryExpression[operator='instanceof']:matches([right.type='Identifier'][right.name='Function'], [right.type='MemberExpression']:matches([right.property.name='Function'], [right.property.value='Function']))",
+        message: instanceofFunctionMessage,
+      },
+    ],
+  },
+  {
     name: 'prefer-const',
     scope: 'all',
     rules: { 'prefer-const': 'error' },
@@ -256,7 +324,7 @@ const newRules = (groups, isActive) => {
   const contributedRuleIds = groups.flatMap((group) => Object.keys(group.rules ?? {}));
   return {
     ...Object.fromEntries(contributedRuleIds.map((ruleId) => [ruleId, 'off'])),
-    ...Object.assign({}, ...activeGroups.map((group) => group.rules ?? {})),
+    ...Object.fromEntries(activeGroups.flatMap((group) => Object.entries(group.rules ?? {}))),
     'no-restricted-syntax': newListRule(collectEntries(activeGroups, 'syntax')),
     'no-restricted-properties': newListRule(collectEntries(activeGroups, 'properties')),
     'no-restricted-globals': newListRule(collectEntries(activeGroups, 'globals')),

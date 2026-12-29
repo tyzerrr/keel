@@ -648,3 +648,209 @@ describe('項目 6: テスト以外での Partial<> と Zod .partial() の禁止
     ).toEqual([]);
   });
 });
+
+describe('項目 7: テスト以外での実行時の型の言い逃れ禁止', () => {
+  const REFLECT_PROXY_FRAGMENT = 'Reflect / Proxy は型検査や静的ガードレールを迂回するため禁止です';
+  const OBJECT_MUTATION_FRAGMENT =
+    'Object.defineProperty / defineProperties / setPrototypeOf / assign は型や不変条件を壊すため禁止です';
+  const TYPEOF_MEMBER_FRAGMENT =
+    "typeof <メンバーアクセス> === 'function' による実行時のダックタイピングは禁止です";
+  const INSTANCEOF_FUNCTION_FRAGMENT = 'instanceof Function による実行時の型判定は禁止です';
+
+  it.each([
+    ['Reflect.get', 'export const v = Reflect.get(obj, "a");\n', 'no-restricted-globals'],
+    ['Reflect.apply', 'export const v = Reflect.apply(fn, obj, []);\n', 'no-restricted-globals'],
+    ['new Proxy', 'export const p = new Proxy({}, {});\n', 'no-restricted-globals'],
+    [
+      'globalThis.Reflect',
+      'export const v = globalThis.Reflect.get(obj, "a");\n',
+      'no-restricted-properties',
+    ],
+    [
+      'globalThis.Proxy',
+      'export const p = new globalThis.Proxy({}, {});\n',
+      'no-restricted-properties',
+    ],
+    [
+      'window.Reflect',
+      'export const v = window.Reflect.get(obj, "a");\n',
+      'no-restricted-properties',
+    ],
+    ['self.Proxy', 'export const p = new self.Proxy({}, {});\n', 'no-restricted-properties'],
+    [
+      'global.Reflect',
+      'export const v = global.Reflect.get(obj, "a");\n',
+      'no-restricted-properties',
+    ],
+    ['global.Proxy', 'export const p = new global.Proxy({}, {});\n', 'no-restricted-properties'],
+    [
+      'globalThis["Reflect"]',
+      "export const v = globalThis['Reflect'].get(obj, 'a');\n",
+      'no-restricted-syntax',
+    ],
+    [
+      'globalThis["Proxy"]',
+      "export const p = new globalThis['Proxy']({}, {});\n",
+      'no-restricted-syntax',
+    ],
+    [
+      'globalThis からの分割代入 (Reflect)',
+      'const { Reflect: R } = globalThis;\nexport const v = R.get(obj, "a");\n',
+      'no-restricted-syntax',
+    ],
+    [
+      'globalThis からの分割代入 (Proxy)',
+      'const { Proxy: P } = globalThis;\nexport const p = new P({}, {});\n',
+      'no-restricted-syntax',
+    ],
+  ])('本番ファイルで %s を禁止する', async (_label, code, ruleId) => {
+    expect(
+      matchingMessages(await lintApp(code, 'apps/api/src/app.ts'), ruleId, REFLECT_PROXY_FRAGMENT),
+    ).toHaveLength(1);
+    expect(
+      matchingMessages(
+        await lintKeel(code, 'packages/runtime/src/sample.ts'),
+        ruleId,
+        REFLECT_PROXY_FRAGMENT,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ['Object.defineProperty', "Object.defineProperty(obj, 'a', { value: 1 });\n"],
+    ['Object.defineProperties', 'Object.defineProperties(obj, { a: { value: 1 } });\n'],
+    ['Object.setPrototypeOf', 'Object.setPrototypeOf(obj, null);\n'],
+    ['Object.assign', 'export const merged = Object.assign({}, a, b);\n'],
+    ['Object["assign"]', "export const merged = Object['assign']({}, a);\n"],
+    [
+      'globalThis.Object.defineProperty',
+      "globalThis.Object.defineProperty(obj, 'a', { value: 1 });\n",
+    ],
+    ['globalThis.Object["setPrototypeOf"]', "globalThis.Object['setPrototypeOf'](obj, null);\n"],
+    ['Object からの分割代入', 'const { assign } = Object;\nexport const merged = assign({}, a);\n'],
+    [
+      'globalThis.Object からの分割代入',
+      'const { defineProperty: def } = globalThis.Object;\ndef(obj, "a", { value: 1 });\n',
+    ],
+  ])('本番ファイルで %s を禁止する', async (_label, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/app.ts'),
+        'no-restricted-syntax',
+        OBJECT_MUTATION_FRAGMENT,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      '代入式での Object 分割代入 ({ assign } = Object)',
+      'let assign: typeof Object.assign;\n({ assign } = Object);\nexport const merged = assign({}, a);\n',
+    ],
+    [
+      '引数デフォルトでの Object 分割代入',
+      'export const merge = (a: object, { assign } = Object): unknown => assign({}, a);\n',
+    ],
+  ])('本番ファイルで %s を no-restricted-properties で禁止する', async (_label, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/app.ts'),
+        'no-restricted-properties',
+        OBJECT_MUTATION_FRAGMENT,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ['typeof x.m === "function"', "export const ok = typeof x.m === 'function';\n"],
+    ['typeof x.m !== "function"', "export const ok = typeof x.m !== 'function';\n"],
+    ['typeof x["m"] === "function"', "export const ok = typeof x['m'] === 'function';\n"],
+    ['typeof x?.m === "function"', "export const ok = typeof x?.m === 'function';\n"],
+    ['左右逆 "function" === typeof x.m', "export const ok = 'function' === typeof x.m;\n"],
+    ['左右逆 "function" !== typeof x.m', "export const ok = 'function' !== typeof x.m;\n"],
+    [
+      'switch (typeof x.m) の case "function"',
+      "export const f = (x: { readonly m: unknown }): boolean => { switch (typeof x.m) { case 'function': return true; default: return false; } };\n",
+    ],
+    [
+      'switch (typeof x?.m) の case "function"',
+      "export const f = (x?: { readonly m: unknown }): boolean => { switch (typeof x?.m) { case 'function': return true; default: return false; } };\n",
+    ],
+  ])('本番ファイルで %s を禁止する', async (_label, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/app.ts'),
+        'no-restricted-syntax',
+        TYPEOF_MEMBER_FRAGMENT,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ['instanceof Function', 'export const ok = x instanceof Function;\n'],
+    ['メンバーの instanceof Function', 'export const ok = x.m instanceof Function;\n'],
+    ['instanceof globalThis.Function', 'export const ok = x instanceof globalThis.Function;\n'],
+    [
+      'instanceof globalThis["Function"]',
+      "export const ok = x instanceof globalThis['Function'];\n",
+    ],
+  ])('本番ファイルで %s を禁止する', async (_label, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/app.ts'),
+        'no-restricted-syntax',
+        INSTANCEOF_FUNCTION_FRAGMENT,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ['単純識別子の typeof fn === "function"', "export const ok = typeof fn === 'function';\n"],
+    ['単純識別子の "function" !== typeof fn', "export const ok = 'function' !== typeof fn;\n"],
+    ['typeof x.m === "string"', "export const ok = typeof x.m === 'string';\n"],
+    ['instanceof Error', 'export const ok = err instanceof Error;\n'],
+    ['スプレッド構文によるオブジェクト合成', 'export const merged = { ...a, ...b };\n'],
+    [
+      'switch (typeof m) の case "function"',
+      "export const f = (m: unknown): boolean => { switch (typeof m) { case 'function': return true; default: return false; } };\n",
+    ],
+    [
+      'switch (typeof x.m) の case "string"',
+      "export const f = (x: { readonly m: unknown }): boolean => { switch (typeof x.m) { case 'string': return true; default: return false; } };\n",
+    ],
+    [
+      'Object からの安全な分割代入 (const { entries } = Object)',
+      'const { entries } = Object;\nexport const list = entries(a);\n',
+    ],
+  ])('正当な書き方 (%s) は許可する', async (_label, code) => {
+    const messages = await lintApp(code, 'apps/api/src/app.ts');
+    for (const fragment of [
+      REFLECT_PROXY_FRAGMENT,
+      OBJECT_MUTATION_FRAGMENT,
+      TYPEOF_MEMBER_FRAGMENT,
+      INSTANCEOF_FUNCTION_FRAGMENT,
+    ]) {
+      expect(messages.filter((m) => m.message.includes(fragment))).toEqual([]);
+    }
+  });
+
+  it('テストファイルでは Reflect / Proxy / Object.assign / typeof x.m / instanceof Function を許可する', async () => {
+    const code = [
+      "export const v = Reflect.get(obj, 'a');",
+      'export const p = new Proxy({}, {});',
+      'export const m = Object.assign({}, a);',
+      "export const t = typeof x.m === 'function';",
+      'export const f = x instanceof Function;',
+      '',
+    ].join('\n');
+    const messages = await lintApp(code, 'apps/api/src/app.test.ts');
+    for (const fragment of [
+      REFLECT_PROXY_FRAGMENT,
+      OBJECT_MUTATION_FRAGMENT,
+      TYPEOF_MEMBER_FRAGMENT,
+      INSTANCEOF_FUNCTION_FRAGMENT,
+    ]) {
+      expect(messages.filter((m) => m.message.includes(fragment))).toEqual([]);
+    }
+  });
+});
