@@ -127,6 +127,7 @@ export type {
   KeelRoute,
   KeelRouteAccess,
   KeelRouteInput,
+  KeelRouteInputSchema,
   KeelRoutePath,
   KeelRouteRequest,
   KeelRouteResponse,

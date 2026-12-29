@@ -13,9 +13,16 @@ export type KeelRouteQueryKey = string;
 
 export type KeelRouteAccess<TRole extends string> = readonly [TRole, ...TRole[]];
 
+export type KeelRouteInputSchema = z.AnyZodObject | z.ZodReadonly<z.AnyZodObject>;
+
 export type KeelRouteRequest = z.ZodRawShape & {
-  readonly params?: z.AnyZodObject;
-  readonly query?: z.AnyZodObject;
+  readonly params?: KeelRouteInputSchema;
+  readonly query?: KeelRouteInputSchema;
+};
+
+export type RouteObjectSchemas = {
+  readonly params: z.AnyZodObject | undefined;
+  readonly query: z.AnyZodObject | undefined;
 };
 
 type OnlyRequestKeys<TRequest> = {
@@ -87,7 +94,7 @@ export type RouteDefinition<TRole extends string> = {
   readonly method: 'get';
   readonly path: KeelRoutePath;
   readonly access: 'public' | KeelRouteAccess<TRole>;
-  readonly request: KeelRouteRequest;
+  readonly request: RouteObjectSchemas;
   readonly response: KeelRouteResponse;
   readonly run: (invocation: RouteInvocation) => ResultAsync<RouteReply, AppError>;
 };
