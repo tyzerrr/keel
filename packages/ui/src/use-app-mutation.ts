@@ -1,7 +1,12 @@
 import { type IdempotencyKey, IdempotencyKeySchema } from '@keel/runtime/idempotency';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { type Result, ResultAsync } from 'neverthrow';
 import { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  isConflictError,
+  refreshAffectedQueries,
+  settleAffectedQueries,
+} from './affected-queries.ts';
 import { newFieldErrorMap } from './api-error.ts';
 import type { ApiError, ApiErrorMessage, FieldErrorMap } from './api-error.type.ts';
 import { sendApiMutation } from './api-request.ts';
@@ -66,6 +71,7 @@ export const useAppMutation = <TData, TVariables = void>(
   options: AppMutationOptions<TData, TVariables>,
 ): AppMutationResult<TData, TVariables> => {
   const toast = useToastActions();
+  const queryClient = useQueryClient();
   const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>(EMPTY_FIELD_ERROR_MAP);
   const latestRequestSeq = useRef(0);
   const inFlightRef = useRef(false);
@@ -137,6 +143,9 @@ export const useAppMutation = <TData, TVariables = void>(
           if (hasMessage) {
             toast.push('success', options.successMessage);
           }
+          if (options.affectedQueries !== undefined) {
+            settleAffectedQueries(queryClient, options.affectedQueries(input.variables));
+          }
           options.onSuccess?.(data, input.variables);
         },
         (error) => {
@@ -154,6 +163,9 @@ export const useAppMutation = <TData, TVariables = void>(
             setFieldErrors((prev) =>
               prev.size === 0 && nextErrors.size === 0 ? prev : nextErrors,
             );
+          }
+          if (options.affectedQueries !== undefined && isConflictError(error)) {
+            refreshAffectedQueries(queryClient, options.affectedQueries(input.variables));
           }
           options.onError?.(error, input.variables);
         },
