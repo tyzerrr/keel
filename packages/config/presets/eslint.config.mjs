@@ -1,116 +1,28 @@
-import keelPlugin from '@keel/eslint-plugin';
 import { defineConfig } from 'eslint/config';
-import functional from 'eslint-plugin-functional';
 import playwright from 'eslint-plugin-playwright';
-import tseslint from 'typescript-eslint';
-
-const resultOnlySyntax = [
-  {
-    selector: 'FunctionDeclaration[generator=true], FunctionExpression[generator=true]',
-    message: 'ジェネレータ関数は使わず、Result は andThen / map でつないでください。',
-  },
-  {
-    selector: 'YieldExpression',
-    message: 'yield は使わず、Result は andThen / map でつないでください。',
-  },
-];
-
-const typeSafetySyntax = [
-  {
-    selector: 'TSEnumDeclaration',
-    message:
-      "enum はランタイムコードを生成し値と型の対応が崩れやすいため禁止です。z.enum([...]) か文字列リテラルのユニオン型 (type Role = 'admin' | 'viewer') を使ってください。",
-  },
-  {
-    selector: 'TSModuleDeclaration',
-    message:
-      'namespace / module / declare global は宣言マージやグローバル名前空間の汚染を招くため禁止です。ES Modules の import / export で公開範囲を明示してください。',
-  },
-  {
-    selector:
-      "CallExpression[callee.object.name='z']:matches([callee.property.name='any'], [callee.property.value='any'])",
-    message: 'z.any() は型検証を無効化するため禁止です。具体的なスキーマか z.unknown() を使ってください。',
-  },
-  {
-    selector:
-      "CallExpression:matches([callee.property.name='passthrough'], [callee.property.value='passthrough'])",
-    message: '.passthrough() は未知のキーを素通しするため禁止です。.strict() を使ってください。',
-  },
-];
-
-const brandedPropertySyntax = {
-  selector:
-    'TSPropertySignature TSStringKeyword, TSPropertySignature TSNumberKeyword, TSPropertySignature TSBigIntKeyword',
-  message:
-    'プロパティにプリミティブ型を直接使わず、zod の .brand() でブランド化した型を使ってください。',
-};
-
-const safeTryImportPath = {
-  name: 'neverthrow',
-  importNames: ['safeTry'],
-  message: 'safeTry は使わず、Result は andThen / map でつないでください。',
-};
-
-const unsafeUnwrapProperties = [
-  {
-    property: '_unsafeUnwrap',
-    message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
-  },
-  {
-    property: '_unsafeUnwrapErr',
-    message: 'Result を無理に取り出さず、map / andThen / match で扱ってください。',
-  },
-];
+import { crossCuttingConfigs, newFileIntersection, newRestrictionConfigs } from './eslint-base.mjs';
 
 const sourceExtensions = '{ts,tsx,mts,cts,js,mjs,cjs}';
-const testExtensions = '{test,spec}.{ts,tsx,mts,cts}';
-const typeExtensions = 'type.{ts,tsx,mts,cts}';
 
 const e2eFiles = [`e2e/**/*.${sourceExtensions}`];
-const e2eTestFiles = [`e2e/**/*.${testExtensions}`];
-const e2eTypeFiles = [`e2e/**/*.${typeExtensions}`];
 const e2eFixtureFiles = ['e2e/fixtures.{ts,tsx,mts,cts}'];
 
 const appFiles = [`apps/**/*.${sourceExtensions}`];
-const appTestFiles = [`apps/**/*.${testExtensions}`];
-const appTypeFiles = [`apps/**/*.${typeExtensions}`];
 const qaExemptAppFiles = [
   `apps/api/src/__qa/**/*.${sourceExtensions}`,
   `apps/**/qa-main.${sourceExtensions}`,
   `apps/**/qa-auth*.${sourceExtensions}`,
   `apps/**/qa-auth/**/*.${sourceExtensions}`,
 ];
-const qaExemptAppTypeFiles = [
-  `apps/api/src/__qa/**/*.${typeExtensions}`,
-  `apps/**/qa-auth*.${typeExtensions}`,
-  `apps/**/qa-auth/**/*.${typeExtensions}`,
-];
 
 const apiSourceFiles = [`apps/api/src/**/*.${sourceExtensions}`];
-const apiRouteTypeFiles = [`apps/api/src/adapter/presentation/routes/**/*.${typeExtensions}`];
-const apiRouteQaExemptTypeFiles = [
-  `apps/api/src/adapter/presentation/routes/**/qa-auth*.${typeExtensions}`,
-  `apps/api/src/adapter/presentation/routes/**/qa-auth/**/*.${typeExtensions}`,
-];
+const apiRouteFiles = [`apps/api/src/adapter/presentation/routes/**/*.${sourceExtensions}`];
 
 const webFiles = [`apps/web/**/*.${sourceExtensions}`];
-const webTestFiles = [`apps/web/**/*.${testExtensions}`];
-const webApiClientFiles = ['apps/web/src/shared/api-client.ts'];
-const webFetchAllowedFiles = [...webApiClientFiles, ...webTestFiles];
-
 const webSourceFiles = [`apps/web/src/**/*.${sourceExtensions}`];
 const webSourceTestFiles = [`apps/web/src/**/*.{test,spec}.${sourceExtensions}`];
-const webSourceTypeFiles = [`apps/web/src/**/*.${typeExtensions}`];
-const webSourceQaExemptFiles = [
-  `apps/web/src/**/qa-main.${sourceExtensions}`,
-  `apps/web/src/**/qa-auth*.${sourceExtensions}`,
-  `apps/web/src/**/qa-auth/**/*.${sourceExtensions}`,
-];
-const webSourceQaExemptTypeFiles = [
-  `apps/web/src/**/qa-auth*.${typeExtensions}`,
-  `apps/web/src/**/qa-auth/**/*.${typeExtensions}`,
-];
 const webSourceApiClientFiles = [`apps/web/src/shared/api-client.${sourceExtensions}`];
+const webApiClientFiles = ['apps/web/src/shared/api-client.ts'];
 
 const playwrightRules = {
   'playwright/no-skipped-test': 'error',
@@ -199,6 +111,23 @@ const e2eSyntax = [
       'ホストやポートをハードコードせず、Playwright の baseURL からの相対パスを使ってください。',
   },
 ];
+
+const playwrightImportMessage =
+  '@playwright/test を直接 import せず、e2e/fixtures.ts が公開する test / expect を使ってください。';
+
+const e2eGroup = {
+  name: 'e2e',
+  scope: 'all',
+  syntax: e2eSyntax,
+  properties: e2eRestrictedProperties,
+  rules: playwrightRules,
+};
+const playwrightImportGroup = {
+  name: 'playwright-import',
+  scope: 'all',
+  importPaths: [{ name: '@playwright/test', message: playwrightImportMessage }],
+  importPatterns: [{ group: ['@playwright/test/*'], message: playwrightImportMessage }],
+};
 
 const appRestrictedProperties = [
   {
@@ -301,79 +230,77 @@ const appSyntax = [
 
 const queryClientMessage =
   'QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。';
-const queryClientPaths = ['@tanstack/react-query', '@tanstack/query-core'].map((name) => ({
+const queryClientImportPaths = ['@tanstack/react-query', '@tanstack/query-core'].map((name) => ({
   name,
   importNames: ['QueryClient'],
   message: queryClientMessage,
 }));
-const honoImportMessage =
-  'apps/api では hono を直接 import せず、@keel/runtime/http の KeelContext / newKeelContext / createKeelApp / requireRole / publicRoute を使ってください。';
-const apiRestrictedImports = [
-  'error',
-  {
-    paths: [
-      safeTryImportPath,
-      ...queryClientPaths,
-      {
-        name: '@hono/zod-openapi',
-        importNames: ['OpenAPIHono'],
-        message:
-          'OpenAPIHono を直接生成せず、@keel/runtime/http の createKeelApp / KeelApp を使ってください。',
-      },
-    ],
-    patterns: [{ regex: '^hono(/|$)', message: honoImportMessage }],
-  },
-];
+
+const appGroup = {
+  name: 'app',
+  scope: 'all',
+  syntax: appSyntax,
+  properties: appRestrictedProperties,
+  importPaths: queryClientImportPaths,
+};
+
+const apiGroup = {
+  name: 'api',
+  scope: 'all',
+  importPaths: [
+    {
+      name: '@hono/zod-openapi',
+      importNames: ['OpenAPIHono'],
+      message:
+        'OpenAPIHono を直接生成せず、@keel/runtime/http の createKeelApp / KeelApp を使ってください。',
+    },
+  ],
+  importPatterns: [
+    {
+      regex: '^hono(/|$)',
+      message:
+        'apps/api では hono を直接 import せず、@keel/runtime/http の KeelContext / newKeelContext / createKeelApp / requireRole / publicRoute を使ってください。',
+    },
+  ],
+};
+
 const mutationMessage =
   'useMutation / mutationOptions / MutationObserver を直接使わず、@keel/ui の useAppMutation を使ってください。';
 
 const webRuntimeMessage =
   '@keel/runtime のルート・/http・/table はサーバー専用 (drizzle-orm / pg / hono を含む) です。web ではブラウザで安全な @keel/runtime/auth-context・@keel/runtime/http-error・@keel/runtime/pagination だけを使ってください。';
 
-const newWebRestrictedImports = (keelUiPaths) => [
-  'error',
-  {
-    paths: [
-      safeTryImportPath,
-      {
-        name: '@tanstack/react-query',
-        importNames: ['QueryClient'],
-        message: queryClientMessage,
-      },
-      {
-        name: '@tanstack/react-query',
-        importNames: ['useMutation', 'mutationOptions'],
-        message: mutationMessage,
-      },
-      {
-        name: '@tanstack/query-core',
-        importNames: ['QueryClient'],
-        message: queryClientMessage,
-      },
-      {
-        name: '@tanstack/query-core',
-        importNames: ['MutationObserver'],
-        message: mutationMessage,
-      },
-      ...['@keel/runtime', '@keel/runtime/http', '@keel/runtime/table'].map((name) => ({
-        name,
-        message: webRuntimeMessage,
-      })),
-      ...keelUiPaths,
-    ],
-    patterns: [
-      {
-        group: ['node:*'],
-        message: 'web はブラウザで動くため Node.js の組み込みモジュールを import できません。',
-      },
-      {
-        regex: '^(drizzle-orm|pg|hono)(/|$)|^@hono/',
-        message:
-          'web からサーバー専用パッケージ (drizzle-orm / pg / hono) を import できません。API は features/*/api.ts 経由で呼んでください。',
-      },
-    ],
-  },
-];
+const webGroup = {
+  name: 'web',
+  scope: 'all',
+  importPaths: [
+    {
+      name: '@tanstack/react-query',
+      importNames: ['useMutation', 'mutationOptions'],
+      message: mutationMessage,
+    },
+    {
+      name: '@tanstack/query-core',
+      importNames: ['MutationObserver'],
+      message: mutationMessage,
+    },
+    ...['@keel/runtime', '@keel/runtime/http', '@keel/runtime/table'].map((name) => ({
+      name,
+      message: webRuntimeMessage,
+    })),
+  ],
+  importPatterns: [
+    {
+      group: ['node:*'],
+      message: 'web はブラウザで動くため Node.js の組み込みモジュールを import できません。',
+    },
+    {
+      regex: '^(drizzle-orm|pg|hono)(/|$)|^@hono/',
+      message:
+        'web からサーバー専用パッケージ (drizzle-orm / pg / hono) を import できません。API は features/*/api.ts 経由で呼んでください。',
+    },
+  ],
+};
 
 const webApiInternalImportPath = {
   name: '@keel/ui',
@@ -416,6 +343,14 @@ const webFetchProperties = [
   },
 ];
 
+const webFetchGroup = {
+  name: 'web-fetch',
+  scope: 'non-test',
+  importPaths: [webApiInternalImportPath],
+  properties: webFetchProperties,
+  globals: webFetchGlobals,
+};
+
 const qaLiteralPattern = '/(^|[^a-z0-9_-])(x-keel-|keel_qa_|tenant-[a-z]($|[^a-z0-9_-]))/i';
 
 const appQaLiteralSyntax = [
@@ -430,6 +365,8 @@ const appQaLiteralSyntax = [
       'QA 用のヘッダ・Cookie・テナント固定値は __qa / qa-main / 認証アダプタ以外で使用しないでください。',
   },
 ];
+
+const appQaLiteralGroup = { name: 'app-qa-literal', scope: 'all', syntax: appQaLiteralSyntax };
 
 const webTestIdMessage =
   'data-testid は Feature Map と E2E の静的解析のため、ドット区切りの文字列リテラル（例: data-testid="shell.nav-home"）で直接書いてください。操作系 UI は @keel/ui コンポーネントの testId prop を使ってください。';
@@ -473,6 +410,8 @@ const webTestIdSyntax = [
   },
 ];
 
+const webTestIdGroup = { name: 'web-test-id', scope: 'all', syntax: webTestIdSyntax };
+
 const newApiErrorKindProperty = (kindPattern) =>
   `Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=${kindPattern}], [value.expression.value=${kindPattern}], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=${kindPattern}], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=${kindPattern}])`;
 const apiErrorFieldPattern = '/^(status|code|message|cause|fieldErrors|retryable)$/';
@@ -489,6 +428,8 @@ const webApiErrorSyntax = [
     message: webApiErrorMessage,
   },
 ];
+
+const webApiErrorGroup = { name: 'web-api-error', scope: 'all', syntax: webApiErrorSyntax };
 
 const zCoerceMessage =
   'z.coerce は空文字や null を黙って 0 に変換するため、ルートの型ファイルでは禁止です。クエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema を使ってください。';
@@ -509,46 +450,19 @@ const zCoerceSyntax = [
   },
 ];
 
-const newRestrictedSyntax = (...groups) => ['error', ...resultOnlySyntax, ...typeSafetySyntax, ...groups.flat()];
+const routeTypeCoerceGroup = { name: 'route-type-coerce', scope: 'type', syntax: zCoerceSyntax };
 
-const newAppRestrictedSyntaxConfigs = ({
-  files,
-  typeFiles,
-  qaExemptFiles,
-  qaExemptTypeFiles,
-  ignores,
-  syntax,
-}) => [
-  {
+const newAppConfigs = ({ files, ignores = [], groups }) => [
+  ...newRestrictionConfigs({
     files,
-    ignores: [...ignores, ...qaExemptFiles],
-    rules: {
-      'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax, syntax),
-    },
-  },
-  {
-    files: qaExemptFiles,
+    ignores: [...ignores, ...qaExemptAppFiles],
+    groups: [appGroup, appQaLiteralGroup, ...groups],
+  }),
+  ...newRestrictionConfigs({
+    files: newFileIntersection(files, qaExemptAppFiles),
     ignores,
-    rules: {
-      'no-restricted-syntax': newRestrictedSyntax(appSyntax, syntax),
-    },
-  },
-  {
-    files: typeFiles,
-    ignores: [...ignores, ...qaExemptTypeFiles],
-    rules: {
-      'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax, [
-        brandedPropertySyntax,
-      ], syntax),
-    },
-  },
-  {
-    files: qaExemptTypeFiles,
-    ignores,
-    rules: {
-      'no-restricted-syntax': newRestrictedSyntax(appSyntax, [brandedPropertySyntax], syntax),
-    },
-  },
+    groups: [appGroup, ...groups],
+  }),
 ];
 
 const defaultIgnores = [
@@ -568,35 +482,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     {
       ignores: [...defaultIgnores, ...extraIgnores],
     },
-    keelPlugin.configs.strict,
-    {
-      files: ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'],
-      languageOptions: {
-        parser: tseslint.parser,
-        sourceType: 'module',
-      },
-      plugins: {
-        '@typescript-eslint': tseslint.plugin,
-        functional,
-      },
-      rules: {
-        'functional/no-classes': 'error',
-        'functional/no-this-expressions': 'error',
-        'functional/no-throw-statements': 'error',
-        'functional/no-try-statements': 'error',
-        'functional/no-promise-reject': 'error',
-        '@typescript-eslint/consistent-type-assertions': ['error', { assertionStyle: 'never' }],
-        '@typescript-eslint/no-non-null-assertion': 'error',
-        '@typescript-eslint/method-signature-style': ['error', 'property'],
-        '@typescript-eslint/no-empty-object-type': 'error',
-        '@typescript-eslint/no-wrapper-object-types': 'error',
-        '@typescript-eslint/no-unsafe-function-type': 'error',
-        'prefer-const': 'error',
-        'no-restricted-syntax': ['error', ...resultOnlySyntax, ...typeSafetySyntax],
-        'no-restricted-imports': ['error', { paths: [safeTryImportPath] }],
-        'no-restricted-properties': ['error', ...unsafeUnwrapProperties],
-      },
-    },
+    crossCuttingConfigs,
     {
       files: ['**/*.tsx'],
       languageOptions: {
@@ -606,156 +492,25 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       },
     },
     {
-      files: ['**/*.type.{ts,tsx,mts,cts}'],
-      rules: {
-        'no-restricted-syntax': ['error', ...resultOnlySyntax, ...typeSafetySyntax, brandedPropertySyntax],
-      },
-    },
-    {
-      files: ['**/*.{test,spec}.{ts,tsx,mts,cts}'],
-      rules: {
-        'functional/no-throw-statements': 'off',
-        'no-restricted-properties': 'off',
-      },
-    },
-    {
       files: e2eFiles,
       plugins: { playwright },
-      rules: {
-        ...playwrightRules,
-        'no-restricted-imports': [
-          'error',
-          {
-            paths: [
-              safeTryImportPath,
-              {
-                name: '@playwright/test',
-                message:
-                  '@playwright/test を直接 import せず、e2e/fixtures.ts が公開する test / expect を使ってください。',
-              },
-            ],
-            patterns: [
-              {
-                group: ['@playwright/test/*'],
-                message:
-                  '@playwright/test を直接 import せず、e2e/fixtures.ts が公開する test / expect を使ってください。',
-              },
-            ],
-          },
-        ],
-        'no-restricted-properties': ['error', ...unsafeUnwrapProperties, ...e2eRestrictedProperties],
-        'no-restricted-syntax': newRestrictedSyntax(e2eSyntax),
-      },
     },
-    {
-      files: e2eTestFiles,
-      rules: {
-        'no-restricted-properties': ['error', ...e2eRestrictedProperties],
-      },
-    },
-    {
-      files: e2eTypeFiles,
-      rules: {
-        'no-restricted-syntax': newRestrictedSyntax(e2eSyntax, [brandedPropertySyntax]),
-      },
-    },
-    {
-      files: e2eFixtureFiles,
-      rules: {
-        'no-restricted-imports': ['error', { paths: [safeTryImportPath] }],
-      },
-    },
-    {
-      files: appFiles,
-      rules: {
-        'no-restricted-imports': [
-          'error',
-          {
-            paths: [safeTryImportPath, ...queryClientPaths],
-          },
-        ],
-        'no-restricted-properties': ['error', ...unsafeUnwrapProperties, ...appRestrictedProperties],
-      },
-    },
-    {
-      files: apiSourceFiles,
-      rules: {
-        'no-restricted-imports': apiRestrictedImports,
-      },
-    },
-    newAppRestrictedSyntaxConfigs({
-      files: appFiles,
-      typeFiles: appTypeFiles,
-      qaExemptFiles: qaExemptAppFiles,
-      qaExemptTypeFiles: qaExemptAppTypeFiles,
-      ignores: [],
-      syntax: [],
-    }),
-    {
-      files: apiRouteTypeFiles,
-      ignores: qaExemptAppTypeFiles,
-      rules: {
-        'no-restricted-syntax': newRestrictedSyntax(
-          appSyntax,
-          appQaLiteralSyntax,
-          [brandedPropertySyntax],
-          zCoerceSyntax,
-        ),
-      },
-    },
-    {
-      files: apiRouteQaExemptTypeFiles,
-      rules: {
-        'no-restricted-syntax': newRestrictedSyntax(appSyntax, [brandedPropertySyntax], zCoerceSyntax),
-      },
-    },
-    newAppRestrictedSyntaxConfigs({
+    newRestrictionConfigs({ files: e2eFiles, groups: [e2eGroup, playwrightImportGroup] }),
+    newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
+    newAppConfigs({ files: appFiles, groups: [] }),
+    newAppConfigs({ files: apiSourceFiles, groups: [apiGroup] }),
+    newAppConfigs({ files: apiRouteFiles, groups: [apiGroup, routeTypeCoerceGroup] }),
+    newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
+    newAppConfigs({
       files: webSourceFiles,
-      typeFiles: webSourceTypeFiles,
-      qaExemptFiles: webSourceQaExemptFiles,
-      qaExemptTypeFiles: webSourceQaExemptTypeFiles,
-      ignores: [...webSourceTestFiles, ...webSourceApiClientFiles],
-      syntax: [...webTestIdSyntax, ...webApiErrorSyntax],
-    }),
-    {
-      files: webSourceApiClientFiles,
       ignores: webSourceTestFiles,
-      rules: {
-        'no-restricted-syntax': newRestrictedSyntax(appSyntax, appQaLiteralSyntax, webTestIdSyntax),
-      },
-    },
-    {
-      files: appTestFiles,
-      rules: {
-        'no-restricted-properties': ['error', ...appRestrictedProperties],
-      },
-    },
-    {
-      files: webFiles,
-      ignores: webFetchAllowedFiles,
-      rules: {
-        'no-restricted-imports': newWebRestrictedImports([webApiInternalImportPath]),
-        'no-restricted-properties': [
-          'error',
-          ...unsafeUnwrapProperties,
-          ...appRestrictedProperties,
-          ...webFetchProperties,
-        ],
-      },
-    },
-    {
-      files: webFetchAllowedFiles,
-      rules: {
-        'no-restricted-imports': newWebRestrictedImports([]),
-      },
-    },
-    {
-      files: webFiles,
-      ignores: webFetchAllowedFiles,
-      rules: {
-        'no-restricted-globals': ['error', ...webFetchGlobals],
-      },
-    },
+      groups: [webGroup, webFetchGroup, webTestIdGroup, webApiErrorGroup],
+    }),
+    newAppConfigs({
+      files: webSourceApiClientFiles,
+      groups: [webGroup, webFetchGroup, webTestIdGroup],
+    }),
+    newAppConfigs({ files: webApiClientFiles, groups: [webGroup, webTestIdGroup] }),
     {
       files: ['apps/api/src/adapter/infrastructure/db/client.ts'],
       rules: {

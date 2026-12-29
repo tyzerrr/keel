@@ -1,0 +1,208 @@
+import keelPlugin from '@keel/eslint-plugin';
+import functional from 'eslint-plugin-functional';
+import tseslint from 'typescript-eslint';
+
+const sourceFiles = ['**/*.{ts,tsx,mts,cts,js,mjs,cjs}'];
+const typeFiles = ['**/*.type.{ts,tsx,mts,cts}'];
+const testFiles = ['**/*.{test,spec}.{ts,tsx,mts,cts}'];
+
+const unsafeUnwrapMessage =
+  'Result を無理に取り出さず、map / andThen / match で扱ってください。';
+
+export const crossCuttingGroups = [
+  {
+    name: 'result-composition',
+    scope: 'all',
+    syntax: [
+      {
+        selector: 'FunctionDeclaration[generator=true], FunctionExpression[generator=true]',
+        message: 'ジェネレータ関数は使わず、Result は andThen / map でつないでください。',
+      },
+      {
+        selector: 'YieldExpression',
+        message: 'yield は使わず、Result は andThen / map でつないでください。',
+      },
+    ],
+    importPaths: [
+      {
+        name: 'neverthrow',
+        importNames: ['safeTry'],
+        message: 'safeTry は使わず、Result は andThen / map でつないでください。',
+      },
+    ],
+  },
+  {
+    name: 'no-unsafe-unwrap',
+    scope: 'non-test',
+    properties: [
+      { property: '_unsafeUnwrap', message: unsafeUnwrapMessage },
+      { property: '_unsafeUnwrapErr', message: unsafeUnwrapMessage },
+    ],
+  },
+  {
+    name: 'no-throw',
+    scope: 'non-test',
+    rules: { 'functional/no-throw-statements': 'error' },
+  },
+  {
+    name: 'no-exception-flow',
+    scope: 'all',
+    rules: {
+      'functional/no-try-statements': 'error',
+      'functional/no-promise-reject': 'error',
+    },
+  },
+  {
+    name: 'no-classes',
+    scope: 'all',
+    rules: {
+      'functional/no-classes': 'error',
+      'functional/no-this-expressions': 'error',
+    },
+  },
+  {
+    name: 'no-type-assertions',
+    scope: 'all',
+    rules: {
+      '@typescript-eslint/consistent-type-assertions': ['error', { assertionStyle: 'never' }],
+      '@typescript-eslint/no-non-null-assertion': 'error',
+    },
+  },
+  {
+    name: 'sound-type-declarations',
+    scope: 'all',
+    rules: {
+      '@typescript-eslint/method-signature-style': ['error', 'property'],
+      '@typescript-eslint/no-empty-object-type': 'error',
+      '@typescript-eslint/no-wrapper-object-types': 'error',
+      '@typescript-eslint/no-unsafe-function-type': 'error',
+    },
+  },
+  {
+    name: 'no-enum-or-namespace',
+    scope: 'all',
+    syntax: [
+      {
+        selector: 'TSEnumDeclaration',
+        message:
+          "enum はランタイムコードを生成し値と型の対応が崩れやすいため禁止です。z.enum([...]) か文字列リテラルのユニオン型 (type Role = 'admin' | 'viewer') を使ってください。",
+      },
+      {
+        selector: 'TSModuleDeclaration',
+        message:
+          'namespace / module / declare global は宣言マージやグローバル名前空間の汚染を招くため禁止です。ES Modules の import / export で公開範囲を明示してください。',
+      },
+    ],
+  },
+  {
+    name: 'no-zod-any',
+    scope: 'all',
+    syntax: [
+      {
+        selector:
+          "CallExpression[callee.object.name='z']:matches([callee.property.name='any'], [callee.property.value='any'])",
+        message:
+          'z.any() は型検証を無効化するため禁止です。具体的なスキーマか z.unknown() を使ってください。',
+      },
+    ],
+  },
+  {
+    name: 'no-zod-passthrough',
+    scope: 'all',
+    syntax: [
+      {
+        selector:
+          "CallExpression:matches([callee.property.name='passthrough'], [callee.property.value='passthrough'])",
+        message:
+          '.passthrough() は未知のキーを素通しするため禁止です。.strict() を使ってください。',
+      },
+    ],
+  },
+  {
+    name: 'prefer-const',
+    scope: 'all',
+    rules: { 'prefer-const': 'error' },
+  },
+  {
+    name: 'branded-properties',
+    scope: 'type',
+    syntax: [
+      {
+        selector:
+          'TSPropertySignature TSStringKeyword, TSPropertySignature TSNumberKeyword, TSPropertySignature TSBigIntKeyword',
+        message:
+          'プロパティにプリミティブ型を直接使わず、zod の .brand() でブランド化した型を使ってください。',
+      },
+    ],
+  },
+];
+
+const kindsByScope = {
+  all: ['source', 'type', 'test'],
+  'non-test': ['source', 'type'],
+  type: ['type'],
+};
+
+const collectEntries = (groups, key) => groups.flatMap((group) => group[key] ?? []);
+
+const newListRule = (entries) => (entries.length === 0 ? 'off' : ['error', ...entries]);
+
+const newImportRule = (paths, patterns) =>
+  paths.length === 0 && patterns.length === 0 ? 'off' : ['error', { paths, patterns }];
+
+const newRules = (groups, isActive) => {
+  const activeGroups = groups.filter(isActive);
+  const contributedRuleIds = groups.flatMap((group) => Object.keys(group.rules ?? {}));
+  return {
+    ...Object.fromEntries(contributedRuleIds.map((ruleId) => [ruleId, 'off'])),
+    ...Object.assign({}, ...activeGroups.map((group) => group.rules ?? {})),
+    'no-restricted-syntax': newListRule(collectEntries(activeGroups, 'syntax')),
+    'no-restricted-properties': newListRule(collectEntries(activeGroups, 'properties')),
+    'no-restricted-globals': newListRule(collectEntries(activeGroups, 'globals')),
+    'no-restricted-imports': newImportRule(
+      collectEntries(activeGroups, 'importPaths'),
+      collectEntries(activeGroups, 'importPatterns'),
+    ),
+  };
+};
+
+export const newFileIntersection = (files, narrowingFiles) =>
+  files.flatMap((file) => narrowingFiles.map((narrowing) => [file, narrowing].flat()));
+
+export const newRestrictionConfigs = ({
+  files,
+  ignores = [],
+  groups = [],
+  exemptGroupNames = [],
+}) => {
+  const allGroups = [...crossCuttingGroups, ...groups];
+  const newConfig = (kind, kindFiles) => ({
+    files: kindFiles,
+    ignores,
+    rules: newRules(
+      allGroups,
+      ({ name, scope }) => kindsByScope[scope].includes(kind) && !exemptGroupNames.includes(name),
+    ),
+  });
+  return [
+    newConfig('source', files),
+    newConfig('type', newFileIntersection(files, typeFiles)),
+    newConfig('test', newFileIntersection(files, testFiles)),
+  ];
+};
+
+export const crossCuttingConfigs = [
+  keelPlugin.configs.strict,
+  {
+    files: sourceFiles,
+    languageOptions: {
+      parser: tseslint.parser,
+      sourceType: 'module',
+    },
+    plugins: {
+      '@typescript-eslint': tseslint.plugin,
+      functional,
+    },
+  },
+  ...newRestrictionConfigs({ files: sourceFiles }),
+];
