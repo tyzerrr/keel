@@ -14,9 +14,23 @@ import type { IdempotencyStore } from './idempotency.type.ts';
 import type { KeelEnv } from './keel-env.type.ts';
 import type { SeedManifest, SeedScenarioRegistry } from './qa-seed.type.ts';
 
+export type KeelRequestMethod = HonoRequest['method'];
+
+export type KeelRequestPath = HonoRequest['path'];
+
+export type InternalErrorReport = {
+  readonly cause: unknown;
+  readonly method: KeelRequestMethod;
+  readonly path: KeelRequestPath;
+  readonly auth: AuthContext | null;
+};
+
+export type InternalErrorReporter = (report: InternalErrorReport) => void | Promise<void>;
+
 export type KeelHttpVariables<TRole extends string = string> = {
   readonly ctx: AuthContext<TRole> | null | undefined;
   readonly idempotencyStore: IdempotencyStore;
+  readonly reportInternalError: InternalErrorReporter;
 };
 
 export type KeelHttpEnv<TRole extends string = string> = {
@@ -84,6 +98,7 @@ export type OpenApiEndpoints = z.infer<typeof OpenApiEndpointsSchema>;
 export type OpenApiDocumentConfig = Parameters<KeelApp['getOpenAPIDocument']>[0];
 
 export type CreateKeelAppOptions<TRole extends string = string> = {
+  readonly reportInternalError: InternalErrorReporter;
   readonly authMiddleware?: KeelMiddleware<TRole>;
   readonly idempotencyStore?: IdempotencyStore;
 };

@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { createRoute } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -32,6 +33,9 @@ import {
   unauthenticatedMiddleware,
 } from './http.ts';
 import {
+  type CreateKeelAppOptions,
+  type InternalErrorReport,
+  type InternalErrorReporter,
   type KeelApp,
   type KeelContext,
   type KeelHttpEnv,
@@ -100,6 +104,9 @@ const qaHeaders = (values: {
     ),
   );
 
+const newTestApp = (options?: Partial<CreateKeelAppOptions<Role>>): KeelApp<Role> =>
+  createKeelApp<Role>({ reportInternalError: () => undefined, ...options });
+
 const IDEMPOTENCY_LEASE_DURATION_MS = IdempotencyLeaseDurationMsSchema.parse(600_000);
 
 const newTestIdempotencyStore = (
@@ -121,7 +128,7 @@ const QA_ENV = keelEnv('qa');
 
 const newQaApp = (runId?: string | null, env: KeelEnv = QA_ENV): KeelApp<Role> =>
   newSessionApp(
-    createKeelApp<Role>({
+    newTestApp({
       authMiddleware: createQaAuthMiddleware({
         keelEnv: env,
         roleSchema: RoleSchema,
@@ -174,7 +181,7 @@ describe('newKeelContext', () => {
   });
 
   const newItemApp = (): KeelApp<Role> => {
-    const app = createKeelApp<Role>({
+    const app = newTestApp({
       authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
     });
     app.openapi(itemRoute, (c) => {
@@ -227,7 +234,7 @@ describe('newKeelContext', () => {
   });
 
   it('認証されていなければ auth は null で requireAuth は Unauthenticated を返す', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     app.get('/me', (c) => {
       const keel = newKeelContext(c);
       expect(keel.auth).toBeNull();
@@ -268,7 +275,7 @@ describe('newKeelContext', () => {
   ])(
     'error は %o を対応する HTTP ステータスの ApiErrorResponse に変換する',
     async (error, status, body) => {
-      const app = createKeelApp<Role>();
+      const app = newTestApp();
       app.get('/error', (c) => newKeelContext(c).error(error));
 
       const response = await app.request('/error');
@@ -279,7 +286,7 @@ describe('newKeelContext', () => {
   );
 
   it('invalidArgument・internalError は固定のステータスで応答し内部原因を漏らさない', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     app.get('/invalid', (c) =>
       newKeelContext(c).invalidArgument(newInvalidArgumentError('不正です')),
     );
@@ -301,7 +308,7 @@ describe('newKeelContext', () => {
   });
 
   it('rawText はリクエスト本文を ResultAsync で返す', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     app.post('/echo', async (c) => {
       const keel = newKeelContext(c);
       return (await keel.rawText()).match(
@@ -318,7 +325,7 @@ describe('newKeelContext', () => {
 
 describe('createKeelApp', () => {
   it('defaultHook は Zod の検証エラーを fieldErrors 付きの 400 に変換する', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     app.openapi(
       createRoute({
         method: 'get',
@@ -347,7 +354,7 @@ describe('createKeelApp', () => {
   });
 
   it('onError は status 400 の HTTPException を InvalidArgument に変換する', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     app.get('/broken-body', () => {
       throw new HTTPException(400, { message: 'Malformed JSON in request body' });
     });
@@ -361,7 +368,7 @@ describe('createKeelApp', () => {
   });
 
   it('onError はそれ以外の例外を内部原因を隠した 500 に変換する', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     app.get('/crash', () => {
       throw new Error('SECRET_STACK');
     });
@@ -385,7 +392,7 @@ describe('createKeelApp', () => {
   });
 
   it('notFound は未定義のパスを NotFound の 404 に変換する', async () => {
-    const response = await createKeelApp<Role>().request('/missing');
+    const response = await newTestApp().request('/missing');
 
     expect(response.status).toBe(404);
     expect(await readApiError(response)).toEqual(
@@ -394,7 +401,7 @@ describe('createKeelApp', () => {
   });
 
   it('認証ミドルウェアが ctx を設定しなくても ctx は null で初期化される', async () => {
-    const app = createKeelApp<Role>({
+    const app = newTestApp({
       authMiddleware: async (_c, next) => {
         await next();
       },
@@ -405,7 +412,7 @@ describe('createKeelApp', () => {
   });
 
   it('authMiddleware を省略すると QA ヘッダを無視して未認証として扱う', async () => {
-    const response = await newSessionApp(createKeelApp<Role>()).request('/session', {
+    const response = await newSessionApp(newTestApp()).request('/session', {
       headers: qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
     });
 
@@ -413,9 +420,176 @@ describe('createKeelApp', () => {
   });
 });
 
+describe('reportInternalError', () => {
+  const adminAuth = {
+    tenantId: TenantIdSchema.parse('tenant-a'),
+    userId: UserIdSchema.parse('user-1'),
+    role: 'admin',
+  };
+
+  const newReportingApp = (reportInternalError: InternalErrorReporter): KeelApp<Role> =>
+    newTestApp({
+      authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
+      reportInternalError,
+    });
+
+  it('createKeelApp は reportInternalError の指定を型で必須にする', () => {
+    expectTypeOf<Parameters<typeof createKeelApp<Role>>>().toEqualTypeOf<
+      [options: CreateKeelAppOptions<Role>]
+    >();
+    expectTypeOf<
+      CreateKeelAppOptions<Role>['reportInternalError']
+    >().toEqualTypeOf<InternalErrorReporter>();
+  });
+
+  it('ハンドラの例外を元の cause とメソッド・パスとともに 1 回報告する', async () => {
+    const reports: InternalErrorReport[] = [];
+    const app = newReportingApp((report) => {
+      reports.push(report);
+    });
+    const cause = new Error('SECRET_CRASH');
+    app.post('/crash/:id', () => {
+      throw cause;
+    });
+
+    const response = await app.request('/crash/42?token=SECRET_QUERY', { method: 'POST' });
+
+    expect(response.status).toBe(500);
+    expect(reports).toEqual([{ cause, method: 'POST', path: '/crash/42', auth: null }]);
+    expect(reports[0]?.cause).toBe(cause);
+  });
+
+  it.each(['error', 'internalError'] as const)(
+    'ハンドラが %s で返した内部エラーを認証情報とともに報告し、レスポンスには漏らさない',
+    async (responder) => {
+      const reports: InternalErrorReport[] = [];
+      const app = newReportingApp((report) => {
+        reports.push(report);
+      });
+      const cause = new Error('SECRET_CAUSE');
+      app.get('/internal', (c) => newKeelContext(c)[responder](newInternalError(cause)));
+
+      const response = await app.request('/internal', {
+        headers: qaHeaders({ tenant: 'tenant-a', role: 'admin', user: 'user-1' }),
+      });
+
+      expect(response.status).toBe(500);
+      expect(await readJson(response)).toEqual({
+        error: {
+          code: 'INTERNAL',
+          message: 'サーバーエラーが発生しました',
+          fieldErrors: [],
+          retryable: false,
+        },
+      });
+      expect(reports).toEqual([{ cause, method: 'GET', path: '/internal', auth: adminAuth }]);
+    },
+  );
+
+  it('想定内のエラーは報告しない', async () => {
+    const reports: InternalErrorReport[] = [];
+    const app = newReportingApp((report) => {
+      reports.push(report);
+    });
+    app.get('/bad-request', () => {
+      throw new HTTPException(400, { message: 'Malformed JSON in request body' });
+    });
+    app.get('/unavailable', (c) => newKeelContext(c).error(newUnavailableError()));
+
+    const statuses = [
+      (await app.request('/bad-request')).status,
+      (await app.request('/unavailable')).status,
+      (await app.request('/missing')).status,
+    ];
+
+    expect(statuses).toEqual([400, 503, 404]);
+    expect(reports).toEqual([]);
+  });
+
+  it('別インスタンスの Zod スキーマが想定外の値を返したときも報告する', async () => {
+    const reports: InternalErrorReport[] = [];
+    const app = newReportingApp((report) => {
+      reports.push(report);
+    });
+    Reflect.apply(app.openapi, app, [
+      {
+        method: 'post',
+        path: '/broken-schema',
+        request: {
+          body: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { safeParseAsync: async () => ({ unexpected: true }) },
+              },
+            },
+          },
+        },
+        responses: {},
+      },
+      () => new Response(null, { status: 204 }),
+    ]);
+
+    const response = await app.request('/broken-schema', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+
+    expect(response.status).toBe(500);
+    expect(reports.map(({ method, path }) => ({ method, path }))).toEqual([
+      { method: 'POST', path: '/broken-schema' },
+    ]);
+  });
+
+  it.each<{ readonly name: string; readonly reporter: InternalErrorReporter }>([
+    {
+      name: '同期的に例外を投げる',
+      reporter: () => {
+        throw new Error('SECRET_REPORTER_FAILURE');
+      },
+    },
+    {
+      name: '非同期に失敗する',
+      reporter: () =>
+        Promise.resolve().then(() => {
+          throw new Error('SECRET_REPORTER_FAILURE');
+        }),
+    },
+  ])('フックが$nameときも 500 を返し、失敗をプロセス警告に残す', async ({ reporter }) => {
+    const warning = once(process, 'warning');
+    const app = newReportingApp(reporter);
+    app.get('/crash', () => {
+      throw new Error('SECRET_CRASH');
+    });
+
+    const response = await app.request('/crash');
+
+    expect(response.status).toBe(500);
+    expect(await readApiError(response)).toEqual(
+      apiError('INTERNAL', 'サーバーエラーが発生しました'),
+    );
+    expect(await warning).toEqual([
+      expect.objectContaining({
+        code: 'KEEL_INTERNAL_ERROR_REPORT_FAILED',
+        detail: expect.stringContaining('SECRET_REPORTER_FAILURE'),
+      }),
+    ]);
+  });
+
+  it('フックが完了しなくても 500 を返す', async () => {
+    const app = newReportingApp(() => new Promise<void>(() => undefined));
+    app.get('/crash', () => {
+      throw new Error('SECRET_CRASH');
+    });
+
+    expect((await app.request('/crash')).status).toBe(500);
+  });
+});
+
 describe('publicRoute / requireRole / unauthenticatedMiddleware', () => {
   const newGuardedApp = (): KeelApp<Role> => {
-    const app = createKeelApp<Role>({
+    const app = newTestApp({
       authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
     });
     app.get('/public', publicRoute<Role>(), (c) => c.json({ ok: true }, 200));
@@ -458,7 +632,7 @@ describe('publicRoute / requireRole / unauthenticatedMiddleware', () => {
   });
 
   it('requireRole は上流が ctx を初期化しなくても fail-closed で 401 を返す', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     app.get('/raw', async (c, next) => {
       c.set('ctx', undefined);
       await next();
@@ -470,7 +644,7 @@ describe('publicRoute / requireRole / unauthenticatedMiddleware', () => {
 
   it('unauthenticatedMiddleware は先に設定された ctx も null に戻す', async () => {
     const app = newSessionApp(
-      createKeelApp<Role>({
+      newTestApp({
         authMiddleware: async (c, next) => {
           c.set('ctx', {
             tenantId: TenantIdSchema.parse('tenant-a'),
@@ -486,7 +660,7 @@ describe('publicRoute / requireRole / unauthenticatedMiddleware', () => {
   });
 
   it('unauthenticatedMiddleware は任意のロール型の authMiddleware として渡せる', () => {
-    expectTypeOf(createKeelApp<Role>({ authMiddleware: unauthenticatedMiddleware })).toEqualTypeOf<
+    expectTypeOf(newTestApp({ authMiddleware: unauthenticatedMiddleware })).toEqualTypeOf<
       KeelApp<Role>
     >();
   });
@@ -792,7 +966,7 @@ describe('mountKeelQaResetRoute', () => {
   });
 
   it('シードの内部エラーは原因を漏らさず 500 を返す', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     mountKeelQaResetRoute(app, {
       keelEnv: QA_ENV,
       manifestSchema: ManifestSchema,
@@ -813,7 +987,7 @@ describe('mountKeelQaResetRoute', () => {
   });
 
   it('requestSchema を渡すと既定シナリオや受け付ける本文を差し替えられる', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     mountKeelQaResetRoute(app, {
       keelEnv: QA_ENV,
       manifestSchema: ManifestSchema,
@@ -836,7 +1010,7 @@ describe('mountKeelQaResetRoute', () => {
   it.each(['staging', 'production'] as const)(
     'keelEnv が %s のときは FailedPrecondition を返しルートを登録しない',
     async (envValue) => {
-      const app = createKeelApp<Role>();
+      const app = newTestApp();
       const mounted = mountKeelQaResetRoute(app, {
         keelEnv: keelEnv(envValue),
         manifestSchema: ManifestSchema,
@@ -909,7 +1083,7 @@ describe('extractOpenApiEndpoints', () => {
   };
 
   const newDocumentedApp = (): KeelApp<Role> => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     const okHandler = (c: Context<KeelHttpEnv<Role>>) => c.json({ ok: true }, 200);
     app.openapi(
       createRoute({ method: 'post', path: '/api/invoices', responses: okResponse }),
@@ -978,14 +1152,14 @@ describe('extractOpenApiEndpoints', () => {
   });
 
   it('OpenAPI ルートがなければ空配列を返す', () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     app.get('/plain', (c) => c.json({ ok: true }, 200));
 
     expect(extractOpenApiEndpoints(app, DOC_CONFIG)).toEqual(ok([]));
   });
 
   it('OpenAPI ドキュメントの生成に失敗したら InternalError を返す', () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     app.openapi(
       createRoute({
         method: 'get',
@@ -1095,7 +1269,7 @@ describe('cross-realm Zod body validation', () => {
         })
         .strict(),
     );
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     registerForeignRoute(app, '/api/echo', foreignAmountSchema);
 
     const validRes = await app.request('/api/echo', {
@@ -1131,7 +1305,7 @@ describe('cross-realm Zod body validation', () => {
 
   it('認可ミドルウェアがボディ解析より先に走り、未認証の不正 JSON は 401 になる', async () => {
     const foreignAmountSchema = newForeignSchema(z.object({ amount: z.number() }).strict());
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     registerForeignRoute(app, '/api/protected', foreignAmountSchema, {
       middleware: [requireRole<Role>(['admin'])],
     });
@@ -1149,7 +1323,7 @@ describe('cross-realm Zod body validation', () => {
     const foreignAmountSchema = newForeignSchema(
       z.object({ amount: z.number().positive() }).strict(),
     );
-    const root = createKeelApp<Role>();
+    const root = newTestApp();
     const sub = root.basePath('/v1');
     registerForeignRoute(sub, '/echo', foreignAmountSchema, {
       hook: (result, c) => {
@@ -1204,7 +1378,7 @@ describe('cross-realm Zod body validation', () => {
 
   it('未確定のハンドラ（await next() で後続なし）は空の 200 ではなく 404 NOT_FOUND を返す', async () => {
     const foreignAmountSchema = newForeignSchema(z.object({ amount: z.number() }).strict());
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     registerForeignRoute(app, '/api/fallthrough', foreignAmountSchema, {
       handler: async (_c, next) => {
         await next();
@@ -1228,7 +1402,7 @@ describe('cross-realm Zod body validation', () => {
         })
         .strict(),
     );
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     registerForeignRoute(app, '/api/form', foreignFormSchema, {
       contentType: 'application/x-www-form-urlencoded',
     });
@@ -1258,7 +1432,7 @@ describe('cross-realm Zod body validation', () => {
     const foreignAmountSchema = newForeignSchema(
       z.object({ amount: z.number().int().positive() }).strict(),
     );
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     registerForeignRoute(app, '/api/optional', foreignAmountSchema, { required: false });
 
     const resWithoutContentType = await app.request('/api/optional', { method: 'POST' });
@@ -1282,7 +1456,7 @@ describe('cross-realm Zod body validation', () => {
     const brokenSchema = {
       safeParseAsync: async (): Promise<unknown> => ({ unexpected: true }),
     };
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     registerForeignRoute(app, '/api/broken-schema', brokenSchema);
 
     const res = await app.request('/api/broken-schema', {
@@ -1295,7 +1469,7 @@ describe('cross-realm Zod body validation', () => {
   });
 
   it('onError が別インスタンス相当の 400 HTTPException のみ 400 に変換し 403/500 は 500 INTERNAL のままにする', async () => {
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     const newForeignHttpError = (status: number) =>
       Object.assign(new Error(`http-${status}`), {
         status,
@@ -1340,9 +1514,10 @@ describe('requireIdempotency', () => {
     readonly omitStore?: boolean;
     readonly runId?: string;
     readonly store?: IdempotencyStore;
+    readonly reportInternalError?: InternalErrorReporter;
     readonly onCreate?: (name: string) => Promise<'fail' | 'invalid' | undefined>;
   }) => {
-    const app = createKeelApp<Role>({
+    const app = newTestApp({
       authMiddleware: createQaAuthMiddleware({
         keelEnv: QA_ENV,
         roleSchema: RoleSchema,
@@ -1351,6 +1526,9 @@ describe('requireIdempotency', () => {
       ...(options?.omitStore === true
         ? {}
         : { idempotencyStore: options?.store ?? newTestIdempotencyStore() }),
+      ...(options?.reportInternalError === undefined
+        ? {}
+        : { reportInternalError: options.reportInternalError }),
     });
     const state = { count: 0 };
     const route = createRoute({
@@ -1560,7 +1738,7 @@ describe('requireIdempotency', () => {
 
   it('store.release が失敗したら元のエラーではなく 503 UNAVAILABLE を返す', async () => {
     const baseStore = newTestIdempotencyStore();
-    const app = createKeelApp<Role>({
+    const app = newTestApp({
       authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
       idempotencyStore: {
         ...baseStore,
@@ -1713,6 +1891,107 @@ describe('requireIdempotency', () => {
     expect(await readApiError(res)).toEqual(apiError('INVALID_ARGUMENT', '業務エラー'));
   });
 
+  it.each([
+    { operation: 'acquire', onCreate: undefined },
+    { operation: 'complete', onCreate: undefined },
+    { operation: 'release', onCreate: async () => 'invalid' as const },
+  ] as const)(
+    'store.$operation の内部エラーを 500 で返し、元の cause を 1 回報告する',
+    async ({ operation, onCreate }) => {
+      const reports: InternalErrorReport[] = [];
+      const cause = new Error('SECRET_STORE_FAILURE');
+      const { app } = newIdempotentApp({
+        store: {
+          ...newTestIdempotencyStore(),
+          [operation]: () => errAsync(newInternalError(cause)),
+        },
+        reportInternalError: (report) => {
+          reports.push(report);
+        },
+        ...(onCreate === undefined ? {} : { onCreate }),
+      });
+
+      const res = await app.request('/api/items', {
+        method: 'POST',
+        headers: {
+          ...qaHeaders({ tenant: 'tenant-a', role: 'admin', user: 'user-1' }),
+          'content-type': 'application/json',
+          [IDEMPOTENCY_KEY_HEADER]: 'idem-internal',
+        },
+        body: JSON.stringify({ name: 'Acme' }),
+      });
+
+      expect(res.status).toBe(500);
+      expect(await res.text()).not.toContain('SECRET_STORE_FAILURE');
+      expect(reports).toEqual([
+        {
+          cause,
+          method: 'POST',
+          path: '/api/items',
+          auth: { tenantId: 'tenant-a', userId: 'user-1', role: 'admin' },
+        },
+      ]);
+    },
+  );
+
+  it('ハンドラの例外は冪等ミドルウェアを通っても 1 回だけ報告する', async () => {
+    const reports: InternalErrorReport[] = [];
+    const cause = new Error('SECRET_CRASH');
+    const { app } = newIdempotentApp({
+      onCreate: () =>
+        Promise.resolve().then(() => {
+          throw cause;
+        }),
+      reportInternalError: (report) => {
+        reports.push(report);
+      },
+    });
+
+    const res = await app.request('/api/items', {
+      method: 'POST',
+      headers: {
+        ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+        'content-type': 'application/json',
+        [IDEMPOTENCY_KEY_HEADER]: 'idem-crash',
+      },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+
+    expect(res.status).toBe(500);
+    expect(reports.map((report) => report.cause)).toEqual([cause]);
+  });
+
+  it('Error 以外の例外の後に store.release も失敗したら、両方の cause を報告する', async () => {
+    const reports: InternalErrorReport[] = [];
+    const releaseCause = new Error('SECRET_RELEASE_FAILURE');
+    const { app } = newIdempotentApp({
+      onCreate: () =>
+        Promise.resolve().then(() => {
+          throw 'SECRET_NON_ERROR';
+        }),
+      store: {
+        ...newTestIdempotencyStore(),
+        release: () => errAsync(newInternalError(releaseCause)),
+      },
+      reportInternalError: (report) => {
+        reports.push(report);
+      },
+    });
+
+    const res = await app.request('/api/items', {
+      method: 'POST',
+      headers: {
+        ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+        'content-type': 'application/json',
+        [IDEMPOTENCY_KEY_HEADER]: 'idem-non-error',
+      },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+
+    expect(res.status).toBe(500);
+    expect(reports.map((report) => report.cause)).toEqual(['SECRET_NON_ERROR', releaseCause]);
+  });
+
   it('同一キー・同一本文で query string が異なる場合は 400 INVALID_ARGUMENT を返し再実行しない', async () => {
     const { app, getCount } = newIdempotentApp();
     const headers = {
@@ -1741,7 +2020,7 @@ describe('requireIdempotency', () => {
   it('POST /__qa/reset は同時実行時に FIFO で直列化される', async () => {
     const events: string[] = [];
     const resolvers: Array<() => void> = [];
-    const app = createKeelApp<Role>();
+    const app = newTestApp();
     mountKeelQaResetRoute(app, {
       keelEnv: QA_ENV,
       manifestSchema: ManifestSchema,
