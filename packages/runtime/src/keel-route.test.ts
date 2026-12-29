@@ -20,6 +20,9 @@ import {
 import type { CreateKeelAppOptions, InternalErrorReport, KeelApp, KeelRoute } from './http.ts';
 import { KEEL_ROUTE } from './keel-route.type.ts';
 import { ApiErrorResponseSchema } from './http-error.type.ts';
+import type { KeelRouteResponseBody } from './keel-route.type.ts';
+import { parseMoney } from './money.ts';
+import { type Money, MoneySchema } from './money.type.ts';
 import { newIntegerQueryParamSchema } from './pagination.ts';
 import { newRecordIdSchema } from './record-id.ts';
 import type { RecordId } from './record-id.type.ts';
@@ -451,6 +454,62 @@ describe('応答', () => {
   );
 });
 
+describe('金額（MoneySchema）を含む応答', () => {
+  const invoiceResponse = {
+    status: 200,
+    description: 'invoice',
+    schema: z.object({ total: MoneySchema, discount: MoneySchema.nullable() }).strict(),
+  } as const;
+
+  const { app } = newApp([
+    keelPublicRoute({
+      method: 'get',
+      path: '/api/invoice',
+      request: {},
+      response: invoiceResponse,
+      handler: () => parseMoney(1100).asyncAndThen((total) => okAsync({ total, discount: null })),
+    }),
+  ]);
+
+  it('handler が返す本文の型は Money のままになる', () => {
+    expectTypeOf<KeelRouteResponseBody<typeof invoiceResponse>>().toEqualTypeOf<{
+      total: Money;
+      discount: Money | null;
+    }>();
+  });
+
+  it('JSON では数値として返す', async () => {
+    const response = await app.request('/api/invoice');
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('{"total":1100,"discount":null}');
+  });
+
+  it('OpenAPI 文書には、安全な整数の範囲の integer として載る', () => {
+    const integer = {
+      type: 'integer',
+      minimum: Number.MIN_SAFE_INTEGER,
+      maximum: Number.MAX_SAFE_INTEGER,
+    };
+
+    const { paths } = app.getOpenAPIDocument(DOC_CONFIG);
+
+    expect(paths['/api/invoice']?.get?.responses['200']).toEqual({
+      description: 'invoice',
+      content: {
+        'application/json': {
+          schema: {
+            type: 'object',
+            properties: { total: integer, discount: { ...integer, nullable: true } },
+            required: ['total', 'discount'],
+            additionalProperties: false,
+          },
+        },
+      },
+    });
+  });
+});
+
 describe('handler の失敗', () => {
   const requestFailing = async (handler: () => ResultAsync<{ ok: boolean }, never>) => {
     const { app, reports } = newApp([
@@ -695,13 +754,14 @@ const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
 import { createKeelApp, keelPublicRoute, keelRoute, type KeelRoute } from '@keel/runtime/http';
-import type { KeelDatabase, RwTxContext } from '@keel/runtime';
+import { MoneySchema, parseMoney, type KeelDatabase, type RwTxContext } from '@keel/runtime';
 import { z } from '@hono/zod-openapi';
 import { okAsync } from 'neverthrow';
 type Role = 'admin' | 'viewer';
 const path = '/api/x';
 const response = { status: 200, description: 'ok', schema: z.object({ ok: z.boolean() }).strict() } as const;
 const handler = () => okAsync({ ok: true });
+const invoice = { status: 200, description: 'invoice', schema: z.object({ total: MoneySchema }).strict() } as const;
 const reportInternalError = () => undefined;
 declare const db: KeelDatabase;
 declare const readOnlyDb: Pick<KeelDatabase, 'readOnlyTransaction'>;
@@ -724,6 +784,11 @@ const VALID: Readonly<Record<string, string>> = {
     keelPublicRoute({
       method: 'get', path, request: {}, response: { status: 204, description: 'none' },
       handler: () => okAsync(undefined),
+    });`,
+  金額を含む応答: `
+    keelPublicRoute({
+      method: 'get', path, request: {}, response: invoice,
+      handler: () => parseMoney(1000).asyncAndThen((total) => okAsync({ total })),
     });`,
 };
 
@@ -751,6 +816,18 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     `keelPublicRoute({ method: 'get', path, request: {}, response, handler: () => okAsync({ ok: 'yes' }) });`,
     2322,
     "'string' is not assignable to type 'boolean'",
+  ],
+  [
+    '金額の項目に生の数値を返す',
+    `keelPublicRoute({ method: 'get', path, request: {}, response: invoice, handler: () => okAsync({ total: 1000 }) });`,
+    2322,
+    "'number' is not assignable to type",
+  ],
+  [
+    '金額の項目に中身のないオブジェクトを返す',
+    `keelPublicRoute({ method: 'get', path, request: {}, response: invoice, handler: () => okAsync({ total: {} }) });`,
+    2322,
+    "Types of property 'total' are incompatible",
   ],
   [
     'request に未知のキーを書く',

@@ -16,6 +16,7 @@ import {
   MAX_LINE_QUANTITY,
   MAX_UNIT_PRICE,
   type Money,
+  MoneySchema,
   type UnitPrice,
   UnitPriceSchema,
 } from './money.type.ts';
@@ -46,6 +47,34 @@ describe('parseMoney', () => {
 
   it('-0 は 0 に正規化される', () => {
     expect(parseMoney(-0).map((value) => Object.is(value, 0))).toEqual(ok(true));
+  });
+});
+
+describe('Money の表現', () => {
+  it('JSON では数値のまま書き出される', () => {
+    expect(JSON.stringify({ total: yen(1100), discount: yen(-100) })).toBe(
+      '{"total":1100,"discount":-100}',
+    );
+  });
+
+  it.each([Number.MIN_SAFE_INTEGER, -1, 0, 1, Number.MAX_SAFE_INTEGER])(
+    'MoneySchema は %d を同じ数値のまま受け付ける',
+    (value) => {
+      expect(validateZodSchema(MoneySchema, value)).toEqual(ok(value));
+    },
+  );
+
+  it.each([
+    Number.MIN_SAFE_INTEGER - 1,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '100',
+    100n,
+    null,
+  ])('MoneySchema は %s を受け付けない', (value) => {
+    expect(validateZodSchema(MoneySchema, value)).toEqual(
+      err(newInvalidArgumentError('金額は整数で指定してください')),
+    );
   });
 });
 
@@ -80,6 +109,22 @@ describe('multiplyMoney', () => {
     expect(multiplyMoney(yen(100), -0.5)).toEqual(ok(-50));
   });
 
+  it.each([
+    [-333, 1.5, -499],
+    [333, 0, 0],
+    [0, -1, 0],
+    [20_000_000, 1e-7, 2],
+    [Number.MAX_SAFE_INTEGER, 1, Number.MAX_SAFE_INTEGER],
+  ])('%d 円 × %d は %d 円', (money, quantity, expected) => {
+    expect(multiplyMoney(yen(money), quantity)).toEqual(ok(expected));
+  });
+
+  it.each([2, 1e21])('%d 倍して安全な整数の範囲を超えるとエラーになる', (quantity) => {
+    expect(multiplyMoney(yen(Number.MAX_SAFE_INTEGER), quantity)).toEqual(
+      err(newInvalidArgumentError('金額は整数で指定してください')),
+    );
+  });
+
   it('数量が数値として不正ならエラーになる', () => {
     expect(multiplyMoney(yen(100), Number.NaN)).toEqual(
       err(newInvalidArgumentError('数量が不正です')),
@@ -103,6 +148,15 @@ describe('calcTax', () => {
   it('大きな金額でも浮動小数点誤差なく切り捨てる', () => {
     expect(calcTax(yen(9007199254740009))).toEqual(ok(900719925474000));
     expect(calcTax(yen(8000000000000009))).toEqual(ok(800000000000000));
+  });
+
+  it.each([
+    [0, 10, 0],
+    [9, 10, 0],
+    [10, 10, 1],
+    [1000, 0, 0],
+  ])('%d 円に対する %d%% の税額は %d 円', (subtotal, rate, expected) => {
+    expect(calcTax(yen(subtotal), rate)).toEqual(ok(expected));
   });
 
   it('課税対象額が負ならエラーになる', () => {
@@ -155,6 +209,10 @@ describe('sumMoney', () => {
 describe('formatYen', () => {
   it('日本円の通貨表記にする', () => {
     expect(formatYen(yen(1234))).toBe('￥1,234');
+  });
+
+  it('負の金額は符号を付けて表記する', () => {
+    expect(formatYen(yen(-1234))).toBe('-￥1,234');
   });
 
   it('-0 から作った金額は符号なしの 0 円と表記する', () => {
