@@ -1,4 +1,5 @@
 import { ESLint, type Linter } from 'eslint';
+import { builtinRules } from 'eslint/use-at-your-own-risk';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { newKeelEslintConfig } from '../presets/eslint.config.mjs';
@@ -60,6 +61,105 @@ const ImportOptionsSchema = z.object({
   paths: z.array(z.unknown()).default([]),
   patterns: z.array(z.unknown()).default([]),
 });
+
+const DeprecatedReplacementSchema = z.object({
+  rule: z.object({ name: z.string() }).optional(),
+});
+
+const DeprecatedInfoSchema = z.union([
+  z.boolean(),
+  z.object({
+    replacedBy: z.array(DeprecatedReplacementSchema).optional(),
+  }),
+]);
+
+const RuleDefinitionSchema = z.object({
+  meta: z
+    .object({
+      deprecated: DeprecatedInfoSchema.optional(),
+    })
+    .optional(),
+});
+
+const isEnabledSeverity = (severity: unknown): boolean =>
+  severity !== undefined && severity !== 0 && severity !== 'off';
+
+const isEnabledRuleEntry = (entry: unknown): boolean =>
+  Array.isArray(entry) ? isEnabledSeverity(entry[0]) : isEnabledSeverity(entry);
+
+const collectPluginRules = (config: readonly Linter.Config[]): ReadonlyMap<string, unknown> =>
+  new Map(
+    config.flatMap((entry) =>
+      Object.entries(entry.plugins ?? {}).flatMap(([pluginName, plugin]) =>
+        Object.entries(plugin.rules ?? {}).map(
+          ([ruleName, definition]): readonly [string, unknown] => [
+            `${pluginName}/${ruleName}`,
+            definition,
+          ],
+        ),
+      ),
+    ),
+  );
+
+const resolveRuleDefinition = (
+  ruleId: string,
+  pluginRules: ReadonlyMap<string, unknown>,
+): unknown => (ruleId.includes('/') ? pluginRules.get(ruleId) : builtinRules.get(ruleId));
+
+const formatDeprecatedFinding = (
+  ruleId: string,
+  deprecated: z.infer<typeof DeprecatedInfoSchema>,
+): string => {
+  const replacements =
+    typeof deprecated === 'object'
+      ? (deprecated.replacedBy ?? []).flatMap((item) =>
+          item.rule?.name !== undefined ? [item.rule.name] : [],
+        )
+      : [];
+  return replacements.length > 0
+    ? `${ruleId} は非推奨です。meta.deprecated.replacedBy が示す後継ルール（${replacements.join(', ')}）を使ってください。`
+    : `${ruleId} は非推奨です。`;
+};
+
+const findDeprecatedOrUnresolvedRules = async (
+  config: readonly Linter.Config[],
+): Promise<readonly string[]> => {
+  const pluginRules = collectPluginRules(config);
+  const enabledFromConfigArray = config.flatMap((entry) =>
+    Object.entries(entry.rules ?? {})
+      .filter(([, ruleEntry]) => isEnabledRuleEntry(ruleEntry))
+      .map(([ruleId]) => ruleId),
+  );
+  const enabledFromComputedPaths = (
+    await Promise.all(
+      REPRESENTATIVE_PATHS.map(async (path) => {
+        const rules = await computeRules(config, path);
+        return Object.entries(rules)
+          .filter(([, ruleEntry]) => isEnabledRuleEntry(ruleEntry))
+          .map(([ruleId]) => ruleId);
+      }),
+    )
+  ).flat();
+
+  const enabledRuleIds = [
+    ...new Set([...enabledFromConfigArray, ...enabledFromComputedPaths]),
+  ].sort();
+
+  return enabledRuleIds.flatMap((ruleId) => {
+    const definition = resolveRuleDefinition(ruleId, pluginRules);
+    if (definition === undefined) {
+      return [`${ruleId} のルール定義を解決できません`];
+    }
+    const parsed = RuleDefinitionSchema.safeParse(definition);
+    if (!parsed.success) {
+      return [`${ruleId} のルール定義の形式が不正です`];
+    }
+    const deprecated = parsed.data.meta?.deprecated;
+    return deprecated !== undefined && deprecated !== false
+      ? [formatDeprecatedFinding(ruleId, deprecated)]
+      : [];
+  });
+};
 
 const LIST_RULES: ReadonlySet<string> = new Set([
   'no-restricted-syntax',
@@ -139,5 +239,67 @@ describe('アプリ向け ESLint プリセットの計算済み設定', () => {
         ),
       })),
     ).toMatchSnapshot();
+  });
+
+  it('共有プリセットの全設定要素と代表パスで非推奨ルールが 1 件も有効化されていない', async () => {
+    expect(await findDeprecatedOrUnresolvedRules(newKeelEslintConfig())).toEqual([]);
+  });
+
+  it('陽性対照: @typescript-eslint/no-restricted-imports を有効化すると非推奨ルールと後継名で検出する', async () => {
+    const configWithDeprecated: readonly Linter.Config[] = [
+      ...newKeelEslintConfig(),
+      {
+        rules: {
+          '@typescript-eslint/no-restricted-imports': ['error', { paths: ['lodash'] }],
+        },
+      },
+    ];
+    const findings = await findDeprecatedOrUnresolvedRules(configWithDeprecated);
+    expect(findings).toEqual([
+      '@typescript-eslint/no-restricted-imports は非推奨です。meta.deprecated.replacedBy が示す後継ルール（no-restricted-imports）を使ってください。',
+    ]);
+  });
+
+  it('陽性対照: 代表パスに当たらない files 限定で非推奨ルールを有効化しても flat config 走査で検出する', async () => {
+    const configWithUnmatchedFiles: readonly Linter.Config[] = [
+      ...newKeelEslintConfig(),
+      {
+        files: ['**/*.unmatched.ts'],
+        rules: {
+          '@typescript-eslint/no-restricted-imports': 'error',
+        },
+      },
+    ];
+    const findings = await findDeprecatedOrUnresolvedRules(configWithUnmatchedFiles);
+    expect(findings).toEqual([
+      '@typescript-eslint/no-restricted-imports は非推奨です。meta.deprecated.replacedBy が示す後継ルール（no-restricted-imports）を使ってください。',
+    ]);
+  });
+
+  it('陽性対照: 定義が解決できないルール ID を有効化した場合も fail-closed で検出する', async () => {
+    const configWithUnknownRule: readonly Linter.Config[] = [
+      ...newKeelEslintConfig(),
+      {
+        files: ['**/*.unmatched.ts'],
+        rules: {
+          '@keel/nonexistent-rule-for-test': 'error',
+        },
+      },
+    ];
+    const findings = await findDeprecatedOrUnresolvedRules(configWithUnknownRule);
+    expect(findings).toEqual(['@keel/nonexistent-rule-for-test のルール定義を解決できません']);
+  });
+
+  it('off / 0 で無効化した非推奨ルールは誤検知しない', async () => {
+    const configWithDisabledDeprecated: readonly Linter.Config[] = [
+      ...newKeelEslintConfig(),
+      {
+        files: ['**/*.unmatched.ts'],
+        rules: {
+          '@typescript-eslint/no-restricted-imports': 'off',
+        },
+      },
+    ];
+    expect(await findDeprecatedOrUnresolvedRules(configWithDisabledDeprecated)).toEqual([]);
   });
 });
