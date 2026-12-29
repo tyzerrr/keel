@@ -472,6 +472,8 @@ const runQaFixture = async <
     apiRequest: (method, path, requestOptions) =>
       executeApiRequest(method, path, requestOptions, currentSession),
 
+    newIdempotencyKey: newGeneratedIdempotencyKey,
+
     expectResponse: (rule) => {
       collector.expectResponse(rule);
     },

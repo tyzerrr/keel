@@ -245,6 +245,7 @@ export type QaHelper<
     path: QaApiPath,
     options?: QaApiRequestOptions,
   ) => ResultAsync<TResponse, QaApiRequestError>;
+  readonly newIdempotencyKey: () => IdempotencyKey;
   readonly expectResponse: (rule: ExpectedResponseRuleInput | ExpectedResponseRule) => void;
   readonly newSession: (
     session: QaSession,
