@@ -70,6 +70,7 @@ describe('@keel/runtime public API', () => {
         'SeedScenarioNameSchema',
         'UnitPriceSchema',
         'defineSeedScenarios',
+        'optionalTenantRef',
         'parseAllowedKeelEnv',
         'parseCanaryToken',
         'parseKeelEnv',
