@@ -114,7 +114,7 @@ const SHARED_FILE_TARGET_PATTERN =
 const ALLOWED_LAYOUT_PATTERNS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [
     'api-directory-structure',
-    new Set(['/^__qa\\/.+/', '/^(app|index|main|qa-main|openapi-check)\\.(test|spec)\\.ts$/']),
+    new Set(['/^__qa\\/.+/', '/^(app|index|main|qa-main|openapi-print)\\.(test|spec)\\.ts$/']),
   ],
 ]);
 

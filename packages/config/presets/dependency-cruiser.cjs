@@ -1,4 +1,4 @@
-const API_ENTRYPOINT_PATTERN = '^apps/api/src/(app|index|main|qa-main|openapi-check)(\\.type)?\\.ts$';
+const API_ENTRYPOINT_PATTERN = '^apps/api/src/(app|index|main|qa-main|openapi-print)(\\.type)?\\.ts$';
 
 module.exports = {
   forbidden: [
@@ -110,8 +110,8 @@ module.exports = {
       name: 'api-main-no-qa-imports',
       severity: 'error',
       comment:
-        'Non-QA API entrypoints (main, app, index, openapi-check) must not reach apps/api/src/__qa/, qa-auth modules, or the fake database in @keel/runtime/testing',
-      from: { path: '^apps/api/src/(app|index|main|openapi-check)(\\.type)?\\.ts$' },
+        'Non-QA API entrypoints (main, app, index, openapi-print) must not reach apps/api/src/__qa/, qa-auth modules, or the fake database in @keel/runtime/testing',
+      from: { path: '^apps/api/src/(app|index|main|openapi-print)(\\.type)?\\.ts$' },
       to: {
         path: '^apps/api/src/__qa/|(^|/)qa-auth([^/]*$|/)|(^|/)(@keel/runtime/testing$|(@keel|packages)/runtime/(dist|src)/testing\\.)',
         reachable: true,
