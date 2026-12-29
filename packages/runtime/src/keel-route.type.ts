@@ -124,6 +124,73 @@ type PathParamsMatch<TPath extends string, TRequest> =
           };
         };
 
+type InnerQuerySchema<TSchema> =
+  TSchema extends z.ZodOptional<infer TInner>
+    ? TInner
+    : TSchema extends z.ZodNullable<infer TInner>
+      ? TInner
+      : TSchema extends z.ZodDefault<infer TInner>
+        ? TInner
+        : TSchema extends z.ZodCatch<infer TInner>
+          ? TInner
+          : TSchema extends z.ZodReadonly<infer TInner>
+            ? TInner
+            : TSchema extends z.ZodBranded<infer TInner, infer _TBrand>
+              ? TInner
+              : TSchema extends z.ZodEffects<infer TInner, infer _TOutput, infer _TInput>
+                ? TInner
+                : TSchema extends z.ZodPipeline<infer TInput, infer _TOutput>
+                  ? TInput
+                  : TSchema extends z.ZodUnion<infer TOptions>
+                    ? TOptions[number]
+                    : never;
+
+type IsAny<T> = 0 extends 1 & T ? true : false;
+
+type HasUnknownDefinition<TSchema> =
+  IsAny<TSchema> extends true
+    ? true
+    : TSchema extends { readonly _def: infer TDef }
+      ? IsAny<TDef>
+      : true;
+
+type HidesArray<TSchema> = TSchema extends unknown
+  ? HasUnknownDefinition<TSchema> extends true
+    ? never
+    : TSchema extends z.ZodLazy<z.ZodTypeAny> | z.ZodIntersection<z.ZodTypeAny, z.ZodTypeAny>
+      ? true
+      : [InnerQuerySchema<TSchema>] extends [never]
+        ? never
+        : HidesArray<InnerQuerySchema<TSchema>>
+  : never;
+
+type QueryShape<TRequest> = TRequest extends { readonly query?: infer TQuery }
+  ? TQuery extends z.ZodReadonly<infer TObject extends z.AnyZodObject>
+    ? TObject['shape']
+    : TQuery extends z.AnyZodObject
+      ? TQuery['shape']
+      : never
+  : never;
+
+type HiddenArrayKey<TShape> =
+  IsAny<TShape> extends true
+    ? never
+    : TShape extends unknown
+      ? {
+          [K in keyof TShape]: [HidesArray<TShape[K]>] extends [never] ? never : K;
+        }[keyof TShape]
+      : never;
+
+type QueryArraysVisible<TRequest> = [HiddenArrayKey<QueryShape<TRequest>>] extends [never]
+  ? unknown
+  : {
+      readonly query: {
+        readonly 'z.lazy と z.intersection は query に使えません': HiddenArrayKey<
+          QueryShape<TRequest>
+        >;
+      };
+    };
+
 type RouteConfigBase<
   TRequest extends KeelRouteRequest,
   TResponse extends KeelRouteResponse,
@@ -131,7 +198,10 @@ type RouteConfigBase<
 > = { readonly path: ValidRoutePath<TPath> } & {
   readonly method: 'get';
   readonly path: TPath;
-  readonly request: TRequest & OnlyRequestKeys<TRequest> & PathParamsMatch<TPath, TRequest>;
+  readonly request: TRequest &
+    OnlyRequestKeys<TRequest> &
+    PathParamsMatch<TPath, TRequest> &
+    QueryArraysVisible<TRequest>;
   readonly response: TResponse;
 };
 

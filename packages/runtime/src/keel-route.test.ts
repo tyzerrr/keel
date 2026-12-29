@@ -835,8 +835,8 @@ const snippetDirectory = `${packageRoot}/route-misuse-snippets/`;
 const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
-import { createKeelApp, keelPublicRoute, keelRoute, type KeelRoute } from '@keel/runtime/http';
-import { MoneySchema, parseMoney, type KeelDatabase, type RwTxContext } from '@keel/runtime';
+import { createKeelApp, keelPublicRoute, keelRoute, type KeelRoute, type KeelRouteInputSchema } from '@keel/runtime/http';
+import { MoneySchema, newIntegerQueryParamSchema, parseMoney, type KeelDatabase, type RwTxContext } from '@keel/runtime';
 import { z } from '@hono/zod-openapi';
 import { okAsync } from 'neverthrow';
 type Role = 'admin' | 'viewer';
@@ -876,6 +876,24 @@ const VALID: Readonly<Record<string, string>> = {
     const request = { params } as const;
     keelPublicRoute({ method: 'get', path: '/api/{clientId}/notes/{noteId}', request, response, handler });
     keelRoute({ method: 'get', path: '/api/{noteId}/{clientId}', access: ['admin'], request, response, handler });`,
+  配列とオブジェクトのquery: `
+    const query = z.object({
+      tag: z.array(z.string()).min(1).optional().default([]),
+      status: z.union([z.literal('all'), z.array(z.enum(['open', 'closed']))]).optional(),
+      page: newIntegerQueryParamSchema({ min: 1, defaultValue: 1 }),
+      filter: z.object({ name: z.lazy(() => z.string()) }).optional(),
+      any: z.unknown(),
+    }).strict().readonly();
+    keelPublicRoute({ method: 'get', path, request: { query }, response, handler });`,
+  項目の型が決まっていないquery: `
+    declare const inputSchema: KeelRouteInputSchema;
+    declare const anyObject: z.AnyZodObject;
+    keelPublicRoute({ method: 'get', path, request: { query: inputSchema }, response, handler });
+    keelPublicRoute({ method: 'get', path, request: { query: anyObject }, response, handler });`,
+  型の広いスキーマを選択肢に含むunionのquery: `
+    declare const wideAny: z.ZodTypeAny;
+    const query = z.object({ tag: z.union([wideAny, z.string()]) }).strict();
+    keelPublicRoute({ method: 'get', path, request: { query }, response, handler });`,
   型で表せないpath: `
     const prefix: string = 'api';
     keelPublicRoute({ method: 'get', path: \`/\${prefix}/{id}\`, request: {}, response, handler });`,
@@ -1029,6 +1047,61 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     2322,
     '\'ZodReadonly<ZodArray<ZodString, "many">>\'',
   ],
+  ...(
+    [
+      ['z.lazy', 'z.lazy(() => tags)'],
+      ['z.intersection', 'z.intersection(tags, tags)'],
+      ['optional と readonly の内側の z.lazy', 'z.lazy(() => tags).optional().readonly()'],
+      ['nullable と default の内側の z.lazy', "z.lazy(() => tags).nullable().default(['a'])"],
+      ['catch と brand の内側の z.lazy', "z.lazy(() => tags).catch(['a']).brand<'Tags'>()"],
+      ['refine の内側の z.intersection', 'tags.and(tags).refine(() => true)'],
+      ['型を変える transform の内側の z.lazy', 'z.lazy(() => tags).transform((xs) => xs.length)'],
+      [
+        '型を変える transform の内側の z.intersection',
+        "tags.and(tags).transform((xs) => xs.join(','))",
+      ],
+      ['preprocess の内側の z.lazy', 'z.preprocess((value) => value, z.lazy(() => tags))'],
+      ['pipe の入力側の z.lazy', 'z.lazy(() => tags).pipe(tags)'],
+      ['union の選択肢の z.lazy', "z.union([z.literal('all'), z.lazy(() => tags)])"],
+    ] as const
+  ).map(
+    ([name, schema]) =>
+      [
+        `配列かどうかを判定できないスキーマを query に書く（${name}）`,
+        `const tags = z.array(z.string());
+         keelPublicRoute({ method: 'get', path, request: { query: z.object({ q: z.string(), tag: ${schema} }).strict().readonly() }, response, handler });`,
+        2322,
+        'z.lazy と z.intersection は query に使えません',
+      ] as const,
+  ),
+  ...(
+    [
+      [
+        'query のユニオン',
+        'declare const request: { readonly query: typeof plain | typeof hidden };',
+      ],
+      [
+        'readonly 付きの query のユニオン',
+        'declare const request: { readonly query: z.ZodReadonly<typeof plain | typeof hidden> };',
+      ],
+      [
+        'request のユニオン',
+        'declare const request: { readonly query: typeof plain } | { readonly query: typeof hidden };',
+      ],
+      ['省略可能な query', 'declare const request: { readonly query?: typeof hidden };'],
+    ] as const
+  ).map(
+    ([name, declaration]) =>
+      [
+        `配列かどうかを判定できない項目を持つスキーマを渡す（${name}）`,
+        `const plain = z.object({ q: z.string() }).strict();
+         const hidden = z.object({ tag: z.lazy(() => z.array(z.string())) }).strict();
+         ${declaration}
+         keelPublicRoute({ method: 'get', path, request, response, handler });`,
+        2322,
+        "'query' are incompatible",
+      ] as const,
+  ),
   [
     '宣言していない入力を読む',
     `keelPublicRoute({ method: 'get', path, request: {}, response, handler: ({ input }) => okAsync({ ok: input.query !== undefined }) });`,
