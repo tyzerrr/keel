@@ -75,6 +75,12 @@ export const exemptions = [
     reason:
       'シード結果の未知のキーを受け入れている。QA Agent の開発が落ち着いたら .strict() へ直す。',
   },
+  {
+    files: ['packages/runtime/src/pagination.type.ts'],
+    exempt: { group: 'no-zod-preprocess' },
+    reason:
+      'PaginationQuerySchema が数値・文字列両対応に z.preprocess を使っている。runtime の改修レーンで z.union と .pipe() へ置き換えて外す。',
+  },
 ];
 
 export const newRepositoryEslintConfig = (rows) =>

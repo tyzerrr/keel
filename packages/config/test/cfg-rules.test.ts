@@ -131,3 +131,110 @@ describe('項目 1: z.coerce の全ファイル禁止', () => {
     expect(await lintApp(guidedCode, filePath)).toEqual([]);
   });
 });
+
+describe('項目 2: z.preprocess の全ファイル禁止', () => {
+  const PREPROCESS_FRAGMENT = 'z.preprocess は任意の前処理で型検証を迂回できるため禁止です';
+
+  it.each([
+    ['ドット記法', 'export const S = z.preprocess((v) => Number(v), z.number());\n'],
+    ['ブラケット記法', "export const S = z['preprocess']((v) => Number(v), z.number());\n"],
+    [
+      '別名 import',
+      "import { z as zod } from 'zod';\nexport const S = zod.preprocess((v) => v, z.string());\n",
+    ],
+    [
+      '名前空間 import',
+      "import * as zod from 'zod';\nexport const S = zod.z.preprocess((v) => v, z.string());\n",
+    ],
+    ['分割代入', 'const { preprocess } = z;\nexport const S = preprocess((v) => v, z.string());\n'],
+    [
+      '関数引数の分割代入',
+      'export const make = ({ preprocess }: typeof z) => preprocess((v) => v, z.string());\n',
+    ],
+    [
+      'zod からの直接 import',
+      "import { preprocess } from 'zod';\nexport const S = preprocess((v) => v, z.string());\n",
+    ],
+    [
+      'zod からの別名 import',
+      "import { preprocess as p } from 'zod';\nexport const S = p((v) => v, z.string());\n",
+    ],
+    [
+      'z.ZodEffects.createWithPreprocess',
+      'export const S = z.ZodEffects.createWithPreprocess((v) => Number(v), z.number());\n',
+    ],
+    [
+      'ZodEffects.createWithPreprocess',
+      "import { ZodEffects } from 'zod';\nexport const S = ZodEffects.createWithPreprocess((v) => Number(v), z.number());\n",
+    ],
+    ['zod からの再 export', "export { preprocess } from 'zod';\n"],
+    ['zod からの別名再 export', "export { preprocess as normalize } from 'zod';\n"],
+    [
+      'テンプレートリテラルブラケット記法',
+      'export const S = z[`preprocess`]((v) => Number(v), z.number());\n',
+    ],
+  ])('アプリ側の全ファイルで %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/domain/client/client.type.ts',
+      'apps/api/src/app.test.ts',
+      'apps/web/src/features/clients/api.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        PREPROCESS_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('keel 自身のソース・テストファイルでも z.preprocess を禁止する', async () => {
+    const code = 'export const S = z.preprocess((v) => v, z.string());\n';
+    for (const filePath of [
+      'packages/runtime/src/sample.ts',
+      'packages/runtime/src/sample.test.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintKeel(code, filePath),
+        'no-restricted-syntax',
+        PREPROCESS_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    ['default と pipe', "export const Q = z.string().default('').pipe(z.string().trim());\n"],
+    [
+      'preprocess という名前の変数・プロパティ',
+      'export const preprocess = 1;\nexport const obj = { preprocess };\n',
+    ],
+    [
+      'z.ZodEffects 型参照',
+      "import { z } from 'zod';\nexport const S: z.ZodEffects<z.ZodString> = z.string().refine((v) => v !== 'x');\n",
+    ],
+  ])('正当な書き方 (%s) は許可する', async (_label, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/domain/client/client.type.ts'),
+        'no-restricted-syntax',
+        PREPROCESS_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+
+  it('apps/web の型ファイルでは web で使える z.string().regex(...) 代替案を案内し、そのコードはエラー 0 件になる', async () => {
+    const filePath = 'apps/web/src/features/clients/client-form.type.ts';
+    const hits = matchingMessages(
+      await lintApp('export const S = z.preprocess(Number, z.number());\n', filePath),
+      'no-restricted-syntax',
+      PREPROCESS_FRAGMENT,
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.message).toContain('z.string().regex(');
+
+    const guidedCode =
+      "import { z } from 'zod';\nexport const CountSchema = z.string().regex(/^-?\\d+$/).transform(Number).pipe(z.number().int().safe());\n";
+    expect(await lintApp(guidedCode, filePath)).toEqual([]);
+  });
+});
