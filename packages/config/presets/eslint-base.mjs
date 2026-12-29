@@ -202,6 +202,24 @@ export const crossCuttingGroups = [
     ],
   },
   {
+    name: 'no-partial',
+    scope: 'non-test',
+    syntax: [
+      {
+        selector:
+          ":matches(TSTypeReference, TSInterfaceHeritage):matches([typeName.name='Partial'], [typeName.right.name='Partial'], [expression.name='Partial'], [expression.property.name='Partial'])",
+        message:
+          'Partial<T> は空オブジェクトや不正な部分状態を許してしまうため禁止です。更新に必要なフィールドを明示的に列挙するか、判別可能なユニオン型を使ってください。',
+      },
+      {
+        selector:
+          "CallExpression:matches([callee.property.name=/^(partial|deepPartial)$/], [callee.property.value=/^(partial|deepPartial)$/], [callee.computed=true][callee.property.type='TemplateLiteral'][callee.property.expressions.length=0][callee.property.quasis.0.value.cooked=/^(partial|deepPartial)$/])",
+        message:
+          'Zod の .partial() は全フィールドを省略可能にして空オブジェクトを許すため禁止です。許可するフィールドを明示的に定義したスキーマを使ってください。',
+      },
+    ],
+  },
+  {
     name: 'prefer-const',
     scope: 'all',
     rules: { 'prefer-const': 'error' },

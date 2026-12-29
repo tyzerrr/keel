@@ -512,3 +512,139 @@ describe('項目 4: テスト以外での動的 import() 禁止', () => {
     }
   });
 });
+
+describe('項目 6: テスト以外での Partial<> と Zod .partial() の禁止', () => {
+  const PARTIAL_TYPE_FRAGMENT =
+    'Partial<T> は空オブジェクトや不正な部分状態を許してしまうため禁止です';
+  const ZOD_PARTIAL_FRAGMENT =
+    'Zod の .partial() は全フィールドを省略可能にして空オブジェクトを許すため禁止です';
+
+  it.each([
+    ['Partial<T>', 'export type Patch = Partial<{ readonly a: string }>;\n'],
+    [
+      'ネストした Partial<T>',
+      'export type Input = { readonly patch: Partial<Record<string, number>> };\n',
+    ],
+    [
+      '名前空間経由の Partial<T>',
+      'export type Patch = globalThis.Partial<{ readonly a: string }>;\n',
+    ],
+    [
+      'interface extends Partial<T>',
+      'export interface ClientPatch extends Partial<ClientFields> { readonly version: Version }\n',
+    ],
+    [
+      'interface extends globalThis.Partial<T>',
+      'export interface ClientPatch extends globalThis.Partial<ClientFields> { readonly version: Version }\n',
+    ],
+  ])('本番ファイルで %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/domain/client/client.type.ts',
+      'apps/web/src/features/clients/clients.type.ts',
+    ]) {
+      expect(
+        matchingMessages(
+          await lintApp(code, filePath),
+          'no-restricted-syntax',
+          PARTIAL_TYPE_FRAGMENT,
+        ),
+      ).toHaveLength(1);
+    }
+    expect(
+      matchingMessages(
+        await lintKeel(code, 'packages/runtime/src/sample.type.ts'),
+        'no-restricted-syntax',
+        PARTIAL_TYPE_FRAGMENT,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ['ドット記法の .partial()', 'export const PatchSchema = BaseSchema.partial();\n'],
+    ['ブラケット記法の ["partial"]()', "export const PatchSchema = BaseSchema['partial']();\n"],
+    [
+      'z.object(...).partial()',
+      'export const PatchSchema = z.object({ a: z.string() }).partial();\n',
+    ],
+    ['ドット記法の .deepPartial()', 'export const PatchSchema = BaseSchema.deepPartial();\n'],
+    [
+      'ブラケット記法の ["deepPartial"]()',
+      "export const PatchSchema = BaseSchema['deepPartial']();\n",
+    ],
+    [
+      'テンプレートリテラルの [`partial`]()',
+      'export const PatchSchema = BaseSchema[`partial`]();\n',
+    ],
+    [
+      'テンプレートリテラルの [`deepPartial`]()',
+      'export const PatchSchema = BaseSchema[`deepPartial`]();\n',
+    ],
+  ])('本番ファイルで %s を禁止する', async (_label, code) => {
+    for (const filePath of ['apps/api/src/domain/client/client.type.ts', 'apps/api/src/app.ts']) {
+      expect(
+        matchingMessages(
+          await lintApp(code, filePath),
+          'no-restricted-syntax',
+          ZOD_PARTIAL_FRAGMENT,
+        ),
+      ).toHaveLength(1);
+    }
+    expect(
+      matchingMessages(
+        await lintKeel(code, 'packages/runtime/src/sample.type.ts'),
+        'no-restricted-syntax',
+        ZOD_PARTIAL_FRAGMENT,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('テストファイルでは Partial<T> と .partial() を許可する', async () => {
+    const code =
+      'export type Patch = Partial<{ readonly a: string }>;\nexport const S = BaseSchema.partial();\n';
+    for (const filePath of ['apps/api/src/app.test.ts', 'apps/web/src/app.spec.tsx']) {
+      expect(
+        matchingMessages(
+          await lintApp(code, filePath),
+          'no-restricted-syntax',
+          PARTIAL_TYPE_FRAGMENT,
+        ),
+      ).toEqual([]);
+      expect(
+        matchingMessages(
+          await lintApp(code, filePath),
+          'no-restricted-syntax',
+          ZOD_PARTIAL_FRAGMENT,
+        ),
+      ).toEqual([]);
+    }
+    expect(
+      matchingMessages(
+        await lintKeel(code, 'packages/runtime/src/sample.test.ts'),
+        'no-restricted-syntax',
+        PARTIAL_TYPE_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+
+  it('明示的な Pick や必須プロパティ定義は許可する', async () => {
+    const code = [
+      "export type Patch = Pick<{ readonly a: string; readonly b: number }, 'a'>;",
+      "export interface ClientPatch extends Pick<ClientFields, 'a'> { readonly version: Version }",
+      'export const S = z.object({ a: z.string() }).strict();',
+    ].join('\n');
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/domain/client/client.type.ts'),
+        'no-restricted-syntax',
+        PARTIAL_TYPE_FRAGMENT,
+      ),
+    ).toEqual([]);
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/domain/client/client.type.ts'),
+        'no-restricted-syntax',
+        ZOD_PARTIAL_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+});
