@@ -13,7 +13,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
-import type { TenantId } from './auth-context.type.ts';
+import type { TenantId, UserId } from './auth-context.type.ts';
 import {
   keelIdempotencyColumns,
   keelIdempotencyTable,
@@ -22,7 +22,7 @@ import {
   optionalTenantSelfRef,
   tenantRef,
 } from './table.ts';
-import type { RecordId } from './record-id.type.ts';
+import type { AnyTableRecordId, RecordId } from './record-id.type.ts';
 import type {
   KeelIdempotencyTable,
   KeelIdempotencyTableColumns,
@@ -30,6 +30,7 @@ import type {
   KeelTableColumns,
   KeelTableDomainColumns,
   KeelTableExtraConfig,
+  KeelTenantRefBrand,
   RecordVersion,
 } from './table.type.ts';
 
@@ -343,6 +344,32 @@ describe('keelTable', () => {
     expectTypeOf(selfRef).not.toExtend<ColumnsParameter<typeof selfRef>>();
   });
 
+  it('tenantRef 系を通らない RecordId 型のカラム定義は引数の型を満たさない', () => {
+    const required = { clientId: uuid('client_id').notNull().$type<RecordId<'clients'>>() };
+    const optional = { clientId: uuid('client_id').$type<RecordId<'clients'>>() };
+    const textColumn = { clientId: text('client_id').notNull().$type<RecordId<'clients'>>() };
+    const nullable = { clientId: uuid('client_id').$type<RecordId<'clients'> | null>() };
+    const anyTableName = { x: uuid('x').$type<RecordId<string>>() };
+    const anyTable = { x: uuid('x').$type<AnyTableRecordId>() };
+
+    expectTypeOf(required).not.toExtend<ColumnsParameter<typeof required>>();
+    expectTypeOf(optional).not.toExtend<ColumnsParameter<typeof optional>>();
+    expectTypeOf(textColumn).not.toExtend<ColumnsParameter<typeof textColumn>>();
+    expectTypeOf(nullable).not.toExtend<ColumnsParameter<typeof nullable>>();
+    expectTypeOf(anyTableName).not.toExtend<ColumnsParameter<typeof anyTableName>>();
+    expectTypeOf(anyTable).not.toExtend<ColumnsParameter<typeof anyTable>>();
+  });
+
+  it('RecordId でない ID やブランド文字列のカラム定義は引数の型を満たす', () => {
+    const tenant = { sourceTenant: text('source_tenant').notNull().$type<TenantId>() };
+    const user = { createdBy: text('created_by').notNull().$type<UserId>() };
+    const external = { externalToken: uuid('external_token') };
+
+    expectTypeOf(tenant).toExtend<ColumnsParameter<typeof tenant>>();
+    expectTypeOf(user).toExtend<ColumnsParameter<typeof user>>();
+    expectTypeOf(external).toExtend<ColumnsParameter<typeof external>>();
+  });
+
   it('extra は読み取り専用の配列を返せる', () => {
     type ItemsExtraConfig = KeelTableExtraConfig<'items', Record<never, never>>;
 
@@ -417,7 +444,7 @@ describe('tenantRef', () => {
   it('返すカラムビルダーは、参照や型を変えられるメソッドを公開しない', () => {
     const builder = tenantRef(clientsTable, 'client_id');
 
-    expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_'>();
+    expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_' | keyof KeelTenantRefBrand>();
   });
 });
 
@@ -457,7 +484,7 @@ describe('optionalTenantRef', () => {
   it('返すカラムビルダーは、参照や型を変えられるメソッドを公開しない', () => {
     const builder = optionalTenantRef(clientsTable, 'client_id');
 
-    expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_'>();
+    expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_' | keyof KeelTenantRefBrand>();
   });
 });
 
@@ -494,7 +521,9 @@ describe('optionalTenantSelfRef', () => {
   it('返すカラムビルダーは、参照や型を変えられるメソッドを公開しない', () => {
     const builder = optionalTenantSelfRef('departments', 'parent_id');
 
-    expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_' | 'keelSelfRefTable'>();
+    expectTypeOf<keyof typeof builder>().toEqualTypeOf<
+      '_' | 'keelSelfRefTable' | keyof KeelTenantRefBrand
+    >();
   });
 });
 

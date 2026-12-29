@@ -19,6 +19,7 @@ import type {
   PgTimestampBuilderInitial,
   PgUUIDBuilderInitial,
 } from 'drizzle-orm/pg-core';
+import type { z } from 'zod';
 import type { TenantId } from './auth-context.type.ts';
 import type {
   IdempotencyKey,
@@ -122,22 +123,48 @@ export type KeelTableDefinition<
   dialect: 'pg';
 }>;
 
+declare const KEEL_TENANT_REF: unique symbol;
+
+export type KeelTenantRefBrand = {
+  readonly [KEEL_TENANT_REF]?: true;
+  readonly $type?: never;
+};
+
+type ColumnDataOf<TConfig> = TConfig extends { readonly $type: infer TData }
+  ? TData
+  : TConfig extends { readonly data: infer TData }
+    ? TData
+    : never;
+
+type RecordIdIn<TData> = Extract<TData, z.BRAND<'TableRecordId'>>;
+
+export type KeelTableRecordIdColumnGuard<TColumns extends KeelTableDomainColumns> = {
+  readonly [K in keyof TColumns]: typeof KEEL_TENANT_REF extends keyof TColumns[K]
+    ? unknown
+    : [RecordIdIn<ColumnDataOf<TColumns[K]['_']>>] extends [never]
+      ? unknown
+      : `RecordId 型の参照カラムには uuid(...).$type<RecordId<...>>() ではなく tenantRef / optionalTenantRef / optionalTenantSelfRef を使ってください: ${K & string}`;
+};
+
 export type TenantRefColumnBuilder<TTarget extends KeelTable, TColumnName extends string> = Pick<
   $Type<NotNull<PgUUIDBuilderInitial<TColumnName>>, TTarget['id']['_']['data']>,
   '_'
->;
+> &
+  KeelTenantRefBrand;
 
 export type OptionalTenantRefColumnBuilder<
   TTarget extends KeelTable,
   TColumnName extends string,
-> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, TTarget['id']['_']['data']>, '_'>;
+> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, TTarget['id']['_']['data']>, '_'> &
+  KeelTenantRefBrand;
 
 export type OptionalTenantSelfRefColumnBuilder<
   TName extends string,
   TColumnName extends string,
-> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, RecordId<TName>>, '_'> & {
-  readonly keelSelfRefTable?: TName;
-};
+> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, RecordId<TName>>, '_'> &
+  KeelTenantRefBrand & {
+    readonly keelSelfRefTable?: TName;
+  };
 
 export type KeelTableSelfRefColumns<
   TName extends string,

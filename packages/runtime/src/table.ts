@@ -31,9 +31,11 @@ import {
   type KeelTableDefinition,
   type KeelTableDomainColumns,
   type KeelTableExtraConfig,
+  type KeelTableRecordIdColumnGuard,
   type KeelTableReservedColumns,
   type KeelTableReservedSqlColumns,
   type KeelTableSelfRefColumns,
+  type KeelTenantRefBrand,
   type OptionalTenantRefColumnBuilder,
   type OptionalTenantSelfRefColumnBuilder,
   type TenantRefColumnBuilder,
@@ -78,39 +80,39 @@ const newKeelTableBaseColumns = <TName extends string>(
 
 const tenantRefTargets = new WeakMap<object, KeelTable | string>();
 
-export const tenantRef = <TTarget extends KeelTable, TColumnName extends string>(
-  target: TTarget,
-  columnName: TColumnName,
-): TenantRefColumnBuilder<TTarget, TColumnName> => {
-  const builder = uuid(columnName).notNull().$type<TTarget['id']['_']['data']>();
+const registerTenantRef = <TConfig>(
+  builder: { readonly _: TConfig },
+  target: KeelTable | string,
+): { readonly _: TConfig } & KeelTenantRefBrand => {
   tenantRefTargets.set(builder, target);
   return builder;
 };
+
+export const tenantRef = <TTarget extends KeelTable, TColumnName extends string>(
+  target: TTarget,
+  columnName: TColumnName,
+): TenantRefColumnBuilder<TTarget, TColumnName> =>
+  registerTenantRef(uuid(columnName).notNull().$type<TTarget['id']['_']['data']>(), target);
 
 export const optionalTenantRef = <TTarget extends KeelTable, TColumnName extends string>(
   target: TTarget,
   columnName: TColumnName,
-): OptionalTenantRefColumnBuilder<TTarget, TColumnName> => {
-  const builder = uuid(columnName).$type<TTarget['id']['_']['data']>();
-  tenantRefTargets.set(builder, target);
-  return builder;
-};
+): OptionalTenantRefColumnBuilder<TTarget, TColumnName> =>
+  registerTenantRef(uuid(columnName).$type<TTarget['id']['_']['data']>(), target);
 
 export const optionalTenantSelfRef = <TName extends string, TColumnName extends string>(
   tableName: TName,
   columnName: TColumnName,
-): OptionalTenantSelfRefColumnBuilder<TName, TColumnName> => {
-  const builder = uuid(columnName).$type<RecordId<TName>>();
-  tenantRefTargets.set(builder, tableName);
-  return builder;
-};
+): OptionalTenantSelfRefColumnBuilder<TName, TColumnName> =>
+  registerTenantRef(uuid(columnName).$type<RecordId<TName>>(), tableName);
 
 export const keelTable = <TName extends string, TColumns extends KeelTableDomainColumns>(
   name: TName,
   columns: TColumns &
     KeelTableReservedColumns &
     KeelTableReservedSqlColumns<TColumns> &
-    KeelTableSelfRefColumns<TName, TColumns>,
+    KeelTableSelfRefColumns<TName, TColumns> &
+    KeelTableRecordIdColumnGuard<TColumns>,
   extra?: KeelTableExtraConfig<TName, TColumns>,
 ): KeelTableDefinition<TName, TColumns> => {
   const domainColumns: TColumns = columns;

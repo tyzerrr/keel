@@ -253,6 +253,7 @@ export {
   type KeelTableDefinition,
   type KeelTableDomainColumns,
   type KeelTableExtraConfig,
+  type KeelTableRecordIdColumnGuard,
   type KeelTableReservedColumns,
   type KeelTableReservedSqlColumns,
   type KeelTableSelfRefColumns,
