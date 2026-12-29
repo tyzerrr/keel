@@ -5,7 +5,10 @@ import { extractRelativeSegment, isTestFile } from '../file-target.ts';
 import { isGlobalObject } from '../global-object.ts';
 import { readResolvedMemberName, readResolvedPropertyKeyName } from '../origin.ts';
 
-const TARGET_DIRECTORIES: readonly string[] = ['apps/api/src/domain/', 'apps/api/src/usecase/'];
+const TARGET_DIRECTORIES: readonly `${string}/`[] = [
+  'apps/api/src/domain/',
+  'apps/api/src/usecase/',
+];
 
 const PROMISE_TYPE_NAMES: ReadonlySet<string> = new Set(['Promise', 'PromiseLike']);
 
