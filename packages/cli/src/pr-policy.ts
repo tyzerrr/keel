@@ -36,8 +36,9 @@ const ENGLISH_REQUIRED_HEADINGS: readonly string[] = [
   '## Notes',
 ];
 
-const ENGLISH_DETAILS_PATTERN =
-  /<details>\s*<summary>\s*English\s*<\/summary>([\s\S]*?)<\/details>/i;
+const ENGLISH_DETAILS_OPEN_PATTERN = /<details>\s*<summary>\s*English\s*<\/summary>/i;
+
+const DETAILS_CLOSE_PATTERN = /<\/details>/gi;
 
 const AUTO_GENERATED_TRAILER_PATTERN =
   /\n*<!-- This is an auto-generated comment:[\s\S]*?<!-- end of auto-generated comment:[\s\S]*?-->\s*$/;
@@ -46,7 +47,8 @@ const CODERABBIT_SUMMARY_TRAILER_PATTERN = /(?:^|\n)## Summary by CodeRabbit[ \t
 
 const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
 
-const FENCED_CODE_BLOCK_PATTERN = /^(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?^(?:`{3,}|~{3,})[ \t]*$/gm;
+const NON_RENDERED_PATTERN =
+  /<!--[\s\S]*?-->|^ {0,3}(?<bt>`{3,})[^`\n]*\n(?:[\s\S]*?\n)?? {0,3}\k<bt>`*[ \t]*$|^ {0,3}(?<tl>~{3,})[^\n]*\n(?:[\s\S]*?\n)?? {0,3}\k<tl>~*[ \t]*$|(?<!`)(?<ticks>`+)(?!`)[^\n]*?(?<!`)\k<ticks>(?!`)/gm;
 
 const LOCKFILE_PATTERN = /(?:^|\/)pnpm-lock\.yaml$/;
 
@@ -90,15 +92,15 @@ const stripBotTrailers = (body: string): string => {
   return next === normalized ? next : stripBotTrailers(next);
 };
 
-const maskFencedCodeBlocks = (text: string): string =>
-  text.replace(FENCED_CODE_BLOCK_PATTERN, (match) => match.replace(/[^\n]/g, ' '));
+const maskNonRendered = (text: string): string =>
+  text.replace(NON_RENDERED_PATTERN, (match) => match.replace(/[^\n]/g, ' '));
 
 const checkRequiredSections = (
   text: string,
   headings: readonly string[],
   sectionLabel: string,
 ): readonly { readonly code: PrPolicyViolationCode; readonly message: string }[] => {
-  const searchable = maskFencedCodeBlocks(text);
+  const searchable = maskNonRendered(text);
   const matches = headings.map((heading) => {
     const pattern = new RegExp(`^${escapeRegExp(heading)}[ \\t]*$`, 'm');
     const found = pattern.exec(searchable);
@@ -167,8 +169,11 @@ const checkBody = (
   body: string,
 ): readonly { readonly code: PrPolicyViolationCode; readonly message: string }[] => {
   const cleaned = stripBotTrailers(body);
-  const detailsMatch = ENGLISH_DETAILS_PATTERN.exec(cleaned);
-  if (detailsMatch === null) {
+  const searchable = maskNonRendered(cleaned);
+  const opened = ENGLISH_DETAILS_OPEN_PATTERN.exec(searchable);
+  const englishStart = opened === null ? -1 : opened.index + opened[0].length;
+  const englishEnd = [...searchable.matchAll(DETAILS_CLOSE_PATTERN)].at(-1)?.index ?? -1;
+  if (opened === null || englishEnd < englishStart) {
     return [
       {
         code: 'INVALID_BODY',
@@ -177,8 +182,8 @@ const checkBody = (
       },
     ];
   }
-  const japanesePart = cleaned.slice(0, detailsMatch.index);
-  const englishPart = detailsMatch[1] ?? '';
+  const japanesePart = cleaned.slice(0, opened.index);
+  const englishPart = cleaned.slice(englishStart, englishEnd);
   return [
     ...checkRequiredSections(japanesePart, JAPANESE_REQUIRED_HEADINGS, '日本語セクション'),
     ...checkRequiredSections(englishPart, ENGLISH_REQUIRED_HEADINGS, '英語セクション'),

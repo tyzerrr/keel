@@ -265,6 +265,87 @@ describe('checkPrPolicy', () => {
       expect(report.violations.map((v) => v.code)).toEqual(['INVALID_BODY']);
       expect(report.violations[0]?.message).toContain('## メモ');
     });
+
+    it.each([
+      [
+        '英語セクション内に入れ子の <details> がある',
+        VALID_BODY.replace(
+          '- `pnpm --filter @keel/cli test`: passed',
+          '<details>\n<summary>Log</summary>\npassed\n</details>',
+        ),
+      ],
+      [
+        '英語セクション内にインラインコードの `</details>` がある',
+        VALID_BODY.replace(
+          'Adds pure PR policy checks.',
+          'Checks closing `</details>` tag placement.',
+        ),
+      ],
+      [
+        '日本語セクション内にインラインコードの `<details><summary>English</summary>...</details>` がある',
+        VALID_BODY.replace(
+          'PR 規約の機械検査を追加する。',
+          '`<details><summary>English</summary>...</details>` の検査を追加する。',
+        ),
+      ],
+      [
+        '日本語セクション内のコードフェンスに English の <details> ブロック例がある',
+        VALID_BODY.replace(
+          'PR 規約の機械検査を追加する。',
+          '```markdown\n<details><summary>English</summary>\nexample\n</details>\n```',
+        ),
+      ],
+      [
+        '4 連バッククォートのフェンス内に 3 連フェンスがあり後続の節にも 3 連フェンスがある',
+        VALID_BODY.replace(
+          'PR 規約を人手で確認していた。',
+          '````markdown\n```ts\nconst x = 1;\n```\n````',
+        ).replace(
+          '- `pnpm --filter @keel/cli test`: 通過',
+          '```bash\npnpm --filter @keel/cli test\n```',
+        ),
+      ],
+    ])('%s 正しい本文は ok=true で通過する', (_label, body) => {
+      const report = checkPrPolicy({
+        title: 'ci: PR ポリシーを追加',
+        body,
+        files: [],
+      })._unsafeUnwrap();
+      expect(report).toEqual({ ok: true, violations: [] });
+    });
+
+    it.each([
+      [
+        '4 連バッククォートのフェンス内にだけ `## メモ` がある',
+        VALID_BODY.replace(
+          '## メモ\nなし',
+          '````markdown\n```ts\nconst x = 1;\n```\n## メモ\nなし\n````',
+        ),
+      ],
+      [
+        '2 文字字下げしたコードフェンス内にだけ `## メモ` がある',
+        VALID_BODY.replace('## メモ\nなし', '  ```markdown\n## メモ\nなし\n  ```'),
+      ],
+      [
+        'HTML コメント内にだけ `## メモ` がある',
+        VALID_BODY.replace('## メモ\nなし', '<!--\n## メモ\nなし\n-->'),
+      ],
+      [
+        '英語ブロック全体が HTML コメントで囲まれている',
+        VALID_BODY.replace(
+          '<details>\n<summary>English</summary>',
+          '<!--\n<details>\n<summary>English</summary>',
+        ).replace('</details>', '</details>\n-->'),
+      ],
+    ])('%s 場合は INVALID_BODY になる', (_label, body) => {
+      const report = checkPrPolicy({
+        title: 'ci: PR ポリシーを追加',
+        body,
+        files: [],
+      })._unsafeUnwrap();
+      expect(report.ok).toBe(false);
+      expect(report.violations.map((v) => v.code)).toEqual(['INVALID_BODY']);
+    });
   });
 
   describe('変更ファイル数と pnpm-lock.yaml 規約', () => {
