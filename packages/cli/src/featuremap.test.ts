@@ -1052,3 +1052,178 @@ describe('checkFeatureMap', () => {
     expect(checkFeatureMap(root)._unsafeUnwrapErr().kind).toBe('InvalidArgument');
   });
 });
+
+describe('extractFeatureMap / checkFeatureMap の shell. testId 規約と衝突検査', () => {
+  const unwrapInvalidArgumentMessage = (
+    error:
+      | { readonly kind: 'InvalidArgument'; readonly message: string }
+      | { readonly kind: 'Internal' },
+  ): string => {
+    expect(error.kind).toBe('InvalidArgument');
+    return error.kind === 'InvalidArgument' ? error.message : '';
+  };
+
+  it('shell.ui と features[].ui の testId が衝突すると extractFeatureMap と checkFeatureMap の両方が InvalidArgument で失敗する', () => {
+    const root = createTempProject();
+    writeProjectFile(
+      root,
+      'apps/web/src/shared/SessionBar.tsx',
+      'export const SessionBar = () => <Link data-testid="shell.nav-clients">取引先</Link>;',
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/__root.tsx',
+      "import { SessionBar } from '../shared/SessionBar.tsx';\nexport const Route = createRootRoute({ component: SessionBar });",
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/features/clients/ClientsPage.tsx',
+      'export const ClientsPage = () => <Button testId="shell.nav-clients">取引先</Button>;',
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/clients.tsx',
+      `
+import { ClientsPage } from '../features/clients/ClientsPage.tsx';
+export const Route = createFileRoute('/clients')({
+  staticData: { featureId: 'clients.list', title: '取引先一覧', allowedRoles: ['admin'], seedScenario: 'default' },
+  component: ClientsPage,
+});
+`,
+    );
+    writeFileSync(
+      join(root, 'featuremap.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        roles: ['admin', 'accounting', 'viewer'],
+        shell: null,
+        features: [],
+        allApis: [],
+        diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
+      }),
+    );
+
+    const extractMessage = unwrapInvalidArgumentMessage(extractFeatureMap(root)._unsafeUnwrapErr());
+    const checkMessage = unwrapInvalidArgumentMessage(checkFeatureMap(root)._unsafeUnwrapErr());
+
+    for (const message of [extractMessage, checkMessage]) {
+      expect(message).toContain('shell.nav-clients');
+      expect(message).toContain('apps/web/src/shared/SessionBar.tsx');
+      expect(message).toContain('apps/web/src/features/clients/ClientsPage.tsx');
+      expect(message).toContain('shell.');
+      expect(message).toContain('機能名');
+    }
+  });
+
+  it('shell.ui に shell. で始まらない testId があると extractFeatureMap と checkFeatureMap の両方が失敗する', () => {
+    const root = createTempProject();
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/__root.tsx',
+      'export const Route = createRootRoute({ component: () => <Link data-testid="nav.home">ホーム</Link> });',
+    );
+
+    const extractMessage = unwrapInvalidArgumentMessage(extractFeatureMap(root)._unsafeUnwrapErr());
+    const checkMessage = unwrapInvalidArgumentMessage(checkFeatureMap(root)._unsafeUnwrapErr());
+
+    expect(extractMessage).toContain('nav.home');
+    expect(checkMessage).toBe(extractMessage);
+  });
+
+  it('__root がない（shell が null）場合でも features[].ui に shell. で始まる testId があると失敗する', () => {
+    const root = createTempProject();
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/invoices.tsx',
+      `
+export const Route = createFileRoute('/invoices')({
+  staticData: { featureId: 'invoices.list', title: '請求書一覧', allowedRoles: ['admin'], seedScenario: 'default' },
+  component: () => <Button testId="shell.create">作成</Button>,
+});
+`,
+    );
+
+    const extractMessage = unwrapInvalidArgumentMessage(extractFeatureMap(root)._unsafeUnwrapErr());
+    const checkMessage = unwrapInvalidArgumentMessage(checkFeatureMap(root)._unsafeUnwrapErr());
+
+    expect(extractMessage).toContain('shell.create');
+    expect(extractMessage).toContain('apps/web/src/routes/invoices.tsx');
+    expect(checkMessage).toBe(extractMessage);
+  });
+
+  it('複数違反を最初の 1 件で止めず決定的な順序で全部返す', () => {
+    const root = createTempProject();
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/__root.tsx',
+      `
+export const Route = createRootRoute({
+  component: () => (
+    <div>
+      <Link data-testid="beta.nav">B</Link>
+      <Link data-testid="alpha.nav">A</Link>
+    </div>
+  ),
+});
+`,
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/clients.tsx',
+      `
+export const Route = createFileRoute('/clients')({
+  staticData: { featureId: 'clients.list', title: '取引先', allowedRoles: ['admin'], seedScenario: 'default' },
+  component: () => (
+    <div>
+      <Button testId="shell.z">Z</Button>
+      <Button testId="shell.a">A</Button>
+    </div>
+  ),
+});
+`,
+    );
+
+    const message = unwrapInvalidArgumentMessage(extractFeatureMap(root)._unsafeUnwrapErr());
+
+    expect(message).toContain('alpha.nav');
+    expect(message).toContain('beta.nav');
+    expect(message).toContain('shell.a');
+    expect(message).toContain('shell.z');
+    expect(message.indexOf('alpha.nav')).toBeLessThan(message.indexOf('beta.nav'));
+    expect(message.indexOf('shell.a')).toBeLessThan(message.indexOf('shell.z'));
+  });
+
+  it('別ルートどうしの非 shell. testId 重複はエラーにしない', () => {
+    const root = createTempProject();
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/__root.tsx',
+      'export const Route = createRootRoute({ component: () => <Link data-testid="shell.nav">ナビ</Link> });',
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/clients.tsx',
+      `
+export const Route = createFileRoute('/clients')({
+  staticData: { featureId: 'clients.list', title: '取引先', allowedRoles: ['admin'], seedScenario: 'default' },
+  component: () => <Button testId="common.submit">保存</Button>,
+});
+`,
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/invoices.tsx',
+      `
+export const Route = createFileRoute('/invoices')({
+  staticData: { featureId: 'invoices.list', title: '請求書', allowedRoles: ['admin'], seedScenario: 'default' },
+  component: () => <Button testId="common.submit">保存</Button>,
+});
+`,
+    );
+
+    const map = extractFeatureMap(root)._unsafeUnwrap();
+
+    expect(map.shell?.ui.map((el) => el.testId)).toEqual(['shell.nav']);
+    expect(map.features.map((feature) => feature.id)).toEqual(['clients.list', 'invoices.list']);
+  });
+});

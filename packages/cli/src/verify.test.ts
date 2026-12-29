@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
+import { checkFeatureMap } from './featuremap.ts';
 import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
 import { MAX_VERIFY_OUTPUT_BYTES, runVerify } from './verify.ts';
 import { VerifyCheckResultSchema, VerifyReportSchema } from './verify.type.ts';
@@ -617,6 +618,80 @@ describe('runVerify', () => {
     expect(report.ok).toBe(false);
     expect(check).toMatchObject({ ok: false, exitCode: 1, stderr: '' });
     expect(byteLength(check?.stdout ?? '')).toBeLessThanOrEqual(MAX_VERIFY_OUTPUT_BYTES);
+  });
+
+  it('shell.ui と features[].ui の testId 衝突や shell. 接頭辞違反がある場合は featuremap チェックが失敗する', async () => {
+    const cwd = createVerifyReadyProject();
+    mkdirSync(join(cwd, 'apps', 'web', 'src', 'routes'), { recursive: true });
+    writeFileSync(
+      join(cwd, 'apps', 'web', 'src', 'routes', '__root.tsx'),
+      'export const Route = createRootRoute({ component: () => <Link data-testid="nav.home">ホーム</Link> });',
+    );
+    writeFileSync(
+      join(cwd, 'apps', 'web', 'src', 'routes', 'clients.tsx'),
+      `
+export const Route = createFileRoute('/clients')({
+  staticData: { featureId: 'clients.list', title: '取引先', allowedRoles: ['admin'], seedScenario: 'default' },
+  component: () => <Button testId="shell.save">保存</Button>,
+});
+`,
+    );
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    const exec: ExecRunner = (params) => {
+      if (params.name === 'featuremap') {
+        const outcome = checkFeatureMap(params.cwd).match(
+          (checkReport) => ({
+            ok: checkReport.ok,
+            exitCode: checkReport.exitCode,
+            stdout: JSON.stringify(checkReport),
+            stderr: '',
+          }),
+          (error) => ({
+            ok: false,
+            exitCode: 1,
+            stdout: JSON.stringify({
+              command: 'featuremap',
+              ok: false,
+              error: {
+                kind: error.kind,
+                message: error.kind === 'InvalidArgument' ? error.message : 'internal',
+              },
+            }),
+            stderr: '',
+          }),
+        );
+        return validateZodSchema(CheckResultSchema, {
+          status: outcome.ok ? 'passed' : 'failed',
+          ok: outcome.ok,
+          name: params.name,
+          durationMs: 2,
+          exitCode: outcome.exitCode,
+          stdout: outcome.stdout,
+          stderr: outcome.stderr,
+        })
+          .mapErr(newInternalError)
+          .asyncAndThen((result) => okAsync(result));
+      }
+      return validateZodSchema(CheckResultSchema, {
+        status: 'passed',
+        ok: true,
+        name: params.name,
+        durationMs: 2,
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+      })
+        .mapErr(newInternalError)
+        .asyncAndThen((result) => okAsync(result));
+    };
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'featuremap');
+
+    expect(report.ok).toBe(false);
+    expect(check).toMatchObject({ status: 'failed', ok: false, exitCode: 1 });
+    expect(check?.stdout).toContain('nav.home');
+    expect(check?.stdout).toContain('shell.save');
   });
 });
 
