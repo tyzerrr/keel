@@ -38,6 +38,8 @@ describe('isGlobalObject', () => {
     ["probe(globalThis['self'].global)"],
     ['const { window: w } = globalThis; probe(w)'],
     ['type self = string; probe(self)'],
+    ["import type * as window from './t.ts'; probe(window)"],
+    ['declare namespace window { const x: number; } probe(window)'],
   ])('%s はグローバルオブジェクトである', (code) => {
     expect(probesGlobalObject(code)).toBe(true);
   });
@@ -50,6 +52,7 @@ describe('isGlobalObject', () => {
     ['const run = (self) => probe(self)'],
     ["import { global } from './global.ts'; probe(global)"],
     ['probe(globalThis[key])'],
+    ['const self = fake; { type self = string; probe(self); }'],
   ])('%s はグローバルオブジェクトではない', (code) => {
     expect(probesGlobalObject(code)).toBe(false);
   });
@@ -73,6 +76,19 @@ describe('isGlobalReference', () => {
     ['const { resolve } = Promise; probe(resolve)', ['Promise', 'resolve']],
     ["probe(window['process'].env)", ['process', 'env']],
     ['probe(flag ? setTimeout : other)', ['setTimeout']],
+    ["import type { Promise } from './t.ts'; probe(Promise)", ['Promise']],
+    ["import { type Promise } from './t.ts'; probe(Promise)", ['Promise']],
+    ["import type Promise from './t.ts'; probe(Promise)", ['Promise']],
+    ["import type Promise = require('./t.ts'); probe(Promise)", ['Promise']],
+    ["import type { Date } from './t.ts'; const D = Date; probe(D.now)", ['Date', 'now']],
+    ['declare const Promise: PromiseConstructor; probe(Promise)', ['Promise']],
+    ['export declare const Date: DateConstructor; probe(Date.now)', ['Date', 'now']],
+    [
+      'declare function setTimeout(cb: () => void, ms: number): number; probe(setTimeout)',
+      ['setTimeout'],
+    ],
+    ['declare class Promise {} probe(Promise)', ['Promise']],
+    ['declare enum Date { A } probe(Date)', ['Date']],
   ])('%s は %j への参照である', (code, path) => {
     expect(probesGlobal(code, path)).toBe(true);
   });
@@ -86,6 +102,17 @@ describe('isGlobalReference', () => {
     ['const run = (setTimeout) => probe(setTimeout)', ['setTimeout']],
     ['probe(Promise())', ['Promise']],
     ['probe(Promise[key])', ['Promise', 'resolve']],
+    [
+      'const Date = { now: (): number => 42 }; export const f = <Date,>(_x: Date): number => probe(Date.now);',
+      ['Date', 'now'],
+    ],
+    ["import { Date } from './t.ts'; { type Date = string; probe(Date); }", ['Date']],
+    ["import { Date } from './t.ts'; { type Date = string; probe(Date.now); }", ['Date', 'now']],
+    ['const Date = fake; { declare const Date: DateConstructor; probe(Date); }', ['Date']],
+    ['class Promise {} probe(Promise)', ['Promise']],
+    ['enum Date { A } probe(Date)', ['Date']],
+    ['namespace Date { export const now = 1; } probe(Date.now)', ['Date', 'now']],
+    ['function setTimeout() {} probe(setTimeout)', ['setTimeout']],
   ])('%s は %j への参照ではない', (code, path) => {
     expect(probesGlobal(code, path)).toBe(false);
   });
