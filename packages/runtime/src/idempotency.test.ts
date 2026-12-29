@@ -452,6 +452,89 @@ describe('IdempotencyStore の共通仕様', () => {
 
       expect((await store.acquire(keyInput()))._unsafeUnwrap().kind).toBe('replay');
     });
+
+    it('同じテナント・キー・ハッシュでも scope が違えばそれぞれ acquired になる', async () => {
+      const store = newStore(newManualClock().now);
+      const firstInput = keyInput({ scope: 'POST:/api/clients' });
+      const secondInput = keyInput({ scope: 'PUT:/api/clients' });
+
+      expect(firstInput.tenantId).toBe(secondInput.tenantId);
+      expect(firstInput.key).toBe(secondInput.key);
+      expect(firstInput.requestHash).toBe(secondInput.requestHash);
+
+      const firstOutcome = (await store.acquire(firstInput))._unsafeUnwrap();
+      const secondOutcome = (await store.acquire(secondInput))._unsafeUnwrap();
+
+      expect(firstOutcome).toEqual({
+        kind: 'acquired',
+        claim: { ...firstInput, fencingToken: expect.any(String) },
+      });
+      expect(secondOutcome).toEqual({
+        kind: 'acquired',
+        claim: { ...secondInput, fencingToken: expect.any(String) },
+      });
+    });
+
+    it('一方の scope を complete しても完了側だけ replay になり、別 scope は inProgress のままで完了が漏れない', async () => {
+      const store = newStore(newManualClock().now);
+      const firstInput = keyInput({ scope: 'POST:/api/clients' });
+      const secondInput = keyInput({ scope: 'PUT:/api/clients' });
+      const firstLease = await acquireLease(store, firstInput);
+      const secondLease = await acquireLease(store, secondInput);
+
+      expect(
+        (
+          await store.complete({ ...firstLease, ...createdResponse('{"scope":"post"}') })
+        )._unsafeUnwrap(),
+      ).toEqual({ kind: 'settled' });
+
+      expect((await store.acquire(firstInput))._unsafeUnwrap()).toEqual({
+        kind: 'replay',
+        status: 201,
+        body: '{"scope":"post"}',
+      });
+      expect((await store.acquire(secondInput))._unsafeUnwrap()).toEqual({ kind: 'inProgress' });
+
+      expect(
+        (
+          await store.complete({ ...secondLease, ...createdResponse('{"scope":"put"}') })
+        )._unsafeUnwrap(),
+      ).toEqual({ kind: 'settled' });
+
+      expect((await store.acquire(firstInput))._unsafeUnwrap()).toEqual({
+        kind: 'replay',
+        status: 201,
+        body: '{"scope":"post"}',
+      });
+      expect((await store.acquire(secondInput))._unsafeUnwrap()).toEqual({
+        kind: 'replay',
+        status: 201,
+        body: '{"scope":"put"}',
+      });
+    });
+
+    it('scope が違えば requestHash が違っても conflict にならず acquired になる', async () => {
+      const store = newStore(newManualClock().now);
+      const firstInput = keyInput({ scope: 'POST:/api/clients', body: '{"name":"Alpha"}' });
+      const inProgressOtherScope = keyInput({ scope: 'PUT:/api/clients', body: '{"name":"Beta"}' });
+      const completedOtherScope = keyInput({
+        scope: 'PATCH:/api/clients/1',
+        body: '{"name":"Gamma"}',
+      });
+      const firstLease = await acquireLease(store, firstInput);
+
+      expect((await store.acquire(inProgressOtherScope))._unsafeUnwrap()).toEqual({
+        kind: 'acquired',
+        claim: { ...inProgressOtherScope, fencingToken: expect.any(String) },
+      });
+
+      (await store.complete({ ...firstLease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap();
+
+      expect((await store.acquire(completedOtherScope))._unsafeUnwrap()).toEqual({
+        kind: 'acquired',
+        claim: { ...completedOtherScope, fencingToken: expect.any(String) },
+      });
+    });
   });
 
   it('postgres の release は行を物理削除せず論理削除する', async () => {

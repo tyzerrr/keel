@@ -2029,6 +2029,341 @@ describe('requireIdempotency', () => {
     expect(getCount()).toBe(1);
   });
 
+  const ScopedItemResponseSchema = z.object({
+    method: z.enum(['POST', 'PUT', 'PATCH']),
+    path: z.string(),
+    id: z.string().nullable(),
+    name: z.string(),
+    count: z.number(),
+  });
+
+  const newScopedIdempotentApp = () => {
+    const app = newTestApp({
+      authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
+      idempotencyStore: newTestIdempotencyStore(),
+    });
+    const counts = { post: 0, put: 0, patch: 0 };
+    const scopedResponses = {
+      200: {
+        description: 'Scoped item response',
+        content: { 'application/json': { schema: ScopedItemResponseSchema } },
+      },
+      201: {
+        description: 'Scoped item created response',
+        content: { 'application/json': { schema: ScopedItemResponseSchema } },
+      },
+      ...keelErrorResponses,
+    };
+
+    app.openapi(
+      createRoute({
+        method: 'post',
+        path: '/api/items',
+        middleware: [requireRole(['admin']), requireIdempotency<Role>()],
+        request: {
+          body: {
+            required: true,
+            content: { 'application/json': { schema: CreateItemSchema } },
+          },
+        },
+        responses: scopedResponses,
+      }),
+      (c) => {
+        const keel = newKeelContext(c);
+        const body = keel.valid('json');
+        counts.post += 1;
+        return keel.json(
+          {
+            method: 'POST',
+            path: '/api/items',
+            id: null,
+            name: body.name,
+            count: counts.post,
+          } satisfies z.infer<typeof ScopedItemResponseSchema>,
+          201,
+        );
+      },
+    );
+
+    app.openapi(
+      createRoute({
+        method: 'put',
+        path: '/api/items',
+        middleware: [requireRole(['admin']), requireIdempotency<Role>()],
+        request: {
+          body: {
+            required: true,
+            content: { 'application/json': { schema: CreateItemSchema } },
+          },
+        },
+        responses: scopedResponses,
+      }),
+      (c) => {
+        const keel = newKeelContext(c);
+        const body = keel.valid('json');
+        counts.put += 1;
+        return keel.json(
+          {
+            method: 'PUT',
+            path: '/api/items',
+            id: null,
+            name: body.name,
+            count: counts.put,
+          } satisfies z.infer<typeof ScopedItemResponseSchema>,
+          200,
+        );
+      },
+    );
+
+    app.openapi(
+      createRoute({
+        method: 'patch',
+        path: '/api/items/{id}',
+        middleware: [requireRole(['admin']), requireIdempotency<Role>()],
+        request: {
+          params: z.object({ id: z.string().min(1) }),
+          body: {
+            required: true,
+            content: { 'application/json': { schema: CreateItemSchema } },
+          },
+        },
+        responses: scopedResponses,
+      }),
+      (c) => {
+        const keel = newKeelContext(c);
+        const { id } = keel.valid('param');
+        const body = keel.valid('json');
+        counts.patch += 1;
+        return keel.json(
+          {
+            method: 'PATCH',
+            path: `/api/items/${id}`,
+            id,
+            name: body.name,
+            count: counts.patch,
+          } satisfies z.infer<typeof ScopedItemResponseSchema>,
+          200,
+        );
+      },
+    );
+
+    return {
+      app,
+      getCounts: () => ({ ...counts }),
+    };
+  };
+
+  it('同じキー・同じ本文でもメソッドが違えば独立して処理される', async () => {
+    const { app, getCounts } = newScopedIdempotentApp();
+    const headers = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+      [IDEMPOTENCY_KEY_HEADER]: 'idem-scope-method',
+    };
+    const body = JSON.stringify({ name: 'Acme' });
+
+    const postRes = await app.request('/api/items', { method: 'POST', headers, body });
+    const putRes = await app.request('/api/items', { method: 'PUT', headers, body });
+
+    expect(postRes.status).toBe(201);
+    expect(postRes.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(await readJson(postRes)).toEqual({
+      method: 'POST',
+      path: '/api/items',
+      id: null,
+      name: 'Acme',
+      count: 1,
+    });
+
+    expect(putRes.status).toBe(200);
+    expect(putRes.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(await readJson(putRes)).toEqual({
+      method: 'PUT',
+      path: '/api/items',
+      id: null,
+      name: 'Acme',
+      count: 1,
+    });
+    expect(getCounts()).toEqual({ post: 1, put: 1, patch: 0 });
+  });
+
+  it('同じキー・同じ本文でもパスパラメータの具体パスが違えば独立して処理される', async () => {
+    const { app, getCounts } = newScopedIdempotentApp();
+    const headers = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+      [IDEMPOTENCY_KEY_HEADER]: 'idem-scope-path',
+    };
+    const body = JSON.stringify({ name: 'Acme' });
+
+    const firstRes = await app.request('/api/items/1', { method: 'PATCH', headers, body });
+    const secondRes = await app.request('/api/items/2', { method: 'PATCH', headers, body });
+
+    expect(firstRes.status).toBe(200);
+    expect(firstRes.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(await readJson(firstRes)).toEqual({
+      method: 'PATCH',
+      path: '/api/items/1',
+      id: '1',
+      name: 'Acme',
+      count: 1,
+    });
+
+    expect(secondRes.status).toBe(200);
+    expect(secondRes.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(await readJson(secondRes)).toEqual({
+      method: 'PATCH',
+      path: '/api/items/2',
+      id: '2',
+      name: 'Acme',
+      count: 2,
+    });
+    expect(getCounts()).toEqual({ post: 0, put: 0, patch: 2 });
+  });
+
+  it('同じキーを複数のメソッドと具体パスで使った後の再送は、それぞれの組の初回応答を再生する', async () => {
+    const { app, getCounts } = newScopedIdempotentApp();
+    const headers = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+      [IDEMPOTENCY_KEY_HEADER]: 'idem-scope-replay',
+    };
+    const body = JSON.stringify({ name: 'Acme' });
+
+    const firstPost = await app.request('/api/items', { method: 'POST', headers, body });
+    const firstPut = await app.request('/api/items', { method: 'PUT', headers, body });
+    const firstPatch1 = await app.request('/api/items/1', { method: 'PATCH', headers, body });
+    const firstPatch2 = await app.request('/api/items/2', { method: 'PATCH', headers, body });
+
+    const firstPostBody = await readJson(firstPost);
+    const firstPutBody = await readJson(firstPut);
+    const firstPatch1Body = await readJson(firstPatch1);
+    const firstPatch2Body = await readJson(firstPatch2);
+
+    expect(firstPostBody).toEqual({
+      method: 'POST',
+      path: '/api/items',
+      id: null,
+      name: 'Acme',
+      count: 1,
+    });
+    expect(firstPutBody).toEqual({
+      method: 'PUT',
+      path: '/api/items',
+      id: null,
+      name: 'Acme',
+      count: 1,
+    });
+    expect(firstPatch1Body).toEqual({
+      method: 'PATCH',
+      path: '/api/items/1',
+      id: '1',
+      name: 'Acme',
+      count: 1,
+    });
+    expect(firstPatch2Body).toEqual({
+      method: 'PATCH',
+      path: '/api/items/2',
+      id: '2',
+      name: 'Acme',
+      count: 2,
+    });
+
+    const replayPost = await app.request('/api/items', { method: 'POST', headers, body });
+    const replayPut = await app.request('/api/items', { method: 'PUT', headers, body });
+    const replayPatch1 = await app.request('/api/items/1', { method: 'PATCH', headers, body });
+    const replayPatch2 = await app.request('/api/items/2', { method: 'PATCH', headers, body });
+
+    expect(replayPost.status).toBe(201);
+    expect(replayPost.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe('true');
+    expect(await readJson(replayPost)).toEqual(firstPostBody);
+
+    expect(replayPut.status).toBe(200);
+    expect(replayPut.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe('true');
+    expect(await readJson(replayPut)).toEqual(firstPutBody);
+
+    expect(replayPatch1.status).toBe(200);
+    expect(replayPatch1.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe('true');
+    expect(await readJson(replayPatch1)).toEqual(firstPatch1Body);
+
+    expect(replayPatch2.status).toBe(200);
+    expect(replayPatch2.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe('true');
+    expect(await readJson(replayPatch2)).toEqual(firstPatch2Body);
+
+    expect(getCounts()).toEqual({ post: 1, put: 1, patch: 2 });
+  });
+
+  it('同じキーでもメソッドまたは具体パスが違えば、本文が違っても 400 にならず初回として処理される', async () => {
+    const { app, getCounts } = newScopedIdempotentApp();
+    const headers = {
+      ...qaHeaders({ tenant: 'tenant-a', role: 'admin' }),
+      'content-type': 'application/json',
+      [IDEMPOTENCY_KEY_HEADER]: 'idem-scope-body-diff',
+    };
+
+    const postRes = await app.request('/api/items', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Alpha' }),
+    });
+    const putRes = await app.request('/api/items', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ name: 'Beta' }),
+    });
+    const patch1Res = await app.request('/api/items/1', {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ name: 'Gamma' }),
+    });
+    const patch2Res = await app.request('/api/items/2', {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ name: 'Delta' }),
+    });
+
+    expect(postRes.status).toBe(201);
+    expect(postRes.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(await readJson(postRes)).toEqual({
+      method: 'POST',
+      path: '/api/items',
+      id: null,
+      name: 'Alpha',
+      count: 1,
+    });
+
+    expect(putRes.status).toBe(200);
+    expect(putRes.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(await readJson(putRes)).toEqual({
+      method: 'PUT',
+      path: '/api/items',
+      id: null,
+      name: 'Beta',
+      count: 1,
+    });
+
+    expect(patch1Res.status).toBe(200);
+    expect(patch1Res.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(await readJson(patch1Res)).toEqual({
+      method: 'PATCH',
+      path: '/api/items/1',
+      id: '1',
+      name: 'Gamma',
+      count: 1,
+    });
+
+    expect(patch2Res.status).toBe(200);
+    expect(patch2Res.headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBeNull();
+    expect(await readJson(patch2Res)).toEqual({
+      method: 'PATCH',
+      path: '/api/items/2',
+      id: '2',
+      name: 'Delta',
+      count: 2,
+    });
+    expect(getCounts()).toEqual({ post: 1, put: 1, patch: 2 });
+  });
+
   it('POST /__qa/reset は同時実行時に FIFO で直列化される', async () => {
     const events: string[] = [];
     const resolvers: Array<() => void> = [];
