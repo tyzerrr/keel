@@ -35,6 +35,7 @@ export {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_REPLAYED_HEADER,
   IdempotencyKeySchema,
+  IdempotencyLeaseDurationMsSchema,
   IdempotencyRecordStatusSchema,
   IdempotencyRequestHashSchema,
   IdempotencyResponseBodySchema,
@@ -44,6 +45,7 @@ export {
   type IdempotencyCompleteInput,
   type IdempotencyKey,
   type IdempotencyKeyInput,
+  type IdempotencyLeaseDurationMs,
   type IdempotencyRecordStatus,
   type IdempotencyRequestHash,
   type IdempotencyResponseBody,
@@ -51,6 +53,7 @@ export {
   type IdempotencyStatusCode,
   type IdempotencyStore,
   type IdempotencyStoreError,
+  type IdempotencyStoreOptions,
 } from './idempotency.type.ts';
 export { parseIdempotencyKey } from './idempotency.browser.ts';
 
