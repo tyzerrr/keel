@@ -93,6 +93,12 @@ export const exemptions = [
     reason:
       'Playwright CLI のパス解決に createRequire(import.meta.url).resolve を使っている。QA スレッド担当ファイルのため変更せず免除する。',
   },
+  {
+    files: ['packages/runtime/src/scoped-repo.type.ts'],
+    exempt: { group: 'no-partial' },
+    reason:
+      'AtLeastOne<T> ユーティリティ型の定義で Partial<Omit<T, K>> を使っている。別レーンが書き換え中のため変更せず免除する。',
+  },
 ];
 
 export const newRepositoryEslintConfig = (rows) =>
