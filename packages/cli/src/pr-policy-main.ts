@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { err, ok, Result } from 'neverthrow';
 import { checkPrPolicy, parseGitDiffNameStatus, parseGitHubPullRequestEvent } from './pr-policy.ts';
-import type { GitSha, PrPolicyError } from './pr-policy.type.ts';
+import type { PrPolicyError } from './pr-policy.type.ts';
 
 const newEntrypointError = (message: string): PrPolicyError => ({
   kind: 'InvalidArgument',
@@ -25,10 +25,10 @@ const readEventFile = Result.fromThrowable(
 );
 
 const runGitDiffNameStatus = Result.fromThrowable(
-  (baseSha: GitSha): string =>
+  (): string =>
     execFileSync(
       'git',
-      ['-c', 'core.quotepath=false', 'diff', '--name-status', `${baseSha}...HEAD`],
+      ['-c', 'core.quotepath=false', 'diff', '--name-status', 'HEAD^1...HEAD^2'],
       { encoding: 'utf8' },
     ),
   (error) =>
@@ -41,7 +41,7 @@ const outcome = readEventPath(process.env)
   .andThen(readEventFile)
   .andThen(parseGitHubPullRequestEvent)
   .andThen((event) =>
-    runGitDiffNameStatus(event.baseSha)
+    runGitDiffNameStatus()
       .andThen(parseGitDiffNameStatus)
       .andThen((files) =>
         checkPrPolicy({

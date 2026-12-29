@@ -39,9 +39,7 @@ const DEFAULT_WORKFLOW_PERMISSIONS: PermissionMap = {
   contents: 'read',
 };
 
-const EXTRA_WORKFLOW_PERMISSIONS: ExtraWorkflowPermissionsTable = {
-  'pr-policy.yml': { 'pull-requests': 'read' },
-};
+const EXTRA_WORKFLOW_PERMISSIONS: ExtraWorkflowPermissionsTable = {};
 
 const formatPermissions = (permissions: PermissionMap): string =>
   `{ ${Object.entries(permissions)
@@ -488,10 +486,14 @@ describe('ワークフロー安全境界テスト (R1)', () => {
       ],
       [
         '許可表にない追加権限をトップレベルに指定している',
-        '.github/workflows/other.yml',
+        '.github/workflows/pr-policy.yml',
         'on: { pull_request: null }\npermissions: { contents: read, pull-requests: read }\njobs: { a: { steps: [{ run: pnpm test }] } }',
         undefined,
-        ['.github/workflows/other.yml', 'pull-requests: read', 'permissions: { contents: read }'],
+        [
+          '.github/workflows/pr-policy.yml',
+          'pull-requests: read',
+          'permissions: { contents: read }',
+        ],
       ],
       [
         '他ワークフロー向けの許可表では ci.yml に追加権限を許さない',
