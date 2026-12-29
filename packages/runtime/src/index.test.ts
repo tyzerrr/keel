@@ -159,6 +159,7 @@ describe('@keel/runtime public API', () => {
         'tenantRef',
         'toHttpResponse',
         'validateZodSchema',
+        'yenOf',
       ].sort(),
     );
   });

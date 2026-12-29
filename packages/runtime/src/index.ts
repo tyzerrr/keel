@@ -97,6 +97,7 @@ export {
   multiplyMoney,
   parseMoney,
   sumMoney,
+  yenOf,
 } from './money.ts';
 export {
   LineQuantitySchema,

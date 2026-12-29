@@ -15,8 +15,10 @@ export const DEFAULT_TAX_RATE_PERCENT = 10;
 export const parseMoney = (value: number): Result<Money, InvalidArgumentError> =>
   validateZodSchema(MoneySchema, value);
 
+export const yenOf = (money: Money): number => Number(money);
+
 export const addMoney = (a: Money, b: Money): Result<Money, InvalidArgumentError> =>
-  parseMoney(a + b);
+  parseMoney(yenOf(a) + yenOf(b));
 
 const mulDivTrunc = (amount: Money, factor: number, extraScale: number): number => {
   const [mantissa = '0', expText = '0'] = String(Math.abs(factor)).split(/[eE]/);
@@ -27,7 +29,7 @@ const mulDivTrunc = (amount: Money, factor: number, extraScale: number): number 
   const digits = rawScale >= 0 ? signedDigits : signedDigits * 10n ** BigInt(-rawScale);
   const scale = Math.max(rawScale, 0);
 
-  return Number((BigInt(amount) * digits) / 10n ** BigInt(scale + extraScale));
+  return Number((BigInt(yenOf(amount)) * digits) / 10n ** BigInt(scale + extraScale));
 };
 
 export const multiplyMoney = (
@@ -63,4 +65,4 @@ export const formatYen = (money: Money): string =>
     style: 'currency',
     currency: 'JPY',
     maximumFractionDigits: 0,
-  }).format(money);
+  }).format(yenOf(money));
