@@ -10,19 +10,20 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { newInternalError } from '@keel/runtime';
+import { newInternalError, newInvalidArgumentError } from '@keel/runtime';
 import { err, errAsync, ok, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from './cli.ts';
 import type { CliIo } from './cli.type.ts';
 import { extractFeatureMap } from './featuremap.ts';
-import { FeatureMapCheckReportSchema } from './featuremap.type.ts';
+import { FeatureMapCheckReportSchema, FeatureMapSchema } from './featuremap.type.ts';
 import { runQa } from './qa.ts';
 import {
   ProcessIdSchema,
   type QaDaemonParams,
   type QaEnv,
   type QaExitCode,
+  type QaExtractFeatureMap,
   type QaHealthProbe,
   type QaKillRequest,
   QaLockFileSchema,
@@ -151,6 +152,7 @@ type WorldOptions = {
   readonly stubborn?: boolean;
   readonly alivePids?: readonly number[];
   readonly interruptOn?: string;
+  readonly extractFeatureMap?: QaExtractFeatureMap;
 };
 
 type FakeDaemon = {
@@ -275,6 +277,9 @@ const createWorld = (options: WorldOptions = {}): World => {
       return okAsync(undefined);
     },
     isInterrupted: () => interrupted,
+    ...(options.extractFeatureMap === undefined
+      ? {}
+      : { extractFeatureMap: options.extractFeatureMap }),
   };
   return { cwd, calls, daemons, kills, portChecks, lockSnapshots, deps };
 };
@@ -982,6 +987,448 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
   });
 });
 
+const encodeObservationAttachment = (entries: readonly Record<string, unknown>[]) => ({
+  name: 'keel-api-observations',
+  contentType: 'application/json',
+  body: Buffer.from(JSON.stringify(entries), 'utf8').toString('base64'),
+});
+
+describe('runQa の coverage（権限マトリクス網羅）', () => {
+  const sampleFeatureMap = FeatureMapSchema.parse({
+    schemaVersion: 1,
+    roles: ['admin', 'viewer'],
+    features: [
+      {
+        id: 'clients.detail',
+        title: '取引先詳細',
+        route: '/clients/$id',
+        allowedRoles: ['admin', 'viewer'],
+        deniedRoles: [],
+        seedScenario: 'clients.default',
+        sourceFile: 'apps/web/src/routes/clients.$id.tsx',
+        ui: [],
+        apis: [
+          {
+            method: 'PATCH',
+            path: '/api/clients/{id}',
+            roles: ['admin'],
+            feature: 'clients',
+          },
+        ],
+      },
+    ],
+    allApis: [
+      {
+        method: 'PATCH',
+        path: '/api/clients/{id}',
+        roles: ['admin'],
+        feature: 'clients',
+      },
+    ],
+    diagnostics: {
+      authMissing: [],
+      missingSeedScenarios: [],
+      unmapped: [],
+    },
+  });
+
+  it('TEST 結果の観測と Feature Map から coverage を評価し report.json と stdout に載せつつ tests.json は変えない', async () => {
+    const tAllow = '[QA-clients.detail-R01][SPEC:"管理者は更新できる"] 管理者は更新できる';
+    const tDeny = '[QA-clients.detail-R02][B2B:error-order-401-403-400-404] 閲覧者は更新できない';
+    const world = createWorld({
+      extractFeatureMap: () => ok(sampleFeatureMap),
+      listTests: [{ title: tAllow }, { title: tDeny }],
+      runTests: [
+        {
+          title: tAllow,
+          status: 'expected',
+          results: [
+            {
+              status: 'passed',
+              errors: [],
+              attachments: [
+                encodeObservationAttachment([
+                  {
+                    method: 'PATCH',
+                    path: '/api/clients/c-1',
+                    status: 200,
+                    via: 'apiRequest',
+                    actor: { tenant: 'tenant-a', role: 'admin' },
+                    declared: false,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+        {
+          title: tDeny,
+          status: 'expected',
+          results: [
+            {
+              status: 'passed',
+              errors: [],
+              attachments: [
+                encodeObservationAttachment([
+                  {
+                    method: 'PATCH',
+                    path: '/api/clients/c-1',
+                    status: 200,
+                    via: 'apiRequest',
+                    actor: { tenant: 'tenant-a', role: 'viewer' },
+                    declared: false,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const captured = await runQaCli(world);
+    const report = QaRunReportSchema.parse(JSON.parse(captured.stdout()));
+    const savedReport = JSON.parse(readFileSync(join(world.cwd, RUN_DIR, 'report.json'), 'utf8'));
+    const savedTests = JSON.parse(readFileSync(join(world.cwd, RUN_DIR, 'tests.json'), 'utf8'));
+
+    expect(report.ok).toBe(true);
+    expect(report.exitCode).toBe(0);
+    expect(report.category).toBe('ok');
+    expect(captured.exitCodes).toEqual([0]);
+    expect(report.coverage).toEqual({
+      status: 'evaluated',
+      total: 4,
+      covered: [
+        {
+          id: 'role_allow:PATCH /api/clients/{id}:admin',
+          testIds: ['QA-clients.detail-R01'],
+        },
+      ],
+      mismatched: [
+        {
+          obligation: {
+            id: 'role_deny:PATCH /api/clients/{id}:viewer',
+            kind: 'role_deny',
+            category: 'R',
+            featureIds: ['clients.detail'],
+            apiFeature: 'clients',
+            method: 'PATCH',
+            route: '/api/clients/{id}',
+            role: 'viewer',
+            expect: { status: 403, code: 'PERMISSION_DENIED' },
+          },
+          observed: [{ status: 200, testId: 'QA-clients.detail-R02' }],
+        },
+      ],
+      untested: [
+        {
+          id: 'unauthenticated:PATCH /api/clients/{id}',
+          kind: 'unauthenticated',
+          category: 'R',
+          featureIds: ['clients.detail'],
+          apiFeature: 'clients',
+          method: 'PATCH',
+          route: '/api/clients/{id}',
+          role: null,
+          expect: { status: 401, code: 'UNAUTHENTICATED' },
+        },
+        {
+          id: 'cross_tenant:PATCH /api/clients/{id}',
+          kind: 'cross_tenant',
+          category: 'T',
+          featureIds: ['clients.detail'],
+          apiFeature: 'clients',
+          method: 'PATCH',
+          route: '/api/clients/{id}',
+          role: null,
+          expect: { status: 404, code: 'NOT_FOUND' },
+        },
+      ],
+      unreadable: [],
+    });
+    expect(savedReport.coverage).toEqual(report.coverage);
+    expect('coverage' in savedTests).toBe(false);
+  });
+
+  it('--spec / --grep で絞った実行でも同じように coverage を評価する', async () => {
+    const tAllow = '[QA-clients.detail-R01][SPEC:"管理者は更新できる"] 管理者は更新できる';
+    const world = createWorld({
+      extractFeatureMap: () => ok(sampleFeatureMap),
+      listTests: [{ title: tAllow }],
+      runTests: [
+        {
+          title: tAllow,
+          status: 'expected',
+          results: [
+            {
+              status: 'passed',
+              errors: [],
+              attachments: [
+                encodeObservationAttachment([
+                  {
+                    method: 'PATCH',
+                    path: '/api/clients/c-1',
+                    status: 204,
+                    via: 'apiRequest',
+                    actor: { tenant: 'tenant-a', role: 'admin' },
+                    declared: false,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const report = await run(world, { spec: 'e2e/qa/invoice.qa.spec.ts:10', grep: 'R01' });
+
+    expect(report.ok).toBe(true);
+    expect(report.coverage).toMatchObject({
+      status: 'evaluated',
+      total: 4,
+      covered: [
+        {
+          id: 'role_allow:PATCH /api/clients/{id}:admin',
+          testIds: ['QA-clients.detail-R01'],
+        },
+      ],
+      mismatched: [],
+    });
+    expect(report.coverage.status === 'evaluated' ? report.coverage.untested : []).toHaveLength(3);
+  });
+
+  it('TEST が失敗した実行でも coverage を評価し、終了コードは TEST の失敗のままにする', async () => {
+    const tDeny = '[QA-clients.detail-R02][B2B:error-order-401-403-400-404] 閲覧者は更新できない';
+    const world = createWorld({
+      extractFeatureMap: () => ok(sampleFeatureMap),
+      listTests: [{ title: tDeny }],
+      runTests: [
+        {
+          title: tDeny,
+          status: 'unexpected',
+          results: [
+            {
+              ...failed,
+              attachments: [
+                encodeObservationAttachment([
+                  {
+                    method: 'PATCH',
+                    path: '/api/clients/c-1',
+                    status: 200,
+                    via: 'apiRequest',
+                    actor: { tenant: 'tenant-a', role: 'viewer' },
+                    declared: false,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const report = await run(world);
+
+    expect(report).toMatchObject({ ok: false, exitCode: 1, category: 'check_failed' });
+    expect(report.coverage).toMatchObject({
+      status: 'evaluated',
+      total: 4,
+      covered: [],
+      mismatched: [
+        {
+          obligation: { id: 'role_deny:PATCH /api/clients/{id}:viewer' },
+          observed: [{ status: 200, testId: 'QA-clients.detail-R02' }],
+        },
+      ],
+      unreadable: [],
+    });
+  });
+
+  it('読めない観測添付は coverage.unreadable に理由付きで記録し、公開 API は保護対象に誤照合しない', async () => {
+    const tBroken = '[QA-clients.detail-R01][SPEC:"管理者は更新できる"] 管理者は更新できる';
+    const tPublic = '[QA-clients.detail-H01][SPEC:"公開サマリが見られる"] 公開サマリが見られる';
+    const featureMapWithPublic = FeatureMapSchema.parse({
+      ...sampleFeatureMap,
+      allApis: [
+        ...sampleFeatureMap.allApis,
+        {
+          method: 'PATCH',
+          path: '/api/clients/summary',
+          roles: [],
+          feature: 'clients',
+        },
+      ],
+    });
+    const world = createWorld({
+      extractFeatureMap: () => ok(featureMapWithPublic),
+      listTests: [{ title: tBroken }, { title: tPublic }],
+      runTests: [
+        {
+          title: tBroken,
+          status: 'expected',
+          results: [
+            {
+              status: 'passed',
+              errors: [],
+              attachments: [
+                {
+                  name: 'keel-api-observations',
+                  contentType: 'application/json',
+                  body: Buffer.from('{broken-json', 'utf8').toString('base64'),
+                },
+              ],
+            },
+          ],
+        },
+        {
+          title: tPublic,
+          status: 'expected',
+          results: [
+            {
+              status: 'passed',
+              errors: [],
+              attachments: [
+                encodeObservationAttachment([
+                  {
+                    method: 'PATCH',
+                    path: '/api/clients/summary',
+                    status: 200,
+                    via: 'apiRequest',
+                    actor: { tenant: 'tenant-a', role: 'admin' },
+                    declared: false,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const report = await run(world);
+
+    expect(report).toMatchObject({ ok: true, exitCode: 0, category: 'ok' });
+    expect(report.coverage).toMatchObject({
+      status: 'evaluated',
+      total: 4,
+      covered: [],
+      mismatched: [],
+      unreadable: [
+        {
+          caseKey: `e2e/qa/invoice.qa.spec.ts:10:${tBroken}`,
+          testId: 'QA-clients.detail-R01',
+          reason: 'invalid_json',
+        },
+      ],
+    });
+  });
+
+  it('TEST まで進まなかった実行は coverage を unavailable (tests_not_run) にする', async () => {
+    const world = createWorld({
+      extractFeatureMap: () => ok(sampleFeatureMap),
+      steps: { 'web-build': { exitCode: 1 } },
+    });
+
+    const report = await run(world);
+
+    expect(report.exitCode).toBe(4);
+    expect(report.coverage).toEqual({
+      status: 'unavailable',
+      reason: 'tests_not_run',
+      message: 'TEST の Playwright レポートが無いため権限マトリクスの網羅を評価できませんでした',
+    });
+  });
+
+  it('TEST の Playwright JSON が読めなかった場合も実態に合う unavailable message を返す', async () => {
+    const world = createWorld({
+      extractFeatureMap: () => ok(sampleFeatureMap),
+      steps: { 'playwright-test': { exitCode: 1, stdout: '{not-json' } },
+    });
+
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      error: { phase: 'TEST', code: 'playwright_report_invalid' },
+    });
+    expect(report.coverage).toEqual({
+      status: 'unavailable',
+      reason: 'tests_not_run',
+      message: 'TEST の Playwright レポートが無いため権限マトリクスの網羅を評価できませんでした',
+    });
+  });
+
+  it('extractFeatureMap が失敗したら coverage を unavailable (featuremap_unavailable) にし exitCode には影響しない', async () => {
+    const world = createWorld({
+      extractFeatureMap: () => err(newInvalidArgumentError('未定義のロールが使われています')),
+    });
+
+    const report = await run(world);
+
+    expect(report.ok).toBe(true);
+    expect(report.exitCode).toBe(0);
+    expect(report.category).toBe('ok');
+    expect(report.coverage).toEqual({
+      status: 'unavailable',
+      reason: 'featuremap_unavailable',
+      message: '未定義のロールが使われています',
+    });
+  });
+
+  it('extractFeatureMap を差し替えなくても実ファイルから Feature Map を抽出して coverage を評価する', async () => {
+    const tList = '[QA-clients.list-R01][SPEC:"管理者は一覧取得できる"] 管理者は一覧取得できる';
+    const world = createWorld({
+      listTests: [{ title: tList }],
+      runTests: [
+        {
+          title: tList,
+          status: 'expected',
+          results: [
+            {
+              status: 'passed',
+              errors: [],
+              attachments: [
+                encodeObservationAttachment([
+                  {
+                    method: 'GET',
+                    path: '/api/clients',
+                    status: 200,
+                    via: 'apiRequest',
+                    actor: { tenant: 'tenant-a', role: 'admin' },
+                    declared: false,
+                  },
+                ]),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    writeProjectFile(
+      world.cwd,
+      'apps/api/src/features/clients/routes.ts',
+      "const listRoute = createRoute({ method: 'get', path: '/api/clients', middleware: [requireRole(['admin'])] });\napp.openapi(listRoute, () => {});\n",
+    );
+
+    const report = await run(world);
+
+    expect(report.ok).toBe(true);
+    expect(report.coverage).toMatchObject({
+      status: 'evaluated',
+      total: 4,
+      covered: [
+        {
+          id: 'role_allow:GET /api/clients:admin',
+          testIds: ['QA-clients.list-R01'],
+        },
+      ],
+      mismatched: [],
+    });
+  });
+});
+
 type CapturedIo = {
   readonly io: CliIo;
   readonly stdout: () => string;
@@ -1099,6 +1546,7 @@ describe('runCli qa run --json', () => {
       'phases',
       'guard',
       'tests',
+      'coverage',
       'error',
       'teardown',
     ]);

@@ -1,10 +1,19 @@
-import type { InternalError } from '@keel/runtime';
+import type { InternalError, InvalidArgumentError } from '@keel/runtime';
 import type { Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import { FeatureIdSchema, type Port } from './featuremap.type.ts';
+import {
+  ApiPathSchema,
+  FeatureIdSchema,
+  FeatureKeySchema,
+  type FeatureMap,
+  HttpMethodSchema,
+  type Port,
+  RoleNameSchema,
+} from './featuremap.type.ts';
 import {
   CommandArgSchema,
   CommandNameSchema,
+  type DirectoryPath,
   DirectoryPathSchema,
   type DurationMs,
   DurationMsSchema,
@@ -323,6 +332,222 @@ export const QaTestsReportSchema = z
 
 export type QaTestsReport = z.infer<typeof QaTestsReportSchema>;
 
+export const QaObligationIdSchema = z.string().min(1).brand<'QaObligationId'>();
+
+export type QaObligationId = z.infer<typeof QaObligationIdSchema>;
+
+export const QaCaseKeySchema = z.string().min(1).brand<'QaCaseKey'>();
+
+export type QaCaseKey = z.infer<typeof QaCaseKeySchema>;
+
+export const QaHttpStatusSchema = z.number().int().min(100).max(999).brand<'QaHttpStatus'>();
+
+export type QaHttpStatus = z.infer<typeof QaHttpStatusSchema>;
+
+export const QaObligationKindSchema = z.enum([
+  'unauthenticated',
+  'role_allow',
+  'role_deny',
+  'cross_tenant',
+]);
+
+export type QaObligationKind = z.infer<typeof QaObligationKindSchema>;
+
+export const QaObligationCategorySchema = z.enum(['R', 'T']);
+
+export type QaObligationCategory = z.infer<typeof QaObligationCategorySchema>;
+
+export const QaRoleAllowExpectSchema = z
+  .object({
+    status: z.literal('2xx'),
+  })
+  .strict()
+  .readonly();
+
+export const QaUnauthenticatedExpectSchema = z
+  .object({
+    status: z.literal(401),
+    code: z.literal('UNAUTHENTICATED'),
+  })
+  .strict()
+  .readonly();
+
+export const QaRoleDenyExpectSchema = z
+  .object({
+    status: z.literal(403),
+    code: z.literal('PERMISSION_DENIED'),
+  })
+  .strict()
+  .readonly();
+
+export const QaCrossTenantExpectSchema = z
+  .object({
+    status: z.literal(404),
+    code: z.literal('NOT_FOUND'),
+  })
+  .strict()
+  .readonly();
+
+export const QaObligationExpectSchema = z.union([
+  QaRoleAllowExpectSchema,
+  QaUnauthenticatedExpectSchema,
+  QaRoleDenyExpectSchema,
+  QaCrossTenantExpectSchema,
+]);
+
+export type QaObligationExpect = z.infer<typeof QaObligationExpectSchema>;
+
+const qaObligationBaseFields = {
+  id: QaObligationIdSchema,
+  featureIds: z.array(FeatureIdSchema).readonly(),
+  apiFeature: FeatureKeySchema,
+  method: HttpMethodSchema,
+  route: ApiPathSchema,
+};
+
+export const QaObligationSchema = z
+  .discriminatedUnion('kind', [
+    z
+      .object({
+        ...qaObligationBaseFields,
+        kind: z.literal('unauthenticated'),
+        category: z.literal('R'),
+        role: z.null(),
+        expect: QaUnauthenticatedExpectSchema,
+      })
+      .strict(),
+    z
+      .object({
+        ...qaObligationBaseFields,
+        kind: z.literal('role_allow'),
+        category: z.literal('R'),
+        role: RoleNameSchema,
+        expect: QaRoleAllowExpectSchema,
+      })
+      .strict(),
+    z
+      .object({
+        ...qaObligationBaseFields,
+        kind: z.literal('role_deny'),
+        category: z.literal('R'),
+        role: RoleNameSchema,
+        expect: QaRoleDenyExpectSchema,
+      })
+      .strict(),
+    z
+      .object({
+        ...qaObligationBaseFields,
+        kind: z.literal('cross_tenant'),
+        category: z.literal('T'),
+        role: z.null(),
+        expect: QaCrossTenantExpectSchema,
+      })
+      .strict(),
+  ])
+  .readonly();
+
+export type QaObligation = z.infer<typeof QaObligationSchema>;
+
+export const QaUnreadableObservationReasonSchema = z.enum([
+  'invalid_base64',
+  'invalid_json',
+  'schema_mismatch',
+]);
+
+export type QaUnreadableObservationReason = z.infer<typeof QaUnreadableObservationReasonSchema>;
+
+export const QaUnreadableObservationSchema = z
+  .object({
+    caseKey: QaCaseKeySchema,
+    testId: QaTestIdSchema.nullable(),
+    reason: QaUnreadableObservationReasonSchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaUnreadableObservation = z.infer<typeof QaUnreadableObservationSchema>;
+
+export const QaCoveredObligationSchema = z
+  .object({
+    id: QaObligationIdSchema,
+    testIds: z.array(QaTestIdSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type QaCoveredObligation = z.infer<typeof QaCoveredObligationSchema>;
+
+export const QaObservedStatusSchema = z
+  .object({
+    status: QaHttpStatusSchema,
+    testId: QaTestIdSchema.nullable(),
+  })
+  .strict()
+  .readonly();
+
+export type QaObservedStatus = z.infer<typeof QaObservedStatusSchema>;
+
+export const QaMismatchedObligationSchema = z
+  .object({
+    obligation: QaObligationSchema,
+    observed: z.array(QaObservedStatusSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type QaMismatchedObligation = z.infer<typeof QaMismatchedObligationSchema>;
+
+const qaCoverageReportFields = {
+  total: QaCountSchema,
+  covered: z.array(QaCoveredObligationSchema).readonly(),
+  mismatched: z.array(QaMismatchedObligationSchema).readonly(),
+  untested: z.array(QaObligationSchema).readonly(),
+};
+
+export const QaCoverageReportSchema = z
+  .object({
+    ...qaCoverageReportFields,
+  })
+  .strict()
+  .readonly();
+
+export type QaCoverageReport = z.infer<typeof QaCoverageReportSchema>;
+
+export const QaCoverageUnavailableReasonSchema = z.enum([
+  'tests_not_run',
+  'featuremap_unavailable',
+]);
+
+export type QaCoverageUnavailableReason = z.infer<typeof QaCoverageUnavailableReasonSchema>;
+
+export const QaCoverageUnavailableMessageSchema = z
+  .string()
+  .min(1)
+  .brand<'QaCoverageUnavailableMessage'>();
+
+export type QaCoverageUnavailableMessage = z.infer<typeof QaCoverageUnavailableMessageSchema>;
+
+export const QaRunCoverageSchema = z
+  .discriminatedUnion('status', [
+    z
+      .object({
+        status: z.literal('evaluated'),
+        ...qaCoverageReportFields,
+        unreadable: z.array(QaUnreadableObservationSchema).readonly(),
+      })
+      .strict(),
+    z
+      .object({
+        status: z.literal('unavailable'),
+        reason: QaCoverageUnavailableReasonSchema,
+        message: QaCoverageUnavailableMessageSchema,
+      })
+      .strict(),
+  ])
+  .readonly();
+
+export type QaRunCoverage = z.infer<typeof QaRunCoverageSchema>;
+
 export const QaPhaseResultSchema = z
   .object({
     name: QaPhaseNameSchema,
@@ -385,6 +610,7 @@ const qaRunReportBodyFields = {
   phases: z.array(QaPhaseResultSchema).readonly(),
   guard: QaGuardReportSchema,
   tests: QaTestsReportSchema,
+  coverage: QaRunCoverageSchema,
 };
 
 const qaRunReportTailFields = {
@@ -701,6 +927,10 @@ export type QaSleep = (durationMs: DurationMs) => ResultAsync<void, never>;
 
 export type QaIsInterrupted = () => boolean;
 
+export type QaExtractFeatureMap = (
+  cwd: DirectoryPath,
+) => Result<FeatureMap, InvalidArgumentError | InternalError>;
+
 export type QaLockDeps = {
   readonly now: QaNow;
   readonly currentPid: QaCurrentPid;
@@ -740,6 +970,7 @@ export type QaDeps = {
   readonly readinessTimeoutMs?: DurationMs;
   readonly readinessIntervalMs?: DurationMs;
   readonly teardownGraceMs?: DurationMs;
+  readonly extractFeatureMap?: QaExtractFeatureMap;
 };
 
 export type QaRunDeps = QaDeps & {

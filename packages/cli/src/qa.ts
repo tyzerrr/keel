@@ -13,9 +13,15 @@ import { createServer } from 'node:net';
 import { constants } from 'node:os';
 import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
+import {
+  type InternalError,
+  type InvalidArgumentError,
+  newInternalError,
+  validateZodSchema,
+} from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import { z } from 'zod';
+import { extractFeatureMap } from './featuremap.ts';
 import { KeelProjectConfigSchema, type Port, PortSchema } from './featuremap.type.ts';
 import {
   ErrnoLikeSchema,
@@ -23,8 +29,11 @@ import {
   KeelE2ePackageManifestSchema,
   type ProcessId,
   ProcessIdSchema,
+  type QaCoverageUnavailableMessage,
+  QaCoverageUnavailableMessageSchema,
   type QaDaemonHandle,
   type QaDaemonParams,
+  type QaExtractFeatureMap,
   type QaFailure,
   QaFilePathSchema,
   type QaHealthProbe,
@@ -34,6 +43,7 @@ import {
   type QaPlaywrightReport,
   type QaPostRunGuardSummary,
   type QaRunArgs,
+  type QaRunCoverage,
   type QaRunDeps,
   type QaRunId,
   type QaRunOptionsInput,
@@ -55,6 +65,7 @@ import {
   verifyPostRunGuard,
   verifyQaShaGuards,
 } from './qa-guard.ts';
+import { evaluateQaCoverage, extractQaObservedCalls, newQaObligations } from './qa-plan.ts';
 import { runExec } from './runner.ts';
 import {
   type CheckResult,
@@ -95,6 +106,14 @@ const EMPTY_TESTS: QaTestsReport = {
   titleWarnings: [],
   failures: [],
   cases: [],
+};
+
+const TESTS_NOT_RUN_COVERAGE: QaRunCoverage = {
+  status: 'unavailable',
+  reason: 'tests_not_run',
+  message: QaCoverageUnavailableMessageSchema.parse(
+    'TEST の Playwright レポートが無いため権限マトリクスの網羅を評価できませんでした',
+  ),
 };
 
 const newExitCode = (code: number): ExitCode => ExitCodeSchema.parse(Math.max(0, Math.trunc(code)));
@@ -251,7 +270,48 @@ const resolveQaDeps = (deps: QaRunDeps) => ({
   readinessTimeoutMs: deps.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS,
   readinessIntervalMs: deps.readinessIntervalMs ?? DEFAULT_READINESS_INTERVAL_MS,
   teardownGraceMs: deps.teardownGraceMs ?? DEFAULT_TEARDOWN_GRACE_MS,
+  extractFeatureMap: deps.extractFeatureMap ?? extractFeatureMap,
 });
+
+const newCoverageUnavailableMessage = (
+  error: InvalidArgumentError | InternalError,
+): QaCoverageUnavailableMessage => {
+  const detail = error.kind === 'Internal' ? describeCause(error.cause) : error.message;
+  return QaCoverageUnavailableMessageSchema.parse(
+    detail.length > 0 ? detail : 'Feature Map の抽出に失敗しました',
+  );
+};
+
+const evaluateRunCoverage = (params: {
+  readonly cwd: DirectoryPath | null;
+  readonly testReport: QaPlaywrightReport | null;
+  readonly extractFeatureMap: QaExtractFeatureMap;
+}): QaRunCoverage => {
+  if (params.cwd === null || params.testReport === null) {
+    return TESTS_NOT_RUN_COVERAGE;
+  }
+  const cwd = params.cwd;
+  const report = params.testReport;
+  return params.extractFeatureMap(cwd).match(
+    (featureMap): QaRunCoverage => {
+      const { calls, unreadable } = extractQaObservedCalls({ report, cwd });
+      return {
+        status: 'evaluated',
+        ...evaluateQaCoverage({
+          endpoints: featureMap.allApis,
+          obligations: newQaObligations(featureMap),
+          observations: calls,
+        }),
+        unreadable,
+      };
+    },
+    (error): QaRunCoverage => ({
+      status: 'unavailable',
+      reason: 'featuremap_unavailable',
+      message: newCoverageUnavailableMessage(error),
+    }),
+  );
+};
 
 const isExistingDirectory = Result.fromThrowable(
   (path: string): boolean => statSync(path).isDirectory(),
@@ -532,6 +592,7 @@ export const parseQaUsageErrorReport = (params: {
       skipped: 0,
     },
     tests: EMPTY_TESTS,
+    coverage: TESTS_NOT_RUN_COVERAGE,
     error: { phase: 'PREFLIGHT', code: 'invalid_options', message: params.message },
     teardown: { ok: true },
   }).mapErr(newInternalError);
@@ -1259,6 +1320,11 @@ export const runQa = (
         skipped: guardSummary?.skipped ?? tests.skipped,
       },
       tests,
+      coverage: evaluateRunCoverage({
+        cwd,
+        testReport,
+        extractFeatureMap: deps.extractFeatureMap,
+      }),
       error:
         finalFailure === null
           ? null
