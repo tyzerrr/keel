@@ -1198,7 +1198,10 @@ describe('アーキテクチャ・Lint プリセット', () => {
     });
 
     it.each([
-      [WEB, 'export const set = (el: HTMLElement, text: string) => { el.textContent = text; };\n'],
+      [
+        WEB_API_CLIENT_TEST,
+        'export const set = (el: HTMLElement, text: string) => { el.textContent = text; };\n',
+      ],
       [WEB, 'export const read = (el: HTMLElement) => el.innerHTML;\n'],
       [WEB, "export const lang = 'javascript';\n"],
       [WEB, "export const doc = 'see javascript: the good parts';\n"],

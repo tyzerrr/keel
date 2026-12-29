@@ -476,6 +476,57 @@ const apiRawHonoAppGroup = {
   syntax: [rawHonoBaseNewSyntax],
 };
 
+const appImmutableDataMessage =
+  'オブジェクトや配列を書き換えないでください。新しい値を作って返してください（スプレッド、toSorted、toSpliced など）。書き換えると、Lint が値の出どころを追えなくなります。';
+
+const mutatingArrayMethodPattern =
+  '/^(push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin)$/';
+const mutatingArrayMethodMatch = `:matches([computed=false][property.name=${mutatingArrayMethodPattern}], [computed=true][property.value=${mutatingArrayMethodPattern}], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=${mutatingArrayMethodPattern}])`;
+
+const appImmutableDataGroup = {
+  name: 'app-immutable-data',
+  scope: 'non-test',
+  syntax: [
+    {
+      selector: "AssignmentExpression[left.type='MemberExpression']",
+      message: appImmutableDataMessage,
+    },
+    {
+      selector:
+        "ForInStatement[left.type='MemberExpression'], ForOfStatement[left.type='MemberExpression']",
+      message: appImmutableDataMessage,
+    },
+    {
+      selector:
+        'ArrayPattern > MemberExpression.elements, ObjectPattern > Property > MemberExpression.value, AssignmentPattern > MemberExpression.left, RestElement > MemberExpression.argument',
+      message: appImmutableDataMessage,
+    },
+    {
+      selector:
+        'AssignmentExpression > TSSatisfiesExpression.left, UpdateExpression > TSSatisfiesExpression.argument, ForInStatement > TSSatisfiesExpression.left, ForOfStatement > TSSatisfiesExpression.left, ArrayPattern > TSSatisfiesExpression.elements, ObjectPattern > Property > TSSatisfiesExpression.value, AssignmentPattern > TSSatisfiesExpression.left, RestElement > TSSatisfiesExpression.argument',
+      message: appImmutableDataMessage,
+    },
+    {
+      selector: "UnaryExpression[operator='delete']",
+      message: appImmutableDataMessage,
+    },
+    {
+      selector: "UpdateExpression[argument.type='MemberExpression']",
+      message: appImmutableDataMessage,
+    },
+    {
+      selector: [
+        `CallExpression > MemberExpression.callee${mutatingArrayMethodMatch}`,
+        `CallExpression > ChainExpression.callee > MemberExpression${mutatingArrayMethodMatch}`,
+        `CallExpression > TSSatisfiesExpression.callee > MemberExpression${mutatingArrayMethodMatch}`,
+        `CallExpression > TSSatisfiesExpression.callee > ChainExpression.expression > MemberExpression.expression${mutatingArrayMethodMatch}`,
+        `TaggedTemplateExpression > MemberExpression.tag${mutatingArrayMethodMatch}`,
+      ].join(', '),
+      message: appImmutableDataMessage,
+    },
+  ],
+};
+
 const apiGroup = {
   name: 'api',
   scope: 'all',
@@ -836,7 +887,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     newAppConfigs({ files: appFiles, groups: [appRawHonoAppGroup] }),
     newAppConfigs({
       files: appSourceFiles,
-      groups: [runtimeTestingImportGroup, appRawHonoAppGroup],
+      groups: [runtimeTestingImportGroup, appRawHonoAppGroup, appImmutableDataGroup],
     }),
     newAppConfigs({
       files: apiSourceFiles,
@@ -846,6 +897,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         apiRawDbDriverGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
+        appImmutableDataGroup,
       ],
     }),
     newAppConfigs({
@@ -856,6 +908,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         apiReportInternalErrorGroup,
         apiDbClientDynamicImportGroup,
         runtimeTestingImportGroup,
+        appImmutableDataGroup,
       ],
       exemptGroupNames: ['no-dynamic-import'],
     }),
@@ -866,6 +919,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         apiRawHonoAppGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
+        appImmutableDataGroup,
       ],
     }),
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
@@ -878,15 +932,22 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         webTestIdGroup,
         webApiErrorGroup,
         runtimeTestingImportGroup,
+        appImmutableDataGroup,
       ],
     }),
     newAppConfigs({
       files: webSourceApiClientFiles,
-      groups: [webGroup, webFetchGroup, webTestIdGroup, runtimeTestingImportGroup],
+      groups: [
+        webGroup,
+        webFetchGroup,
+        webTestIdGroup,
+        runtimeTestingImportGroup,
+        appImmutableDataGroup,
+      ],
     }),
     newAppConfigs({
       files: webApiClientFiles,
-      groups: [webGroup, webTestIdGroup, runtimeTestingImportGroup],
+      groups: [webGroup, webTestIdGroup, runtimeTestingImportGroup, appImmutableDataGroup],
     }),
     {
       files: ['apps/api/src/adapter/infrastructure/db/client.ts'],
