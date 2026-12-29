@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +11,6 @@ import { z } from 'zod';
 
 const presetsDir = dirname(fileURLToPath(import.meta.url));
 const packageDir = resolve(presetsDir, '..');
-const requireFromPresets = createRequire(import.meta.url);
 
 const collectRuleIds = (results: readonly ESLint.LintResult[]): ReadonlySet<string> =>
   new Set(
@@ -411,7 +409,13 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
   it('dependency-cruiser.cjs を require と dependency-cruiser 本体の両方で読み込める', async () => {
     const configPath = join(presetsDir, 'dependency-cruiser.cjs');
-    const loaded = DepcruiseConfigSchema.safeParse(requireFromPresets(configPath));
+    const requireResult = spawnSync(
+      process.execPath,
+      ['-e', 'process.stdout.write(JSON.stringify(require(process.argv[1])))', configPath],
+      { encoding: 'utf8' },
+    );
+    expect(requireResult.status).toBe(0);
+    const loaded = DepcruiseConfigSchema.safeParse(JSON.parse(requireResult.stdout));
 
     expect(loaded.success).toBe(true);
     const ruleNames = loaded.data?.forbidden.map((rule) => rule.name);

@@ -81,6 +81,18 @@ export const exemptions = [
     reason:
       'PaginationQuerySchema が数値・文字列両対応に z.preprocess を使っている。runtime の改修レーンで z.union と .pipe() へ置き換えて外す。',
   },
+  {
+    files: ['packages/cli/src/verify.ts', 'packages/cli/src/verify-web-bundle.ts'],
+    exempt: { group: 'no-create-require' },
+    reason:
+      'パッケージ解決パスの検査に createRequire(fromFile).resolve.paths を使っている（require 実行はしていない）。',
+  },
+  {
+    files: ['packages/e2e/src/keel-test.test.ts'],
+    exempt: { group: 'no-create-require' },
+    reason:
+      'Playwright CLI のパス解決に createRequire(import.meta.url).resolve を使っている。QA スレッド担当ファイルのため変更せず免除する。',
+  },
 ];
 
 export const newRepositoryEslintConfig = (rows) =>
