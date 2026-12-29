@@ -479,6 +479,12 @@ describe('optionalTenantSelfRef', () => {
     expectTypeOf(own).toExtend<ColumnsParameter<typeof own>>();
     expectTypeOf(other).not.toExtend<ColumnsParameter<typeof other>>();
   });
+
+  it('返すカラムビルダーは、参照や型を変えられるメソッドを公開しない', () => {
+    const builder = optionalTenantSelfRef('departments', 'parent_id');
+
+    expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_' | 'keelSelfRefTable'>();
+  });
 });
 
 describe('keelIdempotencyTable', () => {

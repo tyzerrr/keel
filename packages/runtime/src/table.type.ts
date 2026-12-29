@@ -149,7 +149,7 @@ export type OptionalTenantRefColumnBuilder<
 export type OptionalTenantSelfRefColumnBuilder<
   TName extends string,
   TColumnName extends string,
-> = $Type<PgUUIDBuilderInitial<TColumnName>, RecordId> & {
+> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, RecordId>, '_'> & {
   readonly keelSelfRefTable?: TName;
 };
 
