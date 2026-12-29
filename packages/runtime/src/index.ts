@@ -204,6 +204,7 @@ export {
   keelTable,
   parseRecordId,
   parseRecordVersion,
+  tenantRef,
 } from './table.ts';
 export {
   RecordIdSchema,
@@ -222,5 +223,6 @@ export {
   type KeelTableReservedSqlColumns,
   type RecordId,
   type RecordVersion,
+  type TenantRefColumnBuilder,
 } from './table.type.ts';
 export { validateZodSchema } from './validate-zod-schema.ts';

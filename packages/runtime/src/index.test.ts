@@ -135,6 +135,7 @@ describe('@keel/runtime public API', () => {
         'parseTotalCount',
         'parseUserId',
         'sumMoney',
+        'tenantRef',
         'toHttpResponse',
         'validateZodSchema',
       ].sort(),

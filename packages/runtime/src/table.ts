@@ -1,4 +1,13 @@
-import { integer, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import {
+  type ExtraConfigColumn,
+  foreignKey,
+  integer,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from 'drizzle-orm/pg-core';
 import type { Result } from 'neverthrow';
 import type { TenantId } from './auth-context.type.ts';
 import type { InvalidArgumentError } from './errors.type.ts';
@@ -13,12 +22,14 @@ import type {
 import {
   type KeelBaseColumnBuilders,
   type KeelIdempotencyColumnBuilders,
+  type KeelTable,
   type KeelTableBaseColumnBuilders,
   type KeelTableDefinition,
   type KeelTableDomainColumns,
   type KeelTableExtraConfig,
   type KeelTableReservedColumns,
   type KeelTableReservedSqlColumns,
+  type TenantRefColumnBuilder,
   RecordIdSchema,
   RecordVersionSchema,
   type RecordId,
@@ -59,14 +70,42 @@ const newKeelTableBaseColumns = (): KeelTableBaseColumnBuilders => ({
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
 });
 
+const tenantRefTargets = new WeakMap<object, KeelTable>();
+
+export const tenantRef = <TTarget extends KeelTable, TColumnName extends string>(
+  target: TTarget,
+  columnName: TColumnName,
+): TenantRefColumnBuilder<TTarget, TColumnName> => {
+  const builder = uuid(columnName).notNull().$type<TTarget['id']['_']['data']>();
+  tenantRefTargets.set(builder, target);
+  return builder;
+};
+
 export const keelTable = <TName extends string, TColumns extends KeelTableDomainColumns>(
   name: TName,
   columns: TColumns & KeelTableReservedColumns & KeelTableReservedSqlColumns<TColumns>,
   extra?: KeelTableExtraConfig<TColumns>,
 ): KeelTableDefinition<TName, TColumns> => {
   const domainColumns: TColumns = columns;
-  return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns() }, (self) => [
-    unique(`${name}_tenant_id_id_unique`).on(self.tenantId, self.id),
-    ...(extra?.(self) ?? []),
-  ]);
+  return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns() }, (self) => {
+    const columnsByKey: Readonly<Record<string, ExtraConfigColumn>> = self;
+    const tenantForeignKeys = Object.entries(columnsByKey).flatMap(([key, column]) => {
+      const builder = domainColumns[key];
+      const target = builder === undefined ? undefined : tenantRefTargets.get(builder);
+      return target === undefined
+        ? []
+        : [
+            foreignKey({
+              name: `${name}_${column.name}_tenant_fk`,
+              columns: [self.tenantId, column],
+              foreignColumns: [target.tenantId, target.id],
+            }),
+          ];
+    });
+    return [
+      unique(`${name}_tenant_id_id_unique`).on(self.tenantId, self.id),
+      ...tenantForeignKeys,
+      ...(extra?.(self) ?? []),
+    ];
+  });
 };
