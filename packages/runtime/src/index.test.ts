@@ -9,6 +9,7 @@ import type {
 } from './idempotency.type.ts';
 import * as runtime from './index.ts';
 import type { KeelQaResetRequest, QaInputSource, QaKeelEnv } from './qa-protocol.type.ts';
+import type { AnyTableRecordId, RecordId, SingleRecordTableName } from './record-id.type.ts';
 import type { ScopedQueryResultHKT } from './scoped-repo.type.ts';
 
 describe('@keel/runtime public API', () => {
@@ -21,6 +22,8 @@ describe('@keel/runtime public API', () => {
       'SeedTenantSchema',
       'SeedEntityCollectionsSchema',
       'SeedEntityCountsMapSchema',
+      'RecordIdSchema',
+      'RecordIdValueSchema',
       'newQaRecordId',
       'QuantitySchema',
       'TaxableSchema',
@@ -67,6 +70,7 @@ describe('@keel/runtime public API', () => {
         'SeedEntityRefSchema',
         'SeedEntityStateSchema',
         'SeedEpochSchema',
+        'SeedRecordIdSchema',
         'SeedScenarioNameSchema',
         'UnitPriceSchema',
         'defineSeedScenarios',
@@ -100,7 +104,6 @@ describe('@keel/runtime public API', () => {
         'PageNumberSchema',
         'PaginationMetaSchema',
         'PaginationQuerySchema',
-        'RecordIdSchema',
         'RecordVersionSchema',
         'TenantIdSchema',
         'TotalCountSchema',
@@ -141,6 +144,7 @@ describe('@keel/runtime public API', () => {
         'newNotFoundError',
         'newPermissionDeniedError',
         'newUnauthenticatedError',
+        'newRecordIdSchema',
         'newUnavailableError',
         'parseIdempotencyKey',
         'parseMaxRows',
@@ -196,5 +200,19 @@ describe('@keel/runtime の公開ヘルパー', () => {
 
   it('ScopedQueryResultHKT を型として公開する', () => {
     expectTypeOf<runtime.ScopedQueryResultHKT>().toEqualTypeOf<ScopedQueryResultHKT>();
+  });
+
+  it('ルートの parseRecordId は、テーブル別の ID を返す', () => {
+    const id = '550e8400-e29b-41d4-a716-446655440000';
+    const parsed = runtime.parseRecordId('clients', id);
+
+    expect(parsed).toEqual(ok(id));
+    expectTypeOf(parsed._unsafeUnwrap()).toEqualTypeOf<runtime.RecordId<'clients'>>();
+    expectTypeOf<runtime.RecordId<'clients'>>().toEqualTypeOf<RecordId<'clients'>>();
+    expectTypeOf<runtime.AnyTableRecordId>().toEqualTypeOf<AnyTableRecordId>();
+    expectTypeOf<runtime.SingleRecordTableName<'clients'>>().toEqualTypeOf<
+      SingleRecordTableName<'clients'>
+    >();
+    expectTypeOf<runtime.SingleRecordTableName<'clients' | 'invoices'>>().toBeNever();
   });
 });
