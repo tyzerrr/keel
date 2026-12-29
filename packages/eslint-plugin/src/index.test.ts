@@ -144,7 +144,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-optional-openapi-body',
   'no-swallowed-result',
   'require-idempotency-header-in-mutating-fetch',
-  'require-idempotency-key-in-app-mutation',
   'require-idempotency-store-in-app',
   'require-idempotency-unique-index',
   'require-keel-base-columns',
@@ -232,8 +231,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(51);
-    expect(strictKeys.size).toBe(78);
+    expect(recommendedKeys.size).toBe(50);
+    expect(strictKeys.size).toBe(77);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -249,7 +248,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(129);
+    expect(severities).toHaveLength(127);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -616,12 +615,6 @@ describe('@keel/eslint-plugin', () => {
       'require-idempotency-header-in-mutating-fetch',
       '/repo/apps/web/src/features/clients/api.ts',
       "import { apiFetch } from '../../shared/api-client.ts'; export const create = () => apiFetch('/api/clients', Schema, { method: 'POST' });",
-    ],
-    [
-      'recommended',
-      'require-idempotency-key-in-app-mutation',
-      '/repo/apps/web/src/features/clients/components/ClientFormModal.tsx',
-      "import { useAppMutation } from '@keel/ui'; export const useMut = () => useAppMutation({ mutationFn: (p) => createClient(p) });",
     ],
     [
       'recommended',
