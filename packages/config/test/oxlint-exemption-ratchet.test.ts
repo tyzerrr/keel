@@ -9,7 +9,7 @@ import { z } from 'zod';
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(packageDir, '../..');
 const workspace = mkdtempSync(join(tmpdir(), 'keel-oxlint-ratchet-'));
-const TEST_FILES_PATTERN = '**/*.{test,spec}.{ts,tsx,mts,cts}';
+const TEST_FILES_PATTERN = '**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
 const OxlintOverrideSchema = z
   .object({

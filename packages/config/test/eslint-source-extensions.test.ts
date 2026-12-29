@@ -1,10 +1,16 @@
-import keelPlugin from '@keel/eslint-plugin';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import keelPlugin, { SOURCE_EXTENSION_GLOB, SOURCE_EXTENSIONS } from '@keel/eslint-plugin';
+import extractDepcruiseConfig from 'dependency-cruiser/config-utl/extract-depcruise-config';
 import { ESLint, type Linter } from 'eslint';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { keelArchitectureEslintConfig } from '../presets/architecture-eslint.mjs';
 import { newKeelEslintConfig } from '../presets/eslint.config.mjs';
 import { crossCuttingConfigs } from '../presets/eslint-base.mjs';
+
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 const RAW_BUTTON_CODE =
   'export const SaveButton = () => <button data-testid="invoice.save" type="button">保存</button>;\n';
@@ -152,5 +158,53 @@ describe('@keel/architecture の対象', () => {
     expect(await computeConfig(keelArchitectureEslintConfig, 'apps/web/src/x.jsx')).toEqual(
       tsxConfig,
     );
+  });
+});
+
+const OxlintOverridesSchema = z.object({
+  overrides: z.array(z.object({ files: z.array(z.string()) })),
+});
+
+describe('JSON・正規表現のテスト拡張子一覧が定義元と一致している', () => {
+  it('ルート oxlint.json のテスト向け override が全 8 拡張子を含む', () => {
+    const oxlint = OxlintOverridesSchema.parse(
+      JSON.parse(readFileSync(resolve(repositoryRoot, 'oxlint.json'), 'utf8')),
+    );
+    const testPatterns = oxlint.overrides.flatMap(({ files }) =>
+      files.filter((pattern) => pattern.includes('{test,spec}')),
+    );
+    expect(testPatterns).toEqual([`**/*.{test,spec}.${SOURCE_EXTENSION_GLOB}`]);
+  });
+
+  it.each([
+    ['プリセット dependency-cruiser.cjs', 'packages/config/presets/dependency-cruiser.cjs'],
+    ['ルート .dependency-cruiser.cjs', '.dependency-cruiser.cjs'],
+  ])('%s のテストファイル判定正規表現が全 8 拡張子に一致する', async (_label, relPath) => {
+    const config = await extractDepcruiseConfig(resolve(repositoryRoot, relPath));
+    const patterns = (config.forbidden ?? []).flatMap(({ from }) =>
+      [from.path, from.pathNot].flatMap((entry) => {
+        const list = Array.isArray(entry) ? entry : entry === undefined ? [] : [entry];
+        return list.flatMap((value) =>
+          typeof value === 'string' && value.includes('(test|spec)') ? [value] : [],
+        );
+      }),
+    );
+
+    expect(patterns.length).toBeGreaterThan(0);
+
+    for (const pattern of patterns) {
+      expect(pattern).not.toContain('[cm]?tsx?');
+      const regex = new RegExp(pattern);
+      for (const ext of SOURCE_EXTENSIONS) {
+        for (const kind of ['test', 'spec']) {
+          const samplePath = `apps/api/src/usecase/interactors/sample.${kind}.${ext}`;
+          expect({ pattern, samplePath, matched: regex.test(samplePath) }).toEqual({
+            pattern,
+            samplePath,
+            matched: true,
+          });
+        }
+      }
+    }
   });
 });

@@ -44,7 +44,7 @@ module.exports = {
         'usecase/interactors must depend only on domain and usecase/interfaces (inject concrete implementations via IContainer)',
       from: {
         path: '^apps/api/src/usecase/interactors/',
-        pathNot: '\\.(test|spec)\\.[cm]?tsx?$',
+        pathNot: '\\.(test|spec)\\.[cm]?[jt]sx?$',
       },
       to: {
         path: `^apps/api/src/(adapter|usecase/(interactors|services|repositories)|__qa)/|${API_ENTRYPOINT_PATTERN}`,
@@ -55,7 +55,7 @@ module.exports = {
       severity: 'error',
       comment:
         '#32 R1: an interactor test may depend on domain and usecase/interfaces plus its own subject only; other interactors, services, repositories, adapter and __qa must be replaced by IContainer fakes',
-      from: { path: '^apps/api/src/usecase/interactors/(.+)\\.(test|spec)\\.[cm]?tsx?$' },
+      from: { path: '^apps/api/src/usecase/interactors/(.+)\\.(test|spec)\\.[cm]?[jt]sx?$' },
       to: {
         path: `^apps/api/src/(adapter|usecase/(interactors|services|repositories)|__qa)/|${API_ENTRYPOINT_PATTERN}`,
         pathNot: '^apps/api/src/usecase/interactors/$1\\.ts$',
@@ -129,7 +129,7 @@ module.exports = {
       severity: 'error',
       comment:
         '#37 R2: apps/api production code must not import devDependencies at runtime (type-only imports and test files are exempt)',
-      from: { path: '^apps/api/src/', pathNot: '\\.(test|spec)\\.[cm]?tsx?$' },
+      from: { path: '^apps/api/src/', pathNot: '\\.(test|spec)\\.[cm]?[jt]sx?$' },
       to: { dependencyTypes: ['npm-dev'], dependencyTypesNot: ['type-only'] },
     },
     {
@@ -137,7 +137,7 @@ module.exports = {
       severity: 'error',
       comment:
         '#37 R2: apps/api production code must not statically import the drizzle-orm/pglite driver; load it with a dynamic import() only on the QA / test path',
-      from: { path: '^apps/api/src/', pathNot: '\\.(test|spec)\\.[cm]?tsx?$' },
+      from: { path: '^apps/api/src/', pathNot: '\\.(test|spec)\\.[cm]?[jt]sx?$' },
       to: {
         path: '(^|node_modules/)drizzle-orm/pglite(/|$)',
         dynamic: false,
