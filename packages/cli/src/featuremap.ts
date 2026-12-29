@@ -43,6 +43,8 @@ const DEFAULT_ROLES: readonly RoleName[] = [
 
 const FEATURE_MAP_FILE = 'featuremap.json';
 
+const FEATURE_MAP_GENERATE_COMMAND = 'keel featuremap --out featuremap.json';
+
 const readUtf8File = Result.fromThrowable(
   (filePath: string): string => readFileSync(filePath, 'utf8'),
   (cause): InternalError => newInternalError(cause),
@@ -206,11 +208,12 @@ export const extractFeatureMap = (
   readRolesConfig(cwd).andThen((roles) =>
     extractSources(cwd)
       .andThen((sources) => validateRoleInvariants(roles, sources))
-      .andThen(({ allApis, routeEntries, authMissing, unmapped, seedScenarios }) => {
+      .andThen(({ allApis, shell, routeEntries, authMissing, unmapped, seedScenarios }) => {
         const features = routeEntries.map((entry) => buildFeatureEntry(entry, roles, allApis));
         return validateZodSchema(FeatureMapSchema, {
           schemaVersion: 1,
           roles,
+          shell,
           features,
           allApis,
           diagnostics: {
@@ -269,33 +272,48 @@ const newDiagnosticReasons = (
   return reasonByDiagnostic.flatMap(([reason, count]) => (count > 0 ? [reason] : []));
 };
 
+const newCheckRemediation = (storedReasons: readonly FeatureMapCheckReason[]): string =>
+  storedReasons.includes('featuremap_missing')
+    ? `${FEATURE_MAP_GENERATE_COMMAND} を実行して ${FEATURE_MAP_FILE} を生成してください`
+    : `${FEATURE_MAP_GENERATE_COMMAND} を実行して ${FEATURE_MAP_FILE} を再生成してください`;
+
 export const checkFeatureMap = (
   cwd: string,
 ): Result<FeatureMapCheckReport, InvalidArgumentError | InternalError> =>
   extractFeatureMap(cwd).andThen((fresh) =>
     inspectStoredFeatureMap(cwd, fresh).andThen((storedReasons) => {
       const reasons = [...storedReasons, ...newDiagnosticReasons(fresh.diagnostics)];
-      return validateZodSchema(
-        FeatureMapCheckReportSchema,
-        reasons.length === 0
-          ? {
-              command: 'featuremap',
-              ok: true,
-              exitCode: 0,
-              category: 'ok',
-              drifted: false,
-              diagnostics: fresh.diagnostics,
-              reasons,
-            }
-          : {
-              command: 'featuremap',
-              ok: false,
-              exitCode: 1,
-              category: 'check_failed',
-              drifted: storedReasons.length > 0,
-              diagnostics: fresh.diagnostics,
-              reasons,
-            },
-      );
+      if (reasons.length === 0) {
+        return validateZodSchema(FeatureMapCheckReportSchema, {
+          command: 'featuremap',
+          ok: true,
+          exitCode: 0,
+          category: 'ok',
+          drifted: false,
+          diagnostics: fresh.diagnostics,
+          reasons,
+        });
+      }
+      if (storedReasons.length > 0) {
+        return validateZodSchema(FeatureMapCheckReportSchema, {
+          command: 'featuremap',
+          ok: false,
+          exitCode: 1,
+          category: 'check_failed',
+          drifted: true,
+          diagnostics: fresh.diagnostics,
+          reasons,
+          remediation: newCheckRemediation(storedReasons),
+        });
+      }
+      return validateZodSchema(FeatureMapCheckReportSchema, {
+        command: 'featuremap',
+        ok: false,
+        exitCode: 1,
+        category: 'check_failed',
+        drifted: false,
+        diagnostics: fresh.diagnostics,
+        reasons,
+      });
     }),
   );

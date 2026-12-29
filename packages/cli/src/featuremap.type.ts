@@ -155,6 +155,7 @@ export const FeatureMapSchema = z
   .object({
     schemaVersion: z.literal(1),
     roles: z.array(RoleNameSchema).readonly(),
+    shell: FeatureShellSchema.nullable(),
     features: z.array(FeatureEntrySchema).readonly(),
     allApis: z.array(FeatureApiEndpointSchema).readonly(),
     diagnostics: FeatureMapDiagnosticsSchema,
@@ -241,8 +242,12 @@ export const FeatureMapCheckReasonSchema = z.enum([
 
 export type FeatureMapCheckReason = z.infer<typeof FeatureMapCheckReasonSchema>;
 
+export const FeatureMapRemediationSchema = z.string().min(1).brand<'FeatureMapRemediation'>();
+
+export type FeatureMapRemediation = z.infer<typeof FeatureMapRemediationSchema>;
+
 export const FeatureMapCheckReportSchema = z
-  .discriminatedUnion('ok', [
+  .union([
     z
       .object({
         command: z.literal('featuremap'),
@@ -260,7 +265,19 @@ export const FeatureMapCheckReportSchema = z
         ok: z.literal(false),
         exitCode: z.literal(1),
         category: z.literal('check_failed'),
-        drifted: z.boolean(),
+        drifted: z.literal(true),
+        diagnostics: FeatureMapDiagnosticsSchema,
+        reasons: z.array(FeatureMapCheckReasonSchema).min(1).readonly(),
+        remediation: FeatureMapRemediationSchema,
+      })
+      .strict(),
+    z
+      .object({
+        command: z.literal('featuremap'),
+        ok: z.literal(false),
+        exitCode: z.literal(1),
+        category: z.literal('check_failed'),
+        drifted: z.literal(false),
         diagnostics: FeatureMapDiagnosticsSchema,
         reasons: z.array(FeatureMapCheckReasonSchema).min(1).readonly(),
       })

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FeatureMapCheckReportSchema,
+  FeatureMapSchema,
   FeatureShellSchema,
   HttpMethodSchema,
   KeelProjectConfigSchema,
@@ -53,6 +55,89 @@ describe('FeatureShellSchema', () => {
         sourceFile: 'apps/web/src/routes/__root.tsx',
         ui: [],
         extra: true,
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('FeatureMapSchema', () => {
+  const baseMap = {
+    schemaVersion: 1,
+    roles: ['admin'],
+    features: [],
+    allApis: [],
+    diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
+  };
+
+  it('shell が null または共有レイアウトオブジェクトのとき受け入れる', () => {
+    expect(FeatureMapSchema.safeParse({ ...baseMap, shell: null }).success).toBe(true);
+    expect(
+      FeatureMapSchema.safeParse({
+        ...baseMap,
+        shell: {
+          sourceFile: 'apps/web/src/routes/__root.tsx',
+          ui: [{ testId: 'shell.tenant-select', kind: 'Select', label: 'テナント' }],
+        },
+      }).success,
+    ).toBe(true);
+  });
+
+  it('shell が欠落した旧形式の FeatureMap を拒否する', () => {
+    expect(FeatureMapSchema.safeParse(baseMap).success).toBe(false);
+  });
+});
+
+describe('FeatureMapCheckReportSchema', () => {
+  const emptyDiagnostics = { authMissing: [], missingSeedScenarios: [], unmapped: [] };
+
+  it('drifted が true の失敗レポートは remediation を必須にする', () => {
+    expect(
+      FeatureMapCheckReportSchema.safeParse({
+        command: 'featuremap',
+        ok: false,
+        exitCode: 1,
+        category: 'check_failed',
+        drifted: true,
+        diagnostics: emptyDiagnostics,
+        reasons: ['featuremap_schema_invalid'],
+        remediation: 'keel featuremap --out featuremap.json を実行して再生成してください',
+      }).success,
+    ).toBe(true);
+    expect(
+      FeatureMapCheckReportSchema.safeParse({
+        command: 'featuremap',
+        ok: false,
+        exitCode: 1,
+        category: 'check_failed',
+        drifted: true,
+        diagnostics: emptyDiagnostics,
+        reasons: ['featuremap_schema_invalid'],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('drifted が false の失敗レポートでは remediation を許可しない', () => {
+    expect(
+      FeatureMapCheckReportSchema.safeParse({
+        command: 'featuremap',
+        ok: false,
+        exitCode: 1,
+        category: 'check_failed',
+        drifted: false,
+        diagnostics: emptyDiagnostics,
+        reasons: ['auth_missing'],
+      }).success,
+    ).toBe(true);
+    expect(
+      FeatureMapCheckReportSchema.safeParse({
+        command: 'featuremap',
+        ok: false,
+        exitCode: 1,
+        category: 'check_failed',
+        drifted: false,
+        diagnostics: emptyDiagnostics,
+        reasons: ['auth_missing'],
+        remediation: 'keel featuremap --out featuremap.json',
       }).success,
     ).toBe(false);
   });
