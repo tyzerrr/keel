@@ -45,3 +45,8 @@ export type ModuleExport = {
 export type FirstArgumentCall = Pick<Invocation, 'callee' | 'thisArgument'> & {
   readonly firstArgument: TSESTree.CallExpressionArgument;
 };
+
+export type ModulePath = {
+  readonly source: PropertyName;
+  readonly path: ValueOrigin['path'];
+};
