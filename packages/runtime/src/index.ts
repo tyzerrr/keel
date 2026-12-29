@@ -201,6 +201,7 @@ export {
   escapeLikePattern,
   keelBaseColumns,
   keelIdempotencyColumns,
+  keelTable,
   parseRecordId,
   parseRecordVersion,
 } from './table.ts';
@@ -212,7 +213,13 @@ export {
   type KeelIdempotencyTable,
   type KeelIdempotencyTableColumns,
   type KeelTable,
+  type KeelTableBaseColumnBuilders,
   type KeelTableColumns,
+  type KeelTableDefinition,
+  type KeelTableDomainColumns,
+  type KeelTableExtraConfig,
+  type KeelTableReservedColumns,
+  type KeelTableReservedSqlColumns,
   type RecordId,
   type RecordVersion,
 } from './table.type.ts';

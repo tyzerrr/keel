@@ -1,5 +1,7 @@
 import type {
   $Type,
+  BuildColumns,
+  BuildExtraConfigColumns,
   ColumnBaseConfig,
   ColumnDataType,
   HasDefault,
@@ -8,8 +10,11 @@ import type {
 } from 'drizzle-orm';
 import type {
   PgColumn,
+  PgColumnBuilderBase,
   PgIntegerBuilderInitial,
   PgTable,
+  PgTableExtraConfigValue,
+  PgTableWithColumns,
   PgTextBuilderInitial,
   PgTimestampBuilderInitial,
   PgUUIDBuilderInitial,
@@ -83,6 +88,53 @@ export type KeelBaseColumnBuilders = {
   readonly updatedAt: HasDefault<NotNull<PgTimestampBuilderInitial<'updated_at'>>>;
   readonly deletedAt: PgTimestampBuilderInitial<'deleted_at'>;
 };
+
+export type KeelTableBaseColumnBuilders = Omit<
+  KeelBaseColumnBuilders,
+  'createdAt' | 'updatedAt'
+> & {
+  readonly createdAt: NotNull<PgTimestampBuilderInitial<'created_at'>>;
+  readonly updatedAt: NotNull<PgTimestampBuilderInitial<'updated_at'>>;
+};
+
+export type KeelTableDomainColumns = Readonly<Record<string, PgColumnBuilderBase>>;
+
+export type KeelTableReservedColumns = {
+  readonly [K in keyof KeelTableColumns]?: never;
+};
+
+type KeelTableReservedSqlName =
+  KeelTableBaseColumnBuilders[keyof KeelTableBaseColumnBuilders]['_']['name'];
+
+type ResolvedSqlName<TKey, TSqlName extends string> = TSqlName extends '' ? TKey : TSqlName;
+
+type ReservedSqlNameIn<TSqlName> = string extends TSqlName
+  ? 'リテラルに決まらない名前'
+  : Extract<KeelTableReservedSqlName, TSqlName>;
+
+type RejectReservedSqlName<TConflict extends string> = [TConflict] extends [never]
+  ? unknown
+  : `keelTable の基本カラムと重なる SQL のカラム名は使えません: ${TConflict}`;
+
+export type KeelTableReservedSqlColumns<TColumns extends KeelTableDomainColumns> = {
+  readonly [K in keyof TColumns]: RejectReservedSqlName<
+    ReservedSqlNameIn<ResolvedSqlName<K, TColumns[K]['_']['name']>>
+  >;
+};
+
+export type KeelTableExtraConfig<TColumns extends KeelTableDomainColumns> = (
+  self: BuildExtraConfigColumns<string, TColumns & KeelTableBaseColumnBuilders, 'pg'>,
+) => readonly PgTableExtraConfigValue[];
+
+export type KeelTableDefinition<
+  TName extends string,
+  TColumns extends KeelTableDomainColumns,
+> = PgTableWithColumns<{
+  name: TName;
+  schema: undefined;
+  columns: BuildColumns<TName, TColumns & KeelTableBaseColumnBuilders, 'pg'>;
+  dialect: 'pg';
+}>;
 
 export type KeelIdempotencyTableColumns = {
   readonly idempotencyScope: TypedPgColumn<IdempotencyScope, true, 'string', 'PgText'>;
