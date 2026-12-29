@@ -352,6 +352,11 @@ app.doc('/doc', { openapi: '3.0.0', info });
 type Register = typeof app.openapi;
 type Method = KeelApp['openapi'];
 handlers[name](payload, () => {});
+const { info: docInfo, ...openapi } = doc;
+({ info: docInfo, ...openapi } = doc);
+for (const item of [{ openapi: '3.0.0' }]) { use(item); }
+for (const key in { openapi: '3.0.0' }) { use(key); }
+app.doc('/doc', ...[{ openapi: '3.0.0', info }]);
 `,
     );
 
@@ -370,6 +375,22 @@ handlers[name](payload, () => {});
     [
       '別名への代入式の分割代入',
       'let register; ({ nested: { openapi: register } } = apps); register(route, handler);',
+    ],
+    [
+      'for...of の左辺の分割代入',
+      'let openapi; for ({ openapi } of [app]) { openapi(route, handler); }',
+    ],
+    [
+      'for...of の左辺でのプロパティへの分割代入',
+      'for ({ openapi: box.register } of [app]) { box.register(route, handler); }',
+    ],
+    [
+      'for...in の左辺の分割代入',
+      'let openapi; for ({ openapi } in apps) { openapi(route, handler); }',
+    ],
+    [
+      '配列の残余要素の中の分割代入',
+      '([...{ 0: { openapi: box.register } }] = [app]); box.register(route, handler);',
     ],
     ['変数への代入', 'const register = app.openapi; register(route, handler);'],
     [

@@ -106,17 +106,21 @@ const isAssignmentTarget = (node: Node): boolean => {
       parent.getLeft() === node && parent.getOperatorToken().getKind() === SyntaxKind.EqualsToken
     );
   }
+  if (Node.isForOfStatement(parent) || Node.isForInStatement(parent)) {
+    return parent.getInitializer() === node;
+  }
   return (
     (Node.isPropertyAssignment(parent) ||
       Node.isObjectLiteralExpression(parent) ||
-      Node.isArrayLiteralExpression(parent)) &&
+      Node.isArrayLiteralExpression(parent) ||
+      Node.isSpreadElement(parent)) &&
     isAssignmentTarget(parent)
   );
 };
 
 export const getDestructuredKey = (node: Node): string | null => {
   if (Node.isBindingElement(node)) {
-    return Node.isObjectBindingPattern(node.getParent())
+    return Node.isObjectBindingPattern(node.getParent()) && node.getDotDotDotToken() === undefined
       ? getStaticKeyName(node.getPropertyNameNode() ?? node.getNameNode())
       : null;
   }
