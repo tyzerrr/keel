@@ -50,17 +50,53 @@ describe('@keel/eslint-plugin のプリセットの対象', () => {
   });
 });
 
+const APP_SRC_NO_JS_ENTRY = {
+  selector: 'Program',
+  message:
+    'apps/*/src 配下に JavaScript ソースファイル（.js / .jsx / .mjs / .cjs）を置かないでください。TypeScript（.ts / .tsx / .mts / .cts）で記述してください。',
+};
+
+const stripAppSrcNoJsEntry = (
+  config: z.infer<typeof ComputedConfigSchema>,
+): {
+  readonly hasNoJsEntry: boolean;
+  readonly normalized: z.infer<typeof ComputedConfigSchema>;
+} => {
+  if (config === undefined) {
+    return { hasNoJsEntry: false, normalized: config };
+  }
+  const syntaxRule = config.rules['no-restricted-syntax'];
+  if (!Array.isArray(syntaxRule)) {
+    return { hasNoJsEntry: false, normalized: config };
+  }
+  const targetJson = JSON.stringify(APP_SRC_NO_JS_ENTRY);
+  const filtered = syntaxRule.filter((entry) => JSON.stringify(entry) !== targetJson);
+  return {
+    hasNoJsEntry: filtered.length === syntaxRule.length - 1,
+    normalized: {
+      ...config,
+      rules: {
+        ...config.rules,
+        'no-restricted-syntax': filtered,
+      },
+    },
+  };
+};
+
 describe('アプリ向けプリセットの対象', () => {
-  it('apps/web/src の .jsx に書いた生の <button> を報告する', async () => {
+  it('apps/web/src の .jsx に書いた生の <button> を報告する（JS ソース禁止と多重防御）', async () => {
     const messages = await lint(
       newKeelEslintConfig(),
       'apps/web/src/features/invoices/components/save-button.jsx',
       RAW_BUTTON_CODE,
     );
-    expect(messages.map(({ ruleId }) => ruleId)).toEqual(['@keel/no-raw-form-elements']);
+    expect(messages.map(({ ruleId }) => ruleId)).toEqual([
+      'no-restricted-syntax',
+      '@keel/no-raw-form-elements',
+    ]);
   });
 
-  it('違反のない .jsx を、解析エラーなしで受け入れる', async () => {
+  it('違反のない .jsx を解析エラーなしで受け入れ、apps/*/src の JS ソース禁止だけを報告する', async () => {
     const messages = await lint(
       newKeelEslintConfig(),
       'apps/web/src/features/invoices/components/save-button.jsx',
@@ -75,25 +111,22 @@ describe('アプリ向けプリセットの対象', () => {
         '',
       ].join('\n'),
     );
-    expect(messages).toEqual([]);
+    expect(messages).toEqual([
+      {
+        ruleId: 'no-restricted-syntax',
+        message: APP_SRC_NO_JS_ENTRY.message,
+      },
+    ]);
   });
 
   it.each([
     'packages/shared/src/x',
     'packages/shared/src/x.test',
-    'apps/worker/src/qa-main',
-    'apps/api/src/x',
-    'apps/api/src/__qa/x',
-    'apps/api/src/adapter/presentation/routes/x',
     'apps/web/x',
-    'apps/web/src/x',
-    'apps/web/src/x.test',
-    'apps/web/src/qa-auth',
-    'apps/web/src/shared/api-client',
     'e2e/x',
     'e2e/x.spec',
     'e2e/qa/x.qa.spec',
-  ])('%s.jsx の計算済み設定が .tsx と同じになる', async (basePath) => {
+  ])('apps/*/src 以外の %s.jsx の計算済み設定が .tsx と同じになる', async (basePath) => {
     const tsxConfig = await computeConfig(newKeelEslintConfig(), `${basePath}.tsx`);
     expect(tsxConfig).toMatchObject({
       languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
@@ -101,12 +134,40 @@ describe('アプリ向けプリセットの対象', () => {
     expect(await computeConfig(newKeelEslintConfig(), `${basePath}.jsx`)).toEqual(tsxConfig);
   });
 
+  it.each([
+    'apps/worker/src/qa-main',
+    'apps/api/src/x',
+    'apps/api/src/__qa/x',
+    'apps/api/src/adapter/presentation/routes/x',
+    'apps/web/src/x',
+    'apps/web/src/x.test',
+    'apps/web/src/qa-auth',
+    'apps/web/src/shared/api-client',
+  ])(
+    'apps/*/src 配下の %s.jsx は .tsx の全ルールを維持した上で JS ソース禁止が加わる',
+    async (basePath) => {
+      const tsxConfig = await computeConfig(newKeelEslintConfig(), `${basePath}.tsx`);
+      expect(tsxConfig).toMatchObject({
+        languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
+      });
+      const jsxConfig = await computeConfig(newKeelEslintConfig(), `${basePath}.jsx`);
+      const { hasNoJsEntry, normalized } = stripAppSrcNoJsEntry(jsxConfig);
+      expect(hasNoJsEntry).toBe(true);
+      expect(normalized).toEqual(tsxConfig);
+    },
+  );
+
   it.each(['js', 'mjs', 'cjs'])(
-    '.test.%s の計算済み設定が .test.ts と同じになる',
+    'apps/web/src の .test.%s は .test.ts の全ルールを維持した上で JS ソース禁止が加わる',
     async (extension) => {
-      expect(
-        await computeConfig(newKeelEslintConfig(), `apps/web/src/x.test.${extension}`),
-      ).toEqual(await computeConfig(newKeelEslintConfig(), 'apps/web/src/x.test.ts'));
+      const tsConfig = await computeConfig(newKeelEslintConfig(), 'apps/web/src/x.test.ts');
+      const jsConfig = await computeConfig(
+        newKeelEslintConfig(),
+        `apps/web/src/x.test.${extension}`,
+      );
+      const { hasNoJsEntry, normalized } = stripAppSrcNoJsEntry(jsConfig);
+      expect(hasNoJsEntry).toBe(true);
+      expect(normalized).toEqual(tsConfig);
     },
   );
 });
