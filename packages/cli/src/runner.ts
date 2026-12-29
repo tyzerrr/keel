@@ -17,6 +17,7 @@ import {
   type CheckResult,
   type CommandName,
   type DirectoryPath,
+  type EnvName,
   type ExecParams,
   type ExecParamsInput,
 } from './runner.type.ts';
@@ -43,10 +44,13 @@ const ALLOWED_ENV_KEYS: readonly string[] = [
 
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-const buildChildEnv = (sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+const buildChildEnv = (params: {
+  readonly sourceEnv: NodeJS.ProcessEnv;
+  readonly passEnv: readonly EnvName[];
+}): NodeJS.ProcessEnv => ({
   ...Object.fromEntries(
-    ALLOWED_ENV_KEYS.flatMap((key) => {
-      const value = sourceEnv[key];
+    [...ALLOWED_ENV_KEYS, ...params.passEnv].flatMap((key) => {
+      const value = Object.hasOwn(params.sourceEnv, key) ? params.sourceEnv[key] : undefined;
       return value === undefined ? [] : [[key, value]];
     }),
   ),
@@ -55,10 +59,10 @@ const buildChildEnv = (sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
 });
 
 const spawnChild = Result.fromThrowable(
-  (command: string, args: readonly string[], cwd: string) =>
+  ({ command, args, cwd, passEnv = [] }: ExecParams) =>
     spawn(command, [...args], {
       cwd,
-      env: buildChildEnv(process.env),
+      env: buildChildEnv({ sourceEnv: process.env, passEnv }),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     }),
@@ -112,7 +116,7 @@ export const runExec = (params: ExecParams): ResultAsync<CheckResult, InternalEr
     }).mapErr(newInternalError);
 
   const promise = new Promise<Result<CheckResult, InternalError>>((resolvePromise) => {
-    spawnChild(params.command, params.args, params.cwd).match(
+    spawnChild(params).match(
       (child) => {
         const stdoutChunks: Buffer[] = [];
         const stderrChunks: Buffer[] = [];

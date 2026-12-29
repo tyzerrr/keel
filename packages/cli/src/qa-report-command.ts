@@ -63,6 +63,16 @@ const COMMAND_TIMEOUT_MS = 60_000;
 
 const MAX_LISTED_ITEMS = 5;
 
+const GITHUB_ENV_NAMES: readonly string[] = [
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'GITHUB_ENTERPRISE_TOKEN',
+  'GH_HOST',
+  'GH_CONFIG_DIR',
+  'XDG_CONFIG_HOME',
+];
+
 const NOT_ANCESTOR_EXIT_CODE = 1;
 
 const REPORTABLE_CATEGORIES: ReadonlySet<QaRunReport['category']> = new Set([
@@ -333,6 +343,7 @@ const runCommand = (params: {
   readonly name: string;
   readonly command: string;
   readonly args: readonly string[];
+  readonly passEnv?: readonly string[];
 }): ResultAsync<CheckResult, string> =>
   validateZodSchema(ExecParamsSchema, {
     name: params.name,
@@ -340,6 +351,7 @@ const runCommand = (params: {
     args: params.args,
     cwd: params.cwd,
     timeoutMs: COMMAND_TIMEOUT_MS,
+    passEnv: params.passEnv,
   })
     .mapErr(newInternalError)
     .asyncAndThen(params.exec)
@@ -375,6 +387,7 @@ const runGhPr = (params: {
       ...(repo === undefined ? [] : ['--repo', repo]),
       ...params.args,
     ],
+    passEnv: GITHUB_ENV_NAMES,
   }).andThen(requireSuccess(name));
 };
 
