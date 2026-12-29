@@ -319,6 +319,108 @@ app['openapi'](listRoute, () => {});
     ]);
   });
 
+  it('括弧で囲んだ app.openapi の呼び出しからも抽出する', () => {
+    const apiRoot = newApiRoot();
+    writeFeatureFile(
+      apiRoot,
+      'invoice',
+      'routes.ts',
+      `
+(app.openapi)(createRoute({ method: 'get', path: '/api/a', middleware: [requireRole(['admin'])] }), () => {});
+(app['openapi'] satisfies unknown)(createRoute({ method: 'get', path: '/api/b' }), () => {});
+app?.openapi(createRoute({ method: 'get', path: '/api/c' }), () => {});
+`,
+    );
+
+    expect(extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrap()).toEqual([
+      { method: 'GET', path: '/api/a', roles: ['admin'], feature: 'invoice' },
+      { method: 'GET', path: '/api/b', roles: [], feature: 'invoice' },
+      { method: 'GET', path: '/api/c', roles: [], feature: 'invoice' },
+    ]);
+  });
+
+  it('OpenAPI 文書の設定に書く openapi のキーや型の参照は、登録として扱わない', () => {
+    const apiRoot = newApiRoot();
+    writeFeatureFile(
+      apiRoot,
+      'invoice',
+      'routes.ts',
+      `
+const openapi = '3.0.0';
+app.doc('/doc', { openapi, info });
+app.doc('/doc', { openapi: '3.0.0', info });
+type Register = typeof app.openapi;
+type Method = KeelApp['openapi'];
+handlers[name](payload, () => {});
+const { info: docInfo, ...openapi } = doc;
+({ info: docInfo, ...openapi } = doc);
+for (const item of [{ openapi: '3.0.0' }]) { use(item); }
+for (const key in { openapi: '3.0.0' }) { use(key); }
+app.doc('/doc', ...[{ openapi: '3.0.0', info }]);
+`,
+    );
+
+    expect(extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrap()).toEqual([]);
+  });
+
+  it.each([
+    ['分割代入', 'const { openapi } = app; openapi(route, handler);'],
+    ['別名への分割代入', 'const { openapi: register } = app; register(route, handler);'],
+    [
+      '文字列キーの分割代入',
+      `const { 'openapi': register, ['openapi']: other } = app; register(route, handler);`,
+    ],
+    ['引数の分割代入', 'const mount = ({ openapi }: App) => openapi(route, handler);'],
+    ['代入式の分割代入', 'let openapi; ({ openapi } = app); openapi(route, handler);'],
+    [
+      '別名への代入式の分割代入',
+      'let register; ({ nested: { openapi: register } } = apps); register(route, handler);',
+    ],
+    [
+      'for...of の左辺の分割代入',
+      'let openapi; for ({ openapi } of [app]) { openapi(route, handler); }',
+    ],
+    [
+      'for...of の左辺でのプロパティへの分割代入',
+      'for ({ openapi: box.register } of [app]) { box.register(route, handler); }',
+    ],
+    [
+      'for...in の左辺の分割代入',
+      'let openapi; for ({ openapi } in apps) { openapi(route, handler); }',
+    ],
+    [
+      '配列の残余要素の中の分割代入',
+      '([...{ 0: { openapi: box.register } }] = [app]); box.register(route, handler);',
+    ],
+    ['変数への代入', 'const register = app.openapi; register(route, handler);'],
+    [
+      'ブラケット記法での変数への代入',
+      `const register = app['openapi']; register(route, handler);`,
+    ],
+    ['bind', 'const register = app.openapi.bind(app); register(route, handler);'],
+    ['call', 'app.openapi.call(app, route, handler);'],
+    ['apply', 'app.openapi.apply(app, [route, handler]);'],
+    ['Reflect.apply', 'Reflect.apply(app.openapi, app, [route, handler]);'],
+    ['カンマ演算子', '(0, app.openapi)(route, handler);'],
+    ['条件式', '(enabled ? app.openapi : noop)(route, handler);'],
+    ['動的なキー', `const key = 'openapi'; app[key](route, handler);`],
+  ])('app.openapi を直接呼ばない登録（%s）は、読み飛ばさずエラーにする', (_name, registration) => {
+    const apiRoot = newApiRoot();
+    writeFeatureFile(
+      apiRoot,
+      'invoice',
+      'routes.ts',
+      `const route = createRoute({ method: 'get', path: '/api/x', middleware: [requireRole(['admin'])] });
+${registration}`,
+    );
+
+    const error = extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrapErr();
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain('invoice/routes.ts');
+    expect(error.message).toContain('app.openapi(route, handler) の形で直接呼び出してください');
+  });
+
   it.each([
     ['解決できないルート参照', `app.openapi(unknownRoute, () => {});`],
     ['ブラケット記法での解決できないルート参照', `app['openapi'](unknownRoute, () => {});`],
