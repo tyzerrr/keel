@@ -530,11 +530,8 @@ export const Route = createFileRoute('/invoices')({
       join(cwd, 'package.json'),
       JSON.stringify({ scripts: { typecheck: 'tsc', test: 'vitest' } }),
     );
-    const { io, read } = createCapturingIo((params) => {
-      if (params.name === 'ls-lint') {
-        return okAsync(newSkippedCheckResult(params.name));
-      }
-      return okAsync(
+    const { io, read } = createCapturingIo((params) =>
+      okAsync(
         newCheckResult({
           name: params.name,
           ok: params.name !== 'test',
@@ -543,8 +540,8 @@ export const Route = createFileRoute('/invoices')({
           stdout: '',
           stderr: params.name === 'test' ? 'test failed' : '',
         }),
-      );
-    });
+      ),
+    );
 
     const result = await runCli(['verify', '--cwd', cwd], io);
 
@@ -553,7 +550,7 @@ export const Route = createFileRoute('/invoices')({
     expect(exitCode).toBe(1);
     expect(stdout).toContain('[keel verify] FAIL\n');
     expect(stdout).toContain('  - typecheck: PASS (4ms)\n');
-    expect(stdout).toContain('  - lint:ls-lint: SKIP (0ms)\n');
+    expect(stdout).toContain('  - openapi: SKIP (0ms)\n');
     expect(stdout).toContain('  - test: FAIL (4ms)\n');
     expect(stderr).toContain('test failed');
   });
