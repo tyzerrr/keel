@@ -1,4 +1,5 @@
-import type { ErrorCode, RecordId } from '@keel/runtime';
+import type { ErrorCode } from '@keel/runtime';
+import type { AnyTableRecordId } from '@keel/runtime/record-id';
 import { Result } from 'neverthrow';
 import {
   type LeakDetectorContext,
@@ -95,14 +96,14 @@ export const isApiUrl = (rawUrl: string): boolean => isApiPathname(extractUrlPat
 
 const collectUniqueEntityIds = (
   collections:
-    | Readonly<Record<string, Readonly<Record<string, { readonly id: RecordId }>>>>
+    | Readonly<Record<string, Readonly<Record<string, { readonly id: AnyTableRecordId }>>>>
     | undefined,
-): readonly RecordId[] => {
+): readonly AnyTableRecordId[] => {
   if (collections === undefined) {
     return [];
   }
   const seen = new Set<string>();
-  const ids: RecordId[] = [];
+  const ids: AnyTableRecordId[] = [];
   for (const group of Object.values(collections)) {
     for (const ref of Object.values(group)) {
       const normalized = ref.id.toLowerCase();
