@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import tsParser, { parse } from '@typescript-eslint/parser';
 import { AST_TOKEN_TYPES, TSESLint } from '@typescript-eslint/utils';
 import { describe, expect, it } from 'vitest';
+import * as allowPattern from './allow-pattern.ts';
 import * as ast from './ast.ts';
 import * as dbHandle from './db-handle.ts';
 import * as expression from './expression.ts';
@@ -44,10 +45,14 @@ const SUPERSEDED_HELPER_NAMES: readonly string[] = [
   'resolveStaticStringValue',
   'INDIRECT_CALL_METHODS',
   'MAX_ALIAS_DEPTH',
+  'ALLOW_SEGMENT',
+  'SAFE_ALLOW_FILE_PATTERN',
+  'matchesAllowFile',
+  'matchesAllowPattern',
 ];
 
 const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
-  ...[ast, dbHandle, expression, fileTarget, invocation, origin].flatMap((module) =>
+  ...[allowPattern, ast, dbHandle, expression, fileTarget, invocation, origin].flatMap((module) =>
     Object.keys(module),
   ),
   ...SUPERSEDED_HELPER_NAMES,
