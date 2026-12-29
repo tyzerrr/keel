@@ -11,6 +11,8 @@ import type {
   KeelRouteStaticDataForSchema,
   NetworkApiError,
   NonEmptyTableColumns,
+  RadioGroupProps,
+  RadioOption,
   TableColumn,
   TableProps,
 } from './index.ts';
@@ -24,6 +26,7 @@ describe('@keel/ui public API', () => {
       'DateTime',
       'MAX_KEEL_QUERY_RETRIES',
       'Modal',
+      'RadioGroup',
       'Select',
       'Table',
       'TextArea',
@@ -63,5 +66,8 @@ describe('@keel/ui public API', () => {
     expectTypeOf<
       NonNullable<CheckboxProps<'invoice.agree'>['onCheckedChange']>
     >().parameters.toEqualTypeOf<[CheckboxChange]>();
+    expectTypeOf<readonly RadioOption<'a' | 'b'>[]>().toEqualTypeOf<
+      RadioGroupProps<'invoice.payment', 'a' | 'b'>['options']
+    >();
   });
 });
