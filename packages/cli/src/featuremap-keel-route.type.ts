@@ -1,4 +1,5 @@
 import type { Node } from 'ts-morph';
+import type { ApiExtraction } from './featuremap.type.ts';
 
 export type RouteFactoryName = 'keelPublicRoute' | 'keelRoute' | 'keelMutationRoute';
 
@@ -13,4 +14,8 @@ export type RouteFeatureKey = string;
 export type RouteFileScope = {
   readonly filePath: RouteFilePath;
   readonly feature: RouteFeatureKey;
+};
+
+export type ApiFileExtraction = ApiExtraction & {
+  readonly filePath: RouteFilePath;
 };

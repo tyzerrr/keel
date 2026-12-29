@@ -274,3 +274,69 @@ export type Http = typeof http;
     expect(extraction.allApis).toEqual([LIST_ENDPOINT]);
   });
 });
+
+describe('同じメソッドとパスの重複', () => {
+  const ADAPTER_ROUTES = 'apps/api/src/adapter/presentation/routes/clients.ts';
+  const newKeelSource = (path: string): string =>
+    `${IMPORT} keelRoute({ method: 'get', path: '${path}', access: ['admin'], request, response, handler });\n`;
+  const newLegacySource = (method: string, path: string): string =>
+    `app.openapi(createRoute({ method: '${method}', path: '${path}', middleware: [requireRole(['admin'])] }), handler);\n`;
+
+  it.each([
+    ['新形式どうし', newKeelSource('/api/a/{id}'), newKeelSource('/api/a/{id}')],
+    ['新形式と旧形式', newKeelSource('/api/a/{id}'), newLegacySource('get', '/api/a/{id}')],
+    ['旧形式どうし', newLegacySource('get', '/api/a/{id}'), newLegacySource('get', '/api/a/{id}')],
+  ])('%sの重複を、両方の場所を示して拒否する', (_name, feature, adapter) => {
+    expect(
+      extract({ [FEATURE_ROUTES]: feature, [ADAPTER_ROUTES]: adapter })._unsafeUnwrapErr(),
+    ).toMatchObject({
+      kind: 'InvalidArgument',
+      message: `同じメソッドとパスのルートが重複しています: GET /api/a/{id} (${ADAPTER_ROUTES}) と GET /api/a/{id} (${FEATURE_ROUTES})。どちらかを消すか、メソッドかパスを変えてください`,
+    });
+  });
+
+  it('名前だけが違うパラメータと、1 つのファイルの中の重複も、1 回の失敗に並べる', () => {
+    const { message } = extractRoutesFile(
+      [
+        newKeelSource('/api/b/{id}'),
+        newLegacySource('get', '/api/b/{key}'),
+        newLegacySource('delete', '/api/a'),
+        newLegacySource('delete', '/api/a'),
+      ].join(''),
+    )._unsafeUnwrapErr();
+
+    expect(message).toContain(
+      `DELETE /api/a (${FEATURE_ROUTES}) と DELETE /api/a (${FEATURE_ROUTES})、GET /api/b/{id} (${FEATURE_ROUTES}) と GET /api/b/{key} (${FEATURE_ROUTES})。`,
+    );
+  });
+
+  it('複数の機能にまたがる重複は、ファイルを読む順番によらず、パスとファイル名の順に並べる', () => {
+    const alpha = 'apps/api/src/features/alpha/routes.ts';
+    const beta = 'apps/api/src/features/beta/routes.ts';
+    const { message } = extract({
+      [beta]: newKeelSource('/api/a/{id}'),
+      [alpha]: newKeelSource('/api/a/{key}'),
+      [ADAPTER_ROUTES]: newKeelSource('/api/a/{key}'),
+    })._unsafeUnwrapErr();
+
+    expect(message).toContain(
+      `GET /api/a/{id} (${beta}) と GET /api/a/{key} (${ADAPTER_ROUTES})、GET /api/a/{id} (${beta}) と GET /api/a/{key} (${alpha})。`,
+    );
+  });
+
+  it('メソッドの違いと、固定の文字列とパラメータの違いは重複としない', () => {
+    const { allApis } = extractRoutesFile(
+      [
+        newKeelSource('/api/a/{id}'),
+        newLegacySource('delete', '/api/a/{id}'),
+        newKeelSource('/api/a/new'),
+      ].join(''),
+    )._unsafeUnwrap();
+
+    expect(allApis.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      'GET /api/a/new',
+      'DELETE /api/a/{id}',
+      'GET /api/a/{id}',
+    ]);
+  });
+});
