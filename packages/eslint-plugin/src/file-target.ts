@@ -1,0 +1,41 @@
+import { isTypeFile, normalizeFilename } from './ast.ts';
+
+const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+const DECLARATION_FILE_PATTERN = /\.d\.[cm]?ts$/;
+
+const QA_DIRECTORY_PATTERN = /(?:^|\/)__qa\//;
+
+const API_SOURCE_PATTERN = /(?:^|\/)apps\/api\/src\/.+\.[cm]?[jt]sx?$/;
+
+const API_ROUTE_PATTERN =
+  /(?:^|\/)apps\/api\/src\/(?:adapter\/presentation\/routes\/.+|features\/(?:.+\/)?routes)\.[cm]?[jt]sx?$/;
+
+const API_USECASE_PATTERN = /(?:^|\/)apps\/api\/src\/usecase\/.+\.[cm]?[jt]sx?$/;
+
+const WEB_SOURCE_PATTERN = /(?:^|\/)apps\/web\/src\/.+\.[cm]?[jt]sx?$/;
+
+const newFileMatcher =
+  (pattern: RegExp) =>
+  (filename: string): boolean =>
+    pattern.test(normalizeFilename(filename));
+
+export const isTestFile = newFileMatcher(TEST_FILE_PATTERN);
+
+export const isDeclarationFile = newFileMatcher(DECLARATION_FILE_PATTERN);
+
+export const isQaFile = newFileMatcher(QA_DIRECTORY_PATTERN);
+
+export const isApiSourceFile = newFileMatcher(API_SOURCE_PATTERN);
+
+export const isApiRouteFile = newFileMatcher(API_ROUTE_PATTERN);
+
+export const isApiUsecaseFile = newFileMatcher(API_USECASE_PATTERN);
+
+export const isWebSourceFile = newFileMatcher(WEB_SOURCE_PATTERN);
+
+export const isApiProductionFile = (filename: string): boolean =>
+  isApiSourceFile(filename) &&
+  !isTestFile(filename) &&
+  !isTypeFile(filename) &&
+  !isDeclarationFile(filename);

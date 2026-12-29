@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+import {
+  isApiProductionFile,
+  isApiRouteFile,
+  isApiSourceFile,
+  isApiUsecaseFile,
+  isDeclarationFile,
+  isQaFile,
+  isTestFile,
+  isWebSourceFile,
+} from './file-target.ts';
+
+const SOURCE_EXTENSIONS = ['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'];
+
+describe('isTestFile', () => {
+  it.each(SOURCE_EXTENSIONS)('.test.%s と .spec.%s をテストファイルと判定する', (extension) => {
+    expect(isTestFile(`/repo/apps/api/src/a.test.${extension}`)).toBe(true);
+    expect(isTestFile(`C:\\repo\\apps\\api\\src\\a.spec.${extension}`)).toBe(true);
+  });
+
+  it.each([
+    ['/repo/apps/api/src/test.ts'],
+    ['/repo/apps/api/src/a.test.util.ts'],
+    ['/repo/apps/api/src/a.test.json'],
+    ['/repo/a.test.d/a.ts'],
+  ])('%s はテストファイルではない', (filename) => {
+    expect(isTestFile(filename)).toBe(false);
+  });
+});
+
+describe('isDeclarationFile', () => {
+  it.each([['a.d.ts'], ['a.d.mts'], ['a.d.cts']])('%s は宣言ファイルである', (filename) => {
+    expect(isDeclarationFile(filename)).toBe(true);
+  });
+
+  it.each([['a.ts'], ['d.ts'], ['a.d.tsx']])('%s は宣言ファイルではない', (filename) => {
+    expect(isDeclarationFile(filename)).toBe(false);
+  });
+});
+
+describe('isQaFile', () => {
+  it('__qa ディレクトリ配下だけを QA 用と判定する', () => {
+    expect(isQaFile('/repo/apps/api/src/__qa/seed.ts')).toBe(true);
+    expect(isQaFile('C:\\repo\\apps\\api\\src\\__qa\\nested\\seed.ts')).toBe(true);
+    expect(isQaFile('/repo/apps/api/src/qa/seed.ts')).toBe(false);
+    expect(isQaFile('/repo/apps/api/src/my__qa/seed.ts')).toBe(false);
+    expect(isQaFile('/repo/apps/api/src/__qa.ts')).toBe(false);
+  });
+});
+
+describe('isApiSourceFile / isWebSourceFile', () => {
+  it.each(SOURCE_EXTENSIONS)('.%s のソースを対象にする', (extension) => {
+    expect(isApiSourceFile(`/repo/apps/api/src/routes/a.${extension}`)).toBe(true);
+    expect(isApiSourceFile(`apps\\api\\src\\a.${extension}`)).toBe(true);
+    expect(isWebSourceFile(`/repo/apps/web/src/features/a.${extension}`)).toBe(true);
+  });
+
+  it('別アプリ・src の外・ソース以外は対象にしない', () => {
+    expect(isApiSourceFile('/repo/apps/web/src/a.ts')).toBe(false);
+    expect(isWebSourceFile('/repo/apps/api/src/a.ts')).toBe(false);
+    expect(isApiSourceFile('/repo/apps/api/scripts/a.ts')).toBe(false);
+    expect(isApiSourceFile('/repo/myapps/api/src/a.ts')).toBe(false);
+    expect(isApiSourceFile('/repo/apps/api/src/a.json')).toBe(false);
+  });
+});
+
+describe('isApiProductionFile', () => {
+  it('ファイル名の途中に type や test を含む実装ファイルは対象にする', () => {
+    expect(isApiProductionFile('/repo/apps/api/src/routes/a.type.impl.ts')).toBe(true);
+    expect(isApiProductionFile('/repo/apps/api/src/routes/a.test.util.ts')).toBe(true);
+    expect(isApiProductionFile('/repo/apps/api/src/routes/a.tsx')).toBe(true);
+    expect(isApiProductionFile('/repo/apps/api/src/__qa/seed.ts')).toBe(true);
+  });
+
+  it.each([['a.test.ts'], ['a.spec.js'], ['a.type.ts'], ['a.d.ts']])(
+    '%s は対象にしない',
+    (name) => {
+      expect(isApiProductionFile(`/repo/apps/api/src/routes/${name}`)).toBe(false);
+    },
+  );
+});
+
+describe('isApiRouteFile', () => {
+  it.each([
+    ['adapter/presentation/routes/invoices.ts'],
+    ['adapter/presentation/routes/v1/invoices.tsx'],
+    ['features/invoices/routes.ts'],
+    ['features/billing/invoices/routes.jsx'],
+    ['features/routes.mjs'],
+  ])('%s はルートファイルである', (path) => {
+    expect(isApiRouteFile(`/repo/apps/api/src/${path}`)).toBe(true);
+  });
+
+  it.each([
+    ['adapter/presentation/openapi/invoices.ts'],
+    ['features/invoices/service.ts'],
+    ['features/invoices/my-routes.ts'],
+  ])('%s はルートファイルではない', (path) => {
+    expect(isApiRouteFile(`/repo/apps/api/src/${path}`)).toBe(false);
+  });
+});
+
+describe('isApiUsecaseFile', () => {
+  it('apps/api/src/usecase 配下のソースだけを対象にする', () => {
+    expect(isApiUsecaseFile('/repo/apps/api/src/usecase/interfaces/container.type.ts')).toBe(true);
+    expect(isApiUsecaseFile('/repo/apps/api/src/usecase/interactors/a.jsx')).toBe(true);
+    expect(isApiUsecaseFile('/repo/apps/api/src/domain/usecase/a.ts')).toBe(false);
+  });
+});
