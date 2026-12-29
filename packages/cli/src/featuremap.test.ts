@@ -283,6 +283,7 @@ export const Route = createFileRoute('/settings')({
     expect(map.shell).toEqual({
       sourceFile: 'apps/web/src/routes/__root.tsx',
       ui: [],
+      calls: [],
     });
   });
 
@@ -327,6 +328,7 @@ export const Route = createRootRoute({
         { testId: 'shell.nav-clients', kind: 'Link', label: '取引先一覧' },
         { testId: 'shell.tenant-select', kind: 'Select', label: 'テナント' },
       ],
+      calls: [],
     });
     expect(map.features.map((feature) => feature.id)).toEqual(['invoice.list']);
   });

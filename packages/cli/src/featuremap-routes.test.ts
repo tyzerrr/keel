@@ -90,6 +90,7 @@ export const Route = createFileRoute('/invoices/$id/edit')({
         { testId: 'invoice.edit.save', kind: 'Button', label: '保存' },
         { testId: 'invoice.edit.title', kind: 'TextField', label: '件名' },
       ],
+      calls: [],
     });
   });
 
@@ -693,6 +694,7 @@ export const Route = createRootRoute({
     expect(result.shell).toEqual({
       sourceFile: 'apps/web/src/routes/__root.tsx',
       ui: [],
+      calls: [],
     });
     expect(result.routeEntries).toEqual([]);
     expect(result.unmapped).toEqual([]);
@@ -720,6 +722,7 @@ export const Route = createRootRoute({
         { testId: 'shell.nav-home', kind: 'Link', label: 'ホーム' },
         { testId: 'shell.tenant-select', kind: 'Select', label: 'テナント' },
       ],
+      calls: [],
     });
   });
 
@@ -767,6 +770,7 @@ export const Route = createFileRoute('/invoices')({
         { testId: 'shell.nav-clients', kind: 'Link', label: '取引先一覧' },
         { testId: 'shell.role-select', kind: 'Select', label: 'ロール' },
       ],
+      calls: [],
     });
     expect(result.routeEntries[0]?.ui).toEqual([
       { testId: 'invoice.create', kind: 'Button', label: '作成' },
@@ -791,6 +795,7 @@ export const Route = createRootRoute({ component: Header });
       expect(result.shell).toEqual({
         sourceFile: `apps/web/src/routes/${rootFileName}`,
         ui: [{ testId: 'shell.logout', kind: 'Button', label: 'ログアウト' }],
+        calls: [],
       });
     },
   );
@@ -812,6 +817,7 @@ export const Route = createLazyRootRoute({
     expect(result.shell).toEqual({
       sourceFile: 'apps/web/src/routes/__root.tsx',
       ui: [{ testId: 'shell.lazy-btn', kind: 'Button', label: '切替' }],
+      calls: [],
     });
     expect(result.routeEntries).toEqual([]);
     expect(result.unmapped).toEqual([]);
@@ -1249,5 +1255,87 @@ export const Route = createLazyFileRoute('/beta')({
     expect(error.message.indexOf('shell.lazy-bad')).toBeLessThan(
       error.message.indexOf('shell.shared-bad'),
     );
+  });
+});
+
+describe('ページと共有レイアウトが呼ぶ API の抽出', () => {
+  const CLIENTS_API = 'apps/web/src/features/clients/api.ts';
+  const API_SOURCE = `
+import { apiGet, apiMutation } from '@keel/ui';
+export type Query = { q: string };
+export const listClients = () => apiGet({ path: '/api/clients', schema });
+export const getClient = () => apiGet({ path: '/api/clients/{id}', params, schema });
+export const createClient = () => apiMutation({ method: 'POST', path: '/api/clients', body, schema });
+export const deleteClient = () => apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params, schema });
+`;
+
+  it('ルートからたどれるファイルが import した API 関数だけを、path・method の順で重複なく出す', () => {
+    const cwd = createTempProject({
+      [CLIENTS_API]: API_SOURCE,
+      'apps/web/src/features/clients/components/ClientsList.tsx': `
+import { createClient, listClients as list, type Query } from '../api.ts';
+export const ClientsList = () => null;
+`,
+      'apps/web/src/features/clients/index.ts':
+        "export { ClientsList } from './components/ClientsList.tsx';",
+      'apps/web/src/routes/clients.tsx': `
+import { ClientsList } from '@/features/clients/index.ts';
+import { listClients } from '@/features/clients/api.ts';
+${routeSource('', 'clients', 'ClientsList')}
+`,
+      'apps/web/src/routes/clients.lazy.tsx':
+        "import { getClient } from '../features/clients/api';",
+      'apps/web/src/routes/home.tsx': routeSource(
+        "import type { deleteClient } from '../features/clients/api.ts';",
+        'home',
+        'undefined',
+      ),
+    });
+
+    expect(extractOk(cwd).map(({ id, calls }) => ({ id, calls }))).toEqual([
+      {
+        id: 'clients',
+        calls: [
+          { method: 'GET', path: '/api/clients', kind: 'query' },
+          { method: 'POST', path: '/api/clients', kind: 'mutation' },
+          { method: 'GET', path: '/api/clients/{id}', kind: 'query' },
+        ],
+      },
+      { id: 'home', calls: [] },
+    ]);
+  });
+
+  it('__root からたどれるファイルの呼び出しは shell.calls に出し、ページには出さない', () => {
+    const cwd = createTempProject({
+      [CLIENTS_API]: API_SOURCE,
+      'apps/web/src/shared/session-bar.tsx':
+        "import { listClients } from '../features/clients/api.ts'; export const SessionBar = () => null;",
+      'apps/web/src/routes/__root.tsx': `
+import { SessionBar } from '../shared/session-bar.tsx';
+export const Route = createRootRoute({ component: SessionBar });
+`,
+      'apps/web/src/routes/home.tsx': routeSource('', 'home', 'undefined'),
+    });
+
+    const result = extractRoutesWithDiagnostics(newTsProject(), cwd)._unsafeUnwrap();
+
+    expect(result.shell?.calls).toEqual([{ method: 'GET', path: '/api/clients', kind: 'query' }]);
+    expect(result.routeEntries.map(({ calls }) => calls)).toEqual([[]]);
+  });
+
+  it('読めない形の API 関数を import していると、読み飛ばさずにエラーにする', () => {
+    const cwd = createTempProject({
+      [CLIENTS_API]: "export const listClients = () => apiFetch('/clients');",
+      'apps/web/src/routes/clients.tsx': routeSource(
+        "import { listClients } from '../features/clients/api.ts';",
+        'clients',
+        'undefined',
+      ),
+    });
+
+    const error = extractErr(cwd);
+
+    expect(error.kind).toBe('InvalidArgument');
+    expect(error.message).toContain(`${CLIENTS_API}: listClients`);
   });
 });
