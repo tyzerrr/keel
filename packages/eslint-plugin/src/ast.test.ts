@@ -2,6 +2,7 @@ import { parse } from '@typescript-eslint/parser';
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { describe, expect, it } from 'vitest';
 import {
+  findEnclosingFunction,
   findObjectProperty,
   isFunctionValue,
   isTypeFile,
@@ -12,6 +13,7 @@ import {
   readPropertyKeyName,
   readStaticString,
 } from './ast.ts';
+import { inspectCode } from './testing/inspect-code.ts';
 
 const parseExpression = (code: string): TSESTree.Expression => {
   const program = parse(`(${code});`, {
@@ -263,6 +265,37 @@ describe('isFunctionValue', () => {
     expect(isFunctionValue(parseExpression("'hello'"))).toBe(false);
     expect(isFunctionValue(null)).toBe(false);
     expect(isFunctionValue(undefined)).toBe(false);
+  });
+});
+
+describe('findEnclosingFunction', () => {
+  it.each([
+    ['const run = () => probe;', '() => probe'],
+    ['const run = function () { if (a) { probe; } };', 'function () { if (a) { probe; } }'],
+    ['function run() { probe; }', 'function run() { probe; }'],
+    ['const run = () => () => probe;', '() => probe'],
+    ['const run = (a = probe) => 1;', '(a = probe) => 1'],
+    ['probe;', null],
+    ['const run = () => 1; probe;', null],
+  ])('%s の probe を囲む最も内側の関数は %s になる', (code, expected) => {
+    const sourceCode = inspectCode(code);
+    const node = sourceCode.getNodeByRangeIndex(code.indexOf('probe'));
+    if (node === null) {
+      throw new Error('前提条件: probe があるはず');
+    }
+    const enclosing = findEnclosingFunction(node);
+    expect(enclosing === null ? null : sourceCode.getText(enclosing)).toBe(expected);
+  });
+
+  it('関数ノード自身ではなく、その外側の関数を返す', () => {
+    const code = 'const outer = () => () => 1;';
+    const sourceCode = inspectCode(code);
+    const body = sourceCode.getNodeByRangeIndex(code.lastIndexOf('1'));
+    const inner = body === null ? null : findEnclosingFunction(body);
+    if (inner === null) {
+      throw new Error('前提条件: 内側の関数があるはず');
+    }
+    expect(sourceCode.getText(findEnclosingFunction(inner) ?? undefined)).toBe('() => () => 1');
   });
 });
 
