@@ -7,6 +7,9 @@ import type { QueryKeyScopes, QueryParams, StaticQueryKeyName } from './query-ke
 
 const ClientIdSchema = z.string().brand<'ClientId'>();
 type ClientId = z.infer<typeof ClientIdSchema>;
+type ScopesParameter<TScopes extends QueryKeyScopes> = Parameters<
+  typeof defineQueryKeys<'clients', TScopes>
+>[1];
 type ClientFilter = { readonly q: string; readonly archived: boolean };
 
 const CLIENT_ID = ClientIdSchema.parse('c-1');
@@ -19,6 +22,8 @@ const clientQueryKeys = defineQueryKeys('clients', {
   detail: queryParams<[clientId: ClientId]>(),
   search: queryParams<[filter: ClientFilter]>(),
 });
+
+const SCOPE_SYMBOL: unique symbol = Symbol('detail');
 
 const sessionQueryKeys = defineQueryKeys('session', {
   me: queryParams<[]>(),
@@ -70,6 +75,35 @@ describe('defineQueryKeys', () => {
     expectTypeOf<{ readonly list: QueryParams<[page: number]> }>().toExtend<QueryKeyScopes>();
     expectTypeOf<{ readonly all: QueryParams<[]> }>().not.toExtend<QueryKeyScopes>();
     expectTypeOf<{ readonly '': QueryParams<[]> }>().not.toExtend<QueryKeyScopes>();
+  });
+
+  it('実行時のキーと型がずれる数値・シンボル・省略可能・静的に決まらないスコープ名を型で拒む', () => {
+    type ListScope = { readonly list: QueryParams<[page: number]> };
+    type NumericScope = { readonly 0: QueryParams<[]> };
+    type SymbolScope = { readonly [SCOPE_SYMBOL]: QueryParams<[]> };
+    type OptionalScope = { readonly list?: QueryParams<[page: number]> };
+    type DynamicScope = Readonly<Record<string, QueryParams<[]>>>;
+
+    expectTypeOf<ListScope>().toExtend<ScopesParameter<ListScope>>();
+    expectTypeOf<NumericScope>().not.toExtend<ScopesParameter<NumericScope>>();
+    expectTypeOf<SymbolScope>().not.toExtend<ScopesParameter<SymbolScope>>();
+    expectTypeOf<OptionalScope>().not.toExtend<ScopesParameter<OptionalScope>>();
+    expectTypeOf<DynamicScope>().not.toExtend<ScopesParameter<DynamicScope>>();
+  });
+
+  it('型引数を省いた queryParams の呼び出しを型で拒む', () => {
+    const callWithoutTypeArgument = (missing: never) => queryParams(missing);
+    expectTypeOf(callWithoutTypeArgument).toExtend<(missing: never) => QueryParams<never>>();
+    expectTypeOf<Parameters<typeof queryParams<never>>>().toEqualTypeOf<[never]>();
+    expectTypeOf<Parameters<typeof queryParams<[]>>>().toEqualTypeOf<[]>();
+    expectTypeOf<Parameters<typeof queryParams<[id: string]>>>().toEqualTypeOf<[]>();
+    expectTypeOf(queryParams<[]>()).toEqualTypeOf<QueryParams<[]>>();
+  });
+
+  it('queryParams を通さずに書いたオブジェクトをスコープの定義に使えない', () => {
+    expectTypeOf<{
+      readonly list: { readonly kind: 'QueryParams' };
+    }>().not.toExtend<QueryKeyScopes>();
   });
 
   it('引数をキーへ写す関数をスコープの定義に書けない', () => {
