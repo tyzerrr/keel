@@ -24,6 +24,7 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   {
     "entries": [
       "@typescript-eslint/consistent-type-assertions [2] [{"assertionStyle":"never"}]",
+      "@typescript-eslint/consistent-type-imports [2] [{"prefer":"type-imports","fixStyle":"separate-type-imports"}]",
       "@typescript-eslint/method-signature-style [2] ["property"]",
       "@typescript-eslint/no-empty-object-type [2] []",
       "@typescript-eslint/no-non-null-assertion [2] []",

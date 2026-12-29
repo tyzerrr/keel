@@ -854,3 +854,56 @@ describe('項目 7: テスト以外での実行時の型の言い逃れ禁止', 
     }
   });
 });
+
+describe('項目 8: 型だけの import の統一 (@typescript-eslint/consistent-type-imports)', () => {
+  const RULE_ID = '@typescript-eslint/consistent-type-imports';
+
+  it.each([
+    ['型のみを値 import', "import { Foo } from './foo.type.ts';\nexport type Bar = Foo;\n"],
+    [
+      '値と型の混在で型に type 修飾子がない',
+      "import { makeFoo, Foo } from './foo.ts';\nexport const run = (): Foo => makeFoo();\n",
+    ],
+    ['default import を型だけに使う', "import Foo from './foo.type.ts';\nexport type Bar = Foo;\n"],
+  ])('全ファイル（テスト含む）で %s を禁止する', async (_label, code) => {
+    for (const filePath of ['apps/api/src/app.ts', 'apps/api/src/app.test.ts']) {
+      const hits = (await lintApp(code, filePath)).filter((m) => m.ruleId === RULE_ID);
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+    const keelHits = (await lintKeel(code, 'packages/runtime/src/sample.ts')).filter(
+      (m) => m.ruleId === RULE_ID,
+    );
+    expect(keelHits).toHaveLength(1);
+  });
+
+  it('自動修正は import type { X } from 形式で出力する', async () => {
+    const fixer = new ESLint({
+      cwd: '/repo',
+      fix: true,
+      overrideConfigFile: true,
+      overrideConfig: newKeelEslintConfig(),
+    });
+    const [result] = await fixer.lintText(
+      "import { Foo } from './foo.type.ts';\nexport type Bar = Foo;\n",
+      { filePath: '/repo/apps/api/src/app.ts' },
+    );
+    expect(result?.output).toBe(
+      "import type { Foo } from './foo.type.ts';\nexport type Bar = Foo;\n",
+    );
+  });
+
+  it.each([
+    ['import type { Foo }', "import type { Foo } from './foo.type.ts';\nexport type Bar = Foo;\n"],
+    [
+      '混在 import の inline type',
+      "import { makeFoo, type Foo } from './foo.ts';\nexport const run = (): Foo => makeFoo();\n",
+    ],
+    [
+      '値として参照される import',
+      "import { makeFoo } from './foo.ts';\nexport const x = makeFoo();\n",
+    ],
+  ])('正当な書き方 (%s) は許可する', async (_label, code) => {
+    const hits = (await lintApp(code, 'apps/api/src/app.ts')).filter((m) => m.ruleId === RULE_ID);
+    expect(hits).toEqual([]);
+  });
+});

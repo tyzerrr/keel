@@ -293,6 +293,16 @@ export const crossCuttingGroups = [
     rules: { 'prefer-const': 'error' },
   },
   {
+    name: 'consistent-type-imports',
+    scope: 'all',
+    rules: {
+      '@typescript-eslint/consistent-type-imports': [
+        'error',
+        { prefer: 'type-imports', fixStyle: 'separate-type-imports' },
+      ],
+    },
+  },
+  {
     name: 'branded-properties',
     scope: 'type',
     syntax: [
