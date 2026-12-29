@@ -40,7 +40,6 @@ const FEATURE_MAP_GENERATE_COMMAND = 'keel featuremap --out featuremap.json';
 const DRIFT_EXIT_CODE = 1;
 const SETUP_FAILURE_EXIT_CODE = 2;
 const OPENAPI_IGNORED_PATH_PREFIX = '/__qa/';
-const OPENAPI_IGNORED_PATHS: ReadonlySet<string> = new Set(['/doc']);
 
 const OPENAPI_OPERATION_KEYS = [
   'get',
@@ -160,7 +159,7 @@ const liftCheck = (
 ): ResultAsync<VerifyCheckResult, VerifyError> => check.asyncAndThen((value) => okAsync(value));
 
 const isComparedOpenApiPath = (path: string): boolean =>
-  !path.startsWith(OPENAPI_IGNORED_PATH_PREFIX) && !OPENAPI_IGNORED_PATHS.has(path);
+  !path.startsWith(OPENAPI_IGNORED_PATH_PREFIX);
 
 const newEndpointKey = (endpoint: OpenApiEndpoint): string =>
   `${endpoint.method.toUpperCase()} ${endpoint.path}`;

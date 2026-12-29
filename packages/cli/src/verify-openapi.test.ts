@@ -448,6 +448,17 @@ describe('runOpenApiCheck', () => {
     );
   });
 
+  it('/doc も特別扱いせず、featuremap.json に無ければ失敗する', async () => {
+    const stdout = newOpenApiDocText({ '/doc': { get: {} } });
+    const cwd = createReadyProject({ apis: [], openApiFile: stdout });
+    const { exec } = newFakeExec({ ok: true, stdout, stderr: '' });
+
+    const check = (await runOpenApiCheck(exec, cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({ failureKind: 'openapi_featuremap_mismatch' });
+    expect(check.stderr).toContain('- featuremap.json に未登録: GET /doc');
+  });
+
   it('featuremap.json が無い場合は openapi_featuremap_missing で失敗する', async () => {
     const cwd = createReadyProject({ featureMapFile: null });
     const { exec } = newFakeExec({ ok: true, stdout: SAMPLE_DOC_TEXT, stderr: '' });
@@ -555,7 +566,6 @@ describe('runOpenApiCheck', () => {
       '/api/clients/{id}': {
         get: { responses: { '200': { description: 'detail' } } },
       },
-      '/doc': { get: { responses: { '200': { description: 'doc' } } } },
     });
     const cwd = createReadyProject({ openApiFile: docWithIgnored });
     const { calls, exec } = newFakeExec({ ok: true, stdout: docWithIgnored, stderr: '' });

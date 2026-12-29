@@ -1350,12 +1350,8 @@ describe('runVerify openapi と featuremap・openapi.json の突合', () => {
     );
   });
 
-  it('/__qa/ 配下と /doc は突合対象から外す', async () => {
-    const stdout = newOpenApiDocJson([
-      ...FEATURE_APIS,
-      { method: 'POST', path: '/__qa/reset' },
-      { method: 'GET', path: '/doc' },
-    ]);
+  it('/__qa/ 配下は突合対象から外す', async () => {
+    const stdout = newOpenApiDocJson([...FEATURE_APIS, { method: 'POST', path: '/__qa/reset' }]);
     const cwd = createOpenApiSyncProject(FEATURE_APIS, stdout);
     const { exec } = newScriptedExec({
       openapi: { ok: true, stdout, stderr: '' },
