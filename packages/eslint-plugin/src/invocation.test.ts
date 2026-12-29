@@ -117,6 +117,8 @@ describe('hasSpreadBefore', () => {
     ['run(...args)', 0, false],
     ['run(a, 0)', 1, false],
     ['run()', 1, false],
+    ['run(...args, 0)', -1, false],
+    ['run(a, ...args, b)', -1, false],
   ])('%s の %i 番目より前の判定は %s になる', (code, index, expected) => {
     const call = inspectCode(code).getNodeByRangeIndex(code.indexOf('('));
     if (call?.type !== 'CallExpression') {
