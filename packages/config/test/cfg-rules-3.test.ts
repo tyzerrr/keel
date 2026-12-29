@@ -779,3 +779,69 @@ describe('項目 3: apps/web/src 全ファイルで React Query のキャッシ�
     expect(messages.filter((m) => m.message.includes(QUERY_CACHE_FRAGMENT))).toEqual([]);
   });
 });
+
+describe('項目 4: no-zod-coerce でオブジェクトリテラルの coerce キーを全ファイル禁止する', () => {
+  const COERCE_FRAGMENT = 'z.coerce は空文字や null を黙って 0 に変換するため禁止です';
+
+  it.each([
+    ['z.number({ coerce: true })', 'export const S = z.number({ coerce: true });\n'],
+    ['z.date({ coerce: false })', 'export const S = z.date({ coerce: false });\n'],
+    ['文字列キー { "coerce": true }', "export const S = z.number({ 'coerce': true });\n"],
+    ['計算文字列キー { ["coerce"]: true }', "export const S = z.number({ ['coerce']: true });\n"],
+    [
+      '計算テンプレートキー { [`coerce`]: true }',
+      'export const S = z.number({ [`coerce`]: true });\n',
+    ],
+    ['省略記法 { coerce }', 'const coerce = true;\nexport const S = z.number({ coerce });\n'],
+    [
+      '変数経由スプレッド const o = { coerce: true }',
+      'const o = { coerce: true };\nexport const S = z.number({ ...o });\n',
+    ],
+  ])('アプリ全ファイル（本番・テスト・型・e2e）で %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/domain/client/client.type.ts',
+      'apps/api/src/app.ts',
+      'apps/api/src/app.test.ts',
+      'apps/web/src/features/clients/api.ts',
+      'packages/shared/src/index.ts',
+      'e2e/smoke.spec.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        COERCE_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('keel 自身のソース・テストファイルでもオブジェクトリテラルの coerce キーを禁止する', async () => {
+    const code = 'export const S = z.number({ coerce: true });\n';
+    for (const filePath of [
+      'packages/runtime/src/sample.ts',
+      'packages/runtime/src/sample.test.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintKeel(code, filePath),
+        'no-restricted-syntax',
+        COERCE_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    ['coerce という名前の変数', 'export const coerce = 1;\n'],
+    ['型リテラルの coerce プロパティ', 'export type Opts = { readonly coerce: boolean };\n'],
+    ['変数キー { [coerce]: 1 }', "const coerce = 'foo';\nexport const o = { [coerce]: 1 };\n"],
+    ['通常の z.number()', 'export const S = z.number().int().min(1);\n'],
+  ])('正当な書き方 (%s) は許可する', async (_label, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/domain/client/client.type.ts'),
+        'no-restricted-syntax',
+        COERCE_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+});
