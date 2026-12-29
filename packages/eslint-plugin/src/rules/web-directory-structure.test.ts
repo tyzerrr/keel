@@ -28,6 +28,16 @@ ruleTester.run('web-directory-structure', webDirectoryStructureRule, {
       code: 'export const x = 1;',
     },
     {
+      name: 'features/<feature>/query-keys.ts は許可される',
+      filename: '/repo/apps/web/src/features/clients/query-keys.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: '機能をまたぐクエリの shared/query-keys.ts は許可される',
+      filename: '/repo/apps/web/src/shared/query-keys.ts',
+      code: 'export const x = 1;',
+    },
+    {
       name: 'features/<feature>/index.ts は許可される',
       filename: '/repo/apps/web/src/features/clients/index.ts',
       code: 'export const x = 1;',
@@ -114,6 +124,23 @@ ruleTester.run('web-directory-structure', webDirectoryStructureRule, {
         {
           messageId: 'invalidLocation',
           data: { relPath: 'features/clients/helpers/format.ts' },
+        },
+      ],
+    },
+    {
+      name: 'features 直下の query-keys.ts は禁止',
+      filename: '/repo/apps/web/src/features/query-keys.ts',
+      code: 'export const x = 1;',
+      errors: [{ messageId: 'invalidLocation', data: { relPath: 'features/query-keys.ts' } }],
+    },
+    {
+      name: 'features/<feature>/client-query-keys.ts は禁止',
+      filename: '/repo/apps/web/src/features/clients/client-query-keys.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'features/clients/client-query-keys.ts' },
         },
       ],
     },
