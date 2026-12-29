@@ -66,6 +66,8 @@ const MAX_AHEAD_COMMITS = 20;
 
 const OVERFLOWING_FAILURE_COUNT = 500;
 
+const OVERFLOWING_CASE_COUNT = 2_800;
+
 const MAX_EXPECTATIONS_PER_FAILURE = 10;
 
 const SHORT_SHA_LENGTH = 7;
@@ -116,6 +118,26 @@ const CATEGORY_LABELS = {
 const COMMA = inline`, `;
 
 const SLASH = inline` / `;
+
+const EMPTY_LINE = inline``;
+
+const DASH = inline`-`;
+
+const CELL_SEPARATOR = inline` | `;
+
+const TABLE_RULE_CELL = inline`---`;
+
+const PIPE = inline`|`;
+
+const BODY_TAIL_OMISSION = inline`本文の末尾`;
+
+const SMALL_INTEGER_INLINES: readonly QaMarkdownInline[] = Array.from(
+  { length: 32 },
+  (_, value) => inline`${value}`,
+);
+
+const renderCount = (value: number): QaMarkdownInline =>
+  SMALL_INTEGER_INLINES[value] ?? inline`${value}`;
 
 const EMPTY_CODE = inline`（空）`;
 
@@ -378,6 +400,11 @@ const describeVerdict = (report: QaRunReport, localPaths: QaLocalPaths): QaMarkd
   return headings[classifyQaReportVerdict(report)];
 };
 
+const redactText = (text: string, localPaths: QaLocalPaths): string =>
+  (localPaths.projects.length === 0 && localPaths.homes.length === 0) || !text.includes('/')
+    ? text
+    : redactLocalPaths(text, localPaths);
+
 const joinLines = (text: string): string => {
   const lines = text.replace(/[\r\n]\s*/g, '\n').split('\n');
   return lines.map((line, index) => (index < lines.length - 1 ? line.trimEnd() : line)).join(' ');
@@ -385,13 +412,13 @@ const joinLines = (text: string): string => {
 
 const renderText = (text: string, localPaths: QaLocalPaths): QaMarkdownInline =>
   newInline(
-    joinLines(redactLocalPaths(text, localPaths)).trim().replace(SYMBOL_PATTERN, String.raw`\$&`),
+    joinLines(redactText(text, localPaths)).trim().replace(SYMBOL_PATTERN, String.raw`\$&`),
   );
 
 const renderQuote = (text: QaNoteText, localPaths: QaLocalPaths): readonly QaMarkdownBlock[] =>
   text.length === 0
     ? []
-    : redactLocalPaths(text, localPaths)
+    : redactText(text, localPaths)
         .replaceAll('<', '＜')
         .split('\n')
         .map((line) => newBlock(line.length === 0 ? '>' : `> ${line}`));
@@ -400,7 +427,7 @@ const longestBacktickRun = (text: string): number =>
   [...text.matchAll(/`+/g)].reduce((longest, match) => Math.max(longest, match[0].length), 0);
 
 const renderCodeSpan = (text: string, localPaths: QaLocalPaths): QaMarkdownInline => {
-  const line = joinLines(redactLocalPaths(text, localPaths));
+  const line = joinLines(redactText(text, localPaths));
   if (line.length === 0) {
     return EMPTY_CODE;
   }
@@ -416,10 +443,10 @@ const renderCodeBlock = (text: string): readonly QaMarkdownBlock[] => {
 };
 
 const escapeCell = (cell: QaMarkdownInline): QaMarkdownInline =>
-  newInline(cell.replace(PIPE_PATTERN, String.raw`$1\|`));
+  cell.includes('|') ? newInline(cell.replace(PIPE_PATTERN, String.raw`$1\|`)) : cell;
 
 const renderRow = (cells: readonly QaMarkdownInline[]): QaMarkdownInline =>
-  inline`| ${joinInline(cells.map(escapeCell), inline` | `)} |`;
+  newInline(`| ${cells.map(escapeCell).join(CELL_SEPARATOR)} |`);
 
 const renderTable = (params: {
   readonly header: readonly QaMarkdownInline[];
@@ -427,14 +454,14 @@ const renderTable = (params: {
 }): readonly QaMarkdownInline[] => [
   renderRow(params.header),
   inline`|${joinInline(
-    params.header.map(() => inline`---`),
-    inline`|`,
+    params.header.map(() => TABLE_RULE_CELL),
+    PIPE,
   )}|`,
   ...params.rows.map(renderRow),
 ];
 
 const renderMarkerValue = (value: string, localPaths: QaLocalPaths): QaMarkdownInline => {
-  const safe = redactLocalPaths(value, localPaths)
+  const safe = redactText(value, localPaths)
     .replace(/[^A-Za-z0-9_-]/g, '')
     .slice(0, MAX_MARKER_VALUE_LENGTH);
   return newInline(safe.length === 0 ? 'invalid' : safe);
@@ -474,7 +501,7 @@ const renderTenths = (value: number): QaMarkdownInline => newInline(value.toFixe
 
 const formatDuration = (durationMs: number | null): QaMarkdownInline => {
   if (durationMs === null) {
-    return inline`-`;
+    return DASH;
   }
   return durationMs < 1_000
     ? inline`${durationMs}ms`
@@ -574,7 +601,7 @@ const renderSummary = (params: {
 };
 
 const shortenSha = (sha: string, localPaths: QaLocalPaths): QaMarkdownInline =>
-  renderCodeSpan(redactLocalPaths(sha, localPaths).slice(0, SHORT_SHA_LENGTH), localPaths);
+  renderCodeSpan(redactText(sha, localPaths).slice(0, SHORT_SHA_LENGTH), localPaths);
 
 const renderAheadNotice = (params: {
   readonly testedSha: string;
@@ -618,12 +645,18 @@ const renderRunError = (
 const describeFeature = (testCase: QaTestCase): string =>
   testCase.featureId ?? UNPARSED_FEATURE_LABEL;
 
+const countByCategory = (group: readonly QaTestCase[], category: QaTestCategory): number =>
+  group.reduce((total, testCase) => (testCase.category === category ? total + 1 : total), 0);
+
+const countFailed = (group: readonly QaTestCase[]): number =>
+  group.reduce((total, testCase) => (testCase.status === 'failed' ? total + 1 : total), 0);
+
 const renderFeatureCounts = (
   cases: readonly QaTestCase[],
   localPaths: QaLocalPaths,
 ): readonly QaMarkdownBlock[] => [
   inline`### 実施内容（カテゴリ別件数）`,
-  inline``,
+  EMPTY_LINE,
   ...renderTable({
     header: [
       inline`featureId`,
@@ -635,11 +668,11 @@ const renderFeatureCounts = (
     ],
     rows: [...groupByKey(cases, describeFeature)].map(([label, group]) => [
       renderText(label, localPaths),
-      ...QaTestCategorySchema.options.map(
-        (category) => inline`${group.filter((testCase) => testCase.category === category).length}`,
+      ...QaTestCategorySchema.options.map((category) =>
+        renderCount(countByCategory(group, category)),
       ),
-      inline`${group.length}`,
-      inline`${group.filter((testCase) => testCase.status === 'failed').length}`,
+      renderCount(group.length),
+      renderCount(countFailed(group)),
     ]),
   }),
 ];
@@ -949,10 +982,8 @@ const renderCases = (params: {
             .map((testCase) => [
               renderText(testCase.testId, localPaths),
               STATUS_MARKS[testCase.status],
-              testCase.oracle === null ? inline`-` : renderCodeSpan(testCase.oracle, localPaths),
-              testCase.expectation === null
-                ? inline`-`
-                : renderText(testCase.expectation, localPaths),
+              testCase.oracle === null ? DASH : renderCodeSpan(testCase.oracle, localPaths),
+              testCase.expectation === null ? DASH : renderText(testCase.expectation, localPaths),
               formatDuration(testCase.durationMs),
             ]),
         }),
@@ -1011,74 +1042,33 @@ const redactFailureMessages = (report: QaRunReport, localPaths: QaLocalPaths): Q
     ...report.tests,
     failures: report.tests.failures.map((failure) => ({
       ...failure,
-      message: redactLocalPaths(failure.message, localPaths),
+      message: redactText(failure.message, localPaths),
     })),
   },
 });
 
-const renderWithLimits = (params: {
-  readonly report: QaRunReport;
-  readonly notes: QaTriageNotes | null;
-  readonly target: QaReportTarget | null;
-  readonly limits: QaReportLimits;
-  readonly extraOmissions: readonly QaMarkdownInline[];
-  readonly localPaths: QaLocalPaths;
-}): string => {
-  const { report, notes, target, limits, localPaths } = params;
-  const { cases, failures, titleWarnings } = report.tests;
-  const testedSha = report.git.sha ?? 'unknown';
-  const { qaSha } = report.guard;
-  const preface = notes === null ? [] : renderQuote(notes.preface, localPaths);
-  const omissions = [...describeOmissions(report, limits), ...params.extraOmissions];
-  const entries = new Map<string, QaTriageEntry>(
-    notes?.entries.map((entry) => [entry.testId, entry]),
-  );
-  const expectations = indexExpectations(cases, localPaths);
-  const blocks: readonly (readonly QaMarkdownBlock[])[] = [
-    [
-      renderMarker({ report, testedSha, target, localPaths }),
-      inline`## keel QA — ${describeVerdict(report, localPaths)}`,
-    ],
-    renderSummary({ report, target, localPaths }),
-    renderAheadNotice({ testedSha, target, localPaths }),
-    renderRunError(report, localPaths),
-    omissions.length === 0
-      ? []
-      : [inline`> 60,000 文字の上限に収めるため省略しました: ${joinInline(omissions, SLASH)}`],
-    renderFeatureCounts(cases, localPaths),
-    renderCoverage({
-      coverage: report.coverage,
-      waivers: notes?.waivers ?? [],
-      showLists: limits.showCoverageLists,
-      localPaths,
-    }),
-    failures.length === 0 ? [] : [inline`### 失敗（${failures.length} 件）`],
-    ...failures.slice(0, limits.maxFailures ?? failures.length).map((failure) =>
-      renderFailure({
-        failure,
-        expectations,
-        entry: entries.get(failure.testId),
-        maxMessageLength: limits.maxMessageLength,
-        localPaths,
-      }),
-    ),
-    renderPending(cases, localPaths),
-    renderTitleWarnings(titleWarnings, localPaths),
-    renderCases({ cases, maxCases: limits.maxCases, localPaths }),
-    limits.showPhases ? renderPhases(report.phases, localPaths) : [],
-    preface.length === 0 ? [] : [inline`### QA Agent 所見`, inline``, ...preface],
-    qaSha === null
-      ? []
-      : [
-          inline`### 再現`,
-          inline``,
-          inline`${renderCodeSpan(`pnpm exec keel qa run --json --qa-sha ${qaSha}`, localPaths)}（コミット ${renderCodeSpan(testedSha, localPaths)} 上で実行）`,
-        ],
-  ];
-  return `${blocks
+const formatBlocks = (blocks: readonly (readonly QaMarkdownBlock[])[]): string =>
+  `${blocks
     .filter((block) => block.length > 0)
     .map((block) => block.join('\n'))
     .join('\n\n')}\n`;
+
+const finalizeMarkdown = (markdown: string, localPaths: QaLocalPaths): string =>
+  redactText(markdown.replace(AT_SIGN_PATTERN, '＠'), localPaths);
+
+const findFittingMarkdown = (
+  steps: readonly QaReportLimits[],
+  renderStep: (limits: QaReportLimits) => string,
+  index = 0,
+): string | undefined => {
+  const limits = steps[index];
+  if (limits === undefined) {
+    return undefined;
+  }
+  const markdown = renderStep(limits);
+  return markdown.length <= MAX_REPORT_LENGTH
+    ? markdown
+    : findFittingMarkdown(steps, renderStep, index + 1);
 };
 
 const cutAtLineBoundary = (markdown: string): string => {
@@ -1095,25 +1085,111 @@ export const renderQaReportMarkdown = (params: {
 }): QaReportMarkdown => {
   const { notes, target, localPaths } = params;
   const report = redactFailureMessages(params.report, localPaths);
+  const { cases, failures, titleWarnings } = report.tests;
+  const testedSha = report.git.sha ?? 'unknown';
+  const { qaSha } = report.guard;
+  const preface = notes === null ? [] : renderQuote(notes.preface, localPaths);
+  const entries = new Map<string, QaTriageEntry>(
+    notes?.entries.map((entry) => [entry.testId, entry]),
+  );
+  const expectations = indexExpectations(cases, localPaths);
+  const headerBlock: readonly QaMarkdownBlock[] = [
+    renderMarker({ report, testedSha, target, localPaths }),
+    inline`## keel QA — ${describeVerdict(report, localPaths)}`,
+  ];
+  const summaryBlock = renderSummary({ report, target, localPaths });
+  const aheadNoticeBlock = renderAheadNotice({ testedSha, target, localPaths });
+  const runErrorBlock = renderRunError(report, localPaths);
+  const featureCountsBlock = renderFeatureCounts(cases, localPaths);
+  const failuresHeadingBlock: readonly QaMarkdownBlock[] =
+    failures.length === 0 ? [] : [inline`### 失敗（${failures.length} 件）`];
+  const pendingBlock = renderPending(cases, localPaths);
+  const titleWarningsBlock = renderTitleWarnings(titleWarnings, localPaths);
+  const prefaceBlock: readonly QaMarkdownBlock[] =
+    preface.length === 0 ? [] : [inline`### QA Agent 所見`, EMPTY_LINE, ...preface];
+  const reproduceBlock: readonly QaMarkdownBlock[] =
+    qaSha === null
+      ? []
+      : [
+          inline`### 再現`,
+          EMPTY_LINE,
+          inline`${renderCodeSpan(`pnpm exec keel qa run --json --qa-sha ${qaSha}`, localPaths)}（コミット ${renderCodeSpan(testedSha, localPaths)} 上で実行）`,
+        ];
+
   const renderFinal = (
     limits: QaReportLimits,
     extraOmissions: readonly QaMarkdownInline[] = [],
-  ): string =>
-    redactLocalPaths(
-      renderWithLimits({ report, notes, target, limits, extraOmissions, localPaths }).replace(
-        AT_SIGN_PATTERN,
-        '＠',
-      ),
+  ): string => {
+    const omissions = [...describeOmissions(report, limits), ...extraOmissions];
+    return finalizeMarkdown(
+      formatBlocks([
+        headerBlock,
+        summaryBlock,
+        aheadNoticeBlock,
+        runErrorBlock,
+        omissions.length === 0
+          ? []
+          : [inline`> 60,000 文字の上限に収めるため省略しました: ${joinInline(omissions, SLASH)}`],
+        featureCountsBlock,
+        renderCoverage({
+          coverage: report.coverage,
+          waivers: notes?.waivers ?? [],
+          showLists: limits.showCoverageLists,
+          localPaths,
+        }),
+        failuresHeadingBlock,
+        ...failures.slice(0, limits.maxFailures ?? failures.length).map((failure) =>
+          renderFailure({
+            failure,
+            expectations,
+            entry: entries.get(failure.testId),
+            maxMessageLength: limits.maxMessageLength,
+            localPaths,
+          }),
+        ),
+        pendingBlock,
+        titleWarningsBlock,
+        renderCases({ cases, maxCases: limits.maxCases, localPaths }),
+        limits.showPhases ? renderPhases(report.phases, localPaths) : [],
+        prefaceBlock,
+        reproduceBlock,
+      ]),
       localPaths,
     );
-  const steps =
-    report.tests.failures.length < OVERFLOWING_FAILURE_COUNT
-      ? REDUCTION_STEPS
-      : REDUCTION_STEPS.filter(({ maxFailures }) => maxFailures !== null);
-  const fitting = steps
-    .map((limits) => renderFinal(limits))
-    .find((markdown) => markdown.length <= MAX_REPORT_LENGTH);
+  };
+
+  const hasNewlineLocalPath = [...localPaths.projects, ...localPaths.homes].some((path) =>
+    path.includes('\n'),
+  );
+  const fixedOnlyLength = hasNewlineLocalPath
+    ? 0
+    : finalizeMarkdown(
+        formatBlocks([
+          headerBlock,
+          summaryBlock,
+          aheadNoticeBlock,
+          runErrorBlock,
+          featureCountsBlock,
+          failuresHeadingBlock,
+          pendingBlock,
+          titleWarningsBlock,
+          prefaceBlock,
+          reproduceBlock,
+        ]),
+        localPaths,
+      ).length;
+
+  if (fixedOnlyLength > MAX_REPORT_LENGTH) {
+    return newReportMarkdown(cutAtLineBoundary(renderFinal(TIGHTEST_LIMITS, [BODY_TAIL_OMISSION])));
+  }
+
+  const steps = REDUCTION_STEPS.filter(
+    ({ maxFailures, maxCases }) =>
+      (failures.length < OVERFLOWING_FAILURE_COUNT || maxFailures !== null) &&
+      (cases.length < OVERFLOWING_CASE_COUNT || maxCases !== null),
+  );
+  const fitting = findFittingMarkdown(steps, (limits) => renderFinal(limits));
   return newReportMarkdown(
-    fitting ?? cutAtLineBoundary(renderFinal(TIGHTEST_LIMITS, [inline`本文の末尾`])),
+    fitting ?? cutAtLineBoundary(renderFinal(TIGHTEST_LIMITS, [BODY_TAIL_OMISSION])),
   );
 };

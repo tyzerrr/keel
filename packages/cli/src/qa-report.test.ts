@@ -2040,4 +2040,12 @@ describe('件数の多い入力', () => {
       })._unsafeUnwrap(),
     ).toBeUndefined();
   });
+
+  it('featureId がすべて違う 15,000 件でも、既定のタイムアウト内に描画する', () => {
+    const cases = newIds('f', 15_000).map((featureId) => newCase({ featureId }));
+    const markdown = render(newReport({ cases }));
+
+    expect(markdown).toContain('\n| f0 | 1 | ');
+    expect(markdown).toContain('本文の末尾');
+  });
 });
