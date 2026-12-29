@@ -53,8 +53,10 @@ export const parseRecordVersion = (value: number): Result<RecordVersion, Invalid
 export const escapeLikePattern = (pattern: string): string =>
   pattern.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
 
-export const keelBaseColumns = (): KeelBaseColumnBuilders => ({
-  id: uuid('id').defaultRandom().primaryKey().$type<RecordId>(),
+export const keelBaseColumns = <TName extends string>(
+  _tableName: TName,
+): KeelBaseColumnBuilders<TName> => ({
+  id: uuid('id').defaultRandom().primaryKey().$type<TableRecordId<TName>>(),
   tenantId: text('tenant_id').notNull().$type<TenantId>(),
   version: integer('version').notNull().default(1).$type<RecordVersion>(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -71,9 +73,10 @@ export const keelIdempotencyColumns = (): KeelIdempotencyColumnBuilders => ({
   responseBody: text('response_body').$type<IdempotencyResponseBody>(),
 });
 
-const newKeelTableBaseColumns = <TName extends string>(): KeelTableBaseColumnBuilders<TName> => ({
-  ...keelBaseColumns(),
-  id: uuid('id').defaultRandom().primaryKey().$type<TableRecordId<TName>>(),
+const newKeelTableBaseColumns = <TName extends string>(
+  tableName: TName,
+): KeelTableBaseColumnBuilders<TName> => ({
+  ...keelBaseColumns(tableName),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
 });
@@ -116,7 +119,7 @@ export const keelTable = <TName extends string, TColumns extends KeelTableDomain
   extra?: KeelTableExtraConfig<TName, TColumns>,
 ): KeelTableDefinition<TName, TColumns> => {
   const domainColumns: TColumns = columns;
-  return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns<TName>() }, (self) => {
+  return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns(name) }, (self) => {
     const columnsByKey: Readonly<Record<string, ExtraConfigColumn>> = self;
     const tenantRefConstraints = Object.entries(columnsByKey).flatMap(([key, column]) => {
       const builder = domainColumns[key];

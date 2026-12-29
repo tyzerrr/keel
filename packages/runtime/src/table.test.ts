@@ -11,6 +11,7 @@ import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { TenantId } from './auth-context.type.ts';
 import { newInvalidArgumentError } from './errors.ts';
+import type { RecordId as TableRecordId } from './record-id.type.ts';
 import { escapeLikePattern, keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
 import type { KeelBaseColumnBuilders, KeelTable, RecordId, RecordVersion } from './table.type.ts';
 
@@ -82,8 +83,8 @@ describe('escapeLikePattern', () => {
 
 describe('keelBaseColumns', () => {
   it('呼び出しごとに 6 つの基底カラムの新しいビルダーを返す', () => {
-    const first = keelBaseColumns();
-    const second = keelBaseColumns();
+    const first = keelBaseColumns('items');
+    const second = keelBaseColumns('items');
 
     expect(Object.keys(first).sort()).toEqual(
       ['createdAt', 'deletedAt', 'id', 'tenantId', 'updatedAt', 'version'].sort(),
@@ -92,18 +93,27 @@ describe('keelBaseColumns', () => {
     expect(first.tenantId).not.toBe(second.tenantId);
   });
 
+  it('テーブル名を省いた呼び出しは引数の型を満たさない', () => {
+    expectTypeOf<['items']>().toExtend<Parameters<typeof keelBaseColumns>>();
+    expectTypeOf<[]>().not.toExtend<Parameters<typeof keelBaseColumns>>();
+  });
+
   const sampleTable = pgTable('sample_items', {
-    ...keelBaseColumns(),
+    ...keelBaseColumns('sample_items'),
     name: text('name').notNull(),
   });
 
   it('公開された基底カラムビルダー型を戻り値型として持つ', () => {
-    expectTypeOf(keelBaseColumns).returns.toEqualTypeOf<KeelBaseColumnBuilders>();
+    expectTypeOf(keelBaseColumns('sample_items')).toEqualTypeOf<
+      KeelBaseColumnBuilders<'sample_items'>
+    >();
   });
 
   it('KeelTable 制約を満たし、推論される行型にブランド型が付く', () => {
     expectTypeOf(sampleTable).toExtend<KeelTable>();
-    expectTypeOf<(typeof sampleTable)['$inferSelect']['id']>().toEqualTypeOf<RecordId>();
+    expectTypeOf<(typeof sampleTable)['$inferSelect']['id']>().toEqualTypeOf<
+      TableRecordId<'sample_items'>
+    >();
     expectTypeOf<(typeof sampleTable)['$inferSelect']['tenantId']>().toEqualTypeOf<TenantId>();
     expectTypeOf<(typeof sampleTable)['$inferSelect']['version']>().toEqualTypeOf<RecordVersion>();
     expectTypeOf<(typeof sampleTable)['$inferSelect']['createdAt']>().toEqualTypeOf<Date>();
@@ -112,7 +122,7 @@ describe('keelBaseColumns', () => {
   });
 
   it('基底カラムの型・NOT NULL・ブランドが崩れたテーブルは KeelTable を満たさない', () => {
-    const base = keelBaseColumns();
+    const base = keelBaseColumns('items');
     const nullableTenant = pgTable('nullable_tenant', {
       ...base,
       tenantId: text('tenant_id').$type<TenantId>(),
@@ -152,14 +162,14 @@ describe('keelBaseColumns', () => {
   });
 
   it('id が主キーでない、または既定値を持たないテーブルは KeelTable を満たさない', () => {
-    const base = keelBaseColumns();
+    const base = keelBaseColumns('items');
     const idWithoutDefault = pgTable('id_without_default', {
       ...base,
-      id: uuid('id').primaryKey().$type<RecordId>(),
+      id: uuid('id').primaryKey().$type<TableRecordId<'items'>>(),
     });
     const idWithoutPrimaryKey = pgTable('id_without_primary_key', {
       ...base,
-      id: uuid('id').defaultRandom().notNull().$type<RecordId>(),
+      id: uuid('id').defaultRandom().notNull().$type<TableRecordId<'items'>>(),
     });
 
     expectTypeOf(idWithoutDefault).not.toExtend<KeelTable>();
