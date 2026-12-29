@@ -11,7 +11,7 @@
     "build": "pnpm -r --if-present build",
     "test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
-    "lint": "pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && eslint ."
+    "lint": "pnpm build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --type-aware --type-check --deny-warnings . && eslint ."
   },
   "devDependencies": {
     "@keel/eslint-plugin": "workspace:*",
