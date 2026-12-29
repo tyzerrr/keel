@@ -166,6 +166,24 @@ describe('項目 5: oxlint による new Function と eval の禁止', () => {
       "const { Function: F } = globalThis;\nexport const f = new F('return 1');\n",
       'eslint(no-restricted-properties)',
     ],
+    [
+      'global.Function 直接呼び出し',
+      'src/node-global-call-func.ts',
+      "export const f = global.Function('return 1');\n",
+      'eslint(no-restricted-properties)',
+    ],
+    [
+      'new global.Function',
+      'src/node-global-new-func.ts',
+      "export const f = new global.Function('return 1');\n",
+      'eslint(no-restricted-properties)',
+    ],
+    [
+      'global からの分割代入 (const { Function: F } = global)',
+      'src/node-global-destruct-func.ts',
+      "const { Function: F } = global;\nexport const f = new F('return 1');\n",
+      'eslint(no-restricted-properties)',
+    ],
   ])('%s を禁止する', (_label, filePath, source, expectedCode) => {
     const dir = createWorkspace();
     const { status, diagnostics } = runOxlint(dir, [writeSource(dir, filePath, source)]);
@@ -181,6 +199,11 @@ describe('項目 5: oxlint による new Function と eval の禁止', () => {
       'ローカル定義の同名 Function',
       'src/local-func.ts',
       "const Function = (s: string): string => s;\nexport const f = Function('a');\n",
+    ],
+    [
+      'global.structuredClone の呼び出し',
+      'src/node-global-structured-clone.ts',
+      'export const copy = global.structuredClone({ a: 1 });\n',
     ],
   ])('%s は許可する', (_label, filePath, source) => {
     const dir = createWorkspace();

@@ -158,6 +158,12 @@ describe('フォーマット・型設定プリセット', () => {
             message:
               'Function コンストラクタは文字列をコードとして実行するため禁止です。通常の関数かアロー関数を書いてください。',
           },
+          {
+            object: 'global',
+            property: 'Function',
+            message:
+              'Function コンストラクタは文字列をコードとして実行するため禁止です。通常の関数かアロー関数を書いてください。',
+          },
         ],
         'no-console': 'off',
       },
