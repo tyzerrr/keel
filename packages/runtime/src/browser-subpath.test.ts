@@ -13,6 +13,7 @@ const BROWSER_SUBPATH_KEYS = [
   './idempotency',
   './pagination',
   './qa-protocol',
+  './record-id',
 ];
 
 const ExportConditionsSchema = z.object({
@@ -99,6 +100,7 @@ describe('browser-safe subpath entries', () => {
       'idempotency.browser.ts',
       'pagination.browser.ts',
       'qa-protocol.ts',
+      'record-id.ts',
     ]);
   });
 

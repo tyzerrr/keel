@@ -41,6 +41,11 @@
       "import": "./dist/qa-protocol.js",
       "default": "./dist/qa-protocol.js"
     },
+    "./record-id": {
+      "types": "./dist/record-id.d.ts",
+      "import": "./dist/record-id.js",
+      "default": "./dist/record-id.js"
+    },
     "./table": {
       "types": "./dist/table.d.ts",
       "import": "./dist/table.js",
@@ -58,7 +63,7 @@
     }
   },
   "scripts": {
-    "build": "tsdown src/index.ts src/auth-context.type.ts src/http-error.type.ts src/idempotency.browser.ts src/pagination.browser.ts src/qa-protocol.ts src/table.ts src/http.ts src/testing.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "build": "tsdown src/index.ts src/auth-context.type.ts src/http-error.type.ts src/idempotency.browser.ts src/pagination.browser.ts src/qa-protocol.ts src/record-id.ts src/table.ts src/http.ts src/testing.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
