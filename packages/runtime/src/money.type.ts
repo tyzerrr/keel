@@ -8,7 +8,7 @@ const INVALID_LINE_QUANTITY = '数量は1以上99,999以下の整数で指定し
 
 declare const MONEY: unique symbol;
 
-export type Money = { readonly [MONEY]: 'Money' };
+export type Money = symbol & { readonly [MONEY]: 'Money' };
 
 export const MAX_UNIT_PRICE = 99_999_999;
 
