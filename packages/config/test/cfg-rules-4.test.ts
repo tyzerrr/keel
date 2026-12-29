@@ -336,3 +336,168 @@ describe('ビルトインのグローバルと同名の値束縛の禁止（no-b
     ).toEqual([]);
   });
 });
+
+describe('動的キーでのメソッド呼び出しの禁止（app-no-dynamic-method-call）', () => {
+  const DYNAMIC_CALL_MESSAGE_FRAGMENT = '動的なキーでのメソッド呼び出し（obj[key](...)）は';
+
+  const PROD_PATHS = [
+    'apps/api/src/a.ts',
+    'apps/api/src/adapter/infrastructure/db/client.ts',
+    'apps/api/src/__qa/a.ts',
+    'apps/worker/src/a.ts',
+    'apps/web/src/a.ts',
+    'apps/web/src/a.tsx',
+    'packages/shared/src/a.ts',
+  ] as const;
+
+  const TEST_PATHS = [
+    'apps/api/src/a.test.ts',
+    'apps/web/src/a.test.tsx',
+    'packages/shared/src/a.test.ts',
+    'e2e/a.spec.ts',
+  ] as const;
+
+  it.each([
+    [
+      '識別子キー呼び出し (f[k]())',
+      'export const run = (f: Record<string, () => void>, k: string) => f[k]();\n',
+    ],
+    [
+      'オプショナルメンバー呼び出し (f?.[k]())',
+      'export const run = (f: Record<string, () => void> | undefined, k: string) => f?.[k]();\n',
+    ],
+    [
+      'オプショナル呼び出し (f[k]?.())',
+      'export const run = (f: Record<string, (() => void) | undefined>, k: string) => f[k]?.();\n',
+    ],
+    [
+      '両側オプショナル (f?.[k]?.())',
+      'export const run = (f: Record<string, (() => void) | undefined> | undefined, k: string) => f?.[k]?.();\n',
+    ],
+    [
+      '括弧付きオプショナル直結 ((f?.[k])())',
+      'export const run = (f: Record<string, () => void> | undefined, k: string) => (f?.[k])();\n',
+    ],
+    [
+      '括弧付きオプショナル呼び出し ((f?.[k])?.())',
+      'export const run = (f: Record<string, (() => void) | undefined> | undefined, k: string) => (f?.[k])?.();\n',
+    ],
+    [
+      '二項式キー (f[a + b]())',
+      'export const run = (f: Record<string, () => void>, a: string, b: string) => f[a + b]();\n',
+    ],
+    [
+      '補間ありテンプレートリテラル (f[`${k}`]())',
+      'export const run = (f: Record<string, () => void>, k: string) => f[`${k}`]();\n',
+    ],
+    [
+      '関数戻り値キー (f[getKey()]())',
+      'export const run = (f: Record<string, () => void>, getKey: () => string) => f[getKey()]();\n',
+    ],
+    [
+      '条件式キー (f[cond ? "a" : "b"]())',
+      'export const run = (f: Record<string, () => void>, cond: boolean) => f[cond ? "a" : "b"]();\n',
+    ],
+    [
+      '配列添字の直接呼び出し (rows[i]())',
+      'export const run = (rows: readonly (() => void)[], i: number) => rows[i]();\n',
+    ],
+    [
+      'satisfies 経由の動的キー呼び出し',
+      'export const run = (f: Record<string, () => void>, k: string) => (f[k] satisfies () => void)();\n',
+    ],
+    [
+      'satisfies + オプショナル経由の動的キー呼び出し',
+      'export const run = (f: Record<string, () => void> | undefined, k: string) => (f?.[k] satisfies (() => void) | undefined)?.();\n',
+    ],
+  ])('すべての本番ソース置き場で %s を禁止する', async (_label, code) => {
+    for (const filePath of PROD_PATHS) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        DYNAMIC_CALL_MESSAGE_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    [
+      '識別子キー呼び出し (f[k]())',
+      'export const run = (f: Record<string, () => void>, k: string) => f[k]();\n',
+    ],
+    [
+      '配列添字の直接呼び出し (rows[i]())',
+      'export const run = (rows: readonly (() => void)[], i: number) => rows[i]();\n',
+    ],
+  ])('テストファイルでは %s を許可する', async (_label, code) => {
+    for (const filePath of TEST_PATHS) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        DYNAMIC_CALL_MESSAGE_FRAGMENT,
+      );
+      expect({ filePath, hits }).toEqual({ filePath, hits: [] });
+    }
+  });
+
+  it.each([
+    [
+      '通常のドット呼び出し (obj.run())',
+      'export const f = (obj: { readonly run: () => number }) => obj.run();\n',
+    ],
+    [
+      'オプショナルドット呼び出し (obj?.run())',
+      'export const f = (obj: { readonly run: () => number } | undefined) => obj?.run();\n',
+    ],
+    [
+      '静的文字列リテラルキーでの呼び出し (obj["run"]())',
+      "export const f = (obj: { readonly run: () => number }) => obj['run']();\n",
+    ],
+    [
+      '補間なしテンプレートリテラルキーでの呼び出し (obj[`run`]())',
+      'export const f = (obj: { readonly run: () => number }) => obj[`run`]();\n',
+    ],
+    [
+      '静的リテラルキーのオプショナル呼び出し ((obj?.["run"])?.())',
+      "export const f = (obj: { readonly run: () => number } | undefined) => (obj?.['run'])?.();\n",
+    ],
+    [
+      '呼び出しではない添字読み取り (rows[index])',
+      'export const f = (rows: readonly string[], index: number) => rows[index];\n',
+    ],
+    [
+      '関数参照の読み取りのみ (handlers[key])',
+      'export const f = (handlers: Readonly<Record<string, () => void>>, key: string) => handlers[key];\n',
+    ],
+    [
+      'マップ読み取りの null 合体 (map[id] ?? null)',
+      'export const f = (map: Readonly<Record<string, string>>, id: string) => map[id] ?? null;\n',
+    ],
+    [
+      '添字読み取り後の通常メソッド呼び出し (rows[index].trim())',
+      'export const f = (rows: readonly string[], index: number) => rows[index].trim();\n',
+    ],
+    [
+      '添字読み取り後のオプショナルメソッド呼び出し (rows[index]?.trim())',
+      'export const f = (rows: readonly string[], index: number) => rows[index]?.trim();\n',
+    ],
+    [
+      '添字読み取り結果を引数に渡す呼び出し (fn(rows[index]))',
+      'export const f = (fn: (s: string) => number, rows: readonly string[], index: number) => fn(rows[index]);\n',
+    ],
+  ])('本番ファイルで誤検知しない: %s', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/ok.ts',
+      'apps/web/src/ok.ts',
+      'packages/shared/src/ok.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        DYNAMIC_CALL_MESSAGE_FRAGMENT,
+      );
+      expect({ filePath, hits }).toEqual({ filePath, hits: [] });
+    }
+  });
+});

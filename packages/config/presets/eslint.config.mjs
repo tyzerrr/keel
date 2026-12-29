@@ -884,6 +884,28 @@ const appNoBindCallApplyGroup = {
   ],
 };
 
+const appNoDynamicMethodCallMessage =
+  '動的なキーでのメソッド呼び出し（obj[key](...)）は、呼び出し先の静的解析と不変条件の検査を迂回するため禁止です。明示的なプロパティ名でメソッドを呼ぶか、switch で分岐してください。';
+
+const dynamicComputedPropertyMatch =
+  "[computed=true]:not([property.type='Literal']):not([property.type='TemplateLiteral'][property.expressions.length=0])";
+
+const appNoDynamicMethodCallGroup = {
+  name: 'app-no-dynamic-method-call',
+  scope: 'non-test',
+  syntax: [
+    {
+      selector: [
+        `CallExpression > MemberExpression.callee${dynamicComputedPropertyMatch}`,
+        `CallExpression > ChainExpression.callee > MemberExpression.expression${dynamicComputedPropertyMatch}`,
+        `CallExpression > TSSatisfiesExpression.callee > MemberExpression.expression${dynamicComputedPropertyMatch}`,
+        `CallExpression > TSSatisfiesExpression.callee > ChainExpression.expression > MemberExpression.expression${dynamicComputedPropertyMatch}`,
+      ].join(', '),
+      message: appNoDynamicMethodCallMessage,
+    },
+  ],
+};
+
 const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) => {
   const qaFiles = newFileIntersection(files, qaExemptAppFiles);
   return [
@@ -935,6 +957,7 @@ const packageSourceGroups = [
   packageAllowedImportsGroup,
   appImmutableDataGroup,
   appImmutableEntryGroup,
+  appNoDynamicMethodCallGroup,
   apiRawDbDriverGroup,
   apiReportInternalErrorGroup,
   webGroup,
@@ -957,6 +980,7 @@ export const presetRestrictionGroups = [
   apiRawHonoAppGroup,
   appImmutableDataGroup,
   appImmutableEntryGroup,
+  appNoDynamicMethodCallGroup,
   apiGroup,
   apiRawDbDriverGroup,
   apiReportInternalErrorGroup,
@@ -1047,6 +1071,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         appRawHonoAppGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
+        appNoDynamicMethodCallGroup,
       ],
     }),
     newAppConfigs({
@@ -1059,6 +1084,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         runtimeTestingImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
+        appNoDynamicMethodCallGroup,
       ],
     }),
     newAppConfigs({
@@ -1071,6 +1097,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         runtimeTestingImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
+        appNoDynamicMethodCallGroup,
       ],
       exemptGroupNames: ['no-dynamic-import'],
     }),
@@ -1083,6 +1110,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         runtimeTestingImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
+        appNoDynamicMethodCallGroup,
       ],
     }),
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
@@ -1102,6 +1130,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         runtimeTestingImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
+        appNoDynamicMethodCallGroup,
       ],
     }),
     {
