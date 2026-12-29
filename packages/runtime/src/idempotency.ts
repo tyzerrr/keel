@@ -16,6 +16,7 @@ import {
   type IdempotencyFencingToken,
   IdempotencyFencingTokenSchema,
   type IdempotencyKeyInput,
+  type IdempotencyLeaseDurationMs,
   type IdempotencyLeaseInput,
   type IdempotencyRequestHash,
   IdempotencyRequestHashSchema,
@@ -26,10 +27,16 @@ import {
   IdempotencyStatusCodeSchema,
   type IdempotencyStore,
   type IdempotencyStoreError,
+  type IdempotencyStoreOptions,
 } from './idempotency.type.ts';
 import { mapDatabaseError } from './scoped-repo.ts';
-import type { ScopedQueryResultHKT, ScopedRepoDb, ScopedRepoOptions } from './scoped-repo.type.ts';
-import { type KeelIdempotencyTable, RecordVersionSchema } from './table.type.ts';
+import type { ScopedQueryResultHKT, ScopedRepoDb } from './scoped-repo.type.ts';
+import {
+  type KeelIdempotencyTable,
+  type RecordId,
+  type RecordVersion,
+  RecordVersionSchema,
+} from './table.type.ts';
 
 export {
   IDEMPOTENCY_KEY_HEADER,
@@ -106,11 +113,20 @@ export const createAsyncMutex = (): {
 const newFencingToken = (value: string): IdempotencyFencingToken =>
   IdempotencyFencingTokenSchema.parse(value);
 
+const isLeaseExpired = (lease: {
+  readonly startedAt: Date;
+  readonly durationMs: IdempotencyLeaseDurationMs;
+  readonly now: Date;
+}): boolean => lease.now.getTime() - lease.startedAt.getTime() >= lease.durationMs;
+
 const SETTLED: IdempotencySettleOutcome = { kind: 'settled' };
 
 const LEASE_LOST: IdempotencySettleOutcome = { kind: 'leaseLost' };
 
-export const createMemoryIdempotencyStore = (): IdempotencyStore => {
+export const createMemoryIdempotencyStore = (
+  options: IdempotencyStoreOptions,
+): IdempotencyStore => {
+  const getNow = options.now ?? defaultNow;
   const sequence = new Map<'last', number>();
   const entries = new Map<
     string,
@@ -118,6 +134,7 @@ export const createMemoryIdempotencyStore = (): IdempotencyStore => {
         readonly status: 'in_progress';
         readonly requestHash: IdempotencyRequestHash;
         readonly fencingToken: IdempotencyFencingToken;
+        readonly leasedAt: Date;
       }
     | {
         readonly status: 'completed';
@@ -127,10 +144,17 @@ export const createMemoryIdempotencyStore = (): IdempotencyStore => {
       }
   >();
 
-  const issueFencingToken = (): IdempotencyFencingToken => {
+  const startLease = (input: IdempotencyKeyInput, leasedAt: Date): IdempotencyAcquireOutcome => {
     const next = (sequence.get('last') ?? 0) + 1;
     sequence.set('last', next);
-    return newFencingToken(`${next}`);
+    const fencingToken = newFencingToken(`${next}`);
+    entries.set(entryKeyOf(input), {
+      status: 'in_progress',
+      requestHash: input.requestHash,
+      fencingToken,
+      leasedAt,
+    });
+    return { kind: 'acquired', fencingToken };
   };
 
   const holdsLease = (input: IdempotencyLeaseInput): boolean => {
@@ -144,22 +168,24 @@ export const createMemoryIdempotencyStore = (): IdempotencyStore => {
 
   return {
     acquire: (input) => {
-      const entryKey = entryKeyOf(input);
-      const existing = entries.get(entryKey);
+      const now = getNow();
+      const existing = entries.get(entryKeyOf(input));
       if (existing === undefined) {
-        const fencingToken = issueFencingToken();
-        entries.set(entryKey, {
-          status: 'in_progress',
-          requestHash: input.requestHash,
-          fencingToken,
-        });
-        return okAsync({ kind: 'acquired', fencingToken });
+        return okAsync(startLease(input, now));
       }
       if (existing.requestHash !== input.requestHash) {
         return okAsync({ kind: 'conflict' });
       }
       if (existing.status === 'in_progress') {
-        return okAsync({ kind: 'inProgress' });
+        return okAsync(
+          isLeaseExpired({
+            startedAt: existing.leasedAt,
+            durationMs: options.leaseDurationMs,
+            now,
+          })
+            ? startLease(input, now)
+            : { kind: 'inProgress' },
+        );
       }
       return okAsync({
         kind: 'replay',
@@ -198,6 +224,16 @@ export const createUnavailableIdempotencyStore = (): IdempotencyStore => ({
   release: failUnavailableIdempotency,
 });
 
+const newRowFencingToken = (row: {
+  readonly id: RecordId;
+  readonly version: RecordVersion;
+}): IdempotencyFencingToken => newFencingToken(`${row.id}:${row.version}`);
+
+const newAcquiredOutcome = (row: {
+  readonly id: RecordId;
+  readonly version: RecordVersion;
+}): IdempotencyAcquireOutcome => ({ kind: 'acquired', fencingToken: newRowFencingToken(row) });
+
 const readCompletedOutcome = (row: {
   readonly responseStatus: unknown;
   readonly responseBody: unknown;
@@ -218,10 +254,10 @@ export const createPostgresIdempotencyStore = <
 >(
   db: ScopedRepoDb<TQueryResult, TFullSchema, TSchema>,
   table: TTable,
-  options?: ScopedRepoOptions,
+  options: IdempotencyStoreOptions,
 ): IdempotencyStore => {
   const baseTable: PgTable = table;
-  const getNow = options?.now ?? defaultNow;
+  const getNow = options.now ?? defaultNow;
 
   const activeKeyWhere = (input: IdempotencyKeyInput): SQL | undefined =>
     and(
@@ -231,10 +267,7 @@ export const createPostgresIdempotencyStore = <
       isNull(table.deletedAt),
     );
 
-  const settleHeldLease = (
-    input: IdempotencyLeaseInput,
-    values: Record<string, unknown>,
-  ): ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError> =>
+  const updateHeldLease = (input: IdempotencyLeaseInput, values: Record<string, unknown>) =>
     ResultAsync.fromPromise(
       db
         .update(baseTable)
@@ -247,9 +280,23 @@ export const createPostgresIdempotencyStore = <
             sql`${table.id}::text || ':' || ${table.version}::text = ${input.fencingToken}`,
           ),
         )
-        .returning({ id: table.id }),
+        .returning({ id: table.id, version: table.version }),
       mapDatabaseError,
-    ).map((updated) => (updated[0] === undefined ? LEASE_LOST : SETTLED));
+    ).map((updatedRows) => updatedRows[0] ?? null);
+
+  const settleHeldLease = (
+    input: IdempotencyLeaseInput,
+    values: Record<string, unknown>,
+  ): ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError> =>
+    updateHeldLease(input, values).map((updated) => (updated === null ? LEASE_LOST : SETTLED));
+
+  const retryAcquire = (
+    input: IdempotencyKeyInput,
+    remainingAttempts: number,
+  ): ResultAsync<IdempotencyAcquireOutcome, IdempotencyStoreError> =>
+    remainingAttempts > 1
+      ? attemptAcquire(input, remainingAttempts - 1)
+      : okAsync({ kind: 'inProgress' });
 
   const attemptAcquire = (
     input: IdempotencyKeyInput,
@@ -283,14 +330,16 @@ export const createPostgresIdempotencyStore = <
     ).andThen((insertedRows) => {
       const inserted = insertedRows[0];
       if (inserted !== undefined) {
-        return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({
-          kind: 'acquired',
-          fencingToken: newFencingToken(`${inserted.id}:${inserted.version}`),
-        });
+        return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>(
+          newAcquiredOutcome(inserted),
+        );
       }
       return ResultAsync.fromPromise(
         db
           .select({
+            id: table.id,
+            version: table.version,
+            updatedAt: table.updatedAt,
             requestHash: table.requestHash,
             status: table.status,
             responseStatus: table.responseStatus,
@@ -303,15 +352,26 @@ export const createPostgresIdempotencyStore = <
       ).andThen((rows) => {
         const existing = rows[0];
         if (existing === undefined) {
-          return remainingAttempts > 1
-            ? attemptAcquire(input, remainingAttempts - 1)
-            : okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'inProgress' });
+          return retryAcquire(input, remainingAttempts);
         }
         if (existing.requestHash !== input.requestHash) {
           return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'conflict' });
         }
         if (existing.status === 'in_progress') {
-          return okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'inProgress' });
+          return isLeaseExpired({
+            startedAt: existing.updatedAt,
+            durationMs: options.leaseDurationMs,
+            now,
+          })
+            ? updateHeldLease(
+                { ...input, fencingToken: newRowFencingToken(existing) },
+                { updatedAt: now },
+              ).andThen((takenOver) =>
+                takenOver === null
+                  ? retryAcquire(input, remainingAttempts)
+                  : okAsync(newAcquiredOutcome(takenOver)),
+              )
+            : okAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>({ kind: 'inProgress' });
         }
         return readCompletedOutcome(existing);
       });
