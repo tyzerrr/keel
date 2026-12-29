@@ -50,17 +50,46 @@ export type KeelRouteResponse = KeelJsonResponse | KeelEmptyResponse;
 export type KeelRouteResponseBody<TResponse extends KeelRouteResponse> =
   TResponse extends KeelJsonResponse ? z.output<TResponse['schema']> : void;
 
-type RouteConfigBase<TRequest extends KeelRouteRequest, TResponse extends KeelRouteResponse> = {
+type PathParamName<TPath extends string> = TPath extends `${string}{${infer TName}}${infer TRest}`
+  ? TName | PathParamName<TRest>
+  : never;
+
+type IsLiteralPath<TPath extends string> =
+  Record<never, never> extends Record<TPath, unknown> ? false : true;
+
+type ParamKey<TRequest> = TRequest extends {
+  readonly params: infer TParams extends KeelRouteInputSchema;
+}
+  ? keyof z.output<TParams>
+  : never;
+
+type PathParamsMatch<TPath extends string, TRequest> =
+  IsLiteralPath<TPath> extends false
+    ? unknown
+    : [PathParamName<TPath>, ParamKey<TRequest>] extends [ParamKey<TRequest>, PathParamName<TPath>]
+      ? unknown
+      : {
+          readonly params: {
+            readonly 'path の {名前} と params のキーを一致させてください': PathParamName<TPath>;
+          };
+        };
+
+type RouteConfigBase<
+  TRequest extends KeelRouteRequest,
+  TResponse extends KeelRouteResponse,
+  TPath extends KeelRoutePath,
+> = {
   readonly method: 'get';
-  readonly path: KeelRoutePath;
-  readonly request: TRequest & OnlyRequestKeys<TRequest>;
+  readonly path: TPath;
+  readonly request: TRequest & OnlyRequestKeys<TRequest> & PathParamsMatch<TPath, TRequest>;
   readonly response: TResponse;
 };
 
 export type KeelPublicRouteConfig<
   TRequest extends KeelRouteRequest,
   TResponse extends KeelRouteResponse,
-> = RouteConfigBase<TRequest, TResponse> & {
+  TPath extends KeelRoutePath = KeelRoutePath,
+> = RouteConfigBase<TRequest, TResponse, TPath> & {
   readonly handler: (args: {
     readonly input: KeelRouteInput<TRequest>;
   }) => ResultAsync<KeelRouteResponseBody<TResponse>, AppError>;
@@ -70,7 +99,8 @@ export type KeelReadRouteConfig<
   TRole extends string,
   TRequest extends KeelRouteRequest,
   TResponse extends KeelRouteResponse,
-> = RouteConfigBase<TRequest, TResponse> & {
+  TPath extends KeelRoutePath = KeelRoutePath,
+> = RouteConfigBase<TRequest, TResponse, TPath> & {
   readonly access: KeelRouteAccess<TRole>;
   readonly handler: (args: {
     readonly ctx: AuthContext<TRole>;

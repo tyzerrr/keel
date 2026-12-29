@@ -824,6 +824,14 @@ const VALID: Readonly<Record<string, string>> = {
       method: 'get', path, request: {}, response: { status: 204, description: 'none' },
       handler: () => okAsync(undefined),
     });`,
+  pathのパラメータとparamsの一致: `
+    const params = z.object({ clientId: z.string().uuid(), noteId: z.string().uuid() }).strict();
+    const request = { params } as const;
+    keelPublicRoute({ method: 'get', path: '/api/{clientId}/notes/{noteId}', request, response, handler });
+    keelRoute({ method: 'get', path: '/api/{noteId}/{clientId}', access: ['admin'], request, response, handler });`,
+  型で表せないpath: `
+    const prefix: string = 'api';
+    keelPublicRoute({ method: 'get', path: \`/\${prefix}/{id}\`, request: {}, response, handler });`,
   readonly付きの入力: `
     const id = z.object({ id: z.string().uuid() }).strict().readonly();
     keelPublicRoute({
@@ -885,6 +893,30 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     `keelPublicRoute({ method: 'get', path, request: { body: z.object({}).strict() }, response, handler });`,
     2322,
     "'never'",
+  ],
+  [
+    'path のパラメータを params に書かない',
+    `keelPublicRoute({ method: 'get', path: '/api/x/{id}', request: {}, response, handler });`,
+    2322,
+    "'params' is missing",
+  ],
+  [
+    'path と違う名前を params に書く',
+    `keelPublicRoute({ method: 'get', path: '/api/x/{id}', request: { params: z.object({ ident: z.string().uuid() }).strict() }, response, handler });`,
+    2322,
+    'path の {名前} と params のキーを一致させてください',
+  ],
+  [
+    'path のパラメータの一部だけを params に書く',
+    `keelRoute({ method: 'get', path: '/api/{id}/{noteId}', access: ['admin'], request: { params: z.object({ id: z.string().uuid() }).strict().readonly() }, response, handler });`,
+    2322,
+    'path の {名前} と params のキーを一致させてください',
+  ],
+  [
+    'path にないパラメータを params に書く',
+    `keelPublicRoute({ method: 'get', path, request: { params: z.object({ id: z.string().uuid() }).strict() }, response, handler });`,
+    2322,
+    'path の {名前} と params のキーを一致させてください',
   ],
   [
     'オブジェクトでない query を書く',

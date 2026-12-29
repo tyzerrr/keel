@@ -22,6 +22,7 @@ import {
   type KeelRouteAccess,
   type KeelRouteInput,
   type KeelRouteInputSchema,
+  type KeelRoutePath,
   type KeelRouteRequest,
   type KeelRouteResponse,
   type RouteInvocation,
@@ -164,8 +165,9 @@ const encodeReply = (
 export const keelPublicRoute = <
   TRequest extends KeelRouteRequest,
   TResponse extends KeelRouteResponse,
+  const TPath extends KeelRoutePath,
 >(
-  config: KeelPublicRouteConfig<TRequest, TResponse>,
+  config: KeelPublicRouteConfig<TRequest, TResponse, TPath>,
 ): KeelRoute<never> => {
   const parseInput = newInputParser<TRequest>(config.request);
   return {
@@ -187,8 +189,9 @@ export const keelRoute = <
   const TRole extends string,
   TRequest extends KeelRouteRequest,
   TResponse extends KeelRouteResponse,
+  const TPath extends KeelRoutePath,
 >(
-  config: KeelReadRouteConfig<TRole, TRequest, TResponse>,
+  config: KeelReadRouteConfig<TRole, TRequest, TResponse, TPath>,
 ): KeelRoute<TRole> => {
   const parseInput = newInputParser<TRequest>(config.request);
   return {
