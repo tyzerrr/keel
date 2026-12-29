@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 const INVALID_RECORD_ID = 'レコード ID は UUID 形式で指定してください';
+const INVALID_RECORD_VERSION = 'バージョンは1以上の整数で指定してください';
 
 export const RecordIdValueSchema = z
   .string({ invalid_type_error: INVALID_RECORD_ID })
@@ -29,3 +30,12 @@ export type RecordIdZodSchema<TName extends string> = z.ZodBranded<
   typeof RecordIdValueSchema,
   `RecordId:${TName}`
 >;
+
+export const RecordVersionSchema = z
+  .number({ invalid_type_error: INVALID_RECORD_VERSION })
+  .int(INVALID_RECORD_VERSION)
+  .min(1, INVALID_RECORD_VERSION)
+  .safe(INVALID_RECORD_VERSION)
+  .brand<'RecordVersion'>();
+
+export type RecordVersion = z.infer<typeof RecordVersionSchema>;

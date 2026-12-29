@@ -29,10 +29,15 @@ import type {
   IdempotencyScope,
   IdempotencyStatusCode,
 } from './idempotency.type.ts';
-import type { AnyTableRecordId, RecordId as TableRecordId } from './record-id.type.ts';
+import type {
+  AnyTableRecordId,
+  RecordId as TableRecordId,
+  RecordVersion,
+} from './record-id.type.ts';
+
+export { RecordVersionSchema, type RecordVersion } from './record-id.type.ts';
 
 const INVALID_RECORD_ID = 'レコード ID は UUID 形式で指定してください';
-const INVALID_RECORD_VERSION = 'バージョンは1以上の整数で指定してください';
 
 export const RecordIdSchema = z
   .string({ invalid_type_error: INVALID_RECORD_ID })
@@ -41,15 +46,6 @@ export const RecordIdSchema = z
   .brand<'TableRecordId'>();
 
 export type RecordId = z.infer<typeof RecordIdSchema>;
-
-export const RecordVersionSchema = z
-  .number({ invalid_type_error: INVALID_RECORD_VERSION })
-  .int(INVALID_RECORD_VERSION)
-  .min(1, INVALID_RECORD_VERSION)
-  .safe(INVALID_RECORD_VERSION)
-  .brand<'RecordVersion'>();
-
-export type RecordVersion = z.infer<typeof RecordVersionSchema>;
 
 export type TypedPgColumn<
   TData,

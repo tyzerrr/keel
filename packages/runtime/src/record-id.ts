@@ -8,11 +8,13 @@ import {
 } from './record-id.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
-export type {
-  AnyTableRecordId,
-  RecordId,
-  RecordIdZodSchema,
-  SingleRecordTableName,
+export {
+  RecordVersionSchema,
+  type AnyTableRecordId,
+  type RecordId,
+  type RecordIdZodSchema,
+  type RecordVersion,
+  type SingleRecordTableName,
 } from './record-id.type.ts';
 
 export const newRecordIdSchema = <TName extends string>(

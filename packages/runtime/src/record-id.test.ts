@@ -3,7 +3,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { z } from 'zod';
 import type { TenantId } from './auth-context.type.ts';
 import { newInvalidArgumentError } from './errors.ts';
-import { newRecordIdSchema, parseRecordId } from './record-id.ts';
+import { newRecordIdSchema, parseRecordId, RecordVersionSchema } from './record-id.ts';
 import type { AnyTableRecordId, RecordId } from './record-id.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
@@ -96,5 +96,14 @@ describe('RecordId', () => {
   it('どのテーブルの ID も、テーブルを問わない RecordId<string> として扱える', () => {
     expectTypeOf<RecordId<'clients'>>().toExtend<RecordId<string>>();
     expectTypeOf<AnyTableRecordId>().toEqualTypeOf<RecordId<string>>();
+  });
+});
+
+describe('RecordVersionSchema', () => {
+  it('1 以上の整数だけを受理する', () => {
+    expect(validateZodSchema(RecordVersionSchema, 1)).toEqual(ok(1));
+    expect(validateZodSchema(RecordVersionSchema, 0)).toEqual(
+      err(newInvalidArgumentError('バージョンは1以上の整数で指定してください')),
+    );
   });
 });
