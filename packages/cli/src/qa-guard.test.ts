@@ -959,6 +959,23 @@ describe('parseQaTestTitle', () => {
     });
   });
 
+  it('B2B:idempotency を既定の b2b オラクルとして警告なしで解釈する', () => {
+    expect(
+      parseQaTestTitle(
+        '[QA-clients.list-C07][B2B:idempotency] 同じキーの再送では取引先が 1 件だけ作成される',
+      )._unsafeUnwrap(),
+    ).toEqual({
+      testId: 'QA-clients.list-C07',
+      featureId: 'clients.list',
+      category: 'C',
+      oracle: 'B2B:idempotency',
+      oracleKind: 'b2b',
+      expectation: '同じキーの再送では取引先が 1 件だけ作成される',
+      pending: [],
+      warnings: [],
+    });
+  });
+
   it('未知の B2B ID と不正なオラクルを警告として返す', () => {
     expect(parseQaTestTitle('[QA-x-V01][B2B:made-up] 検証')._unsafeUnwrap()).toMatchObject({
       oracleKind: 'unknown',
