@@ -36,7 +36,7 @@ import {
   OpenApiDocumentJsonSchema,
   type OpenApiEndpoints,
   OpenApiEndpointsSchema,
-  OpenApiMethodSchema,
+  type OpenApiMethodSchema,
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
 import { toHttpResponse } from './http-error.ts';
