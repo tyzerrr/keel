@@ -75,6 +75,70 @@
   color: var(--keel-danger);
 }
 
+.keel-checkbox__control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.keel-checkbox__input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--keel-primary);
+}
+.keel-checkbox__input--error:not(:focus-visible) {
+  outline: 1px solid var(--keel-danger);
+  outline-offset: 2px;
+}
+.keel-checkbox__label {
+  font-size: 14px;
+  color: var(--keel-text);
+  cursor: pointer;
+}
+
+.keel-radio-group {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+}
+.keel-radio-group--error {
+  border-left: 2px solid var(--keel-danger);
+  padding-left: 10px;
+}
+.keel-radio-group__legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+.keel-radio-group__options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.keel-radio-group__option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.keel-radio-group__input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--keel-primary);
+}
+.keel-radio-group__label {
+  font-size: 14px;
+  color: var(--keel-text);
+  cursor: pointer;
+}
+.keel-checkbox__input:disabled + .keel-checkbox__label,
+.keel-radio-group__input:disabled + .keel-radio-group__label {
+  cursor: not-allowed;
+}
+
+.keel-file-input__input {
+  padding: 6px 10px;
+}
+
 .keel-table-wrap {
   background: var(--keel-surface);
   border: 1px solid var(--keel-border);
@@ -139,6 +203,17 @@
 .keel-modal__title {
   margin: 0;
   font-size: 16px;
+}
+
+.keel-confirm-dialog__body {
+  margin-bottom: 16px;
+  font-size: 14px;
+  color: var(--keel-text);
+}
+.keel-confirm-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .keel-toast-viewport {
