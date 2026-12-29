@@ -133,3 +133,157 @@ describe('項目 1: e2e-spec での Date と Temporal の禁止', () => {
     expect(hits).toEqual([]);
   });
 });
+
+describe('項目 2: e2e-spec 全体での条件分岐と既定値 (??・||) の禁止', () => {
+  const CONDITIONAL_FRAGMENT =
+    'E2E の spec では、ヘルパー関数を含めて条件分岐と既定値（??・||）を使わないでください。前提は expect で確かめ、分岐が必要ならテストを分けてください。';
+  const DESTRUCTURING_DEFAULT_FRAGMENT =
+    'E2E の spec では、分割代入の既定値（{ a = 0 } / [a = 0]）で値の欠落を埋めないでください。値はそのまま取り出し、前提は expect で確かめてください。';
+  const AWAIT_AND_FRAGMENT =
+    'E2E の spec では、&& で操作や検証の実行を分岐させないでください。前提は expect で確かめ、分岐が必要ならテストを分けてください。';
+  const ALL_ITEM2_FRAGMENTS = [
+    CONDITIONAL_FRAGMENT,
+    DESTRUCTURING_DEFAULT_FRAGMENT,
+    AWAIT_AND_FRAGMENT,
+  ] as const;
+
+  it.each([
+    [
+      'ヘルパー関数内の三項演算子',
+      'const pickCount = (c: { readonly active: number } | undefined) => (c ? c.active : 0);\nexport { pickCount };\n',
+    ],
+    [
+      'ヘルパー関数内の ?? 既定値',
+      "const getActive = (counts: Readonly<Record<string, { readonly active: number }>>) => counts['clients']?.active ?? 0;\nexport { getActive };\n",
+    ],
+    [
+      'ヘルパー関数内の || 既定値',
+      "const fallback = (v: string) => v || 'default';\nexport { fallback };\n",
+    ],
+    [
+      'ヘルパー関数内の if 文',
+      'const choose = (ok: boolean): number => {\n  if (ok) {\n    return 1;\n  }\n  return 0;\n};\nexport { choose };\n',
+    ],
+    [
+      'ヘルパー関数内の switch 文',
+      "const label = (kind: string): string => {\n  switch (kind) {\n    default:\n      return 'x';\n  }\n};\nexport { label };\n",
+    ],
+    [
+      'テスト関数内の ?? 既定値',
+      "import { expect, test } from '../fixtures.ts';\ntest('t', async ({ qa }) => {\n  const count = (await qa.readCount()) ?? 0;\n  expect(count).toBe(1);\n});\n",
+    ],
+    [
+      '論理代入 ??=',
+      'const apply = (box: { value?: number }): void => {\n  box.value ??= 0;\n};\nexport { apply };\n',
+    ],
+    [
+      '論理代入 ||=',
+      'const apply = (box: { value?: number }): void => {\n  box.value ||= 0;\n};\nexport { apply };\n',
+    ],
+  ])('e2e/**/*.spec.* で %s を禁止する', async (_label, code) => {
+    for (const filePath of SPEC_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-syntax'],
+        CONDITIONAL_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    [
+      'オブジェクト分割代入の既定値',
+      'const readClients = (counts: { readonly clients?: number }) => {\n  const { clients = 0 } = counts;\n  return clients;\n};\nexport { readClients };\n',
+    ],
+    [
+      '配列分割代入の既定値',
+      'const readFirst = (rows: readonly (number | undefined)[]) => {\n  const [first = 0] = rows;\n  return first;\n};\nexport { readFirst };\n',
+    ],
+    [
+      '引数分割代入の既定値',
+      'const readCount = ({ count = 1 }: { readonly count?: number }) => count;\nexport { readCount };\n',
+    ],
+  ])('e2e/**/*.spec.* で %s を禁止する', async (_label, code) => {
+    for (const filePath of SPEC_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-syntax'],
+        DESTRUCTURING_DEFAULT_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('e2e/**/*.spec.* で右辺が await の && による検証分岐を禁止する', async () => {
+    const code =
+      "const checkIfVisible = async (page: { isVisible: (s: string) => Promise<boolean> }) =>\n  (await page.isVisible('a')) && (await expect(page).toHaveURL('/x'));\nexport { checkIfVisible };\n";
+    for (const filePath of SPEC_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-syntax'],
+        AWAIT_AND_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('playwright/no-conditional-in-test も引き続き有効である', async () => {
+    const code =
+      "import { expect, test } from '../fixtures.ts';\ntest('t', async ({ page }) => {\n  if (await page.isVisible('a')) {\n    await expect(page).toHaveURL('/');\n  }\n});\n";
+    const messages = await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts');
+    expect(messages.some((m) => m.ruleId === 'playwright/no-conditional-in-test')).toBe(true);
+    expect(matchingMessages(messages, ['no-restricted-syntax'], CONDITIONAL_FRAGMENT).length).toBe(
+      1,
+    );
+  });
+
+  it.each([
+    [
+      '省略可能チェーン (?.) による前提検証',
+      "expect(seeded.counts['tenant-a']['clients']?.active).toBe(21);\n",
+    ],
+    [
+      'waitForResponse 条件での &&',
+      "const res = await page.waitForResponse((response) => response.request().method() === 'PATCH' && response.url().includes('/api/clients/'));\nexport { res };\n",
+    ],
+    [
+      '&& の右辺が await を含む比較式',
+      'const hasTarget = async (r: { ok: () => boolean; json: () => Promise<{ readonly id: number }> }) =>\n  r.ok() && (await r.json()).id === 1;\nexport { hasTarget };\n',
+    ],
+    ['関数引数の単純既定値', 'const pageOf = (n = 20): number => n;\nexport { pageOf };\n'],
+    [
+      '条件分岐を含まない純粋ヘルパー',
+      "const pad = (v: number): string => String(v).padStart(2, '0');\nexport { pad };\n",
+    ],
+  ])('e2e/**/*.spec.* の正当な書き方 (%s) は許可する', async (_label, code) => {
+    const messages = await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts');
+    const hits = ALL_ITEM2_FRAGMENTS.flatMap((fragment) =>
+      matchingMessages(messages, ['no-restricted-syntax'], fragment),
+    );
+    expect(hits).toEqual([]);
+  });
+
+  it('e2e/fixtures.ts と非 spec のヘルパーでは条件分岐・分割代入既定値・await && を禁止しない', async () => {
+    const code =
+      "export const pick = (a: string | undefined, b: boolean) => (b ? (a ?? 'x') : (a || 'y'));\nexport const unpack = ({ n = 0 }: { readonly n?: number }) => n;\nexport const runIf = async (ok: () => Promise<boolean>, fn: () => Promise<void>) => (await ok()) && (await fn());\n";
+    for (const filePath of NON_SPEC_E2E_FILES) {
+      const messages = await lintApp(code, filePath);
+      const hits = ALL_ITEM2_FRAGMENTS.flatMap((fragment) =>
+        matchingMessages(messages, ['no-restricted-syntax'], fragment),
+      );
+      expect({ filePath, hits }).toEqual({ filePath, hits: [] });
+    }
+  });
+
+  it('既知の制限: 配列添字や filter による分岐は検出しない', async () => {
+    const code =
+      'const byIndex = (flag: boolean): number => [0, 1][Number(flag)];\nconst found = [1, 2].filter((n) => n > 1);\nexport { byIndex, found };\n';
+    const hits = matchingMessages(
+      await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts'),
+      ['no-restricted-syntax'],
+      CONDITIONAL_FRAGMENT,
+    );
+    expect(hits).toEqual([]);
+  });
+});
