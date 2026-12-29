@@ -971,3 +971,75 @@ describe('項目 9: アプリでの Hono 直接利用の封じ込め', () => {
     ).toEqual([]);
   });
 });
+
+describe('項目 10: apps/api での素の DB ドライバ import 禁止 (ESLint)', () => {
+  const IMPORT_RULE = 'no-restricted-imports';
+  const RAW_DB_DRIVER_FRAGMENT =
+    'pg / pg-pool / @electric-sql/pglite / postgres の直接 import は禁止です';
+
+  it.each([
+    ['pg', "import { Pool } from 'pg';\nexport const p = Pool;\n"],
+    [
+      'pg サブパス',
+      "import type { PoolConfig } from 'pg/lib/index.js';\nexport type C = PoolConfig;\n",
+    ],
+    ['pg-pool', "import Pool from 'pg-pool';\nexport const p = Pool;\n"],
+    [
+      '@electric-sql/pglite',
+      "import { PGlite } from '@electric-sql/pglite';\nexport const p = PGlite;\n",
+    ],
+    [
+      '@electric-sql/pglite 型 import',
+      "import type { PGlite } from '@electric-sql/pglite';\nexport type P = PGlite;\n",
+    ],
+    ['postgres', "import postgres from 'postgres';\nexport const p = postgres;\n"],
+  ])('apps/api の許可対象外ファイルで %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts',
+      'apps/api/src/adapter/presentation/routes/clients.ts',
+      'apps/api/src/adapter/di/container.ts',
+      'apps/api/src/usecase/services/billing-service.ts',
+      'apps/api/src/qa-main.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        IMPORT_RULE,
+        RAW_DB_DRIVER_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+      expect(hits[0]?.message).toContain('createScopedRepo');
+    }
+  });
+
+  it.each([
+    ['db/client.ts', 'apps/api/src/adapter/infrastructure/db/client.ts'],
+    ['db/client.type.ts', 'apps/api/src/adapter/infrastructure/db/client.type.ts'],
+    ['__qa 配下', 'apps/api/src/__qa/seed.ts'],
+    [
+      'テストファイル',
+      'apps/api/src/adapter/infrastructure/db/repositories/client-repository.test.ts',
+    ],
+  ])('許可対象 (%s) では素の DB ドライバの import を許可する', async (_label, filePath) => {
+    const code = [
+      "import { Pool } from 'pg';",
+      "import type { PGlite } from '@electric-sql/pglite';",
+      'export type P = PGlite;',
+      'export const p = Pool;',
+      '',
+    ].join('\n');
+    expect(
+      matchingMessages(await lintApp(code, filePath), IMPORT_RULE, RAW_DB_DRIVER_FRAGMENT),
+    ).toEqual([]);
+  });
+
+  it('db/client.type.ts と __qa 配下でも他の api 禁止ルール (hono 直 import 等) は維持する', async () => {
+    const honoCode = "import { Hono } from 'hono';\nexport const h = Hono;\n";
+    for (const filePath of [
+      'apps/api/src/adapter/infrastructure/db/client.type.ts',
+      'apps/api/src/__qa/seed.ts',
+    ]) {
+      const hits = (await lintApp(honoCode, filePath)).filter((m) => m.ruleId === IMPORT_RULE);
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+});

@@ -270,6 +270,22 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
+      "no-restricted-imports [2] pattern {"regex":"^(pg|pg-pool|@electric-sql/pglite|postgres)(/|$)","message":"pg / pg-pool / @electric-sql/pglite / postgres の直接 import は禁止です。DB 操作は adapter/infrastructure/db/client.ts と @keel/runtime の createScopedRepo を経由してください。"}",
+    ],
+    "paths": [
+      "apps/api/src/x.ts",
+      "apps/api/src/x.type.ts",
+      "apps/api/src/qa-main.ts",
+      "apps/api/src/qa-auth.ts",
+      "apps/api/src/qa-auth/x.type.ts",
+      "apps/api/src/adapter/presentation/routes/x.ts",
+      "apps/api/src/adapter/presentation/routes/x.type.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth.type.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth/x.type.ts",
+    ],
+  },
+  {
+    "entries": [
       "no-restricted-properties [2] {"object":"browser","property":"newContext","message":"browser.newContext は QA セッションを迂回するため禁止です。fixtures の newSession を使ってください。"}",
       "no-restricted-properties [2] {"object":"context","property":"route","message":"context.route による通信の差し替えは禁止です。実 API に対して検証してください。"}",
       "no-restricted-properties [2] {"object":"expect","property":"soft","message":"expect.soft は失敗を握りつぶすため禁止です。expect を使ってください。"}",

@@ -17,6 +17,10 @@ const qaExemptAppFiles = [
 
 const apiSourceFiles = [`apps/api/src/**/*.${sourceExtensions}`];
 const apiDbClientFiles = ['apps/api/src/adapter/infrastructure/db/client.ts'];
+const apiRawDbDriverExemptFiles = [
+  'apps/api/src/adapter/infrastructure/db/client.type.ts',
+  `apps/api/src/__qa/**/*.${sourceExtensions}`,
+];
 
 const webFiles = [`apps/web/**/*.${sourceExtensions}`];
 const webSourceFiles = [`apps/web/src/**/*.${sourceExtensions}`];
@@ -276,6 +280,18 @@ const apiGroup = {
   ],
 };
 
+const apiRawDbDriverGroup = {
+  name: 'api-raw-db-driver',
+  scope: 'non-test',
+  importPatterns: [
+    {
+      regex: '^(pg|pg-pool|@electric-sql/pglite|postgres)(/|$)',
+      message:
+        'pg / pg-pool / @electric-sql/pglite / postgres の直接 import は禁止です。DB 操作は adapter/infrastructure/db/client.ts と @keel/runtime の createScopedRepo を経由してください。',
+    },
+  ],
+};
+
 const mutationMessage =
   'useMutation / mutationOptions / MutationObserver を直接使わず、@keel/ui の useAppMutation を使ってください。';
 
@@ -504,12 +520,13 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     newRestrictionConfigs({ files: e2eFiles, groups: [e2eGroup, playwrightImportGroup] }),
     newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
     newAppConfigs({ files: appFiles, groups: [] }),
-    newAppConfigs({ files: apiSourceFiles, groups: [apiGroup] }),
+    newAppConfigs({ files: apiSourceFiles, groups: [apiGroup, apiRawDbDriverGroup] }),
     newAppConfigs({
       files: apiDbClientFiles,
       groups: [apiGroup, apiDbClientDynamicImportGroup],
       exemptGroupNames: ['no-dynamic-import'],
     }),
+    newAppConfigs({ files: apiRawDbDriverExemptFiles, groups: [apiGroup] }),
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
     newAppConfigs({
       files: webSourceFiles,
