@@ -841,7 +841,10 @@ const isZeroWidthCodePoint = (cp: number): boolean =>
   cp === 0x200d ||
   cp === 0xfeff;
 
+const EMOJI_PRESENTATION_PATTERN = /^\p{Emoji_Presentation}$/u;
+
 const isWideCodePoint = (cp: number): boolean =>
+  (cp <= 0xffff && EMOJI_PRESENTATION_PATTERN.test(String.fromCodePoint(cp))) ||
   (cp >= 0x1100 && cp <= 0x115f) ||
   cp === 0x2329 ||
   cp === 0x232a ||
@@ -865,6 +868,21 @@ const measureDisplayWidth = (text: string): number =>
     return total + (isWideCodePoint(cp) ? 2 : 1);
   }, 0);
 
+const formatJsonPrimitive = (value: string | number | boolean | null): string =>
+  typeof value === 'number' ? JSON.stringify(value).replace('e+', 'e') : JSON.stringify(value);
+
+const fillNumberLines = (values: readonly number[], indent: number): readonly string[] => {
+  const prefix = ' '.repeat(indent);
+  return values
+    .map((value, index) => `${formatJsonPrimitive(value)}${index < values.length - 1 ? ',' : ''}`)
+    .reduce<readonly string[]>((lines, token) => {
+      const last = lines.at(-1);
+      return last !== undefined && last.length + 1 + token.length <= OPENAPI_JSON_LINE_WIDTH
+        ? [...lines.slice(0, -1), `${last} ${token}`]
+        : [...lines, `${prefix}${token}`];
+    }, []);
+};
+
 const tryFormatInlineJson = (value: unknown): string | null => {
   if (
     value === null ||
@@ -872,7 +890,7 @@ const tryFormatInlineJson = (value: unknown): string | null => {
     typeof value === 'number' ||
     typeof value === 'string'
   ) {
-    return JSON.stringify(value) ?? 'null';
+    return formatJsonPrimitive(value);
   }
   if (Array.isArray(value)) {
     if (value.length === 0) {
@@ -902,7 +920,7 @@ const formatDeterministicJson = (
     typeof value === 'number' ||
     typeof value === 'string'
   ) {
-    return JSON.stringify(value) ?? 'null';
+    return formatJsonPrimitive(value);
   }
   if (Array.isArray(value)) {
     if (value.length === 0) {
@@ -917,6 +935,10 @@ const formatDeterministicJson = (
       return inline;
     }
     const childIndent = indent + OPENAPI_JSON_INDENT;
+    const numbers = value.flatMap((item) => (typeof item === 'number' ? [item] : []));
+    if (numbers.length === value.length) {
+      return `[\n${fillNumberLines(numbers, childIndent).join('\n')}\n${' '.repeat(indent)}]`;
+    }
     const childPrefix = ' '.repeat(childIndent);
     const lines = value.map((item, index) => {
       const itemHasComma = index < value.length - 1;
