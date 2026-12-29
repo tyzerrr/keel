@@ -3,12 +3,18 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { z as foreignZod } from '../node_modules/zod/index.cjs';
 import { keelPublicRoute } from './keel-route.ts';
-import { KEEL_ROUTE, type KeelRoutePath, type RegisteredRoute } from './keel-route.type.ts';
+import {
+  KEEL_ROUTE,
+  type KeelRoutePath,
+  type KeelRouteResponse,
+  type RegisteredRoute,
+} from './keel-route.type.ts';
 import { listRouteIssues } from './keel-route-issues.ts';
 
 const newRegisteredRoute = (
   path: KeelRoutePath,
   request: Partial<Readonly<Record<'params' | 'query', z.AnyZodObject>>> = {},
+  response: KeelRouteResponse = { status: 204, description: 'none' },
 ): RegisteredRoute => ({
   method: 'GET',
   path,
@@ -16,7 +22,7 @@ const newRegisteredRoute = (
     method: 'get',
     path,
     request,
-    response: { status: 204, description: 'none' },
+    response,
     handler: () => okAsync(undefined),
   })[KEEL_ROUTE],
 });
@@ -112,6 +118,29 @@ describe('配列かどうかを判定できない query', () => {
   ])('%s を報告する', (_name, schema, kind) => {
     expect(listQueryProblems(schema)).toEqual([
       `query の tag は、配列かどうかを判定できない ${kind} を含みます`,
+    ]);
+  });
+});
+
+describe('応答スキーマ', () => {
+  it.each<readonly [string, z.ZodTypeAny]>([
+    ['z.bigint()', z.bigint()],
+    ['bigint の z.literal', z.literal(1n)],
+  ])('JSON にできない %s を報告する', (_name, total) => {
+    expect(
+      listRouteIssues([
+        newRegisteredRoute(
+          '/api/x',
+          {},
+          { status: 200, description: 'ok', schema: z.object({ total: total.optional() }) },
+        ),
+      ]),
+    ).toEqual([
+      {
+        route: 'GET /api/x',
+        problem: '応答スキーマの total に、JSON にできない bigint があります',
+        remedy: 'z.number() か z.string() にして、handler で変換してください',
+      },
     ]);
   });
 });

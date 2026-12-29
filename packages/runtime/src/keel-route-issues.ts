@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isKeelDefinition } from './keel-route.ts';
 import type { RegisteredRoute, RouteFinding, RouteIssue, RouteLabel } from './keel-route.type.ts';
+import { listResponseFindings } from './keel-route-response.ts';
 import { listInputKinds } from './keel-route-schema.ts';
 
 const { ZodFirstPartyTypeKind: Kind } = z;
@@ -80,6 +81,7 @@ const listDefinitionFindings = (
   ),
   ...listPathFindings(path, definition.request.params),
   ...listQueryFindings(definition.request.query),
+  ...(definition.response.status === 200 ? listResponseFindings(definition.response.schema) : []),
 ];
 
 const listDuplicateFindings = (
