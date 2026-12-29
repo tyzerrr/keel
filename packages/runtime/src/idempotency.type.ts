@@ -104,7 +104,7 @@ export type IdempotencyCompleteInput = IdempotencyLeaseInput & {
 };
 
 export type IdempotencyAcquireOutcome =
-  | { readonly kind: 'acquired'; readonly fencingToken: IdempotencyFencingToken }
+  | { readonly kind: 'acquired'; readonly claim: IdempotencyLeaseInput }
   | {
       readonly kind: 'replay';
       readonly status: IdempotencyStatusCode;

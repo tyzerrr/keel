@@ -228,13 +228,13 @@ const handleAcquiredIdempotency = async <TRole extends string>(
   c: Context<KeelHttpEnv<TRole>>,
   next: Next,
   store: IdempotencyStore,
-  lease: IdempotencyLeaseInput,
+  claim: IdempotencyLeaseInput,
 ): Promise<Response | undefined> => {
   const keel = newKeelContext(c);
   const nextResult = await ResultAsync.fromPromise(next(), newInternalError);
   if (nextResult.isErr()) {
     const internalErrorResponse = keel.internalError(nextResult.error);
-    const response = (await store.release(lease)).match(
+    const response = (await store.release(claim)).match(
       () => internalErrorResponse,
       (error) => keel.error(error),
     );
@@ -243,7 +243,7 @@ const handleAcquiredIdempotency = async <TRole extends string>(
   }
   const responseStatus = c.res.status;
   if (responseStatus < 200 || responseStatus >= 300) {
-    return (await store.release(lease)).match(
+    return (await store.release(claim)).match(
       () => undefined,
       (error) => {
         const response = keel.error(error);
@@ -260,7 +260,7 @@ const handleAcquiredIdempotency = async <TRole extends string>(
         validateZodSchema(IdempotencyResponseBodySchema, bodyText).mapErr(newInternalError),
       ]),
     )
-    .asyncAndThen(([status, body]) => store.complete({ ...lease, status, body }))
+    .asyncAndThen(([status, body]) => store.complete({ ...claim, status, body }))
     .match(
       (outcome) => {
         switch (outcome.kind) {
@@ -326,10 +326,7 @@ export const requireIdempotency =
           async (outcome) => {
             switch (outcome.kind) {
               case 'acquired':
-                return handleAcquiredIdempotency(c, next, store, {
-                  ...keyInput,
-                  fencingToken: outcome.fencingToken,
-                });
+                return handleAcquiredIdempotency(c, next, store, outcome.claim);
               case 'replay':
                 return buildReplayResponse(c, outcome.status, outcome.body);
               case 'conflict':
