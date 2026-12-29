@@ -13,6 +13,7 @@ export type AuthClaims<TRole extends string = string> = {
   readonly tenantId: TenantId;
   readonly userId: UserId;
   readonly role: TRole;
+  readonly [KEEL_TX]?: unknown;
 };
 
 export type AuthContext<TRole extends string = string> = AuthClaims<TRole> & {

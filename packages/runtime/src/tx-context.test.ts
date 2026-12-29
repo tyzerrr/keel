@@ -41,7 +41,14 @@ describe('トランザクションコンテキストの型', () => {
 
   it('認証情報だけを読む関数には、どのコンテキストも渡せる', () => {
     expectTypeOf<AuthContext<Role>>().toExtend<AuthClaims<Role>>();
+    expectTypeOf<RoTxContext<Role>>().toExtend<AuthClaims<Role>>();
     expectTypeOf<RwTxContext<Role>>().toExtend<AuthClaims<Role>>();
+  });
+
+  it('AuthClaims として受け取った値は、AuthContext にもトランザクションコンテキストにも戻せない', () => {
+    expectTypeOf<AuthClaims<Role>>().not.toExtend<AuthContext<Role>>();
+    expectTypeOf<AuthClaims<Role>>().not.toExtend<RoTxContext<Role>>();
+    expectTypeOf<AuthClaims<Role>>().not.toExtend<RwTxContext<Role>>();
   });
 });
 

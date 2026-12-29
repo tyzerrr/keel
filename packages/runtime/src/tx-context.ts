@@ -10,8 +10,7 @@ const openSessions = new WeakMap<TxHandle, TxSession & { readonly tenantId: Tena
 const failTx = (message: string): Result<never, InternalError> =>
   err(newInternalError(new Error(message)));
 
-export const hasTxHandle = (ctx: AuthClaims & { readonly [KEEL_TX]?: unknown }): boolean =>
-  ctx[KEEL_TX] !== undefined;
+export const hasTxHandle = (ctx: AuthClaims): boolean => ctx[KEEL_TX] !== undefined;
 
 export const openTx = <TRole extends string, TMode extends TxMode>(
   ctx: AuthContext<TRole>,
