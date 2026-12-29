@@ -98,6 +98,13 @@ export type OpenApiEndpoints = z.infer<typeof OpenApiEndpointsSchema>;
 
 export type OpenApiDocumentConfig = Parameters<KeelApp['getOpenAPIDocument']>[0];
 
+export const OpenApiDocumentJsonSchema = z
+  .string()
+  .min(1, 'OpenAPI ドキュメントの JSON 文字列が空です')
+  .brand<'OpenApiDocumentJson'>();
+
+export type OpenApiDocumentJson = z.infer<typeof OpenApiDocumentJsonSchema>;
+
 export type CreateKeelAppOptions<TRole extends string = string> = {
   readonly reportInternalError: InternalErrorReporter;
   readonly authMiddleware?: KeelMiddleware<TRole>;
