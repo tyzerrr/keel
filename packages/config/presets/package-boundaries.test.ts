@@ -47,7 +47,11 @@ const PackageManifestSchema = z.object({
 
 type PackageManifest = z.infer<typeof PackageManifestSchema>;
 
-const REQUIRED_ROOT_RECURSIVE_SCRIPTS = ['build', 'typecheck', 'test'] as const;
+const REQUIRED_ROOT_RECURSIVE_SCRIPTS = [
+  ['build', 'pnpm -r --if-present build'],
+  ['typecheck', 'pnpm -r --if-present typecheck'],
+  ['test', 'pnpm -r --workspace-concurrency=1 --no-bail --if-present test'],
+] as const;
 
 const NOOP_COMMAND_PATTERN = /^(?:true|:|exit\s+0|echo\b.*)$/;
 
@@ -77,8 +81,7 @@ const checkRootVerificationScripts = (
   filePath: string,
   scripts: Readonly<Record<string, string>> | undefined,
 ): readonly string[] => {
-  const recursiveViolations = REQUIRED_ROOT_RECURSIVE_SCRIPTS.flatMap((name) => {
-    const expected = `pnpm -r --if-present ${name}`;
+  const recursiveViolations = REQUIRED_ROOT_RECURSIVE_SCRIPTS.flatMap(([name, expected]) => {
     const actual = scripts?.[name]?.trim();
     if (actual === undefined || actual === '') {
       return [
@@ -538,7 +541,7 @@ describe('検証スクリプト実体テスト (R3)', () => {
   const validRootScripts: Readonly<Record<string, string>> = {
     build: 'pnpm -r --if-present build',
     typecheck: 'pnpm -r --if-present typecheck',
-    test: 'pnpm -r --if-present test',
+    test: 'pnpm -r --workspace-concurrency=1 --no-bail --if-present test',
     lint: 'pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && eslint .',
   };
 
@@ -547,12 +550,47 @@ describe('検証スクリプト実体テスト (R3)', () => {
       [
         'scripts.test が欠落している',
         { build: validRootScripts['build'] ?? '', typecheck: validRootScripts['typecheck'] ?? '', lint: validRootScripts['lint'] ?? '' },
-        ['package.json', 'scripts.test', 'pnpm -r --if-present test'],
+        ['package.json', 'scripts.test', '"test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test"'],
       ],
       [
         'scripts.test が true に骨抜きされている',
         { ...validRootScripts, test: 'true' },
-        ['package.json', 'scripts.test', 'pnpm -r --if-present test'],
+        ['package.json', 'scripts.test', '"test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test"'],
+      ],
+      [
+        'scripts.test が元の並列実行形 (pnpm -r --if-present test) のままになっている',
+        { ...validRootScripts, test: 'pnpm -r --if-present test' },
+        ['package.json', 'scripts.test', '"test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test"'],
+      ],
+      [
+        'scripts.test から --workspace-concurrency=1 が外されている',
+        { ...validRootScripts, test: 'pnpm -r --no-bail --if-present test' },
+        ['package.json', 'scripts.test', '"test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test"'],
+      ],
+      [
+        'scripts.test の --workspace-concurrency が 1 以外になっている',
+        { ...validRootScripts, test: 'pnpm -r --workspace-concurrency=2 --no-bail --if-present test' },
+        ['package.json', 'scripts.test', '"test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test"'],
+      ],
+      [
+        'scripts.test から --no-bail が外されている',
+        { ...validRootScripts, test: 'pnpm -r --workspace-concurrency=1 --if-present test' },
+        ['package.json', 'scripts.test', '"test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test"'],
+      ],
+      [
+        'scripts.test が --no-bail 付きでも || true で失敗を握りつぶしている',
+        { ...validRootScripts, test: 'pnpm -r --workspace-concurrency=1 --no-bail --if-present test || true' },
+        ['package.json', 'scripts.test', '"test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test"'],
+      ],
+      [
+        'scripts.test が --no-bail 付きでも ; true で失敗を握りつぶしている',
+        { ...validRootScripts, test: 'pnpm -r --workspace-concurrency=1 --no-bail --if-present test; true' },
+        ['package.json', 'scripts.test', '"test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test"'],
+      ],
+      [
+        'scripts.test に --maxWorkers が直書きされている',
+        { ...validRootScripts, test: 'pnpm -r --workspace-concurrency=1 --no-bail --if-present test --maxWorkers=4' },
+        ['package.json', 'scripts.test', '"test": "pnpm -r --workspace-concurrency=1 --no-bail --if-present test"'],
       ],
       [
         'scripts.typecheck が || true で失敗を握りつぶしている',
