@@ -1,4 +1,4 @@
-import { err, errAsync, ok, Result, ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import type { ZodType, ZodTypeDef } from 'zod';
 import {
   type ApiError,
@@ -68,6 +68,21 @@ export const parseApiResponse = <T>(
     )().andThen((parsed) =>
       parsed.success ? ok(parsed.data) : err(newUnexpectedResponseError(status)),
     ),
+  );
+};
+
+const NO_CONTENT_STATUS = 204;
+
+export const parseNoContentResponse = (response: Response): ResultAsync<undefined, ApiError> => {
+  if (!response.ok) {
+    return ResultAsync.fromSafePromise(parseApiError(response)).andThen((error) => err(error));
+  }
+  if (response.status === NO_CONTENT_STATUS) {
+    return okAsync(undefined);
+  }
+  const parsedStatus = HttpStatusCodeSchema.safeParse(response.status);
+  return errAsync(
+    parsedStatus.success ? newUnexpectedResponseError(parsedStatus.data) : newNetworkError(),
   );
 };
 

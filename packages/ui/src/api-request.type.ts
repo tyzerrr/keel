@@ -1,4 +1,6 @@
+import type { ResultAsync } from 'neverthrow';
 import type { ZodType, ZodTypeDef } from 'zod';
+import type { ApiError } from './api-error.type.ts';
 
 export type ApiPath = `/api/${string}`;
 
@@ -58,13 +60,23 @@ export type ApiQueryParams = Readonly<
 
 export type ApiResponseSchema<TData> = ZodType<TData, ZodTypeDef, unknown>;
 
-export type ApiRequestTarget<TPath extends string, TData> = {
+export type ApiResponseDeclaration = ApiResponseSchema<unknown> | 'noContent';
+
+export type ApiResponseData<TResponse extends ApiResponseDeclaration> =
+  TResponse extends ApiResponseSchema<infer TData> ? TData : undefined;
+
+export type ApiResponseReader<TData> = (response: Response) => ResultAsync<TData, ApiError>;
+
+export type ApiRequestTarget<TPath extends string, TResponse extends ApiResponseDeclaration> = {
   readonly path: TPath & StaticApiPath<TPath>;
   readonly query?: ApiQueryParams;
-  readonly schema: ApiResponseSchema<TData>;
+  readonly schema: TResponse;
 } & ApiPathParamsOption<TPath>;
 
-export type ApiGetRequest<TPath extends string, TData> = ApiRequestTarget<TPath, TData> & {
+export type ApiGetRequest<
+  TPath extends string,
+  TResponse extends ApiResponseDeclaration,
+> = ApiRequestTarget<TPath, TResponse> & {
   readonly method?: never;
   readonly body?: never;
 };
@@ -81,8 +93,10 @@ export type ApiMutationMethodOption =
   | { readonly method: 'POST' | 'PUT' | 'PATCH'; readonly body?: JsonValue }
   | { readonly method: 'DELETE'; readonly body?: never };
 
-export type ApiMutationDefinition<TPath extends string, TData> = ApiRequestTarget<TPath, TData> &
-  ApiMutationMethodOption;
+export type ApiMutationDefinition<
+  TPath extends string,
+  TResponse extends ApiResponseDeclaration,
+> = ApiRequestTarget<TPath, TResponse> & ApiMutationMethodOption;
 
 export type ApiRequestContent<TData> = {
   readonly method: 'GET' | ApiMutationMethodOption['method'];
@@ -90,7 +104,7 @@ export type ApiRequestContent<TData> = {
   readonly params?: ApiPathParams;
   readonly query?: ApiQueryParams;
   readonly body?: JsonValue;
-  readonly schema: ApiResponseSchema<TData>;
+  readonly read: ApiResponseReader<TData>;
 };
 
 export const API_MUTATION_REQUEST: unique symbol = Symbol('@keel/ui/api-mutation-request');

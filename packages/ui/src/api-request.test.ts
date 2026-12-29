@@ -276,6 +276,50 @@ describe('apiMutation', () => {
   });
 });
 
+describe('本文のない応答', () => {
+  const KEY = IdempotencyKeySchema.parse('key-1');
+
+  const stubNoContent = () => stubFetch(async () => new Response(null, { status: 204 }));
+
+  it("schema に 'noContent' を書いた GET と更新は、204 を undefined の成功にする", async () => {
+    stubNoContent();
+
+    const read = await apiGet({ path: '/api/ping', schema: 'noContent' });
+    const deleted = await sendApiMutation(
+      apiMutation({
+        method: 'DELETE',
+        path: '/api/clients/{id}',
+        params: { id: 'c-1' },
+        schema: 'noContent',
+      }),
+      KEY,
+    );
+
+    expectTypeOf(read._unsafeUnwrap()).toEqualTypeOf<undefined>();
+    expectTypeOf(deleted._unsafeUnwrap()).toEqualTypeOf<undefined>();
+    expect([read.isOk(), deleted.isOk()]).toEqual([true, true]);
+  });
+
+  it("schema に 'noContent' を書いて本文が来たら UnexpectedResponse にする", async () => {
+    stubJson(CLIENT);
+
+    const result = await apiGet({ path: '/api/ping', schema: 'noContent' });
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status: 200 });
+  });
+
+  it.each([
+    ['本文の形を決めたスキーマ', ClientSchema],
+    ['undefined を許すスキーマ', z.undefined()],
+  ])('%sを書いて 204 が来たら UnexpectedResponse にする', async (_label, schema) => {
+    stubNoContent();
+
+    const result = await apiGet({ path: '/api/ping', schema });
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status: 204 });
+  });
+});
+
 describe('パスの型', () => {
   it('{名前} をすべて取り出す', () => {
     expectTypeOf<ApiPathParamName<'/api/clients'>>().toBeNever();
@@ -341,6 +385,8 @@ const VALID: Readonly<Record<string, string>> = {
     "apiMutation({ method: 'POST', path: '/api/clients/{id}/archive', params: { id }, schema: ClientSchema });",
   'クエリを渡す DELETE':
     "apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params: { id }, query: { version: 1 }, schema: ClientSchema });",
+  本文のない応答を宣言する更新:
+    "const request: ApiMutationRequest<undefined> = apiMutation({ method: 'POST', path: '/api/clients/{id}/archive', params: { id }, schema: 'noContent' });",
   '更新の記述を useAppMutation に渡す':
     'useAppMutation({ request: archive, affectedQueries }).mutate(id);',
 };
@@ -469,6 +515,12 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     "apiGet({ path: '/api/clients' });",
     NOT_ASSIGNABLE_ARGUMENT,
     "'schema' is missing",
+  ],
+  [
+    '本文なしの宣言を書き間違える',
+    "apiGet({ path: '/api/clients', schema: 'none' });",
+    NOT_ASSIGNABLE,
+    '"none"',
   ],
   [
     '更新の記述に GET を渡す',

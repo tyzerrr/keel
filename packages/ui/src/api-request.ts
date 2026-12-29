@@ -1,6 +1,6 @@
 import { IDEMPOTENCY_KEY_HEADER, type IdempotencyKey } from '@keel/runtime/idempotency';
 import { err, ok, Result, ResultAsync } from 'neverthrow';
-import { newNetworkError, parseApiResponse } from './api-error.ts';
+import { newNetworkError, parseApiResponse, parseNoContentResponse } from './api-error.ts';
 import type { ApiError, NotSentApiError } from './api-error.type.ts';
 import {
   API_MUTATION_REQUEST,
@@ -12,6 +12,9 @@ import {
   type ApiPathParamValue,
   type ApiQueryParams,
   type ApiRequestContent,
+  type ApiResponseData,
+  type ApiResponseDeclaration,
+  type ApiResponseReader,
   type JsonValue,
 } from './api-request.type.ts';
 
@@ -83,6 +86,15 @@ const newRequestBody = (
 ): Result<string | undefined, NotSentApiError> =>
   body === undefined ? ok(body) : encodeJson(body);
 
+function newResponseReader<TResponse extends ApiResponseDeclaration>(
+  declaration: TResponse,
+): ApiResponseReader<ApiResponseData<TResponse>>;
+function newResponseReader(declaration: ApiResponseDeclaration): ApiResponseReader<unknown> {
+  return declaration === 'noContent'
+    ? parseNoContentResponse
+    : (response) => parseApiResponse(response, declaration);
+}
+
 const sendApiRequest = <TData>(
   content: ApiRequestContent<TData>,
   headers: Readonly<Record<string, string>> = {},
@@ -98,26 +110,39 @@ const sendApiRequest = <TData>(
           credentials: 'same-origin',
         }),
         newNetworkError,
-      ).andThen((response) => parseApiResponse(response, content.schema)),
+      ).andThen(content.read),
   );
 
-export const apiGet = <const TPath extends ApiPath, TData>({
+export const apiGet = <
+  const TPath extends ApiPath,
+  const TResponse extends ApiResponseDeclaration,
+>({
   path,
   params,
   query,
   schema,
-}: ApiGetRequest<TPath, TData>): ResultAsync<TData, ApiError> =>
-  sendApiRequest({ method: 'GET', path, params, query, schema });
+}: ApiGetRequest<TPath, TResponse>): ResultAsync<ApiResponseData<TResponse>, ApiError> =>
+  sendApiRequest({ method: 'GET', path, params, query, read: newResponseReader(schema) });
 
-export const apiMutation = <const TPath extends ApiPath, TData>({
+export const apiMutation = <
+  const TPath extends ApiPath,
+  const TResponse extends ApiResponseDeclaration,
+>({
   method,
   path,
   params,
   query = {},
   body,
   schema,
-}: ApiMutationDefinition<TPath, TData>): ApiMutationRequest<TData> => ({
-  [API_MUTATION_REQUEST]: { method, path, params, query: sortByName(query), body, schema },
+}: ApiMutationDefinition<TPath, TResponse>): ApiMutationRequest<ApiResponseData<TResponse>> => ({
+  [API_MUTATION_REQUEST]: {
+    method,
+    path,
+    params,
+    query: sortByName(query),
+    body,
+    read: newResponseReader(schema),
+  },
 });
 
 export const sendApiMutation = <TData>(
