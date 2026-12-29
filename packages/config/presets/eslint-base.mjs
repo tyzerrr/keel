@@ -15,6 +15,9 @@ const zCoerceMessage =
 const zPreprocessMessage =
   'z.preprocess は任意の前処理で型検証を迂回できるため禁止です。API のクエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema、それ以外（web を含む）の整数は z.string().regex(/^-?\\d+$/).transform(Number).pipe(z.number().int().safe())、既定値は .default() と .pipe() を使ってください。';
 
+const createRequireMessage =
+  'createRequire は CommonJS の require を迂回導入できるため禁止です。静的な ES Modules の import を使ってください。';
+
 export const crossCuttingGroups = [
   {
     name: 'result-composition',
@@ -175,6 +178,15 @@ export const crossCuttingGroups = [
         message: zPreprocessMessage,
       },
     ],
+  },
+  {
+    name: 'no-create-require',
+    scope: 'all',
+    importPaths: ['node:module', 'module'].map((name) => ({
+      name,
+      importNames: ['createRequire', 'default', 'Module', '_load'],
+      message: createRequireMessage,
+    })),
   },
   {
     name: 'prefer-const',

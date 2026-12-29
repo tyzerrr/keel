@@ -348,3 +348,75 @@ describe('項目 12: QueryClient の型専用 import のみ許可', () => {
     expect(hits.length).toBeGreaterThan(0);
   });
 });
+
+describe('項目 3: node:module / module からの createRequire import 禁止', () => {
+  const IMPORT_RULE = 'no-restricted-imports';
+  const CREATE_REQUIRE_FRAGMENT =
+    'createRequire は CommonJS の require を迂回導入できるため禁止です';
+
+  it.each([
+    [
+      'node:module からの直接 import',
+      "import { createRequire } from 'node:module';\nexport const r = createRequire(import.meta.url);\n",
+    ],
+    [
+      'node:module からの別名 import',
+      "import { createRequire as makeReq } from 'node:module';\nexport const r = makeReq(import.meta.url);\n",
+    ],
+    [
+      'module からの直接 import',
+      "import { createRequire } from 'module';\nexport const r = createRequire(import.meta.url);\n",
+    ],
+    [
+      'node:module の名前空間 import',
+      "import * as mod from 'node:module';\nexport const r = mod.createRequire(import.meta.url);\n",
+    ],
+    [
+      'node:module の default import',
+      "import mod from 'node:module';\nexport const r = mod.createRequire(import.meta.url);\n",
+    ],
+    [
+      'module の default import',
+      "import mod from 'module';\nexport const r = mod.createRequire(import.meta.url);\n",
+    ],
+    [
+      'node:module からの Module 名前付き import',
+      "import { Module } from 'node:module';\nexport const r = Module.createRequire(import.meta.url);\n",
+    ],
+    [
+      'module からの Module 別名 import',
+      "import { Module as M } from 'module';\nexport const r = M.createRequire(import.meta.url);\n",
+    ],
+    [
+      'node:module からの _load import',
+      "import { _load } from 'node:module';\nexport const fn = _load;\n",
+    ],
+  ])('アプリ・keel の全ファイルで %s を禁止する', async (_label, code) => {
+    for (const filePath of ['apps/api/src/main.ts', 'apps/api/src/app.test.ts']) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        IMPORT_RULE,
+        CREATE_REQUIRE_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+    const keelHits = matchingMessages(
+      await lintKeel(code, 'packages/cli/src/sample.ts'),
+      IMPORT_RULE,
+      CREATE_REQUIRE_FRAGMENT,
+    );
+    expect(keelHits).toHaveLength(1);
+  });
+
+  it('node:module の builtinModules / isBuiltin など他の名前付き import は許可する', async () => {
+    const code =
+      "import { builtinModules, isBuiltin } from 'node:module';\nexport const m = { builtinModules, isBuiltin };\n";
+    expect(
+      matchingMessages(
+        await lintKeel(code, 'packages/cli/src/sample.ts'),
+        IMPORT_RULE,
+        CREATE_REQUIRE_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+});
