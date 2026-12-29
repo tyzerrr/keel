@@ -19,7 +19,6 @@ import type {
   PgTimestampBuilderInitial,
   PgUUIDBuilderInitial,
 } from 'drizzle-orm/pg-core';
-import { z } from 'zod';
 import type { TenantId } from './auth-context.type.ts';
 import type {
   IdempotencyKey,
@@ -29,23 +28,9 @@ import type {
   IdempotencyScope,
   IdempotencyStatusCode,
 } from './idempotency.type.ts';
-import type {
-  AnyTableRecordId,
-  RecordId as TableRecordId,
-  RecordVersion,
-} from './record-id.type.ts';
+import type { AnyTableRecordId, RecordId, RecordVersion } from './record-id.type.ts';
 
 export { RecordVersionSchema, type RecordVersion } from './record-id.type.ts';
-
-const INVALID_RECORD_ID = 'レコード ID は UUID 形式で指定してください';
-
-export const RecordIdSchema = z
-  .string({ invalid_type_error: INVALID_RECORD_ID })
-  .uuid(INVALID_RECORD_ID)
-  .brand<'RecordId'>()
-  .brand<'TableRecordId'>();
-
-export type RecordId = z.infer<typeof RecordIdSchema>;
 
 export type TypedPgColumn<
   TData,
@@ -81,7 +66,7 @@ type NonEmptyTextEnum = [string, ...string[]];
 export type KeelBaseColumnBuilders<TName extends string> = {
   readonly id: $Type<
     IsPrimaryKey<NotNull<HasDefault<PgUUIDBuilderInitial<'id'>>>>,
-    TableRecordId<TName>
+    RecordId<TName>
   >;
   readonly tenantId: $Type<NotNull<PgTextBuilderInitial<'tenant_id', NonEmptyTextEnum>>, TenantId>;
   readonly version: $Type<HasDefault<NotNull<PgIntegerBuilderInitial<'version'>>>, RecordVersion>;
@@ -150,7 +135,7 @@ export type OptionalTenantRefColumnBuilder<
 export type OptionalTenantSelfRefColumnBuilder<
   TName extends string,
   TColumnName extends string,
-> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, TableRecordId<TName>>, '_'> & {
+> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, RecordId<TName>>, '_'> & {
   readonly keelSelfRefTable?: TName;
 };
 
