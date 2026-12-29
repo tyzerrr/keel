@@ -1,5 +1,5 @@
-import { normalizeFilename } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { extractRelativeSegment } from '../file-target.ts';
 
 const WEB_SRC_MARKER = 'apps/web/src/';
 
@@ -9,16 +9,6 @@ const ALLOWED_WEB_PATHS: readonly RegExp[] = [
   /^shared\/.+/,
   /^(main\.tsx|router-types\.ts|router\.type\.ts|routeTree\.gen\.ts|vite-env\.d\.ts)$/,
 ];
-
-const extractRelativeSegment = (filePath: string, marker: string): string | null => {
-  const normalized = normalizeFilename(filePath);
-  const bounded = `/${marker}`;
-  const idx = normalized.lastIndexOf(bounded);
-  if (idx !== -1) {
-    return normalized.slice(idx + bounded.length);
-  }
-  return normalized.startsWith(marker) ? normalized.slice(marker.length) : null;
-};
 
 export const webDirectoryStructureRule = createRule({
   name: 'web-directory-structure',

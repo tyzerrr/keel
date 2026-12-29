@@ -1,5 +1,5 @@
-import { normalizeFilename } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { extractRelativeSegment } from '../file-target.ts';
 
 const API_SRC_MARKER = 'apps/api/src/';
 
@@ -11,16 +11,6 @@ const ALLOWED_API_PATHS: readonly RegExp[] = [
   /^(app|index|main|qa-main|openapi-check)(\.type)?\.ts$/,
   /^(app|index|main|qa-main|openapi-check)\.(test|spec)\.ts$/,
 ];
-
-const extractRelativeSegment = (filePath: string, marker: string): string | null => {
-  const normalized = normalizeFilename(filePath);
-  const bounded = `/${marker}`;
-  const idx = normalized.lastIndexOf(bounded);
-  if (idx !== -1) {
-    return normalized.slice(idx + bounded.length);
-  }
-  return normalized.startsWith(marker) ? normalized.slice(marker.length) : null;
-};
 
 export const apiDirectoryStructureRule = createRule({
   name: 'api-directory-structure',

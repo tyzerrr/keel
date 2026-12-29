@@ -1,6 +1,6 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { extractRelativeSegment } from '../file-target.ts';
 
 const INFRA_MARKER = 'apps/api/src/adapter/infrastructure/';
 
@@ -18,16 +18,6 @@ const splitWords = (name: string): readonly string[] =>
 
 const hasRepositoryWord = (name: string): boolean =>
   splitWords(name).some((word) => REPOSITORY_WORD_PATTERN.test(word));
-
-const extractRelativeSegment = (filePath: string, marker: string): string | null => {
-  const normalized = normalizeFilename(filePath);
-  const bounded = `/${marker}`;
-  const idx = normalized.lastIndexOf(bounded);
-  if (idx !== -1) {
-    return normalized.slice(idx + bounded.length);
-  }
-  return normalized.startsWith(marker) ? normalized.slice(marker.length) : null;
-};
 
 const extractRepositoryPath = (infraRelPath: string): string | null => {
   const segments = infraRelPath.split('/');
