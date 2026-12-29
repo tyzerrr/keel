@@ -11,12 +11,12 @@ const NODE_BUILTINS = `^(node:)?(${builtinModules
   .map(escapeRegExp)
   .join('|')})(/|$)`;
 
-const NODE_OR_DRIZZLE = `(^node:|${NODE_BUILTINS}|(^|node_modules/)drizzle-orm(/|$))`;
+const NODE_OR_SERVER_PACKAGE = `(^node:|${NODE_BUILTINS}|(^|node_modules/)(drizzle-orm|hono|@hono/[^/]+)(/|$))`;
 
-const BROWSER_SUBPATH_KEYS = ['./auth-context', './http-error', './idempotency', './pagination'];
+const SERVER_ONLY_SUBPATH_KEYS = ['.', './http', './table', './testing'];
 
 const browserSubpathFiles = Object.entries(runtimePackage.exports ?? {})
-  .filter(([key]) => BROWSER_SUBPATH_KEYS.includes(key))
+  .filter(([key]) => !SERVER_ONLY_SUBPATH_KEYS.includes(key))
   .map(([, entry]) => (typeof entry === 'string' ? entry : entry.import))
   .filter((target) => typeof target === 'string' && target.startsWith('./dist/'))
   .map((target) => target.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts'));
@@ -52,7 +52,8 @@ module.exports = {
     {
       name: 'runtime-browser-subpaths-no-core',
       severity: 'error',
-      comment: 'PKG-02: browser subpaths of @keel/runtime must not depend on node built-ins',
+      comment:
+        'PKG-02: @keel/runtime のブラウザ安全サブパスは Node.js 組み込みモジュール・drizzle-orm・hono に依存できません。サーバー専用の処理は @keel/runtime/http か @keel/runtime/table に置いてください',
       from: { path: BROWSER_SUBPATHS },
       to: { dependencyTypes: ['core'] },
     },
@@ -60,17 +61,17 @@ module.exports = {
       name: 'runtime-browser-subpaths-no-node-or-drizzle',
       severity: 'error',
       comment:
-        'PKG-02: browser subpaths of @keel/runtime must not depend on node built-ins or drizzle-orm',
+        'PKG-02: @keel/runtime のブラウザ安全サブパスは Node.js 組み込みモジュール・drizzle-orm・hono に依存できません。サーバー専用の処理は @keel/runtime/http か @keel/runtime/table に置いてください',
       from: { path: BROWSER_SUBPATHS },
-      to: { path: NODE_OR_DRIZZLE },
+      to: { path: NODE_OR_SERVER_PACKAGE },
     },
     {
       name: 'runtime-browser-subpaths-no-transitive-node-or-drizzle',
       severity: 'error',
       comment:
-        'PKG-02: modules reachable from browser subpaths of @keel/runtime must not use node built-ins or drizzle-orm',
+        'PKG-02: @keel/runtime のブラウザ安全サブパスは推移的にも Node.js 組み込みモジュール・drizzle-orm・hono に依存できません。サーバー専用の処理は @keel/runtime/http か @keel/runtime/table に置いてください',
       from: { path: BROWSER_SUBPATHS },
-      to: { path: NODE_OR_DRIZZLE, reachable: true },
+      to: { path: NODE_OR_SERVER_PACKAGE, reachable: true },
     },
     layerRule('runtime', '^packages/runtime/src/', 'eslint-plugin|config|ui|e2e|cli'),
     layerRule('eslint-plugin', '^packages/eslint-plugin/src/', 'runtime|config|ui|e2e|cli'),
