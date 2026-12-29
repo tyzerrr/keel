@@ -907,3 +907,67 @@ describe('項目 8: 型だけの import の統一 (@typescript-eslint/consistent
     expect(hits).toEqual([]);
   });
 });
+
+describe('項目 9: アプリでの Hono 直接利用の封じ込め', () => {
+  const HONO_ROUTE_FRAGMENT = 'Hono の app.get などで直接ルートを登録せず';
+  const NEW_HONO_FRAGMENT = 'Hono / OpenAPIHono を直接 new せず';
+
+  it.each([
+    ['app.all', "app.all('/x', (c) => c.json({}));\n"],
+    ['app.on', "app.on('GET', '/x', (c) => c.json({}));\n"],
+    ['api.options', "api.options('/x', (c) => c.json({}));\n"],
+    ['router.head', "router.head('/x', (c) => c.json({}));\n"],
+    ['ブラケット記法 app["all"]', "app['all']('/x', (c) => c.json({}));\n"],
+    ['ブラケット記法 api["on"]', "api['on']('GET', '/x', (c) => c.json({}));\n"],
+    ['分割代入 const { all } = app', "const { all } = app;\nall('/x', (c) => c.json({}));\n"],
+    [
+      '分割代入 const { on: reg } = router',
+      "const { on: reg } = router;\nreg('GET', '/x', (c) => c.json({}));\n",
+    ],
+  ])('アプリで生の Hono ルート登録 (%s) を禁止する', async (_label, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/adapter/presentation/routes/clients.ts'),
+        'no-restricted-syntax',
+        HONO_ROUTE_FRAGMENT,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ['new Hono()', 'export const a = new Hono();\n'],
+    ['new OpenAPIHono()', 'export const a = new OpenAPIHono();\n'],
+    ['名前空間経由の new mod.Hono()', 'export const a = new mod.Hono();\n'],
+    ['ブラケット経由の new mod["OpenAPIHono"]()', "export const a = new mod['OpenAPIHono']();\n"],
+  ])('アプリで %s を禁止する', async (_label, code) => {
+    for (const filePath of ['apps/api/src/app.ts', 'apps/worker/src/index.ts']) {
+      expect(
+        matchingMessages(await lintApp(code, filePath), 'no-restricted-syntax', NEW_HONO_FRAGMENT),
+      ).toHaveLength(1);
+    }
+  });
+
+  it.each([
+    ['app.openapi', 'app.openapi(route, handler);\n'],
+    ['headers.get', "export const v = headers.get('content-type');\n"],
+    ['Promise.all', 'export const p = Promise.all([]);\n'],
+    ['process.on', "process.on('SIGINT', () => {});\n"],
+    ['repo.delete', 'export const r = repo.delete(ctx, id);\n'],
+    ['createKeelApp', 'export const a = createKeelApp({ idempotencyStore });\n'],
+  ])('正当な書き方 (%s) は誤検知しない', async (_label, code) => {
+    const messages = await lintApp(code, 'apps/api/src/app.ts');
+    expect(messages.filter((m) => m.message.includes(HONO_ROUTE_FRAGMENT))).toEqual([]);
+    expect(messages.filter((m) => m.message.includes(NEW_HONO_FRAGMENT))).toEqual([]);
+  });
+
+  it('keel 本体 (runtime/http.ts 相当) はアプリ専用ルールの対象外である', async () => {
+    const code = 'export const a = new OpenAPIHono();\n';
+    expect(
+      matchingMessages(
+        await lintKeel(code, 'packages/runtime/src/sample.ts'),
+        'no-restricted-syntax',
+        NEW_HONO_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+});
