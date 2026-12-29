@@ -25,6 +25,7 @@ import {
   type KeelRoutePath,
   type KeelRouteRequest,
   type KeelRouteResponse,
+  type RouteDefinition,
   type RouteInvocation,
   type RouteObjectSchemas,
   type RouteReply,
@@ -124,6 +125,29 @@ const encodeReply = (
             : err(newInternalError(parsed.error)),
       );
 
+const keelDefinitions = new WeakSet<object>();
+
+export const isKeelDefinition = (definition: object): boolean => keelDefinitions.has(definition);
+
+const freezeAccess = <TRole extends string>(
+  access: KeelRouteAccess<TRole>,
+): KeelRouteAccess<TRole> => {
+  const [first, ...rest] = access;
+  const copied: KeelRouteAccess<TRole> = [first, ...rest];
+  return Object.freeze(copied);
+};
+
+const freezeResponse = (response: KeelRouteResponse): KeelRouteResponse =>
+  Object.freeze({ ...response });
+
+const newKeelRoute = <TRole extends string>(
+  definition: RouteDefinition<TRole>,
+): KeelRoute<TRole> => {
+  const frozen = Object.freeze({ ...definition, request: Object.freeze(definition.request) });
+  keelDefinitions.add(frozen);
+  return Object.freeze({ [KEEL_ROUTE]: frozen });
+};
+
 export const keelPublicRoute = <
   TRequest extends KeelRouteRequest,
   TResponse extends KeelRouteResponse,
@@ -132,19 +156,18 @@ export const keelPublicRoute = <
   config: KeelPublicRouteConfig<TRequest, TResponse, TPath>,
 ): KeelRoute<never> => {
   const parseInput = newInputParser<TRequest>(config.request);
-  return {
-    [KEEL_ROUTE]: {
-      method: config.method,
-      path: config.path,
-      access: 'public',
-      request: newObjectSchemas(config.request),
-      response: config.response,
-      run: (invocation): ResultAsync<RouteReply, AppError> =>
-        parseInput(invocation)
-          .andThen((input) => config.handler({ input }))
-          .andThen((body) => encodeReply(config.response, body)),
-    },
-  };
+  const response = freezeResponse(config.response);
+  return newKeelRoute({
+    method: config.method,
+    path: config.path,
+    access: 'public',
+    request: newObjectSchemas(config.request),
+    response,
+    run: (invocation): ResultAsync<RouteReply, AppError> =>
+      parseInput(invocation)
+        .andThen((input) => config.handler({ input }))
+        .andThen((body) => encodeReply(response, body)),
+  });
 };
 
 export const keelRoute = <
@@ -156,19 +179,19 @@ export const keelRoute = <
   config: KeelReadRouteConfig<TRole, TRequest, TResponse, TPath>,
 ): KeelRoute<TRole> => {
   const parseInput = newInputParser<TRequest>(config.request);
-  return {
-    [KEEL_ROUTE]: {
-      method: config.method,
-      path: config.path,
-      access: config.access,
-      request: newObjectSchemas(config.request),
-      response: config.response,
-      run: (invocation): ResultAsync<RouteReply, AppError> =>
-        authorizeAs(config.access, invocation.auth)
-          .asyncAndThen((ctx) =>
-            parseInput(invocation).andThen((input) => config.handler({ ctx, input })),
-          )
-          .andThen((body) => encodeReply(config.response, body)),
-    },
-  };
+  const access = freezeAccess(config.access);
+  const response = freezeResponse(config.response);
+  return newKeelRoute({
+    method: config.method,
+    path: config.path,
+    access,
+    request: newObjectSchemas(config.request),
+    response,
+    run: (invocation): ResultAsync<RouteReply, AppError> =>
+      authorizeAs(access, invocation.auth)
+        .asyncAndThen((ctx) =>
+          parseInput(invocation).andThen((input) => config.handler({ ctx, input })),
+        )
+        .andThen((body) => encodeReply(response, body)),
+  });
 };

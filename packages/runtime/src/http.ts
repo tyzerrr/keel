@@ -62,7 +62,8 @@ import type {
   IdempotencyStore,
   IdempotencyStoreOptions,
 } from './idempotency.type.ts';
-import { KEEL_ROUTE, type KeelRoute, type RouteDefinition } from './keel-route.type.ts';
+import { KEEL_ROUTE, type RegisteredRoute, type RouteDefinition } from './keel-route.type.ts';
+import { listRouteIssues } from './keel-route-issues.ts';
 import { findIntegerQueryDocSchema } from './pagination.ts';
 import {
   KeelQaResetRequestSchema,
@@ -626,18 +627,28 @@ const collectForeignBodyValidators = <TRole extends string>(
 
 const frameworkRoutes = new WeakSet<RouterRoute>();
 
-const declaredRoutes = new WeakMap<OpenAPIHono['openAPIRegistry'], WeakSet<RouterRoute>>();
+const declaredRoutes = new WeakMap<
+  OpenAPIHono['openAPIRegistry'],
+  WeakMap<RouterRoute, RegisteredRoute>
+>();
 
 const recordDeclaredRoutes = <TEnv extends Env, T>(
   { routes, openAPIRegistry }: OpenAPIHono<TEnv>,
   register: () => T,
+  definition?: RouteDefinition<string>,
 ): T => {
   const routeCount = routes.length;
   const definitionCount = openAPIRegistry.definitions.length;
   const registered = register();
-  if (openAPIRegistry.definitions.length > definitionCount) {
-    const declared = declaredRoutes.get(openAPIRegistry) ?? new WeakSet();
-    routes.slice(routeCount).forEach((route) => declared.add(route));
+  const [first, ...rest] = routes.slice(routeCount);
+  if (first !== undefined && openAPIRegistry.definitions.length > definitionCount) {
+    const declared = declaredRoutes.get(openAPIRegistry) ?? new WeakMap();
+    const registeredRoute = {
+      method: first.method,
+      path: definition?.path ?? first.path.replaceAll(/:([^/]+)/g, '{$1}'),
+      definition,
+    };
+    [first, ...rest].forEach((route) => declared.set(route, registeredRoute));
     declaredRoutes.set(openAPIRegistry, declared);
   }
   return registered;
@@ -732,7 +743,7 @@ const newOpenApiRouteConfig = ({
 
 const mountKeelRoute = <TRole extends string>(
   app: KeelApp<TRole>,
-  { [KEEL_ROUTE]: definition }: KeelRoute<TRole>,
+  definition: RouteDefinition<TRole>,
 ): void => {
   app.openAPIRegistry.registerPath(newOpenApiRouteConfig(definition));
   app.on(definition.method, definition.path.replaceAll(/\/{(.+?)}/g, '/:$1'), async (c) => {
@@ -797,7 +808,9 @@ export const createKeelApp = <TRole extends string = string>(
 
   app.routes.forEach((route) => frameworkRoutes.add(route));
 
-  options.routes?.forEach((route) => recordDeclaredRoutes(app, () => mountKeelRoute(app, route)));
+  options.routes?.forEach(({ [KEEL_ROUTE]: definition }) =>
+    recordDeclaredRoutes(app, () => mountKeelRoute(app, definition), definition),
+  );
 
   return attachCrossRealmZodBodyValidation(app);
 };
@@ -907,25 +920,36 @@ export const mountKeelQaResetRoute = <
         ),
       );
 
+const describeUndeclaredRoutes = (undeclared: readonly RouterRoute[]): readonly string[] =>
+  undeclared.length === 0
+    ? []
+    : [
+        `OpenAPI に宣言していない登録があります: ${[...new Set(undeclared.map(({ method, path }) => `${method} ${path}`))].join(', ')}。app.get・app.use・app.doc などで足した登録を消し、createRoute と app.openapi、または keelRoute で宣言してください`,
+      ];
+
+const describeRouteIssues = (routes: readonly RegisteredRoute[]): readonly string[] => {
+  const issues = listRouteIssues(routes);
+  return issues.length === 0
+    ? []
+    : [
+        'ルートの定義に問題があります:',
+        ...issues.map(({ route, problem, remedy }) => `- ${route}: ${problem}。${remedy}`),
+      ];
+};
+
 const newDeclaredDocument = <TEnv extends Env>(
   app: OpenAPIHono<TEnv>,
   config: OpenApiDocumentConfig,
 ): Result<ReturnType<OpenAPIHono['getOpenAPIDocument']>, InternalError> => {
   const declared = declaredRoutes.get(app.openAPIRegistry);
-  const undeclared = new Set(
-    app.routes
-      .filter((route) => !frameworkRoutes.has(route) && declared?.has(route) !== true)
-      .map(({ method, path }) => `${method} ${path}`),
-  );
-  return undeclared.size === 0
+  const appRoutes = app.routes.filter((route) => !frameworkRoutes.has(route));
+  const problems = [
+    ...describeUndeclaredRoutes(appRoutes.filter((route) => declared?.has(route) !== true)),
+    ...describeRouteIssues([...new Set(appRoutes.flatMap((route) => declared?.get(route) ?? []))]),
+  ];
+  return problems.length === 0
     ? Result.fromThrowable(() => app.getOpenAPIDocument(config), newInternalError)()
-    : err(
-        newInternalError(
-          new Error(
-            `OpenAPI に宣言していない登録があります: ${[...undeclared].join(', ')}。app.get・app.use・app.doc などで足した登録を消し、createRoute と app.openapi、または keelRoute で宣言してください`,
-          ),
-        ),
-      );
+    : err(newInternalError(new Error(problems.join('\n'))));
 };
 
 export const extractOpenApiEndpoints = <TEnv extends Env>(
