@@ -2,6 +2,7 @@ import { isNull } from 'drizzle-orm';
 import {
   type ExtraConfigColumn,
   foreignKey,
+  index,
   integer,
   pgTable,
   text,
@@ -115,7 +116,7 @@ export const keelTable = <TName extends string, TColumns extends KeelTableDomain
   const domainColumns: TColumns = columns;
   return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns() }, (self) => {
     const columnsByKey: Readonly<Record<string, ExtraConfigColumn>> = self;
-    const tenantForeignKeys = Object.entries(columnsByKey).flatMap(([key, column]) => {
+    const tenantRefConstraints = Object.entries(columnsByKey).flatMap(([key, column]) => {
       const builder = domainColumns[key];
       const target = builder === undefined ? undefined : tenantRefTargets.get(builder);
       if (target === undefined) {
@@ -128,11 +129,12 @@ export const keelTable = <TName extends string, TColumns extends KeelTableDomain
           columns: [self.tenantId, column],
           foreignColumns: [tenantId, id],
         }),
+        index(`${name}_${column.name}_tenant_idx`).on(self.tenantId, column),
       ];
     });
     return [
       unique(`${name}_tenant_id_id_unique`).on(self.tenantId, self.id),
-      ...tenantForeignKeys,
+      ...tenantRefConstraints,
       ...(extra?.(self) ?? []),
     ];
   });

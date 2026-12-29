@@ -146,6 +146,9 @@ beforeAll(async () => {
   await client.exec(renderCreateTable(invoicesTable));
   await client.exec(renderCreateTable(projectsTable));
   await client.exec(renderCreateTable(departmentsTable));
+  await client.exec(renderCreateIndexes(invoicesTable));
+  await client.exec(renderCreateIndexes(projectsTable));
+  await client.exec(renderCreateIndexes(departmentsTable));
 }, PGLITE_STARTUP_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -373,7 +376,11 @@ describe('tenantRef', () => {
     expect(config.uniqueConstraints.map((constraint) => constraint.name)).toEqual([
       'invoices_tenant_id_id_unique',
     ]);
-    expect(config.indexes.map((item) => item.config.name)).toEqual(['invoices_tenant_client_idx']);
+    expect(config.indexes.map((item) => item.config.name)).toEqual([
+      'invoices_client_id_tenant_idx',
+      'invoices_billing_client_id_tenant_idx',
+      'invoices_tenant_client_idx',
+    ]);
   });
 
   it('参照カラムは NOT NULL の uuid で、参照先テーブルの ID 型を持つ', () => {
@@ -484,6 +491,31 @@ describe('optionalTenantSelfRef', () => {
     const builder = optionalTenantSelfRef('departments', 'parent_id');
 
     expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_' | 'keelSelfRefTable'>();
+  });
+});
+
+describe('参照カラムの索引', () => {
+  it.each([
+    ['tenantRef', invoicesTable, ['client_id', 'billing_client_id']],
+    ['optionalTenantRef', projectsTable, ['client_id']],
+    ['optionalTenantSelfRef', departmentsTable, ['parent_id']],
+  ])('%s の参照カラムごとに (tenant_id, 列) の索引を付ける', (_label, table, columnNames) => {
+    const tableName = getTableConfig(table).name;
+
+    expect(readIndexes(table)).toEqual(
+      expect.arrayContaining(
+        columnNames.map((columnName) => ({
+          name: `${tableName}_${columnName}_tenant_idx`,
+          unique: false,
+          columns: ['tenant_id', columnName],
+          where: null,
+        })),
+      ),
+    );
+  });
+
+  it('参照カラムを持たないテーブルには索引を足さない', () => {
+    expect(readIndexes(keelTable('items', { clientId: uuid('client_id') }))).toEqual([]);
   });
 });
 
@@ -705,5 +737,18 @@ describe('keelTable を適用した DB', () => {
       code: '23503',
       constraint: 'departments_parent_id_tenant_fk',
     });
+  });
+
+  it('利用側が同じ列の索引を別名で定義していても、両方の索引を作れる', async () => {
+    const indexes = await client.query(
+      `SELECT indexname FROM pg_indexes
+       WHERE tablename = 'invoices' AND indexdef LIKE '%(tenant_id, client_id)'
+       ORDER BY indexname`,
+    );
+
+    expect(indexes.rows).toEqual([
+      { indexname: 'invoices_client_id_tenant_idx' },
+      { indexname: 'invoices_tenant_client_idx' },
+    ]);
   });
 });
