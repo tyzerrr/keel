@@ -16,6 +16,7 @@ const qaExemptAppFiles = [
 ];
 
 const apiSourceFiles = [`apps/api/src/**/*.${sourceExtensions}`];
+const apiDbClientFiles = ['apps/api/src/adapter/infrastructure/db/client.ts'];
 
 const webFiles = [`apps/web/**/*.${sourceExtensions}`];
 const webSourceFiles = [`apps/web/src/**/*.${sourceExtensions}`];
@@ -431,16 +432,31 @@ const webApiErrorSyntax = [
 
 const webApiErrorGroup = { name: 'web-api-error', scope: 'all', syntax: webApiErrorSyntax };
 
-const newAppConfigs = ({ files, ignores = [], groups }) => [
+const apiDbClientDynamicImportGroup = {
+  name: 'api-db-client-dynamic-import',
+  scope: 'non-test',
+  syntax: [
+    {
+      selector:
+        "ImportExpression:matches([source.type!='Literal'], [source.value!='drizzle-orm/pglite'])",
+      message:
+        "動的 import() は依存関係やガードレールの静的解析をすり抜けるため禁止です。このファイルで許可されているのはリテラルの import('drizzle-orm/pglite') のみです。",
+    },
+  ],
+};
+
+const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) => [
   ...newRestrictionConfigs({
     files,
     ignores: [...ignores, ...qaExemptAppFiles],
     groups: [appGroup, appQaLiteralGroup, ...groups],
+    exemptGroupNames,
   }),
   ...newRestrictionConfigs({
     files: newFileIntersection(files, qaExemptAppFiles),
     ignores,
     groups: [appGroup, ...groups],
+    exemptGroupNames,
   }),
 ];
 
@@ -478,6 +494,11 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
     newAppConfigs({ files: appFiles, groups: [] }),
     newAppConfigs({ files: apiSourceFiles, groups: [apiGroup] }),
+    newAppConfigs({
+      files: apiDbClientFiles,
+      groups: [apiGroup, apiDbClientDynamicImportGroup],
+      exemptGroupNames: ['no-dynamic-import'],
+    }),
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
     newAppConfigs({
       files: webSourceFiles,
