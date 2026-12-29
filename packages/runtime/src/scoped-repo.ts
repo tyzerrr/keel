@@ -18,6 +18,7 @@ import type { AuthContext } from './auth-context.type.ts';
 import {
   newAbortedError,
   newAlreadyExistsError,
+  newFailedPreconditionError,
   newInternalError,
   newInvalidArgumentError,
   newNotFoundError,
@@ -26,6 +27,7 @@ import {
 import type {
   AbortedError,
   AlreadyExistsError,
+  FailedPreconditionError,
   InternalError,
   InvalidArgumentError,
   NotFoundError,
@@ -36,11 +38,14 @@ import { PaginationQuerySchema, TotalCountSchema } from './pagination.type.ts';
 import {
   DatabaseErrorCauseSchema,
   InternalErrorCauseSchema,
+  MaxRowsSchema,
+  type FindAllBoundedOptions,
   type FindManyOptions,
   type KeelDatabase,
   type KeelDatabaseClient,
   type KeelDatabaseResolver,
   type KeelLockOptions,
+  type MaxRows,
   type ScopedInsertRow,
   type ScopedInsertValues,
   type ScopedQueryResultHKT,
@@ -60,6 +65,7 @@ import {
   type RecordId,
   type RecordVersion,
 } from './table.type.ts';
+import { validateZodSchema } from './validate-zod-schema.ts';
 
 const UNAVAILABLE_ERROR_CODES = new Set([
   'ECONNREFUSED',
@@ -107,6 +113,9 @@ const pickEditableValues = (
         Object.hasOwn(tableColumns, key) && !BASE_COLUMN_KEYS.has(key) && value !== undefined,
     ),
   );
+
+export const parseMaxRows = (value: number): Result<MaxRows, InvalidArgumentError> =>
+  validateZodSchema(MaxRowsSchema, value);
 
 const defaultNow = (): Date => new Date();
 
@@ -337,6 +346,14 @@ export const createScopedRepo = <
       ...extra.map((condition) => (condition === undefined ? undefined : sql`(${condition})`)),
     );
 
+  const selectOrdered = (where: SQL | undefined, orderBy: FindAllBoundedOptions['orderBy'] = []) =>
+    db
+      .select(columns)
+      .from(baseTable)
+      .$dynamic()
+      .where(scopedWhere(where))
+      .orderBy(...orderBy, asc(table.id));
+
   const findById: ScopedRepo<
     ScopedRepoRow<TTable>,
     ScopedInsertValues<TTable>,
@@ -405,16 +422,36 @@ export const createScopedRepo = <
     }
     const pagination = findOptions?.pagination ?? DEFAULT_PAGINATION;
     const offset = getPaginationOffset(pagination);
-    const orderKeys = [...(findOptions?.orderBy ?? []), asc(table.id)];
-    const query = db
-      .select(columns)
-      .from(baseTable)
-      .$dynamic()
-      .where(scopedWhere(findOptions?.where))
-      .orderBy(...orderKeys);
 
-    return ResultAsync.fromPromise(query.limit(pagination.limit).offset(offset), mapDatabaseError);
+    return ResultAsync.fromPromise(
+      selectOrdered(findOptions?.where, findOptions?.orderBy)
+        .limit(pagination.limit)
+        .offset(offset),
+      mapDatabaseError,
+    );
   };
+
+  const findAllBounded: ScopedRepo<
+    ScopedRepoRow<TTable>,
+    ScopedInsertValues<TTable>,
+    ScopedInsertRow<TTable>,
+    ScopedUpdateRow<TTable>
+  >['findAllBounded'] = ({ where, orderBy, max }: FindAllBoundedOptions) =>
+    isSettled()
+      ? errAsync(newSettledTransactionError())
+      : ResultAsync.fromPromise(
+          selectOrdered(where, orderBy).limit(max + 1),
+          mapDatabaseError,
+        ).andThen(
+          (rows): Result<readonly ScopedRepoRow<TTable>[], FailedPreconditionError> =>
+            rows.length > max
+              ? err(
+                  newFailedPreconditionError(
+                    `対象データが上限の${max}件を超えています。条件を絞り込んでください`,
+                  ),
+                )
+              : ok(rows),
+        );
 
   const count: ScopedRepo<
     ScopedRepoRow<TTable>,
@@ -546,6 +583,7 @@ export const createScopedRepo = <
     tenantId: ctx.tenantId,
     findById,
     findMany,
+    findAllBounded,
     count,
     insert,
     update,

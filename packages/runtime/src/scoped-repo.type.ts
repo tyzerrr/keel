@@ -18,6 +18,7 @@ import type { AuthContext, TenantId } from './auth-context.type.ts';
 import type {
   AbortedError,
   AlreadyExistsError,
+  FailedPreconditionError,
   InternalError,
   InvalidArgumentError,
   NotFoundError,
@@ -38,6 +39,17 @@ export const InternalErrorCauseSchema = z
   })
   .strict()
   .readonly();
+
+const INVALID_MAX_ROWS = '読み取り上限件数は1以上の整数で指定してください';
+
+export const MaxRowsSchema = z
+  .number({ invalid_type_error: INVALID_MAX_ROWS })
+  .int(INVALID_MAX_ROWS)
+  .min(1, INVALID_MAX_ROWS)
+  .max(Number.MAX_SAFE_INTEGER - 1, INVALID_MAX_ROWS)
+  .brand<'MaxRows'>();
+
+export type MaxRows = z.infer<typeof MaxRowsSchema>;
 
 export type ScopedQueryResultHKT = PgQueryResultHKT & {
   readonly type: { readonly rows: unknown };
@@ -94,6 +106,12 @@ export type FindManyOptions = {
   readonly pagination?: PaginationQuery;
 };
 
+export type FindAllBoundedOptions = {
+  readonly where?: SQL;
+  readonly orderBy?: readonly (PgColumn | SQL | SQL.Aliased)[];
+  readonly max: MaxRows;
+};
+
 export type KeelLockStrength = LockStrength;
 
 export type KeelLockWaitMode = 'wait' | 'noWait';
@@ -140,6 +158,9 @@ export type ScopedRepo<TReadRow, TInsertValues, TInsertRow = TReadRow, TUpdateRo
   readonly findMany: (
     options?: FindManyOptions,
   ) => ResultAsync<readonly TReadRow[], UnavailableError | InternalError>;
+  readonly findAllBounded: (
+    options: FindAllBoundedOptions,
+  ) => ResultAsync<readonly TReadRow[], FailedPreconditionError | UnavailableError | InternalError>;
   readonly count: (where?: SQL) => ResultAsync<TotalCount, UnavailableError | InternalError>;
   readonly insert: (
     values: TInsertValues,
