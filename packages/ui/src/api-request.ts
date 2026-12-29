@@ -1,7 +1,7 @@
 import { IDEMPOTENCY_KEY_HEADER, type IdempotencyKey } from '@keel/runtime/idempotency';
 import { err, ok, Result, ResultAsync } from 'neverthrow';
 import { newNetworkError, parseApiResponse } from './api-error.ts';
-import type { ApiError, NetworkApiError } from './api-error.type.ts';
+import type { ApiError, NotSentApiError } from './api-error.type.ts';
 import {
   API_MUTATION_REQUEST,
   type ApiGetRequest,
@@ -15,24 +15,31 @@ import {
   type JsonValue,
 } from './api-request.type.ts';
 
+const newInvalidRequestError = (): NotSentApiError => ({
+  kind: 'NotSent',
+  reason: 'InvalidRequest',
+});
+
 const PATH_PARAM_PATTERN = /\{([^{}]*)\}/g;
 
 const PATH_CHANGING_SEGMENTS: ReadonlySet<string> = new Set(['', '.', '..']);
 
 const encodeSegment = Result.fromThrowable(
   (segment: string): string => encodeURIComponent(segment),
-  newNetworkError,
+  newInvalidRequestError,
 );
 
-const newPathSegment = (value: ApiPathParamValue | undefined): Result<string, NetworkApiError> => {
+const newPathSegment = (value: ApiPathParamValue | undefined): Result<string, NotSentApiError> => {
   const segment = String(value ?? '');
-  return PATH_CHANGING_SEGMENTS.has(segment) ? err(newNetworkError()) : encodeSegment(segment);
+  return PATH_CHANGING_SEGMENTS.has(segment)
+    ? err(newInvalidRequestError())
+    : encodeSegment(segment);
 };
 
 const newRequestPath = ({
   path,
   params = {},
-}: Pick<ApiRequestContent<unknown>, 'path' | 'params'>): Result<string, NetworkApiError> => {
+}: Pick<ApiRequestContent<unknown>, 'path' | 'params'>): Result<string, NotSentApiError> => {
   const names = [...path.matchAll(PATH_PARAM_PATTERN)].map(([, name = '']) => name);
   const isMalformed = /[{}]/.test(path.replaceAll(/\{[^{}]+\}/g, ''));
   const encoded = isMalformed
@@ -53,7 +60,7 @@ const newQueryString = (query: ApiQueryParams): string => {
   return pairs.length === 0 ? '' : `?${new URLSearchParams(pairs).toString()}`;
 };
 
-const newRequestUrl = (content: ApiRequestContent<unknown>): Result<string, NetworkApiError> =>
+const newRequestUrl = (content: ApiRequestContent<unknown>): Result<string, NotSentApiError> =>
   newRequestPath(content).map((path) => `${path}${newQueryString(content.query ?? {})}`);
 
 const sortByName = <TValue>(
@@ -68,12 +75,12 @@ const sortJsonNames = (_name: string, value: unknown): unknown =>
 
 const encodeJson = Result.fromThrowable(
   (body: JsonValue): string => JSON.stringify(body, sortJsonNames),
-  newNetworkError,
+  newInvalidRequestError,
 );
 
 const newRequestBody = (
   body: JsonValue | undefined,
-): Result<string | undefined, NetworkApiError> =>
+): Result<string | undefined, NotSentApiError> =>
   body === undefined ? ok(body) : encodeJson(body);
 
 const sendApiRequest = <TData>(
