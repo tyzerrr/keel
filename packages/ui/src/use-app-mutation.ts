@@ -1,6 +1,6 @@
 import { type IdempotencyKey, IdempotencyKeySchema } from '@keel/runtime/idempotency';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { errAsync, type Result, ResultAsync } from 'neverthrow';
+import { errAsync, Result, ResultAsync } from 'neverthrow';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   isConflictError,
@@ -83,6 +83,8 @@ const newAppMutationState = <TData>(
   );
 };
 
+const newInvalidRequestError = (): ApiError => ({ kind: 'NotSent', reason: 'InvalidRequest' });
+
 const newAppMutationTask = <TData, TVariables, TMethod extends ApiMutationMethod>(
   options: AppMutationOptions<TData, TVariables, TMethod>,
   variables: TVariables,
@@ -91,11 +93,16 @@ const newAppMutationTask = <TData, TVariables, TMethod extends ApiMutationMethod
     const { mutationFn } = options;
     return { content: null, run: (idempotencyKey) => mutationFn(variables, { idempotencyKey }) };
   }
-  const request = options.request(variables);
-  return {
-    content: readApiMutationContent(request),
-    run: (idempotencyKey) => sendApiMutation(request, idempotencyKey),
-  };
+  return Result.fromThrowable(
+    options.request,
+    newInvalidRequestError,
+  )(variables).match<AppMutationTask<TData>>(
+    (request) => ({
+      content: readApiMutationContent(request),
+      run: (idempotencyKey) => sendApiMutation(request, idempotencyKey),
+    }),
+    (error) => ({ content: null, run: () => errAsync(error) }),
+  );
 };
 
 export const useAppMutation = <
