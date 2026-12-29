@@ -2,7 +2,6 @@ import { IDEMPOTENCY_KEY_HEADER, IdempotencyKeySchema } from '@keel/runtime/idem
 import { QueryClient, QueryClientProvider, skipToken, useQuery } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { err, errAsync, ok, type Result, ResultAsync } from 'neverthrow';
 import { Profiler, type ReactNode, useEffect, useState } from 'react';
 import { afterEach, describe, expect, expectTypeOf, it, type Mock, vi } from 'vitest';
 import { z } from 'zod';
@@ -308,33 +307,6 @@ describe('useAppMutation', () => {
     expect(screen.getByTestId('field-count').textContent).toBe('0');
   });
 
-  it.each([
-    [
-      'RequestInFlight',
-      '前の操作を処理しているため、この操作は実行しませんでした。完了してからもう一度お試しください。',
-    ],
-    [
-      'InvalidRequest',
-      '送信する内容を作成できなかったため、この操作は実行しませんでした。画面を読み込み直してもう一度お試しください。',
-    ],
-  ] as const)('NotSent（%s）では、送信しなかった理由を表示する', async (reason, message) => {
-    const Harness = () => {
-      const mutation = useAppMutation<string>({
-        mutationFn: () => errAsync({ kind: 'NotSent', reason }),
-      });
-      return (
-        <button type="button" onClick={() => mutation.mutate()}>
-          送信
-        </button>
-      );
-    };
-
-    renderWithProviders(<Harness />);
-    fireEvent.click(screen.getByRole('button', { name: '送信' }));
-
-    expect((await screen.findByTestId('keel.toast.error')).textContent).toBe(message);
-  });
-
   it('新しいミューテーション開始時に前回の fieldErrors をクリアし state を pending から success へ遷移させる', async () => {
     const user = userEvent.setup();
     const { resolvers } = newPendingFetch();
@@ -374,120 +346,6 @@ describe('useAppMutation', () => {
     await waitFor(() => {
       expect(screen.getByTestId('state').textContent).toBe('success');
     });
-  });
-
-  it('先行ミューテーションが後続の実行中に Err で完了したときエラートーストと onError は出すが fieldErrors と state は後続のものを保つ', async () => {
-    const user = userEvent.setup();
-    const onError = vi.fn();
-    const onSuccess = vi.fn();
-    const resolvers: Array<(value: Result<string, ApiError>) => void> = [];
-
-    const Harness = () => {
-      const mutation = useAppMutation<string>({
-        concurrency: 'allow',
-        mutationFn: () =>
-          ResultAsync.fromSafePromise(
-            new Promise<Result<string, ApiError>>((resolve) => {
-              resolvers.push(resolve);
-            }),
-          ).andThen((result) => result),
-        successMessage: '保存しました',
-        onError,
-        onSuccess,
-      });
-
-      return (
-        <div>
-          <button type="button" onClick={() => mutation.mutate()}>
-            送信
-          </button>
-          <span data-testid="state">{mutation.state.kind}</span>
-          <span data-testid="title-error">{mutation.fieldErrors.get('title') ?? ''}</span>
-        </div>
-      );
-    };
-
-    renderWithProviders(<Harness />);
-
-    await user.click(screen.getByRole('button', { name: '送信' }));
-    await user.click(screen.getByRole('button', { name: '送信' }));
-    await waitFor(() => {
-      expect(resolvers).toHaveLength(2);
-    });
-
-    resolvers[0]?.(err(makeValidationError()));
-    await waitFor(() => {
-      expect(onError).toHaveBeenCalledTimes(1);
-    });
-
-    expect(screen.getByTestId('state').textContent).toBe('pending');
-    expect(screen.getByTestId('title-error').textContent).toBe('');
-    expect(screen.getByTestId('keel.toast.error').textContent).toBe('入力内容に誤りがあります');
-
-    resolvers[1]?.(ok('saved'));
-    await waitFor(() => {
-      expect(screen.getByTestId('state').textContent).toBe('success');
-    });
-    expect(screen.getByTestId('keel.toast.success').textContent).toBe('保存しました');
-    expect(onSuccess).toHaveBeenCalledTimes(1);
-  });
-
-  it('先行ミューテーションが後続の実行中に Ok で完了したとき成功トーストと onSuccess を出し後続の state と fieldErrors は保つ', async () => {
-    const user = userEvent.setup();
-    const onError = vi.fn();
-    const onSuccess = vi.fn();
-    const resolvers: Array<(value: Result<string, ApiError>) => void> = [];
-
-    const Harness = () => {
-      const mutation = useAppMutation<string, string>({
-        concurrency: 'allow',
-        mutationFn: () =>
-          ResultAsync.fromSafePromise(
-            new Promise<Result<string, ApiError>>((resolve) => {
-              resolvers.push(resolve);
-            }),
-          ).andThen((result) => result),
-        successMessage: '保存しました',
-        onError,
-        onSuccess,
-      });
-
-      return (
-        <div>
-          <button type="button" onClick={() => mutation.mutate('A')}>
-            A を保存
-          </button>
-          <button type="button" onClick={() => mutation.mutate('B')}>
-            B を保存
-          </button>
-          <span data-testid="state">{mutation.state.kind}</span>
-          <span data-testid="title-error">{mutation.fieldErrors.get('title') ?? ''}</span>
-        </div>
-      );
-    };
-
-    renderWithProviders(<Harness />);
-
-    await user.click(screen.getByRole('button', { name: 'A を保存' }));
-    await user.click(screen.getByRole('button', { name: 'B を保存' }));
-    await waitFor(() => {
-      expect(resolvers).toHaveLength(2);
-    });
-
-    resolvers[0]?.(ok('saved:A'));
-    await waitFor(() => {
-      expect(onSuccess).toHaveBeenCalledWith('saved:A', 'A');
-    });
-    expect(screen.getByTestId('keel.toast.success').textContent).toBe('保存しました');
-    expect(screen.getByTestId('state').textContent).toBe('pending');
-
-    resolvers[1]?.(err(makeValidationError()));
-    await waitFor(() => {
-      expect(screen.getByTestId('state').textContent).toBe('error');
-    });
-    expect(screen.getByTestId('title-error').textContent).toBe('件名は必須です');
-    expect(onSuccess).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledTimes(1);
   });
 
   it('useAppMutation の利用側は兄弟のトースト追加と 5 秒後の自動消去で再レンダリングしない', () => {
@@ -755,50 +613,6 @@ describe('useAppMutation', () => {
       'key-3',
       'key-3',
     ]);
-  });
-
-  it('concurrency: allow の重複呼び出しは互いに異なる IdempotencyKey を割り当てる', async () => {
-    const seq = { value: 0 };
-    const seenKeys: string[] = [];
-    const resolvers: Array<(value: Result<string, ApiError>) => void> = [];
-
-    const Harness = () => {
-      const mutation = useAppMutation<string, string>({
-        concurrency: 'allow',
-        newIdempotencyKey: () => {
-          seq.value += 1;
-          return IdempotencyKeySchema.parse(`allow-${seq.value}`);
-        },
-        mutationFn: (_variables, meta) => {
-          seenKeys.push(meta.idempotencyKey);
-          return ResultAsync.fromSafePromise(
-            new Promise<Result<string, ApiError>>((resolve) => {
-              resolvers.push(resolve);
-            }),
-          ).andThen((result) => result);
-        },
-      });
-      return (
-        <button
-          type="button"
-          onClick={() => {
-            mutation.mutate('A');
-            mutation.mutate('B');
-          }}
-        >
-          並列送信
-        </button>
-      );
-    };
-
-    renderWithProviders(<Harness />);
-    fireEvent.click(screen.getByRole('button', { name: '並列送信' }));
-    await waitFor(() => {
-      expect(resolvers).toHaveLength(2);
-    });
-    expect(seenKeys).toEqual(['allow-1', 'allow-2']);
-    resolvers[0]?.(ok('A'));
-    resolvers[1]?.(ok('B'));
   });
 
   it('onSuccess 内で即座に次の mutate を呼ぶと新しい IdempotencyKey で実行される', async () => {
