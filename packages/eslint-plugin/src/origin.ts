@@ -396,7 +396,30 @@ export const reachesOrigin = (
   );
 };
 
-const readDynamicModuleSource = (node: TSESTree.Node): string | null => {
+const isAmbientDefinition = ({ node, parent }: TSESLint.Scope.Definition): boolean =>
+  (node.type === AST_NODE_TYPES.TSDeclareFunction && node.declare) ||
+  (parent?.type === AST_NODE_TYPES.VariableDeclaration && parent.declare);
+
+const findValueDefinitions = (
+  scope: TSESLint.Scope.Scope | null,
+  name: string,
+): readonly TSESLint.Scope.Definition[] => {
+  if (scope === null) {
+    return [];
+  }
+  const definitions = (scope.set.get(name)?.defs ?? []).filter(
+    (definition) =>
+      definition.type !== TSESLint.Scope.DefinitionType.Type &&
+      !isTypeOnlyImport(definition.node) &&
+      !isAmbientDefinition(definition),
+  );
+  return definitions.length > 0 ? definitions : findValueDefinitions(scope.upper, name);
+};
+
+const readDynamicModuleSource = (
+  node: TSESTree.Node,
+  sourceCode?: TraceState['sourceCode'],
+): string | null => {
   if (node.type === AST_NODE_TYPES.ImportExpression) {
     return readStaticString(unwrapExpression(node.source));
   }
@@ -405,7 +428,11 @@ const readDynamicModuleSource = (node: TSESTree.Node): string | null => {
   }
   const { kind, callee, arguments: args } = readInvocation(node);
   const target = unwrapExpression(callee);
-  return kind !== 'bind' && target.type === AST_NODE_TYPES.Identifier && target.name === 'require'
+  return kind !== 'bind' &&
+    target.type === AST_NODE_TYPES.Identifier &&
+    target.name === 'require' &&
+    (sourceCode === undefined ||
+      findValueDefinitions(sourceCode.getScope(target), target.name).length === 0)
     ? readStaticString(unwrapExpression(args?.[0]))
     : null;
 };
@@ -420,13 +447,16 @@ const readNamespaceExport = (
     : { source, name, path: rest };
 };
 
-export const readModuleExport = ({ node, path }: ValueOrigin): ModuleExport | null => {
+const readOriginExport = (
+  { node, path }: ValueOrigin,
+  sourceCode?: TraceState['sourceCode'],
+): ModuleExport | null => {
   if (
     node.type !== AST_NODE_TYPES.ImportSpecifier &&
     node.type !== AST_NODE_TYPES.ImportDefaultSpecifier &&
     node.type !== AST_NODE_TYPES.ImportNamespaceSpecifier
   ) {
-    return readNamespaceExport(readDynamicModuleSource(node), path);
+    return readNamespaceExport(readDynamicModuleSource(node, sourceCode), path);
   }
   const declaration = node.parent;
   if (declaration.type !== AST_NODE_TYPES.ImportDeclaration || declaration.importKind === 'type') {
@@ -442,6 +472,9 @@ export const readModuleExport = ({ node, path }: ValueOrigin): ModuleExport | nu
   return node.importKind === 'type' ? null : { source, name: readImportedName(node), path };
 };
 
+export const readModuleExport = (origin: ValueOrigin): ModuleExport | null =>
+  readOriginExport(origin);
+
 export const isModuleExportReference = (
   node: TSESTree.Node | null | undefined,
   sourceCode: TraceState['sourceCode'],
@@ -450,7 +483,7 @@ export const isModuleExportReference = (
 ): boolean =>
   !!node &&
   traceOrigins(node, sourceCode, { mutable: true }).some((origin) => {
-    const moduleExport = readModuleExport(origin);
+    const moduleExport = readOriginExport(origin, sourceCode);
     return (
       moduleExport !== null &&
       moduleExport.path.length === 0 &&
@@ -481,8 +514,11 @@ const isTypeOnlyImport = (node: TSESTree.Node): boolean =>
   (node.type === AST_NODE_TYPES.ImportSpecifier && node.importKind === 'type') ||
   (node.parent?.type === AST_NODE_TYPES.ImportDeclaration && node.parent.importKind === 'type');
 
-const readModulePath = ({ node, path }: ValueOrigin): ModulePath | null => {
-  const dynamicSource = readDynamicModuleSource(node);
+const readModulePath = (
+  { node, path }: ValueOrigin,
+  sourceCode: TraceState['sourceCode'],
+): ModulePath | null => {
+  const dynamicSource = readDynamicModuleSource(node, sourceCode);
   if (dynamicSource !== null) {
     return newModulePath(dynamicSource, path);
   }
@@ -497,11 +533,32 @@ export const isModuleReference = (
   options: TraceOptions = {},
 ): boolean =>
   traceOrigins(node, sourceCode, options).some((origin) => {
-    const modulePath = readModulePath(origin);
+    const modulePath = readModulePath(origin, sourceCode);
     return (
       modulePath !== null && matchesModule(modulePath.source) && isSamePath(modulePath.path, path)
     );
   });
+
+const VALUE_ONLY_DEFINITION_TYPES: ReadonlySet<TSESLint.Scope.Definition['type']> = new Set([
+  TSESLint.Scope.DefinitionType.Variable,
+  TSESLint.Scope.DefinitionType.Parameter,
+  TSESLint.Scope.DefinitionType.FunctionName,
+  TSESLint.Scope.DefinitionType.CatchClause,
+  TSESLint.Scope.DefinitionType.ImplicitGlobalVariable,
+]);
+
+const findTypeDefinitions = (
+  scope: TSESLint.Scope.Scope | null,
+  name: string,
+): readonly TSESLint.Scope.Definition[] => {
+  if (scope === null) {
+    return [];
+  }
+  const definitions = (scope.set.get(name)?.defs ?? []).filter(
+    ({ type }) => !VALUE_ONLY_DEFINITION_TYPES.has(type),
+  );
+  return definitions.length > 0 ? definitions : findTypeDefinitions(scope.upper, name);
+};
 
 export const readTypeModulePath = (
   typeName: TSESTree.EntityName,
@@ -514,7 +571,7 @@ export const readTypeModulePath = (
   if (typeName.type !== AST_NODE_TYPES.Identifier) {
     return null;
   }
-  const definitions = ASTUtils.findVariable(sourceCode.getScope(typeName), typeName)?.defs ?? [];
+  const definitions = findTypeDefinitions(sourceCode.getScope(typeName), typeName.name);
   const [definition] = definitions;
   return definition === undefined || definitions.length > 1
     ? null

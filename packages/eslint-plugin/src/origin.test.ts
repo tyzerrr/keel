@@ -207,6 +207,8 @@ describe('isModuleExportReference', () => {
     ["import { createRoute } from '@hono/zod-openapi'; probe(createRoute.name)", false],
     ["import { createRoute } from '@hono/zod-openapi'; probe(createRoute({}))", false],
     ['probe(createRoute)', false],
+    ["probe(require('@hono/zod-openapi').createRoute)", true],
+    ["const require = () => fake; probe(require('@hono/zod-openapi').createRoute)", false],
   ])('%s の判定は %s になる', (code, expected) => {
     const { sourceCode, argument } = locateArgument(code);
     const isOpenApiModule = (source: string): boolean => source === '@hono/zod-openapi';
@@ -260,8 +262,26 @@ describe('isModuleReference', () => {
     ["import * as zod from 'zod'; const run = (zod) => probe(zod);"],
     ['probe(require(name))'],
     ['probe(zod)'],
+    ["const require = () => fake; probe(require('zod'))"],
+    ["const run = (require) => probe(require('zod'));"],
+    ["import { require } from './custom.ts'; probe(require('zod'))"],
   ])('%s は zod モジュールへの値の参照ではない', (code) => {
     expect(probesModule(code, [])).toBe(false);
+  });
+
+  it('値として束縛し直した require の戻り値は、分割代入しても zod とみなさない', () => {
+    const code = "const require = () => fake; const { z } = require('zod'); probe(z.object)";
+
+    expect(probesModule(code, ['z', 'object'])).toBe(false);
+  });
+
+  it.each([
+    ["type require = string; probe(require('zod'))"],
+    ["import type { require } from './custom.ts'; probe(require('zod'))"],
+    ["declare const require: (name: string) => unknown; probe(require('zod'))"],
+    ["declare function require(name: string): unknown; probe(require('zod'))"],
+  ])('%s の require は値を束縛し直していないので、zod モジュールを指す', (code) => {
+    expect(probesModule(code, [])).toBe(true);
   });
 
   it('let の別名は mutable を指定したときだけ追う', () => {
@@ -302,10 +322,44 @@ describe('readTypeModulePath', () => {
   });
 
   it.each([
+    [
+      "import type { KeelApp } from '@keel/runtime/http'; const run = (path: string) => { const KeelApp = path; type Probed = KeelApp; };",
+      { source: '@keel/runtime/http', path: ['KeelApp'] },
+    ],
+    [
+      "import type { Result } from 'neverthrow'; const run = (Result: string) => { type Probed = Result; };",
+      { source: 'neverthrow', path: ['Result'] },
+    ],
+    [
+      "import type * as nt from 'neverthrow'; const run = () => { const nt = 1; type Probed = nt.Result; };",
+      { source: 'neverthrow', path: ['Result'] },
+    ],
+    [
+      "import type { Result } from 'neverthrow'; const run = () => { function Result() {} type Probed = Result; };",
+      { source: 'neverthrow', path: ['Result'] },
+    ],
+    [
+      "import type { Result } from 'neverthrow'; try {} catch (Result) { type Probed = Result; }",
+      { source: 'neverthrow', path: ['Result'] },
+    ],
+  ])('%s の内側の値は型を隠さないので、外側の import を返す', (code, expected) => {
+    expect(readReturnTypePath(code)).toEqual(expected);
+  });
+
+  it.each([
     ['type Probed = Result;'],
     ['type Result = string; type Probed = Result;'],
     ["import { Result } from 'neverthrow'; const run = <Result,>() => { type Probed = Result; };"],
     ['declare namespace nt { type Result = string } type Probed = nt.Result;'],
+    [
+      "import type { Result } from 'neverthrow'; const run = () => { class Result {} type Probed = Result; };",
+    ],
+    [
+      "import type { Result } from 'neverthrow'; const run = () => { interface Result {} type Probed = Result; };",
+    ],
+    [
+      "import type { Result } from 'neverthrow'; const run = () => { enum Result { A } type Probed = Result; };",
+    ],
   ])('%s は import した型ではない', (code) => {
     expect(readReturnTypePath(code)).toBeNull();
   });
