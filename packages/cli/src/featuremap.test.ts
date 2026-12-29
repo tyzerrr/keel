@@ -439,6 +439,9 @@ export const registry = defineSeedScenarios({
   it.each([
     ["export const SEED_SCENARIOS = ['default', 'empty'] as const;"],
     ['export const SEED_SCENARIOS = { default: seedDefault, empty: seedEmpty };'],
+    [
+      "import { defineSeedScenarios } from '@keel/runtime';\nexport const SEED_SCENARIOS = defineSeedScenarios({ default: seedDefault, empty: seedEmpty });",
+    ],
   ])('SEED_SCENARIOS の登録を読み取る: %s', (source) => {
     const root = createTempProject();
     writeProjectFile(root, 'apps/api/src/__qa/scenarios.ts', source);
@@ -459,20 +462,46 @@ export const registry = defineSeedScenarios({
   it.each([
     ["const BASE = ['default'];\nexport const SEED_SCENARIOS = [...BASE, 'empty'];"],
     ['export const SEED_SCENARIOS = buildScenarios();'],
-  ])('静的に解析できない SEED_SCENARIOS は absent に倒さず未登録として扱う: %s', (source) => {
+    ['export const SEED_SCENARIOS = { default: seedDefault, ...extra };'],
+    ['export const SEED_SCENARIOS = { [KEY]: seedDefault };'],
+    [
+      "import { defineSeedScenarios } from '@keel/runtime';\nexport const SEED_SCENARIOS = defineSeedScenarios({ default: seedDefault, ...extra });",
+    ],
+    [
+      "import { defineSeedScenarios } from '@keel/runtime';\nconst registry = defineSeedScenarios({ default: seedDefault });\nexport const SEED_SCENARIOS = registry.names;",
+    ],
+    ['export const registry = defineSeedScenarios({ default: seedDefault, ...extra });'],
+    ['export const registry = defineSeedScenarios({ [KEY]: seedDefault });'],
+    ['export const registry = defineSeedScenarios(dynamicScenarios);'],
+  ])(
+    '静的に解析できないシードシナリオ登録は黙殺せず InvalidArgument エラーを返す: %s',
+    (source) => {
+      const root = createTempProject();
+      writeProjectFile(root, 'apps/api/src/__qa/scenarios.ts', source);
+
+      const error = extractFeatureMap(root)._unsafeUnwrapErr();
+
+      expect(error).toMatchObject({
+        kind: 'InvalidArgument',
+        message: expect.stringContaining('apps/api/src/__qa/scenarios.ts'),
+      });
+    },
+  );
+
+  it('SEED_SCENARIOS に変数参照を渡したときのエラーメッセージに直し方を示す', () => {
     const root = createTempProject();
-    writeProjectFile(root, 'apps/api/src/__qa/scenarios.ts', source);
-    writeSeedRoute(root, 'empty.tsx', 'empty');
+    writeProjectFile(
+      root,
+      'apps/api/src/__qa/scenarios.ts',
+      "import { defineSeedScenarios } from '@keel/runtime';\nconst registry = defineSeedScenarios({ default: seedDefault });\nexport const SEED_SCENARIOS = registry.names;",
+    );
 
-    const map = extractFeatureMap(root)._unsafeUnwrap();
+    const error = extractFeatureMap(root)._unsafeUnwrapErr();
 
-    expect(map.diagnostics.missingSeedScenarios).toEqual([
-      {
-        featureId: 'empty.view',
-        seedScenario: 'empty',
-        sourceFile: 'apps/web/src/routes/empty.tsx',
-      },
-    ]);
+    expect(error).toMatchObject({
+      kind: 'InvalidArgument',
+      message: expect.stringContaining('defineSeedScenarios'),
+    });
   });
 
   it('.mts の __qa ファイルに書かれた SEED_SCENARIOS も読み取る', () => {
@@ -769,27 +798,21 @@ describe('checkFeatureMap', () => {
   it.each([
     ["const BASE = ['default'];\nexport const SEED_SCENARIOS = [...BASE, 'empty'];"],
     ['export const SEED_SCENARIOS = buildScenarios();'],
-  ])('静的に解析できない SEED_SCENARIOS は fail-closed で check_failed を返す: %s', (source) => {
-    const root = createCleanProject();
-    writeProjectFile(root, 'apps/api/src/__qa/seed.ts', source);
-    writeFreshFeatureMap(root);
+    ['export const registry = defineSeedScenarios({ default: seedDefault, ...extra });'],
+  ])(
+    '静的に解析できないシードシナリオ登録は checkFeatureMap でも fail-closed で InvalidArgument を返す: %s',
+    (source) => {
+      const root = createCleanProject();
+      writeProjectFile(root, 'apps/api/src/__qa/seed.ts', source);
 
-    const report = checkFeatureMap(root)._unsafeUnwrap();
+      const error = checkFeatureMap(root)._unsafeUnwrapErr();
 
-    expect(report).toMatchObject({
-      ok: false,
-      category: 'check_failed',
-      drifted: false,
-      reasons: ['missing_seed_scenarios'],
-    });
-    expect(report.diagnostics.missingSeedScenarios).toEqual([
-      {
-        featureId: 'invoices.view',
-        seedScenario: 'default',
-        sourceFile: 'apps/web/src/routes/invoices.tsx',
-      },
-    ]);
-  });
+      expect(error).toMatchObject({
+        kind: 'InvalidArgument',
+        message: expect.stringContaining('apps/api/src/__qa/seed.ts'),
+      });
+    },
+  );
 
   it('unmapped が残っている場合は check_failed を返す', () => {
     const root = createCleanProject();

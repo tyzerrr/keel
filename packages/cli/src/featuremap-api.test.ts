@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { FeatureApiEndpointSchema } from './featuremap.type.ts';
 import { extractApiEndpoints } from './featuremap-api.ts';
 import { newTsProject } from './featuremap-ast.ts';
-import { FeatureApiEndpointSchema } from './featuremap.type.ts';
 
 const tempDirs: string[] = [];
 
@@ -298,8 +298,43 @@ app.openapi(createRoute({ method: 'get', path: '/api/X' }), () => {});
     ]);
   });
 
+  it('ブラケット記法の app["openapi"](...) からもエンドポイントとロールを抽出する', () => {
+    const apiRoot = newApiRoot();
+    writeFeatureFile(
+      apiRoot,
+      'invoice',
+      'routes.ts',
+      `
+const listRoute = createRoute({
+  method: 'get',
+  path: '/api/invoices',
+  middleware: [requireRole(['admin'])],
+});
+app['openapi'](listRoute, () => {});
+`,
+    );
+
+    expect(extractApiEndpoints(newTsProject(), apiRoot)._unsafeUnwrap()).toEqual([
+      { method: 'GET', path: '/api/invoices', roles: ['admin'], feature: 'invoice' },
+    ]);
+  });
+
   it.each([
     ['解決できないルート参照', `app.openapi(unknownRoute, () => {});`],
+    ['ブラケット記法での解決できないルート参照', `app['openapi'](unknownRoute, () => {});`],
+    ['app.openapi へのスプレッド引数', `app.openapi(...routeArgs);`],
+    [
+      'app.openapi のハンドラ位置へのスプレッド引数',
+      `const r = createRoute({ method: 'get', path: '/api/x' }); app.openapi(r, ...handlers);`,
+    ],
+    [
+      'ハンドラ欠落の createRoute 登録',
+      `app.openapi(createRoute({ method: 'get', path: '/api/x' }));`,
+    ],
+    [
+      'ハンドラ欠落の変数参照による createRoute 登録',
+      `const r = createRoute({ method: 'get', path: '/api/x' }); app.openapi(r);`,
+    ],
     ['プロパティアクセスによるルート参照', `app.openapi(routes.update, () => {});`],
     [
       '定数参照の requireRole',
