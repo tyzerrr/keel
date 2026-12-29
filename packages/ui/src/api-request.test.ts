@@ -271,19 +271,21 @@ const snippetDirectory = `${packageRoot}/api-misuse-snippets/`;
 const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
-import { apiGet, apiMutation, type ApiMutationRequest, useAppMutation } from '@keel/ui';
+import { type AffectedQueries, type AffectedQuery, apiGet, apiMutation, type ApiMutationRequest, useAppMutation } from '@keel/ui';
 import { z } from 'zod';
 const ClientSchema = z.object({ id: z.string().brand<'ClientId'>() }).strict().readonly();
 type Client = z.infer<typeof ClientSchema>;
 declare const id: Client['id'];
 declare const text: string;
-declare const affectedQueries: () => { readonly invalidate: readonly [] };
+declare const affectedQueries: () => AffectedQueries;
 declare const archive: (id: Client['id']) => ApiMutationRequest<Client>;
 declare const input: { readonly version: number; readonly name: Client['id']; readonly memo?: string };
 declare const query: { readonly page: number; readonly q: string | undefined };
 `;
 
 const VALID: Readonly<Record<string, string>> = {
+  '影響するクエリを型注釈つきで組み立てて useAppMutation に渡す':
+    "const list: AffectedQuery = { queryKey: ['clients', 'list'] }; const affected: AffectedQueries = { invalidate: [list], remove: [] }; useAppMutation({ request: archive, affectedQueries: () => affected });",
   'パラメータのない GET': "apiGet({ path: '/api/clients', schema: ClientSchema });",
   'Newtype のパラメータとクエリを渡す GET':
     "apiGet({ path: '/api/clients/{id}', params: { id }, query, schema: ClientSchema });",

@@ -110,6 +110,8 @@ export type {
 } from './toast.type.ts';
 export { useAppMutation } from './use-app-mutation.ts';
 export type {
+  AffectedQueries,
+  AffectedQuery,
   AppMutationConcurrency,
   AppMutationExecutionMeta,
   AppMutationOptions,
