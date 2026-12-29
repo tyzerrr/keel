@@ -137,7 +137,7 @@ type InnerQuerySchema<TSchema> =
             ? TInner
             : TSchema extends z.ZodBranded<infer TInner, infer _TBrand>
               ? TInner
-              : TSchema extends z.ZodEffects<infer TInner>
+              : TSchema extends z.ZodEffects<infer TInner, infer _TOutput, infer _TInput>
                 ? TInner
                 : TSchema extends z.ZodPipeline<infer TInput, infer _TOutput>
                   ? TInput
@@ -145,22 +145,26 @@ type InnerQuerySchema<TSchema> =
                     ? TOptions[number]
                     : never;
 
-type HasUnknownDefinition<TSchema> = TSchema extends { readonly _def: infer TDef }
-  ? 0 extends 1 & TDef
-    ? true
-    : false
-  : true;
+type IsAny<T> = 0 extends 1 & T ? true : false;
 
-type HidesArray<TSchema> =
-  HasUnknownDefinition<TSchema> extends true
+type HasUnknownDefinition<TSchema> =
+  IsAny<TSchema> extends true
+    ? true
+    : TSchema extends { readonly _def: infer TDef }
+      ? IsAny<TDef>
+      : true;
+
+type HidesArray<TSchema> = TSchema extends unknown
+  ? HasUnknownDefinition<TSchema> extends true
     ? never
     : TSchema extends z.ZodLazy<z.ZodTypeAny> | z.ZodIntersection<z.ZodTypeAny, z.ZodTypeAny>
       ? true
       : [InnerQuerySchema<TSchema>] extends [never]
         ? never
-        : HidesArray<InnerQuerySchema<TSchema>>;
+        : HidesArray<InnerQuerySchema<TSchema>>
+  : never;
 
-type QueryShape<TRequest> = TRequest extends { readonly query: infer TQuery }
+type QueryShape<TRequest> = TRequest extends { readonly query?: infer TQuery }
   ? TQuery extends z.ZodReadonly<infer TObject extends z.AnyZodObject>
     ? TObject['shape']
     : TQuery extends z.AnyZodObject
@@ -168,9 +172,14 @@ type QueryShape<TRequest> = TRequest extends { readonly query: infer TQuery }
       : never
   : never;
 
-type HiddenArrayKey<TShape> = {
-  [K in keyof TShape]: [HidesArray<TShape[K]>] extends [never] ? never : K;
-}[keyof TShape];
+type HiddenArrayKey<TShape> =
+  IsAny<TShape> extends true
+    ? never
+    : TShape extends unknown
+      ? {
+          [K in keyof TShape]: [HidesArray<TShape[K]>] extends [never] ? never : K;
+        }[keyof TShape]
+      : never;
 
 type QueryArraysVisible<TRequest> = [HiddenArrayKey<QueryShape<TRequest>>] extends [never]
   ? unknown
