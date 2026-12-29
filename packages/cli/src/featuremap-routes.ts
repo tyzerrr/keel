@@ -24,6 +24,8 @@ import type { z } from 'zod';
 import {
   type ExtractedRouteEntry,
   ExtractedRouteEntrySchema,
+  type FeatureShell,
+  FeatureShellSchema,
   type FeatureUiElement,
   FeatureUiElementSchema,
   type FeatureUnmappedRouteDiagnostic,
@@ -42,7 +44,7 @@ const MAX_INLINE_LABEL_LENGTH = 60;
 
 const NON_ROUTE_FILE_PATTERN = /\.(?:test|spec|type)\.[cm]?tsx?$|\.d\.[cm]?ts$/;
 
-const ROOT_ROUTE_FILE_PATTERN = /^__root\.[cm]?tsx?$/;
+const ROOT_ROUTE_FILE_PATTERN = /^__root\.(?:tsx?|[cm]ts)$/;
 
 const LAZY_ROUTE_FILE_PATTERN = /\.lazy\.[cm]?tsx?$/;
 
@@ -590,6 +592,9 @@ const extractRouteOutcomesFromFile = (
     : [newUnmappedOutcome(relFilePath, MISSING_ROUTE_REASON)];
 };
 
+const isRootRouteFile = (filePath: string, routesRoot: string): boolean =>
+  dirname(filePath) === routesRoot && ROOT_ROUTE_FILE_PATTERN.test(basename(filePath));
+
 const isRouteFile = (filePath: string, routesRoot: string): boolean =>
   isInsideRoot(filePath, routesRoot) &&
   !relative(routesRoot, filePath)
@@ -609,22 +614,69 @@ const isPairedLazyRoute = (sourceFile: SourceFile): boolean => {
   );
 };
 
-const collectRouteOutcomes = (
-  project: Project,
-  cwd: string,
-): readonly Result<RouteCallOutcome, InvalidArgumentError>[] => {
+const loadWebSourceFiles = (project: Project, cwd: string): string | undefined => {
   const webSrcRoot = resolve(cwd, 'apps', 'web', 'src');
   if (!existsSync(webSrcRoot)) {
-    return [];
+    return undefined;
   }
 
   project.addSourceFilesAtPaths(join(webSrcRoot, '**', '*.{ts,tsx,mts,cts}'));
+  return webSrcRoot;
+};
+
+const extractShellFromLoadedProject = (
+  project: Project,
+  cwd: string,
+  webSrcRoot: string,
+): Result<FeatureShell | null, InvalidArgumentError> => {
+  const routesRoot = join(webSrcRoot, 'routes');
+  const rootFiles = project
+    .getSourceFiles()
+    .filter((sf) => isRootRouteFile(resolve(sf.getFilePath()), routesRoot))
+    .toSorted((a, b) => compareStrings(a.getFilePath(), b.getFilePath()));
+  if (rootFiles.length === 0) {
+    return ok(null);
+  }
+  if (rootFiles.length > 1) {
+    const paths = rootFiles.map((sf) => newRelativePath(cwd, sf.getFilePath())).join(', ');
+    return err(
+      newInvalidArgumentError(
+        `apps/web/src/routes に複数の __root ルートファイルが存在します: ${paths}`,
+      ),
+    );
+  }
+  const [rootFile] = rootFiles;
+  if (rootFile === undefined) {
+    return ok(null);
+  }
+  const relFilePath = newRelativePath(cwd, rootFile.getFilePath());
+  const uiRoots = [rootFile, ...lazySiblingsOf(rootFile)];
+  return collectReachableUiElements(uiRoots, webSrcRoot, cwd).andThen((ui) =>
+    validateInFile(FeatureShellSchema, { sourceFile: relFilePath, ui }, relFilePath),
+  );
+};
+
+const collectRouteOutcomesFromLoadedProject = (
+  project: Project,
+  cwd: string,
+  webSrcRoot: string,
+): readonly Result<RouteCallOutcome, InvalidArgumentError>[] => {
   const routesRoot = join(webSrcRoot, 'routes');
   return project
     .getSourceFiles()
     .filter((sf) => isRouteFile(resolve(sf.getFilePath()), routesRoot) && !isPairedLazyRoute(sf))
     .toSorted((a, b) => compareStrings(a.getFilePath(), b.getFilePath()))
     .flatMap((sf) => extractRouteOutcomesFromFile(sf, cwd, webSrcRoot));
+};
+
+const collectRouteOutcomes = (
+  project: Project,
+  cwd: string,
+): readonly Result<RouteCallOutcome, InvalidArgumentError>[] => {
+  const webSrcRoot = loadWebSourceFiles(project, cwd);
+  return webSrcRoot === undefined
+    ? []
+    : collectRouteOutcomesFromLoadedProject(project, cwd, webSrcRoot);
 };
 
 const compareRouteEntries = (a: ExtractedRouteEntry, b: ExtractedRouteEntry): number =>
@@ -653,12 +705,22 @@ export const extractRouteEntries = (
 export const extractRoutesWithDiagnostics = (
   project: Project,
   cwd: string,
-): Result<RouteExtraction, InvalidArgumentError> =>
-  Result.combine(collectRouteOutcomes(project, cwd)).map((outcomes) => ({
-    routeEntries: outcomes
-      .flatMap((outcome) => (outcome.kind === 'mapped' ? [outcome.entry] : []))
-      .toSorted(compareRouteEntries),
-    unmapped: outcomes
-      .flatMap((outcome) => (outcome.kind === 'unmapped' ? [outcome.diagnostic] : []))
-      .toSorted(compareUnmapped),
-  }));
+): Result<RouteExtraction, InvalidArgumentError> => {
+  const webSrcRoot = loadWebSourceFiles(project, cwd);
+  if (webSrcRoot === undefined) {
+    return ok({ shell: null, routeEntries: [], unmapped: [] });
+  }
+  return extractShellFromLoadedProject(project, cwd, webSrcRoot).andThen((shell) =>
+    Result.combine(collectRouteOutcomesFromLoadedProject(project, cwd, webSrcRoot)).map(
+      (outcomes) => ({
+        shell,
+        routeEntries: outcomes
+          .flatMap((outcome) => (outcome.kind === 'mapped' ? [outcome.entry] : []))
+          .toSorted(compareRouteEntries),
+        unmapped: outcomes
+          .flatMap((outcome) => (outcome.kind === 'unmapped' ? [outcome.diagnostic] : []))
+          .toSorted(compareUnmapped),
+      }),
+    ),
+  );
+};

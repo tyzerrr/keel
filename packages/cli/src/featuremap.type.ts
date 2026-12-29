@@ -141,6 +141,16 @@ export const FeatureMapDiagnosticsSchema = z
 
 export type FeatureMapDiagnostics = z.infer<typeof FeatureMapDiagnosticsSchema>;
 
+export const FeatureShellSchema = z
+  .object({
+    sourceFile: RelativeFilePathSchema,
+    ui: z.array(FeatureUiElementSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type FeatureShell = z.infer<typeof FeatureShellSchema>;
+
 export const FeatureMapSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -201,6 +211,7 @@ export type ApiEndpointRecord = {
 };
 
 export type RouteExtraction = {
+  readonly shell: FeatureShell | null;
   readonly routeEntries: readonly ExtractedRouteEntry[];
   readonly unmapped: readonly FeatureUnmappedRouteDiagnostic[];
 };
