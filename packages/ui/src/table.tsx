@@ -1,4 +1,5 @@
 import { PageNumberSchema } from '@keel/runtime/pagination';
+import type { ReactElement } from 'react';
 import type { TableProps } from './table.type.ts';
 
 export const Table = <
@@ -14,7 +15,7 @@ export const Table = <
   pagination,
   onPageChange,
   emptyMessage = 'データがありません',
-}: TableProps<TTestId, TRow, TColumnKey, TRowKey>) => {
+}: TableProps<TTestId, TRow, TColumnKey, TRowKey>): ReactElement => {
   const displayTotalPages = pagination.totalPages === 0 ? 1 : pagination.totalPages;
   const previousTargetPage = Math.min(pagination.page - 1, displayTotalPages);
 

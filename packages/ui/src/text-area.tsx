@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { type ReactElement, useId } from 'react';
 import { isRenderableFieldError, resolveFieldId } from './text-field.tsx';
 import type { TextAreaProps } from './text-area.type.ts';
 
@@ -9,7 +9,7 @@ export const TextArea = <T extends string>({
   id,
   className,
   ...rest
-}: TextAreaProps<T>) => {
+}: TextAreaProps<T>): ReactElement => {
   const generatedId = useId();
   const inputId = resolveFieldId(id, generatedId);
   const hasError = isRenderableFieldError(error);

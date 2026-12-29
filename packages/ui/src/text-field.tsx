@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { type ReactElement, useId } from 'react';
 import type { FieldErrorContent, TextFieldProps } from './text-field.type.ts';
 
 export const resolveFieldId = (id: string | undefined, fallbackId: string): string =>
@@ -14,7 +14,7 @@ export const TextField = <T extends string>({
   id,
   className,
   ...rest
-}: TextFieldProps<T>) => {
+}: TextFieldProps<T>): ReactElement => {
   const generatedId = useId();
   const inputId = resolveFieldId(id, generatedId);
   const hasError = isRenderableFieldError(error);
