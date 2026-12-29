@@ -71,6 +71,7 @@ const newKeelPocFeatureMap = (): FeatureMap => {
   return FeatureMapSchema.parse({
     schemaVersion: 1,
     roles: ['admin', 'accounting', 'viewer'],
+    shell: null,
     features: [
       {
         id: 'clients.list',
@@ -292,6 +293,7 @@ describe('newQaObligations', () => {
     const featureMap = FeatureMapSchema.parse({
       schemaVersion: 1,
       roles: ['admin', 'viewer'],
+      shell: null,
       features: [],
       allApis: [
         {
@@ -321,6 +323,7 @@ describe('newQaObligations', () => {
     const featureMap = FeatureMapSchema.parse({
       schemaVersion: 1,
       roles: ['viewer', 'admin'],
+      shell: null,
       features: [],
       allApis: [
         {
@@ -751,6 +754,7 @@ describe('evaluateQaCoverage', () => {
     const featureMap = FeatureMapSchema.parse({
       schemaVersion: 1,
       roles: ['admin', 'viewer'],
+      shell: null,
       features: [
         {
           id: 'clients.detail',
@@ -906,6 +910,7 @@ describe('evaluateQaCoverage', () => {
     const featureMap = FeatureMapSchema.parse({
       schemaVersion: 1,
       roles: ['admin', 'viewer'],
+      shell: null,
       features: [],
       allApis: [
         {
@@ -1058,6 +1063,7 @@ describe('evaluateQaCoverage', () => {
     const featureMap = FeatureMapSchema.parse({
       schemaVersion: 1,
       roles: ['admin'],
+      shell: null,
       features: [],
       allApis: [
         {
@@ -1174,6 +1180,7 @@ describe('evaluateQaCoverage', () => {
     const featureMap = FeatureMapSchema.parse({
       schemaVersion: 1,
       roles: ['admin'],
+      shell: null,
       features: [],
       allApis: [
         {
@@ -1222,6 +1229,7 @@ describe('evaluateQaCoverage', () => {
     const diffParamFeatureMap = FeatureMapSchema.parse({
       schemaVersion: 1,
       roles: ['admin'],
+      shell: null,
       features: [],
       allApis: [
         {
@@ -1288,6 +1296,7 @@ describe('evaluateQaCoverage', () => {
     const otherMethodStaticFeatureMap = FeatureMapSchema.parse({
       schemaVersion: 1,
       roles: ['admin'],
+      shell: null,
       features: [],
       allApis: [
         {
@@ -1338,6 +1347,7 @@ describe('evaluateQaCoverage', () => {
     const featureMap = FeatureMapSchema.parse({
       schemaVersion: 1,
       roles: ['admin'],
+      shell: null,
       features: [],
       allApis: [
         {

@@ -1178,6 +1178,7 @@ describe('runQa の coverage（権限マトリクス網羅）', () => {
   const sampleFeatureMap = FeatureMapSchema.parse({
     schemaVersion: 1,
     roles: ['admin', 'viewer'],
+    shell: null,
     features: [
       {
         id: 'clients.detail',
