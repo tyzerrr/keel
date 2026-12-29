@@ -681,18 +681,18 @@ const webApiInternalImportPath = {
   name: '@keel/ui',
   importNames: ['newNetworkError', 'parseApiError', 'parseApiResponse'],
   message:
-    'API エラーやレスポンスを画面側で組み立てず、shared/api-client.ts が返す Result を使ってください。',
+    'API エラーやレスポンスをアプリ側で組み立てず、@keel/ui の apiGet が返す Result と useAppMutation の結果を使ってください。',
 };
 
 const webFetchGlobals = [
   {
     name: 'fetch',
-    message: 'fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。',
+    message: 'fetch を直接呼ばないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。',
   },
   {
     name: 'XMLHttpRequest',
     message:
-      'XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。',
+      'XMLHttpRequest を直接使わないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。',
   },
 ];
 
@@ -701,20 +701,20 @@ const webFetchProperties = [
     {
       object,
       property: 'fetch',
-      message: 'fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。',
+      message: 'fetch を直接呼ばないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。',
     },
     {
       object,
       property: 'XMLHttpRequest',
       message:
-        'XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。',
+        'XMLHttpRequest を直接使わないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。',
     },
   ]),
   {
     object: 'navigator',
     property: 'sendBeacon',
     message:
-      'navigator.sendBeacon を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。',
+      'navigator.sendBeacon を直接使わないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。',
   },
 ];
 
@@ -810,7 +810,7 @@ const newApiErrorKindProperty = (kindPattern) =>
   `Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=${kindPattern}], [value.expression.value=${kindPattern}], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=${kindPattern}], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=${kindPattern}])`;
 const apiErrorFieldPattern = '/^(status|code|message|cause|fieldErrors|retryable)$/';
 const webApiErrorMessage =
-  '画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。';
+  '画面側で ApiError を手組みしないでください。@keel/ui の apiGet が返す Result と useAppMutation の結果を使い、前提条件が揃わないクエリは skipToken で無効化してください。';
 
 const webApiErrorSyntax = [
   {

@@ -273,16 +273,16 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
-      "no-restricted-globals [2] {"name":"XMLHttpRequest","message":"XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
-      "no-restricted-globals [2] {"name":"fetch","message":"fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
-      "no-restricted-imports [2] path {"name":"@keel/ui","importNames":["newNetworkError","parseApiError","parseApiResponse"],"message":"API エラーやレスポンスを画面側で組み立てず、shared/api-client.ts が返す Result を使ってください。"}",
-      "no-restricted-properties [2] {"object":"globalThis","property":"XMLHttpRequest","message":"XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
-      "no-restricted-properties [2] {"object":"globalThis","property":"fetch","message":"fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
-      "no-restricted-properties [2] {"object":"navigator","property":"sendBeacon","message":"navigator.sendBeacon を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
-      "no-restricted-properties [2] {"object":"self","property":"XMLHttpRequest","message":"XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
-      "no-restricted-properties [2] {"object":"self","property":"fetch","message":"fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
-      "no-restricted-properties [2] {"object":"window","property":"XMLHttpRequest","message":"XMLHttpRequest を直接使わず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
-      "no-restricted-properties [2] {"object":"window","property":"fetch","message":"fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
+      "no-restricted-globals [2] {"name":"XMLHttpRequest","message":"XMLHttpRequest を直接使わないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
+      "no-restricted-globals [2] {"name":"fetch","message":"fetch を直接呼ばないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
+      "no-restricted-imports [2] path {"name":"@keel/ui","importNames":["newNetworkError","parseApiError","parseApiResponse"],"message":"API エラーやレスポンスをアプリ側で組み立てず、@keel/ui の apiGet が返す Result と useAppMutation の結果を使ってください。"}",
+      "no-restricted-properties [2] {"object":"globalThis","property":"XMLHttpRequest","message":"XMLHttpRequest を直接使わないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
+      "no-restricted-properties [2] {"object":"globalThis","property":"fetch","message":"fetch を直接呼ばないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
+      "no-restricted-properties [2] {"object":"navigator","property":"sendBeacon","message":"navigator.sendBeacon を直接使わないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
+      "no-restricted-properties [2] {"object":"self","property":"XMLHttpRequest","message":"XMLHttpRequest を直接使わないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
+      "no-restricted-properties [2] {"object":"self","property":"fetch","message":"fetch を直接呼ばないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
+      "no-restricted-properties [2] {"object":"window","property":"XMLHttpRequest","message":"XMLHttpRequest を直接使わないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
+      "no-restricted-properties [2] {"object":"window","property":"fetch","message":"fetch を直接呼ばないでください。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。"}",
     ],
     "paths": [
       "packages/shared/src/x.ts",
@@ -757,8 +757,8 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
-      "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^(UnexpectedResponse|ApiError)$/], [value.expression.value=/^(UnexpectedResponse|ApiError)$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/])):has(> :matches(SpreadElement, Property[computed=false][key.name=/^(status|code|message|cause|fieldErrors|retryable)$/], Property[key.value=/^(status|code|message|cause|fieldErrors|retryable)$/]))","message":"画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
-      "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^NetworkError$/], [value.expression.value=/^NetworkError$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^NetworkError$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^NetworkError$/]))","message":"画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
+      "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^(UnexpectedResponse|ApiError)$/], [value.expression.value=/^(UnexpectedResponse|ApiError)$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/])):has(> :matches(SpreadElement, Property[computed=false][key.name=/^(status|code|message|cause|fieldErrors|retryable)$/], Property[key.value=/^(status|code|message|cause|fieldErrors|retryable)$/]))","message":"画面側で ApiError を手組みしないでください。@keel/ui の apiGet が返す Result と useAppMutation の結果を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
+      "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^NetworkError$/], [value.expression.value=/^NetworkError$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^NetworkError$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^NetworkError$/]))","message":"画面側で ApiError を手組みしないでください。@keel/ui の apiGet が返す Result と useAppMutation の結果を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
     ],
     "paths": [
       "packages/shared/src/x.ts",
