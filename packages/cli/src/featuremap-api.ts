@@ -36,8 +36,10 @@ import {
   getDirectCall,
   getMemberName,
   getObjectPropertyInitializer,
+  newTsProject,
   unwrapExpression,
 } from './featuremap-ast.ts';
+import { extractKeelRouteRecords, newMisplacedKeelRouteErrors } from './featuremap-keel-route.ts';
 
 const newExtractionError = (filePath: string, reason: string): InvalidArgumentError =>
   newInvalidArgumentError(`${filePath}: ${reason}`);
@@ -357,6 +359,7 @@ const extractRecordsFromFile = (
       .getDescendantsOfKind(SyntaxKind.CallExpression)
       .filter(isOpenApiRegistration)
       .map((call) => extractEndpointRecord(call, filePath, feature)),
+    ...extractKeelRouteRecords(sourceFile, { filePath, feature }),
   ];
 };
 
@@ -415,6 +418,25 @@ const extractApiFile = (
     ),
   );
 
+const extractMisplacedRouteErrors = (
+  sourceRoot: string,
+  scannedFiles: readonly SourceFile[],
+  cwd: string,
+): readonly Result<never, InvalidArgumentError>[] => {
+  const scannedPaths = new Set(scannedFiles.map((sourceFile) => sourceFile.getFilePath()));
+  return newTsProject()
+    .addSourceFilesAtPaths(join(sourceRoot, '**', '*.{ts,tsx,mts,cts}'))
+    .filter(
+      (sourceFile) =>
+        isSourceFile(sourceFile) &&
+        !scannedPaths.has(sourceFile.getFilePath()) &&
+        !newRelativePath(sourceRoot, sourceFile.getFilePath()).startsWith('__qa/'),
+    )
+    .flatMap((sourceFile) =>
+      newMisplacedKeelRouteErrors(sourceFile, newRelativePath(cwd, sourceFile.getFilePath())),
+    );
+};
+
 export const extractApiEndpointsWithDiagnostics = (
   project: Project,
   cwd: string,
@@ -433,6 +455,7 @@ export const extractApiEndpointsWithDiagnostics = (
   return Result.combine([
     ...featureFiles.map((sf) => extractApiFile(sf, featuresRoot, cwd)),
     ...adapterFiles.map((sf) => extractApiFile(sf, adapterRoutesRoot, cwd)),
+    ...extractMisplacedRouteErrors(join(apiRoot, 'src'), [...featureFiles, ...adapterFiles], cwd),
   ]).map((perFile) => ({
     allApis: perFile.flatMap((file) => file.allApis).toSorted(compareEndpoints),
     authMissing: perFile.flatMap((file) => file.authMissing).toSorted(compareAuthMissing),
