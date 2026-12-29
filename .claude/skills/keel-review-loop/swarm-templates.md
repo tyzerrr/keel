@@ -40,11 +40,11 @@
 - すべての gh / git の先頭に `GH_PAGER=cat PAGER=cat` を付け、git には `--no-pager` を渡す。
 
 ## 手順（1 ラウンド）
-1. `gh pr list --state open --limit 200 --json number,title,baseRefName,headRefName,headRefOid,labels,mergeable` で Open PR を取得し、対象ブランチ接頭辞が指定されていれば `headRefName` がその接頭辞で始まる PR だけを対象にスタック順（main → 最上段）の一覧を作る（対象外の Open PR の件数・番号・headRefName も控え、対象 PR が対象外 PR の上に積まれていれば停止して人間へ報告する）。
+1. `gh pr list --state open --limit 1000 --json number,title,baseRefName,headRefName,headRefOid,labels,mergeable` で Open PR を取得し、対象ブランチ接頭辞が指定されていれば `headRefName` がその接頭辞で始まる PR だけを対象にスタック順（main → 最上段）の一覧を作る（対象外の Open PR の件数・番号・headRefName も控え、対象 PR が対象外 PR の上に積まれていれば停止して人間へ報告する）。
 2. 対象の各 PR について、最新の keel-review マーカーの SHA が現在の headRefOid と一致するかを確認する。一致しない PR から `mergable` を外し、レビュー対象にする。
 3. レビュー対象の PR ごとに、swarm-templates.md §2 のプロンプトで新しいワーカー（gemini-4-neon または claude-opus-5-5）を 1 体ずつ起動する。`ラチェット運用モード:` にはこのプロンプトと同じ値を入れる。過去のワーカーのスレッドへ追加依頼して使い回さない。Worker Swarm が書き換え中の PR より下位の PR は、並列にレビューしてよい。
 4. ワーカーの返却値を集約し、risk/* が付いた PR と指摘内容を Worker Swarm オーケストレータへ渡す。ラチェット候補（各 PR の `### keel lint 追加ルール提案` の R 番号）は、自律ラチェットモードなら Worker Swarm オーケストレータへ渡し、コメント提案のみモードなら渡さずに一覧として保持する。
-5. 対象の全 PR が mergable になったら swarm-templates.md §7 の監査スクリプト（接頭辞指定時は `--head-prefix <接頭辞>` 付き、単独運用は指定なし）を実行し、終了コード 0 を確認する。コメント提案のみモードでは、ここでマージせずに停止し、PR 番号・headRefOid・各 PR の R 番号一覧を人間へ報告する。
+5. 対象の全 PR が mergable になったら（上段がレビュー・修正中でも main から連続して mergable になった先頭区間だけを段階的に監査する場合は `--through <PR番号>` を付けて）swarm-templates.md §7 の監査スクリプト（接頭辞指定時は `--head-prefix <接頭辞>` 付き、単独運用は指定なし）を実行し、終了コード 0 を確認する。`✅ マージ可` の根拠が上の修正 PR にある組や、依存追加 PR と直上の pnpm-lock.yaml 更新 PR の組など、単独で main に入れると不整合になる組（atomic merge group）の途中で `--through` を切ってはならない（組の上端まで含めるか、組の手前で止める）。コメント提案のみモードでは、ここでマージせずに停止し、PR 番号・headRefOid・各 PR の R 番号一覧を人間へ報告する。
 
 ## 停止条件
 同じ PR・同じ観点 ID の指摘が 3 ラウンド解消しない、指摘同士または設計原則と衝突する、認証・権限エラー、モデル上限のいずれかで停止し、人間へ報告する。
@@ -298,7 +298,7 @@ Step 5 で `mergable` を付けるときに投稿する。1 行目・2 行目は
 
 ## 7. 最終状態監査スクリプト
 
-対象の Open PR（単独運用では全 Open PR、`--head-prefix <接頭辞>` 指定時は `headRefName` がその接頭辞で始まる Open PR）について、ラベルが `["mergable"]` と完全一致すること、`risk/*` がないこと、`CONFLICTING` でないこと（`UNKNOWN` は短時間再取得し、それでも未確定なら不合格）、最新の keel-review コメントのマーカー SHA が現在の `headRefOid` と一致し `✅ マージ可` であること、`main` から一本線のスタックであること（対象外のスタックの上に積まれていないこと）を検証する。`--head-prefix` 指定時は、対象外の Open PR の件数・番号・`headRefName` を判定とは別に必ず表示する。read-only であり、いつ実行してもよい。
+対象の Open PR（単独運用では全 Open PR、`--head-prefix <接頭辞>` 指定時は `headRefName` がその接頭辞で始まる Open PR）について、`main` から一本線のスタックであること（対象外のスタックの上に積まれていないこと）を検査したうえで、ラベルが `["mergable"]` と完全一致すること、`risk/*` がないこと、`CONFLICTING` でないこと（`UNKNOWN` は短時間再取得し、それでも未確定なら不合格）、最新の keel-review コメントのマーカー SHA が現在の `headRefOid` と一致し `✅ マージ可` であることを検証する。`--through <PR番号>` を指定した場合は、鎖全体が一本線であることを先に検査したうえで、`main` から `#<PR番号>` までの先頭区間だけを監査対象にし、それより上段の PR は監査しない（`✅ マージ可` の根拠が上の修正 PR にある組や、依存追加 PR と直上の `pnpm-lock.yaml` 更新 PR の組など、単独で `main` に入れると不整合になる組の途中で `--through` を切ってはならない）。`--head-prefix` 指定時は、対象外の Open PR の件数・番号・`headRefName` を判定とは別に必ず表示する。read-only であり、いつ実行してもよい。
 
 §7・§8 のスクリプトは、リポジトリのルートで以下を実行して作業ツリー外へ取り出す（このファイルの 1 つ目の `python` ブロックが監査、2 つ目がマージ）。
 
@@ -314,6 +314,8 @@ EOF
 GH_PAGER=cat PAGER=cat python3 "$d/audit.py" --repo <owner>/<repo>; echo "exit=$?"
 # 複数オーケストレータ並走時（ブランチ接頭辞で絞る場合）:
 GH_PAGER=cat PAGER=cat python3 "$d/audit.py" --repo <owner>/<repo> --head-prefix <接頭辞>; echo "exit=$?"
+# 先頭区間（main から #<PR番号> まで）だけを段階的に監査する場合:
+GH_PAGER=cat PAGER=cat python3 "$d/audit.py" --repo <owner>/<repo> --through <PR番号>; echo "exit=$?"
 rm -rf "$d"
 ```
 
@@ -336,6 +338,7 @@ APPROVE_HEADING = "## keel Review — ✅ マージ可"
 MARKER_RE = re.compile(r"^<!--\s*keel-review\s+sha=(\S+?)\s*-->$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 LIST_FIELDS = "number,headRefName,baseRefName,headRefOid,labels,mergeable,isCrossRepository"
+LIST_LIMIT = 1000
 
 
 class GhError(Exception):
@@ -407,6 +410,22 @@ def parse_head_prefix(value: str) -> str:
     if any(ch.isspace() for ch in value):
         raise argparse.ArgumentTypeError("空白を含まない接頭辞を指定してください")
     return value
+
+
+def parse_positive_int(value: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise argparse.ArgumentTypeError("1 以上の整数を指定してください")
+    return int(value)
+
+
+def slice_chain_through(chain: List[Dict], through: int, trunk: str) -> Optional[List[Dict]]:
+    numbers = [pr["number"] for pr in chain]
+    if through not in numbers:
+        print("--through #{} は、{} からの鎖の中にない。".format(through, trunk))
+        return None
+    sliced = chain[: numbers.index(through) + 1]
+    print("--through #{}: 鎖 {} 件のうち、底から {} 件だけを対象にする。".format(through, len(chain), len(sliced)))
+    return sliced
 
 
 def split_by_head_prefix(prs: List[Dict], head_prefix: str) -> Tuple[List[Dict], List[Dict]]:
@@ -490,6 +509,35 @@ def settle_mergeable(repo: str, pr: Dict, retries: int, wait: float) -> str:
     return state
 
 
+def print_audit_summary(
+    failed: bool,
+    target_count: int,
+    excluded_prs: Optional[List[Dict]],
+    head_prefix: Optional[str],
+    through: Optional[int],
+    audited_count: int,
+) -> None:
+    verdict = "NG" if failed else "OK"
+    if through is None:
+        if head_prefix is None:
+            print("監査結果: {}（Open PR {} 件）".format(verdict, target_count))
+        else:
+            print(
+                "監査結果: {}（対象 Open PR {} 件 / 対象外 {} 件、--head-prefix={}）".format(
+                    verdict, target_count, len(excluded_prs or []), head_prefix
+                )
+            )
+    elif head_prefix is None:
+        print("監査結果: {}（監査対象 {} / Open PR {} 件、--through=#{}）".format(
+            verdict, audited_count, target_count, through))
+    else:
+        print(
+            "監査結果: {}（監査対象 {} / 対象 Open PR {} 件 / 対象外 {} 件、--head-prefix={}、--through=#{}）".format(
+                verdict, audited_count, target_count, len(excluded_prs or []), head_prefix, through
+            )
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", help="owner/repo（省略時はカレントディレクトリのリポジトリ）")
@@ -500,18 +548,28 @@ def main() -> int:
         metavar="PREFIX",
         help="headRefName がこの接頭辞で始まる Open PR だけを対象にする（省略時は全 Open PR）",
     )
+    parser.add_argument(
+        "--through",
+        type=parse_positive_int,
+        metavar="PR番号",
+        help="底からこの PR までだけを対象にする（省略時は鎖の全体）。この PR より上は監査しない",
+    )
     parser.add_argument("--unknown-retries", type=int, default=3)
     parser.add_argument("--unknown-wait", type=float, default=10.0)
     args = parser.parse_args()
 
     try:
         repo = args.repo or gh_json(["repo", "view", "--json", "nameWithOwner"])["nameWithOwner"]
-        prs = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", LIST_FIELDS])
-        if len(prs) >= 200:
-            print("Open PR が 200 件以上あり、一覧が切り詰められている可能性がある。", file=sys.stderr)
+        prs = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--limit", str(LIST_LIMIT), "--json", LIST_FIELDS])
+        if len(prs) >= LIST_LIMIT:
+            print("Open PR が {} 件以上あり、一覧が切り詰められている可能性がある。".format(LIST_LIMIT), file=sys.stderr)
             return 2
         if args.head_prefix is None:
             if not prs:
+                if args.through is not None:
+                    slice_chain_through([], args.through, args.trunk)
+                    print_audit_summary(True, 0, None, None, args.through, 0)
+                    return 1
                 print("{}: Open PR は 0 件。監査対象なし。".format(repo))
                 return 0
             target_prs = prs
@@ -525,7 +583,21 @@ def main() -> int:
 
         failed = False
         chain, chain_errors = build_chain(target_prs, args.trunk, excluded_prs)
-        ordered = chain + [pr for pr in target_prs if pr not in chain]
+        if args.through is not None:
+            if chain_errors:
+                print("スタック構造 [NG]")
+                for error in chain_errors:
+                    print("    - {}".format(error))
+                print_audit_summary(True, len(target_prs), excluded_prs, args.head_prefix, args.through, 0)
+                return 1
+            sliced_chain = slice_chain_through(chain, args.through, args.trunk)
+            if sliced_chain is None:
+                print_audit_summary(True, len(target_prs), excluded_prs, args.head_prefix, args.through, 0)
+                return 1
+            chain = sliced_chain
+            ordered = chain
+        else:
+            ordered = chain + [pr for pr in target_prs if pr not in chain]
         for pr in ordered:
             number = pr["number"]
             labels = sorted(label["name"] for label in pr["labels"])
@@ -558,14 +630,7 @@ def main() -> int:
         print(error, file=sys.stderr)
         return 2
 
-    if args.head_prefix is None:
-        print("監査結果: {}（Open PR {} 件）".format("NG" if failed else "OK", len(target_prs)))
-    else:
-        print(
-            "監査結果: {}（対象 Open PR {} 件 / 対象外 {} 件、--head-prefix={}）".format(
-                "NG" if failed else "OK", len(target_prs), len(excluded_prs or []), args.head_prefix
-            )
-        )
+    print_audit_summary(failed, len(target_prs), excluded_prs, args.head_prefix, args.through, len(ordered))
     return 1 if failed else 0
 
 
@@ -573,7 +638,7 @@ if __name__ == "__main__":
     sys.exit(main())
 ```
 
-終了コードは `0` = 全項目合格、`1` = 違反あり・`--head-prefix` に一致する Open PR が 0 件、`2` = `gh` の失敗または一覧の切り詰めである。
+終了コードは `0` = 全項目合格、`1` = 違反あり・`--head-prefix` に一致する Open PR が 0 件・`--through` が鎖の中にない、`2` = 引数エラー・`gh` の失敗・一覧の切り詰め（1,000 件以上）である。
 
 ## 8. ボトムアップ・スタックマージスクリプト
 
@@ -583,6 +648,7 @@ if __name__ == "__main__":
 - 各 PR の直前に、ラベルが `["mergable"]` であることと、最新の `✅ マージ可` マーカーの SHA が head と一致することを再確認する。
 - 親のマージ後、子の base が親ブランチのままなら `gh pr edit <N> --base main` で付け替え、`mergeable` が `UNKNOWN` から `MERGEABLE` になるまで待つ。
 - `--head-prefix <接頭辞>` を付けた場合は、`headRefName` がその接頭辞で始まる Open PR だけを対象にし、対象外の Open PR の件数・番号・`headRefName` を計画とは別に表示する（対象外のスタックの上に積まれている場合は停止する）。
+- `--through <PR番号>` を付けた場合は、鎖全体が一本線であることを先に検査したうえで、`main` から `#<PR番号>` までの先頭区間だけを確認・マージし、それより上段は確認もマージもしない（§7 の監査に通したのと同じ `--through <PR番号>` を使い、`✅ マージ可` の根拠が上の修正 PR にある組や、依存追加 PR と直上の `pnpm-lock.yaml` 更新 PR の組など、単独で `main` に入れると不整合になる組の途中で切らない）。
 - マージできない PR が出た時点で停止し、上位へ進まない。
 
 §7 の手順で取り出したうえで実行する。
@@ -591,7 +657,9 @@ if __name__ == "__main__":
 GH_PAGER=cat PAGER=cat python3 "$d/merge_stack.py" --repo <owner>/<repo>; echo "exit=$?"
 # 複数オーケストレータ並走時（ブランチ接頭辞で絞る場合）:
 GH_PAGER=cat PAGER=cat python3 "$d/merge_stack.py" --repo <owner>/<repo> --head-prefix <接頭辞>; echo "exit=$?"
-# ユーザーの明示的なマージ指示がある場合のみ（並走時は同様に --head-prefix <接頭辞> を付ける）:
+# 先頭区間（main から #<PR番号> まで）だけを段階的に確認する場合:
+GH_PAGER=cat PAGER=cat python3 "$d/merge_stack.py" --repo <owner>/<repo> --through <PR番号>; echo "exit=$?"
+# ユーザーの明示的なマージ指示がある場合のみ（並走時や先頭区間指定時は同じ --head-prefix / --through を付ける）:
 GH_PAGER=cat PAGER=cat python3 "$d/merge_stack.py" --repo <owner>/<repo> --execute; echo "exit=$?"
 ```
 
@@ -618,6 +686,7 @@ MARKER_RE = re.compile(r"^<!--\s*keel-review\s+sha=(\S+?)\s*-->$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 LIST_FIELDS = "number,headRefName,baseRefName,headRefOid,labels,mergeable,isCrossRepository"
 VIEW_FIELDS = "number,state,headRefName,baseRefName,headRefOid,labels,mergeable"
+LIST_LIMIT = 1000
 
 
 class GhError(Exception):
@@ -703,6 +772,22 @@ def parse_head_prefix(value: str) -> str:
     if any(ch.isspace() for ch in value):
         raise argparse.ArgumentTypeError("空白を含まない接頭辞を指定してください")
     return value
+
+
+def parse_positive_int(value: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]*", value):
+        raise argparse.ArgumentTypeError("1 以上の整数を指定してください")
+    return int(value)
+
+
+def slice_chain_through(chain: List[Dict], through: int, trunk: str) -> Optional[List[Dict]]:
+    numbers = [pr["number"] for pr in chain]
+    if through not in numbers:
+        print("--through #{} は、{} からの鎖の中にない。".format(through, trunk))
+        return None
+    sliced = chain[: numbers.index(through) + 1]
+    print("--through #{}: 鎖 {} 件のうち、底から {} 件だけを対象にする。".format(through, len(chain), len(sliced)))
+    return sliced
 
 
 def split_by_head_prefix(prs: List[Dict], head_prefix: str) -> Tuple[List[Dict], List[Dict]]:
@@ -855,6 +940,12 @@ def main() -> int:
         metavar="PREFIX",
         help="headRefName がこの接頭辞で始まる Open PR だけを対象にする（省略時は全 Open PR）",
     )
+    parser.add_argument(
+        "--through",
+        type=parse_positive_int,
+        metavar="PR番号",
+        help="底からこの PR までだけを対象にする（省略時は鎖の全体）。この PR より上は、確認もマージもしない",
+    )
     parser.add_argument("--interval", type=float, default=10.0, help="ポーリング間隔（秒）")
     parser.add_argument("--timeout", type=float, default=900.0, help="1 PR あたりの待機上限（秒）")
     parser.add_argument("--retries", type=int, default=3, help="gh pr merge の最大試行回数")
@@ -862,12 +953,15 @@ def main() -> int:
 
     try:
         repo = opts.repo or gh_json(["repo", "view", "--json", "nameWithOwner"])["nameWithOwner"]
-        prs = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--limit", "200", "--json", LIST_FIELDS])
-        if len(prs) >= 200:
-            print("Open PR が 200 件以上あり、一覧が切り詰められている可能性がある。", file=sys.stderr)
+        prs = gh_json(["pr", "list", "--repo", repo, "--state", "open", "--limit", str(LIST_LIMIT), "--json", LIST_FIELDS])
+        if len(prs) >= LIST_LIMIT:
+            print("Open PR が {} 件以上あり、一覧が切り詰められている可能性がある。".format(LIST_LIMIT), file=sys.stderr)
             return 2
         if opts.head_prefix is None:
             if not prs:
+                if opts.through is not None:
+                    slice_chain_through([], opts.through, opts.trunk)
+                    return 1
                 print("{}: Open PR は 0 件。マージ対象なし。".format(repo))
                 return 0
             target_prs = prs
@@ -884,6 +978,11 @@ def main() -> int:
             for error in errors:
                 print("    - {}".format(error))
             return 1
+        if opts.through is not None:
+            sliced_chain = slice_chain_through(chain, opts.through, opts.trunk)
+            if sliced_chain is None:
+                return 1
+            chain = sliced_chain
 
         if opts.head_prefix is None:
             print("{}マージ計画（底 -> 最上段、{} 件）".format("" if opts.execute else "[dry-run] ", len(chain)))
@@ -933,4 +1032,4 @@ if __name__ == "__main__":
     sys.exit(main())
 ```
 
-終了コードは `0` = 成功（dry-run では計画に問題なし）、`1` = 前提違反・スタック不整合・`--head-prefix` に一致する Open PR が 0 件・マージ停止、`2` = `gh` の失敗または一覧の切り詰めである。
+終了コードは `0` = 成功（dry-run では計画に問題なし）、`1` = 前提違反・スタック不整合・`--head-prefix` に一致する Open PR が 0 件・`--through` が鎖の中にない・マージ停止、`2` = 引数エラー・`gh` の失敗・一覧の切り詰め（1,000 件以上）である。

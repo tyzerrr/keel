@@ -78,7 +78,7 @@ const sharedFunctionsReportSchema = z
 const ghCallSchema = z.array(z.string());
 
 const FAKE_GH_SCRIPT = `#!/usr/bin/env node
-const { appendFileSync, readFileSync } = require('node:fs');
+const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
 
 const args = process.argv.slice(2);
 const logPath = process.env.FAKE_GH_LOG;
@@ -131,12 +131,12 @@ if (args[0] === 'pr' && args[1] === 'list') {
   const state = readFlagValue('--state');
   const limit = readFlagValue('--limit');
   const fields = readFlagValue('--json');
-  if (repo !== fixture.repo || state !== 'open' || limit !== '200' || !fields) {
+  if (repo !== fixture.repo || state !== 'open' || limit !== '1000' || !fields) {
     failUnexpected();
   }
   const keys = parseJsonFields(fields);
   const projected = fixture.prs.map((pr) => pickJsonFields(pr, keys));
-  process.stdout.write(JSON.stringify(projected) + '\\n');
+  writeFileSync(1, JSON.stringify(projected) + '\\n');
   process.exit(0);
 }
 
@@ -152,7 +152,7 @@ if (args[0] === 'pr' && args[1] === 'view') {
   if (!pr) {
     failUnexpected();
   }
-  process.stdout.write(JSON.stringify(pickJsonFields({ state: 'OPEN', ...pr }, keys)) + '\\n');
+  writeFileSync(1, JSON.stringify(pickJsonFields({ state: 'OPEN', ...pr }, keys)) + '\\n');
   process.exit(0);
 }
 
@@ -176,7 +176,7 @@ if (args[0] === 'api' && args[1] === '--paginate') {
   }
   const comments = fixture.commentsByPr[numberKey];
   const lines = comments.map((comment) => JSON.stringify(comment)).join('\\n');
-  process.stdout.write(lines.length > 0 ? lines + '\\n' : '');
+  writeFileSync(1, lines.length > 0 ? lines + '\\n' : '');
   process.exit(0);
 }
 
@@ -234,6 +234,17 @@ const newPassingPr = (params: {
   mergeable: params.mergeable ?? 'MERGEABLE',
   isCrossRepository: false,
 });
+
+const newLinearStackPrs = (count: number): readonly FakePr[] =>
+  Array.from({ length: count }, (_, index) => {
+    const number = index + 1;
+    return newPassingPr({
+      number,
+      headRefName: `improve/p-${String(number)}`,
+      baseRefName: index === 0 ? 'main' : `improve/p-${String(index)}`,
+      headRefOid: String(number).padStart(40, '0'),
+    });
+  });
 
 const runPython = (
   args: readonly string[],
@@ -806,6 +817,401 @@ describe('keel-review-loop embedded python scripts', () => {
           });
           expect(result.status).toBe(2);
           expect(result.stderr).toContain(testCase.expectedMessage);
+          expect(result.ghCalls).toEqual([]);
+        }
+      }
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
+  it(
+    'fails closed with exit code 2 when gh pr list returns 1000 open PRs',
+    () => {
+      const harness = newScriptHarness(pythonBlocks);
+      const fixture: FakeGhFixture = {
+        repo: TEST_REPO,
+        prs: newLinearStackPrs(1000),
+        commentsByPr: {},
+      };
+
+      for (const script of ['audit', 'merge'] as const) {
+        const result = runEmbeddedScript({
+          harness,
+          script,
+          cliArgs: ['--repo', TEST_REPO],
+          fixture,
+        });
+        expect(result.status).toBe(2);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toContain(
+          'Open PR が 1000 件以上あり、一覧が切り詰められている可能性がある。',
+        );
+        expect(result.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual(['pr list']);
+      }
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
+  it(
+    'accepts 999 open PRs without truncation failure when narrowed with --through 1',
+    () => {
+      const harness = newScriptHarness(pythonBlocks);
+      const firstSha = '1'.padStart(40, '0');
+      const fixture: FakeGhFixture = {
+        repo: TEST_REPO,
+        prs: newLinearStackPrs(999),
+        commentsByPr: {
+          '1': [newApprovedComment(firstSha)],
+        },
+      };
+
+      const auditResult = runEmbeddedScript({
+        harness,
+        script: 'audit',
+        cliArgs: ['--repo', TEST_REPO, '--through', '1'],
+        fixture,
+      });
+      expect(auditResult.status).toBe(0);
+      expect(auditResult.stderr).toBe('');
+      expect(auditResult.stdout).toContain(
+        '--through #1: 鎖 999 件のうち、底から 1 件だけを対象にする。',
+      );
+      expect(auditResult.stdout).toContain(
+        '監査結果: OK（監査対象 1 / Open PR 999 件、--through=#1）',
+      );
+      expect(auditResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual([
+        'pr list',
+        'api --paginate',
+      ]);
+
+      const mergeResult = runEmbeddedScript({
+        harness,
+        script: 'merge',
+        cliArgs: ['--repo', TEST_REPO, '--through', '1'],
+        fixture,
+      });
+      expect(mergeResult.status).toBe(0);
+      expect(mergeResult.stderr).toBe('');
+      expect(mergeResult.stdout).toContain(
+        '--through #1: 鎖 999 件のうち、底から 1 件だけを対象にする。',
+      );
+      expect(mergeResult.stdout).toContain('[dry-run] マージ計画（底 -> 最上段、1 件）');
+      expect(mergeResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual([
+        'pr list',
+        'pr view',
+        'api --paginate',
+      ]);
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
+  it(
+    'audits and plans only the prefix up to --through without inspecting unready upper PRs',
+    () => {
+      const harness = newScriptHarness(pythonBlocks);
+      const fixture: FakeGhFixture = {
+        repo: TEST_REPO,
+        prs: [
+          newPassingPr({
+            number: 102,
+            headRefName: 'improve/b',
+            baseRefName: 'improve/a',
+            headRefOid: SHA_B,
+            labels: [{ name: 'risk/mid' }],
+            mergeable: 'CONFLICTING',
+          }),
+          newPassingPr({
+            number: 101,
+            headRefName: 'improve/a',
+            baseRefName: 'main',
+            headRefOid: SHA_A,
+          }),
+        ],
+        commentsByPr: {
+          '101': [newApprovedComment(SHA_A)],
+        },
+      };
+      const cliArgs = ['--repo', TEST_REPO, '--head-prefix', 'improve/', '--through', '101'];
+
+      const auditResult = runEmbeddedScript({
+        harness,
+        script: 'audit',
+        cliArgs,
+        fixture,
+      });
+      expect(auditResult.status).toBe(0);
+      expect(auditResult.stderr).toBe('');
+      expect(auditResult.stdout).toContain(
+        '--through #101: 鎖 2 件のうち、底から 1 件だけを対象にする。',
+      );
+      expect(auditResult.stdout).toContain(`#101 [OK] improve/a <- main head=${SHA_A}`);
+      expect(auditResult.stdout).not.toContain('#102');
+      expect(auditResult.stdout).toContain('スタック構造 [OK] main -> #101');
+      expect(auditResult.stdout).toContain(
+        '監査結果: OK（監査対象 1 / 対象 Open PR 2 件 / 対象外 0 件、--head-prefix=improve/、--through=#101）',
+      );
+      expect(auditResult.ghCalls).toHaveLength(2);
+      expect(auditResult.ghCalls[0]?.slice(0, 2)).toEqual(['pr', 'list']);
+      expect(auditResult.ghCalls[1]?.slice(0, 3)).toEqual([
+        'api',
+        '--paginate',
+        `repos/${TEST_REPO}/issues/101/comments`,
+      ]);
+
+      const mergeResult = runEmbeddedScript({
+        harness,
+        script: 'merge',
+        cliArgs,
+        fixture,
+      });
+      expect(mergeResult.status).toBe(0);
+      expect(mergeResult.stderr).toBe('');
+      expect(mergeResult.stdout).toContain(
+        '--through #101: 鎖 2 件のうち、底から 1 件だけを対象にする。',
+      );
+      expect(mergeResult.stdout).toContain(
+        '[dry-run] マージ計画（底 -> 最上段、1 件、--head-prefix=improve/）',
+      );
+      expect(mergeResult.stdout).toContain(
+        `  1. #101 improve/a <- main head=${SHA_A} mergeable=MERGEABLE [OK]`,
+      );
+      expect(mergeResult.stdout).not.toContain('#102');
+      expect(mergeResult.ghCalls).toHaveLength(3);
+      expect(mergeResult.ghCalls[0]?.slice(0, 2)).toEqual(['pr', 'list']);
+      expect(mergeResult.ghCalls[1]?.slice(0, 3)).toEqual(['pr', 'view', '101']);
+      expect(mergeResult.ghCalls[2]?.slice(0, 3)).toEqual([
+        'api',
+        '--paginate',
+        `repos/${TEST_REPO}/issues/101/comments`,
+      ]);
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
+  it(
+    'still rejects when an unready PR lies inside the --through prefix',
+    () => {
+      const harness = newScriptHarness(pythonBlocks);
+      const fixture: FakeGhFixture = {
+        repo: TEST_REPO,
+        prs: [
+          newPassingPr({
+            number: 101,
+            headRefName: 'improve/a',
+            baseRefName: 'main',
+            headRefOid: SHA_A,
+          }),
+          newPassingPr({
+            number: 102,
+            headRefName: 'improve/b',
+            baseRefName: 'improve/a',
+            headRefOid: SHA_B,
+            labels: [{ name: 'risk/mid' }],
+          }),
+          newPassingPr({
+            number: 103,
+            headRefName: 'improve/c',
+            baseRefName: 'improve/b',
+            headRefOid: SHA_OTHER,
+          }),
+        ],
+        commentsByPr: {
+          '101': [newApprovedComment(SHA_A)],
+          '102': [],
+        },
+      };
+      const cliArgs = ['--repo', TEST_REPO, '--head-prefix', 'improve/', '--through', '102'];
+
+      const auditResult = runEmbeddedScript({
+        harness,
+        script: 'audit',
+        cliArgs,
+        fixture,
+      });
+      expect(auditResult.status).toBe(1);
+      expect(auditResult.stdout).toContain('#101 [OK]');
+      expect(auditResult.stdout).toContain('#102 [NG]');
+      expect(auditResult.stdout).not.toContain('#103');
+      expect(auditResult.stdout).toContain('監査結果: NG');
+
+      const mergeResult = runEmbeddedScript({
+        harness,
+        script: 'merge',
+        cliArgs,
+        fixture,
+      });
+      expect(mergeResult.status).toBe(1);
+      expect(mergeResult.stdout).toContain('#102 improve/b <- improve/a');
+      expect(mergeResult.stdout).not.toContain('#103');
+      expect(mergeResult.stdout).toContain('前提を満たさない PR があるため、マージを開始しない。');
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
+  it(
+    'returns exit code 1 when --through specifies a PR number outside the target chain',
+    () => {
+      const harness = newScriptHarness(pythonBlocks);
+      const populatedFixture: FakeGhFixture = {
+        repo: TEST_REPO,
+        prs: [
+          newPassingPr({
+            number: 101,
+            headRefName: 'improve/a',
+            baseRefName: 'main',
+            headRefOid: SHA_A,
+          }),
+          newPassingPr({
+            number: 201,
+            headRefName: 'qa/x',
+            baseRefName: 'main',
+            headRefOid: SHA_EXCLUDED,
+          }),
+        ],
+        commentsByPr: {},
+      };
+      const emptyFixture: FakeGhFixture = {
+        repo: TEST_REPO,
+        prs: [],
+        commentsByPr: {},
+      };
+
+      const cases: readonly {
+        readonly cliArgs: readonly string[];
+        readonly fixture: FakeGhFixture;
+        readonly expectedNumber: number;
+      }[] = [
+        {
+          cliArgs: ['--repo', TEST_REPO, '--head-prefix', 'improve/', '--through', '999'],
+          fixture: populatedFixture,
+          expectedNumber: 999,
+        },
+        {
+          cliArgs: ['--repo', TEST_REPO, '--head-prefix', 'improve/', '--through', '201'],
+          fixture: populatedFixture,
+          expectedNumber: 201,
+        },
+        {
+          cliArgs: ['--repo', TEST_REPO, '--through', '101'],
+          fixture: emptyFixture,
+          expectedNumber: 101,
+        },
+      ];
+
+      for (const testCase of cases) {
+        const auditResult = runEmbeddedScript({
+          harness,
+          script: 'audit',
+          cliArgs: testCase.cliArgs,
+          fixture: testCase.fixture,
+        });
+        expect(auditResult.status).toBe(1);
+        expect(auditResult.stderr).toBe('');
+        expect(auditResult.stdout).toContain(
+          `--through #${String(testCase.expectedNumber)} は、main からの鎖の中にない。`,
+        );
+        expect(auditResult.stdout).toContain('監査結果: NG');
+        expect(auditResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual(['pr list']);
+
+        const mergeResult = runEmbeddedScript({
+          harness,
+          script: 'merge',
+          cliArgs: testCase.cliArgs,
+          fixture: testCase.fixture,
+        });
+        expect(mergeResult.status).toBe(1);
+        expect(mergeResult.stderr).toBe('');
+        expect(mergeResult.stdout).toContain(
+          `--through #${String(testCase.expectedNumber)} は、main からの鎖の中にない。`,
+        );
+        expect(mergeResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual(['pr list']);
+      }
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
+  it(
+    'returns exit code 1 when the full chain has a branch even if --through stops before the fork',
+    () => {
+      const harness = newScriptHarness(pythonBlocks);
+      const fixture: FakeGhFixture = {
+        repo: TEST_REPO,
+        prs: [
+          newPassingPr({
+            number: 101,
+            headRefName: 'improve/a',
+            baseRefName: 'main',
+            headRefOid: SHA_A,
+          }),
+          newPassingPr({
+            number: 102,
+            headRefName: 'improve/b1',
+            baseRefName: 'improve/a',
+            headRefOid: SHA_B,
+          }),
+          newPassingPr({
+            number: 103,
+            headRefName: 'improve/b2',
+            baseRefName: 'improve/a',
+            headRefOid: SHA_OTHER,
+          }),
+        ],
+        commentsByPr: {},
+      };
+      const cliArgs = ['--repo', TEST_REPO, '--head-prefix', 'improve/', '--through', '101'];
+
+      const auditResult = runEmbeddedScript({
+        harness,
+        script: 'audit',
+        cliArgs,
+        fixture,
+      });
+      expect(auditResult.status).toBe(1);
+      expect(auditResult.stderr).toBe('');
+      expect(auditResult.stdout).toContain('スタック構造 [NG]');
+      expect(auditResult.stdout).toContain('分岐: base improve/a を持つ PR が複数ある: [102, 103]');
+      expect(auditResult.stdout).toContain('監査結果: NG');
+      expect(auditResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual(['pr list']);
+
+      const mergeResult = runEmbeddedScript({
+        harness,
+        script: 'merge',
+        cliArgs,
+        fixture,
+      });
+      expect(mergeResult.status).toBe(1);
+      expect(mergeResult.stderr).toBe('');
+      expect(mergeResult.stdout).toContain(
+        'スタックが main からの一本線ではないため計画を作れない:',
+      );
+      expect(mergeResult.stdout).toContain('分岐: base improve/a を持つ PR が複数ある: [102, 103]');
+      expect(mergeResult.ghCalls.map((call) => `${call[0]} ${call[1]}`)).toEqual(['pr list']);
+    },
+    SUBPROCESS_TIMEOUT_MS,
+  );
+
+  it(
+    'returns exit code 2 for invalid --through arguments without calling gh',
+    () => {
+      const harness = newScriptHarness(pythonBlocks);
+      const emptyFixture: FakeGhFixture = {
+        repo: TEST_REPO,
+        prs: [],
+        commentsByPr: {},
+      };
+
+      const invalidValues: readonly string[] = ['0', '-1', 'abc', '', '01', '1.5'];
+
+      for (const script of ['audit', 'merge'] as const) {
+        for (const invalidValue of invalidValues) {
+          const result = runEmbeddedScript({
+            harness,
+            script,
+            cliArgs: ['--repo', TEST_REPO, '--through', invalidValue],
+            fixture: emptyFixture,
+          });
+          expect(result.status).toBe(2);
+          expect(result.stderr).toContain('1 以上の整数を指定してください');
           expect(result.ghCalls).toEqual([]);
         }
       }
