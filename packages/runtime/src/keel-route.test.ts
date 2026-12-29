@@ -321,27 +321,31 @@ describe('keelRoute', () => {
 
   it('入力のスキーマの transform が例外を投げたら、handler を呼ばずに 500 にして原因を報告する', async () => {
     const calls: string[] = [];
-    const { app, reports } = newApp(
-      [
-        keelRoute({
-          method: 'get',
-          path: '/api/pages',
-          access: ['admin'],
-          request: {
-            query: z.object({ url: z.string().transform((value) => new URL(value).href) }).strict(),
-          },
-          response: okResponse,
-          handler: () => {
-            calls.push('handler');
-            return okAsync({ ok: true });
-          },
-        }),
-      ],
-      { authMiddleware: newAuthMiddleware(newAuth('admin')) },
-    );
+    const route = keelRoute({
+      method: 'get',
+      path: '/api/pages',
+      access: ['admin'],
+      request: {
+        query: z.object({ url: z.string().transform((value) => new URL(value).href) }).strict(),
+      },
+      response: okResponse,
+      handler: () => {
+        calls.push('handler');
+        return okAsync({ ok: true });
+      },
+    });
+    const { app, reports } = newApp([route], {
+      authMiddleware: newAuthMiddleware(newAuth('admin')),
+    });
 
+    const result = await route[KEEL_ROUTE].run({
+      auth: newAuth('admin'),
+      params: {},
+      queries: { url: ['keel'] },
+    });
     const response = await app.request('/api/pages?url=keel');
 
+    expect(result).toEqual(err({ kind: 'Internal', cause: expect.any(TypeError) }));
     expect(response.status).toBe(500);
     expect((await readError(response)).code).toBe('INTERNAL');
     expect(calls).toEqual([]);
@@ -351,28 +355,30 @@ describe('keelRoute', () => {
   });
 
   it('応答のスキーマの transform が例外を投げたら 500 にして原因を報告する', async () => {
-    const { app, reports } = newApp(
-      [
-        keelRoute({
-          method: 'get',
-          path: '/api/logo',
-          access: ['admin'],
-          request: {},
-          response: {
-            status: 200,
-            description: 'logo',
-            schema: z
-              .object({ url: z.string().transform((value) => new URL(value).href) })
-              .strict(),
-          },
-          handler: () => okAsync({ url: '/logo.png' }),
-        }),
-      ],
-      { authMiddleware: newAuthMiddleware(newAuth('admin')) },
-    );
+    const route = keelRoute({
+      method: 'get',
+      path: '/api/logo',
+      access: ['admin'],
+      request: {},
+      response: {
+        status: 200,
+        description: 'logo',
+        schema: z.object({ url: z.string().transform((value) => new URL(value).href) }).strict(),
+      },
+      handler: () => okAsync({ url: '/logo.png' }),
+    });
+    const { app, reports } = newApp([route], {
+      authMiddleware: newAuthMiddleware(newAuth('admin')),
+    });
 
+    const result = await route[KEEL_ROUTE].run({
+      auth: newAuth('admin'),
+      params: {},
+      queries: {},
+    });
     const response = await app.request('/api/logo');
 
+    expect(result).toEqual(err({ kind: 'Internal', cause: expect.any(TypeError) }));
     expect(response.status).toBe(500);
     expect((await readError(response)).code).toBe('INTERNAL');
     expect(reports).toEqual([
