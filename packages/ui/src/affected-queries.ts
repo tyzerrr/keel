@@ -28,6 +28,44 @@ const removeOnceUnobserved = (queryClient: QueryClient, query: Query): void => {
   });
 };
 
+const reinvalidateOnceSettled = (queryClient: QueryClient, query: Query): void => {
+  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    if (event.query !== query) {
+      return;
+    }
+    if (event.type === 'removed') {
+      unsubscribe();
+      return;
+    }
+    if (event.type !== 'updated' || event.action.type === 'invalidate') {
+      return;
+    }
+    const isIdle = query.state.fetchStatus === 'idle';
+    const isSettled =
+      event.action.type === 'error' || (event.action.type === 'success' && !event.action.manual);
+    if (isIdle || isSettled) {
+      unsubscribe();
+    }
+    if (isIdle) {
+      void queryClient.invalidateQueries({ predicate: (candidate) => candidate === query });
+    }
+  });
+};
+
+const invalidateMatchedQueries = (queryClient: QueryClient, targets: ReadonlySet<Query>): void => {
+  for (const query of targets) {
+    const isFetching = query.state.fetchStatus !== 'idle';
+    const isRefetched = query.isActive() && !query.isStatic();
+    if (isFetching && !isRefetched) {
+      reinvalidateOnceSettled(queryClient, query);
+    }
+    if (isFetching && isRefetched && query.state.data === undefined) {
+      void query.cancel({ silent: true });
+    }
+  }
+  void queryClient.invalidateQueries({ predicate: (query) => targets.has(query) });
+};
+
 export const settleAffectedQueries = (
   queryClient: QueryClient,
   { invalidate, remove = [] }: AffectedQueries,
@@ -37,9 +75,10 @@ export const settleAffectedQueries = (
   for (const query of removed) {
     removeOnceUnobserved(queryClient, query);
   }
-  void queryClient.invalidateQueries({
-    predicate: (query) => invalidated.has(query) && !removed.has(query),
-  });
+  invalidateMatchedQueries(
+    queryClient,
+    new Set([...invalidated].filter((query) => !removed.has(query))),
+  );
 };
 
 export const isConflictError = (error: ApiError): boolean =>
@@ -49,6 +88,5 @@ export const refreshAffectedQueries = (
   queryClient: QueryClient,
   { invalidate, remove = [] }: AffectedQueries,
 ): void => {
-  const affected = findQueries(queryClient, [...invalidate, ...remove]);
-  void queryClient.invalidateQueries({ predicate: (query) => affected.has(query) });
+  invalidateMatchedQueries(queryClient, findQueries(queryClient, [...invalidate, ...remove]));
 };

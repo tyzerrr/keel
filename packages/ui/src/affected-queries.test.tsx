@@ -212,6 +212,238 @@ describe('refreshAffectedQueries', () => {
   });
 });
 
+const newPendingCache = () => {
+  const cache = newCache();
+  const responses: ((data: string) => void)[] = [];
+  const queryFn = () =>
+    new Promise<string>((resolve) => {
+      responses.push(resolve);
+    });
+  return {
+    ...cache,
+    responses,
+    observe: (options: { readonly enabled?: boolean; readonly staleTime?: 'static' } = {}) => {
+      const observer = new QueryObserver(cache.queryClient, {
+        queryKey: LIST,
+        queryFn,
+        ...options,
+      });
+      return { observer, unobserve: observer.subscribe(() => undefined) };
+    },
+    waitForListenersGone: async () => {
+      await vi.waitFor(() => {
+        expect(cache.queryClient.getQueryCache().hasListeners()).toBe(false);
+      });
+    },
+    readList: () => cache.queryClient.getQueryData(LIST),
+  };
+};
+
+const LIST_AFFECTED = { invalidate: [{ queryKey: clientQueryKeys.list.all }] };
+
+describe.each([
+  ['settleAffectedQueries', settleAffectedQueries],
+  ['refreshAffectedQueries', refreshAffectedQueries],
+] as const)('%s を取得中に呼んだとき', (_name, applyAffectedQueries) => {
+  it('監視中のクエリの初回取得をやり直し、更新前の応答を捨てる', async () => {
+    const cache = newPendingCache();
+    cache.observe();
+
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    expect(cache.responses).toHaveLength(2);
+
+    cache.responses[1]?.('new');
+    cache.responses[0]?.('old');
+    await cache.waitForIdle();
+
+    expect(cache.readList()).toBe('new');
+    expect(cache.isInvalidated(LIST)).toBe(false);
+    expect(cache.responses).toHaveLength(2);
+  });
+
+  it('更新前の応答が先に届いても表示せず、やり直した取得を待つ', async () => {
+    const cache = newPendingCache();
+    const { observer } = cache.observe();
+    const shown = new Set<unknown>();
+    observer.subscribe(({ data }) => shown.add(data));
+
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    cache.responses[0]?.('old');
+    cache.responses[1]?.('new');
+    await cache.waitForIdle();
+    await vi.waitFor(() => {
+      expect(shown).toContain('new');
+    });
+
+    expect(shown).not.toContain('old');
+  });
+
+  it('監視中のクエリがデータを持つ場合も、再取得をやり直す', async () => {
+    const cache = newPendingCache();
+    cache.seed(LIST);
+    const { observer } = cache.observe();
+    void observer.refetch();
+    expect(cache.responses).toHaveLength(1);
+
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    cache.responses[0]?.('old');
+    cache.responses[1]?.('new');
+    await cache.waitForIdle();
+
+    expect(cache.readList()).toBe('new');
+    expect(cache.responses).toHaveLength(2);
+  });
+
+  it.each([
+    ['初回取得中', false],
+    ['データを持つ再取得中', true],
+  ])(
+    '%sに監視が外れたクエリは、更新前の応答が届いた後も無効のままにし、購読を残さない',
+    async (_label, isSeeded) => {
+      const cache = newPendingCache();
+      if (isSeeded) {
+        cache.seed(LIST);
+      }
+      const { observer, unobserve } = cache.observe();
+      if (isSeeded) {
+        void observer.refetch();
+      }
+      unobserve();
+
+      applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+      cache.responses[0]?.('old');
+      await cache.waitForListenersGone();
+
+      expect(cache.readList()).toBe('old');
+      expect(cache.isInvalidated(LIST)).toBe(true);
+      expect(cache.responses).toHaveLength(1);
+
+      cache.observe();
+      expect(cache.responses).toHaveLength(2);
+    },
+  );
+
+  it('監視が外れたクエリを取得の完了前に開き直すと、完了した後に取り直す', async () => {
+    const cache = newPendingCache();
+    cache.observe().unobserve();
+
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    cache.observe();
+    expect(cache.responses).toHaveLength(1);
+    cache.responses[0]?.('old');
+    await vi.waitFor(() => {
+      expect(cache.responses).toHaveLength(2);
+    });
+    cache.responses[1]?.('new');
+    await cache.waitForIdle();
+
+    expect(cache.readList()).toBe('new');
+  });
+
+  it('手動で取得する（enabled: false）クエリは、更新前の応答が届いた後も無効のままにする', async () => {
+    const cache = newPendingCache();
+    const { observer } = cache.observe({ enabled: false });
+    void observer.refetch();
+
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    cache.responses[0]?.('old');
+    await cache.waitForListenersGone();
+
+    expect(cache.isInvalidated(LIST)).toBe(true);
+    expect(cache.responses).toHaveLength(1);
+  });
+
+  it("取り直さない（staleTime: 'static'）クエリは、進行中の取得を中断せず、完了した後に無効にする", async () => {
+    const cache = newPendingCache();
+    cache.seed(LIST);
+    const { observer } = cache.observe({ staleTime: 'static' });
+    void observer.refetch();
+
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    cache.responses[0]?.('old');
+    await cache.waitForListenersGone();
+
+    expect(cache.readList()).toBe('old');
+    expect(cache.isInvalidated(LIST)).toBe(true);
+    expect(cache.responses).toHaveLength(1);
+  });
+
+  it('監視が外れた取得中に更新が 2 回終わっても、開き直した後の取り直しは 1 回だけにする', async () => {
+    const cache = newPendingCache();
+    cache.observe().unobserve();
+
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    cache.observe();
+    cache.responses[0]?.('old');
+    await cache.waitForListenersGone();
+    expect(cache.responses).toHaveLength(2);
+    cache.responses[1]?.('new');
+    await cache.waitForIdle();
+
+    expect(cache.readList()).toBe('new');
+    expect(cache.isInvalidated(LIST)).toBe(false);
+    expect(cache.responses).toHaveLength(2);
+  });
+
+  it('取得の途中でキャッシュを書き換えても、更新前の応答を有効なデータとして残さない', async () => {
+    const cache = newPendingCache();
+    cache.observe().unobserve();
+
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    const updated = vi.fn<() => void>();
+    const unsubscribe = cache.queryClient.getQueryCache().subscribe(updated);
+    cache.seed(LIST);
+    await vi.waitFor(() => {
+      expect(updated).toHaveBeenCalled();
+    });
+    unsubscribe();
+    cache.responses[0]?.('old');
+    await cache.waitForListenersGone();
+
+    expect(cache.readList()).toBe('old');
+    expect(cache.isInvalidated(LIST)).toBe(true);
+  });
+
+  it('取得が中断されて元のデータに戻ったクエリも、無効にする', async () => {
+    const cache = newPendingCache();
+    cache.seed(LIST);
+    const { observer, unobserve } = cache.observe();
+    void observer.refetch();
+    unobserve();
+
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    await cache.queryClient.cancelQueries({ queryKey: LIST });
+    await cache.waitForListenersGone();
+
+    expect(cache.readList()).toBe('seeded');
+    expect(cache.isInvalidated(LIST)).toBe(true);
+  });
+
+  it('取得中のクエリがキャッシュから消えたら、購読を残さない', () => {
+    const cache = newPendingCache();
+    cache.observe().unobserve();
+    applyAffectedQueries(cache.queryClient, LIST_AFFECTED);
+    expect(cache.queryClient.getQueryCache().hasListeners()).toBe(true);
+
+    cache.queryClient.removeQueries({ queryKey: LIST });
+
+    expect(cache.queryClient.getQueryCache().hasListeners()).toBe(false);
+  });
+
+  it('影響しないクエリの取得には触れない', async () => {
+    const cache = newPendingCache();
+    cache.observe();
+
+    applyAffectedQueries(cache.queryClient, { invalidate: [{ queryKey: DETAIL }] });
+    cache.responses[0]?.('current');
+    await cache.waitForIdle();
+
+    expect(cache.readList()).toBe('current');
+    expect(cache.responses).toHaveLength(1);
+  });
+});
+
 describe('isConflictError', () => {
   it('ApiError のうち ABORTED だけを競合とみなす', () => {
     const conflicts = ErrorCodeSchema.options.filter((code) =>
