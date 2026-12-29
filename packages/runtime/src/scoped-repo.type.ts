@@ -100,10 +100,10 @@ export type ScopedRepoOptions = {
   readonly now?: () => Date;
 };
 
-export type FindManyOptions = {
+export type FindPageOptions = {
   readonly where?: SQL;
   readonly orderBy?: readonly (PgColumn | SQL | SQL.Aliased)[];
-  readonly pagination?: PaginationQuery;
+  readonly pagination: PaginationQuery;
 };
 
 export type FindAllBoundedOptions = {
@@ -155,8 +155,8 @@ export type ScopedRepo<TReadRow, TInsertValues, TInsertRow = TReadRow, TUpdateRo
   readonly findById: (
     id: RecordId,
   ) => ResultAsync<TReadRow, NotFoundError | UnavailableError | InternalError>;
-  readonly findMany: (
-    options?: FindManyOptions,
+  readonly findPage: (
+    options: FindPageOptions,
   ) => ResultAsync<readonly TReadRow[], UnavailableError | InternalError>;
   readonly findAllBounded: (
     options: FindAllBoundedOptions,

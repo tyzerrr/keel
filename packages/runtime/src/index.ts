@@ -173,7 +173,7 @@ export {
 export {
   MaxRowsSchema,
   type FindAllBoundedOptions,
-  type FindManyOptions,
+  type FindPageOptions,
   type KeelDatabase,
   type KeelDatabaseClient,
   type KeelDatabaseResolver,
