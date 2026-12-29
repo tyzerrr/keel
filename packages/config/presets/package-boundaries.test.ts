@@ -17,11 +17,13 @@ const BUILTIN_MODULES: ReadonlySet<string> = new Set(builtinModules);
 
 const ExportEntrySchema = z.union([
   z.string(),
-  z.object({
-    types: z.string().optional(),
-    import: z.string().optional(),
-    default: z.string().optional(),
-  }),
+  z
+    .object({
+      types: z.string().optional(),
+      import: z.string().optional(),
+      default: z.string().optional(),
+    })
+    .strict(),
 ]);
 
 const PackageManifestSchema = z.object({
@@ -854,5 +856,110 @@ describe('検証スクリプト実体テスト (R3)', () => {
       checkPackageVerificationScripts(`packages/${pkg.dirName}/package.json`, pkg.manifest),
     );
     expect(packageViolations).toEqual([]);
+  });
+});
+
+const FORBIDDEN_CONFIG_EXPORT_PATTERNS: readonly RegExp[] = [/(?:^|\/)eslint-base(?:\.|$)/, /\*/];
+
+const checkForbiddenConfigExports = (exportsMap: PackageManifest['exports']): readonly string[] => {
+  if (exportsMap === undefined) {
+    return [];
+  }
+  return Object.entries(exportsMap)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([subpath, entry]) => {
+      const keyForbidden = FORBIDDEN_CONFIG_EXPORT_PATTERNS.some((pattern) =>
+        pattern.test(subpath),
+      );
+      const forbiddenTargets = extractExportTargets(entry).filter((target) =>
+        FORBIDDEN_CONFIG_EXPORT_PATTERNS.some((pattern) => pattern.test(target)),
+      );
+      return [
+        ...(keyForbidden
+          ? [
+              `@keel/config: exports["${subpath}"] は内部モジュール eslint-base やワイルドカードを公開するため禁止です`,
+            ]
+          : []),
+        ...forbiddenTargets.map(
+          (target) =>
+            `@keel/config: exports["${subpath}"] の参照先 "${target}" は内部モジュール eslint-base やワイルドカードを公開するため禁止です`,
+        ),
+      ];
+    });
+};
+
+describe('@keel/config の内部モジュール非公開境界 (#212 R2)', () => {
+  it.each([
+    [
+      'サブパス ./eslint-base を直接公開している',
+      { './eslint-base': './presets/eslint-base.mjs' },
+      './eslint-base',
+    ],
+    [
+      'オブジェクト形式で types / import に eslint-base を公開している',
+      {
+        './eslint-base': {
+          types: './presets/eslint-base.d.mts',
+          import: './presets/eslint-base.mjs',
+        },
+      },
+      './presets/eslint-base.mjs',
+    ],
+    [
+      '別名サブパス経由で ./presets/eslint-base.mjs を公開している',
+      { './internal': './presets/eslint-base.mjs' },
+      './presets/eslint-base.mjs',
+    ],
+    [
+      'default 経由で ./presets/eslint-base.d.mts を公開している',
+      { './internal': { default: './presets/eslint-base.d.mts' } },
+      './presets/eslint-base.d.mts',
+    ],
+    [
+      'ワイルドカード ./presets/* で内部モジュールを公開している',
+      { './presets/*': './presets/*' },
+      './presets/*',
+    ],
+    [
+      'ワイルドカード ./* で内部モジュールを公開している',
+      { './*': './presets/*.mjs' },
+      './*',
+    ],
+  ])('禁止される exports を検出する: %s', (_label, exportsMap, expectedFragment) => {
+    const violations = checkForbiddenConfigExports(exportsMap);
+    expect(violations.length).toBeGreaterThan(0);
+    expect(violations.join('\n')).toContain(expectedFragment);
+  });
+
+  it('通常の公開プリセットのみの exports は違反 0 件で通る', () => {
+    expect(
+      checkForbiddenConfigExports({
+        './eslint': {
+          types: './presets/eslint.config.d.mts',
+          import: './presets/eslint.config.mjs',
+        },
+        './eslint-arch': {
+          types: './presets/architecture-eslint.d.mts',
+          import: './presets/architecture-eslint.mjs',
+        },
+        './oxlint.json': './presets/oxlint.json',
+      }),
+    ).toEqual([]);
+  });
+
+  it.each(['node', 'require', 'module-sync'])(
+    '検査対象外の条件キー %s を含む exports はマニフェストとして受け付けない',
+    (condition) => {
+      const parsed = PackageManifestSchema.safeParse({
+        name: '@keel/config',
+        exports: { './internal': { [condition]: './presets/eslint-base.mjs' } },
+      });
+      expect(parsed.success).toBe(false);
+    },
+  );
+
+  it('実際の @keel/config の package.json が eslint-base を公開していない', () => {
+    const configManifest = readManifest(join(configPackageDir, 'package.json'));
+    expect(checkForbiddenConfigExports(configManifest.exports)).toEqual([]);
   });
 });
