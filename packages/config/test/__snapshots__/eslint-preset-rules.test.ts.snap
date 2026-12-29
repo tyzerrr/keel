@@ -285,6 +285,9 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-properties [2] {"object":"window","property":"fetch","message":"fetch を直接呼ばず、shared/api-client.ts と features/*/api.ts を経由してください。"}",
     ],
     "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
       "apps/web/x.ts",
       "apps/web/x.type.ts",
       "apps/web/src/x.tsx",
@@ -340,9 +343,6 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   {
     "entries": [
       "no-restricted-imports [2] path {"name":"@hono/zod-openapi","importNames":["default"],"message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
-      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=0]","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
-      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=1] > BlockStatement.body > ReturnStatement:matches([argument=null], [argument.type='Identifier'][argument.name='undefined'], [argument.type='UnaryExpression'][argument.operator='void'][argument.argument.type=/^(Literal|Identifier)$/])","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
-      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > ArrowFunctionExpression:matches([body.type='Identifier'][body.name='undefined'], [body.type='UnaryExpression'][body.operator='void'][body.argument.type=/^(Literal|Identifier)$/])","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
     ],
     "paths": [
       "apps/api/src/x.ts",
@@ -370,6 +370,11 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-imports [2] pattern {"regex":"^(drizzle-orm|pg|hono)(/|$)|^@hono/","message":"web からサーバー専用パッケージ (drizzle-orm / pg / hono) を import できません。API は features/*/api.ts 経由で呼んでください。"}",
     ],
     "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
+      "packages/shared/src/x.test.ts",
+      "packages/shared/src/x.type.test.ts",
       "apps/web/x.ts",
       "apps/web/x.type.ts",
       "apps/web/x.test.ts",
@@ -425,6 +430,11 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-syntax [2] {"selector":"VariableDeclarator[init.name=/^(app|api|router)$/] > ObjectPattern > Property:matches([key.name=/^(get|post|put|patch|delete|all|on|options|head)$/], [key.value=/^(get|post|put|patch|delete|all|on|options|head)$/])","message":"Hono の app.get などで直接ルートを登録せず、createRoute と app.openapi で OpenAPI に登録してください。"}",
     ],
     "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
+      "packages/shared/src/x.test.ts",
+      "packages/shared/src/x.type.test.ts",
       "apps/worker/src/x.ts",
       "apps/worker/src/x.type.ts",
       "apps/worker/src/x.test.ts",
@@ -466,6 +476,9 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-imports [2] pattern {"regex":"^(pg|pg-pool|@electric-sql/pglite|postgres)(/|$)","message":"pg / pg-pool / @electric-sql/pglite / postgres の直接 import は禁止です。DB 操作は adapter/infrastructure/db/client.ts と @keel/runtime の createScopedRepo を経由してください。"}",
     ],
     "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
       "apps/api/src/x.ts",
       "apps/api/src/x.type.ts",
       "apps/api/src/qa-main.ts",
@@ -594,6 +607,11 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-properties [2] {"property":"getQueryCache","message":"React Query のキャッシュを直接取り出さないでください。再取得の対象は useAppMutation の affectedQueries で宣言してください。"}",
     ],
     "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
+      "packages/shared/src/x.test.ts",
+      "packages/shared/src/x.type.test.ts",
       "apps/web/src/x.tsx",
       "apps/web/src/x.type.ts",
       "apps/web/src/x.test.tsx",
@@ -605,6 +623,18 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "apps/web/src/shared/api-client.ts",
       "apps/web/src/shared/api-client.mts",
       "apps/web/src/shared/api-client.test.ts",
+    ],
+  },
+  {
+    "entries": [
+      "no-restricted-syntax [2] {"selector":":matches(ImportDeclaration, ExportNamedDeclaration[source], ExportAllDeclaration, TSImportType) > Literal.source[value!=/^(\\\\.\\\\.?\\\\/|zod$|neverthrow$|@keel\\\\/runtime\\\\/(auth-context|http-error|pagination|idempotency|record-id)$)/]","message":"packages/shared/src の本番コードで import できるのは相対パス・zod・neverthrow・@keel/runtime のブラウザ安全サブパス（auth-context / http-error / pagination / idempotency / record-id）のみです。型専用 import も同じ許可セットに従ってください。"}",
+      "no-restricted-syntax [2] {"selector":"NewExpression:matches([callee.type='Identifier'][callee.name=/^(Hono|OpenAPIHono|HonoBase)$/], [callee.type='MemberExpression']:matches([callee.property.name=/^(Hono|OpenAPIHono|HonoBase)$/], [callee.property.value=/^(Hono|OpenAPIHono|HonoBase)$/]))","message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+      "no-restricted-syntax [2] {"selector":"TSExternalModuleReference > Literal.expression[value!=/^(\\\\.\\\\.?\\\\/|zod$|neverthrow$|@keel\\\\/runtime\\\\/(auth-context|http-error|pagination|idempotency|record-id)$)/]","message":"packages/shared/src の本番コードで import できるのは相対パス・zod・neverthrow・@keel/runtime のブラウザ安全サブパス（auth-context / http-error / pagination / idempotency / record-id）のみです。型専用 import も同じ許可セットに従ってください。"}",
+    ],
+    "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
     ],
   },
   {
@@ -654,6 +684,11 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-syntax [2] {"selector":"VariableDeclarator[init.type='MetaProperty'][init.meta.name='import'][init.property.name='meta'] > ObjectPattern > Property:matches([key.name='glob'], [key.value='glob'])","message":"import.meta.glob は Feature Map の静的解析で追えないため禁止です。静的な import 文で明示的に読み込んでください。"}",
     ],
     "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
+      "packages/shared/src/x.test.ts",
+      "packages/shared/src/x.type.test.ts",
       "apps/web/src/x.tsx",
       "apps/web/src/x.type.ts",
       "apps/web/src/qa-main.tsx",
@@ -669,6 +704,11 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-syntax [2] {"selector":"TemplateElement[value.raw=/(^|[^a-z0-9_-])(x-keel-|keel_qa_|tenant-[a-z]($|[^a-z0-9_-]))/i]","message":"QA 用のヘッダ・Cookie・テナント固定値は __qa / qa-main / 認証アダプタ以外で使用しないでください。"}",
     ],
     "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
+      "packages/shared/src/x.test.ts",
+      "packages/shared/src/x.type.test.ts",
       "apps/worker/src/x.ts",
       "apps/worker/src/x.type.ts",
       "apps/worker/src/x.test.ts",
@@ -716,20 +756,15 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
-      "no-restricted-syntax [2] {"selector":"NewExpression:matches([callee.type='Identifier'][callee.name=/^(Hono|OpenAPIHono|HonoBase)$/], [callee.type='MemberExpression']:matches([callee.property.name=/^(Hono|OpenAPIHono|HonoBase)$/], [callee.property.value=/^(Hono|OpenAPIHono|HonoBase)$/]))","message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+      "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^(UnexpectedResponse|ApiError)$/], [value.expression.value=/^(UnexpectedResponse|ApiError)$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/])):has(> :matches(SpreadElement, Property[computed=false][key.name=/^(status|code|message|cause|fieldErrors|retryable)$/], Property[key.value=/^(status|code|message|cause|fieldErrors|retryable)$/]))","message":"画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
+      "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^NetworkError$/], [value.expression.value=/^NetworkError$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^NetworkError$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^NetworkError$/]))","message":"画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
     ],
     "paths": [
       "packages/shared/src/x.ts",
       "packages/shared/src/x.mjs",
       "packages/shared/src/x.type.ts",
-    ],
-  },
-  {
-    "entries": [
-      "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^(UnexpectedResponse|ApiError)$/], [value.expression.value=/^(UnexpectedResponse|ApiError)$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/])):has(> :matches(SpreadElement, Property[computed=false][key.name=/^(status|code|message|cause|fieldErrors|retryable)$/], Property[key.value=/^(status|code|message|cause|fieldErrors|retryable)$/]))","message":"画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
-      "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^NetworkError$/], [value.expression.value=/^NetworkError$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^NetworkError$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^NetworkError$/]))","message":"画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
-    ],
-    "paths": [
+      "packages/shared/src/x.test.ts",
+      "packages/shared/src/x.type.test.ts",
       "apps/web/src/x.tsx",
       "apps/web/src/x.type.ts",
       "apps/web/src/qa-main.tsx",
@@ -742,7 +777,32 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-syntax [2] {"selector":"Program","message":"apps/*/src 配下に JavaScript ソースファイル（.js / .jsx / .mjs / .cjs）を置かないでください。TypeScript（.ts / .tsx / .mts / .cts）で記述してください。"}",
     ],
     "paths": [
+      "packages/shared/src/x.mjs",
       "apps/web/src/x.test.js",
+    ],
+  },
+  {
+    "entries": [
+      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=0]","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
+      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=1] > BlockStatement.body > ReturnStatement:matches([argument=null], [argument.type='Identifier'][argument.name='undefined'], [argument.type='UnaryExpression'][argument.operator='void'][argument.argument.type=/^(Literal|Identifier)$/])","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
+      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > ArrowFunctionExpression:matches([body.type='Identifier'][body.name='undefined'], [body.type='UnaryExpression'][body.operator='void'][body.argument.type=/^(Literal|Identifier)$/])","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
+    ],
+    "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
+      "apps/api/src/x.ts",
+      "apps/api/src/x.type.ts",
+      "apps/api/src/qa-main.ts",
+      "apps/api/src/qa-auth.ts",
+      "apps/api/src/qa-auth/x.type.ts",
+      "apps/api/src/__qa/x.ts",
+      "apps/api/src/__qa/x.type.ts",
+      "apps/api/src/adapter/infrastructure/db/client.ts",
+      "apps/api/src/adapter/presentation/routes/x.ts",
+      "apps/api/src/adapter/presentation/routes/x.type.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth.type.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth/x.type.ts",
     ],
   },
   {
