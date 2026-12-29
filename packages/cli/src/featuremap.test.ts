@@ -607,6 +607,48 @@ export const Route = createFileRoute(PATH)({
     expect(map.features.map((feature) => feature.id)).toEqual(['ok.view']);
   });
 
+  it('staticData のスプレッド・計算キー・名前空間経由の createFileRoute も unmapped に記録する', () => {
+    const root = createTempProject();
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/a-spread.tsx',
+      `
+export const Route = createFileRoute('/a')({
+  staticData: { ...BASE, featureId: 'a.view', title: 'A', allowedRoles: ['admin'], seedScenario: 'default' },
+});
+`,
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/b-override.tsx',
+      `
+export const Route = createFileRoute('/b')({
+  staticData: { featureId: 'b.view', title: 'B', allowedRoles: ['admin'], seedScenario: 'default' },
+  ...override,
+});
+`,
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/c-ns.tsx',
+      `
+import * as Router from '@tanstack/react-router';
+export const Route = Router.createFileRoute('/c')({
+  staticData: { featureId: 'c.view', title: 'C', allowedRoles: ['admin'], seedScenario: 'default' },
+});
+`,
+    );
+
+    const map = extractFeatureMap(root)._unsafeUnwrap();
+
+    expect(map.diagnostics.unmapped.map((d) => d.sourceFile)).toEqual([
+      'apps/web/src/routes/a-spread.tsx',
+      'apps/web/src/routes/b-override.tsx',
+      'apps/web/src/routes/c-ns.tsx',
+    ]);
+    expect(map.features).toEqual([]);
+  });
+
   it('対になる通常ルートがない lazy ルートは unmapped ではなく InvalidArgument エラーを返す', () => {
     const root = createTempProject();
     writeProjectFile(
