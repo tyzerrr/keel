@@ -437,6 +437,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'api-runtime-no-dev-deps',
       'api-runtime-no-static-pglite-driver',
       'api-no-direct-hono-import',
+      'api-no-raw-db-driver-import',
       'web-no-cross-feature-imports',
       'web-features-no-routes',
       'web-shared-no-features-or-routes',
