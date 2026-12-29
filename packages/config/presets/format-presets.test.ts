@@ -129,6 +129,36 @@ describe('フォーマット・型設定プリセット', () => {
         'jsx-a11y/role-has-required-aria-props': 'error',
         'unicorn/no-array-sort': ['error', { allowExpressionStatement: false }],
         'unicorn/no-array-reverse': ['error', { allowExpressionStatement: false }],
+        'eslint/no-new-func': 'error',
+        'eslint/no-restricted-globals': [
+          'error',
+          {
+            name: 'Function',
+            message:
+              'Function コンストラクタは文字列をコードとして実行するため禁止です。通常の関数かアロー関数を書いてください。',
+          },
+        ],
+        'eslint/no-restricted-properties': [
+          'error',
+          {
+            object: 'globalThis',
+            property: 'Function',
+            message:
+              'Function コンストラクタは文字列をコードとして実行するため禁止です。通常の関数かアロー関数を書いてください。',
+          },
+          {
+            object: 'window',
+            property: 'Function',
+            message:
+              'Function コンストラクタは文字列をコードとして実行するため禁止です。通常の関数かアロー関数を書いてください。',
+          },
+          {
+            object: 'self',
+            property: 'Function',
+            message:
+              'Function コンストラクタは文字列をコードとして実行するため禁止です。通常の関数かアロー関数を書いてください。',
+          },
+        ],
         'no-console': 'off',
       },
       overrides: [
