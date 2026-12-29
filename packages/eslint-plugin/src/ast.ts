@@ -46,6 +46,12 @@ export const readPropertyKeyName = (property: TSESTree.Property): string | null 
   return null;
 };
 
+export const readPatternBindingName = (property: TSESTree.Property): string | null => {
+  const target =
+    property.value.type === AST_NODE_TYPES.AssignmentPattern ? property.value.left : property.value;
+  return target.type === AST_NODE_TYPES.Identifier ? target.name : null;
+};
+
 export const readModuleExportName = (name: TSESTree.Identifier | TSESTree.StringLiteral): string =>
   name.type === AST_NODE_TYPES.Identifier ? name.name : name.value;
 
