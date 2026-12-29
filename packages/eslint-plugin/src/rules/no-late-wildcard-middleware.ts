@@ -1,373 +1,245 @@
-import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { isTypeFile, normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { createRule } from '../create-rule.ts';
+import { climbWrappers, listPossibleValues, unwrapExpression } from '../expression.ts';
+import { isApiProductionFile } from '../file-target.ts';
+import type { Invocation } from '../invocation.type.ts';
+import {
+  isMethodReference,
+  listPossibleInvocations,
+  readModuleExport,
+  readResolvedMemberName,
+  readStaticStringValue,
+  traceOrigins,
+} from '../origin.ts';
 
-const API_SRC_FILE_PATTERN = /(?:^|\/)apps\/api\/src\/.+\.[cm]?ts$/;
-const TEST_OR_DECL_FILE_PATTERN = /\.(?:test|spec)\.[cm]?ts$|\.d\.[cm]?ts$/;
 const REGISTER_ROUTES_PATTERN = /^(?:register.*Routes?|mount.*Routes?)$/;
-const ROUTE_REGISTRATION_METHODS: ReadonlySet<string> = new Set(['openapi', 'route']);
+const ROUTE_METHOD = 'route';
 const WILDCARD_PATHS: ReadonlySet<string> = new Set(['*', '/*']);
 const USE_METHOD = 'use';
+const USE_METHODS: ReadonlySet<string> = new Set([USE_METHOD]);
 const OPENAPI_METHOD = 'openapi';
-const MAX_ALIAS_DEPTH = 5;
+const ROUTE_REGISTRATION_METHODS: ReadonlySet<string> = new Set([OPENAPI_METHOD, ROUTE_METHOD]);
+const CHAINING_METHODS: ReadonlySet<string> = new Set([
+  USE_METHOD,
+  OPENAPI_METHOD,
+  ROUTE_METHOD,
+  'basePath',
+  'doc',
+  'doc31',
+  'mount',
+  'notFound',
+  'onError',
+]);
+const HANDLER_METHODS: ReadonlySet<string> = new Set([
+  'all',
+  'delete',
+  'get',
+  'on',
+  'options',
+  'patch',
+  'post',
+  'put',
+]);
 const UNKNOWN_RECEIVER = '<unknown>';
 const EMPTY_STATE: ReadonlySet<string> = new Set();
 
-const isTargetApiFile = (filename: string): boolean => {
-  const normalized = normalizeFilename(filename);
-  if (isTypeFile(normalized) || TEST_OR_DECL_FILE_PATTERN.test(normalized)) {
-    return false;
-  }
-  return API_SRC_FILE_PATTERN.test(normalized);
-};
-
-const unwrapExpression = (node: TSESTree.Node | null | undefined): TSESTree.Node | null => {
-  if (!node) {
-    return null;
-  }
-  if (
-    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.type === AST_NODE_TYPES.ChainExpression ||
-    node.type === AST_NODE_TYPES.TSAsExpression ||
-    node.type === AST_NODE_TYPES.TSNonNullExpression ||
-    node.type === AST_NODE_TYPES.TSTypeAssertion ||
-    node.type === AST_NODE_TYPES.TSInstantiationExpression
-  ) {
-    return unwrapExpression(node.expression);
-  }
-  return node;
-};
-
-const readImportedName = (specifier: TSESTree.ImportSpecifier): string =>
-  specifier.imported.type === AST_NODE_TYPES.Identifier
-    ? specifier.imported.name
-    : specifier.imported.value;
-
-const readPropertyKeyName = (property: TSESTree.Property): string | null => {
-  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
-    return property.key.name;
-  }
-  return readStaticString(property.key);
-};
-
-const readDestructuredKeyForIdentifier = (identifier: TSESTree.Node): string | null => {
-  const parent = identifier.parent;
-  if (!parent) {
-    return null;
-  }
-  const propertyNode =
-    parent.type === AST_NODE_TYPES.AssignmentPattern && parent.left === identifier
-      ? parent.parent
-      : parent;
-  if (
-    propertyNode?.type !== AST_NODE_TYPES.Property ||
-    propertyNode.parent?.type !== AST_NODE_TYPES.ObjectPattern
-  ) {
-    return null;
-  }
-  const targetValue =
-    propertyNode.value.type === AST_NODE_TYPES.AssignmentPattern
-      ? propertyNode.value.left
-      : propertyNode.value;
-  return targetValue === identifier ? readPropertyKeyName(propertyNode) : null;
-};
-
-const resolveStaticStringValue = (
-  node: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
-  depth = 0,
-): string | null => {
-  if (depth > MAX_ALIAS_DEPTH) {
-    return null;
-  }
-  const target = unwrapExpression(node);
-  if (!target) {
-    return null;
-  }
-  const direct = readStaticString(target);
-  if (direct !== null) {
-    return direct;
-  }
-  if (target.type !== AST_NODE_TYPES.Identifier) {
-    return null;
-  }
-  const variable = ASTUtils.findVariable(scope, target);
-  const [definition] = variable?.defs ?? [];
-  if (
-    !variable ||
-    variable.defs.length !== 1 ||
-    definition?.node.type !== AST_NODE_TYPES.VariableDeclarator ||
-    definition.node.id.type !== AST_NODE_TYPES.Identifier ||
-    definition.parent?.type !== AST_NODE_TYPES.VariableDeclaration ||
-    definition.parent.kind !== 'const'
-  ) {
-    return null;
-  }
-  return resolveStaticStringValue(definition.node.init, variable.scope, depth + 1);
-};
-
-const readResolvedMemberName = (
-  member: TSESTree.MemberExpression,
-  scope: TSESLint.Scope.Scope,
-): string | null => {
-  const direct = readMemberPropertyName(member);
-  if (direct !== null) {
-    return direct;
-  }
-  if (member.computed) {
-    return resolveStaticStringValue(member.property, scope);
-  }
-  return null;
-};
-
-const resolveBoundOrAliasedMethodName = (
-  node: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
-  depth = 0,
-): string | null => {
-  if (depth > MAX_ALIAS_DEPTH) {
-    return null;
-  }
-  const target = unwrapExpression(node);
-  if (!target) {
-    return null;
-  }
-  if (target.type === AST_NODE_TYPES.MemberExpression) {
-    return readResolvedMemberName(target, scope);
-  }
-  if (
-    target.type === AST_NODE_TYPES.CallExpression &&
-    target.callee.type === AST_NODE_TYPES.MemberExpression &&
-    readResolvedMemberName(target.callee, scope) === 'bind'
-  ) {
-    return resolveBoundOrAliasedMethodName(target.callee.object, scope, depth + 1);
-  }
-  if (target.type !== AST_NODE_TYPES.Identifier) {
-    return null;
-  }
-  const variable = ASTUtils.findVariable(scope, target);
-  const [definition] = variable?.defs ?? [];
-  if (!variable || !definition) {
-    return null;
-  }
-  if (
-    definition.node.type !== AST_NODE_TYPES.VariableDeclarator ||
-    definition.parent?.type !== AST_NODE_TYPES.VariableDeclaration ||
-    definition.parent.kind !== 'const'
-  ) {
-    return null;
-  }
-  if (definition.node.id.type === AST_NODE_TYPES.ObjectPattern) {
-    return readDestructuredKeyForIdentifier(definition.name);
-  }
-  if (definition.node.id.type === AST_NODE_TYPES.Identifier) {
-    return resolveBoundOrAliasedMethodName(definition.node.init, variable.scope, depth + 1);
-  }
-  return null;
-};
-
-const isRegisterRoutesIdentifier = (
-  identifier: TSESTree.Identifier,
-  scope: TSESLint.Scope.Scope,
-  depth = 0,
-): boolean => {
-  if (REGISTER_ROUTES_PATTERN.test(identifier.name)) {
-    return true;
-  }
-  if (depth > MAX_ALIAS_DEPTH) {
-    return false;
-  }
-  const variable = ASTUtils.findVariable(scope, identifier);
-  const [definition] = variable?.defs ?? [];
-  if (!variable || !definition) {
-    return false;
-  }
-  if (definition.node.type === AST_NODE_TYPES.ImportSpecifier) {
-    return REGISTER_ROUTES_PATTERN.test(readImportedName(definition.node));
-  }
-  if (
-    definition.node.type !== AST_NODE_TYPES.VariableDeclarator ||
-    definition.parent?.type !== AST_NODE_TYPES.VariableDeclaration ||
-    definition.parent.kind !== 'const'
-  ) {
-    return false;
-  }
-  if (definition.node.id.type === AST_NODE_TYPES.ObjectPattern) {
-    const key = readDestructuredKeyForIdentifier(definition.name);
-    return key !== null && REGISTER_ROUTES_PATTERN.test(key);
-  }
-  if (definition.node.id.type === AST_NODE_TYPES.Identifier) {
-    const init = unwrapExpression(definition.node.init);
-    if (init?.type === AST_NODE_TYPES.Identifier) {
-      return isRegisterRoutesIdentifier(init, variable.scope, depth + 1);
-    }
-    if (init?.type === AST_NODE_TYPES.MemberExpression) {
-      const prop = readResolvedMemberName(init, variable.scope);
-      return prop !== null && REGISTER_ROUTES_PATTERN.test(prop);
-    }
-  }
-  return false;
-};
-
-const isOpenApiRouteRegistrationArguments = (
-  call: TSESTree.CallExpression,
-  scope: TSESLint.Scope.Scope,
-): boolean => {
-  if (call.arguments.some((arg) => arg.type === AST_NODE_TYPES.SpreadElement)) {
-    return true;
-  }
-  if (call.arguments.length < 2) {
-    return false;
-  }
-  return resolveStaticStringValue(call.arguments[0], scope) === null;
-};
+const isRegisterRoutesReference = (
+  callee: TSESTree.Node,
+  sourceCode: TSESLint.SourceCode,
+): boolean =>
+  traceOrigins(callee, sourceCode, { mutable: true }).some((origin) => {
+    const localName = origin.node.type === AST_NODE_TYPES.Identifier ? origin.node.name : undefined;
+    const name = origin.path.at(-1) ?? readModuleExport(origin)?.name ?? localName;
+    return name !== undefined && REGISTER_ROUTES_PATTERN.test(name);
+  });
 
 const isRouteRegistrationCall = (
-  call: TSESTree.CallExpression,
-  scope: TSESLint.Scope.Scope,
+  { kind, callee, arguments: args }: Invocation,
+  sourceCode: TSESLint.SourceCode,
 ): boolean => {
-  const callee = unwrapExpression(call.callee);
-  if (!callee) {
+  if (kind === 'bind') {
     return false;
   }
-  if (callee.type === AST_NODE_TYPES.Identifier) {
-    if (isRegisterRoutesIdentifier(callee, scope)) {
-      return true;
-    }
-    const aliasedMethod = resolveBoundOrAliasedMethodName(callee, scope);
-    if (aliasedMethod === null || !ROUTE_REGISTRATION_METHODS.has(aliasedMethod)) {
-      return false;
-    }
-    return aliasedMethod === OPENAPI_METHOD
-      ? isOpenApiRouteRegistrationArguments(call, scope)
-      : call.arguments.length >= 1;
+  if (isRegisterRoutesReference(callee, sourceCode)) {
+    return true;
   }
-  if (callee.type === AST_NODE_TYPES.MemberExpression) {
-    const memberName = readResolvedMemberName(callee, scope);
-    if (memberName === null) {
-      return false;
-    }
-    if (REGISTER_ROUTES_PATTERN.test(memberName)) {
-      return true;
-    }
-    if (!ROUTE_REGISTRATION_METHODS.has(memberName)) {
-      return false;
-    }
-    return memberName === OPENAPI_METHOD
-      ? isOpenApiRouteRegistrationArguments(call, scope)
-      : call.arguments.length >= 1;
+  const hasUnknownArguments =
+    args === null || args.some((arg) => arg.type === AST_NODE_TYPES.SpreadElement);
+  if (isMethodReference(callee, sourceCode, ROUTE_METHOD)) {
+    return hasUnknownArguments || args.length >= 1;
   }
-  return false;
+  const [routeArgument, handlerArgument] = args ?? [];
+  return (
+    isMethodReference(callee, sourceCode, OPENAPI_METHOD) &&
+    (hasUnknownArguments ||
+      (routeArgument !== undefined &&
+        handlerArgument !== undefined &&
+        readStaticStringValue(routeArgument, sourceCode) === null))
+  );
 };
 
-const isUseCall = (call: TSESTree.CallExpression, scope: TSESLint.Scope.Scope): boolean => {
-  const callee = unwrapExpression(call.callee);
-  if (callee?.type === AST_NODE_TYPES.MemberExpression) {
-    return readResolvedMemberName(callee, scope) === USE_METHOD;
+const isWildcardUseCall = (
+  { kind, callee, arguments: args }: Invocation,
+  sourceCode: TSESLint.SourceCode,
+): boolean => {
+  if (kind === 'bind' || !isMethodReference(callee, sourceCode, USE_METHOD)) {
+    return false;
   }
-  if (callee?.type === AST_NODE_TYPES.Identifier) {
-    return resolveBoundOrAliasedMethodName(callee, scope) === USE_METHOD;
+  if (args === null) {
+    return true;
   }
-  return false;
-};
-
-const isWildcardUseCall = (call: TSESTree.CallExpression, scope: TSESLint.Scope.Scope): boolean => {
-  const [firstArg] = call.arguments;
-  if (!firstArg || !isUseCall(call, scope)) {
+  const [firstArg] = args;
+  if (firstArg === undefined) {
     return false;
   }
   if (firstArg.type === AST_NODE_TYPES.SpreadElement) {
     return true;
   }
-  const pathValue = resolveStaticStringValue(firstArg, scope);
+  const pathValue = readStaticStringValue(firstArg, sourceCode);
   if (pathValue !== null) {
     return WILDCARD_PATHS.has(pathValue);
   }
-  return unwrapExpression(firstArg)?.type !== AST_NODE_TYPES.TemplateLiteral;
+  return unwrapExpression(firstArg).type !== AST_NODE_TYPES.TemplateLiteral;
 };
 
-const readReceiverRoot = (node: TSESTree.Node | null | undefined): string | null => {
+const isChainingCall = (
+  call: TSESTree.CallExpression,
+  callee: TSESTree.MemberExpression,
+  sourceCode: TSESLint.SourceCode,
+): boolean => {
+  const method = readResolvedMemberName(callee, sourceCode);
+  return (
+    method !== null &&
+    (CHAINING_METHODS.has(method) || (HANDLER_METHODS.has(method) && call.arguments.length >= 2))
+  );
+};
+
+const readReceiverRoot = (
+  node: TSESTree.Node | null | undefined,
+  sourceCode: TSESLint.SourceCode,
+): string | null => {
   const target = unwrapExpression(node);
   if (target?.type === AST_NODE_TYPES.Identifier) {
     return target.name;
   }
   if (target?.type === AST_NODE_TYPES.MemberExpression) {
-    return readReceiverRoot(target.object);
+    return readReceiverRoot(target.object, sourceCode);
   }
   if (target?.type === AST_NODE_TYPES.CallExpression) {
     const callee = unwrapExpression(target.callee);
-    return callee?.type === AST_NODE_TYPES.MemberExpression
-      ? readReceiverRoot(callee.object)
+    return callee.type === AST_NODE_TYPES.MemberExpression &&
+      isChainingCall(target, callee, sourceCode)
+      ? readReceiverRoot(callee.object, sourceCode)
       : null;
   }
   return null;
 };
 
-const readRegisteredReceiver = (
-  call: TSESTree.CallExpression,
-  scope: TSESLint.Scope.Scope,
-): string => {
-  const callee = unwrapExpression(call.callee);
-  if (callee?.type === AST_NODE_TYPES.Identifier) {
-    return isRegisterRoutesIdentifier(callee, scope)
-      ? (readReceiverRoot(call.arguments[0]) ?? UNKNOWN_RECEIVER)
-      : UNKNOWN_RECEIVER;
+const readValueReceivers = (
+  value: TSESTree.Node,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] =>
+  [value, ...traceOrigins(value, sourceCode, { mutable: true }).map(({ node }) => node)]
+    .map((node) => readReceiverRoot(node, sourceCode))
+    .filter((receiver) => receiver !== null)
+    .filter((receiver) => receiver !== 'undefined');
+
+const readArgumentReceivers = (
+  node: TSESTree.Node | null | undefined,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] => {
+  if (node === null || node === undefined) {
+    return [];
   }
-  if (callee?.type === AST_NODE_TYPES.MemberExpression) {
-    const memberName = readResolvedMemberName(callee, scope);
-    const receiverNode =
-      memberName !== null && REGISTER_ROUTES_PATTERN.test(memberName)
-        ? call.arguments[0]
-        : callee.object;
-    return readReceiverRoot(receiverNode) ?? UNKNOWN_RECEIVER;
-  }
-  return UNKNOWN_RECEIVER;
+  const receivers = listPossibleValues(node, { awaited: true }).map((value) =>
+    readValueReceivers(value, sourceCode),
+  );
+  return receivers.some((names) => names.length === 0) ? [] : receivers.flat();
 };
 
-const readUseReceiver = (call: TSESTree.CallExpression): string | null => {
-  const callee = unwrapExpression(call.callee);
-  return callee?.type === AST_NODE_TYPES.MemberExpression ? readReceiverRoot(callee.object) : null;
+const hasUnknownObjectBranch = (object: TSESTree.Node, sourceCode: TSESLint.SourceCode): boolean =>
+  listPossibleValues(object, { awaited: true }).some(
+    (value) =>
+      value.type !== AST_NODE_TYPES.ObjectExpression &&
+      readValueReceivers(value, sourceCode).length === 0,
+  );
+
+const readBranchReceivers = (
+  branch: TSESTree.Node,
+  methodNames: ReadonlySet<string>,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] | null => {
+  const origins = traceOrigins(branch, sourceCode, { mutable: true }).filter(({ path }) =>
+    methodNames.has(path.at(-1) ?? ''),
+  );
+  if (origins.length === 0) {
+    return null;
+  }
+  const isUnknown =
+    branch.type === AST_NODE_TYPES.MemberExpression &&
+    methodNames.has(readResolvedMemberName(branch, sourceCode) ?? '') &&
+    hasUnknownObjectBranch(branch.object, sourceCode);
+  return isUnknown
+    ? []
+    : origins
+        .map(({ node }) => readReceiverRoot(node, sourceCode))
+        .filter((receiver) => receiver !== null);
 };
 
-const isLateForReceiver = (state: ReadonlySet<string>, receiver: string | null): boolean =>
-  state.size > 0 && (receiver === null || state.has(receiver) || state.has(UNKNOWN_RECEIVER));
+const readDirectMethodReceivers = (
+  callee: TSESTree.Node,
+  methodNames: ReadonlySet<string>,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] => {
+  const receivers = listPossibleValues(callee, { awaited: true })
+    .map((branch) => readBranchReceivers(branch, methodNames, sourceCode))
+    .filter((names) => names !== null);
+  return receivers.some((names) => names.length === 0) ? [] : receivers.flat();
+};
+
+const readMethodReceivers = (
+  { kind, callee, thisArgument }: Invocation,
+  methodNames: ReadonlySet<string>,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] =>
+  kind === 'direct'
+    ? readDirectMethodReceivers(callee, methodNames, sourceCode)
+    : readArgumentReceivers(thisArgument, sourceCode);
+
+const readRegisteredReceivers = (
+  invocation: Invocation,
+  sourceCode: TSESLint.SourceCode,
+): readonly string[] => {
+  const receivers = isRegisterRoutesReference(invocation.callee, sourceCode)
+    ? readArgumentReceivers(invocation.arguments?.[0], sourceCode)
+    : readMethodReceivers(invocation, ROUTE_REGISTRATION_METHODS, sourceCode);
+  return receivers.length === 0 ? [UNKNOWN_RECEIVER] : receivers;
+};
+
+const isLateForReceivers = (state: ReadonlySet<string>, receivers: readonly string[]): boolean =>
+  state.size > 0 &&
+  (receivers.length === 0 ||
+    state.has(UNKNOWN_RECEIVER) ||
+    receivers.some((receiver) => state.has(receiver)));
 
 const mergeStates = (left: ReadonlySet<string>, right: ReadonlySet<string>): ReadonlySet<string> =>
   new Set([...left, ...right]);
 
-const ASSIGNMENT_WRAPPER_TYPES: ReadonlySet<AST_NODE_TYPES> = new Set([
-  AST_NODE_TYPES.AwaitExpression,
-  AST_NODE_TYPES.ChainExpression,
-  AST_NODE_TYPES.TSAsExpression,
-  AST_NODE_TYPES.TSNonNullExpression,
-  AST_NODE_TYPES.TSSatisfiesExpression,
-  AST_NODE_TYPES.TSTypeAssertion,
-  AST_NODE_TYPES.TSInstantiationExpression,
-]);
-
-const readAssignedBinding = (node: TSESTree.Node): string | null => {
-  const parent = node.parent;
-  if (!parent) {
-    return null;
-  }
-  if (ASSIGNMENT_WRAPPER_TYPES.has(parent.type)) {
-    return readAssignedBinding(parent);
-  }
+const readAssignedBinding = (call: TSESTree.CallExpression): string | null => {
+  const node = climbWrappers(call, { awaited: true });
+  const { parent } = node;
   if (
-    parent.type === AST_NODE_TYPES.VariableDeclarator &&
+    parent?.type === AST_NODE_TYPES.VariableDeclarator &&
     parent.init === node &&
     parent.id.type === AST_NODE_TYPES.Identifier
   ) {
     return parent.id.name;
   }
-  if (
-    parent.type === AST_NODE_TYPES.AssignmentExpression &&
+  return parent?.type === AST_NODE_TYPES.AssignmentExpression &&
     parent.right === node &&
     parent.left.type === AST_NODE_TYPES.Identifier
-  ) {
-    return parent.left.name;
-  }
-  return null;
+    ? parent.left.name
+    : null;
 };
 
 const isDeferredBoundary = (node: TSESTree.Node): boolean =>
@@ -394,7 +266,7 @@ export const noLateWildcardMiddlewareRule = createRule<[], 'lateWildcardMiddlewa
   },
   defaultOptions: [],
   create(context) {
-    if (!isTargetApiFile(context.filename)) {
+    if (!isApiProductionFile(context.filename)) {
       return {};
     }
 
@@ -412,15 +284,30 @@ export const noLateWildcardMiddlewareRule = createRule<[], 'lateWildcardMiddlewa
         for (const arg of node.arguments) {
           nextState = inspectExpression(arg, nextState);
         }
-        const scope = context.sourceCode.getScope(node);
-        if (isWildcardUseCall(node, scope) && isLateForReceiver(nextState, readUseReceiver(node))) {
+        const { sourceCode } = context;
+        const invocations = listPossibleInvocations(node, sourceCode, { mutable: true });
+        if (
+          invocations.some(
+            (invocation) =>
+              isWildcardUseCall(invocation, sourceCode) &&
+              isLateForReceivers(
+                nextState,
+                readMethodReceivers(invocation, USE_METHODS, sourceCode),
+              ),
+          )
+        ) {
           context.report({ node, messageId: 'lateWildcardMiddleware' });
         }
-        if (isRouteRegistrationCall(node, scope)) {
+        const registrations = invocations.filter((invocation) =>
+          isRouteRegistrationCall(invocation, sourceCode),
+        );
+        if (registrations.length > 0) {
           const assigned = readAssignedBinding(node);
           return new Set([
             ...nextState,
-            readRegisteredReceiver(node, scope),
+            ...registrations.flatMap((registration) =>
+              readRegisteredReceivers(registration, sourceCode),
+            ),
             ...(assigned === null ? [] : [assigned]),
           ]);
         }
@@ -458,7 +345,7 @@ export const noLateWildcardMiddlewareRule = createRule<[], 'lateWildcardMiddlewa
         const afterLeft = inspectExpression(node.left, state);
         const afterRight = inspectExpression(node.right, afterLeft);
         if (node.left.type === AST_NODE_TYPES.Identifier) {
-          const rightRoot = readReceiverRoot(node.right);
+          const rightRoot = readReceiverRoot(node.right, context.sourceCode);
           if (rightRoot !== null && afterRight.has(rightRoot)) {
             return new Set([...afterRight, node.left.name]);
           }
@@ -512,7 +399,7 @@ export const noLateWildcardMiddlewareRule = createRule<[], 'lateWildcardMiddlewa
       for (const declarator of declaration.declarations) {
         nextState = inspectExpression(declarator.init, nextState);
         if (declarator.id.type === AST_NODE_TYPES.Identifier) {
-          const initRoot = readReceiverRoot(declarator.init);
+          const initRoot = readReceiverRoot(declarator.init, context.sourceCode);
           if (initRoot !== null && nextState.has(initRoot)) {
             nextState = new Set([...nextState, declarator.id.name]);
           }

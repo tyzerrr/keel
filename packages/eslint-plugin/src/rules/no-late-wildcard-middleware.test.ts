@@ -1,24 +1,70 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noLateWildcardMiddlewareRule } from './no-late-wildcard-middleware.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const apiAppFile = '/repo/apps/api/src/app.ts';
 
 ruleTester.run('no-late-wildcard-middleware', noLateWildcardMiddlewareRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'app.use',
+      args: "'*', authMiddleware",
+      prelude: 'const app = createHono();',
+      use: (call) => `${call}; registerInvoiceRoutes(app);`,
+      filename: apiAppFile,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+    }),
+    ...newBypassSnippets({
+      target: 'app.use',
+      args: "'/api/specific', auditMiddleware",
+      prelude: 'const app = createHono();',
+      use: (call) => `registerInvoiceRoutes(app); ${call};`,
+      filename: apiAppFile,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+    }),
+    {
+      name: '退避した bind でパスを限定した use は、ルート登録の後でも許可される',
+      filename: apiAppFile,
+      code: "const app = createHono(); registerInvoiceRoutes(app); const applySpecific = app.use.bind(app, '/api/specific'); applySpecific(auditMiddleware);",
+    },
+    {
+      name: 'this に渡した別インスタンスにルートが無ければ、間接呼び出しの use も許可される',
+      filename: apiAppFile,
+      code: "const api = createHono(); registerInvoiceRoutes(api); const app = createHono(); api.use.call(app, '*', authMiddleware); const applyFirst = api.use.bind(app, '*', authMiddleware); applyFirst();",
+    },
+    {
+      name: '同じファクトリから作った別インスタンスは、ルート登録済みとみなさない',
+      filename: apiAppFile,
+      code: "const api = hono.createApp(); registerInvoiceRoutes(api); const app = hono.createApp(); app.use('*', authMiddleware); app.route('/api', api);",
+    },
+    ...['api.openapi(healthRoute, healthHandler);', "api.route('/sub', subRouter);"].map(
+      (registration) => ({
+        name: `同じファクトリから作った別インスタンスは、${registration} の後でもルート登録済みとみなさない`,
+        filename: apiAppFile,
+        code: `const api = hono.createApp(); ${registration} const app = hono.createApp(); app.use('*', authMiddleware); app.route('/api', api);`,
+      }),
+    ),
+    {
+      name: 'ルート未登録のインスタンスに app.get(path, handler) からつないだ use は許可される',
+      filename: apiAppFile,
+      code: "const api = createHono(); registerInvoiceRoutes(api); const app = createHono(); app.get('/health', healthHandler).use('*', authMiddleware);",
+    },
+    {
+      name: 'this の候補がどれもルート未登録のインスタンスなら、分岐していても許可される',
+      filename: apiAppFile,
+      code: "const api = createHono(); registerInvoiceRoutes(api); const app = createHono(); const sub = createHono(); api.use.call(enabled ? app : sub, '*', authMiddleware);",
+    },
     {
       name: 'パス省略の app.use(mw) もルート登録より前なら許可される',
       filename: apiAppFile,
@@ -69,6 +115,15 @@ ruleTester.run('no-late-wildcard-middleware', noLateWildcardMiddlewareRule, {
       filename: apiAppFile,
       code: "const app = createHono(); initializeContainer(app); registerMetricsCollector(app); app.use('*', authMiddleware); registerInvoiceRoutes(app);",
     },
+    ...[
+      "(enabled ? app : sub).use('*', authMiddleware);",
+      "(enabled ? sub.use : noop)('*', authMiddleware);",
+      "({ use: sub.use }).use('*', authMiddleware);",
+    ].map((late) => ({
+      name: `どの分岐もルート登録済みのインスタンスを指さない ${late} は許可される`,
+      filename: apiAppFile,
+      code: `const api = createHono(); registerInvoiceRoutes(api); const app = createHono(); const sub = createHono(); ${late}`,
+    })),
     {
       name: 'テストファイル (*.test.ts / *.spec.ts) や型ファイル (*.type.ts) は対象外',
       filename: '/repo/apps/api/src/app.test.ts',
@@ -81,6 +136,104 @@ ruleTester.run('no-late-wildcard-middleware', noLateWildcardMiddlewareRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'app.use',
+      args: "'*', authMiddleware",
+      prelude: 'const app = createHono();',
+      use: (call) => `registerInvoiceRoutes(app); ${call};`,
+      filename: apiAppFile,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      errors: [{ messageId: 'lateWildcardMiddleware' }],
+    }),
+    ...newBypassCases({
+      target: 'app.openapi',
+      args: 'healthRoute, healthHandler',
+      prelude: 'const app = createHono();',
+      use: (call) => `${call}; app.use('*', authMiddleware);`,
+      filename: apiAppFile,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      errors: [{ messageId: 'lateWildcardMiddleware' }],
+    }),
+    ...newBypassCases({
+      target: 'routes.registerInvoiceRoutes',
+      args: 'app',
+      prelude: 'const app = createHono();',
+      use: (call) => `${call}; app.use('*', authMiddleware);`,
+      filename: apiAppFile,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'lateWildcardMiddleware' }],
+    }),
+    ...newBypassCases({
+      target: "'*'",
+      prelude: 'const app = createHono();',
+      use: (x) => `registerInvoiceRoutes(app); app.use(${x}, authMiddleware);`,
+      filename: apiAppFile,
+      covers: ['wrapper', 'alias', 'container'],
+      errors: [{ messageId: 'lateWildcardMiddleware' }],
+    }),
+    ...[
+      "OpenAPIHono.prototype.use.call(app, '*', authMiddleware);",
+      "OpenAPIHono.prototype.use.apply(app, ['*', authMiddleware]);",
+      "OpenAPIHono.prototype.use.bind(app)('*', authMiddleware);",
+      "Reflect.apply(OpenAPIHono.prototype.use, app, ['*', authMiddleware]);",
+      "sub.use.call(app, '*', authMiddleware);",
+      "sub.use.call(readApp(), '*', authMiddleware);",
+      "sub.use.call(container.readApp(), '*', authMiddleware);",
+      "sub.use.call(enabled ? sub : readApp(), '*', authMiddleware);",
+      "sub.use.call(readApp() ?? sub, '*', authMiddleware);",
+      "sub.use.call(app.onError(handleError), '*', authMiddleware);",
+      "sub.use.call(container.get('app'), '*', authMiddleware);",
+      "const configured = app.get('/health', healthHandler); configured.use('*', authMiddleware);",
+      "const configured = app.onError(handleError); configured.use('*', authMiddleware);",
+      'sub.use.call(...callArguments);',
+    ].map((late) => ({
+      name: `this でルート登録済みのインスタンス（または不明な値）を渡す ${late} はエラーになる`,
+      filename: apiAppFile,
+      code: `const app = createHono(); registerInvoiceRoutes(app); const sub = createHono(); ${late}`,
+      errors: [{ messageId: 'lateWildcardMiddleware' as const }],
+    })),
+    ...[
+      'OpenAPIHono.prototype.openapi.call(app, healthRoute, healthHandler);',
+      'const register = app.openapi.bind(app, healthRoute, healthHandler); register();',
+      "const register = app.route.bind(app, '/api/invoices', invoiceRouter); register();",
+      'const alias = app; registerInvoiceRoutes(alias);',
+      'const box = { app }; registerInvoiceRoutes(box.app);',
+      'registerInvoiceRoutes(container.readApp());',
+      'registerInvoiceRoutes(enabled ? sub : readApp());',
+      'const register = registerInvoiceRoutes.bind(undefined, app); register();',
+      'let register = fallback; register = registerInvoiceRoutes; register(app);',
+    ].map((registration) => ({
+      name: `${registration} もルート登録とみなし、後置の use はエラーになる`,
+      filename: apiAppFile,
+      code: `const app = createHono(); ${registration} app.use('*', authMiddleware);`,
+      errors: [{ messageId: 'lateWildcardMiddleware' as const }],
+    })),
+    ...[
+      "(enabled ? sub : readApp()).use('*', authMiddleware);",
+      "(readApp() ?? sub).use('*', authMiddleware);",
+      "(enabled ? sub : container.readApp()).use('*', authMiddleware);",
+      "(enabled ? sub.use : readApp().use)('*', authMiddleware);",
+    ].map((late) => ({
+      name: `ルート登録済みかもしれない不明な値を分岐に含む ${late} はエラーになる`,
+      filename: apiAppFile,
+      code: `const app = createHono(); registerInvoiceRoutes(app); const sub = createHono(); ${late}`,
+      errors: [{ messageId: 'lateWildcardMiddleware' as const }],
+    })),
+    ...[
+      '(enabled ? sub : readApp()).openapi(healthRoute, healthHandler);',
+      "(enabled ? sub : readApp()).route('/sub', subRouter);",
+    ].map((registration) => ({
+      name: `不明な値を分岐に含む ${registration} は、どのインスタンスへのルート登録ともみなす`,
+      filename: apiAppFile,
+      code: `const app = createHono(); const sub = createHono(); ${registration} app.use('*', authMiddleware);`,
+      errors: [{ messageId: 'lateWildcardMiddleware' as const }],
+    })),
+    ...['tsx', 'js', 'jsx', 'mjs', 'cjs'].map((extension) => ({
+      name: `.${extension} のファイルでもルート登録後のワイルドカードミドルウェアはエラーになる`,
+      filename: `/repo/apps/api/src/app.${extension}`,
+      code: "const app = createHono(); registerInvoiceRoutes(app); app.use('*', authMiddleware);",
+      errors: [{ messageId: 'lateWildcardMiddleware' as const }],
+    })),
     {
       name: 'ルート登録の戻り値を別の変数・再代入で受け取ってから use を呼んでも検出される',
       filename: apiAppFile,
