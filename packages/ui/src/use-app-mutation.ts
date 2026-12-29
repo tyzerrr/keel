@@ -1,6 +1,6 @@
 import { type IdempotencyKey, IdempotencyKeySchema } from '@keel/runtime/idempotency';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { errAsync, Result, ResultAsync } from 'neverthrow';
+import { errAsync, Result } from 'neverthrow';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   isConflictError,
@@ -122,7 +122,7 @@ export const useAppMutation = <
   const queryClient = useQueryClient();
   const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>(EMPTY_FIELD_ERROR_MAP);
   const latestRequestSeq = useRef(0);
-  const inFlightRef = useRef<AppMutationFlight<TData> | null>(null);
+  const inFlightRef = useRef<AppMutationFlight | null>(null);
   const idempotencyKeyRef = useRef<IdempotencyKey | null>(null);
   const lastContentRef = useRef<ApiMutationContent | null>(null);
   const optionsRef = useRef(options);
@@ -134,10 +134,6 @@ export const useAppMutation = <
 
   const clearFieldErrors = useCallback(() => {
     setFieldErrors(keepEmptyFieldErrors);
-  }, []);
-
-  const resetIdempotencyKey = useCallback(() => {
-    idempotencyKeyRef.current = null;
   }, []);
 
   const { newIdempotencyKey } = options;
@@ -225,65 +221,53 @@ export const useAppMutation = <
     },
   });
 
-  const { mutateAsync: runMutationAsync } = mutation;
+  const { mutate: runMutation } = mutation;
 
   const startMutation = useCallback(
-    (
-      { content, run }: AppMutationTask<TData>,
-      variables: TVariables,
-    ): ResultAsync<TData, ApiError> => {
+    ({ content, run }: AppMutationTask<TData>, variables: TVariables): void => {
       const shouldLockFlight = concurrency === 'dropWhilePending';
       if (content !== null && content !== lastContentRef.current) {
         lastContentRef.current = content;
         idempotencyKeyRef.current = null;
       }
       const idempotencyKey = shouldLockFlight ? ensureIdempotencyKey() : createIdempotencyKey();
-      const result = ResultAsync.fromPromise(
-        runMutationAsync({ variables, run, idempotencyKey, releaseFlightLock: shouldLockFlight }),
-        (): ApiError => ({ kind: 'NetworkError' }),
-      ).andThen((settled) => settled);
       if (shouldLockFlight) {
-        inFlightRef.current = { content, result };
+        inFlightRef.current = { content };
       }
-      return result;
+      runMutation({ variables, run, idempotencyKey, releaseFlightLock: shouldLockFlight });
     },
-    [concurrency, createIdempotencyKey, ensureIdempotencyKey, runMutationAsync],
+    [concurrency, createIdempotencyKey, ensureIdempotencyKey, runMutation],
   );
 
   const rejectWhileInFlight = useCallback(
-    (variables: TVariables): ResultAsync<TData, ApiError> => {
+    (variables: TVariables): void => {
       const error: ApiError = { kind: 'NotSent', reason: 'RequestInFlight' };
       toast.push('error', errorToastMessageOf(error));
       optionsRef.current.onError?.(error, variables);
-      return errAsync(error);
     },
     [toast],
   );
 
-  const mutateAsync = useCallback(
-    (variables: TVariables): ResultAsync<TData, ApiError> => {
+  const mutate = useCallback(
+    (variables: TVariables): void => {
       const task = newAppMutationTask(optionsRef.current, variables);
       const flight = inFlightRef.current;
       if (flight === null) {
-        return startMutation(task, variables);
+        startMutation(task, variables);
+        return;
       }
-      return flight.content === task.content ? flight.result : rejectWhileInFlight(variables);
+      if (flight.content !== task.content) {
+        rejectWhileInFlight(variables);
+      }
     },
     [startMutation, rejectWhileInFlight],
-  );
-
-  const mutate = useCallback(
-    (variables: TVariables) => {
-      void mutateAsync(variables);
-    },
-    [mutateAsync],
   );
 
   const { isPending, data } = mutation;
   const state = useMemo(() => newAppMutationState(isPending, data), [isPending, data]);
 
   return useMemo<AppMutationResult<TData, TVariables>>(
-    () => ({ mutate, mutateAsync, resetIdempotencyKey, state, fieldErrors, clearFieldErrors }),
-    [mutate, mutateAsync, resetIdempotencyKey, state, fieldErrors, clearFieldErrors],
+    () => ({ mutate, state, fieldErrors, clearFieldErrors }),
+    [mutate, state, fieldErrors, clearFieldErrors],
   );
 };

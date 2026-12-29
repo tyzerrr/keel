@@ -22,9 +22,8 @@ export type AppMutationTask<TData> = {
   readonly run: (idempotencyKey: IdempotencyKey) => ResultAsync<TData, ApiError>;
 };
 
-export type AppMutationFlight<TData> = {
-  readonly content: AppMutationTask<TData>['content'];
-  readonly result: ResultAsync<TData, ApiError>;
+export type AppMutationFlight = {
+  readonly content: ApiMutationContent | null;
 };
 
 export type AppMutationInvocation<TData, TVariables> = {
@@ -96,8 +95,6 @@ export type AppMutationContext = {
 
 export type AppMutationResult<TData, TVariables = void> = {
   readonly mutate: (variables: TVariables) => void;
-  readonly mutateAsync: (variables: TVariables) => ResultAsync<TData, ApiError>;
-  readonly resetIdempotencyKey: () => void;
   readonly state: AppMutationState<TData>;
   readonly fieldErrors: FieldErrorMap;
   readonly clearFieldErrors: () => void;

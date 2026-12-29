@@ -425,6 +425,7 @@ const VALID: Readonly<Record<string, string>> = {
 const NOT_ASSIGNABLE = 2322;
 const NOT_ASSIGNABLE_ARGUMENT = 2345;
 const UNKNOWN_PROPERTY = 2353;
+const UNDEFINED_MEMBER = 2339;
 
 const MISUSES: readonly (readonly [string, string, number, string])[] = [
   [
@@ -604,7 +605,7 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   [
     '更新の記述をアプリから送信する',
     "apiMutation({ method: 'POST', path: '/api/clients', schema: ClientSchema }).send();",
-    2339,
+    UNDEFINED_MEMBER,
     "'send' does not exist",
   ],
   [
@@ -672,6 +673,24 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     'useAppMutation({ request: archiveOrRemove, affectedQueries: () => ({ invalidate: [] }) });',
     NOT_ASSIGNABLE,
     "'remove' is missing",
+  ],
+  [
+    '更新の結果を待って、画面側で次の処理をつなぐ（mutateAsync）',
+    'useAppMutation({ request: archive, affectedQueries }).mutateAsync(id);',
+    UNDEFINED_MEMBER,
+    "'mutateAsync' does not exist",
+  ],
+  [
+    '更新の結果を mutate の戻り値で受け取る',
+    'useAppMutation({ request: archive, affectedQueries }).mutate(id).map(() => id);',
+    UNDEFINED_MEMBER,
+    "'map' does not exist on type 'void'",
+  ],
+  [
+    '冪等キーを画面から作り直す（resetIdempotencyKey）',
+    'useAppMutation({ request: archive, affectedQueries }).resetIdempotencyKey();',
+    UNDEFINED_MEMBER,
+    "'resetIdempotencyKey' does not exist",
   ],
   [
     '別の種類の変数で更新を始める',

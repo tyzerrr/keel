@@ -2,7 +2,7 @@ import { IDEMPOTENCY_KEY_HEADER, IdempotencyKeySchema } from '@keel/runtime/idem
 import { QueryClient, QueryClientProvider, skipToken, useQuery } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, type Result, ResultAsync } from 'neverthrow';
 import { Profiler, type ReactNode, useEffect, useState } from 'react';
 import { afterEach, describe, expect, expectTypeOf, it, type Mock, vi } from 'vitest';
 import { z } from 'zod';
@@ -376,52 +376,6 @@ describe('useAppMutation', () => {
     });
   });
 
-  it('mutateAsync の結果を ResultAsync として andThen でつなぎ Ok / Err の両経路を受け取れる', async () => {
-    const user = userEvent.setup();
-
-    const Harness = () => {
-      const [output, setOutput] = useState('none');
-      const mutation = useAppMutation<string, string>({
-        mutationFn: (input) =>
-          input === 'ok' ? okAsync(`saved:${input}`) : errAsync(makeValidationError()),
-      });
-      const run = (input: string) => {
-        void mutation
-          .mutateAsync(input)
-          .andThen((data) => okAsync(`${data}:chained`))
-          .match(
-            (data) => setOutput(data),
-            (error) => setOutput(`err:${error.kind}`),
-          );
-      };
-
-      return (
-        <div>
-          <button type="button" onClick={() => run('ok')}>
-            成功
-          </button>
-          <button type="button" onClick={() => run('ng')}>
-            失敗
-          </button>
-          <span data-testid="output">{output}</span>
-        </div>
-      );
-    };
-
-    renderWithProviders(<Harness />);
-
-    await user.click(screen.getByRole('button', { name: '成功' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('output').textContent).toBe('saved:ok:chained');
-    });
-
-    await user.click(screen.getByRole('button', { name: '失敗' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('output').textContent).toBe('err:ApiError');
-    });
-    expect(screen.getByTestId('keel.toast.error').textContent).toBe('入力内容に誤りがあります');
-  });
-
   it('先行ミューテーションが後続の実行中に Err で完了したときエラートーストと onError は出すが fieldErrors と state は後続のものを保つ', async () => {
     const user = userEvent.setup();
     const onError = vi.fn();
@@ -743,49 +697,7 @@ describe('useAppMutation', () => {
     });
   });
 
-  it('既定の dropWhilePending は同時 mutateAsync 呼び出しを単一実行に集約する', async () => {
-    const resolvers: Array<(value: Result<string, ApiError>) => void> = [];
-    const results: string[] = [];
-
-    const Harness = () => {
-      const mutation = useAppMutation<string>({
-        mutationFn: () =>
-          ResultAsync.fromSafePromise(
-            new Promise<Result<string, ApiError>>((resolve) => {
-              resolvers.push(resolve);
-            }),
-          ).andThen((result) => result),
-      });
-
-      return (
-        <button
-          type="button"
-          onClick={() => {
-            const first = mutation.mutateAsync();
-            const second = mutation.mutateAsync();
-            void Promise.all([first, second]).then(([r1, r2]) => {
-              results.push(`${r1._unsafeUnwrap()}:${r2._unsafeUnwrap()}`);
-            });
-          }}
-        >
-          並列実行
-        </button>
-      );
-    };
-
-    renderWithProviders(<Harness />);
-    fireEvent.click(screen.getByRole('button', { name: '並列実行' }));
-    await waitFor(() => {
-      expect(resolvers).toHaveLength(1);
-    });
-
-    resolvers[0]?.(ok('shared'));
-    await waitFor(() => {
-      expect(results).toEqual(['shared:shared']);
-    });
-  });
-
-  it('IdempotencyKey は NetworkError・UnexpectedResponse・retryable で再利用し Ok・非 retryable・resetIdempotencyKey で更新する', async () => {
+  it('IdempotencyKey は NetworkError・UnexpectedResponse・retryable で再利用し Ok・非 retryable で更新する', async () => {
     const seq = { value: 0 };
     const fetchMock = stubFetch(async () => newJsonResponse('extra'))
       .mockRejectedValueOnce(new TypeError('offline'))
@@ -832,9 +744,6 @@ describe('useAppMutation', () => {
     await clickAndWait(4);
     await clickAndWait(5);
     await clickAndWait(6);
-    act(() => {
-      apiRef.get('api')?.resetIdempotencyKey();
-    });
     await clickAndWait(7);
 
     expect(listIdempotencyKeys(fetchMock)).toEqual([
@@ -844,7 +753,7 @@ describe('useAppMutation', () => {
       'key-1',
       'key-2',
       'key-3',
-      'key-4',
+      'key-3',
     ]);
   });
 
@@ -1061,6 +970,7 @@ describe('useAppMutation の request', () => {
 
   const openSaveForm = (fetchMock: Mock<typeof fetch>) => {
     vi.stubGlobal('fetch', fetchMock);
+    const settled = vi.fn();
     const results = new Map<'latest', AppMutationResult<Client, SaveInput>>();
 
     const Harness = () => {
@@ -1075,6 +985,8 @@ describe('useAppMutation の request', () => {
             schema: ClientSchema,
           }),
         affectedQueries: () => ({ invalidate: [] }),
+        onSuccess: settled,
+        onError: settled,
       });
       results.set('latest', mutation);
       return null;
@@ -1083,8 +995,12 @@ describe('useAppMutation の request', () => {
     renderWithProviders(<Harness />);
     return {
       save: async (input: SaveInput) => {
-        await act(async () => {
-          await results.get('latest')?.mutateAsync(input);
+        const settledCount = settled.mock.calls.length;
+        act(() => {
+          results.get('latest')?.mutate(input);
+        });
+        await waitFor(() => {
+          expect(settled).toHaveBeenCalledTimes(settledCount + 1);
         });
       },
       readKeys: () =>
@@ -1147,26 +1063,18 @@ describe('useAppMutation の request', () => {
     };
 
     renderWithProviders(<Harness />);
-    const submit = (version: number) => {
-      const submitted = results.get('latest')?.mutateAsync({ id: 'c-1', version });
-      if (submitted === undefined) {
-        throw new Error('フックが描画されていません');
-      }
-      return submitted;
+    const mutate = (version: number) => {
+      act(() => {
+        results.get('latest')?.mutate({ id: 'c-1', version });
+      });
     };
-    const first = submit(1);
+    mutate(1);
     await waitFor(() => {
       expect(screen.getByTestId('state').textContent).toBe('pending');
     });
 
     return {
-      first,
-      submit,
-      mutate: (version: number) => {
-        act(() => {
-          results.get('latest')?.mutate({ id: 'c-1', version });
-        });
-      },
+      mutate,
       complete: async () => {
         resolvers[0]?.(newClientResponse(2));
         await waitFor(() => {
@@ -1179,17 +1087,19 @@ describe('useAppMutation の request', () => {
     };
   };
 
-  it('送信中に同じ内容が来たら送らず、進行中の結果を共有する', async () => {
+  it('送信中に同じ内容が来たら、送らず、知らせず、進行中の更新を続ける', async () => {
     const form = await openPendingSave();
 
     form.mutate(1);
-    const second = form.submit(1);
     await form.complete();
 
-    expect((await form.first)._unsafeUnwrap()).toEqual({ id: 'c-1', version: 2 });
-    expect((await second)._unsafeUnwrap()).toEqual({ id: 'c-1', version: 2 });
     expect(form.readBodies()).toEqual(['{"version":1}']);
-    expect(form.onSuccess).toHaveBeenCalledTimes(1);
+    expect(form.onSuccess.mock.calls).toEqual([
+      [
+        { id: 'c-1', version: 2 },
+        { id: 'c-1', version: 1 },
+      ],
+    ]);
     expect(form.onError).not.toHaveBeenCalled();
     expect(screen.queryByTestId('keel.toast.error')).toBeNull();
   });
@@ -1220,16 +1130,19 @@ describe('useAppMutation の request', () => {
     ]);
   });
 
-  it('送信中に違う内容で mutateAsync すると、進行中の結果ではなく失敗を返し、完了後は送れる', async () => {
+  it('送信中に断った内容も、完了した後は送れる', async () => {
     const form = await openPendingSave();
-
-    const rejected = await act(async () => form.submit(5));
-    expect(rejected._unsafeUnwrapErr()).toEqual({ kind: 'NotSent', reason: 'RequestInFlight' });
-
+    form.mutate(5);
     await form.complete();
-    const accepted = await act(async () => form.submit(5));
 
-    expect(accepted._unsafeUnwrap()).toEqual({ id: 'c-1', version: 9 });
+    form.mutate(5);
+
+    await waitFor(() => {
+      expect(form.onSuccess).toHaveBeenLastCalledWith(
+        { id: 'c-1', version: 9 },
+        { id: 'c-1', version: 5 },
+      );
+    });
     expect(form.readBodies()).toEqual(['{"version":1}', '{"version":5}']);
   });
 
