@@ -1,0 +1,134 @@
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ESLint, type Linter } from 'eslint';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { newKeelEslintConfig } from '../presets/eslint.config.mjs';
+import { crossCuttingConfigs } from '../presets/eslint-base.mjs';
+
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+const appEslint = new ESLint({
+  cwd: '/repo',
+  overrideConfigFile: true,
+  overrideConfig: newKeelEslintConfig(),
+});
+
+const keelEslint = new ESLint({
+  cwd: repositoryRoot,
+  overrideConfigFile: resolve(repositoryRoot, 'eslint.config.js'),
+});
+
+const LinterOptionsConfigSchema = z.object({
+  linterOptions: z.object({
+    noInlineConfig: z.boolean().optional(),
+    reportUnusedDisableDirectives: z.union([z.number(), z.string()]).optional(),
+  }),
+});
+
+const lintApp = async (code: string, filePath: string): Promise<readonly Linter.LintMessage[]> => {
+  const results = await appEslint.lintText(code, { filePath: `/repo/${filePath}` });
+  return results.flatMap(({ messages }) => messages);
+};
+
+const lintKeel = async (code: string, filePath: string): Promise<readonly Linter.LintMessage[]> => {
+  const results = await keelEslint.lintText(code, {
+    filePath: resolve(repositoryRoot, filePath),
+  });
+  return results.flatMap(({ messages }) => messages);
+};
+
+describe('項目 1: インライン設定の禁止を crossCuttingConfigs で明示する (#212 R1)', () => {
+  const crossCuttingWithoutPlugin = new ESLint({
+    cwd: '/repo',
+    overrideConfigFile: true,
+    overrideConfig: crossCuttingConfigs.filter(({ name }) => name !== '@keel/strict'),
+  });
+
+  const REPRESENTATIVE_APP_PATHS = [
+    'apps/api/src/main.ts',
+    'apps/web/src/routes/index.tsx',
+    'apps/api/src/util.mts',
+    'apps/api/src/util.cts',
+    'apps/web/src/legacy.js',
+    'apps/web/src/legacy.jsx',
+    'apps/api/src/legacy.mjs',
+    'apps/api/src/legacy.cjs',
+    'packages/shared/src/index.ts',
+    'packages/shared/src/index.test.ts',
+    'apps/api/src/app.test.ts',
+    'apps/web/src/routes/index.test.tsx',
+    'e2e/smoke.spec.ts',
+  ] as const;
+
+  const REPRESENTATIVE_KEEL_PATHS = [
+    'packages/runtime/src/sample.ts',
+    'packages/ui/src/sample.tsx',
+    'packages/cli/src/sample.mts',
+    'packages/cli/src/sample.cts',
+    'packages/runtime/src/sample.js',
+    'packages/ui/src/sample.jsx',
+    'packages/cli/src/sample.mjs',
+    'packages/cli/src/sample.cjs',
+    'packages/runtime/src/sample.test.ts',
+    'packages/ui/src/sample.test.tsx',
+  ] as const;
+
+  it.each(REPRESENTATIVE_APP_PATHS)(
+    '@keel/strict を除いた crossCuttingConfigs 単体でも %s で noInlineConfig が true になる',
+    async (filePath) => {
+      const config = LinterOptionsConfigSchema.parse(
+        await crossCuttingWithoutPlugin.calculateConfigForFile(`/repo/${filePath}`),
+      );
+      expect(config.linterOptions).toEqual({
+        noInlineConfig: true,
+        reportUnusedDisableDirectives: 2,
+      });
+    },
+  );
+
+  it.each(REPRESENTATIVE_APP_PATHS)(
+    'アプリ向けプリセットの %s で noInlineConfig が true になる',
+    async (filePath) => {
+      const config = LinterOptionsConfigSchema.parse(
+        await appEslint.calculateConfigForFile(`/repo/${filePath}`),
+      );
+      expect(config.linterOptions).toEqual({
+        noInlineConfig: true,
+        reportUnusedDisableDirectives: 2,
+      });
+    },
+  );
+
+  it.each(REPRESENTATIVE_KEEL_PATHS)(
+    'keel 自身の設定の %s で noInlineConfig が true になる',
+    async (filePath) => {
+      const config = LinterOptionsConfigSchema.parse(
+        await keelEslint.calculateConfigForFile(resolve(repositoryRoot, filePath)),
+      );
+      expect(config.linterOptions).toEqual({
+        noInlineConfig: true,
+        reportUnusedDisableDirectives: 2,
+      });
+    },
+  );
+
+  it('プラグイン設定なしでも eslint-disable コメントがルール違反を抑制できない', async () => {
+    const code = '/* eslint-disable functional/no-classes */\nexport class Bypass {}\n';
+    const results = await crossCuttingWithoutPlugin.lintText(code, {
+      filePath: '/repo/apps/api/src/bypass.ts',
+    });
+    const ruleIds = results.flatMap(({ messages }) => messages.map(({ ruleId }) => ruleId));
+    expect(ruleIds).toContain('functional/no-classes');
+  });
+
+  it('アプリと keel 自身の両方で eslint-disable が機能しない', async () => {
+    const code = '/* eslint-disable */\nexport class Bypass {}\n';
+    const appRules = (await lintApp(code, 'apps/api/src/bypass.ts')).map(({ ruleId }) => ruleId);
+    const keelRules = (await lintKeel(code, 'packages/runtime/src/bypass.ts')).map(
+      ({ ruleId }) => ruleId,
+    );
+    expect(appRules).toContain('functional/no-classes');
+    expect(keelRules).toContain('functional/no-classes');
+  });
+});
