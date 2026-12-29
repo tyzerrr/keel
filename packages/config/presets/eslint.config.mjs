@@ -962,7 +962,13 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     }),
     newRestrictionConfigs({
       files: packageSourceFiles,
-      groups: [appNoBindCallApplyGroup, runtimeTestingImportGroup, packageRawHonoAppGroup],
+      groups: [
+        appNoBindCallApplyGroup,
+        runtimeTestingImportGroup,
+        packageRawHonoAppGroup,
+        appImmutableDataGroup,
+        appImmutableEntryGroup,
+      ],
     }),
     newAppConfigs({ files: appFiles, groups: [appRawHonoAppGroup] }),
     newAppConfigs({
