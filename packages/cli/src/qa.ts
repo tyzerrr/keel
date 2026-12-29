@@ -453,6 +453,16 @@ const readQaConfig = (
     );
 };
 
+const decodeDatabaseUsername = Result.fromThrowable(
+  (value: string): string => decodeURIComponent(value),
+  () =>
+    preflightFailure(
+      'usage_error',
+      'config_invalid',
+      'DATABASE_URL のユーザー名に含まれるパーセントエンコードを解釈できません',
+    ),
+);
+
 const newQaDatabaseUrl = (
   baseUrl: string,
 ): Result<{ readonly url: string; readonly user: string }, QaFailure> => {
@@ -463,10 +473,11 @@ const newQaDatabaseUrl = (
     );
   }
   parsed.pathname = `/${QA_DATABASE_NAME}`;
-  return ok({
-    url: parsed.toString(),
-    user: parsed.username.length > 0 ? decodeURIComponent(parsed.username) : 'postgres',
-  });
+  const url = parsed.toString();
+  if (parsed.username.length === 0) {
+    return ok({ url, user: 'postgres' });
+  }
+  return decodeDatabaseUsername(parsed.username).map((user) => ({ url, user }));
 };
 
 const newEnvArgs = (env: Readonly<Record<string, string>>): readonly string[] =>

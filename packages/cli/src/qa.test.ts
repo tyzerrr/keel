@@ -603,6 +603,41 @@ describe('runQa の PREFLIGHT 失敗', () => {
     });
   });
 
+  it('DATABASE_URL のユーザー名に不正なパーセントエンコードがある場合は例外を投げず exit 2 (config_invalid)', async () => {
+    const world = createWorld({
+      env: { DATABASE_URL: 'postgresql://keel%ZZ:s3cret@127.0.0.1:5439/poc_invoice' },
+    });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      category: 'usage_error',
+      error: { phase: 'PREFLIGHT', code: 'config_invalid' },
+    });
+    expect(phaseNames(report)).toEqual(['PREFLIGHT', 'COLLECT', 'TEARDOWN']);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('DATABASE_URL のパーセントエンコード済みユーザー名をデコードして psql に渡す', async () => {
+    const world = createWorld({
+      env: { DATABASE_URL: 'postgresql://keel%2Bqa:s3cret@127.0.0.1:5439/poc_invoice' },
+    });
+    const report = await run(world);
+
+    expect(report.ok).toBe(true);
+    expect(callNamed(world, 'db-recreate')?.args.slice(0, 8)).toEqual([
+      'compose',
+      'exec',
+      '-T',
+      'postgres',
+      'psql',
+      '-U',
+      'keel+qa',
+      '-d',
+    ]);
+  });
+
   it('生存中の PID が持つロックは exit 5 で既存ロックに触れない', async () => {
     const world = createWorld({ alivePids: [777] });
     const content = JSON.stringify({
