@@ -289,4 +289,32 @@ describe('parseApiResponse', () => {
   it('newNetworkError で明示的に NetworkError を組み立てられる', () => {
     expect(newNetworkError()).toEqual({ kind: 'NetworkError' });
   });
+
+  it.each([
+    {
+      name: 'transform の中の new URL が例外を投げる',
+      schema: z.object({ value: z.string().transform((value) => new URL(value).href) }),
+    },
+    {
+      name: 'refine の中の BigInt が例外を投げる',
+      schema: z.object({ value: z.string().refine((value) => BigInt(value) > 0n) }),
+    },
+    {
+      name: 'refine が非同期で同期の検証では扱えない',
+      schema: z.object({ value: z.string().refine(() => Promise.resolve(true)) }),
+    },
+    {
+      name: 'transform が非同期で同期の検証では扱えない',
+      schema: z.object({ value: z.string().transform((value) => Promise.resolve(value)) }),
+    },
+  ])(
+    '$name スキーマでも reject せず応答のステータスを保った UnexpectedResponse を返す',
+    async ({ schema }) => {
+      const response = new Response(JSON.stringify({ value: 'keel' }), { status: 201 });
+
+      const result = await parseApiResponse<unknown>(response, schema);
+
+      expect(result._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status: 201 });
+    },
+  );
 });
