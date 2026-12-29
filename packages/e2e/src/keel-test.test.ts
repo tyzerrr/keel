@@ -29,6 +29,7 @@ import {
   parseQaApiPath,
   parseQaIsoDateTime,
   parseQaScenario,
+  resolveConsoleLocationUrl,
 } from './keel-test.ts';
 import type {
   CreateKeelTest,
@@ -731,6 +732,43 @@ describe('createKeelTest 自動監視・expectResponse・添付ファイル', ()
     ).resolves.toBeUndefined();
 
     expect(harness.attachments.map((a) => a.name)).toEqual(['keel-api-observations']);
+  });
+
+  it('resolveConsoleLocationUrl は解析可能な URL を返し、空文字など解析不能な URL は抑制不能な undefined を返す', () => {
+    expect(resolveConsoleLocationUrl('http://127.0.0.1:3101/api/invoices/missing')).toBe(
+      'http://127.0.0.1:3101/api/invoices/missing',
+    );
+    expect(resolveConsoleLocationUrl('')).toBeUndefined();
+  });
+
+  it('console.error の発生元 URL が解析できない場合は expectResponse で抑制せず console_error として失格にする', async () => {
+    const harness = createFakeHarness();
+    const url = `${DEFAULT_QA_API_URL}/api/invoices/missing`;
+
+    await expect(
+      harness.runTest(async (qa) => {
+        qa.expectResponse({
+          method: 'GET',
+          route: '/api/invoices/{id}',
+          status: 404,
+          code: 'NOT_FOUND',
+        });
+        harness.emitConsole(
+          'error',
+          'Failed to load resource: the server responded with a status of 404 (Not Found)',
+          '',
+        );
+        harness.emitResponse({
+          status: 404,
+          method: 'GET',
+          url,
+          bodyText: apiErrorJson('NOT_FOUND', '請求書が見つかりません'),
+        });
+      }),
+    ).rejects.toThrow('Failed to load resource: the server responded with a status of 404');
+
+    const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+    expect(disqBody.map((d: { readonly kind: string }) => d.kind)).toEqual(['console_error']);
   });
 
   it('未宣言 4xx・5xx・console.error・pageerror で keel-disqualified を添付し失敗させる', async () => {

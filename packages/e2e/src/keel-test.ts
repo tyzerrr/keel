@@ -193,6 +193,15 @@ const disableHttpCache = <TPage extends KeelPage>(
     newInternalError,
   ).map(() => undefined);
 
+const treatUnparseableConsoleLocationAsUnsuppressible = (_error: InvalidArgumentError): undefined =>
+  undefined;
+
+export const resolveConsoleLocationUrl = (rawLocationUrl: string): RequestUrl | undefined =>
+  parseRequestUrl(rawLocationUrl).match(
+    (url) => url,
+    treatUnparseableConsoleLocationAsUnsuppressible,
+  );
+
 const attachContextMonitoring = <TPage extends KeelPage>(
   targetContext: KeelContext<TPage>,
   collector: ErrorCollector,
@@ -201,10 +210,9 @@ const attachContextMonitoring = <TPage extends KeelPage>(
 ): void => {
   targetContext.on('console', (message) => {
     if (message.type() === 'error') {
-      const locationUrlResult = parseRequestUrl(message.location().url);
       collector.recordConsoleError(
         newConsoleErrorMessage(message.text()),
-        locationUrlResult.isOk() ? locationUrlResult.value : undefined,
+        resolveConsoleLocationUrl(message.location().url),
       );
     }
   });
