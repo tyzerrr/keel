@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { newInternalError, newInvalidArgumentError } from '@keel/runtime';
 import { err, errAsync, ok, okAsync } from 'neverthrow';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from './cli.ts';
 import type { CliIo } from './cli.type.ts';
 import { extractFeatureMap } from './featuremap.ts';
@@ -1019,6 +1019,152 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
       { pgid: 9102, signal: 'SIGKILL' },
     ]);
     expect(report.phases.find((phase) => phase.name === 'TEARDOWN')?.durationMs).toBe(5_000);
+  });
+});
+
+describe('runQa が結果に残す文字列のローカルパスの秘匿', () => {
+  const HOME = '/home/tester';
+  const HOME_FILE = `${HOME}/work/app/a.ts:1:2`;
+  const REDACTED_FILE = '~/work/app/a.ts:1:2';
+  const OFFSETS = [1, HOME.length - 2, HOME.length - 1];
+
+  beforeEach(() => {
+    vi.stubEnv('HOME', HOME);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('存在しない --cwd を知らせる文は、ホームを伏せたうえで、どのパスかを残す', async () => {
+    const world = createWorld();
+
+    const report = QaRunReportSchema.parse(
+      (await runQa({ cwd: `${HOME}/work/missing` }, world.deps))._unsafeUnwrap(),
+    );
+
+    expect(report.error).toMatchObject({
+      code: 'cwd_invalid',
+      message: '--cwd が存在しません: ~/work/missing',
+    });
+  });
+
+  const expectNoHome = (world: World, report: QaRunReport): void => {
+    const saved = ['report.json', 'tests.json'].map((name) =>
+      readFileSync(join(world.cwd, RUN_DIR, name), 'utf8'),
+    );
+    [JSON.stringify(report), ...saved].forEach((text) => {
+      expect(text).not.toContain(HOME);
+    });
+  };
+
+  it.each(OFFSETS)(
+    'コマンド出力の末尾 1,000 文字の切れ目がホームのパスの %i 文字目に来ても断片を残さない',
+    async (offset) => {
+      const tail = 'y'.repeat(1_000 - (HOME_FILE.length - offset) - 1);
+      const world = createWorld({
+        steps: { 'schema-push': { exitCode: 1, stderr: `${HOME_FILE} ${tail}` } },
+      });
+
+      const report = await run(world);
+
+      expect(report.error?.message).toBe(
+        `keel_qa への db:push に失敗しました (exit 1): ${REDACTED_FILE} ${tail}`,
+      );
+      expectNoHome(world, report);
+      expect(readFileSync(join(world.cwd, RUN_DIR, 'schema-push.log'), 'utf8')).toContain(
+        HOME_FILE,
+      );
+    },
+  );
+
+  const runWithPlaywrightError = async (params: {
+    readonly step: 'playwright-list' | 'playwright-test';
+    readonly message: string;
+  }): Promise<{ readonly world: World; readonly report: QaRunReport }> => {
+    const results = [
+      { title: T1, status: 'expected', results: [passed] },
+      { title: T2, status: 'expected', results: [passed] },
+    ];
+    const stdout = newPlaywrightJson('/repo', results).replace(
+      '"errors":[]}',
+      () => `"errors":${JSON.stringify([{ message: params.message }])}}`,
+    );
+    const world = createWorld({ steps: { [params.step]: { exitCode: 1, stdout } } });
+    return { world, report: await run(world) };
+  };
+
+  it.each(OFFSETS)(
+    'LIST の Playwright エラーの末尾 1,000 文字の切れ目がホームのパスの %i 文字目に来ても断片を残さない',
+    async (offset) => {
+      const tail = 'y'.repeat(1_000 - (HOME_FILE.length - offset) - 2);
+
+      const { world, report } = await runWithPlaywrightError({
+        step: 'playwright-list',
+        message: `${HOME_FILE} ${tail}`,
+      });
+
+      expect(report.error?.message).toBe(
+        `playwright test --list に失敗しました (exit 1): ${REDACTED_FILE} ${tail}\n`,
+      );
+      expectNoHome(world, report);
+    },
+  );
+
+  it.each(OFFSETS)(
+    'TEST の Playwright エラーの先頭 1,000 文字の切れ目がホームのパスの %i 文字目に来ても断片を残さない',
+    async (offset) => {
+      const head = 'y'.repeat(1_000 - offset - 1);
+
+      const { world, report } = await runWithPlaywrightError({
+        step: 'playwright-test',
+        message: `${head} ${HOME_FILE}`,
+      });
+
+      expect(report.error?.message).toBe(
+        `Playwright がエラーで終了しました (exit 1): ${head} ${REDACTED_FILE.slice(0, offset)}`,
+      );
+      expectNoHome(world, report);
+    },
+  );
+
+  it('外部コマンドの起動エラーと Feature Map の抽出エラーのパスも伏せる', async () => {
+    const boot = createWorld();
+    const bootReport = await run({
+      ...boot,
+      deps: {
+        ...boot.deps,
+        spawnDaemon: () => err(newInternalError(new Error(`spawn ${HOME}/bin/pnpm ENOENT`))),
+      },
+    });
+    const map = createWorld({
+      extractFeatureMap: () =>
+        err(newInternalError(new Error(`ENOENT: ${HOME}/work/app/router.tsx`))),
+    });
+
+    expect(bootReport.error?.message).toContain('spawn ~/bin/pnpm ENOENT');
+    expect((await run(map)).coverage).toMatchObject({ message: 'ENOENT: ~/work/app/router.tsx' });
+  });
+
+  it('プロジェクト配下のパスはプロジェクト相対にする', async () => {
+    const world = createWorld();
+    rmSync(join(world.cwd, 'node_modules'), { recursive: true });
+
+    const report = await run(world);
+
+    expect(report.error?.message.startsWith('./node_modules/@keel/e2e から')).toBe(true);
+    expect(JSON.stringify(report)).not.toContain(world.cwd);
+  });
+
+  it('壊れた LIST の出力は、抜粋の代わりにログのパスを示す', async () => {
+    const world = createWorld({
+      steps: { 'playwright-list': { stdout: `{ ${HOME}/work/app` } },
+    });
+
+    expect((await run(world)).error).toMatchObject({
+      code: 'playwright_report_invalid',
+      logPath: `${RUN_DIR}/playwright-list.log`,
+    });
   });
 });
 
