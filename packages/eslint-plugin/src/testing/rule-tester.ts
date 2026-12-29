@@ -14,3 +14,25 @@ export const newRuleTester = (): RuleTester =>
       sourceType: 'module',
     },
   });
+
+const TYPED_TEST_TIMEOUT_MS = 30_000;
+
+export const newTypedRuleTester = (): Pick<RuleTester, 'run'> => {
+  const ruleTester = new RuleTester({
+    languageOptions: {
+      parser: tsParser,
+      ecmaVersion: 2023,
+      sourceType: 'module',
+      parserOptions: {
+        projectService: { allowDefaultProject: ['*.ts'] },
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+  });
+  const run: RuleTester['run'] = (ruleName, rule, tests) => {
+    describe('型情報付き', { timeout: TYPED_TEST_TIMEOUT_MS }, () => {
+      ruleTester.run(ruleName, rule, tests);
+    });
+  };
+  return { run };
+};
