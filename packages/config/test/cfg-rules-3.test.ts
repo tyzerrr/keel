@@ -845,3 +845,153 @@ describe('項目 4: no-zod-coerce でオブジェクトリテラルの coerce �
     ).toEqual([]);
   });
 });
+
+describe('項目 7: アプリ本番コードで項目 5 以外の書き換え入口を禁止する', () => {
+  const IMMUTABLE_ENTRY_FRAGMENT =
+    'オブジェクトや配列を書き換える関数（Object.assign・defineProperty・setPrototypeOf・Reflect・Proxy・アクセサなど）を使わないでください';
+
+  it.each([
+    ['別名経由の O.assign', 'const O = Object;\nexport const x = O.assign(a, b);\n'],
+    ['ブラケット記法 O["assign"]', "const O = Object;\nexport const x = O['assign'](a, b);\n"],
+    [
+      'テンプレートブラケット記法 O[`assign`]',
+      'const O = Object;\nexport const x = O[`assign`](a, b);\n',
+    ],
+    ['分割代入 const { assign } = O', 'const { assign } = O;\nexport const x = assign(a, b);\n'],
+    [
+      '別名分割代入 const { assign: m } = O',
+      'const { assign: m } = O;\nexport const x = m(a, b);\n',
+    ],
+    [
+      '引数分割代入 ({ assign }) => assign',
+      'export const f = ({ assign }: typeof Object) => assign;\n',
+    ],
+    ['別名経由の O.defineProperty', "const O = Object;\nO.defineProperty(a, 'k', { value: 1 });\n"],
+    [
+      'ブラケット記法 O["defineProperty"]',
+      "const O = Object;\nO['defineProperty'](a, 'k', { value: 1 });\n",
+    ],
+    [
+      '別名経由の O.defineProperties',
+      'const O = Object;\nO.defineProperties(a, { k: { value: 1 } });\n',
+    ],
+    ['別名経由の O.setPrototypeOf', 'const O = Object;\nO.setPrototypeOf(a, null);\n'],
+    ['受け手不問の deleteProperty', "export const ok = r.deleteProperty(a, 'k');\n"],
+    ['ブラケット記法 r["deleteProperty"]', "export const ok = r['deleteProperty'](a, 'k');\n"],
+    ['__defineGetter__ (ドット)', "a.__defineGetter__('k', () => 1);\n"],
+    ['__defineGetter__ (ブラケット)', "a['__defineGetter__']('k', () => 1);\n"],
+    ['__defineSetter__ (ドット)', "a.__defineSetter__('k', (v: unknown) => { void v; });\n"],
+    [
+      '__defineSetter__ (分割代入)',
+      'const { __defineSetter__: defSet } = a;\nexport const x = defSet;\n',
+    ],
+    ['任意オブジェクトの .Reflect', 'export const R = g.Reflect;\n'],
+    ['任意オブジェクトの ["Reflect"]', "export const R = g['Reflect'];\n"],
+    ['任意オブジェクトの [`Reflect`]', 'export const R = g[`Reflect`];\n'],
+    ['任意オブジェクトからの Reflect 分割代入', 'const { Reflect: R } = g;\nexport const x = R;\n'],
+    ['任意オブジェクトの .Proxy', 'export const P = g.Proxy;\n'],
+    ['任意オブジェクトの ["Proxy"]', "export const P = g['Proxy'];\n"],
+    ['任意オブジェクトの [`Proxy`]', 'export const P = g[`Proxy`];\n'],
+    ['任意オブジェクトからの Proxy 分割代入', 'const { Proxy: P } = g;\nexport const x = P;\n'],
+  ])('apps/*/src の本番コードでプロパティ経由 (%s) を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/api/src/adapter/infrastructure/db/client.ts',
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'apps/web/src/shared/api-client.ts',
+      'apps/worker/src/job.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-properties',
+        IMMUTABLE_ENTRY_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    ['グローバル Reflect 別名', 'export const R = Reflect;\n'],
+    ['Reflect.set', "export const ok = Reflect.set(a, 'k', 1);\n"],
+    ['Reflect.construct', 'export const x = Reflect.construct(Fn, []);\n'],
+    ['グローバル Proxy 別名', 'export const P = Proxy;\n'],
+    ['new Proxy', 'export const p = new Proxy({}, {});\n'],
+    ['globalThis.Reflect', 'export const R = globalThis.Reflect;\n'],
+    ['window["Proxy"]', "export const P = window['Proxy'];\n"],
+    [
+      'globalThis からの Reflect 分割代入',
+      'const { Reflect: R } = globalThis;\nexport const x = R;\n',
+    ],
+  ])('apps/*/src の本番コードで Reflect / Proxy (%s) を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'apps/worker/src/job.ts',
+    ]) {
+      const hits = (await lintApp(code, filePath)).filter(
+        ({ ruleId }) =>
+          ruleId === 'no-restricted-globals' ||
+          ruleId === 'no-restricted-properties' ||
+          ruleId === 'no-restricted-syntax',
+      );
+      expect({ filePath, hit: hits.length >= 1 }).toEqual({ filePath, hit: true });
+    }
+  });
+
+  it.each([
+    ['オブジェクトリテラルの getter', 'export const o = { get x() { return 1; } };\n'],
+    ['オブジェクトリテラルの setter', 'export const o = { set x(v: number) { void v; } };\n'],
+    ['文字列キーの getter', "export const o = { get 'x'() { return 1; } };\n"],
+    ['計算キーの getter', 'export const o = { get [k]() { return 1; } };\n'],
+    [
+      'ネストしたオブジェクトの getter',
+      'export const o = { nested: { get x() { return 1; } } };\n',
+    ],
+  ])('apps/*/src の本番コードでアクセサ (%s) を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/api/src/adapter/infrastructure/db/client.ts',
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'apps/web/src/shared/api-client.ts',
+      'apps/worker/src/job.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        IMMUTABLE_ENTRY_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    [
+      'apps/api/src/app.ts',
+      'export const o = { assign: true, defineProperty: 1, Reflect: 2, Proxy: 3 };\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const o = { get() { return 1; }, set(v: number) { return v; } };\n',
+    ],
+    ['apps/api/src/app.ts', 'export const merged = { ...a, ...b };\n'],
+    [
+      'apps/web/src/shared/qa-auth.test.ts',
+      "Object.defineProperty(globalThis, 'document', { value: { get cookie() { return ''; }, set cookie(v: string) { void v; } } });\nReflect.deleteProperty(globalThis, 'document');\n",
+    ],
+    [
+      'apps/api/src/app.test.ts',
+      'export const x = Object.assign({}, a);\nexport const p = new Proxy({}, {});\n',
+    ],
+    ['e2e/smoke.spec.ts', 'export const o = { get x() { return 1; } };\n'],
+  ])('%s で正当な書き方・対象外ファイルは許可する: %s', async (filePath, code) => {
+    const messages = await lintApp(code, filePath);
+    expect(messages.filter((m) => m.message.includes(IMMUTABLE_ENTRY_FRAGMENT))).toEqual([]);
+  });
+
+  it('keel 本体のパッケージはアプリ専用ルールの対象外である', async () => {
+    const code =
+      'export const x = Object.assign({}, a);\nexport const o = { get x() { return 1; } };\n';
+    const messages = await lintKeel(code, 'packages/runtime/src/sample.ts');
+    expect(messages.filter((m) => m.message.includes(IMMUTABLE_ENTRY_FRAGMENT))).toEqual([]);
+  });
+});
