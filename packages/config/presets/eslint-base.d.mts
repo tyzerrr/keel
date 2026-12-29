@@ -37,6 +37,14 @@ export interface RestrictionGroup {
   readonly rules?: Linter.RulesRecord;
 }
 
+export interface Exemption {
+  readonly files: readonly string[];
+  readonly exempt:
+    | { readonly group: string }
+    | { readonly rule: string; readonly names?: readonly string[] };
+  readonly reason: string;
+}
+
 type FilePatterns = readonly (string | readonly string[])[];
 
 export declare const crossCuttingGroups: readonly RestrictionGroup[];
@@ -52,5 +60,7 @@ export declare const newRestrictionConfigs: (options: {
   readonly groups?: readonly RestrictionGroup[];
   readonly exemptGroupNames?: readonly string[];
 }) => Linter.Config[];
+
+export declare const newExemptionConfigs: (exemptions: readonly Exemption[]) => Linter.Config[];
 
 export declare const crossCuttingConfigs: Linter.Config[];
