@@ -3403,6 +3403,60 @@ describe('ルート定義の問題の検出', () => {
     ]);
   });
 
+  it('先に登録したパラメータのルートが応答してしまう固定の文字列のルートを見つける', async () => {
+    const schema = z.object({ name: z.string() });
+    const item = keelPublicRoute({
+      method: 'get',
+      path: '/api/a/{id}',
+      request: { params: z.object({ id: z.enum(['new']) }) },
+      response: { status: 200, description: 'ok', schema },
+      handler: () => okAsync({ name: 'item' }),
+    });
+    const fixed = keelPublicRoute({
+      method: 'get',
+      path: '/api/a/new',
+      request: {},
+      response: { status: 200, description: 'ok', schema },
+      handler: () => okAsync({ name: 'new' }),
+    });
+    const requestNew = async (routes: readonly KeelRoute<never>[]): Promise<unknown> =>
+      readJson(await newTestApp({ routes }).request('/api/a/new'));
+
+    expect(await requestNew([item, fixed])).toEqual({ name: 'item' });
+    expect(checkRoutes([item, fixed])[0]).toEqual([
+      'Error: ルートの定義に問題があります:',
+      '- GET /api/a/new: GET /api/a/new への要求が、先に登録した GET /api/a/{id} に届きます。GET /api/a/new を GET /api/a/{id} より先に登録するか、パスを変えてください',
+    ]);
+    expect(await requestNew([fixed, item])).toEqual({ name: 'new' });
+    expect(checkRoutes([fixed, item])).toEqual([['ok'], ['ok']]);
+  });
+
+  it('パラメータは空のセグメントに一致しないので、後に登録した / や末尾 / のルートを問題にしない', async () => {
+    const newNamedRoute = (
+      path: KeelRoutePath,
+      request: Partial<Readonly<Record<'params', z.AnyZodObject>>> = {},
+    ): KeelRoute<never> =>
+      keelPublicRoute({
+        method: 'get',
+        path,
+        request,
+        response: { status: 200, description: 'ok', schema: z.object({ path: z.string() }) },
+        handler: () => okAsync({ path }),
+      });
+    const params = z.object({ id: z.enum(['new']) });
+    const routes = [
+      newNamedRoute('/{id}', { params }),
+      newNamedRoute('/'),
+      newNamedRoute('/a/{id}', { params }),
+      newNamedRoute('/a/'),
+    ];
+    const app = newTestApp({ routes });
+
+    expect(await readJson(await app.request('/'))).toEqual({ path: '/' });
+    expect(await readJson(await app.request('/new'))).toEqual({ path: '/{id}' });
+    expect(checkRoutes(routes)).toEqual([['ok'], ['ok']]);
+  });
+
   it('作ったルートの定義は、後から書き換えられない', () => {
     const { [KEEL_ROUTE]: definition } = newRoute('/api/a/{id}');
 
