@@ -228,10 +228,11 @@ const appSyntax = [
 ];
 
 const queryClientMessage =
-  'QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。';
+  'QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。型注釈だけなら import type { QueryClient } を使ってください。';
 const queryClientImportPaths = ['@tanstack/react-query', '@tanstack/query-core'].map((name) => ({
   name,
   importNames: ['QueryClient'],
+  allowTypeImports: true,
   message: queryClientMessage,
 }));
 

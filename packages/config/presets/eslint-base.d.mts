@@ -8,6 +8,7 @@ interface RestrictedSyntax {
 interface RestrictedImportPath {
   readonly name: string;
   readonly importNames?: readonly string[];
+  readonly allowTypeImports?: boolean;
   readonly message: string;
 }
 

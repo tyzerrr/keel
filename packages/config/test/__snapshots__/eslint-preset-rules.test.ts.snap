@@ -180,8 +180,8 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
-      "no-restricted-imports [2] path {"name":"@tanstack/query-core","importNames":["QueryClient"],"message":"QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。"}",
-      "no-restricted-imports [2] path {"name":"@tanstack/react-query","importNames":["QueryClient"],"message":"QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。"}",
+      "no-restricted-imports [2] path {"name":"@tanstack/query-core","importNames":["QueryClient"],"allowTypeImports":true,"message":"QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。型注釈だけなら import type { QueryClient } を使ってください。"}",
+      "no-restricted-imports [2] path {"name":"@tanstack/react-query","importNames":["QueryClient"],"allowTypeImports":true,"message":"QueryClient を直接生成せず、@keel/ui の createKeelQueryClient を使ってください。型注釈だけなら import type { QueryClient } を使ってください。"}",
       "no-restricted-properties [2] {"object":"navigator","property":"webdriver","message":"navigator.webdriver で自動テストを検知して挙動を変えることは禁止です。"}",
       "no-restricted-properties [2] {"property":"KEEL_ENV","message":"アプリコードで KEEL_ENV を参照して QA 時だけ挙動を変えることは禁止です。依存の差し替えは qa-main で行ってください。"}",
       "no-restricted-syntax [2] {"selector":"AssignmentExpression > Identifier.left[name='onerror']","message":"onerror を上書きしてエラー検知を握りつぶすことは禁止です。"}",
