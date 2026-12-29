@@ -120,7 +120,7 @@ const isCommonJsConfigFile = (fileName: ViteConfigFileName): boolean =>
 const newCommonJsMigrationInspection = (fileName: ViteConfigFileName): ViteConfigInspection => ({
   kind: 'invalid',
   message: DiagnosticMessageSchema.parse(
-    `${WEB_DIR}/${fileName}: CommonJS 形式の Vite 設定ファイルは ${KEEL_VITE_MODULE} の静的検証に対応していません。${WEB_VITE_CONFIG_TS} へ移行し、${newFixInstruction(WEB_VITE_CONFIG_TS)}`,
+    `${WEB_DIR}/${fileName}: ${KEEL_VITE_MODULE} は ESM 専用のため、CommonJS として読み込まれる Vite 設定ファイルでは使えません。${WEB_VITE_CONFIG_TS} へ移行し、${newFixInstruction(WEB_VITE_CONFIG_TS)}`,
   ),
 });
 
@@ -393,6 +393,9 @@ export const inspectViteConfigSource = (
   source: string,
   fileName: ViteConfigFileName,
 ): ViteConfigInspection => {
+  if (isCommonJsConfigFile(fileName)) {
+    return newCommonJsMigrationInspection(fileName);
+  }
   const project = newTsProject();
   project.compilerOptions.set({ allowJs: true, noLib: true });
   const sourceFile = project.createSourceFile(fileName, source, { overwrite: true });
@@ -406,9 +409,7 @@ export const inspectViteConfigSource = (
     .filter((assignment) => !assignment.isExportEquals());
   const defaultFunctions = sourceFile.getFunctions().filter((fn) => fn.isDefaultExport());
   if (exportAssignments.length + defaultFunctions.length !== 1) {
-    return isCommonJsConfigFile(fileName)
-      ? newCommonJsMigrationInspection(fileName)
-      : newInvalidInspection(fileName, 'default export の Vite 設定が見つかりません。');
+    return newInvalidInspection(fileName, 'default export の Vite 設定が見つかりません。');
   }
 
   const [defaultFn] = defaultFunctions;

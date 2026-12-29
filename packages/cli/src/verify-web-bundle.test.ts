@@ -935,7 +935,7 @@ export default defineConfig({ plugins: [react()] });
     expect(check.stderr).toContain('keelVite()');
   });
 
-  it('vite.config.cts だけで export default に keelVite() を直接組み込んでいる場合は成功する', async () => {
+  it('vite.config.cts だけで export default に keelVite() を直接組み込んでいても ESM 専用のため vite.config.ts への移行を示して失敗する', async () => {
     const cwd = DirectoryPathSchema.parse(createTempProject());
     writeWebProject(
       cwd,
@@ -949,10 +949,72 @@ export default defineConfig({ plugins: [react()] });
 
     expect(check).toMatchObject({
       name: 'web-bundle',
-      status: 'passed',
-      ok: true,
-      exitCode: 0,
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
     });
+    expect(check.stderr).toContain('apps/web/vite.config.cts');
+    expect(check.stderr).toContain('ESM 専用');
+    expect(check.stderr).toContain('CommonJS');
+    expect(check.stderr).toContain('apps/web/vite.config.ts');
+    expect(check.stderr).toContain('@keel/config/vite');
+    expect(check.stderr).toContain('keelVite()');
+    expect(check.stderr).not.toContain('apps/web/vite.config.cts の plugins 配列');
+  });
+
+  it('vite.config.cjs だけで export default に keelVite() を直接組み込んでいても ESM 専用のため vite.config.ts への移行を示して失敗する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeWebProject(
+      cwd,
+      { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
+      {
+        'vite.config.cjs': VALID_VITE_CONFIG,
+      },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+    });
+    expect(check.stderr).toContain('apps/web/vite.config.cjs');
+    expect(check.stderr).toContain('ESM 専用');
+    expect(check.stderr).toContain('CommonJS');
+    expect(check.stderr).toContain('apps/web/vite.config.ts');
+    expect(check.stderr).toContain('@keel/config/vite');
+    expect(check.stderr).toContain('keelVite()');
+    expect(check.stderr).not.toContain('apps/web/vite.config.cjs の plugins 配列');
+  });
+
+  it('vite.config.cts に export default があっても keelVite() がない場合は vite.config.cts への追記ではなく vite.config.ts への移行を示して失敗する', async () => {
+    const cwd = DirectoryPathSchema.parse(createTempProject());
+    writeWebProject(
+      cwd,
+      { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
+      {
+        'vite.config.cts': `
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+export default defineConfig({ plugins: [react()] });
+`,
+      },
+    );
+
+    const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      name: 'web-bundle',
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+    });
+    expect(check.stderr).toContain('apps/web/vite.config.cts');
+    expect(check.stderr).toContain('ESM 専用');
+    expect(check.stderr).toContain('apps/web/vite.config.ts');
+    expect(check.stderr).not.toContain('apps/web/vite.config.cts の plugins 配列');
   });
 
   it('ViteConfigFileNameSchema は Vite の DEFAULT_CONFIG_FILES と一致する 6 候補を定義している', () => {
