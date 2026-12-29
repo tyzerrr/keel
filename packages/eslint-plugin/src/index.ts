@@ -47,6 +47,7 @@ import { noUnparameterizedSqlRule } from './rules/no-unparameterized-sql.ts';
 import { noUnstableContextValueRule } from './rules/no-unstable-context-value.ts';
 import { noUntypedWebApiRule } from './rules/no-untyped-web-api.ts';
 import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.ts';
+import { noWideRecordLookupRule } from './rules/no-wide-record-lookup.ts';
 import { noZodParseRule } from './rules/no-zod-parse.ts';
 import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
@@ -151,6 +152,7 @@ export const rules = {
   'no-raw-route-registration': noRawRouteRegistrationRule,
   'no-stateful-regexp-test': noStatefulRegexpTestRule,
   'no-dynamic-env-lookup': noDynamicEnvLookupRule,
+  'no-wide-record-lookup': noWideRecordLookupRule,
 };
 
 const basePlugin = {
@@ -240,6 +242,7 @@ const strictRules = {
   '@keel/no-raw-route-registration': 'error',
   '@keel/no-stateful-regexp-test': 'error',
   '@keel/no-dynamic-env-lookup': 'error',
+  '@keel/no-wide-record-lookup': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
