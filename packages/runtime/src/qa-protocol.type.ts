@@ -60,7 +60,8 @@ const INVALID_SEED_SCENARIO_NAME = 'シナリオ名は1文字以上で指定し�
 const SeedRecordIdSchema = z
   .string({ invalid_type_error: INVALID_RECORD_ID })
   .uuid(INVALID_RECORD_ID)
-  .brand<'RecordId'>();
+  .brand<'RecordId'>()
+  .brand<'TableRecordId'>();
 
 const SeedRecordVersionSchema = z
   .number({ invalid_type_error: INVALID_RECORD_VERSION })

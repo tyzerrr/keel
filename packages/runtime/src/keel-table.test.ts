@@ -13,10 +13,8 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
-import type { z } from 'zod';
 import type { TenantId } from './auth-context.type.ts';
 import {
-  keelBaseColumns,
   keelIdempotencyColumns,
   keelIdempotencyTable,
   keelTable,
@@ -24,6 +22,7 @@ import {
   optionalTenantSelfRef,
   tenantRef,
 } from './table.ts';
+import type { RecordId } from './record-id.type.ts';
 import type {
   KeelIdempotencyTable,
   KeelIdempotencyTableColumns,
@@ -31,7 +30,6 @@ import type {
   KeelTableColumns,
   KeelTableDomainColumns,
   KeelTableExtraConfig,
-  RecordId,
   RecordVersion,
 } from './table.type.ts';
 
@@ -221,7 +219,7 @@ describe('keelTable', () => {
     expectTypeOf<(typeof clientsTable)['_']['name']>().toEqualTypeOf<'clients'>();
     expectTypeOf<(typeof clientsTable)['$inferSelect']>().toEqualTypeOf<{
       companyName: string;
-      id: RecordId;
+      id: RecordId<'clients'>;
       tenantId: TenantId;
       version: RecordVersion;
       createdAt: Date;
@@ -346,7 +344,7 @@ describe('keelTable', () => {
   });
 
   it('extra は読み取り専用の配列を返せる', () => {
-    type ItemsExtraConfig = KeelTableExtraConfig<Record<never, never>>;
+    type ItemsExtraConfig = KeelTableExtraConfig<'items', Record<never, never>>;
 
     expectTypeOf<readonly PgTableExtraConfigValue[]>().toExtend<ReturnType<ItemsExtraConfig>>();
   });
@@ -384,27 +382,32 @@ describe('tenantRef', () => {
   });
 
   it('参照カラムは NOT NULL の uuid で、参照先テーブルの ID 型を持つ', () => {
-    const narrowedTable = pgTable('narrowed', {
-      ...keelBaseColumns(),
-      id: uuid('id').defaultRandom().primaryKey().$type<RecordId & z.BRAND<'narrowed'>>(),
-    });
-    const childTable = keelTable('children', {
-      narrowedId: tenantRef(narrowedTable, 'narrowed_id'),
-    });
-
     expect(invoicesTable.clientId.getSQLType()).toBe('uuid');
     expect(invoicesTable.clientId.notNull).toBe(true);
     expectTypeOf(invoicesTable).toExtend<KeelTable>();
-    expectTypeOf<(typeof invoicesTable)['$inferSelect']['clientId']>().toEqualTypeOf<RecordId>();
-    expectTypeOf<(typeof childTable)['$inferInsert']['narrowedId']>().toEqualTypeOf<
-      RecordId & z.BRAND<'narrowed'>
+    expectTypeOf<(typeof invoicesTable)['$inferSelect']['clientId']>().toEqualTypeOf<
+      RecordId<'clients'>
     >();
-    expectTypeOf<RecordId>().not.toExtend<(typeof childTable)['$inferInsert']['narrowedId']>();
+  });
+
+  it('参照カラムには、参照先のテーブルの ID だけを代入できる', () => {
+    type InvoiceClientId = (typeof invoicesTable)['$inferInsert']['clientId'];
+    type ProjectClientId = (typeof projectsTable)['$inferInsert']['clientId'];
+    type DepartmentParentId = (typeof departmentsTable)['$inferInsert']['parentId'];
+
+    expectTypeOf<RecordId<'clients'>>().toExtend<InvoiceClientId>();
+    expectTypeOf<RecordId<'clients'>>().toExtend<ProjectClientId>();
+    expectTypeOf<RecordId<'departments'>>().toExtend<DepartmentParentId>();
+    expectTypeOf<RecordId<'invoices'>>().not.toExtend<InvoiceClientId>();
+    expectTypeOf<RecordId<'invoices'>>().not.toExtend<ProjectClientId>();
+    expectTypeOf<RecordId<'clients'>>().not.toExtend<DepartmentParentId>();
+    expectTypeOf<RecordId<string>>().not.toExtend<InvoiceClientId>();
+    expectTypeOf<string>().not.toExtend<InvoiceClientId>();
   });
 
   it('テナントを持たないテーブルは参照先の型を満たさない', () => {
     const countriesTable = pgTable('countries', {
-      id: uuid('id').defaultRandom().primaryKey().$type<RecordId>(),
+      id: uuid('id').defaultRandom().primaryKey().$type<RecordId<'countries'>>(),
     });
 
     expectTypeOf(clientsTable).toExtend<Parameters<typeof tenantRef>[0]>();
@@ -436,15 +439,15 @@ describe('optionalTenantRef', () => {
     expectTypeOf(projectsTable).toExtend<KeelTable>();
     expectTypeOf<
       (typeof projectsTable)['$inferSelect']['clientId']
-    >().toEqualTypeOf<RecordId | null>();
+    >().toEqualTypeOf<RecordId<'clients'> | null>();
     expectTypeOf<(typeof projectsTable)['$inferInsert']['clientId']>().toEqualTypeOf<
-      RecordId | null | undefined
+      RecordId<'clients'> | null | undefined
     >();
   });
 
   it('テナントを持たないテーブルは参照先の型を満たさない', () => {
     const countriesTable = pgTable('countries', {
-      id: uuid('id').defaultRandom().primaryKey().$type<RecordId>(),
+      id: uuid('id').defaultRandom().primaryKey().$type<RecordId<'countries'>>(),
     });
 
     expectTypeOf(clientsTable).toExtend<Parameters<typeof optionalTenantRef>[0]>();
@@ -476,7 +479,8 @@ describe('optionalTenantSelfRef', () => {
     type Department = (typeof departmentsTable)['$inferSelect'];
 
     expectTypeOf(departmentsTable).toExtend<KeelTable>();
-    expectTypeOf<Department['parentId']>().toEqualTypeOf<Department['id'] | null>();
+    expectTypeOf<Department['id']>().toEqualTypeOf<RecordId<'departments'>>();
+    expectTypeOf<Department['parentId']>().toEqualTypeOf<RecordId<'departments'> | null>();
   });
 
   it('定義中のテーブルと違う名前の自己参照は、keelTable の引数の型を満たさない', () => {
