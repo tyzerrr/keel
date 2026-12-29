@@ -102,3 +102,113 @@ describe('項目 3: oxlint による require 禁止', () => {
     expect(diagnostics).toEqual([]);
   });
 });
+
+describe('項目 5: oxlint による new Function と eval の禁止', () => {
+  it.each([
+    ['new Function', 'src/a.ts', "export const f = new Function('return 1');\n"],
+    ['Function 直接呼び出し', 'src/b.ts', "export const f = Function('return 1');\n"],
+    [
+      'テストファイルの new Function',
+      'src/a.test.ts',
+      "export const f = new Function('return 1');\n",
+    ],
+  ])('%s を eslint(no-new-func) で禁止する', (_label, filePath, source) => {
+    const dir = createWorkspace();
+    const { status, diagnostics } = runOxlint(dir, [writeSource(dir, filePath, source)]);
+    expect(status).toBe(1);
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'eslint(no-new-func)', severity: 'error' }),
+      ]),
+    );
+  });
+
+  it.each([
+    ['直接 eval', 'src/eval.ts', "export const x = eval('1 + 1');\n"],
+    ['間接 eval (0, eval)', 'src/indirect-eval.ts', "export const x = (0, eval)('1 + 1');\n"],
+    ['globalThis.eval', 'src/global-eval.ts', "export const x = globalThis.eval('1 + 1');\n"],
+  ])(
+    'correctness カテゴリにより %s が eslint(no-eval) で禁止されている',
+    (_label, filePath, source) => {
+      const dir = createWorkspace();
+      const { status, diagnostics } = runOxlint(dir, [writeSource(dir, filePath, source)]);
+      expect(status).toBe(1);
+      expect(diagnostics).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'eslint(no-eval)', severity: 'error' }),
+        ]),
+      );
+    },
+  );
+
+  it.each([
+    [
+      'new globalThis.Function',
+      'src/global-new-func.ts',
+      "export const f = new globalThis.Function('return 1');\n",
+      'eslint(no-restricted-properties)',
+    ],
+    [
+      'globalThis.Function 直接呼び出し',
+      'src/global-call-func.ts',
+      "export const f = globalThis.Function('return 1');\n",
+      'eslint(no-restricted-properties)',
+    ],
+    [
+      '別名への代入経由 (const F = Function)',
+      'src/alias-func.ts',
+      "const F = Function;\nexport const f = new F('return 1');\n",
+      'eslint(no-restricted-globals)',
+    ],
+    [
+      'globalThis からの分割代入 (const { Function: F } = globalThis)',
+      'src/destruct-func.ts',
+      "const { Function: F } = globalThis;\nexport const f = new F('return 1');\n",
+      'eslint(no-restricted-properties)',
+    ],
+    [
+      'global.Function 直接呼び出し',
+      'src/node-global-call-func.ts',
+      "export const f = global.Function('return 1');\n",
+      'eslint(no-restricted-properties)',
+    ],
+    [
+      'new global.Function',
+      'src/node-global-new-func.ts',
+      "export const f = new global.Function('return 1');\n",
+      'eslint(no-restricted-properties)',
+    ],
+    [
+      'global からの分割代入 (const { Function: F } = global)',
+      'src/node-global-destruct-func.ts',
+      "const { Function: F } = global;\nexport const f = new F('return 1');\n",
+      'eslint(no-restricted-properties)',
+    ],
+  ])('%s を禁止する', (_label, filePath, source, expectedCode) => {
+    const dir = createWorkspace();
+    const { status, diagnostics } = runOxlint(dir, [writeSource(dir, filePath, source)]);
+    expect(status).toBe(1);
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: expectedCode, severity: 'error' })]),
+    );
+  });
+
+  it.each([
+    ['通常のアロー関数', 'src/ok.ts', 'export const f = (): number => 1;\n'],
+    [
+      'ローカル定義の同名 Function',
+      'src/local-func.ts',
+      "const Function = (s: string): string => s;\nexport const f = Function('a');\n",
+    ],
+    [
+      'global.structuredClone の呼び出し',
+      'src/node-global-structured-clone.ts',
+      'export const copy = global.structuredClone({ a: 1 });\n',
+    ],
+  ])('%s は許可する', (_label, filePath, source) => {
+    const dir = createWorkspace();
+    const { status, diagnostics } = runOxlint(dir, [writeSource(dir, filePath, source)]);
+    expect(status).toBe(0);
+    expect(diagnostics).toEqual([]);
+  });
+});
