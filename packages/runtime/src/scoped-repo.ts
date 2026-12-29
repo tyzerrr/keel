@@ -45,6 +45,7 @@ import {
   type ScopedInsertValues,
   type ScopedQueryResultHKT,
   type ScopedReader,
+  type ScopedRecordId,
   type ScopedRepo,
   type ScopedRepoDb,
   type ScopedRepoRow,
@@ -52,12 +53,7 @@ import {
   type ScopedUpdateRow,
 } from './scoped-repo.type.ts';
 import { parseRecordVersion } from './table.ts';
-import {
-  RecordVersionSchema,
-  type KeelTable,
-  type RecordId,
-  type RecordVersion,
-} from './table.type.ts';
+import { RecordVersionSchema, type KeelTable, type RecordVersion } from './table.type.ts';
 import { hasTxHandle, openTx, resolveTx, resolveWritableTx } from './tx-context.ts';
 import type {
   KeelDatabase,
@@ -268,7 +264,7 @@ const firstOrNotFound = <TRow>(rows: readonly TRow[]): Result<TRow, NotFoundErro
 export const createScopedReader = <TTable extends KeelTable>(
   tx: RoTxContext,
   table: TTable,
-): ScopedReader<ScopedRepoRow<TTable>> => {
+): ScopedReader<ScopedRecordId<TTable>, ScopedRepoRow<TTable>> => {
   const baseTable: PgTable = table;
   const columns: ScopedTableColumns<TTable> = getTableColumns(table);
 
@@ -348,6 +344,7 @@ export const createScopedRepo = <TTable extends KeelTable>(
   tx: RwTxContext,
   table: TTable,
 ): ScopedRepo<
+  ScopedRecordId<TTable>,
   ScopedRepoRow<TTable>,
   ScopedInsertValues<TTable>,
   ScopedInsertRow<TTable>,
@@ -358,7 +355,7 @@ export const createScopedRepo = <TTable extends KeelTable>(
   const reader = createScopedReader(tx, table);
 
   const updateWithVersion = <TError>(
-    id: RecordId,
+    id: ScopedRecordId<TTable>,
     expectedVersion: RecordVersion,
     newPayload: (nextVersion: RecordVersion, at: Date) => Record<string, unknown>,
     mapError: (cause: unknown) => TError,

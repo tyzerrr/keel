@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 import { asc, desc, eq, sql, TransactionRollbackError } from 'drizzle-orm';
-import { integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
+import { integer, text } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { err, errAsync, okAsync, type ResultAsync } from 'neverthrow';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
@@ -19,6 +19,8 @@ import {
 } from './errors.ts';
 import type { FailedPreconditionError, InternalError, UnavailableError } from './errors.type.ts';
 import { parsePaginationQuery } from './pagination.ts';
+import { parseRecordId } from './record-id.ts';
+import type { RecordId } from './record-id.type.ts';
 import {
   createKeelDatabase,
   createScopedReader,
@@ -30,21 +32,19 @@ import {
   parseMaxRows,
 } from './scoped-repo.ts';
 import type { MaxRows } from './scoped-repo.type.ts';
-import { keelBaseColumns, parseRecordId, parseRecordVersion } from './table.ts';
-import type { KeelTable, RecordId, RecordVersion } from './table.type.ts';
+import { keelTable, parseRecordVersion, tenantRef } from './table.ts';
+import type { KeelTable, RecordVersion } from './table.type.ts';
 import { openTx } from './tx-context.ts';
 import type { RoTxContext, RwTxContext, TxExecutor } from './tx-context.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
-const invoicesTable = pgTable('invoices', {
-  ...keelBaseColumns(),
+const invoicesTable = keelTable('invoices', {
   title: text('title').notNull(),
   amount: integer('amount').notNull(),
 });
 
-const lineItemsTable = pgTable('line_items', {
-  ...keelBaseColumns(),
-  invoiceId: uuid('invoice_id').notNull(),
+const lineItemsTable = keelTable('line_items', {
+  invoiceId: tenantRef(invoicesTable, 'invoice_id'),
   quantity: integer('quantity').notNull(),
 });
 
@@ -90,7 +90,14 @@ const ID_TENANT_A_DELETED = '44444444-4444-4444-8444-444444444444';
 const ID_TENANT_B_1 = '55555555-5555-4555-8555-555555555555';
 const ID_MISSING = '99999999-9999-4999-8999-999999999999';
 
-const recordId = (value: string): RecordId => parseRecordId(value)._unsafeUnwrap();
+const recordId = (value: string): RecordId<'invoices'> =>
+  parseRecordId('invoices', value)._unsafeUnwrap();
+const lineItemId = (value: string): RecordId<'line_items'> =>
+  parseRecordId('line_items', value)._unsafeUnwrap();
+const malformedInvoiceId = validateZodSchema(
+  z.custom<RecordId<'invoices'>>(() => true),
+  'not-a-uuid',
+)._unsafeUnwrap();
 const recordVersion = (value: number): RecordVersion => parseRecordVersion(value)._unsafeUnwrap();
 
 const maxRows = (value: number): MaxRows => parseMaxRows(value)._unsafeUnwrap();
@@ -247,6 +254,60 @@ describe('parseMaxRows', () => {
   );
 });
 
+describe('テーブル別の ID', () => {
+  type InvoiceRepo = ReturnType<typeof createScopedRepo<typeof invoicesTable>>;
+  type LineItemReader = ReturnType<typeof createScopedReader<typeof lineItemsTable>>;
+  type LineItemValues = Parameters<
+    ReturnType<typeof createScopedRepo<typeof lineItemsTable>>['insert']
+  >[0];
+
+  it('findById・update・softDelete・lockById は、そのテーブルの ID を受け取る', () => {
+    type InvoiceId = RecordId<'invoices'>;
+
+    expectTypeOf<Parameters<InvoiceRepo['findById']>[0]>().toEqualTypeOf<InvoiceId>();
+    expectTypeOf<Parameters<InvoiceRepo['update']>[0]>().toEqualTypeOf<InvoiceId>();
+    expectTypeOf<Parameters<InvoiceRepo['softDelete']>[0]>().toEqualTypeOf<InvoiceId>();
+    expectTypeOf<Parameters<InvoiceRepo['lockById']>[0]>().toEqualTypeOf<InvoiceId>();
+    expectTypeOf<Parameters<LineItemReader['findById']>[0]>().toEqualTypeOf<
+      RecordId<'line_items'>
+    >();
+  });
+
+  it('別テーブルの ID・テーブル名のない ID・素の文字列は findById の引数の型を満たさない', () => {
+    type FindByIdParameters = Parameters<InvoiceRepo['findById']>;
+
+    expectTypeOf<[RecordId<'invoices'>]>().toExtend<FindByIdParameters>();
+    expectTypeOf<[RecordId<'line_items'>]>().not.toExtend<FindByIdParameters>();
+    expectTypeOf<[RecordId<string>]>().not.toExtend<FindByIdParameters>();
+    expectTypeOf<[string]>().not.toExtend<FindByIdParameters>();
+  });
+
+  it('参照カラムへの書き込みは、参照先のテーブルの ID だけを受け取る', () => {
+    expectTypeOf<{
+      invoiceId: RecordId<'invoices'>;
+      quantity: number;
+    }>().toExtend<LineItemValues>();
+    expectTypeOf<{
+      invoiceId: RecordId<'line_items'>;
+      quantity: number;
+    }>().not.toExtend<LineItemValues>();
+    expectTypeOf<{ invoiceId: string; quantity: number }>().not.toExtend<LineItemValues>();
+  });
+
+  it('読み出した行の参照カラムを、そのまま参照先テーブルの findById に渡せる', async () => {
+    const invoiceRepo = openRepo('tenant_a', invoicesTable);
+    const itemRepo = openRepo('tenant_a', lineItemsTable);
+
+    const found = await invoiceRepo
+      .insert({ title: 'Referenced', amount: 100 })
+      .andThen((invoice) => itemRepo.insert({ invoiceId: invoice.id, quantity: 1 }))
+      .andThen((item) => itemRepo.findById(item.id))
+      .andThen((item) => invoiceRepo.findById(item.invoiceId));
+
+    expect(found._unsafeUnwrap().title).toBe('Referenced');
+  });
+});
+
 describe('createScopedRepo (読み取り)', () => {
   beforeEach(async () => {
     await client.exec(`
@@ -275,7 +336,7 @@ describe('createScopedRepo (読み取り)', () => {
       expect(row.title).toBe('Alpha');
       expect(row.amount).toBe(1000);
       expect(row.deletedAt).toBeNull();
-      expectTypeOf(row.id).toEqualTypeOf<RecordId>();
+      expectTypeOf(row.id).toEqualTypeOf<RecordId<'invoices'>>();
       expectTypeOf(row.version).toEqualTypeOf<RecordVersion>();
       expectTypeOf(row.title).toEqualTypeOf<string>();
     });
@@ -616,7 +677,7 @@ describe('createScopedRepo (書き込み)', () => {
       expect(inserted.deletedAt).toBeNull();
       expect(inserted.createdAt).toBeInstanceOf(Date);
       expect(inserted.updatedAt).toBeInstanceOf(Date);
-      expectTypeOf(inserted.id).toEqualTypeOf<RecordId>();
+      expectTypeOf(inserted.id).toEqualTypeOf<RecordId<'invoices'>>();
       expectTypeOf(inserted.version).toEqualTypeOf<RecordVersion>();
       expectTypeOf<Parameters<typeof repoA.insert>[0]>().toEqualTypeOf<{
         title: string;
@@ -880,10 +941,10 @@ describe('createScopedRepo (書き込み時の制約違反)', () => {
   });
 
   it.each([
-    ['CHECK 制約違反 (23514)', { invoiceId: ID_TENANT_A_1, quantity: 0 }],
-    ['外部キー制約違反 (23503)', { invoiceId: ID_MISSING, quantity: 1 }],
-    ['integer の範囲外 (22003)', { invoiceId: ID_TENANT_A_1, quantity: 2 ** 31 }],
-    ['UUID として不正な文字列 (22P02)', { invoiceId: 'not-a-uuid', quantity: 1 }],
+    ['CHECK 制約違反 (23514)', { invoiceId: recordId(ID_TENANT_A_1), quantity: 0 }],
+    ['外部キー制約違反 (23503)', { invoiceId: recordId(ID_MISSING), quantity: 1 }],
+    ['integer の範囲外 (22003)', { invoiceId: recordId(ID_TENANT_A_1), quantity: 2 ** 31 }],
+    ['UUID として不正な文字列 (22P02)', { invoiceId: malformedInvoiceId, quantity: 1 }],
   ])('insert で %s が起きたら InvalidArgument を返し行を作成しない', async (_label, values) => {
     const repoA = openRepo('tenant_a', lineItemsTable);
 
@@ -893,17 +954,17 @@ describe('createScopedRepo (書き込み時の制約違反)', () => {
 
   it.each([
     ['CHECK 制約違反 (23514)', { quantity: -1 }],
-    ['外部キー制約違反 (23503)', { invoiceId: ID_MISSING }],
+    ['外部キー制約違反 (23503)', { invoiceId: recordId(ID_MISSING) }],
     ['integer の範囲外 (22003)', { quantity: 2 ** 31 }],
-    ['UUID として不正な文字列 (22P02)', { invoiceId: 'not-a-uuid' }],
+    ['UUID として不正な文字列 (22P02)', { invoiceId: malformedInvoiceId }],
   ])('update で %s が起きたら InvalidArgument を返し行を変更しない', async (_label, values) => {
     const repoA = openRepo('tenant_a', lineItemsTable);
 
-    expect(await repoA.update(recordId(ID_TENANT_A_2), recordVersion(1), values)).toEqual(
+    expect(await repoA.update(lineItemId(ID_TENANT_A_2), recordVersion(1), values)).toEqual(
       err(invalidArgument),
     );
 
-    expect((await repoA.findById(recordId(ID_TENANT_A_2)))._unsafeUnwrap()).toMatchObject({
+    expect((await repoA.findById(lineItemId(ID_TENANT_A_2)))._unsafeUnwrap()).toMatchObject({
       version: 1,
       invoiceId: ID_TENANT_A_1,
       quantity: 1,

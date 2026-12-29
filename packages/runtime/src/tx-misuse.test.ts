@@ -12,43 +12,43 @@ const FIXTURE = `
 import {
   createScopedReader,
   createScopedRepo,
-  keelBaseColumns,
+  keelTable,
   type AuthContext,
   type KeelDatabase,
-  type RecordId,
   type RoTxContext,
   type RwTxContext,
 } from '@keel/runtime';
-import { pgTable, text } from 'drizzle-orm/pg-core';
+import type { RecordId } from '@keel/runtime/record-id';
+import { text } from 'drizzle-orm/pg-core';
 
 export type Role = 'admin' | 'viewer';
 export type Ctx = AuthContext<Role>;
 
-export const clientsTable = pgTable('clients', {
-  ...keelBaseColumns(),
+export const clientsTable = keelTable('clients', {
   companyName: text('company_name').notNull(),
 });
 export const input = { companyName: 'A' };
 
 export const repository = {
-  findById: (tx: RoTxContext<Role>, id: RecordId) => createScopedReader(tx, clientsTable).findById(id),
+  findById: (tx: RoTxContext<Role>, id: RecordId<'clients'>) => createScopedReader(tx, clientsTable).findById(id),
   create: (tx: RwTxContext<Role>, values: typeof input) => createScopedRepo(tx, clientsTable).insert(values),
-  lock: (tx: RwTxContext<Role>, id: RecordId) => createScopedRepo(tx, clientsTable).lockById(id),
+  lock: (tx: RwTxContext<Role>, id: RecordId<'clients'>) => createScopedRepo(tx, clientsTable).lockById(id),
 };
 export type Container = { readonly db: KeelDatabase; readonly repository: typeof repository };
 
-export const getClient = (c: Container, ctx: Ctx, id: RecordId) =>
+export const getClient = (c: Container, ctx: Ctx, id: RecordId<'clients'>) =>
   c.db.readOnlyTransaction(ctx, (tx) => c.repository.findById(tx, id));
 `;
 
 const PRELUDE = `
-import { createKeelDatabase, createScopedReader, createScopedRepo, type AuthClaims, type RecordId, type RoTxContext, type RwTxContext } from '@keel/runtime';
+import { createKeelDatabase, createScopedReader, createScopedRepo, type AuthClaims, type RoTxContext, type RwTxContext } from '@keel/runtime';
+import type { RecordId } from '@keel/runtime/record-id';
 import { drizzle } from 'drizzle-orm/pglite';
 import { okAsync } from 'neverthrow';
 import { clientsTable, getClient, input, type Container, type Ctx, type Role } from './fixture.ts';
 declare const c: Container;
 declare const ctx: Ctx;
-declare const id: RecordId;
+declare const id: RecordId<'clients'>;
 declare const ro: RoTxContext<Role>;
 declare const rw: RwTxContext<Role>;
 `;

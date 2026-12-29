@@ -23,7 +23,8 @@ import type {
   UnavailableError,
 } from './errors.type.ts';
 import type { PaginationQuery, TotalCount } from './pagination.type.ts';
-import type { KeelTable, KeelTableColumns, RecordId, RecordVersion } from './table.type.ts';
+import type { AnyTableRecordId } from './record-id.type.ts';
+import type { KeelTable, KeelTableColumns, RecordVersion } from './table.type.ts';
 
 export const DatabaseErrorCauseSchema = z.object({
   code: z.unknown().optional(),
@@ -117,9 +118,11 @@ export type KeelLockOptions = {
   readonly waitMode?: KeelLockWaitMode;
 };
 
-export type ScopedReader<TReadRow> = {
+export type ScopedRecordId<TTable extends KeelTable> = TTable['id']['_']['data'];
+
+export type ScopedReader<TId extends AnyTableRecordId, TReadRow> = {
   readonly findById: (
-    id: RecordId,
+    id: TId,
   ) => ResultAsync<TReadRow, NotFoundError | UnavailableError | InternalError>;
   readonly findPage: (
     options: FindPageOptions,
@@ -131,11 +134,12 @@ export type ScopedReader<TReadRow> = {
 };
 
 export type ScopedRepo<
+  TId extends AnyTableRecordId,
   TReadRow,
   TInsertValues,
   TInsertRow = TReadRow,
   TUpdateRow = TReadRow,
-> = ScopedReader<TReadRow> & {
+> = ScopedReader<TId, TReadRow> & {
   readonly insert: (
     values: TInsertValues,
   ) => ResultAsync<
@@ -143,7 +147,7 @@ export type ScopedRepo<
     AlreadyExistsError | InvalidArgumentError | UnavailableError | InternalError
   >;
   readonly update: (
-    id: RecordId,
+    id: TId,
     expectedVersion: RecordVersion,
     values: AtLeastOne<TInsertValues>,
   ) => ResultAsync<
@@ -156,11 +160,11 @@ export type ScopedRepo<
     | InternalError
   >;
   readonly softDelete: (
-    id: RecordId,
+    id: TId,
     expectedVersion: RecordVersion,
   ) => ResultAsync<TUpdateRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
   readonly lockById: (
-    id: RecordId,
+    id: TId,
     options?: KeelLockOptions,
   ) => ResultAsync<TReadRow, NotFoundError | AbortedError | UnavailableError | InternalError>;
 };
