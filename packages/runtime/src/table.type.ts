@@ -144,7 +144,7 @@ export type TenantRefColumnBuilder<TTarget extends KeelTable, TColumnName extend
 export type OptionalTenantRefColumnBuilder<
   TTarget extends KeelTable,
   TColumnName extends string,
-> = $Type<PgUUIDBuilderInitial<TColumnName>, TTarget['id']['_']['data']>;
+> = Pick<$Type<PgUUIDBuilderInitial<TColumnName>, TTarget['id']['_']['data']>, '_'>;
 
 export type KeelIdempotencyTableColumns = {
   readonly idempotencyScope: TypedPgColumn<IdempotencyScope, true, 'string', 'PgText'>;

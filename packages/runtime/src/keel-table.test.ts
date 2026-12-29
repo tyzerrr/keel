@@ -430,6 +430,12 @@ describe('optionalTenantRef', () => {
     expectTypeOf(clientsTable).toExtend<Parameters<typeof optionalTenantRef>[0]>();
     expectTypeOf(countriesTable).not.toExtend<Parameters<typeof optionalTenantRef>[0]>();
   });
+
+  it('返すカラムビルダーは、参照や型を変えられるメソッドを公開しない', () => {
+    const builder = optionalTenantRef(clientsTable, 'client_id');
+
+    expectTypeOf<keyof typeof builder>().toEqualTypeOf<'_'>();
+  });
 });
 
 describe('keelIdempotencyTable', () => {
