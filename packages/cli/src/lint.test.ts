@@ -1,6 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,12 +10,70 @@ import { runLint } from './lint.ts';
 import { LintReportSchema } from './lint.type.ts';
 import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
 
+const cliPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const oxlintPresetPath = resolve(cliPackageDir, '../config/presets/oxlint.json');
+const neverthrowPackageDir = join(cliPackageDir, 'node_modules', 'neverthrow');
+const minimalSystemPath = `${dirname(process.execPath)}:/usr/bin:/bin`;
+
 const tempDirs: string[] = [];
 
 const createTempProject = (): string => {
   const dir = mkdtempSync(join(tmpdir(), 'keel-lint-'));
   tempDirs.push(dir);
   return dir;
+};
+
+const setupTypedOxlintProject = (cwd: string): void => {
+  const installedPresetsDir = join(cwd, 'node_modules', '@keel', 'config', 'presets');
+  mkdirSync(installedPresetsDir, { recursive: true });
+  copyFileSync(oxlintPresetPath, join(installedPresetsDir, 'oxlint.json'));
+  symlinkSync(neverthrowPackageDir, join(cwd, 'node_modules', 'neverthrow'), 'dir');
+  writeFileSync(
+    join(cwd, 'oxlint.json'),
+    JSON.stringify({
+      extends: ['./node_modules/@keel/config/presets/oxlint.json'],
+      ignorePatterns: ['**/dist/**', '**/node_modules/**'],
+    }),
+  );
+  writeFileSync(
+    join(cwd, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        target: 'ES2024',
+        module: 'ESNext',
+        moduleResolution: 'Bundler',
+        strict: true,
+        noEmit: true,
+      },
+      include: ['src'],
+    }),
+  );
+  mkdirSync(join(cwd, 'src'), { recursive: true });
+};
+
+const createMinimalPathExec = (): ExecRunner => (params) => {
+  const result = spawnSync(params.command, [...params.args], {
+    cwd: params.cwd,
+    env: {
+      PATH: minimalSystemPath,
+      CI: '1',
+      FORCE_COLOR: '0',
+    },
+    encoding: 'utf8',
+    timeout: params.timeoutMs,
+  });
+  const exitCode = result.status ?? 1;
+  return validateZodSchema(CheckResultSchema, {
+    status: exitCode === 0 ? 'passed' : 'failed',
+    ok: exitCode === 0,
+    name: params.name,
+    durationMs: 1,
+    exitCode,
+    stdout: (result.stdout ?? '').trim(),
+    stderr: (result.stderr ?? '').trim(),
+  })
+    .mapErr(newInternalError)
+    .asyncAndThen((check) => okAsync(check));
 };
 
 const writeStandardConfigs = (cwd: string): void => {
@@ -91,7 +151,16 @@ describe('runLint', () => {
     ]);
     expect(calls.map((c) => c.args)).toEqual([
       ['format', '--write', '.'],
-      ['-c', 'oxlint.json', '--deny-warnings', '.'],
+      [
+        expect.stringMatching(/^OXLINT_TSGOLINT_PATH=/),
+        expect.stringContaining('oxlint'),
+        '-c',
+        'oxlint.json',
+        '--type-aware',
+        '--type-check',
+        '--deny-warnings',
+        '.',
+      ],
       ['--no-warn-ignored', '.'],
       ['--config', '.dependency-cruiser.cjs', 'apps', 'packages'],
       ['--config', '.ls-lint.yml'],
@@ -113,7 +182,16 @@ describe('runLint', () => {
     expect(result._unsafeUnwrap().ok).toBe(true);
     expect(calls.map((c) => c.args)).toEqual([
       ['format', '.'],
-      ['-c', '.oxlintrc.json', '--deny-warnings', '.'],
+      [
+        expect.stringMatching(/^OXLINT_TSGOLINT_PATH=/),
+        expect.stringContaining('oxlint'),
+        '-c',
+        '.oxlintrc.json',
+        '--type-aware',
+        '--type-check',
+        '--deny-warnings',
+        '.',
+      ],
       ['--no-warn-ignored', '.'],
       ['--config', '.dependency-cruiser.js', 'src'],
       ['--config', '.ls-lint.yaml'],
@@ -188,5 +266,165 @@ describe('runLint', () => {
     const biomeCheck = report.checks.find((c) => c.name === 'biome');
     expect(biomeCheck?.ok).toBe(false);
     expect(biomeCheck?.exitCode).toBe(1);
+  });
+
+  it.each([
+    [
+      '待たれていない Promise (p();)',
+      ['export const run = (p: () => Promise<number>): void => {', '  p();', '};', ''].join('\n'),
+    ],
+    [
+      '待たれていない ResultAsync (ra();)',
+      [
+        "import type { ResultAsync } from 'neverthrow';",
+        'export const run = (ra: () => ResultAsync<number, string>): void => {',
+        '  ra();',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      '待たれていない okAsync(1);',
+      [
+        "import { okAsync } from 'neverthrow';",
+        'export const run = (): void => {',
+        '  okAsync(1);',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+    [
+      '待たれていない ra().map(...);',
+      [
+        "import type { ResultAsync } from 'neverthrow';",
+        'export const run = (ra: () => ResultAsync<number, string>): void => {',
+        '  ra().map((n) => n + 1);',
+        '};',
+        '',
+      ].join('\n'),
+    ],
+  ])(
+    '実バイナリの型つき検査で %s を検出し oxlint チェックを失敗させる（案件側に oxlint-tsgolint が無くても動作）',
+    async (_label, source) => {
+      const cwd = createTempProject();
+      setupTypedOxlintProject(cwd);
+      writeFileSync(join(cwd, 'src', 'floating.ts'), source);
+
+      const result = await runLint({ cwd }, { exec: createMinimalPathExec() });
+
+      const report = result._unsafeUnwrap();
+      const oxlintCheck = report.checks.find((c) => c.name === 'oxlint');
+      expect(oxlintCheck?.ok).toBe(false);
+      expect(oxlintCheck?.exitCode).toBe(1);
+      expect(`${oxlintCheck?.stdout ?? ''}\n${oxlintCheck?.stderr ?? ''}`).toContain(
+        'no-floating-promises',
+      );
+    },
+  );
+
+  it('実バイナリの型つき検査で void p() と await p() は通る', async () => {
+    const cwd = createTempProject();
+    setupTypedOxlintProject(cwd);
+    writeFileSync(
+      join(cwd, 'src', 'ok.ts'),
+      [
+        'export const run = async (p: () => Promise<number>): Promise<number> => {',
+        '  void p();',
+        '  return await p();',
+        '};',
+        '',
+      ].join('\n'),
+    );
+
+    const result = await runLint({ cwd }, { exec: createMinimalPathExec() });
+
+    const report = result._unsafeUnwrap();
+    const oxlintCheck = report.checks.find((c) => c.name === 'oxlint');
+    expect(oxlintCheck?.ok).toBe(true);
+    expect(oxlintCheck?.exitCode).toBe(0);
+  });
+
+  it('依存するパッケージの dist がない状態では黙って通さず oxlint チェックが失敗する', async () => {
+    const cwd = createTempProject();
+    setupTypedOxlintProject(cwd);
+    const depDir = join(cwd, 'node_modules', '@example', 'unbuilt');
+    mkdirSync(depDir, { recursive: true });
+    writeFileSync(
+      join(depDir, 'package.json'),
+      JSON.stringify({
+        name: '@example/unbuilt',
+        type: 'module',
+        exports: {
+          '.': {
+            types: './dist/index.d.ts',
+            import: './dist/index.js',
+          },
+        },
+      }),
+    );
+    writeFileSync(
+      join(cwd, 'src', 'consumer.ts'),
+      [
+        "import { fetchValue } from '@example/unbuilt';",
+        'export const run = (): void => {',
+        '  fetchValue();',
+        '};',
+        '',
+      ].join('\n'),
+    );
+
+    const result = await runLint({ cwd }, { exec: createMinimalPathExec() });
+
+    const report = result._unsafeUnwrap();
+    const oxlintCheck = report.checks.find((c) => c.name === 'oxlint');
+    expect(oxlintCheck?.ok).toBe(false);
+    expect(oxlintCheck?.exitCode).toBe(1);
+    expect(`${oxlintCheck?.stdout ?? ''}\n${oxlintCheck?.stderr ?? ''}`).toContain('TS2307');
+  });
+
+  it('oxlint-tsgolint が見つからないときは黙って通さず ok=false と直し方を返す', async () => {
+    const cwd = createTempProject();
+    setupTypedOxlintProject(cwd);
+    writeFileSync(join(cwd, 'src', 'ok.ts'), 'export const value: number = 1;\n');
+
+    const result = await runLint(
+      { cwd },
+      {
+        exec: createMinimalPathExec(),
+        resolveTsgolint: () => undefined,
+      },
+    );
+
+    const report = result._unsafeUnwrap();
+    const oxlintCheck = report.checks.find((c) => c.name === 'oxlint');
+    expect(oxlintCheck?.ok).toBe(false);
+    expect(oxlintCheck?.exitCode).toBe(1);
+    const output = `${oxlintCheck?.stdout ?? ''}\n${oxlintCheck?.stderr ?? ''}`;
+    expect(output).toContain('Failed to find type-aware linter executable');
+    expect(output).toContain('oxlint-tsgolint');
+    expect(oxlintCheck?.stderr).toContain('pnpm add -D oxlint-tsgolint');
+  });
+
+  it('cwd 側に node_modules/.bin/tsgolint がある場合は env を挟まず oxlint を直接起動する', async () => {
+    const cwd = createTempProject();
+    writeStandardConfigs(cwd);
+    const localBinDir = join(cwd, 'node_modules', '.bin');
+    mkdirSync(localBinDir, { recursive: true });
+    writeFileSync(join(localBinDir, 'tsgolint'), '#!/usr/bin/env node\n');
+    const calls: ExecParams[] = [];
+
+    const result = await runLint({ cwd }, { exec: createRecordingExec(calls) });
+
+    expect(result._unsafeUnwrap().ok).toBe(true);
+    const oxlintCall = calls.find((c) => c.name === 'oxlint');
+    expect(oxlintCall?.command).not.toBe('env');
+    expect(oxlintCall?.args).toEqual([
+      '-c',
+      'oxlint.json',
+      '--type-aware',
+      '--type-check',
+      '--deny-warnings',
+      '.',
+    ]);
   });
 });
