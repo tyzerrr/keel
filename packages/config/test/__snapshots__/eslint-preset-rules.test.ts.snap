@@ -135,6 +135,7 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "@typescript-eslint/no-unsafe-function-type [2] []",
       "@typescript-eslint/no-wrapper-object-types [2] []",
       "functional/no-classes [2] []",
+      "functional/no-let [2] []",
       "functional/no-promise-reject [2] []",
       "functional/no-this-expressions [2] []",
       "functional/no-try-statements [2] []",
