@@ -349,13 +349,40 @@ const listPropertyUses = (
   return listObjectUses(property.parent, storeUnder(key, value), reader);
 };
 
+const isTypeOnlyImport = (node: TSESTree.Node): boolean =>
+  ((node.type === AST_NODE_TYPES.ImportSpecifier ||
+    node.type === AST_NODE_TYPES.TSImportEqualsDeclaration) &&
+    node.importKind === 'type') ||
+  (node.parent?.type === AST_NODE_TYPES.ImportDeclaration && node.parent.importKind === 'type');
+
+const isDeclarableNode = ASTUtils.isNodeOfTypes([
+  AST_NODE_TYPES.TSDeclareFunction,
+  AST_NODE_TYPES.ClassDeclaration,
+  AST_NODE_TYPES.TSModuleDeclaration,
+  AST_NODE_TYPES.TSEnumDeclaration,
+]);
+
+const isAmbientDefinition = ({ node, parent }: TSESLint.Scope.Definition): boolean =>
+  (isDeclarableNode(node) && node.declare) ||
+  (parent?.type === AST_NODE_TYPES.VariableDeclaration && parent.declare);
+
+const hasValueDefinition = (scope: TSESLint.Scope.Scope | null, name: string): boolean => {
+  if (scope === null) {
+    return false;
+  }
+  const hasLocalValue = (scope.set.get(name)?.defs ?? []).some(
+    (definition) =>
+      definition.type !== TSESLint.Scope.DefinitionType.Type &&
+      !isTypeOnlyImport(definition.node) &&
+      !isAmbientDefinition(definition),
+  );
+  return hasLocalValue || hasValueDefinition(scope.upper, name);
+};
+
 export const isGlobalName = (
   identifier: TSESTree.Identifier,
   sourceCode: KeyReader['sourceCode'],
-): boolean =>
-  findHeldVariable(identifier, sourceCode).defs.every(
-    ({ type }) => type === TSESLint.Scope.DefinitionType.Type,
-  );
+): boolean => !hasValueDefinition(sourceCode.getScope(identifier), identifier.name);
 
 const readGlobalName = (
   node: TSESTree.Node,

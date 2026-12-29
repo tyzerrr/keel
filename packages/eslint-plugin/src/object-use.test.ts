@@ -442,6 +442,28 @@ describe('listReturnedArguments', () => {
     ['Array.of(a);', ['length'], []],
     ['make(a);', ['run'], []],
     ['const Object = { freeze }; Object.freeze(a);', ['run'], []],
+    [
+      "import type { Object } from './t.ts'; Object.assign({}, src);",
+      ['run'],
+      ['value {}.run', 'value src.run'],
+    ],
+    [
+      "import { type Object } from './t.ts'; Object.assign({}, src);",
+      ['run'],
+      ['value {}.run', 'value src.run'],
+    ],
+    [
+      "import type Object from './t.ts'; Object.assign({}, src);",
+      ['run'],
+      ['value {}.run', 'value src.run'],
+    ],
+    [
+      'declare const Object: ObjectConstructor; Object.assign({}, src);',
+      ['run'],
+      ['value {}.run', 'value src.run'],
+    ],
+    ['declare class Array {} Array.of(src);', ['0', 'run'], ['value src.run']],
+    ['const Object = fake; { type Object = string; } Object.assign({}, src);', ['run'], []],
   ])('%s の戻り値の %j は、引数の値から %j を返す', (code, path, expected) => {
     expect(listReturned(code, path)).toEqual(expected);
   });
@@ -475,5 +497,33 @@ describe('isGlobalName', () => {
     expect(identifiers.map((identifier) => isGlobalName(identifier, sourceCode))).toEqual([
       expected,
     ]);
+  });
+
+  it.each([
+    ['Object', "import type { Object } from './t.ts'; Object;", true],
+    ['Object', "import { type Object } from './t.ts'; Object;", true],
+    ['Object', "import type Object from './t.ts'; Object;", true],
+    ['Object', "import type * as Object from './t.ts'; Object;", true],
+    ['Object', "import type Object = require('./t.ts'); Object;", true],
+    ['Object', 'declare const Object: ObjectConstructor; Object;', true],
+    ['Array', 'declare class Array {} Array;', true],
+    ['Reflect', 'declare function Reflect(): void; Reflect;', true],
+    ['Reflect', 'declare namespace Reflect { const x: number; } Reflect;', true],
+    ['Reflect', 'declare enum Reflect { A } Reflect;', true],
+    ['Object', 'const Object = { assign: noop }; { type Object = string; Object; }', false],
+    ['Object', 'const Object = { assign: noop }; const run = <Object,>() => Object;', false],
+    ['Object', "import { Object } from './t.ts'; { type Object = string; Object; }", false],
+    ['Array', 'class Array {} Array;', false],
+    ['Reflect', 'enum Reflect { A } Reflect;', false],
+    ['Reflect', 'namespace Reflect { export const x = 1; } Reflect;', false],
+    ['Reflect', 'function Reflect() {} Reflect;', false],
+  ])('最後の %s が、%s でグローバルかどうかの判定は %s になる', (name, code, expected) => {
+    const sourceCode = inspectCode(code);
+    const identifier = sourceCode.getNodeByRangeIndex(code.lastIndexOf(name));
+    if (identifier?.type !== 'Identifier') {
+      throw new Error('前提条件: 名前の位置に識別子があるはず');
+    }
+
+    expect(isGlobalName(identifier, sourceCode)).toBe(expected);
   });
 });
