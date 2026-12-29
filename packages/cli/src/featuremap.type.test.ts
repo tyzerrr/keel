@@ -88,6 +88,23 @@ describe('FeatureMapSchema', () => {
     ).toBe(true);
   });
 
+  it('calls を書かないマップを受け入れ、出力では空の calls を持つ', () => {
+    const feature = {
+      id: 'clients',
+      title: '取引先',
+      route: '/clients',
+      allowedRoles: ['admin'],
+      deniedRoles: [],
+      seedScenario: 'default',
+      sourceFile: 'apps/web/src/routes/clients.tsx',
+      ui: [],
+      apis: [],
+    };
+    const map = FeatureMapSchema.parse({ ...baseMap, shell: null, features: [feature] });
+
+    expect(map.features).toEqual([{ ...feature, calls: [] }]);
+  });
+
   it('shell が欠落した旧形式の FeatureMap を拒否する', () => {
     expect(FeatureMapSchema.safeParse(baseMap).success).toBe(false);
   });

@@ -103,6 +103,7 @@ const buildFeatureEntry = (
     sourceFile: entry.sourceFile,
     ui: entry.ui,
     apis: matchRelatedApis(entry.id, allApis),
+    calls: entry.calls,
   };
 };
 
@@ -210,7 +211,7 @@ export const extractFeatureMap = (
       .andThen((sources) => validateRoleInvariants(roles, sources))
       .andThen(({ allApis, shell, routeEntries, authMissing, unmapped, seedScenarios }) => {
         const features = routeEntries.map((entry) => buildFeatureEntry(entry, roles, allApis));
-        return validateZodSchema(FeatureMapSchema, {
+        const featureMap: FeatureMap = {
           schemaVersion: 1,
           roles,
           shell,
@@ -221,7 +222,8 @@ export const extractFeatureMap = (
             missingSeedScenarios: newMissingSeedScenarios(routeEntries, seedScenarios),
             unmapped,
           },
-        });
+        };
+        return validateZodSchema(FeatureMapSchema, featureMap);
       }),
   );
 
