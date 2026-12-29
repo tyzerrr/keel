@@ -720,6 +720,7 @@ const T1 = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] 請求�
 const T2 = '[QA-invoice.create-B02][B2B:tax-floor] 税額を切り捨てる @pending:A3';
 
 describe('verifyPostRunGuard (d)', () => {
+  const cwd = DirectoryPathSchema.parse('/repo');
   const listed = report([{ title: T1 }, { title: T2 }]);
 
   it('executed === listed かつ skip 0 かつ全 passed なら通過する', () => {
@@ -727,7 +728,7 @@ describe('verifyPostRunGuard (d)', () => {
       { title: T1, status: 'expected', results: [passedResult] },
       { title: T2, status: 'expected', results: [passedResult] },
     ]);
-    expect(verifyPostRunGuard({ list: listed, test: ran, qaSha: null })).toEqual({
+    expect(verifyPostRunGuard({ list: listed, test: ran, qaSha: null, cwd })).toEqual({
       summary: {
         listed: 2,
         executed: 2,
@@ -742,7 +743,7 @@ describe('verifyPostRunGuard (d)', () => {
 
   it('executed !== listed を exit 6 で検出する', () => {
     const ran = report([{ title: T1, status: 'expected', results: [passedResult] }]);
-    const result = verifyPostRunGuard({ list: listed, test: ran, qaSha: null });
+    const result = verifyPostRunGuard({ list: listed, test: ran, qaSha: null, cwd });
     expect(result.summary.violations).toEqual(['executed_not_equal_listed']);
     expect(result.failure).toMatchObject({
       exitCode: 6,
@@ -762,7 +763,7 @@ describe('verifyPostRunGuard (d)', () => {
         results: [{ status: 'skipped' }],
       },
     ]);
-    expect(verifyPostRunGuard({ list: listed, test: ran, qaSha: null }).summary).toEqual({
+    expect(verifyPostRunGuard({ list: listed, test: ran, qaSha: null, cwd }).summary).toEqual({
       listed: 2,
       executed: 1,
       skipped: 1,
@@ -783,7 +784,7 @@ describe('verifyPostRunGuard (d)', () => {
         results: [{ status: 'failed', errors: [{ message: 'x' }] }],
       },
     ]);
-    const result = verifyPostRunGuard({ list: listed, test: ran, qaSha: null });
+    const result = verifyPostRunGuard({ list: listed, test: ran, qaSha: null, cwd });
     expect(result.summary.violations).toEqual([
       'expected_status_not_passed',
       'forbidden_annotations',
@@ -801,18 +802,110 @@ describe('verifyPostRunGuard (d)', () => {
         results: [{ ...passedResult, annotations: [{ type: 'fixme' }] }],
       },
     ]);
-    expect(verifyPostRunGuard({ list: listed, test: ran, qaSha: null }).summary.violations).toEqual(
-      ['forbidden_annotations'],
-    );
+    expect(
+      verifyPostRunGuard({ list: listed, test: ran, qaSha: null, cwd }).summary.violations,
+    ).toEqual(['forbidden_annotations']);
   });
 
   it('--qa-sha 指定時に 0 件 listed は違反、未指定なら許容する', () => {
     const empty = report([]);
     expect(
-      verifyPostRunGuard({ list: empty, test: empty, qaSha: QaShaSchema.parse(FULL_SHA) }).summary
-        .violations,
+      verifyPostRunGuard({ list: empty, test: empty, qaSha: QaShaSchema.parse(FULL_SHA), cwd })
+        .summary.violations,
     ).toEqual(['no_tests_listed']);
-    expect(verifyPostRunGuard({ list: empty, test: empty, qaSha: null }).failure).toBeNull();
+    expect(verifyPostRunGuard({ list: empty, test: empty, qaSha: null, cwd }).failure).toBeNull();
+  });
+
+  it.each([
+    ['malformed_title', 'タイトル規約違反のテスト'],
+    ['unknown_b2b_oracle', '[QA-invoice.create-R03][B2B:made-up] 閲覧者は作成不可'],
+    ['invalid_oracle', '[QA-invoice.create-R03][TODO] 閲覧者は作成不可'],
+  ])(
+    'LIST に %s があると --qa-sha 未指定でも title_contract_violated で exit 6 にする',
+    (_reason, badTitle) => {
+      const badList = report([{ title: T1 }, { title: badTitle }]);
+      const badRan = report([
+        { title: T1, status: 'expected', results: [passedResult] },
+        { title: badTitle, status: 'expected', results: [passedResult] },
+      ]);
+      const result = verifyPostRunGuard({ list: badList, test: badRan, qaSha: null, cwd });
+      expect(result.summary.violations).toEqual(['title_contract_violated']);
+      expect(result.failure).toMatchObject({
+        exitCode: 6,
+        category: 'guard_violation',
+        code: 'post_run_guard_failed',
+        phase: 'GUARD',
+      });
+      expect(result.failure?.message).toContain('titleWarnings=1');
+    },
+  );
+
+  it('LIST に同じ testId を使う別 spec が 2 件以上あると title_contract_violated になり件数を含める', () => {
+    const dupA = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] ケース A';
+    const dupB = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] ケース B';
+    const dupList = report([
+      { title: dupA, line: 10 },
+      { title: dupB, line: 20 },
+    ]);
+    const dupRan = report([
+      { title: dupA, line: 10, status: 'expected', results: [passedResult] },
+      { title: dupB, line: 20, status: 'expected', results: [passedResult] },
+    ]);
+    const result = verifyPostRunGuard({
+      list: dupList,
+      test: dupRan,
+      qaSha: QaShaSchema.parse(FULL_SHA),
+      cwd,
+    });
+    expect(result.summary.violations).toEqual(['title_contract_violated']);
+    expect(result.failure).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'post_run_guard_failed',
+      phase: 'GUARD',
+    });
+    expect(result.failure?.message).toContain('titleWarnings=2');
+  });
+
+  it('ループ生成で file・line・title が同一でも spec.id が異なれば duplicate_test_id で違反にする', () => {
+    const loopList = report([
+      { id: 'spec-1', title: T1, line: 10 },
+      { id: 'spec-2', title: T1, line: 10 },
+    ]);
+    const loopRan = report([
+      { id: 'spec-1', title: T1, line: 10, status: 'expected', results: [passedResult] },
+      { id: 'spec-2', title: T1, line: 10, status: 'expected', results: [passedResult] },
+    ]);
+    const result = verifyPostRunGuard({ list: loopList, test: loopRan, qaSha: null, cwd });
+    expect(result.summary.violations).toEqual(['title_contract_violated']);
+    expect(result.failure?.message).toContain('titleWarnings=2');
+  });
+
+  it('同一 spec（同じ spec.id、または id 無しで同じ file・line・title）の重複出現は duplicate_test_id にしない', () => {
+    const sameIdList = report([
+      { id: 'spec-1', title: T1, line: 10 },
+      { id: 'spec-1', title: T1, line: 10 },
+    ]);
+    const sameIdRan = report([
+      { id: 'spec-1', title: T1, line: 10, status: 'expected', results: [passedResult] },
+      { id: 'spec-1', title: T1, line: 10, status: 'expected', results: [passedResult] },
+    ]);
+    expect(
+      verifyPostRunGuard({ list: sameIdList, test: sameIdRan, qaSha: null, cwd }).summary
+        .violations,
+    ).toEqual([]);
+
+    const noIdList = report([
+      { title: T1, line: 10 },
+      { title: T1, line: 10 },
+    ]);
+    const noIdRan = report([
+      { title: T1, line: 10, status: 'expected', results: [passedResult] },
+      { title: T1, line: 10, status: 'expected', results: [passedResult] },
+    ]);
+    expect(
+      verifyPostRunGuard({ list: noIdList, test: noIdRan, qaSha: null, cwd }).summary.violations,
+    ).toEqual([]);
   });
 });
 
@@ -1043,6 +1136,63 @@ describe('extractQaSuiteMetadata', () => {
       failures: [],
       cases: [],
     });
+  });
+
+  it('同じ testId を使う別の spec すべてに duplicate_test_id を 1 件ずつ出す', () => {
+    const dupA = '[QA-invoice.create-H01][B2B:made-up] ケース A';
+    const dupB = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] ケース B';
+    const list = report([
+      { title: dupA, line: 10 },
+      { title: T2, line: 20 },
+      { title: dupB, line: 30 },
+      { title: '解析不能 A', line: 40 },
+      { title: '解析不能 B', line: 50 },
+    ]);
+    const tests = QaTestsReportSchema.parse(extractQaSuiteMetadata({ list, test: null, cwd }));
+    expect(tests.titleWarnings).toEqual([
+      {
+        file: 'e2e/qa/invoice.qa.spec.ts',
+        line: 10,
+        title: dupA,
+        reason: 'unknown_b2b_oracle',
+      },
+      {
+        file: 'e2e/qa/invoice.qa.spec.ts',
+        line: 10,
+        title: dupA,
+        reason: 'duplicate_test_id',
+      },
+      {
+        file: 'e2e/qa/invoice.qa.spec.ts',
+        line: 30,
+        title: dupB,
+        reason: 'duplicate_test_id',
+      },
+      {
+        file: 'e2e/qa/invoice.qa.spec.ts',
+        line: 40,
+        title: '解析不能 A',
+        reason: 'malformed_title',
+      },
+      {
+        file: 'e2e/qa/invoice.qa.spec.ts',
+        line: 50,
+        title: '解析不能 B',
+        reason: 'malformed_title',
+      },
+    ]);
+  });
+
+  it('spec.id が異なる同一 file・line・title のループ生成 spec それぞれに duplicate_test_id を出す', () => {
+    const list = report([
+      { id: 'loop-1', title: T1, line: 10 },
+      { id: 'loop-2', title: T1, line: 10 },
+    ]);
+    const tests = QaTestsReportSchema.parse(extractQaSuiteMetadata({ list, test: null, cwd }));
+    expect(tests.titleWarnings).toEqual([
+      { file: 'e2e/qa/invoice.qa.spec.ts', line: 10, title: T1, reason: 'duplicate_test_id' },
+      { file: 'e2e/qa/invoice.qa.spec.ts', line: 10, title: T1, reason: 'duplicate_test_id' },
+    ]);
   });
 });
 

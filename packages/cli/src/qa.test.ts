@@ -863,6 +863,76 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
     });
   });
 
+  it('タイトル規約違反があっても TEST を実行した上で GUARD 違反 (exit 6) にする', async () => {
+    const badTitle = 'タイトル規約違反のテスト';
+    const world = createWorld({
+      listTests: [{ title: T1 }, { title: badTitle }],
+      runTests: [
+        { title: T1, status: 'expected', results: [passed] },
+        { title: badTitle, status: 'expected', results: [passed] },
+      ],
+    });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 6,
+      category: 'guard_violation',
+      error: { phase: 'GUARD', code: 'post_run_guard_failed' },
+      guard: { ok: false, executedEqualsListed: true, allExpectedPassed: true },
+      tests: {
+        listed: 2,
+        executed: 2,
+        passed: 2,
+        failed: 0,
+        titleWarnings: [
+          {
+            file: 'e2e/qa/invoice.qa.spec.ts',
+            line: 11,
+            title: badTitle,
+            reason: 'malformed_title',
+          },
+        ],
+      },
+    });
+    expect(report.error?.message).toContain('titleWarnings=1');
+    expect(phaseNames(report)).toEqual(ALL_PHASES);
+    expect(failedPhases(report)).toEqual(['GUARD']);
+    expect(callNamed(world, 'playwright-test')).toBeDefined();
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('testId 重複と TEST 失敗が重なると両方記録しつつ exit 6 が優先する', async () => {
+    const dupA = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] ケース A';
+    const dupB = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] ケース B';
+    const world = createWorld({
+      listTests: [{ title: dupA }, { title: dupB }],
+      runTests: [
+        { title: dupA, status: 'expected', results: [passed] },
+        { title: dupB, status: 'unexpected', results: [failed] },
+      ],
+    });
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 6,
+      category: 'guard_violation',
+      error: { phase: 'GUARD', code: 'post_run_guard_failed' },
+      guard: { ok: false },
+      tests: {
+        failed: 1,
+        titleWarnings: [
+          { file: 'e2e/qa/invoice.qa.spec.ts', line: 10, title: dupA, reason: 'duplicate_test_id' },
+          { file: 'e2e/qa/invoice.qa.spec.ts', line: 11, title: dupB, reason: 'duplicate_test_id' },
+        ],
+      },
+    });
+    expect(report.error?.message).toContain('titleWarnings=2');
+    expect(failedPhases(report)).toEqual(['TEST', 'GUARD']);
+    expectCollectAndTeardown(world, report);
+  });
+
   it('READINESS 中の中断は exit 130 で以降をスキップし TEARDOWN 後に返す', async () => {
     const world = createWorld({ interruptOn: 'READINESS' });
     const report = await run(world);

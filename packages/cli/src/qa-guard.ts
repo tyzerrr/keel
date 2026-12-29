@@ -733,48 +733,6 @@ const hasForbiddenAnnotation = (test: PlaywrightTest): boolean =>
     (annotation) => FORBIDDEN_ANNOTATIONS.has(annotation.type.toLowerCase()),
   );
 
-export const verifyPostRunGuard = (params: {
-  readonly list: QaPlaywrightReport;
-  readonly test: QaPlaywrightReport;
-  readonly qaSha: QaSha | null;
-}): QaPostRunGuardResult => {
-  const listed = collectTests(params.list);
-  const ran = collectTests(params.test);
-  const executed = ran.filter(({ test }) => isExecutedTest(test)).length;
-  const skipped = ran.filter(({ test }) => isSkippedTest(test)).length;
-  const allTests = [...listed, ...ran];
-  const allExpectedPassed = allTests.every(({ test }) => test.expectedStatus === 'passed');
-  const forbiddenAnnotations = allTests.some(({ test }) => hasForbiddenAnnotation(test));
-  const executedEqualsListed = executed === listed.length;
-  const checks: readonly (readonly [QaPostRunViolation, boolean])[] = [
-    ['executed_not_equal_listed', !executedEqualsListed],
-    ['skipped_tests', skipped > 0],
-    ['expected_status_not_passed', !allExpectedPassed],
-    ['forbidden_annotations', forbiddenAnnotations],
-    ['no_tests_listed', params.qaSha !== null && listed.length === 0],
-  ];
-  const violations = checks.flatMap(([violation, failed]) => (failed ? [violation] : []));
-  return {
-    summary: {
-      listed: listed.length,
-      executed,
-      skipped,
-      executedEqualsListed,
-      allExpectedPassed,
-      violations,
-    },
-    failure:
-      violations.length === 0
-        ? null
-        : newQaFailure({
-            category: 'guard_violation',
-            code: 'post_run_guard_failed',
-            phase: 'GUARD',
-            message: `実行後ガード (d) に違反しました: ${violations.join(', ')} (listed=${listed.length}, executed=${executed}, skipped=${skipped})`,
-          }),
-  };
-};
-
 const compareAssumptionIds = (left: QaAssumptionId, right: QaAssumptionId): number =>
   Number(left.slice(1)) - Number(right.slice(1));
 
@@ -857,6 +815,9 @@ const resolveSpecFile = (
     report.rootDir === null ? spec.file : resolve(report.rootDir, spec.file),
     cwd,
   );
+
+const specIdentityKey = (spec: PlaywrightSpec, file: string): string =>
+  spec.id ?? JSON.stringify([file, spec.line, spec.title]);
 
 export const truncateUtf8 = (text: string, maxBytes: number): string => {
   const characters = [...text];
@@ -972,6 +933,14 @@ const newTestFailure = (
   };
 };
 
+const describeTitleContract = (
+  spec: PlaywrightSpec,
+): { readonly testId: string | null; readonly reasons: readonly QaTitleWarningReason[] } =>
+  parseQaTestTitle(spec.title, spec.tags).match(
+    (title) => ({ testId: title.testId, reasons: title.warnings }),
+    (reason) => ({ testId: null, reasons: [reason] }),
+  );
+
 const newTitleWarnings = (
   report: QaPlaywrightReport | null,
   cwd: DirectoryPath,
@@ -979,21 +948,73 @@ const newTitleWarnings = (
   if (report === null) {
     return [];
   }
-  const warnings = report.specs.flatMap((spec): readonly QaTitleWarning[] => {
-    const file = resolveSpecFile(report, spec, cwd);
-    return parseQaTestTitle(spec.title, spec.tags).match(
-      (parsed) =>
-        parsed.warnings.map((reason) => ({ file, line: spec.line, title: spec.title, reason })),
-      (reason) => [{ file, line: spec.line, title: spec.title, reason }],
-    );
+  const distinctSpecs = [
+    ...new Map(
+      report.specs.map((spec) => {
+        const file = resolveSpecFile(report, spec, cwd);
+        return [specIdentityKey(spec, file), { spec, file, ...describeTitleContract(spec) }];
+      }),
+    ).values(),
+  ];
+  const testIds = distinctSpecs.flatMap(({ testId }) => (testId === null ? [] : [testId]));
+  const duplicated = new Set(testIds.filter((testId, index) => testIds.indexOf(testId) !== index));
+  return distinctSpecs.flatMap(({ spec, file, testId, reasons }): readonly QaTitleWarning[] => {
+    const duplicate: readonly QaTitleWarningReason[] =
+      testId !== null && duplicated.has(testId) ? ['duplicate_test_id'] : [];
+    return [...reasons, ...duplicate].map((reason) => ({
+      file,
+      line: spec.line,
+      title: spec.title,
+      reason,
+    }));
   });
-  const seen = new Set<string>();
-  return warnings.filter((warning) => {
-    const key = `${warning.file}:${warning.line}:${warning.title}:${warning.reason}`;
-    const fresh = !seen.has(key);
-    seen.add(key);
-    return fresh;
-  });
+};
+
+export const verifyPostRunGuard = (params: {
+  readonly list: QaPlaywrightReport;
+  readonly test: QaPlaywrightReport;
+  readonly qaSha: QaSha | null;
+  readonly cwd: DirectoryPath;
+}): QaPostRunGuardResult => {
+  const listed = collectTests(params.list);
+  const ran = collectTests(params.test);
+  const executed = ran.filter(({ test }) => isExecutedTest(test)).length;
+  const skipped = ran.filter(({ test }) => isSkippedTest(test)).length;
+  const allTests = [...listed, ...ran];
+  const allExpectedPassed = allTests.every(({ test }) => test.expectedStatus === 'passed');
+  const forbiddenAnnotations = allTests.some(({ test }) => hasForbiddenAnnotation(test));
+  const executedEqualsListed = executed === listed.length;
+  const titleWarnings = newTitleWarnings(params.list, params.cwd);
+  const checks: readonly (readonly [QaPostRunViolation, boolean])[] = [
+    ['executed_not_equal_listed', !executedEqualsListed],
+    ['skipped_tests', skipped > 0],
+    ['expected_status_not_passed', !allExpectedPassed],
+    ['forbidden_annotations', forbiddenAnnotations],
+    ['no_tests_listed', params.qaSha !== null && listed.length === 0],
+    ['title_contract_violated', titleWarnings.length > 0],
+  ];
+  const violations = checks.flatMap(([violation, failed]) => (failed ? [violation] : []));
+  const titleWarningDetail =
+    titleWarnings.length > 0 ? `, titleWarnings=${titleWarnings.length}` : '';
+  return {
+    summary: {
+      listed: listed.length,
+      executed,
+      skipped,
+      executedEqualsListed,
+      allExpectedPassed,
+      violations,
+    },
+    failure:
+      violations.length === 0
+        ? null
+        : newQaFailure({
+            category: 'guard_violation',
+            code: 'post_run_guard_failed',
+            phase: 'GUARD',
+            message: `実行後ガード (d) に違反しました: ${violations.join(', ')} (listed=${listed.length}, executed=${executed}, skipped=${skipped}${titleWarningDetail})`,
+          }),
+  };
 };
 
 const classifyCaseStatus = (tests: readonly PlaywrightTest[]): QaCaseStatus => {
@@ -1072,7 +1093,7 @@ const newTestCases = (params: {
       ? []
       : report.specs.map((spec) => {
           const file = resolveSpecFile(report, spec, params.cwd);
-          return { key: spec.id ?? JSON.stringify([file, spec.line, spec.title]), spec, file };
+          return { key: specIdentityKey(spec, file), spec, file };
         });
   const ran = keySpecs(params.test);
   const ranTestsByKey = new Map(ran.map(({ key, spec }) => [key, spec.tests]));
