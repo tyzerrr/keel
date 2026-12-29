@@ -305,6 +305,37 @@ describe('checkPrPolicy', () => {
           '```bash\npnpm --filter @keel/cli test\n```',
         ),
       ],
+      [
+        '日本語と英語の節に箇条書き内のコードフェンスがある',
+        VALID_BODY.replace(
+          '- `pnpm --filter @keel/cli test`: 通過',
+          '- ```bash\n  pnpm test\n  ```',
+        ).replace('- `pnpm --filter @keel/cli test`: passed', '- ```bash\n  pnpm test\n  ```'),
+      ],
+      [
+        '日本語と英語の節に番号付きリスト内のコードフェンスがある',
+        VALID_BODY.replace(
+          '- `pnpm --filter @keel/cli test`: 通過',
+          '1. ```bash\n   pnpm test\n   ```',
+        ).replace('- `pnpm --filter @keel/cli test`: passed', '1. ```bash\n   pnpm test\n   ```'),
+      ],
+      [
+        '変更前の挙動にリスト内コードフェンスがあり後続の節に通常のコードフェンスがある',
+        VALID_BODY.replace(
+          'PR 規約を人手で確認していた。',
+          '- ```bash\n  pnpm test\n  ```',
+        ).replace(
+          '- `pnpm --filter @keel/cli test`: 通過',
+          '```bash\npnpm --filter @keel/cli test\n```',
+        ),
+      ],
+      [
+        '箇条書き内のチルダフェンスおよびバッククォートフェンス内のチルダ行がある',
+        VALID_BODY.replace('PR 規約を人手で確認していた。', '- ```markdown\n  ~~~\n  ```').replace(
+          '- `pnpm --filter @keel/cli test`: 通過',
+          '- ~~~bash\n  pnpm test\n  ~~~',
+        ),
+      ],
     ])('%s 正しい本文は ok=true で通過する', (_label, body) => {
       const report = checkPrPolicy({
         title: 'ci: PR ポリシーを追加',
