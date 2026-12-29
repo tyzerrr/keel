@@ -115,7 +115,7 @@ describe('keelPublicRoute', () => {
         method: 'get',
         path: '/api/clients/{id}',
         request: {
-          params: z.object({ id: z.string().uuid('ID が不正です') }).strict(),
+          params: z.object({ id: z.enum(['a', 'b'], { message: 'ID が不正です' }) }).strict(),
           query: z.object({ filter: z.object({ name: z.string() }).optional() }).strict(),
         },
         response: okResponse,
@@ -251,7 +251,7 @@ describe('keelRoute', () => {
           method: 'get',
           path: '/api/clients/{id}',
           access: ['admin', 'viewer'],
-          request: { params: z.object({ id: z.string().uuid() }).strict() },
+          request: { params: z.object({ id: newRecordIdSchema('clients') }).strict() },
           response: {
             status: 200,
             description: 'client',
@@ -719,7 +719,7 @@ describe('OpenAPI 文書', () => {
     method: 'get',
     path: '/api/clients/{id}',
     request: {
-      params: z.object({ id: z.string().uuid() }).strict(),
+      params: z.object({ id: newRecordIdSchema('clients') }).strict(),
       query: z.object({ status: z.array(z.string()).optional() }).strict(),
     },
     response: okResponse,
@@ -844,7 +844,16 @@ describe('アプリ側の Zod が別インスタンスのとき', () => {
       method: 'get',
       path: '/api/clients/{id}',
       request: {
-        params: foreignZod.object({ id: foreignZod.string().uuid() }).strict(),
+        params: foreignZod
+          .object({
+            id: foreignZod
+              .string()
+              .uuid()
+              .brand<'RecordId'>()
+              .brand<'TableRecordId'>()
+              .brand<'RecordId:clients'>(),
+          })
+          .strict(),
         query: foreignZod
           .object({
             limit: foreignZod
@@ -910,7 +919,7 @@ const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
 import { createKeelApp, keelPublicRoute, keelRoute, type KeelRoute, type KeelRouteInputSchema } from '@keel/runtime/http';
-import { MoneySchema, newIntegerQueryParamSchema, parseMoney, type KeelDatabase, type RwTxContext } from '@keel/runtime';
+import { MoneySchema, newIntegerQueryParamSchema, newRecordIdSchema, parseMoney, type KeelDatabase, type RwTxContext } from '@keel/runtime';
 import { z } from '@hono/zod-openapi';
 import { okAsync } from 'neverthrow';
 type Role = 'admin' | 'viewer';
@@ -937,7 +946,7 @@ const VALID: Readonly<Record<string, string>> = {
       handler: ({ ctx }) => db.readOnlyTransaction(ctx, handler),
     });`,
   どの候補もparamsと一致するpathのユニオン: `
-    const request = { params: z.object({ id: z.string().uuid() }).strict() };
+    const request = { params: z.object({ id: newRecordIdSchema('clients') }).strict() };
     declare const either: '/api/clients/{id}' | '/api/invoices/{id}';
     keelPublicRoute({ method: 'get', path: either, request, response, handler });`,
   本文のない応答: `
@@ -946,10 +955,16 @@ const VALID: Readonly<Record<string, string>> = {
       handler: () => okAsync(undefined),
     });`,
   pathのパラメータとparamsの一致: `
-    const params = z.object({ clientId: z.string().uuid(), noteId: z.string().uuid() }).strict();
+    const params = z.object({ clientId: newRecordIdSchema('clients'), noteId: newRecordIdSchema('notes').describe('ID') }).strict();
     const request = { params } as const;
     keelPublicRoute({ method: 'get', path: '/api/{clientId}/notes/{noteId}', request, response, handler });
     keelRoute({ method: 'get', path: '/api/{noteId}/{clientId}', access: ['admin'], request, response, handler });`,
+  列挙のパスパラメータ: `
+    const params = z.object({ status: z.enum(['open', 'closed']) }).strict().readonly();
+    keelPublicRoute({ method: 'get', path: '/api/{status}', request: { params }, response, handler });`,
+  型で表せないparams: `
+    const params: z.AnyZodObject = z.object({ id: z.string() });
+    keelPublicRoute({ method: 'get', path: '/api/{id}' as \`/\${string}\`, request: { params }, response, handler });`,
   配列とオブジェクトのquery: `
     const query = z.object({
       tag: z.array(z.string()).min(1).optional().default([]),
@@ -972,7 +987,7 @@ const VALID: Readonly<Record<string, string>> = {
     const prefix: string = 'api';
     keelPublicRoute({ method: 'get', path: \`/\${prefix}/{id}\`, request: {}, response, handler });`,
   readonly付きの入力: `
-    const id = z.object({ id: z.string().uuid() }).strict().readonly();
+    const id = z.object({ id: newRecordIdSchema('clients') }).strict().readonly();
     keelPublicRoute({
       method: 'get', path: '/api/x/{id}', request: { params: id, query: id }, response,
       handler: ({ input }) => okAsync({ ok: input.params.id === input.query.id }),
@@ -1041,42 +1056,43 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   ],
   [
     'path と違う名前を params に書く',
-    `keelPublicRoute({ method: 'get', path: '/api/x/{id}', request: { params: z.object({ ident: z.string().uuid() }).strict() }, response, handler });`,
+    `keelPublicRoute({ method: 'get', path: '/api/x/{id}', request: { params: z.object({ ident: newRecordIdSchema('clients') }).strict() }, response, handler });`,
     2322,
     'path の {名前} と params のキーを一致させてください',
   ],
   [
     'path のパラメータの一部だけを params に書く',
-    `keelRoute({ method: 'get', path: '/api/{id}/{noteId}', access: ['admin'], request: { params: z.object({ id: z.string().uuid() }).strict().readonly() }, response, handler });`,
+    `keelRoute({ method: 'get', path: '/api/{id}/{noteId}', access: ['admin'], request: { params: z.object({ id: newRecordIdSchema('clients') }).strict().readonly() }, response, handler });`,
     2322,
     'path の {名前} と params のキーを一致させてください',
   ],
   [
     'パラメータのある path とない path のユニオン',
     `declare const either: '/api/clients/{id}' | '/api/clients';
-     keelPublicRoute({ method: 'get', path: either, request: { params: z.object({ id: z.string().uuid() }).strict() }, response, handler });`,
+     keelPublicRoute({ method: 'get', path: either, request: { params: z.object({ id: newRecordIdSchema('clients') }).strict() }, response, handler });`,
     2322,
     'path の {名前} と params のキーを一致させてください',
   ],
   [
     '違うパラメータを持つ path のユニオン',
     `declare const either: '/api/clients/{clientId}' | '/api/invoices/{invoiceId}';
-     const params = z.object({ clientId: z.string().uuid(), invoiceId: z.string().uuid() }).strict();
+     const params = z.object({ clientId: newRecordIdSchema('clients'), invoiceId: newRecordIdSchema('invoices') }).strict();
      keelRoute({ method: 'get', path: either, access: ['admin'], request: { params }, response, handler });`,
     2322,
     'path の {名前} と params のキーを一致させてください',
   ],
   [
     'path と一致しない候補を含む params のユニオン',
-    `const id = z.object({ id: z.string().uuid() }).strict();
-     declare const params: typeof id | z.ZodObject<{ id: z.ZodString; noteId: z.ZodString }, 'strict'>;
+    `const id = z.object({ id: newRecordIdSchema('clients') }).strict();
+     const both = z.object({ id: newRecordIdSchema('clients'), noteId: newRecordIdSchema('notes') }).strict();
+     declare const params: typeof id | typeof both;
      keelPublicRoute({ method: 'get', path: '/api/x/{id}', request: { params }, response, handler });`,
     2322,
     "Property 'noteId' is missing",
   ],
   [
     'パラメータのない path に省略可能な params を渡す',
-    `const id = z.object({ id: z.string().uuid() }).strict();
+    `const id = z.object({ id: newRecordIdSchema('clients') }).strict();
      declare const request: { readonly params?: typeof id };
      keelPublicRoute({ method: 'get', path, request, response, handler });`,
     2322,
@@ -1094,7 +1110,7 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
       (call) =>
         [
           `${name}プレースホルダを path に書く（${call}）`,
-          `${call} method: 'get', path: '${invalidPath}', request: { params: z.object({ '${key}': z.string() }).strict() }, response, handler });`,
+          `${call} method: 'get', path: '${invalidPath}', request: { params: z.object({ '${key}': newRecordIdSchema('clients') }).strict() }, response, handler });`,
           2322,
           'path の {名前} は /{名前} 形式のセグメントで書いてください',
         ] as const,
@@ -1111,10 +1127,27 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   ),
   [
     'path にないパラメータを params に書く',
-    `keelPublicRoute({ method: 'get', path, request: { params: z.object({ id: z.string().uuid() }).strict() }, response, handler });`,
+    `keelPublicRoute({ method: 'get', path, request: { params: z.object({ id: newRecordIdSchema('clients') }).strict() }, response, handler });`,
     2322,
     'path の {名前} と params のキーを一致させてください',
   ],
+  ...(
+    [
+      ['z.string()', 'z.string()'],
+      ['z.string().min(1)', 'z.string().min(1)'],
+      ['z.string().uuid()', 'z.string().uuid()'],
+      ['optional の ID', "newRecordIdSchema('clients').optional()"],
+      ['整数のクエリ用スキーマ', 'newIntegerQueryParamSchema({ min: 1 })'],
+    ] as const
+  ).map(
+    ([name, schema]) =>
+      [
+        `パスパラメータに ID のスキーマか z.enum 以外を書く（${name}）`,
+        `keelPublicRoute({ method: 'get', path: '/api/{status}/{id}', request: { params: z.object({ status: z.enum(['open']), id: ${schema} }).strict() }, response, handler });`,
+        2322,
+        'パスパラメータは newRecordIdSchema(テーブル名) か z.enum で検証してください',
+      ] as const,
+  ),
   [
     'オブジェクトでない query を書く',
     `keelPublicRoute({ method: 'get', path, request: { query: z.array(z.string()).readonly() }, response, handler });`,
@@ -1315,12 +1348,12 @@ const EXACT_OPTIONAL_MISUSE = '片方の候補だけが params を持つ request
 
 const EXACT_OPTIONAL_SNIPPETS: Readonly<Record<string, string>> = {
   [EXACT_OPTIONAL_VALID]: `
-    const params = z.object({ id: z.string().uuid() }).strict();
+    const params = z.object({ id: newRecordIdSchema('clients') }).strict();
     declare const cond: boolean;
     const request = cond ? { params } : { params, query: z.object({ q: z.string() }).strict() };
     keelPublicRoute({ method: 'get', path: '/api/clients/{id}', request, response, handler });`,
   [EXACT_OPTIONAL_MISUSE]: `
-    const params = z.object({ id: z.string().uuid() }).strict();
+    const params = z.object({ id: newRecordIdSchema('clients') }).strict();
     declare const cond: boolean;
     const request = cond ? { params } : {};
     keelPublicRoute({ method: 'get', path: '/api/clients/{id}', request, response, handler });`,

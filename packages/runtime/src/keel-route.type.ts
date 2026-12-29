@@ -2,6 +2,7 @@ import type { ResultAsync } from 'neverthrow';
 import type { z } from 'zod';
 import type { AuthContext } from './auth-context.type.ts';
 import type { AppError } from './errors.type.ts';
+import type { RecordIdZodSchema } from './record-id.type.ts';
 
 export const KEEL_ROUTE: unique symbol = Symbol('@keel/runtime/route');
 
@@ -164,13 +165,40 @@ type HidesArray<TSchema> = TSchema extends unknown
         : HidesArray<InnerQuerySchema<TSchema>>
   : never;
 
-type QueryShape<TRequest> = TRequest extends { readonly query?: infer TQuery }
-  ? TQuery extends z.ZodReadonly<infer TObject extends z.AnyZodObject>
+type InputShape<TRequest, TKey extends 'params' | 'query'> = TRequest extends {
+  readonly [K in TKey]?: infer TInput;
+}
+  ? TInput extends z.ZodReadonly<infer TObject extends z.AnyZodObject>
     ? TObject['shape']
-    : TQuery extends z.AnyZodObject
-      ? TQuery['shape']
+    : TInput extends z.AnyZodObject
+      ? TInput['shape']
       : never
   : never;
+
+type UncheckedParamKey<TShape> =
+  IsAny<TShape> extends true
+    ? never
+    : TShape extends unknown
+      ? {
+          [K in keyof TShape]: true extends HasUnknownDefinition<TShape[K]>
+            ? never
+            : TShape[K] extends RecordIdZodSchema<infer _TName> | z.ZodEnum<infer _TValues>
+              ? never
+              : K;
+        }[keyof TShape]
+      : never;
+
+type PathParamsChecked<TRequest> = [UncheckedParamKey<InputShape<TRequest, 'params'>>] extends [
+  never,
+]
+  ? unknown
+  : {
+      readonly params: {
+        readonly 'パスパラメータは newRecordIdSchema(テーブル名) か z.enum で検証してください': UncheckedParamKey<
+          InputShape<TRequest, 'params'>
+        >;
+      };
+    };
 
 type HiddenArrayKey<TShape> =
   IsAny<TShape> extends true
@@ -181,12 +209,12 @@ type HiddenArrayKey<TShape> =
         }[keyof TShape]
       : never;
 
-type QueryArraysVisible<TRequest> = [HiddenArrayKey<QueryShape<TRequest>>] extends [never]
+type QueryArraysVisible<TRequest> = [HiddenArrayKey<InputShape<TRequest, 'query'>>] extends [never]
   ? unknown
   : {
       readonly query: {
         readonly 'z.lazy と z.intersection は query に使えません': HiddenArrayKey<
-          QueryShape<TRequest>
+          InputShape<TRequest, 'query'>
         >;
       };
     };
@@ -201,6 +229,7 @@ type RouteConfigBase<
   readonly request: TRequest &
     OnlyRequestKeys<TRequest> &
     PathParamsMatch<TPath, TRequest> &
+    PathParamsChecked<TRequest> &
     QueryArraysVisible<TRequest>;
   readonly response: TResponse;
 };
