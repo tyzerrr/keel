@@ -166,6 +166,7 @@ describe('フォーマット・型設定プリセット', () => {
               'Function コンストラクタは文字列をコードとして実行するため禁止です。通常の関数かアロー関数を書いてください。',
           },
         ],
+        'eslint/no-param-reassign': 'error',
         'no-console': 'off',
         'typescript/await-thenable': 'off',
         'typescript/consistent-return': 'off',
