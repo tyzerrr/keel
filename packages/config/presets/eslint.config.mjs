@@ -5,6 +5,7 @@ import { crossCuttingConfigs, newFileIntersection, newRestrictionConfigs } from 
 const sourceExtensions = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
 const e2eFiles = [`e2e/**/*.${sourceExtensions}`];
+const e2eSpecFiles = [`e2e/**/*.spec.${sourceExtensions}`];
 const e2eFixtureFiles = ['e2e/fixtures.{ts,tsx,mts,cts}'];
 
 const appFiles = [`apps/**/*.${sourceExtensions}`];
@@ -131,6 +132,52 @@ const playwrightImportGroup = {
   scope: 'all',
   importPaths: [{ name: '@playwright/test', message: playwrightImportMessage }],
   importPatterns: [{ group: ['@playwright/test/*'], message: playwrightImportMessage }],
+};
+
+const e2eSpecDateMessage =
+  "E2E の期待値を Date で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。";
+const e2eSpecTemporalMessage =
+  "E2E の期待値を Temporal で計算すると、実行時刻によって検出力が変わります。シードの固定時刻を使い、期待する JST 表示を '2026/04/01 00:30' のようなリテラルで書いてください。";
+
+const e2eSpecGlobals = [
+  { name: 'Date', message: e2eSpecDateMessage },
+  { name: 'Temporal', message: e2eSpecTemporalMessage },
+];
+
+const e2eSpecProperties = ['globalThis', 'window', 'self', 'global'].flatMap((object) => [
+  { object, property: 'Date', message: e2eSpecDateMessage },
+  { object, property: 'Temporal', message: e2eSpecTemporalMessage },
+]);
+
+const e2eSpecSyntax = [
+  {
+    selector:
+      "MemberExpression[object.property.name=/^(globalThis|window|self|global)$/]:matches([computed=false][property.name='Date'], [computed=true][property.value='Date'])",
+    message: e2eSpecDateMessage,
+  },
+  {
+    selector:
+      "VariableDeclarator[init.property.name=/^(globalThis|window|self|global)$/] > ObjectPattern > Property:matches([key.name='Date'], [key.value='Date'])",
+    message: e2eSpecDateMessage,
+  },
+  {
+    selector:
+      "MemberExpression[object.property.name=/^(globalThis|window|self|global)$/]:matches([computed=false][property.name='Temporal'], [computed=true][property.value='Temporal'])",
+    message: e2eSpecTemporalMessage,
+  },
+  {
+    selector:
+      "VariableDeclarator[init.property.name=/^(globalThis|window|self|global)$/] > ObjectPattern > Property:matches([key.name='Temporal'], [key.value='Temporal'])",
+    message: e2eSpecTemporalMessage,
+  },
+];
+
+const e2eSpecGroup = {
+  name: 'e2e-spec',
+  scope: 'all',
+  globals: e2eSpecGlobals,
+  properties: e2eSpecProperties,
+  syntax: e2eSpecSyntax,
 };
 
 const appRestrictedProperties = [
@@ -518,6 +565,10 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       plugins: { playwright },
     },
     newRestrictionConfigs({ files: e2eFiles, groups: [e2eGroup, playwrightImportGroup] }),
+    newRestrictionConfigs({
+      files: e2eSpecFiles,
+      groups: [e2eGroup, playwrightImportGroup, e2eSpecGroup],
+    }),
     newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
     newAppConfigs({ files: appFiles, groups: [] }),
     newAppConfigs({ files: apiSourceFiles, groups: [apiGroup, apiRawDbDriverGroup] }),
