@@ -28,6 +28,8 @@ import {
   PackageJsonPeerDependenciesSchema,
   type PackageName,
   PackageNameSchema,
+  type PackageType,
+  PackageTypeSchema,
   type SkippedApplicability,
   SkipReasonSchema,
   type VerifyCheckResult,
@@ -114,13 +116,29 @@ const newInvalidInspection = (
   ),
 });
 
-const isCommonJsConfigFile = (fileName: ViteConfigFileName): boolean =>
-  fileName === 'vite.config.cjs' || fileName === 'vite.config.cts';
+const MODULE_PACKAGE_TYPE = PackageTypeSchema.parse('module');
+
+const isLoadedAsCommonJs = (
+  fileName: ViteConfigFileName,
+  packageType: PackageType | undefined,
+): boolean => {
+  switch (fileName) {
+    case 'vite.config.cts':
+    case 'vite.config.cjs':
+      return true;
+    case 'vite.config.mts':
+    case 'vite.config.mjs':
+      return false;
+    case 'vite.config.ts':
+    case 'vite.config.js':
+      return packageType !== MODULE_PACKAGE_TYPE;
+  }
+};
 
 const newCommonJsMigrationInspection = (fileName: ViteConfigFileName): ViteConfigInspection => ({
   kind: 'invalid',
   message: DiagnosticMessageSchema.parse(
-    `${WEB_DIR}/${fileName}: ${KEEL_VITE_MODULE} は ESM 専用のため、CommonJS として読み込まれる Vite 設定ファイルでは使えません。${WEB_VITE_CONFIG_TS} へ移行し、${newFixInstruction(WEB_VITE_CONFIG_TS)}`,
+    `${WEB_DIR}/${fileName}: ${KEEL_VITE_MODULE} は ESM 専用のため、CommonJS として読み込まれる Vite 設定ファイルでは使えません。${WEB_PACKAGE_JSON} に "type": "module" を設定したうえで、${newFixInstruction(WEB_VITE_CONFIG_TS)}`,
   ),
 });
 
@@ -392,8 +410,9 @@ const inspectConfigValue = (
 export const inspectViteConfigSource = (
   source: string,
   fileName: ViteConfigFileName,
+  options: { readonly packageType?: PackageType } = { packageType: MODULE_PACKAGE_TYPE },
 ): ViteConfigInspection => {
-  if (isCommonJsConfigFile(fileName)) {
+  if (isLoadedAsCommonJs(fileName, options.packageType)) {
     return newCommonJsMigrationInspection(fileName);
   }
   const project = newTsProject();
@@ -493,7 +512,11 @@ const evaluateWebBundleApplicability = (
         const [configFileName] = existingConfigs;
         return configFileName === undefined
           ? err(newInvalidArgumentError(`${VITE_CONFIG_CANDIDATES_LABEL} が見つかりません`))
-          : ok({ kind: 'applicable', configFileName } satisfies WebBundleApplicability);
+          : ok({
+              kind: 'applicable',
+              configFileName,
+              packageType: deps.type,
+            } satisfies WebBundleApplicability);
       }),
     );
 };
@@ -620,7 +643,9 @@ export const runWebBundleCheck = (
       const configPath = join(cwd, WEB_DIR, applicability.configFileName);
       return readTextFile(configPath).match(
         (source) => {
-          const inspection = inspectViteConfigSource(source, applicability.configFileName);
+          const inspection = inspectViteConfigSource(source, applicability.configFileName, {
+            packageType: applicability.packageType,
+          });
           return inspection.kind === 'valid'
             ? liftCheck(newPassedCheck())
             : liftCheck(

@@ -1309,6 +1309,7 @@ describe('runVerify web-bundle チェック', () => {
     const cwd = createVerifyReadyProject();
     writeJson(join(cwd, 'apps', 'web', 'package.json'), {
       name: 'web',
+      type: 'module',
       dependencies: { '@keel/ui': '^0.1.0' },
     });
     writeFileSync(
@@ -1332,6 +1333,7 @@ describe('runVerify web-bundle チェック', () => {
     const cwd = createVerifyReadyProject();
     writeJson(join(cwd, 'apps', 'web', 'package.json'), {
       name: 'web',
+      type: 'module',
       dependencies: { '@keel/ui': '^0.1.0' },
     });
     writeFileSync(

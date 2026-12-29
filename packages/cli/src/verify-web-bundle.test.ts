@@ -685,6 +685,56 @@ describe('runWebBundleCheck', () => {
       const cwd = DirectoryPathSchema.parse(createTempProject());
       writeWebProject(
         cwd,
+        { name: 'web', type: 'module', dependencies: { '@keel/ui': '^0.1.0' } },
+        { [fileName]: VALID_VITE_CONFIG },
+      );
+
+      const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+      expect(check).toMatchObject({
+        name: 'web-bundle',
+        status: 'passed',
+        ok: true,
+        exitCode: 0,
+      });
+    },
+  );
+
+  it.each(['vite.config.ts', 'vite.config.js'])(
+    'apps/web/package.json に "type": "module" がない場合、%s に keelVite() が直接入っていても CommonJS 扱いのため失敗し "type": "module" の設定を案内する',
+    async (fileName) => {
+      const cwd = DirectoryPathSchema.parse(createTempProject());
+      writeWebProject(
+        cwd,
+        { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
+        { [fileName]: VALID_VITE_CONFIG },
+      );
+
+      const check = (await runWebBundleCheck(cwd))._unsafeUnwrap();
+
+      expect(check).toMatchObject({
+        name: 'web-bundle',
+        status: 'failed',
+        ok: false,
+        exitCode: 1,
+      });
+      expect(check.stderr).toContain(`apps/web/${fileName}`);
+      expect(check.stderr).toContain('ESM 専用');
+      expect(check.stderr).toContain('CommonJS');
+      expect(check.stderr).toContain('apps/web/package.json');
+      expect(check.stderr).toContain('"type": "module"');
+      expect(check.stderr).toContain('apps/web/vite.config.ts');
+      expect(check.stderr).toContain('@keel/config/vite');
+      expect(check.stderr).toContain('keelVite()');
+    },
+  );
+
+  it.each(['vite.config.mts', 'vite.config.mjs'])(
+    'apps/web/package.json に "type": "module" がなくても %s に keelVite() が直接入っている場合は成功する',
+    async (fileName) => {
+      const cwd = DirectoryPathSchema.parse(createTempProject());
+      writeWebProject(
+        cwd,
         { name: 'web', dependencies: { '@keel/ui': '^0.1.0' } },
         { [fileName]: VALID_VITE_CONFIG },
       );
@@ -742,7 +792,7 @@ describe('runWebBundleCheck', () => {
 
     writeWebProject(
       cwd,
-      { name: 'web', dependencies: { '@keel/ui': 'link:../packages/ui' } },
+      { name: 'web', type: 'module', dependencies: { '@keel/ui': 'link:../packages/ui' } },
       {
         'vite.config.ts': `
 import react from '@vitejs/plugin-react';
@@ -790,7 +840,7 @@ export default defineConfig({ plugins: [react()] });
     symlinkSync(externalKeelUiDir, join(cwd, 'apps', 'web', 'node_modules', '@keel', 'ui'), 'dir');
     writeWebProject(
       cwd,
-      { name: 'web', dependencies: { '@keel/ui': 'link:../packages/ui' } },
+      { name: 'web', type: 'module', dependencies: { '@keel/ui': 'link:../packages/ui' } },
       { 'vite.config.ts': VALID_VITE_CONFIG },
     );
 
@@ -812,7 +862,7 @@ export default defineConfig({ plugins: [react()] });
     });
     writeWebProject(
       cwd,
-      { name: 'web', dependencies: { react: '^19.2.0' } },
+      { name: 'web', type: 'module', dependencies: { react: '^19.2.0' } },
       {
         'vite.config.ts': `
 import react from '@vitejs/plugin-react';
@@ -842,7 +892,7 @@ export default defineConfig({ plugins: [react()] });
     });
     writeWebProject(
       cwd,
-      { name: 'web', dependencies: { react: '^19.2.0' } },
+      { name: 'web', type: 'module', dependencies: { react: '^19.2.0' } },
       { 'vite.config.ts': VALID_VITE_CONFIG },
     );
 
@@ -864,7 +914,7 @@ export default defineConfig({ plugins: [react()] });
     });
     writeWebProject(
       cwd,
-      { name: 'web', dependencies: { react: '^19.2.0' } },
+      { name: 'web', type: 'module', dependencies: { react: '^19.2.0' } },
       {
         'vite.config.ts': `
 import react from '@vitejs/plugin-react';
@@ -930,6 +980,8 @@ export default defineConfig({ plugins: [react()] });
     expect(check.stderr).not.toContain('見つかりません');
     expect(check.stderr).toContain('apps/web/vite.config.cjs');
     expect(check.stderr).toContain('CommonJS');
+    expect(check.stderr).toContain('apps/web/package.json');
+    expect(check.stderr).toContain('"type": "module"');
     expect(check.stderr).toContain('apps/web/vite.config.ts');
     expect(check.stderr).toContain('@keel/config/vite');
     expect(check.stderr).toContain('keelVite()');
@@ -956,6 +1008,8 @@ export default defineConfig({ plugins: [react()] });
     expect(check.stderr).toContain('apps/web/vite.config.cts');
     expect(check.stderr).toContain('ESM 専用');
     expect(check.stderr).toContain('CommonJS');
+    expect(check.stderr).toContain('apps/web/package.json');
+    expect(check.stderr).toContain('"type": "module"');
     expect(check.stderr).toContain('apps/web/vite.config.ts');
     expect(check.stderr).toContain('@keel/config/vite');
     expect(check.stderr).toContain('keelVite()');
@@ -983,6 +1037,8 @@ export default defineConfig({ plugins: [react()] });
     expect(check.stderr).toContain('apps/web/vite.config.cjs');
     expect(check.stderr).toContain('ESM 専用');
     expect(check.stderr).toContain('CommonJS');
+    expect(check.stderr).toContain('apps/web/package.json');
+    expect(check.stderr).toContain('"type": "module"');
     expect(check.stderr).toContain('apps/web/vite.config.ts');
     expect(check.stderr).toContain('@keel/config/vite');
     expect(check.stderr).toContain('keelVite()');
