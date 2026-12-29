@@ -7,6 +7,13 @@ const ruleTester = newRuleTester();
 
 const ROUTE_TS_FILE = '/repo/apps/web/src/routes/invoices.ts';
 const MOCK_HELPER_FILE = '/repo/apps/web/src/routes/helper.test.ts';
+const ROOT_FILE = '/repo/apps/web/src/routes/__root.ts';
+
+const IMPORT_ROOT_FACTORIES =
+  "import { createRootRoute, createRootRouteWithContext } from '@tanstack/react-router';";
+
+const UNUSED_ROOT_STATIC_DATA = [{ messageId: 'unusedRootStaticData' }] as const;
+const DYNAMIC_ROOT_OPTIONS = [{ messageId: 'dynamicRootOptions' }] as const;
 
 ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
   valid: [
@@ -96,12 +103,35 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
       `,
     },
     {
-      name: '__root.tsx の createRootRoute は対象外',
-      filename: '/repo/apps/web/src/routes/__root.tsx',
+      name: '__root.tsx の createRootRoute は staticData を持たなければ許可される',
+      filename: ROOT_FILE,
       code: `
         import { createRootRoute } from '@tanstack/react-router';
         export const Route = createRootRoute({ component: RootLayout });
       `,
+    },
+    ...newBypassSnippets({
+      target: 'createRootRoute',
+      args: '{ ...base, component: RootLayout }',
+      prelude: IMPORT_ROOT_FACTORIES,
+      use: (call) => `export const Route = ${call};`,
+      filename: ROOT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+    }),
+    {
+      name: '引数のない createRootRoute と、staticData を持たない createRootRouteWithContext',
+      filename: ROOT_FILE,
+      code: `${IMPORT_ROOT_FACTORIES} export const A = createRootRoute(); export const B = createRootRouteWithContext<Context>()({ component: RootLayout }); export const C = createRootRouteWithContext()();`,
+    },
+    {
+      name: '入れ子の staticData や、別モジュールの同名関数は対象外',
+      filename: ROOT_FILE,
+      code: `${IMPORT_ROOT_FACTORIES} import { createRootRoute as mockRoute } from './mock-router.ts'; export const A = createRootRoute({ context: { staticData: {} } }); export const B = mockRoute({ staticData: {} });`,
+    },
+    {
+      name: '自分を展開するオプションでも停止する',
+      filename: ROOT_FILE,
+      code: `${IMPORT_ROOT_FACTORIES} let options = {}; options = { ...options, component: RootLayout }; export const Route = createRootRoute(options);`,
     },
     {
       name: '別モジュールから import した同名の createFileRoute は対象外',
@@ -482,10 +512,90 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
       `,
       errors: [{ messageId: 'aliasedCreateFileRoute' }],
     },
+    ...newBypassCases({
+      target: 'createRootRoute',
+      args: '{ staticData: SHELL, component: RootLayout }',
+      prelude: IMPORT_ROOT_FACTORIES,
+      use: (call) => `export const Route = ${call};`,
+      filename: ROOT_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container', 'invocation'],
+      errors: UNUSED_ROOT_STATIC_DATA,
+    }),
+    ...newBypassCases({
+      target: 'Router.createRootRoute',
+      args: '{ staticData: SHELL, component: RootLayout }',
+      prelude: "import * as Router from '@tanstack/react-router';",
+      use: (call) => `export const Route = ${call};`,
+      filename: ROOT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: UNUSED_ROOT_STATIC_DATA,
+    }),
+    ...newBypassCases({
+      target: 'createRootRouteWithContext',
+      args: '',
+      prelude: IMPORT_ROOT_FACTORIES,
+      use: (call) =>
+        `const newRoot = ${call}; export const Route = newRoot({ staticData: SHELL });`,
+      filename: ROOT_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container', 'invocation'],
+      errors: UNUSED_ROOT_STATIC_DATA,
+    }),
+    ...newBypassCases({
+      target: '{ staticData: SHELL }',
+      prelude: IMPORT_ROOT_FACTORIES,
+      use: (x) => `export const Route = createRootRoute(${x});`,
+      filename: ROOT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: UNUSED_ROOT_STATIC_DATA,
+    }),
+    ...newBypassCases({
+      target: '{ staticData: SHELL }',
+      prelude: IMPORT_ROOT_FACTORIES,
+      use: (x) => `export const Route = createRootRoute({ ...${x}, component: RootLayout });`,
+      filename: ROOT_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container', 'copy'],
+      except: ['objectAssign', 'objectFromEntries', 'structuredCloneCall', 'cloneHelper'],
+      errors: UNUSED_ROOT_STATIC_DATA,
+    }),
+    ...[
+      "import { createRootRoute as rootRoute } from '@tanstack/react-router'; export const Route = rootRoute({ staticData: {} });",
+      `${IMPORT_ROOT_FACTORIES} export const Route = createRootRouteWithContext<Context>()({ staticData: {} });`,
+      `${IMPORT_ROOT_FACTORIES} export const Route = createRootRoute({ ['staticData']: {} });`,
+      `${IMPORT_ROOT_FACTORIES} const KEY = 'staticData'; export const Route = createRootRoute({ [KEY]: {} });`,
+      `${IMPORT_ROOT_FACTORIES} const staticData = {}; export const Route = createRootRoute({ staticData });`,
+      `${IMPORT_ROOT_FACTORIES} export const Route = createRootRoute({ ...(dev && { staticData: {} }) });`,
+      'export const Route = createRootRoute({ staticData: {} });',
+    ].map((code) => ({ name: code, filename: ROOT_FILE, code, errors: UNUSED_ROOT_STATIC_DATA })),
+    {
+      name: '直接書いた staticData は、そのプロパティの位置で報告する',
+      filename: ROOT_FILE,
+      code: `
+        export const Route = createRootRoute({
+          component: RootLayout,
+          staticData: { featureId: 'shell.root' },
+        });
+      `,
+      errors: [{ messageId: 'unusedRootStaticData', line: 4 }],
+    },
+    ...['createRootRoute(...args)', 'createRootRoute.apply(undefined, args)'].map((call) => ({
+      name: `渡す値を読み取れない ${call}`,
+      filename: ROOT_FILE,
+      code: `${IMPORT_ROOT_FACTORIES} export const Route = ${call};`,
+      errors: DYNAMIC_ROOT_OPTIONS,
+    })),
   ],
 });
 
 describe('static-route-metadata のメッセージ', () => {
+  it('unusedRootStaticData は削除することと、shell に自動で出ることを示す', () => {
+    expect(staticRouteMetadataRule.meta.messages.unusedRootStaticData).toContain(
+      '共有レイアウトの staticData はどこからも読まれないので、削除してください',
+    );
+    expect(staticRouteMetadataRule.meta.messages.unusedRootStaticData).toContain(
+      'featuremap.json の shell に自動で出ます',
+    );
+  });
+
   it('aliasedCreateFileRoute は別名 import と名前空間呼び出しも禁止対象として示す', () => {
     expect(staticRouteMetadataRule.meta.messages.aliasedCreateFileRoute).toContain(
       'import { createFileRoute } from',
