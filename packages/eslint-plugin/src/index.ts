@@ -37,6 +37,7 @@ import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
 import { noReexportGuardedApiRule } from './rules/no-reexport-guarded-api.ts';
 import { noRepeatedEmptyCountInE2eRule } from './rules/no-repeated-empty-count-in-e2e.ts';
 import { noSameTypePositionalParamsRule } from './rules/no-same-type-positional-params.ts';
+import { noStatefulRegexpTestRule } from './rules/no-stateful-regexp-test.ts';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.ts';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.ts';
 import { noTransactionOutsideUsecaseRule } from './rules/no-transaction-outside-usecase.ts';
@@ -147,6 +148,7 @@ export const rules = {
   'require-state-check-after-idempotent-write-in-e2e':
     requireStateCheckAfterIdempotentWriteInE2eRule,
   'no-raw-route-registration': noRawRouteRegistrationRule,
+  'no-stateful-regexp-test': noStatefulRegexpTestRule,
 };
 
 const basePlugin = {
@@ -234,6 +236,7 @@ const strictRules = {
   '@keel/no-inconsistent-idempotency-key-in-e2e': 'error',
   '@keel/require-state-check-after-idempotent-write-in-e2e': 'error',
   '@keel/no-raw-route-registration': 'error',
+  '@keel/no-stateful-regexp-test': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
