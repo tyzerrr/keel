@@ -336,6 +336,20 @@ describe('checkPrPolicy', () => {
           '- ~~~bash\n  pnpm test\n  ~~~',
         ),
       ],
+      [
+        'リスト内バッククォートフェンスの終了行を省略し後続の節に通常のフェンスがある',
+        VALID_BODY.replace('PR 規約を人手で確認していた。', '- ```bash\n  pnpm test').replace(
+          '- `pnpm --filter @keel/cli test`: 通過',
+          '```bash\npnpm --filter @keel/cli test\n```',
+        ),
+      ],
+      [
+        'リスト内チルダフェンスの終了行を省略し後続の節に通常のフェンスがある',
+        VALID_BODY.replace('PR 規約を人手で確認していた。', '- ~~~bash\n  pnpm test').replace(
+          '- `pnpm --filter @keel/cli test`: 通過',
+          '~~~bash\npnpm --filter @keel/cli test\n~~~',
+        ),
+      ],
     ])('%s 正しい本文は ok=true で通過する', (_label, body) => {
       const report = checkPrPolicy({
         title: 'ci: PR ポリシーを追加',
@@ -367,6 +381,32 @@ describe('checkPrPolicy', () => {
           '<details>\n<summary>English</summary>',
           '<!--\n<details>\n<summary>English</summary>',
         ).replace('</details>', '</details>\n-->'),
+      ],
+      [
+        'リスト内バッククォートフェンスを非字下げで閉じ後続の節に通常のフェンスがある',
+        VALID_BODY.replace('PR 規約を人手で確認していた。', '- ```bash\n  pnpm test\n```').replace(
+          '- `pnpm --filter @keel/cli test`: 通過',
+          '```bash\npnpm --filter @keel/cli test\n```',
+        ),
+      ],
+      [
+        'リスト内チルダフェンスを非字下げで閉じ後続の節に通常のフェンスがある',
+        VALID_BODY.replace('PR 規約を人手で確認していた。', '- ~~~bash\n  pnpm test\n~~~').replace(
+          '- `pnpm --filter @keel/cli test`: 通過',
+          '~~~bash\npnpm --filter @keel/cli test\n~~~',
+        ),
+      ],
+      [
+        'リスト内バッククォートフェンスを非字下げで閉じ後続に通常のフェンスがない',
+        VALID_BODY.replace('PR 規約を人手で確認していた。', '- ```bash\n  pnpm test\n```'),
+      ],
+      [
+        '通常のバッククォートフェンスが閉じておらず後続の見出しが本文末尾まで取り込まれる',
+        VALID_BODY.replace('PR 規約を人手で確認していた。', '```bash\npnpm test'),
+      ],
+      [
+        '通常のチルダフェンスが閉じておらず後続の見出しが本文末尾まで取り込まれる',
+        VALID_BODY.replace('PR 規約を人手で確認していた。', '~~~bash\npnpm test'),
       ],
     ])('%s 場合は INVALID_BODY になる', (_label, body) => {
       const report = checkPrPolicy({
