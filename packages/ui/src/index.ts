@@ -32,6 +32,16 @@ export type {
   IsoDateTime,
   IsoDateTimeErrorMessage,
 } from './date-time.type.ts';
+export { FileInput, parseMaxFileBytes } from './file-input.tsx';
+export type {
+  FileInputErrorContent,
+  FileInputLabel,
+  FileInputProps,
+  FileInputRejection,
+  InvalidMaxFileBytesError,
+  MaxFileBytes,
+  MaxFileBytesErrorMessage,
+} from './file-input.type.ts';
 export { Modal } from './modal.tsx';
 export type { ModalProps } from './modal.type.ts';
 export {

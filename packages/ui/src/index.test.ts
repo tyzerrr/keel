@@ -5,10 +5,13 @@ import type {
   AppMutationState,
   CheckboxChange,
   CheckboxProps,
+  FileInputProps,
+  FileInputRejection,
   KeelQueryClientOptions,
   KeelQueryRetryLimit,
   KeelRouteStaticData,
   KeelRouteStaticDataForSchema,
+  MaxFileBytes,
   NetworkApiError,
   NonEmptyTableColumns,
   RadioGroupProps,
@@ -24,6 +27,7 @@ describe('@keel/ui public API', () => {
       'Button',
       'Checkbox',
       'DateTime',
+      'FileInput',
       'MAX_KEEL_QUERY_RETRIES',
       'Modal',
       'RadioGroup',
@@ -40,6 +44,7 @@ describe('@keel/ui public API', () => {
       'parseIsoDateTime',
       'parseIsoDateTimeFromDate',
       'parseKeelQueryRetryLimit',
+      'parseMaxFileBytes',
       'shouldRetryKeelQuery',
       'useAppMutation',
       'useToast',
@@ -69,5 +74,11 @@ describe('@keel/ui public API', () => {
     expectTypeOf<readonly RadioOption<'a' | 'b'>[]>().toEqualTypeOf<
       RadioGroupProps<'invoice.payment', 'a' | 'b'>['options']
     >();
+    expectTypeOf<MaxFileBytes | undefined>().toEqualTypeOf<
+      FileInputProps<'invoice.attachment'>['maxBytes']
+    >();
+    expectTypeOf<
+      Extract<FileInputRejection, { kind: 'FileTooLarge' }>['maxBytes']
+    >().toEqualTypeOf<MaxFileBytes>();
   });
 });
