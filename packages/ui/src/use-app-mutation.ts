@@ -1,6 +1,6 @@
 import { type IdempotencyKey, IdempotencyKeySchema } from '@keel/runtime/idempotency';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { type Result, ResultAsync } from 'neverthrow';
+import { errAsync, type Result, ResultAsync } from 'neverthrow';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   isConflictError,
@@ -14,6 +14,7 @@ import type { ApiMutationContent } from './api-request.type.ts';
 import { useToastActions } from './toast.tsx';
 import {
   type AppMutationContext,
+  type AppMutationFlight,
   type AppMutationInvocation,
   type AppMutationOptions,
   type AppMutationResult,
@@ -100,8 +101,7 @@ export const useAppMutation = <TData, TVariables = void>(
   const queryClient = useQueryClient();
   const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>(EMPTY_FIELD_ERROR_MAP);
   const latestRequestSeq = useRef(0);
-  const inFlightRef = useRef(false);
-  const inFlightPromiseRef = useRef<ResultAsync<TData, ApiError> | null>(null);
+  const inFlightRef = useRef<AppMutationFlight<TData> | null>(null);
   const idempotencyKeyRef = useRef<IdempotencyKey | null>(null);
   const lastContentRef = useRef<ApiMutationContent | null>(null);
   const optionsRef = useRef(options);
@@ -138,8 +138,7 @@ export const useAppMutation = <TData, TVariables = void>(
 
   const releaseFlightLock = useCallback((input: AppMutationInvocation<TData, TVariables>): void => {
     if (input.releaseFlightLock) {
-      inFlightRef.current = false;
-      inFlightPromiseRef.current = null;
+      inFlightRef.current = null;
     }
   }, []);
 
@@ -208,50 +207,55 @@ export const useAppMutation = <TData, TVariables = void>(
   const { mutateAsync: runMutationAsync } = mutation;
 
   const startMutation = useCallback(
-    (variables: TVariables): ResultAsync<TData, ApiError> => {
+    (
+      { content, run }: AppMutationTask<TData>,
+      variables: TVariables,
+    ): ResultAsync<TData, ApiError> => {
       const shouldLockFlight = concurrency === 'dropWhilePending';
-      const { content, run } = newAppMutationTask(optionsRef.current, variables);
       if (content !== null && content !== lastContentRef.current) {
         lastContentRef.current = content;
         idempotencyKeyRef.current = null;
       }
       const idempotencyKey = shouldLockFlight ? ensureIdempotencyKey() : createIdempotencyKey();
-      if (shouldLockFlight) {
-        inFlightRef.current = true;
-      }
-      const resultPromise = ResultAsync.fromPromise(
+      const result = ResultAsync.fromPromise(
         runMutationAsync({ variables, run, idempotencyKey, releaseFlightLock: shouldLockFlight }),
         (): ApiError => ({ kind: 'NetworkError' }),
-      ).andThen((result) => result);
+      ).andThen((settled) => settled);
       if (shouldLockFlight) {
-        inFlightPromiseRef.current = resultPromise;
+        inFlightRef.current = { content, result };
       }
-      return resultPromise;
+      return result;
     },
     [concurrency, createIdempotencyKey, ensureIdempotencyKey, runMutationAsync],
   );
 
-  const mutate = useCallback(
-    (variables: TVariables) => {
-      if (concurrency === 'dropWhilePending' && inFlightRef.current) {
-        return;
-      }
-      void startMutation(variables);
+  const rejectWhileInFlight = useCallback(
+    (variables: TVariables): ResultAsync<TData, ApiError> => {
+      const error: ApiError = { kind: 'NotSent', reason: 'RequestInFlight' };
+      toast.push('error', errorToastMessageOf(error));
+      optionsRef.current.onError?.(error, variables);
+      return errAsync(error);
     },
-    [concurrency, startMutation],
+    [toast],
   );
 
   const mutateAsync = useCallback(
     (variables: TVariables): ResultAsync<TData, ApiError> => {
-      if (concurrency === 'dropWhilePending') {
-        const active = inFlightPromiseRef.current;
-        if (active !== null) {
-          return active;
-        }
+      const task = newAppMutationTask(optionsRef.current, variables);
+      const flight = inFlightRef.current;
+      if (flight === null) {
+        return startMutation(task, variables);
       }
-      return startMutation(variables);
+      return flight.content === task.content ? flight.result : rejectWhileInFlight(variables);
     },
-    [concurrency, startMutation],
+    [startMutation, rejectWhileInFlight],
+  );
+
+  const mutate = useCallback(
+    (variables: TVariables) => {
+      void mutateAsync(variables);
+    },
+    [mutateAsync],
   );
 
   const { isPending, data } = mutation;

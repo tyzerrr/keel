@@ -17,6 +17,11 @@ export type AppMutationTask<TData> = {
   readonly run: (idempotencyKey: IdempotencyKey) => ResultAsync<TData, ApiError>;
 };
 
+export type AppMutationFlight<TData> = {
+  readonly content: AppMutationTask<TData>['content'];
+  readonly result: ResultAsync<TData, ApiError>;
+};
+
 export type AppMutationInvocation<TData, TVariables> = {
   readonly variables: TVariables;
   readonly run: AppMutationTask<TData>['run'];
@@ -37,6 +42,7 @@ type RequestSource<TData, TVariables> = {
   readonly request: (variables: TVariables) => ApiMutationRequest<TData>;
   readonly affectedQueries: (variables: TVariables) => AffectedQueries;
   readonly mutationFn?: never;
+  readonly concurrency?: never;
 };
 
 type MutationFnSource<TData, TVariables> = {
@@ -45,11 +51,11 @@ type MutationFnSource<TData, TVariables> = {
     meta: AppMutationExecutionMeta,
   ) => ResultAsync<TData, ApiError>;
   readonly request?: never;
+  readonly concurrency?: AppMutationConcurrency;
   readonly affectedQueries?: never;
 };
 
 export type AppMutationOptions<TData, TVariables = void> = {
-  readonly concurrency?: AppMutationConcurrency;
   readonly newIdempotencyKey?: () => IdempotencyKey;
   readonly successMessage?: ReactNode;
   readonly onSuccess?: (data: TData, variables: TVariables) => void;

@@ -1084,6 +1084,117 @@ describe('useAppMutation の request', () => {
     expect(second).not.toBe(first);
   });
 
+  const openPendingSave = async () => {
+    const resolvers: Array<(response: Response) => void> = [];
+    const pending = new Promise<Response>((resolve) => {
+      resolvers.push(resolve);
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>(async () => newClientResponse(9))
+      .mockReturnValueOnce(pending);
+    vi.stubGlobal('fetch', fetchMock);
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    const results = new Map<'latest', AppMutationResult<Client, Client>>();
+
+    const Harness = () => {
+      const mutation = useAppMutation({
+        request: updateClient,
+        affectedQueries: () => ({ invalidate: [] }),
+        onSuccess,
+        onError,
+      });
+      results.set('latest', mutation);
+      return <span data-testid="state">{mutation.state.kind}</span>;
+    };
+
+    renderWithProviders(<Harness />);
+    const submit = (version: number) => {
+      const submitted = results.get('latest')?.mutateAsync({ id: 'c-1', version });
+      if (submitted === undefined) {
+        throw new Error('フックが描画されていません');
+      }
+      return submitted;
+    };
+    const first = submit(1);
+    await waitFor(() => {
+      expect(screen.getByTestId('state').textContent).toBe('pending');
+    });
+
+    return {
+      first,
+      submit,
+      mutate: (version: number) => {
+        act(() => {
+          results.get('latest')?.mutate({ id: 'c-1', version });
+        });
+      },
+      complete: async () => {
+        resolvers[0]?.(newClientResponse(2));
+        await waitFor(() => {
+          expect(screen.getByTestId('state').textContent).toBe('success');
+        });
+      },
+      readBodies: () => fetchMock.mock.calls.map(([, init]) => init?.body),
+      onSuccess,
+      onError,
+    };
+  };
+
+  it('送信中に同じ内容が来たら送らず、進行中の結果を共有する', async () => {
+    const form = await openPendingSave();
+
+    form.mutate(1);
+    const second = form.submit(1);
+    await form.complete();
+
+    expect((await form.first)._unsafeUnwrap()).toEqual({ id: 'c-1', version: 2 });
+    expect((await second)._unsafeUnwrap()).toEqual({ id: 'c-1', version: 2 });
+    expect(form.readBodies()).toEqual(['{"version":1}']);
+    expect(form.onSuccess).toHaveBeenCalledTimes(1);
+    expect(form.onError).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('keel.toast.error')).toBeNull();
+  });
+
+  it('送信中に違う内容で mutate すると、送らずにトーストと onError で知らせ、進行中の更新は続ける', async () => {
+    const form = await openPendingSave();
+
+    form.mutate(5);
+
+    expect(screen.getByTestId('keel.toast.error').textContent).toBe(
+      '前の操作を処理しているため、この操作は実行しませんでした。完了してからもう一度お試しください。',
+    );
+    expect(form.onError.mock.calls).toEqual([
+      [
+        { kind: 'NotSent', reason: 'RequestInFlight' },
+        { id: 'c-1', version: 5 },
+      ],
+    ]);
+    expect(screen.getByTestId('state').textContent).toBe('pending');
+
+    await form.complete();
+    expect(form.readBodies()).toEqual(['{"version":1}']);
+    expect(form.onSuccess.mock.calls).toEqual([
+      [
+        { id: 'c-1', version: 2 },
+        { id: 'c-1', version: 1 },
+      ],
+    ]);
+  });
+
+  it('送信中に違う内容で mutateAsync すると、進行中の結果ではなく失敗を返し、完了後は送れる', async () => {
+    const form = await openPendingSave();
+
+    const rejected = await act(async () => form.submit(5));
+    expect(rejected._unsafeUnwrapErr()).toEqual({ kind: 'NotSent', reason: 'RequestInFlight' });
+
+    await form.complete();
+    const accepted = await act(async () => form.submit(5));
+
+    expect(accepted._unsafeUnwrap()).toEqual({ id: 'c-1', version: 9 });
+    expect(form.readBodies()).toEqual(['{"version":1}', '{"version":5}']);
+  });
+
   it('request の型から、変数と応答の型を導く', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(newClientResponse(2)));
     const onSuccess = vi.fn();

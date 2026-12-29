@@ -543,6 +543,12 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     'undefined',
   ],
   [
+    'request と concurrency を一緒に渡す',
+    "useAppMutation({ request: archive, affectedQueries, concurrency: 'allow' });",
+    NOT_ASSIGNABLE,
+    'undefined',
+  ],
+  [
     'request も mutationFn も渡さない',
     "useAppMutation({ successMessage: '保存しました' });",
     NOT_ASSIGNABLE_ARGUMENT,
