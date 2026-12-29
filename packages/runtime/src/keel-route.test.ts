@@ -236,6 +236,13 @@ describe('keelRoute', () => {
     role,
   });
 
+  const newAuthMiddleware =
+    (auth: AuthContext<Role>): NonNullable<CreateKeelAppOptions<Role>['authMiddleware']> =>
+    async (c, next) => {
+      c.set('ctx', auth);
+      await next();
+    };
+
   const newMeApp = (auth: AuthContext<Role> | null) => {
     const received: unknown[] = [];
     const { app, reports } = newApp(
@@ -310,6 +317,73 @@ describe('keelRoute', () => {
     ]);
 
     expect((await app.request('/api/me')).status).toBe(401);
+  });
+
+  it('入力のスキーマの transform が例外を投げたら、handler を呼ばずに 500 にして原因を報告する', async () => {
+    const calls: string[] = [];
+    const route = keelRoute({
+      method: 'get',
+      path: '/api/pages',
+      access: ['admin'],
+      request: {
+        query: z.object({ url: z.string().transform((value) => new URL(value).href) }).strict(),
+      },
+      response: okResponse,
+      handler: () => {
+        calls.push('handler');
+        return okAsync({ ok: true });
+      },
+    });
+    const { app, reports } = newApp([route], {
+      authMiddleware: newAuthMiddleware(newAuth('admin')),
+    });
+
+    const result = await route[KEEL_ROUTE].run({
+      auth: newAuth('admin'),
+      params: {},
+      queries: { url: ['keel'] },
+    });
+    const response = await app.request('/api/pages?url=keel');
+
+    expect(result).toEqual(err({ kind: 'Internal', cause: expect.any(TypeError) }));
+    expect(response.status).toBe(500);
+    expect((await readError(response)).code).toBe('INTERNAL');
+    expect(calls).toEqual([]);
+    expect(reports).toEqual([
+      { cause: expect.any(TypeError), method: 'GET', path: '/api/pages', auth: newAuth('admin') },
+    ]);
+  });
+
+  it('応答のスキーマの transform が例外を投げたら 500 にして原因を報告する', async () => {
+    const route = keelRoute({
+      method: 'get',
+      path: '/api/logo',
+      access: ['admin'],
+      request: {},
+      response: {
+        status: 200,
+        description: 'logo',
+        schema: z.object({ url: z.string().transform((value) => new URL(value).href) }).strict(),
+      },
+      handler: () => okAsync({ url: '/logo.png' }),
+    });
+    const { app, reports } = newApp([route], {
+      authMiddleware: newAuthMiddleware(newAuth('admin')),
+    });
+
+    const result = await route[KEEL_ROUTE].run({
+      auth: newAuth('admin'),
+      params: {},
+      queries: {},
+    });
+    const response = await app.request('/api/logo');
+
+    expect(result).toEqual(err({ kind: 'Internal', cause: expect.any(TypeError) }));
+    expect(response.status).toBe(500);
+    expect((await readError(response)).code).toBe('INTERNAL');
+    expect(reports).toEqual([
+      { cause: expect.any(TypeError), method: 'GET', path: '/api/logo', auth: newAuth('admin') },
+    ]);
   });
 
   it('認証コンテキストの余分な項目は handler に渡さない', async () => {

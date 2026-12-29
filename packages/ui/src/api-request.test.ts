@@ -14,6 +14,8 @@ type Client = z.infer<typeof ClientSchema>;
 
 const CLIENT: Client = { id: 'c-1', companyName: '株式会社サンプル' };
 
+const LogoSchema = z.object({ logoUrl: z.string().transform((value) => new URL(value).href) });
+
 const stubFetch = (respond: () => Promise<Response>) => {
   const fetchMock = vi.fn<typeof fetch>(respond);
   vi.stubGlobal('fetch', fetchMock);
@@ -138,6 +140,14 @@ describe('apiGet', () => {
     expect(result._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status: 200 });
   });
 
+  it('応答のスキーマの transform が例外を投げても、reject せず UnexpectedResponse にする', async () => {
+    stubJson({ logoUrl: '/logo.png' });
+
+    const result = await apiGet({ path: '/api/me', schema: LogoSchema });
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status: 200 });
+  });
+
   it('API のエラー応答を、項目別エラーを含む ApiError にする', async () => {
     const error = {
       code: 'INVALID_ARGUMENT',
@@ -247,6 +257,17 @@ describe('apiMutation', () => {
 
     expect(result._unsafeUnwrapErr()).toEqual({ kind: 'NotSent', reason: 'InvalidRequest' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('応答のスキーマの transform が例外を投げても、reject せず UnexpectedResponse にする', async () => {
+    stubJson({ logoUrl: '/logo.png' }, 201);
+
+    const result = await sendApiMutation(
+      apiMutation({ method: 'POST', path: '/api/clients', body: CLIENT, schema: LogoSchema }),
+      KEY,
+    );
+
+    expect(result._unsafeUnwrapErr()).toEqual({ kind: 'UnexpectedResponse', status: 201 });
   });
 
   it('DELETE は楽観ロックの version をクエリで渡し、本文と content-type を付けない', async () => {
