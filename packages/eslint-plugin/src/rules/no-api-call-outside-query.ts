@@ -1,4 +1,3 @@
-import { posix } from 'node:path';
 import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import {
   normalizeFilename,
@@ -9,7 +8,12 @@ import {
 } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { climbWrappers, unwrapExpression } from '../expression.ts';
-import { extractRelativeSegment, isTestFile, isWebSourceFile } from '../file-target.ts';
+import {
+  extractRelativeSegment,
+  isTestFile,
+  isWebSourceFile,
+  resolveModulePath,
+} from '../file-target.ts';
 import { traceOrigins } from '../origin.ts';
 
 const API_RELATIVE_FILE_PATTERN =
@@ -17,7 +21,6 @@ const API_RELATIVE_FILE_PATTERN =
 const ROUTE_RELATIVE_PATTERN = /^routes\//;
 const API_MODULE_PATTERN =
   /(?:^|[/@~#])(?:features\/[^/]+\/api|shared\/(?:[^/]*[-_.])?api(?:[-_.][^/]*)?)$/;
-const SOURCE_EXTENSION_PATTERN = /\.[cm]?[jt]sx?$/;
 
 const QUERY_CARRIERS: ReadonlySet<string> = new Set([
   'useQuery',
@@ -46,15 +49,8 @@ const MUTATION_KEYS: ReadonlySet<string | null> = new Set([REQUEST_KEY, MUTATION
 const MIN_BRANCHING_API_COUNT = 2;
 const CHECKED_WRAPPERS = { wrappers: 'checked' } as const;
 
-const isApiModuleSource = (filename: string, source: string | null): boolean => {
-  if (source === null) {
-    return false;
-  }
-  const resolved = source.startsWith('.')
-    ? posix.normalize(posix.join(posix.dirname(filename), source))
-    : source;
-  return API_MODULE_PATTERN.test(resolved.replace(SOURCE_EXTENSION_PATTERN, ''));
-};
+const isApiModuleSource = (filename: string, source: string | null): boolean =>
+  source !== null && API_MODULE_PATTERN.test(resolveModulePath({ filename, source }));
 
 const readCarrierCallName = (node: TSESTree.Node): string | null => {
   const outer = climbWrappers(node, CHECKED_WRAPPERS);

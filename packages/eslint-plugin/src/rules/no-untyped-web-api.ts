@@ -2,11 +2,9 @@ import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescr
 import { readModuleExportName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { unwrapExpression } from '../expression.ts';
-import { extractRelativeSegment } from '../file-target.ts';
+import { isWebFeatureApiFile } from '../file-target.ts';
 import { isSamePath, readTypeModulePath } from '../origin.ts';
 
-const WEB_SOURCE_DIRECTORY = 'apps/web/src/';
-const FEATURE_API_PATTERN = /^features\/[^/]+\/api\.[cm]?[jt]sx?$/;
 const RESULT_ASYNC_SOURCE = 'neverthrow';
 const RESULT_ASYNC_NAME = 'ResultAsync';
 const KEEL_UI_SOURCE = '@keel/ui';
@@ -15,9 +13,6 @@ const MUTATION_REQUEST_NAME = 'ApiMutationRequest';
 const RESULT_ASYNC_TYPE_ARGUMENT_COUNT = 2;
 const DEFAULT_EXPORT_NAME = 'default';
 const EXPORT_ALL_NAME = '*';
-
-const isTargetFile = (filename: string): boolean =>
-  FEATURE_API_PATTERN.test(extractRelativeSegment(filename, WEB_SOURCE_DIRECTORY) ?? '');
 
 const isImportedType = (
   node: TSESTree.TSTypeReference,
@@ -48,7 +43,7 @@ export const noUntypedWebApiRule = createRule({
     },
   },
   create(context) {
-    if (!isTargetFile(context.filename)) {
+    if (!isWebFeatureApiFile(context.filename)) {
       return {};
     }
 
