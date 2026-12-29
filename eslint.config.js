@@ -106,7 +106,7 @@ export const exemptions = [
       'フレームワーク境界の内部実装で Reflect / Proxy / Object.defineProperty / Object.assign を使っている。Wave 4 の作り直しで消す予定。',
   },
   {
-    files: ['packages/cli/src/featuremap-routes.ts', 'packages/eslint-plugin/src/file-target.ts'],
+    files: ['packages/cli/src/featuremap-routes.ts'],
     exempt: { rule: '@keel/no-same-type-positional-params' },
     reason: '呼び出し側の変更が広がるため、オブジェクト引数への書き換えは掃除レーンで行う。',
   },
