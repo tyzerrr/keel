@@ -1,4 +1,5 @@
 import type { IdempotencyKey } from '@keel/runtime/idempotency';
+import type { QueryKey } from '@tanstack/react-query';
 import type { ResultAsync } from 'neverthrow';
 import type { ReactNode } from 'react';
 import { z } from 'zod';
@@ -15,6 +16,15 @@ export type AppMutationInvocation<TVariables> = {
   readonly variables: TVariables;
   readonly idempotencyKey: IdempotencyKey;
   readonly releaseFlightLock: boolean;
+};
+
+export type AffectedQuery = {
+  readonly queryKey: QueryKey;
+};
+
+export type AffectedQueries = {
+  readonly invalidate: readonly AffectedQuery[];
+  readonly remove?: readonly AffectedQuery[];
 };
 
 type RequestSource<TData, TVariables> = {
