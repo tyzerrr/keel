@@ -287,3 +287,128 @@ describe('項目 2: e2e-spec 全体での条件分岐と既定値 (??・||) の�
     expect(hits).toEqual([]);
   });
 });
+
+describe('項目 3: e2e-spec での version とリテラルの比較禁止', () => {
+  const VERSION_FRAGMENT =
+    'version の初期値と増え方は楽観ロックの仕様ではありません。作成時や更新前のレスポンスの version と比べてください。';
+
+  it.each([
+    ['toBe(2)', 'expect(latestBody.version).toBe(2);\n'],
+    ['toEqual(1)', 'expect(intactBody.version).toEqual(1);\n'],
+    ['toStrictEqual(2)', 'expect(latestBody.version).toStrictEqual(2);\n'],
+    ['.not.toBe(2)', 'expect(latestBody.version).not.toBe(2);\n'],
+    ['.not.toEqual(1)', 'expect(latestBody.version).not.toEqual(1);\n'],
+    ['body["version"]', "expect(latestBody['version']).toBe(2);\n"],
+    ['body?.version', 'expect(latestBody?.version).toBe(2);\n'],
+    ['body?.["version"]', "expect(latestBody?.['version']).not.toBe(1);\n"],
+    ['bracket matcher', "expect(latestBody.version)['toBe'](2);\n"],
+    ['toMatchObject({ version: 2 })', 'expect(latestBody).toMatchObject({ version: 2 });\n'],
+    [
+      'toEqual({ ..., version: 2 })',
+      "expect(latestBody).toEqual({ companyName: 'Acme', version: 2 });\n",
+    ],
+    [
+      'toStrictEqual({ ..., "version": 1 })',
+      "expect(latestBody).toStrictEqual({ companyName: 'Acme', 'version': 1 });\n",
+    ],
+    [
+      'ネストしたオブジェクトの version リテラル',
+      'expect(res).toMatchObject({ item: { version: 2 } });\n',
+    ],
+    [
+      '.not.toMatchObject({ version: 1 })',
+      'expect(latestBody).not.toMatchObject({ version: 1 });\n',
+    ],
+    [
+      'expect.objectContaining({ version: 2 })',
+      'expect(latestBody).toEqual(expect.objectContaining({ version: 2 }));\n',
+    ],
+    ['toEqual([{ id, version: 1 }])', 'expect(listBody.items).toEqual([{ id, version: 1 }]);\n'],
+    [
+      'toMatchObject([{ version: 1 }])',
+      'expect(listBody.items).toMatchObject([{ version: 1 }]);\n',
+    ],
+    [
+      'toContainEqual({ id, version: 1 })',
+      'expect(listBody.items).toContainEqual({ id, version: 1 });\n',
+    ],
+    [
+      'expect.arrayContaining([{ version: 1 }])',
+      'expect(listBody.items).toEqual(expect.arrayContaining([{ version: 1 }]));\n',
+    ],
+    ["toHaveProperty('version', 2)", "expect(latestBody).toHaveProperty('version', 2);\n"],
+  ])('e2e/**/*.spec.* で %s を禁止する', async (_label, code) => {
+    for (const filePath of SPEC_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-syntax'],
+        VERSION_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    ['レスポンスの version 同士の比較', 'expect(intactBody.version).toBe(createdBody.version);\n'],
+    [
+      'レスポンスの version との .not.toBe 比較',
+      'expect(latestBody.version).not.toBe(createdBody.version);\n',
+    ],
+    [
+      'toMatchObject での変数 version 比較',
+      'expect(latestBody).toMatchObject({ version: createdBody.version });\n',
+    ],
+    [
+      '配列期待値での変数 version 比較',
+      'expect(listBody.items).toEqual([{ id, version: createdBody.version }]);\n',
+    ],
+    ['toHaveProperty の存在確認のみ', "expect(latestBody).toHaveProperty('version');\n"],
+    [
+      'toHaveProperty での変数 version 比較',
+      "expect(latestBody).toHaveProperty('version', createdBody.version);\n",
+    ],
+    [
+      '文字列の版番号オブジェクト比較',
+      "expect(info).toEqual({ openapi: { version: '1.0.0' } });\n",
+    ],
+    ['文字列の版番号 toBe 比較', "expect(info.version).toBe('1.0.0');\n"],
+    [
+      '文字列の版番号 toHaveProperty 比較',
+      "expect(info).toHaveProperty('openapi.version', '1.0.0');\n",
+    ],
+    ['リクエスト本文の version リテラル', 'const body = { version: 1 };\nexport { body };\n'],
+    [
+      'expect の第 1 引数側のオブジェクトリテラルは誤検知しない',
+      'expect(buildPayload({ version: 1 })).toEqual(expected);\n',
+    ],
+  ])('e2e/**/*.spec.* の正当な書き方 (%s) は許可する', async (_label, code) => {
+    const hits = matchingMessages(
+      await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts'),
+      ['no-restricted-syntax'],
+      VERSION_FRAGMENT,
+    );
+    expect(hits).toEqual([]);
+  });
+
+  it('e2e/fixtures.ts と非 spec のヘルパーでは version リテラル比較を禁止しない', async () => {
+    const code = 'expect(latestBody.version).toBe(2);\n';
+    for (const filePath of NON_SPEC_E2E_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-syntax'],
+        VERSION_FRAGMENT,
+      );
+      expect({ filePath, hits }).toEqual({ filePath, hits: [] });
+    }
+  });
+
+  it('既知の制限: version を別変数に取り出してからの比較は検出しない', async () => {
+    const code = 'const v = latestBody.version;\nexpect(v).toBe(2);\n';
+    const hits = matchingMessages(
+      await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts'),
+      ['no-restricted-syntax'],
+      VERSION_FRAGMENT,
+    );
+    expect(hits).toEqual([]);
+  });
+});
