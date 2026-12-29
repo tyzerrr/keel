@@ -291,6 +291,25 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
+      "no-restricted-imports [2] path {"name":"@hono/zod-openapi","importNames":["OpenAPIHono","default"],"allowTypeImports":true,"message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+      "no-restricted-imports [2] path {"name":"hono","importNames":["Hono","default"],"allowTypeImports":true,"message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+      "no-restricted-imports [2] path {"name":"hono/factory","importNames":["Factory","createFactory","default"],"allowTypeImports":true,"message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+      "no-restricted-imports [2] path {"name":"hono/hono-base","importNames":["HonoBase","default"],"allowTypeImports":true,"message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+      "no-restricted-imports [2] path {"name":"hono/quick","importNames":["Hono","default"],"allowTypeImports":true,"message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+      "no-restricted-imports [2] path {"name":"hono/tiny","importNames":["Hono","default"],"allowTypeImports":true,"message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+    ],
+    "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
+      "apps/worker/src/x.ts",
+      "apps/worker/src/x.type.ts",
+      "apps/worker/src/qa-main.ts",
+      "apps/worker/src/qa-auth.type.ts",
+    ],
+  },
+  {
+    "entries": [
       "no-restricted-imports [2] path {"name":"@hono/zod-openapi","importNames":["OpenAPIHono"],"message":"OpenAPIHono を直接生成せず、@keel/runtime/http の createKeelApp / KeelApp を使ってください。"}",
       "no-restricted-imports [2] pattern {"regex":"^hono(/|$)","message":"apps/api では hono を直接 import せず、@keel/runtime/http の KeelContext / newKeelContext / createKeelApp / requireRole / publicRoute を使ってください。"}",
     ],
@@ -308,6 +327,28 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "apps/api/src/adapter/presentation/routes/x.ts",
       "apps/api/src/adapter/presentation/routes/x.type.ts",
       "apps/api/src/adapter/presentation/routes/x.test.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth.type.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth/x.type.ts",
+    ],
+  },
+  {
+    "entries": [
+      "no-restricted-imports [2] path {"name":"@hono/zod-openapi","importNames":["default"],"message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=0]","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
+      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=1] > BlockStatement.body > ReturnStatement:matches([argument=null], [argument.type='Identifier'][argument.name='undefined'], [argument.type='UnaryExpression'][argument.operator='void'][argument.argument.type=/^(Literal|Identifier)$/])","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
+      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > ArrowFunctionExpression:matches([body.type='Identifier'][body.name='undefined'], [body.type='UnaryExpression'][body.operator='void'][body.argument.type=/^(Literal|Identifier)$/])","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
+    ],
+    "paths": [
+      "apps/api/src/x.ts",
+      "apps/api/src/x.type.ts",
+      "apps/api/src/qa-main.ts",
+      "apps/api/src/qa-auth.ts",
+      "apps/api/src/qa-auth/x.type.ts",
+      "apps/api/src/__qa/x.ts",
+      "apps/api/src/__qa/x.type.ts",
+      "apps/api/src/adapter/infrastructure/db/client.ts",
+      "apps/api/src/adapter/presentation/routes/x.ts",
+      "apps/api/src/adapter/presentation/routes/x.type.ts",
       "apps/api/src/adapter/presentation/routes/qa-auth.type.ts",
       "apps/api/src/adapter/presentation/routes/qa-auth/x.type.ts",
     ],
@@ -610,6 +651,39 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
+      "no-restricted-syntax [2] {"selector":"NewExpression:matches([callee.type='Identifier'][callee.name='HonoBase'], [callee.type='MemberExpression']:matches([callee.property.name='HonoBase'], [callee.property.value='HonoBase']))","message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+    ],
+    "paths": [
+      "apps/worker/src/x.ts",
+      "apps/worker/src/x.type.ts",
+      "apps/worker/src/qa-main.ts",
+      "apps/worker/src/qa-auth.type.ts",
+      "apps/api/src/x.ts",
+      "apps/api/src/x.type.ts",
+      "apps/api/src/qa-main.ts",
+      "apps/api/src/qa-auth.ts",
+      "apps/api/src/qa-auth/x.type.ts",
+      "apps/api/src/__qa/x.ts",
+      "apps/api/src/__qa/x.type.ts",
+      "apps/api/src/adapter/infrastructure/db/client.ts",
+      "apps/api/src/adapter/presentation/routes/x.ts",
+      "apps/api/src/adapter/presentation/routes/x.type.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth.type.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth/x.type.ts",
+    ],
+  },
+  {
+    "entries": [
+      "no-restricted-syntax [2] {"selector":"NewExpression:matches([callee.type='Identifier'][callee.name=/^(Hono|OpenAPIHono|HonoBase)$/], [callee.type='MemberExpression']:matches([callee.property.name=/^(Hono|OpenAPIHono|HonoBase)$/], [callee.property.value=/^(Hono|OpenAPIHono|HonoBase)$/]))","message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+    ],
+    "paths": [
+      "packages/shared/src/x.ts",
+      "packages/shared/src/x.mjs",
+      "packages/shared/src/x.type.ts",
+    ],
+  },
+  {
+    "entries": [
       "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^(UnexpectedResponse|ApiError)$/], [value.expression.value=/^(UnexpectedResponse|ApiError)$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^(UnexpectedResponse|ApiError)$/])):has(> :matches(SpreadElement, Property[computed=false][key.name=/^(status|code|message|cause|fieldErrors|retryable)$/], Property[key.value=/^(status|code|message|cause|fieldErrors|retryable)$/]))","message":"画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
       "no-restricted-syntax [2] {"selector":"ObjectExpression:has(> Property:matches([computed=false][key.name='kind'], [key.value='kind']):matches([value.value=/^NetworkError$/], [value.expression.value=/^NetworkError$/], [value.type='TemplateLiteral'][value.expressions.length=0][value.quasis.0.value.cooked=/^NetworkError$/], [value.expression.type='TemplateLiteral'][value.expression.expressions.length=0][value.expression.quasis.0.value.cooked=/^NetworkError$/]))","message":"画面側で ApiError を手組みしないでください。shared/api-client.ts が返す Result を使い、前提条件が揃わないクエリは skipToken で無効化してください。"}",
     ],
@@ -627,27 +701,6 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
     ],
     "paths": [
       "apps/web/src/x.test.js",
-    ],
-  },
-  {
-    "entries": [
-      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=0]","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
-      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > :matches(ArrowFunctionExpression, FunctionExpression)[body.type='BlockStatement'][body.body.length=1] > BlockStatement.body > ReturnStatement:matches([argument=null], [argument.type='Identifier'][argument.name='undefined'], [argument.type='UnaryExpression'][argument.operator='void'][argument.argument.type=/^(Literal|Identifier)$/])","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
-      "no-restricted-syntax [2] {"selector":"Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError']) > ArrowFunctionExpression:matches([body.type='Identifier'][body.name='undefined'], [body.type='UnaryExpression'][body.operator='void'][body.argument.type=/^(Literal|Identifier)$/])","message":"reportInternalError に中身のない空関数を渡さないでください。500 エラーが記録に残らなくなるため、構造化ログや監視基盤への送信処理を実装してください。"}",
-    ],
-    "paths": [
-      "apps/api/src/x.ts",
-      "apps/api/src/x.type.ts",
-      "apps/api/src/qa-main.ts",
-      "apps/api/src/qa-auth.ts",
-      "apps/api/src/qa-auth/x.type.ts",
-      "apps/api/src/__qa/x.ts",
-      "apps/api/src/__qa/x.type.ts",
-      "apps/api/src/adapter/infrastructure/db/client.ts",
-      "apps/api/src/adapter/presentation/routes/x.ts",
-      "apps/api/src/adapter/presentation/routes/x.type.ts",
-      "apps/api/src/adapter/presentation/routes/qa-auth.type.ts",
-      "apps/api/src/adapter/presentation/routes/qa-auth/x.type.ts",
     ],
   },
   {

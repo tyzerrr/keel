@@ -421,6 +421,61 @@ const runtimeTestingImportGroup = {
   ],
 };
 
+const rawHonoAppMessage =
+  'Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。';
+
+const rawHonoAppImportPaths = [
+  { name: 'hono', importNames: ['Hono', 'default'] },
+  { name: 'hono/quick', importNames: ['Hono', 'default'] },
+  { name: 'hono/tiny', importNames: ['Hono', 'default'] },
+  { name: 'hono/hono-base', importNames: ['HonoBase', 'default'] },
+  { name: 'hono/factory', importNames: ['Factory', 'createFactory', 'default'] },
+  { name: '@hono/zod-openapi', importNames: ['OpenAPIHono', 'default'] },
+].map((entry) => ({
+  ...entry,
+  allowTypeImports: true,
+  message: rawHonoAppMessage,
+}));
+
+const rawHonoBaseNewSyntax = {
+  selector:
+    "NewExpression:matches([callee.type='Identifier'][callee.name='HonoBase'], [callee.type='MemberExpression']:matches([callee.property.name='HonoBase'], [callee.property.value='HonoBase']))",
+  message: rawHonoAppMessage,
+};
+
+const rawHonoAllNewSyntax = {
+  selector:
+    "NewExpression:matches([callee.type='Identifier'][callee.name=/^(Hono|OpenAPIHono|HonoBase)$/], [callee.type='MemberExpression']:matches([callee.property.name=/^(Hono|OpenAPIHono|HonoBase)$/], [callee.property.value=/^(Hono|OpenAPIHono|HonoBase)$/]))",
+  message: rawHonoAppMessage,
+};
+
+const packageRawHonoAppGroup = {
+  name: 'package-no-raw-hono-app',
+  scope: 'non-test',
+  importPaths: rawHonoAppImportPaths,
+  syntax: [rawHonoAllNewSyntax],
+};
+
+const appRawHonoAppGroup = {
+  name: 'app-no-raw-hono-app',
+  scope: 'non-test',
+  importPaths: rawHonoAppImportPaths,
+  syntax: [rawHonoBaseNewSyntax],
+};
+
+const apiRawHonoAppGroup = {
+  name: 'api-no-raw-hono-app',
+  scope: 'non-test',
+  importPaths: [
+    {
+      name: '@hono/zod-openapi',
+      importNames: ['default'],
+      message: rawHonoAppMessage,
+    },
+  ],
+  syntax: [rawHonoBaseNewSyntax],
+};
+
 const apiGroup = {
   name: 'api',
   scope: 'all',
@@ -774,13 +829,20 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       groups: [e2eGroup, playwrightImportGroup, e2eSpecGroup, e2eQaSpecGroup],
     }),
     newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
-    newRestrictionConfigs({ files: packageSourceFiles, groups: [runtimeTestingImportGroup] }),
-    newAppConfigs({ files: appFiles, groups: [] }),
-    newAppConfigs({ files: appSourceFiles, groups: [runtimeTestingImportGroup] }),
+    newRestrictionConfigs({
+      files: packageSourceFiles,
+      groups: [runtimeTestingImportGroup, packageRawHonoAppGroup],
+    }),
+    newAppConfigs({ files: appFiles, groups: [appRawHonoAppGroup] }),
+    newAppConfigs({
+      files: appSourceFiles,
+      groups: [runtimeTestingImportGroup, appRawHonoAppGroup],
+    }),
     newAppConfigs({
       files: apiSourceFiles,
       groups: [
         apiGroup,
+        apiRawHonoAppGroup,
         apiRawDbDriverGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
@@ -790,6 +852,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       files: apiDbClientFiles,
       groups: [
         apiGroup,
+        apiRawHonoAppGroup,
         apiReportInternalErrorGroup,
         apiDbClientDynamicImportGroup,
         runtimeTestingImportGroup,
@@ -798,7 +861,12 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     }),
     newAppConfigs({
       files: apiRawDbDriverExemptFiles,
-      groups: [apiGroup, apiReportInternalErrorGroup, runtimeTestingImportGroup],
+      groups: [
+        apiGroup,
+        apiRawHonoAppGroup,
+        apiReportInternalErrorGroup,
+        runtimeTestingImportGroup,
+      ],
     }),
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
     newAppConfigs({
