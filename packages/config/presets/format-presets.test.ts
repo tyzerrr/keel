@@ -209,6 +209,7 @@ describe('フォーマット・型設定プリセット', () => {
     expect(parsed.options.exactOptionalPropertyTypes).toBe(true);
     expect(parsed.options.noPropertyAccessFromIndexSignature).toBe(true);
     expect(parsed.options.noFallthroughCasesInSwitch).toBe(true);
+    expect(parsed.options.noUncheckedSideEffectImports).toBe(true);
     expect(parsed.options.skipLibCheck).toBe(true);
     expect(parsed.options.esModuleInterop).toBe(true);
     expect(parsed.options.resolveJsonModule).toBe(true);
