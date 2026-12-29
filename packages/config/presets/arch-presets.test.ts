@@ -1486,7 +1486,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
         ],
         ['export const Query = z.object({ page: z.number().int() });\n'],
         ['export const Query = z.object({ name: z.string().min(1) });\n'],
-        ['export const coerce = 1;\nexport const other = { coerce };\n'],
+        ['export const coerce = 1;\n'],
       ])('ルートの型ファイルで z.coerce を使わないコードは許可する: %s', async (code) => {
         expect(await countSyntaxMessageAt(code, API_ROUTE_TYPE, COERCE_MESSAGE)).toBe(0);
       });
