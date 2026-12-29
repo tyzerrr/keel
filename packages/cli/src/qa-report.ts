@@ -66,6 +66,8 @@ const MAX_AHEAD_COMMITS = 20;
 
 const OVERFLOWING_FAILURE_COUNT = 500;
 
+const MAX_EXPECTATIONS_PER_FAILURE = 10;
+
 const SHORT_SHA_LENGTH = 7;
 
 const MAX_MARKER_VALUE_LENGTH = 64;
@@ -832,10 +834,16 @@ const indexExpectations = (
   const failed = cases.filter((testCase) => testCase.status === 'failed');
   return new Map(
     [...groupByKey(failed, locateTest), ...groupByKey(failed, identifyTest)].map(([key, group]) => {
-      const expectations = new Set(
-        group.flatMap(({ expectation }) => (expectation === null ? [] : [expectation])),
-      );
-      const texts = [...expectations].map((text) => renderText(text, localPaths));
+      const expectations = [
+        ...new Set(group.flatMap(({ expectation }) => (expectation === null ? [] : [expectation]))),
+      ];
+      const rest = expectations.length - MAX_EXPECTATIONS_PER_FAILURE;
+      const texts = [
+        ...expectations
+          .slice(0, MAX_EXPECTATIONS_PER_FAILURE)
+          .map((text) => renderText(text, localPaths)),
+        ...(rest > 0 ? [inline`ほか ${rest} 件`] : []),
+      ];
       return [key, texts.length === 0 ? [] : [inline`- 期待挙動: ${joinInline(texts, SLASH)}`]];
     }),
   );

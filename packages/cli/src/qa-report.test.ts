@@ -1916,6 +1916,36 @@ describe('renderQaReportMarkdown の長い入力', () => {
   });
 });
 
+describe('renderQaReportMarkdown の期待挙動の上限', () => {
+  const TEN = 'e1 / e2 / e3 / e4 / e5 / e6 / e7 / e8 / e9 / e10';
+  const newExpectations = (count: number): readonly string[] =>
+    Array.from({ length: count }, (_, index) => `e${index + 1}`);
+
+  it.each([
+    { label: '10 件', expectations: newExpectations(10), line: TEN },
+    { label: '11 件', expectations: newExpectations(11), line: `${TEN} / ほか 1 件` },
+    { label: '12 件', expectations: newExpectations(12), line: `${TEN} / ほか 2 件` },
+    {
+      label: '重複を除くと 10 件',
+      expectations: ['e1', 'e1', ...newExpectations(10).slice(1), 'e10'],
+      line: TEN,
+    },
+    {
+      label: '重複を除くと 11 件',
+      expectations: [...newExpectations(11), 'e1', 'e11'],
+      line: `${TEN} / ほか 1 件`,
+    },
+  ])('$label のとき、testId が一致してもしなくても、先頭の 10 件までを並べる', (params) => {
+    const cases = params.expectations.map((expectation) => ({ ...FAILED_CASE, expectation }));
+    const failures = [newFailure(), newFailure({ testId: 'x' })];
+
+    expect(render(newReport({ cases, failures })).match(/^- 期待挙動: .*$/gm)).toEqual([
+      `- 期待挙動: ${params.line}`,
+      `- 期待挙動: ${params.line}`,
+    ]);
+  });
+});
+
 describe('renderQaReportMarkdown の失敗の件数と上限', () => {
   it.each([499, 500])('失敗が %i 件あれば、最短の内容でも先頭 30 件に切る', (count) => {
     const failures = Array.from({ length: count }, (_, index) =>
@@ -1970,6 +2000,16 @@ describe('件数の多い入力', () => {
     const failures = newIds(params.prefix, params.count).map((testId) => newFailure({ testId }));
 
     expect(render(newReport({ cases, failures }))).toContain('\n- 期待挙動: QA\\-a\\-R0');
+  });
+
+  it('同じ行のケースが多く、testId が一致しない失敗が 499 件あっても、例外にせずに描画する', () => {
+    const cases = newIds('e', 3_000).map((id) => ({
+      ...FAILED_CASE,
+      expectation: `${id}${'x'.repeat(500)}`,
+    }));
+    const failures = newIds('x', 499).map((testId) => newFailure({ testId }));
+
+    expect(render(newReport({ cases, failures }))).toContain(' / ほか 2990 件\n');
   });
 
   it('@pending の ID が多くても、時間内に描画する', () => {
