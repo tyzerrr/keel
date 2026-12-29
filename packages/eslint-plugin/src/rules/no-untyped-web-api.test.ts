@@ -32,6 +32,11 @@ ruleTester.run('no-untyped-web-api', noUntypedWebApiRule, {
       code: `${IMPORTS}export const fetchClients = (): ResultAsync<readonly Client[], ApiError> => apiClient.get('/api/clients');`,
     },
     {
+      name: '更新の記述を返す関数は ApiMutationRequest<T> か ApiMutationRequest<T, メソッド> で通す',
+      filename: API,
+      code: "import { apiMutation, type ApiMutationRequest } from '@keel/ui';\nexport const createClient = (input: Input): ApiMutationRequest<Client> => apiMutation({ method: 'POST', path: '/api/clients', body: input, schema: ClientSchema });\nexport const deleteClient = (id: ClientId): ApiMutationRequest<Client, 'DELETE'> => apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params: { id }, schema: ClientSchema });",
+    },
+    {
       name: 'function 宣言・関数式・複数宣言子でも通す',
       filename: API,
       code: `${IMPORTS}export function fetchClient(id: ClientId): ResultAsync<Client, ApiError> { return apiClient.get(id); }\nexport const a = function (): ResultAsync<void, ApiError> { return apiClient.post(); }, b = (): ResultAsync<Client | null, ApiError> => apiClient.get();`,
@@ -98,6 +103,12 @@ ruleTester.run('no-untyped-web-api', noUntypedWebApiRule, {
     },
   ],
   invalid: [
+    {
+      name: '型引数のない ApiMutationRequest と、@keel/ui 以外の同名の型は検出する',
+      filename: API,
+      code: "import { apiMutation, type ApiMutationRequest } from '@keel/ui';\nimport type { ApiMutationRequest as Local } from './local.type.ts';\nexport const a = (): ApiMutationRequest => apiMutation({});\nexport const b = (): Local<Client> => apiMutation({});",
+      errors: [untyped('a'), untyped('b')],
+    },
     ...newBypassCases({
       target: 'impl',
       prelude: `${IMPORTS}const impl = () => apiClient.get();`,
