@@ -1,4 +1,6 @@
 const API_ENTRYPOINT_PATTERN = '^apps/api/src/(app|index|main|qa-main|openapi-print)(\\.type)?\\.ts$';
+const TEST_SOURCE_FILE_PATTERN = '\\.(test|spec)\\.[cm]?[jt]sx?$';
+const TEST_TARGET_FILE_PATTERN = '\\.(test|spec)\\.(?:d\\.)?[cm]?[jt]sx?$';
 
 module.exports = {
   forbidden: [
@@ -232,6 +234,14 @@ module.exports = {
         'Apps must share types and schemas via packages/shared, never by importing another app directly',
       from: { path: '^apps/([^/]+)/' },
       to: { path: '^apps/', pathNot: '^apps/$1/' },
+    },
+    {
+      name: 'no-production-to-test-imports',
+      severity: 'error',
+      comment:
+        'Production files must not import test or spec files (*.test.* / *.spec.*) so non-test lint rules cannot be bypassed',
+      from: { pathNot: TEST_SOURCE_FILE_PATTERN },
+      to: { path: TEST_TARGET_FILE_PATTERN },
     },
   ],
   options: {
