@@ -10,7 +10,6 @@ import {
   validateZodSchema,
 } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
-import { FeatureMapSchema } from './featuremap.type.ts';
 import { runLint } from './lint.ts';
 import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
@@ -25,8 +24,6 @@ import {
 } from './runner.type.ts';
 import {
   FlakeLockSchema,
-  OpenApiCheckOutputSchema,
-  type OpenApiEndpoint,
   type PackageJsonDependencies,
   PackageJsonDependenciesSchema,
   PackageJsonPeerDependenciesSchema,
@@ -50,6 +47,7 @@ import {
   type VerifyReport,
   VerifyReportSchema,
 } from './verify.type.ts';
+import { runOpenApiCheck } from './verify-openapi.ts';
 import { runWebBundleCheck } from './verify-web-bundle.ts';
 
 const ROOT_PACKAGE_JSON = 'package.json';
@@ -70,13 +68,9 @@ const ENVRC_FILE = '.envrc';
 const GIT_ENTRY = '.git';
 const USE_FLAKE_PATTERN = /^\s*use\s+flake\b/m;
 const PEER_VERSIONS_CHECK = 'peer-versions';
-const OPENAPI_CHECK = 'openapi';
 const RUNTIME_PACKAGE = '@keel/runtime';
 const PACKAGE_JSON = 'package.json';
 const NODE_MODULES = 'node_modules';
-const OPENAPI_DRIFT_EXIT_CODE = 1;
-const OPENAPI_IGNORED_PATH_PREFIX = '/__qa/';
-const OPENAPI_IGNORED_PATHS: ReadonlySet<string> = new Set(['/doc']);
 
 export const MAX_VERIFY_OUTPUT_BYTES = 4096;
 
@@ -254,9 +248,6 @@ const prefixLintCheck = (check: CheckResult): Result<VerifyCheckResult, InvalidA
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
 
-const newSortedUnique = (values: readonly string[]): readonly string[] =>
-  [...new Set(values)].toSorted(compareStrings);
-
 const newFailedCheck = (params: {
   readonly name: string;
   readonly exitCode: number;
@@ -265,155 +256,6 @@ const newFailedCheck = (params: {
   readonly stderr: string;
 }): Result<VerifyCheckResult, InvalidArgumentError> =>
   validateZodSchema(VerifyCheckResultSchema, { status: 'failed', ok: false, ...params });
-
-const parseJsonText = Result.fromThrowable(
-  (text: string): unknown => JSON.parse(text),
-  (cause) => newInternalError(cause),
-);
-
-const OPENAPI_OUTPUT_HINT =
-  'openapi:check は標準出力に JSON { "ok": true, "count": <件数>, "endpoints": [{ "method": "GET", "path": "/api/..." }] } を出力してください。';
-
-const parseOpenApiCheckOutput = (
-  stdout: string,
-): Result<readonly OpenApiEndpoint[], InvalidArgumentError> => {
-  const lines = stdout.split('\n');
-  const jsonSuffixes = lines
-    .map((_, index) => lines.slice(index).join('\n').trim())
-    .filter((text) => text.startsWith('{'))
-    .toReversed();
-  const jsonLines = lines
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith('{'))
-    .toReversed();
-  const candidates = [stdout.trim(), ...jsonSuffixes, ...jsonLines].map((text) =>
-    parseJsonText(text).andThen((raw) => validateZodSchema(OpenApiCheckOutputSchema, raw)),
-  );
-  const [endpoints] = candidates.flatMap((candidate) =>
-    candidate.match(
-      (output) => [output.endpoints],
-      () => [],
-    ),
-  );
-  return endpoints === undefined
-    ? err(
-        newInvalidArgumentError(
-          `openapi:check の出力からエンドポイント一覧の JSON を読み取れません。${OPENAPI_OUTPUT_HINT}`,
-        ),
-      )
-    : ok(endpoints);
-};
-
-const isComparedOpenApiPath = (path: string): boolean =>
-  !path.startsWith(OPENAPI_IGNORED_PATH_PREFIX) && !OPENAPI_IGNORED_PATHS.has(path);
-
-const newEndpointKey = (endpoint: OpenApiEndpoint): string =>
-  `${endpoint.method.toUpperCase()} ${endpoint.path}`;
-
-const readFeatureMapEndpoints = (
-  cwd: DirectoryPath,
-): Result<readonly string[], InvalidArgumentError> =>
-  readJsonFile(join(cwd, FEATURE_MAP_FILE))
-    .mapErr((error) =>
-      newInvalidArgumentError(
-        `${FEATURE_MAP_FILE} を JSON として読み込めません: ${describeCause(error.cause)}`,
-      ),
-    )
-    .andThen((raw) =>
-      validateZodSchema(FeatureMapSchema, raw).mapErr((error) =>
-        newInvalidArgumentError(`${FEATURE_MAP_FILE} の形式が不正です: ${error.message}`),
-      ),
-    )
-    .map((featureMap) => newSortedUnique(featureMap.allApis.map(newEndpointKey)));
-
-const describeEndpointDrift = (
-  featureMapEndpoints: readonly string[],
-  openApiEndpoints: readonly string[],
-): readonly string[] => {
-  const featureMapSet: ReadonlySet<string> = new Set(featureMapEndpoints);
-  const openApiSet: ReadonlySet<string> = new Set(openApiEndpoints);
-  const missingInOpenApi = featureMapEndpoints.filter((endpoint) => !openApiSet.has(endpoint));
-  const extraInOpenApi = openApiEndpoints.filter((endpoint) => !featureMapSet.has(endpoint));
-  return [
-    ...missingInOpenApi.map((endpoint) => `- OpenAPI に未登録: ${endpoint}`),
-    ...extraInOpenApi.map((endpoint) => `- ${FEATURE_MAP_FILE} に未登録: ${endpoint}`),
-  ];
-};
-
-const syncFeatureMapWithOpenApi = (
-  cwd: DirectoryPath,
-  check: VerifyCheckResult,
-): Result<VerifyCheckResult, VerifyError> => {
-  if (!check.ok) {
-    return ok(check);
-  }
-  const failWith = (exitCode: number, message: string): Result<VerifyCheckResult, VerifyError> =>
-    newFailedCheck({
-      name: OPENAPI_CHECK,
-      exitCode,
-      durationMs: check.durationMs,
-      stdout: check.stdout,
-      stderr: message,
-    });
-  if (!existsSync(join(cwd, FEATURE_MAP_FILE))) {
-    return failWith(
-      SETUP_FAILURE_EXIT_CODE,
-      `${FEATURE_MAP_FILE} が見つからないため OpenAPI と突合できません。${FEATURE_MAP_GENERATE_COMMAND} を実行して生成してください。`,
-    );
-  }
-  return readFeatureMapEndpoints(cwd)
-    .andThen((featureMapEndpoints) =>
-      parseOpenApiCheckOutput(check.stdout).map((endpoints) => ({
-        featureMapEndpoints,
-        openApiEndpoints: newSortedUnique(
-          endpoints.filter((endpoint) => isComparedOpenApiPath(endpoint.path)).map(newEndpointKey),
-        ),
-      })),
-    )
-    .match(
-      ({ featureMapEndpoints, openApiEndpoints }) => {
-        const drift = describeEndpointDrift(featureMapEndpoints, openApiEndpoints);
-        return drift.length === 0
-          ? ok(check)
-          : failWith(
-              OPENAPI_DRIFT_EXIT_CODE,
-              [
-                `${FEATURE_MAP_FILE} と OpenAPI のエンドポイントが一致しません。${FEATURE_MAP_GENERATE_COMMAND} を再実行するか、OpenAPI へのルート登録を見直してください。`,
-                ...drift,
-              ].join('\n'),
-            );
-      },
-      (error) => failWith(SETUP_FAILURE_EXIT_CODE, error.message),
-    );
-};
-
-const evaluateOpenApiApplicability = (
-  cwd: DirectoryPath,
-): Result<VerifyCheckApplicability, InvalidArgumentError> =>
-  existsSync(join(cwd, API_DIR))
-    ? ok(APPLICABLE)
-    : newSkippedApplicability(`${API_DIR} ディレクトリが存在しないため対象外です`);
-
-const runOpenApiCheck = (
-  exec: ExecRunner,
-  cwd: DirectoryPath,
-): ResultAsync<VerifyCheckResult, VerifyError> =>
-  evaluateOpenApiApplicability(cwd).asyncAndThen((applicability) =>
-    applicability.kind === 'skipped'
-      ? liftCheck(newSkippedCheck(OPENAPI_CHECK, applicability.reason))
-      : runScriptCheck({
-          exec,
-          cwd,
-          name: OPENAPI_CHECK,
-          args: ['--dir', API_DIR, 'run', 'openapi:check'],
-          relativePath: API_PACKAGE_JSON,
-          script: requireScript(
-            readPackageScripts(cwd, API_PACKAGE_JSON),
-            API_PACKAGE_JSON,
-            'openapi:check',
-          ),
-        }).andThen((check) => syncFeatureMapWithOpenApi(cwd, check)),
-  );
 
 const evaluateFeatureMapApplicability = (
   cwd: DirectoryPath,
