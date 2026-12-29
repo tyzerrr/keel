@@ -49,16 +49,10 @@ const REQUIRED_ROOT_RECURSIVE_SCRIPTS = ['build', 'typecheck', 'test'] as const;
 
 const NOOP_COMMAND_PATTERN = /^(?:true|:|exit\s+0|echo\b.*)$/;
 
-const SCRIPT_FAILURE_SUPPRESSION_PATTERNS: readonly RegExp[] = [
-  /\|\|\s*(?:true|:|exit\s+0|echo\b)/,
-  /;\s*(?:true|:|exit\s+0)(?:\s|$)/,
-  /\bset\s+(?:-[a-zA-Z]*\s+)*\+e\b/,
-  /\bset\s+\+o\s+errexit\b/,
-  /\|\s*true(?:\s|$)/,
-];
+const NON_AND_OPERATOR_PATTERN = /[;|\n]|(?<!&)&(?!&)/;
 
 const hasScriptFailureSuppression = (command: string): boolean =>
-  SCRIPT_FAILURE_SUPPRESSION_PATTERNS.some((pattern) => pattern.test(command));
+  NON_AND_OPERATOR_PATTERN.test(command);
 
 const isNoopCommand = (command: string): boolean => NOOP_COMMAND_PATTERN.test(command.trim());
 
@@ -103,23 +97,19 @@ const checkRootVerificationScripts = (
     }
     if (isNoopCommand(lintScript) || hasScriptFailureSuppression(lintScript)) {
       return [
-        `${filePath}: scripts.lint ("${lintScript}") が骨抜きまたは失敗握りつぶしになっています。oxlint と eslint を失敗時に終了コード非 0 で実行してください`,
+        `${filePath}: scripts.lint ("${lintScript}") が骨抜きまたは失敗握りつぶしになっています。oxlint --deny-warnings と eslint . を && だけでつないでください（; や | は失敗を握りつぶします）`,
       ];
     }
     const segments = splitAndSegments(lintScript);
     const hasOxlint = segments.some(
-      (segment) => /(?:^|\/)oxlint\b/.test(segment) && segment.includes('--deny-warnings'),
+      (segment) => /^(?:\.\/\S+\/)?oxlint\s/.test(segment) && segment.includes('--deny-warnings'),
     );
-    const hasEslint = segments.some((segment) => /(?:^|\s|\/)eslint\b/.test(segment));
+    const hasEslint = segments.includes('eslint .');
     return [
       ...(hasOxlint
         ? []
-        : [
-            `${filePath}: scripts.lint に --deny-warnings 付きの oxlint 実行が含まれていません`,
-          ]),
-      ...(hasEslint
-        ? []
-        : [`${filePath}: scripts.lint に eslint 実行が含まれていません`]),
+        : [`${filePath}: scripts.lint に --deny-warnings 付きの oxlint 実行が含まれていません`]),
+      ...(hasEslint ? [] : [`${filePath}: scripts.lint に eslint . 実行が含まれていません`]),
     ];
   })();
 
@@ -167,7 +157,7 @@ const checkPackageVerificationScripts = (
     }
     if (isNoopCommand(buildScript) || hasScriptFailureSuppression(buildScript)) {
       return [
-        `${filePath}: scripts.build ("${buildScript}") が骨抜きまたは失敗握りつぶしになっています`,
+        `${filePath}: scripts.build ("${buildScript}") が骨抜きまたは失敗握りつぶしになっています。&& だけでつないでください（; や | は失敗を握りつぶします）`,
       ];
     }
     if (!needsBuild) {
@@ -402,7 +392,18 @@ describe('検証スクリプト実体テスト (R3)', () => {
       ],
       [
         'scripts.lint から eslint が抜かれている',
-        { ...validRootScripts, lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings .' },
+        {
+          ...validRootScripts,
+          lint: 'pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings .',
+        },
+        ['package.json', 'scripts.lint', 'eslint'],
+      ],
+      [
+        'scripts.lint に echo eslint しかなく eslint . が含まれていない',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && echo eslint',
+        },
         ['package.json', 'scripts.lint', 'eslint'],
       ],
       [
@@ -411,9 +412,57 @@ describe('検証スクリプト実体テスト (R3)', () => {
         ['package.json', 'scripts.lint', 'oxlint'],
       ],
       [
+        'scripts.lint に @keel/oxlint フィルタしかなく oxlint 実行がない',
+        {
+          ...validRootScripts,
+          lint: 'pnpm --filter @keel/oxlint build --deny-warnings && eslint .',
+        },
+        ['package.json', 'scripts.lint', 'oxlint'],
+      ],
+      [
         'scripts.lint に || true の失敗握りつぶしがある',
         { ...validRootScripts, lint: `${validRootScripts['lint'] ?? ''} || true` },
         ['package.json', 'scripts.lint'],
+      ],
+      [
+        'scripts.lint が ; でコマンドをつないでおり失敗を握りつぶし得る',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . ; eslint .',
+        },
+        ['package.json', 'scripts.lint', '&&'],
+      ],
+      [
+        'scripts.lint が | でパイプしており失敗を握りつぶし得る',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . | cat && eslint .',
+        },
+        ['package.json', 'scripts.lint', '&&'],
+      ],
+      [
+        'scripts.lint が || printf で失敗を握りつぶしている',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && eslint . || printf x',
+        },
+        ['package.json', 'scripts.lint', '&&'],
+      ],
+      [
+        'scripts.lint が単独の & でバックグラウンド実行している',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . & eslint .',
+        },
+        ['package.json', 'scripts.lint', '&&'],
+      ],
+      [
+        'scripts.lint が改行で複数コマンドをつないでいる',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings .\neslint .',
+        },
+        ['package.json', 'scripts.lint', '&&'],
       ],
     ])('%s', (_label, scripts, expectedFragments) => {
       const violations = checkRootVerificationScripts('package.json', scripts);
@@ -494,6 +543,45 @@ describe('検証スクリプト実体テスト (R3)', () => {
         },
         ['packages/cli/package.json', 'scripts.build'],
       ],
+      [
+        './dist/ を公開するパッケージの scripts.build に ; echo done がある',
+        'packages/cli/package.json',
+        {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: {
+            build: 'tsdown a && tsc -p x ; echo done',
+            typecheck: 'tsc --noEmit',
+            test: 'vitest run',
+          },
+        },
+        ['packages/cli/package.json', 'scripts.build', '&&'],
+      ],
+      [
+        './dist/ を公開するパッケージの scripts.build に || printf x がある',
+        'packages/cli/package.json',
+        {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: {
+            build: 'tsdown a && tsc -p x || printf x',
+            typecheck: 'tsc --noEmit',
+            test: 'vitest run',
+          },
+        },
+        ['packages/cli/package.json', 'scripts.build', '&&'],
+      ],
+      [
+        './dist/ を公開するパッケージの scripts.build に | cat がある',
+        'packages/cli/package.json',
+        {
+          exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+          scripts: {
+            build: 'tsdown a | cat && tsc -p x',
+            typecheck: 'tsc --noEmit',
+            test: 'vitest run',
+          },
+        },
+        ['packages/cli/package.json', 'scripts.build', '&&'],
+      ],
     ])('%s', (_label, filePath, manifest, expectedFragments) => {
       const violations = checkPackageVerificationScripts(filePath, manifest);
       expect(violations.length).toBeGreaterThan(0);
@@ -507,6 +595,12 @@ describe('検証スクリプト実体テスト (R3)', () => {
   describe('正しい検証スクリプトの通過 (valid)', () => {
     it('ルート package.json の標準スクリプトは違反 0 件で通る', () => {
       expect(checkRootVerificationScripts('package.json', validRootScripts)).toEqual([]);
+      expect(
+        checkRootVerificationScripts('package.json', {
+          ...validRootScripts,
+          lint: 'pnpm build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --type-aware --type-check --deny-warnings . && eslint .',
+        }),
+      ).toEqual([]);
     });
 
     it('ビルド出力を持たないパッケージは typecheck と test のみで通る', () => {
