@@ -127,6 +127,17 @@ export const exemptions = [
     reason:
       '所有外のテストファイルの既存違反（220 行目の循環参照テスト用 z.custom<string>()）。検証関数付きへ改修したら免除を外す。',
   },
+  {
+    files: ['packages/runtime/src/qa-protocol.type.ts'],
+    exempt: { group: 'no-qa-auth-protocol-literals' },
+    reason: 'QA 認証のヘッダー名・Cookie 名の定数の定義元。',
+  },
+  {
+    files: ['packages/e2e/src/qa-session.ts'],
+    exempt: { group: 'no-qa-auth-protocol-literals' },
+    reason:
+      'QA スレッド担当ファイル。QA スレッドが @keel/runtime/qa-protocol の import へ切り替えたら消す。',
+  },
 ];
 
 export const newRepositoryEslintConfig = (rows) =>

@@ -887,11 +887,15 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(await ruleIdsAt(code, API)).not.toContain('no-restricted-syntax');
     });
 
+    const QA_TENANT_LITERAL_CODES = [
+      "export const t = 'tenant-a';\n",
+      'export const u = (id: unknown) => `/api/tenant-b/${String(id)}`;\n',
+    ];
+
     const QA_LITERAL_CODES = [
       "export const h = 'x-keel-tenant-id';\n",
       "export const c = 'keel_qa_role';\n",
-      "export const t = 'tenant-a';\n",
-      'export const u = (id: unknown) => `/api/tenant-b/${String(id)}`;\n',
+      ...QA_TENANT_LITERAL_CODES,
     ];
 
     it.each(QA_LITERAL_CODES.map((code) => [code]))(
@@ -906,7 +910,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
     );
 
     it.each(
-      QA_LITERAL_CODES.flatMap((code) =>
+      QA_TENANT_LITERAL_CODES.flatMap((code) =>
         [
           'apps/api/src/__qa/seed.ts',
           'apps/api/src/adapter/infrastructure/auth/qa-auth-adapter.ts',
@@ -914,7 +918,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
           'apps/web/src/shared/qa-auth/session.ts',
         ].map((filePath) => [filePath, code]),
       ),
-    )('%s では QA 用の固定値を許可する: %s', async (filePath, code) => {
+    )('%s では QA 用のテナント固定値を許可する: %s', async (filePath, code) => {
       expect(await ruleIdsAt(code, filePath)).not.toContain('no-restricted-syntax');
     });
 
@@ -978,7 +982,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
     });
 
     it('本番の auth.ts や auth/・dev-qa-auth.ts は QA 用固定値を禁止し、qa-auth* / qa-auth/** のみ許可する', async () => {
-      const code = "export const h = 'x-keel-tenant-id';\n";
+      const code = "export const tenant = 'tenant-a';\n";
 
       expect(
         await ruleIdsAt(code, 'apps/api/src/adapter/presentation/middleware/auth.ts'),
@@ -1150,7 +1154,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
     it('apps/web の型ファイル・qa-auth でもブランド化・QA 固定値・KEEL_ENV の既存ルールを維持する', async () => {
       const unbranded = 'export type Row = { readonly id: string };\n';
-      const qaLiteral = "export const h = 'x-keel-tenant-id';\n";
+      const qaLiteral = "export const tenant = 'tenant-a';\n";
       const keelEnv = 'export const env = process.env.KEEL_ENV;\n';
 
       expect(await ruleIdsAt(unbranded, WEB_TYPE)).toContain('no-restricted-syntax');
@@ -1305,7 +1309,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
     });
 
     it('apps/web/src の新ルール追加後も既存の no-restricted-syntax を維持する', async () => {
-      const qaLiteral = "export const h = 'x-keel-tenant-id';\n";
+      const qaLiteral = "export const tenant = 'tenant-a';\n";
       const unbranded = 'export type Row = { readonly id: string };\n';
       const javascriptUrl = "export const href = 'javascript:alert(1)';\n";
       const generator = 'export function* gen() { yield 1; }\n';
@@ -1497,7 +1501,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
 
       it('ルートの型ファイルでも既存の no-restricted-syntax の禁止を維持する', async () => {
         const unbranded = 'export type Row = { readonly id: string };\n';
-        const qaLiteral = "export const h = 'x-keel-tenant-id';\n";
+        const qaLiteral = "export const tenant = 'tenant-a';\n";
         const zAny = 'export const s = z.any();\n';
         const generator = 'export function* gen() { yield 1; }\n';
         const retry = 'export const q = useQuery({ retry: 3 });\n';
