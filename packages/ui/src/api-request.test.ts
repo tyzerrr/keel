@@ -1,9 +1,10 @@
 import { resolve } from 'node:path';
+import { IDEMPOTENCY_KEY_HEADER, IdempotencyKeySchema } from '@keel/runtime/idempotency';
 import ts from 'typescript';
 import { afterEach, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { ApiError } from './api-error.type.ts';
-import { apiGet } from './api-request.ts';
+import { apiGet, apiMutation, sendApiMutation } from './api-request.ts';
 import type { ApiPathParamName, StaticApiPath } from './api-request.type.ts';
 
 const COMPILE_TIMEOUT_MS = 60_000;
@@ -42,7 +43,7 @@ describe('apiGet', () => {
     expectTypeOf(result._unsafeUnwrap()).toEqualTypeOf<Client>();
     expect(result._unsafeUnwrap()).toEqual(CLIENT);
     expect(fetchMock.mock.calls).toEqual([
-      ['/api/clients/c-1', { method: 'GET', credentials: 'same-origin' }],
+      ['/api/clients/c-1', { method: 'GET', headers: {}, credentials: 'same-origin' }],
     ]);
   });
 
@@ -161,6 +162,74 @@ describe('apiGet', () => {
   });
 });
 
+describe('apiMutation', () => {
+  const KEY = IdempotencyKeySchema.parse('key-1');
+
+  it('記述を作るだけでは送信しない', () => {
+    const fetchMock = stubJson(CLIENT);
+
+    apiMutation({ method: 'POST', path: '/api/clients', body: CLIENT, schema: ClientSchema });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['POST', 'PUT', 'PATCH'] as const)(
+    '%s は JSON の本文と冪等キーを付けて送り、検証した応答を返す',
+    async (method) => {
+      const fetchMock = stubJson(CLIENT);
+      const request = apiMutation({
+        method,
+        path: '/api/clients/{id}',
+        params: { id: 'c-1' },
+        body: { version: 2, companyName: '株式会社更新', memo: undefined },
+        schema: ClientSchema,
+      });
+
+      const result = await sendApiMutation(request, KEY);
+
+      expectTypeOf(result._unsafeUnwrap()).toEqualTypeOf<Client>();
+      expect(result._unsafeUnwrap()).toEqual(CLIENT);
+      expect(fetchMock.mock.calls).toEqual([
+        [
+          '/api/clients/c-1',
+          {
+            method,
+            headers: { [IDEMPOTENCY_KEY_HEADER]: 'key-1', 'content-type': 'application/json' },
+            body: '{"version":2,"companyName":"株式会社更新"}',
+            credentials: 'same-origin',
+          },
+        ],
+      ]);
+    },
+  );
+
+  it('DELETE は楽観ロックの version をクエリで渡し、本文と content-type を付けない', async () => {
+    const fetchMock = stubJson(CLIENT);
+
+    await sendApiMutation(
+      apiMutation({
+        method: 'DELETE',
+        path: '/api/clients/{id}',
+        params: { id: 'c-1' },
+        query: { version: 3 },
+        schema: ClientSchema,
+      }),
+      KEY,
+    );
+
+    expect(fetchMock.mock.calls).toEqual([
+      [
+        '/api/clients/c-1?version=3',
+        {
+          method: 'DELETE',
+          headers: { [IDEMPOTENCY_KEY_HEADER]: 'key-1' },
+          credentials: 'same-origin',
+        },
+      ],
+    ]);
+  });
+});
+
 describe('パスの型', () => {
   it('{名前} をすべて取り出す', () => {
     expectTypeOf<ApiPathParamName<'/api/clients'>>().toBeNever();
@@ -202,12 +271,13 @@ const snippetDirectory = `${packageRoot}/api-misuse-snippets/`;
 const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
-import { apiGet } from '@keel/ui';
+import { apiGet, apiMutation, type ApiMutationRequest } from '@keel/ui';
 import { z } from 'zod';
 const ClientSchema = z.object({ id: z.string().brand<'ClientId'>() }).strict().readonly();
 type Client = z.infer<typeof ClientSchema>;
 declare const id: Client['id'];
 declare const text: string;
+declare const input: { readonly version: number; readonly name: Client['id']; readonly memo?: string };
 declare const query: { readonly page: number; readonly q: string | undefined };
 `;
 
@@ -215,6 +285,12 @@ const VALID: Readonly<Record<string, string>> = {
   'パラメータのない GET': "apiGet({ path: '/api/clients', schema: ClientSchema });",
   'Newtype のパラメータとクエリを渡す GET':
     "apiGet({ path: '/api/clients/{id}', params: { id }, query, schema: ClientSchema });",
+  '本文を渡す PATCH':
+    "const request: ApiMutationRequest<Client> = apiMutation({ method: 'PATCH', path: '/api/clients/{id}', params: { id }, body: input, schema: ClientSchema });",
+  '本文のない POST':
+    "apiMutation({ method: 'POST', path: '/api/clients/{id}/archive', params: { id }, schema: ClientSchema });",
+  'クエリを渡す DELETE':
+    "apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params: { id }, query: { version: 1 }, schema: ClientSchema });",
 };
 
 const NOT_ASSIGNABLE = 2322;
@@ -341,6 +417,54 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     "apiGet({ path: '/api/clients' });",
     NOT_ASSIGNABLE_ARGUMENT,
     "'schema' is missing",
+  ],
+  [
+    '更新の記述に GET を渡す',
+    "apiMutation({ method: 'GET', path: '/api/clients', schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    '"GET"',
+  ],
+  [
+    '更新のパスパラメータを渡し忘れる',
+    "apiMutation({ method: 'PATCH', path: '/api/clients/{id}', body: input, schema: ClientSchema });",
+    NOT_ASSIGNABLE_ARGUMENT,
+    "'params' is missing",
+  ],
+  [
+    'DELETE に本文を渡す',
+    "apiMutation({ method: 'DELETE', path: '/api/clients', body: input, schema: ClientSchema });",
+    NOT_ASSIGNABLE_ARGUMENT,
+    "'body' are incompatible",
+  ],
+  [
+    'JSON にできない本文を渡す',
+    "apiMutation({ method: 'POST', path: '/api/files', body: new FormData(), schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'FormData'",
+  ],
+  [
+    '本文に Date を入れる',
+    "apiMutation({ method: 'POST', path: '/api/files', body: { at: new Date(0) }, schema: ClientSchema });",
+    NOT_ASSIGNABLE,
+    "'Date'",
+  ],
+  [
+    'ヘッダーを手で付ける',
+    "apiMutation({ method: 'POST', path: '/api/clients', headers: {}, schema: ClientSchema });",
+    UNKNOWN_PROPERTY,
+    "'headers'",
+  ],
+  [
+    '更新の記述を手で組み立てる',
+    "const request: ApiMutationRequest<Client> = { method: 'POST', path: '/api/clients', schema: ClientSchema };",
+    UNKNOWN_PROPERTY,
+    "'method'",
+  ],
+  [
+    '更新の記述をアプリから送信する',
+    "apiMutation({ method: 'POST', path: '/api/clients', schema: ClientSchema }).send();",
+    2339,
+    "'send' does not exist",
   ],
 ];
 

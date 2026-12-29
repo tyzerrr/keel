@@ -69,10 +69,32 @@ export type ApiGetRequest<TPath extends string, TData> = ApiRequestTarget<TPath,
   readonly body?: never;
 };
 
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly JsonValue[]
+  | { readonly [name: string]: JsonValue | undefined };
+
+export type ApiMutationMethodOption =
+  | { readonly method: 'POST' | 'PUT' | 'PATCH'; readonly body?: JsonValue }
+  | { readonly method: 'DELETE'; readonly body?: never };
+
+export type ApiMutationDefinition<TPath extends string, TData> = ApiRequestTarget<TPath, TData> &
+  ApiMutationMethodOption;
+
 export type ApiRequestContent<TData> = {
-  readonly method: 'GET';
+  readonly method: 'GET' | ApiMutationMethodOption['method'];
   readonly path: ApiPath;
   readonly params?: ApiPathParams;
   readonly query?: ApiQueryParams;
+  readonly body?: JsonValue;
   readonly schema: ApiResponseSchema<TData>;
+};
+
+export const API_MUTATION_REQUEST: unique symbol = Symbol('@keel/ui/api-mutation-request');
+
+export type ApiMutationRequest<TData> = {
+  readonly [API_MUTATION_REQUEST]: ApiRequestContent<TData>;
 };
