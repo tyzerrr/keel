@@ -14,7 +14,13 @@ import {
   UserIdSchema,
   validateZodSchema,
 } from '@keel/runtime';
-import { createKeelApp, mountKeelQaResetRoute, renderOpenApiDocument } from '@keel/runtime/http';
+import {
+  createKeelApp,
+  keelPublicRoute,
+  keelRoute,
+  mountKeelQaResetRoute,
+  renderOpenApiDocument,
+} from '@keel/runtime/http';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -42,17 +48,25 @@ const writeApiPackageJson = (cwd: DirectoryPath, content: string): void => {
   writeFileSync(join(cwd, 'apps', 'api', 'package.json'), content);
 };
 
-const newFeatureMapJson = (
-  apis: readonly { readonly method: string; readonly path: string }[],
+const newFeatureMapWithRoles = (
+  apis: readonly {
+    readonly method: string;
+    readonly path: string;
+    readonly roles: readonly string[];
+  }[],
 ): string =>
   JSON.stringify({
     schemaVersion: 1,
     roles: ['admin'],
     shell: null,
     features: [],
-    allApis: apis.map((api) => ({ ...api, roles: ['admin'], feature: 'clients' })),
+    allApis: apis.map((api) => ({ ...api, feature: 'clients' })),
     diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
   });
+
+const newFeatureMapJson = (
+  apis: readonly { readonly method: string; readonly path: string }[],
+): string => newFeatureMapWithRoles(apis.map((api) => ({ ...api, roles: ['admin'] })));
 
 const newOpenApiDocText = (
   paths: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
@@ -305,6 +319,133 @@ describe('runOpenApiCheck', () => {
     });
     expect(check.stderr).toContain('- OpenAPI に未登録: DELETE /api/clients/{id}');
     expect(check.stderr).toContain('- featuremap.json に未登録: PATCH /api/extra');
+  });
+
+  it('x-keel-access と featuremap.json のロールの食い違いを、エンドポイントの差に続けて全件列挙する', async () => {
+    const featureMapFile = newFeatureMapWithRoles([
+      { method: 'GET', path: '/api/z', roles: ['admin'] },
+      { method: 'POST', path: '/api/a', roles: [] },
+      { method: 'GET', path: '/api/a', roles: ['admin', 'viewer'] },
+      { method: 'GET', path: '/api/gone', roles: ['admin'] },
+    ]);
+    const stdout = newOpenApiDocText({
+      '/api/z': { get: { 'x-keel-access': 'public' } },
+      '/api/a': {
+        post: { 'x-keel-access': ['admin'] },
+        get: { 'x-keel-access': ['viewer'] },
+      },
+      '/api/new': { get: { 'x-keel-access': ['admin'] } },
+    });
+    const cwd = createReadyProject({ featureMapFile, openApiFile: stdout });
+    const { exec } = newFakeExec({ ok: true, stdout, stderr: '' });
+
+    const check = (await runOpenApiCheck(exec, cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({
+      status: 'failed',
+      exitCode: 1,
+      failureKind: 'openapi_featuremap_mismatch',
+    });
+    expect(check.stderr.split('\n').slice(1)).toEqual([
+      '- OpenAPI に未登録: GET /api/gone',
+      '- featuremap.json に未登録: GET /api/new',
+      '- ロールの不一致: GET /api/a (OpenAPI: viewer / featuremap.json: admin, viewer)',
+      '- ロールの不一致: GET /api/z (OpenAPI: 公開 / featuremap.json: admin)',
+      '- ロールの不一致: POST /api/a (OpenAPI: admin / featuremap.json: ロールなし)',
+    ]);
+  });
+
+  it('カンマを含む 1 つのロールと、2 つのロールを一致とみなさない', async () => {
+    const featureMapFile = newFeatureMapWithRoles([
+      { method: 'GET', path: '/api/a', roles: ['admin', 'viewer'] },
+    ]);
+    const stdout = newOpenApiDocText({ '/api/a': { get: { 'x-keel-access': ['admin, viewer'] } } });
+    const cwd = createReadyProject({ featureMapFile, openApiFile: stdout });
+    const { exec } = newFakeExec({ ok: true, stdout, stderr: '' });
+
+    const check = (await runOpenApiCheck(exec, cwd))._unsafeUnwrap();
+
+    expect(check).toMatchObject({ failureKind: 'openapi_featuremap_mismatch' });
+  });
+
+  it('同じメソッドとパスが featuremap.json に 2 件あれば、一致しない側を報告する', async () => {
+    const featureMapFile = newFeatureMapWithRoles([
+      { method: 'GET', path: '/api/a', roles: ['admin'] },
+      { method: 'GET', path: '/api/a', roles: ['viewer'] },
+    ]);
+    const stdout = newOpenApiDocText({ '/api/a': { get: { 'x-keel-access': ['admin'] } } });
+    const cwd = createReadyProject({ featureMapFile, openApiFile: stdout });
+    const { exec } = newFakeExec({ ok: true, stdout, stderr: '' });
+
+    const check = (await runOpenApiCheck(exec, cwd))._unsafeUnwrap();
+
+    expect(check.stderr.split('\n').slice(1)).toEqual([
+      '- ロールの不一致: GET /api/a (OpenAPI: admin / featuremap.json: viewer)',
+    ]);
+  });
+
+  it.each([
+    ['空の配列', []],
+    ['未知の文字列', 'private'],
+    ['文字列以外の要素', [1]],
+    ['null', null],
+  ])(
+    'x-keel-access が%sの場合は、ロールなしのルートとも一致とみなさない',
+    async (_label, access) => {
+      const featureMapFile = newFeatureMapWithRoles([{ method: 'GET', path: '/api/a', roles: [] }]);
+      const stdout = newOpenApiDocText({ '/api/a': { get: { 'x-keel-access': access } } });
+      const cwd = createReadyProject({ featureMapFile, openApiFile: stdout });
+      const { exec } = newFakeExec({ ok: true, stdout, stderr: '' });
+
+      const check = (await runOpenApiCheck(exec, cwd))._unsafeUnwrap();
+
+      expect(check).toMatchObject({ failureKind: 'openapi_featuremap_mismatch' });
+      expect(check.stderr.split('\n').slice(1)).toEqual(['- x-keel-access の値が不正: GET /api/a']);
+    },
+  );
+
+  it('keelRoute と keelPublicRoute のアプリの文書は、順序の違うロールと公開ルートを一致とみなす', async () => {
+    const app = createKeelApp({
+      reportInternalError: () => undefined,
+      routes: [
+        keelPublicRoute({
+          method: 'get',
+          path: '/api/health',
+          request: {},
+          response: { status: 204, description: '稼働中' },
+          handler: () => okAsync(undefined),
+        }),
+        keelRoute({
+          method: 'get',
+          path: '/api/clients',
+          access: ['viewer', 'admin'],
+          request: {},
+          response: { status: 204, description: '一覧' },
+          handler: () => okAsync(undefined),
+        }),
+      ],
+    });
+    const stdout = renderOpenApiDocument(app, {
+      openapi: '3.0.0',
+      info: { title: 'Test API', version: '0.1.0' },
+    })._unsafeUnwrap();
+    const newProjectWithHealthRoles = (roles: readonly string[]): DirectoryPath =>
+      createReadyProject({
+        featureMapFile: newFeatureMapWithRoles([
+          { method: 'GET', path: '/api/clients', roles: ['admin', 'viewer'] },
+          { method: 'GET', path: '/api/health', roles },
+        ]),
+        openApiFile: stdout,
+      });
+    const { exec } = newFakeExec({ ok: true, stdout, stderr: '' });
+
+    const matched = await runOpenApiCheck(exec, newProjectWithHealthRoles([]));
+    const mismatched = await runOpenApiCheck(exec, newProjectWithHealthRoles(['admin']));
+
+    expect(matched._unsafeUnwrap()).toMatchObject({ status: 'passed' });
+    expect(mismatched._unsafeUnwrap().stderr).toContain(
+      '- ロールの不一致: GET /api/health (OpenAPI: 公開 / featuremap.json: admin)',
+    );
   });
 
   it('featuremap.json が無い場合は openapi_featuremap_missing で失敗する', async () => {

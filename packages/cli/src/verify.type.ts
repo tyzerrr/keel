@@ -233,6 +233,13 @@ export const OpenApiDocumentSchema = z
 
 export type OpenApiDocument = z.infer<typeof OpenApiDocumentSchema>;
 
+export const OpenApiAccessSchema = z.union([
+  z.literal('public'),
+  z.array(z.string().min(1)).min(1).readonly(),
+]);
+
+export type OpenApiAccess = z.infer<typeof OpenApiAccessSchema>;
+
 export type VerifyDeps = {
   readonly exec?: ExecRunner;
 };
