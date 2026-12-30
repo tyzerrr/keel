@@ -337,7 +337,7 @@ const completeClaim = (
     validateZodSchema(IdempotencyResponseBodySchema, reply.kind === 'empty' ? '' : reply.body),
   ])
     .mapErr(newInternalError)
-    .asyncAndThen(([status, body]) => idempotencyStore.completeInTx(tx, { ...claim, status, body }))
+    .asyncAndThen(([status, body]) => idempotencyStore.complete(tx, { ...claim, status, body }))
     .andThen(
       (outcome): Result<RouteReply, AppError> =>
         outcome.kind === 'settled'
