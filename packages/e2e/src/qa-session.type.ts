@@ -1,5 +1,6 @@
 import { TenantIdSchema, UserIdSchema, type TenantId, type UserId } from '@keel/runtime';
 import type {
+  QA_NOW_COOKIE,
   QA_ROLE_COOKIE,
   QA_ROLE_HEADER,
   QA_TENANT_COOKIE,
@@ -55,7 +56,7 @@ export const QaIsoDateTimeSchema = z
 
 export type QaIsoDateTime = z.infer<typeof QaIsoDateTimeSchema>;
 
-type QaCookieBase = {
+export type QaCookieBase = {
   readonly domain: QaCookieDomain;
   readonly path: QaCookiePath;
   readonly secure: boolean;
@@ -79,6 +80,13 @@ export type QaUserCookie = QaCookieBase & {
 export type QaSessionCookie = QaTenantCookie | QaRoleCookie | QaUserCookie;
 
 export type QaSessionCookies = readonly [QaTenantCookie, QaRoleCookie, QaUserCookie];
+
+export type QaNowCookie = QaCookieBase & {
+  readonly name: typeof QA_NOW_COOKIE;
+  readonly value: QaIsoDateTime;
+};
+
+export type QaCookie = QaSessionCookie | QaNowCookie;
 
 export type QaSessionHeaders = {
   readonly [QA_TENANT_HEADER]: TenantId;

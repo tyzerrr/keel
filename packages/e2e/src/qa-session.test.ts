@@ -8,7 +8,7 @@ import {
   type TenantId,
   type UserId,
 } from '@keel/runtime';
-import { createMemoryIdempotencyStore, keelRoute } from '@keel/runtime/http';
+import { createMemoryIdempotencyStore, type KeelRoute, keelRoute } from '@keel/runtime/http';
 import { createKeelQaApp } from '@keel/runtime/qa';
 import {
   QA_ROLE_COOKIE,
@@ -18,13 +18,14 @@ import {
   QA_USER_COOKIE,
   QA_USER_HEADER,
 } from '@keel/runtime/qa-protocol';
-import { createFakeKeelDatabase } from '@keel/runtime/testing';
+import { createFakeKeelDatabase, readTxNow } from '@keel/runtime/testing';
 import { err, errAsync, ok, okAsync } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import {
   DEFAULT_QA_BASE_URL,
   DEFAULT_QA_SESSION,
+  newQaNowCookie,
   newQaSessionCookies,
   newQaSessionHeaders,
   parseQaBaseUrl,
@@ -34,12 +35,45 @@ import {
 } from './qa-session.ts';
 import {
   type QaBaseUrl,
+  type QaCookieBase,
   type QaCookieDomain,
   type QaCookiePath,
+  QaIsoDateTimeSchema,
   type QaRole,
   type QaSession,
   type QaSessionCookie,
 } from './qa-session.type.ts';
+
+const RoleSchema = z.enum(['admin', 'accounting', 'viewer', 'billing_admin-2']);
+
+type ServerRole = z.infer<typeof RoleSchema>;
+
+const serverDb = createFakeKeelDatabase({ now: () => new Date('2026-01-01T00:00:00.000Z') });
+
+const newServerApp = (
+  roleSchema: z.ZodType<ServerRole, z.ZodTypeDef, unknown>,
+  routes: readonly KeelRoute<ServerRole>[],
+) =>
+  createKeelQaApp<ServerRole>({
+    keelEnv: KeelEnvSchema.parse('qa'),
+    runId: null,
+    roleSchema,
+    routes,
+    db: serverDb,
+    idempotencyStore: createMemoryIdempotencyStore({
+      leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(600_000),
+    }),
+    reportInternalError: () => undefined,
+    seed: {
+      registry: defineSeedScenarios({
+        empty: {
+          epoch: '2026-01-01T00:00:00Z',
+          run: () => errAsync(newInternalError(new Error('シードは使わない'))),
+        },
+      }),
+      manifestSchema: KeelQaResetResponseSchema,
+    },
+  })._unsafeUnwrap();
 
 describe('parseQaSession', () => {
   it('tenantId・role・userId が揃っている場合はそのまま QaSession を返す', () => {
@@ -310,12 +344,67 @@ describe('newQaSessionCookies', () => {
   });
 });
 
+describe('newQaNowCookie', () => {
+  const now = QaIsoDateTimeSchema.parse('2026-04-01T09:00:00+09:00');
+
+  it('時刻をそのままの表記で持ち、送り先はセッションの Cookie と同じになる', () => {
+    const baseUrl = parseQaBaseUrl('https://staging.example.com:8443/app')._unsafeUnwrap();
+
+    expect(newQaNowCookie(now, baseUrl)).toEqual({
+      name: 'keel_qa_now',
+      value: '2026-04-01T09:00:00+09:00',
+      domain: 'staging.example.com',
+      path: '/',
+      secure: true,
+    });
+  });
+
+  it.each(['http://127.0.0.1:4173', 'http://[::1]:5173', 'https://app.example.com'])(
+    'ベース URL %s の送り先は、セッションの Cookie と一致する',
+    (url) => {
+      const baseUrl = parseQaBaseUrl(url)._unsafeUnwrap();
+      const readTarget = ({ domain, path, secure }: QaCookieBase) => ({ domain, path, secure });
+      const target = readTarget(newQaNowCookie(now, baseUrl));
+
+      expect(newQaSessionCookies(DEFAULT_QA_SESSION, baseUrl).map(readTarget)).toEqual([
+        target,
+        target,
+        target,
+      ]);
+    },
+  );
+
+  it('createKeelQaApp に送ると、トランザクションの now() がその時刻で止まる', async () => {
+    const cookies = [
+      ...newQaSessionCookies(DEFAULT_QA_SESSION),
+      newQaNowCookie(now, DEFAULT_QA_BASE_URL),
+    ];
+    const app = newServerApp(RoleSchema, [
+      keelRoute({
+        method: 'get',
+        path: '/clock',
+        access: ['admin'],
+        request: {},
+        response: { status: 200, description: 'clock', schema: z.object({ now: z.string() }) },
+        handler: ({ ctx }) =>
+          serverDb.readOnlyTransaction(ctx, (tx) =>
+            readTxNow(tx).asyncMap(async (time) => ({ now: time.toISOString() })),
+          ),
+      }),
+    ]);
+
+    const response = await app.fetch(
+      new Request('http://localhost/clock', {
+        headers: { cookie: cookies.map(({ name, value }) => `${name}=${value}`).join('; ') },
+      }),
+    );
+
+    expect(await response.json()).toEqual({ now: '2026-04-01T00:00:00.000Z' });
+  });
+});
+
 describe('resolveQaActorFromHeaders', () => {
   const AppRoleSchema = z.enum(['admin', 'accounting', 'viewer']);
-
-  const HyphenRoleSchema = z.enum(['admin', 'accounting', 'viewer', 'billing_admin-2']);
-
-  type ServerRole = z.infer<typeof HyphenRoleSchema>;
 
   const ServerSessionSchema = z.object({ tenant: z.string(), role: z.string() }).strict();
 
@@ -323,35 +412,16 @@ describe('resolveQaActorFromHeaders', () => {
     roleSchema: z.ZodType<ServerRole, z.ZodTypeDef, unknown>,
     headers: Readonly<Record<string, string>>,
   ): Promise<unknown> => {
-    const app = createKeelQaApp<ServerRole>({
-      keelEnv: KeelEnvSchema.parse('qa'),
-      runId: null,
-      roleSchema,
-      routes: [
-        keelRoute({
-          method: 'get',
-          path: '/session',
-          access: ['admin', 'accounting', 'viewer', 'billing_admin-2'],
-          request: {},
-          response: { status: 200, description: 'session', schema: ServerSessionSchema },
-          handler: ({ ctx }) => okAsync({ tenant: ctx.tenantId, role: ctx.role }),
-        }),
-      ],
-      db: createFakeKeelDatabase({ now: () => new Date('2026-01-01T00:00:00.000Z') }),
-      idempotencyStore: createMemoryIdempotencyStore({
-        leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(600_000),
+    const app = newServerApp(roleSchema, [
+      keelRoute({
+        method: 'get',
+        path: '/session',
+        access: ['admin', 'accounting', 'viewer', 'billing_admin-2'],
+        request: {},
+        response: { status: 200, description: 'session', schema: ServerSessionSchema },
+        handler: ({ ctx }) => okAsync({ tenant: ctx.tenantId, role: ctx.role }),
       }),
-      reportInternalError: () => undefined,
-      seed: {
-        registry: defineSeedScenarios({
-          empty: {
-            epoch: '2026-01-01T00:00:00Z',
-            run: () => errAsync(newInternalError(new Error('シードは使わない'))),
-          },
-        }),
-        manifestSchema: KeelQaResetResponseSchema,
-      },
-    })._unsafeUnwrap();
+    ]);
     const response = await app.fetch(new Request('http://localhost/session', { headers }));
     return response.status === 401 ? null : response.json();
   };
@@ -480,9 +550,9 @@ describe('resolveQaActorFromHeaders', () => {
 
   it('ハイフン・アンダースコアを含むロール形式（billing_admin-2）も対応する roleSchema でサーバーと同様に解決する', async () => {
     const headers = { cookie: 'keel_qa_tenant=tenant%2Db; keel_qa_role=billing_admin%2D2' };
-    const serverActor = await readServerActor(HyphenRoleSchema, headers);
+    const serverActor = await readServerActor(RoleSchema, headers);
 
-    expect(resolveQaActorFromHeaders({ headers, roleSchema: HyphenRoleSchema })).toEqual({
+    expect(resolveQaActorFromHeaders({ headers, roleSchema: RoleSchema })).toEqual({
       tenant: 'tenant-b',
       role: 'billing_admin-2',
     });
