@@ -940,6 +940,33 @@ const packageSourceGroups = [
   webQueryCacheGroup,
 ];
 
+export const presetRestrictionGroups = [
+  e2eGroup,
+  playwrightImportGroup,
+  e2eSpecGroup,
+  e2eQaSpecGroup,
+  appGroup,
+  runtimeTestingImportGroup,
+  packageRawHonoAppGroup,
+  packageAllowedImportsGroup,
+  appRawHonoAppGroup,
+  apiRawHonoAppGroup,
+  appImmutableDataGroup,
+  appImmutableEntryGroup,
+  apiGroup,
+  apiRawDbDriverGroup,
+  apiReportInternalErrorGroup,
+  webGroup,
+  webFetchGroup,
+  appQaLiteralGroup,
+  webTestIdGroup,
+  webApiErrorGroup,
+  webQueryCacheGroup,
+  apiDbClientDynamicImportGroup,
+  appNoJsSourceGroup,
+  appNoBindCallApplyGroup,
+];
+
 export const newKeelEslintConfig = (extraIgnores = []) =>
   defineConfig(
     {
