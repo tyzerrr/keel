@@ -15,6 +15,7 @@ import type { KeelEnv } from './keel-env.type.ts';
 import type { KeelRoute } from './keel-route.type.ts';
 import type { KeelQaResetRequest } from './qa-protocol.type.ts';
 import type { SeedManifest, SeedScenarioRegistry } from './qa-seed.type.ts';
+import type { KeelDatabase } from './tx-context.type.ts';
 
 export type KeelRequestMethod = HonoRequest['method'];
 
@@ -109,6 +110,7 @@ export type OpenApiDocumentJson = z.infer<typeof OpenApiDocumentJsonSchema>;
 export type CreateKeelAppOptions<TRole extends string = string> = {
   readonly reportInternalError: InternalErrorReporter;
   readonly authMiddleware?: KeelMiddleware<TRole>;
+  readonly db?: KeelDatabase;
   readonly idempotencyStore?: IdempotencyStore;
   readonly routes?: readonly KeelRoute<TRole>[];
 };

@@ -6,7 +6,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { RouterRoute } from 'hono/types';
 import { validator } from 'hono/validator';
 import { err, ok, Result, ResultAsync } from 'neverthrow';
-import { ZodType, z } from 'zod';
+import { ZodType, type z } from 'zod';
 import { authorize, parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthContext } from './auth-context.type.ts';
 import {
@@ -62,7 +62,13 @@ import type {
   IdempotencyStore,
   IdempotencyStoreOptions,
 } from './idempotency.type.ts';
-import { KEEL_ROUTE, type RegisteredRoute, type RouteDefinition } from './keel-route.type.ts';
+import {
+  KEEL_ROUTE,
+  type RegisteredRoute,
+  type RouteDefinition,
+  type RouteMutation,
+} from './keel-route.type.ts';
+import { ForeignZodResultSchema, parseJsonText } from './keel-route.ts';
 import { listRouteIssues } from './keel-route-issues.ts';
 import { findIntegerQueryDocSchema } from './pagination.ts';
 import {
@@ -77,6 +83,7 @@ import {
 } from './qa-protocol.type.ts';
 import type { SeedManifest } from './qa-seed.type.ts';
 import { isCanonicalRequestPath } from './request-path.ts';
+import { createUnavailableKeelDatabase } from './scoped-repo.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
 export {
@@ -120,11 +127,17 @@ export {
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
 
-export { keelPublicRoute, keelRoute } from './keel-route.ts';
+export { keelMutationRoute, keelPublicRoute, keelRoute } from './keel-route.ts';
 
 export type {
   KeelEmptyResponse,
   KeelJsonResponse,
+  KeelMutationJsonResponse,
+  KeelMutationMethod,
+  KeelMutationRouteConfig,
+  KeelMutationRouteInput,
+  KeelMutationRouteRequest,
+  KeelMutationRouteResponse,
   KeelPublicRouteConfig,
   KeelReadRouteConfig,
   KeelRoute,
@@ -306,6 +319,13 @@ const handleAcquiredIdempotency = async <TRole extends string>(
     );
 };
 
+const readRawSearch = (url: string): string => {
+  const queryIndex = url.indexOf('?');
+  const rawSearch = queryIndex >= 0 ? url.slice(queryIndex) : '';
+  const hashIndex = rawSearch.indexOf('#');
+  return hashIndex >= 0 ? rawSearch.slice(0, hashIndex) : rawSearch;
+};
+
 export const requireIdempotency =
   <TRole extends string = string>(): KeelMiddleware<TRole> =>
   async (c, next) => {
@@ -321,17 +341,13 @@ export const requireIdempotency =
           ResultAsync.fromPromise(c.req.raw.clone().arrayBuffer(), () =>
             newInvalidArgumentError('リクエスト本文を読み取れません'),
           ).map((buffer): IdempotencyKeyInput => {
-            const queryIndex = c.req.url.indexOf('?');
-            const rawSearch = queryIndex >= 0 ? c.req.url.slice(queryIndex) : '';
-            const hashIndex = rawSearch.indexOf('#');
-            const search = hashIndex >= 0 ? rawSearch.slice(0, hashIndex) : rawSearch;
             return {
               tenantId: auth.tenantId,
               scope,
               key,
               requestHash: hashIdempotencyPayload({
                 method: c.req.method,
-                path: `${c.req.path}${search}`,
+                path: `${c.req.path}${readRawSearch(c.req.url)}`,
                 bodyBytes: new Uint8Array(buffer),
               }),
             };
@@ -479,19 +495,6 @@ const isJsonContentType = (contentType: string): boolean =>
 const isFormContentType = (contentType: string): boolean =>
   contentType.startsWith('multipart/form-data') ||
   contentType.startsWith('application/x-www-form-urlencoded');
-
-const ForeignZodIssueSchema = z.object({
-  path: z.array(z.union([z.string(), z.number()])),
-  message: z.string(),
-});
-
-const ForeignZodResultSchema = z.union([
-  z.object({ success: z.literal(true), data: z.unknown() }),
-  z.object({
-    success: z.literal(false),
-    error: z.object({ issues: z.array(ForeignZodIssueSchema) }),
-  }),
-]);
 
 const readProperty = (value: unknown, key: string): unknown =>
   typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
@@ -720,7 +723,7 @@ const newOpenApiRouteConfig = ({
   method,
   path,
   access,
-  request: { params, query },
+  request: { params, query, body },
   response,
 }: RouteDefinition<string>): RouteConfig => ({
   method,
@@ -729,6 +732,9 @@ const newOpenApiRouteConfig = ({
   request: {
     ...(params === undefined ? {} : { params }),
     ...(query === undefined ? {} : { query: newQueryDocSchema(query) }),
+    ...(body === undefined
+      ? {}
+      : { body: { required: true, content: { 'application/json': { schema: body } } } }),
   },
   responses: {
     [response.status]: {
@@ -744,19 +750,41 @@ const newOpenApiRouteConfig = ({
 const mountKeelRoute = <TRole extends string>(
   app: KeelApp<TRole>,
   definition: RouteDefinition<TRole>,
+  dependencies: Pick<RouteMutation, 'db' | 'idempotencyStore'>,
 ): void => {
   app.openAPIRegistry.registerPath(newOpenApiRouteConfig(definition));
   app.on(definition.method, definition.path.replaceAll(/\/{(.+?)}/g, '/:$1'), async (c) => {
-    const reply = await definition.run({
-      auth: c.get('ctx') ?? null,
-      params: c.req.param(),
-      queries: c.req.queries(),
-    });
+    const reply = await definition.run(
+      {
+        auth: c.get('ctx') ?? null,
+        params: c.req.param(),
+        queries: c.req.queries(),
+      },
+      {
+        ...dependencies,
+        reportInternalError: (error) => reportInternalCause(c, error),
+        method: c.req.method,
+        path: c.req.path,
+        search: readRawSearch(c.req.url),
+        idempotencyKey: c.req.header(IDEMPOTENCY_KEY_HEADER),
+        contentType: c.req.header('content-type'),
+        readBody: () =>
+          ResultAsync.fromPromise(c.req.arrayBuffer(), () =>
+            newInvalidArgumentError('リクエスト本文を読み取れません'),
+          ).map((buffer) => new Uint8Array(buffer)),
+      },
+    );
     return reply.match(
-      (success) =>
-        success.kind === 'empty'
-          ? c.body(null, success.status)
-          : c.body(success.body, success.status, { 'content-type': 'application/json' }),
+      (success) => {
+        switch (success.kind) {
+          case 'empty':
+            return c.body(null, success.status);
+          case 'json':
+            return c.body(success.body, success.status, { 'content-type': 'application/json' });
+          case 'replay':
+            return buildReplayResponse(c, success.status, success.body);
+        }
+      },
       (error) => newKeelContext(c).error(error),
     );
   });
@@ -789,6 +817,7 @@ export const createKeelApp = <TRole extends string = string>(
   });
 
   const idempotencyStore = options.idempotencyStore ?? createUnavailableIdempotencyStore();
+  const db = options.db ?? createUnavailableKeelDatabase();
 
   app.use('*', async (c, next) => {
     c.set('ctx', null);
@@ -809,7 +838,11 @@ export const createKeelApp = <TRole extends string = string>(
   app.routes.forEach((route) => frameworkRoutes.add(route));
 
   options.routes?.forEach(({ [KEEL_ROUTE]: definition }) =>
-    recordDeclaredRoutes(app, () => mountKeelRoute(app, definition), definition),
+    recordDeclaredRoutes(
+      app,
+      () => mountKeelRoute(app, definition, { db, idempotencyStore }),
+      definition,
+    ),
   );
 
   return attachCrossRealmZodBodyValidation(app);
@@ -846,11 +879,6 @@ export const keelErrorResponses = {
   },
 };
 
-const parseJsonBody = Result.fromThrowable(
-  (text: string): unknown => JSON.parse(text),
-  () => newInvalidArgumentError('JSON 形式が不正です'),
-);
-
 const registerQaResetRoute = <
   TRole extends string,
   TScenario extends string,
@@ -885,7 +913,7 @@ const registerQaResetRoute = <
       .andThen((text) =>
         text.trim().length === 0
           ? validateZodSchema(requestSchema, {})
-          : parseJsonBody(text).andThen((raw) => validateZodSchema(requestSchema, raw)),
+          : parseJsonText(text).andThen((raw) => validateZodSchema(requestSchema, raw)),
       );
     return body.match(
       async (request) =>
