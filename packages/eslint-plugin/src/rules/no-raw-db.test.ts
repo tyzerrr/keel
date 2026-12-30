@@ -186,6 +186,26 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       filename: '/repo/apps/api/src/usecase/interfaces/container.type.ts',
       code: "import type * as rt from '@keel/runtime'; export type AppContainer = { readonly db: rt.KeelDatabase };",
     },
+    {
+      name: 'スプレッド複製で後ろのプロパティにより上書きされた query / $with は許可される',
+      filename: REPOSITORY_FILE,
+      code: "({ ...db, query: safe }).query.users.findMany(); const copied = { ...db, query: safe }; copied.query.users.findMany(); const { query } = { ...db, query: safe }; const txCopied = { ...tx, query: safe, $with: safeWith }; txCopied.query.users.findMany(); txCopied.$with('a');",
+    },
+    {
+      name: 'スプレッド複製で安全な db メソッドへ差し替えた query は誤検知しない',
+      filename: REPOSITORY_FILE,
+      code: '({ ...db, query: db.readOnlyTransaction }).query(ctx, fn); const { query } = { ...db, query: db.readOnlyTransaction }; const helpers = { query: ctx.db.readOnlyTransaction }; helpers.query(ctx, fn);',
+    },
+    {
+      name: 'createScopedRepo の戻り値をスプレッド複製して使うのは許可される',
+      filename: REPOSITORY_FILE,
+      code: '({ ...createScopedRepo(ctx.db, ctx, invoices) }).insert(data); const repo = createScopedRepo(ctx.db, ctx, invoices); const copied = { ...repo }; copied.insert(data); const { insert } = { ...repo };',
+    },
+    {
+      name: 'DB でないオブジェクトをスプレッド複製して query / $with を参照するのは許可される',
+      filename: REPOSITORY_FILE,
+      code: "({ ...other }).query.users.findMany(); const copied = { ...other }; copied.query.users.findMany(); copied.$with('a'); const { query, $with } = { ...other };",
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -820,6 +840,47 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       filename: '/repo/apps/api/src/usecase/interfaces/container.type.ts',
       code: "export type A = rt.KeelDatabaseClient; import type * as rt from '@keel/runtime';",
       errors: [{ messageId: 'noResolverDbInUsecase', data: { name: 'KeelDatabaseClient' } }],
+    },
+    {
+      name: 'スプレッド複製した db ハンドルからの query と $with のアクセスはエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "({ ...db }).query.users.findMany(); const copied = { ...db }; copied.query.users.findMany(); const { query } = { ...db }; ({ ...db }).$with('cte'); const copiedWith = { ...db }; copiedWith.$with('cte'); const { $with } = { ...db };",
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+        { messageId: 'noRawDbCall', data: { method: '$with' } },
+        { messageId: 'noRawDbCall', data: { method: '$with' } },
+        { messageId: 'noRawDbCall', data: { method: '$with' } },
+      ],
+    },
+    {
+      name: 'スプレッド複製した tx ハンドルと transaction コールバック引数からの query と $with はエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "({ ...tx }).query.users.findMany(); const copied = { ...tx }; copied.query.users.findMany(); const { query } = { ...tx }; ({ ...tx }).$with('cte'); const copiedWith = { ...tx }; copiedWith.$with('cte'); const { $with } = { ...tx }; db.transaction(async (t) => ({ ...t }).query.users.findMany());",
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+        { messageId: 'noRawDbCall', data: { method: '$with' } },
+        { messageId: 'noRawDbCall', data: { method: '$with' } },
+        { messageId: 'noRawDbCall', data: { method: '$with' } },
+        { messageId: 'noRawDbCall', data: { method: 'transaction' } },
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+      ],
+    },
+    {
+      name: 'スプレッド複製で後ろに置いた db や別プロパティのみ上書きした残りのメンバーと算出キーはエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "({ query: safe, ...db }).query.users.findMany(); const { query } = { query: safe, ...db }; ({ ...db, query: safe }).$with('cte'); ({ ...ctx.db })['query'].users.findMany(); const copied = { ...db(ctx) }; copied[dynamicMethod](); const { ['query']: q } = { ...db };",
+      errors: [
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+        { messageId: 'noRawDbCall', data: { method: '$with' } },
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+        { messageId: 'noRawDbCall', data: { method: '[computed]' } },
+        { messageId: 'noRawDbCall', data: { method: 'query' } },
+      ],
     },
   ],
 });

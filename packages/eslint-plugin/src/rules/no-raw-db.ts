@@ -336,6 +336,14 @@ const isDriverInstanceOrigin = (
     (node.type === AST_NODE_TYPES.Identifier &&
       isAnnotatedAsDriver(node, sourceCode, isDriverSource)));
 
+const extractOwners = (
+  origins: readonly ValueOrigin[],
+  memberName: string | null,
+): readonly ValueOrigin[] =>
+  origins
+    .filter(({ path }) => path.length > 0 && path.at(-1) === memberName)
+    .map(({ node: owner, path }) => ({ node: owner, path: path.slice(0, -1) }));
+
 const isRuntimeNamespaceVariable = (variable: TSESLint.Scope.Variable): boolean =>
   variable.defs.some(
     (def) =>
@@ -417,8 +425,7 @@ export const noRawDbRule = createRule<
     const checkAccess = (
       node: TSESTree.MemberExpression | TSESTree.Property,
       resolvedName: string | null,
-      isRawDb: () => boolean,
-      isDriver: () => boolean,
+      listOwners: () => readonly ValueOrigin[],
     ): void => {
       const computedKey = node.computed
         ? node.type === AST_NODE_TYPES.Property
@@ -426,23 +433,37 @@ export const noRawDbRule = createRule<
           : node.property
         : null;
       const dbMethod = readForbiddenMethod(resolvedName, computedKey, RAW_DB_METHODS, sourceCode);
-      if (dbMethod !== null && isRawDb()) {
+      const owners = dbMethod === null ? null : listOwners();
+      if (
+        dbMethod !== null &&
+        owners !== null &&
+        owners.some((origin) => isDbHandleOrigin(origin, RAW_DB_IDENTIFIERS, sourceCode))
+      ) {
         reportCall(node, dbMethod);
         return;
       }
       const method = readForbiddenMethod(resolvedName, computedKey, DRIVER_METHODS, sourceCode);
-      if (method !== null && isDriver()) {
+      const isAnnotatedDriver =
+        node.type === AST_NODE_TYPES.Property &&
+        node.parent.type === AST_NODE_TYPES.ObjectPattern &&
+        isDriverInstanceType(
+          node.parent.typeAnnotation?.typeAnnotation,
+          sourceCode,
+          isDriverSource,
+        );
+      if (
+        method !== null &&
+        (isAnnotatedDriver ||
+          (owners ?? listOwners()).some((origin) =>
+            isDriverInstanceOrigin(origin, sourceCode, isDriverSource),
+          ))
+      ) {
         reportDriver(node, method);
       }
     };
 
     const isDriverInstance = (target: TSESTree.Node): boolean =>
       traceOrigins(target, sourceCode, { mutable: true }).some((origin) =>
-        isDriverInstanceOrigin(origin, sourceCode, isDriverSource),
-      );
-
-    const isBoundToDriver = (target: TSESTree.Node): boolean =>
-      traceBindingTarget(target, sourceCode, { mutable: true }).some((origin) =>
         isDriverInstanceOrigin(origin, sourceCode, isDriverSource),
       );
 
@@ -582,30 +603,22 @@ export const noRawDbRule = createRule<
       NewExpression: checkCreation,
       CallExpression: checkCreation,
       ObjectPattern(node) {
-        const isRawDb = isBoundToRawDb(node);
-        const isDriver =
-          isDriverInstanceType(node.typeAnnotation?.typeAnnotation, sourceCode, isDriverSource) ||
-          isBoundToDriver(node);
-        if (!isRawDb && !isDriver) {
-          return;
-        }
         for (const property of node.properties) {
           if (property.type === AST_NODE_TYPES.Property) {
-            checkAccess(
-              property,
-              readResolvedPropertyKeyName(property, sourceCode),
-              () => isRawDb,
-              () => isDriver,
+            const resolvedName = readResolvedPropertyKeyName(property, sourceCode);
+            checkAccess(property, resolvedName, () =>
+              extractOwners(
+                traceBindingTarget(property.value, sourceCode, { mutable: true }),
+                resolvedName,
+              ),
             );
           }
         }
       },
       MemberExpression(node) {
-        checkAccess(
-          node,
-          readResolvedMemberName(node, sourceCode),
-          () => isDbHandle(node.object, RAW_DB_IDENTIFIERS, sourceCode),
-          () => isDriverInstance(node.object),
+        const resolvedName = readResolvedMemberName(node, sourceCode);
+        checkAccess(node, resolvedName, () =>
+          extractOwners(traceOrigins(node, sourceCode, { mutable: true }), resolvedName),
         );
       },
       TaggedTemplateExpression(node) {
