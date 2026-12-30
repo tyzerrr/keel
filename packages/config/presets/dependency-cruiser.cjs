@@ -1,6 +1,100 @@
+const { existsSync, readdirSync, realpathSync } = require('node:fs');
+const { join, relative, sep } = require('node:path');
+const allowlist = require('./dependency-allowlist.cjs');
+
 const API_ENTRYPOINT_PATTERN = '^apps/api/src/(app|index|main|qa-main|openapi-print)(\\.type)?\\.ts$';
 const TEST_SOURCE_FILE_PATTERN = '\\.(test|spec)\\.[cm]?[jt]sx?$';
 const TEST_TARGET_FILE_PATTERN = '\\.(test|spec)\\.(?:d\\.)?[cm]?[jt]sx?$';
+
+const PACKAGE_SCOPES = [
+  { scope: 'web', path: '^apps/web/src/' },
+  { scope: 'api', path: '^apps/api/src/' },
+  { scope: 'shared', path: '^packages/[^/]+/src/' },
+  { scope: 'e2e', path: '^e2e/(?!node_modules/)' },
+  { scope: 'config', path: '^(apps|packages)/[^/]+/(?!(src|node_modules)/)' },
+];
+const WORKSPACE_DIRECTORY_PATTERN = /^(apps|packages)\/[^/]+$/;
+
+const listEntries = (directory) => (existsSync(directory) ? readdirSync(directory) : []);
+
+const listInstalledPackages = (workspace) => {
+  const directory = join(workspace, 'node_modules');
+  return listEntries(directory)
+    .flatMap((entry) =>
+      entry.startsWith('@')
+        ? listEntries(join(directory, entry)).map((name) => `${entry}/${name}`)
+        : [entry],
+    )
+    .map((name) => ({ name, path: join(directory, name) }));
+};
+
+const isWorkspaceLink = ({ path }) =>
+  existsSync(path) &&
+  WORKSPACE_DIRECTORY_PATTERN.test(
+    relative(realpathSync('.'), realpathSync(path)).replaceAll(sep, '/'),
+  );
+
+const listWorkspacePackageNames = () => {
+  const installed = [
+    '.',
+    'e2e',
+    ...['apps', 'packages'].flatMap((parent) =>
+      listEntries(parent).map((name) => join(parent, name)),
+    ),
+  ].flatMap(listInstalledPackages);
+  const external = new Set(
+    installed.filter((entry) => !isWorkspaceLink(entry)).map(({ name }) => name),
+  );
+  return [...new Set(installed.map(({ name }) => name))].filter((name) => !external.has(name));
+};
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
+const workspacePackageNames = listWorkspacePackageNames();
+
+const newNamePattern = (names) => `(${names.map(escapeRegExp).join('|')})`;
+
+const newAllowlistRules = ({ scope, path }) => {
+  const production = allowlist[scope];
+  const widest = allowlist[`${scope}-test`] ?? production;
+  const testOnly = widest.filter((name) => !production.includes(name));
+  const allowed = newNamePattern([...widest, ...workspacePackageNames]);
+  const rule = {
+    severity: 'error',
+    comment:
+      'このパッケージは、keel の一覧にありません。アプリには足せません。必要な場合は、keel の一覧に足す提案をしてください（人の確認が要ります）。',
+    from: { path },
+  };
+  return [
+    {
+      ...rule,
+      name: `${scope}-packages-allowlist`,
+      to: {
+        path: '(^|/)node_modules/',
+        pathNot: `^((apps|packages)/[^/]+/|e2e/|)node_modules/${allowed}/(?!.*node_modules/)`,
+      },
+    },
+    {
+      ...rule,
+      name: `${scope}-packages-allowlist-unresolved`,
+      to: {
+        dependencyTypes: ['unknown'],
+        path: '^(?!\\.{0,2}/)',
+        pathNot: `^${allowed}(/|$)`,
+      },
+    },
+    ...(testOnly.length === 0
+      ? []
+      : [
+          {
+            ...rule,
+            name: `${scope}-packages-allowlist-test-only`,
+            from: { path, pathNot: TEST_SOURCE_FILE_PATTERN },
+            to: { path: `(^|/node_modules/|^node_modules/)${newNamePattern(testOnly)}(/|$)` },
+          },
+        ]),
+  ];
+};
 
 module.exports = {
   forbidden: [
@@ -302,6 +396,7 @@ module.exports = {
         dependencyTypesNot: ['npm', 'npm-peer', 'npm-optional'],
       },
     },
+    ...PACKAGE_SCOPES.flatMap(newAllowlistRules),
   ],
   options: {
     exclude: {

@@ -646,7 +646,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
 ];
 
 type DepcruiseZone =
-  'all' | 'apps/*' | 'apps/api/src' | 'apps/web/src' | 'packages/*' | 'packages/shared';
+  'all' | 'apps/*' | 'apps/api/src' | 'apps/web/src' | 'e2e' | 'packages/*' | 'packages/shared';
 
 const DEPCRUISE_RULE_ZONES: Readonly<Record<string, DepcruiseZone>> = {
   'no-circular': 'all',
@@ -682,6 +682,19 @@ const DEPCRUISE_RULE_ZONES: Readonly<Record<string, DepcruiseZone>> = {
   'shared-no-server-runtime-or-packages': 'packages/shared',
   'shared-runtime-no-qa-protocol': 'packages/shared',
   'shared-runtime-no-dev-deps': 'packages/shared',
+  'web-packages-allowlist': 'apps/web/src',
+  'web-packages-allowlist-unresolved': 'apps/web/src',
+  'web-packages-allowlist-test-only': 'apps/web/src',
+  'api-packages-allowlist': 'apps/api/src',
+  'api-packages-allowlist-unresolved': 'apps/api/src',
+  'api-packages-allowlist-test-only': 'apps/api/src',
+  'shared-packages-allowlist': 'packages/*',
+  'shared-packages-allowlist-unresolved': 'packages/*',
+  'shared-packages-allowlist-test-only': 'packages/*',
+  'e2e-packages-allowlist': 'e2e',
+  'e2e-packages-allowlist-unresolved': 'e2e',
+  'config-packages-allowlist': 'apps/*',
+  'config-packages-allowlist-unresolved': 'apps/*',
 };
 
 const validateMatrixCompleteness = ({
@@ -821,6 +834,7 @@ describe('項目 d: 置き場所 × group 網羅表テスト', () => {
       'apps/*',
       'apps/api/src',
       'apps/web/src',
+      'e2e',
       'packages/*',
       'packages/shared',
     ]);
