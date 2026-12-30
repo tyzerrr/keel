@@ -789,4 +789,14 @@ describe('defineSeedScenarios', () => {
       err(newInternalError(invariantError([['counts', PAGINATION_COVERAGE]]))),
     );
   });
+
+  it('ルートの未知のキーを含むマニフェストは Internal を返す', async () => {
+    const unknownKey = defineSeedScenarios({
+      empty: () => ({ ...emptyManifest, extra: true }),
+    });
+
+    expect(await unknownKey.run('empty')).toEqual(
+      err(newInternalError(shapeError([['', "Unrecognized key(s) in object: 'extra'"]]))),
+    );
+  });
 });
