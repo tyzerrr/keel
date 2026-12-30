@@ -41,6 +41,8 @@ const MUTATION_CARRIERS: ReadonlySet<string> = new Set(['useAppMutation']);
 const QUERY_FN_KEY = 'queryFn';
 const SKIP_TOKEN_NAME = 'skipToken';
 const MUTATION_FN_KEY = 'mutationFn';
+const REQUEST_KEY = 'request';
+const MUTATION_KEYS: ReadonlySet<string | null> = new Set([REQUEST_KEY, MUTATION_FN_KEY]);
 const MIN_BRANCHING_API_COUNT = 2;
 const CHECKED_WRAPPERS = { wrappers: 'checked' } as const;
 
@@ -187,7 +189,7 @@ const findAllowedCarrierProperty = (
   }
   if (
     skipTokenBranch === null &&
-    key === MUTATION_FN_KEY &&
+    MUTATION_KEYS.has(key) &&
     isMutationCarrierObject(property.parent)
   ) {
     return property;
@@ -281,18 +283,20 @@ export const noApiCallOutsideQueryRule = createRule({
     type: 'problem',
     docs: {
       description:
-        'Require apps/web API functions to be referenced only from queryFn / mutationFn of TanStack Query or useAppMutation',
+        'Require apps/web API functions to be referenced only from queryFn of TanStack Query or request / mutationFn of useAppMutation',
     },
     schema: [],
     messages: {
       noApiCallOutsideQuery:
-        'API 関数 {{name}} は useQuery / queryOptions などの queryFn、または useAppMutation の mutationFn に渡す関数の中でのみ参照してください。useEffect やイベントハンドラ、レンダー中に直接呼ばないでください。',
+        'API 関数 {{name}} は useQuery / queryOptions などの queryFn、または useAppMutation の request に渡す関数の中でのみ参照してください。useEffect やイベントハンドラ、レンダー中に直接呼ばないでください。',
       noBranchingMutationFn:
         'mutationFn の中で複数の API 関数 ({{names}}) を呼び分けないでください。作成と更新などは別々の useAppMutation に分けてください。',
+      noBranchingRequest:
+        'request の中で複数の API 関数 ({{names}}) を呼び分けないでください。作成と更新などは別々の useAppMutation に分けてください。',
       noApiReexport:
-        'API モジュール ({{source}}) を再エクスポートしないでください。API 関数は利用側で直接 import し、queryFn / mutationFn の中で呼んでください。',
+        'API モジュール ({{source}}) を再エクスポートしないでください。API 関数は利用側で直接 import し、queryFn / request の中で呼んでください。',
       noDynamicApiImport:
-        'API モジュール ({{source}}) を動的 import しないでください。静的に import して queryFn / mutationFn の中で呼んでください。',
+        'API モジュール ({{source}}) を動的 import しないでください。静的に import して queryFn / request の中で呼んでください。',
     },
   },
   create(context) {
@@ -309,15 +313,15 @@ export const noApiCallOutsideQueryRule = createRule({
     const inRouteFile = ROUTE_RELATIVE_PATTERN.test(relativeWebPath);
     const { sourceCode } = context;
 
-    const mutationFnSymbols = new Map<TSESTree.Property, Set<string>>();
+    const mutationSymbols = new Map<TSESTree.Property, Set<string>>();
 
     const recordMutationSymbol = (property: TSESTree.Property, key: string): void => {
-      if (readPropertyKeyName(property) !== MUTATION_FN_KEY) {
+      if (!MUTATION_KEYS.has(readPropertyKeyName(property))) {
         return;
       }
-      const symbols = mutationFnSymbols.get(property) ?? new Set<string>();
+      const symbols = mutationSymbols.get(property) ?? new Set<string>();
       symbols.add(key);
-      mutationFnSymbols.set(property, symbols);
+      mutationSymbols.set(property, symbols);
     };
 
     const checkReference = (identifier: TSESTree.Identifier, qualified: string | null): void => {
@@ -328,11 +332,11 @@ export const noApiCallOutsideQueryRule = createRule({
       const carrier =
         findAllowedCarrierProperty(climbMemberChain(identifier), inRouteFile) ??
         findEnclosingCarrierProperty(identifier, inRouteFile);
-      const isDynamicInMutationFn =
+      const isDynamicInMutation =
         carrier !== null &&
-        readPropertyKeyName(carrier) === MUTATION_FN_KEY &&
+        MUTATION_KEYS.has(readPropertyKeyName(carrier)) &&
         isDynamicNamespaceAccess(identifier, qualified);
-      if (carrier === null || isDynamicInMutationFn) {
+      if (carrier === null || isDynamicInMutation) {
         context.report({
           node: identifier,
           messageId: 'noApiCallOutsideQuery',
@@ -408,11 +412,14 @@ export const noApiCallOutsideQueryRule = createRule({
         }
       },
       'Program:exit'() {
-        for (const [property, symbols] of mutationFnSymbols) {
+        for (const [property, symbols] of mutationSymbols) {
           if (symbols.size >= MIN_BRANCHING_API_COUNT) {
             context.report({
               node: property,
-              messageId: 'noBranchingMutationFn',
+              messageId:
+                readPropertyKeyName(property) === REQUEST_KEY
+                  ? 'noBranchingRequest'
+                  : 'noBranchingMutationFn',
               data: { names: [...symbols].toSorted().join(', ') },
             });
           }
