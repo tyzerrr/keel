@@ -67,11 +67,6 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
       code: `${CLIENTS_API}export const a = () => useAppMutation({ request: deleteClient, affectedQueries });\nexport const b = () => useAppMutation({ request: (input: Input) => createClient(input), affectedQueries });`,
     },
     {
-      name: 'useAppMutation の mutationFn で 1 つの API 関数を参照できる',
-      filename: COMPONENT,
-      code: `${CLIENTS_API}export const a = () => useAppMutation({ mutationFn: (input: Input) => createClient(input) });\nexport const b = () => useAppMutation({ mutationFn: deleteClient });\nexport const c = () => useAppMutation({ mutationFn: (id: string) => deleteClient(id).orElse(() => deleteClient(id)) });`,
-    },
-    {
       name: 'satisfies を挟んだオプションオブジェクトでも参照できる',
       filename: COMPONENT,
       code: `${CLIENTS_API}export const a = () => useQuery({ queryKey: ['c'], queryFn: () => fetchClients() } satisfies Options);`,
@@ -155,10 +150,10 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
       ],
     },
     {
-      name: 'ラッパーで包んだ名前空間 import による mutationFn 内の呼び分けも検出する',
+      name: 'ラッパーで包んだ名前空間 import による request 内の呼び分けも検出する',
       filename: COMPONENT,
-      code: "import * as api from '../api';\nexport const useSave = (id: string | null) => useAppMutation({ mutationFn: (input: Input) => (id === null ? (0, api).createClient(input) : (api as typeof api).updateClient(id, input)) });",
-      errors: [{ messageId: 'noBranchingMutationFn' }],
+      code: "import * as api from '../api';\nexport const useSave = (id: string | null) => useAppMutation({ request: (input: Input) => (id === null ? (0, api).createClient(input) : (api as typeof api).updateClient(id, input)) });",
+      errors: [{ messageId: 'noBranchingRequest' }],
     },
     {
       name: 'useEffect の中で API 関数を直接呼ぶと検出する',
@@ -203,16 +198,16 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
       errors: outside,
     },
     {
-      name: 'Grok #28: mutationFn の中で createClient と updateClient を呼び分けると検出する',
+      name: 'Grok #28: request の中で createClient と updateClient を呼び分けると検出する',
       filename: '/repo/apps/web/src/features/clients/components/ClientFormModal.tsx',
-      code: `${CLIENTS_API}export const ClientFormModal = ({ client }: Props) => { const mutation = useAppMutation({ mutationFn: (input: Input) => (client === null ? createClient(input) : updateClient(client.id, input)) }); return mutation; };`,
-      errors: [{ messageId: 'noBranchingMutationFn' }],
+      code: `${CLIENTS_API}export const ClientFormModal = ({ client }: Props) => { const mutation = useAppMutation({ request: (input: Input) => (client === null ? createClient(input) : updateClient(client.id, input)) }); return mutation; };`,
+      errors: [{ messageId: 'noBranchingRequest' }],
     },
     {
-      name: '名前空間 import でも mutationFn の呼び分けを検出する',
+      name: '名前空間 import でも request の呼び分けを検出する',
       filename: COMPONENT,
-      code: "import * as api from '../api';\nexport const useSave = (id: string | null) => useAppMutation({ mutationFn: (input: Input) => { if (id === null) { return api.createClient(input); } return api.updateClient(id, input); } });",
-      errors: [{ messageId: 'noBranchingMutationFn' }],
+      code: "import * as api from '../api';\nexport const useSave = (id: string | null) => useAppMutation({ request: (input: Input) => { if (id === null) { return api.createClient(input); } return api.updateClient(id, input); } });",
+      errors: [{ messageId: 'noBranchingRequest' }],
     },
     {
       name: 'API モジュールの名前付き再エクスポートを検出する',
@@ -315,9 +310,9 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
       errors: [{ messageId: 'noApiCallOutsideQuery' }, { messageId: 'noApiCallOutsideQuery' }],
     },
     {
-      name: 'mutationFn の中で名前空間 import を動的なキーで呼び分けると検出する',
+      name: 'request の中で名前空間 import を三項演算子のキーで呼び分けると検出する',
       filename: COMPONENT,
-      code: "import * as api from '../api';\nexport const useSave = (id: string | null) => useAppMutation({ mutationFn: (input: Input) => api[id === null ? 'createClient' : 'updateClient'](input) });",
+      code: "import * as api from '../api';\nexport const useSave = (id: string | null) => useAppMutation({ request: (input: Input) => api[id === null ? 'createClient' : 'updateClient'](input) });",
       errors: outside,
     },
     {
@@ -327,9 +322,15 @@ ruleTester.run('no-api-call-outside-query', noApiCallOutsideQueryRule, {
       errors: [{ messageId: 'noApiCallOutsideQuery' }, { messageId: 'noApiCallOutsideQuery' }],
     },
     {
-      name: 'skipToken との三項演算子は mutationFn では許可しない',
+      name: '廃止した mutationFn に渡した API 関数は、useAppMutation でも検出する',
       filename: COMPONENT,
-      code: `import { skipToken } from '@tanstack/react-query';\n${CLIENTS_API}export const a = (on: boolean) => useAppMutation({ mutationFn: on ? () => deleteClient('1') : skipToken });`,
+      code: `${CLIENTS_API}export const a = () => useAppMutation({ mutationFn: (input: Input) => createClient(input) });\nexport const b = () => useAppMutation({ mutationFn: deleteClient });`,
+      errors: [{ messageId: 'noApiCallOutsideQuery' }, { messageId: 'noApiCallOutsideQuery' }],
+    },
+    {
+      name: 'skipToken との三項演算子は、関数で包んでも request では許可しない',
+      filename: COMPONENT,
+      code: `import { skipToken } from '@tanstack/react-query';\n${CLIENTS_API}export const a = (on: boolean) => useAppMutation({ request: on ? () => deleteClient('1') : skipToken, affectedQueries });`,
       errors: outside,
     },
   ],

@@ -43,9 +43,9 @@ ruleTester.run('no-query-cache-call-in-render', noQueryCacheCallInRenderRule, {
       code: `export const ClientsPage = () => { ${QC} useEffect(() => { void qc.invalidateQueries({ queryKey: ['clients'] }); }, [qc]); useLayoutEffect(() => { qc.removeQueries({ queryKey: ['a'] }); }); React.useInsertionEffect(() => { qc.cancelQueries(); }); return <div />; };`,
     },
     {
-      name: 'useAppMutation の onSuccess / onError / onSettled / mutationFn では呼べる',
+      name: 'useAppMutation の onSuccess / onError / onSettled / request では呼べる',
       filename: PAGE,
-      code: `export const ClientsPage = () => { ${QC} const m = useAppMutation({ mutationFn: (v: number) => { qc.setQueryData(['c'], v); return save(v); }, onSuccess: () => { void qc.invalidateQueries({ queryKey: ['clients'] }); }, onError: () => { void qc.refetchQueries(); }, onSettled() { qc.resetQueries(); } }); return <div>{m.status}</div>; };`,
+      code: `export const ClientsPage = () => { ${QC} const m = useAppMutation({ request: (v: number) => { qc.setQueryData(['c'], v); return save(v); }, onSuccess: () => { void qc.invalidateQueries({ queryKey: ['clients'] }); }, onError: () => { void qc.refetchQueries(); }, onSettled() { qc.resetQueries(); } }); return <div>{m.status}</div>; };`,
     },
     {
       name: 'useQuery の queryFn では呼べる',
