@@ -622,34 +622,37 @@ describe('runOpenApiCheck', () => {
       .strict()
       .readonly();
     const seedRegistry = defineSeedScenarios({
-      default: () =>
-        ManifestSchema.parse({
-          schemaVersion: 1,
-          scenario: 'default',
-          epoch: '2026-01-01T00:00:00Z',
-          email: 'a@example.com',
-          id: '00000000-0000-4000-8000-000000000000',
-          shortEnum: 'active',
-          longEnum: 'status_value_alpha_001',
-          japaneseEnum: 'あいうえおかきくけこさしすせそたちつてと',
-          tenants: {
-            'tenant-a': {
-              tenantId: 'tenant-a',
-              canary: 'cnrya1x9q3',
-              users: { admin: 'user-admin-a', viewer: 'user-viewer-a' },
+      default: {
+        epoch: '2026-01-01T00:00:00Z',
+        run: () =>
+          ManifestSchema.parse({
+            schemaVersion: 1,
+            scenario: 'default',
+            epoch: '2026-01-01T00:00:00Z',
+            email: 'a@example.com',
+            id: '00000000-0000-4000-8000-000000000000',
+            shortEnum: 'active',
+            longEnum: 'status_value_alpha_001',
+            japaneseEnum: 'あいうえおかきくけこさしすせそたちつてと',
+            tenants: {
+              'tenant-a': {
+                tenantId: 'tenant-a',
+                canary: 'cnrya1x9q3',
+                users: { admin: 'user-admin-a', viewer: 'user-viewer-a' },
+              },
+              'tenant-b': {
+                tenantId: 'tenant-b',
+                canary: 'cnryb7f4k2',
+                users: { admin: 'user-admin-b', viewer: 'user-viewer-b' },
+              },
             },
-            'tenant-b': {
-              tenantId: 'tenant-b',
-              canary: 'cnryb7f4k2',
-              users: { admin: 'user-admin-b', viewer: 'user-viewer-b' },
+            entities: { 'tenant-a': { invoices: {} }, 'tenant-b': { invoices: {} } },
+            counts: {
+              'tenant-a': { invoices: { active: 0, softDeleted: 0 } },
+              'tenant-b': { invoices: { active: 0, softDeleted: 0 } },
             },
-          },
-          entities: { 'tenant-a': { invoices: {} }, 'tenant-b': { invoices: {} } },
-          counts: {
-            'tenant-a': { invoices: { active: 0, softDeleted: 0 } },
-            'tenant-b': { invoices: { active: 0, softDeleted: 0 } },
-          },
-        }),
+          }),
+      },
     });
     mountKeelQaResetRoute(app, {
       keelEnv: KeelEnvSchema.parse('qa'),

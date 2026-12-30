@@ -16,6 +16,8 @@ import {
   type SeedEntityState,
   SeedEpochSchema,
   type SeedManifest,
+  type SeedScenarioContext,
+  type SeedScenarioHandlers,
   SeedScenarioNameSchema,
 } from './qa-seed.type.ts';
 import { newRecordIdSchema } from './record-id.ts';
@@ -656,6 +658,7 @@ describe('validateSeedManifest', () => {
 });
 
 describe('defineSeedScenarios', () => {
+  const EPOCH = '2026-01-01T09:00:00+09:00';
   const UNKNOWN_SCENARIO =
     'シナリオ名が不正です。登録済みのシナリオ (default / empty) から指定してください';
   const unknownScenarioError = newInvalidArgumentError(UNKNOWN_SCENARIO, [
@@ -663,8 +666,11 @@ describe('defineSeedScenarios', () => {
   ]);
 
   const registry = defineSeedScenarios({
-    default: () => defaultManifest,
-    empty: (): ResultAsync<Manifest, NotFoundError> => okAsync(emptyManifest),
+    default: { epoch: EPOCH, run: () => defaultManifest },
+    empty: {
+      epoch: EPOCH,
+      run: (): ResultAsync<Manifest, NotFoundError> => okAsync(emptyManifest),
+    },
   });
 
   it('シナリオ名をリテラル型のまま保持する', () => {
@@ -679,12 +685,13 @@ describe('defineSeedScenarios', () => {
   });
 
   it('同期ハンドラだけなら追加のエラー型を持たない', () => {
-    const syncRegistry = defineSeedScenarios({ default: () => defaultManifest });
+    const syncRegistry = defineSeedScenarios({
+      default: { epoch: EPOCH, run: () => defaultManifest },
+    });
 
     expectTypeOf(syncRegistry.run).returns.toEqualTypeOf<
       ResultAsync<Manifest, InvalidArgumentError | InternalError>
     >();
-    expect(syncRegistry.scenarios.default()).toBe(defaultManifest);
   });
 
   it('登録済みのシナリオ名を解決する', () => {
@@ -725,8 +732,8 @@ describe('defineSeedScenarios', () => {
     expect(foreignErr instanceof ResultAsync).toBe(false);
 
     const crossRealm = defineSeedScenarios({
-      empty: (): ResultAsync<Manifest, NotFoundError> => foreignOk,
-      default: (): ResultAsync<Manifest, NotFoundError> => foreignErr,
+      empty: { epoch: EPOCH, run: (): ResultAsync<Manifest, NotFoundError> => foreignOk },
+      default: { epoch: EPOCH, run: (): ResultAsync<Manifest, NotFoundError> => foreignErr },
     });
 
     expect(await crossRealm.run('empty')).toEqual(ok(emptyManifest));
@@ -736,9 +743,12 @@ describe('defineSeedScenarios', () => {
   it('未登録のシナリオはハンドラを呼ばずに InvalidArgument を返す', async () => {
     const calls: string[] = [];
     const tracked = defineSeedScenarios({
-      default: () => {
-        calls.push('default');
-        return defaultManifest;
+      default: {
+        epoch: EPOCH,
+        run: () => {
+          calls.push('default');
+          return defaultManifest;
+        },
       },
     });
 
@@ -760,14 +770,19 @@ describe('defineSeedScenarios', () => {
 
   it('ハンドラのエラーはそのまま返す', async () => {
     const failing = defineSeedScenarios({
-      default: (): ResultAsync<Manifest, NotFoundError> => errAsync(newNotFoundError()),
+      default: {
+        epoch: EPOCH,
+        run: (): ResultAsync<Manifest, NotFoundError> => errAsync(newNotFoundError()),
+      },
     });
 
     expect(await failing.run('default')).toEqual(err(newNotFoundError()));
   });
 
   it('マニフェストのシナリオ名が登録名と食い違えば Internal を返す', async () => {
-    const mismatched = defineSeedScenarios({ empty: () => defaultManifest });
+    const mismatched = defineSeedScenarios({
+      empty: { epoch: EPOCH, run: () => defaultManifest },
+    });
 
     expect(await mismatched.run('empty')).toEqual(
       err(
@@ -782,7 +797,10 @@ describe('defineSeedScenarios', () => {
 
   it('不変条件を満たさないマニフェストは Internal を返す', async () => {
     const broken = defineSeedScenarios({
-      default: () => withCounts(defaultManifest, 'tenant-a', counts(20, 1)),
+      default: {
+        epoch: EPOCH,
+        run: () => withCounts(defaultManifest, 'tenant-a', counts(20, 1)),
+      },
     });
 
     expect(await broken.run('default')).toEqual(
@@ -792,11 +810,110 @@ describe('defineSeedScenarios', () => {
 
   it('ルートの未知のキーを含むマニフェストは Internal を返す', async () => {
     const unknownKey = defineSeedScenarios({
-      empty: () => ({ ...emptyManifest, extra: true }),
+      empty: { epoch: EPOCH, run: () => ({ ...emptyManifest, extra: true }) },
     });
 
     expect(await unknownKey.run('empty')).toEqual(
       err(newInternalError(shapeError([['', "Unrecognized key(s) in object: 'extra'"]]))),
     );
+  });
+
+  it('宣言した epoch と、その時刻から進まない時計をハンドラに渡す', async () => {
+    const contexts: SeedScenarioContext[] = [];
+    const clocked = defineSeedScenarios({
+      default: {
+        epoch: EPOCH,
+        run: (context) => {
+          contexts.push(context);
+          return { ...defaultManifest, epoch: context.epoch };
+        },
+      },
+    });
+
+    expect(await clocked.run('default')).toEqual(ok(defaultManifest));
+    expect(contexts.map(({ epoch, now }) => ({ epoch, first: now(), second: now() }))).toEqual([
+      {
+        epoch: EPOCH,
+        first: new Date('2026-01-01T00:00:00.000Z'),
+        second: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+  });
+
+  it('時計が返す Date を書き換えても、次に読む時刻は変わらない', async () => {
+    const times: number[] = [];
+    const clocked = defineSeedScenarios({
+      default: {
+        epoch: EPOCH,
+        run: ({ now }) => {
+          now().setFullYear(1999);
+          times.push(now().getTime());
+          return defaultManifest;
+        },
+      },
+    });
+
+    await clocked.run('default');
+    expect(times).toEqual([Date.parse(EPOCH)]);
+  });
+
+  it.each([
+    '2026-01-01T09:00:00',
+    '2026-02-30T00:00:00Z',
+    '2026-13-01T09:00:00Z',
+    '2026-01-01T09:00:00+99:99',
+  ])(
+    '型を外して渡した epoch が日時として不正な %s なら、ハンドラを呼ばずに Internal を返す',
+    async (epoch) => {
+      const calls: string[] = [];
+      const scenario = {
+        epoch: EPOCH,
+        run: () => {
+          calls.push(epoch);
+          return defaultManifest;
+        },
+      } as const;
+      Reflect.set(scenario, 'epoch', epoch);
+      const invalid = defineSeedScenarios({ default: scenario });
+
+      expect((await invalid.run('default')).mapErr(({ kind }) => kind)).toEqual(err('Internal'));
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it('マニフェストの epoch が宣言と食い違えば Internal を返す', async () => {
+    const drifted = defineSeedScenarios({
+      default: { epoch: '2026-04-01T09:00:00+09:00', run: () => defaultManifest },
+    });
+
+    expect(await drifted.run('default')).toEqual(
+      err(
+        newInternalError(
+          newInvalidArgumentError(
+            'シナリオ default のマニフェストの epoch 2026-01-01T09:00:00+09:00 が、宣言した epoch 2026-04-01T09:00:00+09:00 と一致しません',
+          ),
+        ),
+      ),
+    );
+  });
+
+  it('epoch のない宣言・関数だけの宣言・日時の形でない epoch は型で拒否する', () => {
+    type Handlers = SeedScenarioHandlers<'default', Manifest, never>;
+    type Run = () => Manifest;
+
+    expectTypeOf<{ default: { epoch: typeof EPOCH; run: Run } }>().toExtend<Handlers>();
+    expectTypeOf<{ default: { run: Run } }>().not.toExtend<Handlers>();
+    expectTypeOf<{ default: Run }>().not.toExtend<Handlers>();
+    expectTypeOf<{ default: { epoch: 'yesterday'; run: Run } }>().not.toExtend<Handlers>();
+  });
+
+  it('リテラルの epoch は、タイムゾーンがなければ型で拒否し、Z か時差があれば受け取る', () => {
+    type Handlers = SeedScenarioHandlers<'default', Manifest, never>;
+    type Declared<TEpoch extends string> = { default: { epoch: TEpoch; run: () => Manifest } };
+
+    expectTypeOf<Declared<'2026-01-01T09:00:00'>>().not.toExtend<Handlers>();
+    expectTypeOf<Declared<'2026-01-01T09:00:00Z'>>().toExtend<Handlers>();
+    expectTypeOf<Declared<'2026-01-01T09:00:00+09:00'>>().toExtend<Handlers>();
+    expectTypeOf<Declared<'2026-01-01T09:00:00-05:00'>>().toExtend<Handlers>();
   });
 });
