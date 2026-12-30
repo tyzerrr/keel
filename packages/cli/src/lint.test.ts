@@ -159,9 +159,11 @@ describe('runLint', () => {
         '--type-aware',
         '--type-check',
         '--deny-warnings',
+        '--disable-nested-config',
+        '--no-ignore=vcs,cli',
         '.',
       ],
-      ['--no-warn-ignored', '.'],
+      ['-c', 'eslint.config.mjs', '--no-warn-ignored', '.'],
       ['--config', '.dependency-cruiser.cjs', 'apps', 'packages'],
       ['--config', '.ls-lint.yml'],
     ]);
@@ -190,13 +192,41 @@ describe('runLint', () => {
         '--type-aware',
         '--type-check',
         '--deny-warnings',
+        '--disable-nested-config',
+        '--no-ignore=vcs,cli',
         '.',
       ],
-      ['--no-warn-ignored', '.'],
+      ['-c', 'eslint.config.js', '--no-warn-ignored', '.'],
       ['--config', '.dependency-cruiser.js', 'src'],
       ['--config', '.ls-lint.yaml'],
     ]);
   });
+
+  it.each([
+    ['biome', 'biome.json', '.biome.jsonc'],
+    ['oxlint', 'oxlint.json', '.oxlintrc.jsonc'],
+    ['eslint', 'eslint.config.mjs', 'eslint.config.js'],
+    ['dependency-cruiser', '.dependency-cruiser.cjs', '.dependency-cruiser.json'],
+    ['ls-lint', '.ls-lint.yml', 'ls-lint.yaml'],
+  ])(
+    'ルートに %s の設定ファイルが 2 つ (%s と %s) あると、起動せず失敗にして両方の名前を出す',
+    async (name, existing, extra) => {
+      const cwd = createTempProject();
+      writeStandardConfigs(cwd);
+      writeFileSync(join(cwd, extra), '{}');
+      const calls: ExecParams[] = [];
+
+      const result = await runLint({ cwd }, { exec: createRecordingExec(calls) });
+
+      const report = result._unsafeUnwrap();
+      const check = report.checks.find((c) => c.name === name);
+      expect(report.ok).toBe(false);
+      expect(check).toMatchObject({ ok: false, exitCode: 2 });
+      expect(check?.stderr).toContain(existing);
+      expect(check?.stderr).toContain(extra);
+      expect(calls.map((c) => c.name)).not.toContain(name);
+    },
+  );
 
   it('dependency-cruiser 設定があっても検査対象ディレクトリが無ければ失敗として記録する', async () => {
     const cwd = createTempProject();
@@ -424,6 +454,8 @@ describe('runLint', () => {
       '--type-aware',
       '--type-check',
       '--deny-warnings',
+      '--disable-nested-config',
+      '--no-ignore=vcs,cli',
       '.',
     ]);
   });

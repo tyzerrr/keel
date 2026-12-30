@@ -7,7 +7,7 @@ import {
   newInternalError,
   validateZodSchema,
 } from '@keel/runtime';
-import { okAsync, type ResultAsync } from 'neverthrow';
+import { err, ok, okAsync, type Result, type ResultAsync } from 'neverthrow';
 import { type LintDeps, LintOptionsSchema, type LintReport, type LintTask } from './lint.type.ts';
 import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
@@ -18,8 +18,14 @@ import {
   type ExecRunner,
 } from './runner.type.ts';
 
-const BIOME_CONFIGS = ['biome.json', 'biome.jsonc'];
-const OXLINT_CONFIGS = ['oxlint.json', '.oxlintrc.json'];
+const BIOME_CONFIGS = ['biome.json', 'biome.jsonc', '.biome.json', '.biome.jsonc'];
+const OXLINT_CONFIGS = [
+  'oxlint.json',
+  '.oxlintrc.json',
+  '.oxlintrc.jsonc',
+  'oxlint.config.ts',
+  'oxlint.config.mts',
+];
 const ESLINT_CONFIGS = [
   'eslint.config.mjs',
   'eslint.config.js',
@@ -32,6 +38,7 @@ const DEPCRUISE_CONFIGS = [
   '.dependency-cruiser.cjs',
   '.dependency-cruiser.js',
   '.dependency-cruiser.mjs',
+  '.dependency-cruiser.json',
 ];
 const DEPCRUISE_TARGET_DIRS = ['apps', 'packages', 'src'];
 const LSLINT_CONFIGS = ['.ls-lint.yml', '.ls-lint.yaml', 'ls-lint.yml', 'ls-lint.yaml'];
@@ -43,6 +50,23 @@ const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const findExisting = (cwd: DirectoryPath, candidates: readonly string[]): readonly string[] =>
   candidates.filter((name) => existsSync(join(cwd, name)));
+
+const selectConfig = (
+  cwd: DirectoryPath,
+  candidates: readonly string[],
+): Result<string, string> => {
+  const [configName, ...rest] = findExisting(cwd, candidates);
+  if (configName === undefined) {
+    return err(
+      `設定ファイルが見つかりません。次のいずれかを配置してください: ${candidates.join(', ')}`,
+    );
+  }
+  return rest.length === 0
+    ? ok(configName)
+    : err(
+        `設定ファイルが複数あり、どれを使うか決められません。1 つだけ残してください: ${[configName, ...rest].join(', ')}`,
+      );
+};
 
 const findBundledTsgolint = (dir: string): string | undefined => {
   const candidate = join(dir, 'node_modules', 'oxlint-tsgolint', 'bin', 'tsgolint.js');
@@ -106,29 +130,27 @@ const newConfiguredTask = (
     readonly candidates: readonly string[];
     readonly newArgs: (configName: string) => readonly string[];
   },
-): LintTask => {
-  const [configName] = findExisting(cwd, spec.candidates);
-  return configName === undefined
-    ? newMissingTask(
-        spec.name,
-        `設定ファイルが見つかりません。次のいずれかを配置してください: ${spec.candidates.join(', ')}`,
-      )
-    : newExecTask(cwd, spec.name, spec.binName, spec.newArgs(configName));
-};
+): LintTask =>
+  selectConfig(cwd, spec.candidates).match(
+    (configName) => newExecTask(cwd, spec.name, spec.binName, spec.newArgs(configName)),
+    (message) => newMissingTask(spec.name, message),
+  );
 
-const newOxlintTask = (
+const newOxlintExecTask = (
   cwd: DirectoryPath,
-  resolveTsgolint: (targetCwd: DirectoryPath) => string | undefined,
+  configName: string,
+  tsgolintPath: string | undefined,
 ): LintTask => {
-  const [configName] = findExisting(cwd, OXLINT_CONFIGS);
-  if (configName === undefined) {
-    return newMissingTask(
-      'oxlint',
-      `設定ファイルが見つかりません。次のいずれかを配置してください: ${OXLINT_CONFIGS.join(', ')}`,
-    );
-  }
-  const oxlintArgs = ['-c', configName, '--type-aware', '--type-check', '--deny-warnings', '.'];
-  const tsgolintPath = resolveTsgolint(cwd);
+  const oxlintArgs = [
+    '-c',
+    configName,
+    '--type-aware',
+    '--type-check',
+    '--deny-warnings',
+    '--disable-nested-config',
+    '--no-ignore=vcs,cli',
+    '.',
+  ];
   return (exec) =>
     validateZodSchema(CommandNameSchema, 'oxlint')
       .andThen((command) => {
@@ -146,6 +168,15 @@ const newOxlintTask = (
       .asyncAndThen(exec)
       .andThen(enrichOxlintResult);
 };
+
+const newOxlintTask = (
+  cwd: DirectoryPath,
+  resolveTsgolint: (targetCwd: DirectoryPath) => string | undefined,
+): LintTask =>
+  selectConfig(cwd, OXLINT_CONFIGS).match(
+    (configName) => newOxlintExecTask(cwd, configName, resolveTsgolint(cwd)),
+    (message) => newMissingTask('oxlint', message),
+  );
 
 const newDepCruiseTask = (cwd: DirectoryPath): LintTask => {
   const targets = findExisting(cwd, DEPCRUISE_TARGET_DIRS);
@@ -178,7 +209,7 @@ const buildLintTasks = (
     name: 'eslint',
     binName: 'eslint',
     candidates: ESLINT_CONFIGS,
-    newArgs: () => ['--no-warn-ignored', '.'],
+    newArgs: (configName) => ['-c', configName, '--no-warn-ignored', '.'],
   }),
   newDepCruiseTask(cwd),
   newConfiguredTask(cwd, {
