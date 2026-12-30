@@ -129,7 +129,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-blind-async-wait-in-tests',
   'no-cloned-tx-context',
   'no-duplicate-keel-database',
-  'no-http-status-branching',
   'no-naive-timestamp',
   'no-optional-openapi-body',
   'no-parallel-queries-in-transaction',
