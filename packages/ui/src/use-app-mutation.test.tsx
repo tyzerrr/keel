@@ -58,14 +58,85 @@ const makeValidationError = (): ApiError => ({
   retryable: false,
 });
 
+const newJsonResponse = (body: unknown): Response => new Response(JSON.stringify(body));
+
+const newValidationErrorResponse = (): Response =>
+  new Response(
+    JSON.stringify({
+      error: {
+        code: 'INVALID_ARGUMENT',
+        message: '入力内容に誤りがあります',
+        fieldErrors: [
+          { field: 'title', message: '件名は必須です' },
+          { field: 'amount', message: '1円以上を入力してください' },
+        ],
+        retryable: false,
+      },
+    }),
+    { status: 400 },
+  );
+
+const newErrorResponse = (code: string, status: number, retryable: boolean): Response =>
+  new Response(
+    JSON.stringify({
+      error: {
+        code,
+        message: '更新できませんでした',
+        fieldErrors: [{ field: 'version', message: '版が古くなっています' }],
+        retryable,
+      },
+    }),
+    { status },
+  );
+
+const stubFetch = (respond: typeof fetch): Mock<typeof fetch> => {
+  const fetchMock = vi.fn<typeof fetch>(respond);
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+};
+
+const newPendingFetch = () => {
+  const resolvers: Array<(response: Response) => void> = [];
+  const fetchMock = stubFetch(
+    async () =>
+      new Promise<Response>((resolve) => {
+        resolvers.push(resolve);
+      }),
+  );
+  return { resolvers, fetchMock };
+};
+
+const listIdempotencyKeys = (fetchMock: Mock<typeof fetch>) =>
+  fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER));
+
+const saveMemo = (): ApiMutationRequest<string> =>
+  apiMutation({ method: 'POST', path: '/api/memos', schema: z.string() });
+
+const saveTitledMemo = (body: { readonly title: string }): ApiMutationRequest<string> =>
+  apiMutation({ method: 'POST', path: '/api/memos', body, schema: z.string() });
+
+const noAffectedQueries = (): AffectedQueries => ({ invalidate: [] });
+
 describe('useAppMutation', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('Ok を返したとき成功トーストを表示し onSuccess を呼び state を success にする', async () => {
     const user = userEvent.setup();
     const onSuccess = vi.fn();
+    stubFetch(async () => newJsonResponse({ id: 'created:4月分' }));
 
     const Harness = () => {
-      const mutation = useAppMutation<{ readonly id: string }, { readonly title: string }>({
-        mutationFn: (variables) => okAsync({ id: `created:${variables.title}` }),
+      const mutation = useAppMutation({
+        request: (body: { readonly title: string }) =>
+          apiMutation({
+            method: 'POST',
+            path: '/api/invoices',
+            body,
+            schema: z.object({ id: z.string() }).strict().readonly(),
+          }),
+        affectedQueries: noAffectedQueries,
         successMessage: '請求書を作成しました',
         onSuccess,
       });
@@ -96,10 +167,12 @@ describe('useAppMutation', () => {
   it('successMessage を省略したときは成功トーストを出さずに onSuccess を呼ぶ', async () => {
     const user = userEvent.setup();
     const onSuccess = vi.fn();
+    stubFetch(async () => newJsonResponse('done'));
 
     const Harness = () => {
       const mutation = useAppMutation<string>({
-        mutationFn: () => okAsync('done'),
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
         onSuccess,
       });
 
@@ -123,10 +196,12 @@ describe('useAppMutation', () => {
     const user = userEvent.setup();
     const onError = vi.fn();
     const apiError = makeValidationError();
+    stubFetch(async () => newValidationErrorResponse());
 
     const Harness = () => {
-      const mutation = useAppMutation<string, { readonly title: string }>({
-        mutationFn: () => errAsync(apiError),
+      const mutation = useAppMutation({
+        request: saveTitledMemo,
+        affectedQueries: noAffectedQueries,
         onError,
       });
 
@@ -167,14 +242,12 @@ describe('useAppMutation', () => {
   it('UnexpectedResponse を返したとき固定の日本語フォールバックをエラートーストに表示する', async () => {
     const user = userEvent.setup();
     const onError = vi.fn();
-    const unexpected: ApiError = {
-      kind: 'UnexpectedResponse',
-      status: HttpStatusCodeSchema.parse(502),
-    };
+    stubFetch(async () => new Response('', { status: 502 }));
 
     const Harness = () => {
       const mutation = useAppMutation<string>({
-        mutationFn: () => errAsync(unexpected),
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
         onError,
       });
 
@@ -204,10 +277,12 @@ describe('useAppMutation', () => {
     const user = userEvent.setup();
     const onError = vi.fn();
     const networkError: ApiError = { kind: 'NetworkError' };
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockRejectedValue(new TypeError('offline')));
 
     const Harness = () => {
       const mutation = useAppMutation<string>({
-        mutationFn: () => errAsync(networkError),
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
         onError,
       });
 
@@ -262,22 +337,12 @@ describe('useAppMutation', () => {
 
   it('新しいミューテーション開始時に前回の fieldErrors をクリアし state を pending から success へ遷移させる', async () => {
     const user = userEvent.setup();
-    const apiError = makeValidationError();
-    let resolveSecond: ((value: string) => void) | undefined;
-    let attempt = 0;
+    const { resolvers } = newPendingFetch();
 
     const Harness = () => {
-      const mutation = useAppMutation<string>({
-        mutationFn: () => {
-          attempt += 1;
-          if (attempt === 1) {
-            return errAsync(apiError);
-          }
-          const pendingPromise = new Promise<string>((resolve) => {
-            resolveSecond = resolve;
-          });
-          return ResultAsync.fromSafePromise(pendingPromise);
-        },
+      const mutation = useAppMutation({
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
       });
 
       return (
@@ -294,6 +359,7 @@ describe('useAppMutation', () => {
     renderWithProviders(<Harness />);
 
     await user.click(screen.getByRole('button', { name: '送信' }));
+    resolvers[0]?.(newValidationErrorResponse());
     await waitFor(() => {
       expect(screen.getByTestId('title-error').textContent).toBe('件名は必須です');
     });
@@ -304,7 +370,7 @@ describe('useAppMutation', () => {
       expect(screen.getByTestId('title-error').textContent).toBe('');
     });
 
-    resolveSecond?.('ok');
+    resolvers[1]?.(newJsonResponse('ok'));
     await waitFor(() => {
       expect(screen.getByTestId('state').textContent).toBe('success');
     });
@@ -475,7 +541,10 @@ describe('useAppMutation', () => {
     const onRender = vi.fn();
 
     const MutationConsumer = () => {
-      const mutation = useAppMutation<string>({ mutationFn: () => okAsync('done') });
+      const mutation = useAppMutation({
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
+      });
       return <span data-testid="consumer-state">{mutation.state.kind}</span>;
     };
 
@@ -511,6 +580,7 @@ describe('useAppMutation', () => {
 
   it('無関係な親の再レンダリングでは state・fieldErrors・戻り値の参照を保つ', async () => {
     const user = userEvent.setup();
+    stubFetch(async () => newJsonResponse('saved'));
     const seen: AppMutationResult<string>[] = [];
     const record = (result: AppMutationResult<string>) => {
       seen.push(result);
@@ -523,7 +593,10 @@ describe('useAppMutation', () => {
       readonly tick: number;
       readonly onResult: (result: AppMutationResult<string>) => void;
     }) => {
-      const mutation = useAppMutation<string>({ mutationFn: () => okAsync('saved') });
+      const mutation = useAppMutation({
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
+      });
       useEffect(() => {
         onResult(mutation);
       });
@@ -587,6 +660,7 @@ describe('useAppMutation', () => {
 
   it('fieldErrors が空のまま clearFieldErrors や Ok の再実行をしても fieldErrors の参照を保つ', async () => {
     const user = userEvent.setup();
+    stubFetch(async () => newJsonResponse('saved'));
     const seen: AppMutationResult<string>[] = [];
     const record = (result: AppMutationResult<string>) => {
       seen.push(result);
@@ -597,7 +671,10 @@ describe('useAppMutation', () => {
     }: {
       readonly onResult: (result: AppMutationResult<string>) => void;
     }) => {
-      const mutation = useAppMutation<string>({ mutationFn: () => okAsync('saved') });
+      const mutation = useAppMutation({
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
+      });
       useEffect(() => {
         onResult(mutation);
       });
@@ -626,20 +703,13 @@ describe('useAppMutation', () => {
     expect(seen.every((result) => Object.is(result.fieldErrors, first?.fieldErrors))).toBe(true);
   });
 
-  it('既定の dropWhilePending は再レンダリング前の連続 mutate を同期的に無視する', async () => {
-    const resolvers: Array<(value: Result<string, ApiError>) => void> = [];
-    const seenKeys: string[] = [];
+  it('再レンダリング前に同じ内容で続けて mutate しても、1 回だけ送る', async () => {
+    const { resolvers, fetchMock } = newPendingFetch();
 
     const Harness = () => {
-      const mutation = useAppMutation<string>({
-        mutationFn: (_variables, meta) => {
-          seenKeys.push(meta.idempotencyKey);
-          return ResultAsync.fromSafePromise(
-            new Promise<Result<string, ApiError>>((resolve) => {
-              resolvers.push(resolve);
-            }),
-          ).andThen((result) => result);
-        },
+      const mutation = useAppMutation({
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
       });
 
       return (
@@ -663,10 +733,11 @@ describe('useAppMutation', () => {
     await waitFor(() => {
       expect(resolvers).toHaveLength(1);
     });
+    const seenKeys = listIdempotencyKeys(fetchMock);
     expect(seenKeys).toHaveLength(1);
     expect(seenKeys[0]).toMatch(/^[0-9a-f-]{36}$/);
 
-    resolvers[0]?.(ok('saved'));
+    resolvers[0]?.(newJsonResponse('saved'));
     await waitFor(() => {
       expect(screen.getByTestId('state').textContent).toBe('success');
     });
@@ -716,44 +787,23 @@ describe('useAppMutation', () => {
 
   it('IdempotencyKey は NetworkError・UnexpectedResponse・retryable で再利用し Ok・非 retryable・resetIdempotencyKey で更新する', async () => {
     const seq = { value: 0 };
-    const seenKeys: string[] = [];
-    const outcomes: Result<string, ApiError>[] = [
-      err({ kind: 'NetworkError' }),
-      err({ kind: 'UnexpectedResponse', status: HttpStatusCodeSchema.parse(502) }),
-      err({
-        kind: 'ApiError',
-        status: HttpStatusCodeSchema.parse(503),
-        code: 'UNAVAILABLE',
-        message: ApiErrorMessageSchema.parse('一時的に利用できません'),
-        fieldErrors: [],
-        retryable: true,
-      }),
-      ok('saved-1'),
-      err({
-        kind: 'ApiError',
-        status: HttpStatusCodeSchema.parse(400),
-        code: 'INVALID_ARGUMENT',
-        message: ApiErrorMessageSchema.parse('入力エラー'),
-        fieldErrors: [],
-        retryable: false,
-      }),
-      err({ kind: 'NetworkError' }),
-      ok('saved-3'),
-    ];
-    const index = { value: 0 };
+    const fetchMock = stubFetch(async () => newJsonResponse('extra'))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(new Response('', { status: 502 }))
+      .mockResolvedValueOnce(newErrorResponse('UNAVAILABLE', 503, true))
+      .mockResolvedValueOnce(newJsonResponse('saved-1'))
+      .mockResolvedValueOnce(newErrorResponse('INVALID_ARGUMENT', 400, false))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(newJsonResponse('saved-3'));
     const apiRef = new Map<'api', AppMutationResult<string>>();
 
     const Harness = () => {
-      const mutation = useAppMutation<string>({
+      const mutation = useAppMutation({
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
         newIdempotencyKey: () => {
           seq.value += 1;
           return IdempotencyKeySchema.parse(`key-${seq.value}`);
-        },
-        mutationFn: (_variables, meta) => {
-          seenKeys.push(meta.idempotencyKey);
-          const next = outcomes[index.value] ?? ok('extra');
-          index.value += 1;
-          return ResultAsync.fromSafePromise(Promise.resolve(next)).andThen((result) => result);
         },
       });
       apiRef.set('api', mutation);
@@ -769,7 +819,7 @@ describe('useAppMutation', () => {
     const clickAndWait = async (expectedCount: number) => {
       fireEvent.click(button);
       await waitFor(() => {
-        expect(seenKeys).toHaveLength(expectedCount);
+        expect(fetchMock).toHaveBeenCalledTimes(expectedCount);
       });
       await waitFor(() => {
         expect(apiRef.get('api')?.state.kind).not.toBe('pending');
@@ -787,7 +837,15 @@ describe('useAppMutation', () => {
     });
     await clickAndWait(7);
 
-    expect(seenKeys).toEqual(['key-1', 'key-1', 'key-1', 'key-1', 'key-2', 'key-3', 'key-4']);
+    expect(listIdempotencyKeys(fetchMock)).toEqual([
+      'key-1',
+      'key-1',
+      'key-1',
+      'key-1',
+      'key-2',
+      'key-3',
+      'key-4',
+    ]);
   });
 
   it('concurrency: allow の重複呼び出しは互いに異なる IdempotencyKey を割り当てる', async () => {
@@ -836,21 +894,19 @@ describe('useAppMutation', () => {
 
   it('onSuccess 内で即座に次の mutate を呼ぶと新しい IdempotencyKey で実行される', async () => {
     const seq = { value: 0 };
-    const seenKeys: string[] = [];
+    const fetchMock = stubFetch(async () => newJsonResponse('saved'));
     const apiRef = new Map<'api', AppMutationResult<string>>();
 
     const Harness = () => {
-      const mutation = useAppMutation<string>({
+      const mutation = useAppMutation({
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
         newIdempotencyKey: () => {
           seq.value += 1;
           return IdempotencyKeySchema.parse(`chain-${seq.value}`);
         },
-        mutationFn: (_variables, meta) => {
-          seenKeys.push(meta.idempotencyKey);
-          return okAsync('saved');
-        },
         onSuccess: () => {
-          if (seenKeys.length === 1) {
+          if (fetchMock.mock.calls.length === 1) {
             apiRef.get('api')?.mutate();
           }
         },
@@ -866,27 +922,22 @@ describe('useAppMutation', () => {
     renderWithProviders(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: '連続保存' }));
     await waitFor(() => {
-      expect(seenKeys).toEqual(['chain-1', 'chain-2']);
+      expect(listIdempotencyKeys(fetchMock)).toEqual(['chain-1', 'chain-2']);
     });
   });
 
-  it('mutationFn が予期せず reject してもロックが解放され次の mutate が実行できる', async () => {
-    const calls = { count: 0 };
+  it('送信の途中で予期しない例外が出てもロックが解放され次の mutate が実行できる', async () => {
+    const fetchMock = stubFetch(async () => newJsonResponse('recovered')).mockImplementationOnce(
+      () => {
+        throw new Error('unexpected boom');
+      },
+    );
     const apiRef = new Map<'api', AppMutationResult<string>>();
 
     const Harness = () => {
-      const mutation = useAppMutation<string>({
-        mutationFn: () => {
-          calls.count += 1;
-          if (calls.count === 1) {
-            return ResultAsync.fromSafePromise(
-              Promise.resolve().then(() => {
-                throw new Error('unexpected boom');
-              }),
-            );
-          }
-          return okAsync('recovered');
-        },
+      const mutation = useAppMutation({
+        request: saveMemo,
+        affectedQueries: noAffectedQueries,
       });
       apiRef.set('api', mutation);
       return (
@@ -903,7 +954,7 @@ describe('useAppMutation', () => {
     const button = screen.getByRole('button', { name: '実行' });
     fireEvent.click(button);
     await waitFor(() => {
-      expect(calls.count).toBe(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
     await waitFor(() => {
       expect(apiRef.get('api')?.state.kind).not.toBe('pending');
@@ -911,7 +962,7 @@ describe('useAppMutation', () => {
 
     fireEvent.click(button);
     await waitFor(() => {
-      expect(calls.count).toBe(2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
     await waitFor(() => {
       expect(screen.getByTestId('state').textContent).toBe('success');
@@ -930,19 +981,6 @@ const updateClient = ({ id, version }: Client): ApiMutationRequest<Client> =>
     body: { version },
     schema: ClientSchema,
   });
-
-const newErrorResponse = (code: string, status: number, retryable: boolean): Response =>
-  new Response(
-    JSON.stringify({
-      error: {
-        code,
-        message: '更新できませんでした',
-        fieldErrors: [{ field: 'version', message: '版が古くなっています' }],
-        retryable,
-      },
-    }),
-    { status },
-  );
 
 const newClientResponse = (version: number): Response =>
   new Response(JSON.stringify({ id: 'c-1', version }));
