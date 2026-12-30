@@ -225,12 +225,15 @@ const e2eSpecSyntax = [
   },
 ];
 
+const e2eSpecOnlyRules = ['@keel/no-repeated-empty-count-in-e2e'];
+
 const e2eSpecGroup = {
   name: 'e2e-spec',
   scope: 'all',
   globals: e2eSpecGlobals,
   properties: e2eSpecProperties,
   syntax: e2eSpecSyntax,
+  rules: Object.fromEntries(e2eSpecOnlyRules.map((ruleId) => [ruleId, 'error'])),
 };
 
 const appRestrictedProperties = [
@@ -605,6 +608,11 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       ignores: [...defaultIgnores, ...extraIgnores],
     },
     crossCuttingConfigs,
+    {
+      files: [`**/*.${sourceExtensions}`],
+      ignores: e2eSpecFiles,
+      rules: Object.fromEntries(e2eSpecOnlyRules.map((ruleId) => [ruleId, 'off'])),
+    },
     {
       files: ['**/*.{tsx,jsx}'],
       languageOptions: {

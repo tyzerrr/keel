@@ -412,3 +412,27 @@ describe('項目 3: e2e-spec での version とリテラルの比較禁止', () 
     expect(hits).toEqual([]);
   });
 });
+
+describe('項目 4: アプリ向けプリセットで no-repeated-empty-count-in-e2e を e2e-spec のみ有効にする', () => {
+  const RULE_ID = '@keel/no-repeated-empty-count-in-e2e';
+
+  it('e2e/**/*.spec.* では有効で、連続する toHaveCount(0) を検出する', async () => {
+    const code = [
+      "import { expect, test } from '../fixtures.ts';",
+      "test('t', async ({ page }) => {",
+      "  await expect(page.getByTestId('clients.table.row')).toHaveCount(0);",
+      "  await expect(page.getByTestId('clients.table.row')).toHaveCount(0);",
+      '});',
+      '',
+    ].join('\n');
+    const messages = await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts');
+    expect(messages.filter((m) => m.ruleId === RULE_ID)).toHaveLength(1);
+  });
+
+  it('e2e-spec 以外のファイルではプリセット上でルールが無効 (off) である', async () => {
+    for (const filePath of ['e2e/fixtures.ts', 'e2e/helpers/table.ts', 'apps/web/src/x.test.ts']) {
+      const config = await appEslint.calculateConfigForFile(`/repo/${filePath}`);
+      expect({ filePath, entry: config?.rules?.[RULE_ID] }).toEqual({ filePath, entry: [0] });
+    }
+  });
+});
