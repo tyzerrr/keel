@@ -4,25 +4,7 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
 [
   {
     "entries": [
-      "@keel/no-raw-db [2] [{"allow":["apps/api/src/adapter/infrastructure/db/client.ts"]}]",
-      "no-restricted-syntax [2] {"selector":"ImportExpression:matches([source.type!='Literal'], [source.value!='drizzle-orm/pglite'])","message":"動的 import() は依存関係やガードレールの静的解析をすり抜けるため禁止です。このファイルで許可されているのはリテラルの import('drizzle-orm/pglite') のみです。"}",
-    ],
-    "paths": [
-      "apps/api/src/adapter/infrastructure/db/client.ts",
-    ],
-  },
-  {
-    "entries": [
-      "@keel/no-raw-db off",
-    ],
-    "paths": [
-      "apps/api/src/__qa/x.ts",
-      "apps/api/src/__qa/x.type.ts",
-      "apps/api/src/__qa/x.test.ts",
-    ],
-  },
-  {
-    "entries": [
+      "@keel/no-implicit-partial-search-in-e2e off",
       "@keel/no-repeated-empty-count-in-e2e off",
     ],
     "paths": [
@@ -68,6 +50,25 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "e2e/x.ts",
       "e2e/x.type.ts",
       "e2e/fixtures.ts",
+    ],
+  },
+  {
+    "entries": [
+      "@keel/no-raw-db [2] [{"allow":["apps/api/src/adapter/infrastructure/db/client.ts"]}]",
+      "no-restricted-syntax [2] {"selector":"ImportExpression:matches([source.type!='Literal'], [source.value!='drizzle-orm/pglite'])","message":"動的 import() は依存関係やガードレールの静的解析をすり抜けるため禁止です。このファイルで許可されているのはリテラルの import('drizzle-orm/pglite') のみです。"}",
+    ],
+    "paths": [
+      "apps/api/src/adapter/infrastructure/db/client.ts",
+    ],
+  },
+  {
+    "entries": [
+      "@keel/no-raw-db off",
+    ],
+    "paths": [
+      "apps/api/src/__qa/x.ts",
+      "apps/api/src/__qa/x.type.ts",
+      "apps/api/src/__qa/x.test.ts",
     ],
   },
   {
