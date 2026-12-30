@@ -1,6 +1,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { newRecordIdSchema } from '@keel/runtime';
 import {
   createKeelApp,
   extractOpenApiEndpoints,
@@ -58,7 +59,7 @@ const newMixedApp = (): KeelApp<'admin' | 'viewer'> => {
         method: 'get',
         path: '/api/clients/{id}',
         access: ['viewer'],
-        request: { params: z.object({ id: z.string() }) },
+        request: { params: z.object({ id: newRecordIdSchema('clients') }) },
         response: { status: 200, description: '詳細', schema: z.object({ id: z.string() }) },
         handler: ({ input }) => okAsync({ id: input.params.id }),
       }),

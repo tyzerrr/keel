@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { isKeelDefinition } from './keel-route.ts';
 import type { RegisteredRoute, RouteFinding, RouteIssue, RouteLabel } from './keel-route.type.ts';
 import { listResponseFindings } from './keel-route-response.ts';
-import { listInputKinds } from './keel-route-schema.ts';
+import { listInputKinds, readSchemaDef, readSchemaKind } from './keel-route-schema.ts';
+import { RecordIdValueSchema } from './record-id.type.ts';
 
 const { ZodFirstPartyTypeKind: Kind } = z;
 
@@ -14,6 +15,8 @@ const PATH_REMEDY = 'path の {名前} と params のキーを一致させてく
 
 const SEGMENT_REMEDY =
   "path は、固定の文字列か {名前} だけを '/' で区切って書いてください（:名前・*・{名前}.csv は使えません）";
+
+const PARAM_REMEDY = 'newRecordIdSchema(テーブル名) か z.enum で検証してください';
 
 const QUERY_REMEDY = 'z.lazy と z.intersection を使わずに書いてください';
 
@@ -61,6 +64,27 @@ const listPathFindings = (
   ];
 };
 
+const BrandDefSchema = z.object({ typeName: z.literal(Kind.ZodBranded), type: z.unknown() });
+
+const isRecordIdSchema = (schema: unknown): boolean => {
+  if (schema === RecordIdValueSchema) {
+    return true;
+  }
+  const brand = BrandDefSchema.safeParse(readSchemaDef(schema));
+  return brand.success && isRecordIdSchema(brand.data.type);
+};
+
+const listParamFindings = (params: z.AnyZodObject | undefined): readonly RouteFinding[] =>
+  newFindings(
+    PARAM_REMEDY,
+    Object.entries(params?.shape ?? {})
+      .filter(([, schema]) => !isRecordIdSchema(schema) && readSchemaKind(schema) !== Kind.ZodEnum)
+      .map(
+        ([key, schema]) =>
+          `params の ${key} は、ID のスキーマでも z.enum でもありません (${readSchemaKind(schema)})`,
+      ),
+  );
+
 const listQueryFindings = (query: z.AnyZodObject | undefined): readonly RouteFinding[] =>
   newFindings(
     QUERY_REMEDY,
@@ -80,6 +104,7 @@ const listDefinitionFindings = (
     isKeelDefinition(definition) ? [] : ['keelRoute・keelPublicRoute が作った定義ではありません'],
   ),
   ...listPathFindings(path, definition.request.params),
+  ...listParamFindings(definition.request.params),
   ...listQueryFindings(definition.request.query),
   ...(definition.response.status === 200 ? listResponseFindings(definition.response.schema) : []),
 ];

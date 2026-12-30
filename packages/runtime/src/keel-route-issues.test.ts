@@ -10,6 +10,7 @@ import {
   type RegisteredRoute,
 } from './keel-route.type.ts';
 import { listRouteIssues } from './keel-route-issues.ts';
+import { newRecordIdSchema } from './record-id.ts';
 
 const newRegisteredRoute = (
   path: KeelRoutePath,
@@ -28,7 +29,7 @@ const newRegisteredRoute = (
 });
 
 const newParams = (...names: readonly string[]): z.AnyZodObject =>
-  z.object(Object.fromEntries(names.map((name) => [name, z.string()]))).strict();
+  z.object(Object.fromEntries(names.map((name) => [name, newRecordIdSchema('clients')]))).strict();
 
 const listProblems = (route: RegisteredRoute): readonly string[] =>
   listRouteIssues([route]).map(({ problem }) => problem);
@@ -66,6 +67,36 @@ describe('path と params の一致', () => {
     expect(listProblems(newRegisteredRoute('/api/{a}/{b}'))).toEqual([
       'path の {a} が params にありません',
       'path の {b} が params にありません',
+    ]);
+  });
+});
+
+describe('パスパラメータのスキーマ', () => {
+  const listParamProblems = (id: z.ZodTypeAny): readonly string[] =>
+    listProblems(newRegisteredRoute('/api/{id}', { params: z.object({ id }).strict() }));
+
+  it.each<readonly [string, z.ZodTypeAny]>([
+    ['ID のスキーマ', newRecordIdSchema('clients')],
+    ['説明を付けた ID のスキーマ', newRecordIdSchema('clients').describe('取引先')],
+    ['z.enum', z.enum(['open', 'closed'])],
+    ['別インスタンスの z.enum', foreignZod.enum(['open', 'closed'])],
+  ])('%sは問題にしない', (_name, schema) => {
+    expect(listParamProblems(schema)).toEqual([]);
+  });
+
+  it.each<readonly [string, z.ZodTypeAny, string]>([
+    ['z.string()', z.string(), 'ZodString'],
+    ['z.string().min(1)', z.string().min(1), 'ZodString'],
+    ['z.string().uuid()', z.string().uuid(), 'ZodString'],
+    [
+      'ID のスキーマの型だけをまねた brand',
+      z.string().brand<'RecordId'>().brand<'clients'>(),
+      'ZodBranded',
+    ],
+    ['optional の ID', newRecordIdSchema('clients').optional(), 'ZodOptional'],
+  ])('%sを報告する', (_name, schema, kind) => {
+    expect(listParamProblems(schema)).toEqual([
+      `params の id は、ID のスキーマでも z.enum でもありません (${kind})`,
     ]);
   });
 });
