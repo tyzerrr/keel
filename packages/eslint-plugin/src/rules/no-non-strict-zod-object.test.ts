@@ -118,6 +118,11 @@ ruleTester.run('no-non-strict-zod-object', noNonStrictZodObjectRule, {
       filename: apiTypeFile,
       code: "import { z } from 'zod'; const bound = z.object.bind(z); export const A = z.object.call(z, { id: z.string() }).strict(); export const B = z.object.apply(z, [{ id: z.string() }]).strict(); export const C = bound({ id: z.string() }).strict();",
     },
+    {
+      name: '分岐を挟んでも、.strict() を打ち消さないメソッドの呼び出しは許可される',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; const DESCRIBE = 'describe'; export const A = (cond ? z.object({ id: z.string() }).strict() : other).readonly(); export const B = (z.object({ id: z.string() }).strict() ?? other)[DESCRIBE]('invoice'); export const C = (z.object({ id: z.string() }).strict().readonly satisfies () => unknown)();",
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -287,6 +292,50 @@ ruleTester.run('no-non-strict-zod-object', noNonStrictZodObjectRule, {
       filename: apiTypeFile,
       code: "import { z } from 'zod/v4'; const loose = z.looseObject.bind(z); export const A = z.looseObject.call(z, { id: z.string() }); export const B = z.looseObject.apply(z, [{ id: z.string() }]); export const C = z.looseObject.bind(z)({ id: z.string() }); export const D = loose({ id: z.string() });",
       errors: [
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+      ],
+    },
+    {
+      name: 'const の算出キーで呼び出した strip / passthrough / catchall による打ち消しもエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; const STRIP = 'strip'; const PASS = 'passthrough'; const METHODS = { rest: 'catchall' }; export const A = z.object({ id: z.string() }).strict()[STRIP](); export const B = z.object({ id: z.string() }).strict()[PASS](); export const C = z.object({ id: z.string() }).strict()[METHODS.rest](z.unknown());",
+      errors: [
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+      ],
+    },
+    {
+      name: '名前を特定できない算出キーのメソッドを .strict() の後に呼び出すとエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const newSchema = (key: Key) => z.object({ id: z.string() }).strict()[key]();",
+      errors: [{ messageId: 'requireStrictZodObject' }],
+    },
+    {
+      name: 'ラッパーで包んだメソッドによる打ち消しもエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const A = (z.object({ id: z.string() }).strict().strip satisfies () => unknown)(); export const B = (z.object({ id: z.string() }).strict().passthrough satisfies () => unknown)();",
+      errors: [{ messageId: 'requireStrictZodObject' }, { messageId: 'requireStrictZodObject' }],
+    },
+    {
+      name: '.strict() の結果を分岐に入れた後の打ち消しもエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const A = (cond ? z.object({ id: z.string() }).strict() : other).strip(); export const B = (z.object({ id: z.string() }).strict() ?? other).passthrough(); export const C = (cond && z.object({ id: z.string() }).strict()).catchall(z.unknown());",
+      errors: [
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+      ],
+    },
+    {
+      name: '型検査を外すラッパーやオプショナルチェーンの後は、別のメソッドを挟んだ .strict() も認めない',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const A = (z.object({ id: z.string() }) as unknown as Schema).readonly().strict(); export const B = (0, z.object({ id: z.string() })).readonly().strict(); export const C = z.object({ id: z.string() })?.readonly().strict(); export const D = z.object({ id: z.string() }).readonly?.().strict(); export const E = (z.object({ id: z.string() }).readonly as Method)().strict();",
+      errors: [
+        { messageId: 'requireStrictZodObject' },
         { messageId: 'requireStrictZodObject' },
         { messageId: 'requireStrictZodObject' },
         { messageId: 'requireStrictZodObject' },

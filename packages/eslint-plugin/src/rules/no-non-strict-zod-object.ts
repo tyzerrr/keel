@@ -1,10 +1,10 @@
-import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
+import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readMemberPropertyName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { climbWrappers } from '../expression.ts';
 import { extractRelativeSegment, isTestFile } from '../file-target.ts';
 import { readInvocation } from '../invocation.ts';
-import { readModuleExport, traceOrigins } from '../origin.ts';
+import { readModuleExport, readResolvedMemberName, traceOrigins } from '../origin.ts';
 import type { ValueOrigin } from '../origin.type.ts';
 
 const APPS_TYPE_FILE_PATTERN = /(?:^|\/)apps\/(?:[^/]+\/)*src\/.+\.type\.(?:[cm]?ts|tsx)$/;
@@ -47,28 +47,37 @@ const readZodFactoryName = (origin: ValueOrigin): string | null => {
   return rest.length === 0 ? (name ?? null) : null;
 };
 
-const hasStrictInChain = (call: TSESTree.CallExpression): boolean => {
-  let strict = false;
-  let current: TSESTree.Node = call;
-  while (true) {
-    const outer = climbWrappers(current);
-    const member = outer.parent;
-    if (member?.type !== AST_NODE_TYPES.MemberExpression || member.object !== outer) {
-      return strict;
-    }
-    const outerCall = member.parent;
-    if (outerCall.type !== AST_NODE_TYPES.CallExpression || outerCall.callee !== member) {
-      return strict;
-    }
-    const methodName = readMemberPropertyName(member);
-    const isTypeChecked = climbWrappers(current, { wrappers: 'checked' }) === outer;
-    if (methodName === 'strict' && isTypeChecked && !member.optional && !outerCall.optional) {
-      strict = true;
-    } else if (methodName !== null && UNDO_STRICT_METHODS.has(methodName)) {
-      strict = false;
-    }
-    current = outerCall;
+const hasStrictInChain = (
+  current: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  state: { readonly strict: boolean; readonly typeChecked: boolean } = {
+    strict: false,
+    typeChecked: true,
+  },
+): boolean => {
+  const outer = climbWrappers(current, { branches: true });
+  const member = outer.parent;
+  if (member?.type !== AST_NODE_TYPES.MemberExpression || member.object !== outer) {
+    return state.strict;
   }
+  const outerCallee = climbWrappers(member);
+  const outerCall = outerCallee.parent;
+  if (outerCall?.type !== AST_NODE_TYPES.CallExpression || outerCall.callee !== outerCallee) {
+    return state.strict;
+  }
+  const typeChecked =
+    state.typeChecked &&
+    climbWrappers(current, { wrappers: 'checked' }) === outer &&
+    outerCallee === member &&
+    !member.optional &&
+    !outerCall.optional;
+  const methodName = readResolvedMemberName(member, sourceCode);
+  const undoesStrict = methodName === null || UNDO_STRICT_METHODS.has(methodName);
+  const appliesStrict = typeChecked && readMemberPropertyName(member) === 'strict';
+  return hasStrictInChain(outerCall, sourceCode, {
+    strict: appliesStrict || (state.strict && !undoesStrict),
+    typeChecked,
+  });
 };
 
 export const noNonStrictZodObjectRule = createRule<[], 'requireStrictZodObject'>({
@@ -103,7 +112,7 @@ export const noNonStrictZodObjectRule = createRule<[], 'requireStrictZodObject'>
         const factoryNames = listFactoryNames(callee);
         if (
           factoryNames.includes('looseObject') ||
-          (factoryNames.includes('object') && !hasStrictInChain(node))
+          (factoryNames.includes('object') && !hasStrictInChain(node, context.sourceCode))
         ) {
           context.report({ node, messageId: 'requireStrictZodObject' });
         }
