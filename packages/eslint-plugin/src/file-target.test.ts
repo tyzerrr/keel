@@ -8,7 +8,10 @@ import {
   isDeclarationFile,
   isQaFile,
   isTestFile,
+  isWebFeatureApiFile,
+  isWebFeatureApiSource,
   isWebSourceFile,
+  resolveModulePath,
 } from './file-target.ts';
 
 const SOURCE_EXTENSIONS = ['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs'];
@@ -142,5 +145,57 @@ describe('extractRelativeSegment', () => {
     expectTypeOf<['apps/api/src/', string]>().not.toExtend<Args>();
     expectTypeOf<[string, 'apps/api/src']>().not.toExtend<Args>();
     expectTypeOf<[string, '']>().not.toExtend<Args>();
+  });
+});
+
+describe('isWebFeatureApiFile', () => {
+  it.each(SOURCE_EXTENSIONS)('features 直下の機能の api.%s を対象にする', (extension) => {
+    expect(isWebFeatureApiFile(`/repo/apps/web/src/features/clients/api.${extension}`)).toBe(true);
+    expect(isWebFeatureApiFile(`apps\\web\\src\\features\\clients\\api.${extension}`)).toBe(true);
+  });
+
+  it.each([
+    ['/repo/apps/web/src/features/api.ts'],
+    ['/repo/apps/web/src/features/clients/api.test.ts'],
+    ['/repo/apps/web/src/features/clients/components/api.ts'],
+    ['/repo/apps/web/src/shared/api.ts'],
+    ['/repo/apps/api/src/features/clients/api.ts'],
+  ])('%s は対象にしない', (filename) => {
+    expect(isWebFeatureApiFile(filename)).toBe(false);
+  });
+});
+
+describe('resolveModulePath / isWebFeatureApiSource', () => {
+  const FILE = '/repo/apps/web/src/features/clients/components/ClientsList.tsx';
+
+  it.each([
+    ['../api.ts', '/repo/apps/web/src/features/clients/api', true],
+    ['../../home/api', '/repo/apps/web/src/features/home/api', true],
+    ['./api.ts', '/repo/apps/web/src/features/clients/components/api', false],
+    ['@/features/clients/api.js', '@/features/clients/api', true],
+    ['~features/clients/api', '~features/clients/api', true],
+    ['@/shared/api.ts', '@/shared/api', false],
+    ['@/myfeatures/clients/api', '@/myfeatures/clients/api', false],
+    ['@keel/ui', '@keel/ui', false],
+    ['@/features/clients/./api.ts', '@/features/clients/api', true],
+    ['@/features/clients/components/../api.ts', '@/features/clients/api', true],
+    ['@/features/clients//api.ts', '@/features/clients/api', true],
+    ['@/features/clients/api/../model.ts', '@/features/clients/model', false],
+    ['../api.ts?v=1', '/repo/apps/web/src/features/clients/api', true],
+    ['../api.ts#top', '/repo/apps/web/src/features/clients/api', true],
+    ['@/features/clients/api.ts?v=1#top', '@/features/clients/api', true],
+    ['#features/clients/api', '#features/clients/api', true],
+    ['#features/clients/api?v=1', '#features/clients/api', true],
+    ['#features/clients/api.ts#top', '#features/clients/api', true],
+    ['@/shared/client.ts?from=/features/clients/api', '@/shared/client', false],
+  ])('%s を %s に解決し、機能の API モジュールか（%s）を判定する', (source, path, expected) => {
+    expect(resolveModulePath({ filename: FILE, source })).toBe(path);
+    expect(isWebFeatureApiSource({ filename: FILE, source })).toBe(expected);
+  });
+
+  it('Windows の区切りのファイル名からも相対パスを解決する', () => {
+    expect(resolveModulePath({ filename: 'C:\\repo\\src\\a.ts', source: './b.ts' })).toBe(
+      'C:/repo/src/b',
+    );
   });
 });
