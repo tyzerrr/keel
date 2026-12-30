@@ -69,6 +69,9 @@ const findOpenSession = (
     : failTx('Transaction context tenant was changed');
 };
 
+export const readTxClock = (tx: RoTxContext): Result<() => Date, InternalError> =>
+  findOpenSession(tx).map(({ now }) => now);
+
 export const resolveTx = (tx: RoTxContext): Result<TxState, InternalError> =>
   findOpenSession(tx).andThen(({ executor, now, tenantId }) =>
     executor === null

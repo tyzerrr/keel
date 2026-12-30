@@ -1,9 +1,14 @@
-import { errAsync, ResultAsync } from 'neverthrow';
+import { errAsync, type Result, ResultAsync } from 'neverthrow';
 import type { AuthContext } from './auth-context.type.ts';
 import { newInternalError } from './errors.ts';
 import type { InternalError } from './errors.type.ts';
-import { hasTxHandle, openTx } from './tx-context.ts';
-import type { KeelDatabase, KeelDatabaseOptions, TxContext } from './tx-context.type.ts';
+import { hasTxHandle, openTx, readTxClock } from './tx-context.ts';
+import type {
+  KeelDatabase,
+  KeelDatabaseOptions,
+  RoTxContext,
+  TxContext,
+} from './tx-context.type.ts';
 import type { TxMode } from './tx-handle.type.ts';
 
 export const createFakeKeelDatabase = ({ now }: KeelDatabaseOptions): KeelDatabase => {
@@ -27,3 +32,6 @@ export const createFakeKeelDatabase = ({ now }: KeelDatabaseOptions): KeelDataba
     readWriteTransaction: (ctx, fn) => runFake(ctx, 'readWrite', fn),
   };
 };
+
+export const readTxNow = (tx: RoTxContext): Result<Date, InternalError> =>
+  readTxClock(tx).map((now) => now());
