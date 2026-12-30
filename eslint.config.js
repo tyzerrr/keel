@@ -133,12 +133,6 @@ export const exemptions = [
     reason: 'QA 認証のヘッダー名・Cookie 名の定数の定義元。',
   },
   {
-    files: ['packages/e2e/src/qa-session.ts'],
-    exempt: { group: 'no-qa-auth-protocol-literals' },
-    reason:
-      'QA スレッド担当ファイル。QA スレッドが @keel/runtime/qa-protocol の import へ切り替えたら消す。',
-  },
-  {
     files: [
       'packages/runtime/src/keel-route-response.ts',
       'packages/runtime/src/keel-route-response.test.ts',

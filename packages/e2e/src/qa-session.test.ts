@@ -1,5 +1,13 @@
 import { KeelEnvSchema, newInvalidArgumentError, type TenantId, type UserId } from '@keel/runtime';
 import { createKeelApp, createQaAuthMiddleware, newKeelContext } from '@keel/runtime/http';
+import {
+  QA_ROLE_COOKIE,
+  QA_ROLE_HEADER,
+  QA_TENANT_COOKIE,
+  QA_TENANT_HEADER,
+  QA_USER_COOKIE,
+  QA_USER_HEADER,
+} from '@keel/runtime/qa-protocol';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
@@ -108,6 +116,19 @@ describe('QaSession 型制約', () => {
 
   it('素の文字列オブジェクトは QaSession に代入できない', () => {
     expectTypeOf<{ tenantId: string; userId: string; role: string }>().not.toExtend<QaSession>();
+  });
+
+  it('ヘッダーキーと Cookie 名が @keel/runtime/qa-protocol の定数と一致する', () => {
+    expect(Object.keys(newQaSessionHeaders(DEFAULT_QA_SESSION))).toEqual([
+      QA_TENANT_HEADER,
+      QA_ROLE_HEADER,
+      QA_USER_HEADER,
+    ]);
+    expect(newQaSessionCookies(DEFAULT_QA_SESSION).map((cookie) => cookie.name)).toEqual([
+      QA_TENANT_COOKIE,
+      QA_ROLE_COOKIE,
+      QA_USER_COOKIE,
+    ]);
   });
 });
 
