@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { normalize, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type InternalError, newInternalError } from '@keel/runtime';
-import { Result } from 'neverthrow';
+import { ok, Result } from 'neverthrow';
 import {
   type QaLocalPath,
   type QaLocalPathForm,
@@ -45,10 +45,13 @@ const listProjectPaths = (path: string): readonly QaLocalPath[] =>
     omitUnreadableProjectDirectory,
   );
 
-export const readQaLocalPaths = (cwd: string): Result<QaLocalPaths, InternalError> =>
-  readHomeDirectory().map((home) => ({
+export const readQaLocalPaths = (
+  cwd: string,
+  options?: { readonly homeDir?: string },
+): Result<QaLocalPaths, InternalError> =>
+  (options?.homeDir === undefined ? readHomeDirectory() : ok(options.homeDir)).map((home) => ({
     projects: listProjectPaths(resolve(cwd)),
-    homes: listResolvablePaths(home),
+    homes: home.length === 0 ? [] : listResolvablePaths(home),
   }));
 
 const newLocalPathForm = (name: string): QaLocalPathForm => `/${name}`;
