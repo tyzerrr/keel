@@ -26,11 +26,15 @@ const AMBIENT_MEMBERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['Math', new Set(['random'])],
   ['crypto', new Set(['randomUUID'])],
   ['process', new Set(['env', 'cwd'])],
+  ['os', new Set(['homedir', 'userInfo', 'hostname', 'tmpdir'])],
 ]);
+
+const GLOBAL_OWNERS: ReadonlySet<string> = new Set(['Date', 'Math', 'crypto', 'process']);
 
 const OWNER_MODULES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['crypto', new Set(['node:crypto', 'crypto'])],
   ['process', new Set(['node:process', 'process'])],
+  ['os', new Set(['node:os', 'os'])],
 ]);
 
 export const noAmbientInputsRule = createRule<
@@ -42,7 +46,7 @@ export const noAmbientInputsRule = createRule<
     type: 'problem',
     docs: {
       description:
-        'Disallow implicit ambient inputs (Date.now, new Date(), Math.random, crypto.randomUUID, process.env, process.cwd) outside entrypoints, configs and tests',
+        'Disallow implicit ambient inputs (Date.now, new Date(), Math.random, crypto.randomUUID, process.env, process.cwd, os.homedir, os.userInfo, os.hostname, os.tmpdir) outside entrypoints, configs and tests',
     },
     defaultOptions: [{ allow: [] }],
     schema: [
@@ -59,7 +63,7 @@ export const noAmbientInputsRule = createRule<
     ],
     messages: {
       noAmbientInput:
-        '{{name}} は現在時刻・乱数・環境変数・カレントディレクトリといった暗黙の外部入力を読み取るため、同じ引数でも結果が変わりテストで固定できません。時計 (now: () => Date)・乱数や ID 生成 (newId: () => string)・環境変数 (env)・cwd は関数の引数としてエントリポイント (bin.ts / main.ts / qa-main.ts) から明示的に渡してください。',
+        '{{name}} は現在時刻・乱数・環境変数・カレントディレクトリ・OS のユーザー環境といった暗黙の外部入力を読み取るため、同じ引数でも結果が変わりテストで固定できません。時計 (now: () => Date)・乱数や ID 生成 (newId: () => string)・環境変数 (env)・cwd・ホームディレクトリ (homeDir) は関数の引数としてエントリポイント (bin.ts / main.ts / qa-main.ts) から明示的に渡してください。',
     },
   },
   create(context, [options]) {
@@ -75,7 +79,7 @@ export const noAmbientInputsRule = createRule<
     const { sourceCode } = context;
 
     const isOwner = (node: TSESTree.Node, owner: string): boolean => {
-      if (isGlobalReference(node, sourceCode, [owner], TRACE_OPTIONS)) {
+      if (GLOBAL_OWNERS.has(owner) && isGlobalReference(node, sourceCode, [owner], TRACE_OPTIONS)) {
         return true;
       }
       const modules = OWNER_MODULES.get(owner);

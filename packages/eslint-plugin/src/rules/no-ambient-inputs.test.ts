@@ -11,6 +11,8 @@ const filename = '/repo/packages/runtime/src/invoice.ts';
 const ambientCode =
   'export const snapshot = () => [Date.now(), new Date(), Math.random(), crypto.randomUUID(), process.env.HOME, process.cwd()];';
 
+const newOsErrors = (name: string) => [{ messageId: 'noAmbientInput', data: { name } }] as const;
+
 ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
   valid: [
     ...newBypassSnippets({
@@ -76,6 +78,41 @@ ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
       name: 'node:crypto の randomUUID 以外の import は許可される',
       filename,
       code: "import { createHash } from 'node:crypto'; import { argv } from 'node:process'; export const f = () => [createHash('sha256'), argv];",
+    },
+    {
+      name: 'ホームディレクトリを引数で受け取るのは許可される',
+      filename,
+      code: 'export const readHome = (homeDir: string): string => homeDir;',
+    },
+    {
+      name: 'node:os の constants の import は許可される',
+      filename,
+      code: "import { constants } from 'node:os'; import os from 'node:os'; export const sigterm = [constants.signals.SIGTERM, os.constants.signals.SIGTERM];",
+    },
+    {
+      name: 'node:os のほかのメンバーは今回の対象外',
+      filename,
+      code: "import { EOL, arch, cpus, platform } from 'node:os'; export const f = () => [EOL, arch(), cpus(), platform()];",
+    },
+    {
+      name: 'node:os から型だけを import する',
+      filename,
+      code: "import type { UserInfo, userInfo } from 'node:os'; export const f = (user: UserInfo) => user.username;",
+    },
+    {
+      name: 'URL の hostname など、node:os 由来でない同名メンバーは対象外',
+      filename,
+      code: "import { homedir } from './home.ts'; export const readHost = (url: URL): string => url.hostname; export const f = (host: Host) => [homedir(), host.tmpdir(), host.userInfo()];",
+    },
+    {
+      name: 'node:os 由来でないアンビエント宣言や globalThis.os は対象外',
+      filename,
+      code: 'declare const os: { readonly hostname: () => string; readonly tmpdir: () => string; readonly userInfo: () => { readonly username: string } }; const { userInfo } = os; export const f = () => [os.hostname(), os.tmpdir(), userInfo(), globalThis.os.homedir()];',
+    },
+    {
+      name: '宣言のない os と、ローカルに定義した os は対象外',
+      filename,
+      code: "import { os as deviceOs } from './device.ts'; export const f = () => [os.homedir(), window.os.hostname(), deviceOs.hostname()]; export const g = (os: Device) => os.tmpdir();",
     },
     {
       name: '同名プロパティでも Date / Math / crypto / process 以外のオブジェクトは対象外',
@@ -370,6 +407,57 @@ ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
         { messageId: 'noAmbientInput', data: { name: 'process.cwd' } },
       ],
     },
+    ...['homedir', 'userInfo', 'hostname', 'tmpdir'].flatMap((member) =>
+      ['node:os', 'os'].flatMap((source) => [
+        {
+          name: `${source} から名前つき import した ${member} は禁止`,
+          filename,
+          code: `import { ${member} } from '${source}'; export const read = () => ${member}();`,
+          errors: newOsErrors(`os.${member}`),
+        },
+        {
+          name: `${source} のデフォルト import 経由の ${member} は禁止`,
+          filename,
+          code: `import os from '${source}'; export const read = () => os.${member}();`,
+          errors: newOsErrors(`os.${member}`),
+        },
+      ]),
+    ),
+    ...newBypassCases({
+      target: 'nodeOs.homedir',
+      prelude: "import * as nodeOs from 'node:os';",
+      args: '',
+      use: (call) => `export const read = () => ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      except: ['nullishSelf'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'os.homedir' } }],
+    }),
+    ...newBypassCases({
+      target: 'nodeOs',
+      prelude: "import nodeOs from 'node:os';",
+      use: (x) => `export const read = () => ${x}.tmpdir();`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'os.tmpdir' } }],
+    }),
+    ...newBypassCases({
+      target: "require('os')",
+      use: (x) => `export const read = () => ${x}.userInfo().username;`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noAmbientInput', data: { name: 'os.userInfo' } }],
+    }),
+    {
+      name: 'node:os の別名 import・動的 import・呼ばずに渡す参照も禁止',
+      filename,
+      code: "import { homedir as readHome } from 'node:os'; import * as os from 'node:os'; export const read = readHome; export const deps = { host: os.hostname }; export const load = async () => (await import('node:os')).tmpdir();",
+      errors: [
+        { messageId: 'noAmbientInput', data: { name: 'os.homedir' } },
+        { messageId: 'noAmbientInput', data: { name: 'os.hostname' } },
+        { messageId: 'noAmbientInput', data: { name: 'os.tmpdir' } },
+      ],
+    },
     {
       name: '設定ファイルに似た名前でも *.config.* でなければ対象',
       filename: '/repo/packages/runtime/src/config.ts',
@@ -416,6 +504,14 @@ const lintWithAllow = (allow: readonly string[]) =>
     },
     '/repo/packages/cli/src/index.ts',
   );
+
+describe('no-ambient-inputs のメッセージ', () => {
+  it('ホームディレクトリを引数で渡す直し方を示す', () => {
+    expect(noAmbientInputsRule.meta.messages.noAmbientInput).toContain(
+      'ホームディレクトリ (homeDir) は関数の引数として',
+    );
+  });
+});
 
 describe('no-ambient-inputs の allow オプション', () => {
   it.each([
