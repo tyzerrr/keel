@@ -75,6 +75,8 @@ const expectResponseMessage =
   'expectResponse には method / route / status / code / count を静的なリテラルで直接記述したオブジェクトリテラルを渡してください。';
 const e2eRoleSchemaMessage =
   'roleSchema を e2e 側で定義しないでください。サーバーと食い違うと操作者の判定が誤ります。サーバーの認証ミドルウェアに渡しているのと同じスキーマを import して渡してください。';
+const e2eInlineIdempotencyKeyMessage =
+  'idempotencyKey に newIdempotencyKey() を直接書くと、毎回別のキーになり再送になりません。const key = qa.newIdempotencyKey(); で変数に取り、同じ key を各 apiRequest に渡してください。再送を検証しない場合は idempotencyKey を省略してください（自動で付きます）。';
 
 const e2eSyntax = [
   ...e2eEscapeHatches.map(([object, property, message]) => ({
@@ -123,6 +125,11 @@ const e2eSyntax = [
     selector:
       "CallExpression[callee.name='createKeelTest'] > ObjectExpression > Property:matches([key.name='roleSchema'], [key.value='roleSchema'])[value.type!='Identifier']",
     message: e2eRoleSchemaMessage,
+  },
+  {
+    selector:
+      "CallExpression:matches([callee.name='apiRequest'], [callee.property.name='apiRequest'], [callee.property.value='apiRequest']) > ObjectExpression > Property:matches([key.name='idempotencyKey'], [key.value='idempotencyKey']) > CallExpression:matches([callee.name='newIdempotencyKey'], [callee.property.name='newIdempotencyKey'], [callee.property.value='newIdempotencyKey'])",
+    message: e2eInlineIdempotencyKeyMessage,
   },
 ];
 
