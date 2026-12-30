@@ -345,6 +345,16 @@ describe('newFakeTimerTracker', () => {
       'const の別名のオプション',
       "const base = { toFake: ['setTimeout', 'setInterval'] }; const options = base; vi.useFakeTimers(options);",
     ],
+    ['shouldAdvanceTime: false', 'vi.useFakeTimers({ shouldAdvanceTime: false });'],
+    [
+      'shouldAdvanceTime: false を含む const のオプション',
+      'const options = { shouldAdvanceTime: false }; vi.useFakeTimers(options);',
+    ],
+    [
+      '両方を含む toFake と shouldAdvanceTime: false',
+      "vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'], shouldAdvanceTime: false });",
+    ],
+    ['advanceTimeDelta だけ', 'vi.useFakeTimers({ advanceTimeDelta: 20 });'],
     [
       '繰り返し使う const のオプション',
       'const options = { now: 0 }; vi.useFakeTimers(options); vi.useRealTimers(); vi.useFakeTimers(options);',
@@ -390,6 +400,26 @@ describe('newFakeTimerTracker', () => {
     [
       '__proto__ を含む const のオプション',
       "const options = { __proto__: { toFake: ['Date'] } }; vi.useFakeTimers(options);",
+    ],
+    ['shouldAdvanceTime: true', 'vi.useFakeTimers({ shouldAdvanceTime: true });'],
+    ['引用符付きの shouldAdvanceTime', "vi.useFakeTimers({ 'shouldAdvanceTime': true });"],
+    ['変数の shouldAdvanceTime', 'vi.useFakeTimers({ shouldAdvanceTime: advances });'],
+    ['省略記法の shouldAdvanceTime', 'vi.useFakeTimers({ shouldAdvanceTime });'],
+    [
+      'const に入れた false の shouldAdvanceTime',
+      'const advances = false; vi.useFakeTimers({ shouldAdvanceTime: advances });',
+    ],
+    [
+      'shouldAdvanceTime: true の const のオプション',
+      'const options = { shouldAdvanceTime: true }; vi.useFakeTimers(options);',
+    ],
+    [
+      '両方を含む toFake と shouldAdvanceTime: true',
+      "vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'], shouldAdvanceTime: true });",
+    ],
+    [
+      'advanceTimeDelta と shouldAdvanceTime: true',
+      'vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 20 });',
     ],
     ['スプレッドを含むオプション', 'vi.useFakeTimers({ now: 0, ...options });'],
     ['算出キー', "vi.useFakeTimers({ [name]: ['Date'] });"],
@@ -467,6 +497,16 @@ describe('newFakeTimerTracker', () => {
       '外側の beforeEach で一部だけ有効にした後の全部の有効化',
       "beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); }); it('a', () => { vi.useFakeTimers(); probe(); });",
       [false],
+    ],
+    [
+      '実時間に合わせて進む有効化に続けた全部の有効化',
+      "it('a', () => { vi.useFakeTimers({ shouldAdvanceTime: true }); vi.useFakeTimers(); probe(); });",
+      [false],
+    ],
+    [
+      '実時間に合わせて進む有効化から実タイマーへ戻した後の全部の有効化',
+      "it('a', () => { vi.useFakeTimers({ shouldAdvanceTime: true }); vi.useRealTimers(); vi.useFakeTimers(); probe(); });",
+      [true],
     ],
     [
       '実タイマーへの復帰を挟んだ全部の有効化',

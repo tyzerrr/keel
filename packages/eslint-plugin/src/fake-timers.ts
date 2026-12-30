@@ -156,6 +156,11 @@ const listsAwaitedTimers = (node: TSESTree.Node): boolean => {
   return !names.includes(null) && AWAITED_TIMER_NAMES.every((name) => names.includes(name));
 };
 
+const isFalseLiteral = (node: TSESTree.Node): boolean => {
+  const value = unwrapExpression(node);
+  return value.type === AST_NODE_TYPES.Literal && value.value === false;
+};
+
 const keepsAwaitedTimersFake = (property: TSESTree.ObjectLiteralElement): boolean => {
   if (
     property.type === AST_NODE_TYPES.SpreadElement ||
@@ -168,6 +173,9 @@ const keepsAwaitedTimersFake = (property: TSESTree.ObjectLiteralElement): boolea
   const key = readPropertyKeyName(property);
   if (key === 'toFake') {
     return listsAwaitedTimers(property.value);
+  }
+  if (key === 'shouldAdvanceTime') {
+    return isFalseLiteral(property.value);
   }
   return key !== null && key !== 'toNotFake' && key !== PROTOTYPE_KEY;
 };
