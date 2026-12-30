@@ -8,6 +8,7 @@ import {
   validateZodSchema,
 } from '@keel/runtime';
 import {
+  QA_NOW_COOKIE,
   QA_ROLE_COOKIE,
   QA_ROLE_HEADER,
   QA_ROLE_SOURCE,
@@ -24,10 +25,13 @@ import type { QaObservationActor } from './error-collector.type.ts';
 import {
   type QaBaseUrl,
   QaBaseUrlSchema,
+  type QaCookieBase,
   type QaCookieDomain,
   QaCookieDomainSchema,
   type QaCookiePath,
   QaCookiePathSchema,
+  type QaIsoDateTime,
+  type QaNowCookie,
   type QaRole,
   QaRoleSchema,
   type QaSession,
@@ -168,42 +172,34 @@ export const newQaSessionHeaders = (session: QaSession): QaSessionHeaders => ({
   [QA_USER_HEADER]: session.userId,
 });
 
-export const newQaSessionCookies = (
-  session: QaSession,
-  baseUrl: QaBaseUrl = DEFAULT_QA_BASE_URL,
-): QaSessionCookies => {
-  const target = parseUrlSafe(baseUrl)
+const resolveCookieTarget = (baseUrl: QaBaseUrl): QaCookieBase =>
+  parseUrlSafe(baseUrl)
     .andThen((url) =>
       validateZodSchema(QaCookieDomainSchema, url.hostname).map((domain) => ({
         domain,
+        path: COOKIE_ROOT_PATH,
         secure: url.protocol === 'https:',
       })),
     )
     .match(
-      (resolved) => resolved,
-      () => ({ domain: INVALID_FALLBACK_COOKIE_DOMAIN, secure: true }),
+      (target) => target,
+      () => ({ domain: INVALID_FALLBACK_COOKIE_DOMAIN, path: COOKIE_ROOT_PATH, secure: true }),
     );
+
+export const newQaSessionCookies = (
+  session: QaSession,
+  baseUrl: QaBaseUrl = DEFAULT_QA_BASE_URL,
+): QaSessionCookies => {
+  const target = resolveCookieTarget(baseUrl);
   return [
-    {
-      name: QA_TENANT_COOKIE,
-      value: session.tenantId,
-      domain: target.domain,
-      path: COOKIE_ROOT_PATH,
-      secure: target.secure,
-    },
-    {
-      name: QA_ROLE_COOKIE,
-      value: session.role,
-      domain: target.domain,
-      path: COOKIE_ROOT_PATH,
-      secure: target.secure,
-    },
-    {
-      name: QA_USER_COOKIE,
-      value: session.userId,
-      domain: target.domain,
-      path: COOKIE_ROOT_PATH,
-      secure: target.secure,
-    },
+    { name: QA_TENANT_COOKIE, value: session.tenantId, ...target },
+    { name: QA_ROLE_COOKIE, value: session.role, ...target },
+    { name: QA_USER_COOKIE, value: session.userId, ...target },
   ];
 };
+
+export const newQaNowCookie = (now: QaIsoDateTime, baseUrl: QaBaseUrl): QaNowCookie => ({
+  name: QA_NOW_COOKIE,
+  value: now,
+  ...resolveCookieTarget(baseUrl),
+});
