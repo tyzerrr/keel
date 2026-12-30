@@ -1,10 +1,15 @@
-import { dirname, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint, type Linter } from 'eslint';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { newKeelEslintConfig } from '../presets/eslint.config.mjs';
 
-const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const configPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const repositoryRoot = resolve(configPackageDir, '../..');
 
 const appEslint = new ESLint({
   cwd: '/repo',
@@ -437,5 +442,165 @@ describe('項目 5: アプリ本番コードでオブジェクトと配列の書
     const code = 'export const f = (a: { b: number }, xs: number[]) => { a.b = 1; xs.push(1); };\n';
     const messages = await lintKeel(code, 'packages/cli/src/sample.ts');
     expect(messages.filter((m) => m.message.includes(IMMUTABLE_MESSAGE_FRAGMENT))).toEqual([]);
+  });
+});
+
+describe('項目 6: 束縛への再代入を止めるルールがプリセットで有効である', () => {
+  const oxlintBin = join(configPackageDir, 'node_modules', '.bin', 'oxlint');
+  const oxlintPresetPath = join(configPackageDir, 'presets', 'oxlint.json');
+  const OxlintReportSchema = z.object({
+    diagnostics: z.array(
+      z.object({
+        code: z.string(),
+        severity: z.string(),
+      }),
+    ),
+  });
+  const createdDirs: string[] = [];
+
+  const createOxlintWorkspace = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'keel-cfg-rules-3-oxlint-'));
+    createdDirs.push(dir);
+    const installedPresetsDir = join(dir, 'node_modules', '@keel', 'config', 'presets');
+    mkdirSync(installedPresetsDir, { recursive: true });
+    copyFileSync(oxlintPresetPath, join(installedPresetsDir, 'oxlint.json'));
+    writeFileSync(
+      join(dir, 'oxlint.json'),
+      JSON.stringify({
+        extends: ['./node_modules/@keel/config/presets/oxlint.json'],
+      }),
+    );
+    writeFileSync(join(dir, 'dep.ts'), 'export const imported = 1;\n');
+    return dir;
+  };
+
+  const runOxlintOnFile = (
+    dir: string,
+    relativePath: string,
+    code: string,
+  ): { readonly status: number | null; readonly codes: readonly string[] } => {
+    const fullPath = join(dir, relativePath);
+    mkdirSync(dirname(fullPath), { recursive: true });
+    writeFileSync(fullPath, code);
+    const result = spawnSync(
+      oxlintBin,
+      ['-c', 'oxlint.json', '-f', 'json', '--deny-warnings', relativePath],
+      { cwd: dir, encoding: 'utf8' },
+    );
+    const parsed = OxlintReportSchema.parse(JSON.parse(result.stdout));
+    return {
+      status: result.status,
+      codes: parsed.diagnostics.map(({ code: diagCode }) => diagCode),
+    };
+  };
+
+  afterEach(() => {
+    for (const dir of createdDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [
+      '仮引数への直接再代入',
+      'apps/api/src/param.ts',
+      'export const f = (x: number): number => {\n  x = 2;\n  return x;\n};\n',
+    ],
+    [
+      '仮引数への複合代入',
+      'apps/api/src/param-compound.ts',
+      'export const f = (x: number): number => {\n  x += 1;\n  return x;\n};\n',
+    ],
+    [
+      '仮引数への更新演算',
+      'apps/api/src/param-update.ts',
+      'export const f = (x: number): number => {\n  x++;\n  return x;\n};\n',
+    ],
+    [
+      '仮引数への分割代入再代入',
+      'apps/api/src/param-destruct.ts',
+      'export const f = (x: number): number => {\n  [x] = [2];\n  return x;\n};\n',
+    ],
+    [
+      'for-of での仮引数再代入',
+      'apps/api/src/param-for-of.ts',
+      'export const f = (x: number, xs: readonly number[]): number => {\n  for (x of xs) {\n    void x;\n  }\n  return x;\n};\n',
+    ],
+    [
+      'テストファイルでの仮引数再代入',
+      'apps/api/src/param.test.ts',
+      'export const f = (x: number): number => {\n  x = 2;\n  return x;\n};\n',
+    ],
+    [
+      'e2e ファイルでの仮引数再代入',
+      'e2e/smoke.spec.ts',
+      'export const f = (x: number): number => {\n  x = 2;\n  return x;\n};\n',
+    ],
+  ])('oxlint プリセットが %s を eslint(no-param-reassign) で禁止する', (_label, filePath, code) => {
+    const dir = createOxlintWorkspace();
+    const { status, codes } = runOxlintOnFile(dir, filePath, code);
+    expect(status).toBe(1);
+    expect(codes).toContain('eslint(no-param-reassign)');
+  });
+
+  it.each([
+    [
+      'function 宣言への再代入',
+      'eslint(no-func-assign)',
+      'apps/api/src/func.ts',
+      'export function f(): number {\n  return 1;\n}\nf = (): number => 2;\n',
+    ],
+    [
+      'catch 束縛への再代入',
+      'eslint(no-ex-assign)',
+      'apps/api/src/ex.ts',
+      'export const f = (): void => {\n  try {\n    void 0;\n  } catch (e) {\n    e = 1;\n    void e;\n  }\n};\n',
+    ],
+    [
+      'import 束縛への再代入',
+      'eslint(no-import-assign)',
+      'imp.ts',
+      "import { imported } from './dep.ts';\nimported = 2;\nexport const y: number = imported;\n",
+    ],
+    [
+      'class 宣言への再代入',
+      'eslint(no-class-assign)',
+      'apps/api/src/cls.ts',
+      'export class C {}\nC = class {};\n',
+    ],
+    [
+      'グローバル束縛への再代入',
+      'eslint(no-global-assign)',
+      'apps/api/src/global.ts',
+      'Object = Object;\nexport const y = Object;\n',
+    ],
+    [
+      'const 束縛への再代入',
+      'eslint(no-const-assign)',
+      'apps/api/src/const.ts',
+      'export const x = 1;\nx = 2;\n',
+    ],
+  ])(
+    'oxlint プリセットが %s を %s で禁止することを固定する',
+    (_label, expectedCode, filePath, code) => {
+      const dir = createOxlintWorkspace();
+      const { status, codes } = runOxlintOnFile(dir, filePath, code);
+      expect(status).toBe(1);
+      expect(codes).toContain(expectedCode);
+    },
+  );
+
+  it.each([
+    ['仮引数を読み取り新しい値を返す', 'export const inc = (x: number): number => x + 1;\n'],
+    ['デフォルト引数', "export const greet = (name = 'guest'): string => name;\n"],
+    [
+      '分割代入パラメータの読み取り',
+      'export const pick = ({ id }: { readonly id: string }): string => id;\n',
+    ],
+  ])('再代入しない正当なコード (%s) は許可する', (_label, code) => {
+    const dir = createOxlintWorkspace();
+    const { status, codes } = runOxlintOnFile(dir, 'apps/api/src/valid.ts', code);
+    expect(status).toBe(0);
+    expect(codes).toEqual([]);
   });
 });
