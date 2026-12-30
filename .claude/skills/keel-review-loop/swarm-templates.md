@@ -87,6 +87,7 @@
 - コマンド検証が必要な場合は、Worker Swarm 停止中とオーケストレータから明示された場合に限り、`git worktree add --detach /tmp/keel-review-<PR番号>-<SHA先頭7桁> <headRefOid>` の隔離 worktree で実行し、終了後に `git worktree remove --force` で削除する。
 - diff は必ず baseRefName との差分で読む。下位 PR 由来の問題は「スタック下位の問題」に分ける。
 - 6 要素（ID・重大度・場所・壊れ方・修正・ラチェット先）を満たせない指摘は書かない。nit を水増ししない。
+- Lint ルールの追加を提案する前に、`git --no-pager show <headRefOid>:packages/eslint-plugin/src/index.ts` の `rules` を読み、同じ目的のルールがすでにないことを確かめる（あれば「既存のルールの拡張」として書く）。
 - PR-03 に従いロックファイルが最上段に分離されている中間 PR で、単体の `pnpm install --frozen-lockfile` が通らないことは欠陥にしない。
 - 下位 PR の should が上位で解消済みと判断する場合は、`git --no-pager show <解消commitのSHA> -- <path>` と `git --no-pager show <上位PRのheadRefOid>:<path>` で実地確認し、PR 番号と SHA をコメントに書く。
 - `gh pr review --approve` / `--request-changes`、`gh pr merge`、`gh pr close` は絶対に実行しない。担当以外の PR には書き込まない。
@@ -219,13 +220,13 @@ pnpm-lock.yaml の変更: なし
 
 ## 最初に読むもの
 - .claude/skills/keel-review/SKILL.md Step 6、antipatterns.md の LINT カテゴリ
-- packages/eslint-plugin/src/index.ts と既存ルール 1 つ（命名・テスト構成を合わせるため）
+- packages/eslint-plugin/src/index.ts と packages/eslint-plugin/src/ 配下の共通モジュール（ast.ts、expression.ts、origin.ts、invocation.ts、object-use.ts、file-target.ts、db-handle.ts、e2e-spec.ts、allow-pattern.ts、global-object.ts、react-name.ts、fake-timers.ts、testing/rule-tester.ts）を確認し、同じ判定をルール内に重複実装しない
 
 ## 境界
 - 新しい stacked PR を 1 本作る。新規ブランチ名は <新規ブランチ名（対象ブランチ接頭辞がある場合はその接頭辞で始める）> とし、base は現在のスタック最上段のコード PR のブランチ <base ブランチ>（ロックファイル専用 PR がある場合はその直下に挿入し、ロックファイル PR を新 PR の上へ付け替える）。
 - 変更は <= 5 ファイル、1 PR = 1 ルール。pnpm-lock.yaml は変更しない。
-- TDD で進める: 先に RuleTester の invalid（すり抜けパターン LINT-02 を含む）と valid（誤検知パターン LINT-03 を含む）を書いて失敗を確認し、次に実装する。ルールは recommended または strict プリセットに登録する（LINT-06）。エラーメッセージには代替手段を書く（LINT-04）。
-- 同じ PR で .claude/skills/keel-review/antipatterns.md の該当項目を更新する（完全に機械強制できたら削除）。
+- TDD で進める: packages/eslint-plugin/src/testing/rule-tester.ts の newRuleTester()（型情報付きは newTypedRuleTester()）を使い、先に invalid（すり抜けパターン LINT-02 を含む）と valid（誤検知パターン LINT-03 を含む）を書いて失敗を確認し、次に実装する。ルールは recommended または strict プリセットに登録する（LINT-06）。エラーメッセージには代替手段を書く（LINT-04）。
+- 同じ PR で .claude/skills/keel-review/antipatterns.md の該当項目を更新する（完全に機械強制できたら削除。packages/config/test/docs-*.test.ts の文書整合性ラチェットも通す）。
 - ラベル操作・コメント投稿・Approve・マージ・クローズはしない。コード内コメントは追加しない。
 - すべての gh / git の先頭に `GH_PAGER=cat PAGER=cat` を付け、git には `--no-pager` を渡す。
 
@@ -271,14 +272,14 @@ Step 5 で `mergable` を付けるときに投稿する。1 行目・2 行目は
 
 ### keel lint 追加ルール提案
 
-<指摘 0 件でも、この PR で作者が手作業で安全に書いたパターンや、まだ keel lint で機械強制されていない不変条件を評価して記入する。該当なしの場合は表と仕様案を削除し、「なし — <確認した範囲と既存ルールで十分な理由>」と記載する>
+<指摘 0 件でも、この PR で作者が手作業で安全に書いたパターンや、まだ keel lint で機械強制されていない不変条件を評価して記入する。Lint ルールの追加を提案する前に、対象の PR の head で `packages/eslint-plugin/src/index.ts` の `rules` を読み、同じ目的のルールがすでにないことを確かめる（あれば「既存のルールの拡張」として書く）。該当なしの場合は表と仕様案を削除し、「なし — <確認した範囲と既存ルールで十分な理由>」と記載する>
 
 | # | 種別 | ルール名 / 設定 | 対象パターン・元の指摘 | 追加先 |
 |---|---|---|---|---|
 | R1 | <`@keel/eslint-plugin` 新ルール \| 既存 ESLint / oxlint ルール \| `dependency-cruiser` \| `ls-lint`> | <`@keel/<kebab-case>` などのルール名、または変更する設定> | <`<path>:L<行>` で作者が手作業で守っていたパターン、または前回の F 番号> | <`recommended` \| `strict` \| `eslint.config.js` \| `dependency-cruiser.cjs` \| `ls-lint.yaml`> |
 
 <details>
-<summary>R1 <ルール名> の仕様案</summary>
+<summary>R1 <code><ルール名></code> の仕様案</summary>
 
 - **禁止する形**: <検出したい AST 上の条件・依存方向・ファイル配置を 1 文で>
 - **エラーメッセージ**: <禁止理由だけでなく、代わりに何を使うべきかを含める>
