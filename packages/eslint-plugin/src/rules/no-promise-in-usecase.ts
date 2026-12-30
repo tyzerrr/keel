@@ -1,16 +1,18 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { readMemberPropertyName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { extractRelativeSegment, isTestFile } from '../file-target.ts';
+import { isGlobalObject } from '../global-object.ts';
+import { readResolvedMemberName, readResolvedPropertyKeyName } from '../origin.ts';
 
-const TEST_FILE_PATTERN = /(?:^|\/)[^/]+\.(?:test|spec)\.[^/]+$/;
-
-const DOMAIN_OR_USECASE_PATTERN = /(?:^|\/)apps\/api\/src\/(?:domain|usecase)\//;
+const TARGET_DIRECTORIES: readonly `${string}/`[] = [
+  'apps/api/src/domain/',
+  'apps/api/src/usecase/',
+];
 
 const PROMISE_TYPE_NAMES: ReadonlySet<string> = new Set(['Promise', 'PromiseLike']);
 
-const GLOBAL_OBJECTS: ReadonlySet<string> = new Set(['globalThis', 'global']);
-
-const MAX_ALIAS_DEPTH = 5;
+const NESTED_GLOBAL_KEYS: ReadonlySet<string> = new Set(['globalThis', 'global', 'window', 'self']);
 
 const TYPE_SPACE_DEFINITIONS: ReadonlySet<TSESLint.Scope.Definition['type']> = new Set([
   TSESLint.Scope.DefinitionType.Type,
@@ -20,13 +22,9 @@ const TYPE_SPACE_DEFINITIONS: ReadonlySet<TSESLint.Scope.Definition['type']> = n
   TSESLint.Scope.DefinitionType.ImportBinding,
 ]);
 
-const isTargetFilename = (filename: string): boolean => {
-  const normalized = normalizeFilename(filename);
-  if (TEST_FILE_PATTERN.test(normalized)) {
-    return false;
-  }
-  return DOMAIN_OR_USECASE_PATTERN.test(normalized);
-};
+const isTargetFilename = (filename: string): boolean =>
+  !isTestFile(filename) &&
+  TARGET_DIRECTORIES.some((directory) => extractRelativeSegment(filename, directory) !== null);
 
 const hasValueSpaceDefinition = (
   scope: TSESLint.Scope.Scope,
@@ -151,19 +149,6 @@ const isHeritageNode = (node: TSESTree.Node | undefined): boolean =>
   node?.type === AST_NODE_TYPES.TSInterfaceHeritage ||
   node?.type === AST_NODE_TYPES.TSClassImplements;
 
-const unwrapExpression = (node: TSESTree.Node): TSESTree.Node =>
-  node.type === AST_NODE_TYPES.ChainExpression ||
-  node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-  node.type === AST_NODE_TYPES.TSAsExpression ||
-  node.type === AST_NODE_TYPES.TSNonNullExpression
-    ? unwrapExpression(node.expression)
-    : node;
-
-const readPatternKeyName = (property: TSESTree.Property): string | null =>
-  !property.computed && property.key.type === AST_NODE_TYPES.Identifier
-    ? property.key.name
-    : readStaticString(property.key);
-
 export const noPromiseInUsecaseRule = createRule<
   [],
   'noAsyncFunction' | 'noPromiseReturnType' | 'noPromiseValue'
@@ -191,62 +176,31 @@ export const noPromiseInUsecaseRule = createRule<
       return {};
     }
 
-    const isGlobalObjectExpr = (
-      rawNode: TSESTree.Node,
-      scope: TSESLint.Scope.Scope,
-      depth: number,
-    ): boolean => {
-      if (depth > MAX_ALIAS_DEPTH) {
-        return false;
-      }
-      const node = unwrapExpression(rawNode);
-      if (node.type === AST_NODE_TYPES.Identifier) {
-        const valueDefinitions = (ASTUtils.findVariable(scope, node)?.defs ?? []).filter(
-          (definition) => definition.type !== TSESLint.Scope.DefinitionType.Type,
-        );
-        if (valueDefinitions.length === 0) {
-          return GLOBAL_OBJECTS.has(node.name);
-        }
-        return valueDefinitions.some(
-          (definition) =>
-            definition.node.type === AST_NODE_TYPES.VariableDeclarator &&
-            definition.node.id.type === AST_NODE_TYPES.Identifier &&
-            definition.node.init !== null &&
-            isGlobalObjectExpr(
-              definition.node.init,
-              context.sourceCode.getScope(definition.node),
-              depth + 1,
-            ),
-        );
-      }
-      return (
-        node.type === AST_NODE_TYPES.MemberExpression &&
-        GLOBAL_OBJECTS.has(readMemberPropertyName(node) ?? '') &&
-        isGlobalObjectExpr(node.object, scope, depth + 1)
-      );
-    };
+    const { sourceCode } = context;
 
-    const checkGlobalObjectPattern = (pattern: TSESTree.ObjectPattern, depth: number): void => {
-      if (depth > MAX_ALIAS_DEPTH) {
-        return;
-      }
+    const isGlobalObjectValue = (node: TSESTree.Node): boolean =>
+      isGlobalObject(node, sourceCode, { mutable: true });
+
+    const checkGlobalObjectPattern = (pattern: TSESTree.ObjectPattern): void => {
       for (const property of pattern.properties) {
         if (property.type !== AST_NODE_TYPES.Property) {
           continue;
         }
-        const keyName = readPatternKeyName(property);
+        const keyName = readResolvedPropertyKeyName(property, sourceCode);
         if (keyName === 'Promise') {
           context.report({ node: property, messageId: 'noPromiseValue' });
           continue;
         }
-        if (keyName !== null && GLOBAL_OBJECTS.has(keyName)) {
-          const target =
-            property.value.type === AST_NODE_TYPES.AssignmentPattern
-              ? property.value.left
-              : property.value;
-          if (target.type === AST_NODE_TYPES.ObjectPattern) {
-            checkGlobalObjectPattern(target, depth + 1);
-          }
+        const target =
+          property.value.type === AST_NODE_TYPES.AssignmentPattern
+            ? property.value.left
+            : property.value;
+        if (
+          keyName !== null &&
+          NESTED_GLOBAL_KEYS.has(keyName) &&
+          target.type === AST_NODE_TYPES.ObjectPattern
+        ) {
+          checkGlobalObjectPattern(target);
         }
       }
     };
@@ -265,7 +219,7 @@ export const noPromiseInUsecaseRule = createRule<
     const checkHeritage = (
       node: TSESTree.TSInterfaceHeritage | TSESTree.TSClassImplements,
     ): void => {
-      const scope = context.sourceCode.getScope(node);
+      const scope = sourceCode.getScope(node);
       const name = readHeritagePromiseName(node.expression, scope);
       if (name !== null) {
         context.report({
@@ -281,7 +235,7 @@ export const noPromiseInUsecaseRule = createRule<
       FunctionExpression: checkExecutableFunction,
       ArrowFunctionExpression: checkExecutableFunction,
       TSTypeReference(node) {
-        const scope = context.sourceCode.getScope(node);
+        const scope = sourceCode.getScope(node);
         const name = readGlobalTypeReferenceName(node, scope);
         if (name === null || !PROMISE_TYPE_NAMES.has(name)) {
           return;
@@ -302,8 +256,8 @@ export const noPromiseInUsecaseRule = createRule<
           return;
         }
         if (
-          readMemberPropertyName(node) === 'Promise' &&
-          isGlobalObjectExpr(node.object, context.sourceCode.getScope(node), 0)
+          readResolvedMemberName(node, sourceCode) === 'Promise' &&
+          isGlobalObjectValue(node.object)
         ) {
           context.report({ node, messageId: 'noPromiseValue' });
         }
@@ -312,13 +266,13 @@ export const noPromiseInUsecaseRule = createRule<
         if (
           node.id.type === AST_NODE_TYPES.ObjectPattern &&
           node.init !== null &&
-          isGlobalObjectExpr(node.init, context.sourceCode.getScope(node), 0)
+          isGlobalObjectValue(node.init)
         ) {
-          checkGlobalObjectPattern(node.id, 0);
+          checkGlobalObjectPattern(node.id);
         }
       },
       'Program:exit'() {
-        const globalScope = context.sourceCode.scopeManager?.globalScope;
+        const globalScope = sourceCode.scopeManager?.globalScope;
         if (globalScope === undefined || globalScope === null) {
           return;
         }

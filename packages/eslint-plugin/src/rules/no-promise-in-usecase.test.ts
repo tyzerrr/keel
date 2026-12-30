@@ -1,19 +1,9 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noPromiseInUsecaseRule } from './no-promise-in-usecase.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const domainFile = '/repo/apps/api/src/domain/invoice.ts';
 const usecaseFile = '/repo/apps/api/src/usecase/interactors/create-invoice.ts';
@@ -21,6 +11,17 @@ const usecaseInterfaceFile = '/repo/apps/api/src/usecase/interfaces/invoice-repo
 
 ruleTester.run('no-promise-in-usecase', noPromiseInUsecaseRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'registry.Promise',
+      use: (x) => `export const run = () => ${x}.resolve(1);`,
+      filename: usecaseFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+    }),
+    {
+      name: 'グローバルオブジェクトと同名のローカル変数の Promise プロパティは許可される',
+      filename: usecaseFile,
+      code: 'export const run = (window: Registry, self: Registry) => { const { Promise: P } = self; return [window.Promise, P]; };',
+    },
     {
       name: 'usecase で ResultAsync<T, E> を返す関数やアロー関数は許可される',
       filename: usecaseFile,
@@ -78,6 +79,55 @@ ruleTester.run('no-promise-in-usecase', noPromiseInUsecaseRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'Promise',
+      use: (x) => `export const run = () => ${x}.resolve(1);`,
+      filename: usecaseFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      except: ['nullishSelf'],
+      errors: [{ messageId: 'noPromiseValue' }],
+    }),
+    ...newBypassCases({
+      target: 'globalThis.Promise',
+      use: (x) => `export const run = () => ${x}.resolve(1);`,
+      filename: usecaseFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      except: ['nullishSelf'],
+      errors: [{ messageId: 'noPromiseValue' }],
+    }),
+    ...newBypassCases({
+      target: 'globalThis.global',
+      use: (x) => `export const run = () => ${x}.Promise.resolve(1);`,
+      filename: usecaseFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'noPromiseValue' }],
+    }),
+    ...newBypassCases({
+      target: 'globalThis',
+      use: (x) => `const { Promise: P } = ${x}; export const run = () => P.resolve(1);`,
+      filename: usecaseFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noPromiseValue' }],
+    }),
+    {
+      name: 'window / self 経由の Promise と、入れ子や const のキーによる分割代入もエラーになる',
+      filename: usecaseFile,
+      code: "const KEY = 'Promise'; export const a = () => window.Promise.resolve(1); export const b = () => self.Promise.resolve(1); const { global: { Promise: P } } = globalThis; const { ['globalThis']: { Promise: Q } = fallback } = globalThis; const { [KEY]: R } = globalThis; const { window: { Promise: { resolve } } } = globalThis;",
+      errors: [
+        { messageId: 'noPromiseValue' },
+        { messageId: 'noPromiseValue' },
+        { messageId: 'noPromiseValue' },
+        { messageId: 'noPromiseValue' },
+        { messageId: 'noPromiseValue' },
+        { messageId: 'noPromiseValue' },
+      ],
+    },
+    {
+      name: 'テストではない *.test.type.ts は対象になる',
+      filename: '/repo/apps/api/src/domain/invoice.test.type.ts',
+      code: 'export type Load = () => Promise<string>;',
+      errors: [{ messageId: 'noPromiseReturnType', data: { name: 'Promise' } }],
+    },
     {
       name: 'usecase の async 関数宣言はエラーになる',
       filename: usecaseFile,
