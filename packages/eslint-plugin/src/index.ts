@@ -32,6 +32,7 @@ import { noRawFormElementsRule } from './rules/no-raw-form-elements.ts';
 import { noRealTimeWaitInTestsRule } from './rules/no-real-time-wait-in-tests.ts';
 import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
 import { noReexportGuardedApiRule } from './rules/no-reexport-guarded-api.ts';
+import { noRepeatedEmptyCountInE2eRule } from './rules/no-repeated-empty-count-in-e2e.ts';
 import { noSameTypePositionalParamsRule } from './rules/no-same-type-positional-params.ts';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.ts';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.ts';
@@ -128,6 +129,7 @@ export const rules = {
   'no-reexport-guarded-api': noReexportGuardedApiRule,
   'require-relative-import-extension': requireRelativeImportExtensionRule,
   'no-same-type-positional-params': noSameTypePositionalParamsRule,
+  'no-repeated-empty-count-in-e2e': noRepeatedEmptyCountInE2eRule,
 };
 
 const basePlugin = {
@@ -206,6 +208,7 @@ const strictRules = {
   '@keel/no-real-time-wait-in-tests': 'error',
   '@keel/no-blind-async-wait-in-tests': 'error',
   '@keel/no-same-type-positional-params': 'error',
+  '@keel/no-repeated-empty-count-in-e2e': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
