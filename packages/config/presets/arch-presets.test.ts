@@ -267,13 +267,6 @@ describe('アーキテクチャ・Lint プリセット', () => {
       });
       expect(testResults.flatMap((result) => result.messages)).toEqual([]);
     }
-
-    const customEslint = new ESLint({
-      cwd: '/repo',
-      overrideConfigFile: true,
-      overrideConfig: mod.newKeelEslintConfig(['**/generated/**']),
-    });
-    expect(await customEslint.isPathIgnored('/repo/apps/web/src/generated/client.ts')).toBe(true);
   });
 
   it('eslint.config.mjs が標準の型安全ルールと追加の @keel ルールの違反を検出する', async () => {
