@@ -143,7 +143,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-naive-timestamp',
   'no-optional-openapi-body',
   'no-swallowed-result',
-  'require-idempotency-header-in-mutating-fetch',
   'require-idempotency-store-in-app',
   'require-idempotency-unique-index',
   'require-keel-base-columns',
@@ -231,8 +230,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(50);
-    expect(strictKeys.size).toBe(77);
+    expect(recommendedKeys.size).toBe(49);
+    expect(strictKeys.size).toBe(76);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -248,7 +247,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(127);
+    expect(severities).toHaveLength(125);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -609,12 +608,6 @@ describe('@keel/eslint-plugin', () => {
       'no-blind-async-wait-in-tests',
       '/repo/apps/api/src/app.test.ts',
       'await Promise.resolve();',
-    ],
-    [
-      'recommended',
-      'require-idempotency-header-in-mutating-fetch',
-      '/repo/apps/web/src/features/clients/api.ts',
-      "import { apiFetch } from '../../shared/api-client.ts'; export const create = () => apiFetch('/api/clients', Schema, { method: 'POST' });",
     ],
     [
       'recommended',
