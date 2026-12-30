@@ -34,6 +34,7 @@ import { noRawDbRule } from './rules/no-raw-db.ts';
 import { noRawFormElementsRule } from './rules/no-raw-form-elements.ts';
 import { noRawRouteRegistrationRule } from './rules/no-raw-route-registration.ts';
 import { noRealTimeWaitInTestsRule } from './rules/no-real-time-wait-in-tests.ts';
+import { noRawWebRequestRule } from './rules/no-raw-web-request.ts';
 import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
 import { noReexportGuardedApiRule } from './rules/no-reexport-guarded-api.ts';
 import { noRepeatedEmptyCountInE2eRule } from './rules/no-repeated-empty-count-in-e2e.ts';
@@ -153,6 +154,7 @@ export const rules = {
   'no-stateful-regexp-test': noStatefulRegexpTestRule,
   'no-dynamic-env-lookup': noDynamicEnvLookupRule,
   'no-wide-record-lookup': noWideRecordLookupRule,
+  'no-raw-web-request': noRawWebRequestRule,
 };
 
 const basePlugin = {
@@ -212,6 +214,7 @@ const recommendedRules = {
   '@keel/require-relative-import-extension': 'error',
   '@keel/static-qa-test-title': 'error',
   '@keel/require-qa-reset-in-qa-spec': 'error',
+  '@keel/no-raw-web-request': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
