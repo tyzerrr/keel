@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import * as allowPattern from './allow-pattern.ts';
 import * as ast from './ast.ts';
 import * as dbHandle from './db-handle.ts';
+import * as e2eSpec from './e2e-spec.ts';
 import * as expression from './expression.ts';
 import * as fakeTimers from './fake-timers.ts';
 import * as fileTarget from './file-target.ts';
@@ -85,6 +86,7 @@ const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
     allowPattern,
     ast,
     dbHandle,
+    e2eSpec,
     expression,
     fakeTimers,
     fileTarget,

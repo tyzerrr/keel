@@ -1,20 +1,24 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readImportedName, readStaticString } from '../ast.ts';
+import { readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-import { climbWrappers, unwrapExpression } from '../expression.ts';
+import {
+  findEnclosingTestCall,
+  isE2eSpecFile,
+  isNamedOrigin,
+  listMethodReceiverOrigins,
+  listStaticStrings,
+} from '../e2e-spec.ts';
+import { unwrapExpression } from '../expression.ts';
 import { hasSpreadBefore } from '../invocation.ts';
 import { isMethodReference, listPossibleInvocations, traceOrigins } from '../origin.ts';
 import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
 
 const TRACE_OPTIONS: TraceOptions = { mutable: true };
 
-const E2E_SPEC_FILE_PATTERN = /(?:^|\/)e2e\/.+\.spec\.[cm]?[jt]sx?$/;
-const PACKAGES_E2E_PATTERN = /(?:^|\/)packages\/e2e\//;
 const TABLE_SUFFIX_PATTERN = /\.(?:row|summary)$/;
 const ROW_TEST_ID_PATTERN = /\.row$/;
 const EMPTY_STATE_TEXT_PATTERN = /(?<![\d,])0\s*件|ありません/;
 
-const TEST_MODIFIERS: ReadonlySet<string> = new Set(['only', 'skip', 'fixme', 'fail']);
 const NAVIGATION_METHODS: ReadonlySet<string> = new Set(['goto', 'reload', 'goBack', 'goForward']);
 const TRACKED_MATCHERS: ReadonlySet<string> = new Set([
   'toHaveCount',
@@ -23,55 +27,6 @@ const TRACKED_MATCHERS: ReadonlySet<string> = new Set([
   'toBeVisible',
 ]);
 const LOCATOR_CHAIN_METHODS: ReadonlySet<string> = new Set(['filter', 'first', 'last', 'nth']);
-
-const isE2eSpecFile = (filename: string): boolean => {
-  const normalized = normalizeFilename(filename);
-  return !PACKAGES_E2E_PATTERN.test(normalized) && E2E_SPEC_FILE_PATTERN.test(normalized);
-};
-
-const isNamedOrigin = (origin: ValueOrigin, expectedName: string): boolean =>
-  (origin.node.type === AST_NODE_TYPES.Identifier && origin.node.name === expectedName) ||
-  (origin.node.type === AST_NODE_TYPES.ImportSpecifier &&
-    readImportedName(origin.node) === expectedName);
-
-const isPlaywrightTestCallee = (
-  callee: TSESTree.Node,
-  sourceCode: Readonly<TSESLint.SourceCode>,
-): boolean =>
-  traceOrigins(callee, sourceCode, TRACE_OPTIONS).some((origin) => {
-    if (origin.path.length === 0) {
-      return isNamedOrigin(origin, 'test');
-    }
-    const [modifier] = origin.path;
-    return (
-      origin.path.length === 1 &&
-      modifier !== undefined &&
-      modifier !== null &&
-      TEST_MODIFIERS.has(modifier) &&
-      isNamedOrigin(origin, 'test')
-    );
-  });
-
-const findEnclosingTestCall = (
-  node: TSESTree.Node,
-  sourceCode: Readonly<TSESLint.SourceCode>,
-): TSESTree.CallExpression | null => {
-  const { parent } = node;
-  if (!parent) {
-    return null;
-  }
-  if (ASTUtils.isFunction(parent)) {
-    const outer = climbWrappers(parent);
-    if (
-      outer.parent?.type === AST_NODE_TYPES.CallExpression &&
-      outer.parent.arguments.some((argument) => argument === outer) &&
-      isPlaywrightTestCallee(outer.parent.callee, sourceCode)
-    ) {
-      return outer.parent;
-    }
-  }
-  return findEnclosingTestCall(parent, sourceCode);
-};
 
 const isExpectCall = (
   call: TSESTree.CallExpression,
@@ -119,21 +74,6 @@ const listPageKeysFromOrigins = (
   ),
 ];
 
-const listStaticStrings = (
-  node: TSESTree.Node,
-  sourceCode: Readonly<TSESLint.SourceCode>,
-): readonly string[] => [
-  ...new Set(
-    traceOrigins(node, sourceCode, TRACE_OPTIONS).flatMap((origin) => {
-      if (origin.path.length > 0) {
-        return [];
-      }
-      const value = readStaticString(unwrapExpression(origin.node));
-      return value === null ? [] : [value];
-    }),
-  ),
-];
-
 const isZeroNumericArgument = (
   node: TSESTree.Node,
   sourceCode: Readonly<TSESLint.SourceCode>,
@@ -144,53 +84,6 @@ const isZeroNumericArgument = (
     }
     const value = unwrapExpression(origin.node, { wrappers: 'checked' });
     return value.type === AST_NODE_TYPES.Literal && value.value === 0;
-  });
-
-const listMethodReceiverOrigins = (
-  call: TSESTree.CallExpression,
-  methodNames: ReadonlySet<string>,
-  sourceCode: Readonly<TSESLint.SourceCode>,
-): readonly {
-  readonly methodName: string;
-  readonly receivers: readonly ValueOrigin[];
-  readonly args: readonly TSESTree.CallExpressionArgument[] | null;
-}[] =>
-  listPossibleInvocations(call, sourceCode, TRACE_OPTIONS).flatMap((invocation) => {
-    if (invocation.kind === 'bind') {
-      return [];
-    }
-    if (invocation.kind !== 'direct' && invocation.thisArgument !== null) {
-      const matched = [
-        ...new Set(
-          traceOrigins(invocation.callee, sourceCode, TRACE_OPTIONS).flatMap((origin) => {
-            const name = origin.path.at(-1);
-            return name !== undefined && name !== null && methodNames.has(name) ? [name] : [];
-          }),
-        ),
-      ];
-      if (matched.length === 0) {
-        return [];
-      }
-      const receivers = traceOrigins(invocation.thisArgument, sourceCode, TRACE_OPTIONS);
-      return matched.map((methodName) => ({
-        methodName,
-        receivers,
-        args: invocation.arguments,
-      }));
-    }
-    return traceOrigins(invocation.callee, sourceCode, TRACE_OPTIONS).flatMap((origin) => {
-      const methodName = origin.path.at(-1);
-      if (methodName === undefined || methodName === null || !methodNames.has(methodName)) {
-        return [];
-      }
-      return [
-        {
-          methodName,
-          receivers: [{ node: origin.node, path: origin.path.slice(0, -1) }],
-          args: invocation.arguments,
-        },
-      ];
-    });
   });
 
 const listGetByTestIdLocators = (
