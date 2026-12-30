@@ -107,6 +107,16 @@ ruleTester.run('no-query-cache-call-in-render', noQueryCacheCallInRenderRule, {
       filename: 'C:\\repo\\packages\\ui\\src\\toast.tsx',
       code: `export const Toast = () => { ${QC} void qc.invalidateQueries(); return <div />; };`,
     },
+    {
+      name: '名前を特定できない算出キーで呼び出す refetch のメンバーは報告しない',
+      filename: HOOK,
+      code: 'export const useReload = (refetch: () => void, key: string) => { refetch[key](); refetch.call[key](); };',
+    },
+    {
+      name: '関数を bind しただけでイベントハンドラに渡すなら、その中で呼べる',
+      filename: PAGE,
+      code: `export const ClientsPage = () => { ${QC} return <button onClick={(() => { void qc.resetQueries(); }).bind(undefined)} onBlur={enabled ? () => { void qc.resetQueries(); } : undefined}>reload</button>; };`,
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -130,7 +140,8 @@ ruleTester.run('no-query-cache-call-in-render', noQueryCacheCallInRenderRule, {
       target: '(() => { void qc.resetQueries(); })',
       use: (x) => `export const useReload = () => { ${x}(); return null; };`,
       filename: HOOK,
-      covers: ['wrapper'],
+      covers: ['wrapper', 'branch'],
+      except: ['nullishSelf'],
       errors: inRender('resetQueries'),
     }),
     ...newBypassCases({
@@ -284,6 +295,36 @@ ruleTester.run('no-query-cache-call-in-render', noQueryCacheCallInRenderRule, {
           column: 66,
         },
       ],
+    },
+    {
+      name: '仮引数で受け取った refetch への入れ子の call / apply や const のキー、call の bind でも報告する',
+      filename: HOOK,
+      code: "export const useReload = (refetch: () => void) => { const CALL = 'call'; refetch.call.call(refetch); refetch.apply.call(refetch, undefined, []); refetch[CALL](undefined); refetch.call.bind(refetch)(undefined); };",
+      errors: [
+        ...inRender('refetch'),
+        ...inRender('refetch'),
+        ...inRender('refetch'),
+        ...inRender('refetch'),
+      ],
+    },
+    {
+      name: 'call / apply / bind / Reflect.apply でその場で実行する関数の中でも報告する',
+      filename: HOOK,
+      code: `export const useReload = () => { ${QC} (() => { void qc.resetQueries(); }).call(undefined); (() => { void qc.removeQueries(); }).apply(undefined, []); (() => { void qc.cancelQueries(); }).bind(undefined)(); Reflect.apply(() => { void qc.refetchQueries(); }, undefined, []); ((() => { void qc.invalidateQueries(); }).call satisfies Fn)(undefined); (enabled ? (() => { qc.setQueryData(['c'], 1); }).bind(undefined) : noop)(); };`,
+      errors: [
+        ...inRender('resetQueries'),
+        ...inRender('removeQueries'),
+        ...inRender('cancelQueries'),
+        ...inRender('refetchQueries'),
+        ...inRender('invalidateQueries'),
+        ...inRender('setQueryData'),
+      ],
+    },
+    {
+      name: 'レンダー中に実行されるコールバックを分岐で選んでも報告する',
+      filename: HOOK,
+      code: `export const useReload = (ids: readonly string[], enabled: boolean) => { ${QC} useMemo(enabled ? () => qc.resetQueries() : noop, []); ids.forEach(enabled ? () => qc.removeQueries() : noop); };`,
+      errors: [...inRender('resetQueries'), ...inRender('removeQueries')],
     },
   ],
 });

@@ -44,19 +44,40 @@ const SYNC_RENDER_HOOKS: ReadonlySet<string> = new Set(['useMemo', 'useState', '
 const isTargetFile = (filename: string): boolean =>
   isWebSourceFile(filename) && !isTestFile(filename) && !isTypeFile(filename);
 
-const readReferencedName = ({ node, path }: ValueOrigin): string | null =>
-  path.length === 0
-    ? readCalleeName(node)
-    : (path.findLast((name) => name !== 'call' && name !== 'apply') ?? null);
+const readReferencedName = ({ node, path }: ValueOrigin): string | null => {
+  const member = path.findLast((name) => name !== 'call' && name !== 'apply');
+  return member === undefined ? readCalleeName(node) : member;
+};
+
+const isInvokedInPlace = (outer: TSESTree.Node): boolean => {
+  const { parent } = outer;
+  if (parent?.type === AST_NODE_TYPES.CallExpression) {
+    return parent.callee === outer || readInvocation(parent).callee === outer;
+  }
+  if (parent?.type !== AST_NODE_TYPES.MemberExpression || parent.object !== outer) {
+    return false;
+  }
+  const callee = climbWrappers(parent);
+  const call = callee.parent;
+  if (call?.type !== AST_NODE_TYPES.CallExpression || call.callee !== callee) {
+    return false;
+  }
+  const { kind } = readInvocation(call);
+  return (
+    kind === 'call' ||
+    kind === 'apply' ||
+    (kind === 'bind' && isInvokedInPlace(climbWrappers(call, { branches: true })))
+  );
+};
 
 const runsDuringOwnerRender = (fn: TSESTree.Node): boolean => {
-  const outer = climbWrappers(fn);
+  const outer = climbWrappers(fn, { branches: true });
+  if (isInvokedInPlace(outer)) {
+    return true;
+  }
   const call = outer.parent;
   if (call?.type !== AST_NODE_TYPES.CallExpression) {
     return false;
-  }
-  if (call.callee === outer) {
-    return true;
   }
   const calleeName = readCalleeName(call.callee) ?? '';
   return (
