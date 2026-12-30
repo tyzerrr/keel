@@ -82,7 +82,7 @@ GH_PAGER=cat PAGER=cat gh label create mergable --color 0e8a16 --description "Me
 GH_PAGER=cat PAGER=cat gh label create risk/low --color 0e8a16 --description "Merge risk: low (AI review)" || true
 GH_PAGER=cat PAGER=cat gh label create risk/mid --color fbca04 --description "Merge risk: mid (AI review)" || true
 GH_PAGER=cat PAGER=cat gh label create risk/high --color d73a4a --description "Merge risk: high (AI review)" || true
-GH_PAGER=cat PAGER=cat gh pr list --state open --limit 200 --json number,title,baseRefName,headRefName,headRefOid,labels,mergeable
+GH_PAGER=cat PAGER=cat gh pr list --state open --limit 1000 --json number,title,baseRefName,headRefName,headRefOid,labels,mergeable
 ```
 
 - 複数のオーケストレータが並走する場合は、ループ開始時にブランチ接頭辞を決め、`headRefName` がその接頭辞で始まる Open PR だけを対象とする（対象外の Open PR の番号と `headRefName` も把握しておく）。単独運用では接頭辞を指定せず全 Open PR を対象とする。
@@ -192,13 +192,13 @@ Review Swarm は、差し戻しコメント（`review-template.md`）と `✅ �
 
 ## 4. 終了条件とプログラム監査
 
-以下をすべて満たしたときにループを終了する。目視ではなく `swarm-templates.md` §7 の監査スクリプト（並走時は `--head-prefix <接頭辞>` 付き、単独運用は指定なし）で判定し、終了コード 0 を確認する。並走時は対象外の Open PR の件数・番号・`headRefName` が判定とは別に表示されることも確認する。
+以下をすべて満たしたときにループを終了する。目視ではなく `swarm-templates.md` §7 の監査スクリプト（並走時は `--head-prefix <接頭辞>` 付き、単独運用は指定なし）で判定し、終了コード 0 を確認する。並走時は対象外の Open PR の件数・番号・`headRefName` が判定とは別に表示されることも確認する。上段がレビュー・修正中でも、`main` から下から連続して `mergable` になった先頭区間を先に段階的マージしたい場合は、`--through <PR番号>` を渡すことで鎖全体の一本線検査を行ったうえで底から `#<PR番号>` までの区間だけを監査できる（ただし、`✅ マージ可` の根拠が上の修正 PR にある組や、依存追加 PR と直上の `pnpm-lock.yaml` 更新 PR の組など、単独で `main` に入れると不整合になる組の途中で `--through` を切ってはならない。組の上端まで含めるか、組の手前で止める）。
 
-- 対象の全 Open PR のラベルが `["mergable"]` と完全一致する（`risk/*` は 0 件）。
-- 対象内に `mergeable == "CONFLICTING"` の PR が 0 件（`UNKNOWN` は未確定として扱い、時間をおいて再監査する）。
-- 対象の全 PR に、現在の `headRefOid` と完全一致するマーカーを持つ `✅ マージ可` コメントがあり、それがその PR の最新の keel-review コメントである。
-- 対象の Open PR が `main` から一本線のスタックを成している（対象外のスタックの上に積まれていない）。
-- スタック最上段の隔離 worktree で以下がすべて成功している。
+- 対象の全 Open PR（`--through` 指定時は先頭区間）のラベルが `["mergable"]` と完全一致する（`risk/*` は 0 件）。
+- 対象区間内に `mergeable == "CONFLICTING"` の PR が 0 件（`UNKNOWN` は未確定として扱い、時間をおいて再監査する）。
+- 対象区間の全 PR に、現在の `headRefOid` と完全一致するマーカーを持つ `✅ マージ可` コメントがあり、それがその PR の最新の keel-review コメントである。
+- 対象の Open PR 全体が `main` から一本線のスタックを成している（対象外のスタックの上に積まれていない）。
+- スタック最上段（`--through` 指定時は対象区間の最上段）の隔離 worktree で以下がすべて成功している。
 
   ```bash
   pnpm install --frozen-lockfile && pnpm build && pnpm typecheck && pnpm lint && pnpm test
@@ -209,7 +209,7 @@ Review Swarm は、差し戻しコメント（`review-template.md`）と `✅ �
 
 ## 5. ボトムアップ・スタックマージ手順
 
-**ユーザーから明示的なマージ指示があった場合のみ** 実行する。§4 の監査が通っていることが前提である。`swarm-templates.md` §8 のスクリプトを使い（並走時は §4 と同じ `--head-prefix <接頭辞>` を付け、単独運用では付けない）、まず `--execute` なし（dry-run）で計画と対象外 Open PR を確認してから `--execute` を付ける。
+**ユーザーから明示的なマージ指示があった場合のみ** 実行する。§4 の監査が通っていることが前提である。`swarm-templates.md` §8 のスクリプトを使い（並走時は §4 と同じ `--head-prefix <接頭辞>` を付け、先頭区間だけを段階的にマージする場合は §4 の監査に通したのと同じ `--through <PR番号>` を付ける。組でマージする PR の途中で `--through` を切らない）、まず `--execute` なし（dry-run）で計画と対象外 Open PR を確認してから `--execute` を付ける。
 
 スタックの底から 1 PR ずつ、以下を順に行う。
 
