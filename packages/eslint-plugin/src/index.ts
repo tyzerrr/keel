@@ -15,6 +15,7 @@ import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.t
 import { noHandwrittenDdlInTestsRule } from './rules/no-handwritten-ddl-in-tests.ts';
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.ts';
 import { noHttpStatusBranchingRule } from './rules/no-http-status-branching.ts';
+import { noImplicitPartialSearchInE2eRule } from './rules/no-implicit-partial-search-in-e2e.ts';
 import { noJsImportExtensionRule } from './rules/no-js-import-extension.ts';
 import { noLateWildcardMiddlewareRule } from './rules/no-late-wildcard-middleware.ts';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.ts';
@@ -130,6 +131,7 @@ export const rules = {
   'require-relative-import-extension': requireRelativeImportExtensionRule,
   'no-same-type-positional-params': noSameTypePositionalParamsRule,
   'no-repeated-empty-count-in-e2e': noRepeatedEmptyCountInE2eRule,
+  'no-implicit-partial-search-in-e2e': noImplicitPartialSearchInE2eRule,
 };
 
 const basePlugin = {
@@ -209,6 +211,7 @@ const strictRules = {
   '@keel/no-blind-async-wait-in-tests': 'error',
   '@keel/no-same-type-positional-params': 'error',
   '@keel/no-repeated-empty-count-in-e2e': 'error',
+  '@keel/no-implicit-partial-search-in-e2e': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
