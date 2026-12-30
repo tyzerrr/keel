@@ -825,6 +825,7 @@ describe('verifyPostRunGuard (d)', () => {
     ['malformed_title', 'タイトル規約違反のテスト'],
     ['unknown_b2b_oracle', '[QA-invoice.create-R03][B2B:made-up] 閲覧者は作成不可'],
     ['invalid_oracle', '[QA-invoice.create-R03][TODO] 閲覧者は作成不可'],
+    ['invalid_pending', '[QA-invoice.create-R03][A4] 閲覧者は作成不可 @pending:a4'],
   ])(
     'LIST に %s があると --qa-sha 未指定でも title_contract_violated で exit 6 にする',
     (_reason, badTitle) => {
@@ -844,6 +845,24 @@ describe('verifyPostRunGuard (d)', () => {
       expect(result.failure?.message).toContain('titleWarnings=1');
     },
   );
+
+  it('LIST のタグに不正な pending があると title_contract_violated で exit 6 にする', () => {
+    const taggedTitle = '[QA-invoice.create-R03][A4] 閲覧者は作成不可';
+    const badList = report([{ title: T1 }, { title: taggedTitle, tags: ['@pending:A4x'] }]);
+    const badRan = report([
+      { title: T1, status: 'expected', results: [passedResult] },
+      { title: taggedTitle, tags: ['@pending:A4x'], status: 'expected', results: [passedResult] },
+    ]);
+    const result = verifyPostRunGuard({ list: badList, test: badRan, qaSha: null, cwd });
+    expect(result.summary.violations).toEqual(['title_contract_violated']);
+    expect(result.failure).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'post_run_guard_failed',
+      phase: 'GUARD',
+    });
+    expect(result.failure?.message).toContain('titleWarnings=1');
+  });
 
   it('LIST に同じ testId を使う別 spec が 2 件以上あると title_contract_violated になり件数を含める', () => {
     const dupA = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] ケース A';
@@ -1003,6 +1022,74 @@ describe('parseQaTestTitle', () => {
   });
 
   it.each([
+    ['@pending:a4', '[QA-x-V01][A4] 検証 @pending:a4'],
+    ['@pending: A4', '[QA-x-V01][A4] 検証 @pending: A4'],
+    ['@pending:A4x', '[QA-x-V01][A4] 検証 @pending:A4x'],
+    ['@pending:P2A1-A1', '[QA-x-V01][A4] 検証 @pending:P2A1-A1'],
+    ['@pending', '[QA-x-V01][A4] 検証 @pending'],
+    ['@Pending:A4', '[QA-x-V01][A4] 検証 @Pending:A4'],
+  ])(
+    'タイトル内の不正な %s を invalid_pending として警告し pending に入れない',
+    (_label, title) => {
+      expect(parseQaTestTitle(title)._unsafeUnwrap()).toMatchObject({
+        pending: [],
+        warnings: ['invalid_pending'],
+      });
+    },
+  );
+
+  it.each([
+    '@pending:a4',
+    'pending: A4',
+    '@pending:A4x',
+    '@pending:P2A1-A1',
+    '@pending',
+    'pending',
+    '@Pending:A4',
+    'Pending:A4',
+  ])('タグの不正な %s を invalid_pending として警告し pending に入れない', (tag) => {
+    expect(parseQaTestTitle('[QA-x-V01][A4] 検証', [tag])._unsafeUnwrap()).toMatchObject({
+      pending: [],
+      warnings: ['invalid_pending'],
+    });
+  });
+
+  it('全角の閉じかっこや句読点・日本語が直後に続く @pending:A4 は今までどおり通る', () => {
+    expect(parseQaTestTitle('[QA-x-V01][A4] 検証（@pending:A4）')._unsafeUnwrap()).toMatchObject({
+      pending: ['A4'],
+      warnings: [],
+    });
+    expect(
+      parseQaTestTitle('[QA-x-V01][A4] 検証 @pending:A4。日本語', [
+        'smoke',
+        '@regression',
+      ])._unsafeUnwrap(),
+    ).toMatchObject({
+      pending: ['A4'],
+      warnings: [],
+    });
+  });
+
+  it('有効な @pending と不正な @pending が混在する場合、有効分を抽出しつつ invalid_pending を 1 件だけ警告する', () => {
+    expect(
+      parseQaTestTitle('[QA-x-V01][A4] 検証 @pending:A4 @pending:a5', [
+        '@Pending:A6',
+      ])._unsafeUnwrap(),
+    ).toMatchObject({
+      pending: ['A4'],
+      warnings: ['invalid_pending'],
+    });
+  });
+
+  it('不正なオラクルと不正な @pending が同時にある場合は両方の警告を返す', () => {
+    expect(parseQaTestTitle('[QA-x-V01][TODO] 検証 @pending:a4')._unsafeUnwrap()).toMatchObject({
+      oracleKind: 'unknown',
+      pending: [],
+      warnings: ['invalid_oracle', 'invalid_pending'],
+    });
+  });
+
+  it.each([
     '請求書を作成できる',
     '[QA-x-Z01][A1] 不正カテゴリ',
     '[QA-x-H1][A1] 桁不足',
@@ -1021,6 +1108,15 @@ describe('extractPendingAssumptions', () => {
         'pending:A10',
       ]),
     ).toEqual(['A2', 'A3', 'A10']);
+  });
+
+  it('文法に合わない @pending（@pending:A4x を含む）を拾わず、全角記号の直前の @pending:A4 は拾う', () => {
+    expect(
+      extractPendingAssumptions(
+        '（@pending:A4） @pending:a5 @pending: A6 @pending:A7x @pending:P2A1-A1 @pending @Pending:A8',
+        ['@pending:A9x', 'Pending:A10', '@pending:A2'],
+      ),
+    ).toEqual(['A2', 'A4']);
   });
 });
 

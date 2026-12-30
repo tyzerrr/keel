@@ -92,7 +92,9 @@ const QA_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const QA_TITLE_PATTERN =
   /^\[QA-([A-Za-z0-9][A-Za-z0-9._-]*)-([HVBRTSCG])(\d{2})\]\[([^\]]+)\]\s+(\S.*)$/u;
 
-const PENDING_IN_TITLE_PATTERN = /@pending:(A\d+)/g;
+const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([A-Za-z0-9_-]*))?/gi;
+
+const PENDING_TAG_PREFIX_PATTERN = /^@?pending/i;
 
 const PENDING_TAG_PATTERN = /^@?pending:(A\d+)$/;
 
@@ -744,19 +746,37 @@ const compareAssumptionIds = (left: QaAssumptionId, right: QaAssumptionId): numb
 const uniqueAssumptions = (ids: readonly QaAssumptionId[]): readonly QaAssumptionId[] =>
   [...new Set(ids)].toSorted(compareAssumptionIds);
 
+const inspectPendingAssumptions = (
+  title: string,
+  tags: readonly string[],
+): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
+  const titleEntries = [...title.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].map((match) => {
+    const keyword = match[1];
+    const candidate = match[2];
+    return keyword === 'pending' &&
+      candidate !== undefined &&
+      ASSUMPTION_ORACLE_PATTERN.test(candidate)
+      ? { id: candidate, invalid: false }
+      : { id: null, invalid: true };
+  });
+  const tagEntries = tags.flatMap((tag) => {
+    if (!PENDING_TAG_PREFIX_PATTERN.test(tag)) {
+      return [];
+    }
+    const id = PENDING_TAG_PATTERN.exec(tag)?.[1] ?? null;
+    return [{ id, invalid: id === null }];
+  });
+  const entries = [...titleEntries, ...tagEntries];
+  return {
+    pending: uniqueAssumptions(entries.flatMap(({ id }) => (id === null ? [] : [id]))),
+    hasInvalid: entries.some(({ invalid }) => invalid),
+  };
+};
+
 export const extractPendingAssumptions = (
   title: string,
   tags: readonly string[],
-): readonly QaAssumptionId[] =>
-  uniqueAssumptions([
-    ...[...title.matchAll(PENDING_IN_TITLE_PATTERN)].flatMap((match) =>
-      match[1] === undefined ? [] : [match[1]],
-    ),
-    ...tags.flatMap((tag) => {
-      const id = PENDING_TAG_PATTERN.exec(tag)?.[1];
-      return id === undefined ? [] : [id];
-    }),
-  ]);
+): readonly QaAssumptionId[] => inspectPendingAssumptions(title, tags).pending;
 
 const classifyOracle = (
   oracle: string,
@@ -793,6 +813,12 @@ export const parseQaTestTitle = (
     return err('malformed_title');
   }
   const classified = classifyOracle(oracle);
+  const inspectedPending = inspectPendingAssumptions(title, tags);
+  const oracleWarnings: readonly QaTitleWarningReason[] =
+    classified.warning === null ? [] : [classified.warning];
+  const pendingWarnings: readonly QaTitleWarningReason[] = inspectedPending.hasInvalid
+    ? ['invalid_pending']
+    : [];
   return ok({
     testId: `QA-${featureId}-${category.data}${serial}`,
     featureId,
@@ -800,8 +826,8 @@ export const parseQaTestTitle = (
     oracle,
     oracleKind: classified.kind,
     expectation,
-    pending: extractPendingAssumptions(title, tags),
-    warnings: classified.warning === null ? [] : [classified.warning],
+    pending: inspectedPending.pending,
+    warnings: [...oracleWarnings, ...pendingWarnings],
   });
 };
 

@@ -168,6 +168,7 @@ export const QaTitleWarningReasonSchema = z.enum([
   'malformed_title',
   'unknown_b2b_oracle',
   'invalid_oracle',
+  'invalid_pending',
   'duplicate_test_id',
 ]);
 

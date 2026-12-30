@@ -1088,15 +1088,24 @@ describe('renderQaReportMarkdown の一覧', () => {
     const markdown = render(
       newReport({
         tests: {
-          titleWarnings: [{ file: SPEC, line: 12, title: 'a|b\nc', reason: 'malformed_title' }],
+          titleWarnings: [
+            { file: SPEC, line: 12, title: 'a|b\nc', reason: 'malformed_title' },
+            {
+              file: SPEC,
+              line: 20,
+              title: '[QA-clients.list-R01][A4] 検証 @pending:a4',
+              reason: 'invalid_pending',
+            },
+          ],
         },
       }),
     );
 
-    expect(sectionOf(markdown, '### タイトル規約違反（1 件）').split('\n')).toEqual([
+    expect(sectionOf(markdown, '### タイトル規約違反（2 件）').split('\n')).toEqual([
       '| ファイル | 行 | 理由 | タイトル |',
       '|---|---|---|---|',
       `| ${ESCAPED_SPEC} | 12 | \`malformed_title\` | a\\|b c |`,
+      `| ${ESCAPED_SPEC} | 20 | \`invalid_pending\` | \\[QA\\-clients\\.list\\-R01\\]\\[A4\\] 検証 ＠pending\\:a4 |`,
     ]);
   });
 
