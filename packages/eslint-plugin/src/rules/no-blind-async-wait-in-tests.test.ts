@@ -30,6 +30,24 @@ ruleTester.run('no-blind-async-wait-in-tests', noBlindAsyncWaitInTestsRule, {
       filename,
       code: 'await (enabled ? run() : Promise.resolve()); await (pending ?? Promise.resolve()); let settled = Promise.resolve(); settled = run(); await settled; const check = async (given = Promise.resolve()) => { await given; };',
     },
+    ...[
+      'const gate = Promise.withResolvers(); await (enabled ? gate.promise : Promise.resolve());',
+      'const { promise } = Promise.withResolvers(); await (enabled ? promise : Promise.resolve());',
+      'await (pending.promise ?? Promise.resolve());',
+      'const gate = Promise.withResolvers(); let settled = Promise.resolve(); settled = gate.promise; await settled;',
+      'const check = async ({ given = Promise.resolve() }) => { await given; };',
+      'const box = { held: Promise.resolve(), ...other }; await box.held;',
+      "import { gate } from './gate.ts'; await (enabled ? gate.promise : Promise.resolve());",
+      'const list = [...others, Promise.resolve()]; await list[0];',
+      'const box = { held: Promise.resolve() }; box.held = gate.promise; await box.held;',
+      'await Promise.resolve(gate).promise;',
+      'await (enabled ? { done: true } : Promise.resolve());',
+      'const box = {}; await box.held;',
+    ].map((code) => ({
+      name: `プロパティから取り出した値を待つ可能性がある await は許可される: ${code}`,
+      filename,
+      code,
+    })),
     {
       name: 'オブジェクトから取り出した vi による偽タイマーも認識される',
       filename,
@@ -118,6 +136,18 @@ ruleTester.run('no-blind-async-wait-in-tests', noBlindAsyncWaitInTestsRule, {
       covers: ['wrapper'],
       errors: [{ messageId: 'noBlindAsyncWaitInTests' }],
     }),
+    ...[
+      'const box = { held: Promise.resolve() }; const { held } = box; await held;',
+      'const box = { inner: { held: Promise.resolve() } }; await box.inner.held;',
+      'const [first] = [Promise.resolve()]; await first;',
+      'const box = { held: Promise.resolve() }; await (enabled ? box.held : Promise.resolve());',
+      'const { held = Promise.resolve() } = {}; await held;',
+    ].map((code) => ({
+      name: `プロパティから取り出しても Promise.resolve() にしかならない await はエラーになる: ${code}`,
+      filename,
+      code,
+      errors: [{ messageId: 'noBlindAsyncWaitInTests' as const }],
+    })),
     {
       name: '後から Promise.resolve() だけを代入した変数の await もエラーになる',
       filename,

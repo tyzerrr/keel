@@ -98,15 +98,21 @@ export const noBlindAsyncWaitInTestsRule = createRule<
     const isPromiseResolveCall = (node: TSESTree.Node): boolean =>
       listGlobalCalls(node, ['Promise', 'resolve']).length > 0;
 
-    const isTracedFurther = ({ node }: ValueOrigin): boolean =>
-      node.type === AST_NODE_TYPES.Identifier &&
-      traceOrigins(node, sourceCode, TRACE_OPTIONS).length > 1;
+    const isIntermediate = ({ node, path }: ValueOrigin): boolean =>
+      node.type === AST_NODE_TYPES.Identifier
+        ? traceOrigins(node, sourceCode, TRACE_OPTIONS).length > 1
+        : path.length > 0 &&
+          (node.type === AST_NODE_TYPES.ObjectExpression ||
+            node.type === AST_NODE_TYPES.ArrayExpression);
 
     const isAlwaysPromiseResolve = (node: TSESTree.Node): boolean => {
       const values = traceOrigins(node, sourceCode, TRACE_OPTIONS).filter(
-        (origin) => origin.path.length === 0 && !isTracedFurther(origin),
+        (origin) => !isIntermediate(origin),
       );
-      return values.length > 0 && values.every((value) => isPromiseResolveCall(value.node));
+      return (
+        values.length > 0 &&
+        values.every((value) => value.path.length === 0 && isPromiseResolveCall(value.node))
+      );
     };
 
     const isNonZeroSetTimeoutCall = (node: TSESTree.Node): boolean =>
