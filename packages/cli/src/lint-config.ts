@@ -10,6 +10,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
+import { findExtraConfigs, listProjectFiles } from './lint-config-files.ts';
 import {
   type ConfigTemplate,
   FileContentSchema,
@@ -191,6 +192,15 @@ const newConfigResult = (params: {
   }).mapErr(newInternalError);
 };
 
+const findLayoutProblems = (
+  cwd: DirectoryPath,
+  templates: readonly ConfigTemplate[],
+): readonly string[] =>
+  listProjectFiles(cwd).match(
+    (files) => findExtraConfigs({ cwd, files, allowed: templates.map(({ path }) => path) }),
+    (message) => [message],
+  );
+
 const checkProject = (params: {
   readonly cwd: DirectoryPath;
   readonly fix: boolean;
@@ -205,7 +215,10 @@ const checkProject = (params: {
       return newConfigResult({
         exitCode: VIOLATION_EXIT_CODE,
         written: outcomes.flatMap(({ written }) => written),
-        problems: outcomes.flatMap(({ problems }) => problems),
+        problems: [
+          ...outcomes.flatMap(({ problems }) => problems),
+          ...findLayoutProblems(params.cwd, templates),
+        ],
       });
     },
     (message) =>
