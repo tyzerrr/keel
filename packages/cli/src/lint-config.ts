@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
 import { findExtraConfigs, listProjectFiles } from './lint-config-files.ts';
+import { findLooseTsconfigs } from './lint-config-tsconfig.ts';
 import {
   type ConfigTemplate,
   FileContentSchema,
@@ -197,7 +198,10 @@ const findLayoutProblems = (
   templates: readonly ConfigTemplate[],
 ): readonly string[] =>
   listProjectFiles(cwd).match(
-    (files) => findExtraConfigs({ cwd, files, allowed: templates.map(({ path }) => path) }),
+    (files) => [
+      ...findExtraConfigs({ cwd, files, allowed: templates.map(({ path }) => path) }),
+      ...findLooseTsconfigs({ cwd, files }),
+    ],
     (message) => [message],
   );
 
