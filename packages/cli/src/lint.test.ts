@@ -228,6 +228,23 @@ describe('runLint', () => {
     },
   );
 
+  it('e2e ディレクトリがあれば dependency-cruiser の検査対象に含める', async () => {
+    const cwd = createTempProject();
+    writeStandardConfigs(cwd);
+    mkdirSync(join(cwd, 'e2e'));
+    const calls: ExecParams[] = [];
+
+    await runLint({ cwd }, { exec: createRecordingExec(calls) });
+
+    expect(calls.find((c) => c.name === 'dependency-cruiser')?.args).toEqual([
+      '--config',
+      '.dependency-cruiser.cjs',
+      'apps',
+      'packages',
+      'e2e',
+    ]);
+  });
+
   it('dependency-cruiser 設定があっても検査対象ディレクトリが無ければ失敗として記録する', async () => {
     const cwd = createTempProject();
     writeStandardConfigs(cwd);

@@ -41,7 +41,7 @@ const DEPCRUISE_CONFIGS = [
   '.dependency-cruiser.mjs',
   '.dependency-cruiser.json',
 ];
-const DEPCRUISE_TARGET_DIRS = ['apps', 'packages', 'src'];
+const DEPCRUISE_TARGET_DIRS = ['apps', 'packages', 'e2e', 'src'];
 const LSLINT_CONFIGS = ['.ls-lint.yml', '.ls-lint.yaml', 'ls-lint.yml', 'ls-lint.yaml'];
 const MISSING_REQUIREMENT_EXIT_CODE = 2;
 const MISSING_TSGOLINT_MARKER = 'Failed to find type-aware linter executable';
