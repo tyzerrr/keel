@@ -8,7 +8,12 @@ import type {
   IdempotencyStoreOptions,
 } from './idempotency.type.ts';
 import * as runtime from './index.ts';
-import type { KeelQaResetRequest, QaInputSource, QaKeelEnv } from './qa-protocol.type.ts';
+import type {
+  KeelQaResetRequest,
+  QaBrowserCookieTarget,
+  QaInputSource,
+  QaKeelEnv,
+} from './qa-protocol.type.ts';
 import type { AnyTableRecordId, RecordId, SingleRecordTableName } from './record-id.type.ts';
 import type { ScopedQueryResultHKT } from './scoped-repo.type.ts';
 
@@ -113,6 +118,7 @@ describe('@keel/runtime public API', () => {
         'buildPaginatedResponse',
         'calcTax',
         'calcTotalWithTax',
+        'clearQaBrowserSessionCookies',
         'createAsyncMutex',
         'createKeelDatabase',
         'createMemoryIdempotencyStore',
@@ -156,10 +162,12 @@ describe('@keel/runtime public API', () => {
         'parseTenantId',
         'parseTotalCount',
         'parseUserId',
+        'readQaBrowserSessionCookies',
         'sumMoney',
         'tenantRef',
         'toHttpResponse',
         'validateZodSchema',
+        'writeQaBrowserSessionCookies',
         'yenOf',
       ].sort(),
     );
@@ -167,6 +175,7 @@ describe('@keel/runtime public API', () => {
 
   it('QA プロトコルの型をルートからも公開する', () => {
     expectTypeOf<runtime.KeelQaResetRequest>().toEqualTypeOf<KeelQaResetRequest>();
+    expectTypeOf<runtime.QaBrowserCookieTarget>().toEqualTypeOf<QaBrowserCookieTarget>();
     expectTypeOf<runtime.QaInputSource>().toEqualTypeOf<QaInputSource>();
     expectTypeOf<runtime.QaKeelEnv>().toEqualTypeOf<QaKeelEnv>();
   });

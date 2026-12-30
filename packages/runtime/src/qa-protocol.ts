@@ -1,7 +1,12 @@
+import { err, ok, Result } from 'neverthrow';
 import { z } from 'zod';
 import { TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
 import {
   CanaryTokenSchema,
+  QA_ROLE_COOKIE,
+  QA_TENANT_COOKIE,
+  QA_USER_COOKIE,
+  type QaBrowserCookieTarget,
   SeedEntityCountsSchema,
   SeedEntityRefSchema,
   SeedEpochSchema,
@@ -37,6 +42,7 @@ export {
   SeedScenarioNameSchema,
   type CanaryToken,
   type KeelQaResetRequest,
+  type QaBrowserCookieTarget,
   type QaInputSource,
   type QaKeelEnv,
   type QaTenantKey,
@@ -97,3 +103,126 @@ export const KeelQaResetResponseSchema = z
   })
   .strict()
   .readonly();
+
+const SAFE_QA_BROWSER_COOKIE_TOKEN_PATTERN = /^[!-~]+$/;
+
+const failClosedToNull = (_error: 'invalid'): null => null;
+
+const decodeQaCookieComponent = Result.fromThrowable(
+  (value: string): string => decodeURIComponent(value),
+  (): 'invalid' => 'invalid',
+);
+
+const isSafeQaBrowserCookieToken = (value: string): boolean =>
+  value.length > 0 && !value.includes(',') && SAFE_QA_BROWSER_COOKIE_TOKEN_PATTERN.test(value);
+
+const resolveQaBrowserCookieTarget = (
+  cookieTarget?: QaBrowserCookieTarget | null,
+): QaBrowserCookieTarget | null => {
+  if (cookieTarget !== undefined) {
+    return cookieTarget;
+  }
+  return typeof document !== 'undefined' ? document : null;
+};
+
+const readSingleQaBrowserCookie = ({
+  cookieHeader,
+  cookieName,
+}: {
+  readonly cookieHeader: string;
+  readonly cookieName: string;
+}): Result<string | null, 'invalid'> => {
+  const matches = cookieHeader
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith(`${cookieName}=`));
+  const [first, ...rest] = matches;
+  if (first === undefined) {
+    return ok(null);
+  }
+  if (rest.length > 0) {
+    return err('invalid');
+  }
+  return decodeQaCookieComponent(first.slice(cookieName.length + 1)).andThen((decoded) => {
+    const trimmed = decoded.trim();
+    if (trimmed.length === 0) {
+      return ok(null);
+    }
+    return isSafeQaBrowserCookieToken(trimmed) ? ok(trimmed) : err('invalid');
+  });
+};
+
+const writeSingleQaBrowserCookie = ({
+  target,
+  cookieName,
+  value,
+}: {
+  readonly target: QaBrowserCookieTarget;
+  readonly cookieName: string;
+  readonly value: string;
+}): void => {
+  target.cookie = `${cookieName}=${encodeURIComponent(value)}; path=/; SameSite=Lax`;
+};
+
+const expireSingleQaBrowserCookie = ({
+  target,
+  cookieName,
+}: {
+  readonly target: QaBrowserCookieTarget;
+  readonly cookieName: string;
+}): void => {
+  target.cookie = `${cookieName}=; path=/; Max-Age=0; SameSite=Lax`;
+};
+
+export const readQaBrowserSessionCookies = (
+  cookieTarget?: QaBrowserCookieTarget | null,
+): { readonly tenantId: string; readonly role: string; readonly userId: string | null } | null => {
+  const target = resolveQaBrowserCookieTarget(cookieTarget);
+  if (target === null) {
+    return null;
+  }
+  const cookieHeader = target.cookie;
+  return Result.combine([
+    readSingleQaBrowserCookie({ cookieHeader, cookieName: QA_TENANT_COOKIE }),
+    readSingleQaBrowserCookie({ cookieHeader, cookieName: QA_ROLE_COOKIE }),
+    readSingleQaBrowserCookie({ cookieHeader, cookieName: QA_USER_COOKIE }),
+  ]).match(
+    ([tenantId, role, userId]) =>
+      tenantId !== null && role !== null ? { tenantId, role, userId } : null,
+    failClosedToNull,
+  );
+};
+
+export const writeQaBrowserSessionCookies = (
+  session: { readonly tenantId: string; readonly role: string; readonly userId: string },
+  cookieTarget?: QaBrowserCookieTarget | null,
+): boolean => {
+  const target = resolveQaBrowserCookieTarget(cookieTarget);
+  if (target === null) {
+    return false;
+  }
+  const tenantId = session.tenantId.trim();
+  const role = session.role.trim();
+  const userId = session.userId.trim();
+  if (
+    !isSafeQaBrowserCookieToken(tenantId) ||
+    !isSafeQaBrowserCookieToken(role) ||
+    !isSafeQaBrowserCookieToken(userId)
+  ) {
+    return false;
+  }
+  writeSingleQaBrowserCookie({ target, cookieName: QA_TENANT_COOKIE, value: tenantId });
+  writeSingleQaBrowserCookie({ target, cookieName: QA_ROLE_COOKIE, value: role });
+  writeSingleQaBrowserCookie({ target, cookieName: QA_USER_COOKIE, value: userId });
+  return true;
+};
+
+export const clearQaBrowserSessionCookies = (cookieTarget?: QaBrowserCookieTarget | null): void => {
+  const target = resolveQaBrowserCookieTarget(cookieTarget);
+  if (target === null) {
+    return;
+  }
+  expireSingleQaBrowserCookie({ target, cookieName: QA_TENANT_COOKIE });
+  expireSingleQaBrowserCookie({ target, cookieName: QA_ROLE_COOKIE });
+  expireSingleQaBrowserCookie({ target, cookieName: QA_USER_COOKIE });
+};

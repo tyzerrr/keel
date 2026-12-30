@@ -48,6 +48,8 @@ export const QA_NOW_SOURCE = {
 export type QaInputSource =
   typeof QA_TENANT_SOURCE | typeof QA_ROLE_SOURCE | typeof QA_USER_SOURCE | typeof QA_NOW_SOURCE;
 
+export type QaBrowserCookieTarget = Pick<Document, 'cookie'>;
+
 export const QA_RESET_PATH = '/__qa/reset';
 
 const INVALID_CANARY_TOKEN = 'カナリアトークンは8文字以上の半角英小文字・数字で指定してください';

@@ -6,6 +6,7 @@ import type { KeelEnvValue } from './keel-env.type.ts';
 import {
   type CanaryToken,
   CanaryTokenSchema,
+  clearQaBrowserSessionCookies,
   type KeelQaResetRequest,
   KeelQaResetRequestSchema,
   KeelQaResetResponseSchema,
@@ -24,10 +25,12 @@ import {
   QA_USER_COOKIE,
   QA_USER_HEADER,
   QA_USER_SOURCE,
+  type QaBrowserCookieTarget,
   type QaInputSource,
   type QaKeelEnv,
   type QaTenantKey,
   QaTenantKeySchema,
+  readQaBrowserSessionCookies,
   type SeedCount,
   SeedCountSchema,
   type SeedEntitiesMap,
@@ -44,6 +47,7 @@ import {
   type SeedManifest,
   type SeedScenarioName,
   SeedScenarioNameSchema,
+  writeQaBrowserSessionCookies,
 } from './qa-protocol.ts';
 import { defineSeedScenarios, validateSeedManifest } from './qa-seed.ts';
 import type { RecordId } from './record-id.type.ts';
@@ -408,5 +412,162 @@ describe('validateSeedManifest / defineSeedScenarios.run での未知キー拒�
         },
       }),
     );
+  });
+});
+
+const newCookieJar = (
+  initial = '',
+): { readonly target: QaBrowserCookieTarget; readonly writes: string[] } => {
+  const writes: string[] = [];
+  const entries = new Map<string, string>();
+  for (const part of initial.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const separator = trimmed.indexOf('=');
+    if (separator > 0) {
+      entries.set(trimmed.slice(0, separator), trimmed.slice(separator + 1));
+    }
+  }
+  const target: QaBrowserCookieTarget = {
+    get cookie(): string {
+      return [...entries.entries()].map(([key, value]) => `${key}=${value}`).join('; ');
+    },
+    set cookie(raw: string) {
+      writes.push(raw);
+      const [pair = '', ...attributes] = raw.split(';').map((part) => part.trim());
+      const separator = pair.indexOf('=');
+      if (separator <= 0) {
+        return;
+      }
+      const key = pair.slice(0, separator);
+      const value = pair.slice(separator + 1);
+      if (attributes.some((attribute) => attribute.toLowerCase() === 'max-age=0')) {
+        entries.delete(key);
+        return;
+      }
+      entries.set(key, value);
+    },
+  };
+  return { target, writes };
+};
+
+describe('QA ブラウザセッション Cookie ヘルパー', () => {
+  it('正常系: write → read → clear の往復で 3 つの QA Cookie を読み書き・削除できる', () => {
+    const jar = newCookieJar();
+
+    expect(
+      writeQaBrowserSessionCookies(
+        {
+          tenantId: ' tenant-a ',
+          role: 'admin',
+          userId: 'user-admin-tenant-a',
+        },
+        jar.target,
+      ),
+    ).toBe(true);
+
+    expect(jar.writes).toEqual([
+      `${QA_TENANT_COOKIE}=tenant-a; path=/; SameSite=Lax`,
+      `${QA_ROLE_COOKIE}=admin; path=/; SameSite=Lax`,
+      `${QA_USER_COOKIE}=user-admin-tenant-a; path=/; SameSite=Lax`,
+    ]);
+    expect(readQaBrowserSessionCookies(jar.target)).toEqual({
+      tenantId: 'tenant-a',
+      role: 'admin',
+      userId: 'user-admin-tenant-a',
+    });
+
+    clearQaBrowserSessionCookies(jar.target);
+
+    expect(jar.writes.slice(3)).toEqual([
+      `${QA_TENANT_COOKIE}=; path=/; Max-Age=0; SameSite=Lax`,
+      `${QA_ROLE_COOKIE}=; path=/; Max-Age=0; SameSite=Lax`,
+      `${QA_USER_COOKIE}=; path=/; Max-Age=0; SameSite=Lax`,
+    ]);
+    expect(readQaBrowserSessionCookies(jar.target)).toBeNull();
+  });
+
+  it('userId Cookie が未設定または空でも tenantId と role が有効なら userId: null で返す', () => {
+    expect(
+      readQaBrowserSessionCookies({
+        cookie: `other=1; ${QA_TENANT_COOKIE}=tenant%2Db; ${QA_ROLE_COOKIE}=viewer`,
+      }),
+    ).toEqual({
+      tenantId: 'tenant-b',
+      role: 'viewer',
+      userId: null,
+    });
+    expect(
+      readQaBrowserSessionCookies({
+        cookie: `${QA_TENANT_COOKIE}=tenant-b; ${QA_ROLE_COOKIE}=viewer; ${QA_USER_COOKIE}=%20`,
+      }),
+    ).toEqual({
+      tenantId: 'tenant-b',
+      role: 'viewer',
+      userId: null,
+    });
+  });
+
+  it.each([
+    ['tenantId が欠損', `${QA_ROLE_COOKIE}=admin`],
+    ['role が欠損', `${QA_TENANT_COOKIE}=tenant-a`],
+    [
+      'tenant Cookie が重複',
+      `${QA_TENANT_COOKIE}=tenant-a; ${QA_ROLE_COOKIE}=admin; ${QA_TENANT_COOKIE}=tenant-b`,
+    ],
+    [
+      'role Cookie が重複',
+      `${QA_TENANT_COOKIE}=tenant-a; ${QA_ROLE_COOKIE}=admin; ${QA_ROLE_COOKIE}=viewer`,
+    ],
+    [
+      'user Cookie が重複',
+      `${QA_TENANT_COOKIE}=tenant-a; ${QA_ROLE_COOKIE}=admin; ${QA_USER_COOKIE}=u1; ${QA_USER_COOKIE}=u2`,
+    ],
+    ['不正な % エンコード（tenant）', `${QA_TENANT_COOKIE}=%ZZ; ${QA_ROLE_COOKIE}=admin`],
+    ['不完全な UTF-8 % エンコード', `${QA_TENANT_COOKIE}=%E0%A4%A; ${QA_ROLE_COOKIE}=admin`],
+    [
+      '不正な % エンコード（user）',
+      `${QA_TENANT_COOKIE}=tenant-a; ${QA_ROLE_COOKIE}=admin; ${QA_USER_COOKIE}=%ZZ`,
+    ],
+    ['カンマを含む値', `${QA_TENANT_COOKIE}=tenant-a%2Ctenant-b; ${QA_ROLE_COOKIE}=admin`],
+    ['制御文字を含む値', `${QA_TENANT_COOKIE}=tenant-a%0D%0Ax; ${QA_ROLE_COOKIE}=admin`],
+    ['空白を含む値', `${QA_TENANT_COOKIE}=tenant%20a; ${QA_ROLE_COOKIE}=admin`],
+    [
+      'user Cookie にカンマを含む値',
+      `${QA_TENANT_COOKIE}=tenant-a; ${QA_ROLE_COOKIE}=admin; ${QA_USER_COOKIE}=u1%2Cu2`,
+    ],
+  ])('readQaBrowserSessionCookies は %s を fail-closed で null にする', (_label, cookie) => {
+    expect(readQaBrowserSessionCookies({ cookie })).toBeNull();
+  });
+
+  it.each([
+    ['tenantId が空', { tenantId: '   ', role: 'admin', userId: 'u1' }],
+    ['role にカンマ', { tenantId: 'tenant-a', role: 'admin,viewer', userId: 'u1' }],
+    ['userId に制御文字', { tenantId: 'tenant-a', role: 'admin', userId: 'u1\r\nx' }],
+    ['tenantId に内部空白', { tenantId: 'tenant a', role: 'admin', userId: 'u1' }],
+    ['role に非 ASCII', { tenantId: 'tenant-a', role: '管理者', userId: 'u1' }],
+  ])(
+    'writeQaBrowserSessionCookies は %s のとき 1 つも書き込まず false を返す',
+    (_label, session) => {
+      const jar = newCookieJar();
+
+      expect(writeQaBrowserSessionCookies(session, jar.target)).toBe(false);
+      expect(jar.writes).toEqual([]);
+    },
+  );
+
+  it('cookieTarget が null または Node 環境で未指定のときは fail-closed になる', () => {
+    expect(readQaBrowserSessionCookies(null)).toBeNull();
+    expect(readQaBrowserSessionCookies()).toBeNull();
+    expect(
+      writeQaBrowserSessionCookies({ tenantId: 'tenant-a', role: 'admin', userId: 'u1' }, null),
+    ).toBe(false);
+    expect(
+      writeQaBrowserSessionCookies({ tenantId: 'tenant-a', role: 'admin', userId: 'u1' }),
+    ).toBe(false);
+    expect(() => clearQaBrowserSessionCookies(null)).not.toThrow();
+    expect(() => clearQaBrowserSessionCookies()).not.toThrow();
   });
 });
