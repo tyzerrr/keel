@@ -9,6 +9,7 @@ import { parseRecordId } from './record-id.ts';
 import { createScopedReader, createScopedRepo } from './scoped-repo.ts';
 import { keelTable } from './table.ts';
 import * as testingSubpath from './testing.ts';
+import { withContextClock } from './tx-context.ts';
 import type { RoTxContext, RwTxContext } from './tx-context.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
@@ -95,8 +96,8 @@ describe('createFakeKeelDatabase', () => {
 });
 
 describe('@keel/runtime/testing subpath', () => {
-  it('createFakeKeelDatabase だけを公開する', () => {
-    expect(Object.keys(testingSubpath)).toEqual(['createFakeKeelDatabase']);
+  it('createFakeKeelDatabase と readTxNow だけを公開する', () => {
+    expect(Object.keys(testingSubpath)).toEqual(['createFakeKeelDatabase', 'readTxNow']);
   });
 
   it('package.json の exports に default 条件付きで ./testing を宣言する', () => {
@@ -110,5 +111,37 @@ describe('@keel/runtime/testing subpath', () => {
       import: './dist/testing.js',
       default: './dist/testing.js',
     });
+  });
+});
+
+describe('readTxNow', () => {
+  it.each(['readOnlyTransaction', 'readWriteTransaction'] as const)(
+    '%s の中では、DB の時計の時刻を返す',
+    async (transaction) => {
+      const now = await newFakeDatabase()[transaction](ctx, (tx) =>
+        okAsync(testingSubpath.readTxNow(tx)),
+      );
+
+      expect(now).toEqual(ok(ok(new Date('2026-01-01T00:00:00.000Z'))));
+    },
+  );
+
+  it('コンテキストに時計が付いていれば、その時刻を返す', async () => {
+    const frozen = new Date('2030-04-01T00:00:00.000Z');
+
+    const now = await newFakeDatabase().readWriteTransaction(
+      withContextClock(ctx, () => frozen),
+      (tx) => okAsync(testingSubpath.readTxNow(tx)),
+    );
+
+    expect(now).toEqual(ok(ok(frozen)));
+  });
+
+  it('終了した tx からは読めない', async () => {
+    const escaped = await newFakeDatabase().readOnlyTransaction(ctx, (tx) => okAsync(tx));
+
+    expect(testingSubpath.readTxNow(escaped._unsafeUnwrap())).toEqual(
+      err(newInternalError(new Error('Transaction context is unknown or has already settled'))),
+    );
   });
 });
