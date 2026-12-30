@@ -9,8 +9,9 @@ const WEB_SOURCE_DIRECTORY = 'apps/web/src/';
 const FEATURE_API_PATTERN = /^features\/[^/]+\/api\.[cm]?[jt]sx?$/;
 const RESULT_ASYNC_SOURCE = 'neverthrow';
 const RESULT_ASYNC_NAME = 'ResultAsync';
-const API_ERROR_SOURCE = '@keel/ui';
+const KEEL_UI_SOURCE = '@keel/ui';
 const API_ERROR_NAME = 'ApiError';
+const MUTATION_REQUEST_NAME = 'ApiMutationRequest';
 const RESULT_ASYNC_TYPE_ARGUMENT_COUNT = 2;
 const DEFAULT_EXPORT_NAME = 'default';
 const EXPORT_ALL_NAME = '*';
@@ -38,12 +39,12 @@ export const noUntypedWebApiRule = createRule({
     type: 'problem',
     docs: {
       description:
-        'Require every value export of apps/web/src/features/*/api.* to be a function with an explicit ResultAsync<T, ApiError> return type',
+        'Require every value export of apps/web/src/features/*/api.* to be a function with an explicit ResultAsync<T, ApiError> or ApiMutationRequest<T> return type',
     },
     schema: [],
     messages: {
       noUntypedWebApi:
-        "feature API のエクスポート {{name}} には明示的な戻り値型 ResultAsync<T, ApiError> を付けてください。ResultAsync は 'neverthrow'、ApiError は '@keel/ui' から import し、関数の戻り値か変数の関数型注釈で宣言してください。",
+        "feature API のエクスポート {{name}} には明示的な戻り値型を付けてください。取得は ResultAsync<T, ApiError>、更新は ApiMutationRequest<T>（DELETE は ApiMutationRequest<T, 'DELETE'>）です。ResultAsync は 'neverthrow'、ApiError と ApiMutationRequest は '@keel/ui' から import し、関数の戻り値か変数の関数型注釈で宣言してください。",
     },
   },
   create(context) {
@@ -54,19 +55,22 @@ export const noUntypedWebApiRule = createRule({
     const { sourceCode } = context;
 
     const isApiResultType = (node: TSESTree.TypeNode | undefined): boolean => {
-      if (
-        node?.type !== AST_NODE_TYPES.TSTypeReference ||
-        !isImportedType(node, sourceCode, RESULT_ASYNC_SOURCE, RESULT_ASYNC_NAME)
-      ) {
+      if (node?.type !== AST_NODE_TYPES.TSTypeReference) {
         return false;
       }
       const params = node.typeArguments?.params ?? [];
+      if (isImportedType(node, sourceCode, KEEL_UI_SOURCE, MUTATION_REQUEST_NAME)) {
+        return params.length > 0;
+      }
+      if (!isImportedType(node, sourceCode, RESULT_ASYNC_SOURCE, RESULT_ASYNC_NAME)) {
+        return false;
+      }
       const errorType = params[1];
       return (
         params.length === RESULT_ASYNC_TYPE_ARGUMENT_COUNT &&
         errorType?.type === AST_NODE_TYPES.TSTypeReference &&
         errorType.typeArguments === undefined &&
-        isImportedType(errorType, sourceCode, API_ERROR_SOURCE, API_ERROR_NAME)
+        isImportedType(errorType, sourceCode, KEEL_UI_SOURCE, API_ERROR_NAME)
       );
     };
 
