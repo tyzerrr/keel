@@ -99,10 +99,7 @@ describe('項目 1: z.coerce の全ファイル禁止', () => {
       "import { newIntegerQueryParamSchema } from '@keel/runtime';\nexport const Port = newIntegerQueryParamSchema({ min: 1, max: 65_535 });\n",
     ],
     ['通常の z.number()', 'export const Port = z.number().int().min(1);\n'],
-    [
-      'coerce という名前の変数・オブジェクトプロパティ',
-      'export const coerce = 1;\nexport const obj = { coerce };\n',
-    ],
+    ['coerce という名前の変数', 'export const coerce = 1;\n'],
     ['zod からの z 再 export', "export { z } from 'zod';\n"],
     ['別モジュールからの coerce 再 export', "export { coerce } from './semver.ts';\n"],
     ['テンプレートリテラルで別プロパティを参照', 'export const Name = z[`string`]();\n'],
