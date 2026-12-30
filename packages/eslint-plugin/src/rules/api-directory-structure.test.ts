@@ -63,8 +63,13 @@ ruleTester.run('api-directory-structure', apiDirectoryStructureRule, {
       code: 'export const x = 1;',
     },
     {
-      name: 'ルートエントリ (app.ts / app.type.ts / index.ts / main.ts / qa-main.ts / openapi-check.ts) は許可される',
+      name: 'ルートエントリ (app.ts / app.type.ts / index.ts / main.ts / qa-main.ts / openapi-print.ts) は許可される',
       filename: '/repo/apps/api/src/app.ts',
+      code: 'export const x = 1;',
+    },
+    {
+      name: 'openapi-print.ts は許可される',
+      filename: '/repo/apps/api/src/openapi-print.ts',
       code: 'export const x = 1;',
     },
     {
@@ -108,8 +113,8 @@ ruleTester.run('api-directory-structure', apiDirectoryStructureRule, {
       code: 'export const x = 1;',
     },
     {
-      name: 'ルート直下のエントリポイントテスト openapi-check.spec.ts は許可される',
-      filename: '/repo/apps/api/src/openapi-check.spec.ts',
+      name: 'ルート直下のエントリポイントテスト openapi-print.spec.ts は許可される',
+      filename: '/repo/apps/api/src/openapi-print.spec.ts',
       code: 'export const x = 1;',
     },
     {
@@ -309,6 +314,28 @@ ruleTester.run('api-directory-structure', apiDirectoryStructureRule, {
       ],
     },
     {
+      name: '旧エントリポイント名 openapi-check.ts は禁止（openapi-print.ts へ置き換え済み）',
+      filename: '/repo/apps/api/src/openapi-check.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'openapi-check.ts' },
+        },
+      ],
+    },
+    {
+      name: '旧エントリポイントテスト openapi-check.spec.ts は禁止',
+      filename: '/repo/apps/api/src/openapi-check.spec.ts',
+      code: 'export const x = 1;',
+      errors: [
+        {
+          messageId: 'invalidLocation',
+          data: { relPath: 'openapi-check.spec.ts' },
+        },
+      ],
+    },
+    {
       name: '相対パス先頭の apps/api/src/ 配下の不正配置も検出される',
       filename: 'apps/api/src/utils/helper.ts',
       code: 'export const x = 1;',
@@ -326,7 +353,7 @@ describe('api-directory-structure messages', () => {
   it('src 直下に置けるテストがエントリポイントに限られることと移動先を示す', () => {
     const message = apiDirectoryStructureRule.meta.messages.invalidLocation;
     expect(message).toContain('violates Clean Architecture layout');
-    expect(message).toContain('{app,index,main,qa-main,openapi-check}.{test,spec}.ts');
+    expect(message).toContain('{app,index,main,qa-main,openapi-print}.{test,spec}.ts');
     expect(message).toContain('usecase/interactors/client-interactor.test.ts');
   });
 });

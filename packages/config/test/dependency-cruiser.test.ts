@@ -1354,11 +1354,11 @@ describe('dependency-cruiser preset (rule coverage)', () => {
       },
     },
     {
-      label: 'apps/api/src/openapi-check.ts importing __qa',
+      label: 'apps/api/src/openapi-print.ts importing __qa',
       files: {
         'apps/api/src/__qa/reset.ts': 'export const reset = {};\n',
-        'apps/api/src/openapi-check.ts':
-          "import { reset } from './__qa/reset.ts';\nexport const check = reset;\n",
+        'apps/api/src/openapi-print.ts':
+          "import { reset } from './__qa/reset.ts';\nexport const print = reset;\n",
       },
     },
     {
