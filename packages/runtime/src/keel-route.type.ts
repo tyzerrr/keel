@@ -252,3 +252,27 @@ export type RouteDefinition<TRole extends string> = {
 export type KeelRoute<TRole extends string> = {
   readonly [KEEL_ROUTE]: RouteDefinition<TRole>;
 };
+
+export type RegisteredMethod = string;
+
+export type RegisteredPath = string;
+
+export type RegisteredRoute = {
+  readonly method: RegisteredMethod;
+  readonly path: RegisteredPath;
+  readonly definition: Pick<RouteDefinition<never>, 'request' | 'response'> | undefined;
+};
+
+export type RouteLabel = `${RegisteredMethod} ${RegisteredPath}`;
+
+export type RouteProblem = string;
+
+export type RouteRemedy = string;
+
+export type RouteIssue = {
+  readonly route: RouteLabel;
+  readonly problem: RouteProblem;
+  readonly remedy: RouteRemedy;
+};
+
+export type RouteFinding = Pick<RouteIssue, 'problem' | 'remedy'>;
