@@ -13,7 +13,7 @@ const NODE_BUILTINS = `^(node:)?(${builtinModules
 
 const NODE_OR_SERVER_PACKAGE = `(^node:|${NODE_BUILTINS}|(^|node_modules/)(drizzle-orm|hono|@hono/[^/]+)(/|$))`;
 
-const SERVER_ONLY_SUBPATH_KEYS = ['.', './http', './table', './testing'];
+const SERVER_ONLY_SUBPATH_KEYS = ['.', './http', './qa', './table', './testing'];
 
 const browserSubpathFiles = Object.entries(runtimePackage.exports ?? {})
   .filter(([key]) => !SERVER_ONLY_SUBPATH_KEYS.includes(key))
