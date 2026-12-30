@@ -48,28 +48,8 @@ const REPO_REPRESENTATIVE_PATHS: readonly string[] = [
 
 const UNENABLED_EXTERNAL_RULE_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
   [
-    'eslint-comments/no-use',
-    'ESLint の linterOptions.noInlineConfig と reportUnusedDisableDirectives で代替済み（プラグイン未導入）。docs-sync-1 で記述更新',
-  ],
-  [
-    'functional/immutable-data',
-    '型情報が必要なため未有効化。cfg-rules-3 / cfg-rules-3b の app-immutable-data / app-immutable-entries で代替済み（docs-sync-1 で記述更新）',
-  ],
-  [
-    'functional/prefer-readonly-type',
-    '型情報が必要なため未有効化（将来の型付き Lint 検討枠。docs-sync-1 で記述整理）',
-  ],
-  [
-    'neverthrow/must-use-result',
-    '型情報を使う neverthrow プラグイン未導入（将来の型付き Lint 検討枠。docs-sync-1 で記述整理）',
-  ],
-  [
     'no-unnecessary-type-parameters',
     'packages/config/presets/oxlint.json で typescript/no-unnecessary-type-parameters を off（lint-typed 後続の個別有効化候補）',
-  ],
-  [
-    'prefer-immutable-types',
-    '型情報が必要なため未有効化（functional/prefer-immutable-types。docs-sync-1 で記述整理）',
   ],
   [
     'switch-exhaustiveness-check',

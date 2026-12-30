@@ -11,18 +11,6 @@ import type { DocumentText, WorkspacePackageInfo } from './docs-ratchet-shared.t
 const DOCUMENTED_KEEL_NAME_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
   ['*', '文書内のパッケージ総称ワイルドカード（@keel/*）'],
   ['<kebab-case>', '文書内のルール名ひな形（@keel/<kebab-case>）'],
-  [
-    'no-raw-money-arithmetic',
-    '未実装の新ルール候補（w4-money レーンは型設計で対応。antipatterns.md DOM-04 に記載残存、docs-sync-1 で整理）',
-  ],
-  [
-    'require-idempotency-header-in-mutating-fetch',
-    'w4-web-2 で廃止されたルール（antipatterns.md DOM-08 に記載残存、docs-sync-1 で削除）',
-  ],
-  [
-    'require-idempotency-key-in-app-mutation',
-    'w4-web-2 で廃止されたルール（antipatterns.md DOM-08 に記載残存、docs-sync-1 で削除）',
-  ],
   ['xxx', '文書内のルール名ひな形（@keel/xxx）'],
 ]);
 
