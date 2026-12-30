@@ -4,40 +4,25 @@ import { join } from 'node:path';
 import { newRecordIdSchema } from '@keel/runtime';
 import {
   createKeelApp,
+  createUnavailableIdempotencyStore,
   extractOpenApiEndpoints,
-  type KeelApp,
-  keelErrorResponses,
+  type KeelHttpApp,
+  keelMutationRoute,
   keelPublicRoute,
   keelRoute,
-  publicRoute,
-  requireRole,
 } from '@keel/runtime/http';
+import { createFakeKeelDatabase } from '@keel/runtime/testing';
 import { okAsync } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { extractApiEndpointsWithDiagnostics } from './featuremap-api.ts';
 import { newTsProject } from './featuremap-ast.ts';
 
-type LegacyRouteConfig = Parameters<KeelApp['openapi']>[0];
-
-const createRoute = <TConfig extends LegacyRouteConfig>(config: TConfig): TConfig => config;
-
-const legacyVersionRoute = createRoute({
-  method: 'get',
-  path: '/api/version',
-  middleware: [publicRoute()],
-  responses: { ...keelErrorResponses, 204: { description: '応答あり' } },
-});
-
-const legacyDeleteClientRoute = createRoute({
-  method: 'delete',
-  path: '/api/clients/{id}',
-  middleware: [requireRole(['admin'])],
-  responses: { ...keelErrorResponses, 204: { description: '削除した' } },
-});
-
-const newMixedApp = (): KeelApp<'admin' | 'viewer'> => {
-  const app = createKeelApp({
+const newParityApp = (): KeelHttpApp =>
+  createKeelApp({
+    authenticate: () => null,
+    db: createFakeKeelDatabase({ now: () => new Date('2026-01-01T00:00:00Z') }),
+    idempotencyStore: createUnavailableIdempotencyStore(),
     reportInternalError: () => undefined,
     routes: [
       keelPublicRoute({
@@ -63,12 +48,24 @@ const newMixedApp = (): KeelApp<'admin' | 'viewer'> => {
         response: { status: 200, description: '詳細', schema: z.object({ id: z.string() }) },
         handler: ({ input }) => okAsync({ id: input.params.id }),
       }),
+      keelMutationRoute({
+        method: 'post',
+        path: '/api/clients',
+        access: ['admin'],
+        request: { body: z.object({ name: z.string() }) },
+        response: { status: 201, description: '作成した', schema: z.object({ id: z.string() }) },
+        handler: () => okAsync({ id: 'client-1' }),
+      }),
+      keelMutationRoute({
+        method: 'delete',
+        path: '/api/clients/{id}',
+        access: ['admin'],
+        request: { params: z.object({ id: newRecordIdSchema('clients') }) },
+        response: { status: 204, description: '削除した' },
+        handler: () => okAsync(undefined),
+      }),
     ],
-  });
-  app.openapi(legacyVersionRoute, (c) => c.body(null, 204));
-  app.openapi(legacyDeleteClientRoute, (c) => c.body(null, 204));
-  return app;
-};
+  })._unsafeUnwrap();
 
 const extractOwnSourceEndpoints = (): readonly string[] => {
   const cwd = mkdtempSync(join(tmpdir(), 'keel-fm-parity-'));
@@ -84,8 +81,8 @@ const extractOwnSourceEndpoints = (): readonly string[] => {
 };
 
 describe('featuremap と OpenAPI 文書の一致', () => {
-  it('旧形式と新形式を併用したアプリで、このファイルの静的抽出と実行時の OpenAPI の一覧が一致する', () => {
-    const runtimeEndpoints = extractOpenApiEndpoints(newMixedApp(), {
+  it('公開・参照・更新のルートを持つアプリで、このファイルの静的抽出と実行時の OpenAPI の一覧が一致する', () => {
+    const runtimeEndpoints = extractOpenApiEndpoints(newParityApp(), {
       openapi: '3.0.0',
       info: { title: 'parity', version: '0.1.0' },
     })
@@ -98,7 +95,7 @@ describe('featuremap と OpenAPI 文書の一致', () => {
       'GET /api/clients',
       'GET /api/clients/{id}',
       'GET /api/health',
-      'GET /api/version',
+      'POST /api/clients',
     ]);
     expect(extractOwnSourceEndpoints()).toEqual(runtimeEndpoints);
   });

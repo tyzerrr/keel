@@ -94,7 +94,7 @@ export const exemptions = [
       'AtLeastOne<T> ユーティリティ型の定義で Partial<Omit<T, K>> を使っている。別レーンが書き換え中のため変更せず免除する。',
   },
   {
-    files: ['packages/runtime/src/http.ts', 'packages/runtime/src/scoped-repo.ts'],
+    files: ['packages/runtime/src/scoped-repo.ts'],
     exempt: { group: 'no-runtime-type-escape' },
     reason:
       'フレームワーク境界の内部実装で Reflect / Proxy / Object.defineProperty / Object.assign を使っている。Wave 4 の作り直しで消す予定。',
