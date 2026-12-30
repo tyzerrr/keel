@@ -49,11 +49,12 @@ gh pr diff <N>
 
 以下の設定ファイルを **PR の head 時点の内容** で確認し、現在すでに機械強制されているルール群を把握する（設定変更のたびに記述が陳腐化するのを防ぐため、このスキル内にはルール一覧を転記しない）。
 
-- `eslint.config.js`、`packages/config/presets/eslint.config.mjs`
-- `packages/config/presets/oxlint.json`、`biome.json`
-- `packages/config/presets/dependency-cruiser.cjs`、`ls-lint.yaml`
+- `eslint.config.js`（`keel` 自身の免除は `exemptions`）、`packages/config/presets/eslint-base.mjs`（横断的な禁止 `crossCuttingGroups`）、`packages/config/presets/eslint.config.mjs`
+- `oxlint.json`、`packages/config/presets/oxlint.json`（`--type-aware --type-check` の型つき検査を含む）、`biome.json`
+- `.dependency-cruiser.cjs`、`packages/config/presets/dependency-cruiser.cjs`、`packages/config/presets/dependency-allowlist.cjs`
+- `.ls-lint.yml`、`packages/config/presets/ls-lint.yaml`
 - `tsconfig.base.json`、`packages/config/presets/tsconfig.base.json`
-- `packages/eslint-plugin/src/index.ts`（プリセットに組み込まれているルール）
+- `packages/eslint-plugin/src/index.ts`（登録済み `rules` と `recommended` / `strict` プリセット）
 
 既に機械強制されている観点については、以下の 2 点だけを確認する。
 
@@ -70,6 +71,7 @@ CI の実行結果がない場合、または必要な検証コマンドが CI �
 
 ```bash
 pnpm install --frozen-lockfile && pnpm typecheck && pnpm lint && pnpm test
+node packages/cli/dist/bin.js lint --json
 ```
 
 - 実行できなかったコマンドがある場合は、テンプレートの「検証」欄に **未実行（理由）** を明記する。未実行のまま「問題なし」と判断してはならない。
@@ -112,9 +114,9 @@ pnpm install --frozen-lockfile && pnpm typecheck && pnpm lint && pnpm test
 
 1. **型で表現不能にできるか** — Branded Type（Newtype）、判別可能なユニオン型（Discriminated Union）、`readonly`、引数の必須化、`never` による網羅性チェック、関数シグネチャの絞り込み。
 2. **既存の Lint 設定で禁止できるか** — `typescript-eslint` / `eslint-plugin-functional` / oxlint の既存ルール有効化、または `no-restricted-syntax` への AST セレクタ追加。
-3. **`@keel/eslint-plugin` の新規ルールとして実装できるか** — AST 解析で検出可能であり、誤検知（false positive）が許容範囲に収まること。提案時は以下を含める。
-   - ルール名（`@keel/<kebab-case>`。既存の命名規則に合わせ `no-*` / `static-*` / `*-in-*-files` とする）
-   - `invalid` コード例と `valid` コード例を各 1 つ以上（`RuleTester` にそのまま渡せる形式）
+3. **`@keel/eslint-plugin` の新規ルールとして実装できるか** — Lint ルールの追加を提案する前に、対象の PR の head で `packages/eslint-plugin/src/index.ts` の `rules` を読み、同じ目的のルールがすでにないことを確かめる。あれば「既存のルールの拡張」として書く。新規ルールは AST 解析で検出可能であり、誤検知（false positive）が許容範囲に収まること。提案時は以下を含める。
+   - ルール名（`@keel/<kebab-case>`。既存の命名規則に合わせ `no-*` / `require-*` / `static-*` / `*-in-*` とする）
+   - `invalid` コード例と `valid` コード例を各 1 つ以上（`newRuleTester()` / `newTypedRuleTester()` にそのまま渡せる形式）
    - 既知のすり抜けパターン（別名 import・再 export・ブラケット記法での動的プロパティアクセス・スプレッド構文など）
    - 追加先プリセット（`recommended` と `strict` のどちらに含めるか）
 4. **`@keel/runtime` / `@keel/ui` / `@keel/e2e` の共通 API に閉じ込められるか** — 呼び出し側が正しい使い方しかできない共通関数・コンポーネントへ寄せる。
@@ -122,11 +124,11 @@ pnpm install --frozen-lockfile && pnpm typecheck && pnpm lint && pnpm test
 6. **回帰テストとして固定する** — 個別の業務ロジックの誤りであり、型や静的解析などの構造では防げない場合のみ採用する。
 7. **該当なし** — 理由を必ず明記する。「次回からレビューで気をつける」「Skill やドキュメントに追記する」は理由として認めない。
 
-型情報を使う Lint ルール（`parserOptions.projectService` を必要とする typed lint）を提案する場合は、Lint 設定の変更もあわせて必要になる旨を明記する。
+`oxlint` は `--type-aware --type-check`（`oxlint-tsgolint`）で型つき検査を実行しているため、`packages/config/presets/oxlint.json` の既存型つきルールの有効化で済む場合はそちらを優先する。`@keel/eslint-plugin` 側で型情報を使う Lint ルール（`parserOptions.projectService` を必要とする typed lint）を提案する場合は、アプリ向け ESLint 設定の変更もあわせて必要になる旨を明記する。
 
 #### `keel lint` 追加ルール提案（指摘 0 件の PR でも必須）
 
-ラチェット先の検討は `must` / `should` の指摘に限らない。**`must == 0` かつ `should == 0`（`✅ マージ可`）の PR でも**、以下の観点で `keel lint` に追加できるルール候補を必ず評価する。指摘が出なかったのは、作者がたまたま安全に書いただけで、次の PR では機械的に防げない可能性があるためである。
+ラチェット先の検討は `must` / `should` の指摘に限らない。**`must == 0` かつ `should == 0`（`✅ マージ可`）の PR でも**、以下の観点で `keel lint` に追加できるルール候補を必ず評価する。指摘が出なかったのは、作者がたまたま安全に書いただけで、次の PR では機械的に防げない可能性があるためである。提案を書く前に、必ず対象の PR の head で `packages/eslint-plugin/src/index.ts` の `rules`（および `packages/config/presets/eslint-base.mjs`・`eslint.config.mjs`・`oxlint.json`）を読み、同じ目的のルールがすでにないことを確かめる（あれば新規ルールではなく「既存のルールの拡張」として書く）。
 
 - この PR で作者が **手作業で安全に書いたパターン** のうち、別の書き方をすれば `keel lint` を素通りして壊れるもの（例：`Result` を必ず `match` で分岐している、境界で必ず `parse` してからドメイン型に渡している、テナント ID を必ず引数で受け取っている）。
 - 型や既存ルールでは **まだ機械強制されていない微妙な不変条件**（例：特定ディレクトリからの import 禁止、ファイル命名規則、特定 API の呼び出し順序、`readonly` の付け忘れ）。
@@ -134,7 +136,7 @@ pnpm install --frozen-lockfile && pnpm typecheck && pnpm lint && pnpm test
 
 候補の追加先は `@keel/eslint-plugin` の新ルール、`dependency-cruiser`、`ls-lint`、既存 ESLint / oxlint ルールの有効化・設定変更のいずれかとする。評価結果は `review-template.md` の **`### keel lint 追加ルール提案`** に `R1`、`R2`、… として記録する（`swarm-templates.md` §6 の `✅ マージ可` 根拠コメントでも同じ見出し・形式を使う）。
 
-- 提案がある場合は、表（`# | 種別 | ルール名 / 設定 | 対象パターン・元の指摘 | 追加先`）と `<details><summary>R1 <ルール名> の仕様案</summary>` の仕様案（禁止する形・エラーメッセージ・`RuleTester` の `invalid` / `valid`・既知のすり抜けパターン・設定変更の要否）を必ず埋める。
+- 提案がある場合は、表（`# | 種別 | ルール名 / 設定 | 対象パターン・元の指摘 | 追加先`）と `<details><summary>R1 <code><ルール名></code> の仕様案</summary>` の仕様案（禁止する形・エラーメッセージ・`RuleTester` の `invalid` / `valid`・既知のすり抜けパターン・設定変更の要否）を必ず埋める。
 - 提案がない場合も見出しは削除せず、**`なし — <確認した範囲と既存ルールで十分な理由>`** と記載する（例：「なし — 変更は `packages/runtime/src/date/*.ts` のみで、手書きの日付整形・タイムゾーンなし時刻は `@keel/no-raw-date-format` と `@keel/no-naive-timestamp` が既に検出しており、変更ファイルはどちらの適用対象にも含まれている」）。理由のない「なし」は認めない。
 - 誤検知（false positive）が許容範囲に収まらない候補は提案に含めず、「なし」の理由にその旨を書く。
 
