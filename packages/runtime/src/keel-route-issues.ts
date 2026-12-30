@@ -1,10 +1,6 @@
 import { z } from 'zod';
-import type {
-  RegisteredRoute,
-  RouteFinding,
-  RouteIssue,
-  RouteObjectSchemas,
-} from './keel-route.type.ts';
+import { isKeelDefinition } from './keel-route.ts';
+import type { RegisteredRoute, RouteFinding, RouteIssue } from './keel-route.type.ts';
 import { listInputKinds } from './keel-route-schema.ts';
 
 const { ZodFirstPartyTypeKind: Kind } = z;
@@ -19,6 +15,8 @@ const SEGMENT_REMEDY =
   "path は、固定の文字列か {名前} だけを '/' で区切って書いてください（:名前・*・{名前}.csv は使えません）";
 
 const QUERY_REMEDY = 'z.lazy と z.intersection を使わずに書いてください';
+
+const FORGED_REMEDY = 'ルートを複製・変更せず、keelRoute か keelPublicRoute で定義し直してください';
 
 const AMBIGUOUS_QUERY_KINDS: readonly string[] = [Kind.ZodLazy, Kind.ZodIntersection];
 
@@ -65,14 +63,21 @@ const listQueryFindings = (query: z.AnyZodObject | undefined): readonly RouteFin
     ),
   );
 
-const listRequestFindings = (
+const listDefinitionFindings = (
   path: string,
-  { params, query }: RouteObjectSchemas,
-): readonly RouteFinding[] => [...listPathFindings(path, params), ...listQueryFindings(query)];
+  definition: NonNullable<RegisteredRoute['definition']>,
+): readonly RouteFinding[] => [
+  ...newFindings(
+    FORGED_REMEDY,
+    isKeelDefinition(definition) ? [] : ['keelRoute・keelPublicRoute が作った定義ではありません'],
+  ),
+  ...listPathFindings(path, definition.request.params),
+  ...listQueryFindings(definition.request.query),
+];
 
 export const listRouteIssues = (routes: readonly RegisteredRoute[]): readonly RouteIssue[] =>
   routes.flatMap(({ method, path, definition }) =>
-    (definition === undefined ? [] : listRequestFindings(path, definition.request)).map(
+    (definition === undefined ? [] : listDefinitionFindings(path, definition)).map(
       (finding): RouteIssue => ({ route: `${method} ${path}`, ...finding }),
     ),
   );

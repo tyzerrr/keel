@@ -1,20 +1,24 @@
+import { okAsync } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { z as foreignZod } from '../node_modules/zod/index.cjs';
-import type { KeelRoutePath, RegisteredRoute, RouteDefinition } from './keel-route.type.ts';
+import { keelPublicRoute } from './keel-route.ts';
+import { KEEL_ROUTE, type KeelRoutePath, type RegisteredRoute } from './keel-route.type.ts';
 import { listRouteIssues } from './keel-route-issues.ts';
 
 const newRegisteredRoute = (
   path: KeelRoutePath,
-  definition: Partial<Pick<RouteDefinition<string>, 'request' | 'response'>> = {},
+  request: Partial<Readonly<Record<'params' | 'query', z.AnyZodObject>>> = {},
 ): RegisteredRoute => ({
   method: 'GET',
   path,
-  definition: {
-    request: { params: undefined, query: undefined },
+  definition: keelPublicRoute({
+    method: 'get',
+    path,
+    request,
     response: { status: 204, description: 'none' },
-    ...definition,
-  },
+    handler: () => okAsync(undefined),
+  })[KEEL_ROUTE],
 });
 
 const newParams = (...names: readonly string[]): z.AnyZodObject =>
@@ -29,11 +33,9 @@ describe('path と params の一致', () => {
     ['/api/clients/{id}', ['id']],
     ['/api/{clientId}/notes/{note-id}', ['note-id', 'clientId']],
   ])('%s と params %j は問題にしない', (path, names) => {
-    expect(
-      listRouteIssues([
-        newRegisteredRoute(path, { request: { params: newParams(...names), query: undefined } }),
-      ]),
-    ).toEqual([]);
+    expect(listRouteIssues([newRegisteredRoute(path, { params: newParams(...names) })])).toEqual(
+      [],
+    );
   });
 
   it.each<readonly [KeelRoutePath, readonly string[], readonly string[]]>([
@@ -49,11 +51,9 @@ describe('path と params の一致', () => {
     ['/api/:id', [], ["path の ':id' は書けない形です"]],
     ['/api/*', [], ["path の '*' は書けない形です"]],
   ])('%s と params %j の誤りを報告する', (path, names, problems) => {
-    expect(
-      listProblems(
-        newRegisteredRoute(path, { request: { params: newParams(...names), query: undefined } }),
-      ),
-    ).toEqual(problems);
+    expect(listProblems(newRegisteredRoute(path, { params: newParams(...names) }))).toEqual(
+      problems,
+    );
   });
 
   it('params を宣言していなければ、path の名前をすべて報告する', () => {
@@ -67,11 +67,7 @@ describe('path と params の一致', () => {
 describe('配列かどうかを判定できない query', () => {
   const tags = z.array(z.string());
   const listQueryProblems = (tag: z.ZodTypeAny): readonly string[] =>
-    listProblems(
-      newRegisteredRoute('/api/x', {
-        request: { params: undefined, query: z.object({ tag }).strict() },
-      }),
-    );
+    listProblems(newRegisteredRoute('/api/x', { query: z.object({ tag }).strict() }));
 
   it.each<readonly [string, z.ZodTypeAny]>([
     ['配列', tags.optional().default([])],
@@ -124,11 +120,9 @@ describe('問題の一覧', () => {
   it('全ルートの全部の問題を、ルートと直し方を付けて登録の順に並べる', () => {
     expect(
       listRouteIssues([
-        newRegisteredRoute('/api/b/{id}', {
-          request: { params: undefined, query: z.object({ q: z.lazy(() => z.string()) }) },
-        }),
+        newRegisteredRoute('/api/b/{id}', { query: z.object({ q: z.lazy(() => z.string()) }) }),
         newRegisteredRoute('/api/ok'),
-        newRegisteredRoute('/api/a', { request: { params: newParams('id'), query: undefined } }),
+        newRegisteredRoute('/api/a', { params: newParams('id') }),
       ]),
     ).toEqual([
       {

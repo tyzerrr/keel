@@ -29,6 +29,7 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   keelErrorResponses,
   keelPublicRoute,
+  keelRoute,
   mountKeelQaResetRoute,
   newKeelContext,
   publicRoute,
@@ -56,6 +57,12 @@ import {
 import { ApiErrorResponseSchema } from './http-error.type.ts';
 import { IdempotencyLeaseDurationMsSchema, type IdempotencyStore } from './idempotency.type.ts';
 import { type KeelEnv, KeelEnvSchema, type KeelEnvValue } from './keel-env.type.ts';
+import {
+  KEEL_ROUTE,
+  type KeelRoute,
+  type KeelRoutePath,
+  type RouteDefinition,
+} from './keel-route.type.ts';
 import { newIntegerQueryParamSchema } from './pagination.ts';
 import { defineSeedScenarios, qaId } from './qa-seed.ts';
 import {
@@ -3298,6 +3305,129 @@ describe('OpenAPI に宣言していない登録の検出', () => {
     app.openapi(itemRoute, noContent);
 
     expect(checkApp(app)[0]).toContain('GET /api/items/:id');
+  });
+});
+
+describe('ルート定義の問題の検出', () => {
+  const newRoute = (
+    path: KeelRoutePath,
+    request: Partial<Readonly<Record<'params' | 'query', z.AnyZodObject>>> = {},
+  ): KeelRoute<never> =>
+    keelPublicRoute({
+      method: 'get',
+      path,
+      request,
+      response: { status: 204, description: 'ok' },
+      handler: () => okAsync(undefined),
+    });
+  const checkRoutes = (
+    routes: readonly KeelRoute<never>[],
+    register: (app: KeelApp<Role>) => unknown = () => undefined,
+  ): readonly (readonly string[])[] => {
+    const app = newTestApp({ routes });
+    register(app);
+    const describeError = (error: InternalError): readonly string[] =>
+      String(error.cause).split('\n');
+    return [
+      renderOpenApiDocument(app, DOC_CONFIG).match(() => ['ok'], describeError),
+      extractOpenApiEndpoints(app, DOC_CONFIG).match(() => ['ok'], describeError),
+    ];
+  };
+
+  it('全ルートの全部の問題を、宣言していない登録と合わせて 1 回の失敗に並べる', () => {
+    const query = z.object({ q: z.lazy(() => z.string()) }).strict();
+    const lines = [
+      'Error: OpenAPI に宣言していない登録があります: GET /api/raw。app.get・app.use・app.doc などで足した登録を消し、createRoute と app.openapi、または keelRoute で宣言してください',
+      'ルートの定義に問題があります:',
+      '- GET /api/a/{id}: path の {id} が params にありません。path の {名前} と params のキーを一致させてください',
+      '- GET /api/a/{id}: query の q は、配列かどうかを判定できない ZodLazy を含みます。z.lazy と z.intersection を使わずに書いてください',
+      "- GET /api/*: path の '*' は書けない形です。path は、固定の文字列か {名前} だけを '/' で区切って書いてください（:名前・*・{名前}.csv は使えません）",
+    ];
+
+    expect(
+      checkRoutes([newRoute('/api/a/{id}', { query }), newRoute('/api/*')], (app) =>
+        app.get('/api/raw', (c) => c.body(null, 204)),
+      ),
+    ).toEqual([lines, lines]);
+  });
+
+  it('スプレッドで複製しただけのルートからも、元の問題を見つける', () => {
+    const original = newRoute('/api/a/{id}');
+
+    expect(checkRoutes([{ ...original }])[0]).toEqual([
+      'Error: ルートの定義に問題があります:',
+      '- GET /api/a/{id}: path の {id} が params にありません。path の {名前} と params のキーを一致させてください',
+    ]);
+  });
+
+  it.each<readonly [string, KeelRoutePath, Partial<RouteDefinition<never>>]>([
+    ['path', '/api/a', { path: '/api/a' }],
+    ['request', '/api/a/{id}', { request: { params: undefined, query: undefined } }],
+    [
+      'run（認可の確認を通らずに応答できる）',
+      '/api/a/{id}',
+      { run: () => okAsync({ kind: 'empty', status: 204 }) },
+    ],
+  ])('複製して %s を書き換えたルートを見つける', (_name, path, overrides) => {
+    const { [KEEL_ROUTE]: definition } = newRoute('/api/a/{id}');
+
+    expect(checkRoutes([{ [KEEL_ROUTE]: { ...definition, ...overrides } }])[0]).toContain(
+      `- GET ${path}: keelRoute・keelPublicRoute が作った定義ではありません。ルートを複製・変更せず、keelRoute か keelPublicRoute で定義し直してください`,
+    );
+  });
+
+  it('作ったルートの定義は、後から書き換えられない', () => {
+    const { [KEEL_ROUTE]: definition } = newRoute('/api/a/{id}');
+
+    expect(Reflect.set(definition, 'path', '/api/a')).toBe(false);
+    expect(Reflect.set(definition.request, 'params', z.object({}))).toBe(false);
+    expect(Reflect.set(definition.response, 'description', 'changed')).toBe(false);
+  });
+
+  it('ルートの入れ物・ロール・応答も、後から書き換えられない', () => {
+    const route = keelRoute({
+      method: 'get',
+      path: '/api/a',
+      access: ['admin'],
+      request: {},
+      response: { status: 200, description: 'ok', schema: z.object({}) },
+      handler: () => okAsync({}),
+    });
+    const { [KEEL_ROUTE]: definition } = route;
+    const { access } = definition;
+
+    expect(access).toEqual(['admin']);
+    expect(Reflect.set(route, KEEL_ROUTE, { ...definition })).toBe(false);
+    expect(access !== 'public' && Reflect.set(access, 0, 'viewer')).toBe(false);
+    expect(access !== 'public' && Reflect.set(access, 1, 'viewer')).toBe(false);
+    expect(Reflect.set(definition.response, 'schema', z.unknown())).toBe(false);
+  });
+
+  it('渡したロールの配列と応答を後から書き換えても、認可と応答の検証は変わらない', async () => {
+    const access: [Role, ...Role[]] = ['admin'];
+    const response = { status: 200 as const, description: 'ok', schema: z.object({}).strict() };
+    const handler = () => okAsync({ secret: 1 });
+    const app = newTestApp({
+      authMiddleware: createQaAuthMiddleware({ keelEnv: QA_ENV, roleSchema: RoleSchema }),
+      routes: [
+        keelRoute({ method: 'get', path: '/api/a', access, request: {}, response, handler }),
+        keelPublicRoute({ method: 'get', path: '/api/b', request: {}, response, handler }),
+      ],
+    });
+    access.push('viewer');
+    Reflect.set(response, 'schema', z.unknown());
+    const requestStatus = async (path: string, role: Role): Promise<number> =>
+      (await app.request(path, { headers: qaHeaders({ tenant: 't1', user: 'u1', role }) })).status;
+
+    expect(await requestStatus('/api/a', 'viewer')).toBe(403);
+    expect(await requestStatus('/api/a', 'admin')).toBe(500);
+    expect(await requestStatus('/api/b', 'viewer')).toBe(500);
+  });
+
+  it('問題のあるルートがあっても、アプリの起動とほかのルートの応答は変えない', async () => {
+    const app = newTestApp({ routes: [newRoute('/api/a/{id}'), newRoute('/api/ok')] });
+
+    expect((await app.request('/api/ok')).status).toBe(204);
   });
 });
 
