@@ -133,7 +133,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-optional-openapi-body',
   'no-real-time-wait-in-tests',
   'no-swallowed-result',
-  'no-unescaped-like-pattern',
   'require-idempotency-header-in-mutating-fetch',
   'require-idempotency-key-in-app-mutation',
   'require-idempotency-store-in-app',
