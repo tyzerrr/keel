@@ -794,31 +794,55 @@ const appNoJsSourceGroup = {
   ],
 };
 
+const appNoBindCallApplyMessage =
+  'bind・call・apply を使わないでください。this を使わない書き方では不要で、Lint が呼び出しを追えなくなります。関数をそのまま呼ぶか、必要な値を引数で受け取る関数を書いてください。';
+
+const appNoBindCallApplyGroup = {
+  name: 'app-no-bind-call-apply',
+  scope: 'all',
+  properties: ['bind', 'call', 'apply'].map((property) => ({
+    property,
+    message: appNoBindCallApplyMessage,
+  })),
+  syntax: [
+    {
+      selector:
+        "MemberExpression:matches([object.name='Function'], [object.property.name='Function'], [object.property.value='Function']):matches([computed=false][property.name='prototype'], [computed=true][property.value='prototype'], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='prototype'])",
+      message: appNoBindCallApplyMessage,
+    },
+    {
+      selector:
+        "VariableDeclarator:matches([init.name='Function'], [init.property.name='Function'], [init.property.value='Function']) > ObjectPattern > Property:matches([computed=false][key.name='prototype'], [key.value='prototype'], [key.type='TemplateLiteral'][key.expressions.length=0][key.quasis.0.value.cooked='prototype'])",
+      message: appNoBindCallApplyMessage,
+    },
+  ],
+};
+
 const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) => {
   const qaFiles = newFileIntersection(files, qaExemptAppFiles);
   return [
     ...newRestrictionConfigs({
       files,
       ignores: [...ignores, ...qaExemptAppFiles],
-      groups: [appGroup, appQaLiteralGroup, ...groups],
+      groups: [appNoBindCallApplyGroup, appGroup, appQaLiteralGroup, ...groups],
       exemptGroupNames,
     }),
     ...newRestrictionConfigs({
       files: qaFiles,
       ignores,
-      groups: [appGroup, ...groups],
+      groups: [appNoBindCallApplyGroup, appGroup, ...groups],
       exemptGroupNames,
     }),
     ...newRestrictionConfigs({
       files: newFileIntersection(files, appSrcJsFiles),
       ignores: [...ignores, ...qaExemptAppFiles],
-      groups: [appGroup, appQaLiteralGroup, appNoJsSourceGroup, ...groups],
+      groups: [appNoBindCallApplyGroup, appGroup, appQaLiteralGroup, appNoJsSourceGroup, ...groups],
       exemptGroupNames,
     }),
     ...newRestrictionConfigs({
       files: newFileIntersection(qaFiles, appSrcJsFiles),
       ignores,
-      groups: [appGroup, appNoJsSourceGroup, ...groups],
+      groups: [appNoBindCallApplyGroup, appGroup, appNoJsSourceGroup, ...groups],
       exemptGroupNames,
     }),
   ];
@@ -842,6 +866,10 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       ignores: [...defaultIgnores, ...extraIgnores],
     },
     crossCuttingConfigs,
+    newRestrictionConfigs({
+      files: [`**/*.${sourceExtensions}`],
+      groups: [appNoBindCallApplyGroup],
+    }),
     {
       files: [`**/*.${sourceExtensions}`],
       rules: {
@@ -870,19 +898,31 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       files: e2eFiles,
       plugins: { playwright },
     },
-    newRestrictionConfigs({ files: e2eFiles, groups: [e2eGroup, playwrightImportGroup] }),
+    newRestrictionConfigs({
+      files: e2eFiles,
+      groups: [appNoBindCallApplyGroup, e2eGroup, playwrightImportGroup],
+    }),
     newRestrictionConfigs({
       files: e2eSpecFiles,
-      groups: [e2eGroup, playwrightImportGroup, e2eSpecGroup],
+      groups: [appNoBindCallApplyGroup, e2eGroup, playwrightImportGroup, e2eSpecGroup],
     }),
     newRestrictionConfigs({
       files: e2eQaSpecFiles,
-      groups: [e2eGroup, playwrightImportGroup, e2eSpecGroup, e2eQaSpecGroup],
+      groups: [
+        appNoBindCallApplyGroup,
+        e2eGroup,
+        playwrightImportGroup,
+        e2eSpecGroup,
+        e2eQaSpecGroup,
+      ],
     }),
-    newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
+    newRestrictionConfigs({
+      files: e2eFixtureFiles,
+      groups: [appNoBindCallApplyGroup, e2eGroup],
+    }),
     newRestrictionConfigs({
       files: packageSourceFiles,
-      groups: [runtimeTestingImportGroup, packageRawHonoAppGroup],
+      groups: [appNoBindCallApplyGroup, runtimeTestingImportGroup, packageRawHonoAppGroup],
     }),
     newAppConfigs({ files: appFiles, groups: [appRawHonoAppGroup] }),
     newAppConfigs({
