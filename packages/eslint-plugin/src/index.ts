@@ -32,6 +32,7 @@ import { noRawFormElementsRule } from './rules/no-raw-form-elements.ts';
 import { noRealTimeWaitInTestsRule } from './rules/no-real-time-wait-in-tests.ts';
 import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
 import { noReexportGuardedApiRule } from './rules/no-reexport-guarded-api.ts';
+import { noSameTypePositionalParamsRule } from './rules/no-same-type-positional-params.ts';
 import { noSwallowedResultRule } from './rules/no-swallowed-result.ts';
 import { noToPrefixFunctionsRule } from './rules/no-to-prefix-functions.ts';
 import { noTransactionOutsideUsecaseRule } from './rules/no-transaction-outside-usecase.ts';
@@ -126,6 +127,7 @@ export const rules = {
   'require-idempotency-key-in-app-mutation': requireIdempotencyKeyInAppMutationRule,
   'no-reexport-guarded-api': noReexportGuardedApiRule,
   'require-relative-import-extension': requireRelativeImportExtensionRule,
+  'no-same-type-positional-params': noSameTypePositionalParamsRule,
 };
 
 const basePlugin = {
@@ -203,6 +205,7 @@ const strictRules = {
   '@keel/require-idempotency-store-in-app': 'error',
   '@keel/no-real-time-wait-in-tests': 'error',
   '@keel/no-blind-async-wait-in-tests': 'error',
+  '@keel/no-same-type-positional-params': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];

@@ -105,6 +105,16 @@ export const exemptions = [
     reason:
       'フレームワーク境界の内部実装で Reflect / Proxy / Object.defineProperty / Object.assign を使っている。Wave 4 の作り直しで消す予定。',
   },
+  {
+    files: ['packages/cli/src/featuremap-routes.ts'],
+    exempt: { rule: '@keel/no-same-type-positional-params' },
+    reason: '呼び出し側の変更が広がるため、オブジェクト引数への書き換えは掃除レーンで行う。',
+  },
+  {
+    files: ['packages/cli/src/qa-guard.ts', 'packages/e2e/src/keel-test.ts'],
+    exempt: { rule: '@keel/no-same-type-positional-params' },
+    reason: 'QA Agent が開発中のファイル。開発が落ち着いたらオブジェクト引数へ書き換える。',
+  },
 ];
 
 export const newRepositoryEslintConfig = (rows) =>
