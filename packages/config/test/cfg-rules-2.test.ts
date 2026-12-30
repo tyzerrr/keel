@@ -132,3 +132,52 @@ describe('項目 1: インライン設定の禁止を crossCuttingConfigs で明
     expect(keelRules).toContain('functional/no-classes');
   });
 });
+
+describe('項目 4: var の全ファイル禁止 (#228 R1)', () => {
+  it.each([
+    ['トップレベルの var 宣言', 'export var count = 1;\n'],
+    ['関数内の var 宣言', 'export const run = () => {\n  var total = 0;\n  return total;\n};\n'],
+    [
+      'for ループの var 宣言',
+      'export const loop = () => {\n  for (var i = 0; i < 1; i += 1) {\n    void i;\n  }\n};\n',
+    ],
+    [
+      '分割代入の var 宣言',
+      'export const pick = (obj: { readonly a: number }) => {\n  var { a } = obj;\n  return a;\n};\n',
+    ],
+  ])('アプリ側の本番・テストを含む全ファイルで %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/main.ts',
+      'apps/api/src/app.test.ts',
+      'apps/web/src/routes/index.tsx',
+      'packages/shared/src/index.ts',
+      'e2e/smoke.spec.ts',
+    ]) {
+      const hits = (await lintApp(code, filePath)).filter(({ ruleId }) => ruleId === 'no-var');
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('keel 自身の本番・テストファイルでも var 宣言を禁止する', async () => {
+    const code = 'export var count = 1;\n';
+    for (const filePath of [
+      'packages/runtime/src/sample.ts',
+      'packages/runtime/src/sample.test.ts',
+    ]) {
+      const hits = (await lintKeel(code, filePath)).filter(({ ruleId }) => ruleId === 'no-var');
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('const 宣言は許可する', async () => {
+    const code = 'export const count = 1;\n';
+    const appHits = (await lintApp(code, 'apps/api/src/main.ts')).filter(
+      ({ ruleId }) => ruleId === 'no-var',
+    );
+    const keelHits = (await lintKeel(code, 'packages/runtime/src/sample.ts')).filter(
+      ({ ruleId }) => ruleId === 'no-var',
+    );
+    expect(appHits).toEqual([]);
+    expect(keelHits).toEqual([]);
+  });
+});

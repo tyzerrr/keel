@@ -288,6 +288,11 @@ export const crossCuttingGroups = [
     ],
   },
   {
+    name: 'no-var',
+    scope: 'all',
+    rules: { 'no-var': 'error' },
+  },
+  {
     name: 'prefer-const',
     scope: 'all',
     rules: { 'prefer-const': 'error' },
