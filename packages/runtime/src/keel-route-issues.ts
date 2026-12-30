@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isKeelDefinition } from './keel-route.ts';
-import type { RegisteredRoute, RouteFinding, RouteIssue } from './keel-route.type.ts';
+import type { RegisteredRoute, RouteFinding, RouteIssue, RouteLabel } from './keel-route.type.ts';
 import { listInputKinds } from './keel-route-schema.ts';
 
 const { ZodFirstPartyTypeKind: Kind } = z;
@@ -16,9 +16,16 @@ const SEGMENT_REMEDY =
 
 const QUERY_REMEDY = 'z.lazy と z.intersection を使わずに書いてください';
 
+const DUPLICATE_REMEDY = 'どちらかを消すか、メソッドかパスを変えてください';
+
 const FORGED_REMEDY = 'ルートを複製・変更せず、keelRoute か keelPublicRoute で定義し直してください';
 
 const AMBIGUOUS_QUERY_KINDS: readonly string[] = [Kind.ZodLazy, Kind.ZodIntersection];
+
+const newRouteLabel = ({ method, path }: RegisteredRoute): RouteLabel => `${method} ${path}`;
+
+const newRouteKey = ({ method, path }: RegisteredRoute): string =>
+  `${method} ${path.replaceAll(/\{[^/]*\}/g, '{}')}`;
 
 const newFindings = (remedy: string, problems: readonly string[]): readonly RouteFinding[] =>
   problems.map((problem) => ({ problem, remedy }));
@@ -75,9 +82,28 @@ const listDefinitionFindings = (
   ...listQueryFindings(definition.request.query),
 ];
 
+const listDuplicateFindings = (
+  route: RegisteredRoute,
+  index: number,
+  routes: readonly RegisteredRoute[],
+): readonly RouteFinding[] => {
+  const key = newRouteKey(route);
+  const firstIndex = routes.findIndex((other) => newRouteKey(other) === key);
+  const first = routes[firstIndex];
+  const sameRoutes = routes.filter((other) => newRouteKey(other) === key);
+  return first === undefined ||
+    firstIndex === index ||
+    sameRoutes.every(({ definition }) => definition === undefined)
+    ? []
+    : newFindings(DUPLICATE_REMEDY, [`先に登録した ${newRouteLabel(first)} と重複しています`]);
+};
+
 export const listRouteIssues = (routes: readonly RegisteredRoute[]): readonly RouteIssue[] =>
-  routes.flatMap(({ method, path, definition }) =>
-    (definition === undefined ? [] : listDefinitionFindings(path, definition)).map(
-      (finding): RouteIssue => ({ route: `${method} ${path}`, ...finding }),
-    ),
+  routes.flatMap((route, index) =>
+    [
+      ...listDuplicateFindings(route, index, routes),
+      ...(route.definition === undefined
+        ? []
+        : listDefinitionFindings(route.path, route.definition)),
+    ].map((finding): RouteIssue => ({ route: newRouteLabel(route), ...finding })),
   );
