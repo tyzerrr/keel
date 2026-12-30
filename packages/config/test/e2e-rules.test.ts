@@ -782,3 +782,29 @@ describe('rules-e2e-2 項目 3: アプリ向けプリセットで no-inconsisten
     }
   });
 });
+
+describe('rules-e2e-2 項目 4: アプリ向けプリセットで require-state-check-after-idempotent-write-in-e2e を e2e-spec のみ有効にする', () => {
+  const RULE_ID = '@keel/require-state-check-after-idempotent-write-in-e2e';
+
+  it('e2e/**/*.spec.* では有効で、最後の更新系 apiRequest 後に GET がない冪等性テストを検出する', async () => {
+    const code = [
+      "import { test } from '../fixtures.ts';",
+      "test('[QA-clients.list-C09][B2B:idempotency] t', async ({ qa }) => {",
+      '  await qa.resetAndSeed(scenario);',
+      '  const key = qa.newIdempotencyKey();',
+      "  await qa.apiRequest('POST', path, { idempotencyKey: key, data });",
+      "  await qa.apiRequest('POST', path, { idempotencyKey: key, data });",
+      '});',
+      '',
+    ].join('\n');
+    const messages = await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts');
+    expect(messages.filter((m) => m.ruleId === RULE_ID)).toHaveLength(1);
+  });
+
+  it('e2e-spec 以外のファイルではプリセット上で無効 (off) である', async () => {
+    for (const filePath of ['e2e/fixtures.ts', 'e2e/helpers/api.ts', 'apps/web/src/x.test.ts']) {
+      const config = await appEslint.calculateConfigForFile(`/repo/${filePath}`);
+      expect({ filePath, entry: config?.rules?.[RULE_ID] }).toEqual({ filePath, entry: [0] });
+    }
+  });
+});
