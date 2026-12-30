@@ -33,6 +33,14 @@ export const readMemberPropertyName = (member: TSESTree.MemberExpression): strin
   return null;
 };
 
+export const readCalleeName = (callee: TSESTree.Node): string | null => {
+  const target = unwrapExpression(callee);
+  if (target.type === AST_NODE_TYPES.Identifier) {
+    return target.name;
+  }
+  return target.type === AST_NODE_TYPES.MemberExpression ? readMemberPropertyName(target) : null;
+};
+
 export const readPropertyKeyName = (property: TSESTree.Property): string | null => {
   if (property.computed) {
     return readStaticString(unwrapExpression(property.key));

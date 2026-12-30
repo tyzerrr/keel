@@ -7,6 +7,7 @@ import {
   isFunctionValue,
   isTypeFile,
   normalizeFilename,
+  readCalleeName,
   readImportedName,
   readMemberPropertyName,
   readPatternBindingName,
@@ -112,6 +113,23 @@ describe('readMemberPropertyName', () => {
       throw new Error('前提条件: MemberExpression のはず');
     }
     expect(readMemberPropertyName(expr)).toBeNull();
+  });
+});
+
+describe('readCalleeName', () => {
+  it.each([
+    ['useQuery', 'useQuery'],
+    ['React.memo', 'memo'],
+    ["React['memo']", 'memo'],
+    ['api.clients.list', 'list'],
+    ['queryClient?.refetch', 'refetch'],
+    ['(memo as any)!', 'memo'],
+    ['(0, React.memo)', 'memo'],
+    ['React[name]', null],
+    ['newFactory()', null],
+    ['() => 1', null],
+  ])('%s の末尾の名前は %s になる', (code, expected) => {
+    expect(readCalleeName(parseExpression(code))).toBe(expected);
   });
 });
 

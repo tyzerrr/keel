@@ -64,6 +64,7 @@ const SUPERSEDED_HELPER_NAMES: readonly string[] = [
   'findNearestFunction',
   'isFunctionBoundary',
   'isFunctionNode',
+  'readLastName',
 ];
 
 const SHARED_HELPER_NAMES: ReadonlySet<string> = new Set([
