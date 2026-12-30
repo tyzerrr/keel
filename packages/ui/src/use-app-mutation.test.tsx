@@ -1195,6 +1195,130 @@ describe('useAppMutation の request', () => {
     expect(form.readBodies()).toEqual(['{"version":1}', '{"version":5}']);
   });
 
+  const openThrowingForm = (fetchMock: Mock<typeof fetch>) => {
+    vi.stubGlobal('fetch', fetchMock);
+    const onError = vi.fn();
+    const results = new Map<'latest', AppMutationResult<Client, Client>>();
+
+    const Harness = () => {
+      const mutation = useAppMutation({
+        request: (client: Client) => {
+          if (client.version < 0) {
+            throw new TypeError("Cannot read properties of undefined (reading 'id')");
+          }
+          return updateClient(client);
+        },
+        affectedQueries: () => ({ invalidate: [] }),
+        onError,
+      });
+      results.set('latest', mutation);
+      const { state } = mutation;
+      return (
+        <>
+          <span data-testid="state">{state.kind === 'error' ? state.error.kind : state.kind}</span>
+          <span data-testid="version-error">{mutation.fieldErrors.get('version') ?? ''}</span>
+        </>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    return {
+      onError,
+      mutate: (version: number) => {
+        act(() => {
+          results.get('latest')?.mutate({ id: 'c-1', version });
+        });
+      },
+      waitForState: async (state: string) => {
+        await waitFor(() => {
+          expect(screen.getByTestId('state').textContent).toBe(state);
+        });
+      },
+      readKeys: () =>
+        fetchMock.mock.calls.map(([, init]) =>
+          new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
+        ),
+    };
+  };
+
+  it('request が例外を投げると、送らずにトーストと onError で知らせ、次の操作は送れる', async () => {
+    const form = openThrowingForm(
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(newErrorResponse('INVALID_ARGUMENT', 400, false))
+        .mockResolvedValueOnce(newClientResponse(2)),
+    );
+    form.mutate(1);
+    await form.waitForState('ApiError');
+    expect(screen.getByTestId('version-error').textContent).toBe('版が古くなっています');
+    form.onError.mockClear();
+
+    form.mutate(-1);
+    await form.waitForState('NotSent');
+
+    expect(form.readKeys()).toHaveLength(1);
+    expect(form.onError.mock.calls).toEqual([
+      [
+        { kind: 'NotSent', reason: 'InvalidRequest' },
+        { id: 'c-1', version: -1 },
+      ],
+    ]);
+    expect(screen.getAllByTestId('keel.toast.error').map((toast) => toast.textContent)).toContain(
+      '送信する内容を作成できなかったため、この操作は実行しませんでした。画面を読み込み直してもう一度お試しください。',
+    );
+    expect(screen.getByTestId('version-error').textContent).toBe('');
+
+    form.mutate(1);
+    await form.waitForState('success');
+    expect(form.readKeys()).toHaveLength(2);
+  });
+
+  it('通信エラーの後に request が例外を投げても、同じ内容の再試行では同じキーを使う', async () => {
+    const form = openThrowingForm(
+      vi
+        .fn<typeof fetch>()
+        .mockRejectedValueOnce(new TypeError('offline'))
+        .mockResolvedValueOnce(newClientResponse(2)),
+    );
+    form.mutate(1);
+    await form.waitForState('NetworkError');
+    form.mutate(-1);
+    await form.waitForState('NotSent');
+    form.mutate(1);
+    await form.waitForState('success');
+
+    const [first, second] = form.readKeys();
+    expect(second).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second).toBe(first);
+  });
+
+  it('送信中に request が例外を投げると、送信中の更新を続け、操作を実行しなかったことを知らせる', async () => {
+    const resolvers: Array<(response: Response) => void> = [];
+    const form = openThrowingForm(
+      vi.fn<typeof fetch>().mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        }),
+      ),
+    );
+    form.mutate(1);
+    await form.waitForState('pending');
+
+    form.mutate(-1);
+
+    expect(form.onError.mock.calls).toEqual([
+      [
+        { kind: 'NotSent', reason: 'RequestInFlight' },
+        { id: 'c-1', version: -1 },
+      ],
+    ]);
+    expect(screen.getByTestId('state').textContent).toBe('pending');
+
+    resolvers[0]?.(newClientResponse(2));
+    await form.waitForState('success');
+    expect(form.readKeys()).toHaveLength(1);
+  });
+
   it('request の型から、変数と応答の型を導く', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(newClientResponse(2)));
     const onSuccess = vi.fn();
