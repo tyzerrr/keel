@@ -596,7 +596,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
     const SPEC = 'e2e/qa/invoice.qa.spec.ts';
     const FIXTURES_IMPORT = "import { expect, test } from '../fixtures.ts';\n";
     const inTest = (body: string): string =>
-      `${FIXTURES_IMPORT}test('請求書', async ({ page, qa, context, browser }, testInfo) => {\n${body}\n});\n`;
+      `${FIXTURES_IMPORT}test('[QA-invoice-H01][A1] 請求書', async ({ page, qa, context, browser }, testInfo) => {\n${body}\n});\n`;
     const STATIC_RULE =
       "{ method: 'GET', route: '/api/invoices/{id}', status: 404, code: 'NOT_FOUND', count: { exactly: 1 } }";
 
