@@ -71,6 +71,7 @@ import { requireStateCheckAfterIdempotentWriteInE2eRule } from './rules/require-
 import { requireTransactionForMultiWriteRule } from './rules/require-transaction-for-multi-write.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
 import { staticQaTestTitleRule } from './rules/static-qa-test-title.ts';
+import { staticWebApiCallRule } from './rules/static-web-api-call.ts';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.ts';
 import { staticSeedScenariosRule } from './rules/static-seed-scenarios.ts';
 import { staticTestIdRule } from './rules/static-testid.ts';
@@ -155,6 +156,7 @@ export const rules = {
   'no-dynamic-env-lookup': noDynamicEnvLookupRule,
   'no-wide-record-lookup': noWideRecordLookupRule,
   'no-raw-web-request': noRawWebRequestRule,
+  'static-web-api-call': staticWebApiCallRule,
 };
 
 const basePlugin = {
@@ -215,6 +217,7 @@ const recommendedRules = {
   '@keel/static-qa-test-title': 'error',
   '@keel/require-qa-reset-in-qa-spec': 'error',
   '@keel/no-raw-web-request': 'error',
+  '@keel/static-web-api-call': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
