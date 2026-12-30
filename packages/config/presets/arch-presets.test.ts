@@ -441,7 +441,6 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'web-no-cross-feature-imports',
       'web-features-no-routes',
       'web-shared-no-features-or-routes',
-      'web-routes-no-direct-api-client',
       'web-no-node-builtins',
       'web-no-server-runtime-or-packages',
       'shared-must-not-import-apps',
