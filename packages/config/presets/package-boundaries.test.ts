@@ -55,6 +55,14 @@ const REQUIRED_ROOT_RECURSIVE_SCRIPTS = [
   ['test', 'pnpm -r --workspace-concurrency=1 --no-bail --if-present test'],
 ] as const;
 
+const REQUIRED_ROOT_OXLINT_FLAGS = [
+  '--deny-warnings',
+  '--disable-nested-config',
+  '--no-ignore=vcs,cli',
+] as const;
+
+const REQUIRED_ROOT_OXLINT_COMMAND = `oxlint -c oxlint.json ${REQUIRED_ROOT_OXLINT_FLAGS.join(' ')} .`;
+
 const NOOP_COMMAND_PATTERN = /^(?:true|:|exit\s+0|echo\b.*)$/;
 
 const NON_AND_OPERATOR_PATTERN = /[;|\n]|(?<!&)&(?!&)/;
@@ -69,6 +77,16 @@ const splitAndSegments = (command: string): readonly string[] =>
     .split('&&')
     .map((segment) => segment.trim())
     .filter((segment) => segment !== '');
+
+const isRootOxlintCommand = (segment: string): boolean => {
+  const [bin = '', ...args] = segment.split(/\s+/);
+  return (
+    /^(?:\.\/\S+\/)?oxlint$/.test(bin) &&
+    args.some((arg, index) => arg === '-c' && args[index + 1] === 'oxlint.json') &&
+    REQUIRED_ROOT_OXLINT_FLAGS.every((flag) => args.includes(flag)) &&
+    args.includes('.')
+  );
+};
 
 const publishesDistOutput = (
   manifest: Pick<PackageManifest, 'main' | 'types' | 'exports'>,
@@ -104,19 +122,19 @@ const checkRootVerificationScripts = (
     }
     if (isNoopCommand(lintScript) || hasScriptFailureSuppression(lintScript)) {
       return [
-        `${filePath}: scripts.lint ("${lintScript}") が骨抜きまたは失敗握りつぶしになっています。oxlint --deny-warnings と eslint . を && だけでつないでください（; や | は失敗を握りつぶします）`,
+        `${filePath}: scripts.lint ("${lintScript}") が骨抜きまたは失敗握りつぶしになっています。${REQUIRED_ROOT_OXLINT_COMMAND} と eslint -c eslint.config.js . を && だけでつないでください（; や | は失敗を握りつぶします）`,
       ];
     }
     const segments = splitAndSegments(lintScript);
-    const hasOxlint = segments.some(
-      (segment) => /^(?:\.\/\S+\/)?oxlint\s/.test(segment) && segment.includes('--deny-warnings'),
-    );
-    const hasEslint = segments.includes('eslint .');
+    const hasOxlint = segments.some(isRootOxlintCommand);
+    const hasEslint = segments.includes('eslint -c eslint.config.js .');
     return [
       ...(hasOxlint
         ? []
-        : [`${filePath}: scripts.lint に --deny-warnings 付きの oxlint 実行が含まれていません`]),
-      ...(hasEslint ? [] : [`${filePath}: scripts.lint に eslint . 実行が含まれていません`]),
+        : [
+            `${filePath}: scripts.lint に必須のフラグをすべて付けた oxlint 実行 (${REQUIRED_ROOT_OXLINT_COMMAND}) が含まれていません`,
+          ]),
+      ...(hasEslint ? [] : [`${filePath}: scripts.lint に eslint -c eslint.config.js . 実行が含まれていません`]),
     ];
   })();
 
@@ -544,7 +562,7 @@ describe('検証スクリプト実体テスト (R3)', () => {
     build: 'pnpm -r --if-present build',
     typecheck: 'pnpm -r --if-present typecheck',
     test: 'pnpm -r --workspace-concurrency=1 --no-bail --if-present test',
-    lint: 'pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && eslint .',
+    lint: 'pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli . && eslint -c eslint.config.js .',
   };
 
   describe('ルート package.json の違反検出 (invalid)', () => {
@@ -613,28 +631,84 @@ describe('検証スクリプト実体テスト (R3)', () => {
         'scripts.lint から eslint が抜かれている',
         {
           ...validRootScripts,
-          lint: 'pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings .',
+          lint: 'pnpm --filter @keel/eslint-plugin build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli .',
         },
         ['package.json', 'scripts.lint', 'eslint'],
       ],
       [
-        'scripts.lint に echo eslint しかなく eslint . が含まれていない',
+        'scripts.lint の eslint がルートの設定ファイルを -c で明示していない',
         {
           ...validRootScripts,
-          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && echo eslint',
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli . && eslint .',
+        },
+        ['package.json', 'scripts.lint', 'eslint -c eslint.config.js .'],
+      ],
+      [
+        'scripts.lint に echo eslint しかなく eslint -c eslint.config.js . が含まれていない',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli . && echo eslint',
         },
         ['package.json', 'scripts.lint', 'eslint'],
       ],
       [
         'scripts.lint から oxlint が抜かれている',
-        { ...validRootScripts, lint: 'eslint .' },
+        { ...validRootScripts, lint: 'eslint -c eslint.config.js .' },
         ['package.json', 'scripts.lint', 'oxlint'],
       ],
       [
         'scripts.lint に @keel/oxlint フィルタしかなく oxlint 実行がない',
         {
           ...validRootScripts,
-          lint: 'pnpm --filter @keel/oxlint build --deny-warnings && eslint .',
+          lint: 'pnpm --filter @keel/oxlint build -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli . && eslint -c eslint.config.js .',
+        },
+        ['package.json', 'scripts.lint', 'oxlint'],
+      ],
+      [
+        'scripts.lint の oxlint に -c oxlint.json がない',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint --deny-warnings --disable-nested-config --no-ignore=vcs,cli . && eslint -c eslint.config.js .',
+        },
+        ['package.json', 'scripts.lint', 'oxlint', '-c oxlint.json'],
+      ],
+      [
+        'scripts.lint の oxlint の -c がルートの oxlint.json 以外を指している',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c apps/oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli . && eslint -c eslint.config.js .',
+        },
+        ['package.json', 'scripts.lint', 'oxlint', '-c oxlint.json'],
+      ],
+      [
+        'scripts.lint の oxlint に --deny-warnings がない',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --disable-nested-config --no-ignore=vcs,cli . && eslint -c eslint.config.js .',
+        },
+        ['package.json', 'scripts.lint', 'oxlint', '--deny-warnings'],
+      ],
+      [
+        'scripts.lint の oxlint に --disable-nested-config がない',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --no-ignore=vcs,cli . && eslint -c eslint.config.js .',
+        },
+        ['package.json', 'scripts.lint', 'oxlint', '--disable-nested-config'],
+      ],
+      [
+        'scripts.lint の oxlint に --no-ignore=vcs,cli がない',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config . && eslint -c eslint.config.js .',
+        },
+        ['package.json', 'scripts.lint', 'oxlint', '--no-ignore=vcs,cli'],
+      ],
+      [
+        'scripts.lint の oxlint の対象がリポジトリ全体 (.) ではない',
+        {
+          ...validRootScripts,
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli apps && eslint -c eslint.config.js .',
         },
         ['package.json', 'scripts.lint', 'oxlint'],
       ],
@@ -647,7 +721,7 @@ describe('検証スクリプト実体テスト (R3)', () => {
         'scripts.lint が ; でコマンドをつないでおり失敗を握りつぶし得る',
         {
           ...validRootScripts,
-          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . ; eslint .',
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli . ; eslint -c eslint.config.js .',
         },
         ['package.json', 'scripts.lint', '&&'],
       ],
@@ -655,7 +729,7 @@ describe('検証スクリプト実体テスト (R3)', () => {
         'scripts.lint が | でパイプしており失敗を握りつぶし得る',
         {
           ...validRootScripts,
-          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . | cat && eslint .',
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli . | cat && eslint -c eslint.config.js .',
         },
         ['package.json', 'scripts.lint', '&&'],
       ],
@@ -663,7 +737,7 @@ describe('検証スクリプト実体テスト (R3)', () => {
         'scripts.lint が || printf で失敗を握りつぶしている',
         {
           ...validRootScripts,
-          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . && eslint . || printf x',
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli . && eslint -c eslint.config.js . || printf x',
         },
         ['package.json', 'scripts.lint', '&&'],
       ],
@@ -671,7 +745,7 @@ describe('検証スクリプト実体テスト (R3)', () => {
         'scripts.lint が単独の & でバックグラウンド実行している',
         {
           ...validRootScripts,
-          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings . & eslint .',
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli . & eslint -c eslint.config.js .',
         },
         ['package.json', 'scripts.lint', '&&'],
       ],
@@ -679,7 +753,7 @@ describe('検証スクリプト実体テスト (R3)', () => {
         'scripts.lint が改行で複数コマンドをつないでいる',
         {
           ...validRootScripts,
-          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings .\neslint .',
+          lint: './packages/config/node_modules/.bin/oxlint -c oxlint.json --deny-warnings --disable-nested-config --no-ignore=vcs,cli .\neslint -c eslint.config.js .',
         },
         ['package.json', 'scripts.lint', '&&'],
       ],
@@ -817,7 +891,7 @@ describe('検証スクリプト実体テスト (R3)', () => {
       expect(
         checkRootVerificationScripts('package.json', {
           ...validRootScripts,
-          lint: 'pnpm build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --type-aware --type-check --deny-warnings . && eslint .',
+          lint: 'pnpm build && ./packages/config/node_modules/.bin/oxlint -c oxlint.json --type-aware --type-check --deny-warnings --disable-nested-config --no-ignore=vcs,cli . && eslint -c eslint.config.js .',
         }),
       ).toEqual([]);
     });
