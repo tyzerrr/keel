@@ -1550,8 +1550,8 @@ const snippetDirectory = `${packageRoot}/route-misuse-snippets/`;
 const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
-import { keelMutationRoute, keelPublicRoute, keelRoute, type KeelRoute, type KeelRouteInputSchema } from '@keel/runtime/http';
-import { MoneySchema, newIntegerQueryParamSchema, newRecordIdSchema, parseMoney, type KeelDatabase, type KeelReadOnlyDatabase, type RwTxContext } from '@keel/runtime';
+import { createKeelApp, keelMutationRoute, keelPublicRoute, keelRoute, type CreateKeelAppOptions, type KeelHttpApp, type KeelRoute, type KeelRouteInputSchema } from '@keel/runtime/http';
+import { MoneySchema, newIntegerQueryParamSchema, newRecordIdSchema, parseMoney, type AuthContext, type KeelDatabase, type KeelReadOnlyDatabase, type RwTxContext } from '@keel/runtime';
 import { z } from '@hono/zod-openapi';
 import { okAsync } from 'neverthrow';
 type Role = 'admin' | 'viewer';
@@ -1566,6 +1566,12 @@ declare const create: (tx: RwTxContext<Role>) => ReturnType<typeof handler>;
 `;
 
 const VALID: Readonly<Record<string, string>> = {
+  アプリの作成: `
+    declare const options: CreateKeelAppOptions<Role>;
+    const { authenticate, db: appDb, idempotencyStore, reportInternalError, routes } = options;
+    createKeelApp<Role>({ authenticate, db: appDb, idempotencyStore, reportInternalError, routes }).map((app) => app.fetch(new Request('http://localhost/')));
+    createKeelApp<Role>({ ...options, authenticate: () => null });
+    createKeelApp<Role>({ ...options, authenticate: async () => null });`,
   定義と登録: `
     const routes: readonly KeelRoute<Role>[] = [
       keelRoute({ method: 'get', path, access: ['admin', 'viewer'], request: {}, response, handler }),
@@ -1642,6 +1648,49 @@ const VALID: Readonly<Record<string, string>> = {
 };
 
 const MISUSES: readonly (readonly [string, string, number, string])[] = [
+  ...(['authenticate', 'db', 'idempotencyStore', 'reportInternalError', 'routes'] as const).map(
+    (key): readonly [string, string, number, string] => [
+      `${key} を渡さずにアプリを作る`,
+      `
+    declare const options: Omit<CreateKeelAppOptions<Role>, '${key}'>;
+    createKeelApp<Role>(options);`,
+      2345,
+      `'${key}' is missing`,
+    ],
+  ),
+  [
+    '認証関数が Response を返す',
+    `
+    declare const options: CreateKeelAppOptions<Role>;
+    createKeelApp<Role>({ ...options, authenticate: () => new Response(null, { status: 302 }) });`,
+    2322,
+    "Type 'Response'",
+  ],
+  [
+    '認証関数が、宣言していないロールを返す',
+    `
+    declare const options: CreateKeelAppOptions<Role>;
+    declare const auth: AuthContext<'guest'>;
+    createKeelApp<Role>({ ...options, authenticate: () => auth });`,
+    2322,
+    'guest',
+  ],
+  [
+    'アプリに後からルートを足す',
+    `
+    declare const app: KeelHttpApp;
+    app.get('/api/x', () => new Response());`,
+    2339,
+    "Property 'get'",
+  ],
+  [
+    'Result を確かめずに fetch を使う',
+    `
+    declare const options: CreateKeelAppOptions<Role>;
+    createKeelApp<Role>(options).fetch;`,
+    2339,
+    "Property 'fetch'",
+  ],
   [
     '公開ルートで更新メソッドを宣言する',
     `keelPublicRoute({ method: 'post', path, request: {}, response, handler });`,
