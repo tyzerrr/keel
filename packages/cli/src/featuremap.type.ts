@@ -159,6 +159,7 @@ export const FeatureShellSchema = z
   .object({
     sourceFile: RelativeFilePathSchema,
     ui: z.array(FeatureUiElementSchema).readonly(),
+    calls: z.array(FeatureApiCallSchema).readonly().default([]),
   })
   .strict()
   .readonly();
@@ -205,6 +206,7 @@ export const ExtractedRouteEntrySchema = z
     seedScenario: SeedScenarioSchema,
     sourceFile: RelativeFilePathSchema,
     ui: z.array(FeatureUiElementSchema).readonly(),
+    calls: z.array(FeatureApiCallSchema).readonly(),
   })
   .readonly();
 

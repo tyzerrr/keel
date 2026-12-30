@@ -24,12 +24,13 @@ import type { z } from 'zod';
 import {
   type ExtractedRouteEntry,
   ExtractedRouteEntrySchema,
+  type FeatureApiCall,
   type FeatureShell,
-  FeatureShellSchema,
   type FeatureUiElement,
   FeatureUiElementSchema,
   type FeatureUnmappedRouteDiagnostic,
   FeatureUnmappedRouteDiagnosticSchema,
+  RelativeFilePathSchema,
   type RouteExtraction,
 } from './featuremap.type.ts';
 import {
@@ -38,6 +39,8 @@ import {
   getObjectPropertyInitializer,
   unwrapExpression,
 } from './featuremap-ast.ts';
+import { extractImportedApiCalls } from './featuremap-web-api.ts';
+import type { FeatureApiCallsResult } from './featuremap-web-api.type.ts';
 
 const MAX_INLINE_LABEL_LENGTH = 60;
 
@@ -319,6 +322,29 @@ const checkDynamicImportsInFile = (
       );
 };
 
+const extractApiCallsFromFile = (
+  sourceFile: SourceFile,
+  webSrcRoot: string,
+  cwd: string,
+): FeatureApiCallsResult =>
+  extractImportedApiCalls({
+    sourceFile,
+    filePath: newRelativePath(cwd, sourceFile.getFilePath()),
+    resolveApiFile: (declaration) =>
+      resolveLocalModule(sourceFile, declaration, webSrcRoot, cwd).map((apiFile) =>
+        apiFile === undefined
+          ? undefined
+          : { sourceFile: apiFile, filePath: newRelativePath(cwd, apiFile.getFilePath()) },
+      ),
+  });
+
+const newCallKey = ({ path, method, kind }: FeatureApiCall): string => `${path} ${method} ${kind}`;
+
+const newUniqueCalls = (calls: readonly FeatureApiCall[]): readonly FeatureApiCall[] =>
+  [...new Map(calls.map((call) => [newCallKey(call), call])).values()].toSorted(
+    (a, b) => compareStrings(a.path, b.path) || compareStrings(a.method, b.method),
+  );
+
 const collectReachableUiElementsWithFiles = (
   roots: readonly SourceFile[],
   webSrcRoot: string,
@@ -326,6 +352,7 @@ const collectReachableUiElementsWithFiles = (
 ): Result<
   {
     readonly ui: readonly FeatureUiElement[];
+    readonly calls: readonly FeatureApiCall[];
     readonly definingFilesByTestId: ReadonlyMap<string, readonly string[]>;
   },
   InvalidArgumentError
@@ -343,10 +370,15 @@ const collectReachableUiElementsWithFiles = (
         const relFilePath = newRelativePath(cwd, file.getFilePath());
         return checkDynamicImportsInFile(file, cwd)
           .andThen(() => extractUiElementsFromFile(file, cwd))
-          .map((elements) => elements.map((element) => ({ element, relFilePath })));
+          .andThen((elements) =>
+            extractApiCallsFromFile(file, webSrcRoot, cwd).map((calls) => ({
+              calls,
+              entries: elements.map((element) => ({ element, relFilePath })),
+            })),
+          );
       }),
     ).map((perFile) => {
-      const entries = perFile.flat();
+      const entries = perFile.flatMap((file) => file.entries);
       const byTestId = entries.reduce<ReadonlyMap<string, FeatureUiElement>>(
         (acc, { element }) => new Map([...acc, [element.testId, element]]),
         new Map(),
@@ -363,6 +395,7 @@ const collectReachableUiElementsWithFiles = (
       );
       return {
         ui: [...byTestId.values()].toSorted((a, b) => compareStrings(a.testId, b.testId)),
+        calls: newUniqueCalls(perFile.flatMap(({ calls }) => calls)),
         definingFilesByTestId,
       };
     });
@@ -586,7 +619,7 @@ const extractRouteOutcomeFromCall = (
 
   const uiRoots = [sourceFile, ...lazySiblingsOf(sourceFile)];
   return collectReachableUiElementsWithFiles(uiRoots, webSrcRoot, cwd).andThen(
-    ({ ui, definingFilesByTestId }) =>
+    ({ ui, calls, definingFilesByTestId }) =>
       validateInFile(
         ExtractedRouteEntrySchema,
         {
@@ -597,6 +630,7 @@ const extractRouteOutcomeFromCall = (
           seedScenario,
           sourceFile: relFilePath,
           ui,
+          calls,
         },
         relFilePath,
       ).map(
@@ -720,10 +754,11 @@ const extractShellFromLoadedProject = (
   const relFilePath = newRelativePath(cwd, rootFile.getFilePath());
   const uiRoots = [rootFile, ...lazySiblingsOf(rootFile)];
   return collectReachableUiElementsWithFiles(uiRoots, webSrcRoot, cwd).andThen(
-    ({ ui, definingFilesByTestId }) =>
-      validateInFile(FeatureShellSchema, { sourceFile: relFilePath, ui }, relFilePath).map(
-        (shell) => ({ shell, definingFilesByTestId }),
-      ),
+    ({ ui, calls, definingFilesByTestId }) =>
+      validateInFile(RelativeFilePathSchema, relFilePath, relFilePath).map((shellFile) => {
+        const shell: FeatureShell = { sourceFile: shellFile, ui, calls };
+        return { shell, definingFilesByTestId };
+      }),
   );
 };
 

@@ -48,6 +48,12 @@ describe('FeatureShellSchema', () => {
     ).toBe(true);
   });
 
+  it('calls を書かない共有レイアウトは、出力では空の calls を持つ', () => {
+    expect(
+      FeatureShellSchema.parse({ sourceFile: 'apps/web/src/routes/__root.tsx', ui: [] }),
+    ).toEqual({ sourceFile: 'apps/web/src/routes/__root.tsx', ui: [], calls: [] });
+  });
+
   it('空の sourceFile や未知のキーを拒否する', () => {
     expect(FeatureShellSchema.safeParse({ sourceFile: '', ui: [] }).success).toBe(false);
     expect(
