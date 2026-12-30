@@ -222,7 +222,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(46);
-    expect(strictKeys.size).toBe(66);
+    expect(strictKeys.size).toBe(67);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -238,7 +238,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(112);
+    expect(severities).toHaveLength(113);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
