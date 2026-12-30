@@ -7,6 +7,8 @@ import {
 } from './ast.ts';
 import { climbWrappers, unwrapExpression } from './expression.ts';
 import type { FakeTimerTracker, TimerFrame, TimerPhase, TimerSwitch } from './fake-timers.type.ts';
+import { readInvocation } from './invocation.ts';
+import { isMethodReference } from './origin.ts';
 import type { TraceState, ValueOrigin } from './origin.type.ts';
 
 const VITEST_MODULE = 'vitest';
@@ -134,6 +136,14 @@ const readSwitchedToFake = (
     return true;
   }
   return method === 'useRealTimers' ? false : null;
+};
+
+const mayRestoreRealTimers = (
+  call: TSESTree.CallExpression,
+  sourceCode: TraceState['sourceCode'],
+): boolean => {
+  const { kind, callee } = readInvocation(call);
+  return kind !== 'bind' && isMethodReference(callee, sourceCode, 'useRealTimers');
 };
 
 const readRootName = (callee: TSESTree.Node): string | null => {
@@ -270,7 +280,8 @@ const listAppliedSwitches = (
   const candidates = switches
     .filter((candidate) => !candidate.isFake || isCertainAt(candidate, node))
     .toSorted((a, b) => a.position - b.position);
-  const isBefore = ({ position }: TimerSwitch): boolean => position < node.range[0];
+  const isBefore = ({ isFake, position }: TimerSwitch): boolean =>
+    isFake ? position <= node.range[0] : position < node.range[1];
   const listHooked = (hookPhase: TimerPhase): readonly TimerSwitch[] =>
     suites.flatMap((suite) =>
       candidates.filter(
@@ -301,20 +312,22 @@ const listAppliedSwitches = (
 
 export const newFakeTimerTracker = (sourceCode: TraceState['sourceCode']): FakeTimerTracker => {
   const switches: TimerSwitch[] = [];
+  const addSwitch = (call: TSESTree.CallExpression, isFake: boolean): void => {
+    switches.push(
+      ...listPlacements(call, sourceCode).map((placement) => ({
+        ...placement,
+        position: call.range[1],
+        isFake,
+      })),
+    );
+  };
   return {
     recordSwitch: (call) => {
-      const isFake = readSwitchedToFake(call, sourceCode);
-      if (isFake === null) {
-        return false;
+      const switchedToFake = readSwitchedToFake(call, sourceCode);
+      if (switchedToFake !== null || mayRestoreRealTimers(call, sourceCode)) {
+        addSwitch(call, switchedToFake ?? false);
       }
-      switches.push(
-        ...listPlacements(call, sourceCode).map((placement) => ({
-          ...placement,
-          position: call.range[0],
-          isFake,
-        })),
-      );
-      return true;
+      return switchedToFake !== null;
     },
     isFakeAt: (node) => listAppliedSwitches(node, switches, sourceCode).at(-1)?.isFake ?? false,
   };
