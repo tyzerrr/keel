@@ -40,6 +40,7 @@ import {
   unwrapExpression,
 } from './featuremap-ast.ts';
 import { extractKeelRouteRecords, newMisplacedKeelRouteErrors } from './featuremap-keel-route.ts';
+import type { ApiFileExtraction } from './featuremap-keel-route.type.ts';
 
 const newExtractionError = (filePath: string, reason: string): InvalidArgumentError =>
   newInvalidArgumentError(`${filePath}: ${reason}`);
@@ -411,12 +412,43 @@ const extractApiFile = (
   sourceFile: SourceFile,
   scanRoot: string,
   cwd: string,
-): Result<ApiExtraction, InvalidArgumentError> =>
-  Result.combine(extractRecordsFromFile(sourceFile, scanRoot)).andThen((records) =>
-    newAuthMissingDiagnostics(records, newRelativePath(cwd, sourceFile.getFilePath())).map(
-      (authMissing) => ({ allApis: records.map(({ endpoint }) => endpoint), authMissing }),
-    ),
+): Result<ApiFileExtraction, InvalidArgumentError> => {
+  const filePath = newRelativePath(cwd, sourceFile.getFilePath());
+  return Result.combine(extractRecordsFromFile(sourceFile, scanRoot)).andThen((records) =>
+    newAuthMissingDiagnostics(records, filePath).map((authMissing) => ({
+      filePath,
+      allApis: records.map(({ endpoint }) => endpoint),
+      authMissing,
+    })),
   );
+};
+
+const newEndpointKey = ({ method, path }: FeatureApiEndpoint): string =>
+  `${method} ${path.replaceAll(/\{[^/]*\}/g, '{}')}`;
+
+const rejectDuplicateEndpoints = (
+  files: readonly ApiFileExtraction[],
+): Result<readonly ApiFileExtraction[], InvalidArgumentError> => {
+  const located = files
+    .flatMap(({ filePath, allApis }) =>
+      allApis.map((endpoint) => ({
+        key: newEndpointKey(endpoint),
+        label: `${endpoint.method} ${endpoint.path} (${filePath})`,
+      })),
+    )
+    .toSorted((a, b) => compareStrings(a.key, b.key) || compareStrings(a.label, b.label));
+  const duplicates = located.flatMap((endpoint) => {
+    const first = located.find(({ key }) => key === endpoint.key);
+    return first === undefined || first === endpoint ? [] : [`${first.label} と ${endpoint.label}`];
+  });
+  return duplicates.length === 0
+    ? ok(files)
+    : err(
+        newInvalidArgumentError(
+          `同じメソッドとパスのルートが重複しています: ${duplicates.join('、')}。どちらかを消すか、メソッドかパスを変えてください`,
+        ),
+      );
+};
 
 const extractMisplacedRouteErrors = (
   sourceRoot: string,
@@ -456,10 +488,12 @@ export const extractApiEndpointsWithDiagnostics = (
     ...featureFiles.map((sf) => extractApiFile(sf, featuresRoot, cwd)),
     ...adapterFiles.map((sf) => extractApiFile(sf, adapterRoutesRoot, cwd)),
     ...extractMisplacedRouteErrors(join(apiRoot, 'src'), [...featureFiles, ...adapterFiles], cwd),
-  ]).map((perFile) => ({
-    allApis: perFile.flatMap((file) => file.allApis).toSorted(compareEndpoints),
-    authMissing: perFile.flatMap((file) => file.authMissing).toSorted(compareAuthMissing),
-  }));
+  ])
+    .andThen(rejectDuplicateEndpoints)
+    .map((perFile) => ({
+      allApis: perFile.flatMap((file) => file.allApis).toSorted(compareEndpoints),
+      authMissing: perFile.flatMap((file) => file.authMissing).toSorted(compareAuthMissing),
+    }));
 };
 
 const unwrapRegistryExpression = (node: Node | undefined): Node | undefined => {
