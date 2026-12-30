@@ -24,15 +24,9 @@ const DUPLICATE_REMEDY = 'どちらかを消すか、メソッドかパスを変
 
 const OVERLAP_REMEDY = 'どちらを優先するか決められないので、パスを変えてください';
 
-const LEGACY_ORDER_REMEDY =
-  'app.openapi のルートは routes の後に登録されます。keelRoute に移して先に登録するか、パスを変えてください';
-
 const FORGED_REMEDY = 'ルートを複製・変更せず、keelRoute か keelPublicRoute で定義し直してください';
 
 const FORGED_MUTATION_REMEDY = 'ルートを複製・変更せず、keelMutationRoute で定義し直してください';
-
-const LEGACY_MUTATION_ORDER_REMEDY =
-  'app.openapi のルートは routes の後に登録されます。keelMutationRoute に移して先に登録するか、パスを変えてください';
 
 const isReadMethod = (method: string): boolean => method.toUpperCase() === 'GET';
 
@@ -140,10 +134,11 @@ const listForgedFindings = (method: string, definition: object): readonly RouteF
     : newFindings(FORGED_MUTATION_REMEDY, ['keelMutationRoute が作った定義ではありません']);
 };
 
-const listDefinitionFindings = (
-  { method, path }: RegisteredRoute,
-  definition: NonNullable<RegisteredRoute['definition']>,
-): readonly RouteFinding[] => [
+const listDefinitionFindings = ({
+  method,
+  path,
+  definition,
+}: RegisteredRoute): readonly RouteFinding[] => [
   ...listForgedFindings(method, definition),
   ...listPathFindings(path, definition.request.params),
   ...listParamFindings(definition.request.params),
@@ -159,14 +154,12 @@ const listDuplicateFindings = (
   const key = newRouteKey(route);
   const firstIndex = routes.findIndex((other) => newRouteKey(other) === key);
   const first = routes[firstIndex];
-  return first === undefined ||
-    firstIndex === index ||
-    routes.every((other) => newRouteKey(other) !== key || other.definition === undefined)
+  return first === undefined || firstIndex === index
     ? []
     : newFindings(DUPLICATE_REMEDY, [`先に登録した ${newRouteLabel(first)} と重複しています`]);
 };
 
-const newShadowFindings = (
+const newOverlapFindings = (
   earlier: RegisteredRoute,
   later: RegisteredRoute,
 ): readonly RouteFinding[] => {
@@ -188,42 +181,24 @@ const newShadowFindings = (
       fixedFirst: isParamSegment(segment) && !isParamSegment(other),
     };
   });
-  if (!pairs.every(({ overlaps }) => overlaps) || !pairs.some(({ paramFirst }) => paramFirst)) {
+  if (
+    !pairs.every(({ overlaps }) => overlaps) ||
+    !pairs.some(({ paramFirst }) => paramFirst) ||
+    !pairs.some(({ fixedFirst }) => fixedFirst)
+  ) {
     return [];
   }
   const sharedPath = pairs.map(({ sharedSegment }) => sharedSegment).join('/');
-  if (pairs.some(({ fixedFirst }) => fixedFirst)) {
-    return newFindings(OVERLAP_REMEDY, [
-      `${later.method} ${sharedPath} への要求が、先に登録した ${newRouteLabel(earlier)} にも届きます`,
-    ]);
-  }
-  if (earlier.definition !== undefined && later.definition !== undefined) {
-    return [];
-  }
-  const orderRemedy =
-    later.definition === undefined
-      ? isReadMethod(later.method)
-        ? LEGACY_ORDER_REMEDY
-        : LEGACY_MUTATION_ORDER_REMEDY
-      : `${newRouteLabel(later)} を ${newRouteLabel(earlier)} より先に登録するか、パスを変えてください`;
-  return newFindings(orderRemedy, [
-    `${later.method} ${sharedPath} への要求が、先に登録した ${newRouteLabel(earlier)} に届きます`,
+  return newFindings(OVERLAP_REMEDY, [
+    `${later.method} ${sharedPath} への要求が、先に登録した ${newRouteLabel(earlier)} にも届きます`,
   ]);
 };
-
-const listShadowFindings = (
-  route: RegisteredRoute,
-  earlierRoutes: readonly RegisteredRoute[],
-): readonly RouteFinding[] =>
-  earlierRoutes
-    .filter(({ definition }) => definition !== undefined || route.definition !== undefined)
-    .flatMap((earlier) => newShadowFindings(earlier, route));
 
 export const listRouteIssues = (routes: readonly RegisteredRoute[]): readonly RouteIssue[] =>
   routes.flatMap((route, index) =>
     [
       ...listDuplicateFindings(route, index, routes),
-      ...listShadowFindings(route, routes.slice(0, index)),
-      ...(route.definition === undefined ? [] : listDefinitionFindings(route, route.definition)),
+      ...routes.slice(0, index).flatMap((earlier) => newOverlapFindings(earlier, route)),
+      ...listDefinitionFindings(route),
     ].map((finding): RouteIssue => ({ route: newRouteLabel(route), ...finding })),
   );

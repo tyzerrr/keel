@@ -351,7 +351,7 @@ export type RegisteredPath = string;
 export type RegisteredRoute = {
   readonly method: RegisteredMethod;
   readonly path: RegisteredPath;
-  readonly definition: Pick<RouteDefinition<never>, 'request' | 'response'> | undefined;
+  readonly definition: Pick<RouteDefinition<never>, 'request' | 'response'>;
 };
 
 export type RouteLabel = `${RegisteredMethod} ${RegisteredPath}`;

@@ -54,11 +54,6 @@ const newMutationRoute = (
   })[KEEL_ROUTE],
 });
 
-const newLegacyRoute = (path: string, method = 'GET'): RegisteredRoute => ({
-  method,
-  path,
-  definition: undefined,
-});
 const newRoute = (path: KeelRoutePath): RegisteredRoute =>
   newRegisteredRoute(path, {
     params: newParams(...[...path.matchAll(/\{(\w+)\}/g)].flatMap(([, name]) => name ?? [])),
@@ -248,16 +243,6 @@ describe('更新系のルート', () => {
     ]);
   });
 
-  it('後から登録した旧形式の更新系には、keelMutationRoute への移行を勧める', () => {
-    expect(
-      listRouteIssues([newMutationRoute('/a/{id}'), newLegacyRoute('/a/new', 'POST')]).map(
-        ({ remedy }) => remedy,
-      ),
-    ).toEqual([
-      'app.openapi のルートは routes の後に登録されます。keelMutationRoute に移して先に登録するか、パスを変えてください',
-    ]);
-  });
-
   it('複製して書き換えた定義を、keelMutationRoute での直し方を付けて報告する', () => {
     const route = newMutationRoute('/api/x');
 
@@ -283,21 +268,15 @@ describe('更新系のルート', () => {
 
 describe('同じメソッドとパスの重複', () => {
   it.each<readonly [string, readonly RegisteredRoute[], readonly string[]]>([
-    ['新形式どうし', [newRoute('/a'), newRoute('/a')], ['GET /a <- GET /a']],
+    ['同じパス', [newRoute('/a'), newRoute('/a')], ['GET /a <- GET /a']],
     [
       '名前だけが違うパラメータ',
       [newRoute('/a/{id}'), newRoute('/a/{key}')],
       ['GET /a/{key} <- GET /a/{id}'],
     ],
-    ['新形式の後の旧形式', [newRoute('/a'), newLegacyRoute('/a')], ['GET /a <- GET /a']],
-    [
-      '旧形式の後の新形式',
-      [newLegacyRoute('/a/{x}'), newRoute('/a/{id}')],
-      ['GET /a/{id} <- GET /a/{x}'],
-    ],
     [
       '3 つ以上の重複',
-      [newRoute('/a'), newRoute('/b'), newLegacyRoute('/a'), newRoute('/a')],
+      [newRoute('/a'), newRoute('/b'), newRoute('/a'), newRoute('/a')],
       ['GET /a <- GET /a', 'GET /a <- GET /a'],
     ],
   ])('%sを、後から登録した側の問題として報告する', (_name, routes, expected) => {
@@ -322,16 +301,13 @@ describe('同じメソッドとパスの重複', () => {
 
   it.each<readonly [string, readonly RegisteredRoute[]]>([
     ['固定の文字列とパラメータ', [newRoute('/a/new'), newRoute('/a/{id}')]],
-    ['メソッドだけが違う', [newRoute('/a'), newLegacyRoute('/a', 'POST')]],
-    ['旧形式どうし', [newLegacyRoute('/a'), newLegacyRoute('/a')]],
+    ['メソッドだけが違う', [newRoute('/a'), newMutationRoute('/a')]],
   ])('%sは重複としない', (_name, routes) => {
     expect(listRouteIssues(routes)).toEqual([]);
   });
 });
 
 describe('重なるルート', () => {
-  const newReorder = (later: string, earlier: string): string =>
-    `GET ${later} を GET ${earlier} より先に登録するか、パスを変えてください`;
   const RENAME = 'どちらを優先するか決められないので、パスを変えてください';
 
   it.each<readonly [KeelRoutePath, KeelRoutePath, string]>([
@@ -370,8 +346,6 @@ describe('重なるルート', () => {
 
   it.each<readonly [string, readonly RegisteredRoute[]]>([
     ['メソッドが違う交差', [newRoute('/a/{id}/b'), newMutationRoute('/a/new/{id}')]],
-    ['旧形式どうし', [newLegacyRoute('/a/{id}'), newLegacyRoute('/a/new')]],
-    ['旧形式の固定の文字列が先', [newLegacyRoute('/a/new'), newRoute('/a/{id}')]],
     ['パラメータの位置が空（ルートの /）', [newRoute('/{id}'), newRoute('/')]],
     ['パラメータの位置が空（末尾の /）', [newRoute('/a/{id}'), newRoute('/a/')]],
     ['空の位置とパラメータの位置が互い違い', [newRoute('/{tenant}/'), newRoute('/public/{id}')]],
@@ -380,35 +354,19 @@ describe('重なるルート', () => {
     expect(listRouteIssues(routes)).toEqual([]);
   });
 
-  it('旧形式が先の組も報告する', () => {
-    expect(listRouteIssues([newLegacyRoute('/a/{id}'), newRoute('/a/new')])).toEqual([
-      {
-        route: 'GET /a/new',
-        problem: 'GET /a/new への要求が、先に登録した GET /a/{id} に届きます',
-        remedy: newReorder('/a/new', '/a/{id}'),
-      },
-    ]);
-  });
+  it.each<readonly [KeelRoutePath, KeelRoutePath]>([
+    ['/{x}/*', '/a/{y}'],
+    ['/{x}/:id', '/a/{y}'],
+    ['/{x}/new.*', '/a/{y}'],
+  ])('書けない形のパス %s は、どちらの順でも %s との重なりとしては報告しない', (path, other) => {
+    const malformed = newRegisteredRoute(path, { params: newParams('x') });
+    const expected = [`path の '${path.slice('/{x}/'.length)}' は書けない形です`];
+    const listAll = (routes: readonly RegisteredRoute[]) =>
+      listRouteIssues(routes).map(({ problem }) => problem);
 
-  it('旧形式が後の組には、先に登録できる形への直し方を書く', () => {
-    expect(listRouteIssues([newRoute('/a/{id}'), newLegacyRoute('/a/new')])).toEqual([
-      {
-        route: 'GET /a/new',
-        problem: 'GET /a/new への要求が、先に登録した GET /a/{id} に届きます',
-        remedy:
-          'app.openapi のルートは routes の後に登録されます。keelRoute に移して先に登録するか、パスを変えてください',
-      },
-    ]);
+    expect(listAll([malformed, newRoute(other)])).toEqual(expected);
+    expect(listAll([newRoute(other), malformed])).toEqual(expected);
   });
-
-  it.each(['/a/*', '/*', '/a/{id?}', '/a/{id{[0-9]+}}', '/a/{id.csv}'])(
-    '判定しない形の旧形式のパス %s は、どちらの順でも報告しない',
-    (path) => {
-      expect(listRouteIssues([newLegacyRoute(path), newRoute('/a/new')])).toEqual([]);
-      expect(listRouteIssues([newRoute('/a/new'), newLegacyRoute(path)])).toEqual([]);
-      expect(listRouteIssues([newRoute('/{x}/{y}'), newLegacyRoute(path)])).toEqual([]);
-    },
-  );
 
   it('同じ形のルートは、重複としてだけ報告する', () => {
     expect(
@@ -460,11 +418,5 @@ describe('問題の一覧', () => {
         remedy: 'path の {名前} と params のキーを一致させてください',
       },
     ]);
-  });
-
-  it('定義を持たない旧形式の登録は調べない', () => {
-    expect(listRouteIssues([{ method: 'GET', path: '/api/:id/*', definition: undefined }])).toEqual(
-      [],
-    );
   });
 });
