@@ -97,7 +97,7 @@ const newQueryDocSchema = (query: z.AnyZodObject): z.AnyZodObject =>
     ),
   );
 
-export const newOpenApiRouteConfig = ({
+const newOpenApiRouteConfig = ({
   method,
   path,
   access,
@@ -125,14 +125,14 @@ export const newOpenApiRouteConfig = ({
   },
 });
 
-export const readRawSearch = (url: string): string => {
+const readRawSearch = (url: string): string => {
   const queryIndex = url.indexOf('?');
   const rawSearch = queryIndex >= 0 ? url.slice(queryIndex) : '';
   const hashIndex = rawSearch.indexOf('#');
   return hashIndex >= 0 ? rawSearch.slice(0, hashIndex) : rawSearch;
 };
 
-export const warnReportFailure = (failure: InternalError): void => {
+const warnReportFailure = (failure: InternalError): void => {
   emitWarning('reportInternalError が失敗したため、内部エラーを報告できませんでした', {
     code: 'KEEL_INTERNAL_ERROR_REPORT_FAILED',
     detail: inspect(failure.cause),
@@ -179,7 +179,7 @@ const newReplayResponse = (status: IdempotencyStatusCode, body: JsonText): Respo
         },
       });
 
-export const describeRouteIssues = (routes: readonly RegisteredRoute[]): readonly string[] => {
+const describeRouteIssues = (routes: readonly RegisteredRoute[]): readonly string[] => {
   const issues = listRouteIssues(routes);
   return issues.length === 0
     ? []
@@ -189,9 +189,7 @@ export const describeRouteIssues = (routes: readonly RegisteredRoute[]): readonl
       ];
 };
 
-export const listDocumentEndpoints = (
-  doc: OpenApiDocument,
-): Result<OpenApiEndpoints, InternalError> =>
+const listDocumentEndpoints = (doc: OpenApiDocument): Result<OpenApiEndpoints, InternalError> =>
   validateZodSchema(
     OpenApiEndpointsSchema,
     Object.entries(doc.paths ?? {})
