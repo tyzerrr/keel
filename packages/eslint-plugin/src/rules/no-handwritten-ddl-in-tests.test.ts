@@ -1,24 +1,26 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noHandwrittenDdlInTestsRule } from './no-handwritten-ddl-in-tests.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const TEST_FILE = '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.test.ts';
 
 ruleTester.run('no-handwritten-ddl-in-tests', noHandwrittenDdlInTestsRule, {
   valid: [
+    ...newBypassSnippets({
+      target: "'INDEX'",
+      use: (x) => `const sql = 'CREATE ' + ${x} + ' idx ON invoices (id)';`,
+      filename: TEST_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: "'INDEX'",
+      use: (x) => `const sql = \`CREATE \${${x}} idx ON invoices (id)\`;`,
+      filename: TEST_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
     {
       name: 'drizzle-kit/api でスキーマから DDL を生成するテストは許可される',
       filename: TEST_FILE,
@@ -59,8 +61,58 @@ ruleTester.run('no-handwritten-ddl-in-tests', noHandwrittenDdlInTestsRule, {
       filename: '/repo/apps/api/src/adapter/infrastructure/db/helper.ts',
       code: "import { x } from '@electric-sql/pglite-tools-fake'; await x.exec('CREATE TABLE invoices (id uuid)');",
     },
+    {
+      name: '自己参照の再代入を 9 回並べた非 DDL 文字列も既定タイムアウト内で終了する',
+      filename: TEST_FILE,
+      code: [
+        "let s = 'SELECT 1';",
+        ...Array.from({ length: 9 }, (_, i) => `s = s + ' AND a${i} = 1';`),
+        'await client.exec(s);',
+      ].join('\n'),
+    },
+    {
+      name: '40 段の倍々連結でも文字列長上限とメモ化で高速に終了する',
+      filename: TEST_FILE,
+      code: [
+        "const a0 = 'SELECT 1';",
+        ...Array.from({ length: 40 }, (_, i) => `const a${i + 1} = a${i} + a${i};`),
+        'await client.exec(a40);',
+      ].join('\n'),
+    },
   ],
   invalid: [
+    ...newBypassCases({
+      target: "'TABLE'",
+      use: (x) => `await client.exec('CREATE ' + ${x} + ' invoices (id uuid)');`,
+      filename: TEST_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noHandwrittenDdl' }],
+    }),
+    ...newBypassCases({
+      target: "'TABLE'",
+      use: (x) => `await client.exec(\`CREATE \${${x}} invoices (id uuid)\`);`,
+      filename: TEST_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noHandwrittenDdl' }],
+    }),
+    ...['js', 'jsx', 'mjs', 'cjs'].map((extension) => ({
+      name: `.test.${extension} のテストでも手書き DDL はエラーになる`,
+      filename: `/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.test.${extension}`,
+      code: "await client.exec('CREATE TABLE invoices (id uuid primary key)');",
+      errors: [{ messageId: 'noHandwrittenDdl' as const }],
+    })),
+    {
+      name: 'require や動的 import で PGlite を読み込むヘルパーの DDL もエラーになる',
+      filename: '/repo/apps/api/test/pglite-helper.ts',
+      code: "const { PGlite } = require('@electric-sql/pglite'); export const setup = async () => { const client = new PGlite(); await client.exec('CREATE TABLE invoices (id uuid)'); };",
+      errors: [{ messageId: 'noHandwrittenDdl' }],
+    },
+    {
+      name: '動的 import で PGlite を読み込むヘルパーの DDL もエラーになる',
+      filename: '/repo/apps/api/test/pglite-dynamic.ts',
+      code: "export const setup = async () => { const { PGlite } = await import('@electric-sql/pglite'); const client = new PGlite(); await client.exec('DROP TABLE invoices'); };",
+      errors: [{ messageId: 'noHandwrittenDdl' }],
+    },
     {
       name: '文字列リテラルの CREATE TABLE はエラーになる',
       filename: TEST_FILE,
@@ -124,6 +176,16 @@ ruleTester.run('no-handwritten-ddl-in-tests', noHandwrittenDdlInTestsRule, {
       filename: TEST_FILE,
       code: "await client.exec(`CREATE ${'TABLE'} invoices (id uuid)`); await client.exec(`${`DROP ${'TABLE'}`} x`);",
       errors: [{ messageId: 'noHandwrittenDdl' }, { messageId: 'noHandwrittenDdl' }],
+    },
+    {
+      name: '自己参照の再代入を 9 回並べた組み立てで CREATE と TABLE をつなぐと高速にエラーになる',
+      filename: TEST_FILE,
+      code: [
+        "let s = 'CREATE ';",
+        ...Array.from({ length: 9 }, () => "s = s + ' ';"),
+        "await client.exec(s + 'TABLE invoices (id uuid)');",
+      ].join('\n'),
+      errors: [{ messageId: 'noHandwrittenDdl' }],
     },
   ],
 });
