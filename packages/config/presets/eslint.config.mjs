@@ -31,11 +31,16 @@ const qaExemptAppFiles = [
 const apiSourceFiles = [`apps/api/src/**/*.${sourceExtensions}`];
 const apiDbClientFiles = ['apps/api/src/adapter/infrastructure/db/client.ts'];
 const apiDbClientTypeFiles = ['apps/api/src/adapter/infrastructure/db/client.type.ts'];
+const apiQaMainFiles = ['apps/api/src/qa-main.ts'];
 const apiQaFiles = [`apps/api/src/__qa/**/*.${sourceExtensions}`];
 
 const webFiles = [`apps/web/**/*.${sourceExtensions}`];
 const webSourceFiles = [`apps/web/src/**/*.${sourceExtensions}`];
 const webSourceTestFiles = [`apps/web/src/**/*.{test,spec}.${sourceExtensions}`];
+const webQaAuthFiles = [
+  `apps/web/src/shared/qa-auth*.${sourceExtensions}`,
+  `apps/web/src/shared/qa-auth/**/*.${sourceExtensions}`,
+];
 
 const playwrightRules = {
   'playwright/no-skipped-test': 'error',
@@ -414,6 +419,56 @@ const runtimeTestingImportGroup = {
     {
       regex: '^@keel/runtime/testing(/|$)',
       message: runtimeTestingImportMessage,
+    },
+  ],
+};
+
+const runtimeQaImportMessage =
+  '@keel/runtime/qa はサーバー専用の QA 起動口です。apps/api/src/__qa/** と apps/api/src/qa-main.ts 以外の本番コードから import しないでください。';
+
+const runtimeQaImportGroup = {
+  name: 'no-runtime-qa-import',
+  scope: 'non-test',
+  importPatterns: [
+    {
+      regex: '^@keel/runtime/qa(/|$)',
+      message: runtimeQaImportMessage,
+    },
+  ],
+  syntax: [
+    {
+      selector: 'TSImportType > Literal.source[value=/^@keel\\/runtime\\/qa(\\/|$)/]',
+      message: runtimeQaImportMessage,
+    },
+    {
+      selector:
+        'TSExternalModuleReference > Literal.expression[value=/^@keel\\/runtime\\/qa(\\/|$)/]',
+      message: runtimeQaImportMessage,
+    },
+  ],
+};
+
+const runtimeQaProtocolImportMessage =
+  '@keel/runtime/qa-protocol は QA 境界専用のモジュールです。apps/api/src/__qa/**・apps/api/src/qa-main.ts・apps/web/src/shared/qa-auth*・e2e/** 以外の本番コードから import しないでください。';
+
+const runtimeQaProtocolImportGroup = {
+  name: 'no-runtime-qa-protocol-import',
+  scope: 'non-test',
+  importPatterns: [
+    {
+      regex: '^@keel/runtime/qa-protocol(/|$)',
+      message: runtimeQaProtocolImportMessage,
+    },
+  ],
+  syntax: [
+    {
+      selector: 'TSImportType > Literal.source[value=/^@keel\\/runtime\\/qa-protocol(\\/|$)/]',
+      message: runtimeQaProtocolImportMessage,
+    },
+    {
+      selector:
+        'TSExternalModuleReference > Literal.expression[value=/^@keel\\/runtime\\/qa-protocol(\\/|$)/]',
+      message: runtimeQaProtocolImportMessage,
     },
   ],
 };
@@ -991,6 +1046,8 @@ const packageSourceGroups = [
   appGroup,
   appQaLiteralGroup,
   runtimeTestingImportGroup,
+  runtimeQaImportGroup,
+  runtimeQaProtocolImportGroup,
   packageRawHonoAppGroup,
   packageAllowedImportsGroup,
   appImmutableDataGroup,
@@ -1012,6 +1069,8 @@ export const presetRestrictionGroups = [
   e2eQaSpecGroup,
   appGroup,
   runtimeTestingImportGroup,
+  runtimeQaImportGroup,
+  runtimeQaProtocolImportGroup,
   packageRawHonoAppGroup,
   packageAllowedImportsGroup,
   appRawHonoAppGroup,
@@ -1042,7 +1101,7 @@ export const newKeelEslintConfig = () =>
     crossCuttingConfigs,
     newRestrictionConfigs({
       files: [`**/*.${sourceExtensions}`],
-      groups: [appNoBindCallApplyGroup],
+      groups: [appNoBindCallApplyGroup, runtimeQaImportGroup, runtimeQaProtocolImportGroup],
     }),
     {
       files: [`**/*.${sourceExtensions}`],
@@ -1074,16 +1133,23 @@ export const newKeelEslintConfig = () =>
     },
     newRestrictionConfigs({
       files: e2eFiles,
-      groups: [appNoBindCallApplyGroup, e2eGroup, playwrightImportGroup],
+      groups: [appNoBindCallApplyGroup, runtimeQaImportGroup, e2eGroup, playwrightImportGroup],
     }),
     newRestrictionConfigs({
       files: e2eSpecFiles,
-      groups: [appNoBindCallApplyGroup, e2eGroup, playwrightImportGroup, e2eSpecGroup],
+      groups: [
+        appNoBindCallApplyGroup,
+        runtimeQaImportGroup,
+        e2eGroup,
+        playwrightImportGroup,
+        e2eSpecGroup,
+      ],
     }),
     newRestrictionConfigs({
       files: e2eQaSpecFiles,
       groups: [
         appNoBindCallApplyGroup,
+        runtimeQaImportGroup,
         e2eGroup,
         playwrightImportGroup,
         e2eSpecGroup,
@@ -1092,7 +1158,7 @@ export const newKeelEslintConfig = () =>
     }),
     newRestrictionConfigs({
       files: e2eFixtureFiles,
-      groups: [appNoBindCallApplyGroup, e2eGroup],
+      groups: [appNoBindCallApplyGroup, runtimeQaImportGroup, e2eGroup],
     }),
     newRestrictionConfigs({
       files: packageSourceFiles,
@@ -1102,11 +1168,16 @@ export const newKeelEslintConfig = () =>
       files: packageSrcJsFiles,
       groups: [...packageSourceGroups, appNoJsSourceGroup],
     }),
-    newAppConfigs({ files: appFiles, groups: [appRawHonoAppGroup] }),
+    newAppConfigs({
+      files: appFiles,
+      groups: [runtimeQaImportGroup, runtimeQaProtocolImportGroup, appRawHonoAppGroup],
+    }),
     newAppConfigs({
       files: appSourceFiles,
       groups: [
         runtimeTestingImportGroup,
+        runtimeQaImportGroup,
+        runtimeQaProtocolImportGroup,
         appRawHonoAppGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
@@ -1122,6 +1193,8 @@ export const newKeelEslintConfig = () =>
         apiTableDefinitionGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
+        runtimeQaImportGroup,
+        runtimeQaProtocolImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
         appNoDynamicMethodCallGroup,
@@ -1136,6 +1209,8 @@ export const newKeelEslintConfig = () =>
         apiReportInternalErrorGroup,
         apiDbClientDynamicImportGroup,
         runtimeTestingImportGroup,
+        runtimeQaImportGroup,
+        runtimeQaProtocolImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
         appNoDynamicMethodCallGroup,
@@ -1147,6 +1222,22 @@ export const newKeelEslintConfig = () =>
       groups: [
         apiGroup,
         apiRawHonoAppGroup,
+        apiTableDefinitionGroup,
+        apiReportInternalErrorGroup,
+        runtimeTestingImportGroup,
+        runtimeQaImportGroup,
+        runtimeQaProtocolImportGroup,
+        appImmutableDataGroup,
+        appImmutableEntryGroup,
+        appNoDynamicMethodCallGroup,
+      ],
+    }),
+    newAppConfigs({
+      files: apiQaMainFiles,
+      groups: [
+        apiGroup,
+        apiRawHonoAppGroup,
+        apiRawDbDriverGroup,
         apiTableDefinitionGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
@@ -1167,10 +1258,20 @@ export const newKeelEslintConfig = () =>
         appNoDynamicMethodCallGroup,
       ],
     }),
-    newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
+    newAppConfigs({
+      files: webFiles,
+      groups: [webGroup, webFetchGroup, runtimeQaImportGroup, runtimeQaProtocolImportGroup],
+    }),
     newAppConfigs({
       files: webSourceFiles,
-      groups: [webGroup, webFetchGroup, webQueryCacheGroup, runtimeTestingImportGroup],
+      groups: [
+        webGroup,
+        webFetchGroup,
+        webQueryCacheGroup,
+        runtimeTestingImportGroup,
+        runtimeQaImportGroup,
+        runtimeQaProtocolImportGroup,
+      ],
     }),
     newAppConfigs({
       files: webSourceFiles,
@@ -1182,6 +1283,24 @@ export const newKeelEslintConfig = () =>
         webApiErrorGroup,
         webQueryCacheGroup,
         runtimeTestingImportGroup,
+        runtimeQaImportGroup,
+        runtimeQaProtocolImportGroup,
+        appImmutableDataGroup,
+        appImmutableEntryGroup,
+        appNoDynamicMethodCallGroup,
+      ],
+    }),
+    newAppConfigs({
+      files: webQaAuthFiles,
+      ignores: webSourceTestFiles,
+      groups: [
+        webGroup,
+        webFetchGroup,
+        webTestIdGroup,
+        webApiErrorGroup,
+        webQueryCacheGroup,
+        runtimeTestingImportGroup,
+        runtimeQaImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
         appNoDynamicMethodCallGroup,
