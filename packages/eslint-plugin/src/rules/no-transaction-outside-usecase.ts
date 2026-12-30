@@ -1,143 +1,90 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { isTypeFile, normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { readImportedName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { extractRelativeSegment, isApiProductionFile, isQaFile } from '../file-target.ts';
+import type { Invocation } from '../invocation.type.ts';
+import { listPossibleInvocations, readResolvedPropertyKeyName, traceOrigins } from '../origin.ts';
+import type { ValueOrigin } from '../origin.type.ts';
 
-const API_SOURCE_PATTERN = /(?:^|\/)apps\/api\/src\/.+\.[cm]?[jt]sx?$/;
-const USECASE_ALLOWED_PATTERN = /(?:^|\/)apps\/api\/src\/usecase\/(?:interactors|services)\/.+/;
-const TEST_OR_DECL_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/;
-const QA_SEGMENT_PATTERN = /(?:^|\/)__qa\//;
+const USECASE_DIRECTORY = 'apps/api/src/usecase/';
 
-const TX_METHODS: ReadonlySet<string> = new Set(['readOnlyTransaction', 'readWriteTransaction']);
-const INDIRECT_CALL_METHODS: ReadonlySet<string> = new Set(['call', 'apply', 'bind']);
-const MAX_ALIAS_DEPTH = 5;
+const TRANSACTION_LAYER_PATTERN = /^(?:interactors|services)\/.+/;
 
-const isTargetOutsideUsecaseFile = (filename: string): boolean => {
-  const normalized = normalizeFilename(filename);
-  return (
-    API_SOURCE_PATTERN.test(normalized) &&
-    !USECASE_ALLOWED_PATTERN.test(normalized) &&
-    !isTypeFile(normalized) &&
-    !TEST_OR_DECL_FILE_PATTERN.test(normalized) &&
-    !QA_SEGMENT_PATTERN.test(normalized)
-  );
+const TX_METHODS: ReadonlySet<string | null | undefined> = new Set([
+  'readOnlyTransaction',
+  'readWriteTransaction',
+]);
+
+const isTargetOutsideUsecaseFile = (filename: string): boolean =>
+  isApiProductionFile(filename) &&
+  !isQaFile(filename) &&
+  !TRANSACTION_LAYER_PATTERN.test(extractRelativeSegment(filename, USECASE_DIRECTORY) ?? '');
+
+const readBoundKeyName = (
+  binding: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): string | null => {
+  const holder =
+    binding.parent?.type === AST_NODE_TYPES.AssignmentPattern ? binding.parent : binding;
+  return holder.parent?.type === AST_NODE_TYPES.Property
+    ? readResolvedPropertyKeyName(holder.parent, sourceCode)
+    : null;
 };
 
-const unwrapExpression = (node: TSESTree.Node | null | undefined): TSESTree.Node | null => {
-  if (!node) {
-    return null;
-  }
-  if (
-    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.type === AST_NODE_TYPES.TSAsExpression ||
-    node.type === AST_NODE_TYPES.TSNonNullExpression ||
-    node.type === AST_NODE_TYPES.TSTypeAssertion ||
-    node.type === AST_NODE_TYPES.ChainExpression
-  ) {
-    return unwrapExpression(node.expression);
-  }
-  return node;
-};
+const isTracedDefinition = (definition: TSESLint.Scope.Definition): boolean =>
+  definition.type === TSESLint.Scope.DefinitionType.FunctionName ||
+  definition.node.type === AST_NODE_TYPES.ImportSpecifier ||
+  (definition.type === TSESLint.Scope.DefinitionType.Variable &&
+    definition.parent.kind === 'const' &&
+    definition.node.id.type === AST_NODE_TYPES.Identifier &&
+    definition.node.init !== null);
 
-const readPropertyKeyName = (property: TSESTree.Property): string | null =>
-  !property.computed && property.key.type === AST_NODE_TYPES.Identifier
-    ? property.key.name
-    : readStaticString(property.key);
-
-const readDestructuredKeyForBinding = (binding: TSESTree.Node): string | null => {
-  const parent =
-    binding.parent?.type === AST_NODE_TYPES.AssignmentPattern && binding.parent.left === binding
-      ? binding.parent.parent
-      : binding.parent;
-  if (
-    parent?.type === AST_NODE_TYPES.Property &&
-    parent.parent?.type === AST_NODE_TYPES.ObjectPattern
-  ) {
-    return readPropertyKeyName(parent);
-  }
-  return null;
-};
-
-const isTxMethodRef = (
-  node: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
-  depth = 0,
+const isTxBinding = (
+  identifier: TSESTree.Identifier,
+  sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean => {
-  if (depth > MAX_ALIAS_DEPTH) {
-    return false;
+  const definitions =
+    ASTUtils.findVariable(sourceCode.getScope(identifier), identifier)?.defs ?? [];
+  const [definition] = definitions;
+  if (definition === undefined || definitions.length > 1) {
+    return TX_METHODS.has(identifier.name);
   }
-  const target = unwrapExpression(node);
-  if (!target) {
-    return false;
+  const boundKeyName = readBoundKeyName(definition.name, sourceCode);
+  if (boundKeyName !== null) {
+    return TX_METHODS.has(boundKeyName);
   }
-  if (target.type === AST_NODE_TYPES.ConditionalExpression) {
-    return (
-      isTxMethodRef(target.consequent, scope, depth + 1) ||
-      isTxMethodRef(target.alternate, scope, depth + 1)
-    );
-  }
-  if (target.type === AST_NODE_TYPES.LogicalExpression) {
-    return target.operator === '&&'
-      ? isTxMethodRef(target.right, scope, depth + 1)
-      : isTxMethodRef(target.left, scope, depth + 1) ||
-          isTxMethodRef(target.right, scope, depth + 1);
-  }
-  if (target.type === AST_NODE_TYPES.SequenceExpression) {
-    return isTxMethodRef(target.expressions.at(-1), scope, depth + 1);
-  }
-  if (target.type === AST_NODE_TYPES.MemberExpression) {
-    const propName = readMemberPropertyName(target);
-    return propName !== null && TX_METHODS.has(propName);
-  }
-  if (target.type !== AST_NODE_TYPES.Identifier) {
-    return false;
-  }
-  const variable = ASTUtils.findVariable(scope, target);
-  const def = variable?.defs.length === 1 ? variable.defs[0] : undefined;
-  if (variable && def) {
-    const destructuredKey = readDestructuredKeyForBinding(def.name);
-    if (destructuredKey !== null) {
-      return TX_METHODS.has(destructuredKey);
-    }
-    if (def.type === TSESLint.Scope.DefinitionType.FunctionName) {
-      return false;
-    }
-    if (def.node.type === AST_NODE_TYPES.ImportSpecifier) {
-      const importedName =
-        def.node.imported.type === AST_NODE_TYPES.Identifier
-          ? def.node.imported.name
-          : readStaticString(def.node.imported);
-      return importedName !== null && TX_METHODS.has(importedName);
-    }
-    if (
-      def.node.type === AST_NODE_TYPES.VariableDeclarator &&
-      def.parent?.type === AST_NODE_TYPES.VariableDeclaration &&
-      def.parent.kind === 'const' &&
-      def.node.id.type === AST_NODE_TYPES.Identifier
-    ) {
-      return isTxMethodRef(def.node.init, variable.scope, depth + 1);
-    }
-  }
-  return TX_METHODS.has(target.name);
+  return !isTracedDefinition(definition) && TX_METHODS.has(identifier.name);
 };
 
-const isTxCallOrIndirect = (
+const isTxMethodOrigin = (
+  { node, path }: ValueOrigin,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean => {
+  if (path.length > 0) {
+    return TX_METHODS.has(path.at(-1));
+  }
+  if (node.type === AST_NODE_TYPES.ImportSpecifier) {
+    return TX_METHODS.has(readImportedName(node));
+  }
+  return node.type === AST_NODE_TYPES.Identifier && isTxBinding(node, sourceCode);
+};
+
+const isReportedAtBinding = (
+  { kind, thisArgument }: Invocation,
   call: TSESTree.CallExpression,
-  scope: TSESLint.Scope.Scope,
-): boolean => {
-  if (isTxMethodRef(call.callee, scope)) {
-    return true;
-  }
-  const callee = unwrapExpression(call.callee);
-  if (callee?.type !== AST_NODE_TYPES.MemberExpression) {
-    return false;
-  }
-  const methodName = readMemberPropertyName(callee);
-  return (
-    methodName !== null &&
-    INDIRECT_CALL_METHODS.has(methodName) &&
-    isTxMethodRef(callee.object, scope)
+): boolean => kind === 'bound' || (kind === 'bind' && thisArgument !== (call.arguments[0] ?? null));
+
+const isTxInvocation = (
+  call: TSESTree.CallExpression,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  listPossibleInvocations(call, sourceCode, { mutable: true }).some(
+    (invocation) =>
+      !isReportedAtBinding(invocation, call) &&
+      traceOrigins(invocation.callee, sourceCode, { mutable: true }).some((origin) =>
+        isTxMethodOrigin(origin, sourceCode),
+      ),
   );
-};
 
 export const noTransactionOutsideUsecaseRule = createRule<[], 'transactionOutsideUsecase'>({
   name: 'no-transaction-outside-usecase',
@@ -160,8 +107,7 @@ export const noTransactionOutsideUsecaseRule = createRule<[], 'transactionOutsid
     }
     return {
       CallExpression(node) {
-        const scope = context.sourceCode.getScope(node);
-        if (isTxCallOrIndirect(node, scope)) {
+        if (isTxInvocation(node, context.sourceCode)) {
           context.report({ node, messageId: 'transactionOutsideUsecase' });
         }
       },

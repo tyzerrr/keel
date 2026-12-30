@@ -134,7 +134,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-parallel-queries-in-transaction',
   'no-real-time-wait-in-tests',
   'no-swallowed-result',
-  'no-transaction-outside-usecase',
   'no-unescaped-like-pattern',
   'no-unstable-context-value',
   'no-untyped-web-api',
