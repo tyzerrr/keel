@@ -14,6 +14,8 @@ const PACKAGE_SCOPES = [
   { scope: 'config', path: '^(apps|packages)/[^/]+/(?!(src|node_modules)/)' },
 ];
 const WORKSPACE_DIRECTORY_PATTERN = /^(apps|packages)\/[^/]+$/;
+const APP_DIRECTORY_PATTERN = /^apps\/(?!(?:.*\/)?node_modules(?:\/|$))/;
+const NODE_MODULES_PATH = '((apps|packages)/[^/]+/|e2e/|)node_modules/';
 
 const listEntries = (directory) => (existsSync(directory) ? readdirSync(directory) : []);
 
@@ -28,20 +30,20 @@ const listInstalledPackages = (workspace) => {
     .map((name) => ({ name, path: join(directory, name) }));
 };
 
-const isWorkspaceLink = ({ path }) =>
-  existsSync(path) &&
-  WORKSPACE_DIRECTORY_PATTERN.test(
-    relative(realpathSync('.'), realpathSync(path)).replaceAll(sep, '/'),
-  );
+const readLinkedDirectory = ({ path }) =>
+  existsSync(path) ? relative(realpathSync('.'), realpathSync(path)).replaceAll(sep, '/') : '';
+
+const isWorkspaceLink = (entry) => WORKSPACE_DIRECTORY_PATTERN.test(readLinkedDirectory(entry));
+
+const installed = [
+  '.',
+  'e2e',
+  ...['apps', 'packages'].flatMap((parent) =>
+    listEntries(parent).map((name) => join(parent, name)),
+  ),
+].flatMap(listInstalledPackages);
 
 const listWorkspacePackageNames = () => {
-  const installed = [
-    '.',
-    'e2e',
-    ...['apps', 'packages'].flatMap((parent) =>
-      listEntries(parent).map((name) => join(parent, name)),
-    ),
-  ].flatMap(listInstalledPackages);
   const external = new Set(
     installed.filter((entry) => !isWorkspaceLink(entry)).map(({ name }) => name),
   );
@@ -51,8 +53,20 @@ const listWorkspacePackageNames = () => {
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
 const workspacePackageNames = listWorkspacePackageNames();
+const appPackageNames = [
+  ...new Set(
+    installed
+      .filter((entry) => APP_DIRECTORY_PATTERN.test(readLinkedDirectory(entry)))
+      .map(({ name }) => name),
+  ),
+];
 
 const newNamePattern = (names) => `(${names.map(escapeRegExp).join('|')})`;
+
+const APP_TARGET_PATTERN =
+  appPackageNames.length === 0
+    ? '^apps/'
+    : `^apps/|^(${NODE_MODULES_PATH}|)${newNamePattern(appPackageNames)}(/|$)`;
 
 const newAllowlistRules = ({ scope, path }) => {
   const production = allowlist[scope];
@@ -71,7 +85,7 @@ const newAllowlistRules = ({ scope, path }) => {
       name: `${scope}-packages-allowlist`,
       to: {
         path: '(^|/)node_modules/',
-        pathNot: `^((apps|packages)/[^/]+/|e2e/|)node_modules/${allowed}/(?!.*node_modules/)`,
+        pathNot: `^${NODE_MODULES_PATH}${allowed}/(?!.*node_modules/)`,
       },
     },
     {
@@ -356,6 +370,14 @@ module.exports = {
       comment: 'Workspace packages under packages/ must not depend on apps/',
       from: { path: '^packages/' },
       to: { path: '^apps/' },
+    },
+    {
+      name: 'e2e-must-not-import-apps',
+      severity: 'error',
+      comment:
+        'E2E はアプリを外から確かめます。アプリの実装を import せず、画面と API を通してください。共有するスキーマは packages/shared から import してください',
+      from: { path: '^e2e/' },
+      to: { path: APP_TARGET_PATTERN },
     },
     {
       name: 'shared-no-node-builtins',
