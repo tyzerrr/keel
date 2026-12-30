@@ -454,6 +454,19 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'shared-no-server-runtime-or-packages',
       'shared-runtime-no-qa-protocol',
       'shared-runtime-no-dev-deps',
+      'web-packages-allowlist',
+      'web-packages-allowlist-unresolved',
+      'web-packages-allowlist-test-only',
+      'api-packages-allowlist',
+      'api-packages-allowlist-unresolved',
+      'api-packages-allowlist-test-only',
+      'shared-packages-allowlist',
+      'shared-packages-allowlist-unresolved',
+      'shared-packages-allowlist-test-only',
+      'e2e-packages-allowlist',
+      'e2e-packages-allowlist-unresolved',
+      'config-packages-allowlist',
+      'config-packages-allowlist-unresolved',
     ]);
 
     const extracted = await extractDepcruiseConfig(configPath);

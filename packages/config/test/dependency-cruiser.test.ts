@@ -784,14 +784,23 @@ describe('dependency-cruiser preset (API runtime boundary)', () => {
       [
         'a static value import',
         "import { PGlite } from '@electric-sql/pglite';\nexport const run = PGlite;\n",
+        ['api-runtime-no-dev-deps'],
       ],
-      ['a dynamic import', "export const load = () => import('@electric-sql/pglite');\n"],
-      ['a side-effect import of a test runner', "import 'vitest';\nexport const run = 1;\n"],
-    ])('rejects %s of a devDependency in production code', async (_label, source) => {
+      [
+        'a dynamic import',
+        "export const load = () => import('@electric-sql/pglite');\n",
+        ['api-runtime-no-dev-deps'],
+      ],
+      [
+        'a side-effect import of a test runner',
+        "import 'vitest';\nexport const run = 1;\n",
+        ['api-packages-allowlist-test-only', 'api-runtime-no-dev-deps'],
+      ],
+    ])('rejects %s of a devDependency in production code', async (_label, source, expected) => {
       const root = createFixtureProject({ ...installedPackages, [clientPath]: source });
 
       const violations = await runCruise(root, ['apps/api/src']);
-      expect(violations).toEqual(['api-runtime-no-dev-deps']);
+      expect(violations.toSorted()).toEqual(expected);
     });
 
     it('also rejects a devDependency value import in a __qa module and a non-db production module', async () => {
@@ -803,7 +812,11 @@ describe('dependency-cruiser preset (API runtime boundary)', () => {
       });
 
       const violations = await runCruise(root, ['apps/api/src']);
-      expect(violations).toEqual(['api-runtime-no-dev-deps', 'api-runtime-no-dev-deps']);
+      expect(violations.toSorted()).toEqual([
+        'api-packages-allowlist-test-only',
+        'api-runtime-no-dev-deps',
+        'api-runtime-no-dev-deps',
+      ]);
     });
 
     it('allows production dependencies and test/spec files importing devDependencies', async () => {
@@ -1154,6 +1167,34 @@ describe('ls-lint preset', () => {
   });
 });
 
+const allowlistScopeFiles = {
+  web: 'apps/web/src/main.tsx',
+  api: 'apps/api/src/domain/client/client.ts',
+  shared: 'packages/shared/src/index.ts',
+  e2e: 'e2e/fixtures.ts',
+  config: 'apps/web/vite.config.ts',
+} as const;
+
+const allowlistRuleFixtures = Object.fromEntries(
+  Object.entries(allowlistScopeFiles).flatMap(([scope, path]) => {
+    const files = {
+      [path]: "import { merge } from 'lodash';\nexport const bad = merge;\n",
+      'apps/api/src/entry.ts': `import '../../../${path}';\n`,
+    };
+    return [
+      [`${scope}-packages-allowlist-unresolved`, files],
+      [
+        `${scope}-packages-allowlist`,
+        {
+          ...files,
+          'node_modules/lodash/package.json': '{"name":"lodash","main":"index.js"}\n',
+          'node_modules/lodash/index.js': 'exports.merge = {};\n',
+        },
+      ],
+    ];
+  }),
+);
+
 const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'no-circular': {
     'apps/api/src/domain/a.ts': "import { b } from './b.ts';\nexport const a = () => b;\n",
@@ -1317,6 +1358,16 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'node_modules/fake-dev-pkg/package.json': '{"name":"fake-dev-pkg","main":"index.js"}\n',
     'node_modules/fake-dev-pkg/index.js': 'module.exports = { x: 1 };\n',
     'packages/shared/src/dev.ts': "import { x } from 'fake-dev-pkg';\nexport const bad = x;\n",
+  },
+  ...allowlistRuleFixtures,
+  'web-packages-allowlist-test-only': {
+    'apps/web/src/main.tsx': "import { vi } from 'vitest';\nexport const bad = vi;\n",
+  },
+  'api-packages-allowlist-test-only': {
+    'apps/api/src/app.ts': "import type { Mock } from 'vitest';\nexport type Bad = Mock;\n",
+  },
+  'shared-packages-allowlist-test-only': {
+    'packages/shared/src/index.ts': "import { vi } from 'vitest';\nexport const bad = vi;\n",
   },
 };
 
