@@ -1,4 +1,12 @@
 import { TenantIdSchema, UserIdSchema, type TenantId, type UserId } from '@keel/runtime';
+import type {
+  QA_ROLE_COOKIE,
+  QA_ROLE_HEADER,
+  QA_TENANT_COOKIE,
+  QA_TENANT_HEADER,
+  QA_USER_COOKIE,
+  QA_USER_HEADER,
+} from '@keel/runtime/qa-protocol';
 import { z } from 'zod';
 
 const INVALID_QA_ROLE = 'ロールが不正です';
@@ -45,17 +53,17 @@ type QaCookieBase = {
 };
 
 export type QaTenantCookie = QaCookieBase & {
-  readonly name: 'keel_qa_tenant';
+  readonly name: typeof QA_TENANT_COOKIE;
   readonly value: TenantId;
 };
 
 export type QaRoleCookie = QaCookieBase & {
-  readonly name: 'keel_qa_role';
+  readonly name: typeof QA_ROLE_COOKIE;
   readonly value: QaRole;
 };
 
 export type QaUserCookie = QaCookieBase & {
-  readonly name: 'keel_qa_user';
+  readonly name: typeof QA_USER_COOKIE;
   readonly value: UserId;
 };
 
@@ -64,9 +72,9 @@ export type QaSessionCookie = QaTenantCookie | QaRoleCookie | QaUserCookie;
 export type QaSessionCookies = readonly [QaTenantCookie, QaRoleCookie, QaUserCookie];
 
 export type QaSessionHeaders = {
-  readonly 'x-keel-tenant-id': TenantId;
-  readonly 'x-keel-role': QaRole;
-  readonly 'x-keel-user-id': UserId;
+  readonly [QA_TENANT_HEADER]: TenantId;
+  readonly [QA_ROLE_HEADER]: QaRole;
+  readonly [QA_USER_HEADER]: UserId;
 };
 
 export type QaSession = {

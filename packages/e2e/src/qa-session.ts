@@ -6,6 +6,17 @@ import {
   type UnauthenticatedError,
   validateZodSchema,
 } from '@keel/runtime';
+import {
+  QA_ROLE_COOKIE,
+  QA_ROLE_HEADER,
+  QA_ROLE_SOURCE,
+  QA_TENANT_COOKIE,
+  QA_TENANT_HEADER,
+  QA_TENANT_SOURCE,
+  QA_USER_COOKIE,
+  QA_USER_HEADER,
+  QA_USER_SOURCE,
+} from '@keel/runtime/qa-protocol';
 import { err, ok, Result } from 'neverthrow';
 import type { z } from 'zod';
 import type { QaObservationActor } from './error-collector.type.ts';
@@ -24,21 +35,6 @@ import {
 } from './qa-session.type.ts';
 
 const COOKIE_ROOT_PATH: QaCookiePath = QaCookiePathSchema.parse('/');
-
-const QA_TENANT_SOURCE: { readonly headerName: string; readonly cookieName: string } = {
-  headerName: 'x-keel-tenant-id',
-  cookieName: 'keel_qa_tenant',
-};
-
-const QA_ROLE_SOURCE: { readonly headerName: string; readonly cookieName: string } = {
-  headerName: 'x-keel-role',
-  cookieName: 'keel_qa_role',
-};
-
-const QA_USER_SOURCE: { readonly headerName: string; readonly cookieName: string } = {
-  headerName: 'x-keel-user-id',
-  cookieName: 'keel_qa_user',
-};
 
 const decodeCookieComponent = Result.fromThrowable(
   (value: string): string => decodeURIComponent(value),
@@ -157,9 +153,9 @@ export const parseQaSession = (input: unknown): Result<QaSession, InvalidArgumen
   validateZodSchema(QaSessionSchema, input);
 
 export const newQaSessionHeaders = (session: QaSession): QaSessionHeaders => ({
-  'x-keel-tenant-id': session.tenantId,
-  'x-keel-role': session.role,
-  'x-keel-user-id': session.userId,
+  [QA_TENANT_HEADER]: session.tenantId,
+  [QA_ROLE_HEADER]: session.role,
+  [QA_USER_HEADER]: session.userId,
 });
 
 export const newQaSessionCookies = (
@@ -171,21 +167,21 @@ export const newQaSessionCookies = (
   const secure = url.protocol === 'https:';
   return [
     {
-      name: 'keel_qa_tenant',
+      name: QA_TENANT_COOKIE,
       value: session.tenantId,
       domain,
       path: COOKIE_ROOT_PATH,
       secure,
     },
     {
-      name: 'keel_qa_role',
+      name: QA_ROLE_COOKIE,
       value: session.role,
       domain,
       path: COOKIE_ROOT_PATH,
       secure,
     },
     {
-      name: 'keel_qa_user',
+      name: QA_USER_COOKIE,
       value: session.userId,
       domain,
       path: COOKIE_ROOT_PATH,
