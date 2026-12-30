@@ -119,22 +119,20 @@ describe('アプリ向けプリセットの対象', () => {
     ]);
   });
 
+  it.each(['apps/web/x', 'e2e/x', 'e2e/x.spec', 'e2e/qa/x.qa.spec'])(
+    'apps/*/src・packages/*/src 以外の %s.jsx の計算済み設定が .tsx と同じになる',
+    async (basePath) => {
+      const tsxConfig = await computeConfig(newKeelEslintConfig(), `${basePath}.tsx`);
+      expect(tsxConfig).toMatchObject({
+        languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
+      });
+      expect(await computeConfig(newKeelEslintConfig(), `${basePath}.jsx`)).toEqual(tsxConfig);
+    },
+  );
+
   it.each([
     'packages/shared/src/x',
     'packages/shared/src/x.test',
-    'apps/web/x',
-    'e2e/x',
-    'e2e/x.spec',
-    'e2e/qa/x.qa.spec',
-  ])('apps/*/src 以外の %s.jsx の計算済み設定が .tsx と同じになる', async (basePath) => {
-    const tsxConfig = await computeConfig(newKeelEslintConfig(), `${basePath}.tsx`);
-    expect(tsxConfig).toMatchObject({
-      languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
-    });
-    expect(await computeConfig(newKeelEslintConfig(), `${basePath}.jsx`)).toEqual(tsxConfig);
-  });
-
-  it.each([
     'apps/worker/src/qa-main',
     'apps/api/src/x',
     'apps/api/src/__qa/x',
@@ -144,7 +142,7 @@ describe('アプリ向けプリセットの対象', () => {
     'apps/web/src/qa-auth',
     'apps/web/src/shared/api-client',
   ])(
-    'apps/*/src 配下の %s.jsx は .tsx の全ルールを維持した上で JS ソース禁止が加わる',
+    'apps/*/src・packages/*/src 配下の %s.jsx は .tsx の全ルールを維持した上で JS ソース禁止が加わる',
     async (basePath) => {
       const tsxConfig = await computeConfig(newKeelEslintConfig(), `${basePath}.tsx`);
       expect(tsxConfig).toMatchObject({

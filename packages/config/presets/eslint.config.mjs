@@ -11,6 +11,7 @@ import { crossCuttingConfigs, newFileIntersection, newRestrictionConfigs } from 
 const sourceExtensions = SOURCE_EXTENSION_GLOB;
 const jsExtensions = `{${JS_SOURCE_EXTENSIONS.join(',')}}`;
 const appSrcJsFiles = [`apps/*/src/**/*.${jsExtensions}`];
+const packageSrcJsFiles = [`packages/*/src/**/*.${jsExtensions}`];
 
 const e2eFiles = [`e2e/**/*.${sourceExtensions}`];
 const e2eSpecFiles = [`e2e/**/*.spec.${sourceExtensions}`];
@@ -454,6 +455,27 @@ const packageRawHonoAppGroup = {
   scope: 'non-test',
   importPaths: rawHonoAppImportPaths,
   syntax: [rawHonoAllNewSyntax],
+};
+
+const packageAllowedImportsMessage =
+  'packages/shared/src の本番コードで import できるのは相対パス・zod・neverthrow・@keel/runtime のブラウザ安全サブパス（auth-context / http-error / pagination / idempotency / record-id）のみです。型専用 import も同じ許可セットに従ってください。';
+
+const packageAllowedImportValuePattern =
+  '/^(\\.\\.?\\/|zod$|neverthrow$|@keel\\/runtime\\/(auth-context|http-error|pagination|idempotency|record-id)$)/';
+
+const packageAllowedImportsGroup = {
+  name: 'package-allowed-imports',
+  scope: 'non-test',
+  syntax: [
+    {
+      selector: `:matches(ImportDeclaration, ExportNamedDeclaration[source], ExportAllDeclaration, TSImportType) > Literal.source[value!=${packageAllowedImportValuePattern}]`,
+      message: packageAllowedImportsMessage,
+    },
+    {
+      selector: `TSExternalModuleReference > Literal.expression[value!=${packageAllowedImportValuePattern}]`,
+      message: packageAllowedImportsMessage,
+    },
+  ],
 };
 
 const appRawHonoAppGroup = {
@@ -900,6 +922,24 @@ const defaultIgnores = [
   '**/docs/**',
 ];
 
+const packageSourceGroups = [
+  appNoBindCallApplyGroup,
+  appGroup,
+  appQaLiteralGroup,
+  runtimeTestingImportGroup,
+  packageRawHonoAppGroup,
+  packageAllowedImportsGroup,
+  appImmutableDataGroup,
+  appImmutableEntryGroup,
+  apiRawDbDriverGroup,
+  apiReportInternalErrorGroup,
+  webGroup,
+  webFetchGroup,
+  webTestIdGroup,
+  webApiErrorGroup,
+  webQueryCacheGroup,
+];
+
 export const newKeelEslintConfig = (extraIgnores = []) =>
   defineConfig(
     {
@@ -962,13 +1002,11 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     }),
     newRestrictionConfigs({
       files: packageSourceFiles,
-      groups: [
-        appNoBindCallApplyGroup,
-        runtimeTestingImportGroup,
-        packageRawHonoAppGroup,
-        appImmutableDataGroup,
-        appImmutableEntryGroup,
-      ],
+      groups: packageSourceGroups,
+    }),
+    newRestrictionConfigs({
+      files: packageSrcJsFiles,
+      groups: [...packageSourceGroups, appNoJsSourceGroup],
     }),
     newAppConfigs({ files: appFiles, groups: [appRawHonoAppGroup] }),
     newAppConfigs({

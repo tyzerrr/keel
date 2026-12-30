@@ -1217,8 +1217,6 @@ describe('アーキテクチャ・Lint プリセット', () => {
     const WEB_API_CLIENT_TSX = 'apps/web/src/shared/api-client.tsx';
     const WEB_QA_AUTH_TSX = 'apps/web/src/shared/qa-auth.tsx';
     const WEB_TSX_TEST = 'apps/web/src/features/invoice/components/InvoiceView.test.tsx';
-    const UI_TSX = 'packages/ui/src/button.tsx';
-    const UI_API_ERROR = 'packages/ui/src/api-error.ts';
 
     const countSyntaxMessageAt = async (
       code: string,
@@ -1259,7 +1257,6 @@ describe('アーキテクチャ・Lint プリセット', () => {
       [WEB_TSX, 'export const View = (props: Readonly<Record<string, unknown>>) => <div {...props} />;\n'],
       [WEB_TSX, "export const View = ({ id }: { readonly id: string }) => <div {...{ child: { 'data-testid': id } }} />;\n"],
       [WEB_TSX_TEST, 'export const View = ({ id }: { readonly id: string }) => <div data-testid={id} />;\n'],
-      [UI_TSX, 'export const View = ({ id }: { readonly id: string }) => <div data-testid={id} />;\n'],
     ])('%s で許可された data-testid は通す: %s', async (filePath, code) => {
       expect(await countSyntaxMessageAt(code, filePath, TEST_ID_MESSAGE)).toBe(0);
     });
@@ -1286,7 +1283,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(await countSyntaxMessageAt(`${code}export const View = () => <div />;\n`, WEB_TSX, API_ERROR_MESSAGE)).toBe(1);
     });
 
-    it.each([WEB_API_CLIENT, WEB_API_CLIENT_TEST, WEB_FEATURE_TEST, UI_API_ERROR])(
+    it.each([WEB_API_CLIENT, WEB_API_CLIENT_TEST, WEB_FEATURE_TEST])(
       '%s では ApiError の組み立てを許可する',
       async (filePath) => {
         const code = [
