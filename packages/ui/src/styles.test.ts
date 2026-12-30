@@ -433,6 +433,20 @@ const checkBemClassDefinitions = (
   );
 };
 
+const findDeclarationValues = (
+  rules: readonly CssRule[],
+  selector: string,
+  propertyPattern: RegExp,
+): readonly string[] =>
+  rules
+    .filter((rule) => rule.selectors.includes(selector))
+    .flatMap((rule) => rule.declarations)
+    .filter((declaration) => propertyPattern.test(declaration.property))
+    .map((declaration) => `${declaration.property}: ${declaration.value}`);
+
+const VIEWPORT_MAX_HEIGHT_PATTERN = /^max-height: calc\(100d?vh - (\d+)px\)$/;
+const UNIFORM_PX_PADDING_PATTERN = /^padding: (\d+)px$/;
+
 describe('styles.css', () => {
   describe('フラット CSS の前提検査', () => {
     it.each<readonly [string, string, readonly string[]]>([
@@ -890,6 +904,29 @@ describe('styles.css', () => {
     expect(disabledLabelSelectors).toContain(
       '.keel-radio-group__input:disabled + .keel-radio-group__label',
     );
+  });
+
+  it('Modal の max-height は上下の padding を足しても画面の高さに収まる', () => {
+    const analyzed = analyzeFlatCss(readStylesCss());
+    expect(analyzed.syntaxErrors).toEqual([]);
+
+    const maxHeights = findDeclarationValues(analyzed.rules, '.keel-modal', /^max-height$/);
+    const paddings = findDeclarationValues(analyzed.rules, '.keel-modal', /^padding/);
+    expect(maxHeights).toEqual([expect.stringMatching(VIEWPORT_MAX_HEIGHT_PATTERN)]);
+    expect(paddings).toEqual([expect.stringMatching(UNIFORM_PX_PADDING_PATTERN)]);
+
+    const reservedPx = Number(maxHeights[0]?.match(VIEWPORT_MAX_HEIGHT_PATTERN)?.[1]);
+    const paddingPx = Number(paddings[0]?.match(UNIFORM_PX_PADDING_PATTERN)?.[1]);
+    expect(reservedPx).toBeGreaterThanOrEqual(paddingPx * 2);
+  });
+
+  it('Modal は中身が max-height を超えると縦にスクロールできる', () => {
+    const analyzed = analyzeFlatCss(readStylesCss());
+    expect(analyzed.syntaxErrors).toEqual([]);
+
+    expect(findDeclarationValues(analyzed.rules, '.keel-modal', /^overflow/)).toEqual([
+      'overflow-y: auto',
+    ]);
   });
 
   it('packages/ui/src/*.tsx が使うすべての BEM クラスが styles.css に定義されている', () => {
