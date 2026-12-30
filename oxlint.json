@@ -5,11 +5,12 @@
     "typescript/no-duplicate-enum-values": "error"
   },
   "ignorePatterns": [
-    "**/dist/**",
-    "**/node_modules/**",
-    "**/routeTree.gen.ts",
-    "**/playwright-report/**",
-    "**/test-results/**"
+    "node_modules/**",
+    "packages/*/node_modules/**",
+    "packages/*/dist/**",
+    "packages/e2e/playwright-report/**",
+    "packages/e2e/test-results/**",
+    ".direnv/**"
   ],
   "overrides": [
     {

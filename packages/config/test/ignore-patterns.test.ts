@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,8 @@ import { newKeelEslintConfig } from '../presets/eslint.config.mjs';
 
 const configPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const presetsDir = join(configPackageDir, 'presets');
+const repositoryRoot = resolve(configPackageDir, '../..');
+const oxlintBin = join(configPackageDir, 'node_modules', '.bin', 'oxlint');
 const biomeBin = resolve(configPackageDir, '../cli/node_modules/.bin/biome');
 const lsLintBin = join(configPackageDir, 'node_modules', '.bin', 'ls-lint');
 
@@ -43,6 +45,12 @@ const createRepository = (files: Readonly<Record<string, string>>): string => {
   });
   return dir;
 };
+
+const collectBiomePaths = (output: string): readonly string[] =>
+  output
+    .split('\n')
+    .flatMap((line) => /^(\S+) format ━/u.exec(line)?.[1] ?? [])
+    .toSorted();
 
 afterEach(() => {
   createdDirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
@@ -92,18 +100,12 @@ describe('Biome プリセットの無視パターン', () => {
   const newUnformattedFiles = (paths: readonly string[]): Readonly<Record<string, string>> =>
     Object.fromEntries(paths.map((path) => [path, 'export const   x = 1\n']));
 
-  const collectReportedPaths = (output: string): readonly string[] =>
-    output
-      .split('\n')
-      .flatMap((line) => /^(\S+) format ━/u.exec(line)?.[1] ?? [])
-      .toSorted();
-
   it('src の中の、出力先と同じ名前のディレクトリでも書式の違反を報告する', () => {
     const paths = SOURCE_DIRS.map((dir) => `${dir}/x.ts`);
 
     const result = formatWithPreset(newUnformattedFiles(paths));
 
-    expect(collectReportedPaths(result.stderr)).toEqual(paths.toSorted());
+    expect(collectBiomePaths(result.stderr)).toEqual(paths.toSorted());
     expect(result.status).not.toBe(0);
   });
 
@@ -120,7 +122,7 @@ describe('Biome プリセットの無視パターン', () => {
       'apps/web/src/ok.ts': 'export const x = 1;\n',
     });
 
-    expect(collectReportedPaths(result.stderr)).toEqual([]);
+    expect(collectBiomePaths(result.stderr)).toEqual([]);
     expect(result.status).toBe(0);
   });
 });
@@ -138,5 +140,53 @@ describe('ls-lint プリセットの無視パターン', () => {
 
     expect(paths.filter((path) => !result.stderr.includes(path))).toEqual([]);
     expect(result.status).not.toBe(0);
+  });
+});
+
+describe('keel 自身の設定の無視パターン', () => {
+  const sourcePaths = OUTPUT_DIR_NAMES.map((name) => `packages/cli/src/${name}/x.ts`).toSorted();
+  const outputPaths = [
+    'packages/cli/dist/x.ts',
+    'packages/cli/node_modules/a/x.ts',
+    'packages/e2e/playwright-report/x.ts',
+    'packages/e2e/test-results/x.ts',
+    'node_modules/a/x.ts',
+    '.direnv/x.ts',
+  ];
+
+  const createKeelLikeRepository = (configName: string): string => {
+    const dir = createRepository({
+      ...Object.fromEntries(
+        [...sourcePaths, ...outputPaths].map((path) => [path, 'export const   x: any = 1\n']),
+      ),
+      '.gitignore': readFileSync(join(repositoryRoot, '.gitignore'), 'utf8'),
+    });
+    const copiedPresetsDir = join(dir, 'packages', 'config', 'presets');
+    mkdirSync(copiedPresetsDir, { recursive: true });
+    copyFileSync(join(presetsDir, configName), join(copiedPresetsDir, configName));
+    copyFileSync(join(repositoryRoot, configName), join(dir, configName));
+    return dir;
+  };
+
+  it('Biome は出力先だけを外し、src の中の同じ名前のディレクトリを検査する', () => {
+    const result = spawnSync(biomeBin, ['format', '--max-diagnostics=none', '.'], {
+      cwd: createKeelLikeRepository('biome.json'),
+      encoding: 'utf8',
+    });
+
+    expect(collectBiomePaths(result.stderr)).toEqual(sourcePaths);
+  });
+
+  it('oxlint は出力先だけを外し、src の中の同じ名前のディレクトリを検査する', () => {
+    const result = spawnSync(
+      oxlintBin,
+      ['-c', 'oxlint.json', '--no-ignore=vcs,cli', '-f', 'unix', '.'],
+      { cwd: createKeelLikeRepository('oxlint.json'), encoding: 'utf8' },
+    );
+
+    const reported = result.stdout
+      .split('\n')
+      .flatMap((line) => /^([^:]+):\d+:/u.exec(line)?.[1] ?? []);
+    expect([...new Set(reported)].toSorted()).toEqual(sourcePaths);
   });
 });

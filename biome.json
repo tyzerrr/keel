@@ -2,24 +2,18 @@
   "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "root": true,
   "extends": ["./packages/config/presets/biome.json"],
-  "vcs": {
-    "enabled": true,
-    "clientKind": "git",
-    "useIgnoreFile": true
-  },
   "files": {
     "includes": [
       "**",
-      "!**/node_modules",
-      "!**/dist",
-      "!**/routeTree.gen.ts",
-      "!**/playwright-report",
-      "!**/test-results",
-      "!**/pnpm-lock.yaml",
-      "!**/pnpm-workspace.yaml",
+      "!.direnv",
+      "!packages/*/dist",
+      "!packages/e2e/playwright-report",
+      "!packages/e2e/test-results",
+      "!pnpm-lock.yaml",
+      "!pnpm-workspace.yaml",
       "!**/*.md",
-      "!**/assets",
-      "!**/docs",
+      "!assets",
+      "!docs",
       "!packages/config/presets"
     ]
   }
