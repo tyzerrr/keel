@@ -527,6 +527,34 @@ const appImmutableDataGroup = {
   ],
 };
 
+const appImmutableEntryMessage =
+  'オブジェクトや配列を書き換える関数（Object.assign・defineProperty・setPrototypeOf・Reflect・Proxy・アクセサなど）を使わないでください。スプレッド構文で新しいオブジェクトを作って返してください。書き換えると、Lint が値の出どころを追えなくなります。';
+
+const appImmutableEntryGroup = {
+  name: 'app-immutable-entries',
+  scope: 'non-test',
+  properties: [
+    'assign',
+    'defineProperty',
+    'defineProperties',
+    'setPrototypeOf',
+    'deleteProperty',
+    '__defineGetter__',
+    '__defineSetter__',
+    'Reflect',
+    'Proxy',
+  ].map((property) => ({
+    property,
+    message: appImmutableEntryMessage,
+  })),
+  syntax: [
+    {
+      selector: "ObjectExpression > Property[kind='get'], ObjectExpression > Property[kind='set']",
+      message: appImmutableEntryMessage,
+    },
+  ],
+};
+
 const apiGroup = {
   name: 'api',
   scope: 'all',
@@ -939,7 +967,12 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     newAppConfigs({ files: appFiles, groups: [appRawHonoAppGroup] }),
     newAppConfigs({
       files: appSourceFiles,
-      groups: [runtimeTestingImportGroup, appRawHonoAppGroup, appImmutableDataGroup],
+      groups: [
+        runtimeTestingImportGroup,
+        appRawHonoAppGroup,
+        appImmutableDataGroup,
+        appImmutableEntryGroup,
+      ],
     }),
     newAppConfigs({
       files: apiSourceFiles,
@@ -950,6 +983,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
+        appImmutableEntryGroup,
       ],
     }),
     newAppConfigs({
@@ -961,6 +995,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         apiDbClientDynamicImportGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
+        appImmutableEntryGroup,
       ],
       exemptGroupNames: ['no-dynamic-import'],
     }),
@@ -972,6 +1007,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
+        appImmutableEntryGroup,
       ],
     }),
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
@@ -990,6 +1026,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         webQueryCacheGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
+        appImmutableEntryGroup,
       ],
     }),
     newAppConfigs({
@@ -1001,6 +1038,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         webQueryCacheGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
+        appImmutableEntryGroup,
       ],
     }),
     newAppConfigs({
@@ -1011,6 +1049,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         webQueryCacheGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
+        appImmutableEntryGroup,
       ],
     }),
     {
