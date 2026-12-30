@@ -1,11 +1,12 @@
 import { PGlite } from '@electric-sql/pglite';
 import { isNull } from 'drizzle-orm';
-import { pgTable, uniqueIndex } from 'drizzle-orm/pg-core';
+import { pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
-import { errAsync, okAsync, ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, okAsync, ResultAsync } from 'neverthrow';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { parseTenantId } from './auth-context.ts';
-import { newInvalidArgumentError } from './errors.ts';
+import { parseTenantId, parseUserId } from './auth-context.ts';
+import type { AuthContext } from './auth-context.type.ts';
+import { newInternalError, newInvalidArgumentError, newNotFoundError } from './errors.ts';
 import {
   createAsyncMutex,
   createMemoryIdempotencyStore,
@@ -26,7 +27,11 @@ import {
   type IdempotencyStore,
   type IdempotencyStoreOptions,
 } from './idempotency.type.ts';
-import { keelBaseColumns, keelIdempotencyColumns } from './table.ts';
+import { createKeelDatabase, createScopedRepo } from './scoped-repo.ts';
+import { keelBaseColumns, keelIdempotencyColumns, keelTable } from './table.ts';
+import { createFakeKeelDatabase } from './testing.ts';
+import { withContextClock } from './tx-context.ts';
+import type { KeelDatabase, RoTxContext, RwTxContext } from './tx-context.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
 const idempotencyKeysTable = pgTable(
@@ -63,6 +68,27 @@ const createIdempotencyTableSql = `
     WHERE deleted_at IS NULL;
 `;
 
+const clientsTable = keelTable('clients', { name: text('name').notNull() });
+
+const createClientsTableSql = `
+  DROP TABLE IF EXISTS clients;
+  CREATE TABLE clients (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id text NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz,
+    name text NOT NULL
+  );
+`;
+
+const authContext = (tenant = 'tenant-a'): AuthContext<'admin'> => ({
+  tenantId: parseTenantId(tenant)._unsafeUnwrap(),
+  userId: parseUserId('user-1')._unsafeUnwrap(),
+  role: 'admin',
+});
+
 const keyInput = (overrides?: {
   readonly tenant?: string;
   readonly scope?: string;
@@ -96,6 +122,8 @@ const createdResponse = (body: string) => ({
   status: IdempotencyStatusCodeSchema.parse(201),
   body: IdempotencyResponseBodySchema.parse(body),
 });
+
+type UseTx = (tx: unknown) => Promise<unknown>;
 
 const LEASE_DURATION_MS = IdempotencyLeaseDurationMsSchema.parse(600_000);
 const PGLITE_STARTUP_TIMEOUT_MS = 60_000;
@@ -181,6 +209,12 @@ describe('createUnavailableIdempotencyStore', () => {
       (await store.complete({ ...lease, ...createdResponse('{}') }))._unsafeUnwrapErr().kind,
     ).toBe('Unavailable');
     expect((await store.release(lease))._unsafeUnwrapErr().kind).toBe('Unavailable');
+    const completed = await createFakeKeelDatabase({
+      now: () => new Date('2026-01-01T00:00:00.000Z'),
+    }).readWriteTransaction(authContext(), (tx) =>
+      store.completeInTx(tx, { ...lease, ...createdResponse('{}') }),
+    );
+    expect(completed._unsafeUnwrapErr().kind).toBe('Unavailable');
   });
 });
 
@@ -211,6 +245,14 @@ describe('IdempotencyLeaseDurationMsSchema', () => {
   });
 });
 
+describe('IdempotencyStore の型', () => {
+  it('completeInTx は、読み書きトランザクションのコンテキストだけを受け取る', () => {
+    expectTypeOf<Parameters<IdempotencyStore['completeInTx']>[0]>().toEqualTypeOf<RwTxContext>();
+    expectTypeOf<RoTxContext>().not.toExtend<Parameters<IdempotencyStore['completeInTx']>[0]>();
+    expectTypeOf<AuthContext>().not.toExtend<Parameters<IdempotencyStore['completeInTx']>[0]>();
+  });
+});
+
 describe('IdempotencyStore の共通仕様', () => {
   let client: PGlite;
 
@@ -221,6 +263,7 @@ describe('IdempotencyStore の共通仕様', () => {
 
   beforeEach(async () => {
     await client.exec(createIdempotencyTableSql);
+    await client.exec(createClientsTableSql);
   });
 
   afterAll(async () => {
@@ -238,10 +281,100 @@ describe('IdempotencyStore の共通仕様', () => {
       now,
     });
 
+  const businessNow = (): Date => new Date('2025-12-31T00:00:00.000Z');
+
+  const newFakeDatabase = (): KeelDatabase => createFakeKeelDatabase({ now: businessNow });
+
+  const newPostgresDatabase = (): KeelDatabase =>
+    createKeelDatabase(drizzle(client), { now: businessNow });
+
   describe.each([
-    { name: 'memory', newStore: newMemoryStore },
-    { name: 'postgres', newStore: newPostgresStore },
-  ])('$name', ({ newStore }) => {
+    { name: 'memory', newStore: newMemoryStore, newDatabase: newFakeDatabase },
+    { name: 'postgres', newStore: newPostgresStore, newDatabase: newPostgresDatabase },
+  ])('$name', ({ newStore, newDatabase }) => {
+    it('completeInTx は、トランザクションの確定後に replay できる記録を残す', async () => {
+      const store = newStore(newManualClock().now);
+      const lease = await acquireLease(store, keyInput());
+
+      const outcome = await newDatabase().readWriteTransaction(authContext(), (tx) =>
+        store.completeInTx(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
+      );
+
+      expect(outcome).toEqual(ok({ kind: 'settled' }));
+      expect(await store.acquire(keyInput())).toEqual(
+        ok({ kind: 'replay', status: 201, body: '{"id":"c1"}' }),
+      );
+    });
+
+    it('引き継がれた後の古い保持者の completeInTx は leaseLost になり、新しい保持者の記録を変えない', async () => {
+      const clock = newManualClock();
+      const store = newStore(clock.now);
+      const db = newDatabase();
+      const stale = await acquireLease(store, keyInput());
+      clock.set('2026-01-01T00:10:00.000Z');
+      const successor = await acquireLease(store, keyInput());
+      const completeWith = (lease: IdempotencyLeaseInput, body: string) =>
+        db.readWriteTransaction(authContext(), (tx) =>
+          store.completeInTx(tx, { ...lease, ...createdResponse(body) }),
+        );
+
+      expect(await completeWith(stale, '{"id":"stale"}')).toEqual(ok({ kind: 'leaseLost' }));
+      expect(await completeWith(successor, '{"id":"successor"}')).toEqual(ok({ kind: 'settled' }));
+      expect(await completeWith(stale, '{"id":"stale"}')).toEqual(ok({ kind: 'leaseLost' }));
+
+      expect(await store.acquire(keyInput())).toEqual(
+        ok({ kind: 'replay', status: 201, body: '{"id":"successor"}' }),
+      );
+    });
+
+    it.each<readonly [string, (db: KeelDatabase, use: UseTx) => ReturnType<UseTx>, string]>([
+      [
+        '読み取り専用の',
+        async (db, use) =>
+          (
+            await db.readOnlyTransaction(authContext(), (tx) =>
+              ResultAsync.fromSafePromise(use(tx)),
+            )
+          )._unsafeUnwrap(),
+        'Write operations and row locks are not allowed inside readOnlyTransaction',
+      ],
+      [
+        '終了した',
+        async (db, use) =>
+          use((await db.readWriteTransaction(authContext(), (tx) => okAsync(tx)))._unsafeUnwrap()),
+        'Transaction context is unknown or has already settled',
+      ],
+      [
+        '捏造した',
+        async (_db, use) => use(authContext()),
+        'Transaction context is unknown or has already settled',
+      ],
+      [
+        '別テナントの',
+        async (db, use) =>
+          (
+            await db.readWriteTransaction(authContext('tenant-b'), (tx) =>
+              ResultAsync.fromSafePromise(use(tx)),
+            )
+          )._unsafeUnwrap(),
+        'Idempotency claim belongs to another tenant',
+      ],
+    ])(
+      '%s tx での completeInTx は Internal になり、記録を変えない',
+      async (_name, run, message) => {
+        const store = newStore(newManualClock().now);
+        const lease = await acquireLease(store, keyInput());
+        const input = { ...lease, ...createdResponse('{"id":"c1"}') };
+
+        const rejected = await run(newDatabase(), async (tx) =>
+          Reflect.apply(store.completeInTx, undefined, [tx, input]),
+        );
+
+        expect(rejected).toEqual(err(newInternalError(new Error(message))));
+        expect(await store.acquire(keyInput())).toEqual(ok({ kind: 'inProgress' }));
+      },
+    );
+
     it('並列 acquire で 1 件のみ acquired になり残りは inProgress になる', async () => {
       const store = newStore(newManualClock().now);
       const input = keyInput();
@@ -534,6 +667,91 @@ describe('IdempotencyStore の共通仕様', () => {
         kind: 'acquired',
         claim: { ...completedOtherScope, fencingToken: expect.any(String) },
       });
+    });
+  });
+
+  describe('postgres の completeInTx と業務の書き込み', () => {
+    const readRows = async () => ({
+      clients: await drizzle(client).select().from(clientsTable),
+      keys: await drizzle(client).select().from(idempotencyKeysTable),
+    });
+
+    const createClient = (tx: RwTxContext<'admin'>) =>
+      createScopedRepo(tx, clientsTable).insert({ name: 'Acme' });
+
+    it('同じトランザクションで両方を確定し、冪等キーの時刻だけはストアの時計で記録する', async () => {
+      const clock = newManualClock();
+      const store = newPostgresStore(clock.now);
+      const lease = await acquireLease(store, keyInput());
+      clock.set('2026-01-01T00:05:00.000Z');
+      const qaNow = new Date('2030-04-01T00:00:00.000Z');
+
+      const outcome = await newPostgresDatabase().readWriteTransaction(
+        withContextClock(authContext(), () => qaNow),
+        (tx) =>
+          createClient(tx).andThen(() =>
+            store.completeInTx(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
+          ),
+      );
+
+      expect(outcome).toEqual(ok({ kind: 'settled' }));
+      const { clients, keys } = await readRows();
+      expect(clients).toMatchObject([{ name: 'Acme', createdAt: qaNow, updatedAt: qaNow }]);
+      expect(keys).toMatchObject([
+        {
+          status: 'completed',
+          responseStatus: 201,
+          responseBody: '{"id":"c1"}',
+          updatedAt: new Date('2026-01-01T00:05:00.000Z'),
+        },
+      ]);
+    });
+
+    it('settled の後にロールバックすると両方とも元に戻り、release して再実行できる', async () => {
+      const store = newPostgresStore(newManualClock().now);
+      const db = newPostgresDatabase();
+      const lease = await acquireLease(store, keyInput());
+      const outcomes: unknown[] = [];
+
+      const rolledBack = await db.readWriteTransaction(authContext(), (tx) =>
+        createClient(tx)
+          .andThen(() => store.completeInTx(tx, { ...lease, ...createdResponse('{"id":"c1"}') }))
+          .andThen((outcome) => {
+            outcomes.push(outcome);
+            return errAsync(newNotFoundError());
+          }),
+      );
+
+      expect(outcomes).toEqual([{ kind: 'settled' }]);
+      expect(rolledBack).toEqual(err(newNotFoundError()));
+      const { clients, keys } = await readRows();
+      expect(clients).toEqual([]);
+      expect(keys).toMatchObject([{ status: 'in_progress', responseStatus: null }]);
+
+      expect(await store.release(lease)).toEqual(ok({ kind: 'settled' }));
+      const retried = await acquireLease(store, keyInput());
+      expect(
+        await db.readWriteTransaction(authContext(), (tx) =>
+          createClient(tx).andThen(() =>
+            store.completeInTx(tx, { ...retried, ...createdResponse('{"id":"c2"}') }),
+          ),
+        ),
+      ).toEqual(ok({ kind: 'settled' }));
+      expect((await readRows()).clients).toHaveLength(1);
+    });
+
+    it('テスト用の偽の DB の tx は、実 DB に届かないので Internal にする', async () => {
+      const store = newPostgresStore(newManualClock().now);
+      const lease = await acquireLease(store, keyInput());
+
+      const rejected = await newFakeDatabase().readWriteTransaction(authContext(), (tx) =>
+        store.completeInTx(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
+      );
+
+      expect(rejected).toEqual(
+        err(newInternalError(new Error('Fake transaction context cannot reach a database'))),
+      );
+      expect((await readRows()).keys).toMatchObject([{ status: 'in_progress' }]);
     });
   });
 

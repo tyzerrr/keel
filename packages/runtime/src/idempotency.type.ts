@@ -1,7 +1,8 @@
 import type { ResultAsync } from 'neverthrow';
 import { z } from 'zod';
-import type { TenantId } from './auth-context.type.ts';
+import type { AuthClaims, TenantId } from './auth-context.type.ts';
 import type { InternalError, UnavailableError } from './errors.type.ts';
+import type { KEEL_TX, TxHandle } from './tx-handle.type.ts';
 
 export const IDEMPOTENCY_KEY_HEADER = 'idempotency-key';
 
@@ -123,11 +124,19 @@ export type IdempotencyStoreOptions = {
   readonly now?: () => Date;
 };
 
+type WritableTxContext = AuthClaims & {
+  readonly [KEEL_TX]: TxHandle<'readWrite'>;
+};
+
 export type IdempotencyStore = {
   readonly acquire: (
     input: IdempotencyKeyInput,
   ) => ResultAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>;
   readonly complete: (
+    input: IdempotencyCompleteInput,
+  ) => ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError>;
+  readonly completeInTx: (
+    tx: WritableTxContext,
     input: IdempotencyCompleteInput,
   ) => ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError>;
   readonly release: (
