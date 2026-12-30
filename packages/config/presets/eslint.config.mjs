@@ -298,6 +298,9 @@ const appRestrictedProperties = [
 const queryHookPattern =
   '/^(useQuery|useSuspenseQuery|useInfiniteQuery|useSuspenseInfiniteQuery|useMutation|queryOptions|infiniteQueryOptions|mutationOptions)$/';
 
+const rawRouteRegistrationMessage =
+  'Hono の app.get などで直接ルートを登録せず、@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し、createKeelApp の routes に渡してください。';
+
 const appSyntax = [
   {
     selector: `CallExpression:matches([callee.type='Identifier'][callee.name=${queryHookPattern}], [callee.type='MemberExpression']:matches([callee.property.name=${queryHookPattern}], [callee.property.value=${queryHookPattern}])) > ObjectExpression > Property:matches([key.name='retry'], [key.value='retry'])`,
@@ -339,14 +342,12 @@ const appSyntax = [
   {
     selector:
       "CallExpression[callee.type='MemberExpression'][callee.object.name=/^(app|api|router)$/]:matches([callee.property.name=/^(get|post|put|patch|delete|all|on|options|head)$/], [callee.property.value=/^(get|post|put|patch|delete|all|on|options|head)$/])",
-    message:
-      'Hono の app.get などで直接ルートを登録せず、createRoute と app.openapi で OpenAPI に登録してください。',
+    message: rawRouteRegistrationMessage,
   },
   {
     selector:
       "VariableDeclarator[init.name=/^(app|api|router)$/] > ObjectPattern > Property:matches([key.name=/^(get|post|put|patch|delete|all|on|options|head)$/], [key.value=/^(get|post|put|patch|delete|all|on|options|head)$/])",
-    message:
-      'Hono の app.get などで直接ルートを登録せず、createRoute と app.openapi で OpenAPI に登録してください。',
+    message: rawRouteRegistrationMessage,
   },
   {
     selector:
@@ -635,15 +636,14 @@ const apiGroup = {
     {
       name: '@hono/zod-openapi',
       importNames: ['OpenAPIHono'],
-      message:
-        'OpenAPIHono を直接生成せず、@keel/runtime/http の createKeelApp / KeelApp を使ってください。',
+      message: 'OpenAPIHono を直接生成せず、@keel/runtime/http の createKeelApp を使ってください。',
     },
   ],
   importPatterns: [
     {
       regex: '^hono(/|$)',
       message:
-        'apps/api では hono を直接 import せず、@keel/runtime/http の KeelContext / newKeelContext / createKeelApp / requireRole / publicRoute を使ってください。',
+        'apps/api では hono を直接 import せず、@keel/runtime/http の createKeelApp / keelPublicRoute / keelRoute / keelMutationRoute を使ってください。',
     },
   ],
 };
@@ -692,6 +692,37 @@ const apiTableDefinitionGroup = {
         `CallExpression > TSSatisfiesExpression.callee > ChainExpression.expression > MemberExpression.expression${referencesPropertyMatch}`,
       ].join(', '),
       message: apiSingleColumnReferencesMessage,
+    },
+  ],
+};
+
+const apiRouteDefinitionMessage =
+  '@hono/zod-openapi の createRoute や旧ルート構築 API を直接使わず、@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute を使ってください。';
+
+const apiRouteDefinitionGroup = {
+  name: 'api-route-definition',
+  scope: 'non-test',
+  importPatterns: [
+    {
+      regex: '^@hono/zod-openapi(/|$)',
+      importNames: [
+        'createRoute',
+        'RouteConfig',
+        'RouteHandler',
+        'RouteHook',
+        'RouteConfigToEnv',
+        'RouteConfigToTypedResponse',
+        'extendZodWithOpenApi',
+      ],
+      allowTypeImports: true,
+      message: apiRouteDefinitionMessage,
+    },
+  ],
+  syntax: [
+    {
+      selector:
+        "TSImportEqualsDeclaration[importKind!='type'] > TSExternalModuleReference > Literal.expression[value=/^@hono\\/zod-openapi(\\/|$)/]",
+      message: apiRouteDefinitionMessage,
     },
   ],
 };
@@ -1081,6 +1112,7 @@ export const presetRestrictionGroups = [
   apiGroup,
   apiRawDbDriverGroup,
   apiTableDefinitionGroup,
+  apiRouteDefinitionGroup,
   apiReportInternalErrorGroup,
   webGroup,
   webFetchGroup,
@@ -1191,6 +1223,7 @@ export const newKeelEslintConfig = () =>
         apiRawHonoAppGroup,
         apiRawDbDriverGroup,
         apiTableDefinitionGroup,
+        apiRouteDefinitionGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
         runtimeQaImportGroup,
@@ -1206,6 +1239,7 @@ export const newKeelEslintConfig = () =>
         apiGroup,
         apiRawHonoAppGroup,
         apiTableDefinitionGroup,
+        apiRouteDefinitionGroup,
         apiReportInternalErrorGroup,
         apiDbClientDynamicImportGroup,
         runtimeTestingImportGroup,
@@ -1223,6 +1257,7 @@ export const newKeelEslintConfig = () =>
         apiGroup,
         apiRawHonoAppGroup,
         apiTableDefinitionGroup,
+        apiRouteDefinitionGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
         runtimeQaImportGroup,
@@ -1239,6 +1274,7 @@ export const newKeelEslintConfig = () =>
         apiRawHonoAppGroup,
         apiRawDbDriverGroup,
         apiTableDefinitionGroup,
+        apiRouteDefinitionGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
@@ -1251,6 +1287,7 @@ export const newKeelEslintConfig = () =>
       groups: [
         apiGroup,
         apiRawHonoAppGroup,
+        apiRouteDefinitionGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
