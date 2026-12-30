@@ -1,23 +1,33 @@
 import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
 import { TSESLint } from '@typescript-eslint/utils';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noToPrefixFunctionsRule } from './no-to-prefix-functions.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const INVOICE_FILE = '/repo/packages/runtime/src/invoice.ts';
 
 ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'address',
+      prelude: "const address = 'a@b.com';",
+      use: (x) => `export const toAddress = ${x}; export const mail = { toOwner: ${x} };`,
+      filename: INVOICE_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+    }),
+    {
+      name: '関数を呼び出した結果を持つ toXxx 変数は許可される',
+      filename: INVOICE_FILE,
+      code: 'const makeAddress = () => 1; export const toAddress = makeAddress(); export const toOwner = makeAddress.call(undefined);',
+    },
+    {
+      name: 'import した値を既定値や別の値へのプロパティ参照に使う toXxx 変数は許可される',
+      filename: INVOICE_FILE,
+      code: "import { DEFAULT_ADDRESS, config } from './config'; export const read = (raw?: string) => { const toAddress = raw ?? DEFAULT_ADDRESS; const toOwner = config.owner; return [toAddress, toOwner]; };",
+    },
     {
       name: 'newXxx や parseXxx の命名は許可される',
       filename: '/repo/packages/runtime/src/invoice.ts',
@@ -79,8 +89,68 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
       filename: '/repo/packages/runtime/src/index.ts',
       code: "import type { Dto } from './m'; export type { Dto as toDto }; export { type Row as toRow } from './m';",
     },
+    {
+      name: 'const のキーに置いた関数ではない値と、標準プロトコルのメソッドは許可される',
+      filename: INVOICE_FILE,
+      code: "const ADDRESS = 'toAddress'; const STRING = 'toString'; export const mail = { [ADDRESS]: 'a@b.com', [STRING]: () => 'x' };",
+    },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'makeDto',
+      prelude: 'const makeDto = (row: unknown) => row;',
+      use: (x) => `export const toDto = ${x};`,
+      filename: INVOICE_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    }),
+    ...newBypassCases({
+      target: 'mappers.makeDto',
+      prelude: 'function build(row: unknown) { return row; } const mappers = { makeDto: build };',
+      use: (x) => `export const invoiceMapper = { toDto: ${x} };`,
+      filename: INVOICE_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    }),
+    ...newBypassCases({
+      target: '(row: unknown) => row',
+      use: (x) => `const make = (${x}); export { make as toDto };`,
+      filename: INVOICE_FILE,
+      covers: ['container'],
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    }),
+    ...newBypassCases({
+      target: 'makeDto',
+      prelude: "import { makeDto } from './m';",
+      use: (x) => `export const toDto = ${x};`,
+      filename: INVOICE_FILE,
+      covers: ['wrapper'],
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    }),
+    {
+      name: 'bind した関数を持つ toXxx 変数はエラーになる',
+      filename: INVOICE_FILE,
+      code: 'const makeDto = (kind: string, row: unknown) => [kind, row]; export const toDto = makeDto.bind(undefined, "a");',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: '静的な文字列の算出キーに置いた toXxx 関数もエラーになる',
+      filename: INVOICE_FILE,
+      code: "export const mapper = { ['toDto']: (row: unknown) => row, [`toRow`](row: unknown) { return row; } };",
+      errors: [
+        { messageId: 'noToPrefix', data: { name: 'toDto' } },
+        { messageId: 'noToPrefix', data: { name: 'toRow' } },
+      ],
+    },
+    {
+      name: 'ラップや分岐で変数やプロパティへ入れた同名の名前付き関数式は 1 件だけ報告される',
+      filename: INVOICE_FILE,
+      code: 'export const toDto = function toDto(x: unknown) { return x; } satisfies unknown; export const mapper = { toRow: enabled ? function toRow(x: unknown) { return x; } : undefined };',
+      errors: [
+        { messageId: 'noToPrefix', data: { name: 'toDto' } },
+        { messageId: 'noToPrefix', data: { name: 'toRow' } },
+      ],
+    },
     {
       name: 'toXxx 形式の関数宣言はエラーになる',
       filename: '/repo/packages/runtime/src/invoice.ts',
@@ -188,6 +258,22 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
       name: 'satisfies で包んだ関数参照の toXxx 変数はエラーになる',
       filename: '/repo/packages/runtime/src/invoice.ts',
       code: 'const f = (x: unknown) => x; export const toDto = f satisfies unknown;',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: 'const の変数やオブジェクトで決まる算出キーに置いた toXxx 関数も 1 件ずつエラーになる',
+      filename: INVOICE_FILE,
+      code: "const DTO = 'toDto'; const KEYS = { row: 'toRow' }; export const arrow = { [DTO]: (row: unknown) => row }; export const method = { [KEYS.row](row: unknown) { return row; } }; export const named = { [DTO]: function toDto(row: unknown) { return row; } };",
+      errors: [
+        { messageId: 'noToPrefix', data: { name: 'toDto' } },
+        { messageId: 'noToPrefix', data: { name: 'toRow' } },
+        { messageId: 'noToPrefix', data: { name: 'toDto' } },
+      ],
+    },
+    {
+      name: 'await した同名の名前付き関数式は 1 件だけ報告される',
+      filename: INVOICE_FILE,
+      code: 'export const toDto = await function toDto(x: unknown) { return x; };',
       errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
     },
   ],

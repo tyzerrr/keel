@@ -1,6 +1,9 @@
-import { AST_NODE_TYPES, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { isFunctionValue } from '../ast.ts';
+import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
+import { readModuleExportName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { climbWrappers, unwrapExpression } from '../expression.ts';
+import { readModuleExport, readResolvedPropertyKeyName, traceOrigins } from '../origin.ts';
+import type { ValueOrigin } from '../origin.type.ts';
 
 const TO_PREFIX_PATTERN = /^to[A-Z]/;
 
@@ -10,73 +13,40 @@ const STANDARD_OBJECT_METHODS: ReadonlySet<string> = new Set([
   'toString',
 ]);
 
-const isDirectFunctionNode = (node: TSESTree.Node | null | undefined): boolean => {
-  if (!node) {
+const isFunctionOrigin = (
+  { node, path }: ValueOrigin,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean => {
+  if (path.length > 0) {
     return false;
   }
-  if (node.type === AST_NODE_TYPES.ConditionalExpression) {
-    return isDirectFunctionNode(node.consequent) || isDirectFunctionNode(node.alternate);
+  if (node.type !== AST_NODE_TYPES.Identifier) {
+    return ASTUtils.isFunction(node);
   }
-  return isFunctionValue(node);
+  const definitions = ASTUtils.findVariable(sourceCode.getScope(node), node)?.defs ?? [];
+  return definitions.some(
+    (definition) => definition.type === TSESLint.Scope.DefinitionType.FunctionName,
+  );
 };
 
-const findVariable = (
-  scope: TSESLint.Scope.Scope | null,
-  name: string,
-): TSESLint.Scope.Variable | undefined => {
-  if (!scope) {
-    return undefined;
-  }
-  return scope.set.get(name) ?? findVariable(scope.upper, name);
-};
-
-const isValueImportDefinition = (definition: TSESLint.Scope.Definition): boolean => {
-  if (definition.type !== TSESLint.Scope.DefinitionType.ImportBinding) {
+const isImportedValue = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean => {
+  const target = unwrapExpression(node);
+  if (target.type !== AST_NODE_TYPES.Identifier) {
     return false;
   }
-  if (definition.node.type === AST_NODE_TYPES.ImportDefaultSpecifier) {
-    return (
-      definition.parent.type === AST_NODE_TYPES.ImportDeclaration &&
-      definition.parent.importKind !== 'type'
-    );
-  }
-  if (definition.node.type === AST_NODE_TYPES.ImportSpecifier) {
-    return (
-      definition.node.importKind !== 'type' &&
-      definition.parent.type === AST_NODE_TYPES.ImportDeclaration &&
-      definition.parent.importKind !== 'type'
-    );
-  }
-  return false;
+  const definitions = ASTUtils.findVariable(sourceCode.getScope(target), target)?.defs ?? [];
+  return definitions.some(
+    (definition) => readModuleExport({ node: definition.node, path: [] }) !== null,
+  );
 };
 
-const isFunctionDefinition = (definition: TSESLint.Scope.Definition): boolean => {
-  if (definition.type === TSESLint.Scope.DefinitionType.FunctionName) {
-    return true;
-  }
-  if (isValueImportDefinition(definition)) {
-    return true;
-  }
-  if (definition.type === TSESLint.Scope.DefinitionType.Variable) {
-    return isDirectFunctionNode(definition.node.init);
-  }
-  return false;
-};
-
-const readPropertyKeyName = (property: TSESTree.Property): string | null => {
-  if (property.computed) {
-    return null;
-  }
-  if (property.key.type === AST_NODE_TYPES.Identifier) {
-    return property.key.name;
-  }
-  if (property.key.type === AST_NODE_TYPES.Literal && typeof property.key.value === 'string') {
-    return property.key.value;
-  }
-  return null;
-};
-
-const readBindingName = (node: TSESTree.Node): string | null => {
+const readBindingName = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): string | null => {
   if (
     node.type === AST_NODE_TYPES.VariableDeclarator &&
     node.id.type === AST_NODE_TYPES.Identifier
@@ -84,13 +54,10 @@ const readBindingName = (node: TSESTree.Node): string | null => {
     return node.id.name;
   }
   if (node.type === AST_NODE_TYPES.Property) {
-    return readPropertyKeyName(node);
+    return readResolvedPropertyKeyName(node, sourceCode);
   }
   return null;
 };
-
-const readModuleExportName = (node: TSESTree.Identifier | TSESTree.StringLiteral): string =>
-  node.type === AST_NODE_TYPES.Identifier ? node.name : node.value;
 
 export const noToPrefixFunctionsRule = createRule<
   [{ readonly allow?: readonly 'toHttpResponse'[] }],
@@ -127,19 +94,12 @@ export const noToPrefixFunctionsRule = createRule<
     const checkName = (name: string): boolean =>
       TO_PREFIX_PATTERN.test(name) && !allowedNames.has(name);
 
-    const isFunctionReference = (node: TSESTree.Node | null | undefined): boolean => {
-      if (node?.type === AST_NODE_TYPES.TSSatisfiesExpression) {
-        return isFunctionReference(node.expression);
-      }
-      if (node?.type !== AST_NODE_TYPES.Identifier) {
-        return false;
-      }
-      const variable = findVariable(context.sourceCode.getScope(node), node.name);
-      return variable?.defs.some(isFunctionDefinition) ?? false;
-    };
-
-    const isFunctionLike = (node: TSESTree.Node | null | undefined): boolean =>
-      isDirectFunctionNode(node) || isFunctionReference(node);
+    const isFunctionLike = (node: TSESTree.Node | null): boolean =>
+      node !== null &&
+      (isImportedValue(node, context.sourceCode) ||
+        traceOrigins(node, context.sourceCode, { mutable: true }).some((origin) =>
+          isFunctionOrigin(origin, context.sourceCode),
+        ));
 
     const report = (node: TSESTree.Node, name: string): void => {
       context.report({ node, messageId: 'noToPrefix', data: { name } });
@@ -152,7 +112,12 @@ export const noToPrefixFunctionsRule = createRule<
         }
       },
       FunctionExpression(node) {
-        if (!node.id || !checkName(node.id.name) || readBindingName(node.parent) === node.id.name) {
+        const holder = climbWrappers(node, { awaited: true, branches: true }).parent;
+        if (
+          !node.id ||
+          !checkName(node.id.name) ||
+          (holder && readBindingName(holder, context.sourceCode) === node.id.name)
+        ) {
           return;
         }
         report(node.id, node.id.name);
@@ -170,7 +135,7 @@ export const noToPrefixFunctionsRule = createRule<
         if (node.parent.type !== AST_NODE_TYPES.ObjectExpression || node.kind !== 'init') {
           return;
         }
-        const name = readPropertyKeyName(node);
+        const name = readResolvedPropertyKeyName(node, context.sourceCode);
         if (
           name === null ||
           STANDARD_OBJECT_METHODS.has(name) ||
@@ -188,7 +153,7 @@ export const noToPrefixFunctionsRule = createRule<
           node.exported.type !== AST_NODE_TYPES.Identifier ||
           readModuleExportName(node.local) === node.exported.name ||
           !checkName(node.exported.name) ||
-          (node.parent.source === null && !isFunctionReference(node.local))
+          (node.parent.source === null && !isFunctionLike(node.local))
         ) {
           return;
         }
