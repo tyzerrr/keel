@@ -1,11 +1,16 @@
 import { ASTUtils, AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { readCalleeName, readMemberPropertyName, readPropertyKeyName } from '../ast.ts';
+import { readCalleeName, readMemberPropertyName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { climbWrappers, listPossibleValues, unwrapExpression } from '../expression.ts';
 import { isTestFile } from '../file-target.ts';
 import { isGlobalReference } from '../global-object.ts';
 import type { Invocation } from '../invocation.type.ts';
-import { listPossibleInvocations, readResolvedMemberName, traceOrigins } from '../origin.ts';
+import {
+  listPossibleInvocations,
+  readResolvedMemberName,
+  readResolvedPropertyKeyName,
+  traceOrigins,
+} from '../origin.ts';
 import type { TraceOptions } from '../origin.type.ts';
 import { isComponentName, isComponentWrapperName, isHookName } from '../react-name.ts';
 
@@ -37,7 +42,7 @@ const STATE_HOOKS: ReadonlySet<string> = new Set([
   'useOptimistic',
   'useActionState',
 ]);
-const ITEM_CALLBACK_METHODS: ReadonlySet<string> = new Set(['forEach', 'map', 'filter']);
+const ITEM_CALLBACK_METHODS: ReadonlySet<string | null> = new Set(['forEach', 'map', 'filter']);
 const QUERY_DATA_UPDATERS: ReadonlySet<string> = new Set(['setQueryData', 'setQueriesData']);
 
 const TRACE_OPTIONS: TraceOptions = { mutable: true };
@@ -53,16 +58,12 @@ const STATE_TUPLE_LABEL = 'stateTuple';
 const contains = (outer: TSESTree.Node, inner: TSESTree.Node): boolean =>
   outer.range[0] <= inner.range[0] && inner.range[1] <= outer.range[1];
 
-const readNumericKey = (node: TSESTree.Node): string | null =>
-  node.type === AST_NODE_TYPES.Literal && typeof node.value === 'number'
-    ? String(node.value)
+const readNumericKey = (node: TSESTree.Node): string | null => {
+  const target = unwrapExpression(node);
+  return target.type === AST_NODE_TYPES.Literal && typeof target.value === 'number'
+    ? String(target.value)
     : null;
-
-const readMemberKey = (member: TSESTree.MemberExpression): string | null =>
-  readMemberPropertyName(member) ?? readNumericKey(member.property);
-
-const readPatternPropertyKey = (property: TSESTree.Property): string | null =>
-  readPropertyKeyName(property) ?? readNumericKey(property.key);
+};
 
 const isRefCurrentStep = (previousName: string | null, key: string | null): boolean =>
   key === REF_CURRENT_KEY && REF_NAME_PATTERN.test(previousName ?? '');
@@ -81,25 +82,26 @@ const isRefCurrentPath = (node: TSESTree.Node): boolean => {
 const readPatternSteps = (
   pattern: TSESTree.Node,
   name: TSESTree.Node,
+  readKey: (property: TSESTree.Property) => string | null,
 ): readonly (string | null)[] | null => {
   if (pattern === name) {
     return [];
   }
   if (pattern.type === AST_NODE_TYPES.AssignmentPattern) {
-    return readPatternSteps(pattern.left, name);
+    return readPatternSteps(pattern.left, name, readKey);
   }
   if (pattern.type === AST_NODE_TYPES.ObjectPattern) {
     for (const property of pattern.properties) {
       if (property.type === AST_NODE_TYPES.RestElement) {
-        const rest = readPatternSteps(property.argument, name);
+        const rest = readPatternSteps(property.argument, name, readKey);
         if (rest !== null) {
           return rest;
         }
         continue;
       }
-      const steps = readPatternSteps(property.value, name);
+      const steps = readPatternSteps(property.value, name, readKey);
       if (steps !== null) {
-        return [readPatternPropertyKey(property), ...steps];
+        return [readKey(property), ...steps];
       }
     }
     return null;
@@ -110,13 +112,13 @@ const readPatternSteps = (
         continue;
       }
       if (element.type === AST_NODE_TYPES.RestElement) {
-        const rest = readPatternSteps(element.argument, name);
+        const rest = readPatternSteps(element.argument, name, readKey);
         if (rest !== null) {
           return [ARRAY_REST_STEP, ...rest];
         }
         continue;
       }
-      const steps = readPatternSteps(element, name);
+      const steps = readPatternSteps(element, name, readKey);
       if (steps !== null) {
         return [String(index), ...steps];
       }
@@ -265,6 +267,14 @@ export const noReactDataMutationRule = createRule({
     }
     const { sourceCode } = context;
 
+    const readMemberKey = (member: TSESTree.MemberExpression): string | null =>
+      readResolvedMemberName(member, sourceCode) ??
+      (member.computed ? readNumericKey(member.property) : null);
+
+    const readPatternPropertyKey = (property: TSESTree.Property): string | null =>
+      readResolvedPropertyKeyName(property, sourceCode) ??
+      (property.computed ? readNumericKey(property.key) : null);
+
     const findDefinition = (identifier: TSESTree.Identifier) =>
       ASTUtils.findVariable(sourceCode.getScope(identifier), identifier.name)?.defs[0];
 
@@ -353,7 +363,7 @@ export const noReactDataMutationRule = createRule({
         if (
           call.arguments[0] === argument &&
           callee.type === AST_NODE_TYPES.MemberExpression &&
-          ITEM_CALLBACK_METHODS.has(readMemberPropertyName(callee) ?? '')
+          ITEM_CALLBACK_METHODS.has(readResolvedMemberName(callee, sourceCode))
         ) {
           const receiver = rawOriginOf(callee.object, depth + 1);
           return receiver === null ? null : elementOriginOf(receiver);
@@ -371,7 +381,8 @@ export const noReactDataMutationRule = createRule({
       const index = readParameterIndex(fn, name);
       const param = readParameter(fn, index);
       const root = classifyParameterRoot(fn, index, depth);
-      const steps = param === undefined ? null : readPatternSteps(param, name);
+      const steps =
+        param === undefined ? null : readPatternSteps(param, name, readPatternPropertyKey);
       return root === null || steps === null ? null : stepPatternOrigin(root, steps, null);
     };
 
@@ -388,7 +399,7 @@ export const noReactDataMutationRule = createRule({
         return null;
       }
       const origin = rawOriginOf(init, depth + 1);
-      const steps = readPatternSteps(declarator.id, name);
+      const steps = readPatternSteps(declarator.id, name, readPatternPropertyKey);
       return origin === null || steps === null
         ? null
         : stepPatternOrigin(origin, steps, readCalleeName(init));
@@ -511,18 +522,20 @@ export const noReactDataMutationRule = createRule({
       };
     };
 
-    const readMutation = (
-      call: TSESTree.CallExpression,
-      invocation: Invocation,
-    ): { readonly target: TSESTree.Node; readonly method: string } | null => {
+    const checkInvocation = (call: TSESTree.CallExpression, invocation: Invocation): boolean => {
       if (invocation.kind === 'bind') {
-        return null;
+        return false;
       }
       const assigned = invocation.arguments?.[0];
-      return assigned !== undefined &&
-        isGlobalReference(invocation.callee, sourceCode, ['Object', 'assign'], TRACE_OPTIONS)
-        ? { target: assigned, method: 'Object.assign()' }
-        : readArrayMutation(call, invocation);
+      if (
+        assigned !== undefined &&
+        isGlobalReference(invocation.callee, sourceCode, ['Object', 'assign'], TRACE_OPTIONS) &&
+        checkMutatedValue(call, assigned, 'Object.assign()')
+      ) {
+        return true;
+      }
+      const mutation = readArrayMutation(call, invocation);
+      return mutation !== null && checkMutatedValue(call, mutation.target, mutation.method);
     };
 
     const checkMemberWrite = (
@@ -570,10 +583,9 @@ export const noReactDataMutationRule = createRule({
 
     return {
       CallExpression(node) {
-        listPossibleInvocations(node, sourceCode, TRACE_OPTIONS).some((invocation) => {
-          const mutation = readMutation(node, invocation);
-          return mutation !== null && checkMutatedValue(node, mutation.target, mutation.method);
-        });
+        listPossibleInvocations(node, sourceCode, TRACE_OPTIONS).some((invocation) =>
+          checkInvocation(node, invocation),
+        );
       },
       UnaryExpression(node) {
         if (node.operator !== 'delete') {

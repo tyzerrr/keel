@@ -132,6 +132,11 @@ ruleTester.run('no-react-data-mutation', noReactDataMutationRule, {
       filename: FILE,
       code: "export const List = ({ rows }: Props) => { [...(rows ?? [])].push('x'); const copy = rows ? [...rows] : []; copy.push('y'); return null; };",
     },
+    {
+      name: 'const のキーで setter や data 以外を取り出した値は報告しない',
+      filename: HOOK_FILE,
+      code: "export const useRows = (opts: Options) => { const SETTER = '1'; const STATUS = 'status'; const tuple = useState([]); tuple[SETTER].push(1); const { [STATUS]: status } = useQuery(opts); status.push(1); };",
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -406,6 +411,39 @@ ruleTester.run('no-react-data-mutation', noReactDataMutationRule, {
       filename: FILE,
       code: 'export const List = ({ rows }: Props) => { [rows[0], rows[1]] = [rows[1], rows[0]]; return null; };\nexport const Form = (props: Props, next: Next) => { ({ name: props.name } = next); return null; };',
       errors: two,
+    },
+    ...newBypassCases({
+      target: 'query.data',
+      prelude: 'export const useRows = (opts: Options) => { const query = useQuery(opts);',
+      use: (x) => `${x}.push(1); };`,
+      filename: HOOK_FILE,
+      covers: ['member'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'items.forEach',
+      args: "(item) => { item.tags.push('x'); }",
+      prelude: 'export const useTags = (items: Item[]) => {',
+      use: (call) => `${call}; };`,
+      filename: HOOK_FILE,
+      covers: ['member'],
+      except: ['destructured', 'destructuredLiteralKey', 'destructuredDefault'],
+      errors: one,
+    }),
+    {
+      name: 'const のキーやラッパーで包んだ添字で取り出した useState の state も検出する',
+      filename: HOOK_FILE,
+      code: "export const useRows = () => { const KEY = '0'; const tuple = useState([]); tuple[KEY].push(1); const { [KEY]: a } = useState([]); a.push(2); const { [(0, 0)]: b } = useState([]); b.push(3); useState([])[0 as const].push(4); };",
+      errors: [...two, ...two],
+    },
+    {
+      name: 'Object.assign と配列の破壊的メソッドのどちらにもなる呼び出しは、配列側の破壊も検出する',
+      filename: HOOK_FILE,
+      code: 'export const useList = (items: number[], cond: boolean) => { let fn = Object.assign; fn = Array.prototype.push; fn.call(items, 1); (cond ? Object.assign : Array.prototype.push).call(items, 1); const either = cond ? Object.assign : Array.prototype.push; const bound = either.bind(items, 1); bound(); };',
+      errors: ['push.call()', 'push.call()', 'push.bind()'].map((method) => ({
+        messageId: 'noReactDataMutation',
+        data: { origin: 'props', name: 'items', method },
+      })),
     },
   ],
 });
