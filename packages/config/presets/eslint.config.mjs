@@ -644,6 +644,12 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
     crossCuttingConfigs,
     {
       files: [`**/*.${sourceExtensions}`],
+      rules: {
+        'functional/no-let': 'error',
+      },
+    },
+    {
+      files: [`**/*.${sourceExtensions}`],
       ignores: e2eSpecFiles,
       rules: Object.fromEntries(e2eSpecOnlyRules.map((ruleId) => [ruleId, 'off'])),
     },

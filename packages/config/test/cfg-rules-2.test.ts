@@ -181,3 +181,49 @@ describe('項目 4: var の全ファイル禁止 (#228 R1)', () => {
     expect(keelHits).toEqual([]);
   });
 });
+
+describe('項目 5: アプリの全ファイルで functional/no-let を有効化 (#227 R1)', () => {
+  it.each([
+    [
+      '再代入のある let 宣言',
+      'export const run = () => {\n  let total = 0;\n  total += 1;\n  return total;\n};\n',
+    ],
+    [
+      'for ループの let 宣言',
+      'export const loop = () => {\n  for (let i = 0; i < 1; i += 1) {\n    void i;\n  }\n};\n',
+    ],
+    [
+      '分割代入の let 宣言',
+      'export const pick = (obj: { readonly a: number }) => {\n  let { a } = obj;\n  a += 1;\n  return a;\n};\n',
+    ],
+  ])('アプリの本番・テスト・e2e を含む全ファイルで %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/main.ts',
+      'apps/api/src/app.test.ts',
+      'apps/web/src/routes/index.tsx',
+      'apps/web/src/shared/qa-auth.test.ts',
+      'packages/shared/src/index.ts',
+      'e2e/smoke.spec.ts',
+      'e2e/fixtures.ts',
+    ]) {
+      const hits = (await lintApp(code, filePath)).filter(
+        ({ ruleId }) => ruleId === 'functional/no-let',
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('アプリでは const 宣言を許可し、keel 自身には functional/no-let を掛けない', async () => {
+    const appHits = (await lintApp('export const total = 1;\n', 'apps/api/src/main.ts')).filter(
+      ({ ruleId }) => ruleId === 'functional/no-let',
+    );
+    const keelHits = (
+      await lintKeel(
+        'export const run = () => {\n  let total = 0;\n  total += 1;\n  return total;\n};\n',
+        'packages/runtime/src/sample.ts',
+      )
+    ).filter(({ ruleId }) => ruleId === 'functional/no-let');
+    expect(appHits).toEqual([]);
+    expect(keelHits).toEqual([]);
+  });
+});
