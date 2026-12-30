@@ -16,11 +16,13 @@ import {
 } from '@keel/runtime';
 import {
   createKeelApp,
+  createUnavailableIdempotencyStore,
   keelPublicRoute,
   keelRoute,
-  mountKeelQaResetRoute,
   renderOpenApiDocument,
 } from '@keel/runtime/http';
+import { createKeelQaApp } from '@keel/runtime/qa';
+import { createFakeKeelDatabase } from '@keel/runtime/testing';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -406,6 +408,9 @@ describe('runOpenApiCheck', () => {
 
   it('keelRoute と keelPublicRoute のアプリの文書は、順序の違うロールと公開ルートを一致とみなす', async () => {
     const app = createKeelApp({
+      authenticate: () => null,
+      db: createFakeKeelDatabase({ now: () => new Date('2026-01-01T00:00:00Z') }),
+      idempotencyStore: createUnavailableIdempotencyStore(),
       reportInternalError: () => undefined,
       routes: [
         keelPublicRoute({
@@ -424,7 +429,7 @@ describe('runOpenApiCheck', () => {
           handler: () => okAsync(undefined),
         }),
       ],
-    });
+    })._unsafeUnwrap();
     const stdout = renderOpenApiDocument(app, {
       openapi: '3.0.0',
       info: { title: 'Test API', version: '0.1.0' },
@@ -585,7 +590,6 @@ describe('runOpenApiCheck', () => {
   });
 
   it('renderOpenApiDocument の出力がプリセット biome.json による biome format と 1 バイトも違わず一致し verify も通る', async () => {
-    const app = createKeelApp({ reportInternalError: () => undefined });
     const TenantSchema = z
       .object({
         tenantId: TenantIdSchema,
@@ -654,10 +658,14 @@ describe('runOpenApiCheck', () => {
           }),
       },
     });
-    mountKeelQaResetRoute(app, {
+    const app = createKeelQaApp({
+      routes: [],
+      db: createFakeKeelDatabase({ now: () => new Date('2026-01-01T00:00:00Z') }),
+      idempotencyStore: createUnavailableIdempotencyStore(),
+      reportInternalError: () => undefined,
       keelEnv: KeelEnvSchema.parse('qa'),
-      manifestSchema: ManifestSchema,
-      seedRegistry,
+      roleSchema: z.enum(['admin', 'viewer']),
+      seed: { manifestSchema: ManifestSchema, registry: seedRegistry },
     })._unsafeUnwrap();
 
     const rendered = renderOpenApiDocument(app, {
