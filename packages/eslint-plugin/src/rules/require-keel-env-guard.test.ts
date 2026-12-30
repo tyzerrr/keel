@@ -104,6 +104,91 @@ ruleTester.run('require-keel-env-guard', requireKeelEnvGuardRule, {
       except: ['satisfiesExpression', 'constAlias', 'chainedAlias'],
       errors: [{ messageId: 'dynamicAllowedEnvs' }],
     }),
+    ...newBypassCases({
+      target: 'parseAllowedKeelEnv',
+      args: "process.env, ['production']",
+      prelude: [BASE_IMPORT, "export const label = parseAllowedKeelEnv(process.env, ['qa']);"].join(
+        '\n',
+      ),
+      use: (call) => `export const env = ${call};`,
+      filename: QA_MAIN_FILE,
+      covers: ['wrapper'],
+      errors: [{ messageId: 'forbiddenEnv', data: { env: 'production' } }],
+    }),
+    {
+      name: '有効なガードがあっても ?. 付き呼び出しで production を許可すると forbiddenEnv になる',
+      filename: QA_MAIN_FILE,
+      code: [
+        BASE_IMPORT,
+        "export const label = parseAllowedKeelEnv(process.env, ['qa']);",
+        "export const env = parseAllowedKeelEnv?.(process.env, ['production']);",
+      ].join('\n'),
+      errors: [{ messageId: 'forbiddenEnv', data: { env: 'production' } }],
+    },
+    {
+      name: '有効なガードがあっても名前空間 import の ?. 付き呼び出しで production を許可すると forbiddenEnv になる',
+      filename: QA_MAIN_FILE,
+      code: [
+        "import * as runtime from '@keel/runtime';",
+        "export const label = runtime.parseAllowedKeelEnv(process.env, ['qa']);",
+        "export const env = runtime?.parseAllowedKeelEnv(process.env, ['production']);",
+      ].join('\n'),
+      errors: [{ messageId: 'forbiddenEnv', data: { env: 'production' } }],
+    },
+    {
+      name: '有効なガードがあってもラッパー付き名前空間 import の呼び出しで production / staging を許可すると forbiddenEnv になる',
+      filename: QA_MAIN_FILE,
+      code: [
+        "import * as runtime from '@keel/runtime';",
+        "export const label = runtime.parseAllowedKeelEnv(process.env, ['qa']);",
+        "export const envA = (runtime as unknown).parseAllowedKeelEnv(process.env, ['production']);",
+        "export const envB = (runtime?.parseAllowedKeelEnv)(process.env, ['staging']);",
+      ].join('\n'),
+      errors: [
+        { messageId: 'forbiddenEnv', data: { env: 'production' } },
+        { messageId: 'forbiddenEnv', data: { env: 'staging' } },
+      ],
+    },
+    {
+      name: '有効なガードがあっても ?. 付き呼び出しの戻り値を破棄すると discardedResult になる',
+      filename: QA_MAIN_FILE,
+      code: [
+        BASE_IMPORT,
+        "export const label = parseAllowedKeelEnv(process.env, ['qa']);",
+        "parseAllowedKeelEnv?.(process.env, ['qa']);",
+      ].join('\n'),
+      errors: [{ messageId: 'discardedResult' }],
+    },
+    {
+      name: '有効なガードがあっても ?. 付き呼び出しに不正な env 引数を渡すと invalidEnvArg になる',
+      filename: QA_MAIN_FILE,
+      code: [
+        BASE_IMPORT,
+        "export const label = parseAllowedKeelEnv(process.env, ['qa']);",
+        "export const env = parseAllowedKeelEnv?.('qa', ['qa']);",
+      ].join('\n'),
+      errors: [{ messageId: 'invalidEnvArg' }],
+    },
+    {
+      name: '有効なガードがあっても ?. 付き呼び出しに const 配列を渡すと dynamicAllowedEnvs になる',
+      filename: QA_MAIN_FILE,
+      code: [
+        BASE_IMPORT,
+        "const ALLOWED = ['qa'];",
+        "export const label = parseAllowedKeelEnv(process.env, ['qa']);",
+        'export const env = parseAllowedKeelEnv?.(process.env, ALLOWED);',
+      ].join('\n'),
+      errors: [{ messageId: 'dynamicAllowedEnvs' }],
+    },
+    {
+      name: '名前空間 import の ?. 付き呼び出し単独は有効なガードとして認められず missingGuard になる',
+      filename: QA_MAIN_FILE,
+      code: [
+        "import * as runtime from '@keel/runtime';",
+        "export const env = runtime?.parseAllowedKeelEnv(process.env, ['qa']);",
+      ].join('\n'),
+      errors: [{ messageId: 'missingGuard' }],
+    },
     {
       name: 'ブラウザ由来のグローバルや分岐を含むグローバル経由の process.env は許可されない',
       filename: QA_MAIN_FILE,
