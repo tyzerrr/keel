@@ -1226,6 +1226,180 @@ const deleteClient = ({ id, version }: Client): ApiMutationRequest<Client, 'DELE
     schema: ClientSchema,
   });
 
+describe('useAppMutation のコールバックの例外', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  type Callback = 'affectedQueries' | 'onSuccess' | 'onError';
+
+  const THROWN = new TypeError("Cannot read properties of undefined (reading 'id')");
+
+  const openForm = async (options: {
+    readonly throwing: Callback;
+    readonly respond: () => Promise<Response>;
+  }) => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const requests: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async (_input, init) => {
+        requests.push(init?.method ?? '');
+        return init?.method === 'PATCH' ? options.respond() : newClientResponse(1);
+      }),
+    );
+    const throwIf = (callback: Callback) => {
+      if (options.throwing === callback) {
+        throw THROWN;
+      }
+    };
+    const onSuccess = vi.fn(() => throwIf('onSuccess'));
+    const onError = vi.fn(() => throwIf('onError'));
+
+    const Harness = () => {
+      const detail = useQuery({
+        queryKey: clientQueryKeys.detail.key('c-1'),
+        queryFn: async () =>
+          apiGet({ path: '/api/clients/{id}', params: { id: 'c-1' }, schema: ClientSchema }),
+      });
+      const mutation = useAppMutation({
+        request: updateClient,
+        affectedQueries: ({ id }) => {
+          throwIf('affectedQueries');
+          return { invalidate: [{ queryKey: clientQueryKeys.detail.key(id) }] };
+        },
+        successMessage: '保存しました',
+        onSuccess,
+        onError,
+      });
+      const { state } = mutation;
+      return (
+        <>
+          <span data-testid="detail">{detail.fetchStatus}</span>
+          {[1, 2].map((version) => (
+            <button
+              key={version}
+              type="button"
+              onClick={() => mutation.mutate({ id: 'c-1', version })}
+            >
+              {`保存 ${version}`}
+            </button>
+          ))}
+          <span data-testid="state">{state.kind === 'error' ? state.error.kind : state.kind}</span>
+          <span data-testid="version-error">{mutation.fieldErrors.get('version') ?? ''}</span>
+        </>
+      );
+    };
+
+    render(
+      <QueryClientProvider client={createKeelQueryClient()}>
+        <ToastProvider>
+          <Harness />
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(requests).toEqual(['GET']);
+      expect(screen.getByTestId('detail').textContent).toBe('idle');
+    });
+    requests.splice(0);
+
+    return {
+      errorSpy,
+      requests,
+      onSuccess,
+      onError,
+      save: (version: number) =>
+        fireEvent.click(screen.getByRole('button', { name: `保存 ${version}` })),
+      waitForState: async (state: string) => {
+        await waitFor(() => {
+          expect(screen.getByTestId('state').textContent).toBe(state);
+          expect(screen.getByTestId('detail').textContent).toBe('idle');
+        });
+      },
+    };
+  };
+
+  const MESSAGES: Readonly<Record<Callback, string>> = {
+    affectedQueries:
+      'useAppMutation の affectedQueries が例外を投げたため、影響するクエリを取り直していません。更新の結果はそのまま扱います。affectedQueries は例外を投げずに、影響するクエリのキーを返してください',
+    onSuccess:
+      'useAppMutation の onSuccess が例外を投げました。更新は成功しているので、結果は成功のまま扱います。onSuccess は例外を投げないように直してください',
+    onError:
+      'useAppMutation の onError が例外を投げました。更新の失敗は、そのまま画面に知らせます。onError は例外を投げないように直してください',
+  };
+
+  it.each([
+    ['affectedQueries', ['PATCH']],
+    ['onSuccess', ['PATCH', 'GET']],
+  ] as const)(
+    '更新の成功の後に %s が例外を投げても、成功として知らせ、残りの処理を続ける',
+    async (throwing, requests) => {
+      const form = await openForm({ throwing, respond: async () => newClientResponse(2) });
+
+      form.save(1);
+      await form.waitForState('success');
+
+      expect(screen.getByTestId('keel.toast.success').textContent).toBe('保存しました');
+      expect(screen.queryByTestId('keel.toast.error')).toBeNull();
+      expect(form.requests).toEqual(requests);
+      expect(form.onSuccess.mock.calls).toEqual([
+        [
+          { id: 'c-1', version: 2 },
+          { id: 'c-1', version: 1 },
+        ],
+      ]);
+      expect(form.onError).not.toHaveBeenCalled();
+      expect(form.errorSpy.mock.calls).toEqual([[MESSAGES[throwing], THROWN]]);
+    },
+  );
+
+  it.each([
+    ['affectedQueries', ['PATCH']],
+    ['onError', ['PATCH', 'GET']],
+  ] as const)(
+    '更新の競合の後に %s が例外を投げても、API のエラーとして知らせ、残りの処理を続ける',
+    async (throwing, requests) => {
+      const form = await openForm({
+        throwing,
+        respond: async () => newErrorResponse('ABORTED', 409, false),
+      });
+
+      form.save(1);
+      await form.waitForState('ApiError');
+
+      expect(screen.getByTestId('keel.toast.error').textContent).toBe('更新できませんでした');
+      expect(screen.getByTestId('version-error').textContent).toBe('版が古くなっています');
+      expect(form.requests).toEqual(requests);
+      expect(form.onError).toHaveBeenCalledTimes(1);
+      expect(form.onSuccess).not.toHaveBeenCalled();
+      expect(form.errorSpy.mock.calls).toEqual([[MESSAGES[throwing], THROWN]]);
+    },
+  );
+
+  it('送信中に断った操作の onError が例外を投げても、進行中の更新を続ける', async () => {
+    const resolvers: Array<(response: Response) => void> = [];
+    const form = await openForm({
+      throwing: 'onError',
+      respond: async () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    });
+    form.save(1);
+    await form.waitForState('pending');
+
+    form.save(2);
+
+    expect(form.onError).toHaveBeenCalledTimes(1);
+    expect(form.errorSpy.mock.calls).toEqual([[MESSAGES.onError, THROWN]]);
+    resolvers[0]?.(newClientResponse(2));
+    await form.waitForState('success');
+    expect(form.requests).toEqual(['PATCH', 'GET']);
+  });
+});
+
 const LIST_REQUEST = 'GET /api/clients';
 const DETAIL_REQUEST = 'GET /api/clients/c-1';
 const DELETE_REQUEST = 'DELETE /api/clients/c-1?version=1';

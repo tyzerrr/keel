@@ -10,6 +10,8 @@ import type {
   NonDeleteApiMutationMethod,
 } from './api-request.type.ts';
 
+export type AppMutationCallbackName = 'affectedQueries' | 'onSuccess' | 'onError';
+
 export type AppMutationTask<TData> = {
   readonly content: ApiMutationContent | null;
   readonly run: (idempotencyKey: IdempotencyKey) => ResultAsync<TData, ApiError>;

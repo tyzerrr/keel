@@ -17,6 +17,7 @@ import type {
 } from './api-request.type.ts';
 import { useToastActions } from './toast.tsx';
 import {
+  type AppMutationCallbackName,
   type AppMutationFlight,
   type AppMutationInvocation,
   type AppMutationOptions,
@@ -39,6 +40,15 @@ const NOT_SENT_MESSAGES: Readonly<Record<NotSentReason, string>> = {
 
 const REQUEST_THREW_MESSAGE =
   'useAppMutation の request が例外を投げたため、送信しませんでした。request は例外を投げずに apiMutation の記述を返し、組み立てられない入力は mutate を呼ぶ前に検証してください';
+
+const CALLBACK_THREW_MESSAGES: Readonly<Record<AppMutationCallbackName, string>> = {
+  affectedQueries:
+    'useAppMutation の affectedQueries が例外を投げたため、影響するクエリを取り直していません。更新の結果はそのまま扱います。affectedQueries は例外を投げずに、影響するクエリのキーを返してください',
+  onSuccess:
+    'useAppMutation の onSuccess が例外を投げました。更新は成功しているので、結果は成功のまま扱います。onSuccess は例外を投げないように直してください',
+  onError:
+    'useAppMutation の onError が例外を投げました。更新の失敗は、そのまま画面に知らせます。onError は例外を投げないように直してください',
+};
 
 const EMPTY_FIELD_ERROR_MAP: FieldErrorMap = new Map<string, ApiErrorMessage>();
 
@@ -87,6 +97,15 @@ const newAppMutationState = <TData>(
 const reportRequestException = (thrown: unknown): ApiError => {
   console.error(REQUEST_THREW_MESSAGE, thrown);
   return { kind: 'NotSent', reason: 'InvalidRequest' };
+};
+
+const runCallback = (name: AppMutationCallbackName, callback: () => void): void => {
+  Result.fromThrowable(callback, (thrown) => thrown)().match(
+    () => undefined,
+    (thrown) => {
+      console.error(CALLBACK_THREW_MESSAGES[name], thrown);
+    },
+  );
 };
 
 const newAppMutationTask = <TData, TVariables, TMethod extends ApiMutationMethod>(
@@ -161,8 +180,10 @@ export const useAppMutation = <
           if (hasMessage) {
             toast.push('success', options.successMessage);
           }
-          settleAffectedQueries(queryClient, options.affectedQueries(variables));
-          options.onSuccess?.(data, variables);
+          runCallback('affectedQueries', () => {
+            settleAffectedQueries(queryClient, options.affectedQueries(variables));
+          });
+          runCallback('onSuccess', () => options.onSuccess?.(data, variables));
         },
         (error) => {
           if (shouldResetIdempotencyKeyOnError(error)) {
@@ -172,9 +193,11 @@ export const useAppMutation = <
           const nextErrors = newFieldErrorMap(error);
           setFieldErrors((prev) => (prev.size === 0 && nextErrors.size === 0 ? prev : nextErrors));
           if (isConflictError(error)) {
-            refreshAffectedQueries(queryClient, options.affectedQueries(variables));
+            runCallback('affectedQueries', () => {
+              refreshAffectedQueries(queryClient, options.affectedQueries(variables));
+            });
           }
-          options.onError?.(error, variables);
+          runCallback('onError', () => options.onError?.(error, variables));
         },
       );
     },
@@ -202,7 +225,7 @@ export const useAppMutation = <
     (variables: TVariables): void => {
       const error: ApiError = { kind: 'NotSent', reason: 'RequestInFlight' };
       toast.push('error', errorToastMessageOf(error));
-      optionsRef.current.onError?.(error, variables);
+      runCallback('onError', () => optionsRef.current.onError?.(error, variables));
     },
     [toast],
   );
