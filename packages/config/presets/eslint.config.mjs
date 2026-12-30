@@ -60,11 +60,13 @@ const e2eEscapeHatches = [
   ['testInfo', 'fail', 'testInfo.fail は失敗を成功扱いにするため禁止です。'],
 ];
 
-const e2eRestrictedProperties = e2eEscapeHatches.map(([object, property, message]) => ({
-  object,
-  property,
-  message,
-}));
+const e2eUnrouteAllMessage =
+  'unrouteAll は、QA フィクスチャが HTTP キャッシュを切るために登録した経路も外し、操作者の判定を誤らせるため禁止です。経路の差し替えは使わず、実 API に対して検証してください。';
+
+const e2eRestrictedProperties = [
+  ...e2eEscapeHatches.map(([object, property, message]) => ({ object, property, message })),
+  { property: 'unrouteAll', message: e2eUnrouteAllMessage },
+];
 
 const expectResponseCall =
   ":matches(CallExpression[callee.type='Identifier'][callee.name='expectResponse'], CallExpression[callee.type='MemberExpression']:matches([callee.property.name='expectResponse'], [callee.property.value='expectResponse']))";
