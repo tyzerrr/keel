@@ -1,6 +1,6 @@
 # keel Architecture & Operations Blueprint
 
-> **最終更新**: 2026-12-19
+> **最終更新**: 2026-12-30
 > **対象**: B2B 業務 Web アプリの自律型 AI 受託開発基盤 `keel`
 > **正本リポジトリ**: `tyzerrr/keel`（PoC 実験場: `tyzerrr/keel-poc`）
 
@@ -40,7 +40,7 @@ B2B 業務 Web アプリの受託開発において、**人間はクライアン
 | `spec.yaml` / `keel spec check` | **廃止**。仕様の置き場を増やすと仕様変更のたびに同期（お守り）が発生する。要件と受け入れ条件は Linear Issue に一本化。 |
 | PostgreSQL RLS | **不採用**。マルチテナント分離は `scopedRepo(ctx)`＋生 `db` 禁止 Lint＋自動テストの多重防御で担保する。 |
 | AWS Amplify（Backend / Hosting） | **不採用**。B2B の PostgreSQL / 業務ロジック / バッチと合わず、Hosting も同一オリジン `/api/*`・Node 26 自由度・デプロイロック制御で **S3 + CloudFront + ECS + RDS（Terraform）** に劣るため。 |
-| `keel dispatch` / 自前 Dispatcher | **今は作らない**。まず Cursor 標準の Linear 連携 + Cursor Automations で回す。並列 3〜5 以上でロック競合が実証されてから薄い排他制御を検討。 |
+| `keel dispatch` / 自前 Dispatcher | **今は作らない**。まず Linear のステータス遷移や標準の自動化連携で回す。並列 3〜5 以上でロック競合が実証されてから薄い排他制御を検討。 |
 | GitHub Merge Queue | **1〜2 並列では不要**。Branch Protection + GitHub Auto-merge で開始し、3 並列以上になった時点で GitHub 標準設定を ON にする。 |
 
 ---
@@ -81,7 +81,7 @@ B2B 業務 Web アプリの受託開発において、**人間はクライアン
 
 ### AI ＆ SaaS 運用基盤
 
-- **ワーカー（実装・QA Agent）**：Cursor（**Grok 4.7**）＋ Linear 連携 ＋ Cursor Automations ＋ `pstack` ベース Playbook
+- **ワーカー（実装・QA Agent）**：ローカル PoC は Cursor（**Grok 4.7**）を基準とし、クラウド実行基盤・ワーカーモデルは Stage 3〜4 の検証を通じて選定（Linear 連携 ＋ `pstack` ベース Playbook）
 - **`keel` 基盤開発**：最強フロンティアモデル（Neon / Opus / Fable 等）＋ Claude Security プラグイン
 - **レビュー・CI**：CodeRabbit、GitHub（Branch Protection / Auto-merge / Renovate / Blacksmith ランナー）
 - **デザイン・監視**：Figma MCP、Sentry、CloudWatch
@@ -97,11 +97,12 @@ B2B 業務 Web アプリの受託開発において、**人間はクライアン
 | **最優先（Stage 1）** | `keel lint [--fix] [--json]` | Biome / oxlint / ESLint（`@keel/eslint-plugin`） / dependency-cruiser / ls-lint を一括実行 |
 | | `keel verify [--json]` | 型チェック + `keel lint` + ユニット/API テスト + OpenAPI 差分チェックを一括実行（PR 必須ゲート） |
 | | `keel featuremap [--json]` | Router + OpenAPI + `testId` を静的解析し、アプリの地図 JSON を自動生成 |
+| | `keel qa run [--json]` | 隔離 QA DB 準備 → アプリ起動 → Playwright 実行（シード投入・改ざん検証） → 証跡回収 → 後片付け |
+| | `keel qa report [--json]` | `keel qa run` の結果から PR コメント用の QA レポートを生成（`--post-pr` で PR へ投稿） |
 | **開発効率化（Stage 2〜3）** | `keel rule new <name>` | `packages/eslint-plugin` に独自 Lint ルール + RuleTester の TDD 雛形を生成 |
 | | `keel new <project>` | `templates/app` から案件リポジトリを初期生成 |
 | | `keel gen feature <name>` | 固定アーキテクチャ規約に沿った Feature 雛形ファイル一式を生成 |
-| | `keel qa run [--json]` | 隔離 Postgres 起動 → シード投入 → アプリ起動 → Playwright 実行 → 証跡回収 → 後片付け |
-| **Security / 負荷 / Infra（Stage 4〜5）** | `keel security static` | Semgrep + Gitleaks + Trivy（依存関係・Terraform IaC）を実行 |
+| **Security / 負荷 / Infra（Stage 5）** | `keel security static` | Semgrep + Gitleaks + Trivy（依存関係・Terraform IaC）を実行 |
 | | `keel security dast <url>` | Schemathesis + OWASP ZAP + Nuclei を実行 |
 | | `keel loadtest <url>` | k6 シナリオを実行し SLO 閾値を判定 |
 | | `keel infra init/plan/apply` | 固定 AWS 構成の Terraform 配置・安全実行 |
@@ -131,12 +132,12 @@ B2B 業務 Web アプリの受託開発において、**人間はクライアン
 2. **`keel featuremap` が AST 解析（`ts-morph`）で決定論的 JSON を 1 秒未満で出力**
 3. **責務の境界（重要）**
    - **Feature Map（JSON）＝ 今アプリにある構造の地図（As-Is）**。自動生成のため絶対に陳腐化しない。
-   - **本来あるべき業務仕様（To-Be）＝ Linear Issue（PoC では粗い `SPEC.md`）＋ Figma**。仕様乖離は「独立 QA Agent による検証＋人間の非同期確認」で防ぐ。
+   - **本来あるべき業務仕様（To-Be）＝ Linear Issue（Stage 1〜2 のローカル PoC では粗い `SPEC.md`）＋ Figma**。仕様乖離は「独立 QA Agent による検証＋人間の非同期確認」で防ぐ。
 
 ### 隔離 QA 環境（低コスト・高並列）
 
 - **PR 単位の QA 環境では AWS RDS を立てない（追加課金 0 円）**。
-- Stage 1 は Docker Postgres + Playwright（`scripts/qa-env.mjs` 経由の薄い境界）、Stage 3 以降はコンテナ内 Nix PostgreSQL ネイティブ起動へテスト無改修で差し替える。
+- Stage 1 は Docker Postgres + Playwright で開始し、Stage 2 で Docker に依存しない隔離 QA Postgres（Nix PostgreSQL ネイティブ起動等）をローカルで組み込んで検証したうえで、Stage 3 以降のクラウド実行環境（コンテナ内ネイティブ起動）へテスト無改修で段階移行する。
 - **暗黙エラーの自動失格**：Playwright 実行中に `console.error` / `pageerror` / 予期しない `5xx` API が 1 件でも出たら即 QA 失敗。
 
 ### 2 層 QA ＋ フィードバックループ
@@ -148,6 +149,10 @@ B2B 業務 Web アプリの受託開発において、**人間はクライアン
    - 正常系・異常系・権限（BFLA）・マルチテナント越え（IDOR）・境界値・発散ケース（連打、ブラウザバック、途中リロード、楽観ロック競合）を設計・実行
    - 失敗時は再現手順＋失敗テスト＋スクショ/ログを実装 Agent へ差し戻し（**QA テストの assert 改変は禁止**、最大 3 回リトライ、超過時は人間へエスカレーション）
    - 見つかったニッチなバグは **恒久 Playwright 回帰テスト** または **Property-Based Test（`fast-check`）** として資産化。
+3. **レビュー・QA 合格後の自動マージと人間判断ゲート**
+   - PoC（`keel-poc` 等）でも Backend PR を含め、コードレビュー（`mergable`）を通過し、独立 QA の判定（`keel qa report --json` の `verdict`）が `passed` の PR は人間の個別レビュー待ちにせず自動マージして先へ進める。
+   - `@pending:A<n>`（金額・権限・テナント・不可逆削除に関する仮決定）や `ASSUMPTION_MISSING` / `ESCALATE` が残る場合は、人間の判断ゲートで止める。
+   - それ以外の理由（権限マトリクスの判定不能・未実施・必須 0 件・観測不能）で `passed_with_pending` になった PR は自動マージせず、独立 QA へ差し戻して検証の穴を埋める。
 
 ### Fuzz Swarm QA とタイミング制御（ECS 入れ替え問題への対策）
 
@@ -169,15 +174,14 @@ B2B 業務 Web アプリの受託開発において、**人間はクライアン
 
 ---
 
-## 6. 5 段階 PoC ロードマップ（固定ベンチマーク：ミニ請求書管理アプリ）
+## 6. 4 段階 PoC ロードマップ ＋ Staging リリースゲート
 
-1 ステージにつき変数を 1 つだけ増やし、同じベンチマークアプリ（`keel-poc` の `stage1-baseline` タグ起点）で品質・自律性・介入回数を比較検証する。
+Stage 1〜2 はミニ請求書管理アプリ（`keel-poc`）、Stage 3〜4 はクラウド検証用の新規ベンチマーク題材（Stage 3・Stage 4 で同一題材）に切り替え、**1 ステージにつき変数を 1 つだけ増やして**品質・自律性・介入回数を切り分け検証したうえで、実案件投入前に Stage 5 の Staging リリースゲートを通す。
 
-| Stage | 新たに増やす変数 | 実行モデル・構成 | 主な検証ポイント |
-|---|---|---|---|
-| **Stage 1-A** | 最小 `keel` 基盤＋空シェル＋粗い `SPEC.md` | Neon / Opus / Fable | ガードレールの効き・`keel verify` / `featuremap` / Playwright 導通（完了・PR レビュー中） |
-| **Stage 1-B** | 業務機能実装＋独立 QA ループ（手動管理・1 並列・Local） | **Cursor Grok 4.7**（実装 / QA 別チャット） | 曖昧仕様での自走＆`Assumptions` 記録、QA 網羅性、assert 改変なしでの修正収束、介入ログのラチェット還元 |
-| **Stage 2** | Local Orchestrator Agent（自動ループ・1 並列・Local） | Local Orchestrator + Grok 4.7 | 差し戻しループの自動収束・PR 品質・テスト改ざん防止 |
-| **Stage 3** | Cursor Cloud Agent + Linear Automation（1 並列・Cloud） | Cloud Agent（実装 1 / QA 1） | クラウド環境（Nix / DB 起動速度）・Linear ステータス自動化 |
-| **Stage 4** | 複数 Cloud Agent 並列 | Cloud Agent 複数並列 | タスク競合・マージ競合・排他制御 / Merge Queue の要否判定 |
-| **Stage 5** | Staging リリースゲート | AWS Staging（S3+CF / ECS / RDS） | Fuzz Swarm・DAST（Schemathesis/ZAP/Nuclei）・AI 認可監査・k6 負荷テスト |
+| Stage | 題材 | 新たに増やす変数 | 実行構成 | 主な検証ポイント |
+|---|---|---|---|---|
+| **Stage 1** | ミニ請求書管理アプリ（`keel-poc`） | 業務機能実装＋独立 QA ループ（ローカル 1 並列） | ローカル Agent（実装 1 / 独立 QA 1）→ 安定後にローカル Orchestrator 自動化 | 本番ログイン認証等は後回しにし、型・Lint・`keel verify`・独立 QA ループ上で中心業務機能（取引先管理 → 請求書管理）の自律収束、`Assumptions` 記録、QA assert 改変なしでの修正収束、介入ログのラチェット還元を確認。レビュー・QA 合格 PR は人間レビュー待ちにせず自動マージして進行 |
+| **Stage 2** | ミニ請求書管理アプリ（`keel-poc` 継続） | 本番運用準備の組み込み（ローカル継続・1 並列） | ローカル Agent ＋ ローカル Orchestrator（1 並列） | 本番ログイン認証、`../keel` ローカルリンクに依存しないアプリへの配布方式、Docker に依存しない隔離 QA Postgres 起動などを順次組み込んで検証 |
+| **Stage 3** | クラウド検証用の新規題材 | クラウド実行環境＋課題連携（クラウド 1 並列） | クラウド Agent（実装 1 / QA 1） | 複数 Agent の競合を入れず、クラウド実行環境固有の要因（環境構築・DB 起動・Linear 等の課題連携）だけを切り分けて検証 |
+| **Stage 4** | Stage 3 と同一の新規題材 | 複数 Agent 並列実行（クラウド複数並列） | クラウド Agent 複数並列（実装複数 / 独立 QA 複数） | タスクの取り合い・ジョブキュー／排他管理・マージ競合（GitHub Merge Queue 等の要否）だけを切り分けて検証（最初から自前 Dispatcher は作らず Linear のステータス遷移等で開始し、競合観測後に薄い排他制御を追加） |
+| **Stage 5** | Staging リリース候補 | 本番ミラー AWS Staging リリースゲート | AWS Staging（S3 + CloudFront / ECS Fargate / RDS） | 実案件投入前の最終検証として、Fuzz Swarm・DAST（Schemathesis / OWASP ZAP / Nuclei）・AI ホワイトボックス認可監査・k6 負荷テストを実施 |
