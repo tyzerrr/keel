@@ -15,6 +15,9 @@ const zCoerceMessage =
 const zPreprocessMessage =
   'z.preprocess は任意の前処理で型検証を迂回できるため禁止です。API のクエリパラメータの整数は @keel/runtime の newIntegerQueryParamSchema、それ以外（web を含む）の整数は z.string().regex(/^-?\\d+$/).transform(Number).pipe(z.number().int().safe())、既定値は .default() と .pipe() を使ってください。';
 
+const zCustomMessage =
+  '検証関数なしの z.custom() は型検証を素通しするため禁止です。具体的な Zod スキーマを使うか、z.custom(fn) に検証関数を渡してください。';
+
 const createRequireMessage =
   'createRequire は CommonJS の require を迂回導入できるため禁止です。静的な ES Modules の import を使ってください。';
 
@@ -191,6 +194,37 @@ export const crossCuttingGroups = [
         selector:
           "ExportNamedDeclaration[source.value=/^zod/] > ExportSpecifier:matches([local.name='preprocess'], [local.value='preprocess'])",
         message: zPreprocessMessage,
+      },
+    ],
+  },
+  {
+    name: 'no-zod-custom-without-validator',
+    scope: 'all',
+    syntax: [
+      {
+        selector:
+          "CallExpression[callee.type='MemberExpression']:matches([callee.computed=false][callee.property.name='custom'], [callee.computed=true][callee.property.value='custom'], [callee.computed=true][callee.property.type='TemplateLiteral'][callee.property.expressions.length=0][callee.property.quasis.0.value.cooked='custom']):matches([arguments.length=0], [arguments.0.type='Identifier'][arguments.0.name='undefined'], [arguments.0.type='UnaryExpression'][arguments.0.operator='void'])",
+        message: zCustomMessage,
+      },
+      {
+        selector:
+          ":matches(VariableDeclarator[init.name=/^(z|zod)$/], VariableDeclarator[init.property.name='z'], Property[key.name='z']) > ObjectPattern > Property:matches([key.name='custom'], [key.value='custom'], [computed=true][key.type='TemplateLiteral'][key.expressions.length=0][key.quasis.0.value.cooked='custom'])",
+        message: zCustomMessage,
+      },
+      {
+        selector:
+          "ObjectPattern[typeAnnotation.typeAnnotation.type='TSTypeQuery']:matches([typeAnnotation.typeAnnotation.exprName.name=/^(z|zod)$/], [typeAnnotation.typeAnnotation.exprName.right.name='z']) > Property:matches([key.name='custom'], [key.value='custom'], [computed=true][key.type='TemplateLiteral'][key.expressions.length=0][key.quasis.0.value.cooked='custom'])",
+        message: zCustomMessage,
+      },
+      {
+        selector:
+          "ImportDeclaration[source.value=/^zod/] > ImportSpecifier:matches([imported.name='custom'], [imported.value='custom'])",
+        message: zCustomMessage,
+      },
+      {
+        selector:
+          "ExportNamedDeclaration[source.value=/^zod/] > ExportSpecifier:matches([local.name='custom'], [local.value='custom'])",
+        message: zCustomMessage,
       },
     ],
   },

@@ -23,8 +23,10 @@ const RepositoryConfigModuleSchema = z.object({
   exemptions: z.array(ExemptionSchema).nonempty(),
   newRepositoryEslintConfig: z
     .function()
-    .args(z.array(z.custom<Exemption>()))
-    .returns(z.array(z.custom<Linter.Config>())),
+    .args(z.array(z.custom<Exemption>((value) => ExemptionSchema.safeParse(value).success)))
+    .returns(
+      z.array(z.custom<Linter.Config>((value) => typeof value === 'object' && value !== null)),
+    ),
 });
 
 const { exemptions, newRepositoryEslintConfig } = RepositoryConfigModuleSchema.parse(

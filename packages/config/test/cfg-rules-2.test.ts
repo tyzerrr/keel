@@ -38,6 +38,13 @@ const lintKeel = async (code: string, filePath: string): Promise<readonly Linter
   return results.flatMap(({ messages }) => messages);
 };
 
+const matchingMessages = (
+  messages: readonly Linter.LintMessage[],
+  ruleId: string,
+  substring: string,
+): readonly Linter.LintMessage[] =>
+  messages.filter((message) => message.ruleId === ruleId && message.message.includes(substring));
+
 describe('項目 1: インライン設定の禁止を crossCuttingConfigs で明示する (#212 R1)', () => {
   const crossCuttingWithoutPlugin = new ESLint({
     cwd: '/repo',
@@ -225,5 +232,107 @@ describe('項目 5: アプリの全ファイルで functional/no-let を有効�
     ).filter(({ ruleId }) => ruleId === 'functional/no-let');
     expect(appHits).toEqual([]);
     expect(keelHits).toEqual([]);
+  });
+});
+
+describe('項目 6: 検証関数なしの z.custom() の全ファイル禁止 (#214 R1)', () => {
+  const Z_CUSTOM_FRAGMENT = '検証関数なしの z.custom() は型検証を素通しするため禁止です';
+
+  it.each([
+    ['引数なしドット記法', 'export const S = z.custom<string>();\n'],
+    ['引数なしブラケット記法', "export const S = z['custom']<string>();\n"],
+    ['引数なしテンプレートリテラル記法', 'export const S = z[`custom`]<string>();\n'],
+    [
+      '別名 import の引数なし呼び出し',
+      "import { z as zod } from 'zod';\nexport const S = zod.custom<string>();\n",
+    ],
+    [
+      '名前空間 import の引数なし呼び出し',
+      "import * as zod from 'zod';\nexport const S = zod.z.custom<string>();\n",
+    ],
+    ['undefined 明示渡し', 'export const S = z.custom<string>(undefined);\n'],
+    ['void 0 明示渡し', 'export const S = z.custom<string>(void 0);\n'],
+    ['分割代入', 'const { custom } = z;\nexport const S = custom<string>();\n'],
+    [
+      'テンプレートリテラルキーの分割代入',
+      'const { [`custom`]: c } = z;\nexport const S = c<string>();\n',
+    ],
+    ['名前空間経由の分割代入', 'const { custom } = zod.z;\nexport const S = custom<string>();\n'],
+    ['関数引数の分割代入', 'export const make = ({ custom }: typeof z) => custom<string>();\n'],
+    [
+      'zod からの直接 import',
+      "import { custom } from 'zod';\nexport const S = custom<string>();\n",
+    ],
+    [
+      'zod からの別名 import',
+      "import { custom as c } from 'zod';\nexport const S = c<string>();\n",
+    ],
+    ['zod からの再 export', "export { custom } from 'zod';\n"],
+    ['zod からの別名再 export', "export { custom as c } from 'zod';\n"],
+  ])('アプリ側の本番・テストを含む全ファイルで %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/domain/client/client.type.ts',
+      'apps/api/src/app.test.ts',
+      'apps/web/src/features/clients/api.ts',
+      'packages/shared/src/index.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        Z_CUSTOM_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('keel 自身の本番・テストファイルでも検証関数なしの z.custom() を禁止する', async () => {
+    const code = 'export const S = z.custom<string>();\n';
+    for (const filePath of [
+      'packages/runtime/src/sample.ts',
+      'packages/runtime/src/sample.test.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintKeel(code, filePath),
+        'no-restricted-syntax',
+        Z_CUSTOM_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    [
+      '検証関数付きの z.custom(fn)',
+      "export const S = z.custom<string>((v) => typeof v === 'string');\n",
+    ],
+    [
+      '検証関数とエラーメッセージ付きの z.custom(fn, message)',
+      "export const S = z.custom<string>((v) => typeof v === 'string', '文字列を指定してください');\n",
+    ],
+    [
+      'custom という名前の変数・オブジェクトプロパティ',
+      'export const custom = 1;\nexport const obj = { custom };\n',
+    ],
+    ['zod 以外からの custom 再 export', "export { custom } from './theme.ts';\n"],
+    [
+      'zod 以外の変数からの custom 分割代入',
+      'export const read = (theme: { readonly custom: string }) => { const { custom } = theme; return custom; };\n',
+    ],
+    [
+      'zod 以外のオブジェクトからの別名 custom 分割代入',
+      'export const read = (props: { readonly custom: string }) => { const { custom: label } = props; return label; };\n',
+    ],
+    [
+      'zod 以外の関数引数での custom 分割代入',
+      'type BadgeProps = { readonly custom: string };\nexport const Badge = ({ custom }: BadgeProps) => custom;\n',
+    ],
+  ])('正当な書き方 (%s) は許可する', async (_label, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, 'apps/api/src/domain/client/client.type.ts'),
+        'no-restricted-syntax',
+        Z_CUSTOM_FRAGMENT,
+      ),
+    ).toEqual([]);
   });
 });
