@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { createRoute, extendZodWithOpenApi } from '@hono/zod-openapi';
+import { extendZodWithOpenApi } from '@hono/zod-openapi';
 import { err, errAsync, okAsync, ResultAsync } from 'neverthrow';
 import ts from 'typescript';
 import { beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
@@ -14,22 +14,18 @@ import {
   newUnavailableError,
 } from './errors.ts';
 import type { AppError } from './errors.type.ts';
+import type { InternalErrorReport } from './http.type.ts';
+import { ApiErrorResponseSchema } from './http-error.type.ts';
+import { createMemoryIdempotencyStore, createUnavailableIdempotencyStore } from './idempotency.ts';
 import {
   createKeelApp,
-  createMemoryIdempotencyStore,
   extractOpenApiEndpoints,
   keelErrorResponses,
-  keelMutationRoute,
-  keelPublicRoute,
-  keelRoute,
-  newKeelContext,
-  publicRoute,
   renderOpenApiDocument,
-} from './http.ts';
-import type { CreateKeelAppOptions, InternalErrorReport, KeelApp, KeelRoute } from './http.ts';
-import { KEEL_ROUTE } from './keel-route.type.ts';
-import { ApiErrorResponseSchema } from './http-error.type.ts';
-import type { KeelRouteResponseBody } from './keel-route.type.ts';
+} from './keel-app.ts';
+import type { CreateKeelAppOptions } from './keel-app.type.ts';
+import { keelMutationRoute, keelPublicRoute, keelRoute } from './keel-route.ts';
+import { KEEL_ROUTE, type KeelRoute, type KeelRouteResponseBody } from './keel-route.type.ts';
 import { parseMoney } from './money.ts';
 import { type Money, MoneySchema } from './money.type.ts';
 import { newIntegerQueryParamSchema } from './pagination.ts';
@@ -41,6 +37,7 @@ import {
   IdempotencyResponseBodySchema,
   IdempotencyStatusCodeSchema,
 } from './idempotency.type.ts';
+import { createUnavailableKeelDatabase } from './scoped-repo.ts';
 import { createFakeKeelDatabase } from './testing.ts';
 import { verifyWritableTx, withContextClock } from './tx-context.ts';
 import type { RwTxContext } from './tx-context.type.ts';
@@ -57,20 +54,38 @@ const okResponse = {
   schema: z.object({ ok: z.boolean() }).strict(),
 } as const;
 
+const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
+
+const now = (): Date => FIXED_NOW;
+
 const newApp = (
   routes: readonly KeelRoute<Role>[],
-  options: Omit<CreateKeelAppOptions<Role>, 'reportInternalError' | 'routes'> = {},
-): { readonly app: KeelApp<Role>; readonly reports: readonly InternalErrorReport[] } => {
+  options: Partial<Omit<CreateKeelAppOptions<Role>, 'reportInternalError' | 'routes'>> = {},
+) => {
   const reports: InternalErrorReport[] = [];
-  const app = createKeelApp<Role>({
+  const httpApp = createKeelApp<Role>({
+    authenticate: () => null,
+    db: createFakeKeelDatabase({ now }),
+    idempotencyStore: createMemoryIdempotencyStore({
+      leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(600_000),
+      now,
+    }),
     reportInternalError: (report) => {
       reports.push(report);
     },
     routes,
     ...options,
-  });
+  })._unsafeUnwrap();
+  const app = {
+    request: async (path: string, init?: RequestInit): Promise<Response> =>
+      httpApp.fetch(new Request(`http://localhost${path}`, init)),
+    readEndpoints: () => extractOpenApiEndpoints(httpApp, DOC_CONFIG),
+    readDocument: () => JSON.parse(renderOpenApiDocument(httpApp, DOC_CONFIG)._unsafeUnwrap()),
+  };
   return { app, reports };
 };
+
+type TestApp = ReturnType<typeof newApp>['app'];
 
 const newSignal = (): { readonly promise: Promise<void>; readonly resolve: () => void } => {
   const callbacks: Array<() => void> = [];
@@ -199,9 +214,7 @@ describe('keelPublicRoute', () => {
 
     expect(await response.json()).toEqual({ id: CLIENT_ID, tag: ['a'] });
     expect((await app.request(`/api/clients/${CLIENT_ID}/tags?tag=a&x=1`)).status).toBe(400);
-    expect(
-      app.getOpenAPIDocument(DOC_CONFIG).paths['/api/clients/{id}/tags']?.get?.parameters,
-    ).toMatchObject([
+    expect(app.readDocument().paths['/api/clients/{id}/tags']?.get?.parameters).toMatchObject([
       { name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
       { name: 'tag', in: 'query', required: true, schema: { type: 'array' } },
     ]);
@@ -262,13 +275,6 @@ describe('keelRoute', () => {
     role,
   });
 
-  const newAuthMiddleware =
-    (auth: AuthContext<Role>): NonNullable<CreateKeelAppOptions<Role>['authMiddleware']> =>
-    async (c, next) => {
-      c.set('ctx', auth);
-      await next();
-    };
-
   const newMeApp = (auth: AuthContext<Role> | null) => {
     const received: unknown[] = [];
     const { app, reports } = newApp(
@@ -291,10 +297,7 @@ describe('keelRoute', () => {
         }),
       ],
       {
-        authMiddleware: async (c, next) => {
-          c.set('ctx', auth);
-          await next();
-        },
+        authenticate: () => auth,
       },
     );
     return { app, received, reports };
@@ -330,7 +333,7 @@ describe('keelRoute', () => {
     },
   );
 
-  it('認証ミドルウェアを渡さないアプリでは 401 になる', async () => {
+  it('認証関数が null を返すアプリでは 401 になる', async () => {
     const { app } = newApp([
       keelRoute({
         method: 'get',
@@ -361,7 +364,7 @@ describe('keelRoute', () => {
       },
     });
     const { app, reports } = newApp([route], {
-      authMiddleware: newAuthMiddleware(newAuth('admin')),
+      authenticate: () => newAuth('admin'),
     });
 
     const result = await route[KEEL_ROUTE].run({
@@ -380,7 +383,7 @@ describe('keelRoute', () => {
     ]);
   });
 
-  it('応答のスキーマの transform が例外を投げたら 500 にして原因を報告する', async () => {
+  it('応答のスキーマの検証が例外を投げたら 500 にして原因を報告する', async () => {
     const route = keelRoute({
       method: 'get',
       path: '/api/logo',
@@ -389,12 +392,12 @@ describe('keelRoute', () => {
       response: {
         status: 200,
         description: 'logo',
-        schema: z.object({ url: z.string().transform((value) => new URL(value).href) }).strict(),
+        schema: z.object({ url: z.string().refine((value) => new URL(value).href) }).strict(),
       },
       handler: () => okAsync({ url: '/logo.png' }),
     });
     const { app, reports } = newApp([route], {
-      authMiddleware: newAuthMiddleware(newAuth('admin')),
+      authenticate: () => newAuth('admin'),
     });
 
     const result = await route[KEEL_ROUTE].run({
@@ -423,7 +426,7 @@ describe('keelRoute', () => {
   it('OpenAPI 文書に access のロールを載せる', () => {
     const { app } = newMeApp(null);
 
-    expect(app.getOpenAPIDocument(DOC_CONFIG).paths['/api/clients/{id}']?.get).toMatchObject({
+    expect(app.readDocument().paths['/api/clients/{id}']?.get).toMatchObject({
       'x-keel-access': ['admin', 'viewer'],
       parameters: [{ name: 'id', in: 'path' }],
     });
@@ -431,8 +434,6 @@ describe('keelRoute', () => {
 });
 
 describe('keelMutationRoute', () => {
-  const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
-  const now = (): Date => FIXED_NOW;
   const admin: AuthContext<Role> = {
     tenantId: TenantIdSchema.parse('tenant-a'),
     userId: UserIdSchema.parse('user-1'),
@@ -476,12 +477,8 @@ describe('keelMutationRoute', () => {
   ) => {
     const { store, calls } = newRecordingStore(options.store);
     const { app, reports } = newApp(routes, {
-      db: createFakeKeelDatabase({ now }),
       idempotencyStore: store,
-      authMiddleware: async (c, next) => {
-        c.set('ctx', options.auth === undefined ? admin : options.auth);
-        await next();
-      },
+      authenticate: () => (options.auth === undefined ? admin : options.auth),
     });
     return { app, calls, reports };
   };
@@ -501,7 +498,7 @@ describe('keelMutationRoute', () => {
     });
 
   const postItem = (
-    app: KeelApp<Role>,
+    app: TestApp,
     init: { readonly headers?: Readonly<Record<string, string>>; readonly body?: BodyInit } = {},
   ) =>
     app.request('/api/items', {
@@ -820,9 +817,9 @@ describe('keelMutationRoute', () => {
   });
 
   it.each([
-    ['idempotencyStore', { db: createFakeKeelDatabase({ now }) }],
-    ['db', { idempotencyStore: newRecordingStore().store }],
-  ])('%s を渡さないアプリでは 503 にし、handler を呼ばない', async (_name, options) => {
+    ['idempotencyStore', { idempotencyStore: createUnavailableIdempotencyStore() }],
+    ['db', { db: createUnavailableKeelDatabase() }],
+  ])('%s を使えないアプリでは 503 にし、handler を呼ばない', async (_name, options) => {
     const handled: string[] = [];
     const { app } = newApp(
       [
@@ -833,10 +830,7 @@ describe('keelMutationRoute', () => {
       ],
       {
         ...options,
-        authMiddleware: async (c, next) => {
-          c.set('ctx', admin);
-          await next();
-        },
+        authenticate: () => admin,
       },
     );
 
@@ -929,7 +923,7 @@ describe('keelMutationRoute', () => {
   it('OpenAPI 文書に、必須の本文・201 の応答・access を載せる', () => {
     const { app } = newMutationApp([newCreateRoute()]);
 
-    const operation = app.getOpenAPIDocument(DOC_CONFIG).paths['/api/items']?.post;
+    const operation = app.readDocument().paths['/api/items']?.post;
 
     const schema = {
       type: 'object',
@@ -943,9 +937,7 @@ describe('keelMutationRoute', () => {
       responses: { 201: { description: 'created', content: { 'application/json': { schema } } } },
     });
     expect(Object.keys(operation?.responses ?? {})).not.toContain('200');
-    expect(extractOpenApiEndpoints(app, DOC_CONFIG)._unsafeUnwrap()).toEqual([
-      { method: 'POST', path: '/api/items' },
-    ]);
+    expect(app.readEndpoints()._unsafeUnwrap()).toEqual([{ method: 'POST', path: '/api/items' }]);
   });
 
   it('保存された 204 の応答は、本文も Content-Type もなしで再生する', async () => {
@@ -1210,7 +1202,7 @@ describe('応答', () => {
 
   it.each<readonly [string, z.ZodTypeAny, unknown]>([
     ['undefined', z.object({ id: z.string() }).strict().optional(), undefined],
-    ['BigInt', z.object({ total: z.bigint() }).strict(), { total: 1n }],
+    ['BigInt', z.object({ total: z.unknown() }).strict(), { total: 1n }],
     [
       '例外を投げる toJSON',
       z.object({ value: z.unknown() }).strict(),
@@ -1285,7 +1277,7 @@ describe('金額（MoneySchema）を含む応答', () => {
       maximum: Number.MAX_SAFE_INTEGER,
     };
 
-    const { paths } = app.getOpenAPIDocument(DOC_CONFIG);
+    const { paths } = app.readDocument();
 
     expect(paths['/api/invoice']?.get?.responses['200']).toEqual({
       description: 'invoice',
@@ -1418,7 +1410,7 @@ describe('OpenAPI 文書', () => {
       }),
     ]);
 
-    const { paths } = app.getOpenAPIDocument(DOC_CONFIG);
+    const { paths } = app.readDocument();
 
     expect(Object.keys(paths).toSorted()).toEqual(['/api/clients/{id}', '/api/ping']);
     const search = paths['/api/clients/{id}']?.get;
@@ -1469,7 +1461,7 @@ describe('OpenAPI 文書', () => {
       }),
     ]);
 
-    expect(app.getOpenAPIDocument(DOC_CONFIG).paths['/api/invoices']?.get?.parameters).toEqual([
+    expect(app.readDocument().paths['/api/invoices']?.get?.parameters).toEqual([
       {
         name: 'page',
         in: 'query',
@@ -1486,34 +1478,6 @@ describe('OpenAPI 文書', () => {
     expect((await app.request('/api/invoices?version=1e2')).status).toBe(400);
     expect((await app.request('/api/invoices?version=3&unknown=1')).status).toBe(400);
   });
-
-  it('旧形式のルートと並行して動き、同じ文書に並ぶ', async () => {
-    const { app } = newApp([searchRoute]);
-    app.openapi(
-      createRoute({
-        method: 'get',
-        path: '/api/legacy',
-        middleware: [publicRoute<Role>()],
-        responses: {
-          200: {
-            description: 'legacy',
-            content: { 'application/json': { schema: okResponse.schema } },
-          },
-        },
-      }),
-      (c) => newKeelContext(c).json({ ok: true }, 200),
-    );
-
-    expect((await app.request(`/api/clients/${CLIENT_ID}`)).status).toBe(200);
-    expect((await app.request('/api/legacy')).status).toBe(200);
-    expect(extractOpenApiEndpoints(app, DOC_CONFIG)._unsafeUnwrap()).toEqual([
-      { method: 'GET', path: '/api/clients/{id}' },
-      { method: 'GET', path: '/api/legacy' },
-    ]);
-    expect(renderOpenApiDocument(app, DOC_CONFIG)._unsafeUnwrap()).toContain(
-      '"x-keel-access": "public"',
-    );
-  });
 });
 
 describe('アプリ側の Zod が別インスタンスのとき', () => {
@@ -1524,16 +1488,7 @@ describe('アプリ側の Zod が別インスタンスのとき', () => {
       method: 'get',
       path: '/api/clients/{id}',
       request: {
-        params: foreignZod
-          .object({
-            id: foreignZod
-              .string()
-              .uuid()
-              .brand<'RecordId'>()
-              .brand<'TableRecordId'>()
-              .brand<'RecordId:clients'>(),
-          })
-          .strict(),
+        params: foreignZod.object({ id: newRecordIdSchema('clients') }).strict(),
         query: foreignZod
           .object({
             limit: foreignZod
@@ -1570,7 +1525,7 @@ describe('アプリ側の Zod が別インスタンスのとき', () => {
     expect(await valid.json()).toEqual({ limit: 20, tag: ['a'] });
     expect(invalid.status).toBe(400);
     expect((await readError(invalid)).fieldErrors).toEqual([
-      { field: 'id', message: 'Invalid uuid' },
+      { field: 'id', message: 'レコード ID は UUID 形式で指定してください' },
       { field: 'limit', message: 'Number must be less than or equal to 100' },
     ]);
   });
@@ -1581,9 +1536,7 @@ describe('アプリ側の Zod が別インスタンスのとき', () => {
   });
 
   it('OpenAPI 文書に入力と応答のスキーマが載る', () => {
-    expect(
-      app.getOpenAPIDocument(DOC_CONFIG).paths['/api/clients/{id}']?.get?.parameters,
-    ).toMatchObject([
+    expect(app.readDocument().paths['/api/clients/{id}']?.get?.parameters).toMatchObject([
       { name: 'id', in: 'path', schema: { type: 'string', format: 'uuid' } },
       { name: 'limit', in: 'query', required: true },
       { name: 'tag', in: 'query', required: false, schema: { type: 'array' } },
@@ -1598,7 +1551,7 @@ const snippetDirectory = `${packageRoot}/route-misuse-snippets/`;
 const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
-import { createKeelApp, keelMutationRoute, keelPublicRoute, keelRoute, type KeelRoute, type KeelRouteInputSchema } from '@keel/runtime/http';
+import { keelMutationRoute, keelPublicRoute, keelRoute, type KeelRoute, type KeelRouteInputSchema } from '@keel/runtime/http';
 import { MoneySchema, newIntegerQueryParamSchema, newRecordIdSchema, parseMoney, type KeelDatabase, type KeelReadOnlyDatabase, type RwTxContext } from '@keel/runtime';
 import { z } from '@hono/zod-openapi';
 import { okAsync } from 'neverthrow';
@@ -1607,7 +1560,6 @@ const path = '/api/x';
 const response = { status: 200, description: 'ok', schema: z.object({ ok: z.boolean() }).strict() } as const;
 const handler = () => okAsync({ ok: true });
 const invoice = { status: 200, description: 'invoice', schema: z.object({ total: MoneySchema }).strict() } as const;
-const reportInternalError = () => undefined;
 declare const db: KeelDatabase;
 declare const readOnlyDb: KeelReadOnlyDatabase;
 const created = { ...response, status: 201 } as const;
@@ -1620,7 +1572,7 @@ const VALID: Readonly<Record<string, string>> = {
       keelRoute({ method: 'get', path, access: ['admin', 'viewer'], request: {}, response, handler }),
       keelPublicRoute({ method: 'get', path, request: {}, response, handler }),
     ];
-    createKeelApp<Role>({ reportInternalError, routes });`,
+    routes;`,
   更新系の定義と登録: `
     const params = z.object({ id: newRecordIdSchema('clients') }).strict();
     const body = z.object({ name: z.string() }).strict();
@@ -1630,7 +1582,7 @@ const VALID: Readonly<Record<string, string>> = {
       keelMutationRoute({ method: 'patch', path, access: ['admin'], request: { query: body }, response, handler }),
       keelMutationRoute({ method: 'delete', path: '/api/x/{id}', access: ['admin'], request: { params }, response: { status: 204, description: 'none' }, handler: () => okAsync(undefined) }),
     ];
-    createKeelApp<Role>({ reportInternalError, routes, db });`,
+    routes;`,
   読み取り専用トランザクションを張る読み取り: `
     keelRoute({
       method: 'get', path, access: ['admin'], request: {}, response,
@@ -1956,7 +1908,7 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   ],
   [
     '存在しないロール名を登録する',
-    `createKeelApp<Role>({ reportInternalError, routes: [keelRoute({ method: 'get', path, access: ['admni'], request: {}, response, handler })] });`,
+    `const routes: readonly KeelRoute<Role>[] = [keelRoute({ method: 'get', path, access: ['admni'], request: {}, response, handler })];`,
     2322,
     '"admni"',
   ],
@@ -2023,7 +1975,7 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   ],
   [
     '更新系で存在しないロール名を登録する',
-    `createKeelApp<Role>({ reportInternalError, routes: [keelMutationRoute({ method: 'post', path, access: ['admni'], request: {}, response, handler })] });`,
+    `const routes: readonly KeelRoute<Role>[] = [keelMutationRoute({ method: 'post', path, access: ['admni'], request: {}, response, handler })];`,
     2322,
     '"admni"',
   ],

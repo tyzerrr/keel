@@ -24,8 +24,11 @@ import type {
   InvalidArgumentError,
   UnavailableError,
 } from './errors.type.ts';
-import { createKeelApp, newKeelContext } from './http.ts';
 import { ApiErrorResponseSchema } from './http-error.type.ts';
+import { createMemoryIdempotencyStore, IDEMPOTENCY_KEY_HEADER } from './idempotency.ts';
+import { IdempotencyLeaseDurationMsSchema } from './idempotency.type.ts';
+import { createKeelApp } from './keel-app.ts';
+import { keelMutationRoute, keelRoute } from './keel-route.ts';
 import { parsePaginationQuery } from './pagination.ts';
 import { parseRecordId } from './record-id.ts';
 import type { RecordId } from './record-id.type.ts';
@@ -1828,63 +1831,80 @@ describe('U+0000 を含む入力のエラー変換 (22021 / 22P05)', () => {
 
     const app = createKeelApp<'admin'>({
       reportInternalError,
-      authMiddleware: async (c, next) => {
-        c.set('ctx', ctxA);
-        await next();
-      },
-    });
-
-    app.post('/api/invoices', async (c) => {
-      const keel = newKeelContext(c);
-      const parsed = validateZodSchema(createInvoiceBody, await c.req.json());
-      if (parsed.isErr()) {
-        return keel.error(parsed.error);
-      }
-      const saved = await db.readWriteTransaction(ctxA, (tx) => {
-        const repo = createScopedRepo(tx, invoicesTable);
-        return repo
-          .insert({ title: `tx-before-${parsed.value.amount}`, amount: 1 })
-          .andThen(() => repo.insert(parsed.value));
-      });
-      return saved.match(
-        (row) => keel.json(row, 201),
-        (error) => keel.error(error),
+      authenticate: () => ctxA,
+      db,
+      idempotencyStore: createMemoryIdempotencyStore({
+        leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(600_000),
+      }),
+      routes: [
+        keelMutationRoute({
+          method: 'post',
+          path: '/api/invoices',
+          access: ['admin'],
+          request: { body: createInvoiceBody },
+          response: { status: 204, description: 'created' },
+          handler: ({ tx, input: { body } }) => {
+            const repo = createScopedRepo(tx, invoicesTable);
+            return repo
+              .insert({ title: `tx-before-${body.amount}`, amount: 1 })
+              .andThen(() => repo.insert(body))
+              .map(() => undefined);
+          },
+        }),
+        keelMutationRoute({
+          method: 'post',
+          path: '/api/documents',
+          access: ['admin'],
+          request: { body: createDocumentBody },
+          response: { status: 204, description: 'created' },
+          handler: ({ tx, input: { body } }) =>
+            createScopedRepo(tx, documentsTable)
+              .insert(body)
+              .map(() => undefined),
+        }),
+        keelRoute({
+          method: 'get',
+          path: '/api/invoices',
+          access: ['admin'],
+          request: { query: z.object({ q: z.string() }).strict() },
+          response: {
+            status: 200,
+            description: 'invoices',
+            schema: z
+              .object({
+                items: z.array(z.object({ title: z.string() }).strict()),
+                total: z.number(),
+              })
+              .strict(),
+          },
+          handler: ({ ctx, input: { query } }) => {
+            const where = ilike(invoicesTable.title, `%${escapeLikePattern(query.q)}%`);
+            return db.readOnlyTransaction(ctx, (tx) => {
+              const reader = createScopedReader(tx, invoicesTable);
+              return reader
+                .findPage({ where, orderBy: [asc(invoicesTable.title)], pagination: firstPage })
+                .andThen((rows) =>
+                  reader
+                    .count(where)
+                    .map((total) => ({ items: rows.map(({ title }) => ({ title })), total })),
+                );
+            });
+          },
+        }),
+      ],
+    })._unsafeUnwrap();
+    const get = async (path: string) => app.fetch(new Request(`http://localhost${path}`));
+    const post = async (path: string, body: unknown) =>
+      app.fetch(
+        new Request(`http://localhost${path}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            [IDEMPOTENCY_KEY_HEADER]: JSON.stringify(body).replaceAll(/[^a-zA-Z0-9]/g, '-'),
+          },
+          body: JSON.stringify(body),
+        }),
       );
-    });
-
-    app.post('/api/documents', async (c) => {
-      const keel = newKeelContext(c);
-      const parsed = validateZodSchema(createDocumentBody, await c.req.json());
-      if (parsed.isErr()) {
-        return keel.error(parsed.error);
-      }
-      const saved = await db.readWriteTransaction(ctxA, (tx) =>
-        createScopedRepo(tx, documentsTable).insert(parsed.value),
-      );
-      return saved.match(
-        (row) => keel.json(row, 201),
-        (error) => keel.error(error),
-      );
-    });
-
-    app.get('/api/invoices', async (c) => {
-      const keel = newKeelContext(c);
-      const q = c.req.query('q');
-      const where =
-        q !== undefined && q.length > 0
-          ? ilike(invoicesTable.title, `%${escapeLikePattern(q)}%`)
-          : undefined;
-      const listed = await db.readOnlyTransaction(ctxA, (tx) => {
-        const reader = createScopedReader(tx, invoicesTable);
-        return reader
-          .findPage({ where, orderBy: [asc(invoicesTable.title)], pagination: firstPage })
-          .andThen((items) => reader.count(where).map((total) => ({ items, total })));
-      });
-      return listed.match(
-        (data) => keel.json(data, 200),
-        (error) => keel.error(error),
-      );
-    });
 
     const expectedBadRequest = {
       error: {
@@ -1895,11 +1915,7 @@ describe('U+0000 を含む入力のエラー変換 (22021 / 22P05)', () => {
       },
     };
 
-    const postTextRes = await app.request('/api/invoices', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: 'a\u0000b', amount: 250 }),
-    });
+    const postTextRes = await post('/api/invoices', { title: 'a\u0000b', amount: 250 });
     expect(postTextRes.status).toBe(400);
     const postTextBody = validateZodSchema(
       ApiErrorResponseSchema,
@@ -1909,16 +1925,15 @@ describe('U+0000 を含む入力のエラー変換 (22021 / 22P05)', () => {
     expect(JSON.stringify(postTextBody)).not.toContain('22021');
     expect(JSON.stringify(postTextBody)).not.toContain('UTF8');
 
-    const getSearchRes = await app.request('/api/invoices?q=a%00b');
+    const getSearchRes = await get('/api/invoices?q=a%00b');
     expect(getSearchRes.status).toBe(400);
     expect(
       validateZodSchema(ApiErrorResponseSchema, await getSearchRes.json())._unsafeUnwrap(),
     ).toEqual(expectedBadRequest);
 
-    const postJsonbRes = await app.request('/api/documents', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: 'DocBad', metadata: { note: 'a\u0000b' } }),
+    const postJsonbRes = await post('/api/documents', {
+      title: 'DocBad',
+      metadata: { note: 'a\u0000b' },
     });
     expect(postJsonbRes.status).toBe(400);
     expect(
@@ -1927,14 +1942,10 @@ describe('U+0000 を含む入力のエラー変換 (22021 / 22P05)', () => {
 
     expect(reportInternalError).not.toHaveBeenCalled();
 
-    const followUpPost = await app.request('/api/invoices', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ title: 'NormalInvoice', amount: 500 }),
-    });
-    expect(followUpPost.status).toBe(201);
+    const followUpPost = await post('/api/invoices', { title: 'NormalInvoice', amount: 500 });
+    expect(followUpPost.status).toBe(204);
 
-    const followUpGet = await app.request('/api/invoices?q=NormalInvoice');
+    const followUpGet = await get('/api/invoices?q=NormalInvoice');
     expect(followUpGet.status).toBe(200);
     const followUpData = validateZodSchema(
       z.object({
@@ -1946,7 +1957,7 @@ describe('U+0000 を含む入力のエラー変換 (22021 / 22P05)', () => {
     expect(followUpData.total).toBe(1);
     expect(followUpData.items.map((item) => item.title)).toEqual(['NormalInvoice']);
 
-    const rolledBackCheck = await app.request('/api/invoices?q=tx-before-250');
+    const rolledBackCheck = await get('/api/invoices?q=tx-before-250');
     expect(rolledBackCheck.status).toBe(200);
     const rolledBackData = validateZodSchema(
       z.object({ items: z.array(z.unknown()), total: z.number() }),
