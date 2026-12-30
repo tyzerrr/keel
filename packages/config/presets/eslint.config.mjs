@@ -668,6 +668,12 @@ const webGroup = {
       message:
         'web からサーバー専用パッケージ (drizzle-orm / pg / hono) を import できません。API は features/*/api.ts 経由で呼んでください。',
     },
+    {
+      regex:
+        '^(axios|ky|ofetch|got|superagent|wretch|undici|cross-fetch|node-fetch|isomorphic-fetch|whatwg-fetch|graphql-request|socket\\.io-client|jquery)(/|$)',
+      message:
+        'web から HTTP クライアントのライブラリを import できません。取得は @keel/ui の apiGet、更新は apiMutation を features/*/api.ts に書いて使ってください。',
+    },
   ],
 };
 
