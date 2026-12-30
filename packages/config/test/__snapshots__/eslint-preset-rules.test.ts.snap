@@ -330,8 +330,8 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
-      "no-restricted-imports [2] path {"name":"@hono/zod-openapi","importNames":["OpenAPIHono"],"message":"OpenAPIHono を直接生成せず、@keel/runtime/http の createKeelApp / KeelApp を使ってください。"}",
-      "no-restricted-imports [2] pattern {"regex":"^hono(/|$)","message":"apps/api では hono を直接 import せず、@keel/runtime/http の KeelContext / newKeelContext / createKeelApp / requireRole / publicRoute を使ってください。"}",
+      "no-restricted-imports [2] path {"name":"@hono/zod-openapi","importNames":["OpenAPIHono"],"message":"OpenAPIHono を直接生成せず、@keel/runtime/http の createKeelApp を使ってください。"}",
+      "no-restricted-imports [2] pattern {"regex":"^hono(/|$)","message":"apps/api では hono を直接 import せず、@keel/runtime/http の createKeelApp / keelPublicRoute / keelRoute / keelMutationRoute を使ってください。"}",
     ],
     "paths": [
       "apps/api/src/x.ts",
@@ -354,6 +354,8 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   {
     "entries": [
       "no-restricted-imports [2] path {"name":"@hono/zod-openapi","importNames":["default"],"message":"Hono のアプリを直接作らないでください。createKeelApp() が入れる認証・パスの検査・冪等性の準備を通らなくなります。@keel/runtime/http の createKeelApp() が返すアプリを使ってください。"}",
+      "no-restricted-imports [2] pattern {"regex":"^@hono/zod-openapi(/|$)","importNames":["createRoute","RouteConfig","RouteHandler","RouteHook","RouteConfigToEnv","RouteConfigToTypedResponse","extendZodWithOpenApi"],"allowTypeImports":true,"message":"@hono/zod-openapi の createRoute や旧ルート構築 API を直接使わず、@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute を使ってください。"}",
+      "no-restricted-syntax [2] {"selector":"TSImportEqualsDeclaration[importKind!='type'] > TSExternalModuleReference > Literal.expression[value=/^@hono\\\\/zod-openapi(\\\\/|$)/]","message":"@hono/zod-openapi の createRoute や旧ルート構築 API を直接使わず、@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute を使ってください。"}",
     ],
     "paths": [
       "apps/api/src/x.ts",
@@ -430,7 +432,7 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-syntax [2] {"selector":"CallExpression:matches([callee.object.name='document'], [callee.object.property.name=/^(document|ownerDocument|contentDocument)$/], [callee.object.property.value=/^(document|ownerDocument|contentDocument)$/]):matches([callee.property.name=/^(write|writeln)$/], [callee.property.value=/^(write|writeln)$/])","message":"document.write / document.writeln は XSS の原因になるため禁止です。JSX で描画してください。"}",
       "no-restricted-syntax [2] {"selector":"CallExpression:matches([callee.type='Identifier'][callee.name=/^(useQuery|useSuspenseQuery|useInfiniteQuery|useSuspenseInfiniteQuery|useMutation|queryOptions|infiniteQueryOptions|mutationOptions)$/], [callee.type='MemberExpression']:matches([callee.property.name=/^(useQuery|useSuspenseQuery|useInfiniteQuery|useSuspenseInfiniteQuery|useMutation|queryOptions|infiniteQueryOptions|mutationOptions)$/], [callee.property.value=/^(useQuery|useSuspenseQuery|useInfiniteQuery|useSuspenseInfiniteQuery|useMutation|queryOptions|infiniteQueryOptions|mutationOptions)$/])) > ObjectExpression > Property:matches([key.name='retry'], [key.value='retry'])","message":"useQuery / useMutation で retry を個別に上書きせず、@keel/ui の createKeelQueryClient の既定のリトライ方針に従ってください。"}",
       "no-restricted-syntax [2] {"selector":"CallExpression[callee.object.name='Object'][callee.property.name='assign'] > ObjectExpression > Property:matches([key.name=/^(innerHTML|outerHTML)$/], [key.value=/^(innerHTML|outerHTML)$/])","message":"innerHTML / outerHTML への代入は XSS の原因になるため禁止です。textContent か JSX を使ってください。"}",
-      "no-restricted-syntax [2] {"selector":"CallExpression[callee.type='MemberExpression'][callee.object.name=/^(app|api|router)$/]:matches([callee.property.name=/^(get|post|put|patch|delete|all|on|options|head)$/], [callee.property.value=/^(get|post|put|patch|delete|all|on|options|head)$/])","message":"Hono の app.get などで直接ルートを登録せず、createRoute と app.openapi で OpenAPI に登録してください。"}",
+      "no-restricted-syntax [2] {"selector":"CallExpression[callee.type='MemberExpression'][callee.object.name=/^(app|api|router)$/]:matches([callee.property.name=/^(get|post|put|patch|delete|all|on|options|head)$/], [callee.property.value=/^(get|post|put|patch|delete|all|on|options|head)$/])","message":"Hono の app.get などで直接ルートを登録せず、@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し、createKeelApp の routes に渡してください。"}",
       "no-restricted-syntax [2] {"selector":"JSXAttribute[name.name='dangerouslySetInnerHTML']","message":"dangerouslySetInnerHTML は XSS の原因になるため禁止です。文字列は JSX の子要素として描画してください。"}",
       "no-restricted-syntax [2] {"selector":"Literal[value=/^[\\\\s\\\\u0000-\\\\u001f]*javascript:/i]","message":"javascript: URL は XSS の原因になるため禁止です。イベントハンドラかルーターのリンクを使ってください。"}",
       "no-restricted-syntax [2] {"selector":"MemberExpression:matches([computed=true][property.value='webdriver'], [property.name='webdriver'][object.property.name='navigator'])","message":"navigator.webdriver で自動テストを検知して挙動を変えることは禁止です。"}",
@@ -441,7 +443,7 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
       "no-restricted-syntax [2] {"selector":"Property:matches([key.name='dangerouslySetInnerHTML'], [key.value='dangerouslySetInnerHTML'])","message":"dangerouslySetInnerHTML は XSS の原因になるため禁止です。文字列は JSX の子要素として描画してください。"}",
       "no-restricted-syntax [2] {"selector":"TemplateElement[value.raw=/^[\\\\s\\\\u0000-\\\\u001f]*javascript:/i]","message":"javascript: URL は XSS の原因になるため禁止です。イベントハンドラかルーターのリンクを使ってください。"}",
       "no-restricted-syntax [2] {"selector":"VariableDeclarator[init.name='navigator'] > ObjectPattern > Property[key.name='webdriver']","message":"navigator.webdriver で自動テストを検知して挙動を変えることは禁止です。"}",
-      "no-restricted-syntax [2] {"selector":"VariableDeclarator[init.name=/^(app|api|router)$/] > ObjectPattern > Property:matches([key.name=/^(get|post|put|patch|delete|all|on|options|head)$/], [key.value=/^(get|post|put|patch|delete|all|on|options|head)$/])","message":"Hono の app.get などで直接ルートを登録せず、createRoute と app.openapi で OpenAPI に登録してください。"}",
+      "no-restricted-syntax [2] {"selector":"VariableDeclarator[init.name=/^(app|api|router)$/] > ObjectPattern > Property:matches([key.name=/^(get|post|put|patch|delete|all|on|options|head)$/], [key.value=/^(get|post|put|patch|delete|all|on|options|head)$/])","message":"Hono の app.get などで直接ルートを登録せず、@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し、createKeelApp の routes に渡してください。"}",
     ],
     "paths": [
       "packages/shared/src/x.ts",

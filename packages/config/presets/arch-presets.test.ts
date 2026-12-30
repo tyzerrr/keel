@@ -1470,7 +1470,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       });
 
       it.each([
-        ["import { createRoute, z } from '@hono/zod-openapi';\nexport const r = [createRoute, z];\n"],
+        ["import { z } from '@hono/zod-openapi';\nexport const r = z;\n"],
         [
           "import { createKeelApp, requireRole, publicRoute } from '@keel/runtime/http';\nexport const a = [createKeelApp, requireRole, publicRoute];\n",
         ],
