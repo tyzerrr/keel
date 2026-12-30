@@ -129,6 +129,36 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
       code: 'export const newTimer = (): Promise<number> => Promise.resolve(1);',
     },
     {
+      name: 'ローカルで定義した Result / ResultAsync の静的メソッドを返す newXxx は、別名を経由しても許可される',
+      filename,
+      code: 'const Result = { fromThrowable: (fn: () => string) => fn }; const ResultAsync = { fromPromise: (p: Promise<number>) => p }; const f = Result.fromThrowable; const g = ResultAsync.fromPromise; export const newA = () => Result.fromThrowable(read); export const newB = () => f(read); export const newC = () => ResultAsync.fromPromise(load()); export const newD = () => g(load());',
+    },
+    {
+      name: 'neverthrow 以外から import した Result / ResultAsync の静的メソッドを返す newXxx は、別名を経由しても許可される',
+      filename,
+      code: "import { Result, ResultAsync } from './other.ts'; const f = Result.fromThrowable; const g = ResultAsync.fromPromise; export const newA = () => Result.fromThrowable(read); export const newB = () => f(read); export const newC = () => ResultAsync.fromPromise(load()); export const newD = () => g(load());",
+    },
+    {
+      name: '引数で受け取った Result の静的メソッドを返す newXxx は許可される',
+      filename,
+      code: 'export const newA = (Result: Factory) => Result.fromThrowable(read);',
+    },
+    {
+      name: 'Result の関数型注釈がある let へ後から代入した関数は、注釈がなくても parseXxx として許可される',
+      filename,
+      code: `${resultImport}export let parseA: (v: string) => Result<A, E>; parseA = (v) => validateZodSchema(A, v);`,
+    },
+    {
+      name: 'Result の関数型注釈がある let へ再代入した関数を別名で公開しても、parseXxx として許可される',
+      filename,
+      code: `${resultImport}let impl: (v: string) => Result<A, E> = (v) => validateZodSchema(A, v); impl = (v) => validateZodSchema(A, v); export const parseB = impl;`,
+    },
+    {
+      name: '戻り値の型注釈があり、本体も Result 以外を返す newXxx は許可される',
+      filename,
+      code: `${resultImport}type Count = number; export const newA = (v: number): Count => ok(v).unwrapOr(1); export const newB: () => unknown = () => newRow('a');`,
+    },
+    {
       name: 'テストファイルは対象外',
       filename: '/repo/packages/runtime/src/invoice.test.ts',
       code: `${resultImport}export const parseFixture = (v: string) => v; export const newFixture = () => ok(1);`,
@@ -176,7 +206,7 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
     ...newBypassCases({
       target: 'ResultAsync.fromPromise',
       args: 'load(), newErr',
-      prelude: resultImport,
+      prelude: "import { ResultAsync } from 'neverthrow';",
       use: (call) => `export const newA = () => ${call}.map(readId);`,
       filename,
       covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
@@ -190,6 +220,55 @@ ruleTester.run('parse-returns-result', parseReturnsResultRule, {
         { messageId: 'newMustNotReturnResult', data: { name: 'newA' } },
         { messageId: 'newMustNotReturnResult', data: { name: 'newB' } },
       ],
+    },
+    {
+      name: '値として import した neverthrow の Result / ResultAsync の静的メソッドを返す newXxx は禁止',
+      filename,
+      code: "import { Result, ResultAsync } from 'neverthrow'; const f = Result.fromThrowable; export const newA = () => Result.fromThrowable(read)(); export const newB = () => f(read)(); export const newC = () => ResultAsync.fromPromise(load(), newErr);",
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newA' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newB' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newC' } },
+      ],
+    },
+    {
+      name: '同名の型だけを宣言していても、グローバルの Result の静的メソッドや ok を返す newXxx は禁止',
+      filename,
+      code: 'type Result = string; interface ok { readonly id: string } export const newA = () => Result.fromThrowable(read)(); export const newB = () => ok(1);',
+      errors: [
+        { messageId: 'newMustNotReturnResult', data: { name: 'newA' } },
+        { messageId: 'newMustNotReturnResult', data: { name: 'newB' } },
+      ],
+    },
+    {
+      name: '戻り値を unknown と注釈しても、本体が Result を返す newXxx は禁止',
+      filename,
+      code: `${resultImport}export const newA = (): unknown => ok(1);`,
+      errors: [{ messageId: 'newMustNotReturnResult', data: { name: 'newA' } }],
+    },
+    {
+      name: '変数の関数型注釈で戻り値を unknown にしても、本体が Result を返す newXxx は禁止',
+      filename,
+      code: `${resultImport}export const newB: () => unknown = () => ok(1);`,
+      errors: [{ messageId: 'newMustNotReturnResult', data: { name: 'newB' } }],
+    },
+    {
+      name: '戻り値を unknown と注釈した変数を別名で公開しても、本体が Result を返す newXxx は禁止',
+      filename,
+      code: `${resultImport}const hidden: () => unknown = () => ok(1); export const newC = hidden;`,
+      errors: [{ messageId: 'newMustNotReturnResult', data: { name: 'newC' } }],
+    },
+    {
+      name: 'ローカルの型別名で Result を隠しても、本体が Result を返す newXxx は禁止',
+      filename,
+      code: `${resultImport}type Outcome<T, E> = Result<T, E>; export const newD = (): Outcome<number, never> => ok(1);`,
+      errors: [{ messageId: 'newMustNotReturnResult', data: { name: 'newD' } }],
+    },
+    {
+      name: 'Result 以外の関数型注釈がある let へ代入した関数は、parseXxx として禁止',
+      filename,
+      code: 'export let parseA: (v: string) => unknown; parseA = (v) => validateZodSchema(A, v);',
+      errors: [{ messageId: 'parseMustReturnResult', data: { name: 'parseA' } }],
     },
     {
       name: '途中の変数の関数型注釈で Result を隠しても、newXxx が指す関数が Result を返すなら禁止',

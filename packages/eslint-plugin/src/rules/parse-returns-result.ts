@@ -3,13 +3,8 @@ import { createRule } from '../create-rule.ts';
 import { climbWrappers } from '../expression.ts';
 import { isTestFile } from '../file-target.ts';
 import { readInvocation } from '../invocation.ts';
-import {
-  reachesOrigin,
-  readModuleExport,
-  readTypeModulePath,
-  traceBindingTarget,
-  traceOrigins,
-} from '../origin.ts';
+import { isGlobalName } from '../object-use.ts';
+import { reachesOrigin, readModuleExport, readTypeModulePath, traceOrigins } from '../origin.ts';
 import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
 
 const TRACE_OPTIONS: TraceOptions = { mutable: true };
@@ -125,11 +120,8 @@ const isFactoryOrigin = (
   if (node.type !== AST_NODE_TYPES.Identifier) {
     return isModuleFactory(origin);
   }
-  if (path.length > 0) {
-    return RESULT_STATIC_FACTORIES.has([node.name, ...path].join('.'));
-  }
-  const definitions = ASTUtils.findVariable(sourceCode.getScope(node), node)?.defs ?? [];
-  return definitions.length === 0 && RESULT_FACTORY_NAMES.has(node.name);
+  const factoryNames = path.length > 0 ? RESULT_STATIC_FACTORIES : RESULT_FACTORY_NAMES;
+  return isGlobalName(node, sourceCode) && factoryNames.has([node.name, ...path].join('.'));
 };
 
 const readCallOrigins = (
@@ -315,9 +307,8 @@ export const parseReturnsResultRule = createRule<
           : null;
       }
       const returnsResult =
-        returnType === null
-          ? results.some((result) => returnsFactoryResult(result, sourceCode))
-          : referencesResultType(returnType, sourceCode);
+        (returnType !== null && referencesResultType(returnType, sourceCode)) ||
+        results.some((result) => returnsFactoryResult(result, sourceCode));
       return NEW_NAME_PATTERN.test(name) && returnsResult ? 'newMustNotReturnResult' : null;
     };
 
@@ -350,7 +341,7 @@ export const parseReturnsResultRule = createRule<
       });
       const hiddenByAnnotation = new Set(
         declaredAsResult.flatMap(({ id }) =>
-          traceBindingTarget(id, sourceCode, TRACE_OPTIONS).map(({ node }) => node),
+          traceOrigins(id, sourceCode, TRACE_OPTIONS).map(({ node }) => node),
         ),
       );
       const functions = origins.flatMap(({ node, path }) => {
