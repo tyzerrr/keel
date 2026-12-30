@@ -1,6 +1,7 @@
 import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
-import { readModuleExportName } from '../ast.ts';
+import { readModuleExportName, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { unwrapExpression } from '../expression.ts';
 import { readModuleExport, traceOrigins } from '../origin.ts';
 import type { ValueOrigin } from '../origin.type.ts';
 
@@ -51,17 +52,24 @@ const readGuardedExport = (
     : null;
 };
 
+const readNamespaceSource = (node: TSESTree.Node): string | null => {
+  if (node.type === AST_NODE_TYPES.ImportExpression) {
+    return readStaticString(unwrapExpression(node.source));
+  }
+  return node.type === AST_NODE_TYPES.ImportNamespaceSpecifier &&
+    node.parent.type === AST_NODE_TYPES.ImportDeclaration &&
+    node.parent.importKind !== 'type'
+    ? node.parent.source.value
+    : null;
+};
+
 const readGuardedNamespace = ({
   node,
   path,
-}: ValueOrigin): { readonly source: string; readonly name: string } | null =>
-  path.length === 0 &&
-  node.type === AST_NODE_TYPES.ImportNamespaceSpecifier &&
-  node.parent.type === AST_NODE_TYPES.ImportDeclaration &&
-  node.parent.importKind !== 'type' &&
-  isGuardedModule(node.parent.source.value)
-    ? { source: node.parent.source.value, name: '*' }
-    : null;
+}: ValueOrigin): { readonly source: string; readonly name: string } | null => {
+  const source = path.length === 0 ? readNamespaceSource(node) : null;
+  return source !== null && isGuardedModule(source) ? { source, name: '*' } : null;
+};
 
 const listContainedValues = (node: TSESTree.Node): readonly TSESTree.Node[] => {
   if (node.type === AST_NODE_TYPES.ObjectExpression) {
@@ -98,13 +106,10 @@ export const noReexportGuardedApiRule = createRule({
     const { sourceCode } = context;
     const visited = new Set<TSESTree.Node>();
 
-    const checkExportedValue = (value: TSESTree.Node, isContained: boolean): void => {
+    const checkExportedValue = (value: TSESTree.Node): void => {
       const origins = traceOrigins(value, sourceCode, { mutable: true });
       const guarded = origins
-        .map(
-          (origin) =>
-            readGuardedExport(origin) ?? (isContained ? readGuardedNamespace(origin) : null),
-        )
+        .map((origin) => readGuardedExport(origin) ?? readGuardedNamespace(origin))
         .find((api) => api !== null);
       if (guarded) {
         context.report({ node: value, messageId: 'noReexportGuardedApi', data: guarded });
@@ -116,7 +121,7 @@ export const noReexportGuardedApiRule = createRule({
         }
         visited.add(node);
         for (const contained of listContainedValues(node)) {
-          checkExportedValue(contained, true);
+          checkExportedValue(contained);
         }
       }
     };
@@ -148,19 +153,19 @@ export const noReexportGuardedApiRule = createRule({
         }
         for (const specifier of node.specifiers) {
           if (specifier.exportKind !== 'type') {
-            checkExportedValue(specifier.local, false);
+            checkExportedValue(specifier.local);
           }
         }
         if (node.declaration?.type === AST_NODE_TYPES.VariableDeclaration) {
           for (const { identifiers } of sourceCode.getDeclaredVariables(node.declaration)) {
             for (const identifier of identifiers) {
-              checkExportedValue(identifier, false);
+              checkExportedValue(identifier);
             }
           }
         }
       },
       ExportDefaultDeclaration(node) {
-        checkExportedValue(node.declaration, false);
+        checkExportedValue(node.declaration);
       },
     };
   },
