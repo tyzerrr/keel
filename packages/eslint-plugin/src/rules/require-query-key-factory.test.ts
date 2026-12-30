@@ -16,6 +16,19 @@ const IMPORT_DEFINE = "import { defineQueryKeys, queryParams } from '@keel/ui';"
 const OUTSIDE = [{ messageId: 'queryKeyOutsideFactory' }] as const;
 const INVALID_FILE = [{ messageId: 'invalidQueryKeysFile' }] as const;
 
+const PREDICATE = [{ messageId: 'predicateFilter' }] as const;
+
+const QUERY_FILTER_METHODS = [
+  'isFetching',
+  'getQueriesData',
+  'setQueriesData',
+  'removeQueries',
+  'resetQueries',
+  'cancelQueries',
+  'invalidateQueries',
+  'refetchQueries',
+] as const;
+
 const POSITIONAL_KEY_METHODS = [
   'getQueryData',
   'setQueryData',
@@ -430,12 +443,170 @@ ruleTester.run(
   },
 );
 
+ruleTester.run('require-query-key-factory (predicate の禁止)', requireQueryKeyFactoryRule, {
+  valid: [
+    ...newBypassSnippets({
+      target: '{ queryKey: clientQueryKeys.list.all, exact: true }',
+      prelude: IMPORT_KEYS,
+      use: (x) => `void qc.invalidateQueries(${x});`,
+      filename: PAGE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'copy'],
+    }),
+    {
+      name: 'QueryClient のフィルタではない predicate は対象外',
+      filename: PAGE,
+      code: 'const rule = { predicate: (value) => value > 0 }; rows.filterBy({ predicate: isOpen }); select(rule);',
+    },
+    {
+      name: '静的に決まらない計算プロパティ名と、第 2 引数の predicate は対象外',
+      filename: PAGE,
+      code: 'qc.resetQueries({ [name]: isOpen }); qc.refetchQueries({ type: "active" }, { predicate: isOpen });',
+    },
+    ...[
+      "qc.refetchQueries(...[{ type: 'active' }, { predicate: isOpen }]);",
+      "const args = [{ type: 'active' }, { predicate: isOpen }]; qc.refetchQueries(...args);",
+      "qc.refetchQueries(...[...[{ type: 'active' }, { predicate: isOpen }]]);",
+      'qc.refetchQueries(...[, { predicate: isOpen }]);',
+      'qc.refetchQueries({ queryKey: clientQueryKeys.all }, ...[{ predicate: isOpen }]);',
+      'qc.refetchQueries(...[]); qc.refetchQueries(...args); qc.refetchQueries(...{ predicate: isOpen });',
+      'const pages = [{ predicate: isOpen }]; qc.refetchQueries(...pages.items);',
+      'rows.filterBy(...[{ predicate: isOpen }]);',
+    ].map((statements) => ({
+      name: `展開した引数でも、第 1 引数のフィルタに predicate がなければ対象外: ${statements}`,
+      filename: PAGE,
+      code: `${IMPORT_KEYS} ${statements}`,
+    })),
+    {
+      name: '自分自身や互いを展開して再代入する引数の配列でも停止する',
+      filename: PAGE,
+      code: `let a = [{ type: 'active' }]; let b = [...a]; ${Array.from({ length: 12 }, () => 'a = [...a, ...b, ...a]; b = [...b, ...a, ...b];').join(' ')} qc.refetchQueries(...a);`,
+    },
+    ...[
+      "{ ['__proto__']: { predicate: isClientQuery } }",
+      '{ __proto__ }',
+      '{ __proto__() { return { predicate: isClientQuery }; } }',
+      '{ get __proto__() { return { predicate: isClientQuery }; } }',
+      "{ __proto__: { type: 'active' } }",
+      '{ __proto__: null }',
+      '{ meta: { predicate: isClientQuery } }',
+    ].map((filters) => ({
+      name: `プロトタイプに predicate を設定しない書き方は対象外: ${filters}`,
+      filename: PAGE,
+      code: `const __proto__ = { predicate: isClientQuery }; qc.invalidateQueries(${filters});`,
+    })),
+    {
+      name: '自分自身をプロトタイプに設定して再代入するフィルタでも停止する',
+      filename: PAGE,
+      code: 'let filters = { type: "active" }; filters = { __proto__: filters, stale: true }; qc.refetchQueries(filters);',
+    },
+    {
+      name: '自分自身を展開して再代入するフィルタでも停止する',
+      filename: PAGE,
+      code: 'let filters = { type: "active" }; filters = { ...filters, stale: true }; qc.refetchQueries(filters);',
+    },
+    {
+      name: 'テストファイルは対象外',
+      filename: '/repo/apps/web/src/features/clients/clients.test.ts',
+      code: 'qc.invalidateQueries({ predicate: isClientQuery });',
+    },
+  ],
+  invalid: [
+    ...newBypassCases({
+      target: 'qc.invalidateQueries',
+      args: '{ predicate: isClientQuery }',
+      use: (call) => `void ${call};`,
+      filename: PAGE,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+      errors: PREDICATE,
+    }),
+    ...newBypassCases({
+      target: '{ predicate: isClientQuery }',
+      use: (x) => `void qc.invalidateQueries(${x});`,
+      filename: PAGE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+      errors: PREDICATE,
+    }),
+    ...QUERY_FILTER_METHODS.map((method) => ({
+      name: `${method} に predicate を渡せない`,
+      filename: PAGE,
+      code: `queryClient.${method}({ predicate: isClientQuery });`,
+      errors: PREDICATE,
+    })),
+    ...[
+      'predicate',
+      'predicate(query) { return query.queryKey[0] === "clients"; }',
+      "'predicate': isClientQuery",
+      "['predicate']: isClientQuery",
+      '[`predicate`]: isClientQuery',
+      '[KEY]: isClientQuery',
+      '...{ predicate: isClientQuery }',
+      '...base',
+      '...{ ...base }',
+      'queryKey: clientQueryKeys.list.all, predicate: isClientQuery',
+    ].map((filters) => ({
+      name: `フィルタに書けない: ${filters}`,
+      filename: PAGE,
+      code: `${IMPORT_KEYS} const KEY = 'predicate'; const base = { predicate: isClientQuery }; qc.removeQueries({ ${filters} });`,
+      errors: PREDICATE,
+    })),
+    ...QUERY_FILTER_METHODS.map((method) => ({
+      name: `${method} に predicate を展開した引数で渡せない`,
+      filename: PAGE,
+      code: `queryClient.${method}(...[{ predicate: isClientQuery }]);`,
+      errors: PREDICATE,
+    })),
+    ...[
+      'const args = [{ predicate: isClientQuery }]; qc.invalidateQueries(...args);',
+      'const args = [{ predicate: isClientQuery }] as const; qc.invalidateQueries(...args);',
+      'const filters = { predicate: isClientQuery }; qc.invalidateQueries(...[filters, options]);',
+      'qc.invalidateQueries(...(enabled ? [{ predicate: isClientQuery }] : []));',
+      'let args = []; args = [{ predicate: isClientQuery }]; qc.invalidateQueries(...args);',
+      'const base = [{ predicate: isClientQuery }]; qc.invalidateQueries(...[...base]);',
+      'qc.invalidateQueries(...[...[], { predicate: isClientQuery }]);',
+      'qc.invalidateQueries(...[{ ...{ predicate: isClientQuery } }]);',
+      'let args = [{ predicate: isClientQuery }]; args = [...args]; qc.invalidateQueries(...args);',
+      'const invalidate = qc.invalidateQueries; invalidate(...[{ predicate: isClientQuery }]);',
+    ].map((code) => ({
+      name: `引数の展開で predicate を渡せない: ${code}`,
+      filename: PAGE,
+      code,
+      errors: PREDICATE,
+    })),
+    ...[
+      '{ __proto__: { predicate: isClientQuery } }',
+      "{ '__proto__': { predicate: isClientQuery } }",
+      "{ type: 'active' as const, __proto__: { predicate: isClientQuery } }",
+      '{ __proto__: proto }',
+      '{ __proto__: enabled ? proto : null }',
+      '{ __proto__: { __proto__: proto } }',
+      '{ __proto__: { ...proto } }',
+      '...[{ __proto__: proto }]',
+    ].map((filters) => ({
+      name: `プロトタイプで predicate を渡せない: ${filters}`,
+      filename: PAGE,
+      code: `const proto = { predicate: isClientQuery }; qc.invalidateQueries(${filters});`,
+      errors: PREDICATE,
+    })),
+  ],
+});
+
 describe('require-query-key-factory のメッセージ', () => {
   it('代わりに書く形を案内する', () => {
     const { messages } = requireQueryKeyFactoryRule.meta;
 
     expect(messages.queryKeyOutsideFactory).toContain('clientQueryKeys.list.key(page, q)');
     expect(messages.queryKeyOutsideFactory).toContain('query-keys.ts');
+    expect(messages.predicateFilter).toContain('{ queryKey: clientQueryKeys.list.all }');
+    expect(messages.featureNameMismatch).toContain('shared/query-keys.ts');
     expect(messages.invalidQueryKeysFile).toContain(
       "export const clientQueryKeys = defineQueryKeys('clients', { list: queryParams<[page: number]>() })",
     );
