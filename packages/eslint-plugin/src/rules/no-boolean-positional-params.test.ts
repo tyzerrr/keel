@@ -1,20 +1,8 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noBooleanPositionalParamsRule } from './no-boolean-positional-params.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: { ecmaFeatures: { jsx: true } },
-  },
-});
+const ruleTester = newRuleTester();
 
 const filename = '/repo/packages/cli/src/lint.ts';
 
@@ -22,6 +10,13 @@ const typeFilename = '/repo/packages/cli/src/lint.type.ts';
 
 ruleTester.run('no-boolean-positional-params', noBooleanPositionalParamsRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'fn',
+      prelude: 'const fn = (options: { readonly flag: boolean }) => options.flag;',
+      use: (x) => `export const exported = ${x};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
     {
       name: '名前付きオプションオブジェクトで真偽値を受け取るのは許可される',
       filename,
@@ -83,6 +78,16 @@ ruleTester.run('no-boolean-positional-params', noBooleanPositionalParamsRule, {
       code: 'const internal = { run: (flag: boolean) => flag }; export const run = () => internal.run(true);',
     },
     {
+      name: 'スプレッドの後ろで上書きされ export されない真偽値引数メソッドは対象外',
+      filename,
+      code: 'const base = { run: (flag: boolean) => flag, limit: 1 }; export const service = { ...base, run: (options: { readonly flag: boolean }) => options.flag };',
+    },
+    {
+      name: 'export default のスプレッドで短縮プロパティにより上書きされたメソッドは対象外',
+      filename,
+      code: 'const base = { run: (flag: boolean) => flag }; const run = (options: { readonly flag: boolean }) => options.flag; export default { ...base, run };',
+    },
+    {
       name: 'テストファイルは対象外',
       filename: '/repo/packages/cli/src/lint.test.ts',
       code: 'export const helper = (flag: boolean) => flag;',
@@ -92,8 +97,44 @@ ruleTester.run('no-boolean-positional-params', noBooleanPositionalParamsRule, {
       filename: '/repo/packages/cli/src/featuremap.type.test.ts',
       code: 'type Run = (flag: boolean) => void; export const run: Run = (flag) => flag;',
     },
+    {
+      name: '自己参照のスプレッド再代入を 30 回並べても終わる',
+      filename,
+      code: `let s: object = {};\n${Array.from({ length: 30 }, (_, i) => `s = { ...s, k${i}: ${i} };`).join('\n')}\nexport { s };`,
+    },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'fn',
+      prelude: 'const fn = (flag: boolean) => flag;',
+      use: (x) => `export const exported = ${x};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noBooleanPositionalParam', data: { name: 'flag' } }],
+    }),
+    ...newBypassCases({
+      target: 'service.run',
+      prelude: 'const service = { run: (flag: boolean) => flag };',
+      use: (x) => `export const exported = ${x};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noBooleanPositionalParam', data: { name: 'flag' } }],
+    }),
+    {
+      name: 'スプレッドで複製したオブジェクトや export default のラッパー経由でも禁止',
+      filename,
+      code: 'const base = { run: (flag: boolean) => flag }; export const service = { ...base }; export default (0, (dryRun: boolean) => dryRun);',
+      errors: [
+        { messageId: 'noBooleanPositionalParam', data: { name: 'flag' } },
+        { messageId: 'noBooleanPositionalParam', data: { name: 'dryRun' } },
+      ],
+    },
+    {
+      name: '一方で上書きした後に別の export で上書きなしスプレッドした場合は禁止',
+      filename,
+      code: 'const base = { run: (flag: boolean) => flag, limit: 1 }; export const a = { ...base, run: () => 1 }; export const b = { ...base };',
+      errors: [{ messageId: 'noBooleanPositionalParam', data: { name: 'flag' } }],
+    },
     {
       name: 'export function の boolean 位置引数は禁止',
       filename,
