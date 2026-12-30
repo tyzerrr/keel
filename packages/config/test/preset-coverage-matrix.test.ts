@@ -213,6 +213,7 @@ const ALL_GROUP_NAMES = [
   'app-no-dynamic-method-call',
   'api',
   'api-raw-db-driver',
+  'api-table-definition',
   'api-report-internal-error',
   'web',
   'web-fetch',
@@ -232,7 +233,12 @@ const E2E_LOCATIONS = ['e2eFiles', 'e2eSpecFiles', 'e2eQaSpecFiles', 'e2eFixture
 const NON_APP_LOCATIONS = [ROOT_LOCATION, ...E2E_LOCATIONS] as const;
 const PACKAGE_LOCATIONS = ['packageSourceFiles', 'packageSrcJsFiles'] as const;
 const APP_OTHER_LOCATIONS = ['appFiles', 'appSourceFiles'] as const;
-const API_LOCATIONS = ['apiSourceFiles', 'apiDbClientFiles', 'apiRawDbDriverExemptFiles'] as const;
+const API_LOCATIONS = [
+  'apiSourceFiles',
+  'apiDbClientFiles',
+  'apiDbClientTypeFiles',
+  'apiQaFiles',
+] as const;
 const WEB_LOCATIONS = ['webFiles', 'webSourceFiles', 'webSourceFiles!webSourceTestFiles'] as const;
 
 const defaultOmissions: Readonly<
@@ -332,6 +338,15 @@ const defaultOmissions: Readonly<
     omit: '生 DB ドライバ禁止は apps/api/src（db/client と __qa 除く）と packages/*/src 専用',
     locations: [...NON_APP_LOCATIONS, ...APP_OTHER_LOCATIONS, ...WEB_LOCATIONS],
   },
+  'api-table-definition': {
+    omit: 'テーブル定義の制約は apps/api/src の本番ソース（__qa 除く）専用（packages/*/src は package-allowed-imports が drizzle-orm 自体を禁止）',
+    locations: [
+      ...NON_APP_LOCATIONS,
+      ...PACKAGE_LOCATIONS,
+      ...APP_OTHER_LOCATIONS,
+      ...WEB_LOCATIONS,
+    ],
+  },
   'api-report-internal-error': {
     omit: '空 reportInternalError 禁止は apps/api/src と packages/*/src 専用',
     locations: [...NON_APP_LOCATIONS, ...APP_OTHER_LOCATIONS, ...WEB_LOCATIONS],
@@ -367,7 +382,8 @@ const defaultOmissions: Readonly<
       ...PACKAGE_LOCATIONS,
       ...APP_OTHER_LOCATIONS,
       'apiSourceFiles',
-      'apiRawDbDriverExemptFiles',
+      'apiDbClientTypeFiles',
+      'apiQaFiles',
       ...WEB_LOCATIONS,
     ],
   },
@@ -514,6 +530,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'api',
       'api-no-raw-hono-app',
       'api-raw-db-driver',
+      'api-table-definition',
       'api-report-internal-error',
       'no-runtime-testing-import',
       'app-immutable-data',
@@ -531,6 +548,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
         ...APP_BASE_GROUPS,
         'api',
         'api-no-raw-hono-app',
+        'api-table-definition',
         'api-report-internal-error',
         'api-db-client-dynamic-import',
         'no-runtime-testing-import',
@@ -544,11 +562,33 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
     ),
   },
   {
-    key: 'apiRawDbDriverExemptFiles',
+    key: 'apiDbClientTypeFiles',
+    samplePath: 'apps/api/src/adapter/infrastructure/db/client.type.ts',
+    isTestSample: false,
+    decisions: newDecisions(
+      'apiDbClientTypeFiles',
+      [
+        ...APP_BASE_GROUPS,
+        'api',
+        'api-no-raw-hono-app',
+        'api-table-definition',
+        'api-report-internal-error',
+        'no-runtime-testing-import',
+        'app-immutable-data',
+        'app-immutable-entries',
+        'app-no-dynamic-method-call',
+      ],
+      {
+        'api-raw-db-driver': 'db/client.type.ts は DB クライアントの型を公開する正規入口',
+      },
+    ),
+  },
+  {
+    key: 'apiQaFiles',
     samplePath: 'apps/api/src/__qa/x.ts',
     isTestSample: false,
     decisions: newDecisions(
-      'apiRawDbDriverExemptFiles',
+      'apiQaFiles',
       [
         'app-no-bind-call-apply',
         'app',
@@ -562,7 +602,8 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       ],
       {
         'app-qa-literal': 'apps/api/src/__qa/ は QA 境界実装のため QA リテラルを許可',
-        'api-raw-db-driver': 'apps/api/src/__qa/ と db/client.type.ts は QA DB 初期化の正規入口',
+        'api-raw-db-driver': 'apps/api/src/__qa/ は QA DB 初期化の正規入口',
+        'api-table-definition': 'apps/api/src/__qa/ は QA 用の土台で、業務テーブルを定義しない',
       },
     ),
   },
@@ -837,7 +878,8 @@ describe('項目 d: 置き場所 × group 網羅表テスト', () => {
       matrix: withPartialApiNew,
     });
     expect(partialApiNewIssues).toContain('未決定セル: (apiDbClientFiles, api-new)');
-    expect(partialApiNewIssues).toContain('未決定セル: (apiRawDbDriverExemptFiles, api-new)');
+    expect(partialApiNewIssues).toContain('未決定セル: (apiDbClientTypeFiles, api-new)');
+    expect(partialApiNewIssues).toContain('未決定セル: (apiQaFiles, api-new)');
 
     const withRawOverrideBlock = presetSource.replace(
       '    crossCuttingConfigs,\n',

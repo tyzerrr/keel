@@ -547,6 +547,25 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
+      "no-restricted-imports [2] pattern {"regex":"^drizzle-orm(/pg-core(/|$)|$)","importNames":["pgTable","pgTableCreator"],"allowTypeImports":true,"message":"pgTable / pgTableCreator を直接使わず、@keel/runtime/table の keelTable（冪等キーのテーブルは keelIdempotencyTable）を使ってください。素の定義では、テナントを含む一意制約と複合外部キーが張られません。"}",
+      "no-restricted-syntax [2] {"selector":"CallExpression > MemberExpression.callee:matches([computed=false][property.name='references'], [computed=true][property.value='references'], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='references']), CallExpression > ChainExpression.callee > MemberExpression.expression:matches([computed=false][property.name='references'], [computed=true][property.value='references'], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='references']), CallExpression > TSSatisfiesExpression.callee > MemberExpression.expression:matches([computed=false][property.name='references'], [computed=true][property.value='references'], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='references']), CallExpression > TSSatisfiesExpression.callee > ChainExpression.expression > MemberExpression.expression:matches([computed=false][property.name='references'], [computed=true][property.value='references'], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='references'])","message":"単一列の外部キー（.references()）は tenant_id を含まず、別テナントの行への参照を DB で止められないため禁止です。@keel/runtime/table の tenantRef / optionalTenantRef / optionalTenantSelfRef を使ってください。"}",
+      "no-restricted-syntax [2] {"selector":"TSImportEqualsDeclaration[importKind!='type'] > TSExternalModuleReference > Literal.expression[value=/^drizzle-orm(\\\\/pg-core(\\\\/|$)|$)/]","message":"pgTable / pgTableCreator を直接使わず、@keel/runtime/table の keelTable（冪等キーのテーブルは keelIdempotencyTable）を使ってください。素の定義では、テナントを含む一意制約と複合外部キーが張られません。"}",
+    ],
+    "paths": [
+      "apps/api/src/x.ts",
+      "apps/api/src/x.type.ts",
+      "apps/api/src/qa-main.ts",
+      "apps/api/src/qa-auth.ts",
+      "apps/api/src/qa-auth/x.type.ts",
+      "apps/api/src/adapter/infrastructure/db/client.ts",
+      "apps/api/src/adapter/presentation/routes/x.ts",
+      "apps/api/src/adapter/presentation/routes/x.type.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth.type.ts",
+      "apps/api/src/adapter/presentation/routes/qa-auth/x.type.ts",
+    ],
+  },
+  {
+    "entries": [
       "no-restricted-properties [2] {"object":"browser","property":"newContext","message":"browser.newContext は QA セッションを迂回するため禁止です。fixtures の newSession を使ってください。"}",
       "no-restricted-properties [2] {"object":"context","property":"route","message":"context.route による通信の差し替えは禁止です。実 API に対して検証してください。"}",
       "no-restricted-properties [2] {"object":"expect","property":"soft","message":"expect.soft は失敗を握りつぶすため禁止です。expect を使ってください。"}",

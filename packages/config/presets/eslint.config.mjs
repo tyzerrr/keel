@@ -30,10 +30,8 @@ const qaExemptAppFiles = [
 
 const apiSourceFiles = [`apps/api/src/**/*.${sourceExtensions}`];
 const apiDbClientFiles = ['apps/api/src/adapter/infrastructure/db/client.ts'];
-const apiRawDbDriverExemptFiles = [
-  'apps/api/src/adapter/infrastructure/db/client.type.ts',
-  `apps/api/src/__qa/**/*.${sourceExtensions}`,
-];
+const apiDbClientTypeFiles = ['apps/api/src/adapter/infrastructure/db/client.type.ts'];
+const apiQaFiles = [`apps/api/src/__qa/**/*.${sourceExtensions}`];
 
 const webFiles = [`apps/web/**/*.${sourceExtensions}`];
 const webSourceFiles = [`apps/web/src/**/*.${sourceExtensions}`];
@@ -607,6 +605,42 @@ const apiRawDbDriverGroup = {
   ],
 };
 
+const apiTableDefinitionMessage =
+  'pgTable / pgTableCreator を直接使わず、@keel/runtime/table の keelTable（冪等キーのテーブルは keelIdempotencyTable）を使ってください。素の定義では、テナントを含む一意制約と複合外部キーが張られません。';
+const apiSingleColumnReferencesMessage =
+  '単一列の外部キー（.references()）は tenant_id を含まず、別テナントの行への参照を DB で止められないため禁止です。@keel/runtime/table の tenantRef / optionalTenantRef / optionalTenantSelfRef を使ってください。';
+const referencesPropertyMatch =
+  ":matches([computed=false][property.name='references'], [computed=true][property.value='references'], [computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='references'])";
+
+const apiTableDefinitionGroup = {
+  name: 'api-table-definition',
+  scope: 'non-test',
+  importPatterns: [
+    {
+      regex: '^drizzle-orm(/pg-core(/|$)|$)',
+      importNames: ['pgTable', 'pgTableCreator'],
+      allowTypeImports: true,
+      message: apiTableDefinitionMessage,
+    },
+  ],
+  syntax: [
+    {
+      selector:
+        "TSImportEqualsDeclaration[importKind!='type'] > TSExternalModuleReference > Literal.expression[value=/^drizzle-orm(\\/pg-core(\\/|$)|$)/]",
+      message: apiTableDefinitionMessage,
+    },
+    {
+      selector: [
+        `CallExpression > MemberExpression.callee${referencesPropertyMatch}`,
+        `CallExpression > ChainExpression.callee > MemberExpression.expression${referencesPropertyMatch}`,
+        `CallExpression > TSSatisfiesExpression.callee > MemberExpression.expression${referencesPropertyMatch}`,
+        `CallExpression > TSSatisfiesExpression.callee > ChainExpression.expression > MemberExpression.expression${referencesPropertyMatch}`,
+      ].join(', '),
+      message: apiSingleColumnReferencesMessage,
+    },
+  ],
+};
+
 const reportInternalErrorProperty =
   "Property:matches([computed=false][key.name='reportInternalError'], [key.value='reportInternalError'])";
 const emptyReportInternalErrorMessage =
@@ -983,6 +1017,7 @@ export const presetRestrictionGroups = [
   appNoDynamicMethodCallGroup,
   apiGroup,
   apiRawDbDriverGroup,
+  apiTableDefinitionGroup,
   apiReportInternalErrorGroup,
   webGroup,
   webFetchGroup,
@@ -1080,6 +1115,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
         apiGroup,
         apiRawHonoAppGroup,
         apiRawDbDriverGroup,
+        apiTableDefinitionGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
         appImmutableDataGroup,
@@ -1092,6 +1128,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       groups: [
         apiGroup,
         apiRawHonoAppGroup,
+        apiTableDefinitionGroup,
         apiReportInternalErrorGroup,
         apiDbClientDynamicImportGroup,
         runtimeTestingImportGroup,
@@ -1102,7 +1139,20 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       exemptGroupNames: ['no-dynamic-import'],
     }),
     newAppConfigs({
-      files: apiRawDbDriverExemptFiles,
+      files: apiDbClientTypeFiles,
+      groups: [
+        apiGroup,
+        apiRawHonoAppGroup,
+        apiTableDefinitionGroup,
+        apiReportInternalErrorGroup,
+        runtimeTestingImportGroup,
+        appImmutableDataGroup,
+        appImmutableEntryGroup,
+        appNoDynamicMethodCallGroup,
+      ],
+    }),
+    newAppConfigs({
+      files: apiQaFiles,
       groups: [
         apiGroup,
         apiRawHonoAppGroup,
@@ -1143,7 +1193,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       },
     },
     {
-      files: [`apps/api/src/__qa/**/*.${sourceExtensions}`],
+      files: apiQaFiles,
       rules: {
         '@keel/no-raw-db': 'off',
       },
