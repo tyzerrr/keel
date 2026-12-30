@@ -1406,6 +1406,6 @@ export const runQa = (
   rawOptions: QaRunOptionsInput,
   rawDeps: QaRunDeps,
 ): ResultAsync<QaRunReport, InternalError> =>
-  readQaLocalPaths(rawOptions.cwd).asyncAndThen((localPaths) =>
+  readQaLocalPaths(rawOptions.cwd, { homeDir: rawDeps.homeDir }).asyncAndThen((localPaths) =>
     runQaPhases(rawOptions, rawDeps, localPaths),
   );

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import {
   type InternalError,
@@ -44,6 +45,11 @@ const isDirectory = Result.fromThrowable(
   (path: string): boolean => statSync(path).isDirectory(),
   (cause): InternalError => newInternalError(cause),
 );
+
+const readHomeDirectory = (): Result<DirectoryPath, InternalError> =>
+  Result.fromThrowable((): string => homedir(), newInternalError)().andThen((home) =>
+    validateZodSchema(DirectoryPathSchema, home).mapErr(newInternalError),
+  );
 
 const parseExistingDirectory = (path: string): Result<DirectoryPath, CliFailure> => {
   const failure: CliFailure = {
@@ -463,41 +469,46 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
         return;
       }
       const interruption = newInterruptionFlag();
-      return runQa(
-        {
-          cwd: resolve(ctx.values.cwd || defaultCwd),
-          qaSha: ctx.values['qa-sha'],
-          spec: ctx.values.spec,
-          grep: ctx.values.grep,
-        },
-        {
-          now: () => Date.now(),
-          newRunId: newQaRunId,
-          env: process.env,
-          exec: io.exec,
-          isInterrupted: interruption.isInterrupted,
-          ...io.qa,
-        },
-      ).match(
-        (report) => {
-          interruption.dispose();
-          if (ctx.values.json) {
-            writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
-          } else {
-            writeQaHumanReport(io, report);
-          }
-          io.setExitCode(newQaExitCode(report.exitCode));
-        },
-        (error) => {
-          interruption.dispose();
-          emitFailure(io, {
-            command: 'qa',
-            json: ctx.values.json,
-            failure: describeCommandError(error, 'keel qa run の実行に失敗しました'),
-            exitCode: newQaExitCode(3),
-          });
-        },
-      );
+      return (io.qa?.homeDir === undefined ? readHomeDirectory() : ok(io.qa.homeDir))
+        .asyncAndThen((homeDir) =>
+          runQa(
+            {
+              cwd: resolve(ctx.values.cwd || defaultCwd),
+              qaSha: ctx.values['qa-sha'],
+              spec: ctx.values.spec,
+              grep: ctx.values.grep,
+            },
+            {
+              now: () => Date.now(),
+              newRunId: newQaRunId,
+              env: process.env,
+              homeDir,
+              exec: io.exec,
+              isInterrupted: interruption.isInterrupted,
+              ...io.qa,
+            },
+          ),
+        )
+        .match(
+          (report) => {
+            interruption.dispose();
+            if (ctx.values.json) {
+              writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+            } else {
+              writeQaHumanReport(io, report);
+            }
+            io.setExitCode(newQaExitCode(report.exitCode));
+          },
+          (error) => {
+            interruption.dispose();
+            emitFailure(io, {
+              command: 'qa',
+              json: ctx.values.json,
+              failure: describeCommandError(error, 'keel qa run の実行に失敗しました'),
+              exitCode: newQaExitCode(3),
+            });
+          },
+        );
     },
   });
 

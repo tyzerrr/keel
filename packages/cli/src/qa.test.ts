@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { newInternalError, newInvalidArgumentError } from '@keel/runtime';
 import { err, errAsync, ok, okAsync } from 'neverthrow';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from './cli.ts';
 import type { CliIo } from './cli.type.ts';
 import { extractFeatureMap } from './featuremap.ts';
@@ -36,6 +36,8 @@ import {
 import {
   type CheckResult,
   CheckResultSchema,
+  type DirectoryPath,
+  DirectoryPathSchema,
   type ExecParams,
   type ExitCode,
   ExitCodeSchema,
@@ -153,6 +155,7 @@ type WorldOptions = {
   readonly alivePids?: readonly number[];
   readonly interruptOn?: string;
   readonly extractFeatureMap?: QaExtractFeatureMap;
+  readonly homeDir?: DirectoryPath;
 };
 
 type FakeDaemon = {
@@ -280,6 +283,7 @@ const createWorld = (options: WorldOptions = {}): World => {
     ...(options.extractFeatureMap === undefined
       ? {}
       : { extractFeatureMap: options.extractFeatureMap }),
+    homeDir: options.homeDir ?? DirectoryPathSchema.parse('/home/tester'),
   };
   return { cwd, calls, daemons, kills, portChecks, lockSnapshots, deps };
 };
@@ -1023,21 +1027,16 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
 });
 
 describe('runQa が結果に残す文字列のローカルパスの秘匿', () => {
-  const HOME = '/home/tester';
+  const HOME = DirectoryPathSchema.parse('/home/tester');
   const HOME_FILE = `${HOME}/work/app/a.ts:1:2`;
   const REDACTED_FILE = '~/work/app/a.ts:1:2';
   const OFFSETS = [1, HOME.length - 2, HOME.length - 1];
 
-  beforeEach(() => {
-    vi.stubEnv('HOME', HOME);
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
+  const createHomeWorld = (options: WorldOptions = {}): World =>
+    createWorld({ homeDir: HOME, ...options });
 
   it('存在しない --cwd を知らせる文は、ホームを伏せたうえで、どのパスかを残す', async () => {
-    const world = createWorld();
+    const world = createHomeWorld();
 
     const report = QaRunReportSchema.parse(
       (await runQa({ cwd: `${HOME}/work/missing` }, world.deps))._unsafeUnwrap(),
@@ -1062,7 +1061,7 @@ describe('runQa が結果に残す文字列のローカルパスの秘匿', () =
     'コマンド出力の末尾 1,000 文字の切れ目がホームのパスの %i 文字目に来ても断片を残さない',
     async (offset) => {
       const tail = 'y'.repeat(1_000 - (HOME_FILE.length - offset) - 1);
-      const world = createWorld({
+      const world = createHomeWorld({
         steps: { 'schema-push': { exitCode: 1, stderr: `${HOME_FILE} ${tail}` } },
       });
 
@@ -1090,7 +1089,7 @@ describe('runQa が結果に残す文字列のローカルパスの秘匿', () =
       '"errors":[]}',
       () => `"errors":${JSON.stringify([{ message: params.message }])}}`,
     );
-    const world = createWorld({ steps: { [params.step]: { exitCode: 1, stdout } } });
+    const world = createHomeWorld({ steps: { [params.step]: { exitCode: 1, stdout } } });
     return { world, report: await run(world) };
   };
 
@@ -1129,7 +1128,7 @@ describe('runQa が結果に残す文字列のローカルパスの秘匿', () =
   );
 
   it('外部コマンドの起動エラーと Feature Map の抽出エラーのパスも伏せる', async () => {
-    const boot = createWorld();
+    const boot = createHomeWorld();
     const bootReport = await run({
       ...boot,
       deps: {
@@ -1137,7 +1136,7 @@ describe('runQa が結果に残す文字列のローカルパスの秘匿', () =
         spawnDaemon: () => err(newInternalError(new Error(`spawn ${HOME}/bin/pnpm ENOENT`))),
       },
     });
-    const map = createWorld({
+    const map = createHomeWorld({
       extractFeatureMap: () =>
         err(newInternalError(new Error(`ENOENT: ${HOME}/work/app/router.tsx`))),
     });
@@ -1147,7 +1146,7 @@ describe('runQa が結果に残す文字列のローカルパスの秘匿', () =
   });
 
   it('プロジェクト配下のパスはプロジェクト相対にする', async () => {
-    const world = createWorld();
+    const world = createHomeWorld();
     rmSync(join(world.cwd, 'node_modules'), { recursive: true });
 
     const report = await run(world);
@@ -1157,7 +1156,7 @@ describe('runQa が結果に残す文字列のローカルパスの秘匿', () =
   });
 
   it('壊れた LIST の出力は、抜粋の代わりにログのパスを示す', async () => {
-    const world = createWorld({
+    const world = createHomeWorld({
       steps: { 'playwright-list': { stdout: `{ ${HOME}/work/app` } },
     });
 
