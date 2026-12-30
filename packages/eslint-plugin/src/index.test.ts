@@ -131,7 +131,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-duplicate-keel-database',
   'no-naive-timestamp',
   'no-optional-openapi-body',
-  'no-real-time-wait-in-tests',
   'no-swallowed-result',
   'require-idempotency-header-in-mutating-fetch',
   'require-idempotency-key-in-app-mutation',
