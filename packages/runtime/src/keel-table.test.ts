@@ -336,11 +336,11 @@ describe('keelTable', () => {
   it('参照カラムの SQL 名に基本カラムの SQL 名を使うと引数の型を満たさない', () => {
     const required = { owner: tenantRef(clientsTable, 'tenant_id') };
     const optional = { owner: optionalTenantRef(clientsTable, 'id') };
-    const self = { parent: optionalTenantSelfRef('items', 'deleted_at') };
+    const selfRef = { parent: optionalTenantSelfRef('items', 'deleted_at') };
 
     expectTypeOf(required).not.toExtend<ColumnsParameter<typeof required>>();
     expectTypeOf(optional).not.toExtend<ColumnsParameter<typeof optional>>();
-    expectTypeOf(self).not.toExtend<ColumnsParameter<typeof self>>();
+    expectTypeOf(selfRef).not.toExtend<ColumnsParameter<typeof selfRef>>();
   });
 
   it('extra は読み取り専用の配列を返せる', () => {

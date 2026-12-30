@@ -109,7 +109,7 @@ export type KeelTableReservedSqlColumns<TColumns extends KeelTableDomainColumns>
 };
 
 export type KeelTableExtraConfig<TName extends string, TColumns extends KeelTableDomainColumns> = (
-  self: BuildExtraConfigColumns<string, TColumns & KeelTableBaseColumnBuilders<TName>, 'pg'>,
+  table: BuildExtraConfigColumns<string, TColumns & KeelTableBaseColumnBuilders<TName>, 'pg'>,
 ) => readonly PgTableExtraConfigValue[];
 
 export type KeelTableDefinition<

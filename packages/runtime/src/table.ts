@@ -114,28 +114,28 @@ export const keelTable = <TName extends string, TColumns extends KeelTableDomain
   extra?: KeelTableExtraConfig<TName, TColumns>,
 ): KeelTableDefinition<TName, TColumns> => {
   const domainColumns: TColumns = columns;
-  return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns(name) }, (self) => {
-    const columnsByKey: Readonly<Record<string, ExtraConfigColumn>> = self;
+  return pgTable(name, { ...domainColumns, ...newKeelTableBaseColumns(name) }, (table) => {
+    const columnsByKey: Readonly<Record<string, ExtraConfigColumn>> = table;
     const tenantRefConstraints = Object.entries(columnsByKey).flatMap(([key, column]) => {
       const builder = domainColumns[key];
       const target = builder === undefined ? undefined : tenantRefTargets.get(builder);
       if (target === undefined) {
         return [];
       }
-      const { tenantId, id } = typeof target === 'string' ? self : target;
+      const { tenantId, id } = typeof target === 'string' ? table : target;
       return [
         foreignKey({
           name: `${name}_${column.name}_tenant_fk`,
-          columns: [self.tenantId, column],
+          columns: [table.tenantId, column],
           foreignColumns: [tenantId, id],
         }),
-        index(`${name}_${column.name}_tenant_idx`).on(self.tenantId, column),
+        index(`${name}_${column.name}_tenant_idx`).on(table.tenantId, column),
       ];
     });
     return [
-      unique(`${name}_tenant_id_id_unique`).on(self.tenantId, self.id),
+      unique(`${name}_tenant_id_id_unique`).on(table.tenantId, table.id),
       ...tenantRefConstraints,
-      ...(extra?.(self) ?? []),
+      ...(extra?.(table) ?? []),
     ];
   });
 };
@@ -143,8 +143,8 @@ export const keelTable = <TName extends string, TColumns extends KeelTableDomain
 export const keelIdempotencyTable = <TName extends string>(
   name: TName,
 ): KeelTableDefinition<TName, KeelIdempotencyColumnBuilders> =>
-  keelTable(name, keelIdempotencyColumns(), (self) => [
+  keelTable(name, keelIdempotencyColumns(), (table) => [
     uniqueIndex(`${name}_active_unique_idx`)
-      .on(self.tenantId, self.idempotencyScope, self.idempotencyKey)
-      .where(isNull(self.deletedAt)),
+      .on(table.tenantId, table.idempotencyScope, table.idempotencyKey)
+      .where(isNull(table.deletedAt)),
   ]);
