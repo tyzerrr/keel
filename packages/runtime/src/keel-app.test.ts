@@ -17,7 +17,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_REPLAYED_HEADER,
 } from './idempotency.ts';
-import { IdempotencyLeaseDurationMsSchema } from './idempotency.type.ts';
+import { IdempotencyKeySchema, IdempotencyLeaseDurationMsSchema } from './idempotency.type.ts';
 import {
   createKeelApp,
   extractOpenApiEndpoints,
@@ -818,6 +818,88 @@ describe('OpenAPI', () => {
       ...Object.keys(keelErrorResponses),
     ]);
     expect(doc.paths['/api/clients'].post['x-keel-access']).toEqual(['admin']);
+  });
+
+  describe('Idempotency-Key ヘッダー', () => {
+    const idempotencyKeyParameter = {
+      in: 'header',
+      name: 'Idempotency-Key',
+      required: true,
+      schema: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:-]+$' },
+    };
+    const readParameters = (route: KeelRoute<Role>, path: KeelRoutePath): unknown => {
+      const rendered = renderOpenApiDocument(newApp({ routes: [route] }), DOC_CONFIG);
+      const [operation] = Object.values<{ readonly parameters?: unknown }>(
+        JSON.parse(rendered._unsafeUnwrap()).paths[path],
+      );
+      return operation?.parameters;
+    };
+
+    it.each(['post', 'put', 'patch', 'delete'] as const)(
+      '%s の更新系ルートでは、必須のヘッダーとして載せる',
+      (method) => {
+        const route = keelMutationRoute({
+          method,
+          path: '/api/clients',
+          access: ['admin'],
+          request: {},
+          response: { status: 204, description: 'none' },
+          handler: () => okAsync(undefined),
+        });
+
+        expect(readParameters(route, '/api/clients')).toEqual([idempotencyKeyParameter]);
+      },
+    );
+
+    it('params と query のある更新系ルートでは、どちらも残したまま加える', () => {
+      const route = keelMutationRoute({
+        method: 'patch',
+        path: '/api/clients/{id}',
+        access: ['admin'],
+        request: {
+          params: z.object({ id: newRecordIdSchema('clients') }).strict(),
+          query: z.object({ force: z.enum(['yes']) }).strict(),
+          body: z.object({ name: z.string() }).strict(),
+        },
+        response: { status: 204, description: 'none' },
+        handler: () => okAsync(undefined),
+      });
+
+      expect(readParameters(route, '/api/clients/{id}')).toEqual([
+        expect.objectContaining({ in: 'path', name: 'id' }),
+        expect.objectContaining({ in: 'query', name: 'force' }),
+        idempotencyKeyParameter,
+      ]);
+    });
+
+    it('公開ルートとロールの必要な GET には載せない', () => {
+      const guardedRoute = keelRoute({
+        method: 'get',
+        path: '/api/clients',
+        access: ['admin'],
+        request: {},
+        response: { status: 204, description: 'none' },
+        handler: () => okAsync(undefined),
+      });
+
+      expect(readParameters(newPublicRoute('/api/clients'), '/api/clients')).toBeUndefined();
+      expect(readParameters(guardedRoute, '/api/clients')).toBeUndefined();
+    });
+
+    it('文書のヘッダー名は、サーバーが読むヘッダーと大文字・小文字を除いて同じになる', () => {
+      expect(idempotencyKeyParameter.name.toLowerCase()).toBe(IDEMPOTENCY_KEY_HEADER);
+    });
+
+    it.each(['', 'a', 'a'.repeat(128), 'a'.repeat(129), 'A-z_0.9:', 'a b', 'あ'])(
+      '文書の制約は、実行時の検証と同じ判定になる: %j',
+      (key) => {
+        const { minLength, maxLength, pattern } = idempotencyKeyParameter.schema;
+        const allowedByDocument =
+          key.length >= minLength && key.length <= maxLength && new RegExp(pattern).test(key);
+
+        expect(IdempotencyKeySchema.safeParse(key).success).toBe(allowedByDocument);
+      },
+    );
   });
 
   it('文書にできないスキーマがあれば InternalError を返す', () => {
