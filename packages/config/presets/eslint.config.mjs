@@ -971,15 +971,19 @@ const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) =
 };
 
 const defaultIgnores = [
-  '**/node_modules/**',
-  '**/dist/**',
-  '**/routeTree.gen.ts',
-  '**/playwright-report/**',
-  '**/test-results/**',
+  'docs/**',
+  '.keel/**',
+  '.direnv/**',
+  'playwright-report/**',
+  'test-results/**',
+  'e2e/playwright-report/**',
+  'e2e/test-results/**',
+  'apps/*/dist/**',
+  'packages/*/dist/**',
+  'apps/web/src/routeTree.gen.ts',
   '*.config.*',
   'apps/*/*.config.*',
   'packages/*/*.config.*',
-  '**/docs/**',
 ];
 
 const packageSourceGroups = [
