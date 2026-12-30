@@ -221,8 +221,7 @@ export const createMemoryIdempotencyStore = (
         body: existing.responseBody,
       });
     },
-    complete: (input) => okAsync(settleLease(input)),
-    completeInTx: (tx, input) =>
+    complete: (tx, input) =>
       verifyWritableTx(tx)
         .andThen(requireClaimTenant(input))
         .asyncAndThen(() => okAsync(settleLease(input))),
@@ -242,7 +241,6 @@ const failUnavailableIdempotency = (): ResultAsync<never, IdempotencyStoreError>
 export const createUnavailableIdempotencyStore = (): IdempotencyStore => ({
   acquire: failUnavailableIdempotency,
   complete: failUnavailableIdempotency,
-  completeInTx: failUnavailableIdempotency,
   release: failUnavailableIdempotency,
 });
 
@@ -424,8 +422,7 @@ export const createPostgresIdempotencyStore = <
 
   return {
     acquire: (input) => attemptAcquire(input, MAX_ACQUIRE_ATTEMPTS),
-    complete: (input) => completeHeldLease(db, input),
-    completeInTx: (tx, input) =>
+    complete: (tx, input) =>
       resolveWritableTx(tx)
         .andThen(requireClaimTenant(input))
         .asyncAndThen(({ executor }) => completeHeldLease(executor, input)),

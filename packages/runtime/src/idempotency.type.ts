@@ -133,9 +133,6 @@ export type IdempotencyStore = {
     input: IdempotencyKeyInput,
   ) => ResultAsync<IdempotencyAcquireOutcome, IdempotencyStoreError>;
   readonly complete: (
-    input: IdempotencyCompleteInput,
-  ) => ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError>;
-  readonly completeInTx: (
     tx: WritableTxContext,
     input: IdempotencyCompleteInput,
   ) => ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError>;

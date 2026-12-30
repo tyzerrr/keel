@@ -25,6 +25,7 @@ import {
   IdempotencyStatusCodeSchema,
   type IdempotencyKeyInput,
   type IdempotencyLeaseDurationMs,
+  type IdempotencyCompleteInput,
   type IdempotencyLeaseInput,
   type IdempotencyStore,
   type IdempotencyStoreOptions,
@@ -211,14 +212,11 @@ describe('createUnavailableIdempotencyStore', () => {
     const lease = { ...input, fencingToken: IdempotencyFencingTokenSchema.parse('token-1') };
 
     expect((await store.acquire(input))._unsafeUnwrapErr().kind).toBe('Unavailable');
-    expect(
-      (await store.complete({ ...lease, ...createdResponse('{}') }))._unsafeUnwrapErr().kind,
-    ).toBe('Unavailable');
     expect((await store.release(lease))._unsafeUnwrapErr().kind).toBe('Unavailable');
     const completed = await createFakeKeelDatabase({
       now: () => new Date('2026-01-01T00:00:00.000Z'),
     }).readWriteTransaction(authContext(), (tx) =>
-      store.completeInTx(tx, { ...lease, ...createdResponse('{}') }),
+      store.complete(tx, { ...lease, ...createdResponse('{}') }),
     );
     expect(completed._unsafeUnwrapErr().kind).toBe('Unavailable');
   });
@@ -252,10 +250,10 @@ describe('IdempotencyLeaseDurationMsSchema', () => {
 });
 
 describe('IdempotencyStore の型', () => {
-  it('completeInTx は、読み書きトランザクションのコンテキストだけを受け取る', () => {
-    expectTypeOf<Parameters<IdempotencyStore['completeInTx']>[0]>().toEqualTypeOf<RwTxContext>();
-    expectTypeOf<RoTxContext>().not.toExtend<Parameters<IdempotencyStore['completeInTx']>[0]>();
-    expectTypeOf<AuthContext>().not.toExtend<Parameters<IdempotencyStore['completeInTx']>[0]>();
+  it('complete は、読み書きトランザクションのコンテキストだけを受け取る', () => {
+    expectTypeOf<Parameters<IdempotencyStore['complete']>[0]>().toEqualTypeOf<RwTxContext>();
+    expectTypeOf<RoTxContext>().not.toExtend<Parameters<IdempotencyStore['complete']>[0]>();
+    expectTypeOf<AuthContext>().not.toExtend<Parameters<IdempotencyStore['complete']>[0]>();
   });
 });
 
@@ -298,12 +296,15 @@ describe('IdempotencyStore の共通仕様', () => {
     { name: 'memory', newStore: newMemoryStore, newDatabase: newFakeDatabase },
     { name: 'postgres', newStore: newPostgresStore, newDatabase: newPostgresDatabase },
   ])('$name', ({ newStore, newDatabase }) => {
-    it('completeInTx は、トランザクションの確定後に replay できる記録を残す', async () => {
+    const settleInTx = (store: IdempotencyStore, input: IdempotencyCompleteInput) =>
+      newDatabase().readWriteTransaction(authContext(), (tx) => store.complete(tx, input));
+
+    it('complete は、トランザクションの確定後に replay できる記録を残す', async () => {
       const store = newStore(newManualClock().now);
       const lease = await acquireLease(store, keyInput());
 
       const outcome = await newDatabase().readWriteTransaction(authContext(), (tx) =>
-        store.completeInTx(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
+        store.complete(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
       );
 
       expect(outcome).toEqual(ok({ kind: 'settled' }));
@@ -312,7 +313,7 @@ describe('IdempotencyStore の共通仕様', () => {
       );
     });
 
-    it('引き継がれた後の古い保持者の completeInTx は leaseLost になり、新しい保持者の記録を変えない', async () => {
+    it('引き継がれた後の古い保持者の complete は leaseLost になり、新しい保持者の記録を変えない', async () => {
       const clock = newManualClock();
       const store = newStore(clock.now);
       const db = newDatabase();
@@ -321,7 +322,7 @@ describe('IdempotencyStore の共通仕様', () => {
       const successor = await acquireLease(store, keyInput());
       const completeWith = (lease: IdempotencyLeaseInput, body: string) =>
         db.readWriteTransaction(authContext(), (tx) =>
-          store.completeInTx(tx, { ...lease, ...createdResponse(body) }),
+          store.complete(tx, { ...lease, ...createdResponse(body) }),
         );
 
       expect(await completeWith(stale, '{"id":"stale"}')).toEqual(ok({ kind: 'leaseLost' }));
@@ -365,21 +366,18 @@ describe('IdempotencyStore の共通仕様', () => {
           )._unsafeUnwrap(),
         'Idempotency claim belongs to another tenant',
       ],
-    ])(
-      '%s tx での completeInTx は Internal になり、記録を変えない',
-      async (_name, run, message) => {
-        const store = newStore(newManualClock().now);
-        const lease = await acquireLease(store, keyInput());
-        const input = { ...lease, ...createdResponse('{"id":"c1"}') };
+    ])('%s tx での complete は Internal になり、記録を変えない', async (_name, run, message) => {
+      const store = newStore(newManualClock().now);
+      const lease = await acquireLease(store, keyInput());
+      const input = { ...lease, ...createdResponse('{"id":"c1"}') };
 
-        const rejected = await run(newDatabase(), async (tx) =>
-          Reflect.apply(store.completeInTx, undefined, [tx, input]),
-        );
+      const rejected = await run(newDatabase(), async (tx) =>
+        Reflect.apply(store.complete, undefined, [tx, input]),
+      );
 
-        expect(rejected).toEqual(err(newInternalError(new Error(message))));
-        expect(await store.acquire(keyInput())).toEqual(ok({ kind: 'inProgress' }));
-      },
-    );
+      expect(rejected).toEqual(err(newInternalError(new Error(message))));
+      expect(await store.acquire(keyInput())).toEqual(ok({ kind: 'inProgress' }));
+    });
 
     it('並列 acquire で 1 件のみ acquired になり残りは inProgress になる', async () => {
       const store = newStore(newManualClock().now);
@@ -415,7 +413,7 @@ describe('IdempotencyStore の共通仕様', () => {
       const lease = await acquireLease(store, keyInput());
 
       expect(
-        (await store.complete({ ...lease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap(),
+        (await settleInTx(store, { ...lease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap(),
       ).toEqual({ kind: 'settled' });
 
       expect((await store.acquire(keyInput()))._unsafeUnwrap()).toEqual({
@@ -440,7 +438,7 @@ describe('IdempotencyStore の共通仕様', () => {
     it('complete 済みの記録は同じトークンの release でも消えない', async () => {
       const store = newStore(newManualClock().now);
       const lease = await acquireLease(store, keyInput());
-      (await store.complete({ ...lease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap();
+      (await settleInTx(store, { ...lease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap();
 
       expect((await store.release(lease))._unsafeUnwrap()).toEqual({ kind: 'leaseLost' });
 
@@ -454,14 +452,16 @@ describe('IdempotencyStore の共通仕様', () => {
       const current = await acquireLease(store, keyInput());
 
       expect(
-        (await store.complete({ ...stale, ...createdResponse('{"id":"stale"}') }))._unsafeUnwrap(),
+        (
+          await settleInTx(store, { ...stale, ...createdResponse('{"id":"stale"}') })
+        )._unsafeUnwrap(),
       ).toEqual({ kind: 'leaseLost' });
       expect((await store.release(stale))._unsafeUnwrap()).toEqual({ kind: 'leaseLost' });
       expect((await store.acquire(keyInput()))._unsafeUnwrap()).toEqual({ kind: 'inProgress' });
 
       expect(
         (
-          await store.complete({ ...current, ...createdResponse('{"id":"current"}') })
+          await settleInTx(store, { ...current, ...createdResponse('{"id":"current"}') })
         )._unsafeUnwrap(),
       ).toEqual({ kind: 'settled' });
       expect((await store.acquire(keyInput()))._unsafeUnwrap()).toEqual({
@@ -491,7 +491,7 @@ describe('IdempotencyStore の共通仕様', () => {
 
       expect(
         (
-          await store.complete({ ...successor, ...createdResponse('{"id":"successor"}') })
+          await settleInTx(store, { ...successor, ...createdResponse('{"id":"successor"}') })
         )._unsafeUnwrap(),
       ).toEqual({ kind: 'settled' });
       expect((await store.acquire(keyInput()))._unsafeUnwrap()).toEqual({
@@ -542,13 +542,15 @@ describe('IdempotencyStore の共通仕様', () => {
       const successor = await acquireLease(store, keyInput());
 
       expect(
-        (await store.complete({ ...stale, ...createdResponse('{"id":"stale"}') }))._unsafeUnwrap(),
+        (
+          await settleInTx(store, { ...stale, ...createdResponse('{"id":"stale"}') })
+        )._unsafeUnwrap(),
       ).toEqual({ kind: 'leaseLost' });
       expect((await store.release(stale))._unsafeUnwrap()).toEqual({ kind: 'leaseLost' });
       expect((await store.acquire(keyInput()))._unsafeUnwrap()).toEqual({ kind: 'inProgress' });
 
       (
-        await store.complete({ ...successor, ...createdResponse('{"id":"successor"}') })
+        await settleInTx(store, { ...successor, ...createdResponse('{"id":"successor"}') })
       )._unsafeUnwrap();
       expect((await store.release(stale))._unsafeUnwrap()).toEqual({ kind: 'leaseLost' });
       expect((await store.acquire(keyInput()))._unsafeUnwrap()).toEqual({
@@ -565,7 +567,9 @@ describe('IdempotencyStore の共通仕様', () => {
       clock.set('2026-01-01T00:10:00.000Z');
 
       expect(
-        (await store.complete({ ...lease, ...createdResponse('{"id":"late"}') }))._unsafeUnwrap(),
+        (
+          await settleInTx(store, { ...lease, ...createdResponse('{"id":"late"}') })
+        )._unsafeUnwrap(),
       ).toEqual({ kind: 'settled' });
     });
 
@@ -585,7 +589,7 @@ describe('IdempotencyStore の共通仕様', () => {
       const clock = newManualClock();
       const store = newStore(clock.now);
       const lease = await acquireLease(store, keyInput());
-      (await store.complete({ ...lease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap();
+      (await settleInTx(store, { ...lease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap();
 
       clock.set('2026-01-02T00:00:00.000Z');
 
@@ -623,7 +627,7 @@ describe('IdempotencyStore の共通仕様', () => {
 
       expect(
         (
-          await store.complete({ ...firstLease, ...createdResponse('{"scope":"post"}') })
+          await settleInTx(store, { ...firstLease, ...createdResponse('{"scope":"post"}') })
         )._unsafeUnwrap(),
       ).toEqual({ kind: 'settled' });
 
@@ -636,7 +640,7 @@ describe('IdempotencyStore の共通仕様', () => {
 
       expect(
         (
-          await store.complete({ ...secondLease, ...createdResponse('{"scope":"put"}') })
+          await settleInTx(store, { ...secondLease, ...createdResponse('{"scope":"put"}') })
         )._unsafeUnwrap(),
       ).toEqual({ kind: 'settled' });
 
@@ -667,7 +671,9 @@ describe('IdempotencyStore の共通仕様', () => {
         claim: { ...inProgressOtherScope, fencingToken: expect.any(String) },
       });
 
-      (await store.complete({ ...firstLease, ...createdResponse('{"id":"c1"}') }))._unsafeUnwrap();
+      (
+        await settleInTx(store, { ...firstLease, ...createdResponse('{"id":"c1"}') })
+      )._unsafeUnwrap();
 
       expect((await store.acquire(completedOtherScope))._unsafeUnwrap()).toEqual({
         kind: 'acquired',
@@ -676,7 +682,7 @@ describe('IdempotencyStore の共通仕様', () => {
     });
   });
 
-  describe('postgres の completeInTx と業務の書き込み', () => {
+  describe('postgres の complete と業務の書き込み', () => {
     const readRows = async () => ({
       clients: await drizzle(client).select().from(clientsTable),
       keys: await drizzle(client).select().from(idempotencyKeysTable),
@@ -696,7 +702,7 @@ describe('IdempotencyStore の共通仕様', () => {
         withContextClock(authContext(), () => qaNow),
         (tx) =>
           createClient(tx).andThen(() =>
-            store.completeInTx(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
+            store.complete(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
           ),
       );
 
@@ -721,7 +727,7 @@ describe('IdempotencyStore の共通仕様', () => {
 
       const rolledBack = await db.readWriteTransaction(authContext(), (tx) =>
         createClient(tx)
-          .andThen(() => store.completeInTx(tx, { ...lease, ...createdResponse('{"id":"c1"}') }))
+          .andThen(() => store.complete(tx, { ...lease, ...createdResponse('{"id":"c1"}') }))
           .andThen((outcome) => {
             outcomes.push(outcome);
             return errAsync(newNotFoundError());
@@ -739,7 +745,7 @@ describe('IdempotencyStore の共通仕様', () => {
       expect(
         await db.readWriteTransaction(authContext(), (tx) =>
           createClient(tx).andThen(() =>
-            store.completeInTx(tx, { ...retried, ...createdResponse('{"id":"c2"}') }),
+            store.complete(tx, { ...retried, ...createdResponse('{"id":"c2"}') }),
           ),
         ),
       ).toEqual(ok({ kind: 'settled' }));
@@ -751,7 +757,7 @@ describe('IdempotencyStore の共通仕様', () => {
       const lease = await acquireLease(store, keyInput());
 
       const rejected = await newFakeDatabase().readWriteTransaction(authContext(), (tx) =>
-        store.completeInTx(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
+        store.complete(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
       );
 
       expect(rejected).toEqual(

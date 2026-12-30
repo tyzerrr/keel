@@ -455,10 +455,9 @@ describe('keelMutationRoute', () => {
         calls.push(`acquire ${input.scope}`);
         return base.acquire(input);
       },
-      complete: base.complete,
-      completeInTx: (tx, input) => {
-        calls.push(`completeInTx ${input.status}`);
-        return base.completeInTx(tx, input);
+      complete: (tx, input) => {
+        calls.push(`complete ${input.status}`);
+        return base.complete(tx, input);
       },
       release: (input) => {
         calls.push('release');
@@ -549,7 +548,7 @@ describe('keelMutationRoute', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ id: CLIENT_ID, tag: ['a'], count: 3, role: 'admin' });
-    expect(calls).toEqual([`acquire PUT:/api/clients/${CLIENT_ID}`, 'completeInTx 200']);
+    expect(calls).toEqual([`acquire PUT:/api/clients/${CLIENT_ID}`, 'complete 200']);
   });
 
   it.each([
@@ -672,7 +671,7 @@ describe('keelMutationRoute', () => {
 
     expect(response.status).toBe(204);
     expect(await response.text()).toBe('');
-    expect(calls).toEqual(['acquire DELETE:/api/items', 'completeInTx 204']);
+    expect(calls).toEqual(['acquire DELETE:/api/items', 'complete 204']);
   });
 
   it('処理中の同じキーは handler を呼ばずに 409 にする', async () => {
@@ -788,10 +787,10 @@ describe('keelMutationRoute', () => {
   });
 
   it.each<readonly [string, Partial<IdempotencyStore>, number, readonly unknown[]]>([
-    ['leaseLost', { completeInTx: () => okAsync({ kind: 'leaseLost' }) }, 409, []],
+    ['leaseLost', { complete: () => okAsync({ kind: 'leaseLost' }) }, 409, []],
     [
       'Internal エラー',
-      { completeInTx: () => errAsync(newInternalError('update failed')) },
+      { complete: () => errAsync(newInternalError('update failed')) },
       500,
       ['update failed'],
     ],
@@ -799,7 +798,7 @@ describe('keelMutationRoute', () => {
     const { app, calls, reports } = newMutationApp([newCreateRoute()], { store });
 
     expect((await postItem(app)).status).toBe(status);
-    expect(calls).toEqual(['acquire POST:/api/items', 'completeInTx 201', 'release']);
+    expect(calls).toEqual(['acquire POST:/api/items', 'complete 201', 'release']);
     expect(reports.map(({ cause }) => cause)).toEqual(causes);
   });
 
