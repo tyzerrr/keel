@@ -18,6 +18,8 @@ const e2eQaSpecFiles = [`e2e/qa/**/*.qa.spec.${sourceExtensions}`];
 const e2eFixtureFiles = [`e2e/fixtures.${TS_EXTENSION_GLOB}`];
 
 const appFiles = [`apps/**/*.${sourceExtensions}`];
+const appSourceFiles = [`apps/*/src/**/*.${sourceExtensions}`];
+const packageSourceFiles = [`packages/*/src/**/*.${sourceExtensions}`];
 const qaExemptAppFiles = [
   `apps/api/src/__qa/**/*.${sourceExtensions}`,
   `apps/**/qa-main.${sourceExtensions}`,
@@ -405,6 +407,20 @@ const appGroup = {
   importPaths: queryClientImportPaths,
 };
 
+const runtimeTestingImportMessage =
+  '@keel/runtime/testing はテスト専用です。本番コードから import しないでください。';
+
+const runtimeTestingImportGroup = {
+  name: 'no-runtime-testing-import',
+  scope: 'non-test',
+  importPatterns: [
+    {
+      regex: '^@keel/runtime/testing(/|$)',
+      message: runtimeTestingImportMessage,
+    },
+  ],
+};
+
 const apiGroup = {
   name: 'api',
   scope: 'all',
@@ -758,31 +774,52 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       groups: [e2eGroup, playwrightImportGroup, e2eSpecGroup, e2eQaSpecGroup],
     }),
     newRestrictionConfigs({ files: e2eFixtureFiles, groups: [e2eGroup] }),
+    newRestrictionConfigs({ files: packageSourceFiles, groups: [runtimeTestingImportGroup] }),
     newAppConfigs({ files: appFiles, groups: [] }),
+    newAppConfigs({ files: appSourceFiles, groups: [runtimeTestingImportGroup] }),
     newAppConfigs({
       files: apiSourceFiles,
-      groups: [apiGroup, apiRawDbDriverGroup, apiReportInternalErrorGroup],
+      groups: [
+        apiGroup,
+        apiRawDbDriverGroup,
+        apiReportInternalErrorGroup,
+        runtimeTestingImportGroup,
+      ],
     }),
     newAppConfigs({
       files: apiDbClientFiles,
-      groups: [apiGroup, apiReportInternalErrorGroup, apiDbClientDynamicImportGroup],
+      groups: [
+        apiGroup,
+        apiReportInternalErrorGroup,
+        apiDbClientDynamicImportGroup,
+        runtimeTestingImportGroup,
+      ],
       exemptGroupNames: ['no-dynamic-import'],
     }),
     newAppConfigs({
       files: apiRawDbDriverExemptFiles,
-      groups: [apiGroup, apiReportInternalErrorGroup],
+      groups: [apiGroup, apiReportInternalErrorGroup, runtimeTestingImportGroup],
     }),
     newAppConfigs({ files: webFiles, groups: [webGroup, webFetchGroup] }),
     newAppConfigs({
       files: webSourceFiles,
       ignores: webSourceTestFiles,
-      groups: [webGroup, webFetchGroup, webTestIdGroup, webApiErrorGroup],
+      groups: [
+        webGroup,
+        webFetchGroup,
+        webTestIdGroup,
+        webApiErrorGroup,
+        runtimeTestingImportGroup,
+      ],
     }),
     newAppConfigs({
       files: webSourceApiClientFiles,
-      groups: [webGroup, webFetchGroup, webTestIdGroup],
+      groups: [webGroup, webFetchGroup, webTestIdGroup, runtimeTestingImportGroup],
     }),
-    newAppConfigs({ files: webApiClientFiles, groups: [webGroup, webTestIdGroup] }),
+    newAppConfigs({
+      files: webApiClientFiles,
+      groups: [webGroup, webTestIdGroup, runtimeTestingImportGroup],
+    }),
     {
       files: ['apps/api/src/adapter/infrastructure/db/client.ts'],
       rules: {
