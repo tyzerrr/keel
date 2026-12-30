@@ -210,6 +210,7 @@ const ALL_GROUP_NAMES = [
   'api-no-raw-hono-app',
   'app-immutable-data',
   'app-immutable-entries',
+  'app-no-dynamic-method-call',
   'api',
   'api-raw-db-driver',
   'api-report-internal-error',
@@ -319,6 +320,10 @@ const defaultOmissions: Readonly<
     omit: '項目 7 の書き換え入口禁止は apps/*/src と packages/*/src の本番ソース専用',
     locations: [...NON_APP_LOCATIONS, 'appFiles', 'webFiles', 'webSourceFiles'],
   },
+  'app-no-dynamic-method-call': {
+    omit: '動的キーでのメソッド呼び出し禁止は apps/*/src と packages/*/src の本番ソース専用',
+    locations: [...NON_APP_LOCATIONS, 'appFiles', 'webFiles', 'webSourceFiles'],
+  },
   api: {
     omit: 'apps/api/src 専用の Hono 制約（packages/*/src と apps/web は web グループがより強く包含）',
     locations: [...NON_APP_LOCATIONS, ...APP_OTHER_LOCATIONS, ...WEB_LOCATIONS],
@@ -411,6 +416,7 @@ const PACKAGE_SOURCE_GROUPS = [
   'package-allowed-imports',
   'app-immutable-data',
   'app-immutable-entries',
+  'app-no-dynamic-method-call',
   'api-raw-db-driver',
   'api-report-internal-error',
   'web',
@@ -496,6 +502,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'app-no-raw-hono-app',
       'app-immutable-data',
       'app-immutable-entries',
+      'app-no-dynamic-method-call',
     ]),
   },
   {
@@ -511,6 +518,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'no-runtime-testing-import',
       'app-immutable-data',
       'app-immutable-entries',
+      'app-no-dynamic-method-call',
     ]),
   },
   {
@@ -528,6 +536,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
         'no-runtime-testing-import',
         'app-immutable-data',
         'app-immutable-entries',
+        'app-no-dynamic-method-call',
       ],
       {
         'api-raw-db-driver': 'DB クライアント接続ファイルは生 DB ドライバを扱う唯一の正規入口',
@@ -549,6 +558,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
         'no-runtime-testing-import',
         'app-immutable-data',
         'app-immutable-entries',
+        'app-no-dynamic-method-call',
       ],
       {
         'app-qa-literal': 'apps/api/src/__qa/ は QA 境界実装のため QA リテラルを許可',
@@ -589,6 +599,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'no-runtime-testing-import',
       'app-immutable-data',
       'app-immutable-entries',
+      'app-no-dynamic-method-call',
     ]),
   },
 ];
