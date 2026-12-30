@@ -1,6 +1,4 @@
-import { emitWarning } from 'node:process';
-import { inspect } from 'node:util';
-import { createRoute, OpenAPIHono, type RouteConfig } from '@hono/zod-openapi';
+import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import type { Context, Env, Input, Next } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { RouterRoute } from 'hono/types';
@@ -35,12 +33,9 @@ import {
   type OpenApiDocumentConfig,
   type OpenApiDocumentJson,
   type OpenApiEndpoints,
-  OpenApiEndpointsSchema,
-  type OpenApiMethodSchema,
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
 import { toHttpResponse } from './http-error.ts';
-import { ApiErrorResponseSchema } from './http-error.type.ts';
 import {
   createAsyncMutex,
   createMemoryIdempotencyStore,
@@ -62,15 +57,22 @@ import type {
   IdempotencyStoreOptions,
 } from './idempotency.type.ts';
 import {
+  describeRouteIssues,
+  keelErrorResponses,
+  listDocumentEndpoints,
+  newOpenApiRouteConfig,
+  readRawSearch,
+  warnReportFailure,
+} from './keel-app.ts';
+import {
   KEEL_ROUTE,
   type RegisteredRoute,
   type RouteDefinition,
   type RouteMutation,
 } from './keel-route.type.ts';
 import { ForeignZodResultSchema, parseJsonText } from './keel-route.ts';
-import { listRouteIssues, sortRoutesBySpecificity } from './keel-route-issues.ts';
+import { sortRoutesBySpecificity } from './keel-route-issues.ts';
 import { formatOpenApiJson } from './openapi-json.ts';
-import { findIntegerQueryDocSchema } from './pagination.ts';
 import {
   KeelQaResetRequestSchema,
   QA_KEEL_ENVS,
@@ -127,6 +129,8 @@ export {
   type QaAuthMiddlewareOptions,
 } from './http.type.ts';
 
+export { keelErrorResponses } from './keel-app.ts';
+
 export { keelMutationRoute, keelPublicRoute, keelRoute } from './keel-route.ts';
 
 export type {
@@ -152,26 +156,8 @@ export type {
 
 export { type KeelQaResetRequest, KeelQaResetRequestSchema } from './qa-protocol.type.ts';
 
-const OPENAPI_OPERATION_KEYS = [
-  'get',
-  'post',
-  'put',
-  'patch',
-  'delete',
-  'options',
-  'head',
-  'trace',
-] satisfies readonly Lowercase<z.infer<typeof OpenApiMethodSchema>>[];
-
 const newUnauthenticatedResponseError = (): UnauthenticatedError =>
   newUnauthenticatedError('認証が必要です');
-
-const warnReportFailure = (failure: InternalError): void => {
-  emitWarning('reportInternalError が失敗したため、内部エラーを報告できませんでした', {
-    code: 'KEEL_INTERNAL_ERROR_REPORT_FAILED',
-    detail: inspect(failure.cause),
-  });
-};
 
 const reportInternalCause = <TRole extends string, TPath extends string, TInput extends Input>(
   c: Context<KeelHttpEnv<TRole>, TPath, TInput>,
@@ -317,13 +303,6 @@ const handleAcquiredIdempotency = async <TRole extends string>(
         return response;
       },
     );
-};
-
-const readRawSearch = (url: string): string => {
-  const queryIndex = url.indexOf('?');
-  const rawSearch = queryIndex >= 0 ? url.slice(queryIndex) : '';
-  const hashIndex = rawSearch.indexOf('#');
-  return hashIndex >= 0 ? rawSearch.slice(0, hashIndex) : rawSearch;
 };
 
 export const requireIdempotency =
@@ -709,44 +688,6 @@ const attachCrossRealmZodBodyValidation = <TRole extends string>(
   return app;
 };
 
-const newQueryDocSchema = (query: z.AnyZodObject): z.AnyZodObject =>
-  query.extend(
-    Object.fromEntries(
-      Object.entries<z.ZodTypeAny>(query.shape).flatMap(([key, schema]) => {
-        const docSchema = findIntegerQueryDocSchema(schema);
-        return docSchema === undefined ? [] : [[key, docSchema]];
-      }),
-    ),
-  );
-
-const newOpenApiRouteConfig = ({
-  method,
-  path,
-  access,
-  request: { params, query, body },
-  response,
-}: RouteDefinition<string>): RouteConfig => ({
-  method,
-  path,
-  'x-keel-access': access,
-  request: {
-    ...(params === undefined ? {} : { params }),
-    ...(query === undefined ? {} : { query: newQueryDocSchema(query) }),
-    ...(body === undefined
-      ? {}
-      : { body: { required: true, content: { 'application/json': { schema: body } } } }),
-  },
-  responses: {
-    [response.status]: {
-      description: response.description,
-      ...(response.status === 204
-        ? {}
-        : { content: { 'application/json': { schema: response.schema } } }),
-    },
-    ...keelErrorResponses,
-  },
-});
-
 const mountKeelRoute = <TRole extends string>(
   app: KeelApp<TRole>,
   definition: RouteDefinition<TRole>,
@@ -853,37 +794,6 @@ export const createKeelApp = <TRole extends string = string>(
   return attachCrossRealmZodBodyValidation(app);
 };
 
-export const keelErrorResponses = {
-  400: {
-    description: 'リクエストが不正です',
-    content: { 'application/json': { schema: ApiErrorResponseSchema } },
-  },
-  401: {
-    description: '認証が必要です',
-    content: { 'application/json': { schema: ApiErrorResponseSchema } },
-  },
-  403: {
-    description: '権限がありません',
-    content: { 'application/json': { schema: ApiErrorResponseSchema } },
-  },
-  404: {
-    description: '対象が見つかりません',
-    content: { 'application/json': { schema: ApiErrorResponseSchema } },
-  },
-  409: {
-    description: '競合が発生しました',
-    content: { 'application/json': { schema: ApiErrorResponseSchema } },
-  },
-  500: {
-    description: 'サーバーエラーが発生しました',
-    content: { 'application/json': { schema: ApiErrorResponseSchema } },
-  },
-  503: {
-    description: '一時的に利用できません',
-    content: { 'application/json': { schema: ApiErrorResponseSchema } },
-  },
-};
-
 const registerQaResetRoute = <
   TRole extends string,
   TScenario extends string,
@@ -960,16 +870,6 @@ const describeUndeclaredRoutes = (undeclared: readonly RouterRoute[]): readonly 
         `OpenAPI に宣言していない登録があります: ${[...new Set(undeclared.map(({ method, path }) => `${method} ${path}`))].join(', ')}。app.get・app.use・app.doc などで足した登録を消し、createRoute と app.openapi、または keelRoute で宣言してください`,
       ];
 
-const describeRouteIssues = (routes: readonly RegisteredRoute[]): readonly string[] => {
-  const issues = listRouteIssues(routes);
-  return issues.length === 0
-    ? []
-    : [
-        'ルートの定義に問題があります:',
-        ...issues.map(({ route, problem, remedy }) => `- ${route}: ${problem}。${remedy}`),
-      ];
-};
-
 const newDeclaredDocument = <TEnv extends Env>(
   app: OpenAPIHono<TEnv>,
   config: OpenApiDocumentConfig,
@@ -989,29 +889,7 @@ export const extractOpenApiEndpoints = <TEnv extends Env>(
   app: OpenAPIHono<TEnv>,
   config: OpenApiDocumentConfig,
 ): Result<OpenApiEndpoints, InternalError> =>
-  newDeclaredDocument(app, config).andThen((doc) =>
-    validateZodSchema(
-      OpenApiEndpointsSchema,
-      Object.entries(doc.paths ?? {})
-        .flatMap(([path, pathItem]) =>
-          OPENAPI_OPERATION_KEYS.filter((key) => pathItem[key] !== undefined).map((key) => ({
-            method: key.toUpperCase(),
-            path,
-          })),
-        )
-        .toSorted((a, b) =>
-          a.path === b.path
-            ? a.method < b.method
-              ? -1
-              : a.method > b.method
-                ? 1
-                : 0
-            : a.path < b.path
-              ? -1
-              : 1,
-        ),
-    ).mapErr(newInternalError),
-  );
+  newDeclaredDocument(app, config).andThen(listDocumentEndpoints);
 
 export const renderOpenApiDocument = <TEnv extends Env>(
   app: OpenAPIHono<TEnv>,
