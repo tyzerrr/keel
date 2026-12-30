@@ -9,6 +9,10 @@ const INTERACTOR_FILE = '/repo/apps/api/src/usecase/interactors/client-interacto
 const REPOSITORY_FILE =
   '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts';
 
+const ROUTE_FILE = '/repo/apps/api/src/adapter/controller/routes/client-route.ts';
+
+const MUTATION_ROUTE_IMPORT = "import { keelMutationRoute } from '@keel/runtime/http';";
+
 const TX_TYPE_IMPORT = "import type { RoTxContext, RwTxContext } from '@keel/runtime';";
 
 const parallelError: { readonly messageId: 'parallelQueriesInTransaction' } = {
@@ -17,6 +21,46 @@ const parallelError: { readonly messageId: 'parallelQueriesInTransaction' } = {
 
 ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransactionRule, {
   valid: [
+    ...(
+      [
+        [
+          'keelRoute の handler',
+          "import { keelRoute } from '@keel/runtime/http'; export const route = keelRoute({ method: 'get', handler: ({ ctx }) => Promise.all([a, b]) });",
+        ],
+        [
+          'keelPublicRoute の handler',
+          "import { keelPublicRoute } from '@keel/runtime/http'; import { ResultAsync } from 'neverthrow'; export const route = keelPublicRoute({ method: 'get', handler: () => ResultAsync.combine([a, b]) });",
+        ],
+        [
+          '別モジュールの同名の関数',
+          "import { keelMutationRoute } from 'other-pkg'; export const route = keelMutationRoute({ handler: ({ tx }) => Promise.all([a, b]) });",
+        ],
+        [
+          'ファイル内で定義した同名の関数',
+          'const keelMutationRoute = (config) => config; export const route = keelMutationRoute({ handler: ({ tx }) => Promise.all([a, b]) });',
+        ],
+        [
+          'handler 以外のプロパティ',
+          `${MUTATION_ROUTE_IMPORT} export const route = keelMutationRoute({ describe: () => Promise.all([a, b]), handler: ({ tx }) => save(tx) });`,
+        ],
+        [
+          'handler の直列な処理',
+          `${MUTATION_ROUTE_IMPORT} export const warmUp = () => Promise.all([a, b]); export const route = keelMutationRoute({ handler: ({ tx }) => save(tx).andThen(() => log(tx)) });`,
+        ],
+        [
+          '後ろの handler で上書きされて使われない handler',
+          `${MUTATION_ROUTE_IMPORT} const base = { handler: () => Promise.all([a, b]) }; export const route = keelMutationRoute({ ...base, handler: ({ tx }) => save(tx) });`,
+        ],
+        [
+          '第 2 引数の handler',
+          `${MUTATION_ROUTE_IMPORT} export const route = keelMutationRoute({ handler: ({ tx }) => save(tx) }, { handler: () => Promise.all([a, b]) });`,
+        ],
+      ] as const
+    ).map(([label, code]) => ({
+      name: `更新系ルートのトランザクションの外の並列実行は許可される: ${label}`,
+      filename: ROUTE_FILE,
+      code,
+    })),
     ...[
       ['トランザクション外の ctx', '(ctx: AuthContext<Role>) => Promise.all([a, b])'],
       [
@@ -189,6 +233,83 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
     },
   ],
   invalid: [
+    ...(
+      [
+        [
+          'インラインの関数',
+          `${MUTATION_ROUTE_IMPORT} export const route = keelMutationRoute({ handler: ({ tx, input }) => Promise.all([a, b]) });`,
+        ],
+        [
+          'ResultAsync.combine',
+          `${MUTATION_ROUTE_IMPORT} import { ResultAsync } from 'neverthrow'; export const route = keelMutationRoute({ handler: ({ tx }) => ResultAsync.combine([a, b]) });`,
+        ],
+        [
+          'ResultAsync.combineWithAllErrors',
+          `${MUTATION_ROUTE_IMPORT} import { ResultAsync } from 'neverthrow'; export const route = keelMutationRoute({ handler: ({ tx }) => ResultAsync.combineWithAllErrors([a, b]) });`,
+        ],
+        [
+          'Promise.allSettled',
+          `${MUTATION_ROUTE_IMPORT} export const route = keelMutationRoute({ handler: ({ tx }) => Promise.allSettled([a, b]) });`,
+        ],
+        [
+          '@keel/runtime からの import',
+          "import { keelMutationRoute } from '@keel/runtime'; export const route = keelMutationRoute({ handler: ({ tx }) => Promise.all([a, b]) });",
+        ],
+        [
+          '別名の import',
+          "import { keelMutationRoute as mutate } from '@keel/runtime/http'; export const route = mutate({ handler: ({ tx }) => Promise.all([a, b]) });",
+        ],
+        [
+          '名前空間の import',
+          "import * as http from '@keel/runtime/http'; export const route = http.keelMutationRoute({ handler: ({ tx }) => Promise.all([a, b]) });",
+        ],
+        [
+          '.call での呼び出し',
+          `${MUTATION_ROUTE_IMPORT} export const route = keelMutationRoute.call(null, { handler: ({ tx }) => Promise.all([a, b]) });`,
+        ],
+        [
+          'bind で設定を先に渡した呼び出し',
+          `${MUTATION_ROUTE_IMPORT} const define = keelMutationRoute.bind(null, { handler: ({ tx }) => Promise.all([a, b]) }); export const route = define();`,
+        ],
+        [
+          '変数に入れた設定',
+          `${MUTATION_ROUTE_IMPORT} const config = { handler: ({ tx }) => Promise.all([a, b]) }; export const route = keelMutationRoute(config);`,
+        ],
+        [
+          'スプレッドした設定',
+          `${MUTATION_ROUTE_IMPORT} const base = { handler: ({ tx }) => Promise.all([a, b]) }; export const route = keelMutationRoute({ ...base, method: 'post' });`,
+        ],
+        [
+          '自分自身を参照するスプレッドを含む設定',
+          `${MUTATION_ROUTE_IMPORT} const base = { handler: ({ tx }) => Promise.all([a, b]), ...base }; export const route = keelMutationRoute(base);`,
+        ],
+        [
+          '計算したキーの handler',
+          `${MUTATION_ROUTE_IMPORT} const key = 'handler'; export const route = keelMutationRoute({ [key]: ({ tx }) => Promise.all([a, b]) });`,
+        ],
+        [
+          'メソッド記法',
+          `${MUTATION_ROUTE_IMPORT} export const route = keelMutationRoute({ handler({ tx }) { return Promise.all([a, b]); } });`,
+        ],
+        [
+          '関数宣言',
+          `${MUTATION_ROUTE_IMPORT} function create({ tx }) { return Promise.all([a, b]); } export const route = keelMutationRoute({ handler: create });`,
+        ],
+        [
+          '省略記法で渡した関数の変数',
+          `${MUTATION_ROUTE_IMPORT} const handler = ({ tx }) => Promise.all([a, b]); export const route = keelMutationRoute({ handler });`,
+        ],
+        [
+          'handler から呼ばれる 2 段のヘルパー関数',
+          `${MUTATION_ROUTE_IMPORT} const pair = () => Promise.all([a, b]); function saveAll() { return pair(); } export const route = keelMutationRoute({ handler: ({ tx }) => saveAll() });`,
+        ],
+      ] as const
+    ).map(([label, code]) => ({
+      name: `keelMutationRoute の handler の中の並列実行を検出する: ${label}`,
+      filename: ROUTE_FILE,
+      code,
+      errors: [parallelError],
+    })),
     ...newBypassCases({
       target: 'Promise.all',
       args: '[a, b]',

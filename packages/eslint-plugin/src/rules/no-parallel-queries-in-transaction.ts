@@ -8,6 +8,7 @@ import { isImmediatelyInvoked } from '../invocation.ts';
 import {
   isModuleReference,
   listPossibleInvocations,
+  readResolvedPropertyKeyName,
   readTypeModulePath,
   traceOrigins,
 } from '../origin.ts';
@@ -24,6 +25,10 @@ const TX_CONTEXT_TYPES: ReadonlySet<string | null | undefined> = new Set([
 ]);
 
 const RUNTIME_MODULE = '@keel/runtime';
+
+const ROUTE_MODULES: ReadonlySet<string> = new Set([RUNTIME_MODULE, `${RUNTIME_MODULE}/http`]);
+
+const MUTATION_ROUTE_FACTORY = 'keelMutationRoute';
 
 const COMBINE_METHODS = ['combine', 'combineWithAllErrors'];
 
@@ -104,6 +109,44 @@ const listTxCallbacks = (
     )
     .flatMap((invocation) => invocation.arguments ?? call.arguments)
     .flatMap((argument) => listFunctionValues(argument, sourceCode));
+
+const listHandlerValues = (
+  config: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+  visited: ReadonlySet<TSESTree.Node> = new Set(),
+): readonly TSESTree.Node[] =>
+  traceOrigins(config, sourceCode, TRACE_OPTIONS).flatMap(({ node, path }) => {
+    if (path.length > 0 || node.type !== AST_NODE_TYPES.ObjectExpression || visited.has(node)) {
+      return [];
+    }
+    const next = new Set([...visited, node]);
+    return node.properties.reduce<readonly TSESTree.Node[]>((handlers, property) => {
+      if (property.type === AST_NODE_TYPES.SpreadElement) {
+        return [...handlers, ...listHandlerValues(property.argument, sourceCode, next)];
+      }
+      return readResolvedPropertyKeyName(property, sourceCode) === 'handler'
+        ? [property.value]
+        : handlers;
+    }, []);
+  });
+
+const listMutationHandlers = (
+  call: TSESTree.CallExpression,
+  sourceCode: TraceState['sourceCode'],
+): readonly TSESTree.Node[] =>
+  listPossibleInvocations(call, sourceCode, TRACE_OPTIONS)
+    .filter(({ callee }) =>
+      isModuleReference(
+        callee,
+        sourceCode,
+        (source) => ROUTE_MODULES.has(source),
+        [MUTATION_ROUTE_FACTORY],
+        TRACE_OPTIONS,
+      ),
+    )
+    .flatMap((invocation) => invocation.arguments?.slice(0, 1) ?? [])
+    .flatMap((config) => listHandlerValues(config, sourceCode))
+    .flatMap((handler) => listFunctionValues(handler, sourceCode));
 
 const listReachableFunctions = (
   call: TSESTree.CallExpression,
@@ -377,12 +420,12 @@ export const noParallelQueriesInTransactionRule = createRule<[], 'parallelQuerie
     type: 'problem',
     docs: {
       description:
-        'Disallow ResultAsync.combine, ResultAsync.combineWithAllErrors, Promise.all, and Promise.allSettled inside readOnlyTransaction or readWriteTransaction callbacks and functions that take a transaction context or call createScopedReader or createScopedRepo',
+        'Disallow ResultAsync.combine, ResultAsync.combineWithAllErrors, Promise.all, and Promise.allSettled inside readOnlyTransaction or readWriteTransaction callbacks, keelMutationRoute handlers, and functions that take a transaction context or call createScopedReader or createScopedRepo',
     },
     schema: [],
     messages: {
       parallelQueriesInTransaction:
-        'readOnlyTransaction / readWriteTransaction 内や、RoTxContext / RwTxContext を引数に取る関数、createScopedReader / createScopedRepo を呼ぶ関数の中で ResultAsync.combine / ResultAsync.combineWithAllErrors / Promise.all / Promise.allSettled を使うと単一トランザクション接続上でクエリが並行実行され、異常時のロールバック競合や 25P02 エラーの原因になります。.andThen(...) で直列に連結してください。',
+        'readOnlyTransaction / readWriteTransaction 内や、keelMutationRoute の handler、RoTxContext / RwTxContext を引数に取る関数、createScopedReader / createScopedRepo を呼ぶ関数の中で ResultAsync.combine / ResultAsync.combineWithAllErrors / Promise.all / Promise.allSettled を使うと単一トランザクション接続上でクエリが並行実行され、異常時のロールバック競合や 25P02 エラーの原因になります。.andThen(...) で直列に連結してください。',
     },
   },
   defaultOptions: [],
@@ -415,6 +458,7 @@ export const noParallelQueriesInTransactionRule = createRule<[], 'parallelQuerie
             ...txTakers,
             ...calls.flatMap((call) => [
               ...listTxCallbacks(call, sourceCode),
+              ...listMutationHandlers(call, sourceCode),
               ...listScopedRepoUsers(call, sourceCode),
             ]),
           ]),
