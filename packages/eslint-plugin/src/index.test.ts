@@ -152,7 +152,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'require-read-transaction-for-paginated-read',
   'require-transaction-for-multi-write',
   'static-api-route',
-  'static-route-metadata',
   'static-seed-scenarios',
   'static-testid',
   'types-in-type-files',
