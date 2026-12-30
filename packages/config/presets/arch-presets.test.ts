@@ -426,6 +426,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'api-infrastructure-no-presentation-di-or-interactors',
       'api-di-no-presentation-or-qa',
       'api-main-no-qa-imports',
+      'no-runtime-qa-outside-api-qa',
       'api-qa-top-level-only',
       'api-runtime-no-dev-deps',
       'api-runtime-no-static-pglite-driver',

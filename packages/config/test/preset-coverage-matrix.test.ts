@@ -661,6 +661,7 @@ const DEPCRUISE_RULE_ZONES: Readonly<Record<string, DepcruiseZone>> = {
   'api-infrastructure-no-presentation-di-or-interactors': 'apps/api/src',
   'api-di-no-presentation-or-qa': 'apps/api/src',
   'api-main-no-qa-imports': 'apps/api/src',
+  'no-runtime-qa-outside-api-qa': 'all',
   'api-qa-top-level-only': 'apps/api/src',
   'api-runtime-no-dev-deps': 'apps/api/src',
   'api-runtime-no-static-pglite-driver': 'apps/api/src',
