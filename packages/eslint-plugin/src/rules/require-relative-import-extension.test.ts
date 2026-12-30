@@ -41,7 +41,7 @@ ruleTester.run('require-relative-import-extension', requireRelativeImportExtensi
     {
       name: 'パッケージ・エイリアス・node: の import は対象外',
       filename,
-      code: "import { z } from 'zod'; import { http } from '@keel/runtime/http'; import { api } from '@/lib/api'; import { join } from 'node:path'; import hidden from '.hidden'; type A = import('zod').ZodType;",
+      code: "import { z } from 'zod'; import { http } from '@keel/runtime/http'; import { api } from '@/lib/api'; import { join } from 'node:path'; import hidden from '.hidden'; import hiddenRaw from '.hidden?raw'; type A = import('zod').ZodType;",
     },
     {
       name: '.mjs の実ファイルと、別ルールが報告する .js は対象外',
@@ -91,6 +91,12 @@ ruleTester.run('require-relative-import-extension', requireRelativeImportExtensi
       filename,
       code: "import raw from './query?file=a.ts'; import url from './logo?url';",
       errors: newErrors('./query?file=a.ts', './logo?url'),
+    },
+    {
+      name: 'ディレクトリを指す . と .. にクエリやフラグメントが付いた import もエラーになる',
+      filename,
+      code: "import raw from '.?raw'; import url from '..?url'; import hash from '.#frag';",
+      errors: newErrors('.?raw', '..?url', '.#frag'),
     },
     {
       name: 'JavaScript と TSX のファイルでもエラーになる',

@@ -32,7 +32,7 @@ const FILE_EXTENSIONS: readonly string[] = [
 const isMissingExtension = (specifier: string): boolean => {
   const path = specifier.replace(QUERY_PATTERN, '');
   return (
-    RELATIVE_SPECIFIER_PATTERN.test(specifier) &&
+    RELATIVE_SPECIFIER_PATTERN.test(path) &&
     !FILE_EXTENSIONS.some((extension) => path.endsWith(extension))
   );
 };
