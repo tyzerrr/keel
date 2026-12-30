@@ -377,6 +377,59 @@ ruleTester.run('require-query-key-factory (query-keys.ts の中身)', requireQue
   ],
 });
 
+ruleTester.run(
+  'require-query-key-factory (機能名とディレクトリ名の一致)',
+  requireQueryKeyFactoryRule,
+  {
+    valid: [
+      {
+        name: '機能名がディレクトリ名と一致していれば許可される',
+        filename: '/repo/apps/web/src/features/billing-plans/query-keys.ts',
+        code: `${IMPORT_DEFINE} export const planQueryKeys = defineQueryKeys('billing-plans', { list: queryParams<[]>() });`,
+      },
+      {
+        name: 'Windows パス区切りでもディレクトリ名と比べる',
+        filename: 'C:\\repo\\apps\\web\\src\\features\\clients\\query-keys.ts',
+        code: `${IMPORT_DEFINE} export const clientQueryKeys = defineQueryKeys('clients', { list: queryParams<[]>() });`,
+      },
+      {
+        name: 'shared の下は機能の置き場所ではないので、名前を自由に決められる',
+        filename: '/repo/apps/web/src/shared/features/clients/query-keys.ts',
+        code: `${IMPORT_DEFINE} export const sessionQueryKeys = defineQueryKeys('session', { me: queryParams<[]>() });`,
+      },
+    ],
+    invalid: [
+      ...[
+        ["'client'", 'client'],
+        ["'Clients'", 'Clients'],
+        ["'invoices'", 'invoices'],
+        ['`invoices`', 'invoices'],
+      ].map(([argument, feature]) => ({
+        name: `features/clients で ${argument} は使えない`,
+        filename: FEATURE_KEYS,
+        code: `${IMPORT_DEFINE} export const clientQueryKeys = defineQueryKeys(${argument}, { list: queryParams<[]>() });`,
+        errors: [
+          {
+            messageId: 'featureNameMismatch' as const,
+            data: { directory: 'clients', feature },
+          },
+        ],
+      })),
+      {
+        name: '別名 import や satisfies、2 つ目の宣言でも、一致しない定義だけを報告する',
+        filename: FEATURE_KEYS,
+        code: "import { defineQueryKeys as define, queryParams } from '@keel/ui'; export const clientQueryKeys = define('clients', { list: queryParams<[]>() }), invoiceQueryKeys = define('invoices', { list: queryParams<[]>() }) satisfies object;",
+        errors: [
+          {
+            messageId: 'featureNameMismatch',
+            data: { directory: 'clients', feature: 'invoices' },
+          },
+        ],
+      },
+    ],
+  },
+);
+
 describe('require-query-key-factory のメッセージ', () => {
   it('代わりに書く形を案内する', () => {
     const { messages } = requireQueryKeyFactoryRule.meta;
