@@ -23,6 +23,16 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       code: 'let fn = init(); fn = fn(ctx); fn.select(); const a = b(); const b = a(); a.select(); let client = getClient(); client.transaction((t) => { client = t; return t.select(); });',
     },
     {
+      name: '静的に確定した安全なキーと数値の添字は許可される',
+      filename: REPOSITORY_FILE,
+      code: "db['readOnlyTransaction'](ctx, fn); const KEY = 'readOnlyTransaction'; db[KEY](ctx, fn); const { [KEY]: run } = ctx.db; tx[0]; const { [0]: first } = tx;",
+    },
+    {
+      name: '生 db ではない値への動的なキーは許可される',
+      filename: REPOSITORY_FILE,
+      code: 'repo[method](); const { [method]: run } = repo;',
+    },
+    {
       name: '生 db の有無で分岐して作った ScopedRepo は生 db とみなさない',
       filename: REPOSITORY_FILE,
       code: 'const repo = ctx.db && createScopedRepo(ctx.db, ctx, invoices); repo.insert(data);',
@@ -217,6 +227,21 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       code: "const METHOD = 'delete'; ctx.db[METHOD](invoices);",
       errors: [{ messageId: 'noRawDbCall', data: { method: 'delete' } }],
     },
+    ...[
+      { code: "db[method ?? 'select']();", method: 'select' },
+      { code: "db[cond ? 'select' : 'insert'](invoices);", method: 'select' },
+      { code: "db[cond ? 'readOnlyTransaction' : 'insert'](invoices);", method: 'insert' },
+      { code: "let m = 'select'; db[m]();", method: 'select' },
+      { code: 'db[dynamicMethod]();', method: '[computed]' },
+      { code: "db['sel' + 'ect']();", method: '[computed]' },
+      { code: "const { [method ?? 'select']: run } = ctx.db;", method: 'select' },
+      { code: 'const { [dynamicMethod]: run } = ctx.db;', method: '[computed]' },
+    ].map(({ code, method }) => ({
+      name: `安全な名前に確定できないキーはエラーになる: ${code}`,
+      filename: REPOSITORY_FILE,
+      code,
+      errors: [{ messageId: 'noRawDbCall' as const, data: { method } }],
+    })),
     {
       name: '生 db の名前付き import はエラーになる',
       filename: '/repo/apps/api/src/features/invoice/service.ts',
