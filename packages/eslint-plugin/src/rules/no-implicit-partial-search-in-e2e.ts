@@ -7,6 +7,7 @@ import {
   isNamedOrigin,
   listMethodReceiverOrigins,
   listStaticStrings,
+  QA_ASSUMPTION_ID_SOURCE,
 } from '../e2e-spec.ts';
 import { unwrapExpression } from '../expression.ts';
 import { hasSpreadBefore } from '../invocation.ts';
@@ -15,7 +16,7 @@ import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
 
 const TRACE_OPTIONS: TraceOptions = { mutable: true };
 
-const ASSUMPTION_ORACLE_PATTERN = /\[A\d+\]/;
+const ASSUMPTION_ORACLE_PATTERN = new RegExp(`\\[${QA_ASSUMPTION_ID_SOURCE}\\]`);
 
 const SEARCH_INPUT_SUFFIX = '.search-input';
 const SEARCH_CLEAR_SUFFIX = '.search-clear-btn';

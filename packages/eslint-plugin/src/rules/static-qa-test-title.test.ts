@@ -47,6 +47,16 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
     },
     {
+      name: '接頭辞つき Assumption oracle と @pending（全角記号直前を含む）を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][P2A1-A1] 接頭辞つき仮決定 @pending:P2A1-A1', async () => {});
+        test('[QA-clients.list-R02][W3-A12] 全角かっこ直前（@pending:W3-A12）', async () => {});
+        test('[QA-clients.list-R03][A4] 句読点直前 @pending:A4。日本語', async () => {});
+      `,
+    },
+    {
       name: 'すべての有効区分と B2B oracle を受け入れる',
       filename,
       code: `
@@ -186,6 +196,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         test('[QA-clients.list-H04][B2B:] 空 B2B', async () => {});
         test('[QA-clients.list-H05][B2B:   ] 空白のみ B2B', async () => {});
         test('[QA-clients.list-H06][A] 数字なし Assumption', async () => {});
+        test('[QA-clients.list-H07][p2-A1] 小文字接頭辞', async () => {});
+        test('[QA-clients.list-H08][P2-] 番号なし接頭辞', async () => {});
+        test('[QA-clients.list-H09][P2-A] 数字なし接頭辞', async () => {});
+        test('[QA-clients.list-H10][-A1] 空接頭辞', async () => {});
+        test('[QA-clients.list-H11][P2--A1] 連続ハイフン', async () => {});
+        test('[QA-clients.list-H12][P2-A1-A2] 二重ハイフン', async () => {});
       `,
       errors: [
         { messageId: 'invalidQaTestTitle' },
@@ -194,6 +210,37 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         { messageId: 'invalidQaTestTitle' },
         { messageId: 'invalidQaTestTitle' },
         { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+      ],
+    },
+    {
+      name: 'タイトル内の @pending 表記が前提 ID の文法に合わない場合は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 小文字 @pending:a4', async () => {});
+        test('[QA-clients.list-R02][A4] 空白あり @pending: A4', async () => {});
+        test('[QA-clients.list-R03][A4] 末尾ゴミ @pending:A4x', async () => {});
+        test('[QA-clients.list-R04][A4] コロンなし @pending', async () => {});
+        test('[QA-clients.list-R05][A4] 大文字混じり @Pending:A4', async () => {});
+        test('[QA-clients.list-R06][A4] 不正接頭辞 @pending:p2-A1', async () => {});
+        test('[QA-clients.list-R07][A4] 二重ハイフン @pending:P2-A1-A2', async () => {});
+      `,
+      errors: [
+        newError('@pending 表記 "@pending:a4" が @pending:<Assumption ID> の形式に一致しません'),
+        newError('@pending 表記 "@pending:" が @pending:<Assumption ID> の形式に一致しません'),
+        newError('@pending 表記 "@pending:A4x" が @pending:<Assumption ID> の形式に一致しません'),
+        newError('@pending 表記 "@pending" が @pending:<Assumption ID> の形式に一致しません'),
+        newError('@pending 表記 "@Pending:A4" が @pending:<Assumption ID> の形式に一致しません'),
+        newError('@pending 表記 "@pending:p2-A1" が @pending:<Assumption ID> の形式に一致しません'),
+        newError(
+          '@pending 表記 "@pending:P2-A1-A2" が @pending:<Assumption ID> の形式に一致しません',
+        ),
       ],
     },
     {

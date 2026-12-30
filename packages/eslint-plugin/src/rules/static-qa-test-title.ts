@@ -1,7 +1,12 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readCalleeName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-import { findEnclosingTestCall, isPlaywrightTestCallee, isQaSpecFile } from '../e2e-spec.ts';
+import {
+  findEnclosingTestCall,
+  isPlaywrightTestCallee,
+  isQaSpecFile,
+  QA_ASSUMPTION_ID_PATTERN,
+} from '../e2e-spec.ts';
 import { climbWrappers } from '../expression.ts';
 import { hasSpreadBefore } from '../invocation.ts';
 import { listPossibleInvocations } from '../origin.ts';
@@ -18,7 +23,7 @@ const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
 
 const B2B_ORACLE_PATTERN = /^B2B:(.+)$/;
 
-const ASSUMPTION_ORACLE_PATTERN = /^A\d+$/;
+const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([A-Za-z0-9_-]*))?/gi;
 
 const LOOP_NODE_TYPES: ReadonlySet<AST_NODE_TYPES> = new Set([
   AST_NODE_TYPES.ForStatement,
@@ -41,12 +46,18 @@ const readExpectedFeatureId = (filename: string): string | null =>
   QA_FEATURE_ID_PATTERN.exec(normalizeFilename(filename))?.[1] ?? null;
 
 const isValidOracle = (oracle: string): boolean => {
-  if (SPEC_ORACLE_PATTERN.test(oracle) || ASSUMPTION_ORACLE_PATTERN.test(oracle)) {
+  if (SPEC_ORACLE_PATTERN.test(oracle) || QA_ASSUMPTION_ID_PATTERN.test(oracle)) {
     return true;
   }
   const b2bId = B2B_ORACLE_PATTERN.exec(oracle)?.[1];
   return b2bId !== undefined && b2bId.trim().length > 0;
 };
+
+const findInvalidPendingMarker = (title: string): string | null =>
+  [...title.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].find(
+    (match) =>
+      match[1] !== 'pending' || match[2] === undefined || !QA_ASSUMPTION_ID_PATTERN.test(match[2]),
+  )?.[0] ?? null;
 
 const isInsideLoop = (node: TSESTree.Node): boolean => {
   const { parent } = node;
@@ -153,6 +164,13 @@ export const staticQaTestTitleRule = createRule<[], 'invalidQaTestTitle'>({
           if (!isValidOracle(oracle)) {
             failureReasons.push(
               `oracle "${oracle}" が SPEC:"..." / B2B:<ID> / A<n> のいずれにも一致しません`,
+            );
+            continue;
+          }
+          const invalidPending = findInvalidPendingMarker(firstArg.value);
+          if (invalidPending !== null) {
+            failureReasons.push(
+              `@pending 表記 "${invalidPending}" が @pending:<Assumption ID> の形式に一致しません`,
             );
             continue;
           }
