@@ -106,6 +106,29 @@ describe('keel 自身の ESLint 免除表', () => {
       expect(violations.filter((violation) => !allowed.has(violation))).not.toEqual([]);
     },
   );
+
+  it.each([
+    ['z.coerce.number()', 'export const S = z.coerce.number();\n'],
+    ['分割代入 const { coerce } = z', 'const { coerce } = z;\nexport const S = coerce;\n'],
+    ['再 export', "export { coerce } from 'zod';\n"],
+  ])(
+    'keel-route-response.ts の no-zod-coerce-option 免除でも既存の z.coerce 禁止 (%s) は有効のまま残る',
+    async (_label, code) => {
+      const eslint = new ESLint({
+        cwd: repositoryRoot,
+        overrideConfigFile: true,
+        overrideConfig: newRepositoryEslintConfig([...exemptions]),
+      });
+      const [result] = await eslint.lintText(code, {
+        filePath: resolve(repositoryRoot, 'packages/runtime/src/keel-route-response.ts'),
+      });
+      const hits = (result?.messages ?? []).filter(
+        ({ ruleId, message }) =>
+          ruleId === 'no-restricted-syntax' && message.startsWith('z.coerce は'),
+      );
+      expect(hits).toHaveLength(1);
+    },
+  );
 });
 
 describe('newCases', () => {

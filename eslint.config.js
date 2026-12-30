@@ -138,6 +138,15 @@ export const exemptions = [
     reason:
       'QA スレッド担当ファイル。QA スレッドが @keel/runtime/qa-protocol の import へ切り替えたら消す。',
   },
+  {
+    files: [
+      'packages/runtime/src/keel-route-response.ts',
+      'packages/runtime/src/keel-route-response.test.ts',
+    ],
+    exempt: { group: 'no-zod-coerce-option' },
+    reason:
+      '応答スキーマの変換検査で Zod 内部定義の coerce プロパティを検証・テストする実装とテスト（所有外）。',
+  },
 ];
 
 export const newRepositoryEslintConfig = (rows) =>

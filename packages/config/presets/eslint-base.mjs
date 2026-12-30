@@ -190,6 +190,17 @@ export const crossCuttingGroups = [
     ],
   },
   {
+    name: 'no-zod-coerce-option',
+    scope: 'all',
+    syntax: [
+      {
+        selector:
+          "ObjectExpression > Property:matches([computed=false][key.name='coerce'], [key.value='coerce'], [key.type='TemplateLiteral'][key.expressions.length=0][key.quasis.0.value.cooked='coerce'])",
+        message: zCoerceMessage,
+      },
+    ],
+  },
+  {
     name: 'no-zod-preprocess',
     scope: 'all',
     syntax: [
