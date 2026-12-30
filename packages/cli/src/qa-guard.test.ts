@@ -659,14 +659,16 @@ describe('verifyQaShaGuards (c)', () => {
 
 describe('diffProtectedPackageJson', () => {
   it('どちらも存在しなければ差分なし、片方だけなら package.json 全体を差分とする', () => {
-    expect(diffProtectedPackageJson(null, null)).toEqual([]);
-    expect(diffProtectedPackageJson('{}', null)).toEqual(['package.json']);
-    expect(diffProtectedPackageJson('{}', '{"dependencies":[]}')).toEqual(['package.json']);
+    expect(diffProtectedPackageJson({ baseline: null, current: null })).toEqual([]);
+    expect(diffProtectedPackageJson({ baseline: '{}', current: null })).toEqual(['package.json']);
+    expect(diffProtectedPackageJson({ baseline: '{}', current: '{"dependencies":[]}' })).toEqual([
+      'package.json',
+    ]);
     expect(
-      diffProtectedPackageJson(
-        '{"devDependencies":{"eslint-plugin-playwright":"^2.0.0"}}',
-        '{"devDependencies":{}}',
-      ),
+      diffProtectedPackageJson({
+        baseline: '{"devDependencies":{"eslint-plugin-playwright":"^2.0.0"}}',
+        current: '{"devDependencies":{}}',
+      }),
     ).toEqual(['package.json#devDependencies.eslint-plugin-playwright']);
   });
 });

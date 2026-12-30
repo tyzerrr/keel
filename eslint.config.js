@@ -105,11 +105,6 @@ export const exemptions = [
     reason: '呼び出し側の変更が広がるため、オブジェクト引数への書き換えは掃除レーンで行う。',
   },
   {
-    files: ['packages/cli/src/qa-guard.ts', 'packages/e2e/src/keel-test.ts'],
-    exempt: { rule: '@keel/no-same-type-positional-params' },
-    reason: 'QA Agent が開発中のファイル。開発が落ち着いたらオブジェクト引数へ書き換える。',
-  },
-  {
     files: ['packages/runtime/src/qa-protocol.type.ts'],
     exempt: { group: 'no-qa-auth-protocol-literals' },
     reason: 'QA 認証のヘッダー名・Cookie 名の定数の定義元。',

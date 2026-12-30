@@ -615,10 +615,13 @@ const parseProtectedPackageJson = (text: string | null): ReadonlyMap<string, unk
     .match(newProtectedPackageView, () => null);
 };
 
-export const diffProtectedPackageJson = (
-  baseline: string | null,
-  current: string | null,
-): readonly string[] => {
+export const diffProtectedPackageJson = ({
+  baseline,
+  current,
+}: {
+  readonly baseline: string | null;
+  readonly current: string | null;
+}): readonly string[] => {
   if (baseline === null && current === null) {
     return [];
   }
@@ -648,7 +651,7 @@ const verifyProtectedConfig = (
       );
       const protectedDiff = newProtectedPaths([
         ...changedFiles,
-        ...diffProtectedPackageJson(baseline, current),
+        ...diffProtectedPackageJson({ baseline, current }),
       ]);
       return protectedDiff.length === 0
         ? okAsync(undefined)
