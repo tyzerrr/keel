@@ -1,19 +1,9 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { staticSeedScenariosRule } from './static-seed-scenarios.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const QA_FILE = '/repo/apps/api/src/__qa/seed.ts';
 const NESTED_QA_FILE = '/repo/apps/web/src/__qa/scenarios/index.ts';
@@ -21,6 +11,23 @@ const APP_FILE = '/repo/apps/api/src/usecase/seed.ts';
 
 ruleTester.run('static-seed-scenarios', staticSeedScenariosRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'defineSeedScenarios',
+      args: 'handlers',
+      prelude: "import { defineSeedScenarios } from './local-seed.ts';",
+      use: (call) => `export const registry = ${call};`,
+      filename: QA_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+    }),
+    {
+      name: 'as const を付けたオブジェクトリテラルや satisfies で包んだ直接呼び出しは許可される',
+      filename: QA_FILE,
+      code: [
+        "import { defineSeedScenarios } from '@keel/runtime';",
+        'export const registryA = defineSeedScenarios({ default: seedDefault, empty: seedEmpty } as const);',
+        'export const registryB = (defineSeedScenarios satisfies unknown)({ default: seedDefault, empty: seedEmpty });',
+      ].join('\n'),
+    },
     {
       name: '__qa 配下で default と empty を静的キーで定義した呼び出しは許可される',
       filename: QA_FILE,
@@ -103,6 +110,57 @@ ruleTester.run('static-seed-scenarios', staticSeedScenariosRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'defineSeedScenarios',
+      args: '{ default: a, empty: b }',
+      prelude: "import { defineSeedScenarios } from '@keel/runtime';",
+      use: (call) => `export const registry = ${call};`,
+      filename: QA_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+      except: ['satisfiesExpression', 'nullishSelf'],
+      errors: [{ messageId: 'noAliasSeedScenarios' }],
+    }),
+    ...newBypassCases({
+      target: 'runtime.defineSeedScenarios',
+      args: '{ default: a, empty: b }',
+      prelude: "import * as runtime from '@keel/runtime';",
+      use: (call) => `export const registry = ${call};`,
+      filename: QA_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      except: ['satisfiesExpression', 'nullishSelf', 'bracketKey', 'templateKey'],
+      errors: [{ messageId: 'noAliasSeedScenarios' }],
+    }),
+    ...newBypassCases({
+      target: '{ default: a, empty: b }',
+      prelude: "import { defineSeedScenarios } from '@keel/runtime';",
+      use: (expression) => `export const registry = defineSeedScenarios(${expression});`,
+      filename: QA_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      except: ['satisfiesExpression'],
+      errors: [{ messageId: 'nonObjectScenarios' }],
+    }),
+    {
+      name: 'nullishSelf のような二重参照もそれぞれエラーになる',
+      filename: QA_FILE,
+      code: [
+        "import { defineSeedScenarios } from '@keel/runtime';",
+        "import * as runtime from '@keel/runtime';",
+        'export const a = (defineSeedScenarios ?? defineSeedScenarios)({ default: x, empty: y });',
+        'export const b = (runtime.defineSeedScenarios ?? runtime.defineSeedScenarios)({ default: x, empty: y });',
+      ].join('\n'),
+      errors: [
+        { messageId: 'noAliasSeedScenarios' },
+        { messageId: 'noAliasSeedScenarios' },
+        { messageId: 'noAliasSeedScenarios' },
+        { messageId: 'noAliasSeedScenarios' },
+      ],
+    },
+    {
+      name: '.test.js は免除されずエラーになる',
+      filename: '/repo/apps/api/src/__qa/seed.test.js',
+      code: "import { defineSeedScenarios } from '@keel/runtime'; const register = defineSeedScenarios; export const registry = register(handlers);",
+      errors: [{ messageId: 'noAliasSeedScenarios' }],
+    },
     {
       name: 'defineSeedScenarios を変数に代入するとエラーになる',
       filename: QA_FILE,
