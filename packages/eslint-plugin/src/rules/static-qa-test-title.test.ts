@@ -1,0 +1,296 @@
+import { newRuleTester } from '../testing/rule-tester.ts';
+import { staticQaTestTitleRule } from './static-qa-test-title.ts';
+
+const ruleTester = newRuleTester();
+
+const filename = '/repo/e2e/qa/clients.list.qa.spec.ts';
+
+const newError = (reason: string) => ({
+  messageId: 'invalidQaTestTitle' as const,
+  data: { reason },
+});
+
+const LOOP_CASES = [
+  [
+    'for',
+    "for (let i = 0; i < 2; i += 1) { test('[QA-clients.list-H01][A1] a', async () => {}); }",
+  ],
+  ['for-in', "for (const key in roles) { test('[QA-clients.list-H01][A1] a', async () => {}); }"],
+  ['while', "while (next()) { test('[QA-clients.list-H01][A1] a', async () => {}); }"],
+  ['do-while', "do { test('[QA-clients.list-H01][A1] a', async () => {}); } while (next());"],
+  [
+    'Array.from',
+    "Array.from({ length: 2 }, () => { test('[QA-clients.list-H01][A1] a', async () => {}); });",
+  ],
+  ...['map', 'flatMap', 'reduce', 'reduceRight'].map((method) => [
+    method,
+    `roles.${method}(() => { test('[QA-clients.list-H01][A1] a', async () => {}); });`,
+  ]),
+] as const;
+
+ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
+  valid: [
+    {
+      name: '仕様案の valid: SPEC oracle を持つタイトル',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H01][SPEC:"取引先の一覧が見られること"] 一覧に表示される', async ({ page }) => {});
+      `,
+    },
+    {
+      name: '仕様案の valid: Assumption oracle と @pending タグを持つタイトル',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A2] 仮決定どおり拒否される @pending:A2', async ({ page }) => {});
+      `,
+    },
+    {
+      name: 'すべての有効区分と B2B oracle を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H01][B2B:pagination-20] H', async () => {});
+        test('[QA-clients.list-V02][B2B:strict-body-400] V', async () => {});
+        test('[QA-clients.list-B03][B2B:soft-delete] B', async () => {});
+        test('[QA-clients.list-R04][B2B:error-order-401-403-400-404] R', async () => {});
+        test('[QA-clients.list-T05][B2B:tenant-isolation] T', async () => {});
+        test('[QA-clients.list-S06][B2B:utc-store-jst-display] S', async () => {});
+        test('[QA-clients.list-C07][B2B:idempotency] C', async () => {});
+        test('[QA-clients.list-G08][A10] G', async () => {});
+      `,
+    },
+    {
+      name: 'HQ 決定の既知の制限: B2B:<ID> の ID が既定一覧にあるかは検査しない',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H01][B2B:unknown-id] 一覧に表示される', async ({ page }) => {});
+      `,
+    },
+    {
+      name: 'test.describe の直下で静的に書いたテストと修飾子付きテストは許可する',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.describe('取引先一覧', () => {
+          test('[QA-clients.list-H01][A1] 一覧に表示される', async () => {});
+          test.only('[QA-clients.list-H02][A1] 単独実行', async () => {});
+          test.skip('[QA-clients.list-H03][A1] スキップ', async () => {});
+          test.fixme('[QA-clients.list-H04][A1] 修正予定', async () => {});
+          test.fail('[QA-clients.list-H05][A1] 失敗予定', async () => {});
+        });
+      `,
+    },
+    {
+      name: 'テスト本体内の test.step や実行時アノテーション呼び出しは誤検知しない',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.beforeEach(async () => {});
+        test('[QA-clients.list-H01][A1] 一覧に表示される', async () => {
+          await test.step('手順 1', async () => {});
+          test.skip();
+        });
+      `,
+    },
+    {
+      name: 'ネストした e2e/qa 配下のファイル名から featureId を取り出せる',
+      filename: '/repo/e2e/qa/billing/clients.list.qa.spec.ts',
+      code: `
+        import { test } from '../../fixtures.ts';
+        test('[QA-clients.list-H01][A1] 一覧に表示される', async () => {});
+      `,
+    },
+    {
+      name: 'e2e/smoke.spec.ts など QA 以外の E2E spec は対象外',
+      filename: '/repo/e2e/smoke.spec.ts',
+      code: `
+        import { test } from './fixtures.ts';
+        test('ホーム画面が表示される', async ({ page }) => {});
+      `,
+    },
+    {
+      name: 'packages/e2e 配下は対象外',
+      filename: '/repo/packages/e2e/qa/clients.list.qa.spec.ts',
+      code: `
+        import { test } from './fixtures.ts';
+        test('通常のテスト', async () => {});
+      `,
+    },
+  ],
+  invalid: [
+    {
+      name: '仕様案の invalid: 規約に沿わない通常タイトル',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('取引先を登録できる', async ({ page }) => {});
+      `,
+      errors: [{ messageId: 'invalidQaTestTitle' }],
+    },
+    {
+      name: '仕様案の invalid: ファイル名と異なる featureId',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-invoices.list-H01][A1] 一覧に表示される', async ({ page }) => {});
+      `,
+      errors: [{ messageId: 'invalidQaTestTitle' }],
+    },
+    {
+      name: 'テンプレートリテラル（式あり・式なし）・文字列連結・変数は文字列リテラルでないため違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        const label = '一覧';
+        const title = '[QA-clients.list-H01][A1] 一覧に表示される';
+        test(\`[QA-clients.list-H01][A1] \${label}\`, async () => {});
+        test(\`[QA-clients.list-H02][A1] 一覧に表示される\`, async () => {});
+        test('[QA-clients.list-H03][A1] ' + '一覧に表示される', async () => {});
+        test(title, async () => {});
+      `,
+      errors: [
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+      ],
+    },
+    {
+      name: '区分文字の誤り・桁数不足・期待挙動の欠落は形式違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-X01][A1] 区分誤り', async () => {});
+        test('[QA-clients.list-H1][A1] 桁数不足', async () => {});
+        test('[QA-clients.list-H001][A1] 桁数超過', async () => {});
+        test('[QA-clients.list-H01][A1]', async () => {});
+      `,
+      errors: [
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+      ],
+    },
+    {
+      name: 'oracle が SPEC:"..." / B2B:<ID> / A<n> のいずれでもない場合は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H01][OTHER:foo] 不正 oracle', async () => {});
+        test('[QA-clients.list-H02][SPEC:""] 空 SPEC', async () => {});
+        test('[QA-clients.list-H03][SPEC:取引先] 引用符なし SPEC', async () => {});
+        test('[QA-clients.list-H04][B2B:] 空 B2B', async () => {});
+        test('[QA-clients.list-H05][B2B:   ] 空白のみ B2B', async () => {});
+        test('[QA-clients.list-H06][A] 数字なし Assumption', async () => {});
+      `,
+      errors: [
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+      ],
+    },
+    {
+      name: '同じファイル内で QA-<featureId>-<区分><番号> が重複している場合は 2 件目を違反にする',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H01][A1] 1 件目', async () => {});
+        test('[QA-clients.list-H01][A2] 2 件目', async () => {});
+      `,
+      errors: [{ messageId: 'invalidQaTestTitle' }],
+    },
+    {
+      name: 'test.only / test.skip / test.fixme / test.fail とブラケット記法のすり抜けを検出する',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.only('不正', async () => {});
+        test.skip('不正', async () => {});
+        test.fixme('不正', async () => {});
+        test.fail('不正', async () => {});
+        test['only']('不正', async () => {});
+        test['skip']('不正', async () => {});
+      `,
+      errors: [
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+      ],
+    },
+    {
+      name: '別名 import・ローカル別名・間接呼び出し（(0, test)・call・apply・bind）のすり抜けを検出する',
+      filename,
+      code: `
+        import { test as t } from '../fixtures.ts';
+        t('別名 import', async () => {});
+        const run = t;
+        run('ローカル別名', async () => {});
+        (0, t)('シーケンス式', async () => {});
+        t.call(null, 'call 経由', async () => {});
+        t.apply(null, ['apply 経由', async () => {}]);
+        const bound = t.bind(null, 'bind 経由');
+        bound(async () => {});
+      `,
+      errors: [
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+      ],
+    },
+    {
+      name: 'test.describe 内のループ（for-of / forEach）によるテスト生成を検出する',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.describe('ループ生成', () => {
+          for (const role of ['admin', 'viewer']) {
+            test('[QA-clients.list-H01][A1] 固定タイトル', async () => {});
+          }
+          ['a', 'b'].forEach(() => {
+            test('[QA-clients.list-H02][A1] forEach 生成', async () => {});
+          });
+        });
+      `,
+      errors: [{ messageId: 'invalidQaTestTitle' }, { messageId: 'invalidQaTestTitle' }],
+    },
+    ...LOOP_CASES.map(([name, code]) => ({
+      name: `${name} によるテスト生成を検出する`,
+      filename,
+      code: `import { test } from '../fixtures.ts';\n${code}`,
+      errors: [newError('ループ内で test(...) を生成しています')],
+    })),
+    {
+      name: '違反ごとに理由を報告する',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test(title, async () => {});
+        test('不正');
+        test('[QA-clients.list-H01][TODO] a', async () => {});
+        test('[QA-invoices.list-H01][A1] a', async () => {});
+        test('[QA-clients.list-H02][A1] a', async () => {});
+        test('[QA-clients.list-H02][A2] b', async () => {});
+      `,
+      errors: [
+        newError('タイトルが文字列リテラルではありません'),
+        newError('タイトルの形式が [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 に一致しません'),
+        newError('oracle "TODO" が SPEC:"..." / B2B:<ID> / A<n> のいずれにも一致しません'),
+        newError('タイトルの featureId "invoices.list" がファイル名 "clients.list" と一致しません'),
+        newError('テスト ID "QA-clients.list-H02" が同じファイル内で重複しています'),
+      ],
+    },
+  ],
+});

@@ -62,6 +62,7 @@ import { requireRelativeImportExtensionRule } from './rules/require-relative-imp
 import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
 import { requireTransactionForMultiWriteRule } from './rules/require-transaction-for-multi-write.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
+import { staticQaTestTitleRule } from './rules/static-qa-test-title.ts';
 import { staticRouteMetadataRule } from './rules/static-route-metadata.ts';
 import { staticSeedScenariosRule } from './rules/static-seed-scenarios.ts';
 import { staticTestIdRule } from './rules/static-testid.ts';
@@ -136,6 +137,7 @@ export const rules = {
   'no-implicit-partial-search-in-e2e': noImplicitPartialSearchInE2eRule,
   'require-count-before-read-all-in-e2e': requireCountBeforeReadAllInE2eRule,
   'require-query-key-factory': requireQueryKeyFactoryRule,
+  'static-qa-test-title': staticQaTestTitleRule,
 };
 
 const basePlugin = {
@@ -193,6 +195,7 @@ const recommendedRules = {
   '@keel/require-idempotency-key-in-app-mutation': 'error',
   '@keel/no-reexport-guarded-api': 'error',
   '@keel/require-relative-import-extension': 'error',
+  '@keel/static-qa-test-title': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
