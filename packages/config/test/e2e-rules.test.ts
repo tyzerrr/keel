@@ -682,3 +682,29 @@ describe('項目 9: e2e/** 全体での apiRequest idempotencyKey への newIdem
     expect(hits).toEqual([]);
   });
 });
+
+describe('rules-e2e-2 項目 1: アプリ向けプリセットで static-qa-test-title を e2e-qa-spec のみ有効にする', () => {
+  const RULE_ID = '@keel/static-qa-test-title';
+
+  it('e2e/qa/**/*.qa.spec.* では有効で、規約外のタイトルを検出する', async () => {
+    const code = [
+      "import { test } from '../fixtures.ts';",
+      "test('取引先を登録できる', async () => {});",
+      '',
+    ].join('\n');
+    const messages = await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts');
+    expect(messages.filter((m) => m.ruleId === RULE_ID)).toHaveLength(1);
+  });
+
+  it('e2e/smoke.spec.ts を含む e2e-qa-spec 以外のファイルではプリセット上で無効 (off) である', async () => {
+    for (const filePath of [
+      'e2e/smoke.spec.ts',
+      'e2e/fixtures.ts',
+      'e2e/helpers/table.ts',
+      'apps/web/src/x.test.ts',
+    ]) {
+      const config = await appEslint.calculateConfigForFile(`/repo/${filePath}`);
+      expect({ filePath, entry: config?.rules?.[RULE_ID] }).toEqual({ filePath, entry: [0] });
+    }
+  });
+});

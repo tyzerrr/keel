@@ -86,6 +86,7 @@ describe('アプリ向けプリセットの対象', () => {
     'apps/web/src/shared/api-client',
     'e2e/x',
     'e2e/x.spec',
+    'e2e/qa/x.qa.spec',
   ])('%s.jsx の計算済み設定が .tsx と同じになる', async (basePath) => {
     const tsxConfig = await computeConfig(newKeelEslintConfig(), `${basePath}.tsx`);
     expect(tsxConfig).toMatchObject({
