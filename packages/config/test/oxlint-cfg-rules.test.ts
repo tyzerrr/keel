@@ -212,3 +212,64 @@ describe('項目 5: oxlint による new Function と eval の禁止', () => {
     expect(diagnostics).toEqual([]);
   });
 });
+
+describe('項目 11: oxlint による export 関数の戻り値型明示', () => {
+  it.each([
+    [
+      'export アロー関数の戻り値型省略',
+      'src/a.ts',
+      'export const add = (a: number, b: number) => a + b;\n',
+    ],
+    [
+      'export function 宣言の戻り値型省略',
+      'src/b.ts',
+      'export function greet(name: string) { return name; }\n',
+    ],
+    [
+      'export React コンポーネントの戻り値型省略',
+      'src/c.tsx',
+      'export const View = () => <div />;\n',
+    ],
+    ['export 関数の引数型省略', 'src/d.ts', 'export const id = (x): unknown => x;\n'],
+    [
+      'テストファイルの export 関数戻り値型省略',
+      'src/a.test.ts',
+      'export const helper = (x: number) => x + 1;\n',
+    ],
+  ])('%s を typescript(explicit-module-boundary-types) で禁止する', (_label, filePath, source) => {
+    const dir = createWorkspace();
+    const { status, diagnostics } = runOxlint(dir, [writeSource(dir, filePath, source)]);
+    expect(status).toBe(1);
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'typescript(explicit-module-boundary-types)',
+          severity: 'error',
+        }),
+      ]),
+    );
+  });
+
+  it.each([
+    [
+      '戻り値型付きの export 関数',
+      'src/ok.ts',
+      'export const add = (a: number, b: number): number => a + b;\n',
+    ],
+    [
+      'ReactElement 戻り値型付きのコンポーネント',
+      'src/ok.tsx',
+      "import type { ReactElement } from 'react';\nexport const View = (): ReactElement => <div />;\n",
+    ],
+    [
+      '非 export の内部ヘルパー関数',
+      'src/internal.ts',
+      'const helper = (x: number) => x + 1;\nexport const run = (x: number): number => helper(x);\n',
+    ],
+  ])('%s は許可する', (_label, filePath, source) => {
+    const dir = createWorkspace();
+    const { status, diagnostics } = runOxlint(dir, [writeSource(dir, filePath, source)]);
+    expect(status).toBe(0);
+    expect(diagnostics).toEqual([]);
+  });
+});

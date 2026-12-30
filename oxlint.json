@@ -31,6 +31,12 @@
       }
     },
     {
+      "files": ["packages/eslint-plugin/src/testing/bypass-matrix.ts"],
+      "rules": {
+        "typescript/explicit-module-boundary-types": "off"
+      }
+    },
+    {
       "files": ["**/*.{test,spec}.{ts,tsx,mts,cts}"],
       "rules": {
         "no-underscore-dangle": "off",
