@@ -108,6 +108,7 @@ export const FeatureEntrySchema = z
     sourceFile: RelativeFilePathSchema,
     ui: z.array(FeatureUiElementSchema).readonly(),
     apis: z.array(FeatureApiEndpointSchema).readonly(),
+    calls: z.array(FeatureApiCallSchema).readonly().default([]),
   })
   .readonly();
 

@@ -132,6 +132,7 @@ app.openapi(updateInvoiceRoute, () => {});
           feature: 'invoice',
         },
       ],
+      calls: [],
     });
   });
 
@@ -268,6 +269,38 @@ export const Route = createFileRoute('/settings')({
     const map = extractFeatureMap(root)._unsafeUnwrap();
 
     expect(map.features[0]?.apis.map((api) => api.feature)).toEqual([apiFeature]);
+  });
+
+  it('ページが呼ぶ API を、allApis と突き合わせられる表記で calls に出し、機能名による apis は変えない', () => {
+    const root = createTempProject();
+    writeApi(root, 'clients', "['admin']");
+    writeProjectFile(
+      root,
+      'apps/web/src/features/clients/api.ts',
+      `
+import { apiGet } from '@keel/ui';
+export const listClients = () => apiGet({ path: '/api/clients', schema });
+`,
+    );
+    writeProjectFile(
+      root,
+      'apps/web/src/routes/home.tsx',
+      `
+import { listClients } from '../features/clients/api.ts';
+export const Route = createFileRoute('/home')({
+  staticData: { featureId: 'home', title: '画面', allowedRoles: ['admin'], seedScenario: 'default' },
+});
+`,
+    );
+
+    const map = extractFeatureMap(root)._unsafeUnwrap();
+    const [feature] = map.features;
+
+    expect(feature?.calls).toEqual([{ method: 'GET', path: '/api/clients', kind: 'query' }]);
+    expect(feature?.apis).toEqual([]);
+    expect(map.allApis.map(({ method, path }) => ({ method, path }))).toEqual(
+      feature?.calls.map(({ method, path }) => ({ method, path })),
+    );
   });
 
   it('__root.tsx があるが testId がない場合は shell.ui を空配列で返す', () => {
@@ -856,6 +889,21 @@ describe('checkFeatureMap', () => {
     writeFileSync(join(root, 'featuremap.json'), JSON.stringify(reordered));
 
     expect(checkFeatureMap(root)._unsafeUnwrap()).toMatchObject({ ok: true, drifted: false });
+  });
+
+  it('calls のない古い featuremap.json は、ドリフトとして再生成を案内する', () => {
+    const root = createCleanProject();
+    const map = extractFeatureMap(root)._unsafeUnwrap();
+    const withoutCalls = JSON.stringify(map, (key, value: unknown) =>
+      key === 'calls' ? undefined : value,
+    );
+    writeFileSync(join(root, 'featuremap.json'), withoutCalls);
+
+    expect(checkFeatureMap(root)._unsafeUnwrap()).toMatchObject({
+      ok: false,
+      drifted: true,
+      reasons: ['featuremap_drifted'],
+    });
   });
 
   it('featuremap.json が無い場合は check_failed を返す', () => {
