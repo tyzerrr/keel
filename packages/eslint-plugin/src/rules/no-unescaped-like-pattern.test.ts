@@ -1,24 +1,40 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noUnescapedLikePatternRule } from './no-unescaped-like-pattern.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const filename = '/repo/apps/api/src/adapter/infrastructure/invoice-repository.ts';
 
 ruleTester.run('no-unescaped-like-pattern', noUnescapedLikePatternRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'orm.eq',
+      args: 'col, q',
+      prelude: "import * as orm from 'drizzle-orm';",
+      use: (call) => `run(${call});`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'cycle'],
+    }),
+    ...newBypassSnippets({
+      target: 'like',
+      args: "col, 'INV-%'",
+      prelude: "import { like } from 'drizzle-orm';",
+      use: (call) => `run(${call});`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'container', 'invocation'],
+    }),
+    {
+      name: 'const の別名と分割代入で受けた escapeLikePattern は許可される',
+      filename,
+      code: "import { ilike } from 'drizzle-orm'; import * as rt from '@keel/runtime'; const { escapeLikePattern: esc } = rt; const again = esc; const table = rt; const search = (q: string) => [ilike(col, `%${esc(q)}%`), ilike(col, again(q)), ilike(col, table.escapeLikePattern(q))];",
+    },
+    {
+      name: 'bind で列だけを束縛した like に安全なパターンを渡すのは許可される',
+      filename,
+      code: "import { like } from 'drizzle-orm'; import { escapeLikePattern } from '@keel/runtime'; const byName = like.bind(null, col); const search = (q: string) => [byName('INV-%'), byName(`${escapeLikePattern(q)}%`)];",
+    },
     {
       name: '静的な文字列リテラルは許可される',
       filename,
@@ -80,12 +96,81 @@ ruleTester.run('no-unescaped-like-pattern', noUnescapedLikePatternRule, {
       code: "import { like } from 'drizzle-orm'; const run = (like: (a: unknown, b: string) => unknown, q: string) => like(col, q);",
     },
     {
+      name: 'satisfies と as const で包んだ安全なパターンや escapeLikePattern は許可される',
+      filename,
+      code: "import { like, ilike } from 'drizzle-orm'; import { escapeLikePattern } from '@keel/runtime'; const search = (q: string) => [like(col, 'INV-%' as const), ilike(col, `%${(escapeLikePattern satisfies (s: string) => string)(q)}%` satisfies string)];",
+    },
+    {
+      name: 'ローカルに束縛した Reflect の apply に入れた like も安全なパターンなら許可される',
+      filename,
+      code: "import { like } from 'drizzle-orm'; import { escapeLikePattern } from '@keel/runtime'; const Reflect = { apply: like }; Reflect.apply(col, escapeLikePattern(q));",
+    },
+    {
       name: 'drizzle-orm の eq など LIKE 以外の演算子は対象外',
       filename,
       code: "import { eq } from 'drizzle-orm'; const run = (q: string) => eq(col, q);",
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'like',
+      args: 'col, q',
+      prelude: "import { like } from 'drizzle-orm';",
+      use: (call) => `run(${call});`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'container', 'invocation', 'cycle'],
+      errors: [{ messageId: 'noUnescapedLikePattern', data: { operator: 'like' } }],
+    }),
+    ...newBypassCases({
+      target: 'orm.ilike',
+      args: 'col, `%${q}%`',
+      prelude: "import * as orm from 'drizzle-orm';",
+      use: (call) => `run(${call});`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noUnescapedLikePattern', data: { operator: 'ilike' } }],
+    }),
+    {
+      name: '引数をスプレッドや変数の配列で渡して中身が分からない呼び出しはエラーになる',
+      filename,
+      code: "import { like } from 'drizzle-orm'; like(...args); like(col, ...rest); like.apply(null, args); like.bind(...args);",
+      errors: [
+        { messageId: 'noUnescapedLikePattern', data: { operator: 'like' } },
+        { messageId: 'noUnescapedLikePattern', data: { operator: 'like' } },
+        { messageId: 'noUnescapedLikePattern', data: { operator: 'like' } },
+        { messageId: 'noUnescapedLikePattern', data: { operator: 'like' } },
+      ],
+    },
+    {
+      name: '分岐・let・循環・仮引数を通した escapeLikePattern は安全とみなさない',
+      filename,
+      code: "import { like } from 'drizzle-orm'; import { escapeLikePattern } from '@keel/runtime'; const either = escapeLikePattern ?? fake; let held = escapeLikePattern; const a = b; const b = a; const run = (escapeLikePattern, q) => [like(col, either(q)), like(col, held(q)), like(col, a(q)), like(col, escapeLikePattern(q))];",
+      errors: Array.from({ length: 4 }, () => ({
+        messageId: 'noUnescapedLikePattern' as const,
+        data: { operator: 'like' },
+      })),
+    },
+    {
+      name: '本物の escapeLikePattern への省略可能呼び出し・スプレッド・0 引数・型アサーション・既定値付き分割代入は安全とみなさない',
+      filename,
+      code: "import { like } from 'drizzle-orm'; import * as rt from '@keel/runtime'; import { escapeLikePattern } from '@keel/runtime'; const { escapeLikePattern: escWithDefault = fake } = rt; const run = (q: string, args: string[]) => [like(col, escapeLikePattern?.(q)), like(col, escapeLikePattern(...args)), like(col, escapeLikePattern()), like(col, rt?.escapeLikePattern(q)), like(col, 'INV-%' as string), like(col, escapeLikePattern(q)!), like(col, (escapeLikePattern as typeof escapeLikePattern)(q)), like(col, escWithDefault(q))];",
+      errors: Array.from({ length: 8 }, () => ({
+        messageId: 'noUnescapedLikePattern' as const,
+        data: { operator: 'like' },
+      })),
+    },
+    {
+      name: 'ローカルに束縛した Reflect の apply に入れた like もエラーになる',
+      filename,
+      code: "import { like } from 'drizzle-orm'; const Reflect = { apply: like }; Reflect.apply(col, q);",
+      errors: [{ messageId: 'noUnescapedLikePattern', data: { operator: 'like' } }],
+    },
+    {
+      name: 'ローカルに束縛した Reflect の apply に入れた束縛済みの like もエラーになる',
+      filename,
+      code: "import { like } from 'drizzle-orm'; const Reflect = { apply: like.bind(null, col) }; Reflect.apply(q);",
+      errors: [{ messageId: 'noUnescapedLikePattern', data: { operator: 'like' } }],
+    },
     {
       name: '未エスケープのテンプレートリテラル補間はエラーになる',
       filename,

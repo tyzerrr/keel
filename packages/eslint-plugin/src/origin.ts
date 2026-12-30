@@ -488,7 +488,7 @@ const listVariableSources = (
   );
 };
 
-const readCall = (
+export const readCall = (
   call: TSESTree.CallExpression,
   sourceCode: TraceState['sourceCode'],
 ): Invocation => {
