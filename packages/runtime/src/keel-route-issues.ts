@@ -29,6 +29,13 @@ const LEGACY_ORDER_REMEDY =
 
 const FORGED_REMEDY = 'ルートを複製・変更せず、keelRoute か keelPublicRoute で定義し直してください';
 
+const FORGED_MUTATION_REMEDY = 'ルートを複製・変更せず、keelMutationRoute で定義し直してください';
+
+const LEGACY_MUTATION_ORDER_REMEDY =
+  'app.openapi のルートは routes の後に登録されます。keelMutationRoute に移して先に登録するか、パスを変えてください';
+
+const isReadMethod = (method: string): boolean => method.toUpperCase() === 'GET';
+
 const AMBIGUOUS_QUERY_KINDS: readonly string[] = [Kind.ZodLazy, Kind.ZodIntersection];
 
 const isParamSegment = (segment: string): boolean => PARAM_SEGMENT_PATTERN.test(segment);
@@ -103,18 +110,24 @@ const listQueryFindings = (query: z.AnyZodObject | undefined): readonly RouteFin
     ),
   );
 
+const listForgedFindings = (method: string, definition: object): readonly RouteFinding[] => {
+  if (isKeelDefinition(definition)) {
+    return [];
+  }
+  return isReadMethod(method)
+    ? newFindings(FORGED_REMEDY, ['keelRoute・keelPublicRoute が作った定義ではありません'])
+    : newFindings(FORGED_MUTATION_REMEDY, ['keelMutationRoute が作った定義ではありません']);
+};
+
 const listDefinitionFindings = (
-  path: string,
+  { method, path }: RegisteredRoute,
   definition: NonNullable<RegisteredRoute['definition']>,
 ): readonly RouteFinding[] => [
-  ...newFindings(
-    FORGED_REMEDY,
-    isKeelDefinition(definition) ? [] : ['keelRoute・keelPublicRoute が作った定義ではありません'],
-  ),
+  ...listForgedFindings(method, definition),
   ...listPathFindings(path, definition.request.params),
   ...listParamFindings(definition.request.params),
   ...listQueryFindings(definition.request.query),
-  ...(definition.response.status === 200 ? listResponseFindings(definition.response.schema) : []),
+  ...(definition.response.status === 204 ? [] : listResponseFindings(definition.response.schema)),
 ];
 
 const listDuplicateFindings = (
@@ -164,7 +177,9 @@ const newShadowFindings = (
   const sharedPath = pairs.map(({ sharedSegment }) => sharedSegment).join('/');
   const orderRemedy =
     later.definition === undefined
-      ? LEGACY_ORDER_REMEDY
+      ? isReadMethod(later.method)
+        ? LEGACY_ORDER_REMEDY
+        : LEGACY_MUTATION_ORDER_REMEDY
       : `${newRouteLabel(later)} を ${newRouteLabel(earlier)} より先に登録するか、パスを変えてください`;
   return newFindings(pairs.some(({ fixedFirst }) => fixedFirst) ? OVERLAP_REMEDY : orderRemedy, [
     `${later.method} ${sharedPath} への要求が、先に登録した ${newRouteLabel(earlier)} に届きます`,
@@ -184,8 +199,6 @@ export const listRouteIssues = (routes: readonly RegisteredRoute[]): readonly Ro
     [
       ...listDuplicateFindings(route, index, routes),
       ...listShadowFindings(route, routes.slice(0, index)),
-      ...(route.definition === undefined
-        ? []
-        : listDefinitionFindings(route.path, route.definition)),
+      ...(route.definition === undefined ? [] : listDefinitionFindings(route, route.definition)),
     ].map((finding): RouteIssue => ({ route: newRouteLabel(route), ...finding })),
   );
