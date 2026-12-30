@@ -22,9 +22,19 @@ const QUERY_REMEDY = 'z.lazy と z.intersection を使わずに書いてくだ�
 
 const DUPLICATE_REMEDY = 'どちらかを消すか、メソッドかパスを変えてください';
 
+const OVERLAP_REMEDY = 'どちらを先に登録しても重なるので、パスを変えてください';
+
+const LEGACY_ORDER_REMEDY =
+  'app.openapi のルートは routes の後に登録されます。keelRoute に移して先に登録するか、パスを変えてください';
+
 const FORGED_REMEDY = 'ルートを複製・変更せず、keelRoute か keelPublicRoute で定義し直してください';
 
 const AMBIGUOUS_QUERY_KINDS: readonly string[] = [Kind.ZodLazy, Kind.ZodIntersection];
+
+const isParamSegment = (segment: string): boolean => PARAM_SEGMENT_PATTERN.test(segment);
+
+const isMalformedSegment = (segment: string): boolean =>
+  RESERVED_SEGMENT_PATTERN.test(segment) && !isParamSegment(segment);
 
 const newRouteLabel = ({ method, path }: RegisteredRoute): RouteLabel => `${method} ${path}`;
 
@@ -39,9 +49,7 @@ const listPathFindings = (
   params: z.AnyZodObject | undefined,
 ): readonly RouteFinding[] => {
   const segments = path.split('/');
-  const malformed = segments.filter(
-    (segment) => RESERVED_SEGMENT_PATTERN.test(segment) && !PARAM_SEGMENT_PATTERN.test(segment),
-  );
+  const malformed = segments.filter(isMalformedSegment);
   const names = segments.flatMap((segment) => PARAM_SEGMENT_PATTERN.exec(segment)?.[1] ?? []);
   const uniqueNames = [...new Set(names)];
   const keys = Object.keys(params?.shape ?? {});
@@ -125,10 +133,57 @@ const listDuplicateFindings = (
     : newFindings(DUPLICATE_REMEDY, [`先に登録した ${newRouteLabel(first)} と重複しています`]);
 };
 
+const newShadowFindings = (
+  earlier: RegisteredRoute,
+  later: RegisteredRoute,
+): readonly RouteFinding[] => {
+  const earlierSegments = earlier.path.split('/');
+  const laterSegments = later.path.split('/');
+  if (
+    earlier.method !== later.method ||
+    earlierSegments.length !== laterSegments.length ||
+    [...earlierSegments, ...laterSegments].some(isMalformedSegment)
+  ) {
+    return [];
+  }
+  const pairs = laterSegments.map((segment, index) => {
+    const other = earlierSegments[index] ?? segment;
+    return {
+      sharedSegment: [segment, other].find((candidate) => !isParamSegment(candidate)) ?? segment,
+      overlaps:
+        other === segment ||
+        (isParamSegment(other) && segment !== '') ||
+        (isParamSegment(segment) && other !== ''),
+      paramFirst: isParamSegment(other) && !isParamSegment(segment) && segment !== '',
+      fixedFirst: isParamSegment(segment) && !isParamSegment(other) && other !== '',
+    };
+  });
+  if (!pairs.every(({ overlaps }) => overlaps) || !pairs.some(({ paramFirst }) => paramFirst)) {
+    return [];
+  }
+  const sharedPath = pairs.map(({ sharedSegment }) => sharedSegment).join('/');
+  const orderRemedy =
+    later.definition === undefined
+      ? LEGACY_ORDER_REMEDY
+      : `${newRouteLabel(later)} を ${newRouteLabel(earlier)} より先に登録するか、パスを変えてください`;
+  return newFindings(pairs.some(({ fixedFirst }) => fixedFirst) ? OVERLAP_REMEDY : orderRemedy, [
+    `${later.method} ${sharedPath} への要求が、先に登録した ${newRouteLabel(earlier)} に届きます`,
+  ]);
+};
+
+const listShadowFindings = (
+  route: RegisteredRoute,
+  earlierRoutes: readonly RegisteredRoute[],
+): readonly RouteFinding[] =>
+  earlierRoutes
+    .filter(({ definition }) => definition !== undefined || route.definition !== undefined)
+    .flatMap((earlier) => newShadowFindings(earlier, route));
+
 export const listRouteIssues = (routes: readonly RegisteredRoute[]): readonly RouteIssue[] =>
   routes.flatMap((route, index) =>
     [
       ...listDuplicateFindings(route, index, routes),
+      ...listShadowFindings(route, routes.slice(0, index)),
       ...(route.definition === undefined
         ? []
         : listDefinitionFindings(route.path, route.definition)),
