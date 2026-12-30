@@ -866,6 +866,9 @@ describe('項目 d: 置き場所 × group 網羅表テスト', () => {
       }),
     ).toContain('省略理由が空: ([`**/*.${sourceExtensions}`], e2e)');
 
+    expect(newDecisions('extraUnknownFiles', [])).toEqual({});
+    expect(newDecisions('apiDbClientFiles', [])).not.toHaveProperty('api');
+
     const withPartialApiNew = LOCATION_MATRIX.map((loc) =>
       loc.key === 'apiSourceFiles'
         ? { ...loc, decisions: { ...loc.decisions, 'api-new': 'apply' as const } }
