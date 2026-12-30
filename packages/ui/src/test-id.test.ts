@@ -1,5 +1,5 @@
 import { describe, expectTypeOf, it } from 'vitest';
-import type { TestId, TestIdProps, ValidTestId } from './test-id.type';
+import type { TestId, TestIdProps, ValidTestId } from './test-id.type.ts';
 
 describe('TestId', () => {
   it('accepts dot-separated identifiers whose segments start with a lowercase letter', () => {

@@ -53,6 +53,7 @@ import { requireKeelDatabaseClientInRepositoryRule } from './rules/require-keel-
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
 import { requireReadTransactionForPaginatedReadRule } from './rules/require-read-transaction-for-paginated-read.ts';
+import { requireRelativeImportExtensionRule } from './rules/require-relative-import-extension.ts';
 import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
 import { requireTransactionForMultiWriteRule } from './rules/require-transaction-for-multi-write.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
@@ -124,6 +125,7 @@ export const rules = {
   'require-idempotency-header-in-mutating-fetch': requireIdempotencyHeaderInMutatingFetchRule,
   'require-idempotency-key-in-app-mutation': requireIdempotencyKeyInAppMutationRule,
   'no-reexport-guarded-api': noReexportGuardedApiRule,
+  'require-relative-import-extension': requireRelativeImportExtensionRule,
 };
 
 const basePlugin = {
@@ -180,6 +182,7 @@ const recommendedRules = {
   '@keel/require-idempotency-header-in-mutating-fetch': 'error',
   '@keel/require-idempotency-key-in-app-mutation': 'error',
   '@keel/no-reexport-guarded-api': 'error',
+  '@keel/require-relative-import-extension': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
