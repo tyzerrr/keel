@@ -1,43 +1,13 @@
-import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
+import { AST_NODE_TYPES, type TSESTree } from '@typescript-eslint/utils';
 import { createRule } from '../create-rule.ts';
+import { unwrapExpression } from '../expression.ts';
+import { traceOrigins } from '../origin.ts';
+import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
 
-const unwrapExpression = (node: TSESTree.Node | null | undefined): TSESTree.Node | null => {
-  if (!node) {
-    return null;
-  }
-  if (
-    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.type === AST_NODE_TYPES.TSNonNullExpression
-  ) {
-    return unwrapExpression(node.expression);
-  }
-  return node;
-};
+const TRACE_OPTIONS: TraceOptions = { mutable: true };
 
-const isNamespaceBinding = (
-  identifier: TSESTree.Identifier,
-  scope: TSESLint.Scope.Scope,
-  visited: ReadonlySet<TSESTree.Identifier>,
-): boolean => {
-  if (visited.has(identifier)) {
-    return false;
-  }
-  const definitions = ASTUtils.findVariable(scope, identifier)?.defs ?? [];
-  const nextVisited = new Set([...visited, identifier]);
-  return definitions.some((definition) => {
-    if (definition.node.type === AST_NODE_TYPES.ImportNamespaceSpecifier) {
-      return true;
-    }
-    if (
-      definition.node.type !== AST_NODE_TYPES.VariableDeclarator ||
-      definition.node.id.type !== AST_NODE_TYPES.Identifier
-    ) {
-      return false;
-    }
-    const init = unwrapExpression(definition.node.init);
-    return init?.type === AST_NODE_TYPES.Identifier && isNamespaceBinding(init, scope, nextVisited);
-  });
-};
+const isNamespaceOrigin = ({ node, path }: ValueOrigin): boolean =>
+  path.length === 0 && node.type === AST_NODE_TYPES.ImportNamespaceSpecifier;
 
 export const noExportAllRule = createRule({
   name: 'no-export-all',
@@ -56,12 +26,14 @@ export const noExportAllRule = createRule({
     },
   },
   create(context) {
+    const { sourceCode } = context;
+
     const reportIfNamespace = (node: TSESTree.Node | null | undefined): void => {
+      if (!node) {
+        return;
+      }
       const expression = unwrapExpression(node);
-      if (
-        expression?.type === AST_NODE_TYPES.Identifier &&
-        isNamespaceBinding(expression, context.sourceCode.getScope(expression), new Set())
-      ) {
+      if (traceOrigins(expression, sourceCode, TRACE_OPTIONS).some(isNamespaceOrigin)) {
         context.report({ node: expression, messageId: 'noNamespaceReExport' });
       }
     };
@@ -79,7 +51,11 @@ export const noExportAllRule = createRule({
         });
         if (node.declaration?.type === AST_NODE_TYPES.VariableDeclaration) {
           node.declaration.declarations.forEach((declarator) => {
-            reportIfNamespace(declarator.init);
+            sourceCode.getDeclaredVariables(declarator).forEach(({ identifiers }) => {
+              identifiers.forEach((identifier) => {
+                reportIfNamespace(identifier);
+              });
+            });
           });
         }
       },

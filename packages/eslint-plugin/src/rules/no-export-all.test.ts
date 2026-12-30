@@ -1,24 +1,27 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noExportAllRule } from './no-export-all.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const filename = '/repo/packages/runtime/src/index.ts';
 
 ruleTester.run('no-export-all', noExportAllRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'ns.a',
+      prelude: "import * as ns from './a.js';",
+      use: (x) => `export const value = ${x};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'a',
+      prelude: "import { a } from './a.js';",
+      use: (x) => `export const value = ${x};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
     {
       name: '名前付き再 export は許可される',
       filename,
@@ -59,8 +62,34 @@ ruleTester.run('no-export-all', noExportAllRule, {
       filename,
       code: 'const a = 1; export { a }; export const b = 2; export default a;',
     },
+    {
+      name: '名前空間から公開するメンバーを明示列挙する分割代入 export は許可される',
+      filename,
+      code: "import * as ns from './a.js'; export const { a, b } = ns;",
+    },
+    {
+      name: '型アサーション経由でも名前空間から公開メンバーを分割代入する export は許可される',
+      filename,
+      code: "import * as ns from './a.js'; export const { a } = ns as unknown as Api;",
+    },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'ns',
+      prelude: "import * as ns from './a.js';",
+      use: (x) => `export const api = ${x};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noNamespaceReExport' }],
+    }),
+    ...newBypassCases({
+      target: 'ns',
+      prelude: "import * as ns from './a.js';",
+      use: (x) => `export default ${x};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noNamespaceReExport' }],
+    }),
     {
       name: 'export * from はエラーになる',
       filename,
@@ -132,6 +161,30 @@ ruleTester.run('no-export-all', noExportAllRule, {
       filename,
       code: "import * as ns from './a.js'; const api = ns; const alias = api; export { alias }; export default api;",
       errors: [{ messageId: 'noNamespaceReExport' }, { messageId: 'noNamespaceReExport' }],
+    },
+    {
+      name: '名前空間の分割代入で残余プロパティを export するとエラーになる',
+      filename,
+      code: "import * as ns from './a.js'; export const { a, ...rest } = ns;",
+      errors: [{ messageId: 'noNamespaceReExport' }],
+    },
+    {
+      name: '初期化済み export let へ後から名前空間を再代入するとエラーになる',
+      filename,
+      code: "import * as ns from './a.js'; export let api = fallback; api = ns;",
+      errors: [{ messageId: 'noNamespaceReExport' }],
+    },
+    {
+      name: '未初期化 export let へ後から名前空間を代入するとエラーになる',
+      filename,
+      code: "import * as ns from './a.js'; export let api; api = ns;",
+      errors: [{ messageId: 'noNamespaceReExport' }],
+    },
+    {
+      name: 'コンテナオブジェクトから分割代入して名前空間をそのまま export するとエラーになる',
+      filename,
+      code: "import * as ns from './a.js'; export const { held } = { held: ns };",
+      errors: [{ messageId: 'noNamespaceReExport' }],
     },
   ],
 });
