@@ -68,7 +68,7 @@ import {
   type RouteMutation,
 } from './keel-route.type.ts';
 import { ForeignZodResultSchema, parseJsonText } from './keel-route.ts';
-import { listRouteIssues } from './keel-route-issues.ts';
+import { listRouteIssues, sortRoutesBySpecificity } from './keel-route-issues.ts';
 import { formatOpenApiJson } from './openapi-json.ts';
 import { findIntegerQueryDocSchema } from './pagination.ts';
 import {
@@ -837,7 +837,12 @@ export const createKeelApp = <TRole extends string = string>(
 
   app.routes.forEach((route) => frameworkRoutes.add(route));
 
-  options.routes?.forEach(({ [KEEL_ROUTE]: definition }) =>
+  sortRoutesBySpecificity(
+    (options.routes ?? []).map(({ [KEEL_ROUTE]: definition }) => ({
+      path: definition.path,
+      definition,
+    })),
+  ).forEach(({ definition }) =>
     recordDeclaredRoutes(
       app,
       () => mountKeelRoute(app, definition, { db, idempotencyStore }),

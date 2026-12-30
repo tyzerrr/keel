@@ -22,7 +22,7 @@ const QUERY_REMEDY = 'z.lazy と z.intersection を使わずに書いてくだ�
 
 const DUPLICATE_REMEDY = 'どちらかを消すか、メソッドかパスを変えてください';
 
-const OVERLAP_REMEDY = 'どちらを先に登録しても重なるので、パスを変えてください';
+const OVERLAP_REMEDY = 'どちらを優先するか決められないので、パスを変えてください';
 
 const LEGACY_ORDER_REMEDY =
   'app.openapi のルートは routes の後に登録されます。keelRoute に移して先に登録するか、パスを変えてください';
@@ -39,6 +39,27 @@ const isReadMethod = (method: string): boolean => method.toUpperCase() === 'GET'
 const AMBIGUOUS_QUERY_KINDS: readonly string[] = [Kind.ZodLazy, Kind.ZodIntersection];
 
 const isParamSegment = (segment: string): boolean => PARAM_SEGMENT_PATTERN.test(segment);
+
+const matchesSegment = (pattern: string, segment: string): boolean =>
+  pattern === segment || (isParamSegment(pattern) && segment !== '');
+
+const newSpecificityKey = (path: string): string =>
+  path
+    .split('/')
+    .map((segment) => (isParamSegment(segment) ? '1' : '0'))
+    .join('');
+
+const countFixedSegments = (path: string): number =>
+  path.split('/').filter((segment) => !isParamSegment(segment)).length;
+
+export const sortRoutesBySpecificity = <TRoute extends Pick<RegisteredRoute, 'path'>>(
+  routes: readonly TRoute[],
+): readonly TRoute[] =>
+  routes.toSorted(
+    (left, right) =>
+      countFixedSegments(right.path) - countFixedSegments(left.path) ||
+      newSpecificityKey(left.path).localeCompare(newSpecificityKey(right.path)),
+  );
 
 const isMalformedSegment = (segment: string): boolean =>
   RESERVED_SEGMENT_PATTERN.test(segment) && !isParamSegment(segment);
@@ -138,10 +159,9 @@ const listDuplicateFindings = (
   const key = newRouteKey(route);
   const firstIndex = routes.findIndex((other) => newRouteKey(other) === key);
   const first = routes[firstIndex];
-  const sameRoutes = routes.filter((other) => newRouteKey(other) === key);
   return first === undefined ||
     firstIndex === index ||
-    sameRoutes.every(({ definition }) => definition === undefined)
+    routes.every((other) => newRouteKey(other) !== key || other.definition === undefined)
     ? []
     : newFindings(DUPLICATE_REMEDY, [`先に登録した ${newRouteLabel(first)} と重複しています`]);
 };
@@ -163,25 +183,30 @@ const newShadowFindings = (
     const other = earlierSegments[index] ?? segment;
     return {
       sharedSegment: [segment, other].find((candidate) => !isParamSegment(candidate)) ?? segment,
-      overlaps:
-        other === segment ||
-        (isParamSegment(other) && segment !== '') ||
-        (isParamSegment(segment) && other !== ''),
-      paramFirst: isParamSegment(other) && !isParamSegment(segment) && segment !== '',
-      fixedFirst: isParamSegment(segment) && !isParamSegment(other) && other !== '',
+      overlaps: matchesSegment(other, segment) || matchesSegment(segment, other),
+      paramFirst: isParamSegment(other) && !isParamSegment(segment),
+      fixedFirst: isParamSegment(segment) && !isParamSegment(other),
     };
   });
   if (!pairs.every(({ overlaps }) => overlaps) || !pairs.some(({ paramFirst }) => paramFirst)) {
     return [];
   }
   const sharedPath = pairs.map(({ sharedSegment }) => sharedSegment).join('/');
+  if (pairs.some(({ fixedFirst }) => fixedFirst)) {
+    return newFindings(OVERLAP_REMEDY, [
+      `${later.method} ${sharedPath} への要求が、先に登録した ${newRouteLabel(earlier)} にも届きます`,
+    ]);
+  }
+  if (earlier.definition !== undefined && later.definition !== undefined) {
+    return [];
+  }
   const orderRemedy =
     later.definition === undefined
       ? isReadMethod(later.method)
         ? LEGACY_ORDER_REMEDY
         : LEGACY_MUTATION_ORDER_REMEDY
       : `${newRouteLabel(later)} を ${newRouteLabel(earlier)} より先に登録するか、パスを変えてください`;
-  return newFindings(pairs.some(({ fixedFirst }) => fixedFirst) ? OVERLAP_REMEDY : orderRemedy, [
+  return newFindings(orderRemedy, [
     `${later.method} ${sharedPath} への要求が、先に登録した ${newRouteLabel(earlier)} に届きます`,
   ]);
 };

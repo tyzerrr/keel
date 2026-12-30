@@ -3150,9 +3150,9 @@ describe('ルート定義の問題の検出', () => {
     const lines = [
       'Error: OpenAPI に宣言していない登録があります: GET /api/raw。app.get・app.use・app.doc などで足した登録を消し、createRoute と app.openapi、または keelRoute で宣言してください',
       'ルートの定義に問題があります:',
+      "- GET /api/*: path の '*' は書けない形です。path は、固定の文字列か {名前} だけを '/' で区切って書いてください（:名前・*・{名前}.csv は使えません）",
       '- GET /api/a/{id}: path の {id} が params にありません。path の {名前} と params のキーを一致させてください',
       '- GET /api/a/{id}: query の q は、配列かどうかを判定できない ZodLazy を含みます。z.lazy と z.intersection を使わずに書いてください',
-      "- GET /api/*: path の '*' は書けない形です。path は、固定の文字列か {名前} だけを '/' で区切って書いてください（:名前・*・{名前}.csv は使えません）",
     ];
 
     expect(
@@ -3214,12 +3214,12 @@ describe('ルート定義の問題の検出', () => {
     ]);
   });
 
-  it('先に登録したパラメータのルートが応答してしまう固定の文字列のルートを見つける', async () => {
+  it('固定の文字列のルートは、パラメータのルートより後に書いても先に応答する', async () => {
     const schema = z.object({ name: z.string() });
     const item = keelPublicRoute({
       method: 'get',
       path: '/api/a/{id}',
-      request: { params: z.object({ id: z.enum(['new']) }) },
+      request: { params: z.object({ id: z.enum(['new', 'x']) }) },
       response: { status: 200, description: 'ok', schema },
       handler: () => okAsync({ name: 'item' }),
     });
@@ -3230,16 +3230,16 @@ describe('ルート定義の問題の検出', () => {
       response: { status: 200, description: 'ok', schema },
       handler: () => okAsync({ name: 'new' }),
     });
-    const requestNew = async (routes: readonly KeelRoute<never>[]): Promise<unknown> =>
-      readJson(await newTestApp({ routes }).request('/api/a/new'));
+    const requestNames = async (routes: readonly KeelRoute<never>[]): Promise<unknown> => {
+      const app = newTestApp({ routes });
+      return Promise.all(
+        ['/api/a/new', '/api/a/x'].map(async (path) => readJson(await app.request(path))),
+      );
+    };
 
-    expect(await requestNew([item, fixed])).toEqual({ name: 'item' });
-    expect(checkRoutes([item, fixed])[0]).toEqual([
-      'Error: ルートの定義に問題があります:',
-      '- GET /api/a/new: GET /api/a/new への要求が、先に登録した GET /api/a/{id} に届きます。GET /api/a/new を GET /api/a/{id} より先に登録するか、パスを変えてください',
-    ]);
-    expect(await requestNew([fixed, item])).toEqual({ name: 'new' });
-    expect(checkRoutes([fixed, item])).toEqual([['ok'], ['ok']]);
+    expect(await requestNames([item, fixed])).toEqual([{ name: 'new' }, { name: 'item' }]);
+    expect(await requestNames([fixed, item])).toEqual([{ name: 'new' }, { name: 'item' }]);
+    expect(checkRoutes([item, fixed])).toEqual([['ok'], ['ok']]);
   });
 
   it('パラメータは空のセグメントに一致しないので、後に登録した / や末尾 / のルートを問題にしない', async () => {
