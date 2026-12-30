@@ -15,6 +15,7 @@ import {
   type UnavailableError,
   UserIdSchema,
 } from '@keel/runtime';
+import type { QA_NOW_HEADER } from '@keel/runtime/qa-protocol';
 import type {
   APIResponse,
   BrowserContext,
@@ -43,9 +44,9 @@ import type {
 } from './error-collector.type.ts';
 import type {
   QaBaseUrl,
+  QaCookie,
   QaIsoDateTime,
   QaSession,
-  QaSessionCookie,
   QaSessionHeaders,
 } from './qa-session.type.ts';
 
@@ -134,9 +135,17 @@ export const QaSeedResultSchema = z
 
 export type QaSeedResult = z.infer<typeof QaSeedResultSchema>;
 
-export type QaRequestHeaders =
-  | (QaSessionHeaders & { readonly [IDEMPOTENCY_KEY_HEADER]?: IdempotencyKey })
-  | { readonly [IDEMPOTENCY_KEY_HEADER]: IdempotencyKey };
+type QaIdempotencyHeaders = { readonly [IDEMPOTENCY_KEY_HEADER]: IdempotencyKey };
+
+type QaNowHeaders = { readonly [QA_NOW_HEADER]: QaIsoDateTime };
+
+type QaOptionalRequestHeaders = {
+  readonly [IDEMPOTENCY_KEY_HEADER]?: IdempotencyKey;
+  readonly [QA_NOW_HEADER]?: QaIsoDateTime;
+};
+
+export type QaRequestHeaders = QaOptionalRequestHeaders &
+  (QaSessionHeaders | QaIdempotencyHeaders | QaNowHeaders);
 
 export type QaApiRequestOptions = {
   readonly session?: QaSession | null;
@@ -172,7 +181,7 @@ export type KeelContext<TPage extends KeelPage = Page> = {
   readonly on: ((event: 'console', listener: (message: KeelConsoleMessage) => void) => unknown) &
     ((event: 'weberror', listener: (webError: KeelWebError) => void) => unknown) &
     ((event: 'response', listener: (response: KeelPageResponse) => void) => unknown);
-  readonly addCookies: (cookies: readonly QaSessionCookie[]) => Promise<void>;
+  readonly addCookies: (cookies: readonly QaCookie[]) => Promise<void>;
   readonly route: (
     url: RegExp,
     handler: (route: Pick<Route, 'fallback'>) => Promise<void>,
