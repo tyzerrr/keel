@@ -222,7 +222,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(46);
-    expect(strictKeys.size).toBe(65);
+    expect(strictKeys.size).toBe(66);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -238,7 +238,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(111);
+    expect(severities).toHaveLength(112);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -641,6 +641,12 @@ describe('@keel/eslint-plugin', () => {
       'no-implicit-partial-search-in-e2e',
       '/repo/e2e/qa/clients.list.qa.spec.ts',
       "import { expect, test } from '../fixtures.ts'; test('t', async ({ page }) => { await page.getByTestId('clients.search-input').fill('甲商事'); await expect(page.getByTestId('clients.table')).toContainText('甲商事_先勝'); });",
+    ],
+    [
+      'strict',
+      'require-count-before-read-all-in-e2e',
+      '/repo/e2e/qa/clients.list.qa.spec.ts',
+      "import { expect, test } from '../fixtures.ts'; test('t', async ({ page }) => { await page.getByTestId('clients.table.row').allTextContents(); });",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });

@@ -46,6 +46,7 @@ import { noWeakResultAssertionRule } from './rules/no-weak-result-assertion.ts';
 import { noZodParseRule } from './rules/no-zod-parse.ts';
 import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
+import { requireCountBeforeReadAllInE2eRule } from './rules/require-count-before-read-all-in-e2e.ts';
 import { requireIdempotencyHeaderInMutatingFetchRule } from './rules/require-idempotency-header-in-mutating-fetch.ts';
 import { requireIdempotencyKeyInAppMutationRule } from './rules/require-idempotency-key-in-app-mutation.ts';
 import { requireIdempotencyKeyRule } from './rules/require-idempotency-key.ts';
@@ -132,6 +133,7 @@ export const rules = {
   'no-same-type-positional-params': noSameTypePositionalParamsRule,
   'no-repeated-empty-count-in-e2e': noRepeatedEmptyCountInE2eRule,
   'no-implicit-partial-search-in-e2e': noImplicitPartialSearchInE2eRule,
+  'require-count-before-read-all-in-e2e': requireCountBeforeReadAllInE2eRule,
 };
 
 const basePlugin = {
@@ -212,6 +214,7 @@ const strictRules = {
   '@keel/no-same-type-positional-params': 'error',
   '@keel/no-repeated-empty-count-in-e2e': 'error',
   '@keel/no-implicit-partial-search-in-e2e': 'error',
+  '@keel/require-count-before-read-all-in-e2e': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
