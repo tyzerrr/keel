@@ -1,25 +1,48 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noAmbiguousHttpErrorAssertionRule } from './no-ambiguous-http-error-assertion.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const apiTestFile = '/repo/apps/api/src/features/invoices/routes.test.ts';
 const jsxLanguageOptions = { parserOptions: { ecmaFeatures: { jsx: true } } };
+const vitestImport = "import { expect, it } from 'vitest';";
 
 ruleTester.run('no-ambiguous-http-error-assertion', noAmbiguousHttpErrorAssertionRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'res.status',
+      prelude: vitestImport,
+      use: (x) =>
+        `it('a', async () => { const res = await app.request('/api/a'); expect(${x}).toBe(200); });`,
+      filename: apiTestFile,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'expect(res.status).not.toBe',
+      args: '409',
+      prelude: vitestImport,
+      use: (call) => `it('a', async () => { const res = await app.request('/api/a'); ${call}; });`,
+      filename: apiTestFile,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+    }),
+    ...newBypassSnippets({
+      target: 'invoice.totalAmount',
+      prelude: vitestImport,
+      use: (x) =>
+        `it('a', async () => { const invoice = { totalAmount: 409 }; expect(${x}).toBe(409); });`,
+      filename: apiTestFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+    }),
     {
       name: 'res.json() を読み取り validateZodSchema(ApiErrorResponseSchema, ...) 経由で error.code を検証している場合は許可される',
       filename: apiTestFile,
@@ -66,8 +89,115 @@ ruleTester.run('no-ambiguous-http-error-assertion', noAmbiguousHttpErrorAssertio
       filename: apiTestFile,
       code: "import { expect, it } from 'vitest'; const body = async () => { const res = await app.request('/api/b'); expect(res.status).toBe(400); const parsed = await res.json(); expect(parsed.error.code).toBe('FAILED_PRECONDITION'); }; it('named callback', body);",
     },
+    {
+      name: 'テストコンテキストの ({ expect }) で res.json() と error.code を検証していれば許可される',
+      filename: apiTestFile,
+      code: "import { it } from 'vitest'; it.concurrent('a', async ({ expect }) => { const res = await app.request('/a'); expect(res.status).toBe(409); const body = await res.json(); expect(body.error.code).toBe('ABORTED'); });",
+    },
+    {
+      name: 'テストコンテキストの ({ expect: e }) で res.json() と error.code を検証していれば許可される',
+      filename: apiTestFile,
+      code: "import { it } from 'vitest'; it.concurrent('a', async ({ expect: e }) => { const res = await app.request('/a'); e(res.status).toBe(409); const body = await res.json(); e(body.error.code).toBe('ABORTED'); });",
+    },
+    {
+      name: 'it.skipIf(c).each(...) のコールバック内コールバックで res.json() と error.code を検証していれば許可される',
+      filename: apiTestFile,
+      code: "import { expect, it, vi } from 'vitest'; it.skipIf(c).each([1])('a', async () => { const res = await app.request('/a'); expect(res.status).toBe(409); await vi.waitFor(async () => { const body = await res.clone().json(); expect(body.error.code).toBe('ABORTED'); }); });",
+    },
+    {
+      name: 'test.extend(...).concurrent(...) のコールバック内コールバックで res.json() と error.code を検証していれば許可される',
+      filename: apiTestFile,
+      code: "import { expect, test, vi } from 'vitest'; test.extend({}).concurrent('a', async () => { const res = await app.request('/a'); expect(res.status).toBe(409); await vi.waitFor(async () => { const body = await res.clone().json(); expect(body.error.code).toBe('ABORTED'); }); });",
+    },
+    {
+      name: 'スプレッドの後ろで status を 400 / 409 以外に上書きしているオブジェクト検証は許可される',
+      filename: apiTestFile,
+      code: "import { expect, it } from 'vitest'; const conflict = { status: 409, ok: false }; it('a', async () => { expect(res).toMatchObject({ ...conflict, status: 404 }); expect(res).toEqual(expect.objectContaining({ ...conflict, status: 401 })); });",
+    },
+    {
+      name: '自己参照の再代入を 10 回並べたテストコールバックでもタイムアウトせず終わる',
+      filename: apiTestFile,
+      code: [
+        "import { it } from 'vitest';",
+        "it('a', async () => {",
+        '  let q = db.select();',
+        ...Array.from({ length: 10 }, (_, i) => `  q = q.m${i}();`),
+        '  q.forEach((r) => { check(r); });',
+        '});',
+      ].join('\n'),
+    },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'res.status',
+      prelude: vitestImport,
+      use: (x) =>
+        `it('a', async () => { const res = await app.request('/api/a'); expect(${x}).toBe(409); });`,
+      filename: apiTestFile,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'ambiguousHttpErrorAssertion' }],
+    }),
+    ...newBypassCases({
+      target: '409',
+      prelude: vitestImport,
+      use: (x) =>
+        `it('a', async () => { const res = await app.request('/api/a'); expect(res.status).toBe(${x}); });`,
+      filename: apiTestFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'ambiguousHttpErrorAssertion' }],
+    }),
+    ...newBypassCases({
+      target: 'expect',
+      args: 'res.status',
+      prelude: vitestImport,
+      use: (call) =>
+        `it('a', async () => { const res = await app.request('/api/a'); ${call}.toBe(409); });`,
+      filename: apiTestFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+      errors: [{ messageId: 'ambiguousHttpErrorAssertion' }],
+    }),
+    ...newBypassCases({
+      target: 'expect(res.status).toBe',
+      args: '409',
+      prelude: vitestImport,
+      use: (call) => `it('a', async () => { const res = await app.request('/api/a'); ${call}; });`,
+      filename: apiTestFile,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+      errors: [{ messageId: 'ambiguousHttpErrorAssertion' }],
+    }),
+    ...newBypassCases({
+      target: '{ status: 400 }',
+      prelude: vitestImport,
+      use: (x) =>
+        `it('a', async () => { const res = await app.request('/api/a'); expect(res).toMatchObject(${x}); });`,
+      filename: apiTestFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'ambiguousHttpErrorAssertion' }],
+    }),
+    ...['js', 'jsx', 'mjs', 'cjs'].map((extension) => ({
+      name: `.test.${extension} の API テストでも 409 のみの検証はエラーになる`,
+      filename: `/repo/apps/api/src/features/invoices/routes.test.${extension}`,
+      code: `${vitestImport} it('409 only', async () => { const res = await app.request('/api/invoices'); expect(res.status).toBe(409); });`,
+      errors: [{ messageId: 'ambiguousHttpErrorAssertion' as const }],
+    })),
+    {
+      name: '分岐や型表明で包んだボディ読み取りは正当な読み取りとみなされない',
+      filename: apiTestFile,
+      code: `${vitestImport} it('fake body read', async () => { const res = await app.request('/api/invoices'); expect(res.status).toBe(409); const body = await (cond ? res.json : fake)(); expect(body.error.code).toBe('ABORTED'); }); it('cast body read', async () => { const res = await app.request('/api/invoices'); expect(res.status).toBe(409); const body = await (res.json as typeof res.json)(); expect(body.error.code).toBe('ABORTED'); });`,
+      errors: [
+        { messageId: 'ambiguousHttpErrorAssertion' },
+        { messageId: 'ambiguousHttpErrorAssertion' },
+      ],
+    },
     {
       name: 'res.status の 409 のみを toBe / toEqual / toStrictEqual で検証するとエラーになる',
       filename: apiTestFile,
@@ -138,6 +268,21 @@ ruleTester.run('no-ambiguous-http-error-assertion', noAmbiguousHttpErrorAssertio
       code: "import { it as apiIt, expect as apiExpect } from 'vitest'; import * as Vitest from 'vitest'; const CONFLICT = 409; apiIt('aliased', async () => { const { status } = await app.request('/api/a'); apiExpect(status)['toBe'](CONFLICT); }); Vitest['test'].each(['/api/b'])('namespace %s', async (url) => { const res = await app.request(url); Vitest.expect(res['status']).toBe(409); }); const { it: destructuredIt, expect: destructuredExpect } = Vitest; destructuredIt('object matcher', async () => { const res = await app.request('/api/c'); destructuredExpect(res).toMatchObject({ status: 409 }); });",
       errors: [
         { messageId: 'ambiguousHttpErrorAssertion' },
+        { messageId: 'ambiguousHttpErrorAssertion' },
+        { messageId: 'ambiguousHttpErrorAssertion' },
+      ],
+    },
+    {
+      name: 'テストコンテキストの ({ expect }) で 409 のみを検証するとエラーになる',
+      filename: apiTestFile,
+      code: "import { it } from 'vitest'; it.concurrent('a', async ({ expect }) => { const res = await app.request('/a'); expect(res.status).toBe(409); });",
+      errors: [{ messageId: 'ambiguousHttpErrorAssertion' }],
+    },
+    {
+      name: 'スプレッド単体またはスプレッドが後ろで 409 に上書きする場合はエラーになる',
+      filename: apiTestFile,
+      code: "import { expect, it } from 'vitest'; const conflict = { status: 409, ok: false }; it('a', async () => { expect(res).toMatchObject({ ...conflict }); }); it('b', async () => { expect(res).toMatchObject({ status: 404, ...conflict }); });",
+      errors: [
         { messageId: 'ambiguousHttpErrorAssertion' },
         { messageId: 'ambiguousHttpErrorAssertion' },
       ],
