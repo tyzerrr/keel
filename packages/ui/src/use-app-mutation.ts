@@ -39,6 +39,9 @@ const NOT_SENT_MESSAGES: Readonly<Record<NotSentReason, string>> = {
     '送信する内容を作成できなかったため、この操作は実行しませんでした。画面を読み込み直してもう一度お試しください。',
 };
 
+const REQUEST_THREW_MESSAGE =
+  'useAppMutation の request が例外を投げたため、送信しませんでした。request は例外を投げずに apiMutation の記述を返し、組み立てられない入力は mutate を呼ぶ前に検証してください';
+
 const EMPTY_FIELD_ERROR_MAP: FieldErrorMap = new Map<string, ApiErrorMessage>();
 
 const IDLE_MUTATION_STATE: AppMutationState<never> = { kind: 'idle' };
@@ -83,7 +86,10 @@ const newAppMutationState = <TData>(
   );
 };
 
-const newInvalidRequestError = (): ApiError => ({ kind: 'NotSent', reason: 'InvalidRequest' });
+const reportRequestException = (thrown: unknown): ApiError => {
+  console.error(REQUEST_THREW_MESSAGE, thrown);
+  return { kind: 'NotSent', reason: 'InvalidRequest' };
+};
 
 const newAppMutationTask = <TData, TVariables, TMethod extends ApiMutationMethod>(
   options: AppMutationOptions<TData, TVariables, TMethod>,
@@ -95,7 +101,7 @@ const newAppMutationTask = <TData, TVariables, TMethod extends ApiMutationMethod
   }
   return Result.fromThrowable(
     options.request,
-    newInvalidRequestError,
+    reportRequestException,
   )(variables).match<AppMutationTask<TData>>(
     (request) => ({
       content: readApiMutationContent(request),

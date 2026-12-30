@@ -1355,6 +1355,98 @@ describe('useAppMutation の request', () => {
   });
 });
 
+describe('useAppMutation の request の例外の記録', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const openForm = (request: (client: Client) => ApiMutationRequest<Client>) => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const Harness = () => {
+      const mutation = useAppMutation({
+        request,
+        affectedQueries: () => ({ invalidate: [] }),
+      });
+      const { state } = mutation;
+      return (
+        <>
+          <button type="button" onClick={() => mutation.mutate({ id: 'c-1', version: 1 })}>
+            保存
+          </button>
+          <span data-testid="state">{state.kind === 'error' ? state.error.kind : state.kind}</span>
+        </>
+      );
+    };
+
+    renderWithProviders(<Harness />);
+    return {
+      errorSpy,
+      save: async (settled: string) => {
+        fireEvent.click(screen.getByRole('button', { name: '保存' }));
+        await waitFor(() => {
+          expect(screen.getByTestId('state').textContent).toBe(settled);
+        });
+      },
+    };
+  };
+
+  it.each<readonly [string, unknown]>([
+    ['Error', new TypeError("Cannot read properties of undefined (reading 'id')")],
+    ['文字列', '取引先が選ばれていません'],
+    ['undefined', undefined],
+  ])(
+    'request が投げた値（%s）を、加工せずに console.error へ 1 回だけ渡す',
+    async (_label, thrown) => {
+      const form = openForm(() => {
+        throw thrown;
+      });
+
+      await form.save('NotSent');
+
+      expect(form.errorSpy).toHaveBeenCalledTimes(1);
+      expect(form.errorSpy.mock.calls[0]).toHaveLength(2);
+      expect(form.errorSpy.mock.calls[0]?.[0]).toBe(
+        'useAppMutation の request が例外を投げたため、送信しませんでした。request は例外を投げずに apiMutation の記述を返し、組み立てられない入力は mutate を呼ぶ前に検証してください',
+      );
+      expect(form.errorSpy.mock.calls[0]?.[1]).toBe(thrown);
+    },
+  );
+
+  it.each<readonly [string, string, () => Promise<Response>]>([
+    ['成功', 'success', async () => newClientResponse(2)],
+    ['API のエラー', 'ApiError', async () => newErrorResponse('INVALID_ARGUMENT', 400, false)],
+  ])(
+    'request が例外を投げなければ、%sでは console.error を呼ばない',
+    async (_label, settled, respond) => {
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(respond));
+      const form = openForm(updateClient);
+
+      await form.save(settled);
+
+      expect(form.errorSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  it('送信中に違う内容で送ろうとしただけでは console.error を呼ばない', async () => {
+    const versions = [1, 2];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async () => new Promise<Response>(() => {})),
+    );
+    const form = openForm(({ id }) => updateClient({ id, version: versions.shift() ?? 0 }));
+    await form.save('pending');
+
+    await form.save('pending');
+
+    expect((await screen.findByTestId('keel.toast.error')).textContent).toContain(
+      '前の操作を処理しているため',
+    );
+    expect(form.errorSpy).not.toHaveBeenCalled();
+  });
+});
+
 const clientQueryKeys = defineQueryKeys('clients', {
   list: queryParams<[]>(),
   detail: queryParams<[id: string | null]>(),
