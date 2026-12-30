@@ -8,8 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } f
 import { parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthContext } from './auth-context.type.ts';
 import { newInternalError, newInvalidArgumentError, newNotFoundError } from './errors.ts';
-import { createKeelApp, keelMutationRoute } from './http.ts';
-import type { InternalErrorReport, KeelRoute } from './http.ts';
+import type { InternalErrorReport } from './http.type.ts';
 import {
   createAsyncMutex,
   createMemoryIdempotencyStore,
@@ -30,6 +29,9 @@ import {
   type IdempotencyStore,
   type IdempotencyStoreOptions,
 } from './idempotency.type.ts';
+import { createKeelApp } from './keel-app.ts';
+import { keelMutationRoute } from './keel-route.ts';
+import type { KeelRoute } from './keel-route.type.ts';
 import { newRecordIdSchema } from './record-id.ts';
 import { createKeelDatabase, createScopedRepo } from './scoped-repo.ts';
 import { keelBaseColumns, keelIdempotencyColumns, keelTable } from './table.ts';
@@ -787,21 +789,17 @@ describe('IdempotencyStore の共通仕様', () => {
         },
         db: options.db ?? newPostgresDatabase(),
         idempotencyStore: newPostgresStore(options.now ?? newManualClock().now),
-        authMiddleware: async (c, next) => {
-          const role = c.req.header('x-role') ?? 'admin';
-          c.set(
-            'ctx',
-            role === 'none'
-              ? null
-              : {
-                  ...authContext(c.req.header('x-tenant')),
-                  role: role === 'viewer' ? 'viewer' : 'admin',
-                },
-          );
-          await next();
+        authenticate: ({ headers }) => {
+          const role = headers.get('x-role') ?? 'admin';
+          return role === 'none'
+            ? null
+            : {
+                ...authContext(headers.get('x-tenant') ?? undefined),
+                role: role === 'viewer' ? 'viewer' : 'admin',
+              };
         },
         routes,
-      });
+      })._unsafeUnwrap();
       const send = async (
         method: 'POST' | 'PUT' | 'DELETE',
         path: string,
@@ -810,15 +808,17 @@ describe('IdempotencyStore の共通仕様', () => {
           readonly headers?: Readonly<Record<string, string>>;
         } = {},
       ) => {
-        const response = await app.request(path, {
-          method,
-          headers: {
-            'content-type': 'application/json',
-            'idempotency-key': 'key-1',
-            ...init.headers,
-          },
-          ...(init.body === undefined ? {} : { body: init.body }),
-        });
+        const response = await app.fetch(
+          new Request(`http://localhost${path}`, {
+            method,
+            headers: {
+              'content-type': 'application/json',
+              'idempotency-key': 'key-1',
+              ...init.headers,
+            },
+            ...(init.body === undefined ? {} : { body: init.body }),
+          }),
+        );
         return {
           status: response.status,
           contentType: response.headers.get('content-type'),

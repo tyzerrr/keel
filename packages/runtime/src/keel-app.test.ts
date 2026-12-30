@@ -273,6 +273,34 @@ describe('authenticate', () => {
   });
 });
 
+describe('ルートに渡した設定の、後からの書き換え', () => {
+  it('ロールの配列と応答を書き換えても、認可と応答の検証は変わらない', async () => {
+    const access: [Role, ...Role[]] = ['admin'];
+    const response = { status: 200 as const, description: 'ok', schema: z.object({}).strict() };
+    const config = { path: '/api/a', request: {}, response } as const;
+    const handler = () => okAsync({ secret: 1 });
+    const routes = [
+      keelRoute({ ...config, method: 'get', access, handler }),
+      keelMutationRoute({ ...config, method: 'post', access, handler }),
+      keelPublicRoute({ ...config, method: 'get', path: '/api/b', handler }),
+    ];
+    access.push('viewer');
+    Reflect.set(response, 'schema', z.unknown());
+    const requestStatuses = async (role: Role): Promise<readonly number[]> => {
+      const app = newApp({ routes, authenticate: () => newAuth(role) });
+      const responses = await Promise.all([
+        send(app, '/api/a'),
+        send(app, '/api/a', { method: 'POST', headers: { [IDEMPOTENCY_KEY_HEADER]: 'key-1' } }),
+        send(app, '/api/b'),
+      ]);
+      return responses.map(({ status }) => status);
+    };
+
+    expect(await requestStatuses('viewer')).toEqual([403, 403, 500]);
+    expect(await requestStatuses('admin')).toEqual([500, 500, 500]);
+  });
+});
+
 describe('起動時のルート検査', () => {
   const { [KEEL_ROUTE]: definition } = newPublicRoute('/api/a/{id}');
   const HEADER = 'ルートの定義に問題があります:';
