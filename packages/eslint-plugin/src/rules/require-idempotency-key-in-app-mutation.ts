@@ -13,6 +13,7 @@ const TEST_OR_DECL_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$|\.d\.[cm]?ts$/
 const KEEL_UI_MODULE_PATTERN = /^@keel\/ui(?:\/|$)/;
 const USE_APP_MUTATION = 'useAppMutation';
 const MUTATION_FN = 'mutationFn';
+const REQUEST = 'request';
 const IDEMPOTENCY_KEY = 'idempotencyKey';
 const INDIRECT_CALL_METHODS: ReadonlySet<string> = new Set(['call', 'apply', 'bind']);
 const MAX_ALIAS_DEPTH = 5;
@@ -480,12 +481,12 @@ export const requireIdempotencyKeyInAppMutationRule = createRule<
     type: 'problem',
     docs: {
       description:
-        'Require useAppMutation() calls in apps/web/src to accept { idempotencyKey } (or meta) as the 2nd mutationFn parameter and forward it to a call inside mutationFn',
+        'Require useAppMutation() calls in apps/web/src that use mutationFn to accept { idempotencyKey } (or meta) as the 2nd mutationFn parameter and forward it to a call inside mutationFn',
     },
     schema: [],
     messages: {
       missingIdempotencyKeyInAppMutation:
-        'useAppMutation の mutationFn では第 2 引数 { idempotencyKey } を受け取り、features/*/api.ts の書き込み関数へそのまま渡してください。第 2 引数を省略したり独自にキーを生成すると、リトライ時の同一キー再利用と resetIdempotencyKey() が機能しません。',
+        '更新は useAppMutation の request に API 関数を渡してください（冪等キーは @keel/ui が付けます）。mutationFn を使う場合は第 2 引数 { idempotencyKey } を受け取り、features/*/api.ts の書き込み関数へそのまま渡してください。第 2 引数を省略したり独自にキーを生成すると、リトライ時の同一キー再利用と resetIdempotencyKey() が機能しません。',
     },
   },
   defaultOptions: [],
@@ -514,6 +515,9 @@ export const requireIdempotencyKeyInAppMutationRule = createRule<
           return;
         }
         const mutationFnProp = findObjectProperty(optionsArg, MUTATION_FN);
+        if (!mutationFnProp && findObjectProperty(optionsArg, REQUEST)) {
+          return;
+        }
         const mutationFnNode = unwrapExpression(mutationFnProp?.value);
         if (
           !mutationFnProp ||

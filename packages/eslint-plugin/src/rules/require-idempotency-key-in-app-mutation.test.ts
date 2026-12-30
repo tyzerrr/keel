@@ -37,8 +37,22 @@ ruleTester.run('require-idempotency-key-in-app-mutation', requireIdempotencyKeyI
       filename: '/repo/apps/web/src/features/clients/components/ClientFormModal.tsx',
       code: "import { useAppMutation } from './local'; export const a = () => useAppMutation({ mutationFn: (p) => updateClient(p) });",
     },
+    {
+      name: 'request の形では @keel/ui が冪等キーを付けるので mutationFn を求めない',
+      filename: '/repo/apps/web/src/features/clients/components/ClientFormModal.tsx',
+      code: "import { useAppMutation } from '@keel/ui'; export const a = () => useAppMutation({ request: createClient, affectedQueries }); export const b = () => useAppMutation({ request: (input) => updateClient(input), affectedQueries });",
+    },
   ],
   invalid: [
+    {
+      name: 'request と mutationFn を併記した場合や、request の後ろにスプレッドがある場合はエラーになる',
+      filename: '/repo/apps/web/src/features/clients/components/ClientFormModal.tsx',
+      code: "import { useAppMutation } from '@keel/ui'; export const a = () => useAppMutation({ request: createClient, mutationFn: (p) => createClient(p) }); export const b = (extra) => useAppMutation({ request: createClient, ...extra });",
+      errors: [
+        { messageId: 'missingIdempotencyKeyInAppMutation' },
+        { messageId: 'missingIdempotencyKeyInAppMutation' },
+      ],
+    },
     {
       name: 'mutationFn の第 2 引数を省略するとエラーになる',
       filename: '/repo/apps/web/src/features/clients/components/ClientFormModal.tsx',
