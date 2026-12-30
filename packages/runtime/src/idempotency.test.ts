@@ -3,10 +3,13 @@ import { isNull } from 'drizzle-orm';
 import { pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { err, errAsync, ok, okAsync, ResultAsync } from 'neverthrow';
+import { z } from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthContext } from './auth-context.type.ts';
 import { newInternalError, newInvalidArgumentError, newNotFoundError } from './errors.ts';
+import { createKeelApp, keelMutationRoute } from './http.ts';
+import type { InternalErrorReport, KeelRoute } from './http.ts';
 import {
   createAsyncMutex,
   createMemoryIdempotencyStore,
@@ -27,6 +30,7 @@ import {
   type IdempotencyStore,
   type IdempotencyStoreOptions,
 } from './idempotency.type.ts';
+import { newRecordIdSchema } from './record-id.ts';
 import { createKeelDatabase, createScopedRepo } from './scoped-repo.ts';
 import { keelBaseColumns, keelIdempotencyColumns, keelTable } from './table.ts';
 import { createFakeKeelDatabase } from './testing.ts';
@@ -752,6 +756,302 @@ describe('IdempotencyStore の共通仕様', () => {
         err(newInternalError(new Error('Fake transaction context cannot reach a database'))),
       );
       expect((await readRows()).keys).toMatchObject([{ status: 'in_progress' }]);
+    });
+  });
+
+  describe('keelMutationRoute と実 DB', () => {
+    const NameSchema = z.object({ name: z.string().min(1) }).strict();
+    const ClientSchema = z.object({ id: z.string().uuid(), name: z.string() }).strict();
+    const clientParams = z.object({ id: newRecordIdSchema('clients') }).strict();
+
+    const createClientRoute = keelMutationRoute({
+      method: 'post',
+      path: '/api/clients',
+      access: ['admin'],
+      request: { body: NameSchema },
+      response: { status: 201, description: 'created', schema: ClientSchema },
+      handler: ({ tx, input }) =>
+        createScopedRepo(tx, clientsTable)
+          .insert(input.body)
+          .map(({ id, name }) => ({ id, name })),
+    });
+
+    const newApp = (
+      routes: readonly KeelRoute<'admin' | 'viewer'>[],
+      options: { readonly now?: () => Date; readonly db?: KeelDatabase } = {},
+    ) => {
+      const reports: InternalErrorReport[] = [];
+      const app = createKeelApp<'admin' | 'viewer'>({
+        reportInternalError: (report) => {
+          reports.push(report);
+        },
+        db: options.db ?? newPostgresDatabase(),
+        idempotencyStore: newPostgresStore(options.now ?? newManualClock().now),
+        authMiddleware: async (c, next) => {
+          const role = c.req.header('x-role') ?? 'admin';
+          c.set(
+            'ctx',
+            role === 'none'
+              ? null
+              : {
+                  ...authContext(c.req.header('x-tenant')),
+                  role: role === 'viewer' ? 'viewer' : 'admin',
+                },
+          );
+          await next();
+        },
+        routes,
+      });
+      const send = async (
+        method: 'POST' | 'PUT' | 'DELETE',
+        path: string,
+        init: {
+          readonly body?: string;
+          readonly headers?: Readonly<Record<string, string>>;
+        } = {},
+      ) => {
+        const response = await app.request(path, {
+          method,
+          headers: {
+            'content-type': 'application/json',
+            'idempotency-key': 'key-1',
+            ...init.headers,
+          },
+          ...(init.body === undefined ? {} : { body: init.body }),
+        });
+        return {
+          status: response.status,
+          contentType: response.headers.get('content-type'),
+          replayed: response.headers.get('x-keel-idempotent-replayed'),
+          text: await response.text(),
+        };
+      };
+      return { send, reports };
+    };
+
+    const readRows = async () => ({
+      clients: await drizzle(client).select().from(clientsTable),
+      activeKeys: await drizzle(client)
+        .select()
+        .from(idempotencyKeysTable)
+        .where(isNull(idempotencyKeysTable.deletedAt)),
+    });
+
+    it('201 の作成を同じキーで再送すると、行を増やさずに同じ応答を再生する', async () => {
+      const { send } = newApp([createClientRoute]);
+
+      const first = await send('POST', '/api/clients', { body: '{"name":"Acme"}' });
+      const second = await send('POST', '/api/clients', { body: '{"name":"Acme"}' });
+
+      const { clients, activeKeys } = await readRows();
+      expect(clients).toMatchObject([{ name: 'Acme', tenantId: 'tenant-a' }]);
+      expect(first).toEqual({
+        status: 201,
+        contentType: 'application/json',
+        replayed: null,
+        text: JSON.stringify({ id: clients[0]?.id, name: 'Acme' }),
+      });
+      expect(second).toEqual({
+        ...first,
+        contentType: 'application/json; charset=UTF-8',
+        replayed: 'true',
+      });
+      expect(activeKeys).toMatchObject([{ status: 'completed', responseStatus: 201 }]);
+    });
+
+    it('200 の更新と 204 の削除も 1 回だけ実行し、204 は本文も Content-Type もなしで再生する', async () => {
+      const { send } = newApp([
+        createClientRoute,
+        keelMutationRoute({
+          method: 'put',
+          path: '/api/clients/{id}',
+          access: ['admin'],
+          request: { params: clientParams, body: NameSchema },
+          response: { status: 200, description: 'updated', schema: ClientSchema },
+          handler: ({ tx, input }) => {
+            const repo = createScopedRepo(tx, clientsTable);
+            return repo
+              .lockById(input.params.id)
+              .andThen(({ id, version }) => repo.update(id, version, input.body))
+              .map(({ id, name }) => ({ id, name }));
+          },
+        }),
+        keelMutationRoute({
+          method: 'delete',
+          path: '/api/clients/{id}',
+          access: ['admin'],
+          request: { params: clientParams },
+          response: { status: 204, description: 'deleted' },
+          handler: ({ tx, input }) => {
+            const repo = createScopedRepo(tx, clientsTable);
+            return repo
+              .lockById(input.params.id)
+              .andThen(({ id, version }) => repo.softDelete(id, version))
+              .map(() => undefined);
+          },
+        }),
+      ]);
+      await send('POST', '/api/clients', { body: '{"name":"Acme"}' });
+      const path = `/api/clients/${(await readRows()).clients[0]?.id}`;
+
+      const updated = await send('PUT', path, { body: '{"name":"Beta"}' });
+      const updatedAgain = await send('PUT', path, { body: '{"name":"Beta"}' });
+      expect([updated.status, updatedAgain.status]).toEqual([200, 200]);
+      expect([updated.replayed, updatedAgain.replayed]).toEqual([null, 'true']);
+      expect(updatedAgain.text).toBe(updated.text);
+      expect((await readRows()).clients).toMatchObject([{ name: 'Beta', version: 2 }]);
+
+      const empty = { status: 204, contentType: null, text: '' };
+      expect(await send('DELETE', path)).toEqual({ ...empty, replayed: null });
+      expect(await send('DELETE', path)).toEqual({ ...empty, replayed: 'true' });
+      expect((await readRows()).clients).toMatchObject([
+        { version: 3, deletedAt: expect.any(Date) },
+      ]);
+    });
+
+    it.each<readonly [string, number, Readonly<Record<string, string>>, string]>([
+      ['未認証', 401, { 'x-role': 'none' }, '{"name":"Acme"}'],
+      ['権限のないロール', 403, { 'x-role': 'viewer' }, '{"name":"Acme"}'],
+      ['空のキー', 400, { 'idempotency-key': '' }, '{"name":"Acme"}'],
+      ['形式の不正なキー', 400, { 'idempotency-key': 'a b' }, '{"name":"Acme"}'],
+      ['不正な JSON', 400, {}, '{bad'],
+      ['JSON でない Content-Type', 400, { 'content-type': 'text/plain' }, '{"name":"Acme"}'],
+      ['スキーマ違反', 400, {}, '{"name":""}'],
+    ])('%sなら %i にし、業務の行も冪等キーの行も作らない', async (_name, status, headers, body) => {
+      const { send } = newApp([createClientRoute]);
+
+      expect((await send('POST', '/api/clients', { headers, body })).status).toBe(status);
+      expect(await readRows()).toEqual({ clients: [], activeKeys: [] });
+    });
+
+    it.each([
+      ['別の本文', '/api/clients', '{"name":"Other"}'],
+      ['別のクエリ文字列', '/api/clients?x=1', '{"name":"Acme"}'],
+    ])('同じキーで%sを送ると 400 にし、書き込まない', async (_name, path, body) => {
+      const { send } = newApp([createClientRoute]);
+      await send('POST', '/api/clients', { body: '{"name":"Acme"}' });
+
+      const conflicted = await send('POST', path, { body });
+
+      expect(conflicted.status).toBe(400);
+      expect(conflicted.text).toContain(
+        '同じ Idempotency-Key に異なるリクエスト内容は指定できません',
+      );
+      expect((await readRows()).clients).toHaveLength(1);
+    });
+
+    it('別テナントの同じキーは、独立に成功する', async () => {
+      const { send } = newApp([createClientRoute]);
+
+      const first = await send('POST', '/api/clients', { body: '{"name":"Acme"}' });
+      const other = await send('POST', '/api/clients', {
+        body: '{"name":"Acme"}',
+        headers: { 'x-tenant': 'tenant-b' },
+      });
+
+      expect([first.status, other.status]).toEqual([201, 201]);
+      expect(other.replayed).toBeNull();
+      expect((await readRows()).clients.map(({ tenantId }) => tenantId).toSorted()).toEqual([
+        'tenant-a',
+        'tenant-b',
+      ]);
+    });
+
+    it('handler が Err を返すと先行する書き込みを取り消し、同じキーの再試行で成功する', async () => {
+      const attempts: string[] = [];
+      const { send, reports } = newApp([
+        keelMutationRoute({
+          method: 'post',
+          path: '/api/clients',
+          access: ['admin'],
+          request: { body: NameSchema },
+          response: { status: 201, description: 'created', schema: NameSchema },
+          handler: ({ tx, input }) =>
+            createScopedRepo(tx, clientsTable)
+              .insert(input.body)
+              .andThen(({ name }) => {
+                attempts.push(name);
+                return attempts.length === 1 ? errAsync(newNotFoundError()) : okAsync({ name });
+              }),
+        }),
+      ]);
+
+      expect((await send('POST', '/api/clients', { body: '{"name":"Acme"}' })).status).toBe(404);
+      expect(await readRows()).toEqual({ clients: [], activeKeys: [] });
+      expect(reports).toEqual([]);
+
+      const retried = await send('POST', '/api/clients', { body: '{"name":"Acme"}' });
+      expect(retried).toMatchObject({ status: 201, replayed: null });
+      expect((await readRows()).clients).toHaveLength(1);
+    });
+
+    it('応答がスキーマに合わなければ 500 にして報告し、書き込みを取り消してキーを解放する', async () => {
+      const { send, reports } = newApp([
+        keelMutationRoute({
+          method: 'post',
+          path: '/api/clients',
+          access: ['admin'],
+          request: { body: NameSchema },
+          response: {
+            status: 201,
+            description: 'created',
+            schema: z.object({ name: z.string().max(1) }).strict(),
+          },
+          handler: ({ tx, input }) =>
+            createScopedRepo(tx, clientsTable)
+              .insert(input.body)
+              .map(({ name }) => ({ name })),
+        }),
+      ]);
+
+      const response = await send('POST', '/api/clients', { body: '{"name":"Acme"}' });
+
+      expect(response.status).toBe(500);
+      expect(await readRows()).toEqual({ clients: [], activeKeys: [] });
+      expect(reports).toEqual([
+        {
+          cause: expect.any(z.ZodError),
+          method: 'POST',
+          path: '/api/clients',
+          auth: authContext(),
+        },
+      ]);
+    });
+
+    it('取得した後にリースが切れて後続が確定したら、先行の書き込みを取り消して 409 にする', async () => {
+      const clock = newManualClock();
+      const base = newPostgresDatabase();
+      const successors: unknown[] = [];
+      const db: KeelDatabase = {
+        readOnlyTransaction: base.readOnlyTransaction,
+        readWriteTransaction: (ctx, fn) => {
+          if (successors.length > 0) {
+            return base.readWriteTransaction(ctx, fn);
+          }
+          successors.push('started');
+          clock.set('2026-01-01T00:10:00.000Z');
+          return ResultAsync.fromSafePromise(
+            send('POST', '/api/clients', { body: '{"name":"Acme"}' }),
+          ).andThen((successor) => {
+            successors.push(successor.status);
+            return base.readWriteTransaction(ctx, fn);
+          });
+        },
+      };
+      const { send, reports } = newApp([createClientRoute], { now: clock.now, db });
+
+      const stale = await send('POST', '/api/clients', { body: '{"name":"Acme"}' });
+
+      expect(successors).toEqual(['started', 201]);
+      expect(stale.status).toBe(409);
+      expect(stale.text).toContain('同じリクエストの処理が別の再試行に引き継がれました');
+      expect(reports).toEqual([]);
+      const { clients, activeKeys } = await readRows();
+      expect(clients).toHaveLength(1);
+      expect(activeKeys).toMatchObject([{ status: 'completed', responseStatus: 201 }]);
+      expect((await send('POST', '/api/clients', { body: '{"name":"Acme"}' })).text).toBe(
+        JSON.stringify({ id: clients[0]?.id, name: 'Acme' }),
+      );
     });
   });
 

@@ -1,16 +1,25 @@
 import { fileURLToPath } from 'node:url';
 import { createRoute, extendZodWithOpenApi } from '@hono/zod-openapi';
-import { err, errAsync, okAsync, type ResultAsync } from 'neverthrow';
+import { err, errAsync, okAsync, ResultAsync } from 'neverthrow';
 import ts from 'typescript';
 import { beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { z as foreignZod } from '../node_modules/zod/index.cjs';
 import { type AuthContext, TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
-import { newInternalError, newNotFoundError, newUnavailableError } from './errors.ts';
+import {
+  newAbortedError,
+  newInternalError,
+  newNotFoundError,
+  newPermissionDeniedError,
+  newUnavailableError,
+} from './errors.ts';
+import type { AppError } from './errors.type.ts';
 import {
   createKeelApp,
+  createMemoryIdempotencyStore,
   extractOpenApiEndpoints,
   keelErrorResponses,
+  keelMutationRoute,
   keelPublicRoute,
   keelRoute,
   newKeelContext,
@@ -26,6 +35,15 @@ import { type Money, MoneySchema } from './money.type.ts';
 import { newIntegerQueryParamSchema } from './pagination.ts';
 import { newRecordIdSchema } from './record-id.ts';
 import type { RecordId } from './record-id.type.ts';
+import {
+  type IdempotencyStore,
+  IdempotencyLeaseDurationMsSchema,
+  IdempotencyResponseBodySchema,
+  IdempotencyStatusCodeSchema,
+} from './idempotency.type.ts';
+import { createFakeKeelDatabase } from './testing.ts';
+import { verifyWritableTx, withContextClock } from './tx-context.ts';
+import type { RwTxContext } from './tx-context.type.ts';
 
 type Role = 'admin' | 'accounting' | 'viewer';
 
@@ -52,6 +70,14 @@ const newApp = (
     ...options,
   });
   return { app, reports };
+};
+
+const newSignal = (): { readonly promise: Promise<void>; readonly resolve: () => void } => {
+  const callbacks: Array<() => void> = [];
+  const promise = new Promise<void>((resolve) => {
+    callbacks.push(resolve);
+  });
+  return { promise, resolve: () => callbacks[0]?.() };
 };
 
 const readError = async (response: Response) =>
@@ -402,6 +428,660 @@ describe('keelRoute', () => {
       parameters: [{ name: 'id', in: 'path' }],
     });
   });
+});
+
+describe('keelMutationRoute', () => {
+  const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z');
+  const now = (): Date => FIXED_NOW;
+  const admin: AuthContext<Role> = {
+    tenantId: TenantIdSchema.parse('tenant-a'),
+    userId: UserIdSchema.parse('user-1'),
+    role: 'admin',
+  };
+  const NameSchema = z.object({ name: z.string().min(1, '必須です') }).strict();
+
+  const newRecordingStore = (overrides: Partial<IdempotencyStore> = {}) => {
+    const calls: string[] = [];
+    const base: IdempotencyStore = {
+      ...createMemoryIdempotencyStore({
+        leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(600_000),
+        now,
+      }),
+      ...overrides,
+    };
+    const store: IdempotencyStore = {
+      acquire: (input) => {
+        calls.push(`acquire ${input.scope}`);
+        return base.acquire(input);
+      },
+      complete: base.complete,
+      completeInTx: (tx, input) => {
+        calls.push(`completeInTx ${input.status}`);
+        return base.completeInTx(tx, input);
+      },
+      release: (input) => {
+        calls.push('release');
+        return base.release(input);
+      },
+    };
+    return { store, calls };
+  };
+
+  const newMutationApp = (
+    routes: readonly KeelRoute<Role>[],
+    options: {
+      readonly auth?: AuthContext<Role> | null;
+      readonly store?: Partial<IdempotencyStore>;
+    } = {},
+  ) => {
+    const { store, calls } = newRecordingStore(options.store);
+    const { app, reports } = newApp(routes, {
+      db: createFakeKeelDatabase({ now }),
+      idempotencyStore: store,
+      authMiddleware: async (c, next) => {
+        c.set('ctx', options.auth === undefined ? admin : options.auth);
+        await next();
+      },
+    });
+    return { app, calls, reports };
+  };
+
+  const newCreateRoute = (
+    handler: (name: string) => ResultAsync<{ name: string }, AppError> = (name) =>
+      okAsync({ name }),
+    body: z.ZodType<{ name: string }, z.ZodTypeDef, unknown> = NameSchema,
+  ) =>
+    keelMutationRoute({
+      method: 'post',
+      path: '/api/items',
+      access: ['admin'],
+      request: { body },
+      response: { status: 201, description: 'created', schema: NameSchema },
+      handler: ({ input }) => handler(input.body.name),
+    });
+
+  const postItem = (
+    app: KeelApp<Role>,
+    init: { readonly headers?: Readonly<Record<string, string>>; readonly body?: BodyInit } = {},
+  ) =>
+    app.request('/api/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'key-1', ...init.headers },
+      body: init.body ?? '{"name":"Acme"}',
+    });
+
+  it('検証済みの入力と書き込み用の tx を handler に渡し、200 の JSON を返す', async () => {
+    const { app, calls } = newMutationApp([
+      keelMutationRoute({
+        method: 'put',
+        path: '/api/clients/{id}',
+        access: ['admin', 'accounting'],
+        request: {
+          params: z.object({ id: newRecordIdSchema('clients') }).strict(),
+          query: z.object({ tag: z.array(z.string()) }).strict(),
+          body: z.object({ count: z.string().transform(Number) }).strict(),
+        },
+        response: {
+          status: 200,
+          description: 'updated',
+          schema: z
+            .object({
+              id: z.string(),
+              tag: z.array(z.string()),
+              count: z.number(),
+              role: z.string(),
+            })
+            .strict(),
+        },
+        handler: ({ tx, input }) => {
+          expectTypeOf(tx).toEqualTypeOf<RwTxContext<'admin' | 'accounting'>>();
+          expectTypeOf(input.params.id).toEqualTypeOf<RecordId<'clients'>>();
+          expectTypeOf(input.body.count).toEqualTypeOf<number>();
+          return verifyWritableTx(tx).asyncAndThen(() =>
+            okAsync({ id: input.params.id, tag: input.query.tag, ...input.body, role: tx.role }),
+          );
+        },
+      }),
+    ]);
+
+    const response = await app.request(`/api/clients/${CLIENT_ID}?tag=a`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'key-1' },
+      body: '{"count":"3"}',
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ id: CLIENT_ID, tag: ['a'], count: 3, role: 'admin' });
+    expect(calls).toEqual([`acquire PUT:/api/clients/${CLIENT_ID}`, 'completeInTx 200']);
+  });
+
+  it.each([
+    ['未認証', null, 401],
+    ['access にないロール', { ...admin, role: 'viewer' }, 403],
+  ] as const)(
+    '%sなら、キーも本文も誤っていても先に拒否し、冪等キーを取得しない',
+    async (_name, auth, status) => {
+      const { app, calls } = newMutationApp([newCreateRoute()], { auth });
+
+      const response = await postItem(app, { headers: { 'idempotency-key': '!' }, body: '{bad' });
+
+      expect(response.status).toBe(status);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['キーの形式が不正', { 'idempotency-key': 'a b' }, '{"name":"Acme"}', 'Idempotency-Key は'],
+    [
+      'Content-Type が JSON でない',
+      { 'content-type': 'text/plain' },
+      '{"name":"Acme"}',
+      'Content-Type',
+    ],
+    [
+      'Content-Type が JSON に似た別の形式',
+      { 'content-type': 'application/jsonl' },
+      '{"name":"Acme"}',
+      'Content-Type',
+    ],
+    ['本文が空', {}, '', '空です'],
+    ['本文が空白だけ', {}, ' \n', '空です'],
+    ['JSON の形式が不正', {}, '{bad', 'JSON 形式'],
+    ['UTF-8 として不正なバイト列', {}, new Uint8Array([0x22, 0xff, 0x22]), 'JSON 形式'],
+    ['スキーマに合わない本文', {}, '{"name":""}', '入力内容'],
+  ] as const)('%sなら 400 にし、冪等キーを取得しない', async (_name, headers, body, message) => {
+    const { app, calls, reports } = newMutationApp([newCreateRoute()]);
+
+    const response = await postItem(app, { headers, body });
+
+    expect(response.status).toBe(400);
+    expect(await readError(response)).toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: expect.stringContaining(message),
+    });
+    expect(calls).toEqual([]);
+    expect(reports).toEqual([]);
+  });
+
+  it('Idempotency-Key がなければ 400 にし、冪等キーを取得しない', async () => {
+    const { app, calls } = newMutationApp([newCreateRoute()]);
+
+    const response = await app.request('/api/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"name":"Acme"}',
+    });
+
+    expect(response.status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['application/json; charset=utf-8', 'APPLICATION/JSON', 'application/merge-patch+json'])(
+    'Content-Type が %s の本文を受け取る',
+    async (contentType) => {
+      const { app } = newMutationApp([newCreateRoute()]);
+
+      expect((await postItem(app, { headers: { 'content-type': contentType } })).status).toBe(201);
+    },
+  );
+
+  it('params・query・body の誤りをまとめて、接頭辞のない項目名で 400 にする', async () => {
+    const { app, calls } = newMutationApp([
+      keelMutationRoute({
+        method: 'patch',
+        path: '/api/clients/{id}',
+        access: ['admin'],
+        request: {
+          params: z.object({ id: newRecordIdSchema('clients') }).strict(),
+          query: z.object({ force: z.enum(['yes'], { message: 'yes だけです' }) }).strict(),
+          body: z.object({ lines: z.array(NameSchema) }).strict(),
+        },
+        response: { status: 204, description: 'updated' },
+        handler: () => okAsync(undefined),
+      }),
+    ]);
+
+    const response = await app.request('/api/clients/x?force=no', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'key-1' },
+      body: '{"lines":[{"name":""}]}',
+    });
+
+    expect(response.status).toBe(400);
+    expect((await readError(response)).fieldErrors.map(({ field }) => field)).toEqual([
+      'id',
+      'force',
+      'lines.0.name',
+    ]);
+    expect(calls).toEqual([]);
+  });
+
+  it('本文を宣言しない DELETE は、Content-Type なしで 204 を返す', async () => {
+    const { app, calls } = newMutationApp([
+      keelMutationRoute({
+        method: 'delete',
+        path: '/api/items',
+        access: ['admin'],
+        request: {},
+        response: { status: 204, description: 'deleted' },
+        handler: () => okAsync(undefined),
+      }),
+    ]);
+
+    const response = await app.request('/api/items', {
+      method: 'DELETE',
+      headers: { 'idempotency-key': 'key-1' },
+    });
+
+    expect(response.status).toBe(204);
+    expect(await response.text()).toBe('');
+    expect(calls).toEqual(['acquire DELETE:/api/items', 'completeInTx 204']);
+  });
+
+  it('処理中の同じキーは handler を呼ばずに 409 にする', async () => {
+    const { app } = newMutationApp([newCreateRoute()], {
+      store: { acquire: () => okAsync({ kind: 'inProgress' }) },
+    });
+
+    const response = await postItem(app);
+
+    expect(response.status).toBe(409);
+    expect(await readError(response)).toMatchObject({
+      code: 'ABORTED',
+      message: '同じリクエストが処理中です。しばらくしてから再度お試しください',
+    });
+  });
+
+  it('handler の実行中に別の再試行へ引き継がれたら、先行を 409 にして後続の応答を残す', async () => {
+    const clock = new Map([['now', FIXED_NOW]]);
+    const entered = newSignal();
+    const gate = newSignal();
+    const attempts: string[] = [];
+    const { app, reports } = newMutationApp(
+      [
+        newCreateRoute((name) => {
+          attempts.push(name);
+          const reply = { name: `${name}-${attempts.length}` };
+          if (attempts.length > 1) {
+            return okAsync(reply);
+          }
+          entered.resolve();
+          return ResultAsync.fromSafePromise(gate.promise).map(() => reply);
+        }),
+      ],
+      {
+        store: createMemoryIdempotencyStore({
+          leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(600_000),
+          now: () => clock.get('now') ?? new Date(Number.NaN),
+        }),
+      },
+    );
+
+    const stale = postItem(app);
+    await entered.promise;
+    expect((await postItem(app)).status).toBe(409);
+    clock.set('now', new Date('2026-01-01T00:10:00.000Z'));
+    const successor = await postItem(app);
+    gate.resolve();
+
+    expect((await stale).status).toBe(409);
+    expect(successor.status).toBe(201);
+    expect(await (await postItem(app)).json()).toEqual({ name: 'Acme-2' });
+    expect(attempts).toEqual(['Acme', 'Acme']);
+    expect(reports).toEqual([]);
+  });
+
+  it('コンテキストの時計を、handler の tx に引き継ぐ', async () => {
+    const seen: unknown[] = [];
+    const { app } = newMutationApp(
+      [
+        keelMutationRoute({
+          method: 'post',
+          path: '/api/items',
+          access: ['admin'],
+          request: {},
+          response: { status: 204, description: 'ok' },
+          handler: ({ tx }) =>
+            verifyWritableTx(tx).asyncAndThen((state) => {
+              seen.push(state.now().toISOString());
+              return okAsync(undefined);
+            }),
+        }),
+      ],
+      { auth: withContextClock(admin, () => new Date('2030-04-01T00:00:00.000Z')) },
+    );
+
+    expect((await postItem(app)).status).toBe(204);
+    expect(seen).toEqual(['2030-04-01T00:00:00.000Z']);
+  });
+
+  it.each<
+    readonly [string, Partial<IdempotencyStore>, number, readonly unknown[], readonly string[]]
+  >([
+    [
+      'handler の失敗の後で解放にも失敗したら、解放の失敗を報告して元のエラー',
+      { release: () => errAsync(newUnavailableError('ストア障害')) },
+      404,
+      [newUnavailableError('ストア障害')],
+      ['acquire POST:/api/items', 'release'],
+    ],
+    [
+      '解放が leaseLost でも、報告せずに元のエラー',
+      { release: () => okAsync({ kind: 'leaseLost' }) },
+      404,
+      [],
+      ['acquire POST:/api/items', 'release'],
+    ],
+    [
+      '冪等キーの取得に失敗したら、handler を呼ばずにそのエラー',
+      { acquire: () => errAsync(newInternalError('store down')) },
+      500,
+      ['store down'],
+      ['acquire POST:/api/items'],
+    ],
+  ])('%sを返す', async (_name, store, status, causes, expectedCalls) => {
+    const { app, calls, reports } = newMutationApp(
+      [newCreateRoute(() => errAsync(newNotFoundError()))],
+      { store },
+    );
+
+    expect((await postItem(app)).status).toBe(status);
+    expect(reports.map(({ cause }) => cause)).toEqual(causes);
+    expect(calls).toEqual(expectedCalls);
+  });
+
+  it.each<readonly [string, Partial<IdempotencyStore>, number, readonly unknown[]]>([
+    ['leaseLost', { completeInTx: () => okAsync({ kind: 'leaseLost' }) }, 409, []],
+    [
+      'Internal エラー',
+      { completeInTx: () => errAsync(newInternalError('update failed')) },
+      500,
+      ['update failed'],
+    ],
+  ])('完了の記録が %s なら成功を返さず、キーを解放する', async (_name, store, status, causes) => {
+    const { app, calls, reports } = newMutationApp([newCreateRoute()], { store });
+
+    expect((await postItem(app)).status).toBe(status);
+    expect(calls).toEqual(['acquire POST:/api/items', 'completeInTx 201', 'release']);
+    expect(reports.map(({ cause }) => cause)).toEqual(causes);
+  });
+
+  it('handler の例外は 500 にして 1 回だけ報告し、キーを解放する', async () => {
+    const cause = new Error('boom');
+    const { app, calls, reports } = newMutationApp([
+      newCreateRoute(() => {
+        throw cause;
+      }),
+    ]);
+
+    expect((await postItem(app)).status).toBe(500);
+    expect(reports).toEqual([{ cause, method: 'POST', path: '/api/items', auth: admin }]);
+    expect(calls).toEqual(['acquire POST:/api/items', 'release']);
+  });
+
+  it.each([
+    ['idempotencyStore', { db: createFakeKeelDatabase({ now }) }],
+    ['db', { idempotencyStore: newRecordingStore().store }],
+  ])('%s を渡さないアプリでは 503 にし、handler を呼ばない', async (_name, options) => {
+    const handled: string[] = [];
+    const { app } = newApp(
+      [
+        newCreateRoute((name) => {
+          handled.push(name);
+          return okAsync({ name });
+        }),
+      ],
+      {
+        ...options,
+        authMiddleware: async (c, next) => {
+          c.set('ctx', admin);
+          await next();
+        },
+      },
+    );
+
+    expect((await postItem(app)).status).toBe(503);
+    expect(handled).toEqual([]);
+  });
+
+  it('更新の依存を渡さずに run を呼んでも、handler を呼ばずに Internal にする', async () => {
+    const route = newCreateRoute(() => errAsync(newAbortedError()));
+
+    const result = await route[KEEL_ROUTE].run({ auth: admin, params: {}, queries: {} });
+
+    expect(result).toEqual(
+      err(
+        newInternalError(
+          new Error('keelMutationRoute は createKeelApp の routes に渡してください'),
+        ),
+      ),
+    );
+  });
+
+  describe('safeParseAsync だけを持つ、別の実体の body スキーマ', () => {
+    const newForeignBody = (
+      safeParseAsync: (value: unknown) => Promise<unknown>,
+    ): z.ZodType<{ name: string }, z.ZodTypeDef, unknown> =>
+      z
+        .custom<z.ZodType<{ name: string }, z.ZodTypeDef, unknown>>(() => true)
+        .parse({ safeParseAsync });
+
+    it('前提: Zod のインスタンスではない', () => {
+      expect(newForeignBody(NameSchema.safeParseAsync)).not.toBeInstanceOf(z.ZodType);
+    });
+
+    it('変換後の値を handler に渡し、誤りは項目名付きの 400 にする', async () => {
+      const Trimmed = z.object({ name: z.string().trim().min(1, '必須です') }).strict();
+      const { app } = newMutationApp([
+        newCreateRoute(
+          undefined,
+          newForeignBody((value) => Trimmed.safeParseAsync(value)),
+        ),
+      ]);
+
+      const valid = await postItem(app, { body: '{"name":" Acme "}' });
+      const invalid = await postItem(app, {
+        headers: { 'idempotency-key': 'key-2' },
+        body: '{"name":" "}',
+      });
+
+      expect(await valid.json()).toEqual({ name: 'Acme' });
+      expect(invalid.status).toBe(400);
+      expect((await readError(invalid)).fieldErrors).toEqual([
+        { field: 'name', message: '必須です' },
+      ]);
+    });
+
+    it('検証の結果が想定外の形なら 500 にして報告し、冪等キーを取得しない', async () => {
+      const { app, calls, reports } = newMutationApp([
+        newCreateRoute(
+          undefined,
+          newForeignBody(async () => ({ ok: true })),
+        ),
+      ]);
+
+      expect((await postItem(app)).status).toBe(500);
+      expect(reports).toHaveLength(1);
+      expect(calls).toEqual([]);
+    });
+
+    it('別インスタンスの Zod でも検証できる', async () => {
+      const { app } = newMutationApp([
+        newCreateRoute(
+          undefined,
+          newForeignBody(async (value) =>
+            foreignZod
+              .object({ name: foreignZod.string().min(1) })
+              .strict()
+              .safeParseAsync(value),
+          ),
+        ),
+      ]);
+
+      expect((await postItem(app)).status).toBe(201);
+      expect(
+        (await postItem(app, { headers: { 'idempotency-key': 'key-2' }, body: '{"name":""}' }))
+          .status,
+      ).toBe(400);
+    });
+  });
+
+  it('OpenAPI 文書に、必須の本文・201 の応答・access を載せる', () => {
+    const { app } = newMutationApp([newCreateRoute()]);
+
+    const operation = app.getOpenAPIDocument(DOC_CONFIG).paths['/api/items']?.post;
+
+    const schema = {
+      type: 'object',
+      properties: { name: { type: 'string', minLength: 1 } },
+      required: ['name'],
+      additionalProperties: false,
+    };
+    expect(operation).toMatchObject({
+      'x-keel-access': ['admin'],
+      requestBody: { required: true, content: { 'application/json': { schema } } },
+      responses: { 201: { description: 'created', content: { 'application/json': { schema } } } },
+    });
+    expect(Object.keys(operation?.responses ?? {})).not.toContain('200');
+    expect(extractOpenApiEndpoints(app, DOC_CONFIG)._unsafeUnwrap()).toEqual([
+      { method: 'POST', path: '/api/items' },
+    ]);
+  });
+
+  it('保存された 204 の応答は、本文も Content-Type もなしで再生する', async () => {
+    const { app } = newMutationApp([newCreateRoute()], {
+      store: {
+        acquire: () =>
+          okAsync({
+            kind: 'replay',
+            status: IdempotencyStatusCodeSchema.parse(204),
+            body: IdempotencyResponseBodySchema.parse(''),
+          }),
+      },
+    });
+
+    const response = await postItem(app);
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('content-type')).toBeNull();
+    expect(response.headers.get('x-keel-idempotent-replayed')).toBe('true');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+});
+
+describe('ルートに渡した設定の、後からの書き換え', () => {
+  const viewer: AuthContext<Role> = {
+    tenantId: TenantIdSchema.parse('tenant-a'),
+    userId: UserIdSchema.parse('user-1'),
+    role: 'viewer',
+  };
+
+  it.each(['keelRoute', 'keelMutationRoute'] as const)(
+    '%s の access・response・request を書き換えても、認可と定義は変わらない',
+    async (kind) => {
+      const access: [Role, ...Role[]] = ['admin'];
+      const response = {
+        status: 200 as const,
+        description: 'ok',
+        schema: z.object({ ok: z.boolean() }).strict(),
+      };
+      const request = {};
+      const handler = () => okAsync({ ok: true });
+      const route =
+        kind === 'keelRoute'
+          ? keelRoute({ method: 'get', path: '/api/x', access, request, response, handler })
+          : keelMutationRoute({
+              method: 'post',
+              path: '/api/x',
+              access,
+              request,
+              response,
+              handler,
+            });
+      const { [KEEL_ROUTE]: definition } = route;
+
+      access.push('viewer');
+      Reflect.set(response, 'description', 'changed');
+      Reflect.set(request, 'query', z.object({ q: z.string() }));
+
+      expect(definition.access).toEqual(['admin']);
+      expect(definition.response.description).toBe('ok');
+      expect(definition.request.query).toBeUndefined();
+      expect(await definition.run({ auth: viewer, params: {}, queries: {} })).toEqual(
+        err(newPermissionDeniedError()),
+      );
+      expect(Object.isFrozen(definition.access)).toBe(true);
+      expect(Reflect.set(definition.response, 'schema', z.unknown())).toBe(false);
+      expect(Reflect.set(definition.request, 'body', z.unknown())).toBe(false);
+      expect(Reflect.set(route, KEEL_ROUTE, {})).toBe(false);
+    },
+  );
+
+  const newRewritableRoute = (kind: 'keelPublicRoute' | 'keelRoute' | 'keelMutationRoute') => {
+    const request = { params: z.object({ id: z.enum(['1']) }).strict() };
+    const path = '/api/x/{id}';
+    const access = ['admin'] as const;
+    const response = {
+      status: 200,
+      description: 'id',
+      schema: z.object({ id: z.string() }).strict(),
+    } as const;
+    const handler = ({ input }: { readonly input: { readonly params: { readonly id: string } } }) =>
+      okAsync({ id: input.params.id });
+    const routes = {
+      keelPublicRoute: () => keelPublicRoute({ method: 'get', path, request, response, handler }),
+      keelRoute: () => keelRoute({ method: 'get', path, access, request, response, handler }),
+      keelMutationRoute: () =>
+        keelMutationRoute({ method: 'delete', path, access, request, response, handler }),
+    };
+    const { [KEEL_ROUTE]: definition } = routes[kind]();
+    const fixedNow = () => new Date('2026-01-01T00:00:00.000Z');
+    const idempotencyStore = createMemoryIdempotencyStore({
+      leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(600_000),
+      now: fixedNow,
+    });
+    const run = (id: string) =>
+      definition.run(
+        { auth: { ...viewer, role: 'admin' }, params: { id }, queries: {} },
+        {
+          db: createFakeKeelDatabase({ now: fixedNow }),
+          idempotencyStore,
+          reportInternalError: () => undefined,
+          method: 'DELETE',
+          path: `/api/x/${id}`,
+          search: '',
+          idempotencyKey: 'key-1',
+          contentType: undefined,
+          readBody: () => okAsync(new Uint8Array()),
+        },
+      );
+    return { request, run };
+  };
+
+  it.each([
+    ['keelPublicRoute', 'params', z.object({ id: z.enum(['2']) }).strict()],
+    ['keelPublicRoute', 'query', z.object({ q: z.string() }).strict()],
+    ['keelRoute', 'params', z.object({ id: z.enum(['2']) }).strict()],
+    ['keelRoute', 'query', z.object({ q: z.string() }).strict()],
+    ['keelMutationRoute', 'params', z.object({ id: z.enum(['2']) }).strict()],
+    ['keelMutationRoute', 'query', z.object({ q: z.string() }).strict()],
+  ] as const)(
+    '%s の request の %s を最初の要求の前に書き換えても、作ったときのスキーマで検証する',
+    async (kind, key, schema) => {
+      const { request, run } = newRewritableRoute(kind);
+
+      Reflect.set(request, key, schema);
+
+      expect((await run('1'))._unsafeUnwrap()).toEqual({
+        kind: 'json',
+        status: 200,
+        body: '{"id":"1"}',
+      });
+      expect(await run('2')).toMatchObject(
+        err({ kind: 'InvalidArgument', fieldErrors: [{ field: 'id' }] }),
+      );
+    },
+  );
 });
 
 describe('クエリ文字列の同名キー', () => {
@@ -918,8 +1598,8 @@ const snippetDirectory = `${packageRoot}/route-misuse-snippets/`;
 const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
-import { createKeelApp, keelPublicRoute, keelRoute, type KeelRoute, type KeelRouteInputSchema } from '@keel/runtime/http';
-import { MoneySchema, newIntegerQueryParamSchema, newRecordIdSchema, parseMoney, type KeelDatabase, type RwTxContext } from '@keel/runtime';
+import { createKeelApp, keelMutationRoute, keelPublicRoute, keelRoute, type KeelRoute, type KeelRouteInputSchema } from '@keel/runtime/http';
+import { MoneySchema, newIntegerQueryParamSchema, newRecordIdSchema, parseMoney, type KeelDatabase, type KeelReadOnlyDatabase, type RwTxContext } from '@keel/runtime';
 import { z } from '@hono/zod-openapi';
 import { okAsync } from 'neverthrow';
 type Role = 'admin' | 'viewer';
@@ -929,7 +1609,8 @@ const handler = () => okAsync({ ok: true });
 const invoice = { status: 200, description: 'invoice', schema: z.object({ total: MoneySchema }).strict() } as const;
 const reportInternalError = () => undefined;
 declare const db: KeelDatabase;
-declare const readOnlyDb: Pick<KeelDatabase, 'readOnlyTransaction'>;
+declare const readOnlyDb: KeelReadOnlyDatabase;
+const created = { ...response, status: 201 } as const;
 declare const create: (tx: RwTxContext<Role>) => ReturnType<typeof handler>;
 `;
 
@@ -940,6 +1621,16 @@ const VALID: Readonly<Record<string, string>> = {
       keelPublicRoute({ method: 'get', path, request: {}, response, handler }),
     ];
     createKeelApp<Role>({ reportInternalError, routes });`,
+  更新系の定義と登録: `
+    const params = z.object({ id: newRecordIdSchema('clients') }).strict();
+    const body = z.object({ name: z.string() }).strict();
+    const routes: readonly KeelRoute<Role>[] = [
+      keelMutationRoute({ method: 'post', path, access: ['admin'], request: { body }, response: created, handler: ({ tx }) => create(tx) }),
+      keelMutationRoute({ method: 'put', path: '/api/x/{id}', access: ['admin', 'viewer'], request: { params, body }, response, handler: ({ input }) => okAsync({ ok: input.body.name === input.params.id }) }),
+      keelMutationRoute({ method: 'patch', path, access: ['admin'], request: { query: body }, response, handler }),
+      keelMutationRoute({ method: 'delete', path: '/api/x/{id}', access: ['admin'], request: { params }, response: { status: 204, description: 'none' }, handler: () => okAsync(undefined) }),
+    ];
+    createKeelApp<Role>({ reportInternalError, routes, db });`,
   読み取り専用トランザクションを張る読み取り: `
     keelRoute({
       method: 'get', path, access: ['admin'], request: {}, response,
@@ -1286,6 +1977,91 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     `keelRoute({ method: 'get', path, access: ['admin'], request: {}, response, handler: ({ ctx }) => readOnlyDb.readWriteTransaction(ctx, handler) });`,
     2339,
     "'readWriteTransaction' does not exist",
+  ],
+  ...(
+    ["keelPublicRoute({ method: 'get'", "keelRoute({ access: ['admin'], method: 'get'"] as const
+  ).flatMap(
+    (call) =>
+      [
+        [
+          `読み取り系で 201 の応答を宣言する（${call}）`,
+          `${call}, path, request: {}, response: created, handler });`,
+          2322,
+          '201',
+        ],
+        [
+          `読み取り系で body を宣言する（${call}）`,
+          `${call}, path, request: { body: z.object({}).strict() }, response, handler });`,
+          2322,
+          "'never'",
+        ],
+      ] as const,
+  ),
+  [
+    '更新系で access を書かない',
+    `keelMutationRoute({ method: 'post', path, request: {}, response, handler });`,
+    2345,
+    "'access' is missing",
+  ],
+  [
+    '更新系で access に空の配列を書く',
+    `keelMutationRoute({ method: 'post', path, access: [], request: {}, response, handler });`,
+    2322,
+    "'[]'",
+  ],
+  [
+    '更新系を公開にする',
+    `keelMutationRoute({ method: 'post', path, access: 'public', request: {}, response, handler });`,
+    2322,
+    'KeelRouteAccess',
+  ],
+  [
+    '更新系で GET を宣言する',
+    `keelMutationRoute({ method: 'get', path, access: ['admin'], request: {}, response, handler });`,
+    2322,
+    `'"get"'`,
+  ],
+  [
+    '更新系で存在しないロール名を登録する',
+    `createKeelApp<Role>({ reportInternalError, routes: [keelMutationRoute({ method: 'post', path, access: ['admni'], request: {}, response, handler })] });`,
+    2322,
+    '"admni"',
+  ],
+  [
+    '更新系の 204 の応答にスキーマを書く',
+    `keelMutationRoute({ method: 'delete', path, access: ['admin'], request: {}, response: { ...response, status: 204 }, handler: () => okAsync(undefined) });`,
+    2322,
+    "'KeelEmptyResponse'",
+  ],
+  [
+    '更新系の 201 の応答にスキーマを書かない',
+    `keelMutationRoute({ method: 'post', path, access: ['admin'], request: {}, response: { status: 201, description: 'ok' }, handler });`,
+    2322,
+    "'schema' is missing",
+  ],
+  [
+    '更新系でレスポンスのスキーマと違う形を返す',
+    `keelMutationRoute({ method: 'post', path, access: ['admin'], request: {}, response: created, handler: () => okAsync({ ok: 'yes' }) });`,
+    2322,
+    "'string' is not assignable to type 'boolean'",
+  ],
+  [
+    '更新系で request に未知のキーを書く',
+    `keelMutationRoute({ method: 'post', path, access: ['admin'], request: { headers: z.object({}).strict() }, response, handler });`,
+    2322,
+    "'never'",
+  ],
+  [
+    '更新系で path のパラメータを params に書かない',
+    `keelMutationRoute({ method: 'delete', path: '/api/x/{id}', access: ['admin'], request: {}, response, handler });`,
+    2322,
+    "'params' is missing",
+  ],
+  [
+    '更新系の handler でトランザクションを入れ子にする',
+    `keelMutationRoute({ method: 'post', path, access: ['admin'], request: {}, response, handler: ({ tx }) => db.readWriteTransaction(tx, handler) });`,
+    2345,
+    '\'AuthContext<"admin">\'',
   ],
   [
     'ルートの定義を手で組み立てる',
