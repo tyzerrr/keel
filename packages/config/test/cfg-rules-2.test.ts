@@ -440,3 +440,85 @@ describe('項目 7: apps/web/src での import.meta.glob と data-testid 後ろ�
     ).toEqual([]);
   });
 });
+
+describe('項目 8: apps/api/src 本番コードで中身のない reportInternalError を禁止', () => {
+  const EMPTY_REPORT_FRAGMENT = 'reportInternalError に中身のない空関数を渡さないでください';
+
+  it.each([
+    ['空ブロックのアロー関数', 'export const o = { reportInternalError: () => {} };\n'],
+    [
+      '空ブロックの async アロー関数',
+      'export const o = { reportInternalError: async () => {} };\n',
+    ],
+    ['undefined を返すアロー関数', 'export const o = { reportInternalError: () => undefined };\n'],
+    ['void 0 を返すアロー関数', 'export const o = { reportInternalError: () => void 0 };\n'],
+    [
+      'void で引数を捨てるアロー関数',
+      'export const o = { reportInternalError: (event: unknown) => void event };\n',
+    ],
+    ['空ブロックの関数式', 'export const o = { reportInternalError: function () {} };\n'],
+    ['空ブロックのメソッド省略記法', 'export const o = { reportInternalError() {} };\n'],
+    [
+      '空の return のみのブロック',
+      'export const o = { reportInternalError: () => { return; } };\n',
+    ],
+    [
+      'return undefined のみのブロック',
+      'export const o = { reportInternalError: () => { return undefined; } };\n',
+    ],
+    [
+      'return void 0 のみのブロック',
+      'export const o = { reportInternalError: () => { return void 0; } };\n',
+    ],
+    ['文字列キーの空関数', "export const o = { 'reportInternalError': () => {} };\n"],
+    [
+      '計算プロパティキーの空関数',
+      "export const o = { ['reportInternalError']: () => undefined };\n",
+    ],
+  ])('apps/api/src の本番コードで %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/api/src/main.ts',
+      'apps/api/src/qa-main.ts',
+      'apps/api/src/__qa/qa-app.ts',
+      'apps/api/src/adapter/infrastructure/db/client.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        EMPTY_REPORT_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    [
+      'apps/api/src/app.ts',
+      'export const o = { reportInternalError: (event: unknown) => { console.error(event); } };\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const o = { reportInternalError: (event: unknown) => console.error(event) };\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const o = { reportInternalError: (event: unknown) => void sendReport(event) };\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const o = { reportInternalError: (event: unknown) => { return void sendReport(event); } };\n',
+    ],
+    ['apps/api/src/app.ts', 'export const o = { reportInternalError: logError };\n'],
+    ['apps/api/src/app.test.ts', 'export const o = { reportInternalError: () => {} };\n'],
+    ['apps/web/src/routes/index.tsx', 'export const o = { reportInternalError: () => {} };\n'],
+  ])('%s で正当な書き方または対象外ファイルは許可する: %s', async (filePath, code) => {
+    expect(
+      matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        EMPTY_REPORT_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+});
