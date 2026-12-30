@@ -200,7 +200,9 @@ export const Route = createFileRoute('/settings')({
 
     expect(result._unsafeUnwrapErr()).toMatchObject({
       kind: 'InvalidArgument',
-      message: expect.stringContaining("未定義のロール 'owner' が requireRole に指定されています"),
+      message: expect.stringContaining(
+        "未定義のロール 'owner' が access または requireRole に指定されています",
+      ),
     });
   });
 

@@ -139,7 +139,7 @@ const newRoleViolationMessages = (
         .filter((role) => !roleSet.has(role))
         .map(
           (role) =>
-            `${api.method} ${api.path}: 未定義のロール '${role}' が requireRole に指定されています`,
+            `${api.method} ${api.path}: 未定義のロール '${role}' が access または requireRole に指定されています`,
         ),
     ),
   ];
