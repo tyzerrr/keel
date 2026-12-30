@@ -7,6 +7,7 @@
   },
   "files": [
     "presets",
+    "templates",
     "!presets/**/*.test.*",
     "!presets/**/*.spec.*"
   ],
@@ -27,7 +28,10 @@
     "./vite": {
       "types": "./presets/vite.d.mts",
       "import": "./presets/vite.mjs"
-    }
+    },
+    "./templates/.dependency-cruiser.cjs": "./templates/.dependency-cruiser.cjs.template",
+    "./templates/eslint.config.mjs": "./templates/eslint.config.mjs.template",
+    "./templates/tsconfig.base.json": "./templates/tsconfig.base.json.template"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
