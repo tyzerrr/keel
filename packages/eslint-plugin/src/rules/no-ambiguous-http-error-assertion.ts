@@ -1,13 +1,19 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import {
-  findObjectProperty,
-  normalizeFilename,
-  readMemberPropertyName,
-  readStaticString,
-} from '../ast.ts';
+import { findEnclosingFunction, readImportedName, readPropertyKeyName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { climbWrappers, unwrapExpression } from '../expression.ts';
+import { isApiSourceFile, isTestFile } from '../file-target.ts';
+import { readInvocation } from '../invocation.ts';
+import {
+  isMethodReference,
+  listPossibleInvocations,
+  reachesOrigin,
+  readResolvedMemberName,
+  readResolvedPropertyKeyName,
+  traceOrigins,
+} from '../origin.ts';
+import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
 
-const API_TEST_FILE_PATTERN = /(?:^|\/)apps\/api\/src\/.+\.(?:test|spec)\.(?:[cm]?ts|tsx)$/;
 const TEST_RUNNER_NAMES: ReadonlySet<string> = new Set(['it', 'test']);
 const EXPECT_NAME = 'expect';
 const EXPECT_VARIANTS: ReadonlySet<string> = new Set(['soft', 'poll']);
@@ -20,68 +26,20 @@ const STATUS_PROPERTY = 'status';
 const CODE_PROPERTY = 'code';
 const AMBIGUOUS_HTTP_STATUSES: ReadonlySet<number> = new Set([400, 409]);
 const MAX_TRACK_DEPTH = 5;
+const TRACE_OPTIONS: TraceOptions = { mutable: true };
 
-const isAmbiguousStatus = (value: number | null): boolean =>
-  value !== null && AMBIGUOUS_HTTP_STATUSES.has(value);
-
-const isTargetApiTestFile = (filename: string): boolean =>
-  API_TEST_FILE_PATTERN.test(normalizeFilename(filename));
-
-const isFunctionNode = (node: TSESTree.Node): boolean =>
-  node.type === AST_NODE_TYPES.ArrowFunctionExpression ||
-  node.type === AST_NODE_TYPES.FunctionExpression ||
-  node.type === AST_NODE_TYPES.FunctionDeclaration;
-
-const unwrapExpression = (node: TSESTree.Node | null | undefined): TSESTree.Node | null => {
-  if (!node) {
-    return null;
-  }
-  if (
-    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.type === AST_NODE_TYPES.ChainExpression ||
-    node.type === AST_NODE_TYPES.TSAsExpression ||
-    node.type === AST_NODE_TYPES.TSNonNullExpression ||
-    node.type === AST_NODE_TYPES.TSTypeAssertion ||
-    node.type === AST_NODE_TYPES.TSInstantiationExpression
-  ) {
-    return unwrapExpression(node.expression);
-  }
-  return node;
+const unwrapCheckedOrChain = (node: TSESTree.Node | null | undefined): TSESTree.Node | null => {
+  const checked = unwrapExpression(node, { wrappers: 'checked' });
+  return checked?.type === AST_NODE_TYPES.ChainExpression
+    ? unwrapCheckedOrChain(checked.expression)
+    : checked;
 };
 
-const readImportedName = (specifier: TSESTree.ImportSpecifier): string =>
-  specifier.imported.type === AST_NODE_TYPES.Identifier
-    ? specifier.imported.name
-    : specifier.imported.value;
-
-const readPropertyKeyName = (property: TSESTree.Property): string | null => {
-  if (!property.computed && property.key.type === AST_NODE_TYPES.Identifier) {
-    return property.key.name;
-  }
-  return readStaticString(property.key);
-};
-
-const readDestructuredKeyForIdentifier = (identifier: TSESTree.Node): string | null => {
-  const parent = identifier.parent;
-  if (!parent) {
-    return null;
-  }
-  const propertyNode =
-    parent.type === AST_NODE_TYPES.AssignmentPattern && parent.left === identifier
-      ? parent.parent
-      : parent;
-  if (
-    propertyNode?.type !== AST_NODE_TYPES.Property ||
-    propertyNode.parent?.type !== AST_NODE_TYPES.ObjectPattern
-  ) {
-    return null;
-  }
-  const targetValue =
-    propertyNode.value.type === AST_NODE_TYPES.AssignmentPattern
-      ? propertyNode.value.left
-      : propertyNode.value;
-  return targetValue === identifier ? readPropertyKeyName(propertyNode) : null;
-};
+const isUnresolvedIdentifier = (
+  identifier: TSESTree.Identifier,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  (ASTUtils.findVariable(sourceCode.getScope(identifier), identifier)?.defs ?? []).length === 0;
 
 const findConstVariable = (
   identifier: TSESTree.Identifier,
@@ -107,47 +65,314 @@ const findConstVariable = (
   return { declarator: definition.node, definition, scope: variable.scope };
 };
 
-const resolveStaticStringValue = (
-  node: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
-  depth = 0,
-): string | null => {
-  if (depth > MAX_TRACK_DEPTH) {
+const readDirectDestructuredKey = (identifier: TSESTree.Node): string | null => {
+  const parent = identifier.parent;
+  if (!parent) {
     return null;
   }
-  const target = unwrapExpression(node);
-  if (!target) {
+  const propertyNode =
+    parent.type === AST_NODE_TYPES.AssignmentPattern && parent.left === identifier
+      ? parent.parent
+      : parent;
+  if (
+    propertyNode?.type !== AST_NODE_TYPES.Property ||
+    propertyNode.parent?.type !== AST_NODE_TYPES.ObjectPattern
+  ) {
     return null;
   }
-  const direct = readStaticString(target);
-  if (direct !== null) {
-    return direct;
-  }
-  if (target.type !== AST_NODE_TYPES.Identifier) {
-    return null;
-  }
-  const found = findConstVariable(target, scope);
-  if (!found || found.declarator.id.type !== AST_NODE_TYPES.Identifier) {
-    return null;
-  }
-  return resolveStaticStringValue(found.declarator.init, found.scope, depth + 1);
+  const targetValue =
+    propertyNode.value.type === AST_NODE_TYPES.AssignmentPattern
+      ? propertyNode.value.left
+      : propertyNode.value;
+  return targetValue === identifier ? readPropertyKeyName(propertyNode) : null;
 };
 
-const readResolvedMemberName = (
-  member: TSESTree.MemberExpression,
-  scope: TSESLint.Scope.Scope,
-): string | null => {
-  const direct = readMemberPropertyName(member);
-  if (direct !== null) {
-    return direct;
+const isTestRunnerOrigin = (
+  origin: ValueOrigin,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean => {
+  if (origin.path.some((segment) => segment !== null && TEST_RUNNER_NAMES.has(segment))) {
+    return true;
   }
-  return member.computed ? resolveStaticStringValue(member.property, scope) : null;
+  if (origin.node.type === AST_NODE_TYPES.ImportSpecifier) {
+    return TEST_RUNNER_NAMES.has(readImportedName(origin.node));
+  }
+  return (
+    origin.node.type === AST_NODE_TYPES.Identifier &&
+    TEST_RUNNER_NAMES.has(origin.node.name) &&
+    isUnresolvedIdentifier(origin.node, sourceCode)
+  );
 };
 
-const isNamedImportOrGlobal = (
+const listInnerCallees = (node: TSESTree.Node): readonly TSESTree.Node[] => {
+  if (node.type === AST_NODE_TYPES.CallExpression) {
+    return [readInvocation(node).callee];
+  }
+  return node.type === AST_NODE_TYPES.TaggedTemplateExpression ? [node.tag] : [];
+};
+
+const isTestRunnerCallee = (
+  callees: readonly TSESTree.Node[],
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  expanded: ReadonlySet<TSESTree.Node> = new Set(),
+): boolean => {
+  const origins = callees.flatMap((callee) => traceOrigins(callee, sourceCode, TRACE_OPTIONS));
+  if (origins.some((origin) => isTestRunnerOrigin(origin, sourceCode))) {
+    return true;
+  }
+  const pending = new Set(origins.map(({ node }) => node).filter((node) => !expanded.has(node)));
+  return (
+    pending.size > 0 &&
+    isTestRunnerCallee(
+      [...pending].flatMap(listInnerCallees),
+      sourceCode,
+      new Set([...expanded, ...pending]),
+    )
+  );
+};
+
+const isTestCallbackNode = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean => {
+  if (!ASTUtils.isFunction(node)) {
+    return false;
+  }
+  const outer = climbWrappers(node);
+  const parent = outer.parent;
+  if (parent?.type !== AST_NODE_TYPES.CallExpression) {
+    return false;
+  }
+  if (!parent.arguments.some((argument) => argument === outer)) {
+    return false;
+  }
+  return isTestRunnerCallee([parent.callee], sourceCode);
+};
+
+const findEnclosingTestCallback = (
+  node: TSESTree.Node | undefined,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): TSESTree.Node | undefined => {
+  const parent = node?.parent;
+  if (!parent) {
+    return undefined;
+  }
+  return isTestCallbackNode(parent, sourceCode)
+    ? parent
+    : findEnclosingTestCallback(parent, sourceCode);
+};
+
+const stripExpectVariant = (path: ValueOrigin['path']): ValueOrigin['path'] => {
+  const last = path.at(-1);
+  return last !== undefined && last !== null && EXPECT_VARIANTS.has(last)
+    ? path.slice(0, -1)
+    : path;
+};
+
+const isExpectOrigin = (
+  origin: ValueOrigin,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  allowVariant: boolean,
+): boolean => {
+  const basePath = allowVariant ? stripExpectVariant(origin.path) : origin.path;
+  if (basePath.length > 0) {
+    return basePath.at(-1) === EXPECT_NAME;
+  }
+  if (origin.node.type === AST_NODE_TYPES.ImportSpecifier) {
+    return readImportedName(origin.node) === EXPECT_NAME;
+  }
+  return (
+    origin.node.type === AST_NODE_TYPES.Identifier &&
+    origin.node.name === EXPECT_NAME &&
+    isUnresolvedIdentifier(origin.node, sourceCode)
+  );
+};
+
+const listExpectFirstArguments = (
+  origins: readonly ValueOrigin[],
+  allowedModifiers: ReadonlySet<string>,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): readonly TSESTree.CallExpressionArgument[] =>
+  origins.flatMap(({ node, path }) => {
+    if (
+      node.type !== AST_NODE_TYPES.CallExpression ||
+      !path.every((segment) => segment !== null && allowedModifiers.has(segment))
+    ) {
+      return [];
+    }
+    return listPossibleInvocations(node, sourceCode, TRACE_OPTIONS).flatMap((invocation) => {
+      if (
+        invocation.kind === 'bind' ||
+        !traceOrigins(invocation.callee, sourceCode, TRACE_OPTIONS).some((origin) =>
+          isExpectOrigin(origin, sourceCode, true),
+        )
+      ) {
+        return [];
+      }
+      const firstArg = invocation.arguments?.[0];
+      return firstArg === undefined ? [] : [firstArg];
+    });
+  });
+
+const isStatusExpression = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  reachesOrigin(
+    traceOrigins(node, sourceCode, TRACE_OPTIONS),
+    (origin) => origin.path.at(-1) === STATUS_PROPERTY,
+    (originNode) => {
+      if (originNode.type === AST_NODE_TYPES.ArrowFunctionExpression) {
+        if (originNode.body.type !== AST_NODE_TYPES.BlockStatement) {
+          return traceOrigins(originNode.body, sourceCode, TRACE_OPTIONS);
+        }
+        return originNode.body.body.flatMap((statement) =>
+          statement.type === AST_NODE_TYPES.ReturnStatement && statement.argument !== null
+            ? traceOrigins(statement.argument, sourceCode, TRACE_OPTIONS)
+            : [],
+        );
+      }
+      if (originNode.type === AST_NODE_TYPES.CallExpression) {
+        return listPossibleInvocations(originNode, sourceCode, TRACE_OPTIONS).flatMap(
+          (invocation) => {
+            const firstArg = invocation.arguments?.[0];
+            return invocation.kind !== 'bind' &&
+              firstArg !== undefined &&
+              isMethodReference(invocation.callee, sourceCode, 'then')
+              ? traceOrigins(firstArg, sourceCode, TRACE_OPTIONS)
+              : [];
+          },
+        );
+      }
+      return [];
+    },
+  );
+
+const isAmbiguousStatusValue = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  traceOrigins(node, sourceCode, TRACE_OPTIONS).some(
+    ({ node: originNode, path }) =>
+      path.length === 0 &&
+      originNode.type === AST_NODE_TYPES.Literal &&
+      typeof originNode.value === 'number' &&
+      AMBIGUOUS_HTTP_STATUSES.has(originNode.value),
+  );
+
+const isExpectObjectContainingCallee = (
+  callee: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  traceOrigins(callee, sourceCode, TRACE_OPTIONS).some(
+    (origin) =>
+      origin.path.at(-1) === 'objectContaining' &&
+      isExpectOrigin({ node: origin.node, path: origin.path.slice(0, -1) }, sourceCode, false),
+  );
+
+const listEffectiveProperties = (
+  object: TSESTree.ObjectExpression,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): TSESTree.ObjectExpression['properties'] => {
+  const lastStatusIndex = object.properties.findLastIndex(
+    (property) =>
+      property.type === AST_NODE_TYPES.Property &&
+      readResolvedPropertyKeyName(property, sourceCode) === STATUS_PROPERTY,
+  );
+  return object.properties.slice(Math.max(lastStatusIndex, 0));
+};
+
+const hasAmbiguousStatusProperty = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  reachesOrigin(
+    traceOrigins(node, sourceCode, TRACE_OPTIONS),
+    ({ node: originNode, path }) =>
+      path.length === 0 &&
+      originNode.type === AST_NODE_TYPES.ObjectExpression &&
+      listEffectiveProperties(originNode, sourceCode).some(
+        (property) =>
+          property.type === AST_NODE_TYPES.Property &&
+          readResolvedPropertyKeyName(property, sourceCode) === STATUS_PROPERTY &&
+          isAmbiguousStatusValue(property.value, sourceCode),
+      ),
+    (originNode) => {
+      if (originNode.type === AST_NODE_TYPES.ObjectExpression) {
+        return listEffectiveProperties(originNode, sourceCode).flatMap((property) =>
+          property.type === AST_NODE_TYPES.SpreadElement
+            ? traceOrigins(property.argument, sourceCode, TRACE_OPTIONS)
+            : [],
+        );
+      }
+      if (originNode.type === AST_NODE_TYPES.CallExpression) {
+        return listPossibleInvocations(originNode, sourceCode, TRACE_OPTIONS).flatMap(
+          (invocation) => {
+            const firstArg = invocation.arguments?.[0];
+            return invocation.kind !== 'bind' &&
+              firstArg !== undefined &&
+              isExpectObjectContainingCallee(invocation.callee, sourceCode)
+              ? traceOrigins(firstArg, sourceCode, TRACE_OPTIONS)
+              : [];
+          },
+        );
+      }
+      return [];
+    },
+  );
+
+const isAmbiguousStatusAssertion = (
+  call: TSESTree.CallExpression,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  listPossibleInvocations(call, sourceCode, TRACE_OPTIONS).some((invocation) => {
+    if (invocation.kind === 'bind') {
+      return false;
+    }
+    const firstArg = invocation.arguments?.[0];
+    if (firstArg === undefined) {
+      return false;
+    }
+    const thisOrigins =
+      invocation.kind !== 'direct' && invocation.thisArgument !== null
+        ? traceOrigins(invocation.thisArgument, sourceCode, TRACE_OPTIONS)
+        : [];
+    return traceOrigins(invocation.callee, sourceCode, TRACE_OPTIONS).some((origin) => {
+      const matcherName = origin.path.at(-1);
+      if (
+        matcherName === undefined ||
+        matcherName === null ||
+        (!STATUS_EQUALITY_MATCHERS.has(matcherName) && !OBJECT_MATCHERS.has(matcherName))
+      ) {
+        return false;
+      }
+      const receiverOrigins: readonly ValueOrigin[] = [
+        { node: origin.node, path: origin.path.slice(0, -1) },
+        ...thisOrigins,
+      ];
+      const expectArgs = listExpectFirstArguments(
+        receiverOrigins,
+        POSITIVE_EXPECT_MODIFIERS,
+        sourceCode,
+      );
+      if (expectArgs.length === 0) {
+        return false;
+      }
+      if (
+        STATUS_EQUALITY_MATCHERS.has(matcherName) &&
+        isAmbiguousStatusValue(firstArg, sourceCode) &&
+        expectArgs.some((arg) => isStatusExpression(arg, sourceCode))
+      ) {
+        return true;
+      }
+      return OBJECT_MATCHERS.has(matcherName) && hasAmbiguousStatusProperty(firstArg, sourceCode);
+    });
+  });
+
+const isDirectExpectIdentifier = (
   identifier: TSESTree.Identifier,
-  allowedNames: ReadonlySet<string>,
   scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
   depth = 0,
 ): boolean => {
   if (depth > MAX_TRACK_DEPTH) {
@@ -155,176 +380,113 @@ const isNamedImportOrGlobal = (
   }
   const variable = ASTUtils.findVariable(scope, identifier);
   if (!variable || variable.defs.length === 0) {
-    return allowedNames.has(identifier.name);
+    return identifier.name === EXPECT_NAME;
   }
   const [definition] = variable.defs;
   if (!definition) {
     return false;
   }
   if (definition.node.type === AST_NODE_TYPES.ImportSpecifier) {
-    return allowedNames.has(readImportedName(definition.node));
+    return readImportedName(definition.node) === EXPECT_NAME;
+  }
+  if (definition.type === 'Parameter') {
+    return (
+      variable.references.every((reference) => !reference.isWrite()) &&
+      readDirectDestructuredKey(definition.name) === EXPECT_NAME
+    );
   }
   const found = findConstVariable(identifier, scope);
   if (!found) {
     return false;
   }
   if (found.declarator.id.type === AST_NODE_TYPES.ObjectPattern) {
-    const key = readDestructuredKeyForIdentifier(found.definition.name);
-    return key !== null && allowedNames.has(key);
+    return readDirectDestructuredKey(found.definition.name) === EXPECT_NAME;
   }
   if (found.declarator.id.type === AST_NODE_TYPES.Identifier) {
-    const init = unwrapExpression(found.declarator.init);
+    const init = unwrapCheckedOrChain(found.declarator.init);
     if (init?.type === AST_NODE_TYPES.Identifier) {
-      return isNamedImportOrGlobal(init, allowedNames, found.scope, depth + 1);
+      return isDirectExpectIdentifier(init, found.scope, sourceCode, depth + 1);
     }
     if (init?.type === AST_NODE_TYPES.MemberExpression) {
-      const prop = readResolvedMemberName(init, found.scope);
-      return prop !== null && allowedNames.has(prop);
+      return readResolvedMemberName(init, sourceCode) === EXPECT_NAME;
     }
   }
   return false;
 };
 
-const isTestRunnerCallee = (
+const isDirectExpectBase = (
   node: TSESTree.Node | null | undefined,
   scope: TSESLint.Scope.Scope,
-  depth = 0,
-): boolean => {
-  if (depth > MAX_TRACK_DEPTH) {
-    return false;
-  }
-  const target = unwrapExpression(node);
-  if (!target) {
-    return false;
-  }
-  if (target.type === AST_NODE_TYPES.CallExpression) {
-    return isTestRunnerCallee(target.callee, scope, depth + 1);
-  }
-  if (target.type === AST_NODE_TYPES.TaggedTemplateExpression) {
-    return isTestRunnerCallee(target.tag, scope, depth + 1);
-  }
-  if (target.type === AST_NODE_TYPES.Identifier) {
-    return isNamedImportOrGlobal(target, TEST_RUNNER_NAMES, scope, depth + 1);
-  }
-  if (target.type === AST_NODE_TYPES.MemberExpression) {
-    if (isTestRunnerCallee(target.object, scope, depth + 1)) {
-      return true;
-    }
-    const propName = readResolvedMemberName(target, scope);
-    return propName !== null && TEST_RUNNER_NAMES.has(propName);
-  }
-  return false;
-};
-
-const isTestCallbackNode = (
-  node: TSESTree.Node,
   sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean => {
-  if (!isFunctionNode(node)) {
-    return false;
-  }
-  const parent = node.parent;
-  if (parent?.type !== AST_NODE_TYPES.CallExpression) {
-    return false;
-  }
-  if (!parent.arguments.some((argument) => argument === node)) {
-    return false;
-  }
-  return isTestRunnerCallee(parent.callee, sourceCode.getScope(parent));
-};
-
-const findEnclosingTestCallback = (
-  node: TSESTree.Node | undefined,
-  sourceCode: Readonly<TSESLint.SourceCode>,
-): TSESTree.Node | undefined => {
-  let current = node?.parent;
-  while (current) {
-    if (isTestCallbackNode(current, sourceCode)) {
-      return current;
-    }
-    current = current.parent;
-  }
-  return undefined;
-};
-
-const findEnclosingFunction = (node: TSESTree.Node): TSESTree.Node | undefined => {
-  let current = node.parent;
-  while (current) {
-    if (isFunctionNode(current)) {
-      return current;
-    }
-    current = current.parent;
-  }
-  return undefined;
-};
-
-const EXPECT_NAMES: ReadonlySet<string> = new Set([EXPECT_NAME]);
-
-const isExpectBase = (
-  node: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
-): boolean => {
-  const target = unwrapExpression(node);
+  const target = unwrapCheckedOrChain(node);
   if (!target) {
     return false;
   }
   if (target.type === AST_NODE_TYPES.Identifier) {
-    return isNamedImportOrGlobal(target, EXPECT_NAMES, scope);
+    return isDirectExpectIdentifier(target, scope, sourceCode);
   }
   if (target.type === AST_NODE_TYPES.MemberExpression) {
-    return readResolvedMemberName(target, scope) === EXPECT_NAME;
+    return readResolvedMemberName(target, sourceCode) === EXPECT_NAME;
   }
   return false;
 };
 
-const isExpectCallee = (
+const isDirectExpectCallee = (
   callee: TSESTree.Node | null | undefined,
   scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean => {
-  const target = unwrapExpression(callee);
+  const target = unwrapCheckedOrChain(callee);
   if (!target) {
     return false;
   }
-  if (isExpectBase(target, scope)) {
+  if (isDirectExpectBase(target, scope, sourceCode)) {
     return true;
   }
   if (target.type === AST_NODE_TYPES.MemberExpression) {
-    const propName = readResolvedMemberName(target, scope);
-    return propName !== null && EXPECT_VARIANTS.has(propName) && isExpectBase(target.object, scope);
+    const propName = readResolvedMemberName(target, sourceCode);
+    return (
+      propName !== null &&
+      EXPECT_VARIANTS.has(propName) &&
+      isDirectExpectBase(target.object, scope, sourceCode)
+    );
   }
   return false;
 };
 
-const resolveExpectCallFromReceiver = (
+const resolveDirectExpectCall = (
   node: TSESTree.Node | null | undefined,
   allowedModifiers: ReadonlySet<string>,
   scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
   depth = 0,
 ): TSESTree.CallExpression | null => {
   if (depth > MAX_TRACK_DEPTH) {
     return null;
   }
-  const target = unwrapExpression(node);
+  const target = unwrapCheckedOrChain(node);
   if (!target) {
     return null;
   }
   if (target.type === AST_NODE_TYPES.CallExpression) {
-    return isExpectCallee(target.callee, scope) ? target : null;
+    return isDirectExpectCallee(target.callee, scope, sourceCode) ? target : null;
   }
   if (target.type === AST_NODE_TYPES.MemberExpression) {
-    const modifier = readResolvedMemberName(target, scope);
+    const modifier = readResolvedMemberName(target, sourceCode);
     if (modifier !== null && allowedModifiers.has(modifier)) {
-      return resolveExpectCallFromReceiver(target.object, allowedModifiers, scope, depth + 1);
+      return resolveDirectExpectCall(target.object, allowedModifiers, scope, sourceCode, depth + 1);
     }
     return null;
   }
   if (target.type === AST_NODE_TYPES.Identifier) {
     const found = findConstVariable(target, scope);
     if (found && found.declarator.id.type === AST_NODE_TYPES.Identifier) {
-      return resolveExpectCallFromReceiver(
+      return resolveDirectExpectCall(
         found.declarator.init,
         allowedModifiers,
         found.scope,
+        sourceCode,
         depth + 1,
       );
     }
@@ -332,132 +494,71 @@ const resolveExpectCallFromReceiver = (
   return null;
 };
 
-const resolveConstObject = (
-  node: TSESTree.Node | null | undefined,
+const resolveAliasedBodyReadMethod = (
+  identifier: TSESTree.Identifier,
   scope: TSESLint.Scope.Scope,
-  depth: number,
-): { readonly object: TSESTree.ObjectExpression; readonly scope: TSESLint.Scope.Scope } | null => {
-  if (depth > MAX_TRACK_DEPTH) {
-    return null;
-  }
-  const target = unwrapExpression(node);
-  if (!target) {
-    return null;
-  }
-  if (target.type === AST_NODE_TYPES.ObjectExpression) {
-    return { object: target, scope };
-  }
-  if (target.type !== AST_NODE_TYPES.Identifier) {
-    return null;
-  }
-  const found = findConstVariable(target, scope);
-  if (!found || found.declarator.id.type !== AST_NODE_TYPES.Identifier) {
-    return null;
-  }
-  return resolveConstObject(found.declarator.init, found.scope, depth + 1);
-};
-
-const readStaticNumber = (
-  node: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
   depth = 0,
-): number | null => {
+): string | null => {
   if (depth > MAX_TRACK_DEPTH) {
     return null;
   }
-  const target = unwrapExpression(node);
-  if (!target) {
+  const found = findConstVariable(identifier, scope);
+  if (!found) {
     return null;
   }
-  if (target.type === AST_NODE_TYPES.Literal && typeof target.value === 'number') {
-    return target.value;
+  if (found.declarator.id.type === AST_NODE_TYPES.ObjectPattern) {
+    return readDirectDestructuredKey(found.definition.name);
   }
-  if (target.type === AST_NODE_TYPES.MemberExpression) {
-    const key = readResolvedMemberName(target, scope);
-    if (key === null) {
-      return null;
+  if (found.declarator.id.type === AST_NODE_TYPES.Identifier) {
+    const init = unwrapCheckedOrChain(found.declarator.init);
+    if (init?.type === AST_NODE_TYPES.MemberExpression) {
+      return readResolvedMemberName(init, sourceCode);
     }
-    const resolvedObj = resolveConstObject(target.object, scope, depth + 1);
-    const prop = resolvedObj ? findObjectProperty(resolvedObj.object, key) : undefined;
-    return prop && resolvedObj ? readStaticNumber(prop.value, resolvedObj.scope, depth + 1) : null;
-  }
-  if (target.type === AST_NODE_TYPES.Identifier) {
-    const found = findConstVariable(target, scope);
-    if (!found) {
-      return null;
+    if (
+      init?.type === AST_NODE_TYPES.CallExpression &&
+      init.callee.type === AST_NODE_TYPES.MemberExpression &&
+      readResolvedMemberName(init.callee, sourceCode) === 'bind' &&
+      init.callee.object.type === AST_NODE_TYPES.MemberExpression
+    ) {
+      return readResolvedMemberName(init.callee.object, sourceCode);
     }
-    if (found.declarator.id.type === AST_NODE_TYPES.Identifier) {
-      return readStaticNumber(found.declarator.init, found.scope, depth + 1);
-    }
-    if (found.declarator.id.type === AST_NODE_TYPES.ObjectPattern) {
-      const key = readDestructuredKeyForIdentifier(found.definition.name);
-      const resolvedObj =
-        key !== null ? resolveConstObject(found.declarator.init, found.scope, depth + 1) : null;
-      const prop =
-        key !== null && resolvedObj ? findObjectProperty(resolvedObj.object, key) : undefined;
-      return prop && resolvedObj
-        ? readStaticNumber(prop.value, resolvedObj.scope, depth + 1)
-        : null;
+    if (init?.type === AST_NODE_TYPES.Identifier) {
+      return resolveAliasedBodyReadMethod(init, found.scope, sourceCode, depth + 1);
     }
   }
   return null;
 };
 
-const isStatusExpression = (
-  node: TSESTree.Node | null | undefined,
+const isResponseBodyReadCall = (
+  call: TSESTree.CallExpression,
   scope: TSESLint.Scope.Scope,
-  depth = 0,
+  sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean => {
-  if (depth > MAX_TRACK_DEPTH) {
+  if (call.arguments.length !== 0) {
     return false;
   }
-  const target = unwrapExpression(node);
-  if (!target) {
+  const callee = unwrapCheckedOrChain(call.callee);
+  if (!callee) {
     return false;
   }
-  if (target.type === AST_NODE_TYPES.AwaitExpression) {
-    return isStatusExpression(target.argument, scope, depth + 1);
+  if (callee.type === AST_NODE_TYPES.MemberExpression) {
+    const methodName = readResolvedMemberName(callee, sourceCode);
+    return methodName !== null && BODY_READ_METHODS.has(methodName);
   }
-  if (target.type === AST_NODE_TYPES.MemberExpression) {
-    return readResolvedMemberName(target, scope) === STATUS_PROPERTY;
-  }
-  if (target.type === AST_NODE_TYPES.ArrowFunctionExpression) {
-    if (target.body.type !== AST_NODE_TYPES.BlockStatement) {
-      return isStatusExpression(target.body, scope, depth + 1);
-    }
-    return target.body.body.some(
-      (stmt) =>
-        stmt.type === AST_NODE_TYPES.ReturnStatement &&
-        isStatusExpression(stmt.argument, scope, depth + 1),
-    );
-  }
-  if (
-    target.type === AST_NODE_TYPES.CallExpression &&
-    target.callee.type === AST_NODE_TYPES.MemberExpression &&
-    readResolvedMemberName(target.callee, scope) === 'then'
-  ) {
-    return isStatusExpression(target.arguments[0], scope, depth + 1);
-  }
-  if (target.type === AST_NODE_TYPES.Identifier) {
-    const found = findConstVariable(target, scope);
-    if (!found) {
-      return false;
-    }
-    if (readDestructuredKeyForIdentifier(found.definition.name) === STATUS_PROPERTY) {
-      return true;
-    }
-    if (found.declarator.id.type === AST_NODE_TYPES.Identifier) {
-      return isStatusExpression(found.declarator.init, found.scope, depth + 1);
-    }
+  if (callee.type === AST_NODE_TYPES.Identifier) {
+    const methodName = resolveAliasedBodyReadMethod(callee, scope, sourceCode);
+    return methodName !== null && BODY_READ_METHODS.has(methodName);
   }
   return false;
 };
 
-const unwrapObjectContaining = (
+const unwrapDirectObjectContaining = (
   node: TSESTree.Node | null | undefined,
   scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
 ): TSESTree.ObjectExpression | null => {
-  const target = unwrapExpression(node);
+  const target = unwrapCheckedOrChain(node);
   if (!target) {
     return null;
   }
@@ -467,138 +568,41 @@ const unwrapObjectContaining = (
   if (
     target.type === AST_NODE_TYPES.CallExpression &&
     target.callee.type === AST_NODE_TYPES.MemberExpression &&
-    readResolvedMemberName(target.callee, scope) === 'objectContaining' &&
-    isExpectBase(target.callee.object, scope)
+    readResolvedMemberName(target.callee, sourceCode) === 'objectContaining' &&
+    isDirectExpectBase(target.callee.object, scope, sourceCode)
   ) {
-    const first = unwrapExpression(target.arguments[0]);
+    const first = unwrapCheckedOrChain(target.arguments[0]);
     return first?.type === AST_NODE_TYPES.ObjectExpression ? first : null;
   }
   return null;
 };
 
-const hasAmbiguousStatusProperty = (
-  node: TSESTree.Node | null | undefined,
-  scope: TSESLint.Scope.Scope,
-): boolean => {
-  const objectExpr = unwrapObjectContaining(node, scope);
-  if (!objectExpr) {
-    return false;
-  }
-  const statusProp = findObjectProperty(objectExpr, STATUS_PROPERTY);
-  return statusProp !== undefined && isAmbiguousStatus(readStaticNumber(statusProp.value, scope));
-};
-
-const isAmbiguousStatusAssertion = (
-  call: TSESTree.CallExpression,
-  scope: TSESLint.Scope.Scope,
-): boolean => {
-  const callee = unwrapExpression(call.callee);
-  if (callee?.type !== AST_NODE_TYPES.MemberExpression) {
-    return false;
-  }
-  const matcherName = readResolvedMemberName(callee, scope);
-  if (matcherName === null) {
-    return false;
-  }
-  const expectCall = resolveExpectCallFromReceiver(callee.object, POSITIVE_EXPECT_MODIFIERS, scope);
-  if (!expectCall) {
-    return false;
-  }
-  if (
-    STATUS_EQUALITY_MATCHERS.has(matcherName) &&
-    isAmbiguousStatus(readStaticNumber(call.arguments[0], scope)) &&
-    isStatusExpression(expectCall.arguments[0], scope)
-  ) {
-    return true;
-  }
-  if (OBJECT_MATCHERS.has(matcherName) && hasAmbiguousStatusProperty(call.arguments[0], scope)) {
-    return true;
-  }
-  return false;
-};
-
-const resolveAliasedBodyReadMethod = (
-  identifier: TSESTree.Identifier,
-  scope: TSESLint.Scope.Scope,
-  depth = 0,
-): string | null => {
-  if (depth > MAX_TRACK_DEPTH) {
-    return null;
-  }
-  const found = findConstVariable(identifier, scope);
-  if (!found) {
-    return null;
-  }
-  if (found.declarator.id.type === AST_NODE_TYPES.ObjectPattern) {
-    return readDestructuredKeyForIdentifier(found.definition.name);
-  }
-  if (found.declarator.id.type === AST_NODE_TYPES.Identifier) {
-    const init = unwrapExpression(found.declarator.init);
-    if (init?.type === AST_NODE_TYPES.MemberExpression) {
-      return readResolvedMemberName(init, found.scope);
-    }
-    if (
-      init?.type === AST_NODE_TYPES.CallExpression &&
-      init.callee.type === AST_NODE_TYPES.MemberExpression &&
-      readResolvedMemberName(init.callee, found.scope) === 'bind' &&
-      init.callee.object.type === AST_NODE_TYPES.MemberExpression
-    ) {
-      return readResolvedMemberName(init.callee.object, found.scope);
-    }
-    if (init?.type === AST_NODE_TYPES.Identifier) {
-      return resolveAliasedBodyReadMethod(init, found.scope, depth + 1);
-    }
-  }
-  return null;
-};
-
-const isResponseBodyReadCall = (
-  call: TSESTree.CallExpression,
-  scope: TSESLint.Scope.Scope,
-): boolean => {
-  if (call.arguments.length !== 0) {
-    return false;
-  }
-  const callee = unwrapExpression(call.callee);
-  if (!callee) {
-    return false;
-  }
-  if (callee.type === AST_NODE_TYPES.MemberExpression) {
-    const methodName = readResolvedMemberName(callee, scope);
-    return methodName !== null && BODY_READ_METHODS.has(methodName);
-  }
-  if (callee.type === AST_NODE_TYPES.Identifier) {
-    const methodName = resolveAliasedBodyReadMethod(callee, scope);
-    return methodName !== null && BODY_READ_METHODS.has(methodName);
-  }
-  return false;
-};
-
 const containsCodeAccess = (
   node: TSESTree.Node | null | undefined,
   scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
   depth = 0,
 ): boolean => {
   if (depth > MAX_TRACK_DEPTH) {
     return false;
   }
-  const target = unwrapExpression(node);
+  const target = unwrapCheckedOrChain(node);
   if (!target) {
     return false;
   }
   if (target.type === AST_NODE_TYPES.MemberExpression) {
-    if (readResolvedMemberName(target, scope) === CODE_PROPERTY) {
+    if (readResolvedMemberName(target, sourceCode) === CODE_PROPERTY) {
       return true;
     }
     return (
-      containsCodeAccess(target.object, scope, depth + 1) ||
-      (target.computed && containsCodeAccess(target.property, scope, depth + 1))
+      containsCodeAccess(target.object, scope, sourceCode, depth + 1) ||
+      (target.computed && containsCodeAccess(target.property, scope, sourceCode, depth + 1))
     );
   }
   if (target.type === AST_NODE_TYPES.CallExpression) {
     return (
-      containsCodeAccess(target.callee, scope, depth + 1) ||
-      target.arguments.some((arg) => containsCodeAccess(arg, scope, depth + 1))
+      containsCodeAccess(target.callee, scope, sourceCode, depth + 1) ||
+      target.arguments.some((arg) => containsCodeAccess(arg, scope, sourceCode, depth + 1))
     );
   }
   if (
@@ -606,34 +610,34 @@ const containsCodeAccess = (
     target.type === AST_NODE_TYPES.SpreadElement ||
     target.type === AST_NODE_TYPES.UnaryExpression
   ) {
-    return containsCodeAccess(target.argument, scope, depth + 1);
+    return containsCodeAccess(target.argument, scope, sourceCode, depth + 1);
   }
   if (
     target.type === AST_NODE_TYPES.LogicalExpression ||
     target.type === AST_NODE_TYPES.BinaryExpression
   ) {
     return (
-      containsCodeAccess(target.left, scope, depth + 1) ||
-      containsCodeAccess(target.right, scope, depth + 1)
+      containsCodeAccess(target.left, scope, sourceCode, depth + 1) ||
+      containsCodeAccess(target.right, scope, sourceCode, depth + 1)
     );
   }
   if (target.type === AST_NODE_TYPES.ConditionalExpression) {
     return (
-      containsCodeAccess(target.consequent, scope, depth + 1) ||
-      containsCodeAccess(target.alternate, scope, depth + 1)
+      containsCodeAccess(target.consequent, scope, sourceCode, depth + 1) ||
+      containsCodeAccess(target.alternate, scope, sourceCode, depth + 1)
     );
   }
   if (target.type === AST_NODE_TYPES.ArrayExpression) {
-    return target.elements.some((el) => containsCodeAccess(el, scope, depth + 1));
+    return target.elements.some((el) => containsCodeAccess(el, scope, sourceCode, depth + 1));
   }
   if (target.type === AST_NODE_TYPES.ArrowFunctionExpression) {
     if (target.body.type !== AST_NODE_TYPES.BlockStatement) {
-      return containsCodeAccess(target.body, scope, depth + 1);
+      return containsCodeAccess(target.body, scope, sourceCode, depth + 1);
     }
     return target.body.body.some(
       (stmt) =>
         stmt.type === AST_NODE_TYPES.ReturnStatement &&
-        containsCodeAccess(stmt.argument, scope, depth + 1),
+        containsCodeAccess(stmt.argument, scope, sourceCode, depth + 1),
     );
   }
   if (target.type === AST_NODE_TYPES.Identifier) {
@@ -641,11 +645,11 @@ const containsCodeAccess = (
     if (!found) {
       return false;
     }
-    if (readDestructuredKeyForIdentifier(found.definition.name) === CODE_PROPERTY) {
+    if (readDirectDestructuredKey(found.definition.name) === CODE_PROPERTY) {
       return true;
     }
     if (found.declarator.id.type === AST_NODE_TYPES.Identifier) {
-      return containsCodeAccess(found.declarator.init, found.scope, depth + 1);
+      return containsCodeAccess(found.declarator.init, found.scope, sourceCode, depth + 1);
     }
   }
   return false;
@@ -654,12 +658,13 @@ const containsCodeAccess = (
 const containsCodePropertyInObject = (
   node: TSESTree.Node | null | undefined,
   scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
   depth = 0,
 ): boolean => {
   if (depth > MAX_TRACK_DEPTH) {
     return false;
   }
-  const objectExpr = unwrapObjectContaining(node, scope);
+  const objectExpr = unwrapDirectObjectContaining(node, scope, sourceCode);
   if (!objectExpr) {
     return false;
   }
@@ -670,7 +675,7 @@ const containsCodePropertyInObject = (
     if (readPropertyKeyName(prop) === CODE_PROPERTY) {
       return true;
     }
-    if (containsCodePropertyInObject(prop.value, scope, depth + 1)) {
+    if (containsCodePropertyInObject(prop.value, scope, sourceCode, depth + 1)) {
       return true;
     }
   }
@@ -680,29 +685,35 @@ const containsCodePropertyInObject = (
 const isCodeAssertionCall = (
   call: TSESTree.CallExpression,
   scope: TSESLint.Scope.Scope,
+  sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean => {
-  const callee = unwrapExpression(call.callee);
+  const callee = unwrapCheckedOrChain(call.callee);
   if (callee?.type !== AST_NODE_TYPES.MemberExpression) {
     return false;
   }
-  const matcherName = readResolvedMemberName(callee, scope);
+  const matcherName = readResolvedMemberName(callee, sourceCode);
   if (matcherName === null) {
     return false;
   }
-  const expectCall = resolveExpectCallFromReceiver(callee.object, EXPECT_CHAIN_MODIFIERS, scope);
+  const expectCall = resolveDirectExpectCall(
+    callee.object,
+    EXPECT_CHAIN_MODIFIERS,
+    scope,
+    sourceCode,
+  );
   if (!expectCall) {
     return false;
   }
-  if (containsCodeAccess(expectCall.arguments[0], scope)) {
+  if (containsCodeAccess(expectCall.arguments[0], scope, sourceCode)) {
     return true;
   }
-  if (call.arguments.some((arg) => containsCodeAccess(arg, scope))) {
+  if (call.arguments.some((arg) => containsCodeAccess(arg, scope, sourceCode))) {
     return true;
   }
-  if (OBJECT_MATCHERS.has(matcherName) && containsCodePropertyInObject(call.arguments[0], scope)) {
-    return true;
-  }
-  return false;
+  return (
+    OBJECT_MATCHERS.has(matcherName) &&
+    containsCodePropertyInObject(call.arguments[0], scope, sourceCode)
+  );
 };
 
 export const noAmbiguousHttpErrorAssertionRule = createRule<[], 'ambiguousHttpErrorAssertion'>({
@@ -721,9 +732,11 @@ export const noAmbiguousHttpErrorAssertionRule = createRule<[], 'ambiguousHttpEr
   },
   defaultOptions: [],
   create(context) {
-    if (!isTargetApiTestFile(context.filename)) {
+    if (!isApiSourceFile(context.filename) || !isTestFile(context.filename)) {
       return {};
     }
+
+    const { sourceCode } = context;
 
     const callbackRecords = new Map<
       TSESTree.Node,
@@ -757,18 +770,18 @@ export const noAmbiguousHttpErrorAssertionRule = createRule<[], 'ambiguousHttpEr
     return {
       CallExpression(node) {
         const ownerNode =
-          findEnclosingTestCallback(node, context.sourceCode) ??
+          findEnclosingTestCallback(node, sourceCode) ??
           findEnclosingFunction(node) ??
-          context.sourceCode.ast;
-        const scope = context.sourceCode.getScope(node);
+          sourceCode.ast;
+        const scope = sourceCode.getScope(node);
         const record = getOrCreateRecord(ownerNode);
-        if (isResponseBodyReadCall(node, scope)) {
+        if (isResponseBodyReadCall(node, scope, sourceCode)) {
           record.hasBodyRead = true;
         }
-        if (isCodeAssertionCall(node, scope)) {
+        if (isCodeAssertionCall(node, scope, sourceCode)) {
           record.hasCodeAssertion = true;
         }
-        if (isAmbiguousStatusAssertion(node, scope)) {
+        if (isAmbiguousStatusAssertion(node, sourceCode)) {
           record.statusAssertions.push(node);
         }
       },
