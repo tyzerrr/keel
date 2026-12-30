@@ -7,7 +7,7 @@ import { isTestFile } from '../file-target.ts';
 import { isGlobalReference } from '../global-object.ts';
 import { hasSpreadBefore } from '../invocation.ts';
 import type { Invocation } from '../invocation.type.ts';
-import { isModuleReference, listPossibleInvocations } from '../origin.ts';
+import { isModuleReference, listPossibleInvocations, readCall, traceOrigins } from '../origin.ts';
 import type { TraceOptions } from '../origin.type.ts';
 
 const TRACE_OPTIONS: TraceOptions = { mutable: true };
@@ -68,6 +68,7 @@ export const noRealTimeWaitInTestsRule = createRule<
     const { sourceCode } = context;
     const fakeTimers = newFakeTimerTracker(sourceCode);
     const candidates: TSESTree.CallExpression[] = [];
+    const boundCandidates: TSESTree.CallExpression[] = [];
 
     const isCallbackTimer = (node: TSESTree.Node, name: string): boolean =>
       isGlobalReference(node, sourceCode, [name], TRACE_OPTIONS) ||
@@ -97,13 +98,22 @@ export const noRealTimeWaitInTestsRule = createRule<
         if (fakeTimers.recordSwitch(node)) {
           return;
         }
-        const invocations = listPossibleInvocations(node, sourceCode, TRACE_OPTIONS);
-        if (invocations.some((call) => call.kind !== 'bound' && waitsRealTime(call))) {
+        const waits = listPossibleInvocations(node, sourceCode, TRACE_OPTIONS).filter(
+          waitsRealTime,
+        );
+        if (waits.some(({ kind }) => kind !== 'bound')) {
           candidates.push(node);
+        } else if (waits.length > 0) {
+          boundCandidates.push(node);
         }
       },
       'Program:exit'() {
-        candidates
+        const exempted = new Set<TSESTree.Node>(candidates.filter(fakeTimers.isFakeAt));
+        const isBoundWhileFake = (call: TSESTree.CallExpression): boolean =>
+          traceOrigins(readCall(call, sourceCode).callee, sourceCode, TRACE_OPTIONS).some(
+            ({ node }) => exempted.has(node),
+          );
+        [...candidates, ...boundCandidates.filter(isBoundWhileFake)]
           .filter((call) => !fakeTimers.isFakeAt(call))
           .forEach((node) => {
             context.report({ node, messageId: 'noRealTimeWaitInTests' });

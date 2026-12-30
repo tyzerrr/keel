@@ -72,8 +72,54 @@ ruleTester.run('no-real-time-wait-in-tests', noRealTimeWaitInTestsRule, {
       filename: '/repo/packages/ui/src/timer.test.ts',
       code: "import { vi as v } from 'vitest'; it('a', () => { v.useFakeTimers(); setTimeout(cb, 100); }); it('b', () => { const { useFakeTimers } = vi; useFakeTimers(); setTimeout(cb, 100); });",
     },
+    {
+      name: '偽タイマーの間に bind したタイマーを、偽タイマーのまま呼ぶか遅延 0 で呼ぶのは許可される',
+      filename,
+      code: "import { setTimeout as sleep } from 'node:timers/promises'; it('a', async () => { vi.useFakeTimers(); const wait = sleep.bind(undefined, 50); await wait(); }); it('b', () => { vi.useFakeTimers(); const later = setTimeout.bind(undefined); vi.useRealTimers(); later(done, 0); });",
+    },
   ],
   invalid: [
+    ...[
+      [
+        '同じテストで実タイマーへ戻した後',
+        "it('a', async () => { vi.useFakeTimers(); const wait = sleep.bind(undefined, 50); vi.useRealTimers(); await wait(); });",
+      ],
+      [
+        '別のテスト',
+        "let wait; it('a', () => { vi.useFakeTimers(); wait = sleep.bind(undefined, 50); }); it('b', async () => { await wait(); });",
+      ],
+      [
+        '遅延を呼び出し側で渡すとき',
+        "it('a', () => { vi.useFakeTimers(); const later = setTimeout.bind(undefined); vi.useRealTimers(); later(done, 50); });",
+      ],
+      [
+        'call を通すとき',
+        "it('a', async () => { vi.useFakeTimers(); const wait = sleep.bind(undefined, 50); vi.useRealTimers(); await wait.call(null); });",
+      ],
+      [
+        'オブジェクトから取り出すとき',
+        "it('a', async () => { vi.useFakeTimers(); const held = { wait: sleep.bind(undefined, 50) }; vi.useRealTimers(); await held.wait(); });",
+      ],
+      [
+        '2 回 bind したとき',
+        "it('a', async () => { vi.useFakeTimers(); const wait = sleep.bind(undefined).bind(undefined, 50); vi.useRealTimers(); await wait(); });",
+      ],
+      [
+        'ローカルに束縛した Reflect の apply に入れたとき',
+        "it('a', async () => { vi.useFakeTimers(); const Reflect = { apply: sleep.bind(undefined, 50) }; vi.useRealTimers(); await Reflect.apply(held); });",
+      ],
+    ].map(([place = '', code = '']) => ({
+      name: `偽タイマーの間に bind したタイマーを実タイマーで呼ぶとエラーになる: ${place}`,
+      filename,
+      code: `import { setTimeout as sleep } from 'node:timers/promises'; ${code}`,
+      errors: [{ messageId: 'noRealTimeWaitInTests' as const }],
+    })),
+    {
+      name: '実タイマーで bind したタイマーは、免除された別の bind があっても bind した場所で 1 件だけ報告する',
+      filename,
+      code: "import { setTimeout as sleep } from 'node:timers/promises'; it('a', async () => { vi.useFakeTimers(); const faked = sleep.bind(undefined, 50); await faked(); vi.useRealTimers(); const wait = sleep.bind(undefined, 50); await wait(); });",
+      errors: [{ messageId: 'noRealTimeWaitInTests', column: 192 }],
+    },
     ...newBypassCases({
       target: 'setTimeout',
       args: 'done, 50',
