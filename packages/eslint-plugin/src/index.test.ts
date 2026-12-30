@@ -126,7 +126,6 @@ const listReinventedHelpers = (
 };
 
 const UNMIGRATED_RULES: readonly string[] = [
-  'no-ambient-inputs',
   'no-ambiguous-http-error-assertion',
   'no-api-call-outside-query',
   'no-blind-async-wait-in-tests',
