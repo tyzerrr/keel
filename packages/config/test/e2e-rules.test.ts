@@ -541,3 +541,74 @@ describe('項目 7: e2e/** 全体での unrouteAll の禁止', () => {
     expect(hits).toEqual([]);
   });
 });
+
+describe('項目 8: e2e/** 全体での createKeelTest roleSchema 直書き禁止', () => {
+  const ROLE_SCHEMA_FRAGMENT =
+    'roleSchema を e2e 側で定義しないでください。サーバーと食い違うと操作者の判定が誤ります。サーバーの認証ミドルウェアに渡しているのと同じスキーマを import して渡してください。';
+  const ALL_E2E_FILES = [
+    'e2e/fixtures.ts',
+    'e2e/qa/clients.list.qa.spec.ts',
+    'e2e/helpers/setup.ts',
+  ];
+
+  it.each([
+    [
+      'z.enum([...]) の直書き',
+      "export const test = createKeelTest(base, expect, { roleSchema: z.enum(['admin']) });\n",
+    ],
+    [
+      'z.string() の直書き',
+      'export const test = createKeelTest(base, expect, { roleSchema: z.string() });\n',
+    ],
+    [
+      "文字列キー 'roleSchema' の直書き",
+      "export const test = createKeelTest(base, expect, { 'roleSchema': z.enum(['admin']) });\n",
+    ],
+  ])('e2e/** 全体で %s を禁止する', async (_label, code) => {
+    for (const filePath of ALL_E2E_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-syntax'],
+        ROLE_SCHEMA_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    [
+      'import した識別子を渡す形',
+      'export const test = createKeelTest(base, expect, { roleSchema: RoleSchema });\n',
+    ],
+    [
+      '省略形プロパティ { roleSchema }',
+      'export const test = createKeelTest(base, expect, { roleSchema });\n',
+    ],
+    ['第 3 引数なしの createKeelTest', 'export const test = createKeelTest(base, expect);\n'],
+  ])('正当な書き方 (%s) は許可する', async (_label, code) => {
+    for (const filePath of ALL_E2E_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-syntax'],
+        ROLE_SCHEMA_FRAGMENT,
+      );
+      expect({ filePath, hits }).toEqual({ filePath, hits: [] });
+    }
+  });
+
+  it('既知の制限: ローカル変数に定義したスキーマやオプション変数経由は検出しない', async () => {
+    const code = [
+      "const RoleSchema = z.enum(['admin']);",
+      'export const testA = createKeelTest(base, expect, { roleSchema: RoleSchema });',
+      'const options = { roleSchema: z.string() };',
+      'export const testB = createKeelTest(base, expect, options);',
+      '',
+    ].join('\n');
+    const hits = matchingMessages(
+      await lintApp(code, 'e2e/fixtures.ts'),
+      ['no-restricted-syntax'],
+      ROLE_SCHEMA_FRAGMENT,
+    );
+    expect(hits).toEqual([]);
+  });
+});
