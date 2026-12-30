@@ -71,15 +71,23 @@ describe('フォーマット・型設定プリセット', () => {
         },
       },
       files: {
-        includes: expect.arrayContaining([
+        includes: [
           '**',
-          '!**/node_modules',
-          '!**/dist',
-          '!**/routeTree.gen.ts',
-          '!**/playwright-report',
-          '!**/test-results',
-          '!**/docs',
-        ]),
+          '!docs',
+          '!.keel',
+          '!.direnv',
+          '!playwright-report',
+          '!test-results',
+          '!e2e/playwright-report',
+          '!e2e/test-results',
+          '!apps/*/dist',
+          '!packages/*/dist',
+          '!apps/web/src/routeTree.gen.ts',
+          '!featuremap.json',
+          '!pnpm-lock.yaml',
+          '!pnpm-workspace.yaml',
+          '!**/*.md',
+        ],
       },
     });
     expect(config).not.toHaveProperty('files.ignore');

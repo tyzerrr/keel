@@ -68,5 +68,7 @@ ignore:
   - node_modules
   - dist
   - .git
+  - .keel
+  - docs
   - apps/web/src/routes
   - apps/web/src/routeTree.gen.ts
