@@ -208,14 +208,16 @@ const emitQaReportUsageFailure = (
   params: { readonly json: boolean; readonly message: string; readonly cwd: string },
 ): void => {
   const { json, message, cwd } = params;
-  parseQaReportUsageFailure({ message, cwd }).match(
-    (result) => {
-      emitQaReportResult(io, { json, result });
-    },
-    () => {
-      emitQaReportInternalFailure(io, json);
-    },
-  );
+  readHomeDirectory()
+    .andThen((homeDir) => parseQaReportUsageFailure({ message, cwd, homeDir }))
+    .match(
+      (result) => {
+        emitQaReportResult(io, { json, result });
+      },
+      () => {
+        emitQaReportInternalFailure(io, json);
+      },
+    );
 };
 
 const isQaReportRequested = (argv: readonly string[]): boolean =>
@@ -548,23 +550,27 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
         });
         return;
       }
-      return runQaReport(
-        {
-          cwd,
-          run: readOption('run'),
-          notes: readOption('notes'),
-          postPr: readOption('post-pr'),
-          repo: readOption('repo'),
-        },
-        { exec: io.exec },
-      ).match(
-        (result) => {
-          emitQaReportResult(io, { json, result });
-        },
-        () => {
-          emitQaReportInternalFailure(io, json);
-        },
-      );
+      return readHomeDirectory()
+        .asyncAndThen((homeDir) =>
+          runQaReport(
+            {
+              cwd,
+              run: readOption('run'),
+              notes: readOption('notes'),
+              postPr: readOption('post-pr'),
+              repo: readOption('repo'),
+            },
+            { exec: io.exec, homeDir },
+          ),
+        )
+        .match(
+          (result) => {
+            emitQaReportResult(io, { json, result });
+          },
+          () => {
+            emitQaReportInternalFailure(io, json);
+          },
+        );
     },
   });
 

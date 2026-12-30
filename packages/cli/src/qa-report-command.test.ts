@@ -27,6 +27,7 @@ import { runExec } from './runner.ts';
 import {
   type CheckResult,
   CheckResultSchema,
+  DirectoryPathSchema,
   type ExecParams,
   type ExecRunner,
 } from './runner.type.ts';
@@ -239,7 +240,10 @@ const run = async (
   options: Omit<QaReportOptionsInput, 'cwd'> = {},
   exec: ExecRunner = createExec().exec,
 ): Promise<QaReportResult> => {
-  const result = await runQaReport({ cwd, ...options }, { exec });
+  const result = await runQaReport(
+    { cwd, ...options },
+    { exec, homeDir: DirectoryPathSchema.parse(homedir()) },
+  );
   return QaReportResultSchema.parse(result._unsafeUnwrap());
 };
 
@@ -558,7 +562,10 @@ describe('runQaReport の入力検証', () => {
     mkdirSync(join(cwd, '.keel', 'qa-runs', RUN_ID, 'qa-report.md'));
     const { exec, calls } = createExec();
 
-    const result = await runQaReport({ cwd, postPr: '53' }, { exec });
+    const result = await runQaReport(
+      { cwd, postPr: '53' },
+      { exec, homeDir: DirectoryPathSchema.parse(homedir()) },
+    );
 
     expect(result._unsafeUnwrapErr().kind).toBe('Internal');
     expect(calls.map(describeCall).filter((line) => line.includes('comment'))).toEqual([]);
@@ -1002,6 +1009,7 @@ describe('parseQaReportUsageFailure', () => {
     const failure = parseQaReportUsageFailure({
       message: `未知のオプションです: ${homedir()}/notes.md`,
       cwd: createProject(),
+      homeDir: DirectoryPathSchema.parse(homedir()),
     });
 
     const result = QaReportResultSchema.parse(failure._unsafeUnwrap());

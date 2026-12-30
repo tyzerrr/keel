@@ -1,5 +1,4 @@
 import { realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { normalize, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { type InternalError, newInternalError } from '@keel/runtime';
@@ -23,8 +22,6 @@ const isDirectory = Result.fromThrowable(
   newInternalError,
 );
 
-const readHomeDirectory = Result.fromThrowable((): string => homedir(), newInternalError);
-
 const listResolvablePaths = (path: string): readonly QaLocalPath[] => {
   const normalized = normalize(path).replace(/\/+$/, '');
   const paths = readRealPath(path).match(
@@ -47,12 +44,12 @@ const listProjectPaths = (path: string): readonly QaLocalPath[] =>
 
 export const readQaLocalPaths = (
   cwd: string,
-  options?: { readonly homeDir?: string },
+  options: { readonly homeDir: string },
 ): Result<QaLocalPaths, InternalError> =>
-  (options?.homeDir === undefined ? readHomeDirectory() : ok(options.homeDir)).map((home) => ({
+  ok({
     projects: listProjectPaths(resolve(cwd)),
-    homes: home.length === 0 ? [] : listResolvablePaths(home),
-  }));
+    homes: options.homeDir.length === 0 ? [] : listResolvablePaths(options.homeDir),
+  });
 
 const newLocalPathForm = (name: string): QaLocalPathForm => `/${name}`;
 

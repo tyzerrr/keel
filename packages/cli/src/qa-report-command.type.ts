@@ -138,6 +138,7 @@ export type QaRenderedReport = z.infer<typeof QaRenderedReportSchema>;
 
 export type QaReportDeps = {
   readonly exec?: ExecRunner;
+  readonly homeDir: DirectoryPath;
 };
 
 export type QaReportProgress = {

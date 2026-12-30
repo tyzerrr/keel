@@ -586,8 +586,9 @@ const newFailureResult = (params: {
 export const parseQaReportUsageFailure = (params: {
   readonly message: string;
   readonly cwd: string;
+  readonly homeDir: DirectoryPath;
 }): Result<QaReportResult, InternalError> =>
-  readQaLocalPaths(params.cwd).map((localPaths) =>
+  readQaLocalPaths(params.cwd, { homeDir: params.homeDir }).map((localPaths) =>
     newFailureResult({
       failure: failAt(NO_PROGRESS)(newIssue('invalid_options', params.message)),
       localPaths,
@@ -646,9 +647,9 @@ const publishReport = (params: {
 
 export const runQaReport = (
   rawOptions: QaReportOptionsInput,
-  deps: QaReportDeps = {},
+  deps: QaReportDeps,
 ): ResultAsync<QaReportResult, InternalError> =>
-  readQaLocalPaths(rawOptions.cwd).asyncAndThen((localPaths) =>
+  readQaLocalPaths(rawOptions.cwd, { homeDir: deps.homeDir }).asyncAndThen((localPaths) =>
     parseReportOptions(rawOptions)
       .mapErr(failAt(NO_PROGRESS))
       .andThen((options) => loadSource(options).map((source) => ({ options, source })))
