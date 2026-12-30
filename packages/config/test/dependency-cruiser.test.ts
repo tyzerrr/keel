@@ -1285,6 +1285,11 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'apps/web/src/features/clients/api.ts':
       "import { app } from '../../../../api/src/app.ts';\nexport const bad = app;\n",
   },
+  'no-production-to-test-imports': {
+    'apps/api/src/domain/client/bypass.test.ts': 'export const sneaky = 1;\n',
+    'apps/api/src/domain/client/client.ts':
+      "import { sneaky } from './bypass.test.ts';\nexport const bad = sneaky;\n",
+  },
 };
 
 describe('dependency-cruiser preset (rule coverage)', () => {
@@ -1375,6 +1380,162 @@ describe('dependency-cruiser preset (rule coverage)', () => {
     const root = createFixtureProject(files);
     const violations = await runCruise(root, ['apps/api/src']);
     expect(violations).toContain('api-main-no-qa-imports');
+  });
+});
+
+describe('dependency-cruiser preset (no-production-to-test-imports)', () => {
+  const productionToTestCases: readonly {
+    readonly label: string;
+    readonly targets: readonly string[];
+    readonly files: Readonly<Record<string, string>>;
+  }[] = [
+    {
+      label: 'apps/api/src 本番から *.test.ts を値 import',
+      targets: ['apps'],
+      files: {
+        'apps/api/src/domain/client/bypass.test.ts': 'export const sneaky = () => 1;\n',
+        'apps/api/src/domain/client/client.ts':
+          "import { sneaky } from './bypass.test.ts';\nexport const run = sneaky;\n",
+      },
+    },
+    {
+      label: 'apps/api/src/__qa 本番から *.test.ts を値 import',
+      targets: ['apps'],
+      files: {
+        'apps/api/src/__qa/qa-app.test.ts': 'export const helper = () => 1;\n',
+        'apps/api/src/__qa/qa-app.ts':
+          "import { helper } from './qa-app.test.ts';\nexport const run = helper;\n",
+      },
+    },
+    {
+      label: 'apps/web/src 本番から *.spec.tsx を値 import',
+      targets: ['apps'],
+      files: {
+        'apps/web/src/features/clients/bypass.spec.tsx': 'export const helper = () => null;\n',
+        'apps/web/src/features/clients/api.ts':
+          "import { helper } from './bypass.spec.tsx';\nexport const run = helper;\n",
+      },
+    },
+    {
+      label: 'apps/worker/src 本番から *.test.mts を値 import',
+      targets: ['apps'],
+      files: {
+        'apps/worker/src/job.test.mts': 'export const helper = () => 1;\n',
+        'apps/worker/src/job.ts':
+          "import { helper } from './job.test.mts';\nexport const run = helper;\n",
+      },
+    },
+    {
+      label: 'packages/shared/src 本番から *.test.ts を値 import',
+      targets: ['packages'],
+      files: {
+        'packages/shared/src/index.test.ts': 'export const helper = () => 1;\n',
+        'packages/shared/src/index.ts':
+          "import { helper } from './index.test.ts';\nexport const run = helper;\n",
+      },
+    },
+    {
+      label: 'packages/other/src 本番から *.spec.mjs を値 import',
+      targets: ['packages'],
+      files: {
+        'packages/other/src/util.spec.mjs': 'export const helper = () => 1;\n',
+        'packages/other/src/util.ts':
+          "import { helper } from './util.spec.mjs';\nexport const run = helper;\n",
+      },
+    },
+    {
+      label: 'apps/api/src から packages/shared/src の *.test.ts を横断 import',
+      targets: ['apps', 'packages'],
+      files: {
+        'packages/shared/src/bypass.test.ts': 'export const helper = () => 1;\n',
+        'apps/api/src/domain/client/client.ts':
+          "import { helper } from '../../../../packages/shared/src/bypass.test.ts';\nexport const run = helper;\n",
+      },
+    },
+    {
+      label: 'e2e/fixtures.ts から *.spec.ts を import',
+      targets: ['e2e'],
+      files: {
+        'e2e/smoke.spec.ts': 'export const helper = () => 1;\n',
+        'e2e/fixtures.ts':
+          "import { helper } from './smoke.spec.ts';\nexport const run = helper;\n",
+      },
+    },
+    {
+      label: 'src/index.ts から *.test.cjs を import',
+      targets: ['src'],
+      files: {
+        'src/helper.test.cjs': 'module.exports = { helper: () => 1 };\n',
+        'src/index.ts': "import mod from './helper.test.cjs';\nexport const run = mod;\n",
+      },
+    },
+    {
+      label: '型ファイル (*.type.ts) から *.type.test.ts を型専用 import',
+      targets: ['packages'],
+      files: {
+        'packages/shared/src/index.type.test.ts': 'export type Secret = { readonly a: number };\n',
+        'packages/shared/src/index.type.ts':
+          "import type { Secret } from './index.type.test.ts';\nexport type Leaked = Secret;\n",
+      },
+    },
+    {
+      label: '本番ファイルから *.test.ts を再 export',
+      targets: ['apps'],
+      files: {
+        'apps/web/src/shared/bypass.test.ts': 'export const sneaky = () => 1;\n',
+        'apps/web/src/shared/util.ts': "export { sneaky } from './bypass.test.ts';\n",
+      },
+    },
+    {
+      label: '本番ファイルから *.test.ts を動的 import',
+      targets: ['apps'],
+      files: {
+        'apps/web/src/shared/bypass.test.ts': 'export const sneaky = () => 1;\n',
+        'apps/web/src/shared/util.ts': "export const load = () => import('./bypass.test.ts');\n",
+      },
+    },
+    {
+      label: '本番ファイルから *.test.d.ts を型専用 import',
+      targets: ['packages'],
+      files: {
+        'packages/shared/src/fixture.test.d.ts': 'export type Fixture = { readonly id: string };\n',
+        'packages/shared/src/index.ts':
+          "import type { Fixture } from './fixture.test.d.ts';\nexport type Out = Fixture;\n",
+      },
+    },
+  ];
+
+  it.each(productionToTestCases)(
+    '本番ファイルからテストファイルへの import を禁止する: $label',
+    async ({ targets, files }) => {
+      const root = createFixtureProject(files);
+      const violations = await runCruise(root, targets);
+      expect(violations).toContain('no-production-to-test-imports');
+    },
+  );
+
+  it('テストファイル同士・テストから本番・名前に test を含む通常の本番ファイルの import は許可する', async () => {
+    const root = createFixtureProject({
+      'packages/shared/src/index.ts': 'export const sharedValue = 1;\n',
+      'packages/shared/src/index.test.ts':
+        "import { sharedValue } from './index.ts';\nexport const tested = sharedValue;\n",
+      'packages/shared/src/extra.spec.ts':
+        "import { tested } from './index.test.ts';\nexport const specVal = tested;\n",
+      'apps/api/src/domain/client/attestation.ts': 'export const attest = () => true;\n',
+      'apps/api/src/domain/client/client.ts':
+        "import { attest } from './attestation.ts';\nexport const ok = attest();\n",
+      'apps/web/src/features/clients/api.ts': 'export const getClients = () => [];\n',
+      'apps/web/src/features/clients/api.test.ts':
+        "import { getClients } from './api.ts';\nexport const run = getClients;\n",
+      'apps/web/src/features/clients/api.spec.tsx':
+        "import { run } from './api.test.ts';\nexport const specRun = run;\n",
+      'e2e/fixtures.ts': 'export const baseFixture = 1;\n',
+      'e2e/qa/clients.list.qa.spec.ts':
+        "import { baseFixture } from '../fixtures.ts';\nexport const qaRun = baseFixture;\n",
+    });
+
+    const violations = await runCruise(root, ['apps', 'packages', 'e2e']);
+    expect(violations).not.toContain('no-production-to-test-imports');
   });
 });
 
