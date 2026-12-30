@@ -10,7 +10,7 @@ import {
   type KeelRouteResponse,
   type RegisteredRoute,
 } from './keel-route.type.ts';
-import { listRouteIssues } from './keel-route-issues.ts';
+import { listRouteIssues, sortRoutesBySpecificity } from './keel-route-issues.ts';
 import { newRecordIdSchema } from './record-id.ts';
 
 const newRegisteredRoute = (
@@ -233,17 +233,18 @@ describe('更新系のルート', () => {
     ).toEqual([]);
   });
 
-  it('重複と横取りを報告する', () => {
+  it('重複と、交差する重なりを報告する', () => {
     expect(
       listRouteIssues([
         newMutationRoute('/a/{id}'),
         newMutationRoute('/a/{id}'),
         newMutationRoute('/a/new'),
+        newMutationRoute('/{id}/new'),
       ]).map(({ route, problem }) => `${route}: ${problem}`),
     ).toEqual([
       'POST /a/{id}: 先に登録した POST /a/{id} と重複しています',
-      'POST /a/new: POST /a/new への要求が、先に登録した POST /a/{id} に届きます',
-      'POST /a/new: POST /a/new への要求が、先に登録した POST /a/{id} に届きます',
+      'POST /{id}/new: POST /a/new への要求が、先に登録した POST /a/{id} にも届きます',
+      'POST /{id}/new: POST /a/new への要求が、先に登録した POST /a/{id} にも届きます',
     ]);
   });
 
@@ -328,39 +329,47 @@ describe('同じメソッドとパスの重複', () => {
   });
 });
 
-describe('登録の順番による横取り', () => {
+describe('重なるルート', () => {
   const newReorder = (later: string, earlier: string): string =>
     `GET ${later} を GET ${earlier} より先に登録するか、パスを変えてください`;
-  const RENAME = 'どちらを先に登録しても重なるので、パスを変えてください';
+  const RENAME = 'どちらを優先するか決められないので、パスを変えてください';
 
-  it.each<readonly [KeelRoutePath, KeelRoutePath, string, string]>([
-    ['/a/{id}', '/a/new', '/a/new', newReorder('/a/new', '/a/{id}')],
-    ['/{x}/{y}', '/a/{id}', '/a/{id}', newReorder('/a/{id}', '/{x}/{y}')],
-    ['/{x}/{y}', '/a/b', '/a/b', newReorder('/a/b', '/{x}/{y}')],
-    ['/a/{id}/b', '/a/new/{x}', '/a/new/b', RENAME],
-    ['/a/new/{x}', '/a/{id}/b', '/a/new/b', RENAME],
-    ['/{o}/a/{id}/b', '/{p}/a/new/{x}', '/{p}/a/new/b', RENAME],
-    ['/{id}/', '/a/', '/a/', newReorder('/a/', '/{id}/')],
-  ])(
-    '%s の後の %s は、届かないパス %s と直し方を付けて報告する',
-    (earlier, later, example, remedy) => {
-      expect(listRouteIssues([newRoute(earlier), newRoute(later)])).toEqual([
-        {
-          route: `GET ${later}`,
-          problem: `GET ${example} への要求が、先に登録した GET ${earlier} に届きます`,
-          remedy,
-        },
-      ]);
-    },
-  );
+  it.each<readonly [KeelRoutePath, KeelRoutePath, string]>([
+    ['/a/{id}/b', '/a/new/{x}', '/a/new/b'],
+    ['/a/new/{x}', '/a/{id}/b', '/a/new/b'],
+    ['/{o}/a/{id}/b', '/{p}/a/new/{x}', '/{p}/a/new/b'],
+    ['/{x}/b/{y}', '/a/{y}/c', '/a/b/c'],
+    ['/{x}/b/', '/a/{y}/', '/a/b/'],
+  ])('%s と %s の交差する重なりは、両方に届くパス %s を付けて報告する', (earlier, later, path) => {
+    expect(listRouteIssues([newRoute(earlier), newRoute(later)])).toEqual([
+      {
+        route: `GET ${later}`,
+        problem: `GET ${path} への要求が、先に登録した GET ${earlier} にも届きます`,
+        remedy: RENAME,
+      },
+    ]);
+  });
+
+  it.each<readonly [KeelRoutePath, KeelRoutePath]>([
+    ['/a/new', '/a/{id}'],
+    ['/a/{id}', '/{x}/{y}'],
+    ['/a/b', '/{x}/{y}'],
+    ['/{o}/new', '/{p}/{id}'],
+    ['/a/{id}/x', '/a/new/y'],
+    ['/a/{id}', '/a/new/b'],
+    ['/', '/{x}'],
+    ['/a/', '/a/{x}'],
+    ['/a/', '/{id}/'],
+    ['/{tenant}/', '/a/{x}'],
+    ['/{tenant}/', '/{x}/{y}'],
+    ['/{x}//b', '/a/{y}/{z}'],
+  ])('%s と %s は、どちらを先に書いても問題にしない', (left, right) => {
+    expect(listRouteIssues([newRoute(left), newRoute(right)])).toEqual([]);
+    expect(listRouteIssues([newRoute(right), newRoute(left)])).toEqual([]);
+  });
 
   it.each<readonly [string, readonly RegisteredRoute[]]>([
-    ['固定の文字列が先', [newRoute('/a/new'), newRoute('/a/{id}')]],
-    ['違いのある 2 か所とも固定の文字列が先', [newRoute('/a/b'), newRoute('/{x}/{y}')]],
-    ['名前だけが違う位置と、固定の文字列が先の位置', [newRoute('/{o}/new'), newRoute('/{p}/{id}')]],
-    ['固定の文字列どうしが違う', [newRoute('/a/{id}/x'), newRoute('/a/new/y')]],
-    ['長さが違う', [newRoute('/a/{id}'), newRoute('/a/new/b')]],
-    ['メソッドが違う', [newRoute('/a/{id}'), newLegacyRoute('/a/new', 'POST')]],
+    ['メソッドが違う交差', [newRoute('/a/{id}/b'), newMutationRoute('/a/new/{id}')]],
     ['旧形式どうし', [newLegacyRoute('/a/{id}'), newLegacyRoute('/a/new')]],
     ['旧形式の固定の文字列が先', [newLegacyRoute('/a/new'), newRoute('/a/{id}')]],
     ['パラメータの位置が空（ルートの /）', [newRoute('/{id}'), newRoute('/')]],
@@ -401,16 +410,28 @@ describe('登録の順番による横取り', () => {
     },
   );
 
-  it('同じ形のルートは重複としてだけ報告し、先のルートごとに横取りを報告する', () => {
+  it('同じ形のルートは、重複としてだけ報告する', () => {
     expect(
       listRouteIssues([newRoute('/a/{id}'), newRoute('/a/{key}'), newRoute('/a/new')]).map(
         ({ route, problem }) => `${route}: ${problem}`,
       ),
-    ).toEqual([
-      'GET /a/{key}: 先に登録した GET /a/{id} と重複しています',
-      'GET /a/new: GET /a/new への要求が、先に登録した GET /a/{id} に届きます',
-      'GET /a/new: GET /a/new への要求が、先に登録した GET /a/{key} に届きます',
-    ]);
+    ).toEqual(['GET /a/{key}: 先に登録した GET /a/{id} と重複しています']);
+  });
+});
+
+describe('sortRoutesBySpecificity', () => {
+  const sortPaths = (paths: readonly string[]): readonly string[] =>
+    sortRoutesBySpecificity(paths.map((path) => ({ path }))).map(({ path }) => path);
+
+  it('固定の文字列が多い順、同じ数なら左が固定の順に並べる', () => {
+    const expected = ['/a/b/c', '/a/b/{z}', '/a/{y}/c', '/{x}/b/c', '/a/{y}/{z}', '/{x}/{y}/{z}'];
+
+    expect(sortPaths(expected)).toEqual(expected);
+    expect(sortPaths(expected.toReversed())).toEqual(expected);
+  });
+
+  it('同じ形のルートは、渡した順を保つ', () => {
+    expect(sortPaths(['/b/{y}', '/a/{x}', '/c/{z}'])).toEqual(['/b/{y}', '/a/{x}', '/c/{z}']);
   });
 });
 

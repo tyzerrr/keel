@@ -1420,7 +1420,7 @@ describe('OpenAPI 文書', () => {
 
     const { paths } = app.getOpenAPIDocument(DOC_CONFIG);
 
-    expect(Object.keys(paths)).toEqual(['/api/clients/{id}', '/api/ping']);
+    expect(Object.keys(paths).toSorted()).toEqual(['/api/clients/{id}', '/api/ping']);
     const search = paths['/api/clients/{id}']?.get;
     expect(search).toMatchObject({
       'x-keel-access': 'public',
