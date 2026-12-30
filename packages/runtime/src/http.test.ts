@@ -882,10 +882,12 @@ const tenant = (tenantKey: 'tenant-a' | 'tenant-b', canary: string) => ({
   users: { admin: `user-admin-${tenantKey}`, viewer: `user-viewer-${tenantKey}` },
 });
 
+const EPOCH = '2026-01-01T09:00:00+09:00';
+
 const defaultManifest: Manifest = ManifestSchema.parse({
   schemaVersion: 1,
   scenario: 'default',
-  epoch: '2026-01-01T09:00:00+09:00',
+  epoch: EPOCH,
   tenants: { 'tenant-a': tenant('tenant-a', CANARY_A), 'tenant-b': tenant('tenant-b', CANARY_B) },
   entities: {
     'tenant-a': {
@@ -921,8 +923,8 @@ const emptyManifest: Manifest = ManifestSchema.parse({
 });
 
 const seedRegistry = defineSeedScenarios({
-  default: () => defaultManifest,
-  empty: () => emptyManifest,
+  default: { epoch: EPOCH, run: () => defaultManifest },
+  empty: { epoch: EPOCH, run: () => emptyManifest },
 });
 
 const UNKNOWN_SCENARIO =
@@ -1000,8 +1002,11 @@ describe('mountKeelQaResetRoute', () => {
       keelEnv: QA_ENV,
       manifestSchema: ManifestSchema,
       seedRegistry: defineSeedScenarios({
-        default: (): ResultAsync<Manifest, InternalError> =>
-          errAsync(newInternalError(new Error('SECRET_QA_DB_FAILURE'))),
+        default: {
+          epoch: EPOCH,
+          run: (): ResultAsync<Manifest, InternalError> =>
+            errAsync(newInternalError(new Error('SECRET_QA_DB_FAILURE'))),
+        },
       }),
     })._unsafeUnwrap();
 
@@ -2391,24 +2396,30 @@ describe('requireIdempotency', () => {
       keelEnv: QA_ENV,
       manifestSchema: ManifestSchema,
       seedRegistry: defineSeedScenarios({
-        default: () => {
-          events.push('default:start');
-          defaultStarted.resolve();
-          return ResultAsync.fromSafePromise(
-            releaseDefault.promise.then(() => {
-              events.push('default:end');
-              return defaultManifest;
-            }),
-          );
+        default: {
+          epoch: EPOCH,
+          run: () => {
+            events.push('default:start');
+            defaultStarted.resolve();
+            return ResultAsync.fromSafePromise(
+              releaseDefault.promise.then(() => {
+                events.push('default:end');
+                return defaultManifest;
+              }),
+            );
+          },
         },
-        empty: () => {
-          events.push('empty:start');
-          return ResultAsync.fromSafePromise(
-            new Promise<Manifest>((resolve) => {
-              events.push('empty:end');
-              resolve(emptyManifest);
-            }),
-          );
+        empty: {
+          epoch: EPOCH,
+          run: () => {
+            events.push('empty:start');
+            return ResultAsync.fromSafePromise(
+              new Promise<Manifest>((resolve) => {
+                events.push('empty:end');
+                resolve(emptyManifest);
+              }),
+            );
+          },
         },
       }),
     })._unsafeUnwrap();

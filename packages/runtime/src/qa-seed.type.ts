@@ -1,6 +1,6 @@
 import type { Result, ResultAsync } from 'neverthrow';
 import type { InternalError, InvalidArgumentError } from './errors.type.ts';
-import type { SeedManifest } from './qa-protocol.type.ts';
+import type { SeedEpoch, SeedManifest } from './qa-protocol.type.ts';
 
 export {
   CanaryTokenSchema,
@@ -33,10 +33,20 @@ export {
 export type SeedManifestSource<TManifest extends SeedManifest, TError> =
   TManifest | ResultAsync<TManifest, TError>;
 
-export type SeedScenarioHandler<TManifest extends SeedManifest, TError> = () => SeedManifestSource<
-  TManifest,
-  TError
->;
+export type SeedEpochLiteral =
+  | `${number}-${number}-${number}T${string}Z`
+  | `${number}-${number}-${number}T${string}+${number}:${number}`
+  | `${number}-${number}-${number}T${string}-${number}:${number}`;
+
+export type SeedScenarioContext = {
+  readonly epoch: SeedEpoch;
+  readonly now: () => Date;
+};
+
+export type SeedScenarioHandler<TManifest extends SeedManifest, TError> = {
+  readonly epoch: SeedEpoch | SeedEpochLiteral;
+  readonly run: (context: SeedScenarioContext) => SeedManifestSource<TManifest, TError>;
+};
 
 export type SeedScenarioHandlers<
   TKey extends string,

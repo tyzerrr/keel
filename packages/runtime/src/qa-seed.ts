@@ -13,7 +13,10 @@ import {
   type SeedEntitiesMap,
   type SeedEntityCounts,
   type SeedEntityState,
+  type SeedEpoch,
+  SeedEpochSchema,
   type SeedManifest,
+  type SeedScenarioContext,
   type SeedScenarioHandler,
   type SeedScenarioHandlers,
   type SeedScenarioRegistry,
@@ -289,9 +292,10 @@ export const validateSeedManifest = <TRole extends string, TEntities extends See
   checkSeedManifest(manifest).map(() => manifest);
 
 const loadManifest = <TManifest extends SeedManifest, TError>(
-  handler: SeedScenarioHandler<TManifest, TError>,
+  { run }: SeedScenarioHandler<TManifest, TError>,
+  context: SeedScenarioContext,
 ): ResultAsync<TManifest, TError | InternalError> => {
-  const source = handler();
+  const source = run(context);
   if (!('then' in source)) {
     return okAsync(source);
   }
@@ -303,20 +307,47 @@ const loadManifest = <TManifest extends SeedManifest, TError>(
   );
 };
 
+const newScenarioContext = ({
+  name,
+  epoch,
+}: {
+  readonly name: string;
+  readonly epoch: unknown;
+}): Result<SeedScenarioContext, InternalError> =>
+  validateZodSchema(SeedEpochSchema, epoch)
+    .andThen((parsedEpoch): Result<SeedScenarioContext, InvalidArgumentError> => {
+      const millis = Date.parse(parsedEpoch);
+      return Number.isNaN(millis)
+        ? err(
+            newInvalidArgumentError(
+              `シナリオ ${name} の epoch ${parsedEpoch} を日時として解釈できません`,
+            ),
+          )
+        : ok({ epoch: parsedEpoch, now: () => new Date(millis) });
+    })
+    .mapErr(newInternalError);
+
 const verifyScenarioManifest = <TManifest extends SeedManifest>(
-  name: string,
+  { name, epoch }: { readonly name: string; readonly epoch: SeedEpoch },
   manifest: TManifest,
 ): Result<TManifest, InternalError> =>
   checkSeedManifest(manifest)
-    .andThen((shape) =>
-      shape.scenario === name
+    .andThen((shape): Result<TManifest, InvalidArgumentError> => {
+      if (shape.scenario !== name) {
+        return err(
+          newInvalidArgumentError(
+            `シナリオ ${name} のマニフェストに別のシナリオ名 ${shape.scenario} が設定されています`,
+          ),
+        );
+      }
+      return shape.epoch === epoch
         ? ok(manifest)
         : err(
             newInvalidArgumentError(
-              `シナリオ ${name} のマニフェストに別のシナリオ名 ${shape.scenario} が設定されています`,
+              `シナリオ ${name} のマニフェストの epoch ${shape.epoch} が、宣言した epoch ${epoch} と一致しません`,
             ),
-          ),
-    )
+          );
+    })
     .mapErr(newInternalError);
 
 export const defineSeedScenarios = <
@@ -350,7 +381,11 @@ export const defineSeedScenarios = <
     scenario: unknown,
   ): ResultAsync<TManifest, InvalidArgumentError | InternalError | TError> =>
     resolve(scenario).asyncAndThen((name) =>
-      loadManifest(scenarios[name]).andThen((manifest) => verifyScenarioManifest(name, manifest)),
+      newScenarioContext({ name, epoch: scenarios[name].epoch }).asyncAndThen((context) =>
+        loadManifest(scenarios[name], context).andThen((manifest) =>
+          verifyScenarioManifest({ name, epoch: context.epoch }, manifest),
+        ),
+      ),
     );
 
   return { scenarios, names, resolve, run };
