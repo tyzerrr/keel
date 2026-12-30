@@ -1,25 +1,36 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noRawFormElementsRule } from './no-raw-form-elements.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const FORM_FILE = '/repo/apps/web/src/features/invoice/Form.tsx';
+
+const HELPER_FILE = '/repo/apps/web/src/features/invoice/elements.ts';
 
 ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'React.createElement',
+      args: "'div', null",
+      prelude: "import React from 'react';",
+      use: (call) => `export const view = ${call};`,
+      filename: HELPER_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+    }),
+    ...newBypassSnippets({
+      target: 'document.createElement',
+      args: "'button'",
+      use: (call) => `export const element = ${call};`,
+      filename: HELPER_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+    }),
+    {
+      name: '引数が不明な createElement と、import されていないタグ変数は許可される',
+      filename: FORM_FILE,
+      code: "import { createElement } from 'react'; export const F = (args, name) => [createElement(...args), createElement.apply(null, args), createElement(name), <Missing />];",
+    },
     {
       name: '@keel/ui のコンポーネントは許可される',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
@@ -90,8 +101,81 @@ ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
       code: "const p = 'button'; export const F = () => <p />;",
     },
+    {
+      name: '$ や _ で始まる JSX タグでも、禁止要素名を持たない変数は許可される',
+      filename: FORM_FILE,
+      code: "const $Comp = () => <div />; const _tag = 'div'; export const H = () => [<$Comp />, <_tag />, <$missing />];",
+    },
+    {
+      name: '禁止要素以外を束縛した createElement と、要素名を束縛していない createElement は許可される',
+      filename: HELPER_FILE,
+      code: "import { createElement } from 'react'; export const newDiv = createElement.bind(null, 'div'); export const make = createElement.bind(null);",
+    },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'React.createElement',
+      args: "'button', null",
+      prelude: "import React from 'react';",
+      use: (call) => `export const view = ${call};`,
+      filename: HELPER_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [{ messageId: 'noRawElement', data: { name: 'button', replacement: 'Button' } }],
+    }),
+    ...newBypassCases({
+      target: 'h',
+      args: "'input', { type: 'checkbox' }",
+      prelude: "import { createElement as h } from 'react';",
+      use: (call) => `export const view = ${call};`,
+      filename: HELPER_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+      errors: [{ messageId: 'noRawElement', data: { name: 'input', replacement: 'Checkbox' } }],
+    }),
+    ...newBypassCases({
+      target: "'select'",
+      prelude: "import { jsx } from 'react/jsx-runtime';",
+      use: (x) => `export const view = jsx(${x}, {});`,
+      filename: HELPER_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noRawElement', data: { name: 'select', replacement: 'Select' } }],
+    }),
+    ...newBypassCases({
+      target: "'textarea'",
+      use: (x) => `const Tag = ${x}; export const View = () => <Tag />;`,
+      filename: FORM_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noRawElement', data: { name: 'textarea', replacement: 'TextArea' } }],
+    }),
+    {
+      name: 'let へ再代入したタグ、分割代入の既定値で受け取ったタグもエラーになる',
+      filename: FORM_FILE,
+      code: "let Tag = 'div'; Tag = 'button'; export const A = () => <Tag />; export const B = ({ as: Root = 'select' }) => <Root />;",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'button', replacement: 'Button' } },
+        { messageId: 'noRawElement', data: { name: 'select', replacement: 'Select' } },
+      ],
+    },
+    {
+      name: '要素名を束縛した createElement は束縛した場所で 1 件だけ報告し、props も束縛していれば type に応じた部品を案内する',
+      filename: HELPER_FILE,
+      code: "import { createElement } from 'react'; const file = createElement.bind(null, 'input', { type: 'file' }); const input = createElement.bind(null, 'input'); export const view = [file(), input({ type: 'file' }), input({ type: kind })];",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'FileInput' } },
+        {
+          messageId: 'noRawDynamicInput',
+          data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
+        },
+      ],
+    },
+    {
+      name: '名前空間の default と require を経由した createElement もエラーになる',
+      filename: HELPER_FILE,
+      code: "import * as R from 'react'; const { createElement } = require('react'); export const view = [R.default.createElement('button'), createElement('select')];",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'button', replacement: 'Button' } },
+        { messageId: 'noRawElement', data: { name: 'select', replacement: 'Select' } },
+      ],
+    },
     {
       name: '生の button 要素はエラーになる',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
@@ -339,6 +423,25 @@ ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
           messageId: 'noRawDynamicInput',
           data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
         },
+      ],
+    },
+    {
+      name: '$ や _ で始まる変数を JSX タグに使ってもエラーになる',
+      filename: FORM_FILE,
+      code: "const $tag = 'button'; const _tag = 'input'; export const F = () => <$tag />; export const G = () => <_tag type=\"checkbox\" />;",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'button', replacement: 'Button' } },
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'Checkbox' } },
+      ],
+    },
+    {
+      name: '要素名を束縛した createElement は、コールバック渡し・export・動的な apply でも束縛した場所でエラーになる',
+      filename: HELPER_FILE,
+      code: "import { createElement } from 'react'; export const Buttons = (xs: readonly object[]) => xs.map(createElement.bind(null, 'button')); export const newSelect = createElement.bind(null, 'select'); const make = createElement.bind(null, 'textarea'); export const view = (args: unknown[]) => make.apply(null, args);",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'button', replacement: 'Button' } },
+        { messageId: 'noRawElement', data: { name: 'select', replacement: 'Select' } },
+        { messageId: 'noRawElement', data: { name: 'textarea', replacement: 'TextArea' } },
       ],
     },
   ],

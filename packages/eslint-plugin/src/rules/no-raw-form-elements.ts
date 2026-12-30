@@ -1,16 +1,14 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
-import {
-  normalizeFilename,
-  readMemberPropertyName,
-  readPropertyKeyName,
-  readStaticString,
-} from '../ast.ts';
+import { normalizeFilename, readPropertyKeyName, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { isImmediatelyInvoked, readInvocation } from '../invocation.ts';
+import { listPossibleInvocations, readModuleExport, traceOrigins } from '../origin.ts';
+import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
+import { isElementFactoryName } from '../react-name.ts';
 import type {
   InputTypeResolution,
   RawFormElementReplacement,
   RawInputReplacement,
-  ScopeVariable,
 } from './no-raw-form-elements.type.ts';
 
 const ELEMENT_REPLACEMENTS: ReadonlyMap<string, RawFormElementReplacement> = new Map([
@@ -33,14 +31,9 @@ const DEFAULT_INPUT_RESOLUTION: InputTypeResolution = {
   replacement: 'TextField',
 };
 
-const CREATE_ELEMENT_CALLEES: ReadonlySet<string> = new Set([
-  'createElement',
-  'jsx',
-  'jsxs',
-  'jsxDEV',
-]);
-
 const UI_PACKAGE_PATH_PATTERN = /(?:^|\/)packages\/ui\//;
+
+const INTRINSIC_JSX_TAG_PATTERN = /^[a-z]|-/;
 
 const REACT_RENDER_MODULES: ReadonlySet<string> = new Set([
   'react',
@@ -48,59 +41,16 @@ const REACT_RENDER_MODULES: ReadonlySet<string> = new Set([
   'react/jsx-dev-runtime',
 ]);
 
-const UPPERCASE_INITIAL_PATTERN = /^[A-Z]/;
+const TRACE_OPTIONS: TraceOptions = { mutable: true };
 
-const readReactImport = (variable: ScopeVariable): TSESTree.ImportClause | null => {
-  const definitionNode = variable?.defs[0]?.node;
-  if (
-    definitionNode === undefined ||
-    (definitionNode.type !== AST_NODE_TYPES.ImportSpecifier &&
-      definitionNode.type !== AST_NODE_TYPES.ImportDefaultSpecifier &&
-      definitionNode.type !== AST_NODE_TYPES.ImportNamespaceSpecifier) ||
-    definitionNode.parent.type !== AST_NODE_TYPES.ImportDeclaration ||
-    !REACT_RENDER_MODULES.has(definitionNode.parent.source.value)
-  ) {
-    return null;
+const isReactElementFactory = (origin: ValueOrigin): boolean => {
+  const moduleExport = readModuleExport(origin);
+  if (moduleExport === null || !REACT_RENDER_MODULES.has(moduleExport.source)) {
+    return false;
   }
-  return definitionNode;
-};
-
-const readImportedName = (specifier: TSESTree.ImportSpecifier): string =>
-  specifier.imported.type === AST_NODE_TYPES.Identifier
-    ? specifier.imported.name
-    : specifier.imported.value;
-
-const readReactCalleeName = (
-  callee: TSESTree.Expression,
-  findVariable: (name: string) => ScopeVariable,
-): string | null => {
-  if (callee.type === AST_NODE_TYPES.Identifier) {
-    const reactImport = readReactImport(findVariable(callee.name));
-    return reactImport?.type === AST_NODE_TYPES.ImportSpecifier
-      ? readImportedName(reactImport)
-      : null;
-  }
-  if (
-    callee.type === AST_NODE_TYPES.MemberExpression &&
-    callee.object.type === AST_NODE_TYPES.Identifier
-  ) {
-    const reactImport = readReactImport(findVariable(callee.object.name));
-    return reactImport !== null && reactImport.type !== AST_NODE_TYPES.ImportSpecifier
-      ? readMemberPropertyName(callee)
-      : null;
-  }
-  return null;
-};
-
-const readConstStringInit = (variable: ScopeVariable): string | null => {
-  const definitionNode = variable?.defs[0]?.node;
-  if (
-    definitionNode?.type !== AST_NODE_TYPES.VariableDeclarator ||
-    definitionNode.parent.kind !== 'const'
-  ) {
-    return null;
-  }
-  return readStaticString(definitionNode.init);
+  const { name, path } = moduleExport;
+  const [factoryName, ...rest] = name === 'default' ? path : [name, ...path];
+  return rest.length === 0 && isElementFactoryName(factoryName ?? null);
 };
 
 const resolveInputReplacementFromStaticType = (staticType: string | null): InputTypeResolution =>
@@ -174,13 +124,14 @@ export const noRawFormElementsRule = createRule({
     if (UI_PACKAGE_PATH_PATTERN.test(normalizedFilename)) {
       return {};
     }
+    const { sourceCode } = context;
 
     const reportIfForbidden = (
       node: TSESTree.Node,
-      rawName: string | null,
+      rawName: string | undefined,
       resolveInputType: () => InputTypeResolution,
     ): void => {
-      if (rawName === null) {
+      if (rawName === undefined) {
         return;
       }
       if (rawName === 'input') {
@@ -210,32 +161,48 @@ export const noRawFormElementsRule = createRule({
       }
     };
 
-    const resolveJsxTagName = (node: TSESTree.JSXOpeningElement): string | null => {
+    const listRawElementNames = (node: TSESTree.Node): readonly string[] =>
+      traceOrigins(node, sourceCode, TRACE_OPTIONS)
+        .map((origin) => (origin.path.length === 0 ? readStaticString(origin.node) : null))
+        .filter((name) => name !== null)
+        .filter((name) => ELEMENT_REPLACEMENTS.has(name));
+
+    const listJsxTagNames = (node: TSESTree.JSXOpeningElement): readonly string[] => {
       if (node.name.type !== AST_NODE_TYPES.JSXIdentifier) {
-        return null;
+        return [];
       }
-      if (!UPPERCASE_INITIAL_PATTERN.test(node.name.name)) {
-        return node.name.name;
+      if (INTRINSIC_JSX_TAG_PATTERN.test(node.name.name)) {
+        return [node.name.name];
       }
-      const variable = ASTUtils.findVariable(context.sourceCode.getScope(node), node.name.name);
-      return readConstStringInit(variable);
+      const variable = ASTUtils.findVariable(sourceCode.getScope(node), node.name.name);
+      return (variable?.identifiers.slice(0, 1) ?? []).flatMap(listRawElementNames);
     };
 
     return {
       JSXOpeningElement(node) {
-        reportIfForbidden(node, resolveJsxTagName(node), () =>
+        reportIfForbidden(node, listJsxTagNames(node)[0], () =>
           resolveJsxInputType(node.attributes),
         );
       },
       CallExpression(node) {
-        const calleeName = readReactCalleeName(node.callee, (name) =>
-          ASTUtils.findVariable(context.sourceCode.getScope(node), name),
-        );
-        if (calleeName === null || !CREATE_ELEMENT_CALLEES.has(calleeName)) {
+        const { kind: callKind, arguments: supplied } = readInvocation(node);
+        if (supplied === null || (callKind === 'bind' && isImmediatelyInvoked(node))) {
           return;
         }
-        reportIfForbidden(node, readStaticString(node.arguments[0]), () =>
-          resolvePropsArgumentInputType(node.arguments[1]),
+        const [element] = listPossibleInvocations(node, sourceCode, TRACE_OPTIONS)
+          .filter(({ callee }) =>
+            traceOrigins(callee, sourceCode, TRACE_OPTIONS).some(isReactElementFactory),
+          )
+          .flatMap(({ kind, arguments: args }) => {
+            const [type, props] = args ?? [];
+            return type === undefined || !supplied.includes(type)
+              ? []
+              : listRawElementNames(type).map((rawName) => ({ kind, rawName, props }));
+          });
+        reportIfForbidden(node, element?.rawName, () =>
+          element?.kind === 'bind' && element.props === undefined
+            ? { kind: 'dynamic' }
+            : resolvePropsArgumentInputType(element?.props),
         );
       },
     };
