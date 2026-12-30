@@ -156,7 +156,7 @@ type HasUnknownDefinition<TSchema> =
       : true;
 
 type HidesArray<TSchema> = TSchema extends unknown
-  ? HasUnknownDefinition<TSchema> extends true
+  ? true extends HasUnknownDefinition<TSchema>
     ? never
     : TSchema extends z.ZodLazy<z.ZodTypeAny> | z.ZodIntersection<z.ZodTypeAny, z.ZodTypeAny>
       ? true

@@ -962,9 +962,9 @@ const VALID: Readonly<Record<string, string>> = {
   列挙のパスパラメータ: `
     const params = z.object({ status: z.enum(['open', 'closed']) }).strict().readonly();
     keelPublicRoute({ method: 'get', path: '/api/{status}', request: { params }, response, handler });`,
-  型で表せないparams: `
+  型で表せないparamsとquery: `
     const params: z.AnyZodObject = z.object({ id: z.string() });
-    keelPublicRoute({ method: 'get', path: '/api/{id}' as \`/\${string}\`, request: { params }, response, handler });`,
+    keelPublicRoute({ method: 'get', path: '/api/{id}' as \`/\${string}\`, request: { params, query: params }, response, handler });`,
   配列とオブジェクトのquery: `
     const query = z.object({
       tag: z.array(z.string()).min(1).optional().default([]),
