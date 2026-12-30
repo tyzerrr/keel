@@ -1,5 +1,15 @@
-import { KeelEnvSchema, newInvalidArgumentError, type TenantId, type UserId } from '@keel/runtime';
-import { createKeelApp, createQaAuthMiddleware, newKeelContext } from '@keel/runtime/http';
+import {
+  defineSeedScenarios,
+  IdempotencyLeaseDurationMsSchema,
+  KeelEnvSchema,
+  KeelQaResetResponseSchema,
+  newInternalError,
+  newInvalidArgumentError,
+  type TenantId,
+  type UserId,
+} from '@keel/runtime';
+import { createMemoryIdempotencyStore, keelRoute } from '@keel/runtime/http';
+import { createKeelQaApp } from '@keel/runtime/qa';
 import {
   QA_ROLE_COOKIE,
   QA_ROLE_HEADER,
@@ -8,7 +18,8 @@ import {
   QA_USER_COOKIE,
   QA_USER_HEADER,
 } from '@keel/runtime/qa-protocol';
-import { err, ok } from 'neverthrow';
+import { createFakeKeelDatabase } from '@keel/runtime/testing';
+import { err, errAsync, ok, okAsync } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import {
@@ -26,7 +37,6 @@ import {
   type QaCookieDomain,
   type QaCookiePath,
   type QaRole,
-  QaRoleSchema,
   type QaSession,
   type QaSessionCookie,
 } from './qa-session.type.ts';
@@ -303,26 +313,47 @@ describe('newQaSessionCookies', () => {
 describe('resolveQaActorFromHeaders', () => {
   const AppRoleSchema = z.enum(['admin', 'accounting', 'viewer']);
 
-  const newServerApp = <TRole extends string>(
-    roleSchema: z.ZodType<TRole, z.ZodTypeDef, unknown>,
-  ) => {
-    const app = createKeelApp<TRole>({
-      reportInternalError: () => undefined,
-      authMiddleware: createQaAuthMiddleware({
-        keelEnv: KeelEnvSchema.parse('qa'),
-        roleSchema,
+  const HyphenRoleSchema = z.enum(['admin', 'accounting', 'viewer', 'billing_admin-2']);
+
+  type ServerRole = z.infer<typeof HyphenRoleSchema>;
+
+  const ServerSessionSchema = z.object({ tenant: z.string(), role: z.string() }).strict();
+
+  const readServerActor = async (
+    roleSchema: z.ZodType<ServerRole, z.ZodTypeDef, unknown>,
+    headers: Readonly<Record<string, string>>,
+  ): Promise<unknown> => {
+    const app = createKeelQaApp<ServerRole>({
+      keelEnv: KeelEnvSchema.parse('qa'),
+      runId: null,
+      roleSchema,
+      routes: [
+        keelRoute({
+          method: 'get',
+          path: '/session',
+          access: ['admin', 'accounting', 'viewer', 'billing_admin-2'],
+          request: {},
+          response: { status: 200, description: 'session', schema: ServerSessionSchema },
+          handler: ({ ctx }) => okAsync({ tenant: ctx.tenantId, role: ctx.role }),
+        }),
+      ],
+      db: createFakeKeelDatabase({ now: () => new Date('2026-01-01T00:00:00.000Z') }),
+      idempotencyStore: createMemoryIdempotencyStore({
+        leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(600_000),
       }),
-    });
-    app.get('/session', (c) => {
-      const keel = newKeelContext(c);
-      return keel.json(
-        {
-          actor: keel.auth === null ? null : { tenant: keel.auth.tenantId, role: keel.auth.role },
-        },
-        200,
-      );
-    });
-    return app;
+      reportInternalError: () => undefined,
+      seed: {
+        registry: defineSeedScenarios({
+          empty: {
+            epoch: '2026-01-01T00:00:00Z',
+            run: () => errAsync(newInternalError(new Error('シードは使わない'))),
+          },
+        }),
+        manifestSchema: KeelQaResetResponseSchema,
+      },
+    })._unsafeUnwrap();
+    const response = await app.fetch(new Request('http://localhost/session', { headers }));
+    return response.status === 401 ? null : response.json();
   };
 
   it.each<
@@ -440,27 +471,21 @@ describe('resolveQaActorFromHeaders', () => {
       },
       null,
     ],
-  ])('サーバーの QA 認証ミドルウェアと同じ結果を返す: %s', async (_label, headers, expected) => {
-    const app = newServerApp(AppRoleSchema);
-    const serverResponse = await app.request('/session', { headers });
-    const serverBody: unknown = await serverResponse.json();
+  ])('createKeelQaApp の QA 認証と同じ結果を返す: %s', async (_label, headers, expected) => {
+    const serverActor = await readServerActor(AppRoleSchema, headers);
 
     expect(resolveQaActorFromHeaders({ headers, roleSchema: AppRoleSchema })).toEqual(expected);
-    expect(serverBody).toEqual({ actor: expected });
+    expect(serverActor).toEqual(expected);
   });
 
   it('ハイフン・アンダースコアを含むロール形式（billing_admin-2）も対応する roleSchema でサーバーと同様に解決する', async () => {
     const headers = { cookie: 'keel_qa_tenant=tenant%2Db; keel_qa_role=billing_admin%2D2' };
-    const app = newServerApp(QaRoleSchema);
-    const serverResponse = await app.request('/session', { headers });
-    const serverBody: unknown = await serverResponse.json();
+    const serverActor = await readServerActor(HyphenRoleSchema, headers);
 
-    expect(resolveQaActorFromHeaders({ headers, roleSchema: QaRoleSchema })).toEqual({
+    expect(resolveQaActorFromHeaders({ headers, roleSchema: HyphenRoleSchema })).toEqual({
       tenant: 'tenant-b',
       role: 'billing_admin-2',
     });
-    expect(serverBody).toEqual({
-      actor: { tenant: 'tenant-b', role: 'billing_admin-2' },
-    });
+    expect(serverActor).toEqual({ tenant: 'tenant-b', role: 'billing_admin-2' });
   });
 });
