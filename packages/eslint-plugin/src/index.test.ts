@@ -139,7 +139,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-naive-timestamp',
   'no-optional-openapi-body',
   'no-parallel-queries-in-transaction',
-  'no-query-cache-call-in-render',
   'no-raw-date-format',
   'no-raw-form-elements',
   'no-react-data-mutation',
