@@ -223,7 +223,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(48);
-    expect(strictKeys.size).toBe(71);
+    expect(strictKeys.size).toBe(72);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -239,7 +239,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(119);
+    expect(severities).toHaveLength(120);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -672,6 +672,12 @@ describe('@keel/eslint-plugin', () => {
       'require-state-check-after-idempotent-write-in-e2e',
       '/repo/e2e/qa/clients.list.qa.spec.ts',
       "import { test } from '../fixtures.ts'; test('[QA-clients.list-C09][B2B:idempotency] t', async ({ qa }) => { await qa.apiRequest('POST', path, { data }); });",
+    ],
+    [
+      'strict',
+      'no-raw-route-registration',
+      '/repo/apps/api/src/app.ts',
+      "import { createKeelApp } from '@keel/runtime/http'; createKeelApp({ reportInternalError }).get('/api/x', handler);",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });

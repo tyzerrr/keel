@@ -31,6 +31,7 @@ import { noQueryCacheCallInRenderRule } from './rules/no-query-cache-call-in-ren
 import { noRawDateFormatRule } from './rules/no-raw-date-format.ts';
 import { noRawDbRule } from './rules/no-raw-db.ts';
 import { noRawFormElementsRule } from './rules/no-raw-form-elements.ts';
+import { noRawRouteRegistrationRule } from './rules/no-raw-route-registration.ts';
 import { noRealTimeWaitInTestsRule } from './rules/no-real-time-wait-in-tests.ts';
 import { noReactDataMutationRule } from './rules/no-react-data-mutation.ts';
 import { noReexportGuardedApiRule } from './rules/no-reexport-guarded-api.ts';
@@ -145,6 +146,7 @@ export const rules = {
   'no-inconsistent-idempotency-key-in-e2e': noInconsistentIdempotencyKeyInE2eRule,
   'require-state-check-after-idempotent-write-in-e2e':
     requireStateCheckAfterIdempotentWriteInE2eRule,
+  'no-raw-route-registration': noRawRouteRegistrationRule,
 };
 
 const basePlugin = {
@@ -231,6 +233,7 @@ const strictRules = {
   '@keel/require-query-key-factory': 'error',
   '@keel/no-inconsistent-idempotency-key-in-e2e': 'error',
   '@keel/require-state-check-after-idempotent-write-in-e2e': 'error',
+  '@keel/no-raw-route-registration': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
