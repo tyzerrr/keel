@@ -1,19 +1,9 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noNonStrictZodObjectRule } from './no-non-strict-zod-object.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const apiTypeFile = '/repo/apps/api/src/domain/invoice.type.ts';
 const webTypeFile = '/repo/apps/web/src/features/invoice/form.type.tsx';
@@ -21,6 +11,43 @@ const sharedTypeFile = '/repo/packages/shared/src/schemas/user.type.ts';
 
 ruleTester.run('no-non-strict-zod-object', noNonStrictZodObjectRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'z.object',
+      args: '{ id: z.string() }',
+      prelude: "import { z } from 'zod';",
+      use: (call) => `export const A = ${call}.strict();`,
+      filename: apiTypeFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      except: ['cyclicCall'],
+    }),
+    ...newBypassSnippets({
+      target: 'local.object',
+      args: '{ id: 1 }',
+      prelude: "import * as local from './local-schema.ts';",
+      use: (call) => `export const A = ${call};`,
+      filename: apiTypeFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+    }),
+    {
+      name: '呼び出していない z.object の bind だけでは報告しない',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const newSchema = z.object.bind(z);",
+    },
+    {
+      name: 'satisfies で包んだスキーマに .strict() が付いていれば許可される',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const A = (z.object({ id: z.string() }) satisfies Schema).strict(); export const B = z.object({ id: z.string() }).strict() satisfies Schema;",
+    },
+    {
+      name: 'apps/api/src/__qa 配下の入れ子のディレクトリも対象外',
+      filename: 'C:\\repo\\apps\\api\\src\\__qa\\seeds\\seed.type.ts',
+      code: "import { z } from 'zod'; export const SeedSchema = z.object({ id: z.string() });",
+    },
+    {
+      name: '*.test.type.tsx も対象外',
+      filename: '/repo/apps/web/src/features/invoice/form.test.type.tsx',
+      code: "import { z } from 'zod'; export const TestSchema = z.object({ id: z.string() });",
+    },
     {
       name: 'zod の z.object(...).strict() は許可される',
       filename: apiTypeFile,
@@ -91,8 +118,75 @@ ruleTester.run('no-non-strict-zod-object', noNonStrictZodObjectRule, {
       filename: apiTypeFile,
       code: "import { z } from 'zod'; const bound = z.object.bind(z); export const A = z.object.call(z, { id: z.string() }).strict(); export const B = z.object.apply(z, [{ id: z.string() }]).strict(); export const C = bound({ id: z.string() }).strict();",
     },
+    {
+      name: '分岐を挟んでも、.strict() を打ち消さないメソッドの呼び出しは許可される',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; const DESCRIBE = 'describe'; export const A = (cond ? z.object({ id: z.string() }).strict() : other).readonly(); export const B = (z.object({ id: z.string() }).strict() ?? other)[DESCRIBE]('invoice'); export const C = (z.object({ id: z.string() }).strict().readonly satisfies () => unknown)();",
+    },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'z.object',
+      args: '{ id: z.string() }',
+      prelude: "import { z } from 'zod';",
+      use: (call) => `export const A = ${call};`,
+      filename: apiTypeFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      except: ['cyclicCall'],
+      errors: [{ messageId: 'requireStrictZodObject' }],
+    }),
+    ...newBypassCases({
+      target: 'ns.z',
+      prelude: "import * as ns from '@hono/zod-openapi';",
+      use: (x) => `export const A = ${x}.object({ id: 1 });`,
+      filename: apiTypeFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'requireStrictZodObject' }],
+    }),
+    ...newBypassCases({
+      target: 'z.looseObject',
+      args: '{ id: z.string() }',
+      prelude: "import { z } from 'zod/v4';",
+      use: (call) => `export const A = ${call}.strict();`,
+      filename: apiTypeFile,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      except: ['cyclicCall'],
+      errors: [{ messageId: 'requireStrictZodObject' }],
+    }),
+    {
+      name: 'let に入れた z.object を自身の戻り値で再代入しても停止し、両方の呼び出しがエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; let factory = z.object; factory = factory(input); export const A = factory({ id: z.string() });",
+      errors: [{ messageId: 'requireStrictZodObject' }, { messageId: 'requireStrictZodObject' }],
+    },
+    {
+      name: 'call / apply を入れ子にしたり変数へ退避したりしてもエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; const { call } = z.object; const forward = z.object.call.bind(z.object); export const A = z.object.call.call(z.object, z, {}); export const B = call(z, {}); export const C = forward(z, {});",
+      errors: [
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+      ],
+    },
+    {
+      name: 'z と default を重ねてたどった object もエラーになる',
+      filename: apiTypeFile,
+      code: "import * as ns from 'zod'; export const A = ns.default.z.object({ id: 1 }); export const B = ns.z.z.object({ id: 1 });",
+      errors: [{ messageId: 'requireStrictZodObject' }, { messageId: 'requireStrictZodObject' }],
+    },
+    {
+      name: '型アサーションで包んだ後の .strict() は認めず、包んだ後の .passthrough() による打ち消しは検出する',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const A = (z.object({ id: z.string() }) as unknown as Schema).strict(); export const B = (z.object({ id: z.string() }).strict() as Schema).passthrough();",
+      errors: [{ messageId: 'requireStrictZodObject' }, { messageId: 'requireStrictZodObject' }],
+    },
+    {
+      name: 'apps/api/src 直下以外の __qa ディレクトリは除外されない',
+      filename: '/repo/apps/web/src/__qa/seed.type.ts',
+      code: "import { z } from 'zod'; export const SeedSchema = z.object({ id: z.string() });",
+      errors: [{ messageId: 'requireStrictZodObject' }],
+    },
     {
       name: 'zod の z.object(...) に .strict() がないとエラーになる',
       filename: apiTypeFile,
@@ -198,6 +292,50 @@ ruleTester.run('no-non-strict-zod-object', noNonStrictZodObjectRule, {
       filename: apiTypeFile,
       code: "import { z } from 'zod/v4'; const loose = z.looseObject.bind(z); export const A = z.looseObject.call(z, { id: z.string() }); export const B = z.looseObject.apply(z, [{ id: z.string() }]); export const C = z.looseObject.bind(z)({ id: z.string() }); export const D = loose({ id: z.string() });",
       errors: [
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+      ],
+    },
+    {
+      name: 'const の算出キーで呼び出した strip / passthrough / catchall による打ち消しもエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; const STRIP = 'strip'; const PASS = 'passthrough'; const METHODS = { rest: 'catchall' }; export const A = z.object({ id: z.string() }).strict()[STRIP](); export const B = z.object({ id: z.string() }).strict()[PASS](); export const C = z.object({ id: z.string() }).strict()[METHODS.rest](z.unknown());",
+      errors: [
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+      ],
+    },
+    {
+      name: '名前を特定できない算出キーのメソッドを .strict() の後に呼び出すとエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const newSchema = (key: Key) => z.object({ id: z.string() }).strict()[key]();",
+      errors: [{ messageId: 'requireStrictZodObject' }],
+    },
+    {
+      name: 'ラッパーで包んだメソッドによる打ち消しもエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const A = (z.object({ id: z.string() }).strict().strip satisfies () => unknown)(); export const B = (z.object({ id: z.string() }).strict().passthrough satisfies () => unknown)();",
+      errors: [{ messageId: 'requireStrictZodObject' }, { messageId: 'requireStrictZodObject' }],
+    },
+    {
+      name: '.strict() の結果を分岐に入れた後の打ち消しもエラーになる',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const A = (cond ? z.object({ id: z.string() }).strict() : other).strip(); export const B = (z.object({ id: z.string() }).strict() ?? other).passthrough(); export const C = (cond && z.object({ id: z.string() }).strict()).catchall(z.unknown());",
+      errors: [
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+        { messageId: 'requireStrictZodObject' },
+      ],
+    },
+    {
+      name: '型検査を外すラッパーやオプショナルチェーンの後は、別のメソッドを挟んだ .strict() も認めない',
+      filename: apiTypeFile,
+      code: "import { z } from 'zod'; export const A = (z.object({ id: z.string() }) as unknown as Schema).readonly().strict(); export const B = (0, z.object({ id: z.string() })).readonly().strict(); export const C = z.object({ id: z.string() })?.readonly().strict(); export const D = z.object({ id: z.string() }).readonly?.().strict(); export const E = (z.object({ id: z.string() }).readonly as Method)().strict();",
+      errors: [
+        { messageId: 'requireStrictZodObject' },
         { messageId: 'requireStrictZodObject' },
         { messageId: 'requireStrictZodObject' },
         { messageId: 'requireStrictZodObject' },
