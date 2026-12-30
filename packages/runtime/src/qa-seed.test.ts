@@ -141,7 +141,8 @@ const withCounts = (
   counts: { ...manifest.counts, [tenantKey]: { invoices: invoiceCounts } },
 });
 
-const unchecked = (value: unknown): SeedManifest => z.custom<SeedManifest>().parse(value);
+const unchecked = (value: unknown): SeedManifest =>
+  z.custom<SeedManifest>((raw) => typeof raw === 'object' && raw !== null).parse(value);
 
 describe('qaId', () => {
   it('RFC 4122 の UUIDv5 形式の RecordId を返す', () => {

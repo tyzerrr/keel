@@ -117,7 +117,7 @@ describe('apiGet', () => {
       const params = { '': 'c-1', b: 'c-1' };
 
       const result = await apiGet({
-        path: z.custom<'/api/clients/{b}'>().parse(path),
+        path: z.custom<'/api/clients/{b}'>((value) => typeof value === 'string').parse(path),
         params,
         schema: ClientSchema,
       });
@@ -249,7 +249,9 @@ describe('apiMutation', () => {
       apiMutation({
         method: 'POST',
         path: '/api/clients',
-        body: z.custom<string>().parse(cyclic),
+        body: z
+          .custom<string>((value) => typeof value === 'object' && value !== null)
+          .parse(cyclic),
         schema: ClientSchema,
       }),
       KEY,

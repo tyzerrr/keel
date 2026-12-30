@@ -110,18 +110,6 @@ export const exemptions = [
     reason: 'QA Agent が開発中のファイル。開発が落ち着いたらオブジェクト引数へ書き換える。',
   },
   {
-    files: ['packages/runtime/src/qa-seed.test.ts'],
-    exempt: { group: 'no-zod-custom-without-validator' },
-    reason:
-      'QA スレッド担当ファイルの既存違反（144 行目の z.custom<SeedManifest>()）。検証関数付きへ改修したら免除を外す。',
-  },
-  {
-    files: ['packages/ui/src/api-request.test.ts'],
-    exempt: { group: 'no-zod-custom-without-validator' },
-    reason:
-      '所有外のテストファイルの既存違反（220 行目の循環参照テスト用 z.custom<string>()）。検証関数付きへ改修したら免除を外す。',
-  },
-  {
     files: ['packages/runtime/src/qa-protocol.type.ts'],
     exempt: { group: 'no-qa-auth-protocol-literals' },
     reason: 'QA 認証のヘッダー名・Cookie 名の定数の定義元。',
