@@ -1196,6 +1196,11 @@ const allowlistRuleFixtures = Object.fromEntries(
 );
 
 const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'e2e-must-not-import-apps': {
+    'apps/api/src/domain/client/client.ts': 'export const limit = 1;\n',
+    'e2e/fixtures.ts':
+      "import { limit } from '../apps/api/src/domain/client/client.ts';\nexport const bad = limit;\n",
+  },
   'no-circular': {
     'apps/api/src/domain/a.ts': "import { b } from './b.ts';\nexport const a = () => b;\n",
     'apps/api/src/domain/b.ts': "import { a } from './a.ts';\nexport const b = () => a;\n",
@@ -1384,7 +1389,7 @@ describe('dependency-cruiser preset (rule coverage)', () => {
       const root = createFixtureProject(files);
       const targets = [
         ...new Set(Object.keys(files).map((path) => path.split('/')[0] ?? path)),
-      ].filter((target) => target === 'apps' || target === 'packages');
+      ].filter((target) => ['apps', 'packages', 'e2e'].includes(target));
       const violations = await runCruise(root, targets);
       expect(violations).toContain(ruleName);
     },

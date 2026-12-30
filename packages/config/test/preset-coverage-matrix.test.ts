@@ -678,6 +678,7 @@ const DEPCRUISE_RULE_ZONES: Readonly<Record<string, DepcruiseZone>> = {
   'packages-only-shared-orphan': 'packages/*',
   'packages-only-shared-to': 'packages/*',
   'packages-must-not-import-apps': 'packages/*',
+  'e2e-must-not-import-apps': 'e2e',
   'shared-no-node-builtins': 'packages/shared',
   'shared-no-server-runtime-or-packages': 'packages/shared',
   'shared-runtime-no-qa-protocol': 'packages/shared',

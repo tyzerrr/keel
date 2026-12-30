@@ -443,6 +443,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'packages-only-shared-orphan',
       'packages-only-shared-to',
       'packages-must-not-import-apps',
+      'e2e-must-not-import-apps',
       'shared-no-node-builtins',
       'shared-no-server-runtime-or-packages',
       'shared-runtime-no-qa-protocol',
