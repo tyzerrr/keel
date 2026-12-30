@@ -30,6 +30,108 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
       filename: INTERACTOR_FILE,
       code: `import type { AuthContext } from '@keel/runtime'; ${TX_TYPE_IMPORT} type Loop = { readonly next: Loop }; export const run = ${fn};`,
     })),
+    ...(
+      [
+        [
+          'keyof で取り出した tx のキー',
+          "import type { RwTxContext } from '@keel/runtime'; export const run = (key: keyof RwTxContext<Role>) => Promise.all([a, b]);",
+        ],
+        [
+          '別モジュールの同名の型',
+          "import type { RwTxContext } from 'other-pkg'; export const run = (tx: RwTxContext) => Promise.all([a, b]);",
+        ],
+        [
+          '別モジュールの入れ子の名前空間にある同名の型',
+          "import type * as other from 'other-pkg'; export const run = (tx: other.Nested.RwTxContext) => Promise.all([a, b]);",
+        ],
+        [
+          '@keel/runtime の入れ子の名前空間にある同名の型',
+          "import type * as keel from '@keel/runtime'; export const run = (tx: keel.Nested.RwTxContext) => Promise.all([a, b]);",
+        ],
+        [
+          '別モジュールからインライン import した同名の型',
+          "export const run = (tx: import('other-pkg').RwTxContext) => Promise.all([a, b]);",
+        ],
+        [
+          '入れ子の名前空間からインライン import した同名の型',
+          "export const run = (tx: import('@keel/runtime').Nested.RwTxContext) => Promise.all([a, b]);",
+        ],
+        [
+          'モジュール全体のインライン import',
+          "export const run = (keel: import('@keel/runtime')) => Promise.all([a, b]);",
+        ],
+        [
+          '別モジュールの同名の型を継承したインターフェース',
+          "import type * as other from 'other-pkg'; interface MyTx extends other.RwTxContext {} export const run = (tx: MyTx) => Promise.all([a, b]);",
+        ],
+        [
+          '互いを継承し続けるインターフェース',
+          'interface Ping extends Pong {} interface Pong extends Ping {} export const run = (input: Ping) => Promise.all([a, b]);',
+        ],
+        [
+          '内側の同名の型で隠した tx の型',
+          `${TX_TYPE_IMPORT} type Input = RwTxContext<Role>; export const outer = () => { type Input = string; return (input: Input) => Promise.all([a, b]); };`,
+        ],
+      ] as const
+    ).map(([label, code]) => ({
+      name: `tx の型を引数に取らない関数の中の並列実行は許可される: ${label}`,
+      filename: INTERACTOR_FILE,
+      code,
+    })),
+    ...[
+      [
+        '自分自身を参照する型別名',
+        'type Loop = Loop | Loop; export const run: Loop = (ctx) => Promise.all([a, b]);',
+      ],
+      [
+        'tx を取る関数をプロパティに持つだけの型',
+        'interface Handlers { readonly save: (tx: RwTxContext<Role>) => Saved } export const run = ((ctx) => Promise.all([a, b])) satisfies Handlers;',
+      ],
+      [
+        'tx を取る関数を引数に取る関数型の別名',
+        'type Run = (save: (tx: RwTxContext<Role>) => Saved) => Saved; export const run: Run = (save) => Promise.all([a, b]);',
+      ],
+      [
+        '論理積の左辺に置いた関数',
+        'export const save: (tx: RwTxContext<Role>) => Saved = ((ctx) => Promise.all([a, b])) && other;',
+      ],
+    ].map(([label, code]) => ({
+      name: `型注釈の関数型が tx を取らなければ並列実行は許可される: ${label}`,
+      filename: INTERACTOR_FILE,
+      code: `${TX_TYPE_IMPORT} ${code}`,
+    })),
+    ...(
+      [
+        [
+          '内側のコールバックごとに別のトランザクションを開く',
+          "import { createScopedReader } from '@keel/runtime'; export const run = (container, ctx, ids) => Promise.all(ids.map((id) => container.db.readOnlyTransaction(ctx, (tx) => createScopedReader(tx, t).findById(id))));",
+        ],
+        [
+          'テーブルだけを外側の引数で受け取る',
+          "import { createScopedReader } from '@keel/runtime'; export const run = (container, ctx, table, ids) => Promise.all(ids.map((id) => container.db.readOnlyTransaction(ctx, (tx) => createScopedReader(tx, table).findById(id))));",
+        ],
+        [
+          'ファイル内で定義した同名の関数',
+          'const createScopedReader = (source, table) => source.open(table); export const run = (source, q) => { const r = createScopedReader(source, t); return Promise.all([r.findPage(q), r.count(q)]); };',
+        ],
+        [
+          '引数で隠した同名の関数',
+          "import { createScopedReader } from '@keel/runtime'; export const run = (createScopedReader, source) => Promise.all([createScopedReader(source, t), b]);",
+        ],
+        [
+          '別モジュールの同名の関数',
+          "import { createScopedRepo } from 'other-pkg'; export const run = (source) => Promise.all([createScopedRepo(source, t), b]);",
+        ],
+        [
+          '引数の関数が返した tx を内側の関数だけで使う',
+          "import { createScopedReader } from '@keel/runtime'; export const run = (open, ids) => Promise.all(ids.map((id) => { const tx = open(id); return createScopedReader(tx, t).findById(id); }));",
+        ],
+      ] as const
+    ).map(([label, code]) => ({
+      name: `開かれた tx を受け取らない関数の中の並列実行は許可される: ${label}`,
+      filename: REPOSITORY_FILE,
+      code,
+    })),
     ...newBypassSnippets({
       target: 'Result.combine',
       args: '[a, b]',
@@ -130,6 +232,174 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
       code: `${TX_TYPE_IMPORT} export const save: (tx: RwTxContext<Role>) => Saved = (tx) => Promise.all([a, b]);`,
       errors: [parallelError],
     },
+    ...[
+      [
+        '引数と同名の型別名',
+        'type Input = { readonly tx: RwTxContext<Role> }; export const save = (Input: Input) => Promise.all([a, b]);',
+      ],
+      [
+        '内側の変数と同名の型別名',
+        'type Local = RwTxContext<Role>; export const outer = () => { const Local = 1; return (tx: Local) => Promise.all([a, b]); };',
+      ],
+      [
+        'tx を継承したインターフェース',
+        'interface MyTx extends RwTxContext<Role> {} export const save = (tx: MyTx) => Promise.all([a, b]);',
+      ],
+      [
+        '名前空間の tx を継承したインターフェース',
+        "import type * as keel from '@keel/runtime'; interface MyTx extends keel.RwTxContext<Role> {} export const save = (tx: MyTx) => Promise.all([a, b]);",
+      ],
+      [
+        'tx を持つインターフェースの継承',
+        'interface Base { readonly tx: RwTxContext<Role> } interface Input extends Base { readonly id: string } export const save = (input: Input) => Promise.all([a, b]);',
+      ],
+      [
+        '継承元の型引数の tx',
+        'interface Input extends Holder<RwTxContext<Role>> {} export const save = (input: Input) => Promise.all([a, b]);',
+      ],
+      [
+        'readonly タプルの rest 引数',
+        'export const save = (...args: readonly [RwTxContext<Role>, Input]) => Promise.all([a, b]);',
+      ],
+      [
+        '分割代入したタプル',
+        'export const save = ([tx, input]: [RwTxContext<Role>, Input]) => Promise.all([a, b]);',
+      ],
+      [
+        '名前つきタプルの要素',
+        'export const save = (...args: [tx: RwTxContext<Role>, input: Input]) => Promise.all([a, b]);',
+      ],
+      [
+        '省略できるタプルの要素',
+        'export const save = (...args: [Input, RwTxContext<Role>?]) => Promise.all([a, b]);',
+      ],
+      [
+        'タプルの残余要素',
+        'export const save = (...args: [Input, ...RwTxContext<Role>[]]) => Promise.all([a, b]);',
+      ],
+      ['配列の要素', 'export const save = (...txs: RwTxContext<Role>[]) => Promise.all([a, b]);'],
+      [
+        'インライン import した tx',
+        "export const save = (tx: import('@keel/runtime').RwTxContext<Role>) => Promise.all([a, b]);",
+      ],
+      [
+        'インライン import した型の型引数の tx',
+        "export const save = (input: import('./holder.ts').Holder<RwTxContext<Role>>) => Promise.all([a, b]);",
+      ],
+    ].map(([label, code]) => ({
+      name: `引数の型をたどって tx を見つける: ${label}`,
+      filename: INTERACTOR_FILE,
+      code: `${TX_TYPE_IMPORT} ${code}`,
+      errors: [parallelError],
+    })),
+    ...[
+      [
+        '関数型の別名',
+        'type SaveFn = (tx: RwTxContext<Role>) => Saved; export const save: SaveFn = (tx) => Promise.all([a, b]);',
+      ],
+      [
+        '呼び出しシグネチャを持つインターフェース',
+        'interface SaveFn { (tx: RwTxContext<Role>): Saved } export const save: SaveFn = (tx) => Promise.all([a, b]);',
+      ],
+      [
+        '呼び出しシグネチャを継承したインターフェース',
+        'interface Base { (tx: RwTxContext<Role>): Saved } interface SaveFn extends Base {} export const save: SaveFn = (tx) => Promise.all([a, b]);',
+      ],
+      [
+        '呼び出しシグネチャを持つオブジェクト型',
+        'export const save: { (tx: RwTxContext<Role>): Saved } = (tx) => Promise.all([a, b]);',
+      ],
+      [
+        '関数型のユニオンと交差',
+        'type SaveFn = undefined | (Named & ((tx: RwTxContext<Role>) => Saved)); export const save: SaveFn = (tx) => Promise.all([a, b]);',
+      ],
+      [
+        'satisfies の関数型',
+        'export const save = ((tx) => Promise.all([a, b])) satisfies (tx: RwTxContext<Role>) => Saved;',
+      ],
+      [
+        'as の関数型',
+        'export const save = ((tx) => Promise.all([a, b])) as (tx: RwTxContext<Role>) => Saved;',
+      ],
+      [
+        '山括弧の型アサーションの関数型',
+        'export const save = <(tx: RwTxContext<Role>) => Saved>((tx) => Promise.all([a, b]));',
+      ],
+      [
+        '呼び出しの引数に置いた satisfies の関数型',
+        'type SaveFn = (tx: RwTxContext<Role>) => Saved; export const save = register(((tx) => Promise.all([a, b])) satisfies SaveFn);',
+      ],
+      [
+        '条件分岐の内側の関数',
+        'export const save: (tx: RwTxContext<Role>) => Saved = cond ? (tx) => Promise.all([a, b]) : (tx) => okAsync(tx);',
+      ],
+      [
+        '論理分岐の内側の関数',
+        'export const save: (tx: RwTxContext<Role>) => Saved = custom ?? ((tx) => Promise.all([a, b]));',
+      ],
+      [
+        '条件分岐の外側に付けた satisfies',
+        'export const save = (cond ? (tx) => Promise.all([a, b]) : other) satisfies (tx: RwTxContext<Role>) => Saved;',
+      ],
+    ].map(([label, code]) => ({
+      name: `関数に付いた型から tx を見つける: ${label}`,
+      filename: INTERACTOR_FILE,
+      code: `${TX_TYPE_IMPORT} ${code}`,
+      errors: [parallelError],
+    })),
+    ...newBypassCases({
+      target: 'keel.createScopedReader',
+      args: 'tx, clientsTable',
+      prelude: "import * as keel from '@keel/runtime';",
+      use: (call) => `export const list = async (tx) => { ${call}; return Promise.all([a, b]); };`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [parallelError],
+    }),
+    ...newBypassCases({
+      target: 'tx',
+      prelude: "import { createScopedRepo } from '@keel/runtime';",
+      use: (value) =>
+        `export const bulkCreate = async (tx, items) => Promise.all(items.map(async (item) => createScopedRepo(${value}, clientsTable).insert(item)));`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await'],
+      errors: [parallelError],
+    }),
+    ...[
+      [
+        '別ファイルの型だけを付けたリポジトリのメソッド',
+        'export const clientRepository: ClientRepository = { list: (tx, q) => { const r = createScopedReader(tx, t); return ResultAsync.combine([r.findPage(q), r.count(q)]); } };',
+      ],
+      [
+        '内側のコールバックで外側の tx を使うメソッド',
+        'export const clientRepository: ClientRepository = { bulkCreate: (tx, items) => Promise.all(items.map((item) => createScopedRepo(tx, t).insert(item))) };',
+      ],
+      [
+        '分割代入した外側の tx',
+        'export const bulkCreate = ({ tx, items }) => Promise.all(items.map((item) => createScopedRepo(tx, t).insert(item)));',
+      ],
+      [
+        '既定値つきの外側の tx',
+        'export const bulkCreate = (items, tx = current) => Promise.all(items.map((item) => createScopedRepo(tx, t).insert(item)));',
+      ],
+      [
+        '変数に代入し直した外側の tx',
+        'export const bulkCreate = (tx, items) => { const active = tx; return Promise.all(items.map((item) => createScopedRepo(active, t).insert(item))); };',
+      ],
+      [
+        '外側の引数のプロパティの tx',
+        'export const bulkCreate = (input) => Promise.all(input.items.map((item) => createScopedRepo(input.tx, t).insert(item)));',
+      ],
+      [
+        '.call で渡した外側の tx',
+        'export const bulkCreate = (tx, items) => Promise.all(items.map((item) => createScopedRepo.call(undefined, tx, t).insert(item)));',
+      ],
+    ].map(([label, code]) => ({
+      name: `型注釈のない tx を createScopedReader / createScopedRepo の呼び出しから見つける: ${label}`,
+      filename: REPOSITORY_FILE,
+      code: `import { createScopedReader, createScopedRepo } from '@keel/runtime'; import { ResultAsync } from 'neverthrow'; ${code}`,
+      errors: [parallelError],
+    })),
     {
       name: '関数宣言と、tx を取る関数から呼ばれるヘルパーの中も検出する',
       filename: INTERACTOR_FILE,

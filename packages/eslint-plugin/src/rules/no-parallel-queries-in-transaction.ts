@@ -1,5 +1,5 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { findEnclosingFunction, readImportedName } from '../ast.ts';
+import { findEnclosingFunction, readImportedName, readMemberPropertyName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { climbWrappers } from '../expression.ts';
 import { isApiProductionFile, isQaFile } from '../file-target.ts';
@@ -11,7 +11,7 @@ import {
   readTypeModulePath,
   traceOrigins,
 } from '../origin.ts';
-import type { TraceState, ValueOrigin } from '../origin.type.ts';
+import type { ModulePath, TraceState, ValueOrigin } from '../origin.type.ts';
 
 const TX_METHODS: ReadonlySet<string | null | undefined> = new Set([
   'readOnlyTransaction',
@@ -23,7 +23,11 @@ const TX_CONTEXT_TYPES: ReadonlySet<string | null | undefined> = new Set([
   'RwTxContext',
 ]);
 
+const RUNTIME_MODULE = '@keel/runtime';
+
 const COMBINE_METHODS = ['combine', 'combineWithAllErrors'];
+
+const SCOPED_REPO_FACTORIES = ['createScopedReader', 'createScopedRepo'];
 
 const PROMISE_PARALLEL_METHODS = ['all', 'allSettled'];
 
@@ -109,12 +113,24 @@ const listReachableFunctions = (
     .flatMap((invocation) => [invocation.callee, ...(invocation.arguments ?? call.arguments)])
     .flatMap((node) => listFunctionValues(node, sourceCode));
 
-const listTypeParts = (
+const findLocalTypeNodes = (
+  scope: TSESLint.Scope.Scope | null,
+  name: string,
+): readonly TSESTree.Node[] => {
+  if (scope === null) {
+    return [];
+  }
+  const types = (scope.set.get(name)?.defs ?? [])
+    .filter(({ type }) => type === TSESLint.Scope.DefinitionType.Type)
+    .map(({ node }) => node);
+  return types.length > 0 ? types : findLocalTypeNodes(scope.upper, name);
+};
+
+const listComposedTypes = (
   type: TSESTree.Node,
   sourceCode: TraceState['sourceCode'],
 ): readonly TSESTree.Node[] => {
   switch (type.type) {
-    case AST_NODE_TYPES.TSTypeAnnotation:
     case AST_NODE_TYPES.TSTypeAliasDeclaration:
       return [type.typeAnnotation];
     case AST_NODE_TYPES.TSUnionType:
@@ -123,21 +139,88 @@ const listTypeParts = (
     case AST_NODE_TYPES.TSTypeLiteral:
       return type.members;
     case AST_NODE_TYPES.TSInterfaceDeclaration:
-      return type.body.body;
-    case AST_NODE_TYPES.TSPropertySignature:
-      return type.typeAnnotation === undefined ? [] : [type.typeAnnotation];
+      return [...type.body.body, ...type.extends];
     case AST_NODE_TYPES.TSTypeReference:
-      return [
-        ...(type.typeArguments?.params ?? []),
-        ...(type.typeName.type === AST_NODE_TYPES.Identifier
-          ? (ASTUtils.findVariable(sourceCode.getScope(type), type.typeName)?.defs ?? [])
-              .filter((definition) => definition.type === TSESLint.Scope.DefinitionType.Type)
-              .map((definition) => definition.node)
-          : []),
-      ];
+    case AST_NODE_TYPES.TSInterfaceHeritage: {
+      const name = type.type === AST_NODE_TYPES.TSTypeReference ? type.typeName : type.expression;
+      return name.type === AST_NODE_TYPES.Identifier
+        ? findLocalTypeNodes(sourceCode.getScope(type), name.name)
+        : [];
+    }
     default:
       return [];
   }
+};
+
+const listContainedTypes = (type: TSESTree.Node): readonly TSESTree.Node[] => {
+  switch (type.type) {
+    case AST_NODE_TYPES.TSTypeAnnotation:
+    case AST_NODE_TYPES.TSOptionalType:
+    case AST_NODE_TYPES.TSRestType:
+      return [type.typeAnnotation];
+    case AST_NODE_TYPES.TSPropertySignature:
+      return type.typeAnnotation === undefined ? [] : [type.typeAnnotation];
+    case AST_NODE_TYPES.TSTypeOperator:
+      return type.operator === 'readonly' && type.typeAnnotation !== undefined
+        ? [type.typeAnnotation]
+        : [];
+    case AST_NODE_TYPES.TSTupleType:
+      return type.elementTypes;
+    case AST_NODE_TYPES.TSNamedTupleMember:
+    case AST_NODE_TYPES.TSArrayType:
+      return [type.elementType];
+    case AST_NODE_TYPES.TSTypeReference:
+    case AST_NODE_TYPES.TSInterfaceHeritage:
+    case AST_NODE_TYPES.TSImportType:
+      return type.typeArguments?.params ?? [];
+    default:
+      return [];
+  }
+};
+
+const readHeritagePath = (
+  expression: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+  path: ModulePath['path'] = [],
+): ModulePath | null => {
+  if (expression.type === AST_NODE_TYPES.Identifier) {
+    return readTypeModulePath(expression, sourceCode, path);
+  }
+  return expression.type === AST_NODE_TYPES.MemberExpression
+    ? readHeritagePath(expression.object, sourceCode, [readMemberPropertyName(expression), ...path])
+    : null;
+};
+
+const readQualifierPath = (qualifier: TSESTree.EntityName | null): ModulePath['path'] => {
+  if (qualifier?.type === AST_NODE_TYPES.TSQualifiedName) {
+    return [...readQualifierPath(qualifier.left), qualifier.right.name];
+  }
+  return qualifier?.type === AST_NODE_TYPES.Identifier ? [qualifier.name] : [];
+};
+
+const readModuleTypePath = (
+  type: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+): ModulePath | null => {
+  switch (type.type) {
+    case AST_NODE_TYPES.TSTypeReference:
+      return readTypeModulePath(type.typeName, sourceCode);
+    case AST_NODE_TYPES.TSInterfaceHeritage:
+      return readHeritagePath(type.expression, sourceCode);
+    case AST_NODE_TYPES.TSImportType:
+      return { source: type.source.value, path: readQualifierPath(type.qualifier) };
+    default:
+      return null;
+  }
+};
+
+const isTxContextType = (type: TSESTree.Node, sourceCode: TraceState['sourceCode']): boolean => {
+  const modulePath = readModuleTypePath(type, sourceCode);
+  return (
+    modulePath?.source === RUNTIME_MODULE &&
+    modulePath.path.length === 1 &&
+    TX_CONTEXT_TYPES.has(modulePath.path[0])
+  );
 };
 
 const holdsTxContext = (
@@ -148,14 +231,13 @@ const holdsTxContext = (
   if (visited.has(type)) {
     return false;
   }
-  if (
-    type.type === AST_NODE_TYPES.TSTypeReference &&
-    TX_CONTEXT_TYPES.has(readTypeModulePath(type.typeName, sourceCode)?.path.at(-1))
-  ) {
+  if (isTxContextType(type, sourceCode)) {
     return true;
   }
   const next = new Set([...visited, type]);
-  return listTypeParts(type, sourceCode).some((part) => holdsTxContext(part, sourceCode, next));
+  return [...listComposedTypes(type, sourceCode), ...listContainedTypes(type)].some((part) =>
+    holdsTxContext(part, sourceCode, next),
+  );
 };
 
 const isTxParameter = (
@@ -170,19 +252,100 @@ const isTxParameter = (
   );
 };
 
-const listDeclaredParameters = (fn: TSESTree.Node): readonly TSESTree.Parameter[] => {
-  const { parent } = climbWrappers(fn);
-  const type =
-    parent?.type === AST_NODE_TYPES.VariableDeclarator
-      ? parent.id.typeAnnotation?.typeAnnotation
+const listAncestorsWithin = (
+  node: TSESTree.Node,
+  outermost: TSESTree.Node,
+): readonly TSESTree.Node[] =>
+  node === outermost || node.parent === undefined
+    ? []
+    : [node.parent, ...listAncestorsWithin(node.parent, outermost)];
+
+const listDeclaredTypes = (fn: TSESTree.Node): readonly TSESTree.Node[] => {
+  const outermost = climbWrappers(fn, { branches: true });
+  const asserted = listAncestorsWithin(fn, outermost).flatMap((node) =>
+    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
+    node.type === AST_NODE_TYPES.TSAsExpression ||
+    node.type === AST_NODE_TYPES.TSTypeAssertion
+      ? [node.typeAnnotation]
+      : [],
+  );
+  const annotation =
+    outermost.parent?.type === AST_NODE_TYPES.VariableDeclarator
+      ? outermost.parent.id.typeAnnotation
       : undefined;
-  return type?.type === AST_NODE_TYPES.TSFunctionType ? type.params : [];
+  return annotation === undefined ? asserted : [...asserted, annotation.typeAnnotation];
 };
 
+const listSignatureParameters = (
+  type: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+  visited: ReadonlySet<TSESTree.Node> = new Set(),
+): readonly TSESTree.Parameter[] => {
+  if (visited.has(type)) {
+    return [];
+  }
+  if (
+    type.type === AST_NODE_TYPES.TSFunctionType ||
+    type.type === AST_NODE_TYPES.TSCallSignatureDeclaration
+  ) {
+    return type.params;
+  }
+  const next = new Set([...visited, type]);
+  return listComposedTypes(type, sourceCode).flatMap((part) =>
+    listSignatureParameters(part, sourceCode, next),
+  );
+};
+
+const listDeclaredParameters = (
+  fn: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+): readonly TSESTree.Parameter[] =>
+  listDeclaredTypes(fn).flatMap((type) => listSignatureParameters(type, sourceCode));
+
 const takesTxContext = (fn: TSESTree.FunctionLike, sourceCode: TraceState['sourceCode']): boolean =>
-  [...fn.params, ...listDeclaredParameters(fn)].some((parameter) =>
+  [...fn.params, ...listDeclaredParameters(fn, sourceCode)].some((parameter) =>
     isTxParameter(parameter, sourceCode),
   );
+
+const isScopedRepoFactory = (
+  callee: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+): boolean =>
+  SCOPED_REPO_FACTORIES.some((factory) =>
+    isModuleReference(
+      callee,
+      sourceCode,
+      (source) => source === RUNTIME_MODULE,
+      [factory],
+      TRACE_OPTIONS,
+    ),
+  );
+
+const listParameterOwners = (
+  node: TSESTree.Node,
+  sourceCode: TraceState['sourceCode'],
+): readonly TSESTree.Node[] =>
+  traceOrigins(node, sourceCode, TRACE_OPTIONS).flatMap((origin) => {
+    const { parent } = origin.node;
+    return ASTUtils.isFunction(parent) ? [parent] : [];
+  });
+
+const listScopedRepoUsers = (
+  call: TSESTree.CallExpression,
+  sourceCode: TraceState['sourceCode'],
+): readonly TSESTree.Node[] => {
+  const invocations = listPossibleInvocations(call, sourceCode, TRACE_OPTIONS).filter(
+    ({ callee }) => isScopedRepoFactory(callee, sourceCode),
+  );
+  if (invocations.length === 0) {
+    return [];
+  }
+  const enclosing = findEnclosingFunction(call);
+  const owners = invocations
+    .flatMap((invocation) => invocation.arguments?.slice(0, 1) ?? [])
+    .flatMap((tx) => listParameterOwners(tx, sourceCode));
+  return enclosing === null ? owners : [enclosing, ...owners];
+};
 
 const isInsideAny = (node: TSESTree.Node, functions: ReadonlySet<TSESTree.Node>): boolean => {
   const enclosing = findEnclosingFunction(node);
@@ -214,12 +377,12 @@ export const noParallelQueriesInTransactionRule = createRule<[], 'parallelQuerie
     type: 'problem',
     docs: {
       description:
-        'Disallow ResultAsync.combine, ResultAsync.combineWithAllErrors, Promise.all, and Promise.allSettled inside readOnlyTransaction or readWriteTransaction callbacks and functions that take a transaction context',
+        'Disallow ResultAsync.combine, ResultAsync.combineWithAllErrors, Promise.all, and Promise.allSettled inside readOnlyTransaction or readWriteTransaction callbacks and functions that take a transaction context or call createScopedReader or createScopedRepo',
     },
     schema: [],
     messages: {
       parallelQueriesInTransaction:
-        'readOnlyTransaction / readWriteTransaction 内や、RoTxContext / RwTxContext を引数に取る関数の中で ResultAsync.combine / ResultAsync.combineWithAllErrors / Promise.all / Promise.allSettled を使うと単一トランザクション接続上でクエリが並行実行され、異常時のロールバック競合や 25P02 エラーの原因になります。.andThen(...) で直列に連結してください。',
+        'readOnlyTransaction / readWriteTransaction 内や、RoTxContext / RwTxContext を引数に取る関数、createScopedReader / createScopedRepo を呼ぶ関数の中で ResultAsync.combine / ResultAsync.combineWithAllErrors / Promise.all / Promise.allSettled を使うと単一トランザクション接続上でクエリが並行実行され、異常時のロールバック競合や 25P02 エラーの原因になります。.andThen(...) で直列に連結してください。',
     },
   },
   defaultOptions: [],
@@ -248,7 +411,13 @@ export const noParallelQueriesInTransactionRule = createRule<[], 'parallelQuerie
           return;
         }
         const txFunctions = expandTxFunctions(
-          new Set([...txTakers, ...calls.flatMap((call) => listTxCallbacks(call, sourceCode))]),
+          new Set([
+            ...txTakers,
+            ...calls.flatMap((call) => [
+              ...listTxCallbacks(call, sourceCode),
+              ...listScopedRepoUsers(call, sourceCode),
+            ]),
+          ]),
           calls,
           sourceCode,
         );
