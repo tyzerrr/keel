@@ -733,6 +733,36 @@ describe('リクエストパスの正規表記', () => {
     expect((await patch('/api/items/1')).headers.get(IDEMPOTENCY_REPLAYED_HEADER)).toBe('true');
     expect(calls).toEqual(['authenticate', '1', 'authenticate']);
   });
+
+  it('同じ冪等キーでも、パラメータの値が違うパスは別の要求として実行する', async () => {
+    const { patch, calls } = newItemsApp();
+    const patchReply = async (path: string) => {
+      const response = await patch(path);
+      return {
+        status: response.status,
+        replayed: response.headers.get(IDEMPOTENCY_REPLAYED_HEADER),
+        body: await response.json(),
+      };
+    };
+
+    const first = await patchReply('/api/items/1');
+    const second = await patchReply('/api/items/%E3%81%82');
+    const firstReplay = await patchReply('/api/items/1');
+    const secondReplay = await patchReply('/api/items/%E3%81%82');
+
+    expect(first).toEqual({ status: 200, replayed: null, body: { id: '1' } });
+    expect(second).toEqual({ status: 200, replayed: null, body: { id: 'あ' } });
+    expect(firstReplay).toEqual({ status: 200, replayed: 'true', body: { id: '1' } });
+    expect(secondReplay).toEqual({ status: 200, replayed: 'true', body: { id: 'あ' } });
+    expect(calls).toEqual([
+      'authenticate',
+      '1',
+      'authenticate',
+      'あ',
+      'authenticate',
+      'authenticate',
+    ]);
+  });
 });
 
 describe('OpenAPI', () => {
