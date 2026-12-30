@@ -1,29 +1,47 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noReactDataMutationRule } from './no-react-data-mutation.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const ruleTester = newRuleTester();
 
 const FILE = '/repo/apps/web/src/features/invoices/components/InvoiceList.tsx';
 const one = [{ messageId: 'noReactDataMutation' }] as const;
 const two = [{ messageId: 'noReactDataMutation' }, { messageId: 'noReactDataMutation' }] as const;
 
+const HOOK_FILE = '/repo/apps/web/src/features/invoices/hooks/use-invoices.ts';
+
 ruleTester.run('no-react-data-mutation', noReactDataMutationRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'copy',
+      prelude: 'export const useList = (items: number[]) => { const copy = [...items];',
+      use: (x) => `${x}.push(1); delete ${x}.total; };`,
+      filename: HOOK_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'items.concat',
+      args: '1',
+      prelude: 'export const useList = (items: number[]) => {',
+      use: (call) => `return ${call}; };`,
+      filename: HOOK_FILE,
+      covers: ['wrapper', 'branch', 'member', 'invocation', 'receiver'],
+    }),
+    {
+      name: '追跡対象を引数に渡すだけの push や、束縛しただけの push は報告しない',
+      filename: HOOK_FILE,
+      code: 'export const useList = (items: number[]) => { const copy = [...items]; copy.push.apply(copy, items); Reflect.apply(copy.push, copy, items); Object.assign({}, items); return items.push.bind(items); };',
+    },
+    {
+      name: 'router.push を束縛して呼び出すのは画面遷移なので許可される',
+      filename: HOOK_FILE,
+      code: "export const useOpen = (router: Router) => { const push = router.push.bind(router); push('/x'); router.push.bind(router)('/y'); };",
+    },
+    {
+      name: 'ローカルで定義した Object の assign は対象外',
+      filename: HOOK_FILE,
+      code: 'export const useList = (items: number[]) => { const Object = newRegistry(); Object.assign(items); };',
+    },
     {
       name: 'スプレッド・slice・Array.from・structuredClone で作ったローカルコピーは変更できる',
       filename: FILE,
@@ -114,8 +132,81 @@ ruleTester.run('no-react-data-mutation', noReactDataMutationRule, {
       filename: FILE,
       code: "export const List = ({ rows }: Props) => { [...(rows ?? [])].push('x'); const copy = rows ? [...rows] : []; copy.push('y'); return null; };",
     },
+    {
+      name: 'const のキーで setter や data 以外を取り出した値は報告しない',
+      filename: HOOK_FILE,
+      code: "export const useRows = (opts: Options) => { const SETTER = '1'; const STATUS = 'status'; const tuple = useState([]); tuple[SETTER].push(1); const { [STATUS]: status } = useQuery(opts); status.push(1); };",
+    },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'items',
+      prelude: 'export const useList = (items: number[]) => {',
+      use: (x) => `${x}.push(1); };`,
+      filename: HOOK_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle'],
+      except: ['reassignedAlias'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'state.rows',
+      prelude: 'export const useRows = () => { const [state] = useState({ rows: [] });',
+      use: (x) => `delete ${x}.first; };`,
+      filename: HOOK_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member'],
+      except: ['reassignedAlias'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'items',
+      prelude: 'export const useList = (items: number[]) => {',
+      use: (x) => `Object.assign(${x}, { total: 1 }); };`,
+      filename: HOOK_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle'],
+      except: ['reassignedAlias'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'items.push',
+      args: '1',
+      prelude: 'export const useList = (items: number[]) => {',
+      use: (call) => `${call}; };`,
+      filename: HOOK_FILE,
+      covers: ['wrapper', 'member', 'receiver'],
+      except: ['destructured', 'destructuredLiteralKey', 'destructuredDefault'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'Object.assign',
+      args: 'items, { total: 1 }',
+      prelude: 'export const useList = (items: number[]) => {',
+      use: (call) => `${call}; };`,
+      filename: HOOK_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: one,
+    }),
+    {
+      name: '間接呼び出しの書き方ごとに、メソッド名と呼び出し方をメッセージに含める',
+      filename: HOOK_FILE,
+      code: 'export const useList = (items: number[]) => { const { push } = Array.prototype; items.pop(); push.call(items, 1); [].sort.apply(items, []); Reflect.apply(push, items, [1]); items.shift.bind(items)(); Object.assign.call(null, items, {}); };',
+      errors: [
+        'pop()',
+        'push.call()',
+        'sort.apply()',
+        'Reflect.apply()',
+        'shift.bind()',
+        'Object.assign()',
+      ].map((method) => ({
+        messageId: 'noReactDataMutation',
+        data: { origin: 'props', name: 'items', method },
+      })),
+    },
+    {
+      name: '算出キーの添字で取り出した useState の state も検出する',
+      filename: HOOK_FILE,
+      code: 'export const useRows = () => { const { [0]: rows } = useState([]); rows.push(1); useState([])[0].push(2); };',
+      errors: two,
+    },
     {
       name: 'useState の state に push すると検出する',
       filename: FILE,
@@ -320,6 +411,39 @@ ruleTester.run('no-react-data-mutation', noReactDataMutationRule, {
       filename: FILE,
       code: 'export const List = ({ rows }: Props) => { [rows[0], rows[1]] = [rows[1], rows[0]]; return null; };\nexport const Form = (props: Props, next: Next) => { ({ name: props.name } = next); return null; };',
       errors: two,
+    },
+    ...newBypassCases({
+      target: 'query.data',
+      prelude: 'export const useRows = (opts: Options) => { const query = useQuery(opts);',
+      use: (x) => `${x}.push(1); };`,
+      filename: HOOK_FILE,
+      covers: ['member'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'items.forEach',
+      args: "(item) => { item.tags.push('x'); }",
+      prelude: 'export const useTags = (items: Item[]) => {',
+      use: (call) => `${call}; };`,
+      filename: HOOK_FILE,
+      covers: ['member'],
+      except: ['destructured', 'destructuredLiteralKey', 'destructuredDefault'],
+      errors: one,
+    }),
+    {
+      name: 'const のキーやラッパーで包んだ添字で取り出した useState の state も検出する',
+      filename: HOOK_FILE,
+      code: "export const useRows = () => { const KEY = '0'; const tuple = useState([]); tuple[KEY].push(1); const { [KEY]: a } = useState([]); a.push(2); const { [(0, 0)]: b } = useState([]); b.push(3); useState([])[0 as const].push(4); };",
+      errors: [...two, ...two],
+    },
+    {
+      name: 'Object.assign と配列の破壊的メソッドのどちらにもなる呼び出しは、配列側の破壊も検出する',
+      filename: HOOK_FILE,
+      code: 'export const useList = (items: number[], cond: boolean) => { let fn = Object.assign; fn = Array.prototype.push; fn.call(items, 1); (cond ? Object.assign : Array.prototype.push).call(items, 1); const either = cond ? Object.assign : Array.prototype.push; const bound = either.bind(items, 1); bound(); };',
+      errors: ['push.call()', 'push.call()', 'push.bind()'].map((method) => ({
+        messageId: 'noReactDataMutation',
+        data: { origin: 'props', name: 'items', method },
+      })),
     },
   ],
 });
