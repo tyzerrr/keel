@@ -1,0 +1,5 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "root": true,
+  "extends": ["./node_modules/@keel/config/presets/biome.json"]
+}

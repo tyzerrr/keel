@@ -30,7 +30,10 @@
       "import": "./presets/vite.mjs"
     },
     "./templates/.dependency-cruiser.cjs": "./templates/.dependency-cruiser.cjs.template",
+    "./templates/.ls-lint.yml": "./templates/.ls-lint.yml.template",
+    "./templates/biome.json": "./templates/biome.json.template",
     "./templates/eslint.config.mjs": "./templates/eslint.config.mjs.template",
+    "./templates/oxlint.json": "./templates/oxlint.json.template",
     "./templates/tsconfig.base.json": "./templates/tsconfig.base.json.template"
   },
   "scripts": {
