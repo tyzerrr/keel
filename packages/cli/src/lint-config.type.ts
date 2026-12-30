@@ -8,6 +8,8 @@ export const FileContentSchema = z.string().brand<'FileContent'>();
 
 export type FileContent = z.infer<typeof FileContentSchema>;
 
+export const JsonObjectSchema = z.record(z.string(), z.unknown());
+
 export type ConfigTemplate = {
   readonly path: ProjectPath;
   readonly content: FileContent;

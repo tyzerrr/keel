@@ -100,4 +100,29 @@ describe('下位ディレクトリの設定ファイルと無視ファイル（�
     },
     TOOL_TIMEOUT_MS,
   );
+
+  it.each([
+    [
+      'biome',
+      'unformatted.js',
+      'apps/web/biome.json',
+      '{ "root": false, "formatter": { "enabled": false } }\n',
+    ],
+    [
+      'eslint',
+      'no-var',
+      'eslint-suppressions.json',
+      '{ "apps/web/src/var.js": { "no-var": { "count": 1 } } }\n',
+    ],
+  ])(
+    '%s の %s の違反は %s で消せてしまい、起動引数では止められない（config チェックが検出する）',
+    async (name, violation, path, content) => {
+      const before = await runTool(createProject({}), name);
+      const after = await runTool(createProject({ [path]: content }), name);
+
+      expect(`${before?.stdout}\n${before?.stderr}`).toContain(violation);
+      expect(`${after?.stdout}\n${after?.stderr}`).not.toContain(violation);
+    },
+    TOOL_TIMEOUT_MS,
+  );
 });
