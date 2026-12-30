@@ -1,24 +1,54 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noZodTrimAfterCheckRule } from './no-zod-trim-after-check.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ZOD_IMPORT = "import { z } from 'zod';";
 
 const filename = '/repo/apps/api/src/domain/invoice.ts';
 
 ruleTester.run('no-zod-trim-after-check', noZodTrimAfterCheckRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'z.string().trim()',
+      prelude: ZOD_IMPORT,
+      use: (x) => `export const Name = ${x}.min(1).trim === undefined;`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'Name.trim',
+      args: '',
+      prelude: `${ZOD_IMPORT} const Name = z.string();`,
+      use: (call) => `export const Trimmed = ${call};`,
+      filename,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+    }),
+    {
+      name: '互いを参照する const のスキーマでも停止し、エラーにならない',
+      filename,
+      code: `${ZOD_IMPORT} const A = B.min(1); const B = A.max(2); export const Name = A.trim();`,
+    },
+    {
+      name: '分岐を何段も重ねたスキーマでも、現実的な時間で判定が終わる',
+      filename,
+      code: `${ZOD_IMPORT} const S0 = z.string(); ${Array.from({ length: 40 }, (_, i) => `const S${i + 1} = enabled ? S${i}.optional() : S${i}.nullable();`).join(' ')} export const Name = S40.trim();`,
+    },
+    {
+      name: '実行していない trim の bind や、分岐の別の枝にある検証は対象外',
+      filename,
+      code: `${ZOD_IMPORT} const Name = z.string().min(1); export const later = Name.trim.bind(Name); export const Other = (enabled ? z.string() : z.number().min(1)).trim();`,
+    },
     {
       name: '検証より前に trim する z.string() チェーンは許可される',
       filename,
@@ -81,6 +111,89 @@ ruleTester.run('no-zod-trim-after-check', noZodTrimAfterCheckRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'z.string().min(1)',
+      prelude: ZOD_IMPORT,
+      use: (x) => `export const Name = ${x}.trim();`,
+      filename,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+      except: [
+        'reassignedAlias',
+        'cyclicAlias',
+        'cyclicCall',
+        'cyclicMethodCall',
+        'cyclicCallbackParameter',
+      ],
+      errors: [{ messageId: 'noTrimAfterCheck', data: { check: 'min' } }],
+    }),
+    ...newBypassCases({
+      target: 'Name.trim',
+      args: '',
+      prelude: `${ZOD_IMPORT} const Name = z.string().email().min(1);`,
+      use: (call) => `export const Trimmed = ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      except: ['reassignedAlias'],
+      errors: [{ messageId: 'noTrimAfterCheck', data: { check: 'email' } }],
+    }),
+    ...newBypassCases({
+      target: 'z.string',
+      args: '',
+      prelude: ZOD_IMPORT,
+      use: (call) => `export const Name = ${call}.min(1).trim();`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      except: ['reassignedAlias'],
+      errors: [{ messageId: 'noTrimAfterCheck', data: { check: 'min' } }],
+    }),
+    ...newBypassCases({
+      target: 'Name.min',
+      args: '1',
+      prelude: `${ZOD_IMPORT} const Name = z.string();`,
+      use: (call) => `export const Trimmed = ${call}.trim();`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      except: ['reassignedAlias'],
+      errors: [{ messageId: 'noTrimAfterCheck', data: { check: 'min' } }],
+    }),
+    ...newBypassCases({
+      target: '(value: string) => value.trim()',
+      prelude: ZOD_IMPORT,
+      use: (x) => `export const Name = z.string().min(1).transform((${x}));`,
+      filename,
+      covers: ['container'],
+      errors: [{ messageId: 'noTrimAfterCheck', data: { check: 'min' } }],
+    }),
+    {
+      name: '変数に入れた trim のコールバックや、ラップした値の trim もエラーになる',
+      filename,
+      code: `${ZOD_IMPORT} const trimName = (value: string) => value!.trim(); export const A = z.string().min(1).transform(trimName); export const B = z.string().min(1).transform((value) => (value as string).trim());`,
+      errors: [
+        { messageId: 'noTrimAfterCheck', data: { check: 'min' } },
+        { messageId: 'noTrimAfterCheck', data: { check: 'min' } },
+      ],
+    },
+    {
+      name: '分岐を何段も重ねたスキーマの根元にある検証も見つける',
+      filename,
+      code: `${ZOD_IMPORT} const S0 = z.string().regex(/a/); ${Array.from({ length: 40 }, (_, i) => `const S${i + 1} = enabled ? S${i}.optional() : S${i}.min(1);`).join(' ')} export const Name = S40.trim();`,
+      errors: [{ messageId: 'noTrimAfterCheck', data: { check: 'regex' } }],
+    },
+    {
+      name: '分岐のどちらかで検証済みのスキーマへの trim もエラーになる',
+      filename,
+      code: `${ZOD_IMPORT} export const Name = (enabled ? z.string() : z.string().max(3)).optional().trim();`,
+      errors: [{ messageId: 'noTrimAfterCheck', data: { check: 'max' } }],
+    },
+    {
+      name: 'require や動的 import で読んだ zod のスキーマもエラーになる',
+      filename: '/repo/packages/cli/scripts/schema.mjs',
+      code: "const { z } = require('zod'); const zod = await import('zod'); export const A = z.string().min(1).trim(); export const B = zod.z.string().max(1).trim();",
+      errors: [
+        { messageId: 'noTrimAfterCheck', data: { check: 'min' } },
+        { messageId: 'noTrimAfterCheck', data: { check: 'max' } },
+      ],
+    },
     {
       name: 'min の後の trim はエラーになる',
       filename,
