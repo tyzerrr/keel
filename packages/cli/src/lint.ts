@@ -8,6 +8,7 @@ import {
   validateZodSchema,
 } from '@keel/runtime';
 import { err, ok, okAsync, type Result, type ResultAsync } from 'neverthrow';
+import { runConfigCheck } from './lint-config.ts';
 import { type LintDeps, LintOptionsSchema, type LintReport, type LintTask } from './lint.type.ts';
 import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
@@ -234,16 +235,20 @@ export const runLint = (
   deps: LintDeps & { readonly resolveTsgolint?: (cwd: DirectoryPath) => string | undefined } = {},
 ): ResultAsync<LintReport, InvalidArgumentError | InternalError> =>
   validateZodSchema(LintOptionsSchema, options).asyncAndThen((parsed) =>
-    runSequentially(
-      buildLintTasks(
-        parsed.cwd,
-        parsed.fix ?? false,
-        deps.resolveTsgolint ?? defaultResolveTsgolint,
-      ),
-      deps.exec ?? runExec,
-    ).map((checks) => ({
-      command: 'lint',
-      ok: checks.length > 0 && checks.every((check) => check.ok),
-      checks,
-    })),
+    runConfigCheck({ cwd: parsed.cwd, fix: parsed.fix ?? false })
+      .asyncAndThen((configChecks) =>
+        runSequentially(
+          buildLintTasks(
+            parsed.cwd,
+            parsed.fix ?? false,
+            deps.resolveTsgolint ?? defaultResolveTsgolint,
+          ),
+          deps.exec ?? runExec,
+        ).map((toolChecks) => [...configChecks, ...toolChecks]),
+      )
+      .map((checks) => ({
+        command: 'lint',
+        ok: checks.length > 0 && checks.every((check) => check.ok),
+        checks,
+      })),
   );

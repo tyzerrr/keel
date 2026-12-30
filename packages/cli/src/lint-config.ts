@@ -1,0 +1,223 @@
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
+import { err, ok, Result } from 'neverthrow';
+import {
+  type ConfigTemplate,
+  FileContentSchema,
+  ProjectPathSchema,
+  RootPackageJsonSchema,
+} from './lint-config.type.ts';
+import { type CheckResult, CheckResultSchema, type DirectoryPath } from './runner.type.ts';
+
+const CONFIG_CHECK = 'config';
+const VIOLATION_EXIT_CODE = 1;
+const MISSING_REQUIREMENT_EXIT_CODE = 2;
+const KEEL_SCOPE = '@keel/';
+const TEMPLATE_SUFFIX = '.template';
+const PACKAGE_JSON = 'package.json';
+const INSTALLED_KEEL_TOOLS = ['cli', 'config'];
+const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+const describeCause = (cause: unknown): string =>
+  cause instanceof Error ? cause.message : String(cause);
+
+const readText = Result.fromThrowable((path: string) => readFileSync(path, 'utf8'), describeCause);
+
+const readJson = Result.fromThrowable(
+  (path: string): unknown => JSON.parse(readFileSync(path, 'utf8')),
+  describeCause,
+);
+
+const readRealPath = Result.fromThrowable((path: string) => realpathSync(path), describeCause);
+
+const listFileNames = Result.fromThrowable((path: string) => readdirSync(path), describeCause);
+
+const readStats = Result.fromThrowable(
+  (path: string) => lstatSync(path, { throwIfNoEntry: false }),
+  describeCause,
+);
+
+const writeText = Result.fromThrowable(
+  ({ path, content }: { readonly path: string; readonly content: string }) => {
+    writeFileSync(path, content);
+  },
+  describeCause,
+);
+
+const isKeelItself = (cwd: DirectoryPath): boolean =>
+  Result.combine([readRealPath(cwd), readRealPath(cliRoot)]).match(
+    ([root, runningCli]) => runningCli === join(root, 'packages', 'cli'),
+    () => false,
+  );
+
+const declaresKeel = (cwd: DirectoryPath): boolean => {
+  const path = join(cwd, PACKAGE_JSON);
+  return (
+    existsSync(path) &&
+    readJson(path)
+      .andThen((raw) => validateZodSchema(RootPackageJsonSchema, raw))
+      .match(
+        (manifest) =>
+          Object.values(manifest).some((names) =>
+            Object.keys(names ?? {}).some((name) => name.startsWith(KEEL_SCOPE)),
+          ),
+        () => true,
+      )
+  );
+};
+
+const isKeelProject = (cwd: DirectoryPath): boolean =>
+  !isKeelItself(cwd) &&
+  (declaresKeel(cwd) ||
+    INSTALLED_KEEL_TOOLS.some((name) => existsSync(join(cwd, 'node_modules', '@keel', name))));
+
+const newRelativePath = (from: string, to: string): string =>
+  relative(from, to).split(sep).join('/');
+
+const findTemplatesDir = (cwd: DirectoryPath): Result<string, string> =>
+  Result.combine([
+    readRealPath(cwd),
+    readRealPath(join(cwd, 'node_modules', '@keel', 'config')),
+  ]).andThen(([root, configDir]) => {
+    const path = newRelativePath(root, configDir);
+    return path.startsWith('../') || path.startsWith('node_modules/')
+      ? ok(join(configDir, 'templates'))
+      : err(`リポジトリの中にある ${path} を @keel/config として使うことはできません`);
+  });
+
+const loadTemplates = (cwd: DirectoryPath): Result<readonly ConfigTemplate[], string> =>
+  findTemplatesDir(cwd)
+    .andThen((dir) =>
+      listFileNames(dir).andThen((names) =>
+        Result.combine(
+          names
+            .filter((name) => name.endsWith(TEMPLATE_SUFFIX))
+            .toSorted()
+            .map((name) =>
+              Result.combine([
+                validateZodSchema(ProjectPathSchema, name.slice(0, -TEMPLATE_SUFFIX.length)).mapErr(
+                  ({ message }) => message,
+                ),
+                readText(join(dir, name)).andThen((content) =>
+                  validateZodSchema(FileContentSchema, content).mapErr(({ message }) => message),
+                ),
+              ]).map(([path, content]) => ({ path, content })),
+            ),
+        ),
+      ),
+    )
+    .andThen((templates) =>
+      templates.length === 0 ? err('テンプレートが 1 つもありません') : ok(templates),
+    )
+    .mapErr(
+      (message) =>
+        `@keel/config のテンプレートを読めません。pnpm install を実行してください: ${message}`,
+    );
+
+const normalizeEnding = (content: string): string => content.replace(/\n+$/u, '');
+
+const inspectFile = (
+  cwd: DirectoryPath,
+  template: ConfigTemplate,
+): { readonly problem: string; readonly fixable: boolean } | undefined => {
+  const path = join(cwd, template.path);
+  return readStats(path)
+    .andThen((stats) => {
+      if (stats === undefined) {
+        return ok({ problem: 'ありません。keel lint --fix で作ってください', fixable: true });
+      }
+      if (!stats.isFile()) {
+        return ok({
+          problem: '通常のファイルではありません。削除してから keel lint --fix で作ってください',
+          fixable: false,
+        });
+      }
+      return readText(path).map((content) =>
+        normalizeEnding(content) === normalizeEnding(template.content)
+          ? undefined
+          : { problem: 'テンプレートと違います。keel lint --fix で戻してください', fixable: true },
+      );
+    })
+    .match(
+      (inspected) => inspected,
+      (message) => ({ problem: `読み込めません: ${message}`, fixable: false }),
+    );
+};
+
+const checkTemplate = (cwd: DirectoryPath, template: ConfigTemplate): readonly string[] => {
+  const inspected = inspectFile(cwd, template);
+  return inspected === undefined ? [] : [`${template.path}: ${inspected.problem}`];
+};
+
+const applyTemplate = (
+  cwd: DirectoryPath,
+  template: ConfigTemplate,
+): { readonly written: readonly string[]; readonly problems: readonly string[] } => {
+  if (inspectFile(cwd, template)?.fixable !== true) {
+    return { written: [], problems: checkTemplate(cwd, template) };
+  }
+  return writeText({ path: join(cwd, template.path), content: template.content }).match(
+    () => ({ written: [template.path], problems: checkTemplate(cwd, template) }),
+    (message) => ({ written: [], problems: [`${template.path}: 書き込めません: ${message}`] }),
+  );
+};
+
+const newConfigResult = (params: {
+  readonly exitCode: number;
+  readonly written: readonly string[];
+  readonly problems: readonly string[];
+}): Result<CheckResult, InternalError> => {
+  const passed = params.problems.length === 0;
+  return validateZodSchema(CheckResultSchema, {
+    status: passed ? 'passed' : 'failed',
+    ok: passed,
+    name: CONFIG_CHECK,
+    durationMs: 0,
+    exitCode: passed ? 0 : params.exitCode,
+    stdout:
+      params.written.length === 0
+        ? ''
+        : `テンプレートの内容で書きました: ${params.written.join(', ')}`,
+    stderr: params.problems.join('\n'),
+  }).mapErr(newInternalError);
+};
+
+const checkProject = (params: {
+  readonly cwd: DirectoryPath;
+  readonly fix: boolean;
+}): Result<CheckResult, InternalError> =>
+  loadTemplates(params.cwd).match(
+    (templates) => {
+      const outcomes = templates.map((template) =>
+        params.fix
+          ? applyTemplate(params.cwd, template)
+          : { written: [], problems: checkTemplate(params.cwd, template) },
+      );
+      return newConfigResult({
+        exitCode: VIOLATION_EXIT_CODE,
+        written: outcomes.flatMap(({ written }) => written),
+        problems: outcomes.flatMap(({ problems }) => problems),
+      });
+    },
+    (message) =>
+      newConfigResult({
+        exitCode: MISSING_REQUIREMENT_EXIT_CODE,
+        written: [],
+        problems: [message],
+      }),
+  );
+
+export const runConfigCheck = (params: {
+  readonly cwd: DirectoryPath;
+  readonly fix: boolean;
+}): Result<readonly CheckResult[], InternalError> =>
+  isKeelProject(params.cwd) ? checkProject(params).map((check) => [check]) : ok([]);
