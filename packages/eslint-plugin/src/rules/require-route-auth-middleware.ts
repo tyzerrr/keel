@@ -170,11 +170,11 @@ export const requireRouteAuthMiddlewareRule = createRule<
     schema: [],
     messages: {
       missingAuthMiddleware:
-        'createRoute には認可漏れ（fail-open）を防ぐため、middleware 配列リテラルの先頭要素として middleware: [requireRole([...])] または middleware: [publicRoute()] を明示的に指定してください。',
+        'createRoute と middleware の配列で組むルートは使えません。@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。公開ルートは keelPublicRoute、認可が必要なルートは keelRoute / keelMutationRoute の access に許可ロールを指定します。',
       aliasedPublicRoute:
-        'publicRoute を変数へ代入・分割代入すると API ルートの公開設定を静的に追跡できなくなるため禁止です。import した publicRoute を middleware: [publicRoute()] として直接呼び出してください。',
+        'createRoute と middleware の配列で組む公開ルートは使えません。@keel/runtime/http の keelPublicRoute で定義し直し、createKeelApp の routes に渡してください。keelPublicRoute は access を公開固定で登録します。',
       inlineOpenapiRoute:
-        'app.openapi にルート設定オブジェクトを直接渡すと認可指定（requireRole / publicRoute）の検査を迂回できるため禁止です。createRoute({ ..., middleware: [requireRole([...])] }) で定義したルートを渡してください。',
+        'app.openapi にルート設定オブジェクトを渡す書き方は使えません。@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。認可は keelPublicRoute か access で宣言します。',
     },
   },
   defaultOptions: [],

@@ -115,13 +115,13 @@ export const requireKeelContextRule = createRule({
     schema: [],
     messages: {
       noDirectContextAccess:
-        "openapi ハンドラの Hono コンテキスト '{{name}}' のメンバー (json / req / get / set / header / text / body など) に直接アクセスすることは禁止です。@keel/runtime/http の newKeelContext({{name}}) で包み、const ctx = newKeelContext({{name}}) の ctx 経由で操作してください。",
+        "app.openapi ハンドラの Hono コンテキスト '{{name}}' を使う旧形式のルートは使えません。@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。handler には検証済みの input と ctx（更新系は tx）が渡され、応答は ResultAsync で返します。",
       noContextDestructuring:
-        'openapi ハンドラの Hono コンテキストを分割代入 ({ req, json } など) で取り出すことは禁止です。引数は c のまま受け取り、@keel/runtime/http の newKeelContext(c) で包んだ値を経由して操作してください。',
+        'app.openapi ハンドラの Hono コンテキストを分割代入する旧形式のルートは使えません。@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。handler は検証済みの input と ctx（更新系は tx）を受け取り、応答は ResultAsync で返します。',
       requireNewKeelContext:
-        "openapi ハンドラの Hono コンテキスト '{{name}}' は @keel/runtime/http から import した newKeelContext({{name}}) の第 1 引数にだけ渡せます。別変数への代入や他の関数への受け渡しをやめ、newKeelContext({{name}}) で包んでください。",
+        "app.openapi ハンドラの Hono コンテキスト '{{name}}' を使う旧形式のルートは使えません。@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。handler は Hono コンテキストではなく検証済みの input と ctx（更新系は tx）を受け取ります。",
       requireInlineHandler:
-        'openapi のハンドラや hook を変数参照・関数呼び出し・スプレッド構文・間接呼び出し (.call / .apply / .bind) で渡すことや、余分な引数を渡すことは禁止です。newKeelContext の利用を静的に検証できるよう、app.openapi(route, (c) => { const ctx = newKeelContext(c); ... }) のようにインライン関数で直接記述してください。',
+        'app.openapi にハンドラや hook を渡す旧形式のルートは使えません。@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。各ルート定義の handler が検証済みの input と ctx（更新系は tx）を受け取ります。',
     },
   },
   create(context) {
