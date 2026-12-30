@@ -62,6 +62,7 @@ import { requireQueryKeyFactoryRule } from './rules/require-query-key-factory.ts
 import { requireReadTransactionForPaginatedReadRule } from './rules/require-read-transaction-for-paginated-read.ts';
 import { requireRelativeImportExtensionRule } from './rules/require-relative-import-extension.ts';
 import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
+import { requireStateCheckAfterIdempotentWriteInE2eRule } from './rules/require-state-check-after-idempotent-write-in-e2e.ts';
 import { requireTransactionForMultiWriteRule } from './rules/require-transaction-for-multi-write.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
 import { staticQaTestTitleRule } from './rules/static-qa-test-title.ts';
@@ -142,6 +143,8 @@ export const rules = {
   'static-qa-test-title': staticQaTestTitleRule,
   'require-qa-reset-in-qa-spec': requireQaResetInQaSpecRule,
   'no-inconsistent-idempotency-key-in-e2e': noInconsistentIdempotencyKeyInE2eRule,
+  'require-state-check-after-idempotent-write-in-e2e':
+    requireStateCheckAfterIdempotentWriteInE2eRule,
 };
 
 const basePlugin = {
@@ -227,6 +230,7 @@ const strictRules = {
   '@keel/require-count-before-read-all-in-e2e': 'error',
   '@keel/require-query-key-factory': 'error',
   '@keel/no-inconsistent-idempotency-key-in-e2e': 'error',
+  '@keel/require-state-check-after-idempotent-write-in-e2e': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
