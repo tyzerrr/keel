@@ -86,14 +86,19 @@ const isExpectCallee = (callee: TSESTree.Node): boolean => {
   );
 };
 
+const stripExpectVariant = (path: ValueOrigin['path']): ValueOrigin['path'] =>
+  EXPECT_VARIANTS.has(path.at(-1)) ? path.slice(0, -1) : path;
+
 const isExpectOrigin = ({ node, path }: ValueOrigin): boolean => {
+  const basePath = stripExpectVariant(path);
+  if (basePath.length > 0) {
+    return basePath.at(-1) === EXPECT;
+  }
   const name =
     node.type === AST_NODE_TYPES.ImportSpecifier
       ? readImportedName(node)
       : node.type === AST_NODE_TYPES.Identifier && node.name;
-  return (
-    name === EXPECT && (path.length === 0 || (path.length === 1 && EXPECT_VARIANTS.has(path[0])))
-  );
+  return name === EXPECT;
 };
 
 const isBooleanOrigin = ({ node, path }: ValueOrigin): boolean =>
@@ -229,17 +234,16 @@ export const noWeakResultAssertionRule = createRule({
       );
     };
 
-    const isWeakStatusMatcher = (
+    const isWeakAssertionOrigin = (
       { node, path }: ValueOrigin,
       assertion: TSESTree.CallExpression,
     ): boolean =>
-      EQUALITY_MATCHERS.has(path.at(-1)) &&
-      path.slice(0, -1).every((name) => name === 'not') &&
+      path.every((name) => name === 'not') &&
       node.type === AST_NODE_TYPES.CallExpression &&
       listInvocations(node).some((invocation) => isWeakExpectCall(invocation, assertion));
 
     const readWeakness = (
-      { callee, arguments: args }: Invocation,
+      { thisArgument, callee, arguments: args }: Invocation,
       assertion: TSESTree.CallExpression,
     ): 'noTruthyMatcher' | 'weakResultAssertion' | null => {
       const matchers = readOrigins(callee);
@@ -247,9 +251,18 @@ export const noWeakResultAssertionRule = createRule({
         return 'noTruthyMatcher';
       }
       const expected = args?.[0];
-      return expected !== undefined &&
-        readOrigins(expected).some(isBooleanOrigin) &&
-        matchers.some((origin) => isWeakStatusMatcher(origin, assertion))
+      if (expected === undefined || !readOrigins(expected).some(isBooleanOrigin)) {
+        return null;
+      }
+      const equalityMatchers = matchers.filter(({ path }) => EQUALITY_MATCHERS.has(path.at(-1)));
+      if (equalityMatchers.length === 0) {
+        return null;
+      }
+      const receivers: readonly ValueOrigin[] = [
+        ...equalityMatchers.map(({ node, path }) => ({ node, path: path.slice(0, -1) })),
+        ...(thisArgument === null ? [] : readOrigins(thisArgument)),
+      ];
+      return receivers.some((origin) => isWeakAssertionOrigin(origin, assertion))
         ? 'weakResultAssertion'
         : null;
     };

@@ -92,6 +92,11 @@ ruleTester.run('no-weak-result-assertion', noWeakResultAssertionRule, {
       code: "it('a', () => { const r = run(); expect(r.isOk()).toBe(true); expect(r._unsafeUnwrap()).toBe(1); render(<View />); expect(screen.getByRole('button').textContent).toBe('保存'); });",
       languageOptions: jsx,
     },
+    {
+      name: '借用したマッチャーのレシーバでも、中身を検証していれば許可される',
+      filename,
+      code: "import * as vitest from 'vitest'; it('a', () => { const result = run(); vitest.expect(result.isOk()).toBe(true); expect(1).toBe.call(expect(result.isOk()), true); expect(1).toBe.call(expect(flag), true); expect(result._unsafeUnwrap()).toBe(1); });",
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -135,7 +140,7 @@ ruleTester.run('no-weak-result-assertion', noWeakResultAssertionRule, {
       prelude: TEST_BODY,
       use: (call) => `${call}; });`,
       filename,
-      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
       errors: [{ messageId: 'weakResultAssertion' }],
     }),
     ...newBypassCases({
@@ -276,6 +281,24 @@ ruleTester.run('no-weak-result-assertion', noWeakResultAssertionRule, {
       filename,
       code: 'const expectOk = (r: Result<number, E>) => { expect(r.isOk()).toBe(true); }; const read = (r: Result<number, E>) => r.value;',
       errors: [{ messageId: 'weakResultAssertion' }],
+    },
+    {
+      name: '名前空間 import・globalThis・テストコンテキスト・動的 import の expect もエラーになる',
+      filename,
+      code: "import * as vitest from 'vitest'; it('a', async (ctx) => { const result = run(); vitest.expect(result.isOk()).toBe(true); vitest.expect.soft(result.isOk()).toBe(true); globalThis.expect(result.isOk()).toBe(true); ctx.expect(result.isOk()).toBe(true); const { expect: check } = await import('vitest'); check(result.isOk()).toBe(true); });",
+      errors: [
+        { messageId: 'weakResultAssertion' },
+        { messageId: 'weakResultAssertion' },
+        { messageId: 'weakResultAssertion' },
+        { messageId: 'weakResultAssertion' },
+        { messageId: 'weakResultAssertion' },
+      ],
+    },
+    {
+      name: '別の expect から借りたマッチャーに not 付きのレシーバを渡してもエラーになる',
+      filename,
+      code: "it('a', () => { const result = run(); expect(1).toBe.call(expect(result.isOk()).not, false); Reflect.apply(expect(1).toEqual, expect(result.isErr()), [true]); });",
+      errors: [{ messageId: 'weakResultAssertion' }, { messageId: 'weakResultAssertion' }],
     },
   ],
 });
