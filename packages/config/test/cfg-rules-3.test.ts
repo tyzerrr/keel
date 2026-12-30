@@ -701,3 +701,81 @@ describe('項目 2: アプリ全ファイルで bind・call・apply・Reflect.ap
     expect(messages.filter((m) => m.message.includes(BIND_CALL_APPLY_FRAGMENT))).toEqual([]);
   });
 });
+
+describe('項目 3: apps/web/src 全ファイルで React Query のキャッシュ直接取得を禁止する', () => {
+  const QUERY_CACHE_FRAGMENT =
+    'React Query のキャッシュを直接取り出さないでください。再取得の対象は useAppMutation の affectedQueries で宣言してください。';
+
+  it.each([
+    ['ドット記法 getQueryCache', 'export const c = queryClient.getQueryCache();\n'],
+    ['ドット記法 getMutationCache', 'export const c = queryClient.getMutationCache();\n'],
+    ['オプショナルチェーン getQueryCache', 'export const c = queryClient?.getQueryCache();\n'],
+    ['ブラケット記法 getQueryCache', "export const c = queryClient['getQueryCache']();\n"],
+    ['ブラケット記法 getMutationCache', "export const c = queryClient['getMutationCache']();\n"],
+    [
+      'テンプレートブラケット記法 getQueryCache',
+      'export const c = queryClient[`getQueryCache`]();\n',
+    ],
+    [
+      '分割代入 const { getQueryCache } = qc',
+      'const { getQueryCache } = qc;\nexport const c = getQueryCache();\n',
+    ],
+    [
+      '別名分割代入 const { getMutationCache: get } = qc',
+      'const { getMutationCache: get } = qc;\nexport const c = get();\n',
+    ],
+    [
+      '文字列キー分割代入 const { "getQueryCache": get } = qc',
+      "const { 'getQueryCache': get } = qc;\nexport const c = get();\n",
+    ],
+    [
+      '引数分割代入 ({ getQueryCache }) => getQueryCache()',
+      'export const f = ({ getQueryCache }: { readonly getQueryCache: () => unknown }) => getQueryCache();\n',
+    ],
+  ])(
+    'apps/web/src の全ファイル（本番・テスト・api-client・qa）で %s を禁止する',
+    async (_label, code) => {
+      for (const filePath of [
+        'apps/web/src/features/clients/pages/ClientsPage.tsx',
+        'apps/web/src/features/clients/components/client-query-cache.ts',
+        'apps/web/src/features/clients/components/client-query-cache.test.ts',
+        'apps/web/src/routes/__root.tsx',
+        'apps/web/src/shared/api-client.ts',
+        'apps/web/src/shared/api-client.test.ts',
+        'apps/web/src/shared/qa-auth.ts',
+        'apps/web/src/shared/qa-auth.test.ts',
+      ]) {
+        const hits = matchingMessages(
+          await lintApp(code, filePath),
+          'no-restricted-properties',
+          QUERY_CACHE_FRAGMENT,
+        );
+        expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+      }
+    },
+  );
+
+  it.each([
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'export const q = queryClient.invalidateQueries({ queryKey: ["clients"] });\n',
+    ],
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'export const obj = { getQueryCache: 1, getMutationCache: 2 };\n',
+    ],
+    ['apps/api/src/app.ts', 'export const c = client.getQueryCache();\n'],
+    ['apps/web/helper.ts', 'export const c = client.getQueryCache();\n'],
+    ['e2e/smoke.spec.ts', 'export const c = client.getQueryCache();\n'],
+  ])('%s で正当な書き方・対象外パスは許可する: %s', async (filePath, code) => {
+    const messages = await lintApp(code, filePath);
+    expect(messages.filter((m) => m.message.includes(QUERY_CACHE_FRAGMENT))).toEqual([]);
+  });
+
+  it('keel 本体の packages/ui はアプリ専用ルールの対象外である', async () => {
+    const code =
+      'export const a = queryClient.getQueryCache();\nexport const b = queryClient.getMutationCache();\n';
+    const messages = await lintKeel(code, 'packages/ui/src/sample.ts');
+    expect(messages.filter((m) => m.message.includes(QUERY_CACHE_FRAGMENT))).toEqual([]);
+  });
+});
