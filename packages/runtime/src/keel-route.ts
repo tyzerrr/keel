@@ -29,52 +29,14 @@ import {
   type RouteObjectSchemas,
   type RouteReply,
 } from './keel-route.type.ts';
+import { listInputKinds } from './keel-route-schema.ts';
 
 const { ZodFirstPartyTypeKind: Kind } = z;
 
-const ArraySchemaDefSchema = z.object({
-  typeName: z.enum([Kind.ZodArray, Kind.ZodTuple]),
-});
+const ARRAY_KINDS: readonly string[] = [Kind.ZodArray, Kind.ZodTuple];
 
-const WrapperSchemaDefSchema = z.union([
-  z
-    .object({
-      typeName: z.enum([
-        Kind.ZodOptional,
-        Kind.ZodNullable,
-        Kind.ZodDefault,
-        Kind.ZodCatch,
-        Kind.ZodReadonly,
-      ]),
-      innerType: z.unknown(),
-    })
-    .transform((def) => [def.innerType]),
-  z
-    .object({ typeName: z.literal(Kind.ZodEffects), schema: z.unknown() })
-    .transform((def) => [def.schema]),
-  z
-    .object({ typeName: z.literal(Kind.ZodBranded), type: z.unknown() })
-    .transform((def) => [def.type]),
-  z.object({ typeName: z.literal(Kind.ZodPipeline), in: z.unknown() }).transform((def) => [def.in]),
-  z
-    .object({ typeName: z.literal(Kind.ZodUnion), options: z.array(z.unknown()) })
-    .transform((def) => def.options),
-]);
-
-const SchemaWithDefSchema = z.object({ _def: z.unknown() });
-
-const declaresArray = (schema: unknown): boolean => {
-  const holder = SchemaWithDefSchema.safeParse(schema);
-  if (!holder.success) {
-    return false;
-  }
-  const { _def: def } = holder.data;
-  if (ArraySchemaDefSchema.safeParse(def).success) {
-    return true;
-  }
-  const wrapped = WrapperSchemaDefSchema.safeParse(def);
-  return wrapped.success && wrapped.data.some(declaresArray);
-};
+const declaresArray = (schema: unknown): boolean =>
+  listInputKinds(schema).some((kind) => ARRAY_KINDS.includes(kind));
 
 const unwrapReadonly = (schema: KeelRouteInputSchema | undefined): z.AnyZodObject | undefined =>
   schema !== undefined && 'unwrap' in schema ? schema.unwrap() : schema;
