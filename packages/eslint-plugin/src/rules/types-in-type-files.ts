@@ -1,17 +1,13 @@
-import { isTypeFile, normalizeFilename } from '../ast.ts';
+import { isTypeFile } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-import { isDeclarationFile } from '../file-target.ts';
+import { isDeclarationFile, isTestFile } from '../file-target.ts';
 
-const EXEMPT_TYPE_OR_TEST_FILE_PATTERN = /\.(?:type|test|spec)\.(?:[cm]?ts|tsx)$/;
+const TS_FILE_PATTERN = /\.(?:[cm]?ts|tsx)$/;
 
-const isExemptFile = (filename: string): boolean => {
-  const normalized = normalizeFilename(filename);
-  return (
-    isTypeFile(normalized) ||
-    EXEMPT_TYPE_OR_TEST_FILE_PATTERN.test(normalized) ||
-    isDeclarationFile(normalized)
-  );
-};
+const isExemptFile = (filename: string): boolean =>
+  isTypeFile(filename) ||
+  isDeclarationFile(filename) ||
+  (isTestFile(filename) && TS_FILE_PATTERN.test(filename));
 
 export const typesInTypeFilesRule = createRule({
   name: 'types-in-type-files',

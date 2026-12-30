@@ -140,7 +140,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'require-read-transaction-for-paginated-read',
   'require-transaction-for-multi-write',
   'static-api-route',
-  'types-in-type-files',
 ];
 
 describe('共通基盤の再実装を防ぐラチェット', () => {
