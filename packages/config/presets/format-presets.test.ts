@@ -246,6 +246,12 @@ describe('フォーマット・型設定プリセット', () => {
             'typescript/no-require-imports': 'off',
           },
         },
+        {
+          files: ['**/*.{test,spec}.{ts,tsx,mts,cts}'],
+          rules: {
+            'no-underscore-dangle': 'off',
+          },
+        },
       ],
     });
   });
@@ -711,6 +717,18 @@ describe('oxlint.json プリセットを実バイナリで適用する', () => {
     expect(result.stderr).toBe('');
     expect(parseReport(result.stdout)).toHaveProperty('diagnostics', []);
     expect(result.status).toBe(0);
+  });
+
+  it('_unsafeUnwrap のような先頭の下線は、テストだけで許す', () => {
+    const dir = createWorkspace();
+    const source = 'export const unwrap = (r: { _unsafeUnwrap: () => number }): number => r._unsafeUnwrap();\n';
+    writeSource(dir, 'src/a.ts', source);
+    writeSource(dir, 'src/a.test.ts', source);
+    writeSource(dir, 'src/a.spec.tsx', source);
+    const result = runOxlint(dir, ['.']);
+    expect(parseReport(result.stdout)).toMatchObject({
+      diagnostics: [{ code: 'eslint(no-underscore-dangle)', filename: 'src/a.ts' }],
+    });
   });
 
   it('利用側の ignorePatterns で生成物ディレクトリと routeTree.gen.ts を除外する', () => {
