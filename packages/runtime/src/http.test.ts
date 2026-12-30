@@ -28,6 +28,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_REPLAYED_HEADER,
   keelErrorResponses,
+  keelMutationRoute,
   keelPublicRoute,
   keelRoute,
   mountKeelQaResetRoute,
@@ -3455,6 +3456,32 @@ describe('ルート定義の問題の検出', () => {
     expect(await readJson(await app.request('/'))).toEqual({ path: '/' });
     expect(await readJson(await app.request('/new'))).toEqual({ path: '/{id}' });
     expect(checkRoutes(routes)).toEqual([['ok'], ['ok']]);
+  });
+
+  it('更新系のルートも、複製して run を差し替えると見つかる', () => {
+    const route = keelMutationRoute({
+      method: 'post',
+      path: '/api/a',
+      access: ['admin'],
+      request: {},
+      response: { status: 204, description: 'ok' },
+      handler: () => okAsync(undefined),
+    });
+    const listProblems = (definition: RouteDefinition<'admin'>): string =>
+      renderOpenApiDocument(
+        newTestApp({ routes: [{ [KEEL_ROUTE]: definition }] }),
+        DOC_CONFIG,
+      ).match(
+        () => 'ok',
+        ({ cause }) => String(cause),
+      );
+
+    expect(listProblems(route[KEEL_ROUTE])).toBe('ok');
+    expect(
+      listProblems({ ...route[KEEL_ROUTE], run: () => okAsync({ kind: 'empty', status: 204 }) }),
+    ).toContain(
+      '- POST /api/a: keelMutationRoute が作った定義ではありません。ルートを複製・変更せず、keelMutationRoute で定義し直してください',
+    );
   });
 
   it('作ったルートの定義は、後から書き換えられない', () => {

@@ -2,9 +2,10 @@ import { okAsync } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { z as foreignZod } from '../node_modules/zod/index.cjs';
-import { keelPublicRoute } from './keel-route.ts';
+import { keelMutationRoute, keelPublicRoute } from './keel-route.ts';
 import {
   KEEL_ROUTE,
+  type KeelMutationRouteResponse,
   type KeelRoutePath,
   type KeelRouteResponse,
   type RegisteredRoute,
@@ -33,6 +34,25 @@ const newParams = (...names: readonly string[]): z.AnyZodObject =>
 
 const listProblems = (route: RegisteredRoute): readonly string[] =>
   listRouteIssues([route]).map(({ problem }) => problem);
+
+const newMutationRoute = (
+  path: KeelRoutePath,
+  response: KeelMutationRouteResponse = { status: 204, description: 'none' },
+  request: Partial<Readonly<Record<'params', z.AnyZodObject>>> = path.includes('{id}')
+    ? { params: newParams('id') }
+    : {},
+): RegisteredRoute => ({
+  method: 'POST',
+  path,
+  definition: keelMutationRoute({
+    method: 'post',
+    path,
+    access: ['admin'],
+    request,
+    response,
+    handler: () => okAsync(undefined),
+  })[KEEL_ROUTE],
+});
 
 const newLegacyRoute = (path: string, method = 'GET'): RegisteredRoute => ({
   method,
@@ -181,6 +201,80 @@ describe('応答スキーマ', () => {
         route: 'GET /api/x',
         problem: '応答スキーマの total に、JSON にできない bigint があります',
         remedy: 'z.number() か z.string() にして、handler で変換してください',
+      },
+    ]);
+  });
+});
+
+describe('更新系のルート', () => {
+  it.each<readonly [string, 200 | 201, z.ZodTypeAny, string]>([
+    ['transform', 201, z.string().transform(Number), 'ZodEffects'],
+    ['transform', 200, z.string().transform(Number), 'ZodEffects'],
+    ['pipe の入力側の transform', 201, z.string().transform(Number).pipe(z.number()), 'ZodEffects'],
+    ['z.bigint()', 201, z.bigint(), 'bigint'],
+  ])('%s を含む %i の応答スキーマを報告する', (_name, status, total, kind) => {
+    expect(
+      listProblems(
+        newMutationRoute('/api/x', { status, description: 'ok', schema: z.object({ total }) }),
+      ),
+    ).toEqual([expect.stringMatching(new RegExp(`^応答スキーマの total に.*${kind}`))]);
+  });
+
+  it('問題のない 201 と 204 は報告しない', () => {
+    expect(
+      listRouteIssues([
+        newMutationRoute('/api/x', {
+          status: 201,
+          description: 'ok',
+          schema: z.object({ id: z.string() }),
+        }),
+        newMutationRoute('/api/x/{id}'),
+      ]),
+    ).toEqual([]);
+  });
+
+  it('重複と横取りを報告する', () => {
+    expect(
+      listRouteIssues([
+        newMutationRoute('/a/{id}'),
+        newMutationRoute('/a/{id}'),
+        newMutationRoute('/a/new'),
+      ]).map(({ route, problem }) => `${route}: ${problem}`),
+    ).toEqual([
+      'POST /a/{id}: 先に登録した POST /a/{id} と重複しています',
+      'POST /a/new: POST /a/new への要求が、先に登録した POST /a/{id} に届きます',
+      'POST /a/new: POST /a/new への要求が、先に登録した POST /a/{id} に届きます',
+    ]);
+  });
+
+  it('後から登録した旧形式の更新系には、keelMutationRoute への移行を勧める', () => {
+    expect(
+      listRouteIssues([newMutationRoute('/a/{id}'), newLegacyRoute('/a/new', 'POST')]).map(
+        ({ remedy }) => remedy,
+      ),
+    ).toEqual([
+      'app.openapi のルートは routes の後に登録されます。keelMutationRoute に移して先に登録するか、パスを変えてください',
+    ]);
+  });
+
+  it('複製して書き換えた定義を、keelMutationRoute での直し方を付けて報告する', () => {
+    const route = newMutationRoute('/api/x');
+
+    expect(
+      listRouteIssues([
+        {
+          ...route,
+          definition: {
+            request: { params: undefined, query: undefined },
+            response: { status: 204, description: 'none' },
+          },
+        },
+      ]),
+    ).toEqual([
+      {
+        route: 'POST /api/x',
+        problem: 'keelMutationRoute が作った定義ではありません',
+        remedy: 'ルートを複製・変更せず、keelMutationRoute で定義し直してください',
       },
     ]);
   });
