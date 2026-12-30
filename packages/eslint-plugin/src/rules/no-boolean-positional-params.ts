@@ -1,12 +1,16 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
-import { isTypeFile, normalizeFilename } from '../ast.ts';
+import { isTypeFile } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/;
+import { unwrapExpression } from '../expression.ts';
+import { isTestFile } from '../file-target.ts';
+import { readResolvedPropertyKeyName, traceOrigins } from '../origin.ts';
+import type { TraceOptions } from '../origin.type.ts';
 
 const ARRAY_TYPE_NAMES: ReadonlySet<string> = new Set(['Array', 'ReadonlyArray']);
 
-const MAX_ALIAS_DEPTH = 5;
+const TRACE_OPTIONS: TraceOptions = { mutable: true };
+
+const NO_NAMES: ReadonlySet<string> = new Set();
 
 const isBooleanLike = (typeNode: TSESTree.TypeNode): boolean =>
   typeNode.type === AST_NODE_TYPES.TSBooleanKeyword ||
@@ -46,8 +50,10 @@ const isBooleanArrayType = (typeNode: TSESTree.TypeNode): boolean => {
   return false;
 };
 
-const isBooleanLiteral = (node: TSESTree.Node): boolean =>
-  node.type === AST_NODE_TYPES.Literal && typeof node.value === 'boolean';
+const isBooleanLiteral = (node: TSESTree.Node): boolean => {
+  const target = unwrapExpression(node);
+  return target.type === AST_NODE_TYPES.Literal && typeof target.value === 'boolean';
+};
 
 const readBooleanParamName = (param: TSESTree.Parameter): string | null => {
   if (param.type === AST_NODE_TYPES.Identifier) {
@@ -89,12 +95,13 @@ export const noBooleanPositionalParamsRule = createRule({
     },
   },
   create(context) {
-    const filename = normalizeFilename(context.filename);
-    if (TEST_FILE_PATTERN.test(filename)) {
+    if (isTestFile(context.filename)) {
       return {};
     }
 
+    const { sourceCode } = context;
     const reported = new Set<TSESTree.Node>();
+    const shadowedNames = new Map<TSESTree.ObjectExpression, ReadonlySet<string>>();
 
     const checkParams = (params: readonly TSESTree.Parameter[]): void => {
       for (const param of params) {
@@ -117,41 +124,76 @@ export const noBooleanPositionalParamsRule = createRule({
       }
     };
 
-    const checkExportedValue = (node: TSESTree.Node | null | undefined, depth: number): void => {
-      if (!node) {
-        return;
-      }
-      if (
-        node.type === AST_NODE_TYPES.ArrowFunctionExpression ||
-        node.type === AST_NODE_TYPES.FunctionExpression ||
-        node.type === AST_NODE_TYPES.FunctionDeclaration ||
-        node.type === AST_NODE_TYPES.TSDeclareFunction
-      ) {
-        checkParams(node.params);
-        return;
-      }
-      if (node.type === AST_NODE_TYPES.TSSatisfiesExpression) {
-        checkExportedValue(node.expression, depth);
-        return;
-      }
-      if (node.type === AST_NODE_TYPES.ObjectExpression && depth < MAX_ALIAS_DEPTH) {
-        for (const property of node.properties) {
-          if (property.type === AST_NODE_TYPES.Property && property.kind === 'init') {
-            checkExportedValue(property.value, depth + 1);
-          }
-        }
-        return;
-      }
-      if (node.type !== AST_NODE_TYPES.Identifier || depth >= MAX_ALIAS_DEPTH) {
-        return;
-      }
-      const variable = ASTUtils.findVariable(context.sourceCode.getScope(node), node);
+    const checkIdentifierDefinitions = (identifier: TSESTree.Identifier): void => {
+      const variable = ASTUtils.findVariable(sourceCode.getScope(identifier), identifier);
       for (const definition of variable?.defs ?? []) {
         if (definition.node.type === AST_NODE_TYPES.VariableDeclarator) {
           checkDeclaratorType(definition.node);
-          checkExportedValue(definition.node.init, depth + 1);
-        } else {
-          checkExportedValue(definition.node, depth + 1);
+        } else if (
+          definition.node.type === AST_NODE_TYPES.FunctionDeclaration ||
+          definition.node.type === AST_NODE_TYPES.TSDeclareFunction
+        ) {
+          checkParams(definition.node.params);
+        }
+      }
+    };
+
+    const checkObject = (
+      object: TSESTree.ObjectExpression,
+      shadowed: ReadonlySet<string>,
+    ): void => {
+      const known = shadowedNames.get(object);
+      const common = new Set([...shadowed].filter((name) => known?.has(name) ?? true));
+      if (known !== undefined && known.size === common.size) {
+        return;
+      }
+      shadowedNames.set(object, common);
+      const names = new Set(common);
+      for (const property of object.properties.toReversed()) {
+        if (property.type === AST_NODE_TYPES.SpreadElement) {
+          checkExportedValue(property.argument, names);
+          continue;
+        }
+        const name = readResolvedPropertyKeyName(property, sourceCode);
+        if (name !== null && names.has(name)) {
+          continue;
+        }
+        if (property.kind === 'init') {
+          checkExportedValue(property.value);
+        }
+        if (name !== null) {
+          names.add(name);
+        }
+      }
+    };
+
+    const checkExportedValue = (
+      node: TSESTree.Node | null | undefined,
+      shadowed: ReadonlySet<string> = NO_NAMES,
+    ): void => {
+      if (!node) {
+        return;
+      }
+      for (const { node: originNode, path } of traceOrigins(node, sourceCode, TRACE_OPTIONS)) {
+        if (path.length > 0) {
+          continue;
+        }
+        if (originNode.type === AST_NODE_TYPES.Identifier) {
+          checkIdentifierDefinitions(originNode);
+          continue;
+        }
+        if (
+          originNode.type === AST_NODE_TYPES.ArrowFunctionExpression ||
+          originNode.type === AST_NODE_TYPES.FunctionExpression ||
+          originNode.type === AST_NODE_TYPES.FunctionDeclaration ||
+          originNode.type === AST_NODE_TYPES.TSDeclareFunction
+        ) {
+          checkParams(originNode.params);
+          continue;
+        }
+        if (originNode.type === AST_NODE_TYPES.ObjectExpression) {
+          checkObject(originNode, shadowed);
+          continue;
         }
       }
     };
@@ -171,7 +213,7 @@ export const noBooleanPositionalParamsRule = createRule({
         if (declaration?.type === AST_NODE_TYPES.VariableDeclaration) {
           for (const declarator of declaration.declarations) {
             checkDeclaratorType(declarator);
-            checkExportedValue(declarator.init, 0);
+            checkExportedValue(declarator.init);
           }
         }
         if (node.source !== null) {
@@ -182,16 +224,16 @@ export const noBooleanPositionalParamsRule = createRule({
             specifier.exportKind !== 'type' &&
             specifier.local.type === AST_NODE_TYPES.Identifier
           ) {
-            checkExportedValue(specifier.local, 0);
+            checkExportedValue(specifier.local);
           }
         }
       },
       ExportDefaultDeclaration(node: TSESTree.ExportDefaultDeclaration): void {
-        checkExportedValue(node.declaration, 0);
+        checkExportedValue(node.declaration);
       },
     };
 
-    if (!isTypeFile(filename)) {
+    if (!isTypeFile(context.filename)) {
       return exportVisitors;
     }
 
