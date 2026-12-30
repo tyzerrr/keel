@@ -484,3 +484,60 @@ describe('項目 6: アプリ向けプリセットで require-count-before-read-
     }
   });
 });
+
+describe('項目 7: e2e/** 全体での unrouteAll の禁止', () => {
+  const UNROUTE_ALL_FRAGMENT =
+    'unrouteAll は、QA フィクスチャが HTTP キャッシュを切るために登録した経路も外し、操作者の判定を誤らせるため禁止です。';
+  const ALL_E2E_FILES = ['e2e/qa/clients.list.qa.spec.ts', 'e2e/fixtures.ts', 'e2e/helpers/net.ts'];
+
+  it.each([
+    ['context.unrouteAll()', 'await context.unrouteAll();\n'],
+    ['page.context().unrouteAll()', 'await page.context().unrouteAll();\n'],
+    ['page.unrouteAll()（レシーバを問わず禁止）', 'await page.unrouteAll();\n'],
+    ['別名経由 c.unrouteAll()', 'const c = context;\nawait c.unrouteAll();\n'],
+    ["ブラケット記法 context['unrouteAll']()", "await context['unrouteAll']();\n"],
+    ['オプショナルチェーン context?.unrouteAll()', 'await context?.unrouteAll();\n'],
+    [
+      '分割代入 const { unrouteAll } = context',
+      'const { unrouteAll } = context;\nawait unrouteAll();\n',
+    ],
+    ['関数取り出し const fn = context.unrouteAll', 'const fn = context.unrouteAll;\nawait fn();\n'],
+    ['テンプレートリテラルのキー', 'await context[`unrouteAll`]();\n'],
+    [
+      'テンプレートリテラルのキーの分割代入',
+      'const { [`unrouteAll`]: u } = context;\nawait u();\n',
+    ],
+  ])('e2e/** 全体で %s を禁止する', async (_label, code) => {
+    for (const filePath of ALL_E2E_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-properties'],
+        UNROUTE_ALL_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('unrouteAll を使わない通常のページ操作や同名ローカル関数は許可する', async () => {
+    const code =
+      "await page.goto('/clients/');\nconst unrouteAll = (): number => 1;\nexport { unrouteAll };\n";
+    for (const filePath of ALL_E2E_FILES) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        ['no-restricted-properties'],
+        UNROUTE_ALL_FRAGMENT,
+      );
+      expect({ filePath, hits }).toEqual({ filePath, hits: [] });
+    }
+  });
+
+  it('既知の制限: 動的キー経由の unrouteAll 呼び出しは検出しない', async () => {
+    const code = "const key = 'unrouteAll';\nawait context[key]();\n";
+    const hits = matchingMessages(
+      await lintApp(code, 'e2e/qa/clients.list.qa.spec.ts'),
+      ['no-restricted-properties'],
+      UNROUTE_ALL_FRAGMENT,
+    );
+    expect(hits).toEqual([]);
+  });
+});
