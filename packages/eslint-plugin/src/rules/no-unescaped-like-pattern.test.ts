@@ -110,8 +110,100 @@ ruleTester.run('no-unescaped-like-pattern', noUnescapedLikePatternRule, {
       filename,
       code: "import { eq } from 'drizzle-orm'; const run = (q: string) => eq(col, q);",
     },
+    ...[
+      'SELECT count(*) FROM invoices WHERE title = ${q}',
+      "SELECT 'I like it', 'a ~~ b' FROM invoices",
+      "SELECT 'it''s like ${q}'",
+      'SELECT "like", t.like, t . ilike, note AS like FROM invoices',
+      'SELECT like FROM invoices WHERE like = ${q} ORDER BY like',
+      'CREATE TABLE copied (LIKE invoices INCLUDING ALL)',
+      'SELECT likes, dislike, like_count, unlike FROM posts',
+      'SELECT 1 -- names like this\\n FROM invoices /* title LIKE q */',
+      'SELECT title ~ ${q}, title ~* ${q}, title !~ ${q} FROM invoices',
+      'SELECT similar, to_char(at) FROM invoices',
+      'SELECT $$title LIKE foo$$ FROM invoices',
+      'SELECT $tag$a $$ ILIKE b$tag$ FROM invoices',
+      "SELECT E'a\\\\' LIKE b', e'a'' LIKE b' FROM invoices",
+      "SELECT date'\\\\' /* title LIKE 'x' */ FROM invoices",
+      "SELECT a$$ /* title LIKE 'x' */, b$$ FROM invoices",
+    ].map((query) => ({
+      name: `LIKE 演算子を使わない sql テンプレートは許可される: ${query}`,
+      filename,
+      code: `import { sql } from 'drizzle-orm'; sql\`${query}\`;`,
+    })),
+    {
+      name: 'drizzle-orm 以外の sql タグや、タグのないテンプレートは対象外',
+      filename,
+      code: "import { sql } from './sql.ts'; import { sql as drizzleSql } from 'drizzle-orm'; sql`title LIKE ${q}`; const text = `title LIKE ${q}`; const run = (drizzleSql) => drizzleSql`title LIKE ${q}`;",
+    },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'sql',
+      prelude: "import { sql } from 'drizzle-orm';",
+      use: (x) => `(${x})\`title ILIKE ${'${q}'}\`;`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'container', 'cycle'],
+      errors: [{ messageId: 'noRawSqlLike', data: { operator: 'ILIKE' } }],
+    }),
+    ...newBypassCases({
+      target: 'orm.sql',
+      prelude: "import * as orm from 'drizzle-orm';",
+      use: (x) => `(${x})\`title LIKE ${'${q}'}\`;`,
+      filename,
+      covers: ['wrapper', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noRawSqlLike', data: { operator: 'LIKE' } }],
+    }),
+    ...[
+      ['SELECT * FROM invoices WHERE title LIKE ${q}', 'LIKE'],
+      ['SELECT * FROM invoices WHERE ${invoices.title} ilike ${q}', 'ILIKE'],
+      ['title NOT LIKE ${q}', 'NOT LIKE'],
+      ['"title" not\\n  ilike ${q}', 'NOT ILIKE'],
+      ['title SIMILAR TO ${q}', 'SIMILAR TO'],
+      ['title NOT SIMILAR  TO ${q}', 'NOT SIMILAR TO'],
+      ['title ~~ ${q}', '~~'],
+      ['title~~*${q}', '~~*'],
+      ['title !~~ ${q}', '!~~'],
+      ['title !~~* ${q}', '!~~*'],
+      ['title OPERATOR(pg_catalog.~~) ${q}', '~~'],
+      ["title LIKE '%' || ${q}", 'LIKE'],
+      ["title LIKE 'INV-%'", 'LIKE'],
+      ['lower(title) LIKE lower(${q})', 'LIKE'],
+      ['title::text LIKE ANY(${patterns})', 'LIKE'],
+      ["'it''s' LIKE ${q}", 'LIKE'],
+      ['title /* note */ LIKE/**/${q}', 'LIKE'],
+      ["'--' LIKE ${q}", 'LIKE'],
+      ['title \\u004cIKE ${q}', 'LIKE'],
+      ['LIKE ${q}', 'LIKE'],
+      ['ILIKE', 'ILIKE'],
+      ["WHERE note = E'\\\\'' AND title LIKE '%' || ${q}", 'LIKE'],
+      ["WHERE note = E'O\\\\'Brien' AND title ILIKE ${q} AND status = 'open'", 'ILIKE'],
+      ["WHERE note = e'O\\\\'Brien' AND title ILIKE ${q} AND status = 'open'", 'ILIKE'],
+      ["WHERE note = $$O'Brien$$ AND title LIKE ${q} AND status = 'open'", 'LIKE'],
+      ["WHERE note = $tag$O'Brien$tag$ AND title LIKE ${q} AND status = 'open'", 'LIKE'],
+      ['WHERE note = $$--$$ AND title LIKE ${q}', 'LIKE'],
+      ["WHERE note = E'\\\\'--' AND title LIKE ${q}", 'LIKE'],
+      ["WHERE note = e'\\\\'--' AND title LIKE ${q}", 'LIKE'],
+      ['WHERE note = $tag$--$tag$ AND title LIKE ${q}', 'LIKE'],
+      ['WHERE note = $tag$a $$ --$tag$ AND title LIKE ${q}', 'LIKE'],
+      ['WHERE a$$ = 1 AND title LIKE ${q} AND b$$ = 1', 'LIKE'],
+      ["WHERE title LIKE'INV-%'", 'LIKE'],
+      ["WHERE title LIKE'\\\\' AND note = 'open'", 'LIKE'],
+    ].map(([query = '', operator = '']) => ({
+      name: `sql テンプレートの LIKE 演算子はエラーになる: ${query}`,
+      filename,
+      code: `import { sql } from 'drizzle-orm'; sql\`${query}\`;`,
+      errors: [{ messageId: 'noRawSqlLike' as const, data: { operator } }],
+    })),
+    {
+      name: '型引数つきの sql と、入れ子の sql もエラーになる',
+      filename,
+      code: "import { sql as s } from 'drizzle-orm'; s<boolean>`title LIKE ${q}`; s`SELECT * FROM t WHERE ${s`title ILIKE ${q}`}`;",
+      errors: [
+        { messageId: 'noRawSqlLike', data: { operator: 'LIKE' } },
+        { messageId: 'noRawSqlLike', data: { operator: 'ILIKE' } },
+      ],
+    },
     ...newBypassCases({
       target: 'like',
       args: 'col, q',
@@ -273,5 +365,11 @@ describe('no-unescaped-like-pattern のエラーメッセージ', () => {
     const message = noUnescapedLikePatternRule.meta.messages.noUnescapedLikePattern;
     expect(message).toContain('@keel/runtime');
     expect(message).toContain('`%${escapeLikePattern(q)}%`');
+  });
+
+  it('sql テンプレートの LIKE では ilike と escapeLikePattern を案内する', () => {
+    expect(noUnescapedLikePatternRule.meta.messages.noRawSqlLike).toContain(
+      'ilike(col, `%${escapeLikePattern(q)}%`)',
+    );
   });
 });

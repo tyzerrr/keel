@@ -5,13 +5,99 @@ import { isDrizzleSource } from '../db-handle.ts';
 import { unwrapExpression } from '../expression.ts';
 import { isImmediatelyInvoked } from '../invocation.ts';
 import type { Invocation } from '../invocation.type.ts';
-import { listPossibleInvocations, readCall, readModuleExport, traceOrigins } from '../origin.ts';
+import {
+  isModuleReference,
+  listPossibleInvocations,
+  readCall,
+  readModuleExport,
+  traceOrigins,
+} from '../origin.ts';
 
 const LIKE_OPERATORS: ReadonlySet<string> = new Set(['like', 'ilike', 'notLike', 'notIlike']);
 
 const ESCAPE_MODULES: ReadonlySet<string> = new Set(['@keel/runtime', '@keel/runtime/table']);
 
 const ESCAPE_FUNCTION_NAME = 'escapeLikePattern';
+
+const SQL_TAG_NAME = 'sql';
+
+const SQL_COMMENT_PATTERN =
+  /((?<![\w$])(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\2|(?<![\w$])[Ee]'(?:\\[\s\S]|''|[^'\\])*'|'(?:[^']|'')*'|"(?:[^"]|"")*")|--[^\n]*|\/\*[\s\S]*?\*\//g;
+
+const SQL_TOKEN_PATTERN =
+  /(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\1|(?<![\w$])[Ee]'(?:\\[\s\S]|''|[^'\\])*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|[\w$]+|[~!@#%^&|`?+\-*/<>=]+|\S/g;
+
+const SQL_PARAMETER = ' $0 ';
+
+const SQL_LIKE_SYMBOLS: ReadonlySet<string> = new Set(['~~', '~~*', '!~~', '!~~*']);
+
+const SQL_LIKE_KEYWORDS: ReadonlySet<string> = new Set(['LIKE', 'ILIKE', 'SIMILAR TO']);
+
+const SQL_OPERAND_END_PATTERN = /^[\w$'")\]]/;
+
+const SQL_OPERAND_START_PATTERN = /^[\w$'"(]/;
+
+const SQL_WORDS_BEFORE_OPERAND: ReadonlySet<string> = new Set([
+  'ALL',
+  'AND',
+  'AS',
+  'BETWEEN',
+  'BY',
+  'CASE',
+  'COLUMN',
+  'DISTINCT',
+  'ELSE',
+  'FROM',
+  'HAVING',
+  'IN',
+  'INTO',
+  'IS',
+  'JOIN',
+  'NOT',
+  'ON',
+  'OR',
+  'RETURNING',
+  'SELECT',
+  'SET',
+  'TABLE',
+  'THEN',
+  'UPDATE',
+  'USING',
+  'WHEN',
+  'WHERE',
+]);
+
+const isLikeOperatorPosition = (previous: string | undefined, next: string | undefined): boolean =>
+  (previous === undefined ||
+    (SQL_OPERAND_END_PATTERN.test(previous) &&
+      !SQL_WORDS_BEFORE_OPERAND.has(previous.toUpperCase()))) &&
+  (next === undefined || SQL_OPERAND_START_PATTERN.test(next));
+
+const readSqlLikeOperator = (template: TSESTree.TemplateLiteral): string | null => {
+  const text = template.quasis
+    .map(({ value }) => value.cooked ?? value.raw)
+    .join(SQL_PARAMETER)
+    .replaceAll(SQL_COMMENT_PATTERN, (_match, quoted?: string) => quoted ?? ' ');
+  const tokens = text.match(SQL_TOKEN_PATTERN) ?? [];
+  for (const [index, token] of tokens.entries()) {
+    if (SQL_LIKE_SYMBOLS.has(token)) {
+      return token;
+    }
+    const isSimilarTo =
+      token.toUpperCase() === 'SIMILAR' && tokens[index + 1]?.toUpperCase() === 'TO';
+    const keyword = isSimilarTo ? 'SIMILAR TO' : token.toUpperCase();
+    const isNegated = tokens[index - 1]?.toUpperCase() === 'NOT';
+    const previous = tokens[isNegated ? index - 2 : index - 1];
+    const next = tokens[isSimilarTo ? index + 2 : index + 1];
+    if (SQL_LIKE_KEYWORDS.has(keyword) && isLikeOperatorPosition(previous, next)) {
+      return isNegated ? `NOT ${keyword}` : keyword;
+    }
+  }
+  return null;
+};
+
+const isDrizzleSqlTag = (tag: TSESTree.Node, sourceCode: Readonly<TSESLint.SourceCode>): boolean =>
+  isModuleReference(tag, sourceCode, isDrizzleSource, [SQL_TAG_NAME], { mutable: true });
 
 const unwrapCheckedExpression = (node: TSESTree.Node): TSESTree.Node =>
   unwrapExpression(node, { wrappers: 'checked' });
@@ -148,47 +234,57 @@ const findUnsafeArgument = (
   return pattern === undefined || isSafeLikePattern(pattern, sourceCode) ? null : pattern;
 };
 
-export const noUnescapedLikePatternRule = createRule<[], 'noUnescapedLikePattern'>({
-  name: 'no-unescaped-like-pattern',
-  meta: {
-    type: 'problem',
-    docs: {
-      description:
-        'Require LIKE / ILIKE pattern arguments to Drizzle operators to be static strings or template literals escaped with escapeLikePattern from @keel/runtime',
+export const noUnescapedLikePatternRule = createRule<[], 'noUnescapedLikePattern' | 'noRawSqlLike'>(
+  {
+    name: 'no-unescaped-like-pattern',
+    meta: {
+      type: 'problem',
+      docs: {
+        description:
+          'Require LIKE / ILIKE pattern arguments to Drizzle operators to be static strings or template literals escaped with escapeLikePattern from @keel/runtime, and disallow LIKE operators inside sql`...`',
+      },
+      schema: [],
+      messages: {
+        noUnescapedLikePattern:
+          'Drizzle の {{operator}}() に未エスケープの LIKE パターンを渡すことは禁止です。@keel/runtime から escapeLikePattern を import し、`%${escapeLikePattern(q)}%` のようにテンプレートリテラル内で直接エスケープしてください（静的な文字列リテラルはそのまま使用できます）。',
+        noRawSqlLike:
+          'sql`...` の中で {{operator}} を使うことは禁止です。値をバインドしても % と _ はワイルドカードのまま残ります。@keel/runtime の escapeLikePattern と Drizzle の演算子を使い、ilike(col, `%${escapeLikePattern(q)}%`) のように書いてください（like / notLike / notIlike も同様です）。',
+      },
     },
-    schema: [],
-    messages: {
-      noUnescapedLikePattern:
-        'Drizzle の {{operator}}() に未エスケープの LIKE パターンを渡すことは禁止です。@keel/runtime から escapeLikePattern を import し、`%${escapeLikePattern(q)}%` のようにテンプレートリテラル内で直接エスケープしてください（静的な文字列リテラルはそのまま使用できます）。',
-    },
-  },
-  defaultOptions: [],
-  create(context) {
-    const { sourceCode } = context;
-    return {
-      CallExpression(node) {
-        const { kind, arguments: supplied } = readCall(node, sourceCode);
-        if (kind === 'bind' && isImmediatelyInvoked(node)) {
-          return;
-        }
-        for (const invocation of listPossibleInvocations(node, sourceCode, { mutable: true })) {
-          const operator = readLikeOperator(invocation.callee, sourceCode);
-          const unsafe =
-            operator === null ? null : findUnsafeArgument(invocation.arguments, node, sourceCode);
-          const isSuppliedHere =
-            unsafe === node ||
-            supplied === null ||
-            supplied.some((argument) => argument === unsafe);
-          if (operator !== null && unsafe !== null && isSuppliedHere) {
-            context.report({
-              node: unsafe,
-              messageId: 'noUnescapedLikePattern',
-              data: { operator },
-            });
+    defaultOptions: [],
+    create(context) {
+      const { sourceCode } = context;
+      return {
+        TaggedTemplateExpression(node) {
+          const operator = readSqlLikeOperator(node.quasi);
+          if (operator !== null && isDrizzleSqlTag(node.tag, sourceCode)) {
+            context.report({ node, messageId: 'noRawSqlLike', data: { operator } });
+          }
+        },
+        CallExpression(node) {
+          const { kind, arguments: supplied } = readCall(node, sourceCode);
+          if (kind === 'bind' && isImmediatelyInvoked(node)) {
             return;
           }
-        }
-      },
-    };
+          for (const invocation of listPossibleInvocations(node, sourceCode, { mutable: true })) {
+            const operator = readLikeOperator(invocation.callee, sourceCode);
+            const unsafe =
+              operator === null ? null : findUnsafeArgument(invocation.arguments, node, sourceCode);
+            const isSuppliedHere =
+              unsafe === node ||
+              supplied === null ||
+              supplied.some((argument) => argument === unsafe);
+            if (operator !== null && unsafe !== null && isSuppliedHere) {
+              context.report({
+                node: unsafe,
+                messageId: 'noUnescapedLikePattern',
+                data: { operator },
+              });
+              return;
+            }
+          }
+        },
+      };
+    },
   },
-});
+);
