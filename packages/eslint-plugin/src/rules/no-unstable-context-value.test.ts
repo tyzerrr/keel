@@ -105,6 +105,26 @@ ruleTester.run('no-unstable-context-value', noUnstableContextValueRule, {
       filename: FILE,
       code: `${CTX}export const List = ({ xs, map }: Props) => { const out = []; for (const x of xs.filter(Boolean)) { out.push(<Ctx value={x} />); } for (const key in Object.fromEntries(map)) { out.push(<Ctx value={key} />); } return out; };`,
     },
+    {
+      name: 'bind した普通の関数を呼び出した戻り値は、新しい参照とみなさない',
+      filename: FILE,
+      code: `${CTX}export const P = ({ fn }: Props) => { const bound = fn.bind(null); return <Ctx value={bound()} />; };`,
+    },
+    {
+      name: 'props から取り出した同名の関数は、取り出し方を変えても配列メソッドとみなさない',
+      filename: FILE,
+      code: `${CTX}export const P = (props: Props) => { const { filter } = props; const map = props.map; return <><Ctx value={filter(1)} /><Ctx value={map(1)} /></>; }; export const Q = ({ filter }: Props) => <Ctx value={filter.call(null, 1)} />;`,
+    },
+    {
+      name: '配列の分割代入では、同じ配列の別の位置にある新しい参照を value とみなさない',
+      filename: FILE,
+      code: `${CTX}export const P = ({ a }: Props) => { const [first, second] = [...[1, 2], {}]; let [x, y] = [a, {}]; return <><Ctx value={second}>{first}</Ctx><Ctx value={x}>{y}</Ctx></>; };`,
+    },
+    {
+      name: '後ろに書いた安定した value で上書きする props と、自身を展開する props は許可される',
+      filename: FILE,
+      code: `${CTX}export const P = ({ a, stable }: Props) => { const base = { value: { a } }; let p = { value: a }; p = { ...p }; return <><Ctx {...{ ...base, value: stable }} /><Ctx {...p} /></>; };`,
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -271,6 +291,56 @@ ruleTester.run('no-unstable-context-value', noUnstableContextValueRule, {
         { messageId: 'noUnstableContextValue', data: { kind: 'entries() の結果' } },
         { messageId: 'noUnstableContextValue', data: { kind: 'flat() の結果' } },
       ],
+    },
+    ...newBypassCases({
+      target: 'React.createContext',
+      args: 'null',
+      prelude: COMPONENT,
+      use: (call) => `const Made = ${call}; return <Made value={[a]} />; };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: one,
+    }),
+    ...newBypassCases({
+      target: 'React.useState',
+      args: '0',
+      prelude: `${CTX}${COMPONENT}`,
+      use: (call) => `return <Ctx value={${call}} />; };`,
+      filename: FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      errors: [
+        { messageId: 'noUnstableContextValue', data: { kind: '分割代入していない state タプル' } },
+      ],
+    }),
+    {
+      name: '別名で import した createContext / useState も検出する',
+      filename: FILE,
+      code: "import { createContext as makeCtx, useState as useS } from 'react';\nconst Made = makeCtx(null);\nexport const P = ({ a }: Props) => <><Made value={{ a }} /><Made value={useS(0)} /></>;",
+      errors: [
+        { messageId: 'noUnstableContextValue', data: { kind: 'オブジェクトリテラル' } },
+        { messageId: 'noUnstableContextValue', data: { kind: '分割代入していない state タプル' } },
+      ],
+    },
+    {
+      name: '変数へ退避した配列メソッドや bind を間接的に呼び出した結果も検出する',
+      filename: FILE,
+      code: `${CTX}export const P = ({ xs, fn }: Props) => { const bound = xs.map.bind(xs); const m = xs.map; const b = fn.bind; return <><Ctx value={bound(fn)} /><Ctx value={m.call(xs, fn)} /><Ctx value={Reflect.apply(m, xs, [fn])} /><Ctx value={b.call(fn, null)} /></>; };`,
+      errors: ['map', 'map', 'map', 'bind'].map((name) => ({
+        messageId: 'noUnstableContextValue' as const,
+        data: { kind: `${name}() の結果` },
+      })),
+    },
+    {
+      name: '配列の分割代入では、既定値・同じ位置の値・位置が決まらない値を検出する',
+      filename: FILE,
+      code: `${CTX}export const P = ({ a, xs }: Props) => { let [x = {}] = [a]; const [, y] = [...[1], {}]; const [, z] = [...xs, a, {}]; return <><Ctx value={x} /><Ctx value={y} /><Ctx value={z} /></>; };`,
+      errors: Array.from({ length: 3 }, () => ({ messageId: 'noUnstableContextValue' as const })),
+    },
+    {
+      name: 'スプレッドや const のキーを含む props からも value を取り出して検出する',
+      filename: FILE,
+      code: `${CTX}const KEY = 'value';\nexport const P = ({ a, rest }: Props) => { const base = { value: { a } }; return [createElement(Ctx, { value: { a }, ...rest }), createElement(Ctx, { ...base, children: null }), <Ctx {...{ ...base }} />, createElement(Ctx, { [KEY]: { a } }), <Ctx {...{ [KEY]: { a } }} />]; };`,
+      errors: Array.from({ length: 5 }, () => ({ messageId: 'noUnstableContextValue' as const })),
     },
   ],
 });

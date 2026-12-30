@@ -1,13 +1,14 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { findEnclosingFunction, findObjectProperty, readCalleeName } from '../ast.ts';
+import { findEnclosingFunction } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { listPossibleValues, unwrapExpression } from '../expression.ts';
-import { readInvocation } from '../invocation.ts';
+import { hasSpreadBefore, readInvocation } from '../invocation.ts';
 import type { Invocation } from '../invocation.type.ts';
 import {
   listPossibleInvocations,
   readModuleExport,
   readResolvedMemberName,
+  readResolvedPropertyKeyName,
   traceBindingTarget,
   traceOrigins,
 } from '../origin.ts';
@@ -70,16 +71,6 @@ const isImportedContext = (origin: ValueOrigin): boolean => {
   );
 };
 
-const isContextOrigin = (origin: ValueOrigin): boolean => {
-  const { node, path } = origin;
-  if (path.length > 0) {
-    return node.type !== AST_NODE_TYPES.ObjectPattern && isContextName(path.at(-1) ?? '');
-  }
-  return node.type === AST_NODE_TYPES.CallExpression
-    ? readCalleeName(readInvocation(node).callee) === 'createContext'
-    : isImportedContext(origin);
-};
-
 const readOriginName = ({ node, path }: ValueOrigin): string | null => {
   if (path.length > 0) {
     return path.at(-1) ?? null;
@@ -98,21 +89,37 @@ const readFreshFunctionName = (origin: ValueOrigin): string | null => {
     : null;
 };
 
-const readArrayPatternSource = (name: TSESTree.Node): TSESTree.Node | null => {
+const expandArraySpreads = (
+  elements: TSESTree.ArrayExpression['elements'],
+): TSESTree.ArrayExpression['elements'] =>
+  elements.flatMap((element) => {
+    const spread =
+      element?.type === AST_NODE_TYPES.SpreadElement ? unwrapExpression(element.argument) : null;
+    return spread?.type === AST_NODE_TYPES.ArrayExpression
+      ? expandArraySpreads(spread.elements)
+      : [element];
+  });
+
+const listArrayPatternValues = (name: TSESTree.Node): readonly TSESTree.Node[] => {
   const element = name.parent?.type === AST_NODE_TYPES.AssignmentPattern ? name.parent : name;
   const pattern = element.parent;
   if (
     pattern?.type !== AST_NODE_TYPES.ArrayPattern ||
     pattern.parent.type !== AST_NODE_TYPES.VariableDeclarator
   ) {
-    return null;
+    return [];
   }
   const init = unwrapExpression(pattern.parent.init);
-  const source =
-    init?.type === AST_NODE_TYPES.ArrayExpression
-      ? init.elements[pattern.elements.findIndex((candidate) => candidate === element)]
-      : null;
-  return source?.type === AST_NODE_TYPES.SpreadElement ? null : (source ?? null);
+  if (init?.type !== AST_NODE_TYPES.ArrayExpression) {
+    return [];
+  }
+  const index = pattern.elements.findIndex((candidate) => candidate === element);
+  const sources = expandArraySpreads(init.elements);
+  const source = hasSpreadBefore(sources, index) ? null : sources[index];
+  if (!source || source.type === AST_NODE_TYPES.SpreadElement) {
+    return [];
+  }
+  return element.type === AST_NODE_TYPES.AssignmentPattern ? [source, element.right] : [source];
 };
 
 const listBindingNames = (variable: TSESLint.Scope.Variable): readonly TSESTree.Node[] => [
@@ -147,12 +154,24 @@ export const noUnstableContextValueRule = createRule({
       return variable === null || isModuleVariable(variable) ? null : variable;
     };
 
+    const isArrayElementBinding = (node: TSESTree.Node): boolean =>
+      readLocalVariable({ node, path: [] })?.defs.some(
+        ({ name }) => listArrayPatternValues(name).length > 0,
+      ) === true;
+
+    const traceRenderValue = (node: TSESTree.Node): readonly ValueOrigin[] =>
+      listPossibleValues(node, { awaited: true }).flatMap((value) =>
+        isArrayElementBinding(value)
+          ? [{ node: value, path: [] }]
+          : traceOrigins(value, sourceCode),
+      );
+
     const listAssignedOrigins = (variable: TSESLint.Scope.Variable): readonly ValueOrigin[] =>
       listBindingNames(variable).flatMap((name) => {
-        const source = readArrayPatternSource(name);
-        return source === null
+        const values = listArrayPatternValues(name);
+        return values.length === 0
           ? traceBindingTarget(name, sourceCode)
-          : traceOrigins(source, sourceCode);
+          : values.flatMap(traceRenderValue);
       });
 
     const expandLocalVariables = (
@@ -177,7 +196,22 @@ export const noUnstableContextValueRule = createRule({
     };
 
     const listRenderOrigins = (node: TSESTree.Node): readonly ValueOrigin[] =>
-      expandLocalVariables(traceOrigins(node, sourceCode));
+      expandLocalVariables(traceRenderValue(node));
+
+    const listCallTargetOrigins = (call: TSESTree.CallExpression): readonly ValueOrigin[] =>
+      listPossibleInvocations(call, sourceCode, TRACE_OPTIONS).flatMap(({ kind, callee }) =>
+        kind === 'bind' ? [] : traceOrigins(callee, sourceCode, TRACE_OPTIONS),
+      );
+
+    const isContextOrigin = (origin: ValueOrigin): boolean => {
+      const { node, path } = origin;
+      if (path.length > 0) {
+        return node.type !== AST_NODE_TYPES.ObjectPattern && isContextName(path.at(-1) ?? '');
+      }
+      return node.type === AST_NODE_TYPES.CallExpression
+        ? listCallTargetOrigins(node).some((target) => readOriginName(target) === 'createContext')
+        : isImportedContext(origin);
+    };
 
     const isContextExpression = (node: TSESTree.Node): boolean =>
       traceOrigins(node, sourceCode, TRACE_OPTIONS).some(isContextOrigin);
@@ -206,21 +240,30 @@ export const noUnstableContextValueRule = createRule({
       );
     };
 
+    const readFreshMethodName = ({ kind, callee }: Invocation): string | null => {
+      const names =
+        kind === 'direct'
+          ? listPossibleValues(callee).map((value) =>
+              value.type === AST_NODE_TYPES.MemberExpression
+                ? readResolvedMemberName(value, sourceCode)
+                : null,
+            )
+          : traceOrigins(callee, sourceCode, TRACE_OPTIONS)
+              .filter(({ node }) => node.type !== AST_NODE_TYPES.ObjectPattern)
+              .map(({ path }) => path.at(-1) ?? null);
+      return names.find((name) => FRESH_METHODS.has(name)) ?? null;
+    };
+
     const readFreshCallName = (call: TSESTree.CallExpression): string | null => {
-      const { kind, callee } = readInvocation(call);
+      const { kind } = readInvocation(call);
       if (kind === 'bind') {
         return kind;
       }
-      const methodName = listPossibleValues(callee)
-        .map((value) =>
-          value.type === AST_NODE_TYPES.MemberExpression
-            ? readResolvedMemberName(value, sourceCode)
-            : null,
-        )
-        .find((name) => FRESH_METHODS.has(name));
       return (
-        methodName ??
-        traceOrigins(callee, sourceCode, TRACE_OPTIONS)
+        listPossibleInvocations(call, sourceCode, TRACE_OPTIONS)
+          .map(readFreshMethodName)
+          .find((name) => name !== null) ??
+        listCallTargetOrigins(call)
           .map(readFreshFunctionName)
           .find((name) => name !== null) ??
         null
@@ -228,7 +271,9 @@ export const noUnstableContextValueRule = createRule({
     };
 
     const unstableKindOfCall = (call: TSESTree.CallExpression): string | null => {
-      if (STATE_TUPLE_HOOKS.has(readCalleeName(call.callee))) {
+      if (
+        listCallTargetOrigins(call).some((origin) => STATE_TUPLE_HOOKS.has(readOriginName(origin)))
+      ) {
         return '分割代入していない state タプル';
       }
       const name = readFreshCallName(call);
@@ -271,14 +316,34 @@ export const noUnstableContextValueRule = createRule({
       }
     };
 
-    const listPropsValues = (props: TSESTree.Node): readonly TSESTree.Node[] =>
-      listRenderOrigins(props).flatMap(({ node, path }) => {
-        const property =
-          path.length === 0 && node.type === AST_NODE_TYPES.ObjectExpression
-            ? findObjectProperty(node, VALUE_PROPERTY)
-            : undefined;
-        return property === undefined ? [] : [property.value];
-      });
+    const listObjectPropertyValues = (
+      properties: readonly TSESTree.ObjectLiteralElement[],
+      seen: ReadonlySet<TSESTree.Node>,
+    ): readonly TSESTree.Node[] => {
+      const [property, ...rest] = properties;
+      if (property === undefined) {
+        return [];
+      }
+      if (property.type === AST_NODE_TYPES.SpreadElement) {
+        return [
+          ...listPropsValues(property.argument, seen),
+          ...listObjectPropertyValues(rest, seen),
+        ];
+      }
+      return readResolvedPropertyKeyName(property, sourceCode) === VALUE_PROPERTY
+        ? [property.value]
+        : listObjectPropertyValues(rest, seen);
+    };
+
+    const listPropsValues = (
+      props: TSESTree.Node,
+      seen: ReadonlySet<TSESTree.Node> = new Set(),
+    ): readonly TSESTree.Node[] =>
+      listRenderOrigins(props).flatMap(({ node, path }) =>
+        path.length === 0 && node.type === AST_NODE_TYPES.ObjectExpression && !seen.has(node)
+          ? listObjectPropertyValues(node.properties.toReversed(), new Set([...seen, node]))
+          : [],
+      );
 
     const listProviderProps = ({
       kind,
@@ -321,7 +386,7 @@ export const noUnstableContextValueRule = createRule({
         const providerProps = listPossibleInvocations(node, sourceCode, TRACE_OPTIONS).flatMap(
           listProviderProps,
         );
-        reportFirstUnstable(providerProps.flatMap(listPropsValues));
+        reportFirstUnstable(providerProps.flatMap((props) => listPropsValues(props)));
       },
     };
   },
