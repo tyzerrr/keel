@@ -29,6 +29,7 @@ const RAW_DB_METHODS: ReadonlySet<string> = new Set([
   'with',
   '$with',
   '$count',
+  '$client',
   'batch',
 ]);
 
