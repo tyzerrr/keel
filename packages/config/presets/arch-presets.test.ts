@@ -1106,8 +1106,9 @@ describe('アーキテクチャ・Lint プリセット', () => {
       ["export const beacon = () => navigator.sendBeacon('/api/log');\n", 'no-restricted-properties'],
       ['export const xhr = () => new window.XMLHttpRequest();\n', 'no-restricted-properties'],
       ['export const xhr = () => new globalThis.XMLHttpRequest();\n', 'no-restricted-properties'],
-    ])('apps/web の画面コードで API 通信の直接呼び出しを禁止する: %s', async (code, ruleId) => {
+    ])('apps/web/src で API 通信の直接呼び出しを禁止する: %s', async (code, ruleId) => {
       expect(await ruleIdsAt(code, WEB)).toContain(ruleId);
+      expect(await ruleIdsAt(code, WEB_API_CLIENT)).toContain(ruleId);
       expect(await ruleIdsAt(code, WEB_TYPE)).toContain(ruleId);
       expect(await ruleIdsAt(code, WEB_QA_AUTH)).toContain(ruleId);
     });
@@ -1134,7 +1135,18 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(await ruleIdsAt(code, WEB)).not.toContain('no-restricted-properties');
     });
 
-    it.each([WEB_API_CLIENT, WEB_API_CLIENT_TEST, WEB_FEATURE_TEST])(
+    it.each(['newNetworkError', 'parseApiError', 'parseApiResponse'])(
+      'shared/api-client.ts でも @keel/ui の %s の import を禁止する',
+      async (name) => {
+        const code = `import { ${name} } from '@keel/ui';\nexport const helper = ${name};\n`;
+
+        expect(await ruleIdsAt(code, WEB_API_CLIENT)).toContain(
+          'no-restricted-imports',
+        );
+      },
+    );
+
+    it.each([WEB_API_CLIENT_TEST, WEB_FEATURE_TEST])(
       '%s では fetch と API レスポンスの組み立てを許可する',
       async (filePath) => {
         const code = [
@@ -1327,12 +1339,13 @@ describe('アーキテクチャ・Lint プリセット', () => {
       "export const e = (base: object) => ({ kind: 'ApiError', ...base });\n",
     ])('apps/web/src の画面コードで ApiError の手組みを禁止する: %s', async (code) => {
       expect(await countSyntaxMessageAt(code, WEB, API_ERROR_MESSAGE)).toBe(1);
+      expect(await countSyntaxMessageAt(code, WEB_API_CLIENT, API_ERROR_MESSAGE)).toBe(1);
       expect(await countSyntaxMessageAt(code, WEB_TYPE, API_ERROR_MESSAGE)).toBe(1);
       expect(await countSyntaxMessageAt(code, WEB_QA_AUTH, API_ERROR_MESSAGE)).toBe(1);
       expect(await countSyntaxMessageAt(`${code}export const View = () => <div />;\n`, WEB_TSX, API_ERROR_MESSAGE)).toBe(1);
     });
 
-    it.each([WEB_API_CLIENT, WEB_API_CLIENT_TEST, WEB_FEATURE_TEST])(
+    it.each([WEB_API_CLIENT_TEST, WEB_FEATURE_TEST])(
       '%s では ApiError の組み立てを許可する',
       async (filePath) => {
         const code = [
