@@ -3,7 +3,7 @@ import { inspect } from 'node:util';
 import { OpenAPIHono, type RouteConfig } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { err, ok, Result, ResultAsync } from 'neverthrow';
-import type { z } from 'zod';
+import { z } from 'zod';
 import type { AuthContext } from './auth-context.type.ts';
 import { newInternalError, newInvalidArgumentError, newNotFoundError } from './errors.ts';
 import type {
@@ -97,6 +97,14 @@ const newQueryDocSchema = (query: z.AnyZodObject): z.AnyZodObject =>
     ),
   );
 
+const MutationHeadersDocSchema = z.object({
+  'Idempotency-Key': z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[A-Za-z0-9._:-]+$/),
+});
+
 const newOpenApiRouteConfig = ({
   method,
   path,
@@ -110,6 +118,7 @@ const newOpenApiRouteConfig = ({
   request: {
     ...(params === undefined ? {} : { params }),
     ...(query === undefined ? {} : { query: newQueryDocSchema(query) }),
+    ...(method === 'get' ? {} : { headers: MutationHeadersDocSchema }),
     ...(body === undefined
       ? {}
       : { body: { required: true, content: { 'application/json': { schema: body } } } }),
