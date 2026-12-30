@@ -77,6 +77,7 @@ import { staticSeedScenariosRule } from './rules/static-seed-scenarios.ts';
 import { staticTestIdRule } from './rules/static-testid.ts';
 import { typesInTypeFilesRule } from './rules/types-in-type-files.ts';
 import { webDirectoryStructureRule } from './rules/web-directory-structure.ts';
+import { webApiFunctionShapeRule } from './rules/web-api-function-shape.ts';
 
 export const rules = {
   'no-raw-db': noRawDbRule,
@@ -157,6 +158,7 @@ export const rules = {
   'no-wide-record-lookup': noWideRecordLookupRule,
   'no-raw-web-request': noRawWebRequestRule,
   'static-web-api-call': staticWebApiCallRule,
+  'web-api-function-shape': webApiFunctionShapeRule,
 };
 
 const basePlugin = {
@@ -218,6 +220,7 @@ const recommendedRules = {
   '@keel/require-qa-reset-in-qa-spec': 'error',
   '@keel/no-raw-web-request': 'error',
   '@keel/static-web-api-call': 'error',
+  '@keel/web-api-function-shape': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
