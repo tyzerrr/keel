@@ -83,6 +83,11 @@ ruleTester.run('no-transaction-outside-usecase', noTransactionOutsideUsecaseRule
       filename: '/repo/apps/api/src/domain/invoice.ts',
       code: 'export const run = function readOnlyTransaction() { return readOnlyTransaction(); };',
     },
+    {
+      name: '反復変数を const のキーで別のメソッドから取り出したなら、同名でも誤検知しない',
+      filename: REPOSITORY_FILE,
+      code: "const KEY = 'helper'; for (const { [KEY]: readWriteTransaction } of items) { readWriteTransaction(); }",
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -203,6 +208,55 @@ ruleTester.run('no-transaction-outside-usecase', noTransactionOutsideUsecaseRule
       filename: '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.ts',
       code: 'export function save(readWriteTransaction, ctx) { return readWriteTransaction(ctx, (t) => t); }',
       errors: [{ messageId: 'transactionOutsideUsecase' }],
+    },
+    {
+      name: 'トランザクション以外の bind と同じ変数に入れても、呼び出した場所がエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'const rw = db.readWriteTransaction; const fn = rw || rw.toString.bind(rw); fn(ctx, work);',
+      errors: [{ messageId: 'transactionOutsideUsecase' }],
+    },
+    {
+      name: 'import した関数をトランザクション以外の bind と同じ変数に入れても、呼び出した場所がエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "import { readWriteTransaction as rw } from '../di/tx.ts'; const fn = rw || rw.toString.bind(rw); fn(ctx, work);",
+      errors: [{ messageId: 'transactionOutsideUsecase' }],
+    },
+    {
+      name: 'トランザクション以外の bind を再代入や Reflect.apply の分岐に混ぜてもエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'const rw = db.readWriteTransaction; let fn = rw.toString.bind(rw); fn = rw; fn(ctx, work); const bound = rw.toString.bind(rw); Reflect.apply(cond ? rw : bound, db, [ctx, work]);',
+      errors: [
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+      ],
+    },
+    {
+      name: 'bind した関数をさらに bind しても、最初に bind した場所で 1 件だけ報告する',
+      filename: REPOSITORY_FILE,
+      code: 'const run = db.readWriteTransaction.bind(db); const bound = run.bind(null, ctx); bound(work); export const read = db.readOnlyTransaction.bind(db).bind(null, ctx);',
+      errors: [
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+      ],
+    },
+    {
+      name: '同じ変数の片側だけを bind した分岐は、bind した場所と呼び出した場所の両方がエラーになる',
+      filename: REPOSITORY_FILE,
+      code: 'const rw = db.readWriteTransaction; const fn = cond ? rw : rw.bind(db); fn(ctx, work);',
+      errors: [
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+      ],
+    },
+    {
+      name: '反復変数や catch 節から const のキーで取り出した呼び出しと、反復変数そのものの呼び出しもエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "const WRITE = 'readWriteTransaction'; const READ = 'readOnlyTransaction'; for (const { [WRITE]: run } of dbs) { run(ctx, work); } try { load(); } catch ({ [READ]: run }) { run(ctx, work); } for (const readWriteTransaction of fns) { readWriteTransaction(ctx, work); }",
+      errors: [
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+        { messageId: 'transactionOutsideUsecase' },
+      ],
     },
   ],
 });

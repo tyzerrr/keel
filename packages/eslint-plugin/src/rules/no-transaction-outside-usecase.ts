@@ -1,9 +1,9 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { readImportedName, readPropertyKeyName } from '../ast.ts';
+import { readImportedName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { extractRelativeSegment, isApiProductionFile, isQaFile } from '../file-target.ts';
-import { readInvocation } from '../invocation.ts';
-import { traceOrigins } from '../origin.ts';
+import type { Invocation } from '../invocation.type.ts';
+import { listPossibleInvocations, readResolvedPropertyKeyName, traceOrigins } from '../origin.ts';
 import type { ValueOrigin } from '../origin.type.ts';
 
 const USECASE_DIRECTORY = 'apps/api/src/usecase/';
@@ -20,11 +20,14 @@ const isTargetOutsideUsecaseFile = (filename: string): boolean =>
   !isQaFile(filename) &&
   !TRANSACTION_LAYER_PATTERN.test(extractRelativeSegment(filename, USECASE_DIRECTORY) ?? '');
 
-const readBoundKeyName = (binding: TSESTree.Node): string | null => {
+const readBoundKeyName = (
+  binding: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): string | null => {
   const holder =
     binding.parent?.type === AST_NODE_TYPES.AssignmentPattern ? binding.parent : binding;
   return holder.parent?.type === AST_NODE_TYPES.Property
-    ? readPropertyKeyName(holder.parent)
+    ? readResolvedPropertyKeyName(holder.parent, sourceCode)
     : null;
 };
 
@@ -33,7 +36,8 @@ const isTracedDefinition = (definition: TSESLint.Scope.Definition): boolean =>
   definition.node.type === AST_NODE_TYPES.ImportSpecifier ||
   (definition.type === TSESLint.Scope.DefinitionType.Variable &&
     definition.parent.kind === 'const' &&
-    definition.node.id.type === AST_NODE_TYPES.Identifier);
+    definition.node.id.type === AST_NODE_TYPES.Identifier &&
+    definition.node.init !== null);
 
 const isTxBinding = (
   identifier: TSESTree.Identifier,
@@ -45,7 +49,7 @@ const isTxBinding = (
   if (definition === undefined || definitions.length > 1) {
     return TX_METHODS.has(identifier.name);
   }
-  const boundKeyName = readBoundKeyName(definition.name);
+  const boundKeyName = readBoundKeyName(definition.name, sourceCode);
   if (boundKeyName !== null) {
     return TX_METHODS.has(boundKeyName);
   }
@@ -65,33 +69,22 @@ const isTxMethodOrigin = (
   return node.type === AST_NODE_TYPES.Identifier && isTxBinding(node, sourceCode);
 };
 
-const listBoundOrigins = (
-  { node, path }: ValueOrigin,
-  sourceCode: Readonly<TSESLint.SourceCode>,
-): readonly ValueOrigin[] => {
-  if (path.length > 0 || node.type !== AST_NODE_TYPES.CallExpression) {
-    return [];
-  }
-  const { kind, callee } = readInvocation(node);
-  return kind === 'bind' ? traceOrigins(callee, sourceCode, { mutable: true }) : [];
-};
+const isReportedAtBinding = (
+  { kind, thisArgument }: Invocation,
+  call: TSESTree.CallExpression,
+): boolean => kind === 'bound' || (kind === 'bind' && thisArgument !== (call.arguments[0] ?? null));
 
 const isTxInvocation = (
   call: TSESTree.CallExpression,
   sourceCode: Readonly<TSESLint.SourceCode>,
-): boolean => {
-  const { kind, callee } = readInvocation(call);
-  if (kind === 'bound') {
-    return false;
-  }
-  const origins = traceOrigins(callee, sourceCode, { mutable: true });
-  const reportedAtBinding = new Set(
-    origins.flatMap((origin) => listBoundOrigins(origin, sourceCode)).map(({ node }) => node),
+): boolean =>
+  listPossibleInvocations(call, sourceCode, { mutable: true }).some(
+    (invocation) =>
+      !isReportedAtBinding(invocation, call) &&
+      traceOrigins(invocation.callee, sourceCode, { mutable: true }).some((origin) =>
+        isTxMethodOrigin(origin, sourceCode),
+      ),
   );
-  return origins.some(
-    (origin) => !reportedAtBinding.has(origin.node) && isTxMethodOrigin(origin, sourceCode),
-  );
-};
 
 export const noTransactionOutsideUsecaseRule = createRule<[], 'transactionOutsideUsecase'>({
   name: 'no-transaction-outside-usecase',
