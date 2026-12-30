@@ -1,22 +1,25 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noNeverthrowInstanceofRule } from './no-neverthrow-instanceof.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
+const ruleTester = newRuleTester();
 
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const RUNTIME_FILE = '/repo/packages/runtime/src/qa-seed.ts';
 
 ruleTester.run('no-neverthrow-instanceof', noNeverthrowInstanceofRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'custom.ResultAsync',
+      prelude: "import * as custom from './custom-result.ts';",
+      use: (x) => `export const check = (value: unknown) => value instanceof ${x};`,
+      filename: RUNTIME_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+    }),
+    {
+      name: 'neverthrow のクラス以外の export に対する instanceof は対象外',
+      filename: RUNTIME_FILE,
+      code: "import * as nt from 'neverthrow'; export const check = (value: unknown) => value instanceof nt.Result;",
+    },
     {
       filename: '/repo/packages/runtime/src/qa-seed.ts',
       code: [
@@ -81,6 +84,44 @@ ruleTester.run('no-neverthrow-instanceof', noNeverthrowInstanceofRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'nt.ResultAsync',
+      prelude: "import * as nt from 'neverthrow';",
+      use: (x) => `export const check = (value: unknown) => value instanceof ${x};`,
+      filename: RUNTIME_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+      errors: [{ messageId: 'noNeverthrowInstanceof', data: { name: 'ResultAsync' } }],
+    }),
+    ...newBypassCases({
+      target: 'NtOk',
+      prelude: "import { Ok as NtOk } from 'neverthrow';",
+      use: (x) => `export const check = (value: unknown) => value instanceof ${x};`,
+      filename: RUNTIME_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noNeverthrowInstanceof', data: { name: 'Ok' } }],
+    }),
+    ...newBypassCases({
+      target: "require('neverthrow')",
+      use: (x) => `export const check = (value: unknown) => value instanceof ${x}.Err;`,
+      filename: RUNTIME_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container'],
+      errors: [{ messageId: 'noNeverthrowInstanceof', data: { name: 'Err' } }],
+    }),
+    {
+      name: '.test.jsx はテストファイルの除外対象に含めず、これまでどおり検査する',
+      filename: '/repo/apps/web/src/features/invoice/View.test.jsx',
+      code: "import { Ok } from 'neverthrow'; export const check = (value) => value instanceof Ok;",
+      errors: [{ messageId: 'noNeverthrowInstanceof', data: { name: 'Ok' } }],
+    },
+    {
+      name: '動的 import と default を経由したクラスもエラーになる',
+      filename: RUNTIME_FILE,
+      code: "import * as nt from 'neverthrow'; const { ResultAsync } = await import('neverthrow'); export const check = (value: unknown) => value instanceof ResultAsync || value instanceof nt.default.Err;",
+      errors: [
+        { messageId: 'noNeverthrowInstanceof', data: { name: 'ResultAsync' } },
+        { messageId: 'noNeverthrowInstanceof', data: { name: 'Err' } },
+      ],
+    },
     {
       filename: '/repo/packages/runtime/src/qa-seed.ts',
       code: [
