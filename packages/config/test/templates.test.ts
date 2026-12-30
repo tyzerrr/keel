@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   mkdirSync,
@@ -21,6 +22,8 @@ import { newKeelEslintConfig } from '../presets/eslint.config.mjs';
 const configPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const templatesDir = join(configPackageDir, 'templates');
 const presetsDir = join(configPackageDir, 'presets');
+const biomeBin = resolve(configPackageDir, '../cli/node_modules/.bin/biome');
+const oxlintBin = join(configPackageDir, 'node_modules', '.bin', 'oxlint');
 const TEMPLATE_SUFFIX = '.template';
 
 const PackageJsonSchema = z.object({ exports: z.record(z.string(), z.unknown()) });
@@ -55,7 +58,10 @@ describe('案件リポジトリの設定ファイルのテンプレート', () =
 
     expect(names).toEqual([
       '.dependency-cruiser.cjs.template',
+      '.ls-lint.yml.template',
+      'biome.json.template',
       'eslint.config.mjs.template',
+      'oxlint.json.template',
       'tsconfig.base.json.template',
     ]);
     expect(
@@ -108,6 +114,68 @@ describe('案件リポジトリの設定ファイルのテンプレート', () =
     expect(readOptions(join(cwd, 'tsconfig.base.json'))).toEqual({
       ...readOptions(join(presetsDir, 'tsconfig.base.json')),
       noEmit: true,
+    });
+  });
+
+  it('.ls-lint.yml は、プリセットと同じ内容である', () => {
+    expect(readFileSync(join(templatesDir, '.ls-lint.yml.template'), 'utf8')).toBe(
+      readFileSync(join(presetsDir, 'ls-lint.yaml'), 'utf8'),
+    );
+  });
+
+  describe('Biome と oxlint の検査対象', () => {
+    const OUTPUT_DIR_NAMES = ['docs', 'dist', 'test-results', 'playwright-report', '.keel'];
+    const sourcePaths = OUTPUT_DIR_NAMES.flatMap((name) => [
+      `apps/web/src/features/${name}/x.ts`,
+      `packages/shared/src/${name}/x.ts`,
+    ]).toSorted();
+    const outputPaths = [
+      'docs/x.ts',
+      '.keel/qa-runs/1/x.ts',
+      '.direnv/x.ts',
+      'playwright-report/x.ts',
+      'test-results/x.ts',
+      'e2e/playwright-report/x.ts',
+      'e2e/test-results/x.ts',
+      'apps/web/dist/x.ts',
+      'packages/shared/dist/x.ts',
+      'apps/web/src/routeTree.gen.ts',
+      'node_modules/a/x.ts',
+      'apps/web/node_modules/a/x.ts',
+      'packages/shared/node_modules/a/x.ts',
+      'e2e/node_modules/a/x.ts',
+    ];
+    const createProjectWithViolations = (): string =>
+      createProjectFromTemplates({
+        ...Object.fromEntries(
+          [...sourcePaths, ...outputPaths].map((path) => [path, 'export const   x: any = 1\n']),
+        ),
+        '.gitignore': 'dist/\n.keel/\ntest-results/\nplaywright-report/\nnode_modules/\n',
+      });
+
+    it('Biome は .gitignore に従わず、出力先だけを外す', () => {
+      const result = spawnSync(biomeBin, ['format', '--max-diagnostics=none', '.'], {
+        cwd: createProjectWithViolations(),
+        encoding: 'utf8',
+      });
+
+      const reported = result.stderr
+        .split('\n')
+        .flatMap((line) => /^(\S+) format ━/u.exec(line)?.[1] ?? []);
+      expect(reported.toSorted()).toEqual(sourcePaths);
+    });
+
+    it('oxlint は出力先だけを外す', () => {
+      const result = spawnSync(
+        oxlintBin,
+        ['-c', 'oxlint.json', '--no-ignore=vcs,cli', '-f', 'unix', '.'],
+        { cwd: createProjectWithViolations(), encoding: 'utf8' },
+      );
+
+      const reported = result.stdout
+        .split('\n')
+        .flatMap((line) => /^([^:]+):\d+:.*no-explicit-any/u.exec(line)?.[1] ?? []);
+      expect(reported.toSorted()).toEqual(sourcePaths);
     });
   });
 });

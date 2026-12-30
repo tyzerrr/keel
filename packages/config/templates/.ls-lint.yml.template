@@ -1,0 +1,74 @@
+ls:
+  apps/api/src:
+    .dir: kebab-case | regex:__qa
+    .ts: kebab-case
+    .type.ts: kebab-case
+    .test.ts: kebab-case
+    .*.ts: kebab-case
+    .*.*.ts: kebab-case
+    .mts: kebab-case
+    .*.mts: kebab-case
+    .cts: kebab-case
+    .*.cts: kebab-case
+    .tsx: kebab-case
+    .type.tsx: kebab-case
+    .test.tsx: kebab-case
+    .*.tsx: kebab-case
+    .*.*.tsx: kebab-case
+  apps/web/src/features:
+    .dir: kebab-case
+    .ts: kebab-case
+    .type.ts: kebab-case
+    .test.ts: kebab-case
+    .*.ts: kebab-case
+    .*.*.ts: kebab-case
+    .mts: kebab-case
+    .*.mts: kebab-case
+    .cts: kebab-case
+    .*.cts: kebab-case
+    .tsx: PascalCase | kebab-case
+    .type.tsx: PascalCase | kebab-case
+    .test.tsx: PascalCase | kebab-case
+    .*.tsx: PascalCase | kebab-case
+    .*.*.tsx: PascalCase | kebab-case
+  apps/web/src/shared:
+    .dir: kebab-case
+    .ts: kebab-case
+    .type.ts: kebab-case
+    .test.ts: kebab-case
+    .*.ts: kebab-case
+    .*.*.ts: kebab-case
+    .mts: kebab-case
+    .*.mts: kebab-case
+    .cts: kebab-case
+    .*.cts: kebab-case
+    .tsx: PascalCase | kebab-case
+    .type.tsx: PascalCase | kebab-case
+    .test.tsx: PascalCase | kebab-case
+    .*.tsx: PascalCase | kebab-case
+    .*.*.tsx: PascalCase | kebab-case
+  packages/shared/src:
+    .dir: kebab-case
+    .ts: kebab-case
+    .type.ts: kebab-case
+    .test.ts: kebab-case
+    .*.ts: kebab-case
+    .*.*.ts: kebab-case
+    .mts: kebab-case
+    .*.mts: kebab-case
+    .cts: kebab-case
+    .*.cts: kebab-case
+    .tsx: kebab-case
+    .type.tsx: kebab-case
+    .test.tsx: kebab-case
+    .*.tsx: kebab-case
+    .*.*.tsx: kebab-case
+
+ignore:
+  - node_modules
+  - dist
+  - .git
+  - .keel
+  - docs
+  - apps/web/src/routes
+  - apps/web/src/routeTree.gen.ts

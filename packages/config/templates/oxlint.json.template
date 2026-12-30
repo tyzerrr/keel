@@ -1,0 +1,19 @@
+{
+  "extends": ["./node_modules/@keel/config/presets/oxlint.json"],
+  "ignorePatterns": [
+    "node_modules/**",
+    "apps/*/node_modules/**",
+    "packages/*/node_modules/**",
+    "e2e/node_modules/**",
+    "docs/**",
+    ".keel/**",
+    ".direnv/**",
+    "playwright-report/**",
+    "test-results/**",
+    "e2e/playwright-report/**",
+    "e2e/test-results/**",
+    "apps/*/dist/**",
+    "packages/*/dist/**",
+    "apps/web/src/routeTree.gen.ts"
+  ]
+}
