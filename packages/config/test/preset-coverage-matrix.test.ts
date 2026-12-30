@@ -184,7 +184,8 @@ const listUntrackedBlocks = (sourceText: string): readonly string[] => {
           ts.isIdentifier(arg.expression) &&
           LOCATION_HELPERS.includes(arg.expression.text) &&
           arg.arguments[0] !== undefined &&
-          ts.isObjectLiteralExpression(arg.arguments[0]);
+          ts.isObjectLiteralExpression(arg.arguments[0]) &&
+          findPropertyAssignment(arg.arguments[0], 'files') !== undefined;
         const isPlain = ts.isObjectLiteralExpression(arg) && !text.includes('no-restricted-');
         if (!isTracked && !isPlain && text !== 'crossCuttingConfigs') {
           found.push(text);
@@ -1051,5 +1052,23 @@ describe('項目 d: 置き場所 × group 網羅表テスト', () => {
     const untracked = listUntrackedBlocks(withRawOverrideBlock);
     expect(untracked).toHaveLength(1);
     expect(untracked[0]).toContain('no-restricted-syntax');
+
+    const withSpreadFilesAppConfig = presetSource.replace(
+      '    crossCuttingConfigs,\n',
+      "    crossCuttingConfigs,\n    newAppConfigs({ ...{ files: ['apps/api/src/batch/**/*.ts'] }, groups: [] }),\n",
+    );
+    expect(withSpreadFilesAppConfig).not.toBe(presetSource);
+    expect(listUntrackedBlocks(withSpreadFilesAppConfig)).toEqual([
+      "newAppConfigs({ ...{ files: ['apps/api/src/batch/**/*.ts'] }, groups: [] })",
+    ]);
+
+    const withSpreadFilesRestrictionConfig = presetSource.replace(
+      '    crossCuttingConfigs,\n',
+      "    crossCuttingConfigs,\n    newRestrictionConfigs({ ...{ files: ['apps/api/src/batch/**/*.ts'] }, groups: [] }),\n",
+    );
+    expect(withSpreadFilesRestrictionConfig).not.toBe(presetSource);
+    expect(listUntrackedBlocks(withSpreadFilesRestrictionConfig)).toEqual([
+      "newRestrictionConfigs({ ...{ files: ['apps/api/src/batch/**/*.ts'] }, groups: [] })",
+    ]);
   });
 });
