@@ -223,7 +223,7 @@ describe('@keel/eslint-plugin', () => {
     }
 
     expect(recommendedKeys.size).toBe(48);
-    expect(strictKeys.size).toBe(73);
+    expect(strictKeys.size).toBe(74);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -239,7 +239,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(121);
+    expect(severities).toHaveLength(122);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -684,6 +684,12 @@ describe('@keel/eslint-plugin', () => {
       'no-stateful-regexp-test',
       '/repo/packages/runtime/src/invoice.ts',
       'export const isInvoiceNumber = (text: string): boolean => /^INV-/g.test(text);',
+    ],
+    [
+      'strict',
+      'no-dynamic-env-lookup',
+      '/repo/packages/cli/src/runner.ts',
+      'export const readEnv = (env: NodeJS.ProcessEnv, key: string) => env[key];',
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
