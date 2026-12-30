@@ -1,7 +1,7 @@
-import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
+import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { isTypeFile } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-import { unwrapExpression } from '../expression.ts';
+import { climbWrappers, listPossibleValues, unwrapExpression } from '../expression.ts';
 import { isDeclarationFile } from '../file-target.ts';
 import { traceOrigins } from '../origin.ts';
 
@@ -26,6 +26,14 @@ const readAnnotation = (target: TSESTree.Node): TSESTree.TypeNode | null =>
     ? (target.typeAnnotation?.typeAnnotation ?? null)
     : null;
 
+const readSignedOperand = (node: TSESTree.Node): TSESTree.Node | null =>
+  node.type === AST_NODE_TYPES.UnaryExpression && (node.operator === '-' || node.operator === '+')
+    ? unwrapExpression(node.argument)
+    : null;
+
+const isNumericLiteral = (node: TSESTree.Node | null): boolean =>
+  node?.type === AST_NODE_TYPES.Literal && typeof node.value === 'number';
+
 const readDefaultValueType = (param: TSESTree.Parameter): string | null => {
   if (param.type !== AST_NODE_TYPES.AssignmentPattern) {
     return null;
@@ -34,10 +42,19 @@ const readDefaultValueType = (param: TSESTree.Parameter): string | null => {
   if (value.type === AST_NODE_TYPES.TemplateLiteral) {
     return 'string';
   }
-  return value.type === AST_NODE_TYPES.Literal &&
-    (typeof value.value === 'string' || typeof value.value === 'number')
-    ? typeof value.value
-    : null;
+  if (isNumericLiteral(value) || isNumericLiteral(readSignedOperand(value))) {
+    return 'number';
+  }
+  return value.type === AST_NODE_TYPES.Literal && typeof value.value === 'string' ? 'string' : null;
+};
+
+const listSatisfiedTypes = (value: TSESTree.Node): readonly TSESTree.TypeNode[] => {
+  const outermost = climbWrappers(value, { branches: true });
+  const listFrom = (node: TSESTree.Node): readonly TSESTree.TypeNode[] => [
+    ...(node.type === AST_NODE_TYPES.TSSatisfiesExpression ? [node.typeAnnotation] : []),
+    ...(node === outermost || !node.parent ? [] : listFrom(node.parent)),
+  ];
+  return listFrom(value);
 };
 
 const isThisParameter = (param: TSESTree.Parameter): boolean =>
@@ -124,15 +141,50 @@ export const noSameTypePositionalParamsRule = createRule({
       }
     };
 
-    const checkFunctionType = (typeNode: TSESTree.TypeNode | undefined): void => {
-      if (typeNode?.type === AST_NODE_TYPES.TSFunctionType) {
-        checkSignature(typeNode);
+    const checkTypeMember = (member: TSESTree.TypeElement): void => {
+      switch (member.type) {
+        case AST_NODE_TYPES.TSMethodSignature:
+        case AST_NODE_TYPES.TSCallSignatureDeclaration:
+        case AST_NODE_TYPES.TSConstructSignatureDeclaration:
+          checkSignature(member);
+          return;
+        case AST_NODE_TYPES.TSPropertySignature:
+          checkFunctionType(member.typeAnnotation?.typeAnnotation);
+          return;
+        default:
+          return;
       }
     };
 
+    const checkFunctionType = (typeNode: TSESTree.TypeNode | undefined): void => {
+      switch (typeNode?.type) {
+        case AST_NODE_TYPES.TSFunctionType:
+        case AST_NODE_TYPES.TSConstructorType:
+          checkSignature(typeNode);
+          return;
+        case AST_NODE_TYPES.TSTypeLiteral:
+          typeNode.members.forEach(checkTypeMember);
+          return;
+        case AST_NODE_TYPES.TSUnionType:
+        case AST_NODE_TYPES.TSIntersectionType:
+          typeNode.types.forEach(checkFunctionType);
+          return;
+        default:
+          return;
+      }
+    };
+
+    const checkSatisfiedTypes = (value: TSESTree.Node): void => {
+      listSatisfiedTypes(value).forEach(checkFunctionType);
+    };
+
     const listDefinitionNodes = (identifier: TSESTree.Identifier): readonly TSESTree.Node[] =>
-      ASTUtils.findVariable(sourceCode.getScope(identifier), identifier)?.defs.map(
-        ({ node }) => node,
+      ASTUtils.findVariable(sourceCode.getScope(identifier), identifier)?.defs.flatMap(
+        ({ type, node }) =>
+          type === TSESLint.Scope.DefinitionType.Variable ||
+          type === TSESLint.Scope.DefinitionType.FunctionName
+            ? [node]
+            : [],
       ) ?? [];
 
     const checkFunctionNode = (node: TSESTree.Node): void => {
@@ -144,7 +196,13 @@ export const noSameTypePositionalParamsRule = createRule({
           checkSignature(node);
           return;
         case AST_NODE_TYPES.VariableDeclarator:
+          if (node.id.type !== AST_NODE_TYPES.Identifier) {
+            return;
+          }
           checkFunctionType(node.id.typeAnnotation?.typeAnnotation);
+          if (node.init !== null) {
+            listPossibleValues(node.init).forEach(checkSatisfiedTypes);
+          }
           return;
         case AST_NODE_TYPES.Identifier:
           listDefinitionNodes(node).forEach(checkFunctionNode);
@@ -166,8 +224,10 @@ export const noSameTypePositionalParamsRule = createRule({
     };
 
     const checkExportedValue = (value: TSESTree.Node): void => {
+      listPossibleValues(value).forEach(checkSatisfiedTypes);
       for (const { node, path } of traceOrigins(value, sourceCode, { mutable: true })) {
         if (path.length === 0) {
+          checkSatisfiedTypes(node);
           checkFunctionNode(node);
         }
       }
