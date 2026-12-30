@@ -411,6 +411,10 @@ export const crossCuttingConfigs = [
       parser: tseslint.parser,
       sourceType: 'module',
     },
+    linterOptions: {
+      noInlineConfig: true,
+      reportUnusedDisableDirectives: 'error',
+    },
     plugins: {
       '@typescript-eslint': tseslint.plugin,
       functional,
