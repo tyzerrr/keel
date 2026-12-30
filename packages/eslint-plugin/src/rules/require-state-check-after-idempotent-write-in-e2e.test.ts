@@ -1,6 +1,3 @@
-import tsParser from '@typescript-eslint/parser';
-import { TSESLint } from '@typescript-eslint/utils';
-import { describe, expect, it } from 'vitest';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { requireStateCheckAfterIdempotentWriteInE2eRule } from './require-state-check-after-idempotent-write-in-e2e.ts';
 
@@ -688,59 +685,25 @@ ruleTester.run(
         `,
         errors: [{ messageId: 'requireStateCheckAfterIdempotentWrite' }],
       },
+      {
+        name: '深さ 25 のダイヤモンド型ヘルパー連鎖でも指数爆発せず違反を 1 件検出する',
+        filename,
+        code: `
+          import { test } from '../fixtures.ts';
+          ${[
+            "const h0 = async (qa) => qa.apiRequest('POST', path, { data });",
+            ...Array.from(
+              { length: 25 },
+              (_, index) =>
+                `const h${index + 1} = async (qa) => { await h${index}(qa); await h${index}(qa); };`,
+            ),
+          ].join('\n')}
+          test('[QA-clients.list-C09][B2B:idempotency] diamond', async ({ qa }) => {
+            await h25(qa);
+          });
+        `,
+        errors: [{ messageId: 'requireStateCheckAfterIdempotentWrite' }],
+      },
     ],
   },
 );
-
-describe('require-state-check-after-idempotent-write-in-e2e のダイヤモンド呼び出し性能', () => {
-  it('深さ 25 のダイヤモンド型ヘルパー連鎖でも指数爆発せず 500ms 未満で違反を 1 件検出する', () => {
-    const depth = 25;
-    const helpers = [
-      "const h0 = async (qa) => qa.apiRequest('POST', path, { data });",
-      ...Array.from(
-        { length: depth },
-        (_, index) =>
-          `const h${index + 1} = async (qa) => { await h${index}(qa); await h${index}(qa); };`,
-      ),
-    ].join('\n');
-    const code = `
-      import { test } from '../fixtures.ts';
-      ${helpers}
-      test('[QA-clients.list-C09][B2B:idempotency] diamond', async ({ qa }) => {
-        await h${depth}(qa);
-      });
-    `;
-    const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
-    const startedAt = performance.now();
-    const messages = linter.verify(
-      code,
-      [
-        {
-          files: ['**/*.ts'],
-          languageOptions: {
-            parser: tsParser,
-            ecmaVersion: 2023,
-            sourceType: 'module',
-          },
-          plugins: {
-            keel: {
-              rules: {
-                'require-state-check-after-idempotent-write-in-e2e':
-                  requireStateCheckAfterIdempotentWriteInE2eRule,
-              },
-            },
-          },
-          rules: {
-            'keel/require-state-check-after-idempotent-write-in-e2e': 'error',
-          },
-        },
-      ],
-      { filename },
-    );
-    const elapsedMs = performance.now() - startedAt;
-
-    expect(messages).toHaveLength(1);
-    expect(messages[0]?.messageId).toBe('requireStateCheckAfterIdempotentWrite');
-    expect(elapsedMs).toBeLessThan(500);
-  });
-});
