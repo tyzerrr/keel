@@ -225,8 +225,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(44);
-    expect(strictKeys.size).toBe(60);
+    expect(recommendedKeys.size).toBe(45);
+    expect(strictKeys.size).toBe(61);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -242,7 +242,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(104);
+    expect(severities).toHaveLength(106);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -615,6 +615,12 @@ describe('@keel/eslint-plugin', () => {
       'require-idempotency-key-in-app-mutation',
       '/repo/apps/web/src/features/clients/components/ClientFormModal.tsx',
       "import { useAppMutation } from '@keel/ui'; export const useMut = () => useAppMutation({ mutationFn: (p) => createClient(p) });",
+    ],
+    [
+      'recommended',
+      'no-reexport-guarded-api',
+      '/repo/packages/shared/src/index.ts',
+      "export { createRoute } from '@hono/zod-openapi';",
     ],
   ])('%s プリセット単体で %s の違反が報告される', (presetName, ruleName, filename, code) => {
     const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
