@@ -270,6 +270,7 @@ export {
 export {
   type KeelDatabase,
   type KeelDatabaseOptions,
+  type KeelReadOnlyDatabase,
   type RoTxContext,
   type RwTxContext,
   type TxFailure,

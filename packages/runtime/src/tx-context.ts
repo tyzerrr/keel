@@ -7,6 +7,30 @@ import { KEEL_TX, type TxHandle, type TxMode } from './tx-handle.type.ts';
 
 const openSessions = new WeakMap<TxHandle, TxSession & { readonly tenantId: TenantId }>();
 
+const contextClocks = new WeakMap<object, () => Date>();
+
+export const resolveContextClock = (ctx: AuthClaims): (() => Date) | undefined =>
+  contextClocks.get(ctx);
+
+export const withContextClock = <T extends AuthClaims>(ctx: T, now: () => Date): T => {
+  const clocked = { ...ctx };
+  contextClocks.set(clocked, now);
+  return clocked;
+};
+
+export const inheritContextClock = ({
+  from,
+  to,
+}: {
+  readonly from: AuthClaims;
+  readonly to: AuthClaims;
+}): void => {
+  const now = resolveContextClock(from);
+  if (now !== undefined) {
+    contextClocks.set(to, now);
+  }
+};
+
 const failTx = (message: string): Result<never, InternalError> =>
   err(newInternalError(new Error(message)));
 
@@ -18,7 +42,11 @@ export const openTx = <TRole extends string, TMode extends TxMode>(
   session: TxSession,
 ): OpenedTx<TRole, TMode> => {
   const handle: TxHandle<TMode> = Object.freeze({ mode });
-  openSessions.set(handle, { ...session, tenantId: ctx.tenantId });
+  openSessions.set(handle, {
+    executor: session.executor,
+    now: resolveContextClock(ctx) ?? session.now,
+    tenantId: ctx.tenantId,
+  });
   return {
     tx: { tenantId: ctx.tenantId, userId: ctx.userId, role: ctx.role, [KEEL_TX]: handle },
     settle: () => {
@@ -29,25 +57,34 @@ export const openTx = <TRole extends string, TMode extends TxMode>(
 
 const readTxHandle = (context: RoTxContext): TxHandle => context[KEEL_TX];
 
-export const resolveTx = (tx: RoTxContext): Result<TxState, InternalError> => {
+const findOpenSession = (
+  tx: RoTxContext,
+): Result<TxSession & { readonly tenantId: TenantId }, InternalError> => {
   const session = openSessions.get(readTxHandle(tx));
   if (session === undefined) {
     return failTx('Transaction context is unknown or has already settled');
   }
-  const { executor, now, tenantId } = session;
-  if (tenantId !== tx.tenantId) {
-    return failTx('Transaction context tenant was changed');
-  }
-  return executor === null
-    ? failTx('Fake transaction context cannot reach a database')
-    : ok({ executor, now, tenantId });
+  return session.tenantId === tx.tenantId
+    ? ok(session)
+    : failTx('Transaction context tenant was changed');
 };
 
-const isReadOnlyTx = (tx: RoTxContext): boolean => readTxHandle(tx).mode === 'readOnly';
+export const resolveTx = (tx: RoTxContext): Result<TxState, InternalError> =>
+  findOpenSession(tx).andThen(({ executor, now, tenantId }) =>
+    executor === null
+      ? failTx('Fake transaction context cannot reach a database')
+      : ok({ executor, now, tenantId }),
+  );
+
+const requireWritable = <TState>(tx: RoTxContext, state: TState): Result<TState, InternalError> =>
+  readTxHandle(tx).mode === 'readOnly'
+    ? failTx('Write operations and row locks are not allowed inside readOnlyTransaction')
+    : ok(state);
 
 export const resolveWritableTx = (tx: RwTxContext): Result<TxState, InternalError> =>
-  resolveTx(tx).andThen((state) =>
-    isReadOnlyTx(tx)
-      ? failTx('Write operations and row locks are not allowed inside readOnlyTransaction')
-      : ok(state),
-  );
+  resolveTx(tx).andThen((state) => requireWritable(tx, state));
+
+export const verifyWritableTx = (
+  tx: RwTxContext,
+): Result<Pick<TxState, 'now' | 'tenantId'>, InternalError> =>
+  findOpenSession(tx).andThen(({ now, tenantId }) => requireWritable(tx, { now, tenantId }));

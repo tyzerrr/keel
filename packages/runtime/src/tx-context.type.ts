@@ -47,3 +47,5 @@ export type KeelDatabase = {
     fn: (tx: RwTxContext<TRole>) => ResultAsync<TValue, TError>,
   ) => ResultAsync<TValue, TError | TxFailure>;
 };
+
+export type KeelReadOnlyDatabase = Pick<KeelDatabase, 'readOnlyTransaction'>;
