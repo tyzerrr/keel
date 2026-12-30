@@ -12,6 +12,12 @@ import {
   CLOSED_EVASION_CASES,
   KERNEL_R5_REGRESSION_CASES,
 } from './evasion-corpus/closed-cases.ts';
+import {
+  CANDIDATE_BAN_COMPARISON_CASES,
+  ENCLOSURE_DEPCRUISE_CASES,
+  ENCLOSURE_IMMUTABILITY_CASES,
+  INTENTIONAL_LIMIT_CASES,
+} from './evasion-corpus/intentional-limits.ts';
 
 type GuardedRule =
   | '@keel/no-raw-db'
@@ -31,6 +37,27 @@ type ClosedCorpusCase = CorpusCase & {
   readonly expectedRules: readonly string[];
 };
 
+type IntentionalLimitCase = CorpusCase & {
+  readonly rowLabel: string;
+  readonly enclosures: readonly string[];
+};
+
+type DepcruiseEnclosureCase = {
+  readonly name: string;
+  readonly enclosure: string;
+  readonly fromPath: string;
+  readonly expectedRule: string;
+  readonly files: Readonly<Record<string, string>>;
+};
+
+type CandidateBanComparisonCase = CorpusCase & {
+  readonly candidate: string;
+  readonly messageFragment: string;
+  readonly beforeStatus: 'open' | 'closed';
+  readonly expectedBeforeRules: readonly string[];
+  readonly expectedAfterRule: string;
+};
+
 type PresetInspection = {
   readonly eslintMessages: readonly Linter.LintMessage[];
   readonly oxlintRules: readonly string[];
@@ -40,6 +67,8 @@ type PresetInspection = {
 const configPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const presetsDir = join(configPackageDir, 'presets');
 const oxlintBin = join(configPackageDir, 'node_modules', '.bin', 'oxlint');
+const depcruiseBin = join(configPackageDir, 'node_modules', '.bin', 'depcruise');
+const depcruisePresetPath = join(presetsDir, 'dependency-cruiser.cjs');
 
 const OxlintReportSchema = z.object({
   diagnostics: z.array(
@@ -51,16 +80,30 @@ const OxlintReportSchema = z.object({
   ),
 });
 
+const DepcruiseReportSchema = z.object({
+  summary: z.object({
+    violations: z.array(
+      z.object({
+        from: z.string(),
+        rule: z.object({ name: z.string() }),
+      }),
+    ),
+  }),
+});
+
 const appEslint = new ESLint({
   cwd: '/repo',
   overrideConfigFile: true,
   overrideConfig: newKeelEslintConfig(),
 });
 
-const ALL_CLOSED_CASES: readonly ClosedCorpusCase[] = [
+const ALL_OXLINT_CASES: readonly CorpusCase[] = [
   ...BASELINE_CASES,
   ...CLOSED_EVASION_CASES,
   ...KERNEL_R5_REGRESSION_CASES,
+  ...INTENTIONAL_LIMIT_CASES,
+  ...ENCLOSURE_IMMUTABILITY_CASES,
+  ...CANDIDATE_BAN_COMPARISON_CASES,
 ];
 
 const runOxlintBatch = (
@@ -122,6 +165,38 @@ const runOxlintBatch = (
   };
 };
 
+const runDepcruiseCase = (
+  item: DepcruiseEnclosureCase,
+  workspacesToClean: string[],
+): readonly string[] => {
+  const workspaceDir = mkdtempSync(join(tmpdir(), 'keel-evasion-corpus-depcruise-'));
+  workspacesToClean.push(workspaceDir);
+  for (const [relPath, content] of Object.entries(item.files)) {
+    const absPath = join(workspaceDir, relPath);
+    mkdirSync(dirname(absPath), { recursive: true });
+    writeFileSync(absPath, content);
+  }
+  const result = spawnSync(
+    depcruiseBin,
+    ['--config', depcruisePresetPath, '--output-type', 'json', item.fromPath],
+    {
+      cwd: workspaceDir,
+      encoding: 'utf8',
+    },
+  );
+  if (result.error !== undefined) {
+    throw new Error(`depcruise の起動に失敗しました: ${result.error.message}`);
+  }
+  const report = DepcruiseReportSchema.parse(JSON.parse(result.stdout));
+  return [
+    ...new Set(
+      report.summary.violations
+        .filter(({ from }) => from === item.fromPath)
+        .map(({ rule }) => rule.name),
+    ),
+  ].toSorted();
+};
+
 const inspectCase = async (
   item: CorpusCase,
   oxlintRulesByCase: ReadonlyMap<string, readonly string[]>,
@@ -144,7 +219,7 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
   const oxlintByCase = new Map<string, readonly string[]>();
 
   beforeAll(() => {
-    const batch = runOxlintBatch(ALL_CLOSED_CASES);
+    const batch = runOxlintBatch(ALL_OXLINT_CASES);
     workspacesToClean.push(batch.workspaceDir);
     for (const [name, rules] of batch.rulesByCase) {
       oxlintByCase.set(name, rules);
@@ -158,7 +233,10 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
   });
 
   it('コーパス内のケース名が重複していない', () => {
-    const names = ALL_CLOSED_CASES.map(({ name }) => name);
+    const names = [
+      ...ALL_OXLINT_CASES.map(({ name }) => name),
+      ...ENCLOSURE_DEPCRUISE_CASES.map(({ name }) => name),
+    ];
     expect(new Set(names).size).toBe(names.length);
   });
 
@@ -188,6 +266,75 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
       async (item: ClosedCorpusCase) => {
         const result = await inspectCase(item, oxlintByCase);
         expect(result.allRules).toEqual(expect.arrayContaining([...item.expectedRules]));
+      },
+    );
+  });
+
+  describe('核の「意図した制限」（(D) の 5 行と 3 つの囲い）', () => {
+    it('HQ が承認した意図した制限の行数が 5 行で固定されている', () => {
+      expect(INTENTIONAL_LIMIT_CASES).toHaveLength(5);
+    });
+
+    it.each(INTENTIONAL_LIMIT_CASES)(
+      '$name [$rowLabel]: 呼び出し側ファイル単体では核が追わず報告 0 件（前提: 3 つの囲いで書き換え側を塞ぐ）',
+      async (item: IntentionalLimitCase) => {
+        expect(item.enclosures.length).toBeGreaterThanOrEqual(3);
+        const result = await inspectCase(item, oxlintByCase);
+        expect(result.allRules).toEqual([]);
+      },
+    );
+
+    it.each(ENCLOSURE_IMMUTABILITY_CASES)(
+      '$name [$technique] は ESLint で書き換え側を禁止する',
+      async (item: ClosedCorpusCase) => {
+        const result = await inspectCase(item, oxlintByCase);
+        expect(result.allRules).toEqual(expect.arrayContaining([...item.expectedRules]));
+      },
+    );
+
+    it.each(ENCLOSURE_DEPCRUISE_CASES)(
+      '$name [$enclosure] は dependency-cruiser で禁止する',
+      (item: DepcruiseEnclosureCase) => {
+        const violatedRules = runDepcruiseCase(item, workspacesToClean);
+        expect(violatedRules).toEqual(expect.arrayContaining([item.expectedRule]));
+      },
+    );
+  });
+
+  describe('禁止の候補 2 つ（ビルトイン同名束縛・動的キーメソッド呼び出し）が入る前と後の期待', () => {
+    it.each(CANDIDATE_BAN_COMPARISON_CASES)(
+      '$name [$candidate]: 導入前は $beforeStatus、導入後は $expectedAfterRule でふさがる',
+      async (item: CandidateBanComparisonCase) => {
+        const result = await inspectCase(item, oxlintByCase);
+        const candidateBanHits = result.eslintMessages.filter(
+          (message) =>
+            message.ruleId === item.expectedAfterRule &&
+            message.message.includes(item.messageFragment),
+        );
+        expect(candidateBanHits.length).toBeGreaterThan(0);
+
+        const rulesBeforeCandidateBan = [
+          ...new Set([
+            ...result.eslintMessages
+              .filter(
+                (message) =>
+                  !(
+                    message.ruleId === item.expectedAfterRule &&
+                    message.message.includes(item.messageFragment)
+                  ),
+              )
+              .flatMap(({ ruleId }) => (ruleId === null ? [] : [ruleId])),
+            ...result.oxlintRules,
+          ]),
+        ].toSorted();
+
+        if (item.beforeStatus === 'open') {
+          expect(rulesBeforeCandidateBan).toEqual([]);
+        } else {
+          expect(rulesBeforeCandidateBan).toEqual(
+            expect.arrayContaining([...item.expectedBeforeRules]),
+          );
+        }
       },
     );
   });
