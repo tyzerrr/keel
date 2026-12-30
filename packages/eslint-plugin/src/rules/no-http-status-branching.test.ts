@@ -1,28 +1,48 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noHttpStatusBranchingRule } from './no-http-status-branching.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-    parserOptions: {
-      ecmaFeatures: { jsx: true },
-    },
-  },
-});
+const ruleTester = newRuleTester();
 
 const WEB_FILE = '/repo/apps/web/src/features/clients/components/ClientFormModal.tsx';
+const WEB_TS_FILE = '/repo/apps/web/src/shared/session.ts';
 const error = [{ messageId: 'noHttpStatusBranching' }] as const;
 
 ruleTester.run('no-http-status-branching', noHttpStatusBranchingRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'query.status',
+      use: (x) => `export const f = (query: { status: string }) => ${x} === 'pending';`,
+      filename: WEB_TS_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: 'row.count',
+      use: (x) => `export const f = (row: { count: number }) => ${x} === 409;`,
+      filename: WEB_TS_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'member', 'container'],
+    }),
+    ...newBypassSnippets({
+      target: "['pending', 'error'].includes",
+      args: 'query.status',
+      use: (call) => `export const f = (query: { status: string }) => ${call};`,
+      filename: WEB_TS_FILE,
+      covers: [
+        'wrapper',
+        'branch',
+        'alias',
+        'cycle',
+        'member',
+        'container',
+        'invocation',
+        'receiver',
+      ],
+    }),
+    {
+      name: 'let で宣言された status 変数は追跡しない',
+      filename: WEB_TS_FILE,
+      code: 'export const f = (error: ApiError) => { let s = 0; s = error.status; return s === 409; };',
+    },
     {
       name: 'error.kind と error.code による分岐は許可される',
       filename: WEB_FILE,
@@ -99,9 +119,39 @@ ruleTester.run('no-http-status-branching', noHttpStatusBranchingRule, {
       code: 'export const f = ({ status }: ApiError) => { status = 0; return status === 409; };',
     },
     {
+      name: '既定値付きの分割代入引数を再代入した場合も追跡しない',
+      filename: WEB_FILE,
+      code: 'export const f = ({ status }: P = {}) => { status = 0; return status === 409; };',
+    },
+    {
+      name: '再代入した分割代入引数を const の別名で受けても追跡しない',
+      filename: WEB_FILE,
+      code: 'export const f = ({ status }: P) => { status = 0; const s = status; return s === 409; };',
+    },
+    {
+      name: '再代入した既定値付きの分割代入引数を const の別名で受けても追跡しない',
+      filename: WEB_FILE,
+      code: 'export const f = ({ status }: P = {}) => { status = 0; const s = status; return s === 409; };',
+    },
+    {
+      name: '再代入した分割代入引数を ?? で受けても追跡しない',
+      filename: WEB_FILE,
+      code: 'export const f = ({ status }: P) => { status = 0; return (status ?? 0) === 409; };',
+    },
+    {
+      name: '再代入した分割代入引数を ?? と Number で受けても追跡しない',
+      filename: WEB_FILE,
+      code: 'export const f = ({ status }: P) => { status = 0; return Number(status ?? 0) === 409; };',
+    },
+    {
       name: 'ユーザー定義の Number 関数は変換として扱わない',
       filename: WEB_FILE,
       code: 'const Number = (value: unknown) => 0; export const f = (error: ApiError) => Number(error.status) === 409;',
+    },
+    {
+      name: 'import した同名の Set はグローバルの Set として扱わない',
+      filename: WEB_TS_FILE,
+      code: "import { Set } from './set.ts'; export const f = (error: ApiError) => new Set([401, 409]).has(error.status);",
     },
     {
       name: 'HTTP ステータス範囲外の値を持つ定数オブジェクトとの比較は許可される',
@@ -110,6 +160,46 @@ ruleTester.run('no-http-status-branching', noHttpStatusBranchingRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'error.status',
+      use: (x) => `export const f = (error: ApiError) => ${x} === 409;`,
+      filename: WEB_TS_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container'],
+      except: ['reassignedAlias'],
+      errors: error,
+    }),
+    ...newBypassCases({
+      target: '409',
+      use: (x) => `export const f = (error: ApiError) => error.status === ${x};`,
+      filename: WEB_TS_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      except: ['reassignedAlias'],
+      errors: error,
+    }),
+    ...newBypassCases({
+      target: '[401, 403].includes',
+      args: 'error.status',
+      use: (call) => `export const f = (error: ApiError) => ${call};`,
+      filename: WEB_TS_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      except: ['reassignedAlias'],
+      errors: error,
+    }),
+    ...newBypassCases({
+      target: 'new Set([401, 409]).has',
+      args: 'error.status',
+      use: (call) => `export const f = (error: ApiError) => ${call};`,
+      filename: WEB_TS_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      except: ['reassignedAlias'],
+      errors: error,
+    }),
+    {
+      name: '循環する const 束縛を含んでも停止し、HTTP ステータス分岐を検出する',
+      filename: WEB_TS_FILE,
+      code: 'const first = second(input); const second = first(input); export const f = (error: ApiError) => (first ?? error.status) === (first ?? 409);',
+      errors: error,
+    },
     {
       name: 'Grok #28: error.status === 409 と error.code の OR 分岐を検出する',
       filename: WEB_FILE,
@@ -306,6 +396,30 @@ ruleTester.run('no-http-status-branching', noHttpStatusBranchingRule, {
       name: '内側でシャドーイングされても宣言側スコープの定数で CODES.includes を検出する',
       filename: WEB_FILE,
       code: 'const CONFLICT = 409; const CODES = [CONFLICT]; export const f = (CONFLICT: string, error: ApiError) => CODES.includes(error.status);',
+      errors: error,
+    },
+    {
+      name: 'globalThis.Number で変換した status を検出する',
+      filename: WEB_TS_FILE,
+      code: 'export const f = (error: ApiError) => globalThis.Number(error.status) === 409;',
+      errors: error,
+    },
+    {
+      name: 'globalThis.Set の has を検出する',
+      filename: WEB_TS_FILE,
+      code: 'export const f = (error: ApiError) => new globalThis.Set([401, 409]).has(error.status);',
+      errors: error,
+    },
+    {
+      name: 'globalThis.Object.freeze の定数オブジェクトとの比較を検出する',
+      filename: WEB_TS_FILE,
+      code: 'const HTTP = globalThis.Object.freeze({ CONFLICT: 409 }); export const f = (error: ApiError) => error.status === HTTP.CONFLICT;',
+      errors: error,
+    },
+    {
+      name: '再代入した引数と error.status の分岐では error.status を検出する',
+      filename: WEB_FILE,
+      code: 'export const f = ({ status }: P, error: ApiError) => { status = 0; return (status ?? error.status) === 409; };',
       errors: error,
     },
   ],
