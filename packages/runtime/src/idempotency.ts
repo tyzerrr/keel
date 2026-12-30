@@ -9,10 +9,12 @@ import {
   type TablesRelationalConfig,
 } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
-import { errAsync, okAsync, ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
 import { newInternalError, newUnavailableError } from './errors.ts';
+import type { InternalError } from './errors.type.ts';
 import {
   type IdempotencyAcquireOutcome,
+  type IdempotencyCompleteInput,
   type IdempotencyFencingToken,
   IdempotencyFencingTokenSchema,
   type IdempotencyKeyInput,
@@ -37,6 +39,8 @@ import {
   type RecordVersion,
   RecordVersionSchema,
 } from './table.type.ts';
+import { resolveWritableTx, verifyWritableTx } from './tx-context.ts';
+import type { TxExecutor, TxState } from './tx-context.type.ts';
 
 export {
   IDEMPOTENCY_KEY_HEADER,
@@ -123,6 +127,13 @@ const isLeaseExpired = (lease: {
   readonly now: Date;
 }): boolean => lease.now.getTime() - lease.startedAt.getTime() >= lease.durationMs;
 
+const requireClaimTenant =
+  (input: IdempotencyKeyInput) =>
+  <TState extends Pick<TxState, 'tenantId'>>(state: TState): Result<TState, InternalError> =>
+    state.tenantId === input.tenantId
+      ? ok(state)
+      : err(newInternalError(new Error('Idempotency claim belongs to another tenant')));
+
 const SETTLED: IdempotencySettleOutcome = { kind: 'settled' };
 
 const LEASE_LOST: IdempotencySettleOutcome = { kind: 'leaseLost' };
@@ -170,6 +181,19 @@ export const createMemoryIdempotencyStore = (
     );
   };
 
+  const settleLease = (input: IdempotencyCompleteInput): IdempotencySettleOutcome => {
+    if (!holdsLease(input)) {
+      return LEASE_LOST;
+    }
+    entries.set(entryKeyOf(input), {
+      status: 'completed',
+      requestHash: input.requestHash,
+      responseStatus: input.status,
+      responseBody: input.body,
+    });
+    return SETTLED;
+  };
+
   return {
     acquire: (input) => {
       const now = getNow();
@@ -197,18 +221,11 @@ export const createMemoryIdempotencyStore = (
         body: existing.responseBody,
       });
     },
-    complete: (input) => {
-      if (!holdsLease(input)) {
-        return okAsync(LEASE_LOST);
-      }
-      entries.set(entryKeyOf(input), {
-        status: 'completed',
-        requestHash: input.requestHash,
-        responseStatus: input.status,
-        responseBody: input.body,
-      });
-      return okAsync(SETTLED);
-    },
+    complete: (input) => okAsync(settleLease(input)),
+    completeInTx: (tx, input) =>
+      verifyWritableTx(tx)
+        .andThen(requireClaimTenant(input))
+        .asyncAndThen(() => okAsync(settleLease(input))),
     release: (input) => {
       if (!holdsLease(input)) {
         return okAsync(LEASE_LOST);
@@ -225,6 +242,7 @@ const failUnavailableIdempotency = (): ResultAsync<never, IdempotencyStoreError>
 export const createUnavailableIdempotencyStore = (): IdempotencyStore => ({
   acquire: failUnavailableIdempotency,
   complete: failUnavailableIdempotency,
+  completeInTx: failUnavailableIdempotency,
   release: failUnavailableIdempotency,
 });
 
@@ -274,9 +292,13 @@ export const createPostgresIdempotencyStore = <
       isNull(table.deletedAt),
     );
 
-  const updateHeldLease = (input: IdempotencyLeaseInput, values: Record<string, unknown>) =>
+  const updateHeldLease = (
+    executor: Pick<TxExecutor, 'update'>,
+    input: IdempotencyLeaseInput,
+    values: Record<string, unknown>,
+  ) =>
     ResultAsync.fromPromise(
-      db
+      executor
         .update(baseTable)
         .set({ ...values, version: sql`${table.version} + 1` })
         .where(
@@ -292,10 +314,13 @@ export const createPostgresIdempotencyStore = <
     ).map((updatedRows) => updatedRows[0] ?? null);
 
   const settleHeldLease = (
+    executor: Pick<TxExecutor, 'update'>,
     input: IdempotencyLeaseInput,
     values: Record<string, unknown>,
   ): ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError> =>
-    updateHeldLease(input, values).map((updated) => (updated === null ? LEASE_LOST : SETTLED));
+    updateHeldLease(executor, input, values).map((updated) =>
+      updated === null ? LEASE_LOST : SETTLED,
+    );
 
   const retryAcquire = (
     input: IdempotencyKeyInput,
@@ -371,6 +396,7 @@ export const createPostgresIdempotencyStore = <
             now,
           })
             ? updateHeldLease(
+                db,
                 { ...input, fencingToken: newRowFencingToken(existing) },
                 { updatedAt: now },
               ).andThen((takenOver) =>
@@ -385,18 +411,27 @@ export const createPostgresIdempotencyStore = <
     });
   };
 
+  const completeHeldLease = (
+    executor: Pick<TxExecutor, 'update'>,
+    input: IdempotencyCompleteInput,
+  ): ResultAsync<IdempotencySettleOutcome, IdempotencyStoreError> =>
+    settleHeldLease(executor, input, {
+      status: 'completed',
+      responseStatus: input.status,
+      responseBody: input.body,
+      updatedAt: getNow(),
+    });
+
   return {
     acquire: (input) => attemptAcquire(input, MAX_ACQUIRE_ATTEMPTS),
-    complete: (input) =>
-      settleHeldLease(input, {
-        status: 'completed',
-        responseStatus: input.status,
-        responseBody: input.body,
-        updatedAt: getNow(),
-      }),
+    complete: (input) => completeHeldLease(db, input),
+    completeInTx: (tx, input) =>
+      resolveWritableTx(tx)
+        .andThen(requireClaimTenant(input))
+        .asyncAndThen(({ executor }) => completeHeldLease(executor, input)),
     release: (input) => {
       const now = getNow();
-      return settleHeldLease(input, { deletedAt: now, updatedAt: now });
+      return settleHeldLease(db, input, { deletedAt: now, updatedAt: now });
     },
   };
 };
