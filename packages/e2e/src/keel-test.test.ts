@@ -5,8 +5,12 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  defineSeedScenarios,
   IDEMPOTENCY_KEY_HEADER,
   IdempotencyKeySchema,
+  IdempotencyLeaseDurationMsSchema,
+  KeelEnvSchema,
+  KeelQaResetResponseSchema,
   newFailedPreconditionError,
   newInternalError,
   newInvalidArgumentError,
@@ -15,6 +19,10 @@ import {
   parseTenantId,
   qaId,
 } from '@keel/runtime';
+import { createMemoryIdempotencyStore, keelMutationRoute, keelRoute } from '@keel/runtime/http';
+import { createKeelQaApp } from '@keel/runtime/qa';
+import { QA_NOW_COOKIE, QA_NOW_HEADER } from '@keel/runtime/qa-protocol';
+import { createFakeKeelDatabase, readTxNow } from '@keel/runtime/testing';
 import { type Expect, expect as playwrightExpect, type Route } from '@playwright/test';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
@@ -57,11 +65,12 @@ import type {
 import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.ts';
 import {
   DEFAULT_QA_SESSION,
+  newQaSessionCookies,
   newQaSessionHeaders,
   parseQaBaseUrl,
   parseQaSession,
 } from './qa-session.ts';
-import type { QaBaseUrl, QaSessionCookie } from './qa-session.type.ts';
+import type { QaBaseUrl, QaCookie } from './qa-session.type.ts';
 
 type FakeAttachment = {
   readonly name: string;
@@ -77,7 +86,7 @@ type FakeRouteRecord = {
 type FakeChildContextRecord = {
   readonly options?: KeelNewContextOptions;
   readonly emitter: EventEmitter;
-  readonly addedCookies: Array<readonly QaSessionCookie[]>;
+  readonly addedCookies: Array<readonly QaCookie[]>;
   readonly routes: FakeRouteRecord[];
   readonly callOrder: Array<'route' | 'addCookies'>;
   readonly cookieHeaders: () => Readonly<Record<string, string>>;
@@ -102,7 +111,7 @@ type FakeHarness = {
     readonly headers?: Readonly<Record<string, string>>;
     readonly headersError?: Error;
   }) => void;
-  readonly addedCookies: readonly (readonly QaSessionCookie[])[];
+  readonly addedCookies: readonly (readonly QaCookie[])[];
   readonly primaryRoutes: readonly FakeRouteRecord[];
   readonly postCalls: readonly {
     readonly url: string;
@@ -188,7 +197,7 @@ const createFakeHarness = (options?: {
   readonly apiBaseUrl?: QaBaseUrl;
   readonly envApiUrl?: string;
   readonly envWebUrl?: string;
-  readonly addCookiesImpl?: (cookies: readonly QaSessionCookie[]) => Promise<void>;
+  readonly addCookiesImpl?: (cookies: readonly QaCookie[]) => Promise<void>;
   readonly routeImpl?: (
     url: RegExp,
     handler: (route: Pick<Route, 'fallback'>) => Promise<void>,
@@ -205,7 +214,7 @@ const createFakeHarness = (options?: {
   ) => Promise<KeelContext<KeelPage>>;
 }): FakeHarness => {
   const emitter = new EventEmitter();
-  const addedCookies: Array<readonly QaSessionCookie[]> = [];
+  const addedCookies: Array<readonly QaCookie[]> = [];
   const primaryRoutes: FakeRouteRecord[] = [];
   const primaryCookies = new Map<string, string>();
   const postCalls: Array<{ readonly url: string; readonly options?: KeelRequestPostOptions }> = [];
@@ -224,7 +233,7 @@ const createFakeHarness = (options?: {
           cookie: [...cookies.entries()].map(([name, value]) => `${name}=${value}`).join('; '),
         };
 
-  const applyCookies = (target: Map<string, string>, cookies: readonly QaSessionCookie[]): void => {
+  const applyCookies = (target: Map<string, string>, cookies: readonly QaCookie[]): void => {
     for (const cookie of cookies) {
       target.set(cookie.name, cookie.value);
     }
@@ -1484,6 +1493,252 @@ describe('createKeelTest qa.setNow', () => {
         expect(childRes.value.session.tenantId).toBe('tenant-b');
       }
       expect(harness.childContexts[0]?.fixedTimes).toEqual(['2026-04-01T09:00:00+09:00']);
+    });
+  });
+
+  const FROZEN_NOW = '2026-04-01T09:00:00+09:00';
+  const sessionB = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+  const nowCookie = {
+    name: QA_NOW_COOKIE,
+    value: FROZEN_NOW,
+    domain: '127.0.0.1',
+    path: '/',
+    secure: false,
+  };
+
+  it('主コンテキストと、作成済み・これから作る子コンテキストのすべてに時刻の Cookie を設定する', async () => {
+    const harness = createFakeHarness();
+
+    await harness.runTest(async (qa) => {
+      (await qa.newSession(sessionB))._unsafeUnwrap();
+      (await qa.setNow(FROZEN_NOW))._unsafeUnwrap();
+      (await qa.newSession(sessionB))._unsafeUnwrap();
+    });
+
+    expect(harness.addedCookies).toEqual([[nowCookie]]);
+    expect(harness.childContexts.map(({ addedCookies }) => addedCookies.flat())).toEqual([
+      [...newQaSessionCookies(sessionB), nowCookie],
+      [...newQaSessionCookies(sessionB), nowCookie],
+    ]);
+  });
+
+  it('呼ぶ前は時刻を送らず、呼んだ後は apiRequest のヘッダーに付け、resetAndSeed には付けない', async () => {
+    const harness = createFakeHarness();
+
+    await harness.runTest(async (qa) => {
+      const child = (await qa.newSession(sessionB))._unsafeUnwrap();
+      const path = parseQaApiPath('/api/clock')._unsafeUnwrap();
+      await qa.apiRequest('GET', path);
+      (await qa.setNow(FROZEN_NOW))._unsafeUnwrap();
+      await qa.apiRequest('GET', path);
+      await qa.apiRequest('GET', path, { session: null });
+      await qa.apiRequest('POST', path, { session: null });
+      await qa.apiRequest('POST', path);
+      await child.apiRequest('GET', path);
+      (await qa.resetAndSeed())._unsafeUnwrap();
+    });
+
+    const admin = newQaSessionHeaders(DEFAULT_QA_SESSION);
+    const now = { [QA_NOW_HEADER]: FROZEN_NOW };
+    const key = { [IDEMPOTENCY_KEY_HEADER]: expect.any(String) };
+    expect(harness.fetchCalls.map(({ options }) => options?.headers)).toEqual([
+      admin,
+      { ...admin, ...now },
+      now,
+      { ...now, ...key },
+      { ...admin, ...now, ...key },
+      { ...newQaSessionHeaders(sessionB), ...now },
+    ]);
+    expect(harness.postCalls).toEqual([
+      { url: `${DEFAULT_QA_API_URL}/__qa/reset`, options: { data: { scenario: 'default' } } },
+    ]);
+  });
+
+  it('呼び直すと、Cookie とヘッダーの両方が新しい時刻に変わる', async () => {
+    const harness = createFakeHarness();
+
+    await harness.runTest(async (qa) => {
+      (await qa.setNow(FROZEN_NOW))._unsafeUnwrap();
+      (await qa.setNow('2026-05-01T00:00:00Z'))._unsafeUnwrap();
+      await qa.apiRequest('GET', parseQaApiPath('/api/clock')._unsafeUnwrap());
+    });
+
+    expect(harness.addedCookies.flat().map(({ value }) => value)).toEqual([
+      FROZEN_NOW,
+      '2026-05-01T00:00:00Z',
+    ]);
+    expect(harness.fetchCalls[0]?.options?.headers).toMatchObject({
+      [QA_NOW_HEADER]: '2026-05-01T00:00:00Z',
+    });
+  });
+
+  it('画面と API のホストが違えば Cookie が届かないので、何も固定せず InvalidArgument を返す', async () => {
+    const harness = createFakeHarness({ baseURL: 'http://localhost:4173' });
+
+    await harness.runTest(async (qa) => {
+      expect(await qa.setNow(FROZEN_NOW)).toEqual(
+        err(newInvalidArgumentError('baseURL と API のベース URL は同一ホストにしてください')),
+      );
+      await qa.apiRequest('GET', parseQaApiPath('/api/clock')._unsafeUnwrap());
+    });
+
+    expect(harness.addedCookies).toEqual([]);
+    expect(harness.primaryFixedTimes).toEqual([]);
+    expect(harness.fetchCalls[0]?.options?.headers).toEqual(
+      newQaSessionHeaders(DEFAULT_QA_SESSION),
+    );
+  });
+
+  it('Cookie を設定できなければ InternalError を返し、画面の時計も API の時刻も変えない', async () => {
+    const failure = new Error('context closed');
+    const harness = createFakeHarness({ addCookiesImpl: () => rejecting(failure) });
+
+    await harness.runTest(async (qa) => {
+      expect(await qa.setNow(FROZEN_NOW)).toEqual(err(newInternalError(failure)));
+      await qa.apiRequest('GET', parseQaApiPath('/api/clock')._unsafeUnwrap());
+    });
+
+    expect(harness.primaryFixedTimes).toEqual([]);
+    expect(harness.fetchCalls[0]?.options?.headers).toEqual(
+      newQaSessionHeaders(DEFAULT_QA_SESSION),
+    );
+  });
+
+  describe('createKeelQaApp との往復', () => {
+    const REAL_NOW = '2026-01-01T00:00:00.000Z';
+    const FROZEN_INSTANT = '2026-04-01T00:00:00.000Z';
+    const ClockSchema = z.object({ now: z.string(), tenant: z.string() }).strict();
+
+    const newClockServer = () => {
+      const db = createFakeKeelDatabase({ now: () => new Date(REAL_NOW) });
+      const app = createKeelQaApp<'admin' | 'viewer'>({
+        keelEnv: KeelEnvSchema.parse('qa'),
+        roleSchema: z.enum(['admin', 'viewer']),
+        db,
+        idempotencyStore: createMemoryIdempotencyStore({
+          leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(600_000),
+        }),
+        reportInternalError: () => undefined,
+        seed: {
+          registry: defineSeedScenarios({
+            empty: {
+              epoch: '2026-01-01T00:00:00Z',
+              run: () =>
+                KeelQaResetResponseSchema.parse({
+                  ...validSeedManifest,
+                  scenario: 'empty',
+                  entities: { 'tenant-a': { invoices: {} }, 'tenant-b': { invoices: {} } },
+                  counts: {
+                    'tenant-a': { invoices: { active: 0, softDeleted: 0 } },
+                    'tenant-b': { invoices: { active: 0, softDeleted: 0 } },
+                  },
+                }),
+            },
+          }),
+          manifestSchema: KeelQaResetResponseSchema,
+        },
+        routes: [
+          keelRoute({
+            method: 'get',
+            path: '/api/clock',
+            access: ['admin', 'viewer'],
+            request: {},
+            response: { status: 200, description: 'clock', schema: ClockSchema },
+            handler: ({ ctx }) =>
+              db.readOnlyTransaction(ctx, (tx) =>
+                readTxNow(tx).asyncMap(async (now) => ({
+                  now: now.toISOString(),
+                  tenant: tx.tenantId,
+                })),
+              ),
+          }),
+          keelMutationRoute({
+            method: 'post',
+            path: '/api/clock',
+            access: ['admin', 'viewer'],
+            request: {},
+            response: { status: 200, description: 'clock', schema: ClockSchema },
+            handler: ({ tx }) =>
+              readTxNow(tx).asyncMap(async (now) => ({
+                now: now.toISOString(),
+                tenant: tx.tenantId,
+              })),
+          }),
+        ],
+      })._unsafeUnwrap();
+      return async (url: string, init: RequestInit): Promise<KeelApiResponse> => {
+        const response = await app.fetch(new Request(url, init));
+        const text = await response.text();
+        return createFakeResponse({
+          ok: response.ok,
+          status: response.status,
+          text,
+          json: async () => JSON.parse(text),
+        });
+      };
+    };
+
+    const newServerHarness = () => {
+      const send = newClockServer();
+      const harness = createFakeHarness({
+        fetchImpl: (url, options) =>
+          send(url, { method: options?.method, headers: new Headers({ ...options?.headers }) }),
+        postImpl: (url, options) =>
+          send(url, { method: 'POST', body: JSON.stringify(options?.data) }),
+      });
+      const readPageClock = async (cookies: readonly (readonly QaCookie[])[]) =>
+        (
+          await send(`${DEFAULT_QA_API_URL}/api/clock`, {
+            headers: {
+              cookie: [...new Map(cookies.flat().map(({ name, value }) => [name, value]))]
+                .map(([name, value]) => `${name}=${value}`)
+                .join('; '),
+            },
+          })
+        ).json();
+      return { harness, readPageClock };
+    };
+
+    it('画面の Cookie と apiRequest のヘッダーのどちらでも、トランザクションの now() が固定される', async () => {
+      const { harness, readPageClock } = newServerHarness();
+      const path = parseQaApiPath('/api/clock')._unsafeUnwrap();
+
+      await harness.runTest(async (qa) => {
+        const readClock = async (method: 'GET' | 'POST') =>
+          (await qa.apiRequest(method, path))._unsafeUnwrap().json();
+        (await qa.loginAs(DEFAULT_QA_SESSION))._unsafeUnwrap();
+        const child = (await qa.newSession(sessionB))._unsafeUnwrap();
+        const readChildClock = async () =>
+          (await child.apiRequest('GET', path))._unsafeUnwrap().json();
+        const readChildPage = () => readPageClock(harness.childContexts[0]?.addedCookies ?? []);
+
+        const real = { now: REAL_NOW, tenant: 'tenant-a' };
+        expect(await readClock('GET')).toEqual(real);
+        expect(await readPageClock(harness.addedCookies)).toEqual(real);
+
+        (await qa.setNow(FROZEN_NOW))._unsafeUnwrap();
+        const frozen = { now: FROZEN_INSTANT, tenant: 'tenant-a' };
+        expect(await readClock('GET')).toEqual(frozen);
+        expect(await readClock('POST')).toEqual(frozen);
+        expect(await readPageClock(harness.addedCookies)).toEqual(frozen);
+
+        const frozenChild = { now: FROZEN_INSTANT, tenant: 'tenant-b' };
+        expect(await readChildClock()).toEqual(frozenChild);
+        expect(await readChildPage()).toEqual(frozenChild);
+      });
+    });
+
+    it('時刻を固定した後でも、resetAndSeed は成功する', async () => {
+      const { harness } = newServerHarness();
+
+      await harness.runTest(async (qa) => {
+        (await qa.setNow(FROZEN_NOW))._unsafeUnwrap();
+        expect(
+          (await qa.resetAndSeed(parseQaScenario('empty')._unsafeUnwrap())).map(
+            ({ epoch }) => epoch,
+          ),
+        ).toEqual(ok('2026-01-01T00:00:00Z'));
+      });
     });
   });
 

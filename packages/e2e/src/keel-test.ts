@@ -12,6 +12,7 @@ import {
   newUnavailableError,
   validateZodSchema,
 } from '@keel/runtime';
+import { QA_NOW_HEADER } from '@keel/runtime/qa-protocol';
 import type { APIResponse, BrowserContext, Page } from '@playwright/test';
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import {
@@ -56,6 +57,7 @@ import {
 import { extractLeakDetectorTenantContext, isApiUrl } from './leak-detector.ts';
 import {
   DEFAULT_QA_SESSION,
+  newQaNowCookie,
   newQaSessionCookies,
   newQaSessionHeaders,
   parseQaBaseUrl,
@@ -64,10 +66,10 @@ import {
 import {
   type QaBaseUrl,
   QaBaseUrlSchema,
+  type QaCookie,
   type QaIsoDateTime,
   QaIsoDateTimeSchema,
   type QaSession,
-  type QaSessionCookie,
   type QaSessionHeaders,
 } from './qa-session.type.ts';
 
@@ -174,15 +176,17 @@ const parseUrlSafe = Result.fromThrowable(
   () => newInvalidArgumentError('ベース URL が不正です'),
 );
 
-const newLoginCookies = (
-  session: QaSession,
-  targetBaseUrl: QaBaseUrl,
-  apiBaseUrl: QaBaseUrl,
-): Result<readonly QaSessionCookie[], InvalidArgumentError> =>
+const requireSameHost = ({
+  targetBaseUrl,
+  apiBaseUrl,
+}: {
+  readonly targetBaseUrl: QaBaseUrl;
+  readonly apiBaseUrl: QaBaseUrl;
+}): Result<QaBaseUrl, InvalidArgumentError> =>
   Result.combine([parseUrlSafe(targetBaseUrl), parseUrlSafe(apiBaseUrl)]).andThen(
     ([targetUrl, apiUrl]) =>
       targetUrl.hostname === apiUrl.hostname
-        ? ok(newQaSessionCookies(session, targetBaseUrl))
+        ? ok(targetBaseUrl)
         : err(newInvalidArgumentError('baseURL と API のベース URL は同一ホストにしてください')),
   );
 
@@ -320,13 +324,15 @@ const collectSentHeaders = (
 const buildQaRequestHeaders = (
   sessionHeaders: QaSessionHeaders | undefined,
   idempotencyKey: IdempotencyKey | undefined,
+  now: QaIsoDateTime | undefined,
 ): QaRequestHeaders | undefined => {
-  if (sessionHeaders === undefined) {
-    return idempotencyKey === undefined ? undefined : { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey };
+  const nowHeaders = now === undefined ? undefined : { [QA_NOW_HEADER]: now };
+  const idempotencyHeaders =
+    idempotencyKey === undefined ? undefined : { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey };
+  if (sessionHeaders !== undefined) {
+    return { ...sessionHeaders, ...nowHeaders, ...idempotencyHeaders };
   }
-  return idempotencyKey === undefined
-    ? sessionHeaders
-    : { ...sessionHeaders, [IDEMPOTENCY_KEY_HEADER]: idempotencyKey };
+  return nowHeaders === undefined ? idempotencyHeaders : { ...nowHeaders, ...idempotencyHeaders };
 };
 
 const runQaFixture = async <
@@ -364,6 +370,18 @@ const runQaFixture = async <
     },
   );
 
+  const resolveCookieBaseUrl = (): Result<QaBaseUrl, InvalidArgumentError> =>
+    resolveTargetBaseUrl(args.baseURL, envWebUrl).andThen((targetBaseUrl) =>
+      resolveApiBaseUrl(options, envApiUrl).andThen((apiBaseUrl) =>
+        requireSameHost({ targetBaseUrl, apiBaseUrl }),
+      ),
+    );
+
+  const newContextCookies = (session: QaSession, baseUrl: QaBaseUrl): readonly QaCookie[] => [
+    ...newQaSessionCookies(session, baseUrl),
+    ...(frozenNowIso === undefined ? [] : [newQaNowCookie(frozenNowIso, baseUrl)]),
+  ];
+
   const executeApiRequest = (
     method: QaHttpMethod,
     path: QaApiPath,
@@ -382,7 +400,7 @@ const runQaFixture = async <
           : WRITE_HTTP_METHODS.has(method)
             ? newGeneratedIdempotencyKey()
             : undefined;
-    const headers = buildQaRequestHeaders(sessionHeaders, idempotencyKey);
+    const headers = buildQaRequestHeaders(sessionHeaders, idempotencyKey, frozenNowIso);
     const actor = resolveQaActorFromHeaders({
       headers: collectSentHeaders(headers),
       roleSchema: options.roleSchema,
@@ -416,17 +434,14 @@ const runQaFixture = async <
 
   const qa: QaHelper<TResponse, TPage, TContext> = {
     loginAs: (session) =>
-      resolveTargetBaseUrl(args.baseURL, envWebUrl)
-        .andThen((targetBaseUrl) =>
-          resolveApiBaseUrl(options, envApiUrl).andThen((apiBaseUrl) =>
-            newLoginCookies(session, targetBaseUrl, apiBaseUrl),
-          ),
-        )
-        .asyncAndThen((cookies) =>
-          ResultAsync.fromPromise(args.context.addCookies(cookies), newInternalError).map(() => {
-            currentSession = session;
-          }),
-        ),
+      resolveCookieBaseUrl().asyncAndThen((baseUrl) =>
+        ResultAsync.fromPromise(
+          args.context.addCookies(newQaSessionCookies(session, baseUrl)),
+          newInternalError,
+        ).map(() => {
+          currentSession = session;
+        }),
+      ),
 
     resetAndSeed: (scenario = DEFAULT_QA_SCENARIO) =>
       resolveApiBaseUrl(options, envApiUrl)
@@ -487,67 +502,77 @@ const runQaFixture = async <
     },
 
     newSession: (session) =>
-      resolveTargetBaseUrl(args.baseURL, envWebUrl)
-        .andThen((targetBaseUrl) =>
-          resolveApiBaseUrl(options, envApiUrl).andThen((apiBaseUrl) =>
-            newLoginCookies(session, targetBaseUrl, apiBaseUrl).map((cookies) => ({
-              targetBaseUrl,
-              cookies,
-            })),
-          ),
-        )
-        .asyncAndThen(({ targetBaseUrl, cookies }) =>
-          ResultAsync.fromPromise(
-            args.browser.newContext({
-              baseURL: targetBaseUrl,
-              locale: 'ja-JP',
-              timezoneId: 'Asia/Tokyo',
-            }),
-            newInternalError,
-          ).andThen((childContext) => {
-            childContexts.push(childContext);
-            attachContextMonitoring(childContext, collector, trackRead, options.roleSchema);
-            return disableHttpCache(childContext)
-              .andThen(() =>
-                ResultAsync.fromPromise(childContext.addCookies(cookies), newInternalError),
-              )
-              .andThen(() => ResultAsync.fromPromise(childContext.newPage(), newInternalError))
-              .andThen((childPage) => {
-                childPages.push(childPage);
-                const syncClock =
-                  frozenNowIso === undefined
-                    ? okAsync(undefined)
-                    : ResultAsync.fromPromise(
-                        childPage.clock.setFixedTime(frozenNowIso),
-                        newInternalError,
-                      );
-                return syncClock.map(() => ({
-                  context: childContext,
-                  page: childPage,
-                  session,
-                  apiRequest: (
-                    method: QaHttpMethod,
-                    path: QaApiPath,
-                    requestOptions?: QaApiRequestOptions,
-                  ) => executeApiRequest(method, path, requestOptions, session),
-                }));
-              });
-          }),
-        ),
-
-    setNow: (iso) =>
-      parseQaIsoDateTime(iso).asyncAndThen((parsedIso) =>
+      resolveCookieBaseUrl().asyncAndThen((targetBaseUrl) =>
         ResultAsync.fromPromise(
-          Promise.all(
-            [args.page, ...childPages].map((targetPage) =>
-              targetPage.clock.setFixedTime(parsedIso),
-            ),
-          ),
+          args.browser.newContext({
+            baseURL: targetBaseUrl,
+            locale: 'ja-JP',
+            timezoneId: 'Asia/Tokyo',
+          }),
           newInternalError,
-        ).map(() => {
-          frozenNowIso = parsedIso;
+        ).andThen((childContext) => {
+          childContexts.push(childContext);
+          attachContextMonitoring(childContext, collector, trackRead, options.roleSchema);
+          return disableHttpCache(childContext)
+            .andThen(() =>
+              ResultAsync.fromPromise(
+                childContext.addCookies(newContextCookies(session, targetBaseUrl)),
+                newInternalError,
+              ),
+            )
+            .andThen(() => ResultAsync.fromPromise(childContext.newPage(), newInternalError))
+            .andThen((childPage) => {
+              childPages.push(childPage);
+              const syncClock =
+                frozenNowIso === undefined
+                  ? okAsync(undefined)
+                  : ResultAsync.fromPromise(
+                      childPage.clock.setFixedTime(frozenNowIso),
+                      newInternalError,
+                    );
+              return syncClock.map(() => ({
+                context: childContext,
+                page: childPage,
+                session,
+                apiRequest: (
+                  method: QaHttpMethod,
+                  path: QaApiPath,
+                  requestOptions?: QaApiRequestOptions,
+                ) => executeApiRequest(method, path, requestOptions, session),
+              }));
+            });
         }),
       ),
+
+    setNow: (iso) =>
+      parseQaIsoDateTime(iso)
+        .andThen((parsedIso) =>
+          resolveCookieBaseUrl().map((baseUrl) => ({
+            parsedIso,
+            nowCookie: newQaNowCookie(parsedIso, baseUrl),
+          })),
+        )
+        .asyncAndThen(({ parsedIso, nowCookie }) =>
+          ResultAsync.fromPromise(
+            Promise.all(
+              [args.context, ...childContexts].map((context) => context.addCookies([nowCookie])),
+            ),
+            newInternalError,
+          )
+            .andThen(() =>
+              ResultAsync.fromPromise(
+                Promise.all(
+                  [args.page, ...childPages].map((targetPage) =>
+                    targetPage.clock.setFixedTime(parsedIso),
+                  ),
+                ),
+                newInternalError,
+              ),
+            )
+            .map(() => {
+              frozenNowIso = parsedIso;
+            }),
+        ),
   };
 
   await use(qa).finally(async () => {
