@@ -1066,21 +1066,25 @@ describe('renderQaReportMarkdown の失敗', () => {
 });
 
 describe('renderQaReportMarkdown の一覧', () => {
-  it('Assumption ごとに番号順で testId を重複なく集める', () => {
+  it('Assumption ごとに接頭辞なし（番号順）→接頭辞文字列順→同接頭辞内番号順で testId を重複なく集める', () => {
     const markdown = render(
       newReport({
         cases: [
-          newCase({ testId: 'QA-a-T02', pending: ['A3', 'A10'] }),
-          newCase({ testId: 'QA-a-R05', pending: ['A3'] }),
+          newCase({ testId: 'QA-a-T02', pending: ['W3-A12', 'P2A1-A10', 'A10', 'A3'] }),
+          newCase({ testId: 'QA-a-R05', pending: ['P2A1-A2', 'A3', 'W3-A2'] }),
           newCase({ testId: 'QA-a-R05', pending: ['A3'] }),
         ],
-        tests: { pending: ['A3', 'A10'] },
+        tests: { pending: ['A3', 'A10', 'P2A1-A2', 'P2A1-A10', 'W3-A2', 'W3-A12'] },
       }),
     );
 
     expect(sectionOf(markdown, '### 人間承認待ち（`＠pending`）').split('\n')).toEqual([
       '- A3: QA\\-a\\-T02, QA\\-a\\-R05',
       '- A10: QA\\-a\\-T02',
+      '- P2A1\\-A2: QA\\-a\\-R05',
+      '- P2A1\\-A10: QA\\-a\\-T02',
+      '- W3\\-A2: QA\\-a\\-R05',
+      '- W3\\-A12: QA\\-a\\-T02',
     ]);
   });
 
