@@ -1,13 +1,20 @@
 import { posix } from 'node:path';
 import { AST_NODE_TYPES, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import {
+  normalizeFilename,
+  readCalleeName,
+  readMemberPropertyName,
+  readPropertyKeyName,
+  readStaticString,
+} from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { climbWrappers, unwrapExpression } from '../expression.ts';
+import { extractRelativeSegment, isTestFile, isWebSourceFile } from '../file-target.ts';
+import { traceOrigins } from '../origin.ts';
 
-const WEB_SRC_PATTERN = /(?:^|\/)apps\/web\/src\//;
-const API_FILE_PATTERN =
-  /(?:^|\/)apps\/web\/src\/(?:features\/[^/]+\/api|shared\/(?:[^/]*[-_.])?api(?:[-_.][^/]*)?)\.[cm]?[jt]sx?$/;
-const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
-const ROUTE_FILE_PATTERN = /(?:^|\/)apps\/web\/src\/routes\//;
+const API_RELATIVE_FILE_PATTERN =
+  /^(?:features\/[^/]+\/api|shared\/(?:[^/]*[-_.])?api(?:[-_.][^/]*)?)\.[cm]?[jt]sx?$/;
+const ROUTE_RELATIVE_PATTERN = /^routes\//;
 const API_MODULE_PATTERN =
   /(?:^|[/@~#])(?:features\/[^/]+\/api|shared\/(?:[^/]*[-_.])?api(?:[-_.][^/]*)?)$/;
 const SOURCE_EXTENSION_PATTERN = /\.[cm]?[jt]sx?$/;
@@ -35,11 +42,7 @@ const QUERY_FN_KEY = 'queryFn';
 const SKIP_TOKEN_NAME = 'skipToken';
 const MUTATION_FN_KEY = 'mutationFn';
 const MIN_BRANCHING_API_COUNT = 2;
-
-const isTargetFile = (filename: string): boolean =>
-  WEB_SRC_PATTERN.test(filename) &&
-  !API_FILE_PATTERN.test(filename) &&
-  !TEST_FILE_PATTERN.test(filename);
+const CHECKED_WRAPPERS = { wrappers: 'checked' } as const;
 
 const isApiModuleSource = (filename: string, source: string | null): boolean => {
   if (source === null) {
@@ -51,58 +54,8 @@ const isApiModuleSource = (filename: string, source: string | null): boolean => 
   return API_MODULE_PATTERN.test(resolved.replace(SOURCE_EXTENSION_PATTERN, ''));
 };
 
-const unwrapExpression = (node: TSESTree.Node): TSESTree.Node => {
-  if (
-    node.type === AST_NODE_TYPES.TSAsExpression ||
-    node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-    node.type === AST_NODE_TYPES.TSNonNullExpression ||
-    node.type === AST_NODE_TYPES.TSTypeAssertion ||
-    node.type === AST_NODE_TYPES.ChainExpression
-  ) {
-    return unwrapExpression(node.expression);
-  }
-  return node;
-};
-
-const climbWrappers = (node: TSESTree.Node): TSESTree.Node => {
-  const parent = node.parent;
-  if (
-    parent &&
-    (parent.type === AST_NODE_TYPES.TSAsExpression ||
-      parent.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-      parent.type === AST_NODE_TYPES.TSNonNullExpression ||
-      parent.type === AST_NODE_TYPES.TSTypeAssertion ||
-      parent.type === AST_NODE_TYPES.ChainExpression) &&
-    parent.expression === node
-  ) {
-    return climbWrappers(parent);
-  }
-  return node;
-};
-
-const readCalleeName = (callee: TSESTree.Node): string | null => {
-  const target = unwrapExpression(callee);
-  if (target.type === AST_NODE_TYPES.Identifier) {
-    return target.name;
-  }
-  if (target.type === AST_NODE_TYPES.MemberExpression) {
-    return readMemberPropertyName(target);
-  }
-  return null;
-};
-
-const readPropertyKey = (property: TSESTree.Property): string | null => {
-  if (property.computed) {
-    return readStaticString(property.key);
-  }
-  if (property.key.type === AST_NODE_TYPES.Identifier) {
-    return property.key.name;
-  }
-  return readStaticString(property.key);
-};
-
 const readCarrierCallName = (node: TSESTree.Node): string | null => {
-  const outer = climbWrappers(node);
+  const outer = climbWrappers(node, CHECKED_WRAPPERS);
   const parent = outer.parent;
   if (parent?.type !== AST_NODE_TYPES.CallExpression || parent.arguments[0] !== outer) {
     return null;
@@ -110,16 +63,16 @@ const readCarrierCallName = (node: TSESTree.Node): string | null => {
   return readCalleeName(parent.callee);
 };
 
-const isQueryClientMethodArgument = (node: TSESTree.Node, filename: string): boolean => {
-  if (!ROUTE_FILE_PATTERN.test(filename)) {
+const isQueryClientMethodArgument = (node: TSESTree.Node, inRouteFile: boolean): boolean => {
+  if (!inRouteFile) {
     return false;
   }
-  const outer = climbWrappers(node);
+  const outer = climbWrappers(node, CHECKED_WRAPPERS);
   const parent = outer.parent;
   if (parent?.type !== AST_NODE_TYPES.CallExpression || parent.arguments[0] !== outer) {
     return false;
   }
-  const callee = unwrapExpression(parent.callee);
+  const callee = unwrapExpression(parent.callee, CHECKED_WRAPPERS);
   return (
     callee.type === AST_NODE_TYPES.MemberExpression &&
     QUERY_CLIENT_METHODS.has(readMemberPropertyName(callee) ?? '')
@@ -127,12 +80,12 @@ const isQueryClientMethodArgument = (node: TSESTree.Node, filename: string): boo
 };
 
 const isQueriesPropertyValue = (node: TSESTree.Node): boolean => {
-  const outer = climbWrappers(node);
+  const outer = climbWrappers(node, CHECKED_WRAPPERS);
   const property = outer.parent;
   if (
     property?.type !== AST_NODE_TYPES.Property ||
     property.value !== outer ||
-    readPropertyKey(property) !== 'queries'
+    readPropertyKeyName(property) !== 'queries'
   ) {
     return false;
   }
@@ -144,7 +97,7 @@ const isQueriesMapCallback = (fn: TSESTree.Node): boolean => {
   if (call?.type !== AST_NODE_TYPES.CallExpression || call.arguments[0] !== fn) {
     return false;
   }
-  const callee = unwrapExpression(call.callee);
+  const callee = unwrapExpression(call.callee, CHECKED_WRAPPERS);
   return (
     callee.type === AST_NODE_TYPES.MemberExpression &&
     readMemberPropertyName(callee) === 'map' &&
@@ -173,7 +126,7 @@ const findReturningFunction = (node: TSESTree.Node): TSESTree.Node | null => {
 };
 
 const isUseQueriesElement = (objectExpression: TSESTree.Node): boolean => {
-  const outer = climbWrappers(objectExpression);
+  const outer = climbWrappers(objectExpression, CHECKED_WRAPPERS);
   const parent = outer.parent;
   if (parent?.type === AST_NODE_TYPES.ArrayExpression) {
     return isQueriesPropertyValue(parent);
@@ -184,17 +137,17 @@ const isUseQueriesElement = (objectExpression: TSESTree.Node): boolean => {
 
 const isQueryCarrierObject = (
   objectExpression: TSESTree.ObjectExpression,
-  filename: string,
+  inRouteFile: boolean,
 ): boolean =>
   QUERY_CARRIERS.has(readCarrierCallName(objectExpression) ?? '') ||
-  isQueryClientMethodArgument(objectExpression, filename) ||
+  isQueryClientMethodArgument(objectExpression, inRouteFile) ||
   isUseQueriesElement(objectExpression);
 
 const isMutationCarrierObject = (objectExpression: TSESTree.ObjectExpression): boolean =>
   MUTATION_CARRIERS.has(readCarrierCallName(objectExpression) ?? '');
 
 const isSkipToken = (node: TSESTree.Node): boolean => {
-  const target = unwrapExpression(node);
+  const target = unwrapExpression(node, CHECKED_WRAPPERS);
   if (target.type === AST_NODE_TYPES.Identifier) {
     return target.name === SKIP_TOKEN_NAME;
   }
@@ -210,14 +163,14 @@ const climbSkipTokenConditional = (node: TSESTree.Node): TSESTree.Node | null =>
     return null;
   }
   const other = parent.consequent === node ? parent.alternate : parent.consequent;
-  return isSkipToken(other) ? climbWrappers(parent) : null;
+  return isSkipToken(other) ? climbWrappers(parent, CHECKED_WRAPPERS) : null;
 };
 
 const findAllowedCarrierProperty = (
   value: TSESTree.Node,
-  filename: string,
+  inRouteFile: boolean,
 ): TSESTree.Property | null => {
-  const wrapped = climbWrappers(value);
+  const wrapped = climbWrappers(value, CHECKED_WRAPPERS);
   const skipTokenBranch = climbSkipTokenConditional(wrapped);
   const outer = skipTokenBranch ?? wrapped;
   const property = outer.parent;
@@ -228,8 +181,8 @@ const findAllowedCarrierProperty = (
   ) {
     return null;
   }
-  const key = readPropertyKey(property);
-  if (key === QUERY_FN_KEY && isQueryCarrierObject(property.parent, filename)) {
+  const key = readPropertyKeyName(property);
+  if (key === QUERY_FN_KEY && isQueryCarrierObject(property.parent, inRouteFile)) {
     return property;
   }
   if (
@@ -263,7 +216,7 @@ const hasTypeQueryAncestor = (node: TSESTree.Node): boolean => {
 
 const findEnclosingCarrierProperty = (
   node: TSESTree.Node,
-  filename: string,
+  inRouteFile: boolean,
 ): TSESTree.Property | null => {
   const parent = node.parent;
   if (!parent) {
@@ -273,22 +226,24 @@ const findEnclosingCarrierProperty = (
     parent.type === AST_NODE_TYPES.ArrowFunctionExpression ||
     parent.type === AST_NODE_TYPES.FunctionExpression
   ) {
-    const carrier = findAllowedCarrierProperty(parent, filename);
+    const carrier = findAllowedCarrierProperty(parent, inRouteFile);
     if (carrier !== null) {
       return carrier;
     }
   }
-  return findEnclosingCarrierProperty(parent, filename);
+  return findEnclosingCarrierProperty(parent, inRouteFile);
 };
 
 const readNamespaceMember = (
   identifier: TSESTree.Identifier,
   qualified: string | null,
 ): TSESTree.MemberExpression | null => {
-  const parent = identifier.parent;
-  return qualified !== null &&
-    parent?.type === AST_NODE_TYPES.MemberExpression &&
-    parent.object === identifier
+  if (qualified === null) {
+    return null;
+  }
+  const outer = climbWrappers(identifier);
+  const parent = outer.parent;
+  return parent?.type === AST_NODE_TYPES.MemberExpression && parent.object === outer
     ? parent
     : null;
 };
@@ -342,14 +297,22 @@ export const noApiCallOutsideQueryRule = createRule({
   },
   create(context) {
     const filename = normalizeFilename(context.filename);
-    if (!isTargetFile(filename)) {
+    const relativeWebPath = extractRelativeSegment(filename, 'apps/web/src/');
+    if (
+      !isWebSourceFile(filename) ||
+      relativeWebPath === null ||
+      API_RELATIVE_FILE_PATTERN.test(relativeWebPath) ||
+      isTestFile(filename)
+    ) {
       return {};
     }
+    const inRouteFile = ROUTE_RELATIVE_PATTERN.test(relativeWebPath);
+    const { sourceCode } = context;
 
     const mutationFnSymbols = new Map<TSESTree.Property, Set<string>>();
 
     const recordMutationSymbol = (property: TSESTree.Property, key: string): void => {
-      if (readPropertyKey(property) !== MUTATION_FN_KEY) {
+      if (readPropertyKeyName(property) !== MUTATION_FN_KEY) {
         return;
       }
       const symbols = mutationFnSymbols.get(property) ?? new Set<string>();
@@ -363,11 +326,11 @@ export const noApiCallOutsideQueryRule = createRule({
       }
       const symbolKey = readApiSymbolKey(identifier, qualified);
       const carrier =
-        findAllowedCarrierProperty(climbMemberChain(identifier), filename) ??
-        findEnclosingCarrierProperty(identifier, filename);
+        findAllowedCarrierProperty(climbMemberChain(identifier), inRouteFile) ??
+        findEnclosingCarrierProperty(identifier, inRouteFile);
       const isDynamicInMutationFn =
         carrier !== null &&
-        readPropertyKey(carrier) === MUTATION_FN_KEY &&
+        readPropertyKeyName(carrier) === MUTATION_FN_KEY &&
         isDynamicNamespaceAccess(identifier, qualified);
       if (carrier === null || isDynamicInMutationFn) {
         context.report({
@@ -402,7 +365,7 @@ export const noApiCallOutsideQueryRule = createRule({
           }
           const qualified =
             specifier.type === AST_NODE_TYPES.ImportSpecifier ? null : specifier.local.name;
-          for (const variable of context.sourceCode.getDeclaredVariables(specifier)) {
+          for (const variable of sourceCode.getDeclaredVariables(specifier)) {
             checkVariable(variable, qualified);
           }
         }
@@ -430,12 +393,17 @@ export const noApiCallOutsideQueryRule = createRule({
         }
       },
       ImportExpression(node) {
-        const source = readStaticString(node.source);
-        if (isApiModuleSource(filename, source)) {
+        const apiSource = traceOrigins(node.source, sourceCode, { mutable: true })
+          .flatMap(({ node: originNode, path }) => {
+            const text = path.length === 0 ? readStaticString(originNode) : null;
+            return text !== null && isApiModuleSource(filename, text) ? [text] : [];
+          })
+          .at(0);
+        if (apiSource !== undefined) {
           context.report({
             node,
             messageId: 'noDynamicApiImport',
-            data: { source: source ?? '' },
+            data: { source: apiSource },
           });
         }
       },
