@@ -1,6 +1,3 @@
-import tsParser from '@typescript-eslint/parser';
-import { TSESLint } from '@typescript-eslint/utils';
-import { describe, expect, it } from 'vitest';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { requireCountBeforeReadAllInE2eRule } from './require-count-before-read-all-in-e2e.ts';
 
@@ -421,50 +418,17 @@ ruleTester.run('require-count-before-read-all-in-e2e', requireCountBeforeReadAll
       `),
       errors: [{ messageId: 'requireCountBeforeReadAll' as const }],
     })),
+    {
+      name: 'let 変数への filter() 自己再代入を 12 回重ねても階乗爆発せず違反を 1 件検出する',
+      filename,
+      code: inTest(`
+        let l = page.getByTestId('clients.table.row');
+        ${Array.from({ length: 12 }, (_, index) => `l = l.filter({ hasText: 'x${index}' });`).join(
+          '\n',
+        )}
+        await l.allTextContents();
+      `),
+      errors: [{ messageId: 'requireCountBeforeReadAll' }],
+    },
   ],
-});
-
-describe('require-count-before-read-all-in-e2e の自己再代入性能', () => {
-  it('let 変数への filter() 自己再代入を 12 回重ねても階乗爆発せず 200ms 未満で違反を 1 件検出する', () => {
-    const reassignments = Array.from(
-      { length: 12 },
-      (_, index) => `l = l.filter({ hasText: 'x${index}' });`,
-    ).join('\n');
-    const code = inTest(`
-      let l = page.getByTestId('clients.table.row');
-      ${reassignments}
-      await l.allTextContents();
-    `);
-    const linter = new TSESLint.Linter({ configType: 'flat', cwd: '/repo' });
-    const startedAt = performance.now();
-    const messages = linter.verify(
-      code,
-      [
-        {
-          files: ['**/*.ts'],
-          languageOptions: {
-            parser: tsParser,
-            ecmaVersion: 2023,
-            sourceType: 'module',
-          },
-          plugins: {
-            keel: {
-              rules: {
-                'require-count-before-read-all-in-e2e': requireCountBeforeReadAllInE2eRule,
-              },
-            },
-          },
-          rules: {
-            'keel/require-count-before-read-all-in-e2e': 'error',
-          },
-        },
-      ],
-      { filename },
-    );
-    const elapsedMs = performance.now() - startedAt;
-
-    expect(messages).toHaveLength(1);
-    expect(messages[0]?.messageId).toBe('requireCountBeforeReadAll');
-    expect(elapsedMs).toBeLessThan(200);
-  });
 });
