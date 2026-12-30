@@ -74,6 +74,7 @@ exports[`アプリ向け ESLint プリセットの計算済み設定 > 代表パ
   },
   {
     "entries": [
+      "@keel/require-qa-reset-in-qa-spec off",
       "@keel/static-qa-test-title off",
     ],
     "paths": [
