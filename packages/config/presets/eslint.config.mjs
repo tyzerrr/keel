@@ -1034,10 +1034,10 @@ export const presetRestrictionGroups = [
   appNoBindCallApplyGroup,
 ];
 
-export const newKeelEslintConfig = (extraIgnores = []) =>
+export const newKeelEslintConfig = () =>
   defineConfig(
     {
-      ignores: [...defaultIgnores, ...extraIgnores],
+      ignores: defaultIgnores,
     },
     crossCuttingConfigs,
     newRestrictionConfigs({

@@ -81,6 +81,15 @@ describe('ESLint プリセットの無視パターン', () => {
   );
 });
 
+describe('newKeelEslintConfig', () => {
+  it('無視パターンを引数で渡されても、検査の対象から外さない', async () => {
+    const [overrideConfig] = [['apps/api/src/**']].map(newKeelEslintConfig);
+    const eslint = new ESLint({ cwd: '/repo', overrideConfigFile: true, overrideConfig });
+
+    expect(await eslint.isPathIgnored('/repo/apps/api/src/x.ts')).toBe(false);
+  });
+});
+
 describe('Biome プリセットの無視パターン', () => {
   const formatWithPreset = (files: Readonly<Record<string, string>>) => {
     const dir = createRepository({
