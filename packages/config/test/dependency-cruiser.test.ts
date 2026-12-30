@@ -1259,6 +1259,10 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'apps/api/src/main.ts':
       "import { reset } from './__qa/reset.ts';\nexport const main = reset;\n",
   },
+  'no-runtime-qa-outside-api-qa': {
+    'apps/api/src/adapter/di/container.ts':
+      "import { createKeelQaApp } from '@keel/runtime/qa';\nexport const bad = createKeelQaApp;\n",
+  },
   'api-usecase-interactor-tests-only-own-subject': {
     'apps/api/src/usecase/interactors/invoice-interactor.ts':
       'export const listInvoices = () => [];\n',
@@ -1923,5 +1927,125 @@ describe('repository dependency-cruiser (package-testing-dir-only-in-tests)', ()
 
     const violations = await runRepositoryCruise(root, ['packages']);
     expect(violations).not.toContain('package-testing-dir-only-in-tests');
+  });
+});
+
+describe('dependency-cruiser preset (@keel/runtime/qa boundary)', () => {
+  const runtimeQaPackage = {
+    'package.json': JSON.stringify({
+      name: 'fixture',
+      dependencies: { '@keel/runtime': '0.1.0' },
+    }),
+    'node_modules/@keel/runtime/package.json': JSON.stringify({
+      name: '@keel/runtime',
+      type: 'module',
+      exports: {
+        '.': './dist/index.js',
+        './qa': './dist/qa.js',
+        './qa-protocol': './dist/qa-protocol.js',
+      },
+    }),
+    'node_modules/@keel/runtime/dist/index.js': 'export const createKeelDatabase = () => {};\n',
+    'node_modules/@keel/runtime/dist/qa.js': 'export const createKeelQaApp = () => {};\n',
+    'node_modules/@keel/runtime/dist/qa-protocol.js':
+      'export const QA_TENANT_HEADER = "x-keel-tenant-id";\n',
+  };
+
+  it.each([
+    ['解決できる場合', runtimeQaPackage],
+    ['解決できない場合', {}],
+  ])(
+    '非 QA の API エントリポイントから @keel/runtime/qa への到達を禁止する（%s）',
+    async (_label, installed) => {
+      for (const entrypoint of [
+        'apps/api/src/main.ts',
+        'apps/api/src/app.ts',
+        'apps/api/src/index.ts',
+        'apps/api/src/openapi-print.ts',
+      ]) {
+        const root = createFixtureProject({
+          ...installed,
+          'apps/api/src/adapter/di/container.ts':
+            "import { createKeelQaApp } from '@keel/runtime/qa';\nexport const qa = createKeelQaApp;\n",
+          [entrypoint]:
+            "import { qa } from './adapter/di/container.ts';\nexport const entry = qa;\n",
+        });
+
+        const violations = await runCruise(root, ['apps/api/src']);
+        expect(violations).toContain('api-main-no-qa-imports');
+        expect(violations).toContain('no-runtime-qa-outside-api-qa');
+      }
+    },
+  );
+
+  it.each([
+    [
+      '値 import',
+      "import { createKeelQaApp } from '@keel/runtime/qa';\nexport const qa = createKeelQaApp;\n",
+    ],
+    [
+      '型専用 import',
+      "import type { KeelQaApp } from '@keel/runtime/qa';\nexport type Qa = KeelQaApp;\n",
+    ],
+    ['再 export', "export * from '@keel/runtime/qa';\n"],
+  ])(
+    '__qa と qa-main.ts 以外の本番ファイルから @keel/runtime/qa を禁止する: %s',
+    async (_label, code) => {
+      for (const [target, filePath] of [
+        ['apps/api/src', 'apps/api/src/adapter/presentation/routes/clients.ts'],
+        ['apps/worker/src', 'apps/worker/src/qa-main.ts'],
+        ['apps/web/src', 'apps/web/src/shared/qa-auth.ts'],
+        ['packages/shared/src', 'packages/shared/src/index.ts'],
+        ['e2e', 'e2e/fixtures.ts'],
+      ] as const) {
+        const root = createFixtureProject({
+          ...runtimeQaPackage,
+          [filePath]: code,
+        });
+
+        const violations = await runCruise(root, [target]);
+        expect({ filePath, violations }).toEqual({
+          filePath,
+          violations: expect.arrayContaining(['no-runtime-qa-outside-api-qa']),
+        });
+      }
+    },
+  );
+
+  it('apps/web/src と packages/shared/src からの @keel/runtime/qa import はサーバー専用ルールでも禁止する', async () => {
+    const webRoot = createFixtureProject({
+      ...runtimeQaPackage,
+      'apps/web/src/shared/qa-auth.ts':
+        "import { createKeelQaApp } from '@keel/runtime/qa';\nexport const qa = createKeelQaApp;\n",
+    });
+    expect(await runCruise(webRoot, ['apps/web/src'])).toContain(
+      'web-no-server-runtime-or-packages',
+    );
+
+    const sharedRoot = createFixtureProject({
+      ...runtimeQaPackage,
+      'packages/shared/src/index.ts':
+        "import { createKeelQaApp } from '@keel/runtime/qa';\nexport const qa = createKeelQaApp;\n",
+    });
+    expect(await runCruise(sharedRoot, ['packages/shared/src'])).toContain(
+      'shared-no-server-runtime-or-packages',
+    );
+  });
+
+  it('apps/api/src/__qa/**・apps/api/src/qa-main.ts・テストファイルからの @keel/runtime/qa と許可先の @keel/runtime/qa-protocol は許可する', async () => {
+    const root = createFixtureProject({
+      ...runtimeQaPackage,
+      'apps/api/src/__qa/qa-app.ts':
+        "import { createKeelQaApp } from '@keel/runtime/qa';\nimport { QA_TENANT_HEADER } from '@keel/runtime/qa-protocol';\nexport const qa = [createKeelQaApp, QA_TENANT_HEADER];\n",
+      'apps/api/src/qa-main.ts':
+        "import { createKeelQaApp } from '@keel/runtime/qa';\nimport { QA_TENANT_HEADER } from '@keel/runtime/qa-protocol';\nexport const qa = [createKeelQaApp, QA_TENANT_HEADER];\n",
+      'apps/api/src/app.test.ts':
+        "import { createKeelQaApp } from '@keel/runtime/qa';\nexport const qa = createKeelQaApp;\n",
+      'apps/web/src/shared/qa-auth.ts':
+        "import { QA_TENANT_HEADER } from '@keel/runtime/qa-protocol';\nexport const h = QA_TENANT_HEADER;\n",
+    });
+
+    const violations = await runCruise(root, ['apps/api/src', 'apps/web/src']);
+    expect(violations).toEqual([]);
   });
 });

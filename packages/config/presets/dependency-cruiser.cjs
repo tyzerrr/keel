@@ -220,11 +220,23 @@ module.exports = {
       name: 'api-main-no-qa-imports',
       severity: 'error',
       comment:
-        'Non-QA API entrypoints (main, app, index, openapi-print) must not reach apps/api/src/__qa/, qa-auth modules, or the fake database in @keel/runtime/testing',
+        'Non-QA API entrypoints (main, app, index, openapi-print) must not reach apps/api/src/__qa/, qa-auth modules, @keel/runtime/qa, or the fake database in @keel/runtime/testing',
       from: { path: '^apps/api/src/(app|index|main|openapi-print)(\\.type)?\\.ts$' },
       to: {
-        path: '^apps/api/src/__qa/|(^|/)qa-auth([^/]*$|/)|(^|/)(@keel/runtime/testing$|(@keel|packages)/runtime/(dist|src)/testing\\.)',
+        path: '^apps/api/src/__qa/|(^|/)qa-auth([^/]*$|/)|(^|/)(@keel/runtime/(qa|testing)(/|$)|(@keel|packages)/runtime/(dist|src)/(qa|testing)(\\.|/|$))',
         reachable: true,
+      },
+    },
+    {
+      name: 'no-runtime-qa-outside-api-qa',
+      severity: 'error',
+      comment:
+        '@keel/runtime/qa is the server-side QA entrypoint and must only be imported from apps/api/src/__qa/**, apps/api/src/qa-main.ts, or test files',
+      from: {
+        pathNot: `^(apps/api/src/__qa/|apps/api/src/qa-main\\.ts$)|${TEST_SOURCE_FILE_PATTERN}`,
+      },
+      to: {
+        path: '(^|/)(@keel/runtime/qa(/|$)|(@keel|packages)/runtime/(dist|src)/qa(\\.|/|$))',
       },
     },
     {
@@ -311,10 +323,10 @@ module.exports = {
       name: 'web-no-server-runtime-or-packages',
       severity: 'error',
       comment:
-        'Web app code must not import server-only packages (drizzle-orm, pg, hono), the @keel/runtime root, or its /http, /table and /testing subpaths; use @keel/runtime/auth-context, /http-error or /pagination instead',
+        'Web app code must not import server-only packages (drizzle-orm, pg, hono), the @keel/runtime root, or its /http, /qa, /table and /testing subpaths; use @keel/runtime/auth-context, /http-error or /pagination instead',
       from: { path: '^apps/web/src/' },
       to: {
-        path: '(^|node_modules/)(drizzle-orm|pg|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(http|table|testing)(/|$)|/(dist|src)/(index|http|table|testing)(/|\\.|$))|(^|/)packages/runtime/(dist|src)/(index|http|table|testing)(/|\\.|$)',
+        path: '(^|node_modules/)(drizzle-orm|pg|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(http|qa|table|testing)(/|$)|/(dist|src)/(index|http|qa|table|testing)(/|\\.|$))|(^|/)packages/runtime/(dist|src)/(index|http|qa|table|testing)(/|\\.|$)',
       },
     },
     {
@@ -394,7 +406,7 @@ module.exports = {
         'packages/shared must not import server-only packages, raw DB drivers, or server subpaths of @keel/runtime',
       from: { path: '^packages/shared/src/' },
       to: {
-        path: '(^|node_modules/)(drizzle-orm|pg|pg-pool|@electric-sql/pglite|postgres|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(http|table|testing)(/|$)|/(dist|src)/(index|http|table|testing)(/|\\.|$))|(^|/)packages/runtime/(dist|src)/(index|http|table|testing)(/|\\.|$)',
+        path: '(^|node_modules/)(drizzle-orm|pg|pg-pool|@electric-sql/pglite|postgres|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(http|qa|table|testing)(/|$)|/(dist|src)/(index|http|qa|table|testing)(/|\\.|$))|(^|/)packages/runtime/(dist|src)/(index|http|qa|table|testing)(/|\\.|$)',
       },
     },
     {
