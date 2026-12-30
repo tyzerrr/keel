@@ -41,13 +41,18 @@ import type {
   ExpectedResponseRuleInput,
   RequestUrl,
 } from './error-collector.type.ts';
-import type { QaBaseUrl, QaSession, QaSessionCookie, QaSessionHeaders } from './qa-session.type.ts';
+import type {
+  QaBaseUrl,
+  QaIsoDateTime,
+  QaSession,
+  QaSessionCookie,
+  QaSessionHeaders,
+} from './qa-session.type.ts';
 
 const INVALID_QA_SCENARIO = 'シナリオ名が不正です';
 const INVALID_QA_API_PATH = 'API パスが不正です';
 const INVALID_QA_API_PATH_PREFIX = 'API パスは / または http(s):// で始めてください';
 const INVALID_QA_SEED_RESULT = 'QA リセットのレスポンス形式が不正です';
-const INVALID_QA_NOW_ISO = '固定時刻はタイムゾーン付きの ISO 8601 形式で指定してください';
 
 export const QaScenarioSchema = z
   .string({ invalid_type_error: INVALID_QA_SCENARIO })
@@ -66,14 +71,6 @@ export const QaApiPathSchema = z
   .brand<'QaApiPath'>();
 
 export type QaApiPath = z.infer<typeof QaApiPathSchema>;
-
-export const QaIsoDateTimeSchema = z
-  .string({ required_error: INVALID_QA_NOW_ISO, invalid_type_error: INVALID_QA_NOW_ISO })
-  .datetime({ offset: true, message: INVALID_QA_NOW_ISO })
-  .regex(/(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/, INVALID_QA_NOW_ISO)
-  .brand<'QaIsoDateTime'>();
-
-export type QaIsoDateTime = z.infer<typeof QaIsoDateTimeSchema>;
 
 type QaIsoDateTimeLiteral = `${number}-${number}-${number}T${string}`;
 
