@@ -1,4 +1,5 @@
 import {
+  JS_SOURCE_EXTENSIONS,
   JSX_EXTENSION_GLOB,
   SOURCE_EXTENSION_GLOB,
   TS_EXTENSION_GLOB,
@@ -8,6 +9,8 @@ import playwright from 'eslint-plugin-playwright';
 import { crossCuttingConfigs, newFileIntersection, newRestrictionConfigs } from './eslint-base.mjs';
 
 const sourceExtensions = SOURCE_EXTENSION_GLOB;
+const jsExtensions = `{${JS_SOURCE_EXTENSIONS.join(',')}}`;
+const appSrcJsFiles = [`apps/*/src/**/*.${jsExtensions}`];
 
 const e2eFiles = [`e2e/**/*.${sourceExtensions}`];
 const e2eSpecFiles = [`e2e/**/*.spec.${sourceExtensions}`];
@@ -657,20 +660,47 @@ const apiDbClientDynamicImportGroup = {
   ],
 };
 
-const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) => [
-  ...newRestrictionConfigs({
-    files,
-    ignores: [...ignores, ...qaExemptAppFiles],
-    groups: [appGroup, appQaLiteralGroup, ...groups],
-    exemptGroupNames,
-  }),
-  ...newRestrictionConfigs({
-    files: newFileIntersection(files, qaExemptAppFiles),
-    ignores,
-    groups: [appGroup, ...groups],
-    exemptGroupNames,
-  }),
-];
+const appNoJsSourceGroup = {
+  name: 'app-no-js-source',
+  scope: 'all',
+  syntax: [
+    {
+      selector: 'Program',
+      message:
+        'apps/*/src 配下に JavaScript ソースファイル（.js / .jsx / .mjs / .cjs）を置かないでください。TypeScript（.ts / .tsx / .mts / .cts）で記述してください。',
+    },
+  ],
+};
+
+const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) => {
+  const qaFiles = newFileIntersection(files, qaExemptAppFiles);
+  return [
+    ...newRestrictionConfigs({
+      files,
+      ignores: [...ignores, ...qaExemptAppFiles],
+      groups: [appGroup, appQaLiteralGroup, ...groups],
+      exemptGroupNames,
+    }),
+    ...newRestrictionConfigs({
+      files: qaFiles,
+      ignores,
+      groups: [appGroup, ...groups],
+      exemptGroupNames,
+    }),
+    ...newRestrictionConfigs({
+      files: newFileIntersection(files, appSrcJsFiles),
+      ignores: [...ignores, ...qaExemptAppFiles],
+      groups: [appGroup, appQaLiteralGroup, appNoJsSourceGroup, ...groups],
+      exemptGroupNames,
+    }),
+    ...newRestrictionConfigs({
+      files: newFileIntersection(qaFiles, appSrcJsFiles),
+      ignores,
+      groups: [appGroup, appNoJsSourceGroup, ...groups],
+      exemptGroupNames,
+    }),
+  ];
+};
 
 const defaultIgnores = [
   '**/node_modules/**',

@@ -648,3 +648,58 @@ describe('項目 9: QA 認証ヘッダー名・Cookie 名の直書き禁止 (#23
     ).toEqual([]);
   });
 });
+
+describe('項目 11: アプリの apps/*/src 配下に JavaScript ソースを置かせない', () => {
+  const NO_JS_SOURCE_FRAGMENT = 'apps/*/src 配下に JavaScript ソースファイル';
+
+  it.each([
+    'apps/api/src/helper.js',
+    'apps/api/src/helper.mjs',
+    'apps/api/src/helper.cjs',
+    'apps/api/src/__qa/helper.js',
+    'apps/api/src/app.test.js',
+    'apps/web/src/components/view.jsx',
+    'apps/web/src/shared/util.js',
+    'apps/web/src/shared/api-client.mjs',
+    'apps/web/src/features/clients/api.test.js',
+    'apps/worker/src/job.cjs',
+  ])('%s はファイルそのものが違反になる', async (filePath) => {
+    const hits = matchingMessages(
+      await lintApp('export const x = 1;\n', filePath),
+      'no-restricted-syntax',
+      NO_JS_SOURCE_FRAGMENT,
+    );
+    expect(hits).toHaveLength(1);
+  });
+
+  it('apps/web/src の .jsx では多重防御として @keel ルールと他の禁止も引き続き効く', async () => {
+    const messages = await lintApp(
+      'export const View = () => <button data-testid="a.b" type="button">ok</button>;\n',
+      'apps/web/src/features/clients/components/View.jsx',
+    );
+    const ruleIds = messages.map(({ ruleId }) => ruleId);
+    expect(ruleIds).toContain('@keel/no-raw-form-elements');
+    expect(matchingMessages(messages, 'no-restricted-syntax', NO_JS_SOURCE_FRAGMENT)).toHaveLength(
+      1,
+    );
+  });
+
+  it.each([
+    'apps/api/src/main.ts',
+    'apps/api/src/util.mts',
+    'apps/api/src/util.cts',
+    'apps/web/src/routes/index.tsx',
+    'apps/web/src/routes/index.test.tsx',
+    'apps/web/vite.config.js',
+    'apps/web/helper.mjs',
+    'packages/shared/src/index.ts',
+    'e2e/smoke.spec.ts',
+  ])('%s では JavaScript ソース禁止が発火しない', async (filePath) => {
+    const hits = matchingMessages(
+      await lintApp('export const x = 1;\n', filePath),
+      'no-restricted-syntax',
+      NO_JS_SOURCE_FRAGMENT,
+    );
+    expect(hits).toEqual([]);
+  });
+});
