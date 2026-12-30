@@ -84,6 +84,17 @@ module.exports = {
       from: { path: '^packages/[^/]+/src/', pathNot: '\\.(test|spec)\\.[cm]?tsx?$' },
       to: { path: RUNTIME_TESTING },
     },
+    {
+      name: 'package-testing-dir-only-in-tests',
+      severity: 'error',
+      comment:
+        'packages/*/src/testing/** is test-only helper code; production code must not import it',
+      from: {
+        path: '^packages/',
+        pathNot: '^packages/[^/]+/src/testing/|\\.(test|spec)\\.[cm]?[jt]sx?$',
+      },
+      to: { path: '^packages/[^/]+/src/testing/' },
+    },
     layerRule('runtime', '^packages/runtime/src/', 'eslint-plugin|config|ui|e2e|cli'),
     layerRule('eslint-plugin', '^packages/eslint-plugin/src/', 'runtime|config|ui|e2e|cli'),
     layerRule('config', '^packages/config/', 'runtime|ui|e2e|cli'),

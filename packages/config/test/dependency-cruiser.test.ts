@@ -1377,3 +1377,89 @@ describe('dependency-cruiser preset (rule coverage)', () => {
     expect(violations).toContain('api-main-no-qa-imports');
   });
 });
+
+const repositoryConfigPath = fileURLToPath(
+  new URL('../../../.dependency-cruiser.cjs', import.meta.url),
+);
+
+async function runRepositoryCruise(root: string, targets: readonly string[]): Promise<string[]> {
+  const config = await extractDepcruiseConfig(repositoryConfigPath);
+  const result = await cruise([...targets], {
+    ...config.options,
+    baseDir: root,
+    ruleSet: { forbidden: config.forbidden },
+    validate: true,
+  });
+
+  expect(typeof result.output).not.toBe('string');
+  if (typeof result.output === 'string') {
+    return [];
+  }
+  return result.output.summary.violations.map((v) => v.rule.name);
+}
+
+describe('repository dependency-cruiser (package-testing-dir-only-in-tests)', () => {
+  const testingHelpers = {
+    'packages/eslint-plugin/src/testing/rule-tester.ts': 'export const newRuleTester = () => {};\n',
+    'packages/eslint-plugin/src/testing/bypass-matrix.type.ts':
+      'export type BypassCase = { readonly code: string };\n',
+    'packages/eslint-plugin/src/testing/bypass-matrix.ts':
+      "import type { BypassCase } from './bypass-matrix.type.ts';\nexport const cases: readonly BypassCase[] = [];\n",
+  };
+
+  it.each([
+    [
+      '同一パッケージの本番ルールから src/testing/ を値 import する',
+      {
+        ...testingHelpers,
+        'packages/eslint-plugin/src/rules/sample.ts':
+          "import { newRuleTester } from '../testing/rule-tester.ts';\nexport const bad = newRuleTester;\n",
+      },
+    ],
+    [
+      '同一パッケージの index.ts から src/testing/ を再 export する',
+      {
+        ...testingHelpers,
+        'packages/eslint-plugin/src/index.ts':
+          "export { newRuleTester } from './testing/rule-tester.ts';\n",
+      },
+    ],
+    [
+      '同一パッケージの本番コードから src/testing/ を型専用 import する',
+      {
+        ...testingHelpers,
+        'packages/eslint-plugin/src/rules/sample.ts':
+          "import type { BypassCase } from '../testing/bypass-matrix.type.ts';\nexport type Bad = BypassCase;\n",
+      },
+    ],
+    [
+      '他パッケージの本番コードから src/testing/ を import する',
+      {
+        ...testingHelpers,
+        'packages/runtime/src/sample.ts':
+          "import { newRuleTester } from '../../eslint-plugin/src/testing/rule-tester.ts';\nexport const bad = newRuleTester;\n",
+      },
+    ],
+  ])('本番コードからの packages/*/src/testing/** import を禁止する: %s', async (_label, files) => {
+    const root = createFixtureProject(files);
+    const violations = await runRepositoryCruise(root, ['packages']);
+    expect(violations).toContain('package-testing-dir-only-in-tests');
+  });
+
+  it('テストファイルと src/testing/ 内部同士の import は許可する', async () => {
+    const root = createFixtureProject({
+      ...testingHelpers,
+      'packages/eslint-plugin/src/rules/sample.test.ts':
+        "import { newRuleTester } from '../testing/rule-tester.ts';\nexport const ok = newRuleTester;\n",
+      'packages/eslint-plugin/src/rules/sample.spec.ts':
+        "import { cases } from '../testing/bypass-matrix.ts';\nexport const ok = cases;\n",
+      'packages/eslint-plugin/src/rules/sample.test.mjs':
+        "import { newRuleTester } from '../testing/rule-tester.ts';\nexport const ok = newRuleTester;\n",
+      'packages/eslint-plugin/src/testing/rule-tester.test.ts':
+        "import { newRuleTester } from './rule-tester.ts';\nexport const ok = newRuleTester;\n",
+    });
+
+    const violations = await runRepositoryCruise(root, ['packages']);
+    expect(violations).not.toContain('package-testing-dir-only-in-tests');
+  });
+});
