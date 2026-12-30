@@ -13,7 +13,7 @@ import {
   validateZodSchema,
 } from '@keel/runtime';
 import type { APIResponse, BrowserContext, Page } from '@playwright/test';
-import { err, errAsync, ok, okAsync, type Result, ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import {
   createErrorCollector,
   newConsoleErrorMessage,
@@ -169,14 +169,22 @@ const readResponseBody = (
         },
       );
 
+const parseUrlSafe = Result.fromThrowable(
+  (raw: string): URL => new URL(raw),
+  () => newInvalidArgumentError('ベース URL が不正です'),
+);
+
 const newLoginCookies = (
   session: QaSession,
   targetBaseUrl: QaBaseUrl,
   apiBaseUrl: QaBaseUrl,
 ): Result<readonly QaSessionCookie[], InvalidArgumentError> =>
-  new URL(targetBaseUrl).hostname === new URL(apiBaseUrl).hostname
-    ? ok(newQaSessionCookies(session, targetBaseUrl))
-    : err(newInvalidArgumentError('baseURL と API のベース URL は同一ホストにしてください'));
+  Result.combine([parseUrlSafe(targetBaseUrl), parseUrlSafe(apiBaseUrl)]).andThen(
+    ([targetUrl, apiUrl]) =>
+      targetUrl.hostname === apiUrl.hostname
+        ? ok(newQaSessionCookies(session, targetBaseUrl))
+        : err(newInvalidArgumentError('baseURL と API のベース URL は同一ホストにしてください')),
+  );
 
 const newErrorMessage = (message: string): ErrorMessage => ErrorMessageSchema.parse(message);
 
