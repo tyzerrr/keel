@@ -9,9 +9,11 @@ import {
   SeedEntityCountsSchema,
   SeedEntityRefSchema,
   type SeedEpoch,
+  SeedEpochSchema,
   SeedScenarioNameSchema,
   TenantIdSchema,
   type UnavailableError,
+  UserIdSchema,
 } from '@keel/runtime';
 import type {
   APIResponse,
@@ -81,42 +83,56 @@ export type QaHttpMethod = ExpectedHttpMethod;
 
 const QaSeedTenantSchema = z
   .object(
-    { tenantId: TenantIdSchema, canary: CanaryTokenSchema },
+    {
+      tenantId: TenantIdSchema,
+      canary: CanaryTokenSchema,
+      users: z.record(UserIdSchema).readonly(),
+    },
     { required_error: INVALID_QA_SEED_RESULT, invalid_type_error: INVALID_QA_SEED_RESULT },
   )
-  .passthrough()
+  .strict()
   .readonly();
 
-const QaSeedTenantEntitiesSchema = z.record(z.string(), z.record(z.string(), SeedEntityRefSchema));
+const QaSeedTenantEntitiesSchema = z
+  .record(z.string(), z.record(z.string(), SeedEntityRefSchema).readonly())
+  .readonly();
 
-const QaSeedTenantCountsSchema = z.record(z.string(), SeedEntityCountsSchema);
+const QaSeedTenantCountsSchema = z.record(z.string(), SeedEntityCountsSchema).readonly();
 
 export const QaSeedResultSchema = z
   .object(
     {
+      schemaVersion: z.literal(1, {
+        required_error: INVALID_QA_SEED_RESULT,
+        invalid_type_error: INVALID_QA_SEED_RESULT,
+      }),
       scenario: SeedScenarioNameSchema,
+      epoch: SeedEpochSchema,
       tenants: z
         .object(
           { 'tenant-a': QaSeedTenantSchema, 'tenant-b': QaSeedTenantSchema },
           { required_error: INVALID_QA_SEED_RESULT, invalid_type_error: INVALID_QA_SEED_RESULT },
         )
+        .strict()
         .readonly(),
       entities: z
         .object(
           { 'tenant-a': QaSeedTenantEntitiesSchema, 'tenant-b': QaSeedTenantEntitiesSchema },
           { required_error: INVALID_QA_SEED_RESULT, invalid_type_error: INVALID_QA_SEED_RESULT },
         )
+        .strict()
         .readonly(),
       counts: z
         .object(
           { 'tenant-a': QaSeedTenantCountsSchema, 'tenant-b': QaSeedTenantCountsSchema },
           { required_error: INVALID_QA_SEED_RESULT, invalid_type_error: INVALID_QA_SEED_RESULT },
         )
+        .strict()
         .readonly(),
     },
     { invalid_type_error: INVALID_QA_SEED_RESULT },
   )
-  .passthrough()
+  .strict()
   .readonly();
 
 export type QaSeedResult = z.infer<typeof QaSeedResultSchema>;

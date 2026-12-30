@@ -1152,6 +1152,45 @@ describe('createKeelTest resetAndSeed と Leak Detector 自動連携', () => {
     const disqBody = JSON.parse(String(harness.attachments[1]?.body));
     expect(disqBody.map((d: { readonly kind: string }) => d.kind)).toEqual(['rule_violation']);
   });
+
+  it.each([
+    ['トップレベルの未知キー', { ...validSeedManifest, unexpected: true }],
+    [
+      'テナント内の未知キー',
+      {
+        ...validSeedManifest,
+        tenants: {
+          ...validSeedManifest.tenants,
+          'tenant-a': { ...validSeedManifest.tenants['tenant-a'], extra: 1 },
+        },
+      },
+    ],
+  ])(
+    'resetAndSeed が %s を含む応答を受けたら InvalidArgument で拒否し rule_violation で失格にする',
+    async (_label, payload) => {
+      const harness = createFakeHarness({
+        postImpl: async () =>
+          createFakeResponse({
+            ok: true,
+            status: 200,
+            json: async () => payload,
+          }),
+      });
+
+      await expect(
+        harness.runTest(async (qa) => {
+          const seedRes = await qa.resetAndSeed();
+          expect(seedRes.isErr()).toBe(true);
+          if (seedRes.isErr()) {
+            expect(seedRes.error.kind).toBe('InvalidArgument');
+          }
+        }),
+      ).rejects.toThrow('QA リセットのレスポンスを SeedManifest として検証できませんでした');
+
+      const disqBody = JSON.parse(String(harness.attachments[1]?.body));
+      expect(disqBody.map((d: { readonly kind: string }) => d.kind)).toEqual(['rule_violation']);
+    },
+  );
 });
 
 describe('createKeelTest qa.apiRequest / qa.loginAs', () => {

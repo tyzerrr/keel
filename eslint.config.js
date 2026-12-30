@@ -70,12 +70,6 @@ export const exemptions = [
     reason: 'ミューテックスの待ち行列が進む順序を、マイクロタスク 1 回分の待機で確かめている。',
   },
   {
-    files: ['packages/e2e/src/keel-test.type.ts'],
-    exempt: { group: 'no-zod-passthrough' },
-    reason:
-      'シード結果の未知のキーを受け入れている。QA Agent の開発が落ち着いたら .strict() へ直す。',
-  },
-  {
     files: ['packages/runtime/src/pagination.type.ts'],
     exempt: { group: 'no-zod-preprocess' },
     reason:
