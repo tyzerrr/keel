@@ -16,6 +16,7 @@ import { noHandwrittenDdlInTestsRule } from './rules/no-handwritten-ddl-in-tests
 import { noHandwrittenTypeGuardsRule } from './rules/no-handwritten-type-guards.ts';
 import { noHttpStatusBranchingRule } from './rules/no-http-status-branching.ts';
 import { noImplicitPartialSearchInE2eRule } from './rules/no-implicit-partial-search-in-e2e.ts';
+import { noInconsistentIdempotencyKeyInE2eRule } from './rules/no-inconsistent-idempotency-key-in-e2e.ts';
 import { noJsImportExtensionRule } from './rules/no-js-import-extension.ts';
 import { noLateWildcardMiddlewareRule } from './rules/no-late-wildcard-middleware.ts';
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.ts';
@@ -140,6 +141,7 @@ export const rules = {
   'require-query-key-factory': requireQueryKeyFactoryRule,
   'static-qa-test-title': staticQaTestTitleRule,
   'require-qa-reset-in-qa-spec': requireQaResetInQaSpecRule,
+  'no-inconsistent-idempotency-key-in-e2e': noInconsistentIdempotencyKeyInE2eRule,
 };
 
 const basePlugin = {
@@ -224,6 +226,7 @@ const strictRules = {
   '@keel/no-implicit-partial-search-in-e2e': 'error',
   '@keel/require-count-before-read-all-in-e2e': 'error',
   '@keel/require-query-key-factory': 'error',
+  '@keel/no-inconsistent-idempotency-key-in-e2e': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const defaultFiles: readonly string[] = ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'];
