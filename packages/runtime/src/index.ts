@@ -138,7 +138,12 @@ export {
   type TotalCount,
   type TotalPages,
 } from './pagination.type.ts';
-export { KeelQaResetResponseSchema } from './qa-protocol.ts';
+export {
+  clearQaBrowserSessionCookies,
+  KeelQaResetResponseSchema,
+  readQaBrowserSessionCookies,
+  writeQaBrowserSessionCookies,
+} from './qa-protocol.ts';
 export {
   KeelQaResetRequestSchema,
   QA_KEEL_ENVS,
@@ -158,6 +163,7 @@ export {
   QA_USER_SOURCE,
   SeedRecordIdSchema,
   type KeelQaResetRequest,
+  type QaBrowserCookieTarget,
   type QaInputSource,
   type QaKeelEnv,
 } from './qa-protocol.type.ts';
