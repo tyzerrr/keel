@@ -1,19 +1,8 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { noUntypedWebApiRule } from './no-untyped-web-api.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const API = '/repo/apps/web/src/features/clients/api.ts';
 const IMPORTS =
@@ -22,6 +11,21 @@ const untyped = (name: string) => ({ messageId: 'noUntypedWebApi', data: { name 
 
 ruleTester.run('no-untyped-web-api', noUntypedWebApiRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'impl',
+      prelude: `${IMPORTS}const impl = (): ResultAsync<Client, ApiError> => apiClient.get();`,
+      use: (x) => `export const fetchClients = ${x}; export default ${x};`,
+      filename: API,
+      covers: ['wrapper', 'alias'],
+      except: [
+        'sequence',
+        'instantiation',
+        'nestedWrappers',
+        'wrappedAlias',
+        'branchedAlias',
+        'reassignedAlias',
+      ],
+    }),
     {
       name: 'アロー関数に ResultAsync<T, ApiError> の戻り値型を付けたエクスポートは通す',
       filename: API,
@@ -94,6 +98,34 @@ ruleTester.run('no-untyped-web-api', noUntypedWebApiRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'impl',
+      prelude: `${IMPORTS}const impl = () => apiClient.get();`,
+      use: (x) => `export const fetchClients = ${x};`,
+      filename: API,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'container'],
+      errors: [untyped('fetchClients')],
+    }),
+    ...newBypassCases({
+      target: 'impl',
+      prelude: `${IMPORTS}const impl = (): ResultAsync<Client, ApiError> => apiClient.get();`,
+      use: (x) => `export const fetchClients = ${x};`,
+      filename: API,
+      covers: ['branch', 'await', 'container', 'copy'],
+      errors: [untyped('fetchClients')],
+    }),
+    {
+      name: '注釈付きの関数でも、カンマ式や型引数の指定で包んだエクスポートは報告する',
+      filename: API,
+      code: `${IMPORTS}const impl = (): ResultAsync<Client, ApiError> => apiClient.get();\nexport const a = (0, impl);\nexport const b = impl<unknown>;`,
+      errors: [untyped('a'), untyped('b')],
+    },
+    {
+      name: '型引数やローカルの型で ResultAsync / ApiError を隠した戻り値型は報告する',
+      filename: API,
+      code: `${IMPORTS}export const a = <ApiError,>(): ResultAsync<Client, ApiError> => apiClient.get();\nexport function b<ResultAsync>(): ResultAsync<Client, ApiError> { return apiClient.get(); }`,
+      errors: [untyped('a'), untyped('b')],
+    },
     {
       name: '戻り値型の注釈がないエクスポートを報告する',
       filename: API,
