@@ -18,7 +18,9 @@ import {
 import type { TraceOptions } from '../origin.type.ts';
 
 const OPENAPI_MODULE = '@hono/zod-openapi';
+const KEEL_HTTP_MODULE = '@keel/runtime/http';
 const CREATE_ROUTE = 'createRoute';
+const KEEL_PUBLIC_ROUTE = 'keelPublicRoute';
 const REQUIRE_ROLE = 'requireRole';
 const OPENAPI_METHOD = 'openapi';
 
@@ -47,7 +49,24 @@ const readUnwrappedStaticString = (node: TSESTree.Node | null | undefined): stri
 const isNonEmptyStaticString = (node: TSESTree.Node | null | undefined): boolean =>
   (readUnwrappedStaticString(node)?.trim().length ?? 0) > 0;
 
-const isOpenApiModule = (source: string): boolean => source === OPENAPI_MODULE;
+const ROUTE_FACTORY_MODULES: ReadonlyMap<string, string> = new Map([
+  [CREATE_ROUTE, OPENAPI_MODULE],
+  [KEEL_PUBLIC_ROUTE, KEEL_HTTP_MODULE],
+  ['keelRoute', KEEL_HTTP_MODULE],
+  ['keelMutationRoute', KEEL_HTTP_MODULE],
+]);
+
+const isRouteFactoryExport = (
+  node: TSESTree.Node,
+  factoryName: string,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  isModuleExportReference(
+    node,
+    sourceCode,
+    (source) => source === ROUTE_FACTORY_MODULES.get(factoryName),
+    factoryName,
+  );
 
 const findDefinitionNode = (
   identifier: TSESTree.Identifier,
@@ -57,6 +76,7 @@ const findDefinitionNode = (
 
 const isForeignImportBinding = (
   node: TSESTree.Node | null,
+  factoryName: string,
   sourceCode: Readonly<TSESLint.SourceCode>,
 ): boolean => {
   if (node?.type !== AST_NODE_TYPES.Identifier) {
@@ -65,19 +85,26 @@ const isForeignImportBinding = (
   const declaration = findDefinitionNode(node, sourceCode)?.parent;
   return (
     declaration?.type === AST_NODE_TYPES.ImportDeclaration &&
-    !isOpenApiModule(declaration.source.value)
+    declaration.source.value !== ROUTE_FACTORY_MODULES.get(factoryName)
   );
 };
 
-const isImportedCreateRoute = (
+const readRouteFactoryName = (
   identifier: TSESTree.Identifier,
   sourceCode: Readonly<TSESLint.SourceCode>,
-): boolean => {
+): string | null => {
   const definitionNode = findDefinitionNode(identifier, sourceCode);
-  return definitionNode === undefined
-    ? identifier.name === CREATE_ROUTE
-    : definitionNode.type === AST_NODE_TYPES.ImportSpecifier &&
-        isModuleExportReference(identifier, sourceCode, isOpenApiModule, CREATE_ROUTE);
+  if (definitionNode === undefined) {
+    return ROUTE_FACTORY_MODULES.has(identifier.name) ? identifier.name : null;
+  }
+  if (definitionNode.type !== AST_NODE_TYPES.ImportSpecifier) {
+    return null;
+  }
+  const importedName = readImportedName(definitionNode);
+  return ROUTE_FACTORY_MODULES.has(importedName) &&
+    isRouteFactoryExport(identifier, importedName, sourceCode)
+    ? importedName
+    : null;
 };
 
 const isRequireRoleIdentifier = (
@@ -166,6 +193,9 @@ const isStaticRolesArray = (node: TSESTree.Node | null | undefined): boolean => 
   );
 };
 
+const isPlainRolesProperty = (property: TSESTree.Property | undefined): boolean =>
+  property !== undefined && isPlainProperty(property) && isStaticRolesArray(property.value);
+
 const isInsideOpenApiHandlerArguments = (
   call: TSESTree.CallExpression,
   sourceCode: Readonly<TSESLint.SourceCode>,
@@ -190,14 +220,20 @@ export const staticApiRouteRule = createRule({
     type: 'problem',
     docs: {
       description:
-        'Require @hono/zod-openapi createRoute definitions and requireRole calls to be statically analyzable by keel featuremap',
+        'Require createRoute / keelRoute definitions and requireRole calls to be statically analyzable by keel featuremap',
     },
     schema: [],
     messages: {
-      invalidRouteConfig: `createRoute の第 1 引数は keel featuremap が静的に解析できるよう、変数や関数呼び出しを介さずオブジェクトリテラルを直接渡してください。例: ${ROUTE_EXAMPLE}`,
-      dynamicRouteConfig: `createRoute の設定オブジェクトではスプレッド構文 (...base) や計算プロパティ名 ([key] / ['method']) を使わず、通常のキーで書いてください。例: ${ROUTE_EXAMPLE}`,
-      invalidMethod: `createRoute の method は HTTP メソッド ('get' / 'post' / 'put' / 'patch' / 'delete' / 'options' / 'head' / 'trace') の文字列リテラルを通常のプロパティとして直接指定してください。例: ${ROUTE_EXAMPLE}`,
-      invalidPath: `createRoute の path は空でない文字列リテラルを通常のプロパティとして直接指定してください。例: ${ROUTE_EXAMPLE}`,
+      invalidRouteConfig:
+        "{{name}} の第 1 引数は keel featuremap が静的に解析できるよう、変数や関数呼び出しを介さずオブジェクトリテラルを直接渡してください。例: {{name}}({ method: 'get', path: '/api/invoices', ... })",
+      dynamicRouteConfig:
+        "{{name}} の設定オブジェクトではスプレッド構文 (...base) や計算プロパティ名 ([key] / ['method']) を使わず、通常のキーで書いてください。例: {{name}}({ method: 'get', path: '/api/invoices', ... })",
+      invalidMethod:
+        "{{name}} の method は HTTP メソッド ('get' / 'post' / 'put' / 'patch' / 'delete' / 'options' / 'head' / 'trace') の文字列リテラルを通常のプロパティとして直接指定してください。例: {{name}}({ method: 'get', path: '/api/invoices', ... })",
+      invalidPath:
+        "{{name}} の path は空でない文字列リテラルを通常のプロパティとして直接指定してください。例: {{name}}({ method: 'get', path: '/api/invoices', ... })",
+      invalidAccess:
+        "{{name}} の access は空でない文字列リテラルの配列リテラルを通常のプロパティとして直接指定してください (定数参照・スプレッド・空配列・省略記法は不可)。例: {{name}}({ method: 'get', path: '/api/invoices', access: ['admin'], ... })",
       invalidMiddleware: `createRoute の middleware は通常のプロパティ (省略記法・メソッド・アクセサ不可) として配列リテラルで指定してください。例: ${ROUTE_EXAMPLE}`,
       invalidMiddlewareItem: `middleware 配列の要素には変数参照・スプレッド・空要素を使わず、ミドルウェアの関数呼び出しを直接記述してください。例: ${ROUTE_EXAMPLE}`,
       invalidRoles:
@@ -205,30 +241,14 @@ export const staticApiRouteRule = createRule({
       aliasedRequireRole:
         "requireRole を変数へ代入・分割代入したり、別の値や bind / call / apply を介して呼び出したりすると keel featuremap がロールを追跡できなくなるため禁止です。import した requireRole を直接呼び出してください。例: requireRole(['admin', 'accounting'])",
       requireRoleInOpenapi: `requireRole は app.openapi(...) の引数に渡さず、createRoute の middleware に記述してください。例: ${ROUTE_EXAMPLE}`,
-      aliasedReference: `{{name}} を変数へ代入・分割代入したり、別の値や bind / call / apply を介して呼び出したりすると keel featuremap が API ルートとロールを追跡できなくなるため禁止です。import した {{name}} を直接呼び出してください。例: ${ROUTE_EXAMPLE}`,
+      aliasedReference:
+        "{{name}} を変数へ代入・分割代入したり、別の値や bind / call / apply を介して呼び出したりすると keel featuremap が API ルートとロールを追跡できなくなるため禁止です。import した {{name}} を直接呼び出してください。例: {{name}}({ method: 'get', path: '/api/invoices', ... })",
     },
   },
   create(context) {
     const { sourceCode } = context;
 
-    const checkCreateRoute = (call: TSESTree.CallExpression): void => {
-      const routeObject = unwrapCheckedExpression(call.arguments[0]);
-      if (routeObject?.type !== AST_NODE_TYPES.ObjectExpression) {
-        context.report({ node: call, messageId: 'invalidRouteConfig' });
-        return;
-      }
-      if (hasDynamicRouteMember(routeObject)) {
-        context.report({ node: routeObject, messageId: 'dynamicRouteConfig' });
-        return;
-      }
-      const methodProperty = findObjectProperty(routeObject, 'method');
-      if (!isStaticMethod(methodProperty)) {
-        context.report({ node: methodProperty ?? routeObject, messageId: 'invalidMethod' });
-      }
-      const pathProperty = findObjectProperty(routeObject, 'path');
-      if (!isStaticPath(pathProperty)) {
-        context.report({ node: pathProperty ?? routeObject, messageId: 'invalidPath' });
-      }
+    const checkMiddleware = (routeObject: TSESTree.ObjectExpression): void => {
       const middlewareProperty = findObjectProperty(routeObject, 'middleware');
       if (!middlewareProperty) {
         return;
@@ -248,6 +268,35 @@ export const staticApiRouteRule = createRule({
       });
     };
 
+    const checkRoute = (call: TSESTree.CallExpression, name: string): void => {
+      const data = { name };
+      const routeObject = unwrapCheckedExpression(call.arguments[0]);
+      if (routeObject?.type !== AST_NODE_TYPES.ObjectExpression) {
+        context.report({ node: call, messageId: 'invalidRouteConfig', data });
+        return;
+      }
+      if (hasDynamicRouteMember(routeObject)) {
+        context.report({ node: routeObject, messageId: 'dynamicRouteConfig', data });
+        return;
+      }
+      const methodProperty = findObjectProperty(routeObject, 'method');
+      if (!isStaticMethod(methodProperty)) {
+        context.report({ node: methodProperty ?? routeObject, messageId: 'invalidMethod', data });
+      }
+      const pathProperty = findObjectProperty(routeObject, 'path');
+      if (!isStaticPath(pathProperty)) {
+        context.report({ node: pathProperty ?? routeObject, messageId: 'invalidPath', data });
+      }
+      if (name === CREATE_ROUTE) {
+        checkMiddleware(routeObject);
+        return;
+      }
+      const accessProperty = findObjectProperty(routeObject, 'access');
+      if (name !== KEEL_PUBLIC_ROUTE && !isPlainRolesProperty(accessProperty)) {
+        context.report({ node: accessProperty ?? routeObject, messageId: 'invalidAccess', data });
+      }
+    };
+
     const reportAlias = (node: TSESTree.Node, name: string): void => {
       if (name === REQUIRE_ROLE) {
         context.report({ node, messageId: 'aliasedRequireRole' });
@@ -256,16 +305,16 @@ export const staticApiRouteRule = createRule({
       context.report({ node, messageId: 'aliasedReference', data: { name } });
     };
 
-    const checkCreateRouteReference = (reference: TSESTree.Node): void => {
+    const checkRouteReference = (reference: TSESTree.Node, name: string): void => {
       if (isReferenceOnlyPosition(reference)) {
         return;
       }
-      const call = findDirectCall(reference, CREATE_ROUTE);
+      const call = findDirectCall(reference, name);
       if (call === null) {
-        reportAlias(reference, CREATE_ROUTE);
+        reportAlias(reference, name);
         return;
       }
-      checkCreateRoute(call);
+      checkRoute(call, name);
     };
 
     const checkRequireRoleReference = (reference: TSESTree.Node): void => {
@@ -298,8 +347,9 @@ export const staticApiRouteRule = createRule({
           if (identifier.type !== AST_NODE_TYPES.Identifier) {
             continue;
           }
-          if (isImportedCreateRoute(identifier, sourceCode)) {
-            checkCreateRouteReference(identifier);
+          const name = readRouteFactoryName(identifier, sourceCode);
+          if (name !== null) {
+            checkRouteReference(identifier, name);
           } else if (reference.isRead() && isRequireRoleIdentifier(identifier, sourceCode)) {
             checkRequireRoleReference(identifier);
           }
@@ -310,22 +360,23 @@ export const staticApiRouteRule = createRule({
         if (name === REQUIRE_ROLE) {
           checkRequireRoleReference(node);
         } else if (
-          name === CREATE_ROUTE &&
-          isModuleExportReference(node, sourceCode, isOpenApiModule, CREATE_ROUTE)
+          name !== null &&
+          ROUTE_FACTORY_MODULES.has(name) &&
+          isRouteFactoryExport(node, name, sourceCode)
         ) {
-          checkCreateRouteReference(node);
+          checkRouteReference(node, name);
         }
       },
       'ObjectPattern > Property'(property: TSESTree.Property) {
         const keyName = readResolvedPropertyKeyName(property, sourceCode);
-        if (keyName !== CREATE_ROUTE && keyName !== REQUIRE_ROLE) {
+        if (keyName === null || (keyName !== REQUIRE_ROLE && !ROUTE_FACTORY_MODULES.has(keyName))) {
           return;
         }
         const source = findPatternSource(property);
         if (
           source === null ||
-          (keyName === CREATE_ROUTE &&
-            isForeignImportBinding(unwrapCheckedExpression(source), sourceCode))
+          (keyName !== REQUIRE_ROLE &&
+            isForeignImportBinding(unwrapCheckedExpression(source), keyName, sourceCode))
         ) {
           return;
         }

@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'vitest';
 import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { staticApiRouteRule } from './static-api-route.ts';
@@ -9,8 +10,31 @@ const filename = '/repo/apps/api/src/features/invoice/routes.ts';
 const imports =
   "import { createRoute, OpenAPIHono } from '@hono/zod-openapi'; import { requireRole } from '../../middleware/auth.js';";
 
+const keelRouteFilename = '/repo/apps/api/src/adapter/presentation/routes/clients.ts';
+
+const keelImports =
+  "import { keelMutationRoute, keelPublicRoute, keelRoute } from '@keel/runtime/http';";
+
+const keelConfig =
+  "{ method: 'get', path: '/api/clients', access: ['admin'], request: {}, response, handler }";
+
 ruleTester.run('static-api-route', staticApiRouteRule, {
   valid: [
+    {
+      name: '静的な keelPublicRoute / keelRoute / keelMutationRoute は許可される',
+      filename: keelRouteFilename,
+      code: `${keelImports} export const routes = [keelPublicRoute({ method: 'get', path: '/api/health', request: {}, response, handler }), keelRoute(${keelConfig}), keelMutationRoute({ 'method': 'post', path: \`/api/clients\`, 'access': ['admin'] as const, handler() {} } satisfies Config)];`,
+    },
+    {
+      name: '別名 import・名前空間 import・import されていない新形式の定義も静的なら許可される',
+      filename: keelRouteFilename,
+      code: `import { keelRoute as kr } from '@keel/runtime/http'; import * as http from '@keel/runtime/http'; kr(${keelConfig}); http.keelRoute(${keelConfig}); http['keelRoute'](${keelConfig}); keelPublicRoute({ method: 'get', path: '/api/a' });`,
+    },
+    {
+      name: '@keel/runtime/http 以外から import した同名の関数は対象外',
+      filename: keelRouteFilename,
+      code: "import { keelRoute } from './other.ts'; const define = keelRoute; define(config); keelRoute(config);",
+    },
     ...newBypassSnippets({
       target: 'createRoute',
       args: 'options',
@@ -111,6 +135,70 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
     },
   ],
   invalid: [
+    ...['keelPublicRoute', 'keelRoute', 'keelMutationRoute'].flatMap((name) => [
+      ...newBypassCases({
+        target: name,
+        args: keelConfig,
+        prelude: keelImports,
+        use: (call) => `export const route = ${call};`,
+        filename: keelRouteFilename,
+        covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+        except: ['nullishSelf', 'optionalCall'],
+        errors: [{ messageId: 'aliasedReference' as const, data: { name } }],
+      }),
+      ...newBypassCases({
+        target: `http.${name}`,
+        args: keelConfig,
+        prelude: "import * as http from '@keel/runtime/http';",
+        use: (call) => `export const route = ${call};`,
+        filename: keelRouteFilename,
+        covers: ['alias', 'member', 'container', 'invocation'],
+        except: ['optionalCall', 'bracketKey', 'templateKey'],
+        errors: [{ messageId: 'aliasedReference' as const, data: { name } }],
+      }),
+      {
+        name: `${name} の設定が静的でないとエラーになる`,
+        filename: keelRouteFilename,
+        code: `${keelImports} ${name}(config); ${name}(); ${name}({ ...base }); ${name}({ ['method']: 'get' }); ${name}({ method: m, path: '/api/a', access: ['admin'] }); ${name}({ method: 'get', path, access: ['admin'] });`,
+        errors: [
+          { messageId: 'invalidRouteConfig' as const, data: { name } },
+          { messageId: 'invalidRouteConfig' as const, data: { name } },
+          { messageId: 'dynamicRouteConfig' as const, data: { name } },
+          { messageId: 'dynamicRouteConfig' as const, data: { name } },
+          { messageId: 'invalidMethod' as const, data: { name } },
+          { messageId: 'invalidPath' as const, data: { name } },
+        ],
+      },
+    ]),
+    {
+      name: 'ルートの関数と requireRole の別名は、それぞれの専用メッセージで報告する',
+      filename: keelRouteFilename,
+      code: `${imports} ${keelImports} const guard = requireRole; const { requireRole: role } = auth; const define = keelRoute; const create = createRoute;`,
+      errors: [
+        { messageId: 'aliasedRequireRole' },
+        { messageId: 'aliasedRequireRole' },
+        { messageId: 'aliasedReference', data: { name: 'keelRoute' } },
+        { messageId: 'aliasedReference', data: { name: 'createRoute' } },
+      ],
+    },
+    ...['keelRoute', 'keelMutationRoute'].flatMap((name) =>
+      [
+        '',
+        'access: ROLES',
+        'access: []',
+        "access: 'admin'",
+        'access: [ADMIN]',
+        'access: [...roles]',
+        "access: ['']",
+        'access',
+        "get access() { return ['admin']; }",
+      ].map((access) => ({
+        name: `${name} の access が「${access}」だとエラーになる`,
+        filename: keelRouteFilename,
+        code: `${keelImports} ${name}({ method: 'get', path: '/api/a', ${access} });`,
+        errors: [{ messageId: 'invalidAccess' as const, data: { name } }],
+      })),
+    ),
     ...newBypassCases({
       target: 'createRoute',
       args: "{ method: 'get', path: '/api/invoices' }",
@@ -411,4 +499,20 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
       ],
     },
   ],
+});
+
+describe('static-api-route のメッセージ', () => {
+  const { messages } = staticApiRouteRule.meta;
+
+  it('requireRole の別名には、ロールの配列を渡す例を案内する', () => {
+    expect(messages.aliasedRequireRole).toContain("requireRole(['admin', 'accounting'])");
+    expect(messages.aliasedRequireRole).not.toContain('requireRole({');
+    expect(messages.aliasedRequireRole).not.toContain('{{name}}');
+  });
+
+  it('ルートの関数の別名には、設定オブジェクトを渡す例を案内する', () => {
+    expect(messages.aliasedReference).toContain(
+      "{{name}}({ method: 'get', path: '/api/invoices', ... })",
+    );
+  });
 });
