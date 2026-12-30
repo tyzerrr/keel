@@ -1290,6 +1290,43 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'apps/api/src/domain/client/client.ts':
       "import { sneaky } from './bypass.test.ts';\nexport const bad = sneaky;\n",
   },
+  'packages-only-shared-from': {
+    'packages/x/src/a.ts': 'export const a = 1;\n',
+    'packages/x/src/b.ts': "import { a } from './a.ts';\nexport const b = a;\n",
+  },
+  'packages-only-shared-orphan': {
+    'packages/x/src/alone.ts': 'export const alone = 1;\n',
+  },
+  'packages-only-shared-to': {
+    'packages/x/src/util.ts': 'export const util = 1;\n',
+    'apps/api/src/domain/client/client.ts':
+      "import { util } from '../../../../../packages/x/src/util.ts';\nexport const bad = util;\n",
+  },
+  'packages-must-not-import-apps': {
+    'apps/api/src/app.ts': 'export const app = 1;\n',
+    'packages/shared/src/bad.ts':
+      "import { app } from '../../../apps/api/src/app.ts';\nexport const bad = app;\n",
+  },
+  'shared-no-node-builtins': {
+    'packages/shared/src/fs.ts':
+      "import { readFileSync } from 'node:fs';\nexport const bad = readFileSync;\n",
+  },
+  'shared-no-server-runtime-or-packages': {
+    'packages/shared/src/db.ts': "import { Pool } from 'pg';\nexport const bad = Pool;\n",
+  },
+  'shared-runtime-no-qa-protocol': {
+    'packages/shared/src/qa.ts':
+      "import { QA_TENANT_HEADER } from '@keel/runtime/qa-protocol';\nexport const bad = QA_TENANT_HEADER;\n",
+  },
+  'shared-runtime-no-dev-deps': {
+    'package.json': JSON.stringify({
+      name: 'fixture-root',
+      devDependencies: { 'fake-dev-pkg': '1.0.0' },
+    }),
+    'node_modules/fake-dev-pkg/package.json': '{"name":"fake-dev-pkg","main":"index.js"}\n',
+    'node_modules/fake-dev-pkg/index.js': 'module.exports = { x: 1 };\n',
+    'packages/shared/src/dev.ts': "import { x } from 'fake-dev-pkg';\nexport const bad = x;\n",
+  },
 };
 
 describe('dependency-cruiser preset (rule coverage)', () => {
@@ -1536,6 +1573,223 @@ describe('dependency-cruiser preset (no-production-to-test-imports)', () => {
 
     const violations = await runCruise(root, ['apps', 'packages', 'e2e']);
     expect(violations).not.toContain('no-production-to-test-imports');
+  });
+});
+
+describe('dependency-cruiser preset (packages/shared boundary & non-shared ban)', () => {
+  it('packages/shared 以外のパッケージから import すると packages-only-shared-from が発火する', async () => {
+    const root = createFixtureProject({
+      'node_modules/pg/package.json': '{"name":"pg","main":"index.js"}\n',
+      'node_modules/pg/index.js': 'module.exports = {};\n',
+      'packages/x/src/db.ts': "import pg from 'pg';\nexport const pool = pg;\n",
+    });
+
+    const violations = await runCruise(root, ['packages']);
+    expect(violations).toContain('packages-only-shared-from');
+  });
+
+  it('packages/shared 以外のパッケージに孤立ファイルを置いても packages-only-shared-orphan が発火する', async () => {
+    const root = createFixtureProject({
+      'packages/x/src/alone.ts': 'export const value = 1;\n',
+    });
+
+    const violations = await runCruise(root, ['packages']);
+    expect(violations).toContain('packages-only-shared-orphan');
+  });
+
+  it('apps から packages/shared 以外のパッケージを import すると packages-only-shared-to が発火する', async () => {
+    const root = createFixtureProject({
+      'packages/x/src/util.ts': 'export const helper = () => 1;\n',
+      'apps/api/src/domain/client/client.ts':
+        "import { helper } from '../../../../../packages/x/src/util.ts';\nexport const run = helper;\n",
+    });
+
+    const violations = await runCruise(root, ['apps', 'packages']);
+    expect(violations).toContain('packages-only-shared-to');
+  });
+
+  it('packages/* から apps/* への import で packages-must-not-import-apps が発火する', async () => {
+    const root = createFixtureProject({
+      'apps/api/src/app.ts': 'export const app = 1;\n',
+      'packages/x/src/leak.ts':
+        "import { app } from '../../../apps/api/src/app.ts';\nexport const bad = app;\n",
+    });
+
+    const violations = await runCruise(root, ['apps', 'packages']);
+    expect(violations).toContain('packages-must-not-import-apps');
+  });
+
+  it('packages/shared/src から Node.js 組み込みを import すると shared-no-node-builtins が発火する', async () => {
+    const root = createFixtureProject({
+      'packages/shared/src/fs.ts':
+        "import { readFileSync } from 'node:fs';\nexport const read = readFileSync;\n",
+    });
+
+    const violations = await runCruise(root, ['packages']);
+    expect(violations).toContain('shared-no-node-builtins');
+  });
+
+  it.each([
+    ['pg', "import { Pool } from 'pg';\nexport const x = Pool;\n"],
+    ['pg-pool', "import Pool from 'pg-pool';\nexport const x = Pool;\n"],
+    [
+      '@electric-sql/pglite',
+      "import { PGlite } from '@electric-sql/pglite';\nexport const x = PGlite;\n",
+    ],
+    ['postgres', "import postgres from 'postgres';\nexport const x = postgres;\n"],
+    ['drizzle-orm', "import { sql } from 'drizzle-orm';\nexport const x = sql;\n"],
+    ['hono', "import { Hono } from 'hono';\nexport const x = Hono;\n"],
+    [
+      '@hono/zod-openapi',
+      "import { OpenAPIHono } from '@hono/zod-openapi';\nexport const x = OpenAPIHono;\n",
+    ],
+    [
+      '@keel/runtime ルート',
+      "import { scopedRepo } from '@keel/runtime';\nexport const x = scopedRepo;\n",
+    ],
+    [
+      '@keel/runtime/http',
+      "import { createKeelApp } from '@keel/runtime/http';\nexport const x = createKeelApp;\n",
+    ],
+    [
+      '@keel/runtime/table',
+      "import { keelBaseColumns } from '@keel/runtime/table';\nexport const x = keelBaseColumns;\n",
+    ],
+    [
+      '@keel/runtime/testing',
+      "import { createFakeDb } from '@keel/runtime/testing';\nexport const x = createFakeDb;\n",
+    ],
+  ])(
+    'packages/shared/src からサーバー専用・DB ドライバ (%s) を import すると shared-no-server-runtime-or-packages が発火する',
+    async (_label, code) => {
+      const root = createFixtureProject({
+        'packages/shared/src/bad.ts': code,
+      });
+
+      const violations = await runCruise(root, ['packages']);
+      expect(violations).toContain('shared-no-server-runtime-or-packages');
+    },
+  );
+
+  it('packages/shared/src 本番から @keel/runtime/qa-protocol を import すると shared-runtime-no-qa-protocol が発火する', async () => {
+    const root = createFixtureProject({
+      'packages/shared/src/qa.ts':
+        "import { QA_TENANT_HEADER } from '@keel/runtime/qa-protocol';\nexport const h = QA_TENANT_HEADER;\n",
+    });
+
+    const violations = await runCruise(root, ['packages']);
+    expect(violations).toContain('shared-runtime-no-qa-protocol');
+  });
+
+  it('packages/shared/src 本番から devDependencies を import すると（型専用含む）shared-runtime-no-dev-deps が発火する', async () => {
+    const root = createFixtureProject({
+      'package.json': JSON.stringify({
+        name: 'fixture-root',
+        devDependencies: { 'fake-dev-pkg': '1.0.0' },
+      }),
+      'node_modules/fake-dev-pkg/package.json': '{"name":"fake-dev-pkg","main":"index.js"}\n',
+      'node_modules/fake-dev-pkg/index.js': 'module.exports = { x: 1 };\n',
+      'packages/shared/src/dev.ts':
+        "import type { Foo } from 'fake-dev-pkg';\nexport type Out = Foo;\n",
+    });
+
+    const violations = await runCruise(root, ['packages']);
+    expect(violations).toContain('shared-runtime-no-dev-deps');
+  });
+
+  it('packages/shared/src の正当なブラウザ安全 import（record-id 含む）とテストの devDependencies import を許可する', async () => {
+    const root = createFixtureProject({
+      'package.json': JSON.stringify({
+        name: 'fixture-root',
+        dependencies: { zod: '3.25.0', neverthrow: '8.2.0', '@keel/runtime': '0.1.0' },
+        devDependencies: { vitest: '3.2.4' },
+      }),
+      'node_modules/zod/package.json': '{"name":"zod","main":"index.js"}\n',
+      'node_modules/zod/index.js': 'module.exports = { z: {} };\n',
+      'node_modules/neverthrow/package.json': '{"name":"neverthrow","main":"index.js"}\n',
+      'node_modules/neverthrow/index.js': 'module.exports = { ok: () => 1 };\n',
+      'node_modules/vitest/package.json': '{"name":"vitest","main":"index.js"}\n',
+      'node_modules/vitest/index.js': 'module.exports = { describe: () => {} };\n',
+      'node_modules/@keel/runtime/package.json': JSON.stringify({
+        name: '@keel/runtime',
+        exports: {
+          './auth-context': './dist/auth-context.type.js',
+          './http-error': './dist/http-error.type.js',
+          './pagination': './dist/pagination.browser.js',
+          './idempotency': './dist/idempotency.browser.js',
+          './record-id': './dist/record-id.js',
+          './qa-protocol': './dist/qa-protocol.js',
+        },
+      }),
+      'node_modules/@keel/runtime/dist/auth-context.type.js': 'export const TenantIdSchema = {};\n',
+      'node_modules/@keel/runtime/dist/http-error.type.js': 'export const HttpErrorSchema = {};\n',
+      'node_modules/@keel/runtime/dist/pagination.browser.js':
+        'export const PaginationSchema = {};\n',
+      'node_modules/@keel/runtime/dist/idempotency.browser.js': 'export const KeySchema = {};\n',
+      'node_modules/@keel/runtime/dist/record-id.js':
+        'export const newRecordIdSchema = () => ({});\n',
+      'node_modules/@keel/runtime/dist/qa-protocol.js': 'export const QA_TENANT_HEADER = "x";\n',
+      'packages/shared/src/index.type.ts': [
+        "import { z } from 'zod';",
+        "import { ok } from 'neverthrow';",
+        "import { TenantIdSchema } from '@keel/runtime/auth-context';",
+        "import { HttpErrorSchema } from '@keel/runtime/http-error';",
+        "import { PaginationSchema } from '@keel/runtime/pagination';",
+        "import { KeySchema } from '@keel/runtime/idempotency';",
+        "import { newRecordIdSchema } from '@keel/runtime/record-id';",
+        'export const all = [z, ok, TenantIdSchema, HttpErrorSchema, PaginationSchema, KeySchema, newRecordIdSchema];',
+        '',
+      ].join('\n'),
+      'packages/shared/src/index.ts': "export { all } from './index.type.ts';\n",
+      'packages/shared/src/index.test.ts': [
+        "import { describe } from 'vitest';",
+        "import { QA_TENANT_HEADER } from '@keel/runtime/qa-protocol';",
+        "import { all } from './index.ts';",
+        'export const t = [describe, QA_TENANT_HEADER, all];',
+        '',
+      ].join('\n'),
+      'apps/api/src/domain/client/client.ts':
+        "import { all } from '../../../../../packages/shared/src/index.ts';\nexport const used = all;\n",
+    });
+
+    const violations = await runCruise(root, ['apps', 'packages']);
+    expect(violations).toEqual([]);
+  });
+
+  it('ルートの devDependencies と packages/shared の dependencies の両方に zod がある場合は許可する', async () => {
+    const root = createFixtureProject({
+      'package.json': JSON.stringify({
+        name: 'fixture-root',
+        devDependencies: { zod: '3.25.0' },
+      }),
+      'packages/shared/package.json': JSON.stringify({
+        name: '@fixture/shared',
+        dependencies: { zod: '3.25.0' },
+      }),
+      'node_modules/zod/package.json': '{"name":"zod","main":"index.js"}\n',
+      'node_modules/zod/index.js': 'module.exports = { z: {} };\n',
+      'packages/shared/src/index.ts': "import { z } from 'zod';\nexport const schema = z;\n",
+    });
+
+    const violations = await runCruise(root, ['packages']);
+    expect(violations).toEqual([]);
+  });
+
+  it('packages/shared の peerDependencies と devDependencies の両方に neverthrow がある場合は許可する', async () => {
+    const root = createFixtureProject({
+      'package.json': JSON.stringify({ name: 'fixture-root' }),
+      'packages/shared/package.json': JSON.stringify({
+        name: '@fixture/shared',
+        peerDependencies: { neverthrow: '8.2.0' },
+        devDependencies: { neverthrow: '8.2.0' },
+      }),
+      'node_modules/neverthrow/package.json': '{"name":"neverthrow","main":"index.js"}\n',
+      'node_modules/neverthrow/index.js': 'module.exports = { ok: () => 1 };\n',
+      'packages/shared/src/index.ts': "import { ok } from 'neverthrow';\nexport const val = ok;\n",
+    });
+
+    const violations = await runCruise(root, ['packages']);
+    expect(violations).toEqual([]);
   });
 });
 

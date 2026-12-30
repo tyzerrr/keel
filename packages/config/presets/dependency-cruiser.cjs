@@ -243,6 +243,76 @@ module.exports = {
       from: { pathNot: TEST_SOURCE_FILE_PATTERN },
       to: { path: TEST_TARGET_FILE_PATTERN },
     },
+    {
+      name: 'packages-only-shared-from',
+      severity: 'error',
+      comment:
+        'Only packages/shared is allowed under packages/ (forbid dependencies originating from non-shared packages)',
+      from: { path: '^packages/(?!shared(/|$))' },
+      to: {},
+    },
+    {
+      name: 'packages-only-shared-orphan',
+      severity: 'error',
+      comment:
+        'Only packages/shared is allowed under packages/ (forbid standalone files in non-shared packages)',
+      from: { path: '^packages/(?!shared(/|$))', orphan: true },
+      to: {},
+    },
+    {
+      name: 'packages-only-shared-to',
+      severity: 'error',
+      comment:
+        'Only packages/shared is allowed under packages/ (forbid importing non-shared packages)',
+      from: {},
+      to: { path: '^packages/(?!shared(/|$))' },
+    },
+    {
+      name: 'packages-must-not-import-apps',
+      severity: 'error',
+      comment: 'Workspace packages under packages/ must not depend on apps/',
+      from: { path: '^packages/' },
+      to: { path: '^apps/' },
+    },
+    {
+      name: 'shared-no-node-builtins',
+      severity: 'error',
+      comment:
+        'packages/shared is imported by both API and Web and must not import Node.js built-in modules',
+      from: { path: '^packages/shared/src/' },
+      to: { dependencyTypes: ['core'] },
+    },
+    {
+      name: 'shared-no-server-runtime-or-packages',
+      severity: 'error',
+      comment:
+        'packages/shared must not import server-only packages, raw DB drivers, or server subpaths of @keel/runtime',
+      from: { path: '^packages/shared/src/' },
+      to: {
+        path: '(^|node_modules/)(drizzle-orm|pg|pg-pool|@electric-sql/pglite|postgres|hono|@hono/[^/]+)(/|$)|(^|node_modules/)@keel/runtime($|/(http|table|testing)(/|$)|/(dist|src)/(index|http|table|testing)(/|\\.|$))|(^|/)packages/runtime/(dist|src)/(index|http|table|testing)(/|\\.|$)',
+      },
+    },
+    {
+      name: 'shared-runtime-no-qa-protocol',
+      severity: 'error',
+      comment:
+        'packages/shared production code must not import @keel/runtime/qa-protocol (QA boundary only)',
+      from: { path: '^packages/shared/src/', pathNot: TEST_SOURCE_FILE_PATTERN },
+      to: {
+        path: '(^|node_modules/)@keel/runtime(/qa-protocol(/|$)|/(dist|src)/qa-protocol(/|\\.|$))|(^|/)packages/runtime/(dist|src)/qa-protocol(/|\\.|$)',
+      },
+    },
+    {
+      name: 'shared-runtime-no-dev-deps',
+      severity: 'error',
+      comment:
+        'packages/shared production code must not import devDependencies (including type-only imports)',
+      from: { path: '^packages/shared/src/', pathNot: TEST_SOURCE_FILE_PATTERN },
+      to: {
+        dependencyTypes: ['npm-dev'],
+        dependencyTypesNot: ['npm', 'npm-peer', 'npm-optional'],
+      },
+    },
   ],
   options: {
     exclude: {
