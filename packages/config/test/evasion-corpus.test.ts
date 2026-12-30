@@ -18,6 +18,7 @@ import {
   ENCLOSURE_IMMUTABILITY_CASES,
   INTENTIONAL_LIMIT_CASES,
 } from './evasion-corpus/intentional-limits.ts';
+import { OPEN_EVASION_CASES } from './evasion-corpus/open-cases.ts';
 
 type GuardedRule =
   | '@keel/no-raw-db'
@@ -56,6 +57,11 @@ type CandidateBanComparisonCase = CorpusCase & {
   readonly beforeStatus: 'open' | 'closed';
   readonly expectedBeforeRules: readonly string[];
   readonly expectedAfterRule: string;
+};
+
+type OpenCorpusCase = CorpusCase & {
+  readonly origin: 'required-category' | 'wide-exploration';
+  readonly recommendedFix: 'a-config-ban' | 'b-rule-untraced' | 'c-kernel-trace';
 };
 
 type PresetInspection = {
@@ -104,6 +110,7 @@ const ALL_OXLINT_CASES: readonly CorpusCase[] = [
   ...INTENTIONAL_LIMIT_CASES,
   ...ENCLOSURE_IMMUTABILITY_CASES,
   ...CANDIDATE_BAN_COMPARISON_CASES,
+  ...OPEN_EVASION_CASES,
 ];
 
 const runOxlintBatch = (
@@ -335,6 +342,30 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
             expect.arrayContaining([...item.expectedBeforeRules]),
           );
         }
+      },
+    );
+  });
+
+  describe('開いている穴の一覧（アプリ用プリセットを通過するすり抜け）', () => {
+    it('開いている穴の件数が diff で追跡できるよう固定されている（必須カテゴリ 12 件 + 広い探索 20 件 = 32 件）', () => {
+      const requiredCount = OPEN_EVASION_CASES.filter(
+        ({ origin }) => origin === 'required-category',
+      ).length;
+      const wideCount = OPEN_EVASION_CASES.filter(
+        ({ origin }) => origin === 'wide-exploration',
+      ).length;
+      expect({ total: OPEN_EVASION_CASES.length, requiredCount, wideCount }).toEqual({
+        total: 32,
+        requiredCount: 12,
+        wideCount: 20,
+      });
+    });
+
+    it.each(OPEN_EVASION_CASES)(
+      '$name [$guardedRule / $technique] は現状アプリ用プリセットで報告 0 件（ふさがったら閉塞一覧へ移す）',
+      async (item: OpenCorpusCase) => {
+        const result = await inspectCase(item, oxlintByCase);
+        expect(result.allRules).toEqual([]);
       },
     );
   });
