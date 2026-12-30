@@ -1,42 +1,35 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import { readImportedName, readMemberPropertyName, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { climbWrappers, unwrapExpression } from '../expression.ts';
+import type { UnwrapOptions } from '../expression.type.ts';
+import { extractRelativeSegment, isQaFile } from '../file-target.ts';
 
-const QA_ENTRYPOINT_PATTERN =
-  /(?:^|\/)apps\/(?:[^/]+\/)*(?:__qa\/main|qa-main)\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/;
+const QA_MAIN_FILE_PATTERN = /(?:^|\/)qa-main\.[cm]?[jt]sx?$/;
+const MAIN_FILE_PATTERN = /^main\.[cm]?[jt]sx?$/;
 
 const RUNTIME_MODULE = '@keel/runtime';
 const GUARD_FUNCTION_NAME = 'parseAllowedKeelEnv';
 const ALLOWED_QA_ENVS: ReadonlySet<string> = new Set(['local', 'qa', 'fuzz']);
 const PROCESS_MODULES: ReadonlySet<string> = new Set(['node:process', 'process']);
-const GLOBAL_OBJECTS: ReadonlySet<string> = new Set(['globalThis', 'global']);
 
-const unwrapExpression = (node: TSESTree.Node): TSESTree.Node =>
-  node.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-  node.type === AST_NODE_TYPES.TSAsExpression ||
-  node.type === AST_NODE_TYPES.TSNonNullExpression ||
-  node.type === AST_NODE_TYPES.ChainExpression
-    ? unwrapExpression(node.expression)
-    : node;
-
-const climbWrappers = (node: TSESTree.Node): TSESTree.Node => {
-  let current: TSESTree.Node = node;
-  while (
-    current.parent !== undefined &&
-    (current.parent.type === AST_NODE_TYPES.ChainExpression ||
-      current.parent.type === AST_NODE_TYPES.TSAsExpression ||
-      current.parent.type === AST_NODE_TYPES.TSSatisfiesExpression ||
-      current.parent.type === AST_NODE_TYPES.TSNonNullExpression)
-  ) {
-    current = current.parent;
+const isQaEntrypoint = (filename: string): boolean => {
+  const relative = extractRelativeSegment(filename, 'apps/');
+  if (relative === null) {
+    return false;
   }
-  return current;
+  if (QA_MAIN_FILE_PATTERN.test(relative)) {
+    return true;
+  }
+  if (!isQaFile(relative)) {
+    return false;
+  }
+  const segments = relative.split('/');
+  return segments.at(-2) === '__qa' && MAIN_FILE_PATTERN.test(segments.at(-1) ?? '');
 };
 
-const readImportedName = (specifier: TSESTree.ImportSpecifier): string =>
-  specifier.imported.type === AST_NODE_TYPES.Identifier
-    ? specifier.imported.name
-    : specifier.imported.value;
+const unwrapCheckedExpression = (node: TSESTree.Node): TSESTree.Node =>
+  unwrapExpression(node, { wrappers: 'checked' });
 
 const isGuardImportDefinition = (definition: TSESLint.Scope.Definition): boolean =>
   definition.node.type === AST_NODE_TYPES.ImportSpecifier &&
@@ -52,25 +45,33 @@ const isRuntimeNamespaceDefinition = (definition: TSESLint.Scope.Definition): bo
   definition.parent.importKind !== 'type' &&
   definition.parent.source.value === RUNTIME_MODULE;
 
-const isGuardCallee = (callee: TSESTree.Expression, scope: TSESLint.Scope.Scope): boolean => {
-  const target = unwrapExpression(callee);
+const isGuardCallee = (
+  callee: TSESTree.Expression,
+  scope: TSESLint.Scope.Scope,
+  options: UnwrapOptions = {},
+): boolean => {
+  const target = unwrapExpression(callee, options);
   if (target.type === AST_NODE_TYPES.Identifier) {
     const variable = ASTUtils.findVariable(scope, target);
     return variable !== null && variable.defs.some(isGuardImportDefinition);
   }
   if (
-    target.type === AST_NODE_TYPES.MemberExpression &&
-    readMemberPropertyName(target) === GUARD_FUNCTION_NAME
+    target.type !== AST_NODE_TYPES.MemberExpression ||
+    (options.wrappers === 'checked' && target.optional) ||
+    readMemberPropertyName(target) !== GUARD_FUNCTION_NAME
   ) {
-    const objectTarget = unwrapExpression(target.object);
-    if (objectTarget.type !== AST_NODE_TYPES.Identifier) {
-      return false;
-    }
-    const variable = ASTUtils.findVariable(scope, objectTarget);
-    return variable !== null && variable.defs.some(isRuntimeNamespaceDefinition);
+    return false;
   }
-  return false;
+  const objectTarget = unwrapExpression(target.object, options);
+  if (objectTarget.type !== AST_NODE_TYPES.Identifier) {
+    return false;
+  }
+  const variable = ASTUtils.findVariable(scope, objectTarget);
+  return variable !== null && variable.defs.some(isRuntimeNamespaceDefinition);
 };
+
+const isAcceptedGuardCall = (call: TSESTree.CallExpression, scope: TSESLint.Scope.Scope): boolean =>
+  !call.optional && isGuardCallee(call.callee, scope, { wrappers: 'checked' });
 
 const isProcessImportDef = (definition: TSESLint.Scope.Definition): boolean =>
   (definition.node.type === AST_NODE_TYPES.ImportDefaultSpecifier ||
@@ -87,8 +88,20 @@ const isProcessEnvImportDef = (definition: TSESLint.Scope.Definition): boolean =
   PROCESS_MODULES.has(definition.parent.source.value) &&
   readImportedName(definition.node) === 'env';
 
+const isDirectNodeGlobalObject = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
+  const root = unwrapCheckedExpression(node);
+  if (
+    root.type !== AST_NODE_TYPES.Identifier ||
+    (root.name !== 'globalThis' && root.name !== 'global')
+  ) {
+    return false;
+  }
+  const variable = ASTUtils.findVariable(scope, root);
+  return variable === null || variable.defs.length === 0;
+};
+
 const isProcessObject = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
-  const target = unwrapExpression(node);
+  const target = unwrapCheckedExpression(node);
   if (target.type === AST_NODE_TYPES.Identifier) {
     const variable = ASTUtils.findVariable(scope, target);
     if (target.name === 'process' && (variable === null || variable.defs.length === 0)) {
@@ -96,27 +109,23 @@ const isProcessObject = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): bool
     }
     return variable !== null && variable.defs.some(isProcessImportDef);
   }
-  if (
+  return (
     target.type === AST_NODE_TYPES.MemberExpression &&
-    readMemberPropertyName(target) === 'process'
-  ) {
-    const root = unwrapExpression(target.object);
-    if (root.type === AST_NODE_TYPES.Identifier && GLOBAL_OBJECTS.has(root.name)) {
-      const variable = ASTUtils.findVariable(scope, root);
-      return variable === null || variable.defs.length === 0;
-    }
-  }
-  return false;
+    !target.optional &&
+    readMemberPropertyName(target) === 'process' &&
+    isDirectNodeGlobalObject(target.object, scope)
+  );
 };
 
 const isDirectProcessEnv = (node: TSESTree.Node, scope: TSESLint.Scope.Scope): boolean => {
-  const target = unwrapExpression(node);
+  const target = unwrapCheckedExpression(node);
   if (target.type === AST_NODE_TYPES.Identifier) {
     const variable = ASTUtils.findVariable(scope, target);
     return variable !== null && variable.defs.some(isProcessEnvImportDef);
   }
   return (
     target.type === AST_NODE_TYPES.MemberExpression &&
+    !target.optional &&
     readMemberPropertyName(target) === 'env' &&
     isProcessObject(target.object, scope)
   );
@@ -129,12 +138,13 @@ const isProcessEnvExpression = (
   if (node === undefined || node.type === AST_NODE_TYPES.SpreadElement) {
     return false;
   }
-  const target = unwrapExpression(node);
+  const target = unwrapCheckedExpression(node);
   if (isDirectProcessEnv(target, scope)) {
     return true;
   }
   return (
     target.type === AST_NODE_TYPES.MemberExpression &&
+    !target.optional &&
     readMemberPropertyName(target) === 'KEEL_ENV' &&
     isDirectProcessEnv(target.object, scope)
   );
@@ -154,13 +164,13 @@ const isReadOnlyGuardArrayUsage = (
   if (reference.isWrite()) {
     return false;
   }
-  const outermost = climbWrappers(reference.identifier);
+  const outermost = climbWrappers(reference.identifier, { wrappers: 'checked' });
   const parent = outermost.parent;
   if (parent === undefined) {
     return false;
   }
   if (parent.type === AST_NODE_TYPES.CallExpression && parent.arguments[1] === outermost) {
-    return isGuardCallee(parent.callee, sourceCode.getScope(parent));
+    return isAcceptedGuardCall(parent, sourceCode.getScope(parent));
   }
   return false;
 };
@@ -174,7 +184,7 @@ const resolveArrayExpression = (
   if (depth > 3) {
     return null;
   }
-  const target = unwrapExpression(node);
+  const target = unwrapCheckedExpression(node);
   if (target.type === AST_NODE_TYPES.ArrayExpression) {
     return target;
   }
@@ -221,7 +231,7 @@ const readStaticEnvArray = (
     if (element === null || element.type === AST_NODE_TYPES.SpreadElement) {
       return null;
     }
-    const staticValue = readStaticString(unwrapExpression(element));
+    const staticValue = readStaticString(unwrapCheckedExpression(element));
     if (staticValue === null) {
       return null;
     }
@@ -231,25 +241,17 @@ const readStaticEnvArray = (
 };
 
 const isResultDiscarded = (call: TSESTree.CallExpression): boolean => {
-  let current: TSESTree.Node = climbWrappers(call);
-  while (current.parent !== undefined) {
-    const parent = current.parent;
-    if (parent.type === AST_NODE_TYPES.ExpressionStatement) {
-      return true;
-    }
-    if (parent.type === AST_NODE_TYPES.UnaryExpression && parent.operator === 'void') {
-      return true;
-    }
-    if (parent.type === AST_NODE_TYPES.SequenceExpression) {
-      if (parent.expressions[parent.expressions.length - 1] !== current) {
-        return true;
-      }
-      current = climbWrappers(parent);
-      continue;
-    }
-    return false;
+  const outermost = climbWrappers(call);
+  const parent = outermost.parent;
+  if (parent === undefined || parent.type === AST_NODE_TYPES.ExpressionStatement) {
+    return true;
   }
-  return true;
+  if (parent.type === AST_NODE_TYPES.UnaryExpression && parent.operator === 'void') {
+    return true;
+  }
+  return (
+    parent.type === AST_NODE_TYPES.SequenceExpression && parent.expressions.at(-1) !== outermost
+  );
 };
 
 export const requireKeelEnvGuardRule = createRule<
@@ -279,8 +281,7 @@ export const requireKeelEnvGuardRule = createRule<
   },
   defaultOptions: [],
   create(context) {
-    const filename = normalizeFilename(context.filename);
-    if (!QA_ENTRYPOINT_PATTERN.test(filename)) {
+    if (!isQaEntrypoint(context.filename)) {
       return {};
     }
 
@@ -319,7 +320,9 @@ export const requireKeelEnvGuardRule = createRule<
           context.report({ node, messageId: 'discardedResult' });
           return;
         }
-        hasValidGuard = true;
+        if (isAcceptedGuardCall(node, scope)) {
+          hasValidGuard = true;
+        }
       },
       'Program:exit'(program) {
         if (!hasValidGuard && !reportedCallIssue) {
