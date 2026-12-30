@@ -5,12 +5,16 @@ import { createRule } from '../create-rule.ts';
 import { isDbClientSource, isDbHandle, isDbHandleOrigin, isDrizzleSource } from '../db-handle.ts';
 import { unwrapExpression } from '../expression.ts';
 import { isApiUsecaseFile, isDeclarationFile, isTestFile } from '../file-target.ts';
+import { readInvocation } from '../invocation.ts';
 import {
+  readModuleExport,
   readResolvedMemberName,
   readResolvedPropertyKeyName,
+  readTypeModulePath,
   traceBindingTarget,
   traceOrigins,
 } from '../origin.ts';
+import type { ModulePath, ValueOrigin } from '../origin.type.ts';
 
 const RAW_DB_METHODS: ReadonlySet<string> = new Set([
   'select',
@@ -159,6 +163,7 @@ const COMPUTED_METHOD_LABEL = '[computed]';
 
 const readUnresolvedMethod = (
   key: TSESTree.Node,
+  methods: ReadonlySet<string>,
   sourceCode: Readonly<TSESLint.SourceCode>,
 ): string | null => {
   const target = unwrapExpression(key);
@@ -168,21 +173,168 @@ const readUnresolvedMethod = (
   const candidates = traceOrigins(target, sourceCode, { mutable: true }).map(({ node, path }) =>
     path.length === 0 ? readStaticString(node) : null,
   );
-  return (
-    candidates.find((name) => name !== null && RAW_DB_METHODS.has(name)) ?? COMPUTED_METHOD_LABEL
-  );
+  return candidates.find((name) => name !== null && methods.has(name)) ?? COMPUTED_METHOD_LABEL;
 };
 
 const readForbiddenMethod = (
   resolvedName: string | null,
   computedKey: TSESTree.Node | null,
+  methods: ReadonlySet<string>,
   sourceCode: Readonly<TSESLint.SourceCode>,
 ): string | null => {
   if (resolvedName !== null) {
-    return RAW_DB_METHODS.has(resolvedName) ? resolvedName : null;
+    return methods.has(resolvedName) ? resolvedName : null;
   }
-  return computedKey === null ? null : readUnresolvedMethod(computedKey, sourceCode);
+  return computedKey === null ? null : readUnresolvedMethod(computedKey, methods, sourceCode);
 };
+
+const DRIVER_SOURCE_PATTERN = /^(?:pg|pg-pool|postgres|@electric-sql\/pglite)(?:\/|$)/;
+
+const PGLITE_SOURCE_PATTERN = /^@electric-sql\/pglite(?:\/|$)/;
+
+const POSTGRES_JS_SOURCE = 'postgres';
+
+const DRIVER_CLASSES: ReadonlySet<string> = new Set(['Pool', 'Client', 'PGlite', 'PGliteWorker']);
+
+const DRIVER_INSTANCE_TYPES: ReadonlySet<string> = new Set([
+  ...DRIVER_CLASSES,
+  'ClientBase',
+  'PoolClient',
+  'PGliteInterface',
+  'Sql',
+  'TransactionSql',
+  'ReservedSql',
+]);
+
+const DRIVER_METHODS: ReadonlySet<string> = new Set([
+  'query',
+  'exec',
+  'connect',
+  'transaction',
+  'sql',
+  'begin',
+  'unsafe',
+  'reserve',
+  'file',
+]);
+
+const readDriverExport = (
+  origin: ValueOrigin,
+  isDriverSource: (source: string) => boolean,
+): ModulePath | null => {
+  const { node, path: accessed } = origin;
+  const moduleExport =
+    readModuleExport(origin) ??
+    (accessed.length === 0 ? readModuleExport({ node, path: ['default'] }) : null);
+  if (moduleExport === null || !isDriverSource(moduleExport.source)) {
+    return null;
+  }
+  const { source, name, path } = moduleExport;
+  return { source, path: name === 'default' ? path : [name, ...path] };
+};
+
+const isDriverClassPath = (path: ModulePath['path']): boolean =>
+  path.length === 0 || DRIVER_CLASSES.has(path.at(-1) ?? '');
+
+const readNewDriver = (
+  origin: ValueOrigin,
+  isDriverSource: (source: string) => boolean,
+): ModulePath | null => {
+  const driver = readDriverExport(origin, isDriverSource);
+  return driver !== null && isDriverClassPath(driver.path) ? driver : null;
+};
+
+const readCalledDriver = (
+  origin: ValueOrigin,
+  isDriverSource: (source: string) => boolean,
+): ModulePath | null => {
+  const driver = readDriverExport(origin, isDriverSource);
+  if (driver === null) {
+    return null;
+  }
+  const isStaticFactory = driver.path.at(-1) === 'create' && driver.path.length > 1;
+  const isPostgresJs = driver.source === POSTGRES_JS_SOURCE && driver.path.length === 0;
+  return isPostgresJs || (isStaticFactory && isDriverClassPath(driver.path.slice(0, -1)))
+    ? driver
+    : null;
+};
+
+const readCreatedDriver = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  isDriverSource: (source: string) => boolean,
+): ModulePath | null => {
+  if (node.type === AST_NODE_TYPES.NewExpression) {
+    return (
+      traceOrigins(node.callee, sourceCode, { mutable: true })
+        .map((origin) => readNewDriver(origin, isDriverSource))
+        .find((driver) => driver !== null) ?? null
+    );
+  }
+  if (node.type !== AST_NODE_TYPES.CallExpression) {
+    return null;
+  }
+  const { kind, callee } = readInvocation(node);
+  return kind === 'bind'
+    ? null
+    : (traceOrigins(callee, sourceCode, { mutable: true })
+        .map((origin) => readCalledDriver(origin, isDriverSource))
+        .find((driver) => driver !== null) ?? null);
+};
+
+const isDriverInstanceType = (
+  typeNode: TSESTree.TypeNode | undefined,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  isDriverSource: (source: string) => boolean,
+): boolean => {
+  if (
+    typeNode?.type === AST_NODE_TYPES.TSUnionType ||
+    typeNode?.type === AST_NODE_TYPES.TSIntersectionType
+  ) {
+    return typeNode.types.some((member) =>
+      isDriverInstanceType(member, sourceCode, isDriverSource),
+    );
+  }
+  if (typeNode?.type === AST_NODE_TYPES.TSImportType) {
+    const source = readTsImportSource(typeNode);
+    const name = readQualifierRightName(typeNode.qualifier) ?? 'default';
+    return (
+      source !== null &&
+      isDriverSource(source) &&
+      (name === 'default' || DRIVER_INSTANCE_TYPES.has(name))
+    );
+  }
+  const modulePath =
+    typeNode?.type === AST_NODE_TYPES.TSTypeReference
+      ? readTypeModulePath(typeNode.typeName, sourceCode)
+      : null;
+  return (
+    modulePath !== null &&
+    isDriverSource(modulePath.source) &&
+    (modulePath.path.length === 0 || DRIVER_INSTANCE_TYPES.has(modulePath.path.at(-1) ?? ''))
+  );
+};
+
+const isAnnotatedAsDriver = (
+  identifier: TSESTree.Identifier,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  isDriverSource: (source: string) => boolean,
+): boolean =>
+  ASTUtils.findVariable(sourceCode.getScope(identifier), identifier)?.defs.some(
+    ({ name }) =>
+      name.type === AST_NODE_TYPES.Identifier &&
+      isDriverInstanceType(name.typeAnnotation?.typeAnnotation, sourceCode, isDriverSource),
+  ) ?? false;
+
+const isDriverInstanceOrigin = (
+  { node, path }: ValueOrigin,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+  isDriverSource: (source: string) => boolean,
+): boolean =>
+  path.length === 0 &&
+  (readCreatedDriver(node, sourceCode, isDriverSource) !== null ||
+    (node.type === AST_NODE_TYPES.Identifier &&
+      isAnnotatedAsDriver(node, sourceCode, isDriverSource)));
 
 const isRuntimeNamespaceVariable = (variable: TSESLint.Scope.Variable): boolean =>
   variable.defs.some(
@@ -194,14 +346,14 @@ const isRuntimeNamespaceVariable = (variable: TSESLint.Scope.Variable): boolean 
 
 export const noRawDbRule = createRule<
   [{ readonly allow?: readonly string[] }],
-  'noRawDbImport' | 'noRawDbCall' | 'noResolverDbInUsecase'
+  'noRawDbImport' | 'noRawDbCall' | 'noRawDriver' | 'noResolverDbInUsecase'
 >({
   name: 'no-raw-db',
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Disallow importing or calling the raw Drizzle db handle in application code; use createScopedRepo instead',
+        'Disallow importing or calling the raw Drizzle db handle or a database driver in application code; use createScopedRepo instead',
     },
     defaultOptions: [{ allow: [] }],
     schema: [
@@ -221,6 +373,8 @@ export const noRawDbRule = createRule<
         '生の db を直接 import / export できません。createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
       noRawDbCall:
         '生の db.{{method}} は直接使用できません。createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
+      noRawDriver:
+        'DB ドライバの {{name}} を直接使用できません。接続を作るのは allow で許可した DB クライアント（db/client.ts）だけにし、データへは createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
       noResolverDbInUsecase:
         'usecase 層では {{name}} を import / 参照できません。トランザクション境界のみを公開する KeelDatabase 型を使用してください。',
     },
@@ -244,6 +398,53 @@ export const noRawDbRule = createRule<
     const reportResolverDb = (node: TSESTree.Node, name: string): void => {
       context.report({ node, messageId: 'noResolverDbInUsecase', data: { name } });
     };
+
+    const reportDriver = (node: TSESTree.Node, name: string): void => {
+      context.report({ node, messageId: 'noRawDriver', data: { name } });
+    };
+
+    const isDriverSource = (source: string): boolean =>
+      DRIVER_SOURCE_PATTERN.test(source) &&
+      !(isTestFile(context.filename) && PGLITE_SOURCE_PATTERN.test(source));
+
+    const checkCreation = (node: TSESTree.NewExpression | TSESTree.CallExpression): void => {
+      const driver = readCreatedDriver(node, sourceCode, isDriverSource);
+      if (driver !== null) {
+        reportDriver(node, driver.path.join('.') || driver.source);
+      }
+    };
+
+    const checkAccess = (
+      node: TSESTree.MemberExpression | TSESTree.Property,
+      resolvedName: string | null,
+      isRawDb: () => boolean,
+      isDriver: () => boolean,
+    ): void => {
+      const computedKey = node.computed
+        ? node.type === AST_NODE_TYPES.Property
+          ? node.key
+          : node.property
+        : null;
+      const dbMethod = readForbiddenMethod(resolvedName, computedKey, RAW_DB_METHODS, sourceCode);
+      if (dbMethod !== null && isRawDb()) {
+        reportCall(node, dbMethod);
+        return;
+      }
+      const method = readForbiddenMethod(resolvedName, computedKey, DRIVER_METHODS, sourceCode);
+      if (method !== null && isDriver()) {
+        reportDriver(node, method);
+      }
+    };
+
+    const isDriverInstance = (target: TSESTree.Node): boolean =>
+      traceOrigins(target, sourceCode, { mutable: true }).some((origin) =>
+        isDriverInstanceOrigin(origin, sourceCode, isDriverSource),
+      );
+
+    const isBoundToDriver = (target: TSESTree.Node): boolean =>
+      traceBindingTarget(target, sourceCode, { mutable: true }).some((origin) =>
+        isDriverInstanceOrigin(origin, sourceCode, isDriverSource),
+      );
 
     const isBoundToRawDb = (target: TSESTree.Node): boolean =>
       traceBindingTarget(target, sourceCode, { mutable: true }).some((origin) =>
@@ -378,32 +579,38 @@ export const noRawDbRule = createRule<
           }
         }
       },
+      NewExpression: checkCreation,
+      CallExpression: checkCreation,
       ObjectPattern(node) {
-        if (!isBoundToRawDb(node)) {
+        const isRawDb = isBoundToRawDb(node);
+        const isDriver =
+          isDriverInstanceType(node.typeAnnotation?.typeAnnotation, sourceCode, isDriverSource) ||
+          isBoundToDriver(node);
+        if (!isRawDb && !isDriver) {
           return;
         }
         for (const property of node.properties) {
-          const method =
-            property.type === AST_NODE_TYPES.Property
-              ? readForbiddenMethod(
-                  readResolvedPropertyKeyName(property, sourceCode),
-                  property.computed ? property.key : null,
-                  sourceCode,
-                )
-              : null;
-          if (method !== null) {
-            reportCall(property, method);
+          if (property.type === AST_NODE_TYPES.Property) {
+            checkAccess(
+              property,
+              readResolvedPropertyKeyName(property, sourceCode),
+              () => isRawDb,
+              () => isDriver,
+            );
           }
         }
       },
       MemberExpression(node) {
-        const method = readForbiddenMethod(
+        checkAccess(
+          node,
           readResolvedMemberName(node, sourceCode),
-          node.computed ? node.property : null,
-          sourceCode,
+          () => isDbHandle(node.object, RAW_DB_IDENTIFIERS, sourceCode),
+          () => isDriverInstance(node.object),
         );
-        if (method !== null && isDbHandle(node.object, RAW_DB_IDENTIFIERS, sourceCode)) {
-          reportCall(node, method);
+      },
+      TaggedTemplateExpression(node) {
+        if (isDriverInstance(node.tag)) {
+          reportDriver(node, 'sql');
         }
       },
     };

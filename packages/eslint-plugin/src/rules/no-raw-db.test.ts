@@ -43,6 +43,47 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       code: 'const box = { db: ctx.db, cache }; box.cache.delete(key); const { db: raw, ...rest } = ctx; rest.cache.delete(key);',
     },
     {
+      name: 'DB ドライバではない client の query / connect / exec は許可される',
+      filename: REPOSITORY_FILE,
+      code: "import { QueryClient } from '@tanstack/react-query'; import { Pool } from './worker-pool.ts'; const client = new QueryClient(); client.query(key); const pool = new Pool(); pool.connect(); pattern.exec(text); const run = (client: HttpClient) => client.query('/a');",
+    },
+    {
+      name: 'ドライバの型だけを使う宣言と、終了処理は許可される',
+      filename: REPOSITORY_FILE,
+      code: "import type { Pool } from 'pg'; import { types, DatabaseError } from 'pg'; export const close = (pool: Pool) => pool.end(); types.setTypeParser(1082, String); const isPg = (e) => e instanceof DatabaseError;",
+    },
+    {
+      name: 'テストファイルではインメモリの PGlite を直接使える',
+      filename: '/repo/apps/api/src/adapter/di/container.test.ts',
+      code: "import { PGlite } from '@electric-sql/pglite'; const pglite = new PGlite(); const other = await PGlite.create(); await pglite.exec(statement); const insert = (client: PGlite) => client.query(text); await pglite.close();",
+    },
+    {
+      name: 'allow オプションで許可された db クライアントは接続を生成できる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/client.ts',
+      options: [{ allow: ['apps/api/src/adapter/infrastructure/db/client.ts'] }],
+      code: "import { Pool } from 'pg'; const pool = new Pool({ connectionString }); pool.query('SELECT 1');",
+    },
+    {
+      name: 'postgres の接続の終了処理と、ドライバではない sql タグは許可される',
+      filename: REPOSITORY_FILE,
+      code: "import type { Sql } from 'postgres'; import { sql as fragment } from 'drizzle-orm'; export const close = (sql: Sql) => sql.end(); const one = fragment`1`; const run = (sql: Tag) => sql`SELECT 1`;",
+    },
+    {
+      name: 'ドライバ以外の型や、ドライバの接続ではない型を付けた値は対象外',
+      filename: REPOSITORY_FILE,
+      code: "import type { Pool } from './worker-pool.ts'; import type { QueryResult } from 'pg'; const a = ({ query }: Pool) => query(q); const b = ({ query }: QueryResult) => query; const c = (result: import('pg').QueryResult) => result.query; const d = (pool: import('./worker-pool.ts').Pool) => pool.query(q); const e = (pool: Pool & { readonly tag: string }) => pool.query(q);",
+    },
+    {
+      name: 'テストファイルでは PGlite の型を付けた分割代入とタグ付きテンプレートも使える',
+      filename: '/repo/apps/api/src/adapter/di/container.test.ts',
+      code: "import type { PGlite } from '@electric-sql/pglite'; const run = ({ query }: PGlite) => query(text); const list = (client: PGlite) => client.sql`SELECT 1`; const each = (client: import('@electric-sql/pglite').PGlite) => client.query(text);",
+    },
+    {
+      name: 'DB ドライバの変数をスコープ内で隠した仮引数は対象外',
+      filename: REPOSITORY_FILE,
+      code: "import type { Pool } from 'pg'; declare const client: Pool; const run = (client) => client.query('/a');",
+    },
+    {
       name: 'createScopedRepo 経由のアクセスは許可される',
       filename: '/repo/apps/api/src/features/invoice/repository.ts',
       code: "import { createScopedRepo } from '@keel/runtime'; const repo = createScopedRepo(ctx.db, ctx, invoices); repo.insert(data);",
@@ -242,6 +283,160 @@ ruleTester.run('no-raw-db', noRawDbRule, {
       code,
       errors: [{ messageId: 'noRawDbCall' as const, data: { method } }],
     })),
+    ...newBypassCases({
+      target: 'Pool',
+      prelude: "import { Pool } from 'pg';",
+      use: (x) => `new (${x})();`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'noRawDriver', data: { name: 'Pool' } }],
+    }),
+    ...newBypassCases({
+      target: 'pg.Client',
+      prelude: "import * as pg from 'pg';",
+      use: (x) => `new (${x})();`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'alias', 'member', 'container'],
+      errors: [{ messageId: 'noRawDriver', data: { name: 'Client' } }],
+    }),
+    ...newBypassCases({
+      target: 'pool',
+      prelude: "import type { Pool } from 'pg'; declare const pool: Pool;",
+      use: (x) => `${x}.query(text);`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'container'],
+      errors: [{ messageId: 'noRawDriver', data: { name: 'query' } }],
+    }),
+    ...newBypassCases({
+      target: 'pool.connect',
+      args: 'onConnect',
+      prelude: "import type { Pool } from 'pg'; declare const pool: Pool;",
+      use: (call) => `${call};`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      except: ['nullishSelf'],
+      errors: [{ messageId: 'noRawDriver', data: { name: 'connect' } }],
+    }),
+    ...[
+      ["import { Pool } from 'pg'; new Pool();", 'Pool'],
+      ["import { Client as C } from 'pg'; new C();", 'Client'],
+      ["import pg from 'pg'; new pg.Pool();", 'Pool'],
+      ["import pg from 'pg'; new pg.native.Pool();", 'native.Pool'],
+      ["import PgPool from 'pg-pool'; new PgPool();", 'pg-pool'],
+      ["import { PGlite } from '@electric-sql/pglite'; new PGlite();", 'PGlite'],
+      ["import { PGlite } from '@electric-sql/pglite'; PGlite.create();", 'PGlite.create'],
+      [
+        "import { PGliteWorker } from '@electric-sql/pglite/worker'; new PGliteWorker();",
+        'PGliteWorker',
+      ],
+      ["import postgres from 'postgres'; postgres(url);", 'postgres'],
+      ["const { Pool } = await import('pg'); new Pool();", 'Pool'],
+      ["const { Pool } = require('pg'); new Pool();", 'Pool'],
+      ["const PgPool = require('pg-pool'); new PgPool();", 'pg-pool'],
+      ["const postgres = require('postgres'); postgres(url);", 'postgres'],
+      ["import * as postgres from 'postgres'; postgres(url);", 'postgres'],
+    ].map(([code = '', name = '']) => ({
+      name: `DB ドライバの接続の生成はエラーになる: ${code}`,
+      filename: REPOSITORY_FILE,
+      code,
+      errors: [{ messageId: 'noRawDriver' as const, data: { name } }],
+    })),
+    {
+      name: '生成した接続のメソッド呼び出し・取り出し・動的なキーはエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "import { PGlite } from '@electric-sql/pglite'; const client = await PGlite.create(); client.exec(ddl); const { query } = client; client[method](); client['query'](text);",
+      errors: ['PGlite.create', 'exec', 'query', '[computed]', 'query'].map((name) => ({
+        messageId: 'noRawDriver' as const,
+        data: { name },
+      })),
+    },
+    {
+      name: '型注釈でドライバと分かる引数・変数のメソッド呼び出しはエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "import type { Pool, PoolClient } from 'pg'; import type * as pg from 'pg'; import type { PGlite } from '@electric-sql/pglite'; const a = (pool: Pool) => pool.query(q); const b = (client: PoolClient | null) => client?.query(q); const c = (client: pg.Client = held) => client.connect(); const d: PGlite = open(); d.exec(q);",
+      errors: ['query', 'query', 'connect', 'exec'].map((name) => ({
+        messageId: 'noRawDriver' as const,
+        data: { name },
+      })),
+    },
+    ...newBypassCases({
+      target: 'sql',
+      prelude: "import type { Sql } from 'postgres'; declare const sql: Sql;",
+      use: (x) => `(${x})\`SELECT * FROM invoices\`;`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'alias', 'container'],
+      errors: [{ messageId: 'noRawDriver', data: { name: 'sql' } }],
+    }),
+    ...[
+      ["import type { Sql } from 'postgres'; (sql: Sql) => sql`SELECT * FROM invoices`;", 'sql'],
+      [
+        "import type { TransactionSql } from 'postgres'; (tx: TransactionSql) => tx`SELECT 1`;",
+        'sql',
+      ],
+      [
+        "import type { ReservedSql } from 'postgres'; (held: ReservedSql) => held`SELECT 1`;",
+        'sql',
+      ],
+      [
+        "import type { TransactionSql } from 'postgres'; (tx: TransactionSql) => tx.unsafe(q);",
+        'unsafe',
+      ],
+      [
+        "import type { ReservedSql } from 'postgres'; (held: ReservedSql) => held.unsafe(q);",
+        'unsafe',
+      ],
+      ["import type { Sql } from 'postgres'; (sql: Sql) => sql.reserve();", 'reserve'],
+      ["import type { Sql } from 'postgres'; (sql: Sql) => sql.file('list.sql');", 'file'],
+      [
+        "import type { PGlite } from '@electric-sql/pglite'; (pglite: PGlite) => pglite.sql`SELECT 1`;",
+        'sql',
+      ],
+      ["import type { Pool } from 'pg'; const run = ({ query }: Pool) => query(q);", 'query'],
+      [
+        "import type { Pool } from 'pg'; const run = ({ query }: Pool = held) => query(q);",
+        'query',
+      ],
+      ["import type { Pool } from 'pg'; const { query }: Pool = open();", 'query'],
+      [
+        "import type { Pool } from 'pg'; (pool: Pool & { readonly tag: string }) => pool.query(q);",
+        'query',
+      ],
+      ["import type { Pool } from 'pg'; (pool: (Pool)) => pool.query(q);", 'query'],
+      ["(pool: import('pg').Pool) => pool.query(q);", 'query'],
+      ["(pool: import('pg').default.Pool) => pool.query(q);", 'query'],
+      ["(pool: import('pg-pool').default) => pool.query(q);", 'query'],
+      ["(pool: import('pg-pool')) => pool.query(q);", 'query'],
+      ["(sql: import('postgres').Sql | null) => sql?.unsafe(q);", 'unsafe'],
+    ].map(([code = '', name = '']) => ({
+      name: `ドライバの型が付いた値の利用は 1 件だけエラーになる: ${code}`,
+      filename: REPOSITORY_FILE,
+      code,
+      errors: [{ messageId: 'noRawDriver' as const, data: { name } }],
+    })),
+    {
+      name: '生成した postgres の接続のタグ付きテンプレートはエラーになる',
+      filename: REPOSITORY_FILE,
+      code: "import postgres from 'postgres'; const sql = postgres(url); sql`SELECT 1`;",
+      errors: ['postgres', 'sql'].map((name) => ({
+        messageId: 'noRawDriver' as const,
+        data: { name },
+      })),
+    },
+    {
+      name: 'テストファイルでも pg の接続の生成とクエリはエラーになる',
+      filename: '/repo/apps/api/src/adapter/di/container.test.ts',
+      code: "import { Pool } from 'pg'; const pool = new Pool(); pool.query(text);",
+      errors: ['Pool', 'query'].map((name) => ({
+        messageId: 'noRawDriver' as const,
+        data: { name },
+      })),
+    },
+    {
+      name: 'db という名前の接続のメソッド呼び出しは 1 件だけ報告する',
+      filename: REPOSITORY_FILE,
+      code: "import type { Pool } from 'pg'; declare const db: Pool; db.query(text);",
+      errors: [{ messageId: 'noRawDbCall', data: { method: 'query' } }],
+    },
     {
       name: '生 db の名前付き import はエラーになる',
       filename: '/repo/apps/api/src/features/invoice/service.ts',
@@ -666,7 +861,7 @@ describe('no-raw-db の allow オプション', () => {
 });
 
 describe('no-raw-db のエラーメッセージ', () => {
-  it.each([['noRawDbImport'], ['noRawDbCall']] as const)(
+  it.each([['noRawDbImport'], ['noRawDbCall'], ['noRawDriver']] as const)(
     '%s は createScopedRepo(db, ctx, table) の実シグネチャを案内する',
     (messageId) => {
       expect(noRawDbRule.meta.messages[messageId]).toContain('createScopedRepo(db, ctx, table)');
