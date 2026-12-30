@@ -522,3 +522,129 @@ describe('項目 8: apps/api/src 本番コードで中身のない reportInterna
     ).toEqual([]);
   });
 });
+
+describe('項目 9: QA 認証ヘッダー名・Cookie 名の直書き禁止 (#238 R1)', () => {
+  const QA_PROTOCOL_FRAGMENT = 'QA 認証のヘッダー名・Cookie 名を直接書かないでください';
+
+  it.each([
+    ['x-keel-tenant-id 文字列リテラル', "export const h = 'x-keel-tenant-id';\n"],
+    ['x-keel-role 文字列リテラル', "export const h = 'x-keel-role';\n"],
+    ['x-keel-user-id 文字列リテラル', "export const h = 'x-keel-user-id';\n"],
+    ['keel_qa_tenant 文字列リテラル', "export const c = 'keel_qa_tenant';\n"],
+    ['keel_qa_role 文字列リテラル', "export const c = 'keel_qa_role';\n"],
+    ['keel_qa_user 文字列リテラル', "export const c = 'keel_qa_user';\n"],
+    ['大文字混在のヘッダー名', "export const h = 'X-Keel-Tenant-Id';\n"],
+    ['Cookie ヘッダーの部分一致リテラル', "export const c = 'keel_qa_tenant=tenant-a';\n"],
+    ['オブジェクトリテラルのキー', "export const h = { 'x-keel-tenant-id': 'tenant-a' };\n"],
+    ['テンプレートリテラルの固定部分', 'export const make = (v: string) => `keel_qa_role=${v}`;\n'],
+    [
+      '正規表現リテラルでの Cookie 名直書き',
+      'export const read = (cookie: string) => /keel_qa_tenant=([^;]+)/.exec(cookie);\n',
+    ],
+    [
+      '引用符なしのプロパティ参照での Cookie 名直書き',
+      'export const read = (cookies: { readonly keel_qa_tenant?: string }) => cookies.keel_qa_tenant;\n',
+    ],
+    [
+      '分割代入での Cookie 名直書き',
+      'export const read = ({ keel_qa_role }: { readonly keel_qa_role?: string }) => keel_qa_role;\n',
+    ],
+    [
+      '引用符なしオブジェクトリテラルキーでの Cookie 名直書き',
+      "export const entry = { keel_qa_user: 'user-1' };\n",
+    ],
+    [
+      'z.object の引用符なしキーでの Cookie 名直書き',
+      'export const schema = z.object({ keel_qa_tenant: z.string() });\n',
+    ],
+  ])('アプリの本番コード（QA 用ファイル含む）で %s を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/api/src/qa-main.ts',
+      'apps/api/src/__qa/reset.ts',
+      'apps/web/src/shared/qa-auth.ts',
+      'packages/shared/src/index.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        QA_PROTOCOL_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it('keel 自身の本番コードでも QA 認証ヘッダー名・Cookie 名の直書きを禁止する', async () => {
+    const code = "export const h = 'x-keel-tenant-id';\n";
+    const hits = matchingMessages(
+      await lintKeel(code, 'packages/runtime/src/sample.ts'),
+      'no-restricted-syntax',
+      QA_PROTOCOL_FRAGMENT,
+    );
+    expect(hits).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'apps/web/src/shared/qa-auth.type.ts',
+      "export type Cookie = { readonly name: 'keel_qa_tenant'; readonly value: string };\n",
+    ],
+    [
+      'apps/web/src/shared/qa-auth.type.ts',
+      "export type Headers = { readonly 'x-keel-tenant-id': string; readonly 'x-keel-role': string; readonly 'x-keel-user-id': string };\n",
+    ],
+    [
+      'apps/web/src/shared/qa-auth.type.ts',
+      "export type CookieName = 'keel_qa_tenant' | 'keel_qa_role' | 'keel_qa_user';\n",
+    ],
+    [
+      'apps/web/src/shared/qa-auth.type.ts',
+      'export type CookieEntry = `keel_qa_tenant=${string}`;\n',
+    ],
+    [
+      'apps/web/src/shared/qa-auth.type.ts',
+      'export type CookieRecord = { readonly keel_qa_tenant: string };\n',
+    ],
+    [
+      'apps/web/src/shared/qa-auth.ts',
+      "import { QA_TENANT_COOKIE, QA_TENANT_HEADER } from '@keel/runtime/qa-protocol';\nexport const used = [QA_TENANT_COOKIE, QA_TENANT_HEADER];\n",
+    ],
+    [
+      'apps/web/src/shared/qa-auth.ts',
+      "import { QA_TENANT_COOKIE } from '@keel/runtime/qa-protocol';\nexport const read = (cookies: Readonly<Record<string, string>>) => cookies[QA_TENANT_COOKIE];\nexport const entry = { [QA_TENANT_COOKIE]: 'tenant-1' };\n",
+    ],
+    [
+      'apps/web/src/shared/qa-auth.test.ts',
+      "export const cookie = 'keel_qa_tenant=tenant-a; keel_qa_role=admin';\n",
+    ],
+    [
+      'apps/api/src/__qa/qa-app.test.ts',
+      "export const headers = { 'x-keel-tenant-id': 'tenant-a' };\n",
+    ],
+    ['apps/api/src/qa-main.ts', "export const runIdHeader = 'x-keel-qa-run-id';\n"],
+  ])('%s で型位置のリテラル・定数 import・テストファイルは許可する: %s', async (filePath, code) => {
+    expect(
+      matchingMessages(await lintApp(code, filePath), 'no-restricted-syntax', QA_PROTOCOL_FRAGMENT),
+    ).toEqual([]);
+  });
+
+  it('keel 自身の型位置（qa-session.type.ts 相当）とテストファイルでは許可する', async () => {
+    const typeCode =
+      "export type QaHeaders = { readonly 'x-keel-tenant-id': string; readonly name: 'keel_qa_tenant' };\n";
+    const testCode = "export const cookie = 'keel_qa_tenant=tenant-a';\n";
+    expect(
+      matchingMessages(
+        await lintKeel(typeCode, 'packages/e2e/src/sample.type.ts'),
+        'no-restricted-syntax',
+        QA_PROTOCOL_FRAGMENT,
+      ),
+    ).toEqual([]);
+    expect(
+      matchingMessages(
+        await lintKeel(testCode, 'packages/runtime/src/sample.test.ts'),
+        'no-restricted-syntax',
+        QA_PROTOCOL_FRAGMENT,
+      ),
+    ).toEqual([]);
+  });
+});

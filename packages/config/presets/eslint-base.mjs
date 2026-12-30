@@ -36,6 +36,24 @@ const typeofMemberFunctionMessage =
 const instanceofFunctionMessage =
   'instanceof Function による実行時の型判定は禁止です。判別可能なユニオン型か明示的な関数型を使ってください。';
 
+const qaAuthHeaderNames = [
+  ['x-keel', 'tenant-id'].join('-'),
+  ['x-keel', 'role'].join('-'),
+  ['x-keel', 'user-id'].join('-'),
+];
+
+const qaAuthCookieNames = [
+  ['keel_qa', 'tenant'].join('_'),
+  ['keel_qa', 'role'].join('_'),
+  ['keel_qa', 'user'].join('_'),
+];
+
+const qaAuthProtocolPattern = `/(${[...qaAuthHeaderNames, ...qaAuthCookieNames].join('|')})/i`;
+const qaAuthCookieNamePattern = `/^(${qaAuthCookieNames.join('|')})$/i`;
+
+const qaAuthProtocolMessage =
+  'QA 認証のヘッダー名・Cookie 名を直接書かないでください。サーバーと食い違うと操作者の判定が誤ります。@keel/runtime/qa-protocol が公開する定数を import してください。';
+
 export const crossCuttingGroups = [
   {
     name: 'result-composition',
@@ -318,6 +336,28 @@ export const crossCuttingGroups = [
         selector:
           "BinaryExpression[operator='instanceof']:matches([right.type='Identifier'][right.name='Function'], [right.type='MemberExpression']:matches([right.property.name='Function'], [right.property.value='Function']))",
         message: instanceofFunctionMessage,
+      },
+    ],
+  },
+  {
+    name: 'no-qa-auth-protocol-literals',
+    scope: 'non-test',
+    syntax: [
+      {
+        selector: `:not(TSLiteralType, TSPropertySignature, TSMethodSignature) > Literal:not([regex])[value=${qaAuthProtocolPattern}]`,
+        message: qaAuthProtocolMessage,
+      },
+      {
+        selector: `TemplateLiteral > TemplateElement:matches([value.raw=${qaAuthProtocolPattern}], [value.cooked=${qaAuthProtocolPattern}])`,
+        message: qaAuthProtocolMessage,
+      },
+      {
+        selector: `Literal[regex.pattern=${qaAuthProtocolPattern}]`,
+        message: qaAuthProtocolMessage,
+      },
+      {
+        selector: `:matches(MemberExpression[computed=false] > Identifier.property, ObjectExpression > Property[computed=false] > Identifier.key, ObjectPattern > Property[computed=false] > Identifier.key)[name=${qaAuthCookieNamePattern}]`,
+        message: qaAuthProtocolMessage,
       },
     ],
   },
