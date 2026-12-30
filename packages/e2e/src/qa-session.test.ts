@@ -22,6 +22,7 @@ import {
   resolveQaActorFromHeaders,
 } from './qa-session.ts';
 import {
+  type QaBaseUrl,
   type QaCookieDomain,
   type QaCookiePath,
   type QaRole,
@@ -266,6 +267,36 @@ describe('newQaSessionCookies', () => {
     expect(newQaSessionCookies(DEFAULT_QA_SESSION, baseUrl).map((cookie) => cookie.domain)).toEqual(
       ['[::1]', '[::1]', '[::1]'],
     );
+  });
+
+  it('実行時に不正な URL が渡されても例外を投げず fail-closed な無効ドメインと secure: true を返す', () => {
+    const invalidUrl = z
+      .custom<QaBaseUrl>((value) => typeof value === 'string')
+      .parse('not-a-valid-url');
+
+    expect(newQaSessionCookies(DEFAULT_QA_SESSION, invalidUrl)).toEqual([
+      {
+        name: QA_TENANT_COOKIE,
+        value: 'tenant-a',
+        domain: 'invalid.invalid',
+        path: '/',
+        secure: true,
+      },
+      {
+        name: QA_ROLE_COOKIE,
+        value: 'admin',
+        domain: 'invalid.invalid',
+        path: '/',
+        secure: true,
+      },
+      {
+        name: QA_USER_COOKIE,
+        value: 'user-admin-tenant-a',
+        domain: 'invalid.invalid',
+        path: '/',
+        secure: true,
+      },
+    ]);
   });
 });
 

@@ -1,5 +1,6 @@
 import {
   type InvalidArgumentError,
+  newInvalidArgumentError,
   newUnauthenticatedError,
   parseTenantId,
   parseUserId,
@@ -23,6 +24,7 @@ import type { QaObservationActor } from './error-collector.type.ts';
 import {
   type QaBaseUrl,
   QaBaseUrlSchema,
+  type QaCookieDomain,
   QaCookieDomainSchema,
   type QaCookiePath,
   QaCookiePathSchema,
@@ -35,6 +37,14 @@ import {
 } from './qa-session.type.ts';
 
 const COOKIE_ROOT_PATH: QaCookiePath = QaCookiePathSchema.parse('/');
+
+const INVALID_FALLBACK_COOKIE_DOMAIN: QaCookieDomain =
+  QaCookieDomainSchema.parse('invalid.invalid');
+
+const parseUrlSafe = Result.fromThrowable(
+  (raw: string): URL => new URL(raw),
+  () => newInvalidArgumentError('ベース URL が不正です'),
+);
 
 const decodeCookieComponent = Result.fromThrowable(
   (value: string): string => decodeURIComponent(value),
@@ -162,30 +172,38 @@ export const newQaSessionCookies = (
   session: QaSession,
   baseUrl: QaBaseUrl = DEFAULT_QA_BASE_URL,
 ): QaSessionCookies => {
-  const url = new URL(baseUrl);
-  const domain = QaCookieDomainSchema.parse(url.hostname);
-  const secure = url.protocol === 'https:';
+  const target = parseUrlSafe(baseUrl)
+    .andThen((url) =>
+      validateZodSchema(QaCookieDomainSchema, url.hostname).map((domain) => ({
+        domain,
+        secure: url.protocol === 'https:',
+      })),
+    )
+    .match(
+      (resolved) => resolved,
+      () => ({ domain: INVALID_FALLBACK_COOKIE_DOMAIN, secure: true }),
+    );
   return [
     {
       name: QA_TENANT_COOKIE,
       value: session.tenantId,
-      domain,
+      domain: target.domain,
       path: COOKIE_ROOT_PATH,
-      secure,
+      secure: target.secure,
     },
     {
       name: QA_ROLE_COOKIE,
       value: session.role,
-      domain,
+      domain: target.domain,
       path: COOKIE_ROOT_PATH,
-      secure,
+      secure: target.secure,
     },
     {
       name: QA_USER_COOKIE,
       value: session.userId,
-      domain,
+      domain: target.domain,
       path: COOKIE_ROOT_PATH,
-      secure,
+      secure: target.secure,
     },
   ];
 };

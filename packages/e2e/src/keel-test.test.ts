@@ -1245,6 +1245,24 @@ describe('createKeelTest qa.apiRequest / qa.loginAs', () => {
     expect(harness.addedCookies[0]?.[0]?.domain).toBe('127.0.0.1');
   });
 
+  it('loginAs は実行時に不正な apiBaseUrl が渡されても例外を投げず InvalidArgumentError を返す', async () => {
+    const invalidApiBaseUrl = z
+      .custom<QaBaseUrl>((value) => typeof value === 'string')
+      .parse('not-a-valid-url');
+    const harness = createFakeHarness({
+      apiBaseUrl: invalidApiBaseUrl,
+    });
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await harness.runTest(async (qa) => {
+      expect(await qa.loginAs(session)).toEqual(
+        err(newInvalidArgumentError('ベース URL が不正です')),
+      );
+    });
+
+    expect(harness.addedCookies).toEqual([]);
+  });
+
   it('qa.apiRequest で response.text() が失敗したら rule_violation で失格にする', async () => {
     const harness = createFakeHarness({
       fetchImpl: async () =>
