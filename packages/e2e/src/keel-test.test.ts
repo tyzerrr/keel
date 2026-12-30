@@ -381,15 +381,15 @@ const createFakeHarness = (options?: {
     baseURL: options?.baseURL,
   };
 
-  const [fixture, fixtureOption] = newQaFixture<KeelApiResponse, KeelPage, KeelContext<KeelPage>>(
-    playwrightExpect,
-    {
+  const [fixture, fixtureOption] = newQaFixture<KeelApiResponse, KeelPage, KeelContext<KeelPage>>({
+    expect: playwrightExpect,
+    options: {
       roleSchema: options?.roleSchema ?? DEFAULT_TEST_ROLE_SCHEMA,
       apiBaseUrl: options?.apiBaseUrl,
     },
-    options?.envApiUrl,
-    options?.envWebUrl,
-  );
+    envApiUrl: options?.envApiUrl,
+    envWebUrl: options?.envWebUrl,
+  });
 
   return {
     emitConsole: (type, text, locationUrl = '') => {

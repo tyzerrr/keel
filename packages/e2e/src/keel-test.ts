@@ -576,12 +576,17 @@ export const newQaFixture = <
   TResponse extends KeelApiResponse = APIResponse,
   TPage extends KeelPage = Page,
   TContext extends KeelContext<TPage> = KeelContext<TPage>,
->(
-  expect: KeelExpect,
-  options: KeelTestOptions,
-  envApiUrl: string | undefined,
-  envWebUrl: string | undefined = undefined,
-): QaFixtureTuple<TResponse, TPage, TContext> => [
+>({
+  expect,
+  options,
+  envApiUrl,
+  envWebUrl = undefined,
+}: {
+  readonly expect: KeelExpect;
+  readonly options: KeelTestOptions;
+  readonly envApiUrl: string | undefined;
+  readonly envWebUrl?: string | undefined;
+}): QaFixtureTuple<TResponse, TPage, TContext> => [
   async ({ browser, context, page, request, baseURL }, use, testInfo) => {
     await runQaFixture(
       { browser, context, page, request, baseURL },
@@ -598,12 +603,12 @@ export const newQaFixture = <
 
 export const createKeelTest: CreateKeelTest = (base, expect, options) =>
   base.extend<KeelTestFixtures<APIResponse, Page, BrowserContext>>({
-    qa: newQaFixture<APIResponse, Page, BrowserContext>(
+    qa: newQaFixture<APIResponse, Page, BrowserContext>({
       expect,
       options,
-      process.env.KEEL_API_URL,
-      process.env.KEEL_WEB_URL,
-    ),
+      envApiUrl: process.env.KEEL_API_URL,
+      envWebUrl: process.env.KEEL_WEB_URL,
+    }),
   });
 
 const resolveConfigBaseUrl = (
