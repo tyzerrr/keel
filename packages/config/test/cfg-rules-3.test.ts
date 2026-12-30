@@ -227,3 +227,215 @@ describe('項目 1: アプリの本番コードで Hono アプリを直接作ら
     expect(messages.filter((m) => m.message.includes(RAW_HONO_MESSAGE_FRAGMENT))).toEqual([]);
   });
 });
+
+describe('項目 5: アプリ本番コードでオブジェクトと配列の書き換えを禁止する', () => {
+  const IMMUTABLE_MESSAGE_FRAGMENT =
+    'オブジェクトや配列を書き換えないでください。新しい値を作って返してください';
+
+  it.each([
+    ['ドット代入 a.b = 1', 'export const f = (a: { b: number }) => { a.b = 1; };\n'],
+    [
+      '文字列ブラケット代入 a["b"] = 1',
+      "export const f = (a: Record<string, number>) => { a['b'] = 1; };\n",
+    ],
+    [
+      '動的キー代入 a[k] = 1',
+      'export const f = (a: Record<string, number>, k: string) => { a[k] = 1; };\n',
+    ],
+    ['複合代入 a.b += 1', 'export const f = (a: { b: number }) => { a.b += 1; };\n'],
+    ['論理代入 a.b ||= 1', 'export const f = (a: { b: number }) => { a.b ||= 1; };\n'],
+    ['論理代入 a.b &&= 1', 'export const f = (a: { b: number }) => { a.b &&= 1; };\n'],
+    ['論理代入 a.b ??= 1', 'export const f = (a: { b?: number }) => { a.b ??= 1; };\n'],
+    [
+      'ref.current への代入',
+      'export const f = (ref: { current: number }) => { ref.current = 1; };\n',
+    ],
+    ['配列分割代入 [a.b] = [1]', 'export const f = (a: { b: number }) => { [a.b] = [1]; };\n'],
+    [
+      'ネスト配列分割代入 [[a.b]] = [[1]]',
+      'export const f = (a: { b: number }) => { [[a.b]] = [[1]]; };\n',
+    ],
+    [
+      'デフォルト値付き配列分割代入 [a.b = 1] = []',
+      'export const f = (a: { b: number }) => { [a.b = 1] = []; };\n',
+    ],
+    [
+      'rest 要素への配列分割代入 [...a.b] = [1]',
+      'export const f = (a: { b: number[] }) => { [...a.b] = [1]; };\n',
+    ],
+    [
+      'オブジェクト分割代入 ({ x: a.b } = { x: 1 })',
+      'export const f = (a: { b: number }) => { ({ x: a.b } = { x: 1 }); };\n',
+    ],
+    [
+      'デフォルト値付きオブジェクト分割代入 ({ x: a.b = 1 } = {})',
+      'export const f = (a: { b: number }) => { ({ x: a.b = 1 } = {}); };\n',
+    ],
+    [
+      'ネストオブジェクト分割代入 ({ x: { y: a.b } } = o)',
+      'export const f = (a: { b: number }, o: { x: { y: number } }) => { ({ x: { y: a.b } } = o); };\n',
+    ],
+    [
+      'rest 要素へのオブジェクト分割代入 ({ ...a.b } = o)',
+      'export const f = (a: { b: unknown }, o: Record<string, number>) => { ({ ...a.b } = o); };\n',
+    ],
+    [
+      'for-of のメンバー左辺',
+      'export const f = (a: { b: number }, xs: readonly number[]) => { for (a.b of xs) { void a; } };\n',
+    ],
+    [
+      'for-of の分割代入メンバー左辺',
+      'export const f = (a: { b: number }, xs: readonly (readonly number[])[]) => { for ([a.b] of xs) { void a; } };\n',
+    ],
+    [
+      'for-in のメンバー左辺',
+      'export const f = (a: { b: string }, o: Record<string, number>) => { for (a.b in o) { void a; } };\n',
+    ],
+    ['delete a.b', 'export const f = (a: { b?: number }) => { delete a.b; };\n'],
+    ['delete a["b"]', "export const f = (a: Record<string, number>) => { delete a['b']; };\n"],
+    ['後置インクリメント a.b++', 'export const f = (a: { b: number }) => { a.b++; };\n'],
+    ['前置デクリメント --a.b', 'export const f = (a: { b: number }) => { --a.b; };\n'],
+    [
+      'satisfies で包んだ左辺代入 (a.b satisfies number) = 1',
+      'export const f = (a: { b: number }) => { (a.b satisfies number) = 1; };\n',
+    ],
+    [
+      'satisfies で包んだ更新 (a.b satisfies number)++',
+      'export const f = (a: { b: number }) => { (a.b satisfies number)++; };\n',
+    ],
+    [
+      'satisfies で包んだ配列分割代入 [(a.b satisfies number)] = [1]',
+      'export const f = (a: { b: number }) => { [(a.b satisfies number)] = [1]; };\n',
+    ],
+  ])('apps/*/src の本番コードで構文による書き換え (%s) を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/api/src/adapter/infrastructure/db/client.ts',
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'apps/web/src/shared/api-client.ts',
+      'apps/worker/src/job.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        IMMUTABLE_MESSAGE_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    ['push (ドット)', 'export const f = (xs: number[]) => xs.push(1);\n'],
+    ['pop (ドット)', 'export const f = (xs: number[]) => xs.pop();\n'],
+    ['shift (ドット)', 'export const f = (xs: number[]) => xs.shift();\n'],
+    ['unshift (ドット)', 'export const f = (xs: number[]) => xs.unshift(1);\n'],
+    ['splice (ドット)', 'export const f = (xs: number[]) => xs.splice(0, 1);\n'],
+    ['sort (ドット)', 'export const f = (xs: number[]) => xs.sort();\n'],
+    ['reverse (ドット)', 'export const f = (xs: number[]) => xs.reverse();\n'],
+    ['fill (ドット)', 'export const f = (xs: number[]) => xs.fill(0);\n'],
+    ['copyWithin (ドット)', 'export const f = (xs: number[]) => xs.copyWithin(0, 1);\n'],
+    ['push (ブラケット)', "export const f = (xs: number[]) => xs['push'](1);\n"],
+    ['splice (テンプレートブラケット)', 'export const f = (xs: number[]) => xs[`splice`](0, 1);\n'],
+    ['push (オプショナルチェーン)', 'export const f = (xs?: number[]) => xs?.push(1);\n'],
+    ['push (括弧付きオプショナル)', 'export const f = (xs?: number[]) => (xs?.push)(1);\n'],
+    [
+      'sort (satisfies 経由の呼び出し)',
+      'export const f = (xs: number[]) => (xs.sort satisfies () => number[])();\n',
+    ],
+    [
+      'push (satisfies + オプショナル経由の呼び出し)',
+      'export const f = (xs?: number[]) => (xs?.push satisfies ((v: number) => number) | undefined)?.(1);\n',
+    ],
+    [
+      'push (タグ付きテンプレート呼び出し)',
+      'export const f = (xs: { push: TemplateStringsArray extends never ? never : (...args: unknown[]) => void }) => xs.push`1`;\n',
+    ],
+  ])('apps/*/src の本番コードで配列を書き換えるメソッド (%s) を禁止する', async (_label, code) => {
+    for (const filePath of [
+      'apps/api/src/app.ts',
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'apps/web/src/shared/api-client.ts',
+      'apps/worker/src/job.ts',
+    ]) {
+      const hits = matchingMessages(
+        await lintApp(code, filePath),
+        'no-restricted-syntax',
+        IMMUTABLE_MESSAGE_FRAGMENT,
+      );
+      expect({ filePath, count: hits.length }).toEqual({ filePath, count: 1 });
+    }
+  });
+
+  it.each([
+    [
+      'apps/api/src/app.ts',
+      'export const next = (a: { readonly b: number }) => ({ ...a, b: 2 });\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const next = (xs: readonly number[]) => [...xs, 1].toSorted().toReversed().toSpliced(0, 1).with(0, 2).concat([3]);\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const read = (obj: { readonly k: string }, src: Record<string, number>) => { const { [obj.k]: x } = src; return x; };\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const read = (obj: { readonly d: number }, src: { readonly x?: number }) => { const { x = obj.d } = src; return x; };\n',
+    ],
+    ['apps/api/src/app.ts', "export const opts = { sort: 'asc', push: true };\n"],
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      "export const readSort = (search: { readonly sort: 'asc' | 'desc' }) => search.sort;\n",
+    ],
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'export const pickSort = ({ sort }: { readonly sort: string }) => sort;\n',
+    ],
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.tsx',
+      'export const toQuery = (q: { readonly sort: string }) => ({ sort: q.sort });\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const f = (xs: { readonly sort: string }) => { const { sort } = xs; return sort; };\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const f = (xs: { readonly reverse: boolean }) => { const { reverse: rev } = xs; return rev; };\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      "export const f = (xs: { readonly fill: string }) => { const { 'fill': fn } = xs; return fn; };\n",
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const x = { a: 1 } satisfies { readonly a: number };\nexport const y = (o: { readonly d: number }) => ({ x: o.d satisfies number });\n',
+    ],
+    [
+      'apps/api/src/app.ts',
+      'export const setVal = (m: Map<string, number>) => { m.set("a", 1); m.delete("a"); m.clear(); };\n',
+    ],
+    [
+      'apps/api/src/app.test.ts',
+      'export const f = (a: { b: number }, xs: number[]) => { a.b = 1; delete a.b; a.b++; xs.push(1); };\n',
+    ],
+    [
+      'apps/web/src/features/clients/pages/ClientsPage.test.tsx',
+      'export const f = (a: { b: number }, xs: number[]) => { a.b = 1; xs.push(1); };\n',
+    ],
+    [
+      'e2e/smoke.spec.ts',
+      'export const f = (locator: { fill: (v: string) => void }) => locator.fill("abc");\n',
+    ],
+  ])('%s で非破壊的な書き方・対象外ファイルは許可する: %s', async (filePath, code) => {
+    const messages = await lintApp(code, filePath);
+    expect(messages.filter((m) => m.message.includes(IMMUTABLE_MESSAGE_FRAGMENT))).toEqual([]);
+  });
+
+  it('keel 本体のパッケージはアプリ専用ルールの対象外である', async () => {
+    const code = 'export const f = (a: { b: number }, xs: number[]) => { a.b = 1; xs.push(1); };\n';
+    const messages = await lintKeel(code, 'packages/cli/src/sample.ts');
+    expect(messages.filter((m) => m.message.includes(IMMUTABLE_MESSAGE_FRAGMENT))).toEqual([]);
+  });
+});
