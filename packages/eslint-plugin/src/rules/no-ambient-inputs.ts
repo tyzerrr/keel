@@ -102,14 +102,14 @@ export const noAmbientInputsRule = createRule<
     };
 
     const isUndefinedArgument = (rawNode: TSESTree.Node): boolean => {
-      if (isGlobalReference(rawNode, sourceCode, ['undefined'], TRACE_OPTIONS)) {
-        return true;
-      }
       const node = unwrapExpression(rawNode);
       return (
-        node.type === AST_NODE_TYPES.UnaryExpression &&
-        node.operator === 'void' &&
-        unwrapExpression(node.argument).type === AST_NODE_TYPES.Literal
+        (node.type === AST_NODE_TYPES.Identifier &&
+          node.name === 'undefined' &&
+          isGlobalReference(node, sourceCode, ['undefined'])) ||
+        (node.type === AST_NODE_TYPES.UnaryExpression &&
+          node.operator === 'void' &&
+          unwrapExpression(node.argument).type === AST_NODE_TYPES.Literal)
       );
     };
 

@@ -38,6 +38,16 @@ ruleTester.run('no-ambient-inputs', noAmbientInputsRule, {
       code: "export const parse = (iso: string, ms: number) => [new Date('2026-01-01T00:00:00Z'), new Date(iso), new Date(ms), new Date(2026, 0, 1)];",
     },
     {
+      name: '分岐で undefined になり得る変数も undefined 除外後の new Date(raw) は許可される',
+      filename,
+      code: "export const f = (row: { readonly paidAt: string }): Date | null => { const raw = row.paidAt !== '' ? row.paidAt : undefined; return raw === undefined ? null : new Date(raw); };",
+    },
+    {
+      name: '既定値が undefined の引数も undefined 除外後の new Date(raw) は許可される',
+      filename,
+      code: 'export const g = (raw: string | undefined = undefined): Date | null => raw === undefined ? null : new Date(raw);',
+    },
+    {
       name: 'Date / Math の他の静的メソッドは許可される',
       filename,
       code: "export const f = (a: number) => [Date.parse('2026-01-01'), Date.UTC(2026, 0, 1), Math.max(0, a), Math.trunc(a)];",
