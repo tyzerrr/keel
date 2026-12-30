@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { err, errAsync, ok, okAsync } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
+import { z as foreignZod } from '../node_modules/zod/index.cjs';
 import { type AuthContext, TenantIdSchema, UserIdSchema } from './auth-context.type.ts';
 import {
   newInternalError,
@@ -369,6 +370,216 @@ describe('起動時のルート検査', () => {
       ]),
     );
   });
+
+  it('query の項目が未拡張の別インスタンス Zod なら、起動時に InvalidArgument を返す', () => {
+    expect(foreignZod.string()).not.toBeInstanceOf(z.ZodType);
+    const route = keelPublicRoute({
+      method: 'get',
+      path: '/api/search',
+      request: {
+        query: foreignZod.object({ q: foreignZod.string().optional() }).strict(),
+      },
+      response: { status: 204, description: 'none' },
+      handler: () => okAsync(undefined),
+    });
+
+    expect(
+      createKeelApp<Role>(newOptions({ routes: [route] })).mapErr(({ kind, message }) => ({
+        kind,
+        lines: message.split('\n'),
+      })),
+    ).toEqual(
+      err({
+        kind: 'InvalidArgument',
+        lines: [
+          HEADER,
+          '- GET /api/search: query の q は @keel/runtime と別の zod から作られているため（zod が 2 つ読み込まれているため）、.openapi() がなく OpenAPI の文書を作れません。params・query のスキーマを @hono/zod-openapi の z で作るか、アプリと @keel/runtime が同じ zod を読み込むようにそろえてください',
+        ],
+      }),
+    );
+  });
+
+  it('params の z.enum が未拡張の別インスタンス Zod なら、起動時に InvalidArgument を返す', () => {
+    const route = keelPublicRoute({
+      method: 'get',
+      path: '/api/items/{status}',
+      request: {
+        params: foreignZod.object({ status: foreignZod.enum(['open', 'closed']) }).strict(),
+      },
+      response: { status: 204, description: 'none' },
+      handler: () => okAsync(undefined),
+    });
+
+    expect(
+      createKeelApp<Role>(newOptions({ routes: [route] })).mapErr(({ kind, message }) => ({
+        kind,
+        lines: message.split('\n'),
+      })),
+    ).toEqual(
+      err({
+        kind: 'InvalidArgument',
+        lines: [
+          HEADER,
+          '- GET /api/items/{status}: params の status は @keel/runtime と別の zod から作られているため（zod が 2 つ読み込まれているため）、.openapi() がなく OpenAPI の文書を作れません。params・query のスキーマを @hono/zod-openapi の z で作るか、アプリと @keel/runtime が同じ zod を読み込むようにそろえてください',
+        ],
+      }),
+    );
+  });
+
+  it('未拡張の別インスタンス Zod を使うルートが複数あれば、全件を 1 つのエラーに並べる', () => {
+    const routes: readonly KeelRoute<Role>[] = [
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/search',
+        request: {
+          query: foreignZod.object({ q: foreignZod.string().optional() }).strict(),
+        },
+        response: { status: 204, description: 'none' },
+        handler: () => okAsync(undefined),
+      }),
+      keelPublicRoute({
+        method: 'get',
+        path: '/api/items/{status}',
+        request: {
+          params: foreignZod.object({ status: foreignZod.enum(['open', 'closed']) }).strict(),
+        },
+        response: { status: 204, description: 'none' },
+        handler: () => okAsync(undefined),
+      }),
+    ];
+
+    expect(readStartError(routes)).toEqual(
+      err([
+        HEADER,
+        '- GET /api/search: query の q は @keel/runtime と別の zod から作られているため（zod が 2 つ読み込まれているため）、.openapi() がなく OpenAPI の文書を作れません。params・query のスキーマを @hono/zod-openapi の z で作るか、アプリと @keel/runtime が同じ zod を読み込むようにそろえてください',
+        '- GET /api/items/{status}: params の status は @keel/runtime と別の zod から作られているため（zod が 2 つ読み込まれているため）、.openapi() がなく OpenAPI の文書を作れません。params・query のスキーマを @hono/zod-openapi の z で作るか、アプリと @keel/runtime が同じ zod を読み込むようにそろえてください',
+      ]),
+    );
+  });
+
+  it('同じ zod インスタンスの params・query は起動と OpenAPI 生成のどちらも通る', () => {
+    const route = keelPublicRoute({
+      method: 'get',
+      path: '/api/items/{status}',
+      request: {
+        params: z.object({ status: z.enum(['open', 'closed']) }).strict(),
+        query: z.object({ q: z.string().optional() }).strict(),
+      },
+      response: { status: 204, description: 'none' },
+      handler: () => okAsync(undefined),
+    });
+
+    const rendered = createKeelApp<Role>(newOptions({ routes: [route] })).andThen((app) =>
+      renderOpenApiDocument(app, DOC_CONFIG),
+    );
+
+    expect(
+      rendered.map((json) => JSON.parse(json).paths['/api/items/{status}'].get.parameters),
+    ).toEqual(
+      ok([
+        expect.objectContaining({ name: 'status', in: 'path', required: true }),
+        expect.objectContaining({ name: 'q', in: 'query', required: false }),
+      ]),
+    );
+  });
+
+  it('未拡張の別インスタンス Zod を body と response だけに渡すルートは起動と OpenAPI 生成を通る', () => {
+    const route = keelMutationRoute({
+      method: 'post',
+      path: '/api/items',
+      access: ['admin'],
+      request: {
+        body: foreignZod.object({ name: foreignZod.string().min(1) }).strict(),
+      },
+      response: {
+        status: 201,
+        description: 'created',
+        schema: foreignZod.object({ name: foreignZod.string() }).strict(),
+      },
+      handler: ({ input }) => okAsync({ name: input.body.name }),
+    });
+
+    const rendered = createKeelApp<Role>(newOptions({ routes: [route] })).andThen((app) =>
+      renderOpenApiDocument(app, DOC_CONFIG),
+    );
+
+    expect(rendered.map((json) => JSON.parse(json).paths['/api/items'].post)).toEqual(
+      ok(
+        expect.objectContaining({
+          requestBody: expect.objectContaining({
+            required: true,
+            content: {
+              'application/json': { schema: expect.objectContaining({ type: 'object' }) },
+            },
+          }),
+          responses: expect.objectContaining({
+            201: expect.objectContaining({
+              description: 'created',
+              content: {
+                'application/json': { schema: expect.objectContaining({ type: 'object' }) },
+              },
+            }),
+          }),
+        }),
+      ),
+    );
+  });
+
+  it('params の外枠だけが未拡張の別インスタンス Zod で中身が newRecordIdSchema なら通る', () => {
+    const route = keelPublicRoute({
+      method: 'get',
+      path: '/api/clients/{id}',
+      request: {
+        params: foreignZod.object({ id: newRecordIdSchema('clients') }).strict(),
+      },
+      response: { status: 204, description: 'none' },
+      handler: () => okAsync(undefined),
+    });
+
+    const rendered = createKeelApp<Role>(newOptions({ routes: [route] })).andThen((app) =>
+      renderOpenApiDocument(app, DOC_CONFIG),
+    );
+
+    expect(
+      rendered.map((json) => JSON.parse(json).paths['/api/clients/{id}'].get.parameters),
+    ).toEqual(
+      ok([
+        expect.objectContaining({
+          name: 'id',
+          in: 'path',
+          required: true,
+          schema: expect.objectContaining({ format: 'uuid' }),
+        }),
+      ]),
+    );
+  });
+
+  it.each<readonly [string, unknown]>([
+    ['空オブジェクト', {}],
+    ['shape だけのオブジェクト', { shape: { q: z.string() } }],
+  ])(
+    '複製した定義の query が Zod の object でない（%s）ときも例外を投げず InvalidArgument を返す',
+    (_name, query) => {
+      const request = { ...definition.request };
+      Reflect.set(request, 'query', query);
+      const forged: KeelRoute<Role> = { [KEEL_ROUTE]: { ...definition, request } };
+
+      expect(
+        createKeelApp<Role>(newOptions({ routes: [forged] })).mapErr(({ kind, message }) => ({
+          kind,
+          lines: message.split('\n'),
+        })),
+      ).toEqual(
+        err({
+          kind: 'InvalidArgument',
+          lines: [
+            HEADER,
+            '- GET /api/a/{id}: keelRoute・keelPublicRoute が作った定義ではありません。ルートを複製・変更せず、keelRoute か keelPublicRoute で定義し直してください',
+          ],
+        }),
+      );
+    },
+  );
 });
 
 describe('登録順によらないルーティング', () => {

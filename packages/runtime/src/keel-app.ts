@@ -37,7 +37,10 @@ import {
   KEEL_ROUTE,
   type RegisteredRoute,
   type RouteDefinition,
+  type RouteFinding,
+  type RouteIssue,
   type RouteMutation,
+  type RouteObjectSchemas,
 } from './keel-route.type.ts';
 import { listRouteIssues, sortRoutesBySpecificity } from './keel-route-issues.ts';
 import { formatOpenApiJson } from './openapi-json.ts';
@@ -87,6 +90,13 @@ export const keelErrorResponses = {
   },
 };
 
+const OpenApiAwareSchema = z.object({ openapi: z.function() });
+
+const OPENAPI_SCHEMA_REMEDY =
+  'params・query のスキーマを @hono/zod-openapi の z で作るか、アプリと @keel/runtime が同じ zod を読み込むようにそろえてください';
+
+const hasOpenApiMethod = (schema: unknown): boolean => OpenApiAwareSchema.safeParse(schema).success;
+
 const newQueryDocSchema = (query: z.AnyZodObject): z.AnyZodObject =>
   query.extend(
     Object.fromEntries(
@@ -96,6 +106,38 @@ const newQueryDocSchema = (query: z.AnyZodObject): z.AnyZodObject =>
       }),
     ),
   );
+
+const newOpenApiParameterSchemas = ({
+  params,
+  query,
+}: RouteObjectSchemas): Pick<RouteObjectSchemas, 'params' | 'query'> => ({
+  params,
+  query: query === undefined ? undefined : newQueryDocSchema(query),
+});
+
+const listOpenApiParameterFindings = (
+  location: 'params' | 'query',
+  schema: z.AnyZodObject | undefined,
+): readonly RouteFinding[] =>
+  Object.entries<unknown>(schema?.shape ?? {}).flatMap(([key, fieldSchema]) =>
+    hasOpenApiMethod(fieldSchema)
+      ? []
+      : [
+          {
+            problem: `${location} の ${key} は @keel/runtime と別の zod から作られているため（zod が 2 つ読み込まれているため）、.openapi() がなく OpenAPI の文書を作れません`,
+            remedy: OPENAPI_SCHEMA_REMEDY,
+          },
+        ],
+  );
+
+const listOpenApiParameterIssues = (routes: readonly RegisteredRoute[]): readonly RouteIssue[] =>
+  routes.flatMap(({ method, path, definition }) => {
+    const { params, query } = newOpenApiParameterSchemas(definition.request);
+    return [
+      ...listOpenApiParameterFindings('params', params),
+      ...listOpenApiParameterFindings('query', query),
+    ].map((finding): RouteIssue => ({ route: `${method} ${path}`, ...finding }));
+  });
 
 const MutationHeadersDocSchema = z.object({
   'Idempotency-Key': z
@@ -109,30 +151,33 @@ const newOpenApiRouteConfig = ({
   method,
   path,
   access,
-  request: { params, query, body },
+  request,
   response,
-}: RouteDefinition<string>): RouteConfig => ({
-  method,
-  path,
-  'x-keel-access': access,
-  request: {
-    ...(params === undefined ? {} : { params }),
-    ...(query === undefined ? {} : { query: newQueryDocSchema(query) }),
-    ...(method === 'get' ? {} : { headers: MutationHeadersDocSchema }),
-    ...(body === undefined
-      ? {}
-      : { body: { required: true, content: { 'application/json': { schema: body } } } }),
-  },
-  responses: {
-    [response.status]: {
-      description: response.description,
-      ...(response.status === 204
+}: RouteDefinition<string>): RouteConfig => {
+  const { params, query } = newOpenApiParameterSchemas(request);
+  return {
+    method,
+    path,
+    'x-keel-access': access,
+    request: {
+      ...(params === undefined ? {} : { params }),
+      ...(query === undefined ? {} : { query }),
+      ...(method === 'get' ? {} : { headers: MutationHeadersDocSchema }),
+      ...(request.body === undefined
         ? {}
-        : { content: { 'application/json': { schema: response.schema } } }),
+        : { body: { required: true, content: { 'application/json': { schema: request.body } } } }),
     },
-    ...keelErrorResponses,
-  },
-});
+    responses: {
+      [response.status]: {
+        description: response.description,
+        ...(response.status === 204
+          ? {}
+          : { content: { 'application/json': { schema: response.schema } } }),
+      },
+      ...keelErrorResponses,
+    },
+  };
+};
 
 const readRawSearch = (url: string): string => {
   const queryIndex = url.indexOf('?');
@@ -189,7 +234,9 @@ const newReplayResponse = (status: IdempotencyStatusCode, body: JsonText): Respo
       });
 
 const describeRouteIssues = (routes: readonly RegisteredRoute[]): readonly string[] => {
-  const issues = listRouteIssues(routes);
+  const structuralIssues = listRouteIssues(routes);
+  const issues =
+    structuralIssues.length > 0 ? structuralIssues : listOpenApiParameterIssues(routes);
   return issues.length === 0
     ? []
     : [
