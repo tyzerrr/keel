@@ -41,6 +41,8 @@ const REPRESENTATIVE_PATHS = [
   'apps/web/src/qa-auth.ts',
   'apps/web/src/qa-auth.type.ts',
   'apps/web/src/qa-auth.test.ts',
+  'apps/web/src/shared/qa-auth.ts',
+  'apps/web/src/shared/qa-auth.type.ts',
   'apps/web/src/shared/api-client.ts',
   'apps/web/src/shared/api-client.mts',
   'apps/web/src/shared/api-client.test.ts',

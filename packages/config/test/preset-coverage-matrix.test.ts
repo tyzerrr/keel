@@ -204,6 +204,8 @@ const ALL_GROUP_NAMES = [
   'e2e-qa-spec',
   'app',
   'no-runtime-testing-import',
+  'no-runtime-qa-import',
+  'no-runtime-qa-protocol-import',
   'package-no-raw-hono-app',
   'package-allowed-imports',
   'app-no-raw-hono-app',
@@ -237,9 +239,15 @@ const API_LOCATIONS = [
   'apiSourceFiles',
   'apiDbClientFiles',
   'apiDbClientTypeFiles',
+  'apiQaMainFiles',
   'apiQaFiles',
 ] as const;
-const WEB_LOCATIONS = ['webFiles', 'webSourceFiles', 'webSourceFiles!webSourceTestFiles'] as const;
+const WEB_LOCATIONS = [
+  'webFiles',
+  'webSourceFiles',
+  'webSourceFiles!webSourceTestFiles',
+  'webQaAuthFiles!webSourceTestFiles',
+] as const;
 
 const defaultOmissions: Readonly<
   Record<GroupName, { readonly omit: string; readonly locations: readonly string[] }>
@@ -296,6 +304,14 @@ const defaultOmissions: Readonly<
   'no-runtime-testing-import': {
     omit: '@keel/runtime/testing 禁止はアプリ・パッケージ本番ソース専用',
     locations: [...NON_APP_LOCATIONS, 'appFiles', 'webFiles'],
+  },
+  'no-runtime-qa-import': {
+    omit: '@keel/runtime/qa 禁止は apps/api/src/__qa/** と apps/api/src/qa-main.ts 以外の非テストコード専用',
+    locations: [],
+  },
+  'no-runtime-qa-protocol-import': {
+    omit: '@keel/runtime/qa-protocol 禁止は QA 境界（__qa・qa-main.ts・web/src/shared/qa-auth*・e2e/**）以外の非テストコード専用',
+    locations: [],
   },
   'package-no-raw-hono-app': {
     omit: 'packages/*/src 向けの Hono 直接生成禁止（apps では app/api 用グループが担当）',
@@ -383,6 +399,7 @@ const defaultOmissions: Readonly<
       ...APP_OTHER_LOCATIONS,
       'apiSourceFiles',
       'apiDbClientTypeFiles',
+      'apiQaMainFiles',
       'apiQaFiles',
       ...WEB_LOCATIONS,
     ],
@@ -428,6 +445,8 @@ const APP_BASE_GROUPS = ['app-no-bind-call-apply', 'app', 'app-qa-literal'] as c
 const PACKAGE_SOURCE_GROUPS = [
   ...APP_BASE_GROUPS,
   'no-runtime-testing-import',
+  'no-runtime-qa-import',
+  'no-runtime-qa-protocol-import',
   'package-no-raw-hono-app',
   'package-allowed-imports',
   'app-immutable-data',
@@ -447,44 +466,67 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
     key: '[`**/*.${sourceExtensions}`]',
     samplePath: 'scripts/helper.ts',
     isTestSample: false,
-    decisions: newDecisions('[`**/*.${sourceExtensions}`]', ['app-no-bind-call-apply']),
+    decisions: newDecisions('[`**/*.${sourceExtensions}`]', [
+      'app-no-bind-call-apply',
+      'no-runtime-qa-import',
+      'no-runtime-qa-protocol-import',
+    ]),
   },
   {
     key: 'e2eFiles',
     samplePath: 'e2e/x.ts',
     isTestSample: false,
-    decisions: newDecisions('e2eFiles', ['app-no-bind-call-apply', 'e2e', 'playwright-import']),
+    decisions: newDecisions(
+      'e2eFiles',
+      ['app-no-bind-call-apply', 'no-runtime-qa-import', 'e2e', 'playwright-import'],
+      {
+        'no-runtime-qa-protocol-import': 'e2e/** は QA 境界のため @keel/runtime/qa-protocol を許可',
+      },
+    ),
   },
   {
     key: 'e2eSpecFiles',
     samplePath: 'e2e/x.spec.ts',
     isTestSample: true,
-    decisions: newDecisions('e2eSpecFiles', [
-      'app-no-bind-call-apply',
-      'e2e',
-      'playwright-import',
-      'e2e-spec',
-    ]),
+    decisions: newDecisions(
+      'e2eSpecFiles',
+      ['app-no-bind-call-apply', 'no-runtime-qa-import', 'e2e', 'playwright-import', 'e2e-spec'],
+      {
+        'no-runtime-qa-protocol-import': 'e2e/** は QA 境界のため @keel/runtime/qa-protocol を許可',
+      },
+    ),
   },
   {
     key: 'e2eQaSpecFiles',
     samplePath: 'e2e/qa/x.qa.spec.ts',
     isTestSample: true,
-    decisions: newDecisions('e2eQaSpecFiles', [
-      'app-no-bind-call-apply',
-      'e2e',
-      'playwright-import',
-      'e2e-spec',
-      'e2e-qa-spec',
-    ]),
+    decisions: newDecisions(
+      'e2eQaSpecFiles',
+      [
+        'app-no-bind-call-apply',
+        'no-runtime-qa-import',
+        'e2e',
+        'playwright-import',
+        'e2e-spec',
+        'e2e-qa-spec',
+      ],
+      {
+        'no-runtime-qa-protocol-import': 'e2e/** は QA 境界のため @keel/runtime/qa-protocol を許可',
+      },
+    ),
   },
   {
     key: 'e2eFixtureFiles',
     samplePath: 'e2e/fixtures.ts',
     isTestSample: false,
-    decisions: newDecisions('e2eFixtureFiles', ['app-no-bind-call-apply', 'e2e'], {
-      'playwright-import': 'e2e/fixtures.ts は @playwright/test を包んで公開する唯一の正規入口',
-    }),
+    decisions: newDecisions(
+      'e2eFixtureFiles',
+      ['app-no-bind-call-apply', 'no-runtime-qa-import', 'e2e'],
+      {
+        'playwright-import': 'e2e/fixtures.ts は @playwright/test を包んで公開する唯一の正規入口',
+        'no-runtime-qa-protocol-import': 'e2e/** は QA 境界のため @keel/runtime/qa-protocol を許可',
+      },
+    ),
   },
   {
     key: 'packageSourceFiles',
@@ -506,7 +548,12 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
     key: 'appFiles',
     samplePath: 'apps/worker/x.ts',
     isTestSample: false,
-    decisions: newDecisions('appFiles', [...APP_BASE_GROUPS, 'app-no-raw-hono-app']),
+    decisions: newDecisions('appFiles', [
+      ...APP_BASE_GROUPS,
+      'no-runtime-qa-import',
+      'no-runtime-qa-protocol-import',
+      'app-no-raw-hono-app',
+    ]),
   },
   {
     key: 'appSourceFiles',
@@ -515,6 +562,8 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
     decisions: newDecisions('appSourceFiles', [
       ...APP_BASE_GROUPS,
       'no-runtime-testing-import',
+      'no-runtime-qa-import',
+      'no-runtime-qa-protocol-import',
       'app-no-raw-hono-app',
       'app-immutable-data',
       'app-immutable-entries',
@@ -533,6 +582,8 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'api-table-definition',
       'api-report-internal-error',
       'no-runtime-testing-import',
+      'no-runtime-qa-import',
+      'no-runtime-qa-protocol-import',
       'app-immutable-data',
       'app-immutable-entries',
       'app-no-dynamic-method-call',
@@ -552,6 +603,8 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
         'api-report-internal-error',
         'api-db-client-dynamic-import',
         'no-runtime-testing-import',
+        'no-runtime-qa-import',
+        'no-runtime-qa-protocol-import',
         'app-immutable-data',
         'app-immutable-entries',
         'app-no-dynamic-method-call',
@@ -574,12 +627,41 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
         'api-table-definition',
         'api-report-internal-error',
         'no-runtime-testing-import',
+        'no-runtime-qa-import',
+        'no-runtime-qa-protocol-import',
         'app-immutable-data',
         'app-immutable-entries',
         'app-no-dynamic-method-call',
       ],
       {
         'api-raw-db-driver': 'db/client.type.ts は DB クライアントの型を公開する正規入口',
+      },
+    ),
+  },
+  {
+    key: 'apiQaMainFiles',
+    samplePath: 'apps/api/src/qa-main.ts',
+    isTestSample: false,
+    decisions: newDecisions(
+      'apiQaMainFiles',
+      [
+        'app-no-bind-call-apply',
+        'app',
+        'api',
+        'api-no-raw-hono-app',
+        'api-raw-db-driver',
+        'api-table-definition',
+        'api-report-internal-error',
+        'no-runtime-testing-import',
+        'app-immutable-data',
+        'app-immutable-entries',
+        'app-no-dynamic-method-call',
+      ],
+      {
+        'app-qa-literal': 'apps/api/src/qa-main.ts は QA 起動口のため QA リテラルを許可',
+        'no-runtime-qa-import': 'apps/api/src/qa-main.ts は @keel/runtime/qa の正規起動口',
+        'no-runtime-qa-protocol-import':
+          'apps/api/src/qa-main.ts は QA 起動口のため @keel/runtime/qa-protocol を許可',
       },
     ),
   },
@@ -604,6 +686,9 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
         'app-qa-literal': 'apps/api/src/__qa/ は QA 境界実装のため QA リテラルを許可',
         'api-raw-db-driver': 'apps/api/src/__qa/ は QA DB 初期化の正規入口',
         'api-table-definition': 'apps/api/src/__qa/ は QA 用の土台で、業務テーブルを定義しない',
+        'no-runtime-qa-import': 'apps/api/src/__qa/ は @keel/runtime/qa の正規利用元',
+        'no-runtime-qa-protocol-import':
+          'apps/api/src/__qa/ は QA 境界実装のため @keel/runtime/qa-protocol を許可',
       },
     ),
   },
@@ -611,7 +696,13 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
     key: 'webFiles',
     samplePath: 'apps/web/x.ts',
     isTestSample: false,
-    decisions: newDecisions('webFiles', [...APP_BASE_GROUPS, 'web', 'web-fetch']),
+    decisions: newDecisions('webFiles', [
+      ...APP_BASE_GROUPS,
+      'web',
+      'web-fetch',
+      'no-runtime-qa-import',
+      'no-runtime-qa-protocol-import',
+    ]),
   },
   {
     key: 'webSourceFiles',
@@ -619,7 +710,15 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
     isTestSample: true,
     decisions: newDecisions(
       'webSourceFiles',
-      [...APP_BASE_GROUPS, 'web', 'web-fetch', 'web-no-query-cache', 'no-runtime-testing-import'],
+      [
+        ...APP_BASE_GROUPS,
+        'web',
+        'web-fetch',
+        'web-no-query-cache',
+        'no-runtime-testing-import',
+        'no-runtime-qa-import',
+        'no-runtime-qa-protocol-import',
+      ],
       {
         'web-test-id': 'apps/web/src のテストファイルは動的 data-testid を用いるテスト記述を許可',
         'web-api-error': 'apps/web/src のテストファイルはエラー結果フィクスチャの組み立てを許可',
@@ -638,10 +737,39 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'web-api-error',
       'web-no-query-cache',
       'no-runtime-testing-import',
+      'no-runtime-qa-import',
+      'no-runtime-qa-protocol-import',
       'app-immutable-data',
       'app-immutable-entries',
       'app-no-dynamic-method-call',
     ]),
+  },
+  {
+    key: 'webQaAuthFiles!webSourceTestFiles',
+    samplePath: 'apps/web/src/shared/qa-auth.ts',
+    isTestSample: false,
+    decisions: newDecisions(
+      'webQaAuthFiles!webSourceTestFiles',
+      [
+        'app-no-bind-call-apply',
+        'app',
+        'web',
+        'web-fetch',
+        'web-test-id',
+        'web-api-error',
+        'web-no-query-cache',
+        'no-runtime-testing-import',
+        'no-runtime-qa-import',
+        'app-immutable-data',
+        'app-immutable-entries',
+        'app-no-dynamic-method-call',
+      ],
+      {
+        'app-qa-literal': 'apps/web/src/shared/qa-auth* は QA 認証アダプタのため QA リテラルを許可',
+        'no-runtime-qa-protocol-import':
+          'apps/web/src/shared/qa-auth* は QA 認証アダプタのため @keel/runtime/qa-protocol を許可',
+      },
+    ),
   },
 ];
 
