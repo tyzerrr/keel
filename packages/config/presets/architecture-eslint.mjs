@@ -1,4 +1,8 @@
-import keelPlugin, { rules } from '@keel/eslint-plugin';
+import keelPlugin, {
+  JSX_EXTENSION_GLOB,
+  rules,
+  SOURCE_EXTENSION_GLOB,
+} from '@keel/eslint-plugin';
 import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 
@@ -17,7 +21,7 @@ export const keelArchitectureEslintPlugin = {
 export const keelArchitectureEslintConfig = defineConfig(
   {
     name: '@keel/architecture',
-    files: ['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+    files: [`**/*.${SOURCE_EXTENSION_GLOB}`],
     languageOptions: {
       parser: tseslint.parser,
       sourceType: 'module',
@@ -31,7 +35,7 @@ export const keelArchitectureEslintConfig = defineConfig(
   },
   {
     name: '@keel/architecture/jsx',
-    files: ['**/*.{tsx,jsx}'],
+    files: [`**/*.${JSX_EXTENSION_GLOB}`],
     languageOptions: {
       parserOptions: {
         ecmaFeatures: { jsx: true },

@@ -1,10 +1,10 @@
-import keelPlugin from '@keel/eslint-plugin';
+import keelPlugin, { SOURCE_EXTENSION_GLOB, TS_EXTENSION_GLOB } from '@keel/eslint-plugin';
 import functional from 'eslint-plugin-functional';
 import tseslint from 'typescript-eslint';
 
-const sourceFiles = ['**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'];
-const typeFiles = ['**/*.type.{ts,tsx,mts,cts}'];
-const testFiles = ['**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'];
+const sourceFiles = [`**/*.${SOURCE_EXTENSION_GLOB}`];
+const typeFiles = [`**/*.type.${TS_EXTENSION_GLOB}`];
+const testFiles = [`**/*.{test,spec}.${SOURCE_EXTENSION_GLOB}`];
 
 const unsafeUnwrapMessage =
   'Result を無理に取り出さず、map / andThen / match で扱ってください。';

@@ -1,13 +1,18 @@
+import {
+  JSX_EXTENSION_GLOB,
+  SOURCE_EXTENSION_GLOB,
+  TS_EXTENSION_GLOB,
+} from '@keel/eslint-plugin';
 import { defineConfig } from 'eslint/config';
 import playwright from 'eslint-plugin-playwright';
 import { crossCuttingConfigs, newFileIntersection, newRestrictionConfigs } from './eslint-base.mjs';
 
-const sourceExtensions = '{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
+const sourceExtensions = SOURCE_EXTENSION_GLOB;
 
 const e2eFiles = [`e2e/**/*.${sourceExtensions}`];
 const e2eSpecFiles = [`e2e/**/*.spec.${sourceExtensions}`];
 const e2eQaSpecFiles = [`e2e/qa/**/*.qa.spec.${sourceExtensions}`];
-const e2eFixtureFiles = ['e2e/fixtures.{ts,tsx,mts,cts}'];
+const e2eFixtureFiles = [`e2e/fixtures.${TS_EXTENSION_GLOB}`];
 
 const appFiles = [`apps/**/*.${sourceExtensions}`];
 const qaExemptAppFiles = [
@@ -702,7 +707,7 @@ export const newKeelEslintConfig = (extraIgnores = []) =>
       rules: Object.fromEntries(e2eQaSpecOnlyRules.map((ruleId) => [ruleId, 'off'])),
     },
     {
-      files: ['**/*.{tsx,jsx}'],
+      files: [`**/*.${JSX_EXTENSION_GLOB}`],
       languageOptions: {
         parserOptions: {
           ecmaFeatures: { jsx: true },
