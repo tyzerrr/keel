@@ -426,6 +426,7 @@ const NOT_ASSIGNABLE = 2322;
 const NOT_ASSIGNABLE_ARGUMENT = 2345;
 const UNKNOWN_PROPERTY = 2353;
 const UNDEFINED_MEMBER = 2339;
+const MISSING_PROPERTY = 2741;
 
 const MISUSES: readonly (readonly [string, string, number, string])[] = [
   [
@@ -623,26 +624,38 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   [
     '更新の中で GET を送って返す',
     "useAppMutation({ request: () => apiGet({ path: '/api/clients', schema: ClientSchema }), affectedQueries });",
-    NOT_ASSIGNABLE,
+    MISSING_PROPERTY,
     'ApiMutationRequest',
   ],
   [
+    'request の代わりに mutationFn を渡す',
+    "useAppMutation({ mutationFn: () => apiGet({ path: '/api/me', schema: ClientSchema }), affectedQueries });",
+    UNKNOWN_PROPERTY,
+    "'mutationFn'",
+  ],
+  [
     'request と mutationFn を両方渡す',
-    'useAppMutation({ request: archive, affectedQueries, mutationFn: () => apiGet({ path: "/api/me", schema: ClientSchema }) });',
-    NOT_ASSIGNABLE_ARGUMENT,
-    'undefined',
+    "useAppMutation({ request: archive, affectedQueries, mutationFn: () => apiGet({ path: '/api/me', schema: ClientSchema }) });",
+    UNKNOWN_PROPERTY,
+    "'mutationFn'",
   ],
   [
-    'request と concurrency を一緒に渡す',
+    '並行して送る指定（concurrency）を渡す',
     "useAppMutation({ request: archive, affectedQueries, concurrency: 'allow' });",
-    NOT_ASSIGNABLE,
-    'undefined',
+    UNKNOWN_PROPERTY,
+    "'concurrency'",
   ],
   [
-    'request も mutationFn も渡さない',
+    'request を渡さない',
     "useAppMutation({ successMessage: '保存しました' });",
     NOT_ASSIGNABLE_ARGUMENT,
-    "missing the following properties from type 'RequestSource",
+    'missing the following properties from type',
+  ],
+  [
+    'request に冪等キーを受け取らせる',
+    "useAppMutation({ request: (id: Client['id'], meta: { readonly idempotencyKey: string }) => archive(id), affectedQueries });",
+    NOT_ASSIGNABLE,
+    'ApiMutationRequest',
   ],
   [
     '更新が影響するクエリを書き忘れる',
@@ -653,25 +666,25 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
   [
     'DELETE で remove を書かない',
     'useAppMutation({ request: removeClient, affectedQueries: () => ({ invalidate: [] }) });',
-    NOT_ASSIGNABLE,
+    MISSING_PROPERTY,
     "'remove' is missing",
   ],
   [
     'DELETE で remove を書かず、affectedQueries を request より先に書く',
     'useAppMutation({ affectedQueries: (_id) => ({ invalidate: [] }), request: removeClient });',
-    NOT_ASSIGNABLE,
+    MISSING_PROPERTY,
     "'remove' is missing",
   ],
   [
     'その場で書いた DELETE で remove を書かない',
     "useAppMutation({ request: (id: Client['id']) => apiMutation({ method: 'DELETE', path: '/api/clients/{id}', params: { id }, schema: ClientSchema }), affectedQueries: () => ({ invalidate: [] }) });",
-    NOT_ASSIGNABLE,
+    MISSING_PROPERTY,
     "'remove' is missing",
   ],
   [
     'DELETE になりうる更新で remove を書かない',
     'useAppMutation({ request: archiveOrRemove, affectedQueries: () => ({ invalidate: [] }) });',
-    NOT_ASSIGNABLE,
+    MISSING_PROPERTY,
     "'remove' is missing",
   ],
   [

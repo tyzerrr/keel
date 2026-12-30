@@ -17,14 +17,12 @@ import type {
 } from './api-request.type.ts';
 import { useToastActions } from './toast.tsx';
 import {
-  type AppMutationContext,
   type AppMutationFlight,
   type AppMutationInvocation,
   type AppMutationOptions,
   type AppMutationResult,
   type AppMutationState,
   type AppMutationTask,
-  MutationRequestSeqSchema,
 } from './use-app-mutation.type.ts';
 
 const UNEXPECTED_RESPONSE_MESSAGE = '通信エラーが発生しました。時間をおいて再度お試しください。';
@@ -94,12 +92,8 @@ const reportRequestException = (thrown: unknown): ApiError => {
 const newAppMutationTask = <TData, TVariables, TMethod extends ApiMutationMethod>(
   options: AppMutationOptions<TData, TVariables, TMethod>,
   variables: TVariables,
-): AppMutationTask<TData> => {
-  if (options.request === undefined) {
-    const { mutationFn } = options;
-    return { content: null, run: (idempotencyKey) => mutationFn(variables, { idempotencyKey }) };
-  }
-  return Result.fromThrowable(
+): AppMutationTask<TData> =>
+  Result.fromThrowable(
     options.request,
     reportRequestException,
   )(variables).match<AppMutationTask<TData>>(
@@ -109,7 +103,6 @@ const newAppMutationTask = <TData, TVariables, TMethod extends ApiMutationMethod
     }),
     (error) => ({ content: null, run: () => errAsync(error) }),
   );
-};
 
 export const useAppMutation = <
   TData,
@@ -121,12 +114,10 @@ export const useAppMutation = <
   const toast = useToastActions();
   const queryClient = useQueryClient();
   const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>(EMPTY_FIELD_ERROR_MAP);
-  const latestRequestSeq = useRef(0);
   const inFlightRef = useRef<AppMutationFlight | null>(null);
   const idempotencyKeyRef = useRef<IdempotencyKey | null>(null);
   const lastContentRef = useRef<ApiMutationContent | null>(null);
   const optionsRef = useRef(options);
-  const concurrency = options.concurrency ?? 'dropWhilePending';
 
   useEffect(() => {
     optionsRef.current = options;
@@ -138,48 +129,30 @@ export const useAppMutation = <
 
   const { newIdempotencyKey } = options;
 
-  const createIdempotencyKey = useCallback(
-    (): IdempotencyKey => (newIdempotencyKey ?? newDefaultIdempotencyKey)(),
-    [newIdempotencyKey],
-  );
-
   const ensureIdempotencyKey = useCallback((): IdempotencyKey => {
     const existing = idempotencyKeyRef.current;
     if (existing !== null) {
       return existing;
     }
-    const generated = createIdempotencyKey();
+    const generated = (newIdempotencyKey ?? newDefaultIdempotencyKey)();
     idempotencyKeyRef.current = generated;
     return generated;
-  }, [createIdempotencyKey]);
-
-  const releaseFlightLock = useCallback((input: AppMutationInvocation<TData, TVariables>): void => {
-    if (input.releaseFlightLock) {
-      inFlightRef.current = null;
-    }
-  }, []);
+  }, [newIdempotencyKey]);
 
   const mutation = useMutation<
     Result<TData, ApiError>,
     never,
-    AppMutationInvocation<TData, TVariables>,
-    AppMutationContext | undefined
+    AppMutationInvocation<TData, TVariables>
   >({
     mutationFn: async ({ run, idempotencyKey }) => run(idempotencyKey),
     onMutate: () => {
-      const nextRequestSeq = latestRequestSeq.current + 1;
-      latestRequestSeq.current = nextRequestSeq;
       setFieldErrors(keepEmptyFieldErrors);
-      const parsedRequestSeq = MutationRequestSeqSchema.safeParse(nextRequestSeq);
-      return parsedRequestSeq.success ? { requestSeq: parsedRequestSeq.data } : undefined;
     },
-    onSuccess: (result, input, context) => {
+    onSuccess: (result, { variables }) => {
+      inFlightRef.current = null;
       result.match(
         (data) => {
-          if (input.releaseFlightLock && idempotencyKeyRef.current === input.idempotencyKey) {
-            idempotencyKeyRef.current = null;
-          }
-          releaseFlightLock(input);
+          idempotencyKeyRef.current = null;
           const hasMessage =
             options.successMessage !== undefined &&
             options.successMessage !== null &&
@@ -188,36 +161,25 @@ export const useAppMutation = <
           if (hasMessage) {
             toast.push('success', options.successMessage);
           }
-          if (options.affectedQueries !== undefined) {
-            settleAffectedQueries(queryClient, options.affectedQueries(input.variables));
-          }
-          options.onSuccess?.(data, input.variables);
+          settleAffectedQueries(queryClient, options.affectedQueries(variables));
+          options.onSuccess?.(data, variables);
         },
         (error) => {
-          if (
-            input.releaseFlightLock &&
-            shouldResetIdempotencyKeyOnError(error) &&
-            idempotencyKeyRef.current === input.idempotencyKey
-          ) {
+          if (shouldResetIdempotencyKeyOnError(error)) {
             idempotencyKeyRef.current = null;
           }
-          releaseFlightLock(input);
           toast.push('error', errorToastMessageOf(error));
-          if (context?.requestSeq === latestRequestSeq.current) {
-            const nextErrors = newFieldErrorMap(error);
-            setFieldErrors((prev) =>
-              prev.size === 0 && nextErrors.size === 0 ? prev : nextErrors,
-            );
+          const nextErrors = newFieldErrorMap(error);
+          setFieldErrors((prev) => (prev.size === 0 && nextErrors.size === 0 ? prev : nextErrors));
+          if (isConflictError(error)) {
+            refreshAffectedQueries(queryClient, options.affectedQueries(variables));
           }
-          if (options.affectedQueries !== undefined && isConflictError(error)) {
-            refreshAffectedQueries(queryClient, options.affectedQueries(input.variables));
-          }
-          options.onError?.(error, input.variables);
+          options.onError?.(error, variables);
         },
       );
     },
-    onError: (_error, input) => {
-      releaseFlightLock(input);
+    onError: () => {
+      inFlightRef.current = null;
     },
   });
 
@@ -225,18 +187,15 @@ export const useAppMutation = <
 
   const startMutation = useCallback(
     ({ content, run }: AppMutationTask<TData>, variables: TVariables): void => {
-      const shouldLockFlight = concurrency === 'dropWhilePending';
       if (content !== null && content !== lastContentRef.current) {
         lastContentRef.current = content;
         idempotencyKeyRef.current = null;
       }
-      const idempotencyKey = shouldLockFlight ? ensureIdempotencyKey() : createIdempotencyKey();
-      if (shouldLockFlight) {
-        inFlightRef.current = { content };
-      }
-      runMutation({ variables, run, idempotencyKey, releaseFlightLock: shouldLockFlight });
+      const idempotencyKey = ensureIdempotencyKey();
+      inFlightRef.current = { content };
+      runMutation({ variables, run, idempotencyKey });
     },
-    [concurrency, createIdempotencyKey, ensureIdempotencyKey, runMutation],
+    [ensureIdempotencyKey, runMutation],
   );
 
   const rejectWhileInFlight = useCallback(
