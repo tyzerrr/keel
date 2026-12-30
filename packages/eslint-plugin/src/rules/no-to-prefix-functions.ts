@@ -1,8 +1,8 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { readModuleExportName, readPropertyKeyName } from '../ast.ts';
+import { readModuleExportName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 import { climbWrappers, unwrapExpression } from '../expression.ts';
-import { readModuleExport, traceOrigins } from '../origin.ts';
+import { readModuleExport, readResolvedPropertyKeyName, traceOrigins } from '../origin.ts';
 import type { ValueOrigin } from '../origin.type.ts';
 
 const TO_PREFIX_PATTERN = /^to[A-Z]/;
@@ -43,7 +43,10 @@ const isImportedValue = (
   );
 };
 
-const readBindingName = (node: TSESTree.Node): string | null => {
+const readBindingName = (
+  node: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): string | null => {
   if (
     node.type === AST_NODE_TYPES.VariableDeclarator &&
     node.id.type === AST_NODE_TYPES.Identifier
@@ -51,7 +54,7 @@ const readBindingName = (node: TSESTree.Node): string | null => {
     return node.id.name;
   }
   if (node.type === AST_NODE_TYPES.Property) {
-    return readPropertyKeyName(node);
+    return readResolvedPropertyKeyName(node, sourceCode);
   }
   return null;
 };
@@ -109,11 +112,11 @@ export const noToPrefixFunctionsRule = createRule<
         }
       },
       FunctionExpression(node) {
-        const holder = climbWrappers(node, { branches: true }).parent;
+        const holder = climbWrappers(node, { awaited: true, branches: true }).parent;
         if (
           !node.id ||
           !checkName(node.id.name) ||
-          (holder && readBindingName(holder) === node.id.name)
+          (holder && readBindingName(holder, context.sourceCode) === node.id.name)
         ) {
           return;
         }
@@ -132,7 +135,7 @@ export const noToPrefixFunctionsRule = createRule<
         if (node.parent.type !== AST_NODE_TYPES.ObjectExpression || node.kind !== 'init') {
           return;
         }
-        const name = readPropertyKeyName(node);
+        const name = readResolvedPropertyKeyName(node, context.sourceCode);
         if (
           name === null ||
           STANDARD_OBJECT_METHODS.has(name) ||

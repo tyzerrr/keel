@@ -89,6 +89,11 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
       filename: '/repo/packages/runtime/src/index.ts',
       code: "import type { Dto } from './m'; export type { Dto as toDto }; export { type Row as toRow } from './m';",
     },
+    {
+      name: 'const のキーに置いた関数ではない値と、標準プロトコルのメソッドは許可される',
+      filename: INVOICE_FILE,
+      code: "const ADDRESS = 'toAddress'; const STRING = 'toString'; export const mail = { [ADDRESS]: 'a@b.com', [STRING]: () => 'x' };",
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -253,6 +258,22 @@ ruleTester.run('no-to-prefix-functions', noToPrefixFunctionsRule, {
       name: 'satisfies で包んだ関数参照の toXxx 変数はエラーになる',
       filename: '/repo/packages/runtime/src/invoice.ts',
       code: 'const f = (x: unknown) => x; export const toDto = f satisfies unknown;',
+      errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
+    },
+    {
+      name: 'const の変数やオブジェクトで決まる算出キーに置いた toXxx 関数も 1 件ずつエラーになる',
+      filename: INVOICE_FILE,
+      code: "const DTO = 'toDto'; const KEYS = { row: 'toRow' }; export const arrow = { [DTO]: (row: unknown) => row }; export const method = { [KEYS.row](row: unknown) { return row; } }; export const named = { [DTO]: function toDto(row: unknown) { return row; } };",
+      errors: [
+        { messageId: 'noToPrefix', data: { name: 'toDto' } },
+        { messageId: 'noToPrefix', data: { name: 'toRow' } },
+        { messageId: 'noToPrefix', data: { name: 'toDto' } },
+      ],
+    },
+    {
+      name: 'await した同名の名前付き関数式は 1 件だけ報告される',
+      filename: INVOICE_FILE,
+      code: 'export const toDto = await function toDto(x: unknown) { return x; };',
       errors: [{ messageId: 'noToPrefix', data: { name: 'toDto' } }],
     },
   ],
