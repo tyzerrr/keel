@@ -603,6 +603,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
     it('静的な expectResponse と web-first アサーションだけの spec は違反なしで通す', async () => {
       const code = inTest(
         [
+          '  await qa.resetAndSeed(scenario);',
           `  qa.expectResponse(${STATIC_RULE});`,
           "  await page.goto('/invoices');",
           "  await expect(page.getByTestId('invoice.list')).toBeVisible();",
@@ -621,7 +622,9 @@ describe('アーキテクチャ・Lint プリセット', () => {
     });
 
     it('qa.expectResponse だけを検証する test は expect-expect を満たす', async () => {
-      const code = inTest(`  qa.expectResponse(${STATIC_RULE});\n  await page.goto('/invoices');`);
+      const code = inTest(
+        `  await qa.resetAndSeed(scenario);\n  qa.expectResponse(${STATIC_RULE});\n  await page.goto('/invoices');`,
+      );
 
       expect(await ruleIdsAt(code, SPEC)).toEqual([]);
     });

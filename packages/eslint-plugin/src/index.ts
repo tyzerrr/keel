@@ -56,6 +56,7 @@ import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts
 import { requireKeelDatabaseClientInRepositoryRule } from './rules/require-keel-database-client-in-repository.ts';
 import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
+import { requireQaResetInQaSpecRule } from './rules/require-qa-reset-in-qa-spec.ts';
 import { requireQueryKeyFactoryRule } from './rules/require-query-key-factory.ts';
 import { requireReadTransactionForPaginatedReadRule } from './rules/require-read-transaction-for-paginated-read.ts';
 import { requireRelativeImportExtensionRule } from './rules/require-relative-import-extension.ts';
@@ -138,6 +139,7 @@ export const rules = {
   'require-count-before-read-all-in-e2e': requireCountBeforeReadAllInE2eRule,
   'require-query-key-factory': requireQueryKeyFactoryRule,
   'static-qa-test-title': staticQaTestTitleRule,
+  'require-qa-reset-in-qa-spec': requireQaResetInQaSpecRule,
 };
 
 const basePlugin = {
@@ -196,6 +198,7 @@ const recommendedRules = {
   '@keel/no-reexport-guarded-api': 'error',
   '@keel/require-relative-import-extension': 'error',
   '@keel/static-qa-test-title': 'error',
+  '@keel/require-qa-reset-in-qa-spec': 'error',
 } satisfies TSESLint.FlatConfig.Rules;
 
 const strictRules = {
