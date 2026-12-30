@@ -1112,6 +1112,21 @@ describe('アーキテクチャ・Lint プリセット', () => {
       expect(await ruleIdsAt(code, WEB_QA_AUTH)).toContain(ruleId);
     });
 
+    it.each([
+      ["export const load = () => fetch('/api/invoices');\n"],
+      ["export const load = () => window.fetch('/api/invoices');\n"],
+      ["export const beacon = () => navigator.sendBeacon('/api/log');\n"],
+      ["import { parseApiResponse } from '@keel/ui';\nexport const p = parseApiResponse;\n"],
+      ["export const e = { kind: 'NetworkError' };\n"],
+    ])('apps/web の通信の禁止は、廃止する api-client.ts ではなく apiGet を案内する: %s', async (code) => {
+      const messages = (await lintAt(code, WEB)).filter(({ ruleId }) =>
+        ruleId?.includes('no-restricted-'),
+      );
+
+      expect(messages.map(({ message }) => message.includes('apiGet'))).toEqual([true]);
+      expect(messages.map(({ message }) => message.includes('api-client'))).toEqual([false]);
+    });
+
     it('apps/web で fetch という名前の引数は誤検知しない', async () => {
       const code = 'export const run = (fetch: () => void) => fetch();\n';
 

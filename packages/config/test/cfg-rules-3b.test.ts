@@ -371,7 +371,7 @@ describe('項目 c-1: packages/*/src にアプリ向け囲いの和と許可 imp
       'packages/shared/src/fetch.ts',
       'export const f = () => fetch("/api/x");\n',
       'no-restricted-globals',
-      'fetch を直接呼ばず',
+      'fetch を直接呼ばないでください',
     ],
     [
       'webFetchGroup: navigator.sendBeacon',
