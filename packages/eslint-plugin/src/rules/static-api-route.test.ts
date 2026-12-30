@@ -1,19 +1,8 @@
-import tsParser from '@typescript-eslint/parser';
-import { RuleTester } from '@typescript-eslint/rule-tester';
-import { afterAll, describe, it } from 'vitest';
+import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
+import { newRuleTester } from '../testing/rule-tester.ts';
 import { staticApiRouteRule } from './static-api-route.ts';
 
-RuleTester.afterAll = afterAll;
-RuleTester.describe = describe;
-RuleTester.it = it;
-
-const ruleTester = new RuleTester({
-  languageOptions: {
-    parser: tsParser,
-    ecmaVersion: 2023,
-    sourceType: 'module',
-  },
-});
+const ruleTester = newRuleTester();
 
 const filename = '/repo/apps/api/src/features/invoice/routes.ts';
 
@@ -22,6 +11,44 @@ const imports =
 
 ruleTester.run('static-api-route', staticApiRouteRule, {
   valid: [
+    ...newBypassSnippets({
+      target: 'createRoute',
+      args: 'options',
+      prelude: "import { createRoute } from '@tanstack/react-router';",
+      use: (call) => `export const route = ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+    }),
+    {
+      name: 'as const のロール配列と設定オブジェクトは許可される',
+      filename,
+      code: `${imports} export const a = createRoute({ method: 'get' as const, path: '/api/a', middleware: [requireRole(['admin'] as const)] } as const);`,
+    },
+    {
+      name: '同じ名前のまま requireRole を持つオブジェクトは許可される',
+      filename,
+      code: `${imports} export const auth = { requireRole }; app.use(auth.requireRole(['admin']));`,
+    },
+    {
+      name: '同名のプロパティへの受け渡しと、requireRole への代入・再 export・型の参照は許可される',
+      filename,
+      code: `${imports} const KEY = 'requireRole'; export const held = { requireRole: auth.requireRole, nested: { 'requireRole': requireRole } }; auth.requireRole = newGuard; auth[KEY] = newGuard; type Guard = typeof requireRole; type AuthGuard = typeof auth.requireRole; export { requireRole as guard };`,
+    },
+    {
+      name: '省略可能な呼び出しと型引数つきの呼び出しでも、直接呼び出す requireRole は許可される',
+      filename,
+      code: `${imports} app.use(requireRole?.(['admin'])); app.use(auth?.requireRole(['admin'])); app.use(requireRole<Role>(['admin'] satisfies Role[]));`,
+    },
+    {
+      name: 'ローカルで定義する requireRole と、別の名前で import した requireRole ではない関数は許可される',
+      filename,
+      code: "import { newGuard as requireRole } from './guard.ts'; const guard = requireRole; export const setup = () => { let requireRole = null; requireRole = newGuard; requireRole ??= newGuard; requireRole(['admin']); };",
+    },
+    {
+      name: 'typeof による型の参照と、引数の分割代入で受け取る requireRole は許可される',
+      filename,
+      code: `${imports} type Define = typeof createRoute; export const define = ({ requireRole }: Deps) => requireRole(['admin']);`,
+    },
     {
       name: '静的な method / path / middleware を持つ createRoute は許可される',
       filename,
@@ -84,6 +111,119 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
     },
   ],
   invalid: [
+    ...newBypassCases({
+      target: 'createRoute',
+      args: "{ method: 'get', path: '/api/invoices' }",
+      prelude: imports,
+      use: (call) => `export const route = ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+      except: ['nullishSelf', 'optionalCall'],
+      errors: [{ messageId: 'aliasedReference', data: { name: 'createRoute' } }],
+    }),
+    ...newBypassCases({
+      target: 'OpenApi.createRoute',
+      args: "{ method: 'get', path: '/api/invoices' }",
+      prelude: "import * as OpenApi from '@hono/zod-openapi';",
+      use: (call) => `export const route = ${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation'],
+      except: ['nullishSelf', 'optionalCall', 'bracketKey', 'templateKey'],
+      errors: [{ messageId: 'aliasedReference', data: { name: 'createRoute' } }],
+    }),
+    ...newBypassCases({
+      target: 'OpenApi.createRoute',
+      args: 'config',
+      prelude: "import * as OpenApi from '@hono/zod-openapi';",
+      use: (call) => `export const route = ${call};`,
+      filename,
+      covers: ['member'],
+      except: [
+        'constKey',
+        'optionalMember',
+        'destructured',
+        'destructuredLiteralKey',
+        'destructuredDefault',
+      ],
+      errors: [{ messageId: 'invalidRouteConfig' }],
+    }),
+    ...['ROLES', "['admin']"].flatMap((args) => [
+      ...newBypassCases({
+        target: 'requireRole',
+        args,
+        prelude: imports,
+        use: (call) => `app.use(${call});`,
+        filename,
+        covers: ['wrapper', 'branch', 'alias', 'cycle', 'container', 'invocation'],
+        except: ['nullishSelf', 'optionalCall'],
+        errors: [{ messageId: 'aliasedRequireRole' as const }],
+      }),
+      ...newBypassCases({
+        target: 'auth.requireRole',
+        args,
+        use: (call) => `app.use(${call});`,
+        filename,
+        covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+        except: ['nullishSelf', 'optionalCall', 'bracketKey', 'templateKey'],
+        errors: [{ messageId: 'aliasedRequireRole' as const }],
+      }),
+    ]),
+    ...[
+      "const bound = requireRole.bind(undefined, ['admin']); createRoute({ method: 'get', path: '/api/a', middleware: [bound()] });",
+      'const bound = requireRole.bind(undefined, ROLES); export { bound };',
+      'const [guard] = [requireRole]; app.use(guard(ROLES));',
+      'const guards = [requireRole]; app.use(guards[0](ROLES));',
+      'const getGuard = () => requireRole; app.use(getGuard()(ROLES));',
+      "function getGuard() { return requireRole; } app.use(getGuard()(['admin']));",
+      "app.use(compose(requireRole)(['admin']));",
+      "app.use(((role = requireRole) => role(['admin']))());",
+      "const { guard = requireRole } = options; app.use(guard(['admin']));",
+      "const auth = { guard: requireRole }; app.use(auth.guard(['admin']));",
+      "const KEY = 'requireRole'; const auth = { [KEY]: requireRole };",
+      "const auth = { requireRole: enabled ? requireRole : fallback }; app.use(auth.requireRole(['admin']));",
+      "auth.guard = requireRole; app.use(auth.guard(['admin']));",
+      "app.use((requireRole as const)(['admin']));",
+      'export default requireRole;',
+    ].map((code) => ({
+      name: `requireRole を直接呼び出さないとエラーになる: ${code}`,
+      filename,
+      code: `${imports} ${code}`,
+      errors: [{ messageId: 'aliasedRequireRole' as const }],
+    })),
+    {
+      name: '別名 import した requireRole も、直接呼び出さないとエラーになる',
+      filename,
+      code: "import { requireRole as role } from '../../middleware/auth.js'; app.use(role.call(undefined, ['admin'])); const guards = [role];",
+      errors: [{ messageId: 'aliasedRequireRole' }, { messageId: 'aliasedRequireRole' }],
+    },
+    {
+      name: 'createRoute の呼び出し側に as const を付けたり、変数のキーで参照したりするとエラーになる',
+      filename,
+      code: "import * as OpenApi from '@hono/zod-openapi'; const KEY = 'createRoute'; (OpenApi.createRoute as const)({ method: 'get', path: '/api/a' }); OpenApi[KEY]({ method: 'get', path: '/api/a' });",
+      errors: [
+        { messageId: 'aliasedReference', data: { name: 'createRoute' } },
+        { messageId: 'aliasedReference', data: { name: 'createRoute' } },
+      ],
+    },
+    {
+      name: '省略可能な呼び出しの requireRole も引数を検査される',
+      filename,
+      code: `${imports} app.use(requireRole?.(ROLES)); app.use(auth?.requireRole([])); app.use(auth.requireRole?.('admin'));`,
+      errors: [
+        { messageId: 'invalidRoles' },
+        { messageId: 'invalidRoles' },
+        { messageId: 'invalidRoles' },
+      ],
+    },
+    ...newBypassCases({
+      target: 'app.openapi',
+      args: "listRoute, requireRole(['admin'])",
+      prelude: imports,
+      use: (call) => `${call};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'invocation', 'receiver'],
+      errors: [{ messageId: 'requireRoleInOpenapi' }],
+    }),
     {
       name: 'createRoute にオブジェクトリテラル以外を渡すとエラーになる',
       filename,
@@ -164,6 +304,7 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
         { messageId: 'invalidMiddlewareItem' },
         { messageId: 'invalidMiddlewareItem' },
         { messageId: 'invalidMiddlewareItem' },
+        { messageId: 'aliasedRequireRole' },
         { messageId: 'invalidMiddlewareItem' },
       ],
     },
@@ -245,8 +386,8 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
       errors: [
         { messageId: 'aliasedReference', data: { name: 'createRoute' } },
         { messageId: 'aliasedReference', data: { name: 'createRoute' } },
-        { messageId: 'aliasedReference', data: { name: 'requireRole' } },
-        { messageId: 'aliasedReference', data: { name: 'requireRole' } },
+        { messageId: 'aliasedRequireRole' },
+        { messageId: 'aliasedRequireRole' },
       ],
     },
     {
@@ -265,8 +406,8 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
       errors: [
         { messageId: 'aliasedReference', data: { name: 'createRoute' } },
         { messageId: 'aliasedReference', data: { name: 'createRoute' } },
-        { messageId: 'aliasedReference', data: { name: 'requireRole' } },
-        { messageId: 'aliasedReference', data: { name: 'requireRole' } },
+        { messageId: 'aliasedRequireRole' },
+        { messageId: 'aliasedRequireRole' },
       ],
     },
   ],

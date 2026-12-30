@@ -139,7 +139,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'require-keel-database-client-in-repository',
   'require-read-transaction-for-paginated-read',
   'require-transaction-for-multi-write',
-  'static-api-route',
 ];
 
 describe('共通基盤の再実装を防ぐラチェット', () => {
