@@ -16,6 +16,7 @@ import type {
 } from './qa-protocol.type.ts';
 import type { AnyTableRecordId, RecordId, SingleRecordTableName } from './record-id.type.ts';
 import type { ScopedQueryResultHKT } from './scoped-repo.type.ts';
+import type { KeelReadOnlyDatabase } from './tx-context.type.ts';
 
 describe('@keel/runtime public API', () => {
   it('内部専用スキーマを公開しない', () => {
@@ -30,6 +31,11 @@ describe('@keel/runtime public API', () => {
       'RecordIdSchema',
       'RecordIdValueSchema',
       'newQaRecordId',
+      'inheritContextClock',
+      'resolveContextClock',
+      'resolveWritableTx',
+      'verifyWritableTx',
+      'withContextClock',
       'QuantitySchema',
       'TaxableSchema',
       'TaxRateSchema',
@@ -207,6 +213,10 @@ describe('@keel/runtime の公開ヘルパー', () => {
     expectTypeOf<runtime.IdempotencyLeaseInput>().toEqualTypeOf<IdempotencyLeaseInput>();
     expectTypeOf<runtime.IdempotencyFencingToken>().toEqualTypeOf<IdempotencyFencingToken>();
     expectTypeOf<runtime.IdempotencySettleOutcome>().toEqualTypeOf<IdempotencySettleOutcome>();
+  });
+
+  it('読み取り専用の入口だけを持つ KeelReadOnlyDatabase を型として公開する', () => {
+    expectTypeOf<runtime.KeelReadOnlyDatabase>().toEqualTypeOf<KeelReadOnlyDatabase>();
   });
 
   it('ScopedQueryResultHKT を型として公開する', () => {

@@ -1,11 +1,28 @@
-import { err } from 'neverthrow';
+import { err, ok, okAsync } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthClaims, AuthContext } from './auth-context.type.ts';
 import { newInternalError } from './errors.ts';
-import { hasTxHandle, openTx, resolveTx, resolveWritableTx } from './tx-context.ts';
-import type { RoTxContext, RwTxContext, TxExecutor, TxState } from './tx-context.type.ts';
+import { createFakeKeelDatabase } from './testing.ts';
+import {
+  hasTxHandle,
+  inheritContextClock,
+  openTx,
+  resolveContextClock,
+  resolveTx,
+  resolveWritableTx,
+  verifyWritableTx,
+  withContextClock,
+} from './tx-context.ts';
+import type {
+  KeelDatabase,
+  KeelReadOnlyDatabase,
+  RoTxContext,
+  RwTxContext,
+  TxExecutor,
+  TxState,
+} from './tx-context.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
 type Role = 'admin' | 'viewer';
@@ -49,6 +66,14 @@ describe('トランザクションコンテキストの型', () => {
     expectTypeOf<AuthClaims<Role>>().not.toExtend<AuthContext<Role>>();
     expectTypeOf<AuthClaims<Role>>().not.toExtend<RoTxContext<Role>>();
     expectTypeOf<AuthClaims<Role>>().not.toExtend<RwTxContext<Role>>();
+  });
+});
+
+describe('KeelReadOnlyDatabase', () => {
+  it('KeelDatabase を渡せるが、読み書きトランザクションの入口は持たない', () => {
+    expectTypeOf<KeelDatabase>().toExtend<KeelReadOnlyDatabase>();
+    expectTypeOf<KeelReadOnlyDatabase>().not.toExtend<KeelDatabase>();
+    expectTypeOf<keyof KeelReadOnlyDatabase>().toEqualTypeOf<'readOnlyTransaction'>();
   });
 });
 
@@ -163,6 +188,101 @@ describe('resolveWritableTx', () => {
           new Error('Write operations and row locks are not allowed inside readOnlyTransaction'),
         ),
       ),
+    );
+  });
+});
+
+describe('verifyWritableTx', () => {
+  const tenantId = authContext('tenant_a').tenantId;
+
+  it.each([
+    ['接続のある', executor],
+    ['接続のない（テスト用の偽の DB）', null],
+  ])('%s読み書きトランザクションの時計とテナントを返す', (_name, sessionExecutor) => {
+    const { tx } = openTx(authContext('tenant_a'), 'readWrite', { executor: sessionExecutor, now });
+
+    expect(verifyWritableTx(tx)).toEqual(ok({ now, tenantId }));
+  });
+
+  it.each([
+    [
+      '捏造した',
+      () => authContext('tenant_a'),
+      'Transaction context is unknown or has already settled',
+    ],
+    [
+      '終了した',
+      () => {
+        const { tx, settle } = openTx(authContext('tenant_a'), 'readWrite', {
+          executor: null,
+          now,
+        });
+        settle();
+        return tx;
+      },
+      'Transaction context is unknown or has already settled',
+    ],
+    [
+      '読み取り専用の',
+      () => openTx(authContext('tenant_a'), 'readOnly', { executor: null, now }).tx,
+      'Write operations and row locks are not allowed inside readOnlyTransaction',
+    ],
+    [
+      'テナントを差し替えた',
+      () => ({
+        ...openTx(authContext('tenant_a'), 'readWrite', { executor: null, now }).tx,
+        tenantId: authContext('tenant_b').tenantId,
+      }),
+      'Transaction context tenant was changed',
+    ],
+  ])('%sコンテキストは、接続がなくても Internal で拒否する', (_name, newContext, message) => {
+    const rejected: unknown = Reflect.apply(verifyWritableTx, undefined, [newContext()]);
+
+    expect(rejected).toEqual(err(newInternalError(new Error(message))));
+  });
+});
+
+describe('コンテキストの時計', () => {
+  const contextNow = (): Date => new Date('2030-04-01T00:00:00.000Z');
+
+  it('時計を載せても、項目・シンボル・JSON は変わらず、元のコンテキストには載らない', () => {
+    const ctx = authContext('tenant_a');
+
+    const clocked = withContextClock(ctx, contextNow);
+
+    expect(Reflect.ownKeys(clocked)).toEqual(['tenantId', 'userId', 'role']);
+    expect(clocked).toEqual(ctx);
+    expect(JSON.stringify(clocked)).toBe(JSON.stringify(ctx));
+    expect(resolveContextClock(clocked)).toBe(contextNow);
+    expect(resolveContextClock(ctx)).toBeUndefined();
+  });
+
+  it('inheritContextClock は、時計があるときだけ引き継ぐ', () => {
+    const target = authContext('tenant_a');
+
+    inheritContextClock({ from: authContext('tenant_a'), to: target });
+    expect(resolveContextClock(target)).toBeUndefined();
+
+    inheritContextClock({
+      from: withContextClock(authContext('tenant_a'), contextNow),
+      to: target,
+    });
+    expect(resolveContextClock(target)).toBe(contextNow);
+
+    inheritContextClock({ from: authContext('tenant_a'), to: target });
+    expect(resolveContextClock(target)).toBe(contextNow);
+  });
+
+  it('時計を載せたコンテキストのトランザクションだけ、その時計で動く', async () => {
+    const db = createFakeKeelDatabase({ now });
+    const readNow = (tx: RwTxContext<Role>) =>
+      okAsync(verifyWritableTx(tx).map((state) => state.now().toISOString()));
+
+    expect(
+      await db.readWriteTransaction(withContextClock(authContext('tenant_a'), contextNow), readNow),
+    ).toEqual(ok(ok('2030-04-01T00:00:00.000Z')));
+    expect(await db.readWriteTransaction(authContext('tenant_a'), readNow)).toEqual(
+      ok(ok('2026-01-01T00:00:00.000Z')),
     );
   });
 });
