@@ -31,7 +31,7 @@
       }
     },
     {
-      "files": ["**/*.{test,spec}.{ts,tsx,mts,cts}"],
+      "files": ["**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
       "rules": {
         "no-underscore-dangle": "off",
         "unicorn/no-array-sort": "off",

@@ -81,7 +81,7 @@ module.exports = {
       severity: 'error',
       comment:
         '@keel/runtime/testing is a fake database for tests; production code must not import it',
-      from: { path: '^packages/[^/]+/src/', pathNot: '\\.(test|spec)\\.[cm]?tsx?$' },
+      from: { path: '^packages/[^/]+/src/', pathNot: '\\.(test|spec)\\.[cm]?[jt]sx?$' },
       to: { path: RUNTIME_TESTING },
     },
     {
