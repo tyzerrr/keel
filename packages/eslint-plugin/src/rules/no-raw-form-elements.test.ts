@@ -101,6 +101,16 @@ ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
       code: "const p = 'button'; export const F = () => <p />;",
     },
+    {
+      name: '$ や _ で始まる JSX タグでも、禁止要素名を持たない変数は許可される',
+      filename: FORM_FILE,
+      code: "const $Comp = () => <div />; const _tag = 'div'; export const H = () => [<$Comp />, <_tag />, <$missing />];",
+    },
+    {
+      name: '禁止要素以外を束縛した createElement と、要素名を束縛していない createElement は許可される',
+      filename: HELPER_FILE,
+      code: "import { createElement } from 'react'; export const newDiv = createElement.bind(null, 'div'); export const make = createElement.bind(null);",
+    },
   ],
   invalid: [
     ...newBypassCases({
@@ -146,9 +156,9 @@ ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
       ],
     },
     {
-      name: '要素名を束縛した createElement では、呼び出し側の type に応じた部品を案内する',
+      name: '要素名を束縛した createElement は束縛した場所で 1 件だけ報告し、props も束縛していれば type に応じた部品を案内する',
       filename: HELPER_FILE,
-      code: "import { createElement } from 'react'; const input = createElement.bind(null, 'input'); export const view = [input({ type: 'file' }), input({ type: kind })];",
+      code: "import { createElement } from 'react'; const file = createElement.bind(null, 'input', { type: 'file' }); const input = createElement.bind(null, 'input'); export const view = [file(), input({ type: 'file' }), input({ type: kind })];",
       errors: [
         { messageId: 'noRawElement', data: { name: 'input', replacement: 'FileInput' } },
         {
@@ -413,6 +423,25 @@ ruleTester.run('no-raw-form-elements', noRawFormElementsRule, {
           messageId: 'noRawDynamicInput',
           data: { name: 'input', replacement: 'TextField / Checkbox / RadioGroup / FileInput' },
         },
+      ],
+    },
+    {
+      name: '$ や _ で始まる変数を JSX タグに使ってもエラーになる',
+      filename: FORM_FILE,
+      code: "const $tag = 'button'; const _tag = 'input'; export const F = () => <$tag />; export const G = () => <_tag type=\"checkbox\" />;",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'button', replacement: 'Button' } },
+        { messageId: 'noRawElement', data: { name: 'input', replacement: 'Checkbox' } },
+      ],
+    },
+    {
+      name: '要素名を束縛した createElement は、コールバック渡し・export・動的な apply でも束縛した場所でエラーになる',
+      filename: HELPER_FILE,
+      code: "import { createElement } from 'react'; export const Buttons = (xs: readonly object[]) => xs.map(createElement.bind(null, 'button')); export const newSelect = createElement.bind(null, 'select'); const make = createElement.bind(null, 'textarea'); export const view = (args: unknown[]) => make.apply(null, args);",
+      errors: [
+        { messageId: 'noRawElement', data: { name: 'button', replacement: 'Button' } },
+        { messageId: 'noRawElement', data: { name: 'select', replacement: 'Select' } },
+        { messageId: 'noRawElement', data: { name: 'textarea', replacement: 'TextArea' } },
       ],
     },
   ],

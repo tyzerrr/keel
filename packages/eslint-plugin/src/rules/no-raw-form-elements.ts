@@ -1,9 +1,10 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readPropertyKeyName, readStaticString } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
+import { isImmediatelyInvoked, readInvocation } from '../invocation.ts';
 import { listPossibleInvocations, readModuleExport, traceOrigins } from '../origin.ts';
 import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
-import { isComponentName, isElementFactoryName } from '../react-name.ts';
+import { isElementFactoryName } from '../react-name.ts';
 import type {
   InputTypeResolution,
   RawFormElementReplacement,
@@ -31,6 +32,8 @@ const DEFAULT_INPUT_RESOLUTION: InputTypeResolution = {
 };
 
 const UI_PACKAGE_PATH_PATTERN = /(?:^|\/)packages\/ui\//;
+
+const INTRINSIC_JSX_TAG_PATTERN = /^[a-z]|-/;
 
 const REACT_RENDER_MODULES: ReadonlySet<string> = new Set([
   'react',
@@ -168,7 +171,7 @@ export const noRawFormElementsRule = createRule({
       if (node.name.type !== AST_NODE_TYPES.JSXIdentifier) {
         return [];
       }
-      if (!isComponentName(node.name.name)) {
+      if (INTRINSIC_JSX_TAG_PATTERN.test(node.name.name)) {
         return [node.name.name];
       }
       const variable = ASTUtils.findVariable(sourceCode.getScope(node), node.name.name);
@@ -182,19 +185,24 @@ export const noRawFormElementsRule = createRule({
         );
       },
       CallExpression(node) {
+        const { kind: callKind, arguments: supplied } = readInvocation(node);
+        if (supplied === null || (callKind === 'bind' && isImmediatelyInvoked(node))) {
+          return;
+        }
         const [element] = listPossibleInvocations(node, sourceCode, TRACE_OPTIONS)
-          .filter(({ kind }) => kind !== 'bind')
           .filter(({ callee }) =>
             traceOrigins(callee, sourceCode, TRACE_OPTIONS).some(isReactElementFactory),
           )
-          .flatMap(({ arguments: args }) => {
+          .flatMap(({ kind, arguments: args }) => {
             const [type, props] = args ?? [];
-            return type === undefined
+            return type === undefined || !supplied.includes(type)
               ? []
-              : listRawElementNames(type).map((rawName) => ({ rawName, props }));
+              : listRawElementNames(type).map((rawName) => ({ kind, rawName, props }));
           });
         reportIfForbidden(node, element?.rawName, () =>
-          resolvePropsArgumentInputType(element?.props),
+          element?.kind === 'bind' && element.props === undefined
+            ? { kind: 'dynamic' }
+            : resolvePropsArgumentInputType(element?.props),
         );
       },
     };
