@@ -63,7 +63,7 @@ const URL_CREDENTIALS_PATTERN = /(:\/\/[^\s/:]*):(?!\d{1,5}(?:[/?#]|$))[^\s/"]+@
 const JSON_STRING_PROPERTY_PATTERN = /"([^"\\]{1,64})"(\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)/g;
 
 const AUTHORIZATION_HEADER_PATTERN =
-  /\b(authorization["']?\s*[:=]\s*["']?)(?:digest\s+(?=\w+=)[^\r\n]*|(?:bearer|basic|token|api[-_]?key|digest)\s+[^\s"',;]+)/gi;
+  /\b(authorization["']?\s*[:=]\s*["']?)(?:digest(?:[^\S\r\n]|\r?\n[^\S\r\n])+(?=\w+=)[^\r\n]*|(?:bearer|basic|token|api[-_]?key|digest)(?:[^\S\r\n]|\r?\n[^\S\r\n])+[^\s"',;]+)/gi;
 
 const AUTH_SCHEME_PATTERN = /\b(bearer|basic)\s+([A-Za-z0-9\-._~+/]+=*)/gi;
 
@@ -77,6 +77,10 @@ const JWT_PATTERN = /(?<![\w-])((?:[\w-]{0,32}-)?)eyJ[\w-]{2,}\.eyJ[\w-]{2,}\.[\
 
 const KNOWN_KEY_PATTERN =
   /(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|[rs]k_(?:live|test)_[A-Za-z0-9]{10,}|sk-(?=[A-Za-z_-]{0,40}\d)[\w-]{32,}|AIza[\w-]{35,}|glpat-[\w-]{20,}(?:\.\w{2,})*|npm_[A-Za-z0-9]{36,})/g;
+
+const SK_PREFIX = 'sk-';
+
+const RANDOM_KEY_PART_PATTERN = /[A-Z_]|[a-z0-9]{20}/;
 
 const PARAMETER_NAME_PATTERN = /(?<![\w.-])([\w.-]+)(?:=|[ \t]{1,4}=[ \t]{1,4})(?!=)/g;
 
@@ -199,6 +203,11 @@ const redactAuthScheme = (matched: string, scheme: string, credentials: string):
 const redactJsonStringProperty = (matched: string, name: string, separator: string): string =>
   isSecretKey(name) ? `"${name}"${separator}"${QA_SEED_REDACTED_MARKER}"` : matched;
 
+const redactKnownKey = (matched: string): string =>
+  matched.startsWith(SK_PREFIX) && !RANDOM_KEY_PART_PATTERN.test(matched)
+    ? matched
+    : QA_SEED_REDACTED_MARKER;
+
 const redactParameters = (text: string): string => {
   const { redacted, end } = [...text.matchAll(PARAMETER_NAME_PATTERN)].reduce(
     (state, match) => {
@@ -230,7 +239,7 @@ export const redactQaSeedSecrets = (text: string): string =>
       .replace(BEARER_ONLY_PATTERN, QA_SEED_REDACTED_MARKER)
       .replace(AUTH_SCHEME_PATTERN, redactAuthScheme)
       .replace(JWT_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
-      .replace(KNOWN_KEY_PATTERN, QA_SEED_REDACTED_MARKER),
+      .replace(KNOWN_KEY_PATTERN, redactKnownKey),
   );
 
 const redactText = (text: string, localPaths: QaLocalPaths): string =>
