@@ -103,8 +103,8 @@ const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
 
 const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
-  `@pending:(?:${QA_ASSUMPTION_ID_SOURCE})\\)?\\s+(?:[^\\s\\p{L}\\p{N}]+\\s*)?${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
-  'u',
+  `@pending:(?:${QA_ASSUMPTION_ID_SOURCE})\\)?\\s+(?:(?:[^\\s\\p{L}\\p{N}]|\\p{Lm})+\\s*|(?:[^\\s\\p{L}]|\\p{Lm})+\\s+)?${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
+  'iu',
 );
 
 const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;

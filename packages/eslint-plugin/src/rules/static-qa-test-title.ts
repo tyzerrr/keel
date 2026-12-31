@@ -34,14 +34,14 @@ const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
 
 const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
-  `@pending:(?:${QA_ASSUMPTION_ID_SOURCE})\\)?\\s+(?:[^\\s\\p{L}\\p{N}]+\\s*)?${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
-  'u',
+  `@pending:(?:${QA_ASSUMPTION_ID_SOURCE})\\)?\\s+(?:(?:[^\\s\\p{L}\\p{N}]|\\p{Lm})+\\s*|(?:[^\\s\\p{L}]|\\p{Lm})+\\s+)?${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
+  'iu',
 );
 
 const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
 
 const PENDING_FORMAT_HINT =
-  '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を続けてください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ書いてください）';
+  '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を 1 つだけ続け、ID（または閉じ丸括弧）の後ろは空白で区切ってください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ空白で区切って書いてください）';
 
 const LOOP_NODE_TYPES: ReadonlySet<AST_NODE_TYPES> = new Set([
   AST_NODE_TYPES.ForStatement,
@@ -147,9 +147,9 @@ export const staticQaTestTitleRule = createRule<
     },
     schema: [],
     messages: {
-      invalidQaTestTitle: `QA テストのタイトルは [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 の形の文字列リテラルで書いてください。oracle は SPEC:"..." / B2B:<既定 ID> / ${ASSUMPTION_ID_HINT} のいずれかです（違反: {{reason}}）。`,
+      invalidQaTestTitle: `QA テストのタイトルは [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 の形の文字列リテラルで書いてください。oracle は SPEC:"..." / B2B:<既定 ID> / ${ASSUMPTION_ID_HINT} のいずれかです。@pending:A4 や @pending:W3-A12 は ID（または閉じ丸括弧）の後ろに空白を入れ、複数の ID は 1 つずつ空白で区切って書いてください（違反: {{reason}}）。`,
       invalidQaDescribeTitle:
-        'test.describe のタイトルの承認待ちの表記が不正です。@pending:A4 や @pending:W3-A12 の形で、できるだけ各テストの期待挙動の側に書いてください（違反: {{reason}}）。',
+        'test.describe のタイトルの承認待ちの表記が不正です。@pending:A4 や @pending:W3-A12 の形で ID（または閉じ丸括弧）の後ろに空白を入れ、複数の ID は 1 つずつ空白で区切って書いてください（できるだけ各テストの期待挙動の側に書いてください。違反: {{reason}}）。',
     },
   },
   defaultOptions: [],
