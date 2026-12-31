@@ -78,6 +78,13 @@ const JWT_PATTERN = /(?<![\w-])((?:[\w-]{0,32}-)?)eyJ[\w-]{2,}\.eyJ[\w-]{2,}\.[\
 const KNOWN_KEY_PATTERN =
   /(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|[rs]k_(?:live|test)_[A-Za-z0-9]{10,}|sk-(?=[A-Za-z_-]{0,40}\d)[\w-]{32,}|AIza[\w-]{35,}|glpat-[\w-]{20,}(?:\.\w{2,})*|npm_[A-Za-z0-9]{36,})/g;
 
+const TOKEN_PATTERNS: readonly RegExp[] = [
+  PEM_PRIVATE_KEY_PATTERN,
+  URL_CREDENTIALS_PATTERN,
+  JWT_PATTERN,
+  KNOWN_KEY_PATTERN,
+];
+
 const PARAMETER_NAME_PATTERN = /(?<![\w.-])([\w.-]+)(?:=|[ \t]{1,4}=[ \t]{1,4})(?!=)/g;
 
 const PARAMETER_VALUE_PATTERN =
@@ -170,7 +177,7 @@ const hasKeyEnding = (key: string, endings: readonly string[]): boolean => {
   return [1, 2].some((count) => endings.includes(words.slice(-count).join('')));
 };
 
-const isSecretKey = (key: string): boolean => {
+export const isSecretKey = (key: string): boolean => {
   const normalized = key.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
   return (
     SECRET_KEY_PATTERNS.some((pattern) => pattern.test(normalized)) ||
@@ -232,6 +239,9 @@ export const redactQaSeedSecrets = (text: string): string =>
       .replace(JWT_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
       .replace(KNOWN_KEY_PATTERN, QA_SEED_REDACTED_MARKER),
   );
+
+export const hasQaSecretToken = (text: string): boolean =>
+  TOKEN_PATTERNS.some((pattern) => text.search(pattern) !== -1);
 
 const redactText = (text: string, localPaths: QaLocalPaths): string =>
   redactLocalPaths(redactQaSeedSecrets(text), localPaths);
