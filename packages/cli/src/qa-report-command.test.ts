@@ -1120,6 +1120,24 @@ describe('runQaReport のやり直しの履歴', () => {
     });
   });
 
+  it('後の実行が落ちた古い合格を選ぶと、判定と終了コードを変えずに、最新でないと警告する', async () => {
+    const workspace = createWorkspace();
+    await storeRun(workspace, { runId: OLDER_RUN_ID });
+    await storeRun(workspace, { failed: true });
+
+    const result = await run(workspace.cwd, { run: OLDER_RUN_ID });
+
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      runId: OLDER_RUN_ID,
+      verdict: 'passed',
+      attemptHistory: { mark: { attempts: 1 }, laterRuns: { counted: 1, failed: 1 } },
+    });
+    expect(result.markdown).toContain('**この報告は、最新の実行のものではありません。**');
+    expect(result.markdown).not.toContain(WARNING);
+  });
+
   it('リンクでない実ディレクトリの実行は、保存先に無い実行として JSON にだけ入れる', async () => {
     const result = await run(createRun());
 

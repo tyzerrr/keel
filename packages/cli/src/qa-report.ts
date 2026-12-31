@@ -1299,7 +1299,7 @@ export const renderQaReportMarkdown = (params: {
       ? renderAttemptWarning({ history: attempts, accepted: report.ok, localPaths })
       : [];
   const laterFailureWarningBlock =
-    attempts?.status === 'evaluated' ? renderLaterFailureWarning(attempts.laterRuns) : [];
+    attempts.status === 'evaluated' ? renderLaterFailureWarning(attempts.laterRuns) : [];
   const summaryBlock = renderSummary({ report, target, localPaths });
   const aheadNoticeBlock = renderAheadNotice({ testedSha, target, localPaths });
   const runErrorBlock = renderRunError(report, localPaths);
