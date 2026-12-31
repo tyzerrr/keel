@@ -4,7 +4,6 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
-import { PortSchema } from './featuremap.type.ts';
 import {
   ErrnoLikeSchema,
   ProcessIdSchema,
@@ -13,7 +12,8 @@ import {
   QaFilePathSchema,
   type QaRunId,
 } from './qa.type.ts';
-import { POSTGRES_PORT } from './qa-database-port.ts';
+import { parseQaDatabasePorts } from './qa-database-port.ts';
+import type { QaDatabasePort } from './qa-database-port.type.ts';
 import type { QaDatabaseUrl } from './qa-env.type.ts';
 import { newQaFailure } from './qa-guard.ts';
 import {
@@ -57,20 +57,6 @@ const newBoundedName = (name: string): string =>
     ? name
     : `sha256.${createHash('sha256').update(name).digest('hex')}`;
 
-const configFailure = (message: string): QaFailure =>
-  newQaFailure({ category: 'usage_error', code: 'config_invalid', phase: 'PREFLIGHT', message });
-
-const readDatabasePort = (port: string): Result<string, QaFailure> => {
-  const parsed = PortSchema.safeParse(/^\d+$/.test(port) ? Number(port) : null);
-  return parsed.success
-    ? ok(String(parsed.data))
-    : err(
-        configFailure(
-          'DATABASE_URL のポートを読み取れません。URL とクエリの port は、1 から 65535 までの整数で指定してください',
-        ),
-      );
-};
-
 const decodeHost = Result.fromThrowable(
   (host: string): string => decodeURIComponent(host),
   (cause) => cause,
@@ -89,30 +75,25 @@ const newCanonicalHost = (host: string): string => {
     : canonical;
 };
 
-const newDatabaseKey = (host: string, port: string): QaMachineLockKey =>
+const newDatabaseKey = (host: string, port: QaDatabasePort): QaMachineLockKey =>
   newMachineLockKey(`db-${newBoundedName(encodeURIComponent(newCanonicalHost(host)))}-${port}`);
 
 const parseDatabaseKeys = (
   databaseUrl: QaDatabaseUrl,
-): Result<readonly QaMachineLockKey[], QaFailure> => {
-  const parsed = URL.parse(databaseUrl);
-  if (parsed === null) {
-    return err(configFailure('DATABASE_URL を URL として解釈できません'));
-  }
-  const host = decodeHost(parsed.hostname).match(
-    (decoded) => decoded,
-    () => parsed.hostname,
-  );
-  const writtenPort = parsed.port === '' ? POSTGRES_PORT : parsed.port;
-  const queryHost = parsed.searchParams.getAll('host').at(-1) ?? '';
-  const queryPort = parsed.searchParams.getAll('port').at(-1) ?? writtenPort;
-  return readDatabasePort(writtenPort).andThen((port) =>
-    readDatabasePort(queryPort).map((effectivePort) => [
-      newDatabaseKey(host, port),
-      newDatabaseKey(queryHost === '' ? host : queryHost, effectivePort),
-    ]),
-  );
-};
+): Result<readonly QaMachineLockKey[], QaFailure> =>
+  parseQaDatabasePorts(databaseUrl).map(({ written, effective }) => {
+    const parsed = URL.parse(databaseUrl);
+    const urlHost = parsed?.hostname ?? '';
+    const queryHost = parsed?.searchParams.getAll('host').at(-1) ?? '';
+    const host = decodeHost(urlHost).match(
+      (decoded) => decoded,
+      () => urlHost,
+    );
+    return [
+      newDatabaseKey(host, written),
+      newDatabaseKey(queryHost === '' ? host : queryHost, effective),
+    ];
+  });
 
 export const parseQaMachineLockKeys = ({
   databaseUrl,
@@ -128,9 +109,13 @@ export const resolveQaLocksDir = (homeDir: DirectoryPath): Result<DirectoryPath,
   isAbsolute(homeDir)
     ? ok(newDirectoryPath(join(homeDir, '.keel', 'locks')))
     : err(
-        configFailure(
-          'ホームディレクトリを絶対パスで特定できないため、機械全体のロックの置き場所を決められません',
-        ),
+        newQaFailure({
+          category: 'usage_error',
+          code: 'config_invalid',
+          phase: 'PREFLIGHT',
+          message:
+            'ホームディレクトリを絶対パスで特定できないため、機械全体のロックの置き場所を決められません',
+        }),
       );
 
 const ensureLocksDir = Result.fromThrowable(

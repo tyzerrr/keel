@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readQaDatabasePort, verifyQaDatabasePort } from './qa-database-port.ts';
+import { parseQaDatabasePorts, verifyQaDatabasePort } from './qa-database-port.ts';
 import { QaDatabaseServiceSchema, QaPublishedAddressesSchema } from './qa-database-port.type.ts';
 import { QaDatabaseUrlSchema } from './qa-env.type.ts';
 
@@ -10,17 +10,34 @@ const verify = (databaseUrl: string, published: string) =>
     published: QaPublishedAddressesSchema.parse(published),
   });
 
-describe('readQaDatabasePort', () => {
+describe('parseQaDatabasePorts', () => {
   it.each([
-    { databaseUrl: 'postgresql://keel@127.0.0.1:6543/keel_qa', port: '6543' },
-    { databaseUrl: 'postgresql://keel@127.0.0.1/keel_qa', port: '5432' },
-    { databaseUrl: 'postgresql://keel@[::1]/keel_qa', port: '5432' },
-    { databaseUrl: 'postgresql://keel@127.0.0.1:5432/keel_qa?port=6543', port: '6543' },
-    { databaseUrl: 'postgresql://keel@127.0.0.1/keel_qa?port=06543', port: '6543' },
-    { databaseUrl: 'postgresql://keel@127.0.0.1:6543/keel_qa?port=', port: '6543' },
-    { databaseUrl: 'postgresql://keel@127.0.0.1:6543/keel_qa?port=abc', port: '5432' },
-  ])('$databaseUrl のポートは $port', ({ databaseUrl, port }) => {
-    expect(readQaDatabasePort(QaDatabaseUrlSchema.parse(databaseUrl))).toBe(port);
+    { url: 'postgresql://keel@127.0.0.1:6543/keel_qa', written: '6543', effective: '6543' },
+    { url: 'postgresql://keel@127.0.0.1/keel_qa', written: '5432', effective: '5432' },
+    { url: 'postgresql://keel@[::1]/keel_qa', written: '5432', effective: '5432' },
+    { url: 'postgresql://keel@db:5432/keel_qa?port=6543', written: '5432', effective: '6543' },
+    { url: 'postgresql://keel@db/keel_qa?port=006543', written: '5432', effective: '6543' },
+    { url: 'postgresql://keel@db/keel_qa?port=1&port=65535', written: '5432', effective: '65535' },
+  ])('$url は、書いてあるポートが $written、つなぐポートが $effective', (params) => {
+    expect(parseQaDatabasePorts(QaDatabaseUrlSchema.parse(params.url))._unsafeUnwrap()).toEqual({
+      written: params.written,
+      effective: params.effective,
+    });
+  });
+
+  it.each([
+    'postgresql://keel:s3cret@db/keel_qa?port=100000000000000000000000',
+    'postgresql://keel:s3cret@db/keel_qa?port=65536',
+    'postgresql://keel:s3cret@db/keel_qa?port=0',
+    'postgresql://keel:s3cret@db/keel_qa?port=',
+    'postgresql://keel:s3cret@db/keel_qa?port=abc',
+    'postgresql://keel:s3cret@db:0/keel_qa',
+    's3cret',
+  ])('%s は、中身を出さずに config_invalid (exit 2) を返す', (url) => {
+    const failure = parseQaDatabasePorts(QaDatabaseUrlSchema.parse(url))._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject({ exitCode: 2, code: 'config_invalid', phase: 'PREFLIGHT' });
+    expect(failure.message).not.toContain('s3cret');
   });
 });
 
@@ -28,6 +45,7 @@ describe('verifyQaDatabasePort', () => {
   it.each([
     { databaseUrl: 'postgresql://keel@127.0.0.1:6543/keel_qa', published: '0.0.0.0:6543\n' },
     { databaseUrl: 'postgresql://keel@localhost/keel_qa', published: '127.0.0.1:5432\n' },
+    { databaseUrl: 'postgresql://keel@db/keel_qa?port=6543', published: '0.0.0.0:6543\n' },
     {
       databaseUrl: 'postgresql://keel@localhost:6543/keel_qa',
       published: '0.0.0.0:6543\n[::]:6543\n',
@@ -54,6 +72,12 @@ describe('verifyQaDatabasePort', () => {
     expect(failure.message).toContain('6543');
     expect(failure.message).toContain(published.trim().split(':').at(-1));
     expect(failure.message).not.toContain('s3cret');
+  });
+
+  it('クエリの port と違うポートを公開していれば、書いてあるポートと同じでも止める', () => {
+    expect(
+      verify('postgresql://keel@db:5432/keel_qa?port=6543', '0.0.0.0:5432\n')._unsafeUnwrapErr(),
+    ).toMatchObject({ code: 'database_port_mismatch' });
   });
 
   it.each([
