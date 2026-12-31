@@ -136,6 +136,9 @@ export const QaReportErrorCodeSchema = z.enum([
   'attempts_unverifiable',
   'pr_lookup_failed',
   'pr_head_not_tested',
+  'evidence_withheld',
+  'evidence_invalid',
+  'evidence_failed',
   'post_failed',
   'invalid_options',
 ]);

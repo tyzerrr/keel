@@ -1,4 +1,4 @@
-import type { QaFilePath, QaRunReport } from './qa.type.ts';
+import type { QaEnv, QaFilePath, QaRunReport, QaUrl } from './qa.type.ts';
 import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
 import type {
   QaEvidence,
@@ -14,6 +14,7 @@ import type { QaEvidenceBuildIssue, QaEvidenceSaveIssue } from './qa-evidence-bu
 import type { QaEvidencePublishIssue, QaEvidenceReceipt } from './qa-evidence-release.type.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import type { QaEvidenceSettingIssue } from './qa-evidence-setting.type.ts';
+import type { QaLocalPaths } from './qa-redact.type.ts';
 import type { DirectoryPath } from './runner.type.ts';
 
 export type QaReportEvidenceRequest = Pick<QaEvidenceAudienceRequest, 'cwd' | 'repository'> & {
@@ -38,6 +39,24 @@ export type QaReportEvidenceNote =
       readonly dropped: readonly QaEvidenceDrop[];
     })
   | { readonly status: 'omitted' };
+
+export type QaReportEvidenceRecord = Omit<QaEvidenceReceipt, 'decision' | 'audience'> &
+  Extract<QaReportEvidenceNote, { readonly status: 'published' }>;
+
+export type QaReportAttachmentRequest = Omit<
+  QaReportEvidenceRequest,
+  'repository' | 'redaction'
+> & {
+  readonly pullRequestUrl: QaUrl;
+  readonly env: QaEnv;
+  readonly localPaths: QaLocalPaths;
+};
+
+export type QaReportAttachment = {
+  readonly record: QaReportEvidenceRecord;
+  readonly report: QaRunReport;
+  readonly history: QaReportAttemptHistory;
+};
 
 export type QaReportBundle = {
   readonly file: QaFilePath;

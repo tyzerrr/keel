@@ -15,7 +15,13 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { QaRunIdSchema, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
+import {
+  type QaEnv,
+  QaRunIdSchema,
+  QaRunReportSchema,
+  QaShaSchema,
+  QaUrlSchema,
+} from './qa.type.ts';
 import { QaReportAttemptHistorySchema } from './qa-attempts-report.type.ts';
 import {
   newQaEvidenceArchive,
@@ -28,7 +34,11 @@ import { QaSecretValueSchema } from './qa-evidence-secret.type.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import { classifyQaReportVerdict } from './qa-report.ts';
 import { QaRepositoryNameSchema } from './qa-report-command.type.ts';
-import { describeQaReportEvidenceIssue, publishQaReportEvidence } from './qa-report-evidence.ts';
+import {
+  attachQaReportEvidence,
+  describeQaReportEvidenceIssue,
+  publishQaReportEvidence,
+} from './qa-report-evidence.ts';
 import type { QaReportEvidenceIssue } from './qa-report-evidence.type.ts';
 import { DirectoryPathSchema } from './runner.type.ts';
 import { createFakeGitHub } from './testing/qa-gh-fake.ts';
@@ -453,6 +463,193 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     const issue = (await publish(github, runDir))._unsafeUnwrapErr();
 
     expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_changed' } });
+  });
+});
+
+describe('attachQaReportEvidence', () => {
+  type AttachParams = {
+    readonly url?: string;
+    readonly env?: QaEnv;
+    readonly history?: ReturnType<typeof newHistory>;
+  };
+
+  const attach = async (github: FakeGitHub, runDir: string, params: AttachParams = {}) =>
+    attachQaReportEvidence(
+      {
+        cwd: DirectoryPathSchema.parse('/project'),
+        pullRequestUrl: QaUrlSchema.parse(params.url ?? 'https://github.com/example/app/pull/53'),
+        runDir: DirectoryPathSchema.parse(runDir),
+        report: newReport(),
+        history: params.history ?? newHistory(),
+        env: params.env ?? { API_TOKEN: SECRET },
+        localPaths: QaLocalPathsSchema.parse({ projects: ['/project'], homes: [] }),
+      },
+      { exec: github.exec },
+    );
+
+  const newBrokenRun = (runId: string) => ({ runId, reason: 'start_missing' });
+
+  it('PR の URL のリポジトリに上げ、控えと落とした物を 1 つの記録にして返す', async () => {
+    const github = createFakeGitHub();
+    const runDir = createRunDir();
+    writeFileSync(join(runDir, 'web.log'), Buffer.from([0xff, 0xfe, 0x00]));
+
+    const { record } = (await attach(github, runDir))._unsafeUnwrap();
+
+    const content = readFileSync(bundlePathOf(runDir, 'full'));
+    const { manifest } = readQaEvidence(content)._unsafeUnwrap();
+    expect(record).toEqual({
+      status: 'published',
+      method: 'uploaded',
+      kind: 'full',
+      tag: TAG,
+      assetName: ASSET,
+      url: `https://github.com/example/app/releases/download/${TAG}/${ASSET}`,
+      bytes: content.length,
+      sha256: newSha256(content),
+      dropped: manifest.dropped,
+    });
+    expect(github.calls.map(({ cwd }) => cwd)).toContain('/project');
+  });
+
+  it('環境変数の秘密と、保存先とプロジェクトの絶対パスを、まとめに残さない', async () => {
+    const runDir = createRunDir();
+    writeFileSync(join(runDir, 'api.log'), `${SECRET} ${runDir}/trace.zip /project/src/a.ts`);
+
+    await attach(createFakeGitHub(), runDir);
+
+    const bundle = readFileSync(bundlePathOf(runDir, 'full'), 'utf8');
+    expect(bundle).toContain('/trace.zip');
+    expect(bundle).toContain('/src/a.ts');
+    [SECRET, runDir, '/project/src'].forEach((text) => {
+      expect(bundle).not.toContain(text);
+    });
+  });
+
+  it('既定の接続先のホスト名は、秘密の名前の環境変数にあっても伏せない', async () => {
+    const runDir = createRunDir();
+    writeFileSync(join(runDir, 'api.log'), 'listen 127.0.0.1');
+
+    await attach(createFakeGitHub(), runDir, { env: { API_TOKEN: '127.0.0.1' } });
+
+    expect(readFileSync(bundlePathOf(runDir, 'full'), 'utf8')).toContain('listen 127.0.0.1');
+  });
+
+  it('本文に使う報告は、秘密を伏せたまとめの中のものを返す', async () => {
+    const runDir = createRunDir();
+    const env = { ...newReport().env, webUrl: `http://web/${SECRET}/top` };
+    writeFileSync(join(runDir, 'report.json'), JSON.stringify({ ...newReport(), env }));
+
+    const { report } = (await attach(createFakeGitHub(), runDir))._unsafeUnwrap();
+
+    expect(report.runId).toBe(RUN_ID);
+    expect(report.env.webUrl).toMatch(/^http:\/\/web\/.+\/top$/);
+    expect(report.env.webUrl).not.toContain(SECRET);
+  });
+
+  it('使い回したときの履歴は、試行はまとめの中から、この実行より後のことは今の記録から取る', async () => {
+    const github = createFakeGitHub();
+    const runDir = createRunDir();
+    const current = QaReportAttemptHistorySchema.parse({
+      ...newHistory({ dirtyRuns: 1 }),
+      laterRuns: { counted: 1, failed: 1 },
+      brokenRuns: [newBrokenRun(LATER_RUN_ID)],
+    });
+    await attach(github, runDir);
+
+    const { record, history } = (
+      await attach(github, runDir, { history: current })
+    )._unsafeUnwrap();
+
+    expect(record).toMatchObject({ method: 'reused' });
+    expect(history).toEqual({
+      ...newHistory(),
+      laterRuns: { counted: 1, failed: 1 },
+      brokenRuns: [newBrokenRun(LATER_RUN_ID)],
+    });
+  });
+
+  it('前からある壊れた記録を、後の実行のものとして 2 回数えない', async () => {
+    const brokenRuns = [newBrokenRun('qr_20261230_000000_00000000'), newBrokenRun(LATER_RUN_ID)];
+    const history = QaReportAttemptHistorySchema.parse({ ...newHistory(), brokenRuns });
+
+    const attached = await attach(createFakeGitHub(), createRunDir(), { history });
+
+    expect(attached._unsafeUnwrap().history.brokenRuns).toEqual(brokenRuns);
+  });
+
+  it('公開のリポジトリで設定が無ければ evidence_withheld とし、設定の場所を案内する', async () => {
+    const issue = (await attach(createPublicGitHub(), createRunDir()))._unsafeUnwrapErr();
+
+    expect(issue.code).toBe('evidence_withheld');
+    expect(issue.message).toContain('example/app');
+    expect(issue.message).toContain('PUBLIC');
+    expect(issue.message).toContain('"publicEvidence": "text"');
+    expect(issue.message).toContain('既定のブランチ');
+    expect(issue.message).toContain('--no-evidence');
+  });
+
+  it('まとめを作れなければ evidence_invalid、設定やアップロードの失敗は evidence_failed とする', async () => {
+    const broken = createRunDir();
+    writeFileSync(join(broken, 'report.json'), '{');
+    const outputs = { 'release upload': { exitCode: 1, stderr: 'HTTP 500' } };
+
+    const issues = await Promise.all([
+      attach(createFakeGitHub(), broken),
+      attach(createFakeGitHub({ setting: '{' }), createRunDir()),
+      attach(createFakeGitHub({ outputs }), createRunDir()),
+    ]);
+
+    expect(issues.map((issue) => issue._unsafeUnwrapErr())).toEqual([
+      {
+        code: 'evidence_invalid',
+        message: describeQaReportEvidenceIssue({
+          stage: 'bundle',
+          issue: { code: 'report_schema_invalid' },
+        }),
+      },
+      {
+        code: 'evidence_failed',
+        message: describeQaReportEvidenceIssue({
+          stage: 'setting',
+          issue: { code: 'evidence_setting_invalid' },
+        }),
+      },
+      { code: 'evidence_failed', message: expect.stringContaining('gh release upload') },
+    ]);
+  });
+
+  it.each([
+    { label: 'gh の既定と違うホスト', url: 'https://git.example.com/example/app/pull/53', env: {} },
+    {
+      label: 'GH_HOST と違うホスト',
+      url: 'https://github.com/example/app/pull/53',
+      env: { GH_HOST: 'git.example.com' },
+    },
+    { label: 'https でない URL', url: 'http://github.com/example/app/pull/53', env: {} },
+    { label: 'PR でない URL', url: 'https://github.com/example/app/issues/53', env: {} },
+    { label: '名前の足りない URL', url: 'https://github.com/app/pull/53', env: {} },
+  ])('$label なら、gh を呼ばずに evidence_failed とする', async ({ url, env }) => {
+    const github = createFakeGitHub();
+
+    const issue = (await attach(github, createRunDir(), { url, env }))._unsafeUnwrapErr();
+
+    expect(issue.code).toBe('evidence_failed');
+    expect(issue.message).toContain('GH_HOST');
+    expect(github.calls).toHaveLength(0);
+  });
+
+  it.each([
+    { host: 'git.example.com', url: 'https://git.example.com/example/app/pull/53' },
+    { host: 'GIT.example.com', url: 'https://git.example.com/example/app/pull/53' },
+    { host: '', url: 'https://github.com/example/app/pull/53' },
+  ])('GH_HOST=$host と $url なら、同じホストとして続ける', async ({ host, url }) => {
+    const attached = await attach(createFakeGitHub(), createRunDir(), {
+      url,
+      env: { GH_HOST: host },
+    });
+
+    expect(attached._unsafeUnwrap().record).toMatchObject({ method: 'uploaded' });
   });
 });
 

@@ -2,17 +2,28 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import { ErrnoLikeSchema, type QaFilePath, QaFilePathSchema } from './qa.type.ts';
-import { newQaEvidenceAssetName, readQaEvidence } from './qa-evidence.ts';
+import { DEFAULT_DATABASE_URL } from './qa-env.ts';
+import { newQaEvidenceAssetName, newQaEvidenceHistory, readQaEvidence } from './qa-evidence.ts';
 import type { QaEvidence, QaEvidenceKind } from './qa-evidence.type.ts';
 import { readQaEvidenceAudience } from './qa-evidence-audience.ts';
-import type { QaEvidenceAudience } from './qa-evidence-audience.type.ts';
+import type {
+  QaEvidenceAudience,
+  QaEvidenceWithheldAudience,
+} from './qa-evidence-audience.type.ts';
 import { buildQaEvidence, saveQaEvidence } from './qa-evidence-build.ts';
 import { describeQaEvidencePublishIssue, publishQaEvidence } from './qa-evidence-release.ts';
 import type { QaEvidencePublication, QaEvidencePublishIssue } from './qa-evidence-release.type.ts';
+import { listQaSecretValues } from './qa-evidence-secret.ts';
+import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import { describeQaEvidenceSettingIssue, readQaPublicEvidence } from './qa-evidence-setting.ts';
 import type { QaGhDeps } from './qa-gh.type.ts';
+import { readQaLocalPaths } from './qa-redact.ts';
 import { classifyQaReportVerdict } from './qa-report.ts';
+import { type QaReportIssue, QaReportMessageSchema } from './qa-report.type.ts';
+import { type QaRepositoryName, QaRepositoryNameSchema } from './qa-report-command.type.ts';
 import type {
+  QaReportAttachment,
+  QaReportAttachmentRequest,
   QaReportBundle,
   QaReportBundleIssue,
   QaReportEvidence,
@@ -22,6 +33,10 @@ import type {
 import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
 const PRIVATE_DIRECTORY_MODE = 0o700;
+
+const DEFAULT_GITHUB_HOST = 'github.com';
+
+const PULL_REQUEST_PATH_PATTERN = /^\/([^/]+\/[^/]+)\/pull\/[1-9]\d*$/;
 
 const newBundleFailure = (issue: QaReportBundleIssue): QaReportEvidenceIssue => ({
   stage: 'bundle',
@@ -190,3 +205,89 @@ export const describeQaReportEvidenceIssue = (failure: QaReportEvidenceIssue): s
         : describeQaEvidencePublishIssue(failure.issue);
   }
 };
+
+const newIssue = (code: QaReportIssue['code'], message: string): QaReportIssue => ({
+  code,
+  message: QaReportMessageSchema.parse(message),
+});
+
+const describeWithheld = ({ repository, visibility }: QaEvidenceWithheldAudience): string =>
+  `${repository} は非公開でない（${visibility}）ので、証跡を上げず、投稿もしません。文章だけの証跡を誰でも見られるようにしてよければ、既定のブランチの keel.config.json に "qa": { "publicEvidence": "text" } を足してください。不合格とガード違反は、--no-evidence を付けると証跡なしで投稿できます`;
+
+const parsePullRequestRepository = ({
+  pullRequestUrl,
+  env,
+}: QaReportAttachmentRequest): Result<QaRepositoryName, QaReportIssue> => {
+  const { GH_HOST: ghHost = '' } = env;
+  const host = ghHost === '' ? DEFAULT_GITHUB_HOST : ghHost.toLowerCase();
+  const { origin, pathname } = new URL(pullRequestUrl);
+  const name = QaRepositoryNameSchema.safeParse(PULL_REQUEST_PATH_PATTERN.exec(pathname)?.[1]);
+  return origin === `https://${host}` && name.success
+    ? ok(name.data)
+    : err(
+        newIssue(
+          'evidence_failed',
+          `PR の URL（${pullRequestUrl}）から、証跡を上げるリポジトリを決められません。${host} 以外の GitHub を使うときは、GH_HOST にホスト名を設定してください`,
+        ),
+      );
+};
+
+const newRedaction = ({
+  env,
+  localPaths,
+  runDir,
+}: QaReportAttachmentRequest): QaEvidenceRedaction => ({
+  secrets: listQaSecretValues({ ...env, KEEL_QA_DEFAULT_DATABASE_URL: DEFAULT_DATABASE_URL }),
+  localPaths: {
+    ...localPaths,
+    projects: [
+      ...localPaths.projects,
+      ...readQaLocalPaths(runDir, { homeDir: '' }).match(
+        ({ projects }) => projects,
+        () => [],
+      ),
+    ],
+  },
+});
+
+const newAttachment = (
+  { receipt, evidence }: Extract<QaReportEvidence, { readonly decision: 'published' }>,
+  { history }: QaReportAttachmentRequest,
+): QaReportAttachment => {
+  const { decision, audience: _audience, ...upload } = receipt;
+  const past = newQaEvidenceHistory(history, evidence.report.runId).brokenRuns;
+  return {
+    record: { status: decision, ...upload, dropped: evidence.manifest.dropped },
+    report: evidence.report,
+    history: {
+      ...evidence.history,
+      laterRuns: history.laterRuns,
+      brokenRuns: [
+        ...evidence.history.brokenRuns,
+        ...history.brokenRuns.filter((run) => !past.includes(run)),
+      ],
+    },
+  };
+};
+
+export const attachQaReportEvidence = (
+  request: QaReportAttachmentRequest,
+  deps: QaGhDeps,
+): ResultAsync<QaReportAttachment, QaReportIssue> =>
+  parsePullRequestRepository(request)
+    .asyncAndThen((repository) =>
+      publishQaReportEvidence(
+        { ...request, repository, redaction: newRedaction(request) },
+        deps,
+      ).mapErr((issue) =>
+        newIssue(
+          issue.stage === 'bundle' ? 'evidence_invalid' : 'evidence_failed',
+          describeQaReportEvidenceIssue(issue),
+        ),
+      ),
+    )
+    .andThen((published) =>
+      published.decision === 'withheld'
+        ? err(newIssue('evidence_withheld', describeWithheld(published)))
+        : ok(newAttachment(published, request)),
+    );
