@@ -558,8 +558,13 @@ export const Route = createFileRoute('/invoices')({
       line: '  - ls-lint: SKIP (0ms) 対象外 です (理由)\n',
     },
     {
-      context: '空白と改行だけの',
-      reason: ' \n\t',
+      context: '前後に空白や改行のある',
+      reason: ' 対象外です\n',
+      line: '  - ls-lint: SKIP (0ms) 対象外です\n',
+    },
+    {
+      context: '色付けの制御文字列だけの',
+      reason: '\u001b[0m',
       line: '  - ls-lint: SKIP (0ms)\n',
     },
   ])('$context 理由でも SKIP の行を 1 行で表示する', async ({ reason, line }) => {
