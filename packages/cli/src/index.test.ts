@@ -22,6 +22,7 @@ describe('@keel/cli の公開 API', () => {
         'LintReportSchema',
         'QaCaseStatusSchema',
         'QaCategorySchema',
+        'QaChangedFileSchema',
         'QaCommentBodySchema',
         'QaErrorCodeSchema',
         'QaEvidenceManifestSchema',
@@ -38,6 +39,7 @@ describe('@keel/cli の公開 API', () => {
         'QaSeedObservationSchema',
         'QaSeedOptionsSchema',
         'QaSeedReportSchema',
+        'QaShaSchema',
         'QaTestCaseSchema',
         'QaTestFailureSchema',
         'QaTestsReportSchema',
@@ -73,5 +75,25 @@ describe('@keel/cli の公開 API', () => {
         'runVerify',
       ].sort(),
     );
+  });
+
+  it('差分の分類は、公開している部品だけで引数を組み立てて呼べる', async () => {
+    const sha = publicApi.QaShaSchema.parse('a'.repeat(40));
+    const delta = await publicApi.readQaDelta(
+      { cwd: publicApi.DirectoryPathSchema.parse('/repo'), prHeadSha: sha, testedSha: sha },
+      { exec: publicApi.runExec },
+    );
+    const change = publicApi.QaChangedFileSchema.parse({
+      path: 'apps/api/src/index.ts',
+      oldMode: '100644',
+      newMode: '100644',
+    });
+
+    expect(delta._unsafeUnwrap()).toEqual({ kind: 'none' });
+    expect(publicApi.classifyQaDelta({ relation: 'ahead', changes: [change] })).toEqual({
+      kind: 'other',
+      reason: 'not_suite_file',
+      paths: ['apps/api/src/index.ts'],
+    });
   });
 });
