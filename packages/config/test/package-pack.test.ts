@@ -20,6 +20,13 @@ const EXPECTED_WORKSPACE_PACKAGES = [
   '@keel/ui',
 ] as const;
 
+const TEST_FREE_DIST_PACKAGES: readonly string[] = [
+  '@keel/cli',
+  '@keel/eslint-plugin',
+  '@keel/runtime',
+  '@keel/ui',
+];
+
 type ExportTargetValue =
   string | null | readonly ExportTargetValue[] | { readonly [key: string]: ExportTargetValue };
 
@@ -285,6 +292,7 @@ describe('梱包検査ロジックの単体テスト', () => {
         'dist/cli.spec.js',
         'dist/testing/fixture.d.ts',
         'presets/foo.test.ts',
+        'testing/helper.js',
         'test/__snapshots__/bar.snap',
         'tsconfig.json',
         'tsconfig.build.json',
@@ -303,6 +311,7 @@ describe('梱包検査ロジックの単体テスト', () => {
       '@keel/example: tarball に含めてはいけない test file が入っています: presets/foo.test.ts',
       '@keel/example: exports 等で公開していない src/ 配下のファイル が tarball に入っています: src/internal.ts',
       '@keel/example: tarball に含めてはいけない snapshot file が入っています: test/__snapshots__/bar.snap',
+      '@keel/example: tarball に含めてはいけない testing/ 配下のファイル が入っています: testing/helper.js',
       '@keel/example: exports 等で公開していない tsconfig file が tarball に入っています: tsconfig.build.json',
       '@keel/example: exports 等で公開していない tsconfig file が tarball に入っています: tsconfig.json',
       '@keel/example: tarball に含めてはいけない vitest config file が入っています: vitest.config.ts',
@@ -436,5 +445,16 @@ describe('全ワークスペースパッケージの pnpm pack 梱包内容検�
       expect(shebangViolations).toEqual([]);
     },
     PACK_TEST_TIMEOUT_MS,
+  );
+
+  it.each(workspacePackages.filter((pkg) => TEST_FREE_DIST_PACKAGES.includes(pkg.manifest.name)))(
+    '$manifest.name の dist に、テストとテスト用の補助のファイルが無い',
+    ({ dir }) => {
+      const distPaths = readdirSync(join(dir, 'dist'), { recursive: true, encoding: 'utf8' });
+      expect(distPaths).not.toEqual([]);
+      expect(
+        distPaths.filter((path) => /\.(?:test|spec)\.[^/\\]+$|(?:^|[/\\])testing[/\\]/.test(path)),
+      ).toEqual([]);
+    },
   );
 });
