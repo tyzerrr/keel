@@ -1149,6 +1149,7 @@ describe('runCli の qa seed', () => {
       expect(stderr).toContain('~/.keel/locks/port-3101.lock');
       expect(stderr).toContain('pid=777');
       expect(stderr.endsWith('。その実行が残したプロセスは止めていません\n')).toBe(true);
+      expect(stderr.match(/奪いました/g)).toHaveLength(1);
       expect(JSON.parse(stdout)).toMatchObject({ command: `keel qa ${subcommand}` });
     },
   );
