@@ -44,6 +44,11 @@ export type AlreadyExistsError = {
   readonly message: ErrorMessage;
 };
 
+export type StateConflictError = {
+  readonly kind: 'StateConflict';
+  readonly message: ErrorMessage;
+};
+
 export type AbortedError = {
   readonly kind: 'Aborted';
   readonly message: ErrorMessage;
@@ -66,6 +71,7 @@ export type AppError =
   | PermissionDeniedError
   | NotFoundError
   | AlreadyExistsError
+  | StateConflictError
   | AbortedError
   | InternalError
   | UnavailableError;

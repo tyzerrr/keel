@@ -1415,11 +1415,16 @@ const openClientDetail = async (options: {
   readonly closesOnSuccess: boolean;
 }) => {
   const requests: string[] = [];
+  const deleteIdempotencyKeys: Array<string | null> = [];
   vi.stubGlobal(
     'fetch',
     vi.fn<typeof fetch>(async (input, init) => {
       requests.push(`${init?.method} ${String(input)}`);
-      return init?.method === 'DELETE' ? options.deleteResponse() : newClientResponse(1);
+      if (init?.method === 'DELETE') {
+        deleteIdempotencyKeys.push(new Headers(init.headers).get(IDEMPOTENCY_KEY_HEADER));
+        return options.deleteResponse();
+      }
+      return newClientResponse(1);
     }),
   );
 
@@ -1483,6 +1488,7 @@ const openClientDetail = async (options: {
 
   return {
     requests,
+    deleteIdempotencyKeys,
     toggleDetail: () => fireEvent.click(screen.getByRole('button', { name: '開閉' })),
     deleteAndSettle: async (settled: string | null) => {
       fireEvent.click(screen.getByRole('button', { name: '削除' }));
@@ -1568,6 +1574,32 @@ describe('useAppMutation の affectedQueries', () => {
       [DELETE_REQUEST, LIST_REQUEST, DETAIL_REQUEST].toSorted(),
     );
     expect(page.isDetailCached()).toBe(true);
+  });
+
+  it('状態不整合（STATE_CONFLICT）でも何も消さず影響するクエリを再取得し、再試行不可のため冪等キーを捨てる', async () => {
+    const responses = [newErrorResponse('STATE_CONFLICT', 409, false), newClientResponse(2)];
+    const page = await openClientDetail({
+      affectedQueries: (client) => ({
+        ...DELETED_CLIENT(client),
+        invalidate: [{ queryKey: clientQueryKeys.all }],
+      }),
+      deleteResponse: () => responses.shift() ?? newClientResponse(2),
+      closesOnSuccess: false,
+    });
+
+    await page.deleteAndSettle('error');
+
+    expect(page.requests.toSorted()).toEqual(
+      [DELETE_REQUEST, LIST_REQUEST, DETAIL_REQUEST].toSorted(),
+    );
+    expect(page.isDetailCached()).toBe(true);
+
+    await page.deleteAndSettle('success');
+
+    expect(page.deleteIdempotencyKeys).toHaveLength(2);
+    expect(page.deleteIdempotencyKeys[0]).not.toBeNull();
+    expect(page.deleteIdempotencyKeys[1]).not.toBeNull();
+    expect(page.deleteIdempotencyKeys[1]).not.toBe(page.deleteIdempotencyKeys[0]);
   });
 
   it('競合以外の失敗では再取得しない', async () => {

@@ -177,7 +177,7 @@ QA シード・リセット（apps/api/src/__qa/**）に原因があるため停
 <SPEC.md のパス、または Linear Issue 本文をそのまま貼る>
 
 ## Assumptions（実装側が記録した仮決定）
-<`- A1 [...] ...` の一覧をそのまま貼る。無ければ「なし」>
+<`- A1 [...] ...` や `- W3-A1 [...] ...` の一覧をそのまま貼る（ID の接頭辞を変えない）。無ければ「なし」>
 
 ## 裁定手順と 3 択の処置
 1. `e2e/qa/<featureId>.qa.spec.ts` の該当テストと、仕様の正本・`featuremap.json`・B2B 既定（10 種）・Assumptions だけを突き合わせる（`<スキルの場所>/SKILL.md` §2 で許可された型ファイル以外の `apps/**` ソースコードは読まない）。
@@ -206,7 +206,7 @@ QA シード・リセット（apps/api/src/__qa/**）に原因があるため停
 ## 返却形式
 裁定対象: <testId>（<e2e/qa/<featureId>.qa.spec.ts>:<line>）
 裁定結果: <棄却 | 認容 | 仕様の空白>
-根拠とする oracle: <SPEC:"..." | B2B:<id> | A<n> | 該当なし（仕様の空白）>
+根拠とする oracle: <SPEC:"..." | B2B:<id> | A<n> / <接頭辞>-A<n> | 該当なし（仕様の空白）>
 裁定理由: <仕様・B2B 既定・Assumptions に基づく理由を 2〜4 文で>
 変更したブランチ: <なし | qa/<scope>-suite-v<k+1>>
 新しい QA_SHA: <なし | 40桁SHA>
@@ -294,7 +294,7 @@ jq -r --arg id '<testId>' '
 判定結果:
 - <testId または必須ケース id>: <BUG | ASSUMPTION_MISSING | ESCALATE | ENV | テスト側の誤り | テストを足すべき>
   証跡から確かめた事実（時系列）: <1〜3 行>
-  根拠とした oracle: <SPEC:"..." | B2B:<id> | A<n> | 仕様の空白>
+  根拠とした oracle: <SPEC:"..." | B2B:<id> | A<n> / <接頭辞>-A<n> | 仕様の空白>
   テスト修正・追加の具体案（該当するときのみ）: <どの spec に何をどう書く・直すか>
 keel qa report --json 描画確認: ok=<true|false> / exitCode=<0|2|3> / verdict=<verdict> / 未記入確認=<書き漏れの（未記入）なし | 省いた項目のみ（未記入） | 書き漏れの（未記入）あり>
 ```
@@ -496,7 +496,7 @@ GH_PAGER=cat PAGER=cat gh pr create \
 
 ## Follow up するべきこと
 - **keel 再発防止提案（1 ミス = 1 ルール）**: `<testId>` — <keel 側の 型 / Lint / ランタイム / UI 部品 / テスト のどこで構造的に防げるかの提案1行>
-- <残存する人間判断待ち項目（`@pending:A<n>` / `ASSUMPTION_MISSING` / `ESCALATE`）または再判定待ちの残存失敗があれば記載。無ければ上記のみ、提案も無ければ「なし」>
+- <残存する人間判断待ち項目（`@pending:<ID>` / `ASSUMPTION_MISSING` / `ESCALATE`）または再判定待ちの残存失敗があれば記載。無ければ上記のみ、提案も無ければ「なし」>
 
 ## テストで確かめたこと
 - 解消した `testId`: `<直したtestIdのカンマ区切り>`
@@ -554,7 +554,7 @@ QA スイート PR: #<QAスイートPR番号>（`QA_SHA`: `<40桁QA_SHA>`）
 
 ### QA-clients.list-R03
 - 判定案: ESCALATE
-- 期待: A2 に従い請求書が紐づく取引先の削除は 400 FAILED_PRECONDITION で拒否される
+- 期待: A2 に従い請求書が紐づく取引先の削除は 409 STATE_CONFLICT で拒否される
 - 実際: 200 が返り取引先が削除された（A2 自体が不可逆・業務制約に関わる仮決定のため人間の仕様確定も必要）
 - 再現: tenant-a/admin で取引先と紐づく請求書を作成 → 取引先詳細モーダル → 削除 → 削除する
 ```
@@ -615,7 +615,7 @@ QA スイート PR: #<QAスイートPR番号>（`QA_SHA`: `<40桁QA_SHA>`）
 （失敗も未実施も 0 件なら表の代わりに「なし」）
 
 ### 5. 人間にしてほしいこと
-- **承認待ちの Assumption（`@pending:A<n>`）**: <`A<n>`: 内容と該当 `testId` 一覧 | なし>
+- **承認待ちの Assumption（`@pending:<ID>`）**: <`<ID>`（`A<n>` / `<接頭辞>-A<n>`）: 内容と該当 `testId` 一覧 | なし>
 - **仕様の空白（`ASSUMPTION_MISSING` / 未実施の申告 / 未テストの空白論点）**: <論点と該当 `testId` または必須ケース `id` | なし>
 - **エスカレーション（`ESCALATE`）**: <判断が必要な仕様矛盾・業務制約と該当 `testId` または必須ケース `id` | なし>
 - **依存の追加・更新の判断**: <修正に依存の追加・更新が必要と判明して停止した `testId`・必要な依存・理由（独立した `pnpm-lock.yaml` PR の要否） | なし>

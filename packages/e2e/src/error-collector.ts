@@ -11,6 +11,7 @@ import {
   type ErrorCollectorReport,
   type ErrorCollectorState,
   ErrorLikeSchema,
+  ExpectableErrorCodeSchema,
   ExpectableStatusSchema,
   type ExpectedResponseRule,
   ExpectedResponseRuleSchema,
@@ -22,6 +23,8 @@ import {
   PageErrorMessageSchema,
   type QaApiObservation,
   type QaDisqualification,
+  type QaResponseId,
+  QaResponseIdSchema,
   type RequestUrl,
   RequestUrlSchema,
   type RuleViolationMessage,
@@ -38,6 +41,8 @@ import { type LeakDetectorContext, StrictApiErrorBodySchema } from './leak-detec
 
 const UNSERIALIZABLE_PAGE_ERROR = '[unserializable page error]';
 const RETRY_STORM_THRESHOLD = 3;
+const MAX_RESPONSE_ID_COUNT = 1_000;
+const MAX_RESPONSE_ID_BODY_LENGTH = 1_048_576;
 const CHROMIUM_HTTP_CONSOLE_ERROR_PATTERN =
   /^Failed to load resource: the server responded with a status of (\d{3})\b/;
 
@@ -152,8 +157,49 @@ const extractResponseErrorCode = (bodyText: string): ApiErrorCode | undefined =>
   if (!strictBody.success) {
     return undefined;
   }
-  const code = strictBody.data.error.code;
-  return code === 'INTERNAL' || code === 'UNAVAILABLE' ? undefined : code;
+  const parsedCode = ExpectableErrorCodeSchema.safeParse(strictBody.data.error.code);
+  return parsedCode.success ? parsedCode.data : undefined;
+};
+
+const collectIdValuesWithoutRecursion = (json: unknown): readonly QaResponseId[] => {
+  const ids = new Set<QaResponseId>();
+  const pending: unknown[] = [json];
+  for (const node of pending) {
+    if (typeof node !== 'object' || node === null) {
+      continue;
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (typeof value === 'object') {
+        pending.push(value);
+      } else if (key === 'id') {
+        const parsedId = QaResponseIdSchema.safeParse(value);
+        if (parsedId.success) {
+          ids.add(parsedId.data);
+        }
+      }
+    }
+  }
+  return [...ids];
+};
+
+const omitEmptyOrOversizedResponseIds = (
+  ids: readonly QaResponseId[],
+): readonly QaResponseId[] | undefined =>
+  ids.length === 0 || ids.length > MAX_RESPONSE_ID_COUNT ? undefined : ids;
+
+const omitResponseIdsOfUnparseableBody = (_error: string): undefined => undefined;
+
+const extractResponseIds = (response: ObservedResponse): readonly QaResponseId[] | undefined => {
+  if (
+    response.status < 200 ||
+    response.status > 299 ||
+    response.bodyText.length > MAX_RESPONSE_ID_BODY_LENGTH
+  ) {
+    return undefined;
+  }
+  return parseJsonSafely(response.bodyText)
+    .map(collectIdValuesWithoutRecursion)
+    .match(omitEmptyOrOversizedResponseIds, omitResponseIdsOfUnparseableBody);
 };
 
 const buildSortedRuleTrackers = (rules: readonly ExpectedResponseRule[]) =>
@@ -325,6 +371,7 @@ export const evaluateErrorCollectorReport = (state: ErrorCollectorState): ErrorC
       resetRetryStreak();
     }
 
+    const responseIds = extractResponseIds(response);
     observations.push({
       method: response.method,
       path: pathname,
@@ -332,6 +379,7 @@ export const evaluateErrorCollectorReport = (state: ErrorCollectorState): ErrorC
       via: response.via,
       actor: response.actor,
       declared,
+      ...(responseIds === undefined ? {} : { responseIds }),
     });
 
     const leakFindings = inspectApiResponseLeaks({

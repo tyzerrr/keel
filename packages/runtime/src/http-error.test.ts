@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   newAbortedError,
   newAlreadyExistsError,
@@ -7,11 +7,12 @@ import {
   newInvalidArgumentError,
   newNotFoundError,
   newPermissionDeniedError,
+  newStateConflictError,
   newUnauthenticatedError,
   newUnavailableError,
 } from './errors.ts';
-import { toHttpResponse } from './http-error.ts';
-import { ApiErrorResponseSchema } from './http-error.type.ts';
+import { HTTP_ERROR_MAPPING, toHttpResponse } from './http-error.ts';
+import { ApiErrorResponseSchema, ErrorCodeSchema } from './http-error.type.ts';
 
 describe('toHttpResponse', () => {
   it('InvalidArgument は 400 と項目エラーを返し、リトライ不可とする', () => {
@@ -102,6 +103,30 @@ describe('toHttpResponse', () => {
     });
   });
 
+  it('StateConflict は必須のメッセージを持ち 409 STATE_CONFLICT を返し、リトライ不可とする', () => {
+    expectTypeOf<Parameters<typeof newStateConflictError>>().toEqualTypeOf<[message: string]>();
+    const error = newStateConflictError('下書きの請求書だけ編集できます');
+    expect(error).toEqual({
+      kind: 'StateConflict',
+      message: '下書きの請求書だけ編集できます',
+    });
+
+    const response = toHttpResponse(error);
+
+    expect(response).toEqual({
+      status: 409,
+      body: {
+        error: {
+          code: 'STATE_CONFLICT',
+          message: '下書きの請求書だけ編集できます',
+          fieldErrors: [],
+          retryable: false,
+        },
+      },
+    });
+    expect(ApiErrorResponseSchema.safeParse(response.body).success).toBe(true);
+  });
+
   it('Aborted は 409 を返し、読み直してのリトライを許可する', () => {
     expect(toHttpResponse(newAbortedError('競合しました'))).toEqual({
       status: 409,
@@ -151,5 +176,21 @@ describe('toHttpResponse', () => {
 
     expect(response.body.error.message).toBe('メンテナンス中です');
     expect(ApiErrorResponseSchema.safeParse(response.body).success).toBe(true);
+  });
+
+  it('HTTP_ERROR_MAPPING は ErrorCodeSchema の全コードを重複なく対応づける', () => {
+    const mappedCodes = Object.values(HTTP_ERROR_MAPPING).map((entry) => entry.code);
+
+    expect(mappedCodes.toSorted()).toEqual([...ErrorCodeSchema.options].toSorted());
+    expect(HTTP_ERROR_MAPPING.InvalidArgument).toEqual({
+      status: 400,
+      code: 'INVALID_ARGUMENT',
+      retryable: false,
+    });
+    expect(HTTP_ERROR_MAPPING.Aborted).toEqual({
+      status: 409,
+      code: 'ABORTED',
+      retryable: true,
+    });
   });
 });

@@ -1,4 +1,4 @@
-import type { ErrorCode } from '@keel/runtime';
+import { type ErrorCode, HTTP_ERROR_MAPPING } from '@keel/runtime';
 import type { AnyTableRecordId } from '@keel/runtime/record-id';
 import { Result } from 'neverthrow';
 import {
@@ -18,17 +18,11 @@ export const EMPTY_LEAK_DETECTOR_CONTEXT: LeakDetectorContext = {
   tenants: [],
 };
 
-const SERVER_ERROR_CODES: ReadonlySet<ErrorCode> = new Set(['INTERNAL', 'UNAVAILABLE']);
-
-const CLIENT_ERROR_CODES: ReadonlySet<ErrorCode> = new Set([
-  'INVALID_ARGUMENT',
-  'FAILED_PRECONDITION',
-  'UNAUTHENTICATED',
-  'PERMISSION_DENIED',
-  'NOT_FOUND',
-  'ALREADY_EXISTS',
-  'ABORTED',
-]);
+const SERVER_ERROR_CODES: ReadonlySet<ErrorCode> = new Set(
+  Object.values(HTTP_ERROR_MAPPING)
+    .filter((entry) => entry.status >= 500)
+    .map((entry) => entry.code),
+);
 
 const INTERNAL_ERROR_LEAK_PATTERNS: readonly {
   readonly label: string;
@@ -198,8 +192,12 @@ const detectInternalErrorLeaks = (input: LeakInspectionInput): readonly LeakFind
   ];
 };
 
+const classifyErrorCode = (
+  code: (typeof HTTP_ERROR_MAPPING)[keyof typeof HTTP_ERROR_MAPPING]['code'],
+): 'client' | 'server' => (SERVER_ERROR_CODES.has(code) ? 'server' : 'client');
+
 const matchesStatusClass = (status: number, code: ErrorCode): boolean =>
-  status >= 500 ? SERVER_ERROR_CODES.has(code) : CLIENT_ERROR_CODES.has(code);
+  (status >= 500 ? 'server' : 'client') === classifyErrorCode(code);
 
 const detectErrorContractViolations = (input: LeakInspectionInput): readonly LeakFinding[] => {
   if (input.status < 400) {

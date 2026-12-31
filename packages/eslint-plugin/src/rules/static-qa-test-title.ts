@@ -1,7 +1,14 @@
 import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
 import { normalizeFilename, readCalleeName } from '../ast.ts';
 import { createRule } from '../create-rule.ts';
-import { findEnclosingTestCall, isPlaywrightTestCallee, isQaSpecFile } from '../e2e-spec.ts';
+import {
+  findEnclosingTestCall,
+  isPlaywrightDescribeCallee,
+  isPlaywrightTestCallee,
+  isQaSpecFile,
+  QA_ASSUMPTION_ID_PATTERN,
+  QA_ASSUMPTION_ID_SOURCE,
+} from '../e2e-spec.ts';
 import { climbWrappers } from '../expression.ts';
 import { hasSpreadBefore } from '../invocation.ts';
 import { listPossibleInvocations } from '../origin.ts';
@@ -18,7 +25,27 @@ const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
 
 const B2B_ORACLE_PATTERN = /^B2B:(.+)$/;
 
-const ASSUMPTION_ORACLE_PATTERN = /^A\d+$/;
+const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([^\s\]]*))?/gi;
+
+const PENDING_CHUNK_BODY_PATTERN = new RegExp(`^(${QA_ASSUMPTION_ID_SOURCE})[)）]?$`);
+
+const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
+
+const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
+
+const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
+  `@pending:(?:${QA_ASSUMPTION_ID_SOURCE})\\)?\\s+(?:(?:[^\\s\\p{L}\\p{N}]|\\p{Lm})+\\s*|(?:[^\\s\\p{L}]|\\p{Lm})+\\s+)?${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
+  'iu',
+);
+
+const PENDING_MARKER_IN_QUOTE_PATTERN = new RegExp(
+  `@pending:${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9_-])`,
+);
+
+const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
+
+const PENDING_FORMAT_HINT =
+  '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を 1 つだけ続け、ID（または閉じ丸括弧）の後ろは空白で区切ってください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ空白で区切って書いてください）';
 
 const LOOP_NODE_TYPES: ReadonlySet<AST_NODE_TYPES> = new Set([
   AST_NODE_TYPES.ForStatement,
@@ -41,12 +68,61 @@ const readExpectedFeatureId = (filename: string): string | null =>
   QA_FEATURE_ID_PATTERN.exec(normalizeFilename(filename))?.[1] ?? null;
 
 const isValidOracle = (oracle: string): boolean => {
-  if (SPEC_ORACLE_PATTERN.test(oracle) || ASSUMPTION_ORACLE_PATTERN.test(oracle)) {
+  if (SPEC_ORACLE_PATTERN.test(oracle) || QA_ASSUMPTION_ID_PATTERN.test(oracle)) {
     return true;
   }
   const b2bId = B2B_ORACLE_PATTERN.exec(oracle)?.[1];
   return b2bId !== undefined && b2bId.trim().length > 0;
 };
+
+const normalizeAllowedTrailingParen = (chunk: string): string =>
+  chunk.endsWith('）') ? `${chunk.slice(0, -1)})` : chunk;
+
+const extractValidPendingChunkId = (match: RegExpExecArray): string | null => {
+  const [, keyword, body] = match;
+  if (keyword !== 'pending' || body === undefined) {
+    return null;
+  }
+  return PENDING_CHUNK_BODY_PATTERN.exec(body)?.[1] ?? null;
+};
+
+const describeInvalidPendingReason = (title: string): string | null => {
+  const candidates = [...title.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
+  const normalized = title.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
+  const normalizedCandidates = [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
+  const invalidNormalized = normalizedCandidates.find(
+    (match) => extractValidPendingChunkId(match) === null,
+  );
+  if (invalidNormalized !== undefined) {
+    return `@pending 表記 "${invalidNormalized[0]}" が不正です（${PENDING_FORMAT_HINT}）`;
+  }
+  const hasInvalidOriginal = candidates.some((match) => extractValidPendingChunkId(match) === null);
+  const lookalikeCount = [...normalized.matchAll(PENDING_LOOKALIKE_PATTERN)].length;
+  if (
+    hasInvalidOriginal ||
+    lookalikeCount !== candidates.length ||
+    normalizedCandidates.length !== candidates.length ||
+    normalizedCandidates.some(
+      ([match], index) => match !== normalizeAllowedTrailingParen(candidates[index]?.[0] ?? ''),
+    )
+  ) {
+    return `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`;
+  }
+  const followingBareIdMatch = PENDING_FOLLOWING_BARE_ID_PATTERN.exec(normalized);
+  if (followingBareIdMatch !== null) {
+    return `@pending の直後に印のない ID を続けた "${followingBareIdMatch[0]}" は使えません（${PENDING_FORMAT_HINT}）`;
+  }
+  return null;
+};
+
+const hasPendingMarkerOrLookalike = (text: string): boolean =>
+  [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].length > 0 ||
+  describeInvalidPendingReason(text) !== null;
+
+const hasPendingMarkerInSpecQuote = (oracle: string): boolean =>
+  [oracle, oracle.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '')].some((text) =>
+    PENDING_MARKER_IN_QUOTE_PATTERN.test(text),
+  );
 
 const isInsideLoop = (node: TSESTree.Node): boolean => {
   const { parent } = node;
@@ -71,7 +147,10 @@ const isInsideLoop = (node: TSESTree.Node): boolean => {
   return isInsideLoop(parent);
 };
 
-export const staticQaTestTitleRule = createRule<[], 'invalidQaTestTitle'>({
+export const staticQaTestTitleRule = createRule<
+  [],
+  'invalidQaTestTitle' | 'invalidQaDescribeTitle'
+>({
   name: 'static-qa-test-title',
   meta: {
     type: 'problem',
@@ -81,8 +160,9 @@ export const staticQaTestTitleRule = createRule<[], 'invalidQaTestTitle'>({
     },
     schema: [],
     messages: {
-      invalidQaTestTitle:
-        'QA テストのタイトルは [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 の形の文字列リテラルで書いてください。oracle は SPEC:"..." / B2B:<既定 ID> / A<n> のいずれかです（違反: {{reason}}）。',
+      invalidQaTestTitle: `QA テストのタイトルは [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 の形の文字列リテラルで書いてください。oracle は SPEC:"..." / B2B:<既定 ID> / ${ASSUMPTION_ID_HINT} のいずれかです（違反: {{reason}}）。`,
+      invalidQaDescribeTitle:
+        'test.describe のタイトルの承認待ちの表記が不正です。できるだけ各テストの期待挙動の側に書いてください（違反: {{reason}}）。',
     },
   },
   defaultOptions: [],
@@ -99,9 +179,34 @@ export const staticQaTestTitleRule = createRule<[], 'invalidQaTestTitle'>({
 
     return {
       CallExpression(node) {
-        const testInvocations = listPossibleInvocations(node, sourceCode, TRACE_OPTIONS).filter(
-          (invocation) =>
-            invocation.kind !== 'bind' && isPlaywrightTestCallee(invocation.callee, sourceCode),
+        const invocations = listPossibleInvocations(node, sourceCode, TRACE_OPTIONS).filter(
+          (invocation) => invocation.kind !== 'bind',
+        );
+        const describeReason = invocations
+          .filter((invocation) => isPlaywrightDescribeCallee(invocation.callee, sourceCode))
+          .flatMap((invocation) => {
+            const args = invocation.arguments;
+            const firstArg = args === null || hasSpreadBefore(args, 0) ? undefined : args[0];
+            if (
+              firstArg === undefined ||
+              firstArg.type !== AST_NODE_TYPES.Literal ||
+              typeof firstArg.value !== 'string'
+            ) {
+              return [];
+            }
+            const reason = describeInvalidPendingReason(firstArg.value);
+            return reason === null ? [] : [reason];
+          })[0];
+        if (describeReason !== undefined) {
+          context.report({
+            node,
+            messageId: 'invalidQaDescribeTitle',
+            data: { reason: describeReason },
+          });
+        }
+
+        const testInvocations = invocations.filter((invocation) =>
+          isPlaywrightTestCallee(invocation.callee, sourceCode),
         );
         if (testInvocations.length === 0) {
           return;
@@ -139,11 +244,13 @@ export const staticQaTestTitleRule = createRule<[], 'invalidQaTestTitle'>({
           const category = match?.[2];
           const serial = match?.[3];
           const oracle = match?.[4];
+          const expectation = match?.[5];
           if (
             featureId === undefined ||
             category === undefined ||
             serial === undefined ||
-            oracle === undefined
+            oracle === undefined ||
+            expectation === undefined
           ) {
             failureReasons.push(
               'タイトルの形式が [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 に一致しません',
@@ -152,8 +259,22 @@ export const staticQaTestTitleRule = createRule<[], 'invalidQaTestTitle'>({
           }
           if (!isValidOracle(oracle)) {
             failureReasons.push(
-              `oracle "${oracle}" が SPEC:"..." / B2B:<ID> / A<n> のいずれにも一致しません`,
+              `oracle "${oracle}" が SPEC:"..." / B2B:<ID> / ${ASSUMPTION_ID_HINT} のいずれにも一致しません`,
             );
+            continue;
+          }
+          const oracleHasPending = SPEC_ORACLE_PATTERN.test(oracle)
+            ? hasPendingMarkerInSpecQuote(oracle)
+            : hasPendingMarkerOrLookalike(oracle);
+          if (oracleHasPending) {
+            failureReasons.push(
+              `@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`,
+            );
+            continue;
+          }
+          const invalidPendingReason = describeInvalidPendingReason(expectation);
+          if (invalidPendingReason !== null) {
+            failureReasons.push(invalidPendingReason);
             continue;
           }
           if (featureId !== expectedFeatureId) {

@@ -11,7 +11,17 @@ const E2E_SPEC_FILE_PATTERN = /(?:^|\/)e2e\/.+\.spec\.[cm]?[jt]sx?$/;
 const E2E_QA_SPEC_FILE_PATTERN = /(?:^|\/)e2e\/qa\/.+\.qa\.spec\.[cm]?[jt]sx?$/;
 const PACKAGES_E2E_PATTERN = /(?:^|\/)packages\/e2e\//;
 
+export const QA_ASSUMPTION_ID_SOURCE = '(?:[A-Z][A-Z0-9]*-)?A\\d+';
+export const QA_ASSUMPTION_ID_PATTERN = new RegExp(`^${QA_ASSUMPTION_ID_SOURCE}$`);
+
 const TEST_MODIFIERS: ReadonlySet<string> = new Set(['only', 'skip', 'fixme', 'fail']);
+const DESCRIBE_MODIFIERS: ReadonlySet<string> = new Set([
+  'only',
+  'skip',
+  'fixme',
+  'serial',
+  'parallel',
+]);
 const EXTEND_METHODS: ReadonlySet<string> = new Set(['extend']);
 
 export const isE2eSpecFile = (filename: string): boolean => {
@@ -106,6 +116,19 @@ export const isPlaywrightTestCallee = (
       (path.length === 0 ||
         isSamePath(path, ['fail', 'only']) ||
         (path.length === 1 && [...TEST_MODIFIERS].some((name) => isSamePath(path, [name]))))
+    );
+  });
+
+export const isPlaywrightDescribeCallee = (
+  callee: TSESTree.Node,
+  sourceCode: Readonly<TSESLint.SourceCode>,
+): boolean =>
+  traceOrigins(callee, sourceCode, TRACE_OPTIONS).some((origin) => {
+    const path = readTestPath(origin, sourceCode);
+    return (
+      path !== null &&
+      path[0] === 'describe' &&
+      path.slice(1).every((segment) => segment !== null && DESCRIBE_MODIFIERS.has(segment))
     );
   });
 

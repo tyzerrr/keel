@@ -1,4 +1,10 @@
-import { parseCanaryToken, parseTenantId, qaId } from '@keel/runtime';
+import {
+  type ErrorCode,
+  ErrorCodeSchema,
+  parseCanaryToken,
+  parseTenantId,
+  qaId,
+} from '@keel/runtime';
 import { describe, expect, it } from 'vitest';
 import {
   extractLeakDetectorTenantContext,
@@ -134,6 +140,24 @@ describe('inspectApiResponseLeaks', () => {
           error: {
             code: 'NOT_FOUND',
             message: '請求書が見つかりません',
+            fieldErrors: [],
+            retryable: false,
+          },
+        }),
+        actorTenantId: tenantAId,
+        context,
+      }),
+    ).toEqual([]);
+
+    expect(
+      inspectApiResponseLeaks({
+        method: 'PATCH',
+        url: 'http://127.0.0.1:3101/api/invoices/inv-1',
+        status: 409,
+        bodyText: JSON.stringify({
+          error: {
+            code: 'STATE_CONFLICT',
+            message: '下書きの請求書だけ編集できます',
             fieldErrors: [],
             retryable: false,
           },
@@ -361,5 +385,46 @@ describe('inspectApiResponseLeaks', () => {
       }),
     });
     expect(findingsInternal503.map((f) => f.kind)).toEqual(['non_generic_500']);
+  });
+
+  it('エラーコードは、4xx と 5xx のうち対応する側のステータスでだけ許される', () => {
+    const allowedStatusClass: Readonly<Record<ErrorCode, '4xx' | '5xx'>> = {
+      INVALID_ARGUMENT: '4xx',
+      FAILED_PRECONDITION: '4xx',
+      UNAUTHENTICATED: '4xx',
+      PERMISSION_DENIED: '4xx',
+      NOT_FOUND: '4xx',
+      ALREADY_EXISTS: '4xx',
+      STATE_CONFLICT: '4xx',
+      ABORTED: '4xx',
+      INTERNAL: '5xx',
+      UNAVAILABLE: '5xx',
+    };
+    const inspectKinds = (code: ErrorCode, status: number) =>
+      inspectApiResponseLeaks({
+        method: 'GET',
+        url: 'http://127.0.0.1:3101/api/invoices',
+        status,
+        bodyText: JSON.stringify({
+          error: {
+            code,
+            message: GENERIC_INTERNAL_ERROR_MESSAGE,
+            fieldErrors: [],
+            retryable: false,
+          },
+        }),
+      }).map((finding) => finding.kind);
+
+    for (const code of ErrorCodeSchema.options) {
+      const isClientCode = allowedStatusClass[code] === '4xx';
+      expect({ code, kinds: inspectKinds(code, 400) }).toEqual({
+        code,
+        kinds: isClientCode ? [] : ['invalid_error_body'],
+      });
+      expect({ code, kinds: inspectKinds(code, 503) }).toEqual({
+        code,
+        kinds: isClientCode ? ['invalid_error_body'] : [],
+      });
+    }
   });
 });

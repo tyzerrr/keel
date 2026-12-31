@@ -57,7 +57,7 @@ export const requireKeelDatabaseClientInRepositoryRule = createRule<[], 'rawDbTy
     schema: [],
     messages: {
       rawDbTypeInRepository:
-        'DB リポジトリ実装では生の DB 型 ({{name}}) ではなく KeelDatabaseClient を受け取り、createScopedRepo(db(ctx), ctx, table)（または createScopedRepo(db, ctx, table)）でトランザクションコンテキストを透過解決してください。',
+        'DB リポジトリ実装では生の DB 型 ({{name}}) を受け取らず、@keel/runtime の RoTxContext / RwTxContext を受け取って createScopedReader(tx, table) または createScopedRepo(tx, table) 経由でアクセスしてください。',
     },
   },
   defaultOptions: [],
