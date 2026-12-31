@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import {
   type InternalError,
   type InvalidArgumentError,
@@ -35,6 +36,7 @@ import {
   ExitCodeSchema,
 } from './runner.type.ts';
 import { runVerify } from './verify.ts';
+import type { VerifyCheckResult } from './verify.type.ts';
 
 const writeTextFile = Result.fromThrowable(
   (filePath: string, content: string): void => {
@@ -288,16 +290,25 @@ const CHECK_STATUS_LABELS = {
   failed: 'FAIL',
 } as const satisfies Readonly<Record<CheckResult['status'], string>>;
 
+const formatSingleLine = (text: string): string =>
+  stripVTControlCharacters(text)
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
+
 const writeHumanReport = (
   io: CliIo,
   title: string,
   ok: boolean,
-  checks: readonly CheckResult[],
+  checks: readonly ((CheckResult | VerifyCheckResult) & { readonly reason?: string })[],
 ): void => {
   writeStdout(io, `[keel ${title}] ${ok ? 'PASS' : 'FAIL'}\n`);
   checks.forEach((check) => {
     const status = CHECK_STATUS_LABELS[check.status];
-    writeStdout(io, `  - ${check.name}: ${status} (${check.durationMs}ms)\n`);
+    const reason = formatSingleLine(check.reason ?? '');
+    writeStdout(
+      io,
+      `  - ${check.name}: ${status} (${check.durationMs}ms)${reason === '' ? '' : ` ${reason}`}\n`,
+    );
     if (!check.ok) {
       if (check.stdout.length > 0) {
         writeStdout(io, `${check.stdout}\n`);
