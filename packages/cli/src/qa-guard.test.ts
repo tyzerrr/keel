@@ -837,21 +837,28 @@ describe('verifyQaShaGuards (c)', () => {
     },
   );
 
-  it('凍結の時に Git にあった ASCII でない名前のパッチを Git から外して無視しても、凍結し直しを勧めない', async () => {
-    const { cwd } = createQaRepo();
-    mkdirSync(join(cwd, 'patches'));
-    writeFileSync(join(cwd, 'patches', '日本語.patch'), 'x\n');
-    const qaSha = commitAll(cwd, 'qa: freeze with a patch');
-    git(cwd, ['rm', '-q', '--cached', 'patches/日本語.patch']);
-    writeFileSync(join(cwd, '.gitignore'), 'node_modules\npatches\n');
-    commitAll(cwd, 'chore: untrack and ignore the patch');
+  it.each([
+    ['外して無視の設定に入れたとき', 'node_modules\npatches\n'],
+    ['外しただけで無視の設定に入れていないとき', 'node_modules\n'],
+  ])(
+    '凍結の時に Git にあった ASCII でない名前のパッチを Git から外しても、凍結し直しを勧めない（%s）',
+    async (_label, gitignore) => {
+      const { cwd } = createQaRepo();
+      mkdirSync(join(cwd, 'patches'));
+      writeFileSync(join(cwd, 'patches', '日本語.patch'), 'x\n');
+      const qaSha = commitAll(cwd, 'qa: freeze with a patch');
+      git(cwd, ['rm', '-q', '--cached', 'patches/日本語.patch']);
+      writeFileSync(join(cwd, '.gitignore'), gitignore);
+      git(cwd, ['add', '.gitignore']);
+      git(cwd, ['commit', '-q', '-m', 'chore: untrack the patch']);
 
-    const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
-    expect(failure.protectedDiff).toEqual(['patches/日本語.patch']);
-    expect(failure.message).toContain(REMOVED_FROM_GIT);
-    expect(failure.message).not.toContain(OUTSIDE_GIT);
-    expect(failure.message).not.toContain(REFREEZE);
-  });
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure.protectedDiff).toEqual(['patches/日本語.patch']);
+      expect(failure.message).toContain(REMOVED_FROM_GIT);
+      expect(failure.message).not.toContain(OUTSIDE_GIT);
+      expect(failure.message).not.toContain(REFREEZE);
+    },
+  );
 
   it('中身を変えた場合は変更だけを、Git から見えなくする設定がある場合はその設定を文面に出す', async () => {
     const changed = createQaRepoWithKeelFiles();
