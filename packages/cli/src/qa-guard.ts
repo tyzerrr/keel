@@ -367,7 +367,7 @@ const newLaneLockHandle = (lockPath: QaFilePath, initial: QaLockFile): QaLaneLoc
           return err(lockFailure('別の実行に .keel/qa.lock が奪われました'));
         }
         const stagingPath = `${lockPath}.${initial.runId}.update.tmp`;
-        const next: QaLockFile = { ...current, pgids: [...new Set([...current.pgids, ...pgids])] };
+        const next: QaLockFile = { ...current, pgids: [...new Set(pgids)] };
         return writeExclusive(stagingPath, serializeLock(next))
           .andThen(() => replaceFile(stagingPath, lockPath))
           .mapErr(lockFailure);
