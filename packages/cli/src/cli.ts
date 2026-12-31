@@ -23,7 +23,13 @@ import { checkFeatureMap, extractFeatureMap } from './featuremap.ts';
 import type { FeatureMapCheckReport } from './featuremap.type.ts';
 import { runLint } from './lint.ts';
 import { parseQaUsageErrorReport, runQa } from './qa.ts';
-import { type QaExitCode, type QaRunId, QaRunIdSchema, type QaRunReport } from './qa.type.ts';
+import {
+  type QaExitCode,
+  type QaOnNotice,
+  type QaRunId,
+  QaRunIdSchema,
+  type QaRunReport,
+} from './qa.type.ts';
 import { parseQaReportUsageFailure, runQaReport } from './qa-report-command.ts';
 import type { QaReportResult } from './qa-report-command.type.ts';
 import { parseQaSeedUsageErrorReport, runQaSeed } from './qa-seed.ts';
@@ -113,6 +119,12 @@ const writeStdout = (io: CliIo, text: string): void => {
 const writeStderr = (io: CliIo, text: string): void => {
   io.stderr(newStreamText(text));
 };
+
+const writeQaNotice =
+  (io: CliIo): QaOnNotice =>
+  (message) => {
+    writeStderr(io, `${message}\n`);
+  };
 
 const setCode = (io: CliIo, code: 0 | 1): void => {
   io.setExitCode(newExitCode(code));
@@ -562,6 +574,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
               homeDir,
               exec: io.exec,
               isInterrupted: interruption.isInterrupted,
+              onNotice: writeQaNotice(io),
               ...io.qa,
             },
           ),
@@ -698,6 +711,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
               homeDir,
               exec: io.exec,
               isInterrupted: interruption.isInterrupted,
+              onNotice: writeQaNotice(io),
               ...io.qa,
               ...io.qaSeed,
             },

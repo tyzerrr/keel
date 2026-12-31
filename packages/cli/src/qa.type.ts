@@ -945,6 +945,8 @@ export type QaSleep = (durationMs: DurationMs) => ResultAsync<void, never>;
 
 export type QaIsInterrupted = () => boolean;
 
+export type QaOnNotice = (message: string) => void;
+
 export type QaExtractFeatureMap = (
   cwd: DirectoryPath,
 ) => Result<FeatureMap, InvalidArgumentError | InternalError>;
@@ -986,6 +988,7 @@ export type QaDeps = {
   readonly killProcessGroup?: QaKillProcessGroup;
   readonly sleep?: QaSleep;
   readonly isInterrupted?: QaIsInterrupted;
+  readonly onNotice?: QaOnNotice;
   readonly readinessTimeoutMs?: DurationMs;
   readonly readinessIntervalMs?: DurationMs;
   readonly teardownGraceMs?: DurationMs;

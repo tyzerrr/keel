@@ -14,6 +14,7 @@ import type {
   QaKillProcessGroup,
   QaNewRunId,
   QaNow,
+  QaOnNotice,
   QaPhaseName,
   QaPhaseResult,
   QaProbeHealth,
@@ -112,6 +113,7 @@ export type ResolvedQaDeps = {
   readonly killProcessGroup: QaKillProcessGroup;
   readonly sleep: QaSleep;
   readonly isInterrupted: QaIsInterrupted;
+  readonly onNotice: QaOnNotice;
   readonly readinessTimeoutMs: DurationMs;
   readonly readinessIntervalMs: DurationMs;
   readonly teardownGraceMs: DurationMs;

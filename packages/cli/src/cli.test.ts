@@ -1003,13 +1003,14 @@ describe('runCli の qa seed', () => {
 
   const createSeedIo = (options?: { readonly onGetStatus?: number }) => {
     const cwd = createTempProject();
+    const homeDir = createTempProject();
     const spawnedDaemons: { readonly pid: number; exitCode: ExitCode | null }[] = [];
     let nextPid = 9101;
     const qaSeed: QaSeedDeps = {
       now: () => 1_000,
       newRunId: () => RUN_ID,
       env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
-      homeDir: DirectoryPathSchema.parse(createTempProject()),
+      homeDir: DirectoryPathSchema.parse(homeDir),
       checkPortAvailable: () => okAsync(true),
       spawnDaemon: (params) => {
         const daemon: { readonly pid: number; exitCode: ExitCode | null } = {
@@ -1103,7 +1104,7 @@ describe('runCli の qa seed', () => {
         }),
       );
     const { io, read } = createCapturingIo(exec);
-    return { cwd, io: { ...io, qaSeed }, read };
+    return { cwd, homeDir, io: { ...io, qaSeed, qa: qaSeed }, read };
   };
 
   it('--json は標準出力に JSON.parse 可能な keel.qa.seed/v1 だけを出し .keel/qa-seed.json に同じ内容を書く', async () => {
@@ -1119,6 +1120,30 @@ describe('runCli の qa seed', () => {
     expect(parsed.ok).toBe(true);
     expect(readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8')).toBe(stdout);
   });
+
+  it.each(['run', 'seed'])(
+    'qa %s が死んだ実行のロックを奪ったら、理由を標準エラー出力に書き、標準出力は JSON だけに保つ',
+    async (subcommand) => {
+      const { cwd, homeDir, io, read } = createSeedIo();
+      const locksDir = join(homeDir, '.keel', 'locks');
+      mkdirSync(locksDir, { recursive: true });
+      writeFileSync(
+        join(locksDir, 'port-3101.lock'),
+        JSON.stringify({
+          pid: 777,
+          runId: 'qr_20261231_080000_bbbb2222',
+          acquiredAt: '2026-12-31T08:00:00.000Z',
+        }),
+      );
+
+      await runCli(['qa', subcommand, '--json', '--cwd', cwd], io);
+
+      const { stdout, stderr } = read();
+      expect(stderr).toContain('~/.keel/locks/port-3101.lock');
+      expect(stderr).toContain('pid=777');
+      expect(JSON.parse(stdout)).toMatchObject({ command: `keel qa ${subcommand}` });
+    },
+  );
 
   it('--json なしでは人間向けの要約を出力する', async () => {
     const { cwd, io, read } = createSeedIo();
