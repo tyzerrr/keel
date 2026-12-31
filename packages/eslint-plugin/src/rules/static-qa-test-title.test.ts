@@ -16,6 +16,11 @@ const newError = (reason: string) => ({
   data: { reason },
 });
 
+const newDescribeError = (reason: string) => ({
+  messageId: 'invalidQaDescribeTitle' as const,
+  data: { reason },
+});
+
 describe('static-qa-test-title の違反文言', () => {
   it('接頭辞つき前提 ID の例（P2A1-A1）を含む', () => {
     expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain('P2A1-A1');
@@ -103,12 +108,25 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       filename,
       code: `
         import { test } from '../fixtures.ts';
+        test.describe.configure({ mode: 'serial' });
         test.describe('取引先一覧', () => {
           test('[QA-clients.list-H01][A1] 一覧に表示される', async () => {});
           test.only('[QA-clients.list-H02][A1] 単独実行', async () => {});
           test.skip('[QA-clients.list-H03][A1] スキップ', async () => {});
           test.fixme('[QA-clients.list-H04][A1] 修正予定', async () => {});
           test.fail('[QA-clients.list-H05][A1] 失敗予定', async () => {});
+        });
+        test.describe('pending 状態の取引先', () => {
+          test('[QA-clients.list-R01][A2] 削除を拒否する @pending:A2', async () => {});
+        });
+        test.describe('一覧（@pending:A4）', () => {
+          test('[QA-clients.list-R02][A4] 仮決定どおり', async () => {});
+        });
+        test.describe('一覧（@pending:P2A1-A1）', () => {
+          test('[QA-clients.list-R03][P2A1-A1] 接頭辞つき仮決定', async () => {});
+        });
+        test.describe(() => {
+          test('[QA-clients.list-H06][A1] 無名 describe', async () => {});
         });
       `,
     },
@@ -283,6 +301,14 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         test('[QA-clients.list-R14][A4] カンマ列挙 @pending:A4,A5', async () => {});
         test('[QA-clients.list-R15][A4] 読点列挙 @pending:A4、A5', async () => {});
         test('[QA-clients.list-R16][P2A1-A1] 接頭辞列挙 @pending:P2A1-A1,P2A1-A2', async () => {});
+        test('[QA-clients.list-R17][A4] 末尾全角数字 @pending:A4５', async () => {});
+        test('[QA-clients.list-R18][A4] 末尾ゼロ幅数字 @pending:A4\u200B5', async () => {});
+        test('[QA-clients.list-R19][P2A1-A1] 接頭辞末尾全角数字 @pending:P2A1-A1２', async () => {});
+        test('[QA-clients.list-R20][P2A1-A1] 接頭辞末尾ゼロ幅数字 @pending:P2A1-A1\u200B2', async () => {});
+        test('[QA-clients.list-R21][A4] 途中 U+00AD @pen\u00ADding:A4', async () => {});
+        test('[QA-clients.list-R22][A4] 途中 U+200E @pen\u200Eding:A4', async () => {});
+        test('[QA-clients.list-R23][A4] 途中 U+200F @pen\u200Fding:A4', async () => {});
+        test('[QA-clients.list-R24][A4] 末尾 U+00AD 数字 @pending:A4\u00AD5', async () => {});
       `,
       errors: [
         newError(
@@ -324,6 +350,81 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         newError(`@pending の列挙 "@pending:A4、A5" は使えません（${PENDING_FORMAT_HINT}）`),
         newError(
           `@pending の列挙 "@pending:P2A1-A1,P2A1-A2" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+      ],
+    },
+    {
+      name: 'test.describe のタイトルの文字列リテラルにある不正な pending 表記は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.describe('取引先の削除 ＠pending:A2', () => {
+          test('[QA-clients.list-R01][A2] 削除を拒否する', async () => {});
+        });
+        test.describe('一覧 pending:A4', () => {
+          test('[QA-clients.list-R02][A4] 検証', async () => {});
+        });
+        test.describe('一覧 @ pending:A4', () => {
+          test('[QA-clients.list-R03][A4] 検証', async () => {});
+        });
+        test.describe('一覧 @pending:A4, A5', () => {
+          test('[QA-clients.list-R04][A4] 検証', async () => {});
+        });
+        test.describe('一覧 @pending:A4５', () => {
+          test('[QA-clients.list-R05][A4] 検証', async () => {});
+        });
+        test.describe.serial('一覧 ＠pending:P2A1-A1', () => {
+          test('[QA-clients.list-R06][P2A1-A1] 検証', async () => {});
+        });
+        test.describe.only('一覧 @pen\u00ADding:A4', () => {
+          test('[QA-clients.list-R07][A4] 検証', async () => {});
+        });
+      `,
+      errors: [
+        newDescribeError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `@pending の列挙 "@pending:A4, A5" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
