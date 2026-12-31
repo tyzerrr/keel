@@ -202,6 +202,9 @@ export const KeelProjectConfigSchema = z
         backend: z.enum(['docker', 'nix']).optional(),
         apiPort: PortSchema.optional(),
         webPort: PortSchema.optional(),
+        publicEvidence: z
+          .enum(['text'], { message: 'qa.publicEvidence に書ける値は "text" だけです' })
+          .optional(),
       })
       .strict()
       .readonly()
