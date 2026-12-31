@@ -1,7 +1,16 @@
+import { describe, expect, it } from 'vitest';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { noImplicitPartialSearchInE2eRule } from './no-implicit-partial-search-in-e2e.ts';
 
 const ruleTester = newRuleTester();
+
+describe('no-implicit-partial-search-in-e2e の違反文言', () => {
+  it('接頭辞つき前提 ID の例（W3-A12）を含む', () => {
+    expect(noImplicitPartialSearchInE2eRule.meta.messages.noImplicitPartialSearch).toContain(
+      '[W3-A12]',
+    );
+  });
+});
 
 const filename = '/repo/e2e/qa/clients.list.qa.spec.ts';
 
@@ -44,6 +53,21 @@ ruleTester.run('no-implicit-partial-search-in-e2e', noImplicitPartialSearchInE2e
       `,
         '[QA-clients.list-H06][A12] 前方一致検索',
       ),
+    },
+    {
+      name: '接頭辞つきの Assumption ([P2A1-A1] / [W3-A12]) も対象外',
+      filename,
+      code: `
+        import { expect, test } from '../fixtures.ts';
+        test('[QA-clients.list-H07][P2A1-A1] 前方一致検索', async ({ page }) => {
+          await page.getByTestId('clients.search-input').fill('甲商事');
+          await expect(page.getByTestId('clients.table')).toContainText('甲商事_先勝');
+        });
+        test('[QA-clients.list-H08][W3-A12] 部分一致検索', async ({ page }) => {
+          await page.getByTestId('clients.search-input').fill('甲商事');
+          await expect(page.getByTestId('clients.table')).toContainText('株式会社甲商事');
+        });
+      `,
     },
     {
       name: '検索語と完全一致する文字列を期待する場合は許可する',
@@ -253,6 +277,35 @@ ruleTester.run('no-implicit-partial-search-in-e2e', noImplicitPartialSearchInE2e
         await expect(page.getByTestId('clients.table')).toContainText('甲商事_先勝');
       `),
       errors: [{ messageId: 'noImplicitPartialSearch' }],
+    },
+    {
+      name: '不正な接頭辞つき Assumption oracle ([p2-A1] / [P2-A1-A2] / [-A1] / [P2--A1]) は対象外にならない',
+      filename,
+      code: `
+        import { expect, test } from '../fixtures.ts';
+        test('[QA-clients.list-H09][p2-A1] 小文字接頭辞', async ({ page }) => {
+          await page.getByTestId('clients.search-input').fill('甲商事');
+          await expect(page.getByTestId('clients.table')).toContainText('甲商事_先勝');
+        });
+        test('[QA-clients.list-H10][P2-A1-A2] 二重ハイフン', async ({ page }) => {
+          await page.getByTestId('clients.search-input').fill('甲商事');
+          await expect(page.getByTestId('clients.table')).toContainText('甲商事_先勝');
+        });
+        test('[QA-clients.list-H11][-A1] 空接頭辞', async ({ page }) => {
+          await page.getByTestId('clients.search-input').fill('甲商事');
+          await expect(page.getByTestId('clients.table')).toContainText('甲商事_先勝');
+        });
+        test('[QA-clients.list-H12][P2--A1] 連続ハイフン', async ({ page }) => {
+          await page.getByTestId('clients.search-input').fill('甲商事');
+          await expect(page.getByTestId('clients.table')).toContainText('甲商事_先勝');
+        });
+      `,
+      errors: [
+        { messageId: 'noImplicitPartialSearch' },
+        { messageId: 'noImplicitPartialSearch' },
+        { messageId: 'noImplicitPartialSearch' },
+        { messageId: 'noImplicitPartialSearch' },
+      ],
     },
   ],
 });
