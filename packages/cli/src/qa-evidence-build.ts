@@ -3,14 +3,17 @@ import {
   constants,
   type Dirent,
   fstatSync,
+  linkSync,
   lstatSync,
   openSync,
   readdirSync,
   readSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
 import {
@@ -26,12 +29,14 @@ import {
 import {
   newQaEvidenceArchive,
   newQaEvidenceAssetName,
+  newQaEvidenceHistory,
   QA_EVIDENCE_ATTEMPTS_PATH,
   QA_EVIDENCE_REPORT_PATH,
   readQaEvidence,
   renderQaEvidenceJson,
 } from './qa-evidence.ts';
 import {
+  type QaEvidence,
   type QaEvidenceArchive,
   type QaEvidenceDrop,
   type QaEvidenceDropReason,
@@ -76,6 +81,8 @@ const SAFE_NAME_LENGTH = 40;
 const ORDER_DIGITS = 3;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const PRIVATE_FILE_MODE = 0o600;
+const OTHERS_MODE_BITS = 0o077;
+const UNSUPPORTED_PREFIX = 'unsupported-';
 
 const newTestId = (testId: string): QaTestId => QaTestIdSchema.parse(testId);
 
@@ -185,21 +192,24 @@ const newRejected =
   () =>
     err(reason);
 
+const newOrderText = (order: number): string => String(order).padStart(ORDER_DIGITS, '0');
+
 const newCandidate = (params: {
   readonly directory: string;
   readonly name: string;
+  readonly order: number;
   readonly testId: QaTestId | null;
   readonly load: QaEvidenceLoader;
   readonly redaction: QaEvidenceRedaction;
 }): QaEvidenceCandidate => {
-  const { directory, name, testId, load, redaction } = params;
+  const { directory, name, order, testId, load, redaction } = params;
   const safeName = redactQaEvidenceText(name, redaction);
   const path = QaEvidencePathSchema.safeParse(`${directory}/${name}`);
-  return path.success && safeName === name
+  return path.success && safeName === name && !name.startsWith(UNSUPPORTED_PREFIX)
     ? { path: path.data, testId, load }
     : {
         path: QaEvidencePathSchema.parse(
-          `${directory}/unsupported-${safeName.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, SAFE_NAME_LENGTH)}`,
+          `${directory}/${UNSUPPORTED_PREFIX}${newOrderText(order)}-${safeName.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, SAFE_NAME_LENGTH)}`,
         ),
         testId,
         load: newRejected('name_unsupported'),
@@ -236,10 +246,11 @@ const listLogs = (source: QaEvidenceSource): Result<readonly QaEvidenceCandidate
   listEntries(source.runDir).map((entries) =>
     entries
       .filter(({ name }) => name.endsWith('.log'))
-      .map(({ name }) =>
+      .map(({ name }, index) =>
         newCandidate({
           directory: 'logs',
           name,
+          order: index + 1,
           testId: null,
           load: newTextLoader(join(source.runDir, name), source),
           redaction: source.redaction,
@@ -300,18 +311,26 @@ const listCaseArtifacts = (params: {
   const root = join(source.runDir, ARTIFACTS_DIRECTORY, entry.name);
   return listEntries(root).match(
     (files) =>
-      files.flatMap(({ name }) => {
+      files.flatMap(({ name }, index) => {
         const load = newArtifactLoader(join(root, name), source);
         return load === null
           ? []
-          : [newCandidate({ directory, name, testId, load, redaction: source.redaction })];
+          : [
+              newCandidate({
+                directory,
+                name,
+                order: index + 1,
+                testId,
+                load,
+                redaction: source.redaction,
+              }),
+            ];
       }),
     (reason) => [newRejectedDirectory(directory, reason)],
   );
 };
 
-const newCaseDirectory = (order: number): string =>
-  `failures/${String(order).padStart(ORDER_DIGITS, '0')}`;
+const newCaseDirectory = (order: number): string => `failures/${newOrderText(order)}`;
 
 const isTrace = ({ path }: QaEvidenceCandidate): boolean => path.endsWith(`/${TRACE_NAME}`);
 
@@ -394,17 +413,40 @@ const readIdentity = (runDir: string, report: QaRunReport) =>
       ]).mapErr((): QaEvidenceBuildIssue => ({ code: 'run_not_identified' }))
     : err<never, QaEvidenceBuildIssue>({ code: 'run_not_identified' });
 
+const listResults = ({ ok: isOk, category, git, guard, tests }: QaRunReport) => ({
+  isOk,
+  category,
+  git,
+  guard: { ...guard, protectedDiff: guard.protectedDiff.length },
+  counts: [tests.listed, tests.executed, tests.passed, tests.failed, tests.skipped],
+  failedIds: tests.failedIds,
+  pending: tests.pending,
+  failures: tests.failures.map(({ testId, line }) => ({ testId, line })),
+  cases: tests.cases.map(({ testId, line, status }) => ({ testId, line, status })),
+});
+
+const requireSameResults = (
+  original: Pick<QaEvidence, 'report' | 'history'>,
+  saved: QaEvidence,
+): Result<void, QaEvidenceBuildIssue> =>
+  isDeepStrictEqual(listResults(saved.report), listResults(original.report)) &&
+  isDeepStrictEqual(saved.history, original.history)
+    ? ok(undefined)
+    : err({ code: 'redaction_changed_results' });
+
 const requireReadable = (
   archive: QaEvidenceArchive,
+  original: Pick<QaEvidence, 'report' | 'history'>,
 ): Result<QaEvidenceArchive, QaEvidenceBuildIssue> =>
   readQaEvidence(archive.content)
     .mapErr((issue): QaEvidenceBuildIssue => ({ code: 'evidence_rejected', issue }))
+    .andThen((saved) => requireSameResults(original, saved))
     .map(() => archive);
 
 export const buildQaEvidence = ({
   runDir: requestedDir,
   kind,
-  history,
+  history: attemptHistory,
   redaction,
   limits = QA_EVIDENCE_LIMITS,
 }: QaEvidenceRequest): Result<QaEvidenceArchive, QaEvidenceBuildIssue> =>
@@ -414,6 +456,7 @@ export const buildQaEvidence = ({
       readReport(runDir, limits).andThen((report) =>
         readIdentity(runDir, report).andThen(([headSha, qaSha]) => {
           const source: QaEvidenceSource = { runDir, redaction, limits };
+          const history = newQaEvidenceHistory(attemptHistory, report.runId);
           return listLogs(source)
             .mapErr((): QaEvidenceBuildIssue => ({ code: 'run_dir_unreadable' }))
             .map((logs) =>
@@ -429,10 +472,17 @@ export const buildQaEvidence = ({
             .map((collected) =>
               newQaEvidenceArchive({ kind, runId: report.runId, headSha, qaSha, ...collected }),
             )
-            .andThen(requireReadable);
+            .andThen((archive) => requireReadable(archive, { report, history }));
         }),
       ),
     );
+
+const removeFile = Result.fromThrowable(
+  (path: string): void => {
+    rmSync(path, { force: true });
+  },
+  (cause) => cause,
+);
 
 const writeNewFile = Result.fromThrowable(
   (path: string, content: Uint8Array): void => {
@@ -440,6 +490,21 @@ const writeNewFile = Result.fromThrowable(
   },
   (cause) => cause,
 );
+
+const linkNewFile = Result.fromThrowable(
+  (source: string, path: string): void => {
+    linkSync(source, path);
+  },
+  (cause) => cause,
+);
+
+const writeWholeFile = (path: string, content: Uint8Array): Result<void, unknown> => {
+  const partial = `${path}.partial`;
+  return removeFile(partial).andThen(() => {
+    const linked = writeNewFile(partial, content).andThen(() => linkNewFile(partial, path));
+    return removeFile(partial).andThen(() => linked);
+  });
+};
 
 const requireSameContent = (path: string, content: Uint8Array): Result<void, QaEvidenceSaveIssue> =>
   readRegularFile(path, content.length)
@@ -451,17 +516,28 @@ const requireSameContent = (path: string, content: Uint8Array): Result<void, QaE
           : err({ code: 'evidence_exists_with_other_content' }),
     );
 
+const hasPrivateMode = Result.fromThrowable(
+  (path: string): boolean => (lstatSync(path).mode & OTHERS_MODE_BITS) === 0,
+  (): QaEvidenceSaveIssue => ({ code: 'evidence_exists_with_other_content' }),
+);
+
+const requirePrivate = (path: string): Result<void, QaEvidenceSaveIssue> =>
+  hasPrivateMode(path).andThen(
+    (isPrivate): Result<void, QaEvidenceSaveIssue> =>
+      isPrivate ? ok(undefined) : err({ code: 'evidence_exists_unprotected' }),
+  );
+
 export const saveQaEvidence = ({
   directory,
   archive,
 }: QaEvidenceSaveRequest): Result<QaFilePath, QaEvidenceSaveIssue> => {
   const path = join(directory, newQaEvidenceAssetName(archive.manifest.runId));
-  return writeNewFile(path, archive.content)
+  return writeWholeFile(path, archive.content)
     .orElse(
       (cause): Result<void, QaEvidenceSaveIssue> =>
-        readErrnoCode(cause) === 'EEXIST'
-          ? requireSameContent(path, archive.content)
-          : err({ code: 'evidence_write_failed' }),
+        readErrnoCode(cause) === 'EEXIST' ? ok(undefined) : err({ code: 'evidence_write_failed' }),
     )
+    .andThen(() => requireSameContent(path, archive.content))
+    .andThen(() => requirePrivate(path))
     .map(() => newFilePath(path));
 };
