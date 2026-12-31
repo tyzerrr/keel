@@ -47,7 +47,7 @@ const cruiseE2e = async (params: {
   );
 };
 
-describe('e2e/ から apps/ への import の禁止（実バイナリ）', () => {
+describe('e2e/ から apps/ への import の禁止（dependency-cruiser で実際に解析）', () => {
   it.each([
     ['相対パス', "import { amount } from '../apps/api/src/main.ts';\nexport const a = amount;\n"],
     ['型だけ', "import type { amount } from '../apps/api/src/main.ts';\nexport type A = amount;\n"],
