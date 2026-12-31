@@ -16,6 +16,7 @@ export {
   newInvalidArgumentError,
   newNotFoundError,
   newPermissionDeniedError,
+  newStateConflictError,
   newUnauthenticatedError,
   newUnavailableError,
 } from './errors.ts';
@@ -33,6 +34,7 @@ export {
   type InvalidArgumentError,
   type NotFoundError,
   type PermissionDeniedError,
+  type StateConflictError,
   type UnauthenticatedError,
   type UnavailableError,
 } from './errors.type.ts';
