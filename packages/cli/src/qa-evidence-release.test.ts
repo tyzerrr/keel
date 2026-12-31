@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { QaFilePathSchema, QaRunIdSchema, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
 import {
@@ -20,12 +19,20 @@ import { describeQaEvidencePublishIssue, publishQaEvidence } from './qa-evidence
 import type { QaEvidencePublishIssue } from './qa-evidence-release.type.ts';
 import { classifyQaReportVerdict } from './qa-report.ts';
 import { QaRepositoryNameSchema } from './qa-report-command.type.ts';
+import { DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
 import {
-  CheckResultSchema,
-  DirectoryPathSchema,
-  type ExecParams,
-  type ExecRunner,
-} from './runner.type.ts';
+  createFakeGitHub,
+  EMPTY_FAKE_RELEASE as EMPTY,
+  newFakeAsset,
+} from './testing/qa-gh-fake.ts';
+import type {
+  FakeGhAsset,
+  FakeGhCommand,
+  FakeGhOutput,
+  FakeGhRelease,
+  FakeGitHub,
+  FakeGitHubOptions,
+} from './testing/qa-gh-fake.type.ts';
 
 const HEAD = 'a1'.repeat(20);
 const QA_SHA = 'c3'.repeat(20);
@@ -153,150 +160,27 @@ const createFile = (
 const newDigest = (content: Uint8Array): string =>
   `sha256:${createHash('sha256').update(content).digest('hex')}`;
 
-type FakeAsset = {
-  readonly name: string;
-  readonly size: number;
-  readonly digest: string | null;
-  readonly state: string;
-  readonly url?: string;
-};
+const newAsset = (content: Uint8Array, overrides: Partial<FakeGhAsset> = {}): FakeGhAsset =>
+  newFakeAsset(content, { name: ASSET, ...overrides });
 
-type FakeRelease = {
-  readonly isDraft: boolean;
-  readonly isImmutable: boolean;
-  readonly assets: readonly FakeAsset[];
-};
-
-type FakeOutput = {
-  readonly exitCode?: number;
-  readonly stdout?: string;
-  readonly stderr?: string;
-};
-
-type FakeCommand =
-  'repo view' | 'release view' | 'release create' | 'release upload' | 'immutable-releases';
-
-const EMPTY: FakeRelease = { isDraft: false, isImmutable: false, assets: [] };
-const NOT_FOUND: FakeOutput = { exitCode: 1, stderr: 'release not found' };
-
-const newAsset = (content: Uint8Array, overrides: Partial<FakeAsset> = {}): FakeAsset => ({
-  name: ASSET,
-  size: content.length,
-  digest: newDigest(content),
-  state: 'uploaded',
-  ...overrides,
-});
-
-const createGitHub = (
-  params: {
-    readonly release?: FakeRelease;
-    readonly visibility?: string;
-    readonly immutableReleases?: FakeOutput;
-    readonly created?: FakeRelease | null;
-    readonly store?: (asset: FakeAsset) => readonly FakeAsset[];
-    readonly failures?: Partial<Record<FakeCommand, FakeOutput>>;
-    readonly beforeCreate?: FakeRelease;
-    readonly beforeUpload?: FakeRelease;
-  } = {},
-): {
-  readonly exec: ExecRunner;
-  readonly calls: ExecParams[];
-  readonly listCommands: () => readonly string[];
-} => {
-  const calls: ExecParams[] = [];
-  const releases = new Map<string, FakeRelease>(
-    params.release === undefined ? [] : [[TAG, params.release]],
-  );
-  const store = params.store ?? ((asset: FakeAsset) => [asset]);
-
-  const answer = ({ args, cwd }: ExecParams, command: FakeCommand): FakeOutput => {
-    const tag = args[4] ?? '';
-    const release = releases.get(tag);
-    if (command === 'release create' && params.beforeCreate !== undefined) {
-      releases.set(tag, params.beforeCreate);
-    }
-    if (command === 'release upload' && params.beforeUpload !== undefined) {
-      releases.set(tag, params.beforeUpload);
-    }
-    const failure = params.failures?.[command];
-    if (failure !== undefined) {
-      return failure;
-    }
-    switch (command) {
-      case 'repo view':
-        return {
-          stdout: JSON.stringify({
-            nameWithOwner: 'example/app',
-            visibility: params.visibility ?? 'PRIVATE',
-            viewerPermission: 'WRITE',
-          }),
-        };
-      case 'immutable-releases':
-        return params.immutableReleases ?? { stdout: '{"enabled":false}' };
-      case 'release view':
-        return release === undefined
-          ? NOT_FOUND
-          : {
-              stdout: JSON.stringify({
-                ...release,
-                assets: release.assets.map((asset) => ({
-                  url: `https://github.com/example/app/releases/download/${tag}/${asset.name}`,
-                  ...asset,
-                  contentType: 'application/x-tar',
-                })),
-              }),
-            };
-      case 'release create':
-        if (params.created !== null) {
-          releases.set(tag, params.created ?? EMPTY);
-        }
-        return { stdout: `https://github.com/example/app/releases/tag/${tag}` };
-      case 'release upload': {
-        const name = args[5] ?? '';
-        const content = readFileSync(join(cwd, name));
-        releases.set(tag, {
-          ...(release ?? EMPTY),
-          assets: [...(release?.assets ?? []), ...store(newAsset(content, { name }))],
-        });
-        return {};
+const createGitHub = ({
+  release,
+  replaceBefore,
+  ...options
+}: Omit<FakeGitHubOptions, 'releases' | 'beforeAnswer'> & {
+  readonly release?: FakeGhRelease;
+  readonly replaceBefore?: Partial<Record<FakeGhCommand, FakeGhRelease>>;
+} = {}): FakeGitHub =>
+  createFakeGitHub({
+    ...options,
+    releases: release === undefined ? {} : { [TAG]: release },
+    beforeAnswer: ({ command, releases }) => {
+      const replaced = replaceBefore?.[command];
+      if (replaced !== undefined) {
+        releases.set(TAG, replaced);
       }
-    }
-  };
-
-  const nameCommand = ({ args }: ExecParams): FakeCommand => {
-    const line = args.slice(2).join(' ');
-    return line.startsWith('api ')
-      ? 'immutable-releases'
-      : line.startsWith('repo view ')
-        ? 'repo view'
-        : line.startsWith('release view ')
-          ? 'release view'
-          : line.startsWith('release create ')
-            ? 'release create'
-            : 'release upload';
-  };
-
-  return {
-    calls,
-    listCommands: () => calls.map(nameCommand),
-    exec: (call) => {
-      calls.push(call);
-      const output = answer(call, nameCommand(call));
-      const exitCode = output.exitCode ?? 0;
-      return okAsync(
-        CheckResultSchema.parse({
-          status: exitCode === 0 ? 'passed' : 'failed',
-          ok: exitCode === 0,
-          name: call.name,
-          durationMs: 1,
-          exitCode,
-          stdout: output.stdout ?? '',
-          stderr: output.stderr ?? '',
-        }),
-      );
     },
-  };
-};
+  });
 
 const publish = async (
   github: { readonly exec: ExecRunner },
@@ -346,7 +230,7 @@ describe('publishQaEvidence の流れ', () => {
     expect(github.listCommands()).toEqual([
       'repo view',
       'release view',
-      'immutable-releases',
+      'api immutable-releases',
       'release create',
       'release view',
       'release upload',
@@ -424,8 +308,8 @@ describe('publishQaEvidence の流れ', () => {
 
   it('ほかの実行が先に Release を作っていたら、作り直さずに続ける', async () => {
     const github = createGitHub({
-      beforeCreate: EMPTY,
-      failures: {
+      replaceBefore: { 'release create': EMPTY },
+      outputs: {
         'release create': {
           exitCode: 1,
           stderr: `HTTP 422: Validation Failed (${API})\nRelease.tag_name already exists`,
@@ -439,7 +323,7 @@ describe('publishQaEvidence の流れ', () => {
 });
 
 describe('publishQaEvidence のアップロードの失敗', () => {
-  const alreadyExists: FakeOutput = {
+  const alreadyExists: FakeGhOutput = {
     exitCode: 1,
     stderr: `asset under the same name already exists: [${ASSET}]`,
   };
@@ -448,8 +332,8 @@ describe('publishQaEvidence のアップロードの失敗', () => {
     const { path, content } = createFile();
     const github = createGitHub({
       release: EMPTY,
-      beforeUpload: { ...EMPTY, assets: [newAsset(content)] },
-      failures: { 'release upload': alreadyExists },
+      replaceBefore: { 'release upload': { ...EMPTY, assets: [newAsset(content)] } },
+      outputs: { 'release upload': alreadyExists },
     });
 
     expect((await publish(github, path))._unsafeUnwrap()).toEqual(newReceipt(content, 'reused'));
@@ -464,8 +348,14 @@ describe('publishQaEvidence のアップロードの失敗', () => {
     const { path, content } = createFile();
     const github = createGitHub({
       release: EMPTY,
-      beforeUpload: { ...EMPTY, isDraft, assets: [newAsset(content, overrides)] },
-      failures: { 'release upload': alreadyExists },
+      replaceBefore: {
+        'release upload': {
+          ...EMPTY,
+          isDraft,
+          assets: [newAsset(content, overrides)],
+        },
+      },
+      outputs: { 'release upload': alreadyExists },
     });
 
     expect(await failPublish(github, path)).toEqual({
@@ -519,7 +409,7 @@ describe('publishQaEvidence の公開範囲', () => {
 });
 
 describe('publishQaEvidence が上げる前に止まる場合', () => {
-  const expectNoWrite = (github: ReturnType<typeof createGitHub>): void => {
+  const expectNoWrite = (github: FakeGitHub): void => {
     expect(github.listCommands()).not.toContain('release create');
     expect(github.listCommands()).not.toContain('release upload');
   };
@@ -608,7 +498,9 @@ describe('publishQaEvidence が上げる前に止まる場合', () => {
   });
 
   it('変更できない設定のリポジトリでは、空の Release を残さないように、作る前に止まる', async () => {
-    const github = createGitHub({ immutableReleases: { stdout: '{"enabled":true}' } });
+    const github = createGitHub({
+      outputs: { 'api immutable-releases': { stdout: '{"enabled":true}' } },
+    });
     expect(await failPublish(github)).toEqual({ code: 'release_immutable' });
     expectNoWrite(github);
   });
@@ -637,18 +529,23 @@ describe('publishQaEvidence の、変更できない設定の調べ方', () => {
     ['見る権限が無い（404）', 'gh: Not Found (HTTP 404)'],
     ['見る権限が無い（403）', 'gh: Resource not accessible by personal access token (HTTP 403)'],
   ])('%s なら続け、作った Release が変更できなければ止まる', async (_name, stderr) => {
-    const immutableReleases = { exitCode: 1, stderr };
+    const outputs = { 'api immutable-releases': { exitCode: 1, stderr } };
     const { path, content } = createFile();
-    const allowed = await publish(createGitHub({ immutableReleases }), path);
+    const allowed = await publish(createGitHub({ outputs }), path);
     expect(allowed._unsafeUnwrap()).toEqual(newReceipt(content, 'uploaded'));
-    const github = createGitHub({ immutableReleases, created: { ...EMPTY, isImmutable: true } });
+    const github = createGitHub({ outputs, created: { ...EMPTY, isImmutable: true } });
     expect(await failPublish(github)).toEqual({ code: 'release_immutable' });
     expect(github.listCommands()).not.toContain('release upload');
   });
 
   it('回数の制限なら、作らずに失敗', async () => {
     const github = createGitHub({
-      immutableReleases: { exitCode: 1, stderr: 'gh: API rate limit exceeded (HTTP 403)' },
+      outputs: {
+        'api immutable-releases': {
+          exitCode: 1,
+          stderr: 'gh: API rate limit exceeded (HTTP 403)',
+        },
+      },
     });
     expect(await failPublish(github)).toMatchObject({ code: 'gh_rate_limited', command: 'api' });
     expect(github.listCommands()).not.toContain('release create');
@@ -675,7 +572,7 @@ describe('publishQaEvidence の gh の失敗', () => {
   ] as const)(
     '%s の失敗を、成功にも「Release が無い」にも読まない',
     async (command, stderr, code) => {
-      const github = createGitHub({ failures: { [command]: { exitCode: 1, stderr } } });
+      const github = createGitHub({ outputs: { [command]: { exitCode: 1, stderr } } });
       expect(await failPublish(github)).toMatchObject({ code, command });
       expect(github.listCommands().at(-1)).toBe(
         command === 'release create' || command === 'release upload' ? 'release view' : command,
@@ -688,7 +585,7 @@ describe('publishQaEvidence の読めない出力', () => {
   it.each(['null', '{}', '{"isDraft":false,"assets":[]}'])(
     'Release の出力 %j は、「Release が無い」とも読まずに失敗',
     async (stdout) => {
-      const github = createGitHub({ failures: { 'release view': { stdout } } });
+      const github = createGitHub({ outputs: { 'release view': { stdout } } });
       expect(await failPublish(github)).toMatchObject({ code: 'gh_output_invalid' });
       expect(github.listCommands()).toEqual(['repo view', 'release view']);
     },
@@ -711,20 +608,22 @@ describe('publishQaEvidence の控えの URL', () => {
 describe('publishQaEvidence の照合', () => {
   it.each([
     ['アセットが無い', () => [], 'missing'],
-    ['大きさが違う', (asset: FakeAsset) => [{ ...asset, size: asset.size - 1 }], 'size'],
+    ['大きさが違う', (asset: FakeGhAsset) => [{ ...asset, size: asset.size - 1 }], 'size'],
     [
       'ダイジェストが違う',
-      (asset: FakeAsset) => [{ ...asset, digest: `sha256:${'0'.repeat(64)}` }],
+      (asset: FakeGhAsset) => [{ ...asset, digest: `sha256:${'0'.repeat(64)}` }],
       'digest',
     ],
     [
       'ダイジェストの種類が違う',
-      (asset: FakeAsset) => [{ ...asset, digest: asset.digest?.replace('sha256', 'sha512') ?? '' }],
+      (asset: FakeGhAsset) => [
+        { ...asset, digest: asset.digest?.replace('sha256', 'sha512') ?? '' },
+      ],
       'digest',
     ],
-    ['ダイジェストが無い', (asset: FakeAsset) => [{ ...asset, digest: null }], 'digest_missing'],
-    ['上げ終わっていない', (asset: FakeAsset) => [{ ...asset, state: 'starter' }], 'incomplete'],
-    ['名前が違う', (asset: FakeAsset) => [{ ...asset, name: `x-${asset.name}` }], 'missing'],
+    ['ダイジェストが無い', (asset: FakeGhAsset) => [{ ...asset, digest: null }], 'digest_missing'],
+    ['上げ終わっていない', (asset: FakeGhAsset) => [{ ...asset, state: 'starter' }], 'incomplete'],
+    ['名前が違う', (asset: FakeGhAsset) => [{ ...asset, name: `x-${asset.name}` }], 'missing'],
   ])('上げた後に %s ときは失敗', async (_name, store, reason) => {
     const github = createGitHub({ release: EMPTY, store });
     expect(await failPublish(github)).toEqual({ code: 'asset_unverified', reason });
@@ -764,7 +663,7 @@ describe('describeQaEvidencePublishIssue', () => {
       await failPublish(createGitHub(), path),
       await failPublish(
         createGitHub({
-          failures: { 'release upload': { exitCode: 1, stderr: `${directory} ${token}` } },
+          outputs: { 'release upload': { exitCode: 1, stderr: `${directory} ${token}` } },
         }),
       ),
       { code: 'evidence_unreadable' },
