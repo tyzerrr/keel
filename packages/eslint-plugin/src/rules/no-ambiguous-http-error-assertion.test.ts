@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'vitest';
 import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { noAmbiguousHttpErrorAssertionRule } from './no-ambiguous-http-error-assertion.ts';
@@ -288,4 +289,14 @@ ruleTester.run('no-ambiguous-http-error-assertion', noAmbiguousHttpErrorAssertio
       ],
     },
   ],
+});
+
+describe('no-ambiguous-http-error-assertion のメッセージ', () => {
+  it('409 の案内に STATE_CONFLICT を含め、FAILED_PRECONDITION を keel の実行条件・読み取りの上限として説明する', () => {
+    const message = noAmbiguousHttpErrorAssertionRule.meta.messages.ambiguousHttpErrorAssertion;
+
+    expect(message).toContain("'STATE_CONFLICT'");
+    expect(message).toContain("'FAILED_PRECONDITION'（keel の実行条件・読み取りの上限");
+    expect(message).not.toContain('状態遷移の前提条件違反');
+  });
 });
