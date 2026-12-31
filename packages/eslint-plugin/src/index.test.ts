@@ -230,8 +230,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(49);
-    expect(strictKeys.size).toBe(76);
+    expect(recommendedKeys.size).toBe(50);
+    expect(strictKeys.size).toBe(77);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -247,7 +247,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(125);
+    expect(severities).toHaveLength(127);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -644,6 +644,12 @@ describe('@keel/eslint-plugin', () => {
       'require-count-before-read-all-in-e2e',
       '/repo/e2e/qa/clients.list.qa.spec.ts',
       "import { expect, test } from '../fixtures.ts'; test('t', async ({ page }) => { await page.getByTestId('clients.table.row').allTextContents(); });",
+    ],
+    [
+      'recommended',
+      'no-event-read-in-deferred-callback',
+      '/repo/apps/web/src/features/members/pages/MembersPage.tsx',
+      "import { useState } from 'react'; export const MembersPage = () => { const [name, setName] = useState(''); return <NameField onChange={(event) => { setName(() => event.currentTarget.value); }} />; };",
     ],
     [
       'recommended',
