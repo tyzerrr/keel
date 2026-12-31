@@ -1,3 +1,5 @@
+import { MEMBERS_PAGE_FILE, newMembersPage } from './closed-cases.ts';
+
 const DB_FILE = 'apps/api/src/adapter/infrastructure/invoice-gateway.ts';
 const WEB_FILE = 'apps/web/src/features/invoices/components/invoice-view.tsx';
 const SHARED_FILE = 'packages/shared/src/invoice-helper.ts';
@@ -74,6 +76,199 @@ export const INTENTIONAL_LIMIT_CASES = [
       'no-production-to-test-imports',
     ],
     code: "const obj = { run: (q: string): string => q };\nexport { obj };\nexport const invoke = (): string => obj.run('DELETE FROM invoices');\n",
+  },
+] as const;
+
+export const RULE_SCOPE_LIMIT_CASES = [
+  {
+    name: 'event-read-limit-props-setter',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'props で受け取った setX の更新関数の中で読む',
+    reason: 'useState の戻り値だと、このファイルだけでは分からない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      reactImports: 'type ReactElement',
+      props:
+        'props: { readonly draft: { readonly name: string }; readonly setDraft: (update: (prev: { readonly name: string }) => { readonly name: string }) => void }',
+      setup: 'const { draft } = props;',
+      attribute:
+        'onChange={(event) => { props.setDraft((prev) => ({ ...prev, name: event.currentTarget.value })); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-custom-hook-setter',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: '自作フックが返した setX の更新関数の中で読む',
+    reason: 'useState の戻り値だと、このファイルだけでは分からない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      reactImports: 'type ReactElement',
+      imports: "import { useMemberDraft } from '../hooks/use-member-draft.ts';\n",
+      setup: 'const { draft, setDraft } = useMemberDraft();',
+      attribute:
+        'onChange={(event) => { setDraft((prev) => ({ ...prev, name: event.currentTarget.value })); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-indexed-setter',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'useState のタプルから添字で取り出した setX の更新関数の中で読む',
+    reason: '添字の 0（値）と 1（setX）を、共通の追跡が区別しない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      setup: "const state = useState({ name: '' });\n  const [draft] = state;",
+      attribute: 'onChange={(event) => { state[1](() => ({ name: event.currentTarget.value })); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-other-file-function',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'イベントを丸ごと別のファイルの関数に渡し、その中で読む',
+    reason: '呼び出し先の中身は、このファイルだけでは分からない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      imports: "import { readMemberName } from '../model/read-member-name.ts';\n",
+      attribute:
+        'onChange={(event) => { setDraft((prev) => ({ ...prev, name: readMemberName(event) })); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-local-reader',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: '同期の部分で作った関数を、更新関数の中で呼び出す',
+    reason: '関数がいつ呼び出されるかは追わない（読み取りは更新関数の外に書かれている）',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      attribute:
+        'onChange={(event) => { const readName = (): string => event.currentTarget.value; setDraft((prev) => ({ ...prev, name: readName() })); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-updater-factory',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: '更新関数を返す関数の戻り値を setX に渡す',
+    reason: '関数の戻り値は追わない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      attribute:
+        'onChange={(event) => { const rename = () => (prev: { readonly name: string }) => ({ ...prev, name: event.currentTarget.value }); setDraft(rename()); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-set-timeout',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'setTimeout のコールバックの中で読む',
+    reason: '決めた 2 つの場所（useState の更新関数・await の後）に入っていない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      attribute:
+        'onChange={(event) => { setTimeout(() => { setDraft({ name: event.currentTarget.value }); }, 0); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-queue-microtask',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'queueMicrotask のコールバックの中で読む',
+    reason: '決めた 2 つの場所（useState の更新関数・await の後）に入っていない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      attribute:
+        'onChange={(event) => { queueMicrotask(() => { setDraft({ name: event.currentTarget.value }); }); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-promise-then',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'Promise.then のコールバックの中で読む',
+    reason: '決めた 2 つの場所（useState の更新関数・await の後）に入っていない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      props: 'props: { readonly save: () => Promise<void> }',
+      attribute:
+        'onChange={(event) => { void props.save().then(() => { setDraft({ name: event.currentTarget.value }); }); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-reducer-action',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'useReducer の dispatch にイベントを渡し、reducer の中で読む',
+    reason: 'reducer の引数がイベントを含むことは追わない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      reactImports: 'type ChangeEvent, type ReactElement, useReducer',
+      setup:
+        "const [draft, dispatch] = useReducer((prev: { readonly name: string }, action: { readonly event: ChangeEvent<HTMLInputElement> }) => ({ ...prev, name: action.event.currentTarget.value }), { name: '' });",
+      attribute: 'onChange={(event) => { dispatch({ event }); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-use-optimistic',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'useOptimistic の更新関数の中で読む',
+    reason: '決めた 2 つの場所（useState の更新関数・await の後）に入っていない',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      reactImports: 'type ReactElement, useOptimistic',
+      props: 'props: { readonly saved: { readonly name: string } }',
+      setup: 'const [draft, addDraft] = useOptimistic(props.saved);',
+      attribute:
+        'onChange={(event) => { addDraft((prev) => ({ ...prev, name: event.currentTarget.value })); }}',
+    }),
+  },
+  {
+    name: 'event-read-limit-custom-attribute-target',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'DOM のイベント名ではない on 属性に渡した関数で、target を読む',
+    reason: 'イベントではない値（リンクの target など）と区別できない。currentTarget なら報告する',
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      attribute:
+        'onQueryInput={(event) => { setDraft((prev) => ({ ...prev, name: event.target.value })); }}',
+    }),
+  },
+] as const;
+
+export const RULE_OUT_OF_SCOPE_CASES = [
+  {
+    name: 'event-read-out-of-scope-transition-sync-part',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'startTransition / useTransition に渡した関数の同期の部分で読む',
+    reason: 'React がその場で同期に呼ぶので、currentTarget は null にならず、落ちない',
+    measuredWith: 'React 19.3.1 / jsdom 26.1.0',
+    measurements: [
+      { place: 'ハンドラの同期の部分', currentTarget: 'BUTTON', target: 'BUTTON' },
+      {
+        place: 'startTransition / useTransition の関数の同期の部分',
+        currentTarget: 'BUTTON',
+        target: 'BUTTON',
+      },
+      {
+        place: 'startTransition / useTransition の関数の中の await の後',
+        currentTarget: null,
+        target: 'BUTTON',
+      },
+      {
+        place: 'useState の更新関数（待っている更新がないときの 1 つ目。その場で実行される）',
+        currentTarget: 'BUTTON',
+        target: 'BUTTON',
+      },
+      { place: 'useState の更新関数（2 つ目から）', currentTarget: null, target: 'BUTTON' },
+      { place: 'ハンドラの await の後', currentTarget: null, target: 'BUTTON' },
+    ],
+    reviewWhen: '実測に使った React の版が上がったら見直す',
+    measurementTest: {
+      file: 'packages/ui/src/react-event-current-target.test.tsx',
+      title:
+        'startTransition / useTransition に渡した関数の同期の部分では currentTarget は null にならない',
+    },
+    filePath: MEMBERS_PAGE_FILE,
+    code: newMembersPage({
+      reactImports: 'type ReactElement, startTransition, useState, useTransition',
+      setup:
+        "const [draft, setDraft] = useState({ name: '' });\n  const [, startSaving] = useTransition();",
+      attribute:
+        'onChange={(event) => { startTransition(() => { setDraft({ name: event.currentTarget.value }); }); startSaving(() => { setDraft({ name: event.target.value }); }); }}',
+    }),
   },
 ] as const;
 
