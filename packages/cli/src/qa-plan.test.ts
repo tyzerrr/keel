@@ -2072,4 +2072,42 @@ describe('evaluateQaCoverage: DELETE だけのサブリソースの cross_tenant
       'covered',
     );
   });
+
+  it('R7: 対象の ID や親の ID の途中までしか一致しない DELETE は打ち消さない', () => {
+    const ownerRemoves = (path: string): RawCall =>
+      newCall({ method: 'DELETE', path, status: 204, tenant: 'tenant-a' });
+
+    expect(
+      judge([
+        { ...ownerCreates, responseIds: ['att-10'] },
+        ownerRemoves('/api/invoices/inv-1/attachments/att-1'),
+        { ...otherTenantDeletes, path: '/api/invoices/inv-1/attachments/att-10' },
+      ]),
+    ).toBe('covered');
+    expect(
+      judge([
+        { ...ownerCreates, path: '/api/invoices/inv-10/attachments' },
+        ownerRemoves('/api/invoices/inv-1'),
+        { ...otherTenantDeletes, path: '/api/invoices/inv-10/attachments/att-1' },
+      ]),
+    ).toBe('covered');
+  });
+
+  it('/ を含まないパスでは、末尾の 1 文字を落としたパスを一覧とみなさない', () => {
+    expect(
+      judge(
+        [
+          { ...ownerCreates, path: 'tok-', responseIds: ['tok-1'] },
+          { ...otherTenantDeletes, path: 'tok-1' },
+        ],
+        {
+          route: '{id}',
+          apis: [
+            { method: 'POST', path: 'tok-' },
+            { method: 'DELETE', path: '{id}' },
+          ],
+        },
+      ),
+    ).toBe('untested');
+  });
 });
