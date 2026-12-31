@@ -15,6 +15,7 @@ import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   type CheckResult,
   CheckResultSchema,
+  type CommandName,
   CommandNameSchema,
   type DirectoryPath,
   type ExecRunner,
@@ -120,12 +121,31 @@ const newMissingTask =
       .asyncAndThen((result) => okAsync(result));
 
 const newExecTask =
-  (cwd: DirectoryPath, name: string, binName: string, args: readonly string[]): LintTask =>
+  (params: {
+    readonly cwd: DirectoryPath;
+    readonly name: string;
+    readonly binName: string;
+    readonly newInvocation: (bin: CommandName) => {
+      readonly command: string;
+      readonly args: readonly string[];
+    };
+  }): LintTask =>
   (exec) =>
-    validateZodSchema(CommandNameSchema, binName)
-      .andThen((command) => parseExecParams({ name, command: resolveBin(cwd, command), args, cwd }))
+    validateZodSchema(CommandNameSchema, params.binName)
       .mapErr(newInternalError)
-      .asyncAndThen(exec);
+      .asyncAndThen((binName) =>
+        resolveBin(binName).match(
+          (bin) =>
+            parseExecParams({
+              name: params.name,
+              cwd: params.cwd,
+              ...params.newInvocation(bin),
+            })
+              .mapErr(newInternalError)
+              .asyncAndThen(exec),
+          ({ message }) => newMissingTask(params.name, message)(exec),
+        ),
+      );
 
 const newConfiguredTask = (
   cwd: DirectoryPath,
@@ -137,7 +157,13 @@ const newConfiguredTask = (
   },
 ): LintTask =>
   selectConfig(cwd, spec.candidates).match(
-    (configName) => newExecTask(cwd, spec.name, spec.binName, spec.newArgs(configName)),
+    (configName) =>
+      newExecTask({
+        cwd,
+        name: spec.name,
+        binName: spec.binName,
+        newInvocation: (bin) => ({ command: bin, args: spec.newArgs(configName) }),
+      }),
     (message) => newMissingTask(spec.name, message),
   );
 
@@ -156,22 +182,19 @@ const newOxlintExecTask = (
     '--no-ignore=vcs,cli',
     '.',
   ];
-  return (exec) =>
-    validateZodSchema(CommandNameSchema, 'oxlint')
-      .andThen((command) => {
-        const resolvedOxlint = resolveBin(cwd, command);
-        return tsgolintPath === undefined
-          ? parseExecParams({ name: 'oxlint', command: resolvedOxlint, args: oxlintArgs, cwd })
-          : parseExecParams({
-              name: 'oxlint',
-              command: 'env',
-              args: [`OXLINT_TSGOLINT_PATH=${tsgolintPath}`, resolvedOxlint, ...oxlintArgs],
-              cwd,
-            });
-      })
-      .mapErr(newInternalError)
-      .asyncAndThen(exec)
-      .andThen(enrichOxlintResult);
+  const task = newExecTask({
+    cwd,
+    name: 'oxlint',
+    binName: 'oxlint',
+    newInvocation: (bin) =>
+      tsgolintPath === undefined
+        ? { command: bin, args: oxlintArgs }
+        : {
+            command: 'env',
+            args: [`OXLINT_TSGOLINT_PATH=${tsgolintPath}`, bin, ...oxlintArgs],
+          },
+  });
+  return (exec) => task(exec).andThen(enrichOxlintResult);
 };
 
 const newOxlintTask = (

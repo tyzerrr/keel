@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { InternalError } from '@keel/runtime';
 import { Result, type ResultAsync } from 'neverthrow';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
@@ -8,10 +8,11 @@ import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   CheckResultSchema,
   CommandNameSchema,
-  DirectoryPathSchema,
   type CheckResult,
   type ExecParams,
 } from './runner.type.ts';
+
+const cliBinDir = resolve(import.meta.dirname, '..', 'node_modules', '.bin');
 
 const tempDirs: string[] = [];
 
@@ -184,27 +185,19 @@ describe('CheckResultSchema', () => {
 });
 
 describe('resolveBin', () => {
-  it('対象ディレクトリの node_modules/.bin に存在するバイナリを優先して返す', () => {
-    const cwd = createTempDir();
-    const binDir = join(cwd, 'node_modules', '.bin');
-    mkdirSync(binDir, { recursive: true });
-    const binPath = join(binDir, 'custom-tool');
-    writeFileSync(binPath, '');
-
-    expect(resolveBin(DirectoryPathSchema.parse(cwd), CommandNameSchema.parse('custom-tool'))).toBe(
-      binPath,
+  it('CLI 自身の node_modules/.bin にある道具の絶対パスを返す', () => {
+    expect(resolveBin(CommandNameSchema.parse('eslint'))._unsafeUnwrap()).toBe(
+      join(cliBinDir, 'eslint'),
     );
   });
 
-  it('いずれの node_modules/.bin にも見つからない場合はバイナリ名をそのまま返す', () => {
-    const cwd = createTempDir();
+  it('CLI 自身の node_modules/.bin に無い道具は、名前のまま返さず、探した場所と直し方を伝えて失敗にする', () => {
+    const result = resolveBin(CommandNameSchema.parse('definitely-missing-keel-tool'));
 
-    expect(
-      resolveBin(
-        DirectoryPathSchema.parse(cwd),
-        CommandNameSchema.parse('definitely-missing-keel-tool'),
-      ),
-    ).toBe('definitely-missing-keel-tool');
+    expect(result._unsafeUnwrapErr()).toEqual({
+      kind: 'NotFound',
+      message: `keel の側に definitely-missing-keel-tool が見つかりません。探した場所: ${cliBinDir}。案件の node_modules/.bin と PATH は使いません。keel のリポジトリで pnpm install を実行してください`,
+    });
   });
 });
 
