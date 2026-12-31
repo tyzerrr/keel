@@ -1106,11 +1106,11 @@ describe('runCli の qa seed', () => {
           durationMs: 1,
           exitCode: 0,
           stdout:
-            params.name === 'docker-compose-ps'
-              ? 'postgres\n'
-              : params.name === 'git-rev-parse'
-                ? '1111111111111111111111111111111111111111'
-                : '',
+            {
+              'docker-compose-ps': 'postgres\n',
+              'docker-compose-port': '0.0.0.0:5439\n',
+              'git-rev-parse': '1111111111111111111111111111111111111111',
+            }[String(params.name)] ?? '',
           stderr: '',
         }),
       );

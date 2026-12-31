@@ -37,6 +37,13 @@ import {
   type QaUrl,
   QaUrlSchema,
 } from './qa.type.ts';
+import { POSTGRES_PORT, verifyQaDatabasePort } from './qa-database-port.ts';
+import {
+  type QaDatabaseService,
+  QaDatabaseServiceSchema,
+  type QaPublishedAddresses,
+  QaPublishedAddressesSchema,
+} from './qa-database-port.type.ts';
 import {
   type QaDatabaseConfig,
   type QaDatabaseUrl,
@@ -114,6 +121,12 @@ const newDatabaseUrl = (url: string): QaDatabaseUrl => QaDatabaseUrlSchema.parse
 
 const newDatabaseUser = (user: string): QaDatabaseUser => QaDatabaseUserSchema.parse(user);
 
+const newDatabaseService = (service: string): QaDatabaseService =>
+  QaDatabaseServiceSchema.parse(service);
+
+const newPublishedAddresses = (output: string): QaPublishedAddresses =>
+  QaPublishedAddressesSchema.parse(output);
+
 const newQaUrl = (url: string): QaUrl => QaUrlSchema.parse(url);
 
 const newQaFilePath = (path: string): QaFilePath => QaFilePathSchema.parse(path);
@@ -135,6 +148,7 @@ const STEP_GIT_REV_PARSE = QaStepNameSchema.parse('git-rev-parse');
 const STEP_GIT_STATUS = QaStepNameSchema.parse('git-status');
 const STEP_DB_RECREATE = QaStepNameSchema.parse('db-recreate');
 const STEP_DOCKER_COMPOSE_PS = QaStepNameSchema.parse('docker-compose-ps');
+const STEP_DOCKER_COMPOSE_PORT = QaStepNameSchema.parse('docker-compose-port');
 const STEP_DOCKER_COMPOSE_UP = QaStepNameSchema.parse('docker-compose-up');
 const STEP_SCHEMA_PUSH = QaStepNameSchema.parse('schema-push');
 const STEP_WEB_BUILD = QaStepNameSchema.parse('web-build');
@@ -807,6 +821,26 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       });
   };
 
+  const checkDatabasePort = (service: string): ResultAsync<void, QaFailure> =>
+    runStep({
+      name: STEP_DOCKER_COMPOSE_PORT,
+      command: CMD_DOCKER,
+      args: newCommandArgs(['compose', 'port', service, POSTGRES_PORT]),
+    })
+      .mapErr(internalStepFailure('DB_PREPARE', 'docker_unavailable'))
+      .andThen(({ result, logPath }) =>
+        verifyQaDatabasePort({
+          databaseUrl,
+          service: newDatabaseService(service),
+          published: newPublishedAddresses(result.ok ? result.stdout : ''),
+        }).mapErr(
+          (mismatch): QaFailure => ({
+            ...mismatch,
+            ...(logPath === null ? {} : { logPath }),
+          }),
+        ),
+      );
+
   const dbPrepare = (): ResultAsync<void, QaFailure> =>
     runStep({
       name: STEP_DOCKER_COMPOSE_UP,
@@ -824,9 +858,9 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       )
       .andThen(() => resolveDatabaseService())
       .andThen((service) =>
-        psql(service, `DROP DATABASE IF EXISTS ${QA_DATABASE_NAME} WITH (FORCE)`).andThen(() =>
-          psql(service, `CREATE DATABASE ${QA_DATABASE_NAME}`),
-        ),
+        checkDatabasePort(service)
+          .andThen(() => psql(service, `DROP DATABASE IF EXISTS ${QA_DATABASE_NAME} WITH (FORCE)`))
+          .andThen(() => psql(service, `CREATE DATABASE ${QA_DATABASE_NAME}`)),
       )
       .map(() => undefined);
 
