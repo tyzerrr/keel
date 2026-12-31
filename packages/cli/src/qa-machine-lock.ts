@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
 import { ErrnoLikeSchema, type QaFailure, type QaFilePath, QaFilePathSchema } from './qa.type.ts';
+import { readQaDatabasePort } from './qa-database-port.ts';
 import type { QaDatabaseUrl } from './qa-env.type.ts';
 import { newQaFailure } from './qa-guard.ts';
 import {
@@ -19,7 +20,6 @@ import {
 } from './qa-machine-lock.type.ts';
 import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
-const DEFAULT_POSTGRES_PORT = '5432';
 const LOCAL_HOST = 'localhost';
 const LOCAL_HOST_ALIASES: ReadonlySet<string> = new Set(['', LOCAL_HOST, '127.0.0.1', '[::1]']);
 const PRIVATE_DIRECTORY_MODE = 0o700;
@@ -33,11 +33,11 @@ const newFilePath = (path: string): QaFilePath => QaFilePathSchema.parse(path);
 const newDirectoryPath = (path: string): DirectoryPath => DirectoryPathSchema.parse(path);
 
 const newDatabaseKey = (databaseUrl: QaDatabaseUrl): QaMachineLockKey => {
-  const parsed = URL.parse(databaseUrl);
-  const host = parsed?.hostname.toLowerCase() ?? '';
-  const port = parsed === null || parsed.port === '' ? DEFAULT_POSTGRES_PORT : parsed.port;
+  const host = URL.parse(databaseUrl)?.hostname.toLowerCase() ?? '';
   const serverHost = LOCAL_HOST_ALIASES.has(host) ? LOCAL_HOST : host;
-  return newMachineLockKey(`db-${encodeURIComponent(serverHost)}-${port}`);
+  return newMachineLockKey(
+    `db-${encodeURIComponent(serverHost)}-${readQaDatabasePort(databaseUrl)}`,
+  );
 };
 
 export const newQaMachineLockKeys = ({
