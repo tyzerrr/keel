@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { cruise } from 'dependency-cruiser';
 import extractDepcruiseConfig from 'dependency-cruiser/config-utl/extract-depcruise-config';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { z } from 'zod';
 
 const presetPath = fileURLToPath(new URL('../presets/dependency-cruiser.cjs', import.meta.url));
 const depcruiseBin = fileURLToPath(new URL('../node_modules/.bin/depcruise', import.meta.url));
@@ -1858,8 +1859,24 @@ const repositoryConfigPath = fileURLToPath(
   new URL('../../../.dependency-cruiser.cjs', import.meta.url),
 );
 
-async function runRepositoryCruise(root: string, targets: readonly string[]): Promise<string[]> {
-  const config = await extractDepcruiseConfig(repositoryConfigPath);
+const RUNTIME_MANIFEST = 'packages/runtime/package.json';
+
+const RUNTIME_ENTRY_ENVIRONMENTS = 'packages/runtime/entry-environments.json';
+
+const readRepositoryFile = (path: string): string =>
+  readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+
+const readRuntimeExports = () =>
+  z
+    .object({ exports: z.record(z.string(), z.unknown()) })
+    .parse(JSON.parse(readRepositoryFile(RUNTIME_MANIFEST))).exports;
+
+async function runRepositoryCruise(
+  root: string,
+  targets: readonly string[],
+  configPath = repositoryConfigPath,
+): Promise<string[]> {
+  const config = await extractDepcruiseConfig(configPath);
   const result = await cruise([...targets], {
     ...config.options,
     baseDir: root,
@@ -1937,6 +1954,122 @@ describe('repository dependency-cruiser (package-testing-dir-only-in-tests)', ()
 
     const violations = await runRepositoryCruise(root, ['packages']);
     expect(violations).not.toContain('package-testing-dir-only-in-tests');
+  });
+});
+
+describe('repository dependency-cruiser (ui-runtime-browser-subpaths-only)', () => {
+  const runtimeSources = {
+    'packages/runtime/src/table.ts': 'export const keelBaseColumns = () => {};\n',
+  };
+  const installedRuntime = {
+    'node_modules/@keel/runtime/package.json': JSON.stringify({
+      name: '@keel/runtime',
+      type: 'module',
+      main: './dist/index.js',
+      exports: {
+        '.': './dist/index.js',
+        './archive': './dist/archive.js',
+        './future': './dist/future.js',
+        './http-error': './dist/http-error.type.js',
+        './idempotency': './dist/idempotency.browser.js',
+      },
+    }),
+    'node_modules/@keel/runtime/dist/index.js': 'export const createKeelDatabase = () => {};\n',
+    'node_modules/@keel/runtime/dist/archive.js':
+      'export const createScopedArchiveReader = () => {};\n',
+    'node_modules/@keel/runtime/dist/future.js': 'export const future = () => {};\n',
+    'node_modules/@keel/runtime/dist/http-error.type.js':
+      'export const ApiErrorResponseSchema = {};\n',
+    'node_modules/@keel/runtime/dist/idempotency.browser.js':
+      'export const parseIdempotencyKey = () => {};\n',
+  };
+  const resolutions = [
+    ['ルートが dist に解決される場合', installedRuntime],
+    ['解決できない場合', {}],
+  ] as const;
+  const forbiddenImports = [
+    [
+      'サーバー専用のサブパス',
+      "import { createScopedArchiveReader } from '@keel/runtime/archive';\nexport const bad = createScopedArchiveReader;\n",
+    ],
+    [
+      'ルートからの型だけの import',
+      "import type { AppError } from '@keel/runtime';\nexport type Bad = AppError;\n",
+    ],
+    [
+      '@keel/runtime の exports に無いサブパス',
+      "import { future } from '@keel/runtime/future';\nexport const bad = future;\n",
+    ],
+    [
+      '相対パス',
+      "import { keelBaseColumns } from '../../runtime/src/table.ts';\nexport const bad = keelBaseColumns;\n",
+    ],
+  ] as const;
+
+  it.each(
+    resolutions.flatMap(([resolution, installed]) =>
+      forbiddenImports.map(([label, code]) => [label, resolution, installed, code] as const),
+    ),
+  )(
+    'packages/ui/src からの @keel/runtime の import を禁止する: %s（%s）',
+    async (_label, _resolution, installed, code) => {
+      const root = createFixtureProject({
+        ...installed,
+        ...runtimeSources,
+        'packages/ui/src/bad.ts': code,
+      });
+
+      expect(await runRepositoryCruise(root, ['packages'])).toEqual([
+        'ui-runtime-browser-subpaths-only',
+      ]);
+    },
+  );
+
+  it.each(resolutions)(
+    'ブラウザから使えるサブパスの import と、runtime の中の import は許可する（%s）',
+    async (_label, installed) => {
+      const root = createFixtureProject({
+        ...installed,
+        ...runtimeSources,
+        'packages/ui/src/use-app-mutation.ts':
+          "import { ApiErrorResponseSchema } from '@keel/runtime/http-error';\nimport { parseIdempotencyKey } from '@keel/runtime/idempotency';\nexport const ok = [ApiErrorResponseSchema, parseIdempotencyKey];\n",
+        'packages/runtime/src/keel-table.ts':
+          "import { keelBaseColumns } from './table.ts';\nexport const ok = keelBaseColumns;\n",
+      });
+
+      expect(await runRepositoryCruise(root, ['packages'])).toEqual([]);
+    },
+  );
+});
+
+describe('@keel/runtime の入口の分類（ブラウザ可／サーバー専用）', () => {
+  it('exports のすべての入口が、どちらか片方の一覧にちょうど 1 回だけ載っている', () => {
+    const { browser, serverOnly } = z
+      .object({ browser: z.array(z.string()), serverOnly: z.array(z.string()) })
+      .strict()
+      .parse(JSON.parse(readRepositoryFile(RUNTIME_ENTRY_ENVIRONMENTS)));
+
+    expect([...browser, ...serverOnly].toSorted()).toEqual(
+      Object.keys(readRuntimeExports()).toSorted(),
+    );
+  });
+
+  it('exports に足しただけで分類していない入口は、packages/ui/src から import できない', async () => {
+    const root = createFixtureProject({
+      '.dependency-cruiser.cjs': readRepositoryFile('.dependency-cruiser.cjs'),
+      [RUNTIME_ENTRY_ENVIRONMENTS]: readRepositoryFile(RUNTIME_ENTRY_ENVIRONMENTS),
+      [RUNTIME_MANIFEST]: JSON.stringify({
+        exports: { ...readRuntimeExports(), './future': './dist/future.js' },
+      }),
+      'packages/ui/src/bad.ts':
+        "import { future } from '@keel/runtime/future';\nexport const bad = future;\n",
+      'packages/ui/src/ok.ts':
+        "import { ApiErrorResponseSchema } from '@keel/runtime/http-error';\nexport const ok = ApiErrorResponseSchema;\n",
+    });
+
+    expect(
+      await runRepositoryCruise(root, ['packages'], join(root, '.dependency-cruiser.cjs')),
+    ).toEqual(['ui-runtime-browser-subpaths-only']);
   });
 });
 

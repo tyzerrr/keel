@@ -1,4 +1,5 @@
 const { builtinModules } = require('node:module');
+const runtimeEntryEnvironments = require('./packages/runtime/entry-environments.json');
 const runtimePackage = require('./packages/runtime/package.json');
 
 const LLM_SDKS =
@@ -13,15 +14,25 @@ const NODE_BUILTINS = `^(node:)?(${builtinModules
 
 const NODE_OR_SERVER_PACKAGE = `(^node:|${NODE_BUILTINS}|(^|node_modules/)(drizzle-orm|hono|@hono/[^/]+)(/|$))`;
 
-const SERVER_ONLY_SUBPATH_KEYS = ['.', './archive', './http', './qa', './table', './testing'];
+const browserSubpaths = Object.entries(runtimePackage.exports ?? {})
+  .filter(([key]) => runtimeEntryEnvironments.browser.includes(key))
+  .map(([key, entry]) => ({
+    specifier: key.replace(/^\.\//, ''),
+    target: typeof entry === 'string' ? entry : entry.import,
+  }))
+  .filter(({ target }) => typeof target === 'string' && target.startsWith('./dist/'))
+  .map(({ specifier, target }) => ({
+    specifier,
+    file: target.replace(/^\.\/dist\//, '').replace(/\.js$/, ''),
+  }));
 
-const browserSubpathFiles = Object.entries(runtimePackage.exports ?? {})
-  .filter(([key]) => !SERVER_ONLY_SUBPATH_KEYS.includes(key))
-  .map(([, entry]) => (typeof entry === 'string' ? entry : entry.import))
-  .filter((target) => typeof target === 'string' && target.startsWith('./dist/'))
-  .map((target) => target.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts'));
+const oneOf = (names) => `(${names.map(escapeRegExp).join('|')})`;
 
-const BROWSER_SUBPATHS = `^packages/runtime/src/(${browserSubpathFiles.map(escapeRegExp).join('|')})$`;
+const BROWSER_SUBPATHS = `^packages/runtime/src/${oneOf(browserSubpaths.map(({ file }) => file))}\\.ts$`;
+
+const RUNTIME_ANY = '(^|/)(@keel|packages)/runtime(/|$)';
+
+const RUNTIME_BROWSER_IMPORT = `(^|/)@keel/runtime/${oneOf(browserSubpaths.map(({ specifier }) => specifier))}$`;
 
 const RUNTIME_TESTING =
   '(^|/)(@keel/runtime/testing$|(@keel|packages)/runtime/(dist|src)/testing\\.)';
@@ -83,6 +94,13 @@ module.exports = {
         '@keel/runtime/testing is a fake database for tests; production code must not import it',
       from: { path: '^packages/[^/]+/src/', pathNot: '\\.(test|spec)\\.[cm]?[jt]sx?$' },
       to: { path: RUNTIME_TESTING },
+    },
+    {
+      name: 'ui-runtime-browser-subpaths-only',
+      severity: 'error',
+      comment: `@keel/ui はブラウザで動く部品です。@keel/runtime からは、ブラウザから使えるサブパス（${browserSubpaths.map(({ specifier }) => `/${specifier}`).join('・')}）だけを import してください。それ以外の入口は、サーバー専用か未分類です。ブラウザで動く入口を足したときは packages/runtime/entry-environments.json の browser に分類してください`,
+      from: { path: '^packages/ui/src/' },
+      to: { path: RUNTIME_ANY, pathNot: RUNTIME_BROWSER_IMPORT },
     },
     {
       name: 'package-testing-dir-only-in-tests',
