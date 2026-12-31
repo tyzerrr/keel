@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import {
   chmodSync,
   cpSync,
@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -16,7 +17,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { QaRunIdSchema } from './qa.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
 import {
@@ -139,6 +143,29 @@ const newReportJson = (overrides: Overrides = {}) => ({
   teardown: { ok: true },
   ...overrides,
 });
+
+const runFile = promisify(execFile);
+
+const BUILD_MODULE = pathToFileURL(join(import.meta.dirname, 'qa-evidence-build.ts')).href;
+
+const WRITER = `
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { saveQaEvidence } from ${JSON.stringify(BUILD_MODULE)};
+const [root, source, writer, writers, rounds] = process.argv.slice(1);
+const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'));
+const archive = { manifest, content: readFileSync(source), sha256: '' };
+const results = Array.from({ length: Number(rounds) }, (_, round) => {
+  const gate = join(root, 'gate-' + round);
+  const directory = join(root, 'output-' + round);
+  mkdirSync(gate, { recursive: true });
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(gate, writer), '');
+  while (readdirSync(gate).length < Number(writers)) {}
+  return saveQaEvidence({ directory, archive }).match(() => 'saved', ({ code }) => code);
+});
+process.stdout.write(JSON.stringify(results));
+`;
 
 type Run = {
   readonly root: string;
@@ -298,6 +325,53 @@ describe('buildQaEvidence の中身', () => {
       ['failures/001/trace.zip', 'C01'],
       ['failures/002/trace.zip', 'C02'],
     ]);
+  });
+
+  it.each([
+    ['ディレクトリの名前', 'NFC', 'NFD'],
+    ['報告の中のパス', 'NFD', 'NFC'],
+  ])('%sの濁点が分かれていても、どのケースかを書く', (_name, reported, stored) => {
+    const { tests } = newReportJson();
+    const [, other] = tests.failures;
+    const run = createRun({
+      tests: { ...tests, failures: [newFailure('C01', FAILED_DIR.normalize(reported), 1), other] },
+    });
+    renameSync(artifact(run, FAILED_DIR), join(run.root, 'moved'));
+    renameSync(join(run.root, 'moved'), artifact(run, FAILED_DIR.normalize(stored)));
+
+    expect(FAILED_DIR.normalize('NFD')).not.toBe(FAILED_DIR.normalize('NFC'));
+    expect(
+      build(run).manifest.files.flatMap(({ path, testId }) =>
+        path.endsWith('trace.zip') ? [testId] : [],
+      ),
+    ).toEqual(['C01', 'C02']);
+  });
+
+  it('飛ばしたケースのある実行からも、飛ばした数を残したまとめを作る', () => {
+    const { guard, tests } = newReportJson();
+    const run = createRun({
+      exitCode: 3,
+      category: 'guard_violation',
+      guard: { ...guard, ok: false, executedEqualsListed: false, skipped: 1 },
+      tests: {
+        ...tests,
+        executed: 1,
+        failed: 0,
+        skipped: 2,
+        failedIds: [],
+        failures: [],
+        cases: tests.cases.map((item) =>
+          item.status === 'failed' ? { ...item, status: 'skipped' } : item,
+        ),
+      },
+      error: { phase: 'TEST', code: 'post_run_guard_failed', message: 'skipped_tests' },
+    });
+    const history = readHistory(run);
+    const archive = buildQaEvidence({ ...newRequest(run, 'full'), history })._unsafeUnwrap();
+    const { facts, report } = readQaEvidence(archive.content)._unsafeUnwrap();
+
+    expect(facts.verdict).toBe('guard_violation');
+    expect(report.tests).toMatchObject({ skipped: 2, passed: 1 });
   });
 
   it('作ったまとめは、同じ実行の印と一致する', () => {
@@ -613,11 +687,18 @@ describe('buildQaEvidence が作らないとき', () => {
   it.each([
     ['今回通ったケースの ID', 'passed-case'],
     ['前の試行で落ちたケースの ID', 'removed-case'],
+    ['落ちたケースの ID の一覧', 'listed-only'],
+    ['失敗の説明の ID', 'described-only'],
   ])('伏せる値が%sと重なり、結果が変わるなら、まとめを返さない', (_name, secret) => {
     const { tests } = newReportJson();
     const [first, second] = tests.cases;
     const run = createRun({
-      tests: { ...tests, cases: [first, second, newCase('passed-case-C03', 'passed', 3)] },
+      tests: {
+        ...tests,
+        failedIds: [...tests.failedIds, 'listed-only-C04'],
+        failures: [...tests.failures, newFailure('described-only-C05', FAILED_DIR, 5)],
+        cases: [first, second, newCase('passed-case-C03', 'passed', 3)],
+      },
     });
     const priorRunId = 'qr_20261231_090008_00000008';
     const [current] = VALID_HISTORY.attempts;
@@ -684,7 +765,7 @@ describe('saveQaEvidence', () => {
       code: 'evidence_exists_with_other_content',
     });
     expect(readFileSync(path, 'utf8')).toBe('other');
-    expect(readdirSync(run.runDir).filter((name) => name.endsWith('.partial'))).toEqual([]);
+    expect(readdirSync(run.runDir).filter((name) => name.includes('.partial'))).toEqual([]);
 
     rmSync(path);
     symlinkSync(target, path);
@@ -694,38 +775,127 @@ describe('saveQaEvidence', () => {
     expect(readdirSync(run.root)).not.toContain('target');
   });
 
-  it('前の書き出しが途中で止まっていても書き終え、途中のファイルを残さない', () => {
+  it('ほかの書き出しの途中のファイルに触れずに書き終え、自分の途中のファイルは残さない', () => {
     const run = createRun();
     const archive = build(run);
     const { directory, path } = createOutput(run);
-    writeFileSync(`${path}.partial`, archive.content.subarray(0, 100));
+    const target = join(run.root, 'target');
+    const others = [`${path}.partial`, `${path}.partial-link`, `${path}.partial-other`];
+    const [file = '', link = '', other = ''] = others;
+    writeFileSync(target, 'target');
+    writeFileSync(file, 'file');
+    symlinkSync(target, link);
+    writeText(join(other, 'content'), 'other');
 
     expect(saveQaEvidence({ directory, archive })._unsafeUnwrap()).toBe(path);
     expect(readFileSync(path).equals(archive.content)).toBe(true);
-    expect(readdirSync(directory)).toEqual([basename(path)]);
+    expect(readdirSync(directory)).toEqual([path, ...others].map((name) => basename(name)));
+    expect([file, link, join(other, 'content')].map((name) => readFileSync(name, 'utf8'))).toEqual([
+      'file',
+      'target',
+      'other',
+    ]);
   });
 
-  it('名前を付けた直後に止まっていても、次に同じまとめを書ける', () => {
+  it('途中のファイルの名前のディレクトリがあっても書ける', () => {
+    const run = createRun();
+    const { directory, path } = createOutput(run);
+    mkdirSync(`${path}.partial`);
+
+    expect(saveQaEvidence({ directory, archive: build(run) })._unsafeUnwrap()).toBe(path);
+  });
+
+  it('名前を付けた直後に止まり、名前が 2 つあっても、次に同じまとめを書ける', () => {
     const run = createRun();
     const archive = build(run);
     const { directory, path } = createOutput(run);
     saveQaEvidence({ directory, archive })._unsafeUnwrap();
-    linkSync(path, `${path}.partial`);
+    linkSync(path, join(run.root, 'other-name'));
 
     expect(saveQaEvidence({ directory, archive })._unsafeUnwrap()).toBe(path);
-    expect(readdirSync(directory)).toEqual([basename(path)]);
+    expect(readFileSync(path).equals(archive.content)).toBe(true);
   });
 
-  it('途中のファイルの名前がリンクでも、リンク先に書かない', () => {
+  const saveTogether = async (sources: readonly Uint8Array[], rounds: number) => {
     const run = createRun();
-    const { directory, path } = createOutput(run);
-    const target = join(run.root, 'target');
-    writeFileSync(target, 'other');
-    symlinkSync(target, `${path}.partial`);
+    const { manifest } = build(run);
+    writeFileSync(join(run.root, 'manifest.json'), JSON.stringify(manifest));
+    const written = await Promise.all(
+      sources.map(async (content, index) => {
+        const source = join(run.root, `source-${index}`);
+        writeFileSync(source, content);
+        const { stdout } = await runFile(process.execPath, [
+          '--input-type=module',
+          '--eval',
+          WRITER,
+          run.root,
+          source,
+          `writer-${index}`,
+          String(sources.length),
+          String(rounds),
+        ]);
+        return z.array(z.string()).parse(JSON.parse(stdout));
+      }),
+    );
+    return Array.from({ length: rounds }, (_, round) => {
+      const directory = join(run.root, `output-${round}`);
+      const names = readdirSync(directory);
+      return {
+        results: written.map((results) => results[round] ?? 'none'),
+        names,
+        content: readFileSync(join(directory, names[0] ?? 'none')),
+      };
+    });
+  };
 
-    expect(saveQaEvidence({ directory, archive: build(run) })._unsafeUnwrap()).toBe(path);
-    expect(readFileSync(target, 'utf8')).toBe('other');
+  it('書いている途中で失敗したら、決まった名前にも途中のファイルにも、何も残さない', async () => {
+    const run = createRun();
+    const source = join(run.root, 'source');
+    writeFileSync(join(run.root, 'manifest.json'), JSON.stringify(build(run).manifest));
+    writeFileSync(source, Buffer.alloc(4 * 1024 * 1024, 'x'));
+    const { stdout } = await runFile('sh', [
+      '-c',
+      'ulimit -f 100 && exec "$@"',
+      'sh',
+      process.execPath,
+      '--input-type=module',
+      '--eval',
+      WRITER,
+      run.root,
+      source,
+      'writer',
+      '1',
+      '1',
+    ]);
+
+    expect(JSON.parse(stdout)).toEqual(['evidence_write_failed']);
+    expect(readdirSync(join(run.root, 'output-0'))).toEqual([]);
   });
+
+  it('4 つのプロセスから同時に同じまとめを書いても、すべて成功し、1 つのファイルだけが残る', async () => {
+    const content = Buffer.alloc(4 * 1024 * 1024, 'x');
+    const rounds = await saveTogether([content, content, content, content], 20);
+
+    expect(rounds.map(({ results }) => results)).toEqual(
+      rounds.map(() => ['saved', 'saved', 'saved', 'saved']),
+    );
+    expect(rounds.map(({ names }) => names)).toEqual(
+      rounds.map(() => [newQaEvidenceAssetName(QaRunIdSchema.parse(RUN_ID))]),
+    );
+    expect(rounds.every((round) => round.content.equals(content))).toBe(true);
+  }, 60_000);
+
+  it('2 つのプロセスから同時に違う中身を書くと、片方だけが成功し、その中身が残る', async () => {
+    const contents = ['x', 'y'].map((text) => Buffer.alloc(4 * 1024 * 1024, text));
+    const rounds = await saveTogether(contents, 20);
+
+    expect(rounds.map(({ results }) => results.toSorted())).toEqual(
+      rounds.map(() => ['evidence_exists_with_other_content', 'saved']),
+    );
+    expect(
+      rounds.every(({ results, content }) => contents[results.indexOf('saved')]?.equals(content)),
+    ).toBe(true);
+  }, 60_000);
 
   it('同じ中身のファイルでも、ほかの人が読める権限なら使わない', () => {
     const run = createRun();
