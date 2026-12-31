@@ -25,21 +25,23 @@ const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
 
 const B2B_ORACLE_PATTERN = /^B2B:(.+)$/;
 
-const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([A-Za-z0-9_-]*))?/gi;
+const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([^\s\]]*))?/gi;
+
+const PENDING_CHUNK_BODY_PATTERN = new RegExp(`^(${QA_ASSUMPTION_ID_SOURCE})[)）]?$`);
 
 const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
 
-const PENDING_LIST_PATTERN = new RegExp(
-  `@pending:[A-Za-z0-9_-]+\\s*[,、，・/+&]\\s*${QA_ASSUMPTION_ID_SOURCE}`,
-  'i',
+const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
+  `@pending:(?:${QA_ASSUMPTION_ID_SOURCE})\\)?\\s+(?:(?:[^\\s\\p{L}\\p{N}]|\\p{Lm})+\\s*|(?:[^\\s\\p{L}]|\\p{Lm})+\\s+)?${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
+  'iu',
 );
 
 const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
 
 const PENDING_FORMAT_HINT =
-  '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を続けてください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ書いてください）';
+  '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を 1 つだけ続け、ID（または閉じ丸括弧）の後ろは空白で区切ってください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ空白で区切って書いてください）';
 
 const LOOP_NODE_TYPES: ReadonlySet<AST_NODE_TYPES> = new Set([
   AST_NODE_TYPES.ForStatement,
@@ -69,35 +71,42 @@ const isValidOracle = (oracle: string): boolean => {
   return b2bId !== undefined && b2bId.trim().length > 0;
 };
 
+const normalizeAllowedTrailingParen = (chunk: string): string =>
+  chunk.endsWith('）') ? `${chunk.slice(0, -1)})` : chunk;
+
+const extractValidPendingChunkId = (match: RegExpExecArray): string | null => {
+  const [, keyword, body] = match;
+  if (keyword !== 'pending' || body === undefined) {
+    return null;
+  }
+  return PENDING_CHUNK_BODY_PATTERN.exec(body)?.[1] ?? null;
+};
+
 const describeInvalidPendingReason = (title: string): string | null => {
   const candidates = [...title.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
-  const invalidOriginal = candidates.find(
-    ([, keyword, id]) =>
-      keyword !== 'pending' || id === undefined || !QA_ASSUMPTION_ID_PATTERN.test(id),
-  );
-  if (invalidOriginal !== undefined) {
-    return `@pending 表記 "${invalidOriginal[0]}" が不正です（${PENDING_FORMAT_HINT}）`;
-  }
   const normalized = title.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
   const normalizedCandidates = [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
   const invalidNormalized = normalizedCandidates.find(
-    ([, keyword, id]) =>
-      keyword !== 'pending' || id === undefined || !QA_ASSUMPTION_ID_PATTERN.test(id),
+    (match) => extractValidPendingChunkId(match) === null,
   );
   if (invalidNormalized !== undefined) {
     return `@pending 表記 "${invalidNormalized[0]}" が不正です（${PENDING_FORMAT_HINT}）`;
   }
-  const listMatch = PENDING_LIST_PATTERN.exec(normalized);
-  if (listMatch !== null) {
-    return `@pending の列挙 "${listMatch[0]}" は使えません（${PENDING_FORMAT_HINT}）`;
-  }
+  const hasInvalidOriginal = candidates.some((match) => extractValidPendingChunkId(match) === null);
   const lookalikeCount = [...normalized.matchAll(PENDING_LOOKALIKE_PATTERN)].length;
   if (
+    hasInvalidOriginal ||
     lookalikeCount !== candidates.length ||
     normalizedCandidates.length !== candidates.length ||
-    normalizedCandidates.some(([match], index) => match !== candidates[index]?.[0])
+    normalizedCandidates.some(
+      ([match], index) => match !== normalizeAllowedTrailingParen(candidates[index]?.[0] ?? ''),
+    )
   ) {
     return `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`;
+  }
+  const followingBareIdMatch = PENDING_FOLLOWING_BARE_ID_PATTERN.exec(normalized);
+  if (followingBareIdMatch !== null) {
+    return `@pending の直後に印のない ID を続けた "${followingBareIdMatch[0]}" は使えません（${PENDING_FORMAT_HINT}）`;
   }
   return null;
 };
@@ -140,7 +149,7 @@ export const staticQaTestTitleRule = createRule<
     messages: {
       invalidQaTestTitle: `QA テストのタイトルは [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 の形の文字列リテラルで書いてください。oracle は SPEC:"..." / B2B:<既定 ID> / ${ASSUMPTION_ID_HINT} のいずれかです（違反: {{reason}}）。`,
       invalidQaDescribeTitle:
-        'test.describe のタイトルの承認待ちの表記が不正です。@pending:A4 や @pending:W3-A12 の形で、できるだけ各テストの期待挙動の側に書いてください（違反: {{reason}}）。',
+        'test.describe のタイトルの承認待ちの表記が不正です。できるだけ各テストの期待挙動の側に書いてください（違反: {{reason}}）。',
     },
   },
   defaultOptions: [],

@@ -62,6 +62,11 @@ const SYNCED_QA_GRAMMAR_CONSTANTS: readonly (readonly [
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
   ],
   [
+    'PENDING_CHUNK_BODY_PATTERN',
+    'packages/cli/src/qa-guard.ts',
+    'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
+  ],
+  [
     'ZERO_WIDTH_PATTERN',
     'packages/cli/src/qa-guard.ts',
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
@@ -72,7 +77,7 @@ const SYNCED_QA_GRAMMAR_CONSTANTS: readonly (readonly [
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
   ],
   [
-    'PENDING_LIST_PATTERN',
+    'PENDING_FOLLOWING_BARE_ID_PATTERN',
     'packages/cli/src/qa-guard.ts',
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
   ],
