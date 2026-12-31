@@ -34,6 +34,19 @@ const TEMPLATE_PATHS = [
   'tsconfig.base.json',
 ];
 
+const SKIPPED_FOR_KEEL_ITSELF = {
+  status: 'skipped',
+  ok: true,
+  skipped: true,
+  reason: 'keel 自身は設定テンプレートの配布元のため対象外です',
+  basis: 'keel-itself',
+  name: 'config',
+  durationMs: 0,
+  exitCode: 0,
+  stdout: '',
+  stderr: '',
+};
+
 const tempDirs: string[] = [];
 
 const createTempDir = (): string => {
@@ -115,19 +128,19 @@ describe('config チェックを行うリポジトリ', () => {
     });
   });
 
-  it('この CLI 自身を含む keel のリポジトリでは、チェックを並べない', async () => {
-    expect(await runConfigCheck(keelRootDir)).toBeUndefined();
+  it('この CLI 自身を含む keel のリポジトリでは、省いたことを理由と根拠つきで残す', async () => {
+    expect(await runConfigCheck(keelRootDir)).toEqual(SKIPPED_FOR_KEEL_ITSELF);
   });
 
   it.each([
     ['リンク', ''],
     ['末尾に / が付いたパス', '/'],
     ['末尾に /. が付いたパス', '/.'],
-  ])('keel のリポジトリを %s で渡しても、チェックを並べない', async (_label, suffix) => {
+  ])('keel のリポジトリを %s で渡しても、省いたことを残す', async (_label, suffix) => {
     const link = join(createTempDir(), 'keel');
     symlinkSync(keelRootDir, link, 'dir');
 
-    expect(await runConfigCheck(`${link}${suffix}`)).toBeUndefined();
+    expect(await runConfigCheck(`${link}${suffix}`)).toEqual(SKIPPED_FOR_KEEL_ITSELF);
   });
 
   it.each([
@@ -210,7 +223,7 @@ describe('config チェックを行うリポジトリ', () => {
     expect(await runConfigCheck(cwd)).toMatchObject({ ok: false });
   });
 
-  it('keel を使っていないリポジトリでは、チェックを並べない', async () => {
+  it('keel でも案件でもない場所では、まだ一覧から消える（次の段で失敗に変える）', async () => {
     const cwd = createTempDir();
     writeFiles(cwd, { 'package.json': '{ "devDependencies": { "eslint": "^10.0.0" } }' });
 
