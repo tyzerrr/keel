@@ -8,6 +8,7 @@ export const ErrorCodeSchema = z.enum([
   'PERMISSION_DENIED',
   'NOT_FOUND',
   'ALREADY_EXISTS',
+  'STATE_CONFLICT',
   'ABORTED',
   'INTERNAL',
   'UNAVAILABLE',

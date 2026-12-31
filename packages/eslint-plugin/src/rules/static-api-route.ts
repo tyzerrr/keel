@@ -35,8 +35,7 @@ const HTTP_METHODS: ReadonlySet<string> = new Set([
   'trace',
 ]);
 
-const ROUTE_EXAMPLE =
-  "createRoute({ method: 'get', path: '/api/invoices', middleware: [requireRole(['admin'])], responses: { ... } })";
+const ROUTE_EXAMPLE = "keelRoute({ method: 'get', path: '/api/invoices', access: ['admin'], ... })";
 
 const TRACE_OPTIONS: TraceOptions = { mutable: true };
 
@@ -234,13 +233,11 @@ export const staticApiRouteRule = createRule({
         "{{name}} の path は空でない文字列リテラルを通常のプロパティとして直接指定してください。例: {{name}}({ method: 'get', path: '/api/invoices', ... })",
       invalidAccess:
         "{{name}} の access は空でない文字列リテラルの配列リテラルを通常のプロパティとして直接指定してください (定数参照・スプレッド・空配列・省略記法は不可)。例: {{name}}({ method: 'get', path: '/api/invoices', access: ['admin'], ... })",
-      invalidMiddleware: `createRoute の middleware は通常のプロパティ (省略記法・メソッド・アクセサ不可) として配列リテラルで指定してください。例: ${ROUTE_EXAMPLE}`,
-      invalidMiddlewareItem: `middleware 配列の要素には変数参照・スプレッド・空要素を使わず、ミドルウェアの関数呼び出しを直接記述してください。例: ${ROUTE_EXAMPLE}`,
-      invalidRoles:
-        "requireRole の引数は空でない文字列リテラルの配列リテラルで直接指定してください (定数参照・スプレッド・空配列・単独の文字列は不可)。例: requireRole(['admin', 'accounting'])",
-      aliasedRequireRole:
-        "requireRole を変数へ代入・分割代入したり、別の値や bind / call / apply を介して呼び出したりすると keel featuremap がロールを追跡できなくなるため禁止です。import した requireRole を直接呼び出してください。例: requireRole(['admin', 'accounting'])",
-      requireRoleInOpenapi: `requireRole は app.openapi(...) の引数に渡さず、createRoute の middleware に記述してください。例: ${ROUTE_EXAMPLE}`,
+      invalidMiddleware: `createRoute と middleware の配列で組むルートは使えません。@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。keel featuremap が静的に読めるよう、method / path / access をオブジェクトリテラルで直接指定します。例: ${ROUTE_EXAMPLE}`,
+      invalidMiddlewareItem: `createRoute の middleware 配列で組むルートは使えません。@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。認可は middleware ではなく access に静的な文字列リテラル配列で指定します。例: ${ROUTE_EXAMPLE}`,
+      invalidRoles: `旧形式のロール認可ミドルウェアは使えません。@keel/runtime/http の keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。許可ロールは access に空でない文字列リテラル配列で直接指定します。例: ${ROUTE_EXAMPLE}`,
+      aliasedRequireRole: `旧形式のロール認可ミドルウェアは使えません。@keel/runtime/http の keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。許可ロールは access に静的な文字列リテラル配列で直接指定します。例: ${ROUTE_EXAMPLE}`,
+      requireRoleInOpenapi: `app.openapi の引数に旧形式のロール認可ミドルウェアを渡す書き方は使えません。@keel/runtime/http の keelRoute / keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。許可ロールは access に静的な文字列リテラル配列で直接指定します。例: ${ROUTE_EXAMPLE}`,
       aliasedReference:
         "{{name}} を変数へ代入・分割代入したり、別の値や bind / call / apply を介して呼び出したりすると keel featuremap が API ルートとロールを追跡できなくなるため禁止です。import した {{name}} を直接呼び出してください。例: {{name}}({ method: 'get', path: '/api/invoices', ... })",
     },

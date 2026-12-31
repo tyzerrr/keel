@@ -156,7 +156,7 @@ B2B 業務 Web アプリの受託開発において、**「1 週間で MVP を�
    - 見つかったニッチなバグは **恒久 Playwright 回帰テスト（`e2e/qa/**`）** または **Property-Based Test（`fast-check`）** として資産化。
 3. **レビュー・QA 合格後の自動マージと人間判断ゲート**
    - PoC（`keel-poc` 等）でも Backend PR を含め、機能スタックの全段がコードレビュー（`mergable`）を通過し、かつ最上段 PR（`ready-for-qa`）の独立 QA の判定（`keel qa report --json` の `verdict`）が `passed` になった後に、人間の個別レビュー待ちにせずスタックを底から順に自動マージして先へ進める（中間 PR を単独で先にマージしない）。
-   - `@pending:A<n>`（金額・権限・テナント・不可逆削除に関する仮決定）や `ASSUMPTION_MISSING` / `ESCALATE` が残る場合は、人間の判断ゲートで止める。
+   - `@pending:<ID>`（`A<n>` または `<接頭辞>-A<n>`。金額・権限・テナント・不可逆削除に関する仮決定）や `ASSUMPTION_MISSING` / `ESCALATE` が残る場合は、人間の判断ゲートで止める。
    - それ以外の理由（権限マトリクスの判定不能・未実施・必須 0 件・観測不能）で `passed_with_pending` になった場合はスタックを自動マージせず、独立 QA へ差し戻して検証の穴を埋める。
 
 ### Fuzz Swarm QA とタイミング制御（ECS 入れ替え問題への対策）

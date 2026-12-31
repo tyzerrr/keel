@@ -1,5 +1,6 @@
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { StateConflictError } from './errors.type.ts';
 import type {
   IdempotencyFencingToken,
   IdempotencyLeaseDurationMs,
@@ -97,6 +98,7 @@ describe('@keel/runtime public API', () => {
         'ErrorCodeSchema',
         'ErrorMessageSchema',
         'FieldPathSchema',
+        'HTTP_ERROR_MAPPING',
         'IDEMPOTENCY_KEY_HEADER',
         'IDEMPOTENCY_REPLAYED_HEADER',
         'IdempotencyFencingTokenSchema',
@@ -156,6 +158,7 @@ describe('@keel/runtime public API', () => {
         'newInvalidArgumentError',
         'newNotFoundError',
         'newPermissionDeniedError',
+        'newStateConflictError',
         'newUnauthenticatedError',
         'newRecordIdSchema',
         'newUnavailableError',
@@ -221,6 +224,14 @@ describe('@keel/runtime の公開ヘルパー', () => {
 
   it('ScopedQueryResultHKT を型として公開する', () => {
     expectTypeOf<runtime.ScopedQueryResultHKT>().toEqualTypeOf<ScopedQueryResultHKT>();
+  });
+
+  it('StateConflictError と newStateConflictError をルートから公開する', () => {
+    expectTypeOf<runtime.StateConflictError>().toEqualTypeOf<StateConflictError>();
+    expect(runtime.newStateConflictError('下書きの請求書だけ編集できます')).toEqual({
+      kind: 'StateConflict',
+      message: '下書きの請求書だけ編集できます',
+    });
   });
 
   it('ルートの parseRecordId は、テーブル別の ID を返す', () => {

@@ -379,11 +379,11 @@ export const noRawDbRule = createRule<
     ],
     messages: {
       noRawDbImport:
-        '生の db を直接 import / export できません。createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
+        '生の db を直接 import / export できません。readOnlyTransaction / readWriteTransaction のコールバックで受け取る @keel/runtime の RoTxContext / RwTxContext（tx）を使い、createScopedReader(tx, table) または createScopedRepo(tx, table) 経由でアクセスしてください。',
       noRawDbCall:
-        '生の db.{{method}} は直接使用できません。createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
+        '生の db.{{method}} は直接使用できません。readOnlyTransaction / readWriteTransaction のコールバックで受け取る @keel/runtime の RoTxContext / RwTxContext（tx）を使い、createScopedReader(tx, table) または createScopedRepo(tx, table) 経由でアクセスしてください。',
       noRawDriver:
-        'DB ドライバの {{name}} を直接使用できません。接続を作るのは allow で許可した DB クライアント（db/client.ts）だけにし、データへは createScopedRepo(db, ctx, table) で生成した ScopedRepo を経由してアクセスしてください。',
+        'DB ドライバの {{name}} を直接使用できません。接続を作るのは allow で許可した DB クライアント（db/client.ts）だけにし、データへは readOnlyTransaction / readWriteTransaction のコールバックで受け取る @keel/runtime の RoTxContext / RwTxContext（tx）を使い、createScopedReader(tx, table) または createScopedRepo(tx, table) 経由でアクセスしてください。',
       noResolverDbInUsecase:
         'usecase 層では {{name}} を import / 参照できません。トランザクション境界のみを公開する KeelDatabase 型を使用してください。',
     },

@@ -929,6 +929,27 @@ describe('styles.css', () => {
     ]);
   });
 
+  it('FieldGroup の既定スタイルは fieldset の枠線・余白と最小幅を打ち消しエラー・legend クラスを定義する', () => {
+    const analyzed = analyzeFlatCss(readStylesCss());
+    expect(analyzed.syntaxErrors).toEqual([]);
+
+    expect(findDeclarationValues(analyzed.rules, '.keel-field-group', /^border$/)).toEqual([
+      'border: 0',
+    ]);
+    expect(findDeclarationValues(analyzed.rules, '.keel-field-group', /^padding$/)).toEqual([
+      'padding: 0',
+    ]);
+    expect(findDeclarationValues(analyzed.rules, '.keel-field-group', /^min-inline-size$/)).toEqual(
+      ['min-inline-size: 0'],
+    );
+    expect(
+      findDeclarationValues(analyzed.rules, '.keel-field-group--error', /^border-left$/),
+    ).toEqual(['border-left: 2px solid var(--keel-danger)']);
+    expect(findDeclarationValues(analyzed.rules, '.keel-field-group__legend', /^padding$/)).toEqual(
+      ['padding: 0'],
+    );
+  });
+
   it('packages/ui/src/*.tsx が使うすべての BEM クラスが styles.css に定義されている', () => {
     const files = readUiSrcFiles();
     const componentFiles = files.filter((file) => isComponentTsxFile(file.fileName));
