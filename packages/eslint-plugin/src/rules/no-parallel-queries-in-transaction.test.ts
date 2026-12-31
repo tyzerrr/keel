@@ -9,6 +9,9 @@ const INTERACTOR_FILE = '/repo/apps/api/src/usecase/interactors/client-interacto
 const REPOSITORY_FILE =
   '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts';
 
+const ARCHIVE_REPOSITORY_FILE =
+  '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-archive-repository.ts';
+
 const ROUTE_FILE = '/repo/apps/api/src/adapter/controller/routes/client-route.ts';
 
 const MUTATION_ROUTE_IMPORT = "import { keelMutationRoute } from '@keel/runtime/http';";
@@ -169,6 +172,14 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
         [
           '引数の関数が返した tx を内側の関数だけで使う',
           "import { createScopedReader } from '@keel/runtime'; export const run = (open, ids) => Promise.all(ids.map((id) => { const tx = open(id); return createScopedReader(tx, t).findById(id); }));",
+        ],
+        [
+          '別モジュールの同名のアーカイブの口',
+          "import { createScopedArchiveReader } from 'other-pkg'; export const run = (source) => Promise.all([createScopedArchiveReader(source, t), b]);",
+        ],
+        [
+          '内側のコールバックごとに別のトランザクションでアーカイブを読む',
+          "import { createScopedArchiveReader } from '@keel/runtime/archive'; export const run = (container, ctx, ids) => Promise.all(ids.map((id) => container.db.readOnlyTransaction(ctx, (tx) => createScopedArchiveReader(tx, t).findByIdWithDeleted(id))));",
         ],
       ] as const
     ).map(([label, code]) => ({
@@ -477,6 +488,21 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
       covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
       errors: [parallelError],
     }),
+    ...newBypassCases({
+      target: 'archive.createScopedArchiveReader',
+      args: 'tx, clientsTable',
+      prelude: "import * as archive from '@keel/runtime/archive';",
+      use: (call) => `export const list = async (tx) => { ${call}; return Promise.all([a, b]); };`,
+      filename: ARCHIVE_REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [parallelError],
+    }),
+    ...['ResultAsync.combine', 'ResultAsync.combineWithAllErrors', 'Promise.all'].map((method) => ({
+      name: `アーカイブの口を呼ぶリポジトリのメソッドの中の並列クエリを検出する: ${method}`,
+      filename: ARCHIVE_REPOSITORY_FILE,
+      code: `import { createScopedArchiveReader } from '@keel/runtime/archive'; import { ResultAsync } from 'neverthrow'; export const clientArchiveRepository: ClientArchiveRepository = { list: (tx, q) => { const r = createScopedArchiveReader(tx, t); return ${method}([r.findPageWithDeleted(q), r.countWithDeleted(q)]); } };`,
+      errors: [parallelError],
+    })),
     ...newBypassCases({
       target: 'tx',
       prelude: "import { createScopedRepo } from '@keel/runtime';",
