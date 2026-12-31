@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { type QaFilePath, type QaUrl, QaUrlSchema } from './qa.type.ts';
 import {
   type QaEvidenceAssetName,
-  QaEvidenceAssetNameSchema,
   type QaEvidenceIssue,
+  type QaEvidenceKind,
   type QaEvidenceReleaseTag,
 } from './qa-evidence.type.ts';
 import type {
@@ -18,11 +18,11 @@ import type { DirectoryPath } from './runner.type.ts';
 
 export const GhReleaseAssetSchema = z
   .object({
-    name: QaEvidenceAssetNameSchema,
+    name: z.string(),
     size: QaMarkCountSchema,
     digest: z.string().nullish(),
     state: z.string(),
-    url: QaUrlSchema,
+    url: QaUrlSchema.refine((url) => url.startsWith('https://')),
   })
   .readonly();
 
@@ -53,6 +53,7 @@ export type QaEvidenceUpload = {
   readonly directory: DirectoryPath;
   readonly audience: QaEvidenceAllowedAudience;
   readonly tag: QaEvidenceReleaseTag;
+  readonly kind: QaEvidenceKind;
   readonly assetName: QaEvidenceAssetName;
   readonly bytes: QaMarkCount;
   readonly sha256: QaEvidenceSha256;
