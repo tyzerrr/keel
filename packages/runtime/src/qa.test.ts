@@ -13,6 +13,7 @@ import type { KeelHttpApp } from './keel-app.type.ts';
 import { type KeelEnv, KeelEnvSchema } from './keel-env.type.ts';
 import { keelMutationRoute, keelPublicRoute, keelRoute } from './keel-route.ts';
 import { KEEL_ROUTE, type KeelRoute, type KeelRoutePath } from './keel-route.type.ts';
+import * as qaModule from './qa.ts';
 import { createKeelQaApp } from './qa.ts';
 import type { CreateKeelQaAppOptions } from './qa.type.ts';
 import {
@@ -174,6 +175,12 @@ const qaHeaders = ({
 });
 
 const ADMIN = qaHeaders({ tenant: 'tenant-a', role: 'admin' });
+
+describe('@keel/runtime/qa の公開範囲', () => {
+  it('意図した値シンボルのみを公開する', () => {
+    expect(Object.keys(qaModule).toSorted()).toEqual(['createKeelQaApp']);
+  });
+});
 
 describe('createKeelQaApp の起動', () => {
   it.each(['local', 'qa', 'fuzz'])(
