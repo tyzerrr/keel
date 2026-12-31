@@ -37,7 +37,7 @@ export type QaGhIssue = {
 
 export const QaGhEndpointSchema = z
   .string()
-  .regex(/^repos\/[A-Za-z0-9][\w.-]*\/[\w.-]+(?:\/\w[\w.-]*)+$/)
+  .regex(/^repos\/[A-Za-z0-9][\w.-]*\/(?!\.{1,2}\/)[\w.-]+(?:\/\w[\w.-]*)+$/)
   .brand<'QaGhEndpoint'>();
 
 export type QaGhEndpoint = z.infer<typeof QaGhEndpointSchema>;
