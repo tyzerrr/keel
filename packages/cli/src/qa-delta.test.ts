@@ -71,6 +71,10 @@ describe('classifyQaDelta', () => {
     ['ファイルからリンクへの変更', REGULAR, LINK],
     ['サブモジュールの追加', ABSENT, SUBMODULE],
     ['サブモジュールの更新', SUBMODULE, SUBMODULE],
+    ['ディレクトリの形', ABSENT, '040000'],
+    ['通常のファイルに似た古い形', REGULAR, '100664'],
+    ['読み書きだけの古い形', REGULAR, '100600'],
+    ['元が通常のファイルに似た古い形', '100664', REGULAR],
   ])('スイートの中でも、%s は other', (_name, oldMode, newMode) => {
     expect(classifyChanges(newChange('e2e/qa/vendor', oldMode, newMode))).toEqual({
       kind: 'other',
@@ -79,7 +83,7 @@ describe('classifyQaDelta', () => {
     });
   });
 
-  it.each(['644', '1006440', '10064a', '100648'])(
+  it.each(['644', '1006440', '10064a', '100648', 'x100644', '100644\n', 'x\n100644'])(
     '6 桁の 8 進でないモード %j は、変更として受けない',
     (mode) => {
       expect(
@@ -88,6 +92,17 @@ describe('classifyQaDelta', () => {
       ).toBe(false);
     },
   );
+
+  it('知らない項目の付いた変更は受けない', () => {
+    expect(
+      QaChangedFileSchema.safeParse({
+        path: SUITE_FILE,
+        oldMode: REGULAR,
+        newMode: REGULAR,
+        status: 'M',
+      }).success,
+    ).toBe(false);
+  });
 
   it('QA を流したコミットが PR の head を含まないときは other', () => {
     expect(classifyQaDelta({ relation: 'not_descendant' })).toEqual({
@@ -135,10 +150,12 @@ const write = (cwd: string, path: string, content = 'export {};\n'): void => {
 
 const APP_SOURCE = 'export const listClients = () => ["a", "b", "c"];\n'.repeat(20);
 
-const createRepo = (): { readonly cwd: string; readonly prHeadSha: QaSha } => {
+const createRepo = (
+  objectFormat: 'sha1' | 'sha256' = 'sha1',
+): { readonly cwd: string; readonly prHeadSha: QaSha } => {
   const cwd = mkdtempSync(join(tmpdir(), 'keel-qa-delta-'));
   tempDirs.push(cwd);
-  git(cwd, 'init', '-q', '-b', 'main');
+  git(cwd, 'init', '-q', '-b', 'main', `--object-format=${objectFormat}`);
   write(cwd, APP_FILE, APP_SOURCE);
   write(cwd, 'e2e/fixtures.ts');
   write(cwd, SUITE_FILE);
@@ -373,6 +390,47 @@ describe('readQaDelta（実際の git）', () => {
     ]);
   });
 
+  it('2 つの ID の桁数がどちらもリポジトリと違えば、その名前のタグがあっても失敗を返す', async () => {
+    const { cwd, prHeadSha } = createRepo();
+    write(cwd, SUITE_FILE, 'export const changed = 1;\n');
+    const testedSha = commitAll(cwd);
+    const headTag = QaShaSchema.parse('e'.repeat(64));
+    const testedTag = QaShaSchema.parse('f'.repeat(64));
+    git(cwd, 'update-ref', `refs/tags/${headTag}`, prHeadSha);
+    git(cwd, 'update-ref', `refs/tags/${testedTag}`, testedSha);
+
+    expect(
+      (await read({ cwd, prHeadSha: headTag, testedSha: testedTag }))._unsafeUnwrapErr(),
+    ).toEqual({ code: 'commits_not_comparable' });
+  });
+
+  it('SHA-256 のリポジトリでも同じに答え、40 桁の名前のタグは受けない', async () => {
+    const { cwd, prHeadSha } = createRepo('sha256');
+    write(cwd, SUITE_FILE, 'export const changed = 1;\n');
+    const testedSha = commitAll(cwd);
+    const headTag = QaShaSchema.parse('e'.repeat(40));
+    const testedTag = QaShaSchema.parse('f'.repeat(40));
+    git(cwd, 'update-ref', `refs/tags/${headTag}`, prHeadSha);
+    git(cwd, 'update-ref', `refs/tags/${testedTag}`, testedSha);
+
+    expect((await read({ cwd, prHeadSha, testedSha }))._unsafeUnwrap()).toEqual({ kind: 'suite' });
+    expect(
+      (await read({ cwd, prHeadSha: headTag, testedSha: testedTag }))._unsafeUnwrapErr(),
+    ).toEqual({ code: 'commits_not_comparable' });
+  });
+
+  it('タグのオブジェクトの ID は、コミットの ID として受けない', async () => {
+    const { cwd, prHeadSha } = createRepo();
+    write(cwd, SUITE_FILE, 'export const changed = 1;\n');
+    commitAll(cwd);
+    git(cwd, '-c', 'tag.gpgSign=false', 'tag', '-a', '-m', 'tested', 'tested');
+    const tagObject = QaShaSchema.parse(git(cwd, 'rev-parse', 'refs/tags/tested'));
+
+    expect((await read({ cwd, prHeadSha, testedSha: tagObject }))._unsafeUnwrapErr()).toEqual({
+      code: 'commits_not_comparable',
+    });
+  });
+
   it('手元に無いコミットは、other と決めずに失敗を返す', async () => {
     const { cwd, prHeadSha } = createRepo();
     const missing = QaShaSchema.parse('1'.repeat(40));
@@ -386,10 +444,23 @@ describe('readQaDelta（実際の git）', () => {
 const HEAD = QaShaSchema.parse('a'.repeat(40));
 const TESTED = QaShaSchema.parse('b'.repeat(40));
 
+type FakeAnswer = { readonly exitCode?: number; readonly stdout?: string };
+
 const newFakeGit =
-  (diff: { readonly exitCode?: number; readonly stdout?: string }): ExecRunner =>
+  (
+    diff: FakeAnswer,
+    lookups: { readonly resolve?: FakeAnswer; readonly ancestry?: FakeAnswer } = {},
+  ): ExecRunner =>
   (params) => {
-    const exitCode = params.args.some((arg) => arg === 'merge-base') ? 0 : (diff.exitCode ?? 0);
+    const isCalled = (subcommand: string): boolean => params.args.some((arg) => arg === subcommand);
+    const commits = params.args
+      .filter((arg) => arg.endsWith('^{commit}'))
+      .map((arg) => arg.slice(0, -'^{commit}'.length));
+    const { exitCode = 0, stdout = '' } = isCalled('rev-parse')
+      ? { stdout: commits.join('\n'), ...lookups.resolve }
+      : isCalled('merge-base')
+        ? { ...lookups.ancestry }
+        : diff;
     return okAsync(
       CheckResultSchema.parse({
         status: exitCode === 0 ? 'passed' : 'failed',
@@ -397,7 +468,7 @@ const newFakeGit =
         name: params.name,
         durationMs: 1,
         exitCode,
-        stdout: diff.stdout ?? '',
+        stdout,
         stderr: '',
       }),
     );
@@ -405,13 +476,18 @@ const newFakeGit =
 
 const OBJECTS = `${'c'.repeat(40)} ${'d'.repeat(40)}`;
 
+const newRawHeader = (join: (part: string, index: number) => string): string =>
+  `${['100644', '100644', ...OBJECTS.split(' '), 'M']
+    .map((part, index) => (index === 0 ? `:${part}` : join(part, index)))
+    .join('')}\0${SUITE_FILE}\0`;
+
 const newRawChange = (oldObject: string, newObject: string): string =>
   `:100644 100644 ${oldObject} ${newObject} M\0${SUITE_FILE}\0`;
 
 describe('readQaDelta（git の失敗と、読めない出力）', () => {
   const request = { cwd: '/repo', prHeadSha: HEAD, testedSha: TESTED };
 
-  it('祖先の関係も差分も、設定と手元の書き換えに左右されない引数で調べる', async () => {
+  it('コミットの ID も祖先の関係も差分も、設定と手元の書き換えに左右されない引数で調べる', async () => {
     const calls: ExecParams[] = [];
     await read(request, (params) => {
       calls.push(params);
@@ -430,6 +506,7 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     const shared = { name: 'git', command: 'env', cwd: '/repo', timeoutMs: 60_000 };
 
     expect(calls).toEqual([
+      { ...shared, args: [...isolated, 'rev-parse', `${HEAD}^{commit}`, `${TESTED}^{commit}`] },
       { ...shared, args: [...isolated, 'merge-base', '--is-ancestor', HEAD, TESTED] },
       {
         ...shared,
@@ -463,6 +540,55 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     expect(result._unsafeUnwrapErr()).toEqual({ code: 'git_unavailable' });
   });
 
+  it.each([
+    ['何も答えない', ''],
+    ['1 つ目しか答えない', HEAD],
+    ['2 つ目しか答えない', TESTED],
+    ['順番が逆', `${TESTED}\n${HEAD}`],
+    ['1 つ目が違う', `${'c'.repeat(40)}\n${TESTED}`],
+    ['2 つ目が違う', `${HEAD}\n${'c'.repeat(40)}`],
+    ['1 つ目が大文字', `${HEAD.toUpperCase()}\n${TESTED}`],
+    ['2 つ目が大文字', `${HEAD}\n${TESTED.toUpperCase()}`],
+    ['前に空白がある', ` ${HEAD}\n${TESTED}`],
+    ['後ろに改行がある', `${HEAD}\n${TESTED}\n`],
+    ['間に空の行がある', `${HEAD}\n\n${TESTED}`],
+    ['改行の形が違う', `${HEAD}\r\n${TESTED}`],
+    ['空白で区切る', `${HEAD} ${TESTED}`],
+    ['前に別の行がある', `${'c'.repeat(40)}\n${HEAD}\n${TESTED}`],
+    ['後ろに別の行がある', `${HEAD}\n${TESTED}\n${'c'.repeat(40)}`],
+  ])('コミットの ID の答えが「%s」なら、比べずに失敗', async (_name, stdout) => {
+    const result = await read(request, newFakeGit({}, { resolve: { stdout } }));
+    expect(result._unsafeUnwrapErr()).toEqual({ code: 'commits_not_comparable' });
+  });
+
+  it.each([1, 2, 126, 128])(
+    'コミットの ID を確かめる git が %i で終われば、答えが合っていても失敗',
+    async (exitCode) => {
+      const result = await read(request, newFakeGit({}, { resolve: { exitCode } }));
+      expect(result._unsafeUnwrapErr()).toEqual({ code: 'commits_not_comparable' });
+    },
+  );
+
+  it.each([2, 126, 128])(
+    '祖先の判定が %i で終われば、「含まない」と読まずに失敗',
+    async (exitCode) => {
+      const result = await read(request, newFakeGit({}, { ancestry: { exitCode } }));
+      expect(result._unsafeUnwrapErr()).toEqual({ code: 'commits_not_comparable' });
+    },
+  );
+
+  it('一方がもう一方の前半と同じ ID でも、同じコミットとは読まない', async () => {
+    const prefix = QaShaSchema.parse('a'.repeat(40));
+    const long = QaShaSchema.parse('a'.repeat(64));
+    const kinds = await Promise.all(
+      [
+        { ...request, prHeadSha: prefix, testedSha: long },
+        { ...request, prHeadSha: long, testedSha: prefix },
+      ].map(async (pair) => (await read(pair, newFakeGit({})))._unsafeUnwrap()),
+    );
+    expect(kinds).toEqual([{ kind: 'suite' }, { kind: 'suite' }]);
+  });
+
   it('差分を取れなければ diff_unavailable', async () => {
     const result = await read(request, newFakeGit({ exitCode: 128 }));
     expect(result._unsafeUnwrapErr()).toEqual({ code: 'diff_unavailable' });
@@ -485,18 +611,47 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     );
   });
 
+  it.each([...'BCEFGHIJKLNOPQRSUVWXYZadmt*?1'])(
+    '知らない状態の文字 %s は、変更と読まずに diff_malformed',
+    async (status) => {
+      const stdout = `:100644 100644 ${OBJECTS} ${status}\0${SUITE_FILE}\0`;
+      expect((await read(request, newFakeGit({ stdout })))._unsafeUnwrapErr()).toEqual({
+        code: 'diff_malformed',
+      });
+    },
+  );
+
   it.each([
     ['パスが無い', `:100644 100644 ${OBJECTS} M\0`],
     ['空のパス', `:100644 100644 ${OBJECTS} M\0\0`],
     ['見出しの形が違う', `${SUITE_FILE}\0${SUITE_FILE}\0`],
     ['見出しの前に余分な文字がある', `x:100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
-    ['ID が大文字', newRawChange('C'.repeat(40), 'D'.repeat(40))],
-    ['状態の文字を知らない', `:100644 100644 ${OBJECTS} X\0${SUITE_FILE}\0`],
     ['状態に数が付く', `:100644 100644 ${OBJECTS} M100\0${SUITE_FILE}\0`],
-    ['元の ID が 16 進でない', newRawChange('z'.repeat(40), 'd'.repeat(40))],
-    ['先の ID が 16 進でない', newRawChange('c'.repeat(40), 'z'.repeat(40))],
-    ['元の ID が 1 桁足りない', newRawChange('c'.repeat(39), 'd'.repeat(40))],
-    ['先の ID が 1 桁多い', newRawChange('c'.repeat(40), 'd'.repeat(41))],
+    ...[40, 64].flatMap((length) =>
+      [
+        ['1 桁足りない', 'c'.repeat(length - 1)],
+        ['1 桁多い', 'c'.repeat(length + 1)],
+        ['大文字を含む', `${'c'.repeat(length - 1)}F`],
+        ['16 進でない文字を含む', `${'c'.repeat(length - 1)}g`],
+      ].flatMap(([problem, id = '']) => [
+        [`元の ID（${length} 桁）が${problem}`, newRawChange(id, 'd'.repeat(length))],
+        [`先の ID（${length} 桁）が${problem}`, newRawChange('d'.repeat(length), id)],
+      ]),
+    ),
+    ...['\t', '  ', ''].flatMap((gap) =>
+      [1, 2, 3, 4].map((at) => [
+        `見出しの ${at} つ目の区切りが ${JSON.stringify(gap)}`,
+        newRawHeader((part, index) => (index === at ? `${gap}${part}` : ` ${part}`)),
+      ]),
+    ),
+    ['見出しの前に別の行がある', `x\n:100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
+    ['見出しの後に別の行がある', `:100644 100644 ${OBJECTS} M\nx\0${SUITE_FILE}\0`],
+    ['見出しの前に空白がある', ` :100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
+    ['見出しの後に空白がある', `:100644 100644 ${OBJECTS} M \0${SUITE_FILE}\0`],
+    ['見出しのコロンが無い', `100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
+    ['見出しのコロンが 2 つある', `::100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
+    ['状態が無い', `:100644 100644 ${OBJECTS} \0${SUITE_FILE}\0`],
+    ['状態が 2 文字', `:100644 100644 ${OBJECTS} MM\0${SUITE_FILE}\0`],
     ['終わりの区切りが無い', `:100644 100644 ${OBJECTS} M\0${SUITE_FILE}`],
     [
       '途中の見出しで切れた',
