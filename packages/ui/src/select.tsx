@@ -51,7 +51,7 @@ export const Select = <T extends string, TValue extends string = string>({
         id={selectId}
         onChange={onChange === undefined && onValueChange === undefined ? undefined : handleChange}
         data-testid={testId}
-        aria-invalid={hasError ? true : rest['aria-invalid']}
+        aria-invalid={hasError ? true : undefined}
         aria-describedby={describedBy}
         className={`keel-field__input${hasError ? ' keel-field__input--error' : ''}${
           className ? ` ${className}` : ''

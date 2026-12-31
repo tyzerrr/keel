@@ -35,7 +35,7 @@ export const Checkbox = <T extends string>({
             onChange === undefined && onCheckedChange === undefined ? undefined : handleChange
           }
           data-testid={testId}
-          aria-invalid={hasError ? true : rest['aria-invalid']}
+          aria-invalid={hasError ? true : undefined}
           aria-describedby={describedBy}
           className={`keel-checkbox__input${hasError ? ' keel-checkbox__input--error' : ''}${
             className ? ` ${className}` : ''

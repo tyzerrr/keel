@@ -2,6 +2,10 @@ import { resolve } from 'node:path';
 import { cleanup, render, screen } from '@testing-library/react';
 import ts from 'typescript';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { Checkbox } from './checkbox.tsx';
+import type { CheckboxProps } from './checkbox.type.ts';
+import { Select } from './select.tsx';
+import type { SelectOption, SelectProps } from './select.type.ts';
 import { TextArea } from './text-area.tsx';
 import type { TextAreaProps } from './text-area.type.ts';
 import { TextField } from './text-field.tsx';
@@ -184,17 +188,163 @@ describe('入力部品の aria-invalid 禁止（型・実行時）', () => {
     });
   });
 
+  describe('Select', () => {
+    const statusOptions: readonly SelectOption<'draft' | 'sent'>[] = [
+      { value: 'draft', label: '下書き' },
+      { value: 'sent', label: '送信済み' },
+    ];
+
+    it('aria-invalid の直接指定とスプレッドを型で拒否し error と aria-describedby は許可する', () => {
+      expectTypeOf<
+        SelectProps<'invoice.status', 'draft' | 'sent'>['aria-invalid']
+      >().toEqualTypeOf<undefined>();
+      expectTypeOf<{
+        readonly testId: 'invoice.status';
+        readonly label: string;
+        readonly options: readonly SelectOption<'draft' | 'sent'>[];
+        readonly 'aria-invalid': true | undefined;
+        readonly 'aria-describedby': string | undefined;
+      }>().not.toExtend<SelectProps<'invoice.status', 'draft' | 'sent'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.status';
+        readonly label: string;
+        readonly options: readonly SelectOption<'draft' | 'sent'>[];
+        readonly 'aria-invalid': 'true';
+      }>().not.toExtend<SelectProps<'invoice.status', 'draft' | 'sent'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.status';
+        readonly label: string;
+        readonly options: readonly SelectOption<'draft' | 'sent'>[];
+        readonly 'aria-invalid': false;
+      }>().not.toExtend<SelectProps<'invoice.status', 'draft' | 'sent'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.status';
+        readonly label: string;
+        readonly options: readonly SelectOption<'draft' | 'sent'>[];
+        readonly 'aria-invalid': true;
+      }>().not.toExtend<SelectProps<'invoice.status', 'draft' | 'sent'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.status';
+        readonly label: string;
+        readonly options: readonly SelectOption<'draft' | 'sent'>[];
+        readonly 'aria-invalid'?: boolean;
+      }>().not.toExtend<SelectProps<'invoice.status', 'draft' | 'sent'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.status';
+        readonly label: string;
+        readonly options: readonly SelectOption<'draft' | 'sent'>[];
+        readonly error: string | null;
+        readonly 'aria-describedby': string | undefined;
+      }>().toExtend<SelectProps<'invoice.status', 'draft' | 'sent'>>();
+    });
+
+    it('実行時にスプレッド経由で aria-invalid が入っても DOM に素通ししない', () => {
+      const injectedTrue = runtimeInjectedInvalidTrue();
+      render(
+        <Select
+          testId="invoice.status"
+          label="ステータス"
+          options={statusOptions}
+          {...injectedTrue}
+        />,
+      );
+
+      const selectWithoutError = screen.getByRole('combobox', { name: 'ステータス' });
+      expect(selectWithoutError.getAttribute('aria-invalid')).toBeNull();
+      cleanup();
+
+      const injectedFalse = runtimeInjectedInvalidFalse();
+      render(
+        <Select
+          testId="invoice.status"
+          label="ステータス"
+          options={statusOptions}
+          error="選択してください"
+          {...injectedFalse}
+        />,
+      );
+
+      const selectWithError = screen.getByRole('combobox', { name: 'ステータス' });
+      expect(selectWithError.getAttribute('aria-invalid')).toBe('true');
+    });
+  });
+
+  describe('Checkbox', () => {
+    it('aria-invalid の直接指定とスプレッドを型で拒否し error と aria-describedby は許可する', () => {
+      expectTypeOf<CheckboxProps<'invoice.agree'>['aria-invalid']>().toEqualTypeOf<undefined>();
+      expectTypeOf<{
+        readonly testId: 'invoice.agree';
+        readonly label: string;
+        readonly 'aria-invalid': true | undefined;
+        readonly 'aria-describedby': string | undefined;
+      }>().not.toExtend<CheckboxProps<'invoice.agree'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.agree';
+        readonly label: string;
+        readonly 'aria-invalid': 'true';
+      }>().not.toExtend<CheckboxProps<'invoice.agree'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.agree';
+        readonly label: string;
+        readonly 'aria-invalid': false;
+      }>().not.toExtend<CheckboxProps<'invoice.agree'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.agree';
+        readonly label: string;
+        readonly 'aria-invalid': true;
+      }>().not.toExtend<CheckboxProps<'invoice.agree'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.agree';
+        readonly label: string;
+        readonly 'aria-invalid'?: boolean;
+      }>().not.toExtend<CheckboxProps<'invoice.agree'>>();
+      expectTypeOf<{
+        readonly testId: 'invoice.agree';
+        readonly label: string;
+        readonly error: string | null;
+        readonly 'aria-describedby': string | undefined;
+      }>().toExtend<CheckboxProps<'invoice.agree'>>();
+    });
+
+    it('実行時にスプレッド経由で aria-invalid が入っても DOM に素通ししない', () => {
+      const injectedTrue = runtimeInjectedInvalidTrue();
+      render(<Checkbox testId="invoice.agree" label="同意する" {...injectedTrue} />);
+
+      const checkboxWithoutError = screen.getByRole('checkbox', { name: '同意する' });
+      expect(checkboxWithoutError.getAttribute('aria-invalid')).toBeNull();
+      cleanup();
+
+      const injectedFalse = runtimeInjectedInvalidFalse();
+      render(
+        <Checkbox
+          testId="invoice.agree"
+          label="同意する"
+          error="同意が必要です"
+          {...injectedFalse}
+        />,
+      );
+
+      const checkboxWithError = screen.getByRole('checkbox', { name: '同意する' });
+      expect(checkboxWithError.getAttribute('aria-invalid')).toBe('true');
+    });
+  });
+
   describe('JSX 呼び出しでのコンパイル検査', () => {
     it.each([false, true] as const)(
       'exactOptionalPropertyTypes=%s で条件式・文字列・false・値なし・スプレッドの aria-invalid を拒否し error + aria-describedby を許可する',
       (exactOptionalPropertyTypes) => {
         const validCode = [
+          "import { Checkbox } from './checkbox.tsx';",
+          "import { Select } from './select.tsx';",
           "import { TextArea } from './text-area.tsx';",
           "import { TextField } from './text-field.tsx';",
+          "const selectOptions = [{ value: 'draft', label: '下書き' }] as const;",
           'export const Ok = ({ err, hint }: { readonly err: string | null; readonly hint: string | undefined }) => (',
           '  <>',
           '    <TextField testId="invoice.title" label="件名" error={err} aria-describedby={hint} />',
           '    <TextArea testId="invoice.reason" label="差し戻しの理由" error={err} aria-describedby={hint} />',
+          '    <Select testId="invoice.status" label="ステータス" options={selectOptions} error={err} aria-describedby={hint} />',
+          '    <Checkbox testId="invoice.agree" label="同意する" error={err} aria-describedby={hint} />',
           '  </>',
           ');',
         ].join('\n');
@@ -233,11 +383,54 @@ describe('入力部品の aria-invalid 禁止（型・実行時）', () => {
             label: 'TextArea スプレッド',
             jsx: '<TextArea testId="invoice.reason" label="理由" {...invalidSpread} />',
           },
+          {
+            label: 'Select 条件式',
+            jsx: '<Select testId="invoice.status" label="ステータス" options={selectOptions} aria-invalid={err !== null ? true : undefined} />',
+          },
+          {
+            label: 'Select 文字列 "true"',
+            jsx: '<Select testId="invoice.status" label="ステータス" options={selectOptions} aria-invalid="true" />',
+          },
+          {
+            label: 'Select false',
+            jsx: '<Select testId="invoice.status" label="ステータス" options={selectOptions} aria-invalid={false} />',
+          },
+          {
+            label: 'Select 値なし属性',
+            jsx: '<Select testId="invoice.status" label="ステータス" options={selectOptions} aria-invalid />',
+          },
+          {
+            label: 'Select スプレッド',
+            jsx: '<Select testId="invoice.status" label="ステータス" options={selectOptions} {...invalidSpread} />',
+          },
+          {
+            label: 'Checkbox 条件式',
+            jsx: '<Checkbox testId="invoice.agree" label="同意する" aria-invalid={err !== null ? true : undefined} />',
+          },
+          {
+            label: 'Checkbox 文字列 "true"',
+            jsx: '<Checkbox testId="invoice.agree" label="同意する" aria-invalid="true" />',
+          },
+          {
+            label: 'Checkbox false',
+            jsx: '<Checkbox testId="invoice.agree" label="同意する" aria-invalid={false} />',
+          },
+          {
+            label: 'Checkbox 値なし属性',
+            jsx: '<Checkbox testId="invoice.agree" label="同意する" aria-invalid />',
+          },
+          {
+            label: 'Checkbox スプレッド',
+            jsx: '<Checkbox testId="invoice.agree" label="同意する" {...invalidSpread} />',
+          },
         ];
 
         const headerLines = [
+          "import { Checkbox } from './checkbox.tsx';",
+          "import { Select } from './select.tsx';",
           "import { TextArea } from './text-area.tsx';",
           "import { TextField } from './text-field.tsx';",
+          "const selectOptions = [{ value: 'draft', label: '下書き' }] as const;",
           "const invalidSpread: { readonly 'aria-invalid': true } = { 'aria-invalid': true };",
         ];
         const invalidCode = [
