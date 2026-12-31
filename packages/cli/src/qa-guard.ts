@@ -15,6 +15,8 @@ import {
   type PlaywrightTest,
   type PlaywrightTestResult,
   type ProcessId,
+  QA_ASSUMPTION_ID_PATTERN,
+  QA_ASSUMPTION_ID_SOURCE,
   type QaAssumptionId,
   QaB2bOracleIdSchema,
   type QaCaseStatus,
@@ -98,13 +100,14 @@ const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
 
-const PENDING_LIST_PATTERN = /@pending:[A-Za-z0-9_-]+\s*[,、，・/+&]\s*A\d+/i;
+const PENDING_LIST_PATTERN = new RegExp(
+  `@pending:[A-Za-z0-9_-]+\\s*[,、，・/+&]\\s*${QA_ASSUMPTION_ID_SOURCE}`,
+  'i',
+);
 
 const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
 
 const B2B_ORACLE_PATTERN = /^B2B:(.+)$/;
-
-const ASSUMPTION_ORACLE_PATTERN = /^A\d+$/;
 
 const ANSI_PATTERN = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g');
 
@@ -760,8 +763,37 @@ const hasForbiddenAnnotation = (test: PlaywrightTest): boolean =>
     (annotation) => FORBIDDEN_ANNOTATIONS.has(annotation.type.toLowerCase()),
   );
 
-const compareAssumptionIds = (left: QaAssumptionId, right: QaAssumptionId): number =>
-  Number(left.slice(1)) - Number(right.slice(1));
+const compareStrings = (left: string, right: string): number =>
+  left === right ? 0 : left < right ? -1 : 1;
+
+const splitAssumptionId = (
+  id: QaAssumptionId,
+): { readonly prefix: string | null; readonly number: number } => {
+  const dashIndex = id.indexOf('-');
+  if (dashIndex === -1) {
+    return { prefix: null, number: Number(id.slice(1)) };
+  }
+  return { prefix: id.slice(0, dashIndex), number: Number(id.slice(dashIndex + 2)) };
+};
+
+export const compareAssumptionIds = (left: QaAssumptionId, right: QaAssumptionId): number => {
+  const leftParts = splitAssumptionId(left);
+  const rightParts = splitAssumptionId(right);
+  if (leftParts.prefix === null && rightParts.prefix !== null) {
+    return -1;
+  }
+  if (leftParts.prefix !== null && rightParts.prefix === null) {
+    return 1;
+  }
+  if (
+    leftParts.prefix !== null &&
+    rightParts.prefix !== null &&
+    leftParts.prefix !== rightParts.prefix
+  ) {
+    return compareStrings(leftParts.prefix, rightParts.prefix);
+  }
+  return leftParts.number - rightParts.number || compareStrings(left, right);
+};
 
 const uniqueAssumptions = (ids: readonly QaAssumptionId[]): readonly QaAssumptionId[] =>
   [...new Set(ids)].toSorted(compareAssumptionIds);
@@ -774,7 +806,7 @@ const inspectPendingText = (
 ): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
   const candidates = [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
   const pending = candidates.flatMap(([, keyword, id]) =>
-    keyword === 'pending' && id !== undefined && ASSUMPTION_ORACLE_PATTERN.test(id) ? [id] : [],
+    keyword === 'pending' && id !== undefined && QA_ASSUMPTION_ID_PATTERN.test(id) ? [id] : [],
   );
   const normalized = normalizePendingInspectionText(text);
   const normalizedCandidates = [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
@@ -822,7 +854,7 @@ const classifyOracle = (
   if (SPEC_ORACLE_PATTERN.test(oracle)) {
     return { kind: 'spec', warning: null };
   }
-  if (ASSUMPTION_ORACLE_PATTERN.test(oracle)) {
+  if (QA_ASSUMPTION_ID_PATTERN.test(oracle)) {
     return { kind: 'assumption', warning: null };
   }
   const b2bId = B2B_ORACLE_PATTERN.exec(oracle)?.[1];
@@ -1156,9 +1188,6 @@ const newTestCase = (params: {
     durationMs: readCaseDuration(ranTests),
   });
 };
-
-const compareStrings = (left: string, right: string): number =>
-  left === right ? 0 : left < right ? -1 : 1;
 
 const compareKeyedTestCases = (
   left: { readonly key: string; readonly testCase: QaTestCase },

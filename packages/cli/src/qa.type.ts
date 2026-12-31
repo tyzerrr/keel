@@ -137,7 +137,11 @@ export const QaFilePathSchema = z.string().min(1).brand<'QaFilePath'>();
 
 export type QaFilePath = z.infer<typeof QaFilePathSchema>;
 
-export const QaAssumptionIdSchema = z.string().regex(/^A\d+$/);
+export const QA_ASSUMPTION_ID_SOURCE = '(?:[A-Z][A-Z0-9]*-)?A\\d+';
+
+export const QA_ASSUMPTION_ID_PATTERN = new RegExp(`^${QA_ASSUMPTION_ID_SOURCE}$`);
+
+export const QaAssumptionIdSchema = z.string().regex(QA_ASSUMPTION_ID_PATTERN);
 
 export type QaAssumptionId = z.infer<typeof QaAssumptionIdSchema>;
 

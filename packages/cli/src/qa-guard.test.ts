@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   type ProcessId,
   ProcessIdSchema,
+  QaAssumptionIdSchema,
   type QaCategory,
   type QaExitCode,
   type QaKillRequest,
@@ -1057,11 +1058,157 @@ describe('parseQaTestTitle', () => {
     ]);
   });
 
+  it('接頭辞つき Assumption ID を oracle・タイトル @pending・タグで受け入れる', () => {
+    expect(
+      parseQaTestTitle('[QA-a-b-T07][P2A1-A1] 接頭辞つき仮決定 @pending:P2A1-A1', [
+        '@pending:W3-A12',
+        'pending:A4',
+      ])._unsafeUnwrap(),
+    ).toMatchObject({
+      testId: 'QA-a-b-T07',
+      oracle: 'P2A1-A1',
+      oracleKind: 'assumption',
+      pending: ['A4', 'P2A1-A1', 'W3-A12'],
+      warnings: [],
+    });
+    expect(
+      parseQaTestTitle('[QA-a-b-T08][W3-A12] 接頭辞つき（@pending:W3-A12）')._unsafeUnwrap(),
+    ).toMatchObject({
+      oracle: 'W3-A12',
+      oracleKind: 'assumption',
+      pending: ['W3-A12'],
+      warnings: [],
+    });
+  });
+
+  it.each([
+    ['（@pending:P2A1-A1）', '[QA-a-b-T07][P2A1-A1] 検証（@pending:P2A1-A1）', 'P2A1-A1'],
+    ['(@pending:W3-A12)', '[QA-a-b-T07][W3-A12] 検証 (@pending:W3-A12)', 'W3-A12'],
+    ['@pending:P2A1-A1。日本語', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1。日本語', 'P2A1-A1'],
+    ['@pending:P2A1-A1、その他', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1、その他', 'P2A1-A1'],
+    ['@pending:P2A1-A1 の検証', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1 の検証', 'P2A1-A1'],
+  ])('接頭辞つき %s も Playwright 由来タグ込みで警告なしで通る', (_label, title, expectedId) => {
+    expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
+      {
+        pending: [expectedId],
+        warnings: [],
+      },
+    );
+    const list = report([{ title }]);
+    const ran = report([{ title, status: 'expected', results: [passedResult] }]);
+    expect(
+      verifyPostRunGuard({
+        list,
+        test: ran,
+        qaSha: null,
+        cwd: DirectoryPathSchema.parse('/repo'),
+      }).summary.violations,
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['＠pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 ＠pending:P2A1-A1'],
+    ['pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 pending:P2A1-A1'],
+    ['@ｐending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 @ｐending:P2A1-A1'],
+    ['@ + U+200B', '[QA-a-b-T07][P2A1-A1] 検証 @\u200Bpending:P2A1-A1'],
+    ['pending 途中 U+200B', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u200Bding:P2A1-A1'],
+    ['@ + U+00AD', '[QA-a-b-T07][P2A1-A1] 検証 @\u00ADpending:P2A1-A1'],
+    ['pending 途中 U+00AD', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u00ADding:P2A1-A1'],
+    ['pending 途中 U+200E', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u200Eding:P2A1-A1'],
+    ['pending 途中 U+200F', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u200Fding:P2A1-A1'],
+    ['@ pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 @ pending:P2A1-A1'],
+  ])(
+    '接頭辞つきの書き損じ %s を invalid_pending として警告し pending に入れない',
+    (_label, title) => {
+      expect(
+        parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap(),
+      ).toMatchObject({
+        pending: [],
+        warnings: ['invalid_pending'],
+      });
+    },
+  );
+
+  it.each([
+    ['@pending:P2A1-A1,P2A1-A2', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1,P2A1-A2'],
+    ['@pending:P2A1-A1、W3-A12', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1、W3-A12'],
+    ['@pending:A4,P2A1-A1', '[QA-a-b-T07][A4] 検証 @pending:A4,P2A1-A1'],
+    ['@pending:P2A1-A1２', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1２'],
+    ['@pending:P2A1-A1 + U+200B + 2', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1\u200B2'],
+    ['@pending:P2A1-A1 + U+00AD + 2', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1\u00AD2'],
+  ])('接頭辞つきの列挙や末尾異常 %s を invalid_pending として警告する', (_label, title) => {
+    expect(
+      parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap().warnings,
+    ).toEqual(['invalid_pending']);
+  });
+
+  it.each([
+    ['一覧 ＠pending:P2A1-A1', ['一覧 ＠pending:P2A1-A1']],
+    ['一覧 pending:P2A1-A1', ['一覧 pending:P2A1-A1']],
+    ['一覧 @ pending:P2A1-A1', ['一覧 @ pending:P2A1-A1']],
+    ['一覧 @pending:P2A1-A1, W3-A12', ['一覧 @pending:P2A1-A1, W3-A12']],
+    ['一覧 @pending:P2A1-A1２', ['一覧 @pending:P2A1-A1２']],
+  ])(
+    'test.describe の接頭辞つき書き損じ %s を verifyPostRunGuard で invalid_pending にする',
+    (_label, describeTitles) => {
+      const title = '[QA-a-b-T07][P2A1-A1] 検証';
+      const cwd = DirectoryPathSchema.parse('/repo');
+      const list = report([{ title }], describeTitles);
+      const ran = report([{ title, status: 'expected', results: [passedResult] }], describeTitles);
+      const guard = verifyPostRunGuard({ list, test: ran, qaSha: null, cwd });
+      expect(guard.summary.violations).toEqual(['title_contract_violated']);
+      expect(guard.failure?.exitCode).toBe(6);
+      const meta = extractQaSuiteMetadata({ list, test: ran, cwd, localPaths: LOCAL_PATHS });
+      expect(meta.titleWarnings).toEqual([
+        expect.objectContaining({ title, reason: 'invalid_pending' }),
+      ]);
+    },
+  );
+
+  it('test.describe の有効な接頭辞つき @pending 印は承認待ちとして数える', () => {
+    const title = '[QA-a-b-T07][P2A1-A1] 検証';
+    const cwd = DirectoryPathSchema.parse('/repo');
+    const list = report([{ title }], ['一覧（@pending:P2A1-A1）']);
+    const ran = report(
+      [{ title, status: 'expected', results: [passedResult] }],
+      ['一覧（@pending:P2A1-A1）'],
+    );
+    expect(verifyPostRunGuard({ list, test: ran, qaSha: null, cwd }).summary.violations).toEqual(
+      [],
+    );
+    const meta = extractQaSuiteMetadata({ list, test: ran, cwd, localPaths: LOCAL_PATHS });
+    expect(meta.pending).toEqual(['P2A1-A1']);
+    expect(meta.titleWarnings).toEqual([]);
+  });
+
+  it.each(['p2-A1', 'P2-', 'P2-A', '-A1', 'P2--A1', 'P2-A1-A2'])(
+    '不正な接頭辞つき Assumption ID %s を oracle・@pending・タグ・スキーマすべてで拒否する',
+    (badId) => {
+      expect(QaAssumptionIdSchema.safeParse(badId).success).toBe(false);
+      expect(parseQaTestTitle(`[QA-x-V01][${badId}] 検証`)._unsafeUnwrap()).toMatchObject({
+        oracleKind: 'unknown',
+        warnings: ['invalid_oracle'],
+      });
+      expect(
+        parseQaTestTitle(`[QA-x-V01][A4] 検証 @pending:${badId}`)._unsafeUnwrap(),
+      ).toMatchObject({
+        pending: [],
+        warnings: ['invalid_pending'],
+      });
+      expect(
+        parseQaTestTitle('[QA-x-V01][A4] 検証', [`@pending:${badId}`])._unsafeUnwrap(),
+      ).toMatchObject({
+        pending: [],
+        warnings: ['invalid_pending'],
+      });
+    },
+  );
+
   it.each([
     ['@pending:a4', '[QA-x-V01][A4] 検証 @pending:a4'],
     ['@pending: A4', '[QA-x-V01][A4] 検証 @pending: A4'],
     ['@pending:A4x', '[QA-x-V01][A4] 検証 @pending:A4x'],
-    ['@pending:P2A1-A1', '[QA-x-V01][A4] 検証 @pending:P2A1-A1'],
+    ['@pending:P2-A1-A2', '[QA-x-V01][A4] 検証 @pending:P2-A1-A2'],
     ['@pending', '[QA-x-V01][A4] 検証 @pending'],
     ['@Pending:A4', '[QA-x-V01][A4] 検証 @Pending:A4'],
     ['＠pending:A4', '[QA-x-V01][A4] 検証 ＠pending:A4'],
@@ -1120,7 +1267,7 @@ describe('parseQaTestTitle', () => {
     '@pending:a4',
     'pending: A4',
     '@pending:A4x',
-    '@pending:P2A1-A1',
+    '@pending:P2-A1-A2',
     '@pending',
     'pending',
     '@Pending:A4',
@@ -1317,10 +1464,27 @@ describe('extractPendingAssumptions', () => {
     ).toEqual(['A2', 'A3', 'A10']);
   });
 
+  it('接頭辞なしが先（番号順）、次に接頭辞の文字列順、同じ接頭辞の中は番号順で並べる', () => {
+    expect(
+      extractPendingAssumptions(
+        'x @pending:W3-A12 @pending:P2A1-A10 @pending:A10 @pending:P2A1-A2 @pending:A2',
+        ['@pending:W3-A2', 'pending:P1-A1', '@pending:A1', '@pending:P2A1-A2'],
+      ),
+    ).toEqual(['A1', 'A2', 'A10', 'P1-A1', 'P2A1-A2', 'P2A1-A10', 'W3-A2', 'W3-A12']);
+  });
+
+  it('番号が同じ ID は文字列昇順（A01 が A1 より先）で決定的に並べる', () => {
+    expect(extractPendingAssumptions('x @pending:A1 @pending:A01', [])).toEqual(['A01', 'A1']);
+    expect(extractPendingAssumptions('x @pending:P2-A1 @pending:P2-A01', [])).toEqual([
+      'P2-A01',
+      'P2-A1',
+    ]);
+  });
+
   it('文法に合わない @pending（@pending:A4x を含む）を拾わず、全角記号の直前の @pending:A4 は拾う', () => {
     expect(
       extractPendingAssumptions(
-        '（@pending:A4） @pending:a5 @pending: A6 @pending:A7x @pending:P2A1-A1 @pending @Pending:A8',
+        '（@pending:A4） @pending:a5 @pending: A6 @pending:A7x @pending:P2-A1-A2 @pending @Pending:A8',
         ['@pending:A9x', 'Pending:A10', '@pending:A2'],
       ),
     ).toEqual(['A2', 'A4']);

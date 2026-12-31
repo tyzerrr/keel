@@ -17,6 +17,7 @@ import {
   type QaTitleWarning,
   type QaUnreadableObservation,
 } from './qa.type.ts';
+import { compareAssumptionIds } from './qa-guard.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
@@ -917,8 +918,6 @@ const renderFailure = (params: {
   ];
 };
 
-const readAssumptionNumber = (id: QaAssumptionId): number => Number(id.slice(1));
-
 const renderPending = (
   cases: readonly QaTestCase[],
   localPaths: QaLocalPaths,
@@ -927,9 +926,7 @@ const renderPending = (
     pending.map((id) => ({ id, testId })),
   );
   const testsById = groupByKey(pendingTests, ({ id }) => id);
-  const ids = [...new Set(pendingTests.map(({ id }) => id))].toSorted(
-    (left, right) => readAssumptionNumber(left) - readAssumptionNumber(right),
-  );
+  const ids = [...new Set(pendingTests.map(({ id }) => id))].toSorted(compareAssumptionIds);
   return ids.length === 0
     ? []
     : [
