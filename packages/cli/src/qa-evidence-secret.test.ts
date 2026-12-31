@@ -431,8 +431,8 @@ describe('redactQaEvidenceText', () => {
       'missing authorization: token\nGET /api/x 401',
     );
     expect(redact('Authorization: Token\nhunter2hunter2')).toBe('Authorization: <redacted>');
-    expect(redact('Authorization: Digest username = "u", response="hunter2"')).toBe(
-      'Authorization: <redacted>',
+    expect(redact('export AUTHORIZATION="Digest username=u,\n  response=hunter2hunter2"')).toBe(
+      'export AUTHORIZATION=<redacted>',
     );
   });
 

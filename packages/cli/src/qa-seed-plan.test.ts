@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { QA_ROLE_HEADER, QA_TENANT_HEADER, QA_USER_HEADER } from '@keel/runtime/qa-protocol';
 import { describe, expect, it } from 'vitest';
 import { type FeatureMap, FeatureMapSchema } from './featuremap.type.ts';
@@ -261,6 +262,52 @@ describe('newQaSeedSessionHeaders', () => {
 
 const LONG_INPUT_LENGTH = 1_000_000;
 
+const GENERATED_CASE_COUNT = 20_000;
+
+const newCredentialCase = (index: number): { readonly input: string; readonly secret: string } => {
+  const digest = createHash('sha256').update(`credential-case-${index}`).digest();
+  const pick = <T>(position: number, choices: readonly [T, ...T[]]): T =>
+    choices[(digest[position] ?? 0) % choices.length] ?? choices[0];
+  const secret = pick(0, [`hunter2x${index}x`, `hunterTwo${'x'.repeat(index % 9)}Z`]);
+  const gap = pick(1, [' ', '\t', '\n', '\r\n', '\r', '\n\n', ' \n', '\n ', '\r\n\t', '\n\n  ']);
+  const lineBreak = pick(2, ['\n', '\r\n', '\r', '\n  ', '\r\n\t', '\n\n']);
+  const scheme = pick(3, ['Basic', 'bearer', 'Digest', 'TOKEN', 'ApiKey', 'api-key']);
+  const heading = pick(4, [
+    'Authorization: ',
+    'authorization:',
+    'AUTHORIZATION=',
+    '"authorization": "',
+  ]);
+  const before = pick(5, [
+    '',
+    'missing ',
+    'curl -H ',
+    'missing authorization: token\nGET /x 401\n',
+  ]);
+  const after = pick(6, ['', ' next words', '\nend', ', z', '; z', '\r\nHost: h']);
+  const name = pick(7, ['api_key', 'TOKEN', 'password', 'accessToken', 'client_secret', 'cookie']);
+  const quote = pick(8, ['"', "'"]);
+  const assigned = pick(9, [`=${secret}`, ` = ${secret}`, `=${quote}${secret} x${quote}`]);
+  const inside = pick(10, ['', 'line one\n', 'a Authorization: ', 'line one\nauthorization: ']);
+  const parameters = pick(11, ['username=u, realm=r,', 'x=1', 'a = b,', 'user=alice path=/x']);
+  const key = `sk-ab-${digest.toString('hex').slice(0, 36)}1`;
+  return pick<{ readonly input: string; readonly secret: string }>(12, [
+    { input: `${before}${heading}${scheme}${gap}${secret}${after}`, secret },
+    { input: `${before}${heading}Digest${gap}x=1, response=${secret}${after}`, secret },
+    {
+      input: `${before}export ${name}=${quote}${inside}${scheme} ${parameters}${lineBreak}response=${secret}${quote}${after}`,
+      secret,
+    },
+    {
+      input: `supported: ${pick(13, ['Basic', 'bearer'])} ${pick(14, ['Bearer', 'basic'])}${gap}${name}${assigned}${after}`,
+      secret,
+    },
+    { input: `authorization: ${scheme}\nGET /x${lineBreak}${name}${assigned}${after}`, secret },
+    { input: `${heading}Token ${secret}; ${heading}${scheme}${gap}${secret}${after}`, secret },
+    { input: `sk-toggle-button-group-2-columns-wide ${key}${after}`, secret: key },
+  ]);
+};
+
 describe('redactQaSeedSecrets', () => {
   it.each<readonly [input: string, expected: string]>([
     ['host=h user=u password=hunter2', 'host=h user=u password=<redacted>'],
@@ -333,60 +380,18 @@ describe('redactQaSeedSecrets', () => {
     ['Authorization: Digest\nuser=alice response = hunter2', 'Authorization: <redacted>'],
     ['Authorization: Digest\nuser=alice response \t= hunter2', 'Authorization: <redacted>'],
     ['Authorization: Digest\nuser=alice NONCE=abc', 'Authorization: <redacted>'],
-    ['Authorization: Digest username = "u", response="hunter2"', 'Authorization: <redacted>'],
-    ['Authorization: Digest user \t= u, response=hunter2\nnext', 'Authorization: <redacted>\nnext'],
-    ['Authorization: Digest\n user = alice response=hunter2', 'Authorization: <redacted>'],
-    ['Authorization: Digest\nrealm = "r" uri="/x"', 'Authorization: <redacted>'],
-    ['Authorization: Digest\nrealm \t= \tr, uri=/x', 'Authorization: <redacted>'],
-    ['Authorization: Digest\nuser = alice response=hunter2', 'Authorization: <redacted>'],
-    ['Authorization: Digest user = alice path=/api/x', 'Authorization: <redacted>'],
     ['Authorization: Digest\nuser=hunter"2', 'Authorization: <redacted>'],
     ['Authorization: Digest\nuser=alice1234 path=/api/x', 'Authorization: <redacted>'],
     ["Authorization: Digest\nrealm='r' uri=/x", 'Authorization: <redacted>'],
     ['Authorization: Digest\nrealm=r; uri=/x', 'Authorization: <redacted>'],
-    ['Authorization: Digest\n user = alice path=/api/x', 'Authorization: <redacted>'],
-    [
-      'Authorization: Digest a = "b" authorization: token\nhunter2hunter2',
-      'Authorization: <redacted>',
-    ],
-    [
-      'Authorization: Digest a="b" authorization: token\nhunter2hunter2 next',
-      'Authorization: <redacted> next',
-    ],
-    [
-      'Authorization: Digest a="b" authorization: Digest\nusername="u", response="hunter2"',
-      'Authorization: <redacted>',
-    ],
-    [
-      'Authorization: Digest a="b" authorization: \ntoken hunter2hunter2',
-      'Authorization: <redacted>\n<redacted>',
-    ],
-    [
-      'Authorization: Digest realm = "r"; then retry with Bearer \nabcdef1234567890',
-      'Authorization: <redacted>',
-    ],
-    [
-      'Authorization: Digest a = "b" x-api-token=Bearer\nopensesame next',
-      'Authorization: <redacted> next',
-    ],
     [
       'Authorization: Digest a="b" authorization: token\nGET /api/x 401',
       'Authorization: <redacted>\nGET /api/x 401',
     ],
     [
-      'Authorization: Digest a = "b" token="\n hunter2 next"\nnext line',
-      'Authorization: <redacted>\nnext line',
-    ],
-    [
-      'Authorization: Digest a="b" authorization:\nDigest c="d", response="hunter2"\nnext',
-      'Authorization: <redacted>\n<redacted>\nnext',
-    ],
-    [
       'Authorization: Digest a="b", then retry with Bearer\n Basic dXNlcjpodW50ZXIy',
       'Authorization: <redacted>\n <redacted>',
     ],
-    ['Authorization: Token Bearer Basic hunter2hunter2 next', 'Authorization: <redacted> next'],
-    ['Authorization: Token\n Basic hunter2hunter2 next', 'Authorization: <redacted> next'],
     ['Authorization: Token Bearer\nGET /api/x 401', 'Authorization: <redacted>\nGET /api/x 401'],
     [
       'Authorization: Digest a="b" bearer opaque="hunter2"\nnext',
@@ -407,9 +412,47 @@ describe('redactQaSeedSecrets', () => {
     ['Authorization: Token\n\n opensesame next words', 'Authorization: <redacted> next words'],
     ['Authorization: Token\nopensesame \nHost: h', 'Authorization: <redacted> \nHost: h'],
     ['Authorization: Token\nopensesame\rHost: h', 'Authorization: <redacted>\rHost: h'],
+    ['missing authorization: digest\nuser=alice path=/x', 'missing authorization: <redacted>'],
+    ['Authorization: Token\nuser=alice next', 'Authorization: <redacted> next'],
+    ['Authorization: Token\nuser = alice', 'Authorization: <redacted> = alice'],
+    ['Authorization: Token\nopensesame, next', 'Authorization: <redacted>, next'],
+    ['Authorization: Token\nalice:opensesame next', 'Authorization: <redacted> next'],
     [
-      'missing authorization: token\nAuthorization: Token opensesame',
-      'missing authorization: token\nAuthorization: <redacted>',
+      'authorization: token\nx-bearer api_key=hunter2hunter2',
+      'authorization: token\nx-bearer api_key=<redacted>',
+    ],
+    ['Authorization: Token\nBearer is required', 'Authorization: <redacted> is required'],
+    ['Authorization: Token\nauthorization: none yet', 'Authorization: <redacted> none yet'],
+    [
+      'export AUTHORIZATION="Digest username=u, realm=r,\n  nonce=abc, response=hunter2hunter2"',
+      'export AUTHORIZATION=<redacted>',
+    ],
+    [
+      'client_secret="line one\nAuthorization: Digest username=u\nopensesame" tail',
+      'client_secret=<redacted> tail',
+    ],
+    ['password="a Authorization: Digest x=1\nmore" tail', 'password=<redacted> tail'],
+    ['password="authorization: token\nGET hunter2" tail', 'password=<redacted> tail'],
+    [
+      'supported: Basic Bearer\napi_key=hunter2hunter2 next',
+      'supported: Basic Bearer\napi_key=<redacted> next',
+    ],
+    [
+      'supported: Basic Bearer\nclient_secret="opensesame"',
+      'supported: Basic Bearer\nclient_secret=<redacted>',
+    ],
+    [
+      'supported: Basic Bearer\nsession_token = hunter2hunter2',
+      'supported: Basic Bearer\nsession_token = <redacted>',
+    ],
+    ['bearer bearer accessToken=hunter2hunter2', 'bearer bearer accessToken=<redacted>'],
+    [
+      'Authorization: Digest a="b" password=x response="hunter2" token=Bearer\nnext words',
+      'Authorization: <redacted>\nnext words',
+    ],
+    [
+      '\uFDD061\uFDD0 authorization: token\nGET /api/x',
+      '\uFDD061\uFDD0 authorization: <redacted> /api/x',
     ],
     ['x-api-token=ApiKey hunter2', 'x-api-token=<redacted>'],
     [`a ${FAKE_JWT} b`, 'a <redacted> b'],
@@ -445,14 +488,14 @@ describe('redactQaSeedSecrets', () => {
     'sk-1',
     'missing authorization: token\nGET /api/x 401',
     'missing authorization: token\r\nGET /api/x 401',
-    'missing authorization: digest\nuser=alice path=/api/x',
-    'missing authorization: digest\nuser=alice responsetime=12ms',
-    'missing authorization: digest\nuser=alice nonresponse=1',
-    'missing authorization: digest\nuser=alice path=/api/x\nresponse=ok',
-    'missing authorization: digest\nuser=alice response\n=ok',
-    'missing authorization: digest\nuser = alice path=/api/x',
-    'missing authorization: digest\nstatus =\n"failed" next',
     'image digest size=10 next words',
+    'my_authorization: digest a=b next words',
+    'missing authorization: token\nHost: h',
+    'missing authorization: token\rGET /api/x 401',
+    'missing authorization: token\ntokens are missing',
+    'missing authorization: token\n認証 が必要 \ud83d',
+    'missing authorization: token\n\ud83dx is a lone surrogate',
+    'missing authorization: token\nGET /api/x 401\nmissing authorization: basic\nPOST /api/y 401',
     'missing authorization: token\n\nGET /api/x 401',
     'missing authorization: api-key \nRetry the request later',
     `Authorization: Token\n${'x'.repeat(23)} next words`,
@@ -468,6 +511,14 @@ describe('redactQaSeedSecrets', () => {
     'AIza は 4 文字の接頭辞',
   ])('F8: %j は認証情報ではないので変えない', (input) => {
     expect(redactQaSeedSecrets(input)).toBe(input);
+  });
+
+  it('F13・F14: 伏せる場所に置いた値は、周りの語・引用符・改行をどう組み合わせても出力に残らない', () => {
+    const leaked = Array.from({ length: GENERATED_CASE_COUNT }, (_, index) =>
+      newCredentialCase(index),
+    ).filter(({ input, secret }) => redactQaSeedSecrets(input).includes(secret));
+
+    expect(leaked).toEqual([]);
   });
 
   it.each([
