@@ -35,7 +35,7 @@ const CODE_BY_EXIT_CODE: ReadonlyMap<number, QaGhIssueCode> = new Map([
 ]);
 
 const CODE_BY_TEXT: readonly (readonly [pattern: RegExp, code: QaGhIssueCode])[] = [
-  [/^Unknown JSON field/, 'gh_output_invalid'],
+  [/^Unknown JSON field/m, 'gh_output_invalid'],
   [/rate limit|\bHTTP 429\b/i, 'gh_rate_limited'],
   [/\bHTTP 401\b/, 'gh_unauthenticated'],
   [/\bHTTP 403\b|Resource not accessible|scope may be required/, 'gh_permission_denied'],
