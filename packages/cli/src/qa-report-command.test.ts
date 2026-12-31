@@ -1,19 +1,23 @@
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { QaRunArgsSchema, QaRunIdSchema } from './qa.type.ts';
+import { QaGitShaSchema } from './qa-env.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import type { QaReportMarkdown } from './qa-report.type.ts';
@@ -23,6 +27,7 @@ import {
   type QaReportResult,
   QaReportResultSchema,
 } from './qa-report-command.type.ts';
+import { openQaRunDir } from './qa-run-store.ts';
 import { runExec } from './runner.ts';
 import {
   type CheckResult,
@@ -1001,6 +1006,268 @@ describe('runQaReport の未実施の申告', () => {
     const cwd = createRun({ coverage: UNAVAILABLE }, WAIVER);
 
     expect((await run(cwd, { notes: 'notes.md' })).ok).toBe(true);
+  });
+});
+
+describe('runQaReport のやり直しの履歴', () => {
+  const WARNING = '同じコミットで QA の結果が変わっています。';
+  const HEADING = '### 同じ案件・同じコミットでの QA のやり直し';
+  const UNCOUNTED = '> 同じコミットでのやり直しは数えていません: ';
+  const OTHER_SHA = '5555555555555555555555555555555555555555';
+  const NO_RUNS = { otherProject: 0, partial: 0, withoutQaSha: 0, dirty: 0, stoppedBeforeTest: 0 };
+
+  type StoredRunParams = ReportParams & { readonly spec?: string; readonly startSha?: string };
+
+  type Workspace = { readonly cwd: string; readonly runsDir: string };
+
+  const createWorkspace = (): Workspace => ({
+    cwd: createProject(),
+    runsDir: realpathSync(createProject()),
+  });
+
+  const linkOf = ({ cwd }: Workspace, runId = RUN_ID): string =>
+    join(cwd, '.keel', 'qa-runs', runId);
+
+  const repoRunsDirOf = (workspace: Workspace): string => dirname(realpathSync(linkOf(workspace)));
+
+  const storeRun = async (workspace: Workspace, params: StoredRunParams = {}): Promise<void> => {
+    const report = newReportJson(params);
+    const runDir = await openQaRunDir(
+      {
+        args: QaRunArgsSchema.parse({
+          cwd: workspace.cwd,
+          qaSha: report.guard.qaSha,
+          spec: params.spec ?? null,
+          grep: null,
+        }),
+        runId: QaRunIdSchema.parse(report.runId),
+        git: {
+          sha: QaGitShaSchema.parse(params.startSha ?? report.git.sha),
+          dirty: report.git.dirty,
+        },
+      },
+      {
+        now: () => Date.UTC(2026, 11, 29, 1, 15, 0),
+        env: { KEEL_QA_RUNS_DIR: workspace.runsDir },
+        homeDir: DirectoryPathSchema.parse(workspace.runsDir),
+        exec: runExec,
+      },
+    );
+    writeFileSync(join(runDir._unsafeUnwrap(), 'report.json'), JSON.stringify(report));
+  };
+
+  const createStoredRun = async (params: StoredRunParams = {}): Promise<Workspace> => {
+    const workspace = createWorkspace();
+    await storeRun(workspace, params);
+    return workspace;
+  };
+
+  const createRetriedRun = async (): Promise<Workspace> => {
+    const workspace = createWorkspace();
+    await storeRun(workspace, { runId: OLDER_RUN_ID, failed: true });
+    await storeRun(workspace);
+    return workspace;
+  };
+
+  const expectNoStorePath = ({ runsDir }: Workspace, result: QaReportResult): void => {
+    expect(JSON.stringify(result)).not.toContain(runsDir);
+  };
+
+  it('前に落ちて今回通った実行は、判定と終了コードを変えずに、本文と JSON に履歴を出す', async () => {
+    const workspace = await createRetriedRun();
+
+    const result = await run(workspace.cwd);
+
+    expect(result).toMatchObject({ ok: true, exitCode: 0, verdict: 'passed', error: null });
+    expect(result.markdown).toContain(WARNING);
+    expect(result.markdown).toContain(HEADING);
+    expect(readFileSync(join(linkOf(workspace), 'qa-report.md'), 'utf8')).toBe(result.markdown);
+    expect(result.attemptHistory).toEqual({
+      status: 'evaluated',
+      mark: { attempts: 2, flaky: 1, firstFailRunId: OLDER_RUN_ID },
+      attempts: [
+        {
+          runId: OLDER_RUN_ID,
+          startedAt: '2026-12-29T01:15:00.000Z',
+          outcome: 'failed',
+          failedTestIds: [FAILED_ID],
+        },
+        {
+          runId: RUN_ID,
+          startedAt: '2026-12-29T01:15:00.000Z',
+          outcome: 'passed',
+          failedTestIds: [],
+        },
+      ],
+      flakyTestIds: [FAILED_ID],
+      unfinished: 0,
+      outOfScope: NO_RUNS,
+      laterRuns: { counted: 0, failed: 0 },
+      brokenRuns: [],
+    });
+    expectNoStorePath(workspace, result);
+  });
+
+  it('1 回目の実行は、本文を古い形式の実行と同じにし、JSON にだけ 1 回目と入れる', async () => {
+    const { cwd } = await createStoredRun();
+
+    const result = await run(cwd);
+
+    expect(result.markdown).toBe((await run(createRun())).markdown);
+    expect(result.attemptHistory).toMatchObject({
+      status: 'evaluated',
+      mark: { attempts: 1, flaky: 0, firstFailRunId: null },
+    });
+  });
+
+  it('リンクでない実ディレクトリの実行は、保存先に無い実行として JSON にだけ入れる', async () => {
+    const result = await run(createRun());
+
+    expect(result.ok).toBe(true);
+    expect(result.attemptHistory).toEqual({ status: 'unavailable', code: 'run_not_in_store' });
+    expect(result.markdown).not.toContain(UNCOUNTED);
+    expect(result.markdown).not.toContain(HEADING);
+  });
+
+  it('開始の記録が無い実行は、本文を変えず、JSON にだけ理由を入れる', async () => {
+    const workspace = await createStoredRun();
+    rmSync(join(linkOf(workspace), 'started.json'));
+
+    const result = await run(workspace.cwd);
+
+    expect(result.markdown).toBe((await run(createRun())).markdown);
+    expect(result.attemptHistory).toEqual({
+      status: 'unavailable',
+      code: 'current_run_broken',
+      reason: 'start_missing',
+    });
+  });
+
+  it.each([
+    { label: '部分実行', params: { spec: 'a.spec.ts' }, code: 'current_run_out_of_scope' },
+    { label: '--qa-sha なし', params: { qaSha: null }, code: 'current_run_out_of_scope' },
+    { label: '未コミットの変更あり', params: { dirty: true }, code: 'current_run_out_of_scope' },
+    {
+      label: '開始の記録との食い違い',
+      params: { startSha: OTHER_SHA },
+      code: 'current_run_broken',
+      reason: 'report_inconsistent',
+    },
+  ])('$label なら、成功のまま理由を 1 行だけ出す', async ({ params, code, reason }) => {
+    const workspace = await createStoredRun(params);
+
+    const result = await run(workspace.cwd);
+
+    const plain = await run(createRun(params));
+    expect(result).toMatchObject({ ok: true, exitCode: 0, verdict: plain.verdict });
+    expect(result.attemptHistory).toEqual({
+      status: 'unavailable',
+      code,
+      ...(reason === undefined ? {} : { reason }),
+    });
+    const blocks = result.markdown?.split('\n\n') ?? [];
+    expect(blocks.filter((block) => block.startsWith(UNCOUNTED))).toHaveLength(1);
+    expect(blocks.filter((block) => !block.startsWith(UNCOUNTED)).join('\n\n')).toBe(
+      plain.markdown,
+    );
+    expectNoStorePath(workspace, result);
+  });
+
+  it('リンクの先の名前が実行 ID でなければ、記録が無いとして扱う', async () => {
+    const workspace = await createStoredRun();
+    const renamed = join(repoRunsDirOf(workspace), '@octocat');
+    renameSync(realpathSync(linkOf(workspace)), renamed);
+    rmSync(linkOf(workspace));
+    symlinkSync(renamed, linkOf(workspace), 'dir');
+
+    const result = await run(workspace.cwd);
+
+    expect(result.ok).toBe(true);
+    expect(result.attemptHistory).toEqual({ status: 'unavailable', code: 'current_run_missing' });
+    expect(JSON.stringify(result)).not.toContain('octocat');
+    expectNoStorePath(workspace, result);
+  });
+
+  it('保存先の一覧を読めなくても報告を作り、保存先のパスをどこにも出さない', async () => {
+    const workspace = await createRetriedRun();
+    const repoRunsDir = repoRunsDirOf(workspace);
+    chmodSync(repoRunsDir, 0o300);
+
+    const result = await run(workspace.cwd);
+    chmodSync(repoRunsDir, 0o700);
+
+    expect(result).toMatchObject({
+      ok: true,
+      verdict: 'passed',
+      attemptHistory: { status: 'unavailable', code: 'store_unreadable' },
+    });
+    expect(result.attemptHistory).not.toHaveProperty('cause');
+    expect(result.markdown).toContain(`${UNCOUNTED}実行記録の保存先を読めない\n`);
+    expectNoStorePath(workspace, result);
+  });
+
+  it('壊れた記録のディレクトリ名を、本文にも JSON にも出さない', async () => {
+    const workspace = await createStoredRun();
+    mkdirSync(join(repoRunsDirOf(workspace), '@octocat <b>'));
+
+    const result = await run(workspace.cwd);
+
+    expect(result.attemptHistory).toMatchObject({
+      status: 'evaluated',
+      brokenRuns: [{ runId: null, reason: 'start_missing' }],
+    });
+    expect(result.markdown).toContain('  - 実行 ID 不明: `start_missing`');
+    expect(JSON.stringify(result)).not.toContain('octocat');
+  });
+
+  it('投稿するコメントにも同じ本文を使い、呼ぶ外部コマンドと 1 行目の印を変えない', async () => {
+    const workspace = await createRetriedRun();
+    const plain = createExec();
+    const retried = createExec();
+    const postedBodies: string[] = [];
+
+    const expected = await run(createRun(), { postPr: '53' }, plain.exec);
+    const result = await run(workspace.cwd, { postPr: '53' }, (params) => {
+      if (params.args.some((arg) => arg === 'comment')) {
+        postedBodies.push(readFileSync(params.args.at(-1) ?? '', 'utf8'));
+      }
+      return retried.exec(params);
+    });
+
+    expect(result).toMatchObject({ ok: true, posted: { pr: 53, url: COMMENT_URL } });
+    expect(result.markdown).toContain(WARNING);
+    expect(postedBodies).toEqual([result.markdown]);
+    expect(result.markdown?.split('\n')[0]).toBe(expected.markdown?.split('\n')[0]);
+    expect(retried.calls.map(({ name }) => name)).toEqual(plain.calls.map(({ name }) => name));
+  });
+
+  it('投稿に失敗した結果にも履歴を入れ、実行を読む前の失敗には入れない', async () => {
+    const { cwd } = await createRetriedRun();
+    const { exec } = createExec({ 'gh pr comment': { exitCode: 1 } });
+
+    const failed = await run(cwd, { postPr: '53' }, exec);
+    const missing = await run(createProject());
+
+    expect(failed).toMatchObject({
+      ok: false,
+      error: { code: 'post_failed' },
+      attemptHistory: { status: 'evaluated', mark: { attempts: 2, flaky: 1 } },
+    });
+    expect(missing.error?.code).toBe('run_not_found');
+    expect(missing).not.toHaveProperty('attemptHistory');
+  });
+
+  it('履歴の無い以前の出力も読め、履歴に知らない項目があれば読まない', async () => {
+    const { cwd } = await createRetriedRun();
+    const { attemptHistory, ...previous } = await run(cwd);
+
+    expect(QaReportResultSchema.parse(previous)).toEqual(previous);
+    expect(
+      QaReportResultSchema.safeParse({
+        ...previous,
+        attemptHistory: { ...attemptHistory, directoryName: 'x' },
+      }).success,
+    ).toBe(false);
   });
 });
 

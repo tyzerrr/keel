@@ -9,6 +9,7 @@ import {
   type QaSha,
   QaShaSchema,
 } from './qa.type.ts';
+import { readQaReportAttempts } from './qa-attempts-report.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
@@ -580,6 +581,7 @@ const newFailureResult = (params: {
     markdown: progress.rendered?.markdown ?? null,
     posted: null,
     error: newIssue(issue.code, redactLocalPaths(issue.message, params.localPaths)),
+    ...(progress.attemptHistory === undefined ? {} : { attemptHistory: progress.attemptHistory }),
   };
 };
 
@@ -614,16 +616,23 @@ const publishReport = (params: {
   const { exec, options, source, localPaths } = params;
   const { report } = source;
   const verdict = classifyQaReportVerdict(report);
-  const progress: QaReportProgress = { runId: report.runId, verdict, rendered: null };
+  const attemptHistory = readQaReportAttempts(source.location.directory);
+  const progress: QaReportProgress = {
+    runId: report.runId,
+    verdict,
+    rendered: null,
+    attemptHistory,
+  };
   return readNotes(options)
     .asyncAndThen((notes) =>
       resolveTarget({ exec, options, report, notes }).map((target) => ({ notes, target })),
     )
     .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))
     .andThen(({ notes, target }) =>
-      saveMarkdown(source, renderQaReportMarkdown({ report, notes, target, localPaths })).map(
-        (rendered) => ({ target, rendered }),
-      ),
+      saveMarkdown(
+        source,
+        renderQaReportMarkdown({ report, notes, target, attempts: attemptHistory, localPaths }),
+      ).map((rendered) => ({ target, rendered })),
     )
     .andThen(({ target, rendered }) =>
       postComment({ exec, options, target, rendered })
@@ -640,6 +649,7 @@ const publishReport = (params: {
             markdown: rendered.markdown,
             posted,
             error: null,
+            attemptHistory,
           }),
         ),
     );
