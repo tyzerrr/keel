@@ -102,6 +102,7 @@ export type ResolvedQaDeps = {
   readonly now: QaNow;
   readonly newRunId: QaNewRunId;
   readonly env: QaEnv;
+  readonly homeDir: DirectoryPath;
   readonly exec: ExecRunner;
   readonly checkPortAvailable: QaCheckPortAvailable;
   readonly spawnDaemon: QaSpawnDaemon;
