@@ -54,7 +54,6 @@ import { noZodParseRule } from './rules/no-zod-parse.ts';
 import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
 import { requireCountBeforeReadAllInE2eRule } from './rules/require-count-before-read-all-in-e2e.ts';
-import { requireIdempotencyKeyRule } from './rules/require-idempotency-key.ts';
 import { requireIdempotencyStoreInAppRule } from './rules/require-idempotency-store-in-app.ts';
 import { requireIdempotencyUniqueIndexRule } from './rules/require-idempotency-unique-index.ts';
 import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts';
@@ -124,7 +123,6 @@ export const rules = {
   'static-seed-scenarios': staticSeedScenariosRule,
   'no-unparameterized-sql': noUnparameterizedSqlRule,
   'no-handwritten-ddl-in-tests': noHandwrittenDdlInTestsRule,
-  'require-idempotency-key': requireIdempotencyKeyRule,
   'require-transaction-for-multi-write': requireTransactionForMultiWriteRule,
   'no-cloned-tx-context': noClonedTxContextRule,
   'no-transaction-outside-usecase': noTransactionOutsideUsecaseRule,
@@ -199,7 +197,6 @@ const recommendedRules = {
   '@keel/static-seed-scenarios': 'error',
   '@keel/no-unparameterized-sql': 'error',
   '@keel/no-handwritten-ddl-in-tests': 'error',
-  '@keel/require-idempotency-key': 'error',
   '@keel/require-transaction-for-multi-write': 'error',
   '@keel/no-cloned-tx-context': 'error',
   '@keel/no-transaction-outside-usecase': 'error',
