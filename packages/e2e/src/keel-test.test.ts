@@ -576,6 +576,45 @@ describe('createKeelTest 自動監視・expectResponse・添付ファイル', ()
     ]);
   });
 
+  it('ページと apiRequest の両方で、2xx の JSON 本文の id を responseIds として添付し、応答は呼び出し側がそのまま読める', async () => {
+    const body = { id: 'att-1', fileName: '見積書.pdf' };
+    const harness = createFakeHarness({
+      fetchImpl: () =>
+        Promise.resolve(
+          createFakeResponse({
+            ok: true,
+            status: 201,
+            text: JSON.stringify(body),
+            json: () => Promise.resolve(body),
+          }),
+        ),
+    });
+
+    await harness.runTest(async (qa) => {
+      harness.emitResponse({
+        status: 200,
+        method: 'GET',
+        url: `${DEFAULT_QA_API_URL}/api/invoices/inv-1`,
+        bodyText: JSON.stringify({ id: 'inv-1', attachments: [{ id: 'att-0' }] }),
+      });
+      const response = (
+        await qa.apiRequest(
+          'POST',
+          parseQaApiPath('/api/invoices/inv-1/attachments')._unsafeUnwrap(),
+        )
+      )._unsafeUnwrap();
+      expect(await response.json()).toEqual(body);
+    });
+
+    const observations: readonly {
+      readonly via: string;
+      readonly responseIds?: readonly string[];
+    }[] = JSON.parse(String(harness.attachments[0]?.body));
+    expect(
+      Object.fromEntries(observations.map(({ via, responseIds }) => [via, responseIds])),
+    ).toEqual({ page: ['inv-1', 'att-0'], apiRequest: ['att-1'] });
+  });
+
   it('ページ由来の観測 actor はログイン前は null、loginAs 後はそのセッション、Cookie 変更後は変更後の値になる', async () => {
     const harness = createFakeHarness();
     const sessionA = parseQaSession({ tenantId: 'tenant-a', role: 'admin' })._unsafeUnwrap();
