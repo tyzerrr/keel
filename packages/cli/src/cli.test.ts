@@ -710,6 +710,66 @@ export const Route = createFileRoute('/invoices')({
     });
   });
 
+  it('verify でも、標準出力のある成功した検査の行には何も足さない', async () => {
+    const cwd = createShapedProject();
+    writeFileSync(
+      join(cwd, 'package.json'),
+      JSON.stringify({ scripts: { typecheck: 'tsc', test: 'vitest' } }),
+    );
+    const { io, read } = createCapturingIo((params) =>
+      okAsync(
+        newCheckResult({
+          name: params.name,
+          ok: true,
+          durationMs: 1,
+          exitCode: 0,
+          stdout: 'ツールの出力',
+          stderr: '',
+        }),
+      ),
+    );
+
+    const result = await runCli(['verify', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(read().stdout.split('\n').slice(0, 9)).toEqual([
+      '[keel verify] FAIL',
+      '  - typecheck: PASS (1ms)',
+      '  - lint:project-shape: PASS (0ms)',
+      '  - lint:biome: PASS (1ms)',
+      '  - lint:oxlint: PASS (1ms)',
+      '  - lint:eslint: PASS (1ms)',
+      '  - lint:dependency-cruiser: PASS (1ms)',
+      '  - lint:ls-lint: PASS (1ms)',
+      '  - test: PASS (1ms)',
+    ]);
+  });
+
+  it('予告の各行に残った端末の制御文字と改行を取り除いて 1 行にする', async () => {
+    const cwd = createShapedProject();
+    const { io, read } = createCapturingIo((params) =>
+      params.name === 'ls-lint'
+        ? okAsync(
+            newCheckResult({
+              name: 'project-shape',
+              ok: true,
+              durationMs: 1,
+              exitCode: 0,
+              stdout: '\u001b[31m見出し:\u001b[0m\r\n問題\u0007A\t1\n問題\u009b31mB',
+              stderr: '',
+            }),
+          )
+        : passingExec(params),
+    );
+
+    const result = await runCli(['lint', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(read().stdout.split('\n')).toContain(
+      '  - project-shape: PASS (1ms) 見出し: 問題 A 1 / 問題B',
+    );
+  });
+
   it('サブコマンドなしで実行すると使い方を出力して終了コード 0 を設定する', async () => {
     let stdout = '';
     let exitCode = -1;
