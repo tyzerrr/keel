@@ -37,6 +37,9 @@ const RUNTIME_BROWSER_IMPORT = `(^|/)@keel/runtime/${oneOf(browserSubpaths.map((
 const RUNTIME_TESTING =
   '(^|/)(@keel/runtime/testing$|(@keel|packages)/runtime/(dist|src)/testing\\.)';
 
+const RUNTIME_ARCHIVE =
+  '(^packages/runtime/src/archive\\.ts$|(^|/)@keel/runtime/(archive$|dist/archive\\.(js|d\\.ts)$))';
+
 const packageTarget = (names) => `(^packages/(${names})/|(^|node_modules/)@keel/(${names})(/|$))`;
 
 const layerRule = (name, from, forbiddenPackages) => ({
@@ -101,6 +104,14 @@ module.exports = {
       comment: `@keel/ui はブラウザで動く部品です。@keel/runtime からは、ブラウザから使えるサブパス（${browserSubpaths.map(({ specifier }) => `/${specifier}`).join('・')}）だけを import してください。それ以外の入口は、サーバー専用か未分類です。ブラウザで動く入口を足したときは packages/runtime/entry-environments.json の browser に分類してください`,
       from: { path: '^packages/ui/src/' },
       to: { path: RUNTIME_ANY, pathNot: RUNTIME_BROWSER_IMPORT },
+    },
+    {
+      name: 'runtime-archive-entry-only-from-tests',
+      severity: 'error',
+      comment:
+        'createScopedArchiveReader は @keel/runtime/archive だけから出します。packages/runtime/src のほかのファイルから archive.ts を import・再 export できません（パッケージ名 @keel/runtime/archive で書いても同じです）。有効な行だけを読む処理は scoped-repo.ts の createScopedReader を使ってください',
+      from: { path: '^packages/runtime/src/', pathNot: '\\.(test|spec)\\.[cm]?[jt]sx?$' },
+      to: { path: RUNTIME_ARCHIVE },
     },
     {
       name: 'package-testing-dir-only-in-tests',
