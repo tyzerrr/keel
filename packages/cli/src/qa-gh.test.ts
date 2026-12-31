@@ -1,0 +1,246 @@
+import { newInternalError } from '@keel/runtime';
+import { errAsync, okAsync } from 'neverthrow';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { describeQaGhIssue, GITHUB_ENV_NAMES, readQaGhJson, runQaGh } from './qa-gh.ts';
+import { type QaGhCommand, type QaGhIssue, QaGhIssueCodeSchema } from './qa-gh.type.ts';
+import {
+  CheckResultSchema,
+  DirectoryPathSchema,
+  type ExecParams,
+  type ExecRunner,
+  TimeoutMsSchema,
+} from './runner.type.ts';
+
+const CWD = DirectoryPathSchema.parse('/repo');
+const API = 'https://api.github.com/repos/example/app/releases';
+const FAKE_TOKEN = 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE';
+const FAKE_HOME = '/Users/example-user';
+
+type Output = {
+  readonly exitCode?: number;
+  readonly stdout?: string;
+  readonly stderr?: string;
+};
+
+const createExec = (
+  output: Output = {},
+): { readonly exec: ExecRunner; readonly calls: ExecParams[] } => {
+  const calls: ExecParams[] = [];
+  const exitCode = output.exitCode ?? 0;
+  return {
+    calls,
+    exec: (params) => {
+      calls.push(params);
+      return okAsync(
+        CheckResultSchema.parse({
+          status: exitCode === 0 ? 'passed' : 'failed',
+          ok: exitCode === 0,
+          name: params.name,
+          durationMs: 1,
+          exitCode,
+          stdout: output.stdout ?? '',
+          stderr: output.stderr ?? '',
+        }),
+      );
+    },
+  };
+};
+
+const runWith = async (output: Output, command: QaGhCommand = 'release view') =>
+  runQaGh({ cwd: CWD, command, args: [] }, createExec(output));
+
+const failWith = async (stderr: string, exitCode = 1): Promise<QaGhIssue> =>
+  (await runWith({ exitCode, stderr }))._unsafeUnwrapErr();
+
+describe('runQaGh', () => {
+  it('ページャを切った gh を、GitHub の環境変数だけを足して呼び、標準出力を返す', async () => {
+    const { exec, calls } = createExec({ stdout: 'done' });
+
+    const result = await runQaGh(
+      { cwd: CWD, command: 'release view', args: ['v1', '--json', 'assets'] },
+      { exec },
+    );
+
+    expect(result._unsafeUnwrap()).toBe('done');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      name: 'gh release view',
+      command: 'env',
+      args: ['GH_PAGER=cat', 'gh', 'release', 'view', 'v1', '--json', 'assets'],
+      cwd: CWD,
+      timeoutMs: 60_000,
+      passEnv: GITHUB_ENV_NAMES,
+    });
+    expect(GITHUB_ENV_NAMES).toContain('GH_TOKEN');
+  });
+
+  it('制限時間を指定できる', async () => {
+    const { exec, calls } = createExec();
+    await runQaGh(
+      { cwd: CWD, command: 'api', args: ['user'], timeoutMs: TimeoutMsSchema.parse(600_000) },
+      { exec },
+    );
+    expect(calls[0]?.timeoutMs).toBe(600_000);
+  });
+
+  it('プロセスを起動できなければ gh_unavailable', async () => {
+    const result = await runQaGh(
+      { cwd: CWD, command: 'release view', args: [] },
+      { exec: () => errAsync(newInternalError('spawn failed')) },
+    );
+    expect(result._unsafeUnwrapErr()).toEqual({
+      code: 'gh_unavailable',
+      command: 'release view',
+      httpStatus: null,
+    });
+  });
+});
+
+describe('gh の失敗の種類', () => {
+  it.each([
+    ['gh が無い', 127, 'env: gh: No such file or directory', 'gh_unavailable', null],
+    ['時間切れ', 124, 'Process timed out after 60000ms', 'gh_timed_out', null],
+    [
+      '未ログイン（終了コード 4）',
+      4,
+      'To get started with GitHub CLI, please run:  gh auth login',
+      'gh_unauthenticated',
+      null,
+    ],
+    [
+      '認証切れ',
+      1,
+      `HTTP 401: Bad credentials (${API}/tags/v1)\nTry authenticating with:  gh auth login -h github.com`,
+      'gh_unauthenticated',
+      401,
+    ],
+    [
+      '回数の制限（403）',
+      1,
+      `HTTP 403: API rate limit exceeded for user ID 1. (${API}/tags/v1)`,
+      'gh_rate_limited',
+      403,
+    ],
+    [
+      '短い時間の制限（403）',
+      1,
+      `HTTP 403: You have exceeded a secondary rate limit. (${API})`,
+      'gh_rate_limited',
+      403,
+    ],
+    ['回数の制限（429）', 1, `HTTP 429: Too Many Requests (${API})`, 'gh_rate_limited', 429],
+    [
+      '回数の制限（GraphQL）',
+      1,
+      'GraphQL: API rate limit already exceeded for user ID 1.',
+      'gh_rate_limited',
+      null,
+    ],
+    [
+      '権限不足（403）',
+      1,
+      `HTTP 403: Resource not accessible by personal access token (${API})`,
+      'gh_permission_denied',
+      403,
+    ],
+    [
+      '権限不足（GraphQL）',
+      1,
+      'GraphQL: Resource not accessible by personal access token (repository.release)',
+      'gh_permission_denied',
+      null,
+    ],
+    [
+      '必要なスコープが無い',
+      1,
+      '! Failed to create release, "workflow" scope may be required.\nTo request it, run:\ngh auth refresh -h github.com -s workflow',
+      'gh_permission_denied',
+      null,
+    ],
+    ['Release が無い', 1, 'release not found', 'gh_not_found', null],
+    ['見つからない（404）', 1, `HTTP 404: Not Found (${API})`, 'gh_not_found', 404],
+    ['見つからない（gh api の書き方）', 1, 'gh: Not Found (HTTP 404)', 'gh_not_found', 404],
+    [
+      'リポジトリが無い',
+      1,
+      "GraphQL: Could not resolve to a Repository with the name 'example/app'. (repository)",
+      'gh_not_found',
+      null,
+    ],
+    [
+      'つながらない',
+      1,
+      `Get "${API}/tags/v1": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused`,
+      'gh_unreachable',
+      null,
+    ],
+    [
+      'つながらない（gh の案内）',
+      1,
+      'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com',
+      'gh_unreachable',
+      null,
+    ],
+    ['そのほか', 1, `HTTP 422: Validation Failed (${API})`, 'gh_failed', 422],
+    ['説明の無い失敗', 1, '', 'gh_failed', null],
+  ])('%s', async (_name, exitCode, stderr, code, httpStatus) => {
+    expect(await failWith(stderr, exitCode)).toEqual({ code, command: 'release view', httpStatus });
+  });
+});
+
+describe('readQaGhJson', () => {
+  const schema = z.object({ visibility: z.string() });
+  const readWith = async (output: Output) =>
+    readQaGhJson({ cwd: CWD, command: 'repo view', args: [], schema }, createExec(output));
+
+  it('検証した値を返す', async () => {
+    expect((await readWith({ stdout: '{"visibility":"PRIVATE"}' }))._unsafeUnwrap()).toEqual({
+      visibility: 'PRIVATE',
+    });
+  });
+
+  it.each(['', 'not json', '{}', '{"visibility":1}'])(
+    '読めない出力 %j は gh_output_invalid',
+    async (stdout) => {
+      expect((await readWith({ stdout }))._unsafeUnwrapErr()).toEqual({
+        code: 'gh_output_invalid',
+        command: 'repo view',
+        httpStatus: null,
+      });
+    },
+  );
+
+  it('gh の失敗は、そのまま返す', async () => {
+    expect((await readWith({ exitCode: 4 }))._unsafeUnwrapErr().code).toBe('gh_unauthenticated');
+  });
+});
+
+describe('失敗の文面', () => {
+  it('どの種類にも、違う文面がある', () => {
+    const messages = QaGhIssueCodeSchema.options.map((code) =>
+      describeQaGhIssue({ code, command: 'release upload', httpStatus: null }),
+    );
+    expect(new Set(messages).size).toBe(QaGhIssueCodeSchema.options.length);
+    messages.forEach((message) => {
+      expect(message).toContain('gh release upload');
+    });
+  });
+
+  it('HTTP の番号があれば書く', async () => {
+    expect(describeQaGhIssue(await failWith(`HTTP 422: Validation Failed (${API})`))).toContain(
+      'HTTP 422',
+    );
+  });
+
+  it('gh の出力にあるトークン・ホームのパス・URL を、失敗の値にも文面にも残さない', async () => {
+    const issue = await failWith(
+      `HTTP 500: ${FAKE_TOKEN} ${FAKE_HOME}/.config/gh (https://x:${FAKE_TOKEN}@example.com)`,
+    );
+    const text = `${JSON.stringify(issue)}${describeQaGhIssue(issue)}`;
+    [FAKE_TOKEN, FAKE_HOME, 'example.com'].forEach((secret) => {
+      expect(text).not.toContain(secret);
+    });
+    expect(issue.code).toBe('gh_failed');
+  });
+});
