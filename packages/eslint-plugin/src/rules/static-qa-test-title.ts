@@ -33,6 +33,11 @@ const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
 
+const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
+  `@pending:(?:${QA_ASSUMPTION_ID_SOURCE})\\)?\\s+(?:[^\\s\\p{L}\\p{N}]+\\s*)?${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
+  'u',
+);
+
 const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
 
 const PENDING_FORMAT_HINT =
@@ -98,6 +103,10 @@ const describeInvalidPendingReason = (title: string): string | null => {
     )
   ) {
     return `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`;
+  }
+  const followingBareIdMatch = PENDING_FOLLOWING_BARE_ID_PATTERN.exec(normalized);
+  if (followingBareIdMatch !== null) {
+    return `@pending の直後に印のない ID を続けた "${followingBareIdMatch[0]}" は使えません（${PENDING_FORMAT_HINT}）`;
   }
   return null;
 };
