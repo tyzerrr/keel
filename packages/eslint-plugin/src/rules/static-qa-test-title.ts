@@ -36,10 +36,10 @@ const PENDING_LIST_PATTERN = new RegExp(
   'i',
 );
 
-const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、P2A1-A1。接頭辞は大文字と数字）';
+const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
 
 const PENDING_FORMAT_HINT =
-  '@pending: の直後に空白を入れず、半角で A4 や P2A1-A1 の形の ID を続けてください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ書いてください）';
+  '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を続けてください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ書いてください）';
 
 const LOOP_NODE_TYPES: ReadonlySet<AST_NODE_TYPES> = new Set([
   AST_NODE_TYPES.ForStatement,
@@ -140,7 +140,7 @@ export const staticQaTestTitleRule = createRule<
     messages: {
       invalidQaTestTitle: `QA テストのタイトルは [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 の形の文字列リテラルで書いてください。oracle は SPEC:"..." / B2B:<既定 ID> / ${ASSUMPTION_ID_HINT} のいずれかです（違反: {{reason}}）。`,
       invalidQaDescribeTitle:
-        'test.describe のタイトルの承認待ちの表記が不正です。@pending:A4 や @pending:P2A1-A1 の形で、できるだけ各テストの期待挙動の側に書いてください（違反: {{reason}}）。',
+        'test.describe のタイトルの承認待ちの表記が不正です。@pending:A4 や @pending:W3-A12 の形で、できるだけ各テストの期待挙動の側に書いてください（違反: {{reason}}）。',
     },
   },
   defaultOptions: [],

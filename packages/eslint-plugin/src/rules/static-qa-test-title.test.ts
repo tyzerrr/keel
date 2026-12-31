@@ -6,10 +6,10 @@ const ruleTester = newRuleTester();
 
 const filename = '/repo/e2e/qa/clients.list.qa.spec.ts';
 
-const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、P2A1-A1。接頭辞は大文字と数字）';
+const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
 
 const PENDING_FORMAT_HINT =
-  '@pending: の直後に空白を入れず、半角で A4 や P2A1-A1 の形の ID を続けてください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ書いてください）';
+  '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を続けてください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ書いてください）';
 
 const newError = (reason: string) => ({
   messageId: 'invalidQaTestTitle' as const,
@@ -22,9 +22,10 @@ const newDescribeError = (reason: string) => ({
 });
 
 describe('static-qa-test-title の違反文言', () => {
-  it('接頭辞つき前提 ID の例（P2A1-A1）を含む', () => {
-    expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain('P2A1-A1');
+  it('接頭辞つき前提 ID の例（W3-A12）を含む', () => {
+    expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain('W3-A12');
     expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain(ASSUMPTION_ID_HINT);
+    expect(staticQaTestTitleRule.meta.messages.invalidQaDescribeTitle).toContain('@pending:W3-A12');
   });
 });
 
@@ -403,6 +404,15 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         test.describe.only('一覧 @pen\u00ADding:A4', () => {
           test('[QA-clients.list-R07][A4] 検証', async () => {});
         });
+        test.describe.skip('一覧 ＠pending:A4', () => {
+          test('[QA-clients.list-R08][A4] 検証', async () => {});
+        });
+        test.describe.fixme('一覧 pending:A4', () => {
+          test('[QA-clients.list-R09][A4] 検証', async () => {});
+        });
+        test.describe.parallel('一覧 @pending:a4', () => {
+          test('[QA-clients.list-R10][A4] 検証', async () => {});
+        });
       `,
       errors: [
         newDescribeError(
@@ -426,6 +436,13 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         newDescribeError(
           `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
         ),
+        newDescribeError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(`@pending 表記 "@pending:a4" が不正です（${PENDING_FORMAT_HINT}）`),
       ],
     },
     {

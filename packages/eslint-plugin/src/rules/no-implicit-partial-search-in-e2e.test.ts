@@ -5,9 +5,9 @@ import { noImplicitPartialSearchInE2eRule } from './no-implicit-partial-search-i
 const ruleTester = newRuleTester();
 
 describe('no-implicit-partial-search-in-e2e の違反文言', () => {
-  it('接頭辞つき前提 ID の例（P2A1-A1）を含む', () => {
+  it('接頭辞つき前提 ID の例（W3-A12）を含む', () => {
     expect(noImplicitPartialSearchInE2eRule.meta.messages.noImplicitPartialSearch).toContain(
-      '[P2A1-A1]',
+      '[W3-A12]',
     );
   });
 });
