@@ -19,6 +19,7 @@ import type { QA_NOW_HEADER } from '@keel/runtime/qa-protocol';
 import type {
   APIResponse,
   BrowserContext,
+  CDPSession,
   Clock,
   ConsoleMessage,
   Page,
@@ -192,10 +193,7 @@ export type KeelResponseBodyRetention = {
 };
 
 export type KeelCdpSession = {
-  readonly send: (
-    method: 'Network.configureDurableMessages',
-    params: KeelResponseBodyRetention,
-  ) => Promise<unknown>;
+  readonly send: (...args: Parameters<CDPSession['send']>) => Promise<unknown>;
 };
 
 export type KeelContext<TPage extends KeelPage = Page> = {

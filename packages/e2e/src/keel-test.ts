@@ -240,11 +240,11 @@ const attachContextMonitoring = <TPage extends KeelPage>(
   targetContext: KeelContext<TPage>,
   collector: ErrorCollector,
   trackRead: (promise: Promise<void>) => void,
-  trackPageSetup: (promise: Promise<void>) => void,
+  trackPageSetup: (page: TPage, setup: Promise<void>) => void,
   roleSchema: KeelTestOptions['roleSchema'],
 ): void => {
   targetContext.on('page', (page) => {
-    trackPageSetup(retainResponseBodiesAcrossNavigation(targetContext, page));
+    trackPageSetup(page, retainResponseBodiesAcrossNavigation(targetContext, page));
   });
 
   targetContext.on('console', (message) => {
@@ -307,10 +307,20 @@ const attachContextMonitoring = <TPage extends KeelPage>(
   });
 };
 
-const drainPending = async (pending: Promise<void>[]): Promise<void> => {
-  while (pending.length > 0) {
-    const batch = pending.splice(0, pending.length);
+const drainPendingReads = async (pendingReads: Promise<void>[]): Promise<void> => {
+  while (pendingReads.length > 0) {
+    const batch = pendingReads.splice(0, pendingReads.length);
     await Promise.all(batch);
+  }
+};
+
+const waitForPageSetups = async <TPage extends KeelPage>(
+  pageSetups: ReadonlyMap<TPage, Promise<void>>,
+): Promise<void> => {
+  let settledCount = 0;
+  while (settledCount < pageSetups.size) {
+    settledCount = pageSetups.size;
+    await Promise.all(pageSetups.values());
   }
 };
 
@@ -377,7 +387,7 @@ const runQaFixture = async <
 ): Promise<void> => {
   const collector = createErrorCollector();
   const pendingReads: Promise<void>[] = [];
-  const pendingPageSetups: Promise<void>[] = [];
+  const pageSetups = new Map<TPage, Promise<void>>();
   const childContexts: TContext[] = [];
   const childPages: TPage[] = [];
   let currentSession: QaSession = DEFAULT_QA_SESSION;
@@ -387,8 +397,8 @@ const runQaFixture = async <
     pendingReads.push(promise);
   };
 
-  const trackPageSetup = (promise: Promise<void>): void => {
-    pendingPageSetups.push(promise);
+  const trackPageSetup = (page: TPage, setup: Promise<void>): void => {
+    pageSetups.set(page, setup);
   };
 
   attachContextMonitoring(args.context, collector, trackRead, trackPageSetup, options.roleSchema);
@@ -561,7 +571,9 @@ const runQaFixture = async <
             )
             .andThen(() => ResultAsync.fromPromise(childContext.newPage(), newInternalError))
             .andThen((childPage) =>
-              ResultAsync.fromSafePromise(drainPending(pendingPageSetups)).map(() => childPage),
+              ResultAsync.fromSafePromise(Promise.resolve(pageSetups.get(childPage))).map(
+                () => childPage,
+              ),
             )
             .andThen((childPage) => {
               childPages.push(childPage);
@@ -618,9 +630,11 @@ const runQaFixture = async <
   };
 
   await use(qa).finally(async () => {
-    await drainPending(pendingReads);
+    await waitForPageSetups(pageSetups);
+    await drainPendingReads(pendingReads);
     await closeChildContexts(childContexts, collector);
-    await drainPending(pendingReads);
+    await waitForPageSetups(pageSetups);
+    await drainPendingReads(pendingReads);
   });
 
   const report = collector.report();
