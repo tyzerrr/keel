@@ -265,7 +265,7 @@ describe('createQaEnvSession', () => {
     const restartResult = await world.session.restartApi(RUN_ID_2);
     await world.session.timed('TEARDOWN', world.session.teardown);
 
-    expect(restartResult.isOk()).toBe(true);
+    expect(restartResult._unsafeUnwrap()).toBeUndefined();
     expect(world.daemons.map((daemon) => daemon.pid)).toEqual([9101, 9102]);
     expect(world.daemons.map((daemon) => daemon.params.env.KEEL_QA_RUN_ID)).toEqual([
       RUN_ID,
