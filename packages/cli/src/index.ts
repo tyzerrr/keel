@@ -71,6 +71,16 @@ export {
   parseQaTestTitle,
   redactDatabaseUrl,
 } from './qa-guard.ts';
+export { isPassingQaMark, parseQaMark, parseQaMarkValue, renderQaMark } from './qa-mark.ts';
+export {
+  type QaCommentBody,
+  QaCommentBodySchema,
+  type QaMark,
+  type QaMarkIssue,
+  QaMarkIssueSchema,
+  type QaMarkLine,
+  QaMarkSchema,
+} from './qa-mark.type.ts';
 export {
   type QaReportErrorCode,
   QaReportErrorCodeSchema,
