@@ -2056,7 +2056,7 @@ describe('runCli qa run --json', () => {
     expect(world.calls).toEqual([]);
   });
 
-  it('keel qa のみでは使い方を表示し、keel 単体では 3 行の使い方を表示する', async () => {
+  it('keel qa のみでは使い方を表示し、keel 単体では qa seed を含む 4 行の使い方を表示する', async () => {
     const qa = newCapturedIo();
     await runCli(['qa'], qa.io);
     expect(qa.stdout()).toContain('Usage: keel qa run [--json]');
@@ -2064,7 +2064,7 @@ describe('runCli qa run --json', () => {
     const root = newCapturedIo();
     await runCli([], root.io);
     expect(root.stdout()).toBe(
-      'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n',
+      'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n       keel qa seed [options]\n',
     );
   });
 });
