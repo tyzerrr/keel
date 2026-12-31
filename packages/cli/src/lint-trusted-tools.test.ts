@@ -28,6 +28,7 @@ const TOOLS = [
   ['ls-lint', 'ls-lint'],
 ] as const;
 const TOOL_BINS = TOOLS.map(([, bin]) => bin);
+const TSGOLINT_SCRIPT = join('node_modules', 'oxlint-tsgolint', 'bin', 'tsgolint.js');
 
 const tempDirs: string[] = [];
 
@@ -166,5 +167,43 @@ describe('runLint が起動する道具の出どころ', () => {
         stderr: expect.stringContaining(`keel の側に ${bin} が見つかりません`),
       })),
     );
+  });
+});
+
+describe('runLint が使う tsgolint の出どころ', () => {
+  it('案件の node_modules/.bin に偽物の tsgolint があっても、CLI 自身の oxlint-tsgolint を oxlint に渡す', async () => {
+    const cwd = createProject();
+    writeFakeBins(join(cwd, 'node_modules', '.bin'), ['tsgolint']);
+
+    const calls = await lintWithRecordingExec(cwd);
+
+    const oxlintCall = calls.find(({ name }) => name === 'oxlint');
+    expect(oxlintCall?.command).toBe('env');
+    expect(oxlintCall?.args[0]).toBe(
+      `OXLINT_TSGOLINT_PATH=${join(cliPackageDir, TSGOLINT_SCRIPT)}`,
+    );
+  });
+
+  it('CLI 自身の側に oxlint-tsgolint が無ければ、CLI の外の上位ディレクトリにあっても使わずに失敗にする', () => {
+    const cwd = createProject();
+    const pathDir = createTempDir();
+    writeFakeBins(pathDir, ['tsgolint']);
+    const cliDir = copyCliWithout(['.bin', 'oxlint-tsgolint']);
+    writeFakeBins(join(cliDir, 'node_modules', '.bin'), TOOL_BINS);
+    const outerScript = join(cliDir, '..', '..', '..', TSGOLINT_SCRIPT);
+    mkdirSync(dirname(outerScript), { recursive: true });
+    writeFileSync(outerScript, '');
+
+    const report = lintWithCopiedCli({ cliDir, cwd, pathDir });
+
+    expect(
+      report.checks
+        .filter(({ name }) => name !== 'project-shape')
+        .map(({ name, status }) => [name, status]),
+    ).toEqual(TOOLS.map(([name]) => [name, name === 'oxlint' ? 'failed' : 'passed']));
+    expect(report.checks.find(({ name }) => name === 'oxlint')).toMatchObject({
+      exitCode: 2,
+      stderr: expect.stringContaining('keel の側に oxlint-tsgolint が見つかりません'),
+    });
   });
 });
