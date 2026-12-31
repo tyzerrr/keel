@@ -76,6 +76,11 @@ const SYNCED_QA_GRAMMAR_CONSTANTS: readonly (readonly [
     'packages/cli/src/qa-guard.ts',
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
   ],
+  [
+    'PENDING_FOLLOWING_BARE_ID_PATTERN',
+    'packages/cli/src/qa-guard.ts',
+    'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
+  ],
 ];
 
 describe('QA タイトル・前提 ID 文法の CLI と Lint の同期', () => {

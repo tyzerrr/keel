@@ -1497,6 +1497,56 @@ describe('parseQaTestTitle', () => {
   });
 
   it.each([
+    ['@pending:A4 A5', '[QA-x-V01][A4] 検証 @pending:A4 A5'],
+    ['@pending:A4 W3-A12', '[QA-x-V01][A4] 検証 @pending:A4 W3-A12'],
+    ['@pending:A4 , A5', '[QA-x-V01][A4] 検証 @pending:A4 , A5'],
+    ['@pending:A4 ,A5', '[QA-x-V01][A4] 検証 @pending:A4 ,A5'],
+    ['@pending:A4 / A5', '[QA-x-V01][A4] 検証 @pending:A4 / A5'],
+    ['@pending:A4 〜 A6', '[QA-x-V01][A4] 検証 @pending:A4 〜 A6'],
+    ['@pending:A4 → A5', '[QA-x-V01][A4] 検証 @pending:A4 → A5'],
+    ['@pending:A4 ; A5', '[QA-x-V01][A4] 検証 @pending:A4 ; A5'],
+    ['@pending:A4 & A5', '[QA-x-V01][A4] 検証 @pending:A4 & A5'],
+    ['@pending:A4 .. A6', '[QA-x-V01][A4] 検証 @pending:A4 .. A6'],
+    ['（@pending:A4） A5', '[QA-x-V01][A4] 検証（@pending:A4） A5'],
+    ['（@pending:A4） / A5', '[QA-x-V01][A4] 検証（@pending:A4） / A5'],
+    ['@pending:A4 (A5)', '[QA-x-V01][A4] 検証 @pending:A4 (A5)'],
+    ['@pending:A4 @pending:A5 A6', '[QA-x-V01][A4] 検証 @pending:A4 @pending:A5 A6'],
+    ['@pending:A4 A4 サイズの用紙', '[QA-x-V01][A4] 検証 @pending:A4 A4 サイズの用紙'],
+  ])('正しい印の直後に裸の ID が続く %s を invalid_pending として警告する', (_label, title) => {
+    expect(
+      parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap().warnings,
+    ).toEqual(['invalid_pending']);
+  });
+
+  it.each(['@pending:A4 A5', '@pending:A4 , A5'])(
+    'タグ文字列でも印の直後に裸の ID が続く %s を invalid_pending として警告する',
+    (tag) => {
+      expect(parseQaTestTitle('[QA-x-V01][A4] 検証', [tag])._unsafeUnwrap().warnings).toEqual([
+        'invalid_pending',
+      ]);
+    },
+  );
+
+  it.each([
+    ['@pending:A4 @pending:A5', '[QA-x-V01][A4] 検証 @pending:A4 @pending:A5', ['A4', 'A5']],
+    [
+      '（@pending:A4） （@pending:A5）',
+      '[QA-x-V01][A4] 検証（@pending:A4） （@pending:A5）',
+      ['A4', 'A5'],
+    ],
+    ['@pending:A4 / @pending:A5', '[QA-x-V01][A4] 検証 @pending:A4 / @pending:A5', ['A4', 'A5']],
+    ['@pending:A4 A5x', '[QA-x-V01][A4] 検証 @pending:A4 A5x', ['A4']],
+    ['@pending:A4 - 権限は仮決定', '[QA-x-V01][A4] 検証 @pending:A4 - 権限は仮決定', ['A4']],
+  ])('直後が印つき ID や通常語の %s は警告なしで通る', (_label, title, expectedPending) => {
+    expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
+      {
+        pending: expectedPending,
+        warnings: [],
+      },
+    );
+  });
+
+  it.each([
     '@pending:a4',
     'pending: A4',
     '@pending:A4x',
@@ -1623,6 +1673,9 @@ describe('parseQaTestTitle', () => {
     ['一覧 @pending:A4〜A6', ['一覧 @pending:A4〜A6']],
     ['一覧 @pending:A4;A5', ['一覧 @pending:A4;A5']],
     ['一覧 @pending:A4のため', ['一覧 @pending:A4のため']],
+    ['一覧 @pending:A4 A5', ['一覧 @pending:A4 A5']],
+    ['一覧 @pending:A4 , A5', ['一覧 @pending:A4 , A5']],
+    ['一覧 @pending:A4 / A5', ['一覧 @pending:A4 / A5']],
     ['入れ子の親 ＠pending:A4', ['親 ＠pending:A4', '子']],
   ])(
     'test.describe のタイトルの書き損じ %s を verifyPostRunGuard で invalid_pending にする',

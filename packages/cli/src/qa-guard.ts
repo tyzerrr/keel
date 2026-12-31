@@ -102,6 +102,11 @@ const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
 
+const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
+  `@pending:(?:${QA_ASSUMPTION_ID_SOURCE})\\)?\\s+(?:[^\\s\\p{L}\\p{N}]+\\s*)?${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
+  'u',
+);
+
 const PLAYWRIGHT_TITLE_TAG_PATTERN = /@\S+/g;
 
 const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
@@ -832,7 +837,8 @@ const inspectPendingText = (
     normalizedCandidates.some(
       ([match], index) => match !== normalizeAllowedTrailingParen(candidates[index]?.[0] ?? ''),
     ) ||
-    lookalikeCount !== pending.length;
+    lookalikeCount !== pending.length ||
+    PENDING_FOLLOWING_BARE_ID_PATTERN.test(normalized);
   return { pending, hasInvalid };
 };
 
