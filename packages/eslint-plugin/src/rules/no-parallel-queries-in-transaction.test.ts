@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'vitest';
 import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { noParallelQueriesInTransactionRule } from './no-parallel-queries-in-transaction.ts';
@@ -659,4 +660,17 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
       ],
     },
   ],
+});
+
+describe('no-parallel-queries-in-transaction の案内文', () => {
+  it('tx を受け取ってクエリを組み立てる 3 つの口を、すべて名前で挙げる', () => {
+    const { docs, messages } = noParallelQueriesInTransactionRule.meta;
+
+    expect(messages.parallelQueriesInTransaction).toContain(
+      'createScopedReader / createScopedRepo / createScopedArchiveReader を呼ぶ関数',
+    );
+    expect(docs?.description).toContain(
+      'call createScopedReader, createScopedRepo, or createScopedArchiveReader',
+    );
+  });
 });

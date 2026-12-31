@@ -424,12 +424,12 @@ export const noParallelQueriesInTransactionRule = createRule<[], 'parallelQuerie
     type: 'problem',
     docs: {
       description:
-        'Disallow ResultAsync.combine, ResultAsync.combineWithAllErrors, Promise.all, and Promise.allSettled inside readOnlyTransaction or readWriteTransaction callbacks, keelMutationRoute handlers, and functions that take a transaction context or call createScopedReader or createScopedRepo',
+        'Disallow ResultAsync.combine, ResultAsync.combineWithAllErrors, Promise.all, and Promise.allSettled inside readOnlyTransaction or readWriteTransaction callbacks, keelMutationRoute handlers, and functions that take a transaction context or call createScopedReader, createScopedRepo, or createScopedArchiveReader',
     },
     schema: [],
     messages: {
       parallelQueriesInTransaction:
-        'readOnlyTransaction / readWriteTransaction 内や、keelMutationRoute の handler、RoTxContext / RwTxContext を引数に取る関数、createScopedReader / createScopedRepo を呼ぶ関数の中で ResultAsync.combine / ResultAsync.combineWithAllErrors / Promise.all / Promise.allSettled を使うと単一トランザクション接続上でクエリが並行実行され、異常時のロールバック競合や 25P02 エラーの原因になります。.andThen(...) で直列に連結してください。',
+        'readOnlyTransaction / readWriteTransaction 内や、keelMutationRoute の handler、RoTxContext / RwTxContext を引数に取る関数、createScopedReader / createScopedRepo / createScopedArchiveReader を呼ぶ関数の中で ResultAsync.combine / ResultAsync.combineWithAllErrors / Promise.all / Promise.allSettled を使うと単一トランザクション接続上でクエリが並行実行され、異常時のロールバック競合や 25P02 エラーの原因になります。.andThen(...) で直列に連結してください。',
     },
   },
   defaultOptions: [],
