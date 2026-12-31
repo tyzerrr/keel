@@ -107,7 +107,6 @@ const TOKEN_PATTERNS: readonly RegExp[] = [
   PEM_PRIVATE_KEY_PATTERN,
   URL_CREDENTIALS_PATTERN,
   JWT_PATTERN,
-  KNOWN_KEY_PATTERN,
 ];
 
 const PARAMETER_NAME_PATTERN = /(?<![\w.-])([\w.-]+)(?:=|[ \t]{1,4}=[ \t]{1,4})(?!=)/g;
@@ -292,7 +291,8 @@ export const redactQaSeedSecrets = (text: string): string =>
   );
 
 export const hasQaSecretToken = (text: string): boolean =>
-  TOKEN_PATTERNS.some((pattern) => text.search(pattern) !== -1);
+  TOKEN_PATTERNS.some((pattern) => text.search(pattern) !== -1) ||
+  text.replace(KNOWN_KEY_PATTERN, redactKnownKey) !== text;
 
 const redactText = (text: string, localPaths: QaLocalPaths): string =>
   redactLocalPaths(redactQaSeedSecrets(text), localPaths);
