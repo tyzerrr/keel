@@ -135,7 +135,8 @@ description: >-
   - `R`・`T` は、**先に許可される側で同じ具体パスの成功（`2xx`）を確かめてから**拒否側を試す（未実装ルートや ID 誤りの偽エラーを防ぎ、`cross_tenant` の「他テナントの証拠」を満たすため）。
   - 攻撃対象のデータはシードの固定データに依存せず、テスト内で `qa.apiRequest` を使って作成する。
 - **期待する `4xx` の宣言と自動失格**:
-  - 期待する `4xx` は操作前に `qa.expectResponse({ method, route, status, code, count })` で宣言する。`method`（`GET|POST|PATCH|PUT|DELETE`）、`route`（`/api` または `/api/...` の OpenAPI テンプレート。実 ID・クエリ・末尾 `/` は不可）、`status`（`400|401|403|404|409`）、`code`（`INVALID_ARGUMENT|FAILED_PRECONDITION|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|ALREADY_EXISTS|ABORTED`）、`count`（`{ exactly: <正整数> }` または `{ atLeast: 1 }`）はすべて**静的なリテラル**で直接書く。
+  - 期待する `4xx` は操作前に `qa.expectResponse({ method, route, status, code, count })` で宣言する。`method`（`GET|POST|PATCH|PUT|DELETE`）、`route`（`/api` または `/api/...` の OpenAPI テンプレート。実 ID・クエリ・末尾 `/` は不可）、`status`（`400|401|403|404|409`）、`code`（`INVALID_ARGUMENT|FAILED_PRECONDITION|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|ALREADY_EXISTS|STATE_CONFLICT|ABORTED`）、`count`（`{ exactly: <正整数> }` または `{ atLeast: 1 }`）はすべて**静的なリテラル**で直接書く。
+  - `status` と `code` の選び方: QA ワーカーは、保存済みの業務データ（状態・遷移・件数・参照・設定）を理由とする更新系の拒否に `409 STATE_CONFLICT` を期待する（`version` 不一致には `409 ABORTED`、一意制約違反には `409 ALREADY_EXISTS`）。QA ワーカーは、リクエストの値だけで決まる入力違反に `400 INVALID_ARGUMENT` を期待し、読み取り件数の上限超過など基盤の実行条件違反だけに `400 FAILED_PRECONDITION` を期待する。
   - `count` の選び方: `{ exactly: <n> }` は、リクエストの回数をテスト自身が決めている場合（`qa.apiRequest` で自分が送る回数）にだけ使う。ページの操作で起きるリクエスト（画面の再取得を含む `GET` など）は、**その `4xx` が自分のテストの oracle から導ける場合に限り**、アプリの実装しだいで回数が変わるため `{ atLeast: 1 }` を使う（実例: 画面遷移で起きる `GET` の `404` を `{ exactly: 1 }` で宣言していたテストがレビューで指摘された）。oracle から導けないページ由来の `4xx`（画面の不要な再取得などアプリの不具合が疑われるもの）には宣言を足さず、失敗のまま残して Step 4 で判定案を書く。宣言は、そのリクエストが起きる操作より前に書く。
   - `console.error`、`pageerror`、`5xx`、未宣言の `4xx`、未使用の `expectResponse`、宣言回数を超える `4xx`、過度なリトライ、他テナントのカナリア／ID 漏洩や不正エラーボディ、ハーネス規約違反（`rule_violation`）は自動失格（`disqualified_*`）になる。
 - **セッション・時刻・UI 操作**:
