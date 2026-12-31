@@ -29,7 +29,7 @@ import {
   type ExitCode,
   ExitCodeSchema,
 } from './runner.type.ts';
-import { VerifyReportSchema } from './verify.type.ts';
+import { type SkipReason, SkipReasonSchema, VerifyReportSchema } from './verify.type.ts';
 
 const newCheckResult = (params: {
   readonly name: string;
@@ -40,8 +40,14 @@ const newCheckResult = (params: {
   readonly stderr: string;
 }): CheckResult => CheckResultSchema.parse({ status: params.ok ? 'passed' : 'failed', ...params });
 
-const newSkippedCheckResult = (name: string): CheckResult =>
-  CheckResultSchema.parse({
+type SkipDetail = {
+  readonly reason: SkipReason;
+  readonly basis: 'keel-itself' | 'declared' | 'unused';
+};
+
+const newSkippedCheckResult = (name: string, reason: string): CheckResult => {
+  const detail: SkipDetail = { reason: SkipReasonSchema.parse(reason), basis: 'keel-itself' };
+  const check = CheckResultSchema.parse({
     status: 'skipped',
     ok: true,
     skipped: true,
@@ -50,7 +56,10 @@ const newSkippedCheckResult = (name: string): CheckResult =>
     exitCode: 0,
     stdout: '',
     stderr: '',
+    ...detail,
   });
+  return { ...check, ...detail };
+};
 
 const tempDirs: string[] = [];
 
@@ -508,12 +517,12 @@ export const Route = createFileRoute('/invoices')({
     expect(stderr).toContain('oxlint stderr');
   });
 
-  it('lint で skipped のチェックが含まれると人間向けレポートでその行を SKIP、passed の行を PASS と表示する', async () => {
+  it('lint で skipped のチェックが含まれると人間向けレポートでその行を SKIP と理由、passed の行を PASS と表示する', async () => {
     const cwd = createLintProject();
     const { io, read } = createCapturingIo((params) =>
       okAsync(
         params.name === 'ls-lint'
-          ? newSkippedCheckResult(params.name)
+          ? newSkippedCheckResult(params.name, 'keel 自身のため対象外です')
           : newCheckResult({
               name: params.name,
               ok: true,
@@ -533,11 +542,78 @@ export const Route = createFileRoute('/invoices')({
     expect(stderr).toBe('');
     expect(stdout).toContain('[keel lint] PASS\n');
     expect(stdout).toContain('  - biome: PASS (3ms)\n');
-    expect(stdout).toContain('  - ls-lint: SKIP (0ms)\n');
+    expect(stdout).toContain('  - ls-lint: SKIP (0ms) keel 自身のため対象外です\n');
     expect(stdout).not.toContain('ls-lint: PASS');
   });
 
-  it('verify で --json を省略すると人間向けレポートで passed・skipped・failed をそれぞれ PASS・SKIP・FAIL と表示する', async () => {
+  it.each([
+    {
+      context: '改行を含む',
+      reason: '1 行目\r\n2 行目\n\n3 行目\u20284 行目',
+      line: '  - ls-lint: SKIP (0ms) 1 行目 2 行目 3 行目 4 行目\n',
+    },
+    {
+      context: '色付けや制御文字を含む',
+      reason: '\u001b[31m対象\u001b[0m外\u0007です\u009b\t(理由)',
+      line: '  - ls-lint: SKIP (0ms) 対象外 です (理由)\n',
+    },
+    {
+      context: '空白と改行だけの',
+      reason: ' \n\t',
+      line: '  - ls-lint: SKIP (0ms)\n',
+    },
+  ])('$context 理由でも SKIP の行を 1 行で表示する', async ({ reason, line }) => {
+    const cwd = createLintProject();
+    const { io, read } = createCapturingIo((params) =>
+      params.name === 'ls-lint'
+        ? okAsync(newSkippedCheckResult(params.name, reason))
+        : passingExec(params),
+    );
+
+    const result = await runCli(['lint', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    expect(stdout.endsWith(`\n${line}`)).toBe(true);
+  });
+
+  it.each([
+    { status: 'passed', passed: true, exitCode: 0, line: '  - ls-lint: PASS (3ms)\n' },
+    { status: 'failed', passed: false, exitCode: 1, line: '  - ls-lint: FAIL (3ms)\n' },
+  ])(
+    '$status の結果に reason が付いていても行に理由を表示しない',
+    async ({ passed, exitCode, line }) => {
+      const cwd = createLintProject();
+      const extra = { reason: SkipReasonSchema.parse('表示しない理由') };
+      const { io, read } = createCapturingIo((params) =>
+        params.name === 'ls-lint'
+          ? okAsync({
+              ...newCheckResult({
+                name: params.name,
+                ok: passed,
+                durationMs: 3,
+                exitCode,
+                stdout: '',
+                stderr: '',
+              }),
+              ...extra,
+            })
+          : passingExec(params),
+      );
+
+      const result = await runCli(['lint', '--cwd', cwd], io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      const output = read();
+      expect(output.exitCode).toBe(exitCode);
+      expect(output.stderr).toBe('');
+      expect(output.stdout.endsWith(`\n${line}`)).toBe(true);
+    },
+  );
+
+  it('verify で --json を省略すると人間向けレポートで passed・skipped・failed をそれぞれ PASS・SKIP と理由・FAIL と表示する', async () => {
     const cwd = createLintProject();
     writeFileSync(
       join(cwd, 'package.json'),
@@ -563,7 +639,9 @@ export const Route = createFileRoute('/invoices')({
     expect(exitCode).toBe(1);
     expect(stdout).toContain('[keel verify] FAIL\n');
     expect(stdout).toContain('  - typecheck: PASS (4ms)\n');
-    expect(stdout).toContain('  - openapi: SKIP (0ms)\n');
+    expect(stdout).toContain(
+      '  - openapi: SKIP (0ms) apps/api ディレクトリが存在しないため対象外です\n',
+    );
     expect(stdout).toContain('  - test: FAIL (4ms)\n');
     expect(stderr).toContain('test failed');
   });
