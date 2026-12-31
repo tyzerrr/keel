@@ -745,7 +745,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     run: () => {
       writeStdout(
         io,
-        'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n',
+        'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n       keel qa seed [options]\n',
       );
       setCode(io, 0);
     },
