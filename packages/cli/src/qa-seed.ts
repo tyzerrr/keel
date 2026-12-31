@@ -328,7 +328,7 @@ const runQaSeedPhases = (
     return runSinglePass(currentPlan)
       .andThen((first) => runSinglePass(currentPlan).map((second) => ({ first, second })))
       .andThen(({ first, second }) =>
-        reconcileQaSeedPasses({ first, second }).asyncAndThen((merged) => {
+        reconcileQaSeedPasses({ first, second, runId }).asyncAndThen((merged) => {
           reconciled = merged;
           return okAsync(undefined);
         }),
