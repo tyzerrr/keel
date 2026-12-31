@@ -5,6 +5,9 @@ import type { InternalError } from './errors.type.ts';
 import type { OpenedTx, RoTxContext, RwTxContext, TxSession, TxState } from './tx-context.type.ts';
 import { KEEL_TX, type TxHandle, type TxMode } from './tx-handle.type.ts';
 
+export const FAKE_TX_UNREACHABLE_MESSAGE =
+  'A real repository tried to reach the database inside a createFakeKeelDatabase transaction. Pass a fake repository in this test, or run the real repository against a real database such as PGlite. Never detect this error in production code to turn it into a success.';
+
 const openSessions = new WeakMap<TxHandle, TxSession & { readonly tenantId: TenantId }>();
 
 const fakeTxFailures = new WeakMap<TxHandle, InternalError>();
@@ -89,9 +92,7 @@ export const verifyFakeTxUnreached = (tx: RoTxContext): Result<void, InternalErr
 export const resolveTx = (tx: RoTxContext): Result<TxState, InternalError> =>
   findOpenSession(tx)
     .andThen(({ executor, now, tenantId }) =>
-      executor === null
-        ? failTx('Fake transaction context cannot reach a database')
-        : ok({ executor, now, tenantId }),
+      executor === null ? failTx(FAKE_TX_UNREACHABLE_MESSAGE) : ok({ executor, now, tenantId }),
     )
     .orTee((error) => recordFakeTxFailure(tx, error));
 

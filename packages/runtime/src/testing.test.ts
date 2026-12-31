@@ -10,7 +10,7 @@ import { parseRecordId } from './record-id.ts';
 import { createScopedReader, createScopedRepo, parseMaxRows } from './scoped-repo.ts';
 import { keelTable } from './table.ts';
 import * as testingSubpath from './testing.ts';
-import { verifyWritableTx, withContextClock } from './tx-context.ts';
+import { FAKE_TX_UNREACHABLE_MESSAGE, verifyWritableTx, withContextClock } from './tx-context.ts';
 import type { KeelDatabase, RoTxContext, RwTxContext } from './tx-context.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
@@ -55,9 +55,7 @@ describe('createFakeKeelDatabase', () => {
 
   it('本物のリポジトリを混ぜると、DB に届かず Internal を返す', async () => {
     const db = newFakeDatabase();
-    const unreachable = err(
-      newInternalError(new Error('Fake transaction context cannot reach a database')),
-    );
+    const unreachable = err(newInternalError(new Error(FAKE_TX_UNREACHABLE_MESSAGE)));
 
     expect(
       await db.readOnlyTransaction(ctx, (tx) =>
@@ -133,6 +131,17 @@ describe('createFakeKeelDatabase は、DB を求められた取引全体を失�
     expect(seen).toEqual([ok([]), ok(0)]);
     expect(listed).toEqual(err(unreachable));
     expect(counted).toEqual(err(unreachable));
+  });
+
+  it.each([
+    ['何が起きたか', testingSubpath.createFakeKeelDatabase.name],
+    ['偽のリポジトリを渡す直し方', 'Pass a fake repository'],
+    ['本物のリポジトリを実 DB で動かす直し方', 'PGlite'],
+    ['本番のコードで成功に変えないこと', 'Never detect this error in production code'],
+  ])('エラーの文言は、%sを伝える', async (_topic, fragment) => {
+    const unreachable = await readUnreachableError(newFakeDatabase());
+
+    expect(readCauseMessage(unreachable)).toContain(fragment);
   });
 
   it('Internal なら何でも成功に変えても、取引は Internal になる', async () => {

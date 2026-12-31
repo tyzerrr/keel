@@ -6,6 +6,7 @@ import type { AuthClaims, AuthContext } from './auth-context.type.ts';
 import { newInternalError } from './errors.ts';
 import { createFakeKeelDatabase } from './testing.ts';
 import {
+  FAKE_TX_UNREACHABLE_MESSAGE,
   hasTxHandle,
   inheritContextClock,
   openTx,
@@ -153,9 +154,7 @@ describe('resolveTx', () => {
 
   it('接続のないコンテキスト（テスト用の偽の DB）は拒否する', () => {
     const { tx } = openTx(authContext('tenant_a'), 'readWrite', { executor: null, now });
-    const unreachable = newInternalError(
-      new Error('Fake transaction context cannot reach a database'),
-    );
+    const unreachable = newInternalError(new Error(FAKE_TX_UNREACHABLE_MESSAGE));
 
     expect(resolveTx(tx)._unsafeUnwrapErr()).toEqual(unreachable);
     expect(resolveWritableTx(tx)._unsafeUnwrapErr()).toEqual(unreachable);
