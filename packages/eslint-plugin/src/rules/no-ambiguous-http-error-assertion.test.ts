@@ -288,6 +288,12 @@ ruleTester.run('no-ambiguous-http-error-assertion', noAmbiguousHttpErrorAssertio
         { messageId: 'ambiguousHttpErrorAssertion' },
       ],
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+      filename: '/repo/apps/api/src/routes/invoices.test.tsx',
+      code: "import React from 'react'; import { it } from 'vitest'; it('a', async () => { const t = React.useContext(TestContext); const res = await app.request('/api/a'); t.expect(res.status).toBe(409); }); export const View = () => <i />;",
+      errors: [{ messageId: 'ambiguousHttpErrorAssertion' }],
+    },
   ],
 });
 

@@ -262,6 +262,12 @@ ruleTester.run('require-query-key-factory (キーの利用)', requireQueryKeyFac
         : `${setup} qc.invalidateQueries({ queryKey: clientQueryKeys.list.all });`,
       errors: OUTSIDE,
     })),
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+      filename: '/repo/apps/web/src/features/invoices/InvoicePage.tsx',
+      code: "import React from 'react'; const queryClient = React.useContext(QueryClientContext); queryClient.setQueryData(['invoices'], next); export const View = () => <i />;",
+      errors: [{ messageId: 'queryKeyOutsideFactory' }],
+    },
   ],
 });
 
@@ -596,6 +602,12 @@ ruleTester.run('require-query-key-factory (predicate の禁止)', requireQueryKe
       code: `const proto = { predicate: isClientQuery }; qc.invalidateQueries(${filters});`,
       errors: PREDICATE,
     })),
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+      filename: '/repo/apps/web/src/features/invoices/InvoicePage.tsx',
+      code: "import React from 'react'; const queryClient = React.useContext(QueryClientContext); queryClient.invalidateQueries({ predicate: isInvoiceQuery }); export const View = () => <i />;",
+      errors: [{ messageId: 'predicateFilter' }],
+    },
   ],
 });
 

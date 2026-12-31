@@ -300,5 +300,11 @@ ruleTester.run('no-weak-result-assertion', noWeakResultAssertionRule, {
       code: "it('a', () => { const result = run(); expect(1).toBe.call(expect(result.isOk()).not, false); Reflect.apply(expect(1).toEqual, expect(result.isErr()), [true]); });",
       errors: [{ messageId: 'weakResultAssertion' }, { messageId: 'weakResultAssertion' }],
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+      filename: '/repo/apps/web/src/features/invoices/save.test.tsx',
+      code: "import React from 'react'; it('a', () => { const ref = React.createRef(); expect(ref.current.isOk()).toBe(true); }); export const View = () => <i />;",
+      errors: [{ messageId: 'weakResultAssertion' }],
+    },
   ],
 });
