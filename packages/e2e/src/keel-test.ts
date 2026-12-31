@@ -39,6 +39,7 @@ import {
   type KeelPage,
   type KeelQaPlaywrightConfig,
   type KeelQaPlaywrightConfigOptions,
+  type KeelResponseBodyRetention,
   type KeelTestFixtures,
   type KeelTestInfo,
   type KeelTestOptions,
@@ -53,6 +54,7 @@ import {
   type QaScenario,
   QaScenarioSchema,
   QaSeedResultSchema,
+  ResponseBodyBufferSizeSchema,
 } from './keel-test.type.ts';
 import { extractLeakDetectorTenantContext, isApiUrl } from './leak-detector.ts';
 import {
@@ -205,6 +207,26 @@ const disableHttpCache = <TPage extends KeelPage>(
     newInternalError,
   ).map(() => undefined);
 
+const RESPONSE_BODY_RETENTION: KeelResponseBodyRetention = {
+  maxTotalBufferSize: ResponseBodyBufferSizeSchema.parse(67_108_864),
+  maxResourceBufferSize: ResponseBodyBufferSizeSchema.parse(16_777_216),
+};
+
+const leaveUnretainedBodiesToReadFailure = (_error: InternalError): undefined => undefined;
+
+const retainResponseBodiesAcrossNavigation = <TPage extends KeelPage>(
+  targetContext: KeelContext<TPage>,
+  page: TPage,
+): Promise<void> =>
+  ResultAsync.fromPromise(targetContext.newCDPSession(page), newInternalError)
+    .andThen((session) =>
+      ResultAsync.fromPromise(
+        session.send('Network.configureDurableMessages', RESPONSE_BODY_RETENTION),
+        newInternalError,
+      ),
+    )
+    .match(() => undefined, leaveUnretainedBodiesToReadFailure);
+
 const treatUnparseableConsoleLocationAsUnsuppressible = (_error: InvalidArgumentError): undefined =>
   undefined;
 
@@ -218,8 +240,13 @@ const attachContextMonitoring = <TPage extends KeelPage>(
   targetContext: KeelContext<TPage>,
   collector: ErrorCollector,
   trackRead: (promise: Promise<void>) => void,
+  trackPageSetup: (page: TPage, setup: Promise<void>) => void,
   roleSchema: KeelTestOptions['roleSchema'],
 ): void => {
+  targetContext.on('page', (page) => {
+    trackPageSetup(page, retainResponseBodiesAcrossNavigation(targetContext, page));
+  });
+
   targetContext.on('console', (message) => {
     if (message.type() === 'error') {
       collector.recordConsoleError(
@@ -287,6 +314,16 @@ const drainPendingReads = async (pendingReads: Promise<void>[]): Promise<void> =
   }
 };
 
+const waitForPageSetups = async <TPage extends KeelPage>(
+  pageSetups: ReadonlyMap<TPage, Promise<void>>,
+): Promise<void> => {
+  let settledCount = 0;
+  while (settledCount < pageSetups.size) {
+    settledCount = pageSetups.size;
+    await Promise.all(pageSetups.values());
+  }
+};
+
 const closeChildContexts = async <TPage extends KeelPage>(
   contexts: readonly KeelContext<TPage>[],
   collector: ErrorCollector,
@@ -350,6 +387,7 @@ const runQaFixture = async <
 ): Promise<void> => {
   const collector = createErrorCollector();
   const pendingReads: Promise<void>[] = [];
+  const pageSetups = new Map<TPage, Promise<void>>();
   const childContexts: TContext[] = [];
   const childPages: TPage[] = [];
   let currentSession: QaSession = DEFAULT_QA_SESSION;
@@ -359,7 +397,12 @@ const runQaFixture = async <
     pendingReads.push(promise);
   };
 
-  attachContextMonitoring(args.context, collector, trackRead, options.roleSchema);
+  const trackPageSetup = (page: TPage, setup: Promise<void>): void => {
+    pageSetups.set(page, setup);
+  };
+
+  attachContextMonitoring(args.context, collector, trackRead, trackPageSetup, options.roleSchema);
+  await retainResponseBodiesAcrossNavigation(args.context, args.page);
 
   await disableHttpCache(args.context).match(
     () => undefined,
@@ -512,7 +555,13 @@ const runQaFixture = async <
           newInternalError,
         ).andThen((childContext) => {
           childContexts.push(childContext);
-          attachContextMonitoring(childContext, collector, trackRead, options.roleSchema);
+          attachContextMonitoring(
+            childContext,
+            collector,
+            trackRead,
+            trackPageSetup,
+            options.roleSchema,
+          );
           return disableHttpCache(childContext)
             .andThen(() =>
               ResultAsync.fromPromise(
@@ -521,6 +570,11 @@ const runQaFixture = async <
               ),
             )
             .andThen(() => ResultAsync.fromPromise(childContext.newPage(), newInternalError))
+            .andThen((childPage) =>
+              ResultAsync.fromSafePromise(Promise.resolve(pageSetups.get(childPage))).map(
+                () => childPage,
+              ),
+            )
             .andThen((childPage) => {
               childPages.push(childPage);
               const syncClock =
@@ -576,8 +630,10 @@ const runQaFixture = async <
   };
 
   await use(qa).finally(async () => {
+    await waitForPageSetups(pageSetups);
     await drainPendingReads(pendingReads);
     await closeChildContexts(childContexts, collector);
+    await waitForPageSetups(pageSetups);
     await drainPendingReads(pendingReads);
   });
 

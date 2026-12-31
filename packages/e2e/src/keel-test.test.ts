@@ -23,7 +23,14 @@ import { createMemoryIdempotencyStore, keelMutationRoute, keelRoute } from '@kee
 import { createKeelQaApp } from '@keel/runtime/qa';
 import { QA_NOW_COOKIE, QA_NOW_HEADER } from '@keel/runtime/qa-protocol';
 import { createFakeKeelDatabase, readTxNow } from '@keel/runtime/testing';
-import { type Expect, expect as playwrightExpect, type Route } from '@playwright/test';
+import {
+  type BrowserContext,
+  type CDPSession,
+  type Expect,
+  type Page,
+  expect as playwrightExpect,
+  type Route,
+} from '@playwright/test';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
@@ -43,6 +50,7 @@ import type {
   CreateKeelTest,
   KeelApiResponse,
   KeelBrowser,
+  KeelCdpSession,
   KeelConsoleMessage,
   KeelContext,
   KeelExpect,
@@ -94,6 +102,12 @@ type FakeChildContextRecord = {
   closed: boolean;
 };
 
+type FakeCdpCommand = {
+  readonly page: KeelPage;
+  readonly method: string;
+  readonly params: unknown;
+};
+
 type FakeHarness = {
   readonly emitConsole: (
     type: ReturnType<KeelConsoleMessage['type']>,
@@ -110,7 +124,14 @@ type FakeHarness = {
     readonly textError?: Error;
     readonly headers?: Readonly<Record<string, string>>;
     readonly headersError?: Error;
+    readonly navigatedAwayPage?: KeelPage;
+    readonly source?: EventEmitter;
   }) => void;
+  readonly emitPage: (page: KeelPage, source?: EventEmitter) => void;
+  readonly primaryPage: KeelPage;
+  readonly cdpCommands: readonly FakeCdpCommand[];
+  readonly keepsBodies: (page: KeelPage) => boolean;
+  readonly waitUntilBodiesKept: (page: KeelPage) => Promise<void>;
   readonly addedCookies: readonly (readonly QaCookie[])[];
   readonly primaryRoutes: readonly FakeRouteRecord[];
   readonly postCalls: readonly {
@@ -145,6 +166,34 @@ const apiErrorJson = (code: string, message = 'エラーが発生しました', 
       retryable,
     },
   });
+
+const createFakePage = (): KeelPage => ({
+  clock: { setFixedTime: () => Promise.resolve() },
+});
+
+type FakeSignal = {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+};
+
+const createSignal = (): FakeSignal => {
+  const resolvers: Array<() => void> = [];
+  const promise = new Promise<void>((resolve) => {
+    resolvers.push(resolve);
+  });
+  return { promise, resolve: () => resolvers.forEach((resolve) => resolve()) };
+};
+
+const resolveAfterAllMicrotasks = (): Promise<void> => {
+  const { promise, resolve } = createSignal();
+  setImmediate(resolve);
+  return promise;
+};
+
+const newNavigatedAwayBodyError = (): Error =>
+  new Error(
+    'response.text: Protocol error (Network.getResponseBody): No resource with given identifier found\nResponse body is not available for a response that was navigated away from. Read response.body() before triggering any navigation.',
+  );
 
 const createFakeResponse = (params: {
   readonly ok: boolean;
@@ -212,6 +261,8 @@ const createFakeHarness = (options?: {
   readonly newContextImpl?: (
     contextOptions?: KeelNewContextOptions,
   ) => Promise<KeelContext<KeelPage>>;
+  readonly newCDPSessionImpl?: () => Promise<void>;
+  readonly configureDurableMessagesImpl?: (page: KeelPage) => Promise<void>;
 }): FakeHarness => {
   const emitter = new EventEmitter();
   const addedCookies: Array<readonly QaCookie[]> = [];
@@ -223,6 +274,27 @@ const createFakeHarness = (options?: {
   const primaryFixedTimes: Array<string | number | Date> = [];
   const childContexts: FakeChildContextRecord[] = [];
   const attachments: FakeAttachment[] = [];
+  const cdpCommands: FakeCdpCommand[] = [];
+  const pagesKeepingBodies = new Set<KeelPage>();
+  const bodiesKeptSignals = new Map<KeelPage, FakeSignal>();
+
+  const bodiesKeptSignalOf = (page: KeelPage): FakeSignal => {
+    const signal = bodiesKeptSignals.get(page) ?? createSignal();
+    bodiesKeptSignals.set(page, signal);
+    return signal;
+  };
+
+  const newCDPSession: KeelContext<KeelPage>['newCDPSession'] = async (page) => {
+    await options?.newCDPSessionImpl?.();
+    return {
+      send: async (method, params) => {
+        cdpCommands.push({ page, method, params });
+        await options?.configureDurableMessagesImpl?.(page);
+        pagesKeepingBodies.add(page);
+        bodiesKeptSignalOf(page).resolve();
+      },
+    };
+  };
 
   const formatCookieHeaders = (
     cookies: ReadonlyMap<string, string>,
@@ -242,8 +314,8 @@ const createFakeHarness = (options?: {
   const createOn =
     (targetEmitter: EventEmitter): KeelContext<KeelPage>['on'] =>
     (
-      event: 'console' | 'weberror' | 'response',
-      listener: (payload: KeelConsoleMessage & KeelWebError & KeelPageResponse) => void,
+      event: 'console' | 'weberror' | 'response' | 'page',
+      listener: (payload: KeelConsoleMessage & KeelWebError & KeelPageResponse & KeelPage) => void,
     ): EventEmitter =>
       targetEmitter.on(event, listener);
 
@@ -285,6 +357,7 @@ const createFakeHarness = (options?: {
       return Promise.resolve();
     },
     newPage: async () => primaryPage,
+    newCDPSession,
     close: async () => {},
   };
 
@@ -333,7 +406,11 @@ const createFakeHarness = (options?: {
           childRecord.routes.push({ url, handler });
           return Promise.resolve();
         },
-        newPage: async () => childPage,
+        newPage: async () => {
+          childEmitter.emit('page', childPage);
+          return childPage;
+        },
+        newCDPSession,
         close: async () => {
           childRecord.closed = true;
         },
@@ -420,9 +497,11 @@ const createFakeHarness = (options?: {
       textError,
       headers,
       headersError,
+      navigatedAwayPage,
+      source = emitter,
     }) => {
       const resolvedHeaders = headers ?? formatCookieHeaders(primaryCookies);
-      emitter.emit('response', {
+      source.emit('response', {
         status: () => status,
         url: () => url,
         request: () => ({
@@ -436,6 +515,9 @@ const createFakeHarness = (options?: {
           if (textError !== undefined) {
             return rejecting(textError);
           }
+          if (navigatedAwayPage !== undefined && !pagesKeepingBodies.has(navigatedAwayPage)) {
+            return rejecting(newNavigatedAwayBodyError());
+          }
           return textDelayMs > 0
             ? new Promise<string>((resolve) => {
                 setTimeout(() => resolve(bodyText), textDelayMs);
@@ -444,6 +526,13 @@ const createFakeHarness = (options?: {
         },
       });
     },
+    emitPage: (page, source = emitter) => {
+      source.emit('page', page);
+    },
+    primaryPage,
+    cdpCommands,
+    keepsBodies: (page) => pagesKeepingBodies.has(page),
+    waitUntilBodiesKept: (page) => bodiesKeptSignalOf(page).promise,
     addedCookies,
     primaryRoutes,
     postCalls,
@@ -503,6 +592,13 @@ describe('createKeelTest 型互換性と Playwright ローダー', () => {
       readonly roleSchema: typeof roleSchema;
       readonly apiBaseUrl: string;
     }>().not.toExtend<KeelTestOptions>();
+  });
+
+  it('CDP セッションの引数の型を、利用側に入っている版の Playwright の型定義から導く', () => {
+    expectTypeOf<Parameters<KeelCdpSession['send']>>().toEqualTypeOf<
+      Parameters<CDPSession['send']>
+    >();
+    expectTypeOf<BrowserContext>().toExtend<KeelContext<Page>>();
   });
 
   it('auto: true かつ第 1 引数が { browser, context, page, request, baseURL } の分割代入である', () => {
@@ -867,6 +963,231 @@ describe('createKeelTest 自動監視・expectResponse・添付ファイル', ()
     ]);
     const disqBody = JSON.parse(String(harness.attachments[1]?.body));
     expect(disqBody.map((d: { readonly kind: string }) => d.kind)).toEqual(['rule_violation']);
+  });
+
+  it('応答の直後にページが遷移しても、本文を読めて失格にせず responseIds も観測に残す', async () => {
+    const harness = createFakeHarness();
+
+    await expect(
+      harness.runTest(async () => {
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          bodyText: JSON.stringify({ id: 'user-1' }),
+          navigatedAwayPage: harness.primaryPage,
+        });
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(harness.attachments.map((a) => a.name)).toEqual(['keel-api-observations']);
+    expect(JSON.parse(String(harness.attachments[0]?.body))).toMatchObject([
+      { path: '/api/me', status: 200, responseIds: ['user-1'] },
+    ]);
+  });
+
+  it('応答の直後にページが遷移しても、別テナントのカナリアの漏洩を検知する', async () => {
+    const harness = createFakeHarness();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        expect((await qa.resetAndSeed())._unsafeUnwrap().scenario).toBe('default');
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          bodyText: JSON.stringify({ name: 'canarybbbb2222' }),
+          navigatedAwayPage: harness.primaryPage,
+        });
+      }),
+    ).rejects.toThrow('[leak_detected]');
+  });
+
+  it('テスト中に開いたページの応答も、直後の遷移で本文を失わない', async () => {
+    const harness = createFakeHarness();
+    const popup = createFakePage();
+
+    await expect(
+      harness.runTest(async () => {
+        harness.emitPage(popup);
+        await harness.waitUntilBodiesKept(popup);
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          navigatedAwayPage: popup,
+        });
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('newSession は子ページの本文の保持が済むまで返さず、直後の遷移で応答の本文を失わない', async () => {
+    const harness = createFakeHarness({
+      configureDurableMessagesImpl: resolveAfterAllMicrotasks,
+    });
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        const child = (await qa.newSession(session))._unsafeUnwrap();
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          navigatedAwayPage: child.page,
+          source: harness.childContexts[0]?.emitter,
+        });
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('newSession を並行して呼んでも、それぞれ自分の子ページの本文の保持が済むまで返さない', async () => {
+    const harness = createFakeHarness({
+      configureDurableMessagesImpl: resolveAfterAllMicrotasks,
+    });
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await harness.runTest(async (qa) => {
+      const keptWhenReturned = await Promise.all(
+        [qa.newSession(session), qa.newSession(session)].map(async (opening) =>
+          harness.keepsBodies((await opening)._unsafeUnwrap().page),
+        ),
+      );
+      expect(keptWhenReturned).toEqual([true, true]);
+    });
+  });
+
+  it('newSession を呼ばないテストでも、開いたページの本文の保持の設定を待ってから終わる', async () => {
+    const harness = createFakeHarness({
+      configureDurableMessagesImpl: resolveAfterAllMicrotasks,
+    });
+    const popup = createFakePage();
+
+    await harness.runTest(async () => {
+      harness.emitPage(popup);
+    });
+
+    expect(harness.keepsBodies(popup)).toBe(true);
+  });
+
+  it('子コンテキストは、そこで開いたページの本文の保持の設定が済んでから閉じる', async () => {
+    const popup = createFakePage();
+    const closedWhenPopupConfigured: Array<boolean | undefined> = [];
+    const harness: FakeHarness = createFakeHarness({
+      configureDurableMessagesImpl: async (page) => {
+        await resolveAfterAllMicrotasks();
+        if (page === popup) {
+          closedWhenPopupConfigured.push(harness.childContexts[0]?.closed);
+        }
+      },
+    });
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await harness.runTest(async (qa) => {
+      (await qa.newSession(session))._unsafeUnwrap();
+      harness.emitPage(popup, harness.childContexts[0]?.emitter);
+    });
+
+    expect(closedWhenPopupConfigured).toEqual([false]);
+    expect(harness.childContexts[0]?.closed).toBe(true);
+  });
+
+  it('本文の保持の設定が後から拒否されても、子コンテキストを閉じ、読めない本文は rule_violation で失格にする', async () => {
+    const popup = createFakePage();
+    const harness = createFakeHarness({
+      configureDurableMessagesImpl: async () => {
+        await resolveAfterAllMicrotasks();
+        await rejecting(new Error('Target page, context or browser has been closed'));
+      },
+    });
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await expect(
+      harness.runTest(async (qa) => {
+        (await qa.newSession(session))._unsafeUnwrap();
+        harness.emitPage(popup);
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          navigatedAwayPage: popup,
+        });
+      }),
+    ).rejects.toThrow('[rule_violation] API レスポンス本文の読み取りに失敗しました');
+
+    expect(harness.childContexts[0]?.closed).toBe(true);
+  });
+
+  it('監視するすべてのページに、合計 64 MiB・1 応答 16 MiB を上限とする本文の保持を設定する', async () => {
+    const harness = createFakeHarness();
+    const popup = createFakePage();
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+    const childPages: KeelPage[] = [];
+
+    await harness.runTest(async (qa) => {
+      harness.emitPage(popup);
+      childPages.push((await qa.newSession(session))._unsafeUnwrap().page);
+    });
+
+    const monitoredPages = [harness.primaryPage, popup, ...childPages];
+    expect(harness.cdpCommands.map(({ page }) => monitoredPages.indexOf(page))).toEqual([0, 1, 2]);
+    expect(harness.cdpCommands.map(({ method, params }) => ({ method, params }))).toEqual(
+      monitoredPages.map(() => ({
+        method: 'Network.configureDurableMessages',
+        params: { maxTotalBufferSize: 67_108_864, maxResourceBufferSize: 16_777_216 },
+      })),
+    );
+  });
+
+  it('CDP セッションを作れないブラウザでも、テストは続き、応答が無ければ失格にしない', async () => {
+    const harness = createFakeHarness({
+      newCDPSessionImpl: () => rejecting(new Error('CDP session is only available in Chromium')),
+    });
+    const bodyRuns: string[] = [];
+
+    await expect(
+      harness.runTest(async () => {
+        bodyRuns.push('本体');
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(bodyRuns).toEqual(['本体']);
+    expect(harness.cdpCommands).toEqual([]);
+  });
+
+  it('CDP セッションを作れないブラウザでは、遷移で読めなかった本文を rule_violation で失格にする', async () => {
+    const harness = createFakeHarness({
+      newCDPSessionImpl: () => rejecting(new Error('CDP session is only available in Chromium')),
+    });
+
+    await expect(
+      harness.runTest(async () => {
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          navigatedAwayPage: harness.primaryPage,
+        });
+      }),
+    ).rejects.toThrow('[rule_violation] API レスポンス本文の読み取りに失敗しました');
+  });
+
+  it('ブラウザが本文の保持に対応していなければ、遷移で読めなかった本文を黙って通さず rule_violation で失格にする', async () => {
+    const harness = createFakeHarness({
+      configureDurableMessagesImpl: () =>
+        rejecting(new Error("'Network.configureDurableMessages' wasn't found")),
+    });
+
+    await expect(
+      harness.runTest(async () => {
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          navigatedAwayPage: harness.primaryPage,
+        });
+      }),
+    ).rejects.toThrow('[rule_violation] API レスポンス本文の読み取りに失敗しました');
   });
 
   it('302 リダイレクトの /api レスポンスは response.text() を読まず失格にしない', async () => {
