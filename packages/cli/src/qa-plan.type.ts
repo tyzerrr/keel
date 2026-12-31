@@ -53,6 +53,10 @@ export const QaObservedTenantSchema = z.string().min(1).brand<'QaObservedTenant'
 
 export type QaObservedTenant = z.infer<typeof QaObservedTenantSchema>;
 
+export const QaObservedResponseIdSchema = z.string().min(1).brand<'QaObservedResponseId'>();
+
+export type QaObservedResponseId = z.infer<typeof QaObservedResponseIdSchema>;
+
 export const QaApiObservationAttachmentEntrySchema = z
   .object({
     method: QaObservedMethodSchema,
@@ -68,6 +72,7 @@ export const QaApiObservationAttachmentEntrySchema = z
       .readonly()
       .nullable(),
     declared: z.boolean(),
+    responseIds: z.array(QaObservedResponseIdSchema).readonly().optional(),
   })
   .strict()
   .readonly();
@@ -88,6 +93,7 @@ export const QaObservedCallSchema = z
     status: QaHttpStatusSchema,
     role: RoleNameSchema.nullable(),
     tenant: QaObservedTenantSchema.nullable(),
+    responseIds: z.array(QaObservedResponseIdSchema).readonly().optional(),
   })
   .strict()
   .readonly();

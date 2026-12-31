@@ -11,6 +11,7 @@ import {
   type InvalidArgumentError,
   type NotFoundError,
   type PermissionDeniedError,
+  type StateConflictError,
   type UnauthenticatedError,
   type UnavailableError,
 } from './errors.type.ts';
@@ -57,6 +58,11 @@ export const newNotFoundError = (message = '対象データが見つかりませ
 
 export const newAlreadyExistsError = (message = '既に登録されています'): AlreadyExistsError => ({
   kind: 'AlreadyExists',
+  message: newErrorMessage(message),
+});
+
+export const newStateConflictError = (message: string): StateConflictError => ({
+  kind: 'StateConflict',
   message: newErrorMessage(message),
 });
 

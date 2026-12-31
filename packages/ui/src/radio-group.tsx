@@ -48,7 +48,7 @@ export const RadioGroup = <T extends string, TValue extends string = string>({
       disabled={disabled}
       data-testid={testId}
       aria-labelledby={legendId}
-      aria-invalid={hasError ? true : rest['aria-invalid']}
+      aria-invalid={hasError ? true : undefined}
       aria-describedby={describedBy}
       aria-required={required ? true : rest['aria-required']}
       className={`keel-field keel-radio-group${hasError ? ' keel-radio-group--error' : ''}${

@@ -220,7 +220,7 @@ export const noHttpStatusBranchingRule = createRule({
     schema: [],
     messages: {
       noHttpStatusBranching:
-        "HTTP ステータスコード ({{status}}) で分岐しないでください。error.kind と error.code ('ABORTED'・'ALREADY_EXISTS'・'UNAUTHENTICATED' など) で分岐してください。",
+        "HTTP ステータスコード ({{status}}) で分岐しないでください。error.kind と error.code ('ABORTED'・'STATE_CONFLICT'・'ALREADY_EXISTS'・'UNAUTHENTICATED' など) で分岐してください。",
     },
   },
   create(context) {

@@ -504,9 +504,13 @@ ruleTester.run('static-api-route', staticApiRouteRule, {
 describe('static-api-route のメッセージ', () => {
   const { messages } = staticApiRouteRule.meta;
 
-  it('requireRole の別名には、ロールの配列を渡す例を案内する', () => {
-    expect(messages.aliasedRequireRole).toContain("requireRole(['admin', 'accounting'])");
-    expect(messages.aliasedRequireRole).not.toContain('requireRole({');
+  it('requireRole の別名には、keelRoute 系の access 指定へ移す案内を出す', () => {
+    expect(messages.aliasedRequireRole).toContain('@keel/runtime/http');
+    expect(messages.aliasedRequireRole).toContain('keelRoute');
+    expect(messages.aliasedRequireRole).toContain('keelMutationRoute');
+    expect(messages.aliasedRequireRole).toContain('createKeelApp');
+    expect(messages.aliasedRequireRole).toContain("access: ['admin']");
+    expect(messages.aliasedRequireRole).not.toContain('requireRole');
     expect(messages.aliasedRequireRole).not.toContain('{{name}}');
   });
 

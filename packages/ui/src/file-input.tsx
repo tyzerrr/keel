@@ -155,7 +155,7 @@ export const FileInput = <T extends string>({
         multiple={multiple}
         onChange={handleChange}
         data-testid={testId}
-        aria-invalid={hasError ? true : rest['aria-invalid']}
+        aria-invalid={hasError ? true : undefined}
         aria-describedby={describedBy}
         className={`keel-field__input keel-file-input__input${
           hasError ? ' keel-field__input--error' : ''

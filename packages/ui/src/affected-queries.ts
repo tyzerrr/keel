@@ -82,7 +82,7 @@ export const settleAffectedQueries = (
 };
 
 export const isConflictError = (error: ApiError): boolean =>
-  error.kind === 'ApiError' && error.code === 'ABORTED';
+  error.kind === 'ApiError' && (error.code === 'ABORTED' || error.code === 'STATE_CONFLICT');
 
 export const refreshAffectedQueries = (
   queryClient: QueryClient,

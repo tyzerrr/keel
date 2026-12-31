@@ -1,4 +1,10 @@
-import { newInvalidArgumentError, parseCanaryToken, parseTenantId, qaId } from '@keel/runtime';
+import {
+  type ErrorCode,
+  newInvalidArgumentError,
+  parseCanaryToken,
+  parseTenantId,
+  qaId,
+} from '@keel/runtime';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
@@ -12,8 +18,11 @@ import {
 } from './error-collector.ts';
 import type {
   ApiErrorCode,
+  ErrorCollector,
   ExpectableStatus,
   ExpectedResponseRuleInput,
+  OpenApiPathTemplate,
+  ServerErrorCode,
 } from './error-collector.type.ts';
 import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.ts';
 import { parseQaRole } from './qa-session.ts';
@@ -55,23 +64,48 @@ const observed = (params: {
 const requestUrl = (raw: string) => parseRequestUrl(raw)._unsafeUnwrap();
 
 describe('parseExpectedResponseRule / 型制約', () => {
-  it('4xx 期待ステータスと 7 種の 4xx エラーコードおよび OpenAPI パステンプレートのみ受け入れる', () => {
+  it('4xx 期待ステータスと runtime 定義の 4xx エラーコードおよび OpenAPI パステンプレートのみ受け入れる', () => {
     expectTypeOf<ExpectableStatus>().toEqualTypeOf<400 | 401 | 403 | 404 | 409>();
-    expectTypeOf<ApiErrorCode>().toEqualTypeOf<
-      | 'INVALID_ARGUMENT'
-      | 'FAILED_PRECONDITION'
-      | 'UNAUTHENTICATED'
-      | 'PERMISSION_DENIED'
-      | 'NOT_FOUND'
-      | 'ALREADY_EXISTS'
-      | 'ABORTED'
-    >();
+    expectTypeOf<ApiErrorCode>().toEqualTypeOf<Exclude<ErrorCode, ServerErrorCode>>();
+    expectTypeOf<ApiErrorCode | ServerErrorCode>().toEqualTypeOf<ErrorCode>();
+    expectTypeOf<ApiErrorCode & ServerErrorCode>().toBeNever();
     expectTypeOf<{
       readonly method: 'GET';
       readonly route: '/api/invoices/{id}';
       readonly status: 500;
       readonly code: 'INTERNAL';
     }>().not.toExtend<ExpectedResponseRuleInput>();
+    expectTypeOf<{
+      readonly method: 'PATCH';
+      readonly route: '/api/invoices/{id}';
+      readonly status: 400;
+      readonly code: 'STATE_CONFLICT';
+    }>().not.toExtend<ExpectedResponseRuleInput>();
+    expectTypeOf<{
+      readonly method: 'PATCH';
+      readonly route: OpenApiPathTemplate;
+      readonly status: 400;
+      readonly code: 'STATE_CONFLICT';
+      readonly count: { readonly exactly: 1 };
+    }>().not.toExtend<Parameters<ErrorCollector['expectResponse']>[0]>();
+    expectTypeOf<{
+      readonly method: 'PATCH';
+      readonly route: '/api/invoices/{id}';
+      readonly status: 400;
+      readonly code: 'ABORTED';
+    }>().not.toExtend<ExpectedResponseRuleInput>();
+    expectTypeOf<{
+      readonly method: 'POST';
+      readonly route: '/api/invoices';
+      readonly status: 409;
+      readonly code: 'INVALID_ARGUMENT';
+    }>().not.toExtend<ExpectedResponseRuleInput>();
+    expectTypeOf<{
+      readonly method: 'PATCH';
+      readonly route: '/api/invoices/{id}';
+      readonly status: 409;
+      readonly code: 'STATE_CONFLICT';
+    }>().toExtend<ExpectedResponseRuleInput>();
 
     expect(
       parseExpectedResponseRule({
@@ -106,6 +140,69 @@ describe('parseExpectedResponseRule / 型制約', () => {
         code: 'ABORTED',
         count: { atLeast: 1 },
       }),
+    );
+
+    expect(
+      parseExpectedResponseRule({
+        method: 'PATCH',
+        route: '/api/invoices/{id}',
+        status: 409,
+        code: 'STATE_CONFLICT',
+      }),
+    ).toEqual(
+      ok({
+        method: 'PATCH',
+        route: '/api/invoices/{id}',
+        status: 409,
+        code: 'STATE_CONFLICT',
+        count: { exactly: 1 },
+      }),
+    );
+  });
+
+  it('status と code のありえない組を実行時にも拒否する', () => {
+    expect(
+      parseExpectedResponseRule({
+        method: 'PATCH',
+        route: '/api/invoices/{id}',
+        status: 400,
+        code: 'STATE_CONFLICT',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+
+    expect(
+      parseExpectedResponseRule({
+        method: 'PATCH',
+        route: '/api/invoices/{id}',
+        status: 400,
+        code: 'ABORTED',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+
+    expect(
+      parseExpectedResponseRule({
+        method: 'POST',
+        route: '/api/invoices',
+        status: 409,
+        code: 'INVALID_ARGUMENT',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+  });
+
+  it('期待できないステータスを拒否する文言は、ステータスを列挙せず 4xx 系とだけ伝える', () => {
+    expect(
+      parseExpectedResponseRule({
+        method: 'GET',
+        route: '/api/invoices/{id}',
+        status: 500,
+        code: 'NOT_FOUND',
+      }),
+    ).toEqual(
+      err(
+        newInvalidArgumentError(
+          '期待レスポンスのステータスは 4xx 系ステータスのいずれかで指定してください',
+        ),
+      ),
     );
   });
 
@@ -244,6 +341,30 @@ describe('createErrorCollector expectResponse & 失格判定', () => {
         method: 'GET',
         url: 'http://127.0.0.1:3101/api/invoices/inv-123',
         bodyText: apiErrorJson('NOT_FOUND', '見つかりません'),
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(false);
+    expect(report.disqualifications).toEqual([]);
+    expect(report.observations[0]?.declared).toBe(true);
+  });
+
+  it('expectResponse で宣言した 409 STATE_CONFLICT が一致すれば失格にならず declared=true になる', () => {
+    const collector = createErrorCollector();
+    collector.expectResponse({
+      method: 'PATCH',
+      route: '/api/invoices/{id}',
+      status: 409,
+      code: 'STATE_CONFLICT',
+    });
+
+    collector.recordResponse(
+      observed({
+        status: 409,
+        method: 'PATCH',
+        url: 'http://127.0.0.1:3101/api/invoices/inv-123',
+        bodyText: apiErrorJson('STATE_CONFLICT', '下書きの請求書だけ編集できます'),
       }),
     );
 
@@ -597,6 +718,89 @@ describe('createErrorCollector expectResponse & 失格判定', () => {
     const report = collector.report();
     expect(report.pageErrors).toEqual(['TypeError: cannot read properties of undefined', '10']);
     expect(report.disqualifications.map((d) => d.kind)).toEqual(['page_error', 'page_error']);
+  });
+});
+
+describe('observations の responseIds', () => {
+  const observeResponseIds = (params: {
+    readonly bodyText: string;
+    readonly status?: number;
+    readonly via?: 'page' | 'apiRequest';
+  }) => {
+    const collector = createErrorCollector();
+    collector.recordResponse(
+      observed({
+        status: params.status ?? 200,
+        bodyText: params.bodyText,
+        via: params.via ?? 'apiRequest',
+      }),
+    );
+    return collector.report().observations[0];
+  };
+
+  it.each([{ via: 'page' }, { via: 'apiRequest' }] as const)(
+    '2xx の JSON 本文から、最上位・items・入れ子の id の文字列だけを重複なしで集める（via: $via）',
+    ({ via }) => {
+      const observation = observeResponseIds({
+        via,
+        status: 201,
+        bodyText: JSON.stringify({
+          id: 'inv-1',
+          customerId: 'cus-1',
+          title: '秘密の件名',
+          items: [{ id: 'att-1' }, { id: 'att-2', owner: { id: 'user-1' } }],
+          groups: [[{ id: 'att-1' }]],
+        }),
+      });
+
+      expect(observation?.responseIds?.toSorted()).toEqual(['att-1', 'att-2', 'inv-1', 'user-1']);
+      expect(JSON.stringify(observation)).not.toContain('秘密の件名');
+      expect(JSON.stringify(observation)).not.toContain('cus-1');
+    },
+  );
+
+  it('文字列でない id と空文字の id は入れず、id がオブジェクトなら中の id を集める', () => {
+    const observation = observeResponseIds({
+      bodyText: JSON.stringify([{ id: 1 }, { id: null }, { id: '' }, { id: { id: 'inner-1' } }]),
+    });
+
+    expect(observation?.responseIds).toEqual(['inner-1']);
+  });
+
+  it.each([
+    { name: '1xx〜3xx の境界（199）', status: 199, bodyText: '{"id":"inv-1"}' },
+    { name: '3xx', status: 300, bodyText: '{"id":"inv-1"}' },
+    { name: '4xx', status: 404, bodyText: '{"id":"inv-1"}' },
+    { name: '5xx', status: 500, bodyText: '{"id":"inv-1"}' },
+    { name: 'JSON として読めない本文', status: 200, bodyText: '{"id":"inv-1"' },
+    { name: '空の本文', status: 204, bodyText: '' },
+    { name: 'id を含まない本文', status: 200, bodyText: '{"items":[]}' },
+  ])('$name には responseIds を付けない', ({ status, bodyText }) => {
+    expect(observeResponseIds({ status, bodyText })).not.toHaveProperty('responseIds');
+  });
+
+  it('id が 1000 件までは全件を付け、超えたら一部だけを付けずに項目ごと省く', () => {
+    const newBody = (count: number): string =>
+      JSON.stringify({
+        items: Array.from({ length: count }, (_, index) => ({ id: `r-${index}` })),
+      });
+
+    expect(observeResponseIds({ bodyText: newBody(1000) })?.responseIds).toHaveLength(1000);
+    expect(observeResponseIds({ bodyText: newBody(1001) })).not.toHaveProperty('responseIds');
+  });
+
+  it('本文が 1048576 文字までは読み、超えたら responseIds を付けない', () => {
+    const newBody = (length: number): string => `{"id":"inv-1"}`.padEnd(length, ' ');
+
+    expect(observeResponseIds({ bodyText: newBody(1_048_576) })?.responseIds).toEqual(['inv-1']);
+    expect(observeResponseIds({ bodyText: newBody(1_048_577) })).not.toHaveProperty('responseIds');
+  });
+
+  it('深く入れ子になった本文でも例外を投げずに集める', () => {
+    const depth = 20_000;
+    const bodyText = `${'{"child":'.repeat(depth)}{"id":"deep-1"}${'}'.repeat(depth)}`;
+
+    expect(observeResponseIds({ bodyText })?.responseIds).toEqual(['deep-1']);
   });
 });
 

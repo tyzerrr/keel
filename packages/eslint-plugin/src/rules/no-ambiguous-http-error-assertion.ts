@@ -727,7 +727,7 @@ export const noAmbiguousHttpErrorAssertionRule = createRule<[], 'ambiguousHttpEr
     schema: [],
     messages: {
       ambiguousHttpErrorAssertion:
-        "HTTP 400 は 'INVALID_ARGUMENT'（入力値の検証エラー等）と 'FAILED_PRECONDITION'（状態遷移の前提条件違反等）、409 は 'ABORTED'（楽観ロック競合等）と 'ALREADY_EXISTS'（一意制約違反等）の両方にマッピングされるため、ステータスコード 400 / 409 のみの検証は曖昧で禁止です。validateZodSchema(ApiErrorResponseSchema, await res.json()) 等でレスポンスボディを読み取り、error.code（例: expect(body.error.code).toBe('ALREADY_EXISTS')）まで検証してください。",
+        "HTTP 400 は 'INVALID_ARGUMENT'（入力値の検証エラー等）と 'FAILED_PRECONDITION'（keel の実行条件・読み取りの上限違反等）、409 は 'ABORTED'（楽観ロック競合等）・'ALREADY_EXISTS'（一意制約違反等）・'STATE_CONFLICT'（状態・件数・参照など業務データの不整合等）にマッピングされるため、ステータスコード 400 / 409 のみの検証は曖昧で禁止です。validateZodSchema(ApiErrorResponseSchema, await res.json()) 等でレスポンスボディを読み取り、error.code（例: expect(body.error.code).toBe('ALREADY_EXISTS')）まで検証してください。",
     },
   },
   defaultOptions: [],
