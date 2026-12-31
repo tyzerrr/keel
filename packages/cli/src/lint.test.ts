@@ -178,7 +178,7 @@ describe('runLint', () => {
         '--no-ignore=vcs,cli',
         '.',
       ],
-      ['-c', 'eslint.config.mjs', '--no-warn-ignored', '.'],
+      ['-c', 'eslint.config.mjs', '--no-warn-ignored', '--max-warnings', '0', '.'],
       ['--config', '.dependency-cruiser.cjs', 'apps', 'packages'],
       ['--config', '.ls-lint.yml'],
     ]);
@@ -211,7 +211,7 @@ describe('runLint', () => {
         '--no-ignore=vcs,cli',
         '.',
       ],
-      ['-c', 'eslint.config.js', '--no-warn-ignored', '.'],
+      ['-c', 'eslint.config.js', '--no-warn-ignored', '--max-warnings', '0', '.'],
       ['--config', '.dependency-cruiser.js', 'src'],
       ['--config', '.ls-lint.yaml'],
     ]);
