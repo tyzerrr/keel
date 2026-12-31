@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { type QaDeps } from './qa.type.ts';
 import { type QaSeedDeps } from './qa-seed.type.ts';
-import { type DirectoryPath, type ExecRunner, type ExitCode } from './runner.type.ts';
+import {
+  type DirectoryPath,
+  DurationMsSchema,
+  type ExecRunner,
+  type ExitCode,
+} from './runner.type.ts';
 
 export const StreamTextSchema = z.string().brand<'StreamText'>();
 
@@ -10,6 +15,12 @@ export type StreamText = z.infer<typeof StreamTextSchema>;
 export const CliArgSchema = z.string().brand<'CliArg'>();
 
 export type CliArg = z.infer<typeof CliArgSchema>;
+
+export const QaLockWaitSchema = z
+  .string()
+  .regex(/^\d+$/)
+  .transform((seconds) => Number(seconds) * 1_000)
+  .pipe(DurationMsSchema);
 
 export type CliIo = {
   readonly stdout: (text: StreamText) => void;
