@@ -77,17 +77,17 @@ describe('KeelProjectConfigSchema', () => {
   });
 
   it.each([
-    'full',
-    'all',
-    'TEXT',
-    '',
-    ' text',
-    'text\n',
-    true,
-    1,
-    null,
-    ['text'],
-    { value: 'text' },
+    ['full'],
+    ['all'],
+    ['TEXT'],
+    [''],
+    [' text'],
+    ['text\n'],
+    [true],
+    [1],
+    [null],
+    [['text']],
+    [{ value: 'text' }],
   ])('QA の証跡の公開の設定が %j のとき、書ける値を伝えて拒否する', (publicEvidence) => {
     const { success, error } = KeelProjectConfigSchema.safeParse({ qa: { publicEvidence } });
 
