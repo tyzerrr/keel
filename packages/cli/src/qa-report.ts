@@ -17,6 +17,13 @@ import {
   type QaTitleWarning,
   type QaUnreadableObservation,
 } from './qa.type.ts';
+import type { QaAttemptOutcome, QaBrokenRunReason, QaOutOfScopeRuns } from './qa-attempts.type.ts';
+import type {
+  QaReportAttemptHistory,
+  QaReportAttempts,
+  QaReportAttemptsUnavailable,
+  QaReportBrokenRun,
+} from './qa-attempts-report.type.ts';
 import { compareAssumptionIds } from './qa-guard.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
@@ -72,6 +79,14 @@ const OVERFLOWING_CASE_COUNT = 2_800;
 const MAX_EXPECTATIONS_PER_FAILURE = 10;
 
 const SHORT_SHA_LENGTH = 7;
+
+const MAX_ATTEMPT_ROWS = 20;
+
+const MAX_BROKEN_RUNS = 10;
+
+const MAX_FLAKY_TEST_IDS = 10;
+
+const MAX_FLAKY_TEST_ID_LENGTH = 200;
 
 const MAX_MARKER_VALUE_LENGTH = 64;
 
@@ -155,6 +170,26 @@ const OBLIGATION_KIND_LABELS = {
   role_deny: inline`ロール拒否`,
   cross_tenant: inline`他テナント`,
 } satisfies Record<QaObligationKind, QaMarkdownInline>;
+
+const ATTEMPTS_HEADING = inline`### 同じ案件・同じコミットでの QA のやり直し`;
+
+const ATTEMPT_OUTCOME_LABELS = {
+  passed: inline`✅ 合格`,
+  passed_with_pending: inline`⚠️ 合格（未確定の点あり）`,
+  failed: inline`⛔ 不合格`,
+  guard_violation: inline`🚫 ガード違反`,
+  not_run: inline`❔ 実行不能`,
+  unfinished: inline`➖ 終わらなかった`,
+  unreadable: inline`❔ 報告を読めない`,
+} satisfies Record<QaAttemptOutcome, QaMarkdownInline>;
+
+const BROKEN_RUN_LABELS = {
+  start_missing: inline`開始の記録が無い`,
+  start_unreadable: inline`開始の記録を読めない`,
+  head_sha_invalid: inline`開始の記録のコミットが不正`,
+  report_unreadable: inline`報告を読めない`,
+  report_inconsistent: inline`報告の内容が食い違う`,
+} satisfies Record<QaBrokenRunReason, QaMarkdownInline>;
 
 const COVERAGE_HEADING = inline`### 権限マトリクスの網羅`;
 
@@ -628,6 +663,163 @@ const renderAheadNotice = (params: {
   ];
 };
 
+const renderFlakyTestId = (testId: string, localPaths: QaLocalPaths): QaMarkdownInline =>
+  renderText(truncateText(redactText(testId, localPaths), MAX_FLAKY_TEST_ID_LENGTH), localPaths);
+
+const describeFlakyTests = (
+  testIds: readonly string[],
+  localPaths: QaLocalPaths,
+): QaMarkdownInline => {
+  if (testIds.length === 0) {
+    return inline`: 0 件`;
+  }
+  const rest = testIds.length - MAX_FLAKY_TEST_IDS;
+  const shown = joinInline(
+    testIds.slice(0, MAX_FLAKY_TEST_IDS).map((testId) => renderFlakyTestId(testId, localPaths)),
+    COMMA,
+  );
+  return inline`（${testIds.length} 件）: ${shown}${rest > 0 ? inline` ほか ${rest} 件` : EMPTY_LINE}`;
+};
+
+const renderAttemptWarning = (params: {
+  readonly history: QaReportAttemptHistory;
+  readonly accepted: boolean;
+  readonly localPaths: QaLocalPaths;
+}): readonly QaMarkdownBlock[] => {
+  const { history, accepted, localPaths } = params;
+  const { attempts, flaky, firstFailRunId } = history.mark;
+  return firstFailRunId === null || (flaky === 0 && !accepted)
+    ? []
+    : [
+        inline`> ⚠️ **同じコミットで QA の結果が変わっています。** この実行は ${attempts} 回目の試行です。最初に落ちた実行: ${renderCodeSpan(firstFailRunId, localPaths)}`,
+        inline`>`,
+        inline`> 前に落ちて今回通ったケース${describeFlakyTests(history.flakyTestIds, localPaths)}`,
+      ];
+};
+
+const renderAttemptTable = (
+  attempts: QaReportAttemptHistory['attempts'],
+  localPaths: QaLocalPaths,
+): readonly QaMarkdownBlock[] => {
+  const omitted = Math.max(0, attempts.length - MAX_ATTEMPT_ROWS);
+  const table = renderTable({
+    header: [
+      inline`試行`,
+      inline`実行 ID`,
+      inline`開始時刻（UTC）`,
+      inline`結果`,
+      inline`落ちたケース`,
+    ],
+    rows: attempts
+      .slice(omitted)
+      .map(({ runId, startedAt, outcome, failedTestIds }, index) => [
+        omitted + index + 1 === attempts.length
+          ? inline`${attempts.length}（今回）`
+          : inline`${omitted + index + 1}`,
+        renderCodeSpan(runId, localPaths),
+        renderCodeSpan(startedAt, localPaths),
+        ATTEMPT_OUTCOME_LABELS[outcome],
+        inline`${failedTestIds.length}`,
+      ]),
+  });
+  return omitted === 0
+    ? table
+    : [
+        ...table,
+        EMPTY_LINE,
+        inline`- 表は新しい ${MAX_ATTEMPT_ROWS} 回だけです。これより前の ${omitted} 回は省きました。`,
+      ];
+};
+
+const renderOutOfScopeRuns = (runs: QaOutOfScopeRuns): readonly QaMarkdownInline[] => {
+  const counts = [
+    { label: inline`別の案件`, count: runs.otherProject },
+    { label: inline`部分実行`, count: runs.partial },
+    { label: inline`\`--qa-sha\` なし`, count: runs.withoutQaSha },
+    { label: inline`未コミットの変更あり`, count: runs.dirty },
+    { label: inline`テストの前に環境の都合で停止`, count: runs.stoppedBeforeTest },
+  ].filter(({ count }) => count > 0);
+  return counts.length === 0
+    ? []
+    : [
+        inline`- 試行に数えなかった、これより前の実行: ${joinInline(
+          counts.map(({ label, count }) => inline`${label} ${count} 回`),
+          SLASH,
+        )}`,
+      ];
+};
+
+const renderBrokenRuns = (
+  runs: readonly QaReportBrokenRun[],
+  localPaths: QaLocalPaths,
+): readonly QaMarkdownInline[] => {
+  const rest = runs.length - MAX_BROKEN_RUNS;
+  return runs.length === 0
+    ? []
+    : [
+        inline`- 壊れた記録: ${runs.length} 件（開始の記録が壊れたものは、どのコミットの実行か分からないため、別のコミットの実行も含みます）`,
+        ...runs
+          .slice(0, MAX_BROKEN_RUNS)
+          .map(
+            ({ runId, reason }) =>
+              inline`  - ${runId === null ? inline`実行 ID 不明` : renderCodeSpan(runId, localPaths)}: ${renderCodeSpan(reason, localPaths)}（${BROKEN_RUN_LABELS[reason]}）`,
+          ),
+        ...(rest > 0 ? [inline`  - ほか ${rest} 件`] : []),
+      ];
+};
+
+const renderAttemptHistory = (
+  history: QaReportAttemptHistory,
+  localPaths: QaLocalPaths,
+): readonly QaMarkdownBlock[] => {
+  const { counted, failed } = history.laterRuns;
+  const others = [
+    ...renderOutOfScopeRuns(history.outOfScope),
+    ...(counted === 0
+      ? []
+      : [inline`- この実行より後に始まった実行: ${counted} 回（うち落ちた実行 ${failed} 回）`]),
+    ...renderBrokenRuns(history.brokenRuns, localPaths),
+  ];
+  return history.attempts.length === 1 && others.length === 0
+    ? []
+    : joinBlocks([[ATTEMPTS_HEADING], renderAttemptTable(history.attempts, localPaths), others]);
+};
+
+const describeUnavailableAttempts = (
+  attempts: QaReportAttemptsUnavailable,
+): QaMarkdownInline | null => {
+  switch (attempts.code) {
+    case 'run_not_in_store':
+      return null;
+    case 'store_unreadable':
+      return inline`実行記録の保存先を読めない`;
+    case 'current_run_missing':
+      return inline`保存先に、この実行の記録が無い`;
+    case 'current_run_unfinished':
+      return inline`この実行の報告が、保存先に無い`;
+    case 'current_run_out_of_scope':
+      return inline`この実行が数える対象でない（部分実行、\`--qa-sha\` なし、未コミットの変更あり、コミット不明、テストの前に環境の都合で停止、のどれか）`;
+    case 'current_run_broken':
+      return attempts.reason === 'start_missing'
+        ? null
+        : inline`この実行の記録が壊れている（${BROKEN_RUN_LABELS[attempts.reason]}）`;
+  }
+};
+
+const renderAttempts = (
+  attempts: QaReportAttempts | undefined,
+  localPaths: QaLocalPaths,
+): readonly QaMarkdownBlock[] => {
+  if (attempts === undefined) {
+    return [];
+  }
+  if (attempts.status === 'evaluated') {
+    return renderAttemptHistory(attempts, localPaths);
+  }
+  const reason = describeUnavailableAttempts(attempts);
+  return reason === null ? [] : [inline`> 同じコミットでのやり直しは数えていません: ${reason}`];
+};
+
 const renderRunError = (
   report: QaRunReport,
   localPaths: QaLocalPaths,
@@ -1078,9 +1270,10 @@ export const renderQaReportMarkdown = (params: {
   readonly report: QaRunReport;
   readonly notes: QaTriageNotes | null;
   readonly target: QaReportTarget | null;
+  readonly attempts?: QaReportAttempts;
   readonly localPaths: QaLocalPaths;
 }): QaReportMarkdown => {
-  const { notes, target, localPaths } = params;
+  const { notes, target, attempts, localPaths } = params;
   const report = redactFailureMessages(params.report, localPaths);
   const { cases, failures, titleWarnings } = report.tests;
   const testedSha = report.git.sha ?? 'unknown';
@@ -1094,9 +1287,14 @@ export const renderQaReportMarkdown = (params: {
     renderMarker({ report, testedSha, target, localPaths }),
     inline`## keel QA — ${describeVerdict(report, localPaths)}`,
   ];
+  const attemptWarningBlock =
+    attempts?.status === 'evaluated'
+      ? renderAttemptWarning({ history: attempts, accepted: report.ok, localPaths })
+      : [];
   const summaryBlock = renderSummary({ report, target, localPaths });
   const aheadNoticeBlock = renderAheadNotice({ testedSha, target, localPaths });
   const runErrorBlock = renderRunError(report, localPaths);
+  const attemptsBlock = renderAttempts(attempts, localPaths);
   const featureCountsBlock = renderFeatureCounts(cases, localPaths);
   const failuresHeadingBlock: readonly QaMarkdownBlock[] =
     failures.length === 0 ? [] : [inline`### 失敗（${failures.length} 件）`];
@@ -1121,9 +1319,11 @@ export const renderQaReportMarkdown = (params: {
     return finalizeMarkdown(
       formatBlocks([
         headerBlock,
+        attemptWarningBlock,
         summaryBlock,
         aheadNoticeBlock,
         runErrorBlock,
+        attemptsBlock,
         omissions.length === 0
           ? []
           : [inline`> 60,000 文字の上限に収めるため省略しました: ${joinInline(omissions, SLASH)}`],
@@ -1163,9 +1363,11 @@ export const renderQaReportMarkdown = (params: {
     : finalizeMarkdown(
         formatBlocks([
           headerBlock,
+          attemptWarningBlock,
           summaryBlock,
           aheadNoticeBlock,
           runErrorBlock,
+          attemptsBlock,
           featureCountsBlock,
           failuresHeadingBlock,
           pendingBlock,
