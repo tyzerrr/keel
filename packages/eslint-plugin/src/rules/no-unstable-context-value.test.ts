@@ -342,5 +342,11 @@ ruleTester.run('no-unstable-context-value', noUnstableContextValueRule, {
       code: `${CTX}const KEY = 'value';\nexport const P = ({ a, rest }: Props) => { const base = { value: { a } }; return [createElement(Ctx, { value: { a }, ...rest }), createElement(Ctx, { ...base, children: null }), <Ctx {...{ ...base }} />, createElement(Ctx, { [KEY]: { a } }), <Ctx {...{ [KEY]: { a } }} />]; };`,
       errors: Array.from({ length: 5 }, () => ({ messageId: 'noUnstableContextValue' as const })),
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+      filename: '/repo/apps/web/src/features/invoices/InvoicePage.tsx',
+      code: "import React from 'react'; export const P = ({ a }: Props) => { const renderer = React.useContext(RendererContext); return renderer.createElement(InvoiceContext.Provider, { value: [a] }); }; export const View = () => <i />;",
+      errors: [{ messageId: 'noUnstableContextValue' }],
+    },
   ],
 });

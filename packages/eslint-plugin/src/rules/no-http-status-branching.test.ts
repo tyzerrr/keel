@@ -418,6 +418,12 @@ ruleTester.run('no-http-status-branching', noHttpStatusBranchingRule, {
       code: 'export const f = ({ status }: P, error: ApiError) => { status = 0; return (status ?? error.status) === 409; };',
       errors: error,
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+      filename: '/repo/apps/web/src/features/invoices/InvoicePage.tsx',
+      code: "import React from 'react'; const list = React.useContext(ListContext); export const f = (error: ApiError) => list.includes.call([401, 403], error.status); export const View = () => <i />;",
+      errors: [{ messageId: 'noHttpStatusBranching' }],
+    },
   ],
 });
 
