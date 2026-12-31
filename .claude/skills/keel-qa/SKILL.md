@@ -34,7 +34,7 @@ description: >-
 3. **開始コミット**: オーケストレーターが指定する作業開始時点の `HEAD`（40 桁）。初回は対象 PR の `headRefOid` と同じ値になり、スイートの改訂（`v2` 以降）や未公開の版への追加では指定された QA ブランチの head になる。
 4. **差分の基準点**: `git diff <基準点>...HEAD --stat` に使うタグまたはブランチ（例: `stage1-baseline`、`origin/main`）。
 5. **仕様の正本**: Linear Issue の本文（PoC では `SPEC.md`）。
-6. **Assumptions**: 実装側が記録した仮決定 `A<n>` の一覧（無ければ `なし`）。
+6. **Assumptions**: 実装側が記録した仮決定（`A<n>` または `<接頭辞>-A<n>`）の一覧（無ければ `なし`）。
 7. **対象の `featureId`**: 主に検証する `featureId`（複数可）。機能テスト（`H`・`V`・`B`・`S`・`C`・`G`）は指定された `featureId` だけを扱う（ただし権限マトリクスの網羅はアプリ全体が不変条件のため、`coverage.untested` に残る未実施は指定外の `featureId` の API も含めて扱う）。
 8. **投稿の扱い**: `QA ワーカーが投稿まで行う`（既定）または `凍結と検証実行まで行って返却し、投稿はオーケストレーターが行う`。
 9. **スキルの場所**: `keel-qa` スキルのディレクトリの絶対パス（`keel` のチェックアウト内。案件リポジトリへ未追跡のままコピーしない）。オーケストレーターが確定値で渡す。
@@ -47,7 +47,7 @@ description: >-
   1. **仕様の正本**: `SPEC:"<仕様の逐語引用>"`
   2. **B2B 既定（10 個の固定 oracle ID）**: `B2B:<id>`
      - `tax-floor`（消費税の端数切り捨て） / `pagination-20`（一覧 20 件ページネーション） / `soft-delete`（論理削除） / `utc-store-jst-display`（UTC 保存・JST 表示） / `optimistic-lock`（`version` 楽観ロック） / `toast-field-error`（トースト・項目別エラー） / `tenant-isolation`（テナント分離） / `error-order-401-403-400-404`（エラー優先順 `401→403→400→404`） / `strict-body-400`（不正・未知キーの `400`） / `idempotency`（`Idempotency-Key` による冪等性）
-  3. **Assumptions**: `A<n>`（仕様や B2B 既定と矛盾しない範囲の仮決定）
+  3. **Assumptions**: `A<n>` または `<接頭辞>-A<n>`（仕様や B2B 既定と矛盾しない範囲の仮決定。ID と `@pending:<ID>` の文法は §3 Step 2）
 - **参照してよいもの**:
   - 仕様の正本、`featuremap.json`（画面・ルート・許可ロール・`seedScenario`・`testId`・API と許可ロールの地図）、Assumptions
   - `GH_PAGER=cat PAGER=cat git --no-pager diff <基準点>...HEAD --stat`（**どこを試すかを知るためだけ**。`--stat` より詳しい差分は見ない）
@@ -103,7 +103,7 @@ description: >-
 5. **oracle の決め方**:
    - 仕様に書いてある → `SPEC:"<仕様の逐語引用>"`
    - B2B 既定 → `B2B:<id>`（§2 の 10 種のみ。未知の ID は実行後ガードが `unknown_b2b_oracle` で落とす）
-   - 仕様が空白で Assumption がある → `A<n>`（仕様や B2B 既定と矛盾する `A<n>` は採用せず、本来の `SPEC` / `B2B` を oracle にする）。**金額・権限・テナント・不可逆な削除**に関わる `A<n>` は、タイトルの期待挙動側（`[<oracle>]` の外）に `@pending:A<n>` を付ける。
+   - 仕様が空白で Assumption がある → 渡された Assumption の ID（`A<n>` または `<接頭辞>-A<n>`。仕様や B2B 既定と矛盾する仮決定は採用せず、本来の `SPEC` / `B2B` を oracle にする）。**金額・権限・テナント・不可逆な削除**に関わる仮決定は、タイトルの期待挙動側（`[<oracle>]` の外）に `@pending:<ID>` を付ける（書き方と注意点は Step 2）。
    - 仕様が空白で Assumption も無い → テストは書かず、「仕様の空白（Assumption 未記録）」として最終報告と notes の前文に列挙する（権限マトリクスの必須ケースであれば Step 4 の「未実施の申告」も書く）。
 
 ### Step 2 — 執筆
@@ -111,7 +111,25 @@ description: >-
 `e2e/qa/<featureId>.qa.spec.ts` に書く（1 `featureId` = 1 ファイル。雛形は `qa-templates.md` §3）。複数 `featureId` がある場合は **1 ファイルずつ**書き、Lint・型チェック・Step 3 の実行で確かめてから次のファイルへ進む。
 
 - **import**: `test`・`expect`・`parseQaScenario`・`parseQaSession`・`parseQaApiPath` は `../fixtures` から import する（`@playwright/test` の直接 import は Lint が禁止）。
-- **タイトル**: `[QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動`。1 テスト 1 ID でスイート全体の重複を禁止する（ID の重複は `duplicate_test_id` でガード違反になり、同じファイルの中でタイトル全体が同じ場合は `LIST` で失敗し、終了コード `3` になる）。`<CAT>` は `H|V|B|R|T|S|C|G`、`<nn>` はカテゴリごとの 2 桁連番（`01`〜）。`[<oracle>]` の内側に `]` や `@pending:A<n>` を入れない（`malformed_title` / `invalid_oracle` でガード違反になるため）。
+- **タイトル**: `[QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動`。1 テスト 1 ID でスイート全体の重複を禁止する（ID の重複は `duplicate_test_id` でガード違反になり、同じファイルの中でタイトル全体が同じ場合は `LIST` で失敗し、終了コード `3` になる）。`<CAT>` は `H|V|B|R|T|S|C|G`、`<nn>` はカテゴリごとの 2 桁連番（`01`〜）。`[<oracle>]` の内側に `]` を入れない（`malformed_title` または `invalid_oracle` でガード違反になる）。`@pending:<ID>` は `[<oracle>]` の外（期待挙動の側）に書く（内側に書くと、`[A4 @pending:A4]` は `invalid_oracle`、`[B2B:soft-delete @pending:A4]` は `unknown_b2b_oracle` でガード違反になり、`[SPEC:"削除できる @pending:A4"]` のように `SPEC:"..."` の引用の中に書くとエラーにならないまま `<ID>` が承認待ちとして数えられる）。
+  - **Assumption ID（`<ID>`）の文法**: `<oracle>` と `@pending:<ID>` に使う仮決定の ID は、`A<n>` または接頭辞つきの `<接頭辞>-A<n>`（正規表現 `(?:[A-Z][A-Z0-9]*-)?A\d+`、接頭辞は大文字英字で始まる大文字英数字。例: `A4`、`W3-A12`、`P2A1-A1`）。接頭辞つきは複数のフェーズやワーカーの仮決定を 1 つの一覧にまとめたときに ID の衝突を防ぐためのものであり、QA ワーカーは**渡された Assumptions の ID をそのまま使う**（自分で接頭辞を付けたり外したりしない）。集計・レポートでの並び順は「接頭辞なしが先（番号順）、次に接頭辞の文字列順、同じ接頭辞の中は番号順」になる。
+  - **承認待ちの印 `@pending:<ID>` の書き方と不正表記での停止**: 半角で `@pending:` の直後に空白を入れず `<ID>` を続ける（例: `@pending:A4`、`@pending:W3-A12`）。複数あるときは `@pending:A4 @pending:A5` のように 1 件ずつ書く。直後に全角のかっこ・句読点・日本語（および半角の `)` や空白）が続く形（例: `（@pending:A4）`）は有効である。テストのタイトル・親の `test.describe` のタイトル・Playwright のタグ（`{ tag: ... }`）にある印が文法に合わないと、無視されずにタイトル警告 `invalid_pending` になり、`title_contract_violated`（`guard_violation`、終了コード `6`）で実行が止まる。
+    | 止まる形 | 例 |
+    |---|---|
+    | `<ID>` に小文字が含まれる | `@pending:a4`、`@pending:p2-A1` |
+    | `:` の後ろに空白がある | `@pending: A4` |
+    | `<ID>` の直後に英数字や `_`・`-` が続く | `@pending:A4x`、`@pending:A4_`、`@pending:P2-A1-A2` |
+    | `:` や `<ID>` が無い | `@pending`、`@pending:` |
+    | `pending` の大文字小文字ちがい | `@Pending:A4` |
+    | 全角の `＠`・`：` や全角英数字が混ざる | `＠pending:A4`、`@pending：A4`、`@pending:A4５` |
+    | `@` が無い、または `@` の直後に空白がある | `pending:A4`、`@ pending:A4` |
+    | 不可視の書式文字が印の中に混ざる | `@` と `pending` の間や `pending:<ID>` の途中に `U+200B`・`U+00AD` などが入った形 |
+    | `,`・`、`・`・`・`/`・`+`・`&`（全角・半角とも）で区切った列挙 | `@pending:A4,A5`、`@pending:A4、A5`、`@pending:A4・A5`、`@pending:A4/A5`、`@pending:A4+A5`、`@pending:A4&A5` |
+  - **書き損じ・誤認を防ぐ注意点**:
+    - タイトル全体（`[<oracle>]` を含む）や `test.describe` のタイトルに、「語の先頭の `pending`（大文字小文字を問わない）の**直後**に（空白をはさんでも）`:` が続く」か「`pending` の**直前**に（空白をはさんでも）`@` がある」文字列（有効な `@pending:<ID>` を除く。例: `Pending: 3 件と表示する`、`{ pending: true } を返す`、`foo@pending.example.com`、`[SPEC:"状態は pending: 承認待ち"]`）を書くと、印の書き損じとして `invalid_pending`（終了コード `6`）で止まる。期待挙動の文や `test.describe` のタイトルにある場合は言い換える（例: 「保留中が 3 件と表示する」）。`SPEC:"..."` の引用の中にある場合は、引用を書き換えず、その語を含まない範囲（同じ仕様の別の文、または同じ文のその語を含まない部分）を逐語で引用し直す。なお、`pending` の直後に `:` が無く直前に `@` も無い形（`pending 状態の請求書` や、`:` が前にあるだけの `status: pending`）は止まらない。
+    - `@pending:A4-A6` は範囲ではなく、「接頭辞 `A4`、番号 `A6`」の 1 件の ID として読まれ、`@pending:A4〜A6`（`〜`・`~` など）で範囲を書いても展開されず先頭の `A4` の 1 件しか数えられない（どちらもエラーにならない）。範囲を指定したいときは `@pending:A4 @pending:A5 @pending:A6` のように 1 件ずつ書く。
+    - 上の表の区切り文字以外の区切り（空白・`〜`・`;`・`→`・「と」など。例: `@pending:A4 A5`、`@pending:A4〜A6`、`@pending:A4;A5`、`@pending:A4→A5`）はエラーにならず 2 件目以降が承認待ちから落ち、つづり違い（`@pendig:A4`）も検出されない。`@pending:<ID>` を付けたときは、Step 3 の `keel qa run --json`（または `report.json`）の `tests.cases[].pending`（`tests.json` では `cases[].pending`）で、意図した ID がすべて数えられていることを必ず確かめる。
+    - Lint（`@keel/static-qa-test-title`）は、`e2e/qa/**` の `test` と `test.describe` の文字列リテラルのタイトルにある書き損じを静的に報告する（`test` のタイトル自体は文字列リテラル以外も Lint が拒否する）。`test.describe` 等で変数やテンプレートリテラルを使って組み立てたタイトル、`{ tag: ... }`、および Lint を通さず実行したタイトルの書き損じは、実行時のガードが `invalid_pending`（終了コード `6`）で止める。
 - **独立性と事前確認**:
   - 各テストは `qa.resetAndSeed(...)` から始め、他テストの結果に依存しない。
   - `R`・`T` は、**先に許可される側で同じ具体パスの成功（`2xx`）を確かめてから**拒否側を試す（未実装ルートや ID 誤りの偽エラーを防ぎ、`cross_tenant` の「他テナントの証拠」を満たすため）。
@@ -133,7 +151,7 @@ description: >-
 
 ### Step 3 — 実行
 
-`pnpm qa:json` を実行し、標準出力の JSON（`keel.qa.run/v1`）の `exitCode`・`category`・`guard`・`tests`（`failures`・`failedIds`・`titleWarnings`）・`coverage`・`error` を読む（個別再現では `pnpm exec keel qa run --json --spec <file[:line]>` や `--grep <pattern>` を使ってよいが、Step 5 へ進む前に全体実行を通す）。**1 つの `featureId` につき実行は最大 6 回**とし、超えたらその時点の状態を返却する。
+`pnpm qa:json` を実行し、標準出力の JSON（`keel.qa.run/v1`）の `exitCode`・`category`・`guard`・`tests`（`failures`・`failedIds`・`titleWarnings`・`cases[].pending`）・`coverage`・`error` を読む（`@pending:<ID>` を付けたテストがあるときは、`tests.cases[].pending` に意図した ID がすべて入っていることも確かめる。個別再現では `pnpm exec keel qa run --json --spec <file[:line]>` や `--grep <pattern>` を使ってよいが、Step 5 へ進む前に全体実行を通す）。**1 つの `featureId` につき実行は最大 6 回**とし、超えたらその時点の状態を返却する。
 
 | `exitCode` | `category` | 対処 |
 |---|---|---|
@@ -143,7 +161,7 @@ description: >-
 | `3` | `infra_error` | `error.phase === "LIST"` のときは `error.message` と `error.logPath` を読む。列挙した原因（同じファイルの中でタイトル全体が同じ、`--grep` / `--spec` に一致するテストが無い、spec の読み込み時の例外、`test.only` の消し忘れ）に当たる `LIST` の失敗は QA 側の誤りなので、直して再実行する（`ENV` にしない。環境要因の再試行の回数にも数えない）。列挙した原因に当てはまらない `LIST` の失敗は、環境要因として扱う（最大 2 回まで再試行し、直らなければ `ENV` で返却する）。`error.phase !== "LIST"` のときも環境要因として最大 2 回まで再試行し、直らなければ `ENV` で返却する |
 | `4` | `app_setup_error` | スキーマ反映やビルド・起動の失敗。QA 側では直せないため `error.logPath` を添えて返却する |
 | `5` | `lock_unavailable` | 同一レーンで他の QA が実行中。完了を待って再試行する |
-| `6` | `guard_violation` | `error`・`guard`・`tests.titleWarnings` で原因を切り分ける。(1) `error.phase === "PREFLIGHT"`（`error.code`: `qa_sha_not_ancestor` / `protected_e2e_modified` / `protected_config_modified`）は改ざん・保護対象変更であり `guard.protectedDiff` を確認する。(2) `error.code === "post_run_guard_failed"`（`GUARD` フェーズ）はテスト実行後の違反で、同じ JSON の `tests`・`coverage` も読める。`tests.titleWarnings` が非空ならタイトル規約違反（`malformed_title` / `unknown_b2b_oracle` / `invalid_oracle` / `duplicate_test_id`）、空なら `guard`（`executedEqualsListed` / `skipped` / `allExpectedPassed`）と `error.message` を見て QA 側の違反を直し再実行する |
+| `6` | `guard_violation` | `error`・`guard`・`tests.titleWarnings` で原因を切り分ける。(1) `error.phase === "PREFLIGHT"`（`error.code`: `qa_sha_not_ancestor` / `protected_e2e_modified` / `protected_config_modified`）は改ざん・保護対象変更であり `guard.protectedDiff` を確認する。(2) `error.code === "post_run_guard_failed"`（`GUARD` フェーズ）はテスト実行後の違反で、同じ JSON の `tests`・`coverage` も読める。`tests.titleWarnings` が非空ならタイトル規約違反（`malformed_title` / `unknown_b2b_oracle` / `invalid_oracle` / `invalid_pending` / `duplicate_test_id`）、空なら `guard`（`executedEqualsListed` / `skipped` / `allExpectedPassed`）と `error.message` を見て QA 側の違反を直し再実行する |
 | `130` | `interrupted` | 中断。再実行する |
 
 ### Step 4 — 判定
@@ -224,21 +242,21 @@ pnpm exec keel qa run --json --qa-sha <QA_SHA>
 
 1. **QA スイート PR の作成**: QA ブランチを push し、**対象 PR の head ブランチを `--base`** にして PR を作る（1 PR は 5 ファイル以内。タイトルは `test(e2e): <featureId> の独立 QA スイート v<k>`、本文は `qa-templates.md` §5）。公開すべきコミットが無い場合（Step 5 でコミットしておらず、開始コミットが公開済みの場合）、または投稿をオーケストレーターが行う指定の場合は飛ばす。
 2. **notes の仕上げ**: `.keel/qa-notes.md` の前文（最初の `### ` より前）に、総評・QA スイート PR 番号（公開すべきコミットが無い場合は `変更なし`、公開すべきコミットがありオーケストレーター投稿指定時は `未作成`、QA ワーカーが作成した場合は `#<PR番号>`）・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と宣言の食い違い（テスト合格かつ `mismatched` があれば）を書く。
-3. **プレビューと投稿**: コメントの Markdown（網羅の状況や、投稿時の検証コミットと PR head の差の明示を含む）は CLI が決定的に描画する（直近以外の実行は `--run <Step 6 の runId>` を添える）。まず 1 行目のプレビューを実行し、終了コード `0` であることと、出力 JSON の `markdown` に `（未記入）` が残っていないこと（ただし Step 6 が `check_failed` の実行では、失敗によって到達できなかった必須ケースが未実施の表で `（未記入）` になることは投稿を止めないため、失敗の節に `- 判定案: （未記入）` が残っていないこと）を確かめる。`--post-pr` を付けないプレビューは判定案や申告の書き漏れがあっても終了コード `0` になるため、書き漏れの `（未記入）` が残っていた場合は Step 4 に戻って notes を直す（合格時にテストを書くべき未実施が残っていた場合は Step 6 に従いテストを足して Step 5 から凍結し直す）。確認できたら出力 JSON の `verdict` を Step 8 の「判定」に転記する（QA ワーカーが投稿まで行う指定のときだけ続けて 2 行目の `--post-pr` 付きを実行する）。合格でも、`@pending:A<n>` がある場合・未実施の申告がある合格・`coverage` が `unavailable`（`権限マトリクス判定不能`）の場合・`coverage.total === 0`（`権限マトリクス必須 0 件`：Feature Map から必須ケースを 1 件も導出できなかった）の場合・`coverage.unreadable` が非空（`観測を読めないテスト N 件`）の場合、判定 `verdict` は `passed_with_pending` になる（`total === 0` だけでは投稿は止まらない）。
+3. **プレビューと投稿**: コメントの Markdown（網羅の状況や、投稿時の検証コミットと PR head の差の明示を含む）は CLI が決定的に描画する（直近以外の実行は `--run <Step 6 の runId>` を添える）。まず 1 行目のプレビューを実行し、終了コード `0` であることと、出力 JSON の `markdown` に `（未記入）` が残っていないこと（ただし Step 6 が `check_failed` の実行では、失敗によって到達できなかった必須ケースが未実施の表で `（未記入）` になることは投稿を止めないため、失敗の節に `- 判定案: （未記入）` が残っていないこと）を確かめる。`--post-pr` を付けないプレビューは判定案や申告の書き漏れがあっても終了コード `0` になるため、書き漏れの `（未記入）` が残っていた場合は Step 4 に戻って notes を直す（合格時にテストを書くべき未実施が残っていた場合は Step 6 に従いテストを足して Step 5 から凍結し直す）。確認できたら出力 JSON の `verdict` を Step 8 の「判定」に転記する（QA ワーカーが投稿まで行う指定のときだけ続けて 2 行目の `--post-pr` 付きを実行する）。合格でも、`@pending:<ID>` がある場合・未実施の申告がある合格・`coverage` が `unavailable`（`権限マトリクス判定不能`）の場合・`coverage.total === 0`（`権限マトリクス必須 0 件`：Feature Map から必須ケースを 1 件も導出できなかった）の場合・`coverage.unreadable` が非空（`観測を読めないテスト N 件`）の場合、判定 `verdict` は `passed_with_pending` になる（`total === 0` だけでは投稿は止まらない）。
    ```bash
    pnpm exec keel qa report --notes .keel/qa-notes.md --json
    pnpm exec keel qa report --notes .keel/qa-notes.md --post-pr <対象PR番号> --json
    ```
    CLI が前提条件不足（終了コード `2`）で拒否した場合（`run_not_reportable` / `run_dirty` / `qa_sha_required` / `triage_missing`・`triage_invalid`・`triage_unknown_test`・`triage_duplicate`・`triage_unknown_obligation` 等の notes 不備 / `coverage_incomplete`：未申告の未実施・網羅判定不能・`coverage.unreadable` 残存）は原因を直してやり直す（`coverage.unreadable` は Step 6 に従う）。`pr_head_not_tested`（対象 PR の head が進行し QA 実行コミットの祖先でなくなった）の場合は rebase せず、その旨を Step 8 で返却する。
-   レポートの Markdown（`keel qa report` の `markdown`、PR の QA コメント）は、人が GitHub の画面で読むためのものである。`@` は全角の `＠` で表示され、記号の前に `\` が付く。`testId`・コマンド・エラーメッセージを、別のコマンドやプロンプトへ写すときは、`report.json`・`tests.json`・`.keel/qa-notes.md` から写す。
+   レポートの Markdown（`keel qa report` の `markdown`、PR の QA コメント）は、人が GitHub の画面で読むためのものである。`@` は全角の `＠` で表示され、記号の前に `\` が付く（そこから印を写して全角のまま spec に貼ると、`invalid_pending` で終了コード `6` になって止まる）。`testId`・`@pending:<ID>`・コマンド・エラーメッセージを、spec・別のコマンド・プロンプトへ写すときは、`report.json`・`tests.json`・`.keel/qa-notes.md` から写す。
 
 ### Step 8 — 返却
 
-`qa-templates.md` §6 の固定形式で、対象・基準実行・`QA_SHA` と QA スイート PR・検証実行結果・権限マトリクスの網羅と申告件数・判定（`verdict`）・失敗ごとの判定案と 1 行要約・人間承認待ちの `A<n>`・コメント URL・QA 側の修正履歴・仕様の空白・ハーネスやスキルへの改善提案（型・Lint・CLI・フィクスチャのどれで防げるか）を漏れなく返却する。
+`qa-templates.md` §6 の固定形式で、対象・基準実行・`QA_SHA` と QA スイート PR・検証実行結果・権限マトリクスの網羅と申告件数・判定（`verdict`）・失敗ごとの判定案と 1 行要約・人間承認待ちの Assumption（`@pending`）・コメント URL・QA 側の修正履歴・仕様の空白・ハーネスやスキルへの改善提案（型・Lint・CLI・フィクスチャのどれで防げるか）を漏れなく返却する。
 
 ## 4. 禁止事項と安全弁
 
 - **変更許可範囲**: 変更してよい追跡ファイルは `e2e/qa/**` だけである。`apps/**`・`packages/**`・ルートの設定ファイル、および既存の `e2e/*.spec.ts`・`e2e/fixtures.ts` は一切変更しない。
 - **履歴・PR 操作の制限**: `git rebase`・`git commit --amend`・`git push --force` をしない。担当外のブランチを触らない。PR の Approve・Request Changes・マージ・クローズ・ラベル変更をしない。
 - **ページャ無効化**: すべての `gh`・`git` に `GH_PAGER=cat PAGER=cat` を付け、`git` には `--no-pager` を渡す。
-- **`@pending:A<n>` の維持**: 人間の承認なしに `@pending:A<n>` タグを自分で外さない。
+- **`@pending:<ID>` の維持**: 人間の承認なしに `@pending:<ID>`（`A<n>` / `<接頭辞>-A<n>`）タグを自分で外さない。
