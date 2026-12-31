@@ -182,6 +182,13 @@ describe('gh の失敗の種類', () => {
       'gh_unreachable',
       null,
     ],
+    [
+      '求めた項目を知らない古い gh',
+      1,
+      'Unknown JSON field: "isImmutable"\nAvailable fields:\n  apiUrl',
+      'gh_output_invalid',
+      null,
+    ],
     ['そのほか', 1, `HTTP 422: Validation Failed (${API})`, 'gh_failed', 422],
     ['説明の無い失敗', 1, '', 'gh_failed', null],
   ])('%s', async (_name, exitCode, stderr, code, httpStatus) => {
