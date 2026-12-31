@@ -16,8 +16,9 @@ import {
 import type { TraceOptions, ValueOrigin } from './origin.type.ts';
 import { inspectCode } from './testing/inspect-code.ts';
 
-const locate = (code: string, marker: string) => {
-  const sourceCode = inspectCode(code);
+type PragmaOptions = NonNullable<Parameters<typeof inspectCode>[2]>;
+
+const locate = (code: string, marker: string, sourceCode = inspectCode(code)) => {
   const node = sourceCode.getNodeByRangeIndex(code.lastIndexOf(marker));
   if (node === null) {
     throw new Error(`前提条件: ${marker} があるはず`);
@@ -25,8 +26,8 @@ const locate = (code: string, marker: string) => {
   return { sourceCode, node };
 };
 
-const locateArgument = (code: string) => {
-  const { sourceCode, node } = locate(code, 'probe(');
+const locateArgument = (code: string, inspected?: ReturnType<typeof inspectCode>) => {
+  const { sourceCode, node } = locate(code, 'probe(', inspected);
   const [argument] = node.parent?.type === 'CallExpression' ? node.parent.arguments : [];
   if (argument === undefined) {
     throw new Error('前提条件: probe(引数) があるはず');
@@ -1921,6 +1922,124 @@ describe('listFirstArgumentCalls', () => {
         `const v0 = g.bind(other, y); ${aliasChain(6)} const branch = enabled ? v6 : f; const run = branch.bind(self); run(x);`,
       ),
     ).toEqual([['f', 'x']]);
+  });
+});
+
+describe('JSX のために足される、宣言を指す参照', () => {
+  const inspectJsx = (code: string, pragma: PragmaOptions = {}) => {
+    const { sourceCode, argument } = locateArgument(code, inspectCode(code, 'tsx', pragma));
+    if (argument.type !== 'CallExpression') {
+      throw new Error('前提条件: 呼び出し式のはず');
+    }
+    return { sourceCode, call: argument };
+  };
+
+  const listArguments = (code: string, pragma: PragmaOptions = {}) => {
+    const { sourceCode, call } = inspectJsx(code, pragma);
+    return listPossibleInvocations(call, sourceCode, { mutable: true }).map(
+      (invocation) => invocation.arguments?.map((arg) => sourceCode.getText(arg)) ?? null,
+    );
+  };
+
+  it.each<[string, string, string, string, PragmaOptions]>([
+    ['default import', "import React from 'react';", 'React', '<i />', {}],
+    ['名前空間 import', "import * as React from 'react';", 'React', '<i />', {}],
+    ['default の別名 import', "import { default as React } from 'react';", 'React', '<i />', {}],
+    ['フラグメントだけ', "import React from 'react';", 'React', '<>x</>', {}],
+    ['jsxPragma: h', "import h from 'preact';", 'h', '<i />', { jsxPragma: 'h' }],
+    [
+      'jsxPragma: h の名前付き import',
+      "import { h } from 'preact';",
+      'h',
+      '<i />',
+      { jsxPragma: 'h' },
+    ],
+    [
+      'jsxFragmentName: Frag',
+      "import Frag from 'preact';",
+      'Frag',
+      '<>x</>',
+      { jsxFragmentName: 'Frag' },
+    ],
+    ['@jsx h のコメントと React', "/** @jsx h */ import React from 'react';", 'React', '<i />', {}],
+  ])(
+    '%s でも、import から得た関数の呼び出しの引数を不明にしない',
+    (_name, declaration, name, jsx, pragma) => {
+      const code = `${declaration} const run = ${name}.useCallback(f, []); probe(run(a)); const View = () => ${jsx};`;
+
+      expect(listArguments(code, pragma)).toEqual([['a']]);
+    },
+  );
+
+  it.each([
+    [
+      'require-route-auth-middleware（直書きの openapi）',
+      "const app = React.useContext(AppContext); probe(app.openapi({ method: 'get' }, handler));",
+      [{ callee: 'app.openapi', arguments: ["{ method: 'get' }", 'handler'] }],
+    ],
+    [
+      'static-api-route（openapi の中の requireRole）',
+      "const app = React.useContext(AppContext); probe(app.openapi(listRoute, requireRole(['admin']), handler));",
+      [{ callee: 'app.openapi', arguments: ['listRoute', "requireRole(['admin'])", 'handler'] }],
+    ],
+    [
+      'no-raw-route-registration（動的な名前の登録）',
+      "const app = React.useRef(createApp).current(); probe(app[method]('/api/x', handler));",
+      [{ callee: 'app[method]', arguments: ["'/api/x'", 'handler'] }],
+    ],
+    [
+      'no-raw-route-registration（登録ではない use の余分な報告）',
+      'const store = React.useContext(StoreContext); probe(store.use(plugin));',
+      [{ callee: 'store.use', arguments: ['plugin'] }],
+    ],
+    [
+      'no-parallel-queries-in-transaction（Reflect.apply）',
+      'const container = React.useContext(ContainerContext); probe(Reflect.apply(container.db.readOnlyTransaction, undefined, [ctx, run]));',
+      [{ callee: 'container.db.readOnlyTransaction', arguments: ['ctx', 'run'] }],
+    ],
+  ])('%s の検査に渡す呼び出し先と引数を読む', (_name, body, expected) => {
+    const code = `import React from 'react'; ${body} const View = () => <i />;`;
+    const { sourceCode, call } = inspectJsx(code);
+
+    expect(
+      listPossibleInvocations(call, sourceCode).map((invocation) => ({
+        callee: sourceCode.getText(invocation.callee),
+        arguments: invocation.arguments?.map((arg) => sourceCode.getText(arg)) ?? null,
+      })),
+    ).toEqual(expected);
+  });
+
+  it('listFirstArgumentCalls も、React から得た値のメソッドの第 1 引数を返す', () => {
+    const code =
+      "import React from 'react'; const db = React.useContext(DbContext); probe(db.execute('SELECT 1')); const View = () => <i />;";
+    const { sourceCode, call } = inspectJsx(code);
+
+    expect(
+      listFirstArgumentCalls(call, sourceCode).map(({ firstArgument }) =>
+        sourceCode.getText(firstArgument),
+      ),
+    ).toEqual(["'SELECT 1'"]);
+  });
+
+  it.each([
+    ['初期化の値', 'const React = { run: f.bind(self, x) };', [['x', 'a']]],
+    [
+      '分割代入の既定値',
+      'const { React = { run: f.bind(self, x) } } = source;',
+      [['x', 'a'], ['a']],
+    ],
+    ['再代入', 'let React = { run: f }; React = { run: f.bind(self, x) };', [['a'], ['x', 'a']]],
+    [
+      'プロパティへの代入',
+      'const React = { run: f }; React.run = f.bind(self, x);',
+      [['a'], ['x', 'a']],
+    ],
+    ['追えない関数への受け渡し', 'const React = { run: f }; mutate(React);', [['a'], null]],
+    ['追えない使用箇所', "import React from 'react'; class Child extends React {}", [['a'], null]],
+  ])('宣言を指す参照を飛ばしても、%s の結果は変わらない', (_name, declaration, expected) => {
+    const code = `${declaration} probe(React.run(a)); const View = () => <i />;`;
+
+    expect(listArguments(code)).toEqual(expected);
   });
 });
 

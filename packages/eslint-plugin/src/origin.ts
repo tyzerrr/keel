@@ -401,7 +401,9 @@ const searchVariableUses = (
     }
     const holdsObject = alias.path.length <= path.length;
     for (const { identifier, isValueReference } of alias.variable.references) {
-      const found = isValueReference ? listObjectUses(identifier, alias, reader) : [];
+      const isDeclaration = alias.variable.defs.some(({ name }) => name === identifier);
+      const found =
+        isValueReference && !isDeclaration ? listObjectUses(identifier, alias, reader) : [];
       collect(holdsObject ? found : found.filter(({ kind }) => kind !== 'escape'));
     }
     collect(alias.isContainer ? listContainerSources(alias, reader) : []);
