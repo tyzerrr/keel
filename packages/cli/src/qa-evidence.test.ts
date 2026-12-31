@@ -5,18 +5,23 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { QaRunIdSchema, type QaRunReport, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
 import { readQaAttemptHistory } from './qa-attempts.ts';
-import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
 import {
   checkQaEvidence,
   newQaEvidenceArchive,
   newQaEvidenceAssetName,
+  newQaEvidenceHistory,
   parseQaEvidenceAssetName,
-  parseQaEvidenceReleaseTag,
   readQaEvidence,
+  renderQaEvidenceJson,
+  resolveQaEvidenceReleaseTag,
 } from './qa-evidence.ts';
 import {
+  QA_EVIDENCE_MAX_ARCHIVE_BYTES,
+  QA_EVIDENCE_MAX_FILES,
   type QaEvidenceArchive,
+  QaEvidenceAssetNameSchema,
   type QaEvidenceContents,
+  type QaEvidenceHistory,
   type QaEvidenceIssue,
   type QaEvidenceItem,
   QaEvidenceManifestSchema,
@@ -25,7 +30,7 @@ import {
 } from './qa-evidence.type.ts';
 import { renderQaTar } from './qa-evidence-tar.ts';
 import { parseQaMarkValue } from './qa-mark.ts';
-import type { QaMark } from './qa-mark.type.ts';
+import { type QaMark, QaMarkCountSchema } from './qa-mark.type.ts';
 import { classifyQaReportVerdict } from './qa-report.ts';
 import { DirectoryPathSchema } from './runner.type.ts';
 
@@ -34,6 +39,7 @@ const OTHER_SHA = 'b2'.repeat(20);
 const QA_SHA = 'c3'.repeat(20);
 const FIRST = 'qr_20261231_090001_00000001';
 const SECOND = 'qr_20261231_090002_00000002';
+const THIRD = 'qr_20261231_090003_00000003';
 const C01 = 'QA-invoices.list-C01';
 const C02 = 'QA-invoices.list-C02';
 
@@ -135,7 +141,10 @@ const createTempDir = (): string => {
   return dir;
 };
 
-const readHistory = (reports: readonly QaRunReport[]): QaReportAttemptHistory => {
+const readHistory = (
+  reports: readonly QaRunReport[],
+  current: QaRunReport | undefined = reports.at(-1),
+): QaEvidenceHistory => {
   const store = createTempDir();
   reports.forEach((report) => {
     const dir = join(store, report.runId);
@@ -158,13 +167,16 @@ const readHistory = (reports: readonly QaRunReport[]): QaReportAttemptHistory =>
   });
   const history = readQaAttemptHistory({
     repoRunsDir: DirectoryPathSchema.parse(store),
-    runId: QaRunIdSchema.parse(reports.at(-1)?.runId),
+    runId: QaRunIdSchema.parse(current?.runId),
   })._unsafeUnwrap();
-  return {
-    status: 'evaluated',
-    ...history,
-    brokenRuns: history.brokenRuns.map(({ runId, reason }) => ({ runId, reason })),
-  };
+  return newQaEvidenceHistory(
+    {
+      status: 'evaluated',
+      ...history,
+      brokenRuns: history.brokenRuns.map(({ runId, reason }) => ({ runId, reason })),
+    },
+    QaRunIdSchema.parse(current?.runId),
+  );
 };
 
 const newItem = (path: string, content: string | Uint8Array): QaEvidenceItem => ({
@@ -202,6 +214,18 @@ const newArchive = (
   return newQaEvidenceArchive(newContents(report, readHistory(reports), overrides));
 };
 
+const withItem = (path: string, content = 'x'): readonly QaEvidenceItem[] => {
+  const [report = newReport(FIRST, {})] = PASSED_ONCE;
+  return [...newContents(report, readHistory(PASSED_ONCE)).items, newItem(path, content)];
+};
+
+const TITLE_WARNING = {
+  file: 'e2e/qa/invoices.list.qa.spec.ts',
+  line: 1,
+  title: '決まりに合わない題名',
+  reason: 'malformed_title',
+};
+
 const PASSED_ONCE = [newReport(FIRST, { [C01]: 'passed' })];
 const FLAKY_PASS = [
   newReport(FIRST, { [C01]: 'failed', [C02]: 'passed' }),
@@ -235,7 +259,7 @@ const issueOf = (archive: Uint8Array): QaEvidenceIssue =>
 const listEntries = (contents: QaEvidenceContents): readonly QaTarEntry[] => [
   {
     path: QaEvidencePathSchema.parse('manifest.json'),
-    content: Buffer.from(JSON.stringify(newQaEvidenceArchive(contents).manifest)),
+    content: renderQaEvidenceJson(newQaEvidenceArchive(contents).manifest),
   },
   ...contents.items.toSorted((left, right) => (left.path < right.path ? -1 : 1)),
 ];
@@ -265,19 +289,57 @@ describe('newQaEvidenceAssetName', () => {
   });
 });
 
-describe('parseQaEvidenceReleaseTag', () => {
+describe('QaEvidenceAssetNameSchema', () => {
+  it('まとめの名前の形をした文字列だけを受け付ける', () => {
+    const isAssetName = (name: string): boolean =>
+      QaEvidenceAssetNameSchema.safeParse(name).success;
+
+    expect(isAssetName(`keel-qa-evidence_${FIRST}.tar`)).toBe(true);
+    expect(
+      ['', 'x', `${FIRST}.tar`, `../keel-qa-evidence_${FIRST}.tar`, 'keel-qa-evidence_qr_1.tar']
+        .concat(`keel-qa-evidence_${FIRST}.tar\n`)
+        .filter(isAssetName),
+    ).toEqual([]);
+  });
+});
+
+describe('newQaEvidenceHistory', () => {
+  it('後の実行が増えても変わらない', () => {
+    const [first = newReport(FIRST, {}), second = newReport(SECOND, {})] = FLAKY_PASS;
+    const broken = newReport(THIRD, { [C01]: 'passed' }, { git: { sha: OTHER_SHA, dirty: false } });
+    const history = readHistory([first], first);
+    const { runId } = first;
+    const live = {
+      ...history,
+      laterRuns: { counted: QaMarkCountSchema.parse(2), failed: QaMarkCountSchema.parse(1) },
+      brokenRuns: [
+        { runId: null, reason: 'start_unreadable' as const },
+        { runId, reason: 'report_unreadable' as const },
+        { runId: broken.runId, reason: 'report_unreadable' as const },
+      ],
+    };
+
+    expect(readHistory([first, second], first)).toEqual(history);
+    expect(newQaEvidenceHistory(live, runId)).toEqual({
+      ...history,
+      brokenRuns: live.brokenRuns.slice(0, 2),
+    });
+  });
+});
+
+describe('resolveQaEvidenceReleaseTag', () => {
   it.each([
     ['qr_20261231_235959_00000001', 'qa-evidence-2026-12'],
     ['qr_20270101_000000_00000002', 'qa-evidence-2027-01'],
     ['qr_20270930_120000_00000003', 'qa-evidence-2027-09'],
   ])('%s の証跡を置く Release のタグは、runId の UTC の月から %s に決まる', (runId, tag) => {
-    expect(parseQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrap()).toBe(tag);
+    expect(resolveQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrap()).toBe(tag);
   });
 
   it.each(['qr_20260001_000000_00000001', 'qr_20261301_000000_00000001'])(
     '無い月の %s からは、タグを決めない',
     (runId) => {
-      expect(parseQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrapErr().kind).toBe(
+      expect(resolveQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrapErr().kind).toBe(
         'InvalidArgument',
       );
     },
@@ -337,6 +399,66 @@ describe('QaEvidenceManifestSchema', () => {
     expect(QaEvidenceManifestSchema.safeParse({ ...manifest, kind: 'full', files }).success).toBe(
       true,
     );
+  });
+
+  it.each([
+    'logs/trace.zip',
+    'trace.zip',
+    'Failures/x.png',
+    'Failures/001/x.png',
+    'failures/001/trace.zip',
+    'logs/a/b.log',
+    'report.json',
+  ])('文章だけのまとめに、置き場所の決まっていない "%s" を入れられない', (path) => {
+    expect(issueOf(newArchive(PASSED_ONCE, { items: withItem(path) }).content)).toEqual({
+      code: 'manifest_invalid',
+    });
+  });
+
+  it.each([
+    'failures/x/y/z/evil.sh',
+    'failures/x.png',
+    'failures/01/x.png',
+    'failures/001/evil.sh',
+    'failures/001/TRACE.zip',
+    'failures/001/a/x.png',
+    'Failures/001/x.png',
+    'logs/trace.zip',
+  ])('全部のまとめにも、置き場所の決まっていない "%s" は入れられない', (path) => {
+    expect(
+      issueOf(newArchive(PASSED_ONCE, { kind: 'full', items: withItem(path) }).content),
+    ).toEqual({ code: 'manifest_invalid' });
+  });
+
+  it.each([
+    'failures/001/trace.zip',
+    'failures/1000/test-failed-1.PNG',
+    'failures/001/a.jpeg',
+    'failures/001/error-context.md',
+    'logs/web.1.log',
+  ])('全部のまとめに、決まった置き場所の "%s" を入れられる', (path) => {
+    const archive = newArchive(PASSED_ONCE, { kind: 'full', items: withItem(path) });
+
+    expect(
+      readQaEvidence(archive.content)
+        ._unsafeUnwrap()
+        .manifest.files.map((file) => file.path),
+    ).toContain(path);
+  });
+
+  it('ファイルの数が上限を超える一覧を受け付けない', () => {
+    const { manifest } = newArchive(PASSED_ONCE);
+    const [file] = manifest.files;
+    const listFiles = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...file,
+        path: `logs/${String(index).padStart(5, '0')}.log`,
+      }));
+    const isAccepted = (count: number): boolean =>
+      QaEvidenceManifestSchema.safeParse({ ...manifest, files: listFiles(count) }).success;
+
+    expect(isAccepted(QA_EVIDENCE_MAX_FILES)).toBe(true);
+    expect(isAccepted(QA_EVIDENCE_MAX_FILES + 1)).toBe(false);
   });
 
   it.each([
@@ -439,6 +561,89 @@ describe('readQaEvidence', () => {
     expect(issueOf(renderQaTar([]))).toEqual({ code: 'manifest_invalid' });
   });
 
+  it('大きさの上限を超えるバイト列は、中を読まずに止める', () => {
+    expect(issueOf(Buffer.alloc(QA_EVIDENCE_MAX_ARCHIVE_BYTES + 1))).toEqual({
+      code: 'archive_too_large',
+    });
+    expect(issueOf(Buffer.alloc(QA_EVIDENCE_MAX_ARCHIVE_BYTES))).toEqual({
+      code: 'archive_malformed',
+    });
+  });
+
+  it('一覧に manifest.json を載せ、2 つ目の manifest.json を入れたまとめは読まない', () => {
+    const archive = newArchive(PASSED_ONCE, { items: withItem('manifest.json', '{}\n') });
+
+    expect(issueOf(archive.content)).toEqual({ code: 'manifest_invalid' });
+  });
+
+  it('一覧のファイルがパスの昇順でなければ、中が同じ順でも読まない', () => {
+    const [report = newReport(FIRST, {})] = PASSED_ONCE;
+    const contents = newContents(report, readHistory(PASSED_ONCE));
+    const { manifest } = newQaEvidenceArchive(contents);
+    const [, ...entries] = listEntries(contents);
+    const changed = newJsonItem('manifest.json', {
+      ...manifest,
+      files: manifest.files.toReversed(),
+    });
+
+    expect(issueOf(renderQaTar([changed, ...entries.toReversed()]))).toEqual({
+      code: 'manifest_invalid',
+    });
+  });
+
+  it('決まった書き方でない JSON は、開けても読まない', () => {
+    const [report = newReport(FIRST, {})] = PASSED_ONCE;
+    const history = readHistory(PASSED_ONCE);
+    const contents = newContents(report, history);
+    const [manifest, ...entries] = listEntries(contents);
+    const manifestText = Buffer.from(manifest?.content ?? []).toString('utf8');
+    const repeated = manifestText.replace('"dropped": []', '"dropped": [{}],\n  "dropped": []');
+    const withReport = (text: string): QaEvidenceItem[] => [
+      newItem('qa.json', text),
+      newJsonItem('attempts.json', history),
+    ];
+    const reportText = `${JSON.stringify(report, null, 2)}\n`;
+
+    expect(repeated).not.toBe(manifestText);
+    [repeated, manifestText.trim(), JSON.stringify(JSON.parse(manifestText))].forEach((text) => {
+      expect(issueOf(renderQaTar([newItem('manifest.json', text), ...entries]))).toEqual({
+        code: 'manifest_invalid',
+      });
+    });
+    [reportText.replace('"ok": true', '"ok": false,\n  "ok": true'), reportText.trim()].forEach(
+      (text) => {
+        expect(
+          issueOf(newQaEvidenceArchive({ ...contents, items: withReport(text) }).content),
+        ).toEqual({ code: 'report_invalid' });
+      },
+    );
+    expect(
+      issueOf(
+        newQaEvidenceArchive({
+          ...contents,
+          items: [
+            newJsonItem('qa.json', report),
+            newItem('attempts.json', JSON.stringify(history)),
+          ],
+        }).content,
+      ),
+    ).toEqual({ code: 'attempts_invalid' });
+  });
+
+  it('ログと説明の中身が UTF-8 でなければ、パスを示して止める', () => {
+    const items = [
+      ...withItem('failures/001/trace.zip'),
+      { ...newItem('failures/001/error-context.md', Buffer.from([0xff])) },
+      { ...newItem('failures/001/test-failed-1.png', Buffer.from([0xff])) },
+      { ...newItem('logs/web.log', Buffer.from([0xff])) },
+    ];
+
+    expect(issueOf(newArchive(PASSED_ONCE, { kind: 'full', items }).content)).toEqual({
+      code: 'text_not_utf8',
+      paths: ['failures/001/error-context.md', 'logs/web.log'],
+    });
+  });
+
   it('一覧に無いファイル、足りないファイル、中身が違うファイルを、パスで示す', () => {
     const contents = newContents(PASSED_ONCE[0] ?? newReport(FIRST, {}), readHistory(PASSED_ONCE));
     const entries = listEntries(contents);
@@ -469,7 +674,7 @@ describe('readQaEvidence', () => {
       file.path === 'logs/api.log' ? { ...file, bytes: file.bytes + 1 } : file,
     );
     const [, ...entries] = listEntries(contents);
-    const changed = newItem('manifest.json', JSON.stringify({ ...manifest, files }));
+    const changed = newJsonItem('manifest.json', { ...manifest, files });
 
     expect(issueOf(renderQaTar([changed, ...entries]))).toEqual({
       code: 'files_mismatched',
@@ -482,13 +687,25 @@ describe('readQaEvidence', () => {
     const entries = listEntries(contents);
     const [manifest, ...files] = entries;
 
-    const unmatched = { code: 'files_mismatched', paths: [] };
     const head = manifest === undefined ? [] : [manifest];
 
     expect(readQaEvidence(renderQaTar(entries))._unsafeUnwrap().facts.runId).toBe(FIRST);
-    expect(issueOf(renderQaTar([...entries, ...files.slice(-1)]))).toEqual(unmatched);
-    expect(issueOf(renderQaTar([...head, ...files.toReversed()]))).toEqual(unmatched);
+    expect(issueOf(renderQaTar([...entries, ...files.slice(-1)]))).toEqual({
+      code: 'files_mismatched',
+      paths: ['qa.json'],
+    });
+    expect(issueOf(renderQaTar([...head, ...files.slice(0, 1), ...files]))).toEqual({
+      code: 'files_mismatched',
+      paths: ['attempts.json'],
+    });
+    expect(issueOf(renderQaTar([...head, ...files.toReversed()]))).toEqual({
+      code: 'files_mismatched',
+      paths: ['qa.json', 'attempts.json'],
+    });
     expect(issueOf(renderQaTar(files))).toEqual({ code: 'manifest_invalid' });
+    expect(issueOf(renderQaTar([...files.toReversed(), ...head]))).toEqual({
+      code: 'manifest_invalid',
+    });
   });
 
   it('一覧と中身の両方に同じパスが 2 回あるまとめは読まない', () => {
@@ -497,8 +714,7 @@ describe('readQaEvidence', () => {
     const items = [...contents.items, newItem('logs/api.log', 'listening\n')];
 
     expect(issueOf(newQaEvidenceArchive({ ...contents, items }).content)).toEqual({
-      code: 'files_mismatched',
-      paths: [],
+      code: 'manifest_invalid',
     });
   });
 
@@ -556,6 +772,141 @@ describe('readQaEvidence', () => {
         });
       },
     );
+  });
+
+  it.each<[string, (report: QaRunReport) => Overrides]>([
+    ['ガードが不合格の', ({ guard }) => ({ guard: { ...guard, ok: false } })],
+    ['検査の設定が変わった', ({ guard }) => ({ guard: { ...guard, protectedDiff: ['e2e/x.ts'] } })],
+    ['一覧と実行が違う', ({ guard }) => ({ guard: { ...guard, executedEqualsListed: false } })],
+    [
+      '期待どおりに通っていない',
+      ({ guard }) => ({ guard: { ...guard, allExpectedPassed: false } }),
+    ],
+    [
+      '題名の決まりに合わないケースがある',
+      ({ tests }) => ({
+        tests: { ...tests, titleWarnings: [TITLE_WARNING] },
+      }),
+    ],
+    ['ガードが飛ばしを数えた', ({ guard }) => ({ guard: { ...guard, skipped: 5 } })],
+    [
+      '1 件も動いていない',
+      ({ tests }) => ({ tests: { ...tests, listed: 76, executed: 0, passed: 0, cases: [] } }),
+    ],
+    [
+      '一覧が空の',
+      ({ tests }) => ({ tests: { ...tests, listed: 0, executed: 0, passed: 0, cases: [] } }),
+    ],
+    [
+      '動いていないケースがある',
+      ({ tests }) => ({ tests: { ...tests, listed: 2, cases: [...tests.cases, ...tests.cases] } }),
+    ],
+    [
+      '一覧に無いケースがある',
+      ({ tests }) => ({ tests: { ...tests, cases: [...tests.cases, ...tests.cases] } }),
+    ],
+    [
+      '失敗の一覧がある',
+      ({ tests }) => ({
+        tests: {
+          ...tests,
+          failures: newReport(FIRST, { [C01]: 'failed' }).tests.failures,
+        },
+      }),
+    ],
+    ['落ちた ID がある', ({ tests }) => ({ tests: { ...tests, failedIds: [C01] } })],
+    ['通っていない段階がある', () => ({ phases: [{ name: 'TEST', ok: false, durationMs: 1 }] })],
+    ['後始末に失敗した', () => ({ teardown: { ok: false } })],
+    [
+      '飛ばしたケースがある',
+      ({ tests }) => ({
+        tests: {
+          ...tests,
+          skipped: 1,
+          passed: 0,
+          cases: tests.cases.map((item) => ({ ...item, status: 'skipped' })),
+        },
+      }),
+    ],
+    ['飛ばした数だけがある', ({ tests }) => ({ tests: { ...tests, skipped: 1 } })],
+    [
+      '通っていないケースがある',
+      ({ tests }) => ({
+        tests: { ...tests, cases: tests.cases.map((item) => ({ ...item, status: 'skipped' })) },
+      }),
+    ],
+    ['通った数がケースと違う', ({ tests }) => ({ tests: { ...tests, passed: 99 } })],
+  ])('合格と書いてあるのに、%s報告は読まない', (_name, newOverrides) => {
+    const passed = newReport(FIRST, { [C01]: 'passed' });
+    const report = newReport(FIRST, { [C01]: 'passed' }, newOverrides(passed));
+    const contents = newContents(report, readHistory([passed]));
+
+    expect(classifyQaReportVerdict(report)).toBe('passed');
+    expect(issueOf(newQaEvidenceArchive(contents).content)).toEqual({
+      code: 'contents_inconsistent',
+      reason: 'passed_with_failures',
+    });
+  });
+
+  it('前の試行どうしが食い違う履歴は読まない', () => {
+    const report = newReport(THIRD, { [C01]: 'passed', [C02]: 'passed' });
+    const history = readHistory([...FLAKY_PASS, report]);
+    const [first, second, third] = history.attempts;
+    const unread = { ...second, outcome: 'unreadable' };
+    const counted = { mark: { attempts: 3, flaky: 1, firstFailRunId: FIRST } };
+
+    expect(history).toMatchObject(counted);
+    [
+      { attempts: [first, { ...first, startedAt: second?.startedAt }, third] },
+      { attempts: [{ ...first, outcome: 'passed' }, second, third] },
+      { attempts: [{ ...first, outcome: 'passed_with_pending' }, second, third] },
+      { attempts: [{ ...first, runId: 'qr_20261231_090004_00000004' }, second, third] },
+      { attempts: [second, first, third] },
+      { unfinished: 9 },
+      { attempts: [first, { ...second, outcome: 'unfinished' }, third] },
+      { attempts: [first, unread, third] },
+      {
+        attempts: [first, { ...unread, failedTestIds: [C01] }, third],
+        brokenRuns: [{ runId: SECOND, reason: 'report_unreadable' }],
+      },
+      { flakyTestIds: [C01, C01, C01] },
+      { brokenRuns: [{ runId: 'qr_20261231_090004_00000004', reason: 'report_unreadable' }] },
+    ].forEach((overrides) => {
+      expect(
+        issueOf(newQaEvidenceArchive(newContents(report, { ...history, ...overrides })).content),
+      ).toEqual({ code: 'contents_inconsistent', reason: 'attempt_counts' });
+    });
+  });
+
+  it('同じ秒に始まった試行は、開始の時刻の順なら読む', () => {
+    const report = newReport(SECOND, { [C01]: 'passed' });
+    const history = readHistory([newReport(FIRST, { [C01]: 'passed' }), report]);
+    const [first, second] = history.attempts;
+    const earlier = 'qr_20261231_090002_ffffffff';
+    const read = (startedAt: string) =>
+      readQaEvidence(
+        newQaEvidenceArchive(
+          newContents(report, {
+            ...history,
+            attempts: [{ ...first, runId: earlier, startedAt }, second],
+          }),
+        ).content,
+      ).map(({ facts }) => facts.attemptMark.attempts);
+
+    expect(read('2026-12-31T09:00:01.900Z')._unsafeUnwrap()).toBe(2);
+    expect(read('2026-12-31T09:00:02.100Z')._unsafeUnwrapErr()).toEqual({
+      code: 'contents_inconsistent',
+      reason: 'attempt_counts',
+    });
+  });
+
+  it('後の実行の数が書いてある履歴は読まない', () => {
+    const [report = newReport(FIRST, {})] = PASSED_ONCE;
+    const history = { ...readHistory(PASSED_ONCE), laterRuns: { counted: 1, failed: 0 } };
+
+    expect(issueOf(newQaEvidenceArchive(newContents(report, history)).content)).toEqual({
+      code: 'attempts_invalid',
+    });
   });
 
   it('履歴の最後の試行が、中の報告の実行・判定・落ちたケースと違えば読まない', () => {
@@ -642,6 +993,7 @@ describe('checkQaEvidence', () => {
     expect(checkQaEvidence({ mark, archive: archive.content })._unsafeUnwrapErr()).toEqual({
       code: 'mark_mismatched',
       items: [item],
+      facts: readQaEvidence(archive.content)._unsafeUnwrap().facts,
     });
   });
 
@@ -654,6 +1006,7 @@ describe('checkQaEvidence', () => {
     ).toEqual({
       code: 'mark_mismatched',
       items: ['run', 'verdict', 'attempts', 'flaky', 'first-fail', 'evidence'],
+      facts: readQaEvidence(failed.content)._unsafeUnwrap().facts,
     });
   });
 
