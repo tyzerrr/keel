@@ -1,0 +1,169 @@
+import { z } from 'zod';
+import { QaRunIdSchema, QaShaSchema } from './qa.type.ts';
+import { QaPullRequestNumberSchema, QaReportVerdictSchema } from './qa-report.type.ts';
+
+export const QaMarkItemSchema = z.enum([
+  'v',
+  'run',
+  'tested',
+  'qa-sha',
+  'pr',
+  'pr-head',
+  'delta',
+  'verdict',
+  'attempts',
+  'flaky',
+  'first-fail',
+  'evidence',
+  'dropped',
+]);
+
+export type QaMarkItem = z.infer<typeof QaMarkItemSchema>;
+
+export const QaMarkVerdictSchema = QaReportVerdictSchema.exclude(['not_run']);
+
+export type QaMarkVerdict = z.infer<typeof QaMarkVerdictSchema>;
+
+export const QaAcceptedVerdictSchema = QaMarkVerdictSchema.extract([
+  'passed',
+  'passed_with_pending',
+]);
+
+export type QaAcceptedVerdict = z.infer<typeof QaAcceptedVerdictSchema>;
+
+export const QaRejectedVerdictSchema = QaMarkVerdictSchema.exclude(QaAcceptedVerdictSchema.options);
+
+export type QaRejectedVerdict = z.infer<typeof QaRejectedVerdictSchema>;
+
+export const QaUnverifiedDeltaSchema = z
+  .enum(['none', 'suite', 'other'])
+  .brand<'QaUnverifiedDelta'>();
+
+export type QaUnverifiedDelta = z.infer<typeof QaUnverifiedDeltaSchema>;
+
+export const QaEvidenceSha256Schema = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/)
+  .brand<'QaEvidenceSha256'>();
+
+export type QaEvidenceSha256 = z.infer<typeof QaEvidenceSha256Schema>;
+
+export const QaMarkCountSchema = z.number().int().nonnegative().safe().brand<'QaMarkCount'>();
+
+export type QaMarkCount = z.infer<typeof QaMarkCountSchema>;
+
+export const QaAttemptCountSchema = z.number().int().positive().safe().brand<'QaAttemptCount'>();
+
+export type QaAttemptCount = z.infer<typeof QaAttemptCountSchema>;
+
+export const QaRepeatedAttemptCountSchema = z
+  .number()
+  .int()
+  .min(2)
+  .safe()
+  .brand<'QaAttemptCount'>()
+  .brand<'QaRepeatedAttemptCount'>();
+
+export type QaRepeatedAttemptCount = z.infer<typeof QaRepeatedAttemptCountSchema>;
+
+const QaMarkBaseSchema = z
+  .object({
+    runId: QaRunIdSchema,
+    testedSha: QaShaSchema,
+    qaSha: QaShaSchema,
+    pr: QaPullRequestNumberSchema.refine((pr) => Number.isSafeInteger(pr)),
+    prHeadSha: QaShaSchema,
+    unverifiedDelta: QaUnverifiedDeltaSchema,
+    dropped: QaMarkCountSchema,
+  })
+  .strict();
+
+const QaMarkWithoutFailureSchema = QaMarkBaseSchema.extend({
+  attempts: QaAttemptCountSchema,
+  flaky: z.literal(0),
+  firstFailRunId: z.null(),
+}).strict();
+
+const QaMarkWithFailureSchema = QaMarkBaseSchema.extend({
+  attempts: QaRepeatedAttemptCountSchema,
+  flaky: QaMarkCountSchema,
+  firstFailRunId: QaRunIdSchema,
+}).strict();
+
+const QaAcceptedOutcomeSchema = z
+  .object({ verdict: QaAcceptedVerdictSchema, evidence: QaEvidenceSha256Schema })
+  .strict();
+
+const QaRejectedOutcomeSchema = z
+  .object({ verdict: QaRejectedVerdictSchema, evidence: QaEvidenceSha256Schema.nullable() })
+  .strict();
+
+export const QaMarkSchema = z
+  .union([
+    QaMarkWithoutFailureSchema.extend(QaAcceptedOutcomeSchema.shape).strict(),
+    QaMarkWithoutFailureSchema.extend(QaRejectedOutcomeSchema.shape).strict(),
+    QaMarkWithFailureSchema.extend(QaAcceptedOutcomeSchema.shape).strict(),
+    QaMarkWithFailureSchema.extend(QaRejectedOutcomeSchema.shape).strict(),
+  ])
+  .refine((mark) => (mark.unverifiedDelta === 'none') === (mark.testedSha === mark.prHeadSha), {
+    path: ['unverifiedDelta'],
+    message: 'delta=none は、tested と pr-head が同じときだけ使えます',
+  })
+  .refine(
+    (mark) =>
+      mark.firstFailRunId !== mark.runId || QaRejectedVerdictSchema.safeParse(mark.verdict).success,
+    {
+      path: ['firstFailRunId'],
+      message: '合格した実行を first-fail にはできません',
+    },
+  )
+  .readonly()
+  .brand<'QaMark'>();
+
+export type QaMark = z.infer<typeof QaMarkSchema>;
+
+export type QaMarkField = Exclude<keyof QaMark, symbol>;
+
+const QaMarkIntegerTextSchema = z
+  .string()
+  .regex(/^(?:0|[1-9]\d{0,15})$/)
+  .transform(Number);
+
+export const QaMarkTextItemsSchema = z
+  .object({
+    v: z.literal('2'),
+    run: z.string(),
+    tested: z.string(),
+    'qa-sha': z.string(),
+    pr: QaMarkIntegerTextSchema,
+    'pr-head': z.string(),
+    delta: z.string(),
+    verdict: z.string(),
+    attempts: QaMarkIntegerTextSchema,
+    flaky: QaMarkIntegerTextSchema,
+    'first-fail': z.union([z.literal('none'), QaRunIdSchema]),
+    evidence: z.string().regex(/^(?:none|github-release:[0-9a-f]{64})$/),
+    dropped: QaMarkIntegerTextSchema,
+  } satisfies Readonly<Record<QaMarkItem, z.ZodTypeAny>>)
+  .strict()
+  .readonly();
+
+export type QaMarkTextItems = z.infer<typeof QaMarkTextItemsSchema>;
+
+export const QaMarkLineSchema = z.string().brand<'QaMarkLine'>();
+
+export type QaMarkLine = z.infer<typeof QaMarkLineSchema>;
+
+export const QaCommentBodySchema = z.string().brand<'QaCommentBody'>();
+
+export type QaCommentBody = z.infer<typeof QaCommentBodySchema>;
+
+export const QaMarkIssueSchema = z
+  .discriminatedUnion('code', [
+    z.object({ code: z.literal('mark_missing') }).strict(),
+    z.object({ code: z.literal('mark_version_unsupported') }).strict(),
+    z.object({ code: z.literal('mark_malformed'), item: QaMarkItemSchema.nullable() }).strict(),
+  ])
+  .readonly();
+
+export type QaMarkIssue = z.infer<typeof QaMarkIssueSchema>;
