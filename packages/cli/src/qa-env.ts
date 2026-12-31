@@ -799,6 +799,13 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         return handle;
       });
 
+  const recordDaemonPgids = (): Result<void, QaFailure> =>
+    lock === null
+      ? ok(undefined)
+      : lock
+          .updatePgids(daemons.map((daemon) => daemon.pid))
+          .mapErr((lockError): QaFailure => ({ ...lockError, phase: 'APP_BOOT' }));
+
   const appBoot = (): ResultAsync<void, QaFailure> => {
     if (apiPort === null || (mode === 'full' && webPort === null)) {
       return errAsync(bootFailure('QA ポートが未確定です'));
@@ -831,13 +838,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
             ).andThen(bootDaemon)
           : ok(undefined),
       )
-      .andThen(() =>
-        lock === null
-          ? ok(undefined)
-          : lock
-              .updatePgids(daemons.map((daemon) => daemon.pid))
-              .mapErr((lockError): QaFailure => ({ ...lockError, phase: 'APP_BOOT' })),
-      )
+      .andThen(recordDaemonPgids)
       .asyncAndThen(() => okAsync(undefined));
   };
 
@@ -1008,19 +1009,16 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         return errAsync(interruptedFailure('APP_BOOT'));
       }
       activeRunId = nextRunId;
-      return daemonParams('api', 'pnpm', ['--dir', 'apps/api', 'run', 'qa:start'], {
-        ...qaAppEnv(),
-        HOST: QA_HOST,
-        PORT: String(resolvedApiPort),
-      })
-        .andThen(bootDaemon)
+      return recordDaemonPgids()
         .andThen(() =>
-          lock === null
-            ? ok(undefined)
-            : lock
-                .updatePgids(daemons.map((daemon) => daemon.pid))
-                .mapErr((lockError): QaFailure => ({ ...lockError, phase: 'APP_BOOT' })),
+          daemonParams('api', 'pnpm', ['--dir', 'apps/api', 'run', 'qa:start'], {
+            ...qaAppEnv(),
+            HOST: QA_HOST,
+            PORT: String(resolvedApiPort),
+          }),
         )
+        .andThen(bootDaemon)
+        .andThen(recordDaemonPgids)
         .asyncAndThen(() => pollReadiness(deps.now() + deps.readinessTimeoutMs));
     });
   };
