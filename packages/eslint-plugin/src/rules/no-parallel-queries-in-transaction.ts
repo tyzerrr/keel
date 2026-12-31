@@ -363,30 +363,91 @@ const isScopedRepoFactory = (
     ),
   );
 
-const listParameterOwners = (
+const listSourceParameters = (
   node: TSESTree.Node,
   sourceCode: TraceState['sourceCode'],
 ): readonly TSESTree.Node[] =>
-  traceOrigins(node, sourceCode, TRACE_OPTIONS).flatMap((origin) => {
-    const { parent } = origin.node;
-    return ASTUtils.isFunction(parent) ? [parent] : [];
-  });
+  traceOrigins(node, sourceCode, TRACE_OPTIONS).flatMap((origin) =>
+    ASTUtils.isFunction(origin.node.parent) ? [origin.node] : [],
+  );
 
-const listScopedRepoUsers = (
+const isCalledWithin = (node: TSESTree.Node, owner: TSESTree.Node | undefined): boolean => {
+  const enclosing = findEnclosingFunction(node);
+  return enclosing !== null && (enclosing === owner || isCalledWithin(enclosing, owner));
+};
+
+const listScopedRepoInvocations = (
   call: TSESTree.CallExpression,
   sourceCode: TraceState['sourceCode'],
-): readonly TSESTree.Node[] => {
-  const invocations = listPossibleInvocations(call, sourceCode, TRACE_OPTIONS).filter(
-    ({ callee }) => isScopedRepoFactory(callee, sourceCode),
+): ReturnType<typeof listPossibleInvocations> =>
+  listPossibleInvocations(call, sourceCode, TRACE_OPTIONS).filter(({ callee }) =>
+    isScopedRepoFactory(callee, sourceCode),
   );
-  if (invocations.length === 0) {
+
+const listLocalArgumentBindings = (
+  call: TSESTree.CallExpression,
+  sourceCode: TraceState['sourceCode'],
+): readonly { readonly parameter: TSESTree.Node; readonly argument: TSESTree.Node }[] =>
+  listPossibleInvocations(call, sourceCode, TRACE_OPTIONS).flatMap((invocation) => {
+    const supplied = invocation.arguments ?? [];
+    const spreadIndex = supplied.findIndex(({ type }) => type === AST_NODE_TYPES.SpreadElement);
+    const positional = spreadIndex === -1 ? supplied : supplied.slice(0, spreadIndex);
+    return listFunctionValues(invocation.callee, sourceCode).flatMap((fn) =>
+      positional.flatMap((argument, index) => {
+        const parameter = ASTUtils.isFunction(fn) ? fn.params[index] : undefined;
+        return parameter === undefined || parameter.type === AST_NODE_TYPES.RestElement
+          ? []
+          : [{ parameter, argument }];
+      }),
+    );
+  });
+
+const expandTxArguments = (
+  known: ReadonlySet<TSESTree.Node>,
+  bindings: ReturnType<typeof listLocalArgumentBindings>,
+  sourceCode: TraceState['sourceCode'],
+): ReadonlySet<TSESTree.Node> => {
+  const txParameters = new Set(
+    [...known].flatMap((argument) =>
+      listSourceParameters(argument, sourceCode).filter(({ parent }) =>
+        isCalledWithin(argument, parent),
+      ),
+    ),
+  );
+  const expanded = new Set([
+    ...known,
+    ...bindings.flatMap(({ parameter, argument }) =>
+      txParameters.has(parameter) ? [argument] : [],
+    ),
+  ]);
+  return expanded.size === known.size ? known : expandTxArguments(expanded, bindings, sourceCode);
+};
+
+const listScopedRepoUsers = (
+  calls: readonly TSESTree.CallExpression[],
+  sourceCode: TraceState['sourceCode'],
+): readonly TSESTree.Node[] => {
+  const factoryCalls = calls.flatMap((call) => {
+    const invocations = listScopedRepoInvocations(call, sourceCode);
+    return invocations.length === 0 ? [] : [{ call, invocations }];
+  });
+  if (factoryCalls.length === 0) {
     return [];
   }
-  const enclosing = findEnclosingFunction(call);
-  const owners = invocations
-    .flatMap((invocation) => invocation.arguments?.slice(0, 1) ?? [])
-    .flatMap((tx) => listParameterOwners(tx, sourceCode));
-  return enclosing === null ? owners : [enclosing, ...owners];
+  const txArguments = expandTxArguments(
+    new Set(
+      factoryCalls.flatMap(({ invocations }) =>
+        invocations.flatMap((invocation) => invocation.arguments?.slice(0, 1) ?? []),
+      ),
+    ),
+    calls.flatMap((call) => listLocalArgumentBindings(call, sourceCode)),
+    sourceCode,
+  );
+  const enclosing = factoryCalls.map(({ call }) => findEnclosingFunction(call));
+  const owners = [...txArguments]
+    .flatMap((argument) => listSourceParameters(argument, sourceCode))
+    .map(({ parent }) => parent);
+  return [...enclosing, ...owners].flatMap((fn) => (fn ? [fn] : []));
 };
 
 const isInsideAny = (node: TSESTree.Node, functions: ReadonlySet<TSESTree.Node>): boolean => {
@@ -458,8 +519,8 @@ export const noParallelQueriesInTransactionRule = createRule<[], 'parallelQuerie
             ...calls.flatMap((call) => [
               ...listTxCallbacks(call, sourceCode),
               ...listMutationHandlers(call, sourceCode),
-              ...listScopedRepoUsers(call, sourceCode),
             ]),
+            ...listScopedRepoUsers(calls, sourceCode),
           ]),
           calls,
           sourceCode,
