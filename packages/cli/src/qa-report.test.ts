@@ -1,11 +1,13 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { type QaRunReport, QaRunReportSchema } from './qa.type.ts';
+import { type QaRunReport, QaRunReportSchema, QaUrlSchema } from './qa.type.ts';
 import type { QaAttemptHistory } from './qa-attempts.type.ts';
 import {
   type QaReportAttemptHistory,
   type QaReportAttempts,
   QaReportAttemptsSchema,
 } from './qa-attempts-report.type.ts';
+import { QaEvidenceAssetNameSchema, QaEvidencePathSchema } from './qa-evidence.type.ts';
+import { QaMarkCountSchema } from './qa-mark.type.ts';
 import { type QaLocalPaths, QaLocalPathsSchema } from './qa-redact.type.ts';
 import {
   checkQaTriageCoverage,
@@ -24,6 +26,7 @@ import {
   type QaTriageNotes,
   QaTriageNotesSchema,
 } from './qa-report.type.ts';
+import type { QaReportEvidenceNote } from './qa-report-evidence.type.ts';
 
 const SHA = '1111111111111111111111111111111111111111';
 const QA_SHA = '2222222222222222222222222222222222222222';
@@ -240,6 +243,7 @@ const render = (
     notes,
     target,
     attempts: RUN_NOT_IN_STORE,
+    evidence: null,
     localPaths,
   });
   expect(markdown).not.toMatch(AT_SIGN_PATTERN);
@@ -2138,6 +2142,7 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
       notes: null,
       target: null,
       attempts,
+      evidence: null,
       localPaths: LOCAL_PATHS,
     });
     expect(markdown).not.toMatch(AT_SIGN_PATTERN);
@@ -2667,5 +2672,127 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
     expect(markdown).toContain(`${HEADING}\n`);
     expect(markdown).toContain('壊れた記録: 3000 件');
     expect(markdown).toContain('  - 実行 ID のある記録が、ほか 2990 件');
+  });
+});
+
+describe('renderQaReportMarkdown の証跡', () => {
+  const ASSET = `keel-qa-evidence_${RUN_ID}.tar`;
+  const ASSET_URL = `https://github.com/example/app/releases/download/qa-evidence-2026-12/${ASSET}`;
+  const REPORT = newReport();
+  const OMITTED: QaReportEvidenceNote = { status: 'omitted' };
+  const WARNING = '> ⚠️ **証跡なしで投稿しています。**';
+
+  type Published = Extract<QaReportEvidenceNote, { readonly status: 'published' }>;
+
+  const newPublished = (
+    params: {
+      readonly kind?: Published['kind'];
+      readonly bytes?: number;
+      readonly url?: string;
+      readonly reasons?: readonly Published['dropped'][number]['reason'][];
+    } = {},
+  ): Published => ({
+    status: 'published',
+    kind: params.kind ?? 'full',
+    assetName: QaEvidenceAssetNameSchema.parse(ASSET),
+    bytes: QaMarkCountSchema.parse(params.bytes ?? 512_001),
+    url: QaUrlSchema.parse(params.url ?? ASSET_URL),
+    dropped: (params.reasons ?? []).map((reason, index) => ({
+      path: QaEvidencePathSchema.parse(`failures/00${index}/trace.zip`),
+      testId: null,
+      reason,
+    })),
+  });
+
+  const renderWith = (evidence: QaReportEvidenceNote | null, report = REPORT): string =>
+    renderQaReportMarkdown({
+      report,
+      notes: null,
+      target: TARGET,
+      attempts: RUN_NOT_IN_STORE,
+      evidence,
+      localPaths: LOCAL_PATHS,
+    });
+
+  const listAddedLines = (evidence: QaReportEvidenceNote): readonly string[] => {
+    const plain = new Set(renderWith(null).split('\n'));
+    return renderWith(evidence)
+      .split('\n')
+      .filter((line) => !plain.has(line));
+  };
+
+  it('証跡を渡さなければ、証跡の行を出さない', () => {
+    expect(renderWith(null)).not.toContain('| 証跡 |');
+    expect(renderWith(null)).not.toContain(WARNING);
+  });
+
+  it.each([
+    { kind: 'full', label: '画面と trace を含む種類' },
+    { kind: 'text', label: '文章だけの種類' },
+  ] as const)(
+    '$kind の証跡は、表に、開けるリンクと種類と大きさを 1 行足すだけ',
+    ({ kind, label }) => {
+      expect(listAddedLines(newPublished({ kind }))).toEqual([
+        `| 証跡 | [\`${ASSET}\`](<${ASSET_URL}>)（${label}、513 KB） |`,
+      ]);
+    },
+  );
+
+  it('証跡の行は、実行 ID の次に置く', () => {
+    const lines = renderWith(newPublished()).split('\n');
+
+    expect(lines[lines.findIndex((line) => line.startsWith('| 実行 ID |')) + 1]).toMatch(
+      /^\| 証跡 \|/,
+    );
+  });
+
+  it('リンクや表を壊す文字のある URL は、エスケープする', () => {
+    const url = 'https://github.com/example/app/a|b<c> d';
+
+    expect(renderWith(newPublished({ url }))).toContain(
+      '](<https://github.com/example/app/a\\|b%3Cc%3E%20d>)',
+    );
+  });
+
+  it('入れなかったものがあれば、数と理由の内訳を書く', () => {
+    const added = listAddedLines(
+      newPublished({ reasons: ['secret_found', 'too_large', 'secret_found'] }),
+    );
+
+    expect(added).toHaveLength(2);
+    expect(added[1]).toBe(
+      '> 証跡に入れなかったもの: 3 件（大きすぎる 1 件 / 既知の秘密がある 2 件）。パスは、証跡の中の `manifest.json` にあります。',
+    );
+  });
+
+  it('入れなかったもののパスは、本文に出さない', () => {
+    expect(renderWith(newPublished({ reasons: ['secret_found'] }))).not.toContain('failures/000');
+  });
+
+  it('証跡なしの投稿は、表と警告の両方で分かる', () => {
+    expect(listAddedLines(OMITTED)).toEqual([
+      '| 証跡 | なし（`--no-evidence`） |',
+      `${WARNING} 実行の報告・ログ・画面を、この PR から確かめることはできません。`,
+    ]);
+  });
+
+  it.each([
+    { label: '上げた証跡', evidence: newPublished({ reasons: ['secret_found'] }) },
+    { label: '証跡なし', evidence: OMITTED },
+  ])('本文が上限を超えても、$label の行は残し、上限を守る', ({ evidence }) => {
+    const report = newReport({
+      cases: Array.from({ length: 250 }, (_, index) =>
+        newCase({ testId: 'x'.repeat(400), featureId: `f${index}`, line: index + 1 }),
+      ),
+    });
+
+    const markdown = renderWith(evidence, report);
+
+    expect(markdown.length).toBeLessThanOrEqual(60_000);
+    expect(markdown).toContain('省略しました');
+    expect(listAddedLines(evidence)).toHaveLength(2);
+    listAddedLines(evidence).forEach((line) => {
+      expect(markdown).toContain(line);
+    });
   });
 });

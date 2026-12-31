@@ -1,6 +1,11 @@
 import type { QaFilePath, QaRunReport } from './qa.type.ts';
 import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
-import type { QaEvidence, QaEvidenceIssue } from './qa-evidence.type.ts';
+import type {
+  QaEvidence,
+  QaEvidenceDrop,
+  QaEvidenceIssue,
+  QaEvidenceKind,
+} from './qa-evidence.type.ts';
 import type {
   QaEvidenceAudienceRequest,
   QaEvidenceWithheldAudience,
@@ -25,6 +30,14 @@ export type QaReportEvidence =
       readonly evidence: QaEvidence;
     }
   | QaEvidenceWithheldAudience;
+
+export type QaReportEvidenceNote =
+  | (Pick<QaEvidenceReceipt, 'assetName' | 'bytes' | 'url'> & {
+      readonly status: 'published';
+      readonly kind: QaEvidenceKind;
+      readonly dropped: readonly QaEvidenceDrop[];
+    })
+  | { readonly status: 'omitted' };
 
 export type QaReportBundle = {
   readonly file: QaFilePath;
