@@ -207,23 +207,19 @@ const redactJsonStringProperty = (matched: string, name: string, separator: stri
   isSecretKey(name) ? `"${name}"${separator}"${QA_SEED_REDACTED_MARKER}"` : matched;
 
 const redactParameters = (text: string): string => {
-  const { redacted, end } = [...text.matchAll(PARAMETER_NAME_PATTERN)].reduce(
-    (state, match) => {
-      const valueStart = match.index + match[0].length;
-      if (match.index < state.end || !isSecretParameter(match[1] ?? '')) {
-        return state;
-      }
-      const value = PARAMETER_VALUE_PATTERN.exec(text.slice(valueStart))?.[0] ?? '';
-      if (value.length === 0 || NON_SECRET_PARAMETER_VALUES.includes(value.toLowerCase())) {
-        return state;
-      }
-      return {
-        redacted: `${state.redacted}${text.slice(state.end, valueStart)}${QA_SEED_REDACTED_MARKER}`,
-        end: valueStart + value.length,
-      };
-    },
-    { redacted: '', end: 0 },
-  );
+  let redacted = '';
+  let end = 0;
+  for (const match of text.matchAll(PARAMETER_NAME_PATTERN)) {
+    const valueStart = match.index + match[0].length;
+    const value =
+      match.index < end || !isSecretParameter(match[1] ?? '')
+        ? ''
+        : (PARAMETER_VALUE_PATTERN.exec(text.slice(valueStart))?.[0] ?? '');
+    if (value.length > 0 && !NON_SECRET_PARAMETER_VALUES.includes(value.toLowerCase())) {
+      redacted += `${text.slice(end, valueStart)}${QA_SEED_REDACTED_MARKER}`;
+      end = valueStart + value.length;
+    }
+  }
   return `${redacted}${text.slice(end)}`;
 };
 
