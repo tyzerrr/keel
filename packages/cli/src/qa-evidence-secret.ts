@@ -23,14 +23,50 @@ import type { QaZipEntry } from './qa-zip.type.ts';
 
 const BINARY_MARKER = '<binary>';
 
-const NON_SECRET_VALUES: ReadonlySet<string> = new Set(['undefined']);
+const ENCODED_MIN_LENGTH = 16;
+
+const NUMBER_MIN_DIGITS = 4;
+
+const MAX_SCANNED_BYTES = 8 * 1024 * 1024;
+
+const NON_SECRET_VALUES: ReadonlySet<string> = new Set([
+  'changeme',
+  'database',
+  'development',
+  'localhost',
+  'password',
+  'postgres',
+  'production',
+  'undefined',
+]);
+
+const SECRET_ENV_NAME_PATTERN =
+  /(?:^|_)(?:KEY|AUTH|PAT|OTP_SEED|PGPASS|WEBHOOK_URL|CONNECTION_STRING)$/i;
+
+const LABEL_ENV_NAME_PATTERN = /(?:^|_)(?:NAME|HEADER|FILE|PATH|DOMAIN)$/i;
+
+const PUBLIC_ENV_NAME_PATTERN =
+  /(?:^|_|PG)(?:USER|USERNAME|DB|DATABASE|HOST|HOSTNAME|NAME|ROLE|SCHEMA)$/i;
 
 const JSON_TEXT = String.raw`(?:[^"\\]|\\.)*`;
 
 const NAMED_VALUE_PATTERN = new RegExp(
-  String.raw`("name":\s*"(${JSON_TEXT})",\s*"value":\s*")(${JSON_TEXT})"`,
+  String.raw`("name"\s*:\s*"(${JSON_TEXT})"\s*,\s*"value"\s*:\s*")(${JSON_TEXT})"`,
   'g',
 );
+
+const VALUE_FIRST_PATTERN = new RegExp(
+  String.raw`("value"\s*:\s*")(${JSON_TEXT})("\s*,\s*"name"\s*:\s*"(${JSON_TEXT})")`,
+  'g',
+);
+
+const NUMBER_PROPERTY_PATTERN = new RegExp(
+  String.raw`"([^"\\]{1,64})"(\s*:\s*)-?\d{${NUMBER_MIN_DIGITS},}(?:\.\d+)?(?![\w.])`,
+  'g',
+);
+
+const HEADER_LINE_PATTERN =
+  /(?<![\w"'-])((?:[A-Za-z0-9]+-)+[A-Za-z0-9]+|cookie(?=:[^\r\n=]{1,256}=))(:[ \t]*)(\S[^\r\n]*)/gi;
 
 const ENCODED_TEXT_PATTERN = /("(?:body|buffer)":\s*")([A-Za-z0-9+/]+={0,2})"/g;
 
@@ -61,25 +97,49 @@ const decodeUrlText = Result.fromThrowable(
 
 const omitUndecodable = (): readonly string[] => [];
 
+const readUrl = (value: string): URL | null => (value.includes('://') ? URL.parse(value) : null);
+
+const listDecodedForms = (text: string): readonly string[] => [
+  text,
+  ...decodeUrlText(text).match((decoded) => [decoded], omitUndecodable),
+];
+
 const listUrlPasswords = (value: string): readonly string[] => {
-  const url = value.includes('://') ? URL.parse(value) : null;
-  return url === null || url.password === url.username
-    ? []
-    : [
-        url.password,
-        ...decodeUrlText(url.password).match((password) => [password], omitUndecodable),
-      ];
+  const url = readUrl(value);
+  return url === null ? [] : listDecodedForms(url.password);
 };
+
+const listUrlLabels = (value: string): readonly string[] => {
+  const url = readUrl(value);
+  return url === null
+    ? []
+    : [url.username, url.hostname, url.pathname.slice(1)].flatMap(listDecodedForms);
+};
+
+const isSecretEnvName = (name: string): boolean =>
+  !LABEL_ENV_NAME_PATTERN.test(name) && (isSecretKey(name) || SECRET_ENV_NAME_PATTERN.test(name));
 
 export const listQaSecretValues = (
   env: Readonly<Record<string, string | undefined>>,
 ): readonly QaSecretValue[] => {
-  const candidates = Object.entries(env).flatMap(([name, value]) =>
-    value === undefined ? [] : [...(isSecretKey(name) ? [value] : []), ...listUrlPasswords(value)],
+  const entries = Object.entries(env).flatMap(([name, value]) =>
+    value === undefined ? [] : [{ name, value }],
   );
+  const candidates = entries.flatMap(({ name, value }) => [
+    ...(isSecretEnvName(name) ? [value, value.trim()] : []),
+    ...listUrlPasswords(value),
+  ]);
+  const publicValues = new Set(
+    entries.flatMap(({ name, value }) => [
+      ...(PUBLIC_ENV_NAME_PATTERN.test(name) ? [value] : []),
+      ...listUrlLabels(value),
+    ]),
+  );
+  const isPublic = (candidate: string): boolean =>
+    publicValues.has(candidate) || NON_SECRET_VALUES.has(candidate.toLowerCase());
   return [...new Set(candidates)].flatMap((candidate) => {
     const parsed = QaSecretValueSchema.safeParse(candidate);
-    return parsed.success && !NON_SECRET_VALUES.has(candidate) ? [parsed.data] : [];
+    return parsed.success && !isPublic(candidate) ? [parsed.data] : [];
   });
 };
 
@@ -122,11 +182,27 @@ const isSecretNamedValue = ({ name, value }: z.infer<typeof NamedValueSchema>): 
 
 const redactShapes = (text: string): string =>
   redactQaSeedSecrets(
-    text.replace(
-      NAMED_VALUE_PATTERN,
-      (matched: string, head: string, name: string, value: string) =>
+    text
+      .replace(NAMED_VALUE_PATTERN, (matched: string, head: string, name: string, value: string) =>
         isSecretNamedValue({ name, value }) ? `${head}${QA_SEED_REDACTED_MARKER}"` : matched,
-    ),
+      )
+      .replace(
+        VALUE_FIRST_PATTERN,
+        (matched: string, head: string, value: string, tail: string, name: string) =>
+          isSecretNamedValue({ name, value })
+            ? `${head}${QA_SEED_REDACTED_MARKER}${tail}`
+            : matched,
+      )
+      .replace(NUMBER_PROPERTY_PATTERN, (matched: string, name: string, separator: string) =>
+        isSecretKey(name) ? `"${name}"${separator}"${QA_SEED_REDACTED_MARKER}"` : matched,
+      )
+      .replace(
+        HEADER_LINE_PATTERN,
+        (matched: string, name: string, separator: string, value: string) =>
+          isSecretNamedValue({ name, value })
+            ? `${name}${separator}${QA_SEED_REDACTED_MARKER}`
+            : matched,
+      ),
   );
 
 const findLine = (
@@ -168,7 +244,7 @@ const newTextRedactor = ({ secrets, localPaths }: QaEvidenceRedaction) => {
 
   const redactEncoded = (encoded: string): string => {
     const content = Buffer.from(encoded, 'base64');
-    if (content.toString('base64') !== encoded) {
+    if (encoded.length < ENCODED_MIN_LENGTH || content.toString('base64') !== encoded) {
       return redactPlain(encoded);
     }
     if (!isUtf8(content)) {
@@ -186,6 +262,11 @@ const newTextRedactor = ({ secrets, localPaths }: QaEvidenceRedaction) => {
         : ENCODED_KEYS.has(key)
           ? redactEncoded(value)
           : redactPlain(value);
+    }
+    if (typeof value === 'number') {
+      return isSecretKey(key) && String(Math.abs(value)).length >= NUMBER_MIN_DIGITS
+        ? QA_SEED_REDACTED_MARKER
+        : value;
     }
     const list = JsonArraySchema.safeParse(value);
     if (list.success) {
@@ -239,6 +320,9 @@ export const redactQaEvidenceText = (text: string, redaction: QaEvidenceRedactio
 export const isQaImage = (content: Uint8Array): boolean =>
   IMAGE_SIGNATURES.some((signature) => signature.equals(content.subarray(0, signature.length)));
 
+const isScannable = ({ content }: QaZipEntry): boolean =>
+  isQaImage(content) || content.length <= MAX_SCANNED_BYTES;
+
 const hasSecretShape = ({ name, content }: QaZipEntry): boolean => {
   if (isQaImage(content)) {
     return false;
@@ -251,7 +335,7 @@ export const inspectQaTrace = ({ trace, secrets }: QaTraceInspection): Result<vo
   readQaZip(trace)
     .mapErr((): QaTraceIssue => 'trace_unreadable')
     .andThen((entries): Result<void, QaTraceIssue> => {
-      if (!entries.some(({ name }) => name.endsWith('.trace'))) {
+      if (!entries.some(({ name }) => name.endsWith('.trace')) || !entries.every(isScannable)) {
         return err('trace_unreadable');
       }
       const hasSecret =
