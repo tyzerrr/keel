@@ -232,23 +232,32 @@ const parsePullRequestRepository = ({
       );
 };
 
-const newRedaction = ({
+export const newQaReportRedaction = ({
+  env,
+  localPaths,
+}: Pick<QaReportAttachmentRequest, 'env' | 'localPaths'>): QaEvidenceRedaction => ({
+  secrets: listQaSecretValues({ ...env, KEEL_QA_DEFAULT_DATABASE_URL: DEFAULT_DATABASE_URL }),
+  localPaths,
+});
+
+const newBundleRedaction = ({
   env,
   localPaths,
   runDir,
-}: QaReportAttachmentRequest): QaEvidenceRedaction => ({
-  secrets: listQaSecretValues({ ...env, KEEL_QA_DEFAULT_DATABASE_URL: DEFAULT_DATABASE_URL }),
-  localPaths: {
-    ...localPaths,
-    projects: [
-      ...localPaths.projects,
-      ...readQaLocalPaths(runDir, { homeDir: '' }).match(
-        ({ projects }) => projects,
-        () => [],
-      ),
-    ],
-  },
-});
+}: QaReportAttachmentRequest): QaEvidenceRedaction =>
+  newQaReportRedaction({
+    env,
+    localPaths: {
+      ...localPaths,
+      projects: [
+        ...localPaths.projects,
+        ...readQaLocalPaths(runDir, { homeDir: '' }).match(
+          ({ projects }) => projects,
+          () => [],
+        ),
+      ],
+    },
+  });
 
 const newAttachment = (
   { receipt, evidence }: Extract<QaReportEvidence, { readonly decision: 'published' }>,
@@ -277,7 +286,7 @@ export const attachQaReportEvidence = (
   parsePullRequestRepository(request)
     .asyncAndThen((repository) =>
       publishQaReportEvidence(
-        { ...request, repository, redaction: newRedaction(request) },
+        { ...request, repository, redaction: newBundleRedaction(request) },
         deps,
       ).mapErr((issue) =>
         newIssue(
