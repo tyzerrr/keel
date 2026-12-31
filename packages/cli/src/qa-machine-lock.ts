@@ -12,7 +12,7 @@ import {
   QaFilePathSchema,
   type QaRunId,
 } from './qa.type.ts';
-import { POSTGRES_PORT } from './qa-database-port.ts';
+import { newQaDatabasePort } from './qa-database-port.ts';
 import type { QaDatabaseUrl } from './qa-env.type.ts';
 import { newQaFailure } from './qa-guard.ts';
 import {
@@ -59,8 +59,9 @@ const newDatabaseKey = (host: string, port: string): QaMachineLockKey => {
   const normalized = host.toLowerCase().replace(/\.$/, '');
   const serverHost =
     LOCAL_HOST_ALIASES.has(normalized) || LOCAL_ADDRESS.test(normalized) ? LOCAL_HOST : normalized;
-  const serverPort = /^\d+$/.test(port) ? String(Number(port)) : POSTGRES_PORT;
-  return newMachineLockKey(`db-${newBoundedName(encodeURIComponent(serverHost))}-${serverPort}`);
+  return newMachineLockKey(
+    `db-${newBoundedName(encodeURIComponent(serverHost))}-${newQaDatabasePort(port)}`,
+  );
 };
 
 const newDatabaseKeys = (databaseUrl: QaDatabaseUrl): readonly QaMachineLockKey[] => {
