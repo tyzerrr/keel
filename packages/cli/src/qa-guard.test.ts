@@ -1686,7 +1686,32 @@ describe('parseQaTestTitle', () => {
     ['@pending:A4 ー A6', '[QA-x-V01][A4] 検証 @pending:A4 ー A6'],
     ['@pending:A4 ｰ A6', '[QA-x-V01][A4] 検証 @pending:A4 ｰ A6'],
     ['@pending:A4 1 A5', '[QA-x-V01][A4] 検証 @pending:A4 1 A5'],
-  ])('正しい印の直後に裸の ID が続く %s を invalid_pending として警告する', (_label, title) => {
+    ['@pending:A4 と A5', '[QA-x-V01][A4] 検証 @pending:A4 と A5'],
+    ['@pending:A4 および A5', '[QA-x-V01][A4] 検証 @pending:A4 および A5'],
+    ['@pending:A4 and A5', '[QA-x-V01][A4] 検証 @pending:A4 and A5'],
+    ['@pending:A4 , 2 A5', '[QA-x-V01][A4] 検証 @pending:A4 , 2 A5'],
+    ['@pending:A4 , / A5', '[QA-x-V01][A4] 検証 @pending:A4 , / A5'],
+    ['@pending:A4 1/A5', '[QA-x-V01][A4] 検証 @pending:A4 1/A5'],
+    ['@pending:A4 とA5', '[QA-x-V01][A4] 検証 @pending:A4 とA5'],
+    ['@pending:A4 と a5', '[QA-x-V01][A4] 検証 @pending:A4 と a5'],
+    ['@pending:A4 と W3-A12', '[QA-x-V01][A4] 検証 @pending:A4 と W3-A12'],
+    [
+      '@pending:A4 の検証で A5、も確かめる',
+      '[QA-x-V01][A4] 検証 @pending:A4 の検証で A5、も確かめる',
+    ],
+    ['@pending:A4 の検証（A5）', '[QA-x-V01][A4] 検証 @pending:A4 の検証（A5）'],
+    ['@pending:A4 帳票を A5。', '[QA-x-V01][A4] 検証 @pending:A4 帳票を A5。'],
+    [
+      '@pending:A4 帳票を A5 判で印刷する',
+      '[QA-x-V01][A4] 検証 @pending:A4 帳票を A5 判で印刷する',
+    ],
+    ['@pending:A4 と @pending:A5 と A6', '[QA-x-V01][A4] 検証 @pending:A4 と @pending:A5 と A6'],
+    ['@pending:W3-A12 と A5', '[QA-x-V01][A4] 検証 @pending:W3-A12 と A5'],
+    ['@pending:A4]A5', '[QA-x-V01][A4] 検証 @pending:A4]A5'],
+    ['（@pending:A4）と空けて A5', '[QA-x-V01][A4] 検証（@pending:A4） と A5'],
+    ['@pending:A4 と A + U+200B + 5', '[QA-x-V01][A4] 検証 @pending:A4 と A\u200B5'],
+    ['@pending:A4 と Ａ５', '[QA-x-V01][A4] 検証 @pending:A4 と Ａ５'],
+  ])('正しい印より後ろに裸の ID がある %s を invalid_pending として警告する', (_label, title) => {
     expect(
       parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap().warnings,
     ).toEqual(['invalid_pending']);
@@ -1701,10 +1726,12 @@ describe('parseQaTestTitle', () => {
     'pending:A4 , a5',
     'pending:A4 ー A6',
     'pending:A4 1 A5',
+    'pending:A4 と A5',
+    '@pending:A4 and A5',
     'smoke pending:A4',
     '@smoke pending:A4',
   ])(
-    'タグ文字列でも印の直後に裸の ID やまがいものが続く %s を invalid_pending として警告する',
+    'タグ文字列でも印の後ろに裸の ID やまがいものが続く %s を invalid_pending として警告する',
     (tag) => {
       expect(parseQaTestTitle('[QA-x-V01][A4] 検証', [tag])._unsafeUnwrap().warnings).toEqual([
         'invalid_pending',
@@ -1724,7 +1751,36 @@ describe('parseQaTestTitle', () => {
     ['@pending:A4 , A5x', '[QA-x-V01][A4] 検証 @pending:A4 , A5x', ['A4']],
     ['@pending:A4 - 権限は仮決定', '[QA-x-V01][A4] 検証 @pending:A4 - 権限は仮決定', ['A4']],
     ['@pending:A4 3 件まで', '[QA-x-V01][A4] 検証 @pending:A4 3 件まで', ['A4']],
-  ])('直後が印つき ID や通常語の %s は警告なしで通る', (_label, title, expectedPending) => {
+    ['@pending:A4 と @pending:A5', '[QA-x-V01][A4] 検証 @pending:A4 と @pending:A5', ['A4', 'A5']],
+    [
+      '@pending:A4 と @pending:W3-A5',
+      '[QA-x-V01][A4] 検証 @pending:A4 と @pending:W3-A5',
+      ['A4', 'W3-A5'],
+    ],
+    ['@pending:A4 B2B 取引先の一覧', '[QA-x-V01][A4] 検証 @pending:A4 B2B 取引先の一覧', ['A4']],
+    [
+      '@pending:A4 S3 へのアップロード',
+      '[QA-x-V01][A4] 検証 @pending:A4 S3 へのアップロード',
+      ['A4'],
+    ],
+    [
+      '@pending:A4 CSV と PDF を出力する',
+      '[QA-x-V01][A4] 検証 @pending:A4 CSV と PDF を出力する',
+      ['A4'],
+    ],
+    [
+      '@pending:A4 ISO8601 形式で HTTP 404 を返す',
+      '[QA-x-V01][A4] 検証 @pending:A4 ISO8601 形式で HTTP 404 を返す',
+      ['A4'],
+    ],
+    ['@pending:A4 と 2A5 と A5x', '[QA-x-V01][A4] 検証 @pending:A4 と 2A5 と A5x', ['A4']],
+    [
+      '帳票を A5 判で印刷する @pending:A4',
+      '[QA-x-V01][A4] 検証 帳票を A5 判で印刷する @pending:A4',
+      ['A4'],
+    ],
+    ['oracle の引用にだけ A5 がある', '[QA-x-V01][SPEC:"A5 判"] 検証 @pending:A4', ['A4']],
+  ])('印より後ろに裸の ID がない %s は警告なしで通る', (_label, title, expectedPending) => {
     expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
       {
         pending: expectedPending,
@@ -1868,6 +1924,8 @@ describe('parseQaTestTitle', () => {
     ['一覧 @pending:A4 a5', ['一覧 @pending:A4 a5']],
     ['一覧 @pending:A4 ー A6', ['一覧 @pending:A4 ー A6']],
     ['一覧 @pending:A4 1 A5', ['一覧 @pending:A4 1 A5']],
+    ['一覧 @pending:A4 と A5', ['一覧 @pending:A4 と A5']],
+    ['一覧 @pending:A4 と + 改行 + A5', ['一覧 @pending:A4 と\nA5']],
     ['入れ子の親 ＠pending:A4', ['親 ＠pending:A4', '子']],
   ])(
     'test.describe のタイトルの書き損じ %s を verifyPostRunGuard で invalid_pending にする',
