@@ -50,6 +50,7 @@ type OutsideLintStop = {
 };
 
 type OutsideLintCase = LintedCase & {
+  readonly lintRules: readonly string[];
   readonly stops: readonly OutsideLintStop[];
 };
 
@@ -470,6 +471,14 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
         expect(new Set(stops.map(({ stoppedBy }) => stoppedBy))).toEqual(
           new Set(['型', 'createKeelApp', 'import 禁止']),
         );
+      },
+    );
+
+    it.each(OUTSIDE_LINT_CASES)(
+      '$name [$technique] の Lint の報告は $lintRules だけ（増えたら、Lint で閉じた行へ移す）',
+      async (item: OutsideLintCase) => {
+        const result = await inspectCase(item, oxlintByCase);
+        expect(result.allRules).toEqual(item.lintRules);
       },
     );
 
