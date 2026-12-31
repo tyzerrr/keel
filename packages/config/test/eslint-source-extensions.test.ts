@@ -119,6 +119,20 @@ describe('アプリ向けプリセットの対象', () => {
     ]);
   });
 
+  it('JSX のために足される参照を数えず、React と名付けた apiGet の import を 1 回だけ報告する', async () => {
+    const messages = await lint(
+      newKeelEslintConfig(),
+      'apps/web/src/features/invoices/components/invoice-page.tsx',
+      "import { apiGet as React } from '@keel/ui';\n\nexport const View = () => <i />;\n",
+    );
+    expect(messages.map(({ ruleId }) => ruleId)).toEqual(['@keel/static-web-api-call']);
+  });
+
+  it.each(['tsx', 'jsx'])('.%s の解析で JSX の pragma を無効にする', async (extension) => {
+    const config = await computeConfig(newKeelEslintConfig(), `apps/web/src/x.${extension}`);
+    expect(config).toMatchObject({ languageOptions: { parserOptions: { jsxPragma: null } } });
+  });
+
   it.each(['apps/web/x', 'e2e/x', 'e2e/x.spec', 'e2e/qa/x.qa.spec'])(
     'apps/*/src・packages/*/src 以外の %s.jsx の計算済み設定が .tsx と同じになる',
     async (basePath) => {
@@ -207,6 +221,11 @@ describe('@keel/architecture の対象', () => {
       'export const Label = () => <span>a</span>;\n',
     );
     expect(messages.map(({ ruleId }) => ruleId)).toEqual(['@keel/web-directory-structure']);
+  });
+
+  it.each(['tsx', 'jsx'])('.%s の解析で JSX の pragma を無効にする', async (extension) => {
+    const config = await computeConfig(keelArchitectureEslintConfig, `apps/web/src/x.${extension}`);
+    expect(config).toMatchObject({ languageOptions: { parserOptions: { jsxPragma: null } } });
   });
 
   it('.jsx の計算済み設定が .tsx と同じになる', async () => {
