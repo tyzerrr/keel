@@ -251,6 +251,11 @@ ruleTester.run('no-inconsistent-idempotency-key-in-e2e', noInconsistentIdempoten
         });
       `,
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても、余分に報告しない',
+      filename: '/repo/e2e/qa/clients.list.qa.spec.tsx',
+      code: "import React from 'react'; import { test } from '../fixtures.ts'; test('[QA-clients.list-C09][B2B:idempotency] t', async ({ qa }) => { const key = qa.newIdempotencyKey(); const send = () => React.useRef(qa).current.apiRequest('POST', path, { idempotencyKey: key, data }); await Promise.all([send(), send()]); }); export const View = () => <i />;",
+    },
   ],
   invalid: [
     {
@@ -364,6 +369,12 @@ ruleTester.run('no-inconsistent-idempotency-key-in-e2e', noInconsistentIdempoten
           await qa.apiRequest('PATCH', targetPath, options);
         });
       `,
+      errors: [{ messageId: 'mixedMethodKey' }],
+    },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+      filename: '/repo/e2e/qa/clients.list.qa.spec.tsx',
+      code: "import React from 'react'; import { test } from '../fixtures.ts'; test('[QA-clients.list-C09][B2B:idempotency] t', async ({ qa }) => { const options = { idempotencyKey: qa.newIdempotencyKey(), data }; await React.useRef(qa).current.apiRequest('POST', collectionPath, options); await qa.apiRequest('PATCH', targetPath, options); }); export const View = () => <i />;",
       errors: [{ messageId: 'mixedMethodKey' }],
     },
   ],
