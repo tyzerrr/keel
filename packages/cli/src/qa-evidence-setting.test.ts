@@ -48,24 +48,27 @@ const read = (exec: ExecRunner) =>
     { exec },
   );
 
-const readContent = (stdout: string) => read(createGitHub({ stdout }).exec);
+const newFileAnswer = (text: string): string =>
+  JSON.stringify({
+    type: 'file',
+    encoding: 'base64',
+    size: Buffer.byteLength(text),
+    content: Buffer.from(text).toString('base64').replaceAll(/.{60}/g, '$&\n'),
+  });
+
+const readContent = (text: string) => read(createGitHub({ stdout: newFileAnswer(text) }).exec);
 
 describe('readQaPublicEvidence', () => {
   it('ブランチを指定せずに、GitHub の既定のブランチの設定を、読むだけの gh で 1 回読む', async () => {
-    const { exec, calls } = createGitHub({ stdout: '{"qa":{"publicEvidence":"text"}}' });
+    const { exec, calls } = createGitHub({
+      stdout: newFileAnswer('{"qa":{"publicEvidence":"text"}}'),
+    });
 
     expect((await read(exec))._unsafeUnwrap()).toBe('text');
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({
       command: 'env',
-      args: [
-        'GH_PAGER=cat',
-        'gh',
-        'api',
-        'repos/example/app/contents/keel.config.json',
-        '-H',
-        'Accept: application/vnd.github.raw+json',
-      ],
+      args: ['GH_PAGER=cat', 'gh', 'api', 'repos/example/app/contents/keel.config.json'],
       cwd: '/work/app',
       passEnv: GITHUB_ENV_NAMES,
     });
@@ -73,7 +76,7 @@ describe('readQaPublicEvidence', () => {
 
   it('知らない項目があっても、公開の設定だけを読む', async () => {
     const setting = await readContent(
-      '{"roles":["admin"],"apps":{},"qa":{"backend":"docker","publicEvidence":"text"}}',
+      '{"roles":["管理者"],"apps":{},"qa":{"backend":"docker","publicEvidence":"text"}}',
     );
 
     expect(setting._unsafeUnwrap()).toBe('text');
@@ -108,6 +111,17 @@ describe('readQaPublicEvidence', () => {
     expect((await readContent(stdout))._unsafeUnwrapErr()).toEqual({
       code: 'evidence_setting_invalid',
     });
+  });
+
+  it.each([
+    ['ファイルではなくディレクトリ', '[]'],
+    ['大きすぎて中身が無い', '{"type":"file","encoding":"none","content":""}'],
+    ['中身の項目が無い', '{"type":"file","encoding":"base64"}'],
+    ['JSON でない', '{"qa":{}'],
+  ])('GitHub の答えが、%s ときは、設定なしと読まずに失敗', async (_name, stdout) => {
+    const { exec } = createGitHub({ stdout });
+
+    expect((await read(exec))._unsafeUnwrapErr()).toMatchObject({ code: 'gh_output_invalid' });
   });
 
   it.each([

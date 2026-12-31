@@ -35,12 +35,27 @@ export type QaGhIssue = {
   readonly httpStatus: QaHttpStatus | null;
 };
 
-export type QaGhRequest = {
+export const QaGhEndpointSchema = z
+  .string()
+  .regex(/^repos\/[A-Za-z0-9][\w.-]*\/[\w.-]+(?:\/\w[\w.-]*)+$/)
+  .brand<'QaGhEndpoint'>();
+
+export type QaGhEndpoint = z.infer<typeof QaGhEndpointSchema>;
+
+type QaGhRequestBase = {
   readonly cwd: DirectoryPath;
-  readonly command: QaGhCommand;
-  readonly args: ExecParamsInput['args'];
   readonly timeoutMs?: TimeoutMs;
 };
+
+export type QaGhRequest =
+  | (QaGhRequestBase & {
+      readonly command: Extract<QaGhCommand, 'api'>;
+      readonly endpoint: QaGhEndpoint;
+    })
+  | (QaGhRequestBase & {
+      readonly command: Exclude<QaGhCommand, 'api'>;
+      readonly args: ExecParamsInput['args'];
+    });
 
 export type QaGhDeps = {
   readonly exec: ExecRunner;

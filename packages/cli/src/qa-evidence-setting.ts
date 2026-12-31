@@ -2,14 +2,18 @@ import { validateZodSchema } from '@keel/runtime';
 import { errAsync, okAsync, Result, type ResultAsync } from 'neverthrow';
 import type { QaPublicEvidence } from './qa-evidence-audience.type.ts';
 import {
+  type GhFileContent,
+  GhFileContentSchema,
   type QaEvidenceSettingIssue,
   type QaEvidenceSettingRequest,
   QaEvidenceSettingSchema,
 } from './qa-evidence-setting.type.ts';
-import { describeQaGhIssue, runQaGh } from './qa-gh.ts';
-import type { QaGhDeps } from './qa-gh.type.ts';
+import { describeQaGhIssue, readQaGhJson } from './qa-gh.ts';
+import { type QaGhDeps, type QaGhEndpoint, QaGhEndpointSchema } from './qa-gh.type.ts';
+import type { QaRepositoryName } from './qa-report-command.type.ts';
 
-const RAW_CONTENT_HEADER = 'Accept: application/vnd.github.raw+json';
+const newConfigEndpoint = (repository: QaRepositoryName): QaGhEndpoint =>
+  QaGhEndpointSchema.parse(`repos/${repository}/contents/keel.config.json`);
 
 const newInvalidSetting = (): QaEvidenceSettingIssue => ({ code: 'evidence_setting_invalid' });
 
@@ -18,10 +22,11 @@ const parseJsonText = Result.fromThrowable(
   newInvalidSetting,
 );
 
-const parsePublicEvidence = (
-  text: string,
-): Result<QaPublicEvidence | null, QaEvidenceSettingIssue> =>
-  parseJsonText(text)
+const parsePublicEvidence = ({
+  encoding,
+  content,
+}: GhFileContent): Result<QaPublicEvidence | null, QaEvidenceSettingIssue> =>
+  parseJsonText(Buffer.from(content, encoding).toString('utf8'))
     .andThen((raw) => validateZodSchema(QaEvidenceSettingSchema, raw).mapErr(newInvalidSetting))
     .map(({ qa }) => qa?.publicEvidence ?? null);
 
@@ -29,11 +34,12 @@ export const readQaPublicEvidence = (
   { cwd, repository }: QaEvidenceSettingRequest,
   deps: QaGhDeps,
 ): ResultAsync<QaPublicEvidence | null, QaEvidenceSettingIssue> =>
-  runQaGh(
+  readQaGhJson(
     {
       cwd,
       command: 'api',
-      args: [`repos/${repository}/contents/keel.config.json`, '-H', RAW_CONTENT_HEADER],
+      endpoint: newConfigEndpoint(repository),
+      schema: GhFileContentSchema,
     },
     deps,
   )

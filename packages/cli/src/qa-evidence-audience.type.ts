@@ -29,12 +29,19 @@ export type QaEvidenceAudienceRequest = {
   readonly publicEvidence: QaPublicEvidence | null;
 };
 
-export type QaEvidenceAllowedAudience = {
-  readonly decision: 'allowed';
-  readonly repository: QaRepositoryName;
-  readonly visibility: QaRepositoryVisibility;
-  readonly kind: QaEvidenceKind;
-};
+export type QaEvidenceAllowedAudience =
+  | {
+      readonly decision: 'allowed';
+      readonly repository: QaRepositoryName;
+      readonly visibility: Extract<QaRepositoryVisibility, 'PRIVATE'>;
+      readonly kind: QaEvidenceKind;
+    }
+  | {
+      readonly decision: 'allowed';
+      readonly repository: QaRepositoryName;
+      readonly visibility: Exclude<QaRepositoryVisibility, 'PRIVATE'>;
+      readonly kind: QaPublicEvidence;
+    };
 
 export type QaEvidenceWithheldAudience = {
   readonly decision: 'withheld';
