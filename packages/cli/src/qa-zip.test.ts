@@ -88,6 +88,24 @@ describe('readQaZip', () => {
     expect(readQaZip(newQaZip([file]))._unsafeUnwrapErr()).toBe('zip_unreadable');
   });
 
+  it.each([
+    ['1 バイト', '\0'],
+    ['1 行', 'authorization: Bearer 0123456789abcdef\n'],
+    ['1 MiB', 'x'.repeat(1_048_576)],
+  ])(
+    '圧縮したデータの後ろに余分な %s がある zip は、大きさの欄が合っていても読まない',
+    (_name, trailing) => {
+      [0x800, DESCRIPTOR_FLAGS].forEach((flags) => {
+        const file = { ...PLAIN, flags };
+
+        expect(readQaZip(newQaZip([file]))._unsafeUnwrap()).toHaveLength(1);
+        expect(readQaZip(newQaZip([{ ...file, trailing }]))._unsafeUnwrapErr()).toBe(
+          'zip_unreadable',
+        );
+      });
+    },
+  );
+
   it('個数の欄を減らして一部のファイルを隠した zip は読まない', () => {
     const zip = newQaZip(FILES);
     zip.writeUInt16LE(FILES.length - 1, zip.length - 12);
