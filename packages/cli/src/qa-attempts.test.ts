@@ -434,6 +434,17 @@ describe('readQaAttemptHistory の落ちた試行と揺れ', () => {
     expect(historyOf(store).flakyTestIds).toEqual([fallbackId]);
   });
 
+  it('failedIds にだけ失敗が残っている実行も、落ちた試行に数える', () => {
+    const store = createStore();
+    writeRun(store, FIRST, {
+      category: 'guard_violation',
+      report: { tests: { ...newTestsJson([[C01, 'passed']]), failedIds: [C02] } },
+    });
+    writeRun(store, CURRENT);
+
+    expect(historyOf(store).mark).toEqual({ attempts: 2, flaky: 0, firstFailRunId: FIRST });
+  });
+
   it('開始の記録だけの実行は attempts に数え、落ちたとはせずに unfinished で返す', () => {
     const store = createStore();
     writeStart(store, FIRST);
