@@ -1,0 +1,648 @@
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { okAsync } from 'neverthrow';
+import { afterEach, describe, expect, it } from 'vitest';
+import { QaFilePathSchema, QaRunIdSchema, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
+import { QaReportAttemptHistorySchema } from './qa-attempts-report.type.ts';
+import { newQaEvidenceArchive, newQaEvidenceAssetName } from './qa-evidence.ts';
+import { type QaEvidenceKind, QaEvidencePathSchema } from './qa-evidence.type.ts';
+import type { QaPublicEvidence } from './qa-evidence-audience.type.ts';
+import { describeQaEvidencePublishIssue, publishQaEvidence } from './qa-evidence-release.ts';
+import type { QaEvidencePublishIssue } from './qa-evidence-release.type.ts';
+import { classifyQaReportVerdict } from './qa-report.ts';
+import { QaRepositoryNameSchema } from './qa-report-command.type.ts';
+import {
+  CheckResultSchema,
+  DirectoryPathSchema,
+  type ExecParams,
+  type ExecRunner,
+} from './runner.type.ts';
+
+const HEAD = 'a1'.repeat(20);
+const QA_SHA = 'c3'.repeat(20);
+const RUN_ID = 'qr_20261231_235959_00000001';
+const ASSET = `keel-qa-evidence_${RUN_ID}.tar`;
+const TAG = 'qa-evidence-2026-12';
+const API = 'https://api.github.com/repos/example/app/releases';
+
+const report = QaRunReportSchema.parse({
+  schema: 'keel.qa.run/v1',
+  command: 'keel qa run',
+  ok: true,
+  exitCode: 0,
+  category: 'ok',
+  runId: RUN_ID,
+  git: { sha: HEAD, dirty: false },
+  env: { webUrl: 'http://web', apiUrl: 'http://api', databaseUrl: 'postgresql://db' },
+  phases: [],
+  guard: {
+    ok: true,
+    qaSha: QA_SHA,
+    protectedDiff: [],
+    executedEqualsListed: true,
+    allExpectedPassed: true,
+    skipped: 0,
+  },
+  tests: {
+    listed: 0,
+    executed: 0,
+    passed: 0,
+    failed: 0,
+    skipped: 0,
+    failedIds: [],
+    pending: [],
+    titleWarnings: [],
+    failures: [],
+    cases: [],
+  },
+  coverage: {
+    status: 'evaluated',
+    total: 0,
+    covered: [],
+    mismatched: [],
+    untested: [],
+    unreadable: [],
+  },
+  error: null,
+  teardown: { ok: true },
+});
+
+const history = QaReportAttemptHistorySchema.parse({
+  status: 'evaluated',
+  mark: { attempts: 1, flaky: 0, firstFailRunId: null },
+  attempts: [
+    {
+      runId: RUN_ID,
+      startedAt: '2026-12-31T23:59:59.000Z',
+      outcome: classifyQaReportVerdict(report),
+      failedTestIds: [],
+    },
+  ],
+  flakyTestIds: [],
+  unfinished: 0,
+  outOfScope: { otherProject: 0, partial: 0, withoutQaSha: 0, dirty: 0, stoppedBeforeTest: 0 },
+  laterRuns: { counted: 0, failed: 0 },
+  brokenRuns: [],
+});
+
+const newArchive = (kind: QaEvidenceKind, runId = RUN_ID) =>
+  newQaEvidenceArchive({
+    kind,
+    runId: QaRunIdSchema.parse(runId),
+    headSha: QaShaSchema.parse(HEAD),
+    qaSha: QaShaSchema.parse(QA_SHA),
+    items: [
+      { path: 'qa.json', value: report },
+      { path: 'attempts.json', value: history },
+    ].map(({ path, value }) => ({
+      path: QaEvidencePathSchema.parse(path),
+      testId: null,
+      content: Buffer.from(JSON.stringify(value).replaceAll(RUN_ID, runId)),
+    })),
+    dropped: [],
+  });
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  tempDirs.splice(0).forEach((dir) => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+const createFile = (
+  params: {
+    readonly kind?: QaEvidenceKind;
+    readonly name?: string;
+    readonly content?: string | Uint8Array;
+  } = {},
+) => {
+  const directory = mkdtempSync(join(tmpdir(), 'keel-qa-evidence-release-'));
+  tempDirs.push(directory);
+  const path = join(directory, params.name ?? newQaEvidenceAssetName(report.runId));
+  const content = params.content ?? newArchive(params.kind ?? 'full').content;
+  writeFileSync(path, content);
+  return { directory, path, content: readFileSync(path) };
+};
+
+const newDigest = (content: Uint8Array): string =>
+  `sha256:${createHash('sha256').update(content).digest('hex')}`;
+
+type FakeAsset = {
+  readonly name: string;
+  readonly size: number;
+  readonly digest: string | null;
+  readonly state: string;
+};
+
+type FakeRelease = {
+  readonly isDraft: boolean;
+  readonly isImmutable: boolean;
+  readonly assets: readonly FakeAsset[];
+};
+
+type FakeOutput = {
+  readonly exitCode?: number;
+  readonly stdout?: string;
+  readonly stderr?: string;
+};
+
+type FakeCommand =
+  'repo view' | 'release view' | 'release create' | 'release upload' | 'immutable-releases';
+
+const EMPTY: FakeRelease = { isDraft: false, isImmutable: false, assets: [] };
+const NOT_FOUND: FakeOutput = { exitCode: 1, stderr: 'release not found' };
+
+const newAsset = (content: Uint8Array, overrides: Partial<FakeAsset> = {}): FakeAsset => ({
+  name: ASSET,
+  size: content.length,
+  digest: newDigest(content),
+  state: 'uploaded',
+  ...overrides,
+});
+
+const createGitHub = (
+  params: {
+    readonly release?: FakeRelease;
+    readonly visibility?: string;
+    readonly immutableReleases?: FakeOutput;
+    readonly created?: FakeRelease;
+    readonly store?: (asset: FakeAsset) => readonly FakeAsset[];
+    readonly failures?: Partial<Record<FakeCommand, FakeOutput>>;
+    readonly beforeCreate?: FakeRelease;
+  } = {},
+): {
+  readonly exec: ExecRunner;
+  readonly calls: ExecParams[];
+  readonly listCommands: () => readonly string[];
+} => {
+  const calls: ExecParams[] = [];
+  const releases = new Map<string, FakeRelease>(
+    params.release === undefined ? [] : [[TAG, params.release]],
+  );
+  const store = params.store ?? ((asset: FakeAsset) => [asset]);
+
+  const answer = ({ args, cwd }: ExecParams, command: FakeCommand): FakeOutput => {
+    const tag = args[4] ?? '';
+    const release = releases.get(tag);
+    if (command === 'release create' && params.beforeCreate !== undefined) {
+      releases.set(tag, params.beforeCreate);
+    }
+    const failure = params.failures?.[command];
+    if (failure !== undefined) {
+      return failure;
+    }
+    switch (command) {
+      case 'repo view':
+        return {
+          stdout: JSON.stringify({
+            nameWithOwner: 'example/app',
+            visibility: params.visibility ?? 'PRIVATE',
+            viewerPermission: 'WRITE',
+          }),
+        };
+      case 'immutable-releases':
+        return params.immutableReleases ?? { stdout: '{"enabled":false}' };
+      case 'release view':
+        return release === undefined
+          ? NOT_FOUND
+          : {
+              stdout: JSON.stringify({
+                ...release,
+                assets: release.assets.map((asset) => ({
+                  ...asset,
+                  contentType: 'application/x-tar',
+                  url: `https://github.com/example/app/releases/download/${tag}/${asset.name}`,
+                })),
+              }),
+            };
+      case 'release create':
+        releases.set(tag, params.created ?? EMPTY);
+        return { stdout: `https://github.com/example/app/releases/tag/${tag}` };
+      case 'release upload': {
+        const name = args[5] ?? '';
+        const content = readFileSync(join(cwd, name));
+        releases.set(tag, {
+          ...(release ?? EMPTY),
+          assets: [...(release?.assets ?? []), ...store(newAsset(content, { name }))],
+        });
+        return {};
+      }
+    }
+  };
+
+  const nameCommand = ({ args }: ExecParams): FakeCommand => {
+    const line = args.slice(2).join(' ');
+    return line.startsWith('api ')
+      ? 'immutable-releases'
+      : line.startsWith('repo view ')
+        ? 'repo view'
+        : line.startsWith('release view ')
+          ? 'release view'
+          : line.startsWith('release create ')
+            ? 'release create'
+            : 'release upload';
+  };
+
+  return {
+    calls,
+    listCommands: () => calls.map(nameCommand),
+    exec: (call) => {
+      calls.push(call);
+      const output = answer(call, nameCommand(call));
+      const exitCode = output.exitCode ?? 0;
+      return okAsync(
+        CheckResultSchema.parse({
+          status: exitCode === 0 ? 'passed' : 'failed',
+          ok: exitCode === 0,
+          name: call.name,
+          durationMs: 1,
+          exitCode,
+          stdout: output.stdout ?? '',
+          stderr: output.stderr ?? '',
+        }),
+      );
+    },
+  };
+};
+
+const publish = async (
+  github: { readonly exec: ExecRunner },
+  path: string,
+  publicEvidence: QaPublicEvidence | null = null,
+) =>
+  publishQaEvidence(
+    {
+      cwd: DirectoryPathSchema.parse('/project'),
+      repository: QaRepositoryNameSchema.parse('example/app'),
+      publicEvidence,
+      file: QaFilePathSchema.parse(path),
+    },
+    { exec: github.exec },
+  );
+
+const failPublish = async (
+  github: { readonly exec: ExecRunner },
+  path = createFile().path,
+): Promise<QaEvidencePublishIssue> => (await publish(github, path))._unsafeUnwrapErr();
+
+const newReceipt = (content: Uint8Array, method: 'uploaded' | 'reused') => ({
+  decision: 'published',
+  method,
+  audience: {
+    decision: 'allowed',
+    repository: 'example/app',
+    visibility: 'PRIVATE',
+    kind: 'full',
+  },
+  tag: TAG,
+  assetName: ASSET,
+  bytes: content.length,
+  sha256: newDigest(content).slice('sha256:'.length),
+  url: `https://github.com/example/app/releases/download/${TAG}/${ASSET}`,
+});
+
+describe('publishQaEvidence の流れ', () => {
+  it('Release が無ければ作り、上げてから GitHub の答えと照合して、控えを返す', async () => {
+    const github = createGitHub();
+    const { path, content } = createFile();
+
+    const result = await publish(github, path);
+
+    expect(result._unsafeUnwrap()).toEqual(newReceipt(content, 'uploaded'));
+    expect(github.listCommands()).toEqual([
+      'repo view',
+      'release view',
+      'immutable-releases',
+      'release create',
+      'release view',
+      'release upload',
+      'release view',
+    ]);
+  });
+
+  it('その月の Release があれば、作らずに上げる', async () => {
+    const other = newAsset(Buffer.from('other'), { name: 'keel-qa-evidence_other.tar' });
+    const github = createGitHub({ release: { ...EMPTY, assets: [other] } });
+    const { path, content } = createFile();
+
+    expect((await publish(github, path))._unsafeUnwrap()).toEqual(newReceipt(content, 'uploaded'));
+    expect(github.listCommands()).toEqual([
+      'repo view',
+      'release view',
+      'release upload',
+      'release view',
+    ]);
+  });
+
+  it('Release は、最新の版にしないプレリリースとして、実行した月のタグで作る', async () => {
+    const github = createGitHub();
+    await publish(github, createFile().path);
+
+    const create = github.calls.find(({ name }) => name === 'gh release create')?.args ?? [];
+    expect(create.slice(0, 5)).toEqual(['GH_PAGER=cat', 'gh', 'release', 'create', TAG]);
+    expect(create).toEqual(
+      expect.arrayContaining(['--repo', 'example/app', '--prerelease', '--latest=false']),
+    );
+    expect(create).not.toContain('--draft');
+  });
+
+  it('上書きの指定を付けず、ファイルのあるディレクトリで名前だけを渡し、10 分まで待つ', async () => {
+    const github = createGitHub({ release: EMPTY });
+    const { path, directory } = createFile();
+    await publish(github, path);
+
+    const upload = github.calls.find(({ name }) => name === 'gh release upload');
+    expect(upload?.args).toEqual([
+      'GH_PAGER=cat',
+      'gh',
+      'release',
+      'upload',
+      TAG,
+      ASSET,
+      '--repo',
+      'example/app',
+    ]);
+    expect(upload?.cwd).toBe(directory);
+    expect(upload?.timeoutMs).toBe(600_000);
+    expect(github.calls.flatMap(({ args }) => args)).not.toContain('--clobber');
+  });
+
+  it('続けて 2 回呼ぶと、2 回目は上げずに同じ控えを返す', async () => {
+    const github = createGitHub();
+    const { path, content } = createFile();
+    await publish(github, path);
+    const before = github.calls.length;
+
+    expect((await publish(github, path))._unsafeUnwrap()).toEqual(newReceipt(content, 'reused'));
+    expect(github.listCommands().slice(before)).toEqual(['repo view', 'release view']);
+  });
+
+  it('ほかの実行が先に Release を作っていたら、作り直さずに続ける', async () => {
+    const github = createGitHub({
+      beforeCreate: EMPTY,
+      failures: {
+        'release create': {
+          exitCode: 1,
+          stderr: `HTTP 422: Validation Failed (${API})\nRelease.tag_name already exists`,
+        },
+      },
+    });
+    const { path, content } = createFile();
+
+    expect((await publish(github, path))._unsafeUnwrap()).toEqual(newReceipt(content, 'uploaded'));
+  });
+});
+
+describe('publishQaEvidence の公開範囲', () => {
+  it('公開のリポジトリで設定が無ければ、ファイルも読まず Release にも触らずに「上げない」', async () => {
+    const github = createGitHub({ visibility: 'PUBLIC' });
+    const result = await publish(github, '/missing/evidence.tar');
+
+    expect(result._unsafeUnwrap()).toEqual({
+      decision: 'withheld',
+      repository: 'example/app',
+      visibility: 'PUBLIC',
+    });
+    expect(github.listCommands()).toEqual(['repo view']);
+  });
+
+  it('公開のリポジトリでは、設定があっても、画面や trace を含む種類を上げない', async () => {
+    const github = createGitHub({ visibility: 'PUBLIC', release: EMPTY });
+    const result = await publish(github, createFile({ kind: 'full' }).path, 'text');
+
+    expect(result._unsafeUnwrapErr()).toEqual({ code: 'evidence_kind_not_allowed' });
+    expect(github.listCommands()).toEqual(['repo view']);
+  });
+
+  it('公開のリポジトリで設定があれば、文章だけの種類を上げる', async () => {
+    const github = createGitHub({ visibility: 'PUBLIC', release: EMPTY });
+    const result = await publish(github, createFile({ kind: 'text' }).path, 'text');
+
+    expect(result._unsafeUnwrap()).toMatchObject({
+      decision: 'published',
+      audience: { visibility: 'PUBLIC', kind: 'text' },
+    });
+  });
+
+  it('非公開のリポジトリには、文章だけの種類も上げられる', async () => {
+    const github = createGitHub({ release: EMPTY });
+    const result = await publish(github, createFile({ kind: 'text' }).path);
+    expect(result._unsafeUnwrap()).toMatchObject({ decision: 'published' });
+  });
+});
+
+describe('publishQaEvidence が上げる前に止まる場合', () => {
+  const expectNoWrite = (github: ReturnType<typeof createGitHub>): void => {
+    expect(github.listCommands()).not.toContain('release create');
+    expect(github.listCommands()).not.toContain('release upload');
+  };
+
+  it('ファイルを読めない', async () => {
+    const github = createGitHub({ release: EMPTY });
+    expect(await failPublish(github, '/missing/evidence.tar')).toEqual({
+      code: 'evidence_unreadable',
+    });
+    expectNoWrite(github);
+  });
+
+  it('ファイルが、ゲートと同じ検証を通るまとめではない', async () => {
+    const github = createGitHub({ release: EMPTY });
+    expect(await failPublish(github, createFile({ content: 'DATABASE_URL=fake' }).path)).toEqual({
+      code: 'evidence_invalid',
+      reason: 'archive_malformed',
+    });
+    expectNoWrite(github);
+  });
+
+  it('ファイルの名前が、中身の実行の名前と違う', async () => {
+    const github = createGitHub({ release: EMPTY });
+    const name = `keel-qa-evidence_${RUN_ID.replace(/1$/, '2')}.tar`;
+    expect(await failPublish(github, createFile({ name }).path)).toEqual({
+      code: 'evidence_name_mismatched',
+    });
+    expectNoWrite(github);
+  });
+
+  it('実行 ID の日付から、月を決められない', async () => {
+    const github = createGitHub({ release: EMPTY });
+    const runId = RUN_ID.replace('20261231', '20261331');
+    const { path } = createFile({
+      name: newQaEvidenceAssetName(QaRunIdSchema.parse(runId)),
+      content: newArchive('full', runId).content,
+    });
+    expect(await failPublish(github, path)).toEqual({
+      code: 'evidence_invalid',
+      reason: 'manifest_invalid',
+    });
+    expectNoWrite(github);
+  });
+
+  it.each([
+    ['大きさが違う', { size: 1 }, 'size'],
+    ['ダイジェストが違う', { digest: `sha256:${'0'.repeat(64)}` }, 'digest'],
+    ['ダイジェストが無い', { digest: null }, 'digest_missing'],
+    ['上げ終わっていない', { state: 'starter' }, 'incomplete'],
+  ])('同じ名前のアセットがあり、%s ときは上書きしない', async (_name, overrides, reason) => {
+    const { path, content } = createFile();
+    const github = createGitHub({
+      release: { ...EMPTY, assets: [newAsset(content, overrides)] },
+    });
+    expect(await failPublish(github, path)).toEqual({ code: 'asset_conflict', reason });
+    expectNoWrite(github);
+  });
+
+  it('下書きの Release', async () => {
+    const github = createGitHub({ release: { ...EMPTY, isDraft: true } });
+    expect(await failPublish(github)).toEqual({ code: 'release_is_draft' });
+    expectNoWrite(github);
+  });
+
+  it('変更できない Release', async () => {
+    const github = createGitHub({ release: { ...EMPTY, isImmutable: true } });
+    expect(await failPublish(github)).toEqual({ code: 'release_immutable' });
+    expectNoWrite(github);
+  });
+
+  it('変更できない Release でも、同じ中身のアセットが既にあれば成功', async () => {
+    const { path, content } = createFile();
+    const github = createGitHub({
+      release: { ...EMPTY, isImmutable: true, assets: [newAsset(content)] },
+    });
+    expect((await publish(github, path))._unsafeUnwrap()).toEqual(newReceipt(content, 'reused'));
+  });
+
+  it('変更できない設定のリポジトリでは、空の Release を残さないように、作る前に止まる', async () => {
+    const github = createGitHub({ immutableReleases: { stdout: '{"enabled":true}' } });
+    expect(await failPublish(github)).toEqual({ code: 'release_immutable' });
+    expectNoWrite(github);
+  });
+
+  it('アセットの数が上限に達している', async () => {
+    const assets = Array.from({ length: 1000 }, (_, index) =>
+      newAsset(Buffer.from('x'), { name: `other-${index}.tar` }),
+    );
+    const github = createGitHub({ release: { ...EMPTY, assets } });
+    expect(await failPublish(github)).toEqual({ code: 'release_full' });
+    expectNoWrite(github);
+  });
+
+  it('アセットが上限より 1 つ少なければ上げる', async () => {
+    const assets = Array.from({ length: 999 }, (_, index) =>
+      newAsset(Buffer.from('x'), { name: `other-${index}.tar` }),
+    );
+    const github = createGitHub({ release: { ...EMPTY, assets } });
+    expect((await publish(github, createFile().path)).isOk()).toBe(true);
+  });
+});
+
+describe('publishQaEvidence の、変更できない設定の調べ方', () => {
+  it.each([
+    ['見る権限が無い（404）', 'gh: Not Found (HTTP 404)'],
+    ['見る権限が無い（403）', 'gh: Resource not accessible by personal access token (HTTP 403)'],
+  ])('%s なら続け、作った Release が変更できなければ止まる', async (_name, stderr) => {
+    const immutableReleases = { exitCode: 1, stderr };
+    expect((await publish(createGitHub({ immutableReleases }), createFile().path)).isOk()).toBe(
+      true,
+    );
+    const github = createGitHub({ immutableReleases, created: { ...EMPTY, isImmutable: true } });
+    expect(await failPublish(github)).toEqual({ code: 'release_immutable' });
+    expect(github.listCommands()).not.toContain('release upload');
+  });
+
+  it('回数の制限なら、作らずに失敗', async () => {
+    const github = createGitHub({
+      immutableReleases: { exitCode: 1, stderr: 'gh: API rate limit exceeded (HTTP 403)' },
+    });
+    expect(await failPublish(github)).toMatchObject({ code: 'gh_rate_limited', command: 'api' });
+    expect(github.listCommands()).not.toContain('release create');
+  });
+});
+
+describe('publishQaEvidence の gh の失敗', () => {
+  it.each([
+    ['repo view', 'HTTP 401: Bad credentials', 'gh_unauthenticated'],
+    ['release view', 'HTTP 403: API rate limit exceeded', 'gh_rate_limited'],
+    ['release create', 'HTTP 403: Resource not accessible by integration', 'gh_permission_denied'],
+    ['release upload', 'HTTP 404: Not Found', 'gh_not_found'],
+  ] as const)(
+    '%s の失敗を、成功にも「Release が無い」にも読まない',
+    async (command, stderr, code) => {
+      const github = createGitHub({ failures: { [command]: { exitCode: 1, stderr } } });
+      expect(await failPublish(github)).toMatchObject({ code, command });
+      expect(github.listCommands().at(-1)).toBe(
+        command === 'release create' ? 'release view' : command,
+      );
+    },
+  );
+});
+
+describe('publishQaEvidence の照合', () => {
+  it.each([
+    ['アセットが無い', () => [], 'missing'],
+    ['大きさが違う', (asset: FakeAsset) => [{ ...asset, size: asset.size - 1 }], 'size'],
+    [
+      'ダイジェストが違う',
+      (asset: FakeAsset) => [{ ...asset, digest: `sha256:${'0'.repeat(64)}` }],
+      'digest',
+    ],
+    [
+      'ダイジェストの種類が違う',
+      (asset: FakeAsset) => [{ ...asset, digest: asset.digest?.replace('sha256', 'sha512') ?? '' }],
+      'digest',
+    ],
+    ['ダイジェストが無い', (asset: FakeAsset) => [{ ...asset, digest: null }], 'digest_missing'],
+    ['上げ終わっていない', (asset: FakeAsset) => [{ ...asset, state: 'starter' }], 'incomplete'],
+    ['名前が違う', (asset: FakeAsset) => [{ ...asset, name: `x-${asset.name}` }], 'missing'],
+  ])('上げた後に %s ときは失敗', async (_name, store, reason) => {
+    const github = createGitHub({ release: EMPTY, store });
+    expect(await failPublish(github)).toEqual({ code: 'asset_unverified', reason });
+  });
+
+  it('検証した後に手元のファイルが変わっていたら、照合で気づく', async () => {
+    const { path } = createFile();
+    const github = createGitHub({ release: EMPTY });
+    const exec: ExecRunner = (call) => {
+      if (call.name === 'gh release upload') {
+        writeFileSync(path, 'replaced');
+      }
+      return github.exec(call);
+    };
+    expect(await failPublish({ exec }, path)).toEqual({ code: 'asset_unverified', reason: 'size' });
+  });
+});
+
+describe('describeQaEvidencePublishIssue', () => {
+  it('種類ごとに違う文面で、ローカルのパスとトークンを含まない', async () => {
+    const { path, directory } = createFile({ content: 'broken' });
+    const token = 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE';
+    const issues: readonly QaEvidencePublishIssue[] = [
+      await failPublish(createGitHub(), path),
+      await failPublish(
+        createGitHub({
+          failures: { 'release upload': { exitCode: 1, stderr: `${directory} ${token}` } },
+        }),
+      ),
+      { code: 'evidence_unreadable' },
+      { code: 'evidence_name_mismatched' },
+      { code: 'evidence_kind_not_allowed' },
+      { code: 'release_is_draft' },
+      { code: 'release_immutable' },
+      { code: 'release_full' },
+      { code: 'asset_conflict', reason: 'digest' },
+      { code: 'asset_conflict', reason: 'incomplete' },
+      { code: 'asset_unverified', reason: 'digest' },
+      { code: 'repository_mismatched' },
+      { code: 'release_write_denied' },
+    ];
+    const messages = issues.map(describeQaEvidencePublishIssue);
+    expect(new Set(messages).size).toBe(issues.length);
+    messages.forEach((message) => {
+      expect(message).not.toBe('');
+      expect(message).not.toContain(directory);
+      expect(message).not.toContain(token);
+    });
+  });
+});
