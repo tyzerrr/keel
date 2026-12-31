@@ -357,9 +357,9 @@ describe('acquireQaMachineLocks', () => {
 });
 
 const CONTENDER_SOURCE = `
-import { closeSync, existsSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-const [moduleUrl, root, index, rounds, dies] = process.argv.slice(1);
+const [moduleUrl, root, index, rounds, dies, deadPid] = process.argv.slice(1);
 const { acquireQaMachineLocks } = await import(moduleUrl);
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const inside = join(root, 'inside');
@@ -395,9 +395,15 @@ for (let round = 0; round < Number(rounds); ) {
     writeFileSync(join(root, 'overlap-' + index), '');
     process.exit(1);
   }
-  pause(1);
   unlinkSync(inside);
-  if (dies === 'true') process.exit(0);
+  if (round % 4 !== 0) {
+    const [path] = acquired.value.paths;
+    const owner = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync(path + '.' + index, JSON.stringify({ ...owner, pid: Number(deadPid) }));
+    renameSync(path + '.' + index, path);
+    continue;
+  }
+  if (dies === 'true' && round === Number(rounds)) process.exit(0);
   acquired.value.release();
 }
 `;
@@ -405,7 +411,8 @@ for (let round = 0; round < Number(rounds); ) {
 describe('2 つ以上のプロセスの競争', () => {
   it('持ち主が死ぬことを挟んでも、同時に 2 つのプロセスがロックを持つことは無い', async () => {
     const root = createTempDir();
-    writeOwner(join(root, 'locks'), API_KEY, readDeadPid());
+    const deadPid = readDeadPid();
+    writeOwner(join(root, 'locks'), API_KEY, deadPid);
     const moduleUrl = new URL('./qa-machine-lock.ts', import.meta.url).href;
     const contenders = Array.from({ length: 8 }, (_, index) => {
       const child = spawn(
@@ -417,8 +424,9 @@ describe('2 つ以上のプロセスの競争', () => {
           moduleUrl,
           root,
           String(index),
-          '20',
+          '60',
           String(index % 2 === 0),
+          String(deadPid),
         ],
         { stdio: ['ignore', 'ignore', 'inherit'] },
       );
@@ -435,7 +443,11 @@ describe('2 つ以上のプロセスの競争', () => {
     writeFileSync(join(root, 'go'), '');
     const exitCodes = (await Promise.all(exits)).map(([code]) => code);
 
-    expect(readdirSync(root).filter((name) => /^(?:overlap|broken)-/.test(name))).toEqual([]);
+    expect(
+      readdirSync(root)
+        .filter((name) => /^(?:overlap|broken)-/.test(name))
+        .map((name) => `${name}: ${readFileSync(join(root, name), 'utf8')}`),
+    ).toEqual([]);
     expect(exitCodes).toEqual(contenders.map(() => 0));
     expect(existsSync(join(root, 'inside'))).toBe(false);
   }, 40_000);
