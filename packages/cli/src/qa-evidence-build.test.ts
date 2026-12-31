@@ -155,13 +155,19 @@ import { saveQaEvidence } from ${JSON.stringify(BUILD_MODULE)};
 const [root, source, writer, writers, rounds] = process.argv.slice(1);
 const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'));
 const archive = { manifest, content: readFileSync(source), sha256: '' };
+const deadline = performance.now() + 30_000;
 const results = Array.from({ length: Number(rounds) }, (_, round) => {
   const gate = join(root, 'gate-' + round);
   const directory = join(root, 'output-' + round);
   mkdirSync(gate, { recursive: true });
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(gate, writer), '');
-  while (readdirSync(gate).length < Number(writers)) {}
+  while (readdirSync(gate).length < Number(writers)) {
+    if (performance.now() > deadline) {
+      process.stderr.write('同時に書く相手のプロセスが、30 秒待ってもそろいませんでした');
+      process.exit(1);
+    }
+  }
   return saveQaEvidence({ directory, archive }).match(() => 'saved', ({ code }) => code);
 });
 process.stdout.write(JSON.stringify(results));
