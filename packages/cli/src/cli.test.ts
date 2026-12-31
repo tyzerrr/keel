@@ -752,6 +752,12 @@ describe('runCli の qa report', () => {
     ['gh pr comment', COMMENT_URL],
   ]);
 
+  const readCommitIds = ({ args }: ExecParams): string =>
+    args
+      .filter((arg) => arg.endsWith('^{commit}'))
+      .map((arg) => arg.replace('^{commit}', ''))
+      .join('\n');
+
   const githubExec: ExecRunner = (params) =>
     okAsync(
       newCheckResult({
@@ -759,7 +765,7 @@ describe('runCli の qa report', () => {
         ok: true,
         durationMs: 1,
         exitCode: 0,
-        stdout: githubOutputs.get(params.name) ?? '',
+        stdout: githubOutputs.get(params.name) ?? readCommitIds(params),
         stderr: '',
       }),
     );
