@@ -69,7 +69,7 @@ import {
 import { acquireQaLaneLock, newQaFailure, pickHigherPriorityQaFailure } from './qa-guard.ts';
 import {
   acquireQaMachineLocks,
-  newQaMachineLockKeys,
+  parseQaMachineLockKeys,
   resolveQaLocksDir,
 } from './qa-machine-lock.ts';
 import type { QaMachineLockReclaim, QaMachineLocks } from './qa-machine-lock.type.ts';
@@ -661,26 +661,22 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
   const acquireMachineLocks = (): Result<void, QaFailure> =>
     resolveQaLocksDir(deps.homeDir)
       .andThen((locksDir) =>
-        acquireQaMachineLocks(
-          {
-            locksDir,
-            keys: newQaMachineLockKeys({
-              databaseUrl,
-              ports: [apiPort, mode === 'full' ? webPort : null].filter((port) => port !== null),
-            }),
-            runId,
+        parseQaMachineLockKeys({
+          databaseUrl,
+          ports: [apiPort, mode === 'full' ? webPort : null].filter((port) => port !== null),
+        }).map((keys) => ({ locksDir, keys, runId })),
+      )
+      .andThen((request) =>
+        acquireQaMachineLocks(request, {
+          now: deps.now,
+          currentPid: deps.currentPid,
+          isProcessAlive: deps.isProcessAlive,
+          onReclaimed: (reclaim) => {
+            const note = redactLocalPaths(describeReclaim(reclaim), localPaths);
+            reclaimNotes.push(note);
+            deps.onNotice(note);
           },
-          {
-            now: deps.now,
-            currentPid: deps.currentPid,
-            isProcessAlive: deps.isProcessAlive,
-            onReclaimed: (reclaim) => {
-              const note = redactLocalPaths(describeReclaim(reclaim), localPaths);
-              reclaimNotes.push(note);
-              deps.onNotice(note);
-            },
-          },
-        ),
+        }),
       )
       .map((acquired) => {
         machineLocks = acquired;
