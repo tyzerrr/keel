@@ -65,6 +65,21 @@ export {
   QaTestsReportSchema,
 } from './qa.type.ts';
 export {
+  checkQaEvidence,
+  newQaEvidenceAssetName,
+  parseQaEvidenceAssetName,
+  readQaEvidence,
+} from './qa-evidence.ts';
+export {
+  type QaEvidence,
+  type QaEvidenceAssetName,
+  type QaEvidenceCheckRequest,
+  type QaEvidenceFacts,
+  type QaEvidenceIssue,
+  type QaEvidenceManifest,
+  QaEvidenceManifestSchema,
+} from './qa-evidence.type.ts';
+export {
   categoryForQaExitCode,
   compareQaExitCodePriority,
   exitCodeForQaCategory,
