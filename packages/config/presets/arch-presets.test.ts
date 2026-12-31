@@ -346,7 +346,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
         "export const isInvoice = (x: unknown): x is object => typeof x === 'object';",
         'export const readInvoice = (raw: unknown) => InvoiceSchema.parse(raw);',
         'export const port = (raw: { readonly unwrapOr: (n: number) => number }) => raw.unwrapOr(3000);',
-        "export const listRoute = createRoute({ method: 'get', path: apiPath });",
+        "export const listRoute = keelRoute({ method: 'get', path: apiPath, access: ['admin'] });",
         'export const parseInvoiceId = (raw: string) => raw;',
         'export const closeInvoice = (dryRun: boolean) => dryRun;',
         'export const stampInvoice = () => Date.now();',
