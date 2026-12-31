@@ -54,6 +54,7 @@ import {
 import { evaluateQaCoverage, extractQaObservedCalls, newQaObligations } from './qa-plan.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
+import { openQaRunDir } from './qa-run-store.ts';
 import { CommandNameSchema, type DirectoryPath, DurationMsSchema } from './runner.type.ts';
 
 const TEST_TIMEOUT_MS = DurationMsSchema.parse(3_600_000);
@@ -271,10 +272,15 @@ const runQaPhases = (
 ): ResultAsync<QaRunReport, InternalError> => {
   const deps = resolveQaDeps(rawDeps);
   const runId: QaRunId = deps.newRunId();
+  const validatedArgs = validateQaRunArgs(rawOptions);
   const session = createQaEnvSession({
     mode: 'full',
     runId,
     runDirSubdir: 'qa-runs',
+    openRunDir: (git) =>
+      validatedArgs.asyncAndThen((validated) =>
+        openQaRunDir({ args: validated, runId, git }, { ...deps, homeDir: rawDeps.homeDir }),
+      ),
     deps,
     localPaths,
   });
@@ -284,7 +290,7 @@ const runQaPhases = (
   let guardSummary: QaPostRunGuardSummary | null = null;
 
   const preflight = (): ResultAsync<void, QaFailure> =>
-    validateQaRunArgs(rawOptions).asyncAndThen((validated) =>
+    validatedArgs.asyncAndThen((validated) =>
       session.preparePreflight({
         cwd: validated.cwd,
         onConfigured: () => {

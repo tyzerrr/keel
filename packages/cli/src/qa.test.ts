@@ -1,7 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -28,11 +31,15 @@ import {
   type QaKillRequest,
   QaLockFileSchema,
   type QaRunDeps,
+  type QaRunId,
   QaRunIdSchema,
   type QaRunReport,
   QaRunReportSchema,
   type QaServiceName,
 } from './qa.type.ts';
+import { runQaReport } from './qa-report-command.ts';
+import { QaRunStartSchema } from './qa-run-store.type.ts';
+import { runExec } from './runner.ts';
 import {
   type CheckResult,
   CheckResultSchema,
@@ -41,6 +48,7 @@ import {
   type ExecParams,
   type ExitCode,
   ExitCodeSchema,
+  ProcessOutputSchema,
 } from './runner.type.ts';
 import { VerifyReportSchema } from './verify.type.ts';
 
@@ -156,6 +164,9 @@ type WorldOptions = {
   readonly interruptOn?: string;
   readonly extractFeatureMap?: QaExtractFeatureMap;
   readonly homeDir?: DirectoryPath;
+  readonly cwd?: string;
+  readonly runId?: QaRunId;
+  readonly realGit?: boolean;
 };
 
 type FakeDaemon = {
@@ -166,6 +177,7 @@ type FakeDaemon = {
 
 type World = {
   readonly cwd: string;
+  readonly runsDir: string;
   readonly calls: ExecParams[];
   readonly daemons: FakeDaemon[];
   readonly kills: QaKillRequest[];
@@ -194,7 +206,9 @@ const stepKey = (params: ExecParams): string =>
   params.name === 'git' ? `git:${readGitSubcommand(params.args)}` : params.name;
 
 const createWorld = (options: WorldOptions = {}): World => {
-  const cwd = createProject(options.config);
+  const cwd = options.cwd ?? createProject(options.config);
+  const runsDir = join(createProject(), 'qa-runs');
+  const runId = options.runId ?? RUN_ID;
   writeKeelE2ePackage(cwd);
   const calls: ExecParams[] = [];
   const daemons: FakeDaemon[] = [];
@@ -208,6 +222,7 @@ const createWorld = (options: WorldOptions = {}): World => {
 
   const outputs: Readonly<Record<string, StepOverride>> = {
     'git-rev-parse': { stdout: '9c31a2f0000000000000000000000000000000ab' },
+    'git-common-dir': { stdout: cwd },
     'playwright-list': {
       stdout: newPlaywrightJson(cwd, options.listTests ?? [{ title: T1 }, { title: T2 }]),
     },
@@ -226,13 +241,16 @@ const createWorld = (options: WorldOptions = {}): World => {
 
   const deps: QaRunDeps = {
     now: () => clock,
-    newRunId: () => RUN_ID,
-    env: options.env ?? {},
+    newRunId: () => runId,
+    env: { KEEL_QA_RUNS_DIR: runsDir, ...options.env },
     exec: (params) => {
       calls.push(params);
       clock += 5;
       if (options.interruptOn === params.name) {
         interrupted = true;
+      }
+      if (options.realGit === true && params.command === 'git') {
+        return runExec(params);
       }
       return okAsync(newCheckResult(params.name, outputs[stepKey(params)] ?? {}));
     },
@@ -264,7 +282,7 @@ const createWorld = (options: WorldOptions = {}): World => {
       if (options.interruptOn === 'READINESS') {
         interrupted = true;
       }
-      return okAsync(options.health?.(url) ?? { status: 200, runId: RUN_ID });
+      return okAsync(options.health?.(url) ?? { status: 200, runId });
     },
     currentPid: () => ProcessIdSchema.parse(4242),
     isProcessAlive: (pid) => alive.has(pid),
@@ -285,7 +303,7 @@ const createWorld = (options: WorldOptions = {}): World => {
       : { extractFeatureMap: options.extractFeatureMap }),
     homeDir: options.homeDir ?? DirectoryPathSchema.parse('/home/tester'),
   };
-  return { cwd, calls, daemons, kills, portChecks, lockSnapshots, deps };
+  return { cwd, runsDir, calls, daemons, kills, portChecks, lockSnapshots, deps };
 };
 
 const run = async (
@@ -357,6 +375,8 @@ describe('runQa の正常系ライフサイクル', () => {
     expect(world.calls.map((call) => call.name)).toEqual([
       'git-rev-parse',
       'git-status',
+      'git-common-dir',
+      'git-remote',
       'docker-compose-up',
       'docker-compose-ps',
       'db-recreate',
@@ -709,6 +729,252 @@ describe('runQa の PREFLIGHT 失敗', () => {
       error: { code: 'backend_unsupported' },
     });
     expect(world.calls).toEqual([]);
+  });
+});
+
+describe('runQa の実行記録の保存先', () => {
+  const git = (cwd: string, ...args: readonly string[]): string =>
+    execFileSync('git', [...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+      },
+    }).trim();
+
+  const createRepo = (remote?: string): string => {
+    const repo = join(realpathSync(createProject()), 'invoice');
+    mkdirSync(repo);
+    git(repo, 'init', '-q');
+    git(repo, 'config', 'user.name', 't');
+    git(repo, 'config', 'user.email', 't@example.com');
+    git(repo, 'config', 'commit.gpgsign', 'false');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+    if (remote !== undefined) {
+      git(repo, 'remote', 'add', 'origin', remote);
+    }
+    return repo;
+  };
+
+  const addWorktree = (repo: string, name: string): string => {
+    const worktree = join(repo, '..', name);
+    git(repo, 'worktree', 'add', '-q', worktree);
+    return worktree;
+  };
+
+  const listFiles = (dir: string): readonly string[] =>
+    existsSync(dir)
+      ? readdirSync(dir, { recursive: true, encoding: 'utf8' })
+          .map((name) => join(dir, name))
+          .toSorted()
+      : [];
+
+  it('worktree を消しても、実行記録は保存先に残る', async () => {
+    const repo = createRepo('git@github.com:acme/invoice.git');
+    const worktree = addWorktree(repo, 'feature');
+    const world = createWorld({ cwd: worktree, realGit: true });
+
+    const report = await run(world, { grep: 'QA-invoice' });
+    git(repo, 'worktree', 'remove', '--force', worktree);
+
+    const store = join(world.runsDir, 'github.com/acme/invoice', RUN_ID);
+    expect(existsSync(worktree)).toBe(false);
+    expect(report.ok).toBe(true);
+    expect(JSON.parse(readFileSync(join(store, 'report.json'), 'utf8'))).toEqual(report);
+    expect(
+      QaRunStartSchema.parse(JSON.parse(readFileSync(join(store, 'started.json'), 'utf8'))),
+    ).toMatchObject({
+      runId: RUN_ID,
+      headSha: git(repo, 'rev-parse', 'HEAD'),
+      qaSha: null,
+      spec: null,
+      grep: 'QA-invoice',
+      projectPath: '.',
+    });
+    expect(readdirSync(store)).toEqual(
+      expect.arrayContaining(['playwright-test.log', 'playwright.qa.config.mjs', 'tests.json']),
+    );
+  });
+
+  it('keel.qa.run/v1 の成果物とログのパスは、worktree からの相対パスのまま変わらない', async () => {
+    const world = createWorld({
+      runTests: [
+        {
+          title: T1,
+          status: 'unexpected',
+          results: [
+            {
+              ...failed,
+              attachments: [
+                { name: 'trace', path: '__RUN_DIR__/test-results/a/trace.zip' },
+                {
+                  name: 'screenshot',
+                  contentType: 'image/png',
+                  path: '__RUN_DIR__/test-results/a/test-failed-1.png',
+                },
+              ],
+            },
+          ],
+        },
+        { title: T2, status: 'expected', results: [passed] },
+      ],
+    });
+    const report = QaRunReportSchema.parse(
+      (
+        await runQa(
+          { cwd: world.cwd },
+          {
+            ...world.deps,
+            exec: (params) =>
+              (world.deps.exec ?? runExec)(params).map((result) => ({
+                ...result,
+                stdout: ProcessOutputSchema.parse(
+                  result.stdout.replaceAll('__RUN_DIR__', join(world.cwd, RUN_DIR)),
+                ),
+              })),
+          },
+        )
+      )._unsafeUnwrap(),
+    );
+
+    expect(lstatSync(join(world.cwd, RUN_DIR)).isSymbolicLink()).toBe(true);
+    expect(report.tests.failures[0]?.artifacts).toEqual({
+      trace: `${RUN_DIR}/test-results/a/trace.zip`,
+      screenshots: [`${RUN_DIR}/test-results/a/test-failed-1.png`],
+    });
+    expect(report.error).toMatchObject({
+      code: 'test_failed',
+      logPath: `${RUN_DIR}/playwright-test.log`,
+    });
+    expect(JSON.stringify(report)).not.toContain(world.runsDir);
+  });
+
+  it('keel qa report は、同じ保存先にある別の worktree の新しい実行を拾わない', async () => {
+    const repo = createRepo('git@github.com:acme/invoice.git');
+    const newerRunId = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+    const older = createWorld({ cwd: repo, realGit: true });
+    const env = { KEEL_QA_RUNS_DIR: older.runsDir };
+    const newer = createWorld({
+      cwd: addWorktree(repo, 'feature'),
+      realGit: true,
+      runId: newerRunId,
+      env,
+    });
+    await run(older);
+    await run(newer);
+
+    const reportOf = async (cwd: string) =>
+      (
+        await runQaReport(
+          { cwd },
+          { exec: runExec, homeDir: DirectoryPathSchema.parse('/home/tester') },
+        )
+      )._unsafeUnwrap();
+
+    expect(readdirSync(join(older.runsDir, 'github.com/acme/invoice')).toSorted()).toEqual([
+      RUN_ID,
+      newerRunId,
+    ]);
+    expect((await reportOf(older.cwd)).markdownPath).toBe(`${RUN_DIR}/qa-report.md`);
+    expect((await reportOf(newer.cwd)).markdownPath).toBe(
+      `.keel/qa-runs/${newerRunId}/qa-report.md`,
+    );
+    expect(await reportOf(addWorktree(repo, 'unused'))).toMatchObject({
+      ok: false,
+      error: { code: 'run_not_found' },
+    });
+  });
+
+  it('保存先を作れなければ PREFLIGHT で止め、worktree の中へ戻さない', async () => {
+    const blocked = join(createProject(), 'blocked');
+    writeFileSync(blocked, '');
+    const world = createWorld({ env: { KEEL_QA_RUNS_DIR: blocked } });
+
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      category: 'infra_error',
+      error: { phase: 'PREFLIGHT', code: 'evidence_dir_unavailable' },
+    });
+    expect(phaseNames(report)).toEqual(['PREFLIGHT', 'COLLECT', 'TEARDOWN']);
+    expect(callNamed(world, 'docker-compose-up')).toBeUndefined();
+    expect(existsSync(join(world.cwd, RUN_DIR))).toBe(false);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('KEEL_QA_RUNS_DIR が相対パスなら PREFLIGHT で止める', async () => {
+    const world = createWorld({ env: { KEEL_QA_RUNS_DIR: 'qa-runs' } });
+
+    const report = await run(world);
+
+    expect(report).toMatchObject({
+      exitCode: 2,
+      category: 'usage_error',
+      error: { phase: 'PREFLIGHT', code: 'config_invalid' },
+    });
+    expect(report.error?.message).toContain('KEEL_QA_RUNS_DIR');
+    expect(listFiles(world.cwd).filter((path) => path.includes('qa-runs'))).toEqual([]);
+    expectCollectAndTeardown(world, report);
+  });
+
+  it('KEEL_QA_RUNS_DIR が無ければホームの下に置く', async () => {
+    const home = createProject();
+    const world = createWorld({
+      homeDir: DirectoryPathSchema.parse(home),
+      env: { KEEL_QA_RUNS_DIR: undefined },
+    });
+
+    expect((await run(world)).ok).toBe(true);
+    expect(
+      listFiles(join(home, '.keel/qa-runs/local')).filter((path) => path.endsWith('report.json')),
+    ).toHaveLength(1);
+  });
+
+  it('認証情報つきのリモート URL を、パスにもログにも結果にも残さない', async () => {
+    const world = createWorld({
+      cwd: createRepo('https://user:hunter2@github.com/acme/invoice.git'),
+      realGit: true,
+    });
+
+    const report = await run(world);
+
+    const files = [...listFiles(world.runsDir), ...listFiles(join(world.cwd, '.keel'))];
+    const contents = files
+      .filter((path) => lstatSync(path).isFile())
+      .map((path) => readFileSync(path, 'utf8'));
+    expect(files).toContain(join(world.runsDir, 'github.com/acme/invoice', RUN_ID, 'report.json'));
+    expect([JSON.stringify(report), ...files, ...contents].join('\n')).not.toContain('hunter2');
+  });
+
+  it('リモートの無いリポジトリでも動く', async () => {
+    const world = createWorld({ cwd: createRepo(), realGit: true });
+
+    expect((await run(world)).ok).toBe(true);
+    expect(readdirSync(join(world.runsDir, 'local'))).toEqual([
+      expect.stringMatching(/^invoice-[0-9a-f]{8}$/),
+    ]);
+  });
+
+  it('ロックを取れなかった実行は、保存先に跡を残さない', async () => {
+    const world = createWorld({ alivePids: [777] });
+    mkdirSync(join(world.cwd, '.keel'));
+    writeFileSync(
+      join(world.cwd, '.keel', 'qa.lock'),
+      JSON.stringify({
+        pid: 777,
+        pgids: [],
+        runId: 'qr_20261220_080000_aaaa',
+        acquiredAt: '2026-12-20T08:00:00.000Z',
+      }),
+    );
+
+    expect((await run(world)).error?.code).toBe('lane_busy');
+    expect(existsSync(world.runsDir)).toBe(false);
   });
 });
 

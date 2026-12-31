@@ -476,7 +476,7 @@ const pickDatabaseService = (services: readonly string[]): string | null =>
   (services.length === 1 ? (services[0] ?? null) : null);
 
 export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => {
-  const { mode, runId, runDirSubdir, excludeKeelFromGitDirty, deps, localPaths } = params;
+  const { mode, runId, excludeKeelFromGitDirty, deps, localPaths } = params;
   const stepFailure = newStepFailure(localPaths, params.redactStepOutput ?? keepStepOutput);
   const phases: QaPhaseResult[] = [];
   const daemons: QaDaemonHandle[] = [];
@@ -587,6 +587,19 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
             ),
       );
 
+  const openRunDir = (validCwd: DirectoryPath): ResultAsync<DirectoryPath | null, QaFailure> => {
+    if (params.runDirSubdir === 'qa-runs') {
+      return params.openRunDir({ sha: gitSha, dirty: gitDirty });
+    }
+    const directory = newDirectoryPath(join(validCwd, '.keel', params.runDirSubdir, runId));
+    return okAsync(
+      ensureDirectory(directory).match(
+        () => directory,
+        () => null,
+      ),
+    );
+  };
+
   const preparePreflight = (options: QaEnvPreflightOptions): ResultAsync<void, QaFailure> =>
     requireDirectory(options.cwd)
       .andThen((validCwd) =>
@@ -615,13 +628,12 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
               },
             ),
           )
-          .map((acquired) => {
+          .andThen((acquired) => {
             lock = acquired;
-            const directory = newDirectoryPath(join(validCwd, '.keel', runDirSubdir, runId));
-            runDir = ensureDirectory(directory).match(
-              () => directory,
-              () => null,
-            );
+            return openRunDir(validCwd);
+          })
+          .map((directory) => {
+            runDir = directory;
           }),
       )
       .andThen(() => (options.afterLock === undefined ? okAsync(undefined) : options.afterLock()))

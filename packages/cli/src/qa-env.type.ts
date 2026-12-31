@@ -37,10 +37,6 @@ export const QaEnvModeSchema = z.enum(['full', 'api']);
 
 export type QaEnvMode = z.infer<typeof QaEnvModeSchema>;
 
-export const QaRunDirSubdirSchema = z.enum(['qa-runs', 'qa-seed-runs']);
-
-export type QaRunDirSubdir = z.infer<typeof QaRunDirSubdirSchema>;
-
 export const QaDatabaseUrlSchema = z.string().min(1).brand<'QaDatabaseUrl'>();
 
 export type QaDatabaseUrl = z.infer<typeof QaDatabaseUrlSchema>;
@@ -158,10 +154,15 @@ export type QaEnvState = {
 
 export type QaRedactStepOutput = (output: string) => string;
 
-export type QaEnvSessionParams = {
+export type QaOpenRunDir = (git: QaGitState) => ResultAsync<DirectoryPath, QaFailure>;
+
+export type QaEnvRunDirParams =
+  | { readonly runDirSubdir: 'qa-seed-runs' }
+  | { readonly runDirSubdir: 'qa-runs'; readonly openRunDir: QaOpenRunDir };
+
+export type QaEnvSessionParams = QaEnvRunDirParams & {
   readonly mode: QaEnvMode;
   readonly runId: QaRunId;
-  readonly runDirSubdir: QaRunDirSubdir;
   readonly excludeKeelFromGitDirty?: boolean;
   readonly deps: ResolvedQaDeps;
   readonly localPaths: QaLocalPaths;
