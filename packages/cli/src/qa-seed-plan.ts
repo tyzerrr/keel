@@ -63,7 +63,7 @@ const URL_CREDENTIALS_PATTERN = /(:\/\/[^\s/:]*):(?!\d{1,5}(?:[/?#]|$))[^\s/"]+@
 const JSON_STRING_PROPERTY_PATTERN = /"([^"\\]{1,64})"(\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)/g;
 
 const AUTHORIZATION_HEADER_PATTERN =
-  /\b(authorization["']?\s*[:=]\s*["']?)(?:bearer|basic)\s+[^\s"',;]+/gi;
+  /\b(authorization["']?\s*[:=]\s*["']?)(?:digest\s+(?=\w+=)[^\r\n]*|(?:bearer|basic|token|api[-_]?key|digest)\s+[^\s"',;]+)/gi;
 
 const AUTH_SCHEME_PATTERN = /\b(bearer|basic)\s+([A-Za-z0-9\-._~+/]+=*)/gi;
 
@@ -73,15 +73,15 @@ const BASE64_PATTERN = /^[A-Za-z0-9+/]{16,}=*$/;
 
 const BASIC_CREDENTIALS_PATTERN = /^[^\p{Cc}\uFFFD]*:[^\p{Cc}\uFFFD]*$/u;
 
-const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{2,}\.eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\b/g;
+const JWT_PATTERN = /(?<![\w-])((?:[\w-]{0,32}-)?)eyJ[\w-]{2,}\.eyJ[\w-]{2,}\.[\w-]{2,}/g;
 
 const KNOWN_KEY_PATTERN =
-  /(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|[rs]k_(?:live|test)_[A-Za-z0-9]{10,})/g;
+  /(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|[rs]k_(?:live|test)_[A-Za-z0-9]{10,}|sk-(?=[A-Za-z_-]{0,40}\d)[\w-]{32,}|AIza[\w-]{35,}|glpat-[\w-]{20,}(?:\.\w{2,})*|npm_[A-Za-z0-9]{36,})/g;
 
 const PARAMETER_NAME_PATTERN = /(?<![\w.-])([\w.-]+)(?:=|[ \t]{1,4}=[ \t]{1,4})(?!=)/g;
 
 const PARAMETER_VALUE_PATTERN =
-  /^(?:(?:bearer|basic)\s+)?(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?:(?![&;,"')\]}]{1,8}(?:\s|$|[\w.-]+=))\S)+)/i;
+  /^(?:(?:bearer|basic|token|api[-_]?key|digest)\s+)?(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?:(?![&;,"')\]}]{1,8}(?:\s|$|[\w.-]+=))\S)+)/i;
 
 const NON_SECRET_PARAMETER_VALUES: readonly string[] = ['true', 'false', 'null', 'undefined'];
 
@@ -229,7 +229,7 @@ export const redactQaSeedSecrets = (text: string): string =>
       .replace(AUTHORIZATION_HEADER_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
       .replace(BEARER_ONLY_PATTERN, QA_SEED_REDACTED_MARKER)
       .replace(AUTH_SCHEME_PATTERN, redactAuthScheme)
-      .replace(JWT_PATTERN, QA_SEED_REDACTED_MARKER)
+      .replace(JWT_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
       .replace(KNOWN_KEY_PATTERN, QA_SEED_REDACTED_MARKER),
   );
 
@@ -602,6 +602,11 @@ export const parseQaSeedPassObservation = (params: {
 const containsRunId = (value: string, runIds: readonly QaRunId[]): boolean =>
   runIds.some((runId) => value.includes(runId));
 
+const newVolatileKey = (stableKeys: readonly string[], attempt = 0): string => {
+  const candidate = attempt === 0 ? QA_SEED_VOLATILE_MARKER : `<volatile:${attempt}>`;
+  return stableKeys.includes(candidate) ? newVolatileKey(stableKeys, attempt + 1) : candidate;
+};
+
 const diffValues = (params: {
   readonly left: QaSeedJsonValue;
   readonly right: QaSeedJsonValue;
@@ -655,8 +660,9 @@ const diffValues = (params: {
       }),
     ]);
     if (stableKeys.length < keys.length) {
-      volatiles.push(newJsonPath(formatChildPath(path, QA_SEED_VOLATILE_MARKER)));
-      entries.push([QA_SEED_VOLATILE_MARKER, QA_SEED_VOLATILE_MARKER]);
+      const volatileKey = newVolatileKey(stableKeys);
+      volatiles.push(newJsonPath(formatChildPath(path, volatileKey)));
+      entries.push([volatileKey, QA_SEED_VOLATILE_MARKER]);
     }
     return Object.fromEntries(
       entries.toSorted(([leftKey], [rightKey]) => compareStrings(leftKey, rightKey)),
