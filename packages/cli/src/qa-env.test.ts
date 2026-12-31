@@ -213,6 +213,7 @@ describe('createQaEnvSession', () => {
     expect(world.calls.map((call) => call.name)).toEqual([
       'git-rev-parse',
       'git-status',
+      'git-status-keel',
       'docker-compose-up',
       'docker-compose-ps',
       'db-recreate',
@@ -441,6 +442,7 @@ describe('createQaEnvSession', () => {
       expect(lockedAtGit).toEqual([
         ['git-rev-parse', true],
         ['git-status', true],
+        ['git-status-keel', true],
       ]);
       expect(world.calls.find((call) => call.name === 'git-status')?.args).toEqual([
         '--no-pager',
