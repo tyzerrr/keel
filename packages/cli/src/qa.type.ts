@@ -816,6 +816,7 @@ export const PlaywrightSpecSchema = z
     file: z.string(),
     line: QaCountSchema,
     tags: z.array(z.string()).readonly().default([]),
+    describeTitles: z.array(z.string()).readonly().default([]),
     tests: z.array(PlaywrightTestSchema).readonly().default([]),
   })
   .readonly();
@@ -824,6 +825,7 @@ export type PlaywrightSpec = z.infer<typeof PlaywrightSpecSchema>;
 
 export const PlaywrightSuiteSchema = z
   .object({
+    title: z.string().default(''),
     specs: z.array(PlaywrightSpecSchema).readonly().default([]),
     suites: z.array(z.unknown()).readonly().default([]),
   })
