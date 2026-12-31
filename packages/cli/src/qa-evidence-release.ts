@@ -23,8 +23,9 @@ import {
   type QaEvidenceUploadStep,
 } from './qa-evidence-release.type.ts';
 import { readQaGhJson, runQaGh } from './qa-gh.ts';
-import type { QaGhDeps } from './qa-gh.type.ts';
+import { type QaGhDeps, type QaGhEndpoint, QaGhEndpointSchema } from './qa-gh.type.ts';
 import { type QaMarkCount, QaMarkCountSchema } from './qa-mark.type.ts';
+import type { QaRepositoryName } from './qa-report-command.type.ts';
 import { type DirectoryPath, DirectoryPathSchema, TimeoutMsSchema } from './runner.type.ts';
 
 const UPLOAD_TIMEOUT_MS = TimeoutMsSchema.parse(600_000);
@@ -48,6 +49,9 @@ const readContent = Result.fromThrowable(
 const newByteCount = (content: Uint8Array): QaMarkCount => QaMarkCountSchema.parse(content.length);
 
 const newDirectoryPath = (path: string): DirectoryPath => DirectoryPathSchema.parse(path);
+
+const newImmutableReleasesEndpoint = (repository: QaRepositoryName): QaGhEndpoint =>
+  QaGhEndpointSchema.parse(`repos/${repository}/immutable-releases`);
 
 const readUpload = (
   file: QaFilePath,
@@ -75,6 +79,7 @@ const readUpload = (
             directory: newDirectoryPath(dirname(file)),
             audience,
             tag,
+            kind: manifest.kind,
             assetName,
             bytes: newByteCount(content),
             sha256: facts.evidence,
@@ -112,7 +117,7 @@ const requireMutableRepository = ({
     {
       cwd: upload.directory,
       command: 'api',
-      args: [`repos/${upload.audience.repository}/immutable-releases`],
+      endpoint: newImmutableReleasesEndpoint(upload.audience.repository),
       schema: GhImmutableReleasesSchema,
     },
     deps,
@@ -197,10 +202,10 @@ const newReceipt = (
   { url }: GhReleaseAsset,
 ): QaEvidenceReceipt => ({ decision: 'published', method, ...upload, url });
 
+const requirePublished = (release: GhRelease): Result<GhRelease, QaEvidencePublishIssue> =>
+  release.isDraft ? err({ code: 'release_is_draft' }) : ok(release);
+
 const requireRoom = (release: GhRelease): Result<void, QaEvidencePublishIssue> => {
-  if (release.isDraft) {
-    return err({ code: 'release_is_draft' });
-  }
   if (release.isImmutable) {
     return err({ code: 'release_immutable' });
   }
@@ -218,6 +223,16 @@ const verifyUploaded = (
       .map((asset) => newReceipt(step.upload, 'uploaded', asset)),
   );
 
+const reuseUploadedMeanwhile = (
+  step: QaEvidenceUploadStep,
+  uploadIssue: QaEvidencePublishIssue,
+): ResultAsync<QaEvidenceReceipt, QaEvidencePublishIssue> =>
+  requireRelease(step, uploadIssue)
+    .andThen(requirePublished)
+    .andThen((release) => matchAsset(findAsset(release, step.upload), step.upload))
+    .map((asset) => newReceipt(step.upload, 'reused', asset))
+    .mapErr(() => uploadIssue);
+
 const uploadAsset = (
   step: QaEvidenceUploadStep,
 ): ResultAsync<QaEvidenceReceipt, QaEvidencePublishIssue> =>
@@ -231,20 +246,24 @@ const uploadAsset = (
     step.deps,
   )
     .mapErr((issue): QaEvidencePublishIssue => issue)
-    .andThen(() => verifyUploaded(step));
+    .map((): QaEvidenceReceipt | null => null)
+    .orElse((issue) => reuseUploadedMeanwhile(step, issue))
+    .andThen((reused) => (reused === null ? verifyUploaded(step) : okAsync(reused)));
 
 const storeAsset = (
   step: QaEvidenceUploadStep,
 ): ResultAsync<QaEvidenceReceipt, QaEvidencePublishIssue> =>
-  openRelease(step).andThen((release) => {
-    const existing = findAsset(release, step.upload);
-    return existing === undefined
-      ? requireRoom(release).asyncAndThen(() => uploadAsset(step))
-      : matchAsset(existing, step.upload)
-          .mapErr((reason): QaEvidencePublishIssue => ({ code: 'asset_conflict', reason }))
-          .map((asset) => newReceipt(step.upload, 'reused', asset))
-          .asyncAndThen((receipt) => okAsync(receipt));
-  });
+  openRelease(step)
+    .andThen(requirePublished)
+    .andThen((release) => {
+      const existing = findAsset(release, step.upload);
+      return existing === undefined
+        ? requireRoom(release).asyncAndThen(() => uploadAsset(step))
+        : matchAsset(existing, step.upload)
+            .mapErr((reason): QaEvidencePublishIssue => ({ code: 'asset_conflict', reason }))
+            .map((asset) => newReceipt(step.upload, 'reused', asset))
+            .asyncAndThen((receipt) => okAsync(receipt));
+    });
 
 export const publishQaEvidence = (
   { file, ...request }: QaEvidencePublishRequest,
@@ -267,6 +286,19 @@ const MISMATCH_LABELS = {
   digest: 'ダイジェストが違います',
 } as const satisfies Readonly<Record<QaEvidenceAssetMismatch, string>>;
 
+const describeAssetConflict = (reason: QaEvidenceAssetMismatch): string => {
+  switch (reason) {
+    case 'incomplete':
+      return '同じ名前で、上げ終わっていないアセットが Release に残っています。ほかの実行が上げている最中でなければ、そのアセットを Release から消して、もう一度実行してください';
+    case 'digest_missing':
+      return '同じ名前の証跡が既にありますが、GitHub がダイジェストを返さないので、同じ中身かを確かめられません。上書きはしません。Release のアセットを確認してください';
+    case 'missing':
+    case 'size':
+    case 'digest':
+      return `同じ名前で中身の違う証跡が既にあります（${MISMATCH_LABELS[reason]}）。上書きはしません。Release のアセットを確認してください`;
+  }
+};
+
 export const describeQaEvidencePublishIssue = (issue: QaEvidencePublishIssue): string => {
   switch (issue.code) {
     case 'evidence_unreadable':
@@ -284,7 +316,7 @@ export const describeQaEvidencePublishIssue = (issue: QaEvidencePublishIssue): s
     case 'release_full':
       return `証跡の Release のアセットが上限（${MAX_RELEASE_ASSETS} 個）に達しています`;
     case 'asset_conflict':
-      return `同じ名前で中身の違う証跡が既にあります（${MISMATCH_LABELS[issue.reason]}）。上書きはしません。Release のアセットを確認してください`;
+      return describeAssetConflict(issue.reason);
     case 'asset_unverified':
       return `上げた証跡を確認できません（${MISMATCH_LABELS[issue.reason]}）。もう一度実行してください`;
     default:
