@@ -15,6 +15,7 @@ import type { QaAttempt, QaAttemptOutcome } from './qa-attempts.type.ts';
 import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
 import {
   QA_EVIDENCE_MAX_ARCHIVE_BYTES,
+  QA_EVIDENCE_MAX_JSON_BYTES,
   type QaEvidence,
   type QaEvidenceArchive,
   type QaEvidenceAssetName,
@@ -145,10 +146,13 @@ const parseJsonText = Result.fromThrowable(
 const readJson = (
   entries: readonly QaTarEntry[],
   target: QaEvidencePath,
-): Result<unknown, 'missing' | 'invalid_json'> => {
+): Result<unknown, 'missing' | 'too_large' | 'invalid_json'> => {
   const content = entries.find(({ path }) => path === target)?.content;
-  return content === undefined
-    ? err('missing')
+  if (content === undefined) {
+    return err('missing');
+  }
+  return content.length > QA_EVIDENCE_MAX_JSON_BYTES
+    ? err('too_large')
     : parseJsonText(Buffer.from(content).toString('utf8')).andThen((raw) =>
         Buffer.from(renderQaEvidenceJson(raw)).equals(content) ? ok(raw) : err('invalid_json'),
       );
@@ -236,6 +240,16 @@ const hasPassingDetails = ({ guard, tests, phases, teardown }: QaRunReport): boo
   phases.every(({ ok: isPhaseOk }) => isPhaseOk) &&
   teardown.ok;
 
+const hasCoherentOpenPoints = ({ tests, coverage }: QaRunReport): boolean => {
+  const pendingInCases = tests.cases.flatMap(({ pending }) => pending);
+  return (
+    hasSameItems(tests.pending, pendingInCases) &&
+    (coverage.status === 'unavailable' ||
+      coverage.total ===
+        coverage.covered.length + coverage.mismatched.length + coverage.untested.length)
+  );
+};
+
 const compareAttempts = (left: QaAttempt, right: QaAttempt): number =>
   compareText(readRunSecond(left.runId), readRunSecond(right.runId)) ||
   Date.parse(left.startedAt) - Date.parse(right.startedAt) ||
@@ -302,6 +316,9 @@ const findInconsistency = (params: {
   }
   if (report.ok && !hasPassingDetails(report)) {
     return 'passed_with_failures';
+  }
+  if (!hasCoherentOpenPoints(report)) {
+    return 'open_points';
   }
   if (
     current?.runId !== report.runId ||

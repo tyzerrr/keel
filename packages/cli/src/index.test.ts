@@ -1,11 +1,19 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type {
   QaEvidence,
+  QaEvidenceAssetName,
+  QaEvidenceCheckRequest,
+  QaEvidenceDrop,
+  QaEvidenceDropReason,
+  QaEvidenceFacts,
+  QaEvidenceFile,
   QaEvidenceHistory,
   QaEvidenceInconsistency,
   QaEvidenceIssue,
   QaEvidenceKind,
+  QaEvidenceManifest,
   QaEvidencePath,
+  QaEvidenceReleaseTag,
   QaMarkItem,
 } from './index.ts';
 import * as publicApi from './index.ts';
@@ -119,5 +127,19 @@ describe('@keel/cli の公開 API', () => {
     expectTypeOf<IssueOf<'mark_mismatched'>['items']>().toEqualTypeOf<readonly QaMarkItem[]>();
     expectTypeOf<QaEvidence['manifest']['kind']>().toEqualTypeOf<QaEvidenceKind>();
     expectTypeOf<QaEvidence['history']>().toEqualTypeOf<QaEvidenceHistory>();
+    expectTypeOf<QaEvidence['manifest']>().toEqualTypeOf<QaEvidenceManifest>();
+    expectTypeOf<QaEvidence['facts']>().toEqualTypeOf<QaEvidenceFacts>();
+    expectTypeOf<QaEvidenceManifest['files'][number]>().toEqualTypeOf<QaEvidenceFile>();
+    expectTypeOf<QaEvidenceManifest['dropped'][number]>().toEqualTypeOf<QaEvidenceDrop>();
+    expectTypeOf<QaEvidenceDrop['reason']>().toEqualTypeOf<QaEvidenceDropReason>();
+  });
+
+  it('証跡の検証と名前の関数の、引数と戻り値の型を、名前で使える', () => {
+    expectTypeOf(publicApi.checkQaEvidence).parameter(0).toEqualTypeOf<QaEvidenceCheckRequest>();
+    expectTypeOf(publicApi.newQaEvidenceAssetName).returns.toEqualTypeOf<QaEvidenceAssetName>();
+    expectTypeOf(publicApi.resolveQaEvidenceReleaseTag)
+      .returns.extract<{ readonly value: unknown }>()
+      .toHaveProperty('value')
+      .toEqualTypeOf<QaEvidenceReleaseTag>();
   });
 });

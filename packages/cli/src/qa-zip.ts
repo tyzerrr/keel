@@ -1,6 +1,11 @@
 import { crc32, inflateRawSync } from 'node:zlib';
 import { err, ok, Result } from 'neverthrow';
-import { type QaZipEntry, type QaZipEntryName, QaZipEntryNameSchema } from './qa-zip.type.ts';
+import {
+  QaInflatedSchema,
+  type QaZipEntry,
+  type QaZipEntryName,
+  QaZipEntryNameSchema,
+} from './qa-zip.type.ts';
 
 const END_SIGNATURE = Buffer.from('PK\x05\x06\0\0\0\0', 'latin1');
 const CENTRAL_SIGNATURE = Buffer.from('PK\x01\x02', 'latin1');
@@ -70,11 +75,19 @@ const readCentralEntry = (archive: Buffer, offset: number) => {
   };
 };
 
-const inflate = (data: Buffer, method: number, bytes: number): Buffer | null => {
+const inflate = (data: Buffer, method: number, bytes: number): Uint8Array | null => {
   if (method === STORED) {
     return data;
   }
-  return method === DEFLATED ? inflateRawSync(data, { maxOutputLength: Math.max(bytes, 1) }) : null;
+  if (method !== DEFLATED) {
+    return null;
+  }
+  const inflated = QaInflatedSchema.safeParse(
+    inflateRawSync(data, { maxOutputLength: Math.max(bytes, 1), info: true }),
+  );
+  return inflated.success && inflated.data.engine.bytesWritten === data.length
+    ? inflated.data.buffer
+    : null;
 };
 
 const readLocalEntry = (archive: Buffer, entry: ReturnType<typeof readCentralEntry>) => {
