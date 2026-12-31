@@ -1,9 +1,19 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fork, spawnSync } from 'node:child_process';
+import { on, once } from 'node:events';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
 
 const allowlistPath = fileURLToPath(
@@ -82,12 +92,63 @@ describe('外部パッケージの一覧', () => {
 
 const presetPath = fileURLToPath(new URL('../presets/dependency-cruiser.cjs', import.meta.url));
 const depcruiseBin = fileURLToPath(new URL('../node_modules/.bin/depcruise', import.meta.url));
+const cruiseWorkerPath = fileURLToPath(new URL('./cruise-worker.mjs', import.meta.url));
 
 const CruiseOutputSchema = z.object({
   summary: z.object({
     violations: z.array(z.object({ from: z.string(), rule: z.object({ name: z.string() }) })),
   }),
 });
+
+const newPresetReloadingConfig = (): string =>
+  `delete require.cache[require.resolve(${JSON.stringify(presetPath)})];\nmodule.exports = require(${JSON.stringify(presetPath)});\n`;
+
+const startCruiser = () => {
+  const child = fork(cruiseWorkerPath, {
+    execArgv: [],
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+  });
+  const stopped = Promise.all([
+    child.stderr === null ? '' : text(child.stderr),
+    once(child, 'exit'),
+  ]).then(
+    ([errors, [code]]) => `dependency-cruiser のプロセスが終了した (${String(code)})\n${errors}`,
+  );
+  const replies = on(child, 'message', { close: ['exit'] });
+  const readErrors = async (): Promise<string> => {
+    const reply = await replies.next();
+    return reply.done === true ? stopped : String(reply.value[0]);
+  };
+  const ready = readErrors();
+  return {
+    ready,
+    cruise: async (root: string, targets: readonly string[]): Promise<string> => {
+      expect(targets, '解析する対象が 1 つも無い').not.toEqual([]);
+      const outputTo = join(root, 'cruise-output.json');
+      const reply = readErrors();
+      child.send({ root, targets, outputTo }, () => undefined);
+      const errors = await reply;
+      expect(existsSync(outputTo), errors).toBe(true);
+      return readFileSync(outputTo, 'utf8');
+    },
+    stop: async (): Promise<void> => {
+      if (child.connected) {
+        child.disconnect();
+      }
+      await stopped;
+    },
+  };
+};
+
+const setUpCruiser = (): ((root: string, targets: readonly string[]) => Promise<string>) => {
+  let cruiser: ReturnType<typeof startCruiser>;
+  beforeAll(async () => {
+    cruiser = startCruiser();
+    await cruiser.ready;
+  });
+  afterAll(() => cruiser.stop());
+  return (root, targets) => cruiser.cruise(root, targets);
+};
 
 type Files = Readonly<Record<string, string>>;
 type Links = Readonly<Record<string, string>>;
@@ -106,7 +167,7 @@ const newProject = (files: Files, links: Links = {}): string => {
   });
   const root = join(base, 'project');
   for (const [path, content] of Object.entries({
-    '.dependency-cruiser.cjs': `module.exports = require(${JSON.stringify(presetPath)});\n`,
+    '.dependency-cruiser.cjs': newPresetReloadingConfig(),
     'package.json': '{"name":"fixture"}\n',
     ...files,
   })) {
@@ -120,16 +181,14 @@ const newProject = (files: Files, links: Links = {}): string => {
   return root;
 };
 
-const cruiseProject = (files: Files, links: Links = {}): readonly string[] => {
+const cruise = setUpCruiser();
+
+const cruiseProject = async (files: Files, links: Links = {}): Promise<readonly string[]> => {
   const targets = ['apps', 'packages', 'e2e'].filter((target) =>
     Object.keys(files).some((path) => path.startsWith(`${target}/`)),
   );
-  const { stdout } = spawnSync(
-    depcruiseBin,
-    ['--config', '.dependency-cruiser.cjs', '--output-type', 'json', ...targets],
-    { cwd: newProject(files, links), encoding: 'utf8' },
-  );
-  return CruiseOutputSchema.parse(JSON.parse(stdout))
+  const output = await cruise(newProject(files, links), targets);
+  return CruiseOutputSchema.parse(JSON.parse(output))
     .summary.violations.filter(({ rule }) => ALLOWLIST_RULE_PATTERN.test(rule.name))
     .map(({ from, rule }) => `${from} ${rule.name}`)
     .toSorted();
@@ -171,9 +230,9 @@ describe('一覧にない外部パッケージの import を禁止するルー�
   it.each([
     { label: 'インストール済み', suffix: '', installed: true },
     { label: '解決できない', suffix: '-unresolved', installed: false },
-  ])('$label のパッケージは、区分ごとの一覧にあるものだけを通す', ({ suffix, installed }) => {
+  ])('$label のパッケージは、区分ごとの一覧にあるものだけを通す', async ({ suffix, installed }) => {
     const samples = newImportSamples();
-    const violations = cruiseProject({
+    const violations = await cruiseProject({
       ...Object.assign(
         {},
         ...(installed
@@ -197,7 +256,7 @@ describe('一覧にない外部パッケージの import を禁止するルー�
     );
   });
 
-  it('import の書き方と拡張子によらず報告する', () => {
+  it('import の書き方と拡張子によらず報告する', async () => {
     const forms = {
       'named.ts': "import { x } from 'lodash';",
       'type.ts': "import type { X } from 'lodash';",
@@ -222,7 +281,7 @@ describe('一覧にない外部パッケージの import を禁止するルー�
         ]),
       ),
     };
-    const violations = cruiseProject({
+    const violations = await cruiseProject({
       ...newInstalledPackage('apps/web', 'react'),
       ...newInstalledPackage('apps/web', 'lodash'),
       ...newInstalledPackage('apps/web/src', 'react'),
@@ -244,7 +303,7 @@ describe('一覧にない外部パッケージの import を禁止するルー�
     );
   });
 
-  it('解決できない import も、一覧の名前に似ているだけなら報告する', () => {
+  it('解決できない import も、一覧の名前に似ているだけなら報告する', async () => {
     const names = [
       'react-evil',
       'zod.js',
@@ -254,7 +313,7 @@ describe('一覧にない外部パッケージの import を禁止するルー�
       'vitest-evil',
       'https://esm.sh/react',
     ];
-    const violations = cruiseProject(
+    const violations = await cruiseProject(
       Object.fromEntries(
         names.map((name, index) => [
           `apps/web/src/sample-${String(index)}.ts`,
@@ -270,8 +329,8 @@ describe('一覧にない外部パッケージの import を禁止するルー�
     );
   });
 
-  it('一覧にあるパッケージのサブパス・型・動的 import と、ルートへの巻き上げを通す', () => {
-    const violations = cruiseProject({
+  it('一覧にあるパッケージのサブパス・型・動的 import と、ルートへの巻き上げを通す', async () => {
+    const violations = await cruiseProject({
       ...newInstalledPackage('apps/api', 'drizzle-orm'),
       ...newInstalledPackage('.', 'react-dom'),
       'apps/api/node_modules/drizzle-orm/pg-core/index.js': 'module.exports = {};\n',
@@ -284,8 +343,8 @@ describe('一覧にない外部パッケージの import を禁止するルー�
     expect(violations).toEqual([]);
   });
 
-  it('リポジトリの中のファイルと Node.js の組み込みモジュールは対象にしない', () => {
-    const violations = cruiseProject({
+  it('リポジトリの中のファイルと Node.js の組み込みモジュールは対象にしない', async () => {
+    const violations = await cruiseProject({
       'settings.ts': 'export const settings = {};\n',
       'apps/api/src/value.ts': 'export const value = 1;\n',
       'apps/api/src/main.ts':
@@ -295,8 +354,8 @@ describe('一覧にない外部パッケージの import を禁止するルー�
     expect(violations).toEqual([]);
   });
 
-  it('テスト専用のパッケージは、本番コードから型だけでも import させない', () => {
-    const violations = cruiseProject({
+  it('テスト専用のパッケージは、本番コードから型だけでも import させない', async () => {
+    const violations = await cruiseProject({
       ...newInstalledPackage('apps/web', 'vitest'),
       'apps/web/src/type.ts': "import type { Mock } from 'vitest';\nexport type X = Mock;\n",
       'apps/web/src/config.ts': "import 'vitest/config';\n",
@@ -311,8 +370,8 @@ describe('一覧にない外部パッケージの import を禁止するルー�
     ]);
   });
 
-  it('src の外のテストには、設定ファイルの一覧を使う', () => {
-    const violations = cruiseProject({
+  it('src の外のテストには、設定ファイルの一覧を使う', async () => {
+    const violations = await cruiseProject({
       'apps/web/vite.test.ts': "import 'vite';\nimport 'vitest';\n",
       'packages/shared/tool.config.ts': "import 'react';\n",
     });
@@ -335,9 +394,9 @@ describe('一覧にない外部パッケージの import を禁止するルー�
     it.each([
       { label: 'main で解決できる', manifest: { main: 'src/index.ts' } },
       { label: 'exports だけを持つ', manifest: { exports: { '.': './src/index.ts' } } },
-    ])('名前によらず通す: $label', ({ manifest }) => {
+    ])('名前によらず通す: $label', async ({ manifest }) => {
       expect(
-        cruiseProject(
+        await cruiseProject(
           {
             ...importer,
             'packages/shared/package.json': JSON.stringify({
@@ -368,16 +427,16 @@ describe('一覧にない外部パッケージの import を禁止するルー�
         target: '../../../../packages/missing',
         file: 'packages/shared/src/index.ts',
       },
-    ])('リンク先が次の場所なら報告する: $label', ({ target, file }) => {
-      const violations = cruiseProject(
+    ])('リンク先が次の場所なら報告する: $label', async ({ target, file }) => {
+      const violations = await cruiseProject(
         { ...importer, [file]: 'module.exports = {};\n' },
         newLinks(target),
       );
       expect(violations).toHaveLength(2);
     });
 
-    it('同じ名前の外部パッケージがほかのワークスペースにあれば報告する', () => {
-      const violations = cruiseProject(
+    it('同じ名前の外部パッケージがほかのワークスペースにあれば報告する', async () => {
+      const violations = await cruiseProject(
         {
           ...importer,
           ...newInstalledPackage('apps/api', '@any-name/models'),
