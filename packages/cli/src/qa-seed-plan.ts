@@ -68,12 +68,14 @@ const ONLY_WORD_IN_LINE_SOURCE = String.raw`\S+[^\S\r\n]*(?:[\r\n]|$)`;
 
 const TOKEN_SHAPED_WORD_SOURCE = String.raw`[^\s"',;]{24}|(?=[^\s"',;]{8})[^\s"',;]*(?-i:[a-z][A-Z])|(?=[^\s"',;]{6})[^\s"',;]*[\d_]`;
 
-const DIGEST_PARAMETERS_SOURCE = String.raw`\w+=(?:["']|[^\s"',;]*[,;])`;
+const DIGEST_PARAMETER_NAME_SOURCE = String.raw`\w+[^\S\r\n]*=`;
+
+const DIGEST_PARAMETERS_SOURCE = String.raw`${DIGEST_PARAMETER_NAME_SOURCE}[^\S\r\n]*(?:["']|[^\s"',;]*[,;])`;
 
 const DIGEST_SECRET_PARAMETER_SOURCE = String.raw`[^\r\n]*\b(?:response|c?nonce|opaque)[^\S\r\n]*=`;
 
 const AUTHORIZATION_HEADER_PATTERN = new RegExp(
-  String.raw`\b(authorization["']?\s*[:=]\s*["']?)(?:digest(?:${FOLDED_SPACE_SOURCE}(?=\w+=)|\s+(?=\w+=)(?=${DIGEST_PARAMETERS_SOURCE}|${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}|${DIGEST_SECRET_PARAMETER_SOURCE}))[^\r\n]*|(?:bearer|basic|token|api[-_]?key|digest)(?:${FOLDED_SPACE_SOURCE}|\s+(?=${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}))[^\s"',;]+)`,
+  String.raw`\b(authorization["']?\s*[:=]\s*["']?)(?:digest(?:${FOLDED_SPACE_SOURCE}(?=${DIGEST_PARAMETER_NAME_SOURCE})|\s+(?=${DIGEST_PARAMETER_NAME_SOURCE})(?=${DIGEST_PARAMETERS_SOURCE}|${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}|${DIGEST_SECRET_PARAMETER_SOURCE}))[^\r\n]*|(?:bearer|basic|token|api[-_]?key|digest)(?:${FOLDED_SPACE_SOURCE}|\s+(?=${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}))[^\s"',;]+)`,
   'gi',
 );
 
