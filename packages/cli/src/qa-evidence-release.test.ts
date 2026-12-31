@@ -268,11 +268,21 @@ describe('publishQaEvidence の流れ', () => {
     await publish(github, createFile().path);
 
     const create = github.calls.find(({ name }) => name === 'gh release create')?.args ?? [];
-    expect(create.slice(0, 5)).toEqual(['GH_PAGER=cat', 'gh', 'release', 'create', TAG]);
-    expect(create).toEqual(
-      expect.arrayContaining(['--repo', 'example/app', '--prerelease', '--latest=false']),
-    );
-    expect(create).not.toContain('--draft');
+    expect(create).toEqual([
+      'GH_PAGER=cat',
+      'gh',
+      'release',
+      'create',
+      TAG,
+      '--repo',
+      'example/app',
+      '--prerelease',
+      '--latest=false',
+      '--title',
+      TAG,
+      '--notes',
+      expect.stringContaining('消さないでください'),
+    ]);
   });
 
   it('上書きの指定を付けず、ファイルのあるディレクトリで名前だけを渡し、10 分まで待つ', async () => {
@@ -459,6 +469,11 @@ describe('publishQaEvidence が上げる前に止まる場合', () => {
     ['ダイジェストが違う', { digest: `sha256:${'0'.repeat(64)}` }, 'digest'],
     ['ダイジェストが無い', { digest: null }, 'digest_missing'],
     ['上げ終わっていない', { state: 'starter' }, 'incomplete'],
+    [
+      '上げ終わっておらず、ダイジェストもまだ無い',
+      { state: 'starter', digest: null },
+      'incomplete',
+    ],
   ])('同じ名前のアセットがあり、%s ときは上書きしない', async (_name, overrides, reason) => {
     const { path, content } = createFile();
     const github = createGitHub({
@@ -561,7 +576,13 @@ describe('publishQaEvidence の gh の失敗', () => {
       command: 'release view',
       httpStatus: null,
     });
-    expect(github.listCommands()).not.toContain('release upload');
+    expect(github.listCommands()).toEqual([
+      'repo view',
+      'release view',
+      'immutable-releases',
+      'release create',
+      'release view',
+    ]);
   });
 
   it.each([

@@ -817,7 +817,7 @@ describe('runQaReport の投稿', () => {
       });
 
       const result = await run(cwd, { postPr: '53' }, (params) =>
-        params.command === 'git' ? runExec(params) : fake.exec(params),
+        params.name.startsWith('git') ? runExec(params) : fake.exec(params),
       );
 
       expect(result.error).toBeNull();

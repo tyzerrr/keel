@@ -161,8 +161,11 @@ const createRelease = (
     deps,
   )
     .mapErr((issue): QaEvidencePublishIssue => issue)
-    .andThen(() => requireRelease(step, RELEASE_NOT_VISIBLE))
-    .orElse((issue) => requireRelease(step, issue));
+    .map((): GhRelease | null => null)
+    .orElse((issue) => requireRelease(step, issue))
+    .andThen((found) =>
+      found === null ? requireRelease(step, RELEASE_NOT_VISIBLE) : okAsync(found),
+    );
 };
 
 const openRelease = (step: QaEvidenceUploadStep): ResultAsync<GhRelease, QaEvidencePublishIssue> =>

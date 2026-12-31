@@ -797,7 +797,7 @@ describe('runCli の qa report', () => {
     const github = createFakeGitHub();
     const { io, read } = createCapturingIo((params) => {
       calls.push(params);
-      return githubOutputs.has(params.name) || params.command === 'git'
+      return githubOutputs.has(params.name) || params.name.startsWith('git')
         ? githubExec(params)
         : github.exec(params);
     });
@@ -838,7 +838,7 @@ describe('runCli の qa report', () => {
               stderr: `rejected ${secret}`,
             }),
           )
-        : githubOutputs.has(params.name) || params.command === 'git'
+        : githubOutputs.has(params.name) || params.name.startsWith('git')
           ? githubExec(params)
           : github.exec(params),
     );
