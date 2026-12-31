@@ -15,6 +15,10 @@ describe('readQaDatabasePort', () => {
     { databaseUrl: 'postgresql://keel@127.0.0.1:6543/keel_qa', port: '6543' },
     { databaseUrl: 'postgresql://keel@127.0.0.1/keel_qa', port: '5432' },
     { databaseUrl: 'postgresql://keel@[::1]/keel_qa', port: '5432' },
+    { databaseUrl: 'postgresql://keel@127.0.0.1:5432/keel_qa?port=6543', port: '6543' },
+    { databaseUrl: 'postgresql://keel@127.0.0.1/keel_qa?port=06543', port: '6543' },
+    { databaseUrl: 'postgresql://keel@127.0.0.1:6543/keel_qa?port=', port: '6543' },
+    { databaseUrl: 'postgresql://keel@127.0.0.1:6543/keel_qa?port=abc', port: '5432' },
   ])('$databaseUrl のポートは $port', ({ databaseUrl, port }) => {
     expect(readQaDatabasePort(QaDatabaseUrlSchema.parse(databaseUrl))).toBe(port);
   });

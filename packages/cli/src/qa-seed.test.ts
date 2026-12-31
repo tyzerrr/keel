@@ -780,6 +780,25 @@ describe('runQaSeed', () => {
     expect(readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8')).toBe(existingSeed);
   });
 
+  it('ホームを絶対パスで特定できなければ、何も始めずに config_invalid (exit 2) で止まる', async () => {
+    const world = createWorld({
+      homeDir: DirectoryPathSchema.parse('relative-home'),
+      httpFetch: () => okAsync(newHttpResponse(200, {})),
+    });
+
+    const report = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd: world.cwd }, world.deps))._unsafeUnwrap(),
+    );
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      error: { phase: 'PREFLIGHT', code: 'config_invalid' },
+    });
+    expect(world.daemons).toEqual([]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
   it('機械全体のロックで lane_busy になったときも、既存の .keel/qa-seed.json を上書きしない', async () => {
     const cwd = createTempProject();
     const homeDir = createTempProject();

@@ -376,6 +376,7 @@ describe('runQa の正常系ライフサイクル', () => {
     expect(world.calls.map((call) => call.name)).toEqual([
       'git-rev-parse',
       'git-status',
+      'git-status-keel',
       'git-common-dir',
       'git-remote',
       'docker-compose-up',
@@ -975,6 +976,22 @@ describe('runQa の実行記録の保存先', () => {
     ];
 
     expect(reports.map((report) => report.git.dirty)).toEqual([false, false]);
+  });
+
+  it('.keel/ の下でも、Git が追跡しているファイルの変更は git.dirty に数える', async () => {
+    const repo = createRepo();
+    mkdirSync(join(repo, '.keel'));
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(repo, '.keel', 'tracked.txt'), 'committed\n');
+    git(repo, 'add', '.gitignore', '.keel/tracked.txt');
+    git(repo, 'commit', '-q', '-m', 'track');
+    const second = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+
+    const clean = await run(createWorld({ cwd: repo, realGit: true }));
+    writeFileSync(join(repo, '.keel', 'tracked.txt'), 'edited\n');
+    const edited = await run(createWorld({ cwd: repo, realGit: true, runId: second }));
+
+    expect([clean.git.dirty, edited.git.dirty]).toEqual([false, true]);
   });
 
   it('ロックを取れなかった実行は、保存先に跡を残さない', async () => {
