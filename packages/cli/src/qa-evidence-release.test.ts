@@ -5,9 +5,16 @@ import { join } from 'node:path';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { QaFilePathSchema, QaRunIdSchema, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
-import { QaReportAttemptHistorySchema } from './qa-attempts-report.type.ts';
-import { newQaEvidenceArchive, newQaEvidenceAssetName } from './qa-evidence.ts';
-import { type QaEvidenceKind, QaEvidencePathSchema } from './qa-evidence.type.ts';
+import {
+  newQaEvidenceArchive,
+  newQaEvidenceAssetName,
+  renderQaEvidenceJson,
+} from './qa-evidence.ts';
+import {
+  QaEvidenceHistorySchema,
+  type QaEvidenceKind,
+  QaEvidencePathSchema,
+} from './qa-evidence.type.ts';
 import type { QaPublicEvidence } from './qa-evidence-audience.type.ts';
 import { describeQaEvidencePublishIssue, publishQaEvidence } from './qa-evidence-release.ts';
 import type { QaEvidencePublishIssue } from './qa-evidence-release.type.ts';
@@ -46,16 +53,31 @@ const report = QaRunReportSchema.parse({
     skipped: 0,
   },
   tests: {
-    listed: 0,
-    executed: 0,
-    passed: 0,
+    listed: 1,
+    executed: 1,
+    passed: 1,
     failed: 0,
     skipped: 0,
     failedIds: [],
     pending: [],
     titleWarnings: [],
     failures: [],
-    cases: [],
+    cases: [
+      {
+        testId: 'C01',
+        title: 'C01',
+        featureId: null,
+        category: null,
+        oracle: null,
+        oracleKind: null,
+        expectation: null,
+        pending: [],
+        file: 'e2e/qa/invoices.list.qa.spec.ts',
+        line: 1,
+        status: 'passed',
+        durationMs: 1,
+      },
+    ],
   },
   coverage: {
     status: 'evaluated',
@@ -69,7 +91,7 @@ const report = QaRunReportSchema.parse({
   teardown: { ok: true },
 });
 
-const history = QaReportAttemptHistorySchema.parse({
+const history = QaEvidenceHistorySchema.parse({
   status: 'evaluated',
   mark: { attempts: 1, flaky: 0, firstFailRunId: null },
   attempts: [
@@ -83,7 +105,6 @@ const history = QaReportAttemptHistorySchema.parse({
   flakyTestIds: [],
   unfinished: 0,
   outOfScope: { otherProject: 0, partial: 0, withoutQaSha: 0, dirty: 0, stoppedBeforeTest: 0 },
-  laterRuns: { counted: 0, failed: 0 },
   brokenRuns: [],
 });
 
@@ -99,7 +120,9 @@ const newArchive = (kind: QaEvidenceKind, runId = RUN_ID) =>
     ].map(({ path, value }) => ({
       path: QaEvidencePathSchema.parse(path),
       testId: null,
-      content: Buffer.from(JSON.stringify(value).replaceAll(RUN_ID, runId)),
+      content: Buffer.from(
+        Buffer.from(renderQaEvidenceJson(value)).toString('utf8').replaceAll(RUN_ID, runId),
+      ),
     })),
     dropped: [],
   });
