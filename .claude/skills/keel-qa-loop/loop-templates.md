@@ -22,7 +22,7 @@
 オーケストレーターが守る前提:
 
 - 修正ラウンド開始前に、QA レーンで**直前のラウンドのブランチの head**（QA スイートブランチ、直前の修正ブランチ、または公開すべきコミットが無い「変更なし」時の取り込み／ハーネス整合／対象 PR head ブランチ）から `fix/<scope>-qa-r<n>`（スイートの版をまたぐ通し番号）を作成してチェックアウトし、`GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空であることを確かめる（同一ラウンド内で異議棄却後に再開する場合は、同じ修正ブランチの現在の head 上で残り試行回数を明示して新しい修正ワーカーを起動する）。
-- 「テストを書き換えてよい」と絶対に伝えない。また、同一マシンで別の `keel qa run` や参照先 `keel` 本体の再ビルドを並行させない。
+- 「テストを書き換えてよい」と絶対に伝えない。また、同一マシンで別の `keel qa run`・`keel qa seed` や参照先 `keel` 本体の再ビルドを並行させない。
 - 失敗の一覧は QA コメントの Markdown からは写さず（`@` の全角化や記号エスケープが含まれるため）、**比較の基準にする実行（対象 PR の最新の QA コメント［1 行目が `<!-- keel-qa run=... -->` のコメント。§4.4 で取得］の `run`。修正ラウンドの途中の試行は基準にしない）**の `.keel/qa-runs/<runId>/report.json`（および 2 件目以降のエラーがある失敗では `playwright-test.log`。いずれも §4.6 のコマンド）と `.keel/qa-notes.md` から写す。渡す情報には、**今回直すべき `BUG` の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行（各エラーの 1 行目、`Locator` / `Expected` / `Received`、自動失格なら `[<種類>]` で始まる検出内容の行、待っていた要素を表す `waiting for <ロケーター>` の行）**、**手をつけずに残してよい `BUG` 以外（`ASSUMPTION_MISSING` / `ESCALATE`）の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行**、および**比較の基準にする実行で合格していたテストの範囲**が判別できるよう揃える（`fingerprint` は `testId`・`kind`・1 件目のエラーの 1 行目だけから作られる手がかりにすぎないため、終了コード `1` の 3 通りの分岐を失敗の中身を表す行から実行ごとに変わる値を除いて一意に判断させるため）。
 
 ```text
@@ -104,7 +104,7 @@ jq -r --arg id '<testId>' '
      3. 修正対象の失敗がすべて消えて退行も無く、残った失敗が**別の失敗**（修正によりテストが先へ進んで別の理由で落ちたもの）または既存の修正対象外だけになった → このラウンドの目的は達成とし、**試行を消費せずに**作業を終了して返却する（別の失敗がテスト側の誤りか別の不具合かは QA 側が L7 で判定し直すため、自分で判断して直しにいかない）。
    - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）:
      1. 未追跡・無視ファイルが原因のとき → そのファイルだけを削除する（コミットは打ち消さない）。
-     2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。
+     2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code === "forbidden_qa_artifact_tracked"` は打ち消さず、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached .keel/qa-seed.json` で Git から外してコミットする（`<40桁のQA_SHA>` のコミット自体に入っている場合は、直さずに返却する）。
      3. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
    - `4`（`app_setup_error`）: スキーマ反映・Web ビルド・起動の破壊。試行を 1 回消費して次の試行で直す。
    - `3`・`5`・`130`（環境・ロック・中断）: 試行回数は消費せず最大 2 回まで再実行し、解消しなければ返却する。

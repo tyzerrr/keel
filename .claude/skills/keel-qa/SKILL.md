@@ -22,7 +22,7 @@ description: >-
 
 | ファイル | 役割 |
 |---|---|
-| `SKILL.md` | ブラインド規則・Step 0〜8 の手順・禁止事項（このファイル） |
+| `SKILL.md` | ブラインド規則・Step 0〜8 の手順・禁止事項・初期状態の観測（`keel qa seed`）（このファイル） |
 | `qa-templates.md` | 起動プロンプト・計画表・spec 雛形・判定案 notes・QA スイート PR 本文・返却形式 |
 
 ## 1. 入力（オーケストレーターが起動時に渡すもの）
@@ -52,6 +52,7 @@ description: >-
   - 仕様の正本、`featuremap.json`（画面・ルート・許可ロール・`seedScenario`・`testId`・API と許可ロールの地図）、Assumptions
   - `GH_PAGER=cat PAGER=cat git --no-pager diff <基準点>...HEAD --stat`（**どこを試すかを知るためだけ**。`--stat` より詳しい差分は見ない）
   - 既存の `e2e/**`、`@keel/e2e` の型定義、`keel.config.json`、ルート `package.json` の `scripts`
+  - `keel qa seed` の観測結果（`.keel/qa-seed.json`。シード投入直後の初期状態を知る目的に限り、観測値を oracle にしない。§5）
 - **構造を知るためだけに読んでよいもの**:
   - `apps/api/src/adapter/presentation/routes/*.type.ts` と、**そこから import されている `*.type.ts`**（例: `apps/api/src/domain/**/*.type.ts` のリクエストボディのスキーマ）— リクエストの組み立て方（項目名・必須か任意か・クエリパラメータ）とレスポンス DTO の項目名を知る目的に限る。`*.type.ts` 以外の実装ファイルは読まない。
   - QA シードの型ファイル（`apps/api/src/__qa/*.type.ts`）
@@ -77,7 +78,7 @@ description: >-
 
 ### Step 1 — 計画
 
-ファイルは作らない。作業メモとして `ID | 期待挙動 | oracle | 操作者（tenant / role）` の表を作る（例は `qa-templates.md` §2）。**1 つの `featureId` につき 1 回の執筆は 15 ケースまで**とする（`coverage.untested` の必須ケースや仕様項目が多く 15 ケースを超える場合は、まず 15 ケースまでを Step 2 で書いて Step 3 の実行を挟み、残りは次の回に分けて同じファイルへ追記する。上限を理由に `coverage.untested` を未実施のまま残さない）。
+ファイルは作らない。作業メモとして `ID | 期待挙動 | oracle | 操作者（tenant / role）` の表を作る（例は `qa-templates.md` §2）。シード投入直後の件数や設定の初期値が計画に要るときは、先に `keel qa seed` で観測してよい（任意。§5）。**1 つの `featureId` につき 1 回の執筆は 15 ケースまで**とする（`coverage.untested` の必須ケースや仕様項目が多く 15 ケースを超える場合は、まず 15 ケースまでを Step 2 で書いて Step 3 の実行を挟み、残りは次の回に分けて同じファイルへ追記する。上限を理由に `coverage.untested` を未実施のまま残さない）。
 
 1. **`R`（権限）・`T`（テナント越え）と権限マトリクスの網羅**:
    - Step 0 の `coverage.untested` をそのまま作業リストにする。スイート全体でアプリ全体の権限マトリクスを網羅することが投稿の不変条件であるため、**対象の `featureId` 以外の API の未実施も作業リストに入れ、その API が属する `featureId`（`untested[].featureIds`、空なら `apiFeature`）のテストとして書く**。あわせて対象 `featureId` の画面ルート × 各ロール（`R`）も計画に含める。
@@ -186,7 +187,7 @@ description: >-
 | `3` | `infra_error` | `error.phase === "LIST"` のときは `error.message` と `error.logPath` を読む。列挙した原因（同じファイルの中でタイトル全体が同じ、`--grep` / `--spec` に一致するテストが無い、spec の読み込み時の例外、`test.only` の消し忘れ）に当たる `LIST` の失敗は QA 側の誤りなので、直して再実行する（`ENV` にしない。環境要因の再試行の回数にも数えない）。列挙した原因に当てはまらない `LIST` の失敗は、環境要因として扱う（最大 2 回まで再試行し、直らなければ `ENV` で返却する）。`error.phase !== "LIST"` のときも環境要因として最大 2 回まで再試行し、直らなければ `ENV` で返却する |
 | `4` | `app_setup_error` | スキーマ反映やビルド・起動の失敗。QA 側では直せないため `error.logPath` を添えて返却する |
 | `5` | `lock_unavailable` | 同一レーンで他の QA が実行中。完了を待って再試行する |
-| `6` | `guard_violation` | `error`・`guard`・`tests.titleWarnings` で原因を切り分ける。(1) `error.phase === "PREFLIGHT"`（`error.code`: `qa_sha_not_ancestor` / `protected_e2e_modified` / `protected_config_modified`）は改ざん・保護対象変更であり `guard.protectedDiff` を確認する。(2) `error.code === "post_run_guard_failed"`（`GUARD` フェーズ）はテスト実行後の違反で、同じ JSON の `tests`・`coverage` も読める。`tests.titleWarnings` が非空ならタイトル規約違反（`malformed_title` / `unknown_b2b_oracle` / `invalid_oracle` / `invalid_pending` / `duplicate_test_id`）、空なら `guard`（`executedEqualsListed` / `skipped` / `allExpectedPassed`）と `error.message` を見て QA 側の違反を直し再実行する |
+| `6` | `guard_violation` | `error`・`guard`・`tests.titleWarnings` で原因を切り分ける。(1) `error.phase === "PREFLIGHT"`（`error.code`: `qa_sha_not_ancestor` / `protected_e2e_modified` / `protected_config_modified`）は改ざん・保護対象変更であり `guard.protectedDiff` を確認する。`forbidden_qa_artifact_tracked` は `.keel/qa-seed.json` が Git に入っている違反であり、§5 の表で直す。(2) `error.code === "post_run_guard_failed"`（`GUARD` フェーズ）はテスト実行後の違反で、同じ JSON の `tests`・`coverage` も読める。`tests.titleWarnings` が非空ならタイトル規約違反（`malformed_title` / `unknown_b2b_oracle` / `invalid_oracle` / `invalid_pending` / `duplicate_test_id`）、空なら `guard`（`executedEqualsListed` / `skipped` / `allExpectedPassed`）と `error.message` を見て QA 側の違反を直し再実行する |
 | `130` | `interrupted` | 中断。再実行する |
 
 ### Step 4 — 判定
@@ -282,6 +283,98 @@ pnpm exec keel qa run --json --qa-sha <QA_SHA>
 ## 4. 禁止事項と安全弁
 
 - **変更許可範囲**: 変更してよい追跡ファイルは `e2e/qa/**` だけである。`apps/**`・`packages/**`・ルートの設定ファイル、および既存の `e2e/*.spec.ts`・`e2e/fixtures.ts` は一切変更しない。
+- **QA の成果物を Git に入れない**: `.keel/` 配下（`qa-seed.json`・`qa-notes.md` など）を `git add` しない（`-f` で無視を破ることも含む）。
 - **履歴・PR 操作の制限**: `git rebase`・`git commit --amend`・`git push --force` をしない。担当外のブランチを触らない。PR の Approve・Request Changes・マージ・クローズ・ラベル変更をしない。
 - **ページャ無効化**: すべての `gh`・`git` に `GH_PAGER=cat PAGER=cat` を付け、`git` には `--no-pager` を渡す。
 - **`@pending:<ID>` の維持**: 人間の承認なしに `@pending:<ID>`（`A<n>` / `<接頭辞>-A<n>`）タグを自分で外さない。
+
+## 5. 初期状態の観測: `keel qa seed`（任意）
+
+シードを入れた直後に API が何を返すかを、アプリのソースコードを読まずに確かめるコマンド。計画（Step 1）の前提をそろえるために使う。
+
+- **すること**: QA 専用の DB を作り直して API だけを起動し、Feature Map の全 `seedScenario` × `tenant-a`・`tenant-b` × 全ロール × **パス変数の無い `GET` API** を観測する。`GET` のたびに直前で `POST /__qa/reset` によりシードを入れ直す。API を起動し直して同じ観測をもう 1 周し、2 周を比べた結果を `.keel/qa-seed.json`（`keel.qa.seed/v1`）に書く。
+- **`keel qa run` の準備ではない**: 入れたデータは `keel qa run` に引き継がれない（`keel qa run` は毎回 DB を作り直し、シードは各テストの `qa.resetAndSeed(...)` が入れる）。`keel qa run` と `keel qa report` は観測結果を読まないため、実行しなくても Step 0〜8 はすべて成立する。
+- **使うとき**: Step 0 を通過した後、Step 1 の計画を書く前。一覧の初期件数・ページ情報・設定の初期値などが計画に要り、`featuremap.json`・型ファイル・`qa.resetAndSeed(...)` の結果（`counts` など）だけでは分からない場合。
+- **使わなくてよいとき**: テスト内で作るデータだけで確かめられる場合。パス変数のある API・クエリ付きの応答・未認証の応答を知りたい場合（どれも観測しない）。
+- **同時に流さない**: `keel qa run` と同じロック・API のポート・DB を使う。どちらかが終わってから、もう一方を流す。
+
+### 実行
+
+```bash
+GH_PAGER=cat PAGER=cat git --no-pager ls-files -- .keel/qa-seed.json
+GH_PAGER=cat PAGER=cat git --no-pager check-ignore -q .keel/qa-seed.json
+pnpm exec keel qa seed --json
+```
+
+- 1 行目の出力が空で、2 行目が終了コード `0`（Git に無視されている）のときだけ、3 行目へ進む。そうでなければ流さず、`.gitignore` に `.keel/` が要ることを返却の「ハーネス・スキルへの改善提案」に書く（`.gitignore` は変更許可範囲の外。無視されていないと、`keel qa run` の `git.dirty` が `true` になり、投稿が `run_dirty` で止まる）。
+- オプションは `--json` と `--cwd <dir>` だけである。シナリオやロールは絞れない。
+- 標準出力の JSON の `ok`・`exitCode`・`error` で成否を決める（ファイルの有無で決めない）。**失敗しても QA は止めない**。下の表のとおりに扱い、直らなければ観測なしで Step 1 へ進む。
+
+| `exitCode` | `category` | 主な `error.code` | 次にすること |
+|---|---|---|---|
+| `0` | `ok` | — | 下の「出力の読み方」に従って読む |
+| `1` | `check_failed` | `seed_http_error`（`GET` が `2xx`・`4xx` 以外） / `seed_response_invalid`（JSON のはずの本文が壊れている） / `seed_status_unstable`（ステータスや応答の形が 2 周で違う） / `seed_reset_failed`（2 周の初期データを統合できない） | アプリの不具合かもしれないが、これだけで `BUG` と判定しない。`error.message` の API を控え、oracle から期待が決まるなら通常のテストを書いて Step 3 で確かめる |
+| `2` | `usage_error` | `invalid_options` / `cwd_invalid` / `config_invalid` | 引数を直して再実行する。`config_invalid`（`keel.config.json`・`DATABASE_URL`）は QA 側で直さない |
+| `3` | `infra_error` | `port_in_use` / `docker_unavailable` / `db_recreate_failed` / `seed_request_failed` / `seed_output_write_failed` | 環境要因。最大 2 回まで再試行する。`port_in_use` は、使っている実行が終わるのを待つ |
+| `4` | `app_setup_error` | `featuremap_extract_failed` / `schema_push_failed` / `app_boot_failed` / `daemon_crashed` / `readiness_timeout` / `seed_reset_failed`（`/__qa/reset` の失敗や応答の形の不一致） | QA 側では直せない。再試行せず、`error.code` と `error.message` を返却に書く |
+| `5` | `lock_unavailable` | `lane_busy` | 同一レーンの他の QA の完了を待って再試行する |
+| `130` | `interrupted` | `interrupted` | 中断。必要なら再実行する |
+
+### 出力の読み方
+
+`--json` の標準出力と `.keel/qa-seed.json` は、成功時は同じ内容である。後からファイルを読むときは、`ok` が `true`、`git.sha` が現在の `HEAD`、`git.dirty` が `false` であることを先に確かめる。引数の誤り（`invalid_options`）と `lane_busy` では、前回の `ok: true` のファイルが書き換わらずに残る。
+
+| 項目 | 内容 |
+|---|---|
+| `featureMap` | 観測の対象（`scenarios`・`roles`・`targets`）と Feature Map の `sha256` |
+| `manifests` | シナリオごとの `POST /__qa/reset` の結果（`epoch`・`tenants`・`counts`・`entities`） |
+| `observations` | 1 件 = シナリオ × テナント × ロール × API。`status` と、要約した `body`。対象の `GET` が無い案件では、成功しても `[]` になる |
+| `volatiles` | 値を `"<volatile>"` に置き換えた箇所の JSON パス |
+| `error` | 失敗の `phase`・`code`・`message`・`logPath`（成功時は `null`） |
+
+失敗時（`ok: false`）は `manifests` が `{}`、`observations` と `volatiles` が `[]` になる。「初期データが 0 件」という意味ではない。
+
+| `body.kind` | 記録される内容 |
+|---|---|
+| `list` | `items` 配列を持つ応答。`itemCount`（**そのページの件数**。総件数は `pagination` を見る）・`pagination`・`firstItemKeys`（先頭要素のキー名）だけで、要素の値は残らない |
+| `json` | そのほかの JSON の本文全体（`value`） |
+| `truncated` | 4,096 バイトを超えた JSON。最上位のキー名（`keys`）だけ |
+| `error` | `4xx` の応答のエラーコード（`code`。読み取れなければ `null`） |
+| `empty` / `non_json` | 本文が空 / JSON 以外（メディアタイプだけ） |
+
+### 置き換えられる値
+
+| 印 | 意味 |
+|---|---|
+| `"<volatile>"` | 2 周で違った値、または実行 ID を含む値。キー名が `"<volatile>"`（元から同じ名前のキーがあれば `"<volatile:1>"` など）なら、2 周で違ったキーを 1 つにまとめたもので、元のキー名と個数は分からない |
+| `"<redacted>"` | 秘密らしい値。秘密らしい名前のキー（`password`・`token`・`secret` など）の下の文字列と、認証情報の形をした文字列（`password=hunter2` は `password=<redacted>` になる） |
+| `"<number:…>"` | 安全な整数の範囲を超える数値。丸めずに元の数字を残したもの |
+| `.` / `~` | 文字列に含まれていた、案件のディレクトリ / ホームディレクトリのパス |
+
+- **伏せる処理は最善の努力である**。見逃し（例: `Cookie: sid=hunter2`、`{"name":"password","value":"hunter2"}`、秘密らしいキーの下の数値）も、伏せすぎ（例: ページ送りの `nextPageToken` の文字列、文中の `tokenCount=3`）もある。`"<redacted>"` が無いことを、秘密が無い証拠にしない。
+- **`"<volatile>"` でない値も、固定とは限らない**。続けて行った 2 周で同じだっただけである。日付だけの値、起動からの経過秒数、実行する機械に依存する値、順序の決まっていない配列は、固定値に見えることがある。
+
+### 守ること
+
+- **観測値を oracle にしない**: 観測値は「現在の実装がそう返した」だけである。テストの準備と前提の確認に使い、期待挙動は §2 の 3 つの根拠から決める。観測値が仕様と食い違うときは、期待値を観測値に合わせず、仕様どおりのテストを書く。仕様が空白なら「仕様の空白」として報告する。
+- **印を期待値にしない**: `"<volatile>"`・`"<redacted>"`・`"<number:…>"` は `keel` が付けた印であり、アプリの応答ではない。
+- **伏せられた値を元に戻そうとしない**: 伏せを外すオプションは無い。ソースコード・ログ・DB から探さない。
+- **成果物を外へ出さない**: `.keel/qa-seed.json` をコミットせず、PR・notes・返却に丸ごと貼らない。`error.logPath` のログ（`.keel/qa-seed-runs/<runId>/`）は**伏せる処理を通っていない**ため、中身を写さず場所だけを書く。ガードが見るのは `.keel/qa-seed.json` だけで、別名のコピーは検知されないため、コピーも作らない。
+- **成果物を手で書き換えない**: 値が古ければ `keel qa seed` を流し直す。
+
+### `forbidden_qa_artifact_tracked` で止まったとき
+
+`keel qa run --qa-sha <QA_SHA>` は、`.keel/qa-seed.json` が Git に入っていると、テストを始める前に `PREFLIGHT` で止まる（`guard_violation`、終了コード `6`。`guard.protectedDiff` にパスが出る）。Git に入っていない手元のファイルがあるだけなら止まらない。`--qa-sha` を付けない実行では検査しないため、Step 3 が通っても Step 6 で止まることがある。
+
+| 状態 | 直し方 |
+|---|---|
+| ステージしただけ | `git rm --cached` で外す。`QA_SHA` は変わらない |
+| `QA_SHA` より後のコミットに入っている | `git rm --cached` で外して**コミットする**（コミットしないと `HEAD` に残り、止まり続ける）。`QA_SHA` は変わらない |
+| `QA_SHA` のコミット自体に入っている | `git rm --cached` で外してコミットし、**そのコミットを新しい `QA_SHA` にする**（元の `QA_SHA` のままでは、後で消しても止まる） |
+
+```bash
+GH_PAGER=cat PAGER=cat git --no-pager rm --cached .keel/qa-seed.json
+GH_PAGER=cat PAGER=cat git --no-pager commit -m "qa(<scope>): QA の成果物を Git から外す"
+```
+
+QA ワーカーが自分で直してよいのは、自分のステージやコミットで入れた場合だけである（`git commit --amend` はしない）。開始コミットの時点で入っていた場合は、変更せずに `error` を添えて返却する。

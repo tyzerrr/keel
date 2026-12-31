@@ -46,6 +46,7 @@
 ## 厳守事項
 - 変更してよい追跡ファイルは `e2e/qa/**` のみ（`apps/**`・`packages/**`・設定ファイル・既存 `e2e/*.spec.ts`・`e2e/fixtures.ts` は変更禁止）。
 - `SKILL.md` §2 で許可された型ファイル（`routes/*.type.ts` とそこから import されている `*.type.ts`、`__qa/*.type.ts`）以外の `apps/**` ソースコード、PR 本文の実装説明、レビューコメントを読まない。型ファイルの制約値を oracle にしない。
+- `keel qa seed`（任意。`SKILL.md` §5）の観測値を oracle にしない。`.keel/qa-seed.json` をコミットしない。
 - assert を観測挙動に合わせて弱めない。`@pending:<ID>`（`A<n>` / `<接頭辞>-A<n>`）を自分で外さない。
 - `git rebase`・`git commit --amend`・`git push --force`・Approve・マージ・クローズをしない。
 - すべての `gh`・`git` の先頭に `GH_PAGER=cat PAGER=cat` を付け、`git` には `--no-pager` を渡す。
@@ -88,7 +89,7 @@
 - `@keel/no-comments` ルールにより、`.ts` ファイル内のコメント（`//`・`/* */`）はすべて Lint エラーになる。**テストコード内にコメントを書かないこと**。
 - 下の雛形の `<companyNameField>`・`<contactNameField>`・`<emailField>`・`<idField>` は、`apps/api/src/adapter/presentation/routes/*.type.ts` とそこから import されている `*.type.ts` のスキーマで確認した実際のリクエスト／レスポンスのプロパティ名（ネストしている場合はそのパス）に置き換える。
 - **クエリパラメータの確認**: API を呼ぶ前に、`apps/api/src/adapter/presentation/routes/*.type.ts` のクエリのスキーマを確認する。実例として `keel-poc` の `DELETE /api/clients/{id}` は楽観ロックのために `?version=<n>` が必須であり、付けないとすべて `400` になる（`qa.expectResponse` の `route` はクエリ無しの `/api/clients/{id}` のままにし、`parseQaApiPath` に渡す実パスに `?version=...` を付ける）。
-- **シードの件数の読み方**: `qa.resetAndSeed()` の結果の `counts` はエンティティ名側がインデックスシグネチャの型（`Record<string, { active, softDeleted }>`）であるため、`counts['tenant-a']?.['clients']?.active` のようにブラケットで読む（`counts['tenant-a'].clients` のようなドット記法は型検査で落ちる）。値は `expect(seed.counts['tenant-a']?.['clients']?.active).toBe(21)` のように固定値と突き合わせ、テストの中で件数に応じて分岐しない（テスト内の条件分岐は Lint で落ちる）。
+- **シードの件数の読み方**: `qa.resetAndSeed()` の結果の `counts` はエンティティ名側がインデックスシグネチャの型（`Record<string, { active, softDeleted }>`）であるため、`counts['tenant-a']?.['clients']?.active` のようにブラケットで読む（`counts['tenant-a'].clients` のようなドット記法は型検査で落ちる）。値は `expect(seed.counts['tenant-a']?.['clients']?.active).toBe(21)` のように固定値と突き合わせ、テストの中で件数に応じて分岐しない（テスト内の条件分岐は Lint で落ちる）。執筆前に件数を知りたいときは、`keel qa seed` の `manifests`（`SKILL.md` §5）で同じ `counts` を読める。
 
 ```ts
 import { expect, parseQaApiPath, parseQaScenario, parseQaSession, test } from '../fixtures';

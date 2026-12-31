@@ -106,7 +106,7 @@ description: >-
 ```
 
 - **1 修正ラウンド = 1 PR とする理由**: ラウンドごとに原因も変更意図も異なるため、前のラウンドの head から `fix/<scope>-qa-r<n>`（`r<n>` はスイートの版をまたぐ通し番号）を切り、前のラウンドのブランチを `--base` にして 1 PR = 1 意図・5 ファイル以内（`create-pr` 準拠。超える場合は意図ごとに分割して積む）を保つ。
-- **修正を QA スイートの上に積む理由**: `keel qa run --qa-sha <QA_SHA>` は `PREFLIGHT` で `QA_SHA` が `HEAD` の祖先であることと、`QA_SHA` 以降に `e2e/**` および保護対象設定（`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches`・ルート `package.json` の `scripts` / `pnpm` / `resolutions` と QA 関連依存）が不変であることを機械的に検査し、違反時は終了コード `6`（`guard_violation`）で落とす。これにより CLI が検知する範囲（`e2e/**` と保護対象の設定）の改ざんを構造的に防ぎ、CLI が検知しない `apps/api/src/__qa/**`（QA のシード・リセット・QA 用サーバー。`*.test.ts` は除く）は本スキルの禁止規則と L6 でのオーケストレーターによる `git diff --name-only <QA_SHA>..HEAD` 確認で守る。
+- **修正を QA スイートの上に積む理由**: `keel qa run --qa-sha <QA_SHA>` は `PREFLIGHT` で `QA_SHA` が `HEAD` の祖先であることと、`QA_SHA` 以降に `e2e/**` および保護対象設定（`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches`・ルート `package.json` の `scripts` / `pnpm` / `resolutions` と QA 関連依存）が不変であること、および `.keel/qa-seed.json`（`keel qa seed` の成果物）が Git に入っていないことを機械的に検査し、違反時は終了コード `6`（`guard_violation`）で落とす。これにより CLI が検知する範囲（`e2e/**` と保護対象の設定）の改ざんを構造的に防ぎ、CLI が検知しない `apps/api/src/__qa/**`（QA のシード・リセット・QA 用サーバー。`*.test.ts` は除く）は本スキルの禁止規則と L6 でのオーケストレーターによる `git diff --name-only <QA_SHA>..HEAD` 確認で守る。
 - **ハーネスの更新で保護対象を変える必要が出た場合**: `keel` 本体の更新（例: `createKeelTest` の必須オプション `roleSchema` の追加）に合わせて `e2e/fixtures.ts` などの保護対象や `apps/api/src/__qa/**`（`*.test.ts` を除く）を変える必要が出たら、QA スイートともアプリ修正とも別の PR（1 PR = 1 意図）として、**次の版の QA スイートのコミット（`QA_SHA`）より前**（初回の `v1` 開始前に必要なら対象 PR の head と `suite-v1` の間）に積む。`QA_SHA` より後には置けない（保護対象は `keel qa run --qa-sha` がガード違反で落とし、`apps/api/src/__qa/**` も L6 の確認基準で禁止するため）。この変更は情報境界と変更許可範囲を守るため QA ワーカーにも修正ワーカーにもさせず、オーケストレーターが実装担当に依頼し、積んだブランチの head を次の版の QA ワーカーの開始コミットとして渡す。その L1 が「変更なし」で返った場合は、§4 L1 の「スイートに変更が無い場合」に従う。
 - **検証コミットと対象 PR head の差**: 修正やスイートを積んだ後の QA コメントは対象 PR の head より先のコミットに対する結果であり、対象 PR 単体をマージすると修正未適用の状態が出荷される。`keel qa report --post-pr` は PR head より先のコミット数と一覧をコメントに自動で明示する。
 
@@ -211,7 +211,7 @@ L0 準備 → L1 QA ラウンド → L2 公開の確認 → L3 分岐
 |---|---|---|---|
 | `0` | `ok` | 全件合格。修正ラウンドを終えて返却する | 消費しない |
 | `1` | `check_failed` | (a) 修正対象の失敗と**同じ失敗**（§0）が残る → 未解消として次の試行へ（1 回消費）。(b) **比較の基準にする実行**（対象 PR の最新の QA コメント［1 行目が `<!-- keel-qa run=... -->` のコメント。`loop-templates.md` §4.4 で取得］の `run`。修正ラウンドの途中の試行は基準にしない）で合格していたテストが新たに落ちた → 退行として次の試行で直す（1 回消費）。(c) 修正対象の失敗がすべて消えて退行も無く、残りが**別の失敗**（§0。および既存の修正対象外）だけになった → 目的達成として作業を終え返却する（消費しない。別の失敗は L7 で QA 側が判定し直すため） | (a)(b) 1 回 / (c) 消費しない |
-| `6` | `guard_violation` | `error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）。未追跡・無視ファイルが原因なら、そのファイルだけを削除する（コミットは打ち消さない）。コミットが原因なら、`git log --format=%H <QA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `git revert --no-edit <SHA>` する。実行後の違反（`post_run_guard_failed`。件数の不一致・タイトル規約など）は、打ち消さず、`error.message`・`guard`・`tests` を添えて返却する | 1 回消費 |
+| `6` | `guard_violation` | `error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）。未追跡・無視ファイルが原因なら、そのファイルだけを削除する（コミットは打ち消さない）。コミットが原因なら、`git log --format=%H <QA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `git revert --no-edit <SHA>` する。`forbidden_qa_artifact_tracked` は打ち消さず、`keel-qa` `SKILL.md` §5 の表で `.keel/qa-seed.json` を Git から外す（`QA_SHA` 自体に入っている場合は、直さずに返却する）。実行後の違反（`post_run_guard_failed`。件数の不一致・タイトル規約など）は、打ち消さず、`error.message`・`guard`・`tests` を添えて返却する | 1 回消費 |
 | `4` | `app_setup_error` | 修正がスキーマ反映・Web ビルド・アプリ起動を壊した。次の試行で直す | 1 回消費 |
 | `3` / `5` / `130` | `infra_error` / `lock_unavailable` / `interrupted` | 環境・ロック・中断要因。最大 2 回まで再実行し、解消しなければ返却する | 消費しない |
 | `2` | `usage_error` | CLI 引数の誤り。正しい引数で実行し直す | 消費しない |
@@ -281,7 +281,7 @@ QA スイート（`QA_SHA`）を変えずに判定だけを行う。書き直す
 
 ## 7. 禁止事項
 
-- **同時実行・再ビルドの禁止**: ポートは `keel.config.json` の `qa.apiPort` / `qa.webPort`（既定は `3101` / `4173`）と `DATABASE_URL` で決まるため、同一マシンで `keel qa run` を同時に 2 つ動かさない。また、案件リポジトリが `link:` 等で参照している `keel` 本体を `keel qa run` の実行中に再ビルドしない（実行中のハーネスの中身が入れ替わるため）。QA レーンへ同時に 2 体以上のワーカーで書き込まない。
+- **同時実行・再ビルドの禁止**: ポートは `keel.config.json` の `qa.apiPort` / `qa.webPort`（既定は `3101` / `4173`）と `DATABASE_URL` で決まるため、同一マシンで `keel qa run` を同時に 2 つ動かさない（同じ API のポートと DB を使う `keel qa seed` も、同時に動かさない）。また、案件リポジトリが `link:` 等で参照している `keel` 本体を `keel qa run` の実行中に再ビルドしない（実行中のハーネスの中身が入れ替わるため）。QA レーンへ同時に 2 体以上のワーカーで書き込まない。
 - **PR・履歴操作の禁止**: PR のマージ・Approve・Request Changes・クローズ・ラベル変更を一切しない。`git rebase`・`git commit --amend`・`git push --force`（`--force-with-lease` を含む）・`git reset --hard` をせず、打ち消しは `git revert` を使う。対象 PR の head ブランチと人間の作業チェックアウトに書き込まない。
 - **境界・判定の保護**: QA 系ワーカーに実装の会話や説明を渡さない。修正ワーカーにテスト改変を許さない。`--spec`・`--grep` の部分実行を合否判定や投稿に使わない。`.keel/qa-notes.md` の `- 判定案:` をオーケストレーターが勝手に書き換えない（書き直す前の notes は必ずリポジトリ外に控える）。
 
