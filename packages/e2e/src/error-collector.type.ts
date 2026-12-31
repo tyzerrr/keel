@@ -12,6 +12,8 @@ const INVALID_EXPECTABLE_STATUS =
   '期待レスポンスのステータスは 400/401/403/404/409 のいずれかで指定してください';
 const INVALID_EXPECTABLE_ERROR_CODE =
   '期待レスポンスのエラーコードは 4xx 系コードのいずれかで指定してください';
+const INVALID_EXPECTABLE_STATUS_CODE_PAIR =
+  '期待レスポンスの status と code の組み合わせが runtime のエラー定義と一致していません';
 const INVALID_OPENAPI_PATH_TEMPLATE =
   'ルートテンプレートは /api または /api/... 形式で指定してください（クエリ・末尾スラッシュ・空セグメントは不可）';
 const INVALID_POSITIVE_INT = '件数は 1 以上の安全な整数で指定してください';
@@ -113,6 +115,12 @@ type ServerHttpErrorEntry = RuntimeHttpErrorEntry extends infer Entry
     : never
   : never;
 
+type ExpectedErrorPair = ClientHttpErrorEntry extends infer Entry
+  ? Entry extends { readonly status: infer Status; readonly code: infer Code }
+    ? { readonly status: Status; readonly code: Code }
+    : never
+  : never;
+
 export type ExpectableStatus = ClientHttpErrorEntry['status'];
 
 export type ApiErrorCode = ClientHttpErrorEntry['code'];
@@ -196,7 +204,15 @@ export const ExpectedResponseRuleSchema = z
     count: ExpectedResponseCountSchema.default({ exactly: 1 }),
   })
   .strict()
-  .readonly();
+  .readonly()
+  .refine(
+    (rule) =>
+      Object.values(HTTP_ERROR_MAPPING).some(
+        (entry) => entry.status === rule.status && entry.code === rule.code,
+      ),
+    { message: INVALID_EXPECTABLE_STATUS_CODE_PAIR },
+  )
+  .brand<'ExpectedResponseRule'>();
 
 export type ExpectedResponseRule = z.infer<typeof ExpectedResponseRuleSchema>;
 
@@ -205,10 +221,8 @@ type ApiRouteTemplateInput = OpenApiPathTemplate | '/api' | `/api/${string}`;
 export type ExpectedResponseRuleInput = {
   readonly method: ExpectedHttpMethod;
   readonly route: ApiRouteTemplateInput;
-  readonly status: ExpectableStatus;
-  readonly code: ApiErrorCode;
   readonly count?: ExpectedResponseCount;
-};
+} & ExpectedErrorPair;
 
 export const ErrorLikeSchema = z.object({
   name: z.string(),

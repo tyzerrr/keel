@@ -18,8 +18,10 @@ import {
 } from './error-collector.ts';
 import type {
   ApiErrorCode,
+  ErrorCollector,
   ExpectableStatus,
   ExpectedResponseRuleInput,
+  OpenApiPathTemplate,
   ServerErrorCode,
 } from './error-collector.type.ts';
 import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.ts';
@@ -73,6 +75,37 @@ describe('parseExpectedResponseRule / 型制約', () => {
       readonly status: 500;
       readonly code: 'INTERNAL';
     }>().not.toExtend<ExpectedResponseRuleInput>();
+    expectTypeOf<{
+      readonly method: 'PATCH';
+      readonly route: '/api/invoices/{id}';
+      readonly status: 400;
+      readonly code: 'STATE_CONFLICT';
+    }>().not.toExtend<ExpectedResponseRuleInput>();
+    expectTypeOf<{
+      readonly method: 'PATCH';
+      readonly route: OpenApiPathTemplate;
+      readonly status: 400;
+      readonly code: 'STATE_CONFLICT';
+      readonly count: { readonly exactly: 1 };
+    }>().not.toExtend<Parameters<ErrorCollector['expectResponse']>[0]>();
+    expectTypeOf<{
+      readonly method: 'PATCH';
+      readonly route: '/api/invoices/{id}';
+      readonly status: 400;
+      readonly code: 'ABORTED';
+    }>().not.toExtend<ExpectedResponseRuleInput>();
+    expectTypeOf<{
+      readonly method: 'POST';
+      readonly route: '/api/invoices';
+      readonly status: 409;
+      readonly code: 'INVALID_ARGUMENT';
+    }>().not.toExtend<ExpectedResponseRuleInput>();
+    expectTypeOf<{
+      readonly method: 'PATCH';
+      readonly route: '/api/invoices/{id}';
+      readonly status: 409;
+      readonly code: 'STATE_CONFLICT';
+    }>().toExtend<ExpectedResponseRuleInput>();
 
     expect(
       parseExpectedResponseRule({
@@ -108,6 +141,52 @@ describe('parseExpectedResponseRule / 型制約', () => {
         count: { atLeast: 1 },
       }),
     );
+
+    expect(
+      parseExpectedResponseRule({
+        method: 'PATCH',
+        route: '/api/invoices/{id}',
+        status: 409,
+        code: 'STATE_CONFLICT',
+      }),
+    ).toEqual(
+      ok({
+        method: 'PATCH',
+        route: '/api/invoices/{id}',
+        status: 409,
+        code: 'STATE_CONFLICT',
+        count: { exactly: 1 },
+      }),
+    );
+  });
+
+  it('status と code のありえない組を実行時にも拒否する', () => {
+    expect(
+      parseExpectedResponseRule({
+        method: 'PATCH',
+        route: '/api/invoices/{id}',
+        status: 400,
+        code: 'STATE_CONFLICT',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+
+    expect(
+      parseExpectedResponseRule({
+        method: 'PATCH',
+        route: '/api/invoices/{id}',
+        status: 400,
+        code: 'ABORTED',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
+
+    expect(
+      parseExpectedResponseRule({
+        method: 'POST',
+        route: '/api/invoices',
+        status: 409,
+        code: 'INVALID_ARGUMENT',
+      })._unsafeUnwrapErr().kind,
+    ).toBe('InvalidArgument');
   });
 
   it('2xx/3xx/5xx や INTERNAL/UNAVAILABLE や不正なルートテンプレートを拒否する', () => {
@@ -245,6 +324,30 @@ describe('createErrorCollector expectResponse & 失格判定', () => {
         method: 'GET',
         url: 'http://127.0.0.1:3101/api/invoices/inv-123',
         bodyText: apiErrorJson('NOT_FOUND', '見つかりません'),
+      }),
+    );
+
+    const report = collector.report();
+    expect(report.disqualified).toBe(false);
+    expect(report.disqualifications).toEqual([]);
+    expect(report.observations[0]?.declared).toBe(true);
+  });
+
+  it('expectResponse で宣言した 409 STATE_CONFLICT が一致すれば失格にならず declared=true になる', () => {
+    const collector = createErrorCollector();
+    collector.expectResponse({
+      method: 'PATCH',
+      route: '/api/invoices/{id}',
+      status: 409,
+      code: 'STATE_CONFLICT',
+    });
+
+    collector.recordResponse(
+      observed({
+        status: 409,
+        method: 'PATCH',
+        url: 'http://127.0.0.1:3101/api/invoices/inv-123',
+        bodyText: apiErrorJson('STATE_CONFLICT', '下書きの請求書だけ編集できます'),
       }),
     );
 

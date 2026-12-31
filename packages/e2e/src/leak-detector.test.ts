@@ -153,6 +153,24 @@ describe('inspectApiResponseLeaks', () => {
 
     expect(
       inspectApiResponseLeaks({
+        method: 'PATCH',
+        url: 'http://127.0.0.1:3101/api/invoices/inv-1',
+        status: 409,
+        bodyText: JSON.stringify({
+          error: {
+            code: 'STATE_CONFLICT',
+            message: '下書きの請求書だけ編集できます',
+            fieldErrors: [],
+            retryable: false,
+          },
+        }),
+        actorTenantId: tenantAId,
+        context,
+      }),
+    ).toEqual([]);
+
+    expect(
+      inspectApiResponseLeaks({
         method: 'GET',
         url: 'http://127.0.0.1:3101/api/invoices',
         status: 500,
