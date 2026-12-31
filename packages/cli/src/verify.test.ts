@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,6 +9,8 @@ import { checkFeatureMap } from './featuremap.ts';
 import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
 import { MAX_VERIFY_OUTPUT_BYTES, runVerify } from './verify.ts';
 import { VerifyCheckResultSchema, VerifyReportSchema } from './verify.type.ts';
+
+const keelRootDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 const tempDirs: string[] = [];
 
@@ -235,6 +238,19 @@ describe('runVerify', () => {
       status: 'skipped',
       reason: '宣言していないため対象外です',
       basis: 'declared',
+    });
+  });
+
+  it('keel 自身では、省いた config を lint:config として理由と根拠つきで残す', async () => {
+    const { exec } = newRecordingExec();
+
+    const report = (await runVerify({ cwd: keelRootDir }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'lint:config')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      reason: 'keel 自身は設定テンプレートの配布元のため対象外です',
+      basis: 'keel-itself',
     });
   });
 
