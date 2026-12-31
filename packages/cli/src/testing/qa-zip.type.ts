@@ -9,6 +9,7 @@ export const QaZipFixtureSchema = z
     flags: z.number().optional(),
     method: z.number().optional(),
     checksum: z.number().optional(),
+    trailing: z.string().optional(),
   })
   .strict()
   .readonly();
