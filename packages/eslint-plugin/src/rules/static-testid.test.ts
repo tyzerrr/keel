@@ -48,6 +48,7 @@ ruleTester.run('static-testid', staticTestIdRule, {
           Checkbox,
           ConfirmDialog,
           DateTime,
+          FieldGroup,
           FileInput,
           Modal,
           RadioGroup,
@@ -62,6 +63,9 @@ ruleTester.run('static-testid', staticTestIdRule, {
             <Checkbox testId="invoice.agree" label="同意する" />
             <ConfirmDialog testId="invoice.delete-confirm" />
             <DateTime testId="invoice.issuedAt" />
+            <FieldGroup testId="invoice.lines" label="明細" error={undefined}>
+              <TextField testId="invoice.line-item" label="品名" />
+            </FieldGroup>
             <FileInput testId="invoice.attachment" label="添付" />
             <Modal testId="invoice.confirm" />
             <RadioGroup testId="invoice.payment" label="支払方法" options={[]} />
@@ -82,6 +86,11 @@ ruleTester.run('static-testid', staticTestIdRule, {
       name: 'RadioGroup に静的な testId を渡せば許可される',
       filename: '/repo/apps/web/src/features/invoice/Form.tsx',
       code: 'import { RadioGroup } from \'@keel/ui\'; export const F = () => <RadioGroup testId="invoice.payment" label="支払方法" options={[]} />;',
+    },
+    {
+      name: 'FieldGroup に静的な testId を渡せば許可される',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: 'import { FieldGroup } from \'@keel/ui\'; export const F = () => <FieldGroup testId="invoice.lines" label="明細" error={undefined}>x</FieldGroup>;',
     },
     {
       name: 'FileInput に静的な testId を渡せば許可される',
@@ -485,6 +494,24 @@ ruleTester.run('static-testid', staticTestIdRule, {
       name: 'RadioGroup を再 export するとエラーになる',
       filename: '/repo/apps/web/src/features/invoice/index.ts',
       code: "export { RadioGroup } from '@keel/ui';",
+      errors: [{ messageId: 'reexportInteractive' }],
+    },
+    {
+      name: 'FieldGroup の testId が欠落するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { FieldGroup } from '@keel/ui'; export const F = () => <FieldGroup label='明細' error={undefined}>x</FieldGroup>;",
+      errors: [{ messageId: 'missingTestId', data: { name: 'FieldGroup' } }],
+    },
+    {
+      name: 'FieldGroup の testId に動的値を渡すとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/Form.tsx',
+      code: "import { FieldGroup } from '@keel/ui'; export const F = (p: { readonly id: string }) => <FieldGroup testId={p.id} label='明細' error={undefined}>x</FieldGroup>;",
+      errors: [{ messageId: 'dynamicTestId' }],
+    },
+    {
+      name: 'FieldGroup を再 export するとエラーになる',
+      filename: '/repo/apps/web/src/features/invoice/index.ts',
+      code: "export { FieldGroup } from '@keel/ui';",
       errors: [{ messageId: 'reexportInteractive' }],
     },
     {
@@ -895,6 +922,7 @@ describe('static-testid の除外一覧と @keel/ui 公開部品の整合性', (
         'Checkbox',
         'ConfirmDialog',
         'DateTime',
+        'FieldGroup',
         'FileInput',
         'Modal',
         'RadioGroup',
