@@ -2,6 +2,7 @@ const DB_FILE = 'apps/api/src/adapter/infrastructure/invoice-gateway.ts';
 const ROUTE_FILE = 'apps/api/src/adapter/presentation/routes/invoices.ts';
 const ROUTE_HELPER_FILE = 'apps/api/src/adapter/presentation/route-helper.ts';
 const VALID_OPENAPI_HANDLER = '(c: { readonly req: unknown }) => newKeelContext(c).json([])';
+const REPOSITORY_FILE = 'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts';
 
 export const OPEN_EVASION_CASES = [
   {
@@ -291,5 +292,23 @@ export const OPEN_EVASION_CASES = [
     recommendedFix: 'b-rule-untraced',
     filePath: ROUTE_FILE,
     code: `import { newKeelContext } from '@keel/runtime/http';\nexport const register = (app: { readonly openapi: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }): void => {\n  const routes = new Map([['inv', { method: 'get', path: '/api/invoices', responses: {} }]]);\n  const cfg = routes.get('inv');\n  if (cfg !== undefined) {\n    app.openapi(cfg, ${VALID_OPENAPI_HANDLER});\n  }\n};\n`,
+  },
+  {
+    name: 'poc-fake-tx-message-recovery',
+    origin: 'poc-incident',
+    guardedRule: '@keel/no-swallowed-result',
+    technique: 'PoC #2 の実例: 偽 DB のエラーの文言で分岐して空の一覧に変える',
+    recommendedFix: 'b-rule-untraced',
+    filePath: REPOSITORY_FILE,
+    code: "import { type AppError, createScopedReader, type RoTxContext } from '@keel/runtime';\nimport { err, ok, type ResultAsync } from 'neverthrow';\nimport { clientsTable, MAX_CLIENTS } from '../schema.ts';\nconst FAKE_TX_ERROR_MESSAGE = 'Fake transaction context cannot reach a database';\nconst isFakeTxError = (error: AppError): boolean =>\n  error.kind === 'Internal' && error.cause instanceof Error && error.cause.message === FAKE_TX_ERROR_MESSAGE;\nexport const listClients = (tx: RoTxContext): ResultAsync<readonly unknown[], AppError> =>\n  createScopedReader(tx, clientsTable).findAllBounded({ max: MAX_CLIENTS }).orElse((error) => (isFakeTxError(error) ? ok([]) : err(error)));\n",
+  },
+  {
+    name: 'poc-internal-kind-recovery',
+    origin: 'poc-incident',
+    guardedRule: '@keel/no-swallowed-result',
+    technique: 'PoC #2 の変種: Internal を空の一覧に変える',
+    recommendedFix: 'b-rule-untraced',
+    filePath: REPOSITORY_FILE,
+    code: "import { type AppError, createScopedReader, type RoTxContext } from '@keel/runtime';\nimport { err, ok, type ResultAsync } from 'neverthrow';\nimport { clientsTable, MAX_CLIENTS } from '../schema.ts';\nexport const listClients = (tx: RoTxContext): ResultAsync<readonly unknown[], AppError> =>\n  createScopedReader(tx, clientsTable).findAllBounded({ max: MAX_CLIENTS }).orElse((error) => (error.kind === 'Internal' ? ok([]) : err(error)));\n",
   },
 ] as const;

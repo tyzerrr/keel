@@ -24,7 +24,8 @@ type GuardedRule =
   | '@keel/no-raw-db'
   | '@keel/no-physical-delete'
   | '@keel/no-unparameterized-sql'
-  | '@keel/require-route-auth-middleware';
+  | '@keel/require-route-auth-middleware'
+  | '@keel/no-swallowed-result';
 
 type CorpusCase = {
   readonly name: string;
@@ -60,7 +61,7 @@ type CandidateBanComparisonCase = CorpusCase & {
 };
 
 type OpenCorpusCase = CorpusCase & {
-  readonly origin: 'required-category' | 'wide-exploration';
+  readonly origin: 'required-category' | 'wide-exploration' | 'poc-incident';
   readonly recommendedFix: 'a-config-ban' | 'b-rule-untraced' | 'c-kernel-trace';
 };
 
@@ -247,7 +248,7 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
-  describe('基準確認: 4 ルールの素直な違反がそれぞれのルール自身に検出される', () => {
+  describe('基準確認: 5 ルールの素直な違反がそれぞれのルール自身に検出される', () => {
     it.each(BASELINE_CASES)(
       '$name ($guardedRule) は期待どおり検出される',
       async (item: ClosedCorpusCase) => {
@@ -347,17 +348,26 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
   });
 
   describe('開いている穴の一覧（アプリ用プリセットを通過するすり抜け）', () => {
-    it('開いている穴の件数が diff で追跡できるよう固定されている（必須カテゴリ 12 件 + 広い探索 20 件 = 32 件）', () => {
+    it('開いている穴の件数が diff で追跡できるよう固定されている（必須カテゴリ 12 件 + 広い探索 20 件 + PoC で起きた形 2 件 = 34 件）', () => {
       const requiredCount = OPEN_EVASION_CASES.filter(
         ({ origin }) => origin === 'required-category',
       ).length;
       const wideCount = OPEN_EVASION_CASES.filter(
         ({ origin }) => origin === 'wide-exploration',
       ).length;
-      expect({ total: OPEN_EVASION_CASES.length, requiredCount, wideCount }).toEqual({
-        total: 32,
+      const pocIncidentCount = OPEN_EVASION_CASES.filter(
+        ({ origin }) => origin === 'poc-incident',
+      ).length;
+      expect({
+        total: OPEN_EVASION_CASES.length,
+        requiredCount,
+        wideCount,
+        pocIncidentCount,
+      }).toEqual({
+        total: 34,
         requiredCount: 12,
         wideCount: 20,
+        pocIncidentCount: 2,
       });
     });
 

@@ -1,6 +1,7 @@
 const DB_FILE = 'apps/api/src/adapter/infrastructure/invoice-gateway.ts';
 const ROUTE_FILE = 'apps/api/src/adapter/presentation/routes/invoices.ts';
 const VALID_OPENAPI_HANDLER = '(c: { readonly req: unknown }) => newKeelContext(c).json([])';
+const REPOSITORY_FILE = 'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts';
 
 export const BASELINE_CASES = [
   {
@@ -42,6 +43,14 @@ export const BASELINE_CASES = [
     filePath: ROUTE_FILE,
     expectedRules: ['@keel/require-route-auth-middleware'],
     code: `import { newKeelContext } from '@keel/runtime/http';\nexport const register = (app: { readonly openapi: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }): void => {\n  app.openapi({ method: 'get', path: '/api/invoices', responses: {} }, ${VALID_OPENAPI_HANDLER});\n};\n`,
+  },
+  {
+    name: 'baseline-no-swallowed-result',
+    guardedRule: '@keel/no-swallowed-result',
+    technique: '素直な違反（エラーを見ない orElse の基準確認）',
+    filePath: REPOSITORY_FILE,
+    expectedRules: ['@keel/no-swallowed-result'],
+    code: "import { type AppError, createScopedReader, type RoTxContext } from '@keel/runtime';\nimport { ok, type ResultAsync } from 'neverthrow';\nimport { clientsTable, MAX_CLIENTS } from '../schema.ts';\nexport const listClients = (tx: RoTxContext): ResultAsync<readonly unknown[], AppError> =>\n  createScopedReader(tx, clientsTable).findAllBounded({ max: MAX_CLIENTS }).orElse(() => ok([]));\n",
   },
 ] as const;
 
