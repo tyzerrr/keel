@@ -493,8 +493,20 @@ describe('inspectQaTrace', () => {
 
       expect(issueWith(newFile('sk-toggle-button-group-2-columns-wide'))).toBeNull();
       expect(issueWith(newFile('sk-123e4567-e89b-42d3-a456-426614174000'))).toBe('secret_found');
+      expect(
+        issueWith(
+          newFile('sk-toggle-button-group-2-columns-wide sk-123e4567-e89b-42d3-a456-426614174000'),
+        ),
+      ).toBe('secret_found');
     },
   );
+
+  it('見出しの次の行に、数字の無い既知の鍵があっても落とす', () => {
+    const content = `Authorization: Bearer\nAKIA${'X'.repeat(16)} was rejected`;
+
+    expect(issueWith({ name: 'resources/a.html', content })).toBe('secret_found');
+    expect(redact(content)).toBe('Authorization: <redacted> was rejected');
+  });
 
   it('画像は既知の値だけを調べ、秘密らしい形の並びでは落とさない（既知の限界）', () => {
     const png = Buffer.concat([PNG, Buffer.from(FAKE_JWT)]);

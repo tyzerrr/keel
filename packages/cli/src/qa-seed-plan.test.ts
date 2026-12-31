@@ -268,7 +268,19 @@ const newCredentialCase = (index: number): { readonly input: string; readonly se
   const digest = createHash('sha256').update(`credential-case-${index}`).digest();
   const pick = <T>(position: number, choices: readonly [T, ...T[]]): T =>
     choices[(digest[position] ?? 0) % choices.length] ?? choices[0];
-  const secret = pick(0, [`hunter2x${index}x`, `hunterTwo${'x'.repeat(index % 9)}Z`]);
+  const letters = Array.from(digest.subarray(16), (byte) =>
+    String.fromCharCode(97 + (byte % 26)),
+  ).join('');
+  const secret = pick(0, [
+    `hunter2x${index}x`,
+    `hunterTwo${'x'.repeat(index % 9)}Z`,
+    `AKIA${letters.toUpperCase()}`,
+    `xoxb-${letters.slice(0, 12)}`,
+    `glpat-${letters}abcd`,
+    Buffer.from(`${letters.charAt(0)}:${letters.charAt(1)}`).toString('base64'),
+    Buffer.from(`${letters.slice(0, 2)}:${letters.slice(2, 5)}`).toString('base64'),
+  ]);
+  const value = pick(15, [secret, `qz${letters.slice(0, 5)}`]);
   const gap = pick(1, [' ', '\t', '\n', '\r\n', '\r', '\n\n', ' \n', '\n ', '\r\n\t', '\n\n  ']);
   const lineBreak = pick(2, ['\n', '\r\n', '\r', '\n  ', '\r\n\t', '\n\n']);
   const scheme = pick(3, ['Basic', 'bearer', 'Digest', 'TOKEN', 'ApiKey', 'api-key']);
@@ -287,22 +299,25 @@ const newCredentialCase = (index: number): { readonly input: string; readonly se
   const after = pick(6, ['', ' next words', '\nend', ', z', '; z', '\r\nHost: h']);
   const name = pick(7, ['api_key', 'TOKEN', 'password', 'accessToken', 'client_secret', 'cookie']);
   const quote = pick(8, ['"', "'"]);
-  const assigned = pick(9, [`=${secret}`, ` = ${secret}`, `=${quote}${secret} x${quote}`]);
+  const assigned = pick(9, [`=${value}`, ` = ${value}`, `=${quote}${value} x${quote}`]);
   const inside = pick(10, ['', 'line one\n', 'a Authorization: ', 'line one\nauthorization: ']);
   const parameters = pick(11, ['username=u, realm=r,', 'x=1', 'a = b,', 'user=alice path=/x']);
   const key = `sk-ab-${digest.toString('hex').slice(0, 36)}1`;
   return pick<{ readonly input: string; readonly secret: string }>(12, [
     { input: `${before}${heading}${scheme}${gap}${secret}${after}`, secret },
-    { input: `${before}${heading}Digest${gap}x=1, response=${secret}${after}`, secret },
+    { input: `${before}${heading}Digest${gap}x=1, response=${value}${after}`, secret: value },
     {
-      input: `${before}export ${name}=${quote}${inside}${scheme} ${parameters}${lineBreak}response=${secret}${quote}${after}`,
-      secret,
+      input: `${before}export ${name}=${quote}${inside}${scheme} ${parameters}${lineBreak}response=${value}${quote}${after}`,
+      secret: value,
     },
     {
       input: `supported: ${pick(13, ['Basic', 'bearer'])} ${pick(14, ['Bearer', 'basic'])}${gap}${name}${assigned}${after}`,
-      secret,
+      secret: value,
     },
-    { input: `authorization: ${scheme}\nGET /x${lineBreak}${name}${assigned}${after}`, secret },
+    {
+      input: `authorization: ${scheme}\nGET /x${lineBreak}${name}${assigned}${after}`,
+      secret: value,
+    },
     { input: `${heading}Token ${secret}; ${heading}${scheme}${gap}${secret}${after}`, secret },
     { input: `sk-toggle-button-group-2-columns-wide ${key}${after}`, secret: key },
   ]);
@@ -421,6 +436,17 @@ describe('redactQaSeedSecrets', () => {
       'authorization: token\nx-bearer api_key=hunter2hunter2',
       'authorization: token\nx-bearer api_key=<redacted>',
     ],
+    ...FAKE_KNOWN_KEYS.map((key): readonly [string, string] => [
+      `Authorization: Token\n${key} was rejected`,
+      'Authorization: <redacted> was rejected',
+    ]),
+    ['Authorization: Basic\nYTpi next words', 'Authorization: <redacted> next words'],
+    ['Authorization: Token\nYTpi: next words', 'Authorization: <redacted> next words'],
+    ['Authorization: Token\n(YTpi) next words', 'Authorization: <redacted> next words'],
+    ['Authorization: Token\nopen"sesame next words', 'Authorization: <redacted>"sesame next words'],
+    ['Authorization: Token\nopensesame; next words', 'Authorization: <redacted>; next words'],
+    ['secret=abc,sk-toggle-button-group-2-columns-wide=hunter2', 'secret=<redacted>'],
+    ['use sk-toggle-button-2-xoxb-abcdefghijkl-wide', 'use <redacted>'],
     ['Authorization: Token\nBearer is required', 'Authorization: <redacted> is required'],
     ['Authorization: Token\nauthorization: none yet', 'Authorization: <redacted> none yet'],
     [
