@@ -207,6 +207,14 @@ const BROKEN_RUN_LABELS = {
   report_inconsistent: inline`報告の内容が食い違う`,
 } satisfies Record<QaBrokenRunReason, QaMarkdownInline>;
 
+const IS_REPORT_BROKEN = {
+  start_missing: false,
+  start_unreadable: false,
+  head_sha_invalid: false,
+  report_unreadable: true,
+  report_inconsistent: true,
+} satisfies Record<QaBrokenRunReason, boolean>;
+
 const COVERAGE_HEADING = inline`### 権限マトリクスの網羅`;
 
 const UNPARSED_FEATURE_LABEL = '（タイトル規約外）';
@@ -724,22 +732,25 @@ const joinCounts = (
     SLASH,
   );
 
-const renderUnverifiedWarning = (params: {
-  readonly history: QaReportAttemptHistory;
-  readonly accepted: boolean;
-}): readonly QaMarkdownBlock[] => {
-  const priors = params.history.attempts.slice(0, -1);
+const countUnverified = (attempts: QaReportAttemptHistory['attempts']) => {
   const counts = QaAttemptOutcomeSchema.options.flatMap((target) => {
     const label = UNVERIFIED_OUTCOME_LABELS[target];
     return label === null
       ? []
-      : [{ label, count: priors.filter(({ outcome }) => outcome === target).length }];
+      : [{ label, count: attempts.filter(({ outcome }) => outcome === target).length }];
   });
-  const total = counts.reduce((sum, { count }) => sum + count, 0);
+  return { counts, total: counts.reduce((sum, { count }) => sum + count, 0) };
+};
+
+const renderUnverifiedWarning = (params: {
+  readonly history: QaReportAttemptHistory;
+  readonly accepted: boolean;
+}): readonly QaMarkdownBlock[] => {
+  const { counts, total } = countUnverified(params.history.attempts.slice(0, -1));
   return !params.accepted || total === 0
     ? []
     : [
-        inline`> ⚠️ **前の試行のうち ${total} 回は、結果を確かめられません。** 同じ案件・同じコミットで前に流した実行の内訳: ${joinCounts(counts, inline`回`)}`,
+        inline`> ⚠️ **前の試行のうち ${total} 回は、合格か不合格かを確かめられません。** 同じ案件・同じコミットで前に流した実行の内訳: ${joinCounts(counts, inline`回`)}`,
       ];
 };
 
@@ -753,7 +764,7 @@ const renderLaterFailureWarning = ({
         inline`> ⚠️ **この報告は、最新の実行のものではありません。** この実行より後に、同じ案件・同じコミットで ${counted} 回流し、うち ${failed} 回が落ちています。`,
       ];
 
-const describeOmittedFailures = (
+const describeOmittedAttempts = (
   omitted: QaReportAttemptHistory['attempts'],
   localPaths: QaLocalPaths,
 ): QaMarkdownInline => {
@@ -761,9 +772,18 @@ const describeOmittedFailures = (
     ({ outcome, failedTestIds }) => outcome === 'failed' || failedTestIds.length > 0,
   );
   const [first] = failed;
-  return first === undefined
-    ? EMPTY_LINE
-    : inline`うち ${failed.length} 回は落ちています。最初に落ちた実行: ${renderCodeSpan(first.runId, localPaths)}`;
+  const { counts, total } = countUnverified(omitted);
+  return joinInline(
+    [
+      ...(first === undefined
+        ? []
+        : [
+            inline`うち ${failed.length} 回は落ちています。最初に落ちた実行: ${renderCodeSpan(first.runId, localPaths)}`,
+          ]),
+      ...(total === 0 ? [] : [inline`省いた中には、${joinCounts(counts, inline`回`)}があります。`]),
+    ],
+    inline`。`,
+  );
 };
 
 const renderAttemptTable = (
@@ -796,7 +816,7 @@ const renderAttemptTable = (
     : [
         ...table,
         EMPTY_LINE,
-        inline`- 表は新しい ${MAX_ATTEMPT_ROWS} 回だけです。これより前の ${omitted} 回は省きました。${describeOmittedFailures(attempts.slice(0, omitted), localPaths)}`,
+        inline`- 表は新しい ${MAX_ATTEMPT_ROWS} 回だけです。これより前の ${omitted} 回は省きました。${describeOmittedAttempts(attempts.slice(0, omitted), localPaths)}`,
       ];
 };
 
@@ -832,12 +852,16 @@ const renderBrokenRuns = (
   const identified = runs.flatMap(({ runId, reason }) =>
     runId === null ? [] : [{ runId, reason }],
   );
+  const ordered = [
+    ...identified.filter(({ reason }) => IS_REPORT_BROKEN[reason]),
+    ...identified.filter(({ reason }) => !IS_REPORT_BROKEN[reason]),
+  ];
   const rest = identified.length - MAX_BROKEN_RUNS;
   return runs.length === 0
     ? []
     : [
         inline`- 壊れた記録: ${runs.length} 件（開始の記録が壊れたものは、どのコミットの実行か分からないため、別のコミットの実行も含みます）`,
-        ...identified
+        ...ordered
           .slice(0, MAX_BROKEN_RUNS)
           .map(
             ({ runId, reason }) =>

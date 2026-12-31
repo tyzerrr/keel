@@ -1178,7 +1178,7 @@ describe('runQaReport のやり直しの履歴', () => {
     });
     expect(result.markdown).not.toContain(WARNING);
     expect(result.markdown?.split('\n\n')[1]).toBe(
-      '> ⚠️ **前の試行のうち 1 回は、結果を確かめられません。** 同じ案件・同じコミットで前に流した実行の内訳: 報告を読めない 1 回',
+      '> ⚠️ **前の試行のうち 1 回は、合格か不合格かを確かめられません。** 同じ案件・同じコミットで前に流した実行の内訳: 報告を読めない 1 回',
     );
   });
 

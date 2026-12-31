@@ -2357,7 +2357,32 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
       );
 
       expect(lineOf(markdown, '- 表は')).toBe(
-        `- 表は新しい 20 回だけです。これより前の 5 回は省きました。うち 2 回は落ちています。最初に落ちた実行: \`${newRunIdOf(2)}\``,
+        `- 表は新しい 20 回だけです。これより前の 5 回は省きました。うち 2 回は落ちています。最初に落ちた実行: \`${newRunIdOf(2)}\`。省いた中には、ガード違反 1 回があります。`,
+      );
+    },
+  );
+
+  it.each([
+    { label: '合格', report: REPORT, lastOutcome: 'passed' },
+    { label: '不合格', report: FAILED_REPORT, lastOutcome: 'failed' },
+  ])(
+    '省いた試行の中に合格か不合格かを確かめられないものがあれば、今回が$labelでも、種類ごとの回数を書く',
+    ({ report, lastOutcome }) => {
+      const omitted = ['unreadable', 'unfinished', 'guard_violation', 'not_run', 'unreadable'];
+      const shown = [...Array.from({ length: 19 }, () => 'unfinished'), lastOutcome];
+      const outcomes = [...omitted, ...shown];
+      const markdown = renderWith(
+        newHistory({
+          mark: { attempts: outcomes.length, flaky: 0, firstFailRunId: null },
+          attempts: outcomes.map((outcome, index) =>
+            newAttempt({ runId: newRunIdOf(index + 1), outcome }),
+          ),
+        }),
+        report,
+      );
+
+      expect(lineOf(markdown, '- 表は')).toBe(
+        '- 表は新しい 20 回だけです。これより前の 5 回は省きました。省いた中には、ガード違反 1 回 / 実行不能 1 回 / 終わらなかった 1 回 / 報告を読めない 2 回があります。',
       );
     },
   );
@@ -2434,7 +2459,7 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
     expect(blocks[3]?.startsWith('| 項目 | 値 |')).toBe(true);
   });
 
-  it('前の試行に結果を確かめられないものがあり、今回が合格なら、種類ごとの回数で警告する', () => {
+  it('前の試行に合格か不合格かを確かめられないものがあり、今回が合格なら、種類ごとの回数で警告する', () => {
     const outcomes = [
       'unreadable',
       'unfinished',
@@ -2452,7 +2477,7 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
 
     expect(blocks[0]).toBe(render(REPORT).split('\n\n')[0]);
     expect(blocks[1]).toBe(
-      '> ⚠️ **前の試行のうち 5 回は、結果を確かめられません。** 同じ案件・同じコミットで前に流した実行の内訳: ガード違反 1 回 / 実行不能 1 回 / 終わらなかった 1 回 / 報告を読めない 2 回',
+      '> ⚠️ **前の試行のうち 5 回は、合格か不合格かを確かめられません。** 同じ案件・同じコミットで前に流した実行の内訳: ガード違反 1 回 / 実行不能 1 回 / 終わらなかった 1 回 / 報告を読めない 2 回',
     );
     expect(blocks[2]?.startsWith('| 項目 | 値 |')).toBe(true);
     expect(renderWith(history, FAILED_REPORT)).not.toContain(UNVERIFIED_HEAD);
@@ -2473,7 +2498,7 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
   );
 
   it.each(['passed', 'passed_with_pending', 'failed'])(
-    '前の試行が %s なら、結果を確かめられないとは警告しない',
+    '前の試行が %s なら、合格か不合格かを確かめられないとは警告しない',
     (outcome) => {
       const markdown = renderWith(
         newHistory({
@@ -2518,6 +2543,34 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
       `  - \`${FIRST_FAIL}\`: \`report_unreadable\`（報告を読めない）`,
       '  - 実行 ID 不明: 3 件（開始の記録が無い 2 件 / 開始の記録を読めない 1 件）',
     ]);
+  });
+
+  it('報告が壊れた記録を、開始の記録が壊れたものより先に並べ、10 件で切っても残す', () => {
+    const startReasons = ['start_missing', 'start_unreadable', 'head_sha_invalid'];
+    const markdown = renderWith(
+      newHistory({
+        brokenRuns: [
+          ...Array.from({ length: 15 }, (_, index) => ({
+            runId: newRunIdOf(index + 1),
+            reason: startReasons[index % startReasons.length],
+          })),
+          { runId: newRunIdOf(16), reason: 'report_inconsistent' },
+          { runId: newRunIdOf(17), reason: 'report_unreadable' },
+        ],
+      }),
+    );
+    const rows = sectionOf(markdown, HEADING)
+      .split('\n')
+      .filter((line) => line.startsWith('  - '));
+
+    expect(rows).toHaveLength(11);
+    expect(rows.slice(0, 4)).toEqual([
+      `  - \`${newRunIdOf(16)}\`: \`report_inconsistent\`（報告の内容が食い違う）`,
+      `  - \`${newRunIdOf(17)}\`: \`report_unreadable\`（報告を読めない）`,
+      `  - \`${newRunIdOf(1)}\`: \`start_missing\`（開始の記録が無い）`,
+      `  - \`${newRunIdOf(2)}\`: \`start_unreadable\`（開始の記録を読めない）`,
+    ]);
+    expect(rows.at(-1)).toBe('  - 実行 ID のある記録が、ほか 7 件');
   });
 
   it.each([
