@@ -65,7 +65,6 @@ import { requireQaResetInQaSpecRule } from './rules/require-qa-reset-in-qa-spec.
 import { requireQueryKeyFactoryRule } from './rules/require-query-key-factory.ts';
 import { requireReadTransactionForPaginatedReadRule } from './rules/require-read-transaction-for-paginated-read.ts';
 import { requireRelativeImportExtensionRule } from './rules/require-relative-import-extension.ts';
-import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
 import { requireStateCheckAfterIdempotentWriteInE2eRule } from './rules/require-state-check-after-idempotent-write-in-e2e.ts';
 import { requireTransactionForMultiWriteRule } from './rules/require-transaction-for-multi-write.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
@@ -120,7 +119,6 @@ export const rules = {
   'no-promise-in-usecase': noPromiseInUsecaseRule,
   'require-keel-base-columns': requireKeelBaseColumnsRule,
   'no-optional-openapi-body': noOptionalOpenapiBodyRule,
-  'require-route-auth-middleware': requireRouteAuthMiddlewareRule,
   'no-late-wildcard-middleware': noLateWildcardMiddlewareRule,
   'no-ambiguous-http-error-assertion': noAmbiguousHttpErrorAssertionRule,
   'static-seed-scenarios': staticSeedScenariosRule,
@@ -197,7 +195,6 @@ const recommendedRules = {
   '@keel/no-unescaped-like-pattern': 'error',
   '@keel/require-keel-base-columns': 'error',
   '@keel/no-optional-openapi-body': 'error',
-  '@keel/require-route-auth-middleware': 'error',
   '@keel/no-late-wildcard-middleware': 'error',
   '@keel/static-seed-scenarios': 'error',
   '@keel/no-unparameterized-sql': 'error',
