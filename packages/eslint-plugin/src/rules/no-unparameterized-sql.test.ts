@@ -356,6 +356,12 @@ ruleTester.run('no-unparameterized-sql', noUnparameterizedSqlRule, {
       code: "import { sql } from 'drizzle-orm'; sql.raw(`DROP TABLE ${t}`); sql.raw(statement);",
       errors: [{ messageId: 'noSqlRaw' }, { messageId: 'noSqlRaw' }],
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+      filename: '/repo/apps/web/src/features/invoices/InvoicePage.tsx',
+      code: "import React from 'react'; const db = React.useContext(DbContext); db.execute('SELECT 1'); export const View = () => <i />;",
+      errors: [{ messageId: 'noRawExecuteString' }],
+    },
   ],
 });
 

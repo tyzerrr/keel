@@ -360,6 +360,12 @@ ruleTester.run('no-physical-delete', noPhysicalDeleteRule, {
       code: "import { db as client } from '../../db/client.js'; client.delete(invoices);",
       errors: [{ messageId: 'noPhysicalDelete' }],
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+      filename: '/repo/apps/web/src/features/invoices/InvoicePage.tsx',
+      code: "import React from 'react'; const db = React.useContext(DbContext); db.execute('DELETE FROM invoices'); export const View = () => <i />;",
+      errors: [{ messageId: 'noRawSqlDelete' }],
+    },
   ],
 });
 
