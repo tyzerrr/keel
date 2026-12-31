@@ -298,7 +298,7 @@ describe('@keel/eslint-plugin', () => {
         "export * from './invoice.js';",
         'export const readInvoice = (raw: unknown) => InvoiceSchema.parse(raw);',
         'export const port = (raw: { unwrapOr: (n: number) => number }) => raw.unwrapOr(3000);',
-        "export const listRoute = createRoute({ method: 'get', path: apiPath, middleware: [requireRole(ROLES)] });",
+        "export const listRoute = keelRoute({ method: 'get', path: apiPath, access: ['admin'] });",
         'export const isConflict = (error: { status: number }) => error.status === 409;',
         'export const List = ({ items }: { items: number[] }) => { items.push(1); return null; };',
         'const ThemeContext = createContext(null);',
