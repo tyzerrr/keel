@@ -1263,6 +1263,16 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'apps/api/src/adapter/di/container.ts':
       "import { createKeelQaApp } from '@keel/runtime/qa';\nexport const bad = createKeelQaApp;\n",
   },
+  'no-runtime-archive-outside-archive-repositories': {
+    'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts':
+      "import { createScopedArchiveReader } from '@keel/runtime/archive';\nexport const bad = createScopedArchiveReader;\n",
+  },
+  'api-archive-repositories-only-from-di': {
+    'apps/api/src/adapter/infrastructure/db/repositories/client-archive-repository.ts':
+      'export const clientArchiveRepository = {};\n',
+    'apps/api/src/adapter/infrastructure/db/repositories/invoice-repository.ts':
+      "import { clientArchiveRepository } from './client-archive-repository.ts';\nexport const bad = clientArchiveRepository;\n",
+  },
   'api-usecase-interactor-tests-only-own-subject': {
     'apps/api/src/usecase/interactors/invoice-interactor.ts':
       'export const listInvoices = () => [];\n',
