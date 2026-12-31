@@ -78,6 +78,13 @@ const JWT_PATTERN = /(?<![\w-])((?:[\w-]{0,32}-)?)eyJ[\w-]{2,}\.eyJ[\w-]{2,}\.[\
 const KNOWN_KEY_PATTERN =
   /(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|[rs]k_(?:live|test)_[A-Za-z0-9]{10,}|sk-(?=[A-Za-z_-]{0,40}\d)[\w-]{32,}|AIza[\w-]{35,}|glpat-[\w-]{20,}(?:\.\w{2,})*|npm_[A-Za-z0-9]{36,})/g;
 
+const TOKEN_PATTERNS: readonly RegExp[] = [
+  PEM_PRIVATE_KEY_PATTERN,
+  URL_CREDENTIALS_PATTERN,
+  JWT_PATTERN,
+  KNOWN_KEY_PATTERN,
+];
+
 const PARAMETER_NAME_PATTERN = /(?<![\w.-])([\w.-]+)(?:=|[ \t]{1,4}=[ \t]{1,4})(?!=)/g;
 
 const PARAMETER_VALUE_PATTERN =
@@ -170,7 +177,7 @@ const hasKeyEnding = (key: string, endings: readonly string[]): boolean => {
   return [1, 2].some((count) => endings.includes(words.slice(-count).join('')));
 };
 
-const isSecretKey = (key: string): boolean => {
+export const isSecretKey = (key: string): boolean => {
   const normalized = key.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
   return (
     SECRET_KEY_PATTERNS.some((pattern) => pattern.test(normalized)) ||
@@ -200,23 +207,19 @@ const redactJsonStringProperty = (matched: string, name: string, separator: stri
   isSecretKey(name) ? `"${name}"${separator}"${QA_SEED_REDACTED_MARKER}"` : matched;
 
 const redactParameters = (text: string): string => {
-  const { redacted, end } = [...text.matchAll(PARAMETER_NAME_PATTERN)].reduce(
-    (state, match) => {
-      const valueStart = match.index + match[0].length;
-      if (match.index < state.end || !isSecretParameter(match[1] ?? '')) {
-        return state;
-      }
-      const value = PARAMETER_VALUE_PATTERN.exec(text.slice(valueStart))?.[0] ?? '';
-      if (value.length === 0 || NON_SECRET_PARAMETER_VALUES.includes(value.toLowerCase())) {
-        return state;
-      }
-      return {
-        redacted: `${state.redacted}${text.slice(state.end, valueStart)}${QA_SEED_REDACTED_MARKER}`,
-        end: valueStart + value.length,
-      };
-    },
-    { redacted: '', end: 0 },
-  );
+  let redacted = '';
+  let end = 0;
+  for (const match of text.matchAll(PARAMETER_NAME_PATTERN)) {
+    const valueStart = match.index + match[0].length;
+    const value =
+      match.index < end || !isSecretParameter(match[1] ?? '')
+        ? ''
+        : (PARAMETER_VALUE_PATTERN.exec(text.slice(valueStart))?.[0] ?? '');
+    if (value.length > 0 && !NON_SECRET_PARAMETER_VALUES.includes(value.toLowerCase())) {
+      redacted += `${text.slice(end, valueStart)}${QA_SEED_REDACTED_MARKER}`;
+      end = valueStart + value.length;
+    }
+  }
   return `${redacted}${text.slice(end)}`;
 };
 
@@ -232,6 +235,9 @@ export const redactQaSeedSecrets = (text: string): string =>
       .replace(JWT_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
       .replace(KNOWN_KEY_PATTERN, QA_SEED_REDACTED_MARKER),
   );
+
+export const hasQaSecretToken = (text: string): boolean =>
+  TOKEN_PATTERNS.some((pattern) => text.search(pattern) !== -1);
 
 const redactText = (text: string, localPaths: QaLocalPaths): string =>
   redactLocalPaths(redactQaSeedSecrets(text), localPaths);
