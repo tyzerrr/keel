@@ -1,14 +1,27 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runLint } from './lint.ts';
 import { LintReportSchema } from './lint.type.ts';
-import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
+import {
+  type CheckResult,
+  CheckResultSchema,
+  type ExecParams,
+  type ExecRunner,
+} from './runner.type.ts';
 
 const cliPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const oxlintPresetPath = resolve(cliPackageDir, '../config/presets/oxlint.json');
@@ -122,16 +135,18 @@ describe('runLint', () => {
     expect(report.ok).toBe(false);
     expect(report.command).toBe('lint');
     expect(calls).toEqual([]);
-    expect(report.checks.map((c) => c.name)).toEqual([
+    const [shapeCheck, ...toolChecks] = report.checks;
+    expect(shapeCheck).toMatchObject({ name: 'project-shape', ok: true });
+    expect(toolChecks.map((c) => c.name)).toEqual([
       'biome',
       'oxlint',
       'eslint',
       'dependency-cruiser',
       'ls-lint',
     ]);
-    expect(report.checks.every((c) => !c.ok && c.exitCode === 2)).toBe(true);
-    expect(report.checks[2]?.stderr).toContain('eslint.config.js');
-    expect(report.checks[4]?.stderr).toContain('.ls-lint.yaml');
+    expect(toolChecks.every((c) => !c.ok && c.exitCode === 2)).toBe(true);
+    expect(toolChecks[2]?.stderr).toContain('eslint.config.js');
+    expect(toolChecks[4]?.stderr).toContain('.ls-lint.yaml');
   });
 
   it('fix=true と標準設定ファイルがある場合は全 5 チェックを cwd 相対の設定パスで実行する', async () => {
@@ -271,7 +286,7 @@ describe('runLint', () => {
 
     const report = result._unsafeUnwrap();
     expect(report.ok).toBe(false);
-    expect(report.checks.map((c) => c.ok)).toEqual([true, false, true, true, true]);
+    expect(report.checks.map((c) => c.ok)).toEqual([true, true, false, true, true, true]);
   });
 
   it('異なるディレクトリの同一構成プロジェクトでは実行内容とレポートが一致し絶対パスを含まない', async () => {
@@ -475,5 +490,170 @@ describe('runLint', () => {
       '--no-ignore=vcs,cli',
       '.',
     ]);
+  });
+});
+
+describe('project-shape チェック', () => {
+  const NOTICE = '次の minor から失敗になります:';
+  const TOOL_NAMES = ['biome', 'oxlint', 'eslint', 'dependency-cruiser', 'ls-lint'];
+
+  const newShapeCheck = (stdout: string): Readonly<Record<string, unknown>> => ({
+    status: 'passed',
+    ok: true,
+    name: 'project-shape',
+    durationMs: 0,
+    exitCode: 0,
+    stdout,
+    stderr: '',
+  });
+
+  const createShapedProject = (): string => {
+    const cwd = createTempProject();
+    writeStandardConfigs(cwd);
+    writeFileSync(join(cwd, 'keel.config.json'), '{}');
+    mkdirSync(join(cwd, 'apps', 'api'));
+    mkdirSync(join(cwd, 'apps', 'web'));
+    return cwd;
+  };
+
+  const lintWithRecordingExec = async (
+    cwd: string,
+  ): Promise<{
+    readonly ok: boolean;
+    readonly checks: readonly CheckResult[];
+    readonly launched: readonly string[];
+  }> => {
+    const calls: ExecParams[] = [];
+    const report = (await runLint({ cwd }, { exec: createRecordingExec(calls) }))._unsafeUnwrap();
+    return { ok: report.ok, checks: report.checks, launched: calls.map(({ name }) => name) };
+  };
+
+  it('形がそろった案件では、先頭に何も書かずに通る', async () => {
+    const { ok, checks } = await lintWithRecordingExec(createShapedProject());
+
+    expect(ok).toBe(true);
+    expect(checks[0]).toEqual(newShapeCheck(''));
+    expect(checks.map(({ name }) => name)).toEqual(['project-shape', ...TOOL_NAMES]);
+  });
+
+  it('w4: 許可外の場所のソースは予告として出すだけで、全ツールを起動し ok を変えない', async () => {
+    const cwd = createShapedProject();
+    mkdirSync(join(cwd, 'services', 'billing', 'src'), { recursive: true });
+    writeFileSync(join(cwd, 'services', 'billing', 'src', 'a.ts'), 'export {};\n');
+
+    const { ok, checks, launched } = await lintWithRecordingExec(cwd);
+
+    expect(ok).toBe(true);
+    expect(launched).toEqual(TOOL_NAMES);
+    expect(checks[0]).toEqual(
+      newShapeCheck(
+        [
+          NOTICE,
+          'services: ここにソースは置けません (services/billing/src/a.ts)。使える場所: apps, packages, e2e, scripts',
+        ].join('\n'),
+      ),
+    );
+  });
+
+  it('問題が複数ある案件では、予告の後にすべての問題を 1 行ずつ並べる', async () => {
+    const cwd = createShapedProject();
+    mkdirSync(join(cwd, 'services', 'billing', 'src'), { recursive: true });
+    writeFileSync(join(cwd, 'services', 'billing', 'src', 'a.ts'), 'export {};\n');
+    mkdirSync(join(cwd, 'tools'));
+    writeFileSync(join(cwd, 'tools', 'b.ts'), 'export {};\n');
+
+    const { ok, checks, launched } = await lintWithRecordingExec(cwd);
+
+    expect(ok).toBe(true);
+    expect(launched).toEqual(TOOL_NAMES);
+    expect(checks[0]).toEqual(
+      newShapeCheck(
+        [
+          NOTICE,
+          'services: ここにソースは置けません (services/billing/src/a.ts)。使える場所: apps, packages, e2e, scripts',
+          'tools: ここにソースは置けません (tools/b.ts)。使える場所: apps, packages, e2e, scripts',
+        ].join('\n'),
+      ),
+    );
+  });
+
+  it.each([
+    ['unknown', (cwd: string) => rmSync(join(cwd, 'keel.config.json'))],
+    ['invalid_config', (cwd: string) => writeFileSync(join(cwd, 'keel.config.json'), '{')],
+    ['layout', (cwd: string) => rmSync(join(cwd, 'apps', 'web'), { recursive: true })],
+  ])(
+    '入口が %s を返す案件でも、予告を出して全ツールを起動し ok を変えない',
+    async (_code, breakShape) => {
+      const cwd = createShapedProject();
+      breakShape(cwd);
+
+      const { ok, checks, launched } = await lintWithRecordingExec(cwd);
+
+      expect(ok).toBe(true);
+      expect(launched).toEqual(TOOL_NAMES);
+      expect(checks[0]).toMatchObject({ name: 'project-shape', status: 'passed', exitCode: 0 });
+      expect(checks[0]?.stdout.split('\n')).toEqual([NOTICE, expect.stringMatching(/\S/u)]);
+    },
+  );
+
+  it('下位の案件でも、予告を出して全ツールを起動し ok を変えない', async () => {
+    const repository = createTempProject();
+    mkdirSync(join(repository, '.git'));
+    const cwd = join(repository, 'billing');
+    cpSync(createShapedProject(), cwd, { recursive: true });
+
+    const { ok, checks, launched } = await lintWithRecordingExec(cwd);
+
+    expect(ok).toBe(true);
+    expect(launched).toEqual(TOOL_NAMES);
+    expect(checks[0]).toEqual(
+      newShapeCheck(
+        `${NOTICE}\n案件が git リポジトリの下位にあります。案件はリポジトリの直下に置いてください`,
+      ),
+    );
+  });
+
+  it('w1: CLI を packages/cli に写した案件では、config は省かれたまま、矛盾が予告に出る', () => {
+    const cwd = createTempProject();
+    const copiedCli = join(cwd, 'packages', 'cli');
+    cpSync(join(cliPackageDir, 'src'), join(copiedCli, 'src'), {
+      recursive: true,
+      filter: (path) => !path.endsWith('.test.ts'),
+    });
+    writeFileSync(join(copiedCli, 'package.json'), '{ "type": "module" }');
+    symlinkSync(join(cliPackageDir, 'node_modules'), join(copiedCli, 'node_modules'), 'dir');
+    writeFileSync(join(cwd, 'keel.config.json'), '{}');
+    const script = [
+      `import { runLint } from ${JSON.stringify(pathToFileURL(join(copiedCli, 'src', 'lint.ts')).href)};`,
+      'const result = await runLint({ cwd: process.argv[1] });',
+      'console.log(JSON.stringify(result.match((report) => report, (error) => error)));',
+    ].join('\n');
+
+    const { stdout, stderr } = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', script, cwd],
+      { encoding: 'utf8' },
+    );
+
+    expect(stderr).toBe('');
+    const { checks } = LintReportSchema.parse(JSON.parse(stdout));
+    expect(checks[0]).toEqual(
+      newShapeCheck(
+        `${NOTICE}\nkeel 自身の CLI で実行していますが、案件の keel.config.json があります。@keel/cli を packages/ に置かず、依存として入れてください`,
+      ),
+    );
+    expect(checks[1]).toMatchObject({ name: 'config', status: 'skipped', basis: 'keel-itself' });
+  });
+
+  it('keel 自身では、project-shape・省いた config・5 つのツールの順に 7 件を並べる', async () => {
+    const { ok, checks } = await lintWithRecordingExec(resolve(cliPackageDir, '../..'));
+
+    expect(ok).toBe(true);
+    expect(checks.map(({ name, status }) => [name, status])).toEqual([
+      ['project-shape', 'passed'],
+      ['config', 'skipped'],
+      ...TOOL_NAMES.map((name) => [name, 'passed']),
+    ]);
+    expect(checks[0]?.stdout).toBe('');
   });
 });

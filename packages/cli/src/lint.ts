@@ -10,6 +10,7 @@ import {
 import { err, ok, okAsync, type Result, type ResultAsync } from 'neverthrow';
 import { runConfigCheck } from './lint-config.ts';
 import { type LintDeps, LintOptionsSchema, type LintReport, type LintTask } from './lint.type.ts';
+import { resolveProjectShape } from './project-shape.ts';
 import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   type CheckResult,
@@ -47,6 +48,7 @@ const MISSING_REQUIREMENT_EXIT_CODE = 2;
 const MISSING_TSGOLINT_MARKER = 'Failed to find type-aware linter executable';
 const MISSING_TSGOLINT_GUIDANCE =
   '解決方法: ルートの package.json に oxlint-tsgolint を追加してください (pnpm add -D oxlint-tsgolint)';
+const SHAPE_NOTICE = '次の minor から失敗になります:';
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const findExisting = (cwd: DirectoryPath, candidates: readonly string[]): readonly string[] =>
@@ -194,6 +196,20 @@ const newDepCruiseTask = (cwd: DirectoryPath): LintTask => {
       });
 };
 
+const reportProjectShape = (cwd: DirectoryPath): Result<CheckResult, InternalError> =>
+  validateZodSchema(CheckResultSchema, {
+    status: 'passed',
+    ok: true,
+    name: 'project-shape',
+    durationMs: 0,
+    exitCode: 0,
+    stdout: resolveProjectShape(cwd).match(
+      () => '',
+      ({ problems }) => [SHAPE_NOTICE, ...problems].join('\n'),
+    ),
+    stderr: '',
+  }).mapErr(newInternalError);
+
 const buildLintTasks = (
   cwd: DirectoryPath,
   fix: boolean,
@@ -235,8 +251,14 @@ export const runLint = (
   deps: LintDeps & { readonly resolveTsgolint?: (cwd: DirectoryPath) => string | undefined } = {},
 ): ResultAsync<LintReport, InvalidArgumentError | InternalError> =>
   validateZodSchema(LintOptionsSchema, options).asyncAndThen((parsed) =>
-    runConfigCheck({ cwd: parsed.cwd, fix: parsed.fix ?? false })
-      .asyncAndThen((configChecks) =>
+    reportProjectShape(parsed.cwd)
+      .andThen((shapeCheck) =>
+        runConfigCheck({ cwd: parsed.cwd, fix: parsed.fix ?? false }).map((configChecks) => ({
+          shapeCheck,
+          configChecks,
+        })),
+      )
+      .asyncAndThen(({ shapeCheck, configChecks }) =>
         runSequentially(
           buildLintTasks(
             parsed.cwd,
@@ -244,7 +266,7 @@ export const runLint = (
             deps.resolveTsgolint ?? defaultResolveTsgolint,
           ),
           deps.exec ?? runExec,
-        ).map((toolChecks) => [...configChecks, ...toolChecks]),
+        ).map((toolChecks) => [shapeCheck, ...configChecks, ...toolChecks]),
       )
       .map((checks) => ({
         command: 'lint',
