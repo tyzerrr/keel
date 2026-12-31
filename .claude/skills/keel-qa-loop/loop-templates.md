@@ -105,8 +105,9 @@ jq -r --arg id '<testId>' '
    - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）:
      1. 未追跡・無視ファイルが原因のとき
         - `error.code === "protected_e2e_modified"`（`e2e/**`）→ そのファイルだけを削除する（コミットは打ち消さない）。
-        - `error.code === "protected_config_modified"`（`keel.config.json`・`.keel-sha`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches`）→ **削除しない**（Git に入っていないので戻せず、消すとガードが通って既定の設定のまま QA が動く）。`error.message` と `guard.protectedDiff` を添えて返却する。
+        - `error.code === "protected_config_modified"`（`keel.config.json`・`.keel-sha`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches`）→ **削除しない**（Git に入っていないので戻せず、消すとガードが通って既定の設定のまま QA が動く）。Git へ入れることも自分ではしない（`.npmrc` などは認証情報を含みうる）。`error.message` と `guard.protectedDiff` を添えて返却する（ファイルの中身は写さない）。`error.message` に「Git から外されています」と出たときも同じ。
      2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code === "forbidden_qa_artifact_tracked"` は打ち消さず、次の 3 のとおりに直す。
+        - `error.code === "protected_config_modified"` のときは、打ち消す前に、上の `git log` に `--diff-filter=A` を付けて動かす。出力があれば、保護対象の設定を `QA_SHA` より後に Git へ足したコミットなので、**`git revert` しない**（打ち消すとファイルごと消え、ガードが通って既定の設定のまま QA が動く）。その SHA を添えて返却する。
      3. `forbidden_qa_artifact_tracked`（`.keel/qa-seed.json` が Git に入っている）のとき → 次の順に直す:
         - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- .keel/qa-seed.json` に出力があれば、`QA_SHA` 自体に入っているので、直さずに返却する。
         - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only HEAD -- .keel/qa-seed.json` の出力を控えてから、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f --ignore-unmatch .keel/qa-seed.json` で外す（手元のファイルは消えない。既に外してある状態からやり直しても失敗しない）。控えた出力があったとき（コミットに入っていたとき）だけコミットする。出力が空だったとき（ステージしただけ）は、コミットするものが無いのでコミットしない。

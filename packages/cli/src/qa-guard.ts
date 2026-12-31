@@ -146,6 +146,8 @@ const PROTECTED_CONFIG_PATHS: readonly string[] = [
   '.keel-sha',
 ];
 
+const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set(['keel.config.json', '.keel-sha']);
+
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
 
 const PLAYWRIGHT_OUTPUT_PATTERN = /^e2e\/(?:test-results|playwright-report)\//;
@@ -584,6 +586,7 @@ const collectProtectedPathGroups = (
 ): ResultAsync<
   {
     readonly changed: readonly string[];
+    readonly removedFromGit: readonly string[];
     readonly outsideGit: readonly string[];
     readonly hiddenFromGit: readonly string[];
   },
@@ -595,10 +598,11 @@ const collectProtectedPathGroups = (
     collectIgnoredPaths(deps, cwd, paths),
     collectIndexTampering(deps, cwd, paths),
   ]).map(([diffPaths, untracked, ignored, hiddenFromGit]) => {
-    const outsideGit = [...untracked, ...ignored];
+    const notInIndex = [...untracked, ...ignored];
     return {
-      changed: diffPaths.filter((path) => !outsideGit.includes(path)),
-      outsideGit,
+      changed: diffPaths.filter((path) => !notInIndex.includes(path)),
+      removedFromGit: notInIndex.filter((path) => diffPaths.includes(path)),
+      outsideGit: notInIndex.filter((path) => !diffPaths.includes(path)),
       hiddenFromGit,
     };
   });
@@ -610,8 +614,8 @@ const collectChangedPaths = (
   paths: readonly string[],
 ): ResultAsync<readonly string[], QaFailure> =>
   collectProtectedPathGroups(deps, cwd, qaSha, paths).map(
-    ({ changed, outsideGit, hiddenFromGit }) => [
-      ...new Set([...changed, ...outsideGit, ...hiddenFromGit]),
+    ({ changed, removedFromGit, outsideGit, hiddenFromGit }) => [
+      ...new Set([...changed, ...removedFromGit, ...outsideGit, ...hiddenFromGit]),
     ],
   );
 
@@ -685,18 +689,29 @@ export const diffProtectedPackageJson = ({
 const describeProtectedConfigViolation = ({
   qaSha,
   changed,
+  removedFromGit,
   outsideGit,
   hiddenFromGit,
 }: {
   readonly qaSha: QaSha;
   readonly changed: readonly QaFilePath[];
+  readonly removedFromGit: readonly QaFilePath[];
   readonly outsideGit: readonly QaFilePath[];
   readonly hiddenFromGit: readonly QaFilePath[];
 }): string =>
   [
     { paths: changed, reason: `--qa-sha ${qaSha} 以降に保護された設定が変更されています` },
     {
-      paths: outsideGit,
+      paths: removedFromGit,
+      reason: `--qa-sha ${qaSha} 以降に保護された設定が変更されています（凍結の時は Git に入っていましたが、その後 Git から外されています）。凍結し直さず、凍結の時の中身で Git に戻してください`,
+    },
+    {
+      paths: outsideGit.filter((path) => !SECRET_FREE_CONFIG_PATHS.has(path)),
+      reason:
+        '保護された設定が Git に入っていない（未追跡か、無視されている）ため、凍結時から変わっていないことを確かめられません。消さずに、まず中身に認証情報などの秘密が無いことを確かめてください。秘密があるなら、環境変数などの別の場所へ移してから、Git に入れて QA を凍結し直してください',
+    },
+    {
+      paths: outsideGit.filter((path) => SECRET_FREE_CONFIG_PATHS.has(path)),
       reason:
         '保護された設定が Git に入っていない（未追跡か、無視されている）ため、凍結時から変わっていないことを確かめられません。消さずにコミットへ入れ、そのコミット以降で QA を凍結し直してください',
     },
@@ -726,9 +741,15 @@ const verifyProtectedConfig = (
         ...groups.changed,
         ...diffProtectedPackageJson({ baseline, current }),
       ]);
+      const removedFromGit = newProtectedPaths(groups.removedFromGit);
       const outsideGit = newProtectedPaths(groups.outsideGit);
       const hiddenFromGit = newProtectedPaths(groups.hiddenFromGit);
-      const protectedDiff = newProtectedPaths([...changed, ...outsideGit, ...hiddenFromGit]);
+      const protectedDiff = newProtectedPaths([
+        ...changed,
+        ...removedFromGit,
+        ...outsideGit,
+        ...hiddenFromGit,
+      ]);
       return protectedDiff.length === 0
         ? okAsync(undefined)
         : errAsync(
@@ -739,6 +760,7 @@ const verifyProtectedConfig = (
               message: describeProtectedConfigViolation({
                 qaSha,
                 changed,
+                removedFromGit,
                 outsideGit,
                 hiddenFromGit,
               }),
