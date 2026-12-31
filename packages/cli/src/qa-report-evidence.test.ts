@@ -18,7 +18,12 @@ import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import { QaRunIdSchema, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
 import { QaReportAttemptHistorySchema } from './qa-attempts-report.type.ts';
-import { newQaEvidenceArchive, readQaEvidence } from './qa-evidence.ts';
+import {
+  newQaEvidenceArchive,
+  newQaEvidenceHistory,
+  readQaEvidence,
+  renderQaEvidenceJson,
+} from './qa-evidence.ts';
 import { type QaEvidenceKind, QaEvidencePathSchema } from './qa-evidence.type.ts';
 import { QaSecretValueSchema } from './qa-evidence-secret.type.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
@@ -42,7 +47,7 @@ type RunParams = {
   readonly sha?: string;
   readonly qaSha?: string;
   readonly covered?: boolean;
-  readonly laterRuns?: number;
+  readonly dirtyRuns?: number;
 };
 
 const newReport = ({
@@ -70,16 +75,31 @@ const newReport = ({
       skipped: 0,
     },
     tests: {
-      listed: 0,
-      executed: 0,
-      passed: 0,
+      listed: 1,
+      executed: 1,
+      passed: 1,
       failed: 0,
       skipped: 0,
       failedIds: [],
       pending: [],
       titleWarnings: [],
       failures: [],
-      cases: [],
+      cases: [
+        {
+          testId: 'QA-clients.list-R01',
+          title: '一覧を見られる',
+          featureId: null,
+          category: null,
+          oracle: null,
+          oracleKind: null,
+          expectation: null,
+          pending: [],
+          file: 'e2e/qa/clients.list.qa.spec.ts',
+          line: 1,
+          status: 'passed',
+          durationMs: 1,
+        },
+      ],
     },
     coverage: {
       status: 'evaluated',
@@ -109,27 +129,35 @@ const newHistory = (params: RunParams = {}) =>
     ],
     flakyTestIds: [],
     unfinished: 0,
-    outOfScope: { otherProject: 0, partial: 0, withoutQaSha: 0, dirty: 0, stoppedBeforeTest: 0 },
-    laterRuns: { counted: params.laterRuns ?? 0, failed: params.laterRuns ?? 0 },
+    outOfScope: {
+      otherProject: 0,
+      partial: 0,
+      withoutQaSha: 0,
+      dirty: params.dirtyRuns ?? 0,
+      stoppedBeforeTest: 0,
+    },
+    laterRuns: { counted: 0, failed: 0 },
     brokenRuns: [],
   });
 
-const newArchive = (kind: QaEvidenceKind, params: RunParams = {}) =>
-  newQaEvidenceArchive({
+const newArchive = (kind: QaEvidenceKind, params: RunParams = {}) => {
+  const runId = QaRunIdSchema.parse(params.runId ?? RUN_ID);
+  return newQaEvidenceArchive({
     kind,
-    runId: QaRunIdSchema.parse(params.runId ?? RUN_ID),
+    runId,
     headSha: QaShaSchema.parse(params.sha ?? HEAD),
     qaSha: QaShaSchema.parse(params.qaSha ?? QA_SHA),
     items: [
       { path: 'qa.json', value: newReport(params) },
-      { path: 'attempts.json', value: newHistory(params) },
+      { path: 'attempts.json', value: newQaEvidenceHistory(newHistory(params), runId) },
     ].map(({ path, value }) => ({
       path: QaEvidencePathSchema.parse(path),
       testId: null,
-      content: Buffer.from(JSON.stringify(value)),
+      content: Buffer.from(renderQaEvidenceJson(value)),
     })),
     dropped: [],
   }).content;
+};
 
 const tempDirs: string[] = [];
 
@@ -385,17 +413,17 @@ describe('publishQaReportEvidence の公開範囲', () => {
 });
 
 describe('publishQaReportEvidence のやり直し', () => {
-  it('後の実行で履歴が変わっても、前のまとめを使い、上げ直さずに同じハッシュを返す', async () => {
+  it('記録が増えて履歴が変わっても、前のまとめを使い、上げ直さずに同じハッシュを返す', async () => {
     const github = createGitHub();
     const runDir = createRunDir();
     const first = (await publish(github, runDir))._unsafeUnwrap();
 
-    const second = (await publish(github, runDir, newHistory({ laterRuns: 1 })))._unsafeUnwrap();
+    const second = (await publish(github, runDir, newHistory({ dirtyRuns: 1 })))._unsafeUnwrap();
 
     expect(first).toMatchObject({ receipt: { method: 'uploaded' } });
     expect(second).toMatchObject({
       receipt: { method: 'reused', sha256: newSha256(readFileSync(bundlePathOf(runDir, 'full'))) },
-      evidence: { history: { laterRuns: { counted: 0 } } },
+      evidence: { history: { outOfScope: { dirty: 0 } } },
     });
     expect(listUploads(github)).toHaveLength(1);
   });
@@ -407,7 +435,7 @@ describe('publishQaReportEvidence のやり直し', () => {
     const saved = readFileSync(bundlePathOf(runDir, 'full'));
     const github = createGitHub();
 
-    await publish(github, runDir, newHistory({ laterRuns: 1 }));
+    await publish(github, runDir, newHistory({ dirtyRuns: 1 }));
 
     expect(issue).toMatchObject({
       stage: 'publish',
@@ -508,7 +536,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     const github = createGitHub({
       onRepoView: (count) => {
         if (count === 2) {
-          writeBundle(runDir, 'full', newArchive('full', { laterRuns: 1 }));
+          writeBundle(runDir, 'full', newArchive('full', { dirtyRuns: 1 }));
         }
       },
     });
@@ -529,7 +557,9 @@ describe('describeQaReportEvidenceIssue', () => {
     { stage: 'bundle', issue: { code: 'report_schema_invalid' } },
     { stage: 'bundle', issue: { code: 'run_not_identified' } },
     { stage: 'bundle', issue: { code: 'evidence_rejected', issue: { code: 'report_invalid' } } },
+    { stage: 'bundle', issue: { code: 'redaction_changed_results' } },
     { stage: 'bundle', issue: { code: 'evidence_exists_with_other_content' } },
+    { stage: 'bundle', issue: { code: 'evidence_exists_unprotected' } },
     { stage: 'bundle', issue: { code: 'evidence_write_failed' } },
     { stage: 'bundle', issue: { code: 'bundle_unreadable' } },
     { stage: 'bundle', issue: { code: 'bundle_invalid', reason: 'archive_malformed' } },

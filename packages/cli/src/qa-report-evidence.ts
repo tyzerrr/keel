@@ -157,16 +157,20 @@ const describeBundleIssue = (issue: QaReportBundleIssue): string => {
       return '証跡のまとめを作れません。実行の report.json が、今の keel.qa.run/v1 と合いません';
     case 'run_not_identified':
       return '証跡のまとめを作れません。実行のコミットか --qa-sha を特定できません';
+    case 'redaction_changed_results':
+      return '証跡のまとめを作れません。秘密の値を伏せると、テストの名前や件数などの結果が変わります。秘密の値が、テスト ID などと同じ文字列になっていないか確認してください';
     case 'evidence_rejected':
       return `証跡のまとめを作れません。作ったまとめが検証を通りません（${issue.issue.code}）`;
     case 'evidence_exists_with_other_content':
       return '証跡のまとめを書く間に、同じ名前で中身の違うファイルができました。もう一度実行してください';
+    case 'evidence_exists_unprotected':
+      return '実行のディレクトリの evidence/ にある証跡のまとめを、ほかの利用者も読めます。ファイルの権限を 0600 にしてから実行してください';
     case 'evidence_write_failed':
       return '証跡のまとめを、実行のディレクトリの evidence/ に書けません。空き容量と権限を確認してください';
     case 'bundle_unreadable':
       return '実行のディレクトリの evidence/ にある証跡のまとめを読めません';
     case 'bundle_invalid':
-      return `実行のディレクトリの evidence/ にある証跡のまとめが壊れています（${issue.reason}）。書き出しの途中で止まったものなら、手で消してから実行してください`;
+      return `実行のディレクトリの evidence/ にある証跡のまとめが壊れています（${issue.reason}）。中身を確かめて、手で消してから実行してください`;
     case 'bundle_mismatched':
       return '実行のディレクトリの evidence/ にある証跡のまとめが、この実行のものではありません。keel qa run を実行し直してください';
     case 'bundle_changed':
