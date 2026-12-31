@@ -32,7 +32,10 @@ const PREFERRED_REMOTE = 'origin';
 const FETCH_REMOTE_PATTERN = /^([^\t]+)\t(.+) \(fetch\)(?: \[[^\]]*\])?$/;
 const SCP_LIKE_URL_PATTERN = /^(?:[^@:/]+@)?([^@:/]+):(.+)$/;
 const REPO_URL_PROTOCOLS: ReadonlySet<string> = new Set(['https:', 'http:', 'ssh:', 'git:']);
+const REMOTE_ADDRESS_PATTERN = /^[A-Za-z0-9._/-]+$/;
 const REMOTE_KEY_SEGMENTS = 3;
+const PRIVATE_DIRECTORY_MODE = 0o700;
+const PRIVATE_FILE_MODE = 0o600;
 const LOCAL_NAME_MAX_LENGTH = 100;
 const LOCAL_HASH_LENGTH = 8;
 const UNNAMED_REPO = 'repo';
@@ -50,7 +53,11 @@ const readRemoteAddress = (url: string): string | null => {
 };
 
 const readRemoteRepoKey = (url: string): QaRepoKey | null => {
-  const candidate = (readRemoteAddress(url) ?? '')
+  const address = readRemoteAddress(url);
+  if (address === null || !REMOTE_ADDRESS_PATTERN.test(address)) {
+    return null;
+  }
+  const candidate = address
     .toLowerCase()
     .replace(/\/+$/, '')
     .replace(/\.git$/, '')
@@ -135,15 +142,21 @@ export const newQaRunStart = (fields: Omit<QaRunStart, 'schema'>): QaRunStart =>
 
 const createRunDirectory = Result.fromThrowable(
   (path: string): void => {
-    mkdirSync(dirname(path), { recursive: true });
-    mkdirSync(path);
+    mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
+    mkdirSync(path, { mode: PRIVATE_DIRECTORY_MODE });
+  },
+  (cause) => cause,
+);
+
+const createLinkParent = Result.fromThrowable(
+  (link: string): void => {
+    mkdirSync(dirname(link), { recursive: true });
   },
   (cause) => cause,
 );
 
 const linkRunDirectory = Result.fromThrowable(
   (store: string, link: string): void => {
-    mkdirSync(dirname(link), { recursive: true });
     symlinkSync(store, link, 'dir');
   },
   (cause) => cause,
@@ -151,7 +164,7 @@ const linkRunDirectory = Result.fromThrowable(
 
 const writeNewText = Result.fromThrowable(
   (path: string, content: string): void => {
-    writeFileSync(path, content, { encoding: 'utf8', flag: 'wx' });
+    writeFileSync(path, content, { encoding: 'utf8', flag: 'wx', mode: PRIVATE_FILE_MODE });
   },
   (cause) => cause,
 );
@@ -226,7 +239,8 @@ const createQaRunStore = (params: {
   readonly link: DirectoryPath;
   readonly start: QaRunStart;
 }): Result<DirectoryPath, QaFailure> =>
-  createRunDirectory(params.store)
+  createLinkParent(params.link)
+    .andThen(() => createRunDirectory(params.store))
     .andThen(() => linkRunDirectory(params.store, params.link))
     .andThen(() =>
       writeNewText(

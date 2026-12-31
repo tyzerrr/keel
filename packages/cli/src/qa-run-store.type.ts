@@ -9,8 +9,11 @@ import {
 import { QaGitShaSchema, type QaGitState } from './qa-env.type.ts';
 import type { DirectoryPath, ExecRunner } from './runner.type.ts';
 
+const REPO_SEGMENT_MAX_LENGTH = 128;
+
 export const QaRepoSegmentSchema = z
   .string()
+  .max(REPO_SEGMENT_MAX_LENGTH)
   .regex(/^(?!\.{1,2}$)[a-z0-9._-]+$/)
   .brand<'QaRepoSegment'>();
 
@@ -21,7 +24,7 @@ export const QaRepoKeySchema = z
   .refine((key) => {
     const segments = key.split('/');
     return (
-      (segments.length === 3 || (segments.length === 2 && segments[0] === 'local')) &&
+      segments.length === (segments[0] === 'local' ? 2 : 3) &&
       segments.every((segment) => QaRepoSegmentSchema.safeParse(segment).success)
     );
   }, '<host>/<owner>/<name> か local/<name> の形にしてください')

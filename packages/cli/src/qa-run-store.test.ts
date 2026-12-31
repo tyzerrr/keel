@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -9,6 +10,8 @@ import {
   readlinkSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -105,8 +108,26 @@ describe('resolveQaRepoKey のリモート URL', () => {
     '../invoice.git',
     'hunter2',
     '',
+    `git@github.com:${'a'.repeat(129)}/invoice.git`,
+    `git@github.com:acme/${'a'.repeat(129)}.git`,
+    'https://local/app-12345678/invoice.git',
+    'git@LOCAL:app-12345678/invoice.git',
   ])('決められない URL は local/ に落とし、URL の中身を残さない: %s', (url) => {
     expect(repoKeyOf(url)).toMatch(/^local\/invoice-app-[0-9a-f]{8}$/);
+  });
+});
+
+describe('resolveQaRepoKey の名前の取り違えの防止', () => {
+  it('段の長さは 128 文字まで使う', () => {
+    const name = 'a'.repeat(128);
+    expect(repoKeyOf(`git@github.com:acme/${name}.git`)).toBe(`github.com/acme/${name}`);
+  });
+
+  it('小文字にすると ASCII になる文字（U+212A）を含む URL を、別のリポジトリと同じ場所にしない', () => {
+    expect('\u{212A}n'.toLowerCase()).toBe('kn');
+    expect(repoKeyOf('git@github.com:acme/\u{212A}n.git')).toMatch(
+      /^local\/invoice-app-[0-9a-f]{8}$/,
+    );
   });
 });
 
@@ -206,6 +227,8 @@ describe('QaRepoKeySchema', () => {
     'github.com/acme/invoice/extra',
     'GitHub.com/acme/invoice',
     'github.com//invoice',
+    'local/app-12345678/invoice',
+    `github.com/acme/${'a'.repeat(129)}`,
     'local',
     '',
   ])('保存先の外へ出る形や決まりと違う形を拒否する: %s', (key) => {
@@ -565,6 +588,73 @@ describe('openQaRunDir', () => {
     expect(failure).toMatchObject(EVIDENCE_FAILURE);
     expect(listTree(home).filter((path) => path.endsWith('started.json'))).toEqual([]);
     expect(listTree(join(repo, '.keel/qa-runs', RUN_ID))).toEqual([]);
+  });
+
+  it.each([
+    [
+      '.keel がファイル',
+      (repo: string): void => {
+        writeFileSync(join(repo, '.keel'), '');
+      },
+    ],
+    [
+      '.keel/qa-runs が行き先の無いリンク',
+      (repo: string): void => {
+        mkdirSync(join(repo, '.keel'));
+        symlinkSync(join(repo, 'missing'), join(repo, '.keel/qa-runs'));
+      },
+    ],
+  ])('%sなら、保存先に何も作らずに止める', async (_label, breakLinkParent) => {
+    const root = createTempDir();
+    const home = join(root, 'home');
+    const repo = createRepo(root, 'https://github.com/acme/invoice.git');
+    breakLinkParent(repo);
+
+    const failure = (await open({ cwd: repo, home }))._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject(EVIDENCE_FAILURE);
+    expect(existsSync(home)).toBe(false);
+  });
+
+  const modeOf = (path: string): number => statSync(path).mode & 0o777;
+
+  it.each([0o000, 0o022, 0o077])(
+    'umask が %i でも、新しく作る段はすべて 0700、開始の記録は 0600 にする',
+    async (umask) => {
+      const root = createTempDir();
+      const home = join(root, 'home');
+      const repo = createRepo(root, 'https://github.com/acme/invoice.git');
+      const previous = process.umask(umask);
+      const result = await open({ cwd: repo, home });
+      process.umask(previous);
+
+      const store = storeOf(result._unsafeUnwrap());
+      const created = [
+        '.keel',
+        '.keel/qa-runs',
+        '.keel/qa-runs/github.com',
+        '.keel/qa-runs/github.com/acme',
+        '.keel/qa-runs/github.com/acme/invoice',
+      ].map((path) => join(home, path));
+      expect([...created, store].map(modeOf)).toEqual([0o700, 0o700, 0o700, 0o700, 0o700, 0o700]);
+      expect(modeOf(join(store, 'started.json'))).toBe(0o600);
+    },
+  );
+
+  it('既にある保存先の根の権限は変えず、その下に作る段だけを 0700 にする', async () => {
+    const root = createTempDir();
+    const mounted = join(root, 'mounted');
+    mkdirSync(mounted);
+    chmodSync(mounted, 0o755);
+    const repo = createRepo(root, 'https://github.com/acme/invoice.git');
+
+    const runDir = (
+      await open({ cwd: repo, home: root, env: { KEEL_QA_RUNS_DIR: mounted } })
+    )._unsafeUnwrap();
+
+    expect(modeOf(mounted)).toBe(0o755);
+    expect(modeOf(join(mounted, 'github.com'))).toBe(0o700);
+    expect(modeOf(storeOf(runDir))).toBe(0o700);
   });
 
   it('git の出力から場所を読めなければ、推測せずに止める', async () => {
