@@ -75,6 +75,21 @@
   color: var(--keel-danger);
 }
 
+.keel-field-group {
+  border: 0;
+  margin: 0 0 12px;
+  padding: 0;
+  min-inline-size: 0;
+}
+.keel-field-group--error {
+  border-left: 2px solid var(--keel-danger);
+  padding-left: 10px;
+}
+.keel-field-group__legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+
 .keel-checkbox__control {
   display: inline-flex;
   align-items: center;
