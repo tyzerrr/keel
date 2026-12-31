@@ -26,6 +26,7 @@ import {
 } from './runner.type.ts';
 
 const RUN_ID = QaRunIdSchema.parse('qr_20261231_090000_abcd1234');
+const RUN_ID_2 = QaRunIdSchema.parse('qr_20261231_090100_ef567890');
 
 const tempDirs: string[] = [];
 
@@ -60,6 +61,7 @@ const createWorld = (options: {
   readonly busyPorts?: readonly number[];
   readonly health?: (url: QaUrl) => QaHealthProbe;
   readonly config?: unknown;
+  readonly excludeKeelFromGitDirty?: boolean;
 }) => {
   const cwd = createTempProject(options.config);
   const calls: ExecParams[] = [];
@@ -71,6 +73,7 @@ const createWorld = (options: {
   const kills: QaKillRequest[] = [];
   const portChecks: number[] = [];
   const probedUrls: string[] = [];
+  let nextApiPid = 9101;
   let clock = 0;
 
   const rawDeps: QaRunDeps = {
@@ -94,13 +97,14 @@ const createWorld = (options: {
       return okAsync(!(options.busyPorts ?? []).includes(port));
     },
     spawnDaemon: (params) => {
+      const pid = params.name === 'api' ? nextApiPid++ : 9102;
       const daemon: {
         readonly params: QaDaemonParams;
         readonly pid: number;
         exitCode: ExitCode | null;
       } = {
         params,
-        pid: params.name === 'api' ? 9101 : 9102,
+        pid,
         exitCode: null,
       };
       daemons.push(daemon);
@@ -113,7 +117,10 @@ const createWorld = (options: {
     },
     probeHealth: (url) => {
       probedUrls.push(url);
-      return okAsync(options.health?.(url) ?? { status: 200, runId: RUN_ID });
+      const activeApiRunId =
+        [...daemons].reverse().find((daemon) => daemon.params.name === 'api')?.params.env
+          .KEEL_QA_RUN_ID ?? RUN_ID;
+      return okAsync(options.health?.(url) ?? { status: 200, runId: activeApiRunId });
     },
     currentPid: () => ProcessIdSchema.parse(4242),
     isProcessAlive: () => false,
@@ -135,6 +142,9 @@ const createWorld = (options: {
     mode: options.mode,
     runId: RUN_ID,
     runDirSubdir: options.mode === 'api' ? 'qa-seed-runs' : 'qa-runs',
+    ...(options.excludeKeelFromGitDirty === undefined
+      ? {}
+      : { excludeKeelFromGitDirty: options.excludeKeelFromGitDirty }),
     deps: resolveQaDeps(rawDeps),
     localPaths: QaLocalPathsSchema.parse({ projects: [cwd], homes: ['/home/tester'] }),
   });
@@ -238,5 +248,90 @@ describe('createQaEnvSession', () => {
     expect(state.failure?.message).not.toContain('Web');
     expect(world.kills).toEqual([{ pgid: 9101, signal: 'SIGTERM' }]);
     expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('restartApi は旧 API を停止し新しい runId で API を再起動して準備完了まで待ち、TEARDOWN で新 API を停止する', async () => {
+    const world = createWorld({ mode: 'api' });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+
+    const restartResult = await world.session.restartApi(RUN_ID_2);
+    await world.session.timed('TEARDOWN', world.session.teardown);
+
+    expect(restartResult.isOk()).toBe(true);
+    expect(world.daemons.map((daemon) => daemon.pid)).toEqual([9101, 9102]);
+    expect(world.daemons.map((daemon) => daemon.params.env.KEEL_QA_RUN_ID)).toEqual([
+      RUN_ID,
+      RUN_ID_2,
+    ]);
+    expect(world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9102, signal: 'SIGTERM' },
+    ]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('restartApi の再起動先が /api/health で別 runId を返したら起動失敗と同じ app_boot_failed を返す', async () => {
+    let probeCount = 0;
+    const world = createWorld({
+      mode: 'api',
+      health: () => {
+        probeCount += 1;
+        return { status: 200, runId: RUN_ID };
+      },
+    });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+
+    const restartResult = await world.session.restartApi(RUN_ID_2);
+    await world.session.timed('TEARDOWN', world.session.teardown);
+
+    expect(probeCount).toBe(2);
+    expect(restartResult._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 4,
+      category: 'app_setup_error',
+      code: 'app_boot_failed',
+      phase: 'READINESS',
+    });
+    expect(world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9102, signal: 'SIGTERM' },
+    ]);
+  });
+
+  it('excludeKeelFromGitDirty が true のときだけ git status から .keel を除外し、省略時は従来の引数を保つ', async () => {
+    const defaultWorld = createWorld({ mode: 'full' });
+    await defaultWorld.session.preparePreflight({ cwd: defaultWorld.cwd });
+    await defaultWorld.session.teardown();
+
+    const excludedWorld = createWorld({ mode: 'api', excludeKeelFromGitDirty: true });
+    await excludedWorld.session.preparePreflight({ cwd: excludedWorld.cwd });
+    await excludedWorld.session.teardown();
+
+    const defaultGitStatus = defaultWorld.calls.find((call) => call.name === 'git-status');
+    const excludedGitStatus = excludedWorld.calls.find((call) => call.name === 'git-status');
+    expect(defaultGitStatus?.args).toEqual(['--no-pager', 'status', '--porcelain']);
+    expect(excludedGitStatus?.args).toEqual([
+      '--no-pager',
+      'status',
+      '--porcelain',
+      '--',
+      ':(top)',
+      ':(exclude).keel',
+    ]);
   });
 });

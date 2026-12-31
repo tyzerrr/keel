@@ -32,6 +32,7 @@ import {
   type QaPhaseName,
   type QaPhaseResult,
   type QaRunDeps,
+  type QaRunId,
   type QaServiceName,
   type QaUrl,
   QaUrlSchema,
@@ -472,10 +473,11 @@ const pickDatabaseService = (services: readonly string[]): string | null =>
   (services.length === 1 ? (services[0] ?? null) : null);
 
 export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => {
-  const { mode, runId, runDirSubdir, deps, localPaths } = params;
+  const { mode, runId, runDirSubdir, excludeKeelFromGitDirty, deps, localPaths } = params;
   const stepFailure = newStepFailure(localPaths);
   const phases: QaPhaseResult[] = [];
   const daemons: QaDaemonHandle[] = [];
+  let activeRunId: QaRunId = runId;
   let failure: QaFailure | null = null;
   let cwd: DirectoryPath | null = null;
   let lock: QaLaneLock | null = null;
@@ -529,7 +531,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
   };
 
   const runOptionalGit = (
-    name: typeof STEP_GIT_REV_PARSE,
+    name: QaStepName,
     gitArgs: readonly string[],
   ): ResultAsync<CheckResult | null, never> =>
     ResultAsync.fromSafePromise(
@@ -543,9 +545,13 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       ),
     );
 
-  const collectGitState = (): ResultAsync<void, never> =>
-    runOptionalGit(STEP_GIT_REV_PARSE, ['rev-parse', 'HEAD']).andThen((head) =>
-      runOptionalGit(STEP_GIT_STATUS, ['status', '--porcelain']).map((status) => {
+  const collectGitState = (): ResultAsync<void, never> => {
+    const statusArgs =
+      excludeKeelFromGitDirty === true
+        ? ['status', '--porcelain', '--', ':(top)', ':(exclude).keel']
+        : ['status', '--porcelain'];
+    return runOptionalGit(STEP_GIT_REV_PARSE, ['rev-parse', 'HEAD']).andThen((head) =>
+      runOptionalGit(STEP_GIT_STATUS, statusArgs).map((status) => {
         const shaParsed =
           head?.ok === true && head.stdout.length > 0
             ? QaGitShaSchema.safeParse(head.stdout)
@@ -554,6 +560,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         gitDirty = status?.ok === true && status.stdout.length > 0;
       }),
     );
+  };
 
   const checkPort = (port: Port): ResultAsync<void, QaFailure> =>
     deps
@@ -716,7 +723,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
     KEEL_ENV: 'qa',
     TZ: 'UTC',
     DATABASE_URL: databaseUrl,
-    KEEL_QA_RUN_ID: runId,
+    KEEL_QA_RUN_ID: activeRunId,
   });
 
   const schemaPush = (): ResultAsync<void, QaFailure> =>
@@ -844,9 +851,9 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       .mapErr(newInternalError)
       .asyncAndThen(deps.probeHealth)
       .map((health) => ({
-        ready: health.status === 200 && health.runId === runId,
+        ready: health.status === 200 && health.runId === activeRunId,
         mismatch:
-          health.status === 200 && health.runId !== runId ? (health.runId ?? '(なし)') : null,
+          health.status === 200 && health.runId !== activeRunId ? (health.runId ?? '(なし)') : null,
         detail: `HTTP ${health.status}`,
       }))
       .orElse((error) =>
@@ -884,7 +891,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         return errAsync(
           readinessFailure(
             'app_boot_failed',
-            `/api/health が別の KEEL_QA_RUN_ID を返しました（期待値 ${runId}、実際 ${mismatched.join(', ')}）。古いサーバが残っていないか確認してください`,
+            `/api/health が別の KEEL_QA_RUN_ID を返しました（期待値 ${activeRunId}、実際 ${mismatched.join(', ')}）。古いサーバが残っていないか確認してください`,
           ),
         );
       }
@@ -949,44 +956,92 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
   const aliveDaemons = (): readonly QaDaemonHandle[] =>
     daemons.filter((daemon) => daemon.exitCode() === null);
 
-  const waitForExit = (deadline: number): ResultAsync<void, never> =>
-    aliveDaemons().length === 0 || deps.now() >= deadline
-      ? okAsync(undefined)
-      : deps.sleep(newDurationMs(TEARDOWN_POLL_MS)).andThen(() => waitForExit(deadline));
+  const aliveApiDaemons = (): readonly QaDaemonHandle[] =>
+    daemons.filter((daemon) => daemon.name === 'api' && daemon.exitCode() === null);
 
-  const signalAlive = (signal: 'SIGTERM' | 'SIGKILL'): void => {
-    aliveDaemons().forEach((daemon) => {
-      deps.killProcessGroup({ pgid: daemon.pid, signal });
+  const stopTargetDaemons = (
+    selectAlive: () => readonly QaDaemonHandle[],
+  ): ResultAsync<void, never> => {
+    const waitForTargets = (deadline: number): ResultAsync<void, never> =>
+      selectAlive().length === 0 || deps.now() >= deadline
+        ? okAsync(undefined)
+        : deps.sleep(newDurationMs(TEARDOWN_POLL_MS)).andThen(() => waitForTargets(deadline));
+
+    const signalTargets = (signal: 'SIGTERM' | 'SIGKILL'): void => {
+      selectAlive().forEach((daemon) => {
+        deps.killProcessGroup({ pgid: daemon.pid, signal });
+      });
+    };
+
+    signalTargets('SIGTERM');
+    return waitForTargets(deps.now() + deps.teardownGraceMs).andThen(() => {
+      if (selectAlive().length === 0) {
+        return okAsync(undefined);
+      }
+      signalTargets('SIGKILL');
+      return waitForTargets(deps.now() + TEARDOWN_POLL_MS * 10);
     });
   };
 
-  const teardown = (): ResultAsync<void, QaFailure> => {
-    signalAlive('SIGTERM');
-    return waitForExit(deps.now() + deps.teardownGraceMs)
-      .andThen(() => {
-        if (aliveDaemons().length === 0) {
-          return okAsync(undefined);
-        }
-        signalAlive('SIGKILL');
-        return waitForExit(deps.now() + TEARDOWN_POLL_MS * 10);
+  const restartApi = (nextRunId: QaRunId): ResultAsync<void, QaFailure> => {
+    if (deps.isInterrupted()) {
+      return errAsync(interruptedFailure('APP_BOOT'));
+    }
+    if (apiPort === null) {
+      return errAsync(bootFailure('QA ポートが未確定です'));
+    }
+    const resolvedApiPort = apiPort;
+    return stopTargetDaemons(aliveApiDaemons).andThen(() => {
+      const stillAlive = aliveApiDaemons();
+      if (stillAlive.length > 0) {
+        return errAsync(
+          bootFailure(
+            `再起動前に API プロセスグループを停止できませんでした: ${stillAlive
+              .map((daemon) => `${daemon.name}(pgid=${daemon.pid})`)
+              .join(', ')}`,
+          ),
+        );
+      }
+      const remaining = daemons.filter((daemon) => daemon.name !== 'api');
+      daemons.splice(0, daemons.length, ...remaining);
+      if (deps.isInterrupted()) {
+        return errAsync(interruptedFailure('APP_BOOT'));
+      }
+      activeRunId = nextRunId;
+      return daemonParams('api', 'pnpm', ['--dir', 'apps/api', 'run', 'qa:start'], {
+        ...qaAppEnv(),
+        HOST: QA_HOST,
+        PORT: String(resolvedApiPort),
       })
-      .andThen(() => {
-        lock?.release();
-        teardownOk = aliveDaemons().length === 0;
-        return teardownOk
-          ? okAsync(undefined)
-          : errAsync(
-              newQaFailure({
-                category: 'infra_error',
-                code: 'internal_error',
-                phase: 'TEARDOWN',
-                message: `プロセスグループを停止できませんでした: ${aliveDaemons()
-                  .map((daemon) => `${daemon.name}(pgid=${daemon.pid})`)
-                  .join(', ')}`,
-              }),
-            );
-      });
+        .andThen(bootDaemon)
+        .andThen(() =>
+          lock === null
+            ? ok(undefined)
+            : lock
+                .updatePgids(daemons.map((daemon) => daemon.pid))
+                .mapErr((lockError): QaFailure => ({ ...lockError, phase: 'APP_BOOT' })),
+        )
+        .asyncAndThen(() => pollReadiness(deps.now() + deps.readinessTimeoutMs));
+    });
   };
+
+  const teardown = (): ResultAsync<void, QaFailure> =>
+    stopTargetDaemons(aliveDaemons).andThen(() => {
+      lock?.release();
+      teardownOk = aliveDaemons().length === 0;
+      return teardownOk
+        ? okAsync(undefined)
+        : errAsync(
+            newQaFailure({
+              category: 'infra_error',
+              code: 'internal_error',
+              phase: 'TEARDOWN',
+              message: `プロセスグループを停止できませんでした: ${aliveDaemons()
+                .map((daemon) => `${daemon.name}(pgid=${daemon.pid})`)
+                .join(', ')}`,
+            }),
+          );
+    });
 
   const state = (): QaEnvState => ({
     cwd,
@@ -1013,6 +1068,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
     schemaPush,
     webBuild,
     appBoot,
+    restartApi,
     readiness,
     teardown,
     timed,

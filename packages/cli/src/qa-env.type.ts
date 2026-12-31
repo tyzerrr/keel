@@ -160,6 +160,7 @@ export type QaEnvSessionParams = {
   readonly mode: QaEnvMode;
   readonly runId: QaRunId;
   readonly runDirSubdir: QaRunDirSubdir;
+  readonly excludeKeelFromGitDirty?: boolean;
   readonly deps: ResolvedQaDeps;
   readonly localPaths: QaLocalPaths;
 };
@@ -175,6 +176,7 @@ export type QaEnvSession = {
   readonly schemaPush: () => ResultAsync<void, QaFailure>;
   readonly webBuild: () => ResultAsync<void, QaFailure>;
   readonly appBoot: () => ResultAsync<void, QaFailure>;
+  readonly restartApi: (nextRunId: QaRunId) => ResultAsync<void, QaFailure>;
   readonly readiness: () => ResultAsync<void, QaFailure>;
   readonly teardown: () => ResultAsync<void, QaFailure>;
   readonly timed: (

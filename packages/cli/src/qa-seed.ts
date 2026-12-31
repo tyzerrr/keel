@@ -1,18 +1,34 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { QA_RESET_PATH } from '@keel/runtime/qa-protocol';
 import { errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
+import { z } from 'zod';
 import type { SeedScenario } from './featuremap.type.ts';
 import {
+  ProcessIdSchema,
   type QaFailure,
   QaHttpStatusSchema,
   type QaPhaseName,
   type QaUrl,
   QaUrlSchema,
 } from './qa.type.ts';
-import { createQaEnvSession, describeCause, interruptedFailure, resolveQaDeps } from './qa-env.ts';
-import type { QaEnvPhaseEntry } from './qa-env.type.ts';
+import {
+  createQaEnvSession,
+  describeCause,
+  interruptedFailure,
+  readOutputHead,
+  resolveQaDeps,
+} from './qa-env.ts';
+import type { QaEnvPhaseEntry, ResolvedQaDeps } from './qa-env.type.ts';
 import { newQaFailure } from './qa-guard.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
@@ -22,9 +38,9 @@ import {
   type QaSeedHttpRequest,
   type QaSeedHttpResponse,
   type QaSeedManifest,
-  type QaSeedObservation,
   type QaSeedOptionsInput,
   QaSeedOptionsSchema,
+  type QaSeedPassObservation,
   type QaSeedPassResult,
   type QaSeedPlan,
   type QaSeedReconciled,
@@ -39,8 +55,9 @@ import {
   newQaSeedPlan,
   newQaSeedSessionHeaders,
   parseQaSeedManifest,
+  parseQaSeedPassObservation,
   reconcileQaSeedPasses,
-  summarizeQaSeedResponse,
+  redactQaSeedSecrets,
 } from './qa-seed-plan.ts';
 import type { DirectoryPath } from './runner.type.ts';
 
@@ -48,14 +65,26 @@ const HTTP_REQUEST_TIMEOUT_MS = 30_000;
 
 const QA_SEED_OUTPUT_FILE = 'qa-seed.json';
 
+const LockPidSchema = z.object({ pid: ProcessIdSchema });
+
 const newRequestBody = (text: string) => QaSeedRequestBodyTextSchema.parse(text);
 
 const newResponseBody = (text: string) => QaSeedResponseBodyTextSchema.parse(text);
+
+const isExistingDirectory = Result.fromThrowable(
+  (path: string): boolean => statSync(path).isDirectory(),
+  (cause) => cause,
+);
 
 const ensureDirectory = Result.fromThrowable(
   (path: string): void => {
     mkdirSync(path, { recursive: true });
   },
+  (cause) => cause,
+);
+
+const readText = Result.fromThrowable(
+  (path: string): string => readFileSync(path, 'utf8'),
   (cause) => cause,
 );
 
@@ -66,10 +95,38 @@ const writeText = Result.fromThrowable(
   (cause) => cause,
 );
 
+const renameFile = Result.fromThrowable(
+  (from: string, to: string): void => {
+    renameSync(from, to);
+  },
+  (cause) => cause,
+);
+
+const removeFile = Result.fromThrowable(
+  (path: string): void => {
+    rmSync(path, { force: true });
+  },
+  (cause) => cause,
+);
+
 const parseJsonText = Result.fromThrowable(
   (text: string): unknown => JSON.parse(text),
   (cause) => describeCause(cause),
 );
+
+const isLockHeldByOtherProcess = (cwd: string, deps: ResolvedQaDeps): boolean => {
+  const lockPath = join(cwd, '.keel', 'qa.lock');
+  if (!existsSync(lockPath)) {
+    return false;
+  }
+  return readText(lockPath)
+    .andThen((text) => parseJsonText(text))
+    .andThen((raw) => validateZodSchema(LockPidSchema, raw).mapErr((error) => error.message))
+    .match(
+      ({ pid }) => deps.isProcessAlive(pid),
+      () => true,
+    );
+};
 
 const defaultHttpFetch: QaSeedHttpFetch = (
   request: QaSeedHttpRequest,
@@ -87,7 +144,13 @@ const defaultHttpFetch: QaSeedHttpFetch = (
     ResultAsync.fromPromise(response.text(), newInternalError).andThen((bodyText) =>
       validateZodSchema(QaHttpStatusSchema, response.status)
         .mapErr(newInternalError)
-        .map((status): QaSeedHttpResponse => ({ status, bodyText: newResponseBody(bodyText) })),
+        .map(
+          (status): QaSeedHttpResponse => ({
+            status,
+            contentType: response.headers.get('content-type'),
+            bodyText: newResponseBody(bodyText),
+          }),
+        ),
     ),
   );
 
@@ -147,12 +210,24 @@ const runQaSeedPhases = (
     mode: 'api',
     runId,
     runDirSubdir: 'qa-seed-runs',
+    excludeKeelFromGitDirty: true,
     deps,
     localPaths,
   });
 
   let plan: QaSeedPlan | null = null;
   let reconciled: QaSeedReconciled | null = null;
+  let lastWrittenJson: string | null = null;
+
+  const removeStaleSeedFile = (targetCwd: string): Result<void, QaFailure> =>
+    removeFile(join(targetCwd, '.keel', QA_SEED_OUTPUT_FILE)).mapErr((cause) =>
+      newQaFailure({
+        category: 'infra_error',
+        code: 'seed_output_write_failed',
+        phase: 'PREFLIGHT',
+        message: `前回の .keel/${QA_SEED_OUTPUT_FILE} を削除できません: ${describeCause(cause)}`,
+      }),
+    );
 
   const preflight = (): ResultAsync<void, QaFailure> =>
     validateZodSchema(QaSeedOptionsSchema, rawOptions)
@@ -165,23 +240,29 @@ const runQaSeedPhases = (
         }),
       )
       .asyncAndThen((validated) =>
-        session.preparePreflight({ cwd: validated.cwd }).andThen(() =>
-          deps.extractFeatureMap(validated.cwd).match<ResultAsync<void, QaFailure>>(
-            (featureMap) => {
-              plan = newQaSeedPlan(featureMap);
-              return okAsync(undefined);
-            },
-            (error) =>
-              errAsync(
-                newQaFailure({
-                  category: 'app_setup_error',
-                  code: 'featuremap_extract_failed',
-                  phase: 'PREFLIGHT',
-                  message: `Feature Map を抽出できません: ${error.kind === 'Internal' ? describeCause(error.cause) : error.message}`,
-                }),
-              ),
+        session
+          .preparePreflight({
+            cwd: validated.cwd,
+            afterLock: () =>
+              removeStaleSeedFile(validated.cwd).asyncAndThen(() => okAsync(undefined)),
+          })
+          .andThen(() =>
+            deps.extractFeatureMap(validated.cwd).match<ResultAsync<void, QaFailure>>(
+              (featureMap) => {
+                plan = newQaSeedPlan(featureMap);
+                return okAsync(undefined);
+              },
+              (error) =>
+                errAsync(
+                  newQaFailure({
+                    category: 'app_setup_error',
+                    code: 'featuremap_extract_failed',
+                    phase: 'PREFLIGHT',
+                    message: `Feature Map を抽出できません: ${error.kind === 'Internal' ? describeCause(error.cause) : error.message}`,
+                  }),
+                ),
+            ),
           ),
-        ),
       );
 
   const resetScenario = (scenario: SeedScenario): ResultAsync<QaSeedManifest, QaFailure> =>
@@ -208,7 +289,7 @@ const runQaSeedPhases = (
               category: 'app_setup_error',
               code: 'seed_reset_failed',
               phase: 'OBSERVE',
-              message: `シナリオ ${scenario} の ${QA_RESET_PATH} が HTTP ${response.status} で失敗しました: ${redactLocalPaths(response.bodyText.slice(0, 500), localPaths)}`,
+              message: `シナリオ ${scenario} の ${QA_RESET_PATH} が HTTP ${response.status} で失敗しました: ${readOutputHead(redactQaSeedSecrets(response.bodyText), localPaths)}`,
             }),
           );
         }
@@ -228,7 +309,7 @@ const runQaSeedPhases = (
   const observeStep = (
     step: QaSeedStep,
   ): ResultAsync<
-    { readonly manifest: QaSeedManifest; readonly observation: QaSeedObservation },
+    { readonly manifest: QaSeedManifest; readonly observation: QaSeedPassObservation },
     QaFailure
   > => {
     if (deps.isInterrupted()) {
@@ -251,9 +332,10 @@ const runQaSeedPhases = (
           ),
         )
         .andThen((response) =>
-          summarizeQaSeedResponse({
+          parseQaSeedPassObservation({
             step,
             status: response.status,
+            ...(response.contentType === undefined ? {} : { contentType: response.contentType }),
             bodyText: response.bodyText,
             localPaths,
           })
@@ -288,7 +370,7 @@ const runQaSeedPhases = (
 
   const runStepsPass = (steps: readonly QaSeedStep[]): ResultAsync<QaSeedPassResult, QaFailure> => {
     const manifestsByScenario = new Map<SeedScenario, QaSeedManifest>();
-    const observations: QaSeedObservation[] = [];
+    const observations: QaSeedPassObservation[] = [];
     const runAt = (index: number): ResultAsync<QaSeedPassResult, QaFailure> => {
       const step = steps[index];
       if (step === undefined) {
@@ -326,9 +408,15 @@ const runQaSeedPhases = (
       );
     }
     return runSinglePass(currentPlan)
-      .andThen((first) => runSinglePass(currentPlan).map((second) => ({ first, second })))
-      .andThen(({ first, second }) =>
-        reconcileQaSeedPasses({ first, second, runId }).asyncAndThen((merged) => {
+      .andThen((first) => {
+        const secondRunId = deps.newRunId();
+        return session
+          .restartApi(secondRunId)
+          .andThen(() => runSinglePass(currentPlan))
+          .map((second) => ({ first, second, secondRunId }));
+      })
+      .andThen(({ first, second, secondRunId }) =>
+        reconcileQaSeedPasses({ first, second, runId, secondRunId }).asyncAndThen((merged) => {
           reconciled = merged;
           return okAsync(undefined);
         }),
@@ -376,7 +464,7 @@ const runQaSeedPhases = (
                 : {
                     phase: finalFailure.phase,
                     code: finalFailure.code,
-                    message: finalFailure.message,
+                    message: redactQaSeedSecrets(finalFailure.message),
                     ...(finalFailure.logPath === undefined
                       ? {}
                       : { logPath: finalFailure.logPath }),
@@ -385,23 +473,40 @@ const runQaSeedPhases = (
     return validateZodSchema(QaSeedReportSchema, rawReport).mapErr(newInternalError);
   };
 
+  const writeAtomicSeedFile = (
+    targetCwd: string,
+    report: QaSeedReport,
+  ): Result<string, QaFailure> => {
+    const keelDir = join(targetCwd, '.keel');
+    const outputPath = join(keelDir, QA_SEED_OUTPUT_FILE);
+    const tempPath = join(keelDir, `.${QA_SEED_OUTPUT_FILE}.${runId}.tmp`);
+    const content = `${JSON.stringify(report, null, 2)}\n`;
+    return ensureDirectory(keelDir)
+      .andThen(() => writeText(tempPath, content))
+      .andThen(() => renameFile(tempPath, outputPath))
+      .map(() => content)
+      .mapErr((cause) => {
+        removeFile(tempPath).match(
+          () => undefined,
+          () => undefined,
+        );
+        return newQaFailure({
+          category: 'infra_error',
+          code: 'seed_output_write_failed',
+          phase: 'COLLECT',
+          message: `.keel/${QA_SEED_OUTPUT_FILE} を書き込めません: ${describeCause(cause)}`,
+        });
+      });
+  };
+
   const writeSeedFile = (report: QaSeedReport): Result<void, QaFailure> => {
     const envState = session.state();
     if (!envState.lockAcquired || envState.cwd === null) {
       return ok(undefined);
     }
-    const keelDir = join(envState.cwd, '.keel');
-    const outputPath = join(keelDir, QA_SEED_OUTPUT_FILE);
-    return ensureDirectory(keelDir)
-      .andThen(() => writeText(outputPath, `${JSON.stringify(report, null, 2)}\n`))
-      .mapErr((cause) =>
-        newQaFailure({
-          category: 'infra_error',
-          code: 'seed_output_write_failed',
-          phase: 'COLLECT',
-          message: `.keel/${QA_SEED_OUTPUT_FILE} を書き込めません: ${describeCause(cause)}`,
-        }),
-      );
+    return writeAtomicSeedFile(envState.cwd, report).map((written) => {
+      lastWrittenJson = written;
+    });
   };
 
   const collect = (): ResultAsync<void, QaFailure> => {
@@ -422,6 +527,57 @@ const runQaSeedPhases = (
       .asyncAndThen(() => okAsync(undefined));
   };
 
+  const persistFinalReport = (report: QaSeedReport): Result<QaSeedReport, InternalError> => {
+    const envState = session.state();
+    const serialized = `${JSON.stringify(report, null, 2)}\n`;
+    if (envState.lockAcquired && envState.cwd !== null) {
+      if (serialized === lastWrittenJson) {
+        return ok(report);
+      }
+      const targetCwd = envState.cwd;
+      return writeAtomicSeedFile(targetCwd, report).match(
+        (written) => {
+          lastWrittenJson = written;
+          return ok(report);
+        },
+        (writeFailure) => {
+          removeFile(join(targetCwd, '.keel', QA_SEED_OUTPUT_FILE)).match(
+            () => undefined,
+            () => undefined,
+          );
+          session.recordFailure(writeFailure);
+          return buildReport();
+        },
+      );
+    }
+    if (report.ok || report.error.code === 'lane_busy') {
+      return ok(report);
+    }
+    const candidateCwd =
+      envState.cwd ?? (isExistingDirectory(rawOptions.cwd).unwrapOr(false) ? rawOptions.cwd : null);
+    if (candidateCwd === null || isLockHeldByOtherProcess(candidateCwd, deps)) {
+      return ok(report);
+    }
+    const outputPath = join(candidateCwd, '.keel', QA_SEED_OUTPUT_FILE);
+    if (!existsSync(outputPath)) {
+      return ok(report);
+    }
+    return writeAtomicSeedFile(candidateCwd, report).match(
+      (written) => {
+        lastWrittenJson = written;
+        return ok(report);
+      },
+      (writeFailure) => {
+        removeFile(outputPath).match(
+          () => undefined,
+          () => undefined,
+        );
+        session.recordFailure(writeFailure);
+        return buildReport();
+      },
+    );
+  };
+
   const mainPhases: readonly QaEnvPhaseEntry[] = [
     ['PREFLIGHT', preflight],
     ['DB_PREPARE', session.dbPrepare],
@@ -439,14 +595,9 @@ const runQaSeedPhases = (
       if (deps.isInterrupted()) {
         session.recordFailure(interruptedFailure('TEARDOWN'));
       }
-      return buildReport().asyncAndThen((report) => {
-        const envState = session.state();
-        if (envState.lockAcquired && envState.cwd !== null && !report.ok) {
-          const outputPath = join(envState.cwd, '.keel', QA_SEED_OUTPUT_FILE);
-          writeText(outputPath, `${JSON.stringify(report, null, 2)}\n`);
-        }
-        return okAsync(report);
-      });
+      return buildReport()
+        .andThen(persistFinalReport)
+        .asyncAndThen((report) => okAsync(report));
     });
 };
 
