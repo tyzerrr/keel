@@ -88,6 +88,18 @@ const newCaseJson = (testId: string, status: CaseStatus, line: number) => ({
   durationMs: 1,
 });
 
+const newFailureJson = (testId: string, line: number) => ({
+  testId,
+  oracle: null,
+  file: 'e2e/qa/invoices.list.qa.spec.ts',
+  line,
+  kind: 'assertion_failed',
+  fingerprint: 'sha1:0123456789ab',
+  message: '失敗しました',
+  artifacts: { trace: null, screenshots: [] },
+  reproduce: `keel qa run --spec e2e/qa/invoices.list.qa.spec.ts:${line}`,
+});
+
 const newTestsJson = (cases: readonly (readonly [string, CaseStatus])[]) => {
   const count = (status: CaseStatus): number =>
     cases.filter(([, actual]) => actual === status).length;
@@ -100,7 +112,9 @@ const newTestsJson = (cases: readonly (readonly [string, CaseStatus])[]) => {
     failedIds: [...new Set(cases.flatMap(([id, status]) => (status === 'failed' ? [id] : [])))],
     pending: [],
     titleWarnings: [],
-    failures: [],
+    failures: cases.flatMap(([id, status], index) =>
+      status === 'failed' ? [newFailureJson(id, index + 1)] : [],
+    ),
     cases: cases.map(([id, status], index) => newCaseJson(id, status, index + 1)),
   };
 };
@@ -250,6 +264,7 @@ describe('readQaAttemptHistory の数える範囲', () => {
       flakyTestIds: [],
       unfinished: 0,
       outOfScope: NO_RUNS,
+      laterRuns: { counted: 0, failed: 0 },
       brokenRuns: [],
     });
   });
@@ -280,7 +295,7 @@ describe('readQaAttemptHistory の数える範囲', () => {
     });
   });
 
-  it('今の実行より後に始まった実行は、範囲の内と外のどちらにも数えない', () => {
+  it('今の実行より後に始まった実行は、範囲の内と外のどちらにも数えず、範囲の内の数だけを別に返す', () => {
     const store = createStore();
     writeRun(store, SECOND);
     writeRun(store, THIRD, { cases: { [C01]: 'failed' } });
@@ -290,6 +305,33 @@ describe('readQaAttemptHistory の数える範囲', () => {
     expect(historyOf(store, SECOND)).toMatchObject({
       mark: { attempts: 1, flaky: 0, firstFailRunId: null },
       outOfScope: NO_RUNS,
+      laterRuns: { counted: 1, failed: 1 },
+    });
+  });
+
+  it('後の実行も、前の実行と同じ範囲で数え、壊れた報告は一覧に残す', () => {
+    const store = createStore();
+    const cases: Cases = { [C01]: 'failed' };
+    writeRun(store, FIRST);
+    writeRun(store, SECOND, { cases });
+    writeRun(store, THIRD, { category: 'check_failed' });
+    writeRun(store, newRunIdAt(4));
+    writeStart(store, newRunIdAt(5));
+    writeStart(store, newRunIdAt(6));
+    writeFileSync(join(store, newRunIdAt(6), 'report.json'), '{');
+    writeRun(store, newRunIdAt(7), PORT_IN_USE);
+    writeRun(store, newRunIdAt(8), { start: { dirty: true }, cases });
+    writeRun(store, newRunIdAt(10), { start: { grep: 'C01' }, cases });
+    writeRun(store, newRunIdAt(11), { start: { projectPath: 'apps/other' }, cases });
+    writeRun(store, newRunIdAt(12), { start: { headSha: OTHER_HEAD }, cases });
+
+    expect(historyOf(store, FIRST)).toMatchObject({
+      mark: { attempts: 1, flaky: 0, firstFailRunId: null },
+      attempts: [{ runId: FIRST }],
+      unfinished: 0,
+      outOfScope: NO_RUNS,
+      laterRuns: { counted: 5, failed: 2 },
+      brokenRuns: [{ runId: newRunIdAt(6), reason: 'report_unreadable' }],
     });
   });
 
@@ -437,6 +479,20 @@ describe('readQaAttemptHistory の数える範囲', () => {
       outcome: 'not_run',
     },
     {
+      name: '失敗と記録された段が error.phase とは別の段である実行',
+      run: {
+        ...PORT_IN_USE,
+        report: {
+          ...PORT_IN_USE.report,
+          phases: [
+            { name: 'PREFLIGHT', ok: true, durationMs: 1 },
+            { name: 'COLLECT', ok: false, durationMs: 1 },
+          ],
+        },
+      },
+      outcome: 'not_run',
+    },
+    {
       name: 'テストを実行した数が残っている実行',
       run: { ...PORT_IN_USE, cases: { [C01]: 'passed' } satisfies Cases },
       outcome: 'not_run',
@@ -459,11 +515,11 @@ describe('readQaAttemptHistory の数える範囲', () => {
     const store = createStore();
     writeRun(store, FIRST, {
       ...PORT_IN_USE,
-      report: { ...PORT_IN_USE.report, tests: { ...newTestsJson([]), failedIds: [C01] } },
+      report: { ...PORT_IN_USE.report, tests: { ...newTestsJson([[C01, 'failed']]), executed: 0 } },
     });
     writeRun(store, CURRENT);
 
-    expect(historyOf(store).mark).toEqual({ attempts: 2, flaky: 0, firstFailRunId: FIRST });
+    expect(historyOf(store).mark).toEqual({ attempts: 2, flaky: 1, firstFailRunId: FIRST });
   });
 
   it('runId の時刻と startedAt の順が食い違うときは、印の決まりと同じ runId の時刻で並べる', () => {
@@ -489,6 +545,7 @@ describe('readQaAttemptHistory の数える範囲', () => {
     writeRun(store, tied, { start: { startedAt: '2026-12-31T09:00:05.000Z' } });
 
     expect(listRunIds(historyOf(store, late))).toEqual([tied, early, late]);
+    expect(listRunIds(historyOf(store, early))).toEqual([tied, early]);
     expect(listRunIds(historyOf(store, tied))).toEqual([tied]);
   });
 });
@@ -600,23 +657,16 @@ describe('readQaAttemptHistory の落ちた試行と揺れ', () => {
     writeRun(store, FIRST, {
       category: 'guard_violation',
       report: {
-        tests: { ...newTestsJson([[fallbackId, 'failed']]), failedIds: ['規約外の題名'] },
+        tests: {
+          ...newTestsJson([[fallbackId, 'failed']]),
+          failedIds: ['規約外の題名'],
+          failures: [newFailureJson('規約外の題名', 1)],
+        },
       },
     });
     writeRun(store, CURRENT, { cases: { [fallbackId]: 'passed' } });
 
     expect(historyOf(store).flakyTestIds).toEqual([fallbackId]);
-  });
-
-  it('failedIds にだけ失敗が残っている実行も、落ちた試行に数える', () => {
-    const store = createStore();
-    writeRun(store, FIRST, {
-      category: 'guard_violation',
-      report: { tests: { ...newTestsJson([[C01, 'passed']]), failedIds: [C02] } },
-    });
-    writeRun(store, CURRENT);
-
-    expect(historyOf(store).mark).toEqual({ attempts: 2, flaky: 0, firstFailRunId: FIRST });
   });
 
   it('開始の記録だけの実行は attempts に数え、落ちたとはせずに unfinished で返す', () => {
@@ -655,6 +705,16 @@ describe('readQaAttemptHistory の壊れた記録', () => {
       mark: { attempts: 1 },
       brokenRuns: [{ directoryName: FIRST, runId: FIRST, reason: 'start_unreadable' }],
     });
+  });
+
+  it('started.json がディレクトリで読めないものは、start_missing ではなく start_unreadable で返す', () => {
+    const store = createStore();
+    mkdirSync(join(store, FIRST, 'started.json'), { recursive: true });
+    writeRun(store, CURRENT);
+
+    expect(historyOf(store).brokenRuns).toEqual([
+      { directoryName: FIRST, runId: FIRST, reason: 'start_unreadable' },
+    ]);
   });
 
   it('started.json が無いディレクトリは、報告があっても数えずに start_missing で返す', () => {
@@ -737,6 +797,52 @@ describe('readQaAttemptHistory の壊れた記録', () => {
       attempts: [{ outcome: 'unreadable', failedTestIds: [] }, { outcome: 'passed' }],
       unfinished: 0,
       brokenRuns: [{ runId: FIRST, reason }],
+    });
+  });
+
+  it.each([
+    { name: 'failed の件数だけにある', tests: { failed: 1 } },
+    { name: 'failedIds だけにある', tests: { failedIds: [C02] } },
+    { name: 'failures だけにある', tests: { failures: [newFailureJson(C01, 1)] } },
+    {
+      name: 'cases だけに無い',
+      tests: { failed: 1, failedIds: [C01], failures: [newFailureJson(C01, 1)] },
+    },
+    { name: 'cases だけにある', tests: { cases: newTestsJson([[C01, 'failed']]).cases } },
+    {
+      name: 'cases と failures で別のケースにある',
+      tests: { ...newTestsJson([[C01, 'failed']]), failures: [newFailureJson(C01, 2)] },
+    },
+    {
+      name: 'failedIds と failures で別の ID にある',
+      tests: { ...newTestsJson([[C01, 'failed']]), failedIds: [C02] },
+    },
+  ])('落ちた記録が$name報告は、壊れた記録として返す', ({ tests }) => {
+    const store = createStore();
+    writeRun(store, FIRST, {
+      category: 'guard_violation',
+      report: { tests: { ...newTestsJson([[C01, 'passed']]), ...tests } },
+    });
+    writeRun(store, CURRENT);
+
+    expect(historyOf(store)).toMatchObject({
+      mark: { attempts: 2, flaky: 0, firstFailRunId: null },
+      attempts: [{ outcome: 'unreadable' }, { outcome: 'passed' }],
+      brokenRuns: [{ runId: FIRST, reason: 'report_inconsistent' }],
+    });
+  });
+
+  it('report.json がディレクトリで読めない実行は、unfinished ではなく壊れた記録として返す', () => {
+    const store = createStore();
+    writeStart(store, FIRST);
+    mkdirSync(join(store, FIRST, 'report.json'));
+    writeRun(store, CURRENT);
+
+    expect(historyOf(store)).toMatchObject({
+      mark: { attempts: 2 },
+      attempts: [{ outcome: 'unreadable' }, { outcome: 'passed' }],
+      unfinished: 0,
+      brokenRuns: [{ runId: FIRST, reason: 'report_unreadable' }],
     });
   });
 
@@ -823,6 +929,8 @@ const HISTORY_COUNT = 400;
 const HISTORY_TIMEOUT_MS = 30_000;
 
 const MAX_PRIOR_RUNS = 6;
+
+const MAX_LATER_RUNS = 2;
 
 type GeneratedRun = {
   readonly runId: string;
@@ -923,20 +1031,24 @@ describe('印の整合の決まりとの性質', () => {
           generateRun(random, newRunIdAt(second, `0000000${index}`), false),
         );
         const current = generateRun(random, newRunIdAt(5), true);
+        const laterCount = Math.floor(random() * (MAX_LATER_RUNS + 1));
+        const laters = Array.from({ length: laterCount }, (_, index) =>
+          generateRun(random, newRunIdAt(6 + index), false),
+        );
         const runs = [...priors, current];
-        runs.forEach((run, index) => {
+        [...runs, ...laters].forEach((run, index) => {
           writeGeneratedRun(store, run, newInstantAt(index));
         });
         const countKind = (kind: GeneratedRun['kind']): number =>
           runs.filter((run) => run.kind === kind).length;
-        const counted = runs.filter(({ kind }) =>
-          ['finished', 'unfinished', 'broken_report'].includes(kind),
-        );
+        const isCounted = ({ kind }: GeneratedRun): boolean =>
+          ['finished', 'unfinished', 'broken_report'].includes(kind);
+        const isFailed = ({ kind, cases, category }: GeneratedRun): boolean =>
+          kind === 'finished' &&
+          (category === 'check_failed' || Object.values(cases).includes('failed'));
+        const counted = runs.filter(isCounted);
         const finished = counted.filter(({ kind }) => kind === 'finished');
-        const firstFail = finished.find(
-          ({ cases, category }) =>
-            category === 'check_failed' || Object.values(cases).includes('failed'),
-        );
+        const firstFail = runs.find(isFailed);
         const flaky = [C01, C02, C03].filter(
           (id) =>
             current.cases[id] === 'passed' && finished.some(({ cases }) => cases[id] === 'failed'),
@@ -959,6 +1071,15 @@ describe('印の整合の決まりとの性質', () => {
           dirty: countKind('dirty'),
           stoppedBeforeTest: countKind('environment'),
         });
+        expect(history.laterRuns).toEqual({
+          counted: laters.filter(isCounted).length,
+          failed: laters.filter(isFailed).length,
+        });
+        expect(history.brokenRuns.map(({ runId }) => runId)).toEqual(
+          [...runs, ...laters]
+            .filter(({ kind }) => kind === 'broken_report')
+            .map(({ runId }) => runId),
+        );
         seen.add(
           [
             mark.verdict,

@@ -63,12 +63,18 @@ export type QaOutOfScopeRuns = {
 
 export type QaScopeExclusion = Exclude<keyof QaOutOfScopeRuns, 'stoppedBeforeTest'>;
 
+export type QaLaterRuns = {
+  readonly counted: QaMarkCount;
+  readonly failed: QaMarkCount;
+};
+
 export type QaAttemptHistory = {
   readonly mark: QaAttemptMark;
   readonly attempts: readonly QaAttempt[];
   readonly flakyTestIds: readonly QaTestId[];
   readonly unfinished: QaMarkCount;
   readonly outOfScope: QaOutOfScopeRuns;
+  readonly laterRuns: QaLaterRuns;
   readonly brokenRuns: readonly QaBrokenRun[];
 };
 

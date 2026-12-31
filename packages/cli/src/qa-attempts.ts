@@ -144,13 +144,34 @@ const listTestIds = (report: QaRunReport, status: QaCaseStatus): readonly QaTest
   ].toSorted();
 
 const hasFailedCase = (report: QaRunReport): boolean =>
-  report.tests.failedIds.length > 0 || listTestIds(report, 'failed').length > 0;
+  report.tests.cases.some(({ status }) => status === 'failed');
+
+const hasSameItems = (left: readonly string[], right: readonly string[]): boolean => {
+  const leftItems = new Set(left);
+  const rightItems = new Set(right);
+  return leftItems.size === rightItems.size && [...leftItems].every((item) => rightItems.has(item));
+};
+
+const newSpecPosition = ({ file, line }: { readonly file: string; readonly line: number }) =>
+  `${file}:${line}`;
+
+const hasConsistentFailures = ({ tests }: QaRunReport): boolean =>
+  tests.failed === tests.failures.length &&
+  hasSameItems(
+    tests.failedIds,
+    tests.failures.map(({ testId }) => testId),
+  ) &&
+  hasSameItems(
+    tests.cases.filter(({ status }) => status === 'failed').map(newSpecPosition),
+    tests.failures.map(newSpecPosition),
+  );
 
 const isReportOfRun = (report: QaRunReport, start: QaRunStart): boolean =>
   report.runId === start.runId &&
   report.git.sha === start.headSha &&
   report.git.dirty === start.dirty &&
   report.guard.qaSha === start.qaSha &&
+  hasConsistentFailures(report) &&
   !(report.ok && hasFailedCase(report));
 
 const isStoppedByEnvironmentBeforeTest = (report: QaRunReport): boolean =>
@@ -261,10 +282,11 @@ const newOutOfScopeRuns = (params: {
 const newAttemptHistory = (params: {
   readonly current: QaAttemptRecord;
   readonly priors: readonly QaAttemptRecord[];
+  readonly laters: readonly QaAttemptRecord[];
   readonly outOfScope: QaOutOfScopeRuns;
   readonly brokenStarts: readonly QaBrokenRun[];
 }): QaAttemptHistory => {
-  const { current, priors, outOfScope, brokenStarts } = params;
+  const { current, priors, laters, outOfScope, brokenStarts } = params;
   const records = [...priors, current];
   const flakyTestIds = listFlakyTestIds(current, priors);
   return {
@@ -277,9 +299,13 @@ const newAttemptHistory = (params: {
     flakyTestIds,
     unfinished: newCount(records.filter(({ outcome }) => outcome === 'unfinished').length),
     outOfScope,
+    laterRuns: {
+      counted: newCount(laters.length),
+      failed: newCount(laters.filter(({ failed }) => failed).length),
+    },
     brokenRuns: [
       ...brokenStarts,
-      ...records.flatMap(({ runId, brokenReason }) =>
+      ...[...records, ...laters].flatMap(({ runId, brokenReason }) =>
         brokenReason === null ? [] : [newBrokenRun(newDirectoryName(runId), brokenReason)],
       ),
     ],
@@ -331,21 +357,22 @@ export const readQaAttemptHistory = ({
       const brokenStarts = entries.flatMap((entry) => (entry.isErr() ? [entry.error] : []));
       return findCurrentStart({ runId, starts, brokenStarts }).andThen((currentStart) =>
         readCurrentAttempt(repoRunsDir, currentStart).map((current) => {
-          const earlier = starts
-            .filter(
-              (start) =>
-                start.headSha === currentStart.headSha &&
-                compareInMarkOrder(start, currentStart) < 0,
-            )
+          const { headSha, projectPath } = currentStart;
+          const siblings = starts
+            .filter((start) => start.headSha === headSha)
             .toSorted(compareInMarkOrder);
-          const { projectPath } = currentStart;
-          const records = earlier
-            .filter((start) => findScopeExclusion(start, projectPath) === null)
-            .map((start) => readAttempt(repoRunsDir, start));
+          const earlier = siblings.filter((start) => compareInMarkOrder(start, currentStart) < 0);
+          const later = siblings.filter((start) => compareInMarkOrder(start, currentStart) > 0);
+          const readInScope = (targets: readonly QaRunStart[]): readonly QaAttemptRecord[] =>
+            targets
+              .filter((start) => findScopeExclusion(start, projectPath) === null)
+              .map((start) => readAttempt(repoRunsDir, start));
+          const records = readInScope(earlier);
           const priors = records.filter(({ stoppedBeforeTest }) => !stoppedBeforeTest);
           return newAttemptHistory({
             current,
             priors,
+            laters: readInScope(later).filter(({ stoppedBeforeTest }) => !stoppedBeforeTest),
             outOfScope: newOutOfScopeRuns({
               exclusions: earlier.map((start) => findScopeExclusion(start, projectPath)),
               stoppedBeforeTest: records.length - priors.length,
