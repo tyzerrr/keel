@@ -104,8 +104,12 @@ jq -r --arg id '<testId>' '
      3. 修正対象の失敗がすべて消えて退行も無く、残った失敗が**別の失敗**（修正によりテストが先へ進んで別の理由で落ちたもの）または既存の修正対象外だけになった → このラウンドの目的は達成とし、**試行を消費せずに**作業を終了して返却する（別の失敗がテスト側の誤りか別の不具合かは QA 側が L7 で判定し直すため、自分で判断して直しにいかない）。
    - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）:
      1. 未追跡・無視ファイルが原因のとき → そのファイルだけを削除する（コミットは打ち消さない）。
-     2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code === "forbidden_qa_artifact_tracked"` は打ち消さず、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached .keel/qa-seed.json` で Git から外してコミットする（`<40桁のQA_SHA>` のコミット自体に入っている場合は、直さずに返却する）。
-     3. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
+     2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code === "forbidden_qa_artifact_tracked"` は打ち消さず、次の 3 のとおりに直す。
+     3. `forbidden_qa_artifact_tracked`（`.keel/qa-seed.json` が Git に入っている）のとき → 次の順に直す:
+        - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- .keel/qa-seed.json` に出力があれば、`QA_SHA` 自体に入っているので、直さずに返却する。
+        - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only HEAD -- .keel/qa-seed.json` の出力を控えてから、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f .keel/qa-seed.json` で外す（手元のファイルは消えない）。控えた出力があったとき（コミットに入っていたとき）だけコミットする。出力が空だったとき（ステージしただけ）は、コミットするものが無いのでコミットしない。
+        - 外しても、入れたコミットには中身が残り、`git show <入れたコミット>:.keel/qa-seed.json` で読める。`GH_PAGER=cat PAGER=cat git --no-pager log -s --format=%H --full-history --diff-merges=first-parent --diff-filter=d <40桁のQA_SHA>..HEAD -- .keel/qa-seed.json` で出た SHA を返却に書く（中身は写さない。履歴の扱いは人間が決める）。
+     4. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
    - `4`（`app_setup_error`）: スキーマ反映・Web ビルド・起動の破壊。試行を 1 回消費して次の試行で直す。
    - `3`・`5`・`130`（環境・ロック・中断）: 試行回数は消費せず最大 2 回まで再実行し、解消しなければ返却する。
    - `2`（`usage_error`）: 引数の誤り。試行回数は消費せず正しい引数で実行し直す。
@@ -119,6 +123,7 @@ jq -r --arg id '<testId>' '
 コミット一覧（古い順）:
 - <40桁SHA> <コミットメッセージ>（変更ファイル数: <n>）
 （コミット 0 件なら「なし」）
+QA の成果物（.keel/qa-seed.json）を含むコミット: <40桁SHA 一覧 | なし>
 keel verify --json: <ok: true（時間切れ単独再確認があればそのファイルと結果も付記） | ok: false（失敗した check 名） | 未実行（理由）>
 最後の検証実行（--qa-sha 付き）:
 - runId: <runId | 未実行>

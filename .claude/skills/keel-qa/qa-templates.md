@@ -397,7 +397,8 @@ QA ワーカーがオーケストレーターへ返す最終報告の固定フ�
 QA ブランチ: <QAブランチ名>
 開始コミット: <40桁SHA（初回は headRefOid と同じ値、改訂・追加時は指定された QA ブランチの head）>
 QA_SHA: <40桁SHA（追加・修正するテストが無く Step 5 でコミットしなかった場合は開始コミット、Step 0 停止時は「未作成」）>
-QA スイート PR: <#<PR番号> <URL> | 未作成（公開すべきコミットがありオーケストレーター投稿指定 / Step 0 停止） | 変更なし（公開すべきコミットが無い［Step 5 でコミットしておらず、開始コミットが公開済み］。QA_SHA は開始コミット）>
+QA スイート PR: <#<PR番号> <URL> | 未作成（公開すべきコミットがありオーケストレーター投稿指定 / Step 0 停止 / 未 push のコミットに QA の成果物があり push 停止） | 変更なし（公開すべきコミットが無い［Step 5 でコミットしておらず、開始コミットが公開済み］。QA_SHA は開始コミット）>
+QA の成果物（.keel/qa-seed.json）を含むコミット: <未 push（push せず停止。扱いは人間が決める）: <40桁SHA 一覧> | push 済み: <40桁SHA 一覧> | なし>
 検証実行: runId=<runId> / exitCode=<0|1|2|3|4|5|6|130>（<category>） / listed=<n> executed=<n> passed=<n> failed=<n> skipped=<n>
 権限マトリクス網羅: <必須=<total> / 宣言どおり=<covered> / 不一致=<mismatched> / 未実施=<untested>（未実施の申告=<n>） / 読めない観測=<n> | unavailable（reason=<reason>）>
 判定: <passed | passed_with_pending | failed | guard_violation | not_run>（keel qa report --notes .keel/qa-notes.md --json の verdict を転記。Step 0 停止時は guard_violation または not_run）
