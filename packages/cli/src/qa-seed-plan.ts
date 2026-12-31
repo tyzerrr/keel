@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
 import {
   KeelQaResetResponseSchema,
@@ -39,6 +40,7 @@ import {
   type QaSeedObservationBody,
   QaSeedObservationBodySchema,
   QaSeedObservationSchema,
+  type QaSeedPassListBody,
   type QaSeedPassObservation,
   type QaSeedPassObservationBody,
   type QaSeedPassResult,
@@ -46,17 +48,59 @@ import {
   type QaSeedReconciled,
   type QaSeedStep,
   type QaSeedTarget,
+  type QaSeedVolatileMarker,
 } from './qa-seed.type.ts';
 
 const PATH_VARIABLE_BRACE_PATTERN = /\{[^/]*\}/;
 
 const IDENTIFIER_KEY_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-const URL_CREDENTIALS_PATTERN = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@:]*):([^\s/@]+)@/g;
+const PEM_PRIVATE_KEY_PATTERN =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
 
-const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi;
+const URL_CREDENTIALS_PATTERN = /(:\/\/[^\s/:]*):(?!\d{1,5}(?:[/?#]|$))[^\s/"]+@/g;
+
+const JSON_STRING_PROPERTY_PATTERN = /"([^"\\]{1,64})"(\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)/g;
+
+const AUTHORIZATION_HEADER_PATTERN =
+  /\b(authorization["']?\s*[:=]\s*["']?)(?:bearer|basic)\s+[^\s"',;]+/gi;
+
+const AUTH_SCHEME_PATTERN = /\b(bearer|basic)\s+([A-Za-z0-9\-._~+/]+=*)/gi;
+
+const BEARER_ONLY_PATTERN = /^\s*bearer\s+\S{8,}\s*$/i;
+
+const BASE64_PATTERN = /^[A-Za-z0-9+/]{16,}=*$/;
+
+const BASIC_CREDENTIALS_PATTERN = /^[^\p{Cc}\uFFFD]*:[^\p{Cc}\uFFFD]*$/u;
 
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{2,}\.eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\b/g;
+
+const KNOWN_KEY_PATTERN =
+  /(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|[rs]k_(?:live|test)_[A-Za-z0-9]{10,})/g;
+
+const PARAMETER_NAME_PATTERN = /(?<![\w.-])([\w.-]+)(?:=|[ \t]{1,4}=[ \t]{1,4})(?!=)/g;
+
+const PARAMETER_VALUE_PATTERN =
+  /^(?:(?:bearer|basic)\s+)?(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?:(?![&;,"')\]}]{1,8}(?:\s|$|[\w.-]+=))\S)+)/i;
+
+const NON_SECRET_PARAMETER_VALUES: readonly string[] = ['true', 'false', 'null', 'undefined'];
+
+const KEY_WORD_PATTERN = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+/g;
+
+const SECRET_KEY_ENDINGS: readonly string[] = [
+  'dbpass',
+  'dbpwd',
+  'dsn',
+  'jwt',
+  'pass',
+  'passcode',
+  'pwd',
+  'sessionid',
+  'userpass',
+  'userpwd',
+];
+
+const SECRET_PARAMETER_ENDINGS: readonly string[] = ['sig', 'signature'];
 
 const SECRET_KEY_PATTERNS: readonly RegExp[] = [
   /password/,
@@ -121,16 +165,76 @@ const hasPathVariable = (path: string): boolean => {
   return path.split('/').some((segment) => segment.startsWith(':'));
 };
 
-export const redactQaSeedSecrets = (text: string): string =>
-  text
-    .replace(URL_CREDENTIALS_PATTERN, `$1$2:${QA_SEED_REDACTED_MARKER}@`)
-    .replace(BEARER_TOKEN_PATTERN, QA_SEED_REDACTED_MARKER)
-    .replace(JWT_PATTERN, QA_SEED_REDACTED_MARKER);
+const hasKeyEnding = (key: string, endings: readonly string[]): boolean => {
+  const words = (key.match(KEY_WORD_PATTERN) ?? []).map((word) => word.toLowerCase());
+  return [1, 2].some((count) => endings.includes(words.slice(-count).join('')));
+};
 
 const isSecretKey = (key: string): boolean => {
   const normalized = key.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-  return SECRET_KEY_PATTERNS.some((pattern) => pattern.test(normalized));
+  return (
+    SECRET_KEY_PATTERNS.some((pattern) => pattern.test(normalized)) ||
+    hasKeyEnding(key, SECRET_KEY_ENDINGS)
+  );
 };
+
+const isSecretParameter = (name: string): boolean =>
+  isSecretKey(name) || hasKeyEnding(name, SECRET_PARAMETER_ENDINGS);
+
+const isTokenShaped = (text: string): boolean =>
+  text.length >= 24 ||
+  (text.length >= 8 && /[a-z][A-Z]/.test(text)) ||
+  (text.length >= 6 && /[\d_]/.test(text));
+
+const isBasicCredentials = (text: string): boolean =>
+  BASIC_CREDENTIALS_PATTERN.test(Buffer.from(text, 'base64').toString('utf8')) ||
+  (BASE64_PATTERN.test(text) && isTokenShaped(text));
+
+const redactAuthScheme = (matched: string, scheme: string, credentials: string): string => {
+  const isSecret =
+    scheme.toLowerCase() === 'basic' ? isBasicCredentials(credentials) : isTokenShaped(credentials);
+  return isSecret ? QA_SEED_REDACTED_MARKER : matched;
+};
+
+const redactJsonStringProperty = (matched: string, name: string, separator: string): string =>
+  isSecretKey(name) ? `"${name}"${separator}"${QA_SEED_REDACTED_MARKER}"` : matched;
+
+const redactParameters = (text: string): string => {
+  const { redacted, end } = [...text.matchAll(PARAMETER_NAME_PATTERN)].reduce(
+    (state, match) => {
+      const valueStart = match.index + match[0].length;
+      if (match.index < state.end || !isSecretParameter(match[1] ?? '')) {
+        return state;
+      }
+      const value = PARAMETER_VALUE_PATTERN.exec(text.slice(valueStart))?.[0] ?? '';
+      if (value.length === 0 || NON_SECRET_PARAMETER_VALUES.includes(value.toLowerCase())) {
+        return state;
+      }
+      return {
+        redacted: `${state.redacted}${text.slice(state.end, valueStart)}${QA_SEED_REDACTED_MARKER}`,
+        end: valueStart + value.length,
+      };
+    },
+    { redacted: '', end: 0 },
+  );
+  return `${redacted}${text.slice(end)}`;
+};
+
+export const redactQaSeedSecrets = (text: string): string =>
+  redactParameters(
+    text
+      .replace(PEM_PRIVATE_KEY_PATTERN, QA_SEED_REDACTED_MARKER)
+      .replace(URL_CREDENTIALS_PATTERN, `$1:${QA_SEED_REDACTED_MARKER}@`)
+      .replace(JSON_STRING_PROPERTY_PATTERN, redactJsonStringProperty)
+      .replace(AUTHORIZATION_HEADER_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
+      .replace(BEARER_ONLY_PATTERN, QA_SEED_REDACTED_MARKER)
+      .replace(AUTH_SCHEME_PATTERN, redactAuthScheme)
+      .replace(JWT_PATTERN, QA_SEED_REDACTED_MARKER)
+      .replace(KNOWN_KEY_PATTERN, QA_SEED_REDACTED_MARKER),
+  );
+
+const redactText = (text: string, localPaths: QaLocalPaths): string =>
+  redactLocalPaths(redactQaSeedSecrets(text), localPaths);
 
 const parseJsonText = Result.fromThrowable(
   (text: string): unknown =>
@@ -141,49 +245,68 @@ const parseJsonText = Result.fromThrowable(
       ) {
         const parsedContext = JsonReviverContextSchema.safeParse(context);
         if (parsedContext.success) {
-          return parsedContext.data.source;
+          return `<number:${parsedContext.data.source}>`;
         }
       }
       return value;
     }),
-  (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  (): 'invalid_json' => 'invalid_json',
 );
 
 const formatChildPath = (base: string, key: string): string =>
   IDENTIFIER_KEY_PATTERN.test(key) ? `${base}.${key}` : `${base}[${JSON.stringify(key)}]`;
 
+const listDuplicates = (keys: readonly string[]): ReadonlySet<string> => {
+  const seen = new Set<string>();
+  return new Set(
+    keys.filter((key) => {
+      const duplicated = seen.has(key);
+      seen.add(key);
+      return duplicated;
+    }),
+  );
+};
+
 const canonicalizeJsonValue = (
   value: QaSeedJsonValue,
   localPaths: QaLocalPaths,
+  isUnderSecretKey = false,
 ): QaSeedJsonValue => {
   if (typeof value === 'string') {
-    return redactLocalPaths(redactQaSeedSecrets(value), localPaths);
+    return isUnderSecretKey ? QA_SEED_REDACTED_MARKER : redactText(value, localPaths);
   }
   if (typeof value !== 'object' || value === null) {
     return value;
   }
   const parsedArray = JsonArraySchema.safeParse(value);
   if (parsedArray.success) {
-    return parsedArray.data.map((item) => canonicalizeJsonValue(item, localPaths));
+    return parsedArray.data.map((item) =>
+      canonicalizeJsonValue(item, localPaths, isUnderSecretKey),
+    );
   }
   const parsedObject = JsonObjectSchema.safeParse(value);
   if (!parsedObject.success) {
     return value;
   }
+  const entries = Object.keys(parsedObject.data)
+    .toSorted(compareStrings)
+    .map((key): readonly [string, QaSeedJsonValue] => [
+      redactText(key, localPaths),
+      canonicalizeJsonValue(
+        parsedObject.data[key] ?? null,
+        localPaths,
+        isUnderSecretKey || isSecretKey(key),
+      ),
+    ]);
+  const duplicatedKeys = listDuplicates(entries.map(([key]) => key));
   return Object.fromEntries(
-    Object.keys(parsedObject.data)
-      .toSorted(compareStrings)
-      .map((key) => [
-        redactLocalPaths(key, localPaths),
-        isSecretKey(key)
-          ? QA_SEED_REDACTED_MARKER
-          : canonicalizeJsonValue(parsedObject.data[key] ?? null, localPaths),
-      ]),
+    entries.map(([key, child]) => [key, duplicatedKeys.has(key) ? QA_SEED_REDACTED_MARKER : child]),
   );
 };
 
 const canonicalizeRecord = <TInput, TOutput>(
   record: Readonly<Record<string, TInput>>,
+  mapKey: (key: string) => string,
   mapValue: (value: TInput) => TOutput,
 ): Readonly<Record<string, TOutput>> =>
   Object.fromEntries(
@@ -191,7 +314,7 @@ const canonicalizeRecord = <TInput, TOutput>(
       .toSorted(compareStrings)
       .flatMap((key) => {
         const entry = record[key];
-        return entry === undefined ? [] : ([[key, mapValue(entry)]] as const);
+        return entry === undefined ? [] : ([[mapKey(key), mapValue(entry)]] as const);
       }),
   );
 
@@ -266,8 +389,9 @@ export const parseQaSeedManifest = (params: {
   readonly raw: unknown;
   readonly expectedScenario: SeedScenario;
   readonly localPaths: QaLocalPaths;
-}): Result<QaSeedManifest, QaFailure> =>
-  validateZodSchema(KeelQaResetResponseSchema, params.raw)
+}): Result<QaSeedManifest, QaFailure> => {
+  const redact = (text: string): string => redactText(text, params.localPaths);
+  return validateZodSchema(KeelQaResetResponseSchema, params.raw)
     .mapErr((error) =>
       newQaFailure({
         category: 'app_setup_error',
@@ -276,68 +400,48 @@ export const parseQaSeedManifest = (params: {
         message: `シナリオ ${params.expectedScenario} の /__qa/reset 応答が SeedManifest 形式と一致しません: ${error.message}`,
       }),
     )
-    .andThen((manifest) =>
-      String(manifest.scenario) !== String(params.expectedScenario)
-        ? err(
-            newQaFailure({
-              category: 'app_setup_error',
-              code: 'seed_reset_failed',
-              phase: 'OBSERVE',
-              message: `シナリオ ${params.expectedScenario} のリセットで別のシナリオ名 ${manifest.scenario} が返されました`,
-            }),
-          )
-        : validateZodSchema(QaSeedManifestSchema, {
-            scenario: manifest.scenario,
-            epoch: manifest.epoch,
-            tenants: {
-              'tenant-a': {
-                tenantId: redactLocalPaths(
-                  manifest.tenants['tenant-a'].tenantId,
-                  params.localPaths,
-                ),
-                canary: redactLocalPaths(manifest.tenants['tenant-a'].canary, params.localPaths),
-                users: canonicalizeRecord(manifest.tenants['tenant-a'].users, (user) =>
-                  redactLocalPaths(user, params.localPaths),
-                ),
-              },
-              'tenant-b': {
-                tenantId: redactLocalPaths(
-                  manifest.tenants['tenant-b'].tenantId,
-                  params.localPaths,
-                ),
-                canary: redactLocalPaths(manifest.tenants['tenant-b'].canary, params.localPaths),
-                users: canonicalizeRecord(manifest.tenants['tenant-b'].users, (user) =>
-                  redactLocalPaths(user, params.localPaths),
-                ),
-              },
-            },
-            counts: {
-              'tenant-a': canonicalizeRecord(manifest.counts['tenant-a'], (entry) => entry),
-              'tenant-b': canonicalizeRecord(manifest.counts['tenant-b'], (entry) => entry),
-            },
-            entities: {
-              'tenant-a': canonicalizeRecord(manifest.entities['tenant-a'], (collection) =>
-                canonicalizeRecord(collection, (ref) => ({
-                  ...ref,
-                  label: redactLocalPaths(ref.label, params.localPaths),
-                })),
-              ),
-              'tenant-b': canonicalizeRecord(manifest.entities['tenant-b'], (collection) =>
-                canonicalizeRecord(collection, (ref) => ({
-                  ...ref,
-                  label: redactLocalPaths(ref.label, params.localPaths),
-                })),
-              ),
-            },
-          }).mapErr((error) =>
-            newQaFailure({
-              category: 'app_setup_error',
-              code: 'seed_reset_failed',
-              phase: 'OBSERVE',
-              message: `シナリオ ${params.expectedScenario} のマニフェスト正規化に失敗しました: ${error.message}`,
-            }),
-          ),
-    );
+    .andThen((manifest) => {
+      if (String(manifest.scenario) !== String(params.expectedScenario)) {
+        return err(
+          newQaFailure({
+            category: 'app_setup_error',
+            code: 'seed_reset_failed',
+            phase: 'OBSERVE',
+            message: `シナリオ ${params.expectedScenario} のリセットで別のシナリオ名 ${manifest.scenario} が返されました`,
+          }),
+        );
+      }
+      const newTenant = (key: QaTenantKey) => ({
+        tenantId: redact(manifest.tenants[key].tenantId),
+        canary: redact(manifest.tenants[key].canary),
+        users: canonicalizeRecord(manifest.tenants[key].users, redact, redact),
+      });
+      const newCounts = (key: QaTenantKey) =>
+        canonicalizeRecord(manifest.counts[key], redact, (entry) => entry);
+      const newEntities = (key: QaTenantKey) =>
+        canonicalizeRecord(manifest.entities[key], redact, (collection) =>
+          canonicalizeRecord(collection, redact, (ref) => ({
+            ...ref,
+            id: redact(ref.id),
+            label: redact(ref.label),
+          })),
+        );
+      return validateZodSchema(QaSeedManifestSchema, {
+        scenario: manifest.scenario,
+        epoch: manifest.epoch,
+        tenants: { 'tenant-a': newTenant('tenant-a'), 'tenant-b': newTenant('tenant-b') },
+        counts: { 'tenant-a': newCounts('tenant-a'), 'tenant-b': newCounts('tenant-b') },
+        entities: { 'tenant-a': newEntities('tenant-a'), 'tenant-b': newEntities('tenant-b') },
+      }).mapErr((error) =>
+        newQaFailure({
+          category: 'app_setup_error',
+          code: 'seed_reset_failed',
+          phase: 'OBSERVE',
+          message: `シナリオ ${params.expectedScenario} のマニフェスト正規化に失敗しました: ${error.message}`,
+        }),
+      );
+    });
+};
 
 const extractClientErrorCode = (
   bodyText: string,
@@ -357,8 +461,7 @@ const extractClientErrorCode = (
         if (rawCode === null) {
           return null;
         }
-        const redacted = redactLocalPaths(redactQaSeedSecrets(rawCode), localPaths);
-        return parseErrorCodeText(redacted);
+        return parseErrorCodeText(redactText(rawCode, localPaths));
       },
       () => null,
     );
@@ -422,22 +525,6 @@ const build2xxPassBody = (value: QaSeedJsonValue): QaSeedPassObservationBody => 
   };
 };
 
-const finalizeJsonBody = (value: QaSeedJsonValue): QaSeedObservationBody => {
-  const serializedBytes = Buffer.byteLength(JSON.stringify(value), 'utf8');
-  if (serializedBytes > QA_SEED_MAX_BODY_BYTES) {
-    return {
-      kind: 'truncated',
-      truncated: true,
-      keys: extractTopLevelKeys(value),
-    };
-  }
-  return {
-    kind: 'json',
-    truncated: false,
-    value,
-  };
-};
-
 export const parseQaSeedPassObservation = (params: {
   readonly step: QaSeedStep;
   readonly status: QaHttpStatus;
@@ -472,9 +559,7 @@ export const parseQaSeedPassObservation = (params: {
         status,
         body: {
           kind: 'non_json',
-          contentType: parseContentTypeText(
-            redactLocalPaths(redactQaSeedSecrets(mediaType), localPaths),
-          ),
+          contentType: parseContentTypeText(redactText(mediaType, localPaths)),
         },
       });
     }
@@ -494,7 +579,7 @@ export const parseQaSeedPassObservation = (params: {
           category: 'check_failed',
           code: 'seed_response_invalid',
           phase: 'OBSERVE',
-          message: `${label} が HTTP ${status} を返しましたが本文を JSON として解釈できません: ${parsedJson.error}`,
+          message: `${label} が HTTP ${status} を返しましたが本文 (${Buffer.byteLength(bodyText, 'utf8')} バイト) を JSON として解釈できません`,
         }),
       );
     }
@@ -513,18 +598,6 @@ export const parseQaSeedPassObservation = (params: {
     }),
   );
 };
-
-export const summarizeQaSeedResponse = (params: {
-  readonly step: QaSeedStep;
-  readonly status: QaHttpStatus;
-  readonly contentType?: string | null;
-  readonly bodyText: string;
-  readonly localPaths: QaLocalPaths;
-}): Result<QaSeedObservation, QaFailure> =>
-  parseQaSeedPassObservation(params).map((passObs) => ({
-    ...passObs,
-    body: passObs.body.kind === 'json' ? finalizeJsonBody(passObs.body.value) : passObs.body,
-  }));
 
 const containsRunId = (value: string, runIds: readonly QaRunId[]): boolean =>
   runIds.some((runId) => value.includes(runId));
@@ -564,32 +637,52 @@ const diffValues = (params: {
   const leftObject = JsonObjectSchema.safeParse(left);
   const rightObject = JsonObjectSchema.safeParse(right);
   if (leftObject.success && rightObject.success) {
-    const keys = [
-      ...new Set([...Object.keys(leftObject.data), ...Object.keys(rightObject.data)]),
-    ].toSorted(compareStrings);
-    return Object.fromEntries(
-      keys.map((key) => {
-        const childPath = formatChildPath(path, key);
-        const inLeft = Object.hasOwn(leftObject.data, key);
-        const inRight = Object.hasOwn(rightObject.data, key);
-        if (!inLeft || !inRight) {
-          volatiles.push(newJsonPath(childPath));
-          return [key, QA_SEED_VOLATILE_MARKER];
-        }
-        return [
-          key,
-          diffValues({
-            left: leftObject.data[key] ?? null,
-            right: rightObject.data[key] ?? null,
-            path: childPath,
-            volatiles,
-            runIds,
-          }),
-        ];
+    const keys = [...new Set([...Object.keys(leftObject.data), ...Object.keys(rightObject.data)])];
+    const stableKeys = keys.filter(
+      (key) =>
+        Object.hasOwn(leftObject.data, key) &&
+        Object.hasOwn(rightObject.data, key) &&
+        !containsRunId(key, runIds),
+    );
+    const entries = stableKeys.map((key): readonly [string, QaSeedJsonValue] => [
+      key,
+      diffValues({
+        left: leftObject.data[key] ?? null,
+        right: rightObject.data[key] ?? null,
+        path: formatChildPath(path, key),
+        volatiles,
+        runIds,
       }),
+    ]);
+    if (stableKeys.length < keys.length) {
+      volatiles.push(newJsonPath(formatChildPath(path, QA_SEED_VOLATILE_MARKER)));
+      entries.push([QA_SEED_VOLATILE_MARKER, QA_SEED_VOLATILE_MARKER]);
+    }
+    return Object.fromEntries(
+      entries.toSorted(([leftKey], [rightKey]) => compareStrings(leftKey, rightKey)),
     );
   }
   if (Object.is(left, right)) {
+    return left;
+  }
+  volatiles.push(newJsonPath(path));
+  return QA_SEED_VOLATILE_MARKER;
+};
+
+const reconcileKeyList = (params: {
+  readonly left: readonly QaSeedJsonKey[] | QaSeedVolatileMarker;
+  readonly right: readonly QaSeedJsonKey[] | QaSeedVolatileMarker;
+  readonly path: string;
+  readonly volatiles: QaSeedJsonPath[];
+  readonly runIds: readonly QaRunId[];
+}): readonly QaSeedJsonKey[] | QaSeedVolatileMarker => {
+  const { left, right, path, volatiles, runIds } = params;
+  if (
+    left !== QA_SEED_VOLATILE_MARKER &&
+    right !== QA_SEED_VOLATILE_MARKER &&
+    isDeepStrictEqual(left, right) &&
+    !left.some((key) => containsRunId(key, runIds))
+  ) {
     return left;
   }
   volatiles.push(newJsonPath(path));
@@ -621,22 +714,50 @@ const reconcileJsonBody = (params: {
       value: merged,
     };
   }
-  const leftKeys = extractTopLevelKeys(left);
-  const rightKeys = extractTopLevelKeys(right);
-  const sameKeys =
-    leftKeys.length === rightKeys.length && leftKeys.every((key, idx) => key === rightKeys[idx]);
-  if (!sameKeys) {
-    volatiles.push(newJsonPath(`$.observations[${index}].body.keys`));
-    return {
-      kind: 'truncated',
-      truncated: true,
-      keys: QA_SEED_VOLATILE_MARKER,
-    };
-  }
   return {
     kind: 'truncated',
     truncated: true,
-    keys: leftKeys,
+    keys: reconcileKeyList({
+      left: extractTopLevelKeys(left),
+      right: extractTopLevelKeys(right),
+      path: `$.observations[${index}].body.keys`,
+      volatiles,
+      runIds,
+    }),
+  };
+};
+
+const reconcileListBody = (params: {
+  readonly left: QaSeedPassListBody;
+  readonly right: QaSeedPassListBody;
+  readonly path: string;
+  readonly volatiles: QaSeedJsonPath[];
+  readonly runIds: readonly QaRunId[];
+}) => {
+  const { left, right, path, volatiles, runIds } = params;
+  return {
+    kind: left.kind,
+    itemCount: diffValues({
+      left: left.itemCount,
+      right: right.itemCount,
+      path: `${path}.itemCount`,
+      volatiles,
+      runIds,
+    }),
+    pagination: diffValues({
+      left: left.pagination,
+      right: right.pagination,
+      path: `${path}.pagination`,
+      volatiles,
+      runIds,
+    }),
+    firstItemKeys: reconcileKeyList({
+      left: left.firstItemKeys,
+      right: right.firstItemKeys,
+      path: `${path}.firstItemKeys`,
+      volatiles,
+      runIds,
+    }),
   };
 };
 
@@ -722,13 +843,11 @@ const reconcileObservation = (params: {
       }),
     )
     .andThen(([leftJson, rightJson]) => {
-      const mergedBody = diffValues({
-        left: leftJson,
-        right: rightJson,
-        path: `$.observations[${index}].body`,
-        volatiles,
-        runIds,
-      });
+      const path = `$.observations[${index}].body`;
+      const mergedBody =
+        first.body.kind === 'list' && second.body.kind === 'list'
+          ? reconcileListBody({ left: first.body, right: second.body, path, volatiles, runIds })
+          : diffValues({ left: leftJson, right: rightJson, path, volatiles, runIds });
       return validateZodSchema(QaSeedObservationBodySchema, mergedBody)
         .andThen((body) =>
           validateZodSchema(QaSeedObservationSchema, {

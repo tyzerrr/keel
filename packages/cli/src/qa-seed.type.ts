@@ -298,6 +298,8 @@ export const QaSeedPassObservationBodySchema = z
 
 export type QaSeedPassObservationBody = z.infer<typeof QaSeedPassObservationBodySchema>;
 
+export type QaSeedPassListBody = Extract<QaSeedPassObservationBody, { readonly kind: 'list' }>;
+
 export const QaSeedPassObservationSchema = z
   .object({
     scenario: SeedScenarioSchema,
