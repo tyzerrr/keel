@@ -182,7 +182,14 @@ const FAKE_KNOWN_KEYS = [
   `github_pat_${'x'.repeat(30)}`,
   `xoxb-${'x'.repeat(12)}`,
   `sk_live_${'x'.repeat(24)}`,
+  `sk-${'x1'.repeat(16)}`,
+  `sk-proj-${'x1-y_'.repeat(8)}`,
+  `AIza${'x'.repeat(35)}`,
+  `glpat-${'x'.repeat(20)}`,
+  `npm_${'x'.repeat(36)}`,
 ] as const;
+
+const FAKE_JWT = `eyJ${'x'.repeat(8)}.eyJ${'x'.repeat(8)}.${'x'.repeat(8)}-_x`;
 
 describe('newQaSeedPlan', () => {
   it('GET かつパス変数の無い API だけを選び、シナリオ・テナント・ロール・パスの昇順で並べる', () => {
@@ -242,6 +249,8 @@ describe('newQaSeedSessionHeaders', () => {
   });
 });
 
+const LONG_INPUT_LENGTH = 1_000_000;
+
 describe('redactQaSeedSecrets', () => {
   it.each<readonly [input: string, expected: string]>([
     ['host=h user=u password=hunter2', 'host=h user=u password=<redacted>'],
@@ -277,6 +286,19 @@ describe('redactQaSeedSecrets', () => {
     ['Bearer my-bearer-token-999', '<redacted>'],
     ['Authorization: Bearer opensesame', 'Authorization: <redacted>'],
     ['token=Bearer opensesame', 'token=<redacted>'],
+    ['authorization=Token hunter2hunter2', 'authorization=<redacted>'],
+    ['Authorization: Token hunter2hunter2', 'Authorization: <redacted>'],
+    ['Authorization: ApiKey hunter2hunter2, x', 'Authorization: <redacted>, x'],
+    ['Authorization: Api-Key opensesame', 'Authorization: <redacted>'],
+    ['Authorization: Digest hunter2hunter2', 'Authorization: <redacted>'],
+    [
+      'Authorization: Digest username="u", response="hunter2"\nnext',
+      'Authorization: <redacted>\nnext',
+    ],
+    ['x-api-token=ApiKey hunter2', 'x-api-token=<redacted>'],
+    [`a ${FAKE_JWT} b`, 'a <redacted> b'],
+    [`t=${FAKE_JWT},`, 't=<redacted>,'],
+    [`session-${FAKE_JWT}`, 'session-<redacted>'],
     ['{"user":"u","password":"hun\\"ter2"}', '{"user":"u","password":"<redacted>"}'],
     [`key ${FAKE_PEM} end`, 'key <redacted> end'],
     [`key ${FAKE_PEM.slice(0, 35)}`, 'key <redacted>'],
@@ -303,18 +325,79 @@ describe('redactQaSeedSecrets', () => {
     'https://h.example/@scope/name',
     'mail a@example.com: ok',
     'AKIA は 4 文字の接頭辞',
+    'authorization: required for admin',
+    'sk-1',
+    'sk-loading-spinner-container-wrapper-large',
+    'task-1234567890-1234567890-1234567890',
+    'npm_config_registry npm_package_version npm_lifecycle_event',
+    'glpat-short',
+    'AIza は 4 文字の接頭辞',
   ])('F8: %j は認証情報ではないので変えない', (input) => {
     expect(redactQaSeedSecrets(input)).toBe(input);
   });
 
-  it('長い文字列でも入力の長さに見合う時間で終わる', () => {
-    const inputs = ['x', '=', ';', '"', '://', 'token=;', '"a":"', 'eyJ', "password='"].map(
-      (part) => part.repeat(Math.ceil(200_000 / part.length)),
-    );
-    inputs.forEach((input) => {
-      expect(redactQaSeedSecrets(input).length).toBeGreaterThan(0);
-    });
-  }, 10_000);
+  it.each([
+    'x',
+    '=',
+    ';',
+    '"',
+    '://',
+    '://a:',
+    '://a:b@',
+    '://a:b:',
+    '-----BEGIN ',
+    `-----BEGIN ${FAKE_PEM_LABEL} `,
+    `-----BEGIN ${FAKE_PEM_LABEL}-----`,
+    `-----END ${FAKE_PEM_LABEL} `,
+    '"a":"',
+    '"a" ',
+    '"a":"\\"',
+    'authorization: ',
+    'authorization: token ',
+    'authorization: digest a=',
+    'bearer ',
+    'bearer a-',
+    'basic a ',
+    'basic a/',
+    'eyJ',
+    'eyJ-',
+    'eyJaaaa-',
+    'eyJab.',
+    'eyJab.eyJ-',
+    'AKIA-',
+    'ghp_a',
+    'github_pat_',
+    'xoxb-',
+    'sk_live_',
+    'sk-',
+    'sk-a-',
+    'AIza-',
+    'glpat-',
+    'glpat-a.',
+    'npm_a',
+    'a=',
+    'a-',
+    'a.',
+    'aB',
+    'a = ',
+    'token=',
+    'token=;',
+    'token=;a',
+    "token='",
+    'token="\\',
+    'token=bearer ',
+    'password-',
+  ])(
+    'F13: %j の繰り返しが 100 万文字続いても、長さに見合う時間で終わる',
+    (part) => {
+      const repeated = part.repeat(Math.ceil(LONG_INPUT_LENGTH / part.length));
+      const inputs = [repeated, `-----BEGIN ${FAKE_PEM_LABEL}-----${repeated}`, `${repeated}=x`];
+      inputs.forEach((input) => {
+        expect(redactQaSeedSecrets(input).length).toBeGreaterThan(0);
+      });
+    },
+    10_000,
+  );
 });
 
 describe('同じ応答を 2 回観測したときの要約', () => {
@@ -791,6 +874,28 @@ describe('reconcileQaSeedPasses', () => {
       truncated: true,
       keys: QA_SEED_VOLATILE_MARKER,
     });
+  });
+
+  it('F15: 応答に元からある "<volatile>" というキーの値を、違うキーのまとめで上書きしない', () => {
+    const newBody = (id: string) => ({
+      byId: { [QA_SEED_VOLATILE_MARKER]: 'original', '<volatile:1>': 7, [id]: 1 },
+    });
+    const run1 = reconcileBodies(newBody('id-1'), newBody('id-2'));
+    const run2 = reconcileBodies(newBody('id-3'), newBody('id-4'));
+
+    expect(run1.observations[0]?.body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: {
+        byId: {
+          [QA_SEED_VOLATILE_MARKER]: 'original',
+          '<volatile:1>': 7,
+          '<volatile:2>': QA_SEED_VOLATILE_MARKER,
+        },
+      },
+    });
+    expect(run1.volatiles).toEqual(['$.observations[0].body.value.byId["<volatile:2>"]']);
+    expect(JSON.stringify(run2)).toBe(JSON.stringify(run1));
   });
 
   it('F7: 2 回とも同じでも、実行 ID を含むキーは値ごと <volatile> にする', () => {
