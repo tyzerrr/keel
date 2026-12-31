@@ -96,9 +96,14 @@ const QA_TITLE_PATTERN =
 
 const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([A-Za-z0-9_-]*))?/gi;
 
-const PENDING_TAG_PREFIX_PATTERN = /^@?pending/i;
+const ZERO_WIDTH_PATTERN = /[\u200B-\u200D\u2060\uFEFF]/g;
 
-const PENDING_TAG_PATTERN = new RegExp(`^@?pending:(${QA_ASSUMPTION_ID_SOURCE})$`);
+const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
+
+const PENDING_LIST_PATTERN = new RegExp(
+  `@pending:[A-Za-z0-9_-]+\\s*[,、，・/+&]\\s*${QA_ASSUMPTION_ID_SOURCE}`,
+  'i',
+);
 
 const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
 
@@ -775,30 +780,40 @@ export const compareAssumptionIds = (left: QaAssumptionId, right: QaAssumptionId
 const uniqueAssumptions = (ids: readonly QaAssumptionId[]): readonly QaAssumptionId[] =>
   [...new Set(ids)].toSorted(compareAssumptionIds);
 
+const normalizePendingInspectionText = (text: string): string =>
+  text.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
+
+const inspectPendingText = (
+  text: string,
+): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
+  const candidates = [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
+  const pending = candidates.flatMap(([, keyword, id]) =>
+    keyword === 'pending' && id !== undefined && QA_ASSUMPTION_ID_PATTERN.test(id) ? [id] : [],
+  );
+  const normalized = normalizePendingInspectionText(text);
+  const normalizedCandidates = [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
+  const normalizedValidCount = normalizedCandidates.filter(
+    ([, keyword, id]) =>
+      keyword === 'pending' && id !== undefined && QA_ASSUMPTION_ID_PATTERN.test(id),
+  ).length;
+  const lookalikeCount = [...normalized.matchAll(PENDING_LOOKALIKE_PATTERN)].length;
+  const hasInvalid =
+    pending.length !== candidates.length ||
+    normalizedValidCount !== normalizedCandidates.length ||
+    lookalikeCount !== pending.length ||
+    PENDING_LIST_PATTERN.test(normalized);
+  return { pending, hasInvalid };
+};
+
 const inspectPendingAssumptions = (
   title: string,
   tags: readonly string[],
 ): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
-  const titleEntries = [...title.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].map((match) => {
-    const keyword = match[1];
-    const candidate = match[2];
-    return keyword === 'pending' &&
-      candidate !== undefined &&
-      QA_ASSUMPTION_ID_PATTERN.test(candidate)
-      ? { id: candidate, invalid: false }
-      : { id: null, invalid: true };
-  });
-  const tagEntries = tags.flatMap((tag) => {
-    if (!PENDING_TAG_PREFIX_PATTERN.test(tag)) {
-      return [];
-    }
-    const id = PENDING_TAG_PATTERN.exec(tag)?.[1] ?? null;
-    return [{ id, invalid: id === null }];
-  });
-  const entries = [...titleEntries, ...tagEntries];
+  const texts = [title, ...tags.map((tag) => (tag.startsWith('@') ? tag : `@${tag}`))];
+  const inspected = texts.map(inspectPendingText);
   return {
-    pending: uniqueAssumptions(entries.flatMap(({ id }) => (id === null ? [] : [id]))),
-    hasInvalid: entries.some(({ invalid }) => invalid),
+    pending: uniqueAssumptions(inspected.flatMap((entry) => entry.pending)),
+    hasInvalid: inspected.some((entry) => entry.hasInvalid),
   };
 };
 

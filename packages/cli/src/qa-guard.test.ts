@@ -686,6 +686,9 @@ type FakeTest = {
   readonly results?: readonly unknown[];
 };
 
+const derivePlaywrightTitleTags = (title: string): readonly string[] =>
+  (title.match(/@\S+/g) ?? []).map((tag) => tag.slice(1));
+
 const newReportJson = (tests: readonly FakeTest[], rootDir = '/repo/e2e'): string =>
   JSON.stringify({
     config: { rootDir },
@@ -701,7 +704,7 @@ const newReportJson = (tests: readonly FakeTest[], rootDir = '/repo/e2e'): strin
               ...(test.id === undefined ? {} : { id: test.id }),
               file: test.file ?? 'qa/invoice.qa.spec.ts',
               line: test.line ?? 10 + index,
-              tags: test.tags ?? [],
+              tags: [...derivePlaywrightTitleTags(test.title), ...(test.tags ?? [])],
               tests: [
                 {
                   expectedStatus: test.expectedStatus ?? 'passed',
@@ -827,6 +830,9 @@ describe('verifyPostRunGuard (d)', () => {
     ['unknown_b2b_oracle', '[QA-invoice.create-R03][B2B:made-up] 閲覧者は作成不可'],
     ['invalid_oracle', '[QA-invoice.create-R03][TODO] 閲覧者は作成不可'],
     ['invalid_pending', '[QA-invoice.create-R03][A4] 閲覧者は作成不可 @pending:a4'],
+    ['invalid_pending (全角 ＠)', '[QA-invoice.create-R03][A4] 閲覧者は作成不可 ＠pending:A4'],
+    ['invalid_pending (@ なし)', '[QA-invoice.create-R03][A4] 閲覧者は作成不可 pending:A4'],
+    ['invalid_pending (列挙)', '[QA-invoice.create-R03][A4] 閲覧者は作成不可 @pending:A4,A5'],
   ])(
     'LIST に %s があると --qa-sha 未指定でも title_contract_violated で exit 6 にする',
     (_reason, badTitle) => {
@@ -1045,6 +1051,60 @@ describe('parseQaTestTitle', () => {
     });
   });
 
+  it.each([
+    ['（@pending:P2A1-A1）', '[QA-a-b-T07][P2A1-A1] 検証（@pending:P2A1-A1）', 'P2A1-A1'],
+    ['(@pending:W3-A12)', '[QA-a-b-T07][W3-A12] 検証 (@pending:W3-A12)', 'W3-A12'],
+    ['@pending:P2A1-A1。日本語', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1。日本語', 'P2A1-A1'],
+    ['@pending:P2A1-A1、その他', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1、その他', 'P2A1-A1'],
+    ['@pending:P2A1-A1 の検証', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1 の検証', 'P2A1-A1'],
+  ])('接頭辞つき %s も Playwright 由来タグ込みで警告なしで通る', (_label, title, expectedId) => {
+    expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
+      {
+        pending: [expectedId],
+        warnings: [],
+      },
+    );
+    const list = report([{ title }]);
+    const ran = report([{ title, status: 'expected', results: [passedResult] }]);
+    expect(
+      verifyPostRunGuard({
+        list,
+        test: ran,
+        qaSha: null,
+        cwd: DirectoryPathSchema.parse('/repo'),
+      }).summary.violations,
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['＠pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 ＠pending:P2A1-A1'],
+    ['pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 pending:P2A1-A1'],
+    ['@ｐending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 @ｐending:P2A1-A1'],
+    ['@ + U+200B', '[QA-a-b-T07][P2A1-A1] 検証 @\u200Bpending:P2A1-A1'],
+    ['pending 途中 U+200B', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u200Bding:P2A1-A1'],
+    ['@ pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 @ pending:P2A1-A1'],
+  ])(
+    '接頭辞つきの書き損じ %s を invalid_pending として警告し pending に入れない',
+    (_label, title) => {
+      expect(
+        parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap(),
+      ).toMatchObject({
+        pending: [],
+        warnings: ['invalid_pending'],
+      });
+    },
+  );
+
+  it.each([
+    ['@pending:P2A1-A1,P2A1-A2', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1,P2A1-A2'],
+    ['@pending:P2A1-A1、W3-A12', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1、W3-A12'],
+    ['@pending:A4,P2A1-A1', '[QA-a-b-T07][A4] 検証 @pending:A4,P2A1-A1'],
+  ])('接頭辞つきの列挙 %s を invalid_pending として警告する', (_label, title) => {
+    expect(
+      parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap().warnings,
+    ).toEqual(['invalid_pending']);
+  });
+
   it.each(['p2-A1', 'P2-', 'P2-A', '-A1', 'P2--A1', 'P2-A1-A2'])(
     '不正な接頭辞つき Assumption ID %s を oracle・@pending・タグ・スキーマすべてで拒否する',
     (badId) => {
@@ -1075,15 +1135,48 @@ describe('parseQaTestTitle', () => {
     ['@pending:P2-A1-A2', '[QA-x-V01][A4] 検証 @pending:P2-A1-A2'],
     ['@pending', '[QA-x-V01][A4] 検証 @pending'],
     ['@Pending:A4', '[QA-x-V01][A4] 検証 @Pending:A4'],
+    ['＠pending:A4', '[QA-x-V01][A4] 検証 ＠pending:A4'],
+    ['pending:A4', '[QA-x-V01][A4] 検証 pending:A4'],
+    ['pending: A4', '[QA-x-V01][A4] 検証 pending: A4'],
+    ['@ｐending:A4', '[QA-x-V01][A4] 検証 @ｐending:A4'],
+    ['@ pending:A4', '[QA-x-V01][A4] 検証 @ pending:A4'],
+    ['@ + U+200B', '[QA-x-V01][A4] 検証 @\u200Bpending:A4'],
+    ['@ + U+200C', '[QA-x-V01][A4] 検証 @\u200Cpending:A4'],
+    ['@ + U+200D', '[QA-x-V01][A4] 検証 @\u200Dpending:A4'],
+    ['@ + U+2060', '[QA-x-V01][A4] 検証 @\u2060pending:A4'],
+    ['@ + U+FEFF', '[QA-x-V01][A4] 検証 @\uFEFFpending:A4'],
+    ['pending 途中 U+200B', '[QA-x-V01][A4] 検証 @pen\u200Bding:A4'],
+    ['pending 途中 U+200C', '[QA-x-V01][A4] 検証 @pen\u200Cding:A4'],
+    ['pending 途中 U+200D', '[QA-x-V01][A4] 検証 @pen\u200Dding:A4'],
+    ['pending 途中 U+2060', '[QA-x-V01][A4] 検証 @pen\u2060ding:A4'],
+    ['pending 途中 U+FEFF', '[QA-x-V01][A4] 検証 @pen\uFEFFding:A4'],
   ])(
     'タイトル内の不正な %s を invalid_pending として警告し pending に入れない',
     (_label, title) => {
-      expect(parseQaTestTitle(title)._unsafeUnwrap()).toMatchObject({
+      expect(
+        parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap(),
+      ).toMatchObject({
         pending: [],
         warnings: ['invalid_pending'],
       });
     },
   );
+
+  it.each([
+    ['@pending:A4,A5', '[QA-x-V01][A4] 検証 @pending:A4,A5'],
+    ['@pending:A4、A5', '[QA-x-V01][A4] 検証 @pending:A4、A5'],
+    ['@pending:A4, A5', '[QA-x-V01][A4] 検証 @pending:A4, A5'],
+    ['@pending:A4/A5', '[QA-x-V01][A4] 検証 @pending:A4/A5'],
+    ['@pending:A4・A5', '[QA-x-V01][A4] 検証 @pending:A4・A5'],
+    ['@pending:A4+A5', '[QA-x-V01][A4] 検証 @pending:A4+A5'],
+    ['@pending:A4&A5', '[QA-x-V01][A4] 検証 @pending:A4&A5'],
+    ['@pending:A4ｘ', '[QA-x-V01][A4] 検証 @pending:A4ｘ'],
+    ['@pending:A4 + U+200B + x', '[QA-x-V01][A4] 検証 @pending:A4\u200Bx'],
+  ])('タイトル内の列挙や末尾異常 %s を invalid_pending として警告する', (_label, title) => {
+    expect(
+      parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap().warnings,
+    ).toEqual(['invalid_pending']);
+  });
 
   it.each([
     '@pending:a4',
@@ -1094,6 +1187,11 @@ describe('parseQaTestTitle', () => {
     'pending',
     '@Pending:A4',
     'Pending:A4',
+    '＠pending:A4',
+    '@ｐending:A4',
+    'ｐending:A4',
+    '\u200Bpending:A4',
+    ' pending:A4',
   ])('タグの不正な %s を invalid_pending として警告し pending に入れない', (tag) => {
     expect(parseQaTestTitle('[QA-x-V01][A4] 検証', [tag])._unsafeUnwrap()).toMatchObject({
       pending: [],
@@ -1101,21 +1199,77 @@ describe('parseQaTestTitle', () => {
     });
   });
 
-  it('全角の閉じかっこや句読点・日本語が直後に続く @pending:A4 は今までどおり通る', () => {
-    expect(parseQaTestTitle('[QA-x-V01][A4] 検証（@pending:A4）')._unsafeUnwrap()).toMatchObject({
+  it.each(['pending:A4,A5', 'pending:A4、A5', '@pending:A4,A5'])(
+    'タグの列挙 %s を invalid_pending として警告する',
+    (tag) => {
+      expect(parseQaTestTitle('[QA-x-V01][A4] 検証', [tag])._unsafeUnwrap().warnings).toEqual([
+        'invalid_pending',
+      ]);
+    },
+  );
+
+  it('明示タグ { tag: "@pending:A4" } 由来のタグはタイトルに @pending が無くても有効', () => {
+    expect(parseQaTestTitle('[QA-x-V01][A4] 検証', ['pending:A4'])._unsafeUnwrap()).toMatchObject({
       pending: ['A4'],
       warnings: [],
     });
-    expect(
-      parseQaTestTitle('[QA-x-V01][A4] 検証 @pending:A4。日本語', [
-        'smoke',
-        '@regression',
-      ])._unsafeUnwrap(),
-    ).toMatchObject({
+    expect(parseQaTestTitle('[QA-x-V01][A4] 検証', ['@pending:A4'])._unsafeUnwrap()).toMatchObject({
       pending: ['A4'],
       warnings: [],
     });
   });
+
+  it.each([
+    '[QA-x-V01][A4] pending 状態の請求書を一覧に出す',
+    '[QA-x-V01][A4] status が pending のときは編集できる',
+    '[QA-x-V01][A4] status: pending の請求書を表示する',
+  ])('承認待ちの印でない普通の語 %s は警告しない', (title) => {
+    expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
+      {
+        pending: [],
+        warnings: [],
+      },
+    );
+  });
+
+  it('複数の有効な @pending（重複・読点区切りを含む）は警告なしで抽出する', () => {
+    const title = '[QA-x-V01][A4] 複数（@pending:A4、@pending:A5） @pending:A4';
+    expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
+      {
+        pending: ['A4', 'A5'],
+        warnings: [],
+      },
+    );
+  });
+
+  it.each([
+    ['（@pending:A4）', '[QA-x-V01][A4] 検証（@pending:A4）'],
+    ['(@pending:A4)', '[QA-x-V01][A4] 検証 (@pending:A4)'],
+    ['@pending:A4。日本語', '[QA-x-V01][A4] 検証 @pending:A4。日本語'],
+    ['@pending:A4、その他', '[QA-x-V01][A4] 検証 @pending:A4、その他'],
+    ['@pending:A4 の検証', '[QA-x-V01][A4] 検証 @pending:A4 の検証'],
+  ])(
+    '記号や日本語が直後に続く %s は Playwright 由来タグ込みでも警告なしで通る',
+    (_label, title) => {
+      const derivedTags = derivePlaywrightTitleTags(title);
+      expect(
+        parseQaTestTitle(title, [...derivedTags, 'smoke', '@regression'])._unsafeUnwrap(),
+      ).toMatchObject({
+        pending: ['A4'],
+        warnings: [],
+      });
+      const list = report([{ title }]);
+      const ran = report([{ title, status: 'expected', results: [passedResult] }]);
+      expect(
+        verifyPostRunGuard({
+          list,
+          test: ran,
+          qaSha: null,
+          cwd: DirectoryPathSchema.parse('/repo'),
+        }).summary.violations,
+      ).toEqual([]);
+    },
+  );
 
   it('有効な @pending と不正な @pending が混在する場合、有効分を抽出しつつ invalid_pending を 1 件だけ警告する', () => {
     expect(
@@ -1164,6 +1318,14 @@ describe('extractPendingAssumptions', () => {
         ['@pending:W3-A2', 'pending:P1-A1', '@pending:A1', '@pending:P2A1-A2'],
       ),
     ).toEqual(['A1', 'A2', 'A10', 'P1-A1', 'P2A1-A2', 'P2A1-A10', 'W3-A2', 'W3-A12']);
+  });
+
+  it('番号が同じ ID は文字列昇順（A01 が A1 より先）で決定的に並べる', () => {
+    expect(extractPendingAssumptions('x @pending:A1 @pending:A01', [])).toEqual(['A01', 'A1']);
+    expect(extractPendingAssumptions('x @pending:P2-A1 @pending:P2-A01', [])).toEqual([
+      'P2-A01',
+      'P2-A1',
+    ]);
   });
 
   it('文法に合わない @pending（@pending:A4x を含む）を拾わず、全角記号の直前の @pending:A4 は拾う', () => {
