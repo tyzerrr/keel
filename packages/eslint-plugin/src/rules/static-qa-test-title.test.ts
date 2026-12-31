@@ -9,7 +9,7 @@ const filename = '/repo/e2e/qa/clients.list.qa.spec.ts';
 const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
 
 const PENDING_FORMAT_HINT =
-  '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を続けてください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ書いてください）';
+  '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を 1 つだけ続け、ID（または閉じ丸括弧）の後ろは空白で区切ってください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ空白で区切って書いてください）';
 
 const newError = (reason: string) => ({
   messageId: 'invalidQaTestTitle' as const,
@@ -22,10 +22,20 @@ const newDescribeError = (reason: string) => ({
 });
 
 describe('static-qa-test-title の違反文言', () => {
-  it('接頭辞つき前提 ID の例（W3-A12）を含む', () => {
+  it('接頭辞つき前提 ID の例（W3-A12）と空白区切りの直し方を含む', () => {
     expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain('W3-A12');
     expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain(ASSUMPTION_ID_HINT);
+    expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain('後ろに空白を入れ');
+    expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain(
+      '1 つずつ空白で区切って',
+    );
     expect(staticQaTestTitleRule.meta.messages.invalidQaDescribeTitle).toContain('@pending:W3-A12');
+    expect(staticQaTestTitleRule.meta.messages.invalidQaDescribeTitle).toContain(
+      '後ろに空白を入れ',
+    );
+    expect(staticQaTestTitleRule.meta.messages.invalidQaDescribeTitle).toContain(
+      '1 つずつ空白で区切って',
+    );
   });
 });
 
@@ -157,7 +167,9 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         test('[QA-clients.list-R10][A4] 括弧付き複数（@pending:A4） （@pending:A5）', async () => {});
         test('[QA-clients.list-R11][A4] 記号区切り印つき @pending:A4 / @pending:A5', async () => {});
         test('[QA-clients.list-R12][A4] 後続英数字 @pending:A4 A5x', async () => {});
+        test('[QA-clients.list-R14][A4] 記号＋後続英数字 @pending:A4 , A5x', async () => {});
         test('[QA-clients.list-R13][A4] 後続説明 @pending:A4 - 権限は仮決定', async () => {});
+        test('[QA-clients.list-R15][A4] 数字と通常語 @pending:A4 3 件まで', async () => {});
         test('[QA-clients.list-R07][A4] pending 状態の請求書を一覧に出す', async () => {});
         test('[QA-clients.list-R08][A4] status が pending のときは編集できる', async () => {});
         test('[QA-clients.list-R09][A4] status: pending の請求書を表示する', async () => {});
@@ -843,6 +855,136 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       errors: [
         newError(
           `@pending の直後に印のない ID を続けた "@pending:A4 A4" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+      ],
+    },
+    {
+      name: '正しい印の直後に小文字の裸の ID が続く: @pending:A4 , a5',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4 , a5', async () => {});
+      `,
+      errors: [
+        newError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 , a5" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+      ],
+    },
+    {
+      name: '正しい印の直後に小文字の裸の ID が続く: @pending:A4 / a5',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4 / a5', async () => {});
+      `,
+      errors: [
+        newError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 / a5" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+      ],
+    },
+    {
+      name: '正しい印の直後に小文字の接頭辞付き裸の ID が続く: @pending:A4 ・ w3-a12',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4 ・ w3-a12', async () => {});
+      `,
+      errors: [
+        newError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 ・ w3-a12" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+      ],
+    },
+    {
+      name: '正しい印の直後に小文字の裸の ID が続く: @pending:A4 a5',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4 a5', async () => {});
+      `,
+      errors: [
+        newError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 a5" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+      ],
+    },
+    {
+      name: '正しい印の直後に長音記号＋裸の ID が続く: @pending:A4 ー A6',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4 ー A6', async () => {});
+      `,
+      errors: [
+        newError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 ー A6" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+      ],
+    },
+    {
+      name: '正しい印の直後に半角長音記号＋裸の ID が続く: @pending:A4 ｰ A6',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4 ｰ A6', async () => {});
+      `,
+      errors: [
+        newError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 ー A6" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+      ],
+    },
+    {
+      name: '正しい印の直後に数字だけの語＋裸の ID が続く: @pending:A4 1 A5',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4 1 A5', async () => {});
+      `,
+      errors: [
+        newError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 1 A5" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+      ],
+    },
+    {
+      name: 'test.describe のタイトルで印の直後に小文字 ID・長音記号・数字の語＋裸の ID が続く場合は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.describe('一覧 @pending:A4 , a5', () => {
+          test('[QA-clients.list-R01][A4] 検証', async () => {});
+        });
+        test.describe('一覧 @pending:A4 / a5', () => {
+          test('[QA-clients.list-R02][A4] 検証', async () => {});
+        });
+        test.describe('一覧 @pending:A4 a5', () => {
+          test('[QA-clients.list-R03][A4] 検証', async () => {});
+        });
+        test.describe('一覧 @pending:A4 ー A6', () => {
+          test('[QA-clients.list-R04][A4] 検証', async () => {});
+        });
+        test.describe('一覧 @pending:A4 1 A5', () => {
+          test('[QA-clients.list-R05][A4] 検証', async () => {});
+        });
+      `,
+      errors: [
+        newDescribeError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 , a5" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 / a5" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 a5" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 ー A6" は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newDescribeError(
+          `@pending の直後に印のない ID を続けた "@pending:A4 1 A5" は使えません（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
