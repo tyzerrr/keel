@@ -1,8 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -138,6 +147,9 @@ const checkBuildPrecondition = ({
   return [];
 };
 
+const readDistPaths = (distDir: string): readonly string[] | null =>
+  existsSync(distDir) ? readdirSync(distDir, { recursive: true, encoding: 'utf8' }) : null;
+
 const checkDistFiles = ({
   packageName,
   distPaths,
@@ -269,6 +281,14 @@ const runPnpmPackDryRun = (packageDir: string): readonly string[] => {
   }
   return parsed.data.files.map((entry) => entry.path);
 };
+
+const createdDistDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of createdDistDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe('梱包検査ロジックの単体テスト', () => {
   it('exports・main・types・bin が指すファイルの欠落を検出する', () => {
@@ -447,6 +467,25 @@ describe('梱包検査ロジックの単体テスト', () => {
     ]);
   });
 
+  it('dist/ の中は下の階層のファイルまで読み、dist/ が無いときは null を返す', () => {
+    const packageDir = mkdtempSync(join(tmpdir(), 'keel-package-pack-dist-'));
+    createdDistDirs.push(packageDir);
+    const distDir = join(packageDir, 'dist');
+    expect(readDistPaths(distDir)).toBeNull();
+
+    mkdirSync(join(distDir, 'rules', 'testing'), { recursive: true });
+    writeFileSync(join(distDir, 'index.js'), '');
+    writeFileSync(join(distDir, 'rules', 'x.test.d.ts'), '');
+    writeFileSync(join(distDir, 'rules', 'testing', 'helper.d.ts'), '');
+
+    expect(
+      checkDistFiles({ packageName: '@keel/example', distPaths: readDistPaths(distDir) }),
+    ).toEqual([
+      '@keel/example: dist/ に testing/ 配下のファイル があります: dist/rules/testing/helper.d.ts',
+      '@keel/example: dist/ に test file があります: dist/rules/x.test.d.ts',
+    ]);
+  });
+
   it('dist/ を公開するパッケージで dist/ がない場合は失敗として報告する', () => {
     const violations = checkBuildPrecondition({
       packageName: '@keel/runtime',
@@ -523,13 +562,10 @@ describe('全ワークスペースパッケージの pnpm pack 梱包内容検�
   it.each(distCheckedPackages)(
     '$manifest.name の dist に、テストとテスト用の補助のファイルが無い',
     ({ dir, manifest }) => {
-      const distDir = join(dir, 'dist');
       expect(
         checkDistFiles({
           packageName: manifest.name,
-          distPaths: existsSync(distDir)
-            ? readdirSync(distDir, { recursive: true, encoding: 'utf8' })
-            : null,
+          distPaths: readDistPaths(join(dir, 'dist')),
         }),
       ).toEqual([]);
     },
