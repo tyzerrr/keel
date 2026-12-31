@@ -58,6 +58,7 @@ import {
 } from './qa.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
+import { QA_E2E_ROOT } from './qa-suite-path.ts';
 import {
   type CheckResult,
   type DirectoryPath,
@@ -148,7 +149,7 @@ const PROTECTED_CONFIG_PATHS: readonly string[] = [
 
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
 
-const PLAYWRIGHT_OUTPUT_PATTERN = /^e2e\/(?:test-results|playwright-report)\//;
+const PLAYWRIGHT_OUTPUT_PATTERN = new RegExp(`^${QA_E2E_ROOT}/(?:test-results|playwright-report)/`);
 
 const TEST_FILE_PATTERN = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
 
@@ -436,7 +437,7 @@ export const acquireQaLaneLock = (
     );
 };
 
-const GIT_ISOLATION_ARGS: readonly string[] = [
+export const GIT_ISOLATION_ARGS: readonly string[] = [
   '--no-pager',
   '--no-replace-objects',
   '-c',
@@ -594,7 +595,7 @@ const verifyProtectedE2e = (
   cwd: DirectoryPath,
   qaSha: QaSha,
 ): ResultAsync<void, QaFailure> =>
-  collectChangedPaths(deps, cwd, qaSha, ['e2e']).andThen((paths) =>
+  collectChangedPaths(deps, cwd, qaSha, [QA_E2E_ROOT]).andThen((paths) =>
     paths.length === 0
       ? okAsync(undefined)
       : errAsync(
@@ -602,7 +603,7 @@ const verifyProtectedE2e = (
             category: 'guard_violation',
             code: 'protected_e2e_modified',
             phase: 'PREFLIGHT',
-            message: `--qa-sha ${qaSha} 以降に e2e/ が変更されています: ${newProtectedPaths(paths).join(', ')}`,
+            message: `--qa-sha ${qaSha} 以降に ${QA_E2E_ROOT}/ が変更されています: ${newProtectedPaths(paths).join(', ')}`,
             protectedDiff: newProtectedPaths(paths),
           }),
         ),
