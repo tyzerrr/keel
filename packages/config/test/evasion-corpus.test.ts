@@ -20,6 +20,7 @@ import {
   INTENTIONAL_LIMIT_CASES,
   RULE_OUT_OF_SCOPE_CASES,
   RULE_SCOPE_LIMIT_CASES,
+  TEST_LAYER_DEPCRUISE_CASES,
 } from './evasion-corpus/intentional-limits.ts';
 import { OPEN_EVASION_CASES } from './evasion-corpus/open-cases.ts';
 import { OUTSIDE_LINT_CASES } from './evasion-corpus/outside-lint-cases.ts';
@@ -31,6 +32,7 @@ type GuardedRule =
   | '@keel/no-swallowed-result'
   | '@keel/no-event-read-in-deferred-callback'
   | '@keel/no-raw-route-registration'
+  | '@keel/no-parallel-queries-in-transaction'
   | 'no-restricted-imports';
 
 type LintedCase = {
@@ -74,12 +76,19 @@ type RuleOutOfScopeCase = CorpusCase & {
   readonly measurementTest: { readonly file: string; readonly title: string };
 };
 
-type DepcruiseEnclosureCase = {
+type DepcruiseCase = {
   readonly name: string;
-  readonly enclosure: string;
   readonly fromPath: string;
   readonly expectedRule: string;
   readonly files: Readonly<Record<string, string>>;
+};
+
+type DepcruiseEnclosureCase = DepcruiseCase & {
+  readonly enclosure: `囲い (${'i' | 'iii'}): ${string}`;
+};
+
+type DepcruiseTechniqueCase = DepcruiseCase & {
+  readonly technique: string;
 };
 
 type CandidateBanComparisonCase = CorpusCase & {
@@ -243,10 +252,7 @@ const runOxlintBatch = (
   };
 };
 
-const runDepcruiseCase = (
-  item: DepcruiseEnclosureCase,
-  workspacesToClean: string[],
-): readonly string[] => {
+const runDepcruiseCase = (item: DepcruiseCase, workspacesToClean: string[]): readonly string[] => {
   const workspaceDir = mkdtempSync(join(tmpdir(), 'keel-evasion-corpus-depcruise-'));
   workspacesToClean.push(workspaceDir);
   for (const [relPath, content] of Object.entries(item.files)) {
@@ -314,6 +320,7 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     const names = [
       ...ALL_OXLINT_CASES.map(({ name }) => name),
       ...ENCLOSURE_DEPCRUISE_CASES.map(({ name }) => name),
+      ...TEST_LAYER_DEPCRUISE_CASES.map(({ name }) => name),
     ];
     expect(new Set(names).size).toBe(names.length);
   });
@@ -379,6 +386,16 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     it.each(ENCLOSURE_DEPCRUISE_CASES)(
       '$name [$enclosure] は dependency-cruiser で禁止する',
       (item: DepcruiseEnclosureCase) => {
+        const violatedRules = runDepcruiseCase(item, workspacesToClean);
+        expect(violatedRules).toEqual(expect.arrayContaining([item.expectedRule]));
+      },
+    );
+  });
+
+  describe('テストの層: アプリ用プリセットの dependency-cruiser で報告される', () => {
+    it.each(TEST_LAYER_DEPCRUISE_CASES)(
+      '$name [$technique] は dependency-cruiser で禁止する',
+      (item: DepcruiseTechniqueCase) => {
         const violatedRules = runDepcruiseCase(item, workspacesToClean);
         expect(violatedRules).toEqual(expect.arrayContaining([item.expectedRule]));
       },
@@ -497,7 +514,7 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
   });
 
   describe('開いている穴の一覧（アプリ用プリセットを通過するすり抜け）', () => {
-    it('開いている穴の件数が diff で追跡できるよう固定されている（必須カテゴリ 10 件 + 広い探索 17 件 + PoC で起きた形 2 件 = 29 件）', () => {
+    it('開いている穴の件数が diff で追跡できるよう固定されている（必須カテゴリ 10 件 + 広い探索 20 件 + PoC で起きた形 2 件 = 32 件）', () => {
       const requiredCount = OPEN_EVASION_CASES.filter(
         ({ origin }) => origin === 'required-category',
       ).length;
@@ -513,11 +530,24 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
         wideCount,
         pocIncidentCount,
       }).toEqual({
-        total: 29,
+        total: 32,
         requiredCount: 10,
-        wideCount: 17,
+        wideCount: 20,
         pocIncidentCount: 2,
       });
+    });
+
+    it('開いている穴の guardedRule ごとに、同じ filePath の基準確認の行がある', () => {
+      const baselineKeys = new Set(
+        BASELINE_CASES.map(({ guardedRule, filePath }) => `${guardedRule} @ ${filePath}`),
+      );
+      expect(
+        OPEN_EVASION_CASES.flatMap(({ name, guardedRule, filePath }) =>
+          baselineKeys.has(`${guardedRule} @ ${filePath}`)
+            ? []
+            : [`${name}: ${guardedRule} @ ${filePath}`],
+        ),
+      ).toEqual([]);
     });
 
     it.each(OPEN_EVASION_CASES)(

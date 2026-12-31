@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,6 +9,8 @@ import { checkFeatureMap } from './featuremap.ts';
 import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
 import { MAX_VERIFY_OUTPUT_BYTES, runVerify } from './verify.ts';
 import { VerifyCheckResultSchema, VerifyReportSchema } from './verify.type.ts';
+
+const keelRootDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 const tempDirs: string[] = [];
 
@@ -163,6 +166,29 @@ describe('VerifyReportSchema / VerifyCheckResultSchema', () => {
     ).toBe(false);
   });
 
+  it.each([
+    ['省略', undefined, true],
+    ['keel-itself', 'keel-itself', true],
+    ['declared', 'declared', true],
+    ['unused', 'unused', true],
+    ['3 つのどれでもない値', 'apps/api が無い', false],
+  ])('skipped チェックの根拠が%sのとき、受け入れるかどうかを決める', (_label, basis, accepted) => {
+    expect(
+      VerifyCheckResultSchema.safeParse({
+        status: 'skipped',
+        ok: true,
+        skipped: true,
+        reason: 'keel 自身のため対象外です',
+        basis,
+        name: 'lint:config',
+        durationMs: 0,
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+      }).success,
+    ).toBe(accepted);
+  });
+
   it('VerifyReportSchema は ok と各チェック成否の矛盾を拒否する', () => {
     expect(
       VerifyReportSchema.safeParse({
@@ -185,6 +211,49 @@ describe('VerifyReportSchema / VerifyCheckResultSchema', () => {
 });
 
 describe('runVerify', () => {
+  it('lint が省いた検査の理由と根拠を、lint: を付けた行にそのまま残す', async () => {
+    const cwd = createVerifyReadyProject();
+    const { exec: passingExec } = newRecordingExec();
+    const exec: ExecRunner = (params) =>
+      params.name === 'ls-lint'
+        ? validateZodSchema(CheckResultSchema, {
+            status: 'skipped',
+            ok: true,
+            skipped: true,
+            reason: '宣言していないため対象外です',
+            basis: 'declared',
+            name: params.name,
+            durationMs: 0,
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+          })
+            .mapErr(newInternalError)
+            .asyncAndThen((result) => okAsync(result))
+        : passingExec(params);
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'lint:ls-lint')).toMatchObject({
+      status: 'skipped',
+      reason: '宣言していないため対象外です',
+      basis: 'declared',
+    });
+  });
+
+  it('keel 自身では、省いた config を lint:config として理由と根拠つきで残す', async () => {
+    const { exec } = newRecordingExec();
+
+    const report = (await runVerify({ cwd: keelRootDir }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'lint:config')).toMatchObject({
+      status: 'skipped',
+      ok: true,
+      reason: 'keel 自身は設定テンプレートの配布元のため対象外です',
+      basis: 'keel-itself',
+    });
+  });
+
   it('ルート scripts と apps/api の openapi:print が定義されている場合はそれらを実行し lint チェックに lint: 接頭辞を付ける', async () => {
     const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
@@ -203,6 +272,7 @@ describe('runVerify', () => {
     expect(report.ok).toBe(true);
     expect(report.checks.map((c) => c.name)).toEqual([
       'typecheck',
+      'lint:project-shape',
       'lint:biome',
       'lint:oxlint',
       'lint:eslint',

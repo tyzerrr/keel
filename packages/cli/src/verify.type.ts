@@ -7,15 +7,16 @@ import {
   DurationMsSchema,
   type ExecRunner,
   ProcessOutputSchema,
+  SkipBasisSchema,
+  type SkipReason,
+  SkipReasonSchema,
 } from './runner.type.ts';
+
+export { type SkipReason, SkipReasonSchema } from './runner.type.ts';
 
 export const ScriptCommandSchema = z.string().min(1).brand<'ScriptCommand'>();
 
 export type ScriptCommand = z.infer<typeof ScriptCommandSchema>;
-
-export const SkipReasonSchema = z.string().min(1).brand<'SkipReason'>();
-
-export type SkipReason = z.infer<typeof SkipReasonSchema>;
 
 export const OpenApiFailureKindSchema = z.enum([
   'openapi_script_missing',
@@ -59,6 +60,7 @@ export const VerifyCheckResultSchema = z
         ok: z.literal(true),
         skipped: z.literal(true),
         reason: SkipReasonSchema,
+        basis: SkipBasisSchema.optional(),
         exitCode: SuccessExitCodeSchema,
         ...verifyCheckBaseFields,
       })

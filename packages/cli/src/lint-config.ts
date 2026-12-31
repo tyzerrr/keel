@@ -21,6 +21,7 @@ import {
 import { type CheckResult, CheckResultSchema, type DirectoryPath } from './runner.type.ts';
 
 const CONFIG_CHECK = 'config';
+const KEEL_ITSELF_REASON = 'keel 自身は設定テンプレートの配布元のため対象外です';
 const VIOLATION_EXIT_CODE = 1;
 const MISSING_REQUIREMENT_EXIT_CODE = 2;
 const KEEL_SCOPE = '@keel/';
@@ -55,7 +56,7 @@ const writeText = Result.fromThrowable(
   describeCause,
 );
 
-const isKeelItself = (cwd: DirectoryPath): boolean =>
+export const isKeelItself = (cwd: DirectoryPath): boolean =>
   Result.combine([readRealPath(cwd), readRealPath(cliRoot)]).match(
     ([root, runningCli]) => runningCli === join(root, 'packages', 'cli'),
     () => false,
@@ -78,9 +79,8 @@ const declaresKeel = (cwd: DirectoryPath): boolean => {
 };
 
 const isKeelProject = (cwd: DirectoryPath): boolean =>
-  !isKeelItself(cwd) &&
-  (declaresKeel(cwd) ||
-    INSTALLED_KEEL_TOOLS.some((name) => existsSync(join(cwd, 'node_modules', '@keel', name))));
+  declaresKeel(cwd) ||
+  INSTALLED_KEEL_TOOLS.some((name) => existsSync(join(cwd, 'node_modules', '@keel', name)));
 
 const newRelativePath = (from: string, to: string): string =>
   relative(from, to).split(sep).join('/');
@@ -193,6 +193,20 @@ const newConfigResult = (params: {
   }).mapErr(newInternalError);
 };
 
+const newSkippedForKeelItself = (): Result<CheckResult, InternalError> =>
+  validateZodSchema(CheckResultSchema, {
+    status: 'skipped',
+    ok: true,
+    skipped: true,
+    reason: KEEL_ITSELF_REASON,
+    basis: 'keel-itself',
+    name: CONFIG_CHECK,
+    durationMs: 0,
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+  }).mapErr(newInternalError);
+
 const findLayoutProblems = (
   cwd: DirectoryPath,
   templates: readonly ConfigTemplate[],
@@ -236,5 +250,9 @@ const checkProject = (params: {
 export const runConfigCheck = (params: {
   readonly cwd: DirectoryPath;
   readonly fix: boolean;
-}): Result<readonly CheckResult[], InternalError> =>
-  isKeelProject(params.cwd) ? checkProject(params).map((check) => [check]) : ok([]);
+}): Result<readonly CheckResult[], InternalError> => {
+  if (isKeelItself(params.cwd)) {
+    return newSkippedForKeelItself().map((check) => [check]);
+  }
+  return isKeelProject(params.cwd) ? checkProject(params).map((check) => [check]) : ok([]);
+};

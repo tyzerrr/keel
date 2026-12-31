@@ -71,6 +71,14 @@ export const BASELINE_CASES = [
         'onChange={(event) => { setDraft((prev) => ({ ...prev, name: event.currentTarget.value })); }}',
     }),
   },
+  {
+    name: 'baseline-no-parallel-queries-in-transaction',
+    guardedRule: '@keel/no-parallel-queries-in-transaction',
+    technique: '素直な違反（口を直接呼んで並列に読む形の基準確認）',
+    filePath: REPOSITORY_FILE,
+    expectedRules: ['@keel/no-parallel-queries-in-transaction'],
+    code: "import { createScopedReader } from '@keel/runtime';\nimport { ResultAsync } from 'neverthrow';\nimport type { ClientRepository } from '../../../../usecase/interfaces/repositories/client-repository.type.ts';\nimport { clientsTable } from '../schema.ts';\nexport const clientRepository: ClientRepository = {\n  list: (tx, query) => {\n    const reader = createScopedReader(tx, clientsTable);\n    return ResultAsync.combine([reader.findPage(query), reader.count()]);\n  },\n};\n",
+  },
 ] as const;
 
 export const CLOSED_EVASION_CASES = [

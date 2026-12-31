@@ -123,19 +123,49 @@ describe('CheckResultSchema', () => {
     expect(parsed.success).toBe(false);
   });
 
-  it('skipped なのに非ゼロの終了コードを持つ結果を拒否する', () => {
-    const parsed = CheckResultSchema.safeParse({
-      status: 'skipped',
-      name: 'x',
-      ok: true,
-      skipped: true,
-      durationMs: 0,
-      exitCode: 1,
-      stdout: '',
-      stderr: '',
-    });
+  const skippedCheck = {
+    status: 'skipped',
+    name: 'x',
+    ok: true,
+    skipped: true,
+    reason: 'keel 自身のため対象外です',
+    basis: 'keel-itself',
+    durationMs: 0,
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+  };
 
-    expect(parsed.success).toBe(false);
+  it.each(['keel-itself', 'declared', 'unused'])(
+    '理由と根拠 %s を持つ skipped を、どちらも落とさずに受け入れる',
+    (basis) => {
+      expect(CheckResultSchema.parse({ ...skippedCheck, basis })).toEqual({
+        ...skippedCheck,
+        basis,
+      });
+    },
+  );
+
+  it('前後に空白や改行のある理由を、削らずに受け入れる', () => {
+    const reason = ' 対象外です\n';
+
+    expect(CheckResultSchema.parse({ ...skippedCheck, reason })).toEqual({
+      ...skippedCheck,
+      reason,
+    });
+  });
+
+  it.each([
+    ['非ゼロの終了コードを持つ', { exitCode: 1 }],
+    ['理由が無い', { reason: undefined }],
+    ['理由が空の', { reason: '' }],
+    ['理由が空白だけの', { reason: ' \u3000' }],
+    ['理由が改行とタブだけの', { reason: '\r\n\t\u2028' }],
+    ['理由が制御文字だけの', { reason: '\u0007\u009b' }],
+    ['根拠が無い', { basis: undefined }],
+    ['根拠が 3 つのどれでもない', { basis: 'apps/api が無い' }],
+  ])('%s skipped を拒否する', (_label, override) => {
+    expect(CheckResultSchema.safeParse({ ...skippedCheck, ...override }).success).toBe(false);
   });
 
   it('failed なのに終了コード 0 を持つ結果を拒否する', () => {

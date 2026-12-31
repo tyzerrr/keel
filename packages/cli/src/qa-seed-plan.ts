@@ -96,6 +96,13 @@ const SK_PREFIX = 'sk-';
 
 const RANDOM_KEY_PART_PATTERN = /[A-Z_]|[a-z0-9]{20}|[a-z]\d|\d[a-z]|(?:\d\D*){4}/;
 
+const TOKEN_PATTERNS: readonly RegExp[] = [
+  PEM_PRIVATE_KEY_PATTERN,
+  URL_CREDENTIALS_PATTERN,
+  JWT_PATTERN,
+  KNOWN_KEY_PATTERN,
+];
+
 const PARAMETER_NAME_PATTERN = /(?<![\w.-])([\w.-]+)(?:=|[ \t]{1,4}=[ \t]{1,4})(?!=)/g;
 
 const PARAMETER_VALUE_PATTERN =
@@ -188,7 +195,7 @@ const hasKeyEnding = (key: string, endings: readonly string[]): boolean => {
   return [1, 2].some((count) => endings.includes(words.slice(-count).join('')));
 };
 
-const isSecretKey = (key: string): boolean => {
+export const isSecretKey = (key: string): boolean => {
   const normalized = key.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
   return (
     SECRET_KEY_PATTERNS.some((pattern) => pattern.test(normalized)) ||
@@ -223,23 +230,19 @@ const redactKnownKey = (matched: string): string =>
     : QA_SEED_REDACTED_MARKER;
 
 const redactParameters = (text: string): string => {
-  const { redacted, end } = [...text.matchAll(PARAMETER_NAME_PATTERN)].reduce(
-    (state, match) => {
-      const valueStart = match.index + match[0].length;
-      if (match.index < state.end || !isSecretParameter(match[1] ?? '')) {
-        return state;
-      }
-      const value = PARAMETER_VALUE_PATTERN.exec(text.slice(valueStart))?.[0] ?? '';
-      if (value.length === 0 || NON_SECRET_PARAMETER_VALUES.includes(value.toLowerCase())) {
-        return state;
-      }
-      return {
-        redacted: `${state.redacted}${text.slice(state.end, valueStart)}${QA_SEED_REDACTED_MARKER}`,
-        end: valueStart + value.length,
-      };
-    },
-    { redacted: '', end: 0 },
-  );
+  let redacted = '';
+  let end = 0;
+  for (const match of text.matchAll(PARAMETER_NAME_PATTERN)) {
+    const valueStart = match.index + match[0].length;
+    const value =
+      match.index < end || !isSecretParameter(match[1] ?? '')
+        ? ''
+        : (PARAMETER_VALUE_PATTERN.exec(text.slice(valueStart))?.[0] ?? '');
+    if (value.length > 0 && !NON_SECRET_PARAMETER_VALUES.includes(value.toLowerCase())) {
+      redacted += `${text.slice(end, valueStart)}${QA_SEED_REDACTED_MARKER}`;
+      end = valueStart + value.length;
+    }
+  }
   return `${redacted}${text.slice(end)}`;
 };
 
@@ -255,6 +258,9 @@ export const redactQaSeedSecrets = (text: string): string =>
       .replace(JWT_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
       .replace(KNOWN_KEY_PATTERN, redactKnownKey),
   );
+
+export const hasQaSecretToken = (text: string): boolean =>
+  TOKEN_PATTERNS.some((pattern) => text.search(pattern) !== -1);
 
 const redactText = (text: string, localPaths: QaLocalPaths): string =>
   redactLocalPaths(redactQaSeedSecrets(text), localPaths);
