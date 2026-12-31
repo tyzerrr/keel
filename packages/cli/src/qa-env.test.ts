@@ -1,7 +1,15 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ok, okAsync } from 'neverthrow';
+import { errAsync, ok, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ProcessIdSchema,
@@ -14,7 +22,8 @@ import {
   type QaUrl,
 } from './qa.type.ts';
 import { createQaEnvSession, resolveQaDeps } from './qa-env.ts';
-import type { QaEnvMode } from './qa-env.type.ts';
+import type { QaEnvMode, QaGitState, QaOpenRunDir } from './qa-env.type.ts';
+import { newQaFailure } from './qa-guard.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import {
   type CheckResult,
@@ -67,8 +76,14 @@ const createWorld = (options: {
   readonly config?: unknown;
   readonly excludeKeelFromGitDirty?: boolean;
   readonly onSpawn?: (cwd: DirectoryPath) => void;
+  readonly openRunDir?: QaOpenRunDir;
 }) => {
   const cwd = createTempProject(options.config);
+  const runDir = DirectoryPathSchema.parse(join(cwd, 'opened-run-dir'));
+  const openRunDir: QaOpenRunDir = () => {
+    mkdirSync(runDir);
+    return okAsync(runDir);
+  };
   const calls: ExecParams[] = [];
   const daemons: {
     readonly params: QaDaemonParams;
@@ -147,7 +162,9 @@ const createWorld = (options: {
   const session = createQaEnvSession({
     mode: options.mode,
     runId: RUN_ID,
-    runDirSubdir: options.mode === 'api' ? 'qa-seed-runs' : 'qa-runs',
+    ...(options.mode === 'api'
+      ? { runDirSubdir: 'qa-seed-runs' }
+      : { runDirSubdir: 'qa-runs', openRunDir: options.openRunDir ?? openRunDir }),
     ...(options.excludeKeelFromGitDirty === undefined
       ? {}
       : { excludeKeelFromGitDirty: options.excludeKeelFromGitDirty }),
@@ -155,7 +172,7 @@ const createWorld = (options: {
     localPaths: QaLocalPathsSchema.parse({ projects: [cwd], homes: ['/home/tester'] }),
   });
 
-  return { cwd, calls, daemons, kills, portChecks, probedUrls, session };
+  return { cwd, runDir, calls, daemons, kills, portChecks, probedUrls, session };
 };
 
 describe('createQaEnvSession', () => {
@@ -346,6 +363,57 @@ describe('createQaEnvSession', () => {
       { pgid: 9101, signal: 'SIGTERM' },
       { pgid: 9102, signal: 'SIGTERM' },
     ]);
+  });
+
+  it('full モードの実行ディレクトリは、ロックを取った後に openRunDir が返した場所をそのまま使う', async () => {
+    const opened: { readonly git: QaGitState; readonly locked: boolean }[] = [];
+    const world = createWorld({
+      mode: 'full',
+      openRunDir: (git) => {
+        opened.push({ git, locked: existsSync(join(world.cwd, '.keel', 'qa.lock')) });
+        mkdirSync(world.runDir);
+        return okAsync(world.runDir);
+      },
+    });
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(opened).toEqual([
+      { git: { sha: '1111111111111111111111111111111111111111', dirty: false }, locked: true },
+    ]);
+    expect(world.session.state().runDir).toBe(world.runDir);
+    expect(existsSync(join(world.cwd, '.keel', 'qa-runs'))).toBe(false);
+  });
+
+  it('openRunDir が失敗したら、その失敗を返し、代わりの実行ディレクトリを使わない', async () => {
+    const failure = newQaFailure({
+      category: 'infra_error',
+      code: 'evidence_dir_unavailable',
+      phase: 'PREFLIGHT',
+      message: '保存先を用意できません',
+    });
+    const world = createWorld({ mode: 'full', openRunDir: () => errAsync(failure) });
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(result._unsafeUnwrapErr()).toEqual(failure);
+    expect(world.session.state().runDir).toBeNull();
+    expect(world.portChecks).toEqual([]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa-runs'))).toBe(false);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('api モードの実行ディレクトリは、今までどおり worktree の .keel/qa-seed-runs の下に作る', async () => {
+    const world = createWorld({ mode: 'api' });
+
+    await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(world.session.state().runDir).toBe(join(world.cwd, '.keel', 'qa-seed-runs', RUN_ID));
+    expect(lstatSync(join(world.cwd, '.keel', 'qa-seed-runs', RUN_ID)).isDirectory()).toBe(true);
   });
 
   it('excludeKeelFromGitDirty が true のときだけ git status から .keel を除外し、省略時は従来の引数を保つ', async () => {
