@@ -254,6 +254,9 @@ const newCheck = (
     stderr: output.stderr ?? '',
   });
 
+const newRawDiff = (...paths: readonly string[]): string =>
+  paths.map((path) => `:100644 100644 ${SHA} ${HEAD_SHA} M\0${path}\0`).join('');
+
 type FakeOutputs = Readonly<Record<string, Parameters<typeof newCheck>[1]>>;
 
 const createExec = (
@@ -270,6 +273,7 @@ const createExec = (
       }),
     },
     'log --format': { stdout: `${SHA}\tfix: 2 つ目\n${AHEAD_SHA}\tqa: 1 つ目\t続き` },
+    'diff-tree': { stdout: newRawDiff('e2e/qa/clients.list.qa.spec.ts') },
     'gh pr comment': { stdout: COMMENT_URL },
   };
   return {
@@ -278,8 +282,8 @@ const createExec = (
     exec: (params) => {
       calls.push(params);
       const line = [params.command, ...params.args].join(' ');
-      const key = ['gh pr view', 'gh pr comment', 'merge-base', 'log --format'].find((name) =>
-        line.includes(name),
+      const key = ['gh pr view', 'gh pr comment', 'merge-base', 'log --format', 'diff-tree'].find(
+        (name) => line.includes(name),
       );
       return key === undefined
         ? github.exec(params)
@@ -660,12 +664,17 @@ describe('runQaReport の投稿', () => {
       `git --no-pager merge-base --is-ancestor ${HEAD_SHA} ${SHA}`,
       `git --no-pager log --format=%H%x09%s --no-show-signature --encoding=UTF-8 ${HEAD_SHA}..${SHA}`,
     ]);
-    expect(calls.slice(3, -1).map(({ name }) => name)).toEqual(EVIDENCE_COMMANDS);
+    expect(calls.slice(3, -1).map(({ name }) => name)).toEqual([
+      'git',
+      'git',
+      ...EVIDENCE_COMMANDS,
+    ]);
+    expect(lines[4]).toContain(` ${HEAD_SHA} ${SHA} --`);
     expect(lines.at(-1)).toBe(
       `env GH_PAGER=cat gh pr comment 53 --repo example/app --body-file ${markdownFile}`,
     );
-    expect([...calls.slice(0, 5), ...calls.slice(-1)].map((call) => call.cwd)).toEqual(
-      Array.from({ length: 6 }, () => cwd),
+    expect([...calls.slice(0, 7), ...calls.slice(-1)].map((call) => call.cwd)).toEqual(
+      Array.from({ length: 8 }, () => cwd),
     );
     expect(result).toMatchObject({ ok: true, posted: { pr: 53, url: COMMENT_URL } });
     expect(result.markdown).toContain(`| 対象 PR | #53（head \`${HEAD_SHA}\`） |`);
@@ -700,6 +709,24 @@ describe('runQaReport の投稿', () => {
 
     expect(markdown).toContain('PR head より **2 コミット先**を検証');
     expect(markdown).toContain('> - `4444444` qa\\: 1 つ目\t続き\n> - `1111111` fix\\: 2 つ目\n');
+  });
+
+  it('スイートの外も変わっていれば、変わったファイルをコメントに載せる', async () => {
+    const { exec } = createExec({
+      'diff-tree': { stdout: newRawDiff('e2e/qa/a.qa.spec.ts', 'apps/api/src/index.ts') },
+    });
+
+    const { markdown } = await run(createPostableRun(), { postPr: '53' }, exec);
+
+    expect(markdown).toContain('（`e2e/qa/`）の外も変わっています（1 件）');
+    expect(markdown).toContain('> - `apps/api/src/index.ts`');
+    expect(markdown).not.toContain('a.qa.spec.ts`');
+  });
+
+  it('スイートだけが変わっていれば、変わったファイルを載せない', async () => {
+    const { markdown } = await run(createPostableRun(), { postPr: '53' });
+
+    expect(markdown).not.toContain('の外も変わっています');
   });
 
   it.each([
@@ -808,6 +835,8 @@ describe('runQaReport の投稿', () => {
       { name: 'gh pr view', passEnv: githubEnv },
       { name: 'git merge-base', passEnv: undefined },
       { name: 'git log', passEnv: undefined },
+      { name: 'git', passEnv: undefined },
+      { name: 'git', passEnv: undefined },
       ...EVIDENCE_COMMANDS.map((name) => ({ name, passEnv: githubEnv })),
       { name: 'gh pr comment', passEnv: githubEnv },
     ]);
@@ -941,6 +970,18 @@ describe('runQaReport の投稿', () => {
       outputs: { 'log --format': { stdout: 'not a commit' } },
       fragment: 'git log',
       callCount: 3,
+    },
+    {
+      label: '差分の取得の失敗',
+      outputs: { 'diff-tree': { exitCode: 128 } },
+      fragment: 'diff_unavailable',
+      callCount: 5,
+    },
+    {
+      label: '差分の想定外の出力',
+      outputs: { 'diff-tree': { stdout: 'broken' } },
+      fragment: 'diff_malformed',
+      callCount: 5,
     },
   ])(
     '$label は pr_lookup_failed と終了コード 3 とし投稿しない',
@@ -1173,7 +1214,10 @@ describe('runQaReport の証跡', () => {
     '--no-evidence なら、$label を、証跡なしと書いて Release に触らず投稿する',
     async ({ params, notes, verdict }) => {
       const cwd = createPostableRun(params, notes);
-      const { exec, calls, github } = createExec({}, createFakeGitHub({ visibility: 'PUBLIC' }));
+      const { exec, calls, github } = createExec(
+        { 'diff-tree': { stdout: newRawDiff('apps/api/src/index.ts') } },
+        createFakeGitHub({ visibility: 'PUBLIC' }),
+      );
 
       const result = await run(cwd, { notes: 'notes.md', postPr: '53', noEvidence: true }, exec);
 
@@ -1184,11 +1228,14 @@ describe('runQaReport の証跡', () => {
         evidence: { status: 'omitted' },
       });
       expect(result.markdown).toContain('証跡なしで投稿しています。');
+      expect(result.markdown).toContain('> - `apps/api/src/index.ts`');
       expect(github.calls).toHaveLength(0);
       expect(calls.map(({ name }) => name)).toEqual([
         'gh pr view',
         'git merge-base',
         'git log',
+        'git',
+        'git',
         'gh pr comment',
       ]);
       expect(existsSync(evidencePathOf(cwd))).toBe(false);

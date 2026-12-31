@@ -1,11 +1,12 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { type QaRunReport, QaRunReportSchema, QaUrlSchema } from './qa.type.ts';
+import { QaFilePathSchema, type QaRunReport, QaRunReportSchema, QaUrlSchema } from './qa.type.ts';
 import type { QaAttemptHistory } from './qa-attempts.type.ts';
 import {
   type QaReportAttemptHistory,
   type QaReportAttempts,
   QaReportAttemptsSchema,
 } from './qa-attempts-report.type.ts';
+import type { QaDelta } from './qa-delta.type.ts';
 import { QaEvidenceAssetNameSchema, QaEvidencePathSchema } from './qa-evidence.type.ts';
 import { QaMarkCountSchema } from './qa-mark.type.ts';
 import { type QaLocalPaths, QaLocalPathsSchema } from './qa-redact.type.ts';
@@ -237,11 +238,13 @@ const render = (
   notes: QaTriageNotes | null = null,
   target: QaReportTarget | null = null,
   localPaths: QaLocalPaths = LOCAL_PATHS,
+  delta: QaDelta | null = null,
 ): string => {
   const markdown = renderQaReportMarkdown({
     report,
     notes,
     target,
+    delta,
     attempts: RUN_NOT_IN_STORE,
     evidence: null,
     localPaths,
@@ -740,6 +743,75 @@ describe('renderQaReportMarkdown の PR head との差', () => {
   it('差が無ければ注意書きを出さず、対象 PR が分からなければ行も出さない', () => {
     expect(render(newReport(), null, TARGET)).not.toContain('⚠️');
     expect(rowOf(render(newReport()), 'PR head との差')).toBeUndefined();
+  });
+
+  const HEADING = '> ⚠️ **PR の head から、QA スイート（`e2e/qa/`）の外も変わっています';
+
+  const newOther = (paths: readonly string[]): QaDelta => {
+    const [first = '', ...rest] = paths;
+    return {
+      kind: 'other',
+      reason: 'not_suite_file',
+      paths: [QaFilePathSchema.parse(first), ...rest.map((path) => QaFilePathSchema.parse(path))],
+    };
+  };
+
+  const renderDelta = (delta: QaDelta, report = newReport()): string =>
+    render(report, null, newTarget(newCommits(1)), LOCAL_PATHS, delta);
+
+  it('スイートの外も変わっていれば、変わったファイルを、コミットの注意書きの次に並べる', () => {
+    const markdown = renderDelta(newOther(['apps/api/src/index.ts', 'e2e/qa/a|`b`.ts']));
+
+    expect(markdown.split('\n\n')[3]).toBe(
+      [
+        `${HEADING}（2 件）。** この合否は、PR #53 だけの内容に対するものではありません。`,
+        '>',
+        '> - `apps/api/src/index.ts`',
+        '> - `` e2e/qa/a|`b`.ts ``',
+      ].join('\n'),
+    );
+  });
+
+  it.each([
+    { count: 20, listed: 20, rest: undefined },
+    { count: 23, listed: 20, rest: '> - …ほか 3 件' },
+  ])('変わったファイルが $count 件なら $listed 件だけ並べる', ({ count, listed, rest }) => {
+    const paths = Array.from({ length: count }, (_, index) => `apps/a${index + 1}.ts`);
+    const lines = renderDelta(newOther(paths)).split('\n');
+
+    expect(lines.filter((line) => line.startsWith('> - `apps/'))).toHaveLength(listed);
+    expect(lines.find((line) => line.startsWith('> - …'))).toBe(rest);
+  });
+
+  it('長いパスは縮め、本文が上限を超えても注意書きを残す', () => {
+    const paths = Array.from({ length: 20 }, (_, index) => `apps/${index}/${'x'.repeat(4_000)}.ts`);
+    const report = newReport({
+      cases: Array.from({ length: 3_000 }, () => newCase()),
+    });
+
+    const markdown = renderDelta(newOther(paths), report);
+
+    expect(markdown.length).toBeLessThanOrEqual(60_000);
+    expect(markdown).toContain(HEADING);
+    expect(markdown).toContain('> - `apps/19/xxx');
+    expect(markdown).toContain('### 実施内容');
+  });
+
+  it('縮めた所でローカルのパスが途中まで残らないよう、伏せてから縮める', () => {
+    const markdown = renderDelta(newOther([`${'x'.repeat(190)}/home/tester/work/app/a.ts`]));
+
+    expect(markdown).toContain(HEADING);
+    expect(markdown).not.toContain('/home/');
+  });
+
+  it.each([
+    { kind: 'none' },
+    { kind: 'suite' },
+    { kind: 'other', reason: 'not_descendant' },
+  ] as const)('差分が $kind で、変わったファイルが無ければ、何も足さない', (delta) => {
+    expect(renderDelta(delta)).toBe(
+      render(newReport(), null, newTarget(newCommits(1)), LOCAL_PATHS),
+    );
   });
 });
 
@@ -2141,6 +2213,7 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
       report,
       notes: null,
       target: null,
+      delta: null,
       attempts,
       evidence: null,
       localPaths: LOCAL_PATHS,
@@ -2709,6 +2782,7 @@ describe('renderQaReportMarkdown の証跡', () => {
       report,
       notes: null,
       target: TARGET,
+      delta: null,
       attempts: RUN_NOT_IN_STORE,
       evidence,
       localPaths: LOCAL_PATHS,

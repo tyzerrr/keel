@@ -13,6 +13,8 @@ import {
 } from './qa.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
 import type { QaReportAttemptHistory, QaReportAttempts } from './qa-attempts-report.type.ts';
+import { readQaDelta } from './qa-delta.ts';
+import type { QaDelta } from './qa-delta.type.ts';
 import { redactQaEvidenceText } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
@@ -522,12 +524,28 @@ const listAheadCommits = (params: {
     .andThen(parseAheadCommits)
     .mapErr((detail) => newIssue('pr_lookup_failed', detail));
 
+const compareWithHead = (params: {
+  readonly exec: ExecRunner;
+  readonly cwd: DirectoryPath;
+  readonly pullRequest: GhPullRequest;
+  readonly testedSha: QaSha;
+}): ResultAsync<QaDelta, QaReportIssue> => {
+  const { exec, cwd, pullRequest, testedSha } = params;
+  return readQaDelta({ cwd, prHeadSha: pullRequest.headRefOid, testedSha }, { exec }).mapErr(
+    ({ code }) =>
+      newIssue(
+        'pr_lookup_failed',
+        `PR の head ${pullRequest.headRefOid} と QA 実行コミット ${testedSha} の差分を調べられません（${code}）。git fetch してから再実行してください`,
+      ),
+  );
+};
+
 const lookUpTarget = (params: {
   readonly exec: ExecRunner;
   readonly options: QaReportOptions;
   readonly pr: QaPullRequestNumber;
   readonly testedSha: QaSha;
-}): ResultAsync<QaReportTarget, QaReportIssue> => {
+}): ResultAsync<Pick<QaReportDestination, 'target' | 'delta'>, QaReportIssue> => {
   const { exec, options, testedSha } = params;
   const { cwd } = options;
   return runGhPr({ ...params, action: 'view', args: ['--json', 'number,url,headRefOid'] })
@@ -536,12 +554,17 @@ const lookUpTarget = (params: {
     .andThen((pullRequest) =>
       requireTestedHead({ exec, cwd, pullRequest, testedSha })
         .andThen(() => listAheadCommits({ exec, cwd, pullRequest, testedSha }))
-        .map((ahead) => ({
-          pr: pullRequest.number,
-          url: pullRequest.url,
-          headSha: pullRequest.headRefOid,
-          ahead,
-        })),
+        .andThen((ahead) =>
+          compareWithHead({ exec, cwd, pullRequest, testedSha }).map((delta) => ({
+            target: {
+              pr: pullRequest.number,
+              url: pullRequest.url,
+              headSha: pullRequest.headRefOid,
+              ahead,
+            },
+            delta,
+          })),
+        ),
     );
 };
 
@@ -583,7 +606,10 @@ const resolveDestination = (params: {
         .map((history) => ({ testedSha, history })),
     )
     .asyncAndThen(({ testedSha, history }) =>
-      lookUpTarget({ exec, options, pr: postPr, testedSha }).map((target) => ({ target, history })),
+      lookUpTarget({ exec, options, pr: postPr, testedSha }).map((destination) => ({
+        ...destination,
+        history,
+      })),
     );
 };
 
@@ -624,14 +650,15 @@ const prepareContent = (params: {
   const { exec, options, env, source, destination, attempts, localPaths } = params;
   const { cwd, location, report } = source;
   if (destination === null) {
-    return okAsync({ report, target: null, attempts, evidence: null });
+    return okAsync({ report, target: null, delta: null, attempts, evidence: null });
   }
-  const { target, history } = destination;
+  const { target, delta, history } = destination;
   if (options.noEvidence === true) {
     return redactReport(report, newQaReportRedaction({ env, localPaths })).asyncMap(
       async (redacted) => ({
         report: redacted,
         target,
+        delta,
         attempts: history,
         evidence: { status: 'omitted' as const },
       }),
@@ -651,6 +678,7 @@ const prepareContent = (params: {
   ).map((attachment) => ({
     report: attachment.report,
     target,
+    delta,
     attempts: attachment.history,
     evidence: attachment.record,
   }));

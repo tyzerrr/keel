@@ -13,6 +13,7 @@ import {
   type QaReportAttempts,
   QaReportAttemptsSchema,
 } from './qa-attempts-report.type.ts';
+import type { QaDelta } from './qa-delta.type.ts';
 import {
   QaEvidenceAssetNameSchema,
   QaEvidenceDropSchema,
@@ -216,12 +217,14 @@ export type QaReportSource = {
 
 export type QaReportDestination = {
   readonly target: QaReportTarget;
+  readonly delta: QaDelta;
   readonly history: QaReportAttemptHistory;
 };
 
 export type QaReportContent = {
   readonly report: QaRunReport;
   readonly target: QaReportTarget | null;
+  readonly delta: QaDelta | null;
   readonly attempts: QaReportAttempts;
   readonly evidence: QaPostedEvidence | null;
 };
