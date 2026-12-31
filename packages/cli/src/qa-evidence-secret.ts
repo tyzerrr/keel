@@ -43,10 +43,12 @@ const NON_SECRET_VALUES: ReadonlySet<string> = new Set([
 const SECRET_ENV_NAME_PATTERN =
   /(?:^|_)(?:KEY|AUTH|PAT|OTP_SEED|PGPASS|WEBHOOK_URL|CONNECTION_STRING)$/i;
 
-const LABEL_ENV_NAME_PATTERN = /(?:^|_)(?:NAME|HEADER|FILE|PATH|DOMAIN)$/i;
+const LABEL_ENV_NAME_PATTERN = /(?:^|_)(?:HEADER|FILE|PATH|DOMAIN)$/i;
 
 const PUBLIC_ENV_NAME_PATTERN =
   /(?:^|_|PG)(?:USER|USERNAME|DB|DATABASE|HOST|HOSTNAME|NAME|ROLE|SCHEMA)$/i;
+
+const DATABASE_PROTOCOLS: ReadonlySet<string> = new Set(['postgres:', 'postgresql:']);
 
 const JSON_TEXT = String.raw`(?:[^"\\]|\\.)*`;
 
@@ -111,9 +113,13 @@ const listUrlPasswords = (value: string): readonly string[] => {
 
 const listUrlLabels = (value: string): readonly string[] => {
   const url = readUrl(value);
-  return url === null
-    ? []
-    : [url.username, url.hostname, url.pathname.slice(1)].flatMap(listDecodedForms);
+  if (url === null) {
+    return [];
+  }
+  const labels = DATABASE_PROTOCOLS.has(url.protocol)
+    ? [url.username, url.hostname, url.pathname.slice(1)]
+    : [url.hostname];
+  return labels.flatMap(listDecodedForms);
 };
 
 const isSecretEnvName = (name: string): boolean =>
@@ -244,11 +250,11 @@ const newTextRedactor = ({ secrets, localPaths }: QaEvidenceRedaction) => {
 
   const redactEncoded = (encoded: string): string => {
     const content = Buffer.from(encoded, 'base64');
-    if (encoded.length < ENCODED_MIN_LENGTH || content.toString('base64') !== encoded) {
+    if (content.toString('base64') !== encoded) {
       return redactPlain(encoded);
     }
     if (!isUtf8(content)) {
-      return BINARY_MARKER;
+      return encoded.length < ENCODED_MIN_LENGTH ? redactPlain(encoded) : BINARY_MARKER;
     }
     const text = content.toString('utf8');
     const redacted = redactJson(text) ?? redactLines(text);
