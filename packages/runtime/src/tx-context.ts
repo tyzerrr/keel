@@ -7,6 +7,8 @@ import { KEEL_TX, type TxHandle, type TxMode } from './tx-handle.type.ts';
 
 const openSessions = new WeakMap<TxHandle, TxSession & { readonly tenantId: TenantId }>();
 
+const fakeTxFailures = new WeakMap<TxHandle, InternalError>();
+
 const contextClocks = new WeakMap<object, () => Date>();
 
 export const resolveContextClock = (ctx: AuthClaims): (() => Date) | undefined =>
@@ -72,12 +74,26 @@ const findOpenSession = (
 export const readTxClock = (tx: RoTxContext): Result<() => Date, InternalError> =>
   findOpenSession(tx).map(({ now }) => now);
 
+const recordFakeTxFailure = (tx: RoTxContext, error: InternalError): void => {
+  const handle = readTxHandle(tx);
+  if (openSessions.get(handle)?.executor === null && !fakeTxFailures.has(handle)) {
+    fakeTxFailures.set(handle, error);
+  }
+};
+
+export const verifyFakeTxUnreached = (tx: RoTxContext): Result<void, InternalError> => {
+  const failure = fakeTxFailures.get(readTxHandle(tx));
+  return failure === undefined ? ok(undefined) : err(failure);
+};
+
 export const resolveTx = (tx: RoTxContext): Result<TxState, InternalError> =>
-  findOpenSession(tx).andThen(({ executor, now, tenantId }) =>
-    executor === null
-      ? failTx('Fake transaction context cannot reach a database')
-      : ok({ executor, now, tenantId }),
-  );
+  findOpenSession(tx)
+    .andThen(({ executor, now, tenantId }) =>
+      executor === null
+        ? failTx('Fake transaction context cannot reach a database')
+        : ok({ executor, now, tenantId }),
+    )
+    .orTee((error) => recordFakeTxFailure(tx, error));
 
 const requireWritable = <TState>(tx: RoTxContext, state: TState): Result<TState, InternalError> =>
   readTxHandle(tx).mode === 'readOnly'

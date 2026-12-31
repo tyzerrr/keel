@@ -2,7 +2,7 @@ import { errAsync, type Result, ResultAsync } from 'neverthrow';
 import type { AuthContext } from './auth-context.type.ts';
 import { newInternalError } from './errors.ts';
 import type { InternalError } from './errors.type.ts';
-import { hasTxHandle, openTx, readTxClock } from './tx-context.ts';
+import { hasTxHandle, openTx, readTxClock, verifyFakeTxUnreached } from './tx-context.ts';
 import type {
   KeelDatabase,
   KeelDatabaseOptions,
@@ -24,7 +24,7 @@ export const createFakeKeelDatabase = ({ now }: KeelDatabaseOptions): KeelDataba
     return ResultAsync.fromPromise(
       Promise.resolve(tx).then(fn).finally(settle),
       newInternalError,
-    ).andThen((result) => result);
+    ).andThen((result) => verifyFakeTxUnreached(tx).andThen(() => result));
   };
 
   return {
