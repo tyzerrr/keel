@@ -56,7 +56,7 @@ const writeText = Result.fromThrowable(
   describeCause,
 );
 
-const isKeelItself = (cwd: DirectoryPath): boolean =>
+export const isKeelItself = (cwd: DirectoryPath): boolean =>
   Result.combine([readRealPath(cwd), readRealPath(cliRoot)]).match(
     ([root, runningCli]) => runningCli === join(root, 'packages', 'cli'),
     () => false,
