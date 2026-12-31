@@ -793,6 +793,26 @@ describe('runQaSeed', () => {
     expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
   });
 
+  it('DATABASE_URL のクエリの port を読み取れなければ、何も始めずに config_invalid (exit 2) で止まる', async () => {
+    const world = createWorld({ httpFetch: () => okAsync(newHttpResponse(200, {})) });
+    const env = {
+      DATABASE_URL: 'postgresql://keel:secret@127.0.0.1/app?port=100000000000000000000000',
+    };
+
+    const report = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd: world.cwd }, { ...world.deps, env }))._unsafeUnwrap(),
+    );
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      error: { phase: 'PREFLIGHT', code: 'config_invalid' },
+    });
+    expect(report.error?.message).toContain('1 から 65535 までの整数');
+    expect(world.daemons).toEqual([]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
   it('機械全体のロックで lane_busy になったときも、既存の .keel/qa-seed.json を上書きしない', async () => {
     const cwd = createTempProject();
     const homeDir = createTempProject();
