@@ -40,6 +40,7 @@ import {
   mapDatabaseError,
   mapTransactionError,
   mapWriteDatabaseError,
+  newScopedReader,
   parseMaxRows,
 } from './scoped-repo.ts';
 import type { MaxRows, ScopedTableIdGuard } from './scoped-repo.type.ts';
@@ -1965,5 +1966,73 @@ describe('U+0000 を含む入力のエラー変換 (22021 / 22P05)', () => {
     )._unsafeUnwrap();
     expect(rolledBackData.total).toBe(0);
     expect(reportInternalError).not.toHaveBeenCalled();
+  });
+});
+
+describe('newScopedReader が読む行の範囲', () => {
+  type ReadScope = Parameters<typeof newScopedReader>[2];
+
+  const collectReaderSql = async (scope?: ReadScope): Promise<readonly string[]> => {
+    const queries: string[] = [];
+    const executor = drizzle(client, { logger: { logQuery: (query) => queries.push(query) } });
+    const { tx } = openTx(authContext('tenant_a'), 'readOnly', { executor, ...fixedClock });
+    const reader = newScopedReader(tx, invoicesTable, scope);
+    const where = eq(invoicesTable.amount, 1);
+
+    await reader.findById(recordId(ID_TENANT_A_1));
+    await reader.findPage({ where, pagination: firstPage });
+    await reader.findAllBounded({ where, max: maxRows(5) });
+    await reader.count(where);
+    await reader.count();
+    return queries.map((query) => query.slice(query.indexOf(' from ')));
+  };
+
+  it("'withDeleted' の 4 つの口は、どれもテナントの条件だけを付け、追加の where を括弧で囲む", async () => {
+    const tenant = '"invoices"."tenant_id" = $1';
+    expect(await collectReaderSql('withDeleted')).toEqual([
+      ` from "invoices" where (${tenant} and ("invoices"."id" = $2)) limit $3`,
+      ` from "invoices" where (${tenant} and ("invoices"."amount" = $2)) order by "invoices"."id" asc limit $3`,
+      ` from "invoices" where (${tenant} and ("invoices"."amount" = $2)) order by "invoices"."id" asc limit $3`,
+      ` from "invoices" where (${tenant} and ("invoices"."amount" = $2))`,
+      ` from "invoices" where ${tenant}`,
+    ]);
+  });
+
+  it("'active' を明示した SQL は、省略した SQL と同じになる", async () => {
+    const explicit = await collectReaderSql('active');
+    expect(explicit).toHaveLength(5);
+    expect(explicit).toEqual(await collectReaderSql());
+  });
+
+  it('条件を作る関数と、2 つの値以外の文字列は、型で渡せない', () => {
+    expectTypeOf<ReadScope>().toEqualTypeOf<'active' | 'withDeleted' | undefined>();
+    expectTypeOf<() => undefined>().not.toExtend<ReadScope>();
+    expectTypeOf<(table: KeelTable) => ReturnType<typeof eq>>().not.toExtend<ReadScope>();
+    expectTypeOf<'all'>().not.toExtend<ReadScope>();
+  });
+});
+
+describe('通常の読む口が発行する SQL', () => {
+  it('4 つの口は、どれもテナントの条件と未削除の条件を付け、追加の where を括弧で囲む', async () => {
+    const queries: string[] = [];
+    const executor = drizzle(client, { logger: { logQuery: (query) => queries.push(query) } });
+    const { tx } = openTx(authContext('tenant_a'), 'readOnly', { executor, ...fixedClock });
+    const reader = createScopedReader(tx, invoicesTable);
+    const where = eq(invoicesTable.amount, 1);
+
+    await reader.findById(recordId(ID_TENANT_A_1));
+    await reader.findPage({ where, pagination: firstPage });
+    await reader.findAllBounded({ where, max: maxRows(5) });
+    await reader.count(where);
+    await reader.count();
+
+    const active = '"invoices"."tenant_id" = $1 and "invoices"."deleted_at" is null';
+    expect(queries.map((query) => query.slice(query.indexOf(' from ')))).toEqual([
+      ` from "invoices" where (${active} and ("invoices"."id" = $2)) limit $3`,
+      ` from "invoices" where (${active} and ("invoices"."amount" = $2)) order by "invoices"."id" asc limit $3`,
+      ` from "invoices" where (${active} and ("invoices"."amount" = $2)) order by "invoices"."id" asc limit $3`,
+      ` from "invoices" where (${active} and ("invoices"."amount" = $2))`,
+      ` from "invoices" where (${active})`,
+    ]);
   });
 });
