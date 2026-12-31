@@ -4,6 +4,7 @@ import { createRule } from '../create-rule.ts';
 import { unwrapExpression } from '../expression.ts';
 import { readModuleExport, traceOrigins } from '../origin.ts';
 import type { ValueOrigin } from '../origin.type.ts';
+import { SCOPED_REPO_FACTORIES } from '../scoped-repo-factory.ts';
 
 const WHOLE_MODULE_PATTERN = /^(?:hono|pg|pg-pool|@electric-sql\/pglite|postgres)(?:\/|$)/;
 
@@ -27,16 +28,18 @@ const GUARDED_EXPORTS: readonly {
     module: /^@keel\/runtime\/http$/,
     names: new Set(['requireRole', 'requireIdempotency', 'publicRoute', 'createKeelApp']),
   },
-  { module: ARCHIVE_MODULE_PATTERN, names: new Set(['createScopedArchiveReader']) },
   { module: /^neverthrow$/, names: new Set(['safeTry']) },
 ];
 
 const isGuardedModule = (source: string): boolean =>
-  WHOLE_MODULE_PATTERN.test(source) || GUARDED_EXPORTS.some(({ module }) => module.test(source));
+  WHOLE_MODULE_PATTERN.test(source) ||
+  GUARDED_EXPORTS.some(({ module }) => module.test(source)) ||
+  SCOPED_REPO_FACTORIES.some((scoped) => scoped.source === source);
 
 const isGuardedExport = (source: string, name: string): boolean =>
   WHOLE_MODULE_PATTERN.test(source) ||
-  GUARDED_EXPORTS.some(({ module, names }) => module.test(source) && names.has(name));
+  GUARDED_EXPORTS.some(({ module, names }) => module.test(source) && names.has(name)) ||
+  SCOPED_REPO_FACTORIES.some((scoped) => scoped.source === source && scoped.factory === name);
 
 const readGuardedExport = (
   origin: ValueOrigin,

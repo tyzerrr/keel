@@ -13,6 +13,7 @@ import {
   traceOrigins,
 } from '../origin.ts';
 import type { ModulePath, TraceState, ValueOrigin } from '../origin.type.ts';
+import { SCOPED_REPO_FACTORIES } from '../scoped-repo-factory.ts';
 
 const TX_METHODS: ReadonlySet<string | null | undefined> = new Set([
   'readOnlyTransaction',
@@ -31,12 +32,6 @@ const ROUTE_MODULES: ReadonlySet<string> = new Set([RUNTIME_MODULE, `${RUNTIME_M
 const MUTATION_ROUTE_FACTORY = 'keelMutationRoute';
 
 const COMBINE_METHODS = ['combine', 'combineWithAllErrors'];
-
-const SCOPED_REPO_FACTORIES = [
-  { source: RUNTIME_MODULE, factory: 'createScopedReader' },
-  { source: RUNTIME_MODULE, factory: 'createScopedRepo' },
-  { source: `${RUNTIME_MODULE}/archive`, factory: 'createScopedArchiveReader' },
-];
 
 const PROMISE_PARALLEL_METHODS = ['all', 'allSettled'];
 
