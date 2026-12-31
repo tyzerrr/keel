@@ -189,6 +189,23 @@ describe('parseExpectedResponseRule / 型制約', () => {
     ).toBe('InvalidArgument');
   });
 
+  it('期待できないステータスを拒否する文言は、ステータスを列挙せず 4xx 系とだけ伝える', () => {
+    expect(
+      parseExpectedResponseRule({
+        method: 'GET',
+        route: '/api/invoices/{id}',
+        status: 500,
+        code: 'NOT_FOUND',
+      }),
+    ).toEqual(
+      err(
+        newInvalidArgumentError(
+          '期待レスポンスのステータスは 4xx 系ステータスのいずれかで指定してください',
+        ),
+      ),
+    );
+  });
+
   it('2xx/3xx/5xx や INTERNAL/UNAVAILABLE や不正なルートテンプレートを拒否する', () => {
     expect(
       parseExpectedResponseRule({
