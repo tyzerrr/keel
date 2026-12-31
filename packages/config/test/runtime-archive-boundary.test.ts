@@ -169,6 +169,19 @@ describe('@keel/runtime/archive の import 境界（no-runtime-archive-import）
     expect(reports).toEqual(targets.map((filePath) => [filePath, true]));
   });
 
+  it('案内文は、有効な行だけを読む口と、削除済みを含めて読む口の両方を名前で示す', async () => {
+    const results = await appEslint.lintText(
+      "import type { ScopedArchiveRow } from '@keel/runtime/archive';\nexport type A = ScopedArchiveRow<never>;\n",
+      { filePath: `/repo/${ARCHIVE_REPOSITORY.replace('client-archive-', 'client-')}` },
+    );
+    const guidance = results
+      .flatMap(({ messages }) => messages.map(({ message }) => message))
+      .find((message) => message.includes(ARCHIVE_MESSAGE_FRAGMENT));
+
+    expect(guidance).toContain('@keel/runtime の createScopedReader');
+    expect(guidance).toContain('@keel/runtime/archive の createScopedArchiveReader');
+  });
+
   it('名前が前方一致するだけのモジュールと、既定の口には誤検知しない', async () => {
     const code =
       "import { createScopedReader } from '@keel/runtime';\nimport { x } from '@keel/runtime/archive-extras';\nexport const a = [createScopedReader, x];\n";

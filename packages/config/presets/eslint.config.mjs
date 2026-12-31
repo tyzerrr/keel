@@ -478,7 +478,7 @@ const runtimeQaProtocolImportGroup = {
 };
 
 const runtimeArchiveImportMessage =
-  '削除済みの行を含めて読む口は、apps/api/src/adapter/infrastructure/db/repositories/*-archive-repository.ts とテスト以外で import できません（型だけの import も同じです）。有効な行だけを読むなら @keel/runtime の createScopedReader を使ってください。削除済みも見せる画面だけ、アーカイブ用のリポジトリを分けてください。';
+  '削除済みの行を含めて読む口は、apps/api/src/adapter/infrastructure/db/repositories/*-archive-repository.ts とテスト以外で import できません（型だけの import も同じです）。有効な行だけを読むなら @keel/runtime の createScopedReader を使ってください。削除済みも見せる画面だけ、アーカイブ用のリポジトリを分けて、@keel/runtime/archive の createScopedArchiveReader を使ってください。';
 
 const runtimeArchiveImportGroup = {
   name: 'no-runtime-archive-import',
