@@ -415,7 +415,8 @@ describe('summarizeQaSeedResponse', () => {
     const obs = summarizeQaSeedResponse({
       step,
       status: status(200),
-      bodyText: '{"n":12345678901234567890,"neg":-9007199254740992,"safe":9007199254740991,"pi":3.14}',
+      bodyText:
+        '{"n":12345678901234567890,"neg":-9007199254740992,"safe":9007199254740991,"pi":3.14}',
       localPaths: LOCAL_PATHS,
     })._unsafeUnwrap();
 
@@ -682,7 +683,9 @@ describe('reconcileQaSeedPasses', () => {
       keys: ['pad', 'uptimeMs'],
     });
 
-    const shorterPad = 'x'.repeat(QA_SEED_MAX_BODY_BYTES - '{"pad":"","uptimeMs":"<volatile>"}'.length);
+    const shorterPad = 'x'.repeat(
+      QA_SEED_MAX_BODY_BYTES - '{"pad":"","uptimeMs":"<volatile>"}'.length,
+    );
     const reconcileShrinking = (v1: string, v2: string) => {
       const manifest = parseManifest('alpha');
       const first: QaSeedPassResult = {

@@ -472,7 +472,9 @@ export const parseQaSeedPassObservation = (params: {
         status,
         body: {
           kind: 'non_json',
-          contentType: parseContentTypeText(redactLocalPaths(redactQaSeedSecrets(mediaType), localPaths)),
+          contentType: parseContentTypeText(
+            redactLocalPaths(redactQaSeedSecrets(mediaType), localPaths),
+          ),
         },
       });
     }
