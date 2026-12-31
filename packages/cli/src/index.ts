@@ -67,8 +67,8 @@ export {
 export {
   checkQaEvidence,
   newQaEvidenceAssetName,
-  newQaEvidenceReleaseTag,
   parseQaEvidenceAssetName,
+  parseQaEvidenceReleaseTag,
   readQaEvidence,
 } from './qa-evidence.ts';
 export {
