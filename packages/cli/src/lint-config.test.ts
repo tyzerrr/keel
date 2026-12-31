@@ -106,10 +106,11 @@ afterEach(() => {
 });
 
 describe('config チェックを行うリポジトリ', () => {
-  it('テンプレートどおりの案件リポジトリでは、最初のチェックとして通る', async () => {
+  it('テンプレートどおりの案件リポジトリでは、project-shape の次のチェックとして通る', async () => {
     const checks = await lintChecks(createProject());
 
     expect(checks.map(({ name }) => name)).toEqual([
+      'project-shape',
       'config',
       'biome',
       'oxlint',
@@ -117,7 +118,7 @@ describe('config チェックを行うリポジトリ', () => {
       'dependency-cruiser',
       'ls-lint',
     ]);
-    expect(checks[0]).toEqual({
+    expect(checks[1]).toEqual({
       status: 'passed',
       ok: true,
       name: 'config',
@@ -349,6 +350,7 @@ describe('--fix', () => {
     TEMPLATE_PATHS.forEach((path) => rmSync(join(cwd, path)));
 
     expect((await lintChecks(cwd, true)).map(({ ok }) => ok)).toEqual([
+      true,
       true,
       true,
       true,

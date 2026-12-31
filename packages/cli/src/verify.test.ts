@@ -272,6 +272,7 @@ describe('runVerify', () => {
     expect(report.ok).toBe(true);
     expect(report.checks.map((c) => c.name)).toEqual([
       'typecheck',
+      'lint:project-shape',
       'lint:biome',
       'lint:oxlint',
       'lint:eslint',
