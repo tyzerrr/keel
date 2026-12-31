@@ -21,13 +21,20 @@ import {
   type GitHubRepository,
   GitHubRepositorySchema,
   type GitHubState,
+  type JsonValue,
   type KeelRuleset,
   KeelRulesetNameSchema,
-  KeelRulesetResponseSchema,
+  type ParsedValue,
   type RepositoryContext,
   type RepositoryName,
+  type RulesetContainer,
+  RulesetContainerSchema,
+  type RulesetExtraField,
+  type RulesetFieldKey,
+  RulesetFieldKeySchema,
   type RulesetId,
   RulesetListPagesSchema,
+  RulesetReadingSchema,
   type WorkflowContent,
   WorkflowContentSchema,
   type WorkflowPath,
@@ -230,14 +237,49 @@ const readHeadSha = (
     )
     .map(({ commit }) => commit.sha);
 
+const readElementName = (element: JsonValue, index: string): string => {
+  const fields = new Map(Object.entries(element ?? {}));
+  const name = fields.get('type') ?? fields.get('context');
+  return typeof name === 'string' ? name : index;
+};
+
+const newContainer = (path: string): RulesetContainer => RulesetContainerSchema.parse(path);
+
+const newFieldKey = (key: string): RulesetFieldKey => RulesetFieldKeySchema.parse(key);
+
+const findUnknownFields = (params: {
+  readonly container: RulesetContainer;
+  readonly raw: JsonValue | undefined;
+  readonly parsed: ParsedValue;
+}): readonly RulesetExtraField[] => {
+  const { container, raw } = params;
+  if (raw === null || typeof raw !== 'object') {
+    return [];
+  }
+  const parsedFields = new Map(Object.entries(params.parsed ?? {}));
+  return Object.entries(raw).flatMap(([key, value]) => {
+    if (!parsedFields.has(key)) {
+      return [{ container, key: newFieldKey(key), value }];
+    }
+    const path = Array.isArray(raw)
+      ? `${container}[${readElementName(value, key)}]`
+      : `${container}.${key}`;
+    return findUnknownFields({
+      container: newContainer(path),
+      raw: value,
+      parsed: parsedFields.get(key),
+    });
+  });
+};
+
 const readRuleset = (
   context: RepositoryContext,
   id: RulesetId,
 ): ResultAsync<KeelRuleset, GitHubReadError> =>
   readRequired(context, {
     path: `repos/${context.repository}/rulesets/${id}?includes_parents=false`,
-    schema: KeelRulesetResponseSchema,
-  }).andThen(({ bypass_actors, ...ruleset }) =>
+    schema: RulesetReadingSchema,
+  }).andThen(({ raw, ruleset: { bypass_actors, ...ruleset } }) =>
     bypass_actors === undefined
       ? err(
           newReadError(
@@ -245,7 +287,22 @@ const readRuleset = (
             'Ruleset keel を迂回できる人（bypass_actors）が応答にありません。Ruleset を編集できるアカウントで実行してください',
           ),
         )
-      : ok({ ...ruleset, bypass_actors }),
+      : ok({
+          ...ruleset,
+          bypass_actors,
+          unknownFields: [
+            ...findUnknownFields({
+              container: newContainer('conditions'),
+              raw: raw.conditions,
+              parsed: ruleset.conditions,
+            }),
+            ...findUnknownFields({
+              container: newContainer('rules'),
+              raw: raw.rules,
+              parsed: ruleset.rules,
+            }),
+          ],
+        }),
   );
 
 const readKeelRulesets = (
