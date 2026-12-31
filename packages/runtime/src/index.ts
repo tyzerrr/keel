@@ -36,7 +36,7 @@ export {
   type UnauthenticatedError,
   type UnavailableError,
 } from './errors.type.ts';
-export { toHttpResponse } from './http-error.ts';
+export { HTTP_ERROR_MAPPING, toHttpResponse } from './http-error.ts';
 export {
   ApiErrorResponseSchema,
   ErrorCodeSchema,

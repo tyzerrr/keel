@@ -97,6 +97,7 @@ describe('@keel/runtime public API', () => {
         'ErrorCodeSchema',
         'ErrorMessageSchema',
         'FieldPathSchema',
+        'HTTP_ERROR_MAPPING',
         'IDEMPOTENCY_KEY_HEADER',
         'IDEMPOTENCY_REPLAYED_HEADER',
         'IdempotencyFencingTokenSchema',
