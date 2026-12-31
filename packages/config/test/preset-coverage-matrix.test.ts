@@ -862,6 +862,7 @@ const DEPCRUISE_RULE_ZONES: Readonly<Record<string, DepcruiseZone>> = {
   'no-runtime-qa-outside-api-qa': 'all',
   'no-runtime-archive-outside-archive-repositories': 'all',
   'api-archive-repositories-only-from-di': 'apps/api/src',
+  'api-repository-tests-no-fake-database': 'apps/api/src',
   'api-qa-top-level-only': 'apps/api/src',
   'api-runtime-no-dev-deps': 'apps/api/src',
   'api-runtime-no-static-pglite-driver': 'apps/api/src',
