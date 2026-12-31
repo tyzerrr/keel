@@ -50,6 +50,7 @@ const MISSING_TSGOLINT_GUIDANCE =
   '解決方法: ルートの package.json に oxlint-tsgolint を追加してください (pnpm add -D oxlint-tsgolint)';
 export const PROJECT_SHAPE_CHECK = 'project-shape';
 const SHAPE_NOTICE = '次の minor から失敗になります:';
+const SHAPE_NOTICE_MAX_BYTES = 2048;
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const findExisting = (cwd: DirectoryPath, candidates: readonly string[]): readonly string[] =>
@@ -197,6 +198,21 @@ const newDepCruiseTask = (cwd: DirectoryPath): LintTask => {
       });
 };
 
+const newShapeNotice = (problems: readonly string[]): string => {
+  const shown = problems.filter(
+    (_, index) =>
+      index === 0 ||
+      Buffer.byteLength([SHAPE_NOTICE, ...problems.slice(0, index + 1)].join('\n'), 'utf8') <=
+        SHAPE_NOTICE_MAX_BYTES,
+  );
+  const omitted = problems.length - shown.length;
+  return [
+    SHAPE_NOTICE,
+    ...shown,
+    ...(omitted === 0 ? [] : [`ほか ${omitted} 件は省きました`]),
+  ].join('\n');
+};
+
 const reportProjectShape = (cwd: DirectoryPath): Result<CheckResult, InternalError> =>
   validateZodSchema(CheckResultSchema, {
     status: 'passed',
@@ -206,7 +222,7 @@ const reportProjectShape = (cwd: DirectoryPath): Result<CheckResult, InternalErr
     exitCode: 0,
     stdout: resolveProjectShape(cwd).match(
       () => '',
-      ({ problems }) => [SHAPE_NOTICE, ...problems].join('\n'),
+      ({ problems }) => newShapeNotice(problems),
     ),
     stderr: '',
   }).mapErr(newInternalError);

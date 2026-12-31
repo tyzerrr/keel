@@ -770,6 +770,35 @@ export const Route = createFileRoute('/invoices')({
     );
   });
 
+  it.each([
+    { command: 'lint', name: 'project-shape' },
+    { command: 'verify', name: 'lint:project-shape' },
+  ])(
+    '$command は、問題が 70 件ある予告でも見出しと省いた件数を残して 4,096 バイト以内の 1 行にする',
+    async ({ command, name }) => {
+      const cwd = createShapedProject();
+      Array.from({ length: 70 }, (_, index) => `misplaced-source-directory-${index}`).forEach(
+        (directory) => {
+          mkdirSync(join(cwd, directory));
+          writeFileSync(join(cwd, directory, 'x.ts'), 'export {};\n');
+        },
+      );
+      const { io, read } = createCapturingIo(passingExec);
+
+      const result = await runCli([command, '--cwd', cwd], io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      const line = read()
+        .stdout.split('\n')
+        .find((candidate) => candidate.startsWith(`  - ${name}:`));
+      expect(line).toMatch(
+        /: PASS \(0ms\) 次の minor から失敗になります: misplaced-source-directory-0: .* \/ ほか 57 件は省きました$/u,
+      );
+      expect(line).not.toContain('[truncated');
+      expect(Buffer.byteLength(line ?? '', 'utf8')).toBeLessThanOrEqual(4096);
+    },
+  );
+
   it('サブコマンドなしで実行すると使い方を出力して終了コード 0 を設定する', async () => {
     let stdout = '';
     let exitCode = -1;

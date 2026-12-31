@@ -578,6 +578,46 @@ describe('project-shape チェック', () => {
   });
 
   it.each([
+    { bytes: 2048, shown: 16, omission: [] },
+    { bytes: 2049, shown: 15, omission: ['ほか 1 件は省きました'] },
+  ])(
+    '16 件を並べると $bytes バイトになる予告では、$shown 件を並べる',
+    async ({ bytes, shown, omission }) => {
+      const cwd = createShapedProject();
+      const describeProblem = (directory: string, file: string): string =>
+        `${directory}: ここにソースは置けません (${directory}/${file})。使える場所: apps, packages, e2e, scripts`;
+      const directories = Array.from({ length: 16 }, (_, index) => `misplaced-${index + 10}`);
+      const unpadded = directories.map((directory) => describeProblem(directory, 'x.ts'));
+      const padding = bytes - Buffer.byteLength([NOTICE, ...unpadded].join('\n'), 'utf8');
+      const files = directories.map((_, index) => `${'x'.repeat(index === 15 ? padding : 0)}x.ts`);
+      directories.forEach((directory, index) => {
+        mkdirSync(join(cwd, directory));
+        writeFileSync(join(cwd, directory, files[index] ?? ''), 'export {};\n');
+      });
+      const problems = directories.map((directory, index) =>
+        describeProblem(directory, files[index] ?? ''),
+      );
+      expect(Buffer.byteLength([NOTICE, ...problems].join('\n'), 'utf8')).toBe(bytes);
+
+      const { checks } = await lintWithRecordingExec(cwd);
+
+      expect(checks[0]).toEqual(
+        newShapeCheck([NOTICE, ...problems.slice(0, shown), ...omission].join('\n')),
+      );
+    },
+  );
+
+  it('1 件だけで上限を超える問題は、省かずに予告に残す', async () => {
+    const cwd = createShapedProject();
+    const longKey = 'x'.repeat(2100);
+    writeFileSync(join(cwd, 'keel.config.json'), JSON.stringify({ [longKey]: true }));
+
+    const { checks } = await lintWithRecordingExec(cwd);
+
+    expect(checks[0]?.stdout.split('\n')).toEqual([NOTICE, expect.stringContaining(longKey)]);
+  });
+
+  it.each([
     ['unknown', (cwd: string) => rmSync(join(cwd, 'keel.config.json'))],
     ['invalid_config', (cwd: string) => writeFileSync(join(cwd, 'keel.config.json'), '{')],
     ['layout', (cwd: string) => rmSync(join(cwd, 'apps', 'web'), { recursive: true })],
