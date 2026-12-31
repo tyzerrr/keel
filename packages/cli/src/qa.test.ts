@@ -994,6 +994,24 @@ describe('runQa の実行記録の保存先', () => {
     expect([clean.git.dirty, edited.git.dirty]).toEqual([false, true]);
   });
 
+  it('.keel/ の外の変更は、未追跡のファイルでも追跡しているファイルでも git.dirty に数える', async () => {
+    const repo = createRepo();
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-q', '-m', 'ignore');
+    const second = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+    const third = QaRunIdSchema.parse('qr_20261220_110000_c0ffee');
+
+    const clean = await run(createWorld({ cwd: repo, realGit: true }));
+    writeFileSync(join(repo, 'untracked.txt'), 'new\n');
+    const untracked = await run(createWorld({ cwd: repo, realGit: true, runId: second }));
+    rmSync(join(repo, 'untracked.txt'));
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\ndist/\n');
+    const edited = await run(createWorld({ cwd: repo, realGit: true, runId: third }));
+
+    expect([clean.git.dirty, untracked.git.dirty, edited.git.dirty]).toEqual([false, true, true]);
+  });
+
   it('ロックを取れなかった実行は、保存先に跡を残さない', async () => {
     const world = createWorld({ alivePids: [777] });
     mkdirSync(join(world.cwd, '.keel'));
