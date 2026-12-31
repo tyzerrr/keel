@@ -1,4 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import type {
+  QaEvidence,
+  QaEvidenceHistory,
+  QaEvidenceInconsistency,
+  QaEvidenceIssue,
+  QaEvidenceKind,
+  QaEvidencePath,
+  QaMarkItem,
+} from './index.ts';
 import * as publicApi from './index.ts';
 
 describe('@keel/cli の公開 API', () => {
@@ -54,13 +63,13 @@ describe('@keel/cli の公開 API', () => {
         'newQaEvidenceAssetName',
         'parseExecParams',
         'parseQaEvidenceAssetName',
-        'parseQaEvidenceReleaseTag',
         'parseQaMark',
         'parseQaMarkValue',
         'parseQaTestTitle',
         'readQaEvidence',
         'redactDatabaseUrl',
         'renderQaMark',
+        'resolveQaEvidenceReleaseTag',
         'runCli',
         'runExec',
         'runLint',
@@ -70,5 +79,20 @@ describe('@keel/cli の公開 API', () => {
         'runVerify',
       ].sort(),
     );
+  });
+
+  it('証跡の検証が返す値の型を、名前で使える', () => {
+    type IssueOf<Code extends QaEvidenceIssue['code']> = Extract<
+      QaEvidenceIssue,
+      { readonly code: Code }
+    >;
+
+    expectTypeOf<
+      IssueOf<'contents_inconsistent'>['reason']
+    >().toEqualTypeOf<QaEvidenceInconsistency>();
+    expectTypeOf<IssueOf<'files_mismatched'>['paths']>().toEqualTypeOf<readonly QaEvidencePath[]>();
+    expectTypeOf<IssueOf<'mark_mismatched'>['items']>().toEqualTypeOf<readonly QaMarkItem[]>();
+    expectTypeOf<QaEvidence['manifest']['kind']>().toEqualTypeOf<QaEvidenceKind>();
+    expectTypeOf<QaEvidence['history']>().toEqualTypeOf<QaEvidenceHistory>();
   });
 });

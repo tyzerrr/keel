@@ -61,6 +61,72 @@ describe('listQaSecretValues', () => {
     ).toEqual(['fake%2Fpassword', 'fake-api-key', 'fake-session-secret', 'fake/password']);
   });
 
+  it('値の前後に空白や改行があっても、除いた値も集める', () => {
+    const secrets = listQaSecretValues({ API_KEY: ' fake-api-key\n' });
+
+    expect(secrets).toContain('fake-api-key');
+    expect(redact('key fake-api-key.', secrets)).toBe('key <redacted>.');
+  });
+
+  it.each([
+    'STRIPE_KEY',
+    'SESSION_KEY',
+    'APP_KEY',
+    'MASTER_KEY',
+    'JWT_KEY',
+    'SSH_KEY',
+    'HMAC_KEY',
+    'BASIC_AUTH',
+    'NPM_AUTH',
+    'GH_PAT',
+    'OTP_SEED',
+    'PGPASS',
+    'SLACK_WEBHOOK_URL',
+    'CONNECTION_STRING',
+    'app_key',
+  ])('秘密を入れる環境変数の名前 %s の値も集める', (name) => {
+    expect(listQaSecretValues({ [name]: 'fake-value-0001' })).toEqual(['fake-value-0001']);
+  });
+
+  it.each<[string, Readonly<Record<string, string>>]>([
+    ['ユーザー名の変数と同じ', { POSTGRES_USER: 'fake_user', POSTGRES_PASSWORD: 'fake_user' }],
+    ['DB 名の変数と同じ', { POSTGRES_DB: 'fake_database', POSTGRES_PASSWORD: 'fake_database' }],
+    [
+      'URL のユーザー名と同じ',
+      { DATABASE_URL: 'postgresql://fake_user@db:5432/app', DB_PASSWORD: 'fake_user' },
+    ],
+    [
+      'URL の DB 名と同じ',
+      { DATABASE_URL: 'postgresql://app@db:5432/fake_database', DB_PASSWORD: 'fake_database' },
+    ],
+    [
+      'URL のホスト名と同じ',
+      { DATABASE_URL: 'postgresql://app@fake-host:5432/app', DB_PASSWORD: 'fake-host' },
+    ],
+    ['開発用の初期値', { POSTGRES_PASSWORD: 'postgres' }],
+    ['開発用の初期値（大文字）', { ADMIN_PASSWORD: 'Password' }],
+    ['Cookie の名前', { COOKIE_NAME: 'keel_session' }],
+    ['秘密を書いたファイルの場所', { DB_PASSWORD_FILE: '/run/secrets/db' }],
+  ])('秘密ではない値は集めない: %s', (_name, env) => {
+    expect(listQaSecretValues(env)).toEqual([]);
+  });
+
+  it('ほかの変数にも同じ値があるだけでは、候補から外さない', () => {
+    expect(listQaSecretValues({ API_TOKEN: 'fake-api-token', BACKUP: 'fake-api-token' })).toEqual([
+      'fake-api-token',
+    ]);
+  });
+
+  it('ユーザー名と同じ初期値のパスワードがあっても、接続先の書き方を変えない', () => {
+    const secrets = listQaSecretValues({
+      POSTGRES_USER: 'postgres',
+      POSTGRES_PASSWORD: 'postgres',
+    });
+
+    expect(secrets).toEqual([]);
+    expect(redact('postgresql://db/app', secrets)).toBe('postgresql://db/app');
+  });
+
   it('短すぎる値、真偽値、ユーザー名と同じパスワード、パスワードの無い URL は集めない', () => {
     expect(
       listQaSecretValues({
@@ -170,6 +236,72 @@ describe('redactQaEvidenceText', () => {
     expect(tail).toBe('password=<redacted>\n');
   });
 
+  it('秘密らしい名前の下の、文字列でない番号も伏せる', () => {
+    const newReport = (password: unknown): string =>
+      JSON.stringify({ password, tokens: 12, hasToken: true, total: 12345678 }, null, 2);
+
+    expect(redact(newReport(12345678))).toBe(newReport('<redacted>'));
+    expect(redact('応答: {"password":12345678,"total":12345678,"tokens":12}')).toBe(
+      '応答: {"password":"<redacted>","total":12345678,"tokens":12}',
+    );
+  });
+
+  it('ヘッダの行に書いた秘密を伏せ、QA の Cookie とふつうの行は残す', () => {
+    const newLines = (key: string, cookie: string): string =>
+      [
+        `> x-api-key: ${key}`,
+        `Set-Cookie: ${cookie}`,
+        `cookie: ${cookie}`,
+        'Cookie: keel_qa_role=admin; keel_qa_user=u1',
+        'content-type: application/json',
+        '  --token-color: red;',
+        '  password: string;',
+        '  cookie: Cookie;',
+      ].join('\r\n');
+
+    expect(redact(newLines('fake key 1', 'sid="fake"; Path=/'))).toBe(
+      newLines('<redacted>', '<redacted>'),
+    );
+  });
+
+  it.each([
+    ['値が先', (value: string) => `x {"value":"${value}","name":"Cookie"}`],
+    ['値が先で、空白がある', (value: string) => `x { "value" : "${value}" , "name" : "Cookie" }`],
+    ['名前が先で、空白がある', (value: string) => `x { "name" : "Cookie" , "value" : "${value}" }`],
+  ])('1 行の JSON の、名前と値の組の書き方が違っても伏せる: %s', (_name, newText) => {
+    expect(redact(newText('sid=fake'))).toBe(newText('<redacted>'));
+    expect(redact(newText('keel_qa_role=admin'))).toBe(newText('keel_qa_role=admin'));
+    expect(issueWith({ name: '1-trace.network', content: newText('sid=fake') })).toBe(
+      'secret_found',
+    );
+  });
+
+  it('body という名前の短い語は、添付とみなさない', () => {
+    ['PASS', 'DONE', 'user', 'abcdefghijkl'].forEach((word) => {
+      const block = JSON.stringify({ request: { body: word } }, null, 2);
+
+      expect(redact(block)).toBe(block);
+      expect(redact(`x {"body":"${word}"}`)).toBe(`x {"body":"${word}"}`);
+    });
+    expect(redact('{"body":"/////////////w=="}')).toBe('{"body":"<binary>"}');
+  });
+
+  it('一方がもう一方の先頭と同じ 2 つの秘密は、長いほうから伏せて残りを出さない', () => {
+    const secrets = ['fake-secret-0001', 'fake-secret-0001-long'].map((value) =>
+      QaSecretValueSchema.parse(value),
+    );
+
+    expect(redact('a fake-secret-0001-long b fake-secret-0001 c', secrets)).toBe(
+      'a <redacted> b <redacted> c',
+    );
+  });
+
+  it('終わりの行が無い秘密鍵は、途中で切れたものとみなして、文章の終わりまで伏せる', () => {
+    const begin = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+
+    expect(redact(`前\n${begin}\nZmFrZQ\n後`)).toBe('前\n<redacted>');
+  });
+
   it('伏せるものが無い JSON は、1 文字も変えない', () => {
     const text = `${JSON.stringify({ total: 1, items: ['a', null, true] }, null, 2).replace(
       '1',
@@ -192,6 +324,12 @@ describe('redactQaEvidenceText', () => {
     const text = `${'{\n'.repeat(200_000)}password=fake\n`;
 
     expect(redact(text)).toBe(`${'{\n'.repeat(200_000)}password=<redacted>\n`);
+  });
+
+  it('ヘッダに似た語が 1 行に長く並んでいても、時間が長さの 2 乗に増えない', () => {
+    const text = 'cookie:'.repeat(200_000);
+
+    expect(redact(text)).toBe(text);
   });
 
   it('JSON の塊が続けて並んでいても、それぞれを開いて伏せる', () => {
@@ -261,6 +399,26 @@ describe('inspectQaTrace', () => {
     expect(issueWith(file)).toBeNull();
   });
 
+  it('画像は既知の値だけを調べ、秘密らしい形の並びでは落とさない（既知の限界）', () => {
+    const png = Buffer.concat([PNG, Buffer.from(FAKE_JWT)]);
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(FAKE_JWT)]);
+
+    expect(issueWith({ name: 'a.png', content: png })).toBeNull();
+    expect(issueWith({ name: 'a.jpeg', content: jpeg })).toBeNull();
+  });
+
+  it('画像でないファイルが 8 MiB を超える trace は、確かめられないので落とす', () => {
+    const limit = 8 * 1024 * 1024;
+    const newFile = (bytes: number, head = Buffer.alloc(0)): QaZipFixture => ({
+      name: 'resources/a.bin',
+      content: Buffer.concat([head, Buffer.alloc(bytes - head.length, '\n')]),
+    });
+
+    expect(issueWith(newFile(limit))).toBeNull();
+    expect(issueWith(newFile(limit + 1))).toBe('trace_unreadable');
+    expect(issueWith(newFile(limit + 1, PNG))).toBeNull();
+  });
+
   it('読めない trace と、trace の記録が無い zip は、確かめられないので落とす', () => {
     expect(
       inspectQaTrace({ trace: Buffer.from('broken'), secrets: SECRETS })._unsafeUnwrapErr(),
@@ -268,8 +426,8 @@ describe('inspectQaTrace', () => {
     expect(inspect([{ name: 'a.txt', content: 'x' }])._unsafeUnwrapErr()).toBe('trace_unreadable');
   });
 
-  it('一覧に載っていないすき間に隠れた既知の値も見つける', () => {
-    const trace = Buffer.concat([newQaZip(CLEAN_FILES)]);
+  it('一覧に載っていないすき間に既知の値を隠した trace は、確かめられないので落とす', () => {
+    const trace = newQaZip(CLEAN_FILES);
     const end = trace.subarray(-22);
     const comment = Buffer.from(FAKE);
     end.writeUInt16LE(comment.length, 20);
@@ -279,6 +437,6 @@ describe('inspectQaTrace', () => {
         trace: Buffer.concat([trace, comment]),
         secrets: SECRETS,
       })._unsafeUnwrapErr(),
-    ).toBe('secret_found');
+    ).toBe('trace_unreadable');
   });
 });
