@@ -55,6 +55,7 @@ import { evaluateQaCoverage, extractQaObservedCalls, newQaObligations } from './
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import { openQaRunDir } from './qa-run-store.ts';
+import { QA_E2E_ROOT } from './qa-suite-path.ts';
 import { CommandNameSchema, type DirectoryPath, DurationMsSchema } from './runner.type.ts';
 
 const TEST_TIMEOUT_MS = DurationMsSchema.parse(3_600_000);
@@ -332,7 +333,7 @@ const runQaPhases = (
           newPlaywrightConfigSource({
             e2eEntryUrl,
             baseUrl: webUrl,
-            testDir: join(cwd, 'e2e'),
+            testDir: join(cwd, QA_E2E_ROOT),
             outputDir,
           }),
         ).mapErr((cause) =>

@@ -9,13 +9,13 @@ import {
   type QaDeltaIssue,
   type QaDeltaRequest,
 } from './qa-delta.type.ts';
+import { GIT_ISOLATION_ARGS } from './qa-guard.ts';
 import { isQaSuitePath } from './qa-suite-path.ts';
 import { type CheckResult, ExecParamsSchema } from './runner.type.ts';
 
 const COMMAND_TIMEOUT_MS = 60_000;
 const NOT_ANCESTOR_EXIT_CODE = 1;
 const COMMAND_NOT_FOUND_EXIT_CODE = 127;
-const GIT_ISOLATION_ARGS: readonly string[] = ['--no-pager', '--no-replace-objects'];
 const RAW_DIFF_HEADER_PATTERN =
   /^:([0-7]{6}) ([0-7]{6}) (?:[0-9a-f]{40}|[0-9a-f]{64}) (?:[0-9a-f]{40}|[0-9a-f]{64}) [ADMT]$/;
 const SUITE_FILE_MODES: ReadonlySet<string> = new Set(['000000', '100644', '100755']);
@@ -37,7 +37,7 @@ export const classifyQaDelta = (comparison: QaCommitComparison): QaDelta => {
     .map(({ path }) => path);
   return first === undefined
     ? { kind: 'suite' }
-    : { kind: 'other', reason: 'outside_suite', paths: [first, ...rest] };
+    : { kind: 'other', reason: 'not_suite_file', paths: [first, ...rest] };
 };
 
 const runGit = (

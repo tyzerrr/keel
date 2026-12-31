@@ -31,7 +31,7 @@ export type QaDelta =
   | { readonly kind: 'other'; readonly reason: 'not_descendant' }
   | {
       readonly kind: 'other';
-      readonly reason: 'outside_suite';
+      readonly reason: 'not_suite_file';
       readonly paths: readonly [QaFilePath, ...QaFilePath[]];
     };
 

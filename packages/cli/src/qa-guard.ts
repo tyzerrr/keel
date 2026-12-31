@@ -435,7 +435,7 @@ export const acquireQaLaneLock = (
     );
 };
 
-const GIT_ISOLATION_ARGS: readonly string[] = [
+export const GIT_ISOLATION_ARGS: readonly string[] = [
   '--no-pager',
   '--no-replace-objects',
   '-c',
