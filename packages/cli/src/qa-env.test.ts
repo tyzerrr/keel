@@ -502,10 +502,14 @@ describe('機械全体のロック', () => {
 
       const result = await world.session.preparePreflight({ cwd: world.cwd });
       const held = listMachineLocks(world.homeDir);
+      const owner: unknown = JSON.parse(
+        readFileSync(join(world.homeDir, '.keel', 'locks', 'port-3101.lock'), 'utf8'),
+      );
       await world.session.teardown();
 
       expect(result._unsafeUnwrap()).toBeUndefined();
       expect(held).toEqual(expected);
+      expect(owner).toMatchObject({ pid: 4242, runId: RUN_ID });
       expect(listMachineLocks(world.homeDir)).toEqual([]);
     },
   );
@@ -603,7 +607,29 @@ describe('機械全体のロック', () => {
     expect(log).toContain('~/.keel/locks/port-3101.lock');
     expect(log).toContain('pid=777');
     expect(log).toContain(RUN_ID_2);
+    expect(log).toContain('acquiredAt=2026-12-31T00:00:00.000Z');
+    expect(log).toContain('その実行が残したプロセスは止めていません');
     expect(world.kills).toEqual([]);
+  });
+
+  it('作業ディレクトリのロックを取れなければ、機械全体のロックには触れない', async () => {
+    const world = createWorld({ mode: 'full', alivePids: [777] });
+    mkdirSync(join(world.cwd, '.keel'), { recursive: true });
+    writeFileSync(
+      join(world.cwd, '.keel', 'qa.lock'),
+      JSON.stringify({
+        pid: 777,
+        pgids: [],
+        runId: RUN_ID_2,
+        acquiredAt: '2026-12-31T00:00:00.000Z',
+      }),
+    );
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(result._unsafeUnwrapErr().code).toBe('lane_busy');
+    expect(existsSync(join(world.homeDir, '.keel'))).toBe(false);
   });
 
   it('奪っていない実行は、machine-lock.log を作らない', async () => {
