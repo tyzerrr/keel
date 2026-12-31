@@ -216,7 +216,7 @@ export const noImplicitPartialSearchInE2eRule = createRule<[], 'noImplicitPartia
     schema: [],
     messages: {
       noImplicitPartialSearch:
-        '検索語と異なる文字列がヒットすることを期待しており、部分一致または前方一致を前提にしています。期待する文字列の全文で検索し直してください。一致方法そのものを検証する場合は、Assumption（[A<n>] または [<接頭辞>-A<n>]、例: [A4]、[P2A1-A1]）を oracle とするテストに分けてください。',
+        '検索語と異なる文字列がヒットすることを期待しており、部分一致または前方一致を前提にしています。期待する文字列の全文で検索し直してください。一致方法そのものを検証する場合は、Assumption（[A<n>] または [<接頭辞>-A<n>]、例: [A4]、[W3-A12]）を oracle とするテストに分けてください。',
     },
   },
   defaultOptions: [],
