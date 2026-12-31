@@ -10,8 +10,8 @@ import {
   newUnauthenticatedError,
   newUnavailableError,
 } from './errors.ts';
-import { toHttpResponse } from './http-error.ts';
-import { ApiErrorResponseSchema } from './http-error.type.ts';
+import { HTTP_ERROR_MAPPING, toHttpResponse } from './http-error.ts';
+import { ApiErrorResponseSchema, ErrorCodeSchema } from './http-error.type.ts';
 
 describe('toHttpResponse', () => {
   it('InvalidArgument は 400 と項目エラーを返し、リトライ不可とする', () => {
@@ -151,5 +151,21 @@ describe('toHttpResponse', () => {
 
     expect(response.body.error.message).toBe('メンテナンス中です');
     expect(ApiErrorResponseSchema.safeParse(response.body).success).toBe(true);
+  });
+
+  it('HTTP_ERROR_MAPPING は ErrorCodeSchema の全コードを重複なく対応づける', () => {
+    const mappedCodes = Object.values(HTTP_ERROR_MAPPING).map((entry) => entry.code);
+
+    expect(mappedCodes.toSorted()).toEqual([...ErrorCodeSchema.options].toSorted());
+    expect(HTTP_ERROR_MAPPING.InvalidArgument).toEqual({
+      status: 400,
+      code: 'INVALID_ARGUMENT',
+      retryable: false,
+    });
+    expect(HTTP_ERROR_MAPPING.Aborted).toEqual({
+      status: 409,
+      code: 'ABORTED',
+      retryable: true,
+    });
   });
 });
