@@ -617,6 +617,24 @@ describe('project-shape チェック', () => {
     expect(checks[0]?.stdout.split('\n')).toEqual([NOTICE, expect.stringContaining(longKey)]);
   });
 
+  it('2 件目で上限を超える予告では、先頭の 1 件だけを並べて、省いた件数を伝える', async () => {
+    const cwd = createShapedProject();
+    const [first = '', second = ''] = ['a', 'b'].map((letter) => letter.repeat(250));
+    [first, second].forEach((directory) => {
+      const nested = join(cwd, directory, 'n'.repeat(250), 'n'.repeat(250));
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(join(nested, 'x.ts'), 'export {};\n');
+    });
+
+    const { checks } = await lintWithRecordingExec(cwd);
+
+    expect(checks[0]?.stdout.split('\n')).toEqual([
+      NOTICE,
+      expect.stringContaining(`${first}: ここにソースは置けません`),
+      'ほか 1 件は省きました',
+    ]);
+  });
+
   it.each([
     ['unknown', (cwd: string) => rmSync(join(cwd, 'keel.config.json'))],
     ['invalid_config', (cwd: string) => writeFileSync(join(cwd, 'keel.config.json'), '{')],
