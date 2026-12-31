@@ -396,7 +396,7 @@ describe('runQa の正常系ライフサイクル', () => {
         pid: 4242,
         pgids: [9101, 9102],
         runId: RUN_ID,
-        acquiredAt: '1970-01-01T00:00:00.010Z',
+        acquiredAt: '1970-01-01T00:00:00.000Z',
       }),
     );
     expect(existsSync(join(world.cwd, RUN_DIR, 'report.json'))).toBe(true);
@@ -958,6 +958,21 @@ describe('runQa の実行記録の保存先', () => {
     expect(readdirSync(join(world.runsDir, 'local'))).toEqual([
       expect.stringMatching(/^invoice-[0-9a-f]{8}$/),
     ]);
+  });
+
+  it('.keel/ を無視していないリポジトリで 2 回流しても、git.dirty は false のまま', async () => {
+    const repo = createRepo();
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-q', '-m', 'ignore');
+    const second = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+
+    const reports = [
+      await run(createWorld({ cwd: repo, realGit: true })),
+      await run(createWorld({ cwd: repo, realGit: true, runId: second })),
+    ];
+
+    expect(reports.map((report) => report.git.dirty)).toEqual([false, false]);
   });
 
   it('ロックを取れなかった実行は、保存先に跡を残さない', async () => {

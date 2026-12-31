@@ -476,7 +476,7 @@ const pickDatabaseService = (services: readonly string[]): string | null =>
   (services.length === 1 ? (services[0] ?? null) : null);
 
 export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => {
-  const { mode, runId, excludeKeelFromGitDirty, deps, localPaths } = params;
+  const { mode, runId, deps, localPaths } = params;
   const stepFailure = newStepFailure(localPaths, params.redactStepOutput ?? keepStepOutput);
   const phases: QaPhaseResult[] = [];
   const daemons: QaDaemonHandle[] = [];
@@ -548,13 +548,15 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       ),
     );
 
-  const collectGitState = (): ResultAsync<void, never> => {
-    const statusArgs =
-      excludeKeelFromGitDirty === true
-        ? ['status', '--porcelain', '--', ':(top)', ':(exclude).keel']
-        : ['status', '--porcelain'];
-    return runOptionalGit(STEP_GIT_REV_PARSE, ['rev-parse', 'HEAD']).andThen((head) =>
-      runOptionalGit(STEP_GIT_STATUS, statusArgs).map((status) => {
+  const collectGitState = (): ResultAsync<void, never> =>
+    runOptionalGit(STEP_GIT_REV_PARSE, ['rev-parse', 'HEAD']).andThen((head) =>
+      runOptionalGit(STEP_GIT_STATUS, [
+        'status',
+        '--porcelain',
+        '--',
+        ':(top)',
+        ':(exclude).keel',
+      ]).map((status) => {
         const shaParsed =
           head?.ok === true && head.stdout.length > 0
             ? QaGitShaSchema.safeParse(head.stdout)
@@ -563,7 +565,6 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         gitDirty = status?.ok === true && status.stdout.length > 0;
       }),
     );
-  };
 
   const checkPort = (port: Port): ResultAsync<void, QaFailure> =>
     deps
@@ -616,22 +617,20 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         ),
       )
       .asyncAndThen((validCwd) =>
-        collectGitState()
-          .andThen(() =>
-            acquireQaLaneLock(
-              { cwd: validCwd, runId },
-              {
-                now: deps.now,
-                currentPid: deps.currentPid,
-                isProcessAlive: deps.isProcessAlive,
-                killProcessGroup: deps.killProcessGroup,
-              },
-            ),
-          )
-          .andThen((acquired) => {
+        acquireQaLaneLock(
+          { cwd: validCwd, runId },
+          {
+            now: deps.now,
+            currentPid: deps.currentPid,
+            isProcessAlive: deps.isProcessAlive,
+            killProcessGroup: deps.killProcessGroup,
+          },
+        )
+          .asyncAndThen((acquired) => {
             lock = acquired;
-            return openRunDir(validCwd);
+            return collectGitState();
           })
+          .andThen(() => openRunDir(validCwd))
           .map((directory) => {
             runDir = directory;
           }),

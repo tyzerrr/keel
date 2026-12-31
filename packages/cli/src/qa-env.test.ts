@@ -74,7 +74,7 @@ const createWorld = (options: {
   readonly busyPorts?: readonly number[];
   readonly health?: (url: QaUrl) => QaHealthProbe;
   readonly config?: unknown;
-  readonly excludeKeelFromGitDirty?: boolean;
+  readonly onExec?: (params: ExecParams, cwd: DirectoryPath) => void;
   readonly onSpawn?: (cwd: DirectoryPath) => void;
   readonly openRunDir?: QaOpenRunDir;
 }) => {
@@ -103,6 +103,7 @@ const createWorld = (options: {
     homeDir: DirectoryPathSchema.parse('/home/tester'),
     exec: (params) => {
       calls.push(params);
+      options.onExec?.(params, cwd);
       clock += 5;
       if (params.name === 'git-rev-parse') {
         return okAsync(newCheckResult(params.name, '1111111111111111111111111111111111111111'));
@@ -165,9 +166,6 @@ const createWorld = (options: {
     ...(options.mode === 'api'
       ? { runDirSubdir: 'qa-seed-runs' }
       : { runDirSubdir: 'qa-runs', openRunDir: options.openRunDir ?? openRunDir }),
-    ...(options.excludeKeelFromGitDirty === undefined
-      ? {}
-      : { excludeKeelFromGitDirty: options.excludeKeelFromGitDirty }),
     deps: resolveQaDeps(rawDeps),
     localPaths: QaLocalPathsSchema.parse({ projects: [cwd], homes: ['/home/tester'] }),
   });
@@ -416,25 +414,32 @@ describe('createQaEnvSession', () => {
     expect(lstatSync(join(world.cwd, '.keel', 'qa-seed-runs', RUN_ID)).isDirectory()).toBe(true);
   });
 
-  it('excludeKeelFromGitDirty が true のときだけ git status から .keel を除外し、省略時は従来の引数を保つ', async () => {
-    const defaultWorld = createWorld({ mode: 'full' });
-    await defaultWorld.session.preparePreflight({ cwd: defaultWorld.cwd });
-    await defaultWorld.session.teardown();
+  it.each(['full', 'api'] as const)(
+    '%s モードの git の状態は、ロックを取った後に、.keel を除いて読む',
+    async (mode) => {
+      const lockedAtGit: (readonly [string, boolean])[] = [];
+      const world = createWorld({
+        mode,
+        onExec: ({ name }, cwd) => {
+          lockedAtGit.push([name, existsSync(join(cwd, '.keel', 'qa.lock'))]);
+        },
+      });
 
-    const excludedWorld = createWorld({ mode: 'api', excludeKeelFromGitDirty: true });
-    await excludedWorld.session.preparePreflight({ cwd: excludedWorld.cwd });
-    await excludedWorld.session.teardown();
+      await world.session.preparePreflight({ cwd: world.cwd });
+      await world.session.teardown();
 
-    const defaultGitStatus = defaultWorld.calls.find((call) => call.name === 'git-status');
-    const excludedGitStatus = excludedWorld.calls.find((call) => call.name === 'git-status');
-    expect(defaultGitStatus?.args).toEqual(['--no-pager', 'status', '--porcelain']);
-    expect(excludedGitStatus?.args).toEqual([
-      '--no-pager',
-      'status',
-      '--porcelain',
-      '--',
-      ':(top)',
-      ':(exclude).keel',
-    ]);
-  });
+      expect(lockedAtGit).toEqual([
+        ['git-rev-parse', true],
+        ['git-status', true],
+      ]);
+      expect(world.calls.find((call) => call.name === 'git-status')?.args).toEqual([
+        '--no-pager',
+        'status',
+        '--porcelain',
+        '--',
+        ':(top)',
+        ':(exclude).keel',
+      ]);
+    },
+  );
 });
