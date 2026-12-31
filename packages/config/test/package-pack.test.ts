@@ -59,6 +59,7 @@ const ALWAYS_FORBIDDEN_PATH_RULES: readonly {
 }[] = [
   { label: 'test file', pattern: /(?:^|\/)[^/]+\.test\.[^/]+$/ },
   { label: 'spec file', pattern: /(?:^|\/)[^/]+\.spec\.[^/]+$/ },
+  { label: 'testing/ 配下のファイル', pattern: /(?:^|\/)testing\// },
   { label: 'snapshot file', pattern: /(?:^|\/)__snapshots__\// },
   { label: 'vitest config file', pattern: /(?:^|\/)vitest\.config\.[^/]+$/ },
   { label: 'node_modules entry', pattern: /(?:^|\/)node_modules\// },
@@ -282,6 +283,7 @@ describe('梱包検査ロジックの単体テスト', () => {
         'dist/index.js',
         'dist/cli.test.d.ts',
         'dist/cli.spec.js',
+        'dist/testing/fixture.d.ts',
         'presets/foo.test.ts',
         'test/__snapshots__/bar.snap',
         'tsconfig.json',
@@ -296,6 +298,7 @@ describe('梱包検査ロジックの単体テスト', () => {
     expect(violations).toEqual([
       '@keel/example: tarball に含めてはいけない spec file が入っています: dist/cli.spec.js',
       '@keel/example: tarball に含めてはいけない test file が入っています: dist/cli.test.d.ts',
+      '@keel/example: tarball に含めてはいけない testing/ 配下のファイル が入っています: dist/testing/fixture.d.ts',
       '@keel/example: tarball に含めてはいけない node_modules entry が入っています: node_modules/pkg/index.js',
       '@keel/example: tarball に含めてはいけない test file が入っています: presets/foo.test.ts',
       '@keel/example: exports 等で公開していない src/ 配下のファイル が tarball に入っています: src/internal.ts',
@@ -304,6 +307,19 @@ describe('梱包検査ロジックの単体テスト', () => {
       '@keel/example: exports 等で公開していない tsconfig file が tarball に入っています: tsconfig.json',
       '@keel/example: tarball に含めてはいけない vitest config file が入っています: vitest.config.ts',
     ]);
+  });
+
+  it('公開しているファイル dist/testing.js は、testing/ 配下のファイルとはみなさない', () => {
+    expect(
+      checkPackedFiles({
+        packageName: '@keel/example',
+        manifest: {
+          name: '@keel/example',
+          exports: { './testing': { types: './dist/testing.d.ts', import: './dist/testing.js' } },
+        },
+        packedPaths: ['package.json', 'dist/testing.js', 'dist/testing.d.ts'],
+      }),
+    ).toEqual([]);
   });
 
   it('exports で明示的に公開した src/ と tsconfig プリセットは許可し、未公開なら拒否する', () => {
