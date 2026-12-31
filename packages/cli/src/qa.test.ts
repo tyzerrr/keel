@@ -699,7 +699,7 @@ describe('runQa の PREFLIGHT 失敗', () => {
 
   it('保護パスの改ざんは protectedDiff 付きで exit 6', async () => {
     const world = createWorld({
-      steps: { 'git:diff': { stdout: 'e2e/qa/invoice.qa.spec.ts\n' } },
+      steps: { 'git:diff': { stdout: 'e2e/qa/invoice.qa.spec.ts\0' } },
     });
     const report = await run(world, { qaSha: QA_SHA });
     expect(report).toMatchObject({

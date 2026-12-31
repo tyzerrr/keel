@@ -52,7 +52,7 @@
 - 変更してよいのはアプリのコードとアプリ側の単体・結合テスト（`apps/**`・`packages/**` など）のみである。失敗している E2E テストや `.keel/qa-runs/<runId>/` 配下の証跡（trace・screenshot・log）を読むことは構わない。
 - 以下のパス・設定は `keel qa run --qa-sha` が改ざんとして検知するため一切変更・追加・削除しない:
   - `e2e/**`（未追跡ファイルの作成や git インデックス操作も含む）
-  - `pnpm-workspace.yaml`、`.npmrc`、`.pnpmfile.cjs`、`.pnpmfile.mjs`、`patches`
+  - `pnpm-workspace.yaml`、`.npmrc`、`.pnpmfile.cjs`、`.pnpmfile.mjs`、`patches`、`keel.config.json`、`.keel-sha`
   - ルート `package.json` の `scripts`・`pnpm`・`resolutions`、および `@keel/*`・`@playwright/test`・`playwright`・`eslint-plugin-playwright` の依存指定
 - `apps/api/src/__qa/**`（QA のシード・リセット・QA 用サーバー。`*.test.ts` は除く）も一切変更・追加・削除しない（`keel qa run` はこのパスの変更を検知しないため、オーケストレーターが `git diff --name-only <40桁のQA_SHA>..HEAD` で確かめる）。ここに原因があると分かったら、変更せずに返却すること（オーケストレーターがハーネス整合 PR として扱う）。
 - 5 ファイルを超える修正になる場合は、1 PR = 1 変更意図・5 ファイル以内で分割できるよう、意図ごとにコミットを分けること。`pnpm-lock.yaml` は変更しない。
@@ -103,8 +103,13 @@ jq -r --arg id '<testId>' '
      2. 比較の基準にする実行で**合格していたテストが新たに失敗した** → 自分の変更による退行である。試行を 1 回消費して次の試行で直す。
      3. 修正対象の失敗がすべて消えて退行も無く、残った失敗が**別の失敗**（修正によりテストが先へ進んで別の理由で落ちたもの）または既存の修正対象外だけになった → このラウンドの目的は達成とし、**試行を消費せずに**作業を終了して返却する（別の失敗がテスト側の誤りか別の不具合かは QA 側が L7 で判定し直すため、自分で判断して直しにいかない）。
    - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）:
-     1. 未追跡・無視ファイルが原因のとき → そのファイルだけを削除する（コミットは打ち消さない）。
+     1. 未追跡・無視ファイルが原因のとき
+        - `error.code === "protected_e2e_modified"`（`e2e/**`）→ そのファイルだけを削除する（コミットは打ち消さない）。
+        - `error.code === "protected_config_modified"`（`keel.config.json`・`.keel-sha`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches`）→ **削除しない**（Git に入っていないので戻せず、消すとガードが通って既定の設定のまま QA が動く）。Git へ入れることも自分ではしない（`.npmrc` などは認証情報を含みうる）。`error.message` と `guard.protectedDiff` を添えて返却する（ファイルの中身は写さない）。`error.message` に「Git から外されています」と出たときも同じ。
      2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code === "forbidden_qa_artifact_tracked"` は打ち消さず、次の 3 のとおりに直す。
+        - `error.code === "protected_config_modified"` のときは、打ち消す前に、`guard.protectedDiff` のパスごとに `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- <パス>` を動かす（`package.json#<key>` の形の項目は除く）。
+          - 出力が空のパスが 1 つでもあれば、`QA_SHA` に無かった保護対象の設定を後から Git へ足している。**どのコミットも `git revert` しない**（打ち消すとファイルごと消え、ガードが通って既定の設定のまま QA が動く）。そのパスについて、上の `git log` に `--diff-filter=A` を付けて出た SHA を添えて返却する。
+          - どのパスにも出力があれば、`QA_SHA` にあった設定の変更である（消してから入れ直した場合も含む）。上のとおり、新しい順に打ち消す。`error.message` に「意図した変更なら……凍結し直してください」と出ても、自分では凍結し直さない（修正ワーカーは保護対象を変えないため。必要な変更だと考えるときは、打ち消した後に理由を返却に書く）。
      3. `forbidden_qa_artifact_tracked`（`.keel/qa-seed.json` が Git に入っている）のとき → 次の順に直す:
         - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- .keel/qa-seed.json` に出力があれば、`QA_SHA` 自体に入っているので、直さずに返却する。
         - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only HEAD -- .keel/qa-seed.json` の出力を控えてから、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f --ignore-unmatch .keel/qa-seed.json` で外す（手元のファイルは消えない。既に外してある状態からやり直しても失敗しない）。控えた出力があったとき（コミットに入っていたとき）だけコミットする。出力が空だったとき（ステージしただけ）は、コミットするものが無いのでコミットしない。
@@ -366,7 +371,7 @@ jq '{
 GH_PAGER=cat PAGER=cat git --no-pager diff <直前のラウンドのブランチ>..HEAD
 ```
 
-確認基準: `git status --porcelain` が空、`diff --name-only <QA_SHA>..HEAD` に `e2e/`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches/`・`apps/api/src/__qa/`（`*.test.ts` を除く）・`pnpm-lock.yaml` が無いこと（`apps/api/src/__qa/` は `keel qa run` が検知しないためオーケストレーターがこの出力で確かめる。ルート `package.json` が含まれる場合は保護キー不変を確認）、`report.json` の `git.sha == HEAD`・`git.dirty == false`・`guard.ok == true`（`guard_violation` を除く）・`guard.qaSha == <QA_SHA>`（ただし最後の検証実行が `usage_error` または `lock_unavailable` で終わった場合は `report.json` が保存されないので 3 の確認を行わず、返却された `category` で L6 の 3 へ進む）。
+確認基準: `git status --porcelain` が空、`diff --name-only <QA_SHA>..HEAD` に `e2e/`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches/`・`keel.config.json`・`.keel-sha`・`apps/api/src/__qa/`（`*.test.ts` を除く）・`pnpm-lock.yaml` が無いこと（`apps/api/src/__qa/` は `keel qa run` が検知しないためオーケストレーターがこの出力で確かめる。ルート `package.json` が含まれる場合は保護キー不変を確認）、`report.json` の `git.sha == HEAD`・`git.dirty == false`・`guard.ok == true`（`guard_violation` を除く）・`guard.qaSha == <QA_SHA>`（ただし最後の検証実行が `usage_error` または `lock_unavailable` で終わった場合は `report.json` が保存されないので 3 の確認を行わず、返却された `category` で L6 の 3 へ進む）。
 
 ### 4.3 L2 — QA スイート PR の確認（`e2e/qa/**` のみ・5 ファイル以内・正しい base）
 
