@@ -354,13 +354,13 @@ export const noRawRouteRegistrationRule = createRule<
     schema: [],
     messages: {
       rawRouteRegistration:
-        'Hono のメソッドでルートを直接登録しないでください。認可の宣言（requireRole / publicRoute / access）を通らず、featuremap.json と openapi.json にも出ません。createRoute と app.openapi、または keelRoute / keelPublicRoute を使ってください。',
+        'Hono のメソッドでルートを直接登録しないでください。認可の宣言（access）を通らず、featuremap.json と openapi.json にも出ません。@keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義し、createKeelApp の routes に渡してください。',
       rawDocument:
         'OpenAPI 文書をアプリから配らないでください。認証なしで全エンドポイントが読めます。コミット済みの openapi.json を使ってください。',
       rawMiddleware:
-        'app.use でミドルウェアを足さないでください。認可はルートの定義で宣言します。全体に効かせる処理は createKeelApp のオプションで渡してください。routes を渡した後の app.use は、どのルートにも効きません。',
+        'app.use でミドルウェアを足さないでください。認可は @keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute の定義で宣言し、認証やエラー報告は createKeelApp のオプション（authenticate / reportInternalError）で渡してください。',
       disallowedMember:
-        'アプリから使えるメンバーは openapi / fetch / request だけです（{{name}} は使えません）。ルートは createRoute と app.openapi、または keelRoute / keelPublicRoute で宣言し、全体に効かせる処理は createKeelApp のオプションで渡してください。文書を読む処理は、@keel/runtime/http の関数へ app をそのまま渡してください。',
+        'アプリから使えるメンバーは openapi / fetch / request だけです（{{name}} は使えません）。ルートは @keel/runtime/http の keelPublicRoute / keelRoute / keelMutationRoute で定義して createKeelApp の routes に渡し、認証やエラー報告は createKeelApp のオプション（authenticate / reportInternalError）で渡してください。文書を読む処理は、@keel/runtime/http の関数へ app をそのまま渡してください。',
     },
   },
   defaultOptions: [],
