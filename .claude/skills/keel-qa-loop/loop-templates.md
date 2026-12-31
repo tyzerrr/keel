@@ -109,7 +109,7 @@ jq -r --arg id '<testId>' '
      2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code === "forbidden_qa_artifact_tracked"` は打ち消さず、次の 3 のとおりに直す。
         - `error.code === "protected_config_modified"` のときは、打ち消す前に、`guard.protectedDiff` のパスごとに `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- <パス>` を動かす（`package.json#<key>` の形の項目は除く）。
           - 出力が空のパスが 1 つでもあれば、`QA_SHA` に無かった保護対象の設定を後から Git へ足している。**どのコミットも `git revert` しない**（打ち消すとファイルごと消え、ガードが通って既定の設定のまま QA が動く）。そのパスについて、上の `git log` に `--diff-filter=A` を付けて出た SHA を添えて返却する。
-          - どのパスにも出力があれば、`QA_SHA` にあった設定の変更である（消してから入れ直した場合も含む）。上のとおり、新しい順に打ち消す。
+          - どのパスにも出力があれば、`QA_SHA` にあった設定の変更である（消してから入れ直した場合も含む）。上のとおり、新しい順に打ち消す。`error.message` に「意図した変更なら……凍結し直してください」と出ても、自分では凍結し直さない（修正ワーカーは保護対象を変えないため。必要な変更だと考えるときは、打ち消した後に理由を返却に書く）。
      3. `forbidden_qa_artifact_tracked`（`.keel/qa-seed.json` が Git に入っている）のとき → 次の順に直す:
         - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- .keel/qa-seed.json` に出力があれば、`QA_SHA` 自体に入っているので、直さずに返却する。
         - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only HEAD -- .keel/qa-seed.json` の出力を控えてから、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f --ignore-unmatch .keel/qa-seed.json` で外す（手元のファイルは消えない。既に外してある状態からやり直しても失敗しない）。控えた出力があったとき（コミットに入っていたとき）だけコミットする。出力が空だったとき（ステージしただけ）は、コミットするものが無いのでコミットしない。

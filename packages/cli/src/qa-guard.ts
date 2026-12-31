@@ -700,7 +700,10 @@ const describeProtectedConfigViolation = ({
   readonly hiddenFromGit: readonly QaFilePath[];
 }): string =>
   [
-    { paths: changed, reason: `--qa-sha ${qaSha} 以降に保護された設定が変更されています` },
+    {
+      paths: changed,
+      reason: `--qa-sha ${qaSha} 以降に保護された設定が変更されています。--qa-sha を外して実行しないでください。意図していない変更なら、凍結の時の中身に戻してください（凍結の時に Git に無かったファイルは、消さずに人に確かめてください）。意図した変更なら、認証情報などの秘密が無いことを確かめてからコミットへ入れ、そのコミット以降で QA を凍結し直してください`,
+    },
     {
       paths: removedFromGit,
       reason: `--qa-sha ${qaSha} 以降に保護された設定が変更されています（凍結の時は Git に入っていましたが、その後 Git から外されています）。凍結し直さず、凍結の時の中身で Git に戻してください`,

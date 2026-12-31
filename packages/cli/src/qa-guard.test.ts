@@ -720,6 +720,9 @@ describe('verifyQaShaGuards (c)', () => {
   const CHECK_SECRETS = '認証情報などの秘密が無いことを確かめて';
   const REFREEZE = '凍結し直してください';
 
+  const describeChanged = (qaSha: string, paths: readonly string[]): string =>
+    `--qa-sha ${qaSha} 以降に保護された設定が変更されています。--qa-sha を外して実行しないでください。意図していない変更なら、凍結の時の中身に戻してください（凍結の時に Git に無かったファイルは、消さずに人に確かめてください）。意図した変更なら、認証情報などの秘密が無いことを確かめてからコミットへ入れ、そのコミット以降で QA を凍結し直してください: ${paths.join(', ')}`;
+
   const createReposWithFileOutsideGit = (
     fileName: string,
   ): readonly ReturnType<typeof createQaRepo>[] => {
@@ -889,8 +892,47 @@ describe('verifyQaShaGuards (c)', () => {
 
     const { message, protectedDiff } = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
     expect(protectedDiff).toEqual(['.npmrc', 'keel.config.json']);
-    expect(message).toContain(`${CHANGED}: keel.config.json`);
-    expect(message.indexOf('.npmrc')).toBeGreaterThan(message.indexOf(OUTSIDE_GIT));
+    const parts = message.split(' / ');
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toBe(describeChanged(qaSha, ['keel.config.json']));
+    expect(parts[1]).toContain(OUTSIDE_GIT);
+    expect(parts[1]).toMatch(/: \.npmrc$/);
+  });
+
+  it.each([
+    ['keel.config.json', 'keel.config.json', '{"roles":["admin"],"qa":{"apiPort":3999}}\n'],
+    ['pnpm-workspace.yaml', 'pnpm-workspace.yaml', 'packages:\n  - fake/*\n'],
+    [
+      'package.json',
+      'package.json#scripts',
+      `${JSON.stringify({ ...basePackageJson, scripts: { e2e: 'true' } })}\n`,
+    ],
+  ])(
+    '%s の変更で止まるときは、戻し方と凍結し直し方と、--qa-sha を外さないことを文面に出し、戻すと通過する',
+    async (fileName, shownPath, next) => {
+      const { cwd, qaSha } = createQaRepoWithKeelFiles();
+      const frozen = readFileSync(join(cwd, fileName), 'utf8');
+
+      writeFileSync(join(cwd, fileName), next);
+      commitAll(cwd, 'chore: change the setting');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().message).toBe(
+        describeChanged(qaSha, [shownPath]),
+      );
+
+      writeFileSync(join(cwd, fileName), frozen);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
+  it('凍結の後に Git へ足した設定が 2 つあれば、消さないことを文面に出し、パスを文の最後に並べる', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.keel-sha'), `${'a'.repeat(40)}\n`);
+    writeFileSync(join(cwd, 'keel.config.json'), '{}\n');
+    commitAll(cwd, 'chore: add keel files');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().message).toBe(
+      describeChanged(qaSha, ['.keel-sha', 'keel.config.json']),
+    );
   });
 
   it('Git に入っていれば、.gitignore に書かれていても通過する', async () => {
