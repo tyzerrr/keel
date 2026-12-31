@@ -53,14 +53,6 @@ export const BASELINE_CASES = [
     code: "import { createRoute } from '@hono/zod-openapi';\nexport const route = createRoute({ method: 'get', path: '/api/invoices', responses: {} });\n",
   },
   {
-    name: 'baseline-inline-openapi',
-    guardedRule: '@keel/require-route-auth-middleware',
-    technique: '素直な違反（インライン app.openapi 基準確認）',
-    filePath: ROUTE_FILE,
-    expectedRules: ['@keel/require-route-auth-middleware'],
-    code: `import { newKeelContext } from '@keel/runtime/http';\nexport const register = (app: { readonly openapi: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }): void => {\n  app.openapi({ method: 'get', path: '/api/invoices', responses: {} }, ${VALID_OPENAPI_HANDLER});\n};\n`,
-  },
-  {
     name: 'baseline-no-swallowed-result',
     guardedRule: '@keel/no-swallowed-result',
     technique: '素直な違反（エラーを見ない orElse の基準確認）',
@@ -113,14 +105,6 @@ export const CLOSED_EVASION_CASES = [
     filePath: DB_FILE,
     expectedRules: ['functional/no-let', '@keel/no-raw-db'],
     code: 'export const run = (db: { readonly select: () => unknown }): unknown => {\n  let handle: { readonly select: () => unknown } = { select: () => null };\n  handle = db;\n  return handle.select();\n};\n',
-  },
-  {
-    name: 'reassign-let-inline-openapi',
-    guardedRule: '@keel/require-route-auth-middleware',
-    technique: '再代入（let でインラインルート設定を差し替え）',
-    filePath: ROUTE_FILE,
-    expectedRules: ['functional/no-let', '@keel/require-route-auth-middleware'],
-    code: `import { newKeelContext } from '@keel/runtime/http';\nexport const register = (app: { readonly openapi: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }): void => {\n  let cfg: unknown = null;\n  cfg = { method: 'get', path: '/api/invoices', responses: {} };\n  app.openapi(cfg, ${VALID_OPENAPI_HANDLER});\n};\n`,
   },
   {
     name: 'reassign-param-raw-db',
@@ -377,14 +361,6 @@ export const CLOSED_EVASION_CASES = [
     filePath: ROUTE_FILE,
     expectedRules: ['no-restricted-imports'],
     code: `import { createRoute } from '@hono/zod-openapi';\nimport { newKeelContext, requireRole } from '@keel/runtime/http';\nexport const register = (input: { readonly enabled: boolean; readonly app: { readonly openapi: (r: unknown, h?: unknown) => unknown } }): unknown => {\n  const fn = input.enabled ? createRoute : input.app.openapi;\n  return fn({ method: 'get', path: '/api/invoices', middleware: [requireRole(['admin'])], responses: {} }, ${VALID_OPENAPI_HANDLER});\n};\n`,
-  },
-  {
-    name: 'indirect-openapi-spread-pr224-f2',
-    guardedRule: '@keel/require-route-auth-middleware',
-    technique: '間接呼び出し（app.openapi スプレッド引数・#224 F2）',
-    filePath: ROUTE_FILE,
-    expectedRules: ['@keel/require-keel-context'],
-    code: `import { newKeelContext } from '@keel/runtime/http';\nexport const register = (app: { readonly openapi: (...args: readonly unknown[]) => void }): void => {\n  app.openapi(...[{ method: 'get', path: '/api/invoices', responses: {} }, ${VALID_OPENAPI_HANDLER}]);\n};\n`,
   },
   {
     name: 'accessor-getter-delete',
