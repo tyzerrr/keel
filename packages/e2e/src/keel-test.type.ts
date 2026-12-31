@@ -19,6 +19,7 @@ import type { QA_NOW_HEADER } from '@keel/runtime/qa-protocol';
 import type {
   APIResponse,
   BrowserContext,
+  CDPSession,
   Clock,
   ConsoleMessage,
   Page,
@@ -53,6 +54,7 @@ import type {
 const INVALID_QA_SCENARIO = 'シナリオ名が不正です';
 const INVALID_QA_API_PATH = 'API パスが不正です';
 const INVALID_QA_API_PATH_PREFIX = 'API パスは / または http(s):// で始めてください';
+const INVALID_RESPONSE_BODY_BUFFER_SIZE = '応答本文の保持サイズは 1 以上の整数で指定してください';
 const INVALID_QA_SEED_RESULT = 'QA リセットのレスポンス形式が不正です';
 
 export const QaScenarioSchema = z
@@ -177,16 +179,35 @@ export type KeelPage = {
   readonly clock: KeelClock;
 };
 
+export const ResponseBodyBufferSizeSchema = z
+  .number({ invalid_type_error: INVALID_RESPONSE_BODY_BUFFER_SIZE })
+  .int(INVALID_RESPONSE_BODY_BUFFER_SIZE)
+  .positive(INVALID_RESPONSE_BODY_BUFFER_SIZE)
+  .brand<'ResponseBodyBufferSize'>();
+
+export type ResponseBodyBufferSize = z.infer<typeof ResponseBodyBufferSizeSchema>;
+
+export type KeelResponseBodyRetention = {
+  readonly maxTotalBufferSize: ResponseBodyBufferSize;
+  readonly maxResourceBufferSize: ResponseBodyBufferSize;
+};
+
+export type KeelCdpSession = {
+  readonly send: (...args: Parameters<CDPSession['send']>) => Promise<unknown>;
+};
+
 export type KeelContext<TPage extends KeelPage = Page> = {
   readonly on: ((event: 'console', listener: (message: KeelConsoleMessage) => void) => unknown) &
     ((event: 'weberror', listener: (webError: KeelWebError) => void) => unknown) &
-    ((event: 'response', listener: (response: KeelPageResponse) => void) => unknown);
+    ((event: 'response', listener: (response: KeelPageResponse) => void) => unknown) &
+    ((event: 'page', listener: (page: TPage) => void) => unknown);
   readonly addCookies: (cookies: readonly QaCookie[]) => Promise<void>;
   readonly route: (
     url: RegExp,
     handler: (route: Pick<Route, 'fallback'>) => Promise<void>,
   ) => Promise<unknown>;
   readonly newPage: () => Promise<TPage>;
+  readonly newCDPSession: (page: TPage) => Promise<KeelCdpSession>;
   readonly close: () => Promise<void>;
 };
 

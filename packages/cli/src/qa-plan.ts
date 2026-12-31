@@ -333,6 +333,7 @@ export const extractQaObservedCalls = (params: {
                     status: entry.status,
                     role: entry.actor?.role ?? null,
                     tenant: entry.actor?.tenant ?? null,
+                    ...(entry.responseIds === undefined ? {} : { responseIds: entry.responseIds }),
                   }),
                 ),
                 unreadable: [],
@@ -361,41 +362,108 @@ const isSuccessfulDelete = (call: QaObservedCall): boolean =>
 
 const normalizeConcretePath = (path: string): string => stripTrailingSlash(stripQueryString(path));
 
+const isSuccessfulCallByOtherTenant = (
+  call: QaObservedCall,
+  observation: QaObservedCall,
+): boolean =>
+  call.tenant !== null &&
+  call.tenant !== observation.tenant &&
+  is2xxStatus(call.status) &&
+  call.method.toUpperCase() !== 'DELETE';
+
+const hasSamePathEvidence = (params: {
+  readonly observation: QaObservedCall;
+  readonly priorCalls: readonly QaObservedCall[];
+}): boolean => {
+  const { observation, priorCalls } = params;
+  const targetPath = normalizeConcretePath(observation.path);
+  const sameResource = priorCalls.filter((call) => normalizeConcretePath(call.path) === targetPath);
+  return sameResource
+    .slice(sameResource.findLastIndex(isSuccessfulDelete) + 1)
+    .some((call) => isSuccessfulCallByOtherTenant(call, observation));
+};
+
+const dropLastSegment = (path: string): string => path.slice(0, path.lastIndexOf('/'));
+
+const isSamePathOrAncestor = (path: string, targetPath: string): boolean =>
+  path === targetPath || targetPath.startsWith(`${path}/`);
+
+const collectChildListingPaths = (params: {
+  readonly route: ApiPath;
+  readonly targetPath: string;
+}): readonly string[] => {
+  const [child = '', collection = '', parent = ''] = splitSegments(
+    stripTrailingSlash(params.route),
+  ).segments.toReversed();
+  if (!isTemplateSegment(child)) {
+    return [];
+  }
+  const collectionPath = dropLastSegment(params.targetPath);
+  const belongsToSingleParent = !isTemplateSegment(collection) && isTemplateSegment(parent);
+  return belongsToSingleParent
+    ? [collectionPath, dropLastSegment(collectionPath)]
+    : [collectionPath];
+};
+
+const hasAncestorResponseEvidence = (params: {
+  readonly route: ApiPath;
+  readonly nonDeleteRoutes: readonly ApiPath[];
+  readonly observation: QaObservedCall;
+  readonly priorCalls: readonly QaObservedCall[];
+}): boolean => {
+  const { route, nonDeleteRoutes, observation, priorCalls } = params;
+  const targetPath = normalizeConcretePath(observation.path);
+  if (matchApiRoute({ routes: nonDeleteRoutes, path: targetPath }) !== null) {
+    return false;
+  }
+  const [childId, ...ancestorSegments] = splitSegments(targetPath).segments.toReversed();
+  if (childId === undefined || ancestorSegments.includes(childId)) {
+    return false;
+  }
+  const listingPaths = collectChildListingPaths({ route, targetPath });
+  const lastRemovalIndex = priorCalls.findLastIndex(
+    (call) =>
+      isSuccessfulDelete(call) &&
+      isSamePathOrAncestor(normalizeConcretePath(call.path), targetPath),
+  );
+  return priorCalls
+    .slice(lastRemovalIndex + 1)
+    .some(
+      (call) =>
+        isSuccessfulCallByOtherTenant(call, observation) &&
+        listingPaths.includes(normalizeConcretePath(call.path)) &&
+        (call.responseIds ?? []).some((responseId) => responseId === childId),
+    );
+};
+
 const hasCrossTenantEvidence = (params: {
+  readonly route: ApiPath;
+  readonly nonDeleteRoutes: readonly ApiPath[];
   readonly observation: QaObservedCall;
   readonly index: number;
   readonly observations: readonly QaObservedCall[];
 }): boolean => {
-  const { observation, index, observations } = params;
+  const { route, nonDeleteRoutes, observation, index, observations } = params;
   if (observation.tenant === null) {
     return false;
   }
-  const targetPath = normalizeConcretePath(observation.path);
-  const priorSameResource = observations
+  const priorCalls = observations
     .slice(0, index)
-    .filter(
-      (call) =>
-        call.caseKey === observation.caseKey && normalizeConcretePath(call.path) === targetPath,
-    );
-  const lastDeletionIndex = priorSameResource.findLastIndex(isSuccessfulDelete);
-  const sinceLastDeletion =
-    lastDeletionIndex === -1 ? priorSameResource : priorSameResource.slice(lastDeletionIndex + 1);
-  return sinceLastDeletion.some(
-    (call) =>
-      call.tenant !== null &&
-      call.tenant !== observation.tenant &&
-      is2xxStatus(call.status) &&
-      call.method.toUpperCase() !== 'DELETE',
+    .filter((call) => call.caseKey === observation.caseKey);
+  return (
+    hasSamePathEvidence({ observation, priorCalls }) ||
+    hasAncestorResponseEvidence({ route, nonDeleteRoutes, observation, priorCalls })
   );
 };
 
 const isCandidateForObligation = (params: {
   readonly obligation: QaObligation;
+  readonly nonDeleteRoutes: readonly ApiPath[];
   readonly observation: QaObservedCall;
   readonly index: number;
   readonly observations: readonly QaObservedCall[];
 }): boolean => {
-  const { obligation, observation, index, observations } = params;
+  const { obligation, nonDeleteRoutes, observation, index, observations } = params;
   switch (obligation.kind) {
     case 'role_allow':
     case 'role_deny':
@@ -403,7 +471,13 @@ const isCandidateForObligation = (params: {
     case 'unauthenticated':
       return observation.role === null;
     case 'cross_tenant':
-      return hasCrossTenantEvidence({ observation, index, observations });
+      return hasCrossTenantEvidence({
+        route: obligation.route,
+        nonDeleteRoutes,
+        observation,
+        index,
+        observations,
+      });
   }
 };
 
@@ -457,6 +531,10 @@ export const evaluateQaCoverage = (params: {
     ]),
   );
 
+  const nonDeleteRoutes = params.endpoints
+    .filter((endpoint) => endpoint.method !== 'DELETE')
+    .map((endpoint) => endpoint.path);
+
   const resolvedObservations = params.observations.flatMap((observation, index) => {
     const method = observation.method.toUpperCase();
     const routes = routesByMethod.get(method) ?? [];
@@ -472,6 +550,7 @@ export const evaluateQaCoverage = (params: {
           entry.route === obligation.route &&
           isCandidateForObligation({
             obligation,
+            nonDeleteRoutes,
             observation: entry.observation,
             index: entry.index,
             observations: params.observations,

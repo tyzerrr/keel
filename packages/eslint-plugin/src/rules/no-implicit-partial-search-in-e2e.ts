@@ -7,6 +7,7 @@ import {
   isNamedOrigin,
   listMethodReceiverOrigins,
   listStaticStrings,
+  QA_ASSUMPTION_ID_SOURCE,
 } from '../e2e-spec.ts';
 import { unwrapExpression } from '../expression.ts';
 import { hasSpreadBefore } from '../invocation.ts';
@@ -15,7 +16,7 @@ import type { TraceOptions, ValueOrigin } from '../origin.type.ts';
 
 const TRACE_OPTIONS: TraceOptions = { mutable: true };
 
-const ASSUMPTION_ORACLE_PATTERN = /\[A\d+\]/;
+const ASSUMPTION_ORACLE_PATTERN = new RegExp(`\\[${QA_ASSUMPTION_ID_SOURCE}\\]`);
 
 const SEARCH_INPUT_SUFFIX = '.search-input';
 const SEARCH_CLEAR_SUFFIX = '.search-clear-btn';
@@ -210,12 +211,12 @@ export const noImplicitPartialSearchInE2eRule = createRule<[], 'noImplicitPartia
     type: 'problem',
     docs: {
       description:
-        'Disallow asserting a string different from the active search query on the same table in E2E specs unless the test oracle is an Assumption [A<n>]',
+        'Disallow asserting a string different from the active search query on the same table in E2E specs unless the test oracle is an Assumption [A<n>] or [<prefix>-A<n>]',
     },
     schema: [],
     messages: {
       noImplicitPartialSearch:
-        '検索語と異なる文字列がヒットすることを期待しており、部分一致または前方一致を前提にしています。期待する文字列の全文で検索し直してください。一致方法そのものを検証する場合は、Assumption（[A<n>]）を oracle とするテストに分けてください。',
+        '検索語と異なる文字列がヒットすることを期待しており、部分一致または前方一致を前提にしています。期待する文字列の全文で検索し直してください。一致方法そのものを検証する場合は、Assumption（[A<n>] または [<接頭辞>-A<n>]、例: [A4]、[W3-A12]）を oracle とするテストに分けてください。',
     },
   },
   defaultOptions: [],

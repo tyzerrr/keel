@@ -208,6 +208,12 @@ ruleTester.run('no-optional-openapi-body', noOptionalOpenapiBodyRule, {
       ],
     },
     {
+      name: 'GET ルートで request に変数参照やスプレッドを使うと dynamicRequest が報告される',
+      filename,
+      code: `${imports} export const a = createRoute({ method: 'get', path: '/api/invoices', request: listRequest, responses: {} }); export const b = createRoute({ method: 'get', path: '/api/invoices', request: { ...baseRequest, query: QuerySchema }, responses: {} });`,
+      errors: [{ messageId: 'dynamicRequest' }, { messageId: 'dynamicRequest' }],
+    },
+    {
       name: 'request に変数・関数呼び出し・省略記法を使うとエラーになる',
       filename,
       code: `${imports} export const a = createRoute(${route('request: invoiceRequest')}); export const b = createRoute(${route('request: buildRequest()')}); export const c = createRoute(${route('request')}); export const d = createRoute(${route('request: flag ? { body: {} } : {}')});`,
@@ -321,20 +327,27 @@ ruleTester.run('no-optional-openapi-body', noOptionalOpenapiBodyRule, {
 });
 
 describe('no-optional-openapi-body messages', () => {
-  it('required: true が必要な理由と修正例を含む', () => {
+  it('missingRequired が keelMutationRoute への移行先と自動付与される検証を案内する', () => {
     const message = noOptionalOpenapiBodyRule.meta.messages.missingRequired;
-    expect(message).toContain('required: true');
-    expect(message).toContain('Content-Type');
+    expect(message).toContain('@keel/runtime/http');
+    expect(message).toContain('keelMutationRoute');
+    expect(message).toContain('createKeelApp');
+    expect(message).toContain('request.body');
     expect(message).toContain('application/json');
+    expect(message).toContain('required: true');
     expect(message).toContain('Zod');
-    expect(message).toContain('{}');
-    expect(message).toContain('request: { body: { required: true, content:');
   });
 
-  it('静的に書く必要がある理由と修正例を含む', () => {
+  it('dynamicRequest が読み取り向け（keelPublicRoute / keelRoute）と更新向け（keelMutationRoute）の両方を案内する', () => {
     const message = noOptionalOpenapiBodyRule.meta.messages.dynamicRequest;
-    expect(message).toContain('オブジェクトリテラル');
-    expect(message).toContain('Content-Type');
-    expect(message).toContain('request: { body: { required: true, content:');
+    expect(message).toContain('@keel/runtime/http');
+    expect(message).toContain('keelPublicRoute');
+    expect(message).toContain('keelRoute');
+    expect(message).toContain('keelMutationRoute');
+    expect(message).toContain('createKeelApp');
+    expect(message).toContain('request.body');
+    expect(message).toContain('application/json');
+    expect(message).toContain('required: true');
+    expect(message).toContain('Zod');
   });
 });
