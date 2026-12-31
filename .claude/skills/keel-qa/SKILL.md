@@ -68,7 +68,7 @@ description: >-
 1 つでも満たせなければ、ファイルを一切書かずに即座に返却する。
 
 1. `docker info` が成功すること（失敗時は `ENV` として返却）。
-2. `GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空で、`GH_PAGER=cat PAGER=cat git --no-pager rev-parse HEAD` がオーケストレーターが渡した開始コミット（初回は対象 PR の `headRefOid`、改訂では指定された QA ブランチの head）と一致すること、および `e2e/fixtures.ts` が `createKeelTest(base, expect, { roleSchema })`（`roleSchema` 必須）の形になっていること（不一致・未対応時は `e2e/fixtures.ts` を直さず `ENV` として返却）。さらに `GH_PAGER=cat PAGER=cat git --no-pager ls-files -- .keel/qa-seed.json` の出力が空であること（出力があれば、開始コミットに `keel qa seed` の成果物が入っている。`keel qa seed` を使わなくても Step 6 が必ず `forbidden_qa_artifact_tracked` で止まるため、テストを書く前に、出力を添えて `ENV` として返却する。外す変更は変更許可範囲の外なので、自分では直さない）。最後に `GH_PAGER=cat PAGER=cat git --no-pager check-ignore -q .keel/qa-runs/x` が終了コード `0` であること（`x` は実在しなくてよい。`0` 以外なら、案件の `.gitignore` に `.keel/` が無い。下の 3 の基準実行が作る `.keel/qa-runs/` が未追跡で見え、次の `keel qa run` から `git.dirty` が `true` になって、投稿が必ず `run_dirty` で止まる。`.gitignore` に `.keel/` が要ることを添えて `ENV` として返却し、自分では足さない）。
+2. `GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空で、`GH_PAGER=cat PAGER=cat git --no-pager rev-parse HEAD` がオーケストレーターが渡した開始コミット（初回は対象 PR の `headRefOid`、改訂では指定された QA ブランチの head）と一致すること、および `e2e/fixtures.ts` が `createKeelTest(base, expect, { roleSchema })`（`roleSchema` 必須）の形になっていること（不一致・未対応時は `e2e/fixtures.ts` を直さず `ENV` として返却）。さらに `GH_PAGER=cat PAGER=cat git --no-pager ls-files -- .keel/qa-seed.json` の出力が空であること（出力があれば、開始コミットに `keel qa seed` の成果物が入っている。`keel qa seed` を使わなくても Step 6 が必ず `forbidden_qa_artifact_tracked` で止まるため、テストを書く前に、出力を添えて `ENV` として返却する。外す変更は変更許可範囲の外なので、自分では直さない）。最後に `GH_PAGER=cat PAGER=cat git --no-pager check-ignore -q .keel/qa-runs/x` が終了コード `0` であること（`x` は実在しなくてよい。`0` 以外なら、案件の `.gitignore` に `.keel/` が無い。下の 3 の基準実行が作る `.keel/qa-runs/` が未追跡で残り、`git status --porcelain` が空にならないので、次に始めるときのこの確認で止まる。QA の成果物がコミットに入りやすくもなる。`.gitignore` に `.keel/` が要ることを添えて `ENV` として返却し、自分では足さない）。
 3. 既存スイートの基準実行 `pnpm qa:json`（= `keel qa run --json`）を 1 回行い、終了コードと `coverage` を読む。
    - 終了コード `3` で `error.phase === "LIST"` の場合（既存の spec が 1 件も無く `No tests found` になる場合を含む）: 再試行せず、`ENV` として `error.message` を添えて何も書かずに返却する。
    - 終了コード `3`（`error.phase` が `LIST` 以外）・`4`・`5`: 環境またはアプリ起動の問題。最大 2 回まで再試行し、解消しなければ何も書かずに返却する。
@@ -311,7 +311,7 @@ pnpm exec keel qa seed --json
 
 - 1 行目の出力が空で、2 行目が終了コード `0` のときだけ、3 行目へ進む。
   - **1 行目に出力がある（Git に入っている）**: 流さない。Step 0 の 2 を通過した後なので、自分のステージかコミットで入れたものである。下の「`forbidden_qa_artifact_tracked` で止まったとき」のとおりに外してから、確かめ直す（この場合の 2 行目は、`.gitignore` に `.keel/` があっても `1` になる。無視の設定の問題と取り違えない）。
-  - **1 行目が空で、2 行目が `0` 以外（無視されていない）**: 流さず、案件の `.gitignore` に `.keel/` が要ることを返却の「ハーネス・スキルへの改善提案」に書く。`.gitignore` は変更許可範囲の外なので、自分では足さない。`git.dirty` は `.keel/` を数えないが、無視されていないと QA の成果物がコミットに入りやすく、入ると `keel qa run` が `forbidden_qa_artifact_tracked` で止まる（Step 0 の 2 を通過していれば、起きるのは `.keel/` の一部だけを無視している案件である）。
+  - **1 行目が空で、2 行目が `0` 以外（無視されていない）**: 流さず、案件の `.gitignore` に `.keel/` が要ることを返却の「ハーネス・スキルへの改善提案」に書く。`.gitignore` は変更許可範囲の外なので、自分では足さない。`git.dirty` は `.keel/` の未追跡のファイルを数えないが、無視されていないと QA の成果物がコミットに入りやすく、入ると `keel qa run` が `forbidden_qa_artifact_tracked` で止まる（Step 0 の 2 を通過していれば、起きるのは `.keel/` の一部だけを無視している案件である）。
 - オプションは `--json`・`--wait <秒>`・`--cwd <dir>` だけである。シナリオやロールは絞れない。`--wait` は、他の QA がロックを使っているときに待つ秒数で、省略するとすぐ `lane_busy` で終わる。
 - 標準出力の JSON の `ok`・`exitCode`・`error` で成否を決める（ファイルの有無で決めない）。**失敗しても QA は止めない**。下の表のとおりに扱い、直らなければ観測なしで Step 1 へ進む。
 
@@ -319,7 +319,7 @@ pnpm exec keel qa seed --json
 |---|---|---|---|
 | `0` | `ok` | — | 下の「出力の読み方」に従って読む |
 | `1` | `check_failed` | `seed_http_error`（`GET` が `2xx`・`4xx` 以外） / `seed_response_invalid`（JSON のはずの本文が壊れている） / `seed_status_unstable`（ステータスや応答の形が 2 周で違う） / `seed_reset_failed`（2 周の初期データを統合できない） | アプリの不具合かもしれないが、これだけで `BUG` と判定しない。`error.message` の API を控え、oracle から期待が決まるなら通常のテストを書いて Step 3 で確かめる |
-| `2` | `usage_error` | `invalid_options` / `cwd_invalid` / `config_invalid` / `database_port_mismatch` | 引数を直して再実行する。`config_invalid`（`keel.config.json`・`DATABASE_URL`）と `database_port_mismatch`（`DATABASE_URL` と `docker compose` のポートの食い違い）は QA 側で直さない |
+| `2` | `usage_error` | `invalid_options` / `cwd_invalid` / `config_invalid` / `database_port_mismatch` | 引数を直して再実行する。`config_invalid`（`keel.config.json`・`DATABASE_URL`・絶対パスで決まらないホーム）と `database_port_mismatch`（`DATABASE_URL` と `docker compose` のポートの食い違い）は QA 側で直さない |
 | `3` | `infra_error` | `port_in_use` / `docker_unavailable` / `db_recreate_failed` / `seed_request_failed` / `seed_output_write_failed` | 環境要因。最大 2 回まで再試行する。`port_in_use` は、使っている実行が終わるのを待つ |
 | `4` | `app_setup_error` | `featuremap_extract_failed` / `schema_push_failed` / `app_boot_failed` / `daemon_crashed` / `readiness_timeout` / `seed_reset_failed`（`/__qa/reset` の失敗や応答の形の不一致） | QA 側では直せない。再試行せず、`error.code` と `error.message`（応答やログの抜粋は除く。下の「守ること」）を返却に書く |
 | `5` | `lock_unavailable` | `lane_busy` | 同じ作業ディレクトリか、同じ DB・ポートを使う別の QA が実行中。`--wait <秒>` を付けるか、完了を待って再試行する |
@@ -393,7 +393,7 @@ GH_PAGER=cat PAGER=cat git --no-pager commit -m "qa(<scope>): QA の成果物を
 ```
 
 - `--cached` を付けるので、手元のファイルは消えない。`-f` は、ステージした後に `keel qa seed` を流し直して中身が変わっていても外せるようにするためのものである（付けないと `git rm` が失敗する）。`--ignore-unmatch` は、外した後・コミットの前で止まった状態からやり直しても失敗しないようにするためのものである（この状態は表の 1 行目か 2 行目に当たるので、続けてコミットすれば直る）。
-- **外した後に `git check-ignore -q .keel/qa-seed.json` が `0` 以外の場合**（`.keel/` が無視されていない）: ファイルが未追跡で残り、`git status --porcelain` が空にならないので、次に始めるときの確認（Step 0 の 2）で止まる（`keel qa run` の `git.dirty` は `.keel/` を数えない）。このファイルだけを消しても、`.keel/qa-runs/` などが残るので直らない。`.gitignore` は自分では足さず、案件の側で `.keel/` を足す必要があることを添えて返却する。
+- **外した後に `git check-ignore -q .keel/qa-seed.json` が `0` 以外の場合**（`.keel/` が無視されていない）: ファイルが未追跡で残り、`git status --porcelain` が空にならないので、次に始めるときの確認（Step 0 の 2）で止まる（`keel qa run` の `git.dirty` は、`.keel/` の下では Git が追跡しているファイルの変更だけを数える）。このファイルだけを消しても、`.keel/qa-runs/` などが残るので直らない。`.gitignore` は自分では足さず、案件の側で `.keel/` を足す必要があることを添えて返却する。
 - QA ワーカーが自分で直してよいのは、自分のステージやコミットで入れた場合だけである（`git commit --amend` はしない）。開始コミットの時点で入っていた場合は、Step 0 の 2 のとおり、変更せずに返却する。
 
 ### 履歴に残った成果物
