@@ -1112,6 +1112,10 @@ describe('parseQaTestTitle', () => {
     ['@ｐending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 @ｐending:P2A1-A1'],
     ['@ + U+200B', '[QA-a-b-T07][P2A1-A1] 検証 @\u200Bpending:P2A1-A1'],
     ['pending 途中 U+200B', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u200Bding:P2A1-A1'],
+    ['@ + U+00AD', '[QA-a-b-T07][P2A1-A1] 検証 @\u00ADpending:P2A1-A1'],
+    ['pending 途中 U+00AD', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u00ADding:P2A1-A1'],
+    ['pending 途中 U+200E', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u200Eding:P2A1-A1'],
+    ['pending 途中 U+200F', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u200Fding:P2A1-A1'],
     ['@ pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 @ pending:P2A1-A1'],
   ])(
     '接頭辞つきの書き損じ %s を invalid_pending として警告し pending に入れない',
@@ -1129,10 +1133,52 @@ describe('parseQaTestTitle', () => {
     ['@pending:P2A1-A1,P2A1-A2', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1,P2A1-A2'],
     ['@pending:P2A1-A1、W3-A12', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1、W3-A12'],
     ['@pending:A4,P2A1-A1', '[QA-a-b-T07][A4] 検証 @pending:A4,P2A1-A1'],
-  ])('接頭辞つきの列挙 %s を invalid_pending として警告する', (_label, title) => {
+    ['@pending:P2A1-A1２', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1２'],
+    ['@pending:P2A1-A1 + U+200B + 2', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1\u200B2'],
+    ['@pending:P2A1-A1 + U+00AD + 2', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1\u00AD2'],
+  ])('接頭辞つきの列挙や末尾異常 %s を invalid_pending として警告する', (_label, title) => {
     expect(
       parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap().warnings,
     ).toEqual(['invalid_pending']);
+  });
+
+  it.each([
+    ['一覧 ＠pending:P2A1-A1', ['一覧 ＠pending:P2A1-A1']],
+    ['一覧 pending:P2A1-A1', ['一覧 pending:P2A1-A1']],
+    ['一覧 @ pending:P2A1-A1', ['一覧 @ pending:P2A1-A1']],
+    ['一覧 @pending:P2A1-A1, W3-A12', ['一覧 @pending:P2A1-A1, W3-A12']],
+    ['一覧 @pending:P2A1-A1２', ['一覧 @pending:P2A1-A1２']],
+  ])(
+    'test.describe の接頭辞つき書き損じ %s を verifyPostRunGuard で invalid_pending にする',
+    (_label, describeTitles) => {
+      const title = '[QA-a-b-T07][P2A1-A1] 検証';
+      const cwd = DirectoryPathSchema.parse('/repo');
+      const list = report([{ title }], describeTitles);
+      const ran = report([{ title, status: 'expected', results: [passedResult] }], describeTitles);
+      const guard = verifyPostRunGuard({ list, test: ran, qaSha: null, cwd });
+      expect(guard.summary.violations).toEqual(['title_contract_violated']);
+      expect(guard.failure?.exitCode).toBe(6);
+      const meta = extractQaSuiteMetadata({ list, test: ran, cwd, localPaths: LOCAL_PATHS });
+      expect(meta.titleWarnings).toEqual([
+        expect.objectContaining({ title, reason: 'invalid_pending' }),
+      ]);
+    },
+  );
+
+  it('test.describe の有効な接頭辞つき @pending 印は承認待ちとして数える', () => {
+    const title = '[QA-a-b-T07][P2A1-A1] 検証';
+    const cwd = DirectoryPathSchema.parse('/repo');
+    const list = report([{ title }], ['一覧（@pending:P2A1-A1）']);
+    const ran = report(
+      [{ title, status: 'expected', results: [passedResult] }],
+      ['一覧（@pending:P2A1-A1）'],
+    );
+    expect(verifyPostRunGuard({ list, test: ran, qaSha: null, cwd }).summary.violations).toEqual(
+      [],
+    );
+    const meta = extractQaSuiteMetadata({ list, test: ran, cwd, localPaths: LOCAL_PATHS });
+    expect(meta.pending).toEqual(['P2A1-A1']);
+    expect(meta.titleWarnings).toEqual([]);
   });
 
   it.each(['p2-A1', 'P2-', 'P2-A', '-A1', 'P2--A1', 'P2-A1-A2'])(
