@@ -1,0 +1,442 @@
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Result } from 'neverthrow';
+import { afterEach, describe, expect, it } from 'vitest';
+import { PortSchema } from './featuremap.type.ts';
+import { ProcessIdSchema, QaRunIdSchema } from './qa.type.ts';
+import { QaDatabaseUrlSchema } from './qa-env.type.ts';
+import {
+  acquireQaMachineLocks,
+  newQaMachineLockKeys,
+  resolveQaLocksDir,
+} from './qa-machine-lock.ts';
+import {
+  type QaMachineLockDeps,
+  QaMachineLockKeySchema,
+  type QaMachineLockReclaim,
+} from './qa-machine-lock.type.ts';
+import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
+
+const RUN_ID = QaRunIdSchema.parse('qr_20261231_090000_aaaa1111');
+const OTHER_RUN_ID = QaRunIdSchema.parse('qr_20261231_080000_bbbb2222');
+const DB_KEY = QaMachineLockKeySchema.parse('db-localhost-5432');
+const API_KEY = QaMachineLockKeySchema.parse('port-3101');
+const WEB_KEY = QaMachineLockKeySchema.parse('port-4173');
+
+const tempDirs: string[] = [];
+const children: ChildProcess[] = [];
+
+afterEach(() => {
+  children.splice(0).forEach((child) => {
+    child.kill('SIGKILL');
+  });
+  tempDirs.splice(0).forEach((dir) => {
+    chmodSync(dir, 0o700);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+const createTempDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), 'keel-qa-machine-lock-'));
+  tempDirs.push(dir);
+  return dir;
+};
+
+const createLocksDir = (): DirectoryPath =>
+  DirectoryPathSchema.parse(join(createTempDir(), '.keel', 'locks'));
+
+const isRealProcessAlive = (pid: number): boolean =>
+  Result.fromThrowable(
+    () => process.kill(pid, 0),
+    () => 'dead',
+  )().unwrapOr(false);
+
+const newDeps = (): {
+  readonly deps: QaMachineLockDeps;
+  readonly reclaims: QaMachineLockReclaim[];
+} => {
+  const reclaims: QaMachineLockReclaim[] = [];
+  return {
+    reclaims,
+    deps: {
+      now: () => Date.UTC(2026, 11, 31, 9, 0, 0),
+      currentPid: () => ProcessIdSchema.parse(process.pid),
+      isProcessAlive: isRealProcessAlive,
+      onReclaimed: (reclaim) => {
+        reclaims.push(reclaim);
+      },
+    },
+  };
+};
+
+const startLiveProcess = async (): Promise<number> => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  children.push(child);
+  await once(child, 'spawn');
+  return ProcessIdSchema.parse(child.pid);
+};
+
+const readDeadPid = (): number =>
+  ProcessIdSchema.parse(spawnSync(process.execPath, ['-e', '']).pid);
+
+const writeOwner = (locksDir: string, key: string, pid: number, extra = {}): string => {
+  mkdirSync(locksDir, { recursive: true });
+  const path = join(locksDir, `${key}.lock`);
+  writeFileSync(
+    path,
+    JSON.stringify({
+      pid,
+      runId: OTHER_RUN_ID,
+      acquiredAt: '2026-12-31T08:00:00.000Z',
+      ...extra,
+    }),
+  );
+  return path;
+};
+
+const keysOf = (databaseUrl: string, ports: readonly number[] = []): readonly string[] =>
+  newQaMachineLockKeys({
+    databaseUrl: QaDatabaseUrlSchema.parse(databaseUrl),
+    ports: ports.map((port) => PortSchema.parse(port)),
+  });
+
+describe('newQaMachineLockKeys', () => {
+  it('DB と渡されたポートごとに 1 つの鍵を名前順に返す', () => {
+    expect(keysOf('postgresql://keel:secret@db.example.com:6543/keel_qa', [4173, 3101])).toEqual([
+      'db-db.example.com-6543',
+      'port-3101',
+      'port-4173',
+    ]);
+  });
+
+  it.each([
+    'postgresql://keel@localhost:5432/keel_qa',
+    'postgresql://keel@LOCALHOST/keel_qa',
+    'postgresql://other:pw@127.0.0.1:5432/another',
+    'postgresql://[::1]:5432/keel_qa',
+    'postgresql://[0:0:0:0:0:0:0:1]/keel_qa',
+    'postgresql:///keel_qa',
+  ])('%s は同じ DB サーバとして同じ鍵になる', (databaseUrl) => {
+    expect(keysOf(databaseUrl)).toEqual([DB_KEY]);
+  });
+
+  it('ホストに含まれる記号でロックの置き場所の外を指さない', () => {
+    expect(keysOf('postgresql://keel@%2Fvar%2Frun:5432/keel_qa')).toEqual([
+      'db-%252fvar%252frun-5432',
+    ]);
+  });
+});
+
+describe('resolveQaLocksDir', () => {
+  it('ホームの下の .keel/locks を返す', () => {
+    expect(resolveQaLocksDir(DirectoryPathSchema.parse('/home/tester'))._unsafeUnwrap()).toBe(
+      '/home/tester/.keel/locks',
+    );
+  });
+
+  it('ホームが相対パスなら config_invalid で止める', () => {
+    expect(
+      resolveQaLocksDir(DirectoryPathSchema.parse('relative-home'))._unsafeUnwrapErr(),
+    ).toMatchObject({ exitCode: 2, code: 'config_invalid', phase: 'PREFLIGHT' });
+  });
+});
+
+describe('acquireQaMachineLocks', () => {
+  it('鍵ごとのロックを、ディレクトリ 0700・ファイル 0600 で作り、release で消す', () => {
+    const locksDir = createLocksDir();
+    const { deps, reclaims } = newDeps();
+
+    const locks = acquireQaMachineLocks(
+      { locksDir, keys: [WEB_KEY, DB_KEY, API_KEY], runId: RUN_ID },
+      deps,
+    )._unsafeUnwrap();
+
+    expect(locks.paths).toEqual([
+      join(locksDir, 'db-localhost-5432.lock'),
+      join(locksDir, 'port-3101.lock'),
+      join(locksDir, 'port-4173.lock'),
+    ]);
+    expect(readdirSync(locksDir).toSorted()).toEqual([
+      'db-localhost-5432.lock',
+      'port-3101.lock',
+      'port-4173.lock',
+    ]);
+    expect(JSON.parse(readFileSync(join(locksDir, 'port-3101.lock'), 'utf8'))).toEqual({
+      pid: process.pid,
+      runId: RUN_ID,
+      acquiredAt: '2026-12-31T09:00:00.000Z',
+    });
+    expect(statSync(locksDir).mode & 0o777).toBe(0o700);
+    expect(statSync(join(locksDir, '..')).mode & 0o777).toBe(0o700);
+    expect(statSync(join(locksDir, 'port-3101.lock')).mode & 0o777).toBe(0o600);
+
+    locks.release();
+    expect(readdirSync(locksDir)).toEqual([]);
+    expect(reclaims).toEqual([]);
+  });
+
+  it('生きているプロセスのロックは奪わず、パスと PID を示して lane_busy (exit 5) を返す', async () => {
+    const locksDir = createLocksDir();
+    const pid = await startLiveProcess();
+    const path = writeOwner(locksDir, API_KEY, pid);
+    const before = readFileSync(path, 'utf8');
+    const { deps, reclaims } = newDeps();
+
+    const failure = acquireQaMachineLocks(
+      { locksDir, keys: [API_KEY], runId: RUN_ID },
+      deps,
+    )._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject({
+      exitCode: 5,
+      category: 'lock_unavailable',
+      code: 'lane_busy',
+      phase: 'PREFLIGHT',
+    });
+    expect(failure.message).toContain(path);
+    expect(failure.message).toContain(`pid=${pid}`);
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(reclaims).toEqual([]);
+  });
+
+  it('途中の鍵が使用中なら、先に取った鍵を返してから失敗する', async () => {
+    const locksDir = createLocksDir();
+    writeOwner(locksDir, API_KEY, await startLiveProcess());
+
+    acquireQaMachineLocks(
+      { locksDir, keys: [WEB_KEY, API_KEY, DB_KEY], runId: RUN_ID },
+      newDeps().deps,
+    )._unsafeUnwrapErr();
+
+    expect(readdirSync(locksDir)).toEqual(['port-3101.lock']);
+  });
+
+  it('別の資源を使う実行どうしは、同時に取れる', async () => {
+    const locksDir = createLocksDir();
+    writeOwner(locksDir, API_KEY, await startLiveProcess());
+
+    const locks = acquireQaMachineLocks(
+      { locksDir, keys: [WEB_KEY], runId: RUN_ID },
+      newDeps().deps,
+    )._unsafeUnwrap();
+
+    expect(locks.paths).toEqual([join(locksDir, 'port-4173.lock')]);
+  });
+
+  it('持ち主のプロセスが死んでいれば奪い、奪った相手を知らせる', () => {
+    const locksDir = createLocksDir();
+    const pid = readDeadPid();
+    const path = writeOwner(locksDir, DB_KEY, pid);
+    const { deps, reclaims } = newDeps();
+
+    acquireQaMachineLocks({ locksDir, keys: [DB_KEY], runId: RUN_ID }, deps)._unsafeUnwrap();
+
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
+      pid: process.pid,
+      runId: RUN_ID,
+    });
+    expect(reclaims).toEqual([
+      {
+        path,
+        deadOwner: { pid, runId: OTHER_RUN_ID, acquiredAt: '2026-12-31T08:00:00.000Z' },
+      },
+    ]);
+    expect(readdirSync(locksDir)).toEqual(['db-localhost-5432.lock']);
+  });
+
+  it('奪っている途中のプロセスが生きていれば割り込まず、死んでいればその後始末もする', async () => {
+    const locksDir = createLocksDir();
+    const path = writeOwner(locksDir, DB_KEY, readDeadPid());
+    const claimPath = `${path}.${OTHER_RUN_ID}.reclaim`;
+    const writeClaim = (pid: number): void => {
+      writeFileSync(
+        claimPath,
+        JSON.stringify({ pid, runId: 'qr_20261231_083000_cccc3333', acquiredAt: 'x' }),
+      );
+    };
+    const request = { locksDir, keys: [DB_KEY], runId: RUN_ID };
+
+    writeClaim(await startLiveProcess());
+    expect(acquireQaMachineLocks(request, newDeps().deps)._unsafeUnwrapErr().code).toBe(
+      'lane_busy',
+    );
+    expect(JSON.parse(readFileSync(path, 'utf8')).runId).toBe(OTHER_RUN_ID);
+
+    writeClaim(readDeadPid());
+    acquireQaMachineLocks(request, newDeps().deps)._unsafeUnwrap();
+    expect(JSON.parse(readFileSync(path, 'utf8')).runId).toBe(RUN_ID);
+    expect(readdirSync(locksDir)).toEqual(['db-localhost-5432.lock']);
+  });
+
+  it('新しい版の keel が項目を足したロックも、PID で判定できる', () => {
+    const locksDir = createLocksDir();
+    const path = writeOwner(locksDir, API_KEY, readDeadPid(), { addedLater: true });
+
+    const locks = acquireQaMachineLocks(
+      { locksDir, keys: [API_KEY], runId: RUN_ID },
+      newDeps().deps,
+    )._unsafeUnwrap();
+
+    expect(locks.paths).toEqual([path]);
+    expect(JSON.parse(readFileSync(path, 'utf8')).runId).toBe(RUN_ID);
+  });
+
+  it.each([
+    { label: '壊れた JSON', content: '{not json' },
+    { label: 'PID の無い JSON', content: '{"runId":"qr_20261231_080000_bbbb2222"}' },
+  ])('$label のロックは、持ち主が分からないので奪わず、パスを示して止まる', ({ content }) => {
+    const locksDir = createLocksDir();
+    const path = writeOwner(locksDir, API_KEY, 1);
+    writeFileSync(path, content);
+
+    const failure = acquireQaMachineLocks(
+      { locksDir, keys: [API_KEY], runId: RUN_ID },
+      newDeps().deps,
+    )._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject({ exitCode: 3, code: 'lock_io_failed' });
+    expect(failure.message).toContain(path);
+    expect(readFileSync(path, 'utf8')).toBe(content);
+  });
+
+  it('行き先の無いリンクが置かれていても、繰り返しから抜けて止まる', () => {
+    const locksDir = createLocksDir();
+    mkdirSync(locksDir, { recursive: true });
+    symlinkSync(join(locksDir, 'nowhere'), join(locksDir, 'port-3101.lock'));
+
+    expect(
+      acquireQaMachineLocks(
+        { locksDir, keys: [API_KEY], runId: RUN_ID },
+        newDeps().deps,
+      )._unsafeUnwrapErr(),
+    ).toMatchObject({ exitCode: 3, code: 'lock_io_failed' });
+  });
+
+  it('置き場所を作れなければ lock_io_failed を返す', () => {
+    const root = createTempDir();
+    writeFileSync(join(root, '.keel'), 'file');
+
+    const failure = acquireQaMachineLocks(
+      {
+        locksDir: DirectoryPathSchema.parse(join(root, '.keel', 'locks')),
+        keys: [API_KEY],
+        runId: RUN_ID,
+      },
+      newDeps().deps,
+    )._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject({ exitCode: 3, code: 'lock_io_failed' });
+  });
+
+  it('release は、別の実行に置き換わったロックを消さない', () => {
+    const locksDir = createLocksDir();
+    const locks = acquireQaMachineLocks(
+      { locksDir, keys: [API_KEY], runId: RUN_ID },
+      newDeps().deps,
+    )._unsafeUnwrap();
+    const path = writeOwner(locksDir, API_KEY, process.pid);
+
+    locks.release();
+
+    expect(JSON.parse(readFileSync(path, 'utf8')).runId).toBe(OTHER_RUN_ID);
+  });
+});
+
+const CONTENDER_SOURCE = `
+import { closeSync, existsSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [moduleUrl, root, index, rounds, dies] = process.argv.slice(1);
+const { acquireQaMachineLocks } = await import(moduleUrl);
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const inside = join(root, 'inside');
+const isProcessAlive = (pid) => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+writeFileSync(join(root, 'ready-' + index), '');
+while (!existsSync(join(root, 'go'))) pause(1);
+for (let round = 0; round < Number(rounds); ) {
+  const acquired = acquireQaMachineLocks(
+    {
+      locksDir: join(root, 'locks'),
+      keys: ['port-3101'],
+      runId: 'qr_20261231_09' + String(round).padStart(4, '0') + '_' + index.padStart(4, '0'),
+    },
+    { now: Date.now, currentPid: () => process.pid, isProcessAlive, onReclaimed: () => {} },
+  );
+  if (acquired.isErr()) {
+    if (acquired.error.code !== 'lane_busy') {
+      writeFileSync(join(root, 'broken-' + index), acquired.error.message);
+      process.exit(1);
+    }
+    continue;
+  }
+  round += 1;
+  try {
+    closeSync(openSync(inside, 'wx'));
+  } catch {
+    writeFileSync(join(root, 'overlap-' + index), '');
+    process.exit(1);
+  }
+  pause(1);
+  unlinkSync(inside);
+  if (dies === 'true') process.exit(0);
+  acquired.value.release();
+}
+`;
+
+describe('2 つ以上のプロセスの競争', () => {
+  it('持ち主が死ぬことを挟んでも、同時に 2 つのプロセスがロックを持つことは無い', async () => {
+    const root = createTempDir();
+    writeOwner(join(root, 'locks'), API_KEY, readDeadPid());
+    const moduleUrl = new URL('./qa-machine-lock.ts', import.meta.url).href;
+    const contenders = Array.from({ length: 8 }, (_, index) => {
+      const child = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          CONTENDER_SOURCE,
+          moduleUrl,
+          root,
+          String(index),
+          '20',
+          String(index % 2 === 0),
+        ],
+        { stdio: ['ignore', 'ignore', 'inherit'] },
+      );
+      children.push(child);
+      return child;
+    });
+    const exits = contenders.map((child) => once(child, 'exit'));
+
+    await expect
+      .poll(() => readdirSync(root).filter((name) => name.startsWith('ready-')).length, {
+        timeout: 20_000,
+      })
+      .toBe(contenders.length);
+    writeFileSync(join(root, 'go'), '');
+    const exitCodes = (await Promise.all(exits)).map(([code]) => code);
+
+    expect(readdirSync(root).filter((name) => /^(?:overlap|broken)-/.test(name))).toEqual([]);
+    expect(exitCodes).toEqual(contenders.map(() => 0));
+    expect(existsSync(join(root, 'inside'))).toBe(false);
+  }, 40_000);
+});
