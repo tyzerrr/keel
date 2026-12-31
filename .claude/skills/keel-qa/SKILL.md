@@ -111,13 +111,24 @@ description: >-
 `e2e/qa/<featureId>.qa.spec.ts` に書く（1 `featureId` = 1 ファイル。雛形は `qa-templates.md` §3）。複数 `featureId` がある場合は **1 ファイルずつ**書き、Lint・型チェック・Step 3 の実行で確かめてから次のファイルへ進む。
 
 - **import**: `test`・`expect`・`parseQaScenario`・`parseQaSession`・`parseQaApiPath` は `../fixtures` から import する（`@playwright/test` の直接 import は Lint が禁止）。
-- **タイトル**: `[QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動`。1 テスト 1 ID でスイート全体の重複を禁止する（ID の重複は `duplicate_test_id` でガード違反になり、同じファイルの中でタイトル全体が同じ場合は `LIST` で失敗し、終了コード `3` になる）。`<CAT>` は `H|V|B|R|T|S|C|G`、`<nn>` はカテゴリごとの 2 桁連番（`01`〜）。`[<oracle>]` の内側に `]` や `@pending:<ID>` を入れない（`malformed_title` / `invalid_oracle` でガード違反になるため）。
+- **タイトル**: `[QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動`。1 テスト 1 ID でスイート全体の重複を禁止する（ID の重複は `duplicate_test_id` でガード違反になり、同じファイルの中でタイトル全体が同じ場合は `LIST` で失敗し、終了コード `3` になる）。`<CAT>` は `H|V|B|R|T|S|C|G`、`<nn>` はカテゴリごとの 2 桁連番（`01`〜）。`[<oracle>]` の内側に `]` を入れない（`malformed_title` または `invalid_oracle` でガード違反になる）。`@pending:<ID>` は `[<oracle>]` の外（期待挙動の側）に書く（内側に書くと、`[A4 @pending:A4]` は `invalid_oracle`、`[B2B:soft-delete @pending:A4]` は `unknown_b2b_oracle` でガード違反になり、`[SPEC:"削除できる @pending:A4"]` のように `SPEC:"..."` の引用の中に書くとエラーにならないまま `<ID>` が承認待ちとして数えられる）。
   - **Assumption ID（`<ID>`）の文法**: `<oracle>` と `@pending:<ID>` に使う仮決定の ID は、`A<n>` または接頭辞つきの `<接頭辞>-A<n>`（正規表現 `(?:[A-Z][A-Z0-9]*-)?A\d+`、接頭辞は大文字英字で始まる大文字英数字。例: `A4`、`W3-A12`、`P2A1-A1`）。接頭辞つきは複数のフェーズやワーカーの仮決定を 1 つの一覧にまとめたときに ID の衝突を防ぐためのものであり、QA ワーカーは**渡された Assumptions の ID をそのまま使う**（自分で接頭辞を付けたり外したりしない）。集計・レポートでの並び順は「接頭辞なしが先（番号順）、次に接頭辞の文字列順、同じ接頭辞の中は番号順」になる。
-  - **承認待ちの印 `@pending:<ID>` の書き方と不正表記での停止**: 半角で `@pending:` の直後に空白を入れず `<ID>` を続ける（例: `@pending:A4`、`@pending:W3-A12`）。複数あるときは `@pending:A4 @pending:A5` のように 1 件ずつ書く。直後に全角のかっこ・句読点・日本語（および半角の `)` や空白）が続く形（例: `（@pending:A4）`）は有効である。テストのタイトル・親の `test.describe` のタイトル・Playwright のタグ（`{ tag: ... }`）にある印が文法に合わないと、無視されずにタイトル警告 `invalid_pending` になり、`title_contract_violated`（`guard_violation`、終了コード `6`）で実行が止まる。止まる形: 小文字（`@pending:a4`、`@pending:p2-A1`）、`:` の後ろの空白（`@pending: A4`）、ID の後ろに英数字や `_`・`-` が続く形（`@pending:A4x`、`@pending:P2-A1-A2`）、`:` の無い `@pending`、大文字小文字ちがい（`@Pending:A4`）、全角の `＠` や全角英数字（`＠pending:A4`、`@pending:A4５`）、`@` の無い `pending:A4`（および `@ pending:A4`）、不可視の書式文字（`U+200B`・`U+00AD` など）が混ざった形、記号区切りの列挙（`@pending:A4,A5`・`@pending:A4、A5` など）。
+  - **承認待ちの印 `@pending:<ID>` の書き方と不正表記での停止**: 半角で `@pending:` の直後に空白を入れず `<ID>` を続ける（例: `@pending:A4`、`@pending:W3-A12`）。複数あるときは `@pending:A4 @pending:A5` のように 1 件ずつ書く。直後に全角のかっこ・句読点・日本語（および半角の `)` や空白）が続く形（例: `（@pending:A4）`）は有効である。テストのタイトル・親の `test.describe` のタイトル・Playwright のタグ（`{ tag: ... }`）にある印が文法に合わないと、無視されずにタイトル警告 `invalid_pending` になり、`title_contract_violated`（`guard_violation`、終了コード `6`）で実行が止まる。
+    | 止まる形 | 例 |
+    |---|---|
+    | `<ID>` に小文字が含まれる | `@pending:a4`、`@pending:p2-A1` |
+    | `:` の後ろに空白がある | `@pending: A4` |
+    | `<ID>` の直後に英数字や `_`・`-` が続く | `@pending:A4x`、`@pending:A4_`、`@pending:P2-A1-A2` |
+    | `:` や `<ID>` が無い | `@pending`、`@pending:` |
+    | `pending` の大文字小文字ちがい | `@Pending:A4` |
+    | 全角の `＠`・`：` や全角英数字が混ざる | `＠pending:A4`、`@pending：A4`、`@pending:A4５` |
+    | `@` が無い、または `@` の直後に空白がある | `pending:A4`、`@ pending:A4` |
+    | 不可視の書式文字が印の中に混ざる | `@` と `pending` の間や `pending:<ID>` の途中に `U+200B`・`U+00AD` などが入った形 |
+    | `,`・`、`・`・`・`/`・`+`・`&`（全角・半角とも）で区切った列挙 | `@pending:A4,A5`、`@pending:A4、A5`、`@pending:A4・A5`、`@pending:A4/A5`、`@pending:A4+A5`、`@pending:A4&A5` |
   - **書き損じ・誤認を防ぐ注意点**:
-    - タイトル（および `test.describe` のタイトル）の文中に、語の先頭の `pending:` や `@pending` を含む文字列（例: `Pending: 3 件と表示する`、`{ pending: true } を返す`、`foo@pending.example.com`）を書くと、印の書き損じとして `invalid_pending`（終了コード `6`）で止まるため言い換える（例: 「保留中が 3 件と表示する」。`:` や `@` を伴わない `pending 状態の請求書`・`status: pending` は止まらない）。
-    - `@pending:A4-A6` は範囲ではなく、「接頭辞 `A4`、番号 `A6`」の 1 件の ID として読まれる。範囲を指定したいときは `@pending:A4 @pending:A5 @pending:A6` のように 1 件ずつ書く。
-    - 空白で区切った列挙（`@pending:A4 A5`）はエラーにならず後ろの `A5` が承認待ちから落ち、つづり違い（`@pendig:A4`）も検出されない。`@pending:<ID>` を付けたときは、Step 3 の `keel qa run --json`（または `report.json`）の `tests.cases[].pending`（`tests.json` では `cases[].pending`）で、意図した ID がすべて数えられていることを必ず確かめる。
+    - タイトル全体（`[<oracle>]` を含む）や `test.describe` のタイトルに、「語の先頭の `pending`（大文字小文字を問わない）の**直後**に（空白をはさんでも）`:` が続く」か「`pending` の**直前**に（空白をはさんでも）`@` がある」文字列（有効な `@pending:<ID>` を除く。例: `Pending: 3 件と表示する`、`{ pending: true } を返す`、`foo@pending.example.com`、`[SPEC:"状態は pending: 承認待ち"]`）を書くと、印の書き損じとして `invalid_pending`（終了コード `6`）で止まる。期待挙動の文や `test.describe` のタイトルにある場合は言い換える（例: 「保留中が 3 件と表示する」）。`SPEC:"..."` の引用の中にある場合は、引用を書き換えず、その語を含まない範囲（同じ仕様の別の文、または同じ文のその語を含まない部分）を逐語で引用し直す。なお、`pending` の直後に `:` が無く直前に `@` も無い形（`pending 状態の請求書` や、`:` が前にあるだけの `status: pending`）は止まらない。
+    - `@pending:A4-A6` は範囲ではなく、「接頭辞 `A4`、番号 `A6`」の 1 件の ID として読まれ、`@pending:A4〜A6`（`〜`・`~` など）で範囲を書いても展開されず先頭の `A4` の 1 件しか数えられない（どちらもエラーにならない）。範囲を指定したいときは `@pending:A4 @pending:A5 @pending:A6` のように 1 件ずつ書く。
+    - 上の表の区切り文字以外の区切り（空白・`〜`・`;`・`→`・「と」など。例: `@pending:A4 A5`、`@pending:A4〜A6`、`@pending:A4;A5`、`@pending:A4→A5`）はエラーにならず 2 件目以降が承認待ちから落ち、つづり違い（`@pendig:A4`）も検出されない。`@pending:<ID>` を付けたときは、Step 3 の `keel qa run --json`（または `report.json`）の `tests.cases[].pending`（`tests.json` では `cases[].pending`）で、意図した ID がすべて数えられていることを必ず確かめる。
     - Lint（`@keel/static-qa-test-title`）は、`e2e/qa/**` の `test` と `test.describe` の文字列リテラルのタイトルにある書き損じを静的に報告する（`test` のタイトル自体は文字列リテラル以外も Lint が拒否する）。`test.describe` 等で変数やテンプレートリテラルを使って組み立てたタイトル、`{ tag: ... }`、および Lint を通さず実行したタイトルの書き損じは、実行時のガードが `invalid_pending`（終了コード `6`）で止める。
 - **独立性と事前確認**:
   - 各テストは `qa.resetAndSeed(...)` から始め、他テストの結果に依存しない。
