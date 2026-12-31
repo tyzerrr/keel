@@ -26,6 +26,39 @@ describe('KeelProjectConfigSchema', () => {
     expect(KeelProjectConfigSchema.safeParse({}).success).toBe(true);
   });
 
+  it.each([[['api']], [['web']], [['api', 'web']]])(
+    '使うアプリの宣言 %j を、そのままの値で受け入れる',
+    (apps) => {
+      expect(KeelProjectConfigSchema.parse({ roles: ['owner'], apps })).toEqual({
+        roles: ['owner'],
+        apps,
+      });
+    },
+  );
+
+  it('使うアプリの宣言を省いた設定には、項目を足さない', () => {
+    expect(KeelProjectConfigSchema.parse({ roles: ['owner'] })).toEqual({ roles: ['owner'] });
+  });
+
+  it.each([
+    ['空の一覧', [], 'apps には api か web を 1 つ以上書いてください'],
+    ['知らない名前', ['backend'], 'apps に書けるのは api と web だけです（パスは書けません）'],
+    [
+      '知っている名前と知らない名前',
+      ['api', 'worker'],
+      'apps に書けるのは api と web だけです（パスは書けません）',
+    ],
+    ['重複', ['api', 'api'], 'apps に同じ名前を 2 回書けません'],
+    ['一覧ではない値', 'api', 'apps は ["api"] のような一覧で書いてください'],
+    ['キーと値の組', { api: 'apps/api' }, 'apps は ["api"] のような一覧で書いてください'],
+    ['null', null, 'apps は ["api"] のような一覧で書いてください'],
+  ])('使うアプリの宣言が%sのとき拒否する', (_label, apps, message) => {
+    const { success, error } = KeelProjectConfigSchema.safeParse({ apps });
+
+    expect(success).toBe(false);
+    expect(error?.issues.map((issue) => issue.message)).toEqual([message]);
+  });
+
   it('キー名を誤記した未知のキーを拒否する', () => {
     expect(KeelProjectConfigSchema.safeParse({ role: ['owner'] }).success).toBe(false);
     expect(KeelProjectConfigSchema.safeParse({ allowedRoles: ['owner'] }).success).toBe(false);
