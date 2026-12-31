@@ -137,6 +137,26 @@ describe('runQaGh', () => {
     'repos/example/a b/releases',
     'repos/example/app/{owner}',
     'repos/-X/app/releases',
+    'repos/.x/app/releases',
+    'repos/_x/app/releases',
+    'repos//app/releases',
+    'repos/example//releases',
+    'repos/example/app//releases',
+    'repos/example/app/-X',
+    'repos/example/app/.hidden',
+    'repos/ex%2Fa/app/releases',
+    'repos/ex a/app/releases',
+    'repos/example/%2e%2e/releases',
+    'repos/example/app/%2e%2e/releases',
+    'repos/example/app/releases#x',
+    'repos/example/app/releases&x',
+    'repos/example/app/releases/',
+    'repos/example/app/releases{owner}',
+    'repos/example/app/releases ',
+    ' repos/example/app/releases',
+    'x\nrepos/example/app/releases',
+    'repos/example/app/releases\nx',
+    'Repos/example/app/releases',
     'https://example.com/repos/example/app/releases',
   ])('%j は api のエンドポイントにならない', (endpoint) => {
     expect(QaGhEndpointSchema.safeParse(endpoint).success).toBe(false);
@@ -302,6 +322,74 @@ describe('gh の失敗の種類', () => {
   ])('語の途中の %j は、種類の手がかりにしない', async (stderr) => {
     expect(await failWith(stderr)).toMatchObject({ code: 'gh_failed', httpStatus: null });
   });
+
+  it.each([
+    'unknown json field: "x"',
+    'http 401: x',
+    'http 403: x',
+    'http 404: x',
+    'resource not accessible',
+    'Scope may be required',
+    'Release not found',
+    'could not resolve to a repository',
+    'Dial tcp: x',
+    'Error connecting to api.github.com',
+    'Check your internet connection',
+  ])('大文字と小文字が違う %j は、種類の手がかりにしない', async (stderr) => {
+    expect(await failWith(stderr)).toMatchObject({ code: 'gh_failed', httpStatus: null });
+  });
+
+  it.each([
+    'Unknown field: "x"',
+    'Unknown JSON value: "x"',
+    ' Unknown JSON field: "x"',
+    'ratelimit',
+    'rate  limit',
+    'request limit',
+    'not accessible',
+    'Resource not found',
+    'may be required',
+    'scope is required',
+    'tag not found',
+    'not found',
+    ' release not found',
+    'release not found ',
+    'release not found.',
+    'release  not found',
+    'Could not resolve host: api.github.com',
+    'Could not resolve to a User',
+    'dial udp: x',
+    'error connecting',
+    'connecting to api.github.com',
+    'your internet connection',
+    'check your connection',
+    ...[401, 403, 404, 429].flatMap((status) => [
+      `HTTP${status}: x`,
+      `HTTPS ${status}: x`,
+      `HTTP  ${status}: x`,
+      `HTTP/${status}: x`,
+      `status ${status}`,
+    ]),
+  ])('似ているだけの %j は、種類の手がかりにしない', async (stderr) => {
+    expect(await failWith(stderr)).toMatchObject({ code: 'gh_failed', httpStatus: null });
+  });
+
+  it.each([400, 402, 405, 409, 410, 428, 430, 500, 503])(
+    'HTTP %i は、近い番号の種類に含めない',
+    async (status) => {
+      expect(await failWith(`HTTP ${status}: x`)).toMatchObject({
+        code: 'gh_failed',
+        httpStatus: status,
+      });
+    },
+  );
+
+  it.each([2, 3, 5, 125, 126, 128, 130])(
+    '終了コード %i だけでは、種類を決めない',
+    async (exitCode) => {
+      expect((await failWith('', exitCode)).code).toBe('gh_failed');
+    },
+  );
 
   it.each([
     ['Unknown JSON field: "rate limit"', 'gh_output_invalid'],
