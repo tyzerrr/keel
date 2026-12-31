@@ -10,9 +10,6 @@ const OPENAPI_METHOD = 'openapi';
 
 const MAX_ALIAS_DEPTH = 8;
 
-const BODY_EXAMPLE =
-  "request: { body: { required: true, content: { 'application/json': { schema: CreateInvoiceSchema } } } }";
-
 const isConstAssertion = (node: TSESTree.TSAsExpression): boolean =>
   node.typeAnnotation.type === AST_NODE_TYPES.TSTypeReference &&
   node.typeAnnotation.typeName.type === AST_NODE_TYPES.Identifier &&
@@ -192,8 +189,10 @@ export const noOptionalOpenapiBodyRule = createRule({
     },
     schema: [],
     messages: {
-      missingRequired: `createRoute の request.body には required: true を通常のプロパティとして直接指定してください (省略・required: false・変数参照・省略記法は不可)。required: true が無いと、Content-Type が application/json 以外 (未指定を含む) のリクエストで @hono/zod-openapi が Zod バリデーションを実行せず、c.req.valid('json') が {} を返したままハンドラーへ到達します。例: ${BODY_EXAMPLE}`,
-      dynamicRequest: `createRoute の request と request.body は、required: true の指定を静的に検証できるよう、変数参照・関数呼び出し・スプレッド構文 (...base)・計算プロパティ名 ([key] / ['body'])・省略記法を使わずオブジェクトリテラルで直接書いてください。required: true を確認できない request.body は、Content-Type が application/json 以外のリクエストで Zod バリデーションが実行されず {} を返すおそれがあります。例: ${BODY_EXAMPLE}`,
+      missingRequired:
+        'createRoute で request.body を組む旧形式のルートは使えません。@keel/runtime/http の keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。keelMutationRoute に request.body の Zod スキーマを渡すと、application/json の検証と OpenAPI の required: true が自動で付きます。',
+      dynamicRequest:
+        'createRoute で request を組む旧形式のルートは使えません。@keel/runtime/http の keelPublicRoute / keelRoute（読み取り）または keelMutationRoute（更新）で定義し直し、createKeelApp の routes に渡してください。keelMutationRoute に request.body の Zod スキーマを渡すと、application/json の検証と OpenAPI の required: true が自動で付きます。',
     },
   },
   create(context) {
