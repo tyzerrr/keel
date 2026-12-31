@@ -12,11 +12,12 @@ import { newQaFailure } from './qa-guard.ts';
 export const POSTGRES_PORT: QaDatabasePort = QaDatabasePortSchema.parse('5432');
 const UNPUBLISHED_PORT = '0';
 
-const newDatabasePort = (port: string): QaDatabasePort => QaDatabasePortSchema.parse(port);
+export const newQaDatabasePort = (port: string): QaDatabasePort =>
+  /^\d+$/.test(port) ? QaDatabasePortSchema.parse(String(Number(port))) : POSTGRES_PORT;
 
 export const readQaDatabasePort = (databaseUrl: QaDatabaseUrl): QaDatabasePort => {
-  const port = URL.parse(databaseUrl)?.port ?? '';
-  return port === '' ? POSTGRES_PORT : newDatabasePort(port);
+  const parsed = URL.parse(databaseUrl);
+  return newQaDatabasePort(parsed?.searchParams.get('port') || (parsed?.port ?? ''));
 };
 
 const readPublishedPorts = (published: QaPublishedAddresses): readonly string[] => [

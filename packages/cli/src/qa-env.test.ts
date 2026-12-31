@@ -89,6 +89,7 @@ const createWorld = (options: {
   readonly onSleep?: (now: number) => void;
   readonly readHead?: () => string;
   readonly isInterrupted?: () => boolean;
+  readonly onKill?: (homeDir: DirectoryPath) => void;
 }) => {
   const cwd = createTempProject(options.config);
   const homeDir = options.homeDir ?? createTempProject();
@@ -168,6 +169,7 @@ const createWorld = (options: {
     currentPid: () => ProcessIdSchema.parse(4242),
     isProcessAlive: (pid) => (options.alivePids ?? []).includes(pid),
     killProcessGroup: (request) => {
+      options.onKill?.(homeDir);
       kills.push(request);
       const daemon = daemons.find((candidate) => candidate.pid === request.pgid);
       if (daemon !== undefined) {
@@ -244,6 +246,7 @@ describe('createQaEnvSession', () => {
     expect(world.calls.map((call) => call.name)).toEqual([
       'git-rev-parse',
       'git-status',
+      'git-status-keel',
       'docker-compose-up',
       'docker-compose-ps',
       'docker-compose-port',
@@ -473,6 +476,7 @@ describe('createQaEnvSession', () => {
       expect(lockedAtGit).toEqual([
         ['git-rev-parse', true],
         ['git-status', true],
+        ['git-status-keel', true],
       ]);
       expect(world.calls.find((call) => call.name === 'git-status')?.args).toEqual([
         '--no-pager',
@@ -510,6 +514,32 @@ describe('機械全体のロック', () => {
       expect(listMachineLocks(world.homeDir)).toEqual([]);
     },
   );
+
+  it('起動したプロセスを止め終わるまで、機械全体のロックを返さない', async () => {
+    const heldAtKill: (readonly string[])[] = [];
+    const world = createWorld({
+      mode: 'full',
+      onKill: (homeDir) => {
+        heldAtKill.push(listMachineLocks(homeDir));
+      },
+    });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['DB_PREPARE', world.session.dbPrepare],
+        ['SCHEMA_PUSH', world.session.schemaPush],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+    await world.session.teardown();
+
+    const allLocks = ['db-localhost-5439.lock', 'port-3101.lock', 'port-4173.lock'];
+    expect(heldAtKill).toEqual([allLocks, allLocks]);
+    expect(listMachineLocks(world.homeDir)).toEqual([]);
+  });
 
   it('別の作業ディレクトリの実行が同じポートを使っていれば、何も始めずに lane_busy で止まる', async () => {
     const running = createWorld({ mode: 'api' });
