@@ -21,8 +21,8 @@ import { ProcessIdSchema, type QaFilePath, QaFilePathSchema, QaRunIdSchema } fro
 import { QaDatabaseUrlSchema } from './qa-env.type.ts';
 import {
   acquireQaMachineLocks,
-  newQaMachineLockKeys,
   newQaReclaimPath,
+  parseQaMachineLockKeys,
   resolveQaLocksDir,
 } from './qa-machine-lock.ts';
 import {
@@ -125,12 +125,12 @@ const writeOwner = (locksDir: string, key: string, pid: number, extra = {}): str
 };
 
 const keysOf = (databaseUrl: string, ports: readonly number[] = []): readonly string[] =>
-  newQaMachineLockKeys({
+  parseQaMachineLockKeys({
     databaseUrl: QaDatabaseUrlSchema.parse(databaseUrl),
     ports: ports.map((port) => PortSchema.parse(port)),
-  });
+  })._unsafeUnwrap();
 
-describe('newQaMachineLockKeys', () => {
+describe('parseQaMachineLockKeys', () => {
   it('DB と渡されたポートごとに 1 つの鍵を名前順に返す', () => {
     expect(keysOf('postgresql://keel:secret@db.example.com:6543/keel_qa', [4173, 3101])).toEqual([
       'db-db.example.com-6543',
@@ -153,14 +153,24 @@ describe('newQaMachineLockKeys', () => {
     'postgresql://keel@127.0.0.2/keel_qa',
     'postgresql://keel@%2Fvar%2Frun%2Fpostgresql/keel_qa',
     'postgresql:///keel_qa?host=/var/run/postgresql',
-    'postgresql://127.0.0.1/keel_qa?host=localhost&port=05432',
+    'postgresql://127.0.0.1/keel_qa?host=localhost&port=005432',
+    'postgresql://keel@[::ffff:127.0.0.2]/keel_qa',
+    'postgresql://keel@[::ffff:127.1.2.3]/keel_qa',
+    'postgresql://keel@[::ffff:0.0.0.0]/keel_qa',
+    'postgresql://keel@%6cocalhost/keel_qa',
+    'postgresql:///keel_qa?host=::1',
+    'postgresql:///keel_qa?host=[0:0:0:0:0:0:0:1]',
+    'postgresql:///keel_qa?host=::',
+    'postgresql:///keel_qa?host=0:0:0:0:0:0:0:1',
+    'postgresql:///keel_qa?host=::ffff:127.0.0.1',
+    'postgresql:///keel_qa?host=LOCALHOST.',
   ])('%s は同じ DB サーバとして同じ鍵になる', (databaseUrl) => {
     expect(keysOf(databaseUrl)).toEqual([DB_KEY]);
   });
 
   it('ホストに含まれる記号でロックの置き場所の外を指さない', () => {
     expect(keysOf('postgresql://keel@db%2F..%2Fother:5432/keel_qa')).toEqual([
-      'db-db%252f..%252fother-5432',
+      'db-db%2F..%2Fother-5432',
     ]);
     expect(keysOf('postgresql://keel@localhost/keel_qa?host=../../other')).toEqual([
       'db-..%2F..%2Fother-5432',
@@ -178,8 +188,24 @@ describe('newQaMachineLockKeys', () => {
       expected: ['db-localhost-5432', 'db-localhost-6543'],
     },
     {
-      databaseUrl: 'postgresql://localhost/keel_qa?host=&port=abc',
-      expected: ['db-localhost-5432'],
+      databaseUrl: 'postgresql://db.example.com:6543/keel_qa?host=',
+      expected: ['db-db.example.com-6543'],
+    },
+    {
+      databaseUrl: 'postgresql://db.example.com/keel_qa?host=decoy.example.com&host=localhost',
+      expected: ['db-db.example.com-5432', 'db-localhost-5432'],
+    },
+    {
+      databaseUrl: 'postgresql://localhost/keel_qa?port=7777&port=6543',
+      expected: ['db-localhost-5432', 'db-localhost-6543'],
+    },
+    {
+      databaseUrl: 'postgresql://db.example.com/keel_qa?host=fe80::1',
+      expected: ['db-%5Bfe80%3A%3A1%5D-5432', 'db-db.example.com-5432'],
+    },
+    {
+      databaseUrl: 'postgresql://%zz/keel_qa?port=65535',
+      expected: ['db-%25zz-5432', 'db-%25zz-65535'],
     },
   ])(
     '$databaseUrl は、どちらの接続先が使われても重ならないよう、両方の鍵を返す',
@@ -195,6 +221,57 @@ describe('newQaMachineLockKeys', () => {
     expect(key).toMatch(/^db-.{1,100}-6543$/);
     expect(otherKey).toMatch(/^db-.{1,100}-6543$/);
     expect(otherKey).not.toBe(key);
+  });
+
+  it('ホスト名は 100 文字までそのまま使い、101 文字から SHA-256 に置き換える', () => {
+    expect(keysOf(`postgresql://keel@${'a'.repeat(100)}:6543/keel_qa`)).toEqual([
+      `db-${'a'.repeat(100)}-6543`,
+    ]);
+    expect(keysOf(`postgresql://keel@${'a'.repeat(101)}:6543/keel_qa`)).toEqual([
+      'db-sha256.9d0793397991b57a99a07c6e6b4a92bab68dbf605345cd0b87f385a448a726bc-6543',
+    ]);
+  });
+});
+
+describe('ポートを読み取れない DATABASE_URL', () => {
+  it.each([
+    '?port=100000000000000000000000',
+    '?port=65536',
+    '?port=0',
+    '?port=-1',
+    '?port=5432.5',
+    '?port=1e3',
+    '?port=',
+    '?port=abc',
+    '?port=%205432',
+    '?port=5432&port=abc',
+  ])('%s は、鍵を作らずに config_invalid (exit 2) を返す', (query) => {
+    const failure = parseQaMachineLockKeys({
+      databaseUrl: QaDatabaseUrlSchema.parse(`postgresql://keel:s3cret@localhost/keel_qa${query}`),
+      ports: [],
+    })._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject({
+      exitCode: 2,
+      category: 'usage_error',
+      code: 'config_invalid',
+      phase: 'PREFLIGHT',
+    });
+    expect(failure.message).toContain('1 から 65535 までの整数');
+    expect(failure.message).not.toContain('s3cret');
+  });
+
+  it.each([
+    'postgresql://localhost:0/keel_qa',
+    'postgresql://localhost:0/keel_qa?port=5432',
+    'not a url',
+  ])('%s も config_invalid を返す', (databaseUrl) => {
+    expect(
+      parseQaMachineLockKeys({
+        databaseUrl: QaDatabaseUrlSchema.parse(databaseUrl),
+        ports: [],
+      })._unsafeUnwrapErr(),
+    ).toMatchObject({ exitCode: 2, code: 'config_invalid' });
   });
 });
 
@@ -455,6 +532,22 @@ describe('acquireQaMachineLocks', () => {
         acquiredAt: '\u001b[2J\nerror: fake',
       }),
     },
+    {
+      label: '形の違う実行 ID',
+      content: JSON.stringify({
+        pid: 1,
+        runId: '../../../fake',
+        acquiredAt: '2026-12-31T08:00:00.000Z',
+      }),
+    },
+    {
+      label: '正の整数でない PID',
+      content: JSON.stringify({
+        pid: 1.5,
+        runId: OTHER_RUN_ID,
+        acquiredAt: '2026-12-31T08:00:00.000Z',
+      }),
+    },
   ])('$label のロックは、持ち主が分からないので奪わず、パスを示して止まる', ({ content }) => {
     const locksDir = createLocksDir();
     const path = writeOwner(locksDir, API_KEY, 1);
@@ -467,6 +560,7 @@ describe('acquireQaMachineLocks', () => {
 
     expect(failure).toMatchObject({ exitCode: 3, code: 'lock_io_failed' });
     expect(failure.message).toContain(path);
+    expect(failure.message).toContain('持ち主を読み取れないため奪いません');
     expect(failure.message).toContain('QA が動いていないことを確かめてから');
     expect(failure.message).not.toContain('fake');
     expect(readFileSync(path, 'utf8')).toBe(content);
@@ -520,12 +614,52 @@ describe('acquireQaMachineLocks', () => {
     expect(failure).toMatchObject({ exitCode: 3, code: 'lock_io_failed' });
   });
 
+  it('置き場所に書けなければ、取り合いとは言わず、失敗の理由を示して lock_io_failed を返す', () => {
+    const locksDir = createLocksDir();
+    mkdirSync(locksDir, { recursive: true });
+    chmodSync(locksDir, 0o500);
+
+    const failure = acquireQaMachineLocks(
+      { locksDir, keys: [API_KEY], runId: RUN_ID },
+      newDeps().deps,
+    )._unsafeUnwrapErr();
+    chmodSync(locksDir, 0o700);
+
+    expect(failure).toMatchObject({ exitCode: 3, code: 'lock_io_failed' });
+    expect(failure.message).toContain('EACCES');
+    expect(failure.message).not.toContain('取り合いが続いた');
+  });
+
+  it('奪う途中で死んだ実行が残した印のファイルは、知らせずに片づけ、生きている実行のものと読めないものは残す', async () => {
+    const locksDir = createLocksDir();
+    mkdirSync(locksDir, { recursive: true });
+    const plant = (key: string, content: string): string => {
+      const name = `${key}.lock.${OTHER_RUN_ID}.reclaim`;
+      writeFileSync(join(locksDir, name), content);
+      return name;
+    };
+    const newClaim = (pid: number): string =>
+      JSON.stringify({ pid, runId: THIRD_RUN_ID, acquiredAt: '2026-12-31T08:30:00.000Z' });
+    plant(API_KEY, newClaim(readDeadPid()));
+    const live = plant(WEB_KEY, newClaim(await startLiveProcess()));
+    const unreadable = plant('port-5173', '{"pid"');
+    const { deps, reclaims } = newDeps();
+
+    acquireQaMachineLocks({ locksDir, keys: [DB_KEY], runId: RUN_ID }, deps)._unsafeUnwrap();
+
+    expect(readdirSync(locksDir).toSorted()).toEqual(
+      ['db-localhost-5432.lock', live, unreadable].toSorted(),
+    );
+    expect(reclaims).toEqual([]);
+  });
+
   it('死んだ実行が残した書きかけのファイルは、中身が途中でも片づけ、生きている実行のものと keel のものでないファイルは残す', async () => {
     const locksDir = createLocksDir();
     mkdirSync(locksDir, { recursive: true });
     const deadPid = readDeadPid();
     const live = `port-4173.lock.${OTHER_RUN_ID}.${await startLiveProcess()}.tmp`;
     const files = [
+      `db-localhost-5432.lock.${OTHER_RUN_ID}.${deadPid}.tmp`,
       `port-3101.lock.${OTHER_RUN_ID}.${deadPid}.tmp`,
       `sha256.0123abcd.${deadPid}.tmp`,
       live,
