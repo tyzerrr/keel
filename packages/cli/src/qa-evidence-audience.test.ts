@@ -1,7 +1,11 @@
 import { okAsync } from 'neverthrow';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { describeQaEvidenceAudienceIssue, readQaEvidenceAudience } from './qa-evidence-audience.ts';
-import { type QaPublicEvidence, QaPublicEvidenceSchema } from './qa-evidence-audience.type.ts';
+import {
+  type QaEvidenceAllowedAudience,
+  type QaPublicEvidence,
+  QaPublicEvidenceSchema,
+} from './qa-evidence-audience.type.ts';
 import { QaRepositoryNameSchema } from './qa-report-command.type.ts';
 import { CheckResultSchema, DirectoryPathSchema, type ExecParams } from './runner.type.ts';
 
@@ -11,6 +15,7 @@ type RepositoryAnswer = {
   readonly nameWithOwner?: string;
   readonly visibility?: string;
   readonly viewerPermission?: string | null;
+  readonly isPrivate?: boolean;
 };
 
 const readWith = async (
@@ -94,6 +99,22 @@ describe('readQaEvidenceAudience', () => {
 
   it('公開の設定に、画面や trace を含む種類は書けない', () => {
     expect(QaPublicEvidenceSchema.options).toEqual(['text']);
+  });
+
+  it('full を上げてよい結果は、非公開のリポジトリでだけ作れる', () => {
+    type AudienceOf<TVisibility> = Extract<
+      QaEvidenceAllowedAudience,
+      { readonly visibility: TVisibility }
+    >;
+    expectTypeOf<AudienceOf<'PRIVATE'>['kind']>().toEqualTypeOf<'text' | 'full'>();
+    expectTypeOf<
+      Exclude<QaEvidenceAllowedAudience, AudienceOf<'PRIVATE'>>['kind']
+    >().toEqualTypeOf<'text'>();
+  });
+
+  it('求めていない項目が混ざった答えは、読まずに失敗', async () => {
+    const { result } = await readWith({ isPrivate: true });
+    expect(result._unsafeUnwrapErr()).toMatchObject({ code: 'gh_output_invalid' });
   });
 
   it.each(['SECRET', '', 'private'])(

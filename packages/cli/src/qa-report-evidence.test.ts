@@ -177,7 +177,13 @@ const createGitHub = (
 
   const answer = (line: string, cwd: string): string | Failure => {
     if (line.startsWith('api repos/example/app/contents/')) {
-      return params.failSetting ?? params.setting ?? '{}';
+      return (
+        params.failSetting ??
+        JSON.stringify({
+          encoding: 'base64',
+          content: Buffer.from(params.setting ?? '{}').toString('base64'),
+        })
+      );
     }
     if (line.startsWith('api ')) {
       return '{"enabled":false}';
@@ -285,6 +291,7 @@ describe('publishQaReportEvidence の流れ', () => {
       receipt: expect.objectContaining({
         method: 'uploaded',
         tag: TAG,
+        kind: 'full',
         assetName: ASSET,
         sha256: newSha256(content),
       }),
@@ -546,4 +553,16 @@ describe('describeQaReportEvidenceIssue', () => {
     expect(text).toContain('同じ名前で中身の違う証跡が既にあります');
     expect(text).toContain('流し直しても、前に上げた画面や trace を含む証跡（full）は隠せません');
   });
+
+  it.each(['incomplete', 'digest_missing'] as const)(
+    '中身が違うと分かっていない衝突（%s）では、流し直しを勧めない',
+    (reason) => {
+      const text = describeQaReportEvidenceIssue({
+        stage: 'publish',
+        issue: { code: 'asset_conflict', reason },
+      });
+
+      expect(text).not.toContain('流し直し');
+    },
+  );
 });

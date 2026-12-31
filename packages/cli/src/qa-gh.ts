@@ -9,7 +9,12 @@ import {
   type QaHttpStatus,
   QaHttpStatusSchema,
 } from './qa-gh.type.ts';
-import { type CheckResult, ExecParamsSchema, TimeoutMsSchema } from './runner.type.ts';
+import {
+  type CheckResult,
+  type ExecParamsInput,
+  ExecParamsSchema,
+  TimeoutMsSchema,
+} from './runner.type.ts';
 
 const DEFAULT_TIMEOUT_MS = TimeoutMsSchema.parse(60_000);
 
@@ -72,11 +77,14 @@ const classifyFailure = (request: QaGhRequest, { exitCode, stderr }: CheckResult
     readHttpStatus(stderr),
   );
 
+const listArgs = (request: QaGhRequest): ExecParamsInput['args'] =>
+  request.command === 'api' ? [request.endpoint] : request.args;
+
 export const runQaGh = (request: QaGhRequest, { exec }: QaGhDeps): ResultAsync<string, QaGhIssue> =>
   validateZodSchema(ExecParamsSchema, {
     name: `gh ${request.command}`,
     command: 'env',
-    args: ['GH_PAGER=cat', 'gh', ...request.command.split(' '), ...request.args],
+    args: ['GH_PAGER=cat', 'gh', ...request.command.split(' '), ...listArgs(request)],
     cwd: request.cwd,
     timeoutMs: request.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     passEnv: GITHUB_ENV_NAMES,

@@ -1,9 +1,14 @@
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { describeQaGhIssue, GITHUB_ENV_NAMES, readQaGhJson, runQaGh } from './qa-gh.ts';
-import { type QaGhCommand, type QaGhIssue, QaGhIssueCodeSchema } from './qa-gh.type.ts';
+import {
+  QaGhEndpointSchema,
+  type QaGhIssue,
+  QaGhIssueCodeSchema,
+  type QaGhRequest,
+} from './qa-gh.type.ts';
 import {
   CheckResultSchema,
   DirectoryPathSchema,
@@ -47,8 +52,8 @@ const createExec = (
   };
 };
 
-const runWith = async (output: Output, command: QaGhCommand = 'release view') =>
-  runQaGh({ cwd: CWD, command, args: [] }, createExec(output));
+const runWith = async (output: Output) =>
+  runQaGh({ cwd: CWD, command: 'release view', args: [] }, createExec(output));
 
 const failWith = async (stderr: string, exitCode = 1): Promise<QaGhIssue> =>
   (await runWith({ exitCode, stderr }))._unsafeUnwrapErr();
@@ -78,10 +83,50 @@ describe('runQaGh', () => {
   it('制限時間を指定できる', async () => {
     const { exec, calls } = createExec();
     await runQaGh(
-      { cwd: CWD, command: 'api', args: ['user'], timeoutMs: TimeoutMsSchema.parse(600_000) },
+      {
+        cwd: CWD,
+        command: 'release view',
+        args: [],
+        timeoutMs: TimeoutMsSchema.parse(600_000),
+      },
       { exec },
     );
     expect(calls[0]?.timeoutMs).toBe(600_000);
+  });
+
+  it('api は、エンドポイント 1 つだけを渡して呼ぶ', async () => {
+    const { exec, calls } = createExec();
+    const endpoint = QaGhEndpointSchema.parse('repos/example/app/immutable-releases');
+    await runQaGh({ cwd: CWD, command: 'api', endpoint }, { exec });
+
+    expect(calls[0]?.args).toEqual(['GH_PAGER=cat', 'gh', 'api', endpoint]);
+    expectTypeOf<Extract<QaGhRequest, { command: 'api' }>>().not.toHaveProperty('args');
+  });
+
+  it.each([
+    'repos/example/app/immutable-releases',
+    'repos/example/.github/contents/keel.config.json',
+  ])('%j は api のエンドポイントになる', (endpoint) => {
+    expect(QaGhEndpointSchema.safeParse(endpoint).success).toBe(true);
+  });
+
+  it.each([
+    '',
+    '-X',
+    '--method=DELETE',
+    'user',
+    '/repos/example/app/releases',
+    'repos/example/app',
+    'repos/example/app/',
+    'repos/example/app/releases?per_page=1',
+    'repos/example/app/releases -X DELETE',
+    'repos/example/app/releases\n',
+    'repos/example/app/../other/releases',
+    'repos/example/app/{owner}',
+    'repos/-X/app/releases',
+    'https://example.com/repos/example/app/releases',
+  ])('%j は api のエンドポイントにならない', (endpoint) => {
+    expect(QaGhEndpointSchema.safeParse(endpoint).success).toBe(false);
   });
 
   it('プロセスを起動できなければ gh_unavailable', async () => {
@@ -159,6 +204,23 @@ describe('gh の失敗の種類', () => {
       null,
     ],
     ['Release が無い', 1, 'release not found', 'gh_not_found', null],
+    [
+      'Release が無い（前の行に警告がある）',
+      1,
+      'warning: x\nrelease not found',
+      'gh_not_found',
+      null,
+    ],
+    ['時間切れの前に 404 が出ていた', 124, `HTTP 404: Not Found (${API})`, 'gh_timed_out', 404],
+    ['未ログインで 403 が出ていた', 4, `HTTP 403: Forbidden (${API})`, 'gh_unauthenticated', 403],
+    ['回数の制限（大文字で始まる）', 1, 'HTTP 403: Rate limit exceeded', 'gh_rate_limited', 403],
+    [
+      'つながらない（接続の確認の案内だけ）',
+      1,
+      'check your internet connection or https://githubstatus.com',
+      'gh_unreachable',
+      null,
+    ],
     ['見つからない（404）', 1, `HTTP 404: Not Found (${API})`, 'gh_not_found', 404],
     ['見つからない（gh api の書き方）', 1, 'gh: Not Found (HTTP 404)', 'gh_not_found', 404],
     [

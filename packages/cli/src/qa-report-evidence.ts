@@ -8,7 +8,7 @@ import { readQaEvidenceAudience } from './qa-evidence-audience.ts';
 import type { QaEvidenceAudience } from './qa-evidence-audience.type.ts';
 import { buildQaEvidence, saveQaEvidence } from './qa-evidence-build.ts';
 import { describeQaEvidencePublishIssue, publishQaEvidence } from './qa-evidence-release.ts';
-import type { QaEvidencePublication } from './qa-evidence-release.type.ts';
+import type { QaEvidencePublication, QaEvidencePublishIssue } from './qa-evidence-release.type.ts';
 import { describeQaEvidenceSettingIssue, readQaPublicEvidence } from './qa-evidence-setting.ts';
 import type { QaGhDeps } from './qa-gh.type.ts';
 import { classifyQaReportVerdict } from './qa-report.ts';
@@ -144,6 +144,9 @@ export const publishQaReportEvidence = (
     });
 };
 
+const isDifferentContent = (issue: QaEvidencePublishIssue): boolean =>
+  issue.code === 'asset_conflict' && (issue.reason === 'size' || issue.reason === 'digest');
+
 const describeBundleIssue = (issue: QaReportBundleIssue): string => {
   switch (issue.code) {
     case 'run_dir_unreadable':
@@ -178,7 +181,7 @@ export const describeQaReportEvidenceIssue = (failure: QaReportEvidenceIssue): s
     case 'bundle':
       return describeBundleIssue(failure.issue);
     case 'publish':
-      return failure.issue.code === 'asset_conflict'
+      return isDifferentContent(failure.issue)
         ? `${describeQaEvidencePublishIssue(failure.issue)}。リポジトリの公開範囲や公開の設定を変えた後なら、keel qa run を流し直してください。流し直しても、前に上げた画面や trace を含む証跡（full）は隠せません`
         : describeQaEvidencePublishIssue(failure.issue);
   }
