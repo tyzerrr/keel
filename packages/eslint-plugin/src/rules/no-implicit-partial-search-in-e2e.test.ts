@@ -1,7 +1,16 @@
+import { describe, expect, it } from 'vitest';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { noImplicitPartialSearchInE2eRule } from './no-implicit-partial-search-in-e2e.ts';
 
 const ruleTester = newRuleTester();
+
+describe('no-implicit-partial-search-in-e2e の違反文言', () => {
+  it('接頭辞つき前提 ID の例（P2A1-A1）を含む', () => {
+    expect(noImplicitPartialSearchInE2eRule.meta.messages.noImplicitPartialSearch).toContain(
+      '[P2A1-A1]',
+    );
+  });
+});
 
 const filename = '/repo/e2e/qa/clients.list.qa.spec.ts';
 

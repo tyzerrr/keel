@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'vitest';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { staticQaTestTitleRule } from './static-qa-test-title.ts';
 
@@ -5,9 +6,21 @@ const ruleTester = newRuleTester();
 
 const filename = '/repo/e2e/qa/clients.list.qa.spec.ts';
 
+const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、P2A1-A1。接頭辞は大文字と数字）';
+
+const PENDING_FORMAT_HINT =
+  '@pending: の直後に空白を入れず、半角で A4 や P2A1-A1 の形の ID を続けてください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ書いてください）';
+
 const newError = (reason: string) => ({
   messageId: 'invalidQaTestTitle' as const,
   data: { reason },
+});
+
+describe('static-qa-test-title の違反文言', () => {
+  it('接頭辞つき前提 ID の例（P2A1-A1）を含む', () => {
+    expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain('P2A1-A1');
+    expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain(ASSUMPTION_ID_HINT);
+  });
 });
 
 const LOOP_CASES = [
@@ -47,13 +60,19 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
     },
     {
-      name: '接頭辞つき Assumption oracle と @pending（全角記号直前を含む）を受け入れる',
+      name: '接頭辞つき Assumption oracle と @pending（全角記号直前・複数・通常語を含む）を受け入れる',
       filename,
       code: `
         import { test } from '../fixtures.ts';
         test('[QA-clients.list-R01][P2A1-A1] 接頭辞つき仮決定 @pending:P2A1-A1', async () => {});
         test('[QA-clients.list-R02][W3-A12] 全角かっこ直前（@pending:W3-A12）', async () => {});
         test('[QA-clients.list-R03][A4] 句読点直前 @pending:A4。日本語', async () => {});
+        test('[QA-clients.list-R04][A4] 半角かっこ直前 (@pending:A4)', async () => {});
+        test('[QA-clients.list-R05][A4] 読点と通常語 @pending:A4、その他', async () => {});
+        test('[QA-clients.list-R06][A4] 複数 @pending:A4 @pending:P2A1-A1', async () => {});
+        test('[QA-clients.list-R07][A4] pending 状態の請求書を一覧に出す', async () => {});
+        test('[QA-clients.list-R08][A4] status が pending のときは編集できる', async () => {});
+        test('[QA-clients.list-R09][A4] status: pending の請求書を表示する', async () => {});
       `,
     },
     {
@@ -210,7 +229,9 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         { messageId: 'invalidQaTestTitle' },
         { messageId: 'invalidQaTestTitle' },
         { messageId: 'invalidQaTestTitle' },
-        { messageId: 'invalidQaTestTitle' },
+        newError(
+          `oracle "p2-A1" が SPEC:"..." / B2B:<ID> / ${ASSUMPTION_ID_HINT} のいずれにも一致しません`,
+        ),
         { messageId: 'invalidQaTestTitle' },
         { messageId: 'invalidQaTestTitle' },
         { messageId: 'invalidQaTestTitle' },
@@ -232,14 +253,77 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         test('[QA-clients.list-R07][A4] 二重ハイフン @pending:P2-A1-A2', async () => {});
       `,
       errors: [
-        newError('@pending 表記 "@pending:a4" が @pending:<Assumption ID> の形式に一致しません'),
-        newError('@pending 表記 "@pending:" が @pending:<Assumption ID> の形式に一致しません'),
-        newError('@pending 表記 "@pending:A4x" が @pending:<Assumption ID> の形式に一致しません'),
-        newError('@pending 表記 "@pending" が @pending:<Assumption ID> の形式に一致しません'),
-        newError('@pending 表記 "@Pending:A4" が @pending:<Assumption ID> の形式に一致しません'),
-        newError('@pending 表記 "@pending:p2-A1" が @pending:<Assumption ID> の形式に一致しません'),
+        newError(`@pending 表記 "@pending:a4" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@pending:" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@pending:A4x" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@pending" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@Pending:A4" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@pending:p2-A1" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@pending:P2-A1-A2" が不正です（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '全角・ゼロ幅文字・空白入り・@ なし・列挙の pending 表記は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 全角 ＠pending:A4', async () => {});
+        test('[QA-clients.list-R02][P2A1-A1] 接頭辞全角 ＠pending:P2A1-A1', async () => {});
+        test('[QA-clients.list-R03][A4] 記号なし pending:A4', async () => {});
+        test('[QA-clients.list-R04][P2A1-A1] 接頭辞記号なし pending:P2A1-A1', async () => {});
+        test('[QA-clients.list-R05][A4] 全角文字 @ｐending:A4', async () => {});
+        test('[QA-clients.list-R06][A4] 空白入り @ pending:A4', async () => {});
+        test('[QA-clients.list-R07][A4] ゼロ幅 @\u200Bpending:A4', async () => {});
+        test('[QA-clients.list-R08][A4] 途中ゼロ幅 @pen\u200Cding:A4', async () => {});
+        test('[QA-clients.list-R09][A4] 途中 U+200D @pen\u200Dding:A4', async () => {});
+        test('[QA-clients.list-R10][A4] 途中 U+2060 @pen\u2060ding:A4', async () => {});
+        test('[QA-clients.list-R11][A4] 途中 U+FEFF @pen\uFEFFding:A4', async () => {});
+        test('[QA-clients.list-R12][A4] 全角末尾 @pending:A4ｘ', async () => {});
+        test('[QA-clients.list-R13][A4] ゼロ幅末尾 @pending:A4\u200Bx', async () => {});
+        test('[QA-clients.list-R14][A4] カンマ列挙 @pending:A4,A5', async () => {});
+        test('[QA-clients.list-R15][A4] 読点列挙 @pending:A4、A5', async () => {});
+        test('[QA-clients.list-R16][P2A1-A1] 接頭辞列挙 @pending:P2A1-A1,P2A1-A2', async () => {});
+      `,
+      errors: [
         newError(
-          '@pending 表記 "@pending:P2-A1-A2" が @pending:<Assumption ID> の形式に一致しません',
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(
+          `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
+        ),
+        newError(`@pending 表記 "@pending:A4x" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@pending:A4x" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending の列挙 "@pending:A4,A5" は使えません（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending の列挙 "@pending:A4、A5" は使えません（${PENDING_FORMAT_HINT}）`),
+        newError(
+          `@pending の列挙 "@pending:P2A1-A1,P2A1-A2" は使えません（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
@@ -334,7 +418,9 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       errors: [
         newError('タイトルが文字列リテラルではありません'),
         newError('タイトルの形式が [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 に一致しません'),
-        newError('oracle "TODO" が SPEC:"..." / B2B:<ID> / A<n> のいずれにも一致しません'),
+        newError(
+          `oracle "TODO" が SPEC:"..." / B2B:<ID> / ${ASSUMPTION_ID_HINT} のいずれにも一致しません`,
+        ),
         newError('タイトルの featureId "invoices.list" がファイル名 "clients.list" と一致しません'),
         newError('テスト ID "QA-clients.list-H02" が同じファイル内で重複しています'),
       ],
