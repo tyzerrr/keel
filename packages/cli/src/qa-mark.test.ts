@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { QaRunId } from './qa.type.ts';
+import type { BRAND } from 'zod';
+import { type QaRunId, QaRunIdSchema } from './qa.type.ts';
 import { isPassingQaMark, parseQaMark, parseQaMarkValue, renderQaMark } from './qa-mark.ts';
 import {
   type QaAcceptedVerdict,
@@ -123,13 +124,34 @@ describe('印の生成と解析の往復', () => {
 
 describe('isPassingQaMark', () => {
   it('passed のときだけ真を返す', () => {
-    expect(QaMarkVerdictSchema.options.filter((verdict) => isPassingQaMark({ verdict }))).toEqual([
-      'passed',
-    ]);
+    const marks = QaMarkVerdictSchema.options.map((verdict) =>
+      newMark({ ...PASSED_VALUE, verdict, firstFailRunId: verdict === 'failed' ? RUN : null }),
+    );
+
+    expect(marks.filter(isPassingQaMark).map(({ verdict }) => verdict)).toEqual(['passed']);
   });
 
-  it('verdict だけを受け取り、信じてはいけない delta を判定に使えない型にする', () => {
-    expectTypeOf(isPassingQaMark).parameter(0).toEqualTypeOf<Pick<QaMark, 'verdict'>>();
+  it('delta がどの値でも、答えを変えない', () => {
+    const marks = [
+      newMark(PASSED_VALUE),
+      newMark({ ...PASSED_VALUE, unverifiedDelta: 'other' }),
+      newMark({ ...PASSED_VALUE, unverifiedDelta: 'none', prHeadSha: TESTED }),
+    ];
+
+    expect(marks.map(isPassingQaMark)).toEqual([true, true, true]);
+  });
+
+  it('検証を通っていない値を、型で受け付けない', () => {
+    expectTypeOf(isPassingQaMark).parameter(0).toEqualTypeOf<QaMark>();
+    expectTypeOf<{ verdict: 'passed' }>().not.toMatchTypeOf<
+      Parameters<typeof isPassingQaMark>[0]
+    >();
+    expectTypeOf<Omit<QaMark, typeof BRAND>>().not.toMatchTypeOf<
+      Parameters<typeof isPassingQaMark>[0]
+    >();
+  });
+
+  it('delta は、信じてはいけない値だと分かる名前と型で持つ', () => {
     expectTypeOf<QaMark['unverifiedDelta']>().toEqualTypeOf<QaUnverifiedDelta>();
     expectTypeOf<QaMark>().not.toHaveProperty('delta');
   });
@@ -224,6 +246,23 @@ describe('印の版', () => {
     expect(parseQaMark(newBody(line))._unsafeUnwrapErr()).toEqual({
       code: 'mark_version_unsupported',
     });
+  });
+
+  it.each([
+    { name: '閉じの無い旧版', line: LEGACY_LINE.slice(0, -' -->'.length) },
+    { name: '後ろに文字のある旧版', line: `${LEGACY_LINE}合格` },
+    { name: '閉じの無い v=3', line: PASSED_LINE.replace('v=2', 'v=3').slice(0, -1) },
+    { name: '値も壊れた v=3', line: replaceItem('pr', '0').replace('v=2', 'v=3') },
+  ])('閉じや項目より先に版を見るので、$name は対応していない版として失敗する', ({ line }) => {
+    expect(parseQaMark(newBody(line))._unsafeUnwrapErr()).toEqual({
+      code: 'mark_version_unsupported',
+    });
+  });
+
+  it('v=2 の閉じと項目の両方が壊れていれば、項目より先に閉じの誤りとして失敗する', () => {
+    const line = replaceItem('pr', '0').slice(0, -1);
+
+    expect(parseQaMark(newBody(line))._unsafeUnwrapErr()).toEqual(newMalformed(null));
   });
 
   it('v が先頭に無ければ、v の書き間違いとして失敗する', () => {
@@ -577,6 +616,51 @@ describe('項目どうしの整合', () => {
 
     expectTypeOf(passing).not.toMatchTypeOf<QaMark>();
     expect(Object.isFrozen(failed)).toBe(true);
+  });
+
+  const passed = newMark(PASSED_VALUE);
+  const sameHead = newMark({ ...PASSED_VALUE, unverifiedDelta: 'none', prHeadSha: TESTED });
+  const flaky = newMark({ ...PASSED_VALUE, attempts: 3, flaky: 2, firstFailRunId: FIRST_FAIL });
+  const unproven = newMark({ ...PASSED_VALUE, verdict: 'guard_violation', evidence: null });
+
+  it.each<{ name: string; mark: QaMark; item: QaMarkItem }>([
+    {
+      name: 'runId を first-fail と同じにした合格',
+      mark: { ...flaky, runId: flaky.firstFailRunId ?? flaky.runId },
+      item: 'first-fail',
+    },
+    {
+      name: 'runId を first-fail より前にした合格',
+      mark: { ...flaky, runId: QaRunIdSchema.parse('qr_20261230_000000_c0ffee12') },
+      item: 'first-fail',
+    },
+    {
+      name: 'pr-head を tested と同じにした delta=suite',
+      mark: { ...passed, prHeadSha: passed.testedSha },
+      item: 'delta',
+    },
+    {
+      name: 'tested を別のコミットにした delta=none',
+      mark: { ...sameHead, testedSha: sameHead.qaSha },
+      item: 'delta',
+    },
+    {
+      name: 'delta だけを none にした印',
+      mark: { ...passed, unverifiedDelta: sameHead.unverifiedDelta },
+      item: 'delta',
+    },
+    {
+      name: 'Object.assign で verdict を passed にした証跡なしのガード違反',
+      mark: Object.assign({ ...unproven }, { verdict: 'passed' as const }),
+      item: 'evidence',
+    },
+    {
+      name: 'Object.assign で証跡を消した合格',
+      mark: Object.assign({ ...passed }, { evidence: null }),
+      item: 'evidence',
+    },
+  ])('型をすり抜けて整合を崩した印（$name）は、出した行を読むときに拒否する', ({ mark, item }) => {
+    expect(parseQaMark(newBody(renderQaMark(mark)))._unsafeUnwrapErr()).toEqual(newMalformed(item));
   });
 });
 

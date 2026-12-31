@@ -12,6 +12,7 @@ import {
   QaMarkSchema,
   type QaMarkTextItems,
   QaMarkTextItemsSchema,
+  type QaMarkVerdict,
 } from './qa-mark.type.ts';
 
 const OPENING = '<!-- keel-qa ';
@@ -140,5 +141,6 @@ export const parseQaMark = (body: QaCommentBody): Result<QaMark, QaMarkIssue> =>
       } satisfies Readonly<Record<QaMarkField, unknown>>),
     );
 
-export const isPassingQaMark = (mark: Pick<QaMark, 'verdict'>): boolean =>
-  mark.verdict === 'passed';
+const isPassingVerdict = (verdict: QaMarkVerdict): boolean => verdict === 'passed';
+
+export const isPassingQaMark = (mark: QaMark): boolean => isPassingVerdict(mark.verdict);
