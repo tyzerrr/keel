@@ -955,9 +955,17 @@ describe('no-raw-db の allow オプション', () => {
 
 describe('no-raw-db のエラーメッセージ', () => {
   it.each([['noRawDbImport'], ['noRawDbCall'], ['noRawDriver']] as const)(
-    '%s は createScopedRepo(db, ctx, table) の実シグネチャを案内する',
+    '%s は現行の createScopedReader(tx, table) / createScopedRepo(tx, table) を案内し、旧 3 引数形を含まない',
     (messageId) => {
-      expect(noRawDbRule.meta.messages[messageId]).toContain('createScopedRepo(db, ctx, table)');
+      const message = noRawDbRule.meta.messages[messageId];
+      expect(message).toContain('@keel/runtime');
+      expect(message).toContain('readOnlyTransaction');
+      expect(message).toContain('readWriteTransaction');
+      expect(message).toContain('RoTxContext');
+      expect(message).toContain('RwTxContext');
+      expect(message).toContain('createScopedReader(tx, table)');
+      expect(message).toContain('createScopedRepo(tx, table)');
+      expect(message).not.toContain('createScopedRepo(db, ctx, table)');
     },
   );
 });
