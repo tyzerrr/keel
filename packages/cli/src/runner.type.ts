@@ -41,7 +41,10 @@ export const EnvNameSchema = z
 
 export type EnvName = z.infer<typeof EnvNameSchema>;
 
-export const SkipReasonSchema = z.string().min(1).brand<'SkipReason'>();
+export const SkipReasonSchema = z
+  .string()
+  .regex(/[^\s\p{Cc}]/u)
+  .brand<'SkipReason'>();
 
 export type SkipReason = z.infer<typeof SkipReasonSchema>;
 

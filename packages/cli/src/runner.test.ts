@@ -146,10 +146,22 @@ describe('CheckResultSchema', () => {
     },
   );
 
+  it('前後に空白や改行のある理由を、削らずに受け入れる', () => {
+    const reason = ' 対象外です\n';
+
+    expect(CheckResultSchema.parse({ ...skippedCheck, reason })).toEqual({
+      ...skippedCheck,
+      reason,
+    });
+  });
+
   it.each([
     ['非ゼロの終了コードを持つ', { exitCode: 1 }],
     ['理由が無い', { reason: undefined }],
     ['理由が空の', { reason: '' }],
+    ['理由が空白だけの', { reason: ' \u3000' }],
+    ['理由が改行とタブだけの', { reason: '\r\n\t\u2028' }],
+    ['理由が制御文字だけの', { reason: '\u0007\u009b' }],
     ['根拠が無い', { basis: undefined }],
     ['根拠が 3 つのどれでもない', { basis: 'apps/api が無い' }],
   ])('%s skipped を拒否する', (_label, override) => {
