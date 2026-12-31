@@ -41,7 +41,8 @@ type CaseStatus = 'passed' | 'failed' | 'skipped' | 'not_run';
 
 type Cases = Readonly<Record<string, CaseStatus>>;
 
-type Category = 'ok' | 'check_failed' | 'guard_violation' | 'infra_error' | 'interrupted';
+type Category =
+  'ok' | 'check_failed' | 'guard_violation' | 'infra_error' | 'app_setup_error' | 'interrupted';
 
 type RunParams = {
   readonly start?: Readonly<Record<string, unknown>>;
@@ -55,6 +56,7 @@ const EXIT_CODES = {
   check_failed: 1,
   guard_violation: 1,
   infra_error: 3,
+  app_setup_error: 4,
   interrupted: 130,
 } as const satisfies Readonly<Record<Category, number>>;
 
@@ -125,7 +127,7 @@ const newReportJson = (runId: string, params: RunParams) => {
     exitCode: EXIT_CODES[category],
     category,
     runId,
-    git: { sha: start.headSha, dirty: false },
+    git: { sha: start.headSha, dirty: start.dirty },
     env: { webUrl: 'http://web', apiUrl: 'http://api', databaseUrl: 'postgresql://db' },
     phases: [],
     guard: {
@@ -143,6 +145,37 @@ const newReportJson = (runId: string, params: RunParams) => {
     teardown: { ok: true },
     ...params.report,
   };
+};
+
+const newStoppedRun = (params: {
+  readonly category: Category;
+  readonly phase: string;
+  readonly code: string;
+}): RunParams => ({
+  category: params.category,
+  cases: { [C01]: 'not_run' },
+  report: {
+    phases: [
+      { name: params.phase, ok: false, durationMs: 1 },
+      { name: 'COLLECT', ok: true, durationMs: 1 },
+      { name: 'TEARDOWN', ok: true, durationMs: 1 },
+    ],
+    error: { phase: params.phase, code: params.code, message: '止まりました' },
+  },
+});
+
+const PORT_IN_USE = newStoppedRun({
+  category: 'infra_error',
+  phase: 'PREFLIGHT',
+  code: 'port_in_use',
+});
+
+const NO_RUNS = {
+  otherProject: 0,
+  partial: 0,
+  withoutQaSha: 0,
+  dirty: 0,
+  stoppedBeforeTest: 0,
 };
 
 const tempDirs: string[] = [];
@@ -216,7 +249,7 @@ describe('readQaAttemptHistory の数える範囲', () => {
       ],
       flakyTestIds: [],
       unfinished: 0,
-      outOfScope: { partial: 0, withoutQaSha: 0 },
+      outOfScope: NO_RUNS,
       brokenRuns: [],
     });
   });
@@ -242,7 +275,7 @@ describe('readQaAttemptHistory の数える範囲', () => {
 
     expect(historyOf(store)).toMatchObject({
       mark: { attempts: 1, flaky: 0, firstFailRunId: null },
-      outOfScope: { partial: 0, withoutQaSha: 0 },
+      outOfScope: NO_RUNS,
       brokenRuns: [],
     });
   });
@@ -256,7 +289,7 @@ describe('readQaAttemptHistory の数える範囲', () => {
 
     expect(historyOf(store, SECOND)).toMatchObject({
       mark: { attempts: 1, flaky: 0, firstFailRunId: null },
-      outOfScope: { partial: 0, withoutQaSha: 0 },
+      outOfScope: NO_RUNS,
     });
   });
 
@@ -271,8 +304,166 @@ describe('readQaAttemptHistory の数える範囲', () => {
 
     expect(historyOf(store)).toMatchObject({
       mark: { attempts: 1, flaky: 0, firstFailRunId: null },
-      outOfScope: { partial: 3, withoutQaSha: 1 },
+      outOfScope: { ...NO_RUNS, partial: 3, withoutQaSha: 1 },
     });
+  });
+
+  it('別の案件の実行は、落ちていても、部分実行でも、別の案件の回数にだけ数える', () => {
+    const store = createStore();
+    const cases: Cases = { [C01]: 'failed' };
+    writeRun(store, FIRST, { start: { projectPath: 'apps/other' }, cases });
+    writeRun(store, SECOND, { start: { projectPath: 'apps/other', grep: 'C01' }, cases });
+    writeStart(store, THIRD, { start: { projectPath: '.' } });
+    writeRun(store, newRunIdAt(4), { start: { projectPath: 'apps/other', headSha: OTHER_HEAD } });
+    writeRun(store, CURRENT, { start: { projectPath: 'apps/invoice' } });
+
+    expect(historyOf(store)).toMatchObject({
+      mark: { attempts: 1, flaky: 0, firstFailRunId: null },
+      outOfScope: { ...NO_RUNS, otherProject: 3 },
+    });
+  });
+
+  it('同じ案件の実行は、案件がルートでなくても数える', () => {
+    const store = createStore();
+    const start = { projectPath: 'apps/invoice' };
+    writeRun(store, FIRST, { start, cases: { [C01]: 'failed' } });
+    writeRun(store, CURRENT, { start });
+
+    expect(historyOf(store)).toMatchObject({
+      mark: { attempts: 2, flaky: 1, firstFailRunId: FIRST },
+      outOfScope: NO_RUNS,
+    });
+  });
+
+  it('dirty の前の実行は、落ちていても、開始の記録だけでも、回数だけを別に返す', () => {
+    const store = createStore();
+    writeRun(store, FIRST, { start: { dirty: true }, cases: { [C01]: 'failed' } });
+    writeStart(store, SECOND, { start: { dirty: true } });
+    writeRun(store, THIRD, { start: { dirty: true, grep: 'C01' } });
+    writeRun(store, CURRENT);
+
+    expect(historyOf(store)).toMatchObject({
+      mark: { attempts: 1, flaky: 0, firstFailRunId: null },
+      unfinished: 0,
+      outOfScope: { ...NO_RUNS, dirty: 2, partial: 1 },
+    });
+  });
+
+  it.each([
+    ['PREFLIGHT', 'port_in_use'],
+    ['DB_PREPARE', 'docker_unavailable'],
+    ['LIST', 'playwright_list_failed'],
+  ])('TEST の前の %s で環境の都合（%s）により止まった実行は、回数だけを別に返す', (phase, code) => {
+    const store = createStore();
+    writeRun(store, FIRST, newStoppedRun({ category: 'infra_error', phase, code }));
+    writeRun(store, CURRENT);
+
+    const history = historyOf(store);
+
+    expect(history).toMatchObject({
+      mark: { attempts: 1, flaky: 0, firstFailRunId: null },
+      outOfScope: { ...NO_RUNS, stoppedBeforeTest: 1 },
+      brokenRuns: [],
+    });
+    expect(listRunIds(history)).toEqual([CURRENT]);
+  });
+
+  it.each([
+    {
+      name: '--qa-sha の検査で止まったガード違反',
+      run: newStoppedRun({
+        category: 'guard_violation',
+        phase: 'PREFLIGHT',
+        code: 'protected_e2e_modified',
+      }),
+      outcome: 'guard_violation',
+    },
+    {
+      name: 'アプリのビルドの失敗',
+      run: newStoppedRun({
+        category: 'app_setup_error',
+        phase: 'WEB_BUILD',
+        code: 'web_build_failed',
+      }),
+      outcome: 'not_run',
+    },
+    {
+      name: '利用者による中断',
+      run: newStoppedRun({ category: 'interrupted', phase: 'LIST', code: 'interrupted' }),
+      outcome: 'not_run',
+    },
+    {
+      name: 'TEST の段での環境の失敗',
+      run: newStoppedRun({
+        category: 'infra_error',
+        phase: 'TEST',
+        code: 'playwright_report_invalid',
+      }),
+      outcome: 'not_run',
+    },
+    {
+      name: '後片付けだけが失敗と記録された実行',
+      run: newStoppedRun({ category: 'infra_error', phase: 'TEARDOWN', code: 'internal_error' }),
+      outcome: 'not_run',
+    },
+    {
+      name: '止まった段が phases に無い実行',
+      run: { ...PORT_IN_USE, report: { ...PORT_IN_USE.report, phases: [] } },
+      outcome: 'not_run',
+    },
+    {
+      name: '止まった段が phases で成功になっている実行',
+      run: {
+        ...PORT_IN_USE,
+        report: {
+          ...PORT_IN_USE.report,
+          phases: [{ name: 'PREFLIGHT', ok: true, durationMs: 1 }],
+        },
+      },
+      outcome: 'not_run',
+    },
+    {
+      name: 'TEST の段も phases にある実行',
+      run: {
+        ...PORT_IN_USE,
+        report: {
+          ...PORT_IN_USE.report,
+          phases: [
+            { name: 'PREFLIGHT', ok: false, durationMs: 1 },
+            { name: 'TEST', ok: true, durationMs: 1 },
+          ],
+        },
+      },
+      outcome: 'not_run',
+    },
+    {
+      name: 'テストを実行した数が残っている実行',
+      run: { ...PORT_IN_USE, cases: { [C01]: 'passed' } satisfies Cases },
+      outcome: 'not_run',
+    },
+  ])('$nameは、attempts に数え、落ちた試行には数えない', ({ run, outcome }) => {
+    const store = createStore();
+    writeRun(store, FIRST, run);
+    writeRun(store, CURRENT);
+
+    const history = historyOf(store);
+
+    expect(history).toMatchObject({
+      mark: { attempts: 2, flaky: 0, firstFailRunId: null },
+      outOfScope: NO_RUNS,
+    });
+    expect(history.attempts[0]?.outcome).toBe(outcome);
+  });
+
+  it('環境の都合で止まったとされていても、落ちたケースが残っていれば落ちた試行に数える', () => {
+    const store = createStore();
+    writeRun(store, FIRST, {
+      ...PORT_IN_USE,
+      report: { ...PORT_IN_USE.report, tests: { ...newTestsJson([]), failedIds: [C01] } },
+    });
+    writeRun(store, CURRENT);
+
+    expect(historyOf(store).mark).toEqual({ attempts: 2, flaky: 0, firstFailRunId: FIRST });
   });
 
   it('runId の時刻と startedAt の順が食い違うときは、印の決まりと同じ runId の時刻で並べる', () => {
@@ -403,23 +594,6 @@ describe('readQaAttemptHistory の落ちた試行と揺れ', () => {
     expect(history.attempts[0]?.outcome).toBe(outcome);
   });
 
-  it.each([
-    ['guard_violation', 'guard_violation'],
-    ['infra_error', 'not_run'],
-  ] as const)(
-    '落ちたケースの無い %s は attempts に数え、落ちた試行には数えない',
-    (category, outcome) => {
-      const store = createStore();
-      writeRun(store, FIRST, { category, cases: {} });
-      writeRun(store, CURRENT);
-
-      const history = historyOf(store);
-
-      expect(history.mark).toEqual({ attempts: 2, flaky: 0, firstFailRunId: null });
-      expect(history.attempts[0]?.outcome).toBe(outcome);
-    },
-  );
-
   it('題名が規約外で failedIds と cases の ID が違うケースも、cases の testId で突き合わせる', () => {
     const store = createStore();
     const fallbackId = 'e2e/qa/invoices.list.qa.spec.ts:1';
@@ -543,6 +717,11 @@ describe('readQaAttemptHistory の壊れた記録', () => {
       reason: 'report_inconsistent',
     },
     {
+      name: 'dirty が開始の記録と違うもの',
+      content: JSON.stringify(newReportJson(FIRST, { start: { dirty: true } })),
+      reason: 'report_inconsistent',
+    },
+    {
       name: '落ちたケースがあるのに合格のもの',
       content: JSON.stringify(newReportJson(FIRST, { cases: { [C01]: 'failed' }, category: 'ok' })),
       reason: 'report_inconsistent',
@@ -607,15 +786,25 @@ describe('readQaAttemptHistory の失敗', () => {
     expect(issueOf(store)).toEqual({ code: 'current_run_unfinished' });
   });
 
-  it.each([{ spec: 'a.spec.ts' }, { grep: 'C01' }, { qaSha: null }, { headSha: null }])(
-    '今の実行が数える範囲の外（%o）なら current_run_out_of_scope を返す',
-    (start) => {
-      const store = createStore();
-      writeRun(store, CURRENT, { start });
+  it.each([
+    { spec: 'a.spec.ts' },
+    { grep: 'C01' },
+    { qaSha: null },
+    { headSha: null },
+    { dirty: true },
+  ])('今の実行が数える範囲の外（%o）なら current_run_out_of_scope を返す', (start) => {
+    const store = createStore();
+    writeRun(store, CURRENT, { start });
 
-      expect(issueOf(store)).toEqual({ code: 'current_run_out_of_scope' });
-    },
-  );
+    expect(issueOf(store)).toEqual({ code: 'current_run_out_of_scope' });
+  });
+
+  it('今の実行が TEST の前に環境の都合で止まっていれば current_run_out_of_scope を返す', () => {
+    const store = createStore();
+    writeRun(store, CURRENT, PORT_IN_USE);
+
+    expect(issueOf(store)).toEqual({ code: 'current_run_out_of_scope' });
+  });
 });
 
 const newRandom = (seed: number): (() => number) => {
@@ -631,11 +820,21 @@ const pick = <T>(random: () => number, items: readonly [T, ...(readonly T[])]): 
 
 const HISTORY_COUNT = 400;
 
+const HISTORY_TIMEOUT_MS = 30_000;
+
 const MAX_PRIOR_RUNS = 6;
 
 type GeneratedRun = {
   readonly runId: string;
-  readonly kind: 'finished' | 'unfinished' | 'broken_report' | 'partial' | 'other_head';
+  readonly kind:
+    | 'finished'
+    | 'unfinished'
+    | 'broken_report'
+    | 'partial'
+    | 'other_head'
+    | 'other_project'
+    | 'dirty'
+    | 'environment';
   readonly cases: Cases;
   readonly category: Category;
   readonly coverageTotal: 0 | 1;
@@ -657,6 +856,9 @@ const generateRun = (random: () => number, runId: string, current: boolean): Gen
     'broken_report',
     'partial',
     'other_head',
+    'other_project',
+    'dirty',
+    'environment',
   ] as const;
   return {
     runId,
@@ -678,6 +880,10 @@ const writeGeneratedRun = (store: string, run: GeneratedRun, startedAt: string):
     }
     return;
   }
+  if (run.kind === 'environment') {
+    writeRun(store, runId, { ...PORT_IN_USE, start: { startedAt } });
+    return;
+  }
   writeRun(store, runId, {
     cases,
     category,
@@ -686,6 +892,8 @@ const writeGeneratedRun = (store: string, run: GeneratedRun, startedAt: string):
       startedAt,
       ...(run.kind === 'partial' ? { grep: 'C0' } : {}),
       ...(run.kind === 'other_head' ? { headSha: OTHER_HEAD } : {}),
+      ...(run.kind === 'other_project' ? { projectPath: 'apps/other' } : {}),
+      ...(run.kind === 'dirty' ? { dirty: true } : {}),
     },
   });
 };
@@ -700,73 +908,90 @@ describe('印の整合の決まりとの性質', () => {
     >().toEqualTypeOf<0>();
   });
 
-  it(`${HISTORY_COUNT} 通りの履歴で、計算した値が印の生成と解析を通り、素朴な数え方と一致する`, () => {
-    const random = newRandom(20_261_231);
-    const seen = new Set<string>();
-    Array.from({ length: HISTORY_COUNT }).forEach(() => {
-      const store = createStore();
-      const priorCount = Math.floor(random() * (MAX_PRIOR_RUNS + 1));
-      const seconds = Array.from({ length: priorCount }, () => Math.floor(random() * 5)).toSorted();
-      const priors = seconds.map((second, index) =>
-        generateRun(random, newRunIdAt(second, `0000000${index}`), false),
-      );
-      const current = generateRun(random, newRunIdAt(5), true);
-      const runs = [...priors, current];
-      runs.forEach((run, index) => {
-        writeGeneratedRun(store, run, newInstantAt(index));
+  it(
+    `${HISTORY_COUNT} 通りの履歴で、計算した値が印の生成と解析を通り、素朴な数え方と一致する`,
+    () => {
+      const random = newRandom(20_261_231);
+      const seen = new Set<string>();
+      Array.from({ length: HISTORY_COUNT }).forEach(() => {
+        const store = createStore();
+        const priorCount = Math.floor(random() * (MAX_PRIOR_RUNS + 1));
+        const seconds = Array.from({ length: priorCount }, () =>
+          Math.floor(random() * 5),
+        ).toSorted();
+        const priors = seconds.map((second, index) =>
+          generateRun(random, newRunIdAt(second, `0000000${index}`), false),
+        );
+        const current = generateRun(random, newRunIdAt(5), true);
+        const runs = [...priors, current];
+        runs.forEach((run, index) => {
+          writeGeneratedRun(store, run, newInstantAt(index));
+        });
+        const countKind = (kind: GeneratedRun['kind']): number =>
+          runs.filter((run) => run.kind === kind).length;
+        const counted = runs.filter(({ kind }) =>
+          ['finished', 'unfinished', 'broken_report'].includes(kind),
+        );
+        const finished = counted.filter(({ kind }) => kind === 'finished');
+        const firstFail = finished.find(
+          ({ cases, category }) =>
+            category === 'check_failed' || Object.values(cases).includes('failed'),
+        );
+        const flaky = [C01, C02, C03].filter(
+          (id) =>
+            current.cases[id] === 'passed' && finished.some(({ cases }) => cases[id] === 'failed'),
+        );
+
+        const history = historyOf(store, current.runId);
+        const mark = roundTrip(history, current.runId);
+
+        expect(mark).toMatchObject({
+          ...history.mark,
+          attempts: counted.length,
+          flaky: flaky.length,
+          firstFailRunId: firstFail?.runId ?? null,
+        });
+        expect(history.flakyTestIds).toEqual(flaky);
+        expect(history.outOfScope).toEqual({
+          otherProject: countKind('other_project'),
+          partial: countKind('partial'),
+          withoutQaSha: 0,
+          dirty: countKind('dirty'),
+          stoppedBeforeTest: countKind('environment'),
+        });
+        seen.add(
+          [
+            mark.verdict,
+            mark.attempts > 1 ? 'repeated' : 'single',
+            mark.flaky > 0 ? 'flaky' : 'stable',
+            firstFail === undefined ? 'none' : firstFail === current ? 'current' : 'earlier',
+          ].join(' '),
+        );
       });
-      const counted = runs.filter(({ kind }) => kind !== 'partial' && kind !== 'other_head');
-      const finished = counted.filter(({ kind }) => kind === 'finished');
-      const firstFail = finished.find(
-        ({ cases, category }) =>
-          category === 'check_failed' || Object.values(cases).includes('failed'),
-      );
-      const flaky = [C01, C02, C03].filter(
-        (id) =>
-          current.cases[id] === 'passed' && finished.some(({ cases }) => cases[id] === 'failed'),
-      );
 
-      const history = historyOf(store, current.runId);
-      const mark = roundTrip(history, current.runId);
-
-      expect(mark).toMatchObject({
-        ...history.mark,
-        attempts: counted.length,
-        flaky: flaky.length,
-        firstFailRunId: firstFail?.runId ?? null,
-      });
-      expect(history.flakyTestIds).toEqual(flaky);
-      seen.add(
-        [
-          mark.verdict,
-          mark.attempts > 1 ? 'repeated' : 'single',
-          mark.flaky > 0 ? 'flaky' : 'stable',
-          firstFail === undefined ? 'none' : firstFail === current ? 'current' : 'earlier',
-        ].join(' '),
-      );
-    });
-
-    expect([...seen].toSorted()).toEqual([
-      'failed repeated flaky earlier',
-      'failed repeated stable current',
-      'failed repeated stable earlier',
-      'failed single stable current',
-      'guard_violation repeated flaky earlier',
-      'guard_violation repeated stable current',
-      'guard_violation repeated stable earlier',
-      'guard_violation repeated stable none',
-      'guard_violation single stable current',
-      'guard_violation single stable none',
-      'passed repeated flaky earlier',
-      'passed repeated stable earlier',
-      'passed repeated stable none',
-      'passed single stable none',
-      'passed_with_pending repeated flaky earlier',
-      'passed_with_pending repeated stable earlier',
-      'passed_with_pending repeated stable none',
-      'passed_with_pending single stable none',
-    ]);
-  });
+      expect([...seen].toSorted()).toEqual([
+        'failed repeated flaky earlier',
+        'failed repeated stable current',
+        'failed repeated stable earlier',
+        'failed single stable current',
+        'guard_violation repeated flaky earlier',
+        'guard_violation repeated stable current',
+        'guard_violation repeated stable earlier',
+        'guard_violation repeated stable none',
+        'guard_violation single stable current',
+        'guard_violation single stable none',
+        'passed repeated flaky earlier',
+        'passed repeated stable earlier',
+        'passed repeated stable none',
+        'passed single stable none',
+        'passed_with_pending repeated flaky earlier',
+        'passed_with_pending repeated stable earlier',
+        'passed_with_pending repeated stable none',
+        'passed_with_pending single stable none',
+      ]);
+    },
+    HISTORY_TIMEOUT_MS,
+  );
 
   it('集計は保存先に何も書かない', () => {
     const store = createStore();

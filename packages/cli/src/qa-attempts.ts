@@ -5,6 +5,8 @@ import { err, ok, Result } from 'neverthrow';
 import {
   ErrnoLikeSchema,
   type QaCaseStatus,
+  type QaPhaseName,
+  QaPhaseNameSchema,
   type QaRunId,
   QaRunIdSchema,
   type QaRunReport,
@@ -24,6 +26,7 @@ import {
   type QaOutOfScopeRuns,
   type QaRunDirectoryName,
   QaRunDirectoryNameSchema,
+  type QaScopeExclusion,
 } from './qa-attempts.type.ts';
 import {
   QaAttemptCountSchema,
@@ -32,10 +35,14 @@ import {
   QaRepeatedAttemptCountSchema,
 } from './qa-mark.type.ts';
 import { classifyQaReportVerdict } from './qa-report.ts';
-import { type QaRunStart, QaRunStartSchema } from './qa-run-store.type.ts';
+import { type QaProjectPath, type QaRunStart, QaRunStartSchema } from './qa-run-store.type.ts';
 import type { DirectoryPath } from './runner.type.ts';
 
 const RUN_ID_TIMESTAMP_LENGTH = 'qr_YYYYMMDD_hhmmss'.length;
+
+const PHASES_BEFORE_TEST: ReadonlySet<QaPhaseName> = new Set(
+  QaPhaseNameSchema.options.slice(0, QaPhaseNameSchema.options.indexOf('TEST')),
+);
 
 const newDirectoryName = (name: string): QaRunDirectoryName => QaRunDirectoryNameSchema.parse(name);
 
@@ -111,10 +118,21 @@ const compareInMarkOrder = (left: QaRunStart, right: QaRunStart): number =>
   Date.parse(left.startedAt) - Date.parse(right.startedAt) ||
   compareText(left.runId, right.runId);
 
-const isPartialRun = (start: QaRunStart): boolean => start.spec !== null || start.grep !== null;
-
-const isCountedRun = (start: QaRunStart): boolean =>
-  start.headSha !== null && start.qaSha !== null && !isPartialRun(start);
+const findScopeExclusion = (
+  start: QaRunStart,
+  projectPath: QaProjectPath,
+): QaScopeExclusion | null => {
+  if (start.projectPath !== projectPath) {
+    return 'otherProject';
+  }
+  if (start.spec !== null || start.grep !== null) {
+    return 'partial';
+  }
+  if (start.qaSha === null) {
+    return 'withoutQaSha';
+  }
+  return start.dirty ? 'dirty' : null;
+};
 
 const listTestIds = (report: QaRunReport, status: QaCaseStatus): readonly QaTestId[] =>
   [
@@ -131,8 +149,18 @@ const hasFailedCase = (report: QaRunReport): boolean =>
 const isReportOfRun = (report: QaRunReport, start: QaRunStart): boolean =>
   report.runId === start.runId &&
   report.git.sha === start.headSha &&
+  report.git.dirty === start.dirty &&
   report.guard.qaSha === start.qaSha &&
   !(report.ok && hasFailedCase(report));
+
+const isStoppedByEnvironmentBeforeTest = (report: QaRunReport): boolean =>
+  !report.ok &&
+  report.category === 'infra_error' &&
+  PHASES_BEFORE_TEST.has(report.error.phase) &&
+  report.phases.some((phase) => phase.name === report.error.phase && !phase.ok) &&
+  report.phases.every(({ name }) => name !== 'TEST') &&
+  report.tests.executed === 0 &&
+  !hasFailedCase(report);
 
 const newReportlessRecord = (
   start: QaRunStart,
@@ -143,6 +171,7 @@ const newReportlessRecord = (
   outcome: brokenReason === null ? 'unfinished' : 'unreadable',
   failedTestIds: [],
   failed: false,
+  stoppedBeforeTest: false,
   passedTestIds: [],
   brokenReason,
 });
@@ -155,6 +184,7 @@ const newReportedRecord = (start: QaRunStart, report: QaRunReport): QaAttemptRec
     outcome,
     failedTestIds: listTestIds(report, 'failed'),
     failed: outcome === 'failed' || hasFailedCase(report),
+    stoppedBeforeTest: isStoppedByEnvironmentBeforeTest(report),
     passedTestIds: listTestIds(report, 'passed'),
     brokenReason: null,
   };
@@ -213,12 +243,20 @@ const newAttempt = ({ runId, startedAt, outcome, failedTestIds }: QaAttemptRecor
   failedTestIds,
 });
 
-const countOutOfScopeRuns = (starts: readonly QaRunStart[]): QaOutOfScopeRuns => ({
-  partial: newCount(starts.filter(isPartialRun).length),
-  withoutQaSha: newCount(
-    starts.filter((start) => !isPartialRun(start) && start.qaSha === null).length,
-  ),
-});
+const newOutOfScopeRuns = (params: {
+  readonly exclusions: readonly (QaScopeExclusion | null)[];
+  readonly stoppedBeforeTest: number;
+}): QaOutOfScopeRuns => {
+  const count = (target: QaScopeExclusion): QaMarkCount =>
+    newCount(params.exclusions.filter((exclusion) => exclusion === target).length);
+  return {
+    otherProject: count('otherProject'),
+    partial: count('partial'),
+    withoutQaSha: count('withoutQaSha'),
+    dirty: count('dirty'),
+    stoppedBeforeTest: newCount(params.stoppedBeforeTest),
+  };
+};
 
 const newAttemptHistory = (params: {
   readonly current: QaAttemptRecord;
@@ -262,7 +300,9 @@ const findCurrentStart = (params: {
   if (start === undefined) {
     return err({ code: 'current_run_missing' });
   }
-  return isCountedRun(start) ? ok(start) : err({ code: 'current_run_out_of_scope' });
+  return start.headSha !== null && findScopeExclusion(start, start.projectPath) === null
+    ? ok(start)
+    : err({ code: 'current_run_out_of_scope' });
 };
 
 const readCurrentAttempt = (
@@ -273,7 +313,10 @@ const readCurrentAttempt = (
   if (record.brokenReason !== null) {
     return err({ code: 'current_run_broken', reason: record.brokenReason });
   }
-  return record.outcome === 'unfinished' ? err({ code: 'current_run_unfinished' }) : ok(record);
+  if (record.outcome === 'unfinished') {
+    return err({ code: 'current_run_unfinished' });
+  }
+  return record.stoppedBeforeTest ? err({ code: 'current_run_out_of_scope' }) : ok(record);
 };
 
 export const readQaAttemptHistory = ({
@@ -295,10 +338,18 @@ export const readQaAttemptHistory = ({
                 compareInMarkOrder(start, currentStart) < 0,
             )
             .toSorted(compareInMarkOrder);
+          const { projectPath } = currentStart;
+          const records = earlier
+            .filter((start) => findScopeExclusion(start, projectPath) === null)
+            .map((start) => readAttempt(repoRunsDir, start));
+          const priors = records.filter(({ stoppedBeforeTest }) => !stoppedBeforeTest);
           return newAttemptHistory({
             current,
-            priors: earlier.filter(isCountedRun).map((start) => readAttempt(repoRunsDir, start)),
-            outOfScope: countOutOfScopeRuns(earlier),
+            priors,
+            outOfScope: newOutOfScopeRuns({
+              exclusions: earlier.map((start) => findScopeExclusion(start, projectPath)),
+              stoppedBeforeTest: records.length - priors.length,
+            }),
             brokenStarts,
           });
         }),

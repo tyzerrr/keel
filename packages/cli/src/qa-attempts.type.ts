@@ -42,6 +42,7 @@ export type QaAttempt = {
 
 export type QaAttemptRecord = QaAttempt & {
   readonly failed: boolean;
+  readonly stoppedBeforeTest: boolean;
   readonly passedTestIds: readonly QaTestId[];
   readonly brokenReason: QaBrokenRunReason | null;
 };
@@ -53,9 +54,14 @@ type PickAttemptFields<Mark> = Mark extends QaMark
 export type QaAttemptMark = PickAttemptFields<QaMark>;
 
 export type QaOutOfScopeRuns = {
+  readonly otherProject: QaMarkCount;
   readonly partial: QaMarkCount;
   readonly withoutQaSha: QaMarkCount;
+  readonly dirty: QaMarkCount;
+  readonly stoppedBeforeTest: QaMarkCount;
 };
+
+export type QaScopeExclusion = Exclude<keyof QaOutOfScopeRuns, 'stoppedBeforeTest'>;
 
 export type QaAttemptHistory = {
   readonly mark: QaAttemptMark;
