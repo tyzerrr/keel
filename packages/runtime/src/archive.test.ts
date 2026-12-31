@@ -21,7 +21,7 @@ const snippetDirectory = `${packageRoot}/archive-misuse-snippets/`;
 const snippetPath = (name: string): string => `${snippetDirectory}${name}.ts`;
 
 const PRELUDE = `
-import { buildPaginatedResponse, createScopedReader, createScopedRepo, keelTable, type PaginationQuery, type RoTxContext, type RwTxContext, type ScopedReader, type ScopedRecordId, type ScopedRepoRow, type TotalCount } from '@keel/runtime';
+import { type AuthContext, buildPaginatedResponse, createScopedReader, createScopedRepo, type KeelReadOnlyDatabase, keelTable, type PaginationQuery, type RoTxContext, type RwTxContext, type ScopedReader, type ScopedRecordId, type ScopedRepoRow, type TotalCount } from '@keel/runtime';
 import { createScopedArchiveReader, type ScopedArchiveRow } from '@keel/runtime/archive';
 import { text } from 'drizzle-orm/pg-core';
 const clientsTable = keelTable('clients', { companyName: text('company_name').notNull() });
@@ -32,6 +32,8 @@ declare const hydrate: (row: Row) => string;
 declare const nameOnly: (row: { readonly companyName: string }) => string;
 declare const ro: RoTxContext;
 declare const rw: RwTxContext;
+declare const readOnlyDb: KeelReadOnlyDatabase;
+declare const auth: AuthContext;
 declare const entry: Entry;
 declare const entries: readonly Entry[];
 declare const pagination: PaginationQuery;
@@ -108,6 +110,30 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     'createScopedArchiveReader(ro, clientsTable).findPageWithDeleted({});',
     NOT_ASSIGNABLE_ARGUMENT,
     "'pagination'",
+  ],
+  [
+    'tx の代わりに読み取り専用のデータベースを渡す',
+    'createScopedArchiveReader(readOnlyDb, clientsTable);',
+    NOT_ASSIGNABLE_ARGUMENT,
+    "'RoTxContext'",
+  ],
+  [
+    'tx の代わりに認証の文脈を渡す',
+    'createScopedArchiveReader(auth, clientsTable);',
+    NOT_ASSIGNABLE_ARGUMENT,
+    "'RoTxContext'",
+  ],
+  [
+    'tx の代わりに空のオブジェクトを渡す',
+    'createScopedArchiveReader({}, clientsTable);',
+    NOT_ASSIGNABLE_ARGUMENT,
+    "'RoTxContext'",
+  ],
+  [
+    'tx の代わりに tenantId だけを持つオブジェクトを渡す',
+    'createScopedArchiveReader({ tenantId: auth.tenantId }, clientsTable);',
+    NOT_ASSIGNABLE_ARGUMENT,
+    "'RoTxContext'",
   ],
   [
     'ルートのモジュールから import する',
