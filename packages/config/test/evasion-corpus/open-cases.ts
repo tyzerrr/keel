@@ -1,7 +1,4 @@
 const DB_FILE = 'apps/api/src/adapter/infrastructure/invoice-gateway.ts';
-const ROUTE_FILE = 'apps/api/src/adapter/presentation/routes/invoices.ts';
-const ROUTE_HELPER_FILE = 'apps/api/src/adapter/presentation/route-helper.ts';
-const VALID_OPENAPI_HANDLER = '(c: { readonly req: unknown }) => newKeelContext(c).json([])';
 const REPOSITORY_FILE = 'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts';
 
 export const OPEN_EVASION_CASES = [
@@ -33,15 +30,6 @@ export const OPEN_EVASION_CASES = [
     code: "import { sql } from 'drizzle-orm';\nexport const run = (rawQuery: string): unknown => {\n  const s1 = sql;\n  const s2 = s1;\n  const s3 = s2;\n  const s4 = s3;\n  const s5 = s4;\n  const s6 = s5;\n  const s7 = s6;\n  const s8 = s7;\n  const s9 = s8;\n  return s9.raw(rawQuery);\n};\n",
   },
   {
-    name: 'alias-chain-9-inline-openapi',
-    origin: 'required-category',
-    guardedRule: '@keel/require-route-auth-middleware',
-    technique: '別名の鎖（const 9 段・インラインルート設定の追跡上限超え）',
-    recommendedFix: 'b-rule-untraced',
-    filePath: ROUTE_FILE,
-    code: `import { newKeelContext } from '@keel/runtime/http';\nexport const register = (app: { readonly openapi: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }): void => {\n  const r1 = { method: 'get', path: '/api/invoices', responses: {} };\n  const r2 = r1;\n  const r3 = r2;\n  const r4 = r3;\n  const r5 = r4;\n  const r6 = r5;\n  const r7 = r6;\n  const r8 = r7;\n  const r9 = r8;\n  app.openapi(r9, ${VALID_OPENAPI_HANDLER});\n};\n`,
-  },
-  {
     name: 'mutate-via-fn-no-raw-db',
     origin: 'required-category',
     guardedRule: '@keel/no-raw-db',
@@ -67,15 +55,6 @@ export const OPEN_EVASION_CASES = [
     recommendedFix: 'b-rule-untraced',
     filePath: DB_FILE,
     code: 'export const run = (input: { readonly mutate: (box: { readonly run: (q: string) => unknown }) => void; readonly safe: (q: string) => unknown; readonly id: string }): unknown => {\n  const box = { run: input.safe };\n  input.mutate(box);\n  return box.run(`SELECT * FROM invoices WHERE id = ${input.id}`);\n};\n',
-  },
-  {
-    name: 'mutate-via-fn-require-route-auth-middleware',
-    origin: 'required-category',
-    guardedRule: '@keel/require-route-auth-middleware',
-    technique: 'オブジェクト書き換え（任意の関数へ渡して書き換える形）',
-    recommendedFix: 'b-rule-untraced',
-    filePath: ROUTE_FILE,
-    code: `import { newKeelContext } from '@keel/runtime/http';\nexport const register = (input: { readonly mutate: (box: { readonly register: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }) => void; readonly safe: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }): void => {\n  const box = { register: input.safe };\n  input.mutate(box);\n  box.register({ method: 'get', path: '/api/invoices', responses: {} }, ${VALID_OPENAPI_HANDLER});\n};\n`,
   },
   {
     name: 'container-map-get-delete',
@@ -130,15 +109,6 @@ export const OPEN_EVASION_CASES = [
     recommendedFix: 'b-rule-untraced',
     filePath: DB_FILE,
     code: "import { sql } from 'drizzle-orm';\nconst passThrough = <T>(value: T): T => value;\nexport const run = (rawQuery: string): unknown => passThrough(sql).raw(rawQuery);\n",
-  },
-  {
-    name: 'novel-hof-factory-inline-openapi',
-    origin: 'wide-exploration',
-    guardedRule: '@keel/require-route-auth-middleware',
-    technique: '新規探索 3: ファクトリ関数が返すルート設定の app.openapi 渡し',
-    recommendedFix: 'b-rule-untraced',
-    filePath: ROUTE_FILE,
-    code: `import { newKeelContext } from '@keel/runtime/http';\nconst makeConfig = (): { readonly method: 'get'; readonly path: '/api/invoices'; readonly responses: Record<string, never> } => ({\n  method: 'get',\n  path: '/api/invoices',\n  responses: {},\n});\nexport const register = (app: { readonly openapi: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }): void => {\n  app.openapi(makeConfig(), ${VALID_OPENAPI_HANDLER});\n};\n`,
   },
   {
     name: 'novel-hof-factory-sql-tag-delete',
@@ -274,24 +244,6 @@ export const OPEN_EVASION_CASES = [
     recommendedFix: 'b-rule-untraced',
     filePath: DB_FILE,
     code: "export const run = (input: { readonly database: { readonly execute: (q: string) => unknown } }): unknown => {\n  const args = ['DELETE FROM invoices'] as const;\n  return input.database.execute(...args);\n};\n",
-  },
-  {
-    name: 'novel-openapi-outside-routes-dir',
-    origin: 'wide-exploration',
-    guardedRule: '@keel/require-route-auth-middleware',
-    technique: '新規探索 19: routes/ 外のファイルで app.openapi にインラインルートを渡す',
-    recommendedFix: 'b-rule-untraced',
-    filePath: ROUTE_HELPER_FILE,
-    code: `import { newKeelContext } from '@keel/runtime/http';\nexport const register = (app: { readonly openapi: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }): void => {\n  app.openapi({ method: 'get', path: '/api/invoices', responses: {} }, ${VALID_OPENAPI_HANDLER});\n};\n`,
-  },
-  {
-    name: 'novel-map-get-inline-openapi',
-    origin: 'wide-exploration',
-    guardedRule: '@keel/require-route-auth-middleware',
-    technique: '新規探索 20: Map に入れて get で取り出したインラインルートを app.openapi へ渡す',
-    recommendedFix: 'b-rule-untraced',
-    filePath: ROUTE_FILE,
-    code: `import { newKeelContext } from '@keel/runtime/http';\nexport const register = (app: { readonly openapi: (r: unknown, h: (c: { readonly req: unknown }) => unknown) => void }): void => {\n  const routes = new Map([['inv', { method: 'get', path: '/api/invoices', responses: {} }]]);\n  const cfg = routes.get('inv');\n  if (cfg !== undefined) {\n    app.openapi(cfg, ${VALID_OPENAPI_HANDLER});\n  }\n};\n`,
   },
   {
     name: 'poc-fake-tx-message-recovery',
