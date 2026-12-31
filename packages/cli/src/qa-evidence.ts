@@ -68,7 +68,7 @@ export const parseQaEvidenceAssetName = (name: string): Result<QaRunId, InvalidA
       : null,
   );
 
-export const newQaEvidenceReleaseTag = (
+export const parseQaEvidenceReleaseTag = (
   runId: QaRunId,
 ): Result<QaEvidenceReleaseTag, InvalidArgumentError> =>
   validateZodSchema(
