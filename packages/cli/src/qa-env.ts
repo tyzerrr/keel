@@ -54,6 +54,7 @@ import {
   type QaGitSha,
   QaGitShaSchema,
   type QaPortConfig,
+  type QaRedactStepOutput,
   type QaStepName,
   QaStepNameSchema,
   type ResolvedQaDeps,
@@ -349,8 +350,10 @@ export const readOutputHead = (output: string, localPaths: QaLocalPaths): string
 export const readOutputTail = (output: string, localPaths: QaLocalPaths): string =>
   redactLocalPaths(output, localPaths).slice(-OUTPUT_EXCERPT_LENGTH);
 
+const keepStepOutput: QaRedactStepOutput = (output) => output;
+
 const newStepFailure =
-  (localPaths: QaLocalPaths) =>
+  (localPaths: QaLocalPaths, redactStepOutput: QaRedactStepOutput) =>
   (
     phase: QaPhaseName,
     category: 'infra_error' | 'app_setup_error' | 'check_failed',
@@ -365,7 +368,7 @@ const newStepFailure =
             category,
             code,
             phase,
-            message: `${message} (exit ${result.exitCode})${result.stderr.length > 0 ? `: ${readOutputTail(result.stderr, localPaths)}` : ''}`,
+            message: `${message} (exit ${result.exitCode})${result.stderr.length > 0 ? `: ${readOutputTail(redactStepOutput(result.stderr), localPaths)}` : ''}`,
             ...(logPath === null ? {} : { logPath }),
           }),
         );
@@ -474,7 +477,7 @@ const pickDatabaseService = (services: readonly string[]): string | null =>
 
 export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => {
   const { mode, runId, runDirSubdir, excludeKeelFromGitDirty, deps, localPaths } = params;
-  const stepFailure = newStepFailure(localPaths);
+  const stepFailure = newStepFailure(localPaths, params.redactStepOutput ?? keepStepOutput);
   const phases: QaPhaseResult[] = [];
   const daemons: QaDaemonHandle[] = [];
   let activeRunId: QaRunId = runId;
@@ -799,6 +802,13 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         return handle;
       });
 
+  const recordDaemonPgids = (): Result<void, QaFailure> =>
+    lock === null
+      ? ok(undefined)
+      : lock
+          .updatePgids(daemons.map((daemon) => daemon.pid))
+          .mapErr((lockError): QaFailure => ({ ...lockError, phase: 'APP_BOOT' }));
+
   const appBoot = (): ResultAsync<void, QaFailure> => {
     if (apiPort === null || (mode === 'full' && webPort === null)) {
       return errAsync(bootFailure('QA ポートが未確定です'));
@@ -831,13 +841,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
             ).andThen(bootDaemon)
           : ok(undefined),
       )
-      .andThen(() =>
-        lock === null
-          ? ok(undefined)
-          : lock
-              .updatePgids(daemons.map((daemon) => daemon.pid))
-              .mapErr((lockError): QaFailure => ({ ...lockError, phase: 'APP_BOOT' })),
-      )
+      .andThen(recordDaemonPgids)
       .asyncAndThen(() => okAsync(undefined));
   };
 
@@ -1008,19 +1012,16 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         return errAsync(interruptedFailure('APP_BOOT'));
       }
       activeRunId = nextRunId;
-      return daemonParams('api', 'pnpm', ['--dir', 'apps/api', 'run', 'qa:start'], {
-        ...qaAppEnv(),
-        HOST: QA_HOST,
-        PORT: String(resolvedApiPort),
-      })
-        .andThen(bootDaemon)
+      return recordDaemonPgids()
         .andThen(() =>
-          lock === null
-            ? ok(undefined)
-            : lock
-                .updatePgids(daemons.map((daemon) => daemon.pid))
-                .mapErr((lockError): QaFailure => ({ ...lockError, phase: 'APP_BOOT' })),
+          daemonParams('api', 'pnpm', ['--dir', 'apps/api', 'run', 'qa:start'], {
+            ...qaAppEnv(),
+            HOST: QA_HOST,
+            PORT: String(resolvedApiPort),
+          }),
         )
+        .andThen(bootDaemon)
+        .andThen(recordDaemonPgids)
         .asyncAndThen(() => pollReadiness(deps.now() + deps.readinessTimeoutMs));
     });
   };

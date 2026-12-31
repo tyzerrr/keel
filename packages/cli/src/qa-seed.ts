@@ -231,6 +231,7 @@ const runQaSeedPhases = (
     excludeKeelFromGitDirty: true,
     deps,
     localPaths,
+    redactStepOutput: redactQaSeedSecrets,
   });
 
   let plan: QaSeedPlan | null = null;
@@ -302,12 +303,12 @@ const runQaSeedPhases = (
           );
         }
         return parseJsonText(response.bodyText)
-          .mapErr((detail) =>
+          .mapErr(() =>
             newQaFailure({
               category: 'app_setup_error',
               code: 'seed_reset_failed',
               phase: 'OBSERVE',
-              message: `シナリオ ${scenario} の ${QA_RESET_PATH} 応答を JSON として解釈できません: ${detail}`,
+              message: `シナリオ ${scenario} の ${QA_RESET_PATH} 応答 (${Buffer.byteLength(response.bodyText, 'utf8')} バイト) を JSON として解釈できません`,
             }),
           )
           .andThen((raw) => parseQaSeedManifest({ raw, expectedScenario: scenario, localPaths }))

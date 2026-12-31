@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ok, okAsync } from 'neverthrow';
@@ -8,6 +8,7 @@ import {
   type QaDaemonParams,
   type QaHealthProbe,
   type QaKillRequest,
+  QaLockFileSchema,
   type QaRunDeps,
   QaRunIdSchema,
   type QaUrl,
@@ -56,12 +57,16 @@ const newCheckResult = (name: string, stdout = ''): CheckResult =>
     stderr: '',
   });
 
+const readLockPgids = (cwd: DirectoryPath): readonly number[] =>
+  QaLockFileSchema.parse(JSON.parse(readFileSync(join(cwd, '.keel', 'qa.lock'), 'utf8'))).pgids;
+
 const createWorld = (options: {
   readonly mode: QaEnvMode;
   readonly busyPorts?: readonly number[];
   readonly health?: (url: QaUrl) => QaHealthProbe;
   readonly config?: unknown;
   readonly excludeKeelFromGitDirty?: boolean;
+  readonly onSpawn?: (cwd: DirectoryPath) => void;
 }) => {
   const cwd = createTempProject(options.config);
   const calls: ExecParams[] = [];
@@ -97,7 +102,8 @@ const createWorld = (options: {
       return okAsync(!(options.busyPorts ?? []).includes(port));
     },
     spawnDaemon: (params) => {
-      const pid = params.name === 'api' ? nextApiPid++ : 9102;
+      options.onSpawn?.(cwd);
+      const pid = params.name === 'api' ? nextApiPid++ : 9201;
       const daemon: {
         readonly params: QaDaemonParams;
         readonly pid: number;
@@ -217,7 +223,7 @@ describe('createQaEnvSession', () => {
     ]);
     expect(world.kills).toEqual([
       { pgid: 9101, signal: 'SIGTERM' },
-      { pgid: 9102, signal: 'SIGTERM' },
+      { pgid: 9201, signal: 'SIGTERM' },
     ]);
   });
 
@@ -275,6 +281,35 @@ describe('createQaEnvSession', () => {
       { pgid: 9101, signal: 'SIGTERM' },
       { pgid: 9102, signal: 'SIGTERM' },
     ]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('F4: restartApi は止め終えた API の PGID をロックから外し、新しい API の PGID に置き換える', async () => {
+    const pgidsAtSpawn: (readonly number[])[] = [];
+    const world = createWorld({
+      mode: 'full',
+      onSpawn: (cwd) => {
+        pgidsAtSpawn.push(readLockPgids(cwd));
+      },
+    });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+    expect(readLockPgids(world.cwd)).toEqual([9101, 9201]);
+
+    const restartResult = await world.session.restartApi(RUN_ID_2);
+    const pgidsAfterRestart = readLockPgids(world.cwd);
+    await world.session.timed('TEARDOWN', world.session.teardown);
+
+    expect(restartResult._unsafeUnwrap()).toBeUndefined();
+    expect(pgidsAtSpawn).toEqual([[], [], [9201]]);
+    expect(pgidsAfterRestart).toEqual([9201, 9102]);
     expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
   });
 
