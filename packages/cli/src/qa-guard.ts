@@ -92,9 +92,13 @@ const QA_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const QA_TITLE_PATTERN =
   /^\[QA-([A-Za-z0-9][A-Za-z0-9._-]*)-([HVBRTSCG])(\d{2})\]\[([^\]]+)\]\s+(\S.*)$/u;
 
-const PENDING_IN_TITLE_PATTERN = /@pending:(A\d+)/g;
+const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([A-Za-z0-9_-]*))?/gi;
 
-const PENDING_TAG_PATTERN = /^@?pending:(A\d+)$/;
+const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
+
+const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
+
+const PENDING_LIST_PATTERN = /@pending:[A-Za-z0-9_-]+\s*[,、，・/+&]\s*A\d+/i;
 
 const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
 
@@ -676,14 +680,32 @@ export const verifyQaShaGuards = (
     .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha))
     .map(() => ({ qaSha: params.qaSha, protectedDiff: [] }));
 
-const flattenSuites = (suites: readonly unknown[]): Result<readonly PlaywrightSpec[], string> =>
+const flattenSuites = (
+  suites: readonly unknown[],
+  ancestors: readonly string[] | null = null,
+): Result<readonly PlaywrightSpec[], string> =>
   Result.combine(
     suites.map((raw) =>
       validateZodSchema(PlaywrightSuiteSchema, raw)
         .mapErr((error) => error.message)
-        .andThen((suite) =>
-          flattenSuites(suite.suites).map((nested) => [...suite.specs, ...nested]),
-        ),
+        .andThen((suite) => {
+          const describeTitles =
+            ancestors === null
+              ? []
+              : suite.title.length > 0
+                ? [...ancestors, suite.title]
+                : ancestors;
+          return flattenSuites(suite.suites, describeTitles).map((nested) => [
+            ...suite.specs.map((spec) => ({
+              ...spec,
+              describeTitles:
+                spec.describeTitles.length > 0
+                  ? [...describeTitles, ...spec.describeTitles]
+                  : describeTitles,
+            })),
+            ...nested,
+          ]);
+        }),
     ),
   ).map((groups) => groups.flat());
 
@@ -744,19 +766,55 @@ const compareAssumptionIds = (left: QaAssumptionId, right: QaAssumptionId): numb
 const uniqueAssumptions = (ids: readonly QaAssumptionId[]): readonly QaAssumptionId[] =>
   [...new Set(ids)].toSorted(compareAssumptionIds);
 
+const normalizePendingInspectionText = (text: string): string =>
+  text.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
+
+const inspectPendingText = (
+  text: string,
+): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
+  const candidates = [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
+  const pending = candidates.flatMap(([, keyword, id]) =>
+    keyword === 'pending' && id !== undefined && ASSUMPTION_ORACLE_PATTERN.test(id) ? [id] : [],
+  );
+  const normalized = normalizePendingInspectionText(text);
+  const normalizedCandidates = [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
+  const lookalikeCount = [...normalized.matchAll(PENDING_LOOKALIKE_PATTERN)].length;
+  const hasInvalid =
+    pending.length !== candidates.length ||
+    normalizedCandidates.length !== candidates.length ||
+    normalizedCandidates.some(([match], index) => match !== candidates[index]?.[0]) ||
+    lookalikeCount !== pending.length ||
+    PENDING_LIST_PATTERN.test(normalized);
+  return { pending, hasInvalid };
+};
+
+const inspectPendingAssumptions = (params: {
+  readonly title: string;
+  readonly tags: readonly string[];
+  readonly describeTitles?: readonly string[];
+}): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
+  const texts = [
+    params.title,
+    ...(params.describeTitles ?? []),
+    ...params.tags.map((tag) => (tag.startsWith('@') ? tag : `@${tag}`)),
+  ];
+  const inspected = texts.map(inspectPendingText);
+  return {
+    pending: uniqueAssumptions(inspected.flatMap((entry) => entry.pending)),
+    hasInvalid: inspected.some((entry) => entry.hasInvalid),
+  };
+};
+
 export const extractPendingAssumptions = (
   title: string,
   tags: readonly string[],
+  options?: { readonly describeTitles?: readonly string[] },
 ): readonly QaAssumptionId[] =>
-  uniqueAssumptions([
-    ...[...title.matchAll(PENDING_IN_TITLE_PATTERN)].flatMap((match) =>
-      match[1] === undefined ? [] : [match[1]],
-    ),
-    ...tags.flatMap((tag) => {
-      const id = PENDING_TAG_PATTERN.exec(tag)?.[1];
-      return id === undefined ? [] : [id];
-    }),
-  ]);
+  inspectPendingAssumptions({
+    title,
+    tags,
+    ...(options?.describeTitles === undefined ? {} : { describeTitles: options.describeTitles }),
+  }).pending;
 
 const classifyOracle = (
   oracle: string,
@@ -779,6 +837,7 @@ const classifyOracle = (
 export const parseQaTestTitle = (
   title: string,
   tags: readonly string[] = [],
+  options?: { readonly describeTitles?: readonly string[] },
 ): Result<QaParsedTitle, QaTitleWarningReason> => {
   const match = QA_TITLE_PATTERN.exec(title.trim());
   const category = QaTestCategorySchema.safeParse(match?.[2]);
@@ -793,6 +852,16 @@ export const parseQaTestTitle = (
     return err('malformed_title');
   }
   const classified = classifyOracle(oracle);
+  const inspectedPending = inspectPendingAssumptions({
+    title,
+    tags,
+    ...(options?.describeTitles === undefined ? {} : { describeTitles: options.describeTitles }),
+  });
+  const oracleWarnings: readonly QaTitleWarningReason[] =
+    classified.warning === null ? [] : [classified.warning];
+  const pendingWarnings: readonly QaTitleWarningReason[] = inspectedPending.hasInvalid
+    ? ['invalid_pending']
+    : [];
   return ok({
     testId: `QA-${featureId}-${category.data}${serial}`,
     featureId,
@@ -800,8 +869,8 @@ export const parseQaTestTitle = (
     oracle,
     oracleKind: classified.kind,
     expectation,
-    pending: extractPendingAssumptions(title, tags),
-    warnings: classified.warning === null ? [] : [classified.warning],
+    pending: inspectedPending.pending,
+    warnings: [...oracleWarnings, ...pendingWarnings],
   });
 };
 
@@ -913,7 +982,7 @@ const newTestFailure = (params: {
   readonly localPaths: QaLocalPaths;
 }): QaTestFailure => {
   const { report, spec, test, cwd, localPaths } = params;
-  const parsed = parseQaTestTitle(spec.title, spec.tags);
+  const parsed = parseQaTestTitle(spec.title, spec.tags, { describeTitles: spec.describeTitles });
   const testId = parsed.match(
     (title) => title.testId,
     () => spec.title,
@@ -950,7 +1019,7 @@ const newTestFailure = (params: {
 const describeTitleContract = (
   spec: PlaywrightSpec,
 ): { readonly testId: string | null; readonly reasons: readonly QaTitleWarningReason[] } =>
-  parseQaTestTitle(spec.title, spec.tags).match(
+  parseQaTestTitle(spec.title, spec.tags, { describeTitles: spec.describeTitles }).match(
     (title) => ({ testId: title.testId, reasons: title.warnings }),
     (reason) => ({ testId: null, reasons: [reason] }),
   );
@@ -1055,7 +1124,9 @@ const newTestCase = (params: {
   readonly ranTests: readonly PlaywrightTest[];
 }): QaTestCase => {
   const { spec, file, ranTests } = params;
-  const parsed = parseQaTestTitle(spec.title, spec.tags).match(
+  const parsed = parseQaTestTitle(spec.title, spec.tags, {
+    describeTitles: spec.describeTitles,
+  }).match(
     ({ testId, featureId, category, oracle, oracleKind, expectation }) => ({
       testId,
       featureId,
@@ -1076,7 +1147,9 @@ const newTestCase = (params: {
   return QaTestCaseSchema.parse({
     ...parsed,
     title: spec.title,
-    pending: extractPendingAssumptions(spec.title, spec.tags),
+    pending: extractPendingAssumptions(spec.title, spec.tags, {
+      describeTitles: spec.describeTitles,
+    }),
     file,
     line: spec.line,
     status: classifyCaseStatus(ranTests),
@@ -1140,7 +1213,9 @@ export const extractQaSuiteMetadata = (params: {
             newTestFailure({ report: testReport, spec, test, cwd, localPaths }),
           );
   const pending = uniqueAssumptions(
-    [...listed, ...ran].flatMap(({ spec }) => extractPendingAssumptions(spec.title, spec.tags)),
+    [...listed, ...ran].flatMap(({ spec }) =>
+      extractPendingAssumptions(spec.title, spec.tags, { describeTitles: spec.describeTitles }),
+    ),
   );
   return {
     listed: listed.length,
