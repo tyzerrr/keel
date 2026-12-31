@@ -557,6 +557,11 @@ export const Route = createFileRoute('/invoices')({
       reason: '\u001b[31m対象\u001b[0m外\u0007です\u009b\t(理由)',
       line: '  - ls-lint: SKIP (0ms) 対象外 です (理由)\n',
     },
+    {
+      context: '色付けの制御文字列だけの',
+      reason: '\u001b[0m',
+      line: '  - ls-lint: SKIP (0ms)\n',
+    },
   ])('$context 理由でも SKIP の行を 1 行で表示する', async ({ reason, line }) => {
     const cwd = createLintProject();
     const { io, read } = createCapturingIo((params) =>
