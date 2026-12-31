@@ -163,6 +163,29 @@ describe('VerifyReportSchema / VerifyCheckResultSchema', () => {
     ).toBe(false);
   });
 
+  it.each([
+    ['省略', undefined, true],
+    ['keel-itself', 'keel-itself', true],
+    ['declared', 'declared', true],
+    ['unused', 'unused', true],
+    ['3 つのどれでもない値', 'apps/api が無い', false],
+  ])('skipped チェックの根拠が%sのとき、受け入れるかどうかを決める', (_label, basis, accepted) => {
+    expect(
+      VerifyCheckResultSchema.safeParse({
+        status: 'skipped',
+        ok: true,
+        skipped: true,
+        reason: 'keel 自身のため対象外です',
+        basis,
+        name: 'lint:config',
+        durationMs: 0,
+        exitCode: 0,
+        stdout: '',
+        stderr: '',
+      }).success,
+    ).toBe(accepted);
+  });
+
   it('VerifyReportSchema は ok と各チェック成否の矛盾を拒否する', () => {
     expect(
       VerifyReportSchema.safeParse({
@@ -185,6 +208,36 @@ describe('VerifyReportSchema / VerifyCheckResultSchema', () => {
 });
 
 describe('runVerify', () => {
+  it('lint が省いた検査の理由と根拠を、lint: を付けた行にそのまま残す', async () => {
+    const cwd = createVerifyReadyProject();
+    const { exec: passingExec } = newRecordingExec();
+    const exec: ExecRunner = (params) =>
+      params.name === 'ls-lint'
+        ? validateZodSchema(CheckResultSchema, {
+            status: 'skipped',
+            ok: true,
+            skipped: true,
+            reason: '宣言していないため対象外です',
+            basis: 'declared',
+            name: params.name,
+            durationMs: 0,
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+          })
+            .mapErr(newInternalError)
+            .asyncAndThen((result) => okAsync(result))
+        : passingExec(params);
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'lint:ls-lint')).toMatchObject({
+      status: 'skipped',
+      reason: '宣言していないため対象外です',
+      basis: 'declared',
+    });
+  });
+
   it('ルート scripts と apps/api の openapi:print が定義されている場合はそれらを実行し lint チェックに lint: 接頭辞を付ける', async () => {
     const cwd = createLintReadyProject();
     writeRootScripts(cwd, { typecheck: 'tsc --noEmit', test: 'vitest run' });
