@@ -572,6 +572,17 @@ describe('publishQaEvidence が上げる前に止まる場合', () => {
     expectNoWrite(github);
   });
 
+  it.each([`x-${ASSET}`, `${ASSET}.bak`, ASSET.toUpperCase()])(
+    'ファイルの名前が %j のように似ているだけでも止まる',
+    async (name) => {
+      const github = createGitHub({ release: EMPTY });
+      expect(await failPublish(github, createFile({ name }).path)).toEqual({
+        code: 'evidence_name_mismatched',
+      });
+      expectNoWrite(github);
+    },
+  );
+
   it('名前も種類も合わなければ、名前の違いを返す', async () => {
     const github = createGitHub({ visibility: 'PUBLIC', release: EMPTY });
     const result = await publish(github, createFile({ name: 'evidence.tar' }).path, 'text');
@@ -610,6 +621,20 @@ describe('publishQaEvidence が上げる前に止まる場合', () => {
       release: { ...EMPTY, assets: [newAsset(content, overrides)] },
     });
     expect(await failPublish(github, path)).toEqual({ code: 'asset_conflict', reason });
+    expectNoWrite(github);
+  });
+
+  it('同じ名前のアセットに、ダイジェストの項目が無いときも「ダイジェストが無い」と返す', async () => {
+    const { path, content } = createFile();
+    const url = 'https://github.com/example/app';
+    const assets = [{ ...newAsset(content), url, digest: undefined }];
+    const github = createGitHub({
+      failures: { 'release view': { stdout: JSON.stringify({ ...EMPTY, assets }) } },
+    });
+    expect(await failPublish(github, path)).toEqual({
+      code: 'asset_conflict',
+      reason: 'digest_missing',
+    });
     expectNoWrite(github);
   });
 
@@ -751,7 +776,86 @@ describe('publishQaEvidence の gh の失敗', () => {
   );
 });
 
+const FAILURES = [
+  ['gh_unauthenticated', 4, ''],
+  ['gh_unauthenticated', 1, 'HTTP 401: Bad credentials'],
+  ['gh_timed_out', 124, ''],
+  ['gh_unavailable', 127, ''],
+  ['gh_unreachable', 1, 'error connecting to api.github.com'],
+  ['gh_rate_limited', 1, 'HTTP 429: Too Many Requests'],
+  ['gh_failed', 1, 'HTTP 500: x'],
+  ['gh_failed', 1, 'Release not found'],
+] as const;
+
+describe('publishQaEvidence の失敗の読み分け', () => {
+  it.each([...FAILURES, ['gh_permission_denied', 1, 'HTTP 403: Forbidden'] as const])(
+    'Release を調べて %s（%i %j）なら、「Release が無い」と読まずに止まる',
+    async (code, exitCode, stderr) => {
+      const github = createGitHub({ failures: { 'release view': { exitCode, stderr } } });
+      expect(await failPublish(github)).toMatchObject({ code, command: 'release view' });
+      expect(github.listCommands()).toEqual(['repo view', 'release view']);
+    },
+  );
+
+  it.each(FAILURES)(
+    '変更できない設定を調べて %s（%i %j）なら、作らずに止まる',
+    async (code, exitCode, stderr) => {
+      const github = createGitHub({ failures: { 'immutable-releases': { exitCode, stderr } } });
+      expect(await failPublish(github)).toMatchObject({ code, command: 'api' });
+      expect(github.listCommands()).not.toContain('release create');
+    },
+  );
+
+  it.each(['null', '{}', '{"enabled":null}', '{"enabled":"false"}', '{"enabled":0}'])(
+    '変更できない設定の答え %j は、「変更できる」と読まずに失敗',
+    async (stdout) => {
+      const github = createGitHub({ failures: { 'immutable-releases': { stdout } } });
+      expect(await failPublish(github)).toMatchObject({ code: 'gh_output_invalid' });
+      expect(github.listCommands()).not.toContain('release create');
+    },
+  );
+});
+
 describe('publishQaEvidence の読めない出力', () => {
+  const release = { isDraft: false, isImmutable: false, assets: [] };
+  const asset = {
+    name: ASSET,
+    size: 1,
+    digest: null,
+    state: 'uploaded',
+    url: 'https://github.com/example/app',
+  };
+
+  it.each([
+    { ...release, isDraft: undefined },
+    { ...release, isDraft: 'false' },
+    { ...release, isDraft: null },
+    { ...release, isImmutable: 'false' },
+    { ...release, isImmutable: null },
+    { ...release, assets: undefined },
+    { ...release, assets: null },
+    { ...release, assets: {} },
+    ...[
+      { name: undefined },
+      { name: 1 },
+      { size: undefined },
+      { size: '1' },
+      { size: -1 },
+      { size: 1.5 },
+      { digest: 1 },
+      { state: undefined },
+      { state: null },
+      { url: undefined },
+      { url: null },
+    ].map((overrides) => ({ ...release, assets: [{ ...asset, ...overrides }] })),
+  ])('形の違う Release の出力 %j は、ほかの形に読み替えずに失敗', async (output) => {
+    const github = createGitHub({
+      failures: { 'release view': { stdout: JSON.stringify(output) } },
+    });
+    expect(await failPublish(github)).toMatchObject({ code: 'gh_output_invalid' });
+    expect(github.listCommands()).toEqual(['repo view', 'release view']);
+  });
+
   it.each(['null', '{}', '{"isDraft":false,"assets":[]}'])(
     'Release の出力 %j は、「Release が無い」とも読まずに失敗',
     async (stdout) => {
@@ -763,16 +867,22 @@ describe('publishQaEvidence の読めない出力', () => {
 });
 
 describe('publishQaEvidence の控えの URL', () => {
-  it.each(['javascript://github.com/%0aalert(1)', 'http://github.com/example/app', 'data:,x'])(
-    'https でない URL %j は、控えに入れずに失敗',
-    async (url) => {
-      const { path, content } = createFile();
-      const github = createGitHub({
-        release: { ...EMPTY, assets: [newAsset(content, { url })] },
-      });
-      expect(await failPublish(github, path)).toMatchObject({ code: 'gh_output_invalid' });
-    },
-  );
+  it.each([
+    'javascript://github.com/%0aalert(1)',
+    'http://github.com/example/app',
+    'http://github.com/?next=https://github.com/example/app',
+    'https:github.com/example/app',
+    'HTTPS://github.com/example/app',
+    'data:,x',
+    'example/app',
+    '',
+  ])('https でない URL %j は、控えに入れずに失敗', async (url) => {
+    const { path, content } = createFile();
+    const github = createGitHub({
+      release: { ...EMPTY, assets: [newAsset(content, { url })] },
+    });
+    expect(await failPublish(github, path)).toMatchObject({ code: 'gh_output_invalid' });
+  });
 });
 
 describe('publishQaEvidence の照合', () => {
@@ -793,6 +903,45 @@ describe('publishQaEvidence の照合', () => {
     ['ダイジェストが無い', (asset: FakeAsset) => [{ ...asset, digest: null }], 'digest_missing'],
     ['上げ終わっていない', (asset: FakeAsset) => [{ ...asset, state: 'starter' }], 'incomplete'],
     ['名前が違う', (asset: FakeAsset) => [{ ...asset, name: `x-${asset.name}` }], 'missing'],
+    [
+      '名前が途中で切れている',
+      (asset: FakeAsset) => [{ ...asset, name: asset.name.slice(0, -1) }],
+      'missing',
+    ],
+    ['名前の後ろが違う', (asset: FakeAsset) => [{ ...asset, name: `${asset.name}x` }], 'missing'],
+    [
+      '名前が大文字',
+      (asset: FakeAsset) => [{ ...asset, name: asset.name.toUpperCase() }],
+      'missing',
+    ],
+    ['状態が大文字', (asset: FakeAsset) => [{ ...asset, state: 'UPLOADED' }], 'incomplete'],
+    [
+      '状態を知らない',
+      (asset: FakeAsset) => [{ ...asset, state: 'uploaded_partially' }],
+      'incomplete',
+    ],
+    ['状態が空', (asset: FakeAsset) => [{ ...asset, state: '' }], 'incomplete'],
+    ['ダイジェストが空', (asset: FakeAsset) => [{ ...asset, digest: '' }], 'digest'],
+    [
+      'ダイジェストが大文字',
+      (asset: FakeAsset) => [{ ...asset, digest: asset.digest?.toUpperCase() ?? '' }],
+      'digest',
+    ],
+    [
+      'ダイジェストの前に余分な文字がある',
+      (asset: FakeAsset) => [{ ...asset, digest: `x${asset.digest}` }],
+      'digest',
+    ],
+    [
+      'ダイジェストの後ろに余分な文字がある',
+      (asset: FakeAsset) => [{ ...asset, digest: `${asset.digest}0` }],
+      'digest',
+    ],
+    [
+      'ダイジェストの種類の名前が無い',
+      (asset: FakeAsset) => [{ ...asset, digest: asset.digest?.replace('sha256:', '') ?? '' }],
+      'digest',
+    ],
   ])('上げた後に %s ときは失敗', async (_name, store, reason) => {
     const github = createGitHub({ release: EMPTY, store });
     expect(await failPublish(github)).toEqual({ code: 'asset_unverified', reason });
