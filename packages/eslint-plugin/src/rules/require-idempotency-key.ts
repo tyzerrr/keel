@@ -125,11 +125,11 @@ export const requireIdempotencyKeyRule = createRule<
     schema: [],
     messages: {
       missingIdempotencyMiddleware:
-        '書き込み系 createRoute (POST / PUT / PATCH / DELETE) には二重登録・再送の重複処理を防ぐため、middleware 配列リテラルの認証ガード (requireRole / publicRoute) の後ろに requireIdempotency() を明示的に指定してください。',
+        '書き込み系ルートを createRoute と middleware の配列で組む書き方は使えません。@keel/runtime/http の keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。keelMutationRoute は Idempotency-Key の検証と idempotencyStore による冪等実行を自動で組み込みます。',
       idempotencyBeforeAuth:
-        'requireIdempotency() を middleware 配列の先頭 (index 0) に置くと未認証・権限不足の呼び出しへ先に 400 を返してしまいます。middleware: [requireRole([...]), requireIdempotency()] の順に配置してください。',
+        'createRoute と middleware の配列で冪等性を組む書き方は使えません。@keel/runtime/http の keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。keelMutationRoute は access の認可を先に実行してから Idempotency-Key を検証します。',
       aliasedRequireIdempotency:
-        'requireIdempotency を変数へ代入・分割代入すると冪等性ガードの適用を静的に追跡できなくなるため禁止です。import した requireIdempotency を middleware 配列内で requireIdempotency() として直接呼び出してください。',
+        'createRoute の middleware に冪等性ガードを渡す書き方は使えません。@keel/runtime/http の keelMutationRoute で定義し直し、createKeelApp の routes に渡してください。keelMutationRoute が Idempotency-Key の検証と冪等実行を自動で行います。',
     },
   },
   defaultOptions: [],
