@@ -24,7 +24,6 @@ import { noLateWildcardMiddlewareRule } from './rules/no-late-wildcard-middlewar
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.ts';
 import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.ts';
 import { noNonStrictZodObjectRule } from './rules/no-non-strict-zod-object.ts';
-import { noOptionalOpenapiBodyRule } from './rules/no-optional-openapi-body.ts';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.ts';
 import { noParallelQueriesInTransactionRule } from './rules/no-parallel-queries-in-transaction.ts';
 import { noPhysicalDeleteRule } from './rules/no-physical-delete.ts';
@@ -115,7 +114,6 @@ export const rules = {
   'no-non-strict-zod-object': noNonStrictZodObjectRule,
   'no-promise-in-usecase': noPromiseInUsecaseRule,
   'require-keel-base-columns': requireKeelBaseColumnsRule,
-  'no-optional-openapi-body': noOptionalOpenapiBodyRule,
   'no-late-wildcard-middleware': noLateWildcardMiddlewareRule,
   'no-ambiguous-http-error-assertion': noAmbiguousHttpErrorAssertionRule,
   'static-seed-scenarios': staticSeedScenariosRule,
@@ -189,7 +187,6 @@ const recommendedRules = {
   '@keel/no-zod-trim-after-check': 'error',
   '@keel/no-unescaped-like-pattern': 'error',
   '@keel/require-keel-base-columns': 'error',
-  '@keel/no-optional-openapi-body': 'error',
   '@keel/no-late-wildcard-middleware': 'error',
   '@keel/static-seed-scenarios': 'error',
   '@keel/no-unparameterized-sql': 'error',
