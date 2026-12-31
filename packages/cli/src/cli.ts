@@ -25,6 +25,8 @@ import { parseQaUsageErrorReport, runQa } from './qa.ts';
 import { type QaExitCode, type QaRunId, QaRunIdSchema, type QaRunReport } from './qa.type.ts';
 import { parseQaReportUsageFailure, runQaReport } from './qa-report-command.ts';
 import type { QaReportResult } from './qa-report-command.type.ts';
+import { parseQaSeedUsageErrorReport, runQaSeed } from './qa-seed.ts';
+import type { QaSeedReport } from './qa-seed.type.ts';
 import {
   type CheckResult,
   type DirectoryPath,
@@ -222,6 +224,63 @@ const emitQaReportUsageFailure = (
 
 const isQaReportRequested = (argv: readonly string[]): boolean =>
   argv[0] === 'qa' && argv.slice(1).find((arg) => !arg.startsWith('-')) === 'report';
+
+const isQaSeedRequested = (argv: readonly string[]): boolean =>
+  argv[0] === 'qa' && argv.slice(1).find((arg) => !arg.startsWith('-')) === 'seed';
+
+const emitQaSeedUsageFailure = (
+  io: CliIo,
+  params: { readonly json: boolean; readonly message: string; readonly cwd: string },
+): void => {
+  const exitCode = newQaExitCode(2);
+  if (!params.json) {
+    emitFailure(io, {
+      command: 'qa',
+      json: false,
+      failure: { kind: 'InvalidArgument', message: params.message },
+      exitCode,
+    });
+    return;
+  }
+  (io.qaSeed?.homeDir === undefined ? readHomeDirectory() : ok(io.qaSeed.homeDir))
+    .andThen((homeDir) =>
+      parseQaSeedUsageErrorReport({
+        message: params.message,
+        cwd: params.cwd,
+        homeDir,
+      }),
+    )
+    .match(
+      (report) => {
+        writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+        io.setExitCode(exitCode);
+      },
+      () => {
+        emitFailure(io, {
+          command: 'qa',
+          json: true,
+          failure: { kind: 'InvalidArgument', message: params.message },
+          exitCode,
+        });
+      },
+    );
+};
+
+const writeQaSeedHumanReport = (io: CliIo, report: QaSeedReport): void => {
+  if (report.ok) {
+    writeStdout(
+      io,
+      `[keel qa seed] PASS scenarios=${report.featureMap.scenarios.length} observations=${report.observations.length} volatiles=${report.volatiles.length}\n`,
+    );
+    writeStdout(io, '  output: .keel/qa-seed.json\n');
+    return;
+  }
+  writeStdout(io, `[keel qa seed] FAIL exit=${report.exitCode} category=${report.category}\n`);
+  writeStderr(
+    io,
+    `${report.error.phase} ${report.error.code}: ${report.error.message}${report.error.logPath === undefined ? '' : ` (log: ${report.error.logPath})`}\n`,
+  );
+};
 
 const CHECK_STATUS_LABELS = {
   passed: 'PASS',
@@ -574,14 +633,91 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     },
   });
 
+  const qaSeedCommand = define({
+    name: 'seed',
+    description:
+      'QA シードの初期状態を公開 GET API の 2 回観測として取得し .keel/qa-seed.json と keel.qa.seed/v1 を出力する',
+    args: {
+      json: {
+        type: 'boolean',
+        default: false,
+        description: 'keel.qa.seed/v1 JSON のみを出力する',
+      },
+      cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
+    },
+    run: (ctx) => {
+      const { json } = ctx.values;
+      const unexpectedArgs = [...ctx.positionals.slice(2), ...ctx.rest];
+      if (unexpectedArgs.length > 0) {
+        emitQaSeedUsageFailure(io, {
+          json,
+          message: `keel qa seed は未知の位置引数または "--" 以降の引数を受け付けません: ${unexpectedArgs.join(' ')}`,
+          cwd: defaultCwd,
+        });
+        return;
+      }
+      if (ctx.explicit.cwd && ctx.values.cwd.trim().length === 0) {
+        emitQaSeedUsageFailure(io, {
+          json,
+          message: '--cwd に対象プロジェクトのディレクトリを指定してください',
+          cwd: defaultCwd,
+        });
+        return;
+      }
+      const interruption = newInterruptionFlag();
+      const homeDirSource =
+        io.qaSeed?.homeDir !== undefined
+          ? ok(io.qaSeed.homeDir)
+          : io.qa?.homeDir !== undefined
+            ? ok(io.qa.homeDir)
+            : readHomeDirectory();
+      return homeDirSource
+        .asyncAndThen((homeDir) =>
+          runQaSeed(
+            { cwd: resolve(ctx.values.cwd || defaultCwd) },
+            {
+              now: () => Date.now(),
+              newRunId: newQaRunId,
+              env: process.env,
+              homeDir,
+              exec: io.exec,
+              isInterrupted: interruption.isInterrupted,
+              ...io.qa,
+              ...io.qaSeed,
+            },
+          ),
+        )
+        .match(
+          (report) => {
+            interruption.dispose();
+            if (json) {
+              writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+            } else {
+              writeQaSeedHumanReport(io, report);
+            }
+            io.setExitCode(newQaExitCode(report.exitCode));
+          },
+          (error) => {
+            interruption.dispose();
+            emitFailure(io, {
+              command: 'qa',
+              json,
+              failure: describeCommandError(error, 'keel qa seed の実行に失敗しました'),
+              exitCode: newQaExitCode(3),
+            });
+          },
+        );
+    },
+  });
+
   const qaCommand = define({
     name: 'qa',
-    description: '独立 QA ハーネス（keel qa run / keel qa report）',
-    subCommands: { run: qaRunCommand, report: qaReportCommand },
+    description: '独立 QA ハーネス（keel qa run / keel qa report / keel qa seed）',
+    subCommands: { run: qaRunCommand, report: qaReportCommand, seed: qaSeedCommand },
     run: () => {
       writeStdout(
         io,
-        'Usage: keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--cwd <dir>]\n       keel qa report [--run <runId>] [--notes <file>] [--post-pr <number>] [--repo <owner/name>] [--json] [--cwd <dir>]\n',
+        'Usage: keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--cwd <dir>]\n       keel qa report [--run <runId>] [--notes <file>] [--post-pr <number>] [--repo <owner/name>] [--json] [--cwd <dir>]\n       keel qa seed [--json] [--cwd <dir>]\n',
       );
       setCode(io, 0);
     },
@@ -624,6 +760,12 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     .orElse((failure) => {
       if (isQaReportRequested(argv) && failure.kind === 'InvalidArgument') {
         emitQaReportUsageFailure(io, {
+          json: isJsonRequested(argv),
+          message: failure.message,
+          cwd: defaultCwd,
+        });
+      } else if (isQaSeedRequested(argv) && failure.kind === 'InvalidArgument') {
+        emitQaSeedUsageFailure(io, {
           json: isJsonRequested(argv),
           message: failure.message,
           cwd: defaultCwd,
