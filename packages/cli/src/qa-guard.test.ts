@@ -1320,11 +1320,9 @@ describe('parseQaTestTitle', () => {
   it.each([
     ['SPEC 引用内の pending:A4', '[QA-clients.list-H03][SPEC:"ステータス pending:A4 の扱い"] 本文'],
     ['SPEC 引用内の pending:', '[QA-clients.list-H04][SPEC:"pending: は保留を意味する"] 本文'],
-    [
-      'SPEC 引用内の @pending:A4〜A6',
-      '[QA-clients.list-H05][SPEC:"@pending:A4〜A6 の仕様記述"] 本文',
-    ],
     ['SPEC 引用内の小文字 @pending:a4', '[QA-clients.list-H07][SPEC:"@pending:a4"] 本文'],
+    ['SPEC 引用内の ID なし @pending:', '[QA-clients.list-H31][SPEC:"@pending: の説明"] 本文'],
+    ['SPEC 引用内の ID でない @pending:A4x', '[QA-clients.list-H32][SPEC:"@pending:A4x"] 本文'],
     ['SPEC 引用内のコロンなし @pending', '[QA-clients.list-H20][SPEC:"@pending の説明"] 本文'],
     ['SPEC 引用内の大文字始まり @Pending:A4', '[QA-clients.list-H21][SPEC:"@Pending:A4"] 本文'],
   ])(
@@ -1381,6 +1379,42 @@ describe('parseQaTestTitle', () => {
       '[QA-clients.list-H18][SPEC:"仕様A" @pending:A4 "仕様B"] 本文',
     ],
     ['SPEC 引用内の括弧付き（@pending:A4）', '[QA-clients.list-H19][SPEC:"x（@pending:A4）"] 本文'],
+    [
+      'SPEC 引用内で括弧と句点が続く（@pending:A4）。',
+      '[QA-clients.list-H23][SPEC:"請求書を作成できる（@pending:A4）。"] 本文',
+    ],
+    [
+      'SPEC 引用内で句点が続く @pending:A4。',
+      '[QA-clients.list-H24][SPEC:"請求書を作成できる @pending:A4。"] 本文',
+    ],
+    [
+      'SPEC 引用内でかぎ括弧の「@pending:A4」',
+      '[QA-clients.list-H25][SPEC:"「@pending:A4」"] 本文',
+    ],
+    [
+      'SPEC 引用内で読点で列挙した @pending:A4、A5',
+      '[QA-clients.list-H26][SPEC:"x @pending:A4、A5"] 本文',
+    ],
+    [
+      'SPEC 引用内で範囲の @pending:A4〜A6',
+      '[QA-clients.list-H05][SPEC:"@pending:A4〜A6 の仕様記述"] 本文',
+    ],
+    [
+      'SPEC 引用内で接頭辞つき @pending:W3-A12。',
+      '[QA-clients.list-H27][SPEC:"x @pending:W3-A12。"] 本文',
+    ],
+    [
+      'SPEC 引用内で日本語が続く @pending:A4のため',
+      '[QA-clients.list-H28][SPEC:"x @pending:A4のため"] 本文',
+    ],
+    [
+      'SPEC 引用内でゼロ幅文字を挟んだ @pend\u200bing:A4。',
+      '[QA-clients.list-H29][SPEC:"x @pend\u200bing:A4。"] 本文',
+    ],
+    [
+      'SPEC 引用内でゼロ幅文字で英字とつながる @pending:A4\u200bx',
+      '[QA-clients.list-H30][SPEC:"x @pending:A4\u200bx"] 本文',
+    ],
   ])(
     '%s は印が本文の外にあるため承認待ちに数えず invalid_pending とする（Playwright 由来タグ込み）',
     (_label, title) => {

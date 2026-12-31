@@ -107,6 +107,10 @@ const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
   'iu',
 );
 
+const PENDING_MARKER_IN_QUOTE_PATTERN = new RegExp(
+  `@pending:${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9_-])`,
+);
+
 const PLAYWRIGHT_TITLE_TAG_PATTERN = /@\S+/g;
 
 const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
@@ -876,12 +880,10 @@ const hasPendingMarkerOrLookalike = (text: string): boolean => {
   return inspected.pending.length > 0 || inspected.hasInvalid;
 };
 
-const hasValidPendingMarkerInSpecQuote = (oracle: string): boolean => {
-  const normalized = normalizePendingInspectionText(oracle.replaceAll('"', ' '));
-  return [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].some(
-    (match) => extractValidPendingChunkId(match) !== null,
+const hasPendingMarkerInSpecQuote = (oracle: string): boolean =>
+  [oracle, normalizePendingInspectionText(oracle)].some((text) =>
+    PENDING_MARKER_IN_QUOTE_PATTERN.test(text),
   );
-};
 
 const inspectTitlePending = (
   title: string,
@@ -892,7 +894,7 @@ const inspectTitlePending = (
   }
   const expectationResult = inspectPendingText(parts.expectation);
   const oracleHasPending = SPEC_ORACLE_PATTERN.test(parts.oracle)
-    ? hasValidPendingMarkerInSpecQuote(parts.oracle)
+    ? hasPendingMarkerInSpecQuote(parts.oracle)
     : hasPendingMarkerOrLookalike(parts.oracle);
   return {
     pending: expectationResult.pending,

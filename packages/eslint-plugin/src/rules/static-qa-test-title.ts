@@ -38,6 +38,10 @@ const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
   'iu',
 );
 
+const PENDING_MARKER_IN_QUOTE_PATTERN = new RegExp(
+  `@pending:${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9_-])`,
+);
+
 const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
 
 const PENDING_FORMAT_HINT =
@@ -115,12 +119,10 @@ const hasPendingMarkerOrLookalike = (text: string): boolean =>
   [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].length > 0 ||
   describeInvalidPendingReason(text) !== null;
 
-const hasValidPendingMarkerInSpecQuote = (oracle: string): boolean => {
-  const normalized = oracle.replaceAll('"', ' ').normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
-  return [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].some(
-    (match) => extractValidPendingChunkId(match) !== null,
+const hasPendingMarkerInSpecQuote = (oracle: string): boolean =>
+  [oracle, oracle.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '')].some((text) =>
+    PENDING_MARKER_IN_QUOTE_PATTERN.test(text),
   );
-};
 
 const isInsideLoop = (node: TSESTree.Node): boolean => {
   const { parent } = node;
@@ -262,7 +264,7 @@ export const staticQaTestTitleRule = createRule<
             continue;
           }
           const oracleHasPending = SPEC_ORACLE_PATTERN.test(oracle)
-            ? hasValidPendingMarkerInSpecQuote(oracle)
+            ? hasPendingMarkerInSpecQuote(oracle)
             : hasPendingMarkerOrLookalike(oracle);
           if (oracleHasPending) {
             failureReasons.push(

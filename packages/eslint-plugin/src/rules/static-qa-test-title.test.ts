@@ -132,11 +132,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
     },
     {
-      name: 'SPEC 引用内の @pending:A4〜A6 を受け入れる',
+      name: 'SPEC 引用内で直後が ID でない @pending: を受け入れる',
       filename,
       code: `
         import { test } from '../fixtures.ts';
-        test('[QA-clients.list-H05][SPEC:"@pending:A4〜A6 の仕様記述"] 本文', async () => {});
+        test('[QA-clients.list-H31][SPEC:"@pending: の説明"] 本文', async () => {});
+        test('[QA-clients.list-H32][SPEC:"@pending:A4x"] 本文', async () => {});
       `,
     },
     {
@@ -711,6 +712,105 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       code: `
         import { test } from '../fixtures.ts';
         test('[QA-clients.list-H19][SPEC:"x（@pending:A4）"] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（SPEC 引用内）: 括弧と句点が続く（@pending:A4）。',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H23][SPEC:"請求書を作成できる（@pending:A4）。"] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（SPEC 引用内）: 句点が続く @pending:A4。',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H24][SPEC:"請求書を作成できる @pending:A4。"] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（SPEC 引用内）: かぎ括弧の「@pending:A4」',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H25][SPEC:"「@pending:A4」"] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（SPEC 引用内）: 読点で列挙した @pending:A4、A5',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H26][SPEC:"x @pending:A4、A5"] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（SPEC 引用内）: 範囲の @pending:A4〜A6',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H05][SPEC:"@pending:A4〜A6 の仕様記述"] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（SPEC 引用内）: 接頭辞つき @pending:W3-A12。',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H27][SPEC:"x @pending:W3-A12。"] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（SPEC 引用内）: 日本語が続く @pending:A4のため',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H28][SPEC:"x @pending:A4のため"] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（SPEC 引用内）: ゼロ幅文字を挟んだ @pend\u200bing:A4。',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H29][SPEC:"x @pend\u200bing:A4。"] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（SPEC 引用内）: ゼロ幅文字で英字とつながる @pending:A4\u200bx',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H30][SPEC:"x @pending:A4\u200bx"] 本文', async () => {});
       `,
       errors: [
         newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
