@@ -40,6 +40,7 @@ export type QaEvidenceBuildIssue =
   | { readonly code: 'report_unreadable'; readonly reason: QaEvidenceDropReason }
   | { readonly code: 'report_schema_invalid' }
   | { readonly code: 'run_not_identified' }
+  | { readonly code: 'redaction_changed_results' }
   | { readonly code: 'evidence_rejected'; readonly issue: QaEvidenceIssue };
 
 export type QaEvidenceLoader = () => Result<Uint8Array, QaEvidenceDropReason>;
@@ -62,5 +63,8 @@ export type QaEvidenceSaveRequest = {
 };
 
 export type QaEvidenceSaveIssue = {
-  readonly code: 'evidence_exists_with_other_content' | 'evidence_write_failed';
+  readonly code:
+    | 'evidence_exists_with_other_content'
+    | 'evidence_exists_unprotected'
+    | 'evidence_write_failed';
 };
