@@ -9,7 +9,7 @@ import {
   sortStrings,
 } from './docs-ratchet-shared.ts';
 
-const UNLISTED_ANTIPATTERNS_RULES: readonly string[] = [];
+const UNLISTED_ANTIPATTERNS_RULES: readonly string[] = ['no-event-read-in-deferred-callback'];
 
 const MISSING_RULE_GUIDANCE =
   'antipatterns.md の該当する項目の『ラチェット先』に書くか、未掲載の一覧に足してください（文章は文章レーンが書きます）';

@@ -11,6 +11,7 @@ import { noCommentsRule } from './rules/no-comments.ts';
 import { noDefaultExportRule } from './rules/no-default-export.ts';
 import { noDuplicateKeelDatabaseRule } from './rules/no-duplicate-keel-database.ts';
 import { noDynamicEnvLookupRule } from './rules/no-dynamic-env-lookup.ts';
+import { noEventReadInDeferredCallbackRule } from './rules/no-event-read-in-deferred-callback.ts';
 import { noExportAllRule } from './rules/no-export-all.ts';
 import { noFunctionsInTypeFilesRule } from './rules/no-functions-in-type-files.ts';
 import { noHandwrittenDdlInTestsRule } from './rules/no-handwritten-ddl-in-tests.ts';
@@ -109,6 +110,7 @@ export const rules = {
   'no-react-data-mutation': noReactDataMutationRule,
   'no-unstable-context-value': noUnstableContextValueRule,
   'no-query-cache-call-in-render': noQueryCacheCallInRenderRule,
+  'no-event-read-in-deferred-callback': noEventReadInDeferredCallbackRule,
   'no-untyped-web-api': noUntypedWebApiRule,
   'no-js-import-extension': noJsImportExtensionRule,
   'require-keel-context': requireKeelContextRule,
@@ -188,6 +190,7 @@ const recommendedRules = {
   '@keel/no-react-data-mutation': 'error',
   '@keel/no-unstable-context-value': 'error',
   '@keel/no-query-cache-call-in-render': 'error',
+  '@keel/no-event-read-in-deferred-callback': 'error',
   '@keel/no-js-import-extension': 'error',
   '@keel/require-keel-context': 'error',
   '@keel/no-zod-trim-after-check': 'error',
