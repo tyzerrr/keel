@@ -476,9 +476,9 @@ const newFakeGit =
 
 const OBJECTS = `${'c'.repeat(40)} ${'d'.repeat(40)}`;
 
-const newRawHeader = (join: (part: string, index: number) => string): string =>
+const newRawHeader = (newPart: (part: string, index: number) => string): string =>
   `${['100644', '100644', ...OBJECTS.split(' '), 'M']
-    .map((part, index) => (index === 0 ? `:${part}` : join(part, index)))
+    .map((part, index) => (index === 0 ? `:${part}` : newPart(part, index)))
     .join('')}\0${SUITE_FILE}\0`;
 
 const newRawChange = (oldObject: string, newObject: string): string =>
