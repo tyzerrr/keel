@@ -29,6 +29,8 @@ import {
   QaEvidenceManifestSchema,
   type QaEvidencePath,
   QaEvidencePathSchema,
+  type QaEvidenceReleaseTag,
+  QaEvidenceReleaseTagSchema,
   type QaTarEntry,
 } from './qa-evidence.type.ts';
 import { parseQaTar, renderQaTar } from './qa-evidence-tar.ts';
@@ -44,6 +46,7 @@ import { classifyQaReportVerdict } from './qa-report.ts';
 
 const ASSET_NAME_PREFIX = 'keel-qa-evidence_';
 const ASSET_NAME_SUFFIX = '.tar';
+const RELEASE_TAG_PREFIX = 'qa-evidence-';
 
 const MANIFEST_PATH = QaEvidencePathSchema.parse('manifest.json');
 export const QA_EVIDENCE_REPORT_PATH = QaEvidencePathSchema.parse('qa.json');
@@ -63,6 +66,14 @@ export const parseQaEvidenceAssetName = (name: string): Result<QaRunId, InvalidA
     name.startsWith(ASSET_NAME_PREFIX) && name.endsWith(ASSET_NAME_SUFFIX)
       ? name.slice(ASSET_NAME_PREFIX.length, -ASSET_NAME_SUFFIX.length)
       : null,
+  );
+
+export const newQaEvidenceReleaseTag = (
+  runId: QaRunId,
+): Result<QaEvidenceReleaseTag, InvalidArgumentError> =>
+  validateZodSchema(
+    QaEvidenceReleaseTagSchema,
+    runId.replace(/^qr_(\d{4})(\d{2}).*$/, `${RELEASE_TAG_PREFIX}$1-$2`),
   );
 
 const newDigest = (content: Uint8Array): QaEvidenceSha256 =>

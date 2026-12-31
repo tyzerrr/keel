@@ -82,7 +82,12 @@ const REPORTABLE_CATEGORIES: ReadonlySet<QaRunReport['category']> = new Set([
   'guard_violation',
 ]);
 
-const NO_PROGRESS: QaReportProgress = { runId: null, verdict: null, rendered: null };
+const NO_PROGRESS: QaReportProgress = {
+  runId: null,
+  verdict: null,
+  rendered: null,
+  attemptHistory: null,
+};
 
 const EXIT_CODES = {
   run_not_found: 2,
@@ -581,7 +586,7 @@ const newFailureResult = (params: {
     markdown: progress.rendered?.markdown ?? null,
     posted: null,
     error: newIssue(issue.code, redactLocalPaths(issue.message, params.localPaths)),
-    ...(progress.attemptHistory === undefined ? {} : { attemptHistory: progress.attemptHistory }),
+    ...(progress.attemptHistory === null ? {} : { attemptHistory: progress.attemptHistory }),
   };
 };
 

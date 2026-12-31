@@ -67,6 +67,7 @@ export {
 export {
   checkQaEvidence,
   newQaEvidenceAssetName,
+  newQaEvidenceReleaseTag,
   parseQaEvidenceAssetName,
   readQaEvidence,
 } from './qa-evidence.ts';
@@ -78,6 +79,7 @@ export {
   type QaEvidenceIssue,
   type QaEvidenceManifest,
   QaEvidenceManifestSchema,
+  type QaEvidenceReleaseTag,
 } from './qa-evidence.type.ts';
 export {
   categoryForQaExitCode,

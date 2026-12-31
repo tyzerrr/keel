@@ -8,9 +8,9 @@ import type { QaAttemptHistory, QaAttemptsRequest } from './qa-attempts.type.ts'
 import type {
   QaReportAttemptHistory,
   QaReportAttempts,
+  QaReportAttemptsIssue,
   QaReportAttemptsUnavailable,
 } from './qa-attempts-report.type.ts';
-import type { QaReportAttemptsIssue } from './qa-report-command.type.ts';
 import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
 const newStoreUnreadable = (cause: unknown): QaReportAttemptsIssue => ({
