@@ -107,7 +107,8 @@ jq -r --arg id '<testId>' '
      2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code === "forbidden_qa_artifact_tracked"` は打ち消さず、次の 3 のとおりに直す。
      3. `forbidden_qa_artifact_tracked`（`.keel/qa-seed.json` が Git に入っている）のとき → 次の順に直す:
         - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- .keel/qa-seed.json` に出力があれば、`QA_SHA` 自体に入っているので、直さずに返却する。
-        - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only HEAD -- .keel/qa-seed.json` の出力を控えてから、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f .keel/qa-seed.json` で外す（手元のファイルは消えない）。控えた出力があったとき（コミットに入っていたとき）だけコミットする。出力が空だったとき（ステージしただけ）は、コミットするものが無いのでコミットしない。
+        - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only HEAD -- .keel/qa-seed.json` の出力を控えてから、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f --ignore-unmatch .keel/qa-seed.json` で外す（手元のファイルは消えない。既に外してある状態からやり直しても失敗しない）。控えた出力があったとき（コミットに入っていたとき）だけコミットする。出力が空だったとき（ステージしただけ）は、コミットするものが無いのでコミットしない。
+        - 外した後に `GH_PAGER=cat PAGER=cat git --no-pager check-ignore -q .keel/qa-seed.json` が終了コード `0` 以外なら、`.keel/` が無視されておらず、作業ツリーがクリーンにならない。`.gitignore` は自分では足さず、その旨を添えて返却する。
         - 外しても、入れたコミットには中身が残り、`git show <入れたコミット>:.keel/qa-seed.json` で読める。`GH_PAGER=cat PAGER=cat git --no-pager log -s --format=%H --full-history --diff-merges=first-parent --diff-filter=d <40桁のQA_SHA>..HEAD -- .keel/qa-seed.json` で出た SHA を返却に書く（中身は写さない。履歴の扱いは人間が決める）。
      4. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
    - `4`（`app_setup_error`）: スキーマ反映・Web ビルド・起動の破壊。試行を 1 回消費して次の試行で直す。
@@ -491,6 +492,7 @@ jq -r --arg id '<testId>' '
 
 - **base ブランチ**: **直前のラウンドのブランチ**（例: `fix/<scope>-qa-r1` なら `qa/<scope>-suite-v1`、`fix/<scope>-qa-r2` なら `fix/<scope>-qa-r1`、`suite-v2` の直後の `fix/<scope>-qa-r3` なら `qa/<scope>-suite-v2`。L1 で公開すべきコミットが無く「変更なし」［開始コミットが公開済み］だった直後は `chore/<scope>-sync-target`・`chore/<scope>-e2e-harness`・または対象 PR の head ブランチ。コミットが 0 件や未公開で飛ばしたブランチがある場合はその 1 つ下の公開済みブランチ、1 ラウンド内で 5 ファイルを超えて分割した 2 本目以降は 1 つ下の分割ブランチ）。
 - **粒度**: 1 修正ラウンド = 1 ブランチ = 1 PR（**5 ファイル以内**、**1 PR = 1 変更意図**、`create-pr` 準拠）。
+- **push の前の確認**: 下の `git push` の前に、`SKILL.md` §7 の「push の前の確認」を行う（通らなければ、`git push` 以降を流さない）。
 
 ```bash
 GH_PAGER=cat PAGER=cat git --no-pager diff --stat <直前のラウンドのブランチ>..HEAD
@@ -641,6 +643,7 @@ QA スイート PR: #<QAスイートPR番号>（`QA_SHA`: `<40桁QA_SHA>`）
 - **エスカレーション（`ESCALATE`）**: <判断が必要な仕様矛盾・業務制約と該当 `testId` または必須ケース `id` | なし>
 - **依存の追加・更新の判断**: <修正に依存の追加・更新が必要と判明して停止した `testId`・必要な依存・理由（独立した `pnpm-lock.yaml` PR の要否） | なし>
 - **行き詰まりの判断**: <上限到達箇所・`coverage.unreadable` 等の `keel` 側不具合・最後の `fingerprint`・証跡パス | なし>
+- **履歴に残った QA の成果物（`.keel/qa-seed.json`）の判断**: <push を止めたブランチと、未 push のコミットの SHA（履歴を書き換えるか、そのまま出すか） / push 済みのコミットの SHA（秘密が含まれていないかの確認） | なし>
 - **マージの判断**: <全 PR は未マージ・QA ループ側でのラベル変更なしで待機中。取り込む場合は、（未マージの `keel` 本体 PR があれば先にそちらを `main` へ取り込んだうえで）§2 のスタック順（`#<対象PR番号>` から `#<最上段PR番号>` まで全件）でのレビュー完了確認とボトムアップ取り込みを依頼>
 
 ### 6. 見つけた不具合の分析と再発防止の提案（1 ミス = 1 ルール）

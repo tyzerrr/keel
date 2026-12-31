@@ -68,7 +68,7 @@ description: >-
 1 つでも満たせなければ、ファイルを一切書かずに即座に返却する。
 
 1. `docker info` が成功すること（失敗時は `ENV` として返却）。
-2. `GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空で、`GH_PAGER=cat PAGER=cat git --no-pager rev-parse HEAD` がオーケストレーターが渡した開始コミット（初回は対象 PR の `headRefOid`、改訂では指定された QA ブランチの head）と一致すること、および `e2e/fixtures.ts` が `createKeelTest(base, expect, { roleSchema })`（`roleSchema` 必須）の形になっていること（不一致・未対応時は `e2e/fixtures.ts` を直さず `ENV` として返却）。さらに `GH_PAGER=cat PAGER=cat git --no-pager ls-files -- .keel/qa-seed.json` の出力が空であること（出力があれば、開始コミットに `keel qa seed` の成果物が入っている。`keel qa seed` を使わなくても Step 6 が必ず `forbidden_qa_artifact_tracked` で止まるため、テストを書く前に、出力を添えて `ENV` として返却する。外す変更は変更許可範囲の外なので、自分では直さない）。
+2. `GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空で、`GH_PAGER=cat PAGER=cat git --no-pager rev-parse HEAD` がオーケストレーターが渡した開始コミット（初回は対象 PR の `headRefOid`、改訂では指定された QA ブランチの head）と一致すること、および `e2e/fixtures.ts` が `createKeelTest(base, expect, { roleSchema })`（`roleSchema` 必須）の形になっていること（不一致・未対応時は `e2e/fixtures.ts` を直さず `ENV` として返却）。さらに `GH_PAGER=cat PAGER=cat git --no-pager ls-files -- .keel/qa-seed.json` の出力が空であること（出力があれば、開始コミットに `keel qa seed` の成果物が入っている。`keel qa seed` を使わなくても Step 6 が必ず `forbidden_qa_artifact_tracked` で止まるため、テストを書く前に、出力を添えて `ENV` として返却する。外す変更は変更許可範囲の外なので、自分では直さない）。最後に `GH_PAGER=cat PAGER=cat git --no-pager check-ignore -q .keel/qa-runs/x` が終了コード `0` であること（`x` は実在しなくてよい。`0` 以外なら、案件の `.gitignore` に `.keel/` が無い。下の 3 の基準実行が作る `.keel/qa-runs/` が未追跡で見え、次の `keel qa run` から `git.dirty` が `true` になって、投稿が必ず `run_dirty` で止まる。`.gitignore` に `.keel/` が要ることを添えて `ENV` として返却し、自分では足さない）。
 3. 既存スイートの基準実行 `pnpm qa:json`（= `keel qa run --json`）を 1 回行い、終了コードと `coverage` を読む。
    - 終了コード `3` で `error.phase === "LIST"` の場合（既存の spec が 1 件も無く `No tests found` になる場合を含む）: 再試行せず、`ENV` として `error.message` を添えて何も書かずに返却する。
    - 終了コード `3`（`error.phase` が `LIST` 以外）・`4`・`5`: 環境またはアプリ起動の問題。最大 2 回まで再試行し、解消しなければ何も書かずに返却する。
@@ -263,13 +263,13 @@ pnpm exec keel qa run --json --qa-sha <QA_SHA>
 ### Step 7 — 報告と投稿
 
 「投稿の扱い」と Step 5 の結果（公開すべきコミットの有無）に応じて、飛ばす手順は次のとおりとする。
-- **先に、履歴に `.keel/qa-seed.json` が残っていないかを確かめる（どの指定でも行う）**: §5 の「履歴に残った成果物」の 2 つの `git log` を流し、出力された SHA を返却に書く。
-  - **まだ push していないコミットに入っている場合**: **push しない**。下の 1（QA スイート PR の作成）と、3 の `--post-pr` 付きの実行を飛ばし、2（QA スイートの PR 番号は `未作成` と書く）と 3 のプレビューまで行って、Step 8 で返却して止まる。履歴を書き換えるか、そのまま出すかは人間が決める。
+- **先に、履歴に `.keel/qa-seed.json` が残っていないかを確かめる（どの指定でも行う）**: §5 の「履歴に残った成果物」のコマンドを流し、2 つの `git log` が出力した SHA を返却に書く。
+  - **まだ push していないコミットに入っている場合**: **push しない**。下の 1（QA スイート PR の作成）と、3 の `--post-pr` 付きの実行を飛ばし、2（QA スイートの PR 番号は `未作成` と書く）と 3 のプレビューまで行って、Step 8 で返却して止まる。履歴を書き換えるか、そのまま出すかは人間が決める（決まった後の再開は §5 のとおり）。
   - **push 済みのコミットだけに入っている場合**、またはどちらの出力も空の場合: 下の指定のとおりに進む。
 - **投稿をオーケストレーターが行う指定の場合**: 下の 1（QA スイート PR の作成）と、3 の `--post-pr` 付きの実行だけを飛ばす。2 で `.keel/qa-notes.md` を仕上げ（QA スイートの PR 番号は、公開すべきコミットが無い場合は `変更なし`、公開すべきコミットがある場合は `未作成` と書く）、3 のプレビュー（`pnpm exec keel qa report --notes .keel/qa-notes.md --json`）が下の 3 の確認条件（終了コード `0` と `markdown` の `（未記入）` 確認）を満たすことを確かめ、その `verdict` を Step 8 の「判定」に書いて Step 8 へ進む。
 - **QA ワーカーが投稿まで行う指定で、公開すべきコミットが無い場合（Step 5 でコミットしておらず、開始コミットが公開済みの場合）**: 下の 1（QA スイート PR の作成）だけを飛ばす。2 で QA スイートの PR 番号を `変更なし` と書き、3 はプレビューの確認と `--post-pr` 付きの投稿の両方を行って Step 8 へ進む（公開すべきコミットがある場合は、Step 5 でコミットしていなくても 1 を飛ばさず QA ブランチを push して PR を作り、1〜3 をすべて行う）。
 
-1. **QA スイート PR の作成**: QA ブランチを push し、**対象 PR の head ブランチを `--base`** にして PR を作る（1 PR は 5 ファイル以内。タイトルは `test(e2e): <featureId> の独立 QA スイート v<k>`、本文は `qa-templates.md` §5）。公開すべきコミットが無い場合（Step 5 でコミットしておらず、開始コミットが公開済みの場合）、または投稿をオーケストレーターが行う指定の場合は飛ばす。
+1. **QA スイート PR の作成**: 上の履歴の確認を通った後に QA ブランチを push し、**対象 PR の head ブランチを `--base`** にして PR を作る（1 PR は 5 ファイル以内。タイトルは `test(e2e): <featureId> の独立 QA スイート v<k>`、本文は `qa-templates.md` §5）。公開すべきコミットが無い場合（Step 5 でコミットしておらず、開始コミットが公開済みの場合）、または投稿をオーケストレーターが行う指定の場合は飛ばす。
 2. **notes の仕上げ**: `.keel/qa-notes.md` の前文（最初の `### ` より前）に、総評・QA スイート PR 番号（公開すべきコミットが無い場合は `変更なし`、公開すべきコミットがありオーケストレーター投稿指定時は `未作成`、QA ワーカーが作成した場合は `#<PR番号>`）・仕様の空白（Assumption 未記録やサーバー時刻依存で検証不能な項目）・仕様と宣言の食い違い（テスト合格かつ `mismatched` があれば）を書く。
 3. **プレビューと投稿**: コメントの Markdown（網羅の状況や、投稿時の検証コミットと PR head の差の明示を含む）は CLI が決定的に描画する（直近以外の実行は `--run <Step 6 の runId>` を添える）。まず 1 行目のプレビューを実行し、終了コード `0` であることと、出力 JSON の `markdown` に `（未記入）` が残っていないこと（ただし Step 6 が `check_failed` の実行では、失敗によって到達できなかった必須ケースが未実施の表で `（未記入）` になることは投稿を止めないため、失敗の節に `- 判定案: （未記入）` が残っていないこと）を確かめる。`--post-pr` を付けないプレビューは判定案や申告の書き漏れがあっても終了コード `0` になるため、書き漏れの `（未記入）` が残っていた場合は Step 4 に戻って notes を直す（合格時にテストを書くべき未実施が残っていた場合は Step 6 に従いテストを足して Step 5 から凍結し直す）。確認できたら出力 JSON の `verdict` を Step 8 の「判定」に転記する（QA ワーカーが投稿まで行う指定のときだけ続けて 2 行目の `--post-pr` 付きを実行する）。合格でも、`@pending:<ID>` がある場合・未実施の申告がある合格・`coverage` が `unavailable`（`権限マトリクス判定不能`）の場合・`coverage.total === 0`（`権限マトリクス必須 0 件`：Feature Map から必須ケースを 1 件も導出できなかった）の場合・`coverage.unreadable` が非空（`観測を読めないテスト N 件`）の場合、判定 `verdict` は `passed_with_pending` になる（`total === 0` だけでは投稿は止まらない）。
    ```bash
@@ -311,7 +311,7 @@ pnpm exec keel qa seed --json
 
 - 1 行目の出力が空で、2 行目が終了コード `0` のときだけ、3 行目へ進む。
   - **1 行目に出力がある（Git に入っている）**: 流さない。Step 0 の 2 を通過した後なので、自分のステージかコミットで入れたものである。下の「`forbidden_qa_artifact_tracked` で止まったとき」のとおりに外してから、確かめ直す（この場合の 2 行目は、`.gitignore` に `.keel/` があっても `1` になる。無視の設定の問題と取り違えない）。
-  - **1 行目が空で、2 行目が `0` 以外（無視されていない）**: 流さず、案件の `.gitignore` に `.keel/` が要ることを返却の「ハーネス・スキルへの改善提案」に書く。`.gitignore` は変更許可範囲の外なので、自分では足さない。`.keel/` が未追跡で見えると `keel qa run` の `git.dirty` が `true` になり、投稿が `run_dirty` で止まる（`keel qa seed` を流さなくても、`keel qa run` が作る `.keel/qa-runs/` で同じことが起きる）。
+  - **1 行目が空で、2 行目が `0` 以外（無視されていない）**: 流さず、案件の `.gitignore` に `.keel/` が要ることを返却の「ハーネス・スキルへの改善提案」に書く。`.gitignore` は変更許可範囲の外なので、自分では足さない。`.keel/` が未追跡で見えると `keel qa run` の `git.dirty` が `true` になり、投稿が `run_dirty` で止まる（Step 0 の 2 を通過していれば、起きるのは `.keel/` の一部だけを無視している案件である）。
 - オプションは `--json` と `--cwd <dir>` だけである。シナリオやロールは絞れない。
 - 標準出力の JSON の `ok`・`exitCode`・`error` で成否を決める（ファイルの有無で決めない）。**失敗しても QA は止めない**。下の表のとおりに扱い、直らなければ観測なしで Step 1 へ進む。
 
@@ -321,7 +321,7 @@ pnpm exec keel qa seed --json
 | `1` | `check_failed` | `seed_http_error`（`GET` が `2xx`・`4xx` 以外） / `seed_response_invalid`（JSON のはずの本文が壊れている） / `seed_status_unstable`（ステータスや応答の形が 2 周で違う） / `seed_reset_failed`（2 周の初期データを統合できない） | アプリの不具合かもしれないが、これだけで `BUG` と判定しない。`error.message` の API を控え、oracle から期待が決まるなら通常のテストを書いて Step 3 で確かめる |
 | `2` | `usage_error` | `invalid_options` / `cwd_invalid` / `config_invalid` | 引数を直して再実行する。`config_invalid`（`keel.config.json`・`DATABASE_URL`）は QA 側で直さない |
 | `3` | `infra_error` | `port_in_use` / `docker_unavailable` / `db_recreate_failed` / `seed_request_failed` / `seed_output_write_failed` | 環境要因。最大 2 回まで再試行する。`port_in_use` は、使っている実行が終わるのを待つ |
-| `4` | `app_setup_error` | `featuremap_extract_failed` / `schema_push_failed` / `app_boot_failed` / `daemon_crashed` / `readiness_timeout` / `seed_reset_failed`（`/__qa/reset` の失敗や応答の形の不一致） | QA 側では直せない。再試行せず、`error.code` と `error.message` を返却に書く |
+| `4` | `app_setup_error` | `featuremap_extract_failed` / `schema_push_failed` / `app_boot_failed` / `daemon_crashed` / `readiness_timeout` / `seed_reset_failed`（`/__qa/reset` の失敗や応答の形の不一致） | QA 側では直せない。再試行せず、`error.code` と `error.message`（応答やログの抜粋は除く。下の「守ること」）を返却に書く |
 | `5` | `lock_unavailable` | `lane_busy` | 同一レーンの他の QA の完了を待って再試行する |
 | `130` | `interrupted` | `interrupted` | 中断。必要なら再実行する |
 
@@ -364,7 +364,7 @@ pnpm exec keel qa seed --json
 - **観測値を oracle にしない**: 観測値は「現在の実装がそう返した」だけである。テストの準備と前提の確認に使い、期待挙動は §2 の 3 つの根拠から決める。観測値が仕様と食い違うときは、期待値を観測値に合わせず、仕様どおりのテストを書く。仕様が空白なら「仕様の空白」として報告する。
 - **印を期待値にしない**: `"<volatile>"`・`"<redacted>"`・`"<number:…>"` は `keel` が付けた印であり、アプリの応答ではない。
 - **伏せられた値を元に戻そうとしない**: 伏せを外すオプションは無い。ソースコード・ログ・DB から探さない。
-- **成果物を外へ出さない**: `.keel/qa-seed.json` をコミットせず、PR・notes・返却に丸ごと貼らない。`error.logPath` のログ（`.keel/qa-seed-runs/<runId>/`）は**伏せる処理を通っていない**ため、中身を写さず場所だけを書く。ガードが見るのは `.keel/qa-seed.json` だけで、別名のコピーは検知されないため、コピーも作らない。
+- **成果物を外へ出さない**: `.keel/qa-seed.json` をコミットせず、PR・notes・返却に丸ごと貼らない。`error.logPath` のログ（`.keel/qa-seed-runs/<runId>/`）は**伏せる処理を通っていない**ため、中身を写さず場所だけを書く。`error.message` の `HTTP <番号> で失敗しました:` や `(exit <番号>):` より後ろは、応答の本文やログの抜粋である。伏せた後の文字列だが見逃しがあるため、返却には番号までを書く。ガードが見るのは `.keel/qa-seed.json` だけで、別名のコピーは検知されないため、コピーも作らない。
 - **成果物を手で書き換えない**: 値が古ければ `keel qa seed` を流し直す。
 
 ### `forbidden_qa_artifact_tracked` で止まったとき
@@ -388,20 +388,20 @@ GH_PAGER=cat PAGER=cat git --no-pager ls-files -- .keel/qa-seed.json
 外すコマンドは次の 1 行目である。2 行目のコミットは、上の表で「コミットする」とある状態のときだけ流す。
 
 ```bash
-GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f .keel/qa-seed.json
+GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f --ignore-unmatch .keel/qa-seed.json
 GH_PAGER=cat PAGER=cat git --no-pager commit -m "qa(<scope>): QA の成果物を Git から外す"
 ```
 
-- `--cached` を付けるので、手元のファイルは消えない。`-f` は、ステージした後に `keel qa seed` を流し直して中身が変わっていても外せるようにするためのものである（付けないと `git rm` が失敗する）。
+- `--cached` を付けるので、手元のファイルは消えない。`-f` は、ステージした後に `keel qa seed` を流し直して中身が変わっていても外せるようにするためのものである（付けないと `git rm` が失敗する）。`--ignore-unmatch` は、外した後・コミットの前で止まった状態からやり直しても失敗しないようにするためのものである（この状態は表の 1 行目か 2 行目に当たるので、続けてコミットすれば直る）。
 - **外した後に `git check-ignore -q .keel/qa-seed.json` が `0` 以外の場合**（`.keel/` が無視されていない）: ファイルが未追跡で残り、次の `keel qa run` が `git.dirty: true` になって、投稿が `run_dirty` で止まる。このファイルだけを消しても、`.keel/qa-runs/` などが残るので直らない。`.gitignore` は自分では足さず、案件の側で `.keel/` を足す必要があることを添えて返却する。
 - QA ワーカーが自分で直してよいのは、自分のステージやコミットで入れた場合だけである（`git commit --amend` はしない）。開始コミットの時点で入っていた場合は、Step 0 の 2 のとおり、変更せずに返却する。
 
 ### 履歴に残った成果物
 
-Git から外しても、**入れたコミットには中身が残る**（`git show <入れたコミット>:.keel/qa-seed.json` で読める）。伏せる処理には見逃しがあるため、そのコミットを push すると、秘密が外に出ることがある。`git rebase`・`git commit --amend` は禁止なので、ワーカーは履歴から消せない。Step 7 の最初に、次の 2 つの `git log` で確かめる。
+Git から外しても、**入れたコミットには中身が残る**（`git show <入れたコミット>:.keel/qa-seed.json` で読める）。伏せる処理には見逃しがあるため、そのコミットを push すると、秘密が外に出ることがある。`git rebase`・`git commit --amend` は禁止なので、ワーカーは履歴から消せない。Step 7 の最初に（`keel-qa-loop` では、すべての push の直前に）、push するブランチをチェックアウトした状態で、次のコマンドで確かめる。
 
 ```bash
-GH_PAGER=cat PAGER=cat git --no-pager fetch origin
+GH_PAGER=cat PAGER=cat git --no-pager fetch --prune origin
 GH_PAGER=cat PAGER=cat git --no-pager log -s --format=%H --full-history --diff-merges=first-parent --diff-filter=d HEAD --not --remotes=origin -- .keel/qa-seed.json
 GH_PAGER=cat PAGER=cat git --no-pager log -s --format=%H --full-history --diff-merges=first-parent --diff-filter=d HEAD -- .keel/qa-seed.json
 ```
@@ -409,5 +409,8 @@ GH_PAGER=cat PAGER=cat git --no-pager log -s --format=%H --full-history --diff-m
 - 1 つ目の `git log` は、**まだ push していない**コミットのうち、成果物を入れた（または書き換えた）ものの SHA を出す。1 つでも出たら push せずに返却して止まる。
 - 2 つ目は、push 済みも含めたすべてを出す。2 つ目にだけ出た SHA は **push 済み**なので、返却に書いて先へ進む。
 - `--full-history` と `--diff-merges=first-parent` を省かない。省くと、別のブランチで入れて外した後に合流した成果物を見落とす。
-- どちらかの `git log` が終了コード `0` 以外で終わったら、出力が空でも「入っていない」とみなさず、push しない（直して確かめ直す。直らなければ、その旨を返却に書いて止まる）。
+- `--prune` を省かない。省くと、リモートで消されたブランチの古い参照が手元に残り、もうリモートに無いコミットを push 済みと数えてしまう。
+- `git fetch` か、どちらかの `git log` が終了コード `0` 以外で終わったら、出力が空でも「入っていない」とみなさず、push しない（直して確かめ直す。直らなければ、その旨を返却に書いて止まる）。
 - 返却に書くのは SHA だけである。成果物の中身は写さない。
+- **人間が「そのまま出す」と決めた後**: 出してよい SHA の一覧を受け取り、上のコマンドを流し直す。1 つ目の `git log` の出力がすべて一覧に入っていれば、止まった手順の続き（Step 7 の 1）から進む。一覧に無い SHA が出たら、また止まる。
+- **人間が履歴を書き換えた後**: 書き換えは人間が行う。SHA が変わるので前の `QA_SHA` と検証実行は使わず、書き換えた後の head を開始コミットとして、Step 0 からやり直す。
