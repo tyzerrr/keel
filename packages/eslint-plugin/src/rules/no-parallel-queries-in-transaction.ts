@@ -32,7 +32,11 @@ const MUTATION_ROUTE_FACTORY = 'keelMutationRoute';
 
 const COMBINE_METHODS = ['combine', 'combineWithAllErrors'];
 
-const SCOPED_REPO_FACTORIES = ['createScopedReader', 'createScopedRepo'];
+const SCOPED_REPO_FACTORIES = [
+  { source: RUNTIME_MODULE, factory: 'createScopedReader' },
+  { source: RUNTIME_MODULE, factory: 'createScopedRepo' },
+  { source: `${RUNTIME_MODULE}/archive`, factory: 'createScopedArchiveReader' },
+];
 
 const PROMISE_PARALLEL_METHODS = ['all', 'allSettled'];
 
@@ -354,11 +358,11 @@ const isScopedRepoFactory = (
   callee: TSESTree.Node,
   sourceCode: TraceState['sourceCode'],
 ): boolean =>
-  SCOPED_REPO_FACTORIES.some((factory) =>
+  SCOPED_REPO_FACTORIES.some(({ source, factory }) =>
     isModuleReference(
       callee,
       sourceCode,
-      (source) => source === RUNTIME_MODULE,
+      (importedFrom) => importedFrom === source,
       [factory],
       TRACE_OPTIONS,
     ),

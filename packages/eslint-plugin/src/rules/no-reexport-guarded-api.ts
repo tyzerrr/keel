@@ -7,6 +7,8 @@ import type { ValueOrigin } from '../origin.type.ts';
 
 const WHOLE_MODULE_PATTERN = /^(?:hono|pg|pg-pool|@electric-sql\/pglite|postgres)(?:\/|$)/;
 
+const ARCHIVE_MODULE_PATTERN = /^@keel\/runtime\/archive$/;
+
 const GUARDED_EXPORTS: readonly {
   readonly module: RegExp;
   readonly names: ReadonlySet<string>;
@@ -25,6 +27,7 @@ const GUARDED_EXPORTS: readonly {
     module: /^@keel\/runtime\/http$/,
     names: new Set(['requireRole', 'requireIdempotency', 'publicRoute', 'createKeelApp']),
   },
+  { module: ARCHIVE_MODULE_PATTERN, names: new Set(['createScopedArchiveReader']) },
   { module: /^neverthrow$/, names: new Set(['safeTry']) },
 ];
 
@@ -143,6 +146,16 @@ export const noReexportGuardedApiRule = createRule({
     };
 
     return {
+      ExportAllDeclaration(node) {
+        const source = node.source.value;
+        if (node.exportKind !== 'type' && ARCHIVE_MODULE_PATTERN.test(source)) {
+          context.report({
+            node,
+            messageId: 'noReexportGuardedApi',
+            data: { source, name: '*' },
+          });
+        }
+      },
       ExportNamedDeclaration(node) {
         if (node.exportKind === 'type') {
           return;
