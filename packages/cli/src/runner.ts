@@ -21,6 +21,7 @@ import {
   type EnvName,
   type ExecParams,
   type ExecParamsInput,
+  type ToolBinName,
 } from './runner.type.ts';
 
 const TIMEOUT_EXIT_CODE = 124;
@@ -84,7 +85,7 @@ const signalProcessGroup = (leaderPid: number | undefined, signal: NodeJS.Signal
 export const parseExecParams = (raw: ExecParamsInput): Result<ExecParams, InvalidArgumentError> =>
   validateZodSchema(ExecParamsSchema, raw);
 
-export const resolveBin = (binName: CommandName): Result<CommandName, NotFoundError> => {
+export const resolveBin = (binName: ToolBinName): Result<CommandName, NotFoundError> => {
   const binPath = join(cliBinDir, binName);
   const missing = newNotFoundError(
     `keel の側に ${binName} が見つかりません。探した場所: ${cliBinDir}。案件の node_modules/.bin と PATH は使いません。keel のリポジトリで pnpm install を実行してください`,

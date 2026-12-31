@@ -16,9 +16,10 @@ import {
   type CheckResult,
   CheckResultSchema,
   type CommandName,
-  CommandNameSchema,
   type DirectoryPath,
   type ExecRunner,
+  type ToolBinName,
+  ToolBinNameSchema,
 } from './runner.type.ts';
 
 const BIOME_CONFIGS = ['biome.json', 'biome.jsonc', '.biome.json', '.biome.jsonc'];
@@ -103,7 +104,7 @@ const newExecTask =
     };
   }): LintTask =>
   (exec) =>
-    validateZodSchema(CommandNameSchema, params.binName)
+    validateZodSchema<ToolBinName>(ToolBinNameSchema, params.binName)
       .mapErr(newInternalError)
       .asyncAndThen((binName) =>
         resolveBin(binName).match(

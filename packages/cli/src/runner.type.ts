@@ -10,6 +10,13 @@ export const CommandNameSchema = z.string().min(1).brand<'CommandName'>();
 
 export type CommandName = z.infer<typeof CommandNameSchema>;
 
+export const ToolBinNameSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]*$/u)
+  .brand<'ToolBinName'>();
+
+export type ToolBinName = z.infer<typeof ToolBinNameSchema>;
+
 export const CommandArgSchema = z.string().brand<'CommandArg'>();
 
 export type CommandArg = z.infer<typeof CommandArgSchema>;
