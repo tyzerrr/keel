@@ -177,21 +177,45 @@ describe('keel-qa-loop の「対象 PR の最新 QA コメント」のコマン�
   });
 
   it.each([
-    { name: '今の形式に v=2 を足しただけ', line: LEGACY_LINE.replace('run=', 'v=2 run=') },
-    { name: '今の形式の末尾に v=2', line: LEGACY_LINE.replace(' -->', ' v=2 -->') },
-    { name: '項目が欠けている', line: V2_LINE.replace(' delta=suite', '') },
-    { name: '項目が重なっている', line: V2_LINE.replace(' pr=659', ` pr=659 run=${OLD_RUN}`) },
-    { name: '知らない項目がある', line: V2_LINE.replace(' -->', ' extra=1 -->') },
-    { name: '順序が違う', line: V2_LINE.replace('v=2 ', '').replace(' -->', ' v=2 -->') },
-    { name: '値が空', line: V2_LINE.replace(`run=${RUN}`, 'run=') },
-    { name: '= が無い', line: V2_LINE.replace('dropped=0', 'dropped') },
-    { name: '空白が 2 つ続く', line: V2_LINE.replace(' pr=', '  pr=') },
-    { name: '途中で切れている', line: V2_LINE.slice(0, V2_LINE.indexOf(' delta=')) },
-    { name: '閉じていない', line: V2_LINE.replace(' -->', '') },
-    { name: '知らない版', line: V2_LINE.replace('v=2', 'v=3') },
-  ])('壊れた v=2 の印は、今の形式や前のコメントで読み替えない: $name', ({ line }) => {
+    {
+      name: '今の形式に v=2 を足しただけ',
+      line: LEGACY_LINE.replace('run=', 'v=2 run='),
+      code: 'mark_malformed',
+    },
+    {
+      name: '今の形式の末尾に v=2',
+      line: LEGACY_LINE.replace(' -->', ' v=2 -->'),
+      code: 'mark_malformed',
+    },
+    { name: '項目が欠けている', line: V2_LINE.replace(' delta=suite', ''), code: 'mark_malformed' },
+    {
+      name: '項目が重なっている',
+      line: V2_LINE.replace(' pr=659', ` pr=659 run=${OLD_RUN}`),
+      code: 'mark_malformed',
+    },
+    {
+      name: '知らない項目がある',
+      line: V2_LINE.replace(' -->', ' extra=1 -->'),
+      code: 'mark_malformed',
+    },
+    {
+      name: '順序が違う',
+      line: V2_LINE.replace('v=2 ', '').replace(' -->', ' v=2 -->'),
+      code: 'mark_malformed',
+    },
+    { name: '値が空', line: V2_LINE.replace(`run=${RUN}`, 'run='), code: 'mark_malformed' },
+    { name: '= が無い', line: V2_LINE.replace('dropped=0', 'dropped'), code: 'mark_malformed' },
+    { name: '空白が 2 つ続く', line: V2_LINE.replace(' pr=', '  pr='), code: 'mark_malformed' },
+    {
+      name: '途中で切れている',
+      line: V2_LINE.slice(0, V2_LINE.indexOf(' delta=')),
+      code: 'mark_malformed',
+    },
+    { name: '閉じていない', line: V2_LINE.replace(' -->', ''), code: 'mark_malformed' },
+    { name: '知らない版', line: V2_LINE.replace('v=2', 'v=3'), code: 'mark_version_unsupported' },
+  ])('壊れた v=2 の印は、今の形式や前のコメントで読み替えない: $name', ({ line, code }) => {
     const issue = parseQaMark(QaCommentBodySchema.parse(line))._unsafeUnwrapErr();
-    expect(issue.code).toBe(line.includes('v=2') ? 'mark_malformed' : 'mark_version_unsupported');
+    expect(issue.code).toBe(code);
     expect(readLatest([OLD_LEGACY_LINE, line])).toMatchObject({ rawMarker: line, parsed: null });
   });
 
@@ -204,7 +228,29 @@ describe('keel-qa-loop の「対象 PR の最新 QA コメント」のコマン�
     expect(readLatest([OLD_LEGACY_LINE, line])).toMatchObject({ rawMarker: line, parsed: null });
   });
 
-  it('QA コメントが無ければ null を返す', () => {
-    expect(readLatest(['確認しました', `> ${V2_LINE}`])).toBeNull();
+  it.each([
+    { name: '空白', line: ` ${V2_LINE}` },
+    { name: 'BOM', line: `\uFEFF${V2_LINE}` },
+    { name: '引用', line: `> ${V2_LINE}` },
+    { name: 'バッククォート', line: `\`${V2_LINE}\`` },
+    { name: '今の形式の前の空白', line: ` ${LEGACY_LINE}` },
+  ])('印の前に文字があるコメントを飛ばして、前のコメントに戻らない: $name', ({ line }) => {
+    const issue = parseQaMark(QaCommentBodySchema.parse(line))._unsafeUnwrapErr();
+    expect(issue.code).toBe('mark_malformed');
+    expect(readLatest([OLD_LEGACY_LINE, line])).toMatchObject({ rawMarker: line, parsed: null });
+  });
+
+  it.each([
+    { name: '今の形式', line: LEGACY_LINE.replace(`tested=${TESTED}`, `tested=${TESTED}=x`) },
+    { name: 'v=2', line: V2_LINE.replace(`tested=${TESTED}`, `tested=${TESTED}=x`) },
+  ])('値の中の = より後ろを切り落とさない: $name', ({ line }) => {
+    expect(readLatest([OLD_LEGACY_LINE, line])).toMatchObject({
+      rawMarker: line,
+      parsed: { ...EXPECTED, tested: `${TESTED}=x` },
+    });
+  });
+
+  it('1 行目に印のあるコメントが無ければ null を返す', () => {
+    expect(readLatest(['確認しました', `引用します\n> ${V2_LINE}`])).toBeNull();
   });
 });

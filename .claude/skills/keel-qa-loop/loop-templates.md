@@ -417,7 +417,7 @@ GH_PAGER=cat PAGER=cat gh pr view <対象PR番号> --repo <owner>/<repo> \
       latestQaComment: (
         [ .comments[]
           | (.body | split("\n")[0] | sub("\r$"; "")) as $first
-          | select($first | startswith("<!-- keel-qa "))
+          | select($first | contains("<!-- keel-qa "))
           | {
               url,
               createdAt,
@@ -432,7 +432,7 @@ GH_PAGER=cat PAGER=cat gh pr view <対象PR番号> --repo <owner>/<repo> \
 確認基準:
 
 - `latestQaComment` が `null` でないこと。
-- `latestQaComment.parsed` が `null` でないこと。`null` は、最新の QA コメントの印が壊れているか、知らない版であることを表す。突き合わせは不合格とし、前の QA コメントの印や、`rawMarker` の一部だけを読んだ値で代用しない。
+- `latestQaComment.parsed` が `null` でないこと。`null` は、最新の QA コメントの印が壊れているか（印の前に文字がある場合を含む）、知らない版であることを表す。突き合わせは不合格とし、前の QA コメントの印や、`rawMarker` の一部だけを読んだ値で代用しない。
 - `parsed.run` == 検証実行の `<runId>`。
 - `parsed.tested` == `expectedTestedBranchHead`（**その検証実行をしたブランチの head** = `report.git.sha`。初回 L2 では QA スイート PR の `headRefOid`、修正ラウンド後はその修正 PR の `headRefOid`、スイート改訂後は改訂スイート PR の `headRefOid`。L1 で公開すべきコミットが無く「変更なし」［開始コミットが公開済み］だった場合は `<検証実行したブランチのPR番号>` に取り込み PR・ハーネス整合 PR・初回なら対象 PR の番号を指定し、`parsed.tested` と `parsed.qaSha` の両方がその開始コミットと一致すること）。
 - `parsed.qaSha` == 現在の `<QA_SHA>`（40 桁）。
