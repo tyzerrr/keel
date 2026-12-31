@@ -30,6 +30,10 @@ describe('@keel/cli の公開 API', () => {
         'QaReportVerdictSchema',
         'QaRunIdSchema',
         'QaRunReportSchema',
+        'QaSeedManifestSchema',
+        'QaSeedObservationSchema',
+        'QaSeedOptionsSchema',
+        'QaSeedReportSchema',
         'QaTestCaseSchema',
         'QaTestFailureSchema',
         'QaTestsReportSchema',
@@ -49,6 +53,7 @@ describe('@keel/cli の公開 API', () => {
         'runLint',
         'runQa',
         'runQaReport',
+        'runQaSeed',
         'runVerify',
       ].sort(),
     );

@@ -84,6 +84,20 @@ export {
   type QaReportResult,
   QaReportResultSchema,
 } from './qa-report-command.type.ts';
+export { runQaSeed } from './qa-seed.ts';
+export {
+  type QaSeedDeps,
+  type QaSeedHttpFetch,
+  type QaSeedManifest,
+  QaSeedManifestSchema,
+  type QaSeedObservation,
+  QaSeedObservationSchema,
+  type QaSeedOptionsInput,
+  QaSeedOptionsSchema,
+  type QaSeedReport,
+  QaSeedReportSchema,
+  type QaSeedRunDeps,
+} from './qa-seed.type.ts';
 export { parseExecParams, runExec } from './runner.ts';
 export {
   type CheckResult,

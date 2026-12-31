@@ -1,20 +1,33 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { okAsync } from 'neverthrow';
+import { ok, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from './cli.ts';
 import { CliErrorReportSchema, type CliIo } from './cli.type.ts';
 import { FeatureMapSchema } from './featuremap.type.ts';
 import { LintReportSchema } from './lint.type.ts';
-import { QaRunReportSchema } from './qa.type.ts';
+import {
+  ProcessIdSchema,
+  QaHttpStatusSchema,
+  QaRunIdSchema,
+  QaRunReportSchema,
+} from './qa.type.ts';
 import { QaReportResultSchema } from './qa-report-command.type.ts';
+import {
+  QA_SEED_SCHEMA_VERSION,
+  type QaSeedDeps,
+  QaSeedReportSchema,
+  QaSeedResponseBodyTextSchema,
+} from './qa-seed.type.ts';
 import {
   type CheckResult,
   CheckResultSchema,
   DirectoryPathSchema,
   type ExecParams,
   type ExecRunner,
+  type ExitCode,
+  ExitCodeSchema,
 } from './runner.type.ts';
 import { VerifyReportSchema } from './verify.type.ts';
 
@@ -586,6 +599,7 @@ export const Route = createFileRoute('/invoices')({
     expect(stdout).toContain(
       'keel qa report [--run <runId>] [--notes <file>] [--post-pr <number>] [--repo <owner/name>] [--json] [--cwd <dir>]',
     );
+    expect(stdout).toContain('keel qa seed [--json] [--cwd <dir>]');
   });
 
   it.each([
@@ -903,6 +917,172 @@ describe('runCli の qa report', () => {
     expect(exitCode).toBe(2);
     expect(stdout).toBe('');
     expect(stderr).toContain('unknown');
+  });
+});
+
+describe('runCli の qa seed', () => {
+  const RUN_ID = QaRunIdSchema.parse('qr_20261231_100000_abcd1234');
+
+  const createSeedIo = (options?: { readonly onGetStatus?: number }) => {
+    const cwd = createTempProject();
+    let exitCodeState: ExitCode | null = null;
+    const qaSeed: QaSeedDeps = {
+      now: () => 1_000,
+      newRunId: () => RUN_ID,
+      env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
+      homeDir: DirectoryPathSchema.parse('/home/tester'),
+      checkPortAvailable: () => okAsync(true),
+      spawnDaemon: (params) =>
+        ok({
+          name: params.name,
+          pid: ProcessIdSchema.parse(9101),
+          logPath: params.logPath,
+          exitCode: () => exitCodeState,
+        }),
+      probeHealth: () => okAsync({ status: 200, runId: RUN_ID }),
+      currentPid: () => ProcessIdSchema.parse(4242),
+      isProcessAlive: () => false,
+      killProcessGroup: () => {
+        exitCodeState = ExitCodeSchema.parse(143);
+      },
+      sleep: () => okAsync(undefined),
+      isInterrupted: () => false,
+      extractFeatureMap: () =>
+        ok(
+          FeatureMapSchema.parse({
+            schemaVersion: 1,
+            roles: ['admin'],
+            shell: null,
+            features: [
+              {
+                id: 'settings.view',
+                title: '設定',
+                route: '/settings',
+                allowedRoles: ['admin'],
+                deniedRoles: [],
+                seedScenario: 'default',
+                sourceFile: 'apps/web/src/routes/settings.tsx',
+                ui: [],
+                apis: [],
+                calls: [],
+              },
+            ],
+            allApis: [
+              { method: 'GET', path: '/api/settings', roles: ['admin'], feature: 'settings' },
+            ],
+            diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
+          }),
+        ),
+      httpFetch: (request) => {
+        if (request.method === 'POST') {
+          return okAsync({
+            status: QaHttpStatusSchema.parse(200),
+            bodyText: QaSeedResponseBodyTextSchema.parse(
+              JSON.stringify({
+                schemaVersion: 1,
+                scenario: 'default',
+                epoch: '2026-01-01T00:00:00Z',
+                tenants: {
+                  'tenant-a': { tenantId: 't-a', canary: 'canaryaaaa11', users: { admin: 'u-a' } },
+                  'tenant-b': { tenantId: 't-b', canary: 'canarybbbb22', users: { admin: 'u-b' } },
+                },
+                entities: { 'tenant-a': {}, 'tenant-b': {} },
+                counts: { 'tenant-a': {}, 'tenant-b': {} },
+              }),
+            ),
+          });
+        }
+        return okAsync({
+          status: QaHttpStatusSchema.parse(options?.onGetStatus ?? 200),
+          bodyText: QaSeedResponseBodyTextSchema.parse(JSON.stringify({ pageSize: 20 })),
+        });
+      },
+    };
+    const exec: ExecRunner = (params) =>
+      okAsync(
+        newCheckResult({
+          name: params.name,
+          ok: true,
+          durationMs: 1,
+          exitCode: 0,
+          stdout:
+            params.name === 'docker-compose-ps'
+              ? 'postgres\n'
+              : params.name === 'git-rev-parse'
+                ? '1111111111111111111111111111111111111111'
+                : '',
+          stderr: '',
+        }),
+      );
+    const { io, read } = createCapturingIo(exec);
+    return { cwd, io: { ...io, qaSeed }, read };
+  };
+
+  it('--json は標準出力に JSON.parse 可能な keel.qa.seed/v1 だけを出し .keel/qa-seed.json に同じ内容を書く', async () => {
+    const { cwd, io, read } = createSeedIo();
+
+    await runCli(['qa', 'seed', '--json', '--cwd', cwd], io);
+
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    const parsed = QaSeedReportSchema.parse(JSON.parse(stdout));
+    expect(parsed.schema).toBe(QA_SEED_SCHEMA_VERSION);
+    expect(parsed.ok).toBe(true);
+    expect(readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8')).toBe(stdout);
+  });
+
+  it('--json なしでは人間向けの要約を出力する', async () => {
+    const { cwd, io, read } = createSeedIo();
+
+    await runCli(['qa', 'seed', '--cwd', cwd], io);
+
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    expect(stdout).toContain('[keel qa seed] PASS');
+    expect(stdout).toContain('.keel/qa-seed.json');
+  });
+
+  it('5xx で観測に失敗すると失敗終了コードと ok: false の JSON を出力する', async () => {
+    const { cwd, io, read } = createSeedIo({ onGetStatus: 500 });
+
+    await runCli(['qa', 'seed', '--json', '--cwd', cwd], io);
+
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(1);
+    expect(stderr).toBe('');
+    expect(QaSeedReportSchema.parse(JSON.parse(stdout))).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      error: { phase: 'OBSERVE', code: 'seed_http_error' },
+    });
+  });
+
+  it.each([
+    { label: '未知のオプション', args: ['--unknown'] },
+    { label: '余分な位置引数', args: ['extra'] },
+    { label: '-- 以降の引数', args: ['--', '--foo'] },
+    { label: '空の --cwd', args: ['--cwd', ''] },
+  ])('$label は exit 2 と keel.qa.seed/v1 の invalid_options JSON を返す', async ({ args }) => {
+    const calls: ExecParams[] = [];
+    const { io, read } = createCapturingIo((params) => {
+      calls.push(params);
+      return passingExec(params);
+    });
+
+    await runCli(['qa', 'seed', '--json', ...args], io);
+
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(2);
+    expect(stderr).toBe('');
+    expect(calls).toHaveLength(0);
+    expect(QaSeedReportSchema.parse(JSON.parse(stdout))).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      category: 'usage_error',
+      error: { phase: 'PREFLIGHT', code: 'invalid_options' },
+    });
   });
 });
 
