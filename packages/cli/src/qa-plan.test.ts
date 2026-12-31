@@ -1762,3 +1762,314 @@ describe('evaluateQaCoverage', () => {
     });
   });
 });
+
+describe('evaluateQaCoverage: DELETE だけのサブリソースの cross_tenant', () => {
+  type RawCall = Readonly<Record<string, unknown>>;
+
+  const ATTACHMENT_ROUTE = '/api/invoices/{id}/attachments/{attachmentId}';
+  const ATTACHMENT_APIS = [
+    { method: 'GET', path: '/api/invoices' },
+    { method: 'GET', path: '/api/invoices/{id}' },
+    { method: 'DELETE', path: '/api/invoices/{id}' },
+    { method: 'POST', path: '/api/invoices/{id}/attachments' },
+    { method: 'DELETE', path: ATTACHMENT_ROUTE },
+  ];
+
+  const newCall = (overrides: RawCall): RawCall => ({
+    caseKey: 'e2e/qa/attachments.qa.spec.ts:10:他テナントは添付を消せない',
+    testId: 'QA-invoices.detail-T01',
+    category: 'T',
+    role: 'admin',
+    ...overrides,
+  });
+
+  const ownerCreates = newCall({
+    method: 'POST',
+    path: '/api/invoices/inv-1/attachments',
+    status: 201,
+    tenant: 'tenant-a',
+    responseIds: ['att-1'],
+  });
+  const ownerReadsParent = newCall({
+    method: 'GET',
+    path: '/api/invoices/inv-1',
+    status: 200,
+    tenant: 'tenant-a',
+    responseIds: ['inv-1', 'att-1'],
+  });
+  const otherTenantDeletes = newCall({
+    method: 'DELETE',
+    path: '/api/invoices/inv-1/attachments/att-1',
+    status: 404,
+    tenant: 'tenant-b',
+  });
+
+  const judge = (
+    calls: readonly RawCall[],
+    options: {
+      readonly route?: string;
+      readonly apis?: readonly { readonly method: string; readonly path: string }[];
+    } = {},
+  ): 'covered' | 'mismatched' | 'untested' | 'no_obligation' => {
+    const featureMap = FeatureMapSchema.parse({
+      schemaVersion: 1,
+      roles: ['admin'],
+      shell: null,
+      features: [],
+      allApis: (options.apis ?? ATTACHMENT_APIS).map((api) => ({
+        ...api,
+        roles: ['admin'],
+        feature: 'invoices',
+      })),
+      diagnostics: { authMissing: [], missingSeedScenarios: [], unmapped: [] },
+    });
+    const coverage = evaluateQaCoverage({
+      endpoints: featureMap.allApis,
+      obligations: newQaObligations(featureMap),
+      observations: calls.map(newObservedCall),
+    });
+    const obligationId = `cross_tenant:DELETE ${options.route ?? ATTACHMENT_ROUTE}`;
+    if (coverage.covered.some((item) => item.id === obligationId)) {
+      return 'covered';
+    }
+    if (coverage.mismatched.some((item) => item.obligation.id === obligationId)) {
+      return 'mismatched';
+    }
+    return coverage.untested.some((item) => item.id === obligationId)
+      ? 'untested'
+      : 'no_obligation';
+  };
+
+  it('R1〜R7 をすべて満たすと covered になる（作成の応答・親 1 件の応答のどちらでも）', () => {
+    expect(judge([ownerCreates, otherTenantDeletes])).toBe('covered');
+    expect(judge([ownerReadsParent, otherTenantDeletes])).toBe('covered');
+  });
+
+  it('証拠があるのに別テナントの DELETE が 404 以外なら mismatched になる', () => {
+    expect(judge([ownerCreates, { ...otherTenantDeletes, status: 204 }])).toBe('mismatched');
+  });
+
+  it('親を持たない DELETE だけの資源も、一覧のパスへの作成の応答で covered になる', () => {
+    expect(
+      judge(
+        [
+          { ...ownerCreates, path: '/api/tokens', responseIds: ['tok-1'] },
+          { ...otherTenantDeletes, path: '/api/tokens/tok-1' },
+        ],
+        {
+          route: '/api/tokens/{id}',
+          apis: [
+            { method: 'POST', path: '/api/tokens' },
+            { method: 'DELETE', path: '/api/tokens/{id}' },
+          ],
+        },
+      ),
+    ).toBe('covered');
+  });
+
+  it('でたらめな子 ID への DELETE が 404 になっても covered にならない', () => {
+    expect(
+      judge([
+        ownerCreates,
+        ownerReadsParent,
+        { ...otherTenantDeletes, path: '/api/invoices/inv-1/attachments/att-unknown' },
+      ]),
+    ).toBe('untested');
+  });
+
+  it('R1: 同じ経路に DELETE 以外のメソッドがあると、パラメータ名が違っても covered にならない', () => {
+    for (const path of [ATTACHMENT_ROUTE, '/api/invoices/{invoiceId}/attachments/{id}']) {
+      for (const method of ['GET', 'PATCH']) {
+        expect(
+          judge([ownerCreates, otherTenantDeletes], {
+            apis: [...ATTACHMENT_APIS, { method, path }],
+          }),
+        ).toBe('untested');
+      }
+    }
+  });
+
+  it('R1: 対象に一致しない静的な兄弟の経路に GET があっても、DELETE だけの資源として扱う', () => {
+    expect(
+      judge([ownerCreates, otherTenantDeletes], {
+        apis: [
+          ...ATTACHMENT_APIS,
+          { method: 'GET', path: '/api/invoices/{id}/attachments/summary' },
+        ],
+      }),
+    ).toBe('covered');
+  });
+
+  it('R2: 証拠が別の caseKey にあると covered にならない', () => {
+    expect(
+      judge([
+        { ...ownerCreates, caseKey: 'e2e/qa/attachments.qa.spec.ts:90:別のテスト' },
+        otherTenantDeletes,
+      ]),
+    ).toBe('untested');
+  });
+
+  it('R2: 証拠が対象の呼び出しより後にしか無いと covered にならない', () => {
+    expect(judge([otherTenantDeletes, ownerCreates])).toBe('untested');
+  });
+
+  it('R3: 証拠の操作者のテナントが null、または対象と同じだと covered にならない', () => {
+    expect(judge([{ ...ownerCreates, tenant: null, role: null }, otherTenantDeletes])).toBe(
+      'untested',
+    );
+    expect(judge([{ ...ownerCreates, tenant: 'tenant-b' }, otherTenantDeletes])).toBe('untested');
+  });
+
+  it('R3: 対象の操作者のテナントが null だと covered にならない', () => {
+    expect(judge([ownerCreates, { ...otherTenantDeletes, tenant: null, role: null }])).toBe(
+      'untested',
+    );
+  });
+
+  it('R4: 証拠の呼び出しが 2xx でない、または DELETE だと covered にならない', () => {
+    expect(judge([{ ...ownerCreates, status: 409 }, otherTenantDeletes])).toBe('untested');
+    expect(judge([{ ...ownerCreates, status: 302 }, otherTenantDeletes])).toBe('untested');
+    expect(judge([{ ...ownerCreates, method: 'DELETE', status: 200 }, otherTenantDeletes])).toBe(
+      'untested',
+    );
+  });
+
+  it('R5: 証拠のパスが別の親、または 3 つ以上落としたものだと covered にならない', () => {
+    for (const path of ['/api/invoices/inv-2/attachments', '/api/invoices/inv-2']) {
+      expect(judge([{ ...ownerCreates, path }, otherTenantDeletes])).toBe('untested');
+    }
+    for (const path of ['/api/invoices', '/api', '/api/clients/inv-1/attachments']) {
+      expect(judge([{ ...ownerReadsParent, path }, otherTenantDeletes])).toBe('untested');
+    }
+  });
+
+  it('R5: クエリと末尾の / は無視して比べる', () => {
+    expect(
+      judge([
+        { ...ownerCreates, path: '/api/invoices/inv-1/attachments/?notify=false' },
+        { ...otherTenantDeletes, path: '/api/invoices/inv-1/attachments/att-1/?force=true' },
+      ]),
+    ).toBe('covered');
+  });
+
+  it('R5: 2 つ落とした先が親の 1 件でなく別の資源の一覧だと covered にならない', () => {
+    expect(
+      judge(
+        [
+          { ...ownerReadsParent, path: '/api/invoices', responseIds: ['inv-1'] },
+          { ...otherTenantDeletes, path: '/api/invoices/attachments/inv-1' },
+        ],
+        {
+          route: '/api/invoices/attachments/{id}',
+          apis: [
+            { method: 'GET', path: '/api/invoices' },
+            { method: 'DELETE', path: '/api/invoices/attachments/{id}' },
+          ],
+        },
+      ),
+    ).toBe('untested');
+  });
+
+  it('R5: 末尾の 2 つがどちらもパラメータのときは、2 つ落とした先を証拠にしない', () => {
+    const options = {
+      route: '/api/orgs/{id}/{teamId}/{memberId}',
+      apis: [
+        { method: 'GET', path: '/api/orgs/{id}' },
+        { method: 'GET', path: '/api/orgs/{id}/{teamId}' },
+        { method: 'DELETE', path: '/api/orgs/{id}/{teamId}/{memberId}' },
+      ],
+    };
+    const target = { ...otherTenantDeletes, path: '/api/orgs/org-1/team-1/member-1' };
+    const responseIds = ['org-1', 'team-1', 'member-1'];
+
+    expect(
+      judge([{ ...ownerReadsParent, path: '/api/orgs/org-1', responseIds }, target], options),
+    ).toBe('untested');
+    expect(
+      judge(
+        [{ ...ownerReadsParent, path: '/api/orgs/org-1/team-1', responseIds }, target],
+        options,
+      ),
+    ).toBe('covered');
+  });
+
+  it('R6: responseIds に対象の子の ID が無いと covered にならない', () => {
+    expect(judge([{ ...ownerCreates, responseIds: ['att-2'] }, otherTenantDeletes])).toBe(
+      'untested',
+    );
+  });
+
+  it('R6: 古い形の観測（responseIds 無し）は今までと同じ untested のままになる', () => {
+    const { responseIds: _created, ...oldCreates } = ownerCreates;
+    const { responseIds: _read, ...oldReadsParent } = ownerReadsParent;
+
+    expect(judge([oldCreates, oldReadsParent, otherTenantDeletes])).toBe('untested');
+  });
+
+  it('R6: 子の位置に親の ID を入れた DELETE は、親の応答に自分の id があっても covered にならない', () => {
+    expect(
+      judge([
+        ownerReadsParent,
+        { ...otherTenantDeletes, path: '/api/invoices/inv-1/attachments/inv-1' },
+      ]),
+    ).toBe('untested');
+  });
+
+  it('R6: 経路の末尾が静的なセグメントだと、同じ文字列の id があっても covered にならない', () => {
+    expect(
+      judge(
+        [
+          { ...ownerReadsParent, responseIds: ['inv-1', 'logo'] },
+          { ...otherTenantDeletes, path: '/api/invoices/inv-1/logo' },
+        ],
+        {
+          route: '/api/invoices/{id}/logo',
+          apis: [
+            { method: 'GET', path: '/api/invoices/{id}' },
+            { method: 'DELETE', path: '/api/invoices/{id}/logo' },
+          ],
+        },
+      ),
+    ).toBe('untested');
+  });
+
+  it('R7: 証拠の後に対象の子が誰かに DELETE されていると covered にならない', () => {
+    const removed = { ...otherTenantDeletes, status: 204 };
+
+    expect(judge([ownerCreates, { ...removed, tenant: 'tenant-a' }, otherTenantDeletes])).toBe(
+      'untested',
+    );
+    expect(
+      judge([ownerCreates, { ...removed, tenant: null, role: null }, otherTenantDeletes]),
+    ).toBe('untested');
+  });
+
+  it('R7: 証拠の後に、証拠に使った祖先もそれ以外の祖先も DELETE されていると covered にならない', () => {
+    const ownerRemoves = (path: string): RawCall =>
+      newCall({ method: 'DELETE', path, status: 204, tenant: 'tenant-a' });
+
+    for (const evidence of [ownerCreates, ownerReadsParent]) {
+      for (const path of ['/api/invoices/inv-1/attachments', '/api/invoices/inv-1/']) {
+        expect(judge([evidence, ownerRemoves(path), otherTenantDeletes])).toBe('untested');
+      }
+    }
+  });
+
+  it('R7: 失敗した DELETE・兄弟の DELETE・証拠より前の DELETE は打ち消さない', () => {
+    const ownerDelete = { ...otherTenantDeletes, tenant: 'tenant-a' };
+
+    expect(judge([ownerCreates, { ...ownerDelete, status: 409 }, otherTenantDeletes])).toBe(
+      'covered',
+    );
+    expect(
+      judge([
+        ownerCreates,
+        { ...ownerDelete, path: '/api/invoices/inv-1/attachments/att-10', status: 204 },
+        otherTenantDeletes,
+      ]),
+    ).toBe('covered');
+    expect(judge([{ ...ownerDelete, status: 204 }, ownerCreates, otherTenantDeletes])).toBe(
+      'covered',
+    );
+  });
+});
