@@ -243,7 +243,7 @@ const buildLintTasks = (
     name: 'eslint',
     binName: 'eslint',
     candidates: ESLINT_CONFIGS,
-    newArgs: (configName) => ['-c', configName, '--no-warn-ignored', '.'],
+    newArgs: (configName) => ['-c', configName, '--no-warn-ignored', '--max-warnings', '0', '.'],
   }),
   newDepCruiseTask(cwd),
   newConfiguredTask(cwd, {
