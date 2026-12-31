@@ -1,5 +1,12 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cruise } from 'dependency-cruiser';
+import extractDepcruiseConfig from 'dependency-cruiser/config-utl/extract-depcruise-config';
 import { ESLint } from 'eslint';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { z } from 'zod';
 import { newKeelEslintConfig } from '../presets/eslint.config.mjs';
 import {
   ARCHIVE_IMPORT_ALLOWED_PATHS,
@@ -7,6 +14,64 @@ import {
 } from './runtime-archive-places.ts';
 
 const ARCHIVE_MESSAGE_FRAGMENT = '削除済みの行を含めて読む口は';
+
+const ARCHIVE_IMPORT_RULE = 'no-runtime-archive-outside-archive-repositories';
+const ARCHIVE_BORROW_RULE = 'api-archive-repositories-only-from-di';
+const ARCHIVE_REPOSITORY =
+  'apps/api/src/adapter/infrastructure/db/repositories/client-archive-repository.ts';
+
+const depcruisePresetPath = fileURLToPath(
+  new URL('../presets/dependency-cruiser.cjs', import.meta.url),
+);
+
+const CruiseOutputSchema = z.object({
+  summary: z.object({
+    violations: z.array(z.object({ from: z.string(), rule: z.object({ name: z.string() }) })),
+  }),
+});
+
+const INSTALLED_RUNTIME: Readonly<Record<string, string>> = {
+  'package.json': JSON.stringify({
+    name: 'fixture',
+    dependencies: { '@keel/runtime': '0.1.0' },
+  }),
+  'node_modules/@keel/runtime/package.json': JSON.stringify({
+    name: '@keel/runtime',
+    type: 'module',
+    exports: { './archive': './dist/archive.js' },
+  }),
+  'node_modules/@keel/runtime/dist/archive.js':
+    'export const createScopedArchiveReader = () => {};\n',
+};
+
+const listViolatingPaths = async (
+  files: Readonly<Record<string, string>>,
+  ruleName: string,
+): Promise<readonly string[]> => {
+  const root = mkdtempSync(join(tmpdir(), 'keel-archive-boundary-'));
+  onTestFinished(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const [relPath, content] of Object.entries(files)) {
+    const absPath = join(root, relPath);
+    mkdirSync(dirname(absPath), { recursive: true });
+    writeFileSync(absPath, content, 'utf8');
+  }
+  const targets = ['apps', 'packages', 'e2e'].filter((directory) =>
+    Object.keys(files).some((relPath) => relPath.startsWith(`${directory}/`)),
+  );
+  const config = await extractDepcruiseConfig(depcruisePresetPath);
+  const { output } = await cruise(targets, {
+    ...config.options,
+    baseDir: root,
+    ruleSet: { forbidden: config.forbidden },
+    validate: true,
+  });
+  const { violations } = CruiseOutputSchema.parse(output).summary;
+  return [
+    ...new Set(violations.flatMap(({ from, rule }) => (rule.name === ruleName ? [from] : []))),
+  ].toSorted();
+};
 
 const appEslint = new ESLint({
   cwd: '/repo',
@@ -110,5 +175,74 @@ describe('@keel/runtime/archive の import 境界（no-runtime-archive-import）
     expect(await listReportsByPath(ARCHIVE_IMPORT_FORBIDDEN_PATHS, code)).toEqual(
       ARCHIVE_IMPORT_FORBIDDEN_PATHS.map((filePath) => [filePath, []]),
     );
+  });
+});
+
+describe('@keel/runtime/archive の import 境界（dependency-cruiser）', () => {
+  const EVERY_PATH = [...ARCHIVE_IMPORT_FORBIDDEN_PATHS, ...ARCHIVE_IMPORT_ALLOWED_PATHS];
+
+  it.each(
+    ALL_FORMS.flatMap(([form, code]) => [
+      [`${form}・パッケージを解決できる場合`, code, INSTALLED_RUNTIME] as const,
+      [`${form}・パッケージを解決できない場合`, code, {}] as const,
+    ]),
+  )('ESLint と同じ置き場所の表どおりに禁止・許可する（%s）', async (_label, code, installed) => {
+    const files = Object.fromEntries(EVERY_PATH.map((filePath) => [filePath, code]));
+
+    expect(await listViolatingPaths({ ...installed, ...files }, ARCHIVE_IMPORT_RULE)).toEqual(
+      ARCHIVE_IMPORT_FORBIDDEN_PATHS.toSorted(),
+    );
+  });
+
+  it('アーカイブ用リポジトリを import できるのは adapter/di とテストだけである', async () => {
+    const borrowers = {
+      'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts':
+        './client-archive-repository.ts',
+      'apps/api/src/adapter/infrastructure/db/repositories/invoice-archive-repository.ts':
+        './client-archive-repository.ts',
+      'apps/api/src/usecase/interactors/list-clients.ts':
+        '../../adapter/infrastructure/db/repositories/client-archive-repository.ts',
+      'apps/api/src/adapter/presentation/routes/clients.ts':
+        '../../infrastructure/db/repositories/client-archive-repository.ts',
+      'apps/api/src/__qa/seed.ts':
+        '../adapter/infrastructure/db/repositories/client-archive-repository.ts',
+    };
+    const users = {
+      'apps/api/src/adapter/di/container.ts':
+        '../infrastructure/db/repositories/client-archive-repository.ts',
+      'apps/api/src/adapter/infrastructure/db/repositories/client-archive-repository.test.ts':
+        './client-archive-repository.ts',
+    };
+    const importers = Object.entries({ ...borrowers, ...users }).map(([filePath, target]) => [
+      filePath,
+      filePath.endsWith('list-clients.ts')
+        ? `import type { ClientArchiveRepository } from '${target}';\nexport type Used = ClientArchiveRepository;\n`
+        : `import { clientArchiveRepository } from '${target}';\nexport const used = clientArchiveRepository;\n`,
+    ]);
+
+    expect(
+      await listViolatingPaths(
+        {
+          [ARCHIVE_REPOSITORY]:
+            'export const clientArchiveRepository = {};\nexport type ClientArchiveRepository = typeof clientArchiveRepository;\n',
+          ...Object.fromEntries(importers),
+        },
+        ARCHIVE_BORROW_RULE,
+      ),
+    ).toEqual(Object.keys(borrowers).toSorted());
+  });
+
+  it('アーカイブ用ではないリポジトリの import には誤検知しない', async () => {
+    expect(
+      await listViolatingPaths(
+        {
+          'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts':
+            'export const clientRepository = {};\n',
+          'apps/api/src/adapter/infrastructure/db/repositories/invoice-repository.ts':
+            "import { clientRepository } from './client-repository.ts';\nexport const used = clientRepository;\n",
+        },
+        ARCHIVE_BORROW_RULE,
+      ),
+    ).toEqual([]);
   });
 });
