@@ -1,0 +1,549 @@
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { okAsync } from 'neverthrow';
+import { afterEach, describe, expect, it } from 'vitest';
+import { QaRunIdSchema, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
+import { QaReportAttemptHistorySchema } from './qa-attempts-report.type.ts';
+import { newQaEvidenceArchive, readQaEvidence } from './qa-evidence.ts';
+import { type QaEvidenceKind, QaEvidencePathSchema } from './qa-evidence.type.ts';
+import { QaSecretValueSchema } from './qa-evidence-secret.type.ts';
+import { QaLocalPathsSchema } from './qa-redact.type.ts';
+import { classifyQaReportVerdict } from './qa-report.ts';
+import { QaRepositoryNameSchema } from './qa-report-command.type.ts';
+import { describeQaReportEvidenceIssue, publishQaReportEvidence } from './qa-report-evidence.ts';
+import type { QaReportEvidenceIssue } from './qa-report-evidence.type.ts';
+import { CheckResultSchema, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
+
+const HEAD = 'a1'.repeat(20);
+const QA_SHA = 'c3'.repeat(20);
+const RUN_ID = 'qr_20261231_120000_00000001';
+const LATER_RUN_ID = 'qr_20261231_130000_00000002';
+const ASSET = `keel-qa-evidence_${RUN_ID}.tar`;
+const TAG = 'qa-evidence-2026-12';
+const SECRET = 'fake-secret-value';
+const PUBLIC_TEXT = '{"qa":{"publicEvidence":"text"}}';
+
+type RunParams = {
+  readonly runId?: string;
+  readonly sha?: string;
+  readonly qaSha?: string;
+  readonly covered?: boolean;
+  readonly laterRuns?: number;
+};
+
+const newReport = ({
+  runId = RUN_ID,
+  sha = HEAD,
+  qaSha = QA_SHA,
+  covered = false,
+}: RunParams = {}) =>
+  QaRunReportSchema.parse({
+    schema: 'keel.qa.run/v1',
+    command: 'keel qa run',
+    ok: true,
+    exitCode: 0,
+    category: 'ok',
+    runId,
+    git: { sha, dirty: false },
+    env: { webUrl: 'http://web', apiUrl: 'http://api', databaseUrl: 'postgresql://db' },
+    phases: [],
+    guard: {
+      ok: true,
+      qaSha,
+      protectedDiff: [],
+      executedEqualsListed: true,
+      allExpectedPassed: true,
+      skipped: 0,
+    },
+    tests: {
+      listed: 0,
+      executed: 0,
+      passed: 0,
+      failed: 0,
+      skipped: 0,
+      failedIds: [],
+      pending: [],
+      titleWarnings: [],
+      failures: [],
+      cases: [],
+    },
+    coverage: {
+      status: 'evaluated',
+      total: covered ? 1 : 0,
+      covered: covered
+        ? [{ id: 'role_allow:GET /api/clients:viewer', testIds: ['QA-clients.list-R01'] }]
+        : [],
+      mismatched: [],
+      untested: [],
+      unreadable: [],
+    },
+    error: null,
+    teardown: { ok: true },
+  });
+
+const newHistory = (params: RunParams = {}) =>
+  QaReportAttemptHistorySchema.parse({
+    status: 'evaluated',
+    mark: { attempts: 1, flaky: 0, firstFailRunId: null },
+    attempts: [
+      {
+        runId: params.runId ?? RUN_ID,
+        startedAt: '2026-12-31T12:00:00.000Z',
+        outcome: classifyQaReportVerdict(newReport(params)),
+        failedTestIds: [],
+      },
+    ],
+    flakyTestIds: [],
+    unfinished: 0,
+    outOfScope: { otherProject: 0, partial: 0, withoutQaSha: 0, dirty: 0, stoppedBeforeTest: 0 },
+    laterRuns: { counted: params.laterRuns ?? 0, failed: params.laterRuns ?? 0 },
+    brokenRuns: [],
+  });
+
+const newArchive = (kind: QaEvidenceKind, params: RunParams = {}) =>
+  newQaEvidenceArchive({
+    kind,
+    runId: QaRunIdSchema.parse(params.runId ?? RUN_ID),
+    headSha: QaShaSchema.parse(params.sha ?? HEAD),
+    qaSha: QaShaSchema.parse(params.qaSha ?? QA_SHA),
+    items: [
+      { path: 'qa.json', value: newReport(params) },
+      { path: 'attempts.json', value: newHistory(params) },
+    ].map(({ path, value }) => ({
+      path: QaEvidencePathSchema.parse(path),
+      testId: null,
+      content: Buffer.from(JSON.stringify(value)),
+    })),
+    dropped: [],
+  }).content;
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  tempDirs.splice(0).forEach((dir) => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+const createRunDir = (): string => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'keel-qa-report-evidence-')));
+  tempDirs.push(root);
+  const runDir = join(root, RUN_ID);
+  mkdirSync(runDir);
+  writeFileSync(join(runDir, 'report.json'), JSON.stringify(newReport()));
+  writeFileSync(join(runDir, 'api.log'), `token ${SECRET}`);
+  return runDir;
+};
+
+const bundlePathOf = (runDir: string, kind: QaEvidenceKind): string =>
+  join(runDir, 'evidence', kind, ASSET);
+
+const writeBundle = (runDir: string, kind: QaEvidenceKind, content: string | Uint8Array): void => {
+  mkdirSync(join(runDir, 'evidence', kind), { recursive: true });
+  writeFileSync(bundlePathOf(runDir, kind), content);
+};
+
+const newSha256 = (content: Uint8Array): string =>
+  createHash('sha256').update(content).digest('hex');
+
+type Failure = { readonly exitCode: number; readonly stderr: string };
+
+const createGitHub = (
+  params: {
+    readonly setting?: string;
+    readonly failSetting?: Failure;
+    readonly failUpload?: Failure;
+    readonly onRepoView?: (count: number) => void;
+  } = {},
+) => {
+  const assets = new Map<string, Uint8Array>();
+  const releases = new Set<string>();
+  const commands: string[] = [];
+  const visibilities = ['PRIVATE'];
+
+  const answer = (line: string, cwd: string): string | Failure => {
+    if (line.startsWith('api repos/example/app/contents/')) {
+      return params.failSetting ?? params.setting ?? '{}';
+    }
+    if (line.startsWith('api ')) {
+      return '{"enabled":false}';
+    }
+    if (line.startsWith('repo view ')) {
+      return JSON.stringify({
+        nameWithOwner: 'example/app',
+        visibility: visibilities.length > 1 ? visibilities.shift() : visibilities[0],
+        viewerPermission: 'WRITE',
+      });
+    }
+    if (line.startsWith('release create ')) {
+      releases.add(TAG);
+      return '';
+    }
+    if (line.startsWith('release upload ')) {
+      if (params.failUpload !== undefined) {
+        return params.failUpload;
+      }
+      assets.set(ASSET, readFileSync(join(cwd, ASSET)));
+      return '';
+    }
+    return releases.has(TAG)
+      ? JSON.stringify({
+          isDraft: false,
+          isImmutable: false,
+          assets: [...assets].map(([name, content]) => ({
+            name,
+            size: content.length,
+            digest: `sha256:${newSha256(content)}`,
+            state: 'uploaded',
+            url: `https://github.com/example/app/releases/download/${TAG}/${name}`,
+          })),
+        })
+      : { exitCode: 1, stderr: 'release not found' };
+  };
+
+  const exec: ExecRunner = ({ name, args, cwd }) => {
+    commands.push(args.slice(2, args[2] === 'api' ? 4 : 5).join(' '));
+    if (args[2] === 'repo') {
+      params.onRepoView?.(commands.filter((command) => command.startsWith('repo view')).length);
+    }
+    const output = answer(args.slice(2).join(' '), cwd);
+    const failure = typeof output === 'string' ? null : output;
+    return okAsync(
+      CheckResultSchema.parse({
+        status: failure === null ? 'passed' : 'failed',
+        ok: failure === null,
+        name,
+        durationMs: 1,
+        exitCode: failure?.exitCode ?? 0,
+        stdout: typeof output === 'string' ? output : '',
+        stderr: failure?.stderr ?? '',
+      }),
+    );
+  };
+
+  return {
+    exec,
+    assets,
+    commands,
+    setVisibilities: (...next: readonly string[]): void => {
+      visibilities.splice(0, visibilities.length, ...next);
+    },
+  };
+};
+
+type FakeGitHub = ReturnType<typeof createGitHub>;
+
+const createPublicGitHub = (setting?: string): FakeGitHub => {
+  const github = createGitHub(setting === undefined ? {} : { setting });
+  github.setVisibilities('PUBLIC');
+  return github;
+};
+
+const publish = async (github: FakeGitHub, runDir: string, history = newHistory()) =>
+  publishQaReportEvidence(
+    {
+      cwd: DirectoryPathSchema.parse('/project'),
+      repository: QaRepositoryNameSchema.parse('example/app'),
+      runDir: DirectoryPathSchema.parse(runDir),
+      report: newReport(),
+      history,
+      redaction: {
+        secrets: [QaSecretValueSchema.parse(SECRET)],
+        localPaths: QaLocalPathsSchema.parse({ projects: [], homes: [] }),
+      },
+    },
+    { exec: github.exec },
+  );
+
+const listUploads = ({ commands }: FakeGitHub): readonly string[] =>
+  commands.filter((command) => command.startsWith('release upload'));
+
+describe('publishQaReportEvidence の流れ', () => {
+  it('公開の設定、公開範囲、まとめ、アップロードの順に進み、控えとまとめの中身を返す', async () => {
+    const github = createGitHub();
+    const runDir = createRunDir();
+
+    const result = (await publish(github, runDir))._unsafeUnwrap();
+
+    const content = readFileSync(bundlePathOf(runDir, 'full'));
+    expect(result).toEqual({
+      decision: 'published',
+      receipt: expect.objectContaining({
+        method: 'uploaded',
+        tag: TAG,
+        assetName: ASSET,
+        sha256: newSha256(content),
+      }),
+      evidence: readQaEvidence(content)._unsafeUnwrap(),
+    });
+    expect(github.assets.get(ASSET)).toEqual(content);
+    expect(github.commands).toEqual([
+      'api repos/example/app/contents/keel.config.json',
+      'repo view example/app',
+      'repo view example/app',
+      `release view ${TAG}`,
+      'api repos/example/app/immutable-releases',
+      `release create ${TAG}`,
+      `release view ${TAG}`,
+      `release upload ${TAG}`,
+      `release view ${TAG}`,
+    ]);
+  });
+
+  it('まとめは、実行のディレクトリの中の、持ち主だけが読める所に、秘密を伏せて置く', async () => {
+    const runDir = createRunDir();
+
+    await publish(createGitHub(), runDir);
+
+    expect(statSync(join(runDir, 'evidence', 'full')).mode & 0o777).toBe(0o700);
+    expect(statSync(bundlePathOf(runDir, 'full')).mode & 0o777).toBe(0o600);
+    expect(readFileSync(bundlePathOf(runDir, 'full'), 'utf8')).not.toContain(SECRET);
+  });
+
+  it('リンク経由の実行のディレクトリでも、リンクの先に置く', async () => {
+    const runDir = createRunDir();
+    const link = join(runDir, '..', 'link');
+    symlinkSync(runDir, link, 'dir');
+
+    const result = (await publish(createGitHub(), link))._unsafeUnwrap();
+
+    expect(result).toMatchObject({
+      receipt: { sha256: newSha256(readFileSync(bundlePathOf(runDir, 'full'))) },
+    });
+  });
+});
+
+describe('publishQaReportEvidence の公開範囲', () => {
+  it('公開のリポジトリで設定が無ければ、まとめを作らず Release にも触らない', async () => {
+    const github = createPublicGitHub();
+    const runDir = createRunDir();
+
+    const result = (await publish(github, runDir))._unsafeUnwrap();
+
+    expect(result).toEqual({
+      decision: 'withheld',
+      repository: 'example/app',
+      visibility: 'PUBLIC',
+    });
+    expect(existsSync(join(runDir, 'evidence'))).toBe(false);
+    expect(github.commands).toHaveLength(2);
+  });
+
+  it('公開のリポジトリで設定があれば、文章だけのまとめを作って上げる', async () => {
+    const github = createPublicGitHub(PUBLIC_TEXT);
+    const runDir = createRunDir();
+
+    const result = (await publish(github, runDir))._unsafeUnwrap();
+
+    expect(result).toMatchObject({
+      decision: 'published',
+      receipt: { audience: { kind: 'text', visibility: 'PUBLIC' } },
+      evidence: { manifest: { kind: 'text' } },
+    });
+    expect(readdirSync(join(runDir, 'evidence'))).toEqual(['text']);
+  });
+
+  it('まとめを作る間に公開になれば、画面を含むまとめは上げない', async () => {
+    const github = createGitHub();
+    github.setVisibilities('PRIVATE', 'PUBLIC');
+
+    const result = (await publish(github, createRunDir()))._unsafeUnwrap();
+
+    expect(result).toMatchObject({ decision: 'withheld' });
+    expect(listUploads(github)).toEqual([]);
+  });
+
+  it('設定を読めなければ、公開範囲も調べずに失敗', async () => {
+    const github = createGitHub({ setting: '{"qa":{"publicEvidence":"full"}}' });
+
+    const issue = (await publish(github, createRunDir()))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'setting', issue: { code: 'evidence_setting_invalid' } });
+    expect(github.commands).toHaveLength(1);
+  });
+});
+
+describe('publishQaReportEvidence のやり直し', () => {
+  it('後の実行で履歴が変わっても、前のまとめを使い、上げ直さずに同じハッシュを返す', async () => {
+    const github = createGitHub();
+    const runDir = createRunDir();
+    const first = (await publish(github, runDir))._unsafeUnwrap();
+
+    const second = (await publish(github, runDir, newHistory({ laterRuns: 1 })))._unsafeUnwrap();
+
+    expect(first).toMatchObject({ receipt: { method: 'uploaded' } });
+    expect(second).toMatchObject({
+      receipt: { method: 'reused', sha256: newSha256(readFileSync(bundlePathOf(runDir, 'full'))) },
+      evidence: { history: { laterRuns: { counted: 0 } } },
+    });
+    expect(listUploads(github)).toHaveLength(1);
+  });
+
+  it('アップロードに失敗した後のやり直しは、同じまとめを上げる', async () => {
+    const runDir = createRunDir();
+    const failing = createGitHub({ failUpload: { exitCode: 1, stderr: 'HTTP 500' } });
+    const issue = (await publish(failing, runDir))._unsafeUnwrapErr();
+    const saved = readFileSync(bundlePathOf(runDir, 'full'));
+    const github = createGitHub();
+
+    await publish(github, runDir, newHistory({ laterRuns: 1 }));
+
+    expect(issue).toMatchObject({
+      stage: 'publish',
+      issue: { code: 'gh_failed', command: 'release upload' },
+    });
+    expect(github.assets.get(ASSET)).toEqual(saved);
+  });
+
+  it('画面を含むまとめを上げた後に公開にすると、文章だけのまとめと衝突して止まる', async () => {
+    const github = createGitHub({ setting: PUBLIC_TEXT });
+    const runDir = createRunDir();
+    await publish(github, runDir);
+    const uploaded = github.assets.get(ASSET);
+    github.setVisibilities('PUBLIC');
+
+    const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+    expect(issue).toMatchObject({ stage: 'publish', issue: { code: 'asset_conflict' } });
+    expect(github.assets.get(ASSET)).toEqual(uploaded);
+    expect(readdirSync(join(runDir, 'evidence')).toSorted()).toEqual(['full', 'text']);
+  });
+});
+
+describe('publishQaReportEvidence が、置いてあるまとめを断る場合', () => {
+  it.each([
+    {
+      label: '途中で切れている',
+      content: newArchive('full').subarray(0, 700),
+      code: 'bundle_invalid',
+    },
+    {
+      label: '別の実行のもの',
+      content: newArchive('full', { runId: LATER_RUN_ID }),
+      code: 'bundle_mismatched',
+    },
+    {
+      label: '別のコミットのもの',
+      content: newArchive('full', { sha: 'b2'.repeat(20) }),
+      code: 'bundle_mismatched',
+    },
+    {
+      label: '--qa-sha が違う',
+      content: newArchive('full', { qaSha: 'b2'.repeat(20) }),
+      code: 'bundle_mismatched',
+    },
+    {
+      label: '判定が違う',
+      content: newArchive('full', { covered: true }),
+      code: 'bundle_mismatched',
+    },
+    { label: '種類が違う', content: newArchive('text'), code: 'bundle_mismatched' },
+  ])('$label まとめは、消さず、作り直さず、上げない', async ({ content, code }) => {
+    const github = createGitHub();
+    const runDir = createRunDir();
+    writeBundle(runDir, 'full', content);
+
+    const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+    expect(issue).toMatchObject({ stage: 'bundle', issue: { code } });
+    expect(readFileSync(bundlePathOf(runDir, 'full'))).toEqual(Buffer.from(content));
+    expect(listUploads(github)).toEqual([]);
+  });
+
+  it('まとめの場所がディレクトリなら bundle_unreadable', async () => {
+    const runDir = createRunDir();
+    mkdirSync(bundlePathOf(runDir, 'full'), { recursive: true });
+
+    const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_unreadable' } });
+  });
+
+  it('まとめを置く所を作れなければ evidence_write_failed', async () => {
+    const runDir = createRunDir();
+    chmodSync(runDir, 0o500);
+
+    const result = await publish(createGitHub(), runDir);
+    chmodSync(runDir, 0o700);
+
+    expect(result._unsafeUnwrapErr()).toEqual({
+      stage: 'bundle',
+      issue: { code: 'evidence_write_failed' },
+    });
+  });
+
+  it('報告を読めなければ、まとめを作れないとする', async () => {
+    const runDir = createRunDir();
+    writeFileSync(join(runDir, 'report.json'), '{');
+
+    const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'report_schema_invalid' } });
+  });
+
+  it('読んだ後にまとめが差し替わったら、上がったものと中身が違うので失敗', async () => {
+    const runDir = createRunDir();
+    writeBundle(runDir, 'full', newArchive('full'));
+    const github = createGitHub({
+      onRepoView: (count) => {
+        if (count === 2) {
+          writeBundle(runDir, 'full', newArchive('full', { laterRuns: 1 }));
+        }
+      },
+    });
+
+    const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_changed' } });
+  });
+});
+
+describe('describeQaReportEvidenceIssue', () => {
+  const ISSUES: readonly QaReportEvidenceIssue[] = [
+    { stage: 'setting', issue: { code: 'evidence_setting_invalid' } },
+    { stage: 'publish', issue: { code: 'release_full' } },
+    { stage: 'publish', issue: { code: 'asset_conflict', reason: 'digest' } },
+    { stage: 'bundle', issue: { code: 'run_dir_unreadable' } },
+    { stage: 'bundle', issue: { code: 'report_unreadable', reason: 'too_large' } },
+    { stage: 'bundle', issue: { code: 'report_schema_invalid' } },
+    { stage: 'bundle', issue: { code: 'run_not_identified' } },
+    { stage: 'bundle', issue: { code: 'evidence_rejected', issue: { code: 'report_invalid' } } },
+    { stage: 'bundle', issue: { code: 'evidence_exists_with_other_content' } },
+    { stage: 'bundle', issue: { code: 'evidence_write_failed' } },
+    { stage: 'bundle', issue: { code: 'bundle_unreadable' } },
+    { stage: 'bundle', issue: { code: 'bundle_invalid', reason: 'archive_malformed' } },
+    { stage: 'bundle', issue: { code: 'bundle_mismatched' } },
+    { stage: 'bundle', issue: { code: 'bundle_changed' } },
+  ];
+
+  it('種類ごとに、空でない違う文面を返す', () => {
+    const texts = ISSUES.map(describeQaReportEvidenceIssue);
+
+    expect(new Set(texts).size).toBe(ISSUES.length);
+    expect(texts).not.toContain('');
+  });
+
+  it('証跡の衝突では、流し直しても前に上げた証跡は隠せないと書く', () => {
+    const text = describeQaReportEvidenceIssue({
+      stage: 'publish',
+      issue: { code: 'asset_conflict', reason: 'digest' },
+    });
+
+    expect(text).toContain('同じ名前で中身の違う証跡が既にあります');
+    expect(text).toContain('流し直しても、前に上げた画面や trace を含む証跡（full）は隠せません');
+  });
+});
