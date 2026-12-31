@@ -260,6 +260,13 @@ pnpm exec keel qa run --json --qa-sha <QA_SHA>
    pnpm exec keel qa report --notes .keel/qa-notes.md --post-pr <対象PR番号> --json
    ```
    CLI が前提条件不足（終了コード `2`）で拒否した場合（`run_not_reportable` / `run_dirty` / `qa_sha_required` / `triage_missing`・`triage_invalid`・`triage_unknown_test`・`triage_duplicate`・`triage_unknown_obligation` 等の notes 不備 / `coverage_incomplete`：未申告の未実施・網羅判定不能・`coverage.unreadable` 残存）は原因を直してやり直す（`coverage.unreadable` は Step 6 に従う）。`pr_head_not_tested`（対象 PR の head が進行し QA 実行コミットの祖先でなくなった）の場合は rebase せず、その旨を Step 8 で返却する。
+   `--post-pr` は、コメントの前に、実行の証跡を 1 つのファイルにまとめ、PR のリポジトリの GitHub Release に上げる。上がったことを確かめてからコメントする。
+   - **権限**: `gh` の利用者に、リポジトリへの書き込みの権限が要る。
+   - **上げる範囲**: 非公開のリポジトリでは、報告・試行の履歴・ログに加えて、画面と trace も上げる。非公開でないリポジトリでは、既定のブランチの `keel.config.json` の `qa.publicEvidence` が `"text"` のときだけ、報告・試行の履歴・ログを上げる。設定が無ければ、上げず、投稿もしない（`evidence_withheld`）。設定するかどうかは人間が決める。QA ワーカーは変えない。
+   - **上げる先**: Release は月ごとに 1 つで、タグは `qa-evidence-YYYY-MM`。月は実行 ID の月で、UTC で数える（日本時間の 1 日午前 9 時より前の実行は、前の月に入る）。同じタグの Release が既にあれば、誰が作ったものでもそれを使い、証跡のファイルを足す。題と本文は書き換えない。同じ名前のファイルは上書きしない（中身が同じなら使い回し、違えば止まる）。コメントから参照しているので、Release もファイルも消さない。
+   - **秘密を伏せる仕組みの限界**: 伏せる値の一覧は、投稿するときの環境変数と、既定の DB の接続先から作る。実行したときと違う環境で投稿すると、伏せ漏れることがある。`--notes` の文章の中の秘密は探さない。画像の中の文字も見分けられない。notes に秘密を書かず、テストのデータに本物の秘密を使わない。
+   - **断られたとき**: `error.code` で分ける。`attempts_unverifiable`（終了コード `2`。同じコミットでの試行の回数を確かめられない）は、実行の記録を消さず、`error.message` のとおりに流し直す。`evidence_withheld`・`evidence_invalid`（終了コード `2`）と `evidence_failed`（終了コード `3`。権限の不足を含む）は、`error.message` の原因を QA ワーカーの権限で直せなければ、合格なら投稿せずに、コードと文面を Step 8 で返却する。不合格かガード違反なら、`--no-evidence` を付けて投稿する。
+   - **`--no-evidence`**: 証跡を上げられないときに、不合格かガード違反を隠さず残すために使う。本文に、証跡が無いことが出る。合格には使えない。
    レポートの Markdown（`keel qa report` の `markdown`、PR の QA コメント）は、人が GitHub の画面で読むためのものである。`@` は全角の `＠` で表示され、記号の前に `\` が付く（そこから印を写して全角のまま spec に貼ると、`invalid_pending` で終了コード `6` になって止まる）。`testId`・`@pending:<ID>`・コマンド・エラーメッセージを、spec・別のコマンド・プロンプトへ写すときは、`report.json`・`tests.json`・`.keel/qa-notes.md` から写す。
 
 ### Step 8 — 返却

@@ -433,10 +433,20 @@ pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --json \
 
 # 対象 PR へのコメント投稿（PR head より先のコミット一覧が自動でコメントに明示される）
 pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --post-pr <対象PR番号> --repo <owner>/<repo> --json \
-  | jq '{ ok, exitCode, runId, verdict, posted, error }'
+  | jq '{ ok, exitCode, runId, verdict, posted, mark, evidence, error }'
+
+# 最上段の PR への投稿（上の mark が delta=other のときだけ。SKILL.md §4 L3）
+pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --post-pr <最上段のPR番号> --repo <owner>/<repo> --json \
+  | jq --arg first "<対象PRへの投稿で返った evidence.sha256>" '{ ok, exitCode, posted, mark, evidence, error,
+          headIsTested: ((.mark // "") | test(" tested=(?<sha>[0-9a-f]+) .*pr-head=\\k<sha> delta=none ")),
+          sameEvidence: (.evidence.method == "reused" and .evidence.sha256 == $first) }'
 ```
 
 確認基準（投稿へ進む前のプレビュー）: `ok == true`（`exitCode == 0`）であり、`unfilled` が空配列 `[]` であること（`check_failed` の実行では、失敗によって到達できなかった必須ケースが未実施の表で `（未記入）` になることは投稿を止めないため、`unfilled` に `- 判定案: （未記入）` の行が無いこと）。
+
+確認基準（対象 PR への投稿）: `ok == true` であり、`evidence.status` が `published`（`--no-evidence` を付けたときは `omitted`）であること。`mark` は、投稿したコメントの 1 行目と同じ文字列である。`ok == false` のときは、`error.code` を見て `SKILL.md` §4 L2 の表に従う。
+
+確認基準（最上段の PR への投稿）: `ok`・`headIsTested`・`sameEvidence` がすべて `true` であること。
 
 ### 4.6 L5・L6・L7 — 失敗の一覧と 2 件目以降のエラーの取得
 
