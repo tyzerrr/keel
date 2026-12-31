@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { QaRunIdSchema, type QaRunReport, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
+import {
+  QaRunIdSchema,
+  type QaRunReport,
+  QaRunReportSchema,
+  QaShaSchema,
+  QaTestIdSchema,
+} from './qa.type.ts';
 import { readQaAttemptHistory } from './qa-attempts.ts';
 import {
   checkQaEvidence,
@@ -17,7 +23,9 @@ import {
 } from './qa-evidence.ts';
 import {
   QA_EVIDENCE_MAX_ARCHIVE_BYTES,
+  QA_EVIDENCE_MAX_DROPPED,
   QA_EVIDENCE_MAX_FILES,
+  QA_EVIDENCE_MAX_JSON_BYTES,
   type QaEvidenceArchive,
   QaEvidenceAssetNameSchema,
   type QaEvidenceContents,
@@ -127,6 +135,8 @@ const newReport = (runId: string, statuses: Cases, overrides: Overrides = {}): Q
   });
 };
 
+const newTestId = (testId: string) => QaTestIdSchema.parse(testId);
+
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -226,7 +236,53 @@ const TITLE_WARNING = {
   reason: 'malformed_title',
 };
 
+const UNTESTED = {
+  id: 'unauthenticated:GET /api/invoices',
+  kind: 'unauthenticated',
+  category: 'R',
+  featureIds: [],
+  apiFeature: 'invoices',
+  method: 'GET',
+  route: '/api/invoices',
+  role: null,
+  expect: { status: 401, code: 'UNAUTHENTICATED' },
+};
+
+const MISMATCHED = {
+  obligation: {
+    ...UNTESTED,
+    id: 'role_deny:GET /api/invoices:viewer',
+    kind: 'role_deny',
+    role: 'viewer',
+    expect: { status: 403, code: 'PERMISSION_DENIED' },
+  },
+  observed: [{ status: 200, testId: C01 }],
+};
+
+const readLast = (reports: readonly QaRunReport[]): QaRunReport =>
+  reports.at(-1) ?? newReport(FIRST, {});
+
 const PASSED_ONCE = [newReport(FIRST, { [C01]: 'passed' })];
+const newPendingReport = (overrides: Overrides = {}): QaRunReport => {
+  const { tests, coverage } = newReport(FIRST, { [C01]: 'passed', [C02]: 'passed' });
+  return newReport(
+    FIRST,
+    { [C01]: 'passed', [C02]: 'passed' },
+    {
+      tests: {
+        ...tests,
+        pending: ['A1', 'A2'],
+        cases: tests.cases.map((item, index) => ({
+          ...item,
+          pending: index === 0 ? ['A1'] : ['A1', 'A2'],
+        })),
+      },
+      coverage: { ...coverage, total: 3, mismatched: [MISMATCHED], untested: [UNTESTED] },
+      ...overrides,
+    },
+  );
+};
+
 const FLAKY_PASS = [
   newReport(FIRST, { [C01]: 'failed', [C02]: 'passed' }),
   newReport(SECOND, { [C01]: 'passed', [C02]: 'passed' }),
@@ -298,6 +354,11 @@ describe('QaEvidenceAssetNameSchema', () => {
     expect(
       ['', 'x', `${FIRST}.tar`, `../keel-qa-evidence_${FIRST}.tar`, 'keel-qa-evidence_qr_1.tar']
         .concat(`keel-qa-evidence_${FIRST}.tar\n`)
+        .concat(
+          ['0000000g', '0000000A', '000', '0'.repeat(33)].map(
+            (suffix) => `keel-qa-evidence_qr_20261231_090001_${suffix}.tar`,
+          ),
+        )
         .filter(isAssetName),
     ).toEqual([]);
   });
@@ -568,6 +629,69 @@ describe('readQaEvidence', () => {
     expect(issueOf(Buffer.alloc(QA_EVIDENCE_MAX_ARCHIVE_BYTES))).toEqual({
       code: 'archive_malformed',
     });
+  });
+
+  it.each<[string, QaEvidenceIssue['code'], (testId: string) => QaEvidenceContents]>([
+    [
+      'manifest.json',
+      'manifest_invalid',
+      (testId) => {
+        const contents = newContents(readLast(FLAKY_PASS), readHistory(FLAKY_PASS));
+        const items = contents.items.map((item, index) =>
+          index === 0 ? { ...item, testId: newTestId(testId) } : item,
+        );
+        return { ...contents, items };
+      },
+    ],
+    [
+      'qa.json',
+      'report_invalid',
+      (testId) => {
+        const report = readLast(FLAKY_PASS);
+        const cases = report.tests.cases.map((item) =>
+          item.testId === C02 ? { ...item, testId: newTestId(testId) } : item,
+        );
+        const tests = { ...report.tests, cases };
+        return newContents({ ...report, tests }, readHistory(FLAKY_PASS));
+      },
+    ],
+    [
+      'attempts.json',
+      'attempts_invalid',
+      (testId) => {
+        const history = readHistory(FLAKY_PASS);
+        const [first, second] = history.attempts;
+        const attempts = [{ ...first, failedTestIds: [C01, testId] }, second];
+        return newContents(readLast(FLAKY_PASS), { ...history, attempts });
+      },
+    ],
+  ])('%s が大きさの上限ちょうどなら読み、超えれば読まない', (path, code, newPadded) => {
+    const measure = (length: number): number =>
+      listEntries(newPadded('a'.repeat(length))).find((entry) => entry.path === path)?.content
+        .length ?? 0;
+    const longest = 1 + QA_EVIDENCE_MAX_JSON_BYTES - measure(1);
+    const read = (length: number) =>
+      readQaEvidence(newQaEvidenceArchive(newPadded('a'.repeat(length))).content);
+
+    expect(measure(longest)).toBe(QA_EVIDENCE_MAX_JSON_BYTES);
+    expect(read(longest)._unsafeUnwrap().facts.runId).toBe(SECOND);
+    expect(read(longest + 1)._unsafeUnwrapErr()).toEqual({ code });
+  });
+
+  it('一覧に、落としたファイルを上限より多く書けない', () => {
+    const { manifest } = newArchive(PASSED_ONCE);
+    const isAccepted = (count: number): boolean =>
+      QaEvidenceManifestSchema.safeParse({
+        ...manifest,
+        dropped: Array.from({ length: count }, () => ({
+          path: 'logs/web.log',
+          testId: null,
+          reason: 'too_large',
+        })),
+      }).success;
+
+    expect(isAccepted(QA_EVIDENCE_MAX_DROPPED)).toBe(true);
+    expect(isAccepted(QA_EVIDENCE_MAX_DROPPED + 1)).toBe(false);
   });
 
   it('一覧に manifest.json を載せ、2 つ目の manifest.json を入れたまとめは読まない', () => {
@@ -848,6 +972,68 @@ describe('readQaEvidence', () => {
     });
   });
 
+  it('保留つきの合格を、保留つきの合格として読む', () => {
+    const archive = newArchive([newPendingReport()]);
+
+    expect(readQaEvidence(archive.content)._unsafeUnwrap().facts.verdict).toBe(
+      'passed_with_pending',
+    );
+  });
+
+  it.each<[string, (report: QaRunReport) => Overrides]>([
+    ['保留の一覧だけを空にした', ({ tests }) => ({ tests: { ...tests, pending: [] } })],
+    [
+      'ケースに無い保留がある',
+      ({ tests }) => ({ tests: { ...tests, pending: [...tests.pending, 'A99'] } }),
+    ],
+    [
+      '未実施の権限を一覧から消した',
+      ({ coverage }) => ({ coverage: { ...coverage, untested: [] } }),
+    ],
+    [
+      '権限の行き先が 1 つも無い',
+      ({ coverage }) => ({ coverage: { ...coverage, covered: [], mismatched: [], untested: [] } }),
+    ],
+  ])('%s報告は読まない', (_name, newOverrides) => {
+    const pending = newPendingReport();
+    const report = newPendingReport(newOverrides(pending));
+
+    expect(issueOf(newArchive([report]).content)).toEqual({
+      code: 'contents_inconsistent',
+      reason: 'open_points',
+    });
+  });
+
+  it('飛ばしたケースのある実行は、合格にせず、ガード違反の記録として読む', () => {
+    const { guard, tests } = newReport(FIRST, { [C01]: 'passed', [C02]: 'passed' });
+    const [first, second] = tests.cases;
+    const report = newReport(
+      FIRST,
+      {},
+      {
+        ok: false,
+        exitCode: 3,
+        category: 'guard_violation',
+        guard: { ...guard, ok: false, executedEqualsListed: false, skipped: 1 },
+        tests: {
+          ...tests,
+          executed: 1,
+          passed: 1,
+          skipped: 1,
+          cases: [first, { ...second, status: 'skipped' }],
+        },
+        error: { phase: 'TEST', code: 'post_run_guard_failed', message: 'skipped_tests' },
+      },
+    );
+    const evidence = readQaEvidence(newArchive([report]).content)._unsafeUnwrap();
+
+    expect(evidence.facts).toMatchObject({
+      verdict: 'guard_violation',
+      attemptMark: { attempts: 1, flaky: 0 },
+    });
+    expect(evidence.report.tests).toMatchObject({ skipped: 1, passed: 1 });
+  });
+
   it('前の試行どうしが食い違う履歴は読まない', () => {
     const report = newReport(THIRD, { [C01]: 'passed', [C02]: 'passed' });
     const history = readHistory([...FLAKY_PASS, report]);
@@ -864,6 +1050,7 @@ describe('readQaEvidence', () => {
       { attempts: [second, first, third] },
       { unfinished: 9 },
       { attempts: [first, { ...second, outcome: 'unfinished' }, third] },
+      { attempts: [{ ...first, outcome: 'unfinished' }, second, third], unfinished: 1 },
       { attempts: [first, unread, third] },
       {
         attempts: [first, { ...unread, failedTestIds: [C01] }, third],
