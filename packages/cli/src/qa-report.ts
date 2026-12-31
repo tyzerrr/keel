@@ -907,12 +907,9 @@ const describeUnavailableAttempts = (
 };
 
 const renderAttempts = (
-  attempts: QaReportAttempts | undefined,
+  attempts: QaReportAttempts,
   localPaths: QaLocalPaths,
 ): readonly QaMarkdownBlock[] => {
-  if (attempts === undefined) {
-    return [];
-  }
   if (attempts.status === 'evaluated') {
     return renderAttemptHistory(attempts, localPaths);
   }
@@ -1373,7 +1370,7 @@ export const renderQaReportMarkdown = (params: {
   readonly report: QaRunReport;
   readonly notes: QaTriageNotes | null;
   readonly target: QaReportTarget | null;
-  readonly attempts?: QaReportAttempts;
+  readonly attempts: QaReportAttempts;
   readonly localPaths: QaLocalPaths;
 }): QaReportMarkdown => {
   const { notes, target, attempts, localPaths } = params;
@@ -1391,15 +1388,15 @@ export const renderQaReportMarkdown = (params: {
     inline`## keel QA — ${describeVerdict(report, localPaths)}`,
   ];
   const attemptWarningBlock =
-    attempts?.status === 'evaluated'
+    attempts.status === 'evaluated'
       ? renderAttemptWarning({ history: attempts, accepted: report.ok, localPaths })
       : [];
   const unverifiedWarningBlock =
-    attempts?.status === 'evaluated'
+    attempts.status === 'evaluated'
       ? renderUnverifiedWarning({ history: attempts, accepted: report.ok })
       : [];
   const laterFailureWarningBlock =
-    attempts?.status === 'evaluated' ? renderLaterFailureWarning(attempts.laterRuns) : [];
+    attempts.status === 'evaluated' ? renderLaterFailureWarning(attempts.laterRuns) : [];
   const summaryBlock = renderSummary({ report, target, localPaths });
   const aheadNoticeBlock = renderAheadNotice({ testedSha, target, localPaths });
   const runErrorBlock = renderRunError(report, localPaths);

@@ -7,6 +7,7 @@ import {
   QaShaSchema,
   QaUrlSchema,
 } from './qa.type.ts';
+import { type QaReportAttempts, QaReportAttemptsSchema } from './qa-attempts-report.type.ts';
 import {
   QaPullRequestNumberSchema,
   type QaReportIssue,
@@ -69,6 +70,7 @@ export type QaReportPosted = z.infer<typeof QaReportPostedSchema>;
 const headFields = {
   schema: z.literal('keel.qa.report/v1'),
   command: z.literal('keel qa report'),
+  attemptHistory: QaReportAttemptsSchema.optional(),
 };
 
 export const QaReportResultSchema = z
@@ -145,6 +147,7 @@ export type QaReportProgress = {
   readonly runId: QaRunId | null;
   readonly verdict: QaReportVerdict | null;
   readonly rendered: QaRenderedReport | null;
+  readonly attemptHistory: QaReportAttempts | null;
 };
 
 export type QaReportFailure = {
