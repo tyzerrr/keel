@@ -1177,7 +1177,11 @@ describe('runCli の qa seed', () => {
       mkdirSync(locksDir, { recursive: true });
       writeFileSync(
         join(locksDir, 'port-3101.lock'),
-        JSON.stringify({ pid: 777, runId: 'qr_20261231_080000_bbbb2222', acquiredAt: 'x' }),
+        JSON.stringify({
+          pid: 777,
+          runId: 'qr_20261231_080000_bbbb2222',
+          acquiredAt: '2026-12-31T08:00:00.000Z',
+        }),
       );
 
       await runCli(['qa', subcommand, '--json', '--cwd', cwd, ...wait], io);
