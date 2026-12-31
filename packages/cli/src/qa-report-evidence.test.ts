@@ -10,6 +10,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -492,12 +493,12 @@ describe('attachQaReportEvidence', () => {
   it('PR の URL のリポジトリに上げ、控えと落とした物を 1 つの記録にして返す', async () => {
     const github = createFakeGitHub();
     const runDir = createRunDir();
-    writeFileSync(join(runDir, 'web.log'), Buffer.from([0xff, 0xfe, 0x00]));
+    writeFileSync(join(runDir, 'web.log'), '');
+    truncateSync(join(runDir, 'web.log'), 20_000_000);
 
     const { record } = (await attach(github, runDir))._unsafeUnwrap();
 
     const content = readFileSync(bundlePathOf(runDir, 'full'));
-    const { manifest } = readQaEvidence(content)._unsafeUnwrap();
     expect(record).toEqual({
       status: 'published',
       method: 'uploaded',
@@ -507,7 +508,7 @@ describe('attachQaReportEvidence', () => {
       url: `https://github.com/example/app/releases/download/${TAG}/${ASSET}`,
       bytes: content.length,
       sha256: newSha256(content),
-      dropped: manifest.dropped,
+      dropped: [{ path: expect.stringMatching(/^logs\/.*web/), testId: null, reason: 'too_large' }],
     });
     expect(github.calls.map(({ cwd }) => cwd)).toContain('/project');
   });
