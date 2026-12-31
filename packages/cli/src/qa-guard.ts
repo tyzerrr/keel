@@ -94,16 +94,13 @@ const QA_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const QA_TITLE_PATTERN =
   /^\[QA-([A-Za-z0-9][A-Za-z0-9._-]*)-([HVBRTSCG])(\d{2})\]\[([^\]]+)\]\s+(\S.*)$/u;
 
-const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([A-Za-z0-9_-]*))?/gi;
+const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([^\s\]]*))?/gi;
+
+const PENDING_CHUNK_BODY_PATTERN = new RegExp(`^(${QA_ASSUMPTION_ID_SOURCE})[)）]?$`);
 
 const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
-
-const PENDING_LIST_PATTERN = new RegExp(
-  `@pending:[A-Za-z0-9_-]+\\s*[,、，・/+&]\\s*${QA_ASSUMPTION_ID_SOURCE}`,
-  'i',
-);
 
 const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
 
@@ -801,22 +798,39 @@ const uniqueAssumptions = (ids: readonly QaAssumptionId[]): readonly QaAssumptio
 const normalizePendingInspectionText = (text: string): string =>
   text.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
 
+const normalizeAllowedTrailingParen = (chunk: string): string =>
+  chunk.endsWith('）') ? `${chunk.slice(0, -1)})` : chunk;
+
+const extractValidPendingChunkId = (match: RegExpExecArray): QaAssumptionId | null => {
+  const [, keyword, body] = match;
+  if (keyword !== 'pending' || body === undefined) {
+    return null;
+  }
+  return PENDING_CHUNK_BODY_PATTERN.exec(body)?.[1] ?? null;
+};
+
 const inspectPendingText = (
   text: string,
 ): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
   const candidates = [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
-  const pending = candidates.flatMap(([, keyword, id]) =>
-    keyword === 'pending' && id !== undefined && QA_ASSUMPTION_ID_PATTERN.test(id) ? [id] : [],
-  );
+  const pending = candidates.flatMap((match) => {
+    const id = extractValidPendingChunkId(match);
+    return id === null ? [] : [id];
+  });
   const normalized = normalizePendingInspectionText(text);
   const normalizedCandidates = [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
+  const normalizedValidCount = normalizedCandidates.filter(
+    (match) => extractValidPendingChunkId(match) !== null,
+  ).length;
   const lookalikeCount = [...normalized.matchAll(PENDING_LOOKALIKE_PATTERN)].length;
   const hasInvalid =
     pending.length !== candidates.length ||
+    normalizedValidCount !== normalizedCandidates.length ||
     normalizedCandidates.length !== candidates.length ||
-    normalizedCandidates.some(([match], index) => match !== candidates[index]?.[0]) ||
-    lookalikeCount !== pending.length ||
-    PENDING_LIST_PATTERN.test(normalized);
+    normalizedCandidates.some(
+      ([match], index) => match !== normalizeAllowedTrailingParen(candidates[index]?.[0] ?? ''),
+    ) ||
+    lookalikeCount !== pending.length;
   return { pending, hasInvalid };
 };
 

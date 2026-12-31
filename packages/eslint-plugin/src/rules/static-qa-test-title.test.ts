@@ -66,15 +66,21 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
     },
     {
-      name: '接頭辞つき Assumption oracle と @pending（全角記号直前・複数・通常語を含む）を受け入れる',
+      name: 'スキル（keel-qa）の @pending 記入例を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R03][A2] 請求書が紐づく取引先の論理削除可否が仮決定どおりに制御される @pending:A2', async () => {});
+      `,
+    },
+    {
+      name: '接頭辞つき Assumption oracle と @pending（閉じ括弧直前・複数・通常語を含む）を受け入れる',
       filename,
       code: `
         import { test } from '../fixtures.ts';
         test('[QA-clients.list-R01][P2A1-A1] 接頭辞つき仮決定 @pending:P2A1-A1', async () => {});
         test('[QA-clients.list-R02][W3-A12] 全角かっこ直前（@pending:W3-A12）', async () => {});
-        test('[QA-clients.list-R03][A4] 句読点直前 @pending:A4。日本語', async () => {});
         test('[QA-clients.list-R04][A4] 半角かっこ直前 (@pending:A4)', async () => {});
-        test('[QA-clients.list-R05][A4] 読点と通常語 @pending:A4、その他', async () => {});
         test('[QA-clients.list-R06][A4] 複数 @pending:A4 @pending:P2A1-A1', async () => {});
         test('[QA-clients.list-R07][A4] pending 状態の請求書を一覧に出す', async () => {});
         test('[QA-clients.list-R08][A4] status が pending のときは編集できる', async () => {});
@@ -347,11 +353,9 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         ),
         newError(`@pending 表記 "@pending:A4x" が不正です（${PENDING_FORMAT_HINT}）`),
         newError(`@pending 表記 "@pending:A4x" が不正です（${PENDING_FORMAT_HINT}）`),
-        newError(`@pending の列挙 "@pending:A4,A5" は使えません（${PENDING_FORMAT_HINT}）`),
-        newError(`@pending の列挙 "@pending:A4、A5" は使えません（${PENDING_FORMAT_HINT}）`),
-        newError(
-          `@pending の列挙 "@pending:P2A1-A1,P2A1-A2" は使えません（${PENDING_FORMAT_HINT}）`,
-        ),
+        newError(`@pending 表記 "@pending:A4,A5" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@pending:A4、A5" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@pending:P2A1-A1,P2A1-A2" が不正です（${PENDING_FORMAT_HINT}）`),
         newError(
           `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
         ),
@@ -376,6 +380,172 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         newError(
           `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
         ),
+      ],
+    },
+    {
+      name: '塊として不正な未知の区切り・範囲表記・末尾文字を含む @pending は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4〜A6', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4〜A6" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 全角チルダ範囲 @pending:A4～A6',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4～A6', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4~A6" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 半角チルダ範囲 @pending:A4~A6',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4~A6', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4~A6" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: セミコロン列挙 @pending:A4;A5',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4;A5', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4;A5" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 矢印列挙 @pending:A4→A5',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4→A5', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4→A5" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 縦棒列挙 @pending:A4|A5',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4|A5', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4|A5" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 二重ドット範囲 @pending:A4..A6',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4..A6', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4..A6" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 直後日本語 @pending:A4のため',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4のため', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4のため" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 閉じ括弧の直後に続く文字（@pending:A4）のため',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証（@pending:A4）のため', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4)のため" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 二重閉じ括弧（（@pending:A4））',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証（（@pending:A4））', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4))" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 連続する @pending:A4@pending:A5',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 @pending:A4@pending:A5', async () => {});
+      `,
+      errors: [
+        newError(`@pending 表記 "@pending:A4@pending:A5" が不正です（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '塊として不正: 読点で繋いだ複数（@pending:A4、@pending:A5）',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証（@pending:A4、@pending:A5）', async () => {});
+      `,
+      errors: [
+        newError(`@pending 表記 "@pending:A4、@pending:A5)" が不正です（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '塊として不正: 接頭辞つき範囲 @pending:W3-A1〜W3-A3',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][W3-A1] 検証 @pending:W3-A1〜W3-A3', async () => {});
+      `,
+      errors: [
+        newError(`@pending 表記 "@pending:W3-A1〜W3-A3" が不正です（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '塊として不正: 鉤括弧 @pending:A4」',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証「@pending:A4」', async () => {});
+      `,
+      errors: [newError(`@pending 表記 "@pending:A4」" が不正です（${PENDING_FORMAT_HINT}）`)],
+    },
+    {
+      name: '塊として不正: 句読点直前 @pending:A4。日本語 と読点直前 @pending:A4、その他',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R03][A4] 句読点直前 @pending:A4。日本語', async () => {});
+        test('[QA-clients.list-R05][A4] 読点と通常語 @pending:A4、その他', async () => {});
+      `,
+      errors: [
+        newError(`@pending 表記 "@pending:A4。日本語" が不正です（${PENDING_FORMAT_HINT}）`),
+        newError(`@pending 表記 "@pending:A4、その他" が不正です（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: 'test.describe のタイトルの塊として不正な @pending は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.describe('一覧 @pending:A4〜A6', () => {
+          test('[QA-clients.list-R01][A4] 検証', async () => {});
+        });
+        test.describe('一覧 @pending:A4;A5', () => {
+          test('[QA-clients.list-R02][A4] 検証', async () => {});
+        });
+        test.describe('一覧 @pending:A4のため', () => {
+          test('[QA-clients.list-R03][A4] 検証', async () => {});
+        });
+      `,
+      errors: [
+        newDescribeError(`@pending 表記 "@pending:A4〜A6" が不正です（${PENDING_FORMAT_HINT}）`),
+        newDescribeError(`@pending 表記 "@pending:A4;A5" が不正です（${PENDING_FORMAT_HINT}）`),
+        newDescribeError(`@pending 表記 "@pending:A4のため" が不正です（${PENDING_FORMAT_HINT}）`),
       ],
     },
     {
@@ -424,9 +594,7 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         newDescribeError(
           `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
         ),
-        newDescribeError(
-          `@pending の列挙 "@pending:A4, A5" は使えません（${PENDING_FORMAT_HINT}）`,
-        ),
+        newDescribeError(`@pending 表記 "@pending:A4," が不正です（${PENDING_FORMAT_HINT}）`),
         newDescribeError(
           `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`,
         ),

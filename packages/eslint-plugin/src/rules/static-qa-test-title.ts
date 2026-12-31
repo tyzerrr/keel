@@ -25,16 +25,13 @@ const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
 
 const B2B_ORACLE_PATTERN = /^B2B:(.+)$/;
 
-const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([A-Za-z0-9_-]*))?/gi;
+const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([^\s\]]*))?/gi;
+
+const PENDING_CHUNK_BODY_PATTERN = new RegExp(`^(${QA_ASSUMPTION_ID_SOURCE})[)）]?$`);
 
 const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
-
-const PENDING_LIST_PATTERN = new RegExp(
-  `@pending:[A-Za-z0-9_-]+\\s*[,、，・/+&]\\s*${QA_ASSUMPTION_ID_SOURCE}`,
-  'i',
-);
 
 const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
 
@@ -69,33 +66,36 @@ const isValidOracle = (oracle: string): boolean => {
   return b2bId !== undefined && b2bId.trim().length > 0;
 };
 
+const normalizeAllowedTrailingParen = (chunk: string): string =>
+  chunk.endsWith('）') ? `${chunk.slice(0, -1)})` : chunk;
+
+const extractValidPendingChunkId = (match: RegExpExecArray): string | null => {
+  const [, keyword, body] = match;
+  if (keyword !== 'pending' || body === undefined) {
+    return null;
+  }
+  return PENDING_CHUNK_BODY_PATTERN.exec(body)?.[1] ?? null;
+};
+
 const describeInvalidPendingReason = (title: string): string | null => {
   const candidates = [...title.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
-  const invalidOriginal = candidates.find(
-    ([, keyword, id]) =>
-      keyword !== 'pending' || id === undefined || !QA_ASSUMPTION_ID_PATTERN.test(id),
-  );
-  if (invalidOriginal !== undefined) {
-    return `@pending 表記 "${invalidOriginal[0]}" が不正です（${PENDING_FORMAT_HINT}）`;
-  }
   const normalized = title.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
   const normalizedCandidates = [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
   const invalidNormalized = normalizedCandidates.find(
-    ([, keyword, id]) =>
-      keyword !== 'pending' || id === undefined || !QA_ASSUMPTION_ID_PATTERN.test(id),
+    (match) => extractValidPendingChunkId(match) === null,
   );
   if (invalidNormalized !== undefined) {
     return `@pending 表記 "${invalidNormalized[0]}" が不正です（${PENDING_FORMAT_HINT}）`;
   }
-  const listMatch = PENDING_LIST_PATTERN.exec(normalized);
-  if (listMatch !== null) {
-    return `@pending の列挙 "${listMatch[0]}" は使えません（${PENDING_FORMAT_HINT}）`;
-  }
+  const hasInvalidOriginal = candidates.some((match) => extractValidPendingChunkId(match) === null);
   const lookalikeCount = [...normalized.matchAll(PENDING_LOOKALIKE_PATTERN)].length;
   if (
+    hasInvalidOriginal ||
     lookalikeCount !== candidates.length ||
     normalizedCandidates.length !== candidates.length ||
-    normalizedCandidates.some(([match], index) => match !== candidates[index]?.[0])
+    normalizedCandidates.some(
+      ([match], index) => match !== normalizeAllowedTrailingParen(candidates[index]?.[0] ?? ''),
+    )
   ) {
     return `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`;
   }

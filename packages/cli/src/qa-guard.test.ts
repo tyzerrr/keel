@@ -1084,8 +1084,6 @@ describe('parseQaTestTitle', () => {
   it.each([
     ['（@pending:P2A1-A1）', '[QA-a-b-T07][P2A1-A1] 検証（@pending:P2A1-A1）', 'P2A1-A1'],
     ['(@pending:W3-A12)', '[QA-a-b-T07][W3-A12] 検証 (@pending:W3-A12)', 'W3-A12'],
-    ['@pending:P2A1-A1。日本語', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1。日本語', 'P2A1-A1'],
-    ['@pending:P2A1-A1、その他', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1、その他', 'P2A1-A1'],
     ['@pending:P2A1-A1 の検証', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1 の検証', 'P2A1-A1'],
   ])('接頭辞つき %s も Playwright 由来タグ込みで警告なしで通る', (_label, title, expectedId) => {
     expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
@@ -1264,6 +1262,62 @@ describe('parseQaTestTitle', () => {
   });
 
   it.each([
+    ['@pending:A4〜A6', '[QA-x-V01][A4] 検証 @pending:A4〜A6'],
+    ['@pending:A4～A6', '[QA-x-V01][A4] 検証 @pending:A4～A6'],
+    ['@pending:A4~A6', '[QA-x-V01][A4] 検証 @pending:A4~A6'],
+    ['@pending:A4;A5', '[QA-x-V01][A4] 検証 @pending:A4;A5'],
+    ['@pending:A4→A5', '[QA-x-V01][A4] 検証 @pending:A4→A5'],
+    ['@pending:A4|A5', '[QA-x-V01][A4] 検証 @pending:A4|A5'],
+    ['@pending:A4..A6', '[QA-x-V01][A4] 検証 @pending:A4..A6'],
+    ['@pending:A4のため', '[QA-x-V01][A4] 検証 @pending:A4のため'],
+    ['（@pending:A4）のため', '[QA-x-V01][A4] 検証（@pending:A4）のため'],
+    ['（（@pending:A4））', '[QA-x-V01][A4] 検証（（@pending:A4））'],
+    ['@pending:A4@pending:A5', '[QA-x-V01][A4] 検証 @pending:A4@pending:A5'],
+    ['（@pending:A4、@pending:A5）', '[QA-x-V01][A4] 検証（@pending:A4、@pending:A5）'],
+    ['@pending:W3-A1〜W3-A3', '[QA-x-V01][W3-A1] 検証 @pending:W3-A1〜W3-A3'],
+    ['@pending:A4」', '[QA-x-V01][A4] 検証「@pending:A4」'],
+    ['@pending:A4。日本語', '[QA-x-V01][A4] 検証 @pending:A4。日本語'],
+    ['@pending:A4、その他', '[QA-x-V01][A4] 検証 @pending:A4、その他'],
+    ['@pending:P2A1-A1。日本語', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1。日本語'],
+    ['@pending:P2A1-A1、その他', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1、その他'],
+  ])(
+    '塊として不正な区切り・末尾の %s を invalid_pending として警告し pending に入れない',
+    (_label, title) => {
+      expect(
+        parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap(),
+      ).toMatchObject({
+        pending: [],
+        warnings: ['invalid_pending'],
+      });
+    },
+  );
+
+  it.each([
+    'pending:A4〜A6',
+    'pending:A4;A5',
+    'pending:A4→A5',
+    'pending:A4のため',
+    '@pending:A4）のため',
+    '@pending:A4))',
+  ])('タグの塊として不正な %s を invalid_pending として警告し pending に入れない', (tag) => {
+    expect(parseQaTestTitle('[QA-x-V01][A4] 検証', [tag])._unsafeUnwrap()).toMatchObject({
+      pending: [],
+      warnings: ['invalid_pending'],
+    });
+  });
+
+  it('スキル（keel-qa）の @pending 記入例が Playwright 由来タグ込みで警告なしで通る', () => {
+    const title =
+      '[QA-clients.list-R03][A2] 請求書が紐づく取引先の論理削除可否が仮決定どおりに制御される @pending:A2';
+    expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
+      {
+        pending: ['A2'],
+        warnings: [],
+      },
+    );
+  });
+
+  it.each([
     '@pending:a4',
     'pending: A4',
     '@pending:A4x',
@@ -1317,8 +1371,8 @@ describe('parseQaTestTitle', () => {
     );
   });
 
-  it('複数の有効な @pending（重複・読点区切りを含む）は警告なしで抽出する', () => {
-    const title = '[QA-x-V01][A4] 複数（@pending:A4、@pending:A5） @pending:A4';
+  it('複数の有効な @pending（重複・空白区切りを含む）は警告なしで抽出する', () => {
+    const title = '[QA-x-V01][A4] 複数（@pending:A4 @pending:A5） @pending:A4';
     expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
       {
         pending: ['A4', 'A5'],
@@ -1330,11 +1384,9 @@ describe('parseQaTestTitle', () => {
   it.each([
     ['（@pending:A4）', '[QA-x-V01][A4] 検証（@pending:A4）'],
     ['(@pending:A4)', '[QA-x-V01][A4] 検証 (@pending:A4)'],
-    ['@pending:A4。日本語', '[QA-x-V01][A4] 検証 @pending:A4。日本語'],
-    ['@pending:A4、その他', '[QA-x-V01][A4] 検証 @pending:A4、その他'],
     ['@pending:A4 の検証', '[QA-x-V01][A4] 検証 @pending:A4 の検証'],
   ])(
-    '記号や日本語が直後に続く %s は Playwright 由来タグ込みでも警告なしで通る',
+    '閉じ括弧や空白が直後に続く %s は Playwright 由来タグ込みでも警告なしで通る',
     (_label, title) => {
       const derivedTags = derivePlaywrightTitleTags(title);
       expect(
@@ -1389,6 +1441,9 @@ describe('parseQaTestTitle', () => {
     ['一覧 pending:A4', ['一覧 pending:A4']],
     ['一覧 @ pending:A4', ['一覧 @ pending:A4']],
     ['一覧 @pending:A4, A5', ['一覧 @pending:A4, A5']],
+    ['一覧 @pending:A4〜A6', ['一覧 @pending:A4〜A6']],
+    ['一覧 @pending:A4;A5', ['一覧 @pending:A4;A5']],
+    ['一覧 @pending:A4のため', ['一覧 @pending:A4のため']],
     ['入れ子の親 ＠pending:A4', ['親 ＠pending:A4', '子']],
   ])(
     'test.describe のタイトルの書き損じ %s を verifyPostRunGuard で invalid_pending にする',
