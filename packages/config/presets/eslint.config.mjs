@@ -1186,6 +1186,7 @@ export const newKeelEslintConfig = () =>
       languageOptions: {
         parserOptions: {
           ecmaFeatures: { jsx: true },
+          jsxPragma: null,
         },
       },
     },

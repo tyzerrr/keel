@@ -23,7 +23,7 @@
 
 - 修正ラウンド開始前に、QA レーンで**直前のラウンドのブランチの head**（QA スイートブランチ、直前の修正ブランチ、または公開すべきコミットが無い「変更なし」時の取り込み／ハーネス整合／対象 PR head ブランチ）から `fix/<scope>-qa-r<n>`（スイートの版をまたぐ通し番号）を作成してチェックアウトし、`GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空であることを確かめる（同一ラウンド内で異議棄却後に再開する場合は、同じ修正ブランチの現在の head 上で残り試行回数を明示して新しい修正ワーカーを起動する）。
 - 「テストを書き換えてよい」と絶対に伝えない。また、同一マシンで別の `keel qa run`・`keel qa seed` や参照先 `keel` 本体の再ビルドを並行させない。
-- 失敗の一覧は QA コメントの Markdown からは写さず（`@` の全角化や記号エスケープが含まれるため）、**比較の基準にする実行（対象 PR の最新の QA コメント［1 行目が `<!-- keel-qa run=... -->` のコメント。§4.4 で取得］の `run`。修正ラウンドの途中の試行は基準にしない）**の `.keel/qa-runs/<runId>/report.json`（および 2 件目以降のエラーがある失敗では `playwright-test.log`。いずれも §4.6 のコマンド）と `.keel/qa-notes.md` から写す。渡す情報には、**今回直すべき `BUG` の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行（各エラーの 1 行目、`Locator` / `Expected` / `Received`、自動失格なら `[<種類>]` で始まる検出内容の行、待っていた要素を表す `waiting for <ロケーター>` の行）**、**手をつけずに残してよい `BUG` 以外（`ASSUMPTION_MISSING` / `ESCALATE`）の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行**、および**比較の基準にする実行で合格していたテストの範囲**が判別できるよう揃える（`fingerprint` は `testId`・`kind`・1 件目のエラーの 1 行目だけから作られる手がかりにすぎないため、終了コード `1` の 3 通りの分岐を失敗の中身を表す行から実行ごとに変わる値を除いて一意に判断させるため）。
+- 失敗の一覧は QA コメントの Markdown からは写さず（`@` の全角化や記号エスケープが含まれるため）、**比較の基準にする実行（対象 PR の最新の QA コメント［1 行目が `<!-- keel-qa ... -->` のコメント。§4.4 で取得］の `run`。修正ラウンドの途中の試行は基準にしない）**の `.keel/qa-runs/<runId>/report.json`（および 2 件目以降のエラーがある失敗では `playwright-test.log`。いずれも §4.6 のコマンド）と `.keel/qa-notes.md` から写す。渡す情報には、**今回直すべき `BUG` の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行（各エラーの 1 行目、`Locator` / `Expected` / `Received`、自動失格なら `[<種類>]` で始まる検出内容の行、待っていた要素を表す `waiting for <ロケーター>` の行）**、**手をつけずに残してよい `BUG` 以外（`ASSUMPTION_MISSING` / `ESCALATE`）の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行**、および**比較の基準にする実行で合格していたテストの範囲**が判別できるよう揃える（`fingerprint` は `testId`・`kind`・1 件目のエラーの 1 行目だけから作られる手がかりにすぎないため、終了コード `1` の 3 通りの分岐を失敗の中身を表す行から実行ごとに変わる値を除いて一意に判断させるため）。
 
 ```text
 あなたは案件リポジトリの修正ワーカーである。独立 QA が検出した `BUG` をアプリ側のコード修正と単体・結合テスト追加（TDD）によって解消せよ。この時点で QA レーンに書き込んでよいのはあなただけである。
@@ -34,7 +34,7 @@
 - 作業ブランチ: <fix/<scope>-qa-r<n>（チェックアウト済み）>
 - 直前の土台ブランチ（PR の base）: <qa/<scope>-suite-v<k>・fix/<scope>-qa-r<n-1>・chore/<scope>-sync-target・chore/<scope>-e2e-harness など直前の公開済みブランチ>
 - 凍結済み QA_SHA（40 桁）: <40桁のQA_SHA>
-- 比較の基準にする実行 runId: <対象 PR の最新の QA コメント（1 行目が `<!-- keel-qa run=... -->` のコメント。§4.4 で取得）の run。修正ラウンドの途中の試行は基準にしない>
+- 比較の基準にする実行 runId: <対象 PR の最新の QA コメント（1 行目が `<!-- keel-qa ... -->` のコメント。§4.4 で取得）の run。修正ラウンドの途中の試行は基準にしない>
 - 直前のラウンドを止めた失敗: <category / error.code / error.message / error.logPath（guard_violation では guard・tests も） | なし>
 - このラウンドの試行上限: <3（異議棄却後の再開時は残り回数 1 または 2）> 回
 - 異議（DISPUTE）棄却済みの testId（再異議不可）: <testId 一覧 | なし>
@@ -386,28 +386,43 @@ GH_PAGER=cat PAGER=cat gh pr view <QAスイートPR番号> --repo <owner>/<repo>
 
 ### 4.4 L2・L6・L7 — 対象 PR の最新 QA コメント先頭行の突き合わせ
 
-コメント 1 行目の `<!-- keel-qa run=<runId> tested=<sha> qa-sha=<qaSha> pr-head=<headRefOid> -->` を取り出し、検証実行したブランチの head と突き合わせる。
+コメント 1 行目の印から `run`・`tested`・`qa-sha`・`pr-head` を取り出し、検証実行したブランチの head と突き合わせる。印には次の 2 つの形式があり、下のコマンドはどちらも項目の名前で読む。
+
+- 今の形式: `<!-- keel-qa run=<runId> tested=<sha> qa-sha=<qaSha> pr-head=<headRefOid> -->`
+- `v=2`: `<!-- keel-qa v=2 run=<runId> tested=<sha> qa-sha=<qaSha> pr=<対象PR番号> pr-head=<headRefOid> delta=... verdict=... attempts=... flaky=... first-fail=... evidence=... dropped=... -->`
 
 ```bash
 TESTED_BRANCH_HEAD="$(GH_PAGER=cat PAGER=cat gh pr view <検証実行したブランチのPR番号> --repo <owner>/<repo> --json headRefOid --jq .headRefOid)"
 GH_PAGER=cat PAGER=cat gh pr view <対象PR番号> --repo <owner>/<repo> \
   --json number,headRefName,headRefOid,comments \
-  | jq --arg expectedTested "$TESTED_BRANCH_HEAD" '{
+  | jq --arg expectedTested "$TESTED_BRANCH_HEAD" '
+    def parseMark:
+      ( ltrimstr("<!-- keel-qa ") | rtrimstr(" -->") | split(" ")
+        | map(split("=") | { key: (.[0] // ""), value: (.[1:] | join("=")) }) ) as $items
+      | ($items | map(.key)) as $names
+      | ($items | from_entries) as $mark
+      | if endswith(" -->")
+          and ($items | all(.value | test("^\\S+$")))
+          and ( $names == ["run", "tested", "qa-sha", "pr-head"]
+                or ( $mark.v == "2"
+                     and $names == ["v", "run", "tested", "qa-sha", "pr", "pr-head", "delta", "verdict",
+                                    "attempts", "flaky", "first-fail", "evidence", "dropped"] ) )
+        then { run: $mark.run, tested: $mark.tested, qaSha: $mark["qa-sha"], prHead: $mark["pr-head"] }
+        else null
+        end;
+    {
       pr: .number,
       prHeadRefOid: .headRefOid,
       expectedTestedBranchHead: $expectedTested,
       latestQaComment: (
         [ .comments[]
           | (.body | split("\n")[0] | sub("\r$"; "")) as $first
-          | select($first | startswith("<!-- keel-qa "))
+          | select($first | contains("<!-- keel-qa "))
           | {
               url,
               createdAt,
               rawMarker: $first,
-              parsed: (
-                $first
-                | capture("^<!-- keel-qa run=(?<run>\\S+) tested=(?<tested>\\S+) qa-sha=(?<qaSha>\\S+) pr-head=(?<prHead>\\S+) -->$")
-              )
+              parsed: ($first | parseMark)
             }
         ] | last
       )
@@ -417,11 +432,12 @@ GH_PAGER=cat PAGER=cat gh pr view <対象PR番号> --repo <owner>/<repo> \
 確認基準:
 
 - `latestQaComment` が `null` でないこと。
+- `latestQaComment.parsed` が `null` でないこと。`null` は、最新の QA コメントの印が壊れているか（印の前に文字がある場合を含む）、知らない版であることを表す。突き合わせは不合格とし、前の QA コメントの印や、`rawMarker` の一部だけを読んだ値で代用しない。
 - `parsed.run` == 検証実行の `<runId>`。
 - `parsed.tested` == `expectedTestedBranchHead`（**その検証実行をしたブランチの head** = `report.git.sha`。初回 L2 では QA スイート PR の `headRefOid`、修正ラウンド後はその修正 PR の `headRefOid`、スイート改訂後は改訂スイート PR の `headRefOid`。L1 で公開すべきコミットが無く「変更なし」［開始コミットが公開済み］だった場合は `<検証実行したブランチのPR番号>` に取り込み PR・ハーネス整合 PR・初回なら対象 PR の番号を指定し、`parsed.tested` と `parsed.qaSha` の両方がその開始コミットと一致すること）。
 - `parsed.qaSha` == 現在の `<QA_SHA>`（40 桁）。
 - `parsed.prHead` == `prHeadRefOid`（対象 PR の `headRefOid`）。
-- コメント数が多い PR で `gh pr view --json comments` が切り詰められる場合は、`GH_PAGER=cat PAGER=cat gh api --paginate repos/<owner>/<repo>/issues/<対象PR番号>/comments` を使って同じ `<!-- keel-qa ` 先頭行の末尾要素を取得する。
+- コメント数が多い PR で `gh pr view --json comments` が切り詰められる場合は、`GH_PAGER=cat PAGER=cat gh api --paginate repos/<owner>/<repo>/issues/<対象PR番号>/comments` を使って同じ `<!-- keel-qa ` 先頭行の末尾要素を取得し、印は上の `parseMark` で読む。
 
 ### 4.5 L2・L6・L7 — `keel qa report --json` による `verdict` の取得と投稿
 
