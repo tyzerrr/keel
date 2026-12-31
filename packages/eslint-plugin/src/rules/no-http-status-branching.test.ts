@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'vitest';
 import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { noHttpStatusBranchingRule } from './no-http-status-branching.ts';
@@ -418,4 +419,12 @@ ruleTester.run('no-http-status-branching', noHttpStatusBranchingRule, {
       errors: error,
     },
   ],
+});
+
+describe('no-http-status-branching のメッセージ', () => {
+  it('error.code の案内例に STATE_CONFLICT を含める', () => {
+    const message = noHttpStatusBranchingRule.meta.messages.noHttpStatusBranching;
+
+    expect(message).toContain("'STATE_CONFLICT'");
+  });
 });

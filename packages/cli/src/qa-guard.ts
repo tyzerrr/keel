@@ -94,16 +94,24 @@ const QA_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const QA_TITLE_PATTERN =
   /^\[QA-([A-Za-z0-9][A-Za-z0-9._-]*)-([HVBRTSCG])(\d{2})\]\[([^\]]+)\]\s+(\S.*)$/u;
 
-const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([A-Za-z0-9_-]*))?/gi;
+const PENDING_IN_TITLE_CANDIDATE_PATTERN = /@(pending)(?::([^\s\]]*))?/gi;
+
+const PENDING_CHUNK_BODY_PATTERN = new RegExp(`^(${QA_ASSUMPTION_ID_SOURCE})[)）]?$`);
 
 const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
 
-const PENDING_LIST_PATTERN = new RegExp(
-  `@pending:[A-Za-z0-9_-]+\\s*[,、，・/+&]\\s*${QA_ASSUMPTION_ID_SOURCE}`,
-  'i',
+const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
+  `@pending:(?:${QA_ASSUMPTION_ID_SOURCE})\\)?\\s+(?:(?:[^\\s\\p{L}\\p{N}]|\\p{Lm})+\\s*|(?:[^\\s\\p{L}]|\\p{Lm})+\\s+)?${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
+  'iu',
 );
+
+const PENDING_MARKER_IN_QUOTE_PATTERN = new RegExp(
+  `@pending:${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9_-])`,
+);
+
+const PLAYWRIGHT_TITLE_TAG_PATTERN = /@\S+/g;
 
 const SPEC_ORACLE_PATTERN = /^SPEC:".+"$/u;
 
@@ -801,23 +809,127 @@ const uniqueAssumptions = (ids: readonly QaAssumptionId[]): readonly QaAssumptio
 const normalizePendingInspectionText = (text: string): string =>
   text.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
 
+const normalizeAllowedTrailingParen = (chunk: string): string =>
+  chunk.endsWith('）') ? `${chunk.slice(0, -1)})` : chunk;
+
+const extractValidPendingChunkId = (match: RegExpExecArray): QaAssumptionId | null => {
+  const [, keyword, body] = match;
+  if (keyword !== 'pending' || body === undefined) {
+    return null;
+  }
+  return PENDING_CHUNK_BODY_PATTERN.exec(body)?.[1] ?? null;
+};
+
 const inspectPendingText = (
   text: string,
 ): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
   const candidates = [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
-  const pending = candidates.flatMap(([, keyword, id]) =>
-    keyword === 'pending' && id !== undefined && QA_ASSUMPTION_ID_PATTERN.test(id) ? [id] : [],
-  );
+  const pending = candidates.flatMap((match) => {
+    const id = extractValidPendingChunkId(match);
+    return id === null ? [] : [id];
+  });
   const normalized = normalizePendingInspectionText(text);
   const normalizedCandidates = [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
+  const normalizedValidCount = normalizedCandidates.filter(
+    (match) => extractValidPendingChunkId(match) !== null,
+  ).length;
   const lookalikeCount = [...normalized.matchAll(PENDING_LOOKALIKE_PATTERN)].length;
   const hasInvalid =
     pending.length !== candidates.length ||
+    normalizedValidCount !== normalizedCandidates.length ||
     normalizedCandidates.length !== candidates.length ||
-    normalizedCandidates.some(([match], index) => match !== candidates[index]?.[0]) ||
+    normalizedCandidates.some(
+      ([match], index) => match !== normalizeAllowedTrailingParen(candidates[index]?.[0] ?? ''),
+    ) ||
     lookalikeCount !== pending.length ||
-    PENDING_LIST_PATTERN.test(normalized);
+    PENDING_FOLLOWING_BARE_ID_PATTERN.test(normalized);
   return { pending, hasInvalid };
+};
+
+const splitQaTitleParts = (
+  title: string,
+): {
+  readonly oracle: string;
+  readonly expectation: string;
+} | null => {
+  const match = QA_TITLE_PATTERN.exec(title.trim());
+  const [featureId, category, serial, oracle, expectation] = [
+    match?.[1],
+    match?.[2],
+    match?.[3],
+    match?.[4],
+    match?.[5],
+  ];
+  if (
+    featureId === undefined ||
+    category === undefined ||
+    serial === undefined ||
+    oracle === undefined ||
+    expectation === undefined
+  ) {
+    return null;
+  }
+  return {
+    oracle,
+    expectation,
+  };
+};
+
+const hasPendingMarkerOrLookalike = (text: string): boolean => {
+  const inspected = inspectPendingText(text);
+  return inspected.pending.length > 0 || inspected.hasInvalid;
+};
+
+const hasPendingMarkerInSpecQuote = (oracle: string): boolean =>
+  [oracle, normalizePendingInspectionText(oracle)].some((text) =>
+    PENDING_MARKER_IN_QUOTE_PATTERN.test(text),
+  );
+
+const inspectTitlePending = (
+  title: string,
+): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
+  const parts = splitQaTitleParts(title);
+  if (parts === null) {
+    return inspectPendingText(title);
+  }
+  const expectationResult = inspectPendingText(parts.expectation);
+  const oracleHasPending = SPEC_ORACLE_PATTERN.test(parts.oracle)
+    ? hasPendingMarkerInSpecQuote(parts.oracle)
+    : hasPendingMarkerOrLookalike(parts.oracle);
+  return {
+    pending: expectationResult.pending,
+    hasInvalid: expectationResult.hasInvalid || oracleHasPending,
+  };
+};
+
+const derivePlaywrightTitleTags = (
+  title: string,
+  describeTitles: readonly string[],
+): readonly string[] =>
+  [...describeTitles, title]
+    .join(' ')
+    .match(PLAYWRIGHT_TITLE_TAG_PATTERN)
+    ?.map((tag) => tag.slice(1)) ?? [];
+
+const subtractTitleDerivedTags = (
+  tags: readonly string[],
+  derivedTags: readonly string[],
+): readonly string[] => {
+  if (derivedTags.length === 0) {
+    return tags;
+  }
+  const remainingCounts = new Map<string, number>();
+  derivedTags.forEach((tag) => {
+    remainingCounts.set(tag, (remainingCounts.get(tag) ?? 0) + 1);
+  });
+  return tags.filter((tag) => {
+    const count = remainingCounts.get(tag) ?? 0;
+    if (count > 0) {
+      remainingCounts.set(tag, count - 1);
+      return false;
+    }
+    return true;
+  });
 };
 
 const inspectPendingAssumptions = (params: {
@@ -825,12 +937,16 @@ const inspectPendingAssumptions = (params: {
   readonly tags: readonly string[];
   readonly describeTitles?: readonly string[];
 }): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
-  const texts = [
-    params.title,
-    ...(params.describeTitles ?? []),
-    ...params.tags.map((tag) => (tag.startsWith('@') ? tag : `@${tag}`)),
+  const describeTitles = params.describeTitles ?? [];
+  const explicitTags = subtractTitleDerivedTags(
+    params.tags,
+    derivePlaywrightTitleTags(params.title, describeTitles),
+  );
+  const inspected = [
+    inspectTitlePending(params.title),
+    ...describeTitles.map(inspectPendingText),
+    ...explicitTags.map((tag) => inspectPendingText(tag.startsWith('@') ? tag : `@${tag}`)),
   ];
-  const inspected = texts.map(inspectPendingText);
   return {
     pending: uniqueAssumptions(inspected.flatMap((entry) => entry.pending)),
     hasInvalid: inspected.some((entry) => entry.hasInvalid),

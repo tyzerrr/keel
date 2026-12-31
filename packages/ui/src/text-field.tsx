@@ -32,7 +32,7 @@ export const TextField = <T extends string>({
         {...rest}
         id={inputId}
         data-testid={testId}
-        aria-invalid={hasError ? true : rest['aria-invalid']}
+        aria-invalid={hasError ? true : undefined}
         aria-describedby={describedBy}
         className={`keel-field__input${hasError ? ' keel-field__input--error' : ''}${
           className ? ` ${className}` : ''

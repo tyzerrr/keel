@@ -1,4 +1,4 @@
-import { TenantIdSchema } from '@keel/runtime';
+import { HTTP_ERROR_MAPPING, type HttpErrorStatus, TenantIdSchema } from '@keel/runtime';
 import { z } from 'zod';
 import { type LeakDetectorContext, LeakFindingKindSchema } from './leak-detector.type.ts';
 import { QaRoleSchema } from './qa-session.type.ts';
@@ -9,9 +9,11 @@ const INVALID_REQUEST_URL = 'リクエスト URL が不正です';
 const INVALID_QA_HTTP_METHOD =
   'HTTP メソッドは GET/POST/PATCH/PUT/DELETE のいずれかで指定してください';
 const INVALID_EXPECTABLE_STATUS =
-  '期待レスポンスのステータスは 400/401/403/404/409 のいずれかで指定してください';
+  '期待レスポンスのステータスは 4xx 系ステータスのいずれかで指定してください';
 const INVALID_EXPECTABLE_ERROR_CODE =
   '期待レスポンスのエラーコードは 4xx 系コードのいずれかで指定してください';
+const INVALID_EXPECTABLE_STATUS_CODE_PAIR =
+  '期待レスポンスの status と code の組み合わせが runtime のエラー定義と一致していません';
 const INVALID_OPENAPI_PATH_TEMPLATE =
   'ルートテンプレートは /api または /api/... 形式で指定してください（クエリ・末尾スラッシュ・空セグメントは不可）';
 const INVALID_POSITIVE_INT = '件数は 1 以上の安全な整数で指定してください';
@@ -91,27 +93,75 @@ export const ExpectedHttpMethodSchema = z.enum(['GET', 'POST', 'PATCH', 'PUT', '
 
 export type ExpectedHttpMethod = z.infer<typeof ExpectedHttpMethodSchema>;
 
-export const ExpectableStatusSchema = z.union(
-  [z.literal(400), z.literal(401), z.literal(403), z.literal(404), z.literal(409)],
-  { message: INVALID_EXPECTABLE_STATUS },
-);
+type RuntimeHttpErrorEntry = (typeof HTTP_ERROR_MAPPING)[keyof typeof HTTP_ERROR_MAPPING];
 
-export type ExpectableStatus = z.infer<typeof ExpectableStatusSchema>;
+type ClientHttpErrorEntry = RuntimeHttpErrorEntry extends infer Entry
+  ? Entry extends { readonly status: infer Status }
+    ? Status extends HttpErrorStatus
+      ? `${Status}` extends `4${string}`
+        ? Entry
+        : never
+      : never
+    : never
+  : never;
 
-export const ExpectableErrorCodeSchema = z.enum(
-  [
-    'INVALID_ARGUMENT',
-    'FAILED_PRECONDITION',
-    'UNAUTHENTICATED',
-    'PERMISSION_DENIED',
-    'NOT_FOUND',
-    'ALREADY_EXISTS',
-    'ABORTED',
-  ],
-  { message: INVALID_EXPECTABLE_ERROR_CODE },
-);
+type ServerHttpErrorEntry = RuntimeHttpErrorEntry extends infer Entry
+  ? Entry extends { readonly status: infer Status }
+    ? Status extends HttpErrorStatus
+      ? `${Status}` extends `5${string}`
+        ? Entry
+        : never
+      : never
+    : never
+  : never;
 
-export type ApiErrorCode = z.infer<typeof ExpectableErrorCodeSchema>;
+type ExpectedErrorPair = ClientHttpErrorEntry extends infer Entry
+  ? Entry extends { readonly status: infer Status; readonly code: infer Code }
+    ? { readonly status: Status; readonly code: Code }
+    : never
+  : never;
+
+export type ExpectableStatus = ClientHttpErrorEntry['status'];
+
+export type ApiErrorCode = ClientHttpErrorEntry['code'];
+
+export type ServerErrorCode = ServerHttpErrorEntry['code'];
+
+export const ExpectableStatusSchema = z
+  .number({ message: INVALID_EXPECTABLE_STATUS })
+  .transform((value, ctx): ExpectableStatus => {
+    for (const entry of Object.values(HTTP_ERROR_MAPPING)) {
+      switch (entry.status) {
+        case 500:
+        case 503:
+          break;
+        default:
+          if (entry.status === value) {
+            return entry.status;
+          }
+      }
+    }
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: INVALID_EXPECTABLE_STATUS });
+    return z.NEVER;
+  });
+
+export const ExpectableErrorCodeSchema = z
+  .string({ message: INVALID_EXPECTABLE_ERROR_CODE })
+  .transform((value, ctx): ApiErrorCode => {
+    for (const entry of Object.values(HTTP_ERROR_MAPPING)) {
+      switch (entry.status) {
+        case 500:
+        case 503:
+          break;
+        default:
+          if (entry.code === value) {
+            return entry.code;
+          }
+      }
+    }
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: INVALID_EXPECTABLE_ERROR_CODE });
+    return z.NEVER;
+  });
 
 export const OpenApiPathTemplateSchema = z
   .string({
@@ -154,7 +204,15 @@ export const ExpectedResponseRuleSchema = z
     count: ExpectedResponseCountSchema.default({ exactly: 1 }),
   })
   .strict()
-  .readonly();
+  .readonly()
+  .refine(
+    (rule) =>
+      Object.values(HTTP_ERROR_MAPPING).some(
+        (entry) => entry.status === rule.status && entry.code === rule.code,
+      ),
+    { message: INVALID_EXPECTABLE_STATUS_CODE_PAIR },
+  )
+  .brand<'ExpectedResponseRule'>();
 
 export type ExpectedResponseRule = z.infer<typeof ExpectedResponseRuleSchema>;
 
@@ -163,10 +221,8 @@ type ApiRouteTemplateInput = OpenApiPathTemplate | '/api' | `/api/${string}`;
 export type ExpectedResponseRuleInput = {
   readonly method: ExpectedHttpMethod;
   readonly route: ApiRouteTemplateInput;
-  readonly status: ExpectableStatus;
-  readonly code: ApiErrorCode;
   readonly count?: ExpectedResponseCount;
-};
+} & ExpectedErrorPair;
 
 export const ErrorLikeSchema = z.object({
   name: z.string(),
@@ -207,6 +263,10 @@ export const QaDisqualificationSchema = z
 
 export type QaDisqualification = z.infer<typeof QaDisqualificationSchema>;
 
+export const QaResponseIdSchema = z.string().min(1).brand<'QaResponseId'>();
+
+export type QaResponseId = z.infer<typeof QaResponseIdSchema>;
+
 export const QaApiObservationSchema = z
   .object({
     method: RequestMethodSchema,
@@ -215,6 +275,7 @@ export const QaApiObservationSchema = z
     via: QaRequestViaSchema,
     actor: QaObservationActorSchema.nullable(),
     declared: z.boolean(),
+    responseIds: z.array(QaResponseIdSchema).readonly().optional(),
   })
   .strict()
   .readonly();

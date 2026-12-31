@@ -41,12 +41,12 @@
 <SPEC.md のパス、または Linear Issue の本文をここにそのまま貼る>
 
 ## Assumptions（実装側が記録した仮決定）
-<`- A1 [...] ...` の一覧をそのまま貼る。無ければ「なし」>
+<`- A1 [...] ...` や `- W3-A1 [...] ...` の一覧をそのまま貼る（ID の接頭辞を変えない）。無ければ「なし」>
 
 ## 厳守事項
 - 変更してよい追跡ファイルは `e2e/qa/**` のみ（`apps/**`・`packages/**`・設定ファイル・既存 `e2e/*.spec.ts`・`e2e/fixtures.ts` は変更禁止）。
 - `SKILL.md` §2 で許可された型ファイル（`routes/*.type.ts` とそこから import されている `*.type.ts`、`__qa/*.type.ts`）以外の `apps/**` ソースコード、PR 本文の実装説明、レビューコメントを読まない。型ファイルの制約値を oracle にしない。
-- assert を観測挙動に合わせて弱めない。`@pending:A<n>` を自分で外さない。
+- assert を観測挙動に合わせて弱めない。`@pending:<ID>`（`A<n>` / `<接頭辞>-A<n>`）を自分で外さない。
 - `git rebase`・`git commit --amend`・`git push --force`・Approve・マージ・クローズをしない。
 - すべての `gh`・`git` の先頭に `GH_PAGER=cat PAGER=cat` を付け、`git` には `--no-pager` を渡す。
 - 完了時は `qa-templates.md` §6 の返却形式で報告せよ。
@@ -300,7 +300,7 @@ QA スイート PR: <#<QAスイートPR番号> | 未作成 | 変更なし>（`QA
 
 ### QA-clients.list-R03
 - 判定案: ESCALATE
-- 期待: A2 に従い請求書が紐づく取引先の削除は 400 FAILED_PRECONDITION で拒否される
+- 期待: A2 に従い請求書が紐づく取引先の削除は 409 STATE_CONFLICT で拒否される
 - 実際: 200 が返り取引先が削除された（A2 自体が不可逆・業務制約に関わる仮決定のため人間の仕様確定も必要）
 - 再現: tenant-a/admin で取引先と紐づく請求書を作成 → 取引先詳細モーダル → 削除 → 削除する
 
@@ -348,7 +348,7 @@ GH_PAGER=cat PAGER=cat gh pr create \
 `e2e/qa/<featureId>.qa.spec.ts` に計 <N> 件（H:<n> / V:<n> / B:<n> / R:<n> / T:<n> / S:<n> / C:<n> / G:<n>）のブラインド E2E テストが追加され、`--qa-sha <40桁QA_SHA>` で改ざん防止ガード付き検証を再現できる。
 
 ## Follow up するべきこと
-- <失敗がある場合は対象 PR #<対象PR番号> 側でのアプリ修正と `--qa-sha <40桁QA_SHA>` での再検証 / `@pending:A<n>` がある場合は人間の承認後にタグ除去コミット作成 / なければ「なし」>
+- <失敗がある場合は対象 PR #<対象PR番号> 側でのアプリ修正と `--qa-sha <40桁QA_SHA>` での再検証 / `@pending:<ID>` がある場合は人間の承認後にタグ除去コミット作成 / なければ「なし」>
 
 ## テストで確かめたこと
 - `pnpm lint` / `pnpm typecheck`: 成功
@@ -356,7 +356,7 @@ GH_PAGER=cat PAGER=cat gh pr create \
 
 ## メモ
 - base ブランチは対象 PR #<対象PR番号> の head ブランチ（`<対象PRのheadRefName>`）。
-- 人間承認待ちの Assumption（`@pending`）: <`A2` など / なし>
+- 人間承認待ちの Assumption（`@pending`）: <`A2`、`W3-A12` など / なし>
 
 <details>
 <summary>English</summary>
@@ -371,7 +371,7 @@ No independent QA E2E suite existed for `<featureId>`, leaving role authorizatio
 Adds <N> blind E2E test cases (H:<n> / V:<n> / B:<n> / R:<n> / T:<n> / S:<n> / C:<n> / G:<n>) in `e2e/qa/<featureId>.qa.spec.ts`, reproducible under tamper-evident guard via `--qa-sha <40桁QA_SHA>`.
 
 ## Follow-ups
-- <Fix reported failures on PR #<対象PR番号> and re-verify with `--qa-sha <40桁QA_SHA>` / Human approval for `@pending:A<n>` / None.>
+- <Fix reported failures on PR #<対象PR番号> and re-verify with `--qa-sha <40桁QA_SHA>` / Human approval for `@pending:<ID>` / None.>
 
 ## Verification / Tests
 - `pnpm lint` / `pnpm typecheck`: passed
@@ -379,7 +379,7 @@ Adds <N> blind E2E test cases (H:<n> / V:<n> / B:<n> / R:<n> / T:<n> / S:<n> / C
 
 ## Notes
 - Base branch is `<対象PRのheadRefName>` (PR #<対象PR番号>).
-- Pending human-approval Assumptions (`@pending`): <`A2`, etc. / None.>
+- Pending human-approval Assumptions (`@pending`): <`A2`, `W3-A12`, etc. / None.>
 
 </details>
 ```
@@ -403,7 +403,7 @@ QA スイート PR: <#<PR番号> <URL> | 未作成（公開すべきコミット
 失敗ごとの判定案:
 - <testId>: <BUG | ASSUMPTION_MISSING | ESCALATE | ENV> — <1行要約>
 （失敗 0 件なら「なし」）
-人間承認待ちの Assumption（`@pending`）: <A3, A5 など | なし>
+人間承認待ちの Assumption（`@pending`）: <A3, W3-A12 など | なし>
 QA コメント URL: <<URL> | 未投稿（オーケストレーター投稿指定: notes=.keel/qa-notes.md, report --json exit 0・markdown に書き漏れの（未記入）なし確認済み / 停止理由）>
 QA 側の修正履歴:
 - <testId またはファイル>: <何をなぜ直したかの1行記録>

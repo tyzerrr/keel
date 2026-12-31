@@ -47,6 +47,12 @@ export type {
   IsoDateTime,
   IsoDateTimeErrorMessage,
 } from './date-time.type.ts';
+export { FieldGroup } from './field-group.tsx';
+export type {
+  FieldGroupErrorContent,
+  FieldGroupLabel,
+  FieldGroupProps,
+} from './field-group.type.ts';
 export { FileInput, parseMaxFileBytes } from './file-input.tsx';
 export type {
   FileInputErrorContent,

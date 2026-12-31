@@ -7,6 +7,9 @@ import type {
   CheckboxProps,
   ConfirmDialogProps,
   ConfirmDialogVariant,
+  FieldGroupErrorContent,
+  FieldGroupLabel,
+  FieldGroupProps,
   FileInputProps,
   FileInputRejection,
   KeelQueryClientOptions,
@@ -30,6 +33,7 @@ describe('@keel/ui public API', () => {
       'Checkbox',
       'ConfirmDialog',
       'DateTime',
+      'FieldGroup',
       'FileInput',
       'MAX_KEEL_QUERY_RETRIES',
       'Modal',
@@ -89,6 +93,12 @@ describe('@keel/ui public API', () => {
     >().toEqualTypeOf<MaxFileBytes>();
     expectTypeOf<ConfirmDialogVariant | undefined>().toEqualTypeOf<
       ConfirmDialogProps<'invoice.delete-confirm'>['confirmVariant']
+    >();
+    expectTypeOf<FieldGroupLabel>().toEqualTypeOf<
+      FieldGroupProps<'invoices.form-lines'>['label']
+    >();
+    expectTypeOf<FieldGroupErrorContent | undefined>().toEqualTypeOf<
+      FieldGroupProps<'invoices.form-lines'>['error']
     >();
   });
 });

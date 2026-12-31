@@ -44,11 +44,15 @@ export type FileInputRejection =
     };
 
 export type FileInputProps<T extends string> = TestIdProps<T> &
-  Omit<ComponentProps<'input'>, 'type' | 'children' | 'value' | 'defaultValue' | 'onChange'> & {
+  Omit<
+    ComponentProps<'input'>,
+    'type' | 'children' | 'value' | 'defaultValue' | 'onChange' | 'aria-invalid'
+  > & {
     readonly type?: never;
     readonly children?: never;
     readonly value?: never;
     readonly defaultValue?: never;
+    readonly 'aria-invalid'?: never;
     readonly label: FileInputLabel;
     readonly maxBytes?: MaxFileBytes;
     readonly onChange?: (files: readonly File[]) => void;
