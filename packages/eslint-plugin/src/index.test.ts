@@ -141,7 +141,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-cloned-tx-context',
   'no-duplicate-keel-database',
   'no-naive-timestamp',
-  'no-optional-openapi-body',
   'no-swallowed-result',
   'require-idempotency-store-in-app',
   'require-idempotency-unique-index',
@@ -230,8 +229,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(47);
-    expect(strictKeys.size).toBe(74);
+    expect(recommendedKeys.size).toBe(46);
+    expect(strictKeys.size).toBe(73);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -247,7 +246,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(121);
+    expect(severities).toHaveLength(119);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -488,12 +487,6 @@ describe('@keel/eslint-plugin', () => {
       'require-keel-base-columns',
       '/repo/apps/api/src/adapter/infrastructure/db/schema.ts',
       "import { pgTable, text } from 'drizzle-orm/pg-core'; export const invoices = pgTable('invoices', { title: text('title') });",
-    ],
-    [
-      'recommended',
-      'no-optional-openapi-body',
-      '/repo/apps/api/src/adapter/presentation/routes/invoices.ts',
-      "import { createRoute } from '@hono/zod-openapi'; export const a = createRoute({ method: 'post', path: '/api/invoices', request: { body: { content: { 'application/json': { schema: CreateInvoiceSchema } } } }, responses: {} });",
     ],
     [
       'recommended',
