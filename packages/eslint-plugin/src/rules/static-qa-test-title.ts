@@ -38,6 +38,10 @@ const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
   'iu',
 );
 
+const PENDING_MARKER_IN_QUOTE_PATTERN = new RegExp(
+  `@pending:${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9_-])`,
+);
+
 const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12。接頭辞は大文字と数字）';
 
 const PENDING_FORMAT_HINT =
@@ -110,6 +114,15 @@ const describeInvalidPendingReason = (title: string): string | null => {
   }
   return null;
 };
+
+const hasPendingMarkerOrLookalike = (text: string): boolean =>
+  [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].length > 0 ||
+  describeInvalidPendingReason(text) !== null;
+
+const hasPendingMarkerInSpecQuote = (oracle: string): boolean =>
+  [oracle, oracle.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '')].some((text) =>
+    PENDING_MARKER_IN_QUOTE_PATTERN.test(text),
+  );
 
 const isInsideLoop = (node: TSESTree.Node): boolean => {
   const { parent } = node;
@@ -231,11 +244,13 @@ export const staticQaTestTitleRule = createRule<
           const category = match?.[2];
           const serial = match?.[3];
           const oracle = match?.[4];
+          const expectation = match?.[5];
           if (
             featureId === undefined ||
             category === undefined ||
             serial === undefined ||
-            oracle === undefined
+            oracle === undefined ||
+            expectation === undefined
           ) {
             failureReasons.push(
               'タイトルの形式が [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 に一致しません',
@@ -248,7 +263,16 @@ export const staticQaTestTitleRule = createRule<
             );
             continue;
           }
-          const invalidPendingReason = describeInvalidPendingReason(firstArg.value);
+          const oracleHasPending = SPEC_ORACLE_PATTERN.test(oracle)
+            ? hasPendingMarkerInSpecQuote(oracle)
+            : hasPendingMarkerOrLookalike(oracle);
+          if (oracleHasPending) {
+            failureReasons.push(
+              `@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`,
+            );
+            continue;
+          }
+          const invalidPendingReason = describeInvalidPendingReason(expectation);
           if (invalidPendingReason !== null) {
             failureReasons.push(invalidPendingReason);
             continue;

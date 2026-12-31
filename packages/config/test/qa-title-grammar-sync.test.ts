@@ -77,6 +77,11 @@ const SYNCED_QA_GRAMMAR_CONSTANTS: readonly (readonly [
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
   ],
   [
+    'PENDING_MARKER_IN_QUOTE_PATTERN',
+    'packages/cli/src/qa-guard.ts',
+    'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
+  ],
+  [
     'PENDING_FOLLOWING_BARE_ID_PATTERN',
     'packages/cli/src/qa-guard.ts',
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
