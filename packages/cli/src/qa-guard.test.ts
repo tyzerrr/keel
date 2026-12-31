@@ -1051,6 +1051,60 @@ describe('parseQaTestTitle', () => {
     });
   });
 
+  it.each([
+    ['（@pending:P2A1-A1）', '[QA-a-b-T07][P2A1-A1] 検証（@pending:P2A1-A1）', 'P2A1-A1'],
+    ['(@pending:W3-A12)', '[QA-a-b-T07][W3-A12] 検証 (@pending:W3-A12)', 'W3-A12'],
+    ['@pending:P2A1-A1。日本語', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1。日本語', 'P2A1-A1'],
+    ['@pending:P2A1-A1、その他', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1、その他', 'P2A1-A1'],
+    ['@pending:P2A1-A1 の検証', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1 の検証', 'P2A1-A1'],
+  ])('接頭辞つき %s も Playwright 由来タグ込みで警告なしで通る', (_label, title, expectedId) => {
+    expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
+      {
+        pending: [expectedId],
+        warnings: [],
+      },
+    );
+    const list = report([{ title }]);
+    const ran = report([{ title, status: 'expected', results: [passedResult] }]);
+    expect(
+      verifyPostRunGuard({
+        list,
+        test: ran,
+        qaSha: null,
+        cwd: DirectoryPathSchema.parse('/repo'),
+      }).summary.violations,
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['＠pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 ＠pending:P2A1-A1'],
+    ['pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 pending:P2A1-A1'],
+    ['@ｐending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 @ｐending:P2A1-A1'],
+    ['@ + U+200B', '[QA-a-b-T07][P2A1-A1] 検証 @\u200Bpending:P2A1-A1'],
+    ['pending 途中 U+200B', '[QA-a-b-T07][P2A1-A1] 検証 @pen\u200Bding:P2A1-A1'],
+    ['@ pending:P2A1-A1', '[QA-a-b-T07][P2A1-A1] 検証 @ pending:P2A1-A1'],
+  ])(
+    '接頭辞つきの書き損じ %s を invalid_pending として警告し pending に入れない',
+    (_label, title) => {
+      expect(
+        parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap(),
+      ).toMatchObject({
+        pending: [],
+        warnings: ['invalid_pending'],
+      });
+    },
+  );
+
+  it.each([
+    ['@pending:P2A1-A1,P2A1-A2', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1,P2A1-A2'],
+    ['@pending:P2A1-A1、W3-A12', '[QA-a-b-T07][P2A1-A1] 検証 @pending:P2A1-A1、W3-A12'],
+    ['@pending:A4,P2A1-A1', '[QA-a-b-T07][A4] 検証 @pending:A4,P2A1-A1'],
+  ])('接頭辞つきの列挙 %s を invalid_pending として警告する', (_label, title) => {
+    expect(
+      parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap().warnings,
+    ).toEqual(['invalid_pending']);
+  });
+
   it.each(['p2-A1', 'P2-', 'P2-A', '-A1', 'P2--A1', 'P2-A1-A2'])(
     '不正な接頭辞つき Assumption ID %s を oracle・@pending・タグ・スキーマすべてで拒否する',
     (badId) => {
@@ -1264,6 +1318,14 @@ describe('extractPendingAssumptions', () => {
         ['@pending:W3-A2', 'pending:P1-A1', '@pending:A1', '@pending:P2A1-A2'],
       ),
     ).toEqual(['A1', 'A2', 'A10', 'P1-A1', 'P2A1-A2', 'P2A1-A10', 'W3-A2', 'W3-A12']);
+  });
+
+  it('番号が同じ ID は文字列昇順（A01 が A1 より先）で決定的に並べる', () => {
+    expect(extractPendingAssumptions('x @pending:A1 @pending:A01', [])).toEqual(['A01', 'A1']);
+    expect(extractPendingAssumptions('x @pending:P2-A1 @pending:P2-A01', [])).toEqual([
+      'P2-A01',
+      'P2-A1',
+    ]);
   });
 
   it('文法に合わない @pending（@pending:A4x を含む）を拾わず、全角記号の直前の @pending:A4 は拾う', () => {
