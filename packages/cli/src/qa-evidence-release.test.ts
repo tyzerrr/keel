@@ -135,6 +135,7 @@ type FakeAsset = {
   readonly size: number;
   readonly digest: string | null;
   readonly state: string;
+  readonly url?: string;
 };
 
 type FakeRelease = {
@@ -168,10 +169,11 @@ const createGitHub = (
     readonly release?: FakeRelease;
     readonly visibility?: string;
     readonly immutableReleases?: FakeOutput;
-    readonly created?: FakeRelease;
+    readonly created?: FakeRelease | null;
     readonly store?: (asset: FakeAsset) => readonly FakeAsset[];
     readonly failures?: Partial<Record<FakeCommand, FakeOutput>>;
     readonly beforeCreate?: FakeRelease;
+    readonly beforeUpload?: FakeRelease;
   } = {},
 ): {
   readonly exec: ExecRunner;
@@ -189,6 +191,9 @@ const createGitHub = (
     const release = releases.get(tag);
     if (command === 'release create' && params.beforeCreate !== undefined) {
       releases.set(tag, params.beforeCreate);
+    }
+    if (command === 'release upload' && params.beforeUpload !== undefined) {
+      releases.set(tag, params.beforeUpload);
     }
     const failure = params.failures?.[command];
     if (failure !== undefined) {
@@ -212,14 +217,16 @@ const createGitHub = (
               stdout: JSON.stringify({
                 ...release,
                 assets: release.assets.map((asset) => ({
+                  url: `https://github.com/example/app/releases/download/${tag}/${asset.name}`,
                   ...asset,
                   contentType: 'application/x-tar',
-                  url: `https://github.com/example/app/releases/download/${tag}/${asset.name}`,
                 })),
               }),
             };
       case 'release create':
-        releases.set(tag, params.created ?? EMPTY);
+        if (params.created !== null) {
+          releases.set(tag, params.created ?? EMPTY);
+        }
         return { stdout: `https://github.com/example/app/releases/tag/${tag}` };
       case 'release upload': {
         const name = args[5] ?? '';
@@ -298,6 +305,7 @@ const newReceipt = (content: Uint8Array, method: 'uploaded' | 'reused') => ({
     kind: 'full',
   },
   tag: TAG,
+  kind: 'full',
   assetName: ASSET,
   bytes: content.length,
   sha256: newDigest(content).slice('sha256:'.length),
@@ -323,8 +331,19 @@ describe('publishQaEvidence の流れ', () => {
     ]);
   });
 
-  it('その月の Release があれば、作らずに上げる', async () => {
-    const other = newAsset(Buffer.from('other'), { name: 'keel-qa-evidence_other.tar' });
+  it('Release とリポジトリの設定は、投稿先のリポジトリを名指しして、読むだけの呼び方で調べる', async () => {
+    const github = createGitHub();
+    await publish(github, createFile().path);
+    const linesOf = (name: string): readonly string[] =>
+      github.calls.filter((call) => call.name === name).map(({ args }) => args.slice(1).join(' '));
+    const view = `gh release view ${TAG} --repo example/app --json isDraft,isImmutable,assets`;
+
+    expect(linesOf('gh api')).toEqual(['gh api repos/example/app/immutable-releases']);
+    expect(linesOf('gh release view')).toEqual([view, view, view]);
+  });
+
+  it('その月の Release があれば、証跡でないアセットが混ざっていても、作らずに上げる', async () => {
+    const other = newAsset(Buffer.from('other'), { name: 'notes.txt' });
     const github = createGitHub({ release: { ...EMPTY, assets: [other] } });
     const { path, content } = createFile();
 
@@ -396,6 +415,44 @@ describe('publishQaEvidence の流れ', () => {
   });
 });
 
+describe('publishQaEvidence のアップロードの失敗', () => {
+  const alreadyExists: FakeOutput = {
+    exitCode: 1,
+    stderr: `asset under the same name already exists: [${ASSET}]`,
+  };
+
+  it('ほかの実行が同じまとめを先に上げていたら、上げ直さずに、使い回しの控えを返す', async () => {
+    const { path, content } = createFile();
+    const github = createGitHub({
+      release: EMPTY,
+      beforeUpload: { ...EMPTY, assets: [newAsset(content)] },
+      failures: { 'release upload': alreadyExists },
+    });
+
+    expect((await publish(github, path))._unsafeUnwrap()).toEqual(newReceipt(content, 'reused'));
+    expect(github.listCommands().filter((name) => name === 'release upload')).toHaveLength(1);
+  });
+
+  it.each([
+    ['中身の違うアセットがある', { digest: `sha256:${'0'.repeat(64)}` }, false],
+    ['上げ終わっていない', { state: 'starter' }, false],
+    ['Release が下書きになっている', {}, true],
+  ])('見直して %s ときは、元の失敗を返す', async (_name, overrides, isDraft) => {
+    const { path, content } = createFile();
+    const github = createGitHub({
+      release: EMPTY,
+      beforeUpload: { ...EMPTY, isDraft, assets: [newAsset(content, overrides)] },
+      failures: { 'release upload': alreadyExists },
+    });
+
+    expect(await failPublish(github, path)).toEqual({
+      code: 'gh_failed',
+      command: 'release upload',
+      httpStatus: null,
+    });
+  });
+});
+
 describe('publishQaEvidence の公開範囲', () => {
   it('公開のリポジトリで設定が無ければ、ファイルも読まず Release にも触らずに「上げない」', async () => {
     const github = createGitHub({ visibility: 'PUBLIC' });
@@ -430,7 +487,11 @@ describe('publishQaEvidence の公開範囲', () => {
   it('非公開のリポジトリには、文章だけの種類も上げられる', async () => {
     const github = createGitHub({ release: EMPTY });
     const result = await publish(github, createFile({ kind: 'text' }).path);
-    expect(result._unsafeUnwrap()).toMatchObject({ decision: 'published' });
+    expect(result._unsafeUnwrap()).toMatchObject({
+      decision: 'published',
+      kind: 'text',
+      audience: { visibility: 'PRIVATE', kind: 'full' },
+    });
   });
 });
 
@@ -500,6 +561,15 @@ describe('publishQaEvidence が上げる前に止まる場合', () => {
     expectNoWrite(github);
   });
 
+  it('下書きの Release に、同じ中身のアセットが既にあっても、控えを返さない', async () => {
+    const { path, content } = createFile();
+    const github = createGitHub({
+      release: { ...EMPTY, isDraft: true, assets: [newAsset(content)] },
+    });
+    expect(await failPublish(github, path)).toEqual({ code: 'release_is_draft' });
+    expectNoWrite(github);
+  });
+
   it('変更できない Release', async () => {
     const github = createGitHub({ release: { ...EMPTY, isImmutable: true } });
     expect(await failPublish(github)).toEqual({ code: 'release_immutable' });
@@ -563,6 +633,17 @@ describe('publishQaEvidence の、変更できない設定の調べ方', () => {
 });
 
 describe('publishQaEvidence の gh の失敗', () => {
+  it('作成に成功しても、取り直して Release が見えなければ、空の Release とみなさずに失敗', async () => {
+    const github = createGitHub({ created: null });
+
+    expect(await failPublish(github)).toEqual({
+      code: 'gh_not_found',
+      command: 'release view',
+      httpStatus: null,
+    });
+    expect(github.listCommands()).not.toContain('release upload');
+  });
+
   it.each([
     ['repo view', 'HTTP 401: Bad credentials', 'gh_unauthenticated'],
     ['release view', 'HTTP 403: API rate limit exceeded', 'gh_rate_limited'],
@@ -574,7 +655,7 @@ describe('publishQaEvidence の gh の失敗', () => {
       const github = createGitHub({ failures: { [command]: { exitCode: 1, stderr } } });
       expect(await failPublish(github)).toMatchObject({ code, command });
       expect(github.listCommands().at(-1)).toBe(
-        command === 'release create' ? 'release view' : command,
+        command === 'release create' || command === 'release upload' ? 'release view' : command,
       );
     },
   );
@@ -587,6 +668,19 @@ describe('publishQaEvidence の読めない出力', () => {
       const github = createGitHub({ failures: { 'release view': { stdout } } });
       expect(await failPublish(github)).toMatchObject({ code: 'gh_output_invalid' });
       expect(github.listCommands()).toEqual(['repo view', 'release view']);
+    },
+  );
+});
+
+describe('publishQaEvidence の控えの URL', () => {
+  it.each(['javascript://github.com/%0aalert(1)', 'http://github.com/example/app', 'data:,x'])(
+    'https でない URL %j は、控えに入れずに失敗',
+    async (url) => {
+      const { path, content } = createFile();
+      const github = createGitHub({
+        release: { ...EMPTY, assets: [newAsset(content, { url })] },
+      });
+      expect(await failPublish(github, path)).toMatchObject({ code: 'gh_output_invalid' });
     },
   );
 });
@@ -627,6 +721,19 @@ describe('publishQaEvidence の照合', () => {
 });
 
 describe('describeQaEvidencePublishIssue', () => {
+  it('名前の重なりは、分かっていることと、次にすることを、理由ごとに書き分ける', () => {
+    const describeConflict = (
+      reason: Extract<QaEvidencePublishIssue, { code: 'asset_conflict' }>['reason'],
+    ): string => describeQaEvidencePublishIssue({ code: 'asset_conflict', reason });
+
+    expect(describeConflict('digest')).toContain('中身の違う');
+    expect(describeConflict('size')).toContain('中身の違う');
+    expect(describeConflict('incomplete')).not.toContain('中身の違う');
+    expect(describeConflict('incomplete')).toContain('消して');
+    expect(describeConflict('digest_missing')).not.toContain('中身の違う');
+    expect(describeConflict('digest_missing')).toContain('確かめられません');
+  });
+
   it('種類ごとに違う文面で、ローカルのパスとトークンを含まない', async () => {
     const { path, directory } = createFile({ content: 'broken' });
     const token = 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE';
@@ -645,6 +752,7 @@ describe('describeQaEvidencePublishIssue', () => {
       { code: 'release_full' },
       { code: 'asset_conflict', reason: 'digest' },
       { code: 'asset_conflict', reason: 'incomplete' },
+      { code: 'asset_conflict', reason: 'digest_missing' },
       { code: 'asset_unverified', reason: 'digest' },
       { code: 'repository_mismatched' },
       { code: 'release_write_denied' },

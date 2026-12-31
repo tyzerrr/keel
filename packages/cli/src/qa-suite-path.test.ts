@@ -51,9 +51,28 @@ describe('isQaSuitePath', () => {
     'e2e\\qa\\clients.qa.spec.ts',
     ' e2e/qa/clients.qa.spec.ts',
     '"e2e/qa/clients.qa.spec.ts"',
+    'ｅ2e/qa/clients.qa.spec.ts',
+    'e2e/qa\u200b/clients.qa.spec.ts',
+    'e2e\u2215qa\u2215clients.qa.spec.ts',
   ])('正規の形でない %j はスイートに入れない', (path) => {
     expect(isQaSuitePath(path)).toBe(false);
   });
+
+  it.each([
+    'e2e/qa/.. /fixtures.ts',
+    'e2e/qa/.../fixtures.ts',
+    'e2e/qa/. ./fixtures.ts',
+    'e2e/qa/clients /list.qa.spec.ts',
+    'e2e/qa/clients./list.qa.spec.ts',
+    'e2e/qa/clients.qa.spec.ts ',
+    'e2e/qa/clients.qa.spec.ts.',
+    'e2e/qa/..\t/fixtures.ts',
+  ])(
+    '段の終わりの空白やドットを落とす環境で、別の場所を指しうる %j はスイートに入れない',
+    (path) => {
+      expect(isQaSuitePath(path)).toBe(false);
+    },
+  );
 
   it.each(['', 'e2e', 'e2e/qa', 'e2e/qa/'])(
     'ディレクトリそのもの %j はスイートに入れない',
