@@ -115,6 +115,13 @@ const hasPendingMarkerOrLookalike = (text: string): boolean =>
   [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].length > 0 ||
   describeInvalidPendingReason(text) !== null;
 
+const hasValidPendingMarkerInSpecQuote = (oracle: string): boolean => {
+  const normalized = oracle.replaceAll('"', ' ').normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
+  return [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].some(
+    (match) => extractValidPendingChunkId(match) !== null,
+  );
+};
+
 const isInsideLoop = (node: TSESTree.Node): boolean => {
   const { parent } = node;
   if (!parent) {
@@ -254,11 +261,10 @@ export const staticQaTestTitleRule = createRule<
             );
             continue;
           }
-          const idPart = `[QA-${featureId}-${category}${serial}]`;
-          if (
-            hasPendingMarkerOrLookalike(idPart) ||
-            (!SPEC_ORACLE_PATTERN.test(oracle) && hasPendingMarkerOrLookalike(oracle))
-          ) {
+          const oracleHasPending = SPEC_ORACLE_PATTERN.test(oracle)
+            ? hasValidPendingMarkerInSpecQuote(oracle)
+            : hasPendingMarkerOrLookalike(oracle);
+          if (oracleHasPending) {
             failureReasons.push(
               `@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`,
             );

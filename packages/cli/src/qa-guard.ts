@@ -845,7 +845,6 @@ const inspectPendingText = (
 const splitQaTitleParts = (
   title: string,
 ): {
-  readonly idPart: string;
   readonly oracle: string;
   readonly expectation: string;
 } | null => {
@@ -867,7 +866,6 @@ const splitQaTitleParts = (
     return null;
   }
   return {
-    idPart: `[QA-${featureId}-${category}${serial}]`,
     oracle,
     expectation,
   };
@@ -878,6 +876,13 @@ const hasPendingMarkerOrLookalike = (text: string): boolean => {
   return inspected.pending.length > 0 || inspected.hasInvalid;
 };
 
+const hasValidPendingMarkerInSpecQuote = (oracle: string): boolean => {
+  const normalized = normalizePendingInspectionText(oracle.replaceAll('"', ' '));
+  return [...normalized.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].some(
+    (match) => extractValidPendingChunkId(match) !== null,
+  );
+};
+
 const inspectTitlePending = (
   title: string,
 ): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
@@ -886,12 +891,12 @@ const inspectTitlePending = (
     return inspectPendingText(title);
   }
   const expectationResult = inspectPendingText(parts.expectation);
-  const idHasPending = hasPendingMarkerOrLookalike(parts.idPart);
-  const oracleHasPending =
-    !SPEC_ORACLE_PATTERN.test(parts.oracle) && hasPendingMarkerOrLookalike(parts.oracle);
+  const oracleHasPending = SPEC_ORACLE_PATTERN.test(parts.oracle)
+    ? hasValidPendingMarkerInSpecQuote(parts.oracle)
+    : hasPendingMarkerOrLookalike(parts.oracle);
   return {
     pending: expectationResult.pending,
-    hasInvalid: expectationResult.hasInvalid || idHasPending || oracleHasPending,
+    hasInvalid: expectationResult.hasInvalid || oracleHasPending,
   };
 };
 
