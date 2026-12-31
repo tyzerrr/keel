@@ -16,6 +16,7 @@ import { type CheckResult, ExecParamsSchema } from './runner.type.ts';
 const COMMAND_TIMEOUT_MS = 60_000;
 const NOT_ANCESTOR_EXIT_CODE = 1;
 const COMMAND_NOT_FOUND_EXIT_CODE = 127;
+const GRAFTS_DISABLED = 'GIT_GRAFT_FILE=/dev/null';
 const RAW_DIFF_HEADER_PATTERN =
   /^:([0-7]{6}) ([0-7]{6}) (?:[0-9a-f]{40}|[0-9a-f]{64}) (?:[0-9a-f]{40}|[0-9a-f]{64}) [ADMT]$/;
 const SUITE_FILE_MODES: ReadonlySet<string> = new Set(['000000', '100644', '100755']);
@@ -47,8 +48,8 @@ const runGit = (
 ): ResultAsync<CheckResult, QaDeltaIssue> =>
   validateZodSchema(ExecParamsSchema, {
     name: 'git',
-    command: 'git',
-    args: [...GIT_ISOLATION_ARGS, ...args],
+    command: 'env',
+    args: [GRAFTS_DISABLED, 'git', ...GIT_ISOLATION_ARGS, ...args],
     cwd,
     timeoutMs: COMMAND_TIMEOUT_MS,
   })
