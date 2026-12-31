@@ -3,6 +3,7 @@ import { join, relative, resolve, sep } from 'node:path';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import {
+  type QaEnv,
   QaRunIdSchema,
   type QaRunReport,
   QaRunReportSchema,
@@ -10,7 +11,7 @@ import {
   QaShaSchema,
 } from './qa.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
-import type { QaReportAttempts } from './qa-attempts-report.type.ts';
+import type { QaReportAttemptHistory, QaReportAttempts } from './qa-attempts-report.type.ts';
 import { redactQaEvidenceText } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
@@ -40,7 +41,9 @@ import {
   GhPullRequestSchema,
   type QaRenderedReport,
   QaRenderedReportSchema,
+  type QaReportContent,
   type QaReportDeps,
+  type QaReportDestination,
   type QaReportFailure,
   type QaReportFailureExitCode,
   type QaReportOptionName,
@@ -56,7 +59,7 @@ import {
   type QaRunLocation,
   QaRunLocationSchema,
 } from './qa-report-command.type.ts';
-import { newQaReportRedaction } from './qa-report-evidence.ts';
+import { attachQaReportEvidence, newQaReportRedaction } from './qa-report-evidence.ts';
 import { runExec } from './runner.ts';
 import {
   type CheckResult,
@@ -84,6 +87,7 @@ const NO_PROGRESS: QaReportProgress = {
   verdict: null,
   rendered: null,
   attemptHistory: null,
+  evidence: null,
 };
 
 const EXIT_CODES = {
@@ -329,7 +333,9 @@ const requireCompleteCoverage = (params: {
       );
 };
 
-const requireVerifiableAttempts = (attempts: QaReportAttempts): Result<void, QaReportIssue> => {
+const requireVerifiableAttempts = (
+  attempts: QaReportAttempts,
+): Result<QaReportAttemptHistory, QaReportIssue> => {
   if (attempts.status === 'unavailable') {
     return err(
       newIssue(
@@ -345,7 +351,7 @@ const requireVerifiableAttempts = (attempts: QaReportAttempts): Result<void, QaR
     runId !== null && unreadable.has(runId) ? [`${runId}（${QA_BROKEN_RUN_LABELS[reason]}）`] : [],
   );
   return unreadable.size === 0
-    ? ok(undefined)
+    ? ok(attempts)
     : err(
         newIssue(
           'attempts_unverifiable',
@@ -536,13 +542,13 @@ const parseCommentUrl = (params: {
       `gh pr comment は成功しましたが、コメント URL を読み取れません。PR #${params.pr} に投稿済みか確認してから再実行してください`,
   );
 
-const resolveTarget = (params: {
+const resolveDestination = (params: {
   readonly exec: ExecRunner;
   readonly options: QaReportOptions;
   readonly report: QaRunReport;
   readonly notes: QaTriageNotes | null;
   readonly attempts: QaReportAttempts;
-}): ResultAsync<QaReportTarget | null, QaReportIssue> => {
+}): ResultAsync<QaReportDestination | null, QaReportIssue> => {
   const { exec, options, report, notes, attempts } = params;
   const { postPr } = options;
   const { failedIds } = report.tests;
@@ -558,9 +564,44 @@ const resolveTarget = (params: {
         .andThen(() => checkCoverageWaivers({ report, notes }))
         .andThen(() => requireCompleteCoverage({ report, notes }))
         .andThen(() => requireVerifiableAttempts(attempts))
-        .map(() => testedSha),
+        .map((history) => ({ testedSha, history })),
     )
-    .asyncAndThen((testedSha) => lookUpTarget({ exec, options, pr: postPr, testedSha }));
+    .asyncAndThen(({ testedSha, history }) =>
+      lookUpTarget({ exec, options, pr: postPr, testedSha }).map((target) => ({ target, history })),
+    );
+};
+
+const prepareContent = (params: {
+  readonly exec: ExecRunner;
+  readonly env: QaEnv;
+  readonly source: QaReportSource;
+  readonly destination: QaReportDestination | null;
+  readonly attempts: QaReportAttempts;
+  readonly localPaths: QaLocalPaths;
+}): ResultAsync<QaReportContent, QaReportIssue> => {
+  const { exec, env, source, destination, attempts, localPaths } = params;
+  const { cwd, location, report } = source;
+  if (destination === null) {
+    return okAsync({ report, target: null, attempts, evidence: null });
+  }
+  const { target, history } = destination;
+  return attachQaReportEvidence(
+    {
+      cwd,
+      pullRequestUrl: target.url,
+      runDir: location.directory,
+      report,
+      history,
+      env,
+      localPaths,
+    },
+    { exec },
+  ).map((attachment) => ({
+    report: attachment.report,
+    target,
+    attempts: attachment.history,
+    evidence: attachment.record,
+  }));
 };
 
 const saveMarkdown = (
@@ -615,6 +656,7 @@ const newFailureResult = (params: {
     posted: null,
     error: newIssue(issue.code, redactLocalPaths(issue.message, params.localPaths)),
     ...(progress.attemptHistory === null ? {} : { attemptHistory: progress.attemptHistory }),
+    evidence: progress.evidence,
   };
 };
 
@@ -642,44 +684,38 @@ const loadSource = (options: QaReportOptions): Result<QaReportSource, QaReportFa
 
 const publishReport = (params: {
   readonly exec: ExecRunner;
+  readonly env: QaEnv;
   readonly options: QaReportOptions;
   readonly source: QaReportSource;
   readonly localPaths: QaLocalPaths;
 }): ResultAsync<QaReportResult, QaReportFailure | InternalError> => {
-  const { exec, options, source, localPaths } = params;
+  const { exec, env, options, source, localPaths } = params;
   const { report } = source;
   const verdict = classifyQaReportVerdict(report);
-  const attemptHistory = readQaReportAttempts(source.location.directory);
+  const attempts = readQaReportAttempts(source.location.directory);
   const progress: QaReportProgress = {
+    ...NO_PROGRESS,
     runId: report.runId,
     verdict,
-    rendered: null,
-    attemptHistory,
+    attemptHistory: attempts,
   };
   return readNotes(options)
     .asyncAndThen((notes) =>
-      resolveTarget({ exec, options, report, notes, attempts: attemptHistory }).map((target) => ({
-        notes,
-        target,
-      })),
+      resolveDestination({ exec, options, report, notes, attempts })
+        .andThen((destination) =>
+          prepareContent({ exec, env, source, destination, attempts, localPaths }),
+        )
+        .map((content) => ({ notes, content })),
     )
     .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))
-    .andThen(({ notes, target }) =>
-      saveMarkdown(
-        source,
-        renderQaReportMarkdown({
-          report,
-          notes,
-          target,
-          attempts: attemptHistory,
-          evidence: null,
-          localPaths,
-        }),
-      ).map((rendered) => ({ target, rendered })),
+    .andThen(({ notes, content }) =>
+      saveMarkdown(source, renderQaReportMarkdown({ ...content, notes, localPaths })).map(
+        (rendered) => ({ content, rendered }),
+      ),
     )
-    .andThen(({ target, rendered }) =>
+    .andThen(({ content: { target, attempts: attemptHistory, evidence }, rendered }) =>
       postComment({ exec, options, target, rendered })
-        .mapErr(failAt({ ...progress, rendered }))
+        .mapErr(failAt({ ...progress, rendered, attemptHistory, evidence }))
         .map(
           (posted): QaReportResult => ({
             schema: 'keel.qa.report/v1',
@@ -693,6 +729,7 @@ const publishReport = (params: {
             posted,
             error: null,
             attemptHistory,
+            evidence,
           }),
         ),
     );
@@ -709,6 +746,7 @@ export const runQaReport = (
       .asyncAndThen((loaded) =>
         publishReport({
           ...loaded,
+          env: deps.env,
           exec: newRedactingExec({
             exec: deps.exec ?? runExec,
             redaction: newQaReportRedaction({ env: deps.env, localPaths }),

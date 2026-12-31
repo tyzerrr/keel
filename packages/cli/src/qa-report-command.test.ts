@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -12,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
@@ -36,6 +37,8 @@ import {
   type ExecParams,
   type ExecRunner,
 } from './runner.type.ts';
+import { createFakeGitHub } from './testing/qa-gh-fake.ts';
+import type { FakeGitHub } from './testing/qa-gh-fake.type.ts';
 
 const RUN_ID = 'qr_20261229_101500_ab12cd34';
 const OLDER_RUN_ID = 'qr_20261228_235959_ffffffff';
@@ -47,6 +50,19 @@ const FAILED_ID = 'QA-clients.list-R03';
 const AHEAD_SHA = '4444444444444444444444444444444444444444';
 const OBLIGATION_ID = 'role_deny:DELETE /api/clients/{id}:viewer';
 const WAIVER = `### 未実施: ${OBLIGATION_ID}\n- 判定案: ESCALATE\n- 理由: 仕様に書かれていない\n`;
+const EVIDENCE_TAG = 'qa-evidence-2026-12';
+const EVIDENCE_NAME = `keel-qa-evidence_${RUN_ID}.tar`;
+const EVIDENCE_COMMANDS = [
+  'gh api',
+  'gh repo view',
+  'gh repo view',
+  'gh release view',
+  'gh api',
+  'gh release create',
+  'gh release view',
+  'gh release upload',
+  'gh release view',
+];
 const SECRET = 'fake-secret-value';
 const NOTES = `所見の本文\n\n### ${FAILED_ID}\n- 判定案: BUG\n- 実際: 201 が返った\n`;
 
@@ -242,7 +258,8 @@ type FakeOutputs = Readonly<Record<string, Parameters<typeof newCheck>[1]>>;
 
 const createExec = (
   outputs: FakeOutputs = {},
-): { readonly exec: ExecRunner; readonly calls: ExecParams[] } => {
+  github: FakeGitHub = createFakeGitHub(),
+): { readonly exec: ExecRunner; readonly calls: ExecParams[]; readonly github: FakeGitHub } => {
   const calls: ExecParams[] = [];
   const defaults: FakeOutputs = {
     'gh pr view': {
@@ -257,13 +274,16 @@ const createExec = (
   };
   return {
     calls,
+    github,
     exec: (params) => {
       calls.push(params);
       const line = [params.command, ...params.args].join(' ');
       const key = ['gh pr view', 'gh pr comment', 'merge-base', 'log --format'].find((name) =>
         line.includes(name),
       );
-      return okAsync(newCheck(params, { ...defaults, ...outputs }[key ?? '']));
+      return key === undefined
+        ? github.exec(params)
+        : okAsync(newCheck(params, { ...defaults, ...outputs }[key]));
     },
   };
 };
@@ -511,6 +531,7 @@ describe('runQaReport の実行の選択', () => {
       markdownPath: null,
       markdown: null,
       posted: null,
+      evidence: null,
       error: { code: 'run_not_found', message: expect.stringContaining('keel qa run') },
     });
   });
@@ -632,13 +653,19 @@ describe('runQaReport の投稿', () => {
     const result = await run(cwd, { notes: 'notes.md', postPr: '53', repo: 'example/app' }, exec);
 
     const markdownFile = join(cwd, '.keel', 'qa-runs', RUN_ID, 'qa-report.md');
-    expect(calls.map(describeCall)).toEqual([
+    const lines = calls.map(describeCall);
+    expect(lines.slice(0, 3)).toEqual([
       'env GH_PAGER=cat gh pr view 53 --repo example/app --json number,url,headRefOid',
       `git --no-pager merge-base --is-ancestor ${HEAD_SHA} ${SHA}`,
       `git --no-pager log --format=%H%x09%s --no-show-signature --encoding=UTF-8 ${HEAD_SHA}..${SHA}`,
-      `env GH_PAGER=cat gh pr comment 53 --repo example/app --body-file ${markdownFile}`,
     ]);
-    expect(calls.map((call) => call.cwd)).toEqual([cwd, cwd, cwd, cwd]);
+    expect(calls.slice(3, -1).map(({ name }) => name)).toEqual(EVIDENCE_COMMANDS);
+    expect(lines.at(-1)).toBe(
+      `env GH_PAGER=cat gh pr comment 53 --repo example/app --body-file ${markdownFile}`,
+    );
+    expect([...calls.slice(0, 5), ...calls.slice(-1)].map((call) => call.cwd)).toEqual(
+      Array.from({ length: 6 }, () => cwd),
+    );
     expect(result).toMatchObject({ ok: true, posted: { pr: 53, url: COMMENT_URL } });
     expect(result.markdown).toContain(`| 対象 PR | #53（head \`${HEAD_SHA}\`） |`);
     expect(readFileSync(markdownFile, 'utf8')).toBe(result.markdown);
@@ -655,7 +682,13 @@ describe('runQaReport の投稿', () => {
     );
 
     const markdownPath = `.keel/qa-runs/${RUN_ID}/qa-report.md`;
-    expect(calls.map((call) => call.cwd)).toEqual([cwd, cwd, cwd, cwd]);
+    expect(calls.every((call) => isAbsolute(call.cwd))).toBe(true);
+    expect([...calls.slice(0, 3), ...calls.slice(-1)].map((call) => call.cwd)).toEqual([
+      cwd,
+      cwd,
+      cwd,
+      cwd,
+    ]);
     expect(calls.at(-1)?.args.slice(-2)).toEqual(['--body-file', join(cwd, markdownPath)]);
     expect(result).toMatchObject({ ok: true, markdownPath, posted: { pr: 53 } });
     expect(readFileSync(join(cwd, markdownPath), 'utf8')).toBe(result.markdown);
@@ -774,6 +807,7 @@ describe('runQaReport の投稿', () => {
       { name: 'gh pr view', passEnv: githubEnv },
       { name: 'git merge-base', passEnv: undefined },
       { name: 'git log', passEnv: undefined },
+      ...EVIDENCE_COMMANDS.map((name) => ({ name, passEnv: githubEnv })),
       { name: 'gh pr comment', passEnv: githubEnv },
     ]);
     expect(calls.map(describeCall).join('\n')).not.toMatch(
@@ -781,12 +815,18 @@ describe('runQaReport の投稿', () => {
     );
   });
 
-  it('--repo を省略すると gh にリポジトリを渡さない', async () => {
+  it('--repo を省略すると gh pr にリポジトリを渡さず、証跡は PR の URL のリポジトリに上げる', async () => {
     const { exec, calls } = createExec();
 
     await run(createPostableRun(), { postPr: '53' }, exec);
 
-    expect(calls.map(describeCall).some((line) => line.includes('--repo'))).toBe(false);
+    const withRepository = calls.filter((call) => describeCall(call).includes('--repo'));
+    expect(new Set(withRepository.map(({ name }) => name))).toEqual(
+      new Set(['gh release view', 'gh release create', 'gh release upload']),
+    );
+    expect(withRepository.every((call) => describeCall(call).includes('--repo example/app'))).toBe(
+      true,
+    );
   });
 
   it('投稿する時点で qa-report.md は保存済みである', async () => {
@@ -945,6 +985,185 @@ describe('runQaReport の投稿', () => {
 
     expect(result).toMatchObject({ exitCode: 3, error: { code: 'pr_lookup_failed' } });
     expect(result.error?.message).toContain('spawn failed');
+  });
+});
+
+describe('runQaReport の証跡', () => {
+  const EVIDENCE_URL = `https://github.com/example/app/releases/download/${EVIDENCE_TAG}/${EVIDENCE_NAME}`;
+
+  const evidencePathOf = (cwd: string): string =>
+    join(cwd, '.keel', 'qa-runs', RUN_ID, 'evidence', 'full', EVIDENCE_NAME);
+
+  const listCalls = (calls: readonly ExecParams[], name: string): readonly ExecParams[] =>
+    calls.filter((call) => call.name === name);
+
+  it('上げて確かめた証跡へのリンクを本文に書き、JSON にも同じ証跡を出す', async () => {
+    const cwd = createPostableRun();
+
+    const result = await run(cwd, { postPr: '53' });
+
+    const content = readFileSync(evidencePathOf(cwd));
+    expect(result.evidence).toEqual({
+      status: 'published',
+      method: 'uploaded',
+      kind: 'full',
+      tag: EVIDENCE_TAG,
+      assetName: EVIDENCE_NAME,
+      url: EVIDENCE_URL,
+      bytes: content.length,
+      sha256: createHash('sha256').update(content).digest('hex'),
+      dropped: [],
+    });
+    expect(result.markdown).toContain(`(<${EVIDENCE_URL}>)`);
+    expect(result.markdown).toContain('| 証跡 |');
+  });
+
+  it('プレビューでは証跡を作らず、JSON の evidence を null にする', async () => {
+    const cwd = createPostableRun();
+
+    const result = await run(cwd);
+
+    expect(result.evidence).toBeNull();
+    expect(result.markdown).not.toContain('| 証跡 |');
+    expect(existsSync(join(cwd, '.keel', 'qa-runs', RUN_ID, 'evidence'))).toBe(false);
+  });
+
+  it.each([
+    {
+      label: '公開の設定を読めない',
+      github: { setting: '{' },
+      expected: { exitCode: 3, code: 'evidence_failed' },
+      last: 'gh api',
+    },
+    {
+      label: '公開範囲を調べられない',
+      github: { outputs: { 'repo view': { exitCode: 1, stderr: 'HTTP 500' } } },
+      expected: { exitCode: 3, code: 'evidence_failed' },
+      last: 'gh repo view',
+    },
+    {
+      label: '公開のリポジトリで設定が無い',
+      github: { visibility: 'PUBLIC' },
+      expected: { exitCode: 2, code: 'evidence_withheld' },
+      last: 'gh repo view',
+    },
+    {
+      label: 'アップロードに失敗した',
+      github: { outputs: { 'release upload': { exitCode: 1, stderr: 'HTTP 500' } } },
+      expected: { exitCode: 3, code: 'evidence_failed' },
+      last: 'gh release view',
+    },
+    {
+      label: '上がったものを確かめられない',
+      github: { store: () => [] },
+      expected: { exitCode: 3, code: 'evidence_failed' },
+      last: 'gh release view',
+    },
+  ])('$labelときは、コメントせずに止まる', async ({ github, expected, last }) => {
+    const { exec, calls } = createExec({}, createFakeGitHub(github));
+
+    const result = await run(createPostableRun(), { postPr: '53' }, exec);
+
+    expect(result).toMatchObject({
+      ok: false,
+      exitCode: expected.exitCode,
+      verdict: 'passed',
+      markdown: null,
+      posted: null,
+      evidence: null,
+      error: { code: expected.code },
+      attemptHistory: { status: 'evaluated' },
+    });
+    expect(calls.at(-1)?.name).toBe(last);
+    expect(listCalls(calls, 'gh pr comment')).toHaveLength(0);
+  });
+
+  it('置いてあるまとめが壊れていれば evidence_invalid とし、上げずコメントもしない', async () => {
+    const cwd = createPostableRun();
+    mkdirSync(dirname(evidencePathOf(cwd)), { recursive: true });
+    writeFileSync(evidencePathOf(cwd), 'broken');
+    const { exec, calls } = createExec();
+
+    const result = await run(cwd, { postPr: '53' }, exec);
+
+    expect(result).toMatchObject({
+      exitCode: 2,
+      evidence: null,
+      error: { code: 'evidence_invalid' },
+    });
+    expect(calls.at(-1)?.name).toBe('gh repo view');
+  });
+
+  it('コメントだけ失敗したときは上げた証跡を出し、やり直しでは上げ直さずにコメントする', async () => {
+    const cwd = createPostableRun();
+    const github = createFakeGitHub();
+    const failing = createExec({ 'gh pr comment': { exitCode: 1 } }, github);
+    const retrying = createExec({}, github);
+
+    const failed = await run(cwd, { postPr: '53' }, failing.exec);
+    const retried = await run(cwd, { postPr: '53' }, retrying.exec);
+
+    expect(failed).toMatchObject({
+      error: { code: 'post_failed' },
+      evidence: { status: 'published', method: 'uploaded' },
+    });
+    expect(retried).toMatchObject({ ok: true, posted: { pr: 53 }, evidence: { method: 'reused' } });
+    expect(listCalls(retrying.calls, 'gh release upload')).toHaveLength(0);
+    expect(listCalls(retrying.calls, 'gh pr comment')).toHaveLength(1);
+    expect(retried.markdown).toBe(failed.markdown);
+  });
+
+  it('環境変数の秘密を、本文にも JSON にも証跡にも残さない', async () => {
+    const cwd = createPostableRun({ failed: true, message: `Error: ${SECRET} が返った` }, NOTES);
+
+    const result = await run(cwd, { notes: 'notes.md', postPr: '53' }, createExec().exec, {
+      API_TOKEN: SECRET,
+    });
+
+    expect(result).toMatchObject({ ok: true, verdict: 'failed' });
+    expect(result.markdown).toContain('が返った');
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+    expect(readFileSync(evidencePathOf(cwd), 'utf8')).not.toContain(SECRET);
+  });
+
+  it('証跡で止まった文面と JSON に、プロジェクトと保存先とホームの絶対パスを出さない', async () => {
+    const cwd = createPostableRun();
+    const store = realpathSync(join(cwd, '.keel', 'qa-runs', RUN_ID));
+    const stderr = `open ${store}/evidence: ${homedir()}/x`;
+    const { exec } = createExec(
+      {},
+      createFakeGitHub({ outputs: { 'release upload': { exitCode: 1, stderr } } }),
+    );
+
+    const text = JSON.stringify(await run(cwd, { postPr: '53' }, exec));
+
+    [cwd, store, homedir()].forEach((path) => {
+      expect(text).not.toContain(path);
+    });
+  });
+
+  it('証跡を使い回したときは、本文と JSON の試行を、まとめの中の履歴から出す', async () => {
+    const cwd = createPostableRun();
+    const store = dirname(realpathSync(join(cwd, '.keel', 'qa-runs', RUN_ID)));
+    const { exec } = createExec();
+    const first = await run(cwd, { postPr: '53' }, exec);
+    mkdirSync(join(store, OLDER_RUN_ID));
+
+    const preview = await run(cwd, { run: RUN_ID });
+    const second = await run(cwd, { run: RUN_ID, postPr: '53' }, exec);
+
+    expect(preview.attemptHistory).toMatchObject({
+      brokenRuns: [{ runId: OLDER_RUN_ID, reason: 'start_missing' }],
+    });
+    expect(second.evidence).toMatchObject({ method: 'reused' });
+    expect(second.attemptHistory).toEqual(first.attemptHistory);
+    expect(second.markdown).toBe(first.markdown);
+  });
+
+  it('証跡の無い以前の出力も読める', async () => {
+    const { evidence: _evidence, ...previous } = await run(createPostableRun());
+
+    expect(QaReportResultSchema.parse(previous)).toEqual(previous);
   });
 });
 
@@ -1586,6 +1805,7 @@ describe('parseQaReportUsageFailure', () => {
       markdownPath: null,
       markdown: null,
       posted: null,
+      evidence: null,
       error: {
         code: 'invalid_options',
         message: expect.stringMatching(/^未知のオプションです: .*\/notes\.md$/),

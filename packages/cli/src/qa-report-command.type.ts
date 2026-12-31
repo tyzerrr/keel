@@ -8,12 +8,24 @@ import {
   QaShaSchema,
   QaUrlSchema,
 } from './qa.type.ts';
-import { type QaReportAttempts, QaReportAttemptsSchema } from './qa-attempts-report.type.ts';
+import {
+  type QaReportAttemptHistory,
+  type QaReportAttempts,
+  QaReportAttemptsSchema,
+} from './qa-attempts-report.type.ts';
+import {
+  QaEvidenceAssetNameSchema,
+  QaEvidenceDropSchema,
+  QaEvidenceKindSchema,
+  QaEvidenceReleaseTagSchema,
+} from './qa-evidence.type.ts';
+import { QaEvidenceSha256Schema, QaMarkCountSchema } from './qa-mark.type.ts';
 import {
   QaPullRequestNumberSchema,
   type QaReportIssue,
   QaReportIssueSchema,
   QaReportMarkdownSchema,
+  type QaReportTarget,
   type QaReportVerdict,
   QaReportVerdictSchema,
 } from './qa-report.type.ts';
@@ -68,10 +80,28 @@ export const QaReportPostedSchema = z
 
 export type QaReportPosted = z.infer<typeof QaReportPostedSchema>;
 
+export const QaPostedEvidenceSchema = z
+  .object({
+    status: z.literal('published'),
+    method: z.enum(['uploaded', 'reused']),
+    kind: QaEvidenceKindSchema,
+    tag: QaEvidenceReleaseTagSchema,
+    assetName: QaEvidenceAssetNameSchema,
+    url: QaUrlSchema,
+    bytes: QaMarkCountSchema,
+    sha256: QaEvidenceSha256Schema,
+    dropped: z.array(QaEvidenceDropSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type QaPostedEvidence = z.infer<typeof QaPostedEvidenceSchema>;
+
 const headFields = {
   schema: z.literal('keel.qa.report/v1'),
   command: z.literal('keel qa report'),
   attemptHistory: QaReportAttemptsSchema.optional(),
+  evidence: QaPostedEvidenceSchema.nullable().optional(),
 };
 
 export const QaReportResultSchema = z
@@ -150,6 +180,7 @@ export type QaReportProgress = {
   readonly verdict: QaReportVerdict | null;
   readonly rendered: QaRenderedReport | null;
   readonly attemptHistory: QaReportAttempts | null;
+  readonly evidence: QaPostedEvidence | null;
 };
 
 export type QaReportFailure = {
@@ -162,4 +193,16 @@ export type QaReportSource = {
   readonly cwd: DirectoryPath;
   readonly location: QaRunLocation;
   readonly report: QaRunReport;
+};
+
+export type QaReportDestination = {
+  readonly target: QaReportTarget;
+  readonly history: QaReportAttemptHistory;
+};
+
+export type QaReportContent = {
+  readonly report: QaRunReport;
+  readonly target: QaReportTarget | null;
+  readonly attempts: QaReportAttempts;
+  readonly evidence: QaPostedEvidence | null;
 };
