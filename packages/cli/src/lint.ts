@@ -48,6 +48,7 @@ const MISSING_REQUIREMENT_EXIT_CODE = 2;
 const MISSING_TSGOLINT_MARKER = 'Failed to find type-aware linter executable';
 const MISSING_TSGOLINT_GUIDANCE =
   '解決方法: ルートの package.json に oxlint-tsgolint を追加してください (pnpm add -D oxlint-tsgolint)';
+export const PROJECT_SHAPE_CHECK = 'project-shape';
 const SHAPE_NOTICE = '次の minor から失敗になります:';
 const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -200,7 +201,7 @@ const reportProjectShape = (cwd: DirectoryPath): Result<CheckResult, InternalErr
   validateZodSchema(CheckResultSchema, {
     status: 'passed',
     ok: true,
-    name: 'project-shape',
+    name: PROJECT_SHAPE_CHECK,
     durationMs: 0,
     exitCode: 0,
     stdout: resolveProjectShape(cwd).match(
