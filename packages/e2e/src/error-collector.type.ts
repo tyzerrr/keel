@@ -263,6 +263,10 @@ export const QaDisqualificationSchema = z
 
 export type QaDisqualification = z.infer<typeof QaDisqualificationSchema>;
 
+export const QaResponseIdSchema = z.string().min(1).brand<'QaResponseId'>();
+
+export type QaResponseId = z.infer<typeof QaResponseIdSchema>;
+
 export const QaApiObservationSchema = z
   .object({
     method: RequestMethodSchema,
@@ -271,6 +275,7 @@ export const QaApiObservationSchema = z
     via: QaRequestViaSchema,
     actor: QaObservationActorSchema.nullable(),
     declared: z.boolean(),
+    responseIds: z.array(QaResponseIdSchema).readonly().optional(),
   })
   .strict()
   .readonly();
