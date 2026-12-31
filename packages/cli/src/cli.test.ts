@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { basename, join } from 'node:path';
 import { ok, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from './cli.ts';
@@ -1000,6 +1000,13 @@ describe('runCli の qa report', () => {
   });
 });
 
+describe('テストの実行環境', () => {
+  it('homeDir を渡し忘れたテストも、利用者のホームには書かない', () => {
+    expect(basename(homedir())).toMatch(/^keel-cli-test-home-/);
+    expect(homedir()).not.toBe(userInfo().homedir);
+  });
+});
+
 describe('runCli の qa seed', () => {
   const RUN_ID = QaRunIdSchema.parse('qr_20261231_100000_abcd1234');
 
@@ -1152,6 +1159,7 @@ describe('runCli の qa seed', () => {
       const { stdout, stderr } = read();
       expect(stderr).toContain('~/.keel/locks/port-3101.lock');
       expect(stderr).toContain('pid=777');
+      expect(stderr.endsWith('。その実行が残したプロセスは止めていません\n')).toBe(true);
       expect(JSON.parse(stdout)).toMatchObject({ command: `keel qa ${subcommand}` });
     },
   );
@@ -1169,7 +1177,11 @@ describe('runCli の qa seed', () => {
       mkdirSync(locksDir, { recursive: true });
       writeFileSync(
         join(locksDir, 'port-3101.lock'),
-        JSON.stringify({ pid: 777, runId: 'qr_20261231_080000_bbbb2222', acquiredAt: 'x' }),
+        JSON.stringify({
+          pid: 777,
+          runId: 'qr_20261231_080000_bbbb2222',
+          acquiredAt: '2026-12-31T08:00:00.000Z',
+        }),
       );
 
       await runCli(['qa', subcommand, '--json', '--cwd', cwd, ...wait], io);
