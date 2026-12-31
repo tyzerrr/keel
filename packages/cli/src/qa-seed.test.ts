@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newInternalError, newInvalidArgumentError } from '@keel/runtime';
@@ -31,12 +40,14 @@ import {
   QaSeedResponseBodyTextSchema,
   type QaSeedRunDeps,
 } from './qa-seed.type.ts';
+import { runExec } from './runner.ts';
 import {
   type CheckResult,
   CheckResultSchema,
   type DirectoryPath,
   DirectoryPathSchema,
   type ExecParams,
+  type ExecRunner,
   type ExitCode,
   ExitCodeSchema,
 } from './runner.type.ts';
@@ -48,6 +59,10 @@ const tempDirs: string[] = [];
 
 afterEach(() => {
   tempDirs.splice(0).forEach((dir) => {
+    const keelDir = join(dir, '.keel');
+    if (existsSync(keelDir)) {
+      chmodSync(keelDir, 0o755);
+    }
     rmSync(dir, { recursive: true, force: true });
   });
 });
@@ -151,13 +166,18 @@ const DEFAULT_FEATURE_MAP: FeatureMap = FeatureMapSchema.parse({
 const createWorld = (options: {
   readonly cwd?: DirectoryPath;
   readonly runId?: typeof RUN_ID_1;
+  readonly runIds?: readonly (typeof RUN_ID_1)[];
   readonly featureMap?: FeatureMap | 'fail';
   readonly httpFetch: QaSeedHttpFetch;
   readonly alivePids?: readonly number[];
   readonly homeDir?: DirectoryPath;
+  readonly exec?: ExecRunner;
+  readonly isInterrupted?: () => boolean;
+  readonly onSpawnApi?: (info: { readonly pid: number; readonly runId: string }) => void;
 }) => {
   const cwd = options.cwd ?? createTempProject();
-  const runId = options.runId ?? RUN_ID_1;
+  const runIdQueue = [...(options.runIds ?? [options.runId ?? RUN_ID_1])];
+  let lastRunId = runIdQueue[0] ?? RUN_ID_1;
   const calls: ExecParams[] = [];
   const daemons: {
     readonly params: QaDaemonParams;
@@ -167,16 +187,26 @@ const createWorld = (options: {
   const kills: QaKillRequest[] = [];
   const httpRequests: QaSeedHttpRequest[] = [];
   const alive = new Set(options.alivePids ?? []);
+  let nextApiPid = 9101;
   let clock = 1_000;
 
   const deps: QaSeedRunDeps = {
     now: () => clock,
-    newRunId: () => runId,
+    newRunId: () => {
+      const next = runIdQueue.shift();
+      if (next !== undefined) {
+        lastRunId = next;
+      }
+      return lastRunId;
+    },
     env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
     homeDir: options.homeDir ?? DirectoryPathSchema.parse('/home/tester'),
     exec: (params) => {
       calls.push(params);
       clock += 5;
+      if (options.exec !== undefined) {
+        return options.exec(params);
+      }
       if (params.name === 'git-rev-parse') {
         return okAsync(newCheckResult(params.name, 'abcdef0123456789abcdef0123456789abcdef01'));
       }
@@ -187,16 +217,20 @@ const createWorld = (options: {
     },
     checkPortAvailable: () => okAsync(true),
     spawnDaemon: (params) => {
+      const pid = params.name === 'api' ? nextApiPid++ : 9200;
       const daemon: {
         readonly params: QaDaemonParams;
         readonly pid: number;
         exitCode: ExitCode | null;
       } = {
         params,
-        pid: params.name === 'api' ? 9101 : 9102,
+        pid,
         exitCode: null,
       };
       daemons.push(daemon);
+      if (params.name === 'api') {
+        options.onSpawnApi?.({ pid, runId: params.env.KEEL_QA_RUN_ID ?? lastRunId });
+      }
       return ok({
         name: params.name,
         pid: ProcessIdSchema.parse(daemon.pid),
@@ -204,7 +238,12 @@ const createWorld = (options: {
         exitCode: () => daemon.exitCode,
       });
     },
-    probeHealth: () => okAsync({ status: 200, runId }),
+    probeHealth: () => {
+      const activeApiRunId =
+        [...daemons].reverse().find((daemon) => daemon.params.name === 'api')?.params.env
+          .KEEL_QA_RUN_ID ?? lastRunId;
+      return okAsync({ status: 200, runId: activeApiRunId });
+    },
     currentPid: () => ProcessIdSchema.parse(4242),
     isProcessAlive: (pid) => alive.has(pid),
     killProcessGroup: (request) => {
@@ -218,7 +257,7 @@ const createWorld = (options: {
       clock += durationMs;
       return okAsync(undefined);
     },
-    isInterrupted: () => false,
+    isInterrupted: () => options.isInterrupted?.() ?? false,
     extractFeatureMap: () =>
       options.featureMap === 'fail'
         ? err(newInvalidArgumentError('featuremap failed'))
@@ -298,9 +337,12 @@ describe('runQaSeed', () => {
     expect(report.schema).toBe(QA_SEED_SCHEMA_VERSION);
     expect(report.ok).toBe(true);
     expect(report.exitCode).toBe(0);
-    expect(world.daemons.map((daemon) => daemon.params.name)).toEqual(['api']);
+    expect(world.daemons.map((daemon) => daemon.params.name)).toEqual(['api', 'api']);
     expect(world.calls.map((call) => call.name)).not.toContain('web-build');
-    expect(world.kills).toEqual([{ pgid: 9101, signal: 'SIGTERM' }]);
+    expect(world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9102, signal: 'SIGTERM' },
+    ]);
     expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
 
     const requestSequence = world.httpRequests.map(
@@ -558,7 +600,10 @@ describe('runQaSeed', () => {
       JSON.parse(readFileSync(join(world.cwd, '.keel', 'qa-seed.json'), 'utf8')),
     );
     expect(written).toEqual(report);
-    expect(world.kills).toEqual([{ pgid: 9101, signal: 'SIGTERM' }]);
+    expect(world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9102, signal: 'SIGTERM' },
+    ]);
   });
 
   it.each([
@@ -725,5 +770,275 @@ describe('runQaSeed', () => {
       error: { phase: 'PREFLIGHT', code: 'lane_busy' },
     });
     expect(readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8')).toBe(existingSeed);
+  });
+
+  it('F1: 1 周目と 2 周目の間で API を再起動し、起動時に決まる startedAt と pid を <volatile> にする', async () => {
+    const cwd = createTempProject();
+    let bootSeq = 0;
+    const runOnce = async (runIds: readonly (typeof RUN_ID_1)[]) => {
+      let currentPid = 0;
+      let currentStartedAt = '';
+      const world = createWorld({
+        cwd,
+        runIds,
+        onSpawnApi: ({ pid }) => {
+          bootSeq += 1;
+          currentPid = pid + bootSeq * 100;
+          currentStartedAt = `2026-12-31T00:00:0${bootSeq}Z`;
+        },
+        httpFetch: (request) => {
+          const pathname = new URL(request.url).pathname;
+          if (request.method === 'POST' && pathname === QA_RESET_PATH) {
+            return okAsync(newHttpResponse(200, newManifest('default')));
+          }
+          if (pathname === '/api/settings') {
+            return okAsync(
+              newHttpResponse(200, {
+                pageSize: 10,
+                pid: currentPid,
+                startedAt: currentStartedAt,
+              }),
+            );
+          }
+          return okAsync(
+            newHttpResponse(200, {
+              items: [{ id: 'row-1' }],
+              pagination: { page: 1, limit: 20, total: 1, totalPages: 1 },
+            }),
+          );
+        },
+      });
+      const report = QaSeedReportSchema.parse(
+        (await runQaSeed({ cwd }, world.deps))._unsafeUnwrap(),
+      );
+      const rawFile = readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8');
+      return { world, report, rawFile };
+    };
+
+    const run1 = await runOnce([
+      QaRunIdSchema.parse('qr_20261231_090000_aaaa1111'),
+      QaRunIdSchema.parse('qr_20261231_090001_aaaa2222'),
+    ]);
+    const run2 = await runOnce([
+      QaRunIdSchema.parse('qr_20261231_090500_bbbb1111'),
+      QaRunIdSchema.parse('qr_20261231_090501_bbbb2222'),
+    ]);
+
+    expect(run1.report.ok).toBe(true);
+    expect(run2.report.ok).toBe(true);
+    expect(run1.world.daemons.map((daemon) => daemon.params.name)).toEqual(['api', 'api']);
+    expect(run1.world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9102, signal: 'SIGTERM' },
+    ]);
+    expect(run2.rawFile).toBe(run1.rawFile);
+    expect(run1.report.volatiles).toContain('$.observations[2].body.value.pid');
+    expect(run1.report.volatiles).toContain('$.observations[2].body.value.startedAt');
+    const settingsObs = run1.report.observations.find(
+      (obs) => obs.path === '/api/settings' && obs.tenant === 'tenant-a' && obs.role === 'admin',
+    );
+    expect(settingsObs?.body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: {
+        pageSize: 10,
+        pid: QA_SEED_VOLATILE_MARKER,
+        startedAt: QA_SEED_VOLATILE_MARKER,
+      },
+    });
+  });
+
+  it('F2: reset 失敗文面では伏せ字してから切り詰め、パスワードや途切れたホームパスを残さない', async () => {
+    const padding = 'x'.repeat(491);
+    const body = `${padding}/home/tester/project/secret connect failed postgresql://user:mysecretpass@127.0.0.1:5439/keel_qa`;
+    const world = createWorld({
+      httpFetch: () => okAsync(newHttpResponse(500, body)),
+    });
+
+    const report = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd: world.cwd }, world.deps))._unsafeUnwrap(),
+    );
+    const rawFile = readFileSync(join(world.cwd, '.keel', 'qa-seed.json'), 'utf8');
+
+    expect(report.ok).toBe(false);
+    expect(report.error?.code).toBe('seed_reset_failed');
+    expect(report.error?.message).not.toContain('mysecretpass');
+    expect(report.error?.message).not.toContain('/home/tester');
+    expect(report.error?.message).not.toContain('/home/te');
+    expect(rawFile).not.toContain('mysecretpass');
+    expect(rawFile).not.toContain('/home/te');
+  });
+
+  it('F3: 前回の ok: true ファイルがあっても、config_invalid や書き込み失敗・読取専用ファイル後の失敗で古い ok: true を残さない', async () => {
+    const cwd = createTempProject();
+    const okFetch: QaSeedHttpFetch = (request) => {
+      if (request.method === 'POST' && new URL(request.url).pathname === QA_RESET_PATH) {
+        return okAsync(newHttpResponse(200, newManifest('default')));
+      }
+      return okAsync(newHttpResponse(200, { ok: true }));
+    };
+
+    const initialWorld = createWorld({ cwd, httpFetch: okFetch });
+    expect((await runQaSeed({ cwd }, initialWorld.deps))._unsafeUnwrap().ok).toBe(true);
+    const seedPath = join(cwd, '.keel', 'qa-seed.json');
+    expect(QaSeedReportSchema.parse(JSON.parse(readFileSync(seedPath, 'utf8'))).ok).toBe(true);
+
+    chmodSync(seedPath, 0o444);
+    const resetFailWorld = createWorld({
+      cwd,
+      httpFetch: () => okAsync(newHttpResponse(500, 'reset failed')),
+    });
+    const resetFailReport = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd }, resetFailWorld.deps))._unsafeUnwrap(),
+    );
+    expect(resetFailReport.ok).toBe(false);
+    expect(QaSeedReportSchema.parse(JSON.parse(readFileSync(seedPath, 'utf8')))).toEqual(
+      resetFailReport,
+    );
+
+    const secondOkWorld = createWorld({ cwd, httpFetch: okFetch });
+    expect((await runQaSeed({ cwd }, secondOkWorld.deps))._unsafeUnwrap().ok).toBe(true);
+    writeFileSync(join(cwd, 'keel.config.json'), '{broken json');
+    const configFailWorld = createWorld({ cwd, httpFetch: okFetch });
+    const configFailReport = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd }, configFailWorld.deps))._unsafeUnwrap(),
+    );
+    expect(configFailReport).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      error: { code: 'config_invalid' },
+    });
+    expect(QaSeedReportSchema.parse(JSON.parse(readFileSync(seedPath, 'utf8')))).toEqual(
+      configFailReport,
+    );
+
+    rmSync(join(cwd, 'keel.config.json'), { force: true });
+    const thirdOkWorld = createWorld({ cwd, httpFetch: okFetch });
+    expect((await runQaSeed({ cwd }, thirdOkWorld.deps))._unsafeUnwrap().ok).toBe(true);
+    let getCount = 0;
+    const writeFailWorld = createWorld({
+      cwd,
+      httpFetch: (request) => {
+        if (request.method === 'POST' && new URL(request.url).pathname === QA_RESET_PATH) {
+          return okAsync(newHttpResponse(200, newManifest('default')));
+        }
+        getCount += 1;
+        if (getCount === 24) {
+          chmodSync(join(cwd, '.keel'), 0o555);
+        }
+        return okAsync(newHttpResponse(200, { ok: true }));
+      },
+    });
+    const writeFailReport = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd }, writeFailWorld.deps))._unsafeUnwrap(),
+    );
+    chmodSync(join(cwd, '.keel'), 0o755);
+    expect(writeFailReport).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      category: 'infra_error',
+      error: { code: 'seed_output_write_failed' },
+    });
+    expect(existsSync(seedPath)).toBe(false);
+
+    const fourthOkWorld = createWorld({ cwd, httpFetch: okFetch });
+    expect((await runQaSeed({ cwd }, fourthOkWorld.deps))._unsafeUnwrap().ok).toBe(true);
+    const preservedContent = readFileSync(seedPath, 'utf8');
+    writeFileSync(join(cwd, 'keel.config.json'), '{broken json');
+    writeFileSync(
+      join(cwd, '.keel', 'qa.lock'),
+      JSON.stringify({
+        pid: 777,
+        pgids: [],
+        runId: RUN_ID_2,
+        acquiredAt: '2026-12-31T00:00:00.000Z',
+      }),
+    );
+    const busyConfigWorld = createWorld({ cwd, alivePids: [777], httpFetch: okFetch });
+    const busyConfigReport = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd }, busyConfigWorld.deps))._unsafeUnwrap(),
+    );
+    expect(busyConfigReport.error?.code).toBe('config_invalid');
+    expect(readFileSync(seedPath, 'utf8')).toBe(preservedContent);
+  });
+
+  it('F4: .keel/ を .gitignore していない実 Git リポジトリで 2 回流しても git.dirty が false のまま出力がバイト単位で一致する', async () => {
+    const cwd = createTempProject();
+    execFileSync('git', ['init', '-q'], { cwd });
+    execFileSync('git', ['config', 'user.email', 'tester@example.com'], { cwd });
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd });
+    writeFileSync(join(cwd, 'README.md'), 'hello\n');
+    execFileSync('git', ['add', 'README.md'], { cwd });
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd });
+
+    const execWithRealGit: ExecRunner = (params) => {
+      if (params.command === 'git') {
+        return runExec(params);
+      }
+      if (params.name === 'docker-compose-ps') {
+        return okAsync(newCheckResult(params.name, 'postgres\n'));
+      }
+      return okAsync(newCheckResult(params.name));
+    };
+    const stableFetch: QaSeedHttpFetch = (request) => {
+      if (request.method === 'POST' && new URL(request.url).pathname === QA_RESET_PATH) {
+        return okAsync(newHttpResponse(200, newManifest('default')));
+      }
+      return okAsync(newHttpResponse(200, { stable: true }));
+    };
+
+    const world1 = createWorld({ cwd, exec: execWithRealGit, httpFetch: stableFetch });
+    const report1 = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd }, world1.deps))._unsafeUnwrap(),
+    );
+    const file1 = readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8');
+
+    const world2 = createWorld({ cwd, exec: execWithRealGit, httpFetch: stableFetch });
+    const report2 = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd }, world2.deps))._unsafeUnwrap(),
+    );
+    const file2 = readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8');
+
+    expect(report1.ok).toBe(true);
+    expect(report2.ok).toBe(true);
+    expect(report1.git.dirty).toBe(false);
+    expect(report2.git.dirty).toBe(false);
+    expect(file2).toBe(file1);
+  });
+
+  it('F5: 観測中に中断 (SIGINT/SIGTERM) されたら exit 130 で停止し API プロセス停止とロック解放を行う', async () => {
+    let interrupted = false;
+    let getCalls = 0;
+    const world = createWorld({
+      isInterrupted: () => interrupted,
+      httpFetch: (request) => {
+        if (request.method === 'POST' && new URL(request.url).pathname === QA_RESET_PATH) {
+          return okAsync(newHttpResponse(200, newManifest('default')));
+        }
+        getCalls += 1;
+        if (getCalls === 2) {
+          interrupted = true;
+        }
+        return okAsync(newHttpResponse(200, { ok: true }));
+      },
+    });
+
+    const report = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd: world.cwd }, world.deps))._unsafeUnwrap(),
+    );
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 130,
+      category: 'interrupted',
+      error: { code: 'interrupted' },
+    });
+    expect(world.kills).toEqual([{ pgid: 9101, signal: 'SIGTERM' }]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+    const written = QaSeedReportSchema.parse(
+      JSON.parse(readFileSync(join(world.cwd, '.keel', 'qa-seed.json'), 'utf8')),
+    );
+    expect(written.ok).toBe(false);
+    expect(written.exitCode).toBe(130);
   });
 });

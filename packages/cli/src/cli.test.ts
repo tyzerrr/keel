@@ -925,25 +925,35 @@ describe('runCli の qa seed', () => {
 
   const createSeedIo = (options?: { readonly onGetStatus?: number }) => {
     const cwd = createTempProject();
-    let exitCodeState: ExitCode | null = null;
+    const spawnedDaemons: { readonly pid: number; exitCode: ExitCode | null }[] = [];
+    let nextPid = 9101;
     const qaSeed: QaSeedDeps = {
       now: () => 1_000,
       newRunId: () => RUN_ID,
       env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
       homeDir: DirectoryPathSchema.parse('/home/tester'),
       checkPortAvailable: () => okAsync(true),
-      spawnDaemon: (params) =>
-        ok({
+      spawnDaemon: (params) => {
+        const daemon: { readonly pid: number; exitCode: ExitCode | null } = {
+          pid: nextPid++,
+          exitCode: null,
+        };
+        spawnedDaemons.push(daemon);
+        return ok({
           name: params.name,
-          pid: ProcessIdSchema.parse(9101),
+          pid: ProcessIdSchema.parse(daemon.pid),
           logPath: params.logPath,
-          exitCode: () => exitCodeState,
-        }),
+          exitCode: () => daemon.exitCode,
+        });
+      },
       probeHealth: () => okAsync({ status: 200, runId: RUN_ID }),
       currentPid: () => ProcessIdSchema.parse(4242),
       isProcessAlive: () => false,
-      killProcessGroup: () => {
-        exitCodeState = ExitCodeSchema.parse(143);
+      killProcessGroup: (request) => {
+        const target = spawnedDaemons.find((daemon) => daemon.pid === request.pgid);
+        if (target !== undefined) {
+          target.exitCode = ExitCodeSchema.parse(143);
+        }
       },
       sleep: () => okAsync(undefined),
       isInterrupted: () => false,
