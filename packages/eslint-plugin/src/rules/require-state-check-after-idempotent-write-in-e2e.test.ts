@@ -360,6 +360,11 @@ ruleTester.run(
           });
         `,
       },
+      {
+        name: 'JSX のあるファイルで React から得た値を通しても、余分に報告しない',
+        filename: '/repo/e2e/qa/clients.list.qa.spec.tsx',
+        code: "import React from 'react'; import { test } from '../fixtures.ts'; test('[QA-clients.list-C09][B2B:idempotency] t', async ({ qa }) => { await qa.apiRequest('POST', path, { data }); await React.useRef(qa).current.apiRequest('GET', path); }); export const View = () => <i />;",
+      },
     ],
     invalid: [
       {
@@ -702,6 +707,12 @@ ruleTester.run(
             await h25(qa);
           });
         `,
+        errors: [{ messageId: 'requireStateCheckAfterIdempotentWrite' }],
+      },
+      {
+        name: 'JSX のあるファイルで React から得た値を通しても見逃さない',
+        filename: '/repo/e2e/qa/clients.list.qa.spec.tsx',
+        code: "import React from 'react'; import { test } from '../fixtures.ts'; test('[QA-clients.list-C09][B2B:idempotency] t', async ({ qa }) => { const api = React.useRef(qa).current; await api.apiRequest('POST', '/api/clients', { data }); }); export const View = () => <i />;",
         errors: [{ messageId: 'requireStateCheckAfterIdempotentWrite' }],
       },
     ],
