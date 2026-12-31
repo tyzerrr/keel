@@ -3,6 +3,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -18,7 +19,12 @@ import { classifyQaDelta, readQaDelta } from './qa-delta.ts';
 import { QaChangedFileSchema, type QaDelta } from './qa-delta.type.ts';
 import { QaUnverifiedDeltaSchema } from './qa-mark.type.ts';
 import { runExec } from './runner.ts';
-import { CheckResultSchema, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
+import {
+  CheckResultSchema,
+  DirectoryPathSchema,
+  type ExecParams,
+  type ExecRunner,
+} from './runner.type.ts';
 
 const REGULAR = '100644';
 const EXECUTABLE = '100755';
@@ -73,7 +79,7 @@ describe('classifyQaDelta', () => {
     });
   });
 
-  it.each(['644', '1006440', '10064a'])(
+  it.each(['644', '1006440', '10064a', '100648'])(
     '6 桁の 8 進でないモード %j は、変更として受けない',
     (mode) => {
       expect(
@@ -148,6 +154,30 @@ const readAfter = async (change: (cwd: string) => void): Promise<QaDelta> => {
   const { cwd, prHeadSha } = createRepo();
   change(cwd);
   return (await read({ cwd, prHeadSha, testedSha: commitAll(cwd) }))._unsafeUnwrap();
+};
+
+const OID_BYTES = 20;
+const COMMIT_DATA_BYTES = 36;
+
+const readChunkOffset = (graph: Buffer, id: string): number => {
+  const entries = Array.from({ length: graph.readUInt8(6) + 1 }, (_, index) => 8 + index * 12);
+  const at = entries.find((entry) => graph.toString('latin1', entry, entry + 4) === id) ?? 0;
+  return Number(graph.readBigUInt64BE(at + 4));
+};
+
+const forgeParentInCommitGraph = (cwd: string, child: QaSha, parent: QaSha): void => {
+  git(cwd, '-c', 'commitGraph.generationVersion=1', 'commit-graph', 'write', '--reachable');
+  const file = join(cwd, '.git/objects/info/commit-graph');
+  const graph = readFileSync(file);
+  const names = readChunkOffset(graph, 'OIDL');
+  const data = readChunkOffset(graph, 'CDAT');
+  const indexOf = (sha: QaSha): number =>
+    graph.subarray(names, data).indexOf(Buffer.from(sha, 'hex')) / OID_BYTES;
+  const entry = data + indexOf(child) * COMMIT_DATA_BYTES;
+  graph.writeUInt32BE(indexOf(parent), entry + OID_BYTES);
+  graph.writeUInt32BE(8 + (graph.readUInt32BE(entry + OID_BYTES + 8) % 4), entry + OID_BYTES + 8);
+  chmodSync(file, 0o644);
+  writeFileSync(file, graph);
 };
 
 const outside = (...paths: readonly string[]) => ({
@@ -314,6 +344,35 @@ describe('readQaDelta（実際の git）', () => {
     });
   });
 
+  it('コミットグラフのファイルで親を書き足しても、元の履歴で比べる', async () => {
+    const { cwd, prHeadSha } = createRepo();
+    git(cwd, 'checkout', '-q', '--orphan', 'unrelated');
+    write(cwd, 'e2e/qa/added.qa.spec.ts');
+    const testedSha = commitAll(cwd);
+    forgeParentInCommitGraph(cwd, testedSha, prHeadSha);
+
+    expect((await read({ cwd, prHeadSha, testedSha }))._unsafeUnwrap()).toEqual({
+      kind: 'other',
+      reason: 'not_descendant',
+    });
+  });
+
+  it('ID の桁数が違えば、その名前のタグがあっても、コミットと読まずに失敗を返す', async () => {
+    const { cwd, prHeadSha } = createRepo();
+    write(cwd, SUITE_FILE, 'export const changed = 1;\n');
+    const testedSha = commitAll(cwd);
+    const tag = QaShaSchema.parse('f'.repeat(64));
+    git(cwd, 'update-ref', `refs/tags/${tag}`, testedSha);
+    const forged = await read({ cwd, prHeadSha, testedSha: tag });
+    git(cwd, 'update-ref', `refs/tags/${tag}`, prHeadSha);
+    const reversed = await read({ cwd, prHeadSha: tag, testedSha });
+
+    expect([forged, reversed].map((result) => result._unsafeUnwrapErr())).toEqual([
+      { code: 'commits_not_comparable' },
+      { code: 'commits_not_comparable' },
+    ]);
+  });
+
   it('手元に無いコミットは、other と決めずに失敗を返す', async () => {
     const { cwd, prHeadSha } = createRepo();
     const missing = QaShaSchema.parse('1'.repeat(40));
@@ -352,6 +411,46 @@ const newRawChange = (oldObject: string, newObject: string): string =>
 describe('readQaDelta（git の失敗と、読めない出力）', () => {
   const request = { cwd: '/repo', prHeadSha: HEAD, testedSha: TESTED };
 
+  it('祖先の関係も差分も、設定と手元の書き換えに左右されない引数で調べる', async () => {
+    const calls: ExecParams[] = [];
+    await read(request, (params) => {
+      calls.push(params);
+      return newFakeGit({})(params);
+    });
+    const isolated = [
+      'GIT_GRAFT_FILE=/dev/null',
+      'git',
+      '--no-pager',
+      '--no-replace-objects',
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'core.commitGraph=false',
+    ];
+    const shared = { name: 'git', command: 'env', cwd: '/repo', timeoutMs: 60_000 };
+
+    expect(calls).toEqual([
+      { ...shared, args: [...isolated, 'merge-base', '--is-ancestor', HEAD, TESTED] },
+      {
+        ...shared,
+        args: [
+          ...isolated,
+          'diff-tree',
+          '-r',
+          '-z',
+          '--raw',
+          '--no-abbrev',
+          '--no-renames',
+          '--no-relative',
+          '--ignore-submodules=none',
+          HEAD,
+          TESTED,
+          '--',
+        ],
+      },
+    ]);
+  });
+
   it('git を実行できなければ git_unavailable', async () => {
     const result = await read(request, () => errAsync(newInternalError('spawn failed')));
     expect(result._unsafeUnwrapErr()).toEqual({ code: 'git_unavailable' });
@@ -369,10 +468,29 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     expect(result._unsafeUnwrapErr()).toEqual({ code: 'diff_unavailable' });
   });
 
+  it('64 桁の ID の差分も読める', async () => {
+    const stdout = newRawChange('c'.repeat(64), 'd'.repeat(64));
+    const long = {
+      cwd: '/repo',
+      prHeadSha: QaShaSchema.parse('a'.repeat(64)),
+      testedSha: QaShaSchema.parse('b'.repeat(64)),
+    };
+    expect((await read(long, newFakeGit({ stdout })))._unsafeUnwrap()).toEqual({ kind: 'suite' });
+  });
+
+  it('ファイルの種類の変更（状態 T）も読める', async () => {
+    const stdout = `:100644 120000 ${OBJECTS} T\0${SUITE_FILE}\0`;
+    expect((await read(request, newFakeGit({ stdout })))._unsafeUnwrap()).toEqual(
+      outside(SUITE_FILE),
+    );
+  });
+
   it.each([
     ['パスが無い', `:100644 100644 ${OBJECTS} M\0`],
     ['空のパス', `:100644 100644 ${OBJECTS} M\0\0`],
     ['見出しの形が違う', `${SUITE_FILE}\0${SUITE_FILE}\0`],
+    ['見出しの前に余分な文字がある', `x:100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
+    ['ID が大文字', newRawChange('C'.repeat(40), 'D'.repeat(40))],
     ['状態の文字を知らない', `:100644 100644 ${OBJECTS} X\0${SUITE_FILE}\0`],
     ['状態に数が付く', `:100644 100644 ${OBJECTS} M100\0${SUITE_FILE}\0`],
     ['元の ID が 16 進でない', newRawChange('z'.repeat(40), 'd'.repeat(40))],

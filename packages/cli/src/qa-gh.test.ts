@@ -77,7 +77,15 @@ describe('runQaGh', () => {
       timeoutMs: 60_000,
       passEnv: GITHUB_ENV_NAMES,
     });
-    expect(GITHUB_ENV_NAMES).toContain('GH_TOKEN');
+    expect(GITHUB_ENV_NAMES).toEqual([
+      'GH_TOKEN',
+      'GITHUB_TOKEN',
+      'GH_ENTERPRISE_TOKEN',
+      'GITHUB_ENTERPRISE_TOKEN',
+      'GH_HOST',
+      'GH_CONFIG_DIR',
+      'XDG_CONFIG_HOME',
+    ]);
   });
 
   it('制限時間を指定できる', async () => {
@@ -125,6 +133,8 @@ describe('runQaGh', () => {
     'repos/example/../releases',
     'repos/example/./releases',
     'repos/example/../other/app/releases',
+    'repos/example/app?x=1/releases',
+    'repos/example/a b/releases',
     'repos/example/app/{owner}',
     'repos/-X/app/releases',
     'https://example.com/repos/example/app/releases',
@@ -265,10 +275,42 @@ describe('gh の失敗の種類', () => {
     ['別の文の中の release not found', 1, 'HTTP 500: release not found in cache', 'gh_failed', 500],
     ['行の途中の Unknown JSON field', 1, 'error: Unknown JSON field: "x"', 'gh_failed', null],
     ['範囲の外の HTTP の番号', 1, 'HTTP 999: unknown', 'gh_failed', null],
+    ['行の途中の release not found', 1, 'error: release not found', 'gh_failed', null],
+    ['release not found で始まる別の文', 1, 'release not found in cache', 'gh_failed', null],
+    ['100 より小さい HTTP の番号', 1, 'HTTP 099: unknown', 'gh_failed', null],
+    ['いちばん小さい HTTP の番号', 1, 'HTTP 100: unknown', 'gh_failed', 100],
+    ['いちばん大きい HTTP の番号', 1, 'HTTP 599: unknown', 'gh_failed', 599],
+    ['599 より大きい HTTP の番号', 1, 'HTTP 600: unknown', 'gh_failed', null],
+    [
+      '求めた項目を知らない（前の行に警告がある）',
+      1,
+      'warning: x\nUnknown JSON field: "isImmutable"',
+      'gh_output_invalid',
+      null,
+    ],
     ['そのほか', 1, `HTTP 422: Validation Failed (${API})`, 'gh_failed', 422],
     ['説明の無い失敗', 1, '', 'gh_failed', null],
   ])('%s', async (_name, exitCode, stderr, code, httpStatus) => {
     expect(await failWith(stderr, exitCode)).toEqual({ code, command: 'release view', httpStatus });
+  });
+
+  it.each([
+    ...[401, 403, 404, 429].flatMap((status) => [`XHTTP ${status}: x`, `HTTP ${status}0: x`]),
+    'HTTP 0404: x',
+    'redial tcp: x',
+    'dial tcpx: x',
+  ])('語の途中の %j は、種類の手がかりにしない', async (stderr) => {
+    expect(await failWith(stderr)).toMatchObject({ code: 'gh_failed', httpStatus: null });
+  });
+
+  it.each([
+    ['Unknown JSON field: "rate limit"', 'gh_output_invalid'],
+    ['HTTP 401: API rate limit exceeded', 'gh_rate_limited'],
+    ['HTTP 401: Resource not accessible', 'gh_unauthenticated'],
+    ['HTTP 404: Resource not accessible', 'gh_permission_denied'],
+    ['HTTP 404: error connecting to api.github.com', 'gh_not_found'],
+  ])('2 つの種類に当たる %j は、先に見る種類にする', async (stderr, code) => {
+    expect((await failWith(stderr)).code).toBe(code);
   });
 });
 
@@ -308,6 +350,20 @@ describe('失敗の文面', () => {
     messages.forEach((message) => {
       expect(message).toContain('gh release upload');
     });
+  });
+
+  it.each([
+    ['gh_unavailable', 'GitHub CLI を入れて'],
+    ['gh_timed_out', '時間内に終わりません'],
+    ['gh_unreachable', 'ネットワークを確認'],
+    ['gh_unauthenticated', 'ログインし直して'],
+    ['gh_rate_limited', '時間をおいて'],
+    ['gh_permission_denied', 'トークンの権限を確認'],
+    ['gh_not_found', '対象が見つからない'],
+    ['gh_failed', '同じコマンドを手で実行'],
+    ['gh_output_invalid', '出力を解釈できません'],
+  ] as const)('%s の文面は「%s」と案内する', (code, guidance) => {
+    expect(describeQaGhIssue({ code, command: 'api', httpStatus: null })).toContain(guidance);
   });
 
   it('HTTP の番号があれば書く', async () => {
