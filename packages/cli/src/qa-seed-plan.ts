@@ -11,7 +11,7 @@ import {
 import { err, ok, Result } from 'neverthrow';
 import { z } from 'zod';
 import type { ApiPath, FeatureMap, RoleName, SeedScenario } from './featuremap.type.ts';
-import type { QaFailure, QaHttpStatus } from './qa.type.ts';
+import type { QaFailure, QaHttpStatus, QaRunId } from './qa.type.ts';
 import { newQaFailure } from './qa-guard.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
@@ -408,14 +408,21 @@ export const summarizeQaSeedResponse = (params: {
   );
 };
 
+const containsRunId = (value: string, runId: QaRunId): boolean => value.includes(runId);
+
 const diffValues = (params: {
   readonly left: QaSeedJsonValue;
   readonly right: QaSeedJsonValue;
   readonly path: string;
   readonly volatiles: QaSeedJsonPath[];
+  readonly runId: QaRunId;
 }): QaSeedJsonValue => {
-  const { left, right, path, volatiles } = params;
-  if (Object.is(left, right)) {
+  const { left, right, path, volatiles, runId } = params;
+  if (typeof left === 'string' && typeof right === 'string') {
+    if (!Object.is(left, right) || containsRunId(left, runId) || containsRunId(right, runId)) {
+      volatiles.push(newJsonPath(path));
+      return QA_SEED_VOLATILE_MARKER;
+    }
     return left;
   }
   const leftArray = JsonArraySchema.safeParse(left);
@@ -431,6 +438,7 @@ const diffValues = (params: {
         right: rightArray.data[index] ?? null,
         path: `${path}[${index}]`,
         volatiles,
+        runId,
       }),
     );
   }
@@ -456,10 +464,14 @@ const diffValues = (params: {
             right: rightObject.data[key] ?? null,
             path: childPath,
             volatiles,
+            runId,
           }),
         ];
       }),
     );
+  }
+  if (Object.is(left, right)) {
+    return left;
   }
   volatiles.push(newJsonPath(path));
   return QA_SEED_VOLATILE_MARKER;
@@ -516,8 +528,9 @@ const reconcileObservation = (params: {
   readonly second: QaSeedObservation;
   readonly index: number;
   readonly volatiles: QaSeedJsonPath[];
+  readonly runId: QaRunId;
 }): Result<QaSeedObservation, QaFailure> => {
-  const { first, second, index, volatiles } = params;
+  const { first, second, index, volatiles, runId } = params;
   if (
     first.scenario !== second.scenario ||
     first.tenant !== second.tenant ||
@@ -563,6 +576,7 @@ const reconcileObservation = (params: {
           right: rightJson,
           path: `$.observations[${index}].body`,
           volatiles,
+          runId,
         });
         return validateZodSchema(QaSeedObservationBodySchema, mergedBody)
           .andThen((body) =>
@@ -591,8 +605,9 @@ const reconcileObservation = (params: {
 export const reconcileQaSeedPasses = (params: {
   readonly first: QaSeedPassResult;
   readonly second: QaSeedPassResult;
+  readonly runId: QaRunId;
 }): Result<QaSeedReconciled, QaFailure> => {
-  const { first, second } = params;
+  const { first, second, runId } = params;
   if (first.observations.length !== second.observations.length) {
     return err(
       newQaFailure({
@@ -622,6 +637,7 @@ export const reconcileQaSeedPasses = (params: {
         right: rightManifests,
         path: '$.manifests',
         volatiles,
+        runId,
       });
       return validateZodSchema(QaSeedManifestMapSchema, merged).mapErr((error) =>
         newQaFailure({
@@ -646,7 +662,7 @@ export const reconcileQaSeedPasses = (params: {
                 message: `2 回目の観測 index=${index} が欠落しています`,
               }),
             )
-          : reconcileObservation({ first: firstObs, second: secondObs, index, volatiles });
+          : reconcileObservation({ first: firstObs, second: secondObs, index, volatiles, runId });
       }),
     ).map((observations) => ({
       manifests,

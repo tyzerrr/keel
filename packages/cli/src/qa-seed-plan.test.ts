@@ -1,7 +1,7 @@
 import { QA_ROLE_HEADER, QA_TENANT_HEADER, QA_USER_HEADER } from '@keel/runtime/qa-protocol';
 import { describe, expect, it } from 'vitest';
 import { type FeatureMap, FeatureMapSchema } from './featuremap.type.ts';
-import { QaHttpStatusSchema } from './qa.type.ts';
+import { QaHttpStatusSchema, type QaRunId, QaRunIdSchema } from './qa.type.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import {
   QA_SEED_MAX_BODY_BYTES,
@@ -17,6 +17,9 @@ import {
   reconcileQaSeedPasses,
   summarizeQaSeedResponse,
 } from './qa-seed-plan.ts';
+
+const RUN_ID_1 = QaRunIdSchema.parse('qr_20261231_015802_118c3cd1');
+const RUN_ID_2 = QaRunIdSchema.parse('qr_20261231_020311_99aabbcc');
 
 const LOCAL_PATHS = QaLocalPathsSchema.parse({
   projects: ['/workspace/app'],
@@ -64,7 +67,7 @@ const newFeatureMap = (overrides?: {
 
 const newRawManifest = (
   scenario = 'alpha',
-  overrides?: { readonly epoch?: string; readonly id?: string },
+  overrides?: { readonly epoch?: string; readonly id?: string; readonly label?: string },
 ) => ({
   schemaVersion: 1,
   scenario,
@@ -88,7 +91,7 @@ const newRawManifest = (
           id: overrides?.id ?? '11111111-1111-4111-8111-111111111111',
           state: 'active',
           version: 1,
-          label: 'Invoice 1',
+          label: overrides?.label ?? 'Invoice 1',
         },
       },
     },
@@ -104,7 +107,7 @@ const newRawManifest = (
 
 const parseManifest = (
   scenario = 'alpha',
-  overrides?: { readonly epoch?: string; readonly id?: string },
+  overrides?: { readonly epoch?: string; readonly id?: string; readonly label?: string },
 ): QaSeedManifest => {
   const firstFeature = newFeatureMap({ scenarios: [scenario] }).features[0];
   if (firstFeature === undefined) {
@@ -337,7 +340,7 @@ describe('reconcileQaSeedPasses', () => {
       ],
     };
 
-    const reconciled = reconcileQaSeedPasses({ first, second })._unsafeUnwrap();
+    const reconciled = reconcileQaSeedPasses({ first, second, runId: RUN_ID_1 })._unsafeUnwrap();
     expect(reconciled.observations[0]?.body).toEqual({
       kind: 'json',
       truncated: false,
@@ -377,12 +380,138 @@ describe('reconcileQaSeedPasses', () => {
       ],
     };
 
-    const failure = reconcileQaSeedPasses({ first, second })._unsafeUnwrapErr();
+    const failure = reconcileQaSeedPasses({ first, second, runId: RUN_ID_1 })._unsafeUnwrapErr();
     expect(failure).toMatchObject({
       exitCode: 1,
       category: 'check_failed',
       code: 'seed_status_unstable',
       phase: 'OBSERVE',
     });
+  });
+
+  it('実行 ID と同じ値・含む値は 2 回一致しても <volatile> になり、別実行 ID の 2 回が一致し無関係な値は保つ', () => {
+    const healthStep = QaSeedStepSchema.parse({
+      scenario: 'alpha',
+      tenant: 'tenant-a',
+      role: 'admin',
+      method: 'GET',
+      path: '/api/health',
+    });
+    const runWithId = (runId: QaRunId) => {
+      const manifest = parseManifest('alpha');
+      const obs = summarizeQaSeedResponse({
+        step: healthStep,
+        status: status(200),
+        bodyText: JSON.stringify({
+          ok: true,
+          runId,
+          detail: `boot:${runId}`,
+          fallback: { runId: 'static-not-run-id' },
+          service: 'api',
+          tags: ['stable', `tag-${runId}`],
+        }),
+        localPaths: LOCAL_PATHS,
+      })._unsafeUnwrap();
+      const pass: QaSeedPassResult = {
+        manifests: { [healthStep.scenario]: manifest },
+        observations: [obs],
+      };
+      return reconcileQaSeedPasses({ first: pass, second: pass, runId })._unsafeUnwrap();
+    };
+
+    const reconciled1 = runWithId(RUN_ID_1);
+    const reconciled2 = runWithId(RUN_ID_2);
+
+    expect(reconciled1).toEqual(reconciled2);
+    expect(reconciled1.observations[0]?.body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: {
+        detail: QA_SEED_VOLATILE_MARKER,
+        fallback: { runId: 'static-not-run-id' },
+        ok: true,
+        runId: QA_SEED_VOLATILE_MARKER,
+        service: 'api',
+        tags: ['stable', QA_SEED_VOLATILE_MARKER],
+      },
+    });
+    expect(reconciled1.volatiles).toEqual([
+      '$.observations[0].body.value.detail',
+      '$.observations[0].body.value.runId',
+      '$.observations[0].body.value.tags[1]',
+    ]);
+  });
+
+  it('一覧の pagination・エラーの code・manifest に実行 ID が含まれる場合も <volatile> と volatiles に記録する', () => {
+    const listStep = QaSeedStepSchema.parse({
+      scenario: 'alpha',
+      tenant: 'tenant-a',
+      role: 'admin',
+      method: 'GET',
+      path: '/api/invoices',
+    });
+    const deniedStep = QaSeedStepSchema.parse({
+      scenario: 'alpha',
+      tenant: 'tenant-a',
+      role: 'viewer',
+      method: 'GET',
+      path: '/api/settings',
+    });
+    const runWithId = (runId: QaRunId) => {
+      const manifest = parseManifest('alpha', { label: `Invoice ${runId}` });
+      const listObs = summarizeQaSeedResponse({
+        step: listStep,
+        status: status(200),
+        bodyText: JSON.stringify({
+          items: [{ id: 'inv-1' }],
+          pagination: { page: 1, limit: 20, nextCursor: `cursor_${runId}`, total: 1 },
+        }),
+        localPaths: LOCAL_PATHS,
+      })._unsafeUnwrap();
+      const dynamicErrorObs = summarizeQaSeedResponse({
+        step: deniedStep,
+        status: status(403),
+        bodyText: JSON.stringify({ error: { code: `ERR_${runId}` } }),
+        localPaths: LOCAL_PATHS,
+      })._unsafeUnwrap();
+      const staticErrorObs = summarizeQaSeedResponse({
+        step: deniedStep,
+        status: status(403),
+        bodyText: JSON.stringify({ error: { code: 'PERMISSION_DENIED' } }),
+        localPaths: LOCAL_PATHS,
+      })._unsafeUnwrap();
+      const pass: QaSeedPassResult = {
+        manifests: { [listStep.scenario]: manifest },
+        observations: [listObs, dynamicErrorObs, staticErrorObs],
+      };
+      return reconcileQaSeedPasses({ first: pass, second: pass, runId })._unsafeUnwrap();
+    };
+
+    const reconciled1 = runWithId(RUN_ID_1);
+    const reconciled2 = runWithId(RUN_ID_2);
+
+    expect(reconciled1).toEqual(reconciled2);
+    expect(
+      reconciled1.manifests[listStep.scenario]?.entities['tenant-a'].invoices?.first?.label,
+    ).toBe(QA_SEED_VOLATILE_MARKER);
+    expect(reconciled1.observations[0]?.body).toEqual({
+      kind: 'list',
+      itemCount: 1,
+      pagination: { limit: 20, nextCursor: QA_SEED_VOLATILE_MARKER, page: 1, total: 1 },
+      firstItemKeys: ['id'],
+    });
+    expect(reconciled1.observations[1]?.body).toEqual({
+      kind: 'error',
+      code: QA_SEED_VOLATILE_MARKER,
+    });
+    expect(reconciled1.observations[2]?.body).toEqual({
+      kind: 'error',
+      code: 'PERMISSION_DENIED',
+    });
+    expect(reconciled1.volatiles).toEqual([
+      '$.manifests.alpha.entities["tenant-a"].invoices.first.label',
+      '$.observations[0].body.pagination.nextCursor',
+      '$.observations[1].body.code',
+    ]);
   });
 });
