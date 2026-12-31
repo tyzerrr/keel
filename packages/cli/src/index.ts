@@ -68,17 +68,21 @@ export {
   checkQaEvidence,
   newQaEvidenceAssetName,
   parseQaEvidenceAssetName,
-  parseQaEvidenceReleaseTag,
   readQaEvidence,
+  resolveQaEvidenceReleaseTag,
 } from './qa-evidence.ts';
 export {
   type QaEvidence,
   type QaEvidenceAssetName,
   type QaEvidenceCheckRequest,
   type QaEvidenceFacts,
+  type QaEvidenceHistory,
+  type QaEvidenceInconsistency,
   type QaEvidenceIssue,
+  type QaEvidenceKind,
   type QaEvidenceManifest,
   QaEvidenceManifestSchema,
+  type QaEvidencePath,
   type QaEvidenceReleaseTag,
 } from './qa-evidence.type.ts';
 export {
@@ -95,6 +99,7 @@ export {
   type QaMark,
   type QaMarkIssue,
   QaMarkIssueSchema,
+  type QaMarkItem,
   type QaMarkLine,
   QaMarkSchema,
 } from './qa-mark.type.ts';
