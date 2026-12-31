@@ -631,6 +631,109 @@ describe('extractQaObservedCalls', () => {
     ]);
   });
 
+  it('responseIds を持つ観測はその一覧ごと取り出し、持たない観測には項目を足さない', () => {
+    const title = '[QA-invoices.detail-T01][B2B:tenant-isolation] 添付は他テナントから消せない';
+    const observation = {
+      method: 'POST',
+      path: '/api/invoices/inv-1/attachments',
+      status: 201,
+      via: 'apiRequest',
+      actor: { tenant: 'tenant-a', role: 'admin' },
+      declared: false,
+    };
+    const report = newPlaywrightReport([
+      {
+        title,
+        file: 'qa/invoices.qa.spec.ts',
+        line: 12,
+        tags: [],
+        tests: [
+          {
+            expectedStatus: 'passed',
+            results: [
+              {
+                status: 'passed',
+                attachments: [
+                  {
+                    name: 'keel-api-observations',
+                    contentType: 'application/json',
+                    body: encodeAttachment([
+                      { ...observation, responseIds: ['att-1', 'user-1'] },
+                      observation,
+                    ]),
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    const extracted = extractQaObservedCalls({ report, cwd });
+
+    const call = {
+      caseKey: `e2e/qa/invoices.qa.spec.ts:12:${title}`,
+      testId: 'QA-invoices.detail-T01',
+      category: 'T',
+      method: 'POST',
+      path: '/api/invoices/inv-1/attachments',
+      status: 201,
+      role: 'admin',
+      tenant: 'tenant-a',
+    };
+    expect(QaObservationExtractionSchema.safeParse(extracted).success).toBe(true);
+    expect(extracted.unreadable).toEqual([]);
+    expect(extracted.calls).toStrictEqual([{ ...call, responseIds: ['att-1', 'user-1'] }, call]);
+  });
+
+  it('responseIds が空でない文字列の配列でない添付は schema_mismatch として読まない', () => {
+    const title = '[QA-invoices.detail-T02][B2B:tenant-isolation] 壊れた responseIds';
+    const newResult = (responseIds: unknown) => ({
+      status: 'passed',
+      attachments: [
+        {
+          name: 'keel-api-observations',
+          contentType: 'application/json',
+          body: encodeAttachment([
+            {
+              method: 'POST',
+              path: '/api/invoices/inv-1/attachments',
+              status: 201,
+              via: 'apiRequest',
+              actor: { tenant: 'tenant-a', role: 'admin' },
+              declared: false,
+              responseIds,
+            },
+          ]),
+        },
+      ],
+    });
+    const report = newPlaywrightReport([
+      {
+        title,
+        file: 'qa/invoices.qa.spec.ts',
+        line: 20,
+        tags: [],
+        tests: [
+          {
+            expectedStatus: 'passed',
+            results: [newResult('att-1'), newResult([1]), newResult([''])],
+          },
+        ],
+      },
+    ]);
+
+    const extracted = extractQaObservedCalls({ report, cwd });
+
+    expect(extracted.calls).toEqual([]);
+    expect(extracted.unreadable.map((item) => item.reason)).toEqual([
+      'schema_mismatch',
+      'schema_mismatch',
+      'schema_mismatch',
+    ]);
+  });
+
   it('添付欠落・壊れた base64・壊れた JSON・スキーマ不一致の result は calls を空にし unreadable に理由を残す（添付無しは含めない）', () => {
     const title = '[QA-clients.list-R01][B2B:error-order-401-403-400-404] 検証';
     const unparsedTitle = '規約外のテスト';

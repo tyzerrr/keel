@@ -333,6 +333,7 @@ export const extractQaObservedCalls = (params: {
                     status: entry.status,
                     role: entry.actor?.role ?? null,
                     tenant: entry.actor?.tenant ?? null,
+                    ...(entry.responseIds === undefined ? {} : { responseIds: entry.responseIds }),
                   }),
                 ),
                 unreadable: [],
