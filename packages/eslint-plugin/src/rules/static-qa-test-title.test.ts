@@ -116,11 +116,11 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
     },
     {
-      name: 'F1: 印の後ろに空白のない 8 万文字が続いても、長さに見合う時間で判定する',
+      name: 'F1: 印の後ろに空白のない 32 万文字が続いても、長さに見合う時間で判定する',
       filename,
       code: `
         import { test } from '../fixtures.ts';
-        test.describe('@pending:A4 ${'x'.repeat(80_000)}', () => {});
+        test.describe('@pending:A4 ${'x'.repeat(320_000)}', () => {});
       `,
     },
     {
@@ -312,6 +312,7 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         ['@pending:A4 帳票を A5 判で印刷する', 'A5'],
         ['@pending:A4 と @pending:A5 と A6', 'A6'],
         ['@pending:A4]A5', 'A5'],
+        ['@pending:A4 と A5 と A6', 'A5'],
       ] as const
     ).flatMap(([body, bareId]) => [
       {
