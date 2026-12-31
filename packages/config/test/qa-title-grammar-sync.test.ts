@@ -47,6 +47,16 @@ const SYNCED_QA_GRAMMAR_CONSTANTS: readonly (readonly [
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
   ],
   [
+    'SPEC_ORACLE_PATTERN',
+    'packages/cli/src/qa-guard.ts',
+    'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
+  ],
+  [
+    'B2B_ORACLE_PATTERN',
+    'packages/cli/src/qa-guard.ts',
+    'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
+  ],
+  [
     'PENDING_IN_TITLE_CANDIDATE_PATTERN',
     'packages/cli/src/qa-guard.ts',
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
