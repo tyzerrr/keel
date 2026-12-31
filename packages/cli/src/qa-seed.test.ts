@@ -403,6 +403,120 @@ describe('runQaSeed', () => {
     expect(file1).not.toContain(RUN_ID_2);
   });
 
+  it('応答本文に KEEL_QA_RUN_ID を含む場合も <volatile> と volatiles に記録し、実行 ID だけ違う 2 回の出力が一致する', async () => {
+    const cwd = createTempProject();
+    const featureMap = FeatureMapSchema.parse({
+      ...DEFAULT_FEATURE_MAP,
+      allApis: [
+        { method: 'GET', path: '/api/audit-logs', roles: ['admin'], feature: 'audit' },
+        { method: 'GET', path: '/api/health', roles: ['admin', 'viewer'], feature: 'health' },
+        { method: 'GET', path: '/api/invoices', roles: ['admin', 'viewer'], feature: 'invoices' },
+      ],
+    });
+    const makeFetch =
+      (runId: typeof RUN_ID_1): QaSeedHttpFetch =>
+      (request) => {
+        const pathname = new URL(request.url).pathname;
+        if (request.method === 'POST' && pathname === QA_RESET_PATH) {
+          return okAsync(newHttpResponse(200, newManifest('default')));
+        }
+        if (pathname === '/api/health') {
+          return okAsync(
+            newHttpResponse(200, {
+              ok: true,
+              runId,
+              service: 'api',
+              trace: `req-${runId}`,
+              staticMeta: { runId: 'fixed-value' },
+            }),
+          );
+        }
+        if (pathname === '/api/invoices') {
+          return okAsync(
+            newHttpResponse(200, {
+              items: [{ id: 'inv-1' }],
+              pagination: { page: 1, limit: 20, nextCursor: `cur-${runId}`, total: 1 },
+            }),
+          );
+        }
+        const role = request.headers[QA_ROLE_HEADER];
+        if (role !== 'admin') {
+          return okAsync(newHttpResponse(403, { error: { code: `DENIED_${runId}` } }));
+        }
+        return okAsync(newHttpResponse(404, { error: { code: 'NOT_FOUND' } }));
+      };
+
+    const world1 = createWorld({
+      cwd,
+      runId: RUN_ID_1,
+      featureMap,
+      httpFetch: makeFetch(RUN_ID_1),
+    });
+    const report1 = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd }, world1.deps))._unsafeUnwrap(),
+    );
+    const file1 = readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8');
+
+    const world2 = createWorld({
+      cwd,
+      runId: RUN_ID_2,
+      featureMap,
+      httpFetch: makeFetch(RUN_ID_2),
+    });
+    const report2 = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd }, world2.deps))._unsafeUnwrap(),
+    );
+    const file2 = readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8');
+
+    expect(report1.ok).toBe(true);
+    expect(report2.ok).toBe(true);
+    expect(file2).toBe(file1);
+    expect(file1).not.toContain(RUN_ID_1);
+    expect(file1).not.toContain(RUN_ID_2);
+
+    const healthObs = report1.observations.find(
+      (obs) => obs.path === '/api/health' && obs.tenant === 'tenant-a' && obs.role === 'admin',
+    );
+    expect(healthObs?.body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: {
+        ok: true,
+        runId: QA_SEED_VOLATILE_MARKER,
+        service: 'api',
+        staticMeta: { runId: 'fixed-value' },
+        trace: QA_SEED_VOLATILE_MARKER,
+      },
+    });
+    const invoiceObs = report1.observations.find(
+      (obs) => obs.path === '/api/invoices' && obs.tenant === 'tenant-a' && obs.role === 'admin',
+    );
+    expect(invoiceObs?.body).toEqual({
+      kind: 'list',
+      itemCount: 1,
+      pagination: { limit: 20, nextCursor: QA_SEED_VOLATILE_MARKER, page: 1, total: 1 },
+      firstItemKeys: ['id'],
+    });
+    const viewerAuditObs = report1.observations.find(
+      (obs) => obs.path === '/api/audit-logs' && obs.tenant === 'tenant-a' && obs.role === 'viewer',
+    );
+    expect(viewerAuditObs?.body).toEqual({
+      kind: 'error',
+      code: QA_SEED_VOLATILE_MARKER,
+    });
+    const adminAuditObs = report1.observations.find(
+      (obs) => obs.path === '/api/audit-logs' && obs.tenant === 'tenant-a' && obs.role === 'admin',
+    );
+    expect(adminAuditObs?.body).toEqual({
+      kind: 'error',
+      code: 'NOT_FOUND',
+    });
+    expect(report1.volatiles).toContain('$.observations[1].body.value.runId');
+    expect(report1.volatiles).toContain('$.observations[1].body.value.trace');
+    expect(report1.volatiles).toContain('$.observations[2].body.pagination.nextCursor');
+    expect(report1.volatiles).toContain('$.observations[3].body.code');
+  });
+
   it('2 回でステータスが変わったら置き換えずに seed_status_unstable で失敗し、ok: false を書き出す', async () => {
     let settingsCalls = 0;
     const world = createWorld({
