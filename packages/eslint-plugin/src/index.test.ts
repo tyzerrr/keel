@@ -230,8 +230,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(48);
-    expect(strictKeys.size).toBe(75);
+    expect(recommendedKeys.size).toBe(47);
+    expect(strictKeys.size).toBe(74);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -247,7 +247,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(123);
+    expect(severities).toHaveLength(121);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -459,12 +459,6 @@ describe('@keel/eslint-plugin', () => {
   });
 
   it.each([
-    [
-      'recommended',
-      'require-keel-context',
-      '/repo/apps/api/src/adapter/presentation/invoice/routes.ts',
-      "import { OpenAPIHono } from '@hono/zod-openapi'; const app = new OpenAPIHono(); app.openapi(listRoute, (c) => c.json([]));",
-    ],
     [
       'recommended',
       'no-zod-trim-after-check',

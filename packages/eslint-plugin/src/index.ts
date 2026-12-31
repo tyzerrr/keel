@@ -58,7 +58,6 @@ import { requireIdempotencyStoreInAppRule } from './rules/require-idempotency-st
 import { requireIdempotencyUniqueIndexRule } from './rules/require-idempotency-unique-index.ts';
 import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts';
 import { requireKeelDatabaseClientInRepositoryRule } from './rules/require-keel-database-client-in-repository.ts';
-import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
 import { requireQaResetInQaSpecRule } from './rules/require-qa-reset-in-qa-spec.ts';
 import { requireQueryKeyFactoryRule } from './rules/require-query-key-factory.ts';
@@ -111,7 +110,6 @@ export const rules = {
   'no-event-read-in-deferred-callback': noEventReadInDeferredCallbackRule,
   'no-untyped-web-api': noUntypedWebApiRule,
   'no-js-import-extension': noJsImportExtensionRule,
-  'require-keel-context': requireKeelContextRule,
   'no-zod-trim-after-check': noZodTrimAfterCheckRule,
   'no-unescaped-like-pattern': noUnescapedLikePatternRule,
   'no-non-strict-zod-object': noNonStrictZodObjectRule,
@@ -188,7 +186,6 @@ const recommendedRules = {
   '@keel/no-query-cache-call-in-render': 'error',
   '@keel/no-event-read-in-deferred-callback': 'error',
   '@keel/no-js-import-extension': 'error',
-  '@keel/require-keel-context': 'error',
   '@keel/no-zod-trim-after-check': 'error',
   '@keel/no-unescaped-like-pattern': 'error',
   '@keel/require-keel-base-columns': 'error',
