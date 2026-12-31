@@ -534,7 +534,8 @@ describe('publishQaEvidence が上げる前に止まる場合', () => {
       newAsset(Buffer.from('x'), { name: `other-${index}.tar` }),
     );
     const github = createGitHub({ release: { ...EMPTY, assets } });
-    expect((await publish(github, createFile().path)).isOk()).toBe(true);
+    const { path, content } = createFile();
+    expect((await publish(github, path))._unsafeUnwrap()).toEqual(newReceipt(content, 'uploaded'));
   });
 });
 
@@ -544,9 +545,9 @@ describe('publishQaEvidence の、変更できない設定の調べ方', () => {
     ['見る権限が無い（403）', 'gh: Resource not accessible by personal access token (HTTP 403)'],
   ])('%s なら続け、作った Release が変更できなければ止まる', async (_name, stderr) => {
     const immutableReleases = { exitCode: 1, stderr };
-    expect((await publish(createGitHub({ immutableReleases }), createFile().path)).isOk()).toBe(
-      true,
-    );
+    const { path, content } = createFile();
+    const allowed = await publish(createGitHub({ immutableReleases }), path);
+    expect(allowed._unsafeUnwrap()).toEqual(newReceipt(content, 'uploaded'));
     const github = createGitHub({ immutableReleases, created: { ...EMPTY, isImmutable: true } });
     expect(await failPublish(github)).toEqual({ code: 'release_immutable' });
     expect(github.listCommands()).not.toContain('release upload');
@@ -575,6 +576,17 @@ describe('publishQaEvidence の gh の失敗', () => {
       expect(github.listCommands().at(-1)).toBe(
         command === 'release create' ? 'release view' : command,
       );
+    },
+  );
+});
+
+describe('publishQaEvidence の読めない出力', () => {
+  it.each(['null', '{}', '{"isDraft":false,"assets":[]}'])(
+    'Release の出力 %j は、「Release が無い」とも読まずに失敗',
+    async (stdout) => {
+      const github = createGitHub({ failures: { 'release view': { stdout } } });
+      expect(await failPublish(github)).toMatchObject({ code: 'gh_output_invalid' });
+      expect(github.listCommands()).toEqual(['repo view', 'release view']);
     },
   );
 });

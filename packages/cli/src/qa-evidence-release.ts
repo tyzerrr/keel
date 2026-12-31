@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
@@ -25,7 +24,7 @@ import {
 } from './qa-evidence-release.type.ts';
 import { readQaGhJson, runQaGh } from './qa-gh.ts';
 import type { QaGhDeps } from './qa-gh.type.ts';
-import { QaMarkCountSchema } from './qa-mark.type.ts';
+import { type QaMarkCount, QaMarkCountSchema } from './qa-mark.type.ts';
 import { type DirectoryPath, DirectoryPathSchema, TimeoutMsSchema } from './runner.type.ts';
 
 const UPLOAD_TIMEOUT_MS = TimeoutMsSchema.parse(600_000);
@@ -35,12 +34,20 @@ const DIGEST_PREFIX = 'sha256:';
 const RELEASE_NOTES =
   'keel qa report が保存した QA の証跡です。製品の版ではありません。QA のコメントから参照しているので、消さないでください。';
 
+const RELEASE_NOT_VISIBLE: QaEvidencePublishIssue = {
+  code: 'gh_not_found',
+  command: 'release view',
+  httpStatus: null,
+};
+
 const readContent = Result.fromThrowable(
   (path: QaFilePath): Uint8Array => readFileSync(path),
   (): QaEvidencePublishIssue => ({ code: 'evidence_unreadable' }),
 );
 
-const directoryOf = (file: QaFilePath): DirectoryPath => DirectoryPathSchema.parse(dirname(file));
+const newByteCount = (content: Uint8Array): QaMarkCount => QaMarkCountSchema.parse(content.length);
+
+const newDirectoryPath = (path: string): DirectoryPath => DirectoryPathSchema.parse(path);
 
 const readUpload = (
   file: QaFilePath,
@@ -65,11 +72,11 @@ const readUpload = (
             }),
           )
           .map((tag) => ({
-            file,
+            directory: newDirectoryPath(dirname(file)),
             audience,
             tag,
             assetName,
-            bytes: QaMarkCountSchema.parse(content.length),
+            bytes: newByteCount(content),
             sha256: facts.evidence,
           }));
       }),
@@ -81,7 +88,7 @@ const viewRelease = ({
 }: QaEvidenceUploadStep): ResultAsync<GhRelease | null, QaEvidencePublishIssue> =>
   readQaGhJson(
     {
-      cwd: directoryOf(upload.file),
+      cwd: upload.directory,
       command: 'release view',
       args: [
         upload.tag,
@@ -90,10 +97,12 @@ const viewRelease = ({
         '--json',
         'isDraft,isImmutable,assets',
       ],
-      schema: GhReleaseSchema.nullable(),
+      schema: GhReleaseSchema,
     },
     deps,
-  ).orElse((issue) => (issue.code === 'gh_not_found' ? okAsync(null) : errAsync(issue)));
+  )
+    .map((release): GhRelease | null => release)
+    .orElse((issue) => (issue.code === 'gh_not_found' ? okAsync(null) : errAsync(issue)));
 
 const requireMutableRepository = ({
   upload,
@@ -101,7 +110,7 @@ const requireMutableRepository = ({
 }: QaEvidenceUploadStep): ResultAsync<void, QaEvidencePublishIssue> =>
   readQaGhJson(
     {
-      cwd: directoryOf(upload.file),
+      cwd: upload.directory,
       command: 'api',
       args: [`repos/${upload.audience.repository}/immutable-releases`],
       schema: GhImmutableReleasesSchema,
@@ -118,13 +127,19 @@ const requireMutableRepository = ({
       enabled ? err<void, QaEvidencePublishIssue>({ code: 'release_immutable' }) : ok(undefined),
     );
 
+const requireRelease = (
+  step: QaEvidenceUploadStep,
+  issueWhenMissing: QaEvidencePublishIssue,
+): ResultAsync<GhRelease, QaEvidencePublishIssue> =>
+  viewRelease(step).andThen((release) => (release === null ? err(issueWhenMissing) : ok(release)));
+
 const createRelease = (
   step: QaEvidenceUploadStep,
 ): ResultAsync<GhRelease, QaEvidencePublishIssue> => {
   const { upload, deps } = step;
   return runQaGh(
     {
-      cwd: directoryOf(upload.file),
+      cwd: upload.directory,
       command: 'release create',
       args: [
         upload.tag,
@@ -140,19 +155,9 @@ const createRelease = (
     },
     deps,
   )
-    .map(
-      (): QaEvidencePublishIssue => ({
-        code: 'gh_not_found',
-        command: 'release view',
-        httpStatus: null,
-      }),
-    )
-    .orElse((issue) => okAsync<QaEvidencePublishIssue>(issue))
-    .andThen((issueWhenMissing) =>
-      viewRelease(step).andThen((release) =>
-        release === null ? err(issueWhenMissing) : ok(release),
-      ),
-    );
+    .mapErr((issue): QaEvidencePublishIssue => issue)
+    .andThen(() => requireRelease(step, RELEASE_NOT_VISIBLE))
+    .orElse((issue) => requireRelease(step, issue));
 };
 
 const openRelease = (step: QaEvidenceUploadStep): ResultAsync<GhRelease, QaEvidencePublishIssue> =>
@@ -187,7 +192,7 @@ const matchAsset = (
 };
 
 const newReceipt = (
-  { file: _file, ...upload }: QaEvidenceUpload,
+  { directory: _directory, ...upload }: QaEvidenceUpload,
   method: QaEvidenceReceipt['method'],
   { url }: GhReleaseAsset,
 ): QaEvidenceReceipt => ({ decision: 'published', method, ...upload, url });
@@ -218,7 +223,7 @@ const uploadAsset = (
 ): ResultAsync<QaEvidenceReceipt, QaEvidencePublishIssue> =>
   runQaGh(
     {
-      cwd: directoryOf(step.upload.file),
+      cwd: step.upload.directory,
       command: 'release upload',
       args: [step.upload.tag, step.upload.assetName, '--repo', step.upload.audience.repository],
       timeoutMs: UPLOAD_TIMEOUT_MS,

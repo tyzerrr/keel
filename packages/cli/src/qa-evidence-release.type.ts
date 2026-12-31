@@ -14,6 +14,7 @@ import type {
 } from './qa-evidence-audience.type.ts';
 import type { QaGhDeps } from './qa-gh.type.ts';
 import { type QaEvidenceSha256, type QaMarkCount, QaMarkCountSchema } from './qa-mark.type.ts';
+import type { DirectoryPath } from './runner.type.ts';
 
 export const GhReleaseAssetSchema = z
   .object({
@@ -49,7 +50,7 @@ export type QaEvidencePublishRequest = QaEvidenceAudienceRequest & {
 };
 
 export type QaEvidenceUpload = {
-  readonly file: QaFilePath;
+  readonly directory: DirectoryPath;
   readonly audience: QaEvidenceAllowedAudience;
   readonly tag: QaEvidenceReleaseTag;
   readonly assetName: QaEvidenceAssetName;
@@ -62,7 +63,7 @@ export type QaEvidenceUploadStep = {
   readonly deps: QaGhDeps;
 };
 
-export type QaEvidenceReceipt = Omit<QaEvidenceUpload, 'file'> & {
+export type QaEvidenceReceipt = Omit<QaEvidenceUpload, 'directory'> & {
   readonly decision: 'published';
   readonly method: 'uploaded' | 'reused';
   readonly url: QaUrl;
