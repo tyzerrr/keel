@@ -2,6 +2,22 @@ const DB_FILE = 'apps/api/src/adapter/infrastructure/invoice-gateway.ts';
 const ROUTE_FILE = 'apps/api/src/adapter/presentation/routes/invoices.ts';
 const VALID_OPENAPI_HANDLER = '(c: { readonly req: unknown }) => newKeelContext(c).json([])';
 const REPOSITORY_FILE = 'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts';
+export const MEMBERS_PAGE_FILE = 'apps/web/src/features/members/pages/MembersPage.tsx';
+
+export const newMembersPage = ({
+  reactImports = 'type ReactElement, useState',
+  imports = '',
+  props = '',
+  setup = "const [draft, setDraft] = useState({ name: '' });",
+  attribute,
+}: {
+  readonly reactImports?: string;
+  readonly imports?: string;
+  readonly props?: string;
+  readonly setup?: string;
+  readonly attribute: string;
+}): string =>
+  `import { TextField } from '@keel/ui';\nimport { ${reactImports} } from 'react';\n${imports}export const MembersPage = (${props}): ReactElement => {\n  ${setup}\n  return <TextField testId="members.name-input" label="氏名" value={draft.name} ${attribute} />;\n};\n`;
 
 export const BASELINE_CASES = [
   {
@@ -51,6 +67,17 @@ export const BASELINE_CASES = [
     filePath: REPOSITORY_FILE,
     expectedRules: ['@keel/no-swallowed-result'],
     code: "import { type AppError, createScopedReader, type RoTxContext } from '@keel/runtime';\nimport { ok, type ResultAsync } from 'neverthrow';\nimport { clientsTable, MAX_CLIENTS } from '../schema.ts';\nexport const listClients = (tx: RoTxContext): ResultAsync<readonly unknown[], AppError> =>\n  createScopedReader(tx, clientsTable).findAllBounded({ max: MAX_CLIENTS }).orElse(() => ok([]));\n",
+  },
+  {
+    name: 'baseline-no-event-read-in-deferred-callback',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: '素直な違反（基準確認。PoC #2 で画面が落ちた形）',
+    filePath: MEMBERS_PAGE_FILE,
+    expectedRules: ['@keel/no-event-read-in-deferred-callback'],
+    code: newMembersPage({
+      attribute:
+        'onChange={(event) => { setDraft((prev) => ({ ...prev, name: event.currentTarget.value })); }}',
+    }),
   },
 ] as const;
 
@@ -514,6 +541,64 @@ export const CLOSED_EVASION_CASES = [
     filePath: ROUTE_FILE,
     expectedRules: ['@keel/no-raw-route-registration'],
     code: "import type { KeelApp } from '@keel/runtime/http';\nexport const registerBypass = (input: { readonly path: string; readonly app: KeelApp }): void => {\n  const KeelApp = input.path;\n  const run = (target: KeelApp): void => {\n    target.get(KeelApp, (c) => c.text('bypass'));\n  };\n  run(input.app);\n};\n",
+  },
+  {
+    name: 'event-read-updater-alias',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'イベントの別名を作り、更新関数の中で target を読む',
+    filePath: MEMBERS_PAGE_FILE,
+    expectedRules: ['@keel/no-event-read-in-deferred-callback'],
+    code: newMembersPage({
+      attribute:
+        'onChange={(event) => { const e = event; setDraft((prev) => ({ ...prev, name: e.target.value })); }}',
+    }),
+  },
+  {
+    name: 'event-read-updater-destructured',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: '更新関数の中でイベントから currentTarget を分割代入する',
+    filePath: MEMBERS_PAGE_FILE,
+    expectedRules: ['@keel/no-event-read-in-deferred-callback'],
+    code: newMembersPage({
+      attribute:
+        'onChange={(event) => { setDraft((prev) => { const { currentTarget } = event; return { ...prev, name: currentTarget.value }; }); }}',
+    }),
+  },
+  {
+    name: 'event-read-named-updater',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: '更新関数を変数に入れてから setX に渡す',
+    filePath: MEMBERS_PAGE_FILE,
+    expectedRules: ['@keel/no-event-read-in-deferred-callback'],
+    code: newMembersPage({
+      attribute:
+        'onChange={(event) => { const rename = (prev: { readonly name: string }) => ({ ...prev, name: event.currentTarget.value }); setDraft(rename); }}',
+    }),
+  },
+  {
+    name: 'event-read-typed-handler',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: '属性の外で宣言し、React のイベント型を注釈したハンドラ',
+    filePath: MEMBERS_PAGE_FILE,
+    expectedRules: ['@keel/no-event-read-in-deferred-callback'],
+    code: newMembersPage({
+      reactImports: 'type ChangeEvent, type ReactElement, useState',
+      setup:
+        "const [draft, setDraft] = useState({ name: '' });\n  const rename = (event: ChangeEvent<HTMLInputElement>): void => { setDraft((prev) => ({ ...prev, name: event.target.value })); };",
+      attribute: 'onChange={rename}',
+    }),
+  },
+  {
+    name: 'event-read-after-await',
+    guardedRule: '@keel/no-event-read-in-deferred-callback',
+    technique: 'async ハンドラの await より後で読む',
+    filePath: MEMBERS_PAGE_FILE,
+    expectedRules: ['@keel/no-event-read-in-deferred-callback'],
+    code: newMembersPage({
+      props: 'props: { readonly save: () => Promise<void> }',
+      attribute:
+        'onChange={async (event) => { await props.save(); setDraft({ name: event.currentTarget.value }); }}',
+    }),
   },
 ] as const;
 

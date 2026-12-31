@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,8 @@ import {
   ENCLOSURE_DEPCRUISE_CASES,
   ENCLOSURE_IMMUTABILITY_CASES,
   INTENTIONAL_LIMIT_CASES,
+  RULE_OUT_OF_SCOPE_CASES,
+  RULE_SCOPE_LIMIT_CASES,
 } from './evasion-corpus/intentional-limits.ts';
 import { OPEN_EVASION_CASES } from './evasion-corpus/open-cases.ts';
 
@@ -25,7 +27,8 @@ type GuardedRule =
   | '@keel/no-physical-delete'
   | '@keel/no-unparameterized-sql'
   | '@keel/require-route-auth-middleware'
-  | '@keel/no-swallowed-result';
+  | '@keel/no-swallowed-result'
+  | '@keel/no-event-read-in-deferred-callback';
 
 type CorpusCase = {
   readonly name: string;
@@ -42,6 +45,17 @@ type ClosedCorpusCase = CorpusCase & {
 type IntentionalLimitCase = CorpusCase & {
   readonly rowLabel: string;
   readonly enclosures: readonly string[];
+};
+
+type RuleScopeLimitCase = CorpusCase & {
+  readonly reason: string;
+};
+
+type RuleOutOfScopeCase = CorpusCase & {
+  readonly reason: string;
+  readonly measuredWith: string;
+  readonly reviewWhen: string;
+  readonly measurementTest: { readonly file: string; readonly title: string };
 };
 
 type DepcruiseEnclosureCase = {
@@ -72,6 +86,7 @@ type PresetInspection = {
 };
 
 const configPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = resolve(configPackageDir, '..', '..');
 const presetsDir = join(configPackageDir, 'presets');
 const oxlintBin = join(configPackageDir, 'node_modules', '.bin', 'oxlint');
 const depcruiseBin = join(configPackageDir, 'node_modules', '.bin', 'depcruise');
@@ -109,6 +124,8 @@ const ALL_OXLINT_CASES: readonly CorpusCase[] = [
   ...CLOSED_EVASION_CASES,
   ...KERNEL_R5_REGRESSION_CASES,
   ...INTENTIONAL_LIMIT_CASES,
+  ...RULE_SCOPE_LIMIT_CASES,
+  ...RULE_OUT_OF_SCOPE_CASES,
   ...ENCLOSURE_IMMUTABILITY_CASES,
   ...CANDIDATE_BAN_COMPARISON_CASES,
   ...OPEN_EVASION_CASES,
@@ -248,7 +265,7 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
-  describe('基準確認: 5 ルールの素直な違反がそれぞれのルール自身に検出される', () => {
+  describe('基準確認: 6 ルールの素直な違反がそれぞれのルール自身に検出される', () => {
     it.each(BASELINE_CASES)(
       '$name ($guardedRule) は期待どおり検出される',
       async (item: ClosedCorpusCase) => {
@@ -305,6 +322,43 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
       (item: DepcruiseEnclosureCase) => {
         const violatedRules = runDepcruiseCase(item, workspacesToClean);
         expect(violatedRules).toEqual(expect.arrayContaining([item.expectedRule]));
+      },
+    );
+  });
+
+  describe('ルールごとの「意図した制限」（ルールの範囲の外と決めた形。3 つの囲いの対象ではない）', () => {
+    it('意図した制限の件数が diff で追跡できるよう固定されている', () => {
+      expect(RULE_SCOPE_LIMIT_CASES).toHaveLength(12);
+    });
+
+    it.each(RULE_SCOPE_LIMIT_CASES)(
+      '$name [$guardedRule / $technique] は報告 0 件（理由: $reason）',
+      async (item: RuleScopeLimitCase) => {
+        const result = await inspectCase(item, oxlintByCase);
+        expect(result.allRules).toEqual([]);
+      },
+    );
+  });
+
+  describe('ルールごとの「意図した対象外」（落ちないコードなので、報告しないのが正しい形）', () => {
+    it('意図した対象外の件数が diff で追跡できるよう固定されている', () => {
+      expect(RULE_OUT_OF_SCOPE_CASES).toHaveLength(1);
+    });
+
+    it.each(RULE_OUT_OF_SCOPE_CASES)(
+      '$name [$guardedRule / $technique] は報告 0 件（理由: $reason。$measuredWith で実測。$reviewWhen）',
+      async (item: RuleOutOfScopeCase) => {
+        const result = await inspectCase(item, oxlintByCase);
+        expect(result.allRules).toEqual([]);
+      },
+    );
+
+    it.each(RULE_OUT_OF_SCOPE_CASES)(
+      '$name の根拠の実測テスト（$measurementTest.file）が残っている',
+      ({ measurementTest, guardedRule }: RuleOutOfScopeCase) => {
+        const source = readFileSync(join(repoRoot, measurementTest.file), 'utf8');
+        expect(source).toContain(`it('${measurementTest.title}'`);
+        expect(source).toContain(guardedRule);
       },
     );
   });
