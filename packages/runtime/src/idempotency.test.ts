@@ -37,7 +37,7 @@ import { newRecordIdSchema } from './record-id.ts';
 import { createKeelDatabase, createScopedRepo } from './scoped-repo.ts';
 import { keelBaseColumns, keelIdempotencyColumns, keelTable } from './table.ts';
 import { createFakeKeelDatabase } from './testing.ts';
-import { withContextClock } from './tx-context.ts';
+import { FAKE_TX_UNREACHABLE_MESSAGE, withContextClock } from './tx-context.ts';
 import type { KeelDatabase, RoTxContext, RwTxContext } from './tx-context.type.ts';
 import { validateZodSchema } from './validate-zod-schema.ts';
 
@@ -760,9 +760,7 @@ describe('IdempotencyStore の共通仕様', () => {
         store.complete(tx, { ...lease, ...createdResponse('{"id":"c1"}') }),
       );
 
-      expect(rejected).toEqual(
-        err(newInternalError(new Error('Fake transaction context cannot reach a database'))),
-      );
+      expect(rejected).toEqual(err(newInternalError(new Error(FAKE_TX_UNREACHABLE_MESSAGE))));
       expect((await readRows()).keys).toMatchObject([{ status: 'in_progress' }]);
     });
   });
