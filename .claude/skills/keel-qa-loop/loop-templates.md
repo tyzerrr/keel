@@ -52,7 +52,7 @@
 - 変更してよいのはアプリのコードとアプリ側の単体・結合テスト（`apps/**`・`packages/**` など）のみである。失敗している E2E テストや `.keel/qa-runs/<runId>/` 配下の証跡（trace・screenshot・log）を読むことは構わない。
 - 以下のパス・設定は `keel qa run --qa-sha` が改ざんとして検知するため一切変更・追加・削除しない:
   - `e2e/**`（未追跡ファイルの作成や git インデックス操作も含む）
-  - `pnpm-workspace.yaml`、`.npmrc`、`.pnpmfile.cjs`、`.pnpmfile.mjs`、`patches`
+  - `pnpm-workspace.yaml`、`.npmrc`、`.pnpmfile.cjs`、`.pnpmfile.mjs`、`patches`、`keel.config.json`、`.keel-sha`
   - ルート `package.json` の `scripts`・`pnpm`・`resolutions`、および `@keel/*`・`@playwright/test`・`playwright`・`eslint-plugin-playwright` の依存指定
 - `apps/api/src/__qa/**`（QA のシード・リセット・QA 用サーバー。`*.test.ts` は除く）も一切変更・追加・削除しない（`keel qa run` はこのパスの変更を検知しないため、オーケストレーターが `git diff --name-only <40桁のQA_SHA>..HEAD` で確かめる）。ここに原因があると分かったら、変更せずに返却すること（オーケストレーターがハーネス整合 PR として扱う）。
 - 5 ファイルを超える修正になる場合は、1 PR = 1 変更意図・5 ファイル以内で分割できるよう、意図ごとにコミットを分けること。`pnpm-lock.yaml` は変更しない。
@@ -366,7 +366,7 @@ jq '{
 GH_PAGER=cat PAGER=cat git --no-pager diff <直前のラウンドのブランチ>..HEAD
 ```
 
-確認基準: `git status --porcelain` が空、`diff --name-only <QA_SHA>..HEAD` に `e2e/`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches/`・`apps/api/src/__qa/`（`*.test.ts` を除く）・`pnpm-lock.yaml` が無いこと（`apps/api/src/__qa/` は `keel qa run` が検知しないためオーケストレーターがこの出力で確かめる。ルート `package.json` が含まれる場合は保護キー不変を確認）、`report.json` の `git.sha == HEAD`・`git.dirty == false`・`guard.ok == true`（`guard_violation` を除く）・`guard.qaSha == <QA_SHA>`（ただし最後の検証実行が `usage_error` または `lock_unavailable` で終わった場合は `report.json` が保存されないので 3 の確認を行わず、返却された `category` で L6 の 3 へ進む）。
+確認基準: `git status --porcelain` が空、`diff --name-only <QA_SHA>..HEAD` に `e2e/`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches/`・`keel.config.json`・`.keel-sha`・`apps/api/src/__qa/`（`*.test.ts` を除く）・`pnpm-lock.yaml` が無いこと（`apps/api/src/__qa/` は `keel qa run` が検知しないためオーケストレーターがこの出力で確かめる。ルート `package.json` が含まれる場合は保護キー不変を確認）、`report.json` の `git.sha == HEAD`・`git.dirty == false`・`guard.ok == true`（`guard_violation` を除く）・`guard.qaSha == <QA_SHA>`（ただし最後の検証実行が `usage_error` または `lock_unavailable` で終わった場合は `report.json` が保存されないので 3 の確認を行わず、返却された `category` で L6 の 3 へ進む）。
 
 ### 4.3 L2 — QA スイート PR の確認（`e2e/qa/**` のみ・5 ファイル以内・正しい base）
 

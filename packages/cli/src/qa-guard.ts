@@ -142,6 +142,8 @@ const PROTECTED_CONFIG_PATHS: readonly string[] = [
   '.pnpmfile.cjs',
   '.pnpmfile.mjs',
   'patches',
+  'keel.config.json',
+  '.keel-sha',
 ];
 
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];

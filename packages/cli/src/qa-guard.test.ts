@@ -656,6 +656,59 @@ describe('verifyQaShaGuards (c)', () => {
       protectedDiff: ['.npmrc', 'patches/@playwright__test.patch', 'pnpm-workspace.yaml'],
     });
   });
+
+  const createQaRepoWithKeelFiles = (): ReturnType<typeof createQaRepo> => {
+    const { cwd } = createQaRepo();
+    writeJson(join(cwd, 'keel.config.json'), { roles: ['admin'], qa: { apiPort: 3101 } });
+    writeFileSync(join(cwd, '.keel-sha'), `${'a'.repeat(40)}\n`);
+    return { cwd, qaSha: commitAll(cwd, 'qa: freeze with keel files') };
+  };
+
+  it.each([
+    ['keel.config.json', '{"roles":["admin"],"qa":{"apiPort":3999}}\n'],
+    ['.keel-sha', `${'b'.repeat(40)}\n`],
+  ])('QA_SHA 以降の %s の変更を、コミット前でもコミット後でも検出する', async (fileName, next) => {
+    const { cwd, qaSha } = createQaRepoWithKeelFiles();
+    const expected = {
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'protected_config_modified',
+      protectedDiff: [fileName],
+    };
+
+    writeFileSync(join(cwd, fileName), next);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+
+    commitAll(cwd, 'chore: change keel file');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+  });
+
+  it.each([['keel.config.json'], ['.keel-sha']])(
+    'QA_SHA より後に %s を足した場合も消した場合も検出する',
+    async (fileName) => {
+      const added = createQaRepo();
+      writeFileSync(join(added.cwd, fileName), '{}\n');
+      const removed = createQaRepoWithKeelFiles();
+      rmSync(join(removed.cwd, fileName));
+
+      for (const { cwd, qaSha } of [added, removed]) {
+        expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+          code: 'protected_config_modified',
+          protectedDiff: [fileName],
+        });
+      }
+    },
+  );
+
+  it('更新後のコミットを新しい QA_SHA にすると、keel.config.json と .keel-sha があっても通過する', async () => {
+    const { cwd } = createQaRepoWithKeelFiles();
+    writeFileSync(join(cwd, '.keel-sha'), `${'b'.repeat(40)}\n`);
+    const qaSha = commitAll(cwd, 'chore: bump keel');
+    writeFileSync(join(cwd, 'app.ts'), 'export const x = 1;\n');
+    commitAll(cwd, 'feat: impl');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
 });
 
 describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
