@@ -15,8 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { crc32 } from 'node:zlib';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { QaRunIdSchema } from './qa.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
@@ -24,8 +23,20 @@ import {
   type QaReportAttemptHistory,
   QaReportAttemptHistorySchema,
 } from './qa-attempts-report.type.ts';
-import { checkQaEvidence, newQaEvidenceAssetName, readQaEvidence } from './qa-evidence.ts';
-import type { QaEvidenceArchive, QaEvidenceKind } from './qa-evidence.type.ts';
+import {
+  checkQaEvidence,
+  newQaEvidenceAssetName,
+  QA_EVIDENCE_ATTEMPTS_PATH,
+  QA_EVIDENCE_REPORT_PATH,
+  readQaEvidence,
+  renderQaEvidenceJson,
+} from './qa-evidence.ts';
+import {
+  QA_EVIDENCE_MAX_ARCHIVE_BYTES,
+  QA_EVIDENCE_MAX_FILES,
+  type QaEvidenceArchive,
+  type QaEvidenceKind,
+} from './qa-evidence.type.ts';
 import { buildQaEvidence, QA_EVIDENCE_LIMITS, saveQaEvidence } from './qa-evidence-build.ts';
 import { type QaEvidenceLimits, QaEvidenceLimitsSchema } from './qa-evidence-build.type.ts';
 import { QaSecretValueSchema } from './qa-evidence-secret.type.ts';
@@ -33,6 +44,7 @@ import { parseQaTar } from './qa-evidence-tar.ts';
 import { parseQaMarkValue } from './qa-mark.ts';
 import { readQaLocalPaths } from './qa-redact.ts';
 import { DirectoryPathSchema } from './runner.type.ts';
+import { newQaZip } from './testing/qa-zip.ts';
 
 const HEAD = 'a1'.repeat(20);
 const QA_SHA = 'c3'.repeat(20);
@@ -58,24 +70,7 @@ const createTempDir = (): string => {
   return dir;
 };
 
-const newTrace = (text: string): Buffer => {
-  const name = Buffer.from('test.trace');
-  const content = Buffer.from(text);
-  const fields = Buffer.alloc(26);
-  fields.writeUInt32LE(crc32(content), 10);
-  fields.writeUInt32LE(content.length, 14);
-  fields.writeUInt32LE(content.length, 18);
-  fields.writeUInt16LE(name.length, 22);
-  const local = Buffer.concat([Buffer.from('PK\x03\x04'), fields, name, content]);
-  const central = Buffer.concat([Buffer.from('PK\x01\x02\0\0'), fields, Buffer.alloc(14), name]);
-  const end = Buffer.alloc(22);
-  end.write('PK\x05\x06', 'latin1');
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length, 12);
-  end.writeUInt32LE(local.length, 16);
-  return Buffer.concat([local, central, end]);
-};
+const newTrace = (content: string): Buffer => newQaZip([{ name: 'test.trace', content }]);
 
 const newCase = (testId: string, status: 'passed' | 'failed', line: number) => ({
   testId,
@@ -220,25 +215,27 @@ const VALID_HISTORY = QaReportAttemptHistorySchema.parse({
   brokenRuns: [],
 });
 
-const buildWith = (
+const newRequest = (
   run: Run,
   kind: QaEvidenceKind,
   limits: Partial<Record<keyof QaEvidenceLimits, number>> = {},
   runDir = join(run.project, '.keel', 'qa-runs', RUN_ID),
   secret = SECRET,
-) =>
-  buildQaEvidence({
-    runDir: DirectoryPathSchema.parse(runDir),
-    kind,
-    history: VALID_HISTORY,
-    redaction: {
-      secrets: [QaSecretValueSchema.parse(secret)],
-      localPaths: readQaLocalPaths(run.project, {
-        homeDir: join(run.root, 'home'),
-      })._unsafeUnwrap(),
-    },
-    limits: QaEvidenceLimitsSchema.parse({ ...QA_EVIDENCE_LIMITS, ...limits }),
-  });
+) => ({
+  runDir: DirectoryPathSchema.parse(runDir),
+  kind,
+  history: VALID_HISTORY,
+  redaction: {
+    secrets: [QaSecretValueSchema.parse(secret)],
+    localPaths: readQaLocalPaths(run.project, {
+      homeDir: join(run.root, 'home'),
+    })._unsafeUnwrap(),
+  },
+  limits: QaEvidenceLimitsSchema.parse({ ...QA_EVIDENCE_LIMITS, ...limits }),
+});
+
+const buildWith = (...request: Parameters<typeof newRequest>) =>
+  buildQaEvidence(newRequest(...request));
 
 const build = (
   run: Run,
@@ -354,6 +351,43 @@ describe('buildQaEvidence の中身', () => {
   });
 });
 
+describe('buildQaEvidence が書く JSON', () => {
+  it('秘密・パス・入れ子の JSON・添付を伏せた後も、決まった書き方のままにする', () => {
+    const secret = 'fake "値"\n-----\\0001';
+    const attached = Buffer.from(`{"token":"fake-token","note":${JSON.stringify(secret)}}`);
+    const message = [
+      `{\n  "password": "fake"\n}`,
+      `値 ${secret} と ${JSON.stringify(secret)}`,
+      `"body": "${attached.toString('base64')}"`,
+      'x-api-key: fake',
+      '{"password":12345678}',
+    ].join('\n');
+    const { tests } = newReportJson();
+    const run = createRun({
+      tests: { ...tests, failures: tests.failures.map((failure) => ({ ...failure, message })) },
+    });
+    const archive = buildWith(run, 'full', {}, run.runDir, secret)._unsafeUnwrap();
+    const text = readFile(archive, 'qa.json');
+
+    expect(text).toContain('<redacted>');
+    expect(text).not.toContain('fake');
+    expect(text).toBe(Buffer.from(renderQaEvidenceJson(JSON.parse(text))).toString('utf8'));
+  });
+
+  it('後から別の実行をして履歴が変わっても、同じ実行のまとめは変わらない', () => {
+    const run = createRun();
+    const later = QaReportAttemptHistorySchema.parse({
+      ...VALID_HISTORY,
+      laterRuns: { counted: 2, failed: 1 },
+      brokenRuns: [{ runId: 'qr_20261231_090010_00000010', reason: 'report_unreadable' }],
+    });
+
+    expect(
+      buildQaEvidence({ ...newRequest(run, 'full'), history: later })._unsafeUnwrap().sha256,
+    ).toBe(build(run).sha256);
+  });
+});
+
 describe('buildQaEvidence が落とすもの', () => {
   it('既知の秘密がある trace だけを、まるごと落とす', () => {
     const run = createRun();
@@ -447,6 +481,26 @@ describe('buildQaEvidence が落とすもの', () => {
     expect(Buffer.from(archive.content).includes(SECRET)).toBe(false);
   });
 
+  it('使えない名前を置き換えた結果が、ほかのファイルと重ならない', () => {
+    const run = createRun();
+    ['a b.log', 'a?b.log', 'unsupported-001-a_b.log'].forEach((name) => {
+      writeFileSync(join(run.runDir, name), 'x');
+    });
+    const archive = build(run, 'text');
+
+    expect(listDrops(archive)).toEqual([
+      'logs/unsupported-001-a_b.log: name_unsupported',
+      'logs/unsupported-002-a_b.log: name_unsupported',
+      'logs/unsupported-005-unsupported-001-a_b.log: name_unsupported',
+    ]);
+    expect(listPaths(archive)).toEqual([
+      'attempts.json',
+      'logs/api.log',
+      'logs/playwright-test.log',
+      'qa.json',
+    ]);
+  });
+
   it('大きすぎるファイルを、種類ごとの上限で落とす', () => {
     const run = createRun();
     writeFileSync(join(run.runDir, 'web.log'), 'x'.repeat(5_000));
@@ -474,6 +528,29 @@ describe('buildQaEvidence が落とすもの', () => {
       'failures/002/trace.zip: bundle_too_large',
     ]);
     expect(listPaths(build(run, 'full', { bundleBytes: 0 }))).toEqual(['attempts.json', 'qa.json']);
+  });
+
+  it('全体の上限を超えたら、trace より先に、後ろのケースの画面を入れる', () => {
+    const run = createRun();
+    const { files } = build(run).manifest;
+    const total = files.reduce((sum, { bytes }) => sum + bytes, 0);
+    const laterCase = files
+      .filter(({ path }) => path.startsWith('failures/002/'))
+      .reduce((sum, { bytes }) => sum + bytes, 0);
+
+    expect(listPaths(build(run, 'full', { bundleBytes: total - laterCase }))).toContain(
+      'failures/002/test-failed-1.png',
+    );
+  });
+
+  it('上限いっぱいのまとめも、読む側の上限に収まる', () => {
+    const required = [QA_EVIDENCE_REPORT_PATH, QA_EVIDENCE_ATTEMPTS_PATH];
+    const headerBytes = QA_EVIDENCE_MAX_FILES * 1024;
+
+    expect(QA_EVIDENCE_LIMITS.files + required.length).toBe(QA_EVIDENCE_MAX_FILES);
+    expect(QA_EVIDENCE_LIMITS.bundleBytes + headerBytes).toBeLessThan(
+      QA_EVIDENCE_MAX_ARCHIVE_BYTES,
+    );
   });
 
   it('ファイルの数の上限を超えたら、後ろから落とす', () => {
@@ -533,6 +610,37 @@ describe('buildQaEvidence が作らないとき', () => {
     });
   });
 
+  it.each([
+    ['今回通ったケースの ID', 'passed-case'],
+    ['前の試行で落ちたケースの ID', 'removed-case'],
+  ])('伏せる値が%sと重なり、結果が変わるなら、まとめを返さない', (_name, secret) => {
+    const { tests } = newReportJson();
+    const [first, second] = tests.cases;
+    const run = createRun({
+      tests: { ...tests, cases: [first, second, newCase('passed-case-C03', 'passed', 3)] },
+    });
+    const priorRunId = 'qr_20261231_090008_00000008';
+    const [current] = VALID_HISTORY.attempts;
+    const history = QaReportAttemptHistorySchema.parse({
+      ...VALID_HISTORY,
+      mark: { attempts: 2, flaky: 0, firstFailRunId: priorRunId },
+      attempts: [
+        {
+          runId: priorRunId,
+          startedAt: '2026-12-31T09:00:08.000Z',
+          outcome: 'failed',
+          failedTestIds: ['removed-case-C09'],
+        },
+        current,
+      ],
+    });
+    const buildHiding = (value: string) =>
+      buildQaEvidence({ ...newRequest(run, 'full', {}, run.runDir, value), history });
+
+    expect(buildHiding(SECRET)._unsafeUnwrap().manifest.dropped).toEqual([]);
+    expect(buildHiding(secret)._unsafeUnwrapErr()).toEqual({ code: 'redaction_changed_results' });
+  });
+
   it('検証を通らないまとめ（未コミットの変更がある実行など）は返さない', () => {
     expect(issueOf(createRun({ git: { sha: HEAD, dirty: true } }))).toEqual({
       code: 'evidence_rejected',
@@ -542,6 +650,15 @@ describe('buildQaEvidence が作らないとき', () => {
 });
 
 describe('saveQaEvidence', () => {
+  const createOutput = (run: Run) => {
+    const directory = DirectoryPathSchema.parse(join(run.root, 'output'));
+    mkdirSync(directory);
+    return {
+      directory,
+      path: join(directory, newQaEvidenceAssetName(QaRunIdSchema.parse(RUN_ID))),
+    };
+  };
+
   it('決まった名前で、持ち主だけが読めるファイルに書き、次のまとめの中身を変えない', () => {
     const run = createRun();
     const archive = build(run);
@@ -567,6 +684,7 @@ describe('saveQaEvidence', () => {
       code: 'evidence_exists_with_other_content',
     });
     expect(readFileSync(path, 'utf8')).toBe('other');
+    expect(readdirSync(run.runDir).filter((name) => name.endsWith('.partial'))).toEqual([]);
 
     rmSync(path);
     symlinkSync(target, path);
@@ -574,6 +692,56 @@ describe('saveQaEvidence', () => {
       code: 'evidence_exists_with_other_content',
     });
     expect(readdirSync(run.root)).not.toContain('target');
+  });
+
+  it('前の書き出しが途中で止まっていても書き終え、途中のファイルを残さない', () => {
+    const run = createRun();
+    const archive = build(run);
+    const { directory, path } = createOutput(run);
+    writeFileSync(`${path}.partial`, archive.content.subarray(0, 100));
+
+    expect(saveQaEvidence({ directory, archive })._unsafeUnwrap()).toBe(path);
+    expect(readFileSync(path).equals(archive.content)).toBe(true);
+    expect(readdirSync(directory)).toEqual([basename(path)]);
+  });
+
+  it('名前を付けた直後に止まっていても、次に同じまとめを書ける', () => {
+    const run = createRun();
+    const archive = build(run);
+    const { directory, path } = createOutput(run);
+    saveQaEvidence({ directory, archive })._unsafeUnwrap();
+    linkSync(path, `${path}.partial`);
+
+    expect(saveQaEvidence({ directory, archive })._unsafeUnwrap()).toBe(path);
+    expect(readdirSync(directory)).toEqual([basename(path)]);
+  });
+
+  it('途中のファイルの名前がリンクでも、リンク先に書かない', () => {
+    const run = createRun();
+    const { directory, path } = createOutput(run);
+    const target = join(run.root, 'target');
+    writeFileSync(target, 'other');
+    symlinkSync(target, `${path}.partial`);
+
+    expect(saveQaEvidence({ directory, archive: build(run) })._unsafeUnwrap()).toBe(path);
+    expect(readFileSync(target, 'utf8')).toBe('other');
+  });
+
+  it('同じ中身のファイルでも、ほかの人が読める権限なら使わない', () => {
+    const run = createRun();
+    const archive = build(run);
+    const { directory, path } = createOutput(run);
+    writeFileSync(path, archive.content);
+
+    [0o644, 0o640, 0o604].forEach((mode) => {
+      chmodSync(path, mode);
+      expect(saveQaEvidence({ directory, archive })._unsafeUnwrapErr()).toEqual({
+        code: 'evidence_exists_unprotected',
+      });
+      expect(statSync(path).mode & 0o777).toBe(mode);
+    });
+    chmodSync(path, 0o600);
+    expect(saveQaEvidence({ directory, archive })._unsafeUnwrap()).toBe(path);
   });
 
   it('書けないディレクトリなら、失敗を返す', () => {
