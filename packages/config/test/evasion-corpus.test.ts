@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rules as registeredKeelRules } from '@keel/eslint-plugin';
 import { ESLint, type Linter } from 'eslint';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -28,7 +29,9 @@ type GuardedRule =
   | '@keel/no-unparameterized-sql'
   | '@keel/require-route-auth-middleware'
   | '@keel/no-swallowed-result'
-  | '@keel/no-event-read-in-deferred-callback';
+  | '@keel/no-event-read-in-deferred-callback'
+  | '@keel/no-raw-route-registration'
+  | 'no-restricted-imports';
 
 type CorpusCase = {
   readonly name: string;
@@ -118,6 +121,32 @@ const appEslint = new ESLint({
   overrideConfigFile: true,
   overrideConfig: newKeelEslintConfig(),
 });
+
+const isEnabledRuleEntry = (entry: Linter.RuleEntry | undefined): boolean => {
+  const severity = Array.isArray(entry) ? entry[0] : entry;
+  return severity !== undefined && severity !== 'off' && severity !== 0;
+};
+
+const PRESET_RULE_NAMES: ReadonlySet<string> = new Set(
+  newKeelEslintConfig().flatMap(({ rules }) =>
+    Object.entries(rules ?? {}).flatMap(([name, entry]) =>
+      isEnabledRuleEntry(entry) ? [name] : [],
+    ),
+  ),
+);
+
+const KEEL_RULE_NAMES: ReadonlySet<string> = new Set(
+  Object.keys(registeredKeelRules).map((name) => `@keel/${name}`),
+);
+
+const listUnknownGuardedRules = (
+  cases: readonly Pick<CorpusCase, 'name' | 'guardedRule'>[],
+): readonly string[] =>
+  cases.flatMap(({ name, guardedRule }) =>
+    KEEL_RULE_NAMES.has(guardedRule) || PRESET_RULE_NAMES.has(guardedRule)
+      ? []
+      : [`${name}: ${guardedRule}`],
+  );
 
 const ALL_OXLINT_CASES: readonly CorpusCase[] = [
   ...BASELINE_CASES,
@@ -265,7 +294,13 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     expect(new Set(names).size).toBe(names.length);
   });
 
-  describe('基準確認: 6 ルールの素直な違反がそれぞれのルール自身に検出される', () => {
+  it('全行の guardedRule が、登録済みの @keel/ ルールか、アプリ用プリセットで有効なルールである', () => {
+    expect(KEEL_RULE_NAMES.size).toBeGreaterThan(0);
+    expect(PRESET_RULE_NAMES.size).toBeGreaterThan(0);
+    expect(listUnknownGuardedRules(ALL_OXLINT_CASES)).toEqual([]);
+  });
+
+  describe('基準確認: 各ルールの素直な違反がそれぞれのルール自身に検出される', () => {
     it.each(BASELINE_CASES)(
       '$name ($guardedRule) は期待どおり検出される',
       async (item: ClosedCorpusCase) => {
