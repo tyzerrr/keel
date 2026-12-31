@@ -1,0 +1,372 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ok, okAsync } from 'neverthrow';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  ProcessIdSchema,
+  type QaDaemonParams,
+  type QaHealthProbe,
+  type QaKillRequest,
+  QaLockFileSchema,
+  type QaRunDeps,
+  QaRunIdSchema,
+  type QaUrl,
+} from './qa.type.ts';
+import { createQaEnvSession, resolveQaDeps } from './qa-env.ts';
+import type { QaEnvMode } from './qa-env.type.ts';
+import { QaLocalPathsSchema } from './qa-redact.type.ts';
+import {
+  type CheckResult,
+  CheckResultSchema,
+  type DirectoryPath,
+  DirectoryPathSchema,
+  type ExecParams,
+  type ExitCode,
+  ExitCodeSchema,
+} from './runner.type.ts';
+
+const RUN_ID = QaRunIdSchema.parse('qr_20261231_090000_abcd1234');
+const RUN_ID_2 = QaRunIdSchema.parse('qr_20261231_090100_ef567890');
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  tempDirs.splice(0).forEach((dir) => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+const createTempProject = (config?: unknown): DirectoryPath => {
+  const dir = mkdtempSync(join(tmpdir(), 'keel-qa-env-'));
+  tempDirs.push(dir);
+  if (config !== undefined) {
+    writeFileSync(join(dir, 'keel.config.json'), JSON.stringify(config));
+  }
+  return DirectoryPathSchema.parse(dir);
+};
+
+const newCheckResult = (name: string, stdout = ''): CheckResult =>
+  CheckResultSchema.parse({
+    status: 'passed',
+    ok: true,
+    name,
+    durationMs: 2,
+    exitCode: 0,
+    stdout,
+    stderr: '',
+  });
+
+const readLockPgids = (cwd: DirectoryPath): readonly number[] =>
+  QaLockFileSchema.parse(JSON.parse(readFileSync(join(cwd, '.keel', 'qa.lock'), 'utf8'))).pgids;
+
+const createWorld = (options: {
+  readonly mode: QaEnvMode;
+  readonly busyPorts?: readonly number[];
+  readonly health?: (url: QaUrl) => QaHealthProbe;
+  readonly config?: unknown;
+  readonly excludeKeelFromGitDirty?: boolean;
+  readonly onSpawn?: (cwd: DirectoryPath) => void;
+}) => {
+  const cwd = createTempProject(options.config);
+  const calls: ExecParams[] = [];
+  const daemons: {
+    readonly params: QaDaemonParams;
+    readonly pid: number;
+    exitCode: ExitCode | null;
+  }[] = [];
+  const kills: QaKillRequest[] = [];
+  const portChecks: number[] = [];
+  const probedUrls: string[] = [];
+  let nextApiPid = 9101;
+  let clock = 0;
+
+  const rawDeps: QaRunDeps = {
+    now: () => clock,
+    newRunId: () => RUN_ID,
+    env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
+    homeDir: DirectoryPathSchema.parse('/home/tester'),
+    exec: (params) => {
+      calls.push(params);
+      clock += 5;
+      if (params.name === 'git-rev-parse') {
+        return okAsync(newCheckResult(params.name, '1111111111111111111111111111111111111111'));
+      }
+      if (params.name === 'docker-compose-ps') {
+        return okAsync(newCheckResult(params.name, 'postgres\n'));
+      }
+      return okAsync(newCheckResult(params.name));
+    },
+    checkPortAvailable: (port) => {
+      portChecks.push(port);
+      return okAsync(!(options.busyPorts ?? []).includes(port));
+    },
+    spawnDaemon: (params) => {
+      options.onSpawn?.(cwd);
+      const pid = params.name === 'api' ? nextApiPid++ : 9201;
+      const daemon: {
+        readonly params: QaDaemonParams;
+        readonly pid: number;
+        exitCode: ExitCode | null;
+      } = {
+        params,
+        pid,
+        exitCode: null,
+      };
+      daemons.push(daemon);
+      return ok({
+        name: params.name,
+        pid: ProcessIdSchema.parse(daemon.pid),
+        logPath: params.logPath,
+        exitCode: () => daemon.exitCode,
+      });
+    },
+    probeHealth: (url) => {
+      probedUrls.push(url);
+      const activeApiRunId =
+        [...daemons].reverse().find((daemon) => daemon.params.name === 'api')?.params.env
+          .KEEL_QA_RUN_ID ?? RUN_ID;
+      return okAsync(options.health?.(url) ?? { status: 200, runId: activeApiRunId });
+    },
+    currentPid: () => ProcessIdSchema.parse(4242),
+    isProcessAlive: () => false,
+    killProcessGroup: (request) => {
+      kills.push(request);
+      const daemon = daemons.find((candidate) => candidate.pid === request.pgid);
+      if (daemon !== undefined) {
+        daemon.exitCode = ExitCodeSchema.parse(143);
+      }
+    },
+    sleep: (durationMs) => {
+      clock += durationMs;
+      return okAsync(undefined);
+    },
+    isInterrupted: () => false,
+  };
+
+  const session = createQaEnvSession({
+    mode: options.mode,
+    runId: RUN_ID,
+    runDirSubdir: options.mode === 'api' ? 'qa-seed-runs' : 'qa-runs',
+    ...(options.excludeKeelFromGitDirty === undefined
+      ? {}
+      : { excludeKeelFromGitDirty: options.excludeKeelFromGitDirty }),
+    deps: resolveQaDeps(rawDeps),
+    localPaths: QaLocalPathsSchema.parse({ projects: [cwd], homes: ['/home/tester'] }),
+  });
+
+  return { cwd, calls, daemons, kills, portChecks, probedUrls, session };
+};
+
+describe('createQaEnvSession', () => {
+  it('api モードは API ポート・API デーモン・API ヘルスチェックだけを実行し、TEARDOWN で停止とロック解放を行う', async () => {
+    const world = createWorld({ mode: 'api', busyPorts: [4173] });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['DB_PREPARE', world.session.dbPrepare],
+        ['SCHEMA_PUSH', world.session.schemaPush],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+    await world.session.timed('TEARDOWN', world.session.teardown);
+
+    const state = world.session.state();
+    expect(state.failure).toBeNull();
+    expect(state.teardownOk).toBe(true);
+    expect(state.lockAcquired).toBe(true);
+    expect(state.git).toEqual({
+      sha: '1111111111111111111111111111111111111111',
+      dirty: false,
+    });
+    expect(world.portChecks).toEqual([3101]);
+    expect(world.daemons.map((daemon) => daemon.params.name)).toEqual(['api']);
+    expect(world.probedUrls).toEqual(['http://127.0.0.1:3101/api/health']);
+    expect(world.calls.map((call) => call.name)).toEqual([
+      'git-rev-parse',
+      'git-status',
+      'docker-compose-up',
+      'docker-compose-ps',
+      'db-recreate',
+      'db-recreate',
+      'schema-push',
+    ]);
+    expect(world.kills).toEqual([{ pgid: 9101, signal: 'SIGTERM' }]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('full モードは API と Web の両方を起動・監視し、TEARDOWN で両方停止する', async () => {
+    const world = createWorld({ mode: 'full' });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['DB_PREPARE', world.session.dbPrepare],
+        ['SCHEMA_PUSH', world.session.schemaPush],
+        ['WEB_BUILD', world.session.webBuild],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+    await world.session.timed('TEARDOWN', world.session.teardown);
+
+    expect(world.session.state().failure).toBeNull();
+    expect(world.portChecks).toEqual([3101, 4173]);
+    expect(world.daemons.map((daemon) => daemon.params.name)).toEqual(['api', 'web']);
+    expect(world.probedUrls).toEqual([
+      'http://127.0.0.1:3101/api/health',
+      'http://127.0.0.1:4173/api/health',
+    ]);
+    expect(world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9201, signal: 'SIGTERM' },
+    ]);
+  });
+
+  it('api モードで READINESS がタイムアウトしても TEARDOWN でデーモン停止とロック解放を行う', async () => {
+    const world = createWorld({
+      mode: 'api',
+      health: () => ({ status: 503, runId: null }),
+    });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+    await world.session.timed('TEARDOWN', world.session.teardown);
+
+    const state = world.session.state();
+    expect(state.failure).toMatchObject({
+      exitCode: 4,
+      category: 'app_setup_error',
+      code: 'readiness_timeout',
+      phase: 'READINESS',
+    });
+    expect(state.failure?.message).toContain('API (HTTP 503)');
+    expect(state.failure?.message).not.toContain('Web');
+    expect(world.kills).toEqual([{ pgid: 9101, signal: 'SIGTERM' }]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('restartApi は旧 API を停止し新しい runId で API を再起動して準備完了まで待ち、TEARDOWN で新 API を停止する', async () => {
+    const world = createWorld({ mode: 'api' });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+
+    const restartResult = await world.session.restartApi(RUN_ID_2);
+    await world.session.timed('TEARDOWN', world.session.teardown);
+
+    expect(restartResult._unsafeUnwrap()).toBeUndefined();
+    expect(world.daemons.map((daemon) => daemon.pid)).toEqual([9101, 9102]);
+    expect(world.daemons.map((daemon) => daemon.params.env.KEEL_QA_RUN_ID)).toEqual([
+      RUN_ID,
+      RUN_ID_2,
+    ]);
+    expect(world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9102, signal: 'SIGTERM' },
+    ]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('F4: restartApi は止め終えた API の PGID をロックから外し、新しい API の PGID に置き換える', async () => {
+    const pgidsAtSpawn: (readonly number[])[] = [];
+    const world = createWorld({
+      mode: 'full',
+      onSpawn: (cwd) => {
+        pgidsAtSpawn.push(readLockPgids(cwd));
+      },
+    });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+    expect(readLockPgids(world.cwd)).toEqual([9101, 9201]);
+
+    const restartResult = await world.session.restartApi(RUN_ID_2);
+    const pgidsAfterRestart = readLockPgids(world.cwd);
+    await world.session.timed('TEARDOWN', world.session.teardown);
+
+    expect(restartResult._unsafeUnwrap()).toBeUndefined();
+    expect(pgidsAtSpawn).toEqual([[], [], [9201]]);
+    expect(pgidsAfterRestart).toEqual([9201, 9102]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('restartApi の再起動先が /api/health で別 runId を返したら起動失敗と同じ app_boot_failed を返す', async () => {
+    let probeCount = 0;
+    const world = createWorld({
+      mode: 'api',
+      health: () => {
+        probeCount += 1;
+        return { status: 200, runId: RUN_ID };
+      },
+    });
+
+    await world.session.runPhases(
+      [
+        ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
+        ['APP_BOOT', world.session.appBoot],
+        ['READINESS', world.session.readiness],
+      ],
+      (_name, currentFailure) => currentFailure === null,
+    );
+
+    const restartResult = await world.session.restartApi(RUN_ID_2);
+    await world.session.timed('TEARDOWN', world.session.teardown);
+
+    expect(probeCount).toBe(2);
+    expect(restartResult._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 4,
+      category: 'app_setup_error',
+      code: 'app_boot_failed',
+      phase: 'READINESS',
+    });
+    expect(world.kills).toEqual([
+      { pgid: 9101, signal: 'SIGTERM' },
+      { pgid: 9102, signal: 'SIGTERM' },
+    ]);
+  });
+
+  it('excludeKeelFromGitDirty が true のときだけ git status から .keel を除外し、省略時は従来の引数を保つ', async () => {
+    const defaultWorld = createWorld({ mode: 'full' });
+    await defaultWorld.session.preparePreflight({ cwd: defaultWorld.cwd });
+    await defaultWorld.session.teardown();
+
+    const excludedWorld = createWorld({ mode: 'api', excludeKeelFromGitDirty: true });
+    await excludedWorld.session.preparePreflight({ cwd: excludedWorld.cwd });
+    await excludedWorld.session.teardown();
+
+    const defaultGitStatus = defaultWorld.calls.find((call) => call.name === 'git-status');
+    const excludedGitStatus = excludedWorld.calls.find((call) => call.name === 'git-status');
+    expect(defaultGitStatus?.args).toEqual(['--no-pager', 'status', '--porcelain']);
+    expect(excludedGitStatus?.args).toEqual([
+      '--no-pager',
+      'status',
+      '--porcelain',
+      '--',
+      ':(top)',
+      ':(exclude).keel',
+    ]);
+  });
+});
