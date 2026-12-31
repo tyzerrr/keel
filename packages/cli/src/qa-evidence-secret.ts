@@ -13,13 +13,13 @@ import type {
   QaSecretValue,
   QaTraceInspection,
   QaTraceIssue,
-  QaZipEntry,
 } from './qa-evidence-secret.type.ts';
 import { QaSecretValueSchema } from './qa-evidence-secret.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import { QA_SEED_REDACTED_MARKER } from './qa-seed.type.ts';
 import { hasQaSecretToken, isSecretKey, redactQaSeedSecrets } from './qa-seed-plan.ts';
 import { readQaZip } from './qa-zip.ts';
+import type { QaZipEntry } from './qa-zip.type.ts';
 
 const BINARY_MARKER = '<binary>';
 

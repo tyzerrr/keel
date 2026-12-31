@@ -52,6 +52,7 @@ describe('@keel/cli の公開 API', () => {
         'extractFeatureMap',
         'isPassingQaMark',
         'newQaEvidenceAssetName',
+        'newQaEvidenceReleaseTag',
         'parseExecParams',
         'parseQaEvidenceAssetName',
         'parseQaMark',

@@ -1,10 +1,6 @@
 import { crc32, inflateRawSync } from 'node:zlib';
 import { err, ok, Result } from 'neverthrow';
-import {
-  type QaZipEntry,
-  type QaZipEntryName,
-  QaZipEntryNameSchema,
-} from './qa-evidence-secret.type.ts';
+import { type QaZipEntry, type QaZipEntryName, QaZipEntryNameSchema } from './qa-zip.type.ts';
 
 const END_SIGNATURE = 0x06054b50;
 const CENTRAL_SIGNATURE = 0x02014b50;

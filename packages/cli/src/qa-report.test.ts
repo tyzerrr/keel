@@ -2084,6 +2084,7 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
   const HEADING = '### 同じ案件・同じコミットでの QA のやり直し';
   const WARNING_HEAD = '> ⚠️ **同じコミットで QA の結果が変わっています。**';
   const LATER_WARNING_HEAD = '> ⚠️ **この報告は、最新の実行のものではありません。**';
+  const UNVERIFIED_HEAD = '> ⚠️ **前の試行のうち';
   const LIST_HEAD = '> 前に落ちて今回通ったケース';
   const CURRENT = RUN_ID;
   const FIRST_FAIL = 'qr_20261229_100100_00000001';
@@ -2324,6 +2325,43 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
     },
   );
 
+  it.each([
+    { label: '合格', report: REPORT, lastOutcome: 'passed' },
+    { label: '不合格', report: FAILED_REPORT, lastOutcome: 'failed' },
+  ])(
+    '省いた試行の中に落ちたものがあれば、今回が$labelでも、回数と最初に落ちた実行を書く',
+    ({ report, lastOutcome }) => {
+      const failedOrders: ReadonlySet<number> = new Set([2, 5, 24]);
+      const attempts = Array.from({ length: 25 }, (_, index) => {
+        const order = index + 1;
+        const failed = failedOrders.has(order);
+        return newAttempt({
+          runId: newRunIdOf(order),
+          outcome:
+            order === 25
+              ? lastOutcome
+              : order === 5
+                ? 'guard_violation'
+                : failed
+                  ? 'failed'
+                  : 'passed',
+          failedTestIds: order === 5 ? [FLAKY_ID] : [],
+        });
+      });
+      const markdown = renderWith(
+        newHistory({
+          mark: { attempts: 25, flaky: 0, firstFailRunId: newRunIdOf(2) },
+          attempts,
+        }),
+        report,
+      );
+
+      expect(lineOf(markdown, '- 表は')).toBe(
+        `- 表は新しい 20 回だけです。これより前の 5 回は省きました。うち 2 回は落ちています。最初に落ちた実行: \`${newRunIdOf(2)}\``,
+      );
+    },
+  );
+
   it('数えなかった実行を、1 件以上ある種類だけ、種類ごとの回数で書く', () => {
     const lineFor = (outOfScope: Readonly<Record<string, number>>) =>
       lineOf(
@@ -2396,41 +2434,126 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
     expect(blocks[3]?.startsWith('| 項目 | 値 |')).toBe(true);
   });
 
-  it('壊れた記録の数と、runId と理由を書き、runId が読めなければ不明と書く', () => {
+  it('前の試行に結果を確かめられないものがあり、今回が合格なら、種類ごとの回数で警告する', () => {
+    const outcomes = [
+      'unreadable',
+      'unfinished',
+      'guard_violation',
+      'not_run',
+      'unreadable',
+      'passed',
+      'passed',
+    ];
+    const history = newHistory({
+      mark: { attempts: outcomes.length, flaky: 0, firstFailRunId: null },
+      attempts: outcomes.map((outcome) => newAttempt({ outcome })),
+    });
+    const blocks = renderWith(history).split('\n\n');
+
+    expect(blocks[0]).toBe(render(REPORT).split('\n\n')[0]);
+    expect(blocks[1]).toBe(
+      '> ⚠️ **前の試行のうち 5 回は、結果を確かめられません。** 同じ案件・同じコミットで前に流した実行の内訳: ガード違反 1 回 / 実行不能 1 回 / 終わらなかった 1 回 / 報告を読めない 2 回',
+    );
+    expect(blocks[2]?.startsWith('| 項目 | 値 |')).toBe(true);
+    expect(renderWith(history, FAILED_REPORT)).not.toContain(UNVERIFIED_HEAD);
+  });
+
+  it.each(['unreadable', 'unfinished', 'guard_violation', 'not_run'])(
+    '前の試行が %s の 1 回だけでも、今回が合格なら警告する',
+    (outcome) => {
+      const markdown = renderWith(
+        newHistory({
+          mark: { attempts: 2, flaky: 0, firstFailRunId: null },
+          attempts: [newAttempt({ outcome }), newAttempt()],
+        }),
+      );
+
+      expect(lineOf(markdown, UNVERIFIED_HEAD)).toMatch(/内訳: \S+ 1 回$/);
+    },
+  );
+
+  it.each(['passed', 'passed_with_pending', 'failed'])(
+    '前の試行が %s なら、結果を確かめられないとは警告しない',
+    (outcome) => {
+      const markdown = renderWith(
+        newHistory({
+          mark: { attempts: 2, flaky: 0, firstFailRunId: null },
+          attempts: [newAttempt({ outcome }), newAttempt()],
+        }),
+      );
+
+      expect(markdown).not.toContain(UNVERIFIED_HEAD);
+    },
+  );
+
+  it('3 つの警告がすべて当てはまれば、別々の引用で並べる', () => {
+    const blocks = renderWith(
+      newRetried({
+        mark: { ...PASSED_AGAIN, attempts: 3 },
+        attempts: [FAILED_ATTEMPT, newAttempt({ outcome: 'unreadable' }), newAttempt()],
+        laterRuns: { counted: 1, failed: 1 },
+      }),
+    ).split('\n\n');
+
+    expect(blocks[1]?.startsWith(WARNING_HEAD)).toBe(true);
+    expect(blocks[2]?.startsWith(UNVERIFIED_HEAD)).toBe(true);
+    expect(blocks[3]?.startsWith(LATER_WARNING_HEAD)).toBe(true);
+    expect(blocks[4]?.startsWith('| 項目 | 値 |')).toBe(true);
+  });
+
+  it('壊れた記録の数と、runId と理由を書き、runId が読めないものは後ろに件数でまとめる', () => {
     const markdown = renderWith(
       newHistory({
         brokenRuns: [
-          { runId: FIRST_FAIL, reason: 'report_unreadable' },
           { runId: null, reason: 'start_missing' },
+          { runId: null, reason: 'start_unreadable' },
+          { runId: null, reason: 'start_missing' },
+          { runId: FIRST_FAIL, reason: 'report_unreadable' },
         ],
       }),
     );
 
     expect(sectionOf(markdown, HEADING).split('\n').slice(-3)).toEqual([
-      '- 壊れた記録: 2 件（開始の記録が壊れたものは、どのコミットの実行か分からないため、別のコミットの実行も含みます）',
+      '- 壊れた記録: 4 件（開始の記録が壊れたものは、どのコミットの実行か分からないため、別のコミットの実行も含みます）',
       `  - \`${FIRST_FAIL}\`: \`report_unreadable\`（報告を読めない）`,
-      '  - 実行 ID 不明: `start_missing`（開始の記録が無い）',
+      '  - 実行 ID 不明: 3 件（開始の記録が無い 2 件 / 開始の記録を読めない 1 件）',
     ]);
   });
 
   it.each([
-    { count: 10, last: '（開始の記録が無い）' },
-    { count: 12, last: 'ほか 2 件' },
-  ])('壊れた記録が $count 件なら、先頭 10 件と残りの数を書く', ({ count, last }) => {
-    const brokenRuns = Array.from({ length: count }, () => ({
-      runId: null,
-      reason: 'start_missing',
-    }));
-    const lines = sectionOf(renderWith(newHistory({ brokenRuns })), HEADING).split('\n');
+    { count: 10, rest: [] },
+    { count: 12, rest: ['  - 実行 ID のある記録が、ほか 2 件'] },
+  ])(
+    '実行 ID のある壊れた記録が $count 件なら、不明なものが先にあっても、先頭 10 件と残りの数を書く',
+    ({ count, rest }) => {
+      const brokenRuns = [
+        ...Array.from({ length: 15 }, () => ({ runId: null, reason: 'start_missing' })),
+        ...Array.from({ length: count }, (_, index) => ({
+          runId: newRunIdOf(index + 1),
+          reason: 'start_missing',
+        })),
+      ];
+      const lines = sectionOf(renderWith(newHistory({ brokenRuns })), HEADING).split('\n');
 
-    expect(lines.filter((line) => line.startsWith('  - 実行 ID 不明'))).toHaveLength(10);
-    expect(lines.at(-1)?.endsWith(last)).toBe(true);
-  });
+      expect(lines.slice(lines.findIndex((line) => line.startsWith('- 壊れた記録')) + 1)).toEqual([
+        ...Array.from(
+          { length: 10 },
+          (_, index) => `  - \`${newRunIdOf(index + 1)}\`: \`start_missing\`（開始の記録が無い）`,
+        ),
+        ...rest,
+        '  - 実行 ID 不明: 15 件（開始の記録が無い 15 件）',
+      ]);
+    },
+  );
 
   it.each([
     { issue: { code: 'store_unreadable' }, reason: '実行記録の保存先を読めない' },
     { issue: { code: 'current_run_missing' }, reason: '保存先に、この実行の記録が無い' },
     { issue: { code: 'current_run_unfinished' }, reason: 'この実行の報告が、保存先に無い' },
+    {
+      issue: { code: 'current_run_broken', reason: 'start_missing' },
+      reason: 'この実行の記録が壊れている（開始の記録が無い）',
+    },
     {
       issue: { code: 'current_run_broken', reason: 'report_inconsistent' },
       reason: 'この実行の記録が壊れている（報告の内容が食い違う）',
@@ -2448,31 +2571,26 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
     expect(renderWith(attempts)).toBe([head, summary, line, ...rest].join('\n\n'));
   });
 
-  it.each([{ code: 'run_not_in_store' }, { code: 'current_run_broken', reason: 'start_missing' }])(
-    '古い形式の実行（$code）では、警告も節も理由も出さない',
-    (issue) => {
-      const attempts = QaReportAttemptsSchema.parse({ status: 'unavailable', ...issue });
-
-      expect(
-        renderWith(attempts)
-          .split('\n\n')
-          .map((block) => block.split('\n')[0]),
-      ).toEqual([
-        markerOf(render(REPORT)),
-        '| 項目 | 値 |',
-        '### 実施内容（カテゴリ別件数）',
-        expect.stringMatching(/^\| featureId \|/),
-        '<details><summary>全テストケース（1 件）</summary>',
-        '| ID | 結果 | oracle | 期待挙動 | 所要 |',
-        '</details>',
-        '<details><summary>フェーズ</summary>',
-        '| フェーズ | 結果 | 所要 |',
-        '</details>',
-        '### 再現',
-        expect.stringContaining('pnpm exec keel qa run'),
-      ]);
-    },
-  );
+  it('リンクでない古い形式の実行だけは、警告も節も理由も出さない', () => {
+    expect(
+      renderWith(RUN_NOT_IN_STORE)
+        .split('\n\n')
+        .map((block) => block.split('\n')[0]),
+    ).toEqual([
+      markerOf(render(REPORT)),
+      '| 項目 | 値 |',
+      '### 実施内容（カテゴリ別件数）',
+      expect.stringMatching(/^\| featureId \|/),
+      '<details><summary>全テストケース（1 件）</summary>',
+      '| ID | 結果 | oracle | 期待挙動 | 所要 |',
+      '</details>',
+      '<details><summary>フェーズ</summary>',
+      '| フェーズ | 結果 | 所要 |',
+      '</details>',
+      '### 再現',
+      expect.stringContaining('pnpm exec keel qa run'),
+    ]);
+  });
 
   it('本文が上限を超えても、警告とやり直しの節は残し、上限を守る', () => {
     const report = newReport({
@@ -2483,7 +2601,10 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
     const markdown = renderWith(
       newRetried({
         flakyTestIds: Array.from({ length: 30 }, () => 'y'.repeat(70_000)),
-        brokenRuns: Array.from({ length: 3_000 }, () => ({ runId: null, reason: 'start_missing' })),
+        brokenRuns: Array.from({ length: 3_000 }, () => ({
+          runId: FIRST_FAIL,
+          reason: 'start_missing',
+        })),
       }),
       report,
     );
@@ -2492,6 +2613,6 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
     expect(lineOf(markdown, WARNING_HEAD)).toBeDefined();
     expect(markdown).toContain(`${HEADING}\n`);
     expect(markdown).toContain('壊れた記録: 3000 件');
-    expect(markdown).toContain('  - ほか 2990 件');
+    expect(markdown).toContain('  - 実行 ID のある記録が、ほか 2990 件');
   });
 });
