@@ -1041,4 +1041,93 @@ describe('runQaSeed', () => {
     expect(written.ok).toBe(false);
     expect(written.exitCode).toBe(130);
   });
+
+  it.each([
+    {
+      label: '接続文字列のユーザー名の直後',
+      head: 'connect failed postgresql://keel',
+      tail: ':hunter2@127.0.0.1:5439/keel_qa ',
+    },
+    { label: 'password= の途中', head: 'connect failed: host=h pass', tail: 'word=hunter2 ' },
+    { label: 'Bearer の途中', head: 'denied: Bea', tail: 'rer hunter2 ' },
+  ])(
+    'F7: db:push の標準エラー出力は、切れ目が$labelに来ても、伏せてから切る',
+    async ({ head, tail }) => {
+      const world = createWorld({
+        exec: (params) =>
+          okAsync(
+            params.name === 'schema-push'
+              ? CheckResultSchema.parse({
+                  status: 'failed',
+                  ok: false,
+                  name: params.name,
+                  durationMs: 2,
+                  exitCode: 1,
+                  stdout: '',
+                  stderr: `${head}${tail.padEnd(1_000, '.')}`,
+                })
+              : newCheckResult(
+                  params.name,
+                  params.name === 'docker-compose-ps' ? 'postgres\n' : '',
+                ),
+          ),
+        httpFetch: () => okAsync(newHttpResponse(500, 'unused')),
+      });
+
+      const report = QaSeedReportSchema.parse(
+        (await runQaSeed({ cwd: world.cwd }, world.deps))._unsafeUnwrap(),
+      );
+      const rawFile = readFileSync(join(world.cwd, '.keel', 'qa-seed.json'), 'utf8');
+
+      expect(report.error?.code).toBe('schema_push_failed');
+      expect(report.error?.message).toContain('....');
+      expect(JSON.stringify(report)).not.toContain('hunter2');
+      expect(rawFile).not.toContain('hunter2');
+    },
+  );
+
+  it('F11: reset の応答が壊れた JSON のとき、失敗文面には本文を入れず、バイト数だけを書く', async () => {
+    const world = createWorld({ httpFetch: () => okAsync(newHttpResponse(200, 'tok_hunter2')) });
+
+    const report = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd: world.cwd }, world.deps))._unsafeUnwrap(),
+    );
+
+    expect(report.error?.code).toBe('seed_reset_failed');
+    expect(report.error?.message).toContain('11 バイト');
+    expect(report.error?.message).not.toContain('tok_');
+  });
+
+  it('F7・F9: 生成 ID がキーになり、伏せる値が周ごとに変わる応答でも、2 回流した出力がバイト単位で一致する', async () => {
+    const cwd = createTempProject();
+    let sequence = 0;
+    const runOnce = async (runId: typeof RUN_ID_1) => {
+      const world = createWorld({
+        cwd,
+        runId,
+        httpFetch: (request) => {
+          if (request.method === 'POST' && new URL(request.url).pathname === QA_RESET_PATH) {
+            return okAsync(newHttpResponse(200, newManifest('default')));
+          }
+          sequence += 1;
+          return okAsync(
+            newHttpResponse(200, {
+              byId: { [`id-${sequence}`]: { name: 'a' } },
+              connection: `host=h password=hunter${sequence}`,
+              nextPageToken: null,
+            }),
+          );
+        },
+      });
+      expect((await runQaSeed({ cwd }, world.deps))._unsafeUnwrap().ok).toBe(true);
+      return readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8');
+    };
+
+    const file1 = await runOnce(RUN_ID_1);
+    const file2 = await runOnce(RUN_ID_2);
+
+    expect(file2).toBe(file1);
+    expect(file1).not.toMatch(/id-\d|hunter/);
+    expect(file1).toContain('"nextPageToken": null');
+  });
 });
