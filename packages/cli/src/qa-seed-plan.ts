@@ -62,16 +62,16 @@ const URL_CREDENTIALS_PATTERN = /(:\/\/[^\s/:]*):(?!\d{1,5}(?:[/?#]|$))[^\s/"]+@
 
 const JSON_STRING_PROPERTY_PATTERN = /"([^"\\]{1,64})"(\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)/g;
 
-const FOLDED_SPACE_SOURCE = String.raw`(?:[^\S\r\n]|\r?\n[^\S\r\n])+`;
+const FOLDED_SPACE_SOURCE = String.raw`(?:[^\S\r\n]|[\r\n]+[^\S\r\n])+`;
 
 const ONLY_WORD_IN_LINE_SOURCE = String.raw`\S+[^\S\r\n]*(?:[\r\n]|$)`;
 
 const TOKEN_SHAPED_WORD_SOURCE = String.raw`[^\s"',;]{24}|(?=[^\s"',;]{8})[^\s"',;]*(?-i:[a-z][A-Z])|(?=[^\s"',;]{6})[^\s"',;]*[\d_]`;
 
-const DIGEST_PARAMETERS_SOURCE = String.raw`\w+=(?:"|[^\s",]*,)`;
+const DIGEST_PARAMETERS_SOURCE = String.raw`\w+=(?:["']|[^\s"',;]*[,;])`;
 
 const AUTHORIZATION_HEADER_PATTERN = new RegExp(
-  String.raw`\b(authorization["']?\s*[:=]\s*["']?)(?:digest(?:${FOLDED_SPACE_SOURCE}(?=\w+=)|\s+(?=${DIGEST_PARAMETERS_SOURCE}))[^\r\n]*|(?:bearer|basic|token|api[-_]?key|digest)(?:${FOLDED_SPACE_SOURCE}|\s+(?=${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}))[^\s"',;]+)`,
+  String.raw`\b(authorization["']?\s*[:=]\s*["']?)(?:digest(?:${FOLDED_SPACE_SOURCE}(?=\w+=)|\s+(?=\w+=)(?=${DIGEST_PARAMETERS_SOURCE}|${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}))[^\r\n]*|(?:bearer|basic|token|api[-_]?key|digest)(?:${FOLDED_SPACE_SOURCE}|\s+(?=${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}))[^\s"',;]+)`,
   'gi',
 );
 
