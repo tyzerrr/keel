@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { QaRunIdSchema, type QaRunReport, QaShaSchema, QaTestIdSchema } from './qa.type.ts';
 import type { QaAttemptMark } from './qa-attempts.type.ts';
-import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
+import { QaReportAttemptHistorySchema } from './qa-attempts-report.type.ts';
 import {
   type QaEvidenceSha256,
   QaEvidenceSha256Schema,
@@ -12,6 +12,15 @@ import {
 import type { QaReportVerdict } from './qa-report.type.ts';
 
 const PATH_MAX_LENGTH = 100;
+
+export const QA_EVIDENCE_MAX_FILES = 5_002;
+
+export const QA_EVIDENCE_MAX_ARCHIVE_BYTES = 268_435_456;
+
+const TEXT_PATH_PATTERN = /^(?:qa\.json|attempts\.json|logs\/[A-Za-z0-9][A-Za-z0-9._-]*\.log)$/;
+
+const FAILURE_PATH_PATTERN =
+  /^failures\/\d{3,}\/(?:trace\.zip|error-context\.md|[A-Za-z0-9][A-Za-z0-9._-]*\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]))$/;
 
 export const QaEvidenceKindSchema = z.enum(['text', 'full']);
 
@@ -71,20 +80,35 @@ export const QaEvidenceManifestSchema = z
     runId: QaRunIdSchema,
     headSha: QaShaSchema,
     qaSha: QaShaSchema,
-    files: z.array(QaEvidenceFileSchema).readonly(),
+    files: z.array(QaEvidenceFileSchema).max(QA_EVIDENCE_MAX_FILES).readonly(),
     dropped: z.array(QaEvidenceDropSchema).readonly(),
   })
   .strict()
   .refine(
     ({ kind, files }) =>
-      kind === 'full' || files.every(({ path }) => !path.startsWith('failures/')),
-    { path: ['files'], message: '文章だけのまとめに、失敗の画面や trace は入れられません' },
+      files.every(
+        ({ path }) =>
+          TEXT_PATH_PATTERN.test(path) || (kind === 'full' && FAILURE_PATH_PATTERN.test(path)),
+      ),
+    {
+      path: ['files'],
+      message:
+        'まとめに入れられるのは、qa.json・attempts.json・logs/*.log と、kind が full のときの failures/<番号>/ の trace.zip・error-context.md・画像だけです',
+    },
+  )
+  .refine(
+    ({ files }) =>
+      files.every(({ path }, index) => index === 0 || (files[index - 1]?.path ?? path) < path),
+    { path: ['files'], message: 'files は、パスの昇順で、重複なく並べます' },
   )
   .readonly();
 
 export type QaEvidenceManifest = z.infer<typeof QaEvidenceManifestSchema>;
 
-export const QaEvidenceAssetNameSchema = z.string().brand<'QaEvidenceAssetName'>();
+export const QaEvidenceAssetNameSchema = z
+  .string()
+  .regex(/^keel-qa-evidence_qr_\d{8}_\d{6}_[0-9a-f]{4,32}\.tar$/)
+  .brand<'QaEvidenceAssetName'>();
 
 export type QaEvidenceAssetName = z.infer<typeof QaEvidenceAssetNameSchema>;
 
@@ -94,6 +118,12 @@ export const QaEvidenceReleaseTagSchema = z
   .brand<'QaEvidenceReleaseTag'>();
 
 export type QaEvidenceReleaseTag = z.infer<typeof QaEvidenceReleaseTagSchema>;
+
+export const QaEvidenceHistorySchema = QaReportAttemptHistorySchema.unwrap()
+  .omit({ laterRuns: true })
+  .readonly();
+
+export type QaEvidenceHistory = z.infer<typeof QaEvidenceHistorySchema>;
 
 export type QaTarEntry = {
   readonly path: QaEvidencePath;
@@ -124,7 +154,7 @@ export type QaEvidenceFacts = Pick<QaMark, 'runId' | 'testedSha' | 'qaSha' | 'dr
 export type QaEvidence = {
   readonly manifest: QaEvidenceManifest;
   readonly report: QaRunReport;
-  readonly history: QaReportAttemptHistory;
+  readonly history: QaEvidenceHistory;
   readonly facts: QaEvidenceFacts;
 };
 
@@ -136,14 +166,20 @@ export type QaEvidenceInconsistency =
   | 'attempt_counts';
 
 export type QaEvidenceIssue =
+  | { readonly code: 'archive_too_large' }
   | { readonly code: 'archive_malformed' }
   | { readonly code: 'manifest_invalid' }
   | { readonly code: 'files_mismatched'; readonly paths: readonly QaEvidencePath[] }
+  | { readonly code: 'text_not_utf8'; readonly paths: readonly QaEvidencePath[] }
   | { readonly code: 'report_invalid' }
   | { readonly code: 'attempts_invalid' }
   | { readonly code: 'contents_inconsistent'; readonly reason: QaEvidenceInconsistency }
   | { readonly code: 'mark_without_evidence' }
-  | { readonly code: 'mark_mismatched'; readonly items: readonly QaMarkItem[] };
+  | {
+      readonly code: 'mark_mismatched';
+      readonly items: readonly QaMarkItem[];
+      readonly facts: QaEvidenceFacts;
+    };
 
 export type QaEvidenceCheckRequest = {
   readonly mark: QaMark;
