@@ -18,16 +18,10 @@ export const EMPTY_LEAK_DETECTOR_CONTEXT: LeakDetectorContext = {
   tenants: [],
 };
 
-const HTTP_ERROR_ENTRIES = Object.values(HTTP_ERROR_MAPPING);
-
-export const SERVER_ERROR_CODES: ReadonlySet<ErrorCode> = new Set(
-  HTTP_ERROR_ENTRIES.filter((entry) => entry.status >= 500).map((entry) => entry.code),
-);
-
-export const CLIENT_ERROR_CODES: ReadonlySet<ErrorCode> = new Set(
-  HTTP_ERROR_ENTRIES.filter((entry) => entry.status >= 400 && entry.status < 500).map(
-    (entry) => entry.code,
-  ),
+const SERVER_ERROR_CODES: ReadonlySet<ErrorCode> = new Set(
+  Object.values(HTTP_ERROR_MAPPING)
+    .filter((entry) => entry.status >= 500)
+    .map((entry) => entry.code),
 );
 
 const INTERNAL_ERROR_LEAK_PATTERNS: readonly {

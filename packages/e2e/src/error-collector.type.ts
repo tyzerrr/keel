@@ -9,7 +9,7 @@ const INVALID_REQUEST_URL = 'リクエスト URL が不正です';
 const INVALID_QA_HTTP_METHOD =
   'HTTP メソッドは GET/POST/PATCH/PUT/DELETE のいずれかで指定してください';
 const INVALID_EXPECTABLE_STATUS =
-  '期待レスポンスのステータスは 400/401/403/404/409 のいずれかで指定してください';
+  '期待レスポンスのステータスは 4xx 系ステータスのいずれかで指定してください';
 const INVALID_EXPECTABLE_ERROR_CODE =
   '期待レスポンスのエラーコードは 4xx 系コードのいずれかで指定してください';
 const INVALID_EXPECTABLE_STATUS_CODE_PAIR =
