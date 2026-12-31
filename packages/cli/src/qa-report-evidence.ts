@@ -267,6 +267,7 @@ const newAttachment = (
   const past = newQaEvidenceHistory(history, evidence.report.runId).brokenRuns;
   return {
     record: { status: decision, ...upload, dropped: evidence.manifest.dropped },
+    facts: evidence.facts,
     report: evidence.report,
     history: {
       ...evidence.history,

@@ -3,6 +3,7 @@ import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
 import type {
   QaEvidence,
   QaEvidenceDrop,
+  QaEvidenceFacts,
   QaEvidenceIssue,
   QaEvidenceKind,
 } from './qa-evidence.type.ts';
@@ -54,6 +55,7 @@ export type QaReportAttachmentRequest = Omit<
 
 export type QaReportAttachment = {
   readonly record: QaReportEvidenceRecord;
+  readonly facts: QaEvidenceFacts;
   readonly report: QaRunReport;
   readonly history: QaReportAttemptHistory;
 };

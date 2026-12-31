@@ -513,6 +513,20 @@ describe('attachQaReportEvidence', () => {
     expect(github.calls.map(({ cwd }) => cwd)).toContain('/project');
   });
 
+  it('まとめを読み直した事実を、上げた証跡の指紋と一緒に返す', async () => {
+    const { facts, record } = (await attach(createFakeGitHub(), createRunDir()))._unsafeUnwrap();
+
+    expect(facts).toEqual({
+      runId: RUN_ID,
+      testedSha: HEAD,
+      qaSha: QA_SHA,
+      verdict: 'passed_with_pending',
+      evidence: record.sha256,
+      dropped: record.dropped.length,
+      attemptMark: { attempts: 1, flaky: 0, firstFailRunId: null },
+    });
+  });
+
   it('環境変数の秘密と、保存先とプロジェクトの絶対パスを、まとめに残さない', async () => {
     const runDir = createRunDir();
     writeFileSync(join(runDir, 'api.log'), `${SECRET} ${runDir}/trace.zip /project/src/a.ts`);
