@@ -10,8 +10,8 @@ import {
   checkQaEvidence,
   newQaEvidenceArchive,
   newQaEvidenceAssetName,
-  newQaEvidenceReleaseTag,
   parseQaEvidenceAssetName,
+  parseQaEvidenceReleaseTag,
   readQaEvidence,
 } from './qa-evidence.ts';
 import {
@@ -265,19 +265,19 @@ describe('newQaEvidenceAssetName', () => {
   });
 });
 
-describe('newQaEvidenceReleaseTag', () => {
+describe('parseQaEvidenceReleaseTag', () => {
   it.each([
     ['qr_20261231_235959_00000001', 'qa-evidence-2026-12'],
     ['qr_20270101_000000_00000002', 'qa-evidence-2027-01'],
     ['qr_20270930_120000_00000003', 'qa-evidence-2027-09'],
   ])('%s の証跡を置く Release のタグは、runId の UTC の月から %s に決まる', (runId, tag) => {
-    expect(newQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrap()).toBe(tag);
+    expect(parseQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrap()).toBe(tag);
   });
 
   it.each(['qr_20260001_000000_00000001', 'qr_20261301_000000_00000001'])(
     '無い月の %s からは、タグを決めない',
     (runId) => {
-      expect(newQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrapErr().kind).toBe(
+      expect(parseQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrapErr().kind).toBe(
         'InvalidArgument',
       );
     },
