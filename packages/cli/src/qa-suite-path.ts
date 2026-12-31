@@ -4,7 +4,7 @@ export const QA_SUITE_ROOT = `${QA_E2E_ROOT}/qa`;
 
 const SUITE_PREFIX = `${QA_SUITE_ROOT}/`;
 
-const NON_CANONICAL_SEGMENTS: ReadonlySet<string> = new Set(['', '.', '..']);
+const AMBIGUOUS_SEGMENT_PATTERN = /^$|[.\s]$/;
 
 export const isQaSuitePath = (path: string): boolean =>
   path.startsWith(SUITE_PREFIX) &&
@@ -12,4 +12,4 @@ export const isQaSuitePath = (path: string): boolean =>
   path
     .slice(SUITE_PREFIX.length)
     .split('/')
-    .every((segment) => !NON_CANONICAL_SEGMENTS.has(segment));
+    .every((segment) => !AMBIGUOUS_SEGMENT_PATTERN.test(segment));
