@@ -6,7 +6,10 @@ const DESCRIPTOR_FLAG = 8;
 export const newQaZip = (files: readonly QaZipFixture[]): Buffer => {
   const parts = files.map((file) => {
     const content = Buffer.from(file.content);
-    const data = file.stored === true ? content : deflateRawSync(content);
+    const data = Buffer.concat([
+      file.stored === true ? content : deflateRawSync(content),
+      Buffer.from(file.trailing ?? ''),
+    ]);
     const name = Buffer.from(file.name);
     const fields = Buffer.alloc(26);
     fields.writeUInt16LE(20, 0);

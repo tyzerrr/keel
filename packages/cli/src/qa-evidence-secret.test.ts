@@ -89,11 +89,9 @@ describe('listQaSecretValues', () => {
   });
 
   it.each<[string, Readonly<Record<string, string>>]>([
-    ['ユーザー名の変数と同じ', { POSTGRES_USER: 'fake_user', POSTGRES_PASSWORD: 'fake_user' }],
-    ['DB 名の変数と同じ', { POSTGRES_DB: 'fake_database', POSTGRES_PASSWORD: 'fake_database' }],
     [
       'URL のユーザー名と同じ',
-      { DATABASE_URL: 'postgresql://fake_user@db:5432/app', DB_PASSWORD: 'fake_user' },
+      { DATABASE_URL: 'postgres://fake_user@db:5432/app', DB_PASSWORD: 'fake_user' },
     ],
     [
       'URL の DB 名と同じ',
@@ -103,13 +101,71 @@ describe('listQaSecretValues', () => {
       'URL のホスト名と同じ',
       { DATABASE_URL: 'postgresql://app@fake-host:5432/app', DB_PASSWORD: 'fake-host' },
     ],
-    ['開発用の初期値', { POSTGRES_PASSWORD: 'postgres' }],
     ['開発用の初期値（大文字）', { ADMIN_PASSWORD: 'Password' }],
-    ['Cookie の名前', { COOKIE_NAME: 'keel_session' }],
-    ['秘密を書いたファイルの場所', { DB_PASSWORD_FILE: '/run/secrets/db' }],
   ])('秘密ではない値は集めない: %s', (_name, env) => {
     expect(listQaSecretValues(env)).toEqual([]);
   });
+
+  it.each([
+    'USER',
+    'POSTGRES_USER',
+    'DB_USERNAME',
+    'POSTGRES_DB',
+    'DB_DATABASE',
+    'DB_HOST',
+    'DB_HOSTNAME',
+    'DB_NAME',
+    'DB_ROLE',
+    'DB_SCHEMA',
+    'PGHOST',
+    'db_user',
+  ])('公開してよい名前の変数 %s と同じ値のパスワードは集めない', (name) => {
+    expect(listQaSecretValues({ [name]: 'fake_value', DB_PASSWORD: 'fake_value' })).toEqual([]);
+  });
+
+  it.each([
+    'COOKIE_NAME',
+    'TOKEN_HEADER',
+    'DB_PASSWORD_FILE',
+    'TOKEN_PATH',
+    'COOKIE_DOMAIN',
+    'cookie_domain',
+  ])('秘密の名前や置き場所を書く変数 %s の値は集めない', (name) => {
+    expect(listQaSecretValues({ [name]: 'fake_value' })).toEqual([]);
+  });
+
+  it.each([
+    'changeme',
+    'database',
+    'development',
+    'localhost',
+    'password',
+    'postgres',
+    'production',
+    'undefined',
+  ])('開発用の初期値 %s は集めない', (value) => {
+    expect(listQaSecretValues({ DB_PASSWORD: value })).toEqual([]);
+  });
+
+  it.each([
+    ['ユーザー名', 'https://hunter2hunter2@api.example.test/v1'],
+    ['空のパスワードの前', 'http://hunter2hunter2:@api.example.test/v1'],
+    ['パス', 'https://app.example.test/hunter2hunter2'],
+    ['DB でない接続先のユーザー名', 'redis://hunter2hunter2@cache.example.test/0'],
+  ])('URL の%sと同じ値でも、DB の接続先でなければ集める', (_name, url) => {
+    expect(listQaSecretValues({ API_TOKEN: 'hunter2hunter2', API_URL: url })).toEqual([
+      'hunter2hunter2',
+    ]);
+  });
+
+  it.each(['postgres', 'postgresql', 'https'])(
+    '%s の URL のホスト名と同じ値は集めない',
+    (protocol) => {
+      const url = `${protocol}://fake-host.test/v1`;
+
+      expect(listQaSecretValues({ API_TOKEN: 'fake-host.test', API_URL: url })).toEqual([]);
+    },
+  );
 
   it('ほかの変数にも同じ値があるだけでは、候補から外さない', () => {
     expect(listQaSecretValues({ API_TOKEN: 'fake-api-token', BACKUP: 'fake-api-token' })).toEqual([
@@ -284,6 +340,27 @@ describe('redactQaEvidenceText', () => {
       expect(redact(`x {"body":"${word}"}`)).toBe(`x {"body":"${word}"}`);
     });
     expect(redact('{"body":"/////////////w=="}')).toBe('{"body":"<binary>"}');
+  });
+
+  it('16 文字より短い base64 の添付も、文章として読めれば開いて伏せる', () => {
+    const encoded = encode('pwd=abcde');
+
+    expect(encoded).toHaveLength(12);
+    expect(redact(JSON.stringify({ buffer: encoded }, null, 2))).toBe(
+      JSON.stringify({ buffer: encode('pwd=<redacted>') }, null, 2),
+    );
+    expect(redact(`x {"body":"${encoded}"}`)).toBe(`x {"body":"${encode('pwd=<redacted>')}"}`);
+    expect(redact('{"body":"////////"}')).toBe('{"body":"////////"}');
+  });
+
+  it('body の値が既知の秘密そのものなら、base64 として開けても伏せる', () => {
+    const value = encode('a clean text');
+
+    [0, 2].forEach((indent) => {
+      expect(
+        redact(JSON.stringify({ body: value }, null, indent), [QaSecretValueSchema.parse(value)]),
+      ).toBe(JSON.stringify({ body: '<redacted>' }, null, indent));
+    });
   });
 
   it('一方がもう一方の先頭と同じ 2 つの秘密は、長いほうから伏せて残りを出さない', () => {
