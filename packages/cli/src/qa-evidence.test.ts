@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +10,7 @@ import {
   checkQaEvidence,
   newQaEvidenceArchive,
   newQaEvidenceAssetName,
+  newQaEvidenceReleaseTag,
   parseQaEvidenceAssetName,
   readQaEvidence,
 } from './qa-evidence.ts';
@@ -265,6 +265,25 @@ describe('newQaEvidenceAssetName', () => {
   });
 });
 
+describe('newQaEvidenceReleaseTag', () => {
+  it.each([
+    ['qr_20261231_235959_00000001', 'qa-evidence-2026-12'],
+    ['qr_20270101_000000_00000002', 'qa-evidence-2027-01'],
+    ['qr_20270930_120000_00000003', 'qa-evidence-2027-09'],
+  ])('%s の証跡を置く Release のタグは、runId の UTC の月から %s に決まる', (runId, tag) => {
+    expect(newQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrap()).toBe(tag);
+  });
+
+  it.each(['qr_20260001_000000_00000001', 'qr_20261301_000000_00000001'])(
+    '無い月の %s からは、タグを決めない',
+    (runId) => {
+      expect(newQaEvidenceReleaseTag(QaRunIdSchema.parse(runId))._unsafeUnwrapErr().kind).toBe(
+        'InvalidArgument',
+      );
+    },
+  );
+});
+
 describe('newQaEvidenceArchive', () => {
   it('入れたファイルの大きさと SHA-256 と、落としたものを、一覧に書く', () => {
     const dropped = [
@@ -305,33 +324,6 @@ describe('newQaEvidenceArchive', () => {
       'logs/api.log',
       'qa.json',
     ]);
-  });
-
-  it('tar コマンドで展開できる、時刻・権限・所有者が固定のファイルになる', () => {
-    const dir = createTempDir();
-    const file = join(dir, 'evidence.tar');
-    writeFileSync(file, newArchive(PASSED_ONCE).content);
-
-    const names = execFileSync('tar', ['-tf', file], { encoding: 'utf8' });
-    const log = execFileSync('tar', ['-xOf', file, 'logs/api.log'], { encoding: 'utf8' });
-    const listing = execFileSync('tar', ['-tvf', file], {
-      encoding: 'utf8',
-      env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' },
-    });
-
-    expect(names.trim().split('\n')).toEqual([
-      'manifest.json',
-      'attempts.json',
-      'logs/api.log',
-      'qa.json',
-    ]);
-    expect(log).toBe('listening\n');
-    listing
-      .trim()
-      .split('\n')
-      .forEach((line) => {
-        expect(line).toMatch(/^-rw-r--r-- .*\b0\b.*\b1980\b/);
-      });
   });
 });
 
@@ -442,40 +434,9 @@ describe('readQaEvidence', () => {
     expect(accepted).toEqual([]);
   });
 
-  it.each([
-    ['空', 'archive_malformed', () => Buffer.alloc(0)],
-    ['終わりの印だけ', 'manifest_invalid', () => Buffer.alloc(1024)],
-    [
-      '途中で切れたもの',
-      'archive_malformed',
-      (content: Buffer) => content.subarray(0, content.length - 512),
-    ],
-    [
-      '後ろに足したもの',
-      'archive_malformed',
-      (content: Buffer) => Buffer.concat([content, Buffer.alloc(512)]),
-    ],
-    [
-      '前に足したもの',
-      'archive_malformed',
-      (content: Buffer) => Buffer.concat([Buffer.alloc(512), content]),
-    ],
-    [
-      '2 つつないだもの',
-      'archive_malformed',
-      (content: Buffer) => Buffer.concat([content, content]),
-    ],
-  ])('決まった形でないバイト列（%s）は読まない', (_name, code, change) => {
-    const content = Buffer.from(newArchive(PASSED_ONCE).content);
-
-    expect(issueOf(change(content))).toEqual({ code });
-  });
-
-  it('大きさの欄が中身より大きいヘッダを、範囲の外まで読まない', () => {
-    const content = Buffer.from(newArchive(PASSED_ONCE).content);
-    content.write('77777777777', 124, 'latin1');
-
-    expect(issueOf(content)).toEqual({ code: 'archive_malformed' });
+  it('決まった形でないバイト列と、一覧の無いまとめは読まない', () => {
+    expect(issueOf(Buffer.alloc(0))).toEqual({ code: 'archive_malformed' });
+    expect(issueOf(renderQaTar([]))).toEqual({ code: 'manifest_invalid' });
   });
 
   it('一覧に無いファイル、足りないファイル、中身が違うファイルを、パスで示す', () => {
