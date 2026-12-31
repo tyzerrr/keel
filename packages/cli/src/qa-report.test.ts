@@ -2083,6 +2083,7 @@ describe('件数の多い入力', () => {
 describe('renderQaReportMarkdown のやり直しの履歴', () => {
   const HEADING = '### 同じ案件・同じコミットでの QA のやり直し';
   const WARNING_HEAD = '> ⚠️ **同じコミットで QA の結果が変わっています。**';
+  const LATER_WARNING_HEAD = '> ⚠️ **この報告は、最新の実行のものではありません。**';
   const LIST_HEAD = '> 前に落ちて今回通ったケース';
   const CURRENT = RUN_ID;
   const FIRST_FAIL = 'qr_20261229_100100_00000001';
@@ -2359,6 +2360,40 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
       '- この実行より後に始まった実行: 3 回（うち落ちた実行 1 回）',
     );
     expect(markdown).not.toContain(WARNING_HEAD);
+  });
+
+  it.each([
+    { label: '合格', report: REPORT },
+    { label: '不合格', report: FAILED_REPORT },
+  ])(
+    '後の実行が落ちていれば、今回が$labelでも、見出しのすぐ下で最新でないと警告する',
+    ({ report }) => {
+      const markdown = renderWith(newHistory({ laterRuns: { counted: 3, failed: 1 } }), report);
+      const [head, warning, summary] = markdown.split('\n\n');
+
+      expect(head).toBe(render(report).split('\n\n')[0]);
+      expect(warning).toBe(
+        `${LATER_WARNING_HEAD} この実行より後に、同じ案件・同じコミットで 3 回流し、うち 1 回が落ちています。`,
+      );
+      expect(summary?.startsWith('| 項目 | 値 |')).toBe(true);
+    },
+  );
+
+  it('後の実行が 1 回も落ちていなければ、節の 1 行だけにして警告しない', () => {
+    const markdown = renderWith(newHistory({ laterRuns: { counted: 3, failed: 0 } }));
+
+    expect(markdown).not.toContain(LATER_WARNING_HEAD);
+    expect(lineOf(markdown, '- この実行より後')).toBe(
+      '- この実行より後に始まった実行: 3 回（うち落ちた実行 0 回）',
+    );
+  });
+
+  it('前に落ちて今回通り、後の実行も落ちていれば、2 つの警告を別々に出す', () => {
+    const blocks = renderWith(newRetried({ laterRuns: { counted: 1, failed: 1 } })).split('\n\n');
+
+    expect(blocks[1]?.startsWith(WARNING_HEAD)).toBe(true);
+    expect(blocks[2]?.startsWith(LATER_WARNING_HEAD)).toBe(true);
+    expect(blocks[3]?.startsWith('| 項目 | 値 |')).toBe(true);
   });
 
   it('壊れた記録の数と、runId と理由を書き、runId が読めなければ不明と書く', () => {

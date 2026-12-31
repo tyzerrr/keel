@@ -697,6 +697,16 @@ const renderAttemptWarning = (params: {
       ];
 };
 
+const renderLaterFailureWarning = ({
+  counted,
+  failed,
+}: QaReportAttemptHistory['laterRuns']): readonly QaMarkdownBlock[] =>
+  failed === 0
+    ? []
+    : [
+        inline`> ⚠️ **この報告は、最新の実行のものではありません。** この実行より後に、同じ案件・同じコミットで ${counted} 回流し、うち ${failed} 回が落ちています。`,
+      ];
+
 const renderAttemptTable = (
   attempts: QaReportAttemptHistory['attempts'],
   localPaths: QaLocalPaths,
@@ -1288,6 +1298,8 @@ export const renderQaReportMarkdown = (params: {
     attempts.status === 'evaluated'
       ? renderAttemptWarning({ history: attempts, accepted: report.ok, localPaths })
       : [];
+  const laterFailureWarningBlock =
+    attempts?.status === 'evaluated' ? renderLaterFailureWarning(attempts.laterRuns) : [];
   const summaryBlock = renderSummary({ report, target, localPaths });
   const aheadNoticeBlock = renderAheadNotice({ testedSha, target, localPaths });
   const runErrorBlock = renderRunError(report, localPaths);
@@ -1317,6 +1329,7 @@ export const renderQaReportMarkdown = (params: {
       formatBlocks([
         headerBlock,
         attemptWarningBlock,
+        laterFailureWarningBlock,
         summaryBlock,
         aheadNoticeBlock,
         runErrorBlock,
@@ -1361,6 +1374,7 @@ export const renderQaReportMarkdown = (params: {
         formatBlocks([
           headerBlock,
           attemptWarningBlock,
+          laterFailureWarningBlock,
           summaryBlock,
           aheadNoticeBlock,
           runErrorBlock,
