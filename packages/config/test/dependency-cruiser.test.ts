@@ -1902,6 +1902,25 @@ async function runRepositoryCruise(
   return result.output.summary.violations.map((v) => v.rule.name);
 }
 
+describe.each([
+  ['プリセット dependency-cruiser.cjs', presetPath],
+  ['ルート .dependency-cruiser.cjs', repositoryConfigPath],
+])('%s の規則の強さ', (_label, configPath) => {
+  it('forbidden の全部の規則の severity が error である', async () => {
+    const { forbidden = [] } = await extractDepcruiseConfig(configPath);
+    const weakRules = forbidden.flatMap(({ name, severity = '指定なし' }) =>
+      severity === 'error' ? [] : [{ name, severity }],
+    );
+    expect(forbidden.length).toBeGreaterThan(0);
+    expect(weakRules).toEqual([]);
+  });
+
+  it('forbidden の外に規則を置く allowed・required が無い', async () => {
+    const { allowed, required } = await extractDepcruiseConfig(configPath);
+    expect({ allowed, required }).toEqual({ allowed: undefined, required: undefined });
+  });
+});
+
 describe('repository dependency-cruiser (package-testing-dir-only-in-tests)', () => {
   const testingHelpers = {
     'packages/eslint-plugin/src/testing/rule-tester.ts': 'export const newRuleTester = () => {};\n',
