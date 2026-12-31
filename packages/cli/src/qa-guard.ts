@@ -576,18 +576,44 @@ const collectIndexTampering = (
         );
   });
 
+const collectProtectedPathGroups = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+  paths: readonly string[],
+): ResultAsync<
+  {
+    readonly changed: readonly string[];
+    readonly outsideGit: readonly string[];
+    readonly hiddenFromGit: readonly string[];
+  },
+  QaFailure
+> =>
+  ResultAsync.combine([
+    runGitLines(deps, cwd, ['diff', '--name-only', '--no-renames', qaSha, '--', ...paths]),
+    runGitLines(deps, cwd, ['ls-files', '--others', '--exclude-standard', '--', ...paths]),
+    collectIgnoredPaths(deps, cwd, paths),
+    collectIndexTampering(deps, cwd, paths),
+  ]).map(([diffPaths, untracked, ignored, hiddenFromGit]) => {
+    const outsideGit = [...untracked, ...ignored];
+    return {
+      changed: diffPaths.filter((path) => !outsideGit.includes(path)),
+      outsideGit,
+      hiddenFromGit,
+    };
+  });
+
 const collectChangedPaths = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
   paths: readonly string[],
 ): ResultAsync<readonly string[], QaFailure> =>
-  ResultAsync.combine([
-    runGitLines(deps, cwd, ['diff', '--name-only', '--no-renames', qaSha, '--', ...paths]),
-    runGitLines(deps, cwd, ['ls-files', '--others', '--exclude-standard', '--', ...paths]),
-    collectIgnoredPaths(deps, cwd, paths),
-    collectIndexTampering(deps, cwd, paths),
-  ]).map((groups) => [...new Set(groups.flat())]);
+  collectProtectedPathGroups(deps, cwd, qaSha, paths).map(
+    ({ changed, outsideGit, hiddenFromGit }) => [
+      ...new Set([...changed, ...outsideGit, ...hiddenFromGit]),
+    ],
+  );
 
 const verifyProtectedE2e = (
   deps: QaGuardDeps,
@@ -656,22 +682,53 @@ export const diffProtectedPackageJson = ({
     .map((key) => `package.json#${key}`);
 };
 
+const describeProtectedConfigViolation = ({
+  qaSha,
+  changed,
+  outsideGit,
+  hiddenFromGit,
+}: {
+  readonly qaSha: QaSha;
+  readonly changed: readonly QaFilePath[];
+  readonly outsideGit: readonly QaFilePath[];
+  readonly hiddenFromGit: readonly QaFilePath[];
+}): string =>
+  [
+    { paths: changed, reason: `--qa-sha ${qaSha} 以降に保護された設定が変更されています` },
+    {
+      paths: outsideGit,
+      reason:
+        '保護された設定が Git に入っていない（未追跡か、無視されている）ため、凍結時から変わっていないことを確かめられません。消さずにコミットへ入れ、そのコミット以降で QA を凍結し直してください',
+    },
+    {
+      paths: hiddenFromGit,
+      reason:
+        '保護された設定に Git の filter 属性・assume-unchanged・skip-worktree のどれかが付いているため、凍結時から変わっていないことを確かめられません。その指定を外してください',
+    },
+  ]
+    .filter(({ paths }) => paths.length > 0)
+    .map(({ paths, reason }) => `${reason}: ${paths.join(', ')}`)
+    .join(' / ');
+
 const verifyProtectedConfig = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
 ): ResultAsync<void, QaFailure> =>
-  collectChangedPaths(deps, cwd, qaSha, PROTECTED_CONFIG_PATHS).andThen((changedFiles) =>
+  collectProtectedPathGroups(deps, cwd, qaSha, PROTECTED_CONFIG_PATHS).andThen((groups) =>
     runGit(deps, cwd, ['show', `${qaSha}:package.json`]).andThen((shown) => {
       const baseline = shown.ok ? shown.stdout : null;
       const current = readText(join(cwd, 'package.json')).match(
         (text) => text,
         () => null,
       );
-      const protectedDiff = newProtectedPaths([
-        ...changedFiles,
+      const changed = newProtectedPaths([
+        ...groups.changed,
         ...diffProtectedPackageJson({ baseline, current }),
       ]);
+      const outsideGit = newProtectedPaths(groups.outsideGit);
+      const hiddenFromGit = newProtectedPaths(groups.hiddenFromGit);
+      const protectedDiff = newProtectedPaths([...changed, ...outsideGit, ...hiddenFromGit]);
       return protectedDiff.length === 0
         ? okAsync(undefined)
         : errAsync(
@@ -679,7 +736,12 @@ const verifyProtectedConfig = (
               category: 'guard_violation',
               code: 'protected_config_modified',
               phase: 'PREFLIGHT',
-              message: `--qa-sha ${qaSha} 以降に保護された設定が変更されています: ${protectedDiff.join(', ')}`,
+              message: describeProtectedConfigViolation({
+                qaSha,
+                changed,
+                outsideGit,
+                hiddenFromGit,
+              }),
               protectedDiff,
             }),
           );
