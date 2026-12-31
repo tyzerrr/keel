@@ -54,6 +54,7 @@ import {
   type QaGitSha,
   QaGitShaSchema,
   type QaPortConfig,
+  type QaRedactStepOutput,
   type QaStepName,
   QaStepNameSchema,
   type ResolvedQaDeps,
@@ -349,8 +350,10 @@ export const readOutputHead = (output: string, localPaths: QaLocalPaths): string
 export const readOutputTail = (output: string, localPaths: QaLocalPaths): string =>
   redactLocalPaths(output, localPaths).slice(-OUTPUT_EXCERPT_LENGTH);
 
+const keepStepOutput: QaRedactStepOutput = (output) => output;
+
 const newStepFailure =
-  (localPaths: QaLocalPaths) =>
+  (localPaths: QaLocalPaths, redactStepOutput: QaRedactStepOutput) =>
   (
     phase: QaPhaseName,
     category: 'infra_error' | 'app_setup_error' | 'check_failed',
@@ -365,7 +368,7 @@ const newStepFailure =
             category,
             code,
             phase,
-            message: `${message} (exit ${result.exitCode})${result.stderr.length > 0 ? `: ${readOutputTail(result.stderr, localPaths)}` : ''}`,
+            message: `${message} (exit ${result.exitCode})${result.stderr.length > 0 ? `: ${readOutputTail(redactStepOutput(result.stderr), localPaths)}` : ''}`,
             ...(logPath === null ? {} : { logPath }),
           }),
         );
@@ -474,7 +477,7 @@ const pickDatabaseService = (services: readonly string[]): string | null =>
 
 export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => {
   const { mode, runId, runDirSubdir, excludeKeelFromGitDirty, deps, localPaths } = params;
-  const stepFailure = newStepFailure(localPaths);
+  const stepFailure = newStepFailure(localPaths, params.redactStepOutput ?? keepStepOutput);
   const phases: QaPhaseResult[] = [];
   const daemons: QaDaemonHandle[] = [];
   let activeRunId: QaRunId = runId;

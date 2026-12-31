@@ -156,6 +156,8 @@ export type QaEnvState = {
   readonly teardownOk: boolean;
 };
 
+export type QaRedactStepOutput = (output: string) => string;
+
 export type QaEnvSessionParams = {
   readonly mode: QaEnvMode;
   readonly runId: QaRunId;
@@ -163,6 +165,7 @@ export type QaEnvSessionParams = {
   readonly excludeKeelFromGitDirty?: boolean;
   readonly deps: ResolvedQaDeps;
   readonly localPaths: QaLocalPaths;
+  readonly redactStepOutput?: QaRedactStepOutput;
 };
 
 export type QaEnvSession = {
