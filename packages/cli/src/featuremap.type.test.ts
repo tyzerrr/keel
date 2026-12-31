@@ -76,17 +76,26 @@ describe('KeelProjectConfigSchema', () => {
     expect(KeelProjectConfigSchema.parse({ qa: {} })).toEqual({ qa: {} });
   });
 
-  it.each(['full', 'all', 'TEXT', '', true, 1, null, ['text']])(
-    'QA の証跡の公開の設定が %j のとき、書ける値を伝えて拒否する',
-    (publicEvidence) => {
-      const { success, error } = KeelProjectConfigSchema.safeParse({ qa: { publicEvidence } });
+  it.each([
+    'full',
+    'all',
+    'TEXT',
+    '',
+    ' text',
+    'text\n',
+    true,
+    1,
+    null,
+    ['text'],
+    { value: 'text' },
+  ])('QA の証跡の公開の設定が %j のとき、書ける値を伝えて拒否する', (publicEvidence) => {
+    const { success, error } = KeelProjectConfigSchema.safeParse({ qa: { publicEvidence } });
 
-      expect(success).toBe(false);
-      expect(error?.issues.map((issue) => issue.message)).toEqual([
-        'qa.publicEvidence に書ける値は "text" だけです',
-      ]);
-    },
-  );
+    expect(success).toBe(false);
+    expect(error?.issues.map((issue) => issue.message)).toEqual([
+      'qa.publicEvidence に書ける値は "text" だけです',
+    ]);
+  });
 
   it.each([
     { name: 'extractFeatureMap', read: extractFeatureMap },
