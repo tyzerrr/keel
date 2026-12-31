@@ -11,6 +11,7 @@ import {
   type ErrorCollectorReport,
   type ErrorCollectorState,
   ErrorLikeSchema,
+  ExpectableErrorCodeSchema,
   ExpectableStatusSchema,
   type ExpectedResponseRule,
   ExpectedResponseRuleSchema,
@@ -152,8 +153,8 @@ const extractResponseErrorCode = (bodyText: string): ApiErrorCode | undefined =>
   if (!strictBody.success) {
     return undefined;
   }
-  const code = strictBody.data.error.code;
-  return code === 'INTERNAL' || code === 'UNAVAILABLE' ? undefined : code;
+  const parsedCode = ExpectableErrorCodeSchema.safeParse(strictBody.data.error.code);
+  return parsedCode.success ? parsedCode.data : undefined;
 };
 
 const buildSortedRuleTrackers = (rules: readonly ExpectedResponseRule[]) =>
