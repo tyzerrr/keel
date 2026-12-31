@@ -299,12 +299,17 @@ const writeHumanReport = (
   io: CliIo,
   title: string,
   ok: boolean,
-  checks: readonly ((CheckResult | VerifyCheckResult) & { readonly reason?: string })[],
+  checks: readonly (
+    | Exclude<CheckResult | VerifyCheckResult, { status: 'skipped' }>
+    | (Extract<CheckResult | VerifyCheckResult, { status: 'skipped' }> & {
+        readonly reason?: string;
+      })
+  )[],
 ): void => {
   writeStdout(io, `[keel ${title}] ${ok ? 'PASS' : 'FAIL'}\n`);
   checks.forEach((check) => {
     const status = CHECK_STATUS_LABELS[check.status];
-    const reason = formatSingleLine(check.reason ?? '');
+    const reason = check.status === 'skipped' ? formatSingleLine(check.reason ?? '') : '';
     writeStdout(
       io,
       `  - ${check.name}: ${status} (${check.durationMs}ms)${reason === '' ? '' : ` ${reason}`}\n`,

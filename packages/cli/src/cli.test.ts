@@ -579,6 +579,40 @@ export const Route = createFileRoute('/invoices')({
     expect(stdout.endsWith(`\n${line}`)).toBe(true);
   });
 
+  it.each([
+    { status: 'passed', passed: true, exitCode: 0, line: '  - ls-lint: PASS (3ms)\n' },
+    { status: 'failed', passed: false, exitCode: 1, line: '  - ls-lint: FAIL (3ms)\n' },
+  ])(
+    '$status の結果に reason が付いていても行に理由を表示しない',
+    async ({ passed, exitCode, line }) => {
+      const cwd = createLintProject();
+      const extra = { reason: SkipReasonSchema.parse('表示しない理由') };
+      const { io, read } = createCapturingIo((params) =>
+        params.name === 'ls-lint'
+          ? okAsync({
+              ...newCheckResult({
+                name: params.name,
+                ok: passed,
+                durationMs: 3,
+                exitCode,
+                stdout: '',
+                stderr: '',
+              }),
+              ...extra,
+            })
+          : passingExec(params),
+      );
+
+      const result = await runCli(['lint', '--cwd', cwd], io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      const output = read();
+      expect(output.exitCode).toBe(exitCode);
+      expect(output.stderr).toBe('');
+      expect(output.stdout.endsWith(`\n${line}`)).toBe(true);
+    },
+  );
+
   it('verify で --json を省略すると人間向けレポートで passed・skipped・failed をそれぞれ PASS・SKIP と理由・FAIL と表示する', async () => {
     const cwd = createLintProject();
     writeFileSync(
