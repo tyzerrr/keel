@@ -750,8 +750,9 @@ describe('verifyQaShaGuards (c)', () => {
           protectedDiff: [fileName],
         });
         expect(failure.message).toContain(OUTSIDE_GIT);
-        expect(failure.message).toContain(`消さずに${COMMIT_IT}`);
-        expect(failure.message).toContain(REFREEZE);
+        expect(failure.message).toContain(
+          `消さずに${COMMIT_IT}、そのコミット以降で QA を${REFREEZE}`,
+        );
         expect(failure.message).toContain(fileName);
         expect(failure.message).not.toContain(CHANGED);
         expect(failure.message).not.toContain(CHECK_SECRETS);
@@ -827,6 +828,7 @@ describe('verifyQaShaGuards (c)', () => {
       expect(failure.message).toContain('凍結し直さず');
       expect(failure.message).not.toContain(OUTSIDE_GIT);
       expect(failure.message).not.toContain(REFREEZE);
+      expect(failure.message.split(' / ')).toHaveLength(1);
 
       writeFileSync(join(cwd, '.keel-sha'), `${'a'.repeat(40)}\n`);
       git(cwd, ['add', '-f', '.keel-sha']);
@@ -834,6 +836,22 @@ describe('verifyQaShaGuards (c)', () => {
       expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
     },
   );
+
+  it('凍結の時に Git にあった ASCII でない名前のパッチを Git から外して無視しても、凍結し直しを勧めない', async () => {
+    const { cwd } = createQaRepo();
+    mkdirSync(join(cwd, 'patches'));
+    writeFileSync(join(cwd, 'patches', '日本語.patch'), 'x\n');
+    const qaSha = commitAll(cwd, 'qa: freeze with a patch');
+    git(cwd, ['rm', '-q', '--cached', 'patches/日本語.patch']);
+    writeFileSync(join(cwd, '.gitignore'), 'node_modules\npatches\n');
+    commitAll(cwd, 'chore: untrack and ignore the patch');
+
+    const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+    expect(failure.protectedDiff).toEqual(['patches/日本語.patch']);
+    expect(failure.message).toContain(REMOVED_FROM_GIT);
+    expect(failure.message).not.toContain(OUTSIDE_GIT);
+    expect(failure.message).not.toContain(REFREEZE);
+  });
 
   it('中身を変えた場合は変更だけを、Git から見えなくする設定がある場合はその設定を文面に出す', async () => {
     const changed = createQaRepoWithKeelFiles();

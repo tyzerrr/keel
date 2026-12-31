@@ -593,8 +593,8 @@ const collectProtectedPathGroups = (
   QaFailure
 > =>
   ResultAsync.combine([
-    runGitLines(deps, cwd, ['diff', '--name-only', '--no-renames', qaSha, '--', ...paths]),
-    runGitLines(deps, cwd, ['ls-files', '--others', '--exclude-standard', '--', ...paths]),
+    runGitFields(deps, cwd, ['diff', '-z', '--name-only', '--no-renames', qaSha, '--', ...paths]),
+    runGitFields(deps, cwd, ['ls-files', '-z', '--others', '--exclude-standard', '--', ...paths]),
     collectIgnoredPaths(deps, cwd, paths),
     collectIndexTampering(deps, cwd, paths),
   ]).map(([diffPaths, untracked, ignored, hiddenFromGit]) => {
