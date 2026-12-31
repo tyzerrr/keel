@@ -109,6 +109,24 @@ const removeFile = Result.fromThrowable(
   (cause) => cause,
 );
 
+const removeStaleSeedFile = (targetCwd: string): Result<void, QaFailure> =>
+  removeFile(join(targetCwd, '.keel', QA_SEED_OUTPUT_FILE)).mapErr((cause) =>
+    newQaFailure({
+      category: 'infra_error',
+      code: 'seed_output_write_failed',
+      phase: 'PREFLIGHT',
+      message: `前回の .keel/${QA_SEED_OUTPUT_FILE} を削除できません: ${describeCause(cause)}`,
+    }),
+  );
+
+const treatUnreadableCwdAsMissing = (): null => null;
+
+const resolveExistingDirectory = (path: string): string | null =>
+  isExistingDirectory(path).match(
+    (directory) => (directory ? path : null),
+    treatUnreadableCwdAsMissing,
+  );
+
 const parseJsonText = Result.fromThrowable(
   (text: string): unknown => JSON.parse(text),
   (cause) => describeCause(cause),
@@ -218,16 +236,6 @@ const runQaSeedPhases = (
   let plan: QaSeedPlan | null = null;
   let reconciled: QaSeedReconciled | null = null;
   let lastWrittenJson: string | null = null;
-
-  const removeStaleSeedFile = (targetCwd: string): Result<void, QaFailure> =>
-    removeFile(join(targetCwd, '.keel', QA_SEED_OUTPUT_FILE)).mapErr((cause) =>
-      newQaFailure({
-        category: 'infra_error',
-        code: 'seed_output_write_failed',
-        phase: 'PREFLIGHT',
-        message: `前回の .keel/${QA_SEED_OUTPUT_FILE} を削除できません: ${describeCause(cause)}`,
-      }),
-    );
 
   const preflight = (): ResultAsync<void, QaFailure> =>
     validateZodSchema(QaSeedOptionsSchema, rawOptions)
@@ -486,15 +494,15 @@ const runQaSeedPhases = (
       .andThen(() => renameFile(tempPath, outputPath))
       .map(() => content)
       .mapErr((cause) => {
-        removeFile(tempPath).match(
-          () => undefined,
-          () => undefined,
+        const tempCleanupDetail = removeFile(tempPath).match(
+          () => '',
+          (cleanupCause) => ` (一時ファイル削除失敗: ${describeCause(cleanupCause)})`,
         );
         return newQaFailure({
           category: 'infra_error',
           code: 'seed_output_write_failed',
           phase: 'COLLECT',
-          message: `.keel/${QA_SEED_OUTPUT_FILE} を書き込めません: ${describeCause(cause)}`,
+          message: `.keel/${QA_SEED_OUTPUT_FILE} を書き込めません: ${describeCause(cause)}${tempCleanupDetail}`,
         });
       });
   };
@@ -541,11 +549,14 @@ const runQaSeedPhases = (
           return ok(report);
         },
         (writeFailure) => {
-          removeFile(join(targetCwd, '.keel', QA_SEED_OUTPUT_FILE)).match(
-            () => undefined,
-            () => undefined,
+          const cleanupDetail = removeFile(join(targetCwd, '.keel', QA_SEED_OUTPUT_FILE)).match(
+            () => '',
+            (cleanupCause) => ` (旧ファイル削除失敗: ${describeCause(cleanupCause)})`,
           );
-          session.recordFailure(writeFailure);
+          session.recordFailure({
+            ...writeFailure,
+            message: `${writeFailure.message}${cleanupDetail}`,
+          });
           return buildReport();
         },
       );
@@ -553,8 +564,7 @@ const runQaSeedPhases = (
     if (report.ok || report.error.code === 'lane_busy') {
       return ok(report);
     }
-    const candidateCwd =
-      envState.cwd ?? (isExistingDirectory(rawOptions.cwd).unwrapOr(false) ? rawOptions.cwd : null);
+    const candidateCwd = envState.cwd ?? resolveExistingDirectory(rawOptions.cwd);
     if (candidateCwd === null || isLockHeldByOtherProcess(candidateCwd, deps)) {
       return ok(report);
     }
@@ -568,11 +578,14 @@ const runQaSeedPhases = (
         return ok(report);
       },
       (writeFailure) => {
-        removeFile(outputPath).match(
-          () => undefined,
-          () => undefined,
+        const cleanupDetail = removeFile(outputPath).match(
+          () => '',
+          (cleanupCause) => ` (旧ファイル削除失敗: ${describeCause(cleanupCause)})`,
         );
-        session.recordFailure(writeFailure);
+        session.recordFailure({
+          ...writeFailure,
+          message: `${writeFailure.message}${cleanupDetail}`,
+        });
         return buildReport();
       },
     );
