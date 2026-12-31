@@ -1,4 +1,10 @@
-import { newInvalidArgumentError, parseCanaryToken, parseTenantId, qaId } from '@keel/runtime';
+import {
+  type ErrorCode,
+  newInvalidArgumentError,
+  parseCanaryToken,
+  parseTenantId,
+  qaId,
+} from '@keel/runtime';
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
@@ -14,6 +20,7 @@ import type {
   ApiErrorCode,
   ExpectableStatus,
   ExpectedResponseRuleInput,
+  ServerErrorCode,
 } from './error-collector.type.ts';
 import { GENERIC_INTERNAL_ERROR_MESSAGE } from './leak-detector.ts';
 import { parseQaRole } from './qa-session.ts';
@@ -55,17 +62,11 @@ const observed = (params: {
 const requestUrl = (raw: string) => parseRequestUrl(raw)._unsafeUnwrap();
 
 describe('parseExpectedResponseRule / 型制約', () => {
-  it('4xx 期待ステータスと 7 種の 4xx エラーコードおよび OpenAPI パステンプレートのみ受け入れる', () => {
+  it('4xx 期待ステータスと runtime 定義の 4xx エラーコードおよび OpenAPI パステンプレートのみ受け入れる', () => {
     expectTypeOf<ExpectableStatus>().toEqualTypeOf<400 | 401 | 403 | 404 | 409>();
-    expectTypeOf<ApiErrorCode>().toEqualTypeOf<
-      | 'INVALID_ARGUMENT'
-      | 'FAILED_PRECONDITION'
-      | 'UNAUTHENTICATED'
-      | 'PERMISSION_DENIED'
-      | 'NOT_FOUND'
-      | 'ALREADY_EXISTS'
-      | 'ABORTED'
-    >();
+    expectTypeOf<ApiErrorCode>().toEqualTypeOf<Exclude<ErrorCode, ServerErrorCode>>();
+    expectTypeOf<ApiErrorCode | ServerErrorCode>().toEqualTypeOf<ErrorCode>();
+    expectTypeOf<ApiErrorCode & ServerErrorCode>().toBeNever();
     expectTypeOf<{
       readonly method: 'GET';
       readonly route: '/api/invoices/{id}';

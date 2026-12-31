@@ -1,9 +1,17 @@
-import { parseCanaryToken, parseTenantId, qaId } from '@keel/runtime';
+import {
+  ErrorCodeSchema,
+  HTTP_ERROR_MAPPING,
+  parseCanaryToken,
+  parseTenantId,
+  qaId,
+} from '@keel/runtime';
 import { describe, expect, it } from 'vitest';
 import {
+  CLIENT_ERROR_CODES,
   extractLeakDetectorTenantContext,
   GENERIC_INTERNAL_ERROR_MESSAGE,
   inspectApiResponseLeaks,
+  SERVER_ERROR_CODES,
 } from './leak-detector.ts';
 
 const tenantAId = parseTenantId('tenant-a')._unsafeUnwrap();
@@ -361,5 +369,25 @@ describe('inspectApiResponseLeaks', () => {
       }),
     });
     expect(findingsInternal503.map((f) => f.kind)).toEqual(['non_generic_500']);
+  });
+
+  it('ErrorCodeSchema の全コードが 4xx か 5xx のどちらか一方に排他的に分類される', () => {
+    const expectedClientCodes = Object.values(HTTP_ERROR_MAPPING)
+      .filter((entry) => entry.status >= 400 && entry.status < 500)
+      .map((entry) => entry.code)
+      .toSorted();
+    const expectedServerCodes = Object.values(HTTP_ERROR_MAPPING)
+      .filter((entry) => entry.status >= 500)
+      .map((entry) => entry.code)
+      .toSorted();
+
+    expect([...CLIENT_ERROR_CODES].toSorted()).toEqual(expectedClientCodes);
+    expect([...SERVER_ERROR_CODES].toSorted()).toEqual(expectedServerCodes);
+
+    for (const code of ErrorCodeSchema.options) {
+      const inClient = CLIENT_ERROR_CODES.has(code);
+      const inServer = SERVER_ERROR_CODES.has(code);
+      expect(inClient !== inServer).toBe(true);
+    }
   });
 });
