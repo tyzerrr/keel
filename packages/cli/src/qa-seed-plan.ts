@@ -74,12 +74,19 @@ const DIGEST_PARAMETERS_SOURCE = String.raw`${DIGEST_PARAMETER_NAME_SOURCE}[^\S\
 
 const DIGEST_SECRET_PARAMETER_SOURCE = String.raw`[^\r\n]*\b(?:response|c?nonce|opaque)[^\S\r\n]*=`;
 
-const AUTHORIZATION_HEADER_PATTERN = new RegExp(
-  String.raw`\b(authorization["']?\s*[:=]\s*["']?)(?:digest(?:${FOLDED_SPACE_SOURCE}(?=${DIGEST_PARAMETER_NAME_SOURCE})|\s+(?=${DIGEST_PARAMETER_NAME_SOURCE})(?=${DIGEST_PARAMETERS_SOURCE}|${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}|${DIGEST_SECRET_PARAMETER_SOURCE}))[^\r\n]*|(?:bearer|basic|token|api[-_]?key|digest)(?:${FOLDED_SPACE_SOURCE}|\s+(?=${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}))[^\s"',;]+)`,
+const LINE_BREAK_PATTERN = /[\r\n]/;
+
+const DIGEST_SCHEME_PATTERN = new RegExp(
+  String.raw`digest(?<=\bauthorization["']?\s*[:=]\s*["']?digest)(?:${FOLDED_SPACE_SOURCE}(?=${DIGEST_PARAMETER_NAME_SOURCE})|\s+(?=${DIGEST_PARAMETER_NAME_SOURCE})(?=${DIGEST_PARAMETERS_SOURCE}|${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}|${DIGEST_SECRET_PARAMETER_SOURCE}))`,
   'gi',
 );
 
-const AUTH_SCHEME_PATTERN = /\b(bearer|basic)\s+([A-Za-z0-9\-._~+/]+=*)/gi;
+const AUTHORIZATION_HEADER_PATTERN = new RegExp(
+  String.raw`\b(authorization["']?\s*[:=]\s*["']?)(?:bearer|basic|token|api[-_]?key|digest)(?:${FOLDED_SPACE_SOURCE}|\s+(?=${ONLY_WORD_IN_LINE_SOURCE}|${TOKEN_SHAPED_WORD_SOURCE}))(?:(?:bearer|basic)[^\S\r\n]+)*[^\s"',;]+`,
+  'gi',
+);
+
+const AUTH_SCHEME_PATTERN = /\b(bearer|basic)\s+(?!(?:bearer|basic)\s)([A-Za-z0-9\-._~+/]+=*)/gi;
 
 const BEARER_ONLY_PATTERN = /^\s*bearer\s+\S{8,}\s*$/i;
 
@@ -246,17 +253,42 @@ const redactParameters = (text: string): string => {
   return `${redacted}${text.slice(end)}`;
 };
 
-export const redactQaSeedSecrets = (text: string): string =>
+const redactCredentials = (text: string): string =>
   redactParameters(
     text
-      .replace(PEM_PRIVATE_KEY_PATTERN, QA_SEED_REDACTED_MARKER)
-      .replace(URL_CREDENTIALS_PATTERN, `$1:${QA_SEED_REDACTED_MARKER}@`)
-      .replace(JSON_STRING_PROPERTY_PATTERN, redactJsonStringProperty)
       .replace(AUTHORIZATION_HEADER_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
       .replace(BEARER_ONLY_PATTERN, QA_SEED_REDACTED_MARKER)
       .replace(AUTH_SCHEME_PATTERN, redactAuthScheme)
       .replace(JWT_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
       .replace(KNOWN_KEY_PATTERN, redactKnownKey),
+  );
+
+const redactDigestLine = (digest: string): string => {
+  const redacted = redactCredentials(digest);
+  const [digestLine = ''] = digest.split(LINE_BREAK_PATTERN, 1);
+  const [redactedLine = ''] = redacted.split(LINE_BREAK_PATTERN, 1);
+  const afterMarker = redactedLine.split(QA_SEED_REDACTED_MARKER).at(-1) ?? '';
+  const nextLineRest = digestLine.endsWith(afterMarker) ? '' : afterMarker;
+  return `${nextLineRest}${redacted.slice(redactedLine.length)}`;
+};
+
+const redactDigestLines = (text: string): string => {
+  const [beforeDigest = '', ...digests] = text.split(DIGEST_SCHEME_PATTERN);
+  const nextLines = digests.map(redactDigestLine);
+  return [
+    redactCredentials(beforeDigest),
+    ...nextLines.map((lines, index) =>
+      nextLines[index - 1] === '' ? lines : `${QA_SEED_REDACTED_MARKER}${lines}`,
+    ),
+  ].join('');
+};
+
+export const redactQaSeedSecrets = (text: string): string =>
+  redactDigestLines(
+    text
+      .replace(PEM_PRIVATE_KEY_PATTERN, QA_SEED_REDACTED_MARKER)
+      .replace(URL_CREDENTIALS_PATTERN, `$1:${QA_SEED_REDACTED_MARKER}@`)
+      .replace(JSON_STRING_PROPERTY_PATTERN, redactJsonStringProperty),
   );
 
 export const hasQaSecretToken = (text: string): boolean =>
