@@ -1,18 +1,17 @@
 import { z } from 'zod';
 import type { ProjectRepository, ProjectShape } from './project-shape.type.ts';
-import type {
-  CheckContext,
-  GitHubRepository,
-  IntegrationId,
-  KeelRulesetSpec,
-  RepositoryName,
-  RepositoryVisibility,
-  WorkflowContent,
-  WorkflowPath,
+import {
+  type CheckContext,
+  type IntegrationId,
+  type JsonValue,
+  JsonValueSchema,
+  type KeelRulesetSpec,
+  RepositoryNameSchema,
+  RepositoryVisibilitySchema,
+  type RulesetExtraField,
+  type WorkflowContent,
+  type WorkflowPath,
 } from './repo-github.type.ts';
-
-export type JsonValue =
-  string | number | boolean | null | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
 export type RepoProject = Extract<ProjectShape, { readonly kind: 'project' }> & {
   readonly repository: Extract<ProjectRepository, { readonly kind: 'root' }>;
@@ -61,7 +60,21 @@ export type RulesetField = z.infer<typeof RulesetFieldSchema>;
 
 export type RulesetView = Readonly<Record<RulesetField, JsonValue>>;
 
-export const RepositorySettingFieldSchema = z.enum(['allow_auto_merge', 'delete_branch_on_merge']);
+export const RulesetExtraPathSchema = z.string().min(1).brand<'RulesetExtraPath'>();
+
+export type RulesetExtraPath = z.infer<typeof RulesetExtraPathSchema>;
+
+export const DesiredSettingsSchema = z
+  .object({
+    allow_merge_commit: z.boolean().default(true),
+    allow_auto_merge: z.boolean().default(true),
+    delete_branch_on_merge: z.boolean().default(true),
+  })
+  .strict();
+
+export type DesiredSettings = Readonly<z.infer<typeof DesiredSettingsSchema>>;
+
+export const RepositorySettingFieldSchema = DesiredSettingsSchema.keyof();
 
 export type RepositorySettingField = z.infer<typeof RepositorySettingFieldSchema>;
 
@@ -71,36 +84,65 @@ export type PinnedStatusCheck = {
 };
 
 export type RepoDesiredState = {
-  readonly settings: Pick<GitHubRepository, RepositorySettingField>;
+  readonly settings: DesiredSettings;
   readonly ruleset: KeelRulesetSpec;
+  readonly githubDefaults: readonly RulesetExtraField[];
 };
 
-export type FieldDiff<Field extends string> = {
-  readonly field: Field;
-  readonly from: JsonValue;
-  readonly to: JsonValue;
-};
+const diffValues = { from: JsonValueSchema, to: JsonValueSchema };
 
-export type LocalFilePlan = {
-  readonly path: LocalFilePath;
-  readonly action: 'none' | 'create' | 'update';
-};
+export const RulesetDiffSchema = z
+  .object({ field: z.union([RulesetFieldSchema, RulesetExtraPathSchema]), ...diffValues })
+  .strict()
+  .readonly();
 
-export type GitHubPlan =
-  | {
-      readonly target: 'ruleset';
-      readonly action: 'none' | 'create' | 'update';
-      readonly diff: readonly FieldDiff<RulesetField>[];
-    }
-  | {
-      readonly target: 'repository';
-      readonly action: 'none' | 'update';
-      readonly diff: readonly FieldDiff<RepositorySettingField>[];
-    };
+export type RulesetDiff = z.infer<typeof RulesetDiffSchema>;
+
+export const RepositoryDiffSchema = z
+  .object({ field: RepositorySettingFieldSchema, ...diffValues })
+  .strict()
+  .readonly();
+
+export type RepositoryDiff = z.infer<typeof RepositoryDiffSchema>;
+
+export const RulesetRemovalSchema = z
+  .object({ field: RulesetFieldSchema, value: JsonValueSchema })
+  .strict()
+  .readonly();
+
+export type RulesetRemoval = z.infer<typeof RulesetRemovalSchema>;
+
+export const LocalFilePlanSchema = z
+  .object({ path: LocalFilePathSchema, action: z.enum(['none', 'create', 'update']) })
+  .strict()
+  .readonly();
+
+export type LocalFilePlan = z.infer<typeof LocalFilePlanSchema>;
+
+export const GitHubPlanSchema = z
+  .discriminatedUnion('target', [
+    z
+      .object({
+        target: z.literal('ruleset'),
+        action: z.enum(['none', 'create', 'update']),
+        diff: z.array(RulesetDiffSchema).readonly(),
+        removals: z.array(RulesetRemovalSchema).readonly(),
+      })
+      .strict(),
+    z
+      .object({
+        target: z.literal('repository'),
+        action: z.enum(['none', 'update']),
+        diff: z.array(RepositoryDiffSchema).readonly(),
+      })
+      .strict(),
+  ])
+  .readonly();
+
+export type GitHubPlan = z.infer<typeof GitHubPlanSchema>;
 
 export const RepoIssueCodeSchema = z.enum([
   'ruleset_ambiguous',
-  'merge_commit_disabled',
   'workflow_not_on_default_branch',
   'required_check_not_succeeded',
 ]);
@@ -111,16 +153,23 @@ export const RepoIssueMessageSchema = z.string().min(1).brand<'RepoIssueMessage'
 
 export type RepoIssueMessage = z.infer<typeof RepoIssueMessageSchema>;
 
-export type RepoIssue = {
-  readonly code: RepoIssueCode;
-  readonly message: RepoIssueMessage;
-};
+export const RepoIssueSchema = z
+  .object({ code: RepoIssueCodeSchema, message: RepoIssueMessageSchema })
+  .strict()
+  .readonly();
 
-export type RepoPlan = {
-  readonly repository: RepositoryName;
-  readonly visibility: RepositoryVisibility;
-  readonly planId: PlanId;
-  readonly local: readonly LocalFilePlan[];
-  readonly github: readonly GitHubPlan[];
-  readonly blocked: readonly RepoIssue[];
-};
+export type RepoIssue = z.infer<typeof RepoIssueSchema>;
+
+export const RepoPlanSchema = z
+  .object({
+    repository: RepositoryNameSchema,
+    visibility: RepositoryVisibilitySchema,
+    planId: PlanIdSchema,
+    local: z.array(LocalFilePlanSchema).readonly(),
+    github: z.array(GitHubPlanSchema).readonly(),
+    blocked: z.array(RepoIssueSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type RepoPlan = z.infer<typeof RepoPlanSchema>;
