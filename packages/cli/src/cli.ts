@@ -619,7 +619,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
               postPr: readOption('post-pr'),
               repo: readOption('repo'),
             },
-            { exec: io.exec, homeDir },
+            { exec: io.exec, env: process.env, homeDir },
           ),
         )
         .match(

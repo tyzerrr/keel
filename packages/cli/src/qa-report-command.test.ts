@@ -16,7 +16,7 @@ import { dirname, join, relative } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { QaRunArgsSchema, QaRunIdSchema } from './qa.type.ts';
+import { type QaEnv, QaRunArgsSchema, QaRunIdSchema } from './qa.type.ts';
 import { QaGitShaSchema } from './qa-env.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
@@ -47,6 +47,7 @@ const FAILED_ID = 'QA-clients.list-R03';
 const AHEAD_SHA = '4444444444444444444444444444444444444444';
 const OBLIGATION_ID = 'role_deny:DELETE /api/clients/{id}:viewer';
 const WAIVER = `### 未実施: ${OBLIGATION_ID}\n- 判定案: ESCALATE\n- 理由: 仕様に書かれていない\n`;
+const SECRET = 'fake-secret-value';
 const NOTES = `所見の本文\n\n### ${FAILED_ID}\n- 判定案: BUG\n- 実際: 201 が返った\n`;
 
 const tempDirs: string[] = [];
@@ -271,10 +272,11 @@ const run = async (
   cwd: string,
   options: Omit<QaReportOptionsInput, 'cwd'> = {},
   exec: ExecRunner = createExec().exec,
+  env: QaEnv = {},
 ): Promise<QaReportResult> => {
   const result = await runQaReport(
     { cwd, ...options },
-    { exec, homeDir: DirectoryPathSchema.parse(homedir()) },
+    { exec, env, homeDir: DirectoryPathSchema.parse(homedir()) },
   );
   return QaReportResultSchema.parse(result._unsafeUnwrap());
 };
@@ -363,7 +365,7 @@ describe('runQaReport のローカルパスの秘匿', () => {
   });
 });
 
-describe('runQaReport の error.message のローカルパスの秘匿', () => {
+describe('runQaReport の error.message のローカルパスと秘密の秘匿', () => {
   const HOME_FILE = `${homedir()}/work/app/.git/config`;
   const HOME_PATHS = QaLocalPathsSchema.parse({ projects: [], homes: [homedir()] });
 
@@ -379,6 +381,22 @@ describe('runQaReport の error.message のローカルパスの秘匿', () => {
 
     expect(error?.message).toContain('/work/app/.git/config');
     expect(error?.message).not.toContain(homedir());
+  });
+
+  it.each([
+    { key: 'gh pr view', exitCode: 1 },
+    { key: 'merge-base', exitCode: 128 },
+    { key: 'log --format', exitCode: 128 },
+    { key: 'gh pr comment', exitCode: 1 },
+  ])('$key の標準エラー出力から、環境変数の秘密を伏せる', async ({ key, exitCode }) => {
+    const { exec } = createExec({ [key]: { exitCode, stderr: `fatal: ${SECRET} rejected` } });
+
+    const { error } = await run(createPostableRun(), { postPr: '53' }, exec, {
+      API_TOKEN: SECRET,
+    });
+
+    expect(error?.message).toContain(' rejected');
+    expect(error?.message).not.toContain(SECRET);
   });
 
   it.each([
@@ -598,7 +616,7 @@ describe('runQaReport の入力検証', () => {
 
     const result = await runQaReport(
       { cwd, postPr: '53' },
-      { exec, homeDir: DirectoryPathSchema.parse(homedir()) },
+      { exec, env: {}, homeDir: DirectoryPathSchema.parse(homedir()) },
     );
 
     expect(result._unsafeUnwrapErr().kind).toBe('Internal');
