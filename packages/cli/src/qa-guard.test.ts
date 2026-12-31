@@ -735,7 +735,10 @@ describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
     const { cwd: repoRoot } = createQaRepo();
     const appDir = DirectoryPathSchema.parse(join(repoRoot, 'app'));
     mkdirSync(join(appDir, '.keel'), { recursive: true });
-    writeFileSync(join(appDir, 'package.json'), readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+    writeFileSync(
+      join(appDir, 'package.json'),
+      readFileSync(join(repoRoot, 'package.json'), 'utf8'),
+    );
     const qaSha = commitAll(repoRoot, 'chore: add sub-app');
     writeFileSync(join(appDir, '.keel', 'qa-seed.json'), '{"ok":true}\n');
     commitAll(repoRoot, 'chore: commit sub-app qa-seed');
