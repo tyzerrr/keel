@@ -12,6 +12,10 @@ const DOCUMENTED_KEEL_NAME_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
   ['*', '文書内のパッケージ総称ワイルドカード（@keel/*）'],
   ['<kebab-case>', '文書内のルール名ひな形（@keel/<kebab-case>）'],
   ['xxx', '文書内のルール名ひな形（@keel/xxx）'],
+  [
+    'require-route-auth-middleware',
+    '削除済みのルール。antipatterns.md の DOM-07 に名前が残っている。文章のレーンがその行を直すときに、この例外も消す',
+  ],
 ]);
 
 const FIX_GUIDANCE = 'ルール名を直すか、文書から消す。文章の変更は文章レーンに頼む';
