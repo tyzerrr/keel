@@ -18,6 +18,8 @@ import type { QaDelta } from './qa-delta.type.ts';
 import { redactQaEvidenceText } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
+import { renderQaMark } from './qa-mark.ts';
+import type { QaMarkLine } from './qa-mark.type.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
@@ -63,6 +65,8 @@ import {
   QaRunLocationSchema,
 } from './qa-report-command.type.ts';
 import { attachQaReportEvidence, newQaReportRedaction } from './qa-report-evidence.ts';
+import { parseQaReportMark } from './qa-report-mark.ts';
+import type { QaReportMarkRequest } from './qa-report-mark.type.ts';
 import { runExec } from './runner.ts';
 import {
   type CheckResult,
@@ -91,6 +95,7 @@ const NO_PROGRESS: QaReportProgress = {
   rendered: null,
   attemptHistory: null,
   evidence: null,
+  mark: null,
 };
 
 const EXIT_CODES = {
@@ -650,7 +655,14 @@ const prepareContent = (params: {
   const { exec, options, env, source, destination, attempts, localPaths } = params;
   const { cwd, location, report } = source;
   if (destination === null) {
-    return okAsync({ report, target: null, delta: null, attempts, evidence: null });
+    return okAsync({
+      report,
+      target: null,
+      delta: null,
+      attempts,
+      evidence: null,
+      markRequest: null,
+    });
   }
   const { target, delta, history } = destination;
   if (options.noEvidence === true) {
@@ -661,6 +673,11 @@ const prepareContent = (params: {
         delta,
         attempts: history,
         evidence: { status: 'omitted' as const },
+        markRequest: {
+          target,
+          delta,
+          source: { evidence: 'omitted' as const, report: redacted, attemptMark: history.mark },
+        },
       }),
     );
   }
@@ -681,8 +698,20 @@ const prepareContent = (params: {
     delta,
     attempts: attachment.history,
     evidence: attachment.record,
+    markRequest: {
+      target,
+      delta,
+      source: { evidence: 'published' as const, facts: attachment.facts },
+    },
   }));
 };
+
+const renderMark = (
+  request: QaReportMarkRequest | null,
+): Result<QaMarkLine | null, InternalError> =>
+  request === null
+    ? ok(null)
+    : parseQaReportMark(request).map(renderQaMark).mapErr(newInternalError);
 
 const saveMarkdown = (
   source: QaReportSource,
@@ -737,6 +766,7 @@ const newFailureResult = (params: {
     error: newIssue(issue.code, redactLocalPaths(issue.message, params.localPaths)),
     ...(progress.attemptHistory === null ? {} : { attemptHistory: progress.attemptHistory }),
     evidence: progress.evidence,
+    mark: progress.mark,
   };
 };
 
@@ -789,13 +819,15 @@ const publishReport = (params: {
     )
     .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))
     .andThen(({ notes, content }) =>
-      saveMarkdown(source, renderQaReportMarkdown({ ...content, notes, localPaths })).map(
-        (rendered) => ({ content, rendered }),
+      renderMark(content.markRequest).andThen((mark) =>
+        saveMarkdown(source, renderQaReportMarkdown({ ...content, notes, mark, localPaths })).map(
+          (rendered) => ({ content, mark, rendered }),
+        ),
       ),
     )
-    .andThen(({ content: { target, attempts: attemptHistory, evidence }, rendered }) =>
+    .andThen(({ content: { target, attempts: attemptHistory, evidence }, mark, rendered }) =>
       postComment({ exec, options, target, rendered })
-        .mapErr(failAt({ ...progress, rendered, attemptHistory, evidence }))
+        .mapErr(failAt({ ...progress, rendered, attemptHistory, evidence, mark }))
         .map(
           (posted): QaReportResult => ({
             schema: 'keel.qa.report/v1',
@@ -810,6 +842,7 @@ const publishReport = (params: {
             error: null,
             attemptHistory,
             evidence,
+            mark,
           }),
         ),
     );

@@ -19,6 +19,9 @@ import { errAsync, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { type QaEnv, QaRunArgsSchema, QaRunIdSchema } from './qa.type.ts';
 import { QaGitShaSchema } from './qa-env.type.ts';
+import { checkQaEvidence } from './qa-evidence.ts';
+import { parseQaMark } from './qa-mark.ts';
+import { QaCommentBodySchema } from './qa-mark.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import type { QaReportMarkdown } from './qa-report.type.ts';
@@ -334,8 +337,15 @@ describe('runQaReport のプレビュー', () => {
     expect(readFileSync(join(cwd, markdownPath), 'utf8')).toBe(result.markdown);
     expect(result.markdown).toContain('- 判定案: **BUG**');
     expect(result.markdown).toContain('所見の本文');
-    expect(result.markdown).toContain('pr-head=none');
     expect(calls).toHaveLength(0);
+  });
+
+  it('本文に印を付けず、JSON の mark も null にする', async () => {
+    const { mark, markdown } = await run(createPostableRun());
+
+    expect(mark).toBeNull();
+    expect(markdown?.startsWith('## keel QA — ')).toBe(true);
+    expect(markdown).not.toContain('<!--');
   });
 
   it('投稿の前提条件を満たさない実行でもエラーにせず描画する', async () => {
@@ -536,6 +546,7 @@ describe('runQaReport の実行の選択', () => {
       markdown: null,
       posted: null,
       evidence: null,
+      mark: null,
       error: { code: 'run_not_found', message: expect.stringContaining('keel qa run') },
     });
   });
@@ -1030,6 +1041,105 @@ describe('runQaReport の投稿', () => {
   });
 });
 
+describe('runQaReport の印', () => {
+  const GUARD_VIOLATION = { category: 'guard_violation', exitCode: 6 };
+
+  const post = async (
+    params: ReportParams,
+    options: Partial<QaReportOptionsInput> = {},
+    outputs: FakeOutputs = {},
+  ) => {
+    const github = createFakeGitHub();
+    const { exec } = createExec(outputs, github);
+    const bodies: string[] = [];
+    const cwd = createPostableRun(params, params.failed === true ? NOTES : '');
+    const result = await run(cwd, { notes: 'notes.md', postPr: '53', ...options }, (call) => {
+      if (call.name === 'gh pr comment') {
+        bodies.push(readFileSync(call.args.at(-1) ?? '', 'utf8'));
+      }
+      return exec(call);
+    });
+    const [body = ''] = bodies;
+    return { result, github, body, mark: parseQaMark(QaCommentBodySchema.parse(body)) };
+  };
+
+  it.each([
+    { params: {}, verdict: 'passed', firstFailRunId: null },
+    { params: { failed: true }, verdict: 'failed', firstFailRunId: RUN_ID },
+    { params: GUARD_VIOLATION, verdict: 'guard_violation', firstFailRunId: null },
+  ])(
+    '$verdict のコメントの 1 行目は、上げた証跡との照合を通る',
+    async ({ params, verdict, firstFailRunId }) => {
+      const { result, github, body, mark } = await post(params);
+
+      const archive = github.uploads.get(EVIDENCE_NAME) ?? new Uint8Array();
+      const value = mark._unsafeUnwrap();
+      expect(value).toMatchObject({
+        runId: RUN_ID,
+        testedSha: SHA,
+        qaSha: QA_SHA,
+        pr: 53,
+        prHeadSha: HEAD_SHA,
+        unverifiedDelta: 'suite',
+        verdict,
+        attempts: 1,
+        flaky: 0,
+        firstFailRunId,
+      });
+      expect(checkQaEvidence({ mark: value, archive })._unsafeUnwrap().facts.verdict).toBe(verdict);
+      expect(result.evidence).toMatchObject({ sha256: value.evidence });
+      expect(result.mark).toBe(body.split('\n')[0]);
+    },
+  );
+
+  it.each([
+    { params: { failed: true }, verdict: 'failed', firstFailRunId: RUN_ID },
+    { params: GUARD_VIOLATION, verdict: 'guard_violation', firstFailRunId: null },
+  ])(
+    '--no-evidence の $verdict は、証跡なしの印にする',
+    async ({ params, verdict, firstFailRunId }) => {
+      const { result, body, mark } = await post(params, { noEvidence: true });
+
+      expect(mark._unsafeUnwrap()).toMatchObject({
+        runId: RUN_ID,
+        verdict,
+        firstFailRunId,
+        evidence: null,
+        dropped: 0,
+      });
+      expect(result.mark).toBe(body.split('\n')[0]);
+    },
+  );
+
+  it.each([
+    { delta: 'none', prHeadSha: SHA, outputs: {} },
+    {
+      delta: 'other',
+      prHeadSha: HEAD_SHA,
+      outputs: { 'diff-tree': { stdout: newRawDiff('apps/api/src/index.ts') } },
+    },
+  ])('PR の head との差が $delta なら、印にもそう書く', async ({ delta, prHeadSha, outputs }) => {
+    const view = JSON.stringify({
+      number: 53,
+      url: 'https://github.com/example/app/pull/53',
+      headRefOid: prHeadSha,
+    });
+
+    const { mark } = await post({}, {}, { 'gh pr view': { stdout: view }, ...outputs });
+
+    expect(mark._unsafeUnwrap()).toMatchObject({ unverifiedDelta: delta, prHeadSha });
+  });
+
+  it('コメントに失敗したら、書いた本文と同じ印を返し、その前に止まれば null を返す', async () => {
+    const failed = await post({}, {}, { 'gh pr comment': { exitCode: 1 } });
+    const stopped = await post({}, {}, { 'gh pr view': { exitCode: 1 } });
+
+    expect(failed.result).toMatchObject({ error: { code: 'post_failed' } });
+    expect(failed.result.mark).toBe(failed.body.split('\n')[0]);
+    expect(stopped.result).toMatchObject({ error: { code: 'pr_lookup_failed' }, mark: null });
+  });
+});
+
 describe('runQaReport の証跡', () => {
   const EVIDENCE_URL = `https://github.com/example/app/releases/download/${EVIDENCE_TAG}/${EVIDENCE_NAME}`;
 
@@ -1113,6 +1223,7 @@ describe('runQaReport の証跡', () => {
       markdown: null,
       posted: null,
       evidence: null,
+      mark: null,
       error: { code: expected.code },
       attemptHistory: { status: 'evaluated' },
     });
@@ -1680,13 +1791,13 @@ describe('runQaReport のやり直しの履歴', () => {
     expect(JSON.stringify(result)).not.toContain('octocat');
   });
 
-  it('投稿するコメントにも同じ本文を使い、呼ぶ外部コマンドと 1 行目の印を変えない', async () => {
+  it('投稿するコメントにも同じ本文を使い、呼ぶ外部コマンドを変えず、印に試行の回数を入れる', async () => {
     const workspace = await createRetriedRun();
     const plain = createExec();
     const retried = createExec();
     const postedBodies: string[] = [];
 
-    const expected = await run(createPostableRun(), { postPr: '53' }, plain.exec);
+    await run(createPostableRun(), { postPr: '53' }, plain.exec);
     const result = await run(workspace.cwd, { postPr: '53' }, (params) => {
       if (params.args.some((arg) => arg === 'comment')) {
         postedBodies.push(readFileSync(params.args.at(-1) ?? '', 'utf8'));
@@ -1697,7 +1808,9 @@ describe('runQaReport のやり直しの履歴', () => {
     expect(result).toMatchObject({ ok: true, posted: { pr: 53, url: COMMENT_URL } });
     expect(result.markdown).toContain(WARNING);
     expect(postedBodies).toEqual([result.markdown]);
-    expect(result.markdown?.split('\n')[0]).toBe(expected.markdown?.split('\n')[0]);
+    expect(result.mark).toContain(
+      ` verdict=passed attempts=2 flaky=1 first-fail=${OLDER_RUN_ID} evidence=github-release:`,
+    );
     expect(retried.calls.map(({ name }) => name)).toEqual(plain.calls.map(({ name }) => name));
   });
 
@@ -1952,6 +2065,7 @@ describe('parseQaReportUsageFailure', () => {
       markdown: null,
       posted: null,
       evidence: null,
+      mark: null,
       error: {
         code: 'invalid_options',
         message: expect.stringMatching(/^未知のオプションです: .*\/notes\.md$/),

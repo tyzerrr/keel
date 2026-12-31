@@ -20,7 +20,12 @@ import {
   QaEvidenceKindSchema,
   QaEvidenceReleaseTagSchema,
 } from './qa-evidence.type.ts';
-import { QaEvidenceSha256Schema, QaMarkCountSchema } from './qa-mark.type.ts';
+import {
+  QaEvidenceSha256Schema,
+  QaMarkCountSchema,
+  type QaMarkLine,
+  QaMarkLineSchema,
+} from './qa-mark.type.ts';
 import {
   QaPullRequestNumberSchema,
   type QaReportIssue,
@@ -30,6 +35,7 @@ import {
   type QaReportVerdict,
   QaReportVerdictSchema,
 } from './qa-report.type.ts';
+import type { QaReportMarkRequest } from './qa-report-mark.type.ts';
 import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
 
 export const QaRepositoryNameSchema = z
@@ -122,6 +128,7 @@ const headFields = {
   command: z.literal('keel qa report'),
   attemptHistory: QaReportAttemptsSchema.optional(),
   evidence: QaPostedEvidenceSchema.nullable().optional(),
+  mark: QaMarkLineSchema.nullable().optional(),
 };
 
 export const QaReportResultSchema = z
@@ -201,6 +208,7 @@ export type QaReportProgress = {
   readonly rendered: QaRenderedReport | null;
   readonly attemptHistory: QaReportAttempts | null;
   readonly evidence: QaPostedEvidence | null;
+  readonly mark: QaMarkLine | null;
 };
 
 export type QaReportFailure = {
@@ -227,4 +235,5 @@ export type QaReportContent = {
   readonly delta: QaDelta | null;
   readonly attempts: QaReportAttempts;
   readonly evidence: QaPostedEvidence | null;
+  readonly markRequest: QaReportMarkRequest | null;
 };

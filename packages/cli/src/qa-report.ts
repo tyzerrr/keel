@@ -38,6 +38,7 @@ import {
   type QaEvidenceKind,
 } from './qa-evidence.type.ts';
 import { compareAssumptionIds } from './qa-guard.ts';
+import type { QaMarkLine } from './qa-mark.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
@@ -108,8 +109,6 @@ const MAX_BROKEN_RUNS = 10;
 const MAX_FLAKY_TEST_IDS = 10;
 
 const MAX_FLAKY_TEST_ID_LENGTH = 200;
-
-const MAX_MARKER_VALUE_LENGTH = 64;
 
 const FULL_LIMITS = QaReportLimitsSchema.parse({
   showPhases: true,
@@ -534,27 +533,6 @@ const renderTable = (params: {
   )}|`,
   ...params.rows.map(renderRow),
 ];
-
-const renderMarkerValue = (value: string, localPaths: QaLocalPaths): QaMarkdownInline => {
-  const safe = redactText(value, localPaths)
-    .replace(/[^A-Za-z0-9_-]/g, '')
-    .slice(0, MAX_MARKER_VALUE_LENGTH);
-  return newInline(safe.length === 0 ? 'invalid' : safe);
-};
-
-const renderMarker = (params: {
-  readonly report: QaRunReport;
-  readonly testedSha: string;
-  readonly target: QaReportTarget | null;
-  readonly localPaths: QaLocalPaths;
-}): QaMarkdownInline => {
-  const { report, testedSha, target, localPaths } = params;
-  const run = renderMarkerValue(report.runId, localPaths);
-  const tested = renderMarkerValue(testedSha, localPaths);
-  const qaSha = renderMarkerValue(report.guard.qaSha ?? 'none', localPaths);
-  const prHead = renderMarkerValue(target?.headSha ?? 'none', localPaths);
-  return inline`<!-- keel-qa run=${run} tested=${tested} qa-sha=${qaSha} pr-head=${prHead} -->`;
-};
 
 const renderDetails = (
   summary: QaMarkdownInline,
@@ -1471,11 +1449,12 @@ export const renderQaReportMarkdown = (params: {
   readonly notes: QaTriageNotes | null;
   readonly target: QaReportTarget | null;
   readonly delta: QaDelta | null;
+  readonly mark: QaMarkLine | null;
   readonly attempts: QaReportAttempts;
   readonly evidence: QaReportEvidenceNote | null;
   readonly localPaths: QaLocalPaths;
 }): QaReportMarkdown => {
-  const { notes, target, delta, attempts, evidence, localPaths } = params;
+  const { notes, target, delta, mark, attempts, evidence, localPaths } = params;
   const report = redactFailureMessages(params.report, localPaths);
   const { cases, failures, titleWarnings } = report.tests;
   const testedSha = report.git.sha ?? 'unknown';
@@ -1486,7 +1465,7 @@ export const renderQaReportMarkdown = (params: {
   );
   const expectations = indexExpectations(cases, localPaths);
   const headerBlock: readonly QaMarkdownBlock[] = [
-    renderMarker({ report, testedSha, target, localPaths }),
+    ...(mark === null ? [] : [newBlock(mark)]),
     inline`## keel QA — ${describeVerdict(report, localPaths)}`,
   ];
   const attemptWarningBlock =
