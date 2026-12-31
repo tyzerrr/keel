@@ -15,6 +15,10 @@ const PATH_MAX_LENGTH = 100;
 
 export const QA_EVIDENCE_MAX_FILES = 5_002;
 
+export const QA_EVIDENCE_MAX_DROPPED = 20_000;
+
+export const QA_EVIDENCE_MAX_JSON_BYTES = 33_554_432;
+
 export const QA_EVIDENCE_MAX_ARCHIVE_BYTES = 268_435_456;
 
 const TEXT_PATH_PATTERN = /^(?:qa\.json|attempts\.json|logs\/[A-Za-z0-9][A-Za-z0-9._-]*\.log)$/;
@@ -81,7 +85,7 @@ export const QaEvidenceManifestSchema = z
     headSha: QaShaSchema,
     qaSha: QaShaSchema,
     files: z.array(QaEvidenceFileSchema).max(QA_EVIDENCE_MAX_FILES).readonly(),
-    dropped: z.array(QaEvidenceDropSchema).readonly(),
+    dropped: z.array(QaEvidenceDropSchema).max(QA_EVIDENCE_MAX_DROPPED).readonly(),
   })
   .strict()
   .refine(
@@ -162,6 +166,7 @@ export type QaEvidenceInconsistency =
   | 'run_identity'
   | 'uncommitted_changes'
   | 'passed_with_failures'
+  | 'open_points'
   | 'current_attempt'
   | 'attempt_counts';
 

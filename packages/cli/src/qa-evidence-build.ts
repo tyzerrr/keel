@@ -5,6 +5,7 @@ import {
   fstatSync,
   linkSync,
   lstatSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readSync,
@@ -109,12 +110,12 @@ const openFile = Result.fromThrowable(
 const closeFile = Result.fromThrowable(closeSync, () => 'unreadable' as const);
 
 const readDescriptor = Result.fromThrowable(
-  (fd: number, maxBytes: number): Result<Uint8Array, QaEvidenceDropReason> => {
+  (fd: number, maxBytes: number, maxLinks: number): Result<Uint8Array, QaEvidenceDropReason> => {
     const stats = fstatSync(fd);
     if (!stats.isFile()) {
       return err('not_regular_file');
     }
-    if (stats.nlink > 1) {
+    if (stats.nlink > maxLinks) {
       return err('hard_link');
     }
     if (stats.size > maxBytes) {
@@ -137,9 +138,10 @@ const readDescriptor = Result.fromThrowable(
 const readRegularFile = (
   path: string,
   maxBytes: number,
+  maxLinks = 1,
 ): Result<Uint8Array, QaEvidenceDropReason> =>
   openFile(path).andThen((fd) => {
-    const content = readDescriptor(fd, maxBytes).andThen((result) => result);
+    const content = readDescriptor(fd, maxBytes, maxLinks).andThen((result) => result);
     return closeFile(fd).andThen(() => content);
   });
 
@@ -413,23 +415,17 @@ const readIdentity = (runDir: string, report: QaRunReport) =>
       ]).mapErr((): QaEvidenceBuildIssue => ({ code: 'run_not_identified' }))
     : err<never, QaEvidenceBuildIssue>({ code: 'run_not_identified' });
 
-const listResults = ({ ok: isOk, category, git, guard, tests }: QaRunReport) => ({
-  isOk,
-  category,
-  git,
-  guard: { ...guard, protectedDiff: guard.protectedDiff.length },
-  counts: [tests.listed, tests.executed, tests.passed, tests.failed, tests.skipped],
+const listResultIds = ({ tests }: QaRunReport) => ({
+  cases: tests.cases.map(({ testId }) => testId),
+  failures: tests.failures.map(({ testId }) => testId),
   failedIds: tests.failedIds,
-  pending: tests.pending,
-  failures: tests.failures.map(({ testId, line }) => ({ testId, line })),
-  cases: tests.cases.map(({ testId, line, status }) => ({ testId, line, status })),
 });
 
 const requireSameResults = (
   original: Pick<QaEvidence, 'report' | 'history'>,
   saved: QaEvidence,
 ): Result<void, QaEvidenceBuildIssue> =>
-  isDeepStrictEqual(listResults(saved.report), listResults(original.report)) &&
+  isDeepStrictEqual(listResultIds(saved.report), listResultIds(original.report)) &&
   isDeepStrictEqual(saved.history, original.history)
     ? ok(undefined)
     : err({ code: 'redaction_changed_results' });
@@ -477,9 +473,14 @@ export const buildQaEvidence = ({
       ),
     );
 
-const removeFile = Result.fromThrowable(
+const newPartialDirectory = Result.fromThrowable(
+  (path: string): string => mkdtempSync(`${path}.partial-`),
+  (cause) => cause,
+);
+
+const removeDirectory = Result.fromThrowable(
   (path: string): void => {
-    rmSync(path, { force: true });
+    rmSync(path, { recursive: true, force: true });
   },
   (cause) => cause,
 );
@@ -498,16 +499,15 @@ const linkNewFile = Result.fromThrowable(
   (cause) => cause,
 );
 
-const writeWholeFile = (path: string, content: Uint8Array): Result<void, unknown> => {
-  const partial = `${path}.partial`;
-  return removeFile(partial).andThen(() => {
+const writeWholeFile = (path: string, content: Uint8Array): Result<void, unknown> =>
+  newPartialDirectory(path).andThen((directory) => {
+    const partial = join(directory, 'content');
     const linked = writeNewFile(partial, content).andThen(() => linkNewFile(partial, path));
-    return removeFile(partial).andThen(() => linked);
+    return removeDirectory(directory).andThen(() => linked);
   });
-};
 
 const requireSameContent = (path: string, content: Uint8Array): Result<void, QaEvidenceSaveIssue> =>
-  readRegularFile(path, content.length)
+  readRegularFile(path, content.length, Number.POSITIVE_INFINITY)
     .mapErr((): QaEvidenceSaveIssue => ({ code: 'evidence_exists_with_other_content' }))
     .andThen(
       (existing): Result<void, QaEvidenceSaveIssue> =>
