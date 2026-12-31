@@ -134,6 +134,11 @@ ruleTester.run('no-late-wildcard-middleware', noLateWildcardMiddlewareRule, {
       filename: '/repo/apps/web/src/app.ts',
       code: "const app = createRouter(); registerClientRoutes(app); app.use('*', middleware);",
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても、余分に報告しない',
+      filename: '/repo/apps/api/src/app.tsx',
+      code: "import React from 'react'; const app = React.useContext(AppContext); registerInvoiceRoutes(app); app.use('/api/specific', auditMiddleware); export const View = () => <i />;",
+    },
   ],
   invalid: [
     ...newBypassCases({

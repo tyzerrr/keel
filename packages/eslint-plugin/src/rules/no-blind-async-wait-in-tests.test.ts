@@ -89,6 +89,11 @@ ruleTester.run('no-blind-async-wait-in-tests', noBlindAsyncWaitInTestsRule, {
       filename: '/repo/packages/ui/src/timer.test.ts',
       code: "describe('suite', () => { beforeEach(() => { vi.useFakeTimers(); }); afterEach(() => { vi.useRealTimers(); }); it('t', () => new Promise((resolve) => setTimeout(resolve, 50))); }); const v = (sideEffect(), await Promise.resolve(1)); const run = async () => { const Promise = { resolve: () => 1 }; await Promise.resolve(); };",
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても、余分に報告しない',
+      filename: '/repo/apps/api/src/routes.test.tsx',
+      code: "import React from 'react'; let wait = setTimeout; wait = wait ?? React.useContext(TimerContext); await new Promise((resolve) => wait(resolve, 0)); export const View = () => <i />;",
+    },
   ],
   invalid: [
     ...newBypassCases({

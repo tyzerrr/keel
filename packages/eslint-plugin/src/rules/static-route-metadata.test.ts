@@ -159,6 +159,11 @@ ruleTester.run('static-route-metadata', staticRouteMetadataRule, {
         export const route = createFileRoute(path)({ component: Page });
       `,
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても、余分に報告しない',
+      filename: '/repo/apps/web/src/routes/__root.tsx',
+      code: "import React from 'react'; import { createRootRoute } from '@tanstack/react-router'; let newRoute = createRootRoute; newRoute = newRoute ?? React.useContext(RouterContext); export const Route = newRoute({ ...base, component: RootLayout }); export const View = () => <i />;",
+    },
   ],
   invalid: [
     ...newBypassCases({

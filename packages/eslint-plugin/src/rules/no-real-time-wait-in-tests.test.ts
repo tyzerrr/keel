@@ -77,6 +77,11 @@ ruleTester.run('no-real-time-wait-in-tests', noRealTimeWaitInTestsRule, {
       filename,
       code: "import { setTimeout as sleep } from 'node:timers/promises'; it('a', async () => { vi.useFakeTimers(); const wait = sleep.bind(undefined, 50); await wait(); }); it('b', () => { vi.useFakeTimers(); const later = setTimeout.bind(undefined); vi.useRealTimers(); later(done, 0); });",
     },
+    {
+      name: 'JSX のあるファイルで React から得た値を通しても、余分に報告しない',
+      filename: '/repo/apps/api/src/app.test.tsx',
+      code: "import React from 'react'; let wait = setTimeout; wait = wait ?? React.useContext(TimerContext); wait(done, 0); export const View = () => <i />;",
+    },
   ],
   invalid: [
     ...[
