@@ -994,6 +994,10 @@ describe('readQaEvidence', () => {
       '権限の行き先が 1 つも無い',
       ({ coverage }) => ({ coverage: { ...coverage, covered: [], mismatched: [], untested: [] } }),
     ],
+    [
+      '権限の件数の合計より、必須の数が少ない',
+      ({ coverage }) => ({ coverage: { ...coverage, total: 2 } }),
+    ],
   ])('%s報告は読まない', (_name, newOverrides) => {
     const pending = newPendingReport();
     const report = newPendingReport(newOverrides(pending));
@@ -1002,6 +1006,20 @@ describe('readQaEvidence', () => {
       code: 'contents_inconsistent',
       reason: 'open_points',
     });
+  });
+
+  it.each<[string, Cases, string]>([
+    ['合格', { [C01]: 'passed' }, 'passed_with_pending'],
+    ['不合格', { [C01]: 'failed' }, 'failed'],
+  ])('権限マトリクスを判定できなかった%sの報告も読む', (_name, cases, verdict) => {
+    const coverage = {
+      status: 'unavailable',
+      reason: 'featuremap_unavailable',
+      message: '判定できません',
+    };
+    const archive = newArchive([newReport(FIRST, cases, { coverage })]);
+
+    expect(readQaEvidence(archive.content)._unsafeUnwrap().facts.verdict).toBe(verdict);
   });
 
   it('飛ばしたケースのある実行は、合格にせず、ガード違反の記録として読む', () => {
