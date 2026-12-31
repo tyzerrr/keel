@@ -73,6 +73,16 @@ describe('classifyQaDelta', () => {
     });
   });
 
+  it.each(['644', '1006440', '10064a'])(
+    '6 桁の 8 進でないモード %j は、変更として受けない',
+    (mode) => {
+      expect(
+        QaChangedFileSchema.safeParse({ path: SUITE_FILE, oldMode: mode, newMode: REGULAR })
+          .success,
+      ).toBe(false);
+    },
+  );
+
   it('QA を流したコミットが PR の head を含まないときは other', () => {
     expect(classifyQaDelta({ relation: 'not_descendant' })).toEqual({
       kind: 'other',
@@ -290,6 +300,20 @@ describe('readQaDelta（実際の git）', () => {
     expect((await read({ cwd, prHeadSha, testedSha }))._unsafeUnwrap()).toEqual({ kind: 'suite' });
   });
 
+  it('.git/info/grafts で親を書き足しても、元の履歴で比べる', async () => {
+    const { cwd, prHeadSha } = createRepo();
+    git(cwd, 'checkout', '-q', '--orphan', 'unrelated');
+    write(cwd, 'e2e/qa/added.qa.spec.ts');
+    const testedSha = commitAll(cwd);
+    mkdirSync(join(cwd, '.git/info'), { recursive: true });
+    writeFileSync(join(cwd, '.git/info/grafts'), `${testedSha} ${prHeadSha}\n`);
+
+    expect((await read({ cwd, prHeadSha, testedSha }))._unsafeUnwrap()).toEqual({
+      kind: 'other',
+      reason: 'not_descendant',
+    });
+  });
+
   it('手元に無いコミットは、other と決めずに失敗を返す', async () => {
     const { cwd, prHeadSha } = createRepo();
     const missing = QaShaSchema.parse('1'.repeat(40));
@@ -322,6 +346,9 @@ const newFakeGit =
 
 const OBJECTS = `${'c'.repeat(40)} ${'d'.repeat(40)}`;
 
+const newRawChange = (oldObject: string, newObject: string): string =>
+  `:100644 100644 ${oldObject} ${newObject} M\0${SUITE_FILE}\0`;
+
 describe('readQaDelta（git の失敗と、読めない出力）', () => {
   const request = { cwd: '/repo', prHeadSha: HEAD, testedSha: TESTED };
 
@@ -348,6 +375,10 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     ['見出しの形が違う', `${SUITE_FILE}\0${SUITE_FILE}\0`],
     ['状態の文字を知らない', `:100644 100644 ${OBJECTS} X\0${SUITE_FILE}\0`],
     ['状態に数が付く', `:100644 100644 ${OBJECTS} M100\0${SUITE_FILE}\0`],
+    ['元の ID が 16 進でない', newRawChange('z'.repeat(40), 'd'.repeat(40))],
+    ['先の ID が 16 進でない', newRawChange('c'.repeat(40), 'z'.repeat(40))],
+    ['元の ID が 1 桁足りない', newRawChange('c'.repeat(39), 'd'.repeat(40))],
+    ['先の ID が 1 桁多い', newRawChange('c'.repeat(40), 'd'.repeat(41))],
     ['終わりの区切りが無い', `:100644 100644 ${OBJECTS} M\0${SUITE_FILE}`],
     [
       '途中の見出しで切れた',
