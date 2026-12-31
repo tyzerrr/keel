@@ -689,40 +689,70 @@ type FakeTest = {
 const derivePlaywrightTitleTags = (title: string): readonly string[] =>
   (title.match(/@\S+/g) ?? []).map((tag) => tag.slice(1));
 
-const newReportJson = (tests: readonly FakeTest[], rootDir = '/repo/e2e'): string =>
-  JSON.stringify({
+const buildNestedSuites = (
+  describeTitles: readonly string[],
+  specs: readonly unknown[],
+): readonly unknown[] => {
+  const leafTitle = describeTitles.at(-1);
+  if (leafTitle === undefined) {
+    return [];
+  }
+  return describeTitles
+    .slice(0, -1)
+    .reduceRight<readonly unknown[]>(
+      (innerSuites, title) => [{ title, specs: [], suites: innerSuites }],
+      [{ title: leafTitle, specs, suites: [] }],
+    );
+};
+
+const newReportJson = (
+  tests: readonly FakeTest[],
+  rootDir = '/repo/e2e',
+  describeTitles: readonly string[] = ['invoice'],
+  fileSuiteTitle = 'qa/invoice.qa.spec.ts',
+): string => {
+  const specs = tests.map((test, index) => ({
+    title: test.title,
+    ...(test.id === undefined ? {} : { id: test.id }),
+    file: test.file ?? 'qa/invoice.qa.spec.ts',
+    line: test.line ?? 10 + index,
+    tags: [
+      ...describeTitles.flatMap(derivePlaywrightTitleTags),
+      ...derivePlaywrightTitleTags(test.title),
+      ...(test.tags ?? []),
+    ],
+    tests: [
+      {
+        expectedStatus: test.expectedStatus ?? 'passed',
+        ...(test.status === undefined ? {} : { status: test.status }),
+        annotations: test.annotations ?? [],
+        results: test.results ?? [],
+      },
+    ],
+  }));
+  const nestedSuites = buildNestedSuites(describeTitles, specs);
+  return JSON.stringify({
     config: { rootDir },
     suites: [
       {
-        title: 'qa/invoice.qa.spec.ts',
-        specs: [],
-        suites: [
-          {
-            title: 'invoice',
-            specs: tests.map((test, index) => ({
-              title: test.title,
-              ...(test.id === undefined ? {} : { id: test.id }),
-              file: test.file ?? 'qa/invoice.qa.spec.ts',
-              line: test.line ?? 10 + index,
-              tags: [...derivePlaywrightTitleTags(test.title), ...(test.tags ?? [])],
-              tests: [
-                {
-                  expectedStatus: test.expectedStatus ?? 'passed',
-                  ...(test.status === undefined ? {} : { status: test.status }),
-                  annotations: test.annotations ?? [],
-                  results: test.results ?? [],
-                },
-              ],
-            })),
-          },
-        ],
+        title: fileSuiteTitle,
+        specs: describeTitles.length === 0 ? specs : [],
+        suites: nestedSuites,
       },
     ],
     errors: [],
   });
+};
 
-const report = (tests: readonly FakeTest[]): QaPlaywrightReport =>
-  parsePlaywrightJsonReport(newReportJson(tests), 'TEST')._unsafeUnwrap();
+const report = (
+  tests: readonly FakeTest[],
+  describeTitles: readonly string[] = ['invoice'],
+  fileSuiteTitle = 'qa/invoice.qa.spec.ts',
+): QaPlaywrightReport =>
+  parsePlaywrightJsonReport(
+    newReportJson(tests, '/repo/e2e', describeTitles, fileSuiteTitle),
+    'TEST',
+  )._unsafeUnwrap();
 
 const passedResult = { status: 'passed', errors: [], attachments: [] };
 const T1 = '[QA-invoice.create-H01][SPEC:"請求書を作成できる"] 請求書を作成できる';
@@ -1150,6 +1180,12 @@ describe('parseQaTestTitle', () => {
     ['pending 途中 U+200D', '[QA-x-V01][A4] 検証 @pen\u200Dding:A4'],
     ['pending 途中 U+2060', '[QA-x-V01][A4] 検証 @pen\u2060ding:A4'],
     ['pending 途中 U+FEFF', '[QA-x-V01][A4] 検証 @pen\uFEFFding:A4'],
+    ['@ + U+00AD', '[QA-x-V01][A4] 検証 @\u00ADpending:A4'],
+    ['pending 途中 U+00AD', '[QA-x-V01][A4] 検証 @pen\u00ADding:A4'],
+    ['@ + U+200E', '[QA-x-V01][A4] 検証 @\u200Epending:A4'],
+    ['pending 途中 U+200E', '[QA-x-V01][A4] 検証 @pen\u200Eding:A4'],
+    ['@ + U+200F', '[QA-x-V01][A4] 検証 @\u200Fpending:A4'],
+    ['pending 途中 U+200F', '[QA-x-V01][A4] 検証 @pen\u200Fding:A4'],
   ])(
     'タイトル内の不正な %s を invalid_pending として警告し pending に入れない',
     (_label, title) => {
@@ -1172,6 +1208,9 @@ describe('parseQaTestTitle', () => {
     ['@pending:A4&A5', '[QA-x-V01][A4] 検証 @pending:A4&A5'],
     ['@pending:A4ｘ', '[QA-x-V01][A4] 検証 @pending:A4ｘ'],
     ['@pending:A4 + U+200B + x', '[QA-x-V01][A4] 検証 @pending:A4\u200Bx'],
+    ['@pending:A4５', '[QA-x-V01][A4] 検証 @pending:A4５'],
+    ['@pending:A4 + U+200B + 5', '[QA-x-V01][A4] 検証 @pending:A4\u200B5'],
+    ['@pending:A4 + U+00AD + 5', '[QA-x-V01][A4] 検証 @pending:A4\u00AD5'],
   ])('タイトル内の列挙や末尾異常 %s を invalid_pending として警告する', (_label, title) => {
     expect(
       parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap().warnings,
@@ -1297,6 +1336,74 @@ describe('parseQaTestTitle', () => {
     '[QA-x-H01] オラクルなし',
   ])('形式違反 %s は malformed_title', (title) => {
     expect(parseQaTestTitle(title)._unsafeUnwrapErr()).toBe('malformed_title');
+  });
+
+  it.each([
+    ['一覧 ＠pending:A4', ['一覧 ＠pending:A4']],
+    ['一覧 pending:A4', ['一覧 pending:A4']],
+    ['一覧 @ pending:A4', ['一覧 @ pending:A4']],
+    ['一覧 @pending:A4, A5', ['一覧 @pending:A4, A5']],
+    ['入れ子の親 ＠pending:A4', ['親 ＠pending:A4', '子']],
+  ])(
+    'test.describe のタイトルの書き損じ %s を verifyPostRunGuard で invalid_pending にする',
+    (_label, describeTitles) => {
+      const title = '[QA-x-V01][A4] 検証';
+      const list = report([{ title }], describeTitles);
+      const ran = report([{ title, status: 'expected', results: [passedResult] }], describeTitles);
+      const guard = verifyPostRunGuard({
+        list,
+        test: ran,
+        qaSha: null,
+        cwd: DirectoryPathSchema.parse('/repo'),
+      });
+      expect(guard.summary.violations).toEqual(['title_contract_violated']);
+      expect(guard.failure?.exitCode).toBe(6);
+      const meta = extractQaSuiteMetadata({
+        list,
+        test: ran,
+        cwd: DirectoryPathSchema.parse('/repo'),
+        localPaths: LOCAL_PATHS,
+      });
+      expect(meta.titleWarnings).toEqual([
+        expect.objectContaining({ title, reason: 'invalid_pending' }),
+      ]);
+    },
+  );
+
+  it('test.describe の有効な @pending 印は承認待ちとして数え、普通の語やファイル名 suite は誤検知しない', () => {
+    const title = '[QA-x-V01][A4] 検証';
+    const cwd = DirectoryPathSchema.parse('/repo');
+    const validList = report([{ title }], ['一覧（@pending:A4）']);
+    const validRan = report(
+      [{ title, status: 'expected', results: [passedResult] }],
+      ['一覧（@pending:A4）'],
+    );
+    expect(
+      verifyPostRunGuard({ list: validList, test: validRan, qaSha: null, cwd }).summary.violations,
+    ).toEqual([]);
+    const validMeta = extractQaSuiteMetadata({
+      list: validList,
+      test: validRan,
+      cwd,
+      localPaths: LOCAL_PATHS,
+    });
+    expect(validMeta.pending).toEqual(['A4']);
+    expect(validMeta.titleWarnings).toEqual([]);
+
+    const normalList = report([{ title }], ['pending 状態の一覧'], 'qa/pending:a4.qa.spec.ts');
+    const normalRan = report(
+      [{ title, status: 'expected', results: [passedResult] }],
+      ['pending 状態の一覧'],
+      'qa/pending:a4.qa.spec.ts',
+    );
+    expect(
+      verifyPostRunGuard({ list: normalList, test: normalRan, qaSha: null, cwd }).summary
+        .violations,
+    ).toEqual([]);
+    expect(
+      extractQaSuiteMetadata({ list: normalList, test: normalRan, cwd, localPaths: LOCAL_PATHS })
+        .pending,
+    ).toEqual([]);
   });
 });
 
