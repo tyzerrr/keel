@@ -8,6 +8,7 @@ export const HTTP_ERROR_MAPPING = {
   PermissionDenied: { status: 403, code: 'PERMISSION_DENIED', retryable: false },
   NotFound: { status: 404, code: 'NOT_FOUND', retryable: false },
   AlreadyExists: { status: 409, code: 'ALREADY_EXISTS', retryable: false },
+  StateConflict: { status: 409, code: 'STATE_CONFLICT', retryable: false },
   Aborted: { status: 409, code: 'ABORTED', retryable: true },
   Internal: { status: 500, code: 'INTERNAL', retryable: false },
   Unavailable: { status: 503, code: 'UNAVAILABLE', retryable: true },
