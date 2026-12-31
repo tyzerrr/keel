@@ -1,0 +1,306 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { validateZodSchema } from '@keel/runtime';
+import { err, ok, Result } from 'neverthrow';
+import {
+  ErrnoLikeSchema,
+  type QaCaseStatus,
+  type QaRunId,
+  QaRunIdSchema,
+  type QaRunReport,
+  QaRunReportSchema,
+  QaShaSchema,
+  type QaTestId,
+} from './qa.type.ts';
+import {
+  type QaAttempt,
+  type QaAttemptHistory,
+  type QaAttemptMark,
+  type QaAttemptRecord,
+  type QaAttemptsIssue,
+  type QaAttemptsRequest,
+  type QaBrokenRun,
+  type QaBrokenRunReason,
+  type QaOutOfScopeRuns,
+  type QaRunDirectoryName,
+  QaRunDirectoryNameSchema,
+} from './qa-attempts.type.ts';
+import {
+  QaAttemptCountSchema,
+  type QaMarkCount,
+  QaMarkCountSchema,
+  QaRepeatedAttemptCountSchema,
+} from './qa-mark.type.ts';
+import { classifyQaReportVerdict } from './qa-report.ts';
+import { type QaRunStart, QaRunStartSchema } from './qa-run-store.type.ts';
+import type { DirectoryPath } from './runner.type.ts';
+
+const RUN_ID_TIMESTAMP_LENGTH = 'qr_YYYYMMDD_hhmmss'.length;
+
+const newDirectoryName = (name: string): QaRunDirectoryName => QaRunDirectoryNameSchema.parse(name);
+
+const listRunDirectories = Result.fromThrowable(
+  (path: string): readonly QaRunDirectoryName[] =>
+    readdirSync(path, { withFileTypes: true })
+      .filter((entry) => !entry.isFile())
+      .map((entry) => newDirectoryName(entry.name))
+      .toSorted(),
+  (cause) => cause,
+);
+
+const readText = Result.fromThrowable(
+  (path: string): string => readFileSync(path, 'utf8'),
+  (cause) => cause,
+);
+
+const parseJsonText = Result.fromThrowable(
+  (text: string): unknown => JSON.parse(text),
+  (cause) => cause,
+);
+
+const isMissingFile = (cause: unknown): boolean => {
+  const parsed = ErrnoLikeSchema.safeParse(cause);
+  return parsed.success && parsed.data.code === 'ENOENT';
+};
+
+const newCount = (count: number): QaMarkCount => QaMarkCountSchema.parse(count);
+
+const newBrokenRun = (
+  directoryName: QaRunDirectoryName,
+  reason: QaBrokenRunReason,
+): QaBrokenRun => {
+  const runId = QaRunIdSchema.safeParse(directoryName);
+  return { directoryName, runId: runId.success ? runId.data : null, reason };
+};
+
+const checkRunStart = (
+  directoryName: string,
+  start: QaRunStart,
+): Result<QaRunStart, QaBrokenRunReason> => {
+  if (start.runId !== directoryName) {
+    return err('start_unreadable');
+  }
+  return start.headSha === null || QaShaSchema.safeParse(start.headSha).success
+    ? ok(start)
+    : err('head_sha_invalid');
+};
+
+const readRunStart = (
+  repoRunsDir: DirectoryPath,
+  directoryName: QaRunDirectoryName,
+): Result<QaRunStart, QaBrokenRun> =>
+  readText(join(repoRunsDir, directoryName, 'started.json'))
+    .mapErr(
+      (cause): QaBrokenRunReason => (isMissingFile(cause) ? 'start_missing' : 'start_unreadable'),
+    )
+    .andThen((text) =>
+      parseJsonText(text)
+        .andThen((raw) => validateZodSchema(QaRunStartSchema, raw))
+        .mapErr((): QaBrokenRunReason => 'start_unreadable'),
+    )
+    .andThen((start) => checkRunStart(directoryName, start))
+    .mapErr((reason) => newBrokenRun(directoryName, reason));
+
+const readRunSecond = (runId: QaRunId): string => runId.slice(0, RUN_ID_TIMESTAMP_LENGTH);
+
+const compareText = (left: string, right: string): number =>
+  left === right ? 0 : left < right ? -1 : 1;
+
+const compareInMarkOrder = (left: QaRunStart, right: QaRunStart): number =>
+  compareText(readRunSecond(left.runId), readRunSecond(right.runId)) ||
+  Date.parse(left.startedAt) - Date.parse(right.startedAt) ||
+  compareText(left.runId, right.runId);
+
+const isPartialRun = (start: QaRunStart): boolean => start.spec !== null || start.grep !== null;
+
+const isCountedRun = (start: QaRunStart): boolean =>
+  start.headSha !== null && start.qaSha !== null && !isPartialRun(start);
+
+const listTestIds = (report: QaRunReport, status: QaCaseStatus): readonly QaTestId[] =>
+  [
+    ...new Set(
+      report.tests.cases
+        .filter((testCase) => testCase.status === status)
+        .map(({ testId }) => testId),
+    ),
+  ].toSorted();
+
+const hasFailedCase = (report: QaRunReport): boolean =>
+  report.tests.failedIds.length > 0 || listTestIds(report, 'failed').length > 0;
+
+const isReportOfRun = (report: QaRunReport, start: QaRunStart): boolean =>
+  report.runId === start.runId &&
+  report.git.sha === start.headSha &&
+  report.guard.qaSha === start.qaSha &&
+  !(report.ok && hasFailedCase(report));
+
+const newReportlessRecord = (
+  start: QaRunStart,
+  brokenReason: QaBrokenRunReason | null,
+): QaAttemptRecord => ({
+  runId: start.runId,
+  startedAt: start.startedAt,
+  outcome: brokenReason === null ? 'unfinished' : 'unreadable',
+  failedTestIds: [],
+  failed: false,
+  passedTestIds: [],
+  brokenReason,
+});
+
+const newReportedRecord = (start: QaRunStart, report: QaRunReport): QaAttemptRecord => {
+  const outcome = classifyQaReportVerdict(report);
+  return {
+    runId: start.runId,
+    startedAt: start.startedAt,
+    outcome,
+    failedTestIds: listTestIds(report, 'failed'),
+    failed: outcome === 'failed' || hasFailedCase(report),
+    passedTestIds: listTestIds(report, 'passed'),
+    brokenReason: null,
+  };
+};
+
+const readAttempt = (repoRunsDir: DirectoryPath, start: QaRunStart): QaAttemptRecord =>
+  readText(join(repoRunsDir, start.runId, 'report.json'))
+    .mapErr((cause): QaBrokenRunReason | null =>
+      isMissingFile(cause) ? null : 'report_unreadable',
+    )
+    .andThen((text) =>
+      parseJsonText(text)
+        .andThen((raw) => validateZodSchema(QaRunReportSchema, raw))
+        .mapErr((): QaBrokenRunReason => 'report_unreadable'),
+    )
+    .andThen(
+      (report): Result<QaRunReport, QaBrokenRunReason> =>
+        isReportOfRun(report, start) ? ok(report) : err('report_inconsistent'),
+    )
+    .match(
+      (report) => newReportedRecord(start, report),
+      (reason) => newReportlessRecord(start, reason),
+    );
+
+const newAttemptMark = (params: {
+  readonly count: number;
+  readonly flaky: number;
+  readonly firstFailRunId: QaRunId | null;
+}): QaAttemptMark => {
+  const { count, flaky, firstFailRunId } = params;
+  if (firstFailRunId === null) {
+    return { attempts: QaAttemptCountSchema.parse(count), flaky: 0, firstFailRunId };
+  }
+  return count === 1
+    ? { attempts: 1, flaky: 0, firstFailRunId }
+    : {
+        attempts: QaRepeatedAttemptCountSchema.parse(count),
+        flaky: newCount(flaky),
+        firstFailRunId,
+      };
+};
+
+const listFlakyTestIds = (
+  current: QaAttemptRecord,
+  priors: readonly QaAttemptRecord[],
+): readonly QaTestId[] => {
+  const failedBefore = new Set(priors.flatMap(({ failedTestIds }) => failedTestIds));
+  const failedNow = new Set(current.failedTestIds);
+  return current.passedTestIds.filter((id) => failedBefore.has(id) && !failedNow.has(id));
+};
+
+const newAttempt = ({ runId, startedAt, outcome, failedTestIds }: QaAttemptRecord): QaAttempt => ({
+  runId,
+  startedAt,
+  outcome,
+  failedTestIds,
+});
+
+const countOutOfScopeRuns = (starts: readonly QaRunStart[]): QaOutOfScopeRuns => ({
+  partial: newCount(starts.filter(isPartialRun).length),
+  withoutQaSha: newCount(
+    starts.filter((start) => !isPartialRun(start) && start.qaSha === null).length,
+  ),
+});
+
+const newAttemptHistory = (params: {
+  readonly current: QaAttemptRecord;
+  readonly priors: readonly QaAttemptRecord[];
+  readonly outOfScope: QaOutOfScopeRuns;
+  readonly brokenStarts: readonly QaBrokenRun[];
+}): QaAttemptHistory => {
+  const { current, priors, outOfScope, brokenStarts } = params;
+  const records = [...priors, current];
+  const flakyTestIds = listFlakyTestIds(current, priors);
+  return {
+    mark: newAttemptMark({
+      count: records.length,
+      flaky: flakyTestIds.length,
+      firstFailRunId: records.find(({ failed }) => failed)?.runId ?? null,
+    }),
+    attempts: records.map(newAttempt),
+    flakyTestIds,
+    unfinished: newCount(records.filter(({ outcome }) => outcome === 'unfinished').length),
+    outOfScope,
+    brokenRuns: [
+      ...brokenStarts,
+      ...records.flatMap(({ runId, brokenReason }) =>
+        brokenReason === null ? [] : [newBrokenRun(newDirectoryName(runId), brokenReason)],
+      ),
+    ],
+  };
+};
+
+const findCurrentStart = (params: {
+  readonly runId: QaRunId;
+  readonly starts: readonly QaRunStart[];
+  readonly brokenStarts: readonly QaBrokenRun[];
+}): Result<QaRunStart, QaAttemptsIssue> => {
+  const { runId, starts, brokenStarts } = params;
+  const broken = brokenStarts.find((run) => run.runId === runId);
+  if (broken !== undefined) {
+    return err({ code: 'current_run_broken', reason: broken.reason });
+  }
+  const start = starts.find((candidate) => candidate.runId === runId);
+  if (start === undefined) {
+    return err({ code: 'current_run_missing' });
+  }
+  return isCountedRun(start) ? ok(start) : err({ code: 'current_run_out_of_scope' });
+};
+
+const readCurrentAttempt = (
+  repoRunsDir: DirectoryPath,
+  start: QaRunStart,
+): Result<QaAttemptRecord, QaAttemptsIssue> => {
+  const record = readAttempt(repoRunsDir, start);
+  if (record.brokenReason !== null) {
+    return err({ code: 'current_run_broken', reason: record.brokenReason });
+  }
+  return record.outcome === 'unfinished' ? err({ code: 'current_run_unfinished' }) : ok(record);
+};
+
+export const readQaAttemptHistory = ({
+  repoRunsDir,
+  runId,
+}: QaAttemptsRequest): Result<QaAttemptHistory, QaAttemptsIssue> =>
+  listRunDirectories(repoRunsDir)
+    .mapErr((cause): QaAttemptsIssue => ({ code: 'store_unreadable', cause }))
+    .andThen((names) => {
+      const entries = names.map((name) => readRunStart(repoRunsDir, name));
+      const starts = entries.flatMap((entry) => (entry.isOk() ? [entry.value] : []));
+      const brokenStarts = entries.flatMap((entry) => (entry.isErr() ? [entry.error] : []));
+      return findCurrentStart({ runId, starts, brokenStarts }).andThen((currentStart) =>
+        readCurrentAttempt(repoRunsDir, currentStart).map((current) => {
+          const earlier = starts
+            .filter(
+              (start) =>
+                start.headSha === currentStart.headSha &&
+                compareInMarkOrder(start, currentStart) < 0,
+            )
+            .toSorted(compareInMarkOrder);
+          return newAttemptHistory({
+            current,
+            priors: earlier.filter(isCountedRun).map((start) => readAttempt(repoRunsDir, start)),
+            outOfScope: countOutOfScopeRuns(earlier),
+            brokenStarts,
+          });
+        }),
+      );
+    });
