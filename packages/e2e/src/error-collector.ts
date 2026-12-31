@@ -161,7 +161,7 @@ const extractResponseErrorCode = (bodyText: string): ApiErrorCode | undefined =>
   return parsedCode.success ? parsedCode.data : undefined;
 };
 
-const collectIdValuesWithoutRecursion = (json: unknown): readonly QaResponseId[] => {
+export const collectIdValuesWithoutRecursion = (json: unknown): readonly QaResponseId[] => {
   const ids = new Set<QaResponseId>();
   const pending: object[] = typeof json === 'object' && json !== null ? [json] : [];
   for (const node of pending) {

@@ -8,6 +8,7 @@ import {
 import { err, ok } from 'neverthrow';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
+  collectIdValuesWithoutRecursion,
   createErrorCollector,
   newConsoleErrorMessage,
   newRuleViolationMessage,
@@ -788,6 +789,30 @@ describe('observations の responseIds', () => {
     expect(observeResponseIds({ bodyText: newBody(1000) })?.responseIds).toHaveLength(1000);
     expect(observeResponseIds({ bodyText: newBody(1001) })).not.toHaveProperty('responseIds');
   });
+
+  it.each([
+    { idCount: 1000, expectedReadKeys: ['tail'] },
+    { idCount: 1001, expectedReadKeys: [] },
+  ])(
+    'id が $idCount 件のとき、その後ろの値を読むのは上限を超えるまで',
+    ({ idCount, expectedReadKeys }) => {
+      const actualReadKeys: string[] = [];
+      const tail = {
+        get tail(): null {
+          actualReadKeys.push('tail');
+          return null;
+        },
+      };
+
+      const ids = collectIdValuesWithoutRecursion([
+        ...Array.from({ length: idCount }, (_, index) => ({ id: `r-${index}` })),
+        tail,
+      ]);
+
+      expect(ids).toHaveLength(idCount);
+      expect(actualReadKeys).toEqual(expectedReadKeys);
+    },
+  );
 
   it('本文が 1048576 文字までは読み、超えたら responseIds を付けない', () => {
     const newBody = (length: number): string => `{"id":"inv-1"}`.padEnd(length, ' ');
