@@ -658,6 +658,60 @@ describe('verifyQaShaGuards (c)', () => {
   });
 });
 
+describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
+  it('未追跡または gitignore された .keel/qa-seed.json がワークツリーにあるだけなら通過する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.gitignore'), 'node_modules\n.keel/\n');
+    commitAll(cwd, 'chore: ignore keel dir');
+    mkdirSync(join(cwd, '.keel'), { recursive: true });
+    writeFileSync(join(cwd, '.keel', 'qa-seed.json'), '{"ok":true}\n');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('ステージされた .keel/qa-seed.json は forbidden_qa_artifact_tracked (exit 6) にする', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    mkdirSync(join(cwd, '.keel'), { recursive: true });
+    writeFileSync(join(cwd, '.keel', 'qa-seed.json'), '{"ok":true}\n');
+    git(cwd, ['add', '-f', '.keel/qa-seed.json']);
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'forbidden_qa_artifact_tracked',
+      protectedDiff: ['.keel/qa-seed.json'],
+    });
+  });
+
+  it('QA_SHA 以降にコミットされた .keel/qa-seed.json は forbidden_qa_artifact_tracked (exit 6) にする', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    mkdirSync(join(cwd, '.keel'), { recursive: true });
+    writeFileSync(join(cwd, '.keel', 'qa-seed.json'), '{"ok":true}\n');
+    commitAll(cwd, 'chore: accidentally commit qa-seed');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'forbidden_qa_artifact_tracked',
+      protectedDiff: ['.keel/qa-seed.json'],
+    });
+  });
+
+  it('QA_SHA 自体に .keel/qa-seed.json がコミットされていても forbidden_qa_artifact_tracked (exit 6) にする', async () => {
+    const { cwd } = createQaRepo();
+    mkdirSync(join(cwd, '.keel'), { recursive: true });
+    writeFileSync(join(cwd, '.keel', 'qa-seed.json'), '{"ok":true}\n');
+    const taintedQaSha = commitAll(cwd, 'test: freeze with qa-seed');
+
+    expect((await runGuards(cwd, taintedQaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'forbidden_qa_artifact_tracked',
+      protectedDiff: ['.keel/qa-seed.json'],
+    });
+  });
+});
+
 describe('diffProtectedPackageJson', () => {
   it('どちらも存在しなければ差分なし、片方だけなら package.json 全体を差分とする', () => {
     expect(diffProtectedPackageJson({ baseline: null, current: null })).toEqual([]);

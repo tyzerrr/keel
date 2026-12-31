@@ -92,6 +92,7 @@ export const QaErrorCodeSchema = z.enum([
   'qa_sha_not_ancestor',
   'protected_e2e_modified',
   'protected_config_modified',
+  'forbidden_qa_artifact_tracked',
   'git_failed',
   'port_in_use',
   'port_check_failed',

@@ -136,6 +136,8 @@ const PROTECTED_CONFIG_PATHS: readonly string[] = [
   'patches',
 ];
 
+const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
+
 const PLAYWRIGHT_OUTPUT_PATTERN = /^e2e\/(?:test-results|playwright-report)\//;
 
 const TEST_FILE_PATTERN = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
@@ -674,6 +676,37 @@ const verifyProtectedConfig = (
     }),
   );
 
+const collectTrackedOrDiffPaths = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+  paths: readonly string[],
+): ResultAsync<readonly string[], QaFailure> =>
+  ResultAsync.combine([
+    runGitLines(deps, cwd, ['diff', '--name-only', '--no-renames', qaSha, '--', ...paths]),
+    runGitFields(deps, cwd, ['ls-files', '-z', '--', ...paths]),
+    runGitFields(deps, cwd, ['ls-tree', '-z', '-r', '--name-only', 'HEAD', '--', ...paths]),
+  ]).map((groups) => [...new Set(groups.flat())]);
+
+const verifyForbiddenQaArtifacts = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+): ResultAsync<void, QaFailure> =>
+  collectTrackedOrDiffPaths(deps, cwd, qaSha, FORBIDDEN_QA_ARTIFACT_PATHS).andThen((paths) =>
+    paths.length === 0
+      ? okAsync(undefined)
+      : errAsync(
+          newQaFailure({
+            category: 'guard_violation',
+            code: 'forbidden_qa_artifact_tracked',
+            phase: 'PREFLIGHT',
+            message: `QA ワークツリーの成果物が Git に追跡またはコミットされています（コミットから除外してください）: ${newProtectedPaths(paths).join(', ')}`,
+            protectedDiff: newProtectedPaths(paths),
+          }),
+        ),
+  );
+
 export const verifyQaShaGuards = (
   params: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
   deps: QaGuardDeps,
@@ -681,6 +714,7 @@ export const verifyQaShaGuards = (
   verifyAncestor(deps, params.cwd, params.qaSha)
     .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
     .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha))
+    .andThen(() => verifyForbiddenQaArtifacts(deps, params.cwd, params.qaSha))
     .map(() => ({ qaSha: params.qaSha, protectedDiff: [] }));
 
 const flattenSuites = (
