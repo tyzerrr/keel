@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { QaFilePathSchema, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
 import { QaReportAttemptHistorySchema } from './qa-attempts-report.type.ts';
 import type { QaDelta } from './qa-delta.type.ts';
-import { checkQaEvidence, newQaEvidenceArchive, readQaEvidence } from './qa-evidence.ts';
+import {
+  checkQaEvidence,
+  newQaEvidenceArchive,
+  newQaEvidenceHistory,
+  readQaEvidence,
+  renderQaEvidenceJson,
+} from './qa-evidence.ts';
 import { QaEvidencePathSchema } from './qa-evidence.type.ts';
 import { parseQaMark, renderQaMark } from './qa-mark.ts';
 import { QaCommentBodySchema } from './qa-mark.type.ts';
@@ -151,11 +157,11 @@ const newArchive = (category: Outcome) => {
     qaSha: QaShaSchema.parse(QA_SHA),
     items: [
       { path: 'qa.json', value: report },
-      { path: 'attempts.json', value: newHistory(category) },
+      { path: 'attempts.json', value: newQaEvidenceHistory(newHistory(category), report.runId) },
     ].map(({ path, value }) => ({
       path: QaEvidencePathSchema.parse(path),
       testId: null,
-      content: Buffer.from(JSON.stringify(value)),
+      content: Buffer.from(renderQaEvidenceJson(value)),
     })),
     dropped: DROPPED.map(({ path, reason }) => ({
       path: QaEvidencePathSchema.parse(path),
