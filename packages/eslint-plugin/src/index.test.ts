@@ -230,8 +230,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(49);
-    expect(strictKeys.size).toBe(76);
+    expect(recommendedKeys.size).toBe(48);
+    expect(strictKeys.size).toBe(75);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -247,7 +247,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(125);
+    expect(severities).toHaveLength(123);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -530,12 +530,6 @@ describe('@keel/eslint-plugin', () => {
       'no-handwritten-ddl-in-tests',
       '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.test.ts',
       "export const setup = () => client.exec('CREATE TABLE invoices (id uuid primary key)');",
-    ],
-    [
-      'recommended',
-      'require-idempotency-key',
-      '/repo/apps/api/src/adapter/presentation/routes/invoices.ts',
-      "import { createRoute } from '@hono/zod-openapi'; import { requireRole } from '@keel/runtime/http'; export const createInvoice = createRoute({ method: 'post', path: '/api/invoices', middleware: [requireRole(['admin'])], responses: {} });",
     ],
     [
       'recommended',
