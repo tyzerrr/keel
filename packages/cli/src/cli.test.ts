@@ -1009,7 +1009,7 @@ describe('runCli の qa seed', () => {
       now: () => 1_000,
       newRunId: () => RUN_ID,
       env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
-      homeDir: DirectoryPathSchema.parse('/home/tester'),
+      homeDir: DirectoryPathSchema.parse(createTempProject()),
       checkPortAvailable: () => okAsync(true),
       spawnDaemon: (params) => {
         const daemon: { readonly pid: number; exitCode: ExitCode | null } = {

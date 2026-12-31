@@ -79,6 +79,7 @@ const createWorld = (options: {
   readonly openRunDir?: QaOpenRunDir;
 }) => {
   const cwd = createTempProject(options.config);
+  const homeDir = createTempProject();
   const runDir = DirectoryPathSchema.parse(join(cwd, 'opened-run-dir'));
   const openRunDir: QaOpenRunDir = () => {
     mkdirSync(runDir);
@@ -100,7 +101,7 @@ const createWorld = (options: {
     now: () => clock,
     newRunId: () => RUN_ID,
     env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
-    homeDir: DirectoryPathSchema.parse('/home/tester'),
+    homeDir,
     exec: (params) => {
       calls.push(params);
       options.onExec?.(params, cwd);
@@ -167,7 +168,7 @@ const createWorld = (options: {
       ? { runDirSubdir: 'qa-seed-runs' }
       : { runDirSubdir: 'qa-runs', openRunDir: options.openRunDir ?? openRunDir }),
     deps: resolveQaDeps(rawDeps),
-    localPaths: QaLocalPathsSchema.parse({ projects: [cwd], homes: ['/home/tester'] }),
+    localPaths: QaLocalPathsSchema.parse({ projects: [cwd], homes: [homeDir] }),
   });
 
   return { cwd, runDir, calls, daemons, kills, portChecks, probedUrls, session };
