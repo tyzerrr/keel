@@ -5,6 +5,7 @@ import { QaHttpStatusSchema, type QaRunId, QaRunIdSchema } from './qa.type.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import {
   QA_SEED_MAX_BODY_BYTES,
+  QA_SEED_REDACTED_MARKER,
   QA_SEED_VOLATILE_MARKER,
   type QaSeedManifest,
   type QaSeedPassResult,
@@ -16,7 +17,7 @@ import {
   parseQaSeedManifest,
   parseQaSeedPassObservation,
   reconcileQaSeedPasses,
-  summarizeQaSeedResponse,
+  redactQaSeedSecrets,
 } from './qa-seed-plan.ts';
 
 const RUN_ID_1 = QaRunIdSchema.parse('qr_20261231_015802_118c3cd1');
@@ -121,6 +122,68 @@ const parseManifest = (
   })._unsafeUnwrap();
 };
 
+const observeUnchanged = (params: Parameters<typeof parseQaSeedPassObservation>[0]) =>
+  parseQaSeedPassObservation(params)
+    .andThen((observation) => {
+      const pass: QaSeedPassResult = { manifests: {}, observations: [observation] };
+      return reconcileQaSeedPasses({ first: pass, second: pass, runId: RUN_ID_1 });
+    })
+    .map(({ observations }) => {
+      const [observation] = observations;
+      if (observation === undefined) {
+        throw new Error('missing observation');
+      }
+      return observation;
+    });
+
+const SETTINGS_STEP = QaSeedStepSchema.parse({
+  scenario: 'alpha',
+  tenant: 'tenant-a',
+  role: 'admin',
+  method: 'GET',
+  path: '/api/settings',
+});
+
+const observeBody = (bodyText: string) =>
+  observeUnchanged({
+    step: SETTINGS_STEP,
+    status: status(200),
+    contentType: 'application/json',
+    bodyText,
+    localPaths: LOCAL_PATHS,
+  });
+
+const reconcileBodies = (first: unknown, second: unknown) => {
+  const newPass = (body: unknown): QaSeedPassResult => ({
+    manifests: {},
+    observations: [
+      parseQaSeedPassObservation({
+        step: SETTINGS_STEP,
+        status: status(200),
+        bodyText: JSON.stringify(body),
+        localPaths: LOCAL_PATHS,
+      })._unsafeUnwrap(),
+    ],
+  });
+  return reconcileQaSeedPasses({
+    first: newPass(first),
+    second: newPass(second),
+    runId: RUN_ID_1,
+    secondRunId: RUN_ID_2,
+  })._unsafeUnwrap();
+};
+
+const FAKE_BASIC = `Basic ${Buffer.from('user:hunter2').toString('base64')}`;
+const FAKE_PEM_LABEL = 'PRIVATE KEY';
+const FAKE_PEM = `-----BEGIN ${FAKE_PEM_LABEL}-----\nhunter2\n-----END ${FAKE_PEM_LABEL}-----`;
+const FAKE_KNOWN_KEYS = [
+  `AKIA${'X'.repeat(16)}`,
+  `ghp_${'x'.repeat(36)}`,
+  `github_pat_${'x'.repeat(30)}`,
+  `xoxb-${'x'.repeat(12)}`,
+  `sk_live_${'x'.repeat(24)}`,
+] as const;
+
 describe('newQaSeedPlan', () => {
   it('GET かつパス変数の無い API だけを選び、シナリオ・テナント・ロール・パスの昇順で並べる', () => {
     const plan = newQaSeedPlan(newFeatureMap());
@@ -179,7 +242,82 @@ describe('newQaSeedSessionHeaders', () => {
   });
 });
 
-describe('summarizeQaSeedResponse', () => {
+describe('redactQaSeedSecrets', () => {
+  it.each<readonly [input: string, expected: string]>([
+    ['host=h user=u password=hunter2', 'host=h user=u password=<redacted>'],
+    ["host=h password='hun ter2' user=u", 'host=h password=<redacted> user=u'],
+    ['host=h password = hunter2 user=u', 'host=h password = <redacted> user=u'],
+    ['password=hun,ter2;x user=u', 'password=<redacted> user=u'],
+    ['Server=h;Password=hunter2;Database=d', 'Server=h;Password=<redacted>;Database=d'],
+    ['PGPASSWORD=hunter2 psql', 'PGPASSWORD=<redacted> psql'],
+    [
+      'pwd=hunter2, pass=hunter2, passcode=123456',
+      'pwd=<redacted>, pass=<redacted>, passcode=<redacted>',
+    ],
+    [
+      'postgresql://h/db?user=u&password=hunter2&ssl=on',
+      'postgresql://h/db?user=u&password=<redacted>&ssl=on',
+    ],
+    ['https://h.example/a?token=hunter2', 'https://h.example/a?token=<redacted>'],
+    [
+      'link=https://h.example/a?access_token=hunter2#top',
+      'link=https://h.example/a?access_token=<redacted>',
+    ],
+    [
+      'https://h.example/a?X-Amz-Signature=hunter2&page=2',
+      'https://h.example/a?X-Amz-Signature=<redacted>&page=2',
+    ],
+    ['postgresql://user:p@ss@host/db', 'postgresql://user:<redacted>@host/db'],
+    ['postgresql://user:12345@host/db', 'postgresql://user:<redacted>@host/db'],
+    ['postgresql://user@corp:hunter2@host/db', 'postgresql://user@corp:<redacted>@host/db'],
+    ['redis://:hunter2@host:6379', 'redis://:<redacted>@host:6379'],
+    [`auth ${FAKE_BASIC} end`, 'auth <redacted> end'],
+    ['bearer hunter2', '<redacted>'],
+    ['Bearer opensesame', '<redacted>'],
+    ['Bearer my-bearer-token-999', '<redacted>'],
+    ['Authorization: Bearer opensesame', 'Authorization: <redacted>'],
+    ['token=Bearer opensesame', 'token=<redacted>'],
+    ['{"user":"u","password":"hun\\"ter2"}', '{"user":"u","password":"<redacted>"}'],
+    [`key ${FAKE_PEM} end`, 'key <redacted> end'],
+    [`key ${FAKE_PEM.slice(0, 35)}`, 'key <redacted>'],
+    ...FAKE_KNOWN_KEYS.map((key): readonly [string, string] => [`use ${key}.`, 'use <redacted>.']),
+  ])('F9: %j の認証情報を伏せる', (input, expected) => {
+    const redacted = redactQaSeedSecrets(input);
+    expect(redacted).toBe(expected);
+    expect(redactQaSeedSecrets(redacted)).toBe(expected);
+  });
+
+  it.each([
+    'bearer instruments are listed',
+    'Bearer instruments are listed',
+    'Basic information',
+    'Basic 2026 plan',
+    'Basic plan-2026-standard-edition',
+    'a == b',
+    'page=2&limit=20&sort=name',
+    'password=null',
+    'cookieConsent=true',
+    'compass=north bypass=on',
+    'http://localhost:3000?email=a@example.com',
+    'http://localhost:3000/users?email=a@example.com',
+    'https://h.example/@scope/name',
+    'mail a@example.com: ok',
+    'AKIA は 4 文字の接頭辞',
+  ])('F8: %j は認証情報ではないので変えない', (input) => {
+    expect(redactQaSeedSecrets(input)).toBe(input);
+  });
+
+  it('長い文字列でも入力の長さに見合う時間で終わる', () => {
+    const inputs = ['x', '=', ';', '"', '://', 'token=;', '"a":"', 'eyJ', "password='"].map(
+      (part) => part.repeat(Math.ceil(200_000 / part.length)),
+    );
+    inputs.forEach((input) => {
+      expect(redactQaSeedSecrets(input).length).toBeGreaterThan(0);
+    });
+  }, 10_000);
+});
+
+describe('同じ応答を 2 回観測したときの要約', () => {
   const step = QaSeedStepSchema.parse({
     scenario: 'alpha',
     tenant: 'tenant-a',
@@ -197,7 +335,7 @@ describe('summarizeQaSeedResponse', () => {
       pagination: { total: 21, page: 1, limit: 20, totalPages: 2 },
     });
 
-    const obs = summarizeQaSeedResponse({
+    const obs = observeUnchanged({
       step,
       status: status(200),
       bodyText,
@@ -214,7 +352,7 @@ describe('summarizeQaSeedResponse', () => {
   });
 
   it('通常オブジェクトは 4 KB 以下なら本文をそのまま記録し、ローカルパスを伏せる', () => {
-    const obs = summarizeQaSeedResponse({
+    const obs = observeUnchanged({
       step,
       status: status(200),
       bodyText: JSON.stringify({
@@ -234,7 +372,7 @@ describe('summarizeQaSeedResponse', () => {
 
   it('4 KB を超えるオブジェクトは最上位キー一覧と truncated: true だけにする', () => {
     const huge = 'x'.repeat(QA_SEED_MAX_BODY_BYTES + 100);
-    const obs = summarizeQaSeedResponse({
+    const obs = observeUnchanged({
       step,
       status: status(200),
       bodyText: JSON.stringify({ zeta: huge, alpha: 1 }),
@@ -266,7 +404,7 @@ describe('summarizeQaSeedResponse', () => {
     },
     { code: 404, body: 'not found', expected: null },
   ])('4xx ($code) はステータスとエラー code ($expected) を記録する', ({ code, body, expected }) => {
-    const obs = summarizeQaSeedResponse({
+    const obs = observeUnchanged({
       step,
       status: status(code),
       bodyText: body,
@@ -278,7 +416,7 @@ describe('summarizeQaSeedResponse', () => {
   });
 
   it('5xx と JSON として読めない 2xx は QaFailure にする', () => {
-    const serverFailure = summarizeQaSeedResponse({
+    const serverFailure = observeUnchanged({
       step,
       status: status(500),
       bodyText: '{"error":{"code":"INTERNAL"}}',
@@ -291,7 +429,7 @@ describe('summarizeQaSeedResponse', () => {
       phase: 'OBSERVE',
     });
 
-    const invalidJsonFailure = summarizeQaSeedResponse({
+    const invalidJsonFailure = observeUnchanged({
       step,
       status: status(200),
       bodyText: '<html>not json</html>',
@@ -306,7 +444,7 @@ describe('summarizeQaSeedResponse', () => {
   });
 
   it('F1: 空文字のキーを含む一覧と 4 KB 超の応答でも例外を投げず ok で要約する', () => {
-    const listObs = summarizeQaSeedResponse({
+    const listObs = observeUnchanged({
       step,
       status: status(200),
       bodyText: JSON.stringify({ items: [{ '': 1 }] }),
@@ -319,7 +457,7 @@ describe('summarizeQaSeedResponse', () => {
       firstItemKeys: [''],
     });
 
-    const hugeObs = summarizeQaSeedResponse({
+    const hugeObs = observeUnchanged({
       step,
       status: status(200),
       bodyText: JSON.stringify({ '': 'x'.repeat(QA_SEED_MAX_BODY_BYTES + 100) }),
@@ -333,7 +471,7 @@ describe('summarizeQaSeedResponse', () => {
   });
 
   it('F3: 本文が空の 204 や JSON でない 2xx は失敗せず empty / non_json として記録し中身を残さない', () => {
-    const emptyObs = summarizeQaSeedResponse({
+    const emptyObs = observeUnchanged({
       step,
       status: status(204),
       bodyText: '',
@@ -341,7 +479,7 @@ describe('summarizeQaSeedResponse', () => {
     })._unsafeUnwrap();
     expect(emptyObs.body).toEqual({ kind: 'empty' });
 
-    const csvObs = summarizeQaSeedResponse({
+    const csvObs = observeUnchanged({
       step,
       status: status(200),
       contentType: 'text/csv; charset=utf-8',
@@ -351,7 +489,7 @@ describe('summarizeQaSeedResponse', () => {
     expect(csvObs.body).toEqual({ kind: 'non_json', contentType: 'text/csv' });
     expect(JSON.stringify(csvObs)).not.toContain('secret-csv-value');
 
-    const invalidJsonWithHeader = summarizeQaSeedResponse({
+    const invalidJsonWithHeader = observeUnchanged({
       step,
       status: status(200),
       contentType: 'application/json; charset=utf-8',
@@ -369,7 +507,7 @@ describe('summarizeQaSeedResponse', () => {
   it('F4: 秘密らしいキー名・接続文字列のパスワード・Bearer・JWT を <redacted> に置き換える', () => {
     const jwt =
       'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
-    const obs = summarizeQaSeedResponse({
+    const obs = observeUnchanged({
       step,
       status: status(200),
       bodyText: JSON.stringify({
@@ -411,8 +549,8 @@ describe('summarizeQaSeedResponse', () => {
     expect(serialized).not.toContain(jwt);
   });
 
-  it('F6: 安全な整数の範囲を超える数値は丸めず元の文字列表現で残す', () => {
-    const obs = summarizeQaSeedResponse({
+  it('F6・F10: 安全な整数の範囲を超える数値は丸めず、文字列と区別できる印を付けて残す', () => {
+    const obs = observeUnchanged({
       step,
       status: status(200),
       bodyText:
@@ -424,16 +562,265 @@ describe('summarizeQaSeedResponse', () => {
       kind: 'json',
       truncated: false,
       value: {
-        n: '12345678901234567890',
-        neg: '-9007199254740992',
+        n: '<number:12345678901234567890>',
+        neg: '<number:-9007199254740992>',
         pi: 3.14,
         safe: 9007199254740991,
       },
     });
   });
+
+  it('F8: 秘密らしい名前のキーでも、文字列でない値は残し、中の文字列だけを伏せる', () => {
+    const kept = {
+      authorizationRequired: true,
+      cookieConsent: true,
+      isPasswordSet: false,
+      nextPageToken: null,
+      passwordPolicy: { minLength: 12, rotate: true },
+      secretQuestionId: 2,
+      tokenCount: 3,
+      tokenLimits: [1, 2],
+    };
+    expect(observeBody(JSON.stringify(kept))._unsafeUnwrap().body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: kept,
+    });
+
+    expect(
+      observeBody(
+        JSON.stringify({
+          nextPageToken: 'abc',
+          token: { value: 'abc', expiresIn: 60, scopes: ['read'] },
+        }),
+      )._unsafeUnwrap().body,
+    ).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: {
+        nextPageToken: QA_SEED_REDACTED_MARKER,
+        token: {
+          expiresIn: 60,
+          scopes: [QA_SEED_REDACTED_MARKER],
+          value: QA_SEED_REDACTED_MARKER,
+        },
+      },
+    });
+  });
+
+  it.each([
+    'pwd',
+    'PWD',
+    'dbPwd',
+    'pass',
+    'smtp_pass',
+    'DBPASS',
+    'passcode',
+    'passCode',
+    'sessionId',
+    'session_id',
+    'SESSIONID',
+    'jwt',
+    'userJWT',
+    'dsn',
+    'databaseDsn',
+  ])('F9: キー %s の文字列を伏せる', (key) => {
+    expect(observeBody(JSON.stringify({ [key]: 'hunter2' }))._unsafeUnwrap().body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: { [key]: QA_SEED_REDACTED_MARKER },
+    });
+  });
+
+  it('F8: 秘密らしい語をつづりの途中に含むだけのキーは伏せない', () => {
+    const kept = {
+      author: 'a',
+      bypass: 'b',
+      bypassCode: 'c',
+      compass: 'd',
+      fieldsName: 'e',
+      passenger: 'f',
+      sessionIdleTimeout: '30m',
+    };
+    expect(observeBody(JSON.stringify(kept))._unsafeUnwrap().body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: kept,
+    });
+  });
+
+  it('F9: オブジェクトと一覧のキー名に入った認証情報も伏せ、伏せて同じ名前になったキーは値も伏せる', () => {
+    const [firstKey, secondKey] = FAKE_KNOWN_KEYS;
+    expect(
+      observeBody(
+        JSON.stringify({ [firstKey]: 1, [secondKey]: 2, 'password=hunter2': 3, plain: 4 }),
+      )._unsafeUnwrap().body,
+    ).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: {
+        [QA_SEED_REDACTED_MARKER]: QA_SEED_REDACTED_MARKER,
+        'password=<redacted>': 3,
+        plain: 4,
+      },
+    });
+    expect(
+      observeBody(JSON.stringify({ items: [{ [firstKey]: 1, id: 'a' }] }))._unsafeUnwrap().body,
+    ).toEqual({
+      kind: 'list',
+      itemCount: 1,
+      pagination: null,
+      firstItemKeys: [QA_SEED_REDACTED_MARKER, 'id'],
+    });
+  });
+
+  it('F9: manifest の文字列とキー名に入った認証情報を伏せる', () => {
+    const raw = newRawManifest('alpha', { label: 'db password=hunter2' });
+    const [knownKey] = FAKE_KNOWN_KEYS;
+    const [feature] = newFeatureMap({ scenarios: ['alpha'] }).features;
+    if (feature === undefined) {
+      throw new Error('missing scenario fixture');
+    }
+    const manifest = parseQaSeedManifest({
+      raw: {
+        ...raw,
+        entities: {
+          ...raw.entities,
+          'tenant-a': {
+            invoices: {
+              ...raw.entities['tenant-a'].invoices,
+              [knownKey]: { ...raw.entities['tenant-a'].invoices.first, label: `key ${knownKey}` },
+            },
+          },
+        },
+      },
+      expectedScenario: feature.seedScenario,
+      localPaths: LOCAL_PATHS,
+    })._unsafeUnwrap();
+
+    expect(manifest.entities['tenant-a'].invoices).toMatchObject({
+      first: { label: 'db password=<redacted>' },
+      [QA_SEED_REDACTED_MARKER]: { label: 'key <redacted>' },
+    });
+    expect(JSON.stringify(manifest)).not.toContain('hunter2');
+    expect(JSON.stringify(manifest)).not.toContain(knownKey);
+  });
+
+  it('F10: 同じ数字の数値と文字列は別の出力になり、2 回で型が入れ替わると <volatile> になる', () => {
+    const asNumber = observeBody('{"n":12345678901234567890}')._unsafeUnwrap();
+    const asString = observeBody('{"n":"12345678901234567890"}')._unsafeUnwrap();
+    expect(asNumber.body).toMatchObject({ value: { n: '<number:12345678901234567890>' } });
+    expect(asString.body).toMatchObject({ value: { n: '12345678901234567890' } });
+
+    const newPass = (bodyText: string): QaSeedPassResult => ({
+      manifests: {},
+      observations: [
+        parseQaSeedPassObservation({
+          step: SETTINGS_STEP,
+          status: status(200),
+          bodyText,
+          localPaths: LOCAL_PATHS,
+        })._unsafeUnwrap(),
+      ],
+    });
+    const reconciled = reconcileQaSeedPasses({
+      first: newPass('{"n":12345678901234567890}'),
+      second: newPass('{"n":"12345678901234567890"}'),
+      runId: RUN_ID_1,
+    })._unsafeUnwrap();
+    expect(reconciled.volatiles).toEqual(['$.observations[0].body.value.n']);
+  });
+
+  it('F11: 壊れた JSON の失敗文面には本文を入れず、バイト数だけを書く', () => {
+    const failure = observeBody('tok_hunter2 日本')._unsafeUnwrapErr();
+    expect(failure.code).toBe('seed_response_invalid');
+    expect(failure.message).toContain('18 バイト');
+    expect(failure.message).not.toContain('tok_');
+    expect(failure.message).not.toContain('hunter2');
+  });
 });
 
 describe('reconcileQaSeedPasses', () => {
+  it.each([
+    {
+      label: '両方に片方だけのキーがある',
+      newBodies: (a: string, b: string) => [{ byId: { [a]: {} } }, { byId: { [b]: {} } }],
+      value: { byId: { [QA_SEED_VOLATILE_MARKER]: QA_SEED_VOLATILE_MARKER } },
+    },
+    {
+      label: '片方だけにキーがある',
+      newBodies: (a: string) => [{ byId: {} }, { byId: { [a]: {} } }],
+      value: { byId: { [QA_SEED_VOLATILE_MARKER]: QA_SEED_VOLATILE_MARKER } },
+    },
+    {
+      label: '件数が違い、変わらないキーが混ざる',
+      newBodies: (a: string, b: string) => [
+        { byId: { [a]: 1, [b]: 2, total: 2 } },
+        { byId: { [`${a}-x`]: 1, total: 2 } },
+      ],
+      value: { byId: { [QA_SEED_VOLATILE_MARKER]: QA_SEED_VOLATILE_MARKER, total: 2 } },
+    },
+  ])(
+    'F7: 生成 ID がキーになる応答は、ID だけ違う 2 組で同じ出力になる（$label）',
+    ({ newBodies, value }) => {
+      const [first1, second1] = newBodies('id-1', 'id-2');
+      const [first2, second2] = newBodies('zz-3', 'aa-4');
+      const run1 = reconcileBodies(first1, second1);
+      const run2 = reconcileBodies(first2, second2);
+
+      expect(JSON.stringify(run2)).toBe(JSON.stringify(run1));
+      expect(run1.observations[0]?.body).toEqual({ kind: 'json', truncated: false, value });
+      expect(run1.volatiles).toEqual(['$.observations[0].body.value.byId["<volatile>"]']);
+    },
+  );
+
+  it('F7: 一覧の先頭要素と切り詰めた本文のキー一覧も、生成 ID で変わるなら全体を <volatile> にする', () => {
+    const newList = (key: string) => ({ items: [{ name: 1, [key]: 2 }] });
+    const list1 = reconcileBodies(newList('id-1'), newList('zz-2'));
+    const list2 = reconcileBodies(newList('zz-3'), newList('zz-4'));
+    expect(JSON.stringify(list2)).toBe(JSON.stringify(list1));
+    expect(list1.observations[0]?.body).toMatchObject({ firstItemKeys: QA_SEED_VOLATILE_MARKER });
+    expect(list1.volatiles).toEqual(['$.observations[0].body.firstItemKeys']);
+
+    const pad = 'x'.repeat(QA_SEED_MAX_BODY_BYTES);
+    const huge1 = reconcileBodies({ pad, 'id-1': 1 }, { pad, 'id-2': 1 });
+    const huge2 = reconcileBodies({ pad, 'zz-3': 1 }, { pad, 'id-4': 1 });
+    expect(JSON.stringify(huge2)).toBe(JSON.stringify(huge1));
+    expect(huge1.observations[0]?.body).toEqual({
+      kind: 'truncated',
+      truncated: true,
+      keys: QA_SEED_VOLATILE_MARKER,
+    });
+  });
+
+  it('F7: 2 回とも同じでも、実行 ID を含むキーは値ごと <volatile> にする', () => {
+    const reconcileSame = (runId: QaRunId) => {
+      const pass: QaSeedPassResult = {
+        manifests: {},
+        observations: [
+          { byRun: { [`run-${runId}`]: 1, ok: true } },
+          { items: [{ [runId]: 1, id: 'a' }] },
+          { pad: 'x'.repeat(QA_SEED_MAX_BODY_BYTES), [runId]: 1 },
+        ].map((body) =>
+          parseQaSeedPassObservation({
+            step: SETTINGS_STEP,
+            status: status(200),
+            bodyText: JSON.stringify(body),
+            localPaths: LOCAL_PATHS,
+          })._unsafeUnwrap(),
+        ),
+      };
+      return reconcileQaSeedPasses({ first: pass, second: pass, runId })._unsafeUnwrap();
+    };
+    const run1 = reconcileSame(RUN_ID_1);
+
+    expect(JSON.stringify(reconcileSame(RUN_ID_2))).toBe(JSON.stringify(run1));
+    expect(JSON.stringify(run1)).not.toContain(RUN_ID_1);
+    expect(run1.observations[0]?.body).toMatchObject({
+      value: { byRun: { [QA_SEED_VOLATILE_MARKER]: QA_SEED_VOLATILE_MARKER, ok: true } },
+    });
+  });
+
   const step = QaSeedStepSchema.parse({
     scenario: 'alpha',
     tenant: 'tenant-a',
