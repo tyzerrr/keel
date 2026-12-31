@@ -1,4 +1,3 @@
-import { crc32, deflateRawSync } from 'node:zlib';
 import { ok } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 import {
@@ -9,7 +8,8 @@ import {
 } from './qa-evidence-secret.ts';
 import { type QaSecretValue, QaSecretValueSchema } from './qa-evidence-secret.type.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
-import { readQaZip } from './qa-zip.ts';
+import { newQaZip } from './testing/qa-zip.ts';
+import type { QaZipFixture } from './testing/qa-zip.type.ts';
 
 const FAKE = 'fake-secret "値"/+1';
 const SECRETS: readonly QaSecretValue[] = [QaSecretValueSchema.parse(FAKE)];
@@ -25,52 +25,7 @@ const encode = (text: string): string => Buffer.from(text).toString('base64');
 const redact = (text: string, secrets = SECRETS): string =>
   redactQaEvidenceText(text, { secrets, localPaths: LOCAL_PATHS });
 
-type ZipFile = {
-  readonly name: string;
-  readonly content: string | Uint8Array;
-  readonly stored?: boolean;
-  readonly declaredBytes?: number;
-  readonly flags?: number;
-  readonly method?: number;
-  readonly checksum?: number;
-};
-
-const newZip = (files: readonly ZipFile[]): Buffer => {
-  const parts = files.map((file) => {
-    const content = Buffer.from(file.content);
-    const data = file.stored === true ? content : deflateRawSync(content);
-    const name = Buffer.from(file.name);
-    const fields = Buffer.alloc(26);
-    fields.writeUInt16LE(20, 0);
-    fields.writeUInt16LE(file.flags ?? 0x800, 2);
-    fields.writeUInt16LE(file.method ?? (file.stored === true ? 0 : 8), 4);
-    fields.writeUInt32LE(file.checksum ?? crc32(content), 10);
-    fields.writeUInt32LE(data.length, 14);
-    fields.writeUInt32LE(file.declaredBytes ?? content.length, 18);
-    fields.writeUInt16LE(name.length, 22);
-    return { name, fields, local: Buffer.concat([Buffer.from('PK\x03\x04'), fields, name, data]) };
-  });
-  const central = parts.map(({ name, fields }, index) => {
-    const tail = Buffer.alloc(14);
-    tail.writeUInt32LE(
-      parts.slice(0, index).reduce((total, { local }) => total + local.length, 0),
-      10,
-    );
-    return Buffer.concat([Buffer.from('PK\x01\x02'), Buffer.from([20, 0]), fields, tail, name]);
-  });
-  const end = Buffer.alloc(22);
-  end.write('PK\x05\x06', 'latin1');
-  end.writeUInt16LE(files.length, 8);
-  end.writeUInt16LE(files.length, 10);
-  end.writeUInt32LE(Buffer.concat(central).length, 12);
-  end.writeUInt32LE(
-    parts.reduce((total, { local }) => total + local.length, 0),
-    16,
-  );
-  return Buffer.concat([...parts.map(({ local }) => local), ...central, end]);
-};
-
-const CLEAN_FILES: readonly ZipFile[] = [
+const CLEAN_FILES: readonly QaZipFixture[] = [
   { name: 'test.trace', content: '{"type":"before","title":"一覧を開く"}\n' },
   {
     name: '0-trace.network',
@@ -84,10 +39,10 @@ const CLEAN_FILES: readonly ZipFile[] = [
   { name: 'screencast/page.png', content: PNG, stored: true },
 ];
 
-const inspect = (files: readonly ZipFile[], secrets = SECRETS) =>
-  inspectQaTrace({ trace: newZip(files), secrets });
+const inspect = (files: readonly QaZipFixture[], secrets = SECRETS) =>
+  inspectQaTrace({ trace: newQaZip(files), secrets });
 
-const issueWith = (file: ZipFile, secrets = SECRETS) =>
+const issueWith = (file: QaZipFixture, secrets = SECRETS) =>
   inspect([...CLEAN_FILES, file], secrets).match(
     () => null,
     (issue) => issue,
@@ -275,69 +230,12 @@ describe('redactQaEvidenceText', () => {
   });
 });
 
-describe('readQaZip', () => {
-  it('圧縮した中身と、していない中身を、名前と一緒に読む', () => {
-    const entries = readQaZip(newZip(CLEAN_FILES))._unsafeUnwrap();
-
-    expect(entries.map(({ name }) => name)).toEqual(CLEAN_FILES.map(({ name }) => name));
-    expect(entries.map(({ content }) => Buffer.from(content))).toEqual(
-      CLEAN_FILES.map(({ content }) => Buffer.from(content)),
-    );
-  });
-
-  it.each<[string, ZipFile]>([
-    ['暗号化', { name: 'a', content: 'x', flags: 1 }],
-    ['知らない圧縮', { name: 'a', content: 'x', method: 12 }],
-    ['申告より大きい中身', { name: 'a', content: 'x'.repeat(5000), declaredBytes: 10 }],
-    ['申告より小さい中身', { name: 'a', content: 'x', declaredBytes: 10 }],
-    ['大きすぎる申告', { name: 'a', content: 'x', declaredBytes: 0x3000_0000 }],
-    ['ZIP64', { name: 'a', content: 'x', declaredBytes: 0xffff_ffff }],
-    ['中身と合わない CRC', { name: 'a', content: 'x', checksum: 1 }],
-  ])('%s は読まない', (_name, file) => {
-    expect(readQaZip(newZip([file]))._unsafeUnwrapErr()).toBe('zip_unreadable');
-  });
-
-  it('個数の欄を減らして一部のファイルを隠した zip は読まない', () => {
-    const zip = newZip(CLEAN_FILES);
-    zip.writeUInt16LE(CLEAN_FILES.length - 1, zip.length - 12);
-
-    expect(readQaZip(zip)._unsafeUnwrapErr()).toBe('zip_unreadable');
-  });
-
-  it('同じ中身を何度も指して、展開後の合計を膨らませた zip は読まない', () => {
-    const zip = newZip([{ name: 'a', content: Buffer.alloc(16 * 1024 * 1024) }]);
-    const start = zip.readUInt32LE(zip.length - 6);
-    const newRepeated = (count: number): Buffer => {
-      const end = Buffer.from(zip.subarray(-22));
-      end.writeUInt16LE(count, 10);
-      return Buffer.concat([
-        zip.subarray(0, start),
-        ...Array.from({ length: count }, () => zip.subarray(start, -22)),
-        end,
-      ]);
-    };
-
-    expect(readQaZip(newRepeated(2))._unsafeUnwrap()).toHaveLength(2);
-    expect(readQaZip(newRepeated(17))._unsafeUnwrapErr()).toBe('zip_unreadable');
-  });
-
-  it('途中で切れたもの、zip でないものは読まない', () => {
-    const zip = newZip(CLEAN_FILES);
-
-    [Buffer.alloc(0), Buffer.from('PK'), zip.subarray(0, -1), zip.subarray(10)].forEach(
-      (broken) => {
-        expect(readQaZip(broken)._unsafeUnwrapErr()).toBe('zip_unreadable');
-      },
-    );
-  });
-});
-
 describe('inspectQaTrace', () => {
   it('秘密の無い trace は通す', () => {
     expect(inspect(CLEAN_FILES)).toEqual(ok(undefined));
   });
 
-  it.each<[string, ZipFile]>([
+  it.each<[string, QaZipFixture]>([
     ['応答の本文の既知の値', { name: 'resources/a.json', content: JSON.stringify([FAKE]) }],
     ['画像の中の既知の値', { name: 'b.png', content: Buffer.concat([PNG, Buffer.from(FAKE)]) }],
     ['テストのソースの既知の値', { name: 'src/a.ts', content: `const a = '${FAKE}'` }],
@@ -371,7 +269,7 @@ describe('inspectQaTrace', () => {
   });
 
   it('一覧に載っていないすき間に隠れた既知の値も見つける', () => {
-    const trace = Buffer.concat([newZip(CLEAN_FILES)]);
+    const trace = Buffer.concat([newQaZip(CLEAN_FILES)]);
     const end = trace.subarray(-22);
     const comment = Buffer.from(FAKE);
     end.writeUInt16LE(comment.length, 20);
