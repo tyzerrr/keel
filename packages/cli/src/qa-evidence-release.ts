@@ -4,8 +4,8 @@ import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow
 import type { QaFilePath } from './qa.type.ts';
 import {
   newQaEvidenceAssetName,
-  parseQaEvidenceReleaseTag,
   readQaEvidence,
+  resolveQaEvidenceReleaseTag,
 } from './qa-evidence.ts';
 import { describeQaEvidenceAudienceIssue, readQaEvidenceAudience } from './qa-evidence-audience.ts';
 import type { QaEvidenceAllowedAudience } from './qa-evidence-audience.type.ts';
@@ -68,7 +68,7 @@ const readUpload = (
         if (audience.kind === 'text' && manifest.kind !== 'text') {
           return err({ code: 'evidence_kind_not_allowed' });
         }
-        return parseQaEvidenceReleaseTag(manifest.runId)
+        return resolveQaEvidenceReleaseTag(manifest.runId)
           .mapErr(
             (): QaEvidencePublishIssue => ({
               code: 'evidence_invalid',
