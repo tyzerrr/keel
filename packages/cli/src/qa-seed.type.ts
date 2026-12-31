@@ -34,6 +34,8 @@ export const QA_SEED_SCHEMA_VERSION = 'keel.qa.seed/v1' as const;
 
 export const QA_SEED_VOLATILE_MARKER = '<volatile>' as const;
 
+export const QA_SEED_REDACTED_MARKER = '<redacted>' as const;
+
 export const QA_SEED_MAX_BODY_BYTES = 4_096;
 
 export const QaSeedVolatileMarkerSchema = z.literal(QA_SEED_VOLATILE_MARKER);
@@ -51,9 +53,13 @@ export const QaSeedJsonPathSchema = z.string().min(1).brand<'QaSeedJsonPath'>();
 
 export type QaSeedJsonPath = z.infer<typeof QaSeedJsonPathSchema>;
 
-export const QaSeedJsonKeySchema = z.string().min(1).brand<'QaSeedJsonKey'>();
+export const QaSeedJsonKeySchema = z.string().brand<'QaSeedJsonKey'>();
 
 export type QaSeedJsonKey = z.infer<typeof QaSeedJsonKeySchema>;
+
+export const QaSeedContentTypeSchema = z.string().min(1).brand<'QaSeedContentType'>();
+
+export type QaSeedContentType = z.infer<typeof QaSeedContentTypeSchema>;
 
 export const QaSeedErrorCodeTextSchema = z.string().min(1).brand<'QaSeedErrorCodeText'>();
 
@@ -202,7 +208,10 @@ export const QaSeedObservationBodySchema = z
       .object({
         kind: z.literal('list'),
         itemCount: z.union([QaCountSchema, QaSeedVolatileMarkerSchema]),
-        pagination: z.record(z.string(), QaSeedJsonValueSchema).readonly().nullable(),
+        pagination: z.union([
+          z.record(z.string(), QaSeedJsonValueSchema).readonly().nullable(),
+          QaSeedVolatileMarkerSchema,
+        ]),
         firstItemKeys: z.union([
           z.array(QaSeedJsonKeySchema).readonly(),
           QaSeedVolatileMarkerSchema,
@@ -225,6 +234,17 @@ export const QaSeedObservationBodySchema = z
       .strict(),
     z
       .object({
+        kind: z.literal('empty'),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('non_json'),
+        contentType: z.union([QaSeedContentTypeSchema, QaSeedVolatileMarkerSchema]).nullable(),
+      })
+      .strict(),
+    z
+      .object({
         kind: z.literal('error'),
         code: QaSeedErrorCodeTextSchema.nullable(),
       })
@@ -233,6 +253,65 @@ export const QaSeedObservationBodySchema = z
   .readonly();
 
 export type QaSeedObservationBody = z.infer<typeof QaSeedObservationBodySchema>;
+
+export const QaSeedPassObservationBodySchema = z
+  .discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('list'),
+        itemCount: z.union([QaCountSchema, QaSeedVolatileMarkerSchema]),
+        pagination: z.union([
+          z.record(z.string(), QaSeedJsonValueSchema).readonly().nullable(),
+          QaSeedVolatileMarkerSchema,
+        ]),
+        firstItemKeys: z.union([
+          z.array(QaSeedJsonKeySchema).readonly(),
+          QaSeedVolatileMarkerSchema,
+        ]),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('json'),
+        value: QaSeedJsonValueSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('empty'),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('non_json'),
+        contentType: z.union([QaSeedContentTypeSchema, QaSeedVolatileMarkerSchema]).nullable(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('error'),
+        code: QaSeedErrorCodeTextSchema.nullable(),
+      })
+      .strict(),
+  ])
+  .readonly();
+
+export type QaSeedPassObservationBody = z.infer<typeof QaSeedPassObservationBodySchema>;
+
+export const QaSeedPassObservationSchema = z
+  .object({
+    scenario: SeedScenarioSchema,
+    tenant: QaTenantKeySchema,
+    role: RoleNameSchema,
+    method: QaSeedHttpMethodSchema,
+    path: ApiPathSchema,
+    status: QaHttpStatusSchema,
+    body: QaSeedPassObservationBodySchema,
+  })
+  .strict()
+  .readonly();
+
+export type QaSeedPassObservation = z.infer<typeof QaSeedPassObservationSchema>;
 
 export const QaSeedObservationSchema = z
   .object({
@@ -315,7 +394,7 @@ export type QaSeedPlan = z.infer<typeof QaSeedPlanSchema>;
 export const QaSeedPassResultSchema = z
   .object({
     manifests: QaSeedManifestMapSchema,
-    observations: z.array(QaSeedObservationSchema).readonly(),
+    observations: z.array(QaSeedPassObservationSchema).readonly(),
   })
   .strict()
   .readonly();
@@ -348,6 +427,7 @@ export type QaSeedHttpRequest = z.infer<typeof QaSeedHttpRequestSchema>;
 export const QaSeedHttpResponseSchema = z
   .object({
     status: QaHttpStatusSchema,
+    contentType: z.string().nullable().optional(),
     bodyText: QaSeedResponseBodyTextSchema,
   })
   .strict()
