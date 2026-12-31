@@ -31,6 +31,7 @@ type GuardedRule =
   | '@keel/no-swallowed-result'
   | '@keel/no-event-read-in-deferred-callback'
   | '@keel/no-raw-route-registration'
+  | '@keel/no-parallel-queries-in-transaction'
   | 'no-restricted-imports';
 
 type LintedCase = {
@@ -497,7 +498,7 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
   });
 
   describe('開いている穴の一覧（アプリ用プリセットを通過するすり抜け）', () => {
-    it('開いている穴の件数が diff で追跡できるよう固定されている（必須カテゴリ 10 件 + 広い探索 17 件 + PoC で起きた形 2 件 = 29 件）', () => {
+    it('開いている穴の件数が diff で追跡できるよう固定されている（必須カテゴリ 10 件 + 広い探索 20 件 + PoC で起きた形 2 件 = 32 件）', () => {
       const requiredCount = OPEN_EVASION_CASES.filter(
         ({ origin }) => origin === 'required-category',
       ).length;
@@ -513,11 +514,24 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
         wideCount,
         pocIncidentCount,
       }).toEqual({
-        total: 29,
+        total: 32,
         requiredCount: 10,
-        wideCount: 17,
+        wideCount: 20,
         pocIncidentCount: 2,
       });
+    });
+
+    it('開いている穴の guardedRule ごとに、同じ filePath の基準確認の行がある', () => {
+      const baselineKeys = new Set(
+        BASELINE_CASES.map(({ guardedRule, filePath }) => `${guardedRule} @ ${filePath}`),
+      );
+      expect(
+        OPEN_EVASION_CASES.flatMap(({ name, guardedRule, filePath }) =>
+          baselineKeys.has(`${guardedRule} @ ${filePath}`)
+            ? []
+            : [`${name}: ${guardedRule} @ ${filePath}`],
+        ),
+      ).toEqual([]);
     });
 
     it.each(OPEN_EVASION_CASES)(
