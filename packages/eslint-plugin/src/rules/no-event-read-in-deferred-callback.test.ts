@@ -672,7 +672,7 @@ describe('no-event-read-in-deferred-callback の案内文', () => {
   it.each(Object.entries(noEventReadInDeferredCallbackRule.meta.messages))(
     '%s は、同期の部分で先に取り出す直し方を具体的なコードで示す',
     (_messageId, message) => {
-      expect(message).toContain('const value = event.target.value');
+      expect(message).toContain('const value = event.currentTarget.value');
     },
   );
 });
