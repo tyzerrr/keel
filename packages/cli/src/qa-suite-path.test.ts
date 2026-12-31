@@ -67,6 +67,8 @@ describe('isQaSuitePath', () => {
     'e2e/qa/clients.qa.spec.ts ',
     'e2e/qa/clients.qa.spec.ts.',
     'e2e/qa/..\t/fixtures.ts',
+    'e2e/qa/clients\u00a0/list.qa.spec.ts',
+    'e2e/qa/clients.qa.spec.ts\u3000',
   ])(
     '段の終わりの空白やドットを落とす環境で、別の場所を指しうる %j はスイートに入れない',
     (path) => {
