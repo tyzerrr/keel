@@ -2,11 +2,11 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { QaRunId } from './qa.type.ts';
 import { isPassingQaMark, parseQaMark, parseQaMarkValue, renderQaMark } from './qa-mark.ts';
 import {
+  type QaAcceptedVerdict,
   type QaCommentBody,
   QaCommentBodySchema,
   type QaEvidenceSha256,
   type QaMark,
-  type QaMarkCount,
   type QaMarkItem,
   type QaMarkLine,
   QaMarkVerdictSchema,
@@ -24,6 +24,7 @@ const EVIDENCE = 'd4'.repeat(32);
 
 const PASSED_LINE = `<!-- keel-qa v=2 run=${RUN} tested=${TESTED} qa-sha=${QA_SHA} pr=659 pr-head=${PR_HEAD} delta=suite verdict=passed attempts=1 flaky=0 first-fail=none evidence=github-release:${EVIDENCE} dropped=0 -->`;
 const FLAKY_PASSED_LINE = `<!-- keel-qa v=2 run=${RUN} tested=${TESTED} qa-sha=${QA_SHA} pr=659 pr-head=${TESTED} delta=none verdict=passed attempts=13 flaky=2 first-fail=${FIRST_FAIL} evidence=github-release:${EVIDENCE} dropped=10 -->`;
+const FAILED_LINE = `<!-- keel-qa v=2 run=${RUN} tested=${TESTED} qa-sha=${QA_SHA} pr=659 pr-head=${PR_HEAD} delta=suite verdict=failed attempts=1 flaky=0 first-fail=${RUN} evidence=none dropped=0 -->`;
 const LEGACY_LINE = `<!-- keel-qa run=${RUN} tested=${TESTED} qa-sha=${QA_SHA} pr-head=${PR_HEAD} -->`;
 
 const PASSED_VALUE = {
@@ -40,6 +41,8 @@ const PASSED_VALUE = {
   evidence: EVIDENCE,
   dropped: 0,
 };
+
+const FAILED_VALUE = { ...PASSED_VALUE, verdict: 'failed', firstFailRunId: RUN, evidence: null };
 
 const newBody = (text: string): QaCommentBody => QaCommentBodySchema.parse(text);
 
@@ -62,15 +65,22 @@ describe('印の生成と解析の往復', () => {
   });
 
   it.each(
-    QaMarkVerdictSchema.options.flatMap((verdict) => [
-      { ...PASSED_VALUE, verdict },
-      { ...PASSED_VALUE, verdict, unverifiedDelta: 'none', prHeadSha: TESTED },
-      { ...PASSED_VALUE, verdict, unverifiedDelta: 'other', dropped: Number.MAX_SAFE_INTEGER },
-      { ...PASSED_VALUE, verdict, attempts: 3 },
-      { ...PASSED_VALUE, verdict, attempts: 3, flaky: 0, firstFailRunId: FIRST_FAIL },
-      { ...PASSED_VALUE, verdict, attempts: 3, flaky: 2, firstFailRunId: FIRST_FAIL },
-      { ...PASSED_VALUE, verdict, testedSha: 'e5'.repeat(32), prHeadSha: 'f6'.repeat(32) },
-    ]),
+    QaMarkVerdictSchema.options.flatMap((verdict) => {
+      const value = {
+        ...PASSED_VALUE,
+        verdict,
+        firstFailRunId: verdict === 'failed' ? RUN : null,
+      };
+      return [
+        value,
+        { ...value, attempts: 3 },
+        { ...value, attempts: 3, firstFailRunId: FIRST_FAIL },
+        { ...value, attempts: 3, flaky: 2, firstFailRunId: FIRST_FAIL },
+        { ...value, unverifiedDelta: 'none', prHeadSha: TESTED },
+        { ...value, unverifiedDelta: 'other', dropped: Number.MAX_SAFE_INTEGER },
+        { ...value, testedSha: 'e5'.repeat(32), prHeadSha: 'f6'.repeat(32) },
+      ];
+    }),
   )('生成して解析すると元の値に、もう一度生成すると元の行に戻る: %o', (value) => {
     const line = renderQaMark(newMark(value));
 
@@ -78,22 +88,31 @@ describe('印の生成と解析の往復', () => {
     expect(renderQaMark(readMark(line))).toBe(line);
   });
 
-  it.each(['failed', 'guard_violation'])(
-    '合格でない %s は、証跡なしと、今回の実行が first-fail であることを表せる',
-    (verdict) => {
-      const value = {
-        ...PASSED_VALUE,
-        verdict,
-        attempts: 2,
-        firstFailRunId: RUN,
-        evidence: null,
-      };
+  it.each(
+    ['failed', 'guard_violation'].flatMap((verdict) =>
+      [1, 2].map((attempts) => ({ verdict, attempts })),
+    ),
+  )(
+    '合格でない $verdict は、$attempts 回目の今回の実行が first-fail であることと、証跡なしを表せる',
+    ({ verdict, attempts }) => {
+      const value = { ...FAILED_VALUE, verdict, attempts };
       const line = renderQaMark(newMark(value));
 
       expect(line).toContain(` first-fail=${RUN} evidence=none `);
       expect(readMark(line)).toEqual(value);
     },
   );
+
+  it.each([
+    { name: '同じ時刻で乱数だけが大きい', firstFailRunId: 'qr_20261231_030200_ffffffff' },
+    { name: '同じ時刻で乱数だけが小さい', firstFailRunId: 'qr_20261231_030200_00000000' },
+    { name: '1 秒前', firstFailRunId: 'qr_20261231_030159_ffffffff' },
+    { name: '前の日の遅い時刻', firstFailRunId: 'qr_20261230_235959_ffffffff' },
+  ])('$nameの runId は first-fail にできる', ({ firstFailRunId }) => {
+    const value = { ...PASSED_VALUE, attempts: 2, firstFailRunId };
+
+    expect(readMark(renderQaMark(newMark(value)))).toEqual(value);
+  });
 
   it('not_run を除く、報告の判定のすべてを扱う', () => {
     expect(['not_run', ...QaMarkVerdictSchema.options].toSorted()).toEqual(
@@ -142,6 +161,20 @@ describe('壊れた印', () => {
       ].filter((damaged) => damaged !== line);
     });
 
+  it('壊す前の印は、合格 2 つと不合格 1 つとして読める', () => {
+    expect(
+      [PASSED_LINE, FLAKY_PASSED_LINE, FAILED_LINE].map((line) => isPassingQaMark(readMark(line))),
+    ).toEqual([true, true, false]);
+  });
+
+  it('1 回目で落ちた印は、どの 1 か所を壊しても合格と読まれない', () => {
+    const passing = listDamagedLines(FAILED_LINE).filter((damaged) =>
+      parseQaMark(newBody(damaged)).map(isPassingQaMark).unwrapOr(false),
+    );
+
+    expect(passing).toEqual([]);
+  });
+
   const listMisreadLines = (line: string): readonly string[] => {
     const original = JSON.stringify(readMark(line));
     return listDamagedLines(line).filter((damaged) =>
@@ -155,16 +188,16 @@ describe('壊れた印', () => {
   it.each([
     { name: '1 回で合格した印', line: PASSED_LINE },
     { name: '揺れた後に合格した印', line: FLAKY_PASSED_LINE },
+    { name: '1 回目で落ちた印', line: FAILED_LINE },
   ])(
     '$name を全位置で消す・置き換える・差し込む・切ると、失敗か、書いてあるとおりの別の値になる',
     ({ line }) => {
-      expect(isPassingQaMark(readMark(line))).toBe(true);
       expect(listDamagedLines(line).length).toBeGreaterThan(line.length * 40);
       expect(listMisreadLines(line)).toEqual([]);
     },
   );
 
-  it.each([PASSED_LINE, FLAKY_PASSED_LINE])(
+  it.each([PASSED_LINE, FLAKY_PASSED_LINE, FAILED_LINE])(
     '途中で切った印は、どの位置でも読めない: %s',
     (line) => {
       const readable = Array.from({ length: line.length }, (_, index) =>
@@ -215,9 +248,7 @@ describe('印を読む場所', () => {
   });
 
   it('1 行目が不合格の印なら、2 行目に合格の印があっても不合格と読む', () => {
-    const failed = replaceItem('verdict', 'failed');
-
-    expect(readMark(`${failed}\n${PASSED_LINE}`).verdict).toBe('failed');
+    expect(readMark(`${FAILED_LINE}\n${PASSED_LINE}`).verdict).toBe('failed');
   });
 
   it('1 行目が壊れた印なら、2 行目の合格の印を読まない', () => {
@@ -390,28 +421,64 @@ describe('項目どうしの整合', () => {
       item: 'delta' as const,
     },
     {
-      name: '1 回目なのに揺れがある',
+      name: '1 回目の passed なのに揺れがある',
       change: { flaky: 1 },
       items: { flaky: '1' },
       item: 'flaky' as const,
     },
     {
-      name: '1 回目なのに first-fail がある',
+      name: '1 回目の failed なのに揺れがある',
+      change: { verdict: 'failed', flaky: 1, firstFailRunId: RUN },
+      items: { verdict: 'failed', flaky: '1', 'first-fail': RUN },
+      item: 'attempts' as const,
+    },
+    {
+      name: '1 回目の passed なのに first-fail がある',
       change: { firstFailRunId: FIRST_FAIL },
       items: { 'first-fail': FIRST_FAIL },
       item: 'attempts' as const,
     },
     {
-      name: '1 回目の不合格なのに first-fail がある',
-      change: { verdict: 'failed', firstFailRunId: RUN },
-      items: { verdict: 'failed', 'first-fail': RUN },
-      item: 'attempts' as const,
+      name: '1 回目の failed なのに前の実行が first-fail',
+      change: { verdict: 'failed', firstFailRunId: FIRST_FAIL },
+      items: { verdict: 'failed', 'first-fail': FIRST_FAIL },
+      item: 'first-fail' as const,
+    },
+    {
+      name: '1 回目の guard_violation なのに前の実行が first-fail',
+      change: { verdict: 'guard_violation', firstFailRunId: FIRST_FAIL },
+      items: { verdict: 'guard_violation', 'first-fail': FIRST_FAIL },
+      item: 'first-fail' as const,
+    },
+    {
+      name: '1 回目の failed なのに first-fail が無い',
+      change: { verdict: 'failed' },
+      items: { verdict: 'failed' },
+      item: 'first-fail' as const,
+    },
+    {
+      name: '2 回目の failed なのに first-fail が無い',
+      change: { verdict: 'failed', attempts: 2 },
+      items: { verdict: 'failed', attempts: '2' },
+      item: 'first-fail' as const,
     },
     {
       name: '揺れがあるのに first-fail が無い',
       change: { attempts: 2, flaky: 1 },
       items: { attempts: '2', flaky: '1' },
       item: 'flaky' as const,
+    },
+    {
+      name: '揺れがある failed なのに今回の実行が first-fail',
+      change: { verdict: 'failed', attempts: 2, flaky: 1, firstFailRunId: RUN },
+      items: { verdict: 'failed', attempts: '2', flaky: '1', 'first-fail': RUN },
+      item: 'first-fail' as const,
+    },
+    {
+      name: '揺れがある guard_violation なのに今回の実行が first-fail',
+      change: { verdict: 'guard_violation', attempts: 2, flaky: 1, firstFailRunId: RUN },
+      items: { verdict: 'guard_violation', attempts: '2', flaky: '1', 'first-fail': RUN },
+      item: 'first-fail' as const,
     },
     {
       name: 'passed なのに今回の実行が first-fail',
@@ -423,6 +490,18 @@ describe('項目どうしの整合', () => {
       name: 'passed_with_pending なのに今回の実行が first-fail',
       change: { verdict: 'passed_with_pending', attempts: 2, firstFailRunId: RUN },
       items: { verdict: 'passed_with_pending', attempts: '2', 'first-fail': RUN },
+      item: 'first-fail' as const,
+    },
+    {
+      name: '今回より 1 秒後の実行が first-fail',
+      change: { attempts: 2, firstFailRunId: 'qr_20261231_030201_00000000' },
+      items: { attempts: '2', 'first-fail': 'qr_20261231_030201_00000000' },
+      item: 'first-fail' as const,
+    },
+    {
+      name: '今回より後の日の実行が first-fail',
+      change: { attempts: 2, firstFailRunId: 'qr_20270101_000000_00000000' },
+      items: { attempts: '2', 'first-fail': 'qr_20270101_000000_00000000' },
       item: 'first-fail' as const,
     },
   ])('$name 印は、作ることも読むこともできない', ({ change, items, item }) => {
@@ -474,18 +553,26 @@ describe('項目どうしの整合', () => {
     >().toEqualTypeOf<QaEvidenceSha256 | null>();
   });
 
-  it('first-fail の無い印の型は揺れを持てず、first-fail のある印の型は 1 回目を持てない', () => {
-    expectTypeOf<Extract<QaMark, { firstFailRunId: null }>['flaky']>().toEqualTypeOf<0>();
+  it('first-fail の無い印の型は、failed と揺れを持てない', () => {
+    type WithoutFailure = Extract<QaMark, { firstFailRunId: null }>;
+
+    expectTypeOf<WithoutFailure['verdict']>().toEqualTypeOf<
+      QaAcceptedVerdict | 'guard_violation'
+    >();
+    expectTypeOf<WithoutFailure['flaky']>().toEqualTypeOf<0>();
+  });
+
+  it('1 回目の印の型は揺れを持てず、first-fail のある合格の印の型は 1 回目を持てない', () => {
     expectTypeOf<
-      Extract<QaMark, { firstFailRunId: QaRunId }>['attempts']
+      Extract<QaMark, { attempts: 1; firstFailRunId: QaRunId }>['flaky']
+    >().toEqualTypeOf<0>();
+    expectTypeOf<
+      Extract<QaMark, { verdict: QaAcceptedVerdict; firstFailRunId: QaRunId }>['attempts']
     >().toEqualTypeOf<QaRepeatedAttemptCount>();
-    expectTypeOf<
-      Extract<QaMark, { firstFailRunId: QaRunId }>['flaky']
-    >().toEqualTypeOf<QaMarkCount>();
   });
 
   it('検証済みの印を書き換えて、型の決まりを破ることはできない', () => {
-    const failed = newMark({ ...PASSED_VALUE, verdict: 'failed', evidence: null });
+    const failed = newMark(FAILED_VALUE);
     const passing = { ...failed, verdict: 'passed' as const, evidence: null };
 
     expectTypeOf(passing).not.toMatchTypeOf<QaMark>();

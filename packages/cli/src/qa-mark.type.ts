@@ -35,6 +35,10 @@ export const QaRejectedVerdictSchema = QaMarkVerdictSchema.exclude(QaAcceptedVer
 
 export type QaRejectedVerdict = z.infer<typeof QaRejectedVerdictSchema>;
 
+export const QaFailurelessRejectedVerdictSchema = QaRejectedVerdictSchema.exclude(['failed']);
+
+export type QaFailurelessRejectedVerdict = z.infer<typeof QaFailurelessRejectedVerdictSchema>;
+
 export const QaUnverifiedDeltaSchema = z
   .enum(['none', 'suite', 'other'])
   .brand<'QaUnverifiedDelta'>();
@@ -78,32 +82,45 @@ const QaMarkBaseSchema = z
   })
   .strict();
 
-const QaMarkWithoutFailureSchema = QaMarkBaseSchema.extend({
+const QaNoFailureSchema = QaMarkBaseSchema.extend({
   attempts: QaAttemptCountSchema,
   flaky: z.literal(0),
   firstFailRunId: z.null(),
 }).strict();
 
-const QaMarkWithFailureSchema = QaMarkBaseSchema.extend({
+const QaSingleAttemptFailureSchema = QaMarkBaseSchema.extend({
+  attempts: z.literal(1),
+  flaky: z.literal(0),
+  firstFailRunId: QaRunIdSchema,
+}).strict();
+
+const QaRepeatedAttemptFailureSchema = QaMarkBaseSchema.extend({
   attempts: QaRepeatedAttemptCountSchema,
   flaky: QaMarkCountSchema,
   firstFailRunId: QaRunIdSchema,
 }).strict();
 
-const QaAcceptedOutcomeSchema = z
-  .object({ verdict: QaAcceptedVerdictSchema, evidence: QaEvidenceSha256Schema })
-  .strict();
+const acceptedOutcome = { verdict: QaAcceptedVerdictSchema, evidence: QaEvidenceSha256Schema };
 
-const QaRejectedOutcomeSchema = z
-  .object({ verdict: QaRejectedVerdictSchema, evidence: QaEvidenceSha256Schema.nullable() })
-  .strict();
+const rejectedOutcome = {
+  verdict: QaRejectedVerdictSchema,
+  evidence: QaEvidenceSha256Schema.nullable(),
+};
+
+const failurelessRejectedOutcome = {
+  ...rejectedOutcome,
+  verdict: QaFailurelessRejectedVerdictSchema,
+};
+
+const RUN_ID_TIMESTAMP_LENGTH = 'qr_YYYYMMDD_hhmmss'.length;
 
 export const QaMarkSchema = z
   .union([
-    QaMarkWithoutFailureSchema.extend(QaAcceptedOutcomeSchema.shape).strict(),
-    QaMarkWithoutFailureSchema.extend(QaRejectedOutcomeSchema.shape).strict(),
-    QaMarkWithFailureSchema.extend(QaAcceptedOutcomeSchema.shape).strict(),
-    QaMarkWithFailureSchema.extend(QaRejectedOutcomeSchema.shape).strict(),
+    QaSingleAttemptFailureSchema.extend(rejectedOutcome).strict(),
+    QaRepeatedAttemptFailureSchema.extend(rejectedOutcome).strict(),
+    QaNoFailureSchema.extend(acceptedOutcome).strict(),
+    QaRepeatedAttemptFailureSchema.extend(acceptedOutcome).strict(),
+    QaNoFailureSchema.extend(failurelessRejectedOutcome).strict(),
   ])
   .refine((mark) => (mark.unverifiedDelta === 'none') === (mark.testedSha === mark.prHeadSha), {
     path: ['unverifiedDelta'],
@@ -111,10 +128,29 @@ export const QaMarkSchema = z
   })
   .refine(
     (mark) =>
-      mark.firstFailRunId !== mark.runId || QaRejectedVerdictSchema.safeParse(mark.verdict).success,
+      mark.firstFailRunId !== mark.runId ||
+      (mark.flaky === 0 && QaRejectedVerdictSchema.safeParse(mark.verdict).success),
     {
       path: ['firstFailRunId'],
-      message: '合格した実行を first-fail にはできません',
+      message: '合格した実行と、揺れのある実行は、first-fail にできません',
+    },
+  )
+  .refine(
+    (mark) =>
+      mark.attempts !== 1 || mark.firstFailRunId === null || mark.firstFailRunId === mark.runId,
+    {
+      path: ['firstFailRunId'],
+      message: '1 回目の first-fail は、今回の実行だけです',
+    },
+  )
+  .refine(
+    (mark) =>
+      mark.firstFailRunId === null ||
+      mark.firstFailRunId.slice(0, RUN_ID_TIMESTAMP_LENGTH) <=
+        mark.runId.slice(0, RUN_ID_TIMESTAMP_LENGTH),
+    {
+      path: ['firstFailRunId'],
+      message: '今回より後の実行は first-fail にできません',
     },
   )
   .readonly()
