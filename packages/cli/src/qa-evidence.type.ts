@@ -88,6 +88,13 @@ export const QaEvidenceAssetNameSchema = z.string().brand<'QaEvidenceAssetName'>
 
 export type QaEvidenceAssetName = z.infer<typeof QaEvidenceAssetNameSchema>;
 
+export const QaEvidenceReleaseTagSchema = z
+  .string()
+  .regex(/^qa-evidence-\d{4}-(?:0[1-9]|1[0-2])$/)
+  .brand<'QaEvidenceReleaseTag'>();
+
+export type QaEvidenceReleaseTag = z.infer<typeof QaEvidenceReleaseTagSchema>;
+
 export type QaTarEntry = {
   readonly path: QaEvidencePath;
   readonly content: Uint8Array;

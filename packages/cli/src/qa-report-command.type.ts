@@ -7,7 +7,6 @@ import {
   QaShaSchema,
   QaUrlSchema,
 } from './qa.type.ts';
-import type { QaAttemptsIssue } from './qa-attempts.type.ts';
 import { type QaReportAttempts, QaReportAttemptsSchema } from './qa-attempts-report.type.ts';
 import {
   QaPullRequestNumberSchema,
@@ -144,13 +143,11 @@ export type QaReportDeps = {
   readonly homeDir: DirectoryPath;
 };
 
-export type QaReportAttemptsIssue = QaAttemptsIssue | { readonly code: 'run_not_in_store' };
-
 export type QaReportProgress = {
   readonly runId: QaRunId | null;
   readonly verdict: QaReportVerdict | null;
   readonly rendered: QaRenderedReport | null;
-  readonly attemptHistory?: QaReportAttempts;
+  readonly attemptHistory: QaReportAttempts | null;
 };
 
 export type QaReportFailure = {

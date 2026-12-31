@@ -1147,18 +1147,39 @@ describe('runQaReport のやり直しの履歴', () => {
     expect(result.markdown).not.toContain(HEADING);
   });
 
-  it('開始の記録が無い実行は、本文を変えず、JSON にだけ理由を入れる', async () => {
-    const workspace = await createStoredRun();
+  it('保存先の今回の開始の記録を消しても、やり直しを数えていないことが本文に残る', async () => {
+    const workspace = await createRetriedRun();
     rmSync(join(linkOf(workspace), 'started.json'));
 
     const result = await run(workspace.cwd);
 
-    expect(result.markdown).toBe((await run(createRun())).markdown);
+    expect(result).toMatchObject({ ok: true, exitCode: 0, verdict: 'passed' });
+    expect(result.markdown).toContain(
+      `${UNCOUNTED}この実行の記録が壊れている（開始の記録が無い）\n`,
+    );
     expect(result.attemptHistory).toEqual({
       status: 'unavailable',
       code: 'current_run_broken',
       reason: 'start_missing',
     });
+  });
+
+  it('落ちた前の試行の報告を壊しても、結果を確かめられないという警告が本文に残る', async () => {
+    const workspace = await createRetriedRun();
+    writeFileSync(join(linkOf(workspace, OLDER_RUN_ID), 'report.json'), '{');
+
+    const result = await run(workspace.cwd);
+
+    expect(result).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      verdict: 'passed',
+      attemptHistory: { mark: { attempts: 2, flaky: 0, firstFailRunId: null } },
+    });
+    expect(result.markdown).not.toContain(WARNING);
+    expect(result.markdown?.split('\n\n')[1]).toBe(
+      '> ⚠️ **前の試行のうち 1 回は、結果を確かめられません。** 同じ案件・同じコミットで前に流した実行の内訳: 報告を読めない 1 回',
+    );
   });
 
   it.each([
@@ -1234,7 +1255,7 @@ describe('runQaReport のやり直しの履歴', () => {
       status: 'evaluated',
       brokenRuns: [{ runId: null, reason: 'start_missing' }],
     });
-    expect(result.markdown).toContain('  - 実行 ID 不明: `start_missing`');
+    expect(result.markdown).toContain('  - 実行 ID 不明: 1 件（開始の記録が無い 1 件）');
     expect(JSON.stringify(result)).not.toContain('octocat');
   });
 
