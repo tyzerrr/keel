@@ -22,7 +22,7 @@ const NONE: QaDelta = { kind: 'none' };
 const SUITE: QaDelta = { kind: 'suite' };
 const OTHER: QaDelta = {
   kind: 'other',
-  reason: 'outside_suite',
+  reason: 'not_suite_file',
   paths: [QaFilePathSchema.parse('apps/api/src/index.ts')],
 };
 
