@@ -102,6 +102,10 @@ const describeInvalidPendingReason = (title: string): string | null => {
   return null;
 };
 
+const hasPendingMarkerOrLookalike = (text: string): boolean =>
+  [...text.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)].length > 0 ||
+  describeInvalidPendingReason(text) !== null;
+
 const isInsideLoop = (node: TSESTree.Node): boolean => {
   const { parent } = node;
   if (!parent) {
@@ -222,11 +226,13 @@ export const staticQaTestTitleRule = createRule<
           const category = match?.[2];
           const serial = match?.[3];
           const oracle = match?.[4];
+          const expectation = match?.[5];
           if (
             featureId === undefined ||
             category === undefined ||
             serial === undefined ||
-            oracle === undefined
+            oracle === undefined ||
+            expectation === undefined
           ) {
             failureReasons.push(
               'タイトルの形式が [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 に一致しません',
@@ -239,7 +245,17 @@ export const staticQaTestTitleRule = createRule<
             );
             continue;
           }
-          const invalidPendingReason = describeInvalidPendingReason(firstArg.value);
+          const idPart = `[QA-${featureId}-${category}${serial}]`;
+          if (
+            hasPendingMarkerOrLookalike(idPart) ||
+            (!SPEC_ORACLE_PATTERN.test(oracle) && hasPendingMarkerOrLookalike(oracle))
+          ) {
+            failureReasons.push(
+              `@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`,
+            );
+            continue;
+          }
+          const invalidPendingReason = describeInvalidPendingReason(expectation);
           if (invalidPendingReason !== null) {
             failureReasons.push(invalidPendingReason);
             continue;

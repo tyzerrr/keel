@@ -1318,6 +1318,185 @@ describe('parseQaTestTitle', () => {
   });
 
   it.each([
+    [
+      'SPEC 引用内の @pending:A4（末尾空白あり）',
+      '[QA-clients.list-H01][SPEC:"x @pending:A4 "] 本文',
+    ],
+    [
+      'SPEC 引用内の @pending:A4（末尾空白なし）',
+      '[QA-clients.list-H02][SPEC:"x @pending:A4"] 本文',
+    ],
+    ['SPEC 引用内の pending:A4', '[QA-clients.list-H03][SPEC:"ステータス pending:A4 の扱い"] 本文'],
+    ['SPEC 引用内の pending:', '[QA-clients.list-H04][SPEC:"pending: は保留を意味する"] 本文'],
+    [
+      'SPEC 引用内の @pending:A4〜A6',
+      '[QA-clients.list-H05][SPEC:"@pending:A4〜A6 の仕様記述"] 本文',
+    ],
+    ['SPEC 引用内の全角 ＠pending:A4', '[QA-clients.list-H06][SPEC:"＠pending:A4 の記述"] 本文'],
+    ['SPEC 引用内の小文字 @pending:a4', '[QA-clients.list-H07][SPEC:"@pending:a4"] 本文'],
+    ['SPEC 引用内の @@pending:A4', '[QA-clients.list-H14][SPEC:"@@pending:A4"] 本文'],
+  ])(
+    '%s は承認待ちとして数えず invalid_pending にもしない（Playwright 由来タグ込み）',
+    (_label, title) => {
+      const derivedTags = derivePlaywrightTitleTags(title);
+      expect(parseQaTestTitle(title, derivedTags)._unsafeUnwrap()).toMatchObject({
+        pending: [],
+        warnings: [],
+      });
+      expect(extractPendingAssumptions(title, derivedTags)).toEqual([]);
+      const list = report([{ title }]);
+      const ran = report([{ title, status: 'expected', results: [passedResult] }]);
+      expect(
+        verifyPostRunGuard({
+          list,
+          test: ran,
+          qaSha: null,
+          cwd: DirectoryPathSchema.parse('/repo'),
+        }).summary.violations,
+      ).toEqual([]);
+      const meta = extractQaSuiteMetadata({
+        list,
+        test: ran,
+        cwd: DirectoryPathSchema.parse('/repo'),
+        localPaths: LOCAL_PATHS,
+      });
+      expect(meta.pending).toEqual([]);
+      expect(meta.titleWarnings).toEqual([]);
+    },
+  );
+
+  it('SPEC 引用内の @pending:A4 は無視し、本文の @pending:A5 だけを承認待ちとして数える', () => {
+    const title = '[QA-clients.list-H08][SPEC:"x @pending:A4"] 本文 @pending:A5';
+    const derivedTags = derivePlaywrightTitleTags(title);
+    expect(parseQaTestTitle(title, derivedTags)._unsafeUnwrap()).toMatchObject({
+      pending: ['A5'],
+      warnings: [],
+    });
+    expect(extractPendingAssumptions(title, derivedTags)).toEqual(['A5']);
+  });
+
+  it.each([
+    [
+      'B2B oracle 内の @pending:A4',
+      '[QA-clients.list-H09][B2B:tax-floor @pending:A4] 本文',
+      ['unknown_b2b_oracle', 'invalid_pending'],
+    ],
+    [
+      'B2B:@pending:A4',
+      '[QA-clients.list-H10][B2B:@pending:A4] 本文',
+      ['unknown_b2b_oracle', 'invalid_pending'],
+    ],
+    [
+      'B2B:pending:A4',
+      '[QA-clients.list-H15][B2B:pending:A4] 本文',
+      ['unknown_b2b_oracle', 'invalid_pending'],
+    ],
+    [
+      'oracle 単独の @pending:A4',
+      '[QA-clients.list-H11][@pending:A4] 本文',
+      ['invalid_oracle', 'invalid_pending'],
+    ],
+    [
+      'SPEC 引用の外に置いた @pending:A4',
+      '[QA-clients.list-H12][SPEC:"仕様" @pending:A4] 本文',
+      ['invalid_oracle', 'invalid_pending'],
+    ],
+    [
+      'Assumption oracle に並べた @pending:A4',
+      '[QA-clients.list-H13][A4 @pending:A4] 本文',
+      ['invalid_oracle', 'invalid_pending'],
+    ],
+  ])(
+    '本文の外の %s は承認待ちとして数えず invalid_pending として警告する',
+    (_label, title, expectedWarnings) => {
+      const derivedTags = derivePlaywrightTitleTags(title);
+      expect(parseQaTestTitle(title, derivedTags)._unsafeUnwrap()).toMatchObject({
+        pending: [],
+        warnings: expectedWarnings,
+      });
+      expect(extractPendingAssumptions(title, derivedTags)).toEqual([]);
+    },
+  );
+
+  it('SPEC 引用由来のタグだけを差し引き、明示タグと describe 由来の @pending はそのまま扱う', () => {
+    const cwd = DirectoryPathSchema.parse('/repo');
+
+    const titleWithSpace = '[QA-clients.list-H01][SPEC:"x @pending:A4 "] 本文';
+    expect(
+      parseQaTestTitle(titleWithSpace, ['pending:A4', 'pending:A4'])._unsafeUnwrap(),
+    ).toMatchObject({
+      pending: ['A4'],
+      warnings: [],
+    });
+
+    const titleNoSpace = '[QA-clients.list-H02][SPEC:"x @pending:A4"] 本文';
+    expect(
+      parseQaTestTitle(titleNoSpace, ['pending:A4"]', 'pending:A5'])._unsafeUnwrap(),
+    ).toMatchObject({
+      pending: ['A5'],
+      warnings: [],
+    });
+
+    expect(
+      parseQaTestTitle(titleNoSpace, ['pending:A4"]', 'pending:a5'])._unsafeUnwrap(),
+    ).toMatchObject({
+      pending: [],
+      warnings: ['invalid_pending'],
+    });
+
+    const withDescribePendingList = report([{ title: titleNoSpace }], ['親（@pending:A6）']);
+    const withDescribePendingRan = report(
+      [{ title: titleNoSpace, status: 'expected', results: [passedResult] }],
+      ['親（@pending:A6）'],
+    );
+    expect(
+      verifyPostRunGuard({
+        list: withDescribePendingList,
+        test: withDescribePendingRan,
+        qaSha: null,
+        cwd,
+      }).summary.violations,
+    ).toEqual([]);
+    expect(
+      extractQaSuiteMetadata({
+        list: withDescribePendingList,
+        test: withDescribePendingRan,
+        cwd,
+        localPaths: LOCAL_PATHS,
+      }).pending,
+    ).toEqual(['A6']);
+
+    const withDescribeExplicitTagList = report(
+      [{ title: titleNoSpace, tags: ['pending:A7'] }],
+      ['親'],
+    );
+    const withDescribeExplicitTagRan = report(
+      [{ title: titleNoSpace, tags: ['pending:A7'], status: 'expected', results: [passedResult] }],
+      ['親'],
+    );
+    expect(
+      verifyPostRunGuard({
+        list: withDescribeExplicitTagList,
+        test: withDescribeExplicitTagRan,
+        qaSha: null,
+        cwd,
+      }).summary.violations,
+    ).toEqual([]);
+    expect(
+      extractQaSuiteMetadata({
+        list: withDescribeExplicitTagList,
+        test: withDescribeExplicitTagRan,
+        cwd,
+        localPaths: LOCAL_PATHS,
+      }).pending,
+    ).toEqual(['A7']);
+  });
+
+  it('タイトルが規約の形に合わないときは fail-closed のまま全体を検査する', () => {
+    expect(extractPendingAssumptions('SPEC:"x @pending:A4 " 規約外タイトル', [])).toEqual(['A4']);
+  });
+
+  it.each([
     '@pending:a4',
     'pending: A4',
     '@pending:A4x',

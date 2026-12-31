@@ -74,6 +74,78 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
     },
     {
+      name: 'SPEC 引用内の @pending: や pending: は仕様文の写しとして無視し受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H01][SPEC:"x @pending:A4 "] 本文', async () => {});
+      `,
+    },
+    {
+      name: 'SPEC 引用内の @pending:A4（末尾空白なし）を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H02][SPEC:"x @pending:A4"] 本文', async () => {});
+      `,
+    },
+    {
+      name: 'SPEC 引用内の pending:A4 を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H03][SPEC:"ステータス pending:A4 の扱い"] 本文', async () => {});
+      `,
+    },
+    {
+      name: 'SPEC 引用内の pending: を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H04][SPEC:"pending: は保留を意味する"] 本文', async () => {});
+      `,
+    },
+    {
+      name: 'SPEC 引用内の @pending:A4〜A6 を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H05][SPEC:"@pending:A4〜A6 の仕様記述"] 本文', async () => {});
+      `,
+    },
+    {
+      name: 'SPEC 引用内の全角 ＠pending:A4 を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H06][SPEC:"＠pending:A4 の記述"] 本文', async () => {});
+      `,
+    },
+    {
+      name: 'SPEC 引用内の小文字 @pending:a4 を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H07][SPEC:"@pending:a4"] 本文', async () => {});
+      `,
+    },
+    {
+      name: 'SPEC 引用内の @pending:A4 と本文の @pending:A5 の併用を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H08][SPEC:"x @pending:A4"] 本文 @pending:A5', async () => {});
+      `,
+    },
+    {
+      name: 'SPEC 引用内の @@pending:A4 を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H14][SPEC:"@@pending:A4"] 本文', async () => {});
+      `,
+    },
+    {
       name: '接頭辞つき Assumption oracle と @pending（閉じ括弧直前・複数・通常語を含む）を受け入れる',
       filename,
       code: `
@@ -525,6 +597,54 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       errors: [
         newError(`@pending 表記 "@pending:A4。日本語" が不正です（${PENDING_FORMAT_HINT}）`),
         newError(`@pending 表記 "@pending:A4、その他" が不正です（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（B2B oracle 内）に @pending:A4 を置いた場合は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H09][B2B:tax-floor @pending:A4] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（B2B:@pending:A4）に @pending を置いた場合は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H10][B2B:@pending:A4] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（B2B:pending:A4）に pending まがいものを置いた場合は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H11][B2B:pending:A4] 本文', async () => {});
+      `,
+      errors: [
+        newError(`@pending は期待挙動（本文）の側にだけ書いてください（${PENDING_FORMAT_HINT}）`),
+      ],
+    },
+    {
+      name: '本文の外（oracle 単独・SPEC 引用外・Assumption 並記）に @pending を置いた場合は違反',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-H11][@pending:A4] 本文', async () => {});
+        test('[QA-clients.list-H12][SPEC:"仕様" @pending:A4] 本文', async () => {});
+        test('[QA-clients.list-H13][A4 @pending:A4] 本文', async () => {});
+      `,
+      errors: [
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
+        { messageId: 'invalidQaTestTitle' },
       ],
     },
     {
