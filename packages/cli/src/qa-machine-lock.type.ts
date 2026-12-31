@@ -23,7 +23,7 @@ export const QaMachineLockOwnerSchema = z
   .object({
     pid: ProcessIdSchema,
     runId: QaRunIdSchema,
-    acquiredAt: z.string().min(1),
+    acquiredAt: z.string().datetime(),
   })
   .readonly();
 
