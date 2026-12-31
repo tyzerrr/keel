@@ -681,30 +681,53 @@ const collectTrackedOrDiffPaths = (
   cwd: DirectoryPath,
   qaSha: QaSha,
   paths: readonly string[],
-): ResultAsync<readonly string[], QaFailure> =>
+): ResultAsync<
+  { readonly diffPaths: readonly string[]; readonly trackedPaths: readonly string[] },
+  QaFailure
+> =>
   ResultAsync.combine([
-    runGitLines(deps, cwd, ['diff', '--name-only', '--no-renames', qaSha, '--', ...paths]),
+    runGitLines(deps, cwd, [
+      'diff',
+      '--relative',
+      '--name-only',
+      '--no-renames',
+      qaSha,
+      '--',
+      ...paths,
+    ]),
     runGitFields(deps, cwd, ['ls-files', '-z', '--', ...paths]),
     runGitFields(deps, cwd, ['ls-tree', '-z', '-r', '--name-only', 'HEAD', '--', ...paths]),
-  ]).map((groups) => [...new Set(groups.flat())]);
+  ]).map(([diffPaths, indexPaths, headPaths]) => ({
+    diffPaths: [...new Set(diffPaths)],
+    trackedPaths: [...new Set([...indexPaths, ...headPaths])],
+  }));
 
 const verifyForbiddenQaArtifacts = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
 ): ResultAsync<void, QaFailure> =>
-  collectTrackedOrDiffPaths(deps, cwd, qaSha, FORBIDDEN_QA_ARTIFACT_PATHS).andThen((paths) =>
-    paths.length === 0
-      ? okAsync(undefined)
-      : errAsync(
-          newQaFailure({
-            category: 'guard_violation',
-            code: 'forbidden_qa_artifact_tracked',
-            phase: 'PREFLIGHT',
-            message: `QA ワークツリーの成果物が Git に追跡またはコミットされています（コミットから除外してください）: ${newProtectedPaths(paths).join(', ')}`,
-            protectedDiff: newProtectedPaths(paths),
-          }),
-        ),
+  collectTrackedOrDiffPaths(deps, cwd, qaSha, FORBIDDEN_QA_ARTIFACT_PATHS).andThen(
+    ({ diffPaths, trackedPaths }) => {
+      const combined = [...new Set([...diffPaths, ...trackedPaths])];
+      if (combined.length === 0) {
+        return okAsync(undefined);
+      }
+      const protectedDiff = newProtectedPaths(combined);
+      const message =
+        trackedPaths.length === 0
+          ? `--qa-sha ${qaSha} に QA ワークツリーの成果物が含まれています（成果物を含まないコミットで --qa-sha を取り直してください）: ${protectedDiff.join(', ')}`
+          : `QA ワークツリーの成果物が Git に追跡またはコミットされています（コミットから除外してください）: ${protectedDiff.join(', ')}`;
+      return errAsync(
+        newQaFailure({
+          category: 'guard_violation',
+          code: 'forbidden_qa_artifact_tracked',
+          phase: 'PREFLIGHT',
+          message,
+          protectedDiff,
+        }),
+      );
+    },
   );
 
 export const verifyQaShaGuards = (

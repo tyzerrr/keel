@@ -710,6 +710,44 @@ describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
       protectedDiff: ['.keel/qa-seed.json'],
     });
   });
+
+  it('F2: QA_SHA に含まれた .keel/qa-seed.json を後のコミットで削除した場合は --qa-sha を取り直すよう案内する', async () => {
+    const { cwd } = createQaRepo();
+    mkdirSync(join(cwd, '.keel'), { recursive: true });
+    writeFileSync(join(cwd, '.keel', 'qa-seed.json'), '{"ok":true}\n');
+    const taintedQaSha = commitAll(cwd, 'test: freeze with qa-seed');
+    git(cwd, ['rm', '.keel/qa-seed.json']);
+    commitAll(cwd, 'chore: remove qa-seed after qaSha');
+
+    const failure = (await runGuards(cwd, taintedQaSha))._unsafeUnwrapErr();
+    expect(failure).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'forbidden_qa_artifact_tracked',
+      protectedDiff: ['.keel/qa-seed.json'],
+    });
+    expect(failure.message).toContain(taintedQaSha);
+    expect(failure.message).toContain('取り直');
+    expect(failure.message).not.toContain('コミットから除外してください');
+  });
+
+  it('F3: リポジトリ配下のサブディレクトリ案件でも protectedDiff に同じファイルが 2 通りで重複しない', async () => {
+    const { cwd: repoRoot } = createQaRepo();
+    const appDir = DirectoryPathSchema.parse(join(repoRoot, 'app'));
+    mkdirSync(join(appDir, '.keel'), { recursive: true });
+    writeFileSync(join(appDir, 'package.json'), readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+    const qaSha = commitAll(repoRoot, 'chore: add sub-app');
+    writeFileSync(join(appDir, '.keel', 'qa-seed.json'), '{"ok":true}\n');
+    commitAll(repoRoot, 'chore: commit sub-app qa-seed');
+
+    const failure = (await runGuards(appDir, qaSha))._unsafeUnwrapErr();
+    expect(failure).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'forbidden_qa_artifact_tracked',
+      protectedDiff: ['.keel/qa-seed.json'],
+    });
+  });
 });
 
 describe('diffProtectedPackageJson', () => {
