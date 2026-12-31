@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { QaRunIdSchema, QaTestIdSchema } from './qa.type.ts';
-import { QaAttemptOutcomeSchema, QaBrokenRunReasonSchema } from './qa-attempts.type.ts';
+import {
+  QaAttemptOutcomeSchema,
+  type QaAttemptsIssue,
+  QaBrokenRunReasonSchema,
+} from './qa-attempts.type.ts';
 import {
   QaAttemptCountSchema,
   QaMarkCountSchema,
@@ -111,3 +115,5 @@ export const QaReportAttemptsSchema = z.union([
 ]);
 
 export type QaReportAttempts = z.infer<typeof QaReportAttemptsSchema>;
+
+export type QaReportAttemptsIssue = QaAttemptsIssue | { readonly code: 'run_not_in_store' };
