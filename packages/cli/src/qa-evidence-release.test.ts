@@ -579,7 +579,7 @@ describe('publishQaEvidence の gh の失敗', () => {
     expect(github.listCommands()).toEqual([
       'repo view',
       'release view',
-      'immutable-releases',
+      'api immutable-releases',
       'release create',
       'release view',
     ]);
