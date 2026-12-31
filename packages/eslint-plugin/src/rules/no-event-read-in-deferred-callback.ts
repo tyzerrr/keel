@@ -73,9 +73,9 @@ export const noEventReadInDeferredCallbackRule = createRule({
     schema: [],
     messages: {
       noEventReadInStateUpdater:
-        'setState に渡した更新関数の中でイベントの target などの要素を読まないでください。更新関数はハンドラが終わった後の描画で実行されることがあり、そのとき要素が null になって画面が落ちるか、読む値がその時点の DOM の値に変わっています。ハンドラの同期の部分で const value = event.target.value のように先に取り出し、更新関数では value だけを使ってください。',
+        'useState の更新関数の中でイベントの currentTarget / target を読まないでください。更新関数はハンドラが終わった後の描画で実行されることがあり、そのとき currentTarget は null なので画面が落ち、target から読む値はその時点の DOM の値に変わっています。ハンドラの同期の部分で const value = event.currentTarget.value のように先に取り出し、更新関数では value だけを使ってください。',
       noEventReadAfterAwait:
-        'await の後でイベントの target などの要素を読まないでください。await の後はハンドラの同期の実行が終わっているので、要素が null になって画面が落ちるか、読む値がその時点の DOM の値に変わっています。最初の await より前に const value = event.target.value のように先に取り出し、await の後では value だけを使ってください。',
+        'await の後でイベントの currentTarget / target を読まないでください。await の後はハンドラの同期の実行が終わっているので、currentTarget は null になって落ち、target から読む値はその時点の DOM の値に変わっています。最初の await より前に const value = event.currentTarget.value のように先に取り出し、await の後では value だけを使ってください。',
     },
   },
   create(context) {

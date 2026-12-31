@@ -174,7 +174,15 @@ const ALLOWED_NON_EXPORT_IDENTIFIER_GROUPS: Readonly<Record<string, readonly str
     'toHaveCount',
     'unrouteAll',
   ],
-  'external-react': ['dangerouslySetInnerHTML', 'setState', 'useCallback', 'useEffect', 'useMemo'],
+  'external-react': [
+    'currentTarget',
+    'dangerouslySetInnerHTML',
+    'setState',
+    'useCallback',
+    'useEffect',
+    'useMemo',
+    'useState',
+  ],
   'external-tanstack-query': [
     'MutationObserver',
     'QueryClient',
