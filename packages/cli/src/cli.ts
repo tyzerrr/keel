@@ -576,7 +576,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
   const qaReportCommand = define({
     name: 'report',
     description:
-      'keel qa run の結果を PR コメント用の Markdown に描画し、--post-pr 指定時は GitHub の PR に投稿する',
+      'keel qa run の結果を PR コメント用の Markdown に描画し、--post-pr 指定時は証跡を Release に上げてから GitHub の PR に投稿する',
     args: {
       run: {
         type: 'string',
@@ -584,6 +584,11 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
       },
       notes: { type: 'string', description: 'QA Agent が書いた判定案の Markdown ファイル' },
       'post-pr': { type: 'string', description: '描画結果をコメントとして投稿する PR 番号' },
+      'no-evidence': {
+        type: 'boolean',
+        default: false,
+        description: '証跡を上げずに投稿する（--post-pr と併用。不合格とガード違反の実行だけ）',
+      },
       repo: {
         type: 'string',
         description: 'gh に渡すリポジトリ <owner/name>（省略時は gh が cwd から推定）',
@@ -618,6 +623,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
               notes: readOption('notes'),
               postPr: readOption('post-pr'),
               repo: readOption('repo'),
+              noEvidence: ctx.values['no-evidence'],
             },
             { exec: io.exec, env: process.env, homeDir },
           ),
@@ -717,7 +723,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     run: () => {
       writeStdout(
         io,
-        'Usage: keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--cwd <dir>]\n       keel qa report [--run <runId>] [--notes <file>] [--post-pr <number>] [--repo <owner/name>] [--json] [--cwd <dir>]\n       keel qa seed [--json] [--cwd <dir>]\n',
+        'Usage: keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--cwd <dir>]\n       keel qa report [--run <runId>] [--notes <file>] [--post-pr <number> [--no-evidence]] [--repo <owner/name>] [--json] [--cwd <dir>]\n       keel qa seed [--json] [--cwd <dir>]\n',
       );
       setCode(io, 0);
     },

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import {
@@ -119,6 +120,7 @@ const OPTION_MESSAGES = {
   notes: '--notes には判定案の Markdown ファイルを指定してください',
   postPr: '--post-pr には PR 番号（正の整数）を指定してください',
   repo: '--repo は <owner/name> の形式で指定してください',
+  noEvidence: '--no-evidence は --post-pr と一緒に指定してください',
 } as const satisfies Record<QaReportOptionName, string>;
 
 const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
@@ -332,6 +334,19 @@ const requireCompleteCoverage = (params: {
         ),
       );
 };
+
+const requireEvidenceForAccepted = (params: {
+  readonly options: QaReportOptions;
+  readonly report: QaRunReport;
+}): Result<void, QaReportIssue> =>
+  params.options.noEvidence === true && params.report.ok
+    ? err(
+        newIssue(
+          'invalid_options',
+          '--no-evidence は、不合格かガード違反の実行だけに使えます。合格は、証跡なしでは投稿できません',
+        ),
+      )
+    : ok(undefined);
 
 const requireVerifiableAttempts = (
   attempts: QaReportAttempts,
@@ -563,6 +578,7 @@ const resolveDestination = (params: {
       checkQaTriageCoverage({ notes, failedIds, requireAll: true })
         .andThen(() => checkCoverageWaivers({ report, notes }))
         .andThen(() => requireCompleteCoverage({ report, notes }))
+        .andThen(() => requireEvidenceForAccepted({ options, report }))
         .andThen(() => requireVerifiableAttempts(attempts))
         .map((history) => ({ testedSha, history })),
     )
@@ -571,20 +587,56 @@ const resolveDestination = (params: {
     );
 };
 
+const listIdentifiers = ({ git, guard, tests }: QaRunReport) => [
+  git,
+  guard.qaSha,
+  tests.failedIds,
+  tests.cases.map(({ testId }) => testId),
+];
+
+const redactReport = (
+  report: QaRunReport,
+  redaction: QaEvidenceRedaction,
+): Result<QaRunReport, QaReportIssue> => {
+  const changed = newIssue(
+    'evidence_invalid',
+    '秘密の値を伏せると、テスト ID やコミットが変わるため投稿できません。秘密の値が、テスト ID などと同じ文字列になっていないか確認してください',
+  );
+  return parseJsonText(redactQaEvidenceText(JSON.stringify(report), redaction))
+    .andThen((raw) => validateZodSchema(QaRunReportSchema, raw))
+    .mapErr(() => changed)
+    .andThen((redacted) =>
+      isDeepStrictEqual(listIdentifiers(redacted), listIdentifiers(report))
+        ? ok(redacted)
+        : err(changed),
+    );
+};
+
 const prepareContent = (params: {
   readonly exec: ExecRunner;
+  readonly options: QaReportOptions;
   readonly env: QaEnv;
   readonly source: QaReportSource;
   readonly destination: QaReportDestination | null;
   readonly attempts: QaReportAttempts;
   readonly localPaths: QaLocalPaths;
 }): ResultAsync<QaReportContent, QaReportIssue> => {
-  const { exec, env, source, destination, attempts, localPaths } = params;
+  const { exec, options, env, source, destination, attempts, localPaths } = params;
   const { cwd, location, report } = source;
   if (destination === null) {
     return okAsync({ report, target: null, attempts, evidence: null });
   }
   const { target, history } = destination;
+  if (options.noEvidence === true) {
+    return redactReport(report, newQaReportRedaction({ env, localPaths })).asyncMap(
+      async (redacted) => ({
+        report: redacted,
+        target,
+        attempts: history,
+        evidence: { status: 'omitted' as const },
+      }),
+    );
+  }
   return attachQaReportEvidence(
     {
       cwd,
@@ -703,7 +755,7 @@ const publishReport = (params: {
     .asyncAndThen((notes) =>
       resolveDestination({ exec, options, report, notes, attempts })
         .andThen((destination) =>
-          prepareContent({ exec, env, source, destination, attempts, localPaths }),
+          prepareContent({ exec, options, env, source, destination, attempts, localPaths }),
         )
         .map((content) => ({ notes, content })),
     )

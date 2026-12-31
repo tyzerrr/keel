@@ -606,7 +606,7 @@ export const Route = createFileRoute('/invoices')({
     expect(exitCode).toBe(0);
     expect(stdout).toContain('keel qa run [--json]');
     expect(stdout).toContain(
-      'keel qa report [--run <runId>] [--notes <file>] [--post-pr <number>] [--repo <owner/name>] [--json] [--cwd <dir>]',
+      'keel qa report [--run <runId>] [--notes <file>] [--post-pr <number> [--no-evidence]] [--repo <owner/name>] [--json] [--cwd <dir>]',
     );
     expect(stdout).toContain('keel qa seed [--json] [--cwd <dir>]');
   });
@@ -899,6 +899,12 @@ describe('runCli の qa report', () => {
     { label: '空の --post-pr', args: ['--post-pr', ''], fragment: '--post-pr' },
     { label: '値の無い --post-pr', args: ['--post-pr'], fragment: 'post-pr' },
     { label: '空の --notes', args: ['--notes='], fragment: 'notes' },
+    { label: '--post-pr の無い --no-evidence', args: ['--no-evidence'], fragment: '--no-evidence' },
+    {
+      label: '合格の --no-evidence',
+      args: ['--post-pr', '53', '--no-evidence'],
+      fragment: '--no-evidence は、不合格',
+    },
     { label: '空の --cwd', args: ['--post-pr', '53', '--cwd', ''], fragment: '--cwd' },
     { label: '= の後が空の --cwd', args: ['--post-pr', '53', '--cwd='], fragment: '--cwd' },
     { label: '値の無い --cwd', args: ['--post-pr', '53', '--cwd'], fragment: 'cwd' },
