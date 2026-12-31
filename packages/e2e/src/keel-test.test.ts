@@ -263,7 +263,7 @@ const createFakeHarness = (options?: {
   ) => Promise<KeelContext<KeelPage>>;
   readonly newCDPSessionImpl?: () => Promise<void>;
   readonly configureDurableMessagesImpl?: (page: KeelPage) => Promise<void>;
-  readonly childPageEvent?: 'before_new_page_resolves' | 'after_new_page_resolves';
+  readonly childPageEvent?: 'before_new_page_resolves' | 'after_new_page_resolves' | 'never';
   readonly childCloseImpl?: () => Promise<void>;
 }): FakeHarness => {
   const emitter = new EventEmitter();
@@ -411,7 +411,7 @@ const createFakeHarness = (options?: {
         newPage: async () => {
           if (options?.childPageEvent === 'after_new_page_resolves') {
             setImmediate(() => childEmitter.emit('page', childPage));
-          } else {
+          } else if (options?.childPageEvent !== 'never') {
             childEmitter.emit('page', childPage);
           }
           return childPage;
@@ -1129,6 +1129,53 @@ describe('createKeelTest 自動監視・expectResponse・添付ファイル', ()
       await resolveAfterAllMicrotasks();
       expect(harness.cdpCommands.filter(({ page }) => page === child.page)).toHaveLength(1);
     });
+  });
+
+  it('最初のページの本文の保持が済んでから、テストの本体を始める', async () => {
+    const harness = createFakeHarness({
+      configureDurableMessagesImpl: resolveAfterAllMicrotasks,
+    });
+
+    await harness.runTest(async () => {
+      expect(harness.keepsBodies(harness.primaryPage)).toBe(true);
+    });
+  });
+
+  it('page イベントが届かなくても、newSession は子ページの本文の保持を 1 回だけ設定し、済んでから返す', async () => {
+    const harness = createFakeHarness({
+      childPageEvent: 'never',
+      configureDurableMessagesImpl: resolveAfterAllMicrotasks,
+    });
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await harness.runTest(async (qa) => {
+      const child = (await qa.newSession(session))._unsafeUnwrap();
+      expect(harness.keepsBodies(child.page)).toBe(true);
+      expect(harness.cdpCommands.filter(({ page }) => page === child.page)).toHaveLength(1);
+    });
+  });
+
+  it('子コンテキストを閉じている間に届いた応答も、読み終えてから観測に残す', async () => {
+    const harness: FakeHarness = createFakeHarness({
+      childCloseImpl: async () => {
+        harness.emitResponse({
+          status: 200,
+          method: 'GET',
+          url: `${DEFAULT_QA_API_URL}/api/me`,
+          bodyText: JSON.stringify({ id: 'user-1' }),
+          textDelayMs: 5,
+        });
+      },
+    });
+    const session = parseQaSession({ tenantId: 'tenant-b', role: 'viewer' })._unsafeUnwrap();
+
+    await harness.runTest(async (qa) => {
+      (await qa.newSession(session))._unsafeUnwrap();
+    });
+
+    expect(JSON.parse(String(harness.attachments[0]?.body))).toMatchObject([
+      { path: '/api/me', status: 200, responseIds: ['user-1'] },
+    ]);
   });
 
   it('本文の保持の設定が後から拒否されても、子コンテキストを閉じ、読めない本文は rule_violation で失格にする', async () => {
