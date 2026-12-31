@@ -270,7 +270,7 @@ module.exports = {
       name: 'api-no-direct-hono-import',
       severity: 'error',
       comment:
-        'apps/api must not import hono directly; use KeelContext / createKeelApp / requireRole / publicRoute from @keel/runtime/http',
+        'apps/api must not import hono directly; use createKeelApp / keelPublicRoute / keelRoute / keelMutationRoute from @keel/runtime/http',
       from: { path: '^apps/api/src/' },
       to: { path: '(^|node_modules/)hono(/|$)' },
     },
