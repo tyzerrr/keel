@@ -445,7 +445,7 @@ describe.each([
 });
 
 describe('isConflictError', () => {
-  it('ApiError のうち ABORTED だけを競合とみなす', () => {
+  it('ApiError のうち STATE_CONFLICT と ABORTED を競合とみなす', () => {
     const conflicts = ErrorCodeSchema.options.filter((code) =>
       isConflictError({
         kind: 'ApiError',
@@ -457,7 +457,7 @@ describe('isConflictError', () => {
       }),
     );
 
-    expect(conflicts).toEqual(['ABORTED']);
+    expect(conflicts).toEqual(['STATE_CONFLICT', 'ABORTED']);
   });
 
   it('構造化されていない 409 と通信エラーは、競合とみなさない', () => {

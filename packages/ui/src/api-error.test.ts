@@ -65,6 +65,31 @@ describe('parseApiError', () => {
     });
   });
 
+  it('409 STATE_CONFLICT のレスポンスを構造化された ApiError に変換する', async () => {
+    const response = new Response(
+      JSON.stringify({
+        error: {
+          code: 'STATE_CONFLICT',
+          message: '下書きの請求書だけ編集できます',
+          fieldErrors: [],
+          retryable: false,
+        },
+      }),
+      { status: 409, headers: { 'content-type': 'application/json' } },
+    );
+
+    const parsed = await parseApiError(response);
+
+    expect(parsed).toEqual({
+      kind: 'ApiError',
+      status: 409,
+      code: 'STATE_CONFLICT',
+      message: '下書きの請求書だけ編集できます',
+      fieldErrors: [],
+      retryable: false,
+    });
+  });
+
   it('JSON ではない 502 レスポンスは reject せず UnexpectedResponse を返す', async () => {
     const response = new Response('<html><body>Bad Gateway</body></html>', {
       status: 502,
