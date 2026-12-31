@@ -57,6 +57,8 @@ export {
   type QaRunOptionsInput,
   type QaRunReport,
   QaRunReportSchema,
+  type QaSha,
+  QaShaSchema,
   type QaTestCase,
   QaTestCaseSchema,
   type QaTestFailure,
@@ -65,13 +67,14 @@ export {
   QaTestsReportSchema,
 } from './qa.type.ts';
 export { classifyQaDelta, readQaDelta } from './qa-delta.ts';
-export type {
-  QaChangedFile,
-  QaCommitComparison,
-  QaDelta,
-  QaDeltaDeps,
-  QaDeltaIssue,
-  QaDeltaRequest,
+export {
+  type QaChangedFile,
+  QaChangedFileSchema,
+  type QaCommitComparison,
+  type QaDelta,
+  type QaDeltaDeps,
+  type QaDeltaIssue,
+  type QaDeltaRequest,
 } from './qa-delta.type.ts';
 export {
   checkQaEvidence,

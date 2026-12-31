@@ -56,7 +56,7 @@ describe('classifyQaDelta', () => {
   it('スイートの外のファイルが 1 つでもあれば other で、そのパスだけを返す', () => {
     expect(
       classifyChanges(newChange(SUITE_FILE), newChange(APP_FILE), newChange('e2e/fixtures.ts')),
-    ).toEqual({ kind: 'other', reason: 'outside_suite', paths: [APP_FILE, 'e2e/fixtures.ts'] });
+    ).toEqual({ kind: 'other', reason: 'not_suite_file', paths: [APP_FILE, 'e2e/fixtures.ts'] });
   });
 
   it.each([
@@ -68,7 +68,7 @@ describe('classifyQaDelta', () => {
   ])('スイートの中でも、%s は other', (_name, oldMode, newMode) => {
     expect(classifyChanges(newChange('e2e/qa/vendor', oldMode, newMode))).toEqual({
       kind: 'other',
-      reason: 'outside_suite',
+      reason: 'not_suite_file',
       paths: ['e2e/qa/vendor'],
     });
   });
@@ -142,7 +142,7 @@ const readAfter = async (change: (cwd: string) => void): Promise<QaDelta> => {
 
 const outside = (...paths: readonly string[]) => ({
   kind: 'other',
-  reason: 'outside_suite',
+  reason: 'not_suite_file',
   paths,
 });
 
@@ -280,6 +280,16 @@ describe('readQaDelta（実際の git）', () => {
     });
   });
 
+  it('コミットと同じ名前のファイルがあっても、コミットとして比べる', async () => {
+    const { cwd, prHeadSha } = createRepo();
+    write(cwd, SUITE_FILE, 'export const changed = 1;\n');
+    const testedSha = commitAll(cwd);
+    write(cwd, prHeadSha);
+    write(cwd, testedSha);
+
+    expect((await read({ cwd, prHeadSha, testedSha }))._unsafeUnwrap()).toEqual({ kind: 'suite' });
+  });
+
   it('手元に無いコミットは、other と決めずに失敗を返す', async () => {
     const { cwd, prHeadSha } = createRepo();
     const missing = QaShaSchema.parse('1'.repeat(40));
@@ -336,6 +346,8 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     ['パスが無い', `:100644 100644 ${OBJECTS} M\0`],
     ['空のパス', `:100644 100644 ${OBJECTS} M\0\0`],
     ['見出しの形が違う', `${SUITE_FILE}\0${SUITE_FILE}\0`],
+    ['状態の文字を知らない', `:100644 100644 ${OBJECTS} X\0${SUITE_FILE}\0`],
+    ['状態に数が付く', `:100644 100644 ${OBJECTS} M100\0${SUITE_FILE}\0`],
     ['終わりの区切りが無い', `:100644 100644 ${OBJECTS} M\0${SUITE_FILE}`],
     [
       '途中の見出しで切れた',
