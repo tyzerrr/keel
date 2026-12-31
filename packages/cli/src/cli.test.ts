@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ok, okAsync } from 'neverthrow';
@@ -649,8 +657,25 @@ describe('runCli の qa report', () => {
 
   const createQaRun = (): string => {
     const cwd = createTempProject();
-    const runDir = join(cwd, '.keel', 'qa-runs', RUN_ID);
-    mkdirSync(runDir, { recursive: true });
+    const linksDir = join(cwd, '.keel', 'qa-runs');
+    const runDir = join(realpathSync(createTempProject()), RUN_ID);
+    mkdirSync(linksDir, { recursive: true });
+    mkdirSync(runDir);
+    symlinkSync(runDir, join(linksDir, RUN_ID), 'dir');
+    writeFileSync(
+      join(runDir, 'started.json'),
+      JSON.stringify({
+        schema: 'keel.qa.start/v1',
+        runId: RUN_ID,
+        startedAt: '2026-12-29T01:15:00.000Z',
+        headSha: SHA,
+        dirty: false,
+        qaSha: SHA,
+        spec: null,
+        grep: null,
+        projectPath: '.',
+      }),
+    );
     writeFileSync(
       join(runDir, 'report.json'),
       JSON.stringify({

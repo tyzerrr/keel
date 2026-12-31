@@ -10,13 +10,16 @@ import {
   QaShaSchema,
 } from './qa.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
+import type { QaReportAttempts } from './qa-attempts-report.type.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
   checkQaTriageCoverage,
   classifyQaReportVerdict,
+  describeUnavailableQaAttempts,
   parseQaTriageNotes,
+  QA_BROKEN_RUN_LABELS,
   renderQaReportMarkdown,
 } from './qa-report.ts';
 import {
@@ -93,6 +96,7 @@ const EXIT_CODES = {
   run_dirty: 2,
   qa_sha_required: 2,
   coverage_incomplete: 2,
+  attempts_unverifiable: 2,
   pr_lookup_failed: 3,
   pr_head_not_tested: 2,
   post_failed: 3,
@@ -319,6 +323,31 @@ const requireCompleteCoverage = (params: {
       );
 };
 
+const requireVerifiableAttempts = (attempts: QaReportAttempts): Result<void, QaReportIssue> => {
+  if (attempts.status === 'unavailable') {
+    return err(
+      newIssue(
+        'attempts_unverifiable',
+        `同じコミットでの試行の回数を確かめられないため投稿できません: ${describeUnavailableQaAttempts(attempts)}。--qa-sha を付けて keel qa run を実行し直してください`,
+      ),
+    );
+  }
+  const unreadable = new Set(
+    attempts.attempts.filter(({ outcome }) => outcome === 'unreadable').map(({ runId }) => runId),
+  );
+  const broken = attempts.brokenRuns.flatMap(({ runId, reason }) =>
+    runId !== null && unreadable.has(runId) ? [`${runId}（${QA_BROKEN_RUN_LABELS[reason]}）`] : [],
+  );
+  return unreadable.size === 0
+    ? ok(undefined)
+    : err(
+        newIssue(
+          'attempts_unverifiable',
+          `同じコミットでの前の試行のうち ${unreadable.size} 回は、報告が壊れていて合格か不合格かを確かめられないため投稿できません: ${listItems(broken)}。記録は消さずに残し、新しいコミットで keel qa run を実行してください`,
+        ),
+      );
+};
+
 const newRedactedCheckResult = (params: {
   readonly result: CheckResult;
   readonly localPaths: QaLocalPaths;
@@ -506,8 +535,9 @@ const resolveTarget = (params: {
   readonly options: QaReportOptions;
   readonly report: QaRunReport;
   readonly notes: QaTriageNotes | null;
+  readonly attempts: QaReportAttempts;
 }): ResultAsync<QaReportTarget | null, QaReportIssue> => {
-  const { exec, options, report, notes } = params;
+  const { exec, options, report, notes, attempts } = params;
   const { postPr } = options;
   const { failedIds } = report.tests;
   if (postPr === undefined) {
@@ -521,6 +551,7 @@ const resolveTarget = (params: {
       checkQaTriageCoverage({ notes, failedIds, requireAll: true })
         .andThen(() => checkCoverageWaivers({ report, notes }))
         .andThen(() => requireCompleteCoverage({ report, notes }))
+        .andThen(() => requireVerifiableAttempts(attempts))
         .map(() => testedSha),
     )
     .asyncAndThen((testedSha) => lookUpTarget({ exec, options, pr: postPr, testedSha }));
@@ -621,7 +652,10 @@ const publishReport = (params: {
   };
   return readNotes(options)
     .asyncAndThen((notes) =>
-      resolveTarget({ exec, options, report, notes }).map((target) => ({ notes, target })),
+      resolveTarget({ exec, options, report, notes, attempts: attemptHistory }).map((target) => ({
+        notes,
+        target,
+      })),
     )
     .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))
     .andThen(({ notes, target }) =>
