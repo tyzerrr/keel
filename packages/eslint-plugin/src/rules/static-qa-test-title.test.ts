@@ -1,3 +1,5 @@
+import tsParser from '@typescript-eslint/parser';
+import { Linter } from '@typescript-eslint/utils/ts-eslint';
 import { describe, expect, it } from 'vitest';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { staticQaTestTitleRule } from './static-qa-test-title.ts';
@@ -21,21 +23,51 @@ const newDescribeError = (reason: string) => ({
   data: { reason },
 });
 
+const linter = new Linter({ configType: 'flat', cwd: '/repo' });
+
+const lintMessages = (statement: string): readonly string[] =>
+  linter
+    .verify(
+      `import { test } from '../fixtures.ts';\n${statement}`,
+      {
+        files: ['**/*.ts'],
+        languageOptions: { parser: tsParser },
+        plugins: { keel: { rules: { 'static-qa-test-title': staticQaTestTitleRule } } },
+        rules: { 'keel/static-qa-test-title': 'error' },
+      },
+      filename,
+    )
+    .map(({ message }) => message);
+
 describe('static-qa-test-title の違反文言', () => {
-  it('接頭辞つき前提 ID の例（W3-A12）と空白区切りの直し方を含む', () => {
-    expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain('W3-A12');
+  it('接頭辞つき前提 ID の例（W3-A12）を含む', () => {
     expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain(ASSUMPTION_ID_HINT);
-    expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain('後ろに空白を入れ');
-    expect(staticQaTestTitleRule.meta.messages.invalidQaTestTitle).toContain(
-      '1 つずつ空白で区切って',
-    );
-    expect(staticQaTestTitleRule.meta.messages.invalidQaDescribeTitle).toContain('@pending:W3-A12');
-    expect(staticQaTestTitleRule.meta.messages.invalidQaDescribeTitle).toContain(
-      '後ろに空白を入れ',
-    );
-    expect(staticQaTestTitleRule.meta.messages.invalidQaDescribeTitle).toContain(
-      '1 つずつ空白で区切って',
-    );
+  });
+
+  it.each([
+    ['塊が不正', "test('[QA-clients.list-H01][A4] 本文 @pending:A4。', async () => {});"],
+    ['まがいもの', "test('[QA-clients.list-H01][A4] 本文 pending:A4', async () => {});"],
+    ['後続の裸の ID', "test('[QA-clients.list-H01][A4] 本文 @pending:A4 A5', async () => {});"],
+    ['test.describe の塊が不正', "test.describe('一覧 @pending:A4。', () => {});"],
+    ['test.describe の後続の裸の ID', "test.describe('一覧 @pending:A4 A5', () => {});"],
+  ])('承認待ちの違反（%s）では直し方の説明を 1 回だけ出す', (_label, statement) => {
+    const messages = lintMessages(statement);
+    expect(messages).toHaveLength(1);
+    const surroundings = messages[0]?.split(PENDING_FORMAT_HINT) ?? [];
+    expect(surroundings).toHaveLength(2);
+    expect(surroundings.join('')).not.toContain('空白で区切って');
+  });
+
+  it.each([
+    ['タイトルの形式', "test('一覧を表示できる', async () => {});"],
+    ['oracle', "test('[QA-clients.list-H01][根拠なし] 本文', async () => {});"],
+    ['featureId', "test('[QA-invoices.list-H01][A4] 本文', async () => {});"],
+    ['文字列リテラルでないタイトル', 'test(title, async () => {});'],
+  ])('承認待ちと関係のない違反（%s）には承認待ちの直し方を出さない', (_label, statement) => {
+    const messages = lintMessages(statement);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).not.toContain('@pending');
+    expect(messages[0]).not.toContain('空白で区切って');
   });
 });
 

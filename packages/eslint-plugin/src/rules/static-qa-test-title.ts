@@ -147,9 +147,9 @@ export const staticQaTestTitleRule = createRule<
     },
     schema: [],
     messages: {
-      invalidQaTestTitle: `QA テストのタイトルは [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 の形の文字列リテラルで書いてください。oracle は SPEC:"..." / B2B:<既定 ID> / ${ASSUMPTION_ID_HINT} のいずれかです。@pending:A4 や @pending:W3-A12 は ID（または閉じ丸括弧）の後ろに空白を入れ、複数の ID は 1 つずつ空白で区切って書いてください（違反: {{reason}}）。`,
+      invalidQaTestTitle: `QA テストのタイトルは [QA-<featureId>-<CAT><nn>][<oracle>] 期待挙動 の形の文字列リテラルで書いてください。oracle は SPEC:"..." / B2B:<既定 ID> / ${ASSUMPTION_ID_HINT} のいずれかです（違反: {{reason}}）。`,
       invalidQaDescribeTitle:
-        'test.describe のタイトルの承認待ちの表記が不正です。@pending:A4 や @pending:W3-A12 の形で ID（または閉じ丸括弧）の後ろに空白を入れ、複数の ID は 1 つずつ空白で区切って書いてください（できるだけ各テストの期待挙動の側に書いてください。違反: {{reason}}）。',
+        'test.describe のタイトルの承認待ちの表記が不正です。できるだけ各テストの期待挙動の側に書いてください（違反: {{reason}}）。',
     },
   },
   defaultOptions: [],
