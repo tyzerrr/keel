@@ -241,8 +241,10 @@ const runScriptCheck = (params: {
       ),
   );
 
+export const LINT_CHECK_PREFIX = 'lint:';
+
 const prefixLintCheck = (check: CheckResult): Result<VerifyCheckResult, InvalidArgumentError> =>
-  validateZodSchema(CheckNameSchema, `lint:${check.name}`).andThen((name) =>
+  validateZodSchema(CheckNameSchema, `${LINT_CHECK_PREFIX}${check.name}`).andThen((name) =>
     parseVerifyCheckResult({ ...check, name }),
   );
 
