@@ -102,9 +102,11 @@ const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
 
-const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
-  `(?<=@pending:.*)(?<!@pending:[^\\s\\]]*)(?<![A-Za-z0-9])${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
-  'is',
+const PENDING_PREFIX_PATTERN = /@pending:/i;
+
+const PENDING_CHUNK_OR_BARE_ID_PATTERN = new RegExp(
+  `@pending:[^\\s\\]]*|(?<![A-Za-z0-9])(${QA_ASSUMPTION_ID_SOURCE})(?![A-Za-z0-9])`,
+  'gi',
 );
 
 const PENDING_MARKER_IN_QUOTE_PATTERN = new RegExp(
@@ -877,6 +879,15 @@ const extractValidPendingChunkId = (match: RegExpExecArray): QaAssumptionId | nu
   return PENDING_CHUNK_BODY_PATTERN.exec(body)?.[1] ?? null;
 };
 
+const findBareIdAfterPending = (text: string): string | null => {
+  const start = text.search(PENDING_PREFIX_PATTERN);
+  return start === -1
+    ? null
+    : ([...text.slice(start).matchAll(PENDING_CHUNK_OR_BARE_ID_PATTERN)].find(
+        ([, bareId]) => bareId !== undefined,
+      )?.[1] ?? null);
+};
+
 const inspectPendingText = (
   text: string,
 ): { readonly pending: readonly QaAssumptionId[]; readonly hasInvalid: boolean } => {
@@ -899,7 +910,7 @@ const inspectPendingText = (
       ([match], index) => match !== normalizeAllowedTrailingParen(candidates[index]?.[0] ?? ''),
     ) ||
     lookalikeCount !== pending.length ||
-    PENDING_FOLLOWING_BARE_ID_PATTERN.test(normalized);
+    findBareIdAfterPending(normalized) !== null;
   return { pending, hasInvalid };
 };
 

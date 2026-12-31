@@ -1718,6 +1718,26 @@ describe('parseQaTestTitle', () => {
   });
 
   it.each([
+    ['印のない ID の繰り返し', 'A1 '.repeat(40_000), []],
+    ['印の後ろの空白のない連なり', `@pending:A4 ${'x'.repeat(80_000)}`, []],
+    ['印の後ろの ID に似た語の繰り返し', `@pending:A4 ${'A1x '.repeat(40_000)}`, []],
+    ['印の繰り返し', '@pending:A1 '.repeat(10_000), []],
+    [
+      '印の後ろの長い文の末尾の裸の ID',
+      `@pending:A4 ${'x '.repeat(60_000)}A5`,
+      ['invalid_pending'],
+    ],
+  ])(
+    'F1: 8 万文字を超える%sでも、長さに見合う時間で判定する',
+    (_label, body, warnings) => {
+      expect(parseQaTestTitle(`[QA-x-V01][A4] 検証 ${body}`)._unsafeUnwrap().warnings).toEqual(
+        warnings,
+      );
+    },
+    2_000,
+  );
+
+  it.each([
     '@pending:A4 A5',
     '@pending:A4 , A5',
     '@pending:A4 , a5',
