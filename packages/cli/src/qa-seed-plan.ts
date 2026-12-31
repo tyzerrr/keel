@@ -17,7 +17,10 @@ import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
   QA_SEED_MAX_BODY_BYTES,
+  QA_SEED_REDACTED_MARKER,
   QA_SEED_VOLATILE_MARKER,
+  type QaSeedContentType,
+  QaSeedContentTypeSchema,
   type QaSeedDigest,
   QaSeedDigestSchema,
   type QaSeedErrorCodeText,
@@ -36,6 +39,8 @@ import {
   type QaSeedObservationBody,
   QaSeedObservationBodySchema,
   QaSeedObservationSchema,
+  type QaSeedPassObservation,
+  type QaSeedPassObservationBody,
   type QaSeedPassResult,
   type QaSeedPlan,
   type QaSeedReconciled,
@@ -46,6 +51,28 @@ import {
 const PATH_VARIABLE_BRACE_PATTERN = /\{[^/]*\}/;
 
 const IDENTIFIER_KEY_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+const URL_CREDENTIALS_PATTERN = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\s/@:]*):([^\s/@]+)@/g;
+
+const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi;
+
+const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{2,}\.eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\b/g;
+
+const SECRET_KEY_PATTERNS: readonly RegExp[] = [
+  /password/,
+  /passwd/,
+  /passphrase/,
+  /secret/,
+  /token/,
+  /apikey/,
+  /privatekey/,
+  /accesskey/,
+  /signingkey/,
+  /encryptionkey/,
+  /authorization/,
+  /cookie/,
+  /credential/,
+];
 
 const PAGINATION_TOP_LEVEL_KEYS: readonly string[] = [
   'hasMore',
@@ -66,6 +93,8 @@ const JsonArraySchema = z.array(QaSeedJsonValueSchema);
 
 const UnknownObjectSchema = z.record(z.string(), z.unknown());
 
+const JsonReviverContextSchema = z.object({ source: z.string() });
+
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : Number(left > right);
 
@@ -75,8 +104,15 @@ const newJsonPath = (path: string): QaSeedJsonPath => QaSeedJsonPathSchema.parse
 
 const newJsonKey = (key: string): QaSeedJsonKey => QaSeedJsonKeySchema.parse(key);
 
-const newErrorCodeText = (code: string): QaSeedErrorCodeText =>
-  QaSeedErrorCodeTextSchema.parse(code);
+const parseErrorCodeText = (code: string): QaSeedErrorCodeText | null => {
+  const parsed = QaSeedErrorCodeTextSchema.safeParse(code);
+  return parsed.success ? parsed.data : null;
+};
+
+const parseContentTypeText = (mediaType: string): QaSeedContentType | null => {
+  const parsed = QaSeedContentTypeSchema.safeParse(mediaType);
+  return parsed.success ? parsed.data : null;
+};
 
 const hasPathVariable = (path: string): boolean => {
   if (PATH_VARIABLE_BRACE_PATTERN.test(path)) {
@@ -85,8 +121,31 @@ const hasPathVariable = (path: string): boolean => {
   return path.split('/').some((segment) => segment.startsWith(':'));
 };
 
+export const redactQaSeedSecrets = (text: string): string =>
+  text
+    .replace(URL_CREDENTIALS_PATTERN, `$1$2:${QA_SEED_REDACTED_MARKER}@`)
+    .replace(BEARER_TOKEN_PATTERN, QA_SEED_REDACTED_MARKER)
+    .replace(JWT_PATTERN, QA_SEED_REDACTED_MARKER);
+
+const isSecretKey = (key: string): boolean => {
+  const normalized = key.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  return SECRET_KEY_PATTERNS.some((pattern) => pattern.test(normalized));
+};
+
 const parseJsonText = Result.fromThrowable(
-  (text: string): unknown => JSON.parse(text),
+  (text: string): unknown =>
+    JSON.parse(text, (_key: string, value: unknown, context?: unknown): unknown => {
+      if (
+        typeof value === 'number' &&
+        (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER)
+      ) {
+        const parsedContext = JsonReviverContextSchema.safeParse(context);
+        if (parsedContext.success) {
+          return parsedContext.data.source;
+        }
+      }
+      return value;
+    }),
   (cause) => (cause instanceof Error ? cause.message : String(cause)),
 );
 
@@ -98,7 +157,7 @@ const canonicalizeJsonValue = (
   localPaths: QaLocalPaths,
 ): QaSeedJsonValue => {
   if (typeof value === 'string') {
-    return redactLocalPaths(value, localPaths);
+    return redactLocalPaths(redactQaSeedSecrets(value), localPaths);
   }
   if (typeof value !== 'object' || value === null) {
     return value;
@@ -116,7 +175,9 @@ const canonicalizeJsonValue = (
       .toSorted(compareStrings)
       .map((key) => [
         redactLocalPaths(key, localPaths),
-        canonicalizeJsonValue(parsedObject.data[key] ?? null, localPaths),
+        isSecretKey(key)
+          ? QA_SEED_REDACTED_MARKER
+          : canonicalizeJsonValue(parsedObject.data[key] ?? null, localPaths),
       ]),
   );
 };
@@ -296,8 +357,8 @@ const extractClientErrorCode = (
         if (rawCode === null) {
           return null;
         }
-        const redacted = redactLocalPaths(rawCode, localPaths);
-        return redacted.length > 0 ? newErrorCodeText(redacted) : null;
+        const redacted = redactLocalPaths(redactQaSeedSecrets(rawCode), localPaths);
+        return parseErrorCodeText(redacted);
       },
       () => null,
     );
@@ -316,7 +377,23 @@ const extractPaginationMeta = (
   return entries.length === 0 ? null : Object.fromEntries(entries);
 };
 
-const summarize2xxBody = (value: QaSeedJsonValue): QaSeedObservationBody => {
+const extractTopLevelKeys = (value: QaSeedJsonValue): readonly QaSeedJsonKey[] => {
+  const parsed = JsonObjectSchema.safeParse(value);
+  return parsed.success ? Object.keys(parsed.data).toSorted(compareStrings).map(newJsonKey) : [];
+};
+
+const normalizeMediaType = (contentType: string | null | undefined): string | null => {
+  if (contentType === null || contentType === undefined) {
+    return null;
+  }
+  const mediaType = (contentType.split(';')[0] ?? '').trim().toLowerCase();
+  return mediaType.length === 0 ? null : mediaType;
+};
+
+const isJsonMediaType = (mediaType: string): boolean =>
+  mediaType === 'application/json' || mediaType === 'text/json' || mediaType.endsWith('+json');
+
+const build2xxPassBody = (value: QaSeedJsonValue): QaSeedPassObservationBody => {
   const objectResult = JsonObjectSchema.safeParse(value);
   if (objectResult.success) {
     const object = objectResult.data;
@@ -334,26 +411,24 @@ const summarize2xxBody = (value: QaSeedJsonValue): QaSeedObservationBody => {
         firstItemKeys,
       };
     }
-    const serializedBytes = Buffer.byteLength(JSON.stringify(object), 'utf8');
-    if (serializedBytes > QA_SEED_MAX_BODY_BYTES) {
-      return {
-        kind: 'truncated',
-        truncated: true,
-        keys: Object.keys(object).toSorted(compareStrings).map(newJsonKey),
-      };
-    }
     return {
       kind: 'json',
-      truncated: false,
       value: object,
     };
   }
+  return {
+    kind: 'json',
+    value,
+  };
+};
+
+const finalizeJsonBody = (value: QaSeedJsonValue): QaSeedObservationBody => {
   const serializedBytes = Buffer.byteLength(JSON.stringify(value), 'utf8');
   if (serializedBytes > QA_SEED_MAX_BODY_BYTES) {
     return {
       kind: 'truncated',
       truncated: true,
-      keys: [],
+      keys: extractTopLevelKeys(value),
     };
   }
   return {
@@ -363,13 +438,14 @@ const summarize2xxBody = (value: QaSeedJsonValue): QaSeedObservationBody => {
   };
 };
 
-export const summarizeQaSeedResponse = (params: {
+export const parseQaSeedPassObservation = (params: {
   readonly step: QaSeedStep;
   readonly status: QaHttpStatus;
+  readonly contentType?: string | null;
   readonly bodyText: string;
   readonly localPaths: QaLocalPaths;
-}): Result<QaSeedObservation, QaFailure> => {
-  const { step, status, bodyText, localPaths } = params;
+}): Result<QaSeedPassObservation, QaFailure> => {
+  const { step, status, contentType, bodyText, localPaths } = params;
   const label = `${step.scenario}/${step.tenant}/${step.role} ${step.method} ${step.path}`;
   if (status >= 400 && status <= 499) {
     return ok({
@@ -382,21 +458,49 @@ export const summarizeQaSeedResponse = (params: {
     });
   }
   if (status >= 200 && status <= 299) {
-    return parseJsonText(bodyText)
-      .andThen((raw) => redactAndSortObject(raw, localPaths))
-      .mapErr((detail) =>
+    if (bodyText.trim().length === 0) {
+      return ok({
+        ...step,
+        status,
+        body: { kind: 'empty' },
+      });
+    }
+    const mediaType = normalizeMediaType(contentType);
+    if (mediaType !== null && !isJsonMediaType(mediaType)) {
+      return ok({
+        ...step,
+        status,
+        body: {
+          kind: 'non_json',
+          contentType: parseContentTypeText(redactLocalPaths(redactQaSeedSecrets(mediaType), localPaths)),
+        },
+      });
+    }
+    const parsedJson = parseJsonText(bodyText).andThen((raw) =>
+      redactAndSortObject(raw, localPaths),
+    );
+    if (parsedJson.isErr()) {
+      if (contentType === null) {
+        return ok({
+          ...step,
+          status,
+          body: { kind: 'non_json', contentType: null },
+        });
+      }
+      return err(
         newQaFailure({
           category: 'check_failed',
           code: 'seed_response_invalid',
           phase: 'OBSERVE',
-          message: `${label} が HTTP ${status} を返しましたが本文を JSON として解釈できません: ${detail}`,
+          message: `${label} が HTTP ${status} を返しましたが本文を JSON として解釈できません: ${parsedJson.error}`,
         }),
-      )
-      .map((canonical) => ({
-        ...step,
-        status,
-        body: summarize2xxBody(canonical),
-      }));
+      );
+    }
+    return ok({
+      ...step,
+      status,
+      body: build2xxPassBody(parsedJson.value),
+    });
   }
   return err(
     newQaFailure({
@@ -408,18 +512,31 @@ export const summarizeQaSeedResponse = (params: {
   );
 };
 
-const containsRunId = (value: string, runId: QaRunId): boolean => value.includes(runId);
+export const summarizeQaSeedResponse = (params: {
+  readonly step: QaSeedStep;
+  readonly status: QaHttpStatus;
+  readonly contentType?: string | null;
+  readonly bodyText: string;
+  readonly localPaths: QaLocalPaths;
+}): Result<QaSeedObservation, QaFailure> =>
+  parseQaSeedPassObservation(params).map((passObs) => ({
+    ...passObs,
+    body: passObs.body.kind === 'json' ? finalizeJsonBody(passObs.body.value) : passObs.body,
+  }));
+
+const containsRunId = (value: string, runIds: readonly QaRunId[]): boolean =>
+  runIds.some((runId) => value.includes(runId));
 
 const diffValues = (params: {
   readonly left: QaSeedJsonValue;
   readonly right: QaSeedJsonValue;
   readonly path: string;
   readonly volatiles: QaSeedJsonPath[];
-  readonly runId: QaRunId;
+  readonly runIds: readonly QaRunId[];
 }): QaSeedJsonValue => {
-  const { left, right, path, volatiles, runId } = params;
+  const { left, right, path, volatiles, runIds } = params;
   if (typeof left === 'string' && typeof right === 'string') {
-    if (!Object.is(left, right) || containsRunId(left, runId) || containsRunId(right, runId)) {
+    if (!Object.is(left, right) || containsRunId(left, runIds) || containsRunId(right, runIds)) {
       volatiles.push(newJsonPath(path));
       return QA_SEED_VOLATILE_MARKER;
     }
@@ -438,7 +555,7 @@ const diffValues = (params: {
         right: rightArray.data[index] ?? null,
         path: `${path}[${index}]`,
         volatiles,
-        runId,
+        runIds,
       }),
     );
   }
@@ -464,7 +581,7 @@ const diffValues = (params: {
             right: rightObject.data[key] ?? null,
             path: childPath,
             volatiles,
-            runId,
+            runIds,
           }),
         ];
       }),
@@ -477,60 +594,58 @@ const diffValues = (params: {
   return QA_SEED_VOLATILE_MARKER;
 };
 
-const promoteJsonToTruncated = (body: QaSeedObservationBody): QaSeedObservationBody | null => {
-  if (body.kind === 'truncated') {
-    return body;
+const reconcileJsonBody = (params: {
+  readonly left: QaSeedJsonValue;
+  readonly right: QaSeedJsonValue;
+  readonly index: number;
+  readonly volatiles: QaSeedJsonPath[];
+  readonly runIds: readonly QaRunId[];
+}): QaSeedObservationBody => {
+  const { left, right, index, volatiles, runIds } = params;
+  const bodyVolatiles: QaSeedJsonPath[] = [];
+  const merged = diffValues({
+    left,
+    right,
+    path: `$.observations[${index}].body.value`,
+    volatiles: bodyVolatiles,
+    runIds,
+  });
+  const serializedBytes = Buffer.byteLength(JSON.stringify(merged), 'utf8');
+  if (serializedBytes <= QA_SEED_MAX_BODY_BYTES) {
+    volatiles.push(...bodyVolatiles);
+    return {
+      kind: 'json',
+      truncated: false,
+      value: merged,
+    };
   }
-  if (body.kind !== 'json') {
-    return null;
+  const leftKeys = extractTopLevelKeys(left);
+  const rightKeys = extractTopLevelKeys(right);
+  const sameKeys =
+    leftKeys.length === rightKeys.length && leftKeys.every((key, idx) => key === rightKeys[idx]);
+  if (!sameKeys) {
+    volatiles.push(newJsonPath(`$.observations[${index}].body.keys`));
+    return {
+      kind: 'truncated',
+      truncated: true,
+      keys: QA_SEED_VOLATILE_MARKER,
+    };
   }
-  const parsed = JsonObjectSchema.safeParse(body.value);
   return {
     kind: 'truncated',
     truncated: true,
-    keys: parsed.success ? Object.keys(parsed.data).toSorted(compareStrings).map(newJsonKey) : [],
+    keys: leftKeys,
   };
 };
 
-const alignObservationBodies = (params: {
-  readonly first: QaSeedObservation;
-  readonly second: QaSeedObservation;
-}): Result<
-  { readonly firstBody: QaSeedObservationBody; readonly secondBody: QaSeedObservationBody },
-  QaFailure
-> => {
-  const { first, second } = params;
-  if (first.body.kind === second.body.kind) {
-    return ok({ firstBody: first.body, secondBody: second.body });
-  }
-  const isTruncatedBoundary =
-    (first.body.kind === 'json' && second.body.kind === 'truncated') ||
-    (first.body.kind === 'truncated' && second.body.kind === 'json');
-  if (isTruncatedBoundary) {
-    const promotedFirst = promoteJsonToTruncated(first.body);
-    const promotedSecond = promoteJsonToTruncated(second.body);
-    if (promotedFirst !== null && promotedSecond !== null) {
-      return ok({ firstBody: promotedFirst, secondBody: promotedSecond });
-    }
-  }
-  return err(
-    newQaFailure({
-      category: 'check_failed',
-      code: 'seed_status_unstable',
-      phase: 'OBSERVE',
-      message: `${first.scenario}/${first.tenant}/${first.role} ${first.method} ${first.path} の応答の形が 1 回目 (${first.body.kind}) と 2 回目 (${second.body.kind}) で一致しません`,
-    }),
-  );
-};
-
 const reconcileObservation = (params: {
-  readonly first: QaSeedObservation;
-  readonly second: QaSeedObservation;
+  readonly first: QaSeedPassObservation;
+  readonly second: QaSeedPassObservation;
   readonly index: number;
   readonly volatiles: QaSeedJsonPath[];
-  readonly runId: QaRunId;
+  readonly runIds: readonly QaRunId[];
 }): Result<QaSeedObservation, QaFailure> => {
-  const { first, second, index, volatiles, runId } = params;
+  const { first, second, index, volatiles, runIds } = params;
   if (
     first.scenario !== second.scenario ||
     first.tenant !== second.tenant ||
@@ -557,57 +672,92 @@ const reconcileObservation = (params: {
       }),
     );
   }
-  return alignObservationBodies({ first, second }).andThen(({ firstBody, secondBody }) =>
-    Result.combine([
-      validateZodSchema(QaSeedJsonValueSchema, firstBody),
-      validateZodSchema(QaSeedJsonValueSchema, secondBody),
-    ])
-      .mapErr((error) =>
-        newQaFailure({
-          category: 'check_failed',
-          code: 'seed_response_invalid',
-          phase: 'OBSERVE',
-          message: `観測結果の比較に失敗しました: ${error.message}`,
-        }),
-      )
-      .andThen(([leftJson, rightJson]) => {
-        const mergedBody = diffValues({
-          left: leftJson,
-          right: rightJson,
-          path: `$.observations[${index}].body`,
-          volatiles,
-          runId,
-        });
-        return validateZodSchema(QaSeedObservationBodySchema, mergedBody)
-          .andThen((body) =>
-            validateZodSchema(QaSeedObservationSchema, {
-              scenario: first.scenario,
-              tenant: first.tenant,
-              role: first.role,
-              method: first.method,
-              path: first.path,
-              status: first.status,
-              body,
-            }),
-          )
-          .mapErr((error) =>
-            newQaFailure({
-              category: 'check_failed',
-              code: 'seed_status_unstable',
-              phase: 'OBSERVE',
-              message: `2 回の観測結果の統合に失敗しました: ${error.message}`,
-            }),
-          );
+  if (first.body.kind !== second.body.kind) {
+    return err(
+      newQaFailure({
+        category: 'check_failed',
+        code: 'seed_status_unstable',
+        phase: 'OBSERVE',
+        message: `${first.scenario}/${first.tenant}/${first.role} ${first.method} ${first.path} の応答の形が 1 回目 (${first.body.kind}) と 2 回目 (${second.body.kind}) で一致しません`,
       }),
-  );
+    );
+  }
+  if (first.body.kind === 'json' && second.body.kind === 'json') {
+    const mergedBody = reconcileJsonBody({
+      left: first.body.value,
+      right: second.body.value,
+      index,
+      volatiles,
+      runIds,
+    });
+    return validateZodSchema(QaSeedObservationSchema, {
+      scenario: first.scenario,
+      tenant: first.tenant,
+      role: first.role,
+      method: first.method,
+      path: first.path,
+      status: first.status,
+      body: mergedBody,
+    }).mapErr((error) =>
+      newQaFailure({
+        category: 'check_failed',
+        code: 'seed_status_unstable',
+        phase: 'OBSERVE',
+        message: `2 回の観測結果の統合に失敗しました: ${error.message}`,
+      }),
+    );
+  }
+  return Result.combine([
+    validateZodSchema(QaSeedJsonValueSchema, first.body),
+    validateZodSchema(QaSeedJsonValueSchema, second.body),
+  ])
+    .mapErr((error) =>
+      newQaFailure({
+        category: 'check_failed',
+        code: 'seed_response_invalid',
+        phase: 'OBSERVE',
+        message: `観測結果の比較に失敗しました: ${error.message}`,
+      }),
+    )
+    .andThen(([leftJson, rightJson]) => {
+      const mergedBody = diffValues({
+        left: leftJson,
+        right: rightJson,
+        path: `$.observations[${index}].body`,
+        volatiles,
+        runIds,
+      });
+      return validateZodSchema(QaSeedObservationBodySchema, mergedBody)
+        .andThen((body) =>
+          validateZodSchema(QaSeedObservationSchema, {
+            scenario: first.scenario,
+            tenant: first.tenant,
+            role: first.role,
+            method: first.method,
+            path: first.path,
+            status: first.status,
+            body,
+          }),
+        )
+        .mapErr((error) =>
+          newQaFailure({
+            category: 'check_failed',
+            code: 'seed_status_unstable',
+            phase: 'OBSERVE',
+            message: `2 回の観測結果の統合に失敗しました: ${error.message}`,
+          }),
+        );
+    });
 };
 
 export const reconcileQaSeedPasses = (params: {
   readonly first: QaSeedPassResult;
   readonly second: QaSeedPassResult;
   readonly runId: QaRunId;
+  readonly secondRunId?: QaRunId;
 }): Result<QaSeedReconciled, QaFailure> => {
-  const { first, second, runId } = params;
+  const { first, second, runId, secondRunId } = params;
+  const runIds: readonly QaRunId[] = secondRunId === undefined ? [runId] : [runId, secondRunId];
   if (first.observations.length !== second.observations.length) {
     return err(
       newQaFailure({
@@ -637,7 +787,7 @@ export const reconcileQaSeedPasses = (params: {
         right: rightManifests,
         path: '$.manifests',
         volatiles,
-        runId,
+        runIds,
       });
       return validateZodSchema(QaSeedManifestMapSchema, merged).mapErr((error) =>
         newQaFailure({
@@ -662,7 +812,7 @@ export const reconcileQaSeedPasses = (params: {
                 message: `2 回目の観測 index=${index} が欠落しています`,
               }),
             )
-          : reconcileObservation({ first: firstObs, second: secondObs, index, volatiles, runId });
+          : reconcileObservation({ first: firstObs, second: secondObs, index, volatiles, runIds });
       }),
     ).map((observations) => ({
       manifests,

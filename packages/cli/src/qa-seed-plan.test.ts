@@ -14,6 +14,7 @@ import {
   newQaSeedPlan,
   newQaSeedSessionHeaders,
   parseQaSeedManifest,
+  parseQaSeedPassObservation,
   reconcileQaSeedPasses,
   summarizeQaSeedResponse,
 } from './qa-seed-plan.ts';
@@ -303,6 +304,132 @@ describe('summarizeQaSeedResponse', () => {
       phase: 'OBSERVE',
     });
   });
+
+  it('F1: 空文字のキーを含む一覧と 4 KB 超の応答でも例外を投げず ok で要約する', () => {
+    const listObs = summarizeQaSeedResponse({
+      step,
+      status: status(200),
+      bodyText: JSON.stringify({ items: [{ '': 1 }] }),
+      localPaths: LOCAL_PATHS,
+    })._unsafeUnwrap();
+    expect(listObs.body).toEqual({
+      kind: 'list',
+      itemCount: 1,
+      pagination: null,
+      firstItemKeys: [''],
+    });
+
+    const hugeObs = summarizeQaSeedResponse({
+      step,
+      status: status(200),
+      bodyText: JSON.stringify({ '': 'x'.repeat(QA_SEED_MAX_BODY_BYTES + 100) }),
+      localPaths: LOCAL_PATHS,
+    })._unsafeUnwrap();
+    expect(hugeObs.body).toEqual({
+      kind: 'truncated',
+      truncated: true,
+      keys: [''],
+    });
+  });
+
+  it('F3: 本文が空の 204 や JSON でない 2xx は失敗せず empty / non_json として記録し中身を残さない', () => {
+    const emptyObs = summarizeQaSeedResponse({
+      step,
+      status: status(204),
+      bodyText: '',
+      localPaths: LOCAL_PATHS,
+    })._unsafeUnwrap();
+    expect(emptyObs.body).toEqual({ kind: 'empty' });
+
+    const csvObs = summarizeQaSeedResponse({
+      step,
+      status: status(200),
+      contentType: 'text/csv; charset=utf-8',
+      bodyText: 'id,name\n1,secret-csv-value\n',
+      localPaths: LOCAL_PATHS,
+    })._unsafeUnwrap();
+    expect(csvObs.body).toEqual({ kind: 'non_json', contentType: 'text/csv' });
+    expect(JSON.stringify(csvObs)).not.toContain('secret-csv-value');
+
+    const invalidJsonWithHeader = summarizeQaSeedResponse({
+      step,
+      status: status(200),
+      contentType: 'application/json; charset=utf-8',
+      bodyText: 'not-valid-json',
+      localPaths: LOCAL_PATHS,
+    })._unsafeUnwrapErr();
+    expect(invalidJsonWithHeader).toMatchObject({
+      exitCode: 1,
+      category: 'check_failed',
+      code: 'seed_response_invalid',
+      phase: 'OBSERVE',
+    });
+  });
+
+  it('F4: 秘密らしいキー名・接続文字列のパスワード・Bearer・JWT を <redacted> に置き換える', () => {
+    const jwt =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+    const obs = summarizeQaSeedResponse({
+      step,
+      status: status(200),
+      bodyText: JSON.stringify({
+        db: 'postgresql://user:supersecretpass@127.0.0.1:5439/keel_qa',
+        password: 'raw-password',
+        client_secret: 'raw-secret',
+        accessToken: 'raw-token',
+        'API-KEY': 'raw-api-key',
+        Authorization: 'Basic dXNlcjpwYXNz',
+        setCookie: 'sid=abc',
+        authHeader: 'Bearer my-bearer-token-999',
+        nested: { jwtValue: jwt, author: 'Alice', primaryKey: 'id' },
+      }),
+      localPaths: LOCAL_PATHS,
+    })._unsafeUnwrap();
+
+    expect(obs.body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: {
+        'API-KEY': '<redacted>',
+        Authorization: '<redacted>',
+        accessToken: '<redacted>',
+        authHeader: '<redacted>',
+        client_secret: '<redacted>',
+        db: 'postgresql://user:<redacted>@127.0.0.1:5439/keel_qa',
+        nested: { author: 'Alice', jwtValue: '<redacted>', primaryKey: 'id' },
+        password: '<redacted>',
+        setCookie: '<redacted>',
+      },
+    });
+    const serialized = JSON.stringify(obs);
+    expect(serialized).not.toContain('supersecretpass');
+    expect(serialized).not.toContain('raw-password');
+    expect(serialized).not.toContain('raw-secret');
+    expect(serialized).not.toContain('raw-token');
+    expect(serialized).not.toContain('raw-api-key');
+    expect(serialized).not.toContain('my-bearer-token-999');
+    expect(serialized).not.toContain(jwt);
+  });
+
+  it('F6: 安全な整数の範囲を超える数値は丸めず元の文字列表現で残す', () => {
+    const obs = summarizeQaSeedResponse({
+      step,
+      status: status(200),
+      bodyText: '{"n":12345678901234567890,"neg":-9007199254740992,"safe":9007199254740991,"pi":3.14}',
+      localPaths: LOCAL_PATHS,
+    })._unsafeUnwrap();
+
+    expect(obs.body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: {
+        n: '12345678901234567890',
+        neg: '-9007199254740992',
+        pi: 3.14,
+        safe: 9007199254740991,
+      },
+    });
+  });
 });
 
 describe('reconcileQaSeedPasses', () => {
@@ -320,7 +447,7 @@ describe('reconcileQaSeedPasses', () => {
     const first: QaSeedPassResult = {
       manifests: { [step.scenario]: manifestA },
       observations: [
-        summarizeQaSeedResponse({
+        parseQaSeedPassObservation({
           step,
           status: status(200),
           bodyText: JSON.stringify({ pageSize: 10, serverTime: '2026-01-01T00:00:00Z' }),
@@ -331,7 +458,7 @@ describe('reconcileQaSeedPasses', () => {
     const second: QaSeedPassResult = {
       manifests: { [step.scenario]: manifestB },
       observations: [
-        summarizeQaSeedResponse({
+        parseQaSeedPassObservation({
           step,
           status: status(200),
           bodyText: JSON.stringify({ pageSize: 10, serverTime: '2026-01-01T00:00:05Z' }),
@@ -360,7 +487,7 @@ describe('reconcileQaSeedPasses', () => {
     const first: QaSeedPassResult = {
       manifests: { [step.scenario]: manifest },
       observations: [
-        summarizeQaSeedResponse({
+        parseQaSeedPassObservation({
           step,
           status: status(200),
           bodyText: JSON.stringify({ ok: true }),
@@ -371,7 +498,7 @@ describe('reconcileQaSeedPasses', () => {
     const second: QaSeedPassResult = {
       manifests: { [step.scenario]: manifest },
       observations: [
-        summarizeQaSeedResponse({
+        parseQaSeedPassObservation({
           step,
           status: status(403),
           bodyText: JSON.stringify({ error: { code: 'PERMISSION_DENIED' } }),
@@ -399,7 +526,7 @@ describe('reconcileQaSeedPasses', () => {
     });
     const runWithId = (runId: QaRunId) => {
       const manifest = parseManifest('alpha');
-      const obs = summarizeQaSeedResponse({
+      const obs = parseQaSeedPassObservation({
         step: healthStep,
         status: status(200),
         bodyText: JSON.stringify({
@@ -459,7 +586,7 @@ describe('reconcileQaSeedPasses', () => {
     });
     const runWithId = (runId: QaRunId) => {
       const manifest = parseManifest('alpha', { label: `Invoice ${runId}` });
-      const listObs = summarizeQaSeedResponse({
+      const listObs = parseQaSeedPassObservation({
         step: listStep,
         status: status(200),
         bodyText: JSON.stringify({
@@ -468,13 +595,13 @@ describe('reconcileQaSeedPasses', () => {
         }),
         localPaths: LOCAL_PATHS,
       })._unsafeUnwrap();
-      const dynamicErrorObs = summarizeQaSeedResponse({
+      const dynamicErrorObs = parseQaSeedPassObservation({
         step: deniedStep,
         status: status(403),
         bodyText: JSON.stringify({ error: { code: `ERR_${runId}` } }),
         localPaths: LOCAL_PATHS,
       })._unsafeUnwrap();
-      const staticErrorObs = summarizeQaSeedResponse({
+      const staticErrorObs = parseQaSeedPassObservation({
         step: deniedStep,
         status: status(403),
         bodyText: JSON.stringify({ error: { code: 'PERMISSION_DENIED' } }),
@@ -513,5 +640,128 @@ describe('reconcileQaSeedPasses', () => {
       '$.observations[0].body.pagination.nextCursor',
       '$.observations[1].body.code',
     ]);
+  });
+
+  it('F2: 4 KB 境界を揮発値の桁数で跨いでも、実行をまたいで同じ kind と出力になる', () => {
+    const padLength = QA_SEED_MAX_BODY_BYTES - '{"pad":"","uptimeMs":9998}'.length;
+    const pad = 'x'.repeat(padLength);
+    const reconcilePair = (firstValue: number | string, secondValue: number | string) => {
+      const manifest = parseManifest('alpha');
+      const first: QaSeedPassResult = {
+        manifests: { [step.scenario]: manifest },
+        observations: [
+          parseQaSeedPassObservation({
+            step,
+            status: status(200),
+            bodyText: JSON.stringify({ pad, uptimeMs: firstValue }),
+            localPaths: LOCAL_PATHS,
+          })._unsafeUnwrap(),
+        ],
+      };
+      const second: QaSeedPassResult = {
+        manifests: { [step.scenario]: manifest },
+        observations: [
+          parseQaSeedPassObservation({
+            step,
+            status: status(200),
+            bodyText: JSON.stringify({ pad, uptimeMs: secondValue }),
+            localPaths: LOCAL_PATHS,
+          })._unsafeUnwrap(),
+        ],
+      };
+      return reconcileQaSeedPasses({ first, second, runId: RUN_ID_1 })._unsafeUnwrap();
+    };
+
+    const runFourDigits = reconcilePair(9998, 9999);
+    const runFiveDigits = reconcilePair(10001, 10002);
+
+    expect(runFourDigits).toEqual(runFiveDigits);
+    expect(runFourDigits.observations[0]?.body).toEqual({
+      kind: 'truncated',
+      truncated: true,
+      keys: ['pad', 'uptimeMs'],
+    });
+
+    const shorterPad = 'x'.repeat(QA_SEED_MAX_BODY_BYTES - '{"pad":"","uptimeMs":"<volatile>"}'.length);
+    const reconcileShrinking = (v1: string, v2: string) => {
+      const manifest = parseManifest('alpha');
+      const first: QaSeedPassResult = {
+        manifests: { [step.scenario]: manifest },
+        observations: [
+          parseQaSeedPassObservation({
+            step,
+            status: status(200),
+            bodyText: JSON.stringify({ pad: shorterPad, uptimeMs: v1 }),
+            localPaths: LOCAL_PATHS,
+          })._unsafeUnwrap(),
+        ],
+      };
+      const second: QaSeedPassResult = {
+        manifests: { [step.scenario]: manifest },
+        observations: [
+          parseQaSeedPassObservation({
+            step,
+            status: status(200),
+            bodyText: JSON.stringify({ pad: shorterPad, uptimeMs: v2 }),
+            localPaths: LOCAL_PATHS,
+          })._unsafeUnwrap(),
+        ],
+      };
+      return reconcileQaSeedPasses({ first, second, runId: RUN_ID_1 })._unsafeUnwrap();
+    };
+
+    const longVolatile = reconcileShrinking('a'.repeat(40), 'b'.repeat(40));
+    const shortVolatile = reconcileShrinking('a', 'b');
+    expect(longVolatile).toEqual(shortVolatile);
+    expect(longVolatile.observations[0]?.body).toEqual({
+      kind: 'json',
+      truncated: false,
+      value: { pad: shorterPad, uptimeMs: QA_SEED_VOLATILE_MARKER },
+    });
+  });
+
+  it('F5: 1 回目に pagination が無く 2 回目にある一覧は <volatile> として統合する', () => {
+    const listStep = QaSeedStepSchema.parse({
+      scenario: 'alpha',
+      tenant: 'tenant-a',
+      role: 'admin',
+      method: 'GET',
+      path: '/api/invoices',
+    });
+    const manifest = parseManifest('alpha');
+    const first: QaSeedPassResult = {
+      manifests: { [listStep.scenario]: manifest },
+      observations: [
+        parseQaSeedPassObservation({
+          step: listStep,
+          status: status(200),
+          bodyText: JSON.stringify({ items: [{ id: 'inv-1' }] }),
+          localPaths: LOCAL_PATHS,
+        })._unsafeUnwrap(),
+      ],
+    };
+    const second: QaSeedPassResult = {
+      manifests: { [listStep.scenario]: manifest },
+      observations: [
+        parseQaSeedPassObservation({
+          step: listStep,
+          status: status(200),
+          bodyText: JSON.stringify({
+            items: [{ id: 'inv-1' }],
+            pagination: { page: 1, limit: 20, total: 1 },
+          }),
+          localPaths: LOCAL_PATHS,
+        })._unsafeUnwrap(),
+      ],
+    };
+
+    const reconciled = reconcileQaSeedPasses({ first, second, runId: RUN_ID_1 })._unsafeUnwrap();
+    expect(reconciled.observations[0]?.body).toEqual({
+      kind: 'list',
+      itemCount: 1,
+      pagination: QA_SEED_VOLATILE_MARKER,
+      firstItemKeys: ['id'],
+    });
+    expect(reconciled.volatiles).toEqual(['$.observations[0].body.pagination']);
   });
 });
