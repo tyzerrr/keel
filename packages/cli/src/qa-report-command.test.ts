@@ -273,6 +273,7 @@ const createExec = (
       }),
     },
     'log --format': { stdout: `${SHA}\tfix: 2 つ目\n${AHEAD_SHA}\tqa: 1 つ目\t続き` },
+    'rev-parse': { stdout: `${HEAD_SHA}\n${SHA}` },
     'diff-tree': { stdout: newRawDiff('e2e/qa/clients.list.qa.spec.ts') },
     'gh pr comment': { stdout: COMMENT_URL },
   };
@@ -282,9 +283,14 @@ const createExec = (
     exec: (params) => {
       calls.push(params);
       const line = [params.command, ...params.args].join(' ');
-      const key = ['gh pr view', 'gh pr comment', 'merge-base', 'log --format', 'diff-tree'].find(
-        (name) => line.includes(name),
-      );
+      const key = [
+        'gh pr view',
+        'gh pr comment',
+        'merge-base',
+        'log --format',
+        'rev-parse',
+        'diff-tree',
+      ].find((name) => line.includes(name));
       return key === undefined
         ? github.exec(params)
         : okAsync(newCheck(params, { ...defaults, ...outputs }[key]));
@@ -667,14 +673,16 @@ describe('runQaReport の投稿', () => {
     expect(calls.slice(3, -1).map(({ name }) => name)).toEqual([
       'git',
       'git',
+      'git',
       ...EVIDENCE_COMMANDS,
     ]);
-    expect(lines[4]).toContain(` ${HEAD_SHA} ${SHA} --`);
+    expect(lines[3]).toContain(` rev-parse ${HEAD_SHA}^{commit} ${SHA}^{commit}`);
+    expect(lines[5]).toContain(` ${HEAD_SHA} ${SHA} --`);
     expect(lines.at(-1)).toBe(
       `env GH_PAGER=cat gh pr comment 53 --repo example/app --body-file ${markdownFile}`,
     );
-    expect([...calls.slice(0, 7), ...calls.slice(-1)].map((call) => call.cwd)).toEqual(
-      Array.from({ length: 8 }, () => cwd),
+    expect([...calls.slice(0, 8), ...calls.slice(-1)].map((call) => call.cwd)).toEqual(
+      Array.from({ length: 9 }, () => cwd),
     );
     expect(result).toMatchObject({ ok: true, posted: { pr: 53, url: COMMENT_URL } });
     expect(result.markdown).toContain(`| 対象 PR | #53（head \`${HEAD_SHA}\`） |`);
@@ -837,6 +845,7 @@ describe('runQaReport の投稿', () => {
       { name: 'git log', passEnv: undefined },
       { name: 'git', passEnv: undefined },
       { name: 'git', passEnv: undefined },
+      { name: 'git', passEnv: undefined },
       ...EVIDENCE_COMMANDS.map((name) => ({ name, passEnv: githubEnv })),
       { name: 'gh pr comment', passEnv: githubEnv },
     ]);
@@ -972,16 +981,22 @@ describe('runQaReport の投稿', () => {
       callCount: 3,
     },
     {
+      label: '別のコミットを指す ID の答え',
+      outputs: { 'rev-parse': { stdout: `${AHEAD_SHA}\n${SHA}` } },
+      fragment: 'commits_not_comparable',
+      callCount: 4,
+    },
+    {
       label: '差分の取得の失敗',
       outputs: { 'diff-tree': { exitCode: 128 } },
       fragment: 'diff_unavailable',
-      callCount: 5,
+      callCount: 6,
     },
     {
       label: '差分の想定外の出力',
       outputs: { 'diff-tree': { stdout: 'broken' } },
       fragment: 'diff_malformed',
-      callCount: 5,
+      callCount: 6,
     },
   ])(
     '$label は pr_lookup_failed と終了コード 3 とし投稿しない',
@@ -1234,6 +1249,7 @@ describe('runQaReport の証跡', () => {
         'gh pr view',
         'git merge-base',
         'git log',
+        'git',
         'git',
         'git',
         'gh pr comment',
