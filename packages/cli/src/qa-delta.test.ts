@@ -638,35 +638,50 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
 
   it.each([
     {
-      name: 'コミットの ID の確かめ',
+      name: 'コミットの ID の確かめ（答えが読める）',
       newGit: (answer: FakeAnswer) => newFakeGit({}, { resolve: answer }),
-      codeOf: () => 'commits_not_comparable',
+      answerOf: (): unknown => ({ code: 'commits_not_comparable' }),
+    },
+    {
+      name: 'コミットの ID の確かめ（出力が空）',
+      newGit: (answer: FakeAnswer) => newFakeGit({}, { resolve: { stdout: '', ...answer } }),
+      answerOf: (): unknown => ({ code: 'commits_not_comparable' }),
     },
     {
       name: '祖先の判定',
       newGit: (answer: FakeAnswer) => newFakeGit({}, { ancestry: answer }),
-      codeOf: (exitCode: number) => (exitCode === 1 ? 'not_descendant' : 'commits_not_comparable'),
+      answerOf: (exitCode: number): unknown =>
+        exitCode === 1
+          ? { kind: 'other', reason: 'not_descendant' }
+          : { code: 'commits_not_comparable' },
     },
     {
-      name: '差分',
+      name: '差分（出力が読める）',
       newGit: (answer: FakeAnswer) =>
         newFakeGit({ stdout: newRawChange('c'.repeat(40), 'd'.repeat(40)), ...answer }),
-      codeOf: () => 'diff_unavailable',
+      answerOf: (): unknown => ({ code: 'diff_unavailable' }),
+    },
+    {
+      name: '差分（出力が空）',
+      newGit: (answer: FakeAnswer) => newFakeGit(answer),
+      answerOf: (): unknown => ({ code: 'diff_unavailable' }),
     },
   ])(
-    '$name の git が 0 のほかで終われば、どの終了コードでも、答えが読めても成功と読まない',
-    async ({ newGit, codeOf }) => {
+    '$name の git が 0 のほかで終われば、どの終了コードでも成功と読まず、種類だけの失敗を返す',
+    async ({ newGit, answerOf }) => {
       const exitCodes = Array.from({ length: 300 }, (_, index) => index + 1);
-      const codes = await Promise.all(
+      const answers = await Promise.all(
         exitCodes.map(async (exitCode) =>
           (await read(request, newGit({ exitCode }))).match(
-            (delta) => (delta.kind === 'other' ? delta.reason : delta.kind),
-            ({ code }) => code,
+            (delta): unknown => delta,
+            (issue): unknown => issue,
           ),
         ),
       );
-      expect(codes).toEqual(
-        exitCodes.map((exitCode) => (exitCode === 127 ? 'git_unavailable' : codeOf(exitCode))),
+      expect(answers).toEqual(
+        exitCodes.map((exitCode) =>
+          exitCode === 127 ? { code: 'git_unavailable' } : answerOf(exitCode),
+        ),
       );
     },
   );
@@ -758,13 +773,16 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
       letters.map(async (status) => {
         const stdout = `:100644 100644 ${OBJECTS} ${status}\0${SUITE_FILE}\0`;
         return (await read(request, newFakeGit({ stdout }))).match(
-          ({ kind }) => kind,
-          ({ code }) => code,
+          (delta): unknown => delta,
+          (issue): unknown => issue,
         );
       }),
     );
-    expect(letters.filter((_, index) => results[index] === 'suite')).toEqual(['A', 'D', 'M', 'T']);
-    expect(new Set(results)).toEqual(new Set(['suite', 'diff_malformed']));
+    expect(results).toEqual(
+      letters.map((status) =>
+        ['A', 'D', 'M', 'T'].includes(status) ? { kind: 'suite' } : { code: 'diff_malformed' },
+      ),
+    );
   });
 
   it.each([40, 64])(
@@ -810,6 +828,17 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     expect((await read(request, newFakeGit({ stdout })))._unsafeUnwrap()).toEqual(
       outside(...paths),
     );
+  });
+
+  it('同じパスの行が 2 つあれば、どちらの順番でも両方を見る', async () => {
+    const link = `:${REGULAR} ${LINK} ${OBJECTS} T\0${SUITE_FILE}\0`;
+    const regular = `:${REGULAR} ${REGULAR} ${OBJECTS} M\0${SUITE_FILE}\0`;
+    const deltas = await Promise.all(
+      [`${link}${regular}`, `${regular}${link}`].map(async (stdout) =>
+        (await read(request, newFakeGit({ stdout })))._unsafeUnwrap(),
+      ),
+    );
+    expect(deltas).toEqual([outside(SUITE_FILE), outside(SUITE_FILE)]);
   });
 
   it('何番目の見出しが読めなくても diff_malformed', async () => {
