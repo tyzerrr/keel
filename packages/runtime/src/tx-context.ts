@@ -77,7 +77,7 @@ const findOpenSession = (
 export const readTxClock = (tx: RoTxContext): Result<() => Date, InternalError> =>
   findOpenSession(tx).map(({ now }) => now);
 
-const recordFakeTxFailure = (tx: RoTxContext, error: InternalError): void => {
+export const recordFakeTxFailure = (tx: RoTxContext, error: InternalError): void => {
   const handle = readTxHandle(tx);
   if (openSessions.get(handle)?.executor === null && !fakeTxFailures.has(handle)) {
     fakeTxFailures.set(handle, error);

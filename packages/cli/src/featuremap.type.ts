@@ -180,14 +180,31 @@ export const FeatureMapSchema = z
 
 export type FeatureMap = z.infer<typeof FeatureMapSchema>;
 
+export const AppNameSchema = z.enum(['api', 'web'], {
+  message: 'apps に書けるのは api と web だけです（パスは書けません）',
+});
+
+export type AppName = z.infer<typeof AppNameSchema>;
+
 export const KeelProjectConfigSchema = z
   .object({
     roles: z.array(RoleNameSchema).min(1).readonly().optional(),
+    apps: z
+      .array(AppNameSchema, { message: 'apps は ["api"] のような一覧で書いてください' })
+      .min(1, { message: 'apps には api か web を 1 つ以上書いてください' })
+      .refine((apps) => new Set(apps).size === apps.length, {
+        message: 'apps に同じ名前を 2 回書けません',
+      })
+      .readonly()
+      .optional(),
     qa: z
       .object({
         backend: z.enum(['docker', 'nix']).optional(),
         apiPort: PortSchema.optional(),
         webPort: PortSchema.optional(),
+        publicEvidence: z
+          .enum(['text'], { message: 'qa.publicEvidence に書ける値は "text" だけです' })
+          .optional(),
       })
       .strict()
       .readonly()

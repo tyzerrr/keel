@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   findEnclosingFunction,
   findObjectProperty,
+  isDeclarationName,
   isFunctionValue,
   isTypeFile,
   normalizeFilename,
@@ -314,6 +315,32 @@ describe('findEnclosingFunction', () => {
       throw new Error('前提条件: 内側の関数があるはず');
     }
     expect(sourceCode.getText(findEnclosingFunction(inner) ?? undefined)).toBe('() => () => 1');
+  });
+});
+
+describe('isDeclarationName', () => {
+  const inspectReferences = (code: string) => {
+    const sourceCode = inspectCode(code, 'tsx');
+    return (sourceCode.scopeManager?.variables ?? [])
+      .filter(({ name }) => name === 'React')
+      .flatMap((variable) =>
+        variable.references.map(({ identifier }) => ({
+          start: identifier.range[0],
+          isDeclarationName: isDeclarationName(identifier, variable),
+        })),
+      );
+  };
+
+  it('JSX のために足される、宣言の識別子を指す参照を宣言と判定する', () => {
+    const code = 'const view = (React) => <i />;';
+
+    expect(inspectReferences(code)).toEqual([{ start: 14, isDeclarationName: true }]);
+  });
+
+  it('宣言と同じ名前でも、別の場所で読む識別子は宣言と判定しない', () => {
+    const code = 'const view = (React) => React;';
+
+    expect(inspectReferences(code)).toEqual([{ start: 24, isDeclarationName: false }]);
   });
 });
 

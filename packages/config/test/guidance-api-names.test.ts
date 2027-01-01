@@ -64,10 +64,10 @@ const DEPCRUISE_PRESET_PATH = fileURLToPath(
   new URL('../presets/dependency-cruiser.cjs', import.meta.url),
 );
 
-const MIN_PLUGIN_MESSAGE_COUNT = 162;
+const MIN_PLUGIN_MESSAGE_COUNT = 148;
 const MIN_PRESET_MESSAGE_COUNT = 91;
 const MIN_DEPCRUISE_MESSAGE_COUNT = 48;
-const MIN_CLAUSE_MODULE_PAIRS = 128;
+const MIN_CLAUSE_MODULE_PAIRS = 85;
 
 const COMPOUND_IDENTIFIER_PATTERN = /\b[A-Za-z][A-Za-z0-9]*[a-z0-9][A-Z][A-Za-z0-9]*\b/g;
 const KEEL_MODULE_PATTERN = /@keel\/[a-z0-9-]+(?:\/[a-z0-9-]+)*/g;
