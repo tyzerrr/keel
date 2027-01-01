@@ -1724,6 +1724,188 @@ describe('runQaReport のやり直しの履歴', () => {
     expect(calls).toHaveLength(0);
   });
 
+  const RERUN_ID = 'qr_20261230_000000_00000000';
+  const LAST_RUN_ID = 'qr_20261231_000000_00000000';
+  const RERUN_ADVICE = '--qa-sha を付けて keel qa run を実行し直してください';
+  const NEW_COMMIT_ADVICE = '記録は消さずに残し、新しいコミットで keel qa run を実行してください';
+
+  const rewriteStart = (workspace: Workspace, fields: Readonly<Record<string, string>>): void => {
+    const path = join(linkOf(workspace), 'started.json');
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), ...fields }));
+  };
+
+  const rewriteReport = (workspace: Workspace, report: Readonly<Record<string, unknown>>): void => {
+    writeFileSync(join(linkOf(workspace), 'report.json'), JSON.stringify(report));
+  };
+
+  const STARTS_BROKEN = [
+    {
+      label: '開始の記録が無い',
+      reason: 'start_missing',
+      breakRun: (workspace: Workspace) => {
+        rmSync(join(linkOf(workspace), 'started.json'));
+      },
+    },
+    {
+      label: '開始の記録を読めない',
+      reason: 'start_unreadable',
+      breakRun: (workspace: Workspace) => {
+        writeFileSync(join(linkOf(workspace), 'started.json'), '{');
+      },
+    },
+    {
+      label: '開始の記録のコミットが不正',
+      reason: 'head_sha_invalid',
+      breakRun: (workspace: Workspace) => {
+        rewriteStart(workspace, { headSha: 'HEAD' });
+      },
+    },
+  ];
+
+  const REPORTS_INCONSISTENT = [
+    {
+      label: '凍結したコミットが開始の記録と違う',
+      breakRun: (workspace: Workspace) => {
+        rewriteStart(workspace, { qaSha: OTHER_SHA });
+      },
+    },
+    {
+      label: '落ちた件数と一覧が合わない',
+      breakRun: (workspace: Workspace) => {
+        const report = newReportJson({ sha: OTHER_SHA });
+        rewriteReport(workspace, { ...report, tests: { ...report.tests, failed: 1 } });
+      },
+    },
+  ];
+
+  it.each(STARTS_BROKEN)(
+    '今回の$label実行は流し直しを案内し、同じコミットで流し直すと投稿できる',
+    async ({ breakRun, reason }) => {
+      const workspace = await createStoredRun();
+      breakRun(workspace);
+
+      const refused = await run(workspace.cwd, { postPr: '53' });
+      await storeRun(workspace, { runId: RERUN_ID });
+      const rerun = await run(workspace.cwd, { run: RERUN_ID, postPr: '53' });
+
+      expect(refused).toMatchObject({
+        error: { code: 'attempts_unverifiable' },
+        attemptHistory: { code: 'current_run_broken', reason },
+      });
+      expect(refused.error?.message.endsWith(`）。${RERUN_ADVICE}`)).toBe(true);
+      expect(rerun).toMatchObject({ ok: true, posted: { pr: 53 } });
+    },
+  );
+
+  it.each(REPORTS_INCONSISTENT)(
+    '今回の報告が食い違う（$label）実行は、同じコミットで流し直しても断られるので、新しいコミットを案内する',
+    async ({ breakRun }) => {
+      const workspace = await createStoredRun({ sha: OTHER_SHA });
+      breakRun(workspace);
+
+      const refused = await run(workspace.cwd, { postPr: '53' });
+      await storeRun(workspace, { runId: RERUN_ID, sha: OTHER_SHA });
+      const rerun = await run(workspace.cwd, { run: RERUN_ID, postPr: '53' });
+      await storeRun(workspace, { runId: LAST_RUN_ID });
+      const renewed = await run(workspace.cwd, { run: LAST_RUN_ID, postPr: '53' });
+
+      expect(refused).toMatchObject({
+        error: { code: 'attempts_unverifiable' },
+        attemptHistory: { code: 'current_run_broken', reason: 'report_inconsistent' },
+      });
+      expect(rerun).toMatchObject({
+        error: { code: 'attempts_unverifiable' },
+        attemptHistory: { status: 'evaluated', brokenRuns: [{ runId: RUN_ID }] },
+      });
+      expect(rerun.error?.message.endsWith(`）。${NEW_COMMIT_ADVICE}`)).toBe(true);
+      expect(renewed).toMatchObject({ ok: true, posted: { pr: 53 } });
+      expect(refused.error?.message.endsWith(`）。${NEW_COMMIT_ADVICE}`)).toBe(true);
+    },
+  );
+
+  it('今回の報告のコミットが開始の記録と違う実行は、報告のコミットでの流し直しを案内し、そのとおりにすると投稿できる', async () => {
+    const workspace = await createStoredRun({ startSha: OTHER_SHA });
+
+    const refused = await run(workspace.cwd, { postPr: '53' });
+    await storeRun(workspace, { runId: RERUN_ID });
+    const rerun = await run(workspace.cwd, { run: RERUN_ID, postPr: '53' });
+    await storeRun(workspace, { runId: LAST_RUN_ID, sha: OTHER_SHA });
+    const onStartCommit = await run(workspace.cwd, { run: LAST_RUN_ID, postPr: '53' });
+
+    expect(refused).toMatchObject({
+      error: { code: 'attempts_unverifiable' },
+      attemptHistory: { code: 'current_run_broken', reason: 'report_inconsistent' },
+    });
+    expect(rerun).toMatchObject({ ok: true, posted: { pr: 53 } });
+    expect(onStartCommit).toMatchObject({ error: { code: 'attempts_unverifiable' } });
+    expect(refused.error?.message.endsWith(`）。報告のコミット ${SHA} で、${RERUN_ADVICE}`)).toBe(
+      true,
+    );
+  });
+
+  it('今回の報告を読めない実行は、同じコミットで流し直しても投稿を断られるので、新しいコミットを案内する', async () => {
+    const workspace = await createStoredRun({ sha: OTHER_SHA });
+    breakReport(workspace, RUN_ID);
+
+    const refused = await run(workspace.cwd, { postPr: '53' });
+    await storeRun(workspace, { runId: RERUN_ID, sha: OTHER_SHA });
+    const rerun = await run(workspace.cwd, { run: RERUN_ID, postPr: '53' });
+    await storeRun(workspace, { runId: LAST_RUN_ID });
+    const renewed = await run(workspace.cwd, { run: LAST_RUN_ID, postPr: '53' });
+
+    expect(refused).toMatchObject({ exitCode: 2, error: { code: 'report_invalid' } });
+    expect(rerun).toMatchObject({
+      error: { code: 'attempts_unverifiable' },
+      attemptHistory: {
+        status: 'evaluated',
+        brokenRuns: [{ runId: RUN_ID, reason: 'report_unreadable' }],
+      },
+    });
+    expect(renewed).toMatchObject({ ok: true, posted: { pr: 53 } });
+    expect(refused.error?.message).toContain(`読めません。${NEW_COMMIT_ADVICE}（`);
+  });
+
+  it.each([
+    {
+      label: '保存先に無い',
+      prepare: async () => {
+        const workspace = createWorkspace();
+        writeRun(workspace.cwd, RUN_ID, '{');
+        return workspace;
+      },
+    },
+    {
+      label: '部分実行の',
+      prepare: async () => {
+        const workspace = await createStoredRun({ spec: 'a.spec.ts' });
+        breakReport(workspace, RUN_ID);
+        return workspace;
+      },
+    },
+    {
+      label: '開始の記録も無い',
+      prepare: async () => {
+        const workspace = await createStoredRun();
+        breakReport(workspace, RUN_ID);
+        rmSync(join(linkOf(workspace), 'started.json'));
+        return workspace;
+      },
+    },
+  ])(
+    '$label実行の報告を読めないときは、前の試行に数えないので流し直しを案内する',
+    async ({ prepare }) => {
+      const workspace = await prepare();
+
+      const refused = await run(workspace.cwd, { postPr: '53' });
+      await storeRun(workspace, { runId: RERUN_ID });
+      const rerun = await run(workspace.cwd, { run: RERUN_ID, postPr: '53' });
+
+      expect(refused.error?.code).toBe('report_invalid');
+      expect(refused.error?.message).toContain('読めません。keel qa run を実行し直してください（');
+      expect(rerun).toMatchObject({ ok: true, posted: { pr: 53 } });
+    },
+  );
+
   it('保存先の一覧を読めなければ、パスを出さずに投稿を断る', async () => {
     const workspace = await createStoredRun();
     const repoRunsDir = repoRunsDirOf(workspace);
