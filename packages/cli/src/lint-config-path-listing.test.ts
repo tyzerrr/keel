@@ -90,7 +90,10 @@ const newFakeExec =
       exitCode,
       stdout,
       stderr = '',
-    } = params.command === 'git' ? listing : { exitCode: 0, stdout: '' };
+    } = params.command === 'git' &&
+    (listing.exitCode !== 0 || !params.args.some((arg) => arg === '--stage'))
+      ? listing
+      : { exitCode: 0, stdout: '' };
     return validateZodSchema(CheckResultSchema, {
       status: exitCode === 0 ? 'passed' : 'failed',
       ok: exitCode === 0,
@@ -207,6 +210,7 @@ describe('Git に入っているパスの綴り', () => {
 
     expect(calls.filter(({ command }) => command === 'git').map(({ args }) => args)).toEqual([
       ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+      ['ls-files', '-z', '--stage'],
     ]);
     expect(listProblemPaths(checks.find(({ name }) => name === 'config'))).toEqual([
       'apps/api/src/only-listed.TS',
