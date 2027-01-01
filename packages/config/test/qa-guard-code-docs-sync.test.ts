@@ -184,6 +184,38 @@ describe('ガードの文面と、手順書が分岐に使う句の同期', () =
     },
   );
 
+  it.each([
+    {
+      branch: '「綴りだけが違う名前」',
+      end: '`forbidden_qa_artifact_tracked`',
+      frozen: 'frozenAliases',
+      added: 'addedAliases',
+    },
+    {
+      branch: '`tracked_link_or_submodule` は、',
+      end: '`project_not_at_git_root`',
+      frozen: 'frozenLinks',
+      added: 'addedLinks',
+    },
+  ])(
+    'keel-qa の $branch の直し方は、凍結し直すかどうかがガードの文面と同じである',
+    ({ branch, end, frozen, added }) => {
+      const [, section = ''] = readFileSync(
+        join(REPOSITORY_ROOT, '.claude/skills/keel-qa/SKILL.md'),
+        'utf8',
+      ).split(branch);
+      const [frozenGuide = '', addedGuide = ''] = section
+        .slice(0, section.indexOf(end))
+        .split(`「${ADDED_PHRASE}」`);
+
+      expect(reasons.get(frozen)).toContain('凍結し直してください');
+      expect(frozenGuide).toContain(`「${FROZEN_PHRASE}」`);
+      expect(frozenGuide).toContain('凍結し直す');
+      expect(reasons.get(added)).toContain('凍結し直さず');
+      expect(addedGuide).toContain('凍結し直さず');
+    },
+  );
+
   it.each(['tracked_link_or_submodule', 'project_not_at_git_root', 'qa_sha_not_ancestor'])(
     'L6 は、オーケストレーターが扱う %s の返却を、次の L5 へ渡さない',
     (code) => {
@@ -236,6 +268,37 @@ describe('ガードが守る設定の一覧と、ループ側の手順書の同�
         (name) => !listed.includes(`\`${name}\``) && !listed.includes(`\`${name}/\``),
       );
       expect(missing, `守る設定の一覧に足りない名前があります: ${line.slice(0, 80)}`).toEqual([]);
+    });
+  });
+});
+
+describe('ガードが秘密を確かめさせる設定と、ループ側の手順書の同期', () => {
+  const source = readGuardSource();
+  const secretFree =
+    source.match(
+      /const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set\(\[([^\]]*)\]\)/,
+    )?.[1] ?? '';
+  const rootTsconfigs = readNameList(source, 'ROOT_TSCONFIG_PATHS');
+  const names = readNameList(source, 'PROTECTED_CONFIG_PATHS').filter(
+    (name) => !secretFree.includes(`'${name}'`),
+  );
+
+  it('秘密を確かめなくてよい設定をソースから読み取れる', () => {
+    expect(secretFree).toContain("'keel.config.json'");
+    expect(secretFree).toContain('...ROOT_TSCONFIG_PATHS');
+    expect(names).toContain('.npmrc');
+  });
+
+  it('秘密を含みうる設定として、tsconfig が指す先までの名前が並んでいる', () => {
+    const listed = (
+      readFileSync(join(REPOSITORY_ROOT, '.claude/skills/keel-qa-loop/SKILL.md'), 'utf8').match(
+        /ただし ([^。]*)は認証情報などの秘密を含みうる/,
+      )?.[1] ?? ''
+    ).replaceAll('`.pnpmfile.*`', '`.pnpmfile.cjs`・`.pnpmfile.mjs`');
+
+    expect(names.filter((name) => !listed.includes(`\`${name}\``))).toEqual([]);
+    ['extends', 'references', ...rootTsconfigs].forEach((name) => {
+      expect(listed).toContain(`\`${name}\``);
     });
   });
 });
