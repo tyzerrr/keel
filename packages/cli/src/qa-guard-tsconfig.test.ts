@@ -36,8 +36,11 @@ const linkPackage = (cwd: string, name: string, target: string): void => {
 
 const ROOT_ENTRIES = ['tsconfig.json', 'jsconfig.json'];
 
+const collectFrom = (cwd: DirectoryPath, suite: readonly string[]): readonly string[] =>
+  collectTsconfigPaths(cwd, suite)._unsafeUnwrap();
+
 const collectBeyondRoot = (cwd: DirectoryPath): readonly string[] =>
-  collectTsconfigPaths(cwd, [])
+  collectFrom(cwd, [])
     .filter((path) => !ROOT_ENTRIES.includes(path))
     .toSorted();
 
@@ -53,7 +56,7 @@ describe('collectTsconfigPaths', () => {
       [beside('a.json')]: { extends: './d.json' },
     });
 
-    expect(collectTsconfigPaths(cwd, suite).toSorted()).toEqual(
+    expect(collectFrom(cwd, suite).toSorted()).toEqual(
       [
         ...new Set([...ROOT_ENTRIES, entry]),
         ...['a.json', 'b.json', 'c.json', 'd.json'].map(beside),
@@ -62,7 +65,7 @@ describe('collectTsconfigPaths', () => {
   });
 
   it('入口は、ファイルが無くても返す', () => {
-    expect(collectTsconfigPaths(createTempDir(), [])).toEqual(ROOT_ENTRIES);
+    expect(collectFrom(createTempDir(), [])).toEqual(ROOT_ENTRIES);
   });
 
   it('渡されていない e2e/ の tsconfig と、どこからも指されない tsconfig.base.json は、入口にしない', () => {
@@ -78,7 +81,7 @@ describe('collectTsconfigPaths', () => {
     const entry = 'e2e/node_modules/lib/tsconfig.json';
     const cwd = createProject({ [entry]: { extends: '../../../a.json' } });
 
-    expect(collectTsconfigPaths(cwd, [entry])).toEqual([...ROOT_ENTRIES, entry, 'a.json']);
+    expect(collectFrom(cwd, [entry])).toEqual([...ROOT_ENTRIES, entry, 'a.json']);
   });
 
   it('.. で始まる名前のディレクトリは、案件の外とみなさない', () => {
@@ -94,7 +97,7 @@ describe('collectTsconfigPaths', () => {
       'b.json': { references: [{ path: './a.json' }] },
     });
 
-    expect(collectTsconfigPaths(cwd, [])).toEqual([...ROOT_ENTRIES, 'a.json', 'b.json']);
+    expect(collectFrom(cwd, [])).toEqual([...ROOT_ENTRIES, 'a.json', 'b.json']);
   });
 
   it.each([
@@ -342,9 +345,9 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
     },
     { label: '実体の場所から上がった先', reference: '../other/base.json', found: [] },
   ])(
-    'リンクをくぐらないファイルを 110 個読んだ後でも、.. はリンクの側の場所からたどる（$label）',
+    'リンクをくぐらないファイルを 1,001 個読んだ後でも、.. はリンクの側の場所からたどる（$label）',
     ({ reference, found }) => {
-      const plain = Array.from({ length: 110 }, (_, index) => `plain/${index}.json`);
+      const plain = Array.from({ length: 1001 }, (_, index) => `plain/${index}.json`);
       const cwd = createProject({
         'tsconfig.json': { extends: [...plain.map((path) => `./${path}`), './first.json'] },
         ...Object.fromEntries(plain.map((path) => [path, {}])),
@@ -365,7 +368,7 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
   it.each([
     { depth: 4, missing: 0 },
     { depth: 12, missing: 0 },
-    { depth: 4, missing: 120 },
+    { depth: 4, missing: 300 },
   ])(
     'リンクを $depth 回くぐった先でも、.. はリンクの側の場所からたどる（今は無いファイルの指定が $missing 個）',
     ({ depth, missing }) => {
@@ -409,7 +412,128 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
     ]);
   });
 
-  it('リンク越しに指し合う組み合わせが増え続けても、実体のファイルを返して終わる', () => {
+  const createSharedChain = (count: number): DirectoryPath => {
+    const cwd = createProject({
+      'tsconfig.json': { extends: `${NAME}/0.json` },
+      ...Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [
+          `${SHARED}/${index}.json`,
+          { extends: index + 1 < count ? `./${index + 1}.json` : '../../../configs/last.json' },
+        ]),
+      ),
+      'configs/last.json': { extends: './next.json' },
+      'configs/next.json': {},
+    });
+    linkPackage(cwd, NAME, join(cwd, SHARED));
+    return cwd;
+  };
+
+  it.each([100, 101, 102, 999, 1000])(
+    'リンク越しに %d 個のファイルを順に読んでも、最後の .. までリンクの側の場所からたどる',
+    (count) => {
+      const paths = collectBeyondRoot(createSharedChain(count));
+
+      expect(paths.filter((path) => path.startsWith(`${SHARED}/`))).toHaveLength(count);
+      expect(paths.filter((path) => path.startsWith('configs/'))).toEqual([
+        'configs/last.json',
+        'configs/next.json',
+      ]);
+    },
+  );
+
+  it('リンク越しに読むファイルが 1,001 個になると、確かめ切れないものとして、実体のファイルを返す', () => {
+    const paths = collectTsconfigPaths(createSharedChain(1001), [])._unsafeUnwrapErr();
+
+    expect(paths.toSorted()).toEqual(
+      Array.from({ length: 1001 }, (_, index) => `${SHARED}/${index}.json`).toSorted(),
+    );
+  });
+
+  const createPackagesSharingConfig = (count: number): DirectoryPath => {
+    const names = Array.from({ length: count }, (_, index) => `packages/p${index}`);
+    const cwd = createProject({
+      'tsconfig.json': { references: names.map((name) => ({ path: `./${name}/tsconfig.json` })) },
+      ...Object.fromEntries(
+        names.flatMap((name) => [
+          [`${name}/tsconfig.json`, { extends: `${NAME}/a.json` }],
+          [`${name}/configs/own.json`, {}],
+        ]),
+      ),
+      [`${SHARED}/a.json`]: { extends: './b.json' },
+      [`${SHARED}/b.json`]: { extends: './c.json' },
+      [`${SHARED}/c.json`]: { extends: './d.json' },
+      [`${SHARED}/d.json`]: { extends: '../../../configs/own.json' },
+    });
+    names.forEach((name) => {
+      linkPackage(join(cwd, name), NAME, join(cwd, SHARED));
+    });
+    return cwd;
+  };
+
+  it('250 個のパッケージが 4 段の共有設定を読んでも（リンク越しに 1,000 個）、それぞれの側の設定をすべて返す', () => {
+    expect(
+      collectBeyondRoot(createPackagesSharingConfig(250)).filter((path) =>
+        path.endsWith('/configs/own.json'),
+      ),
+    ).toHaveLength(250);
+  });
+
+  it('251 個のパッケージが 4 段の共有設定を読むと、同じ実体のファイルでもリンク越しの数で数えて止める', () => {
+    expect(
+      collectTsconfigPaths(createPackagesSharingConfig(251), [])._unsafeUnwrapErr().toSorted(),
+    ).toEqual(['a', 'b', 'c', 'd'].map((name) => `${SHARED}/${name}.json`));
+  });
+
+  it('1,001 個のファイルが同じファイルをリンク越しに指しても、1 個と数える', () => {
+    const plain = Array.from({ length: 1001 }, (_, index) => `plain/${index}.json`);
+    const cwd = createProject({
+      'tsconfig.json': { extends: plain.map((path) => `./${path}`) },
+      ...Object.fromEntries(
+        plain.map((path) => [path, { extends: `../node_modules/${NAME}/base.json` }]),
+      ),
+      [`${SHARED}/base.json`]: { extends: '../../../configs/shared.json' },
+      'configs/shared.json': {},
+    });
+    linkPackage(cwd, NAME, join(cwd, SHARED));
+
+    expect(collectBeyondRoot(cwd)).toContain('configs/shared.json');
+  });
+
+  it('リンクの先のファイルどうしが指し合っていても、同じファイルを数え直さずに終わる', () => {
+    const cwd = createProject({
+      'tsconfig.json': { extends: `${NAME}/a.json` },
+      [`${SHARED}/a.json`]: { extends: './b.json' },
+      [`${SHARED}/b.json`]: { extends: ['./a.json', '../../../configs/shared.json'] },
+      'configs/shared.json': {},
+    });
+    linkPackage(cwd, NAME, join(cwd, SHARED));
+
+    expect(collectBeyondRoot(cwd)).toEqual([
+      `${NAME}/a.json`,
+      'configs/shared.json',
+      `${SHARED}/a.json`,
+      `${SHARED}/b.json`,
+    ]);
+  });
+
+  it('リンク越しに読む実体が案件の外にあれば、確かめ切れないものとして、リンクの側のパスを返す', () => {
+    const outside = createProject(
+      Object.fromEntries(
+        Array.from({ length: 1001 }, (_, index) => [
+          `${index}.json`,
+          { extends: `./${index + 1}.json` },
+        ]),
+      ),
+    );
+    const cwd = createProject({ 'tsconfig.json': { extends: './shared/0.json' } });
+    symlinkSync(outside, join(cwd, 'shared'));
+
+    expect(collectTsconfigPaths(cwd, [])._unsafeUnwrapErr()).toContain('shared/0.json');
+  });
+
+  it('リンク越しに指し合う組み合わせが増え続けるなら、確かめ切れないものとして終わる', {
+    timeout: 20_000,
+  }, () => {
     const names = ['a', 'b'];
     const cwd = createProject({
       'tsconfig.json': { extends: ['a/base.json', './l/r/l/base.json'] },
@@ -430,9 +554,11 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
     symlinkSync('.', join(cwd, 'l'));
     symlinkSync('.', join(cwd, 'r'));
 
-    expect(collectBeyondRoot(cwd)).toEqual(
-      expect.arrayContaining(['base.json', 'packages/a/base.json', 'packages/b/base.json']),
-    );
+    expect(collectTsconfigPaths(cwd, [])._unsafeUnwrapErr().toSorted()).toEqual([
+      'base.json',
+      'packages/a/base.json',
+      'packages/b/base.json',
+    ]);
   });
 
   it('リンクの先の実体のファイルからも、先へたどる', () => {
@@ -499,7 +625,7 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
     });
     linkPackage(cwd, NAME, join(cwd, SHARED));
 
-    expect(collectTsconfigPaths(cwd, ['e2e/tsconfig.json'])).toEqual([
+    expect(collectFrom(cwd, ['e2e/tsconfig.json'])).toEqual([
       ...ROOT_ENTRIES,
       'e2e/tsconfig.json',
       `e2e/${NAME}/base.json`,
