@@ -393,6 +393,37 @@ describe('ガードが守る設定の一覧と、ループ側の手順書の同�
   });
 });
 
+describe('ガードが秘密を確かめさせる設定と、ループ側の手順書の同期', () => {
+  const source = readGuardSource();
+  const secretFree =
+    source.match(
+      /const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set\(\[([^\]]*)\]\)/,
+    )?.[1] ?? '';
+  const rootTsconfigs = readNameList(source, 'ROOT_TSCONFIG_PATHS');
+  const names = readNameList(source, 'PROTECTED_CONFIG_PATHS').filter(
+    (name) => !secretFree.includes(`'${name}'`),
+  );
+
+  it('秘密を確かめなくてよい設定をソースから読み取れる', () => {
+    expect(secretFree).toContain("'keel.config.json'");
+    expect(secretFree).toContain('...ROOT_TSCONFIG_PATHS');
+    expect(names).toContain('.npmrc');
+  });
+
+  it('秘密を含みうる設定として、tsconfig が指す先までの名前が並んでいる', () => {
+    const listed = (
+      readFileSync(join(REPOSITORY_ROOT, '.claude/skills/keel-qa-loop/SKILL.md'), 'utf8').match(
+        /ただし ([^。]*)は認証情報などの秘密を含みうる/,
+      )?.[1] ?? ''
+    ).replaceAll('`.pnpmfile.*`', '`.pnpmfile.cjs`・`.pnpmfile.mjs`');
+
+    expect(names.filter((name) => !listed.includes(`\`${name}\``))).toEqual([]);
+    ['extends', 'references', ...rootTsconfigs].forEach((name) => {
+      expect(listed).toContain(`\`${name}\``);
+    });
+  });
+});
+
 describe('ガードの .git の文面と、手順書の同期', () => {
   const HIDDEN_PHRASE = '.git という名前のもの';
 
