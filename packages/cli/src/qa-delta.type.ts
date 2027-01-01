@@ -41,6 +41,10 @@ export type QaDeltaRequest = {
   readonly testedSha: QaSha;
 };
 
+export type QaCheckedDelta = Pick<QaDeltaRequest, 'prHeadSha' | 'testedSha'> & {
+  readonly delta: QaDelta;
+};
+
 export type QaDeltaDeps = {
   readonly exec: ExecRunner;
 };
