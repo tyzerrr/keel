@@ -1276,7 +1276,10 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
 
 describe('verifyQaShaGuards (Git のルートに無い案件)', () => {
   const describeNestedProject = (prefix: string): string =>
-    `案件が Git のリポジトリのルートに無いため、案件の外にある設定が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。案件を Git のリポジトリのルートに置いてコミットし、そのコミット以降で QA を凍結し直してください: ${prefix}`;
+    `実行した場所が Git のリポジトリのルートではないため、その外にある設定が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。案件のルートで実行していないなら、案件のルートで実行し直してください。案件のルートで実行しているなら、案件を Git のリポジトリのルートに置いてコミットし、そのコミット以降で QA を凍結し直してください: ${prefix}`;
+
+  const OUTSIDE_WORK_TREE_MESSAGE =
+    '実行した場所が Git の作業ツリーの外にあるため（core.worktree などの設定で、作業ツリーが別の場所を向いています）、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、その設定を外してください';
 
   const createNestedProject = (path: string) => {
     const { cwd: repoRoot } = createQaRepo();
@@ -1307,7 +1310,7 @@ describe('verifyQaShaGuards (Git のルートに無い案件)', () => {
     const { repoRoot, project, qaSha } = createNestedProject('app');
     writeFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'packages: []\n');
     writeFileSync(join(project, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
-    symlinkSync('package.json', join(project, 'linked.json'));
+    symlinkSync('../package.json', join(project, 'e2e', 'linked.json'));
     commitAll(repoRoot, 'chore: change');
     git(repoRoot, ['checkout', '-q', '--orphan', 'unrelated']);
     commitAll(repoRoot, 'chore: unrelated history');
@@ -1328,12 +1331,59 @@ describe('verifyQaShaGuards (Git のルートに無い案件)', () => {
     }
   });
 
+  it.each([
+    { scope: 'config', enable: [], args: ['config', 'core.worktree'], unset: ['config'] },
+    {
+      scope: 'config.worktree',
+      enable: [['config', 'extensions.worktreeConfig', 'true']],
+      args: ['config', '--worktree', 'core.worktree'],
+      unset: ['config', '--worktree'],
+    },
+  ])(
+    '$scope の core.worktree で作業ツリーを凍結時のコピーへ向け、手元の e2e/ を書き換えると止め、設定を外すと書き換えを検出する',
+    async ({ enable, args, unset }) => {
+      const { cwd, qaSha } = createQaRepo();
+      const copy = join(createTempDir('keel-qa-copy-'), 'app');
+      git(cwd, ['worktree', 'add', '-q', '--detach', copy, qaSha]);
+      rmSync(join(copy, '.git'));
+      enable.forEach((command) => git(cwd, command));
+      git(cwd, [...args, copy]);
+      writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+      expect(git(cwd, ['status', '--porcelain'])).toBe('');
+
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        exitCode: 6,
+        category: 'guard_violation',
+        code: 'project_not_at_git_root',
+        phase: 'PREFLIGHT',
+        protectedDiff: [],
+      });
+      expect(failure.message).toBe(OUTSIDE_WORK_TREE_MESSAGE);
+
+      git(cwd, [...unset, '--unset', 'core.worktree']);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        code: 'protected_e2e_modified',
+      });
+    },
+  );
+
+  it('ルートにある案件の下の階層で実行すると、実行する場所を直す案内を文面に出す', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const below = DirectoryPathSchema.parse(join(cwd, 'e2e'));
+
+    expect((await runGuards(below, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'project_not_at_git_root',
+      message: describeNestedProject('e2e/'),
+    });
+  });
+
   it('Git のリポジトリでなければ git_failed で止める', async () => {
     const failure = (
       await runGuards(createTempDir('keel-qa-no-git-'), 'a'.repeat(40))
     )._unsafeUnwrapErr();
     expect(failure).toMatchObject({ exitCode: 3, category: 'infra_error', code: 'git_failed' });
-    expect(failure.message).toContain('rev-parse --show-prefix');
+    expect(failure.message).toContain('rev-parse --is-inside-work-tree --show-prefix');
   });
 });
 

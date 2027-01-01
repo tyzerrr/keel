@@ -533,24 +533,32 @@ const newProtectedPaths = (paths: readonly string[]): readonly QaFilePath[] =>
     return parsed.success ? [parsed.data] : [];
   });
 
-const SHOW_PREFIX_ARGS: readonly string[] = ['rev-parse', '--show-prefix'];
+const WORK_TREE_ARGS: readonly string[] = ['rev-parse', '--is-inside-work-tree', '--show-prefix'];
+
+const describeMisplacedProject = (isInsideWorkTree: boolean, prefix: string): string =>
+  isInsideWorkTree
+    ? `実行した場所が Git のリポジトリのルートではないため、その外にある設定が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。案件のルートで実行していないなら、案件のルートで実行し直してください。案件のルートで実行しているなら、案件を Git のリポジトリのルートに置いてコミットし、そのコミット以降で QA を凍結し直してください: ${prefix}`
+    : '実行した場所が Git の作業ツリーの外にあるため（core.worktree などの設定で、作業ツリーが別の場所を向いています）、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、その設定を外してください';
 
 const verifyProjectAtGitRoot = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
 ): ResultAsync<void, QaFailure> =>
-  runGit(deps, cwd, SHOW_PREFIX_ARGS).andThen((result) => {
+  runGit(deps, cwd, WORK_TREE_ARGS).andThen((result) => {
     if (!result.ok) {
-      return errAsync(gitFailure(SHOW_PREFIX_ARGS, result));
+      return errAsync(gitFailure(WORK_TREE_ARGS, result));
     }
-    return result.stdout.length === 0
+    const [inside, ...prefixLines] = result.stdout.split('\n');
+    const isInsideWorkTree = inside === 'true';
+    const prefix = prefixLines.join('\n');
+    return isInsideWorkTree && prefix.length === 0
       ? okAsync(undefined)
       : errAsync(
           newQaFailure({
             category: 'guard_violation',
             code: 'project_not_at_git_root',
             phase: 'PREFLIGHT',
-            message: `案件が Git のリポジトリのルートに無いため、案件の外にある設定が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。案件を Git のリポジトリのルートに置いてコミットし、そのコミット以降で QA を凍結し直してください: ${result.stdout}`,
+            message: describeMisplacedProject(isInsideWorkTree, prefix),
           }),
         );
   });
@@ -912,15 +920,7 @@ const collectTrackedOrDiffPaths = (
   QaFailure
 > =>
   ResultAsync.combine([
-    runGitLines(deps, cwd, [
-      'diff',
-      '--relative',
-      '--name-only',
-      '--no-renames',
-      qaSha,
-      '--',
-      ...paths,
-    ]),
+    runGitLines(deps, cwd, ['diff', '--name-only', '--no-renames', qaSha, '--', ...paths]),
     runGitFields(deps, cwd, ['ls-files', '-z', '--', ...paths]),
     runGitFields(deps, cwd, ['ls-tree', '-z', '-r', '--name-only', 'HEAD', '--', ...paths]),
   ]).map(([diffPaths, indexPaths, headPaths]) => ({
