@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { type QaFilePath, type QaUrl, QaUrlSchema } from './qa.type.ts';
+import { type QaFilePath, QaUrlSchema } from './qa.type.ts';
 import {
   type QaEvidenceAssetName,
   type QaEvidenceIssue,
@@ -16,13 +16,19 @@ import type { QaGhDeps } from './qa-gh.type.ts';
 import { type QaEvidenceSha256, type QaMarkCount, QaMarkCountSchema } from './qa-mark.type.ts';
 import type { DirectoryPath } from './runner.type.ts';
 
+export const QaEvidenceUrlSchema = QaUrlSchema.refine((url) =>
+  url.startsWith('https://'),
+).brand<'QaEvidenceUrl'>();
+
+export type QaEvidenceUrl = z.infer<typeof QaEvidenceUrlSchema>;
+
 export const GhReleaseAssetSchema = z
   .object({
     name: z.string(),
     size: QaMarkCountSchema,
     digest: z.string().nullish(),
     state: z.string(),
-    url: QaUrlSchema.refine((url) => url.startsWith('https://')),
+    url: QaEvidenceUrlSchema,
   })
   .readonly();
 
@@ -67,7 +73,7 @@ export type QaEvidenceUploadStep = {
 export type QaEvidenceReceipt = Omit<QaEvidenceUpload, 'directory'> & {
   readonly decision: 'published';
   readonly method: 'uploaded' | 'reused';
-  readonly url: QaUrl;
+  readonly url: QaEvidenceUrl;
 };
 
 export type QaEvidencePublication = QaEvidenceReceipt | QaEvidenceWithheldAudience;

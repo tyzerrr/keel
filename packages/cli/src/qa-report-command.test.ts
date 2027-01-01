@@ -574,6 +574,7 @@ describe('runQaReport の入力検証', () => {
     { options: { notes: '' }, flag: '--notes' },
     { options: { repo: 'app' }, flag: '--repo' },
     { options: { repo: '--web/x' }, flag: '--repo' },
+    { options: { repo: 'example/..' }, flag: '--repo' },
   ])('$options は invalid_options とし、$flag を示す', async ({ options, flag }) => {
     const { exec, calls } = createExec();
 
@@ -1381,6 +1382,7 @@ describe('runQaReport のやり直しの履歴', () => {
       attemptHistory: { status: 'unavailable', code },
     });
     expect(result.error?.message).toContain(`: ${reason}`);
+    expect(result.error?.message).toContain('--qa-sha を付けて keel qa run を実行し直して');
     expect(result.error?.message).not.toContain('octocat');
     expectNoStorePath(workspace, result);
     expect(calls).toHaveLength(0);
@@ -1397,6 +1399,9 @@ describe('runQaReport のやり直しの履歴', () => {
 
     expect(result).toMatchObject({ exitCode: 2, error: { code: 'attempts_unverifiable' } });
     expect(result.error?.message).toContain(': 実行記録の保存先を読めない');
+    expect(result.error?.message).toContain('読める権限');
+    expect(result.error?.message).toContain('keel qa report を実行し直して');
+    expect(result.error?.message).not.toContain('keel qa run');
     expectNoStorePath(workspace, result);
     expect(calls).toHaveLength(0);
   });

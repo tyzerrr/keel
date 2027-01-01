@@ -10,7 +10,7 @@ import {
   QaShaSchema,
 } from './qa.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
-import type { QaReportAttempts } from './qa-attempts-report.type.ts';
+import type { QaReportAttempts, QaReportAttemptsUnavailable } from './qa-attempts-report.type.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
@@ -113,6 +113,18 @@ const OPTION_MESSAGES = {
   postPr: '--post-pr には PR 番号（正の整数）を指定してください',
   repo: '--repo は <owner/name> の形式で指定してください',
 } as const satisfies Record<QaReportOptionName, string>;
+
+const RERUN_ADVICE = '--qa-sha を付けて keel qa run を実行し直してください';
+
+const UNVERIFIABLE_ADVICE = {
+  run_not_in_store: RERUN_ADVICE,
+  store_unreadable:
+    '実行記録の保存先があり、読める権限になっていることを確かめてから、keel qa report を実行し直してください',
+  current_run_missing: RERUN_ADVICE,
+  current_run_broken: RERUN_ADVICE,
+  current_run_unfinished: RERUN_ADVICE,
+  current_run_out_of_scope: RERUN_ADVICE,
+} as const satisfies Readonly<Record<QaReportAttemptsUnavailable['code'], string>>;
 
 const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
   code,
@@ -331,7 +343,7 @@ const requireVerifiableAttempts = (attempts: QaReportAttempts): Result<void, QaR
     return err(
       newIssue(
         'attempts_unverifiable',
-        `同じコミットでの試行の回数を確かめられないため投稿できません: ${describeUnavailableQaAttempts(attempts)}。--qa-sha を付けて keel qa run を実行し直してください`,
+        `同じコミットでの試行の回数を確かめられないため投稿できません: ${describeUnavailableQaAttempts(attempts)}。${UNVERIFIABLE_ADVICE[attempts.code]}`,
       ),
     );
   }
