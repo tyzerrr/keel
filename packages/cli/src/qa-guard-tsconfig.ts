@@ -9,7 +9,7 @@ const ROOT_ENTRY_PATHS: readonly string[] = ['tsconfig.json', 'jsconfig.json'];
 
 const MAX_LINK_HOPS = 40;
 
-const MAX_FILES_BEFORE_REALPATH = 100;
+const MAX_LINKED_FILES_BEFORE_REALPATH = 100;
 
 const readConfig = Result.fromThrowable(
   (path: string): unknown => ts.parseConfigFileTextToJson(path, readFileSync(path, 'utf8')).config,
@@ -120,15 +120,16 @@ const followReferences = (
   found: readonly string[],
 ): readonly string[] => {
   const added = [...new Set(pending)].filter((path) => !found.includes(path));
-  const hasTooManyFiles =
-    found.filter((path) => existsSync(path)).length >= MAX_FILES_BEFORE_REALPATH;
+  const hasTooManyLinkedFiles =
+    found.filter((path) => existsSync(path) && readNearestRealPath(path) !== path).length >=
+    MAX_LINKED_FILES_BEFORE_REALPATH;
   return added.length === 0
     ? found
     : followReferences(
         root,
         added
           .flatMap(listReferencedPaths)
-          .map((path) => (hasTooManyFiles ? readNearestRealPath(path) : path))
+          .map((path) => (hasTooManyLinkedFiles ? readNearestRealPath(path) : path))
           .filter((path) => listProtectedPaths(root, path).length > 0),
         [...found, ...added],
       );
