@@ -240,11 +240,11 @@ const attachContextMonitoring = <TPage extends KeelPage>(
   targetContext: KeelContext<TPage>,
   collector: ErrorCollector,
   trackRead: (promise: Promise<void>) => void,
-  trackPageSetup: (page: TPage, setup: Promise<void>) => void,
+  ensurePageSetup: (targetContext: KeelContext<TPage>, page: TPage) => Promise<void>,
   roleSchema: KeelTestOptions['roleSchema'],
 ): void => {
   targetContext.on('page', (page) => {
-    trackPageSetup(page, retainResponseBodiesAcrossNavigation(targetContext, page));
+    void ensurePageSetup(targetContext, page);
   });
 
   targetContext.on('console', (message) => {
@@ -397,12 +397,14 @@ const runQaFixture = async <
     pendingReads.push(promise);
   };
 
-  const trackPageSetup = (page: TPage, setup: Promise<void>): void => {
+  const ensurePageSetup = (targetContext: KeelContext<TPage>, page: TPage): Promise<void> => {
+    const setup = pageSetups.get(page) ?? retainResponseBodiesAcrossNavigation(targetContext, page);
     pageSetups.set(page, setup);
+    return setup;
   };
 
-  attachContextMonitoring(args.context, collector, trackRead, trackPageSetup, options.roleSchema);
-  await retainResponseBodiesAcrossNavigation(args.context, args.page);
+  attachContextMonitoring(args.context, collector, trackRead, ensurePageSetup, options.roleSchema);
+  await ensurePageSetup(args.context, args.page);
 
   await disableHttpCache(args.context).match(
     () => undefined,
@@ -559,7 +561,7 @@ const runQaFixture = async <
             childContext,
             collector,
             trackRead,
-            trackPageSetup,
+            ensurePageSetup,
             options.roleSchema,
           );
           return disableHttpCache(childContext)
@@ -571,7 +573,7 @@ const runQaFixture = async <
             )
             .andThen(() => ResultAsync.fromPromise(childContext.newPage(), newInternalError))
             .andThen((childPage) =>
-              ResultAsync.fromSafePromise(Promise.resolve(pageSetups.get(childPage))).map(
+              ResultAsync.fromSafePromise(ensurePageSetup(childContext, childPage)).map(
                 () => childPage,
               ),
             )

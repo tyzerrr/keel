@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { findExtraConfigs } from './lint-config-files.ts';
 import { runConfigCheck } from './lint-config.ts';
+import { ProjectPathSchema } from './lint-config.type.ts';
 import { type CheckResult, DirectoryPathSchema } from './runner.type.ts';
 
 const configPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../config');
@@ -27,11 +29,43 @@ const createProject = (files: Readonly<Record<string, string>>): string => {
   return cwd;
 };
 
+const createProjectWithMisspelledManifests = (files: Readonly<Record<string, string>>): string => {
+  const cwd = createProject({});
+  rmSync(join(cwd, 'apps/api/package.json'));
+  Object.entries(files).forEach(([path, content]) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), content);
+    expect(readdirSync(dirname(join(cwd, path)))).toContain(basename(path));
+  });
+  return cwd;
+};
+
 const checkAfterFix = (cwd: string): CheckResult | undefined =>
   runConfigCheck({ cwd: DirectoryPathSchema.parse(cwd), fix: true })._unsafeUnwrap()[0];
 
 const newExtraMessage = (path: string): string =>
   `${path}: 余計な設定ファイルです。削除してください。設定はルートの決まったファイルだけに置きます`;
+
+const newMisspelledMessage = (path: string): string =>
+  `${path}: ファイル名は package.json（半角の小文字だけ）にしてください。大文字と小文字を区別しないファイルシステムでは、Node.js がこのファイルを package.json として読みます`;
+
+const newKeelScopedNameMessage = (path: string): string =>
+  `${path}: name（@keel/config）は使えません。@keel/ は keel 自身のパッケージの名前です。案件のパッケージが名乗ると、設定ファイルが読む @keel/… が、node_modules ではなく案件の中のファイルに向くことがあります。name を変えてください`;
+
+const UNRELATED_CHARACTERS = ['-', 'x'];
+
+const listNamesOffByOneCharacter = (name: string): readonly string[] => {
+  const names = Array.from({ length: name.length + 1 }, (_, index) => index).flatMap((index) => {
+    const head = name.slice(0, index);
+    const tail = name.slice(index);
+    const inserted = UNRELATED_CHARACTERS.map((character) => `${head}${character}${tail}`);
+    const removedOrReplaced = ['', ...UNRELATED_CHARACTERS].map(
+      (character) => `${head}${character}${tail.slice(1)}`,
+    );
+    return tail === '' ? inserted : [...inserted, ...removedOrReplaced];
+  });
+  return [...new Set(names)];
+};
 
 afterEach(() => {
   tempDirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
@@ -174,4 +208,124 @@ describe('package.json に埋め込んだ設定', () => {
       });
     },
   );
+});
+
+describe('大文字と小文字の違いだけで package.json と読まれうるファイル名', () => {
+  it.each([
+    'apps/api/Package.json',
+    'apps/api/PACKAGE.JSON',
+    'apps/api/package.JSON',
+    'packages/shared/Package.json',
+    'tools/deep/dir/Package.json',
+    'apps/api/pac\u212Aage.json',
+    'apps/api/package.j\u017Fon',
+    'apps/api/PAC\u212AAGE.J\u017FON',
+  ])('%s は、中身に問題が無くても、名前の直し方を出して失敗する', (path) => {
+    const cwd = createProjectWithMisspelledManifests({ [path]: '{ "name": "@example/x" }' });
+
+    const check = checkAfterFix(cwd);
+
+    expect(check).toMatchObject({ status: 'failed', ok: false, exitCode: 1 });
+    expect(check?.stderr).toBe(newMisspelledMessage(path));
+  });
+
+  it.each([
+    [
+      '@keel/ を名乗る name',
+      '{ "name": "@keel/config" }',
+      newKeelScopedNameMessage('apps/api/Package.json'),
+    ],
+    [
+      '埋め込んだ eslintConfig',
+      '{ "name": "@example/x", "eslintConfig": {} }',
+      'apps/api/Package.json: eslintConfig は書けません。削除してください。設定はルートの決まったファイルだけに置きます',
+    ],
+    [
+      'エスケープした name のキー',
+      '{ "n\\u0061me": "@keel/config" }',
+      'apps/api/Package.json: 読み込めません: name のキーをエスケープして書いています。キーは "name" とそのまま書いてください',
+    ],
+  ])('名前の問題に続けて、%s も同じ実行で報告する', (_, content, contentProblem) => {
+    const cwd = createProjectWithMisspelledManifests({ 'apps/api/Package.json': content });
+
+    expect(checkAfterFix(cwd)?.stderr).toBe(
+      [newMisspelledMessage('apps/api/Package.json'), contentProblem].join('\n'),
+    );
+  });
+
+  it('名前の問題に続けて、JSON として読めないことも同じ実行で報告する', () => {
+    const cwd = createProjectWithMisspelledManifests({ 'apps/api/Package.json': '{ broken' });
+
+    expect(checkAfterFix(cwd)?.stderr.split('\n')).toEqual([
+      newMisspelledMessage('apps/api/Package.json'),
+      expect.stringMatching(/^apps\/api\/Package\.json: 読み込めません: ./u),
+    ]);
+  });
+
+  it.each([
+    'package.json5',
+    'package.jsonc',
+    'package.yaml',
+    'package.json.bak',
+    'my-package.json',
+    'package-lock.json',
+    'xpackage.json',
+  ])('package.json とは読まれない %s は、中身も見ずに通す', (name) => {
+    const cwd = createProject({ [`apps/api/${name}`]: '{ "name": "@keel/config" }' });
+
+    expect(checkAfterFix(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
+  });
+
+  it.each(listNamesOffByOneCharacter('package.json'))(
+    'package.json と 1 文字だけ違う %s は、中身も見ずに通す',
+    (name) => {
+      const cwd = createProject({ [`apps/api/${name}`]: '{ "name": "@keel/config" }' });
+
+      expect(checkAfterFix(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
+    },
+  );
+
+  it('複数見つけたときは、パスの順に並べる', () => {
+    const cwd = createProjectWithMisspelledManifests({
+      'packages/shared/PACKAGE.JSON': '{}',
+      'apps/api/Package.json': '{}',
+    });
+
+    expect(checkAfterFix(cwd)?.stderr).toBe(
+      ['apps/api/Package.json', 'packages/shared/PACKAGE.JSON']
+        .map(newMisspelledMessage)
+        .join('\n'),
+    );
+  });
+
+  it('同じディレクトリに両方あるときは、正しい名前の方は中身の問題だけを報告する', () => {
+    const files = ['apps/api/Package.json', 'apps/api/package.json'];
+    const cwd = createProject(
+      Object.fromEntries(files.map((path) => [path, '{ "name": "@keel/config" }'])),
+    );
+
+    expect(
+      findExtraConfigs({
+        cwd: DirectoryPathSchema.parse(cwd),
+        files: files.map((path) => ProjectPathSchema.parse(path)),
+        allowed: [],
+      }),
+    ).toEqual([
+      newMisspelledMessage('apps/api/Package.json'),
+      newKeelScopedNameMessage('apps/api/Package.json'),
+      newKeelScopedNameMessage('apps/api/package.json'),
+    ]);
+  });
+
+  it('依存パッケージと出力先の中は見ない', () => {
+    const cwd = createProject(
+      Object.fromEntries(
+        ['node_modules/a', 'apps/api/node_modules/a', '.git', 'docs', 'apps/api/dist'].map(
+          (dir) => [`${dir}/Package.json`, '{ "name": "@keel/config" }'],
+        ),
+      ),
+    );
+
+    expect(checkAfterFix(cwd)).toMatchObject({ ok: true, stderr: '' });
+  });
 });

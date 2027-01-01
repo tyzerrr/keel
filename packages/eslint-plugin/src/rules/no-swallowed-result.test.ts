@@ -17,6 +17,10 @@ const ruleTester = new RuleTester({
 
 const filename = '/repo/packages/runtime/src/invoice.ts';
 
+const tsxFilename = '/repo/apps/web/src/features/invoices/InvoicePage.tsx';
+
+const jsxLanguageOptions = { parserOptions: { ecmaFeatures: { jsx: true } } };
+
 const neverthrowImport = "import { ok, okAsync, err, errAsync } from 'neverthrow';\n";
 
 ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
@@ -80,6 +84,18 @@ ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
       name: 'orElse がエラー引数で分岐して条件式で ok / err を返すのは許可される',
       filename,
       code: `${neverthrowImport}export const f = (r: R) => r.orElse((e) => (e.kind === 'NotFound' ? ok(0) : err(e)));`,
+    },
+    {
+      name: 'JSX のあるファイルで、pragma と同じ名前の引数を JSX の中で読む orElse は許可される',
+      filename: tsxFilename,
+      languageOptions: jsxLanguageOptions,
+      code: `${neverthrowImport}export const View = () => load().orElse((React) => ok(<p>{React.message}</p>));`,
+    },
+    {
+      name: 'pragma と同じ名前の引数を JSX の要素名として読む orElse は許可される',
+      filename: tsxFilename,
+      languageOptions: jsxLanguageOptions,
+      code: `${neverthrowImport}export const View = () => load().orElse((React) => ok(<React.Fallback />));`,
     },
     {
       name: '0 引数でも ok 以外 (別の Result 生成関数) を返す orElse は許可される',
@@ -434,6 +450,34 @@ ruleTester.run('no-swallowed-result', noSwallowedResultRule, {
       filename: '/repo/packages/runtime/src/test-helpers.ts',
       code: 'r.unwrapOr(0);',
       errors: [{ messageId: 'noUnwrapOr' }],
+    },
+    {
+      name: 'JSX のあるファイルで、読まない引数に pragma と同じ名前を付けた orElse も禁止',
+      filename: tsxFilename,
+      languageOptions: jsxLanguageOptions,
+      code: `${neverthrowImport}export const View = () => load().orElse((React) => ok(<i />));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'フラグメントだけのファイルで、読まない引数に pragma と同じ名前を付けた orElse も禁止',
+      filename: tsxFilename,
+      languageOptions: jsxLanguageOptions,
+      code: `${neverthrowImport}export const View = () => load().orElse((React) => ok(<></>));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: 'pragma を h に変えた設定で、読まない引数を h と名付けた orElse も禁止',
+      filename: tsxFilename,
+      languageOptions: { parserOptions: { ecmaFeatures: { jsx: true }, jsxPragma: 'h' } },
+      code: `${neverthrowImport}export const View = () => load().orElse((h) => ok(<i />));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
+    },
+    {
+      name: '分割代入で受けた読まない引数に pragma と同じ名前を付けた orElse も禁止',
+      filename: tsxFilename,
+      languageOptions: jsxLanguageOptions,
+      code: `${neverthrowImport}export const View = () => load().orElse(({ React }) => ok(<i />));`,
+      errors: [{ messageId: 'noSilentOrElse' }],
     },
   ],
 });

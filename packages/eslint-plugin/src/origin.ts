@@ -1,5 +1,6 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import {
+  isDeclarationName,
   readImportedName,
   readMemberPropertyName,
   readPropertyKeyName,
@@ -401,7 +402,7 @@ const searchVariableUses = (
     }
     const holdsObject = alias.path.length <= path.length;
     for (const { identifier, isValueReference } of alias.variable.references) {
-      const isDeclaration = alias.variable.defs.some(({ name }) => name === identifier);
+      const isDeclaration = isDeclarationName(identifier, alias.variable);
       const found =
         isValueReference && !isDeclaration ? listObjectUses(identifier, alias, reader) : [];
       collect(holdsObject ? found : found.filter(({ kind }) => kind !== 'escape'));

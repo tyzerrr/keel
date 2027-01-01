@@ -5,21 +5,23 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   newInternalError,
+  newNotFoundError,
   validateZodSchema,
   type InternalError,
   type InvalidArgumentError,
+  type NotFoundError,
 } from '@keel/runtime';
-import { Result, ResultAsync } from 'neverthrow';
+import { err, Result, ResultAsync } from 'neverthrow';
 import {
   CheckResultSchema,
   CommandNameSchema,
   ExecParamsSchema,
   type CheckResult,
   type CommandName,
-  type DirectoryPath,
   type EnvName,
   type ExecParams,
   type ExecParamsInput,
+  type ToolBinName,
 } from './runner.type.ts';
 
 const TIMEOUT_EXIT_CODE = 124;
@@ -42,7 +44,7 @@ const ALLOWED_ENV_KEYS: readonly string[] = [
   'SYSTEMROOT',
 ];
 
-const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const cliBinDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules', '.bin');
 
 const buildChildEnv = (params: {
   readonly sourceEnv: NodeJS.ProcessEnv;
@@ -83,19 +85,14 @@ const signalProcessGroup = (leaderPid: number | undefined, signal: NodeJS.Signal
 export const parseExecParams = (raw: ExecParamsInput): Result<ExecParams, InvalidArgumentError> =>
   validateZodSchema(ExecParamsSchema, raw);
 
-export const resolveBin = (cwd: DirectoryPath, binName: CommandName): CommandName => {
-  const candidates = [
-    join(cwd, 'node_modules', '.bin', binName),
-    join(cliRoot, 'node_modules', '.bin', binName),
-    join(cliRoot, '..', '..', 'node_modules', '.bin', binName),
-  ];
-  const found = candidates.find((candidate) => existsSync(candidate));
-  return found === undefined
-    ? binName
-    : validateZodSchema(CommandNameSchema, found).match(
-        (command) => command,
-        () => binName,
-      );
+export const resolveBin = (binName: ToolBinName): Result<CommandName, NotFoundError> => {
+  const binPath = join(cliBinDir, binName);
+  const missing = newNotFoundError(
+    `keel の側に ${binName} が見つかりません。探した場所: ${cliBinDir}。案件の node_modules/.bin と PATH は使いません。keel のリポジトリで pnpm install を実行してください`,
+  );
+  return existsSync(binPath)
+    ? validateZodSchema(CommandNameSchema, binPath).mapErr(() => missing)
+    : err(missing);
 };
 
 export const runExec = (params: ExecParams): ResultAsync<CheckResult, InternalError> => {

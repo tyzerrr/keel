@@ -119,6 +119,20 @@ describe('アプリ向けプリセットの対象', () => {
     ]);
   });
 
+  it('JSX のために足される参照を数えず、React と名付けた apiGet の import を 1 回だけ報告する', async () => {
+    const messages = await lint(
+      newKeelEslintConfig(),
+      'apps/web/src/features/invoices/components/invoice-page.tsx',
+      "import { apiGet as React } from '@keel/ui';\n\nexport const View = () => <i />;\n",
+    );
+    expect(messages.map(({ ruleId }) => ruleId)).toEqual(['@keel/static-web-api-call']);
+  });
+
+  it.each(['tsx', 'jsx'])('.%s の解析で JSX の pragma を無効にする', async (extension) => {
+    const config = await computeConfig(newKeelEslintConfig(), `apps/web/src/x.${extension}`);
+    expect(config).toMatchObject({ languageOptions: { parserOptions: { jsxPragma: null } } });
+  });
+
   it.each(['apps/web/x', 'e2e/x', 'e2e/x.spec', 'e2e/qa/x.qa.spec'])(
     'apps/*/src・packages/*/src 以外の %s.jsx の計算済み設定が .tsx と同じになる',
     async (basePath) => {
@@ -209,6 +223,11 @@ describe('@keel/architecture の対象', () => {
     expect(messages.map(({ ruleId }) => ruleId)).toEqual(['@keel/web-directory-structure']);
   });
 
+  it.each(['tsx', 'jsx'])('.%s の解析で JSX の pragma を無効にする', async (extension) => {
+    const config = await computeConfig(keelArchitectureEslintConfig, `apps/web/src/x.${extension}`);
+    expect(config).toMatchObject({ languageOptions: { parserOptions: { jsxPragma: null } } });
+  });
+
   it('.jsx の計算済み設定が .tsx と同じになる', async () => {
     const tsxConfig = await computeConfig(keelArchitectureEslintConfig, 'apps/web/src/x.tsx');
     expect(tsxConfig).toMatchObject({
@@ -225,6 +244,102 @@ const OxlintOverridesSchema = z.object({
 });
 
 describe('JSON・正規表現のテスト拡張子一覧が定義元と一致している', () => {
+  const SAMPLE_PLACES = [
+    'apps/api/src/usecase/interactors',
+    'apps/api/src/adapter/infrastructure/db/repositories',
+  ];
+
+  const findExtensionGaps = (pattern: string): readonly string[] => {
+    const regex = new RegExp(pattern);
+    const places = SAMPLE_PLACES.map((place) => {
+      const samples = SOURCE_EXTENSIONS.flatMap((ext) => [
+        `${place}/sample.test.${ext}`,
+        `${place}/sample.spec.${ext}`,
+      ]);
+      const unmatched = samples.filter((sample) => !regex.test(sample));
+      return { unmatched, isOutOfScope: unmatched.length === samples.length };
+    });
+    if (places.every(({ isOutOfScope }) => isOutOfScope)) {
+      return [
+        'どの置き場所にも一致しません。SAMPLE_PLACES に、この正規表現の置き場所を足してください。',
+      ];
+    }
+    return places.flatMap(({ unmatched, isOutOfScope }) => (isOutOfScope ? [] : unmatched));
+  };
+
+  it.each([
+    [
+      '置き場所を限らず全拡張子に一致する正規表現は、問題なし',
+      '\\.(test|spec)\\.[cm]?[jt]sx?$',
+      [],
+    ],
+    [
+      'リポジトリ側だけで全拡張子に一致する正規表現は、問題なし',
+      '^apps/api/src/adapter/infrastructure/.*\\.(test|spec)\\.[cm]?[jt]sx?$',
+      [],
+    ],
+    [
+      'ユースケース側だけで全拡張子に一致する正規表現は、問題なし',
+      '^apps/api/src/usecase/interactors/(.+)\\.(test|spec)\\.[cm]?[jt]sx?$',
+      [],
+    ],
+    [
+      'リポジトリ側だけが対象で .mts が欠けると、リポジトリ側の .mts を報告する',
+      '^apps/api/src/adapter/infrastructure/.*\\.(test|spec)\\.(c?[jt]sx?|mjsx?)$',
+      [
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.test.mts',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.mts',
+      ],
+    ],
+    [
+      'ユースケース側が揃っていても、リポジトリ側で欠けた .mts を報告する',
+      '^apps/api/src/(usecase/interactors/.*\\.(test|spec)\\.[cm]?[jt]sx?|adapter/infrastructure/.*\\.(test|spec)\\.(c?[jt]sx?|mjsx?))$',
+      [
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.test.mts',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.mts',
+      ],
+    ],
+    [
+      'リポジトリ側が揃っていても、ユースケース側で欠けた .mts を報告する',
+      '^apps/api/src/(adapter/infrastructure/.*\\.(test|spec)\\.[cm]?[jt]sx?|usecase/interactors/.*\\.(test|spec)\\.(c?[jt]sx?|mjsx?))$',
+      [
+        'apps/api/src/usecase/interactors/sample.test.mts',
+        'apps/api/src/usecase/interactors/sample.spec.mts',
+      ],
+    ],
+    [
+      '置き場所を限らず .mts が欠けると、両方の置き場所の .mts を報告する',
+      '\\.(test|spec)\\.(c?[jt]sx?|mjsx?)$',
+      [
+        'apps/api/src/usecase/interactors/sample.test.mts',
+        'apps/api/src/usecase/interactors/sample.spec.mts',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.test.mts',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.mts',
+      ],
+    ],
+    [
+      'リポジトリ側だけ spec が欠けると、リポジトリ側の spec を全拡張子ぶん報告する',
+      '^apps/api/src/(usecase/interactors/.*\\.(test|spec)|adapter/infrastructure/.*\\.test)\\.[cm]?[jt]sx?$',
+      [
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.ts',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.tsx',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.mts',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.cts',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.js',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.jsx',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.mjs',
+        'apps/api/src/adapter/infrastructure/db/repositories/sample.spec.cjs',
+      ],
+    ],
+    [
+      'どの置き場所にも一致しない正規表現は、置き場所を足すように報告する',
+      '^apps/web/src/.*\\.(test|spec)\\.[cm]?[jt]sx?$',
+      ['どの置き場所にも一致しません。SAMPLE_PLACES に、この正規表現の置き場所を足してください。'],
+    ],
+  ])('テストファイル判定正規表現の検査: %s', (_label, pattern, gaps) => {
+    expect(findExtensionGaps(pattern)).toEqual(gaps);
+  });
+
   it('ルート oxlint.json のテスト向け override が全 8 拡張子を含む', () => {
     const oxlint = OxlintOverridesSchema.parse(
       JSON.parse(readFileSync(resolve(repositoryRoot, 'oxlint.json'), 'utf8')),
@@ -253,17 +368,7 @@ describe('JSON・正規表現のテスト拡張子一覧が定義元と一致し
 
     for (const pattern of patterns) {
       expect(pattern).not.toContain('[cm]?tsx?');
-      const regex = new RegExp(pattern);
-      for (const ext of SOURCE_EXTENSIONS) {
-        for (const kind of ['test', 'spec']) {
-          const samplePath = `apps/api/src/usecase/interactors/sample.${kind}.${ext}`;
-          expect({ pattern, samplePath, matched: regex.test(samplePath) }).toEqual({
-            pattern,
-            samplePath,
-            matched: true,
-          });
-        }
-      }
+      expect({ pattern, gaps: findExtensionGaps(pattern) }).toEqual({ pattern, gaps: [] });
     }
   });
 });

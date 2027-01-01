@@ -4,8 +4,11 @@ import { createRule } from '../create-rule.ts';
 import { unwrapExpression } from '../expression.ts';
 import { readModuleExport, traceOrigins } from '../origin.ts';
 import type { ValueOrigin } from '../origin.type.ts';
+import { SCOPED_REPO_FACTORIES } from '../scoped-repo-factory.ts';
 
 const WHOLE_MODULE_PATTERN = /^(?:hono|pg|pg-pool|@electric-sql\/pglite|postgres)(?:\/|$)/;
+
+const ARCHIVE_MODULE_PATTERN = /^@keel\/runtime\/archive$/;
 
 const GUARDED_EXPORTS: readonly {
   readonly module: RegExp;
@@ -29,11 +32,14 @@ const GUARDED_EXPORTS: readonly {
 ];
 
 const isGuardedModule = (source: string): boolean =>
-  WHOLE_MODULE_PATTERN.test(source) || GUARDED_EXPORTS.some(({ module }) => module.test(source));
+  WHOLE_MODULE_PATTERN.test(source) ||
+  GUARDED_EXPORTS.some(({ module }) => module.test(source)) ||
+  SCOPED_REPO_FACTORIES.some((scoped) => scoped.source === source);
 
 const isGuardedExport = (source: string, name: string): boolean =>
   WHOLE_MODULE_PATTERN.test(source) ||
-  GUARDED_EXPORTS.some(({ module, names }) => module.test(source) && names.has(name));
+  GUARDED_EXPORTS.some(({ module, names }) => module.test(source) && names.has(name)) ||
+  SCOPED_REPO_FACTORIES.some((scoped) => scoped.source === source && scoped.factory === name);
 
 const readGuardedExport = (
   origin: ValueOrigin,
@@ -143,6 +149,16 @@ export const noReexportGuardedApiRule = createRule({
     };
 
     return {
+      ExportAllDeclaration(node) {
+        const source = node.source.value;
+        if (node.exportKind !== 'type' && ARCHIVE_MODULE_PATTERN.test(source)) {
+          context.report({
+            node,
+            messageId: 'noReexportGuardedApi',
+            data: { source, name: '*' },
+          });
+        }
+      },
       ExportNamedDeclaration(node) {
         if (node.exportKind === 'type') {
           return;
