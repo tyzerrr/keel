@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkFeatureMap } from './featuremap.ts';
 import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
 import { MAX_VERIFY_OUTPUT_BYTES, runVerify } from './verify.ts';
 import { VerifyCheckResultSchema, VerifyReportSchema } from './verify.type.ts';
@@ -95,7 +94,7 @@ const createVerifyReadyProject = (): string => {
 
 const EMPTY_FEATURE_MAP_JSON = JSON.stringify({
   schemaVersion: 1,
-  roles: ['admin'],
+  roles: ['admin', 'accounting', 'viewer'],
   shell: null,
   features: [],
   allApis: [],
@@ -657,37 +656,41 @@ describe('runVerify', () => {
     expect(calls.map((c) => c.name)).not.toContain('featuremap');
   });
 
-  it('featuremap.json がある場合は keel featuremap --check --json を実行する', async () => {
+  it('featuremap.json が実際と合っている場合は、別のプロセスを起動せずに passed を返す', async () => {
     const cwd = createVerifyReadyProject();
-    writeFileSync(join(cwd, 'featuremap.json'), '{}');
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
     const { calls, exec } = newScriptedExec({});
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
-    const featuremapCall = calls.find((c) => c.name === 'featuremap');
 
     expect(report.ok).toBe(true);
     expect(report.checks.find((c) => c.name === 'featuremap')).toMatchObject({
       status: 'passed',
       ok: true,
+      exitCode: 0,
     });
-    expect(featuremapCall?.args).toEqual(['featuremap', '--check', '--json']);
-    expect(featuremapCall?.command).toMatch(/(^|[\\/])keel$/);
-    expect(featuremapCall?.cwd).toBe(cwd);
-    expect(featuremapCall?.args.some((arg) => arg.includes(cwd))).toBe(false);
+    expect(calls.map((c) => c.name)).not.toContain('featuremap');
   });
 
   it('featuremap チェックが失敗した場合は ok=false を集約し出力も切り詰める', async () => {
     const cwd = createVerifyReadyProject();
-    writeFileSync(join(cwd, 'featuremap.json'), '{}');
-    const { exec } = newScriptedExec({
-      featuremap: { ok: false, stdout: `{"drifted":true}${'d'.repeat(8_000)}`, stderr: '' },
-    });
+    writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
+    const routesDir = join(cwd, 'apps', 'web', 'src', 'routes');
+    mkdirSync(routesDir, { recursive: true });
+    for (const index of Array.from({ length: 60 }, (_, order) => order)) {
+      writeFileSync(
+        join(routesDir, `clients-${index}.tsx`),
+        `export const Route = createFileRoute('/clients-${index}')({ component: () => null });\n`,
+      );
+    }
+    const { exec } = newScriptedExec({});
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
     const check = report.checks.find((c) => c.name === 'featuremap');
 
     expect(report.ok).toBe(false);
     expect(check).toMatchObject({ ok: false, exitCode: 1, stderr: '' });
+    expect(check?.stdout).toMatch(/^\.\.\.\[truncated \d+ bytes\]\n/);
     expect(byteLength(check?.stdout ?? '')).toBeLessThanOrEqual(MAX_VERIFY_OUTPUT_BYTES);
   });
 
@@ -708,53 +711,7 @@ export const Route = createFileRoute('/clients')({
 `,
     );
     writeFileSync(join(cwd, 'featuremap.json'), EMPTY_FEATURE_MAP_JSON);
-    const exec: ExecRunner = (params) => {
-      if (params.name === 'featuremap') {
-        const outcome = checkFeatureMap(params.cwd).match(
-          (checkReport) => ({
-            ok: checkReport.ok,
-            exitCode: checkReport.exitCode,
-            stdout: JSON.stringify(checkReport),
-            stderr: '',
-          }),
-          (error) => ({
-            ok: false,
-            exitCode: 1,
-            stdout: JSON.stringify({
-              command: 'featuremap',
-              ok: false,
-              error: {
-                kind: error.kind,
-                message: error.kind === 'InvalidArgument' ? error.message : 'internal',
-              },
-            }),
-            stderr: '',
-          }),
-        );
-        return validateZodSchema(CheckResultSchema, {
-          status: outcome.ok ? 'passed' : 'failed',
-          ok: outcome.ok,
-          name: params.name,
-          durationMs: 2,
-          exitCode: outcome.exitCode,
-          stdout: outcome.stdout,
-          stderr: outcome.stderr,
-        })
-          .mapErr(newInternalError)
-          .asyncAndThen((result) => okAsync(result));
-      }
-      return validateZodSchema(CheckResultSchema, {
-        status: 'passed',
-        ok: true,
-        name: params.name,
-        durationMs: 2,
-        exitCode: 0,
-        stdout: '',
-        stderr: '',
-      })
-        .mapErr(newInternalError)
-        .asyncAndThen((result) => okAsync(result));
-    };
+    const { exec } = newScriptedExec({});
 
     const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
     const check = report.checks.find((c) => c.name === 'featuremap');
@@ -1250,7 +1207,7 @@ describe('runVerify peer-versions チェック', () => {
 const newFeatureMapJson = (apis: readonly { readonly method: string; readonly path: string }[]) =>
   JSON.stringify({
     schemaVersion: 1,
-    roles: ['admin'],
+    roles: ['admin', 'accounting', 'viewer'],
     shell: null,
     features: [],
     allApis: apis.map((api) => ({ ...api, roles: ['admin'], feature: 'invoices' })),
@@ -1262,12 +1219,36 @@ const FEATURE_APIS = [
   { method: 'POST', path: '/api/invoices' },
 ];
 
+const writeInvoiceRoutes = (
+  cwd: string,
+  apis: readonly { readonly method: string; readonly path: string }[],
+): void => {
+  const featureDir = join(cwd, 'apps', 'api', 'src', 'features', 'invoices');
+  mkdirSync(featureDir, { recursive: true });
+  writeFileSync(
+    join(featureDir, 'routes.ts'),
+    apis
+      .map(
+        ({ method, path }, index) => `
+const route${index} = createRoute({
+  method: '${method.toLowerCase()}',
+  path: '${path}',
+  middleware: [requireRole(['admin'])],
+});
+app.openapi(route${index}, () => {});
+`,
+      )
+      .join(''),
+  );
+};
+
 const createOpenApiSyncProject = (
   apis: readonly { readonly method: string; readonly path: string }[],
   openApiFile?: string | null,
 ): string => {
   const cwd = createVerifyReadyProject();
   writeApiPackageJson(cwd, JSON.stringify({ scripts: { 'openapi:print': 'tsx print.ts' } }));
+  writeInvoiceRoutes(cwd, apis);
   writeFileSync(join(cwd, 'featuremap.json'), newFeatureMapJson(apis));
   if (openApiFile !== null) {
     writeFileSync(join(cwd, 'openapi.json'), openApiFile ?? newOpenApiDocJson(apis));

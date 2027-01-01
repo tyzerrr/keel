@@ -133,6 +133,7 @@ export const QaReportErrorCodeSchema = z.enum([
   'run_dirty',
   'qa_sha_required',
   'coverage_incomplete',
+  'attempts_unverifiable',
   'pr_lookup_failed',
   'pr_head_not_tested',
   'post_failed',

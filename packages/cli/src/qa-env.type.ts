@@ -14,6 +14,7 @@ import type {
   QaKillProcessGroup,
   QaNewRunId,
   QaNow,
+  QaOnNotice,
   QaPhaseName,
   QaPhaseResult,
   QaProbeHealth,
@@ -102,6 +103,7 @@ export type ResolvedQaDeps = {
   readonly now: QaNow;
   readonly newRunId: QaNewRunId;
   readonly env: QaEnv;
+  readonly homeDir: DirectoryPath;
   readonly exec: ExecRunner;
   readonly checkPortAvailable: QaCheckPortAvailable;
   readonly spawnDaemon: QaSpawnDaemon;
@@ -111,6 +113,8 @@ export type ResolvedQaDeps = {
   readonly killProcessGroup: QaKillProcessGroup;
   readonly sleep: QaSleep;
   readonly isInterrupted: QaIsInterrupted;
+  readonly onNotice: QaOnNotice;
+  readonly lockWaitMs: DurationMs;
   readonly readinessTimeoutMs: DurationMs;
   readonly readinessIntervalMs: DurationMs;
   readonly teardownGraceMs: DurationMs;
@@ -163,7 +167,6 @@ export type QaEnvRunDirParams =
 export type QaEnvSessionParams = QaEnvRunDirParams & {
   readonly mode: QaEnvMode;
   readonly runId: QaRunId;
-  readonly excludeKeelFromGitDirty?: boolean;
   readonly deps: ResolvedQaDeps;
   readonly localPaths: QaLocalPaths;
   readonly redactStepOutput?: QaRedactStepOutput;

@@ -5,15 +5,19 @@ import {
   type GitHubRepository,
   type GitHubState,
   IntegrationIdSchema,
+  type JsonValue,
   type KeelRuleset,
   type KeelRulesetSpec,
   PlainRuleTypeSchema,
   RefPatternSchema,
+  type RequiredStatusCheck,
+  RulesetContainerSchema,
+  type RulesetExtraField,
+  RulesetFieldKeySchema,
 } from './repo-github.type.ts';
 import {
-  type FieldDiff,
+  DesiredSettingsSchema,
   type GitHubPlan,
-  type JsonValue,
   type LocalFilePlan,
   type LocalFileState,
   type PinnedStatusCheck,
@@ -26,7 +30,11 @@ import {
   type RepoPlan,
   type RepoProject,
   RepositorySettingFieldSchema,
+  type RulesetDiff,
+  type RulesetExtraPath,
+  RulesetExtraPathSchema,
   RulesetFieldSchema,
+  type RulesetRemoval,
   type RulesetView,
   type WorkflowTemplate,
 } from './repo-plan.type.ts';
@@ -37,13 +45,17 @@ const DEFAULT_BRANCH = RefPatternSchema.parse('~DEFAULT_BRANCH');
 const DELETION = PlainRuleTypeSchema.parse('deletion');
 const NON_FAST_FORWARD = PlainRuleTypeSchema.parse('non_fast_forward');
 const NO_APPROVALS = ApprovalCountSchema.parse(0);
+const PULL_REQUEST_PARAMETERS = RulesetContainerSchema.parse('rules[pull_request].parameters');
+const STATUS_CHECK_PARAMETERS = RulesetContainerSchema.parse(
+  'rules[required_status_checks].parameters',
+);
 
 export const REQUIRED_CHECKS: readonly PinnedStatusCheck[] = [
   { context: KEEL_VERIFY, integration_id: GITHUB_ACTIONS_INTEGRATION_ID },
 ];
 
 export const DESIRED_STATE: RepoDesiredState = {
-  settings: { allow_auto_merge: true, delete_branch_on_merge: true },
+  settings: DesiredSettingsSchema.parse({}),
   ruleset: {
     name: 'keel',
     target: 'branch',
@@ -73,6 +85,23 @@ export const DESIRED_STATE: RepoDesiredState = {
       },
     ],
   },
+  githubDefaults: [
+    {
+      container: PULL_REQUEST_PARAMETERS,
+      key: RulesetFieldKeySchema.parse('require_extra_approval_for_unattributed_changes'),
+      value: true,
+    },
+    {
+      container: PULL_REQUEST_PARAMETERS,
+      key: RulesetFieldKeySchema.parse('required_reviewers'),
+      value: [],
+    },
+    {
+      container: STATUS_CHECK_PARAMETERS,
+      key: RulesetFieldKeySchema.parse('do_not_enforce_on_create'),
+      value: false,
+    },
+  ],
 };
 
 const newCanonicalJson = (value: JsonValue): string => {
@@ -87,7 +116,10 @@ const newCanonicalJson = (value: JsonValue): string => {
         .join(',')}}`;
 };
 
-const newSortedList = (values: readonly JsonValue[]): readonly JsonValue[] =>
+const isSameValue = (left: JsonValue, right: JsonValue): boolean =>
+  newCanonicalJson(left) === newCanonicalJson(right);
+
+const newSortedList = <Value extends JsonValue>(values: readonly Value[]): readonly Value[] =>
   values
     .map((value) => ({ value, key: newCanonicalJson(value) }))
     .toSorted((left, right) => (left.key === right.key ? 0 : left.key < right.key ? -1 : 1))
@@ -124,10 +156,12 @@ const newRulesetView = (ruleset: KeelRulesetSpec): RulesetView => {
       statusChecks === undefined
         ? null
         : newSortedList(
-            statusChecks.required_status_checks.map(({ context, integration_id }) => ({
-              context,
-              integration_id: integration_id ?? null,
-            })),
+            statusChecks.required_status_checks.map(
+              ({ context, integration_id }) =>
+                ({ context, integration_id: integration_id ?? null }) satisfies Readonly<
+                  Record<keyof RequiredStatusCheck, JsonValue>
+                >,
+            ),
           ),
     'required_status_checks.strict_required_status_checks_policy':
       statusChecks?.strict_required_status_checks_policy ?? null,
@@ -138,11 +172,11 @@ const newDiff = <Field extends string>(params: {
   readonly fields: readonly Field[];
   readonly current: Readonly<Record<Field, JsonValue>> | null;
   readonly desired: Readonly<Record<Field, JsonValue>>;
-}): readonly FieldDiff<Field>[] =>
+}): readonly { readonly field: Field; readonly from: JsonValue; readonly to: JsonValue }[] =>
   params.fields.flatMap((field) => {
     const from = params.current === null ? null : params.current[field];
     const to = params.desired[field];
-    return newCanonicalJson(from) === newCanonicalJson(to) ? [] : [{ field, from, to }];
+    return isSameValue(from, to) ? [] : [{ field, from, to }];
   });
 
 export const newRepoPlanId = (params: {
@@ -153,11 +187,16 @@ export const newRepoPlanId = (params: {
   const subject = newCanonicalJson({
     repository: params.repository,
     rulesets: newSortedList(
-      params.rulesets.map((ruleset) => ({ id: ruleset.id, view: newRulesetView(ruleset) })),
+      params.rulesets.map((ruleset) => ({
+        id: ruleset.id,
+        view: newRulesetView(ruleset),
+        unknownFields: newSortedList(ruleset.unknownFields),
+      })),
     ),
     desired: {
       settings: params.desired.settings,
       ruleset: newRulesetView(params.desired.ruleset),
+      githubDefaults: newSortedList(params.desired.githubDefaults),
     },
   });
   return PlanIdSchema.parse(createHash('sha256').update(subject).digest('hex'));
@@ -178,16 +217,57 @@ const planLocalFile = ({ path, policy, state }: LocalFileState): LocalFilePlan =
   action: LOCAL_FILE_ACTIONS[policy][state],
 });
 
-const planRuleset = (current: KeelRuleset | undefined): GitHubPlan => {
-  const diff = newDiff({
-    fields: RulesetFieldSchema.options,
-    current: current === undefined ? null : newRulesetView(current),
-    desired: newRulesetView(DESIRED_STATE.ruleset),
+const newExtraPath = (path: string): RulesetExtraPath => RulesetExtraPathSchema.parse(path);
+
+const diffUnknownFields = (fields: readonly RulesetExtraField[]): readonly RulesetDiff[] =>
+  fields.flatMap(({ container, key, value }) => {
+    const known = DESIRED_STATE.githubDefaults.find(
+      (candidate) => candidate.container === container && candidate.key === key,
+    );
+    return known !== undefined && isSameValue(known.value, value)
+      ? []
+      : [
+          {
+            field: newExtraPath(`${container}.${key}`),
+            from: value,
+            to: known?.value ?? null,
+          },
+        ];
   });
-  if (current === undefined) {
-    return { target: 'ruleset', action: 'create', diff };
+
+const newItems = (value: JsonValue): readonly JsonValue[] => (Array.isArray(value) ? value : []);
+
+const findRemovedItems = (
+  current: readonly JsonValue[],
+  desired: readonly JsonValue[],
+): readonly JsonValue[] =>
+  desired.reduce<readonly JsonValue[]>((rest, item) => {
+    const index = rest.findIndex((candidate) => isSameValue(candidate, item));
+    return index === -1 ? rest : rest.toSpliced(index, 1);
+  }, current);
+
+const findRemovals = (current: RulesetView, desired: RulesetView): readonly RulesetRemoval[] =>
+  RulesetFieldSchema.options.flatMap((field) =>
+    findRemovedItems(newItems(current[field]), newItems(desired[field])).map((value) => ({
+      field,
+      value,
+    })),
+  );
+
+const planRuleset = (ruleset: KeelRuleset | undefined): GitHubPlan => {
+  const desired = newRulesetView(DESIRED_STATE.ruleset);
+  const current = ruleset === undefined ? null : newRulesetView(ruleset);
+  const diff = newDiff({ fields: RulesetFieldSchema.options, current, desired });
+  if (ruleset === undefined || current === null) {
+    return { target: 'ruleset', action: 'create', diff, removals: [] };
   }
-  return { target: 'ruleset', action: diff.length === 0 ? 'none' : 'update', diff };
+  const fullDiff = [...diff, ...newSortedList(diffUnknownFields(ruleset.unknownFields))];
+  return {
+    target: 'ruleset',
+    action: fullDiff.length === 0 ? 'none' : 'update',
+    diff: fullDiff,
+    removals: findRemovals(current, desired),
+  };
 };
 
 const planSettings = (repository: GitHubRepository): GitHubPlan => {
@@ -211,16 +291,6 @@ const findRulesetIssues = (rulesets: readonly KeelRuleset[]): readonly RepoIssue
         newIssue(
           'ruleset_ambiguous',
           `keel という名前の Ruleset が ${rulesets.length} つあります（id: ${rulesets.map(({ id }) => id).join(', ')}）。使わない方を消すか、名前を変えてください`,
-        ),
-      ];
-
-const findMergeMethodIssues = (repository: GitHubRepository): readonly RepoIssue[] =>
-  repository.allow_merge_commit
-    ? []
-    : [
-        newIssue(
-          'merge_commit_disabled',
-          'リポジトリの設定で merge commit が無効です。このまま適用すると、どの PR もマージできなくなります。allow_merge_commit を有効にしてください',
         ),
       ];
 
@@ -275,7 +345,6 @@ export const planRepoSetup = ({
     github: [...(rulesets.length < 2 ? [planRuleset(rulesets[0])] : []), planSettings(repository)],
     blocked: [
       ...findRulesetIssues(rulesets),
-      ...findMergeMethodIssues(repository),
       ...findWorkflowIssues(state, workflowTemplates),
       ...findCheckIssues(state),
     ],
