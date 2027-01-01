@@ -170,6 +170,8 @@ const PROTECTED_CONFIG_PATHS: readonly string[] = [
 
 const PROTECTED_NAME_ANYWHERE = '.npmrc';
 
+const SPELLINGS_OF_NAME_ANYWHERE = `:(icase,glob)**/*${[...PROTECTED_NAME_ANYWHERE].join('*')}*`;
+
 const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set([
   'keel.config.json',
   '.keel-sha',
@@ -645,7 +647,7 @@ const collectScatteredConfigs = (
       '--others',
       '--exclude=node_modules',
       '--',
-      `:(icase,glob)**/${PROTECTED_NAME_ANYWHERE}`,
+      SPELLINGS_OF_NAME_ANYWHERE,
     ]),
   ]).map(([frozenPaths, indexPaths, outsideIndex]) => {
     const named = [...frozenPaths, ...indexPaths, ...outsideIndex].filter(isNamedAnywhere);

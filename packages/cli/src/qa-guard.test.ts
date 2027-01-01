@@ -1611,7 +1611,14 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
         'a.npmrc',
         'ts',
       ].map((name) => `e2e/fixtures/${name}`);
-      const configs = ['.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs', 'pnpm-workspace.yaml'];
+      const configs = [
+        '.npmrc',
+        '.pnpmfile.cjs',
+        '.pnpmfile.mjs',
+        'pnpm-workspace.yaml',
+        'tsconfig.json',
+        'apps/web/.npmrc',
+      ];
       const paths = [...neutral.map((name) => `e2e/fixtures/${name}`), ...configs, ...sensitive];
       const { cwd, qaSha } = freezeWith(Object.fromEntries(paths.map((path) => [path, 'a\nb\n'])));
       Object.entries(config).forEach(([key, value]) => {
@@ -1892,6 +1899,7 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     { path: 'JSConfig.json', code: CONFIG_CODE },
     { path: 'apps/web/.NPMRC', code: CONFIG_CODE },
     { path: '.np\u200cmrc', code: CONFIG_CODE },
+    { path: 'apps/web/\ufeff.npmrc', code: CONFIG_CODE },
     { path: 'e2\u200ce/qa/helper.js', code: E2E_CODE },
   ];
 
@@ -1962,6 +1970,8 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     { path: 'TsConfig.json', shown: 'TsConfig.json' },
     { path: 'apps/web/.Npmrc', shown: 'apps/web/.Npmrc' },
     { path: '.np\u200cmrc', shown: '.np\u200cmrc' },
+    { path: 'apps/web/.np\u200cmrc', shown: 'apps/web/.np\u200cmrc' },
+    { path: 'apps/web/\ufeff.npmrc\u206f', shown: 'apps/web/\ufeff.npmrc\u206f' },
   ])(
     '手元だけにある $path も、未追跡でも無視されていても、消さずに人に確かめるよう案内して止める',
     async ({ path, shown }) => {
@@ -2365,6 +2375,20 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
     expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
       code: 'tracked_link_or_submodule',
       protectedDiff: ['configs'],
+    });
+  });
+
+  it('extends の先のディレクトリと綴りだけが違うリンクも、リンクとして止める', async () => {
+    const { cwd, qaSha } = freezeWith({
+      'e2e/tsconfig.json': '{"extends":"../basse/shared.json"}',
+      'basse/shared.json': '{}\n',
+    });
+    const blob = git(cwd, ['rev-parse', 'HEAD:package.json']);
+    git(cwd, ['update-index', '--add', '--cacheinfo', `120000,${blob},ba\u1e9ee`]);
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'tracked_link_or_submodule',
+      protectedDiff: ['ba\u1e9ee'],
     });
   });
 
