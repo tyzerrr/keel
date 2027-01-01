@@ -575,7 +575,7 @@ describe('evaluateExternalRules', () => {
       '| ID | 疑うこと | なぜ壊れるか | ラチェット候補 |',
       '|---|---|---|---|',
       '| FN-02 | ... | ... | `functional/no-let`、`functional/immutable-data`、`prefer-const` |',
-      '| DOM-08 | ... | ... | `@keel/require-idempotency-key`（`strict`）、`dependency-cruiser`、`fast-check` |',
+      '| DOM-08 | ... | ... | `@keel/require-idempotency-store-in-app`（`strict`）、`dependency-cruiser`、`fast-check` |',
     ].join('\n');
 
     const extracted = extractExternalRulesFromAntipatterns({

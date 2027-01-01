@@ -118,3 +118,96 @@ describe('keel 自身の設定での @keel/runtime/testing の禁止', () => {
     ]);
   });
 });
+
+describe('keel 自身の設定での packages/runtime/src/archive.ts の閉じ込め', () => {
+  const archiveSource = {
+    'packages/runtime/src/archive.ts': 'export const createScopedArchiveReader = () => {};\n',
+  };
+  const renamedExport =
+    "export { createScopedArchiveReader as readWithDeleted } from './archive.ts';\n";
+  const selfReference = (specifier: string): string =>
+    `import { createScopedArchiveReader } from '${specifier}';\nexport const countAll = () => createScopedArchiveReader();\n`;
+
+  it.each(['index.ts', 'http.ts', 'qa.ts', 'table.ts', 'testing.ts', 'future.ts'])(
+    'packages/runtime/src/%s からの別名つきの再 export を禁止する',
+    async (entry) => {
+      const violations = await listViolations(
+        repositoryConfigPath,
+        { ...archiveSource, [`packages/runtime/src/${entry}`]: renamedExport },
+        ['packages'],
+      );
+
+      expect(violations).toEqual([
+        `runtime-archive-entry-only-from-tests: packages/runtime/src/${entry}`,
+      ]);
+    },
+  );
+
+  it('同じパッケージのテストからの import は許可する', async () => {
+    const violations = await listViolations(
+      repositoryConfigPath,
+      {
+        ...archiveSource,
+        'packages/runtime/src/scoped-repo.test.ts':
+          "import { createScopedArchiveReader } from './archive.ts';\nexport const probe = createScopedArchiveReader;\n",
+      },
+      ['packages'],
+    );
+
+    expect(violations).toEqual([]);
+  });
+
+  it.each(['index.ts', 'future.ts'])(
+    'packages/runtime/src/%s からのパッケージ名での import を禁止する',
+    async (entry) => {
+      const violations = await listViolations(
+        repositoryConfigPath,
+        {
+          ...archiveSource,
+          [`packages/runtime/src/${entry}`]: selfReference('@keel/runtime/archive'),
+        },
+        ['packages'],
+      );
+
+      expect(violations).toEqual([
+        `runtime-archive-entry-only-from-tests: packages/runtime/src/${entry}`,
+      ]);
+    },
+  );
+
+  it.each(['archive.js', 'archive.d.ts'])(
+    'パッケージ名で dist/%s を直接指す import を禁止する',
+    async (file) => {
+      const violations = await listViolations(
+        repositoryConfigPath,
+        {
+          ...archiveSource,
+          ...runtimePackage,
+          'node_modules/@keel/runtime/dist/archive.js':
+            'export const createScopedArchiveReader = () => {};\n',
+          'node_modules/@keel/runtime/dist/archive.d.ts':
+            'export declare const createScopedArchiveReader: () => void;\n',
+          'packages/runtime/src/future.ts': selfReference(`@keel/runtime/dist/${file}`),
+        },
+        ['packages'],
+      );
+
+      expect(violations).toEqual([
+        'runtime-archive-entry-only-from-tests: packages/runtime/src/future.ts',
+      ]);
+    },
+  );
+
+  it('同じパッケージのテストからのパッケージ名での import は許可する', async () => {
+    const violations = await listViolations(
+      repositoryConfigPath,
+      {
+        ...archiveSource,
+        'packages/runtime/src/future.test.ts': selfReference('@keel/runtime/archive'),
+      },
+      ['packages'],
+    );
+
+    expect(violations).toEqual([]);
+  });
+});

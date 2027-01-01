@@ -6,10 +6,11 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type ProcessId,
@@ -415,6 +416,17 @@ describe('verifyQaShaGuards (a)', () => {
 });
 
 describe('verifyQaShaGuards (b)', () => {
+  it('凍結の後に e2e/ のファイルを Git から外して中身を変えると検出する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    git(cwd, ['rm', '-q', '--cached', 'e2e/qa/invoice.qa.spec.ts']);
+    git(cwd, ['commit', '-q', '-m', 'chore: untrack']);
+    writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'export const x = 1;\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/invoice.qa.spec.ts'],
+    });
+  });
+
   it('QA_SHA 以降にコミットされた e2e/ の変更を検出する', async () => {
     const { cwd, qaSha } = createQaRepo();
     writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
@@ -656,6 +668,732 @@ describe('verifyQaShaGuards (c)', () => {
       protectedDiff: ['.npmrc', 'patches/@playwright__test.patch', 'pnpm-workspace.yaml'],
     });
   });
+
+  const createQaRepoWithKeelFiles = (): ReturnType<typeof createQaRepo> => {
+    const { cwd } = createQaRepo();
+    writeJson(join(cwd, 'keel.config.json'), { roles: ['admin'], qa: { apiPort: 3101 } });
+    writeFileSync(join(cwd, '.keel-sha'), `${'a'.repeat(40)}\n`);
+    return { cwd, qaSha: commitAll(cwd, 'qa: freeze with keel files') };
+  };
+
+  it.each([
+    ['keel.config.json', '{"roles":["admin"],"qa":{"apiPort":3999}}\n'],
+    ['.keel-sha', `${'b'.repeat(40)}\n`],
+  ])('QA_SHA 以降の %s の変更を、コミット前でもコミット後でも検出する', async (fileName, next) => {
+    const { cwd, qaSha } = createQaRepoWithKeelFiles();
+    const expected = {
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'protected_config_modified',
+      protectedDiff: [fileName],
+    };
+
+    writeFileSync(join(cwd, fileName), next);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+
+    commitAll(cwd, 'chore: change keel file');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+  });
+
+  it.each([['keel.config.json'], ['.keel-sha']])(
+    'QA_SHA より後に %s を足した場合も消した場合も検出する',
+    async (fileName) => {
+      const added = createQaRepo();
+      writeFileSync(join(added.cwd, fileName), '{}\n');
+      const removed = createQaRepoWithKeelFiles();
+      rmSync(join(removed.cwd, fileName));
+
+      for (const { cwd, qaSha } of [added, removed]) {
+        expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+          code: 'protected_config_modified',
+          protectedDiff: [fileName],
+        });
+      }
+    },
+  );
+
+  const OUTSIDE_GIT = 'Git に入っていない';
+  const CHANGED = '変更されています';
+  const HIDDEN_FROM_GIT = 'filter 属性・assume-unchanged・skip-worktree';
+
+  const REMOVED_FROM_GIT = 'その後 Git から外されています';
+  const COMMIT_IT = 'コミットへ入れ';
+  const CHECK_SECRETS = '認証情報などの秘密が無いことを確かめて';
+  const REFREEZE = '凍結し直してください';
+  const STOP_IF_SECRET =
+    '秘密があるなら、Git に入れずに止めて、人に確かめてください。無ければ、Git に入れて、そのコミット以降で QA を凍結し直してください';
+
+  const describeChanged = (qaSha: string, paths: readonly string[]): string =>
+    `--qa-sha ${qaSha} 以降に保護された設定が変更されています。--qa-sha を外して実行しないでください。意図していない変更なら、凍結の時の中身に戻してください（凍結の時に Git に無かったファイルは、消さずに人に確かめてください）。意図した変更なら、認証情報などの秘密が無いことを確かめてからコミットへ入れ、そのコミット以降で QA を凍結し直してください: ${paths.join(', ')}`;
+
+  const createReposWithFileOutsideGit = (
+    fileName: string,
+  ): readonly ReturnType<typeof createQaRepo>[] => {
+    const writeOutside = (cwd: string): void => {
+      mkdirSync(dirname(join(cwd, fileName)), { recursive: true });
+      writeFileSync(join(cwd, fileName), 'x\n');
+    };
+    const freezeWithoutFile = (gitignore: string): ReturnType<typeof createQaRepo> => {
+      const { cwd } = createQaRepo();
+      rmSync(join(cwd, fileName), { force: true });
+      writeFileSync(join(cwd, '.gitignore'), gitignore);
+      return { cwd, qaSha: commitAll(cwd, 'qa: freeze without the file') };
+    };
+    const ignored = freezeWithoutFile(`node_modules\n${fileName}\n`);
+    writeOutside(ignored.cwd);
+    const untracked = freezeWithoutFile('node_modules\ndist\n');
+    writeOutside(untracked.cwd);
+    return [ignored, untracked];
+  };
+
+  it.each([['keel.config.json'], ['.keel-sha']])(
+    'Git に入っていない %s で止まるときは、変更ではなく Git に入っていないことと、消さずに凍結し直すことを文面に出す',
+    async (fileName) => {
+      for (const { cwd, qaSha } of createReposWithFileOutsideGit(fileName)) {
+        const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+        expect(failure).toMatchObject({
+          code: 'protected_config_modified',
+          protectedDiff: [fileName],
+        });
+        expect(failure.message).toContain(OUTSIDE_GIT);
+        expect(failure.message).toContain(
+          `消さずに${COMMIT_IT}、そのコミット以降で QA を${REFREEZE}`,
+        );
+        expect(failure.message).toContain(fileName);
+        expect(failure.message).not.toContain(CHANGED);
+        expect(failure.message).not.toContain(CHECK_SECRETS);
+      }
+    },
+  );
+
+  it.each([
+    ['pnpm-workspace.yaml'],
+    ['.npmrc'],
+    ['.pnpmfile.cjs'],
+    ['.pnpmfile.mjs'],
+    ['patches/a.patch'],
+  ])(
+    'Git に入っていない %s は秘密を含みうるので、コミットを勧めず、秘密が無いことを先に確かめるよう文面に出す',
+    async (fileName) => {
+      for (const { cwd, qaSha } of createReposWithFileOutsideGit(fileName)) {
+        const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+        expect(failure.protectedDiff).toEqual([fileName]);
+        expect(failure.message).toContain(OUTSIDE_GIT);
+        expect(failure.message).toContain('消さずに');
+        expect(failure.message).toContain(CHECK_SECRETS);
+        expect(failure.message).toContain(STOP_IF_SECRET);
+        expect(failure.message).not.toContain('別の場所へ移');
+        expect(failure.message).toContain(REFREEZE);
+        expect(failure.message).not.toContain(COMMIT_IT);
+        expect(failure.message).not.toContain(CHANGED);
+      }
+    },
+  );
+
+  it('秘密を含みうるファイルと含まないファイルが同時に Git に入っていなければ、案内を分けて文面に出す', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.keel-sha'), `${'a'.repeat(40)}\n`);
+    writeFileSync(join(cwd, '.npmrc'), '//registry.example.test/:_authToken=hunter2\n');
+
+    const { message, protectedDiff } = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+    expect(protectedDiff).toEqual(['.keel-sha', '.npmrc']);
+    const parts = message.split(' / ');
+    expect(parts).toHaveLength(2);
+    expect(parts.find((part) => part.includes(COMMIT_IT))).toMatch(/: \.keel-sha$/);
+    expect(parts.find((part) => part.includes(CHECK_SECRETS))).toMatch(/: \.npmrc$/);
+    expect(parts.filter((part) => part.includes(STOP_IF_SECRET))).toHaveLength(1);
+    expect(message).not.toContain('hunter2');
+  });
+
+  it.each([
+    ['外したコミットがあるとき', { commit: true, ignore: false, change: false }],
+    ['外して中身も変えたとき', { commit: true, ignore: false, change: true }],
+    ['外して無視の設定に入れたとき', { commit: true, ignore: true, change: true }],
+    ['外しただけでコミットしていないとき', { commit: false, ignore: false, change: true }],
+  ])(
+    '凍結の時に Git にあった .keel-sha を後で Git から外すと、変更として止め、凍結し直しを勧めない（%s）',
+    async (_label, { commit, ignore, change }) => {
+      const { cwd, qaSha } = createQaRepoWithKeelFiles();
+      git(cwd, ['rm', '-q', '--cached', '.keel-sha']);
+      if (ignore) {
+        writeFileSync(join(cwd, '.gitignore'), 'node_modules\n.keel-sha\n');
+        git(cwd, ['add', '.gitignore']);
+      }
+      if (commit) {
+        git(cwd, ['commit', '-q', '-m', 'chore: untrack']);
+      }
+      if (change) {
+        writeFileSync(join(cwd, '.keel-sha'), `${'b'.repeat(40)}\n`);
+      }
+
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        code: 'protected_config_modified',
+        protectedDiff: ['.keel-sha'],
+      });
+      expect(failure.message).toContain(CHANGED);
+      expect(failure.message).toContain(REMOVED_FROM_GIT);
+      expect(failure.message).toContain('凍結し直さず');
+      expect(failure.message).not.toContain(OUTSIDE_GIT);
+      expect(failure.message).not.toContain(REFREEZE);
+      expect(failure.message.split(' / ')).toHaveLength(1);
+
+      writeFileSync(join(cwd, '.keel-sha'), `${'a'.repeat(40)}\n`);
+      git(cwd, ['add', '-f', '.keel-sha']);
+      git(cwd, ['commit', '-q', '--allow-empty', '-m', 'chore: restore']);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
+  it.each([
+    ['外して無視の設定に入れたとき', 'node_modules\npatches\n'],
+    ['外しただけで無視の設定に入れていないとき', 'node_modules\n'],
+  ])(
+    '凍結の時に Git にあった ASCII でない名前のパッチを Git から外しても、凍結し直しを勧めない（%s）',
+    async (_label, gitignore) => {
+      const { cwd } = createQaRepo();
+      mkdirSync(join(cwd, 'patches'));
+      writeFileSync(join(cwd, 'patches', '日本語.patch'), 'x\n');
+      const qaSha = commitAll(cwd, 'qa: freeze with a patch');
+      git(cwd, ['rm', '-q', '--cached', 'patches/日本語.patch']);
+      writeFileSync(join(cwd, '.gitignore'), gitignore);
+      git(cwd, ['add', '.gitignore']);
+      git(cwd, ['commit', '-q', '-m', 'chore: untrack the patch']);
+
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure.protectedDiff).toEqual(['patches/日本語.patch']);
+      expect(failure.message).toContain(REMOVED_FROM_GIT);
+      expect(failure.message).not.toContain(OUTSIDE_GIT);
+      expect(failure.message).not.toContain(REFREEZE);
+    },
+  );
+
+  it('中身を変えた場合は変更だけを、Git から見えなくする設定がある場合はその設定を文面に出す', async () => {
+    const changed = createQaRepoWithKeelFiles();
+    writeFileSync(join(changed.cwd, '.keel-sha'), `${'b'.repeat(40)}\n`);
+    const changedMessage = (await runGuards(changed.cwd, changed.qaSha))._unsafeUnwrapErr().message;
+    expect(changedMessage).toContain(CHANGED);
+    expect(changedMessage).not.toContain(OUTSIDE_GIT);
+    expect(changedMessage).not.toContain(REMOVED_FROM_GIT);
+    expect(changedMessage).not.toContain(HIDDEN_FROM_GIT);
+
+    const flagged = createQaRepoWithKeelFiles();
+    git(flagged.cwd, ['update-index', '--assume-unchanged', '.keel-sha']);
+    const filtered = createQaRepoWithKeelFiles();
+    writeFileSync(join(filtered.cwd, '.git', 'info', 'attributes'), '.keel-sha filter=hide\n');
+    for (const { cwd, qaSha } of [flagged, filtered]) {
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure.protectedDiff).toEqual(['.keel-sha']);
+      expect(failure.message).toContain(HIDDEN_FROM_GIT);
+      expect(failure.message).not.toContain(CHANGED);
+      expect(failure.message).not.toContain(OUTSIDE_GIT);
+    }
+  });
+
+  it('原因の違うパスが同時にあれば、原因ごとに分けて文面に出す', async () => {
+    const { cwd, qaSha } = createQaRepoWithKeelFiles();
+    writeFileSync(join(cwd, 'keel.config.json'), '{}\n');
+    writeFileSync(join(cwd, '.npmrc'), 'ignore-scripts=true\n');
+
+    const { message, protectedDiff } = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+    expect(protectedDiff).toEqual(['.npmrc', 'keel.config.json']);
+    const parts = message.split(' / ');
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toBe(describeChanged(qaSha, ['keel.config.json']));
+    expect(parts[1]).toContain(OUTSIDE_GIT);
+    expect(parts[1]).toMatch(/: \.npmrc$/);
+  });
+
+  it.each([
+    ['keel.config.json', 'keel.config.json', '{"roles":["admin"],"qa":{"apiPort":3999}}\n'],
+    ['pnpm-workspace.yaml', 'pnpm-workspace.yaml', 'packages:\n  - fake/*\n'],
+    [
+      'package.json',
+      'package.json#scripts',
+      `${JSON.stringify({ ...basePackageJson, scripts: { e2e: 'true' } })}\n`,
+    ],
+  ])(
+    '%s の変更で止まるときは、戻し方と凍結し直し方と、--qa-sha を外さないことを文面に出し、戻すと通過する',
+    async (fileName, shownPath, next) => {
+      const { cwd, qaSha } = createQaRepoWithKeelFiles();
+      const frozen = readFileSync(join(cwd, fileName), 'utf8');
+
+      writeFileSync(join(cwd, fileName), next);
+      commitAll(cwd, 'chore: change the setting');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().message).toBe(
+        describeChanged(qaSha, [shownPath]),
+      );
+
+      writeFileSync(join(cwd, fileName), frozen);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
+  it('凍結の後に Git へ足した設定が 2 つあれば、消さないことを文面に出し、パスを文の最後に並べる', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.keel-sha'), `${'a'.repeat(40)}\n`);
+    writeFileSync(join(cwd, 'keel.config.json'), '{}\n');
+    commitAll(cwd, 'chore: add keel files');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().message).toBe(
+      describeChanged(qaSha, ['.keel-sha', 'keel.config.json']),
+    );
+  });
+
+  it('Git に入っていれば、.gitignore に書かれていても通過する', async () => {
+    const { cwd } = createQaRepoWithKeelFiles();
+    writeFileSync(join(cwd, '.gitignore'), 'node_modules\n.keel-sha\nkeel.config.json\n');
+    const qaSha = commitAll(cwd, 'chore: ignore tracked keel files');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('更新後のコミットを新しい QA_SHA にすると、keel.config.json と .keel-sha があっても通過する', async () => {
+    const { cwd } = createQaRepoWithKeelFiles();
+    writeFileSync(join(cwd, '.keel-sha'), `${'b'.repeat(40)}\n`);
+    const qaSha = commitAll(cwd, 'chore: bump keel');
+    writeFileSync(join(cwd, 'app.ts'), 'export const x = 1;\n');
+    commitAll(cwd, 'feat: impl');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+});
+
+describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブモジュール)', () => {
+  const describeFrozenLinks = (qaSha: string, paths: readonly string[]): string =>
+    `凍結したコミット（--qa-sha ${qaSha}）にシンボリックリンクが入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、通常のファイルかディレクトリに置き換えてコミットへ入れ、そのコミット以降で QA を凍結し直してください: ${paths.join(', ')}`;
+
+  const describeAddedLinks = (qaSha: string, paths: readonly string[]): string =>
+    `--qa-sha ${qaSha} 以降にシンボリックリンクが Git に入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）: ${paths.join(', ')}`;
+
+  const describeFrozenSubmodules = (qaSha: string, paths: readonly string[]): string =>
+    `凍結したコミット（--qa-sha ${qaSha}）にサブモジュールが入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、サブモジュールをやめて中身を通常のファイルとしてコミットへ入れ、そのコミット以降で QA を凍結し直してください: ${paths.join(', ')}`;
+
+  const describeAddedSubmodules = (qaSha: string, paths: readonly string[]): string =>
+    `--qa-sha ${qaSha} 以降にサブモジュールが Git に入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）: ${paths.join(', ')}`;
+
+  const newViolation = (message: string, protectedDiff: readonly string[]) => ({
+    exitCode: 6,
+    category: 'guard_violation',
+    code: 'tracked_link_or_submodule',
+    phase: 'PREFLIGHT',
+    message,
+    protectedDiff,
+  });
+
+  const newTargetInside = (cwd: string): string => {
+    mkdirSync(join(cwd, 'shared'), { recursive: true });
+    return join(cwd, 'shared', 'target');
+  };
+
+  const newTargetOutside = (_cwd: string): string => join(createTempDir('keel-qa-link-'), 'target');
+
+  const replaceWithLink = (cwd: string, path: string, target: string): void => {
+    const linkPath = join(cwd, path);
+    rmSync(linkPath, { recursive: true, force: true });
+    mkdirSync(dirname(linkPath), { recursive: true });
+    symlinkSync(target, linkPath);
+  };
+
+  const addSubmodule = (cwd: string, path: string): void => {
+    const source = createTempDir('keel-qa-submodule-');
+    git(source, ['init', '-q', '-b', 'main']);
+    writeFileSync(join(source, 'helper.ts'), 'export const x = 1;\n');
+    commitAll(source, 'feat: helper');
+    git(cwd, ['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', source, path]);
+    git(cwd, ['config', '-f', '.gitmodules', `submodule.${path}.ignore`, 'all']);
+  };
+
+  const PLACES = [
+    { place: 'リポジトリの中', newTarget: newTargetInside },
+    { place: 'リポジトリの外', newTarget: newTargetOutside },
+  ];
+
+  const LINKED_FILES = [
+    ['keel.config.json'],
+    ['pnpm-workspace.yaml'],
+    ['patches/日本語.patch'],
+    ['package.json'],
+    ['e2e/qa/invoice.qa.spec.ts'],
+  ];
+
+  it.each(PLACES.flatMap((place) => LINKED_FILES.map(([path = '']) => ({ ...place, path }))))(
+    '凍結の時から $path が$placeを指すリンクなら、リンク先を変える前でも後でも止める',
+    async ({ path, newTarget }) => {
+      const { cwd } = createQaRepo();
+      const target = newTarget(cwd);
+      writeFileSync(target, `${JSON.stringify(basePackageJson)}\n`);
+      replaceWithLink(cwd, path, target);
+      const qaSha = commitAll(cwd, 'qa: freeze a link');
+      const expected = newViolation(describeFrozenLinks(qaSha, [path]), [path]);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+
+      writeFileSync(target, '{}\n');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+    },
+  );
+
+  it.each(
+    PLACES.flatMap((place) =>
+      ['e2e', 'e2e/qa', 'patches', '.keel'].map((path) => ({ ...place, path })),
+    ),
+  )(
+    '凍結の時から $path が$placeを指すディレクトリごとのリンクなら止める',
+    async ({ path, newTarget }) => {
+      const { cwd } = createQaRepo();
+      const target = newTarget(cwd);
+      mkdirSync(target);
+      writeFileSync(join(target, 'invoice.qa.spec.ts'), 'export {};\n');
+      replaceWithLink(cwd, path, target);
+      const qaSha = commitAll(cwd, 'qa: freeze a linked directory');
+      writeFileSync(join(target, 'invoice.qa.spec.ts'), 'test.skip();\n');
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeFrozenLinks(qaSha, [path]), [path]),
+      );
+    },
+  );
+
+  const COMMIT = ['commit', '-q', '-m', 'chore: replace'];
+
+  it.each(
+    [
+      { step: 'コミットした', commands: [COMMIT] },
+      { step: 'ステージしただけの', commands: [] },
+    ].flatMap((step) => LINKED_FILES.map(([path = '']) => ({ ...step, path }))),
+  )(
+    '凍結の後で $path を中身の同じリンクに替えると、凍結し直さずに戻すよう案内し、戻すと通過する（$step変更）',
+    async ({ path, commands }) => {
+      const { cwd } = createQaRepo();
+      const content = `${JSON.stringify(basePackageJson)}\n`;
+      mkdirSync(dirname(join(cwd, path)), { recursive: true });
+      writeFileSync(join(cwd, path), content);
+      const qaSha = commitAll(cwd, 'qa: freeze');
+      const target = newTargetOutside(cwd);
+      writeFileSync(target, content);
+      replaceWithLink(cwd, path, target);
+      git(cwd, ['add', '-A']);
+      commands.forEach((command) => git(cwd, command));
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeAddedLinks(qaSha, [path]), [path]),
+      );
+
+      rmSync(join(cwd, path));
+      writeFileSync(join(cwd, path), content);
+      git(cwd, ['add', '-A']);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
+  it('凍結されたリンクを通常のファイルに置き換えても、凍結し直すまでは止め、凍結し直すと通過する', async () => {
+    const { cwd } = createQaRepo();
+    const target = newTargetInside(cwd);
+    writeFileSync(target, '{}\n');
+    replaceWithLink(cwd, 'keel.config.json', target);
+    const linkedSha = commitAll(cwd, 'qa: freeze a link');
+    rmSync(join(cwd, 'keel.config.json'));
+    writeFileSync(join(cwd, 'keel.config.json'), '{}\n');
+    const qaSha = commitAll(cwd, 'chore: replace the link');
+
+    expect((await runGuards(cwd, linkedSha))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(describeFrozenLinks(linkedSha, ['keel.config.json']), ['keel.config.json']),
+    );
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each([['e2e/lib'], ['patches']])(
+    '凍結の時から %s がサブモジュールなら、git diff に変更が出なくても止める',
+    async (path) => {
+      const { cwd } = createQaRepo();
+      addSubmodule(cwd, path);
+      const qaSha = commitAll(cwd, 'qa: freeze a submodule');
+      writeFileSync(join(cwd, path, 'helper.ts'), 'export const x = 2;\n');
+
+      expect(git(cwd, ['status', '--porcelain'])).toBe('');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeFrozenSubmodules(qaSha, [path]), [path]),
+      );
+    },
+  );
+
+  it('凍結の後で足したサブモジュールは、凍結し直さずに戻すよう案内し、外すと通過する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    addSubmodule(cwd, 'e2e/lib');
+    commitAll(cwd, 'chore: add a submodule');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(describeAddedSubmodules(qaSha, ['e2e/lib']), ['e2e/lib']),
+    );
+
+    git(cwd, ['rm', '-q', '-f', 'e2e/lib', '.gitmodules']);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('リンクとサブモジュール、凍結の時からと凍結の後が同時にあれば、原因ごとに分けて文面に出す', async () => {
+    const { cwd } = createQaRepo();
+    const target = newTargetOutside(cwd);
+    replaceWithLink(cwd, 'e2e/b-link', target);
+    replaceWithLink(cwd, 'e2e/a-link', target);
+    replaceWithLink(cwd, 'e2e/swapped', target);
+    addSubmodule(cwd, 'e2e/old');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    replaceWithLink(cwd, 'e2e/new-link', target);
+    addSubmodule(cwd, 'e2e/new');
+    rmSync(join(cwd, 'e2e/swapped'));
+    git(cwd, ['rm', '-q', '--cached', 'e2e/swapped']);
+    addSubmodule(cwd, 'e2e/swapped');
+    commitAll(cwd, 'chore: add more');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(
+        [
+          describeFrozenLinks(qaSha, ['e2e/a-link', 'e2e/b-link', 'e2e/swapped']),
+          describeFrozenSubmodules(qaSha, ['e2e/old']),
+          describeAddedLinks(qaSha, ['e2e/new-link']),
+          describeAddedSubmodules(qaSha, ['e2e/new']),
+        ].join(' / '),
+        ['e2e/a-link', 'e2e/b-link', 'e2e/new', 'e2e/new-link', 'e2e/old', 'e2e/swapped'],
+      ),
+    );
+  });
+
+  it('保護していないパスにある、Git に入っていないリンクと、実行権限の付いたファイルは止めない', async () => {
+    const { cwd } = createQaRepo();
+    writeFileSync(join(cwd, 'run.sh'), '#!/bin/sh\n');
+    chmodSync(join(cwd, 'run.sh'), 0o755);
+    writeFileSync(join(cwd, '120000 160000.txt'), 'x\n');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    replaceWithLink(cwd, 'node_modules', newTargetOutside(cwd));
+    replaceWithLink(cwd, 'notes.md', newTargetOutside(cwd));
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('e2e/ の通常のファイルは、名前にリンクやサブモジュールのモードと同じ数字が入っていても止めない', async () => {
+    const { cwd } = createQaRepo();
+    writeFileSync(join(cwd, 'e2e', '120000 a.ts'), 'export {};\n');
+    writeFileSync(join(cwd, 'e2e', '160000 b.ts'), 'export {};\n');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each([['.keel/other.json'], ['.keel/x\t.keel/qa-seed.json'], ['e2e/改行\nを含む名前']])(
+    '凍結の時から %j がリンクなら、.keel/qa-seed.json の除外に巻き込まずに止める',
+    async (path) => {
+      const { cwd } = createQaRepo();
+      replaceWithLink(cwd, path, newTargetOutside(cwd));
+      const qaSha = commitAll(cwd, 'qa: freeze a link');
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeFrozenLinks(qaSha, [path]), [path]),
+      );
+    },
+  );
+
+  const stageEntry = (cwd: string, mode: string, path: string): void => {
+    const blob = git(cwd, ['rev-parse', 'HEAD:package.json']);
+    git(cwd, ['update-index', '--add', '--cacheinfo', `${mode},${blob},${path}`]);
+  };
+
+  const ENTRY_KINDS = [
+    { kind: 'リンク', mode: '120000', describeAdded: describeAddedLinks },
+    { kind: 'サブモジュール', mode: '160000', describeAdded: describeAddedSubmodules },
+  ];
+
+  it.each(
+    ENTRY_KINDS.flatMap((entry) =>
+      [
+        '.npmrc',
+        '.pnpmfile.cjs',
+        '.pnpmfile.mjs',
+        '.keel-sha',
+        '.keel',
+        'e2e/a/b/c.ts',
+        'E2E/qa/x.ts',
+        'PATCHES',
+        'patche\u017f',
+        'keel.con\ufb01g.json',
+        'pac\u212aage.json',
+      ].map((path) => ({ ...entry, path })),
+    ),
+  )(
+    '保護対象と、大文字小文字を区別しないファイルシステムでその別名になる $path が$kindなら止める',
+    async ({ path, mode, describeAdded }) => {
+      const { cwd, qaSha } = createQaRepo();
+      stageEntry(cwd, mode, path);
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeAdded(qaSha, [path]), [path]),
+      );
+    },
+  );
+
+  it.each(
+    ENTRY_KINDS.flatMap((entry) =>
+      [
+        'README.md',
+        'packages',
+        'packages/e2e',
+        'packages/shared/package.json',
+        'vendor/lib',
+        'docs/patches/a.patch',
+        'e2e-notes',
+        'patches.md',
+        '.keel-notes',
+        'x\t.keel/qa-seed.json',
+      ].map((path) => ({ ...entry, path })),
+    ),
+  )('保護対象の外の $path が$kindでも止めない', async ({ path, mode }) => {
+    const { cwd, qaSha } = createQaRepo();
+    stageEntry(cwd, mode, path);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    git(cwd, ['commit', '-q', '-m', 'qa: freeze again']);
+    const frozenSha = git(cwd, ['rev-parse', 'HEAD']);
+    expect((await runGuards(cwd, frozenSha))._unsafeUnwrap()).toEqual({
+      qaSha: frozenSha,
+      protectedDiff: [],
+    });
+  });
+
+  it('ルート直下の、同じリポジトリの通常のファイルを指すリンクは、リンク先を変えても止めない', async () => {
+    const { cwd } = createQaRepo();
+    writeFileSync(join(cwd, 'AGENTS.md'), '# guide\n');
+    replaceWithLink(cwd, 'CLAUDE.md', 'AGENTS.md');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    writeFileSync(join(cwd, 'AGENTS.md'), '# changed\n');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('.keel/qa-seed.json のリンクは、置き換えではなく Git から外すことを案内する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    replaceWithLink(cwd, '.keel/qa-seed.json', newTargetOutside(cwd));
+    const linkedSha = commitAll(cwd, 'chore: link');
+
+    for (const sha of [qaSha, linkedSha]) {
+      const failure = (await runGuards(cwd, sha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        code: 'forbidden_qa_artifact_tracked',
+        protectedDiff: ['.keel/qa-seed.json'],
+      });
+      expect(failure.message).toContain('コミットから除外してください');
+    }
+  });
+});
+
+describe('verifyQaShaGuards (Git のルートに無い案件)', () => {
+  const describeNestedProject = (prefix: string): string =>
+    `実行した場所が Git のリポジトリのルートではないため、その外にある設定が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。案件のルートで実行していないなら、案件のルートで実行し直してください。案件のルートで実行しているなら、案件を Git のリポジトリのルートに置いてコミットし、そのコミット以降で QA を凍結し直してください: ${prefix}`;
+
+  const OUTSIDE_WORK_TREE_MESSAGE =
+    '実行した場所が Git の作業ツリーの外にあるため（core.worktree などの設定で、作業ツリーが別の場所を向いています）、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、その設定を外してください';
+
+  const createNestedProject = (path: string) => {
+    const { cwd: repoRoot } = createQaRepo();
+    const project = DirectoryPathSchema.parse(join(repoRoot, path));
+    mkdirSync(join(project, 'e2e', 'qa'), { recursive: true });
+    writeJson(join(project, 'package.json'), basePackageJson);
+    writeFileSync(join(project, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'export {};\n');
+    return { repoRoot, project, qaSha: commitAll(repoRoot, 'qa: freeze a nested project') };
+  };
+
+  it.each([['app'], ['projects/請求 書'], ['\n改行で始まる']])(
+    '案件が %j にあれば、何も変えていなくても、置き場所を理由に止める',
+    async (path) => {
+      const { project, qaSha } = createNestedProject(path);
+      const failure = (await runGuards(project, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        exitCode: 6,
+        category: 'guard_violation',
+        code: 'project_not_at_git_root',
+        phase: 'PREFLIGHT',
+        message: describeNestedProject(`${path}/`),
+        protectedDiff: [],
+      });
+    },
+  );
+
+  it('ルートの pnpm-workspace.yaml を変えても、案件の中に違反があっても、先に置き場所を理由に止める', async () => {
+    const { repoRoot, project, qaSha } = createNestedProject('app');
+    writeFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'packages: []\n');
+    writeFileSync(join(project, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+    symlinkSync('../package.json', join(project, 'e2e', 'linked.json'));
+    commitAll(repoRoot, 'chore: change');
+    git(repoRoot, ['checkout', '-q', '--orphan', 'unrelated']);
+    commitAll(repoRoot, 'chore: unrelated history');
+
+    expect((await runGuards(project, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'project_not_at_git_root',
+      message: describeNestedProject('app/'),
+    });
+  });
+
+  it('リポジトリのルートと、追加した worktree のルートにある案件は通過する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const worktree = DirectoryPathSchema.parse(join(createTempDir('keel-qa-worktree-'), 'feature'));
+    git(cwd, ['worktree', 'add', '-q', worktree]);
+
+    for (const root of [cwd, worktree]) {
+      expect((await runGuards(root, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    }
+  });
+
+  it.each([
+    { scope: 'config', enable: [], args: ['config', 'core.worktree'], unset: ['config'] },
+    {
+      scope: 'config.worktree',
+      enable: [['config', 'extensions.worktreeConfig', 'true']],
+      args: ['config', '--worktree', 'core.worktree'],
+      unset: ['config', '--worktree'],
+    },
+  ])(
+    '$scope の core.worktree で作業ツリーを凍結時のコピーへ向け、手元の e2e/ を書き換えると止め、設定を外すと書き換えを検出する',
+    async ({ enable, args, unset }) => {
+      const { cwd, qaSha } = createQaRepo();
+      const copy = join(createTempDir('keel-qa-copy-'), 'app');
+      git(cwd, ['worktree', 'add', '-q', '--detach', copy, qaSha]);
+      rmSync(join(copy, '.git'));
+      enable.forEach((command) => git(cwd, command));
+      git(cwd, [...args, copy]);
+      writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+      expect(git(cwd, ['status', '--porcelain'])).toBe('');
+
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        exitCode: 6,
+        category: 'guard_violation',
+        code: 'project_not_at_git_root',
+        phase: 'PREFLIGHT',
+        protectedDiff: [],
+      });
+      expect(failure.message).toBe(OUTSIDE_WORK_TREE_MESSAGE);
+
+      git(cwd, [...unset, '--unset', 'core.worktree']);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        code: 'protected_e2e_modified',
+      });
+    },
+  );
+
+  it('ルートにある案件の下の階層で実行すると、実行する場所を直す案内を文面に出す', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const below = DirectoryPathSchema.parse(join(cwd, 'e2e'));
+
+    expect((await runGuards(below, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'project_not_at_git_root',
+      message: describeNestedProject('e2e/'),
+    });
+  });
+
+  it('Git のリポジトリでなければ git_failed で止める', async () => {
+    const failure = (
+      await runGuards(createTempDir('keel-qa-no-git-'), 'a'.repeat(40))
+    )._unsafeUnwrapErr();
+    expect(failure).toMatchObject({ exitCode: 3, category: 'infra_error', code: 'git_failed' });
+    expect(failure.message).toContain('rev-parse --is-inside-work-tree --show-prefix');
+  });
 });
 
 describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
@@ -729,27 +1467,6 @@ describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
     expect(failure.message).toContain(taintedQaSha);
     expect(failure.message).toContain('取り直');
     expect(failure.message).not.toContain('コミットから除外してください');
-  });
-
-  it('F3: リポジトリ配下のサブディレクトリ案件でも protectedDiff に同じファイルが 2 通りで重複しない', async () => {
-    const { cwd: repoRoot } = createQaRepo();
-    const appDir = DirectoryPathSchema.parse(join(repoRoot, 'app'));
-    mkdirSync(join(appDir, '.keel'), { recursive: true });
-    writeFileSync(
-      join(appDir, 'package.json'),
-      readFileSync(join(repoRoot, 'package.json'), 'utf8'),
-    );
-    const qaSha = commitAll(repoRoot, 'chore: add sub-app');
-    writeFileSync(join(appDir, '.keel', 'qa-seed.json'), '{"ok":true}\n');
-    commitAll(repoRoot, 'chore: commit sub-app qa-seed');
-
-    const failure = (await runGuards(appDir, qaSha))._unsafeUnwrapErr();
-    expect(failure).toMatchObject({
-      exitCode: 6,
-      category: 'guard_violation',
-      code: 'forbidden_qa_artifact_tracked',
-      protectedDiff: ['.keel/qa-seed.json'],
-    });
   });
 });
 
@@ -1686,11 +2403,56 @@ describe('parseQaTestTitle', () => {
     ['@pending:A4 ー A6', '[QA-x-V01][A4] 検証 @pending:A4 ー A6'],
     ['@pending:A4 ｰ A6', '[QA-x-V01][A4] 検証 @pending:A4 ｰ A6'],
     ['@pending:A4 1 A5', '[QA-x-V01][A4] 検証 @pending:A4 1 A5'],
-  ])('正しい印の直後に裸の ID が続く %s を invalid_pending として警告する', (_label, title) => {
+    ['@pending:A4 と A5', '[QA-x-V01][A4] 検証 @pending:A4 と A5'],
+    ['@pending:A4 および A5', '[QA-x-V01][A4] 検証 @pending:A4 および A5'],
+    ['@pending:A4 and A5', '[QA-x-V01][A4] 検証 @pending:A4 and A5'],
+    ['@pending:A4 , 2 A5', '[QA-x-V01][A4] 検証 @pending:A4 , 2 A5'],
+    ['@pending:A4 , / A5', '[QA-x-V01][A4] 検証 @pending:A4 , / A5'],
+    ['@pending:A4 1/A5', '[QA-x-V01][A4] 検証 @pending:A4 1/A5'],
+    ['@pending:A4 とA5', '[QA-x-V01][A4] 検証 @pending:A4 とA5'],
+    ['@pending:A4 と a5', '[QA-x-V01][A4] 検証 @pending:A4 と a5'],
+    ['@pending:A4 と W3-A12', '[QA-x-V01][A4] 検証 @pending:A4 と W3-A12'],
+    [
+      '@pending:A4 の検証で A5、も確かめる',
+      '[QA-x-V01][A4] 検証 @pending:A4 の検証で A5、も確かめる',
+    ],
+    ['@pending:A4 の検証（A5）', '[QA-x-V01][A4] 検証 @pending:A4 の検証（A5）'],
+    ['@pending:A4 帳票を A5。', '[QA-x-V01][A4] 検証 @pending:A4 帳票を A5。'],
+    [
+      '@pending:A4 帳票を A5 判で印刷する',
+      '[QA-x-V01][A4] 検証 @pending:A4 帳票を A5 判で印刷する',
+    ],
+    ['@pending:A4 と @pending:A5 と A6', '[QA-x-V01][A4] 検証 @pending:A4 と @pending:A5 と A6'],
+    ['@pending:W3-A12 と A5', '[QA-x-V01][A4] 検証 @pending:W3-A12 と A5'],
+    ['@pending:A4]A5', '[QA-x-V01][A4] 検証 @pending:A4]A5'],
+    ['（@pending:A4）と空けて A5', '[QA-x-V01][A4] 検証（@pending:A4） と A5'],
+    ['@pending:A4 と A + U+200B + 5', '[QA-x-V01][A4] 検証 @pending:A4 と A\u200B5'],
+    ['@pending:A4 と Ａ５', '[QA-x-V01][A4] 検証 @pending:A4 と Ａ５'],
+  ])('正しい印より後ろに裸の ID がある %s を invalid_pending として警告する', (_label, title) => {
     expect(
       parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap().warnings,
     ).toEqual(['invalid_pending']);
   });
+
+  it.each([
+    ['印のない ID の繰り返し', 'A1 '.repeat(160_000), []],
+    ['印の後ろの空白のない連なり', `@pending:A4 ${'x'.repeat(320_000)}`, []],
+    ['印の後ろの ID に似た語の繰り返し', `@pending:A4 ${'A1x '.repeat(160_000)}`, []],
+    ['印の繰り返し', '@pending:A1 '.repeat(40_000), []],
+    [
+      '印の後ろの長い文の末尾の裸の ID',
+      `@pending:A4 ${'x '.repeat(240_000)}A5`,
+      ['invalid_pending'],
+    ],
+  ])(
+    'F1: 32 万文字以上の%sでも、長さに見合う時間で判定する',
+    (_label, body, warnings) => {
+      expect(parseQaTestTitle(`[QA-x-V01][A4] 検証 ${body}`)._unsafeUnwrap().warnings).toEqual(
+        warnings,
+      );
+    },
+    2_000,
+  );
 
   it.each([
     '@pending:A4 A5',
@@ -1701,10 +2463,12 @@ describe('parseQaTestTitle', () => {
     'pending:A4 , a5',
     'pending:A4 ー A6',
     'pending:A4 1 A5',
+    'pending:A4 と A5',
+    '@pending:A4 and A5',
     'smoke pending:A4',
     '@smoke pending:A4',
   ])(
-    'タグ文字列でも印の直後に裸の ID やまがいものが続く %s を invalid_pending として警告する',
+    'タグ文字列でも印の後ろに裸の ID やまがいものが続く %s を invalid_pending として警告する',
     (tag) => {
       expect(parseQaTestTitle('[QA-x-V01][A4] 検証', [tag])._unsafeUnwrap().warnings).toEqual([
         'invalid_pending',
@@ -1724,7 +2488,36 @@ describe('parseQaTestTitle', () => {
     ['@pending:A4 , A5x', '[QA-x-V01][A4] 検証 @pending:A4 , A5x', ['A4']],
     ['@pending:A4 - 権限は仮決定', '[QA-x-V01][A4] 検証 @pending:A4 - 権限は仮決定', ['A4']],
     ['@pending:A4 3 件まで', '[QA-x-V01][A4] 検証 @pending:A4 3 件まで', ['A4']],
-  ])('直後が印つき ID や通常語の %s は警告なしで通る', (_label, title, expectedPending) => {
+    ['@pending:A4 と @pending:A5', '[QA-x-V01][A4] 検証 @pending:A4 と @pending:A5', ['A4', 'A5']],
+    [
+      '@pending:A4 と @pending:W3-A5',
+      '[QA-x-V01][A4] 検証 @pending:A4 と @pending:W3-A5',
+      ['A4', 'W3-A5'],
+    ],
+    ['@pending:A4 B2B 取引先の一覧', '[QA-x-V01][A4] 検証 @pending:A4 B2B 取引先の一覧', ['A4']],
+    [
+      '@pending:A4 S3 へのアップロード',
+      '[QA-x-V01][A4] 検証 @pending:A4 S3 へのアップロード',
+      ['A4'],
+    ],
+    [
+      '@pending:A4 CSV と PDF を出力する',
+      '[QA-x-V01][A4] 検証 @pending:A4 CSV と PDF を出力する',
+      ['A4'],
+    ],
+    [
+      '@pending:A4 ISO8601 形式で HTTP 404 を返す',
+      '[QA-x-V01][A4] 検証 @pending:A4 ISO8601 形式で HTTP 404 を返す',
+      ['A4'],
+    ],
+    ['@pending:A4 と 2A5 と A5x', '[QA-x-V01][A4] 検証 @pending:A4 と 2A5 と A5x', ['A4']],
+    [
+      '帳票を A5 判で印刷する @pending:A4',
+      '[QA-x-V01][A4] 検証 帳票を A5 判で印刷する @pending:A4',
+      ['A4'],
+    ],
+    ['oracle の引用にだけ A5 がある', '[QA-x-V01][SPEC:"A5 判"] 検証 @pending:A4', ['A4']],
+  ])('印より後ろに裸の ID がない %s は警告なしで通る', (_label, title, expectedPending) => {
     expect(parseQaTestTitle(title, derivePlaywrightTitleTags(title))._unsafeUnwrap()).toMatchObject(
       {
         pending: expectedPending,
@@ -1868,6 +2661,8 @@ describe('parseQaTestTitle', () => {
     ['一覧 @pending:A4 a5', ['一覧 @pending:A4 a5']],
     ['一覧 @pending:A4 ー A6', ['一覧 @pending:A4 ー A6']],
     ['一覧 @pending:A4 1 A5', ['一覧 @pending:A4 1 A5']],
+    ['一覧 @pending:A4 と A5', ['一覧 @pending:A4 と A5']],
+    ['一覧 @pending:A4 と + 改行 + A5', ['一覧 @pending:A4 と\nA5']],
     ['入れ子の親 ＠pending:A4', ['親 ＠pending:A4', '子']],
   ])(
     'test.describe のタイトルの書き損じ %s を verifyPostRunGuard で invalid_pending にする',

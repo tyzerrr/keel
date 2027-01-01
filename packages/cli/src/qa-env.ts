@@ -60,6 +60,12 @@ import {
   type ResolvedQaDeps,
 } from './qa-env.type.ts';
 import { acquireQaLaneLock, newQaFailure, pickHigherPriorityQaFailure } from './qa-guard.ts';
+import {
+  acquireQaMachineLocks,
+  parseQaMachineLockKeys,
+  resolveQaLocksDir,
+} from './qa-machine-lock.ts';
+import type { QaMachineLockReclaim, QaMachineLocks } from './qa-machine-lock.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import { runExec } from './runner.ts';
@@ -125,6 +131,7 @@ const DEFAULT_DATABASE_USER: QaDatabaseUser = QaDatabaseUserSchema.parse('postgr
 
 const STEP_GIT_REV_PARSE = QaStepNameSchema.parse('git-rev-parse');
 const STEP_GIT_STATUS = QaStepNameSchema.parse('git-status');
+const STEP_GIT_STATUS_KEEL = QaStepNameSchema.parse('git-status-keel');
 const STEP_DB_RECREATE = QaStepNameSchema.parse('db-recreate');
 const STEP_DOCKER_COMPOSE_PS = QaStepNameSchema.parse('docker-compose-ps');
 const STEP_DOCKER_COMPOSE_UP = QaStepNameSchema.parse('docker-compose-up');
@@ -178,6 +185,8 @@ const defaultSleep = (durationMs: DurationMs): ResultAsync<void, never> =>
   );
 
 const defaultIsInterrupted = (): boolean => false;
+
+const defaultOnNotice = (): void => undefined;
 
 const defaultCheckPortAvailable = (port: Port): ResultAsync<boolean, InternalError> =>
   ResultAsync.fromSafePromise(
@@ -273,6 +282,7 @@ export const resolveQaDeps = (deps: QaRunDeps): ResolvedQaDeps => ({
   now: deps.now,
   newRunId: deps.newRunId,
   env: deps.env,
+  homeDir: deps.homeDir,
   exec: deps.exec ?? runExec,
   checkPortAvailable: deps.checkPortAvailable ?? defaultCheckPortAvailable,
   spawnDaemon: deps.spawnDaemon ?? defaultSpawnDaemon,
@@ -282,6 +292,7 @@ export const resolveQaDeps = (deps: QaRunDeps): ResolvedQaDeps => ({
   killProcessGroup: deps.killProcessGroup ?? defaultKillProcessGroup,
   sleep: deps.sleep ?? defaultSleep,
   isInterrupted: deps.isInterrupted ?? defaultIsInterrupted,
+  onNotice: deps.onNotice ?? defaultOnNotice,
   readinessTimeoutMs: deps.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS,
   readinessIntervalMs: deps.readinessIntervalMs ?? DEFAULT_READINESS_INTERVAL_MS,
   teardownGraceMs: deps.teardownGraceMs ?? DEFAULT_TEARDOWN_GRACE_MS,
@@ -471,12 +482,15 @@ const definedEnv = (env: Readonly<Record<string, string | undefined>>): Record<s
     Object.entries(env).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]])),
   );
 
+const describeReclaim = ({ path, deadOwner }: QaMachineLockReclaim): string =>
+  `持ち主のプロセスが死んでいたため、機械全体のロック ${path} を奪いました (pid=${deadOwner.pid}, runId=${deadOwner.runId}, acquiredAt=${deadOwner.acquiredAt})。その実行が残したプロセスは止めていません`;
+
 const pickDatabaseService = (services: readonly string[]): string | null =>
   services.find((service) => /postgres|pg|db/i.test(service)) ??
   (services.length === 1 ? (services[0] ?? null) : null);
 
 export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => {
-  const { mode, runId, excludeKeelFromGitDirty, deps, localPaths } = params;
+  const { mode, runId, deps, localPaths } = params;
   const stepFailure = newStepFailure(localPaths, params.redactStepOutput ?? keepStepOutput);
   const phases: QaPhaseResult[] = [];
   const daemons: QaDaemonHandle[] = [];
@@ -484,6 +498,8 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
   let failure: QaFailure | null = null;
   let cwd: DirectoryPath | null = null;
   let lock: QaLaneLock | null = null;
+  let machineLocks: QaMachineLocks | null = null;
+  const reclaimNotes: string[] = [];
   let runDir: DirectoryPath | null = null;
   let apiPort: Port | null = null;
   let webPort: Port | null = null;
@@ -548,22 +564,33 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       ),
     );
 
-  const collectGitState = (): ResultAsync<void, never> => {
-    const statusArgs =
-      excludeKeelFromGitDirty === true
-        ? ['status', '--porcelain', '--', ':(top)', ':(exclude).keel']
-        : ['status', '--porcelain'];
-    return runOptionalGit(STEP_GIT_REV_PARSE, ['rev-parse', 'HEAD']).andThen((head) =>
-      runOptionalGit(STEP_GIT_STATUS, statusArgs).map((status) => {
-        const shaParsed =
-          head?.ok === true && head.stdout.length > 0
-            ? QaGitShaSchema.safeParse(head.stdout)
-            : null;
-        gitSha = shaParsed?.success === true ? shaParsed.data : null;
-        gitDirty = status?.ok === true && status.stdout.length > 0;
-      }),
+  const collectGitState = (): ResultAsync<void, never> =>
+    runOptionalGit(STEP_GIT_REV_PARSE, ['rev-parse', 'HEAD']).andThen((head) =>
+      runOptionalGit(STEP_GIT_STATUS, [
+        'status',
+        '--porcelain',
+        '--',
+        ':(top)',
+        ':(exclude).keel',
+      ]).andThen((status) =>
+        runOptionalGit(STEP_GIT_STATUS_KEEL, [
+          'status',
+          '--porcelain',
+          '--untracked-files=no',
+          '--',
+          '.keel',
+        ]).map((trackedInKeel) => {
+          const shaParsed =
+            head?.ok === true && head.stdout.length > 0
+              ? QaGitShaSchema.safeParse(head.stdout)
+              : null;
+          gitSha = shaParsed?.success === true ? shaParsed.data : null;
+          gitDirty = [status, trackedInKeel].some(
+            (result) => result?.ok === true && result.stdout.length > 0,
+          );
+        }),
+      ),
     );
-  };
 
   const checkPort = (port: Port): ResultAsync<void, QaFailure> =>
     deps
@@ -600,6 +627,37 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
     );
   };
 
+  const acquireMachineLocks = (): Result<void, QaFailure> =>
+    resolveQaLocksDir(deps.homeDir)
+      .andThen((locksDir) =>
+        parseQaMachineLockKeys({
+          databaseUrl,
+          ports: [apiPort, mode === 'full' ? webPort : null].filter((port) => port !== null),
+        }).map((keys) => ({ locksDir, keys, runId })),
+      )
+      .andThen((request) =>
+        acquireQaMachineLocks(request, {
+          now: deps.now,
+          currentPid: deps.currentPid,
+          isProcessAlive: deps.isProcessAlive,
+          onReclaimed: (reclaim) => {
+            const note = redactLocalPaths(describeReclaim(reclaim), localPaths);
+            reclaimNotes.push(note);
+            deps.onNotice(note);
+          },
+        }),
+      )
+      .map((acquired) => {
+        machineLocks = acquired;
+      });
+
+  const writeReclaimNotes = (): void => {
+    const logPath = logPathFor('machine-lock');
+    if (logPath !== null && reclaimNotes.length > 0) {
+      writeText(logPath, `${reclaimNotes.join('\n')}\n`);
+    }
+  };
+
   const preparePreflight = (options: QaEnvPreflightOptions): ResultAsync<void, QaFailure> =>
     requireDirectory(options.cwd)
       .andThen((validCwd) =>
@@ -616,24 +674,24 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         ),
       )
       .asyncAndThen((validCwd) =>
-        collectGitState()
-          .andThen(() =>
-            acquireQaLaneLock(
-              { cwd: validCwd, runId },
-              {
-                now: deps.now,
-                currentPid: deps.currentPid,
-                isProcessAlive: deps.isProcessAlive,
-                killProcessGroup: deps.killProcessGroup,
-              },
-            ),
-          )
+        acquireQaLaneLock(
+          { cwd: validCwd, runId },
+          {
+            now: deps.now,
+            currentPid: deps.currentPid,
+            isProcessAlive: deps.isProcessAlive,
+            killProcessGroup: deps.killProcessGroup,
+          },
+        )
           .andThen((acquired) => {
             lock = acquired;
-            return openRunDir(validCwd);
+            return acquireMachineLocks();
           })
+          .asyncAndThen(collectGitState)
+          .andThen(() => openRunDir(validCwd))
           .map((directory) => {
             runDir = directory;
+            writeReclaimNotes();
           }),
       )
       .andThen(() => (options.afterLock === undefined ? okAsync(undefined) : options.afterLock()))
@@ -1040,6 +1098,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
 
   const teardown = (): ResultAsync<void, QaFailure> =>
     stopTargetDaemons(aliveDaemons).andThen(() => {
+      machineLocks?.release();
       lock?.release();
       teardownOk = aliveDaemons().length === 0;
       return teardownOk
@@ -1060,7 +1119,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
     cwd,
     runId,
     runDir,
-    lockAcquired: lock !== null,
+    lockAcquired: lock !== null && machineLocks !== null,
     apiUrl: apiUrl(),
     webUrl: webUrl(),
     databaseUrl,

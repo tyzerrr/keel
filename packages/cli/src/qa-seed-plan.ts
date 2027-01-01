@@ -62,10 +62,18 @@ const URL_CREDENTIALS_PATTERN = /(:\/\/[^\s/:]*):(?!\d{1,5}(?:[/?#]|$))[^\s/"]+@
 
 const JSON_STRING_PROPERTY_PATTERN = /"([^"\\]{1,64})"(\s*:\s*)"(?:[^"\\]|\\.)*(?:"|$)/g;
 
-const AUTHORIZATION_HEADER_PATTERN =
-  /\b(authorization["']?\s*[:=]\s*["']?)(?:digest\s+(?=\w+=)[^\r\n]*|(?:bearer|basic|token|api[-_]?key|digest)\s+[^\s"',;]+)/gi;
+const AUTH_SCHEME_SOURCE = String.raw`(?:bearer|basic|token|api[-_]?key|digest)`;
+
+const NEXT_LINE_WORD_SOURCE = String.raw`(?!(?:authorization|${AUTH_SCHEME_SOURCE})\b)([^\s"',;=:]+:?)(?=[^\S\r\n]+[^\s=])`;
+
+const AUTHORIZATION_HEADER_PATTERN = new RegExp(
+  String.raw`\b(authorization["']?\s*[:=]\s*["']?)(?:digest\s+(?=\w+=)[^\r\n]*|(${AUTH_SCHEME_SOURCE}\s*[\r\n]${NEXT_LINE_WORD_SOURCE})|${AUTH_SCHEME_SOURCE}\s+[^\s"',;]+)`,
+  'gi',
+);
 
 const AUTH_SCHEME_PATTERN = /\b(bearer|basic)\s+([A-Za-z0-9\-._~+/]+=*)/gi;
+
+const CREDENTIALS_SEPARATOR_PATTERN = /[^A-Za-z0-9\-._~+/]+/;
 
 const BEARER_ONLY_PATTERN = /^\s*bearer\s+\S{8,}\s*$/i;
 
@@ -78,12 +86,19 @@ const JWT_PATTERN = /(?<![\w-])((?:[\w-]{0,32}-)?)eyJ[\w-]{2,}\.eyJ[\w-]{2,}\.[\
 const KNOWN_KEY_PATTERN =
   /(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|[rs]k_(?:live|test)_[A-Za-z0-9]{10,}|sk-(?=[A-Za-z_-]{0,40}\d)[\w-]{32,}|AIza[\w-]{35,}|glpat-[\w-]{20,}(?:\.\w{2,})*|npm_[A-Za-z0-9]{36,})/g;
 
+const SK_PREFIX = 'sk-';
+
+const RANDOM_KEY_PART_PATTERN = /[A-Z_]|[a-z0-9]{20}|[a-z]\d|\d[a-z]|(?:\d\D*){4}/;
+
 const TOKEN_PATTERNS: readonly RegExp[] = [
   PEM_PRIVATE_KEY_PATTERN,
   URL_CREDENTIALS_PATTERN,
   JWT_PATTERN,
-  KNOWN_KEY_PATTERN,
 ];
+
+const SEAL = '\uFDD0';
+
+const SEALED_PATTERN = new RegExp(`${SEAL}([0-9a-f]+)${SEAL}`, 'g');
 
 const PARAMETER_NAME_PATTERN = /(?<![\w.-])([\w.-]+)(?:=|[ \t]{1,4}=[ \t]{1,4})(?!=)/g;
 
@@ -206,6 +221,17 @@ const redactAuthScheme = (matched: string, scheme: string, credentials: string):
 const redactJsonStringProperty = (matched: string, name: string, separator: string): string =>
   isSecretKey(name) ? `"${name}"${separator}"${QA_SEED_REDACTED_MARKER}"` : matched;
 
+const isKnownKey = (matched: string): boolean =>
+  !matched.startsWith(SK_PREFIX) ||
+  RANDOM_KEY_PART_PATTERN.test(matched) ||
+  matched.slice(SK_PREFIX.length).search(KNOWN_KEY_PATTERN) !== -1;
+
+const seal = (text: string): string =>
+  `${SEAL}${Buffer.from(text, 'utf16le').toString('hex')}${SEAL}`;
+
+const unseal = (_sealed: string, hex: string): string =>
+  Buffer.from(hex, 'hex').toString('utf16le');
+
 const redactParameters = (text: string): string => {
   let redacted = '';
   let end = 0;
@@ -223,21 +249,49 @@ const redactParameters = (text: string): string => {
   return `${redacted}${text.slice(end)}`;
 };
 
-export const redactQaSeedSecrets = (text: string): string =>
+const redactTokens = (text: string, keepPlain: (plain: string) => string): string =>
+  text
+    .replace(AUTH_SCHEME_PATTERN, redactAuthScheme)
+    .replace(JWT_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
+    .replace(KNOWN_KEY_PATTERN, (matched) =>
+      isKnownKey(matched) ? QA_SEED_REDACTED_MARKER : keepPlain(matched),
+    );
+
+const isRedactedAsCredentials = (word: string): boolean => {
+  const credentials = `basic ${word}`;
+  return redactTokens(credentials, () => QA_SEED_REDACTED_MARKER) !== credentials;
+};
+
+const isPlainWord = (word: string): boolean =>
+  !isTokenShaped(word) && !word.split(CREDENTIALS_SEPARATOR_PATTERN).some(isRedactedAsCredentials);
+
+const redactCredentials = (text: string, keepPlain: (plain: string) => string): string =>
   redactParameters(
-    text
-      .replace(PEM_PRIVATE_KEY_PATTERN, QA_SEED_REDACTED_MARKER)
-      .replace(URL_CREDENTIALS_PATTERN, `$1:${QA_SEED_REDACTED_MARKER}@`)
-      .replace(JSON_STRING_PROPERTY_PATTERN, redactJsonStringProperty)
-      .replace(AUTHORIZATION_HEADER_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
-      .replace(BEARER_ONLY_PATTERN, QA_SEED_REDACTED_MARKER)
-      .replace(AUTH_SCHEME_PATTERN, redactAuthScheme)
-      .replace(JWT_PATTERN, `$1${QA_SEED_REDACTED_MARKER}`)
-      .replace(KNOWN_KEY_PATTERN, QA_SEED_REDACTED_MARKER),
+    redactTokens(
+      text
+        .replace(PEM_PRIVATE_KEY_PATTERN, QA_SEED_REDACTED_MARKER)
+        .replace(URL_CREDENTIALS_PATTERN, `$1:${QA_SEED_REDACTED_MARKER}@`)
+        .replace(JSON_STRING_PROPERTY_PATTERN, redactJsonStringProperty)
+        .replace(
+          AUTHORIZATION_HEADER_PATTERN,
+          (_matched: string, heading: string, plain?: string, nextWord?: string) =>
+            plain !== undefined && nextWord !== undefined && isPlainWord(nextWord)
+              ? `${heading}${keepPlain(plain)}`
+              : `${heading}${QA_SEED_REDACTED_MARKER}`,
+        )
+        .replace(BEARER_ONLY_PATTERN, QA_SEED_REDACTED_MARKER),
+      keepPlain,
+    ),
   );
 
+export const redactQaSeedSecrets = (text: string): string =>
+  text.includes(SEAL)
+    ? redactCredentials(text, () => QA_SEED_REDACTED_MARKER)
+    : redactCredentials(text, seal).replace(SEALED_PATTERN, unseal);
+
 export const hasQaSecretToken = (text: string): boolean =>
-  TOKEN_PATTERNS.some((pattern) => text.search(pattern) !== -1);
+  TOKEN_PATTERNS.some((pattern) => text.search(pattern) !== -1) ||
+  (text.match(KNOWN_KEY_PATTERN) ?? []).some(isKnownKey);
 
 const redactText = (text: string, localPaths: QaLocalPaths): string =>
   redactLocalPaths(redactQaSeedSecrets(text), localPaths);

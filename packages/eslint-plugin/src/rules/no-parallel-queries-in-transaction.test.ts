@@ -1,3 +1,4 @@
+import { describe, expect, it } from 'vitest';
 import { newBypassCases, newBypassSnippets } from '../testing/bypass-matrix.ts';
 import { newRuleTester } from '../testing/rule-tester.ts';
 import { noParallelQueriesInTransactionRule } from './no-parallel-queries-in-transaction.ts';
@@ -9,6 +10,9 @@ const INTERACTOR_FILE = '/repo/apps/api/src/usecase/interactors/client-interacto
 const REPOSITORY_FILE =
   '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts';
 
+const ARCHIVE_REPOSITORY_FILE =
+  '/repo/apps/api/src/adapter/infrastructure/db/repositories/client-archive-repository.ts';
+
 const ROUTE_FILE = '/repo/apps/api/src/adapter/controller/routes/client-route.ts';
 
 const MUTATION_ROUTE_IMPORT = "import { keelMutationRoute } from '@keel/runtime/http';";
@@ -18,6 +22,78 @@ const TX_TYPE_IMPORT = "import type { RoTxContext, RwTxContext } from '@keel/run
 const parallelError: { readonly messageId: 'parallelQueriesInTransaction' } = {
   messageId: 'parallelQueriesInTransaction',
 };
+
+const SCOPED_IMPORTS =
+  "import { createScopedReader, createScopedRepo } from '@keel/runtime'; import { ResultAsync } from 'neverthrow';";
+
+const FUNCTION_FORMS: readonly {
+  readonly form: string;
+  readonly define: (name: string, params: string, body: string) => string;
+  readonly refer: (name: string) => string;
+}[] = [
+  {
+    form: '関数宣言',
+    define: (name, params, body) => `function ${name}(${params}) { ${body} }`,
+    refer: (name) => name,
+  },
+  {
+    form: '関数式',
+    define: (name, params, body) => `const ${name} = function (${params}) { ${body} };`,
+    refer: (name) => name,
+  },
+  {
+    form: 'アロー関数',
+    define: (name, params, body) => `const ${name} = (${params}) => { ${body} };`,
+    refer: (name) => name,
+  },
+  {
+    form: 'メソッド記法',
+    define: (name, params, body) => `const ${name}Box = { ${name}(${params}) { ${body} } };`,
+    refer: (name) => `${name}Box.${name}`,
+  },
+  {
+    form: 'オブジェクトのプロパティのアロー関数',
+    define: (name, params, body) => `const ${name}Box = { ${name}: (${params}) => { ${body} } };`,
+    refer: (name) => `${name}Box.${name}`,
+  },
+];
+
+const newWrapperFormCases = (
+  callerParams: string,
+  newCallerBody: (open: string) => string,
+): readonly { readonly name: string; readonly filename: string; readonly code: string }[] =>
+  FUNCTION_FORMS.flatMap((wrapper) =>
+    FUNCTION_FORMS.map((caller) => ({
+      name: `口を包む${wrapper.form}を、${caller.form}から呼ぶ`,
+      filename: REPOSITORY_FILE,
+      code: [
+        SCOPED_IMPORTS,
+        wrapper.define('open', 'tx, table', 'return createScopedReader(tx, table);'),
+        caller.define('list', callerParams, newCallerBody(wrapper.refer('open'))),
+      ].join(' '),
+    })),
+  );
+
+const CURRIED_INNER_FORMS = [
+  ['アロー関数', 'return (table) => createScopedReader(tx, table);'],
+  ['関数式', 'return function (table) { return createScopedReader(tx, table); };'],
+] as const;
+
+const newCurriedWrapperFormCases = (
+  callerParams: string,
+  newCallerBody: (open: string) => string,
+): readonly { readonly name: string; readonly filename: string; readonly code: string }[] =>
+  FUNCTION_FORMS.flatMap(({ form, define, refer }) =>
+    CURRIED_INNER_FORMS.map(([innerForm, body]) => ({
+      name: `${innerForm}を返すカリー化した${form}で口を包む`,
+      filename: REPOSITORY_FILE,
+      code: [
+        SCOPED_IMPORTS,
+        define('open', 'tx', body),
+        `export const list = (${callerParams}) => { ${newCallerBody(refer('open'))} };`,
+      ].join(' '),
+    })),
+  );
 
 ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransactionRule, {
   valid: [
@@ -170,11 +246,77 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
           '引数の関数が返した tx を内側の関数だけで使う',
           "import { createScopedReader } from '@keel/runtime'; export const run = (open, ids) => Promise.all(ids.map((id) => { const tx = open(id); return createScopedReader(tx, t).findById(id); }));",
         ],
+        [
+          '別モジュールの同名のアーカイブの口',
+          "import { createScopedArchiveReader } from 'other-pkg'; export const run = (source) => Promise.all([createScopedArchiveReader(source, t), b]);",
+        ],
+        [
+          '内側のコールバックごとに別のトランザクションでアーカイブを読む',
+          "import { createScopedArchiveReader } from '@keel/runtime/archive'; export const run = (container, ctx, ids) => Promise.all(ids.map((id) => container.db.readOnlyTransaction(ctx, (tx) => createScopedArchiveReader(tx, t).findByIdWithDeleted(id))));",
+        ],
       ] as const
     ).map(([label, code]) => ({
       name: `開かれた tx を受け取らない関数の中の並列実行は許可される: ${label}`,
       filename: REPOSITORY_FILE,
       code,
+    })),
+    ...newWrapperFormCases(
+      'db, ctx, table, ids',
+      (open) =>
+        `return Promise.all(ids.map((id) => db.readOnlyTransaction(ctx, (tx) => ${open}(tx, table).findById(id))));`,
+    ),
+    ...newCurriedWrapperFormCases(
+      'db, ctx, table, ids',
+      (open) =>
+        `return Promise.all(ids.map((id) => db.readOnlyTransaction(ctx, (tx) => ${open}(tx)(table).findById(id))));`,
+    ),
+    ...[
+      [
+        '別々のトランザクションの中で包む関数を呼ぶ',
+        'const open = (tx) => createScopedReader(tx, clientsTable); export const run = (container, ctx, ids) => Promise.all(ids.map((id) => container.db.readOnlyTransaction(ctx, (tx) => open(tx).findById(id))));',
+      ],
+      [
+        '包む関数の tx ではない引数に自分の仮引数を渡す（tx が 2 番目）',
+        'const open = (table, tx) => createScopedReader(tx, table); export const run = (container, ctx, table, ids) => Promise.all(ids.map((id) => container.db.readOnlyTransaction(ctx, (tx) => open(table, tx).findById(id))));',
+      ],
+      [
+        '残余引数で tx を受け取る包む関数の、tx ではない位置に自分の仮引数を渡す',
+        'const open = (...args) => createScopedReader(args[1], args[0]); export const run = (container, ctx, table, ids) => Promise.all(ids.map((id) => container.db.readOnlyTransaction(ctx, (tx) => open(table, tx).findById(id))));',
+      ],
+      [
+        '口に届かないまま自分自身や互いを呼び合う関数',
+        'const walk = (source, n) => walk(source, n - 1); const ping = (source) => pong(source); const pong = (source) => ping(source); const open = (tx) => createScopedReader(tx, t); export const run = (source, a, b) => { walk(source, 1); ping(source); return Promise.all([a, b]); };',
+      ],
+      [
+        '包む関数を呼ばず、参照だけを渡す',
+        'const open = (tx) => createScopedReader(tx, t); export const run = (source, a, b) => { register(open, source); return Promise.all([a, b]); };',
+      ],
+      [
+        '仮引数で隠した同名の関数',
+        'const open = (tx) => createScopedReader(tx, t); export const run = (open, source) => Promise.all([open(source), open(source)]);',
+      ],
+    ].map(([label, code]) => ({
+      name: `口を包む関数へ自分の tx を渡さない関数の中の並列実行は許可される: ${label}`,
+      filename: REPOSITORY_FILE,
+      code: `${SCOPED_IMPORTS} ${code}`,
+    })),
+    ...[
+      [
+        '別ファイルに置いた包む関数',
+        "import { open } from './open.ts'; export const list = (tx, q) => { const r = open(tx); return ResultAsync.combine([r.findPage(q), r.count(q)]); };",
+      ],
+      [
+        'オブジェクトに入れて渡す包む関数',
+        'const open = ({ tx }) => createScopedReader(tx, t); export const list = (tx, q) => { const r = open({ tx }); return ResultAsync.combine([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        '引数の順が逆のカリー化した包む関数',
+        'const open = (table) => (tx) => createScopedReader(tx, table); export const list = (tx, q) => { const r = open(t)(tx); return ResultAsync.combine([r.findPage(q), r.count(q)]); };',
+      ],
+    ].map(([label, code]) => ({
+      name: `追わない形: ${label}`,
+      filename: REPOSITORY_FILE,
+      code: `${SCOPED_IMPORTS} ${code}`,
     })),
     ...newBypassSnippets({
       target: 'Result.combine',
@@ -478,6 +620,21 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
       errors: [parallelError],
     }),
     ...newBypassCases({
+      target: 'archive.createScopedArchiveReader',
+      args: 'tx, clientsTable',
+      prelude: "import * as archive from '@keel/runtime/archive';",
+      use: (call) => `export const list = async (tx) => { ${call}; return Promise.all([a, b]); };`,
+      filename: ARCHIVE_REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      errors: [parallelError],
+    }),
+    ...['ResultAsync.combine', 'ResultAsync.combineWithAllErrors', 'Promise.all'].map((method) => ({
+      name: `アーカイブの口を呼ぶリポジトリのメソッドの中の並列クエリを検出する: ${method}`,
+      filename: ARCHIVE_REPOSITORY_FILE,
+      code: `import { createScopedArchiveReader } from '@keel/runtime/archive'; import { ResultAsync } from 'neverthrow'; export const clientArchiveRepository: ClientArchiveRepository = { list: (tx, q) => { const r = createScopedArchiveReader(tx, t); return ${method}([r.findPageWithDeleted(q), r.countWithDeleted(q)]); } };`,
+      errors: [parallelError],
+    })),
+    ...newBypassCases({
       target: 'tx',
       prelude: "import { createScopedRepo } from '@keel/runtime';",
       use: (value) =>
@@ -519,6 +676,95 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
       name: `型注釈のない tx を createScopedReader / createScopedRepo の呼び出しから見つける: ${label}`,
       filename: REPOSITORY_FILE,
       code: `import { createScopedReader, createScopedRepo } from '@keel/runtime'; import { ResultAsync } from 'neverthrow'; ${code}`,
+      errors: [parallelError],
+    })),
+    ...newWrapperFormCases(
+      'tx, table, q',
+      (open) =>
+        `const r = ${open}(tx, table); return ResultAsync.combine([r.findPage(q), r.count(q)]);`,
+    ).map((snippet) => ({ ...snippet, errors: [parallelError] })),
+    ...newCurriedWrapperFormCases(
+      'tx, table, q',
+      (open) =>
+        `const r = ${open}(tx)(table); return ResultAsync.combine([r.findPage(q), r.count(q)]);`,
+    ).map((snippet) => ({ ...snippet, errors: [parallelError] })),
+    {
+      name: 'アーカイブの口を包む関数を呼ぶリポジトリのメソッドの中の並列クエリを検出する',
+      filename: ARCHIVE_REPOSITORY_FILE,
+      code: "import { createScopedArchiveReader } from '@keel/runtime/archive'; import { ResultAsync } from 'neverthrow'; const open = (tx) => createScopedArchiveReader(tx, clientsTable); export const clientArchiveRepository: ClientArchiveRepository = { list: (tx, q) => { const r = open(tx); return ResultAsync.combine([r.findPageWithDeleted(q), r.countWithDeleted()]); } };",
+      errors: [parallelError],
+    },
+    ...newBypassCases({
+      target: 'lib.open',
+      args: 'tx',
+      prelude: `${SCOPED_IMPORTS} const lib = { open: (tx) => createScopedReader(tx, clientsTable) };`,
+      use: (call) => `export const list = async (tx) => { ${call}; return Promise.all([a, b]); };`,
+      filename: REPOSITORY_FILE,
+      covers: ['wrapper', 'branch', 'await', 'alias', 'cycle', 'member', 'container', 'invocation'],
+      except: ['boundAliasArguments'],
+      errors: [parallelError],
+    }),
+    ...[
+      [
+        '2 段の包む関数',
+        'const open = (tx) => createScopedReader(tx, t); const openClients = (tx) => open(tx); export const list = (tx, q) => { const r = openClients(tx); return Promise.all([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        '後ろの行で定義した 3 段の包む関数',
+        'export const list = (tx, q) => { const r = third(tx); return Promise.all([r.findPage(q), r.count(q)]); }; function third(tx) { return second(tx); } function second(tx) { return first(tx); } function first(tx) { return createScopedReader(tx, t); }',
+      ],
+      [
+        '自分自身を呼ぶ包む関数',
+        'const open = (tx, n) => (n > 0 ? open(tx, n - 1) : createScopedReader(tx, t)); export const list = (tx, q) => { const r = open(tx, 1); return Promise.all([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        '互いに呼び合う包む関数',
+        'function even(tx, n) { return n > 0 ? odd(tx, n - 1) : createScopedReader(tx, t); } function odd(tx, n) { return even(tx, n - 1); } export const list = (tx, q) => { const r = odd(tx, 1); return Promise.all([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        '2 番目の引数で tx を受け取る包む関数',
+        'const open = (table, tx) => createScopedReader(tx, table); export const list = (tx, q) => { const r = open(t, tx); return Promise.all([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        '別名にした tx',
+        'const open = (tx) => createScopedReader(tx, t); export const list = (tx, q) => { const active = tx; const r = open(active); return Promise.all([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        '引数のプロパティの tx',
+        'const open = (tx) => createScopedReader(tx, t); export const list = (input) => { const r = open(input.tx); return Promise.all([r.findPage(input.q), r.count(input.q)]); };',
+      ],
+      [
+        '分割代入した tx',
+        'const open = (tx) => createScopedReader(tx, t); export const list = ({ tx, q }) => { const r = open(tx); return Promise.all([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        '既定値つきの tx',
+        'const open = (tx = current) => createScopedReader(tx, t); export const list = (q, tx = current) => { const r = open(tx); return Promise.all([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        '内側のコールバックで使う外側の tx',
+        'const open = (tx) => createScopedRepo(tx, t); export const bulkCreate = (tx, items) => Promise.all(items.map((item) => open(tx).insert(item)));',
+      ],
+      [
+        '内側のコールバックで口を呼ぶ関数を呼ぶ関数',
+        'const insertAll = (tx, items) => items.map((item) => createScopedRepo(tx, t).insert(item)); export const bulkCreate = (tx, a, b) => Promise.all([...insertAll(tx, a), ...insertAll(tx, b)]);',
+      ],
+      [
+        'bind で tx を先に渡した包む関数',
+        'const open = (tx) => createScopedReader(tx, t); export const list = (tx, q) => { const bound = open.bind(undefined, tx); const r = bound(); return Promise.all([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        '包む関数を呼ぶカリー化した関数',
+        'const open = (tx) => createScopedReader(tx, t); export const list = (tx) => (q) => { const r = open(tx); return Promise.all([r.findPage(q), r.count(q)]); };',
+      ],
+      [
+        'カリー化した包む関数',
+        'const open = (tx) => (table) => createScopedReader(tx, table); export const list = (tx, q) => { const r = open(tx)(t); return ResultAsync.combine([r.findPage(q), r.count(q)]); };',
+      ],
+    ].map(([label, code]) => ({
+      name: `口をファイル内の関数で包んでも、tx を渡す関数の中の並列クエリを検出する: ${label}`,
+      filename: REPOSITORY_FILE,
+      code: `${SCOPED_IMPORTS} ${code}`,
       errors: [parallelError],
     })),
     {
@@ -633,4 +879,17 @@ ruleTester.run('no-parallel-queries-in-transaction', noParallelQueriesInTransact
       ],
     },
   ],
+});
+
+describe('no-parallel-queries-in-transaction の案内文', () => {
+  it('tx を受け取ってクエリを組み立てる 3 つの口を、すべて名前で挙げる', () => {
+    const { docs, messages } = noParallelQueriesInTransactionRule.meta;
+
+    expect(messages.parallelQueriesInTransaction).toContain(
+      'createScopedReader / createScopedRepo / createScopedArchiveReader を呼ぶ関数',
+    );
+    expect(docs?.description).toContain(
+      'call createScopedReader, createScopedRepo, or createScopedArchiveReader',
+    );
+  });
 });
