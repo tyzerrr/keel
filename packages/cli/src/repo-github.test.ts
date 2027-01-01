@@ -187,7 +187,7 @@ describe('readGitHubState', () => {
     )._unsafeUnwrap();
 
     const { source: _source, source_type: _sourceType, ...expectedRuleset } = RULESET_DETAIL;
-    expect(state.rulesets).toEqual([expectedRuleset]);
+    expect(state.rulesets).toEqual([{ ...expectedRuleset, unknownFields: [] }]);
     expect(state.workflows).toEqual([
       { kind: 'present', path: '.github/workflows/keel-verify.yml', content: 'name: 検証\n' },
     ]);
@@ -320,6 +320,119 @@ describe('readGitHubState', () => {
   });
 });
 
+describe('readGitHubState が読む、スキーマに無い項目', () => {
+  const CHECK = { context: 'Keel Verify', integration_id: 15_368 };
+  const [DELETION, PULL_REQUEST, STATUS_CHECKS] = RULESET_DETAIL.rules;
+
+  const readUnknownFields = async (overrides: object) => {
+    const state = (
+      await readWith({
+        [RULESETS]: newJsonReply([[{ id: 101, name: 'keel' }]]),
+        [RULESET]: newJsonReply({ ...RULESET_DETAIL, ...overrides }),
+      })
+    )._unsafeUnwrap();
+    return state.rulesets.flatMap(({ unknownFields }) => unknownFields);
+  };
+
+  it('GitHub が自分で足す 3 項目を、値ごと残す', async () => {
+    const rules = [
+      DELETION,
+      {
+        ...PULL_REQUEST,
+        parameters: {
+          ...PULL_REQUEST?.parameters,
+          required_reviewers: [],
+          require_extra_approval_for_unattributed_changes: true,
+        },
+      },
+      {
+        ...STATUS_CHECKS,
+        parameters: { ...STATUS_CHECKS?.parameters, do_not_enforce_on_create: false },
+      },
+    ];
+
+    expect(await readUnknownFields({ rules })).toEqual([
+      {
+        container: 'rules[pull_request].parameters',
+        key: 'required_reviewers',
+        value: [],
+      },
+      {
+        container: 'rules[pull_request].parameters',
+        key: 'require_extra_approval_for_unattributed_changes',
+        value: true,
+      },
+      {
+        container: 'rules[required_status_checks].parameters',
+        key: 'do_not_enforce_on_create',
+        value: false,
+      },
+    ]);
+  });
+
+  const EXTRA = { brand_new: { nested: [1, null, 'a'] } };
+
+  it.each([
+    {
+      container: 'conditions',
+      overrides: { conditions: { ...RULESET_DETAIL.conditions, ...EXTRA } },
+    },
+    {
+      container: 'conditions.ref_name',
+      overrides: { conditions: { ref_name: { ...RULESET_DETAIL.conditions.ref_name, ...EXTRA } } },
+    },
+    {
+      container: 'rules[pull_request].parameters',
+      overrides: {
+        rules: [{ ...PULL_REQUEST, parameters: { ...PULL_REQUEST?.parameters, ...EXTRA } }],
+      },
+    },
+    {
+      container: 'rules[required_status_checks].parameters',
+      overrides: {
+        rules: [{ ...STATUS_CHECKS, parameters: { ...STATUS_CHECKS?.parameters, ...EXTRA } }],
+      },
+    },
+    {
+      container: 'rules[required_status_checks].parameters.required_status_checks[Keel Verify]',
+      overrides: {
+        rules: [
+          {
+            ...STATUS_CHECKS,
+            parameters: {
+              ...STATUS_CHECKS?.parameters,
+              required_status_checks: [{ ...CHECK, ...EXTRA }],
+            },
+          },
+        ],
+      },
+    },
+    { container: 'rules[deletion]', overrides: { rules: [{ ...DELETION, ...EXTRA }] } },
+    { container: 'rules[pull_request]', overrides: { rules: [{ ...PULL_REQUEST, ...EXTRA }] } },
+  ])('$container の知らない項目を、捨てずに残す', async ({ container, overrides }) => {
+    expect(await readUnknownFields(overrides)).toEqual([
+      { container, key: 'brand_new', value: { nested: [1, null, 'a'] } },
+    ]);
+  });
+
+  it.each([{ parameters: EXTRA }, { parameters: null }, { parameters: 'text' }])(
+    '中身を知らない規則の $parameters は、parameters ごと残す',
+    async ({ parameters }) => {
+      expect(await readUnknownFields({ rules: [{ ...DELETION, parameters }] })).toEqual([
+        { container: 'rules[deletion]', key: 'parameters', value: parameters },
+      ]);
+    },
+  );
+
+  it('規則の順番が変わっても、入れ物の名前は変わらない', async () => {
+    const rules = [{ ...DELETION, ...EXTRA }, PULL_REQUEST];
+
+    expect(await readUnknownFields({ rules: rules.toReversed() })).toEqual(
+      await readUnknownFields({ rules }),
+    );
+  });
+});
+
 describe('readGitHubState の失敗', () => {
   it.each([
     {
@@ -387,19 +500,53 @@ describe('readGitHubState の失敗', () => {
     },
   );
 
-  it.each(['name', 'target', 'enforcement', 'conditions', 'rules'])(
-    'Ruleset の応答に %s が無ければ、項目の名前を付けて失敗する',
-    async (key) => {
-      const body = Object.fromEntries(
-        Object.entries(RULESET_DETAIL).filter(([name]) => name !== key),
-      );
-      const failure = await readFailure({
-        [RULESETS]: newJsonReply([[{ id: 101, name: 'keel' }]]),
-        [RULESET]: newJsonReply(body),
-      });
+  const readRulesetFailure = async (body: unknown) =>
+    readFailure({
+      [RULESETS]: newJsonReply([[{ id: 101, name: 'keel' }]]),
+      [RULESET]: newJsonReply(body),
+    });
 
-      expect(failure.code).toBe('unverified');
-      expect(failure.message).toContain(key);
+  it.each([
+    ['name', 'name: Invalid literal value, expected "keel"'],
+    ['target', 'target: Required'],
+    ['enforcement', 'enforcement: Required'],
+    ['conditions', 'conditions: Required'],
+    ['rules', 'rules: Required'],
+  ])('Ruleset の応答に %s が無ければ、項目の名前を付けて失敗する', async (key, problem) => {
+    const body = Object.fromEntries(
+      Object.entries(RULESET_DETAIL).filter(([name]) => name !== key),
+    );
+    const failure = await readRulesetFailure(body);
+
+    expect(failure.code).toBe('unverified');
+    expect(failure.message).toBe(`GitHub の ${RULESET} の応答を読み取れません（${problem}）`);
+  });
+
+  it.each([
+    {
+      title: '項目が 2 つ無い',
+      body: { ...RULESET_DETAIL, conditions: undefined, rules: undefined },
+      problems: 'conditions: Required, rules: Required',
+    },
+    {
+      title: '奥の項目の型が違う',
+      body: { ...RULESET_DETAIL, conditions: { ref_name: { include: '~ALL', exclude: [] } } },
+      problems: 'conditions.ref_name.include: Expected array, received string',
+    },
+    {
+      title: '奥の項目が無い',
+      body: { ...RULESET_DETAIL, conditions: { ref_name: { include: [] } } },
+      problems: 'conditions.ref_name.exclude: Required',
+    },
+    { title: 'null', body: null, problems: ': Expected object, received null' },
+    { title: '配列', body: [RULESET_DETAIL], problems: ': Expected object, received array' },
+  ])(
+    'Ruleset の応答が形に合わなければ、応答の中の場所を 1 回ずつ付けて失敗する（$title）',
+    async ({ body, problems }) => {
+      expect(await readRulesetFailure(body)).toEqual({
+        code: 'unverified',
+        message: `GitHub の ${RULESET} の応答を読み取れません（${problems}）`,
+      });
     },
   );
 
