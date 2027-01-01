@@ -60,6 +60,12 @@ import {
   type ResolvedQaDeps,
 } from './qa-env.type.ts';
 import { acquireQaLaneLock, newQaFailure, pickHigherPriorityQaFailure } from './qa-guard.ts';
+import {
+  acquireQaMachineLocks,
+  parseQaMachineLockKeys,
+  resolveQaLocksDir,
+} from './qa-machine-lock.ts';
+import type { QaMachineLockReclaim, QaMachineLocks } from './qa-machine-lock.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import { runExec } from './runner.ts';
@@ -274,6 +280,7 @@ export const resolveQaDeps = (deps: QaRunDeps): ResolvedQaDeps => ({
   now: deps.now,
   newRunId: deps.newRunId,
   env: deps.env,
+  homeDir: deps.homeDir,
   exec: deps.exec ?? runExec,
   checkPortAvailable: deps.checkPortAvailable ?? defaultCheckPortAvailable,
   spawnDaemon: deps.spawnDaemon ?? defaultSpawnDaemon,
@@ -472,6 +479,9 @@ const definedEnv = (env: Readonly<Record<string, string | undefined>>): Record<s
     Object.entries(env).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]])),
   );
 
+const describeReclaim = ({ path, deadOwner }: QaMachineLockReclaim): string =>
+  `持ち主のプロセスが死んでいたため、機械全体のロック ${path} を奪いました (pid=${deadOwner.pid}, runId=${deadOwner.runId}, acquiredAt=${deadOwner.acquiredAt})。その実行が残したプロセスは止めていません`;
+
 const pickDatabaseService = (services: readonly string[]): string | null =>
   services.find((service) => /postgres|pg|db/i.test(service)) ??
   (services.length === 1 ? (services[0] ?? null) : null);
@@ -485,6 +495,8 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
   let failure: QaFailure | null = null;
   let cwd: DirectoryPath | null = null;
   let lock: QaLaneLock | null = null;
+  let machineLocks: QaMachineLocks | null = null;
+  const reclaimNotes: string[] = [];
   let runDir: DirectoryPath | null = null;
   let apiPort: Port | null = null;
   let webPort: Port | null = null;
@@ -612,6 +624,35 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
     );
   };
 
+  const acquireMachineLocks = (): Result<void, QaFailure> =>
+    resolveQaLocksDir(deps.homeDir)
+      .andThen((locksDir) =>
+        parseQaMachineLockKeys({
+          databaseUrl,
+          ports: [apiPort, mode === 'full' ? webPort : null].filter((port) => port !== null),
+        }).map((keys) => ({ locksDir, keys, runId })),
+      )
+      .andThen((request) =>
+        acquireQaMachineLocks(request, {
+          now: deps.now,
+          currentPid: deps.currentPid,
+          isProcessAlive: deps.isProcessAlive,
+          onReclaimed: (reclaim) => {
+            reclaimNotes.push(redactLocalPaths(describeReclaim(reclaim), localPaths));
+          },
+        }),
+      )
+      .map((acquired) => {
+        machineLocks = acquired;
+      });
+
+  const writeReclaimNotes = (): void => {
+    const logPath = logPathFor('machine-lock');
+    if (logPath !== null && reclaimNotes.length > 0) {
+      writeText(logPath, `${reclaimNotes.join('\n')}\n`);
+    }
+  };
+
   const preparePreflight = (options: QaEnvPreflightOptions): ResultAsync<void, QaFailure> =>
     requireDirectory(options.cwd)
       .andThen((validCwd) =>
@@ -637,13 +678,15 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
             killProcessGroup: deps.killProcessGroup,
           },
         )
-          .asyncAndThen((acquired) => {
+          .andThen((acquired) => {
             lock = acquired;
-            return collectGitState();
+            return acquireMachineLocks();
           })
+          .asyncAndThen(collectGitState)
           .andThen(() => openRunDir(validCwd))
           .map((directory) => {
             runDir = directory;
+            writeReclaimNotes();
           }),
       )
       .andThen(() => (options.afterLock === undefined ? okAsync(undefined) : options.afterLock()))
@@ -1050,6 +1093,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
 
   const teardown = (): ResultAsync<void, QaFailure> =>
     stopTargetDaemons(aliveDaemons).andThen(() => {
+      machineLocks?.release();
       lock?.release();
       teardownOk = aliveDaemons().length === 0;
       return teardownOk
@@ -1070,7 +1114,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
     cwd,
     runId,
     runDir,
-    lockAcquired: lock !== null,
+    lockAcquired: lock !== null && machineLocks !== null,
     apiUrl: apiUrl(),
     webUrl: webUrl(),
     databaseUrl,

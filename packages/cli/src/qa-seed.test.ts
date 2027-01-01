@@ -774,6 +774,76 @@ describe('runQaSeed', () => {
     expect(readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8')).toBe(existingSeed);
   });
 
+  it('ホームを絶対パスで特定できなければ、何も始めずに config_invalid (exit 2) で止まる', async () => {
+    const world = createWorld({
+      homeDir: DirectoryPathSchema.parse('relative-home'),
+      httpFetch: () => okAsync(newHttpResponse(200, {})),
+    });
+
+    const report = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd: world.cwd }, world.deps))._unsafeUnwrap(),
+    );
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      error: { phase: 'PREFLIGHT', code: 'config_invalid' },
+    });
+    expect(world.daemons).toEqual([]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('DATABASE_URL のクエリの port を読み取れなければ、何も始めずに config_invalid (exit 2) で止まる', async () => {
+    const world = createWorld({ httpFetch: () => okAsync(newHttpResponse(200, {})) });
+    const env = {
+      DATABASE_URL: 'postgresql://keel:secret@127.0.0.1/app?port=100000000000000000000000',
+    };
+
+    const report = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd: world.cwd }, { ...world.deps, env }))._unsafeUnwrap(),
+    );
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      error: { phase: 'PREFLIGHT', code: 'config_invalid' },
+    });
+    expect(report.error?.message).toContain('1 から 65535 までの整数');
+    expect(world.daemons).toEqual([]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('機械全体のロックで lane_busy になったときも、既存の .keel/qa-seed.json を上書きしない', async () => {
+    const cwd = createTempProject();
+    const homeDir = createTempProject();
+    const seedPath = join(cwd, '.keel', 'qa-seed.json');
+    const locksDir = join(homeDir, '.keel', 'locks');
+    mkdirSync(join(cwd, '.keel'));
+    mkdirSync(locksDir, { recursive: true });
+    writeFileSync(seedPath, '{"preserved":true}\n');
+    writeFileSync(
+      join(locksDir, 'port-3101.lock'),
+      JSON.stringify({ pid: 777, runId: RUN_ID_2, acquiredAt: '2026-12-31T00:00:00.000Z' }),
+    );
+    const world = createWorld({
+      cwd,
+      homeDir,
+      alivePids: [777],
+      httpFetch: () => okAsync(newHttpResponse(200, {})),
+    });
+
+    const report = QaSeedReportSchema.parse((await runQaSeed({ cwd }, world.deps))._unsafeUnwrap());
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 5,
+      category: 'lock_unavailable',
+      error: { phase: 'PREFLIGHT', code: 'lane_busy' },
+    });
+    expect(report.error?.message).toContain('~/.keel/locks/port-3101.lock');
+    expect(readFileSync(seedPath, 'utf8')).toBe('{"preserved":true}\n');
+  });
+
   it('F1: 1 周目と 2 周目の間で API を再起動し、起動時に決まる startedAt と pid を <volatile> にする', async () => {
     const cwd = createTempProject();
     let bootSeq = 0;
