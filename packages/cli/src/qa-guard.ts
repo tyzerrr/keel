@@ -67,7 +67,7 @@ import {
   type QaTitleWarning,
   type QaTitleWarningReason,
 } from './qa.type.ts';
-import { collectTsconfigPaths } from './qa-guard-tsconfig.ts';
+import { collectTsconfigPaths, MAX_LINKED_TSCONFIGS } from './qa-guard-tsconfig.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import { QA_E2E_ROOT } from './qa-suite-path.ts';
@@ -731,6 +731,32 @@ const pickOtherSpellings = (
   return paths.filter((path) => !spelled.has(path) && folded.has(foldPath(path)));
 };
 
+const newTooManyLinkedTsconfigsFailure = (linkedPaths: readonly string[]): QaFailure => {
+  const protectedDiff = newProtectedPaths(linkedPaths);
+  return newQaFailure({
+    category: 'guard_violation',
+    code: 'protected_config_modified',
+    phase: 'PREFLIGHT',
+    message: `tsconfig の extends・references をたどって、リンク越しに読むファイルの数が上限（${MAX_LINKED_TSCONFIGS} 個）を超えたため、Playwright が読む設定を最後までたどれず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、止めて人に確かめてください: ${protectedDiff.join(', ')}`,
+    protectedDiff,
+  });
+};
+
+const collectTsconfigsOnDisk = (
+  cwd: DirectoryPath,
+  suiteTsconfigs: readonly string[],
+): Result<
+  { readonly tsconfigPaths: readonly string[]; readonly spellings: readonly string[] },
+  QaFailure
+> =>
+  collectTsconfigPaths(cwd, suiteTsconfigs)
+    .mapErr(newTooManyLinkedTsconfigsFailure)
+    .andThen((tsconfigPaths) =>
+      Result.combine(tsconfigPaths.map((path) => listSpellingsOnDisk(cwd, path))).map(
+        (spellings) => ({ tsconfigPaths, spellings: spellings.flat() }),
+      ),
+    );
+
 const collectScatteredConfigs = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
@@ -748,24 +774,21 @@ const collectScatteredConfigs = (
   ]).andThen(([frozenPaths, indexPaths, outsideIndex]) => {
     const named = [...frozenPaths, ...indexPaths, ...outsideIndex].filter(isNamedAnywhere);
     const suiteTsconfigs = frozenPaths.filter((path) => SUITE_TSCONFIG_PATTERN.test(path));
-    const tsconfigPaths = collectTsconfigPaths(cwd, suiteTsconfigs);
-    const paths = [...named.filter((path) => !isNameAlias(path)), ...tsconfigPaths].filter(
-      (path) => !PROTECTED_CONFIG_PATHS.includes(path),
-    );
-    return Result.combine(tsconfigPaths.map((path) => listSpellingsOnDisk(cwd, path))).map(
-      (onDisk) => {
-        const aliases = [
-          ...named.filter(isNameAlias),
-          ...pickOtherSpellings([...frozenPaths, ...indexPaths, ...onDisk.flat()], tsconfigPaths),
-        ];
-        return {
-          paths: newProtectedPaths(paths),
-          notFrozen: newProtectedPaths(paths.filter((path) => !frozenPaths.includes(path))),
-          frozenAliases: newProtectedPaths(aliases.filter((path) => frozenPaths.includes(path))),
-          addedAliases: newProtectedPaths(aliases.filter((path) => !frozenPaths.includes(path))),
-        };
-      },
-    );
+    return collectTsconfigsOnDisk(cwd, suiteTsconfigs).map(({ tsconfigPaths, spellings }) => {
+      const paths = [...named.filter((path) => !isNameAlias(path)), ...tsconfigPaths].filter(
+        (path) => !PROTECTED_CONFIG_PATHS.includes(path),
+      );
+      const aliases = [
+        ...named.filter(isNameAlias),
+        ...pickOtherSpellings([...frozenPaths, ...indexPaths, ...spellings], tsconfigPaths),
+      ];
+      return {
+        paths: newProtectedPaths(paths),
+        notFrozen: newProtectedPaths(paths.filter((path) => !frozenPaths.includes(path))),
+        frozenAliases: newProtectedPaths(aliases.filter((path) => frozenPaths.includes(path))),
+        addedAliases: newProtectedPaths(aliases.filter((path) => !frozenPaths.includes(path))),
+      };
+    });
   });
 
 const collectPathsByMode = (

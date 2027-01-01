@@ -12,6 +12,8 @@ import {
 import type { QaBrokenRunReason } from './qa-attempts.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
 import type { QaReportAttempts, QaReportAttemptsUnavailable } from './qa-attempts-report.type.ts';
+import { redactQaEvidenceText } from './qa-evidence-secret.ts';
+import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
@@ -55,6 +57,7 @@ import {
   type QaRunLocation,
   QaRunLocationSchema,
 } from './qa-report-command.type.ts';
+import { newQaReportRedaction } from './qa-report-evidence.ts';
 import { QaRunStartSchema } from './qa-run-store.type.ts';
 import { runExec } from './runner.ts';
 import {
@@ -101,6 +104,9 @@ const EXIT_CODES = {
   attempts_unverifiable: 2,
   pr_lookup_failed: 3,
   pr_head_not_tested: 2,
+  evidence_withheld: 2,
+  evidence_invalid: 2,
+  evidence_failed: 3,
   post_failed: 3,
   invalid_options: 2,
 } as const satisfies Record<QaReportErrorCode, QaReportFailureExitCode>;
@@ -421,18 +427,18 @@ const requireVerifiableAttempts = (params: {
 
 const newRedactedCheckResult = (params: {
   readonly result: CheckResult;
-  readonly localPaths: QaLocalPaths;
+  readonly redaction: QaEvidenceRedaction;
 }): CheckResult => ({
   ...params.result,
-  stderr: ProcessOutputSchema.parse(redactLocalPaths(params.result.stderr, params.localPaths)),
+  stderr: ProcessOutputSchema.parse(redactQaEvidenceText(params.result.stderr, params.redaction)),
 });
 
 const newRedactingExec =
-  (params: { readonly exec: ExecRunner; readonly localPaths: QaLocalPaths }): ExecRunner =>
+  (params: { readonly exec: ExecRunner; readonly redaction: QaEvidenceRedaction }): ExecRunner =>
   (execParams) =>
     params
       .exec(execParams)
-      .map((result) => newRedactedCheckResult({ result, localPaths: params.localPaths }));
+      .map((result) => newRedactedCheckResult({ result, redaction: params.redaction }));
 
 const runCommand = (params: {
   readonly exec: ExecRunner;
@@ -777,7 +783,10 @@ export const runQaReport = (
       .asyncAndThen((loaded) =>
         publishReport({
           ...loaded,
-          exec: newRedactingExec({ exec: deps.exec ?? runExec, localPaths }),
+          exec: newRedactingExec({
+            exec: deps.exec ?? runExec,
+            redaction: newQaReportRedaction({ env: deps.env, localPaths }),
+          }),
           localPaths,
         }),
       )
