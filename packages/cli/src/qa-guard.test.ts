@@ -1299,8 +1299,8 @@ describe('verifyQaShaGuards (Git のルートに無い案件)', () => {
     return { repoRoot, project, qaSha: commitAll(repoRoot, 'qa: freeze a nested project') };
   };
 
-  it.each([['app'], ['projects/請求 書']])(
-    '案件が %s にあれば、何も変えていなくても、置き場所を理由に止める',
+  it.each([['app'], ['projects/請求 書'], ['\n改行で始まる']])(
+    '案件が %j にあれば、何も変えていなくても、置き場所を理由に止める',
     async (path) => {
       const { project, qaSha } = createNestedProject(path);
       const failure = (await runGuards(project, qaSha))._unsafeUnwrapErr();
