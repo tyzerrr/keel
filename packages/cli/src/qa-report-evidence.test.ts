@@ -766,6 +766,8 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     PRESENCES.flatMap((presence) =>
       [
         { directory: '.', mode: 0o777 },
+        { directory: '.', mode: 0o1777 },
+        { directory: '.', mode: 0o1770 },
         { directory: '..', mode: 0o777 },
         { directory: '..', mode: 0o720 },
         { directory: '..', mode: 0o702 },
@@ -786,6 +788,32 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
       expect(issue).toEqual({ stage: 'bundle', issue: { code: 'run_dir_unprotected' } });
       expect(listUploads(github)).toEqual([]);
       expect(existsSync(join(runDir, 'evidence'))).toBe(presence === 'ある');
+    },
+  );
+
+  it.each(
+    [2, 3, 12].flatMap((depth) =>
+      [0o777, 0o770].map((mode) => ({ depth, mode, label: mode.toString(8) })),
+    ),
+  )(
+    '実行のディレクトリから $depth 段上だけが $label でも上げず、書かない',
+    async ({ depth, mode }) => {
+      const github = createGitHub();
+      const top = join(createRunDir(), 'store');
+      const runDir = join(top, ...Array.from({ length: depth - 1 }, () => 'nested'), RUN_ID);
+      mkdirSync(runDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(runDir, 'report.json'), JSON.stringify(newReport()));
+      const protectedResult = await publish(github, runDir);
+      const uploads = listUploads(github).length;
+      rmSync(join(runDir, 'evidence'), { recursive: true });
+      chmodSync(top, mode);
+
+      const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+      expect(protectedResult._unsafeUnwrap()).toMatchObject({ decision: 'published' });
+      expect(issue).toEqual({ stage: 'bundle', issue: { code: 'run_dir_unprotected' } });
+      expect(listUploads(github)).toHaveLength(uploads);
+      expect(existsSync(join(runDir, 'evidence'))).toBe(false);
     },
   );
 
@@ -947,6 +975,17 @@ describe('describeQaReportEvidenceIssue', () => {
 
     expect(new Set(texts).size).toBe(ISSUES.length);
     expect(texts).not.toContain('');
+  });
+
+  it('QA の流し直しを案内する文面には、投稿に要る --qa-sha を必ず入れる', () => {
+    const advised = ISSUES.map(describeQaReportEvidenceIssue).filter((text) =>
+      text.includes('keel qa run を'),
+    );
+
+    expect(advised).toHaveLength(4);
+    advised.forEach((text) => {
+      expect(text).toContain('--qa-sha を付けて keel qa run を');
+    });
   });
 
   it('証跡の衝突では、流し直しても前に上げた証跡は隠せないと書く', () => {
