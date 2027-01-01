@@ -170,6 +170,59 @@ describe('ガードの文面と、手順書が分岐に使う句の同期', () =
   );
 });
 
+const readGuardSource = (): string => readFileSync(join(CLI_SOURCE_ROOT, 'qa-guard.ts'), 'utf8');
+
+const readNameList = (source: string, name: string): readonly string[] =>
+  [
+    ...(
+      source.match(new RegExp(`const ${name}: readonly string\\[\\] = \\[([^\\]]*)\\]`))?.[1] ?? ''
+    ).matchAll(/'([^']+)'/g),
+  ].map(([, path = '']) => path);
+
+describe('ガードが守る設定の一覧と、ループ側の手順書の同期', () => {
+  const source = readGuardSource();
+  const names = [
+    ...readNameList(source, 'PROTECTED_CONFIG_PATHS'),
+    ...readNameList(source, 'ROOT_TSCONFIG_PATHS'),
+  ];
+
+  it('一覧をソースから読み取れる', () => {
+    expect(names).toContain('pnpm-workspace.yaml');
+    expect(names).toContain('tsconfig.base.json');
+  });
+
+  it.each([
+    '.claude/skills/keel-qa-loop/SKILL.md',
+    '.claude/skills/keel-qa-loop/loop-templates.md',
+  ])('%s の、守る設定を挙げた箇所すべてに、同じ名前が並んでいる', (path) => {
+    const lists = readFileSync(join(REPOSITORY_ROOT, path), 'utf8')
+      .split('\n')
+      .filter((line) => line.includes('`keel.config.json`') && line.includes('`.keel-sha`'));
+
+    expect(lists.length).toBeGreaterThan(0);
+    lists.forEach((line) => {
+      const listed = line.replaceAll('`.pnpmfile.*`', '`.pnpmfile.cjs`・`.pnpmfile.mjs`');
+      const missing = names.filter(
+        (name) => !listed.includes(`\`${name}\``) && !listed.includes(`\`${name}/\``),
+      );
+      expect(missing, `守る設定の一覧に足りない名前があります: ${line.slice(0, 80)}`).toEqual([]);
+    });
+  });
+});
+
+describe('ガードの .git の文面と、手順書の同期', () => {
+  const HIDDEN_PHRASE = '.git という名前のもの';
+
+  it('ガードの文面に句があり、3 つの手順書が分岐している', () => {
+    expect(readGuardSource().match(/HIDDEN_ENTRIES_REASON =\s+'([^']*)'/)?.[1]).toContain(
+      HIDDEN_PHRASE,
+    );
+    GUIDES.forEach((path) => {
+      expect(readFileSync(join(REPOSITORY_ROOT, path), 'utf8')).toContain(`「${HIDDEN_PHRASE}」`);
+    });
+  });
+});
+
 describe('readGuardCodes', () => {
   it('guard_violation のコードだけを取り出す', () => {
     expect(
