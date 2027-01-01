@@ -1,4 +1,4 @@
-import { AST_NODE_TYPES, ASTUtils, type TSESTree } from '@typescript-eslint/utils';
+import { AST_NODE_TYPES, ASTUtils, type TSESLint, type TSESTree } from '@typescript-eslint/utils';
 import { unwrapExpression } from './expression.ts';
 
 export const normalizeFilename = (filename: string): string => filename.replaceAll('\\', '/');
@@ -114,6 +114,11 @@ export const findEnclosingFunction = (
   }
   return ASTUtils.isFunction(parent) ? parent : findEnclosingFunction(parent);
 };
+
+export const isDeclarationName = (
+  identifier: TSESTree.Node,
+  { defs }: Pick<TSESLint.Scope.Variable, 'defs'>,
+): boolean => defs.some(({ name }) => name === identifier);
 
 const TYPE_FILE_PATTERN = /\.type\.(?:[cm]?ts|tsx)$/;
 

@@ -16,6 +16,11 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./archive": {
+      "types": "./dist/archive.d.ts",
+      "import": "./dist/archive.js",
+      "default": "./dist/archive.js"
+    },
     "./auth-context": {
       "types": "./dist/auth-context.type.d.ts",
       "import": "./dist/auth-context.type.js",
@@ -68,7 +73,7 @@
     }
   },
   "scripts": {
-    "build": "tsdown src/index.ts src/auth-context.type.ts src/http-error.type.ts src/idempotency.browser.ts src/pagination.browser.ts src/qa-protocol.ts src/record-id.ts src/table.ts src/http.ts src/qa.ts src/testing.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "build": "tsdown src/index.ts src/archive.ts src/auth-context.type.ts src/http-error.type.ts src/idempotency.browser.ts src/pagination.browser.ts src/qa-protocol.ts src/record-id.ts src/table.ts src/http.ts src/qa.ts src/testing.ts --format esm --no-dts --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

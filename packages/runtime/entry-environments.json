@@ -1,0 +1,11 @@
+{
+  "browser": [
+    "./auth-context",
+    "./http-error",
+    "./idempotency",
+    "./pagination",
+    "./qa-protocol",
+    "./record-id"
+  ],
+  "serverOnly": [".", "./archive", "./http", "./qa", "./table", "./testing"]
+}

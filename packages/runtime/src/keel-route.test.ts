@@ -1684,6 +1684,41 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     "Property 'get'",
   ],
   [
+    'アプリに openapi でルートを登録する',
+    `
+    declare const app: KeelHttpApp;
+    app.openapi({ method: 'get', path, responses: {} }, () => new Response());`,
+    2339,
+    "Property 'openapi'",
+  ],
+  [
+    'openapi を持つ型を自分で書き、その引数にアプリを渡す',
+    `
+    declare const app: KeelHttpApp;
+    const register = (target: { readonly openapi: (route: unknown, handler: unknown) => void }): void => {
+      target.openapi({ method: 'get', path, responses: {} }, () => new Response());
+    };
+    register(app);`,
+    2345,
+    "Property 'openapi' is missing in type 'KeelHttpApp'",
+  ],
+  ...(
+    [
+      ['旧形式の newKeelContext を import する', 'newKeelContext'],
+      ['旧形式の requireRole を import する', 'requireRole'],
+      ['旧形式の requireIdempotency を import する', 'requireIdempotency'],
+      ['旧形式の publicRoute を import する', 'publicRoute'],
+    ] as const
+  ).map(
+    ([name, symbol]) =>
+      [
+        name,
+        `import { ${symbol} } from '@keel/runtime/http';`,
+        2305,
+        `has no exported member '${symbol}'`,
+      ] as const,
+  ),
+  [
     'Result を確かめずに fetch を使う',
     `
     declare const options: CreateKeelAppOptions<Role>;
@@ -1906,6 +1941,35 @@ const MISUSES: readonly (readonly [string, string, number, string])[] = [
     2339,
     "'query' does not exist",
   ],
+  [
+    '更新系で body を宣言せずに読む',
+    `keelMutationRoute({ method: 'post', path, access: ['admin'], request: {}, response, handler: ({ input }) => okAsync({ ok: input.body !== undefined }) });`,
+    2339,
+    "'body' does not exist",
+  ],
+  ...(
+    [
+      ['公開ルート', "keelPublicRoute({ method: 'get'"],
+      ['ロールの必要な GET ルート', "keelRoute({ method: 'get', access: ['admin']"],
+      ['更新系', "keelMutationRoute({ method: 'post', access: ['admin']"],
+    ] as const
+  ).flatMap(
+    ([kind, call]) =>
+      [
+        [
+          `${kind}の handler の引数を Hono のコンテキストとして使う`,
+          `${call}, path, request: {}, response, handler: (c) => c.json({ ok: true }) });`,
+          2339,
+          "Property 'json' does not exist",
+        ],
+        [
+          `${kind}に middleware を書く`,
+          `${call}, path, middleware: [], request: {}, response, handler });`,
+          2353,
+          "'middleware' does not exist",
+        ],
+      ] as const,
+  ),
   [
     '/ で始まらない path',
     `keelPublicRoute({ method: 'get', path: 'api/x', request: {}, response, handler });`,

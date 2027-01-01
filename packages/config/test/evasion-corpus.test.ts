@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rules as registeredKeelRules } from '@keel/eslint-plugin';
 import { ESLint, type Linter } from 'eslint';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -19,23 +20,40 @@ import {
   INTENTIONAL_LIMIT_CASES,
   RULE_OUT_OF_SCOPE_CASES,
   RULE_SCOPE_LIMIT_CASES,
+  TEST_LAYER_DEPCRUISE_CASES,
 } from './evasion-corpus/intentional-limits.ts';
 import { OPEN_EVASION_CASES } from './evasion-corpus/open-cases.ts';
+import { OUTSIDE_LINT_CASES } from './evasion-corpus/outside-lint-cases.ts';
 
 type GuardedRule =
   | '@keel/no-raw-db'
   | '@keel/no-physical-delete'
   | '@keel/no-unparameterized-sql'
-  | '@keel/require-route-auth-middleware'
   | '@keel/no-swallowed-result'
-  | '@keel/no-event-read-in-deferred-callback';
+  | '@keel/no-event-read-in-deferred-callback'
+  | '@keel/no-raw-route-registration'
+  | '@keel/no-parallel-queries-in-transaction'
+  | 'no-restricted-imports';
 
-type CorpusCase = {
+type LintedCase = {
   readonly name: string;
-  readonly guardedRule: GuardedRule;
   readonly technique: string;
   readonly filePath: string;
   readonly code: string;
+};
+
+type CorpusCase = LintedCase & {
+  readonly guardedRule: GuardedRule;
+};
+
+type OutsideLintStop = {
+  readonly stoppedBy: '型' | 'createKeelApp' | 'import 禁止';
+  readonly evidence: { readonly file: string; readonly title: string; readonly row?: string };
+};
+
+type OutsideLintCase = LintedCase & {
+  readonly lintRules: readonly string[];
+  readonly stops: readonly OutsideLintStop[];
 };
 
 type ClosedCorpusCase = CorpusCase & {
@@ -58,12 +76,19 @@ type RuleOutOfScopeCase = CorpusCase & {
   readonly measurementTest: { readonly file: string; readonly title: string };
 };
 
-type DepcruiseEnclosureCase = {
+type DepcruiseCase = {
   readonly name: string;
-  readonly enclosure: string;
   readonly fromPath: string;
   readonly expectedRule: string;
   readonly files: Readonly<Record<string, string>>;
+};
+
+type DepcruiseEnclosureCase = DepcruiseCase & {
+  readonly enclosure: `囲い (${'i' | 'iii'}): ${string}`;
+};
+
+type DepcruiseTechniqueCase = DepcruiseCase & {
+  readonly technique: string;
 };
 
 type CandidateBanComparisonCase = CorpusCase & {
@@ -119,7 +144,33 @@ const appEslint = new ESLint({
   overrideConfig: newKeelEslintConfig(),
 });
 
-const ALL_OXLINT_CASES: readonly CorpusCase[] = [
+const isEnabledRuleEntry = (entry: Linter.RuleEntry | undefined): boolean => {
+  const severity = Array.isArray(entry) ? entry[0] : entry;
+  return severity !== undefined && severity !== 'off' && severity !== 0;
+};
+
+const PRESET_RULE_NAMES: ReadonlySet<string> = new Set(
+  newKeelEslintConfig().flatMap(({ rules }) =>
+    Object.entries(rules ?? {}).flatMap(([name, entry]) =>
+      isEnabledRuleEntry(entry) ? [name] : [],
+    ),
+  ),
+);
+
+const KEEL_RULE_NAMES: ReadonlySet<string> = new Set(
+  Object.keys(registeredKeelRules).map((name) => `@keel/${name}`),
+);
+
+const listUnknownGuardedRules = (
+  cases: readonly Pick<CorpusCase, 'name' | 'guardedRule'>[],
+): readonly string[] =>
+  cases.flatMap(({ name, guardedRule }) =>
+    KEEL_RULE_NAMES.has(guardedRule) || PRESET_RULE_NAMES.has(guardedRule)
+      ? []
+      : [`${name}: ${guardedRule}`],
+  );
+
+const GUARDED_CASES: readonly CorpusCase[] = [
   ...BASELINE_CASES,
   ...CLOSED_EVASION_CASES,
   ...KERNEL_R5_REGRESSION_CASES,
@@ -131,8 +182,19 @@ const ALL_OXLINT_CASES: readonly CorpusCase[] = [
   ...OPEN_EVASION_CASES,
 ];
 
+const ALL_OXLINT_CASES: readonly LintedCase[] = [...GUARDED_CASES, ...OUTSIDE_LINT_CASES];
+
+const listOutsideLintStops = (
+  cases: readonly OutsideLintCase[],
+): readonly (readonly [string, OutsideLintStop['stoppedBy'], string, OutsideLintStop])[] =>
+  cases.flatMap(({ name, stops }) =>
+    stops.map(
+      (stop) => [name, stop.stoppedBy, stop.evidence.row ?? stop.evidence.title, stop] as const,
+    ),
+  );
+
 const runOxlintBatch = (
-  cases: readonly CorpusCase[],
+  cases: readonly LintedCase[],
 ): {
   readonly workspaceDir: string;
   readonly rulesByCase: ReadonlyMap<string, readonly string[]>;
@@ -190,10 +252,7 @@ const runOxlintBatch = (
   };
 };
 
-const runDepcruiseCase = (
-  item: DepcruiseEnclosureCase,
-  workspacesToClean: string[],
-): readonly string[] => {
+const runDepcruiseCase = (item: DepcruiseCase, workspacesToClean: string[]): readonly string[] => {
   const workspaceDir = mkdtempSync(join(tmpdir(), 'keel-evasion-corpus-depcruise-'));
   workspacesToClean.push(workspaceDir);
   for (const [relPath, content] of Object.entries(item.files)) {
@@ -223,7 +282,7 @@ const runDepcruiseCase = (
 };
 
 const inspectCase = async (
-  item: CorpusCase,
+  item: LintedCase,
   oxlintRulesByCase: ReadonlyMap<string, readonly string[]>,
 ): Promise<PresetInspection> => {
   const results = await appEslint.lintText(item.code, { filePath: `/repo/${item.filePath}` });
@@ -261,11 +320,18 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     const names = [
       ...ALL_OXLINT_CASES.map(({ name }) => name),
       ...ENCLOSURE_DEPCRUISE_CASES.map(({ name }) => name),
+      ...TEST_LAYER_DEPCRUISE_CASES.map(({ name }) => name),
     ];
     expect(new Set(names).size).toBe(names.length);
   });
 
-  describe('基準確認: 6 ルールの素直な違反がそれぞれのルール自身に検出される', () => {
+  it('全行の guardedRule が、登録済みの @keel/ ルールか、アプリ用プリセットで有効なルールである', () => {
+    expect(KEEL_RULE_NAMES.size).toBeGreaterThan(0);
+    expect(PRESET_RULE_NAMES.size).toBeGreaterThan(0);
+    expect(listUnknownGuardedRules(GUARDED_CASES)).toEqual([]);
+  });
+
+  describe('基準確認: 各ルールの素直な違反がそれぞれのルール自身に検出される', () => {
     it.each(BASELINE_CASES)(
       '$name ($guardedRule) は期待どおり検出される',
       async (item: ClosedCorpusCase) => {
@@ -320,6 +386,16 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     it.each(ENCLOSURE_DEPCRUISE_CASES)(
       '$name [$enclosure] は dependency-cruiser で禁止する',
       (item: DepcruiseEnclosureCase) => {
+        const violatedRules = runDepcruiseCase(item, workspacesToClean);
+        expect(violatedRules).toEqual(expect.arrayContaining([item.expectedRule]));
+      },
+    );
+  });
+
+  describe('テストの層: アプリ用プリセットの dependency-cruiser で報告される', () => {
+    it.each(TEST_LAYER_DEPCRUISE_CASES)(
+      '$name [$technique] は dependency-cruiser で禁止する',
+      (item: DepcruiseTechniqueCase) => {
         const violatedRules = runDepcruiseCase(item, workspacesToClean);
         expect(violatedRules).toEqual(expect.arrayContaining([item.expectedRule]));
       },
@@ -401,8 +477,44 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     );
   });
 
+  describe('Lint の外で止まる形（自分で書いた openapi の型にルート設定を渡す。型・createKeelApp・import 禁止が止める）', () => {
+    it('Lint の外で止まる形の件数が diff で追跡できるよう固定されている', () => {
+      expect(OUTSIDE_LINT_CASES).toHaveLength(8);
+    });
+
+    it.each(OUTSIDE_LINT_CASES)(
+      '$name [$technique] は型・createKeelApp・import 禁止のすべてが止める',
+      ({ stops }: OutsideLintCase) => {
+        expect(new Set(stops.map(({ stoppedBy }) => stoppedBy))).toEqual(
+          new Set(['型', 'createKeelApp', 'import 禁止']),
+        );
+      },
+    );
+
+    it.each(OUTSIDE_LINT_CASES)(
+      '$name [$technique] の Lint の報告は $lintRules だけ（増えたら、Lint で閉じた行へ移す）',
+      async (item: OutsideLintCase) => {
+        const result = await inspectCase(item, oxlintByCase);
+        expect(result.allRules).toEqual(item.lintRules);
+      },
+    );
+
+    it.each(listOutsideLintStops(OUTSIDE_LINT_CASES))(
+      '%s を%sで止める証拠のテスト（%s）が残っている',
+      (_name, _stoppedBy, _title, { evidence }) => {
+        const source = readFileSync(join(repoRoot, evidence.file), 'utf8');
+        if (evidence.row === undefined) {
+          expect(source).toContain(`it('${evidence.title}'`);
+          return;
+        }
+        expect(source).toContain(`)('${evidence.title}'`);
+        expect(source.split(`'${evidence.row}',`)).toHaveLength(2);
+      },
+    );
+  });
+
   describe('開いている穴の一覧（アプリ用プリセットを通過するすり抜け）', () => {
-    it('開いている穴の件数が diff で追跡できるよう固定されている（必須カテゴリ 12 件 + 広い探索 20 件 + PoC で起きた形 2 件 = 34 件）', () => {
+    it('開いている穴の件数が diff で追跡できるよう固定されている（必須カテゴリ 10 件 + 広い探索 20 件 + PoC で起きた形 2 件 = 32 件）', () => {
       const requiredCount = OPEN_EVASION_CASES.filter(
         ({ origin }) => origin === 'required-category',
       ).length;
@@ -418,11 +530,24 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
         wideCount,
         pocIncidentCount,
       }).toEqual({
-        total: 34,
-        requiredCount: 12,
+        total: 32,
+        requiredCount: 10,
         wideCount: 20,
         pocIncidentCount: 2,
       });
+    });
+
+    it('開いている穴の guardedRule ごとに、同じ filePath の基準確認の行がある', () => {
+      const baselineKeys = new Set(
+        BASELINE_CASES.map(({ guardedRule, filePath }) => `${guardedRule} @ ${filePath}`),
+      );
+      expect(
+        OPEN_EVASION_CASES.flatMap(({ name, guardedRule, filePath }) =>
+          baselineKeys.has(`${guardedRule} @ ${filePath}`)
+            ? []
+            : [`${name}: ${guardedRule} @ ${filePath}`],
+        ),
+      ).toEqual([]);
     });
 
     it.each(OPEN_EVASION_CASES)(

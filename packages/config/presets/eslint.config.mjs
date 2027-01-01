@@ -31,6 +31,9 @@ const qaExemptAppFiles = [
 const apiSourceFiles = [`apps/api/src/**/*.${sourceExtensions}`];
 const apiDbClientFiles = ['apps/api/src/adapter/infrastructure/db/client.ts'];
 const apiDbClientTypeFiles = ['apps/api/src/adapter/infrastructure/db/client.type.ts'];
+const apiArchiveRepositoryFiles = [
+  'apps/api/src/adapter/infrastructure/db/repositories/*-archive-repository.ts',
+];
 const apiQaMainFiles = ['apps/api/src/qa-main.ts'];
 const apiQaFiles = [`apps/api/src/__qa/**/*.${sourceExtensions}`];
 
@@ -470,6 +473,26 @@ const runtimeQaProtocolImportGroup = {
       selector:
         'TSExternalModuleReference > Literal.expression[value=/^@keel\\/runtime\\/qa-protocol(\\/|$)/]',
       message: runtimeQaProtocolImportMessage,
+    },
+  ],
+};
+
+const runtimeArchiveImportMessage =
+  '削除済みの行を含めて読む口は、apps/api/src/adapter/infrastructure/db/repositories/*-archive-repository.ts とテスト以外で import できません（型だけの import も同じです）。有効な行だけを読むなら @keel/runtime の createScopedReader を使ってください。削除済みも見せる画面だけ、アーカイブ用のリポジトリを分けて、@keel/runtime/archive の createScopedArchiveReader を使ってください。';
+
+const runtimeArchiveImportGroup = {
+  name: 'no-runtime-archive-import',
+  scope: 'non-test',
+  importPatterns: [
+    {
+      regex: '^@keel/runtime/archive(/|$)',
+      message: runtimeArchiveImportMessage,
+    },
+  ],
+  syntax: [
+    {
+      selector: 'TSImportType > Literal.source[value=/^@keel\\/runtime\\/archive(\\/|$)/]',
+      message: runtimeArchiveImportMessage,
     },
   ],
 };
@@ -1078,6 +1101,7 @@ const packageSourceGroups = [
   appQaLiteralGroup,
   runtimeTestingImportGroup,
   runtimeQaImportGroup,
+  runtimeArchiveImportGroup,
   runtimeQaProtocolImportGroup,
   packageRawHonoAppGroup,
   packageAllowedImportsGroup,
@@ -1101,6 +1125,7 @@ export const presetRestrictionGroups = [
   appGroup,
   runtimeTestingImportGroup,
   runtimeQaImportGroup,
+  runtimeArchiveImportGroup,
   runtimeQaProtocolImportGroup,
   packageRawHonoAppGroup,
   packageAllowedImportsGroup,
@@ -1133,7 +1158,12 @@ export const newKeelEslintConfig = () =>
     crossCuttingConfigs,
     newRestrictionConfigs({
       files: [`**/*.${sourceExtensions}`],
-      groups: [appNoBindCallApplyGroup, runtimeQaImportGroup, runtimeQaProtocolImportGroup],
+      groups: [
+        appNoBindCallApplyGroup,
+        runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
+        runtimeQaProtocolImportGroup,
+      ],
     }),
     {
       files: [`**/*.${sourceExtensions}`],
@@ -1156,6 +1186,7 @@ export const newKeelEslintConfig = () =>
       languageOptions: {
         parserOptions: {
           ecmaFeatures: { jsx: true },
+          jsxPragma: null,
         },
       },
     },
@@ -1165,13 +1196,20 @@ export const newKeelEslintConfig = () =>
     },
     newRestrictionConfigs({
       files: e2eFiles,
-      groups: [appNoBindCallApplyGroup, runtimeQaImportGroup, e2eGroup, playwrightImportGroup],
+      groups: [
+        appNoBindCallApplyGroup,
+        runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
+        e2eGroup,
+        playwrightImportGroup,
+      ],
     }),
     newRestrictionConfigs({
       files: e2eSpecFiles,
       groups: [
         appNoBindCallApplyGroup,
         runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
         e2eGroup,
         playwrightImportGroup,
         e2eSpecGroup,
@@ -1182,6 +1220,7 @@ export const newKeelEslintConfig = () =>
       groups: [
         appNoBindCallApplyGroup,
         runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
         e2eGroup,
         playwrightImportGroup,
         e2eSpecGroup,
@@ -1190,7 +1229,7 @@ export const newKeelEslintConfig = () =>
     }),
     newRestrictionConfigs({
       files: e2eFixtureFiles,
-      groups: [appNoBindCallApplyGroup, runtimeQaImportGroup, e2eGroup],
+      groups: [appNoBindCallApplyGroup, runtimeQaImportGroup, runtimeArchiveImportGroup, e2eGroup],
     }),
     newRestrictionConfigs({
       files: packageSourceFiles,
@@ -1202,13 +1241,19 @@ export const newKeelEslintConfig = () =>
     }),
     newAppConfigs({
       files: appFiles,
-      groups: [runtimeQaImportGroup, runtimeQaProtocolImportGroup, appRawHonoAppGroup],
+      groups: [
+        runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
+        runtimeQaProtocolImportGroup,
+        appRawHonoAppGroup,
+      ],
     }),
     newAppConfigs({
       files: appSourceFiles,
       groups: [
         runtimeTestingImportGroup,
         runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
         runtimeQaProtocolImportGroup,
         appRawHonoAppGroup,
         appImmutableDataGroup,
@@ -1227,6 +1272,7 @@ export const newKeelEslintConfig = () =>
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
         runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
         runtimeQaProtocolImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
@@ -1244,6 +1290,7 @@ export const newKeelEslintConfig = () =>
         apiDbClientDynamicImportGroup,
         runtimeTestingImportGroup,
         runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
         runtimeQaProtocolImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
@@ -1256,6 +1303,24 @@ export const newKeelEslintConfig = () =>
       groups: [
         apiGroup,
         apiRawHonoAppGroup,
+        apiTableDefinitionGroup,
+        apiRouteDefinitionGroup,
+        apiReportInternalErrorGroup,
+        runtimeTestingImportGroup,
+        runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
+        runtimeQaProtocolImportGroup,
+        appImmutableDataGroup,
+        appImmutableEntryGroup,
+        appNoDynamicMethodCallGroup,
+      ],
+    }),
+    newAppConfigs({
+      files: apiArchiveRepositoryFiles,
+      groups: [
+        apiGroup,
+        apiRawHonoAppGroup,
+        apiRawDbDriverGroup,
         apiTableDefinitionGroup,
         apiRouteDefinitionGroup,
         apiReportInternalErrorGroup,
@@ -1277,6 +1342,7 @@ export const newKeelEslintConfig = () =>
         apiRouteDefinitionGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
+        runtimeArchiveImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
         appNoDynamicMethodCallGroup,
@@ -1290,6 +1356,7 @@ export const newKeelEslintConfig = () =>
         apiRouteDefinitionGroup,
         apiReportInternalErrorGroup,
         runtimeTestingImportGroup,
+        runtimeArchiveImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
         appNoDynamicMethodCallGroup,
@@ -1297,7 +1364,13 @@ export const newKeelEslintConfig = () =>
     }),
     newAppConfigs({
       files: webFiles,
-      groups: [webGroup, webFetchGroup, runtimeQaImportGroup, runtimeQaProtocolImportGroup],
+      groups: [
+        webGroup,
+        webFetchGroup,
+        runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
+        runtimeQaProtocolImportGroup,
+      ],
     }),
     newAppConfigs({
       files: webSourceFiles,
@@ -1307,6 +1380,7 @@ export const newKeelEslintConfig = () =>
         webQueryCacheGroup,
         runtimeTestingImportGroup,
         runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
         runtimeQaProtocolImportGroup,
       ],
     }),
@@ -1321,6 +1395,7 @@ export const newKeelEslintConfig = () =>
         webQueryCacheGroup,
         runtimeTestingImportGroup,
         runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
         runtimeQaProtocolImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
@@ -1338,6 +1413,7 @@ export const newKeelEslintConfig = () =>
         webQueryCacheGroup,
         runtimeTestingImportGroup,
         runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
         appImmutableDataGroup,
         appImmutableEntryGroup,
         appNoDynamicMethodCallGroup,
