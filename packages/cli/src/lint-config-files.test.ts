@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -6,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { findExtraConfigs } from './lint-config-files.ts';
 import { runConfigCheck } from './lint-config.ts';
 import { ProjectPathSchema } from './lint-config.type.ts';
+import { runExec } from './runner.ts';
 import { type CheckResult, DirectoryPathSchema } from './runner.type.ts';
 
 const configPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../config');
@@ -40,8 +42,10 @@ const createProjectWithMisspelledManifests = (files: Readonly<Record<string, str
   return cwd;
 };
 
-const checkAfterFix = (cwd: string): CheckResult | undefined =>
-  runConfigCheck({ cwd: DirectoryPathSchema.parse(cwd), fix: true })._unsafeUnwrap()[0];
+const checkAfterFix = async (cwd: string): Promise<CheckResult | undefined> =>
+  (
+    await runConfigCheck({ cwd: DirectoryPathSchema.parse(cwd), fix: true, exec: runExec })
+  )._unsafeUnwrap()[0];
 
 const newExtraMessage = (path: string): string =>
   `${path}: 余計な設定ファイルです。削除してください。設定はルートの決まったファイルだけに置きます`;
@@ -100,8 +104,8 @@ describe('余計な設定ファイル', () => {
     '.ls-lint.yaml',
     'ls-lint.yml',
     'ls-lint.yaml',
-  ])('ルートの %s を、--fix でも消さずに報告する', (path) => {
-    expect(checkAfterFix(createProject({ [path]: '{}' }))).toMatchObject({
+  ])('ルートの %s を、--fix でも消さずに報告する', async (path) => {
+    expect(await checkAfterFix(createProject({ [path]: '{}' }))).toMatchObject({
       ok: false,
       exitCode: 1,
       stderr: newExtraMessage(path),
@@ -124,21 +128,21 @@ describe('余計な設定ファイル', () => {
     'e2e/.ls-lint.yml',
     'apps/api/.dependency-cruiser.cjs',
     'scripts/eslint.config.mjs',
-  ])('ルートなら決まったファイルと同じ名前でも、下位の %s は報告する', (path) => {
-    expect(checkAfterFix(createProject({ [path]: '{}' }))).toMatchObject({
+  ])('ルートなら決まったファイルと同じ名前でも、下位の %s は報告する', async (path) => {
+    expect(await checkAfterFix(createProject({ [path]: '{}' }))).toMatchObject({
       ok: false,
       stderr: newExtraMessage(path),
     });
   });
 
-  it('シンボリックリンクで置いた設定ファイルも報告する', () => {
+  it('シンボリックリンクで置いた設定ファイルも報告する', async () => {
     const cwd = createProject({ 'shared/lint.txt': '{}' });
     symlinkSync(join(cwd, 'shared/lint.txt'), join(cwd, 'apps/api/biome.json'));
 
-    expect(checkAfterFix(cwd)?.stderr).toBe(newExtraMessage('apps/api/biome.json'));
+    expect((await checkAfterFix(cwd))?.stderr).toBe(newExtraMessage('apps/api/biome.json'));
   });
 
-  it('依存パッケージと出力先の中は見ない', () => {
+  it('依存パッケージと出力先の中は見ない', async () => {
     const cwd = createProject(
       Object.fromEntries(
         [
@@ -157,11 +161,12 @@ describe('余計な設定ファイル', () => {
         ].map((dir) => [`${dir}/biome.json`, '{}']),
       ),
     );
+    execFileSync('git', ['init', '-q'], { cwd });
 
-    expect(checkAfterFix(cwd)).toMatchObject({ ok: true, stderr: '' });
+    expect(await checkAfterFix(cwd)).toMatchObject({ ok: true, stderr: '' });
   });
 
-  it('ツールの設定ではないファイルは通す', () => {
+  it('ツールの設定ではないファイルは通す', async () => {
     const cwd = createProject({
       'apps/web/vite.config.ts': '',
       'apps/web/src/biome.ts': '',
@@ -170,13 +175,13 @@ describe('余計な設定ファイル', () => {
       '.gitignore': 'dist/\n',
     });
 
-    expect(checkAfterFix(cwd)).toMatchObject({ ok: true });
+    expect(await checkAfterFix(cwd)).toMatchObject({ ok: true });
   });
 
-  it('複数見つけたときは、パスの順に並べる', () => {
+  it('複数見つけたときは、パスの順に並べる', async () => {
     const cwd = createProject({ 'e2e/biome.json': '', 'apps/web/biome.json': '', '.eslintrc': '' });
 
-    expect(checkAfterFix(cwd)?.stderr.split('\n')).toEqual(
+    expect((await checkAfterFix(cwd))?.stderr.split('\n')).toEqual(
       ['.eslintrc', 'apps/web/biome.json', 'e2e/biome.json'].map(newExtraMessage),
     );
   });
@@ -186,12 +191,12 @@ describe('package.json に埋め込んだ設定', () => {
   it.each([
     ['package.json', 'eslintConfig'],
     ['apps/api/package.json', 'eslintIgnore'],
-  ])('%s の %s を報告する', (path, key) => {
+  ])('%s の %s を報告する', async (path, key) => {
     const cwd = createProject({
       [path]: JSON.stringify({ devDependencies: { '@keel/config': '^0.1.0' }, [key]: null }),
     });
 
-    expect(checkAfterFix(cwd)).toMatchObject({
+    expect(await checkAfterFix(cwd)).toMatchObject({
       ok: false,
       stderr: `${path}: ${key} は書けません。削除してください。設定はルートの決まったファイルだけに置きます`,
     });
@@ -199,10 +204,10 @@ describe('package.json に埋め込んだ設定', () => {
 
   it.each(['{ broken', '[]', 'null'])(
     '下位の package.json が %s のように読めない形なら、黙って通さず報告する',
-    (content) => {
+    async (content) => {
       const cwd = createProject({ 'apps/api/package.json': content });
 
-      expect(checkAfterFix(cwd)).toMatchObject({
+      expect(await checkAfterFix(cwd)).toMatchObject({
         ok: false,
         stderr: expect.stringContaining('apps/api/package.json: '),
       });
@@ -220,10 +225,10 @@ describe('大文字と小文字の違いだけで package.json と読まれう�
     'apps/api/pac\u212Aage.json',
     'apps/api/package.j\u017Fon',
     'apps/api/PAC\u212AAGE.J\u017FON',
-  ])('%s は、中身に問題が無くても、名前の直し方を出して失敗する', (path) => {
+  ])('%s は、中身に問題が無くても、名前の直し方を出して失敗する', async (path) => {
     const cwd = createProjectWithMisspelledManifests({ [path]: '{ "name": "@example/x" }' });
 
-    const check = checkAfterFix(cwd);
+    const check = await checkAfterFix(cwd);
 
     expect(check).toMatchObject({ status: 'failed', ok: false, exitCode: 1 });
     expect(check?.stderr).toBe(newMisspelledMessage(path));
@@ -245,18 +250,18 @@ describe('大文字と小文字の違いだけで package.json と読まれう�
       '{ "n\\u0061me": "@keel/config" }',
       'apps/api/Package.json: 読み込めません: name のキーをエスケープして書いています。キーは "name" とそのまま書いてください',
     ],
-  ])('名前の問題に続けて、%s も同じ実行で報告する', (_, content, contentProblem) => {
+  ])('名前の問題に続けて、%s も同じ実行で報告する', async (_, content, contentProblem) => {
     const cwd = createProjectWithMisspelledManifests({ 'apps/api/Package.json': content });
 
-    expect(checkAfterFix(cwd)?.stderr).toBe(
+    expect((await checkAfterFix(cwd))?.stderr).toBe(
       [newMisspelledMessage('apps/api/Package.json'), contentProblem].join('\n'),
     );
   });
 
-  it('名前の問題に続けて、JSON として読めないことも同じ実行で報告する', () => {
+  it('名前の問題に続けて、JSON として読めないことも同じ実行で報告する', async () => {
     const cwd = createProjectWithMisspelledManifests({ 'apps/api/Package.json': '{ broken' });
 
-    expect(checkAfterFix(cwd)?.stderr.split('\n')).toEqual([
+    expect((await checkAfterFix(cwd))?.stderr.split('\n')).toEqual([
       newMisspelledMessage('apps/api/Package.json'),
       expect.stringMatching(/^apps\/api\/Package\.json: 読み込めません: ./u),
     ]);
@@ -270,28 +275,28 @@ describe('大文字と小文字の違いだけで package.json と読まれう�
     'my-package.json',
     'package-lock.json',
     'xpackage.json',
-  ])('package.json とは読まれない %s は、中身も見ずに通す', (name) => {
+  ])('package.json とは読まれない %s は、中身も見ずに通す', async (name) => {
     const cwd = createProject({ [`apps/api/${name}`]: '{ "name": "@keel/config" }' });
 
-    expect(checkAfterFix(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
+    expect(await checkAfterFix(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
   });
 
   it.each(listNamesOffByOneCharacter('package.json'))(
     'package.json と 1 文字だけ違う %s は、中身も見ずに通す',
-    (name) => {
+    async (name) => {
       const cwd = createProject({ [`apps/api/${name}`]: '{ "name": "@keel/config" }' });
 
-      expect(checkAfterFix(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
+      expect(await checkAfterFix(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
     },
   );
 
-  it('複数見つけたときは、パスの順に並べる', () => {
+  it('複数見つけたときは、パスの順に並べる', async () => {
     const cwd = createProjectWithMisspelledManifests({
       'packages/shared/PACKAGE.JSON': '{}',
       'apps/api/Package.json': '{}',
     });
 
-    expect(checkAfterFix(cwd)?.stderr).toBe(
+    expect((await checkAfterFix(cwd))?.stderr).toBe(
       ['apps/api/Package.json', 'packages/shared/PACKAGE.JSON']
         .map(newMisspelledMessage)
         .join('\n'),
@@ -317,7 +322,7 @@ describe('大文字と小文字の違いだけで package.json と読まれう�
     ]);
   });
 
-  it('依存パッケージと出力先の中は見ない', () => {
+  it('依存パッケージと出力先の中は見ない', async () => {
     const cwd = createProject(
       Object.fromEntries(
         ['node_modules/a', 'apps/api/node_modules/a', '.git', 'docs', 'apps/api/dist'].map(
@@ -325,7 +330,8 @@ describe('大文字と小文字の違いだけで package.json と読まれう�
         ),
       ),
     );
+    execFileSync('git', ['init', '-q'], { cwd });
 
-    expect(checkAfterFix(cwd)).toMatchObject({ ok: true, stderr: '' });
+    expect(await checkAfterFix(cwd)).toMatchObject({ ok: true, stderr: '' });
   });
 });
