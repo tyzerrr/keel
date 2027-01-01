@@ -63,6 +63,7 @@ import { acquireQaLaneLock, newQaFailure, pickHigherPriorityQaFailure } from './
 import {
   acquireQaMachineLocks,
   parseQaMachineLockKeys,
+  requireFreeQaMachineLocks,
   resolveQaLocksDir,
 } from './qa-machine-lock.ts';
 import type {
@@ -101,6 +102,7 @@ const DEFAULT_READINESS_INTERVAL_MS = DurationMsSchema.parse(250);
 const DEFAULT_TEARDOWN_GRACE_MS = DurationMsSchema.parse(5_000);
 const DEFAULT_LOCK_WAIT_MS = DurationMsSchema.parse(0);
 const LOCK_POLL_MS = 500;
+const LOCK_RETRY_ADVICE = '。完了を待って再実行してください';
 const TEARDOWN_POLL_MS = 100;
 const HEALTH_PROBE_TIMEOUT_MS = 2_000;
 const STEP_TIMEOUT_MS = DurationMsSchema.parse(600_000);
@@ -657,25 +659,29 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
     );
 
   const acquireMachineLocks = (request: QaMachineLockRequest): Result<void, QaFailure> =>
-    acquireQaMachineLocks(request, {
-      now: deps.now,
-      currentPid: deps.currentPid,
-      isProcessAlive: deps.isProcessAlive,
-      onReclaimed: (reclaim) => {
-        const note = redactLocalPaths(describeReclaim(reclaim), localPaths);
-        reclaimNotes.push(note);
-        deps.onNotice(note);
-      },
-    }).map((acquired) => {
-      machineLocks = acquired;
-    });
+    (deps.lockWaitMs > 0 ? requireFreeQaMachineLocks(request, deps) : ok(undefined))
+      .andThen(() =>
+        acquireQaMachineLocks(request, {
+          now: deps.now,
+          currentPid: deps.currentPid,
+          isProcessAlive: deps.isProcessAlive,
+          onReclaimed: (reclaim) => {
+            const note = redactLocalPaths(describeReclaim(reclaim), localPaths);
+            reclaimNotes.push(note);
+            deps.onNotice(note);
+          },
+        }),
+      )
+      .map((acquired) => {
+        machineLocks = acquired;
+      });
 
   const announceLockWait = ({ message }: QaFailure): void => {
     if (!lockWaitAnnounced) {
       lockWaitAnnounced = true;
       deps.onNotice(
         redactLocalPaths(
-          `ロックが空くのを最大 ${deps.lockWaitMs / 1_000} 秒待ちます: ${message}`,
+          `ロックが空くのを最大 ${deps.lockWaitMs / 1_000} 秒待ちます。空けば自動で続けます: ${message.split(LOCK_RETRY_ADVICE)[0]}`,
           localPaths,
         ),
       );
@@ -689,12 +695,15 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
     acquire().match<ResultAsync<void, QaFailure>>(
       () => okAsync(undefined),
       (lockError) => {
-        const remainingMs = deadline - deps.now();
-        if (lockError.code !== 'lane_busy' || remainingMs <= 0) {
+        if (lockError.code !== 'lane_busy') {
           return errAsync(lockError);
         }
         if (deps.isInterrupted()) {
           return errAsync(interruptedFailure('PREFLIGHT'));
+        }
+        const remainingMs = deadline - deps.now();
+        if (remainingMs <= 0) {
+          return errAsync(lockError);
         }
         announceLockWait(lockError);
         return deps

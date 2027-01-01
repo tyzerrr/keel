@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -99,6 +100,7 @@ const createWorld = (options: {
   readonly alivePids?: readonly number[];
   readonly lockWaitMs?: number;
   readonly onSleep?: (now: number) => void;
+  readonly onAliveCheck?: (pid: number) => void;
   readonly readHead?: () => string;
   readonly isInterrupted?: () => boolean;
   readonly onKill?: (homeDir: DirectoryPath) => void;
@@ -181,7 +183,10 @@ const createWorld = (options: {
       return okAsync(options.health?.(url) ?? { status: 200, runId: activeApiRunId });
     },
     currentPid: () => ProcessIdSchema.parse(4242),
-    isProcessAlive: (pid) => (options.alivePids ?? []).includes(pid),
+    isProcessAlive: (pid) => {
+      options.onAliveCheck?.(pid);
+      return (options.alivePids ?? []).includes(pid);
+    },
     killProcessGroup: (request) => {
       options.onKill?.(homeDir);
       kills.push(request);
@@ -882,6 +887,118 @@ describe('ロックが空くのを待つ', () => {
     });
     expect(world.sleeps).toHaveLength(1);
     expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('作業ディレクトリのロックを待った後に機械全体のロックも使用中なら、合わせて待ち時間ちょうどで止まる', async () => {
+    const world = createBusyWorld('worktree', { lockWaitMs: 2_000, releaseAt: 1_000 });
+    const machinePath = lockFiles.machine(world);
+    mkdirSync(join(machinePath, '..'), { recursive: true });
+    writeFileSync(machinePath, BUSY_OWNER);
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ exitCode: 5, code: 'lane_busy' });
+    expect(result._unsafeUnwrapErr().message).toContain(machinePath);
+    expect(waitedMs(world.sleeps)).toBe(2_000);
+    expect(world.notices).toHaveLength(1);
+  });
+
+  it('機械全体のロックの知らせは、ホームのパスを ~ にし、やり直しや削除を求めずに持ち主を示す', async () => {
+    const world = createBusyWorld('machine', { lockWaitMs: 1_000 });
+
+    await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(world.notices).toEqual([
+      `ロックが空くのを最大 1 秒待ちます。空けば自動で続けます: 同じポートか同じ DB を使う QA が、この機械で実行中です (pid=${BUSY_PID}, runId=${RUN_ID_2}, ロック=~/.keel/locks/port-3101.lock)`,
+    ]);
+  });
+
+  it('作業ディレクトリのロックの知らせも、やり直しを求めずに持ち主を示す', async () => {
+    const world = createBusyWorld('worktree', { lockWaitMs: 1_000 });
+
+    await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(world.notices).toEqual([
+      `ロックが空くのを最大 1 秒待ちます。空けば自動で続けます: QA レーンは実行中です (pid=${BUSY_PID}, runId=${RUN_ID_2})`,
+    ]);
+  });
+
+  it('待つ間に試すときも、ほかの空いている資源のロックを一瞬も作らない', async () => {
+    const seenAtCheck: (readonly string[])[] = [];
+    const world = createBusyWorld('machine', {
+      lockWaitMs: 1_000,
+      onAliveCheck: (pid) => {
+        if (pid === BUSY_PID) {
+          seenAtCheck.push(readdirSync(join(world.homeDir, '.keel', 'locks')));
+        }
+      },
+    });
+
+    await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(seenAtCheck).toEqual([['port-3101.lock'], ['port-3101.lock'], ['port-3101.lock']]);
+  });
+
+  it('待つ間は、死んだ実行のロックも、全部の資源が空くまで奪わない', async () => {
+    const world = createBusyWorld('machine', { lockWaitMs: 1_000 });
+    const deadPath = join(world.homeDir, '.keel', 'locks', 'db-localhost-5439.lock');
+    const deadOwner = BUSY_OWNER.replace(String(BUSY_PID), '888');
+    writeFileSync(deadPath, deadOwner);
+
+    await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(readFileSync(deadPath, 'utf8')).toBe(deadOwner);
+    expect(world.notices).toEqual([expect.stringContaining('待ちます')]);
+  });
+
+  it.each([
+    { label: '読み取れないファイル', plant: (path: string) => writeFileSync(path, '{broken') },
+    { label: '行き先の無いリンク', plant: (path: string) => symlinkSync('nowhere', path) },
+  ])('最後の鍵が $label なら、先に取った鍵を残さず lock_io_failed で止まる', async ({ plant }) => {
+    const world = createWorld({ mode: 'full', lockWaitMs: 60_000 });
+    const locksDir = join(world.homeDir, '.keel', 'locks');
+    mkdirSync(locksDir, { recursive: true });
+    plant(join(locksDir, 'port-4173.lock'));
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(result._unsafeUnwrapErr().code).toBe('lock_io_failed');
+    expect(world.sleeps).toEqual([]);
+    expect(readdirSync(locksDir)).toEqual(['port-4173.lock']);
+  });
+
+  it('先の鍵の持ち主を読み取れなければ、後の鍵が使用中でも、待たずに lock_io_failed で止まる', async () => {
+    const world = createBusyWorld('machine', { lockWaitMs: 60_000 });
+    writeFileSync(join(world.homeDir, '.keel', 'locks', 'db-localhost-5439.lock'), '{broken');
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(result._unsafeUnwrapErr().code).toBe('lock_io_failed');
+    expect(world.sleeps).toEqual([]);
+  });
+
+  it('待ち時間が尽きたときに中断されていれば、lane_busy でなく interrupted で止まる', async () => {
+    let interrupted = false;
+    const world = createBusyWorld('machine', {
+      lockWaitMs: 1_000,
+      onSleep: (now) => {
+        interrupted = now >= 1_000;
+      },
+      isInterrupted: () => interrupted,
+    });
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(waitedMs(world.sleeps)).toBe(1_000);
+    expect(result._unsafeUnwrapErr()).toMatchObject({ exitCode: 130, code: 'interrupted' });
   });
 
   it('持ち主を読み取れないロックは、待っても空かないので、待たずに止まる', async () => {
