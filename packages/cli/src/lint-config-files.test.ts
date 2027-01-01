@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -160,6 +161,7 @@ describe('余計な設定ファイル', () => {
         ].map((dir) => [`${dir}/biome.json`, '{}']),
       ),
     );
+    execFileSync('git', ['init', '-q'], { cwd });
 
     expect(await checkAfterFix(cwd)).toMatchObject({ ok: true, stderr: '' });
   });
@@ -328,6 +330,7 @@ describe('大文字と小文字の違いだけで package.json と読まれう�
         ),
       ),
     );
+    execFileSync('git', ['init', '-q'], { cwd });
 
     expect(await checkAfterFix(cwd)).toMatchObject({ ok: true, stderr: '' });
   });
