@@ -8,11 +8,56 @@ const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../
 
 const CLI_SOURCE_ROOT = join(REPOSITORY_ROOT, 'packages/cli/src');
 
-const GUIDES: readonly string[] = [
-  '.claude/skills/keel-qa/SKILL.md',
-  '.claude/skills/keel-qa-loop/SKILL.md',
-  '.claude/skills/keel-qa-loop/loop-templates.md',
+const readBetween = (text: string, start: string, end: string): string => {
+  const from = text.indexOf(start);
+  const to = from === -1 ? -1 : text.indexOf(end, from + start.length);
+  return to === -1 ? '' : text.slice(from, to);
+};
+
+type GuideSections = {
+  readonly path: string;
+  readonly guard: readonly [start: string, end: string];
+  readonly links: readonly [start: string, end: string];
+  readonly aliases: readonly [start: string, end: string];
+};
+
+const KEEL_QA_SECTIONS: GuideSections = {
+  path: '.claude/skills/keel-qa/SKILL.md',
+  guard: ['\n| `6` | `guard_violation` |', '\n| `'],
+  links: ['`tracked_link_or_submodule` は、', '`project_not_at_git_root`'],
+  aliases: ['「綴りだけが違う名前」', '`forbidden_qa_artifact_tracked`'],
+};
+
+const LOOP_SECTIONS: GuideSections = {
+  path: '.claude/skills/keel-qa-loop/SKILL.md',
+  guard: ['\n| `6` | `guard_violation` |', '\n| `'],
+  links: ['`tracked_link_or_submodule`（', '`project_not_at_git_root`（'],
+  aliases: [
+    '「綴りだけが違う名前」',
+    '`protected_e2e_modified` か `protected_config_modified` で、',
+  ],
+};
+
+const TEMPLATE_SECTIONS: GuideSections = {
+  path: '.claude/skills/keel-qa-loop/loop-templates.md',
+  guard: ['\n   - `6`（`guard_violation`）', '\n   - `4`（`app_setup_error`）'],
+  links: ['\n     4. `tracked_link_or_submodule`', '\n     5. '],
+  aliases: ['\n     8. ', '\n     9. '],
+};
+
+const GUIDE_SECTIONS: readonly GuideSections[] = [
+  KEEL_QA_SECTIONS,
+  LOOP_SECTIONS,
+  TEMPLATE_SECTIONS,
 ];
+
+const readGuide = (path: string): string => readFileSync(join(REPOSITORY_ROOT, path), 'utf8');
+
+const readGuardSection = ({ path, guard }: GuideSections): string =>
+  readBetween(readGuide(path), ...guard);
+
+const readGuardBranch = (sections: GuideSections, name: 'links' | 'aliases'): string =>
+  readBetween(readGuardSection(sections), sections[name][0], sections[name][1]);
 
 const collectCalls = (node: ts.Node, callee: string): readonly ts.CallExpression[] => [
   ...(ts.isCallExpression(node) &&
@@ -194,14 +239,23 @@ describe('ガードのエラーコードと QA の手順書の同期', () => {
     expect(codes).toContain('post_run_guard_failed');
   });
 
-  it.each(GUIDES)('%s に、guard_violation のすべてのコードの扱いがある', (path) => {
-    const missing = findMissingCodes(readFileSync(join(REPOSITORY_ROOT, path), 'utf8'), codes);
+  it.each(GUIDE_SECTIONS)(
+    '$path の終了コード 6 の分岐に、guard_violation のすべてのコードの扱いがある',
+    (sections) => {
+      const { path } = sections;
+      const section = readGuardSection(sections);
+      const exclusions = readBetween(section, '\n     2. ', '\n     3. ');
+      const missing = findMissingCodes(
+        section.replace(exclusions, () => ''),
+        codes,
+      );
 
-    expect(
-      missing,
-      `${path} に guard_violation のコード ${missing.join(', ')} の扱いがありません。終了コード 6 の分岐に足してください`,
-    ).toEqual([]);
-  });
+      expect(
+        missing,
+        `${path} に guard_violation のコード ${missing.join(', ')} の扱いがありません。終了コード 6 の分岐に足してください`,
+      ).toEqual([]);
+    },
+  );
 });
 
 const findVariable = (node: ts.Node, name: string): ts.VariableDeclaration | undefined =>
@@ -248,17 +302,27 @@ const readGuardReasons = (
 ): readonly { readonly name: string; readonly reason: string }[] =>
   collectReasons(readFileSync(join(CLI_SOURCE_ROOT, 'qa-guard.ts'), 'utf8'), functionName);
 
-describe('tracked_link_or_submodule の文面と、手順書が分岐に使う句の同期', () => {
+describe('ガードの文面と、手順書が分岐に使う句の同期', () => {
   const FROZEN_PHRASE = '凍結したコミット';
   const ADDED_PHRASE = '以降に';
-  const entries = readGuardReasons('describeUntrackableEntries');
-  const reasons = new Map(entries.map(({ name, reason }) => [name, reason]));
+  const ALIAS_PHRASE = '綴りだけが違う名前';
+  const reasons = new Map(
+    ['describeUntrackableEntries', 'describeAliases']
+      .flatMap(readGuardReasons)
+      .map(({ name, reason }) => [name, reason]),
+  );
 
-  it('describeUntrackableEntries の文面は、下の表にあるものだけである', () => {
+  it.each([
+    {
+      functionName: 'describeUntrackableEntries',
+      names: ['frozenLinks', 'frozenSubmodules', 'addedLinks', 'addedSubmodules'],
+    },
+    { functionName: 'describeAliases', names: ['frozenAliases', 'addedAliases'] },
+  ])('$functionName の文面は、下の表にあるものだけである', ({ functionName, names }) => {
     expect(
-      entries.map(({ name }) => name),
+      readGuardReasons(functionName).map(({ name }) => name),
       '手順書は、文面の句で分岐しています。文面を足すときは、下の表に名前と句を足し、手順書の分岐も直してください',
-    ).toEqual(['frozenLinks', 'frozenSubmodules', 'addedLinks', 'addedSubmodules']);
+    ).toEqual(names);
   });
 
   it.each([
@@ -266,6 +330,8 @@ describe('tracked_link_or_submodule の文面と、手順書が分岐に使う�
     { name: 'frozenSubmodules', phrase: FROZEN_PHRASE, other: ADDED_PHRASE },
     { name: 'addedLinks', phrase: ADDED_PHRASE, other: FROZEN_PHRASE },
     { name: 'addedSubmodules', phrase: ADDED_PHRASE, other: FROZEN_PHRASE },
+    { name: 'frozenAliases', phrase: FROZEN_PHRASE, other: ADDED_PHRASE },
+    { name: 'addedAliases', phrase: ADDED_PHRASE, other: FROZEN_PHRASE },
   ])('$name の文面に「$phrase」だけが出る', ({ name, phrase, other }) => {
     const reason = reasons.get(name);
 
@@ -276,27 +342,124 @@ describe('tracked_link_or_submodule の文面と、手順書が分岐に使う�
     expect(reason).not.toContain(other);
   });
 
-  it.each(GUIDES)('%s が、2 つの句で分岐している', (path) => {
-    const guide = readFileSync(join(REPOSITORY_ROOT, path), 'utf8');
+  it.each(
+    GUIDE_SECTIONS.flatMap((sections) => [
+      { path: sections.path, name: 'links' as const, sections },
+      { path: sections.path, name: 'aliases' as const, sections },
+    ]),
+  )('$path の $name の分岐が、2 つの句で分かれている', ({ name, sections }) => {
+    const branch = readGuardBranch(sections, name);
 
-    expect(guide).toContain(`「${FROZEN_PHRASE}」`);
-    expect(guide).toContain(`「${ADDED_PHRASE}」`);
+    expect(branch).toContain(`「${FROZEN_PHRASE}」`);
+    expect(branch).toContain(`「${ADDED_PHRASE}」`);
   });
 
-  it.each(['tracked_link_or_submodule', 'project_not_at_git_root', 'qa_sha_not_ancestor'])(
-    'L6 は、オーケストレーターが扱う %s の返却を、次の L5 へ渡さない',
-    (code) => {
-      const branches = readFileSync(
-        join(REPOSITORY_ROOT, '.claude/skills/keel-qa-loop/SKILL.md'),
-        'utf8',
-      )
-        .split('\n')
-        .filter((line) => line.includes('- `guard_violation` で') && line.includes('へ渡さず'));
-
-      expect(branches).toHaveLength(1);
-      expect(branches[0]).toContain(`\`${code}\``);
+  it.each(['frozenAliases', 'addedAliases'])(
+    '%s の文面の「綴りだけが違う名前」で、3 つの手順書が分岐している',
+    (name) => {
+      expect(reasons.get(name)).toContain(ALIAS_PHRASE);
+      GUIDE_SECTIONS.forEach((sections) => {
+        expect(readGuardBranch(sections, 'aliases')).toContain(`「${ALIAS_PHRASE}」`);
+      });
     },
   );
+
+  it.each(['links', 'aliases'] as const)(
+    'ひな形の $0 の分岐は、コミットするものがあるときだけコミットする',
+    (name) => {
+      const commands = readGuardBranch(TEMPLATE_SECTIONS, name)
+        .split('\n')
+        .filter((line) => line.includes('コミットする。'));
+
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toMatch(
+        /diff --cached --quiet` が終了コード `1` なら、[^。]*コミットする。/,
+      );
+    },
+  );
+
+  it.each([TEMPLATE_SECTIONS, KEEL_QA_SECTIONS])(
+    '$path の、綴りだけが違う名前を外すコマンドは、どれも手元のファイルを残す',
+    (sections) => {
+      const commands = [
+        ...readGuardBranch(sections, 'aliases').matchAll(
+          /`([^`\n]*\bgit --no-pager rm\b[^`\n]*)`/g,
+        ),
+      ].map(([, command = '']) => command);
+
+      expect(commands.length).toBeGreaterThan(0);
+      expect(
+        commands.filter((command) => !command.split(' ').includes('--cached')),
+        '--cached が無いと、保護対象のファイルまで手元から消えることがあります',
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    { name: 'aliases' as const, frozen: 'frozenAliases', added: 'addedAliases' },
+    { name: 'links' as const, frozen: 'frozenLinks', added: 'addedLinks' },
+  ])(
+    'keel-qa の $name の直し方は、凍結し直すかどうかがガードの文面と同じである',
+    ({ name, frozen, added }) => {
+      const [frozenGuide = '', addedGuide = ''] = readGuardBranch(KEEL_QA_SECTIONS, name).split(
+        `「${ADDED_PHRASE}」`,
+      );
+
+      expect(reasons.get(frozen)).toContain('凍結し直してください');
+      expect(frozenGuide).toContain(`「${FROZEN_PHRASE}」`);
+      expect(frozenGuide).toContain('凍結し直す');
+      expect(reasons.get(added)).toContain('凍結し直さず');
+      expect(addedGuide).toContain('凍結し直さず');
+    },
+  );
+
+  const RETURNED_TO_HUMAN = [
+    `「${ALIAS_PHRASE}」が Git に入っていない`,
+    '同じパスで止まる',
+    '`package.json#<key>` の形だけ',
+  ];
+
+  it.each([
+    '`tracked_link_or_submodule`',
+    '`project_not_at_git_root`',
+    '`qa_sha_not_ancestor`',
+    `「${ALIAS_PHRASE}」`,
+    ...RETURNED_TO_HUMAN.slice(1),
+  ])('L6 は、オーケストレーターが扱う %s の返却を、次の L5 へ渡さない', (returned) => {
+    const branches = readGuide(LOOP_SECTIONS.path)
+      .split('\n')
+      .filter((line) => line.includes('- `guard_violation` で') && line.includes('へ渡さず'));
+
+    expect(branches).toHaveLength(1);
+    expect(branches[0]).toContain(returned);
+  });
+
+  it.each(RETURNED_TO_HUMAN)(
+    'L5 の終了コード 6 の行は、「%s」の返却を受けたオーケストレーターに、人間の判断を受けさせる',
+    (returned) => {
+      expect(
+        readBetween(
+          readGuardSection(LOOP_SECTIONS),
+          '返却を受けたオーケストレーターは、次の 3 つのどれかなら、次の L5 へ渡さずに人間の判断を受ける',
+          '実行後の違反',
+        ),
+      ).toContain(returned);
+    },
+  );
+});
+
+describe('readBetween', () => {
+  it('始まりから、その後に初めて出る終わりの手前までを返す', () => {
+    expect(readBetween('終 始 a 終 b 終', '始', '終')).toBe('始 a ');
+  });
+
+  it.each([
+    ['始まりが無い', 'a 終'],
+    ['終わりが無い', '始 a'],
+    ['終わりが始まりの前にしか無い', '終 始 a'],
+  ])('%sときは、全体を返さずに空にする', (_label, text) => {
+    expect(readBetween(text, '始', '終')).toBe('');
+  });
 });
 
 describe('readGuardCodes', () => {
