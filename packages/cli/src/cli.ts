@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import {
   type InternalError,
   type InvalidArgumentError,
@@ -20,9 +21,15 @@ import {
 } from './cli.type.ts';
 import { checkFeatureMap, extractFeatureMap } from './featuremap.ts';
 import type { FeatureMapCheckReport } from './featuremap.type.ts';
-import { runLint } from './lint.ts';
+import { PROJECT_SHAPE_CHECK, runLint } from './lint.ts';
 import { parseQaUsageErrorReport, runQa } from './qa.ts';
-import { type QaExitCode, type QaRunId, QaRunIdSchema, type QaRunReport } from './qa.type.ts';
+import {
+  type QaExitCode,
+  type QaOnNotice,
+  type QaRunId,
+  QaRunIdSchema,
+  type QaRunReport,
+} from './qa.type.ts';
 import { parseQaReportUsageFailure, runQaReport } from './qa-report-command.ts';
 import type { QaReportResult } from './qa-report-command.type.ts';
 import { parseQaSeedUsageErrorReport, runQaSeed } from './qa-seed.ts';
@@ -34,7 +41,8 @@ import {
   type ExitCode,
   ExitCodeSchema,
 } from './runner.type.ts';
-import { runVerify } from './verify.ts';
+import { LINT_CHECK_PREFIX, runVerify } from './verify.ts';
+import type { VerifyCheckResult } from './verify.type.ts';
 
 const writeTextFile = Result.fromThrowable(
   (filePath: string, content: string): void => {
@@ -111,6 +119,12 @@ const writeStdout = (io: CliIo, text: string): void => {
 const writeStderr = (io: CliIo, text: string): void => {
   io.stderr(newStreamText(text));
 };
+
+const writeQaNotice =
+  (io: CliIo): QaOnNotice =>
+  (message) => {
+    writeStderr(io, `${message}\n`);
+  };
 
 const setCode = (io: CliIo, code: 0 | 1): void => {
   io.setExitCode(newExitCode(code));
@@ -288,16 +302,44 @@ const CHECK_STATUS_LABELS = {
   failed: 'FAIL',
 } as const satisfies Readonly<Record<CheckResult['status'], string>>;
 
+const NOTICE_CHECK_NAMES: ReadonlySet<string> = new Set([
+  PROJECT_SHAPE_CHECK,
+  `${LINT_CHECK_PREFIX}${PROJECT_SHAPE_CHECK}`,
+]);
+
+const formatSingleLine = (text: string): string =>
+  stripVTControlCharacters(text)
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
+
+const formatNotice = (text: string): string => {
+  const [heading = '', ...problems] = text.split('\n').map(formatSingleLine);
+  return `${heading} ${problems.join(' / ')}`.trim();
+};
+
+const describePassedCheck = (check: { readonly name: string; readonly stdout: string }): string =>
+  NOTICE_CHECK_NAMES.has(check.name) ? formatNotice(check.stdout) : '';
+
 const writeHumanReport = (
   io: CliIo,
   title: string,
   ok: boolean,
-  checks: readonly CheckResult[],
+  checks: readonly (
+    | Exclude<CheckResult | VerifyCheckResult, { status: 'skipped' }>
+    | (Extract<CheckResult | VerifyCheckResult, { status: 'skipped' }> & {
+        readonly reason?: string;
+      })
+  )[],
 ): void => {
   writeStdout(io, `[keel ${title}] ${ok ? 'PASS' : 'FAIL'}\n`);
   checks.forEach((check) => {
     const status = CHECK_STATUS_LABELS[check.status];
-    writeStdout(io, `  - ${check.name}: ${status} (${check.durationMs}ms)\n`);
+    const reason = check.status === 'skipped' ? formatSingleLine(check.reason ?? '') : '';
+    const detail = check.status === 'passed' ? describePassedCheck(check) : reason;
+    writeStdout(
+      io,
+      `  - ${check.name}: ${status} (${check.durationMs}ms)${detail === '' ? '' : ` ${detail}`}\n`,
+    );
     if (!check.ok) {
       if (check.stdout.length > 0) {
         writeStdout(io, `${check.stdout}\n`);
@@ -546,6 +588,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
               homeDir,
               exec: io.exec,
               isInterrupted: interruption.isInterrupted,
+              onNotice: writeQaNotice(io),
               ...io.qa,
             },
           ),
@@ -682,6 +725,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
               homeDir,
               exec: io.exec,
               isInterrupted: interruption.isInterrupted,
+              onNotice: writeQaNotice(io),
               ...io.qa,
               ...io.qaSeed,
             },
@@ -729,7 +773,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     run: () => {
       writeStdout(
         io,
-        'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n',
+        'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n       keel qa seed [options]\n',
       );
       setCode(io, 0);
     },

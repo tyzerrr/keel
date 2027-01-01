@@ -12,8 +12,25 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { TenantId } from './auth-context.type.ts';
 import { newInvalidArgumentError } from './errors.ts';
 import type { RecordId } from './record-id.type.ts';
+import * as tableModule from './table.ts';
 import { escapeLikePattern, keelBaseColumns, parseRecordVersion } from './table.ts';
 import type { KeelBaseColumnBuilders, KeelTable, RecordVersion } from './table.type.ts';
+
+describe('@keel/runtime/table の公開範囲', () => {
+  it('意図した値シンボルのみを公開する', () => {
+    expect(Object.keys(tableModule).toSorted()).toEqual([
+      'escapeLikePattern',
+      'keelBaseColumns',
+      'keelIdempotencyColumns',
+      'keelIdempotencyTable',
+      'keelTable',
+      'optionalTenantRef',
+      'optionalTenantSelfRef',
+      'parseRecordVersion',
+      'tenantRef',
+    ]);
+  });
+});
 
 describe('parseRecordVersion', () => {
   it('1 以上の整数から RecordVersion を作れる', () => {

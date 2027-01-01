@@ -6,11 +6,17 @@ import {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
-import { findExtraConfigs, listProjectFiles } from './lint-config-files.ts';
+import {
+  findExtraConfigs,
+  findPackageNameProblems,
+  KEEL_SCOPE,
+  listProjectFiles,
+  readManifest,
+} from './lint-config-files.ts';
 import { findLooseTsconfigs } from './lint-config-tsconfig.ts';
 import {
   type ConfigTemplate,
@@ -21,9 +27,9 @@ import {
 import { type CheckResult, CheckResultSchema, type DirectoryPath } from './runner.type.ts';
 
 const CONFIG_CHECK = 'config';
+const KEEL_ITSELF_REASON = 'keel 自身は設定テンプレートの配布元のため対象外です';
 const VIOLATION_EXIT_CODE = 1;
 const MISSING_REQUIREMENT_EXIT_CODE = 2;
-const KEEL_SCOPE = '@keel/';
 const TEMPLATE_SUFFIX = '.template';
 const PACKAGE_JSON = 'package.json';
 const INSTALLED_KEEL_TOOLS = ['cli', 'config'];
@@ -55,7 +61,7 @@ const writeText = Result.fromThrowable(
   describeCause,
 );
 
-const isKeelItself = (cwd: DirectoryPath): boolean =>
+export const isKeelItself = (cwd: DirectoryPath): boolean =>
   Result.combine([readRealPath(cwd), readRealPath(cliRoot)]).match(
     ([root, runningCli]) => runningCli === join(root, 'packages', 'cli'),
     () => false,
@@ -78,43 +84,83 @@ const declaresKeel = (cwd: DirectoryPath): boolean => {
 };
 
 const isKeelProject = (cwd: DirectoryPath): boolean =>
-  !isKeelItself(cwd) &&
-  (declaresKeel(cwd) ||
-    INSTALLED_KEEL_TOOLS.some((name) => existsSync(join(cwd, 'node_modules', '@keel', name))));
+  declaresKeel(cwd) ||
+  INSTALLED_KEEL_TOOLS.some((name) => existsSync(join(cwd, 'node_modules', '@keel', name)));
 
-const newRelativePath = (from: string, to: string): string =>
-  relative(from, to).split(sep).join('/');
+const findNearestManifest = (directory: string): string | undefined => {
+  const path = join(directory, PACKAGE_JSON);
+  if (existsSync(path)) {
+    return path;
+  }
+  const parent = dirname(directory);
+  return parent === directory ? undefined : findNearestManifest(parent);
+};
 
-const findTemplatesDir = (cwd: DirectoryPath): Result<string, string> =>
+const rejectKeelScopedManifest = (path: string): Result<undefined, string> =>
+  readManifest(path)
+    .mapErr((message) => `${path}: 読み込めません: ${message}`)
+    .andThen((manifest) => {
+      const problems = findPackageNameProblems(path, manifest);
+      return problems.length === 0 ? ok(undefined) : err(problems.join('\n'));
+    });
+
+const rejectKeelScopedProject = (cwd: DirectoryPath): Result<DirectoryPath, string> =>
+  readRealPath(cwd)
+    .mapErr((message) => `${cwd}: 読み込めません: ${message}`)
+    .map(findNearestManifest)
+    .andThen((path) => (path === undefined ? ok(undefined) : rejectKeelScopedManifest(path)))
+    .map(() => cwd);
+
+const newPairUnreadableMessage = (configDir: string, message: string): string =>
+  `動いている keel の隣の @keel/config を読めません。いまは、keel のチェックアウトを link: でつなぐ形だけに対応しています。packages/cli と packages/config がそろった keel から実行してください（${configDir}）: ${message}`;
+
+const findPairedConfigDir = (): Result<string, string> =>
+  readRealPath(cliRoot)
+    .mapErr((message) => newPairUnreadableMessage(join(dirname(cliRoot), 'config'), message))
+    .map((root) => join(dirname(root), 'config'))
+    .andThen((configDir) =>
+      readRealPath(configDir).mapErr((message) => newPairUnreadableMessage(configDir, message)),
+    );
+
+const findTrustedConfigDir = (cwd: DirectoryPath): Result<string, string> =>
   Result.combine([
-    readRealPath(cwd),
-    readRealPath(join(cwd, 'node_modules', '@keel', 'config')),
-  ]).andThen(([root, configDir]) => {
-    const path = newRelativePath(root, configDir);
-    return path.startsWith('../') || path.startsWith('node_modules/')
-      ? ok(join(configDir, 'templates'))
-      : err(`リポジトリの中にある ${path} を @keel/config として使うことはできません`);
-  });
-
-const loadTemplates = (cwd: DirectoryPath): Result<readonly ConfigTemplate[], string> =>
-  findTemplatesDir(cwd)
-    .andThen((dir) =>
-      listFileNames(dir).andThen((names) =>
-        Result.combine(
-          names
-            .filter((name) => name.endsWith(TEMPLATE_SUFFIX))
-            .toSorted()
-            .map((name) =>
-              Result.combine([
-                validateZodSchema(ProjectPathSchema, name.slice(0, -TEMPLATE_SUFFIX.length)).mapErr(
-                  ({ message }) => message,
-                ),
-                readText(join(dir, name)).andThen((content) =>
-                  validateZodSchema(FileContentSchema, content).mapErr(({ message }) => message),
-                ),
-              ]).map(([path, content]) => ({ path, content })),
-            ),
+    findPairedConfigDir(),
+    readRealPath(join(cwd, 'node_modules', '@keel', 'config')).mapErr(
+      (message) =>
+        `node_modules/@keel/config を読めません。pnpm install を実行してください: ${message}`,
+    ),
+  ]).andThen(([paired, installed]) =>
+    installed === paired
+      ? ok(paired)
+      : err(
+          [
+            'node_modules/@keel/config の実体が、動いている keel の @keel/config と違います。',
+            `案件の側: ${installed}`,
+            `keel の側: ${paired}`,
+            '同じ keel のチェックアウトの packages/cli と packages/config を link: で参照し、@keel/config を差し替える設定（overrides・パッチ・.pnpmfile.cjs など）を外してから、pnpm install を実行してください',
+            'keel を案件の外から呼ぶときは、呼ぶ keel と link: の先を、同じ keel のチェックアウトにしてください',
+          ].join('\n'),
         ),
+  );
+
+const readTemplates = (configDir: string): Result<readonly ConfigTemplate[], string> => {
+  const dir = join(configDir, 'templates');
+  return listFileNames(dir)
+    .andThen((names) =>
+      Result.combine(
+        names
+          .filter((name) => name.endsWith(TEMPLATE_SUFFIX))
+          .toSorted()
+          .map((name) =>
+            Result.combine([
+              validateZodSchema(ProjectPathSchema, name.slice(0, -TEMPLATE_SUFFIX.length)).mapErr(
+                ({ message }) => message,
+              ),
+              readText(join(dir, name)).andThen((content) =>
+                validateZodSchema(FileContentSchema, content).mapErr(({ message }) => message),
+              ),
+            ]).map(([path, content]) => ({ path, content })),
+          ),
       ),
     )
     .andThen((templates) =>
@@ -122,8 +168,12 @@ const loadTemplates = (cwd: DirectoryPath): Result<readonly ConfigTemplate[], st
     )
     .mapErr(
       (message) =>
-        `@keel/config のテンプレートを読めません。pnpm install を実行してください: ${message}`,
+        `動いている keel の @keel/config のテンプレートを読めません。keel のチェックアウトを確かめてください（${configDir}）: ${message}`,
     );
+};
+
+const loadTemplates = (cwd: DirectoryPath): Result<readonly ConfigTemplate[], string> =>
+  rejectKeelScopedProject(cwd).andThen(findTrustedConfigDir).andThen(readTemplates);
 
 const normalizeEnding = (content: string): string => content.replace(/\n+$/u, '');
 
@@ -193,6 +243,20 @@ const newConfigResult = (params: {
   }).mapErr(newInternalError);
 };
 
+const newSkippedForKeelItself = (): Result<CheckResult, InternalError> =>
+  validateZodSchema(CheckResultSchema, {
+    status: 'skipped',
+    ok: true,
+    skipped: true,
+    reason: KEEL_ITSELF_REASON,
+    basis: 'keel-itself',
+    name: CONFIG_CHECK,
+    durationMs: 0,
+    exitCode: 0,
+    stdout: '',
+    stderr: '',
+  }).mapErr(newInternalError);
+
 const findLayoutProblems = (
   cwd: DirectoryPath,
   templates: readonly ConfigTemplate[],
@@ -236,5 +300,9 @@ const checkProject = (params: {
 export const runConfigCheck = (params: {
   readonly cwd: DirectoryPath;
   readonly fix: boolean;
-}): Result<readonly CheckResult[], InternalError> =>
-  isKeelProject(params.cwd) ? checkProject(params).map((check) => [check]) : ok([]);
+}): Result<readonly CheckResult[], InternalError> => {
+  if (isKeelItself(params.cwd)) {
+    return newSkippedForKeelItself().map((check) => [check]);
+  }
+  return isKeelProject(params.cwd) ? checkProject(params).map((check) => [check]) : ok([]);
+};

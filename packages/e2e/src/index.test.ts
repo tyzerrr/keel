@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { QaApiObservation, QaResponseId } from './index.ts';
 
 describe('@keel/e2e 公開 API', () => {
   it('内部スキーマや旧 allowServerErrors を公開せず利用者向けの関数と定数のみを named export する', async () => {
@@ -31,5 +32,11 @@ describe('@keel/e2e 公開 API', () => {
       'parseQaSession',
       'parseRequestUrl',
     ]);
+  });
+
+  it('QaApiObservation の responseIds の要素の型を QaResponseId として公開する', () => {
+    expectTypeOf<
+      NonNullable<QaApiObservation['responseIds']>[number]
+    >().toEqualTypeOf<QaResponseId>();
   });
 });

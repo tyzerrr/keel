@@ -141,7 +141,6 @@ const UNMIGRATED_RULES: readonly string[] = [
   'no-cloned-tx-context',
   'no-duplicate-keel-database',
   'no-naive-timestamp',
-  'no-optional-openapi-body',
   'no-swallowed-result',
   'require-idempotency-store-in-app',
   'require-idempotency-unique-index',
@@ -230,8 +229,8 @@ describe('@keel/eslint-plugin', () => {
       expect(strictKeys.has(fullName)).toBe(true);
     }
 
-    expect(recommendedKeys.size).toBe(50);
-    expect(strictKeys.size).toBe(77);
+    expect(recommendedKeys.size).toBe(46);
+    expect(strictKeys.size).toBe(73);
   });
 
   it('recommended と strict は files 配列を共有せず、片方の変更が他方へ波及しない', () => {
@@ -247,7 +246,7 @@ describe('@keel/eslint-plugin', () => {
       ...Object.values(configs.strict.rules),
     ];
 
-    expect(severities).toHaveLength(127);
+    expect(severities).toHaveLength(119);
     for (const severity of severities) {
       expect(severity).toBe('error');
     }
@@ -299,7 +298,7 @@ describe('@keel/eslint-plugin', () => {
         "export * from './invoice.js';",
         'export const readInvoice = (raw: unknown) => InvoiceSchema.parse(raw);',
         'export const port = (raw: { unwrapOr: (n: number) => number }) => raw.unwrapOr(3000);',
-        "export const listRoute = createRoute({ method: 'get', path: apiPath, middleware: [requireRole(ROLES)] });",
+        "export const listRoute = keelRoute({ method: 'get', path: apiPath, access: ['admin'] });",
         'export const isConflict = (error: { status: number }) => error.status === 409;',
         'export const List = ({ items }: { items: number[] }) => { items.push(1); return null; };',
         'const ThemeContext = createContext(null);',
@@ -461,12 +460,6 @@ describe('@keel/eslint-plugin', () => {
   it.each([
     [
       'recommended',
-      'require-keel-context',
-      '/repo/apps/api/src/adapter/presentation/invoice/routes.ts',
-      "import { OpenAPIHono } from '@hono/zod-openapi'; const app = new OpenAPIHono(); app.openapi(listRoute, (c) => c.json([]));",
-    ],
-    [
-      'recommended',
       'no-zod-trim-after-check',
       '/repo/apps/api/src/domain/invoice.ts',
       "import { z } from 'zod'; export const Name = z.string().min(1).trim();",
@@ -497,18 +490,6 @@ describe('@keel/eslint-plugin', () => {
     ],
     [
       'recommended',
-      'no-optional-openapi-body',
-      '/repo/apps/api/src/adapter/presentation/routes/invoices.ts',
-      "import { createRoute } from '@hono/zod-openapi'; export const a = createRoute({ method: 'post', path: '/api/invoices', request: { body: { content: { 'application/json': { schema: CreateInvoiceSchema } } } }, responses: {} });",
-    ],
-    [
-      'recommended',
-      'require-route-auth-middleware',
-      '/repo/apps/api/src/adapter/presentation/routes/invoices.ts',
-      "import { createRoute } from '@hono/zod-openapi'; export const listRoute = createRoute({ method: 'get', path: '/api/invoices', responses: {} });",
-    ],
-    [
-      'recommended',
       'no-late-wildcard-middleware',
       '/repo/apps/api/src/app.ts',
       "export const createApp = () => { const app = createHono(); registerInvoiceRoutes(app); app.use('*', authMiddleware); return app; };",
@@ -536,12 +517,6 @@ describe('@keel/eslint-plugin', () => {
       'no-handwritten-ddl-in-tests',
       '/repo/apps/api/src/adapter/infrastructure/db/invoice-repository.test.ts',
       "export const setup = () => client.exec('CREATE TABLE invoices (id uuid primary key)');",
-    ],
-    [
-      'recommended',
-      'require-idempotency-key',
-      '/repo/apps/api/src/adapter/presentation/routes/invoices.ts',
-      "import { createRoute } from '@hono/zod-openapi'; import { requireRole } from '@keel/runtime/http'; export const createInvoice = createRoute({ method: 'post', path: '/api/invoices', middleware: [requireRole(['admin'])], responses: {} });",
     ],
     [
       'recommended',
