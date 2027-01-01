@@ -39,6 +39,7 @@ export const keelArchitectureEslintConfig = defineConfig(
     languageOptions: {
       parserOptions: {
         ecmaFeatures: { jsx: true },
+        jsxPragma: null,
       },
     },
   },

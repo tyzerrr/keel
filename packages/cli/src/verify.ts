@@ -10,12 +10,14 @@ import {
   validateZodSchema,
 } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
+import type { CliErrorReport } from './cli.type.ts';
+import { checkFeatureMap } from './featuremap.ts';
+import type { FeatureMapCheckReport } from './featuremap.type.ts';
 import { runLint } from './lint.ts';
-import { parseExecParams, resolveBin, runExec } from './runner.ts';
+import { parseExecParams, runExec } from './runner.ts';
 import {
   CheckNameSchema,
   type CheckResult,
-  CommandNameSchema,
   type DirectoryPath,
   DirectoryPathSchema,
   type ExecRunner,
@@ -59,7 +61,6 @@ const SETUP_FAILURE_EXIT_CODE = 2;
 const FEATURE_MAP_FILE = 'featuremap.json';
 const FEATURE_MAP_CHECK = 'featuremap';
 const FEATURE_MAP_GENERATE_COMMAND = 'keel featuremap --out featuremap.json';
-const KEEL_BIN = CommandNameSchema.parse('keel');
 const CONTINUATION_BYTE_MASK = 0xc0;
 const CONTINUATION_BYTE_TAG = 0x80;
 const FLAKE_LOCK_CHECK = 'flake-lock';
@@ -241,8 +242,10 @@ const runScriptCheck = (params: {
       ),
   );
 
+export const LINT_CHECK_PREFIX = 'lint:';
+
 const prefixLintCheck = (check: CheckResult): Result<VerifyCheckResult, InvalidArgumentError> =>
-  validateZodSchema(CheckNameSchema, `lint:${check.name}`).andThen((name) =>
+  validateZodSchema(CheckNameSchema, `${LINT_CHECK_PREFIX}${check.name}`).andThen((name) =>
     parseVerifyCheckResult({ ...check, name }),
   );
 
@@ -269,30 +272,46 @@ const evaluateFeatureMapApplicability = (
         `${WEB_DIR}・${API_DIR}・${FEATURE_MAP_FILE} がいずれも存在しないため対象外です`,
       );
 
-const runFeatureMapCheck = (
-  exec: ExecRunner,
-  cwd: DirectoryPath,
-): ResultAsync<VerifyCheckResult, VerifyError> =>
+const newFeatureMapErrorReport = (error: InvalidArgumentError | InternalError): CliErrorReport => ({
+  command: 'featuremap',
+  ok: false,
+  error:
+    error.kind === 'InvalidArgument'
+      ? { kind: 'InvalidArgument', message: error.message }
+      : { kind: 'Internal', message: 'Feature Map の検査に失敗しました' },
+});
+
+const newFeatureMapCheck = (
+  report: FeatureMapCheckReport | CliErrorReport,
+): Result<VerifyCheckResult, InvalidArgumentError> =>
+  validateZodSchema(VerifyCheckResultSchema, {
+    status: report.ok ? 'passed' : 'failed',
+    name: FEATURE_MAP_CHECK,
+    ok: report.ok,
+    durationMs: 0,
+    exitCode: report.ok ? 0 : 1,
+    stdout: JSON.stringify(report, null, 2),
+    stderr: '',
+  });
+
+const inspectFeatureMap = (cwd: DirectoryPath): Result<VerifyCheckResult, InvalidArgumentError> =>
+  checkFeatureMap(resolve(cwd)).match(newFeatureMapCheck, (error) =>
+    newFeatureMapCheck(newFeatureMapErrorReport(error)),
+  );
+
+const runFeatureMapCheck = (cwd: DirectoryPath): ResultAsync<VerifyCheckResult, VerifyError> =>
   evaluateFeatureMapApplicability(cwd).asyncAndThen((applicability) => {
     if (applicability.kind === 'skipped') {
       return liftCheck(newSkippedCheck(FEATURE_MAP_CHECK, applicability.reason));
     }
-    if (!existsSync(join(cwd, FEATURE_MAP_FILE))) {
-      return liftCheck(
-        newSetupFailedCheck(
-          FEATURE_MAP_CHECK,
-          `${FEATURE_MAP_FILE} が見つかりません。${FEATURE_MAP_GENERATE_COMMAND} を実行して生成し、コミットしてください。`,
-        ),
-      );
-    }
-    return parseExecParams({
-      name: FEATURE_MAP_CHECK,
-      command: resolveBin(cwd, KEEL_BIN),
-      args: ['featuremap', '--check', '--json'],
-      cwd,
-    })
-      .asyncAndThen(exec)
-      .andThen(parseVerifyCheckResult);
+    return liftCheck(
+      existsSync(join(cwd, FEATURE_MAP_FILE))
+        ? inspectFeatureMap(cwd)
+        : newSetupFailedCheck(
+            FEATURE_MAP_CHECK,
+            `${FEATURE_MAP_FILE} が見つかりません。${FEATURE_MAP_GENERATE_COMMAND} を実行して生成し、コミットしてください。`,
+          ),
+    );
   });
 
 const detectFlakeUsage = (cwd: DirectoryPath): Result<boolean, InternalError> => {
@@ -600,9 +619,7 @@ export const runVerify = (
         runRootScript('test').map((testResult) => [...priorChecks, testResult]),
       )
       .andThen((priorChecks) => runOpenApiCheck(exec, cwd).map((check) => [...priorChecks, check]))
-      .andThen((priorChecks) =>
-        runFeatureMapCheck(exec, cwd).map((check) => [...priorChecks, check]),
-      )
+      .andThen((priorChecks) => runFeatureMapCheck(cwd).map((check) => [...priorChecks, check]))
       .andThen((priorChecks) => runWebApiAccessCheck(cwd).map((check) => [...priorChecks, check]))
       .andThen((priorChecks) =>
         runFlakeLockCheck(exec, cwd).map((check) => [...priorChecks, check]),
