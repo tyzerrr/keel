@@ -889,6 +889,7 @@ const DEPCRUISE_RULE_ZONES: Readonly<Record<string, DepcruiseZone>> = {
   'src-imports-must-resolve': 'all',
   'e2e-imports-only-allowed-places': 'e2e',
   'e2e-imports-must-resolve': 'e2e',
+  'no-unchecked-file-name-imports': 'all',
   'web-packages-allowlist': 'apps/web/src',
   'web-packages-allowlist-unresolved': 'apps/web/src',
   'web-packages-allowlist-test-only': 'apps/web/src',
