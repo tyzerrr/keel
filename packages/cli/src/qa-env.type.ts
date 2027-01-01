@@ -163,7 +163,6 @@ export type QaEnvRunDirParams =
 export type QaEnvSessionParams = QaEnvRunDirParams & {
   readonly mode: QaEnvMode;
   readonly runId: QaRunId;
-  readonly excludeKeelFromGitDirty?: boolean;
   readonly deps: ResolvedQaDeps;
   readonly localPaths: QaLocalPaths;
   readonly redactStepOutput?: QaRedactStepOutput;

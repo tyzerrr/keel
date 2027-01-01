@@ -36,6 +36,7 @@ import {
 } from './runner.type.ts';
 
 const RUN_ID = QaRunIdSchema.parse('qr_20261231_090000_abcd1234');
+const GIT_SHA = '1111111111111111111111111111111111111111';
 const RUN_ID_2 = QaRunIdSchema.parse('qr_20261231_090100_ef567890');
 
 const tempDirs: string[] = [];
@@ -66,6 +67,17 @@ const newCheckResult = (name: string, stdout = ''): CheckResult =>
     stderr: '',
   });
 
+const newFailedCheckResult = (name: string, stdout: string): CheckResult =>
+  CheckResultSchema.parse({
+    status: 'failed',
+    ok: false,
+    name,
+    durationMs: 2,
+    exitCode: 128,
+    stdout,
+    stderr: 'fatal',
+  });
+
 const readLockPgids = (cwd: DirectoryPath): readonly number[] =>
   QaLockFileSchema.parse(JSON.parse(readFileSync(join(cwd, '.keel', 'qa.lock'), 'utf8'))).pgids;
 
@@ -74,7 +86,8 @@ const createWorld = (options: {
   readonly busyPorts?: readonly number[];
   readonly health?: (url: QaUrl) => QaHealthProbe;
   readonly config?: unknown;
-  readonly excludeKeelFromGitDirty?: boolean;
+  readonly onExec?: (params: ExecParams, cwd: DirectoryPath) => void;
+  readonly gitResult?: (name: string) => CheckResult | undefined;
   readonly onSpawn?: (cwd: DirectoryPath) => void;
   readonly openRunDir?: QaOpenRunDir;
 }) => {
@@ -103,9 +116,14 @@ const createWorld = (options: {
     homeDir: DirectoryPathSchema.parse('/home/tester'),
     exec: (params) => {
       calls.push(params);
+      options.onExec?.(params, cwd);
       clock += 5;
+      const gitResult = options.gitResult?.(params.name);
+      if (gitResult !== undefined) {
+        return okAsync(gitResult);
+      }
       if (params.name === 'git-rev-parse') {
-        return okAsync(newCheckResult(params.name, '1111111111111111111111111111111111111111'));
+        return okAsync(newCheckResult(params.name, GIT_SHA));
       }
       if (params.name === 'docker-compose-ps') {
         return okAsync(newCheckResult(params.name, 'postgres\n'));
@@ -165,9 +183,6 @@ const createWorld = (options: {
     ...(options.mode === 'api'
       ? { runDirSubdir: 'qa-seed-runs' }
       : { runDirSubdir: 'qa-runs', openRunDir: options.openRunDir ?? openRunDir }),
-    ...(options.excludeKeelFromGitDirty === undefined
-      ? {}
-      : { excludeKeelFromGitDirty: options.excludeKeelFromGitDirty }),
     deps: resolveQaDeps(rawDeps),
     localPaths: QaLocalPathsSchema.parse({ projects: [cwd], homes: ['/home/tester'] }),
   });
@@ -205,6 +220,7 @@ describe('createQaEnvSession', () => {
     expect(world.calls.map((call) => call.name)).toEqual([
       'git-rev-parse',
       'git-status',
+      'git-status-keel',
       'docker-compose-up',
       'docker-compose-ps',
       'db-recreate',
@@ -416,25 +432,56 @@ describe('createQaEnvSession', () => {
     expect(lstatSync(join(world.cwd, '.keel', 'qa-seed-runs', RUN_ID)).isDirectory()).toBe(true);
   });
 
-  it('excludeKeelFromGitDirty が true のときだけ git status から .keel を除外し、省略時は従来の引数を保つ', async () => {
-    const defaultWorld = createWorld({ mode: 'full' });
-    await defaultWorld.session.preparePreflight({ cwd: defaultWorld.cwd });
-    await defaultWorld.session.teardown();
+  it.each(['full', 'api'] as const)(
+    '%s モードの git の状態は、ロックを取った後に、.keel を除いて読む',
+    async (mode) => {
+      const lockedAtGit: (readonly [string, boolean])[] = [];
+      const world = createWorld({
+        mode,
+        onExec: ({ name }, cwd) => {
+          lockedAtGit.push([name, existsSync(join(cwd, '.keel', 'qa.lock'))]);
+        },
+      });
 
-    const excludedWorld = createWorld({ mode: 'api', excludeKeelFromGitDirty: true });
-    await excludedWorld.session.preparePreflight({ cwd: excludedWorld.cwd });
-    await excludedWorld.session.teardown();
+      await world.session.preparePreflight({ cwd: world.cwd });
+      await world.session.teardown();
 
-    const defaultGitStatus = defaultWorld.calls.find((call) => call.name === 'git-status');
-    const excludedGitStatus = excludedWorld.calls.find((call) => call.name === 'git-status');
-    expect(defaultGitStatus?.args).toEqual(['--no-pager', 'status', '--porcelain']);
-    expect(excludedGitStatus?.args).toEqual([
-      '--no-pager',
-      'status',
-      '--porcelain',
-      '--',
-      ':(top)',
-      ':(exclude).keel',
-    ]);
-  });
+      expect(lockedAtGit).toEqual([
+        ['git-rev-parse', true],
+        ['git-status', true],
+        ['git-status-keel', true],
+      ]);
+      expect(world.calls.find((call) => call.name === 'git-status')?.args).toEqual([
+        '--no-pager',
+        'status',
+        '--porcelain',
+        '--',
+        ':(top)',
+        ':(exclude).keel',
+      ]);
+    },
+  );
+
+  it.each([
+    { name: 'git-status', stdout: '?? new.txt\n', ok: true, sha: GIT_SHA, dirty: true },
+    { name: 'git-status-keel', stdout: ' M .keel/a.txt\n', ok: true, sha: GIT_SHA, dirty: true },
+    { name: 'git-status', stdout: '?? new.txt\n', ok: false, sha: GIT_SHA, dirty: false },
+    { name: 'git-status-keel', stdout: ' M .keel/a\n', ok: false, sha: GIT_SHA, dirty: false },
+    { name: 'git-rev-parse', stdout: GIT_SHA, ok: false, sha: null, dirty: false },
+    { name: 'git-rev-parse', stdout: '', ok: true, sha: null, dirty: false },
+  ])(
+    '$name が ok=$ok で $stdout を出したときの git の状態は、sha=$sha・dirty=$dirty',
+    async ({ name, stdout, ok: succeeded, sha, dirty }) => {
+      const result = (succeeded ? newCheckResult : newFailedCheckResult)(name, stdout);
+      const world = createWorld({
+        mode: 'api',
+        gitResult: (step) => (step === name ? result : undefined),
+      });
+
+      await world.session.preparePreflight({ cwd: world.cwd });
+      await world.session.teardown();
+
+      expect(world.session.state().git).toEqual({ sha, dirty });
+    },
+  );
 });

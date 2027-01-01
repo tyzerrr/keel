@@ -125,6 +125,7 @@ const DEFAULT_DATABASE_USER: QaDatabaseUser = QaDatabaseUserSchema.parse('postgr
 
 const STEP_GIT_REV_PARSE = QaStepNameSchema.parse('git-rev-parse');
 const STEP_GIT_STATUS = QaStepNameSchema.parse('git-status');
+const STEP_GIT_STATUS_KEEL = QaStepNameSchema.parse('git-status-keel');
 const STEP_DB_RECREATE = QaStepNameSchema.parse('db-recreate');
 const STEP_DOCKER_COMPOSE_PS = QaStepNameSchema.parse('docker-compose-ps');
 const STEP_DOCKER_COMPOSE_UP = QaStepNameSchema.parse('docker-compose-up');
@@ -476,7 +477,7 @@ const pickDatabaseService = (services: readonly string[]): string | null =>
   (services.length === 1 ? (services[0] ?? null) : null);
 
 export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => {
-  const { mode, runId, excludeKeelFromGitDirty, deps, localPaths } = params;
+  const { mode, runId, deps, localPaths } = params;
   const stepFailure = newStepFailure(localPaths, params.redactStepOutput ?? keepStepOutput);
   const phases: QaPhaseResult[] = [];
   const daemons: QaDaemonHandle[] = [];
@@ -548,22 +549,33 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       ),
     );
 
-  const collectGitState = (): ResultAsync<void, never> => {
-    const statusArgs =
-      excludeKeelFromGitDirty === true
-        ? ['status', '--porcelain', '--', ':(top)', ':(exclude).keel']
-        : ['status', '--porcelain'];
-    return runOptionalGit(STEP_GIT_REV_PARSE, ['rev-parse', 'HEAD']).andThen((head) =>
-      runOptionalGit(STEP_GIT_STATUS, statusArgs).map((status) => {
-        const shaParsed =
-          head?.ok === true && head.stdout.length > 0
-            ? QaGitShaSchema.safeParse(head.stdout)
-            : null;
-        gitSha = shaParsed?.success === true ? shaParsed.data : null;
-        gitDirty = status?.ok === true && status.stdout.length > 0;
-      }),
+  const collectGitState = (): ResultAsync<void, never> =>
+    runOptionalGit(STEP_GIT_REV_PARSE, ['rev-parse', 'HEAD']).andThen((head) =>
+      runOptionalGit(STEP_GIT_STATUS, [
+        'status',
+        '--porcelain',
+        '--',
+        ':(top)',
+        ':(exclude).keel',
+      ]).andThen((status) =>
+        runOptionalGit(STEP_GIT_STATUS_KEEL, [
+          'status',
+          '--porcelain',
+          '--untracked-files=no',
+          '--',
+          '.keel',
+        ]).map((trackedInKeel) => {
+          const shaParsed =
+            head?.ok === true && head.stdout.length > 0
+              ? QaGitShaSchema.safeParse(head.stdout)
+              : null;
+          gitSha = shaParsed?.success === true ? shaParsed.data : null;
+          gitDirty = [status, trackedInKeel].some(
+            (result) => result?.ok === true && result.stdout.length > 0,
+          );
+        }),
+      ),
     );
-  };
 
   const checkPort = (port: Port): ResultAsync<void, QaFailure> =>
     deps
@@ -616,22 +628,20 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         ),
       )
       .asyncAndThen((validCwd) =>
-        collectGitState()
-          .andThen(() =>
-            acquireQaLaneLock(
-              { cwd: validCwd, runId },
-              {
-                now: deps.now,
-                currentPid: deps.currentPid,
-                isProcessAlive: deps.isProcessAlive,
-                killProcessGroup: deps.killProcessGroup,
-              },
-            ),
-          )
-          .andThen((acquired) => {
+        acquireQaLaneLock(
+          { cwd: validCwd, runId },
+          {
+            now: deps.now,
+            currentPid: deps.currentPid,
+            isProcessAlive: deps.isProcessAlive,
+            killProcessGroup: deps.killProcessGroup,
+          },
+        )
+          .asyncAndThen((acquired) => {
             lock = acquired;
-            return openRunDir(validCwd);
+            return collectGitState();
           })
+          .andThen(() => openRunDir(validCwd))
           .map((directory) => {
             runDir = directory;
           }),

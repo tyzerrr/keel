@@ -382,6 +382,7 @@ describe('runQa の正常系ライフサイクル', () => {
     expect(world.calls.map((call) => call.name)).toEqual([
       'git-rev-parse',
       'git-status',
+      'git-status-keel',
       'git-common-dir',
       'git-remote',
       'docker-compose-up',
@@ -403,7 +404,7 @@ describe('runQa の正常系ライフサイクル', () => {
         pid: 4242,
         pgids: [9101, 9102],
         runId: RUN_ID,
-        acquiredAt: '1970-01-01T00:00:00.010Z',
+        acquiredAt: '1970-01-01T00:00:00.000Z',
       }),
     );
     expect(existsSync(join(world.cwd, RUN_DIR, 'report.json'))).toBe(true);
@@ -965,6 +966,55 @@ describe('runQa の実行記録の保存先', () => {
     expect(readdirSync(join(world.runsDir, 'local'))).toEqual([
       expect.stringMatching(/^invoice-[0-9a-f]{8}$/),
     ]);
+  });
+
+  it('.keel/ を無視していないリポジトリで 2 回流しても、git.dirty は false のまま', async () => {
+    const repo = createRepo();
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-q', '-m', 'ignore');
+    const second = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+
+    const reports = [
+      await run(createWorld({ cwd: repo, realGit: true })),
+      await run(createWorld({ cwd: repo, realGit: true, runId: second })),
+    ];
+
+    expect(reports.map((report) => report.git.dirty)).toEqual([false, false]);
+  });
+
+  it('.keel/ の下でも、Git が追跡しているファイルの変更は git.dirty に数える', async () => {
+    const repo = createRepo();
+    mkdirSync(join(repo, '.keel'));
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(repo, '.keel', 'tracked.txt'), 'committed\n');
+    git(repo, 'add', '.gitignore', '.keel/tracked.txt');
+    git(repo, 'commit', '-q', '-m', 'track');
+    const second = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+
+    const clean = await run(createWorld({ cwd: repo, realGit: true }));
+    writeFileSync(join(repo, '.keel', 'tracked.txt'), 'edited\n');
+    const edited = await run(createWorld({ cwd: repo, realGit: true, runId: second }));
+
+    expect([clean.git.dirty, edited.git.dirty]).toEqual([false, true]);
+  });
+
+  it('.keel/ の外の変更は、未追跡のファイルでも追跡しているファイルでも git.dirty に数える', async () => {
+    const repo = createRepo();
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-q', '-m', 'ignore');
+    const second = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+    const third = QaRunIdSchema.parse('qr_20261220_110000_c0ffee');
+
+    const clean = await run(createWorld({ cwd: repo, realGit: true }));
+    writeFileSync(join(repo, 'untracked.txt'), 'new\n');
+    const untracked = await run(createWorld({ cwd: repo, realGit: true, runId: second }));
+    rmSync(join(repo, 'untracked.txt'));
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\ndist/\n');
+    const edited = await run(createWorld({ cwd: repo, realGit: true, runId: third }));
+
+    expect([clean.git.dirty, untracked.git.dirty, edited.git.dirty]).toEqual([false, true, true]);
   });
 
   it('Git のルートに無い案件は、--qa-sha が無ければ今までどおり動き、あれば置き場所を理由に止まる', async () => {
