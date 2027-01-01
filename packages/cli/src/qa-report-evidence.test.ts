@@ -46,7 +46,7 @@ import {
   describeQaReportEvidenceIssue,
   publishQaReportEvidence,
 } from './qa-report-evidence.ts';
-import type { QaReportEvidenceIssue } from './qa-report-evidence.type.ts';
+import { QaGitHubHostSchema, type QaReportEvidenceIssue } from './qa-report-evidence.type.ts';
 import { openQaRunDir } from './qa-run-store.ts';
 import { CheckResultSchema, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
 import { createFakeGitHub } from './testing/qa-gh-fake.ts';
@@ -239,6 +239,7 @@ const publish = async (github: FakeGitHub, runDir: string, history = newHistory(
     {
       cwd: DirectoryPathSchema.parse('/project'),
       repository: QaRepositoryNameSchema.parse('example/app'),
+      host: QaGitHubHostSchema.parse('github.com'),
       runDir: DirectoryPathSchema.parse(runDir),
       report: newReport(),
       history,
@@ -249,6 +250,12 @@ const publish = async (github: FakeGitHub, runDir: string, history = newHistory(
     },
     { exec: github.exec },
   );
+
+const splitCalls = ({ calls }: FakeGitHub) =>
+  calls.map(({ args }) => {
+    const at = args.findIndex((arg) => arg === 'gh');
+    return { env: args.slice(0, at), command: args.slice(at + 1) };
+  });
 
 const listUploads = ({ listCommands }: FakeGitHub): ReturnType<FakeGitHub['listCommands']> =>
   listCommands().filter((command) => command === 'release upload');
@@ -274,7 +281,9 @@ describe('publishQaReportEvidence の流れ', () => {
     });
     expect(github.uploads.get(ASSET)).toEqual(content);
     expect(
-      github.calls.map(({ args }) => args.slice(2, args[2] === 'api' ? 4 : 5).join(' ')),
+      splitCalls(github).map(({ command }) =>
+        command.slice(0, command[0] === 'api' ? 2 : 3).join(' '),
+      ),
     ).toEqual([
       'api repos/example/app/contents/keel.config.json',
       'repo view example/app',
@@ -891,26 +900,34 @@ describe('attachQaReportEvidence', () => {
 
   const newBrokenRun = (runId: string) => ({ runId, reason: 'start_missing' });
 
-  it('PR の URL のリポジトリに上げ、控えと落とした物を 1 つの記録にして返す', async () => {
+  it('PR の URL のリポジトリに上げ、控えと落とした物を返す', async () => {
     const github = createFakeGitHub();
     const runDir = createRunDir();
     writeFileSync(join(runDir, 'web.log'), '');
     truncateSync(join(runDir, 'web.log'), 20_000_000);
 
-    const { record } = (await attach(github, runDir))._unsafeUnwrap();
+    const { receipt, dropped } = (await attach(github, runDir))._unsafeUnwrap();
 
     const content = readFileSync(bundlePathOf(runDir, 'full'));
-    expect(record).toEqual({
-      status: 'published',
+    expect(receipt).toEqual({
+      decision: 'published',
       method: 'uploaded',
+      audience: {
+        decision: 'allowed',
+        repository: 'example/app',
+        visibility: 'PRIVATE',
+        kind: 'full',
+      },
       kind: 'full',
       tag: TAG,
       assetName: ASSET,
       url: `https://github.com/example/app/releases/download/${TAG}/${ASSET}`,
       bytes: content.length,
       sha256: newSha256(content),
-      dropped: [{ path: expect.stringMatching(/^logs\/.*web/), testId: null, reason: 'too_large' }],
     });
+    expect(dropped).toEqual([
+      { path: expect.stringMatching(/^logs\/.*web/), testId: null, reason: 'too_large' },
+    ]);
     expect(github.calls.map(({ cwd }) => cwd)).toContain('/project');
   });
 
@@ -959,11 +976,11 @@ describe('attachQaReportEvidence', () => {
     });
     await attach(github, runDir);
 
-    const { record, history } = (
+    const { receipt, history } = (
       await attach(github, runDir, { history: current })
     )._unsafeUnwrap();
 
-    expect(record).toMatchObject({ method: 'reused' });
+    expect(receipt).toMatchObject({ method: 'reused' });
     expect(history).toEqual({
       ...newHistory(),
       laterRuns: { counted: 1, failed: 1 },
@@ -1022,7 +1039,6 @@ describe('attachQaReportEvidence', () => {
   });
 
   it.each([
-    { label: 'gh の既定と違うホスト', url: 'https://git.example.com/example/app/pull/53', env: {} },
     {
       label: 'GH_HOST と違うホスト',
       url: 'https://github.com/example/app/pull/53',
@@ -1031,6 +1047,12 @@ describe('attachQaReportEvidence', () => {
     { label: 'https でない URL', url: 'http://github.com/example/app/pull/53', env: {} },
     { label: 'PR でない URL', url: 'https://github.com/example/app/issues/53', env: {} },
     { label: '名前の足りない URL', url: 'https://github.com/app/pull/53', env: {} },
+    {
+      label: 'PR の下のページの URL',
+      url: 'https://github.com/example/app/pull/53/files',
+      env: {},
+    },
+    { label: '段の多い URL', url: 'https://github.com/x/example/app/pull/53', env: {} },
   ])('$label なら、gh を呼ばずに evidence_failed とする', async ({ url, env }) => {
     const github = createFakeGitHub();
 
@@ -1042,6 +1064,36 @@ describe('attachQaReportEvidence', () => {
   });
 
   it.each([
+    { host: 'github.com', env: {} },
+    { host: 'git.example.com', env: {} },
+    { host: 'git.example.com', env: { GH_HOST: 'GIT.example.com' } },
+  ])(
+    '証跡のための gh の呼び出しすべてに、PR の URL のホスト（$host、$env）を渡す',
+    async ({ host, env }) => {
+      const github = createFakeGitHub();
+      const url = `https://${host}/example/app/pull/53`;
+
+      await attach(github, createRunDir(), { url, env });
+
+      const calls = splitCalls(github);
+      expect(calls.map(({ command }) => command[1])).toEqual([
+        'repos/example/app/contents/keel.config.json',
+        'view',
+        'view',
+        'view',
+        'repos/example/app/immutable-releases',
+        'create',
+        'view',
+        'upload',
+        'view',
+      ]);
+      calls.forEach((call) => {
+        expect(call.env).toEqual([`GH_HOST=${host}`, 'GH_PAGER=cat']);
+      });
+    },
+  );
+
+  it.each([
     { host: 'git.example.com', url: 'https://git.example.com/example/app/pull/53' },
     { host: 'GIT.example.com', url: 'https://git.example.com/example/app/pull/53' },
     { host: '', url: 'https://github.com/example/app/pull/53' },
@@ -1051,7 +1103,7 @@ describe('attachQaReportEvidence', () => {
       env: { GH_HOST: host },
     });
 
-    expect(attached._unsafeUnwrap().record).toMatchObject({ method: 'uploaded' });
+    expect(attached._unsafeUnwrap().receipt).toMatchObject({ method: 'uploaded' });
   });
 });
 
