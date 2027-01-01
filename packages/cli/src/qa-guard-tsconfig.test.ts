@@ -74,6 +74,19 @@ describe('collectTsconfigPaths', () => {
     expect(collectBeyondRoot(cwd)).toEqual([]);
   });
 
+  it('渡された入口は、node_modules の中にあっても返し、そこから先へ進む', () => {
+    const entry = 'e2e/node_modules/lib/tsconfig.json';
+    const cwd = createProject({ [entry]: { extends: '../../../a.json' } });
+
+    expect(collectTsconfigPaths(cwd, [entry])).toEqual([...ROOT_ENTRIES, entry, 'a.json']);
+  });
+
+  it('.. で始まる名前のディレクトリは、案件の外とみなさない', () => {
+    const cwd = createProject({ 'tsconfig.json': { extends: './..configs/a.json' } });
+
+    expect(collectBeyondRoot(cwd)).toEqual(['..configs/a.json']);
+  });
+
   it('互いに指し合っていても、1 回ずつ返して終わる', () => {
     const cwd = createProject({
       'tsconfig.json': { extends: './a.json' },
