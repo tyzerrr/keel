@@ -855,9 +855,7 @@ const collectHiddenEntries = (cwd: DirectoryPath, directory: string): readonly s
         if (foldPath(entry.name) === '.git') {
           return [path];
         }
-        return entry.isDirectory() && entry.name !== 'node_modules'
-          ? collectHiddenEntries(cwd, path)
-          : [];
+        return entry.isDirectory() ? collectHiddenEntries(cwd, path) : [];
       }),
     (code) => (code === 'ENOENT' || code === 'ENOTDIR' ? [] : [directory]),
   );
