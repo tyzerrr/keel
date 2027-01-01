@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { linkSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
+import { domainToASCII } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
@@ -40,10 +41,11 @@ const LOCAL_HOST_ALIASES: ReadonlySet<string> = new Set([
   '[::ffff:0:0]',
 ]);
 const LOCAL_ADDRESS = /^(?:127(?:\.\d{1,3}){3}|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]|\/.*)$/;
-const LOCAL_SUBDOMAIN = /^(?:[^./]+\.)+localhost$/;
+const LOCAL_SUBDOMAIN = /^(?:[^.]+\.)+localhost$/;
 const IPV6_LIKE_HOST = /^[^%]*:/;
 const SINGLE_HOST = /^[^\s/?#@\\%]+$/;
-const OS_DEPENDENT_ADDRESS = /^0+[1-9]\d*(?:\.\d+){3}$|(?:^|\.)0x(?:\.|$)/;
+const OS_DEPENDENT_ADDRESS = /^0+[1-9]\d*(?:\.\d+){3}\.?$|(?:^|\.)0x\.?$/;
+const NON_NUMERIC_SUFFIX = '.invalid';
 const MAX_NAME_LENGTH = 100;
 const STAGING_FILE_NAME = /^(?:db-|port-|sha256\.).*\.(\d+)\.tmp$/;
 const CLAIM_SUFFIX = '.reclaim';
@@ -70,10 +72,13 @@ const decodeHost = Result.fromThrowable(
 const parseIpv6Host = (host: string): string =>
   URL.parse(`postgresql://[${host}]`)?.hostname ?? host;
 
-const parseNamedHost = (host: string): string =>
-  SINGLE_HOST.test(host) && !OS_DEPENDENT_ADDRESS.test(host)
-    ? (URL.parse(`http://${host}`)?.hostname ?? host)
-    : host;
+const newAsciiHost = (host: string): string =>
+  domainToASCII(`${host}${NON_NUMERIC_SUFFIX}`).slice(0, -NON_NUMERIC_SUFFIX.length);
+
+const parseNamedHost = (host: string): string => {
+  const ascii = SINGLE_HOST.test(host) ? newAsciiHost(host) : '';
+  return OS_DEPENDENT_ADDRESS.test(ascii) ? host : (URL.parse(`http://${ascii}`)?.hostname ?? host);
+};
 
 const isLocalHost = (host: string): boolean =>
   LOCAL_HOST_ALIASES.has(host) || LOCAL_ADDRESS.test(host) || LOCAL_SUBDOMAIN.test(host);
