@@ -199,7 +199,7 @@ const UNVERIFIED_OUTCOME_LABELS = {
   unreadable: inline`報告を読めない`,
 } satisfies Record<QaAttemptOutcome, QaMarkdownInline | null>;
 
-const BROKEN_RUN_LABELS = {
+export const QA_BROKEN_RUN_LABELS = {
   start_missing: inline`開始の記録が無い`,
   start_unreadable: inline`開始の記録を読めない`,
   head_sha_invalid: inline`開始の記録のコミットが不正`,
@@ -837,7 +837,7 @@ const renderUnidentifiedRuns = (
   runs: readonly QaReportBrokenRun[],
 ): readonly QaMarkdownInline[] => {
   const counts = QaBrokenRunReasonSchema.options.map((target) => ({
-    label: BROKEN_RUN_LABELS[target],
+    label: QA_BROKEN_RUN_LABELS[target],
     count: runs.filter(({ reason }) => reason === target).length,
   }));
   return runs.length === 0
@@ -865,7 +865,7 @@ const renderBrokenRuns = (
           .slice(0, MAX_BROKEN_RUNS)
           .map(
             ({ runId, reason }) =>
-              inline`  - ${renderCodeSpan(runId, localPaths)}: ${renderCodeSpan(reason, localPaths)}（${BROKEN_RUN_LABELS[reason]}）`,
+              inline`  - ${renderCodeSpan(runId, localPaths)}: ${renderCodeSpan(reason, localPaths)}（${QA_BROKEN_RUN_LABELS[reason]}）`,
           ),
         ...(rest > 0 ? [inline`  - 実行 ID のある記録が、ほか ${rest} 件`] : []),
         ...renderUnidentifiedRuns(runs.filter(({ runId }) => runId === null)),
@@ -889,10 +889,12 @@ const renderAttemptHistory = (
     : joinBlocks([[ATTEMPTS_HEADING], renderAttemptTable(history.attempts, localPaths), others]);
 };
 
-const describeUnavailableAttempts = (
-  attempts: Exclude<QaReportAttemptsUnavailable, { readonly code: 'run_not_in_store' }>,
+export const describeUnavailableQaAttempts = (
+  attempts: QaReportAttemptsUnavailable,
 ): QaMarkdownInline => {
   switch (attempts.code) {
+    case 'run_not_in_store':
+      return inline`実行の記録が保存先に無い`;
     case 'store_unreadable':
       return inline`実行記録の保存先を読めない`;
     case 'current_run_missing':
@@ -902,7 +904,7 @@ const describeUnavailableAttempts = (
     case 'current_run_out_of_scope':
       return inline`この実行が数える対象でない（部分実行、\`--qa-sha\` なし、未コミットの変更あり、コミット不明、テストの前に環境の都合で停止、のどれか）`;
     case 'current_run_broken':
-      return inline`この実行の記録が壊れている（${BROKEN_RUN_LABELS[attempts.reason]}）`;
+      return inline`この実行の記録が壊れている（${QA_BROKEN_RUN_LABELS[attempts.reason]}）`;
   }
 };
 
@@ -916,7 +918,7 @@ const renderAttempts = (
   return attempts.code === 'run_not_in_store'
     ? []
     : [
-        inline`> 同じコミットでのやり直しは数えていません: ${describeUnavailableAttempts(attempts)}`,
+        inline`> 同じコミットでのやり直しは数えていません: ${describeUnavailableQaAttempts(attempts)}`,
       ];
 };
 
