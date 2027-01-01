@@ -32,6 +32,7 @@ import {
 } from './qa.type.ts';
 import {
   acquireQaLaneLock,
+  CRLF_NEUTRAL_SUFFIXES,
   categoryForQaExitCode,
   compareQaExitCodePriority,
   diffProtectedPackageJson,
@@ -1571,6 +1572,125 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
     },
   );
 
+  const stopFor = (paths: readonly string[]) => ({
+    exitCode: 6,
+    category: 'guard_violation',
+    code: 'protected_e2e_modified',
+    protectedDiff: paths.toSorted(),
+  });
+
+  it('改行だけの違いを許すのは、CR の有無で意味が変わらない形式の一覧だけである', () => {
+    expect(CRLF_NEUTRAL_SUFFIXES).toEqual([
+      '.ts',
+      '.mts',
+      '.cts',
+      '.json',
+      '.yaml',
+      '.yml',
+      '/.npmrc',
+      '/.pnpmfile.cjs',
+      '/.pnpmfile.mjs',
+    ]);
+  });
+
+  it.each(CRLF_PROJECTS)(
+    '$title で改行だけが CRLF に変わったファイルは、一覧にある形式なら止めず、無い形式なら止める',
+    async ({ config, attributes }) => {
+      const neutral = ['a.ts', 'a.mts', 'a.cts', 'a.d.ts', 'a.json', 'a.yaml', 'a.yml'];
+      const sensitive = [
+        'expected.csv',
+        'tool.sh',
+        'a.js',
+        'a.mjs',
+        'a.cjs',
+        'a.jsx',
+        'a.tsx',
+        'a.txt',
+        'a.md',
+        'b.TS',
+        'a.npmrc',
+        'ts',
+      ].map((name) => `e2e/fixtures/${name}`);
+      const configs = ['.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs', 'pnpm-workspace.yaml'];
+      const paths = [...neutral.map((name) => `e2e/fixtures/${name}`), ...configs, ...sensitive];
+      const { cwd, qaSha } = freezeWith(Object.fromEntries(paths.map((path) => [path, 'a\nb\n'])));
+      Object.entries(config).forEach(([key, value]) => {
+        git(cwd, ['config', key, value]);
+      });
+      writeFileSync(join(cwd, '.git', 'info', 'attributes'), attributes);
+      paths.forEach((path) => {
+        writeFileSync(join(cwd, path), 'a\r\nb\r\n');
+      });
+
+      expect(git(cwd, ['diff', '--name-only', qaSha])).toBe('');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(stopFor(sensitive));
+    },
+  );
+
+  it.each([['patches/a.patch'], ['.keel-sha']])(
+    'core.autocrlf=true で改行が CRLF になった %s は、一覧に無いので止める',
+    async (path) => {
+      const { cwd, qaSha } = freezeWith({ [path]: 'a\n' }, { 'core.autocrlf': 'true' });
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+      expect(checkOutAgain(cwd, path).toString()).toBe('a\r\n');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        code: 'protected_config_modified',
+        protectedDiff: [path],
+      });
+    },
+  );
+
+  it('実行権限の付いたファイルは、CR で #! の行の意味が変わるので、一覧にある形式でも止める', async () => {
+    const path = 'e2e/tool.ts';
+    const { cwd } = freezeWith({ [path]: '#!/usr/bin/env node\n' }, { 'core.autocrlf': 'true' });
+    chmodSync(join(cwd, path), 0o755);
+    const qaSha = commitAll(cwd, 'qa: freeze an executable');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    writeFileSync(join(cwd, path), '#!/usr/bin/env node\r\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(stopFor([path]));
+  });
+
+  it('LF の前ではない CR を足した書き換えは、索引で隠しても止める', async () => {
+    const { cwd, qaSha } = freezeWith({ [SPEC]: 'export const read = () => { return 1; };\n' });
+    writeSettled(cwd, SPEC, 'export const read = () => { return\r 1; };\n');
+    git(cwd, ['add', SPEC]);
+    restoreFrozenIdInIndex(cwd, qaSha, SPEC);
+
+    expect(readStatus(cwd)).toBe('');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(stopFor([SPEC]));
+  });
+
+  it('UTF-8 として読めないバイトを含む .ts も、改行が CRLF になっただけなら止めない', async () => {
+    const line = Buffer.concat([Buffer.from('// '), Buffer.from([0x90, 0xbf])]);
+    const { cwd, qaSha } = freezeWith(
+      { [SPEC]: Buffer.concat([line, Buffer.from('\n')]) },
+      { 'core.autocrlf': 'true' },
+    );
+
+    expect(checkOutAgain(cwd, SPEC)).toEqual(Buffer.concat([line, Buffer.from('\r\n')]));
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each([
+    { frozenMode: 0o744, nextMode: 0o700 },
+    { frozenMode: 0o644, nextMode: 0o654 },
+  ])(
+    '実行権限は Git と同じく持ち主の桁だけで見るので、$frozenMode を $nextMode にしても止めない',
+    async ({ frozenMode, nextMode }) => {
+      const { cwd } = createQaRepo();
+      const path = 'e2e/tool.sh';
+      writeSettled(cwd, path, '#!/bin/sh\n');
+      chmodSync(join(cwd, path), frozenMode);
+      const qaSha = commitAll(cwd, 'qa: freeze a script');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+      chmodSync(join(cwd, path), nextMode);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
   it('改行を変換しない案件では、CRLF のままコミットしたファイルを止めず、改行だけの変更は止める', async () => {
     const { cwd, qaSha } = freezeWith({ [SPEC]: 'export {};\r\n' });
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
@@ -1771,6 +1891,8 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     { path: 't\u017fconfig.base.json', code: CONFIG_CODE },
     { path: 'JSConfig.json', code: CONFIG_CODE },
     { path: 'apps/web/.NPMRC', code: CONFIG_CODE },
+    { path: '.np\u200cmrc', code: CONFIG_CODE },
+    { path: 'e2\u200ce/qa/helper.js', code: E2E_CODE },
   ];
 
   const stageFile = (cwd: string, path: string): void => {
@@ -1839,6 +1961,7 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     { path: 'keel.CONFIG.json', shown: 'keel.CONFIG.json' },
     { path: 'TsConfig.json', shown: 'TsConfig.json' },
     { path: 'apps/web/.Npmrc', shown: 'apps/web/.Npmrc' },
+    { path: '.np\u200cmrc', shown: '.np\u200cmrc' },
   ])(
     '手元だけにある $path も、未追跡でも無視されていても、消さずに人に確かめるよう案内して止める',
     async ({ path, shown }) => {
@@ -1884,6 +2007,29 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     );
   });
 
+  it('名前の中で無視される文字は、旧形式の macOS 拡張が無視する範囲だけである', async () => {
+    const newNames = (codes: readonly number[]): readonly string[] =>
+      codes.map((code) => `.np${String.fromCodePoint(code)}mrc`);
+    const newRange = (first: number, last: number): readonly number[] =>
+      Array.from({ length: last - first + 1 }, (_, index) => first + index);
+    const ignored = newNames([
+      ...newRange(0x200c, 0x200f),
+      ...newRange(0x202a, 0x202e),
+      ...newRange(0x206a, 0x206f),
+      0xfeff,
+    ]);
+    const kept = newNames([0x00ad, 0x200b, 0x2010, 0x2029, 0x202f, 0x2060, 0x2069, 0x2070, 0xfefe]);
+    const { cwd, qaSha } = createQaRepo();
+    [...ignored, ...kept].forEach((path) => {
+      stageFile(cwd, path);
+    });
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: CONFIG_CODE,
+      protectedDiff: ignored,
+    });
+  });
+
   it('設定の別名と変更が同時にあれば、原因ごとに分けて文面に出す', async () => {
     const { cwd, qaSha } = createQaRepo();
     stageFile(cwd, '.NPMRC');
@@ -1897,7 +2043,7 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     expect(parts[1]).toBe(describeAddedAliases(qaSha, ['.NPMRC']));
   });
 
-  it('凍結したコミットの別名が手元のルートにあっても、凍結の後に足されたとは言わない', async () => {
+  it('凍結したコミットの別名が手元のルートにあれば、索引から外した後でも、凍結の後に足されたとは言わない', async () => {
     const { cwd } = createQaRepo();
     writeFileSync(join(cwd, '.NPMRC'), 'a=1\n');
     mkdirSync(join(cwd, 'Patches'));
@@ -1905,6 +2051,11 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     const qaSha = commitAll(cwd, 'qa: freeze aliases');
 
     const paths = ['.NPMRC', 'Patches/a.patch'];
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(CONFIG_CODE, describeFrozenAliases(qaSha, paths), paths),
+    );
+
+    git(cwd, ['rm', '-q', '-r', '--cached', '--', ...paths]);
     expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
       newViolation(CONFIG_CODE, describeFrozenAliases(qaSha, paths), paths),
     );
