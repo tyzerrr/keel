@@ -56,7 +56,7 @@ export const IntegrationIdSchema = z.number().int().positive().brand<'Integratio
 
 export type IntegrationId = z.infer<typeof IntegrationIdSchema>;
 
-export const RulesetIdSchema = z.number().int().positive().brand<'RulesetId'>();
+export const RulesetIdSchema = z.number().int().positive().safe().brand<'RulesetId'>();
 
 export type RulesetId = z.infer<typeof RulesetIdSchema>;
 

@@ -51,7 +51,12 @@ const REQUEST_TIMEOUT_MS = 60_000;
 const MAX_DETAIL_LENGTH = 500;
 const COMMAND_NOT_FOUND_EXIT_CODE = 127;
 const AUTHENTICATION_REQUIRED_EXIT_CODE = 4;
-const AUTH_ENV_NAMES = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME'];
+export const AUTH_ENV_NAMES: readonly string[] = [
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_CONFIG_DIR',
+  'XDG_CONFIG_HOME',
+];
 
 const newReadError = (code: GitHubReadErrorCode, message: string): GitHubReadError => ({
   kind: 'GitHubRead',
