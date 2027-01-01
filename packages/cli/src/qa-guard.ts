@@ -153,6 +153,15 @@ const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set(['keel.config.json
 
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
 
+const foldTopSegment = (path: string): string =>
+  path.normalize('NFC').toUpperCase().toLowerCase().split('/', 1).join('');
+
+const PROTECTED_TOP_SEGMENTS: ReadonlySet<string> = new Set(
+  [QA_E2E_ROOT, 'package.json', ...PROTECTED_CONFIG_PATHS, ...FORBIDDEN_QA_ARTIFACT_PATHS].map(
+    foldTopSegment,
+  ),
+);
+
 const PLAYWRIGHT_OUTPUT_PATTERN = new RegExp(`^${QA_E2E_ROOT}/(?:test-results|playwright-report)/`);
 
 const TEST_FILE_PATTERN = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
@@ -577,7 +586,11 @@ const collectPathsByMode = (
       entries
         .filter((entry) => entry.startsWith(`${mode} `))
         .map((entry) => entry.slice(entry.indexOf('\t') + 1))
-        .filter((path) => !FORBIDDEN_QA_ARTIFACT_PATHS.includes(path));
+        .filter(
+          (path) =>
+            PROTECTED_TOP_SEGMENTS.has(foldTopSegment(path)) &&
+            !FORBIDDEN_QA_ARTIFACT_PATHS.includes(path),
+        );
     return { links: listPaths(SYMLINK_MODE), submodules: listPaths(SUBMODULE_MODE) };
   });
 
@@ -605,11 +618,11 @@ const describeUntrackableEntries = ({
     },
     {
       paths: addedLinks,
-      reason: `--qa-sha ${qaSha} 以降にシンボリックリンクが Git に入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るファイルなら、認証情報などの秘密が無いことを確かめてから、通常のファイルとしてコミットへ入れてください）`,
+      reason: `--qa-sha ${qaSha} 以降にシンボリックリンクが Git に入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）`,
     },
     {
       paths: addedSubmodules,
-      reason: `--qa-sha ${qaSha} 以降にサブモジュールが Git に入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るファイルなら、認証情報などの秘密が無いことを確かめてから、通常のファイルとしてコミットへ入れてください）`,
+      reason: `--qa-sha ${qaSha} 以降にサブモジュールが Git に入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）`,
     },
   ]
     .filter(({ paths }) => paths.length > 0)
