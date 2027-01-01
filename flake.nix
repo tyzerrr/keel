@@ -21,6 +21,7 @@
           default = pkgs.mkShell {
             packages = [
               pkgs.bun
+              pkgs.jq
               pkgs.nodejs_26
               pkgs.pnpm
               pkgs.python3

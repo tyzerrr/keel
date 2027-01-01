@@ -22,8 +22,8 @@
 オーケストレーターが守る前提:
 
 - 修正ラウンド開始前に、QA レーンで**直前のラウンドのブランチの head**（QA スイートブランチ、直前の修正ブランチ、または公開すべきコミットが無い「変更なし」時の取り込み／ハーネス整合／対象 PR head ブランチ）から `fix/<scope>-qa-r<n>`（スイートの版をまたぐ通し番号）を作成してチェックアウトし、`GH_PAGER=cat PAGER=cat git --no-pager status --porcelain` が空であることを確かめる（同一ラウンド内で異議棄却後に再開する場合は、同じ修正ブランチの現在の head 上で残り試行回数を明示して新しい修正ワーカーを起動する）。
-- 「テストを書き換えてよい」と絶対に伝えない。また、同一マシンで別の `keel qa run` や参照先 `keel` 本体の再ビルドを並行させない。
-- 失敗の一覧は QA コメントの Markdown からは写さず（`@` の全角化や記号エスケープが含まれるため）、**比較の基準にする実行（対象 PR の最新の QA コメント［1 行目が `<!-- keel-qa run=... -->` のコメント。§4.4 で取得］の `run`。修正ラウンドの途中の試行は基準にしない）**の `.keel/qa-runs/<runId>/report.json`（および 2 件目以降のエラーがある失敗では `playwright-test.log`。いずれも §4.6 のコマンド）と `.keel/qa-notes.md` から写す。渡す情報には、**今回直すべき `BUG` の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行（各エラーの 1 行目、`Locator` / `Expected` / `Received`、自動失格なら `[<種類>]` で始まる検出内容の行、待っていた要素を表す `waiting for <ロケーター>` の行）**、**手をつけずに残してよい `BUG` 以外（`ASSUMPTION_MISSING` / `ESCALATE`）の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行**、および**比較の基準にする実行で合格していたテストの範囲**が判別できるよう揃える（`fingerprint` は `testId`・`kind`・1 件目のエラーの 1 行目だけから作られる手がかりにすぎないため、終了コード `1` の 3 通りの分岐を失敗の中身を表す行から実行ごとに変わる値を除いて一意に判断させるため）。
+- 「テストを書き換えてよい」と絶対に伝えない。また、同一マシンで別の `keel qa run`・`keel qa seed` や参照先 `keel` 本体の再ビルドを並行させない。
+- 失敗の一覧は QA コメントの Markdown からは写さず（`@` の全角化や記号エスケープが含まれるため）、**比較の基準にする実行（対象 PR の最新の QA コメント［1 行目が `<!-- keel-qa ... -->` のコメント。§4.4 で取得］の `run`。修正ラウンドの途中の試行は基準にしない）**の `.keel/qa-runs/<runId>/report.json`（および 2 件目以降のエラーがある失敗では `playwright-test.log`。いずれも §4.6 のコマンド）と `.keel/qa-notes.md` から写す。渡す情報には、**今回直すべき `BUG` の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行（各エラーの 1 行目、`Locator` / `Expected` / `Received`、自動失格なら `[<種類>]` で始まる検出内容の行、待っていた要素を表す `waiting for <ロケーター>` の行）**、**手をつけずに残してよい `BUG` 以外（`ASSUMPTION_MISSING` / `ESCALATE`）の `testId`・失敗の種類（`kind`）・`fingerprint`・すべてのエラー（2 件目以降を含む）の失敗の中身を表す行**、および**比較の基準にする実行で合格していたテストの範囲**が判別できるよう揃える（`fingerprint` は `testId`・`kind`・1 件目のエラーの 1 行目だけから作られる手がかりにすぎないため、終了コード `1` の 3 通りの分岐を失敗の中身を表す行から実行ごとに変わる値を除いて一意に判断させるため）。
 
 ```text
 あなたは案件リポジトリの修正ワーカーである。独立 QA が検出した `BUG` をアプリ側のコード修正と単体・結合テスト追加（TDD）によって解消せよ。この時点で QA レーンに書き込んでよいのはあなただけである。
@@ -34,7 +34,7 @@
 - 作業ブランチ: <fix/<scope>-qa-r<n>（チェックアウト済み）>
 - 直前の土台ブランチ（PR の base）: <qa/<scope>-suite-v<k>・fix/<scope>-qa-r<n-1>・chore/<scope>-sync-target・chore/<scope>-e2e-harness など直前の公開済みブランチ>
 - 凍結済み QA_SHA（40 桁）: <40桁のQA_SHA>
-- 比較の基準にする実行 runId: <対象 PR の最新の QA コメント（1 行目が `<!-- keel-qa run=... -->` のコメント。§4.4 で取得）の run。修正ラウンドの途中の試行は基準にしない>
+- 比較の基準にする実行 runId: <対象 PR の最新の QA コメント（1 行目が `<!-- keel-qa ... -->` のコメント。§4.4 で取得）の run。修正ラウンドの途中の試行は基準にしない>
 - 直前のラウンドを止めた失敗: <category / error.code / error.message / error.logPath（guard_violation では guard・tests も） | なし>
 - このラウンドの試行上限: <3（異議棄却後の再開時は残り回数 1 または 2）> 回
 - 異議（DISPUTE）棄却済みの testId（再異議不可）: <testId 一覧 | なし>
@@ -52,7 +52,7 @@
 - 変更してよいのはアプリのコードとアプリ側の単体・結合テスト（`apps/**`・`packages/**` など）のみである。失敗している E2E テストや `.keel/qa-runs/<runId>/` 配下の証跡（trace・screenshot・log）を読むことは構わない。
 - 以下のパス・設定は `keel qa run --qa-sha` が改ざんとして検知するため一切変更・追加・削除しない:
   - `e2e/**`（未追跡ファイルの作成や git インデックス操作も含む）
-  - `pnpm-workspace.yaml`、`.npmrc`、`.pnpmfile.cjs`、`.pnpmfile.mjs`、`patches`
+  - `pnpm-workspace.yaml`、`.npmrc`、`.pnpmfile.cjs`、`.pnpmfile.mjs`、`patches`、`keel.config.json`、`.keel-sha`
   - ルート `package.json` の `scripts`・`pnpm`・`resolutions`、および `@keel/*`・`@playwright/test`・`playwright`・`eslint-plugin-playwright` の依存指定
 - `apps/api/src/__qa/**`（QA のシード・リセット・QA 用サーバー。`*.test.ts` は除く）も一切変更・追加・削除しない（`keel qa run` はこのパスの変更を検知しないため、オーケストレーターが `git diff --name-only <40桁のQA_SHA>..HEAD` で確かめる）。ここに原因があると分かったら、変更せずに返却すること（オーケストレーターがハーネス整合 PR として扱う）。
 - 5 ファイルを超える修正になる場合は、1 PR = 1 変更意図・5 ファイル以内で分割できるよう、意図ごとにコミットを分けること。`pnpm-lock.yaml` は変更しない。
@@ -103,9 +103,25 @@ jq -r --arg id '<testId>' '
      2. 比較の基準にする実行で**合格していたテストが新たに失敗した** → 自分の変更による退行である。試行を 1 回消費して次の試行で直す。
      3. 修正対象の失敗がすべて消えて退行も無く、残った失敗が**別の失敗**（修正によりテストが先へ進んで別の理由で落ちたもの）または既存の修正対象外だけになった → このラウンドの目的は達成とし、**試行を消費せずに**作業を終了して返却する（別の失敗がテスト側の誤りか別の不具合かは QA 側が L7 で判定し直すため、自分で判断して直しにいかない）。
    - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）:
-     1. 未追跡・無視ファイルが原因のとき → そのファイルだけを削除する（コミットは打ち消さない）。
-     2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。
-     3. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
+     1. 未追跡・無視ファイルが原因のとき
+        - `error.code === "protected_e2e_modified"`（`e2e/**`）→ そのファイルだけを削除する（コミットは打ち消さない）。
+        - `error.code === "protected_config_modified"`（`keel.config.json`・`.keel-sha`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches`）→ **削除しない**（Git に入っていないので戻せず、消すとガードが通って既定の設定のまま QA が動く）。Git へ入れることも自分ではしない（`.npmrc` などは認証情報を含みうる）。`error.message` と `guard.protectedDiff` を添えて返却する（ファイルの中身は写さない）。`error.message` に「Git から外されています」と出たときも同じ。
+     2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code` が `forbidden_qa_artifact_tracked`・`tracked_link_or_submodule`・`project_not_at_git_root`・`qa_sha_not_ancestor` のときは打ち消さず、次の 3〜6 のとおりにする。
+        - `error.code === "protected_config_modified"` のときは、打ち消す前に、`guard.protectedDiff` のパスごとに `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- <パス>` を動かす（`package.json#<key>` の形の項目は除く）。
+          - 出力が空のパスが 1 つでもあれば、`QA_SHA` に無かった保護対象の設定を後から Git へ足している。**どのコミットも `git revert` しない**（打ち消すとファイルごと消え、ガードが通って既定の設定のまま QA が動く）。そのパスについて、上の `git log` に `--diff-filter=A` を付けて出た SHA を添えて返却する。
+          - どのパスにも出力があれば、`QA_SHA` にあった設定の変更である（消してから入れ直した場合も含む）。上のとおり、新しい順に打ち消す。`error.message` に「意図した変更なら……凍結し直してください」と出ても、自分では凍結し直さない（修正ワーカーは保護対象を変えないため。必要な変更だと考えるときは、打ち消した後に理由を返却に書く）。
+     3. `forbidden_qa_artifact_tracked`（`.keel/qa-seed.json` が Git に入っている）のとき → 次の順に直す:
+        - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- .keel/qa-seed.json` に出力があれば、`QA_SHA` 自体に入っているので、直さずに返却する。
+        - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only HEAD -- .keel/qa-seed.json` の出力を控えてから、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f --ignore-unmatch .keel/qa-seed.json` で外す（手元のファイルは消えない。既に外してある状態からやり直しても失敗しない）。控えた出力があったとき（コミットに入っていたとき）だけコミットする。出力が空だったとき（ステージしただけ）は、コミットするものが無いのでコミットしない。
+        - 外した後に `GH_PAGER=cat PAGER=cat git --no-pager check-ignore -q .keel/qa-seed.json` が終了コード `0` 以外なら、`.keel/` が無視されておらず、作業ツリーがクリーンにならない。`.gitignore` は自分では足さず、その旨を添えて返却する。
+        - 外しても、入れたコミットには中身が残り、`git show <入れたコミット>:.keel/qa-seed.json` で読める。`GH_PAGER=cat PAGER=cat git --no-pager log -s --format=%H --full-history --diff-merges=first-parent --diff-filter=d <40桁のQA_SHA>..HEAD -- .keel/qa-seed.json` で出た SHA を返却に書く（中身は写さない。履歴の扱いは人間が決める）。
+     4. `tracked_link_or_submodule`（保護対象か、その中に、シンボリックリンクかサブモジュールが Git に入っている）のとき → `error.message` の文面で分ける:
+        - 「凍結したコミット」が出ていれば、`QA_SHA` 自体に入っている。打ち消しも置き換えもせずに、`error.message` と `guard.protectedDiff` を添えて返却する。
+        - 「以降に」だけなら、`guard.protectedDiff` のパスごとに、凍結の時の状態に戻す。`git revert` は使わない（同じコミットに入った修正まで消えるため）。`GH_PAGER=cat PAGER=cat git --no-pager rm -r -f -- <パス>` で外し、`GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- <パス>` に出力があれば、`GH_PAGER=cat PAGER=cat git --no-pager restore --source=<40桁のQA_SHA> --staged --worktree -- <パス>` で戻す。その後、`GH_PAGER=cat PAGER=cat git --no-pager diff --cached --quiet` が終了コード `1` なら、戻した変更をコミットする。
+        - 新しく要るものでも、通常のファイルとして足さない（次の実行が保護対象の変更として止まる）。理由を添えて返却する。
+     5. `project_not_at_git_root`（実行した場所が Git のリポジトリのルートではないか、作業ツリーが別の場所を向いている）のとき → 案件のルートで実行していなかったなら、案件のルートで実行し直す。それ以外は、案件の置き場所も Git の設定も変えずに、`error.message` を添えて返却する。
+     6. `qa_sha_not_ancestor`（`QA_SHA` が `HEAD` の祖先ではない）のとき → `--qa-sha` の値が渡された `QA_SHA` と違っていたなら、正しい値で実行し直す。同じなら、履歴を直そうとせず、凍結し直しもせずに、`error.message` を添えて返却する。
+     7. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
    - `4`（`app_setup_error`）: スキーマ反映・Web ビルド・起動の破壊。試行を 1 回消費して次の試行で直す。
    - `3`・`5`・`130`（環境・ロック・中断）: 試行回数は消費せず最大 2 回まで再実行し、解消しなければ返却する。
    - `2`（`usage_error`）: 引数の誤り。試行回数は消費せず正しい引数で実行し直す。
@@ -119,6 +135,7 @@ jq -r --arg id '<testId>' '
 コミット一覧（古い順）:
 - <40桁SHA> <コミットメッセージ>（変更ファイル数: <n>）
 （コミット 0 件なら「なし」）
+QA の成果物（.keel/qa-seed.json）を含むコミット: <40桁SHA 一覧 | なし>
 keel verify --json: <ok: true（時間切れ単独再確認があればそのファイルと結果も付記） | ok: false（失敗した check 名） | 未実行（理由）>
 最後の検証実行（--qa-sha 付き）:
 - runId: <runId | 未実行>
@@ -360,7 +377,7 @@ jq '{
 GH_PAGER=cat PAGER=cat git --no-pager diff <直前のラウンドのブランチ>..HEAD
 ```
 
-確認基準: `git status --porcelain` が空、`diff --name-only <QA_SHA>..HEAD` に `e2e/`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches/`・`apps/api/src/__qa/`（`*.test.ts` を除く）・`pnpm-lock.yaml` が無いこと（`apps/api/src/__qa/` は `keel qa run` が検知しないためオーケストレーターがこの出力で確かめる。ルート `package.json` が含まれる場合は保護キー不変を確認）、`report.json` の `git.sha == HEAD`・`git.dirty == false`・`guard.ok == true`（`guard_violation` を除く）・`guard.qaSha == <QA_SHA>`（ただし最後の検証実行が `usage_error` または `lock_unavailable` で終わった場合は `report.json` が保存されないので 3 の確認を行わず、返却された `category` で L6 の 3 へ進む）。
+確認基準: `git status --porcelain` が空、`diff --name-only <QA_SHA>..HEAD` に `e2e/`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches/`・`keel.config.json`・`.keel-sha`・`apps/api/src/__qa/`（`*.test.ts` を除く）・`pnpm-lock.yaml` が無いこと（`apps/api/src/__qa/` は `keel qa run` が検知しないためオーケストレーターがこの出力で確かめる。ルート `package.json` が含まれる場合は保護キー不変を確認）、`report.json` の `git.sha == HEAD`・`git.dirty == false`・`guard.ok == true`（`guard_violation` を除く）・`guard.qaSha == <QA_SHA>`（ただし最後の検証実行が `usage_error` または `lock_unavailable` で終わった場合は `report.json` が保存されないので 3 の確認を行わず、返却された `category` で L6 の 3 へ進む）。
 
 ### 4.3 L2 — QA スイート PR の確認（`e2e/qa/**` のみ・5 ファイル以内・正しい base）
 
@@ -386,28 +403,43 @@ GH_PAGER=cat PAGER=cat gh pr view <QAスイートPR番号> --repo <owner>/<repo>
 
 ### 4.4 L2・L6・L7 — 対象 PR の最新 QA コメント先頭行の突き合わせ
 
-コメント 1 行目の `<!-- keel-qa run=<runId> tested=<sha> qa-sha=<qaSha> pr-head=<headRefOid> -->` を取り出し、検証実行したブランチの head と突き合わせる。
+コメント 1 行目の印から `run`・`tested`・`qa-sha`・`pr-head` を取り出し、検証実行したブランチの head と突き合わせる。印には次の 2 つの形式があり、下のコマンドはどちらも項目の名前で読む。
+
+- 今の形式: `<!-- keel-qa run=<runId> tested=<sha> qa-sha=<qaSha> pr-head=<headRefOid> -->`
+- `v=2`: `<!-- keel-qa v=2 run=<runId> tested=<sha> qa-sha=<qaSha> pr=<対象PR番号> pr-head=<headRefOid> delta=... verdict=... attempts=... flaky=... first-fail=... evidence=... dropped=... -->`
 
 ```bash
 TESTED_BRANCH_HEAD="$(GH_PAGER=cat PAGER=cat gh pr view <検証実行したブランチのPR番号> --repo <owner>/<repo> --json headRefOid --jq .headRefOid)"
 GH_PAGER=cat PAGER=cat gh pr view <対象PR番号> --repo <owner>/<repo> \
   --json number,headRefName,headRefOid,comments \
-  | jq --arg expectedTested "$TESTED_BRANCH_HEAD" '{
+  | jq --arg expectedTested "$TESTED_BRANCH_HEAD" '
+    def parseMark:
+      ( ltrimstr("<!-- keel-qa ") | rtrimstr(" -->") | split(" ")
+        | map(split("=") | { key: (.[0] // ""), value: (.[1:] | join("=")) }) ) as $items
+      | ($items | map(.key)) as $names
+      | ($items | from_entries) as $mark
+      | if endswith(" -->")
+          and ($items | all(.value | test("^\\S+$")))
+          and ( $names == ["run", "tested", "qa-sha", "pr-head"]
+                or ( $mark.v == "2"
+                     and $names == ["v", "run", "tested", "qa-sha", "pr", "pr-head", "delta", "verdict",
+                                    "attempts", "flaky", "first-fail", "evidence", "dropped"] ) )
+        then { run: $mark.run, tested: $mark.tested, qaSha: $mark["qa-sha"], prHead: $mark["pr-head"] }
+        else null
+        end;
+    {
       pr: .number,
       prHeadRefOid: .headRefOid,
       expectedTestedBranchHead: $expectedTested,
       latestQaComment: (
         [ .comments[]
           | (.body | split("\n")[0] | sub("\r$"; "")) as $first
-          | select($first | startswith("<!-- keel-qa "))
+          | select($first | contains("<!-- keel-qa "))
           | {
               url,
               createdAt,
               rawMarker: $first,
-              parsed: (
-                $first
-                | capture("^<!-- keel-qa run=(?<run>\\S+) tested=(?<tested>\\S+) qa-sha=(?<qaSha>\\S+) pr-head=(?<prHead>\\S+) -->$")
-              )
+              parsed: ($first | parseMark)
             }
         ] | last
       )
@@ -417,11 +449,12 @@ GH_PAGER=cat PAGER=cat gh pr view <対象PR番号> --repo <owner>/<repo> \
 確認基準:
 
 - `latestQaComment` が `null` でないこと。
+- `latestQaComment.parsed` が `null` でないこと。`null` は、最新の QA コメントの印が壊れているか（印の前に文字がある場合を含む）、知らない版であることを表す。突き合わせは不合格とし、前の QA コメントの印や、`rawMarker` の一部だけを読んだ値で代用しない。
 - `parsed.run` == 検証実行の `<runId>`。
 - `parsed.tested` == `expectedTestedBranchHead`（**その検証実行をしたブランチの head** = `report.git.sha`。初回 L2 では QA スイート PR の `headRefOid`、修正ラウンド後はその修正 PR の `headRefOid`、スイート改訂後は改訂スイート PR の `headRefOid`。L1 で公開すべきコミットが無く「変更なし」［開始コミットが公開済み］だった場合は `<検証実行したブランチのPR番号>` に取り込み PR・ハーネス整合 PR・初回なら対象 PR の番号を指定し、`parsed.tested` と `parsed.qaSha` の両方がその開始コミットと一致すること）。
 - `parsed.qaSha` == 現在の `<QA_SHA>`（40 桁）。
 - `parsed.prHead` == `prHeadRefOid`（対象 PR の `headRefOid`）。
-- コメント数が多い PR で `gh pr view --json comments` が切り詰められる場合は、`GH_PAGER=cat PAGER=cat gh api --paginate repos/<owner>/<repo>/issues/<対象PR番号>/comments` を使って同じ `<!-- keel-qa ` 先頭行の末尾要素を取得する。
+- コメント数が多い PR で `gh pr view --json comments` が切り詰められる場合は、`GH_PAGER=cat PAGER=cat gh api --paginate repos/<owner>/<repo>/issues/<対象PR番号>/comments` を使って同じ `<!-- keel-qa ` 先頭行の末尾要素を取得し、印は上の `parseMark` で読む。
 
 ### 4.5 L2・L6・L7 — `keel qa report --json` による `verdict` の取得と投稿
 
@@ -470,6 +503,7 @@ jq -r --arg id '<testId>' '
 
 - **base ブランチ**: **直前のラウンドのブランチ**（例: `fix/<scope>-qa-r1` なら `qa/<scope>-suite-v1`、`fix/<scope>-qa-r2` なら `fix/<scope>-qa-r1`、`suite-v2` の直後の `fix/<scope>-qa-r3` なら `qa/<scope>-suite-v2`。L1 で公開すべきコミットが無く「変更なし」［開始コミットが公開済み］だった直後は `chore/<scope>-sync-target`・`chore/<scope>-e2e-harness`・または対象 PR の head ブランチ。コミットが 0 件や未公開で飛ばしたブランチがある場合はその 1 つ下の公開済みブランチ、1 ラウンド内で 5 ファイルを超えて分割した 2 本目以降は 1 つ下の分割ブランチ）。
 - **粒度**: 1 修正ラウンド = 1 ブランチ = 1 PR（**5 ファイル以内**、**1 PR = 1 変更意図**、`create-pr` 準拠）。
+- **push の前の確認**: 下の `git push` の前に、`SKILL.md` §7 の「push の前の確認」を行う（通らなければ、`git push` 以降を流さない）。
 
 ```bash
 GH_PAGER=cat PAGER=cat git --no-pager diff --stat <直前のラウンドのブランチ>..HEAD
@@ -620,6 +654,7 @@ QA スイート PR: #<QAスイートPR番号>（`QA_SHA`: `<40桁QA_SHA>`）
 - **エスカレーション（`ESCALATE`）**: <判断が必要な仕様矛盾・業務制約と該当 `testId` または必須ケース `id` | なし>
 - **依存の追加・更新の判断**: <修正に依存の追加・更新が必要と判明して停止した `testId`・必要な依存・理由（独立した `pnpm-lock.yaml` PR の要否） | なし>
 - **行き詰まりの判断**: <上限到達箇所・`coverage.unreadable` 等の `keel` 側不具合・最後の `fingerprint`・証跡パス | なし>
+- **履歴に残った QA の成果物（`.keel/qa-seed.json`）の判断**: <push を止めたブランチと、未 push のコミットの SHA（履歴を書き換えるか、そのまま出すか） / push 済みのコミットの SHA（秘密が含まれていないかの確認） | なし>
 - **マージの判断**: <全 PR は未マージ・QA ループ側でのラベル変更なしで待機中。取り込む場合は、（未マージの `keel` 本体 PR があれば先にそちらを `main` へ取り込んだうえで）§2 のスタック順（`#<対象PR番号>` から `#<最上段PR番号>` まで全件）でのレビュー完了確認とボトムアップ取り込みを依頼>
 
 ### 6. 見つけた不具合の分析と再発防止の提案（1 ミス = 1 ルール）

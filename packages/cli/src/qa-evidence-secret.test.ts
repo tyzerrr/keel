@@ -426,6 +426,16 @@ describe('redactQaEvidenceText', () => {
     );
   });
 
+  it('見出しだけの行の次にある普通の文は残し、次の行にある認証情報は伏せる', () => {
+    expect(redact('missing authorization: token\nGET /api/x 401')).toBe(
+      'missing authorization: token\nGET /api/x 401',
+    );
+    expect(redact('Authorization: Token\nhunter2hunter2')).toBe('Authorization: <redacted>');
+    expect(redact('export AUTHORIZATION="Digest username=u,\n  response=hunter2hunter2"')).toBe(
+      'export AUTHORIZATION=<redacted>',
+    );
+  });
+
   it('2 回伏せても、結果が変わらない', () => {
     const once = redact(
       `${JSON.stringify({ body: encode(`x ${FAKE}`) }, null, 2)}\ntoken=${FAKE}\n`,
@@ -474,6 +484,33 @@ describe('inspectQaTrace', () => {
     const file = { name: 'src/a.ts', content: 'const newLoginCookies = (user) => [user];' };
 
     expect(issueWith(file)).toBeNull();
+  });
+
+  it.each([['src/a.ts'], ['resources/a.html']])(
+    '%s の、乱数らしくない sk- の識別子では落とさず、sk- の鍵では落とす',
+    (name) => {
+      const newFile = (value: string): QaZipFixture => ({ name, content: `<i id="${value}">` });
+
+      expect(issueWith(newFile('sk-toggle-button-group-2-columns-wide'))).toBeNull();
+      expect(issueWith(newFile('sk-123e4567-e89b-42d3-a456-426614174000'))).toBe('secret_found');
+      expect(
+        issueWith(
+          newFile('sk-toggle-button-group-2-columns-wide sk-123e4567-e89b-42d3-a456-426614174000'),
+        ),
+      ).toBe('secret_found');
+      expect(
+        issueWith(
+          newFile('sk-123e4567-e89b-42d3-a456-426614174000 sk-toggle-button-group-2-columns-wide'),
+        ),
+      ).toBe('secret_found');
+    },
+  );
+
+  it('見出しの次の行に、数字の無い既知の鍵があっても落とす', () => {
+    const content = `Authorization: Bearer\nAKIA${'X'.repeat(16)} was rejected`;
+
+    expect(issueWith({ name: 'resources/a.html', content })).toBe('secret_found');
+    expect(redact(content)).toBe('Authorization: <redacted> was rejected');
   });
 
   it('画像は既知の値だけを調べ、秘密らしい形の並びでは落とさない（既知の限界）', () => {

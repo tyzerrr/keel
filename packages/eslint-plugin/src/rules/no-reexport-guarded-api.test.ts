@@ -78,6 +78,41 @@ ruleTester.run('no-reexport-guarded-api', noReexportGuardedApiRule, {
       code: "import type * as orm from 'drizzle-orm'; export { orm };",
     },
     {
+      name: '@keel/runtime/archive の型だけの再 export は対象外（import の縛りが止める）',
+      filename,
+      code: "export type { ScopedArchiveRow } from '@keel/runtime/archive'; export type * from '@keel/runtime/archive';",
+    },
+    {
+      name: 'アーカイブの口を呼び出した結果を使う関数の export は許可される',
+      filename,
+      code: "import { createScopedArchiveReader } from '@keel/runtime/archive'; export const countAll = (tx) => createScopedArchiveReader(tx, t).countWithDeleted();",
+    },
+    {
+      name: 'スコープつきの口を呼び出すだけの薄い関数と、呼び出した結果を使う関数の export は許可される',
+      filename,
+      code: "import { createScopedReader, createScopedRepo } from '@keel/runtime'; export const open = (tx, table) => createScopedReader(tx, table); export const countClients = (tx) => createScopedReader(tx, clientsTable).count(); export function insertClient(tx, row) { return createScopedRepo(tx, clientsTable).insert(row); }",
+    },
+    {
+      name: '@keel/runtime の監視対象ではない名前と型の再 export は許可される',
+      filename,
+      code: "export { buildPaginatedResponse, type RoTxContext } from '@keel/runtime'; export type { ScopedReader } from '@keel/runtime'; import * as keel from '@keel/runtime'; export const newMoney = keel.newMoney;",
+    },
+    {
+      name: '別モジュールの同名の口の再 export は対象外',
+      filename,
+      code: "export { createScopedReader } from './scoped-repo.ts'; export { createScopedRepo } from '@keel/runtime-extras';",
+    },
+    {
+      name: 'ほかの監視対象モジュールの export * は no-export-all に任せる',
+      filename,
+      code: "export * from 'hono'; export * as orm from 'drizzle-orm';",
+    },
+    {
+      name: '@keel/runtime の export * も no-export-all に任せる',
+      filename,
+      code: "export * from '@keel/runtime';",
+    },
+    {
       name: '互いに参照し合うオブジェクトの export でも停止する',
       filename,
       code: 'let a = { held: 1 }; let b = { a }; a = { b }; export { a, b };',
@@ -132,6 +167,9 @@ ruleTester.run('no-reexport-guarded-api', noReexportGuardedApiRule, {
       ['@keel/runtime/http', 'requireIdempotency'],
       ['@keel/runtime/http', 'publicRoute'],
       ['@keel/runtime/http', 'createKeelApp'],
+      ['@keel/runtime', 'createScopedReader'],
+      ['@keel/runtime', 'createScopedRepo'],
+      ['@keel/runtime/archive', 'createScopedArchiveReader'],
       ['neverthrow', 'safeTry'],
     ].flatMap(([source = '', name = '']) => [
       {
@@ -147,6 +185,54 @@ ruleTester.run('no-reexport-guarded-api', noReexportGuardedApiRule, {
         errors: newErrors([source, name]),
       },
     ]),
+    ...newBypassCases({
+      target: 'createScopedArchiveReader',
+      prelude: "import { createScopedArchiveReader } from '@keel/runtime/archive';",
+      use: (x) => `export const openArchive = ${x};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'container', 'cycle'],
+      errors: newErrors(['@keel/runtime/archive', 'createScopedArchiveReader']),
+    }),
+    ...newBypassCases({
+      target: 'keel.createScopedReader',
+      prelude: "import * as keel from '@keel/runtime';",
+      use: (x) => `export const openReader = ${x};`,
+      filename,
+      covers: ['wrapper', 'branch', 'alias', 'member', 'container', 'cycle'],
+      errors: newErrors(['@keel/runtime', 'createScopedReader']),
+    }),
+    {
+      name: 'リポジトリの口を別名で再 export すると、口ごとにエラーになる',
+      filename: '/repo/apps/api/src/adapter/infrastructure/db/scoped.ts',
+      code: "export { createScopedReader as openReader } from '@keel/runtime'; import { createScopedRepo } from '@keel/runtime'; export const openRepo = createScopedRepo;",
+      errors: newErrors(
+        ['@keel/runtime', 'createScopedReader'],
+        ['@keel/runtime', 'createScopedRepo'],
+      ),
+    },
+    {
+      name: '@keel/runtime の口をオブジェクトと配列に詰めた export と、名前空間の export はエラーになる',
+      filename,
+      code: "import { createScopedReader, createScopedRepo } from '@keel/runtime'; import * as keel from '@keel/runtime'; export const db = { open: createScopedReader }; export const tools = [createScopedRepo]; export { keel };",
+      errors: newErrors(
+        ['@keel/runtime', 'createScopedReader'],
+        ['@keel/runtime', 'createScopedRepo'],
+        ['@keel/runtime', '*'],
+      ),
+    },
+    ...[
+      ['export *', "export * from '@keel/runtime/archive';"],
+      ['名前空間つきの export *', "export * as archive from '@keel/runtime/archive';"],
+      [
+        '名前空間 import の export',
+        "import * as archive from '@keel/runtime/archive'; export { archive };",
+      ],
+    ].map(([form, code]) => ({
+      name: `@keel/runtime/archive をまるごと再 export するとエラーになる: ${form}`,
+      filename,
+      code: code ?? '',
+      errors: newErrors(['@keel/runtime/archive', '*']),
+    })),
     {
       name: '文字列リテラルの名前で書いた再 export もエラーになる',
       filename,
