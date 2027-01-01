@@ -1169,6 +1169,15 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
 
+  it('e2e/ の通常のファイルは、名前にリンクやサブモジュールのモードと同じ数字が入っていても止めない', async () => {
+    const { cwd } = createQaRepo();
+    writeFileSync(join(cwd, 'e2e', '120000 a.ts'), 'export {};\n');
+    writeFileSync(join(cwd, 'e2e', '160000 b.ts'), 'export {};\n');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
   it.each([['.keel/other.json'], ['.keel/x\t.keel/qa-seed.json'], ['e2e/改行\nを含む名前']])(
     '凍結の時から %j がリンクなら、.keel/qa-seed.json の除外に巻き込まずに止める',
     async (path) => {
@@ -1290,8 +1299,8 @@ describe('verifyQaShaGuards (Git のルートに無い案件)', () => {
     return { repoRoot, project, qaSha: commitAll(repoRoot, 'qa: freeze a nested project') };
   };
 
-  it.each([['app'], ['projects/請求 書']])(
-    '案件が %s にあれば、何も変えていなくても、置き場所を理由に止める',
+  it.each([['app'], ['projects/請求 書'], ['\n改行で始まる']])(
+    '案件が %j にあれば、何も変えていなくても、置き場所を理由に止める',
     async (path) => {
       const { project, qaSha } = createNestedProject(path);
       const failure = (await runGuards(project, qaSha))._unsafeUnwrapErr();
