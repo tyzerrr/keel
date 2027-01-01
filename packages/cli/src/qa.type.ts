@@ -100,6 +100,7 @@ export const QaErrorCodeSchema = z.enum([
   'port_in_use',
   'port_check_failed',
   'docker_unavailable',
+  'database_port_mismatch',
   'db_recreate_failed',
   'schema_push_failed',
   'web_build_failed',
