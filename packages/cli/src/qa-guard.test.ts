@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -22,6 +22,7 @@ import {
   type QaCategory,
   type QaExitCode,
   type QaFailureCategory,
+  type QaGitListingArgs,
   QaGuardErrorCodeSchema,
   type QaKillRequest,
   type QaLockDeps,
@@ -450,6 +451,18 @@ const createQaRepo = (): { readonly cwd: DirectoryPath; readonly qaSha: string }
 
 const runGuards = (cwd: DirectoryPath, qaSha: string) =>
   verifyQaShaGuards({ cwd, qaSha: QaShaSchema.parse(qaSha) }, { exec: runExec });
+
+const runGuardsWithMode = (
+  { cwd, qaSha }: ReturnType<typeof createQaRepo>,
+  directory: string,
+  mode: number,
+): Promise<Awaited<ReturnType<typeof runGuards>>> => {
+  const path = join(cwd, directory);
+  chmodSync(path, mode);
+  return Promise.resolve(runGuards(cwd, qaSha)).finally(() => {
+    chmodSync(path, 0o700);
+  });
+};
 
 describe('verifyQaShaGuards (a)', () => {
   it('HEAD の祖先である QA_SHA は通過する', async () => {
@@ -2511,18 +2524,6 @@ describe('verifyQaShaGuards (下の階層の .npmrc)', () => {
     protectedDiff: [NPMRC],
   };
 
-  const runGuardsWithMode = (
-    { cwd, qaSha }: ReturnType<typeof createQaRepo>,
-    directory: string,
-    mode: number,
-  ): Promise<Awaited<ReturnType<typeof runGuards>>> => {
-    const path = join(cwd, directory);
-    chmodSync(path, mode);
-    return Promise.resolve(runGuards(cwd, qaSha)).finally(() => {
-      chmodSync(path, 0o700);
-    });
-  };
-
   const IS_ROOT = process.getuid?.() === 0;
 
   it.each([
@@ -2538,26 +2539,32 @@ describe('verifyQaShaGuards (下の階層の .npmrc)', () => {
       const failure = (await runGuardsWithMode(repo, 'apps/web', mode))._unsafeUnwrapErr();
       expect(failure).toMatchObject(IS_ROOT ? ADDED_NPMRC : INCOMPLETE_LISTING);
       expect(failure.message).toContain('apps/web/');
-      expect(failure.message).toContain('--qa-sha を外して実行しないでください');
+      expect(failure.message).toContain(IS_ROOT ? NPMRC : '--qa-sha を外して実行しないでください');
       expect((await runGuards(repo.cwd, repo.qaSha))._unsafeUnwrapErr()).toMatchObject(ADDED_NPMRC);
     },
   );
 
-  const runGuardsWithWarning = (
+  const runGuardsWithResults = (
     { cwd, qaSha }: ReturnType<typeof createQaRepo>,
-    isWarned: (args: readonly string[]) => boolean,
-    changes: Readonly<Record<string, unknown>> = {},
+    changesOf: (args: readonly string[]) => Readonly<Record<string, unknown>>,
   ): ReturnType<typeof verifyQaShaGuards> =>
     verifyQaShaGuards(
       { cwd, qaSha: QaShaSchema.parse(qaSha) },
       {
         exec: (params) =>
           runExec(params).map((result) =>
-            isWarned(params.args)
-              ? CheckResultSchema.parse({ ...result, stderr: 'Warnung: apps/web/', ...changes })
-              : result,
+            CheckResultSchema.parse({ ...result, ...changesOf(params.args) }),
           ),
       },
+    );
+
+  const runGuardsWithWarning = (
+    repo: ReturnType<typeof createQaRepo>,
+    isWarned: (args: readonly string[]) => boolean,
+    changes: Readonly<Record<string, unknown>> = {},
+  ): ReturnType<typeof verifyQaShaGuards> =>
+    runGuardsWithResults(repo, (args) =>
+      isWarned(args) ? { stderr: 'Warnung: apps/web/', ...changes } : {},
     );
 
   const isConfigDiscovery = (args: readonly string[]): boolean =>
@@ -2569,9 +2576,82 @@ describe('verifyQaShaGuards (下の階層の .npmrc)', () => {
     expect((await runGuardsWithWarning(repo, isConfigDiscovery))._unsafeUnwrapErr()).toMatchObject({
       ...INCOMPLETE_LISTING,
       message:
-        '下の階層の .npmrc を探す途中で Git が警告を出したため（読めないディレクトリがあるときなど）、すべてを調べ切れず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、読めないディレクトリは、読めるように権限を直すか、案件の外へ移してから、やり直してください: Warnung: apps/web/',
+        '下の階層の .npmrc を探す途中で Git が警告を出したため、すべてを調べ切れず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、次の警告の原因を直してから、やり直してください（読めないディレクトリなら、読めるように権限を直すか、案件の外へ移します）: Warnung: apps/web/',
     });
   });
+
+  const addUnknownIndexExtension = (cwd: string): void => {
+    const path = join(cwd, '.git', 'index');
+    const content = Buffer.concat([
+      readFileSync(path).subarray(0, -20),
+      Buffer.from('ZZZZ\0\0\0\0', 'latin1'),
+    ]);
+    writeFileSync(path, Buffer.concat([content, createHash('sha1').update(content).digest()]));
+  };
+
+  it.each<{
+    readonly label: string;
+    readonly warning: string;
+    readonly change: (cwd: string) => void;
+  }>([
+    {
+      label: '廃止された設定キー',
+      warning: 'core.fsyncObjectFiles',
+      change: (cwd) => {
+        git(cwd, ['config', 'core.fsyncObjectFiles', 'true']);
+      },
+    },
+    { label: '索引の知らない拡張', warning: 'ZZZZ', change: addUnknownIndexExtension },
+  ])(
+    '$labelのために Git がいつも出す警告では止めず、読めないディレクトリの警告が重なれば、その警告だけを出して止める',
+    async ({ warning, change }) => {
+      const repo = createQaRepo();
+      change(repo.cwd);
+      const listed = spawnSync('git', ['ls-files', '--others'], {
+        cwd: repo.cwd,
+        encoding: 'utf8',
+      });
+      expect(listed.stderr).toContain(warning);
+      expect((await runGuards(repo.cwd, repo.qaSha))._unsafeUnwrap()).toEqual({
+        qaSha: repo.qaSha,
+        protectedDiff: [],
+      });
+
+      place(repo.cwd, NPMRC, 'a=1\n');
+      const failure = (await runGuardsWithMode(repo, 'apps/web', 0o111))._unsafeUnwrapErr();
+      expect(failure).toMatchObject(IS_ROOT ? ADDED_NPMRC : INCOMPLETE_LISTING);
+      expect(failure.message).toContain('apps/web/');
+      expect(failure.message).not.toContain(warning);
+    },
+  );
+
+  it.each([
+    { label: '同じ', others: 'known', discovery: 'known', shown: '' },
+    { label: '探すときには出ない', others: 'known\nhint', discovery: 'known', shown: '' },
+    { label: '順番だけが違う', others: 'known\nhint', discovery: 'hint\nknown', shown: '' },
+    {
+      label: '探すときの方が 1 回多い',
+      others: 'known',
+      discovery: 'known\nknown',
+      shown: 'known',
+    },
+    { label: '途中に 1 行多い', others: 'a\nb', discovery: 'a\nlocked\nb', shown: 'locked' },
+  ])(
+    'ほかの Git のコマンドの警告と比べて、探すときに増えた分があるときだけ、増えた分を出して止める（$label）',
+    async ({ others, discovery, shown }) => {
+      const repo = createQaRepo();
+      const result = await runGuardsWithResults(repo, (args) => ({
+        stderr: isConfigDiscovery(args) ? discovery : others,
+      }));
+
+      expect(
+        result.match(
+          () => '',
+          (failure) => failure.message.split('案件の外へ移します）: ')[1],
+        ),
+      ).toBe(shown);
+    },
+  );
 
   it('Git が下の階層の .npmrc を探すこと自体に失敗したら止める', async () => {
     const failure = (
@@ -2585,6 +2665,13 @@ describe('verifyQaShaGuards (下の階層の .npmrc)', () => {
 
     expect(failure).toMatchObject(INCOMPLETE_LISTING);
     expect(failure.message).toMatch(/^git ls-files .*失敗しました \(exit 128\): fatal: broken$/);
+  });
+
+  it('先頭の名前の空白が落ちる形の一覧は、型で受け取らない', () => {
+    expectTypeOf<['ls-files', '-z', '-t', '--others']>().toExtend<QaGitListingArgs>();
+    expectTypeOf<['ls-files', '-z', '--others']>().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<['diff', '-z', '--name-only', 'HEAD']>().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<string[]>().not.toExtend<QaGitListingArgs>();
   });
 
   it('ほかの Git のコマンドが成功して警告を出しても止めない', async () => {
@@ -3191,15 +3278,12 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
   it.skipIf(process.getuid?.() === 0)(
     'extends の先のディレクトリを一覧できなければ、綴りを確かめられないので止める',
     async () => {
-      const { cwd, qaSha } = freezeWith({
+      const repo = freezeWith({
         'tsconfig.json': '{"extends":"./configs/shared.json"}',
         'configs/shared.json': '{}\n',
       });
-      chmodSync(join(cwd, 'configs'), 0o300);
-      const result = await runGuards(cwd, qaSha);
-      chmodSync(join(cwd, 'configs'), 0o700);
 
-      const failure = result._unsafeUnwrapErr();
+      const failure = (await runGuardsWithMode(repo, 'configs', 0o300))._unsafeUnwrapErr();
       expect(failure).toMatchObject({ exitCode: 3, code: 'git_failed' });
       expect(failure.message).toContain('ディレクトリを読めません');
     },
@@ -3321,13 +3405,10 @@ describe('verifyQaShaGuards (e2e/ の中の .git という名前)', () => {
   });
 
   it('中身を読めないディレクトリも止める', async () => {
-    const { cwd, qaSha } = createQaRepo();
-    place(cwd, 'e2e/locked/helper.ts');
-    chmodSync(join(cwd, 'e2e', 'locked'), 0o000);
-    const result = await runGuards(cwd, qaSha);
-    chmodSync(join(cwd, 'e2e', 'locked'), 0o700);
+    const repo = createQaRepo();
+    place(repo.cwd, 'e2e/locked/helper.ts');
 
-    expect(result._unsafeUnwrapErr()).toMatchObject({
+    expect((await runGuardsWithMode(repo, 'e2e/locked', 0o000))._unsafeUnwrapErr()).toMatchObject({
       code: 'protected_e2e_modified',
       protectedDiff: [expect.stringMatching(/^e2e\/locked/)],
     });

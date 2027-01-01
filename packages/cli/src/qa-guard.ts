@@ -40,6 +40,7 @@ import {
   type QaFailureKind,
   type QaFilePath,
   QaFilePathSchema,
+  type QaGitListingArgs,
   type QaGuardDeps,
   type QaLaneLock,
   type QaLockDeps,
@@ -79,6 +80,7 @@ import {
   DurationMsSchema,
   ExecParamsSchema,
   type ProcessOutput,
+  ProcessOutputSchema,
 } from './runner.type.ts';
 
 const QA_FAILURE_EXIT_CODES: Readonly<Record<QaFailureCategory, QaFailureExitCode>> = {
@@ -578,16 +580,26 @@ const gitFailure = (args: readonly string[], result: CheckResult): QaFailure =>
     message: `git ${args.join(' ')} が失敗しました (exit ${result.exitCode}): ${result.stderr}`,
   });
 
-const splitFields = (stdout: string): readonly string[] => stdout.split('\0').slice(0, -1);
+const runGitListing = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: QaGitListingArgs,
+): ResultAsync<
+  { readonly fields: readonly string[]; readonly warning: ProcessOutput },
+  QaFailure
+> =>
+  runGit(deps, cwd, args).andThen((result) =>
+    result.ok
+      ? okAsync({ fields: result.stdout.split('\0').slice(0, -1), warning: result.stderr })
+      : errAsync(gitFailure(args, result)),
+  );
 
 const runGitFields = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  args: readonly string[],
+  args: QaGitListingArgs,
 ): ResultAsync<readonly string[], QaFailure> =>
-  runGit(deps, cwd, args).andThen((result) =>
-    result.ok ? okAsync(splitFields(result.stdout)) : errAsync(gitFailure(args, result)),
-  );
+  runGitListing(deps, cwd, args).map(({ fields }) => fields);
 
 const listTreePaths = (
   deps: QaGuardDeps,
@@ -598,14 +610,22 @@ const listTreePaths = (
     entries.map((entry) => entry.slice(entry.indexOf('\t') + 1)),
   );
 
+const listFilePathsWithWarning = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: readonly string[],
+): ResultAsync<{ readonly paths: readonly string[]; readonly warning: ProcessOutput }, QaFailure> =>
+  runGitListing(deps, cwd, ['ls-files', '-z', '-t', ...args]).map(({ fields, warning }) => ({
+    paths: fields.map((entry) => entry.slice(STATUS_TAG_LENGTH)),
+    warning,
+  }));
+
 const listFilePaths = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   args: readonly string[],
 ): ResultAsync<readonly string[], QaFailure> =>
-  runGitFields(deps, cwd, ['ls-files', '-z', '-t', ...args]).map((entries) =>
-    entries.map((entry) => entry.slice(STATUS_TAG_LENGTH)),
-  );
+  listFilePathsWithWarning(deps, cwd, args).map(({ paths }) => paths);
 
 const listDiffPaths = (
   deps: QaGuardDeps,
@@ -760,29 +780,24 @@ const collectTsconfigsOnDisk = (
     );
 
 const CONFIG_DISCOVERY_ARGS: readonly string[] = [
-  'ls-files',
-  '-z',
-  '-t',
   '--others',
   '--exclude=node_modules',
   '--',
   SPELLINGS_OF_NAME_ANYWHERE,
 ];
 
-const discoverConfigsOutsideIndex = (
-  deps: QaGuardDeps,
-  cwd: DirectoryPath,
-): ResultAsync<
-  { readonly outsideIndex: readonly string[]; readonly listingWarning: ProcessOutput },
-  QaFailure
-> =>
-  runGit(deps, cwd, CONFIG_DISCOVERY_ARGS).andThen((result) =>
-    result.ok
-      ? okAsync({
-          outsideIndex: splitFields(result.stdout).map((entry) => entry.slice(STATUS_TAG_LENGTH)),
-          listingWarning: result.stderr,
-        })
-      : errAsync(gitFailure(CONFIG_DISCOVERY_ARGS, result)),
+const newDiscoveryWarning = (
+  discoveryWarning: ProcessOutput,
+  indexWarning: ProcessOutput,
+): ProcessOutput =>
+  ProcessOutputSchema.parse(
+    indexWarning
+      .split('\n')
+      .reduce<readonly string[]>((lines, line) => {
+        const index = lines.indexOf(line);
+        return index === -1 ? lines : lines.toSpliced(index, 1);
+      }, discoveryWarning.split('\n'))
+      .join('\n'),
   );
 
 const verifyDiscoveryCompleted = ({
@@ -795,7 +810,7 @@ const verifyDiscoveryCompleted = ({
           category: 'infra_error',
           code: 'git_failed',
           phase: 'PREFLIGHT',
-          message: `下の階層の .npmrc を探す途中で Git が警告を出したため（読めないディレクトリがあるときなど）、すべてを調べ切れず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、読めないディレクトリは、読めるように権限を直すか、案件の外へ移してから、やり直してください: ${listingWarning}`,
+          message: `下の階層の .npmrc を探す途中で Git が警告を出したため、すべてを調べ切れず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、次の警告の原因を直してから、やり直してください（読めないディレクトリなら、読めるように権限を直すか、案件の外へ移します）: ${listingWarning}`,
         }),
       );
 
@@ -806,10 +821,10 @@ const collectScatteredConfigs = (
 ): ResultAsync<QaScatteredConfigs, QaFailure> =>
   ResultAsync.combine([
     listTreePaths(deps, cwd, qaSha),
-    listFilePaths(deps, cwd, []),
-    discoverConfigsOutsideIndex(deps, cwd),
-  ]).andThen(([frozenPaths, indexPaths, { outsideIndex, listingWarning }]) => {
-    const named = [...frozenPaths, ...indexPaths, ...outsideIndex].filter(isNamedAnywhere);
+    listFilePathsWithWarning(deps, cwd, []),
+    listFilePathsWithWarning(deps, cwd, CONFIG_DISCOVERY_ARGS),
+  ]).andThen(([frozenPaths, index, discovered]) => {
+    const named = [...frozenPaths, ...index.paths, ...discovered.paths].filter(isNamedAnywhere);
     const suiteTsconfigs = frozenPaths.filter((path) => SUITE_TSCONFIG_PATTERN.test(path));
     return collectTsconfigsOnDisk(cwd, suiteTsconfigs).map(({ tsconfigPaths, spellings }) => {
       const paths = [...named.filter((path) => !isNameAlias(path)), ...tsconfigPaths].filter(
@@ -817,14 +832,14 @@ const collectScatteredConfigs = (
       );
       const aliases = [
         ...named.filter(isNameAlias),
-        ...pickOtherSpellings([...frozenPaths, ...indexPaths, ...spellings], tsconfigPaths),
+        ...pickOtherSpellings([...frozenPaths, ...index.paths, ...spellings], tsconfigPaths),
       ];
       return {
         paths: newProtectedPaths(paths),
         notFrozen: newProtectedPaths(paths.filter((path) => !frozenPaths.includes(path))),
         frozenAliases: newProtectedPaths(aliases.filter((path) => frozenPaths.includes(path))),
         addedAliases: newProtectedPaths(aliases.filter((path) => !frozenPaths.includes(path))),
-        listingWarning,
+        listingWarning: newDiscoveryWarning(discovered.warning, index.warning),
       };
     });
   });
@@ -833,7 +848,7 @@ const collectPathsByMode = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   scattered: QaScatteredConfigs,
-  args: readonly string[],
+  args: QaGitListingArgs,
 ): ResultAsync<
   { readonly links: readonly string[]; readonly submodules: readonly string[] },
   QaFailure
