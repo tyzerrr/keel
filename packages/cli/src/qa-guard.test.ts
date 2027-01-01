@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -1407,6 +1407,26 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
       expect(failure.message).toBe(`--qa-sha ${qaSha} 以降に e2e/ が変更されています: ${SPEC}`);
     },
   );
+
+  it('FIFO に替えた e2e/ のファイルは、中身を読みに行かずに止める', async () => {
+    const { cwd, qaSha } = freezeWith({ [SPEC]: TAMPERED });
+    const fifo = join(cwd, SPEC);
+    const waited = join(createTempDir('keel-qa-fifo-'), 'waited');
+    rmSync(fifo);
+    execFileSync('mkfifo', [fifo]);
+    const writer = spawn('sh', ['-c', 'sleep 3; : > "$1"; : <> "$2"', 'sh', waited, fifo], {
+      stdio: 'ignore',
+    });
+
+    const result = await runGuards(cwd, qaSha);
+    writer.kill();
+
+    expect(existsSync(waited)).toBe(false);
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      protectedDiff: [SPEC],
+    });
+  });
 
   it('索引で隠した設定の書き換えは、Git に入っていないことではなく、変更として文面に出す', async () => {
     const { cwd, qaSha } = freezeWith({ '.npmrc': 'a=1\n' });
