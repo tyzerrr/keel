@@ -20,13 +20,13 @@ import type {
   QaReportAttemptsUnavailable,
 } from './qa-attempts-report.type.ts';
 import { readQaDelta } from './qa-delta.ts';
-import type { QaCheckedDelta, QaDelta } from './qa-delta.type.ts';
+import type { QaDeltaIssue } from './qa-delta.type.ts';
 import { listQaResultIds } from './qa-evidence-build.ts';
 import { redactQaEvidenceText } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
-import { renderQaMark } from './qa-mark.ts';
-import type { QaMarkLine } from './qa-mark.type.ts';
+import { parseQaMarkValue, renderQaMark } from './qa-mark.ts';
+import type { QaMarkField, QaMarkIssue, QaMarkLine } from './qa-mark.type.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
@@ -52,8 +52,10 @@ import {
 import {
   type GhPullRequest,
   GhPullRequestSchema,
+  type QaPostableDelta,
   type QaPostContent,
   type QaPostedEvidence,
+  type QaPostProgress,
   type QaRedactedDelta,
   type QaRedactedNotes,
   QaRedactedNotesSchema,
@@ -100,6 +102,8 @@ import {
 const COMMAND_TIMEOUT_MS = 60_000;
 
 const MAX_LISTED_ITEMS = 5;
+
+const UNKNOWN_SHA256 = '0'.repeat(64);
 
 const NOT_ANCESTOR_EXIT_CODE = 1;
 
@@ -164,6 +168,16 @@ const BROKEN_RUN_ADVICE = {
   report_inconsistent: NEW_COMMIT_ADVICE,
 } as const satisfies Readonly<Record<QaBrokenRunReason, string>>;
 
+const FETCH_ADVICE = 'git fetch してから再実行してください';
+
+const DELTA_ADVICE = {
+  git_unavailable: 'git を実行できることを確かめてから、再実行してください',
+  commits_not_comparable: FETCH_ADVICE,
+  diff_unavailable: FETCH_ADVICE,
+  diff_malformed:
+    'git の出力が想定した形ではありません。git を新しくしてから再実行し、直らなければ keel の不具合として報告してください',
+} as const satisfies Readonly<Record<QaDeltaIssue['code'], string>>;
+
 const UNVERIFIABLE_ADVICE = {
   run_not_in_store: RERUN_ADVICE,
   store_unreadable:
@@ -186,6 +200,11 @@ const describeCause = (cause: unknown): string =>
 const failAt =
   (progress: QaReportProgress) =>
   (issue: QaReportIssue): QaReportFailure => ({ kind: 'QaReportFailure', issue, progress });
+
+const failPost =
+  (progress: QaPostProgress) =>
+  (message: string): QaReportFailure =>
+    failAt(progress)(newIssue('post_failed', message));
 
 const isDirectory = Result.fromThrowable(
   (path: string): boolean => statSync(path).isDirectory(),
@@ -621,16 +640,25 @@ const compareWithHead = (params: {
   readonly cwd: DirectoryPath;
   readonly pullRequest: GhPullRequest;
   readonly testedSha: QaSha;
-}): ResultAsync<QaCheckedDelta, QaReportIssue> => {
+}): ResultAsync<QaReportDestination['delta'], QaReportIssue> => {
   const { exec, cwd, pullRequest, testedSha } = params;
   const commits = { prHeadSha: pullRequest.headRefOid, testedSha };
   return readQaDelta({ cwd, ...commits }, { exec })
-    .map((delta): QaCheckedDelta => ({ ...commits, delta }))
     .mapErr(({ code }) =>
       newIssue(
         'pr_lookup_failed',
-        `PR の head ${pullRequest.headRefOid} と QA 実行コミット ${testedSha} の差分を調べられません（${code}）。git fetch してから再実行してください`,
+        `PR の head ${pullRequest.headRefOid} と QA 実行コミット ${testedSha} の差分を調べられません（${code}）。${DELTA_ADVICE[code]}`,
       ),
+    )
+    .andThen((delta) =>
+      delta.kind === 'other' && delta.reason === 'not_descendant'
+        ? err(
+            newIssue(
+              'pr_head_not_tested',
+              `PR #${pullRequest.number} の head ${pullRequest.headRefOid} は QA 実行コミット ${testedSha} に含まれていません。git replace か grafts で履歴を置き換えているなら外し、head を取り込んで、${RERUN_ADVICE}`,
+            ),
+          )
+        : ok({ ...commits, delta }),
     );
 };
 
@@ -765,8 +793,11 @@ const newRedactedTarget = (
 const newRedactedPath = (path: QaFilePath, redaction: QaEvidenceRedaction): QaRedactedPath =>
   QaRedactedPathSchema.parse(redactQaEvidenceText(path, redaction));
 
-const newRedactedDelta = (delta: QaDelta, redaction: QaEvidenceRedaction): QaRedactedDelta => {
-  if (delta.kind !== 'other' || delta.reason !== 'not_suite_file') {
+const newRedactedDelta = (
+  delta: QaPostableDelta,
+  redaction: QaEvidenceRedaction,
+): QaRedactedDelta => {
+  if (delta.kind !== 'other') {
     return delta;
   }
   const [first, ...rest] = delta.paths;
@@ -788,6 +819,42 @@ const newPublishedEvidence = ({
   return { status: decision, ...upload, dropped };
 };
 
+const describeMarkIssue = (issue: QaMarkIssue): string =>
+  issue.code === 'mark_malformed' && issue.item !== null
+    ? `${issue.code}: ${issue.item}`
+    : issue.code;
+
+const newMarkIssue = (issue: QaMarkIssue): QaReportIssue =>
+  newIssue(
+    'evidence_invalid',
+    `QA コメントの 1 行目の印を作れないため、投稿できません（${describeMarkIssue(issue)}）。報告（report.json）・試行の履歴・PR の番号と head のどれかが食い違っています。${RERUN_ADVICE}`,
+  );
+
+const newMark = (request: QaReportMarkRequest): Result<QaMarkLine, QaReportIssue> =>
+  parseQaReportMark(request).map(renderQaMark).mapErr(newMarkIssue);
+
+const requireMarkable = (params: {
+  readonly report: QaRunReport;
+  readonly destination: QaReportDestination;
+}): Result<void, QaReportIssue> => {
+  const { report, destination } = params;
+  const { target, delta, history } = destination;
+  return parseQaMarkValue({
+    ...history.mark,
+    runId: report.runId,
+    testedSha: report.git.sha,
+    qaSha: report.guard.qaSha,
+    pr: target.pr,
+    prHeadSha: target.headSha,
+    unverifiedDelta: delta.delta.kind,
+    verdict: classifyQaReportVerdict(report),
+    evidence: UNKNOWN_SHA256,
+    dropped: 0,
+  } satisfies Readonly<Record<QaMarkField, unknown>>)
+    .map(() => undefined)
+    .mapErr(newMarkIssue);
+};
+
 const prepareContent = (params: {
   readonly exec: ExecRunner;
   readonly options: QaReportOptions;
@@ -797,11 +864,12 @@ const prepareContent = (params: {
   readonly destination: QaReportDestination | null;
   readonly attempts: QaReportAttempts;
   readonly localPaths: QaLocalPaths;
+  readonly progress: QaReportProgress;
 }): ResultAsync<
   QaReportContent & { readonly evidence: QaReportEvidenceNote | null },
-  QaReportIssue
+  QaReportFailure
 > => {
-  const { exec, options, env, source, destination, attempts, localPaths } = params;
+  const { exec, options, env, source, destination, attempts, localPaths, progress } = params;
   const { cwd, location, report } = source;
   if (destination === null) {
     return okAsync({
@@ -811,6 +879,7 @@ const prepareContent = (params: {
       delta: null,
       attempts,
       evidence: null,
+      mark: null,
     });
   }
   const { history } = destination;
@@ -819,57 +888,72 @@ const prepareContent = (params: {
   const target = newRedactedTarget(destination.target, redaction);
   const delta = newRedactedDelta(destination.delta.delta, redaction);
   if (options.noEvidence === true) {
-    return redactReport(report, redaction).asyncMap(async (redacted) => ({
-      report: redacted,
-      notes,
-      target,
-      delta,
-      attempts: history,
-      evidence: { status: 'omitted' as const },
-      markRequest: {
+    return redactReport(report, redaction)
+      .andThen((redacted) =>
+        newMark({
+          target,
+          delta: destination.delta,
+          source: { evidence: 'omitted', report: redacted, history },
+        }).map((mark) => ({
+          report: redacted,
+          notes,
+          target,
+          delta,
+          attempts: history,
+          evidence: { status: 'omitted' as const },
+          mark,
+        })),
+      )
+      .mapErr(failAt(progress))
+      .asyncAndThen((content) => okAsync(content));
+  }
+  return requireMarkable({ report, destination })
+    .asyncAndThen(() =>
+      attachQaReportEvidence(
+        {
+          cwd,
+          pullRequestUrl: target.url,
+          runDir: location.directory,
+          report,
+          history,
+          env,
+          localPaths,
+        },
+        { exec },
+      ),
+    )
+    .mapErr(failAt(progress))
+    .andThen((attachment) => {
+      const evidence = newPublishedEvidence(attachment);
+      return newMark({
         target,
         delta: destination.delta,
-        source: { evidence: 'omitted' as const, report: redacted, history },
-      },
-    }));
-  }
-  return attachQaReportEvidence(
-    {
-      cwd,
-      pullRequestUrl: target.url,
-      runDir: location.directory,
-      report,
-      history,
-      env,
-      localPaths,
-    },
-    { exec },
-  ).map((attachment) => ({
-    report: attachment.report,
-    notes,
-    target,
-    delta,
-    attempts: attachment.history,
-    evidence: newPublishedEvidence(attachment),
-    markRequest: {
-      target,
-      delta: destination.delta,
-      source: { evidence: 'published' as const, facts: attachment.facts },
-    },
-  }));
+        source: { evidence: 'published', facts: attachment.facts },
+      })
+        .map((mark) => ({
+          report: attachment.report,
+          notes,
+          target,
+          delta,
+          attempts: attachment.history,
+          evidence,
+          mark,
+        }))
+        .mapErr(({ message }) =>
+          failPost({ ...progress, attemptHistory: attachment.history, evidence })(
+            `証跡は上げてあります。${message}`,
+          ),
+        );
+    });
 };
-
-const renderMark = (request: QaReportMarkRequest): Result<QaMarkLine, InternalError> =>
-  parseQaReportMark(request).map(renderQaMark).mapErr(newInternalError);
 
 const saveMarkdown = (params: {
   readonly source: QaReportSource;
   readonly content: QaReportContent & { readonly evidence: QaReportEvidenceNote | null };
-  readonly mark: QaMarkLine | null;
   readonly localPaths: QaLocalPaths;
 }): Result<QaRenderedReport, InternalError> => {
-  const { source, content, mark, localPaths } = params;
-  const markdown = renderQaReportMarkdown({ ...content, mark, localPaths });
+  const { source, content, localPaths } = params;
+  const markdown = renderQaReportMarkdown({ ...content, localPaths });
   const markdownFile = join(source.location.directory, 'qa-report.md');
   return validateZodSchema(QaRenderedReportSchema, {
     markdown,
@@ -895,24 +979,17 @@ const postContent = (params: {
   readonly content: QaPostContent & { readonly evidence: QaReportEvidenceNote };
   readonly localPaths: QaLocalPaths;
   readonly progress: QaReportProgress;
-}): ResultAsync<QaReportOutcome, QaReportFailure | InternalError> => {
+}): ResultAsync<QaReportOutcome, QaReportFailure> => {
   const { exec, options, content } = params;
   const { pr } = content.target;
-  const progress: QaReportProgress = {
+  const progress: QaPostProgress = {
     ...params.progress,
     attemptHistory: content.attempts,
     evidence: content.evidence,
   };
-  return renderMark(content.markRequest)
-    .mapErr((error): QaReportFailure | InternalError => error)
-    .andThen((mark) =>
-      saveMarkdown({ ...params, mark })
-        .mapErr(({ cause }) =>
-          failAt(progress)(newIssue('post_failed', describeSaveFailure(content.evidence, cause))),
-        )
-        .map((rendered) => ({ mark, rendered })),
-    )
-    .asyncAndThen(({ mark, rendered }) =>
+  return saveMarkdown(params)
+    .mapErr(({ cause }) => failPost(progress)(describeSaveFailure(content.evidence, cause)))
+    .asyncAndThen((rendered) =>
       runGhPr({
         exec,
         options,
@@ -921,10 +998,8 @@ const postContent = (params: {
         args: ['--body-file', rendered.markdownFile],
       })
         .andThen((output) => parseCommentUrl({ pr, output }))
-        .mapErr((detail) =>
-          failAt({ ...progress, rendered, mark })(newIssue('post_failed', detail)),
-        )
-        .map((posted) => ({ rendered, mark, posted })),
+        .mapErr(failPost({ ...progress, rendered, mark: content.mark }))
+        .map((posted) => ({ rendered, posted })),
     );
 };
 
@@ -991,23 +1066,24 @@ const publishReport = (params: {
   };
   return readNotes(options)
     .asyncAndThen((notes) =>
-      resolveDestination({ exec, options, source, notes, attempts }).andThen((destination) =>
-        prepareContent({ exec, options, env, source, notes, destination, attempts, localPaths }),
-      ),
+      resolveDestination({ exec, options, source, notes, attempts }).map((destination) => ({
+        notes,
+        destination,
+      })),
     )
-    .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))
+    .mapErr(failAt(progress))
+    .andThen((resolved) =>
+      prepareContent({ ...resolved, exec, options, env, source, attempts, localPaths, progress }),
+    )
+    .mapErr((failure): QaReportFailure | InternalError => failure)
     .andThen((content) =>
       (content.target === null
-        ? saveMarkdown({ source, content, mark: null, localPaths }).asyncAndThen((rendered) =>
-            okAsync<QaReportOutcome, QaReportFailure | InternalError>({
-              rendered,
-              mark: null,
-              posted: null,
-            }),
+        ? saveMarkdown({ source, content, localPaths }).asyncAndThen((rendered) =>
+            okAsync<QaReportOutcome, QaReportFailure | InternalError>({ rendered, posted: null }),
           )
         : postContent({ exec, options, source, content, localPaths, progress })
       ).map(
-        ({ rendered, mark, posted }): QaReportResult => ({
+        ({ rendered, posted }): QaReportResult => ({
           schema: 'keel.qa.report/v1',
           command: 'keel qa report',
           ok: true,
@@ -1020,7 +1096,7 @@ const publishReport = (params: {
           error: null,
           attemptHistory: content.attempts,
           evidence: content.evidence,
-          mark,
+          mark: content.mark,
         }),
       ),
     );

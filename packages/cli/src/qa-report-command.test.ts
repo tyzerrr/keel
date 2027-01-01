@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -315,6 +316,23 @@ const run = async (
     { exec, env, homeDir: DirectoryPathSchema.parse(homedir()) },
   );
   return QaReportResultSchema.parse(result._unsafeUnwrap());
+};
+
+const createRepository = () => {
+  const cwd = createProject();
+  const runGit = (params: { readonly args: readonly string[]; readonly input?: string }): string =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...params.args], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+      input: params.input,
+    });
+  const commit = (subject: string): string => {
+    runGit({ args: ['commit', '--quiet', '--allow-empty', '-m', subject] });
+    return runGit({ args: ['rev-parse', 'HEAD'] }).trim();
+  };
+  runGit({ args: ['init', '--quiet'] });
+  return { cwd, runGit, commit };
 };
 
 const describeCall = (call: ExecParams | undefined): string =>
@@ -754,14 +772,14 @@ describe('runQaReport の投稿', () => {
     expect(markdown).toContain('> - `4444444` qa\\: 1 つ目\t続き\n> - `1111111` fix\\: 2 つ目\n');
   });
 
-  it('スイートの外も変わっていれば、変わったファイルをコメントに載せる', async () => {
+  it('スイートのテスト以外も変わっていれば、変わったファイルをコメントに載せる', async () => {
     const { exec } = createExec({
       'diff-tree': { stdout: newRawDiff('e2e/qa/a.qa.spec.ts', 'apps/api/src/index.ts') },
     });
 
     const { markdown } = await run(createPostableRun(), { postPr: '53' }, exec);
 
-    expect(markdown).toContain('（`e2e/qa/`）の外も変わっています（1 件）');
+    expect(markdown).toContain('（`e2e/qa/`）のテスト以外も変わっています（1 件）');
     expect(markdown).toContain('> - `apps/api/src/index.ts`');
     expect(markdown).not.toContain('a.qa.spec.ts`');
   });
@@ -769,7 +787,7 @@ describe('runQaReport の投稿', () => {
   it('スイートだけが変わっていれば、変わったファイルを載せない', async () => {
     const { markdown } = await run(createPostableRun(), { postPr: '53' });
 
-    expect(markdown).not.toContain('の外も変わっています');
+    expect(markdown).not.toContain('のテスト以外も変わっています');
   });
 
   it.each([
@@ -798,25 +816,7 @@ describe('runQaReport の投稿', () => {
   ])(
     '実際の git リポジトリで、$label でも祖先の判定とコミットの列挙が成り立つ',
     async ({ config }) => {
-      const cwd = createProject();
-      const runGit = (params: {
-        readonly args: readonly string[];
-        readonly input?: string;
-      }): string =>
-        execFileSync(
-          'git',
-          ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...params.args],
-          {
-            cwd,
-            encoding: 'utf8',
-            env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
-            input: params.input,
-          },
-        );
-      const commit = (subject: string): string => {
-        runGit({ args: ['commit', '--quiet', '--allow-empty', '-m', subject] });
-        return runGit({ args: ['rev-parse', 'HEAD'] }).trim();
-      };
+      const { cwd, runGit, commit } = createRepository();
       const sign = (sha: string): string =>
         runGit({
           args: ['hash-object', '-t', 'commit', '-w', '--stdin'],
@@ -827,7 +827,6 @@ describe('runQaReport の投稿', () => {
         }).trim();
       const verifier = join(createProject(), 'gpg');
       writeFileSync(verifier, '#!/bin/sh\necho "gpg: Good signature" >&2\n', { mode: 0o755 });
-      runGit({ args: ['init', '--quiet'] });
       runGit({ args: ['config', 'gpg.program', verifier] });
       if (config.length > 0) {
         runGit({ args: ['config', ...config] });
@@ -857,6 +856,100 @@ describe('runQaReport の投稿', () => {
         `> - \`${first.slice(0, 7)}\` qa\\: 1 つ目\n> - \`${sha.slice(0, 7)}\` fix\\: 2 つ目\n`,
       );
       expect(result.markdown).not.toContain('feat: PR の head');
+    },
+  );
+
+  it.each([
+    {
+      label: 'git replace',
+      hide: ({ runGit }: ReturnType<typeof createRepository>, sha: string, head: string): void => {
+        runGit({ args: ['replace', '--graft', sha, head] });
+      },
+    },
+    {
+      label: 'grafts',
+      hide: ({ cwd }: ReturnType<typeof createRepository>, sha: string, head: string): void => {
+        writeFileSync(join(cwd, '.git', 'info', 'grafts'), `${sha} ${head}\n`);
+      },
+    },
+  ])(
+    '実際の git リポジトリで、$label が PR の head を祖先に見せていても、含んでいなければ投稿しない',
+    async ({ hide }) => {
+      const repository = createRepository();
+      const { cwd, runGit, commit } = repository;
+      const base = commit('土台');
+      const head = commit('feat: PR の head');
+      runGit({ args: ['checkout', '--quiet', '--detach', base] });
+      const sha = commit('fix: 別の枝');
+      hide(repository, sha, head);
+      const report = newReportJson({ sha });
+      writeRun(cwd, RUN_ID, report);
+      moveRunToStore(cwd, report);
+      const fake = createExec({
+        'gh pr view': {
+          stdout: JSON.stringify({
+            number: 53,
+            url: 'https://github.com/example/app/pull/53',
+            headRefOid: head,
+          }),
+        },
+      });
+
+      const result = await run(cwd, { postPr: '53' }, (params) =>
+        params.name.startsWith('git') ? runExec(params) : fake.exec(params),
+      );
+
+      expect(runGit({ args: ['merge-base', head, sha] }).trim()).toBe(head);
+      expect(result).toMatchObject({
+        ok: false,
+        exitCode: 2,
+        markdown: null,
+        posted: null,
+        error: { code: 'pr_head_not_tested' },
+      });
+      [head, sha, 'git replace', 'grafts', '--qa-sha'].forEach((text) => {
+        expect(result.error?.message).toContain(text);
+      });
+      expect(fake.calls.map(({ name }) => name)).toEqual(['gh pr view']);
+    },
+  );
+
+  it.each([
+    {
+      code: 'git_unavailable',
+      outputs: { 'rev-parse': { exitCode: 127 } },
+      advice: 'git を実行できる',
+      fetches: false,
+    },
+    {
+      code: 'commits_not_comparable',
+      outputs: { 'rev-parse': { exitCode: 128 } },
+      advice: 'git fetch',
+      fetches: true,
+    },
+    {
+      code: 'diff_unavailable',
+      outputs: { 'diff-tree': { exitCode: 128 } },
+      advice: 'git fetch',
+      fetches: true,
+    },
+    {
+      code: 'diff_malformed',
+      outputs: { 'diff-tree': { stdout: 'broken' } },
+      advice: 'git を新しくして',
+      fetches: false,
+    },
+  ])(
+    '差分を $code で調べられないときは、理由に合う直し方を出す',
+    async ({ code, outputs, advice, fetches }) => {
+      const { exec } = createExec(outputs);
+
+      const { error } = await run(createPostableRun(), { postPr: '53' }, exec);
+
+      expect(error?.code).toBe('pr_lookup_failed');
+      expect(error?.message).toContain(code);
+      expect(error?.message).toContain(advice);
+      expect(error?.message.includes('git fetch')).toBe(fetches);
     },
   );
 
@@ -1151,6 +1244,11 @@ describe('runQaReport の印', () => {
 
       expect(mark._unsafeUnwrap()).toMatchObject({
         runId: RUN_ID,
+        testedSha: SHA,
+        qaSha: QA_SHA,
+        pr: 53,
+        prHeadSha: HEAD_SHA,
+        unverifiedDelta: 'suite',
         verdict,
         firstFailRunId,
         evidence: null,
@@ -1160,23 +1258,89 @@ describe('runQaReport の印', () => {
     },
   );
 
-  it.each([
+  const DELTAS = [
     { delta: 'none', prHeadSha: SHA, outputs: {} },
     {
       delta: 'other',
       prHeadSha: HEAD_SHA,
       outputs: { 'diff-tree': { stdout: newRawDiff('apps/api/src/index.ts') } },
     },
-  ])('PR の head との差が $delta なら、印にもそう書く', async ({ delta, prHeadSha, outputs }) => {
-    const view = JSON.stringify({
-      number: 53,
-      url: 'https://github.com/example/app/pull/53',
-      headRefOid: prHeadSha,
-    });
+  ];
 
-    const { mark } = await post({}, {}, { 'gh pr view': { stdout: view }, ...outputs });
+  it.each([
+    ...DELTAS.map((row) => ({ ...row, noEvidence: false })),
+    ...DELTAS.map((row) => ({ ...row, noEvidence: true })),
+  ])(
+    'PR の head との差が $delta なら、印にもそう書く（noEvidence: $noEvidence）',
+    async ({ delta, prHeadSha, outputs, noEvidence }) => {
+      const view = JSON.stringify({
+        number: 53,
+        url: 'https://github.com/example/app/pull/53',
+        headRefOid: prHeadSha,
+      });
 
-    expect(mark._unsafeUnwrap()).toMatchObject({ unverifiedDelta: delta, prHeadSha });
+      const { mark } = await post(
+        { failed: true },
+        { noEvidence },
+        { 'gh pr view': { stdout: view }, ...outputs },
+      );
+
+      expect(mark._unsafeUnwrap()).toMatchObject({ unverifiedDelta: delta, prHeadSha });
+    },
+  );
+
+  const UNMARKABLE_PULL_REQUEST = {
+    'gh pr view': {
+      stdout: JSON.stringify({
+        number: 2 ** 53,
+        url: 'https://github.com/example/app/pull/53',
+        headRefOid: HEAD_SHA,
+      }),
+    },
+  };
+  const MISCOUNTED = { failed: true, coverage: { ...newCoverage([]), total: 9 } };
+
+  it.each([
+    { label: '報告の件数が合わない', params: MISCOUNTED, noEvidence: false, outputs: {} },
+    { label: '報告の件数が合わない', params: MISCOUNTED, noEvidence: true, outputs: {} },
+    {
+      label: 'PR の番号を印に書けない',
+      params: { failed: true },
+      noEvidence: false,
+      outputs: UNMARKABLE_PULL_REQUEST,
+    },
+    {
+      label: 'PR の番号を印に書けない',
+      params: { failed: true },
+      noEvidence: true,
+      outputs: UNMARKABLE_PULL_REQUEST,
+    },
+  ])(
+    '$label（noEvidence: $noEvidence）なら、何も上げずに evidence_invalid とし、コメントしない',
+    async ({ params, noEvidence, outputs }) => {
+      const { result, github, body } = await post(params, { noEvidence }, outputs);
+
+      expect(result).toMatchObject({
+        ok: false,
+        exitCode: 2,
+        markdown: null,
+        posted: null,
+        error: { code: 'evidence_invalid' },
+        evidence: null,
+        mark: null,
+      });
+      expect(body).toBe('');
+      expect(github.uploads.size).toBe(0);
+      expect(github.listCommands()).not.toContain('release create');
+      expect(github.listCommands()).not.toContain('release upload');
+    },
+  );
+
+  it('印を作れない理由と直し方を、失敗の文面に出す', async () => {
+    const { result } = await post({ failed: true }, {}, UNMARKABLE_PULL_REQUEST);
+
+    expect(result.error?.message).toContain('mark_malformed');
+    expect(result.error?.message).toContain('--qa-sha');
   });
 
   it('コメントに失敗したら、書いた本文と同じ印を返し、その前に止まれば null を返す', async () => {
@@ -1217,6 +1381,18 @@ describe('runQaReport の証跡', () => {
     });
     expect(result.markdown).toContain(`(<${EVIDENCE_URL}>)`);
     expect(result.markdown).toContain('| 証跡 |');
+  });
+
+  it('証跡に入れなかったものを、本文と JSON に出す', async () => {
+    const cwd = createPostableRun();
+    const log = join(cwd, '.keel', 'qa-runs', RUN_ID, 'web.log');
+    writeFileSync(log, '');
+    truncateSync(log, 20_000_000);
+
+    const result = await run(cwd, { postPr: '53' });
+
+    expect(result.evidence).toMatchObject({ dropped: [{ reason: 'too_large' }] });
+    expect(result.markdown).toContain('証跡に入れなかったもの: 1 件');
   });
 
   it('プレビューでは証跡を作らず、JSON の evidence を null にする', async () => {
@@ -1354,6 +1530,7 @@ describe('runQaReport の証跡', () => {
       error: { code: 'post_failed', message: expect.stringContaining('証跡は上げてあります') },
       evidence: { status: 'published', method: 'uploaded', url: EVIDENCE_URL },
       attemptHistory: { status: 'evaluated' },
+      mark: null,
     });
     expect(failed.error?.message).toContain('EISDIR');
     expect(failed.error?.message).not.toContain(cwd);
@@ -1385,6 +1562,10 @@ describe('runQaReport の証跡', () => {
     expectTypeOf<QaReportTarget>().not.toExtend<QaPostContent['target']>();
     expectTypeOf<QaRunReport>().not.toExtend<QaPostContent['report']>();
     expectTypeOf<QaDelta>().not.toExtend<QaPostContent['delta']>();
+    expectTypeOf<{
+      readonly kind: 'other';
+      readonly reason: 'not_descendant';
+    }>().not.toExtend<QaPostContent['delta']>();
   });
 
   it.each([

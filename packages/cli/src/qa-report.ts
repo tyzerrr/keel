@@ -763,7 +763,7 @@ const renderDeltaNotice = (params: {
   const { paths } = delta;
   const rest = paths.length - MAX_CHANGED_PATHS;
   return [
-    inline`> ⚠️ **PR の head から、QA スイート（${renderCodeSpan(`${QA_SUITE_ROOT}/`, localPaths)}）の外も変わっています（${paths.length} 件）。** この合否は、PR #${target.pr} だけの内容に対するものではありません。`,
+    inline`> ⚠️ **PR の head から、QA スイート（${renderCodeSpan(`${QA_SUITE_ROOT}/`, localPaths)}）のテスト以外も変わっています（${paths.length} 件）。** この合否は、PR #${target.pr} だけの内容に対するものではありません。`,
     inline`>`,
     ...paths
       .slice(0, MAX_CHANGED_PATHS)
