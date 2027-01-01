@@ -29,8 +29,13 @@ export const newFakeAsset = (content: Uint8Array, asset: NamedFakeGhAsset): Fake
   ...asset,
 });
 
-const readCommand = ({ args }: ExecParams): FakeGhCommand | null => {
-  const [group, target = ''] = args.slice(2);
+const listGhArgs = ({ args }: ExecParams): ExecParams['args'] => {
+  const at = args.findIndex((arg) => arg === 'gh');
+  return at === -1 ? [] : args.slice(at + 1);
+};
+
+const readCommand = (call: ExecParams): FakeGhCommand | null => {
+  const [group, target = ''] = listGhArgs(call);
   const name = group === 'api' ? target.split('/')[3] : target;
   const parsed = FakeGhCommandSchema.safeParse(`${group} ${name}`);
   return parsed.success ? parsed.data : null;
@@ -69,8 +74,8 @@ export const createFakeGitHub = (options: FakeGitHubOptions = {}): FakeGitHub =>
 
   const listCommands = (): readonly (FakeGhCommand | null)[] => calls.map(readCommand);
 
-  const answer = ({ args, cwd }: ExecParams, command: FakeGhCommand): FakeGhOutput => {
-    const [tag = '', name = ''] = args.slice(4);
+  const answer = (call: ExecParams, command: FakeGhCommand): FakeGhOutput => {
+    const [tag = '', name = ''] = listGhArgs(call).slice(2);
     switch (command) {
       case 'api contents':
         return {
@@ -96,13 +101,25 @@ export const createFakeGitHub = (options: FakeGitHubOptions = {}): FakeGitHub =>
           : { stdout: renderRelease(tag, release) };
       }
       case 'release create':
+        if (releases.has(tag)) {
+          return {
+            exitCode: 1,
+            stderr: 'HTTP 422: Validation Failed\nRelease.tag_name already exists',
+          };
+        }
         if (options.created !== null) {
           releases.set(tag, options.created ?? EMPTY_FAKE_RELEASE);
         }
         return { stdout: `https://github.com/${REPOSITORY}/releases/tag/${tag}` };
       case 'release upload': {
-        const content = readFileSync(join(cwd, name));
-        const release = releases.get(tag) ?? EMPTY_FAKE_RELEASE;
+        const release = releases.get(tag);
+        if (release === undefined) {
+          return { exitCode: 1, stderr: 'release not found' };
+        }
+        if (release.assets.some((asset) => asset.name === name)) {
+          return { exitCode: 1, stderr: `asset under the same name already exists: [${name}]` };
+        }
+        const content = readFileSync(join(call.cwd, name));
         uploads.set(name, content);
         releases.set(tag, {
           ...release,
@@ -116,7 +133,7 @@ export const createFakeGitHub = (options: FakeGitHubOptions = {}): FakeGitHub =>
   const respond = (call: ExecParams): FakeGhOutput => {
     const command = readCommand(call);
     if (command === null) {
-      return { exitCode: 1, stderr: `unknown command: ${call.args.slice(2).join(' ')}` };
+      return { exitCode: 1, stderr: `unknown command: ${[call.command, ...call.args].join(' ')}` };
     }
     const count = listCommands().filter((name) => name === command).length;
     options.beforeAnswer?.({ command, count, releases });

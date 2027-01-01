@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { QaObligationIdSchema, QaShaSchema, QaUrlSchema } from './qa.type.ts';
+import { QaObligationIdSchema, QaRunReportSchema, QaShaSchema, QaUrlSchema } from './qa.type.ts';
+
+export const QaRedactedRunReportSchema = QaRunReportSchema.brand<'QaRedactedRunReport'>();
+
+export type QaRedactedRunReport = z.infer<typeof QaRedactedRunReportSchema>;
 
 export const QaTriageVerdictSchema = z.enum(['BUG', 'ASSUMPTION_MISSING', 'ESCALATE', 'ENV']);
 
