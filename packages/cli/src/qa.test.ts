@@ -202,8 +202,14 @@ const newCheckResult = (name: string, override: StepOverride): CheckResult => {
 const readGitSubcommand = (args: readonly string[]): string =>
   args.find((arg) => !arg.startsWith('-') && !arg.includes('=')) ?? '';
 
-const stepKey = (params: ExecParams): string =>
-  params.name === 'git' ? `git:${readGitSubcommand(params.args)}` : params.name;
+const stepKey = (params: ExecParams): string => {
+  if (params.name !== 'git') {
+    return params.name;
+  }
+  return params.args.some((arg) => arg.startsWith('--is-inside-work-tree'))
+    ? 'git:is-inside-work-tree'
+    : `git:${readGitSubcommand(params.args)}`;
+};
 
 const createWorld = (options: WorldOptions = {}): World => {
   const cwd = options.cwd ?? createProject(options.config);
@@ -236,6 +242,7 @@ const createWorld = (options: WorldOptions = {}): World => {
       ),
     },
     'docker-compose-ps': { stdout: 'postgres\n' },
+    'git:is-inside-work-tree': { stdout: 'true' },
     ...options.steps,
   };
 
