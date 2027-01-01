@@ -77,6 +77,7 @@ import {
   type DirectoryPath,
   type DurationMs,
   DurationMsSchema,
+  type ExecParamsInput,
   ExecParamsSchema,
 } from './runner.type.ts';
 
@@ -234,6 +235,16 @@ export const CRLF_NEUTRAL_SUFFIXES: readonly string[] = [
   '/.pnpmfile.cjs',
   '/.pnpmfile.mjs',
 ];
+
+const GIT_OBJECT_HEADER_PATTERN = /^([0-9a-f]+) ([a-z]+) (\d+)$/;
+
+const GIT_OBJECT_HEADER_LIMIT = 256;
+
+const GIT_OBJECTS_END = 'end-of-objects';
+
+const GIT_TREE_ENTRY_PREFIX = '040000 tree ';
+
+const MAX_LISTED_OBJECTS = 5;
 
 const SYMLINK_MODE = '120000';
 
@@ -534,6 +545,7 @@ const runGit = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   args: readonly string[],
+  options: Pick<ExecParamsInput, 'stdin' | 'stdoutEncoding'> = {},
 ): ResultAsync<CheckResult, QaFailure> =>
   validateZodSchema(ExecParamsSchema, {
     name: 'git',
@@ -541,6 +553,7 @@ const runGit = (
     args: [...GIT_ISOLATION_ARGS, ...args],
     cwd,
     timeoutMs: GIT_TIMEOUT_MS,
+    ...options,
   })
     .mapErr((error) =>
       newQaFailure({
@@ -804,11 +817,14 @@ const collectIndexTampering = (
         );
   });
 
-const newBlobId = (content: Buffer, frozenId: string): string =>
-  createHash(frozenId.length === SHA256_ID_LENGTH ? 'sha256' : 'sha1')
-    .update(`blob ${content.length}\0`)
+const newObjectId = (type: string, content: Buffer, expectedId: string): string =>
+  createHash(expectedId.length === SHA256_ID_LENGTH ? 'sha256' : 'sha1')
+    .update(`${type} ${content.length}\0`)
     .update(content)
     .digest('hex');
+
+const newBlobId = (content: Buffer, frozenId: string): string =>
+  newObjectId('blob', content, frozenId);
 
 const normalizeCrlf = (content: Buffer): Buffer =>
   content.includes(0)
@@ -1231,6 +1247,147 @@ const verifyForbiddenQaArtifacts = (
     );
   });
 
+const parseGitObjects = (
+  output: string,
+): readonly { readonly id: string; readonly type: string; readonly content: string }[] => {
+  const objects: { readonly id: string; readonly type: string; readonly content: string }[] = [];
+  let offset = 0;
+  while (offset < output.length) {
+    const [header = ''] = output.slice(offset, offset + GIT_OBJECT_HEADER_LIMIT).split('\n', 1);
+    const [, id = '', type = '', size] = GIT_OBJECT_HEADER_PATTERN.exec(header) ?? [];
+    const start = offset + header.length + 1;
+    const end = size === undefined ? start - 1 : start + Number(size);
+    objects.push({ id, type, content: output.slice(start, end) });
+    offset = end + 1;
+  }
+  return objects;
+};
+
+const readGitObjects = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  names: readonly string[],
+): ResultAsync<
+  ReadonlyMap<
+    string,
+    { readonly id: string; readonly content: string; readonly isIntact: boolean }
+  >,
+  QaFailure
+> => {
+  const args = ['cat-file', '--batch'];
+  return runGit(deps, cwd, args, {
+    stdin: [...names, GIT_OBJECTS_END].map((name) => `${name}\n`).join(''),
+    stdoutEncoding: 'latin1',
+  }).andThen((result) => {
+    if (!result.ok) {
+      return errAsync(gitFailure(args, result));
+    }
+    const objects = parseGitObjects(result.stdout);
+    return okAsync(
+      new Map(
+        names.flatMap((name, index) => {
+          const object = objects[index];
+          if (object === undefined || object.id.length === 0) {
+            return [];
+          }
+          const { id, type, content } = object;
+          const isIntact = newObjectId(type, Buffer.from(content, 'latin1'), id) === id;
+          return [[name, { id, content, isIntact }] as const];
+        }),
+      ),
+    );
+  });
+};
+
+const collectSubtreeIds = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  commit: string,
+): ResultAsync<readonly string[], QaFailure> =>
+  runGitFields(deps, cwd, ['ls-tree', '-r', '-d', '-z', commit]).map((entries) =>
+    entries
+      .filter((entry) => entry.startsWith(GIT_TREE_ENTRY_PREFIX))
+      .map((entry) => entry.slice(GIT_TREE_ENTRY_PREFIX.length, entry.indexOf('\t'))),
+  );
+
+const readCommitParents = (commit: string): readonly string[] =>
+  (commit.split('\n\n', 1)[0] ?? '')
+    .split('\n')
+    .flatMap((line) => (line.startsWith('parent ') ? [line.slice('parent '.length)] : []));
+
+const describeUntrustedObjects = (qaSha: QaSha, names: readonly string[]): string =>
+  `--qa-sha ${qaSha} を確かめるために読んだ Git のオブジェクトの中に、中身から計算した ID が名前と合わないものがあります（手元のオブジェクトが壊れているか、差し替えられています）。--qa-sha を外して実行しないでください。凍結し直さず、手元のオブジェクトも直さずに、止めて人に確かめてください（\`git fsck\` で確かめ、信頼できるリモートから取得し直してください）: ${names.slice(0, MAX_LISTED_OBJECTS).join(', ')}${names.length > MAX_LISTED_OBJECTS ? ` ほか ${names.length - MAX_LISTED_OBJECTS} 件` : ''}`;
+
+const newUntrustedFailure = (message: string): QaFailure =>
+  newQaFailure({
+    category: 'guard_violation',
+    code: 'qa_sha_not_ancestor',
+    phase: 'PREFLIGHT',
+    message,
+  });
+
+const verifyTrustedObjects = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+): ResultAsync<void, QaFailure> => {
+  const historyArgs = [
+    'rev-list',
+    '--topo-order',
+    '--reverse',
+    '--ancestry-path',
+    `${qaSha}..HEAD`,
+  ];
+  return ResultAsync.combine([
+    runGit(deps, cwd, historyArgs).andThen((result) =>
+      result.ok
+        ? okAsync(result.stdout.split('\n').filter((id) => id.length > 0))
+        : errAsync(gitFailure(historyArgs, result)),
+    ),
+    collectSubtreeIds(deps, cwd, qaSha),
+    collectSubtreeIds(deps, cwd, 'HEAD'),
+  ]).andThen(([history, frozenTrees, headTrees]) => {
+    const required = [
+      ...new Set([
+        qaSha,
+        'HEAD',
+        ...history,
+        `${qaSha}^{tree}`,
+        'HEAD^{tree}',
+        ...frozenTrees,
+        ...headTrees,
+      ]),
+    ];
+    const packageJson = `${qaSha}:package.json`;
+    return readGitObjects(deps, cwd, [...required, packageJson]).andThen((objects) => {
+      const untrusted = [
+        ...required.filter((name) => objects.get(name)?.isIntact !== true),
+        ...(objects.get(packageJson)?.isIntact === false ? [packageJson] : []),
+      ];
+      if (untrusted.length > 0) {
+        return errAsync(newUntrustedFailure(describeUntrustedObjects(qaSha, untrusted)));
+      }
+      const descendants = new Set<string>([qaSha]);
+      history.forEach((id) => {
+        if (
+          readCommitParents(objects.get(id)?.content ?? '').some((parent) =>
+            descendants.has(parent),
+          )
+        ) {
+          descendants.add(id);
+        }
+      });
+      return descendants.has(objects.get('HEAD')?.id ?? '')
+        ? okAsync(undefined)
+        : errAsync(
+            newUntrustedFailure(
+              `--qa-sha ${qaSha} は、コミットの中身に書かれた親をたどると HEAD の祖先ではありません（info/grafts などで、履歴がつなぎ替えられている疑い）。--qa-sha を外して実行しないでください。凍結し直さず、止めて人に確かめてください`,
+            ),
+          );
+    });
+  });
+};
+
 export const verifyQaShaGuards = (
   params: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
   deps: QaGuardDeps,
@@ -1244,6 +1401,7 @@ export const verifyQaShaGuards = (
         .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha, scattered)),
     )
     .andThen(() => verifyForbiddenQaArtifacts(deps, params.cwd, params.qaSha))
+    .andThen(() => verifyTrustedObjects(deps, params.cwd, params.qaSha))
     .map(() => ({ qaSha: params.qaSha, protectedDiff: [] }));
 
 const flattenSuites = (

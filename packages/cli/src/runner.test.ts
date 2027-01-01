@@ -233,6 +233,52 @@ describe('runExec', () => {
     expect(check.durationMs).toBeGreaterThanOrEqual(0);
   });
 
+  it('stdin を渡すと標準入力に書いて閉じ、渡さなければ何も読めない', async () => {
+    const cwd = createTempDir();
+    const echo = {
+      name: 'echo-stdin',
+      command: process.execPath,
+      args: ['-e', 'process.stdin.pipe(process.stdout)'],
+      cwd,
+    };
+
+    const written = await runExec(execParams({ ...echo, stdin: '1 行目\n2 行目' }));
+    expect(written._unsafeUnwrap()).toMatchObject({ ok: true, stdout: '1 行目\n2 行目' });
+    const silent = await runExec(execParams(echo));
+    expect(silent._unsafeUnwrap()).toMatchObject({ ok: true, stdout: '' });
+  });
+
+  it('標準入力を読まずに終わるプロセスへ大きな stdin を渡しても、終了コードを返す', async () => {
+    const result = await runExec(
+      execParams({
+        name: 'ignore-stdin',
+        command: process.execPath,
+        args: ['-e', 'process.exit(7)'],
+        cwd: createTempDir(),
+        stdin: 'x'.repeat(4_000_000),
+      }),
+    );
+
+    expect(result._unsafeUnwrap()).toMatchObject({ ok: false, exitCode: 7 });
+  });
+
+  it('stdoutEncoding が latin1 なら、UTF-8 として読めないバイトも失わずに返す', async () => {
+    const bytes = [0x41, 0xff, 0x00, 0x90, 0xbf, 0x42];
+    const params = {
+      name: 'raw-bytes',
+      command: process.execPath,
+      args: ['-e', `process.stdout.write(Buffer.from([${bytes.join(',')}]))`],
+      cwd: createTempDir(),
+    };
+
+    const raw = (
+      await runExec(execParams({ ...params, stdoutEncoding: 'latin1' }))
+    )._unsafeUnwrap();
+    expect([...Buffer.from(raw.stdout, 'latin1')]).toEqual(bytes);
+    const text = (await runExec(execParams(params)))._unsafeUnwrap();
+    expect(text.stdout).toContain('\ufffd');
+  });
+
   it('非ゼロ終了コードのプロセスを実行して標準エラー出力と ok=false を返す', async () => {
     const cwd = createTempDir();
 

@@ -99,6 +99,8 @@ export const ExecParamsSchema = z
     cwd: DirectoryPathSchema,
     timeoutMs: TimeoutMsSchema.default(300_000),
     passEnv: z.array(EnvNameSchema).readonly().optional(),
+    stdin: z.string().optional(),
+    stdoutEncoding: z.enum(['utf8', 'latin1']).optional(),
   })
   .readonly();
 
