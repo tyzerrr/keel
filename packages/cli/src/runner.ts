@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcessByStdio, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { constants } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import {
   newInternalError,
@@ -59,13 +60,26 @@ const buildChildEnv = (params: {
 });
 
 const spawnChild = Result.fromThrowable(
-  ({ command, args, cwd, passEnv = [] }: ExecParams) =>
-    spawn(command, [...args], {
+  ({
+    command,
+    args,
+    cwd,
+    passEnv = [],
+    stdin,
+  }: ExecParams): ChildProcessByStdio<Writable | null, Readable, Readable> => {
+    const options = {
       cwd,
       env: buildChildEnv({ sourceEnv: process.env, passEnv }),
-      stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
-    }),
+    };
+    if (stdin === undefined) {
+      return spawn(command, [...args], { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+    }
+    const child = spawn(command, [...args], { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stdin.on('error', () => undefined);
+    child.stdin.end(stdin);
+    return child;
+  },
   (error) => (error instanceof Error ? error.message : String(error)),
 );
 
@@ -120,7 +134,8 @@ export const runExec = (params: ExecParams): ResultAsync<CheckResult, InternalEr
       (child) => {
         const stdoutChunks: Buffer[] = [];
         const stderrChunks: Buffer[] = [];
-        const stdoutText = (): string => Buffer.concat(stdoutChunks).toString('utf8');
+        const stdoutText = (): string =>
+          Buffer.concat(stdoutChunks).toString(params.stdoutEncoding ?? 'utf8');
         const stderrText = (): string => Buffer.concat(stderrChunks).toString('utf8');
         const releasePipes = (): void => {
           child.stdout.destroy();
