@@ -154,7 +154,7 @@ const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set(['keel.config.json
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
 
 const foldTopSegment = (path: string): string =>
-  path.normalize('NFC').toUpperCase().toLowerCase().split('/', 1).join('');
+  path.toUpperCase().toLowerCase().split('/', 1).join('');
 
 const PROTECTED_TOP_SEGMENTS: ReadonlySet<string> = new Set(
   [QA_E2E_ROOT, 'package.json', ...PROTECTED_CONFIG_PATHS, ...FORBIDDEN_QA_ARTIFACT_PATHS].map(
