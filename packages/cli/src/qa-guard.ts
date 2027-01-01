@@ -170,6 +170,8 @@ const PROTECTED_CONFIG_PATHS: readonly string[] = [
 
 const PROTECTED_NAME_ANYWHERE = '.npmrc';
 
+const SPELLINGS_OF_NAME_ANYWHERE = `:(icase,glob)**/*${[...PROTECTED_NAME_ANYWHERE].join('*')}*`;
+
 const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set([
   'keel.config.json',
   '.keel-sha',
@@ -180,7 +182,10 @@ const SUITE_TSCONFIG_PATTERN = new RegExp(`^${QA_E2E_ROOT}/(?:.*/)?[jt]sconfig\\
 
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
 
-const foldPath = (path: string): string => path.toUpperCase().toLowerCase();
+const HFS_IGNORED_PATTERN = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
+
+const foldPath = (path: string): string =>
+  path.replaceAll(HFS_IGNORED_PATTERN, '').toLowerCase().toUpperCase().toLowerCase();
 
 const foldTopSegment = (path: string): string => foldPath(path).split('/', 1).join('');
 
@@ -216,6 +221,18 @@ const EXECUTABLE_MODE = '100755';
 const OWNER_EXECUTE_BIT = 0o100;
 
 const SHA256_ID_LENGTH = 64;
+
+export const CRLF_NEUTRAL_SUFFIXES: readonly string[] = [
+  '.ts',
+  '.mts',
+  '.cts',
+  '.json',
+  '.yaml',
+  '.yml',
+  '/.npmrc',
+  '/.pnpmfile.cjs',
+  '/.pnpmfile.mjs',
+];
 
 const SYMLINK_MODE = '120000';
 
@@ -630,7 +647,7 @@ const collectScatteredConfigs = (
       '--others',
       '--exclude=node_modules',
       '--',
-      `:(icase,glob)**/${PROTECTED_NAME_ANYWHERE}`,
+      SPELLINGS_OF_NAME_ANYWHERE,
     ]),
   ]).map(([frozenPaths, indexPaths, outsideIndex]) => {
     const named = [...frozenPaths, ...indexPaths, ...outsideIndex].filter(isNamedAnywhere);
@@ -797,6 +814,9 @@ const normalizeCrlf = (content: Buffer): Buffer =>
     ? content
     : Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
 
+const isCrlfNeutral = (path: string, mode: string): boolean =>
+  mode === REGULAR_MODE && CRLF_NEUTRAL_SUFFIXES.some((suffix) => path.endsWith(suffix));
+
 const hasFrozenContent = Result.fromThrowable(
   (path: string, frozen: { readonly mode: string; readonly id: string }): boolean => {
     const stats = lstatSync(path);
@@ -807,7 +827,7 @@ const hasFrozenContent = Result.fromThrowable(
     const content = readFileSync(path);
     return (
       newBlobId(content, frozen.id) === frozen.id ||
-      newBlobId(normalizeCrlf(content), frozen.id) === frozen.id
+      (isCrlfNeutral(path, mode) && newBlobId(normalizeCrlf(content), frozen.id) === frozen.id)
     );
   },
   (cause) => cause,
