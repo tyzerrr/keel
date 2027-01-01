@@ -805,7 +805,7 @@ const describeProtectedConfigViolation = ({
     {
       paths: outsideGit.filter((path) => !SECRET_FREE_CONFIG_PATHS.has(path)),
       reason:
-        '保護された設定が Git に入っていない（未追跡か、無視されている）ため、凍結時から変わっていないことを確かめられません。消さずに、まず中身に認証情報などの秘密が無いことを確かめてください。秘密があるなら、環境変数などの別の場所へ移してから、Git に入れて QA を凍結し直してください',
+        '保護された設定が Git に入っていない（未追跡か、無視されている）ため、凍結時から変わっていないことを確かめられません。消さずに、まず中身に認証情報などの秘密が無いことを確かめてください。秘密があるなら、Git に入れずに止めて、人に確かめてください。無ければ、Git に入れて、そのコミット以降で QA を凍結し直してください',
     },
     {
       paths: outsideGit.filter((path) => SECRET_FREE_CONFIG_PATHS.has(path)),
