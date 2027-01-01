@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { Result } from 'neverthrow';
+import { err, ok, Result } from 'neverthrow';
 import { ts } from 'ts-morph';
 import { JsonObjectSchema } from './lint-config.type.ts';
 import type { DirectoryPath } from './runner.type.ts';
@@ -9,7 +9,7 @@ const ROOT_ENTRY_PATHS: readonly string[] = ['tsconfig.json', 'jsconfig.json'];
 
 const MAX_LINK_HOPS = 40;
 
-const MAX_LINKED_FILES_BEFORE_REALPATH = 100;
+export const MAX_LINKED_TSCONFIGS = 1000;
 
 const readConfig = Result.fromThrowable(
   (path: string): unknown => ts.parseConfigFileTextToJson(path, readFileSync(path, 'utf8')).config,
@@ -114,39 +114,50 @@ const listReferencedPaths = (path: string): readonly string[] =>
     .match(listReferences, newReferencesOfMissingConfig)
     .flatMap((reference) => listCandidatesUpToFound(dirname(path), reference));
 
+const isReadThroughLink = (path: string): boolean =>
+  existsSync(path) && readNearestRealPath(path) !== path;
+
+const listReportedPaths = (root: string, path: string): readonly string[] =>
+  listProtectedPaths(root, path).slice(-1);
+
 const followReferences = (
   root: string,
   pending: readonly string[],
-  found: readonly string[],
-): readonly string[] => {
-  const added = [...new Set(pending)].filter((path) => !found.includes(path));
-  const hasTooManyLinkedFiles =
-    found.filter((path) => existsSync(path) && readNearestRealPath(path) !== path).length >=
-    MAX_LINKED_FILES_BEFORE_REALPATH;
+  found: ReadonlySet<string>,
+  linked: readonly string[],
+): Result<ReadonlySet<string>, readonly string[]> => {
+  const added = [...new Set(pending)].filter((path) => !found.has(path));
+  const linkedSoFar = [...linked, ...added.filter(isReadThroughLink)];
+  if (linkedSoFar.length > MAX_LINKED_TSCONFIGS) {
+    return err([...new Set(linkedSoFar.flatMap((path) => listReportedPaths(root, path)))]);
+  }
   return added.length === 0
-    ? found
+    ? ok(found)
     : followReferences(
         root,
         added
           .flatMap(listReferencedPaths)
-          .map((path) => (hasTooManyLinkedFiles ? readNearestRealPath(path) : path))
           .filter((path) => listProtectedPaths(root, path).length > 0),
-        [...found, ...added],
+        new Set([...found, ...added]),
+        linkedSoFar,
       );
 };
 
 export const collectTsconfigPaths = (
   cwd: DirectoryPath,
   suiteEntryPaths: readonly string[],
-): readonly string[] => {
+): Result<readonly string[], readonly string[]> => {
   const root = readNearestRealPath(cwd);
   const entryPaths = [...ROOT_ENTRY_PATHS, ...suiteEntryPaths];
-  const readPaths = followReferences(
+  return followReferences(
     root,
     entryPaths.map((path) => join(root, path)),
+    new Set(),
     [],
-  );
-  return [
-    ...new Set([...entryPaths, ...readPaths.flatMap((path) => listProtectedPaths(root, path))]),
-  ];
+  ).map((readPaths) => [
+    ...new Set([
+      ...entryPaths,
+      ...[...readPaths].flatMap((path) => listProtectedPaths(root, path)),
+    ]),
+  ]);
 };

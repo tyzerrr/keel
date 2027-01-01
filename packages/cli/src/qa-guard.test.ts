@@ -2666,6 +2666,68 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
     });
   });
 
+  const LAST_SHARED = '@acme/tsconfig/99.json';
+
+  const freezeWithThousandLinkedFiles = (
+    rootConfig: Readonly<Record<string, unknown>>,
+  ): ReturnType<typeof freezeWithPackage> => {
+    const names = Array.from({ length: 10 }, (_, index) => `packages/p${index}`);
+    const frozen = freezeWithPackage({
+      'tsconfig.json': JSON.stringify({
+        ...rootConfig,
+        references: names.map((name) => ({ path: `./${name}/tsconfig.json` })),
+      }),
+      ...Object.fromEntries(
+        names.flatMap((name) => [
+          [`${name}/tsconfig.json`, '{"extends":"@acme/tsconfig/0.json"}\n'],
+          [`${name}/configs/own.json`, '{}\n'],
+        ]),
+      ),
+      ...Object.fromEntries(
+        Array.from({ length: 100 }, (_, index) => [
+          `packages/tsconfig/${index}.json`,
+          JSON.stringify({
+            extends: index < 99 ? `./${index + 1}.json` : '../../../configs/own.json',
+          }),
+        ]),
+      ),
+    });
+    names.forEach((name) => {
+      const scope = join(frozen.cwd, name, 'node_modules', '@acme');
+      mkdirSync(scope, { recursive: true });
+      symlinkSync('../../../tsconfig', join(scope, 'tsconfig'));
+    });
+    return frozen;
+  };
+
+  it('リンク越しに 1,000 個のファイルを読む案件でも、最後に読む設定を変えると止める', async () => {
+    const target = 'packages/p9/configs/own.json';
+    const { cwd, qaSha } = freezeWithThousandLinkedFiles({});
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    place(cwd, target, REDIRECT);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_config_modified',
+      protectedDiff: [target],
+    });
+  });
+
+  it('リンク越しに 1,001 個のファイルを読む案件は、何も変えていなくても、確かめ切れないものとして止め、直し方を出す', async () => {
+    const { cwd, qaSha } = freezeWithThousandLinkedFiles({ extends: LAST_SHARED });
+    const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code: 'protected_config_modified',
+      phase: 'PREFLIGHT',
+    });
+    expect(failure.protectedDiff).toHaveLength(100);
+    expect(failure.message).toContain(
+      'リンク越しに読むファイルの数が上限（1000 個）を超えたため、Playwright が読む設定を最後までたどれず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、止めて人に確かめてください: packages/tsconfig/0.json, ',
+    );
+  });
+
   it('案件の中のパッケージを名前で指す extends の先を変えると止め、戻すと通す', async () => {
     const target = 'packages/tsconfig/base.json';
     const { cwd, qaSha } = freezeWithPackage({
