@@ -8,16 +8,20 @@ const TEST_TARGET_FILE_PATTERN = '\\.(test|spec)\\.(?:d\\.)?[cm]?[jt]sx?$';
 const ARCHIVE_REPOSITORY_PATTERN =
   '^apps/api/src/adapter/infrastructure/db/repositories/[^/]+-archive-repository\\.ts$';
 
+const E2E_SCOPE_PATTERN = '^e2e/(?!node_modules/)';
+const SOURCE_SCOPE_PATTERN = '^((?:apps|packages)/[^/]+/src)/';
 const PACKAGE_SCOPES = [
   { scope: 'web', path: '^apps/web/src/' },
   { scope: 'api', path: '^apps/api/src/' },
   { scope: 'shared', path: '^packages/[^/]+/src/' },
-  { scope: 'e2e', path: '^e2e/(?!node_modules/)' },
+  { scope: 'e2e', path: E2E_SCOPE_PATTERN },
   { scope: 'config', path: '^(apps|packages)/[^/]+/(?!(src|node_modules)/)' },
 ];
 const WORKSPACE_DIRECTORY_PATTERN = /^(apps|packages)\/[^/]+$/;
 const APP_DIRECTORY_PATTERN = /^apps\/(?!(?:.*\/)?node_modules(?:\/|$))/;
+const SHARED_DIRECTORY_PATTERN = /^packages\/[^/]+$/;
 const NODE_MODULES_PATH = '((apps|packages)/[^/]+/|e2e/|)node_modules/';
+const EXTERNAL_PACKAGE_DIRECTORY_PATTERN = new RegExp(`^(\\.\\./|${NODE_MODULES_PATH})`);
 
 const listEntries = (directory) => (existsSync(directory) ? readdirSync(directory) : []);
 
@@ -69,6 +73,51 @@ const APP_TARGET_PATTERN =
   appPackageNames.length === 0
     ? '^apps/'
     : `^apps/|^(${NODE_MODULES_PATH}|)${newNamePattern(appPackageNames)}(/|$)`;
+
+const localPackages = installed
+  .filter((entry) => !EXTERNAL_PACKAGE_DIRECTORY_PATTERN.test(readLinkedDirectory(entry)))
+  .map((entry) => ({
+    path: entry.path.replaceAll(sep, '/'),
+    isShared: SHARED_DIRECTORY_PATTERN.test(readLinkedDirectory(entry)),
+  }));
+const sharedPackagePaths = localPackages.filter(({ isShared }) => isShared).map(({ path }) => path);
+
+const EXTERNAL_PACKAGE_PATTERN =
+  localPackages.length === 0
+    ? `^${NODE_MODULES_PATH}`
+    : `^(?!${newNamePattern(localPackages.map(({ path }) => path))}/)${NODE_MODULES_PATH}`;
+const SHARED_DESTINATION_PATTERNS = [
+  '^packages/[^/]+/src/',
+  EXTERNAL_PACKAGE_PATTERN,
+  ...(sharedPackagePaths.length === 0 ? [] : [`^${newNamePattern(sharedPackagePaths)}/src/`]),
+];
+const E2E_DESTINATION_PATTERN = '^e2e/(?!(node_modules|playwright-report|test-results)/)';
+const UNRESOLVED_LOCAL_PATTERN =
+  appPackageNames.length === 0
+    ? '^\\.{0,2}/'
+    : `^(\\.{0,2}/|${newNamePattern(appPackageNames)}(/|$))`;
+
+const newDestinationRules = ({ scope, path, destinations, comment }) => [
+  {
+    name: `${scope}-imports-only-allowed-places`,
+    severity: 'error',
+    comment,
+    from: { path },
+    to: {
+      couldNotResolve: false,
+      dependencyTypesNot: ['core'],
+      pathNot: [...destinations, ...SHARED_DESTINATION_PATTERNS],
+    },
+  },
+  {
+    name: `${scope}-imports-must-resolve`,
+    severity: 'error',
+    comment:
+      '解決できない import は使えません。import 先のファイルを作るか、import のパスを直してください。',
+    from: { path },
+    to: { couldNotResolve: true, path: UNRESOLVED_LOCAL_PATTERN },
+  },
+];
 
 const newAllowlistRules = ({ scope, path }) => {
   const production = allowlist[scope];
@@ -461,6 +510,20 @@ module.exports = {
         dependencyTypesNot: ['npm', 'npm-peer', 'npm-optional'],
       },
     },
+    ...newDestinationRules({
+      scope: 'src',
+      path: SOURCE_SCOPE_PATTERN,
+      destinations: ['^$1/'],
+      comment:
+        'src の外のファイルは import できません。src の中へ移してください。import できるのは、同じワークスペースの src、packages/*/src、許可されたパッケージだけです。',
+    }),
+    ...newDestinationRules({
+      scope: 'e2e',
+      path: E2E_SCOPE_PATTERN,
+      destinations: [E2E_DESTINATION_PATTERN],
+      comment:
+        'e2e から import できるのは、e2e の中（レポートの出力先を除く）、packages/*/src、許可されたパッケージだけです。e2e の中へ移してください。',
+    }),
     ...PACKAGE_SCOPES.flatMap(newAllowlistRules),
   ],
   options: {
