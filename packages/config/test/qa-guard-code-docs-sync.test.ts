@@ -305,6 +305,38 @@ describe('ガードの文面と、手順書が分岐に使う句の同期', () =
     },
   );
 
+  it.each([
+    {
+      branch: '「綴りだけが違う名前」',
+      end: '`forbidden_qa_artifact_tracked`',
+      frozen: 'frozenAliases',
+      added: 'addedAliases',
+    },
+    {
+      branch: '`tracked_link_or_submodule` は、',
+      end: '`project_not_at_git_root`',
+      frozen: 'frozenLinks',
+      added: 'addedLinks',
+    },
+  ])(
+    'keel-qa の $branch の直し方は、凍結し直すかどうかがガードの文面と同じである',
+    ({ branch, end, frozen, added }) => {
+      const [, section = ''] = readFileSync(
+        join(REPOSITORY_ROOT, '.claude/skills/keel-qa/SKILL.md'),
+        'utf8',
+      ).split(branch);
+      const [frozenGuide = '', addedGuide = ''] = section
+        .slice(0, section.indexOf(end))
+        .split(`「${ADDED_PHRASE}」`);
+
+      expect(reasons.get(frozen)).toContain('凍結し直してください');
+      expect(frozenGuide).toContain(`「${FROZEN_PHRASE}」`);
+      expect(frozenGuide).toContain('凍結し直す');
+      expect(reasons.get(added)).toContain('凍結し直さず');
+      expect(addedGuide).toContain('凍結し直さず');
+    },
+  );
+
   it.each(['tracked_link_or_submodule', 'project_not_at_git_root', 'qa_sha_not_ancestor'])(
     'L6 は、オーケストレーターが扱う %s の返却を、次の L5 へ渡さない',
     (code) => {
