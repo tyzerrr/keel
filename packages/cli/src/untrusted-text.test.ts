@@ -24,6 +24,7 @@ describe('formatUntrustedNames', () => {
   it.each([
     { name: '改行', text: 'a\nb', expected: '`"a\\nb"`' },
     { name: '囲みを閉じる記号', text: 'a`b', expected: '`"a\\u{60}b"`' },
+    { name: '表の列を分ける記号', text: '|a|', expected: '`"\\u{7c}a\\u{7c}"`' },
     { name: '行を分ける文字', text: 'a\u2028b\u2029c', expected: '`"a\\u{2028}b\\u{2029}c"`' },
     { name: '並びを変える文字', text: 'a\u202eb', expected: '`"a\\u{202e}b"`' },
     { name: '制御文字', text: 'a\u0085\u001bb', expected: '`"a\\u{85}\\u001bb"`' },
@@ -35,6 +36,7 @@ describe('formatUntrustedNames', () => {
 describe('formatUntrustedText', () => {
   it('長い文を 1,000 文字で切り、1 行の囲みにする', () => {
     expect(formatUntrustedText('a\n@b')).toBe('`"a\\n@b"`');
+    expect(formatUntrustedText('a | b')).toBe('`"a \\u{7c} b"`');
     expect(formatUntrustedText('x'.repeat(1_000))).toBe(`\`"${'x'.repeat(1_000)}"\``);
     expect(formatUntrustedText('x'.repeat(1_001))).toBe(`\`"${'x'.repeat(1_000)}…"\``);
   });

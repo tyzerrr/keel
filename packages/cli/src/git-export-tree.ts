@@ -258,6 +258,7 @@ const foldName = (path: string): string =>
 const verifyDistinctNames = (listing: string): Result<void, TreeExportError> => {
   const entries = listing
     .split('\0')
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
     .map((path) => ({ path, folded: foldName(path) }))
     .toSorted((left, right) => (left.folded < right.folded ? -1 : 1));
   const collided = entries.filter(
@@ -295,7 +296,7 @@ const writeTree = (
             name: 'ls-tree',
             indexFile,
             options: [],
-            args: ['-r', '-t', '-z', '--name-only', params.commit],
+            args: ['-r', '-t', '-z', params.commit],
           }),
         )
         .andThen(verifyDistinctNames)
