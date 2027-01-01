@@ -2254,6 +2254,16 @@ describe('verifyQaShaGuards (e2e/ の中の .git という名前)', () => {
     { path: 'e2e/.git/hidden.spec.ts', shown: 'e2e/.git', code: 'protected_e2e_modified' },
     { path: 'e2e/qa/a/.git/b/helper.ts', shown: 'e2e/qa/a/.git', code: 'protected_e2e_modified' },
     { path: 'patches/.git/a.patch', shown: 'patches/.git', code: 'protected_config_modified' },
+    {
+      path: 'e2e/node_modules/.git/helper.ts',
+      shown: 'e2e/node_modules/.git',
+      code: 'protected_e2e_modified',
+    },
+    {
+      path: 'e2e/node_modules/pkg/.git/helper.ts',
+      shown: 'e2e/node_modules/pkg/.git',
+      code: 'protected_e2e_modified',
+    },
   ])('git status に出ない $path を止め、外すと通す', async ({ path, shown, code }) => {
     const { cwd, qaSha } = createQaRepo();
     place(cwd, path);
@@ -2319,16 +2329,16 @@ describe('verifyQaShaGuards (e2e/ の中の .git という名前)', () => {
     });
   });
 
-  it('保護対象の外の .git と、node_modules の中の .git と、似た名前では止めない', async () => {
+  it('保護対象の外の .git（ルートの node_modules の中も）と、似た名前では止めない', async () => {
     const { cwd } = createQaRepo();
     place(cwd, 'e2e/.gitkeep');
     place(cwd, 'e2e/.github/a.ts');
     place(cwd, 'e2e/app.git/a.ts');
-    writeFileSync(join(cwd, 'e2e', '.gitignore'), 'node_modules\n');
     const qaSha = commitAll(cwd, 'qa: freeze');
     place(cwd, 'vendor/lib/.git');
     place(cwd, 'apps/web/.git/a.ts');
-    place(cwd, 'e2e/node_modules/.git/a.ts');
+    place(cwd, 'node_modules/.git/a.ts');
+    place(cwd, 'node_modules/pkg/.git/a.ts');
 
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
