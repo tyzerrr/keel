@@ -1,11 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cruise } from 'dependency-cruiser';
 import extractDepcruiseConfig from 'dependency-cruiser/config-utl/extract-depcruise-config';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { z } from 'zod';
 
 const presetPath = fileURLToPath(new URL('../presets/dependency-cruiser.cjs', import.meta.url));
 const depcruiseBin = fileURLToPath(new URL('../node_modules/.bin/depcruise', import.meta.url));
@@ -24,7 +25,10 @@ function createFixtureProject(files: Readonly<Record<string, string>>): string {
   return root;
 }
 
-async function runCruise(root: string, targets: readonly string[]): Promise<string[]> {
+async function listViolations(
+  root: string,
+  targets: readonly string[],
+): Promise<readonly { readonly rule: string; readonly from: string }[]> {
   const config = await extractDepcruiseConfig(presetPath);
   const result = await cruise([...targets], {
     ...config.options,
@@ -37,7 +41,11 @@ async function runCruise(root: string, targets: readonly string[]): Promise<stri
   if (typeof result.output === 'string') {
     return [];
   }
-  return result.output.summary.violations.map((v) => v.rule.name);
+  return result.output.summary.violations.map(({ rule, from }) => ({ rule: rule.name, from }));
+}
+
+async function runCruise(root: string, targets: readonly string[]): Promise<string[]> {
+  return (await listViolations(root, targets)).map(({ rule }) => rule);
 }
 
 describe('dependency-cruiser preset loading', () => {
@@ -1263,6 +1271,20 @@ const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> =
     'apps/api/src/adapter/di/container.ts':
       "import { createKeelQaApp } from '@keel/runtime/qa';\nexport const bad = createKeelQaApp;\n",
   },
+  'no-runtime-archive-outside-archive-repositories': {
+    'apps/api/src/adapter/infrastructure/db/repositories/client-repository.ts':
+      "import { createScopedArchiveReader } from '@keel/runtime/archive';\nexport const bad = createScopedArchiveReader;\n",
+  },
+  'api-archive-repositories-only-from-di': {
+    'apps/api/src/adapter/infrastructure/db/repositories/client-archive-repository.ts':
+      'export const clientArchiveRepository = {};\n',
+    'apps/api/src/adapter/infrastructure/db/repositories/invoice-repository.ts':
+      "import { clientArchiveRepository } from './client-archive-repository.ts';\nexport const bad = clientArchiveRepository;\n",
+  },
+  'api-repository-tests-no-fake-database': {
+    'apps/api/src/adapter/infrastructure/db/repositories/client-repository.test.ts':
+      "import { createFakeKeelDatabase } from '@keel/runtime/testing';\nexport const bad = createFakeKeelDatabase;\n",
+  },
   'api-usecase-interactor-tests-only-own-subject': {
     'apps/api/src/usecase/interactors/invoice-interactor.ts':
       'export const listInvoices = () => [];\n',
@@ -1848,8 +1870,24 @@ const repositoryConfigPath = fileURLToPath(
   new URL('../../../.dependency-cruiser.cjs', import.meta.url),
 );
 
-async function runRepositoryCruise(root: string, targets: readonly string[]): Promise<string[]> {
-  const config = await extractDepcruiseConfig(repositoryConfigPath);
+const RUNTIME_MANIFEST = 'packages/runtime/package.json';
+
+const RUNTIME_ENTRY_ENVIRONMENTS = 'packages/runtime/entry-environments.json';
+
+const readRepositoryFile = (path: string): string =>
+  readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
+
+const readRuntimeExports = () =>
+  z
+    .object({ exports: z.record(z.string(), z.unknown()) })
+    .parse(JSON.parse(readRepositoryFile(RUNTIME_MANIFEST))).exports;
+
+async function runRepositoryCruise(
+  root: string,
+  targets: readonly string[],
+  configPath = repositoryConfigPath,
+): Promise<string[]> {
+  const config = await extractDepcruiseConfig(configPath);
   const result = await cruise([...targets], {
     ...config.options,
     baseDir: root,
@@ -1863,6 +1901,25 @@ async function runRepositoryCruise(root: string, targets: readonly string[]): Pr
   }
   return result.output.summary.violations.map((v) => v.rule.name);
 }
+
+describe.each([
+  ['プリセット dependency-cruiser.cjs', presetPath],
+  ['ルート .dependency-cruiser.cjs', repositoryConfigPath],
+])('%s の規則の強さ', (_label, configPath) => {
+  it('forbidden の全部の規則の severity が error である', async () => {
+    const { forbidden = [] } = await extractDepcruiseConfig(configPath);
+    const weakRules = forbidden.flatMap(({ name, severity = '指定なし' }) =>
+      severity === 'error' ? [] : [{ name, severity }],
+    );
+    expect(forbidden.length).toBeGreaterThan(0);
+    expect(weakRules).toEqual([]);
+  });
+
+  it('forbidden の外に規則を置く allowed・required が無い', async () => {
+    const { allowed, required } = await extractDepcruiseConfig(configPath);
+    expect({ allowed, required }).toEqual({ allowed: undefined, required: undefined });
+  });
+});
 
 describe('repository dependency-cruiser (package-testing-dir-only-in-tests)', () => {
   const testingHelpers = {
@@ -1927,6 +1984,122 @@ describe('repository dependency-cruiser (package-testing-dir-only-in-tests)', ()
 
     const violations = await runRepositoryCruise(root, ['packages']);
     expect(violations).not.toContain('package-testing-dir-only-in-tests');
+  });
+});
+
+describe('repository dependency-cruiser (ui-runtime-browser-subpaths-only)', () => {
+  const runtimeSources = {
+    'packages/runtime/src/table.ts': 'export const keelBaseColumns = () => {};\n',
+  };
+  const installedRuntime = {
+    'node_modules/@keel/runtime/package.json': JSON.stringify({
+      name: '@keel/runtime',
+      type: 'module',
+      main: './dist/index.js',
+      exports: {
+        '.': './dist/index.js',
+        './archive': './dist/archive.js',
+        './future': './dist/future.js',
+        './http-error': './dist/http-error.type.js',
+        './idempotency': './dist/idempotency.browser.js',
+      },
+    }),
+    'node_modules/@keel/runtime/dist/index.js': 'export const createKeelDatabase = () => {};\n',
+    'node_modules/@keel/runtime/dist/archive.js':
+      'export const createScopedArchiveReader = () => {};\n',
+    'node_modules/@keel/runtime/dist/future.js': 'export const future = () => {};\n',
+    'node_modules/@keel/runtime/dist/http-error.type.js':
+      'export const ApiErrorResponseSchema = {};\n',
+    'node_modules/@keel/runtime/dist/idempotency.browser.js':
+      'export const parseIdempotencyKey = () => {};\n',
+  };
+  const resolutions = [
+    ['ルートが dist に解決される場合', installedRuntime],
+    ['解決できない場合', {}],
+  ] as const;
+  const forbiddenImports = [
+    [
+      'サーバー専用のサブパス',
+      "import { createScopedArchiveReader } from '@keel/runtime/archive';\nexport const bad = createScopedArchiveReader;\n",
+    ],
+    [
+      'ルートからの型だけの import',
+      "import type { AppError } from '@keel/runtime';\nexport type Bad = AppError;\n",
+    ],
+    [
+      '@keel/runtime の exports に無いサブパス',
+      "import { future } from '@keel/runtime/future';\nexport const bad = future;\n",
+    ],
+    [
+      '相対パス',
+      "import { keelBaseColumns } from '../../runtime/src/table.ts';\nexport const bad = keelBaseColumns;\n",
+    ],
+  ] as const;
+
+  it.each(
+    resolutions.flatMap(([resolution, installed]) =>
+      forbiddenImports.map(([label, code]) => [label, resolution, installed, code] as const),
+    ),
+  )(
+    'packages/ui/src からの @keel/runtime の import を禁止する: %s（%s）',
+    async (_label, _resolution, installed, code) => {
+      const root = createFixtureProject({
+        ...installed,
+        ...runtimeSources,
+        'packages/ui/src/bad.ts': code,
+      });
+
+      expect(await runRepositoryCruise(root, ['packages'])).toEqual([
+        'ui-runtime-browser-subpaths-only',
+      ]);
+    },
+  );
+
+  it.each(resolutions)(
+    'ブラウザから使えるサブパスの import と、runtime の中の import は許可する（%s）',
+    async (_label, installed) => {
+      const root = createFixtureProject({
+        ...installed,
+        ...runtimeSources,
+        'packages/ui/src/use-app-mutation.ts':
+          "import { ApiErrorResponseSchema } from '@keel/runtime/http-error';\nimport { parseIdempotencyKey } from '@keel/runtime/idempotency';\nexport const ok = [ApiErrorResponseSchema, parseIdempotencyKey];\n",
+        'packages/runtime/src/keel-table.ts':
+          "import { keelBaseColumns } from './table.ts';\nexport const ok = keelBaseColumns;\n",
+      });
+
+      expect(await runRepositoryCruise(root, ['packages'])).toEqual([]);
+    },
+  );
+});
+
+describe('@keel/runtime の入口の分類（ブラウザ可／サーバー専用）', () => {
+  it('exports のすべての入口が、どちらか片方の一覧にちょうど 1 回だけ載っている', () => {
+    const { browser, serverOnly } = z
+      .object({ browser: z.array(z.string()), serverOnly: z.array(z.string()) })
+      .strict()
+      .parse(JSON.parse(readRepositoryFile(RUNTIME_ENTRY_ENVIRONMENTS)));
+
+    expect([...browser, ...serverOnly].toSorted()).toEqual(
+      Object.keys(readRuntimeExports()).toSorted(),
+    );
+  });
+
+  it('exports に足しただけで分類していない入口は、packages/ui/src から import できない', async () => {
+    const root = createFixtureProject({
+      '.dependency-cruiser.cjs': readRepositoryFile('.dependency-cruiser.cjs'),
+      [RUNTIME_ENTRY_ENVIRONMENTS]: readRepositoryFile(RUNTIME_ENTRY_ENVIRONMENTS),
+      [RUNTIME_MANIFEST]: JSON.stringify({
+        exports: { ...readRuntimeExports(), './future': './dist/future.js' },
+      }),
+      'packages/ui/src/bad.ts':
+        "import { future } from '@keel/runtime/future';\nexport const bad = future;\n",
+      'packages/ui/src/ok.ts':
+        "import { ApiErrorResponseSchema } from '@keel/runtime/http-error';\nexport const ok = ApiErrorResponseSchema;\n",
+    });
+
+    expect(
+      await runRepositoryCruise(root, ['packages'], join(root, '.dependency-cruiser.cjs')),
+    ).toEqual(['ui-runtime-browser-subpaths-only']);
   });
 });
 
@@ -2047,5 +2220,144 @@ describe('dependency-cruiser preset (@keel/runtime/qa boundary)', () => {
 
     const violations = await runCruise(root, ['apps/api/src', 'apps/web/src']);
     expect(violations).toEqual([]);
+  });
+});
+
+describe('dependency-cruiser preset (api-repository-tests-no-fake-database)', () => {
+  const RULE = 'api-repository-tests-no-fake-database';
+  const INFRASTRUCTURE = 'apps/api/src/adapter/infrastructure';
+  const REPOSITORY_TEST = `${INFRASTRUCTURE}/db/repositories/client-repository.test.ts`;
+  const VALUE_IMPORT =
+    "import { createFakeKeelDatabase } from '@keel/runtime/testing';\nexport const db = createFakeKeelDatabase;\n";
+  const runtimeTestingPackage = {
+    'node_modules/@keel/runtime/package.json': JSON.stringify({
+      name: '@keel/runtime',
+      type: 'module',
+      exports: { '.': './dist/index.js', './testing': './dist/testing.js' },
+    }),
+    'node_modules/@keel/runtime/dist/index.js': 'export const createKeelDatabase = () => {};\n',
+    'node_modules/@keel/runtime/dist/testing.js':
+      'export const createFakeKeelDatabase = () => {};\n',
+  };
+
+  describe.each([
+    ['インストール済み', runtimeTestingPackage],
+    ['未インストール', {}],
+  ])('@keel/runtime が%s', (_label, installed) => {
+    it('リポジトリ・スキーマのテストからの import を、置き場所・拡張子・書き方によらず禁止する', async () => {
+      const files = {
+        [REPOSITORY_TEST]: VALUE_IMPORT,
+        [`${INFRASTRUCTURE}/db/repositories/client-repository.spec.ts`]: VALUE_IMPORT,
+        [`${INFRASTRUCTURE}/db/repositories/client-repository.test.tsx`]: VALUE_IMPORT,
+        [`${INFRASTRUCTURE}/db/repositories/billing/invoice-repository.test.ts`]: VALUE_IMPORT,
+        [`${INFRASTRUCTURE}/db/schema.test.ts`]: VALUE_IMPORT,
+        [`${INFRASTRUCTURE}/mail/mailer.test.ts`]: VALUE_IMPORT,
+        [`${INFRASTRUCTURE}/db/type-only.test.ts`]:
+          "import type { createFakeKeelDatabase } from '@keel/runtime/testing';\nexport type Db = ReturnType<typeof createFakeKeelDatabase>;\n",
+        [`${INFRASTRUCTURE}/db/dynamic.test.ts`]:
+          "export const load = () => import('@keel/runtime/testing');\n",
+        [`${INFRASTRUCTURE}/db/other-names.test.ts`]:
+          "import { createFakeRepositories, readTxNow } from '@keel/runtime/testing';\nexport const names = [createFakeRepositories, readTxNow];\n",
+      };
+      const root = createFixtureProject({ ...installed, ...files });
+
+      const violations = await listViolations(root, ['apps/api/src']);
+
+      expect(violations.toSorted((a, b) => a.from.localeCompare(b.from))).toEqual(
+        Object.keys(files)
+          .toSorted((a, b) => a.localeCompare(b))
+          .map((from) => ({ rule: RULE, from })),
+      );
+    });
+
+    it.each([
+      [
+        '同じディレクトリのテスト名の補助ファイル',
+        `${INFRASTRUCTURE}/db/repositories/fake.test.ts`,
+      ],
+      ['同じディレクトリのテスト名でない補助ファイル', `${INFRASTRUCTURE}/db/repositories/fake.ts`],
+      [
+        'infrastructure の外のテスト名の補助ファイル',
+        'apps/api/src/usecase/interfaces/fake.test.ts',
+      ],
+    ])('%s を経由した import も禁止する', async (_name, helperPath) => {
+      const root = createFixtureProject({
+        ...installed,
+        [helperPath]: VALUE_IMPORT,
+        [REPOSITORY_TEST]: `import { db } from '${relative(dirname(REPOSITORY_TEST), helperPath).replace(/^(?!\.)/, './')}';\nexport const x = db;\n`,
+      });
+
+      const violations = await listViolations(root, ['apps/api/src']);
+
+      expect(violations).toContainEqual({ rule: RULE, from: REPOSITORY_TEST });
+    });
+  });
+
+  it.each([
+    ['node_modules の dist', '@keel/runtime/dist/testing.js'],
+    [
+      'ワークスペースの packages/runtime/src',
+      '../../../../../../../packages/runtime/src/testing.ts',
+    ],
+  ])('%s のファイルに解決される import も禁止する', async (_name, specifier) => {
+    const root = createFixtureProject({
+      ...runtimeTestingPackage,
+      'packages/runtime/src/testing.ts': 'export const createFakeKeelDatabase = () => {};\n',
+      [REPOSITORY_TEST]: `import { createFakeKeelDatabase } from '${specifier}';\nexport const db = createFakeKeelDatabase;\n`,
+    });
+
+    expect(await listViolations(root, ['apps/api/src'])).toContainEqual({
+      rule: RULE,
+      from: REPOSITORY_TEST,
+    });
+  });
+
+  it('ほかの層のテスト（HTTP・ユースケース・QA・配線）からの import は許可する', async () => {
+    const root = createFixtureProject({
+      ...runtimeTestingPackage,
+      'apps/api/src/app.test.ts': VALUE_IMPORT,
+      'apps/api/src/usecase/interactors/client-interactor.test.ts': VALUE_IMPORT,
+      'apps/api/src/adapter/presentation/routes/clients.test.ts': VALUE_IMPORT,
+      'apps/api/src/adapter/di/container.test.ts': VALUE_IMPORT,
+      'apps/api/src/__qa/qa-app.test.ts': VALUE_IMPORT,
+    });
+
+    expect(await listViolations(root, ['apps/api/src'])).toEqual([]);
+  });
+
+  it('PGlite と本物のリポジトリで書いたリポジトリのテストは許可する', async () => {
+    const root = createFixtureProject({
+      ...runtimeTestingPackage,
+      'node_modules/@electric-sql/pglite/package.json':
+        '{"name":"@electric-sql/pglite","main":"index.js"}\n',
+      'node_modules/@electric-sql/pglite/index.js': 'exports.PGlite = function PGlite() {};\n',
+      'node_modules/drizzle-orm/package.json': '{"name":"drizzle-orm","main":"index.js"}\n',
+      'node_modules/drizzle-orm/index.js': 'exports.sql = {};\n',
+      'node_modules/drizzle-orm/pglite/index.js': 'exports.drizzle = function drizzle() {};\n',
+      [`${INFRASTRUCTURE}/db/repositories/client-repository.ts`]:
+        "import { createKeelDatabase } from '@keel/runtime';\nexport const newClientRepository = createKeelDatabase;\n",
+      [REPOSITORY_TEST]:
+        "import { PGlite } from '@electric-sql/pglite';\nimport { createKeelDatabase } from '@keel/runtime';\nimport { drizzle } from 'drizzle-orm/pglite';\nimport { newClientRepository } from './client-repository.ts';\nexport const x = [PGlite, createKeelDatabase, drizzle, newClientRepository];\n",
+    });
+
+    expect(await listViolations(root, ['apps/api/src'])).toEqual([]);
+  });
+
+  it('テストではない infrastructure のファイルは、この規則では報告しない（ESLint の no-runtime-testing-import が受け持つ）', async () => {
+    const root = createFixtureProject({
+      ...runtimeTestingPackage,
+      [`${INFRASTRUCTURE}/db/client.ts`]: VALUE_IMPORT,
+    });
+
+    expect(await listViolations(root, ['apps/api/src'])).toEqual([]);
+  });
+
+  it('案内文は、止める範囲と直し方を伝える', async () => {
+    const config = await extractDepcruiseConfig(presetPath);
+    const comment = config.forbidden?.find(({ name }) => name === RULE)?.comment;
+
+    expect(comment).toContain('@keel/runtime/testing');
+    expect(comment).toContain('apps/api/src/adapter/infrastructure/**');
+    expect(comment).toContain('PGlite');
   });
 });

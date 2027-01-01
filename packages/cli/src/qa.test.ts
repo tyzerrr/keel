@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { newInternalError, newInvalidArgumentError } from '@keel/runtime';
 import { err, errAsync, ok, okAsync } from 'neverthrow';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { runCli } from './cli.ts';
 import type { CliIo } from './cli.type.ts';
 import { extractFeatureMap } from './featuremap.ts';
@@ -202,8 +202,14 @@ const newCheckResult = (name: string, override: StepOverride): CheckResult => {
 const readGitSubcommand = (args: readonly string[]): string =>
   args.find((arg) => !arg.startsWith('-') && !arg.includes('=')) ?? '';
 
-const stepKey = (params: ExecParams): string =>
-  params.name === 'git' ? `git:${readGitSubcommand(params.args)}` : params.name;
+const stepKey = (params: ExecParams): string => {
+  if (params.name !== 'git') {
+    return params.name;
+  }
+  return params.args.some((arg) => arg.startsWith('--is-inside-work-tree'))
+    ? 'git:is-inside-work-tree'
+    : `git:${readGitSubcommand(params.args)}`;
+};
 
 const createWorld = (options: WorldOptions = {}): World => {
   const cwd = options.cwd ?? createProject(options.config);
@@ -236,6 +242,7 @@ const createWorld = (options: WorldOptions = {}): World => {
       ),
     },
     'docker-compose-ps': { stdout: 'postgres\n' },
+    'git:is-inside-work-tree': { stdout: 'true' },
     ...options.steps,
   };
 
@@ -301,7 +308,7 @@ const createWorld = (options: WorldOptions = {}): World => {
     ...(options.extractFeatureMap === undefined
       ? {}
       : { extractFeatureMap: options.extractFeatureMap }),
-    homeDir: options.homeDir ?? DirectoryPathSchema.parse('/home/tester'),
+    homeDir: options.homeDir ?? DirectoryPathSchema.parse(createProject()),
   };
   return { cwd, runsDir, calls, daemons, kills, portChecks, lockSnapshots, deps };
 };
@@ -375,6 +382,7 @@ describe('runQa の正常系ライフサイクル', () => {
     expect(world.calls.map((call) => call.name)).toEqual([
       'git-rev-parse',
       'git-status',
+      'git-status-keel',
       'git-common-dir',
       'git-remote',
       'docker-compose-up',
@@ -396,7 +404,7 @@ describe('runQa の正常系ライフサイクル', () => {
         pid: 4242,
         pgids: [9101, 9102],
         runId: RUN_ID,
-        acquiredAt: '1970-01-01T00:00:00.010Z',
+        acquiredAt: '1970-01-01T00:00:00.000Z',
       }),
     );
     expect(existsSync(join(world.cwd, RUN_DIR, 'report.json'))).toBe(true);
@@ -699,7 +707,7 @@ describe('runQa の PREFLIGHT 失敗', () => {
 
   it('保護パスの改ざんは protectedDiff 付きで exit 6', async () => {
     const world = createWorld({
-      steps: { 'git:diff': { stdout: 'e2e/qa/invoice.qa.spec.ts\n' } },
+      steps: { 'git:diff': { stdout: 'e2e/qa/invoice.qa.spec.ts\0' } },
     });
     const report = await run(world, { qaSha: QA_SHA });
     expect(report).toMatchObject({
@@ -958,6 +966,87 @@ describe('runQa の実行記録の保存先', () => {
     expect(readdirSync(join(world.runsDir, 'local'))).toEqual([
       expect.stringMatching(/^invoice-[0-9a-f]{8}$/),
     ]);
+  });
+
+  it('.keel/ を無視していないリポジトリで 2 回流しても、git.dirty は false のまま', async () => {
+    const repo = createRepo();
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-q', '-m', 'ignore');
+    const second = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+
+    const reports = [
+      await run(createWorld({ cwd: repo, realGit: true })),
+      await run(createWorld({ cwd: repo, realGit: true, runId: second })),
+    ];
+
+    expect(reports.map((report) => report.git.dirty)).toEqual([false, false]);
+  });
+
+  it('.keel/ の下でも、Git が追跡しているファイルの変更は git.dirty に数える', async () => {
+    const repo = createRepo();
+    mkdirSync(join(repo, '.keel'));
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(repo, '.keel', 'tracked.txt'), 'committed\n');
+    git(repo, 'add', '.gitignore', '.keel/tracked.txt');
+    git(repo, 'commit', '-q', '-m', 'track');
+    const second = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+
+    const clean = await run(createWorld({ cwd: repo, realGit: true }));
+    writeFileSync(join(repo, '.keel', 'tracked.txt'), 'edited\n');
+    const edited = await run(createWorld({ cwd: repo, realGit: true, runId: second }));
+
+    expect([clean.git.dirty, edited.git.dirty]).toEqual([false, true]);
+  });
+
+  it('.keel/ の外の変更は、未追跡のファイルでも追跡しているファイルでも git.dirty に数える', async () => {
+    const repo = createRepo();
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-q', '-m', 'ignore');
+    const second = QaRunIdSchema.parse('qr_20261220_100000_c0ffee');
+    const third = QaRunIdSchema.parse('qr_20261220_110000_c0ffee');
+
+    const clean = await run(createWorld({ cwd: repo, realGit: true }));
+    writeFileSync(join(repo, 'untracked.txt'), 'new\n');
+    const untracked = await run(createWorld({ cwd: repo, realGit: true, runId: second }));
+    rmSync(join(repo, 'untracked.txt'));
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\ndist/\n');
+    const edited = await run(createWorld({ cwd: repo, realGit: true, runId: third }));
+
+    expect([clean.git.dirty, untracked.git.dirty, edited.git.dirty]).toEqual([false, true, true]);
+  });
+
+  it('Git のルートに無い案件は、--qa-sha が無ければ今までどおり動き、あれば置き場所を理由に止まる', async () => {
+    const repo = createRepo('git@github.com:acme/invoice.git');
+    const project = join(repo, 'projects', 'billing');
+    mkdirSync(project, { recursive: true });
+    const world = createWorld({ cwd: project, realGit: true });
+
+    expect(await run(world)).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      guard: { ok: true, qaSha: null, protectedDiff: [] },
+    });
+    const started = join(world.runsDir, 'github.com/acme/invoice', RUN_ID, 'started.json');
+    expect(QaRunStartSchema.parse(JSON.parse(readFileSync(started, 'utf8'))).projectPath).toBe(
+      'projects/billing',
+    );
+
+    const qaSha = git(repo, 'rev-parse', 'HEAD');
+    const guarded = createWorld({
+      cwd: project,
+      realGit: true,
+      runId: QaRunIdSchema.parse('qr_20261220_100000_c0ffee'),
+    });
+    const report = await run(guarded, { qaSha });
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 6,
+      error: { phase: 'PREFLIGHT', code: 'project_not_at_git_root' },
+      guard: { ok: false, qaSha, protectedDiff: [] },
+    });
+    expectCollectAndTeardown(guarded, report);
   });
 
   it('ロックを取れなかった実行は、保存先に跡を残さない', async () => {
@@ -1293,10 +1382,14 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
 });
 
 describe('runQa が結果に残す文字列のローカルパスの秘匿', () => {
-  const HOME = DirectoryPathSchema.parse('/home/tester');
+  const HOME = DirectoryPathSchema.parse(mkdtempSync(join(tmpdir(), 'keel-qa-home-')));
   const HOME_FILE = `${HOME}/work/app/a.ts:1:2`;
   const REDACTED_FILE = '~/work/app/a.ts:1:2';
   const OFFSETS = [1, HOME.length - 2, HOME.length - 1];
+
+  afterAll(() => {
+    rmSync(HOME, { recursive: true, force: true });
+  });
 
   const createHomeWorld = (options: WorldOptions = {}): World =>
     createWorld({ homeDir: HOME, ...options });
@@ -2056,7 +2149,7 @@ describe('runCli qa run --json', () => {
     expect(world.calls).toEqual([]);
   });
 
-  it('keel qa のみでは使い方を表示し、keel 単体では 3 行の使い方を表示する', async () => {
+  it('keel qa のみでは使い方を表示し、keel 単体では qa seed を含む 4 行の使い方を表示する', async () => {
     const qa = newCapturedIo();
     await runCli(['qa'], qa.io);
     expect(qa.stdout()).toContain('Usage: keel qa run [--json]');
@@ -2064,7 +2157,7 @@ describe('runCli qa run --json', () => {
     const root = newCapturedIo();
     await runCli([], root.io);
     expect(root.stdout()).toBe(
-      'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n',
+      'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n       keel qa seed [options]\n',
     );
   });
 });

@@ -260,26 +260,34 @@ export const mapWriteDatabaseError = (
       : mapDatabaseError(cause);
 };
 
-const scopedWhere = (
+const wrapConditions = (conditions: readonly (SQL | undefined)[]): readonly (SQL | undefined)[] =>
+  conditions.map((condition) => (condition === undefined ? undefined : sql`(${condition})`));
+
+const tenantWhere = (
   table: KeelTable,
   tenantId: TenantId,
   ...extra: readonly (SQL | undefined)[]
-): SQL | undefined =>
-  and(
-    eq(table.tenantId, tenantId),
-    isNull(table.deletedAt),
-    ...extra.map((condition) => (condition === undefined ? undefined : sql`(${condition})`)),
-  );
+): SQL | undefined => and(eq(table.tenantId, tenantId), ...wrapConditions(extra));
+
+const scopedWhere: typeof tenantWhere = (table, tenantId, ...extra) =>
+  and(eq(table.tenantId, tenantId), isNull(table.deletedAt), ...wrapConditions(extra));
+
+const WHERE_BY_READ_SCOPE = {
+  active: scopedWhere,
+  withDeleted: tenantWhere,
+} as const satisfies Readonly<Record<'active' | 'withDeleted', typeof tenantWhere>>;
 
 const firstOrNotFound = <TRow>(rows: readonly TRow[]): Result<TRow, NotFoundError> => {
   const row = rows[0];
   return row === undefined ? err(newNotFoundError()) : ok(row);
 };
 
-const newScopedReader = <TTable extends KeelTable>(
+export const newScopedReader = <TTable extends KeelTable>(
   tx: RoTxContext,
   table: TTable,
+  readScope: keyof typeof WHERE_BY_READ_SCOPE = 'active',
 ): ScopedReader<ScopedRecordId<TTable>, ScopedRepoRow<TTable>> => {
+  const readWhere = WHERE_BY_READ_SCOPE[readScope];
   const baseTable: PgTable = table;
   const columns: ScopedTableColumns<TTable> = getTableColumns(table);
 
@@ -292,7 +300,7 @@ const newScopedReader = <TTable extends KeelTable>(
       .select(columns)
       .from(baseTable)
       .$dynamic()
-      .where(scopedWhere(table, tenantId, where))
+      .where(readWhere(table, tenantId, where))
       .orderBy(...orderBy, asc(table.id));
 
   return {
@@ -304,7 +312,7 @@ const newScopedReader = <TTable extends KeelTable>(
               .select(columns)
               .from(baseTable)
               .$dynamic()
-              .where(scopedWhere(table, tenantId, eq(table.id, id)))
+              .where(readWhere(table, tenantId, eq(table.id, id)))
               .limit(1),
             mapDatabaseError,
           ),
@@ -344,7 +352,7 @@ const newScopedReader = <TTable extends KeelTable>(
             executor
               .select({ value: drizzleCount() })
               .from(baseTable)
-              .where(scopedWhere(table, tenantId, where)),
+              .where(readWhere(table, tenantId, where)),
             mapReadDatabaseError,
           ),
         )

@@ -5,6 +5,8 @@ const allowlist = require('./dependency-allowlist.cjs');
 const API_ENTRYPOINT_PATTERN = '^apps/api/src/(app|index|main|qa-main|openapi-print)(\\.type)?\\.ts$';
 const TEST_SOURCE_FILE_PATTERN = '\\.(test|spec)\\.[cm]?[jt]sx?$';
 const TEST_TARGET_FILE_PATTERN = '\\.(test|spec)\\.(?:d\\.)?[cm]?[jt]sx?$';
+const ARCHIVE_REPOSITORY_PATTERN =
+  '^apps/api/src/adapter/infrastructure/db/repositories/[^/]+-archive-repository\\.ts$';
 
 const PACKAGE_SCOPES = [
   { scope: 'web', path: '^apps/web/src/' },
@@ -237,6 +239,35 @@ module.exports = {
       },
       to: {
         path: '(^|/)(@keel/runtime/qa(/|$)|(@keel|packages)/runtime/(dist|src)/qa(\\.|/|$))',
+      },
+    },
+    {
+      name: 'no-runtime-archive-outside-archive-repositories',
+      severity: 'error',
+      comment:
+        'The reader that includes soft-deleted rows must only be imported from apps/api/src/adapter/infrastructure/db/repositories/*-archive-repository.ts or test files; read active rows with the default scoped reader',
+      from: { pathNot: `${ARCHIVE_REPOSITORY_PATTERN}|${TEST_SOURCE_FILE_PATTERN}` },
+      to: {
+        path: '(^|/)(@keel/runtime/archive(/|$)|(@keel|packages)/runtime/(dist|src)/archive(\\.|/|$))',
+      },
+    },
+    {
+      name: 'api-archive-repositories-only-from-di',
+      severity: 'error',
+      comment:
+        '*-archive-repository.ts returns soft-deleted rows and must only be imported from adapter/di or test files, never borrowed by another repository',
+      from: { pathNot: `^apps/api/src/adapter/di/|${TEST_SOURCE_FILE_PATTERN}` },
+      to: { path: ARCHIVE_REPOSITORY_PATTERN },
+    },
+    {
+      name: 'api-repository-tests-no-fake-database',
+      severity: 'error',
+      comment:
+        'Tests under apps/api/src/adapter/infrastructure/** must not reach anything in @keel/runtime/testing (createFakeKeelDatabase, createFakeRepositories, readTxNow), directly or through a helper file; run the real repository against PGlite instead',
+      from: { path: `^apps/api/src/adapter/infrastructure/.*${TEST_SOURCE_FILE_PATTERN}` },
+      to: {
+        path: '(^|/)(@keel/runtime/testing(/|$)|(@keel|packages)/runtime/(dist|src)/testing(\\.|/|$))',
+        reachable: true,
       },
     },
     {
