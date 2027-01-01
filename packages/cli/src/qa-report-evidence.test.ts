@@ -16,9 +16,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { okAsync } from 'neverthrow';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QaRunIdSchema, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
 import { QaReportAttemptHistorySchema } from './qa-attempts-report.type.ts';
+import { QaGitShaSchema } from './qa-env.type.ts';
 import {
   newQaEvidenceArchive,
   newQaEvidenceHistory,
@@ -36,6 +37,7 @@ import { classifyQaReportVerdict } from './qa-report.ts';
 import { QaRepositoryNameSchema } from './qa-report-command.type.ts';
 import { describeQaReportEvidenceIssue, publishQaReportEvidence } from './qa-report-evidence.ts';
 import type { QaReportEvidenceIssue } from './qa-report-evidence.type.ts';
+import { openQaRunDir } from './qa-run-store.ts';
 import { CheckResultSchema, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
 import { newQaZip } from './testing/qa-zip.ts';
 
@@ -184,9 +186,13 @@ const newArchive = (kind: QaEvidenceKind, params: RunParams = {}) => {
   }).content;
 };
 
+const ORIGINAL_UMASK = process.umask();
+
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  process.umask(ORIGINAL_UMASK);
   tempDirs.splice(0).forEach((dir) => {
     rmSync(dir, { recursive: true, force: true });
   });
@@ -196,7 +202,7 @@ const createRunDir = (): string => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'keel-qa-report-evidence-')));
   tempDirs.push(root);
   const runDir = join(root, RUN_ID);
-  mkdirSync(runDir);
+  mkdirSync(runDir, { mode: 0o700 });
   writeFileSync(join(runDir, 'report.json'), JSON.stringify(newReport()));
   writeFileSync(join(runDir, 'api.log'), `token ${SECRET}`);
   return runDir;
@@ -384,6 +390,77 @@ describe('publishQaReportEvidence の流れ', () => {
     expect(result).toMatchObject({
       receipt: { sha256: newSha256(readFileSync(bundlePathOf(runDir, 'full'))) },
     });
+  });
+});
+
+describe('publishQaReportEvidence の置き場所', () => {
+  const git: ExecRunner = ({ name, args }) =>
+    okAsync(
+      CheckResultSchema.parse({
+        status: 'passed',
+        ok: true,
+        name,
+        durationMs: 1,
+        exitCode: 0,
+        stdout: args.some((arg) => arg === 'remote')
+          ? 'origin\tgit@github.com:example/app.git (fetch)\n'
+          : '.git\n\n',
+        stderr: '',
+      }),
+    );
+
+  it.each(
+    [0o022, 0o002].flatMap((umask) =>
+      [0o755, 0o750, 0o700].map((home) => ({
+        umask,
+        home,
+        label: `umask ${umask.toString(8)}、ホーム ${home.toString(8)}`,
+      })),
+    ),
+  )(
+    'keel qa run が利用者のホームの下に作った保存先なら、そのまま上げる（$label）',
+    async ({ umask, home }) => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), 'keel-qa-report-evidence-')));
+      tempDirs.push(root);
+      const homeDir = join(root, 'home');
+      const project = join(root, 'project');
+      process.umask(umask);
+      mkdirSync(homeDir);
+      chmodSync(homeDir, home);
+      mkdirSync(join(project, '.git'), { recursive: true });
+      const opened = await openQaRunDir(
+        {
+          args: {
+            cwd: DirectoryPathSchema.parse(project),
+            qaSha: QaShaSchema.parse(QA_SHA),
+            spec: null,
+            grep: null,
+          },
+          runId: QaRunIdSchema.parse(RUN_ID),
+          git: { sha: QaGitShaSchema.parse(HEAD), dirty: false },
+        },
+        { exec: git, env: {}, homeDir: DirectoryPathSchema.parse(homeDir), now: () => 0 },
+      );
+      const github = createGitHub();
+      const runDir = opened._unsafeUnwrap();
+      writeFileSync(join(runDir, 'report.json'), JSON.stringify(newReport()));
+
+      const first = await publish(github, runDir);
+      const second = await publish(github, runDir);
+
+      expect(first._unsafeUnwrap()).toMatchObject({ receipt: { method: 'uploaded' } });
+      expect(second._unsafeUnwrap()).toMatchObject({ receipt: { method: 'reused' } });
+    },
+  );
+
+  it('誰でも書けるが他人の物は動かせない場所（1777）の下でも、自分の保存先なら上げる', async () => {
+    const github = createGitHub();
+    const runDir = createRunDir();
+    chmodSync(join(runDir, '..'), 0o1777);
+
+    const result = await publish(github, runDir);
+
+    expect(result._unsafeUnwrap()).toMatchObject({ receipt: { method: 'uploaded' } });
   });
 });
 
@@ -620,6 +697,162 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     },
   );
 
+  const openDirectory = (path: string, mode: number): void => {
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    chmodSync(path, mode);
+  };
+
+  const PRESENCES = ['ある', '無い'] as const;
+
+  it.each(
+    PRESENCES.flatMap((presence) =>
+      [
+        { directory: 'evidence/full', mode: 0o777 },
+        { directory: 'evidence/full', mode: 0o1777 },
+        { directory: 'evidence', mode: 0o777 },
+        { directory: 'evidence', mode: 0o720 },
+        { directory: 'evidence', mode: 0o702 },
+        { directory: 'evidence', mode: 0o1777 },
+      ].map((params) => ({ ...params, presence, label: params.mode.toString(8) })),
+    ),
+  )(
+    '$directory が先に $label なら、前のまとめが$presenceときも、1 回目から上げず、書かない',
+    async ({ directory, mode, presence }) => {
+      const github = createGitHub();
+      const runDir = createRunDir();
+      const bundles = presence === 'ある' ? [newArchive('full')] : [];
+      bundles.forEach((content) => {
+        writeBundle(runDir, 'full', content);
+      });
+      openDirectory(join(runDir, directory), mode);
+
+      const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+      expect(issue).toEqual({ stage: 'bundle', issue: { code: 'evidence_exists_unprotected' } });
+      expect(listUploads(github)).toEqual([]);
+      expect(existsSync(bundlePathOf(runDir, 'full'))).toBe(presence === 'ある');
+    },
+  );
+
+  it.each(
+    PRESENCES.flatMap((presence) =>
+      ['evidence/full', 'evidence'].map((directory) => ({ directory, presence })),
+    ),
+  )(
+    '$directory がディレクトリへのリンクなら、前のまとめが$presenceときも上げず、リンクの先に書かない',
+    async ({ directory, presence }) => {
+      const github = createGitHub();
+      const runDir = createRunDir();
+      const outside = join(runDir, '..', 'outside');
+      const names = presence === 'ある' ? [ASSET] : [];
+      const target = directory === 'evidence' ? join(outside, 'full') : outside;
+      mkdirSync(presence === 'ある' ? target : outside, { recursive: true, mode: 0o700 });
+      names.forEach((name) => {
+        writeFileSync(join(target, name), newArchive('full'), { mode: 0o600 });
+      });
+      const before = readdirSync(outside, { recursive: true });
+      mkdirSync(join(runDir, directory, '..'), { recursive: true, mode: 0o700 });
+      symlinkSync(outside, join(runDir, directory), 'dir');
+
+      const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+      expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_unreadable' } });
+      expect(listUploads(github)).toEqual([]);
+      expect(readdirSync(outside, { recursive: true })).toEqual(before);
+    },
+  );
+
+  it.each(
+    PRESENCES.flatMap((presence) =>
+      [
+        { directory: '.', mode: 0o777 },
+        { directory: '..', mode: 0o777 },
+        { directory: '..', mode: 0o720 },
+        { directory: '..', mode: 0o702 },
+      ].map((params) => ({ ...params, presence, label: params.mode.toString(8) })),
+    ),
+  )(
+    '実行のディレクトリから見て $directory が $label なら、前のまとめが$presenceときも上げず、書かない',
+    async ({ directory, mode, presence }) => {
+      const github = createGitHub();
+      const runDir = createRunDir();
+      if (presence === 'ある') {
+        writeBundle(runDir, 'full', newArchive('full'));
+      }
+      chmodSync(join(runDir, directory), mode);
+
+      const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+      expect(issue).toEqual({ stage: 'bundle', issue: { code: 'run_dir_unprotected' } });
+      expect(listUploads(github)).toEqual([]);
+      expect(existsSync(join(runDir, 'evidence'))).toBe(presence === 'ある');
+    },
+  );
+
+  const setUserId = (read: () => number): void => {
+    const posix: Required<Pick<NodeJS.Process, 'getuid'>> = Object.assign(process);
+    vi.spyOn(posix, 'getuid').mockImplementation(read);
+  };
+
+  it('保存先の持ち主が、自分でも管理者でもなければ上げない', async () => {
+    const github = createGitHub();
+    const runDir = createRunDir();
+    const { uid } = statSync(runDir);
+    setUserId(() => uid + 1);
+
+    const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'run_dir_unprotected' } });
+    expect(listUploads(github)).toEqual([]);
+  });
+
+  it('evidence/ の持ち主だけが違うときも上げない', async () => {
+    const github = createGitHub();
+    const runDir = createRunDir();
+    const { uid } = statSync(runDir);
+    setUserId(() => (existsSync(join(runDir, 'evidence')) ? uid + 1 : uid));
+
+    const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'evidence_exists_unprotected' } });
+    expect(listUploads(github)).toEqual([]);
+  });
+
+  it('リンク経由の実行のディレクトリは、リンクの先の段を確かめる', async () => {
+    const github = createGitHub();
+    const runDir = createRunDir();
+    const shared = createRunDir();
+    const link = join(shared, 'link');
+    chmodSync(join(runDir, '..'), 0o777);
+    symlinkSync(runDir, link, 'dir');
+
+    const issue = (await publish(github, link))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'run_dir_unprotected' } });
+    expect(listUploads(github)).toEqual([]);
+  });
+
+  it('確かめた後に実行のディレクトリのリンクが差し替わっても、確かめた場所のまとめを上げる', async () => {
+    const runDir = createRunDir();
+    const other = createRunDir();
+    const link = join(createRunDir(), 'link');
+    writeBundle(runDir, 'full', newArchive('full'));
+    writeBundle(other, 'full', newArchive('full', { dirtyRuns: 1 }));
+    symlinkSync(runDir, link, 'dir');
+    const github = createGitHub({
+      onRepoView: (count) => {
+        if (count === 2) {
+          rmSync(link);
+          symlinkSync(other, link, 'dir');
+        }
+      },
+    });
+
+    await publish(github, link);
+
+    expect(github.assets.get(ASSET)).toEqual(Buffer.from(newArchive('full')));
+  });
+
   it('大きさの上限を超えるまとめは、中を読まずに断る', async () => {
     const runDir = createRunDir();
     writeBundle(runDir, 'full', '');
@@ -632,7 +865,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
 
   it('まとめの場所がディレクトリなら bundle_unreadable', async () => {
     const runDir = createRunDir();
-    mkdirSync(bundlePathOf(runDir, 'full'), { recursive: true });
+    mkdirSync(bundlePathOf(runDir, 'full'), { recursive: true, mode: 0o700 });
 
     const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
 
@@ -693,6 +926,7 @@ describe('describeQaReportEvidenceIssue', () => {
     { stage: 'publish', issue: { code: 'release_full' } },
     { stage: 'publish', issue: { code: 'asset_conflict', reason: 'digest' } },
     { stage: 'bundle', issue: { code: 'run_dir_unreadable' } },
+    { stage: 'bundle', issue: { code: 'run_dir_unprotected' } },
     { stage: 'bundle', issue: { code: 'report_unreadable', reason: 'too_large' } },
     { stage: 'bundle', issue: { code: 'report_schema_invalid' } },
     { stage: 'bundle', issue: { code: 'run_not_identified' } },
