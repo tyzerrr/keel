@@ -1,14 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(packageDir, '../..');
-const workspace = mkdtempSync(join(tmpdir(), 'keel-oxlint-ratchet-'));
+const workspace = join(tmpdir(), `keel-oxlint-ratchet-${randomUUID()}`);
 const TEST_FILES_PATTERN = '**/*.{test,spec}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}';
 
 const OxlintOverrideSchema = z
@@ -70,6 +71,10 @@ const runWithoutOverrides = ({
 };
 
 describe('keel 自身の oxlint 免除', () => {
+  beforeAll(() => {
+    mkdirSync(workspace, { mode: 0o700 });
+  });
+
   afterAll(() => {
     rmSync(workspace, { recursive: true, force: true });
   });
