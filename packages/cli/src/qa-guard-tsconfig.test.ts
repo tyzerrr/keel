@@ -335,6 +335,34 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
   );
 
   it.each([
+    {
+      label: 'リンクの側の場所から上がった先',
+      reference: '../../../configs/shared.json',
+      found: ['configs/shared.json'],
+    },
+    { label: '実体の場所から上がった先', reference: '../other/base.json', found: [] },
+  ])(
+    'リンクをくぐらないファイルを 110 個読んだ後でも、.. はリンクの側の場所からたどる（$label）',
+    ({ reference, found }) => {
+      const plain = Array.from({ length: 110 }, (_, index) => `plain/${index}.json`);
+      const cwd = createProject({
+        'tsconfig.json': { extends: [...plain.map((path) => `./${path}`), './first.json'] },
+        ...Object.fromEntries(plain.map((path) => [path, {}])),
+        'first.json': { extends: './second.json' },
+        'second.json': { extends: `${NAME}/base.json` },
+        [`${SHARED}/base.json`]: { extends: reference },
+        'packages/other/base.json': {},
+        'configs/shared.json': {},
+      });
+      linkPackage(cwd, NAME, join(cwd, SHARED));
+
+      const unlinked = ['configs/shared.json', 'packages/other/base.json'];
+      expect(collectBeyondRoot(cwd)).toContain(`${SHARED}/base.json`);
+      expect(collectBeyondRoot(cwd).filter((path) => unlinked.includes(path))).toEqual(found);
+    },
+  );
+
+  it.each([
     { depth: 4, missing: 0 },
     { depth: 12, missing: 0 },
     { depth: 4, missing: 120 },
@@ -342,18 +370,17 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
     'リンクを $depth 回くぐった先でも、.. はリンクの側の場所からたどる（今は無いファイルの指定が $missing 個）',
     ({ depth, missing }) => {
       const climb = '../'.repeat(depth * 2);
+      const absent = Array.from({ length: missing }, (_, index) => `./absent-${index}.json`);
       const cwd = createProject({
-        'tsconfig.json': {
-          extends: [
-            ...Array.from({ length: missing }, (_, index) => `./${index}.json`),
-            'p/1.json',
-          ],
-        },
+        'tsconfig.json': { extends: [...absent, 'p/1.json'] },
         ...Object.fromEntries(
           Array.from({ length: depth }, (_, index) => [
             `packages/p/${index + 1}.json`,
             {
-              extends: index + 1 === depth ? `${climb}configs/shared.json` : `p/${index + 2}.json`,
+              extends: [
+                ...absent,
+                index + 1 === depth ? `${climb}configs/shared.json` : `p/${index + 2}.json`,
+              ],
             },
           ]),
         ),
