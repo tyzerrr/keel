@@ -391,7 +391,14 @@ describe('publishQaEvidence の流れ', () => {
     const repo = ['--repo', 'example/app'];
     const view = newCall(['release', 'view', TAG, ...repo, '--json', 'isDraft,isImmutable,assets']);
     const create = [
-      ...['release', 'create', TAG, ...repo, '--prerelease', '--latest=false', '--title', TAG],
+      'release',
+      'create',
+      TAG,
+      ...repo,
+      '--prerelease',
+      '--latest=false',
+      '--title',
+      TAG,
       '--notes',
       'keel qa report が保存した QA の証跡です。製品の版ではありません。QA のコメントから参照しているので、消さないでください。',
     ];
