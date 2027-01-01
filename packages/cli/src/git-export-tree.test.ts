@@ -8,6 +8,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -16,10 +17,14 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { newInternalError } from '@keel/runtime';
-import { errAsync, okAsync } from 'neverthrow';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ExportedTree, TreeExportError } from './exported-tree.type.ts';
-import { DirectoryMarkSchema } from './exported-tree.type.ts';
+import { errAsync, okAsync, type Result } from 'neverthrow';
+import { afterAll, afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { ExportedTree, TreeExportError, TreeRemovalError } from './exported-tree.type.ts';
+import {
+  AbsoluteDirectoryPathSchema,
+  DirectoryMarkSchema,
+  UserIdSchema,
+} from './exported-tree.type.ts';
 import { exportCommitTree, removeExportedTree } from './git-export-tree.ts';
 import { fetchCommitsIsolated } from './git-fetch-isolated.ts';
 import {
@@ -37,13 +42,14 @@ import {
   type ExecRunner,
 } from './runner.type.ts';
 
-const tempDirs: string[] = [];
+const testRoot = realpathSync(mkdtempSync(join(tmpdir(), 'keel-export-test-')));
 
-const createTempDir = (): DirectoryPath => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'keel-export-test-')));
-  tempDirs.push(dir);
-  return DirectoryPathSchema.parse(dir);
-};
+afterAll(() => {
+  rmSync(testRoot, { recursive: true, force: true });
+});
+
+const createTempDir = (): DirectoryPath =>
+  DirectoryPathSchema.parse(mkdtempSync(join(testRoot, 'case-')));
 
 const place = (path: string, content: string): string => {
   mkdirSync(dirname(path), { recursive: true });
@@ -61,11 +67,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  tempDirs.splice(0).forEach((dir) => {
-    rmSync(dir, { recursive: true, force: true });
-  });
 });
 
 const homePath = (...segments: readonly string[]): string =>
@@ -104,11 +106,14 @@ const createEmptyRepository = (): IsolatedRepository => {
   return IsolatedRepositorySchema.parse({ root, gitDir: root, homeDir: root });
 };
 
+const currentUserId = statSync(testRoot).uid;
+
 const exportTo = (
   repository: IsolatedRepository,
   commit: string,
   directory: string,
   exec: ExecRunner = runExec,
+  userId: number = currentUserId,
 ) =>
   exportCommitTree(
     {
@@ -116,7 +121,7 @@ const exportTo = (
       commit: GitCommitIdSchema.parse(commit),
       directory: DirectoryPathSchema.parse(directory),
     },
-    { exec },
+    { exec, currentUserId: UserIdSchema.parse(userId) },
   );
 
 const exportSource = async (
@@ -383,9 +388,58 @@ describe('exportCommitTree (信用できないツリー)', () => {
     mkdirSync(join(parent, 'outside'));
 
     const error = (await exportTo(repository, commit, join(parent, 'out')))._unsafeUnwrapErr();
-    expect(['TreeRejected', 'LinkRejected']).toContain(error.kind);
+    expect(error.kind).toBe('TreeRejected');
     expect(readdirSync(parent)).toEqual(['outside']);
     expect(readdirSync(join(parent, 'outside'))).toEqual([]);
+  });
+
+  it.each([
+    { name: '大文字と小文字', first: 'A', second: 'a' },
+    { name: '合成済みと分解済みの文字', first: 'e\u0301', second: '\u00e9' },
+    { name: '畳むと 2 文字になる文字', first: 'SS', second: '\u1e9e' },
+    { name: '重ねた印の順番', first: '\u03b1\u0301\u0345', second: '\u03b1\u0345\u0301' },
+    { name: '語の終わりの形', first: '\u03c2', second: '\u03c3' },
+  ])(
+    '$name だけが違うディレクトリは、1 つに混ぜずに、両方の名前を示して断る',
+    async ({ first, second }) => {
+      const repository = await createRepository();
+      const blob = writeBlob(repository.gitDir, 'x\n');
+      const tree = writeTree(repository.gitDir, [
+        ['40000', first, writeTree(repository.gitDir, [['100644', 'x', blob]])],
+        ['40000', second, writeTree(repository.gitDir, [['100644', 'y', blob]])],
+        ['100644', 'zz', blob],
+      ]);
+      const root = writeTree(repository.gitDir, [['40000', 'deep', tree]]);
+      const commit = git(repository.gitDir, ['commit-tree', '-m', 'collision', root]);
+      const message = await expectRejected(repository, commit, 'TreeRejected');
+      expect(message).toContain(`"deep/${first}"`);
+      expect(message).toContain(`"deep/${second}"`);
+      expect(message).not.toContain('zz');
+    },
+  );
+
+  it('別のディレクトリにある、綴りだけが違う名前は断らない', async () => {
+    const source = createSource();
+    place(join(source, 'one/A'), 'x');
+    place(join(source, 'two/a'), 'x');
+    const { tree, commit } = await exportSource(source);
+    expectSameAsCommit(source, commit, tree.directory);
+  });
+
+  it('断るリンクが多くても、名前に改行があっても、文面を短い 1 行に収める', async () => {
+    const source = createSource();
+    Array.from({ length: 30 }, (_, index) => index).forEach((index) => {
+      symlinkSync('/', join(source, `@link\n${index}-${'x'.repeat(200)}`));
+    });
+    const commit = commitAll(source);
+    const message = await expectRejected(
+      await fetchRepository(source, [commit]),
+      commit,
+      'LinkRejected',
+    );
+    expect(message).toContain('ほか 10 件');
+    expect(message).not.toContain('\n');
+    expect(message.length).toBeLessThan(3_000);
   });
 
   it('リポジトリに無いコミットと、コミットではない ID は断る', async () => {
@@ -403,10 +457,13 @@ describe('exportCommitTree (書き出し先)', () => {
     return { source, commit, repository: await fetchRepository(source, [commit]) };
   };
 
-  const expectDestinationRejected = async (directory: string): Promise<string> => {
+  const expectDestinationRejected = async (
+    directory: string,
+    userId: number = currentUserId,
+  ): Promise<string> => {
     const exec = vi.fn<ExecRunner>(runExec);
     const error = (
-      await exportTo(createEmptyRepository(), 'a'.repeat(40), directory, exec)
+      await exportTo(createEmptyRepository(), 'a'.repeat(40), directory, exec, userId)
     )._unsafeUnwrapErr();
     expect(error.kind).toBe('DestinationRejected');
     expect(error.message).not.toContain(directory);
@@ -467,13 +524,15 @@ describe('exportCommitTree (書き出し先)', () => {
     expect(await expectDestinationRejected(directory)).toContain('ほかの利用者');
   });
 
-  it('ほかの利用者の持ちものは断る', async () => {
-    const directory = createTempDir();
-    const currentUser = process.getuid?.() ?? 0;
-    vi.spyOn(Object.assign(process, { getuid: () => currentUser }), 'getuid').mockReturnValue(
-      currentUser + 1,
-    );
-    expect(await expectDestinationRejected(directory)).toContain('ほかの利用者');
+  it('ほかの利用者の持ちものは、上の階層が管理者のものでも断る', async () => {
+    expect(await expectDestinationRejected('/usr', 1)).toContain('ほかの利用者の持ちもの');
+  });
+
+  it('上の階層の持ち主が、管理者でも自分でもなければ、作らずに断る', async () => {
+    const parent = createTempDir();
+    const message = await expectDestinationRejected(join(parent, 'out'), currentUserId + 1);
+    expect(message).toContain('1 つ上の階層がほかの利用者の持ちもの');
+    expect(readdirSync(parent)).toEqual([]);
   });
 
   it.each([0o720, 0o702])(
@@ -523,7 +582,83 @@ describe('exportCommitTree (書き出し先)', () => {
   });
 });
 
+describe('exportCommitTree (書き出している間の差し替え)', () => {
+  const exportWhileSwapping = async (timing: 'before' | 'after', kind: 'link' | 'directory') => {
+    const source = createSource();
+    const commit = commitAll(source);
+    const repository = await fetchRepository(source, [commit]);
+    const parent = createTempDir();
+    const directory = join(parent, 'out');
+    const outside = join(parent, 'outside');
+    mkdirSync(outside);
+    const swap = (): void => {
+      renameSync(directory, join(parent, 'moved'));
+      if (kind === 'link') {
+        symlinkSync(outside, directory);
+      } else {
+        mkdirSync(directory);
+      }
+    };
+    const exec: ExecRunner = (params) => {
+      if (!params.args.some((arg) => arg === 'checkout-index')) {
+        return runExec(params);
+      }
+      if (timing === 'before') {
+        swap();
+        return runExec(params);
+      }
+      return runExec(params).map((result) => {
+        swap();
+        return result;
+      });
+    };
+    const exported = await exportTo(repository, commit, directory, exec);
+    return { exported, outside, directory };
+  };
+
+  it.each([
+    { timing: 'before' as const, kind: 'link' as const },
+    { timing: 'before' as const, kind: 'directory' as const },
+    { timing: 'after' as const, kind: 'link' as const },
+    { timing: 'after' as const, kind: 'directory' as const },
+  ])(
+    '書く $timing に $kind へ替わったら、替わった先には書かず、消さず、失敗にする',
+    async ({ timing, kind }) => {
+      const { exported, outside, directory } = await exportWhileSwapping(timing, kind);
+      expect(readdirSync(outside)).toEqual([]);
+      expect(readdirSync(directory)).toEqual([]);
+      const error = exported._unsafeUnwrapErr();
+      expect(error.kind).toBe('WorkspaceFailed');
+      expect(error.message).toContain('替わりました');
+    },
+  );
+});
+
 describe('exportCommitTree (Git の失敗)', () => {
+  it('Git が別の場所で始まったら、その後で元に戻っていても、何も書かずに GitUnavailable で止める', async () => {
+    const source = createSource();
+    const commit = commitAll(source);
+    const repository = await fetchRepository(source, [commit]);
+    const parent = createTempDir();
+    const directory = join(parent, 'out');
+    const moved = join(parent, 'moved');
+    const other = join(parent, 'other');
+    mkdirSync(other);
+    const exec: ExecRunner = (params) => {
+      renameSync(directory, moved);
+      renameSync(other, directory);
+      return runExec(params).map((result) => {
+        renameSync(directory, other);
+        renameSync(moved, directory);
+        return result;
+      });
+    };
+    const error = (await exportTo(repository, commit, directory, exec))._unsafeUnwrapErr();
+    expect(error.kind).toBe('GitUnavailable');
+    expect(readdirSync(parent)).toEqual(['other']);
+    expect(readdirSync(other)).toEqual([]);
+  });
+
   const failAt =
     (step: string, exitCode: number): ExecRunner =>
     (params) => {
@@ -536,17 +671,18 @@ describe('exportCommitTree (Git の失敗)', () => {
           durationMs: 1,
           exitCode: isFailing ? exitCode : 0,
           stdout: '',
-          stderr: `fatal: ${params.cwd} ${params.args.join(' ')}`,
+          stderr: `fatal: ${params.cwd} ${params.args.join(' ')}\n@everyone`,
         }),
       );
     };
 
   it.each(
-    ['read-tree', 'checkout-index'].flatMap((step) =>
+    ['read-tree', 'ls-tree', 'checkout-index'].flatMap((step) =>
       [
         { exitCode: 1, kind: 'TreeRejected' as const },
+        { exitCode: 126, kind: 'TreeRejected' as const },
         { exitCode: 128, kind: 'TreeRejected' as const },
-        ...[124, 126, 127, 130, 137, 143].map((exitCode) => ({
+        ...[124, 127, 130, 137, 143].map((exitCode) => ({
           exitCode,
           kind: 'GitUnavailable' as const,
         })),
@@ -558,8 +694,46 @@ describe('exportCommitTree (Git の失敗)', () => {
       const exec = failAt(step, exitCode);
       const message = await expectRejected(createEmptyRepository(), 'a'.repeat(40), kind, exec);
       expect(message).toContain(`git ${step} が失敗しました (exit ${exitCode})`);
+      expect(message).not.toContain('\n');
     },
   );
+
+  it.each([1, 124, 126, 127, 128, 130, 137, 143])(
+    '終了コード %d を環境の失敗とみなすかどうかは、取り寄せと同じ',
+    async (exitCode) => {
+      const failFetch: ExecRunner = (params) =>
+        params.args.some((arg) => arg === 'init')
+          ? failAt('init', exitCode)(params)
+          : runExec(params);
+      const fetched = await fetchCommitsIsolated(
+        { source: createTempDir(), commits: ['a'.repeat(40)], parentDir: createTempDir() },
+        { exec: failFetch },
+      );
+      const exported = await exportTo(
+        createEmptyRepository(),
+        'a'.repeat(40),
+        join(createTempDir(), 'out'),
+        failAt('read-tree', exitCode),
+      );
+      expect(exported._unsafeUnwrapErr().kind === 'GitUnavailable').toBe(
+        fetched._unsafeUnwrapErr().kind === 'GitUnavailable',
+      );
+    },
+  );
+
+  it('書き出した場所の型は、絶対パスだけを受け取る', () => {
+    expect(AbsoluteDirectoryPathSchema.safeParse('out').success).toBe(false);
+    expect(AbsoluteDirectoryPathSchema.safeParse('/out').success).toBe(true);
+    expectTypeOf<DirectoryPath>().not.toExtend<ExportedTree['directory']>();
+  });
+
+  it('起こる種類だけを、関数ごとのエラーの型にする', () => {
+    expectTypeOf<TreeExportError['kind']>().toEqualTypeOf<
+      'DestinationRejected' | 'WorkspaceFailed' | 'GitUnavailable' | 'TreeRejected' | 'LinkRejected'
+    >();
+    expectTypeOf(removeExportedTree).returns.toEqualTypeOf<Result<void, TreeRemovalError>>();
+    expectTypeOf<TreeRemovalError['kind']>().toEqualTypeOf<'WorkspaceFailed' | 'RemovalRejected'>();
+  });
 
   it('git を起動する口が失敗したら GitUnavailable で止め、何も残さない', async () => {
     const exec: ExecRunner = () => errAsync(newInternalError(new Error('broken runner')));
@@ -574,7 +748,7 @@ describe('exportCommitTree (Git の失敗)', () => {
       calls.push(params);
       return runExec(params);
     });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     calls.forEach((call) => {
       expect([...call.args]).toEqual(
         expect.arrayContaining([
