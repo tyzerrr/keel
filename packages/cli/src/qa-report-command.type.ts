@@ -19,6 +19,7 @@ import {
   QaEvidenceKindSchema,
   QaEvidenceReleaseTagSchema,
 } from './qa-evidence.type.ts';
+import { QaEvidenceUrlSchema } from './qa-evidence-release.type.ts';
 import { QaEvidenceSha256Schema, QaMarkCountSchema } from './qa-mark.type.ts';
 import {
   QaPullRequestNumberSchema,
@@ -33,7 +34,7 @@ import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runn
 
 export const QaRepositoryNameSchema = z
   .string()
-  .regex(/^[A-Za-z0-9][\w.-]*\/[\w.-]+$/)
+  .regex(/^[A-Za-z0-9][\w.-]*\/(?!\.{1,2}$)[\w.-]+$/)
   .brand<'QaRepositoryName'>();
 
 export type QaRepositoryName = z.infer<typeof QaRepositoryNameSchema>;
@@ -98,7 +99,7 @@ const QaPublishedEvidenceSchema = z
     kind: QaEvidenceKindSchema,
     tag: QaEvidenceReleaseTagSchema,
     assetName: QaEvidenceAssetNameSchema,
-    url: QaUrlSchema,
+    url: QaEvidenceUrlSchema,
     bytes: QaMarkCountSchema,
     sha256: QaEvidenceSha256Schema,
     dropped: z.array(QaEvidenceDropSchema).readonly(),

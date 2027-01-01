@@ -3,6 +3,7 @@ import { errAsync, okAsync } from 'neverthrow';
 import { describe, expect, it } from 'vitest';
 import { describeQaEvidenceSettingIssue, readQaPublicEvidence } from './qa-evidence-setting.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
+import { QaGhEndpointSchema } from './qa-gh.type.ts';
 import { QaRepositoryNameSchema } from './qa-report-command.type.ts';
 import {
   CheckResultSchema,
@@ -154,11 +155,47 @@ describe('describeQaEvidenceSettingIssue', () => {
     expect(text).toContain('text');
   });
 
-  it('gh の失敗は gh の文面を使う', async () => {
+  it('gh の失敗は、読もうとしたものを前に付けて、gh の文面を使う', async () => {
     const { exec } = createGitHub({ exitCode: 4 });
 
     const text = describeQaEvidenceSettingIssue((await read(exec))._unsafeUnwrapErr());
 
-    expect(text).toMatch(/^gh api: /);
+    expect(text).toMatch(/^既定のブランチの keel\.config\.json を読めません（gh api: .+）$/);
   });
+});
+
+describe('QaRepositoryNameSchema', () => {
+  const CHARACTERS = ['a', '0', '.', '-', '_', '/'];
+
+  const listTexts = (length: number): readonly string[] =>
+    length === 0
+      ? ['']
+      : listTexts(length - 1).flatMap((text) => CHARACTERS.map((character) => text + character));
+
+  it.each(['example/..', 'example/.'])('%s は、リポジトリ名として受け取らない', (name) => {
+    expect(QaRepositoryNameSchema.safeParse(name).success).toBe(false);
+  });
+
+  it.each(['example/...', 'example/.github', 'example/..a', 'example/a..', 'e.x/a.b'])(
+    '%s は、リポジトリ名として受け取る',
+    (name) => {
+      expect(QaRepositoryNameSchema.safeParse(name).success).toBe(true);
+    },
+  );
+
+  it.each(['contents/keel.config.json', 'immutable-releases'])(
+    '受け取った名前からは、%s のエンドポイントを必ず作れる',
+    (path) => {
+      const names = [3, 4, 5, 6]
+        .flatMap(listTexts)
+        .filter((text) => QaRepositoryNameSchema.safeParse(text).success);
+
+      const rejected = names.filter(
+        (name) => !QaGhEndpointSchema.safeParse(`repos/${name}/${path}`).success,
+      );
+
+      expect(names.length).toBeGreaterThan(1_000);
+      expect(rejected).toEqual([]);
+    },
+  );
 });
