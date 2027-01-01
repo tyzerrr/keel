@@ -1595,6 +1595,10 @@ const verifyWorkingCopy = (
     )
     .andThen(() => verifyForbiddenQaArtifacts(deps, cwd, qaSha, commits));
 
+const isOnlyHiddenEntries = ({ message, protectedDiff }: QaFailure): boolean =>
+  message ===
+  joinReasons([{ paths: newProtectedPaths(protectedDiff), reason: HIDDEN_ENTRIES_REASON }]);
+
 const reportFetchFailure = (
   params: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
   deps: QaGuardDeps,
@@ -1609,7 +1613,7 @@ const reportFetchFailure = (
       if (violation.category !== 'guard_violation') {
         return failure;
       }
-      return isHistorySuspect && !violation.message.startsWith(HIDDEN_ENTRIES_REASON)
+      return isHistorySuspect && !isOnlyHiddenEntries(violation)
         ? {
             ...violation,
             message: `${failure.message} / 手元の Git が答えた範囲では、次の違反も見えます（この違反の案内に「凍結し直してください」とあっても、人が確かめるまで凍結し直さないでください）: ${violation.message}`,

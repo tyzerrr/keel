@@ -2319,6 +2319,43 @@ describe('verifyQaShaGuards (取り寄せたコミットの比較)', () => {
     },
   );
 
+  it.each([
+    {
+      name: 'CRLF で凍結した .ts の行末に CR を足した書き換え',
+      path: SPEC,
+      frozen: 'a\r\nb\r\n',
+      local: 'a\r\r\nb\r\r\n',
+      reason: '以降に e2e/ が変更されています',
+    },
+    {
+      name: 'LF で凍結した .sh の CRLF への書き換え',
+      path: 'e2e/qa/tool.sh',
+      frozen: 'a\nb\n',
+      local: 'a\r\nb\r\n',
+      reason: '止まったファイルを一度消してから取り出し直すと直ります',
+    },
+  ])(
+    '手元の検査にだけ偽物を読ませて隠した「$name」も、取り寄せた側の中身と比べて、違いに合う文面で止める',
+    async ({ path, frozen, local, reason }) => {
+      const { cwd } = createPackedRepo();
+      place(cwd, path, frozen);
+      const qaSha = commitAll(cwd, 'qa: freeze the line endings');
+      git(cwd, ['repack', '-a', '-d', '-q']);
+      place(cwd, path, local);
+      git(cwd, ['add', '-A']);
+      addSecondPack(cwd, qaSha, { path: 'e2e/qa', content: readStaged(cwd, 'e2e/qa') });
+
+      expect(git(cwd, ['diff', '--name-only', qaSha])).toBe('');
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        exitCode: 6,
+        code: 'protected_e2e_modified',
+        protectedDiff: [path],
+      });
+      expect(failure.message).toContain(reason);
+    },
+  );
+
   it('e2e/ に足して索引に入れた後で、手元から消したファイルでは止めない', async () => {
     const { cwd, qaSha } = createQaRepo();
     place(cwd, 'e2e/qa/extra.qa.spec.ts', 'export {};\n');
@@ -2521,20 +2558,24 @@ describe('verifyQaShaGuards (取り寄せたコミットの比較)', () => {
     expectSuspicionFirst(failure.message, '別の場所へ取り寄せられない', SPEC);
   });
 
-  it('凍結したコミットの .git という名前のせいで取り寄せられず、手元に変更もあれば、取り寄せの失敗の案内を先に出す', async () => {
-    const { cwd } = createQaRepo();
-    git(cwd, ['config', 'core.protectHFS', 'false']);
-    place(cwd, 'e2e/qa/.g\u200cit/helper.ts', 'export {};\n');
-    const qaSha = commitAll(cwd, 'qa: freeze');
-    place(cwd, SPEC, 'export [];\n');
+  it.each([
+    { directory: 'e2e/qa', changed: SPEC, code: 'protected_e2e_modified' },
+    { directory: 'patches', changed: 'pnpm-workspace.yaml', code: 'protected_config_modified' },
+  ])(
+    '凍結したコミットの $directory の中の .git という名前のせいで取り寄せられず、手元の $changed も変わっていれば、取り寄せの失敗の案内を先に出す',
+    async ({ directory, changed, code }) => {
+      const hidden = `${directory}/.g\u200cit`;
+      const { cwd } = createQaRepo();
+      git(cwd, ['config', 'core.protectHFS', 'false']);
+      place(cwd, `${hidden}/helper.ts`, 'export {};\n');
+      const qaSha = commitAll(cwd, 'qa: freeze');
+      place(cwd, changed, 'export [];\n');
 
-    const failure = await expectFailure(cwd, qaSha, {
-      exitCode: 6,
-      code: 'protected_e2e_modified',
-      protectedDiff: expect.arrayContaining([SPEC, 'e2e/qa/.g\u200cit']),
-    });
-    expectSuspicionFirst(failure.message, '別の場所へ取り寄せられない', SPEC);
-  });
+      const failure = await expectFailure(cwd, qaSha, { exitCode: 6, code });
+      expect(failure.protectedDiff.toSorted()).toEqual([hidden, changed].toSorted());
+      expectSuspicionFirst(failure.message, '別の場所へ取り寄せられない', changed);
+    },
+  );
 
   it('取り寄せた側では祖先ではなく、手元に設定の変更もあれば、祖先の違反の案内を先に出す', async () => {
     const { cwd, qaSha } = createUnrelatedHead();
