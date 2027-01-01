@@ -21,7 +21,7 @@ import {
 } from './cli.type.ts';
 import { checkFeatureMap, extractFeatureMap } from './featuremap.ts';
 import type { FeatureMapCheckReport } from './featuremap.type.ts';
-import { runLint } from './lint.ts';
+import { PROJECT_SHAPE_CHECK, runLint } from './lint.ts';
 import { parseQaUsageErrorReport, runQa } from './qa.ts';
 import { type QaExitCode, type QaRunId, QaRunIdSchema, type QaRunReport } from './qa.type.ts';
 import { parseQaReportUsageFailure, runQaReport } from './qa-report-command.ts';
@@ -35,7 +35,7 @@ import {
   type ExitCode,
   ExitCodeSchema,
 } from './runner.type.ts';
-import { runVerify } from './verify.ts';
+import { LINT_CHECK_PREFIX, runVerify } from './verify.ts';
 import type { VerifyCheckResult } from './verify.type.ts';
 
 const writeTextFile = Result.fromThrowable(
@@ -290,10 +290,23 @@ const CHECK_STATUS_LABELS = {
   failed: 'FAIL',
 } as const satisfies Readonly<Record<CheckResult['status'], string>>;
 
+const NOTICE_CHECK_NAMES: ReadonlySet<string> = new Set([
+  PROJECT_SHAPE_CHECK,
+  `${LINT_CHECK_PREFIX}${PROJECT_SHAPE_CHECK}`,
+]);
+
 const formatSingleLine = (text: string): string =>
   stripVTControlCharacters(text)
     .replace(/[\s\p{Cc}]+/gu, ' ')
     .trim();
+
+const formatNotice = (text: string): string => {
+  const [heading = '', ...problems] = text.split('\n').map(formatSingleLine);
+  return `${heading} ${problems.join(' / ')}`.trim();
+};
+
+const describePassedCheck = (check: { readonly name: string; readonly stdout: string }): string =>
+  NOTICE_CHECK_NAMES.has(check.name) ? formatNotice(check.stdout) : '';
 
 const writeHumanReport = (
   io: CliIo,
@@ -310,9 +323,10 @@ const writeHumanReport = (
   checks.forEach((check) => {
     const status = CHECK_STATUS_LABELS[check.status];
     const reason = check.status === 'skipped' ? formatSingleLine(check.reason ?? '') : '';
+    const detail = check.status === 'passed' ? describePassedCheck(check) : reason;
     writeStdout(
       io,
-      `  - ${check.name}: ${status} (${check.durationMs}ms)${reason === '' ? '' : ` ${reason}`}\n`,
+      `  - ${check.name}: ${status} (${check.durationMs}ms)${detail === '' ? '' : ` ${detail}`}\n`,
     );
     if (!check.ok) {
       if (check.stdout.length > 0) {

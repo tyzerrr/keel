@@ -1,8 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -19,6 +28,8 @@ const EXPECTED_WORKSPACE_PACKAGES = [
   '@keel/runtime',
   '@keel/ui',
 ] as const;
+
+const DIST_WITH_TEST_FILES_PACKAGES: readonly string[] = ['@keel/e2e'];
 
 type ExportTargetValue =
   string | null | readonly ExportTargetValue[] | { readonly [key: string]: ExportTargetValue };
@@ -53,12 +64,20 @@ const PackJsonSchema = z.object({
   ),
 });
 
-const ALWAYS_FORBIDDEN_PATH_RULES: readonly {
+const TEST_ONLY_PATH_RULES: readonly {
   readonly label: string;
   readonly pattern: RegExp;
 }[] = [
   { label: 'test file', pattern: /(?:^|\/)[^/]+\.test\.[^/]+$/ },
   { label: 'spec file', pattern: /(?:^|\/)[^/]+\.spec\.[^/]+$/ },
+  { label: 'testing/ 配下のファイル', pattern: /(?:^|\/)testing\// },
+];
+
+const ALWAYS_FORBIDDEN_PATH_RULES: readonly {
+  readonly label: string;
+  readonly pattern: RegExp;
+}[] = [
+  ...TEST_ONLY_PATH_RULES,
   { label: 'snapshot file', pattern: /(?:^|\/)__snapshots__\// },
   { label: 'vitest config file', pattern: /(?:^|\/)vitest\.config\.[^/]+$/ },
   { label: 'node_modules entry', pattern: /(?:^|\/)node_modules\// },
@@ -110,6 +129,9 @@ const collectDeclaredTargets = (manifest: PackageManifest): readonly string[] =>
   return [...new Set(rawTargets)].sort((a, b) => a.localeCompare(b));
 };
 
+const publishesDist = (manifest: PackageManifest): boolean =>
+  collectDeclaredTargets(manifest).some((target) => target.startsWith('dist/'));
+
 const checkBuildPrecondition = ({
   packageName,
   manifest,
@@ -119,12 +141,36 @@ const checkBuildPrecondition = ({
   readonly manifest: PackageManifest;
   readonly hasDistDir: boolean;
 }): readonly string[] => {
-  const targets = collectDeclaredTargets(manifest);
-  const requiresDist = targets.some((target) => target.startsWith('dist/'));
-  if (requiresDist && !hasDistDir) {
+  if (publishesDist(manifest) && !hasDistDir) {
     return [`${packageName}: dist/ が存在しません。梱包検査の前に pnpm build を実行してください`];
   }
   return [];
+};
+
+const readDistPaths = (distDir: string): readonly string[] | null =>
+  existsSync(distDir) ? readdirSync(distDir, { recursive: true, encoding: 'utf8' }) : null;
+
+const checkDistFiles = ({
+  packageName,
+  distPaths,
+}: {
+  readonly packageName: string;
+  readonly distPaths: readonly string[] | null;
+}): readonly string[] => {
+  if (distPaths === null || distPaths.length === 0) {
+    return [
+      `${packageName}: dist/ が存在しないか空です。dist の検査の前に pnpm build を実行してください`,
+    ];
+  }
+  return distPaths
+    .map((distPath) => distPath.replaceAll('\\', '/'))
+    .sort((a, b) => a.localeCompare(b))
+    .flatMap((distPath) => {
+      const rule = TEST_ONLY_PATH_RULES.find(({ pattern }) => pattern.test(distPath));
+      return rule === undefined
+        ? []
+        : [`${packageName}: dist/ に ${rule.label} があります: dist/${distPath}`];
+    });
 };
 
 const checkPackedFiles = ({
@@ -236,6 +282,14 @@ const runPnpmPackDryRun = (packageDir: string): readonly string[] => {
   return parsed.data.files.map((entry) => entry.path);
 };
 
+const createdDistDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of createdDistDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 describe('梱包検査ロジックの単体テスト', () => {
   it('exports・main・types・bin が指すファイルの欠落を検出する', () => {
     const manifest: PackageManifest = {
@@ -282,7 +336,9 @@ describe('梱包検査ロジックの単体テスト', () => {
         'dist/index.js',
         'dist/cli.test.d.ts',
         'dist/cli.spec.js',
+        'dist/testing/fixture.d.ts',
         'presets/foo.test.ts',
+        'testing/helper.js',
         'test/__snapshots__/bar.snap',
         'tsconfig.json',
         'tsconfig.build.json',
@@ -296,14 +352,29 @@ describe('梱包検査ロジックの単体テスト', () => {
     expect(violations).toEqual([
       '@keel/example: tarball に含めてはいけない spec file が入っています: dist/cli.spec.js',
       '@keel/example: tarball に含めてはいけない test file が入っています: dist/cli.test.d.ts',
+      '@keel/example: tarball に含めてはいけない testing/ 配下のファイル が入っています: dist/testing/fixture.d.ts',
       '@keel/example: tarball に含めてはいけない node_modules entry が入っています: node_modules/pkg/index.js',
       '@keel/example: tarball に含めてはいけない test file が入っています: presets/foo.test.ts',
       '@keel/example: exports 等で公開していない src/ 配下のファイル が tarball に入っています: src/internal.ts',
       '@keel/example: tarball に含めてはいけない snapshot file が入っています: test/__snapshots__/bar.snap',
+      '@keel/example: tarball に含めてはいけない testing/ 配下のファイル が入っています: testing/helper.js',
       '@keel/example: exports 等で公開していない tsconfig file が tarball に入っています: tsconfig.build.json',
       '@keel/example: exports 等で公開していない tsconfig file が tarball に入っています: tsconfig.json',
       '@keel/example: tarball に含めてはいけない vitest config file が入っています: vitest.config.ts',
     ]);
+  });
+
+  it('公開しているファイル dist/testing.js は、testing/ 配下のファイルとはみなさない', () => {
+    expect(
+      checkPackedFiles({
+        packageName: '@keel/example',
+        manifest: {
+          name: '@keel/example',
+          exports: { './testing': { types: './dist/testing.d.ts', import: './dist/testing.js' } },
+        },
+        packedPaths: ['package.json', 'dist/testing.js', 'dist/testing.d.ts'],
+      }),
+    ).toEqual([]);
   });
 
   it('exports で明示的に公開した src/ と tsconfig プリセットは許可し、未公開なら拒否する', () => {
@@ -360,6 +431,58 @@ describe('梱包検査ロジックの単体テスト', () => {
       '@keel/cli: bin ファイルの先頭行がシバン (#!) ではありません: dist/bin.js (先頭行: "import { runCli } from \\"./cli.js\\";")',
       '@keel/cli: bin ファイルの先頭行がシバン (#!) ではありません: dist/empty.js (先頭行: "#!")',
       '@keel/cli: bin ファイルが存在しません: dist/missing.js',
+    ]);
+  });
+
+  it('dist/ が無いときと空のときは、pnpm build を促して失敗として報告する', () => {
+    const expected = [
+      '@keel/example: dist/ が存在しないか空です。dist の検査の前に pnpm build を実行してください',
+    ];
+    expect(checkDistFiles({ packageName: '@keel/example', distPaths: null })).toEqual(expected);
+    expect(checkDistFiles({ packageName: '@keel/example', distPaths: [] })).toEqual(expected);
+  });
+
+  it('dist/ のテストとテスト用の補助のファイルを検出し、公開しているファイル testing.js は検出しない', () => {
+    expect(
+      checkDistFiles({
+        packageName: '@keel/example',
+        distPaths: [
+          'index.js',
+          'testing.js',
+          'testing.d.ts',
+          'testing',
+          'cli.test.d.ts',
+          'rules/x.spec.js',
+          'testing/helper.d.ts',
+          'rules\\testing\\y.js',
+          'rules\\z.test.d.ts.map',
+        ],
+      }),
+    ).toEqual([
+      '@keel/example: dist/ に test file があります: dist/cli.test.d.ts',
+      '@keel/example: dist/ に testing/ 配下のファイル があります: dist/rules/testing/y.js',
+      '@keel/example: dist/ に spec file があります: dist/rules/x.spec.js',
+      '@keel/example: dist/ に test file があります: dist/rules/z.test.d.ts.map',
+      '@keel/example: dist/ に testing/ 配下のファイル があります: dist/testing/helper.d.ts',
+    ]);
+  });
+
+  it('dist/ の中は下の階層のファイルまで読み、dist/ が無いときは null を返す', () => {
+    const packageDir = mkdtempSync(join(tmpdir(), 'keel-package-pack-dist-'));
+    createdDistDirs.push(packageDir);
+    const distDir = join(packageDir, 'dist');
+    expect(readDistPaths(distDir)).toBeNull();
+
+    mkdirSync(join(distDir, 'rules', 'testing'), { recursive: true });
+    writeFileSync(join(distDir, 'index.js'), '');
+    writeFileSync(join(distDir, 'rules', 'x.test.d.ts'), '');
+    writeFileSync(join(distDir, 'rules', 'testing', 'helper.d.ts'), '');
+
+    expect(
+      checkDistFiles({ packageName: '@keel/example', distPaths: readDistPaths(distDir) }),
+    ).toEqual([
+      '@keel/example: dist/ に testing/ 配下のファイル があります: dist/rules/testing/helper.d.ts',
+      '@keel/example: dist/ に test file があります: dist/rules/x.test.d.ts',
     ]);
   });
 
@@ -420,5 +543,31 @@ describe('全ワークスペースパッケージの pnpm pack 梱包内容検�
       expect(shebangViolations).toEqual([]);
     },
     PACK_TEST_TIMEOUT_MS,
+  );
+
+  const distCheckedPackages = workspacePackages.filter(
+    (pkg) =>
+      publishesDist(pkg.manifest) && !DIST_WITH_TEST_FILES_PACKAGES.includes(pkg.manifest.name),
+  );
+
+  it('dist を公開するパッケージは、@keel/e2e を除いて、どれも dist の検査の対象になっている', () => {
+    expect(distCheckedPackages.map((pkg) => pkg.manifest.name)).toEqual([
+      '@keel/cli',
+      '@keel/eslint-plugin',
+      '@keel/runtime',
+      '@keel/ui',
+    ]);
+  });
+
+  it.each(distCheckedPackages)(
+    '$manifest.name の dist に、テストとテスト用の補助のファイルが無い',
+    ({ dir, manifest }) => {
+      expect(
+        checkDistFiles({
+          packageName: manifest.name,
+          distPaths: readDistPaths(join(dir, 'dist')),
+        }),
+      ).toEqual([]);
+    },
   );
 });
