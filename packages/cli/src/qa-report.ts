@@ -37,6 +37,7 @@ import {
   QaEvidenceDropReasonSchema,
   type QaEvidenceKind,
 } from './qa-evidence.type.ts';
+import type { QaEvidenceUrl } from './qa-evidence-release.type.ts';
 import { compareAssumptionIds } from './qa-guard.ts';
 import type { QaMarkLine } from './qa-mark.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
@@ -644,7 +645,7 @@ const DROP_REASON_LABELS = {
   secret_found: inline`既知の秘密がある`,
 } satisfies Record<QaEvidenceDropReason, QaMarkdownInline>;
 
-const newLinkTarget = (url: string): QaMarkdownInline => newInline(`<${new URL(url).href}>`);
+const newLinkTarget = (url: QaEvidenceUrl): QaMarkdownInline => newInline(`<${new URL(url).href}>`);
 
 const describeEvidence = (
   evidence: QaReportEvidenceNote,
