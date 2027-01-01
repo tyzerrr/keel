@@ -1620,6 +1620,11 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
         ...stopFor(sensitive),
         message: describeLineEndings(sensitive),
       });
+
+      sensitive.forEach((path) => {
+        writeFileSync(join(cwd, path), 'a\nb\n');
+      });
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
     },
   );
 
