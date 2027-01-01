@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Result } from 'neverthrow';
 import { ts } from 'ts-morph';
@@ -39,15 +39,59 @@ const listPathsInProject = (cwd: string, path: string): readonly string[] => {
     : [segments.join('/')];
 };
 
+const addJsonExtension = (reference: string): string =>
+  reference.endsWith('.json') ? reference : `${reference}.json`;
+
+const readPackageTsconfig = (packageDirectory: string): readonly string[] =>
+  readConfig(join(packageDirectory, 'package.json')).match((config) => {
+    const tsconfig = readProperty(config, 'tsconfig');
+    return typeof tsconfig === 'string' && tsconfig.length > 0
+      ? [resolve(packageDirectory, tsconfig)]
+      : [];
+  }, newReferencesOfMissingConfig);
+
+const listPackageCandidates = (directory: string, reference: string): readonly string[] => {
+  if (reference.startsWith('.') || isAbsolute(reference)) {
+    return [];
+  }
+  const packageDirectory = join(directory, 'node_modules', reference);
+  return [
+    join(directory, 'node_modules', addJsonExtension(reference)),
+    ...readPackageTsconfig(packageDirectory),
+    join(packageDirectory, 'tsconfig.json'),
+  ];
+};
+
+const readRealPath = Result.fromThrowable(
+  (path: string): string => realpathSync(path),
+  (cause) => cause,
+);
+
+const listRealPathsInProject = (cwd: string, path: string): readonly string[] =>
+  Result.combine([readRealPath(cwd), readRealPath(path)]).match(
+    ([realCwd, realPath]) => listPathsInProject(realCwd, realPath),
+    () => [],
+  );
+
+const listResolvedPaths = (
+  cwd: string,
+  directory: string,
+  reference: string,
+): readonly string[] => {
+  const adjacent = resolve(directory, addJsonExtension(reference));
+  const resolved = [adjacent, ...listPackageCandidates(directory, reference)].find((candidate) =>
+    existsSync(candidate),
+  );
+  return [
+    ...listPathsInProject(cwd, adjacent),
+    ...(resolved === undefined ? [] : listRealPathsInProject(cwd, resolved)),
+  ];
+};
+
 const listReferencedPaths = (cwd: string, path: string): readonly string[] =>
   readConfig(join(cwd, path))
     .match(listReferences, newReferencesOfMissingConfig)
-    .flatMap((reference) =>
-      listPathsInProject(
-        cwd,
-        resolve(cwd, dirname(path), reference.endsWith('.json') ? reference : `${reference}.json`),
-      ),
-    );
+    .flatMap((reference) => listResolvedPaths(cwd, resolve(cwd, dirname(path)), reference));
 
 const followReferences = (
   cwd: string,
