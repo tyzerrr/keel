@@ -13,6 +13,9 @@ const ASSUMPTION_ID_HINT = 'A<n> または <接頭辞>-A<n>（例: A4、W3-A12�
 const PENDING_FORMAT_HINT =
   '@pending: の直後に空白を入れず、半角で A4 や W3-A12 の形の ID を 1 つだけ続け、ID（または閉じ丸括弧）の後ろは空白で区切ってください（複数あるときは @pending:A4 @pending:A5 のように 1 件ずつ空白で区切って書いてください）';
 
+const newUnmarkedIdReason = (bareId: string): string =>
+  `@pending より後ろに印のない ID "${bareId}" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`;
+
 const newError = (reason: string) => ({
   messageId: 'invalidQaTestTitle' as const,
   data: { reason },
@@ -48,6 +51,10 @@ describe('static-qa-test-title の違反文言', () => {
     ['塊が不正', "test('[QA-clients.list-H01][A4] 本文 @pending:A4。', async () => {});"],
     ['まがいもの', "test('[QA-clients.list-H01][A4] 本文 pending:A4', async () => {});"],
     ['後続の裸の ID', "test('[QA-clients.list-H01][A4] 本文 @pending:A4 A5', async () => {});"],
+    [
+      '文字を含む語の後ろの裸の ID',
+      "test('[QA-clients.list-H01][A4] 本文 @pending:A4 と A5', async () => {});",
+    ],
     ['test.describe の塊が不正', "test.describe('一覧 @pending:A4。', () => {});"],
     ['test.describe の後続の裸の ID', "test.describe('一覧 @pending:A4 A5', () => {});"],
   ])('承認待ちの違反（%s）では直し方の説明を 1 回だけ出す', (_label, statement) => {
@@ -91,6 +98,31 @@ const LOOP_CASES = [
 
 ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
   valid: [
+    {
+      name: '印より後ろに裸の ID がないタイトル（ID ごとの印・ID の形でない語・印より前の ID・引用の中の ID）を受け入れる',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R20][A4] 検証 @pending:A4 と @pending:A5', async () => {});
+        test('[QA-clients.list-R21][A4] 検証 @pending:A4 と @pending:W3-A5', async () => {});
+        test('[QA-clients.list-R22][A4] 検証 @pending:A4 B2B 取引先の一覧', async () => {});
+        test('[QA-clients.list-R23][A4] 検証 @pending:A4 S3 へのアップロード', async () => {});
+        test('[QA-clients.list-R24][A4] 検証 @pending:A4 CSV と PDF を出力する', async () => {});
+        test('[QA-clients.list-R25][A4] 検証 @pending:A4 ISO8601 形式で HTTP 404 を返す', async () => {});
+        test('[QA-clients.list-R26][A4] 検証 @pending:A4 と 2A5 と A5x', async () => {});
+        test('[QA-clients.list-R27][A4] 検証 帳票を A5 判で印刷する @pending:A4', async () => {});
+        test('[QA-clients.list-R40][SPEC:"A5 判"] 検証 @pending:A4', async () => {});
+        test.describe('一覧 @pending:A4 と @pending:A5', () => {});
+      `,
+    },
+    {
+      name: 'F1: 印の後ろに空白のない 32 万文字が続いても、長さに見合う時間で判定する',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.describe('@pending:A4 ${'x'.repeat(320_000)}', () => {});
+      `,
+    },
     {
       name: '仕様案の valid: SPEC oracle を持つタイトル',
       filename,
@@ -266,6 +298,51 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
     },
   ],
   invalid: [
+    ...(
+      [
+        ['@pending:A4 と A5', 'A5'],
+        ['@pending:A4 および A5', 'A5'],
+        ['@pending:A4 and A5', 'A5'],
+        ['@pending:A4 , 2 A5', 'A5'],
+        ['@pending:A4 1/A5', 'A5'],
+        ['@pending:A4 とA5', 'A5'],
+        ['@pending:A4 と a5', 'a5'],
+        ['@pending:A4 と W3-A12', 'W3-A12'],
+        ['@pending:A4 の検証（A5）', 'A5'],
+        ['@pending:A4 帳票を A5 判で印刷する', 'A5'],
+        ['@pending:A4 と @pending:A5 と A6', 'A6'],
+        ['@pending:A4]A5', 'A5'],
+        ['@pending:A4 と A5 と A6', 'A5'],
+      ] as const
+    ).flatMap(([body, bareId]) => [
+      {
+        name: `test のタイトルで正しい印より後ろに裸の ID がある: ${body}`,
+        filename,
+        code: `
+        import { test } from '../fixtures.ts';
+        test('[QA-clients.list-R01][A4] 検証 ${body}', async () => {});
+      `,
+        errors: [newError(newUnmarkedIdReason(bareId))],
+      },
+      {
+        name: `test.describe のタイトルで正しい印より後ろに裸の ID がある: ${body}`,
+        filename,
+        code: `
+        import { test } from '../fixtures.ts';
+        test.describe('一覧 ${body}', () => {});
+      `,
+        errors: [newDescribeError(newUnmarkedIdReason(bareId))],
+      },
+    ]),
+    {
+      name: 'F2: test.describe のタイトルで、正しい印と裸の ID の間に改行がある',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.describe('一覧 @pending:A4 と\\nA5', () => {});
+      `,
+      errors: [newDescribeError(newUnmarkedIdReason('A5'))],
+    },
     {
       name: '仕様案の invalid: 規約に沿わない通常タイトル',
       filename,
@@ -865,7 +942,7 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       ],
     },
     {
-      name: '正しい印の直後に裸の ID が続く: @pending:A4 A5',
+      name: '正しい印の後ろに裸の ID が続く: @pending:A4 A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -873,12 +950,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に裸の ID が続く: @pending:A4 W3-A12',
+      name: '正しい印の後ろに裸の ID が続く: @pending:A4 W3-A12',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -886,12 +963,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 W3-A12" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "W3-A12" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に記号＋裸の ID が続く: @pending:A4 , A5',
+      name: '正しい印の後ろに記号＋裸の ID が続く: @pending:A4 , A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -899,12 +976,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 , A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に記号＋裸の ID が続く: @pending:A4 ,A5',
+      name: '正しい印の後ろに記号＋裸の ID が続く: @pending:A4 ,A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -912,12 +989,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 ,A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に記号＋裸の ID が続く: @pending:A4 / A5',
+      name: '正しい印の後ろに記号＋裸の ID が続く: @pending:A4 / A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -925,12 +1002,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 / A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に記号＋裸の ID が続く: @pending:A4 〜 A6',
+      name: '正しい印の後ろに記号＋裸の ID が続く: @pending:A4 〜 A6',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -938,12 +1015,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 〜 A6" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A6" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に記号＋裸の ID が続く: @pending:A4 → A5',
+      name: '正しい印の後ろに記号＋裸の ID が続く: @pending:A4 → A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -951,12 +1028,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 → A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に記号＋裸の ID が続く: @pending:A4 ; A5',
+      name: '正しい印の後ろに記号＋裸の ID が続く: @pending:A4 ; A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -964,12 +1041,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 ; A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に記号＋裸の ID が続く: @pending:A4 & A5',
+      name: '正しい印の後ろに記号＋裸の ID が続く: @pending:A4 & A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -977,12 +1054,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 & A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に複数文字記号＋裸の ID が続く: @pending:A4 .. A6',
+      name: '正しい印の後ろに複数文字記号＋裸の ID が続く: @pending:A4 .. A6',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -990,12 +1067,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 .. A6" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A6" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '閉じ括弧付き印の直後に裸の ID が続く: （@pending:A4） A5',
+      name: '閉じ括弧付き印の後ろに裸の ID が続く: （@pending:A4） A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1003,12 +1080,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4) A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '閉じ括弧付き印の直後に記号＋裸の ID が続く: （@pending:A4） / A5',
+      name: '閉じ括弧付き印の後ろに記号＋裸の ID が続く: （@pending:A4） / A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1016,12 +1093,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4) / A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に括弧入り裸の ID が続く: @pending:A4 (A5)',
+      name: '正しい印の後ろに括弧入り裸の ID が続く: @pending:A4 (A5)',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1029,12 +1106,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 (A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '2 つ目の印の直後に裸の ID が続く: @pending:A4 @pending:A5 A6',
+      name: '2 つ目の印の後ろに裸の ID が続く: @pending:A4 @pending:A5 A6',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1042,12 +1119,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A5 A6" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A6" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に偶然 ID 形式が続く場合も違反: @pending:A4 A4 サイズの用紙',
+      name: '正しい印の後ろに偶然 ID 形式が続く場合も違反: @pending:A4 A4 サイズの用紙',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1055,12 +1132,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 A4" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A4" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に小文字の裸の ID が続く: @pending:A4 , a5',
+      name: '正しい印の後ろに小文字の裸の ID が続く: @pending:A4 , a5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1068,12 +1145,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 , a5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "a5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に小文字の裸の ID が続く: @pending:A4 / a5',
+      name: '正しい印の後ろに小文字の裸の ID が続く: @pending:A4 / a5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1081,12 +1158,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 / a5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "a5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に小文字の接頭辞付き裸の ID が続く: @pending:A4 ・ w3-a12',
+      name: '正しい印の後ろに小文字の接頭辞付き裸の ID が続く: @pending:A4 ・ w3-a12',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1094,12 +1171,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 ・ w3-a12" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "w3-a12" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に小文字の裸の ID が続く: @pending:A4 a5',
+      name: '正しい印の後ろに小文字の裸の ID が続く: @pending:A4 a5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1107,12 +1184,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 a5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "a5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に長音記号＋裸の ID が続く: @pending:A4 ー A6',
+      name: '正しい印の後ろに長音記号＋裸の ID が続く: @pending:A4 ー A6',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1120,12 +1197,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 ー A6" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A6" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に半角長音記号＋裸の ID が続く: @pending:A4 ｰ A6',
+      name: '正しい印の後ろに半角長音記号＋裸の ID が続く: @pending:A4 ｰ A6',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1133,12 +1210,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 ー A6" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A6" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: '正しい印の直後に数字だけの語＋裸の ID が続く: @pending:A4 1 A5',
+      name: '正しい印の後ろに数字だけの語＋裸の ID が続く: @pending:A4 1 A5',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1146,12 +1223,12 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 1 A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: 'test.describe のタイトルで印の直後に小文字 ID・長音記号・数字の語＋裸の ID が続く場合は違反',
+      name: 'test.describe のタイトルで印の後ろに小文字 ID・長音記号・数字の語＋裸の ID が続く場合は違反',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1173,24 +1250,24 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newDescribeError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 , a5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "a5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
         newDescribeError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 / a5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "a5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
         newDescribeError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 a5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "a5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
         newDescribeError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 ー A6" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A6" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
         newDescribeError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 1 A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },
     {
-      name: 'test.describe のタイトルで印の直後に裸の ID が続く場合は違反',
+      name: 'test.describe のタイトルで印の後ろに裸の ID が続く場合は違反',
       filename,
       code: `
         import { test } from '../fixtures.ts';
@@ -1206,13 +1283,13 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
       errors: [
         newDescribeError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
         newDescribeError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 , A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
         newDescribeError(
-          `@pending の直後に印のない ID を続けた "@pending:A4 / A5" は使えません（${PENDING_FORMAT_HINT}）`,
+          `@pending より後ろに印のない ID "A5" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`,
         ),
       ],
     },

@@ -1973,12 +1973,12 @@ describe('JSX のために足される、宣言を指す参照', () => {
 
   it.each([
     [
-      'require-route-auth-middleware（直書きの openapi）',
+      'app.openapi（引数に直書きした設定）',
       "const app = React.useContext(AppContext); probe(app.openapi({ method: 'get' }, handler));",
       [{ callee: 'app.openapi', arguments: ["{ method: 'get' }", 'handler'] }],
     ],
     [
-      'static-api-route（openapi の中の requireRole）',
+      'app.openapi（引数の中の requireRole の呼び出し）',
       "const app = React.useContext(AppContext); probe(app.openapi(listRoute, requireRole(['admin']), handler));",
       [{ callee: 'app.openapi', arguments: ['listRoute', "requireRole(['admin'])", 'handler'] }],
     ],
