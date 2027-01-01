@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
@@ -165,6 +173,14 @@ const PROTECTED_TOP_SEGMENTS: ReadonlySet<string> = new Set(
 const PLAYWRIGHT_OUTPUT_PATTERN = new RegExp(`^${QA_E2E_ROOT}/(?:test-results|playwright-report)/`);
 
 const TEST_FILE_PATTERN = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
+
+const REGULAR_MODE = '100644';
+
+const EXECUTABLE_MODE = '100755';
+
+const OWNER_EXECUTE_BIT = 0o100;
+
+const SHA256_ID_LENGTH = 64;
 
 const SYMLINK_MODE = '120000';
 
@@ -715,6 +731,51 @@ const collectIndexTampering = (
         );
   });
 
+const newBlobId = (content: Buffer, frozenId: string): string =>
+  createHash(frozenId.length === SHA256_ID_LENGTH ? 'sha256' : 'sha1')
+    .update(`blob ${content.length}\0`)
+    .update(content)
+    .digest('hex');
+
+const normalizeCrlf = (content: Buffer): Buffer =>
+  content.includes(0)
+    ? content
+    : Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
+
+const hasFrozenContent = Result.fromThrowable(
+  (path: string, frozen: { readonly mode: string; readonly id: string }): boolean => {
+    const stats = lstatSync(path);
+    const mode = (stats.mode & OWNER_EXECUTE_BIT) === 0 ? REGULAR_MODE : EXECUTABLE_MODE;
+    if (!stats.isFile() || mode !== frozen.mode) {
+      return false;
+    }
+    const content = readFileSync(path);
+    return (
+      newBlobId(content, frozen.id) === frozen.id ||
+      newBlobId(normalizeCrlf(content), frozen.id) === frozen.id
+    );
+  },
+  (cause) => cause,
+);
+
+const collectContentChanges = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+  paths: readonly string[],
+): ResultAsync<readonly string[], QaFailure> =>
+  runGitFields(deps, cwd, ['ls-tree', '-r', '-z', qaSha, '--', ...paths]).map((entries) =>
+    entries.flatMap((entry) => {
+      const tabIndex = entry.indexOf('\t');
+      const path = entry.slice(tabIndex + 1);
+      const [mode = '', , id = ''] = entry.slice(0, tabIndex).split(' ');
+      return hasFrozenContent(join(cwd, path), { mode, id }).match(
+        (isFrozen) => (isFrozen ? [] : [path]),
+        () => [path],
+      );
+    }),
+  );
+
 const collectProtectedPathGroups = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
@@ -734,10 +795,14 @@ const collectProtectedPathGroups = (
     runGitFields(deps, cwd, ['ls-files', '-z', '--others', '--exclude-standard', '--', ...paths]),
     collectIgnoredPaths(deps, cwd, paths),
     collectIndexTampering(deps, cwd, paths),
-  ]).map(([diffPaths, untracked, ignored, hiddenFromGit]) => {
+    collectContentChanges(deps, cwd, qaSha, paths),
+  ]).map(([diffPaths, untracked, ignored, hiddenFromGit, contentChanges]) => {
     const notInIndex = [...untracked, ...ignored];
     return {
-      changed: diffPaths.filter((path) => !notInIndex.includes(path)),
+      changed: [
+        ...diffPaths,
+        ...contentChanges.filter((path) => !hiddenFromGit.includes(path)),
+      ].filter((path) => !notInIndex.includes(path)),
       removedFromGit: notInIndex.filter((path) => diffPaths.includes(path)),
       outsideGit: notInIndex.filter((path) => !diffPaths.includes(path)),
       hiddenFromGit,
