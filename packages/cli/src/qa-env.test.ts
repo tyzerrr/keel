@@ -97,6 +97,7 @@ const createWorld = (options: {
   readonly runId?: QaRunId;
   readonly alivePids?: readonly number[];
   readonly onKill?: (homeDir: DirectoryPath) => void;
+  readonly unkillable?: boolean;
 }) => {
   const cwd = createTempProject(options.config);
   const homeDir = options.homeDir ?? createTempProject();
@@ -178,7 +179,7 @@ const createWorld = (options: {
       options.onKill?.(homeDir);
       kills.push(request);
       const daemon = daemons.find((candidate) => candidate.pid === request.pgid);
-      if (daemon !== undefined) {
+      if (daemon !== undefined && options.unkillable !== true) {
         daemon.exitCode = ExitCodeSchema.parse(143);
       }
     },
@@ -553,6 +554,19 @@ describe('機械全体のロック', () => {
     expect(listMachineLocks(world.homeDir)).toEqual([]);
   });
 
+  it('起動したプロセスを止められなくても、機械全体のロックは返す', async () => {
+    const world = createWorld({ mode: 'api', unkillable: true });
+
+    await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.appBoot();
+    const held = listMachineLocks(world.homeDir);
+    const result = await world.session.teardown();
+
+    expect(held).toEqual(['db-localhost-5439.lock', 'port-3101.lock']);
+    expect(result._unsafeUnwrapErr()).toMatchObject({ code: 'internal_error', phase: 'TEARDOWN' });
+    expect(listMachineLocks(world.homeDir)).toEqual([]);
+  });
+
   it('別の作業ディレクトリの実行が同じポートを使っていれば、何も始めずに lane_busy で止まる', async () => {
     const running = createWorld({ mode: 'api' });
     await running.session.preparePreflight({ cwd: running.cwd });
@@ -623,6 +637,27 @@ describe('機械全体のロック', () => {
     expect(log).toContain('acquiredAt=2026-12-31T00:00:00.000Z');
     expect(log).toContain('その実行が残したプロセスは止めていません');
     expect(world.kills).toEqual([]);
+  });
+
+  it('死んだ実行のロックを 2 つ奪ったら、machine-lock.log に 1 行ずつ残す', async () => {
+    const world = createWorld({ mode: 'full' });
+    const locksDir = join(world.homeDir, '.keel', 'locks');
+    mkdirSync(locksDir, { recursive: true });
+    ['port-3101.lock', 'port-4173.lock'].forEach((name) => {
+      writeFileSync(
+        join(locksDir, name),
+        JSON.stringify({ pid: 777, runId: RUN_ID_2, acquiredAt: '2026-12-31T00:00:00.000Z' }),
+      );
+    });
+
+    await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(readFileSync(join(world.runDir, 'machine-lock.log'), 'utf8').split('\n')).toEqual([
+      expect.stringContaining('~/.keel/locks/port-3101.lock'),
+      expect.stringContaining('~/.keel/locks/port-4173.lock'),
+      '',
+    ]);
   });
 
   it('作業ディレクトリのロックを取れなければ、機械全体のロックには触れない', async () => {
