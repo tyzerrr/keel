@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { QaEnv, QaFilePath, QaRunReport, QaUrl } from './qa.type.ts';
 import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
 import type {
@@ -19,9 +20,22 @@ import type { QaEvidencePublishIssue, QaEvidenceReceipt } from './qa-evidence-re
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import type { QaEvidenceSettingIssue } from './qa-evidence-setting.type.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
+import type { QaRedactedRunReport } from './qa-report.type.ts';
 import type { DirectoryPath } from './runner.type.ts';
 
-export type QaReportEvidenceRequest = Pick<QaEvidenceAudienceRequest, 'cwd' | 'repository'> & {
+export const QaGitHubHostSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9.-]*(?::\d+)?$/)
+  .brand<'QaGitHubHost'>();
+
+export type QaGitHubHost = z.infer<typeof QaGitHubHostSchema>;
+
+export type QaReportEvidenceTarget = Pick<QaEvidenceAudienceRequest, 'repository'> & {
+  readonly host: QaGitHubHost;
+};
+
+export type QaReportEvidenceRequest = QaReportEvidenceTarget & {
+  readonly cwd: DirectoryPath;
   readonly runDir: DirectoryPath;
   readonly report: QaRunReport;
   readonly history: QaReportAttemptHistory;
@@ -43,12 +57,9 @@ export type QaReportEvidenceNote =
     })
   | { readonly status: 'omitted' };
 
-export type QaReportEvidenceRecord = Omit<QaEvidenceReceipt, 'decision' | 'audience'> &
-  Extract<QaReportEvidenceNote, { readonly status: 'published' }>;
-
 export type QaReportAttachmentRequest = Omit<
   QaReportEvidenceRequest,
-  'repository' | 'redaction'
+  'host' | 'repository' | 'redaction'
 > & {
   readonly pullRequestUrl: QaUrl;
   readonly env: QaEnv;
@@ -56,9 +67,10 @@ export type QaReportAttachmentRequest = Omit<
 };
 
 export type QaReportAttachment = {
-  readonly record: QaReportEvidenceRecord;
+  readonly receipt: QaEvidenceReceipt;
+  readonly dropped: readonly QaEvidenceDrop[];
   readonly facts: QaEvidenceFacts;
-  readonly report: QaRunReport;
+  readonly report: QaRedactedRunReport;
   readonly history: QaReportAttemptHistory;
 };
 

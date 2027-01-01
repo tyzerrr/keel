@@ -28,12 +28,16 @@ import {
 } from './qa-mark.type.ts';
 import {
   QaPullRequestNumberSchema,
+  type QaRedactedRunReport,
   type QaReportIssue,
   QaReportIssueSchema,
   QaReportMarkdownSchema,
   type QaReportTarget,
+  QaReportTargetSchema,
   type QaReportVerdict,
   QaReportVerdictSchema,
+  type QaTriageNotes,
+  QaTriageNotesSchema,
 } from './qa-report.type.ts';
 import type { QaReportMarkRequest } from './qa-report-mark.type.ts';
 import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
@@ -229,11 +233,49 @@ export type QaReportDestination = {
   readonly history: QaReportAttemptHistory;
 };
 
-export type QaReportContent = {
+export const QaRedactedNotesSchema = QaTriageNotesSchema.brand<'QaRedactedNotes'>();
+
+export type QaRedactedNotes = z.infer<typeof QaRedactedNotesSchema>;
+
+export const QaRedactedTargetSchema = QaReportTargetSchema.brand<'QaRedactedTarget'>();
+
+export type QaRedactedTarget = z.infer<typeof QaRedactedTargetSchema>;
+
+export type QaPreviewContent = {
   readonly report: QaRunReport;
-  readonly target: QaReportTarget | null;
-  readonly delta: QaDelta | null;
+  readonly notes: QaTriageNotes | null;
+  readonly target: null;
+  readonly delta: null;
   readonly attempts: QaReportAttempts;
-  readonly evidence: QaPostedEvidence | null;
-  readonly markRequest: QaReportMarkRequest | null;
+  readonly evidence: null;
+};
+
+export const QaRedactedPathSchema = QaFilePathSchema.brand<'QaRedactedPath'>();
+
+export type QaRedactedPath = z.infer<typeof QaRedactedPathSchema>;
+
+type QaPathDelta = Extract<QaDelta, { readonly reason: 'not_suite_file' }>;
+
+export type QaRedactedDelta =
+  | Exclude<QaDelta, QaPathDelta>
+  | (Omit<QaPathDelta, 'paths'> & {
+      readonly paths: readonly [QaRedactedPath, ...QaRedactedPath[]];
+    });
+
+export type QaPostContent = {
+  readonly report: QaRedactedRunReport;
+  readonly notes: QaRedactedNotes | null;
+  readonly target: QaRedactedTarget;
+  readonly delta: QaRedactedDelta;
+  readonly attempts: QaReportAttemptHistory;
+  readonly evidence: QaPostedEvidence;
+  readonly markRequest: QaReportMarkRequest;
+};
+
+export type QaReportContent = QaPreviewContent | QaPostContent;
+
+export type QaReportOutcome = {
+  readonly rendered: QaRenderedReport;
+  readonly mark: QaMarkLine | null;
+  readonly posted: QaReportPosted | null;
 };
