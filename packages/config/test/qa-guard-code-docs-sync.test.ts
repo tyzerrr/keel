@@ -378,6 +378,23 @@ describe('ガードの文面と、手順書が分岐に使う句の同期', () =
     },
   );
 
+  it.each([TEMPLATE_SECTIONS, KEEL_QA_SECTIONS])(
+    '$path の、綴りだけが違う名前を外すコマンドは、どれも手元のファイルを残す',
+    (sections) => {
+      const commands = [
+        ...readGuardBranch(sections, 'aliases').matchAll(
+          /`([^`\n]*\bgit --no-pager rm\b[^`\n]*)`/g,
+        ),
+      ].map(([, command = '']) => command);
+
+      expect(commands.length).toBeGreaterThan(0);
+      expect(
+        commands.filter((command) => !command.split(' ').includes('--cached')),
+        '--cached が無いと、保護対象のファイルまで手元から消えることがあります',
+      ).toEqual([]);
+    },
+  );
+
   it.each([
     { name: 'aliases' as const, frozen: 'frozenAliases', added: 'addedAliases' },
     { name: 'links' as const, frozen: 'frozenLinks', added: 'addedLinks' },
