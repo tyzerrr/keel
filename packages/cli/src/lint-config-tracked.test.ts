@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -115,6 +116,9 @@ const newFailingExec = (option: string): ExecRunner =>
 
 const newLinkProblem = (path: string): string =>
   `${path}: Git にシンボリックリンクとして入っています。実体のファイル（ディレクトリ）に置き換えて、git add で入れ直してください（ディスクの状態ではなく、Git に入っている種類で決めます）`;
+
+const newIgnoredProblem = (path: string): string =>
+  `${path}: .gitignore に当たるファイルが Git に入っています。Git から外す（git rm --cached <パス>）か、.gitignore の行を直してください`;
 
 beforeEach(() => {
   const home = createTempDir();
@@ -257,19 +261,120 @@ describe('Git に入っているシンボリックリンク', () => {
   });
 });
 
+describe('Git に入っているのに .gitignore に当たるファイル', () => {
+  const trackIgnored = (cwd: string, paths: readonly string[]): void => {
+    writeFiles(cwd, Object.fromEntries(paths.map((path) => [path, ''])));
+    git(cwd, 'add', '-f', ...paths);
+  };
+
+  it('1 つのパスに 1 行ずつ、直し方を添えて断る', async () => {
+    const cwd = createRepository();
+    trackIgnored(cwd, ['packages/shared/dist/値 "1".js', 'apps/web/dist/index.js']);
+
+    expect(await check(cwd)).toMatchObject({
+      status: 'failed',
+      ok: false,
+      exitCode: 1,
+      stderr: ['apps/web/dist/index.js', 'packages/shared/dist/値 "1".js']
+        .map(newIgnoredProblem)
+        .join('\n'),
+    });
+  });
+
+  it('下位のディレクトリの .gitignore にも従う', async () => {
+    const cwd = createRepository({ 'apps/api/.gitignore': 'local.ts\n' });
+    trackIgnored(cwd, ['apps/api/src/local.ts', 'apps/web/src/local.ts']);
+
+    expect((await check(cwd))?.stderr).toBe(newIgnoredProblem('apps/api/src/local.ts'));
+  });
+
+  it('.gitignore の否定の行で外したファイルは断らない', async () => {
+    const cwd = createRepository({ 'apps/api/.gitignore': '*.log\n!keep.log\n' });
+    trackIgnored(cwd, ['apps/api/keep.log', 'apps/api/drop.log']);
+
+    expect((await check(cwd))?.stderr).toBe(newIgnoredProblem('apps/api/drop.log'));
+  });
+
+  it('リポジトリの下位にある案件では、上の .gitignore にも従い、案件の中のパスだけを、案件からの相対パスで出す', async () => {
+    const root = createTempDir();
+    const cwd = join(root, 'project');
+    renameSync(createProject({ '.gitignore': 'node_modules/\n' }), cwd);
+    writeFiles(root, { '.gitignore': 'dist/\n' });
+    git(root, 'init', '-q');
+    git(root, 'add', '-A');
+    trackIgnored(root, ['dist/outside.js', 'project/apps/web/dist/index.js']);
+
+    expect((await check(cwd))?.stderr).toBe(newIgnoredProblem('apps/web/dist/index.js'));
+  });
+
+  it('Git に入っていないファイルなら、.gitignore に当たっても断らない', async () => {
+    const cwd = createRepository();
+    writeFiles(cwd, { 'apps/web/dist/index.js': '', 'dist/index.js': '' });
+
+    expect(await check(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
+  });
+
+  it('利用者のグローバルの無視の設定にだけ当たるファイルは断らない', async () => {
+    const home = createTempDir();
+    writeFiles(home, {
+      gitignore: 'main.ts\n',
+      gitconfig: `[core]\n\texcludesFile = ${join(home, 'gitignore')}\n`,
+      '.config/git/ignore': 'main.ts\n',
+    });
+    const cwd = createRepository();
+    vi.stubEnv('HOME', home);
+    writeFileSync(join(home, '.gitconfig'), readFileSync(join(home, 'gitconfig'), 'utf8'));
+    git(cwd, 'config', 'core.excludesFile', join(home, 'gitignore'));
+
+    expect(git(cwd, 'ls-files', '-ci', '--exclude-standard')).toBe('apps/api/src/main.ts\n');
+    expect(await check(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
+  });
+
+  it('.git/info/exclude にだけ当たるファイルは断らない', async () => {
+    const cwd = createRepository();
+    writeFiles(cwd, { '.git/info/exclude': 'main.ts\n' });
+
+    expect(git(cwd, 'ls-files', '-ci', '--exclude-standard')).toBe('apps/api/src/main.ts\n');
+    expect(await check(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
+  });
+
+  it.each(['true', 'false'])(
+    '手元の core.ignoreCase が %s でも、大文字と小文字を区別して決める',
+    async (ignoreCase) => {
+      const cwd = createRepository({ '.gitignore': 'node_modules/\nMAIN.ts\n' });
+      git(cwd, 'config', 'core.ignoreCase', ignoreCase);
+      git(cwd, 'add', '-f', 'apps/api/src/main.ts');
+
+      expect(await check(cwd)).toMatchObject({ status: 'passed', ok: true, stderr: '' });
+    },
+  );
+
+  it('一覧を取れなければ、何が失敗したかを添えて終了コード 2 で失敗する', async () => {
+    expect(await check(createRepository(), { exec: newFailingExec('--ignored') })).toMatchObject({
+      status: 'failed',
+      ok: false,
+      exitCode: 2,
+      stderr:
+        'git -c core.ignoreCase=false ls-files -z --stage --cached --ignored --exclude-per-directory=.gitignore が失敗したため、.gitignore に当たるファイルを確かめられません（終了コード 128）: fatal: 理由',
+    });
+  });
+});
+
 describe('Git に入っているファイルの検査の組み合わせ', () => {
   const createMixedRepository = (): string => {
     const cwd = createProject({ 'apps/api/src/bad.TS': '', 'apps/web/biome.json': '{}' });
     symlinkSync('main.ts', join(cwd, 'apps/api/src/linked.ts'));
     git(cwd, 'init', '-q');
+    writeFiles(cwd, { 'dist/index.js': '' });
     git(cwd, 'add', '-A');
+    git(cwd, 'add', '-f', 'dist/index.js');
     return cwd;
   };
   const listPaths = (result: CheckResult | undefined): readonly string[] =>
     (result?.stderr ?? '').split('\n').map((line) => line.split(': ')[0] ?? '');
 
   it.each([{ fix: false }, { fix: true }])(
-    'fix が $fix でも、綴りとリンクを 1 回でまとめて、この順に出し、どれも書き換えない',
+    'fix が $fix でも、綴り・リンク・無視を 1 回でまとめて、この順に出し、どれも書き換えない',
     async ({ fix }) => {
       const cwd = createMixedRepository();
       const before = git(cwd, 'status', '--porcelain');
@@ -281,19 +386,38 @@ describe('Git に入っているファイルの検査の組み合わせ', () => 
         'apps/web/biome.json',
         'apps/api/src/bad.TS',
         'apps/api/src/linked.ts',
+        'dist/index.js',
       ]);
       expect(git(cwd, 'status', '--porcelain')).toBe(before);
     },
   );
 
-  it('リンクの一覧を取れなくても、綴りの問題は出す', async () => {
-    const result = await check(createMixedRepository(), { exec: newFailingExec('--stage') });
+  it('無視の一覧だけを取れなくても、綴りとリンクの問題は出す', async () => {
+    const result = await check(createMixedRepository(), { exec: newFailingExec('--ignored') });
+
+    expect(result?.exitCode).toBe(2);
+    expect(listPaths(result).slice(0, 3)).toEqual([
+      'apps/web/biome.json',
+      'apps/api/src/bad.TS',
+      'apps/api/src/linked.ts',
+    ]);
+    expect(listPaths(result)).toHaveLength(4);
+  });
+
+  it('リンクの一覧だけを取れなくても、綴りと無視の問題は出す', async () => {
+    const exec: ExecRunner = (params) =>
+      params.args.some((arg) => arg === '--ignored')
+        ? runExec(params)
+        : newFailingExec('--stage')(params);
+
+    const result = await check(createMixedRepository(), { exec });
 
     expect(result?.exitCode).toBe(2);
     expect(listPaths(result)).toEqual([
       'apps/web/biome.json',
       'apps/api/src/bad.TS',
       expect.stringContaining('git ls-files -z --stage が失敗したため'),
+      'dist/index.js',
     ]);
   });
 });
