@@ -16,6 +16,7 @@ import {
   type CliErrorReport,
   type CliFailure,
   type CliIo,
+  QA_LOCK_WAIT_MAX_SECONDS,
   QaLockWaitSchema,
   type StreamText,
   StreamTextSchema,
@@ -75,10 +76,12 @@ const parseExistingDirectory = (path: string): Result<DirectoryPath, CliFailure>
     );
 };
 
+const QA_LOCK_WAIT_DESCRIPTION = `他の QA がロックを使っているときに待つ秒数（最大 ${QA_LOCK_WAIT_MAX_SECONDS}。省略時は 0 で、すぐ lane_busy で終わる）`;
+
 const parseQaLockWait = (seconds: string): Result<DurationMs, CliFailure> =>
   validateZodSchema(QaLockWaitSchema, seconds).mapErr(() => ({
     kind: 'InvalidArgument',
-    message: `--wait には 0 以上の整数を秒で指定してください: ${seconds}`,
+    message: `--wait には 0 から ${QA_LOCK_WAIT_MAX_SECONDS} までの整数を秒で指定してください: ${seconds}`,
   }));
 
 const describeCommandError = (
@@ -570,8 +573,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
       grep: { type: 'string', default: '', description: 'テストタイトルの絞り込みパターン' },
       wait: {
         type: 'string',
-        description:
-          '他の QA がロックを使っているときに待つ秒数（省略時は 0 で、すぐ lane_busy で終わる）',
+        description: QA_LOCK_WAIT_DESCRIPTION,
       },
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
@@ -707,8 +709,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
       },
       wait: {
         type: 'string',
-        description:
-          '他の QA がロックを使っているときに待つ秒数（省略時は 0 で、すぐ lane_busy で終わる）',
+        description: QA_LOCK_WAIT_DESCRIPTION,
       },
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
