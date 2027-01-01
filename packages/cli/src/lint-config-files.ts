@@ -12,6 +12,7 @@ import type { DirectoryPath } from './runner.type.ts';
 
 export const KEEL_SCOPE = '@keel/';
 const PACKAGE_JSON = 'package.json';
+const MANIFEST_NAME = /^package\.json$/iu;
 const ROOT_ONLY_GUIDANCE = '削除してください。設定はルートの決まったファイルだけに置きます';
 const DEPENDENCY_OR_GIT_DIR = /(?:^|\/)(?:node_modules|\.git)$/u;
 const OUTPUT_DIR =
@@ -106,6 +107,13 @@ export const findPackageNameProblems = (path: string, manifest: unknown): readon
     ],
   );
 
+const findManifestNameProblems = (path: ProjectPath): readonly string[] =>
+  basename(path) === PACKAGE_JSON
+    ? []
+    : [
+        `${path}: ファイル名は ${PACKAGE_JSON}（半角の小文字だけ）にしてください。大文字と小文字を区別しないファイルシステムでは、Node.js がこのファイルを ${PACKAGE_JSON} として読みます`,
+      ];
+
 const findManifestProblems = (cwd: DirectoryPath, path: ProjectPath): readonly string[] =>
   readManifest(join(cwd, path))
     .andThen((raw) =>
@@ -128,8 +136,8 @@ export const findExtraConfigs = (params: {
 }): readonly string[] =>
   params.files.flatMap((path) => {
     const name = basename(path);
-    if (name === PACKAGE_JSON) {
-      return findManifestProblems(params.cwd, path);
+    if (MANIFEST_NAME.test(name)) {
+      return [...findManifestNameProblems(path), ...findManifestProblems(params.cwd, path)];
     }
     return TOOL_CONFIG_NAMES.some((pattern) => pattern.test(name)) && !params.allowed.includes(path)
       ? [`${path}: 余計な設定ファイルです。${ROOT_ONLY_GUIDANCE}`]
