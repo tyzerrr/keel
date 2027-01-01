@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runLint } from './lint.ts';
 import type { CheckResult } from './runner.type.ts';
@@ -122,6 +123,50 @@ describe('下位ディレクトリの設定ファイルと無視ファイル（�
 
       expect(`${before?.stdout}\n${before?.stderr}`).toContain(violation);
       expect(`${after?.stdout}\n${after?.stderr}`).not.toContain(violation);
+    },
+    TOOL_TIMEOUT_MS,
+  );
+});
+
+describe('dependency-cruiser の違反の文（実バイナリと、案件用のプリセット）', () => {
+  const presetPath = fileURLToPath(
+    new URL('../../config/presets/dependency-cruiser.cjs', import.meta.url),
+  );
+  const config = `module.exports = require(${JSON.stringify(presetPath)});\n`;
+  const newProject = (source: string): string =>
+    createProject({
+      '.dependency-cruiser.cjs': config,
+      'apps/web/src/cycle-a.js': 'export {};\n',
+      'settings.ts': 'export const settings = 1;\n',
+      'apps/web/src/settings.ts': source,
+    });
+
+  it(
+    '規則の名前・import 元と import 先・直し方を出す',
+    async () => {
+      const check = await runTool(
+        newProject("export { settings } from '../../../settings.ts';\n"),
+        'dependency-cruiser',
+      );
+
+      expect(check).toMatchObject({ status: 'failed', ok: false });
+      expect(check?.stdout).toContain(
+        'error src-imports-only-allowed-places: apps/web/src/settings.ts → settings.ts',
+      );
+      expect(check?.stdout.replaceAll(/\s+/gu, '')).toContain(
+        'srcの外のファイルはimportできません。srcの中へ移してください。',
+      );
+    },
+    TOOL_TIMEOUT_MS,
+  );
+
+  it(
+    '違反が無ければ、案内文を出さない',
+    async () => {
+      const check = await runTool(newProject('export const settings = 1;\n'), 'dependency-cruiser');
+
+      expect(check).toMatchObject({ status: 'passed', ok: true });
+      expect(check?.stdout).toMatch(/^✔ no dependency violations found \([^\n]+\)$/u);
     },
     TOOL_TIMEOUT_MS,
   );
