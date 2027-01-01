@@ -61,7 +61,7 @@ export const readManifest = (path: string): Result<unknown, string> =>
     hasEscapedNameKey(text) ? err(ESCAPED_NAME_KEY_PROBLEM) : parseJson(text),
   );
 
-const isSkippedDirectory = (path: string): boolean =>
+export const isSkippedDirectory = (path: string): boolean =>
   DEPENDENCY_OR_GIT_DIR.test(path) || OUTPUT_DIR.test(path);
 
 const listFilesUnder = (params: {
