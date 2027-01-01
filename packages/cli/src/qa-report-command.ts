@@ -9,13 +9,18 @@ import {
   type QaSha,
   QaShaSchema,
 } from './qa.type.ts';
+import type { QaBrokenRunReason } from './qa-attempts.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
+import type { QaReportAttempts, QaReportAttemptsUnavailable } from './qa-attempts-report.type.ts';
+import { GITHUB_ENV_NAMES } from './qa-gh.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
   checkQaTriageCoverage,
   classifyQaReportVerdict,
+  describeUnavailableQaAttempts,
   parseQaTriageNotes,
+  QA_BROKEN_RUN_LABELS,
   renderQaReportMarkdown,
 } from './qa-report.ts';
 import {
@@ -50,6 +55,7 @@ import {
   type QaRunLocation,
   QaRunLocationSchema,
 } from './qa-report-command.type.ts';
+import { QaRunStartSchema } from './qa-run-store.type.ts';
 import { runExec } from './runner.ts';
 import {
   type CheckResult,
@@ -63,16 +69,6 @@ import {
 const COMMAND_TIMEOUT_MS = 60_000;
 
 const MAX_LISTED_ITEMS = 5;
-
-const GITHUB_ENV_NAMES: readonly string[] = [
-  'GH_TOKEN',
-  'GITHUB_TOKEN',
-  'GH_ENTERPRISE_TOKEN',
-  'GITHUB_ENTERPRISE_TOKEN',
-  'GH_HOST',
-  'GH_CONFIG_DIR',
-  'XDG_CONFIG_HOME',
-];
 
 const NOT_ANCESTOR_EXIT_CODE = 1;
 
@@ -102,6 +98,7 @@ const EXIT_CODES = {
   run_dirty: 2,
   qa_sha_required: 2,
   coverage_incomplete: 2,
+  attempts_unverifiable: 2,
   pr_lookup_failed: 3,
   pr_head_not_tested: 2,
   post_failed: 3,
@@ -115,6 +112,31 @@ const OPTION_MESSAGES = {
   postPr: '--post-pr には PR 番号（正の整数）を指定してください',
   repo: '--repo は <owner/name> の形式で指定してください',
 } as const satisfies Record<QaReportOptionName, string>;
+
+const QA_RUN_WITH_SHA = '--qa-sha を付けて keel qa run';
+
+const RERUN_ADVICE = `${QA_RUN_WITH_SHA} を実行し直してください`;
+
+const NEW_COMMIT_ADVICE = `記録は消さずに残し、新しいコミットで、${QA_RUN_WITH_SHA} を実行してください`;
+
+const BROKEN_RUN_ADVICE = {
+  start_missing: RERUN_ADVICE,
+  start_unreadable: RERUN_ADVICE,
+  head_sha_invalid: RERUN_ADVICE,
+  report_unreadable: NEW_COMMIT_ADVICE,
+  report_inconsistent: NEW_COMMIT_ADVICE,
+} as const satisfies Readonly<Record<QaBrokenRunReason, string>>;
+
+const UNVERIFIABLE_ADVICE = {
+  run_not_in_store: RERUN_ADVICE,
+  store_unreadable:
+    '実行記録の保存先があり、読める権限になっていることを確かめてから、keel qa report を実行し直してください',
+  current_run_missing: RERUN_ADVICE,
+  current_run_unfinished: RERUN_ADVICE,
+  current_run_out_of_scope: RERUN_ADVICE,
+} as const satisfies Readonly<
+  Record<Exclude<QaReportAttemptsUnavailable['code'], 'current_run_broken'>, string>
+>;
 
 const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
   code,
@@ -178,13 +200,16 @@ const parseReportOptions = (raw: QaReportOptionsInput): Result<QaReportOptions, 
     .map((directoryPath) => ({ ...parsed.data, cwd: directoryPath }));
 };
 
+const describeQaRun = ({ postPr }: QaReportOptions): string =>
+  postPr === undefined ? 'keel qa run' : QA_RUN_WITH_SHA;
+
 const findRun = (options: QaReportOptions): Result<QaRunLocation, QaReportIssue> => {
   const root = join(options.cwd, '.keel', 'qa-runs');
   const hasReport = (name: string): boolean => existsSync(join(root, name, 'report.json'));
   const missing = newIssue(
     'run_not_found',
     options.run === undefined
-      ? `${root} に report.json を持つ実行がありません。先に keel qa run を実行してください`
+      ? `${root} に report.json を持つ実行がありません。先に ${describeQaRun(options)} を実行してください`
       : `${join(root, options.run)} に report.json がありません。keel qa run の実行 ID を確認してください`,
   );
   const candidates =
@@ -198,7 +223,19 @@ const findRun = (options: QaReportOptions): Result<QaRunLocation, QaReportIssue>
   });
 };
 
-const readRunReport = (location: QaRunLocation): Result<QaRunReport, QaReportIssue> => {
+const adviseUnreadableReport = (location: QaRunLocation, options: QaReportOptions): string => {
+  const attempts = readQaReportAttempts(location.directory);
+  return attempts.status === 'unavailable' &&
+    attempts.code === 'current_run_broken' &&
+    attempts.reason === 'report_unreadable'
+    ? NEW_COMMIT_ADVICE
+    : `${describeQaRun(options)} を実行し直してください`;
+};
+
+const readRunReport = (
+  location: QaRunLocation,
+  options: QaReportOptions,
+): Result<QaRunReport, QaReportIssue> => {
   const path = join(location.directory, 'report.json');
   return readText(path)
     .andThen(parseJsonText)
@@ -216,7 +253,7 @@ const readRunReport = (location: QaRunLocation): Result<QaRunReport, QaReportIss
     .mapErr((detail) =>
       newIssue(
         'report_invalid',
-        `${path} を現在の keel.qa.run/v1 として読めません。keel qa run を実行し直してください（${detail}）`,
+        `${path} を現在の keel.qa.run/v1 として読めません。${adviseUnreadableReport(location, options)}（${detail}）`,
       ),
     );
 };
@@ -242,7 +279,7 @@ const requirePostableRun = (report: QaRunReport): Result<QaSha, QaReportIssue> =
   }
   const dirtyRun = newIssue(
     'run_dirty',
-    '未コミットの変更がある、またはコミットを特定できない実行は投稿できません。コミットしてから keel qa run を実行し直してください',
+    `未コミットの変更がある、またはコミットを特定できない実行は投稿できません。コミットしてから、${RERUN_ADVICE}`,
   );
   if (report.git.dirty) {
     return err(dirtyRun);
@@ -306,7 +343,7 @@ const requireCompleteCoverage = (params: {
     return err(
       newIssue(
         'coverage_incomplete',
-        `API 観測を読めないテストが ${coverage.unreadable.length} 件あるため、合格として投稿できません。@keel/e2e のフィクスチャを確認して keel qa run を実行し直してください: ${listItems(
+        `API 観測を読めないテストが ${coverage.unreadable.length} 件あるため、合格として投稿できません。@keel/e2e のフィクスチャを確認して、${RERUN_ADVICE}: ${listItems(
           coverage.unreadable.map(
             ({ caseKey, testId, reason }) => `${testId ?? caseKey}（${reason}）`,
           ),
@@ -324,6 +361,60 @@ const requireCompleteCoverage = (params: {
         newIssue(
           'coverage_incomplete',
           `権限マトリクスの必須ケースのうち、未実施で申告も無いものが ${missing.length} 件あります。テストを追加するか、--notes のファイルに "### 未実施: <id>" の申告を書いてください: ${listItems(missing)}`,
+        ),
+      );
+};
+
+const isStartedOnOtherCommit = (runDir: DirectoryPath, testedSha: QaSha): boolean =>
+  readText(join(runDir, 'started.json'))
+    .andThen(parseJsonText)
+    .andThen((raw) => validateZodSchema(QaRunStartSchema, raw))
+    .andThen(({ headSha }) => validateZodSchema(QaShaSchema, headSha))
+    .match(
+      (startSha) => startSha !== testedSha,
+      () => false,
+    );
+
+const adviseUnavailableAttempts = (params: {
+  readonly attempts: QaReportAttemptsUnavailable;
+  readonly runDir: DirectoryPath;
+  readonly testedSha: QaSha;
+}): string => {
+  const { attempts, runDir, testedSha } = params;
+  if (attempts.code !== 'current_run_broken') {
+    return UNVERIFIABLE_ADVICE[attempts.code];
+  }
+  return isStartedOnOtherCommit(runDir, testedSha)
+    ? `報告のコミット ${testedSha} で、${RERUN_ADVICE}`
+    : BROKEN_RUN_ADVICE[attempts.reason];
+};
+
+const requireVerifiableAttempts = (params: {
+  readonly attempts: QaReportAttempts;
+  readonly runDir: DirectoryPath;
+  readonly testedSha: QaSha;
+}): Result<void, QaReportIssue> => {
+  const { attempts, runDir, testedSha } = params;
+  if (attempts.status === 'unavailable') {
+    return err(
+      newIssue(
+        'attempts_unverifiable',
+        `同じコミットでの試行の回数を確かめられないため投稿できません: ${describeUnavailableQaAttempts(attempts)}。${adviseUnavailableAttempts({ attempts, runDir, testedSha })}`,
+      ),
+    );
+  }
+  const unreadable = new Set(
+    attempts.attempts.filter(({ outcome }) => outcome === 'unreadable').map(({ runId }) => runId),
+  );
+  const broken = attempts.brokenRuns.flatMap(({ runId, reason }) =>
+    runId !== null && unreadable.has(runId) ? [`${runId}（${QA_BROKEN_RUN_LABELS[reason]}）`] : [],
+  );
+  return unreadable.size === 0
+    ? ok(undefined)
+    : err(
+        newIssue(
+          'attempts_unverifiable',
+          `同じコミットでの前の試行のうち ${unreadable.size} 回は、報告が壊れていて合格か不合格かを確かめられないため投稿できません: ${listItems(broken)}。${NEW_COMMIT_ADVICE}`,
         ),
       );
 };
@@ -428,7 +519,7 @@ const requireTestedHead = (params: {
         ancestry.exitCode === NOT_ANCESTOR_EXIT_CODE
           ? newIssue(
               'pr_head_not_tested',
-              `PR #${pullRequest.number} の head ${headSha} は QA 実行コミット ${testedSha} に含まれていません。head を取り込んで keel qa run を実行し直してください`,
+              `PR #${pullRequest.number} の head ${headSha} は QA 実行コミット ${testedSha} に含まれていません。head を取り込んで、${RERUN_ADVICE}`,
             )
           : newIssue(
               'pr_lookup_failed',
@@ -513,10 +604,12 @@ const parseCommentUrl = (params: {
 const resolveTarget = (params: {
   readonly exec: ExecRunner;
   readonly options: QaReportOptions;
-  readonly report: QaRunReport;
+  readonly source: QaReportSource;
   readonly notes: QaTriageNotes | null;
+  readonly attempts: QaReportAttempts;
 }): ResultAsync<QaReportTarget | null, QaReportIssue> => {
-  const { exec, options, report, notes } = params;
+  const { exec, options, source, notes, attempts } = params;
+  const { location, report } = source;
   const { postPr } = options;
   const { failedIds } = report.tests;
   if (postPr === undefined) {
@@ -530,6 +623,9 @@ const resolveTarget = (params: {
       checkQaTriageCoverage({ notes, failedIds, requireAll: true })
         .andThen(() => checkCoverageWaivers({ report, notes }))
         .andThen(() => requireCompleteCoverage({ report, notes }))
+        .andThen(() =>
+          requireVerifiableAttempts({ attempts, runDir: location.directory, testedSha }),
+        )
         .map(() => testedSha),
     )
     .asyncAndThen((testedSha) => lookUpTarget({ exec, options, pr: postPr, testedSha }));
@@ -607,7 +703,7 @@ const loadSource = (options: QaReportOptions): Result<QaReportSource, QaReportFa
     .mapErr(failAt(NO_PROGRESS))
     .andThen((location) => {
       const runId = QaRunIdSchema.safeParse(location.name);
-      return readRunReport(location)
+      return readRunReport(location, options)
         .mapErr(failAt({ ...NO_PROGRESS, runId: runId.success ? runId.data : null }))
         .map((report) => ({ cwd: options.cwd, location, report }));
     });
@@ -630,13 +726,23 @@ const publishReport = (params: {
   };
   return readNotes(options)
     .asyncAndThen((notes) =>
-      resolveTarget({ exec, options, report, notes }).map((target) => ({ notes, target })),
+      resolveTarget({ exec, options, source, notes, attempts: attemptHistory }).map((target) => ({
+        notes,
+        target,
+      })),
     )
     .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))
     .andThen(({ notes, target }) =>
       saveMarkdown(
         source,
-        renderQaReportMarkdown({ report, notes, target, attempts: attemptHistory, localPaths }),
+        renderQaReportMarkdown({
+          report,
+          notes,
+          target,
+          attempts: attemptHistory,
+          evidence: null,
+          localPaths,
+        }),
       ).map((rendered) => ({ target, rendered })),
     )
     .andThen(({ target, rendered }) =>

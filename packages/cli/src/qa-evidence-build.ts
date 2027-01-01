@@ -37,6 +37,7 @@ import {
   renderQaEvidenceJson,
 } from './qa-evidence.ts';
 import {
+  QA_EVIDENCE_MAX_ARCHIVE_BYTES,
   type QaEvidence,
   type QaEvidenceArchive,
   type QaEvidenceDrop,
@@ -52,6 +53,8 @@ import {
   QaEvidenceLimitsSchema,
   type QaEvidenceLoader,
   type QaEvidenceRequest,
+  type QaEvidenceSavedIssue,
+  type QaEvidenceSavedRequest,
   type QaEvidenceSaveIssue,
   type QaEvidenceSaveRequest,
   type QaEvidenceSelection,
@@ -64,6 +67,7 @@ import {
   redactQaEvidenceText,
 } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
+import { parseQaTar } from './qa-evidence-tar.ts';
 import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
 export const QA_EVIDENCE_LIMITS: QaEvidenceLimits = QaEvidenceLimitsSchema.parse({
@@ -540,4 +544,57 @@ export const saveQaEvidence = ({
     .andThen(() => requireSameContent(path, archive.content))
     .andThen(() => requirePrivate(path))
     .map(() => newFilePath(path));
+};
+
+const newSavedIssue = (code: QaEvidenceSavedIssue['code']): QaEvidenceSavedIssue => ({ code });
+
+const hasEntry = Result.fromThrowable(
+  (path: string): boolean => {
+    lstatSync(path);
+    return true;
+  },
+  (cause) => cause,
+);
+
+const isCleanBundle = (bundle: Uint8Array, { secrets }: QaEvidenceRedaction): boolean =>
+  !hasQaSecretValue({ content: bundle, secrets }) &&
+  parseQaTar(bundle).match(
+    (entries) =>
+      entries
+        .filter(({ path }) => path.endsWith(`/${TRACE_NAME}`))
+        .every(({ content }) => inspectQaTrace({ trace: content, secrets }).isOk()),
+    () => true,
+  );
+
+export const readSavedQaEvidence = ({
+  directory,
+  runId,
+  redaction,
+}: QaEvidenceSavedRequest): Result<Uint8Array | null, QaEvidenceSavedIssue> => {
+  const path = join(directory, newQaEvidenceAssetName(runId));
+  return hasEntry(path)
+    .orElse((cause) =>
+      readErrnoCode(cause) === 'ENOENT' ? ok(false) : err(newSavedIssue('bundle_unreadable')),
+    )
+    .andThen((found) =>
+      found
+        ? readRegularFile(path, QA_EVIDENCE_MAX_ARCHIVE_BYTES, Number.POSITIVE_INFINITY).mapErr(
+            () => newSavedIssue('bundle_unreadable'),
+          )
+        : ok(null),
+    )
+    .andThen((content) =>
+      content === null
+        ? ok(null)
+        : hasPrivateMode(path)
+            .mapErr(() => newSavedIssue('bundle_unreadable'))
+            .andThen((isPrivate) => {
+              if (!isPrivate) {
+                return err(newSavedIssue('evidence_exists_unprotected'));
+              }
+              return isCleanBundle(content, redaction)
+                ? ok(content)
+                : err(newSavedIssue('bundle_has_secret'));
+            }),
+    );
 };
