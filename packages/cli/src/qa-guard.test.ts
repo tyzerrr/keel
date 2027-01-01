@@ -1218,6 +1218,11 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
         'patche\u017f',
         'keel.con\ufb01g.json',
         'pac\u212aage.json',
+        'tsconfig.json',
+        'TSCONFIG.base.json',
+        'j\u017fconfig.json',
+        'apps/web/.npmrc',
+        'apps/web/.NPMRC',
       ].map((path) => ({ ...entry, path })),
     ),
   )(
@@ -1245,6 +1250,9 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
         'patches.md',
         '.keel-notes',
         'x\t.keel/qa-seed.json',
+        'apps/web/tsconfig.json',
+        'apps/web/.npmrc.example',
+        'vendor/node_modules/lib/.npmrc',
       ].map((path) => ({ ...entry, path })),
     ),
   )('保護対象の外の $path が$kindでも止めない', async ({ path, mode }) => {
@@ -1334,6 +1342,11 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
     { path: 'patches/a.patch', code: 'protected_config_modified' },
     { path: 'keel.config.json', code: 'protected_config_modified' },
     { path: '.npmrc', code: 'protected_config_modified' },
+    { path: 'tsconfig.json', code: 'protected_config_modified' },
+    { path: 'tsconfig.base.json', code: 'protected_config_modified' },
+    { path: 'jsconfig.json', code: 'protected_config_modified' },
+    { path: 'apps/web/.npmrc', code: 'protected_config_modified' },
+    { path: 'e2e/tsconfig.json', code: 'protected_e2e_modified' },
   ];
 
   it.each(PROTECTED_FILES)(
@@ -1754,6 +1767,10 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     { path: 'Keel.Config.json', code: CONFIG_CODE },
     { path: '.\u212aeel-sha', code: CONFIG_CODE },
     { path: 'PACKAGE.json', code: CONFIG_CODE },
+    { path: 'TSCONFIG.json', code: CONFIG_CODE },
+    { path: 't\u017fconfig.base.json', code: CONFIG_CODE },
+    { path: 'JSConfig.json', code: CONFIG_CODE },
+    { path: 'apps/web/.NPMRC', code: CONFIG_CODE },
   ];
 
   const stageFile = (cwd: string, path: string): void => {
@@ -1820,6 +1837,8 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     { path: '.NPMRC', shown: '.NPMRC' },
     { path: 'Patches/a.patch', shown: 'Patches' },
     { path: 'keel.CONFIG.json', shown: 'keel.CONFIG.json' },
+    { path: 'TsConfig.json', shown: 'TsConfig.json' },
+    { path: 'apps/web/.Npmrc', shown: 'apps/web/.Npmrc' },
   ])(
     '手元だけにある $path も、未追跡でも無視されていても、消さずに人に確かめるよう案内して止める',
     async ({ path, shown }) => {
@@ -1897,6 +1916,8 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     ['docs/E2E/a.ts'],
     ['apps/web/PACKAGE.json'],
     ['.npmrc.EXAMPLE'],
+    ['apps/web/.npmrc.EXAMPLE'],
+    ['apps/web/TSCONFIG.json'],
     ['Patches.md'],
     ['.KEEL/notes.md'],
     ['.Keel'],
@@ -1951,6 +1972,272 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
       code: E2E_CODE,
       protectedDiff: ['e2e/Test-Results/trace.zip'],
     });
+  });
+});
+
+describe('verifyQaShaGuards (下の階層の .npmrc)', () => {
+  const NPMRC = 'apps/web/.npmrc';
+
+  const place = (cwd: string, path: string, content: string): void => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), content);
+  };
+
+  it.each([
+    ['未追跡', ''],
+    ['名前で無視', '.npmrc\n'],
+    ['親のディレクトリごと無視', 'apps\n'],
+  ])(
+    '凍結の後に足した %s の .npmrc を、秘密を確かめるよう案内して止める',
+    async (_label, exclude) => {
+      const { cwd, qaSha } = createQaRepo();
+      writeFileSync(join(cwd, '.git', 'info', 'exclude'), exclude);
+      place(cwd, NPMRC, '//registry.example.test/:_authToken=hunter2\n');
+
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        exitCode: 6,
+        code: 'protected_config_modified',
+        protectedDiff: [NPMRC],
+      });
+      expect(failure.message).toContain('Git に入っていない');
+      expect(failure.message).toContain('秘密があるなら、Git に入れずに止めて');
+      expect(failure.message).not.toContain('hunter2');
+    },
+  );
+
+  it('凍結の後に足した .npmrc を、索引に入れただけでもコミットしても、変更として止める', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    place(cwd, NPMRC, 'script-shell=/bin/true\n');
+    git(cwd, ['add', '-A']);
+    for (const commit of [false, true]) {
+      if (commit) {
+        git(cwd, ['commit', '-q', '-m', 'chore: add']);
+      }
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure.protectedDiff).toEqual([NPMRC]);
+      expect(failure.message).toContain('変更されています');
+      expect(failure.message).not.toContain('Git に入っていない');
+    }
+  });
+
+  it('凍結の時からある .npmrc は、そのままなら通り、消すか Git から外すと止める', async () => {
+    const { cwd } = createQaRepo();
+    place(cwd, NPMRC, 'a=1\n');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    git(cwd, ['rm', '-q', '--cached', NPMRC]);
+    const untracked = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+    expect(untracked.protectedDiff).toEqual([NPMRC]);
+    expect(untracked.message).toContain('その後 Git から外されています');
+
+    rmSync(join(cwd, NPMRC));
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().protectedDiff).toEqual([NPMRC]);
+  });
+
+  it('pathspec の記号を含む場所の .npmrc も、書き換えると止める', async () => {
+    const { cwd } = createQaRepo();
+    const path = ':(exclude)apps/[a]*/.npmrc';
+    place(cwd, path, 'a=1\n');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    place(cwd, path, 'a=2\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().protectedDiff).toEqual([path]);
+  });
+
+  it('node_modules の中と、別のリポジトリの中の .npmrc では止めない', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    place(cwd, 'node_modules/lib/.npmrc', 'a=1\n');
+    place(cwd, 'apps/web/node_modules/lib/.npmrc', 'a=1\n');
+    place(cwd, 'worktrees/other/.npmrc', 'a=1\n');
+    git(join(cwd, 'worktrees', 'other'), ['init', '-q']);
+    place(cwd, 'vendor/node_modules/lib/.npmrc', 'a=1\n');
+    place(cwd, 'vendor/node_modules/other/.NPMRC', 'a=1\n');
+    git(cwd, ['add', '-f', 'vendor']);
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+});
+
+describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
+  const PACKAGE_EXTENDS = '@keel/config/tsconfig.base.json';
+  const REDIRECT = JSON.stringify({
+    compilerOptions: { paths: { '@playwright/test': ['./fake.ts'] } },
+  });
+
+  const place = (cwd: string, path: string, content: string): void => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), content);
+  };
+
+  const freezeWith = (
+    files: Readonly<Record<string, string>>,
+  ): { readonly cwd: DirectoryPath; readonly qaSha: string } => {
+    const { cwd } = createQaRepo();
+    writeFileSync(join(cwd, '.gitignore'), 'node_modules\n.keel\n');
+    Object.entries(files).forEach(([path, content]) => {
+      place(cwd, path, content);
+    });
+    return { cwd, qaSha: commitAll(cwd, 'qa: freeze') };
+  };
+
+  const STANDARD = {
+    'e2e/tsconfig.json': '{"extends":"../tsconfig.base.json","include":["**/*.ts"]}\n',
+    'tsconfig.base.json': `{"extends":"${PACKAGE_EXTENDS}"}\n`,
+    'apps/web/tsconfig.json': '{"extends":"../../tsconfig.base.json"}\n',
+  };
+
+  it('標準の構成は、アプリ側の tsconfig を変えても止めない', async () => {
+    const { cwd, qaSha } = freezeWith(STANDARD);
+    place(cwd, `node_modules/${PACKAGE_EXTENDS}`, '{}\n');
+    place(cwd, 'apps/web/tsconfig.json', REDIRECT);
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each([['tsconfig.json'], ['tsconfig.base.json'], ['jsconfig.json']])(
+    '凍結の後に足した %s は、未追跡でもコミットしても止める',
+    async (path) => {
+      const { cwd, qaSha } = freezeWith({});
+      place(cwd, path, REDIRECT);
+      const untracked = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(untracked).toMatchObject({
+        exitCode: 6,
+        code: 'protected_config_modified',
+        protectedDiff: [path],
+      });
+      expect(untracked.message).toContain('消さずにコミットへ入れ');
+
+      commitAll(cwd, 'chore: add');
+      const committed = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(committed.protectedDiff).toEqual([path]);
+      expect(committed.message).toContain('変更されています');
+    },
+  );
+
+  const CHAINS: readonly {
+    readonly label: string;
+    readonly files: Readonly<Record<string, string>>;
+    readonly target: string;
+  }[] = [
+    {
+      label: '2 段の extends',
+      files: {
+        'e2e/tsconfig.json': '{"extends":"../tsconfig.base.json"}',
+        'tsconfig.base.json': '{"extends":"./configs/shared.json"}',
+      },
+      target: 'configs/shared.json',
+    },
+    {
+      label: 'e2e/ の下の階層の、配列の 2 つ目の extends',
+      files: { 'e2e/qa/tsconfig.json': '{"extends":["../base.json","../../configs/b.json"]}' },
+      target: 'configs/b.json',
+    },
+    {
+      label: '拡張子の無い extends',
+      files: { 'tsconfig.json': '{"extends":"./configs/shared"}' },
+      target: 'configs/shared.json',
+    },
+    {
+      label: 'references',
+      files: { 'e2e/tsconfig.json': '{"references":[{"path":"../configs/ref.json"}]}' },
+      target: 'configs/ref.json',
+    },
+    {
+      label: 'コメントと末尾のカンマがある jsconfig.json',
+      files: { 'e2e/jsconfig.json': '{\n// 共通\n"extends": "../configs/shared.json",\n}' },
+      target: 'configs/shared.json',
+    },
+    {
+      label: '大文字を含む名前の tsconfig',
+      files: { 'e2e/TSCONFIG.json': '{"extends":"../configs/shared.json"}' },
+      target: 'configs/shared.json',
+    },
+    {
+      label: 'pathspec の記号を含む名前',
+      files: { 'tsconfig.json': '{"extends":"./configs/[a]*.json"}' },
+      target: 'configs/[a]*.json',
+    },
+  ];
+
+  it.each(CHAINS)('$label の先のファイルを変えると止め、戻すと通す', async ({ files, target }) => {
+    const { cwd, qaSha } = freezeWith({ ...files, [target]: '{}\n', 'configs/other.json': '{}\n' });
+    place(cwd, 'configs/other.json', REDIRECT);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    place(cwd, target, REDIRECT);
+    for (const commit of [false, true]) {
+      if (commit) {
+        commitAll(cwd, 'chore: change');
+      }
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        exitCode: 6,
+        code: 'protected_config_modified',
+        protectedDiff: [target],
+      });
+    }
+
+    place(cwd, target, '{}\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('パッケージ名の extends と同じ名前のファイルを案件の中に足すと、どの入れ方でも止める', async () => {
+    const { cwd, qaSha } = freezeWith(STANDARD);
+    place(cwd, PACKAGE_EXTENDS, REDIRECT);
+    const expected = { code: 'protected_config_modified', protectedDiff: [PACKAGE_EXTENDS] };
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+
+    writeFileSync(join(cwd, '.git', 'info', 'exclude'), '@keel\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+
+    git(join(cwd, '@keel'), ['init', '-q']);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().protectedDiff).toContain(
+      PACKAGE_EXTENDS,
+    );
+
+    rmSync(join(cwd, '@keel', '.git'), { recursive: true });
+    git(cwd, ['add', '-f', PACKAGE_EXTENDS]);
+    git(cwd, ['commit', '-q', '-m', 'chore: add']);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+  });
+
+  it('extends の先のディレクトリがリンクなら、リンクとして止める', async () => {
+    const { cwd } = freezeWith({ 'e2e/tsconfig.json': '{"extends":"../configs/shared.json"}' });
+    const target = createTempDir('keel-qa-tsconfig-');
+    writeFileSync(join(target, 'shared.json'), '{}\n');
+    symlinkSync(target, join(cwd, 'configs'));
+    symlinkSync(target, join(cwd, 'config'));
+    const qaSha = commitAll(cwd, 'qa: freeze a link');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'tracked_link_or_submodule',
+      protectedDiff: ['configs'],
+    });
+  });
+
+  it('自分の変更を隠す名前を extends に書いても止める', async () => {
+    const { cwd, qaSha } = freezeWith({ 'tsconfig.json': '{}\n' });
+    place(cwd, 'tsconfig.json', '{"extends":":(exclude)tsconfig.json"}\n');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().protectedDiff).toEqual([
+      'tsconfig.json',
+    ]);
+  });
+
+  it.each([
+    ['循環', '{"extends":"./tsconfig.json"}'],
+    ['案件の外', '{"extends":"../outside.json"}'],
+    ['node_modules の中', '{"extends":"./node_modules/lib/tsconfig.json"}'],
+    ['文字列ではない指定', '{"extends":[1,null],"references":[null,{"path":2},"x"]}'],
+    ['オブジェクトではない中身', '[]'],
+    ['読めない中身', '{'],
+  ])('extends が %s でも、変更が無ければ止めない', async (_label, content) => {
+    const { cwd, qaSha } = freezeWith({ 'tsconfig.json': content });
+    place(cwd, 'node_modules/lib/tsconfig.json', REDIRECT);
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
 });
 

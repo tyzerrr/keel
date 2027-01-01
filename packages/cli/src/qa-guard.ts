@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -9,7 +10,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
@@ -55,6 +56,7 @@ import {
   type QaRunId,
   type QaRunOptionsInput,
   QaRunOptionsSchema,
+  type QaScatteredConfigs,
   type QaSha,
   type QaShaGuardReport,
   type QaTestCase,
@@ -65,6 +67,7 @@ import {
   type QaTitleWarning,
   type QaTitleWarningReason,
 } from './qa.type.ts';
+import { collectTsconfigPaths } from './qa-guard-tsconfig.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import { QA_E2E_ROOT } from './qa-suite-path.ts';
@@ -148,6 +151,12 @@ const PROTECTED_DEPENDENCY_NAMES: ReadonlySet<string> = new Set([
   'eslint-plugin-playwright',
 ]);
 
+const ROOT_TSCONFIG_PATHS: readonly string[] = [
+  'tsconfig.json',
+  'tsconfig.base.json',
+  'jsconfig.json',
+];
+
 const PROTECTED_CONFIG_PATHS: readonly string[] = [
   'pnpm-workspace.yaml',
   '.npmrc',
@@ -156,9 +165,18 @@ const PROTECTED_CONFIG_PATHS: readonly string[] = [
   'patches',
   'keel.config.json',
   '.keel-sha',
+  ...ROOT_TSCONFIG_PATHS,
 ];
 
-const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set(['keel.config.json', '.keel-sha']);
+const PROTECTED_NAME_ANYWHERE = '.npmrc';
+
+const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set([
+  'keel.config.json',
+  '.keel-sha',
+  ...ROOT_TSCONFIG_PATHS,
+]);
+
+const SUITE_TSCONFIG_PATTERN = new RegExp(`^${QA_E2E_ROOT}/(?:.*/)?[jt]sconfig\\.json$`, 'is');
 
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
 
@@ -174,6 +192,12 @@ const isProtectedOrAlias = (path: string, protectedPath: string): boolean =>
 
 const isAlias = (path: string, protectedPath: string): boolean =>
   isProtectedOrAlias(path, protectedPath) && takeSameDepth(path, protectedPath) !== protectedPath;
+
+const isNamedAnywhere = (path: string): boolean =>
+  foldPath(basename(path)) === PROTECTED_NAME_ANYWHERE && !path.split('/').includes('node_modules');
+
+const holdsPath = (path: string, heldPath: string): boolean =>
+  `${foldPath(heldPath)}/`.startsWith(`${foldPath(path)}/`);
 
 const PROTECTED_TOP_SEGMENTS: ReadonlySet<string> = new Set(
   [QA_E2E_ROOT, 'package.json', ...PROTECTED_CONFIG_PATHS, ...FORBIDDEN_QA_ARTIFACT_PATHS].map(
@@ -592,9 +616,42 @@ const verifyAncestor = (
         ),
   );
 
+const collectScatteredConfigs = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+): ResultAsync<QaScatteredConfigs, QaFailure> =>
+  ResultAsync.combine([
+    runGitFields(deps, cwd, ['ls-tree', '-r', '-z', '--name-only', qaSha]),
+    runGitFields(deps, cwd, ['ls-files', '-z']),
+    runGitFields(deps, cwd, [
+      'ls-files',
+      '-z',
+      '--others',
+      '--exclude=node_modules',
+      '--',
+      `:(icase,glob)**/${PROTECTED_NAME_ANYWHERE}`,
+    ]),
+  ]).map(([frozenPaths, indexPaths, outsideIndex]) => {
+    const named = [...frozenPaths, ...indexPaths, ...outsideIndex].filter(isNamedAnywhere);
+    const aliases = named.filter((path) => basename(path) !== PROTECTED_NAME_ANYWHERE);
+    const suiteTsconfigs = frozenPaths.filter((path) => SUITE_TSCONFIG_PATTERN.test(path));
+    const paths = [
+      ...named.filter((path) => !aliases.includes(path)),
+      ...collectTsconfigPaths(cwd, suiteTsconfigs),
+    ].filter((path) => !PROTECTED_CONFIG_PATHS.includes(path));
+    return {
+      paths: newProtectedPaths(paths),
+      notFrozen: newProtectedPaths(paths.filter((path) => !frozenPaths.includes(path))),
+      frozenAliases: newProtectedPaths(aliases.filter((path) => frozenPaths.includes(path))),
+      addedAliases: newProtectedPaths(aliases.filter((path) => !frozenPaths.includes(path))),
+    };
+  });
+
 const collectPathsByMode = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
+  scattered: QaScatteredConfigs,
   args: readonly string[],
 ): ResultAsync<
   { readonly links: readonly string[]; readonly submodules: readonly string[] },
@@ -607,7 +664,9 @@ const collectPathsByMode = (
         .map((entry) => entry.slice(entry.indexOf('\t') + 1))
         .filter(
           (path) =>
-            PROTECTED_TOP_SEGMENTS.has(foldTopSegment(path)) &&
+            (PROTECTED_TOP_SEGMENTS.has(foldTopSegment(path)) ||
+              isNamedAnywhere(path) ||
+              scattered.paths.some((scatteredPath) => holdsPath(path, scatteredPath))) &&
             !FORBIDDEN_QA_ARTIFACT_PATHS.includes(path),
         );
     return { links: listPaths(SYMLINK_MODE), submodules: listPaths(SUBMODULE_MODE) };
@@ -652,10 +711,11 @@ const verifyNoLinksOrSubmodules = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
+  scattered: QaScatteredConfigs,
 ): ResultAsync<void, QaFailure> =>
   ResultAsync.combine([
-    collectPathsByMode(deps, cwd, ['ls-tree', '-r', '-z', qaSha]),
-    collectPathsByMode(deps, cwd, ['ls-files', '-s', '-z']),
+    collectPathsByMode(deps, cwd, scattered, ['ls-tree', '-r', '-z', qaSha]),
+    collectPathsByMode(deps, cwd, scattered, ['ls-files', '-s', '-z']),
   ]).andThen(([frozen, tracked]) => {
     const frozenPaths = [...frozen.links, ...frozen.submodules];
     const isAdded = (path: string): boolean => !frozenPaths.includes(path);
@@ -1014,9 +1074,13 @@ const verifyProtectedConfig = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
+  scattered: QaScatteredConfigs,
 ): ResultAsync<void, QaFailure> =>
   ResultAsync.combine([
-    collectProtectedPathGroups(deps, cwd, qaSha, PROTECTED_CONFIG_PATHS),
+    collectProtectedPathGroups(deps, cwd, qaSha, [
+      ...PROTECTED_CONFIG_PATHS,
+      ...scattered.paths.map((path) => `:(literal)${path}`),
+    ]),
     collectAliases(deps, cwd, qaSha, ['package.json', ...PROTECTED_CONFIG_PATHS]),
   ]).andThen(([groups, aliases]) =>
     runGit(deps, cwd, ['show', `${qaSha}:package.json`]).andThen((shown) => {
@@ -1030,10 +1094,15 @@ const verifyProtectedConfig = (
         ...diffProtectedPackageJson({ baseline, current }),
       ]);
       const removedFromGit = newProtectedPaths(groups.removedFromGit);
-      const outsideGit = newProtectedPaths(groups.outsideGit);
+      const outsideGit = newProtectedPaths([
+        ...groups.outsideGit,
+        ...scattered.notFrozen.filter(
+          (path) => !groups.changed.includes(path) && existsSync(join(cwd, path)),
+        ),
+      ]);
       const hiddenFromGit = newProtectedPaths(groups.hiddenFromGit);
-      const frozenAliases = newProtectedPaths(aliases.frozen);
-      const addedAliases = newProtectedPaths(aliases.added);
+      const frozenAliases = newProtectedPaths([...aliases.frozen, ...scattered.frozenAliases]);
+      const addedAliases = newProtectedPaths([...aliases.added, ...scattered.addedAliases]);
       const protectedDiff = newProtectedPaths([
         ...changed,
         ...removedFromGit,
@@ -1111,9 +1180,12 @@ export const verifyQaShaGuards = (
 ): ResultAsync<QaShaGuardReport, QaFailure> =>
   verifyProjectAtGitRoot(deps, params.cwd)
     .andThen(() => verifyAncestor(deps, params.cwd, params.qaSha))
-    .andThen(() => verifyNoLinksOrSubmodules(deps, params.cwd, params.qaSha))
-    .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
-    .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha))
+    .andThen(() => collectScatteredConfigs(deps, params.cwd, params.qaSha))
+    .andThen((scattered) =>
+      verifyNoLinksOrSubmodules(deps, params.cwd, params.qaSha, scattered)
+        .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
+        .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha, scattered)),
+    )
     .andThen(() => verifyForbiddenQaArtifacts(deps, params.cwd, params.qaSha))
     .map(() => ({ qaSha: params.qaSha, protectedDiff: [] }));
 

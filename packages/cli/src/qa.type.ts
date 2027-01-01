@@ -969,6 +969,13 @@ export type QaGuardDeps = {
   readonly exec: ExecRunner;
 };
 
+export type QaScatteredConfigs = {
+  readonly paths: readonly QaFilePath[];
+  readonly notFrozen: readonly QaFilePath[];
+  readonly frozenAliases: readonly QaFilePath[];
+  readonly addedAliases: readonly QaFilePath[];
+};
+
 export type QaShaGuardReport = {
   readonly qaSha: QaSha;
   readonly protectedDiff: readonly QaFilePath[];
