@@ -82,7 +82,17 @@ const SYNCED_QA_GRAMMAR_CONSTANTS: readonly (readonly [
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
   ],
   [
-    'PENDING_FOLLOWING_BARE_ID_PATTERN',
+    'PENDING_PREFIX_PATTERN',
+    'packages/cli/src/qa-guard.ts',
+    'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
+  ],
+  [
+    'PENDING_CHUNK_OR_BARE_ID_PATTERN',
+    'packages/cli/src/qa-guard.ts',
+    'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
+  ],
+  [
+    'findBareIdAfterPending',
     'packages/cli/src/qa-guard.ts',
     'packages/eslint-plugin/src/rules/static-qa-test-title.ts',
   ],

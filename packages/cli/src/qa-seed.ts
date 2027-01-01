@@ -228,7 +228,6 @@ const runQaSeedPhases = (
     mode: 'api',
     runId,
     runDirSubdir: 'qa-seed-runs',
-    excludeKeelFromGitDirty: true,
     deps,
     localPaths,
     redactStepOutput: redactQaSeedSecrets,

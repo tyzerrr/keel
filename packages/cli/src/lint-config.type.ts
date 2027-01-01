@@ -21,3 +21,5 @@ export const RootPackageJsonSchema = z.object({
   optionalDependencies: z.record(z.string(), z.unknown()).optional(),
   peerDependencies: z.record(z.string(), z.unknown()).optional(),
 });
+
+export const PackageNameSchema = z.object({ name: z.string().optional() });

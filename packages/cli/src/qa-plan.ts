@@ -383,7 +383,7 @@ const hasSamePathEvidence = (params: {
     .some((call) => isSuccessfulCallByOtherTenant(call, observation));
 };
 
-const dropLastSegment = (path: string): string => path.slice(0, path.lastIndexOf('/'));
+const dropLastSegment = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 
 const isSamePathOrAncestor = (path: string, targetPath: string): boolean =>
   path === targetPath || targetPath.startsWith(`${path}/`);

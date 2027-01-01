@@ -3,6 +3,8 @@ import { MEMBERS_PAGE_FILE, newMembersPage } from './closed-cases.ts';
 const DB_FILE = 'apps/api/src/adapter/infrastructure/invoice-gateway.ts';
 const WEB_FILE = 'apps/web/src/features/invoices/components/invoice-view.tsx';
 const SHARED_FILE = 'packages/shared/src/invoice-helper.ts';
+const REPOSITORY_TEST_FILE =
+  'apps/api/src/adapter/infrastructure/db/repositories/client-repository.test.ts';
 
 export const CANDIDATE_BAN_FRAGMENTS = {
   builtinGlobalShadowing:
@@ -370,6 +372,30 @@ export const ENCLOSURE_DEPCRUISE_CASES = [
       'packages/shared/src/mutator.test.ts':
         'export const mutate = (box: { run: () => void }, next: () => void): void => { box.run = next; };\n',
       [SHARED_FILE]: "import { mutate } from './mutator.test.ts';\nexport const run = mutate;\n",
+    },
+  },
+] as const;
+
+export const TEST_LAYER_DEPCRUISE_CASES = [
+  {
+    name: 'test-layer-repository-test-fake-db-via-outside-helper',
+    technique: 'リポジトリのテストが infrastructure の外のテスト名の補助ファイル経由で偽 DB を使う',
+    fromPath: REPOSITORY_TEST_FILE,
+    expectedRule: 'api-repository-tests-no-fake-database',
+    files: {
+      'apps/api/src/usecase/interfaces/fake-db.test.ts':
+        "export { createFakeKeelDatabase as newDatabase } from '@keel/runtime/testing';\n",
+      [REPOSITORY_TEST_FILE]:
+        "import { newDatabase } from '../../../../usecase/interfaces/fake-db.test.ts';\nexport const db = newDatabase;\n",
+    },
+  },
+  {
+    name: 'test-layer-repository-test-fake-db-via-dynamic-import',
+    technique: 'リポジトリのテストが動的 import() で偽 DB を使う',
+    fromPath: REPOSITORY_TEST_FILE,
+    expectedRule: 'api-repository-tests-no-fake-database',
+    files: {
+      [REPOSITORY_TEST_FILE]: "export const load = () => import('@keel/runtime/testing');\n",
     },
   },
 ] as const;
