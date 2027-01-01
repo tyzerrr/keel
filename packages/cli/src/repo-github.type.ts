@@ -1,6 +1,20 @@
 import { z } from 'zod';
 import type { DirectoryPath, ExecRunner } from './runner.type.ts';
 
+export type JsonValue =
+  string | number | boolean | null | readonly JsonValue[] | { readonly [key: string]: JsonValue };
+
+export const JsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
+  z.union([
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.null(),
+    z.array(JsonValueSchema).readonly(),
+    z.record(JsonValueSchema).readonly(),
+  ]),
+);
+
 export const RepositoryNameSchema = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[\w.-]+$/)
@@ -188,7 +202,36 @@ export const KeelRulesetResponseSchema = z
   })
   .readonly();
 
-export type KeelRuleset = KeelRulesetSpec & { readonly id: RulesetId };
+export const RulesetReadingSchema = z.record(JsonValueSchema).transform((raw, ctx) => {
+  const ruleset = KeelRulesetResponseSchema.safeParse(raw);
+  if (ruleset.success) {
+    return { ruleset: ruleset.data, raw };
+  }
+  ruleset.error.issues.forEach(ctx.addIssue);
+  return z.NEVER;
+});
+
+export const RulesetContainerSchema = z.string().min(1).brand<'RulesetContainer'>();
+
+export type RulesetContainer = z.infer<typeof RulesetContainerSchema>;
+
+export const RulesetFieldKeySchema = z.string().brand<'RulesetFieldKey'>();
+
+export type RulesetFieldKey = z.infer<typeof RulesetFieldKeySchema>;
+
+export type RulesetExtraField = {
+  readonly container: RulesetContainer;
+  readonly key: RulesetFieldKey;
+  readonly value: JsonValue;
+};
+
+export type KeelRuleset = KeelRulesetSpec & {
+  readonly id: RulesetId;
+  readonly unknownFields: readonly RulesetExtraField[];
+};
+
+export type ParsedValue =
+  JsonValue | undefined | readonly ParsedValue[] | { readonly [key: string]: ParsedValue };
 
 export const GitHubFileSchema = z
   .object({

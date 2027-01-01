@@ -80,6 +80,7 @@ const newRepository = (overrides: object = {}): GitHubRepository =>
 const newRuleset = (overrides: object = {}, id = 101): KeelRuleset => ({
   ...KeelRulesetSpecSchema.parse({ ...RULESET, ...overrides }),
   id: RulesetIdSchema.parse(id),
+  unknownFields: [],
 });
 
 const newCheckRun = (overrides: object = {}) =>
