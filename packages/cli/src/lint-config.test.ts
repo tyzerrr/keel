@@ -649,6 +649,27 @@ describe('案件の中の package.json の name', () => {
     });
     expect(readFileSync(join(cwd, 'biome.json'), 'utf8')).toBe(readTemplate('biome.json'));
   });
+
+  it.each([false, true])(
+    'Package.json という名前で置いたものも報告し、ファイルには触れない（--fix: %s）',
+    async (fix) => {
+      const content = JSON.stringify({ name: '@keel/config', exports: PRESET_EXPORTS });
+      const cwd = createProject({ 'apps/api/Package.json': content });
+
+      expect(await runConfigCheck(cwd, fix)).toMatchObject({
+        status: 'failed',
+        ok: false,
+        exitCode: 1,
+        stdout: '',
+        stderr: [
+          'apps/api/Package.json: ファイル名は package.json（半角の小文字だけ）にしてください。大文字と小文字を区別しないファイルシステムでは、Node.js がこのファイルを package.json として読みます',
+          newKeelScopedNameMessage('apps/api/Package.json', '@keel/config'),
+        ].join('\n'),
+      });
+      expect(readdirSync(join(cwd, 'apps/api'))).toEqual(['Package.json', 'src']);
+      expect(readFileSync(join(cwd, 'apps/api/Package.json'), 'utf8')).toBe(content);
+    },
+  );
 });
 
 describe('package.json の name のキーのエスケープ', () => {
