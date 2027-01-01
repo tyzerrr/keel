@@ -36,7 +36,6 @@ import {
   type QaPullRequestNumber,
   type QaReportErrorCode,
   type QaReportIssue,
-  type QaReportMarkdown,
   QaReportMessageSchema,
   type QaReportTarget,
   type QaTriageNotes,
@@ -44,6 +43,12 @@ import {
 import {
   type GhPullRequest,
   GhPullRequestSchema,
+  type QaPostContent,
+  type QaPostedEvidence,
+  type QaRedactedNotes,
+  QaRedactedNotesSchema,
+  type QaRedactedTarget,
+  QaRedactedTargetSchema,
   type QaRenderedReport,
   QaRenderedReportSchema,
   type QaReportContent,
@@ -56,6 +61,7 @@ import {
   type QaReportOptions,
   type QaReportOptionsInput,
   QaReportOptionsSchema,
+  type QaReportOutcome,
   type QaReportPosted,
   QaReportPostedSchema,
   type QaReportProgress,
@@ -65,7 +71,7 @@ import {
   QaRunLocationSchema,
 } from './qa-report-command.type.ts';
 import { attachQaReportEvidence, newQaReportRedaction } from './qa-report-evidence.ts';
-import type { QaReportEvidenceNote } from './qa-report-evidence.type.ts';
+import type { QaReportAttachment, QaReportEvidenceNote } from './qa-report-evidence.type.ts';
 import { QaRunStartSchema } from './qa-run-store.type.ts';
 import { runExec } from './runner.ts';
 import {
@@ -648,10 +654,51 @@ const resolveDestination = (params: {
     );
 };
 
+const newRedactedNotes = (
+  notes: QaTriageNotes | null,
+  redaction: QaEvidenceRedaction,
+): QaRedactedNotes | null =>
+  notes === null
+    ? null
+    : QaRedactedNotesSchema.parse({
+        preface: redactQaEvidenceText(notes.preface, redaction),
+        entries: notes.entries.map((entry) => ({
+          ...entry,
+          body: redactQaEvidenceText(entry.body, redaction),
+        })),
+        waivers: notes.waivers.map((waiver) => ({
+          ...waiver,
+          obligationId: redactQaEvidenceText(waiver.obligationId, redaction),
+          body: redactQaEvidenceText(waiver.body, redaction),
+        })),
+      });
+
+const newRedactedTarget = (
+  target: QaReportTarget,
+  redaction: QaEvidenceRedaction,
+): QaRedactedTarget =>
+  QaRedactedTargetSchema.parse({
+    ...target,
+    ahead: target.ahead.map(({ sha, subject }) => ({
+      sha,
+      subject: redactQaEvidenceText(subject, redaction),
+    })),
+  });
+
+const newPublishedEvidence = ({
+  receipt,
+  dropped,
+}: Pick<QaReportAttachment, 'receipt' | 'dropped'>): QaPostedEvidence &
+  Extract<QaReportEvidenceNote, { readonly status: 'published' }> => {
+  const { decision, audience: _audience, ...upload } = receipt;
+  return { status: decision, ...upload, dropped };
+};
+
 const prepareContent = (params: {
   readonly exec: ExecRunner;
   readonly env: QaEnv;
   readonly source: QaReportSource;
+  readonly notes: QaTriageNotes | null;
   readonly destination: QaReportDestination | null;
   readonly attempts: QaReportAttempts;
   readonly localPaths: QaLocalPaths;
@@ -662,9 +709,12 @@ const prepareContent = (params: {
   const { exec, env, source, destination, attempts, localPaths } = params;
   const { cwd, location, report } = source;
   if (destination === null) {
-    return okAsync({ report, target: null, attempts, evidence: null });
+    return okAsync({ report, notes: params.notes, target: null, attempts, evidence: null });
   }
-  const { target, history } = destination;
+  const { history } = destination;
+  const redaction = newQaReportRedaction({ env, localPaths });
+  const notes = newRedactedNotes(params.notes, redaction);
+  const target = newRedactedTarget(destination.target, redaction);
   return attachQaReportEvidence(
     {
       cwd,
@@ -678,16 +728,20 @@ const prepareContent = (params: {
     { exec },
   ).map((attachment) => ({
     report: attachment.report,
+    notes,
     target,
     attempts: attachment.history,
-    evidence: attachment.record,
+    evidence: newPublishedEvidence(attachment),
   }));
 };
 
-const saveMarkdown = (
-  source: QaReportSource,
-  markdown: QaReportMarkdown,
-): Result<QaRenderedReport, InternalError> => {
+const saveMarkdown = (params: {
+  readonly source: QaReportSource;
+  readonly content: QaReportContent & { readonly evidence: QaReportEvidenceNote | null };
+  readonly localPaths: QaLocalPaths;
+}): Result<QaRenderedReport, InternalError> => {
+  const { source, content, localPaths } = params;
+  const markdown = renderQaReportMarkdown({ ...content, localPaths });
   const markdownFile = join(source.location.directory, 'qa-report.md');
   return validateZodSchema(QaRenderedReportSchema, {
     markdown,
@@ -698,25 +752,42 @@ const saveMarkdown = (
     .andThen((rendered) => writeText(markdownFile, markdown).map(() => rendered));
 };
 
-const postComment = (params: {
+const postContent = (params: {
   readonly exec: ExecRunner;
   readonly options: QaReportOptions;
-  readonly target: QaReportTarget | null;
-  readonly rendered: QaRenderedReport;
-}): ResultAsync<QaReportPosted | null, QaReportIssue> => {
-  const { target, rendered } = params;
-  if (target === null) {
-    return okAsync(null);
-  }
-  return runGhPr({
-    exec: params.exec,
-    options: params.options,
-    pr: target.pr,
-    action: 'comment',
-    args: ['--body-file', rendered.markdownFile],
-  })
-    .andThen((output) => parseCommentUrl({ pr: target.pr, output }))
-    .mapErr((detail) => newIssue('post_failed', detail));
+  readonly source: QaReportSource;
+  readonly content: QaPostContent & { readonly evidence: QaReportEvidenceNote };
+  readonly localPaths: QaLocalPaths;
+  readonly progress: QaReportProgress;
+}): ResultAsync<QaReportOutcome, QaReportFailure> => {
+  const { exec, options, content } = params;
+  const { pr } = content.target;
+  const progress: QaReportProgress = {
+    ...params.progress,
+    attemptHistory: content.attempts,
+    evidence: content.evidence,
+  };
+  return saveMarkdown(params)
+    .mapErr(({ cause }) =>
+      failAt(progress)(
+        newIssue(
+          'post_failed',
+          `本文（qa-report.md）を保存できないため、コメントしていません。証跡は上げてあります。保存先の権限と空きを確かめて、もう一度実行してください（証跡は上げ直しません）: ${describeCause(cause)}`,
+        ),
+      ),
+    )
+    .asyncAndThen((rendered) =>
+      runGhPr({
+        exec,
+        options,
+        pr,
+        action: 'comment',
+        args: ['--body-file', rendered.markdownFile],
+      })
+        .andThen((output) => parseCommentUrl({ pr, output }))
+        .mapErr((detail) => failAt({ ...progress, rendered })(newIssue('post_failed', detail)))
+        .map((posted) => ({ rendered, posted })),
+    );
 };
 
 const newFailureResult = (params: {
@@ -781,37 +852,33 @@ const publishReport = (params: {
   };
   return readNotes(options)
     .asyncAndThen((notes) =>
-      resolveDestination({ exec, options, source, notes, attempts })
-        .andThen((destination) =>
-          prepareContent({ exec, env, source, destination, attempts, localPaths }),
-        )
-        .map((content) => ({ notes, content })),
-    )
-    .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))
-    .andThen(({ notes, content }) =>
-      saveMarkdown(source, renderQaReportMarkdown({ ...content, notes, localPaths })).map(
-        (rendered) => ({ content, rendered }),
+      resolveDestination({ exec, options, source, notes, attempts }).andThen((destination) =>
+        prepareContent({ exec, env, source, notes, destination, attempts, localPaths }),
       ),
     )
-    .andThen(({ content: { target, attempts: attemptHistory, evidence }, rendered }) =>
-      postComment({ exec, options, target, rendered })
-        .mapErr(failAt({ ...progress, rendered, attemptHistory, evidence }))
-        .map(
-          (posted): QaReportResult => ({
-            schema: 'keel.qa.report/v1',
-            command: 'keel qa report',
-            ok: true,
-            exitCode: 0,
-            runId: report.runId,
-            verdict,
-            markdownPath: rendered.markdownPath,
-            markdown: rendered.markdown,
-            posted,
-            error: null,
-            attemptHistory,
-            evidence,
-          }),
-        ),
+    .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))
+    .andThen((content) =>
+      (content.target === null
+        ? saveMarkdown({ source, content, localPaths }).asyncAndThen((rendered) =>
+            okAsync<QaReportOutcome, QaReportFailure | InternalError>({ rendered, posted: null }),
+          )
+        : postContent({ exec, options, source, content, localPaths, progress })
+      ).map(
+        ({ rendered, posted }): QaReportResult => ({
+          schema: 'keel.qa.report/v1',
+          command: 'keel qa report',
+          ok: true,
+          exitCode: 0,
+          runId: report.runId,
+          verdict,
+          markdownPath: rendered.markdownPath,
+          markdown: rendered.markdown,
+          posted,
+          error: null,
+          attemptHistory: content.attempts,
+          evidence: content.evidence,
+        }),
+      ),
     );
 };
 
