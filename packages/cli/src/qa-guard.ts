@@ -698,7 +698,7 @@ const collectPathsByMode = (
     return { links: listPaths(SYMLINK_MODE), submodules: listPaths(SUBMODULE_MODE) };
   });
 
-const listUntrackableReasons = ({
+const describeUntrackableEntries = ({
   qaSha,
   frozenLinks,
   frozenSubmodules,
@@ -754,7 +754,7 @@ const verifyNoLinksOrSubmodules = (
             code: 'tracked_link_or_submodule',
             phase: 'PREFLIGHT',
             message: joinReasons(
-              listUntrackableReasons({
+              describeUntrackableEntries({
                 qaSha,
                 frozenLinks: newProtectedPaths(frozen.links),
                 frozenSubmodules: newProtectedPaths(frozen.submodules),
@@ -1390,7 +1390,7 @@ const compareFetchedCommits = (
   }[] = [
     {
       code: 'tracked_link_or_submodule',
-      reasons: listUntrackableReasons({
+      reasons: describeUntrackableEntries({
         qaSha,
         frozenLinks: links.frozen,
         frozenSubmodules: submodules.frozen,
