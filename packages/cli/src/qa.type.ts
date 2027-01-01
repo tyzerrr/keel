@@ -973,6 +973,13 @@ export type QaGuardDeps = {
   readonly exec: ExecRunner;
 };
 
+export type QaGitListingArgs =
+  | readonly ['ls-tree', '-r', '-z', ...string[]]
+  | readonly ['ls-files', '-z', '-t' | '-v', ...string[]]
+  | readonly ['ls-files', '-s', '-z']
+  | readonly ['diff', '-z', '--name-only', '--no-renames', '--line-prefix=/', ...string[]]
+  | readonly ['check-attr', '-z', 'filter', '--', ...string[]];
+
 export type QaScatteredConfigs = {
   readonly paths: readonly QaFilePath[];
   readonly notFrozen: readonly QaFilePath[];
