@@ -64,6 +64,7 @@ import {
   QaRunLocationSchema,
 } from './qa-report-command.type.ts';
 import { attachQaReportEvidence, newQaReportRedaction } from './qa-report-evidence.ts';
+import type { QaReportEvidenceNote } from './qa-report-evidence.type.ts';
 import { runExec } from './runner.ts';
 import {
   type CheckResult,
@@ -594,7 +595,10 @@ const prepareContent = (params: {
   readonly destination: QaReportDestination | null;
   readonly attempts: QaReportAttempts;
   readonly localPaths: QaLocalPaths;
-}): ResultAsync<QaReportContent, QaReportIssue> => {
+}): ResultAsync<
+  QaReportContent & { readonly evidence: QaReportEvidenceNote | null },
+  QaReportIssue
+> => {
   const { exec, env, source, destination, attempts, localPaths } = params;
   const { cwd, location, report } = source;
   if (destination === null) {
