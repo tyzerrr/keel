@@ -276,15 +276,27 @@ describe('tracked_link_or_submodule の文面と、手順書が分岐に使う�
     expect(reason).not.toContain(other);
   });
 
-  it.each([
-    '.claude/skills/keel-qa-loop/SKILL.md',
-    '.claude/skills/keel-qa-loop/loop-templates.md',
-  ])('%s が、2 つの句で分岐している', (path) => {
+  it.each(GUIDES)('%s が、2 つの句で分岐している', (path) => {
     const guide = readFileSync(join(REPOSITORY_ROOT, path), 'utf8');
 
     expect(guide).toContain(`「${FROZEN_PHRASE}」`);
     expect(guide).toContain(`「${ADDED_PHRASE}」`);
   });
+
+  it.each(['tracked_link_or_submodule', 'project_not_at_git_root', 'qa_sha_not_ancestor'])(
+    'L6 は、オーケストレーターが扱う %s の返却を、次の L5 へ渡さない',
+    (code) => {
+      const branches = readFileSync(
+        join(REPOSITORY_ROOT, '.claude/skills/keel-qa-loop/SKILL.md'),
+        'utf8',
+      )
+        .split('\n')
+        .filter((line) => line.includes('- `guard_violation` で') && line.includes('へ渡さず'));
+
+      expect(branches).toHaveLength(1);
+      expect(branches[0]).toContain(`\`${code}\``);
+    },
+  );
 });
 
 describe('readGuardCodes', () => {
