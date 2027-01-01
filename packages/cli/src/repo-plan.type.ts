@@ -24,7 +24,10 @@ export const PlanIdSchema = z
 
 export type PlanId = z.infer<typeof PlanIdSchema>;
 
-export const LocalFilePathSchema = z.string().min(1).brand<'LocalFilePath'>();
+export const LocalFilePathSchema = z
+  .string()
+  .regex(/^(?!(?:[^/]*\/)*(?:\.{1,2}|\.git)(?:\/|$))[^/\\\0]+(?:\/[^/\\\0]+)*$/i)
+  .brand<'LocalFilePath'>();
 
 export type LocalFilePath = z.infer<typeof LocalFilePathSchema>;
 
