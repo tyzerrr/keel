@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { collectTsconfigPaths } from './qa-guard-tsconfig.ts';
 import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
@@ -74,6 +74,19 @@ describe('collectTsconfigPaths', () => {
     expect(collectBeyondRoot(cwd)).toEqual([]);
   });
 
+  it('渡された入口は、node_modules の中にあっても返し、そこから先へ進む', () => {
+    const entry = 'e2e/node_modules/lib/tsconfig.json';
+    const cwd = createProject({ [entry]: { extends: '../../../a.json' } });
+
+    expect(collectTsconfigPaths(cwd, [entry])).toEqual([...ROOT_ENTRIES, entry, 'a.json']);
+  });
+
+  it('.. で始まる名前のディレクトリは、案件の外とみなさない', () => {
+    const cwd = createProject({ 'tsconfig.json': { extends: './..configs/a.json' } });
+
+    expect(collectBeyondRoot(cwd)).toEqual(['..configs/a.json']);
+  });
+
   it('互いに指し合っていても、1 回ずつ返して終わる', () => {
     const cwd = createProject({
       'tsconfig.json': { extends: './a.json' },
@@ -141,22 +154,168 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
   );
 
   it.each([
-    ['package.json が無い', {}],
-    ['package.json に tsconfig が無い', { [`${SHARED}/package.json`]: { name: NAME } }],
-    ['tsconfig が空', { [`${SHARED}/package.json`]: { tsconfig: '' } }],
-    ['tsconfig の先のファイルが無い', { [`${SHARED}/package.json`]: { tsconfig: './x.json' } }],
-  ])('%sパッケージの名前だけの指定は、そのパッケージの tsconfig.json を返す', (_label, files) => {
+    { label: 'package.json が無い', files: {}, missing: [] },
+    {
+      label: 'package.json に tsconfig が無い',
+      files: { [`${SHARED}/package.json`]: { name: NAME } },
+      missing: [],
+    },
+    {
+      label: 'tsconfig が空',
+      files: { [`${SHARED}/package.json`]: { tsconfig: '' } },
+      missing: [],
+    },
+    {
+      label: 'tsconfig の先のファイルが無い',
+      files: { [`${SHARED}/package.json`]: { tsconfig: './x.json' } },
+      missing: [`${SHARED}/x.json`],
+    },
+    {
+      label: 'tsconfig に拡張子が無く、補った名前のファイルだけがある',
+      files: { [`${SHARED}/package.json`]: { tsconfig: './base' }, [`${SHARED}/base.json`]: {} },
+      missing: [`${SHARED}/base`],
+    },
+  ])(
+    '$labelパッケージの名前だけの指定は、先に探した今は無いファイルと、そのパッケージの tsconfig.json を返す',
+    ({ files, missing }) => {
+      const cwd = createProject({
+        'tsconfig.json': { extends: NAME },
+        [`${SHARED}/tsconfig.json`]: {},
+        ...files,
+      });
+      linkPackage(cwd, NAME, join(cwd, SHARED));
+
+      expect(collectBeyondRoot(cwd)).toEqual(
+        [`${NAME}.json`, ...missing, `${SHARED}/tsconfig.json`].toSorted(),
+      );
+    },
+  );
+
+  it.each([
+    { label: 'ディレクトリは残っている', remaining: { [`${SHARED}/package.json`]: {} }, hops: [] },
+    { label: 'ディレクトリごと無く、リンクが切れている', remaining: {}, hops: [] },
+    { label: '切れたリンクが 2 段ある', remaining: {}, hops: ['links/tsconfig'] },
+  ])(
+    '名前で指した先のファイルが無くても、$label案件で、実体があった場所を返す',
+    ({ remaining, hops }) => {
+      const cwd = createProject({ 'tsconfig.json': { extends: `${NAME}/base` }, ...remaining });
+      mkdirSync(join(cwd, 'packages'), { recursive: true });
+      const targets = [...hops, SHARED];
+      targets.forEach((target, index) => {
+        const link = join(cwd, targets[index - 1] ?? join('node_modules', NAME));
+        mkdirSync(dirname(link), { recursive: true });
+        symlinkSync(relative(dirname(link), join(cwd, target)), link);
+      });
+
+      expect(collectBeyondRoot(cwd)).toEqual([
+        `${NAME}/base.json`,
+        `${SHARED}/base.json`,
+        `${SHARED}/base/tsconfig.json`,
+      ]);
+    },
+  );
+
+  it('スコープのディレクトリもリンクなら、切れた相対リンクを、リンクの実体がある場所から読む', () => {
+    const cwd = createProject({ 'tsconfig.json': { extends: `${NAME}/base.json` } });
+    mkdirSync(join(cwd, 'a/b/scope'), { recursive: true });
+    mkdirSync(join(cwd, 'node_modules'));
+    symlinkSync(join(cwd, 'a/b/scope'), join(cwd, 'node_modules/@acme'));
+    symlinkSync('../../../packages/tsconfig', join(cwd, 'a/b/scope/tsconfig'));
+
+    expect(collectBeyondRoot(cwd)).toContain(`${SHARED}/base.json`);
+  });
+
+  it('見つけた候補より後の候補は返さない', () => {
     const cwd = createProject({
-      'tsconfig.json': { extends: NAME },
-      [`${SHARED}/tsconfig.json`]: {},
-      ...files,
+      'tsconfig.json': { extends: `${NAME}/base` },
+      [`${SHARED}/base.json`]: {},
+      [`${SHARED}/base/tsconfig.json`]: {},
     });
     linkPackage(cwd, NAME, join(cwd, SHARED));
 
-    expect(collectBeyondRoot(cwd)).toEqual([`${NAME}.json`, `${SHARED}/tsconfig.json`]);
+    expect(collectBeyondRoot(cwd)).toEqual([`${NAME}/base.json`, `${SHARED}/base.json`]);
   });
 
-  it('実体のファイルから先は、実体の場所からたどる', () => {
+  it('自分を指すリンクでも、落ちずに終わる', () => {
+    const cwd = createProject({ 'tsconfig.json': { extends: [`${NAME}/base.json`, './loop/x'] } });
+    linkPackage(cwd, NAME, join(cwd, 'node_modules', NAME));
+    symlinkSync('loop/next', join(cwd, 'loop'));
+
+    expect(collectBeyondRoot(cwd)).toContain(`${NAME}/base.json`);
+  });
+
+  it.each([
+    {
+      label: 'リンクの側の場所から上がった先',
+      reference: '../../../configs/shared.json',
+      expected: ['configs/shared.json'],
+    },
+    { label: '実体の場所から上がった先', reference: '../other/base.json', expected: [] },
+  ])(
+    '実体のファイルから .. で上がる指定は、Playwright と同じくリンクの側の場所からたどる（$label）',
+    ({ reference, expected }) => {
+      const cwd = createProject({
+        'tsconfig.json': { extends: `${NAME}/base.json` },
+        [`${SHARED}/base.json`]: { extends: reference },
+        'packages/other/base.json': {},
+        'configs/shared.json': {},
+      });
+      linkPackage(cwd, NAME, join(cwd, SHARED));
+
+      expect(collectBeyondRoot(cwd)).toEqual([
+        `${NAME}/base.json`,
+        ...expected,
+        `${SHARED}/base.json`,
+      ]);
+    },
+  );
+
+  it('リンクを 4 回くぐった先でも、.. はリンクの側の場所からたどる', () => {
+    const depth = 4;
+    const climb = '../'.repeat(depth * 2);
+    const cwd = createProject({
+      'tsconfig.json': { extends: 'p/1.json' },
+      ...Object.fromEntries(
+        Array.from({ length: depth }, (_, index) => [
+          `packages/p/${index + 1}.json`,
+          { extends: index + 1 === depth ? `${climb}configs/shared.json` : `p/${index + 2}.json` },
+        ]),
+      ),
+      'configs/shared.json': {},
+    });
+    linkPackage(cwd, 'p', join(cwd, 'packages/p'));
+    linkPackage(join(cwd, 'packages/p'), 'p', join(cwd, 'packages/p'));
+
+    expect(collectBeyondRoot(cwd)).toContain('configs/shared.json');
+  });
+
+  it('リンク越しに指し合う組み合わせが増え続けても、実体のファイルを返して終わる', () => {
+    const names = ['a', 'b'];
+    const cwd = createProject({
+      'tsconfig.json': { extends: ['a/base.json', './l/r/l/base.json'] },
+      ...Object.fromEntries(
+        names.map((name) => [
+          `packages/${name}/base.json`,
+          { extends: ['a/base.json', 'b/base.json', './l/base.json', './r/base.json'] },
+        ]),
+      ),
+      'base.json': { extends: ['./l/base.json', './r/base.json'] },
+    });
+    linkPackage(cwd, 'a', join(cwd, 'packages/a'));
+    names.forEach((owner) => {
+      names.forEach((name) => {
+        linkPackage(join(cwd, 'packages', owner), name, join(cwd, 'packages', name));
+      });
+    });
+    symlinkSync('.', join(cwd, 'l'));
+    symlinkSync('.', join(cwd, 'r'));
+
+    expect(collectBeyondRoot(cwd)).toEqual(
+      expect.arrayContaining(['base.json', 'packages/a/base.json', 'packages/b/base.json']),
+    );
+  });
+
+  it('リンクの先の実体のファイルからも、先へたどる', () => {
     const cwd = createProject({
       'tsconfig.json': { references: [{ path: `${NAME}/base.json` }] },
       [`${SHARED}/base.json`]: { extends: ['./common.json', '@acme/other/base.json'] },
