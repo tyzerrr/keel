@@ -266,7 +266,8 @@ const reclaimLock = (
 ): Result<void, QaFailure> => {
   const { path, deadOwner, owner } = params;
   const claimPath = newQaReclaimPath(path, deadOwner.runId);
-  return acquireLock(claimPath, owner, deps, MAX_ATTEMPTS).andThen(() => {
+  const silentDeps: QaMachineLockDeps = { ...deps, onReclaimed: () => undefined };
+  return acquireLock(claimPath, owner, silentDeps, MAX_ATTEMPTS).andThen(() => {
     const removed = isOwnedBy(path, deadOwner)
       ? removeFile(path).map(() => true)
       : ok<boolean, unknown>(false);
