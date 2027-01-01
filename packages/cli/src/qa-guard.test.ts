@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -951,6 +952,234 @@ describe('verifyQaShaGuards (c)', () => {
     commitAll(cwd, 'feat: impl');
 
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+});
+
+describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブモジュール)', () => {
+  const describeFrozenLinks = (qaSha: string, paths: readonly string[]): string =>
+    `凍結したコミット（--qa-sha ${qaSha}）にシンボリックリンクが入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、通常のファイルかディレクトリに置き換えてコミットへ入れ、そのコミット以降で QA を凍結し直してください: ${paths.join(', ')}`;
+
+  const describeAddedLinks = (qaSha: string, paths: readonly string[]): string =>
+    `--qa-sha ${qaSha} 以降にシンボリックリンクが Git に入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るファイルなら、認証情報などの秘密が無いことを確かめてから、通常のファイルとしてコミットへ入れてください）: ${paths.join(', ')}`;
+
+  const describeFrozenSubmodules = (qaSha: string, paths: readonly string[]): string =>
+    `凍結したコミット（--qa-sha ${qaSha}）にサブモジュールが入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、サブモジュールをやめて中身を通常のファイルとしてコミットへ入れ、そのコミット以降で QA を凍結し直してください: ${paths.join(', ')}`;
+
+  const describeAddedSubmodules = (qaSha: string, paths: readonly string[]): string =>
+    `--qa-sha ${qaSha} 以降にサブモジュールが Git に入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るファイルなら、認証情報などの秘密が無いことを確かめてから、通常のファイルとしてコミットへ入れてください）: ${paths.join(', ')}`;
+
+  const newViolation = (message: string, protectedDiff: readonly string[]) => ({
+    exitCode: 6,
+    category: 'guard_violation',
+    code: 'tracked_link_or_submodule',
+    phase: 'PREFLIGHT',
+    message,
+    protectedDiff,
+  });
+
+  const newTargetInside = (cwd: string): string => {
+    mkdirSync(join(cwd, 'shared'), { recursive: true });
+    return join(cwd, 'shared', 'target');
+  };
+
+  const newTargetOutside = (_cwd: string): string => join(createTempDir('keel-qa-link-'), 'target');
+
+  const replaceWithLink = (cwd: string, path: string, target: string): void => {
+    const linkPath = join(cwd, path);
+    rmSync(linkPath, { recursive: true, force: true });
+    mkdirSync(dirname(linkPath), { recursive: true });
+    symlinkSync(target, linkPath);
+  };
+
+  const addSubmodule = (cwd: string, path: string): void => {
+    const source = createTempDir('keel-qa-submodule-');
+    git(source, ['init', '-q', '-b', 'main']);
+    writeFileSync(join(source, 'helper.ts'), 'export const x = 1;\n');
+    commitAll(source, 'feat: helper');
+    git(cwd, ['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', source, path]);
+    git(cwd, ['config', '-f', '.gitmodules', `submodule.${path}.ignore`, 'all']);
+  };
+
+  const PLACES = [
+    { place: 'リポジトリの中', newTarget: newTargetInside },
+    { place: 'リポジトリの外', newTarget: newTargetOutside },
+  ];
+
+  const LINKED_FILES = [
+    ['keel.config.json'],
+    ['pnpm-workspace.yaml'],
+    ['patches/日本語.patch'],
+    ['package.json'],
+    ['e2e/qa/invoice.qa.spec.ts'],
+    ['packages/shared/src/helper.ts'],
+    ['README.md'],
+  ];
+
+  it.each(PLACES.flatMap((place) => LINKED_FILES.map(([path = '']) => ({ ...place, path }))))(
+    '凍結の時から $path が$placeを指すリンクなら、リンク先を変える前でも後でも止める',
+    async ({ path, newTarget }) => {
+      const { cwd } = createQaRepo();
+      const target = newTarget(cwd);
+      writeFileSync(target, `${JSON.stringify(basePackageJson)}\n`);
+      replaceWithLink(cwd, path, target);
+      const qaSha = commitAll(cwd, 'qa: freeze a link');
+      const expected = newViolation(describeFrozenLinks(qaSha, [path]), [path]);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+
+      writeFileSync(target, '{}\n');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+    },
+  );
+
+  it.each(
+    PLACES.flatMap((place) =>
+      ['e2e', 'e2e/qa', 'patches', 'packages', '.keel'].map((path) => ({ ...place, path })),
+    ),
+  )(
+    '凍結の時から $path が$placeを指すディレクトリごとのリンクなら止める',
+    async ({ path, newTarget }) => {
+      const { cwd } = createQaRepo();
+      const target = newTarget(cwd);
+      mkdirSync(target);
+      writeFileSync(join(target, 'invoice.qa.spec.ts'), 'export {};\n');
+      replaceWithLink(cwd, path, target);
+      const qaSha = commitAll(cwd, 'qa: freeze a linked directory');
+      writeFileSync(join(target, 'invoice.qa.spec.ts'), 'test.skip();\n');
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeFrozenLinks(qaSha, [path]), [path]),
+      );
+    },
+  );
+
+  const COMMIT = ['commit', '-q', '-m', 'chore: replace'];
+
+  it.each(
+    [
+      { step: 'コミットした', commands: [COMMIT] },
+      { step: 'ステージしただけの', commands: [] },
+    ].flatMap((step) => LINKED_FILES.map(([path = '']) => ({ ...step, path }))),
+  )(
+    '凍結の後で $path を中身の同じリンクに替えると、凍結し直さずに戻すよう案内し、戻すと通過する（$step変更）',
+    async ({ path, commands }) => {
+      const { cwd } = createQaRepo();
+      const content = `${JSON.stringify(basePackageJson)}\n`;
+      mkdirSync(dirname(join(cwd, path)), { recursive: true });
+      writeFileSync(join(cwd, path), content);
+      const qaSha = commitAll(cwd, 'qa: freeze');
+      const target = newTargetOutside(cwd);
+      writeFileSync(target, content);
+      replaceWithLink(cwd, path, target);
+      git(cwd, ['add', '-A']);
+      commands.forEach((command) => git(cwd, command));
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeAddedLinks(qaSha, [path]), [path]),
+      );
+
+      rmSync(join(cwd, path));
+      writeFileSync(join(cwd, path), content);
+      git(cwd, ['add', '-A']);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
+  it('凍結されたリンクを通常のファイルに置き換えても、凍結し直すまでは止め、凍結し直すと通過する', async () => {
+    const { cwd } = createQaRepo();
+    const target = newTargetInside(cwd);
+    writeFileSync(target, '{}\n');
+    replaceWithLink(cwd, 'keel.config.json', target);
+    const linkedSha = commitAll(cwd, 'qa: freeze a link');
+    rmSync(join(cwd, 'keel.config.json'));
+    writeFileSync(join(cwd, 'keel.config.json'), '{}\n');
+    const qaSha = commitAll(cwd, 'chore: replace the link');
+
+    expect((await runGuards(cwd, linkedSha))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(describeFrozenLinks(linkedSha, ['keel.config.json']), ['keel.config.json']),
+    );
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each([['e2e/lib'], ['vendor/lib']])(
+    '凍結の時から %s がサブモジュールなら、git diff に変更が出なくても止める',
+    async (path) => {
+      const { cwd } = createQaRepo();
+      addSubmodule(cwd, path);
+      const qaSha = commitAll(cwd, 'qa: freeze a submodule');
+      writeFileSync(join(cwd, path, 'helper.ts'), 'export const x = 2;\n');
+
+      expect(git(cwd, ['status', '--porcelain'])).toBe('');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeFrozenSubmodules(qaSha, [path]), [path]),
+      );
+    },
+  );
+
+  it('凍結の後で足したサブモジュールは、凍結し直さずに戻すよう案内し、外すと通過する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    addSubmodule(cwd, 'vendor/lib');
+    commitAll(cwd, 'chore: add a submodule');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(describeAddedSubmodules(qaSha, ['vendor/lib']), ['vendor/lib']),
+    );
+
+    git(cwd, ['rm', '-q', '-f', 'vendor/lib', '.gitmodules']);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('リンクとサブモジュール、凍結の時からと凍結の後が同時にあれば、原因ごとに分けて文面に出す', async () => {
+    const { cwd } = createQaRepo();
+    const target = newTargetOutside(cwd);
+    replaceWithLink(cwd, 'b-link', target);
+    replaceWithLink(cwd, 'a-link', target);
+    replaceWithLink(cwd, 'swapped', target);
+    addSubmodule(cwd, 'vendor/old');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    replaceWithLink(cwd, 'new-link', target);
+    addSubmodule(cwd, 'vendor/new');
+    rmSync(join(cwd, 'swapped'));
+    git(cwd, ['rm', '-q', '--cached', 'swapped']);
+    addSubmodule(cwd, 'swapped');
+    commitAll(cwd, 'chore: add more');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(
+        [
+          describeFrozenLinks(qaSha, ['a-link', 'b-link', 'swapped']),
+          describeFrozenSubmodules(qaSha, ['vendor/old']),
+          describeAddedLinks(qaSha, ['new-link']),
+          describeAddedSubmodules(qaSha, ['vendor/new']),
+        ].join(' / '),
+        ['a-link', 'b-link', 'new-link', 'swapped', 'vendor/new', 'vendor/old'],
+      ),
+    );
+  });
+
+  it('保護していないパスにある、Git に入っていないリンクと、実行権限の付いたファイルは止めない', async () => {
+    const { cwd } = createQaRepo();
+    writeFileSync(join(cwd, 'run.sh'), '#!/bin/sh\n');
+    chmodSync(join(cwd, 'run.sh'), 0o755);
+    writeFileSync(join(cwd, '120000 160000.txt'), 'x\n');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    replaceWithLink(cwd, 'node_modules', newTargetOutside(cwd));
+    replaceWithLink(cwd, 'notes.md', newTargetOutside(cwd));
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('.keel/qa-seed.json のリンクは、置き換えではなく Git から外すことを案内する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    replaceWithLink(cwd, '.keel/qa-seed.json', newTargetOutside(cwd));
+    const linkedSha = commitAll(cwd, 'chore: link');
+
+    for (const sha of [qaSha, linkedSha]) {
+      const failure = (await runGuards(cwd, sha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        code: 'forbidden_qa_artifact_tracked',
+        protectedDiff: ['.keel/qa-seed.json'],
+      });
+      expect(failure.message).toContain('コミットから除外してください');
+    }
   });
 });
 

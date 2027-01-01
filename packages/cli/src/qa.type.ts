@@ -91,6 +91,7 @@ export const QaErrorCodeSchema = z.enum([
   'lock_io_failed',
   'evidence_dir_unavailable',
   'qa_sha_not_ancestor',
+  'tracked_link_or_submodule',
   'protected_e2e_modified',
   'protected_config_modified',
   'forbidden_qa_artifact_tracked',
