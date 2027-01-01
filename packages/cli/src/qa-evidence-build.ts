@@ -11,7 +11,6 @@ import {
   readSync,
   realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -88,7 +87,6 @@ const ORDER_DIGITS = 3;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const PRIVATE_FILE_MODE = 0o600;
 const OTHERS_MODE_BITS = 0o077;
-const OTHERS_WRITE_BITS = 0o022;
 const UNSUPPORTED_PREFIX = 'unsupported-';
 
 const newTestId = (testId: string): QaTestId => QaTestIdSchema.parse(testId);
@@ -558,13 +556,6 @@ const hasEntry = Result.fromThrowable(
   (cause) => cause,
 );
 
-const isProtected = Result.fromThrowable(
-  ({ directory, path }: { readonly directory: DirectoryPath; readonly path: string }): boolean =>
-    (statSync(directory).mode & OTHERS_WRITE_BITS) === 0 &&
-    (lstatSync(path).mode & OTHERS_MODE_BITS) === 0,
-  () => newSavedIssue('bundle_unreadable'),
-);
-
 const isCleanBundle = (bundle: Uint8Array, { secrets }: QaEvidenceRedaction): boolean =>
   !hasQaSecretValue({ content: bundle, secrets }) &&
   parseQaTar(bundle).match(
@@ -595,13 +586,15 @@ export const readSavedQaEvidence = ({
     .andThen((content) =>
       content === null
         ? ok(null)
-        : isProtected({ directory, path }).andThen((isSafe) => {
-            if (!isSafe) {
-              return err(newSavedIssue('evidence_exists_unprotected'));
-            }
-            return isCleanBundle(content, redaction)
-              ? ok(content)
-              : err(newSavedIssue('bundle_has_secret'));
-          }),
+        : hasPrivateMode(path)
+            .mapErr(() => newSavedIssue('bundle_unreadable'))
+            .andThen((isPrivate) => {
+              if (!isPrivate) {
+                return err(newSavedIssue('evidence_exists_unprotected'));
+              }
+              return isCleanBundle(content, redaction)
+                ? ok(content)
+                : err(newSavedIssue('bundle_has_secret'));
+            }),
     );
 };
