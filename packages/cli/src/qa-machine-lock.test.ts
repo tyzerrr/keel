@@ -841,6 +841,28 @@ describe('acquireQaMachineLocks', () => {
     );
   });
 
+  it('書きかけのファイルの持ち主は、名前の PID を丸ごと読んで確かめる', () => {
+    const locksDir = createLocksDir();
+    mkdirSync(locksDir, { recursive: true });
+    const name = `port-3101.lock.${OTHER_RUN_ID}.40123.tmp`;
+    writeFileSync(join(locksDir, name), '{"pid"');
+    const checkedPids: number[] = [];
+
+    acquireQaMachineLocks(
+      { locksDir, keys: [DB_KEY], runId: RUN_ID },
+      {
+        ...newDeps().deps,
+        isProcessAlive: (pid) => {
+          checkedPids.push(pid);
+          return true;
+        },
+      },
+    )._unsafeUnwrap();
+
+    expect(checkedPids).toEqual([40_123]);
+    expect(readdirSync(locksDir).toSorted()).toEqual(['db-localhost-5432.lock', name]);
+  });
+
   it('死んだ PID や持ち主が書かれていても、名前の形が keel のものと違うファイルは残す', () => {
     const locksDir = createLocksDir();
     const deadPid = readDeadPid();
