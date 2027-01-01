@@ -3351,13 +3351,10 @@ describe('verifyQaShaGuards (e2e/ の中の .git という名前)', () => {
   });
 
   it('中身を読めないディレクトリも止める', async () => {
-    const { cwd, qaSha } = createQaRepo();
-    place(cwd, 'e2e/locked/helper.ts');
-    chmodSync(join(cwd, 'e2e', 'locked'), 0o000);
-    const result = await runGuards(cwd, qaSha);
-    chmodSync(join(cwd, 'e2e', 'locked'), 0o700);
+    const repo = createQaRepo();
+    place(repo.cwd, 'e2e/locked/helper.ts');
 
-    expect(result._unsafeUnwrapErr()).toMatchObject({
+    expect((await runGuardsWithMode(repo, 'e2e/locked', 0o000))._unsafeUnwrapErr()).toMatchObject({
       code: 'protected_e2e_modified',
       protectedDiff: [expect.stringMatching(/^e2e\/locked/)],
     });
