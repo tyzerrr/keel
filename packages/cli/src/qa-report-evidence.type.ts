@@ -1,16 +1,15 @@
 import type { QaFilePath, QaRunReport } from './qa.type.ts';
 import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
-import type {
-  QaEvidence,
-  QaEvidenceDrop,
-  QaEvidenceIssue,
-  QaEvidenceKind,
-} from './qa-evidence.type.ts';
+import type { QaEvidence, QaEvidenceDrop, QaEvidenceIssue } from './qa-evidence.type.ts';
 import type {
   QaEvidenceAudienceRequest,
   QaEvidenceWithheldAudience,
 } from './qa-evidence-audience.type.ts';
-import type { QaEvidenceBuildIssue, QaEvidenceSaveIssue } from './qa-evidence-build.type.ts';
+import type {
+  QaEvidenceBuildIssue,
+  QaEvidenceSavedIssue,
+  QaEvidenceSaveIssue,
+} from './qa-evidence-build.type.ts';
 import type { QaEvidencePublishIssue, QaEvidenceReceipt } from './qa-evidence-release.type.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import type { QaEvidenceSettingIssue } from './qa-evidence-setting.type.ts';
@@ -32,9 +31,8 @@ export type QaReportEvidence =
   | QaEvidenceWithheldAudience;
 
 export type QaReportEvidenceNote =
-  | (Pick<QaEvidenceReceipt, 'assetName' | 'bytes' | 'url'> & {
+  | (Pick<QaEvidenceReceipt, 'assetName' | 'bytes' | 'url' | 'kind'> & {
       readonly status: 'published';
-      readonly kind: QaEvidenceKind;
       readonly dropped: readonly QaEvidenceDrop[];
     })
   | { readonly status: 'omitted' };
@@ -47,7 +45,7 @@ export type QaReportBundle = {
 export type QaReportBundleIssue =
   | QaEvidenceBuildIssue
   | QaEvidenceSaveIssue
-  | { readonly code: 'bundle_unreadable' }
+  | QaEvidenceSavedIssue
   | { readonly code: 'bundle_invalid'; readonly reason: QaEvidenceIssue['code'] }
   | { readonly code: 'bundle_mismatched' }
   | { readonly code: 'bundle_changed' };
