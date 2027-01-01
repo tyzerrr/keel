@@ -76,6 +76,7 @@ const NOTES = `所見の本文\n\n### ${FAILED_ID}\n- 判定案: BUG\n- 実際: 
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -331,8 +332,18 @@ const createRepository = () => {
     runGit({ args: ['commit', '--quiet', '--allow-empty', '-m', subject] });
     return runGit({ args: ['rev-parse', 'HEAD'] }).trim();
   };
+  const home = createProject();
+  const withRealGit =
+    (exec: ExecRunner): ExecRunner =>
+    (params) => {
+      if (!params.name.startsWith('git')) {
+        return exec(params);
+      }
+      vi.stubEnv('HOME', home);
+      return runExec(params);
+    };
   runGit({ args: ['init', '--quiet'] });
-  return { cwd, runGit, commit };
+  return { cwd, runGit, commit, withRealGit };
 };
 
 const describeCall = (call: ExecParams | undefined): string =>
@@ -816,7 +827,7 @@ describe('runQaReport の投稿', () => {
   ])(
     '実際の git リポジトリで、$label でも祖先の判定とコミットの列挙が成り立つ',
     async ({ config }) => {
-      const { cwd, runGit, commit } = createRepository();
+      const { cwd, runGit, commit, withRealGit } = createRepository();
       const sign = (sha: string): string =>
         runGit({
           args: ['hash-object', '-t', 'commit', '-w', '--stdin'],
@@ -847,9 +858,7 @@ describe('runQaReport の投稿', () => {
         },
       });
 
-      const result = await run(cwd, { postPr: '53' }, (params) =>
-        params.name.startsWith('git') ? runExec(params) : fake.exec(params),
-      );
+      const result = await run(cwd, { postPr: '53' }, withRealGit(fake.exec));
 
       expect(result.error).toBeNull();
       expect(result.markdown).toContain(
@@ -867,6 +876,15 @@ describe('runQaReport の投稿', () => {
       },
     },
     {
+      label: '置き換えを見ない設定がホームにあるときの git replace',
+      hide: ({ runGit }: ReturnType<typeof createRepository>, sha: string, head: string): void => {
+        runGit({ args: ['replace', '--graft', sha, head] });
+        const home = createProject();
+        writeFileSync(join(home, '.gitconfig'), '[core]\n\tuseReplaceRefs = false\n');
+        vi.stubEnv('HOME', home);
+      },
+    },
+    {
       label: 'grafts',
       hide: ({ cwd }: ReturnType<typeof createRepository>, sha: string, head: string): void => {
         writeFileSync(join(cwd, '.git', 'info', 'grafts'), `${sha} ${head}\n`);
@@ -876,7 +894,7 @@ describe('runQaReport の投稿', () => {
     '実際の git リポジトリで、$label が PR の head を祖先に見せていても、含んでいなければ投稿しない',
     async ({ hide }) => {
       const repository = createRepository();
-      const { cwd, runGit, commit } = repository;
+      const { cwd, runGit, commit, withRealGit } = repository;
       const base = commit('土台');
       const head = commit('feat: PR の head');
       runGit({ args: ['checkout', '--quiet', '--detach', base] });
@@ -895,9 +913,7 @@ describe('runQaReport の投稿', () => {
         },
       });
 
-      const result = await run(cwd, { postPr: '53' }, (params) =>
-        params.name.startsWith('git') ? runExec(params) : fake.exec(params),
-      );
+      const result = await run(cwd, { postPr: '53' }, withRealGit(fake.exec));
 
       expect(runGit({ args: ['merge-base', head, sha] }).trim()).toBe(head);
       expect(result).toMatchObject({
