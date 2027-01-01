@@ -37,6 +37,14 @@ import {
   type QaUrl,
   QaUrlSchema,
 } from './qa.type.ts';
+import { POSTGRES_PORT, verifyQaDatabasePort } from './qa-database-port.ts';
+import {
+  type QaDatabaseService,
+  QaDatabaseServiceSchema,
+  type QaPublishedAddresses,
+  QaPublishedAddressesSchema,
+  type QaPublishedPort,
+} from './qa-database-port.type.ts';
 import {
   type QaDatabaseConfig,
   type QaDatabaseUrl,
@@ -63,9 +71,14 @@ import { acquireQaLaneLock, newQaFailure, pickHigherPriorityQaFailure } from './
 import {
   acquireQaMachineLocks,
   parseQaMachineLockKeys,
+  requireFreeQaMachineLocks,
   resolveQaLocksDir,
 } from './qa-machine-lock.ts';
-import type { QaMachineLockReclaim, QaMachineLocks } from './qa-machine-lock.type.ts';
+import type {
+  QaMachineLockReclaim,
+  QaMachineLockRequest,
+  QaMachineLocks,
+} from './qa-machine-lock.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import { runExec } from './runner.ts';
@@ -95,6 +108,10 @@ export const DEFAULT_DATABASE_URL: QaDatabaseUrl = QaDatabaseUrlSchema.parse(
 const DEFAULT_READINESS_TIMEOUT_MS = DurationMsSchema.parse(60_000);
 const DEFAULT_READINESS_INTERVAL_MS = DurationMsSchema.parse(250);
 const DEFAULT_TEARDOWN_GRACE_MS = DurationMsSchema.parse(5_000);
+const DEFAULT_LOCK_WAIT_MS = DurationMsSchema.parse(0);
+const PORT_NOT_PUBLISHED = `no port ${POSTGRES_PORT}/tcp`;
+const LOCK_POLL_MS = 500;
+const LOCK_RETRY_ADVICE = '。完了を待って再実行してください';
 const TEARDOWN_POLL_MS = 100;
 const HEALTH_PROBE_TIMEOUT_MS = 2_000;
 const STEP_TIMEOUT_MS = DurationMsSchema.parse(600_000);
@@ -111,6 +128,12 @@ const newProcessId = (pid: number): ProcessId => ProcessIdSchema.parse(pid);
 const newDatabaseUrl = (url: string): QaDatabaseUrl => QaDatabaseUrlSchema.parse(url);
 
 const newDatabaseUser = (user: string): QaDatabaseUser => QaDatabaseUserSchema.parse(user);
+
+const newDatabaseService = (service: string): QaDatabaseService =>
+  QaDatabaseServiceSchema.parse(service);
+
+const newPublishedAddresses = (output: string): QaPublishedAddresses =>
+  QaPublishedAddressesSchema.parse(output);
 
 const newQaUrl = (url: string): QaUrl => QaUrlSchema.parse(url);
 
@@ -134,6 +157,7 @@ const STEP_GIT_STATUS = QaStepNameSchema.parse('git-status');
 const STEP_GIT_STATUS_KEEL = QaStepNameSchema.parse('git-status-keel');
 const STEP_DB_RECREATE = QaStepNameSchema.parse('db-recreate');
 const STEP_DOCKER_COMPOSE_PS = QaStepNameSchema.parse('docker-compose-ps');
+const STEP_DOCKER_COMPOSE_PORT = QaStepNameSchema.parse('docker-compose-port');
 const STEP_DOCKER_COMPOSE_UP = QaStepNameSchema.parse('docker-compose-up');
 const STEP_SCHEMA_PUSH = QaStepNameSchema.parse('schema-push');
 const STEP_WEB_BUILD = QaStepNameSchema.parse('web-build');
@@ -293,6 +317,7 @@ export const resolveQaDeps = (deps: QaRunDeps): ResolvedQaDeps => ({
   sleep: deps.sleep ?? defaultSleep,
   isInterrupted: deps.isInterrupted ?? defaultIsInterrupted,
   onNotice: deps.onNotice ?? defaultOnNotice,
+  lockWaitMs: deps.lockWaitMs ?? DEFAULT_LOCK_WAIT_MS,
   readinessTimeoutMs: deps.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS,
   readinessIntervalMs: deps.readinessIntervalMs ?? DEFAULT_READINESS_INTERVAL_MS,
   teardownGraceMs: deps.teardownGraceMs ?? DEFAULT_TEARDOWN_GRACE_MS,
@@ -499,6 +524,7 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
   let cwd: DirectoryPath | null = null;
   let lock: QaLaneLock | null = null;
   let machineLocks: QaMachineLocks | null = null;
+  let lockWaitAnnounced = false;
   const reclaimNotes: string[] = [];
   let runDir: DirectoryPath | null = null;
   let apiPort: Port | null = null;
@@ -627,15 +653,30 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
     );
   };
 
-  const acquireMachineLocks = (): Result<void, QaFailure> =>
-    resolveQaLocksDir(deps.homeDir)
-      .andThen((locksDir) =>
-        parseQaMachineLockKeys({
-          databaseUrl,
-          ports: [apiPort, mode === 'full' ? webPort : null].filter((port) => port !== null),
-        }).map((keys) => ({ locksDir, keys, runId })),
-      )
-      .andThen((request) =>
+  const acquireLaneLock = (validCwd: DirectoryPath): Result<void, QaFailure> =>
+    acquireQaLaneLock(
+      { cwd: validCwd, runId },
+      {
+        now: deps.now,
+        currentPid: deps.currentPid,
+        isProcessAlive: deps.isProcessAlive,
+        killProcessGroup: deps.killProcessGroup,
+      },
+    ).map((acquired) => {
+      lock = acquired;
+    });
+
+  const resolveMachineLockRequest = (): Result<QaMachineLockRequest, QaFailure> =>
+    resolveQaLocksDir(deps.homeDir).andThen((locksDir) =>
+      parseQaMachineLockKeys({
+        databaseUrl,
+        ports: [apiPort, mode === 'full' ? webPort : null].filter((port) => port !== null),
+      }).map((keys) => ({ locksDir, keys, runId })),
+    );
+
+  const acquireMachineLocks = (request: QaMachineLockRequest): Result<void, QaFailure> =>
+    (deps.lockWaitMs > 0 ? requireFreeQaMachineLocks(request, deps) : ok(undefined))
+      .andThen(() =>
         acquireQaMachineLocks(request, {
           now: deps.now,
           currentPid: deps.currentPid,
@@ -650,6 +691,50 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       .map((acquired) => {
         machineLocks = acquired;
       });
+
+  const announceLockWait = ({ message }: QaFailure): void => {
+    if (!lockWaitAnnounced) {
+      lockWaitAnnounced = true;
+      deps.onNotice(
+        redactLocalPaths(
+          `ロックが空くのを最大 ${deps.lockWaitMs / 1_000} 秒待ちます。空けば自動で続けます: ${message.split(LOCK_RETRY_ADVICE)[0]}`,
+          localPaths,
+        ),
+      );
+    }
+  };
+
+  const retryWhileBusy = (
+    acquire: () => Result<void, QaFailure>,
+    deadline: number,
+  ): ResultAsync<void, QaFailure> =>
+    acquire().match<ResultAsync<void, QaFailure>>(
+      () => okAsync(undefined),
+      (lockError) => {
+        if (lockError.code !== 'lane_busy') {
+          return errAsync(lockError);
+        }
+        if (deps.isInterrupted()) {
+          return errAsync(interruptedFailure('PREFLIGHT'));
+        }
+        const remainingMs = deadline - deps.now();
+        if (remainingMs <= 0) {
+          return errAsync(lockError);
+        }
+        announceLockWait(lockError);
+        return deps
+          .sleep(newDurationMs(Math.min(LOCK_POLL_MS, remainingMs)))
+          .andThen(() => retryWhileBusy(acquire, deadline));
+      },
+    );
+
+  const acquireLocks = (validCwd: DirectoryPath): ResultAsync<void, QaFailure> =>
+    resolveMachineLockRequest().asyncAndThen((request) => {
+      const deadline = deps.now() + deps.lockWaitMs;
+      return retryWhileBusy(() => acquireLaneLock(validCwd), deadline).andThen(() =>
+        retryWhileBusy(() => acquireMachineLocks(request), deadline),
+      );
+    });
 
   const writeReclaimNotes = (): void => {
     const logPath = logPathFor('machine-lock');
@@ -674,20 +759,8 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
         ),
       )
       .asyncAndThen((validCwd) =>
-        acquireQaLaneLock(
-          { cwd: validCwd, runId },
-          {
-            now: deps.now,
-            currentPid: deps.currentPid,
-            isProcessAlive: deps.isProcessAlive,
-            killProcessGroup: deps.killProcessGroup,
-          },
-        )
-          .andThen((acquired) => {
-            lock = acquired;
-            return acquireMachineLocks();
-          })
-          .asyncAndThen(collectGitState)
+        acquireLocks(validCwd)
+          .andThen(collectGitState)
           .andThen(() => openRunDir(validCwd))
           .map((directory) => {
             runDir = directory;
@@ -769,6 +842,44 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       });
   };
 
+  const readPublishedPort = (
+    service: string,
+    outcome: QaEnvStepOutcome,
+  ): ResultAsync<QaPublishedPort, QaFailure> =>
+    !outcome.result.ok && outcome.result.stderr.includes(PORT_NOT_PUBLISHED)
+      ? okAsync({ kind: 'unpublished' })
+      : stepFailure(
+          'DB_PREPARE',
+          'infra_error',
+          'docker_unavailable',
+          `docker compose port ${service} ${POSTGRES_PORT} に失敗しました。docker が動いていることと、DB のサービス名（KEEL_QA_DB_SERVICE で指定できます）が正しいことを確かめてください`,
+        )(outcome).map(({ stdout }) => ({
+          kind: 'published',
+          addresses: newPublishedAddresses(stdout),
+        }));
+
+  const checkDatabasePort = (service: string): ResultAsync<void, QaFailure> =>
+    runStep({
+      name: STEP_DOCKER_COMPOSE_PORT,
+      command: CMD_DOCKER,
+      args: newCommandArgs(['compose', 'port', service, POSTGRES_PORT]),
+    })
+      .mapErr(internalStepFailure('DB_PREPARE', 'docker_unavailable'))
+      .andThen((outcome) =>
+        readPublishedPort(service, outcome).andThen((published) =>
+          verifyQaDatabasePort({
+            databaseUrl,
+            service: newDatabaseService(service),
+            published,
+          }).mapErr(
+            (mismatch): QaFailure => ({
+              ...mismatch,
+              ...(outcome.logPath === null ? {} : { logPath: outcome.logPath }),
+            }),
+          ),
+        ),
+      );
+
   const dbPrepare = (): ResultAsync<void, QaFailure> =>
     runStep({
       name: STEP_DOCKER_COMPOSE_UP,
@@ -786,9 +897,9 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       )
       .andThen(() => resolveDatabaseService())
       .andThen((service) =>
-        psql(service, `DROP DATABASE IF EXISTS ${QA_DATABASE_NAME} WITH (FORCE)`).andThen(() =>
-          psql(service, `CREATE DATABASE ${QA_DATABASE_NAME}`),
-        ),
+        checkDatabasePort(service)
+          .andThen(() => psql(service, `DROP DATABASE IF EXISTS ${QA_DATABASE_NAME} WITH (FORCE)`))
+          .andThen(() => psql(service, `CREATE DATABASE ${QA_DATABASE_NAME}`)),
       )
       .map(() => undefined);
 

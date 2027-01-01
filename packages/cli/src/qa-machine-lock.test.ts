@@ -167,6 +167,44 @@ describe('parseQaMachineLockKeys', () => {
     'postgresql://keel@127.1.2.3/keel_qa',
     'postgresql://keel@127.255.255.254/keel_qa',
     'postgresql://keel@[::ffff:127.255.255.254]/keel_qa',
+    'postgresql://keel@127.1/keel_qa',
+    'postgresql://keel@127.0.1/keel_qa',
+    'postgresql://keel@127.16777215/keel_qa',
+    'postgresql://keel@127.0.65535/keel_qa',
+    'postgresql://keel@2130706433/keel_qa',
+    'postgresql://keel@2130706432/keel_qa',
+    'postgresql://keel@2147483647/keel_qa',
+    'postgresql://keel@017700000001/keel_qa',
+    'postgresql://keel@0177.1/keel_qa',
+    'postgresql://keel@0177.0.0.0x1/keel_qa',
+    'postgresql://keel@0x7f000001/keel_qa',
+    'postgresql://keel@0X7F.1/keel_qa',
+    'postgresql://keel@0x7f.0.0.1/keel_qa',
+    'postgresql://keel@127.0x.1/keel_qa',
+    'postgresql://keel@127.0x.0X.1/keel_qa',
+    'postgresql://keel@0177.0x.0.1/keel_qa',
+    'postgresql://keel@0x.0/keel_qa',
+    'postgresql://keel@127.0.0.0001/keel_qa',
+    'postgresql://keel@127.0.0.08/keel_qa',
+    'postgresql://keel@0/keel_qa',
+    'postgresql://keel@0.0/keel_qa',
+    'postgresql://keel@0x0/keel_qa',
+    'postgresql://keel@00.0.0.0/keel_qa',
+    'postgresql://keel@%31%32%37.1/keel_qa',
+    'postgresql://keel@１２７.1/keel_qa',
+    'postgresql://keel@127。0。0。1/keel_qa',
+    'postgresql://keel@ｌｏｃａｌｈｏｓｔ/keel_qa',
+    'postgresql:///keel_qa?host=127.1',
+    'postgresql:///keel_qa?host=0x7f000001',
+    'postgresql:///keel_qa?host=::1%25lo0',
+    'postgresql:///keel_qa?host=::ffff:127.0.0.1%25lo0',
+    'postgresql://keel@db.localhost/keel_qa',
+    'postgresql://keel@DB.LOCALHOST./keel_qa',
+    'postgresql://keel@a.b.localhost/keel_qa',
+    'postgresql://keel@other%2Fdb.localhost/keel_qa',
+    'postgresql://keel@other%40db.localhost/keel_qa',
+    'postgresql:///keel_qa?host=other/db.localhost',
+    'postgresql://keel@localhost.localdomain/keel_qa',
   ])('%s は同じ DB サーバとして同じ鍵になる', (databaseUrl) => {
     expect(keysOf(databaseUrl)).toEqual([DB_KEY]);
   });
@@ -195,11 +233,85 @@ describe('parseQaMachineLockKeys', () => {
     },
     { databaseUrl: 'postgresql://keel@db127.0.0.1/keel_qa', expected: 'db-db127.0.0.1-5432' },
     { databaseUrl: 'postgresql://keel@127-0-0-1/keel_qa', expected: 'db-127-0-0-1-5432' },
-    { databaseUrl: 'postgresql://keel@127.1/keel_qa', expected: 'db-127.1-5432' },
-    { databaseUrl: 'postgresql://keel@127.0.1/keel_qa', expected: 'db-127.0.1-5432' },
     { databaseUrl: 'postgresql://keel@127.0.0.0.1/keel_qa', expected: 'db-127.0.0.0.1-5432' },
     { databaseUrl: 'postgresql://keel@127.0.0.1000/keel_qa', expected: 'db-127.0.0.1000-5432' },
     { databaseUrl: 'postgresql://keel@localhost../keel_qa', expected: 'db-localhost.-5432' },
+    { databaseUrl: 'postgresql://keel@126.16777215/keel_qa', expected: 'db-126.16777215-5432' },
+    { databaseUrl: 'postgresql://keel@128.1/keel_qa', expected: 'db-128.1-5432' },
+    { databaseUrl: 'postgresql://keel@127.16777216/keel_qa', expected: 'db-127.16777216-5432' },
+    { databaseUrl: 'postgresql://keel@127.0.65536/keel_qa', expected: 'db-127.0.65536-5432' },
+    { databaseUrl: 'postgresql://keel@2130706431/keel_qa', expected: 'db-2130706431-5432' },
+    { databaseUrl: 'postgresql://keel@2147483648/keel_qa', expected: 'db-2147483648-5432' },
+    { databaseUrl: 'postgresql://keel@0176.1/keel_qa', expected: 'db-0176.1-5432' },
+    { databaseUrl: 'postgresql://keel@0200.1/keel_qa', expected: 'db-0200.1-5432' },
+    { databaseUrl: 'postgresql://keel@0x7e.1/keel_qa', expected: 'db-0x7e.1-5432' },
+    { databaseUrl: 'postgresql://keel@0x80.1/keel_qa', expected: 'db-0x80.1-5432' },
+    { databaseUrl: 'postgresql://keel@127/keel_qa', expected: 'db-127-5432' },
+    { databaseUrl: 'postgresql://keel@1/keel_qa', expected: 'db-1-5432' },
+    { databaseUrl: 'postgresql://keel@0.1/keel_qa', expected: 'db-0.1-5432' },
+    { databaseUrl: 'postgresql://keel@0x/keel_qa', expected: 'db-0x-5432' },
+    { databaseUrl: 'postgresql://keel@127.0x/keel_qa', expected: 'db-127.0x-5432' },
+    { databaseUrl: 'postgresql://keel@0x.0x/keel_qa', expected: 'db-0x.0x-5432' },
+    {
+      databaseUrl: 'postgresql://keel@127.0x。/keel_qa',
+      expected: `db-${encodeURIComponent('127.0x。')}-5432`,
+    },
+    {
+      databaseUrl: 'postgresql://keel@127.０ｘ/keel_qa',
+      expected: `db-${encodeURIComponent('127.０ｘ')}-5432`,
+    },
+    { databaseUrl: 'postgresql://keel@126.0x.1/keel_qa', expected: 'db-126.0x.1-5432' },
+    { databaseUrl: 'postgresql://keel@0x.1/keel_qa', expected: 'db-0x.1-5432' },
+    ...['０１７７.0.0.1', '0177。0。0。1', '0177。0。0。1。', '0177.0.0.1\u00ad', '𝟎177.0.0.1'].map(
+      (host) => ({
+        databaseUrl: `postgresql://keel@${host}/keel_qa`,
+        expected: `db-${encodeURIComponent(host)}-5432`,
+      }),
+    ),
+    { databaseUrl: 'postgresql://keel@0177.0.0.1/keel_qa', expected: 'db-0177.0.0.1-5432' },
+    { databaseUrl: 'postgresql://keel@00177.0.0.1/keel_qa', expected: 'db-00177.0.0.1-5432' },
+    { databaseUrl: 'postgresql://keel@0127.0.0.1/keel_qa', expected: 'db-0127.0.0.1-5432' },
+    {
+      databaseUrl: 'postgresql://keel@127.1.example.com/keel_qa',
+      expected: 'db-127.1.example.com-5432',
+    },
+    { databaseUrl: 'postgresql://keel@db127.1/keel_qa', expected: 'db-db127.1-5432' },
+    { databaseUrl: 'postgresql://keel@10.1/keel_qa', expected: 'db-10.1-5432' },
+    {
+      databaseUrl: 'postgresql://keel@localhost.example.com/keel_qa',
+      expected: 'db-localhost.example.com-5432',
+    },
+    {
+      databaseUrl: 'postgresql://keel@db.localhost.example.com/keel_qa',
+      expected: 'db-db.localhost.example.com-5432',
+    },
+    {
+      databaseUrl: 'postgresql://keel@db.localhost%2Fother/keel_qa',
+      expected: 'db-db.localhost%2Fother-5432',
+    },
+    { databaseUrl: 'postgresql://keel@notlocalhost/keel_qa', expected: 'db-notlocalhost-5432' },
+    { databaseUrl: 'postgresql://keel@db-localhost/keel_qa', expected: 'db-db-localhost-5432' },
+    {
+      databaseUrl: 'postgresql://keel@localhost.localdomain.example.com/keel_qa',
+      expected: 'db-localhost.localdomain.example.com-5432',
+    },
+    { databaseUrl: 'postgresql://keel@db.localdomain/keel_qa', expected: 'db-db.localdomain-5432' },
+    { databaseUrl: 'postgresql://keel@ip6-localhost/keel_qa', expected: 'db-ip6-localhost-5432' },
+    { databaseUrl: 'postgresql://keel@127.1%2Fother/keel_qa', expected: 'db-127.1%2Fother-5432' },
+    { databaseUrl: 'postgresql://keel@127.1%3Fother/keel_qa', expected: 'db-127.1%3Fother-5432' },
+    { databaseUrl: 'postgresql://keel@127.1%23other/keel_qa', expected: 'db-127.1%23other-5432' },
+    { databaseUrl: 'postgresql://keel@other%40127.1/keel_qa', expected: 'db-other%40127.1-5432' },
+    { databaseUrl: 'postgresql://keel@127.1%5Cother/keel_qa', expected: 'db-127.1%5Cother-5432' },
+    { databaseUrl: 'postgresql://keel@127.1%20/keel_qa', expected: 'db-127.1%20-5432' },
+    { databaseUrl: 'postgresql://keel@127.1%01/keel_qa', expected: 'db-127.1%01-5432' },
+    {
+      databaseUrl: 'postgresql://keel@127.0.0.1.invalid%2Fother/keel_qa',
+      expected: 'db-127.0.0.1.invalid%2Fother-5432',
+    },
+    {
+      databaseUrl: 'postgresql://keel@%2531%2532%2537.1/keel_qa',
+      expected: 'db-%2531%2532%2537.1-5432',
+    },
   ])(
     '$databaseUrl は、この機械を指すアドレスではないので、別の鍵になる',
     ({ databaseUrl, expected }) => {
@@ -253,6 +365,18 @@ describe('parseQaMachineLockKeys', () => {
     {
       databaseUrl: 'postgresql://db.example.com/keel_qa?host=db:primary',
       expected: ['db-db%3Aprimary-5432', 'db-db.example.com-5432'],
+    },
+    {
+      databaseUrl: 'postgresql://db.example.com/keel_qa?host=fe80::1%25en0',
+      expected: ['db-db.example.com-5432', 'db-fe80%3A%3A1%25en0-5432'],
+    },
+    {
+      databaseUrl: 'postgresql://db.example.com/keel_qa?host=localhost%25a:b',
+      expected: ['db-db.example.com-5432', 'db-localhost%25a%3Ab-5432'],
+    },
+    {
+      databaseUrl: 'postgresql://db.example.com/keel_qa?host=::2%25lo0',
+      expected: ['db-%3A%3A2%25lo0-5432', 'db-db.example.com-5432'],
     },
   ])(
     '$databaseUrl は、どちらの接続先が使われても重ならないよう、両方の鍵を返す',
@@ -439,6 +563,44 @@ describe('acquireQaMachineLocks', () => {
     )._unsafeUnwrapErr();
 
     expect(readdirSync(locksDir)).toEqual(['port-3101.lock']);
+  });
+
+  it('1 つ目が持っている間、別の書き方で同じ DB を指す 2 つ目は lane_busy になり、1 つ目が返した後は取れる', async () => {
+    const locksDir = resolveQaLocksDir(DirectoryPathSchema.parse(createTempDir()))._unsafeUnwrap();
+    const firstPid = ProcessIdSchema.parse(await startLiveProcess());
+    const { deps, reclaims } = newDeps();
+    const readKeys = (databaseUrl: string) =>
+      parseQaMachineLockKeys({
+        databaseUrl: QaDatabaseUrlSchema.parse(databaseUrl),
+        ports: [],
+      })._unsafeUnwrap();
+    const acquireSecond = () =>
+      acquireQaMachineLocks(
+        { locksDir, keys: readKeys('postgresql://keel@127.1/other'), runId: OTHER_RUN_ID },
+        deps,
+      );
+
+    const first = acquireQaMachineLocks(
+      { locksDir, keys: readKeys('postgresql://keel@localhost/keel_qa'), runId: RUN_ID },
+      { ...deps, currentPid: () => firstPid },
+    )._unsafeUnwrap();
+    const [lockPath = ''] = first.paths;
+    const heldByFirst = readFileSync(lockPath, 'utf8');
+
+    const busy = acquireSecond()._unsafeUnwrapErr();
+    expect(busy).toMatchObject({ exitCode: 5, code: 'lane_busy' });
+    expect(busy.message).toContain(`pid=${firstPid}, runId=${RUN_ID}`);
+    expect(readFileSync(lockPath, 'utf8')).toBe(heldByFirst);
+    expect(readdirSync(locksDir)).toEqual(['db-localhost-5432.lock']);
+
+    first.release();
+    const second = acquireSecond()._unsafeUnwrap();
+    expect(second.paths).toEqual(first.paths);
+    expect(JSON.parse(readFileSync(lockPath, 'utf8')).runId).toBe(OTHER_RUN_ID);
+
+    second.release();
+    expect(readdirSync(locksDir)).toEqual([]);
+    expect(reclaims).toEqual([]);
   });
 
   it('別の資源を使う実行どうしは、同時に取れる', async () => {
