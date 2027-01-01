@@ -498,6 +498,11 @@ describe('inspectQaTrace', () => {
           newFile('sk-toggle-button-group-2-columns-wide sk-123e4567-e89b-42d3-a456-426614174000'),
         ),
       ).toBe('secret_found');
+      expect(
+        issueWith(
+          newFile('sk-123e4567-e89b-42d3-a456-426614174000 sk-toggle-button-group-2-columns-wide'),
+        ),
+      ).toBe('secret_found');
     },
   );
 
