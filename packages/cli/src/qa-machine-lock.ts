@@ -33,12 +33,17 @@ const LOCAL_HOST = 'localhost';
 const LOCAL_HOST_ALIASES: ReadonlySet<string> = new Set([
   '',
   LOCAL_HOST,
+  'localhost.localdomain',
   '0.0.0.0',
   '[::]',
   '[::1]',
   '[::ffff:0:0]',
 ]);
 const LOCAL_ADDRESS = /^(?:127(?:\.\d{1,3}){3}|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]|\/.*)$/;
+const LOCAL_SUBDOMAIN = /^(?:[^./]+\.)+localhost$/;
+const IPV6_LIKE_HOST = /^[^%]*:/;
+const SINGLE_HOST = /^[^\s/?#@\\%]+$/;
+const OS_DEPENDENT_ADDRESS = /^0+[1-9]\d*(?:\.\d+){3}$|(?:^|\.)0x(?:\.|$)/;
 const MAX_NAME_LENGTH = 100;
 const STAGING_FILE_NAME = /^(?:db-|port-|sha256\.).*\.(\d+)\.tmp$/;
 const CLAIM_SUFFIX = '.reclaim';
@@ -76,17 +81,28 @@ const decodeHost = Result.fromThrowable(
   (cause) => cause,
 );
 
+const parseIpv6Host = (host: string): string =>
+  URL.parse(`postgresql://[${host}]`)?.hostname ?? host;
+
+const parseNamedHost = (host: string): string =>
+  SINGLE_HOST.test(host) && !OS_DEPENDENT_ADDRESS.test(host)
+    ? (URL.parse(`http://${host}`)?.hostname ?? host)
+    : host;
+
+const isLocalHost = (host: string): boolean =>
+  LOCAL_HOST_ALIASES.has(host) || LOCAL_ADDRESS.test(host) || LOCAL_SUBDOMAIN.test(host);
+
 const newCanonicalHost = (host: string): string => {
   const plain = host
     .toLowerCase()
     .replace(/\.$/, '')
     .replace(/^\[(.*)\]$/, '$1');
-  const canonical = plain.includes(':')
-    ? (URL.parse(`postgresql://[${plain}]`)?.hostname ?? plain)
-    : plain;
-  return LOCAL_HOST_ALIASES.has(canonical) || LOCAL_ADDRESS.test(canonical)
-    ? LOCAL_HOST
-    : canonical;
+  const isIpv6 = IPV6_LIKE_HOST.test(plain);
+  const resolved = isIpv6 ? parseIpv6Host(plain.replace(/%.*$/, '')) : parseNamedHost(plain);
+  if (isLocalHost(resolved)) {
+    return LOCAL_HOST;
+  }
+  return isIpv6 ? parseIpv6Host(plain) : plain;
 };
 
 const newDatabaseKey = (host: string, port: string): QaMachineLockKey =>
