@@ -694,8 +694,8 @@ const prepareContent = (params: {
         evidence: { status: 'omitted' as const },
         markRequest: {
           target,
-          delta,
-          source: { evidence: 'omitted' as const, report: redacted, attemptMark: history.mark },
+          delta: checkedDelta,
+          source: { evidence: 'omitted' as const, report: redacted, history },
         },
       }),
     );
@@ -719,7 +719,7 @@ const prepareContent = (params: {
     evidence: attachment.record,
     markRequest: {
       target,
-      delta,
+      delta: checkedDelta,
       source: { evidence: 'published' as const, facts: attachment.facts },
     },
   }));
