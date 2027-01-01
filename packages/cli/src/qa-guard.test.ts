@@ -720,6 +720,8 @@ describe('verifyQaShaGuards (c)', () => {
   const COMMIT_IT = 'コミットへ入れ';
   const CHECK_SECRETS = '認証情報などの秘密が無いことを確かめて';
   const REFREEZE = '凍結し直してください';
+  const STOP_IF_SECRET =
+    '秘密があるなら、Git に入れずに止めて、人に確かめてください。無ければ、Git に入れて、そのコミット以降で QA を凍結し直してください';
 
   const describeChanged = (qaSha: string, paths: readonly string[]): string =>
     `--qa-sha ${qaSha} 以降に保護された設定が変更されています。--qa-sha を外して実行しないでください。意図していない変更なら、凍結の時の中身に戻してください（凍結の時に Git に無かったファイルは、消さずに人に確かめてください）。意図した変更なら、認証情報などの秘密が無いことを確かめてからコミットへ入れ、そのコミット以降で QA を凍結し直してください: ${paths.join(', ')}`;
@@ -779,7 +781,8 @@ describe('verifyQaShaGuards (c)', () => {
         expect(failure.message).toContain(OUTSIDE_GIT);
         expect(failure.message).toContain('消さずに');
         expect(failure.message).toContain(CHECK_SECRETS);
-        expect(failure.message).toContain('環境変数などの別の場所へ移してから');
+        expect(failure.message).toContain(STOP_IF_SECRET);
+        expect(failure.message).not.toContain('別の場所へ移');
         expect(failure.message).toContain(REFREEZE);
         expect(failure.message).not.toContain(COMMIT_IT);
         expect(failure.message).not.toContain(CHANGED);
@@ -798,6 +801,7 @@ describe('verifyQaShaGuards (c)', () => {
     expect(parts).toHaveLength(2);
     expect(parts.find((part) => part.includes(COMMIT_IT))).toMatch(/: \.keel-sha$/);
     expect(parts.find((part) => part.includes(CHECK_SECRETS))).toMatch(/: \.npmrc$/);
+    expect(parts.filter((part) => part.includes(STOP_IF_SECRET))).toHaveLength(1);
     expect(message).not.toContain('hunter2');
   });
 
