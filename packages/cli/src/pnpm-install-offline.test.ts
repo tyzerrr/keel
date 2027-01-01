@@ -281,22 +281,33 @@ describe('installOffline (本物の pnpm)', () => {
     return { registry, requests };
   };
 
-  const prepareInstalled = async (params: OfflineInstallParams): Promise<void> => {
+  const prepareInstalled = async (
+    params: OfflineInstallParams,
+    registry: string,
+  ): Promise<void> => {
     await promisify(execFile)(
       '/usr/bin/env',
       [
         '-i',
         `PATH=${process.env['PATH'] ?? ''}`,
         `HOME=${createTempDir()}`,
+        'CI=1',
         'pnpm',
         'install',
         '--no-frozen-lockfile',
         '--ignore-pnpmfile',
+        `--config.registry=${registry}`,
         '--store-dir',
         params.storeDir,
       ],
       { cwd: params.directory },
     );
+  };
+
+  const prepareWithoutRequests = async (params: OfflineInstallParams): Promise<void> => {
+    const { registry, requests } = await servePackage('unused');
+    await prepareInstalled(params, registry);
+    expect(requests).toEqual([]);
   };
 
   const listFiles = (directory: string): readonly string[] =>
@@ -322,7 +333,7 @@ describe('installOffline (本物の pnpm)', () => {
     place(join(directory, '.npmrc'), `registry=${registry}\n`);
     const workspace = place(join(directory, 'pnpm-workspace.yaml'), 'packages: []\n');
     const params = newParams(directory);
-    await prepareInstalled(params);
+    await prepareInstalled(params, registry);
     rmSync(join(directory, 'node_modules'), { recursive: true });
     place(
       workspace,
@@ -341,26 +352,35 @@ describe('installOffline (本物の pnpm)', () => {
     expect(statSync(installed).nlink).toBe(1);
   });
 
-  it('保存先に無い手元の tarball に依存していたら、install を始めず、保存先に書かない', async () => {
-    const directory = createTempDir();
-    pack('fresh', join(directory, 'fresh.tgz'));
-    placeJson(join(directory, 'package.json'), {
-      name: 'root',
-      private: true,
-      dependencies: { fresh: 'file:fresh.tgz' },
-    });
-    place(join(directory, 'pnpm-workspace.yaml'), 'packages: []\n');
-    await prepareInstalled(newParams(directory));
-    rmSync(join(directory, 'node_modules'), { recursive: true });
+  it.each([
+    { name: 'LF', newline: '\n' },
+    { name: 'CRLF', newline: '\r\n' },
+    { name: 'CR', newline: '\r' },
+  ])(
+    '保存先に無い手元の tarball に依存していたら、lockfile の改行が $name でも、install を始めず、保存先に書かない',
+    async ({ newline }) => {
+      const directory = createTempDir();
+      pack('fresh', join(directory, 'fresh.tgz'));
+      placeJson(join(directory, 'package.json'), {
+        name: 'root',
+        private: true,
+        dependencies: { fresh: 'file:fresh.tgz' },
+      });
+      place(join(directory, 'pnpm-workspace.yaml'), 'packages: []\n');
+      await prepareWithoutRequests(newParams(directory));
+      rmSync(join(directory, 'node_modules'), { recursive: true });
+      const lockfile = join(directory, 'pnpm-lock.yaml');
+      place(lockfile, readFileSync(lockfile, 'utf8').replaceAll('\n', newline));
 
-    const { commands, exec } = recordCommands();
-    const params = newParams(directory);
-    const error = (await installOffline(params, { exec }))._unsafeUnwrapErr();
-    expect(error.kind).toBe('UnsupportedSource');
-    expect(error.message).toContain('`"fresh"`');
-    expect(commands).toEqual([]);
-    expect(existsSync(params.storeDir)).toBe(false);
-  });
+      const { commands, exec } = recordCommands();
+      const params = newParams(directory);
+      const error = (await installOffline(params, { exec }))._unsafeUnwrapErr();
+      expect(error.kind).toBe('UnsupportedSource');
+      expect(error.message).toContain('`"fresh"`');
+      expect(commands).toEqual([]);
+      expect(existsSync(params.storeDir)).toBe(false);
+    },
+  );
 
   it('pnpm の設定用の依存が手元の tarball で、lockfile に無くても、保存先に書かず、lockfile も直さない', async () => {
     const directory = createTempDir();
@@ -408,7 +428,7 @@ describe('installOffline (本物の pnpm)', () => {
       });
       placeJson(join(parent, 'linked/package.json'), { name: 'linked', version: '1.0.0' });
       place(join(directory, 'pnpm-workspace.yaml'), `packages:\n  - ../other\n${workspace}`);
-      await prepareInstalled(newParams(directory));
+      await prepareWithoutRequests(newParams(directory));
       expect(existsSync(join(other, 'node_modules/linked'))).toBe(true);
       rmSync(join(directory, 'node_modules'), { recursive: true });
       rmSync(join(other, 'node_modules'), { recursive: true });
@@ -699,6 +719,33 @@ describe('installOffline (始める前の確かめ)', () => {
       expect(message).toContain('始めていません: `"one"`。');
     },
   );
+
+  it.each([
+    { name: '改行が CRLF', rewrite: (text: string) => text.replaceAll('\n', '\r\n') },
+    { name: '改行が CR', rewrite: (text: string) => text.replaceAll('\n', '\r') },
+    { name: '先頭に BOM がある', rewrite: (text: string) => `\ufeff${text}` },
+    {
+      name: '末尾に改行が無い',
+      rewrite: (text: string) => text.slice(0, text.indexOf('}\n    version') + 1),
+    },
+    {
+      name: '名前の次に空行がある',
+      rewrite: (text: string) => text.replace('.tgz:\n', '.tgz:\n\n'),
+    },
+    {
+      name: 'パスに行を分ける文字がある',
+      rewrite: (text: string) =>
+        text
+          .replaceAll('one.tgz', 'o\u2028ne.tgz')
+          .replace('{integrity: sha512-x, tar', '{x: "\u2029", tar'),
+    },
+  ])('lockfile の$nameときも、手元の tarball を見つける', async ({ rewrite }) => {
+    const directory = createTempDir();
+    const lockfile = lockWith('one@file:one.tgz', '{integrity: sha512-x, tarball: file:one.tgz}');
+    place(join(directory, 'pnpm-lock.yaml'), rewrite(lockfile));
+    const { message } = await expectNotStarted(directory, '[]', 'UnsupportedSource');
+    expect(message).toContain('始めていません: `"one"`。');
+  });
 
   it('スコープ付きの名前と、重ねた文書と、下の階層や枝ごとの lockfile も見る', async () => {
     const directory = createTempDir();

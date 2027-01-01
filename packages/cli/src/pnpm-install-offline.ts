@@ -54,7 +54,7 @@ const INSTALL_ARGS: readonly string[] = [
 const LOCKFILE_NAME = /^pnpm-lock(?:\..+)?\.yaml$/;
 
 const UNSTORED_PACKAGE =
-  /^ {2}'?(@?[^@\n]+)@.*\n +resolution: \{.*(?:tarball: (?!["']?https?:\/\/)|type: git[,}])/gm;
+  /^ {2}'?(@?[^@\r\n]+)@[^\r\n]*[\r\n]+ +resolution: \{[^\r\n]*(?:tarball: (?!["']?https?:\/\/)|type: git[,}])/gm;
 
 const INSTALLED_PROJECTS_FILE = 'node_modules/.pnpm-workspace-state-v1.json';
 
