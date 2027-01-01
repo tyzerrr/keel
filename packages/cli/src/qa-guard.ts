@@ -834,7 +834,8 @@ const compareWithFrozen = Result.fromThrowable(
     if (newBlobId(content, frozen.id) === frozen.id) {
       return 'same';
     }
-    if (newBlobId(normalizeCrlf(content), frozen.id) !== frozen.id) {
+    const normalized = normalizeCrlf(content);
+    if (newBlobId(normalized, frozen.id) !== frozen.id || normalized.includes('\r\n')) {
       return 'changed';
     }
     return isCrlfNeutral(path, mode) ? 'same' : 'line_endings';
@@ -867,7 +868,7 @@ const collectContentChanges = (
   });
 
 const LINE_ENDINGS_REASON =
-  '保護対象の中身が、凍結の時と改行だけ違います（手元は CRLF です）。Git の設定か属性（core.autocrlf・eol=crlf など）による改行の変換が原因なら、凍結の時の中身に戻しても、凍結し直しても直りません。--qa-sha を外して実行しないでください。属性も設定も変えずに、止めて人に確かめてください（ルートの .gitattributes に * text=auto eol=lf を書いてコミットし、止まったファイルを取り出し直すと直ります）';
+  '保護対象の中身が、凍結の時と改行だけ違います（手元は CRLF です）。Git の設定か属性（core.autocrlf・eol=crlf など）による改行の変換が原因なら、凍結の時の中身に戻しても、凍結し直しても直りません。--qa-sha を外して実行しないでください。属性も設定も変えずに、止めて人に確かめてください（ルートの .gitattributes の末尾に * text=auto eol=lf を足してコミットし、止まったファイルを一度消してから取り出し直すと直ります。直らなければ、下の階層の .gitattributes か .git/info/attributes の指定が勝っています）';
 
 const readRootNames = Result.fromThrowable(
   (cwd: string): readonly string[] => readdirSync(cwd),
