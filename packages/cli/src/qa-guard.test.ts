@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { deflateSync } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
 import { okAsync } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
@@ -40,6 +40,7 @@ import {
   CRLF_NEUTRAL_ROOT_PATHS,
   CRLF_NEUTRAL_SUFFIXES,
   categoryForQaExitCode,
+  compareFetchedCommits,
   compareQaExitCodePriority,
   diffProtectedPackageJson,
   exitCodeForQaCategory,
@@ -49,10 +50,10 @@ import {
   parsePlaywrightJsonReport,
   parseQaTestTitle,
   pickHigherPriorityQaFailure,
+  readFetchedCommits,
   redactDatabaseUrl,
   truncateUtf8,
   validateQaRunArgs,
-  verifyFetchedCommits,
   verifyPostRunGuard,
   verifyQaShaGuards,
 } from './qa-guard.ts';
@@ -2064,6 +2065,173 @@ describe('verifyQaShaGuards (取り寄せたコミットの比較)', () => {
     expect(listKeelDir(cwd)).toEqual([]);
   };
 
+  const PACK_TYPES = ['none', 'commit', 'tree', 'blob'];
+
+  const newPackHeader = (type: string, size: number): Buffer => {
+    const rest = size.toString(2).padStart(4, '0');
+    const groups = Array.from({ length: Math.ceil((rest.length - 4) / 7) }, (_, index) =>
+      Number.parseInt(rest.slice(0, rest.length - 4 - index * 7).slice(-7), 2),
+    );
+    const bytes = [(PACK_TYPES.indexOf(type) << 4) | (size & 15), ...groups];
+    return Buffer.from(bytes.map((byte, index) => (index < bytes.length - 1 ? byte | 128 : byte)));
+  };
+
+  const newUint32s = (values: readonly number[]): Buffer => {
+    const buffer = Buffer.alloc(values.length * 4);
+    values.forEach((value, index) => buffer.writeUInt32BE(value, index * 4));
+    return buffer;
+  };
+
+  const sha1 = (content: Buffer): Buffer => createHash('sha1').update(content).digest();
+
+  const addPack = (
+    cwd: string,
+    objects: readonly { readonly id: string; readonly type: string; readonly content: Buffer }[],
+  ): void => {
+    const sorted = objects.toSorted((left, right) => (left.id < right.id ? -1 : 1));
+    const bodies = sorted.map(({ type, content }) =>
+      Buffer.concat([newPackHeader(type, content.length), deflateSync(content)]),
+    );
+    const header = Buffer.concat([Buffer.from('PACK'), newUint32s([2, sorted.length])]);
+    const packed = Buffer.concat([header, ...bodies]);
+    const packId = sha1(packed);
+    const offsets = bodies.map((_, index) =>
+      bodies.slice(0, index).reduce((total, body) => total + body.length, header.length),
+    );
+    const fanout = Array.from(
+      { length: 256 },
+      (_, first) => sorted.filter(({ id }) => Number.parseInt(id.slice(0, 2), 16) <= first).length,
+    );
+    const index = Buffer.concat([
+      newUint32s([0xff744f63, 2, ...fanout]),
+      ...sorted.map(({ id }) => Buffer.from(id, 'hex')),
+      newUint32s(bodies.map((body) => crc32(body))),
+      newUint32s(offsets),
+      packId,
+    ]);
+    const base = join(cwd, '.git/objects/pack', `pack-${packId.toString('hex')}`);
+    writeFileSync(`${base}.pack`, Buffer.concat([packed, packId]));
+    writeFileSync(`${base}.idx`, Buffer.concat([index, sha1(index)]));
+    const newest = new Date(Date.now() + 60_000);
+    utimesSync(`${base}.pack`, newest, newest);
+  };
+
+  const addSecondPack = (
+    cwd: string,
+    commit: string,
+    forged: { readonly path: string; readonly content: Buffer } | null,
+  ): void => {
+    const forgedId = forged === null ? null : git(cwd, ['rev-parse', `${commit}:${forged.path}`]);
+    const ids = git(cwd, ['rev-list', '--objects', '--no-object-names', '--no-walk', commit]);
+    addPack(
+      cwd,
+      ids.split('\n').map((id) => {
+        const type = git(cwd, ['cat-file', '-t', id]);
+        const content =
+          forged !== null && id === forgedId ? forged.content : readObject(cwd, type, id);
+        return { id, type, content };
+      }),
+    );
+  };
+
+  const createPackedRepo = (): { readonly cwd: DirectoryPath; readonly qaSha: string } => {
+    const { cwd } = createQaRepo();
+    place(cwd, 'apps/web/main.ts', 'export {};\n');
+    place(cwd, 'apps/web/.npmrc', 'ignore-scripts=true\n');
+    const qaSha = commitAll(cwd, 'qa: freeze again');
+    place(cwd, 'app.ts', 'export const x = 1;\n');
+    commitAll(cwd, 'fix: app');
+    git(cwd, ['repack', '-a', '-d', '-q']);
+    return { cwd, qaSha };
+  };
+
+  const readStaged = (cwd: string, path: string): Buffer =>
+    path === 'package.json'
+      ? readFileSync(join(cwd, path))
+      : readObject(cwd, 'tree', git(cwd, ['write-tree', `--prefix=${path}/`]));
+
+  const rewriteSpec = (cwd: string): void => {
+    place(cwd, SPEC, 'export [];\n');
+  };
+
+  it.each([
+    {
+      name: '索引にも足した e2e/ の書き換え',
+      forged: 'e2e/qa',
+      change: rewriteSpec,
+      expected: { code: 'protected_e2e_modified', protectedDiff: [SPEC] },
+    },
+    {
+      name: '索引には足していない e2e/ の書き換え',
+      forged: 'e2e/qa',
+      change: rewriteSpec,
+      unstaged: true,
+      expected: { code: 'protected_e2e_modified', protectedDiff: [SPEC] },
+    },
+    {
+      name: 'e2e/ に足したファイル',
+      forged: 'e2e/qa',
+      change: (cwd: string) => {
+        place(cwd, 'e2e/qa/extra.qa.spec.ts', 'export {};\n');
+      },
+      expected: { code: 'protected_e2e_modified', protectedDiff: ['e2e/qa/extra.qa.spec.ts'] },
+    },
+    {
+      name: '下の階層の .npmrc の削除',
+      forged: 'apps/web',
+      change: (cwd: string) => {
+        rmSync(join(cwd, 'apps/web/.npmrc'));
+      },
+      expected: { code: 'protected_config_modified', protectedDiff: ['apps/web/.npmrc'] },
+    },
+    {
+      name: 'package.json の scripts の書き換え',
+      forged: 'package.json',
+      change: (cwd: string) => {
+        writeJson(join(cwd, 'package.json'), { ...basePackageJson, scripts: { e2e: 'true' } });
+      },
+      expected: { code: 'protected_config_modified', protectedDiff: ['package.json#scripts'] },
+    },
+  ])(
+    '同じ ID を 2 つの pack に持たせ、手元の検査にだけ偽物を読ませて隠した「$name」を止める',
+    async ({ forged, change, unstaged = false, expected }) => {
+      const { cwd, qaSha } = createPackedRepo();
+      change(cwd);
+      git(cwd, ['add', '-A']);
+      const content = readStaged(cwd, forged);
+      if (unstaged) {
+        git(cwd, ['reset', '-q']);
+      }
+      addSecondPack(cwd, qaSha, { path: forged, content });
+
+      const type = forged === 'package.json' ? 'blob' : 'tree';
+      expect(readObject(cwd, type, `${qaSha}:${forged}`)).toEqual(content);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        exitCode: 6,
+        phase: 'PREFLIGHT',
+        ...expected,
+      });
+      expect(listKeelDir(cwd)).toEqual([]);
+    },
+  );
+
+  it('e2e/ に足して索引に入れた後で、手元から消したファイルでは止めない', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    place(cwd, 'e2e/qa/extra.qa.spec.ts', 'export {};\n');
+    git(cwd, ['add', '-A']);
+    rmSync(join(cwd, 'e2e/qa/extra.qa.spec.ts'));
+
+    await expectPass(cwd, qaSha);
+  });
+
+  it('同じ中身のオブジェクトが 2 つの pack にあるだけでは止めない', async () => {
+    const { cwd, qaSha } = createPackedRepo();
+    addSecondPack(cwd, qaSha, null);
+
+    expect(git(cwd, ['count-objects', '-v'])).toContain('packs: 2');
+    await expectPass(cwd, qaSha);
+  });
+
   it('凍結した e2e/ のツリーを差し替えて書き換えを隠すと、やり直さずに人に確かめる案内で止める', async () => {
     const { cwd, qaSha } = createQaRepo();
     place(cwd, SPEC, 'export [];\n');
@@ -2198,6 +2366,130 @@ describe('verifyQaShaGuards (取り寄せたコミットの比較)', () => {
     expect(listKeelDir(cwd)).toEqual([]);
   });
 
+  it.each([
+    { step: 'init', exitCode: 128, needsHuman: false },
+    { step: 'fetch', exitCode: 124, needsHuman: false },
+    { step: 'fetch', exitCode: 128, needsHuman: true },
+  ])(
+    'git $step が終了コード $exitCode で失敗したとき、人に確かめる案内を出すか: $needsHuman',
+    async ({ step, exitCode, needsHuman }) => {
+      const { cwd, qaSha } = createQaRepo();
+      const failed = CheckResultSchema.parse({
+        status: 'failed',
+        ok: false,
+        name: 'git',
+        durationMs: 1,
+        exitCode,
+        stdout: '',
+        stderr: 'fatal: no space left on device',
+      });
+      const failure = (
+        await verifyQaShaGuards(
+          { cwd, qaSha: QaShaSchema.parse(qaSha) },
+          {
+            exec: (params) =>
+              params.args.some((arg) => arg === step) ? okAsync(failed) : runExec(params),
+          },
+        )
+      )._unsafeUnwrapErr();
+
+      expect(failure).toMatchObject(UNTRUSTED);
+      expect(failure.message.includes('人に確かめてください')).toBe(needsHuman);
+      expect(failure.message.includes('やり直さず')).toBe(needsHuman);
+      expect(listKeelDir(cwd)).toEqual([]);
+    },
+  );
+
+  it('取り寄せに失敗しても、手元に見える変更があれば、今までどおりその変更を伝えて止める', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    place(cwd, 'apps/web/main.ts', 'export {};\n');
+    commitAll(cwd, 'feat: add');
+    const id = git(cwd, ['rev-parse', 'HEAD:apps/web/main.ts']);
+    forgeObject(cwd, id, 'blob', Buffer.from('export [];\n'));
+    await expectFailure(cwd, qaSha, UNTRUSTED);
+
+    place(cwd, SPEC, 'export [];\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: [SPEC],
+    });
+    expect(listKeelDir(cwd)).toEqual([]);
+  });
+
+  it.each([
+    { place: '凍結したコミット', frozen: true },
+    { place: 'HEAD のコミット', frozen: false },
+  ])(
+    '取り寄せに失敗しても、$place だけに入った .keel/qa-seed.json を、今までどおり伝えて止める',
+    async ({ frozen }) => {
+      const { cwd, qaSha: clean } = createQaRepo();
+      place(cwd, '.keel/qa-seed.json', '{}\n');
+      const committed = commitAll(cwd, 'chore: commit the seed');
+      git(cwd, ['rm', '-q', '--cached', '.keel/qa-seed.json']);
+      if (frozen) {
+        git(cwd, ['commit', '-q', '-m', 'chore: remove the seed']);
+      }
+      const failed = CheckResultSchema.parse({
+        status: 'failed',
+        ok: false,
+        name: 'git',
+        durationMs: 1,
+        exitCode: 124,
+        stdout: '',
+        stderr: '',
+      });
+
+      const failure = (
+        await verifyQaShaGuards(
+          { cwd, qaSha: QaShaSchema.parse(frozen ? committed : clean) },
+          {
+            exec: (params) =>
+              params.args.some((arg) => arg === 'fetch') ? okAsync(failed) : runExec(params),
+          },
+        )
+      )._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        code: 'forbidden_qa_artifact_tracked',
+        protectedDiff: ['.keel/qa-seed.json'],
+      });
+    },
+  );
+
+  it('取り寄せに失敗し、手元の Git も答えられなければ、取り寄せの失敗を伝える', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const id = git(cwd, ['rev-parse', `${qaSha}:package.json`]);
+    rmSync(join(cwd, '.git/objects', id.slice(0, 2), id.slice(2)), { force: true });
+
+    const failure = await expectFailure(cwd, qaSha, UNTRUSTED);
+    expect(failure.message).toContain('git fetch が失敗しました');
+  });
+
+  it.each([
+    { name: 'ある', exists: true },
+    { name: 'ない', exists: false },
+  ])(
+    '.keel が案件の外へのシンボリックリンクなら、先が$nameときも、先に何も作らずに止める',
+    async ({ exists }) => {
+      const { cwd, qaSha } = createQaRepo();
+      const outside = join(createTempDir('keel-qa-outside-'), 'target');
+      if (exists) {
+        mkdirSync(outside);
+      }
+      symlinkSync(outside, join(cwd, '.keel'));
+      const exec = vi.fn(runExec);
+
+      const failure = (
+        await verifyQaShaGuards({ cwd, qaSha: QaShaSchema.parse(qaSha) }, { exec })
+      )._unsafeUnwrapErr();
+      expect(failure).toMatchObject(UNTRUSTED);
+      expect(failure.message).toContain('シンボリックリンク');
+      expect(failure.message).toContain('--qa-sha を外して実行しないでください');
+      expect(exec.mock.calls.flatMap(([{ args }]) => args)).not.toContain('init');
+      expect(existsSync(outside) ? readdirSync(outside) : null).toEqual(exists ? [] : null);
+    },
+  );
+
   it('.keel が通常のファイルで、取り寄せの置き場を作れなければ、環境の失敗として止める', async () => {
     const { cwd, qaSha } = createQaRepo();
     writeFileSync(join(cwd, '.keel'), 'x\n');
@@ -2288,7 +2580,7 @@ describe('verifyQaShaGuards (取り寄せたコミットの比較)', () => {
   });
 });
 
-describe('verifyFetchedCommits (2 つのコミットの比較)', () => {
+describe('compareFetchedCommits (2 つのコミットの比較)', () => {
   const FILE = '100644';
   const LINK = '120000';
   const SUBMODULE = '160000';
@@ -2332,9 +2624,9 @@ describe('verifyFetchedCommits (2 つのコミットの比較)', () => {
     const qaSha = commitTree(cwd, frozen, []);
     const headSha = commitTree(cwd, head, [qaSha]);
     git(cwd, ['update-ref', 'HEAD', headSha]);
-    const result = await verifyFetchedCommits(
-      { cwd, qaSha: QaShaSchema.parse(qaSha) },
-      { exec: runExec },
+    const params = { cwd, qaSha: QaShaSchema.parse(qaSha) };
+    const result = await readFetchedCommits(params, { exec: runExec }).andThen((commits) =>
+      compareFetchedCommits(params.qaSha, commits),
     );
     return { result, qaSha };
   };
@@ -2405,7 +2697,14 @@ describe('verifyFetchedCommits (2 つのコミットの比較)', () => {
     expect(failure.message).not.toContain(' / ');
   });
 
-  it('改名は、元と先の両方のパスを並べる', async () => {
+  it('e2e/ の中での改名は、元と先の両方のパスを並べる', async () => {
+    const { result } = await compare(BASE, [...BASE.slice(1), { path: 'e2e/qa/b.spec.ts' }]);
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      protectedDiff: ['e2e/qa/a.spec.ts', 'e2e/qa/b.spec.ts'],
+    });
+  });
+
+  it('e2e/ の外への改名は、e2e/ にあった元のパスだけを並べる', async () => {
     const { result } = await compare(BASE, [...BASE.slice(1), { path: 'apps/a.spec.ts' }]);
     expect(result._unsafeUnwrapErr()).toMatchObject({ protectedDiff: ['e2e/qa/a.spec.ts'] });
   });
@@ -2539,10 +2838,7 @@ describe('verifyFetchedCommits (2 つのコミットの比較)', () => {
     const cwd = createTempDir('keel-qa-empty-');
     git(cwd, ['init', '-q', '-b', 'main']);
     const failure = (
-      await verifyFetchedCommits(
-        { cwd, qaSha: QaShaSchema.parse('a'.repeat(40)) },
-        { exec: runExec },
-      )
+      await readFetchedCommits({ cwd, qaSha: QaShaSchema.parse('a'.repeat(40)) }, { exec: runExec })
     )._unsafeUnwrapErr();
     expect(failure).toMatchObject({ exitCode: 3, code: 'git_failed' });
     expect(failure.message).toContain('git rev-parse');
@@ -2553,7 +2849,7 @@ describe('verifyFetchedCommits (2 つのコミットの比較)', () => {
     async (subcommand) => {
       const { cwd, qaSha } = createQaRepo();
       const failure = (
-        await verifyFetchedCommits(
+        await readFetchedCommits(
           { cwd, qaSha: QaShaSchema.parse(qaSha) },
           {
             exec: (params) =>
@@ -3056,8 +3352,8 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
     },
     {
       label: 'pathspec の記号を含む名前',
-      files: { 'tsconfig.json': '{"extends":"./configs/[a]*.json"}' },
-      target: 'configs/[a]*.json',
+      files: { 'tsconfig.json': '{"extends":"./configs/[o]*.json"}' },
+      target: 'configs/[o]*.json',
     },
   ];
 
@@ -3258,20 +3554,25 @@ describe('verifyQaShaGuards (e2e/ の中の .git という名前)', () => {
     });
   });
 
-  it('凍結したコミットに入っている、幅の無い文字を挟んだ .git も、変更が無くても止める', async () => {
-    const { cwd } = createQaRepo();
-    const shown = 'e2e/qa/.g\u200cit';
-    git(cwd, ['config', 'core.protectHFS', 'false']);
-    place(cwd, `${shown}/helper.ts`);
-    const qaSha = commitAll(cwd, 'qa: freeze');
+  it.each([
+    { shown: 'e2e/qa/.g\u200cit', code: 'protected_e2e_modified' },
+    { shown: 'patches/.g\u200cit', code: 'protected_config_modified' },
+  ])(
+    '凍結したコミットに入っている、幅の無い文字を挟んだ .git（$shown）も、変更が無くても止める',
+    async ({ shown, code }) => {
+      const { cwd } = createQaRepo();
+      git(cwd, ['config', 'core.protectHFS', 'false']);
+      place(cwd, `${shown}/helper.ts`);
+      const qaSha = commitAll(cwd, 'qa: freeze');
 
-    expect(git(cwd, ['status', '--porcelain', '--ignored'])).toBe('');
-    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
-      code: 'protected_e2e_modified',
-      message: describeHidden([shown]),
-      protectedDiff: [shown],
-    });
-  });
+      expect(git(cwd, ['status', '--porcelain', '--ignored'])).toBe('');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        code,
+        message: describeHidden([shown]),
+        protectedDiff: [shown],
+      });
+    },
+  );
 
   it('中身を読めないディレクトリも止める', async () => {
     const { cwd, qaSha } = createQaRepo();

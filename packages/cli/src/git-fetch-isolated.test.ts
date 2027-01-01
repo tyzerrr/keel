@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,13 +16,17 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import { okAsync } from 'neverthrow';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   fetchCommitsIsolated,
   newIsolatedExec,
   removeIsolatedRepository,
 } from './git-fetch-isolated.ts';
-import type { IsolatedRepository } from './git-fetch-isolated.type.ts';
+import type {
+  IsolatedExecParams,
+  IsolatedFetchError,
+  IsolatedRepository,
+} from './git-fetch-isolated.type.ts';
 import { runExec } from './runner.ts';
 import {
   CheckResultSchema,
@@ -143,7 +148,7 @@ const expectFetched = async (
   commits: readonly string[],
   exec: ExecRunner = runExec,
 ): Promise<void> => {
-  const repository = (await fetchFrom(source, commits, { exec }))._unsafeUnwrap();
+  const repository = (await fetchFrom(source, commits, { exec }))._unsafeUnwrap().repository;
   const listed = await runIsolated(repository, ['rev-list', '--no-walk=unsorted', ...commits]);
   expect(listed.stdout.split('\n')).toEqual([...new Set(commits)]);
 };
@@ -167,7 +172,8 @@ describe('fetchCommitsIsolated (取り寄せ)', () => {
   it('2 つのコミットと間の履歴を、置き場の下の新しいリポジトリへ取り寄せ、消すと何も残らない', async () => {
     const { source, first, second } = createSource();
     const parentDir = createTempDir();
-    const repository = (await fetchFrom(source, [first, second], { parentDir }))._unsafeUnwrap();
+    const repository = (await fetchFrom(source, [first, second], { parentDir }))._unsafeUnwrap()
+      .repository;
 
     expect(dirname(repository.root)).toBe(parentDir);
     expect(await runIsolated(repository, ['rev-list', second])).toMatchObject({
@@ -183,16 +189,18 @@ describe('fetchCommitsIsolated (取り寄せ)', () => {
   it('取り寄せるたびに、別の新しい場所を使う', async () => {
     const { source, second } = createSource();
     const parentDir = createTempDir();
-    const left = (await fetchFrom(source, [second], { parentDir }))._unsafeUnwrap();
-    const right = (await fetchFrom(source, [second], { parentDir }))._unsafeUnwrap();
+    const left = (await fetchFrom(source, [second], { parentDir }))._unsafeUnwrap().repository;
+    const right = (await fetchFrom(source, [second], { parentDir }))._unsafeUnwrap().repository;
 
     expect(left.root).not.toBe(right.root);
     expect(readdirSync(left.homeDir)).toEqual([]);
   });
 
-  it('同じコミットを 2 回並べても、取り寄せられる', async () => {
-    const { source, second } = createSource();
+  it('同じコミットを 2 回並べても取り寄せられ、確かめた ID を、渡した順のまま返す', async () => {
+    const { source, first, second } = createSource();
     await expectFetched(source, [second, second]);
+    const fetched = (await fetchFrom(source, [second, first, second]))._unsafeUnwrap();
+    expect(fetched.commits).toEqual([second, first, second]);
   });
 
   it.each(['空白 と%20と#と?', "quote'and$(x)"])(
@@ -220,10 +228,12 @@ describe('fetchCommitsIsolated (取り寄せ)', () => {
     const { source, first, second } = createSource();
     git(source, ['tag', '-a', '-m', 'v1', 'v1', first]);
     const trace = homePath('trace');
-    vi.stubEnv('GIT_TRACE', trace);
+    const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const script = `#!/bin/sh\nGIT_TRACE='${trace}' exec '${realGit}' "$@"\n`;
+    chmodSync(place(homePath('bin/git'), script), 0o755);
+    vi.stubEnv('PATH', `${homePath('bin')}:${process.env['PATH'] ?? ''}`);
 
-    const exec = leakEnv('GIT_TRACE');
-    const repository = (await fetchFrom(source, [second], { exec }))._unsafeUnwrap();
+    const repository = (await fetchFrom(source, [second]))._unsafeUnwrap().repository;
     expect(await runIsolated(repository, ['for-each-ref'])).toMatchObject({ stdout: '' });
     const traced = readFileSync(trace, 'utf8');
     expect(traced).toContain('upload-pack');
@@ -251,7 +261,8 @@ describe('fetchCommitsIsolated (取り寄せ)', () => {
     const shallow = DirectoryPathSchema.parse(join(parent, 'shallow'));
     const unrelated = git(shallow, ['commit-tree', '-m', 'unrelated', `${third}^{tree}`]);
 
-    const repository = (await fetchFrom(shallow, [second, third, unrelated]))._unsafeUnwrap();
+    const repository = (await fetchFrom(shallow, [second, third, unrelated]))._unsafeUnwrap()
+      .repository;
     expect(
       await runIsolated(repository, ['merge-base', '--is-ancestor', second, third]),
     ).toMatchObject({ exitCode: 0 });
@@ -356,7 +367,7 @@ describe('fetchCommitsIsolated (信用できない中身)', () => {
     place(join(source, '.git/info/grafts'), `${second} ${parent} ${unrelated}\n`);
     expect(git(source, ['merge-base', unrelated, second])).toBe(unrelated);
 
-    const repository = (await fetchFrom(source, [unrelated, second]))._unsafeUnwrap();
+    const repository = (await fetchFrom(source, [unrelated, second]))._unsafeUnwrap().repository;
     expect(
       await runIsolated(repository, ['merge-base', '--is-ancestor', unrelated, second]),
     ).toMatchObject({ exitCode: 1 });
@@ -414,7 +425,8 @@ describe('fetchCommitsIsolated (利用者の設定から切り離す)', () => {
       placeHostileConfig(homePath(...path), source, marker);
 
       const exec = leakEnv(...leaked);
-      const repository = (await fetchFrom(source, [first, second], { exec }))._unsafeUnwrap();
+      const repository = (await fetchFrom(source, [first, second], { exec }))._unsafeUnwrap()
+        .repository;
       expect(existsSync(join(repository.gitDir, 'hooks'))).toBe(false);
       const configured = await runIsolated(repository, ['config', '--list', '--show-scope'], exec);
       expect(configured.stdout.split('\n').filter((line) => !line.startsWith('local\t'))).toEqual(
@@ -424,6 +436,111 @@ describe('fetchCommitsIsolated (利用者の設定から切り離す)', () => {
     },
   );
 
+  const HOSTILE_ENV = [
+    'GIT_DIR',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_CONFIG_PARAMETERS',
+    'GIT_CONFIG_COUNT',
+    'GIT_CONFIG_KEY_0',
+    'GIT_CONFIG_VALUE_0',
+    'GIT_CONFIG_KEY_1',
+    'GIT_CONFIG_VALUE_1',
+  ];
+
+  const stubHostileEnv = (source: string, alternate: string): string => {
+    const marker = homePath('executed');
+    placeScript(homePath('hooks/reference-transaction'), marker);
+    const elsewhere = `url.file://${homePath('elsewhere')}.insteadOf`;
+    vi.stubEnv('GIT_DIR', homePath('other.git'));
+    vi.stubEnv('GIT_OBJECT_DIRECTORY', homePath('objects'));
+    vi.stubEnv('GIT_ALTERNATE_OBJECT_DIRECTORIES', join(alternate, '.git/objects'));
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', `'${elsewhere}'='file://${source}'`);
+    vi.stubEnv('GIT_CONFIG_COUNT', '2');
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'core.hooksPath');
+    vi.stubEnv('GIT_CONFIG_VALUE_0', homePath('hooks'));
+    vi.stubEnv('GIT_CONFIG_KEY_1', elsewhere);
+    vi.stubEnv('GIT_CONFIG_VALUE_1', `file://${source}`);
+    return marker;
+  };
+
+  it.each([
+    { name: '実行の口が通さない', exec: runExec },
+    { name: '実行の口が通す', exec: leakEnv(...HOSTILE_ENV) },
+  ])(
+    '環境変数で渡す設定と、別のリポジトリ・別の保存先の指定は、$name ときも効かない',
+    async ({ exec }) => {
+      const { source, first, second } = createSource();
+      const complete = createTempDir();
+      cpSync(source, complete, { recursive: true });
+      const parentDir = createTempDir();
+      const blob = git(source, ['rev-parse', `${first}:src/a.ts`]);
+      const marker = stubHostileEnv(source, complete);
+
+      const { repository } = (await fetchFrom(source, [first, second], { exec }))._unsafeUnwrap();
+      vi.stubEnv('GIT_DIR', undefined);
+      expect(await runIsolated(repository, ['cat-file', '-t', second])).toMatchObject({
+        stdout: 'commit',
+      });
+      expect(existsSync(homePath('objects'))).toBe(false);
+
+      vi.stubEnv('GIT_DIR', homePath('other.git'));
+      rmSync(join(source, '.git/objects', blob.slice(0, 2), blob.slice(2)), { force: true });
+      const error = (await fetchFrom(source, [second], { parentDir, exec }))._unsafeUnwrapErr();
+      expect(error.kind).toBe('FetchRejected');
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
+
+  it('切り離した実行の口は、渡してよい名前を足しても、決めた 6 つの環境変数だけを渡す', async () => {
+    const { source, second } = createSource();
+    const { repository } = (await fetchFrom(source, [second]))._unsafeUnwrap();
+    vi.stubEnv('GIT_CONFIG_COUNT', '0');
+    const passEnv = [EnvNameSchema.parse('GIT_CONFIG_COUNT')];
+    const params = ExecParamsSchema.parse({
+      name: 'env',
+      command: '/usr/bin/env',
+      args: [],
+      cwd: repository.gitDir,
+    });
+
+    const exec = leakEnv('GIT_CONFIG_COUNT');
+    const listed = (
+      await newIsolatedExec(exec, repository)(Object.assign({}, params, { passEnv }))
+    )._unsafeUnwrap();
+    expect(listed.stdout.split('\n').toSorted()).toEqual([
+      'GIT_ATTR_NOSYSTEM=1',
+      'GIT_CONFIG_GLOBAL=/dev/null',
+      'GIT_CONFIG_NOSYSTEM=1',
+      `HOME=${repository.homeDir}`,
+      `PATH=${process.env['PATH'] ?? ''}`,
+      `XDG_CONFIG_HOME=${repository.homeDir}`,
+    ]);
+    expectTypeOf<IsolatedExecParams>().not.toHaveProperty('passEnv');
+  });
+
+  it('切り離した実行の口は、コマンドの名前・場所・制限時間を変えずに渡し、passEnv を捨てる', async () => {
+    const { source, second } = createSource();
+    const { repository } = (await fetchFrom(source, [second]))._unsafeUnwrap();
+    const calls: ExecParams[] = [];
+    const params = ExecParamsSchema.parse({
+      name: 'version',
+      command: 'git',
+      args: ['--version'],
+      cwd: source,
+      timeoutMs: 1234,
+      passEnv: ['GIT_CONFIG_COUNT'],
+    });
+
+    await newIsolatedExec((received) => {
+      calls.push(received);
+      return runExec(received);
+    }, repository)(params);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ name: 'version', cwd: source, timeoutMs: 1234 });
+    expect(calls[0]).not.toHaveProperty('passEnv');
+  });
+
   it('ひな形の場所を指す環境変数があっても、空のひな形で作る', async () => {
     const { source, second } = createSource();
     placeScript(homePath('template/hooks/reference-transaction'), homePath('executed'));
@@ -431,7 +548,7 @@ describe('fetchCommitsIsolated (利用者の設定から切り離す)', () => {
 
     const repository = (
       await fetchFrom(source, [second], { exec: leakEnv('GIT_TEMPLATE_DIR') })
-    )._unsafeUnwrap();
+    )._unsafeUnwrap().repository;
     expect(existsSync(join(repository.gitDir, 'hooks'))).toBe(false);
   });
 
@@ -449,7 +566,7 @@ describe('fetchCommitsIsolated (利用者の設定から切り離す)', () => {
       vi.stubEnv('XDG_CONFIG_HOME', homePath('xdg'));
     }
     const exec = leakEnv(...variant.leaked);
-    const repository = (await fetchFrom(source, [second], { exec }))._unsafeUnwrap();
+    const repository = (await fetchFrom(source, [second], { exec }))._unsafeUnwrap().repository;
     const output = createTempDir();
 
     await runIsolated(repository, ['read-tree', second], exec);
@@ -460,7 +577,7 @@ describe('fetchCommitsIsolated (利用者の設定から切り離す)', () => {
   it('file:// を付けた場所から取り寄せ、どのコマンドにも、システムの属性を読ませない指定と新しいホームを渡す', async () => {
     const { source, second } = createSource();
     const calls: ExecParams[] = [];
-    const repository = (
+    const { repository } = (
       await fetchFrom(source, [second], {
         exec: (params) => {
           calls.push(params);
@@ -571,31 +688,65 @@ describe('fetchCommitsIsolated (渡す値と Git の版)', () => {
     expect(readdirSync(parentDir)).toEqual([]);
   });
 
-  it('Git のエラーに一時の場所のパスが出ても、文面には出さない', async () => {
+  it('PATH が空なら、今いる場所のコマンドを探さずに GitUnavailable で止める', async () => {
     const { source, second } = createSource();
-    const parentDir = createTempDir();
-    const exec: ExecRunner = (params) =>
-      params.args.some((arg) => arg === 'init')
+    vi.stubEnv('PATH', '');
+
+    const error = (await fetchFrom(source, [second]))._unsafeUnwrapErr();
+    expect(error.kind).toBe('GitUnavailable');
+    expect(error.message).toContain('PATH:');
+  });
+
+  const failAt =
+    (step: string, exitCode: number): ExecRunner =>
+    (params) =>
+      params.args.some((arg) => arg === step)
         ? okAsync(
             CheckResultSchema.parse({
               status: 'failed',
               ok: false,
               name: 'git',
               durationMs: 1,
-              exitCode: 128,
+              exitCode,
               stdout: '',
               stderr: `fatal: cannot write ${params.cwd}/config in ${params.cwd}`,
             }),
           )
         : runExec(params);
 
-    const error = (await fetchFrom(source, [second], { parentDir, exec }))._unsafeUnwrapErr();
-    expect(error.kind).toBe('FetchRejected');
-    expect(error.message).toContain('git init が失敗しました (exit 128)');
-    expect(error.message).toContain('<一時の場所>/repository.git/config');
-    expect(error.message).not.toContain(parentDir);
-    expect(readdirSync(parentDir)).toEqual([]);
-  });
+  const FAILURES: readonly {
+    readonly step: string;
+    readonly exitCodes: readonly number[];
+    readonly kind: IsolatedFetchError['kind'];
+  }[] = [
+    { step: '--version', exitCodes: [1, 124, 127, 128], kind: 'GitUnavailable' },
+    { step: 'init', exitCodes: [1, 128], kind: 'WorkspaceFailed' },
+    { step: 'init', exitCodes: [124, 127, 130, 137, 143], kind: 'GitUnavailable' },
+    { step: 'fetch', exitCodes: [1, 128], kind: 'FetchRejected' },
+    { step: 'fetch', exitCodes: [124, 127, 130, 137, 143], kind: 'GitUnavailable' },
+    { step: 'rev-list', exitCodes: [1, 128], kind: 'FetchRejected' },
+    { step: 'rev-list', exitCodes: [124, 127, 130, 137, 143], kind: 'GitUnavailable' },
+  ];
+
+  it.each(
+    FAILURES.flatMap(({ step, exitCodes, kind }) =>
+      exitCodes.map((exitCode) => ({ step, exitCode, kind })),
+    ),
+  )(
+    'git $step が終了コード $exitCode で失敗したら $kind で止め、一時の場所のパスを文面に出さない',
+    async ({ step, exitCode, kind }) => {
+      const { source, second } = createSource();
+      const parentDir = createTempDir();
+      const exec = failAt(step, exitCode);
+
+      const error = (await fetchFrom(source, [second], { parentDir, exec }))._unsafeUnwrapErr();
+      expect(error.kind).toBe(kind);
+      expect(error.message).toContain(`git ${step} が失敗しました (exit ${exitCode})`);
+      expect(error.message).toContain('<一時の場所>/repository.git/config');
+      expect(error.message).not.toContain(parentDir);
+      expect(readdirSync(parentDir)).toEqual([]);
+    },
+  );
 
   it('置き場が無ければ、作らずに WorkspaceFailed で止める', async () => {
     const { source, second } = createSource();

@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
+import {
+  type DirectoryPath,
+  DirectoryPathSchema,
+  type ExecParams,
+  type ExecRunner,
+} from './runner.type.ts';
 
 export const GitCommitIdSchema = z
   .string()
@@ -25,6 +30,10 @@ export type IsolatedFetchDeps = {
   readonly exec: ExecRunner;
 };
 
+export type IsolatedExecParams = Omit<ExecParams, 'passEnv'>;
+
+export type IsolatedExecRunner = (params: IsolatedExecParams) => ReturnType<ExecRunner>;
+
 export const IsolatedRepositorySchema = z
   .object({
     root: DirectoryPathSchema,
@@ -34,6 +43,32 @@ export const IsolatedRepositorySchema = z
   .readonly();
 
 export type IsolatedRepository = z.infer<typeof IsolatedRepositorySchema>;
+
+export type IsolatedFetchResult = {
+  readonly repository: IsolatedRepository;
+  readonly commits: readonly GitCommitId[];
+};
+
+export const GitTreeEntrySchema = z
+  .object({ mode: z.string(), id: z.string(), path: z.string() })
+  .readonly();
+
+export type GitTreeEntry = z.infer<typeof GitTreeEntrySchema>;
+
+export const GitSnapshotSchema = z
+  .object({
+    entries: z.array(GitTreeEntrySchema).readonly(),
+    packageJson: z.string().nullable(),
+  })
+  .readonly();
+
+export type GitSnapshot = z.infer<typeof GitSnapshotSchema>;
+
+export type GitSnapshotPair = {
+  readonly frozen: GitSnapshot;
+  readonly head: GitSnapshot;
+  readonly changed: readonly GitTreeEntry['path'][];
+};
 
 export const IsolatedFetchErrorSchema = z
   .object({

@@ -6,9 +6,11 @@ import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow
 import {
   type GitCommitId,
   GitCommitIdsSchema,
+  type IsolatedExecRunner,
   type IsolatedFetchDeps,
   type IsolatedFetchError,
   type IsolatedFetchParams,
+  type IsolatedFetchResult,
   type IsolatedRepository,
   IsolatedRepositorySchema,
 } from './git-fetch-isolated.type.ts';
@@ -19,6 +21,10 @@ const REQUIRED_GIT_VERSION: readonly [number, number, number] = [2, 45, 1];
 const GIT_VERSION_PATTERN = /^git version (\d+)\.(\d+)(?:\.(\d+))?/;
 
 const SHA256_ID_LENGTH = 64;
+
+const CLEAN_ENV_SCRIPT = 'exec /usr/bin/env -i "PATH=${PATH:?}" "$@"';
+
+const ENVIRONMENT_EXIT_CODES: ReadonlySet<number> = new Set([124, 127, 130, 137, 143]);
 
 const newFetchError = (kind: IsolatedFetchError['kind'], message: string): IsolatedFetchError => ({
   kind,
@@ -65,20 +71,25 @@ const newWorkspace = (parentDir: string): Result<IsolatedRepository, IsolatedFet
   });
 
 export const newIsolatedExec =
-  (exec: ExecRunner, repository: IsolatedRepository): ExecRunner =>
-  (params) =>
+  (exec: ExecRunner, repository: IsolatedRepository): IsolatedExecRunner =>
+  ({ name, command, args, cwd, timeoutMs }) =>
     validateZodSchema(ExecParamsSchema, {
-      ...params,
-      command: '/usr/bin/env',
+      name,
+      command: '/bin/sh',
       args: [
+        '-c',
+        CLEAN_ENV_SCRIPT,
+        'sh',
         `HOME=${repository.homeDir}`,
         `XDG_CONFIG_HOME=${repository.homeDir}`,
         'GIT_CONFIG_GLOBAL=/dev/null',
         'GIT_CONFIG_NOSYSTEM=1',
         'GIT_ATTR_NOSYSTEM=1',
-        params.command,
-        ...params.args,
+        command,
+        ...args,
       ],
+      cwd,
+      timeoutMs,
     })
       .mapErr(newInternalError)
       .asyncAndThen(exec);
@@ -140,13 +151,18 @@ const verifyGitVersion = (
 const runFetchStep = (
   deps: IsolatedFetchDeps,
   repository: IsolatedRepository,
-  step: string,
+  step: { readonly name: string; readonly kind: IsolatedFetchError['kind'] },
   args: readonly string[],
 ): ResultAsync<CheckResult, IsolatedFetchError> =>
   runGit(deps, repository, args).andThen((result) =>
     result.ok
       ? okAsync(result)
-      : errAsync(newFetchError('FetchRejected', describeFailure(repository, step, result))),
+      : errAsync(
+          newFetchError(
+            ENVIRONMENT_EXIT_CODES.has(result.exitCode) ? 'GitUnavailable' : step.kind,
+            describeFailure(repository, step.name, result),
+          ),
+        ),
   );
 
 const fetchInto = (
@@ -155,7 +171,7 @@ const fetchInto = (
   source: string,
   commits: readonly GitCommitId[],
 ): ResultAsync<void, IsolatedFetchError> =>
-  runFetchStep(deps, repository, 'init', [
+  runFetchStep(deps, repository, { name: 'init', kind: 'WorkspaceFailed' }, [
     'init',
     '--quiet',
     '--bare',
@@ -163,7 +179,7 @@ const fetchInto = (
     `--object-format=${commits[0]?.length === SHA256_ID_LENGTH ? 'sha256' : 'sha1'}`,
   ])
     .andThen(() =>
-      runFetchStep(deps, repository, 'fetch', [
+      runFetchStep(deps, repository, { name: 'fetch', kind: 'FetchRejected' }, [
         '-c',
         'protocol.version=2',
         '-c',
@@ -177,7 +193,11 @@ const fetchInto = (
       ]),
     )
     .andThen(() =>
-      runFetchStep(deps, repository, 'rev-list', ['rev-list', '--no-walk=unsorted', ...commits]),
+      runFetchStep(deps, repository, { name: 'rev-list', kind: 'FetchRejected' }, [
+        'rev-list',
+        '--no-walk=unsorted',
+        ...commits,
+      ]),
     )
     .andThen((result) =>
       result.stdout === commits.join('\n')
@@ -193,7 +213,7 @@ const fetchInto = (
 export const fetchCommitsIsolated = (
   params: IsolatedFetchParams,
   deps: IsolatedFetchDeps,
-): ResultAsync<IsolatedRepository, IsolatedFetchError> =>
+): ResultAsync<IsolatedFetchResult, IsolatedFetchError> =>
   validateZodSchema(GitCommitIdsSchema, params.commits)
     .mapErr(() =>
       newFetchError(
@@ -202,14 +222,11 @@ export const fetchCommitsIsolated = (
       ),
     )
     .andThen((commits) =>
-      newWorkspace(params.parentDir).map((repository) => ({
-        repository,
-        commits: [...new Set(commits)],
-      })),
+      newWorkspace(params.parentDir).map((repository) => ({ repository, commits })),
     )
     .asyncAndThen(({ repository, commits }) =>
       verifyGitVersion(deps, repository)
-        .andThen(() => fetchInto(deps, repository, params.source, commits))
-        .map(() => repository)
+        .andThen(() => fetchInto(deps, repository, params.source, [...new Set(commits)]))
+        .map(() => ({ repository, commits }))
         .orTee(() => removeIsolatedRepository(repository)),
     );
