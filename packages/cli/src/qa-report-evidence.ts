@@ -1,8 +1,8 @@
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { constants, lstatSync, mkdirSync, realpathSync, type Stats } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
-import { type QaFilePath, QaFilePathSchema } from './qa.type.ts';
+import { ErrnoLikeSchema, type QaFilePath, QaFilePathSchema } from './qa.type.ts';
 import { DEFAULT_DATABASE_URL } from './qa-env.ts';
 import { newQaEvidenceAssetName, newQaEvidenceHistory, readQaEvidence } from './qa-evidence.ts';
 import type { QaEvidence, QaEvidenceKind } from './qa-evidence.type.ts';
@@ -12,6 +12,7 @@ import type {
   QaEvidenceWithheldAudience,
 } from './qa-evidence-audience.type.ts';
 import { buildQaEvidence, readSavedQaEvidence, saveQaEvidence } from './qa-evidence-build.ts';
+import { type QaPrivateDirectory, QaPrivateDirectorySchema } from './qa-evidence-build.type.ts';
 import { describeQaEvidencePublishIssue, publishQaEvidence } from './qa-evidence-release.ts';
 import type { QaEvidencePublication, QaEvidencePublishIssue } from './qa-evidence-release.type.ts';
 import { listQaSecretValues } from './qa-evidence-secret.ts';
@@ -34,6 +35,9 @@ import type {
 import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
 const PRIVATE_DIRECTORY_MODE = 0o700;
+const OTHERS_WRITE_BITS = constants.S_IWGRP | constants.S_IWOTH;
+const STICKY_BIT = 0o1000;
+const ROOT_UID = 0;
 
 const DEFAULT_GITHUB_HOST = 'github.com';
 
@@ -44,33 +48,88 @@ const newBundleFailure = (issue: QaReportBundleIssue): QaReportEvidenceIssue => 
   issue,
 });
 
-const newBundleDirectory = (
-  { runDir }: QaReportEvidenceRequest,
-  kind: QaEvidenceKind,
-): DirectoryPath => DirectoryPathSchema.parse(join(runDir, 'evidence', kind));
-
 const newBundlePath = ({ report }: QaReportEvidenceRequest, directory: DirectoryPath): QaFilePath =>
   QaFilePathSchema.parse(join(directory, newQaEvidenceAssetName(report.runId)));
 
-const createDirectory = Result.fromThrowable(
-  (path: DirectoryPath): void => {
-    mkdirSync(path, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
-  },
-  (): QaReportBundleIssue => ({ code: 'evidence_write_failed' }),
+const newDirectoryPath = (path: string): DirectoryPath => DirectoryPathSchema.parse(path);
+
+const newPrivateDirectory = (path: string): QaPrivateDirectory =>
+  QaPrivateDirectorySchema.parse(path);
+
+const readRealPath = Result.fromThrowable(
+  (path: DirectoryPath): DirectoryPath => newDirectoryPath(realpathSync(path)),
+  (): QaReportBundleIssue => ({ code: 'run_dir_unreadable' }),
 );
+
+const createDirectory = Result.fromThrowable(
+  (path: string): void => {
+    mkdirSync(path, { mode: PRIVATE_DIRECTORY_MODE });
+  },
+  (cause) => cause,
+);
+
+const isAlreadyThere = (cause: unknown): boolean => {
+  const parsed = ErrnoLikeSchema.safeParse(cause);
+  return parsed.success && parsed.data.code === 'EEXIST';
+};
+
+const readStats = Result.fromThrowable(
+  (path: string): Stats => lstatSync(path),
+  (cause) => cause,
+);
+
+const isTrustedOwner = ({ uid }: Stats): boolean => [ROOT_UID, process.getuid?.()].includes(uid);
+
+const isWritableByOthers = ({ mode }: Stats): boolean => (mode & OTHERS_WRITE_BITS) !== 0;
+
+const isSticky = ({ mode }: Stats): boolean => (mode & STICKY_BIT) !== 0;
+
+const listPathToRoot = (path: string): readonly string[] =>
+  dirname(path) === path ? [path] : [path, ...listPathToRoot(dirname(path))];
+
+const requireProtectedRunDir = (
+  runDir: DirectoryPath,
+): Result<DirectoryPath, QaReportBundleIssue> =>
+  Result.combine(listPathToRoot(runDir).map((path) => readStats(path)))
+    .mapErr((): QaReportBundleIssue => ({ code: 'run_dir_unreadable' }))
+    .andThen((steps) =>
+      steps.every(
+        (stats) => isTrustedOwner(stats) && (!isWritableByOthers(stats) || isSticky(stats)),
+      )
+        ? ok(runDir)
+        : err<never, QaReportBundleIssue>({ code: 'run_dir_unprotected' }),
+    );
+
+const openPrivateDirectory = (path: string): Result<QaPrivateDirectory, QaReportBundleIssue> =>
+  createDirectory(path)
+    .orElse((cause) => (isAlreadyThere(cause) ? ok(undefined) : err(cause)))
+    .andThen(() => readStats(path))
+    .mapErr((): QaReportBundleIssue => ({ code: 'evidence_write_failed' }))
+    .andThen((stats) => {
+      if (!stats.isDirectory()) {
+        return err<never, QaReportBundleIssue>({ code: 'bundle_unreadable' });
+      }
+      return isTrustedOwner(stats) && !isWritableByOthers(stats)
+        ? ok(newPrivateDirectory(path))
+        : err<never, QaReportBundleIssue>({ code: 'evidence_exists_unprotected' });
+    });
+
+const openBundleDirectory = (
+  runDir: DirectoryPath,
+  kind: QaEvidenceKind,
+): Result<QaPrivateDirectory, QaReportBundleIssue> =>
+  requireProtectedRunDir(runDir)
+    .andThen(() => openPrivateDirectory(join(runDir, 'evidence')))
+    .andThen((directory) => openPrivateDirectory(join(directory, kind)));
 
 const createBundle = (
   { runDir, history, redaction }: QaReportEvidenceRequest,
   kind: QaEvidenceKind,
-  directory: DirectoryPath,
+  directory: QaPrivateDirectory,
 ): Result<Uint8Array, QaReportBundleIssue> =>
   buildQaEvidence({ runDir, kind, history, redaction })
     .mapErr((issue): QaReportBundleIssue => issue)
-    .andThen((archive) =>
-      createDirectory(directory)
-        .andThen(() => saveQaEvidence({ directory, archive }))
-        .map(() => archive.content),
-    );
+    .andThen((archive) => saveQaEvidence({ directory, archive }).map(() => archive.content));
 
 const isBundleOfRun = (
   { manifest, facts }: QaEvidence,
@@ -84,11 +143,11 @@ const isBundleOfRun = (
   facts.verdict === classifyQaReportVerdict(report) &&
   isDeepStrictEqual(facts.attemptMark, history.mark);
 
-const openBundle = (
+const readBundle = (
   request: QaReportEvidenceRequest,
   kind: QaEvidenceKind,
+  directory: QaPrivateDirectory,
 ): Result<QaReportBundle, QaReportBundleIssue> => {
-  const directory = newBundleDirectory(request, kind);
   const file = newBundlePath(request, directory);
   return readSavedQaEvidence({
     directory,
@@ -108,6 +167,16 @@ const openBundle = (
         : err<never, QaReportBundleIssue>({ code: 'bundle_mismatched' }),
     );
 };
+
+const openBundle = (
+  request: QaReportEvidenceRequest,
+  kind: QaEvidenceKind,
+): Result<QaReportBundle, QaReportBundleIssue> =>
+  readRealPath(request.runDir).andThen((runDir) =>
+    openBundleDirectory(runDir, kind).andThen((directory) =>
+      readBundle({ ...request, runDir }, kind, directory),
+    ),
+  );
 
 const matchPublication = (
   publication: QaEvidencePublication,
@@ -168,11 +237,13 @@ const describeBundleIssue = (issue: QaReportBundleIssue): string => {
     case 'evidence_exists_with_other_content':
       return '証跡のまとめを書く間に、同じ名前で中身の違うファイルができました。もう一度実行してください';
     case 'evidence_exists_unprotected':
-      return '実行のディレクトリの evidence/ にある証跡のまとめを、ほかの利用者が読み書きできます。中身を確かめ、ファイルの権限を 0600、置いてあるディレクトリの権限を 0700 にしてから実行してください';
+      return '実行のディレクトリの evidence/ にある証跡のまとめか、置くディレクトリを、ほかの利用者が読み書きできます。まとめがあれば中身を確かめ、ファイルの権限を 0600、evidence/ とその中のディレクトリの権限を 0700 にしてから実行してください';
+    case 'run_dir_unprotected':
+      return '証跡のまとめを置けません。実行記録の保存先か、それより上のディレクトリに、ほかの利用者が書き込めるか、ほかの利用者のものがあります。グループとその他の利用者の書き込みの権限を外すか、KEEL_QA_RUNS_DIR に自分だけが書き込める保存先を指定して keel qa run を実行し直してください';
     case 'evidence_write_failed':
       return '証跡のまとめを、実行のディレクトリの evidence/ に書けません。空き容量と権限を確認してください';
     case 'bundle_unreadable':
-      return '実行のディレクトリの evidence/ にある証跡のまとめを読めません。リンクでない通常のファイルで、大きさが上限（256 MiB）以下か確かめてください';
+      return '実行のディレクトリの evidence/ にある証跡のまとめを読めません。evidence/ とその中のディレクトリがリンクでないことと、まとめがリンクでない通常のファイルで、大きさが上限（256 MiB）以下なことを確かめてください';
     case 'bundle_has_secret':
       return '実行のディレクトリの evidence/ にある証跡のまとめに、今の環境で伏せる値が入っているか、中を確かめられない trace があります。中身を確かめて、手で消してから実行してください';
     case 'bundle_invalid':
