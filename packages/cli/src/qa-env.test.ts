@@ -967,6 +967,38 @@ describe('ロックが空くのを待つ', () => {
     expect(world.notices).toEqual([expect.stringContaining('待ちます')]);
   });
 
+  it('待つ実行でも、死んだ実行のロックだけが残っていれば、待たずに奪って進む', async () => {
+    const world = createWorld({ mode: 'full', lockWaitMs: 60_000 });
+    const machinePath = lockFiles.machine(world);
+    mkdirSync(join(machinePath, '..'), { recursive: true });
+    writeFileSync(machinePath, BUSY_OWNER);
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(world.sleeps).toEqual([]);
+    expect(world.notices).toEqual([
+      expect.stringContaining(`を奪いました (pid=${BUSY_PID}, runId=${RUN_ID_2}`),
+    ]);
+  });
+
+  it('待ち時間を渡さない実行は、後の鍵が使用中でも、先の鍵の死んだロックを奪ってから、取った分を返す', async () => {
+    const world = createBusyWorld('machine', {});
+    const deadPath = join(world.homeDir, '.keel', 'locks', 'db-localhost-5439.lock');
+    writeFileSync(deadPath, BUSY_OWNER.replace(String(BUSY_PID), '888'));
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({ exitCode: 5, code: 'lane_busy' });
+    expect(existsSync(deadPath)).toBe(false);
+    expect(readFileSync(lockFiles.machine(world), 'utf8')).toBe(BUSY_OWNER);
+    expect(world.notices).toEqual([
+      expect.stringContaining(`を奪いました (pid=888, runId=${RUN_ID_2}`),
+    ]);
+  });
+
   it.each([
     { label: '読み取れないファイル', plant: (path: string) => writeFileSync(path, '{broken') },
     { label: '行き先の無いリンク', plant: (path: string) => symlinkSync('nowhere', path) },
