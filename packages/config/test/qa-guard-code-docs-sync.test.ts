@@ -610,6 +610,68 @@ describe('ガードの .git の文面と、手順書の同期', () => {
   });
 });
 
+describe('ガードが tsconfig をたどり切れないときの文面と、手順書の同期', () => {
+  const LIMIT_PHRASE = 'リンク越しに読むファイルの数が上限';
+
+  const limitGuides = [
+    {
+      path: KEEL_QA_SECTIONS.path,
+      handling: readBetween(
+        readGuardSection(KEEL_QA_SECTIONS),
+        `「${LIMIT_PHRASE}」`,
+        '`forbidden_qa_artifact_tracked`',
+      ),
+    },
+    {
+      path: LOOP_SECTIONS.path,
+      handling: readBetween(
+        readGuardSection(LOOP_SECTIONS),
+        `「${LIMIT_PHRASE}」`,
+        '`protected_e2e_modified` か `protected_config_modified` で、',
+      ),
+    },
+    {
+      path: TEMPLATE_SECTIONS.path,
+      handling: readBetween(
+        readGuide(TEMPLATE_SECTIONS.path),
+        '\n     11. ',
+        TEMPLATE_SECTIONS.guard[1],
+      ),
+    },
+  ];
+
+  it('ガードの文面に句があり、凍結し直さずに人に確かめさせる', () => {
+    const message = readGuardSource().match(
+      /newTooManyLinkedTsconfigsFailure = [\s\S]*?message: `([^\n]*)`,/,
+    )?.[1];
+
+    expect(message).toContain(LIMIT_PHRASE);
+    expect(message).toContain('凍結し直さず、止めて人に確かめてください');
+  });
+
+  it.each(limitGuides)('$path は、凍結し直さずに返却させる', ({ handling }) => {
+    expect(handling).toContain(`「${LIMIT_PHRASE}」`);
+    expect(handling).toMatch(/凍結し直(?:さず|しも)/);
+    expect(handling).toMatch(/返却(?:する|し)/);
+  });
+
+  it('ひな形の終了コード 6 は、コミットを打ち消す 2 より前に、11 へ分岐する', () => {
+    expect(
+      readBetween(readGuardSection(TEMPLATE_SECTIONS), '`guard_violation`', '\n     1. '),
+    ).toContain(`「${LIMIT_PHRASE}」と出たときは 1〜10 を行わずに 11 のとおりに`);
+  });
+
+  it('L5 は返却を受けたオーケストレーターに人間の判断を受けさせ、L6 は次の L5 へ渡さない', () => {
+    const branches = readGuide(LOOP_SECTIONS.path)
+      .split('\n')
+      .filter((line) => line.includes('- `guard_violation` で') && line.includes('へ渡さず'));
+
+    expect(limitGuides[1]?.handling).toContain('オーケストレーターは人間の判断を受ける');
+    expect(branches).toHaveLength(1);
+    expect(branches[0]).toContain(`「${LIMIT_PHRASE}」`);
+  });
+});
+
 describe('readBetween', () => {
   it('始まりから、その後に初めて出る終わりの手前までを返す', () => {
     expect(readBetween('終 始 a 終 b 終', '始', '終')).toBe('始 a ');
