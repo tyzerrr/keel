@@ -680,10 +680,7 @@ describe('runOpenApiCheck', () => {
       JSON.stringify({ root: true, extends: [presetBiomePath] }, null, 2),
     );
 
-    const biomeBin = resolveBin(
-      DirectoryPathSchema.parse(resolve(import.meta.dirname, '..')),
-      CommandNameSchema.parse('biome'),
-    );
+    const biomeBin = resolveBin(CommandNameSchema.parse('biome'))._unsafeUnwrap();
     const biomeResult = (
       await parseExecParams({
         name: 'biome',
