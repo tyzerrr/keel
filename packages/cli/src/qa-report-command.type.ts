@@ -22,12 +22,16 @@ import {
 import { QaEvidenceSha256Schema, QaMarkCountSchema } from './qa-mark.type.ts';
 import {
   QaPullRequestNumberSchema,
+  type QaRedactedRunReport,
   type QaReportIssue,
   QaReportIssueSchema,
   QaReportMarkdownSchema,
   type QaReportTarget,
+  QaReportTargetSchema,
   type QaReportVerdict,
   QaReportVerdictSchema,
+  type QaTriageNotes,
+  QaTriageNotesSchema,
 } from './qa-report.type.ts';
 import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
 
@@ -219,9 +223,33 @@ export type QaReportDestination = {
   readonly history: QaReportAttemptHistory;
 };
 
-export type QaReportContent = {
+export const QaRedactedNotesSchema = QaTriageNotesSchema.brand<'QaRedactedNotes'>();
+
+export type QaRedactedNotes = z.infer<typeof QaRedactedNotesSchema>;
+
+export const QaRedactedTargetSchema = QaReportTargetSchema.brand<'QaRedactedTarget'>();
+
+export type QaRedactedTarget = z.infer<typeof QaRedactedTargetSchema>;
+
+export type QaPreviewContent = {
   readonly report: QaRunReport;
-  readonly target: QaReportTarget | null;
+  readonly notes: QaTriageNotes | null;
+  readonly target: null;
   readonly attempts: QaReportAttempts;
-  readonly evidence: QaPostedEvidence | null;
+  readonly evidence: null;
+};
+
+export type QaPostContent = {
+  readonly report: QaRedactedRunReport;
+  readonly notes: QaRedactedNotes | null;
+  readonly target: QaRedactedTarget;
+  readonly attempts: QaReportAttemptHistory;
+  readonly evidence: QaPostedEvidence;
+};
+
+export type QaReportContent = QaPreviewContent | QaPostContent;
+
+export type QaReportOutcome = {
+  readonly rendered: QaRenderedReport;
+  readonly posted: QaReportPosted | null;
 };
