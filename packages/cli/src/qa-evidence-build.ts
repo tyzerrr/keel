@@ -11,6 +11,7 @@ import {
   readSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -37,6 +38,7 @@ import {
   renderQaEvidenceJson,
 } from './qa-evidence.ts';
 import {
+  QA_EVIDENCE_MAX_ARCHIVE_BYTES,
   type QaEvidence,
   type QaEvidenceArchive,
   type QaEvidenceDrop,
@@ -52,6 +54,8 @@ import {
   QaEvidenceLimitsSchema,
   type QaEvidenceLoader,
   type QaEvidenceRequest,
+  type QaEvidenceSavedIssue,
+  type QaEvidenceSavedRequest,
   type QaEvidenceSaveIssue,
   type QaEvidenceSaveRequest,
   type QaEvidenceSelection,
@@ -64,6 +68,7 @@ import {
   redactQaEvidenceText,
 } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
+import { parseQaTar } from './qa-evidence-tar.ts';
 import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
 export const QA_EVIDENCE_LIMITS: QaEvidenceLimits = QaEvidenceLimitsSchema.parse({
@@ -83,6 +88,7 @@ const ORDER_DIGITS = 3;
 const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const PRIVATE_FILE_MODE = 0o600;
 const OTHERS_MODE_BITS = 0o077;
+const OTHERS_WRITE_BITS = 0o022;
 const UNSUPPORTED_PREFIX = 'unsupported-';
 
 const newTestId = (testId: string): QaTestId => QaTestIdSchema.parse(testId);
@@ -540,4 +546,62 @@ export const saveQaEvidence = ({
     .andThen(() => requireSameContent(path, archive.content))
     .andThen(() => requirePrivate(path))
     .map(() => newFilePath(path));
+};
+
+const newSavedIssue = (code: QaEvidenceSavedIssue['code']): QaEvidenceSavedIssue => ({ code });
+
+const hasEntry = Result.fromThrowable(
+  (path: string): boolean => {
+    lstatSync(path);
+    return true;
+  },
+  (cause) => cause,
+);
+
+const isProtected = Result.fromThrowable(
+  ({ directory, path }: { readonly directory: DirectoryPath; readonly path: string }): boolean =>
+    (statSync(directory).mode & OTHERS_WRITE_BITS) === 0 &&
+    (lstatSync(path).mode & OTHERS_MODE_BITS) === 0,
+  () => newSavedIssue('bundle_unreadable'),
+);
+
+const isCleanBundle = (bundle: Uint8Array, { secrets }: QaEvidenceRedaction): boolean =>
+  !hasQaSecretValue({ content: bundle, secrets }) &&
+  parseQaTar(bundle).match(
+    (entries) =>
+      entries
+        .filter(({ path }) => path.endsWith(`/${TRACE_NAME}`))
+        .every(({ content }) => inspectQaTrace({ trace: content, secrets }).isOk()),
+    () => true,
+  );
+
+export const readSavedQaEvidence = ({
+  directory,
+  runId,
+  redaction,
+}: QaEvidenceSavedRequest): Result<Uint8Array | null, QaEvidenceSavedIssue> => {
+  const path = join(directory, newQaEvidenceAssetName(runId));
+  return hasEntry(path)
+    .orElse((cause) =>
+      readErrnoCode(cause) === 'ENOENT' ? ok(false) : err(newSavedIssue('bundle_unreadable')),
+    )
+    .andThen((found) =>
+      found
+        ? readRegularFile(path, QA_EVIDENCE_MAX_ARCHIVE_BYTES, Number.POSITIVE_INFINITY).mapErr(
+            () => newSavedIssue('bundle_unreadable'),
+          )
+        : ok(null),
+    )
+    .andThen((content) =>
+      content === null
+        ? ok(null)
+        : isProtected({ directory, path }).andThen((isSafe) => {
+            if (!isSafe) {
+              return err(newSavedIssue('evidence_exists_unprotected'));
+            }
+            return isCleanBundle(content, redaction)
+              ? ok(content)
+              : err(newSavedIssue('bundle_has_secret'));
+          }),
+    );
 };

@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
-import { ErrnoLikeSchema, type QaFilePath, QaFilePathSchema } from './qa.type.ts';
+import { type QaFilePath, QaFilePathSchema } from './qa.type.ts';
 import { DEFAULT_DATABASE_URL } from './qa-env.ts';
 import { newQaEvidenceAssetName, newQaEvidenceHistory, readQaEvidence } from './qa-evidence.ts';
 import type { QaEvidence, QaEvidenceKind } from './qa-evidence.type.ts';
@@ -10,7 +11,7 @@ import type {
   QaEvidenceAudience,
   QaEvidenceWithheldAudience,
 } from './qa-evidence-audience.type.ts';
-import { buildQaEvidence, saveQaEvidence } from './qa-evidence-build.ts';
+import { buildQaEvidence, readSavedQaEvidence, saveQaEvidence } from './qa-evidence-build.ts';
 import { describeQaEvidencePublishIssue, publishQaEvidence } from './qa-evidence-release.ts';
 import type { QaEvidencePublication, QaEvidencePublishIssue } from './qa-evidence-release.type.ts';
 import { listQaSecretValues } from './qa-evidence-secret.ts';
@@ -51,24 +52,6 @@ const newBundleDirectory = (
 const newBundlePath = ({ report }: QaReportEvidenceRequest, directory: DirectoryPath): QaFilePath =>
   QaFilePathSchema.parse(join(directory, newQaEvidenceAssetName(report.runId)));
 
-const isMissingFile = (cause: unknown): boolean => {
-  const parsed = ErrnoLikeSchema.safeParse(cause);
-  return parsed.success && parsed.data.code === 'ENOENT';
-};
-
-const readFile = Result.fromThrowable(
-  (path: QaFilePath): Uint8Array => readFileSync(path),
-  (cause) => cause,
-);
-
-const readSavedBundle = (path: QaFilePath): Result<Uint8Array | null, QaReportBundleIssue> =>
-  readFile(path)
-    .map((content): Uint8Array | null => content)
-    .orElse(
-      (cause): Result<null, QaReportBundleIssue> =>
-        isMissingFile(cause) ? ok(null) : err({ code: 'bundle_unreadable' }),
-    );
-
 const createDirectory = Result.fromThrowable(
   (path: DirectoryPath): void => {
     mkdirSync(path, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
@@ -91,14 +74,15 @@ const createBundle = (
 
 const isBundleOfRun = (
   { manifest, facts }: QaEvidence,
-  { report }: QaReportEvidenceRequest,
+  { report, history }: QaReportEvidenceRequest,
   kind: QaEvidenceKind,
 ): boolean =>
   manifest.kind === kind &&
   facts.runId === report.runId &&
   facts.testedSha === report.git.sha &&
   facts.qaSha === report.guard.qaSha &&
-  facts.verdict === classifyQaReportVerdict(report);
+  facts.verdict === classifyQaReportVerdict(report) &&
+  isDeepStrictEqual(facts.attemptMark, history.mark);
 
 const openBundle = (
   request: QaReportEvidenceRequest,
@@ -106,7 +90,12 @@ const openBundle = (
 ): Result<QaReportBundle, QaReportBundleIssue> => {
   const directory = newBundleDirectory(request, kind);
   const file = newBundlePath(request, directory);
-  return readSavedBundle(file)
+  return readSavedQaEvidence({
+    directory,
+    runId: request.report.runId,
+    redaction: request.redaction,
+  })
+    .mapErr((issue): QaReportBundleIssue => issue)
     .andThen((saved) => (saved === null ? createBundle(request, kind, directory) : ok(saved)))
     .andThen((content) =>
       readQaEvidence(content).mapErr(
@@ -179,15 +168,17 @@ const describeBundleIssue = (issue: QaReportBundleIssue): string => {
     case 'evidence_exists_with_other_content':
       return '証跡のまとめを書く間に、同じ名前で中身の違うファイルができました。もう一度実行してください';
     case 'evidence_exists_unprotected':
-      return '実行のディレクトリの evidence/ にある証跡のまとめを、ほかの利用者も読めます。ファイルの権限を 0600 にしてから実行してください';
+      return '実行のディレクトリの evidence/ にある証跡のまとめを、ほかの利用者が読み書きできます。中身を確かめ、ファイルの権限を 0600、置いてあるディレクトリの権限を 0700 にしてから実行してください';
     case 'evidence_write_failed':
       return '証跡のまとめを、実行のディレクトリの evidence/ に書けません。空き容量と権限を確認してください';
     case 'bundle_unreadable':
-      return '実行のディレクトリの evidence/ にある証跡のまとめを読めません';
+      return '実行のディレクトリの evidence/ にある証跡のまとめを読めません。リンクでない通常のファイルで、大きさが上限（256 MiB）以下か確かめてください';
+    case 'bundle_has_secret':
+      return '実行のディレクトリの evidence/ にある証跡のまとめに、今の環境で伏せる値が入っているか、中を確かめられない trace があります。中身を確かめて、手で消してから実行してください';
     case 'bundle_invalid':
       return `実行のディレクトリの evidence/ にある証跡のまとめが壊れています（${issue.reason}）。中身を確かめて、手で消してから実行してください`;
     case 'bundle_mismatched':
-      return '実行のディレクトリの evidence/ にある証跡のまとめが、この実行のものではありません。keel qa run を実行し直してください';
+      return '実行のディレクトリの evidence/ にある証跡のまとめが、この実行のものではないか、試行の数が今の記録と違います。keel qa run を実行し直してください';
     case 'bundle_changed':
       return '証跡を上げる間に、手元のまとめが書き換わりました。keel qa run を実行し直してください';
   }
