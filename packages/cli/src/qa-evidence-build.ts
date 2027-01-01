@@ -24,6 +24,8 @@ import {
   type QaRunReport,
   QaRunReportSchema,
   QaShaSchema,
+  type QaTestCase,
+  type QaTestFailure,
   type QaTestId,
   QaTestIdSchema,
 } from './qa.type.ts';
@@ -419,7 +421,12 @@ const readIdentity = (runDir: string, report: QaRunReport) =>
       ]).mapErr((): QaEvidenceBuildIssue => ({ code: 'run_not_identified' }))
     : err<never, QaEvidenceBuildIssue>({ code: 'run_not_identified' });
 
-export const listQaResultIds = ({ tests }: QaRunReport) => ({
+export const listQaResultIds = ({
+  tests,
+}: QaRunReport): Pick<QaRunReport['tests'], 'failedIds'> & {
+  readonly cases: readonly QaTestCase['testId'][];
+  readonly failures: readonly QaTestFailure['testId'][];
+} => ({
   cases: tests.cases.map(({ testId }) => testId),
   failures: tests.failures.map(({ testId }) => testId),
   failedIds: tests.failedIds,
