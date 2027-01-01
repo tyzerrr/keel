@@ -1390,7 +1390,8 @@ describe('runQaReport のやり直しの履歴', () => {
   const RERUN_ID = 'qr_20261230_000000_00000000';
   const LAST_RUN_ID = 'qr_20261231_000000_00000000';
   const RERUN_ADVICE = '--qa-sha を付けて keel qa run を実行し直してください';
-  const NEW_COMMIT_ADVICE = '記録は消さずに残し、新しいコミットで keel qa run を実行してください';
+  const NEW_COMMIT_ADVICE =
+    '記録は消さずに残し、新しいコミットで、--qa-sha を付けて keel qa run を実行してください';
 
   const rewriteStart = (workspace: Workspace, fields: Readonly<Record<string, string>>): void => {
     const path = join(linkOf(workspace), 'started.json');
@@ -1564,10 +1565,206 @@ describe('runQaReport のやり直しの履歴', () => {
       const rerun = await run(workspace.cwd, { run: RERUN_ID, postPr: '53' });
 
       expect(refused.error?.code).toBe('report_invalid');
-      expect(refused.error?.message).toContain('読めません。keel qa run を実行し直してください（');
+      expect(refused.error?.message).toContain(`読めません。${RERUN_ADVICE}（`);
       expect(rerun).toMatchObject({ ok: true, posted: { pr: 53 } });
     },
   );
+
+  const followAdvice = async (
+    workspace: Workspace,
+    advice: string,
+    refusedSha: string,
+  ): Promise<QaReportResult> => {
+    const reportSha = /報告のコミット ([0-9a-f]{40}) で/.exec(advice)?.[1];
+    const withQaSha = /--qa-sha を付けて keel qa run|keel qa run --qa-sha <sha>/.test(advice);
+    await storeRun(workspace, {
+      runId: LAST_RUN_ID,
+      sha: advice.includes('新しいコミットで') ? SHA : (reportSha ?? refusedSha),
+      qaSha: withQaSha ? QA_SHA : null,
+    });
+    return run(workspace.cwd, { run: LAST_RUN_ID, postPr: '53' });
+  };
+
+  const prepareBroken =
+    (breakRun: (workspace: Workspace) => void, params: StoredRunParams = {}) =>
+    async (): Promise<Workspace> => {
+      const workspace = await createStoredRun(params);
+      breakRun(workspace);
+      return workspace;
+    };
+
+  const preparePrior =
+    (breakPrior: (workspace: Workspace) => void) => async (): Promise<Workspace> => {
+      const workspace = createWorkspace();
+      await storeRun(workspace, { runId: OLDER_RUN_ID, sha: OTHER_SHA });
+      await storeRun(workspace, { sha: OTHER_SHA });
+      breakPrior(workspace);
+      return workspace;
+    };
+
+  const prepareOutsideStore = (content: unknown) => async (): Promise<Workspace> => {
+    const workspace = createWorkspace();
+    writeRun(workspace.cwd, RUN_ID, content);
+    return workspace;
+  };
+
+  type RefusedCase = {
+    readonly label: string;
+    readonly prepare: () => Promise<Workspace>;
+    readonly refusedSha?: string;
+    readonly outputs?: FakeOutputs;
+    readonly code: string;
+    readonly advice: string;
+  };
+
+  it.each<RefusedCase>([
+    {
+      label: '今回の実行が保存先に無い',
+      prepare: prepareOutsideStore(newReportJson()),
+      code: 'attempts_unverifiable',
+      advice: `。${RERUN_ADVICE}`,
+    },
+    {
+      label: '保存先での名前が違う',
+      prepare: prepareBroken((workspace) => {
+        const renamed = join(repoRunsDirOf(workspace), 'renamed');
+        renameSync(realpathSync(linkOf(workspace)), renamed);
+        rmSync(linkOf(workspace));
+        symlinkSync(renamed, linkOf(workspace), 'dir');
+      }),
+      code: 'attempts_unverifiable',
+      advice: `。${RERUN_ADVICE}`,
+    },
+    {
+      label: '部分実行',
+      prepare: () => createStoredRun({ spec: 'a.spec.ts' }),
+      code: 'attempts_unverifiable',
+      advice: `。${RERUN_ADVICE}`,
+    },
+    ...STARTS_BROKEN.map(({ label, breakRun }) => ({
+      label,
+      prepare: prepareBroken(breakRun),
+      code: 'attempts_unverifiable',
+      advice: `。${RERUN_ADVICE}`,
+    })),
+    {
+      label: '報告のコミットが開始の記録と違う',
+      prepare: () => createStoredRun({ startSha: OTHER_SHA }),
+      refusedSha: OTHER_SHA,
+      code: 'attempts_unverifiable',
+      advice: `。報告のコミット ${SHA} で、${RERUN_ADVICE}`,
+    },
+    ...REPORTS_INCONSISTENT.map(({ label, breakRun }) => ({
+      label,
+      prepare: prepareBroken(breakRun, { sha: OTHER_SHA }),
+      refusedSha: OTHER_SHA,
+      code: 'attempts_unverifiable',
+      advice: `。${NEW_COMMIT_ADVICE}`,
+    })),
+    {
+      label: '前の試行の報告を読めない',
+      prepare: preparePrior((workspace) => {
+        breakReport(workspace, OLDER_RUN_ID);
+      }),
+      refusedSha: OTHER_SHA,
+      code: 'attempts_unverifiable',
+      advice: `。${NEW_COMMIT_ADVICE}`,
+    },
+    {
+      label: '前の試行の報告が食い違う',
+      prepare: preparePrior((workspace) => {
+        writeFileSync(
+          join(linkOf(workspace, OLDER_RUN_ID), 'report.json'),
+          JSON.stringify(newReportJson({ runId: OLDER_RUN_ID })),
+        );
+      }),
+      refusedSha: OTHER_SHA,
+      code: 'attempts_unverifiable',
+      advice: `。${NEW_COMMIT_ADVICE}`,
+    },
+    {
+      label: '今回の報告を読めない',
+      prepare: prepareBroken(
+        (workspace) => {
+          breakReport(workspace, RUN_ID);
+        },
+        { sha: OTHER_SHA },
+      ),
+      refusedSha: OTHER_SHA,
+      code: 'report_invalid',
+      advice: `。${NEW_COMMIT_ADVICE}（`,
+    },
+    {
+      label: '保存先に無い実行の報告を読めない',
+      prepare: prepareOutsideStore('{'),
+      code: 'report_invalid',
+      advice: `。${RERUN_ADVICE}（`,
+    },
+    {
+      label: '実行が無い',
+      prepare: async () => createWorkspace(),
+      code: 'run_not_found',
+      advice: '。先に --qa-sha を付けて keel qa run を実行してください',
+    },
+    {
+      label: '未コミットの変更がある',
+      prepare: () => createStoredRun({ dirty: true }),
+      code: 'run_dirty',
+      advice: `。コミットしてから、${RERUN_ADVICE}`,
+    },
+    {
+      label: '--qa-sha なし',
+      prepare: () => createStoredRun({ qaSha: null }),
+      code: 'qa_sha_required',
+      advice: '。keel qa run --qa-sha <sha> を実行してください',
+    },
+    {
+      label: '観測を読めないテストがある',
+      prepare: () => createStoredRun({ coverage: newCoverage([], UNREADABLE) }),
+      code: 'coverage_incomplete',
+      advice: `。@keel/e2e のフィクスチャを確認して、${RERUN_ADVICE}: `,
+    },
+    {
+      label: 'PR の head を含まない',
+      prepare: () => createStoredRun(),
+      outputs: { 'merge-base': { exitCode: 1 } },
+      code: 'pr_head_not_tested',
+      advice: `。head を取り込んで、${RERUN_ADVICE}`,
+    },
+  ])(
+    '投稿を断られても（$label）、案内のとおりに QA を流すと、次は投稿できる',
+    async ({ prepare, refusedSha = SHA, outputs = {}, code, advice }) => {
+      const workspace = await prepare();
+
+      const refused = await run(workspace.cwd, { postPr: '53' }, createExec(outputs).exec);
+      const followed = await followAdvice(workspace, advice, refusedSha);
+
+      expect(refused.error?.code).toBe(code);
+      expect(refused.error?.message).toContain(advice);
+      expect(followed).toMatchObject({ ok: true, posted: { pr: 53 }, error: null });
+    },
+  );
+
+  it('新しいコミットで流しても、--qa-sha を付けなければ投稿を断られる', async () => {
+    const workspace = await createStoredRun({ sha: OTHER_SHA });
+    breakReport(workspace, RUN_ID);
+
+    const followed = await followAdvice(
+      workspace,
+      NEW_COMMIT_ADVICE.replace('--qa-sha を付けて ', ''),
+      OTHER_SHA,
+    );
+
+    expect(followed).toMatchObject({ ok: false, error: { code: 'qa_sha_required' } });
+  });
+
+  it('投稿しないときは、--qa-sha の要らない流し直しを案内する', async () => {
+    const empty = await run(createWorkspace().cwd);
+    const broken = await run((await prepareOutsideStore('{')()).cwd);
+
+    expect(empty.error?.message).toContain('。先に keel qa run を実行してください');
+    expect(broken.error?.message).toContain('。keel qa run を実行し直してください（');
+  });
 
   it('保存先の一覧を読めなければ、パスを出さずに投稿を断る', async () => {
     const workspace = await createStoredRun();
@@ -1577,8 +1774,10 @@ describe('runQaReport のやり直しの履歴', () => {
 
     const result = await run(workspace.cwd, { postPr: '53' }, exec);
     chmodSync(repoRunsDir, 0o700);
+    const retried = await run(workspace.cwd, { postPr: '53' });
 
     expect(result).toMatchObject({ exitCode: 2, error: { code: 'attempts_unverifiable' } });
+    expect(retried).toMatchObject({ ok: true, posted: { pr: 53 } });
     expect(result.error?.message).toContain(': 実行記録の保存先を読めない');
     expect(result.error?.message).toContain('読める権限');
     expect(result.error?.message).toContain('keel qa report を実行し直して');
