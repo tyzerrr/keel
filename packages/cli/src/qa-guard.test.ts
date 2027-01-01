@@ -37,6 +37,7 @@ import {
 } from './qa.type.ts';
 import {
   acquireQaLaneLock,
+  CRLF_NEUTRAL_ROOT_PATHS,
   CRLF_NEUTRAL_SUFFIXES,
   categoryForQaExitCode,
   compareQaExitCodePriority,
@@ -1649,6 +1650,9 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
     },
   );
 
+  const describeLineEndings = (paths: readonly string[]): string =>
+    `保護対象の中身が、凍結の時と改行だけ違います（手元は CRLF です）。Git の設定か属性（core.autocrlf・eol=crlf など）による改行の変換が原因なら、凍結の時の中身に戻しても、凍結し直しても直りません。--qa-sha を外して実行しないでください。属性も設定も変えずに、止めて人に確かめてください（ルートの .gitattributes に * text=auto eol=lf を書いてコミットし、止まったファイルを取り出し直すと直ります）: ${paths.toSorted().join(', ')}`;
+
   const stopFor = (paths: readonly string[]) => ({
     exitCode: 6,
     category: 'guard_violation',
@@ -1665,9 +1669,8 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
       '.yaml',
       '.yml',
       '/.npmrc',
-      '/.pnpmfile.cjs',
-      '/.pnpmfile.mjs',
     ]);
+    expect(CRLF_NEUTRAL_ROOT_PATHS).toEqual(['.pnpmfile.cjs', '.pnpmfile.mjs']);
   });
 
   it.each(CRLF_PROJECTS)(
@@ -1687,6 +1690,8 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
         'b.TS',
         'a.npmrc',
         'ts',
+        '.pnpmfile.cjs',
+        '.pnpmfile.mjs',
       ].map((name) => `e2e/fixtures/${name}`);
       const configs = [
         '.npmrc',
@@ -1707,12 +1712,15 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
       });
 
       expect(git(cwd, ['diff', '--name-only', qaSha])).toBe('');
-      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(stopFor(sensitive));
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        ...stopFor(sensitive),
+        message: describeLineEndings(sensitive),
+      });
     },
   );
 
   it.each([['patches/a.patch'], ['.keel-sha']])(
-    'core.autocrlf=true で改行が CRLF になった %s は、一覧に無いので止める',
+    'core.autocrlf=true で改行が CRLF になった %s は、一覧に無いので止め、文面の案内のとおりに直すと凍結し直さずに通る',
     async (path) => {
       const { cwd, qaSha } = freezeWith({ [path]: 'a\n' }, { 'core.autocrlf': 'true' });
       expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
@@ -1721,7 +1729,77 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
       expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
         code: 'protected_config_modified',
         protectedDiff: [path],
+        message: describeLineEndings([path]),
       });
+
+      writeFileSync(join(cwd, '.gitattributes'), '* text=auto eol=lf\n');
+      commitAll(cwd, 'chore: keep LF');
+      expect(checkOutAgain(cwd, path).toString()).toBe('a\n');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
+  it.each([
+    { directory: 'e2e/fixtures', changed: '--qa-sha %s 以降に e2e/ が変更されています: ' },
+    { directory: 'patches', changed: '--qa-sha %s 以降に保護された設定が変更されています。' },
+  ])(
+    '$directory の改行だけの違いは、中身の変更と混ざっていても、別の理由として文面に出す',
+    async ({ directory, changed }) => {
+      const [edited, converted] = [`${directory}/a.patch`, `${directory}/b.patch`];
+      const { cwd, qaSha } = freezeWith(
+        { [edited]: 'a\n', [converted]: 'b\n' },
+        { 'core.autocrlf': 'true' },
+      );
+      writeFileSync(join(cwd, edited), 'z\r\n');
+      writeFileSync(join(cwd, converted), 'b\r\n');
+
+      const { message, protectedDiff } = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      const [changedReason = '', ...rest] = message.split(' / ');
+      expect(protectedDiff).toEqual([edited, converted]);
+      expect(changedReason.startsWith(changed.replace('%s', qaSha))).toBe(true);
+      expect(changedReason.endsWith(`: ${edited}`)).toBe(true);
+      expect(rest).toEqual([describeLineEndings([converted])]);
+    },
+  );
+
+  it.each([['e2e/tool.sh'], ['patches/a.patch']])(
+    'Git が改行を変換しない案件で %s を CRLF に書き換えると、戻せば直るので、改行の変換とは言わない',
+    async (path) => {
+      const { cwd, qaSha } = freezeWith({ [path]: 'a\n' });
+      writeFileSync(join(cwd, path), 'a\r\n');
+
+      const { message, protectedDiff } = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(protectedDiff).toEqual([path]);
+      expect(message).toContain('変更されています');
+      expect(message).not.toContain('改行');
+      expect(checkOutAgain(cwd, path).toString()).toBe('a\n');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
+  it.each([
+    {
+      title: 'Git から外した',
+      args: ['rm', '-q', '--cached'],
+      reason: 'その後 Git から外されています',
+    },
+    {
+      title: 'skip-worktree の印を付けた',
+      args: ['update-index', '--skip-worktree'],
+      reason: 'skip-worktree のどれかが付いている',
+    },
+  ])(
+    '$title設定は、改行だけが CRLF に変わっていても、その理由だけを文面に出す',
+    async ({ args, reason }) => {
+      const path = 'patches/a.patch';
+      const { cwd, qaSha } = freezeWith({ [path]: 'a\n' }, { 'core.autocrlf': 'true' });
+      checkOutAgain(cwd, path);
+      git(cwd, [...args, path]);
+
+      const { message, protectedDiff } = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(protectedDiff).toEqual([path]);
+      expect(message).toContain(reason);
+      expect(message.split(' / ')).toHaveLength(1);
     },
   );
 
@@ -1785,19 +1863,21 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
     });
   });
 
-  it('NUL を含むファイルは、改行の変換とみなさずに、バイト列の違いを止める', async () => {
-    const path = 'e2e/fixtures/a.bin';
-    const { cwd, qaSha } = freezeWith({ [path]: Buffer.from([0, 255, 13, 10, 10]) });
-    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  it.each([['e2e/fixtures/a.json'], ['e2e/fixtures/a.bin']])(
+    'NUL を含む %s は、改行の変換とみなさずに、バイト列の違いを止める',
+    async (path) => {
+      const { cwd, qaSha } = freezeWith({ [path]: Buffer.from([0, 255, 13, 10, 10]) });
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
 
-    const plain = freezeWith({ [path]: Buffer.from([0, 255, 10]) });
-    writeFileSync(join(plain.cwd, '.git', 'info', 'attributes'), 'e2e/** text\n');
-    writeSettled(plain.cwd, path, Buffer.from([0, 255, 13, 10]));
-    expect(git(plain.cwd, ['diff', '--name-only', plain.qaSha, '--', 'e2e'])).toBe('');
-    expect((await runGuards(plain.cwd, plain.qaSha))._unsafeUnwrapErr()).toMatchObject({
-      protectedDiff: [path],
-    });
-  });
+      const plain = freezeWith({ [path]: Buffer.from([0, 255, 10]) });
+      writeFileSync(join(plain.cwd, '.git', 'info', 'attributes'), 'e2e/** text\n');
+      writeSettled(plain.cwd, path, Buffer.from([0, 255, 13, 10]));
+      expect(git(plain.cwd, ['diff', '--name-only', plain.qaSha, '--', 'e2e'])).toBe('');
+      const failure = (await runGuards(plain.cwd, plain.qaSha))._unsafeUnwrapErr();
+      expect(failure.protectedDiff).toEqual([path]);
+      expect(failure.message).toContain('変更されています');
+    },
+  );
 
   it('SHA-256 のリポジトリでも、変更が無ければ通過し、隠した書き換えは止める', async () => {
     const cwd = createTempDir('keel-qa-git-');
@@ -2965,6 +3045,11 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
       target: 'configs/shared.json',
     },
     {
+      label: 'ルートの jsconfig.json の extends',
+      files: { 'jsconfig.json': '{"extends":"./configs/shared.json"}' },
+      target: 'configs/shared.json',
+    },
+    {
       label: '大文字を含む名前の tsconfig',
       files: { 'e2e/TSCONFIG.json': '{"extends":"../configs/shared.json"}' },
       target: 'configs/shared.json',
@@ -2979,6 +3064,34 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
   it.each(CHAINS)('$label の先のファイルを変えると止め、戻すと通す', async ({ files, target }) => {
     const { cwd, qaSha } = freezeWith({ ...files, [target]: '{}\n', 'configs/other.json': '{}\n' });
     place(cwd, 'configs/other.json', REDIRECT);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    place(cwd, target, REDIRECT);
+    for (const commit of [false, true]) {
+      if (commit) {
+        commitAll(cwd, 'chore: change');
+      }
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        exitCode: 6,
+        code: 'protected_config_modified',
+        protectedDiff: [target],
+      });
+    }
+
+    place(cwd, target, '{}\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('案件の中のパッケージを名前で指す extends の先を変えると止め、戻すと通す', async () => {
+    const target = 'packages/tsconfig/base.json';
+    const { cwd, qaSha } = freezeWith({
+      'tsconfig.json': '{"extends":"@acme/tsconfig/base.json"}\n',
+      [target]: '{}\n',
+      'packages/tsconfig/other.json': '{}\n',
+    });
+    mkdirSync(join(cwd, 'node_modules', '@acme'), { recursive: true });
+    symlinkSync('../../packages/tsconfig', join(cwd, 'node_modules', '@acme', 'tsconfig'));
+    place(cwd, 'packages/tsconfig/other.json', REDIRECT);
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
 
     place(cwd, target, REDIRECT);
@@ -3130,6 +3243,33 @@ describe('verifyQaShaGuards (e2e/ の中の .git という名前)', () => {
       code: 'protected_e2e_modified',
       message: describeHidden(['e2e/.git', 'e2e/qa/.git']),
       protectedDiff: ['e2e/.git', 'e2e/qa/.git'],
+    });
+  });
+
+  it('リンクのディレクトリは、先までたどらずに、リンクだけを挙げる', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const target = createTempDir('keel-qa-git-link-');
+    place(target, 'sub/.git/helper.ts');
+    symlinkSync(target, join(cwd, 'e2e', 'qa', 'link'));
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/link'],
+    });
+  });
+
+  it('凍結したコミットに入っている、幅の無い文字を挟んだ .git も、変更が無くても止める', async () => {
+    const { cwd } = createQaRepo();
+    const shown = 'e2e/qa/.g\u200cit';
+    git(cwd, ['config', 'core.protectHFS', 'false']);
+    place(cwd, `${shown}/helper.ts`);
+    const qaSha = commitAll(cwd, 'qa: freeze');
+
+    expect(git(cwd, ['status', '--porcelain', '--ignored'])).toBe('');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      message: describeHidden([shown]),
+      protectedDiff: [shown],
     });
   });
 
