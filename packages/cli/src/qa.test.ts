@@ -202,8 +202,14 @@ const newCheckResult = (name: string, override: StepOverride): CheckResult => {
 const readGitSubcommand = (args: readonly string[]): string =>
   args.find((arg) => !arg.startsWith('-') && !arg.includes('=')) ?? '';
 
-const stepKey = (params: ExecParams): string =>
-  params.name === 'git' ? `git:${readGitSubcommand(params.args)}` : params.name;
+const stepKey = (params: ExecParams): string => {
+  if (params.name !== 'git') {
+    return params.name;
+  }
+  return params.args.some((arg) => arg.startsWith('--is-inside-work-tree'))
+    ? 'git:is-inside-work-tree'
+    : `git:${readGitSubcommand(params.args)}`;
+};
 
 const createWorld = (options: WorldOptions = {}): World => {
   const cwd = options.cwd ?? createProject(options.config);
@@ -236,6 +242,7 @@ const createWorld = (options: WorldOptions = {}): World => {
       ),
     },
     'docker-compose-ps': { stdout: 'postgres\n' },
+    'git:is-inside-work-tree': { stdout: 'true' },
     ...options.steps,
   };
 
@@ -958,6 +965,38 @@ describe('runQa の実行記録の保存先', () => {
     expect(readdirSync(join(world.runsDir, 'local'))).toEqual([
       expect.stringMatching(/^invoice-[0-9a-f]{8}$/),
     ]);
+  });
+
+  it('Git のルートに無い案件は、--qa-sha が無ければ今までどおり動き、あれば置き場所を理由に止まる', async () => {
+    const repo = createRepo('git@github.com:acme/invoice.git');
+    const project = join(repo, 'projects', 'billing');
+    mkdirSync(project, { recursive: true });
+    const world = createWorld({ cwd: project, realGit: true });
+
+    expect(await run(world)).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      guard: { ok: true, qaSha: null, protectedDiff: [] },
+    });
+    const started = join(world.runsDir, 'github.com/acme/invoice', RUN_ID, 'started.json');
+    expect(QaRunStartSchema.parse(JSON.parse(readFileSync(started, 'utf8'))).projectPath).toBe(
+      'projects/billing',
+    );
+
+    const qaSha = git(repo, 'rev-parse', 'HEAD');
+    const guarded = createWorld({
+      cwd: project,
+      realGit: true,
+      runId: QaRunIdSchema.parse('qr_20261220_100000_c0ffee'),
+    });
+    const report = await run(guarded, { qaSha });
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 6,
+      error: { phase: 'PREFLIGHT', code: 'project_not_at_git_root' },
+      guard: { ok: false, qaSha, protectedDiff: [] },
+    });
+    expectCollectAndTeardown(guarded, report);
   });
 
   it('ロックを取れなかった実行は、保存先に跡を残さない', async () => {

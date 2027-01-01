@@ -90,6 +90,7 @@ export const QaErrorCodeSchema = z.enum([
   'lane_busy',
   'lock_io_failed',
   'evidence_dir_unavailable',
+  'project_not_at_git_root',
   'qa_sha_not_ancestor',
   'tracked_link_or_submodule',
   'protected_e2e_modified',
