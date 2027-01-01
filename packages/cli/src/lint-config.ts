@@ -9,7 +9,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
-import { err, ok, Result } from 'neverthrow';
+import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import {
   findExtraConfigs,
   findPackageNameProblems,
@@ -24,7 +24,12 @@ import {
   ProjectPathSchema,
   RootPackageJsonSchema,
 } from './lint-config.type.ts';
-import { type CheckResult, CheckResultSchema, type DirectoryPath } from './runner.type.ts';
+import {
+  type CheckResult,
+  CheckResultSchema,
+  type DirectoryPath,
+  type ExecRunner,
+} from './runner.type.ts';
 
 const CONFIG_CHECK = 'config';
 const KEEL_ITSELF_REASON = 'keel 自身は設定テンプレートの配布元のため対象外です';
@@ -300,9 +305,12 @@ const checkProject = (params: {
 export const runConfigCheck = (params: {
   readonly cwd: DirectoryPath;
   readonly fix: boolean;
-}): Result<readonly CheckResult[], InternalError> => {
+  readonly exec: ExecRunner;
+}): ResultAsync<readonly CheckResult[], InternalError> => {
   if (isKeelItself(params.cwd)) {
-    return newSkippedForKeelItself().map((check) => [check]);
+    return newSkippedForKeelItself().asyncAndThen((check) => okAsync([check]));
   }
-  return isKeelProject(params.cwd) ? checkProject(params).map((check) => [check]) : ok([]);
+  return isKeelProject(params.cwd)
+    ? checkProject(params).asyncAndThen((check) => okAsync([check]))
+    : okAsync([]);
 };
