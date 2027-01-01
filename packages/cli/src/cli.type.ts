@@ -16,10 +16,14 @@ export const CliArgSchema = z.string().brand<'CliArg'>();
 
 export type CliArg = z.infer<typeof CliArgSchema>;
 
+export const QA_LOCK_WAIT_MAX_SECONDS = 86_400;
+
 export const QaLockWaitSchema = z
   .string()
   .regex(/^\d+$/)
-  .transform((seconds) => Number(seconds) * 1_000)
+  .transform(Number)
+  .pipe(z.number().int().max(QA_LOCK_WAIT_MAX_SECONDS))
+  .transform((seconds) => seconds * 1_000)
   .pipe(DurationMsSchema);
 
 export type CliIo = {

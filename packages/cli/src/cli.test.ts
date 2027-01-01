@@ -1399,10 +1399,17 @@ describe('runCli の qa seed', () => {
 
   it.each(
     ['run', 'seed'].flatMap((subcommand) =>
-      ['--wait=', '--wait=abc', '--wait=-1', '--wait=1.5', '--wait=1e3'].map((wait) => ({
-        subcommand,
-        wait,
-      })),
+      [
+        '--wait=',
+        '--wait=abc',
+        '--wait=-1',
+        '--wait=-0',
+        '--wait=1.5',
+        '--wait=1e3',
+        '--wait=86401',
+        '--wait=9007199254741',
+        '--wait=99999999999999999999999999',
+      ].map((wait) => ({ subcommand, wait })),
     ),
   )('qa $subcommand $wait は、QA を始めずに invalid_options (exit 2) を返す', async (params) => {
     const { cwd, homeDir, io, read } = createSeedIo();
@@ -1413,12 +1420,35 @@ describe('runCli の qa seed', () => {
     expect(exitCode).toBe(2);
     expect(JSON.parse(stdout)).toMatchObject({
       command: `keel qa ${params.subcommand}`,
-      error: { code: 'invalid_options', message: expect.stringContaining('--wait') },
+      error: {
+        code: 'invalid_options',
+        message: expect.stringContaining('--wait には 0 から 86400 までの整数'),
+      },
     });
     expect([existsSync(join(cwd, '.keel')), existsSync(join(homeDir, '.keel'))]).toEqual([
       false,
       false,
     ]);
+  });
+
+  it.each(['run', 'seed'])(
+    'qa %s --wait=86400 は、上限ちょうどなので QA を始める',
+    async (subcommand) => {
+      const { cwd, io, read } = createSeedIo();
+
+      await runCli(['qa', subcommand, '--json', '--cwd', cwd, '--wait=86400'], io);
+
+      expect(read().stdout).not.toContain('invalid_options');
+      expect(existsSync(join(cwd, '.keel'))).toBe(true);
+    },
+  );
+
+  it.each(['run', 'seed'])('qa %s の --help に、--wait の上限の秒数を出す', async (subcommand) => {
+    const { io, read } = createSeedIo();
+
+    await runCli(['qa', subcommand, '--help'], io);
+
+    expect(read().stdout).toContain('86400');
   });
 
   it('--json なしでは人間向けの要約を出力する', async () => {

@@ -1,13 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { parseQaDatabasePorts, verifyQaDatabasePort } from './qa-database-port.ts';
-import { QaDatabaseServiceSchema, QaPublishedAddressesSchema } from './qa-database-port.type.ts';
+import {
+  QaDatabaseServiceSchema,
+  QaPublishedAddressesSchema,
+  type QaPublishedPort,
+} from './qa-database-port.type.ts';
 import { QaDatabaseUrlSchema } from './qa-env.type.ts';
 
-const verify = (databaseUrl: string, published: string) =>
+const verifyPublished = (databaseUrl: string, published: QaPublishedPort) =>
   verifyQaDatabasePort({
     databaseUrl: QaDatabaseUrlSchema.parse(databaseUrl),
     service: QaDatabaseServiceSchema.parse('postgres'),
-    published: QaPublishedAddressesSchema.parse(published),
+    published,
+  });
+
+const verify = (databaseUrl: string, output: string) =>
+  verifyPublished(databaseUrl, {
+    kind: 'published',
+    addresses: QaPublishedAddressesSchema.parse(output),
   });
 
 describe('parseQaDatabasePorts', () => {
@@ -83,9 +93,42 @@ describe('verifyQaDatabasePort', () => {
   it.each([
     { label: '空の出力', published: '' },
     { label: '公開していないときの :0', published: ':0\n' },
-  ])('$label では、同じ DB だと確かめられないので止める', ({ published }) => {
+    { label: 'コロンの無い行', published: '5432\n' },
+    { label: 'ポートの後に文字が続く行', published: '0.0.0.0:5432 (tcp)\n' },
+  ])('$label では、公開していないと示して止める', ({ published }) => {
+    const failure = verify(
+      'postgresql://keel@127.0.0.1:5432/keel_qa',
+      published,
+    )._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject({ exitCode: 2, code: 'database_port_mismatch' });
+    expect(failure.message).toContain('サービス postgres は 5432 番を公開していません');
+  });
+
+  it('公開していないと分かっていれば、公開していないと示して止める', () => {
+    const failure = verifyPublished('postgresql://keel@127.0.0.1:5432/keel_qa', {
+      kind: 'unpublished',
+    })._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject({ exitCode: 2, code: 'database_port_mismatch' });
+    expect(failure.message).toContain('サービス postgres は 5432 番を公開していません');
+  });
+
+  it('行末が CRLF でも、2 行目のポートと一致する', () => {
     expect(
-      verify('postgresql://keel@127.0.0.1:5432/keel_qa', published)._unsafeUnwrapErr(),
-    ).toMatchObject({ exitCode: 2, code: 'database_port_mismatch' });
+      verify(
+        'postgresql://keel@127.0.0.1:5432/keel_qa',
+        '0.0.0.0:5433\r\n[::]:5432\r\n',
+      )._unsafeUnwrap(),
+    ).toBeUndefined();
+  });
+
+  it('公開しているポートは、同じものを 1 度だけ、違うものは全部、文に出す', () => {
+    const failure = verify(
+      'postgresql://keel@127.0.0.1:5432/keel_qa',
+      '0.0.0.0:5433\n[::]:5433\n127.0.0.1:5434\n',
+    )._unsafeUnwrapErr();
+
+    expect(failure.message).toContain('公開しているポートは 5433, 5434 です');
   });
 });

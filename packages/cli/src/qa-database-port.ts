@@ -2,17 +2,22 @@ import { err, ok, type Result } from 'neverthrow';
 import { type Port, PortSchema } from './featuremap.type.ts';
 import type { QaFailure } from './qa.type.ts';
 import {
+  type QaDatabaseHost,
+  QaDatabaseHostSchema,
   type QaDatabasePort,
   QaDatabasePortSchema,
   type QaDatabasePorts,
   type QaDatabaseService,
-  type QaPublishedAddresses,
+  type QaDatabaseTarget,
+  type QaPublishedPort,
 } from './qa-database-port.type.ts';
 import type { QaDatabaseUrl } from './qa-env.type.ts';
 import { newQaFailure } from './qa-guard.ts';
 
 export const POSTGRES_PORT: QaDatabasePort = QaDatabasePortSchema.parse('5432');
 const UNPUBLISHED_PORT = '0';
+
+const newDatabaseHost = (host: string): QaDatabaseHost => QaDatabaseHostSchema.parse(host);
 
 const newDatabasePort = (port: Port): QaDatabasePort => QaDatabasePortSchema.parse(String(port));
 
@@ -30,33 +35,46 @@ const parseDatabasePort = (port: string): Result<QaDatabasePort, QaFailure> => {
       );
 };
 
-export const parseQaDatabasePorts = (
+export const parseQaDatabaseTarget = (
   databaseUrl: QaDatabaseUrl,
-): Result<QaDatabasePorts, QaFailure> => {
+): Result<QaDatabaseTarget, QaFailure> => {
   const parsed = URL.parse(databaseUrl);
   if (parsed === null) {
     return err(configFailure('DATABASE_URL を URL として解釈できません'));
   }
   const writtenPort = parsed.port === '' ? POSTGRES_PORT : parsed.port;
+  const queryHost = parsed.searchParams.getAll('host').at(-1);
   const queryPort = parsed.searchParams.getAll('port').at(-1) ?? writtenPort;
   return parseDatabasePort(writtenPort).andThen((written) =>
-    parseDatabasePort(queryPort).map((effective) => ({ written, effective })),
+    parseDatabasePort(queryPort).map((effective) => ({
+      urlHost: newDatabaseHost(parsed.hostname),
+      queryHost: queryHost === undefined ? null : newDatabaseHost(queryHost),
+      ports: { written, effective },
+    })),
   );
 };
 
-const readPublishedPorts = (published: QaPublishedAddresses): readonly string[] => [
-  ...new Set(
-    published
-      .split('\n')
-      .flatMap((address) => /:(\d+)$/.exec(address.trim())?.[1] ?? [])
-      .filter((port) => port !== UNPUBLISHED_PORT),
-  ),
-];
+export const parseQaDatabasePorts = (
+  databaseUrl: QaDatabaseUrl,
+): Result<QaDatabasePorts, QaFailure> =>
+  parseQaDatabaseTarget(databaseUrl).map(({ ports }) => ports);
+
+const readPublishedPorts = (published: QaPublishedPort): readonly string[] =>
+  published.kind === 'unpublished'
+    ? []
+    : [
+        ...new Set(
+          published.addresses
+            .split('\n')
+            .flatMap((address) => /:(\d+)$/.exec(address.trim())?.[1] ?? [])
+            .filter((port) => port !== UNPUBLISHED_PORT),
+        ),
+      ];
 
 export const verifyQaDatabasePort = (params: {
   readonly databaseUrl: QaDatabaseUrl;
   readonly service: QaDatabaseService;
-  readonly published: QaPublishedAddresses;
+  readonly published: QaPublishedPort;
 }): Result<void, QaFailure> => {
   const { databaseUrl, service, published } = params;
   return parseQaDatabasePorts(databaseUrl).andThen(({ effective }) => {

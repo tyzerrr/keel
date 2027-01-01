@@ -12,7 +12,7 @@ import {
   QaFilePathSchema,
   type QaRunId,
 } from './qa.type.ts';
-import { parseQaDatabasePorts } from './qa-database-port.ts';
+import { parseQaDatabaseTarget } from './qa-database-port.ts';
 import type { QaDatabasePort } from './qa-database-port.type.ts';
 import type { QaDatabaseUrl } from './qa-env.type.ts';
 import { newQaFailure } from './qa-guard.ts';
@@ -81,17 +81,14 @@ const newDatabaseKey = (host: string, port: QaDatabasePort): QaMachineLockKey =>
 const parseDatabaseKeys = (
   databaseUrl: QaDatabaseUrl,
 ): Result<readonly QaMachineLockKey[], QaFailure> =>
-  parseQaDatabasePorts(databaseUrl).map(({ written, effective }) => {
-    const parsed = URL.parse(databaseUrl);
-    const urlHost = parsed?.hostname ?? '';
-    const queryHost = parsed?.searchParams.getAll('host').at(-1) ?? '';
+  parseQaDatabaseTarget(databaseUrl).map(({ urlHost, queryHost, ports }) => {
     const host = decodeHost(urlHost).match(
       (decoded) => decoded,
       () => urlHost,
     );
     return [
-      newDatabaseKey(host, written),
-      newDatabaseKey(queryHost === '' ? host : queryHost, effective),
+      newDatabaseKey(host, ports.written),
+      newDatabaseKey(queryHost === null || queryHost === '' ? host : queryHost, ports.effective),
     ];
   });
 
@@ -309,6 +306,27 @@ const removeDeadLeftovers = (
     });
 };
 
+const newLockPaths = ({
+  locksDir,
+  keys,
+}: Pick<QaMachineLockRequest, 'locksDir' | 'keys'>): readonly QaFilePath[] =>
+  [...new Set(keys)].toSorted().map((key) => newFilePath(join(locksDir, `${key}.lock`)));
+
+export const requireFreeQaMachineLocks = (
+  request: QaMachineLockRequest,
+  { isProcessAlive }: Pick<QaMachineLockDeps, 'isProcessAlive'>,
+): Result<void, QaFailure> =>
+  newLockPaths(request).reduce<Result<void, QaFailure>>(
+    (free, path) =>
+      free.andThen(() =>
+        readOwner(path).match(
+          (owner) => (isProcessAlive(owner.pid) ? err(busyFailure(path, owner)) : ok(undefined)),
+          (reason) => (reason === 'missing' ? ok(undefined) : err(unreadableFailure(path))),
+        ),
+      ),
+    ok(undefined),
+  );
+
 export const acquireQaMachineLocks = (
   { locksDir, keys, runId }: QaMachineLockRequest,
   deps: QaMachineLockDeps,
@@ -326,21 +344,18 @@ export const acquireQaMachineLocks = (
   return ensureLocksDir(locksDir)
     .mapErr(lockIoFailure(locksDir))
     .andThen(() =>
-      [...new Set(keys)]
-        .toSorted()
-        .map((key) => newFilePath(join(locksDir, `${key}.lock`)))
-        .reduce<Result<readonly QaFilePath[], QaFailure>>(
-          (acquired, path) =>
-            acquired.andThen((held) =>
-              acquireLock(path, owner, deps, MAX_ATTEMPTS)
-                .map(() => [...held, path])
-                .mapErr((failure) => {
-                  releaseAll(held);
-                  return failure;
-                }),
-            ),
-          ok([]),
-        ),
+      newLockPaths({ locksDir, keys }).reduce<Result<readonly QaFilePath[], QaFailure>>(
+        (acquired, path) =>
+          acquired.andThen((held) =>
+            acquireLock(path, owner, deps, MAX_ATTEMPTS)
+              .map(() => [...held, path])
+              .mapErr((failure) => {
+                releaseAll(held);
+                return failure;
+              }),
+          ),
+        ok([]),
+      ),
     )
     .map((paths) => {
       removeDeadLeftovers(locksDir, owner, deps);
