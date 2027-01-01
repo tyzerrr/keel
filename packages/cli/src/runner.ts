@@ -25,7 +25,7 @@ import {
 } from './runner.type.ts';
 
 const TIMEOUT_EXIT_CODE = 124;
-const SPAWN_FAILURE_EXIT_CODE = 127;
+export const SPAWN_FAILURE_EXIT_CODE = 127;
 const SIGNAL_EXIT_CODE_BASE = 128;
 const KILL_GRACE_MS = 5_000;
 const DRAIN_GRACE_MS = 1_000;

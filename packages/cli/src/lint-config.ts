@@ -9,7 +9,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
-import { err, ok, Result } from 'neverthrow';
+import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import {
   findExtraConfigs,
   findPackageNameProblems,
@@ -17,14 +17,22 @@ import {
   listProjectFiles,
   readManifest,
 } from './lint-config-files.ts';
+import { findPathCaseProblems } from './lint-config-path-case.ts';
+import { listPathSpellings } from './lint-config-path-listing.ts';
 import { findLooseTsconfigs } from './lint-config-tsconfig.ts';
 import {
   type ConfigTemplate,
   FileContentSchema,
+  type ProjectPath,
   ProjectPathSchema,
   RootPackageJsonSchema,
 } from './lint-config.type.ts';
-import { type CheckResult, CheckResultSchema, type DirectoryPath } from './runner.type.ts';
+import {
+  type CheckResult,
+  CheckResultSchema,
+  type DirectoryPath,
+  type ExecRunner,
+} from './runner.type.ts';
 
 const CONFIG_CHECK = 'config';
 const KEEL_ITSELF_REASON = 'keel 自身は設定テンプレートの配布元のため対象外です';
@@ -257,22 +265,52 @@ const newSkippedForKeelItself = (): Result<CheckResult, InternalError> =>
     stderr: '',
   }).mapErr(newInternalError);
 
-const findLayoutProblems = (
-  cwd: DirectoryPath,
-  templates: readonly ConfigTemplate[],
-): readonly string[] =>
-  listProjectFiles(cwd).match(
-    (files) => [
-      ...findExtraConfigs({ cwd, files, allowed: templates.map(({ path }) => path) }),
-      ...findLooseTsconfigs({ cwd, files }),
-    ],
-    (message) => [message],
+const findLayoutProblems = (params: {
+  readonly cwd: DirectoryPath;
+  readonly files: readonly ProjectPath[];
+  readonly templates: readonly ConfigTemplate[];
+}): readonly string[] => [
+  ...findExtraConfigs({ ...params, allowed: params.templates.map(({ path }) => path) }),
+  ...findLooseTsconfigs(params),
+];
+
+const checkPathSpellings = (params: {
+  readonly cwd: DirectoryPath;
+  readonly diskFiles: readonly ProjectPath[];
+  readonly exec: ExecRunner;
+}): ResultAsync<
+  { readonly exitCode: number; readonly problems: readonly string[] },
+  InternalError
+> =>
+  listPathSpellings(params).map((listed) =>
+    listed.match(
+      (listing) => ({ exitCode: VIOLATION_EXIT_CODE, problems: findPathCaseProblems(listing) }),
+      (message) => ({ exitCode: MISSING_REQUIREMENT_EXIT_CODE, problems: [message] }),
+    ),
+  );
+
+const checkFiles = (params: {
+  readonly cwd: DirectoryPath;
+  readonly exec: ExecRunner;
+  readonly templates: readonly ConfigTemplate[];
+}): ResultAsync<
+  { readonly exitCode: number; readonly problems: readonly string[] },
+  InternalError
+> =>
+  listProjectFiles(params.cwd).match(
+    (files) =>
+      checkPathSpellings({ ...params, diskFiles: files }).map(({ exitCode, problems }) => ({
+        exitCode,
+        problems: [...findLayoutProblems({ ...params, files }), ...problems],
+      })),
+    (message) => okAsync({ exitCode: VIOLATION_EXIT_CODE, problems: [message] }),
   );
 
 const checkProject = (params: {
   readonly cwd: DirectoryPath;
   readonly fix: boolean;
-}): Result<CheckResult, InternalError> =>
+  readonly exec: ExecRunner;
+}): ResultAsync<CheckResult, InternalError> =>
   loadTemplates(params.cwd).match(
     (templates) => {
       const outcomes = templates.map((template) =>
@@ -280,29 +318,29 @@ const checkProject = (params: {
           ? applyTemplate(params.cwd, template)
           : { written: [], problems: checkTemplate(params.cwd, template) },
       );
-      return newConfigResult({
-        exitCode: VIOLATION_EXIT_CODE,
-        written: outcomes.flatMap(({ written }) => written),
-        problems: [
-          ...outcomes.flatMap(({ problems }) => problems),
-          ...findLayoutProblems(params.cwd, templates),
-        ],
-      });
+      return checkFiles({ ...params, templates }).andThen(({ exitCode, problems }) =>
+        newConfigResult({
+          exitCode,
+          written: outcomes.flatMap(({ written }) => written),
+          problems: [...outcomes.flatMap((outcome) => outcome.problems), ...problems],
+        }),
+      );
     },
     (message) =>
       newConfigResult({
         exitCode: MISSING_REQUIREMENT_EXIT_CODE,
         written: [],
         problems: [message],
-      }),
+      }).asyncAndThen((check) => okAsync(check)),
   );
 
 export const runConfigCheck = (params: {
   readonly cwd: DirectoryPath;
   readonly fix: boolean;
-}): Result<readonly CheckResult[], InternalError> => {
+  readonly exec: ExecRunner;
+}): ResultAsync<readonly CheckResult[], InternalError> => {
   if (isKeelItself(params.cwd)) {
-    return newSkippedForKeelItself().map((check) => [check]);
+    return newSkippedForKeelItself().asyncAndThen((check) => okAsync([check]));
   }
-  return isKeelProject(params.cwd) ? checkProject(params).map((check) => [check]) : ok([]);
+  return isKeelProject(params.cwd) ? checkProject(params).map((check) => [check]) : okAsync([]);
 };
