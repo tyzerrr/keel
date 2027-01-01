@@ -20,7 +20,7 @@ import type {
   QaReportAttemptsUnavailable,
 } from './qa-attempts-report.type.ts';
 import { readQaDelta } from './qa-delta.ts';
-import type { QaCheckedDelta, QaDelta } from './qa-delta.type.ts';
+import type { QaDeltaIssue } from './qa-delta.type.ts';
 import { listQaResultIds } from './qa-evidence-build.ts';
 import { redactQaEvidenceText } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
@@ -52,6 +52,7 @@ import {
 import {
   type GhPullRequest,
   GhPullRequestSchema,
+  type QaPostableDelta,
   type QaPostContent,
   type QaPostedEvidence,
   type QaRedactedDelta,
@@ -163,6 +164,16 @@ const BROKEN_RUN_ADVICE = {
   report_unreadable: NEW_COMMIT_ADVICE,
   report_inconsistent: NEW_COMMIT_ADVICE,
 } as const satisfies Readonly<Record<QaBrokenRunReason, string>>;
+
+const FETCH_ADVICE = 'git fetch してから再実行してください';
+
+const DELTA_ADVICE = {
+  git_unavailable: 'git を実行できることを確かめてから、再実行してください',
+  commits_not_comparable: FETCH_ADVICE,
+  diff_unavailable: FETCH_ADVICE,
+  diff_malformed:
+    'git の出力が想定した形ではありません。git を新しくしてから再実行し、直らなければ keel の不具合として報告してください',
+} as const satisfies Readonly<Record<QaDeltaIssue['code'], string>>;
 
 const UNVERIFIABLE_ADVICE = {
   run_not_in_store: RERUN_ADVICE,
@@ -621,16 +632,25 @@ const compareWithHead = (params: {
   readonly cwd: DirectoryPath;
   readonly pullRequest: GhPullRequest;
   readonly testedSha: QaSha;
-}): ResultAsync<QaCheckedDelta, QaReportIssue> => {
+}): ResultAsync<QaReportDestination['delta'], QaReportIssue> => {
   const { exec, cwd, pullRequest, testedSha } = params;
   const commits = { prHeadSha: pullRequest.headRefOid, testedSha };
   return readQaDelta({ cwd, ...commits }, { exec })
-    .map((delta): QaCheckedDelta => ({ ...commits, delta }))
     .mapErr(({ code }) =>
       newIssue(
         'pr_lookup_failed',
-        `PR の head ${pullRequest.headRefOid} と QA 実行コミット ${testedSha} の差分を調べられません（${code}）。git fetch してから再実行してください`,
+        `PR の head ${pullRequest.headRefOid} と QA 実行コミット ${testedSha} の差分を調べられません（${code}）。${DELTA_ADVICE[code]}`,
       ),
+    )
+    .andThen((delta) =>
+      delta.kind === 'other' && delta.reason === 'not_descendant'
+        ? err(
+            newIssue(
+              'pr_head_not_tested',
+              `PR #${pullRequest.number} の head ${pullRequest.headRefOid} は QA 実行コミット ${testedSha} に含まれていません。git replace か grafts で履歴を置き換えているなら外し、head を取り込んで、${RERUN_ADVICE}`,
+            ),
+          )
+        : ok({ ...commits, delta }),
     );
 };
 
@@ -765,8 +785,11 @@ const newRedactedTarget = (
 const newRedactedPath = (path: QaFilePath, redaction: QaEvidenceRedaction): QaRedactedPath =>
   QaRedactedPathSchema.parse(redactQaEvidenceText(path, redaction));
 
-const newRedactedDelta = (delta: QaDelta, redaction: QaEvidenceRedaction): QaRedactedDelta => {
-  if (delta.kind !== 'other' || delta.reason !== 'not_suite_file') {
+const newRedactedDelta = (
+  delta: QaPostableDelta,
+  redaction: QaEvidenceRedaction,
+): QaRedactedDelta => {
+  if (delta.kind !== 'other') {
     return delta;
   }
   const [first, ...rest] = delta.paths;

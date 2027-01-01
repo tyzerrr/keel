@@ -227,9 +227,11 @@ export type QaReportSource = {
   readonly report: QaRunReport;
 };
 
+export type QaPostableDelta = Exclude<QaDelta, { readonly reason: 'not_descendant' }>;
+
 export type QaReportDestination = {
   readonly target: QaReportTarget;
-  readonly delta: QaCheckedDelta;
+  readonly delta: Omit<QaCheckedDelta, 'delta'> & { readonly delta: QaPostableDelta };
   readonly history: QaReportAttemptHistory;
 };
 
@@ -254,10 +256,10 @@ export const QaRedactedPathSchema = QaFilePathSchema.brand<'QaRedactedPath'>();
 
 export type QaRedactedPath = z.infer<typeof QaRedactedPathSchema>;
 
-type QaPathDelta = Extract<QaDelta, { readonly reason: 'not_suite_file' }>;
+type QaPathDelta = Extract<QaPostableDelta, { readonly reason: 'not_suite_file' }>;
 
 export type QaRedactedDelta =
-  | Exclude<QaDelta, QaPathDelta>
+  | Exclude<QaPostableDelta, QaPathDelta>
   | (Omit<QaPathDelta, 'paths'> & {
       readonly paths: readonly [QaRedactedPath, ...QaRedactedPath[]];
     });
