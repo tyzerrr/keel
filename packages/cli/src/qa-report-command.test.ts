@@ -1244,6 +1244,11 @@ describe('runQaReport の印', () => {
 
       expect(mark._unsafeUnwrap()).toMatchObject({
         runId: RUN_ID,
+        testedSha: SHA,
+        qaSha: QA_SHA,
+        pr: 53,
+        prHeadSha: HEAD_SHA,
+        unverifiedDelta: 'suite',
         verdict,
         firstFailRunId,
         evidence: null,
@@ -1253,23 +1258,89 @@ describe('runQaReport の印', () => {
     },
   );
 
-  it.each([
+  const DELTAS = [
     { delta: 'none', prHeadSha: SHA, outputs: {} },
     {
       delta: 'other',
       prHeadSha: HEAD_SHA,
       outputs: { 'diff-tree': { stdout: newRawDiff('apps/api/src/index.ts') } },
     },
-  ])('PR の head との差が $delta なら、印にもそう書く', async ({ delta, prHeadSha, outputs }) => {
-    const view = JSON.stringify({
-      number: 53,
-      url: 'https://github.com/example/app/pull/53',
-      headRefOid: prHeadSha,
-    });
+  ];
 
-    const { mark } = await post({}, {}, { 'gh pr view': { stdout: view }, ...outputs });
+  it.each([
+    ...DELTAS.map((row) => ({ ...row, noEvidence: false })),
+    ...DELTAS.map((row) => ({ ...row, noEvidence: true })),
+  ])(
+    'PR の head との差が $delta なら、印にもそう書く（noEvidence: $noEvidence）',
+    async ({ delta, prHeadSha, outputs, noEvidence }) => {
+      const view = JSON.stringify({
+        number: 53,
+        url: 'https://github.com/example/app/pull/53',
+        headRefOid: prHeadSha,
+      });
 
-    expect(mark._unsafeUnwrap()).toMatchObject({ unverifiedDelta: delta, prHeadSha });
+      const { mark } = await post(
+        { failed: true },
+        { noEvidence },
+        { 'gh pr view': { stdout: view }, ...outputs },
+      );
+
+      expect(mark._unsafeUnwrap()).toMatchObject({ unverifiedDelta: delta, prHeadSha });
+    },
+  );
+
+  const UNMARKABLE_PULL_REQUEST = {
+    'gh pr view': {
+      stdout: JSON.stringify({
+        number: 2 ** 53,
+        url: 'https://github.com/example/app/pull/53',
+        headRefOid: HEAD_SHA,
+      }),
+    },
+  };
+  const MISCOUNTED = { failed: true, coverage: { ...newCoverage([]), total: 9 } };
+
+  it.each([
+    { label: '報告の件数が合わない', params: MISCOUNTED, noEvidence: false, outputs: {} },
+    { label: '報告の件数が合わない', params: MISCOUNTED, noEvidence: true, outputs: {} },
+    {
+      label: 'PR の番号を印に書けない',
+      params: { failed: true },
+      noEvidence: false,
+      outputs: UNMARKABLE_PULL_REQUEST,
+    },
+    {
+      label: 'PR の番号を印に書けない',
+      params: { failed: true },
+      noEvidence: true,
+      outputs: UNMARKABLE_PULL_REQUEST,
+    },
+  ])(
+    '$label（noEvidence: $noEvidence）なら、何も上げずに evidence_invalid とし、コメントしない',
+    async ({ params, noEvidence, outputs }) => {
+      const { result, github, body } = await post(params, { noEvidence }, outputs);
+
+      expect(result).toMatchObject({
+        ok: false,
+        exitCode: 2,
+        markdown: null,
+        posted: null,
+        error: { code: 'evidence_invalid' },
+        evidence: null,
+        mark: null,
+      });
+      expect(body).toBe('');
+      expect(github.uploads.size).toBe(0);
+      expect(github.listCommands()).not.toContain('release create');
+      expect(github.listCommands()).not.toContain('release upload');
+    },
+  );
+
+  it('印を作れない理由と直し方を、失敗の文面に出す', async () => {
+    const { result } = await post({ failed: true }, {}, UNMARKABLE_PULL_REQUEST);
+
+    expect(result.error?.message).toContain('mark_malformed');
+    expect(result.error?.message).toContain('--qa-sha');
   });
 
   it('コメントに失敗したら、書いた本文と同じ印を返し、その前に止まれば null を返す', async () => {
@@ -1459,6 +1530,7 @@ describe('runQaReport の証跡', () => {
       error: { code: 'post_failed', message: expect.stringContaining('証跡は上げてあります') },
       evidence: { status: 'published', method: 'uploaded', url: EVIDENCE_URL },
       attemptHistory: { status: 'evaluated' },
+      mark: null,
     });
     expect(failed.error?.message).toContain('EISDIR');
     expect(failed.error?.message).not.toContain(cwd);

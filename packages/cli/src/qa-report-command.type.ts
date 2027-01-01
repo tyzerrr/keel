@@ -39,7 +39,6 @@ import {
   type QaTriageNotes,
   QaTriageNotesSchema,
 } from './qa-report.type.ts';
-import type { QaReportMarkRequest } from './qa-report-mark.type.ts';
 import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
 
 export const QaRepositoryNameSchema = z
@@ -215,6 +214,11 @@ export type QaReportProgress = {
   readonly mark: QaMarkLine | null;
 };
 
+export type QaPostProgress = QaReportProgress & {
+  readonly attemptHistory: QaReportAttemptHistory;
+  readonly evidence: QaPostedEvidence;
+};
+
 export type QaReportFailure = {
   readonly kind: 'QaReportFailure';
   readonly issue: QaReportIssue;
@@ -250,6 +254,7 @@ export type QaPreviewContent = {
   readonly delta: null;
   readonly attempts: QaReportAttempts;
   readonly evidence: null;
+  readonly mark: null;
 };
 
 export const QaRedactedPathSchema = QaFilePathSchema.brand<'QaRedactedPath'>();
@@ -271,13 +276,12 @@ export type QaPostContent = {
   readonly delta: QaRedactedDelta;
   readonly attempts: QaReportAttemptHistory;
   readonly evidence: QaPostedEvidence;
-  readonly markRequest: QaReportMarkRequest;
+  readonly mark: QaMarkLine;
 };
 
 export type QaReportContent = QaPreviewContent | QaPostContent;
 
 export type QaReportOutcome = {
   readonly rendered: QaRenderedReport;
-  readonly mark: QaMarkLine | null;
   readonly posted: QaReportPosted | null;
 };
