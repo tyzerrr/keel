@@ -13,10 +13,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { type QaSha, QaShaSchema } from './qa.type.ts';
 import { classifyQaDelta, readQaDelta } from './qa-delta.ts';
-import { QaChangedFileSchema, type QaDelta } from './qa-delta.type.ts';
+import {
+  QaChangedFileSchema,
+  type QaDelta,
+  type QaFileMode,
+  QaFileModeSchema,
+} from './qa-delta.type.ts';
 import { QaUnverifiedDeltaSchema } from './qa-mark.type.ts';
 import { runExec } from './runner.ts';
 import {
@@ -34,11 +39,19 @@ const SUBMODULE = '160000';
 const SUITE_FILE = 'e2e/qa/clients.list.qa.spec.ts';
 const APP_FILE = 'apps/api/src/index.ts';
 
+const CHARS = Array.from({ length: 0x300 }, (_, code) => String.fromCharCode(code));
+
 const newChange = (path: string, oldMode = REGULAR, newMode = REGULAR) =>
   QaChangedFileSchema.parse({ path, oldMode, newMode });
 
 const classifyChanges = (...changes: readonly ReturnType<typeof newChange>[]): QaDelta =>
   classifyQaDelta({ relation: 'ahead', changes });
+
+const outside = (...paths: readonly string[]) => ({
+  kind: 'other',
+  reason: 'not_suite_file',
+  paths,
+});
 
 describe('classifyQaDelta', () => {
   it('同じコミットは none', () => {
@@ -83,7 +96,65 @@ describe('classifyQaDelta', () => {
     });
   });
 
-  it.each(['644', '1006440', '10064a', '100648', 'x100644', '100644\n', 'x\n100644'])(
+  it('スイートの中でも、元か先のモードが、無し・通常・実行できるファイルのどれでもなければ other', () => {
+    const digits = Array.from({ length: 8 ** 3 }, (_, index) => index.toString(8).padStart(3, '0'));
+    const modes = new Set([
+      ...digits.map((permission) => `100${permission}`),
+      ...digits.flatMap((type) =>
+        ['000', '644', '755'].map((permission) => `${type}${permission}`),
+      ),
+    ]);
+    const listSuiteModes = (toChange: (mode: string) => ReturnType<typeof newChange>) =>
+      [...modes].filter((mode) => classifyChanges(toChange(mode)).kind === 'suite');
+    const suiteModes = [REGULAR, EXECUTABLE, ABSENT];
+
+    suiteModes.forEach((other) => {
+      expect(listSuiteModes((mode) => newChange(SUITE_FILE, mode, other))).toEqual(suiteModes);
+      expect(listSuiteModes((mode) => newChange(SUITE_FILE, other, mode))).toEqual(suiteModes);
+    });
+  });
+
+  it.each([
+    'e2e/qa-extra/a.ts',
+    'E2E/qa/a.ts',
+    'apps/e2e/qa/a.ts',
+    'e2e/qa/../../apps/a.ts',
+    'e2e/qa/',
+    'e2e/qa',
+  ])('スイートの置き場所に似ているだけの %j は other', (path) => {
+    expect(classifyChanges(newChange(path))).toEqual(outside(path));
+  });
+
+  it('スイートの外の変更が何番目にあっても other', () => {
+    const suite = Array.from({ length: 4 }, (_, index) => newChange(`e2e/qa/${index}.qa.spec.ts`));
+    Array.from({ length: 5 }, (_, at) => at).forEach((at) => {
+      expect(
+        classifyChanges(...suite.slice(0, at), newChange(APP_FILE), ...suite.slice(at)),
+      ).toEqual(outside(APP_FILE));
+    });
+  });
+
+  it('スイートの外のパスは、数を減らさず、順番も重なりも変えずに返す', () => {
+    const paths = Array.from({ length: 1200 }, (_, index) => `apps/${1200 - index}.ts`);
+    const all = [...paths, APP_FILE, APP_FILE, 'apps/1200.ts'];
+    expect(classifyChanges(...all.map((path) => newChange(path)))).toEqual(outside(...all));
+  });
+
+  it('スイートの外のパスは、長くても、文字の組み立て方が違っても、同じ文字のまま返す', () => {
+    const paths = [`apps/${'a'.repeat(5000)}.ts`, 'apps/caf\u00e9.ts', 'apps/cafe\u0301.ts'];
+    paths.forEach((path) => {
+      expect(classifyChanges(newChange(path))).toEqual(outside(path));
+    });
+    expect(new Set(paths).size).toBe(3);
+  });
+
+  it('同じパスの変更が 2 つあれば、どちらの順番でも両方を見る', () => {
+    const link = newChange(SUITE_FILE, REGULAR, LINK);
+    expect(classifyChanges(link, newChange(SUITE_FILE))).toEqual(outside(SUITE_FILE));
+    expect(classifyChanges(newChange(SUITE_FILE), link)).toEqual(outside(SUITE_FILE));
+  });
+
+  it.each(['644', '00644', '1006440', '10064a', '100648', 'x100644', '100644\n', 'x\n100644'])(
     '6 桁の 8 進でないモード %j は、変更として受けない',
     (mode) => {
       expect(
@@ -92,6 +163,18 @@ describe('classifyQaDelta', () => {
       ).toBe(false);
     },
   );
+
+  it('モードに使える文字は、どの桁でも 0 から 7 だけで、変更は後から書き換えられない', () => {
+    Array.from({ length: 6 }, (_, at) => at).forEach((at) => {
+      const accepted = CHARS.filter(
+        (char) =>
+          QaFileModeSchema.safeParse(`${'1'.repeat(at)}${char}${'1'.repeat(5 - at)}`).success,
+      );
+      expect(accepted).toEqual([...'01234567']);
+    });
+    expect(Object.isFrozen(newChange(SUITE_FILE))).toBe(true);
+    expectTypeOf<string>().not.toExtend<QaFileMode>();
+  });
 
   it('知らない項目の付いた変更は受けない', () => {
     expect(
@@ -196,12 +279,6 @@ const forgeParentInCommitGraph = (cwd: string, child: QaSha, parent: QaSha): voi
   chmodSync(file, 0o644);
   writeFileSync(file, graph);
 };
-
-const outside = (...paths: readonly string[]) => ({
-  kind: 'other',
-  reason: 'not_suite_file',
-  paths,
-});
 
 describe('readQaDelta（実際の git）', () => {
   it('同じコミットは none で、git を呼ばない', async () => {
@@ -444,7 +521,11 @@ describe('readQaDelta（実際の git）', () => {
 const HEAD = QaShaSchema.parse('a'.repeat(40));
 const TESTED = QaShaSchema.parse('b'.repeat(40));
 
-type FakeAnswer = { readonly exitCode?: number; readonly stdout?: string };
+type FakeAnswer = {
+  readonly exitCode?: number;
+  readonly stdout?: string;
+  readonly stderr?: string;
+};
 
 const newFakeGit =
   (
@@ -456,7 +537,11 @@ const newFakeGit =
     const commits = params.args
       .filter((arg) => arg.endsWith('^{commit}'))
       .map((arg) => arg.slice(0, -'^{commit}'.length));
-    const { exitCode = 0, stdout = '' } = isCalled('rev-parse')
+    const {
+      exitCode = 0,
+      stdout = '',
+      stderr = '',
+    } = isCalled('rev-parse')
       ? { stdout: commits.join('\n'), ...lookups.resolve }
       : isCalled('merge-base')
         ? { ...lookups.ancestry }
@@ -469,11 +554,12 @@ const newFakeGit =
         durationMs: 1,
         exitCode,
         stdout,
-        stderr: '',
+        stderr,
       }),
     );
   };
 
+const SUBCOMMANDS = ['rev-parse', 'merge-base', 'diff-tree'];
 const OBJECTS = `${'c'.repeat(40)} ${'d'.repeat(40)}`;
 
 const newRawHeader = (newPart: (part: string, index: number) => string): string =>
@@ -533,11 +619,77 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     expect(result._unsafeUnwrapErr()).toEqual({ code: 'git_unavailable' });
   });
 
-  it('git が見つからなければ、コミットが無いとは言わずに git_unavailable', async () => {
-    const result = await read(request, (params) =>
-      newFakeGit({ exitCode: 127 })({ ...params, args: [] }),
-    );
+  it.each([
+    ['rev-parse', ['rev-parse']],
+    ['merge-base', ['rev-parse', 'merge-base']],
+    ['diff-tree', ['rev-parse', 'merge-base', 'diff-tree']],
+  ])('%s だけを実行できなくても git_unavailable で、先へ進まない', async (broken, expected) => {
+    const called: string[] = [];
+    const result = await read(request, (params) => {
+      const subcommand = SUBCOMMANDS.find((name) => params.args.some((arg) => arg === name)) ?? '';
+      called.push(subcommand);
+      return subcommand === broken
+        ? errAsync(newInternalError('spawn failed'))
+        : newFakeGit({})(params);
+    });
     expect(result._unsafeUnwrapErr()).toEqual({ code: 'git_unavailable' });
+    expect(called).toEqual(expected);
+  });
+
+  it.each([
+    {
+      name: 'コミットの ID の確かめ',
+      newGit: (answer: FakeAnswer) => newFakeGit({}, { resolve: answer }),
+      codeOf: () => 'commits_not_comparable',
+    },
+    {
+      name: '祖先の判定',
+      newGit: (answer: FakeAnswer) => newFakeGit({}, { ancestry: answer }),
+      codeOf: (exitCode: number) => (exitCode === 1 ? 'not_descendant' : 'commits_not_comparable'),
+    },
+    {
+      name: '差分',
+      newGit: (answer: FakeAnswer) =>
+        newFakeGit({ stdout: newRawChange('c'.repeat(40), 'd'.repeat(40)), ...answer }),
+      codeOf: () => 'diff_unavailable',
+    },
+  ])(
+    '$name の git が 0 のほかで終われば、どの終了コードでも、答えが読めても成功と読まない',
+    async ({ newGit, codeOf }) => {
+      const exitCodes = Array.from({ length: 300 }, (_, index) => index + 1);
+      const codes = await Promise.all(
+        exitCodes.map(async (exitCode) =>
+          (await read(request, newGit({ exitCode }))).match(
+            (delta) => (delta.kind === 'other' ? delta.reason : delta.kind),
+            ({ code }) => code,
+          ),
+        ),
+      );
+      expect(codes).toEqual(
+        exitCodes.map((exitCode) => (exitCode === 127 ? 'git_unavailable' : codeOf(exitCode))),
+      );
+    },
+  );
+
+  it('標準エラー出力は、答えとして読まない', async () => {
+    const ids = `${HEAD}\n${TESTED}`;
+    const unresolved = newFakeGit({}, { resolve: { stdout: '', stderr: ids } });
+    expect((await read(request, unresolved))._unsafeUnwrapErr()).toEqual({
+      code: 'commits_not_comparable',
+    });
+    const warning = { stderr: `:100644 100644 ${OBJECTS} M\0${APP_FILE}\0` };
+    const warned = newFakeGit(warning, { resolve: warning, ancestry: warning });
+    expect((await read(request, warned))._unsafeUnwrap()).toEqual({ kind: 'suite' });
+  });
+
+  it('祖先の判定は、出力でなく終了コードで決める', async () => {
+    const answers = [{ stdout: 'x' }, { exitCode: 1, stdout: HEAD }];
+    const deltas = await Promise.all(
+      answers.map(async (ancestry) =>
+        (await read(request, newFakeGit({}, { ancestry })))._unsafeUnwrap(),
+      ),
+    );
+    expect(deltas).toEqual([{ kind: 'suite' }, { kind: 'other', reason: 'not_descendant' }]);
   });
 
   it.each([
@@ -561,22 +713,6 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     expect(result._unsafeUnwrapErr()).toEqual({ code: 'commits_not_comparable' });
   });
 
-  it.each([1, 2, 126, 128])(
-    'コミットの ID を確かめる git が %i で終われば、答えが合っていても失敗',
-    async (exitCode) => {
-      const result = await read(request, newFakeGit({}, { resolve: { exitCode } }));
-      expect(result._unsafeUnwrapErr()).toEqual({ code: 'commits_not_comparable' });
-    },
-  );
-
-  it.each([2, 126, 128])(
-    '祖先の判定が %i で終われば、「含まない」と読まずに失敗',
-    async (exitCode) => {
-      const result = await read(request, newFakeGit({}, { ancestry: { exitCode } }));
-      expect(result._unsafeUnwrapErr()).toEqual({ code: 'commits_not_comparable' });
-    },
-  );
-
   it('一方がもう一方の前半と同じ ID でも、同じコミットとは読まない', async () => {
     const prefix = QaShaSchema.parse('a'.repeat(40));
     const long = QaShaSchema.parse('a'.repeat(64));
@@ -589,9 +725,14 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     expect(kinds).toEqual([{ kind: 'suite' }, { kind: 'suite' }]);
   });
 
-  it('差分を取れなければ diff_unavailable', async () => {
-    const result = await read(request, newFakeGit({ exitCode: 128 }));
-    expect(result._unsafeUnwrapErr()).toEqual({ code: 'diff_unavailable' });
+  it('64 桁の ID でも、祖先でなければ other', async () => {
+    const long = {
+      cwd: '/repo',
+      prHeadSha: QaShaSchema.parse('a'.repeat(64)),
+      testedSha: QaShaSchema.parse('b'.repeat(64)),
+    };
+    const result = await read(long, newFakeGit({}, { ancestry: { exitCode: 1 } }));
+    expect(result._unsafeUnwrap()).toEqual({ kind: 'other', reason: 'not_descendant' });
   });
 
   it('64 桁の ID の差分も読める', async () => {
@@ -611,15 +752,77 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     );
   });
 
-  it.each([...'BCEFGHIJKLNOPQRSUVWXYZadmt*?1'])(
-    '知らない状態の文字 %s は、変更と読まずに diff_malformed',
-    async (status) => {
-      const stdout = `:100644 100644 ${OBJECTS} ${status}\0${SUITE_FILE}\0`;
-      expect((await read(request, newFakeGit({ stdout })))._unsafeUnwrapErr()).toEqual({
-        code: 'diff_malformed',
-      });
+  it('状態の文字は A・D・M・T だけを読み、ほかの 1 文字はどれも diff_malformed', async () => {
+    const letters = Array.from({ length: 0x180 }, (_, code) => String.fromCharCode(code));
+    const results = await Promise.all(
+      letters.map(async (status) => {
+        const stdout = `:100644 100644 ${OBJECTS} ${status}\0${SUITE_FILE}\0`;
+        return (await read(request, newFakeGit({ stdout }))).match(
+          ({ kind }) => kind,
+          ({ code }) => code,
+        );
+      }),
+    );
+    expect(letters.filter((_, index) => results[index] === 'suite')).toEqual(['A', 'D', 'M', 'T']);
+    expect(new Set(results)).toEqual(new Set(['suite', 'diff_malformed']));
+  });
+
+  it.each([40, 64])(
+    '見出しの ID（%i 桁）に使える文字は、0 から 9 と a から f だけ',
+    async (length) => {
+      const other = 'd'.repeat(length);
+      const acceptedIn = async (toChange: (id: string) => string) => {
+        const results = await Promise.all(
+          CHARS.map((char) =>
+            read(request, newFakeGit({ stdout: toChange(`${'c'.repeat(length - 1)}${char}`) })),
+          ),
+        );
+        return CHARS.filter((_, index) => results[index]?.isOk());
+      };
+      expect(await acceptedIn((id) => newRawChange(id, other))).toEqual([...'0123456789abcdef']);
+      expect(await acceptedIn((id) => newRawChange(other, id))).toEqual([...'0123456789abcdef']);
     },
   );
+
+  it.each([LINK, SUBMODULE, '100664'])(
+    '差分の元と先のどちらのモードが %s でも other',
+    async (mode) => {
+      const deltas = await Promise.all(
+        [`${mode} ${REGULAR}`, `${REGULAR} ${mode}`].map(async (modes) => {
+          const stdout = `:${modes} ${OBJECTS} T\0${SUITE_FILE}\0`;
+          return (await read(request, newFakeGit({ stdout })))._unsafeUnwrap();
+        }),
+      );
+      expect(deltas).toEqual([outside(SUITE_FILE), outside(SUITE_FILE)]);
+    },
+  );
+
+  it('差分のパスは、空白・改行・引用符・見出しに似た形もそのまま返し、1 つも落とさない', async () => {
+    const paths = [
+      ' apps/a.ts ',
+      'apps/\nb.ts',
+      '"apps/c.ts"',
+      `:100644 100644 ${OBJECTS} M`,
+      'apps/請求書.ts',
+      ...Array.from({ length: 1200 }, (_, index) => `apps/${index}.ts`),
+    ];
+    const stdout = paths.map((path) => `:100644 100644 ${OBJECTS} M\0${path}\0`).join('');
+    expect((await read(request, newFakeGit({ stdout })))._unsafeUnwrap()).toEqual(
+      outside(...paths),
+    );
+  });
+
+  it('何番目の見出しが読めなくても diff_malformed', async () => {
+    const valid = `:100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`;
+    const broken = `:100644 100644 ${OBJECTS} X\0${SUITE_FILE}\0`;
+    const issues = await Promise.all(
+      [0, 1, 2, 3].map(async (at) => {
+        const records = [0, 1, 2, 3].map((index) => (index === at ? broken : valid));
+        return (await read(request, newFakeGit({ stdout: records.join('') })))._unsafeUnwrapErr();
+      }),
+    );
+    expect(issues).toEqual([0, 1, 2, 3].map(() => ({ code: 'diff_malformed' })));
+  });
 
   it.each([
     ['パスが無い', `:100644 100644 ${OBJECTS} M\0`],
@@ -648,6 +851,15 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     ['見出しの後に別の行がある', `:100644 100644 ${OBJECTS} M\nx\0${SUITE_FILE}\0`],
     ['見出しの前に空白がある', ` :100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
     ['見出しの後に空白がある', `:100644 100644 ${OBJECTS} M \0${SUITE_FILE}\0`],
+    ['見出しの前に改行がある', `\n:100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
+    ['見出しの後に改行がある', `:100644 100644 ${OBJECTS} M\n\0${SUITE_FILE}\0`],
+    ['出力の後ろに改行がある', `:100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0\n`],
+    ['出力の前に区切りがある', `\0:100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
+    ['空の欄が 2 つだけの', '\0\0'],
+    ['変更の後に空の欄が 2 つある', `:100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0\0\0`],
+    ['区切りが 1 つだけの', '\0'],
+    ['改行だけの', '\n'],
+    ['空白だけの', ' '],
     ['見出しのコロンが無い', `100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
     ['見出しのコロンが 2 つある', `::100644 100644 ${OBJECTS} M\0${SUITE_FILE}\0`],
     ['状態が無い', `:100644 100644 ${OBJECTS} \0${SUITE_FILE}\0`],
