@@ -1,17 +1,22 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { InternalError } from '@keel/runtime';
 import { Result, type ResultAsync } from 'neverthrow';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   CheckResultSchema,
-  CommandNameSchema,
-  DirectoryPathSchema,
+  ToolBinNameSchema,
   type CheckResult,
+  type CommandName,
   type ExecParams,
+  type ToolBinName,
 } from './runner.type.ts';
+
+const cliBinDir = resolve(import.meta.dirname, '..', 'node_modules', '.bin');
+
+const asciiChars = Array.from({ length: 128 }, (_, code) => String.fromCharCode(code));
 
 const tempDirs: string[] = [];
 
@@ -183,28 +188,89 @@ describe('CheckResultSchema', () => {
   });
 });
 
-describe('resolveBin', () => {
-  it('対象ディレクトリの node_modules/.bin に存在するバイナリを優先して返す', () => {
-    const cwd = createTempDir();
-    const binDir = join(cwd, 'node_modules', '.bin');
-    mkdirSync(binDir, { recursive: true });
-    const binPath = join(binDir, 'custom-tool');
-    writeFileSync(binPath, '');
+describe('ToolBinNameSchema', () => {
+  it.each([
+    '../eslint',
+    'a/b',
+    '/abs/eslint',
+    '',
+    '..',
+    '.bin',
+    'a\\b',
+    'eslint\n',
+    'ESLint',
+    'es lint',
+    '-eslint',
+    '7zip',
+    'Eslint',
+    'esLint',
+    'a.b',
+    'es_lint',
+  ])('道具の名前として %j を断る', (name) => {
+    expect(ToolBinNameSchema.safeParse(name).success).toBe(false);
+  });
 
-    expect(resolveBin(DirectoryPathSchema.parse(cwd), CommandNameSchema.parse('custom-tool'))).toBe(
-      binPath,
+  it.each(['biome', 'oxlint', 'eslint', 'depcruise', 'ls-lint', 'a', 'tool2'])(
+    '道具の名前として %j を受け付ける',
+    (name) => {
+      expect(ToolBinNameSchema.safeParse(name).success).toBe(true);
+    },
+  );
+
+  it('先頭に置ける ASCII の文字は、英小文字だけである', () => {
+    const accepted = asciiChars.filter((char) => ToolBinNameSchema.safeParse(`${char}a`).success);
+
+    expect(accepted).toEqual([...'abcdefghijklmnopqrstuvwxyz']);
+  });
+
+  it('2 文字目に置ける ASCII の文字は、ハイフン・数字・英小文字だけである', () => {
+    const accepted = asciiChars.filter((char) => ToolBinNameSchema.safeParse(`a${char}`).success);
+
+    expect(accepted).toEqual([...'-0123456789abcdefghijklmnopqrstuvwxyz']);
+  });
+
+  it('2 文字目から 9 文字目までのどの位置でも、置ける ASCII の文字はハイフン・数字・英小文字だけである', () => {
+    const base = 'ls-lint2';
+    const acceptedByPosition = Array.from({ length: base.length }, (_, index) =>
+      asciiChars
+        .filter(
+          (char) =>
+            ToolBinNameSchema.safeParse(
+              `${base.slice(0, index + 1)}${char}${base.slice(index + 1)}`,
+            ).success,
+        )
+        .join(''),
+    );
+
+    expect(acceptedByPosition).toEqual(
+      Array.from({ length: 8 }, () => '-0123456789abcdefghijklmnopqrstuvwxyz'),
     );
   });
 
-  it('いずれの node_modules/.bin にも見つからない場合はバイナリ名をそのまま返す', () => {
-    const cwd = createTempDir();
+  it.each(['éa', 'aé', 'ｅa', 'aｅ', 'a１'])('ASCII の外の文字を含む %j を断る', (name) => {
+    expect(ToolBinNameSchema.safeParse(name).success).toBe(false);
+  });
+});
 
-    expect(
-      resolveBin(
-        DirectoryPathSchema.parse(cwd),
-        CommandNameSchema.parse('definitely-missing-keel-tool'),
-      ),
-    ).toBe('definitely-missing-keel-tool');
+describe('resolveBin', () => {
+  it('道具の名前だけを受け取り、解決済みのパスをもう一度渡せない', () => {
+    expectTypeOf(resolveBin).parameter(0).toEqualTypeOf<ToolBinName>();
+    expectTypeOf<CommandName>().not.toExtend<ToolBinName>();
+  });
+
+  it('CLI 自身の node_modules/.bin にある道具の絶対パスを返す', () => {
+    expect(resolveBin(ToolBinNameSchema.parse('eslint'))._unsafeUnwrap()).toBe(
+      join(cliBinDir, 'eslint'),
+    );
+  });
+
+  it('CLI 自身の node_modules/.bin に無い道具は、名前のまま返さず、探した場所と直し方を伝えて失敗にする', () => {
+    const result = resolveBin(ToolBinNameSchema.parse('definitely-missing-keel-tool'));
+
+    expect(result._unsafeUnwrapErr()).toEqual({
+      kind: 'NotFound',
+      message: `keel の側に definitely-missing-keel-tool が見つかりません。探した場所: ${cliBinDir}。案件の node_modules/.bin と PATH は使いません。keel のリポジトリで pnpm install を実行してください`,
+    });
   });
 });
 
