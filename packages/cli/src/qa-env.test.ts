@@ -39,6 +39,7 @@ import {
 } from './runner.type.ts';
 
 const RUN_ID = QaRunIdSchema.parse('qr_20261231_090000_abcd1234');
+const GIT_SHA = '1111111111111111111111111111111111111111';
 const RUN_ID_2 = QaRunIdSchema.parse('qr_20261231_090100_ef567890');
 
 const tempDirs: string[] = [];
@@ -69,6 +70,17 @@ const newCheckResult = (name: string, stdout = ''): CheckResult =>
     stderr: '',
   });
 
+const newFailedCheckResult = (name: string, stdout: string): CheckResult =>
+  CheckResultSchema.parse({
+    status: 'failed',
+    ok: false,
+    name,
+    durationMs: 2,
+    exitCode: 128,
+    stdout,
+    stderr: 'fatal',
+  });
+
 const readLockPgids = (cwd: DirectoryPath): readonly number[] =>
   QaLockFileSchema.parse(JSON.parse(readFileSync(join(cwd, '.keel', 'qa.lock'), 'utf8'))).pgids;
 
@@ -78,6 +90,7 @@ const createWorld = (options: {
   readonly health?: (url: QaUrl) => QaHealthProbe;
   readonly config?: unknown;
   readonly onExec?: (params: ExecParams, cwd: DirectoryPath) => void;
+  readonly gitResult?: (name: string) => CheckResult | undefined;
   readonly onSpawn?: (cwd: DirectoryPath) => void;
   readonly openRunDir?: QaOpenRunDir;
   readonly homeDir?: DirectoryPath;
@@ -89,6 +102,7 @@ const createWorld = (options: {
   readonly readHead?: () => string;
   readonly isInterrupted?: () => boolean;
   readonly onKill?: (homeDir: DirectoryPath) => void;
+  readonly unkillable?: boolean;
 }) => {
   const cwd = createTempProject(options.config);
   const homeDir = options.homeDir ?? createTempProject();
@@ -123,8 +137,12 @@ const createWorld = (options: {
       calls.push(params);
       options.onExec?.(params, cwd);
       clock += 5;
+      const gitResult = options.gitResult?.(params.name);
+      if (gitResult !== undefined) {
+        return okAsync(gitResult);
+      }
       if (params.name === 'git-rev-parse') {
-        return okAsync(newCheckResult(params.name, options.readHead?.() ?? '1'.repeat(40)));
+        return okAsync(newCheckResult(params.name, options.readHead?.() ?? GIT_SHA));
       }
       if (params.name === 'docker-compose-ps') {
         return okAsync(newCheckResult(params.name, 'postgres\n'));
@@ -168,7 +186,7 @@ const createWorld = (options: {
       options.onKill?.(homeDir);
       kills.push(request);
       const daemon = daemons.find((candidate) => candidate.pid === request.pgid);
-      if (daemon !== undefined) {
+      if (daemon !== undefined && options.unkillable !== true) {
         daemon.exitCode = ExitCodeSchema.parse(143);
       }
     },
@@ -483,6 +501,29 @@ describe('createQaEnvSession', () => {
       ]);
     },
   );
+
+  it.each([
+    { name: 'git-status', stdout: '?? new.txt\n', ok: true, sha: GIT_SHA, dirty: true },
+    { name: 'git-status-keel', stdout: ' M .keel/a.txt\n', ok: true, sha: GIT_SHA, dirty: true },
+    { name: 'git-status', stdout: '?? new.txt\n', ok: false, sha: GIT_SHA, dirty: false },
+    { name: 'git-status-keel', stdout: ' M .keel/a\n', ok: false, sha: GIT_SHA, dirty: false },
+    { name: 'git-rev-parse', stdout: GIT_SHA, ok: false, sha: null, dirty: false },
+    { name: 'git-rev-parse', stdout: '', ok: true, sha: null, dirty: false },
+  ])(
+    '$name が ok=$ok で $stdout を出したときの git の状態は、sha=$sha・dirty=$dirty',
+    async ({ name, stdout, ok: succeeded, sha, dirty }) => {
+      const result = (succeeded ? newCheckResult : newFailedCheckResult)(name, stdout);
+      const world = createWorld({
+        mode: 'api',
+        gitResult: (step) => (step === name ? result : undefined),
+      });
+
+      await world.session.preparePreflight({ cwd: world.cwd });
+      await world.session.teardown();
+
+      expect(world.session.state().git).toEqual({ sha, dirty });
+    },
+  );
 });
 
 describe('機械全体のロック', () => {
@@ -537,6 +578,19 @@ describe('機械全体のロック', () => {
 
     const allLocks = ['db-localhost-5439.lock', 'port-3101.lock', 'port-4173.lock'];
     expect(heldAtKill).toEqual([allLocks, allLocks]);
+    expect(listMachineLocks(world.homeDir)).toEqual([]);
+  });
+
+  it('起動したプロセスを止められなくても、機械全体のロックは返す', async () => {
+    const world = createWorld({ mode: 'api', unkillable: true });
+
+    await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.appBoot();
+    const held = listMachineLocks(world.homeDir);
+    const result = await world.session.teardown();
+
+    expect(held).toEqual(['db-localhost-5439.lock', 'port-3101.lock']);
+    expect(result._unsafeUnwrapErr()).toMatchObject({ code: 'internal_error', phase: 'TEARDOWN' });
     expect(listMachineLocks(world.homeDir)).toEqual([]);
   });
 
@@ -610,6 +664,27 @@ describe('機械全体のロック', () => {
     expect(log).toContain('acquiredAt=2026-12-31T00:00:00.000Z');
     expect(log).toContain('その実行が残したプロセスは止めていません');
     expect(world.kills).toEqual([]);
+  });
+
+  it('死んだ実行のロックを 2 つ奪ったら、machine-lock.log に 1 行ずつ残す', async () => {
+    const world = createWorld({ mode: 'full' });
+    const locksDir = join(world.homeDir, '.keel', 'locks');
+    mkdirSync(locksDir, { recursive: true });
+    ['port-3101.lock', 'port-4173.lock'].forEach((name) => {
+      writeFileSync(
+        join(locksDir, name),
+        JSON.stringify({ pid: 777, runId: RUN_ID_2, acquiredAt: '2026-12-31T00:00:00.000Z' }),
+      );
+    });
+
+    await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(readFileSync(join(world.runDir, 'machine-lock.log'), 'utf8').split('\n')).toEqual([
+      expect.stringContaining('~/.keel/locks/port-3101.lock'),
+      expect.stringContaining('~/.keel/locks/port-4173.lock'),
+      '',
+    ]);
   });
 
   it('作業ディレクトリのロックを取れなければ、機械全体のロックには触れない', async () => {

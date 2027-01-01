@@ -33,9 +33,11 @@ const ZERO_WIDTH_PATTERN = /\p{Cf}/gu;
 
 const PENDING_LOOKALIKE_PATTERN = /(?:@\s*pending|(?<![A-Za-z0-9_])pending\s*:)/gi;
 
-const PENDING_FOLLOWING_BARE_ID_PATTERN = new RegExp(
-  `(?<=@pending:.*)(?<!@pending:[^\\s\\]]*)(?<![A-Za-z0-9])${QA_ASSUMPTION_ID_SOURCE}(?![A-Za-z0-9])`,
-  'is',
+const PENDING_PREFIX_PATTERN = /@pending:/i;
+
+const PENDING_CHUNK_OR_BARE_ID_PATTERN = new RegExp(
+  `@pending:[^\\s\\]]*|(?<![A-Za-z0-9])(${QA_ASSUMPTION_ID_SOURCE})(?![A-Za-z0-9])`,
+  'gi',
 );
 
 const PENDING_MARKER_IN_QUOTE_PATTERN = new RegExp(
@@ -86,6 +88,15 @@ const extractValidPendingChunkId = (match: RegExpExecArray): string | null => {
   return PENDING_CHUNK_BODY_PATTERN.exec(body)?.[1] ?? null;
 };
 
+const findBareIdAfterPending = (text: string): string | null => {
+  const start = text.search(PENDING_PREFIX_PATTERN);
+  return start === -1
+    ? null
+    : ([...text.slice(start).matchAll(PENDING_CHUNK_OR_BARE_ID_PATTERN)].find(
+        ([, bareId]) => bareId !== undefined,
+      )?.[1] ?? null);
+};
+
 const describeInvalidPendingReason = (title: string): string | null => {
   const candidates = [...title.matchAll(PENDING_IN_TITLE_CANDIDATE_PATTERN)];
   const normalized = title.normalize('NFKC').replace(ZERO_WIDTH_PATTERN, '');
@@ -108,9 +119,9 @@ const describeInvalidPendingReason = (title: string): string | null => {
   ) {
     return `全角・ゼロ幅文字入り・空白入り・@ なしの pending 表記は使えません（${PENDING_FORMAT_HINT}）`;
   }
-  const followingBareIdMatch = PENDING_FOLLOWING_BARE_ID_PATTERN.exec(normalized);
-  if (followingBareIdMatch !== null) {
-    return `@pending より後ろに印のない ID "${followingBareIdMatch[0]}" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`;
+  const bareId = findBareIdAfterPending(normalized);
+  if (bareId !== null) {
+    return `@pending より後ろに印のない ID "${bareId}" があります。ID ごとに印を付ける（@pending:A4 @pending:A5）か、印を文末へ移してください（${PENDING_FORMAT_HINT}）`;
   }
   return null;
 };
