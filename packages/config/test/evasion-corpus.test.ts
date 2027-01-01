@@ -195,11 +195,10 @@ const listOutsideLintStops = (
 
 const runOxlintBatch = (
   cases: readonly LintedCase[],
-): {
-  readonly workspaceDir: string;
-  readonly rulesByCase: ReadonlyMap<string, readonly string[]>;
-} => {
+  workspacesToClean: string[],
+): ReadonlyMap<string, readonly string[]> => {
   const workspaceDir = mkdtempSync(join(tmpdir(), 'keel-evasion-corpus-oxlint-'));
+  workspacesToClean.push(workspaceDir);
   const installedPresetsDir = join(workspaceDir, 'node_modules', '@keel', 'config', 'presets');
   mkdirSync(installedPresetsDir, { recursive: true });
   copyFileSync(join(presetsDir, 'oxlint.json'), join(installedPresetsDir, 'oxlint.json'));
@@ -244,12 +243,7 @@ const runOxlintBatch = (
     rules.add(diagnostic.code);
     grouped.set(caseName, rules);
   }
-  return {
-    workspaceDir,
-    rulesByCase: new Map(
-      [...grouped.entries()].map(([name, rules]) => [name, [...rules].toSorted()]),
-    ),
-  };
+  return new Map([...grouped.entries()].map(([name, rules]) => [name, [...rules].toSorted()]));
 };
 
 const runDepcruiseCase = (item: DepcruiseCase, workspacesToClean: string[]): readonly string[] => {
@@ -303,9 +297,7 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
   const oxlintByCase = new Map<string, readonly string[]>();
 
   beforeAll(() => {
-    const batch = runOxlintBatch(ALL_OXLINT_CASES);
-    workspacesToClean.push(batch.workspaceDir);
-    for (const [name, rules] of batch.rulesByCase) {
+    for (const [name, rules] of runOxlintBatch(ALL_OXLINT_CASES, workspacesToClean)) {
       oxlintByCase.set(name, rules);
     }
   });

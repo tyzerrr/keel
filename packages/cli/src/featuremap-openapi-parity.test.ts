@@ -13,7 +13,7 @@ import {
 } from '@keel/runtime/http';
 import { createFakeKeelDatabase } from '@keel/runtime/testing';
 import { okAsync } from 'neverthrow';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import { extractApiEndpointsWithDiagnostics } from './featuremap-api.ts';
 import { newTsProject } from './featuremap-ast.ts';
@@ -69,12 +69,13 @@ const newParityApp = (): KeelHttpApp =>
 
 const extractOwnSourceEndpoints = (): readonly string[] => {
   const cwd = mkdtempSync(join(tmpdir(), 'keel-fm-parity-'));
+  onTestFinished(() => {
+    rmSync(cwd, { recursive: true, force: true });
+  });
   const routesDir = join(cwd, 'apps', 'api', 'src', 'features', 'clients');
   mkdirSync(routesDir, { recursive: true });
   copyFileSync(import.meta.filename, join(routesDir, 'routes.ts'));
-  const extraction = extractApiEndpointsWithDiagnostics(newTsProject(), cwd);
-  rmSync(cwd, { recursive: true, force: true });
-  return extraction
+  return extractApiEndpointsWithDiagnostics(newTsProject(), cwd)
     ._unsafeUnwrap()
     .allApis.map(({ method, path }) => `${method} ${path}`)
     .toSorted();

@@ -129,13 +129,16 @@ describe('readQaZip', () => {
   });
 
   it('展開後の合計が 256 MiB までの zip は読み、1 バイトでも超えたら読まない', () => {
-    const files = ['a', 'b', 'c', 'd'].map((name) => ({
-      name,
-      content: Buffer.alloc(64 * 1024 * 1024),
-    }));
+    const content = Buffer.alloc(64 * 1024 * 1024);
+    const files: readonly QaZipFixture[] = [
+      { name: 'a', content, stored: true },
+      { name: 'b', content, stored: true },
+      { name: 'c', content, stored: true },
+      { name: 'd', content },
+    ];
 
     expect(readQaZip(newQaZip(files))._unsafeUnwrap()).toHaveLength(4);
-    expect(readQaZip(newQaZip([...files, { name: 'e', content: 'x' }]))._unsafeUnwrapErr()).toBe(
+    expect(readQaZip(newQaZip([{ name: 'e', content: 'x' }, ...files]))._unsafeUnwrapErr()).toBe(
       'zip_unreadable',
     );
   });
