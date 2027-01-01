@@ -1199,6 +1199,34 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
     },
   );
 
+  it('ルートの package.json がサブモジュールなら、凍結の時からでも凍結の後でも、リンクと同じ違反として止める', async () => {
+    const { cwd, qaSha: clean } = createQaRepo();
+    git(cwd, ['rm', '-q', 'package.json']);
+    addSubmodule(cwd, 'package.json');
+    const replaced = commitAll(cwd, 'chore: replace with a submodule');
+
+    expect((await runGuards(cwd, clean))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(describeAddedSubmodules(clean, ['package.json']), ['package.json']),
+    );
+    expect((await runGuards(cwd, replaced))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(describeFrozenSubmodules(replaced, ['package.json']), ['package.json']),
+    );
+  });
+
+  it('凍結の時からルートの package.json がディレクトリなら、変更が無くても止める', async () => {
+    const { cwd } = createQaRepo();
+    rmSync(join(cwd, 'package.json'));
+    mkdirSync(join(cwd, 'package.json'));
+    writeFileSync(join(cwd, 'package.json', 'x.ts'), 'export {};\n');
+    const qaSha = commitAll(cwd, 'qa: freeze a directory');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_config_modified',
+      protectedDiff: ['package.json'],
+    });
+  });
+
   it('凍結の後で足したサブモジュールは、凍結し直さずに戻すよう案内し、外してコミットすると通過する', async () => {
     const { cwd, qaSha } = createQaRepo();
     addSubmodule(cwd, 'e2e/lib');
@@ -2060,6 +2088,15 @@ describe('verifyQaShaGuards (取り寄せたコミットの比較)', () => {
     return failure;
   };
 
+  const expectSuspicionFirst = (message: string, suspicion: string, violation: string): void => {
+    const [first = '', second = ''] = message.split('手元の Git が答えた範囲では');
+    expect(first).toContain(suspicion);
+    expect(first).toContain('凍結し直さず');
+    expect(first).toContain('人に確かめてください');
+    expect(second).toContain('人が確かめるまで凍結し直さないでください');
+    expect(second).toContain(violation);
+  };
+
   const expectPass = async (cwd: DirectoryPath, qaSha: string): Promise<void> => {
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
     expect(listKeelDir(cwd)).toEqual([]);
@@ -2409,13 +2446,76 @@ describe('verifyQaShaGuards (取り寄せたコミットの比較)', () => {
     await expectFailure(cwd, qaSha, UNTRUSTED);
 
     place(cwd, SPEC, 'export [];\n');
-    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+    const failure = await expectFailure(cwd, qaSha, {
       exitCode: 6,
       code: 'protected_e2e_modified',
       protectedDiff: [SPEC],
     });
-    expect(listKeelDir(cwd)).toEqual([]);
+    expectSuspicionFirst(failure.message, '別の場所へ取り寄せられない', SPEC);
   });
+
+  it('凍結したコミットの .git という名前のせいで取り寄せられず、手元に変更もあれば、取り寄せの失敗の案内を先に出す', async () => {
+    const { cwd } = createQaRepo();
+    git(cwd, ['config', 'core.protectHFS', 'false']);
+    place(cwd, 'e2e/qa/.g\u200cit/helper.ts', 'export {};\n');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    place(cwd, SPEC, 'export [];\n');
+
+    const failure = await expectFailure(cwd, qaSha, {
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: expect.arrayContaining([SPEC, 'e2e/qa/.g\u200cit']),
+    });
+    expectSuspicionFirst(failure.message, '別の場所へ取り寄せられない', SPEC);
+  });
+
+  it('取り寄せた側では祖先ではなく、手元に設定の変更もあれば、祖先の違反の案内を先に出す', async () => {
+    const { cwd, qaSha } = createUnrelatedHead();
+    const head = git(cwd, ['rev-parse', 'HEAD']);
+    place(cwd, '.git/info/grafts', `${head} ${git(cwd, ['rev-parse', 'HEAD^'])} ${qaSha}\n`);
+    place(cwd, 'pnpm-workspace.yaml', 'packages: []\n');
+
+    const failure = await expectFailure(cwd, qaSha, {
+      exitCode: 6,
+      code: 'protected_config_modified',
+      protectedDiff: ['pnpm-workspace.yaml'],
+    });
+    expectSuspicionFirst(failure.message, '取り寄せた履歴', 'pnpm-workspace.yaml');
+  });
+
+  it.each([
+    { name: '取り寄せの時間切れ', step: 'fetch', exitCode: 124 },
+    { name: 'git init の失敗', step: 'init', exitCode: 128 },
+    { name: '取り寄せた側の Git の失敗', step: 'diff-tree', exitCode: 128 },
+  ])(
+    '準備ができないだけの失敗（$name）と手元の変更が重なったら、手元の変更の文面を変えない',
+    async ({ step, exitCode }) => {
+      const { cwd, qaSha } = createQaRepo();
+      place(cwd, 'pnpm-workspace.yaml', 'packages: []\n');
+      const expected = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      const failed = CheckResultSchema.parse({
+        status: 'failed',
+        ok: false,
+        name: 'git',
+        durationMs: 1,
+        exitCode,
+        stdout: '',
+        stderr: '',
+      });
+
+      const failure = (
+        await verifyQaShaGuards(
+          { cwd, qaSha: QaShaSchema.parse(qaSha) },
+          {
+            exec: (params) =>
+              params.args.some((arg) => arg === step) ? okAsync(failed) : runExec(params),
+          },
+        )
+      )._unsafeUnwrapErr();
+      expect(expected.code).toBe('protected_config_modified');
+      expect(failure).toEqual(expected);
+    },
+  );
 
   it.each([
     { place: '凍結したコミット', frozen: true },
@@ -2625,9 +2725,9 @@ describe('compareFetchedCommits (2 つのコミットの比較)', () => {
     const headSha = commitTree(cwd, head, [qaSha]);
     git(cwd, ['update-ref', 'HEAD', headSha]);
     const params = { cwd, qaSha: QaShaSchema.parse(qaSha) };
-    const result = await readFetchedCommits(params, { exec: runExec }).andThen((commits) =>
-      compareFetchedCommits(params.qaSha, commits),
-    );
+    const result = await readFetchedCommits(params, { exec: runExec })
+      .mapErr(({ failure }) => failure)
+      .andThen((commits) => compareFetchedCommits(params.qaSha, commits));
     return { result, qaSha };
   };
 
@@ -2839,7 +2939,7 @@ describe('compareFetchedCommits (2 つのコミットの比較)', () => {
     git(cwd, ['init', '-q', '-b', 'main']);
     const failure = (
       await readFetchedCommits({ cwd, qaSha: QaShaSchema.parse('a'.repeat(40)) }, { exec: runExec })
-    )._unsafeUnwrapErr();
+    )._unsafeUnwrapErr().failure;
     expect(failure).toMatchObject({ exitCode: 3, code: 'git_failed' });
     expect(failure.message).toContain('git rev-parse');
   });
@@ -2868,7 +2968,7 @@ describe('compareFetchedCommits (2 つのコミットの比較)', () => {
                 : runExec(params),
           },
         )
-      )._unsafeUnwrapErr();
+      )._unsafeUnwrapErr().failure;
       expect(failure).toMatchObject({ exitCode: 3, code: 'git_failed' });
       expect(failure.message).toContain(`git ${subcommand}`);
       expect(readdirSync(join(cwd, '.keel'))).toEqual([]);

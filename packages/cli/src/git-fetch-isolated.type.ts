@@ -70,6 +70,11 @@ export type GitSnapshotPair = {
   readonly changed: readonly GitTreeEntry['path'][];
 };
 
+export type GitSnapshotFailure<TFailure> = {
+  readonly failure: TFailure;
+  readonly isHistorySuspect: boolean;
+};
+
 export const IsolatedFetchErrorSchema = z
   .object({
     kind: z.enum([

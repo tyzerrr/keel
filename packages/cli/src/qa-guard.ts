@@ -22,6 +22,7 @@ import {
 import type {
   GitCommitId,
   GitSnapshot,
+  GitSnapshotFailure,
   GitSnapshotPair,
   GitTreeEntry,
   IsolatedFetchError,
@@ -1352,10 +1353,13 @@ const readCommittedPackageJson = (
   commit: QaSha | GitCommitId | 'HEAD',
   entries: readonly GitTreeEntry[],
 ): ResultAsync<string | null, QaFailure> => {
-  if (!entries.some(({ path }) => path === 'package.json')) {
+  const isReadable = entries.some(
+    ({ mode, path }) => isInProtectedPath(path, 'package.json') && mode !== SUBMODULE_MODE,
+  );
+  if (!isReadable) {
     return okAsync(null);
   }
-  const args = ['cat-file', 'blob', `${commit}:package.json`];
+  const args = ['cat-file', '-p', `${commit}:package.json`];
   return runGit(deps, gitDir, args).andThen((result) =>
     result.ok ? okAsync(result.stdout) : errAsync(gitFailure(args, result)),
   );
@@ -1537,16 +1541,26 @@ const pickCommitPair = ([frozen, head]: readonly GitCommitId[]): Result<
     ? err({ kind: 'InvalidCommits', message: '比べるコミットが 2 つそろいません' })
     : ok({ frozen, head });
 
+const newSnapshotFailure = (failure: QaFailure): GitSnapshotFailure<QaFailure> => ({
+  failure,
+  isHistorySuspect: failure.code === 'qa_sha_not_ancestor',
+});
+
 export const readFetchedCommits = (
   { cwd, qaSha }: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
   deps: QaGuardDeps,
-): ResultAsync<GitSnapshotPair, QaFailure> =>
+): ResultAsync<GitSnapshotPair, GitSnapshotFailure<QaFailure>> =>
   newFetchParentDir(cwd, qaSha)
     .asyncAndThen((parentDir) =>
-      readHeadCommit(deps, cwd).andThen((headSha) =>
-        fetchCommitsIsolated({ source: cwd, commits: [qaSha, headSha], parentDir }, deps).mapErr(
-          (error) => newFetchFailure(qaSha, error),
-        ),
+      readHeadCommit(deps, cwd).map((headSha) => ({ parentDir, headSha })),
+    )
+    .mapErr(newSnapshotFailure)
+    .andThen(({ parentDir, headSha }) =>
+      fetchCommitsIsolated({ source: cwd, commits: [qaSha, headSha], parentDir }, deps).mapErr(
+        (error) => ({
+          failure: newFetchFailure(qaSha, error),
+          isHistorySuspect: error.kind === 'FetchRejected',
+        }),
       ),
     )
     .andThen(({ repository, commits }) => {
@@ -1563,7 +1577,8 @@ export const readFetchedCommits = (
           removeIsolatedRepository(repository)
             .map(() => snapshots)
             .mapErr((error) => newFetchFailure(qaSha, error)),
-        );
+        )
+        .mapErr(newSnapshotFailure);
     });
 
 const verifyWorkingCopy = (
@@ -1582,14 +1597,24 @@ const verifyWorkingCopy = (
 const reportFetchFailure = (
   params: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
   deps: QaGuardDeps,
-  failure: QaFailure,
+  { failure, isHistorySuspect }: GitSnapshotFailure<QaFailure>,
 ): ResultAsync<never, QaFailure> =>
   ResultAsync.combine([
     readSnapshot(deps, params.cwd, params.qaSha),
     readSnapshot(deps, params.cwd, 'HEAD'),
   ])
     .andThen(([frozen, head]) => verifyWorkingCopy(params, { frozen, head }, deps))
-    .mapErr((violation) => (violation.category === 'guard_violation' ? violation : failure))
+    .mapErr((violation) => {
+      if (violation.category !== 'guard_violation') {
+        return failure;
+      }
+      return isHistorySuspect && !violation.message.startsWith(HIDDEN_ENTRIES_REASON)
+        ? {
+            ...violation,
+            message: `${failure.message} / 手元の Git が答えた範囲では、次の違反も見えます（この違反の案内に「凍結し直してください」とあっても、人が確かめるまで凍結し直さないでください）: ${violation.message}`,
+          }
+        : violation;
+    })
     .andThen(() => errAsync(failure));
 
 export const verifyQaShaGuards = (
