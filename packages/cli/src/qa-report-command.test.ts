@@ -16,14 +16,17 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
-import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { type QaEnv, QaRunArgsSchema, QaRunIdSchema } from './qa.type.ts';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { runCli } from './cli.ts';
+import { type QaEnv, QaRunArgsSchema, QaRunIdSchema, type QaRunReport } from './qa.type.ts';
+import type { QaDelta } from './qa-delta.type.ts';
 import { QaGitShaSchema } from './qa-env.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
-import type { QaReportMarkdown } from './qa-report.type.ts';
+import type { QaReportMarkdown, QaReportTarget, QaTriageNotes } from './qa-report.type.ts';
 import { parseQaReportUsageFailure, runQaReport } from './qa-report-command.ts';
 import {
+  type QaPostContent,
   type QaReportOptionsInput,
   type QaReportResult,
   QaReportResultSchema,
@@ -429,6 +432,26 @@ describe('runQaReport の error.message のローカルパスと秘密の秘匿'
     expect(error?.message).not.toContain(SECRET);
   });
 
+  it('keel qa report は、動いている環境の変数にある秘密を伏せる', async () => {
+    vi.stubEnv('KEEL_TEST_API_TOKEN', SECRET);
+    const { exec } = createExec({ 'gh pr view': { exitCode: 1, stderr: `${SECRET} rejected` } });
+    const outputs: string[] = [];
+    const write = (text: string): void => {
+      outputs.push(text);
+    };
+
+    await runCli(['qa', 'report', '--json', '--cwd', createPostableRun(), '--post-pr', '53'], {
+      stdout: write,
+      stderr: write,
+      setExitCode: () => undefined,
+      exec,
+    });
+    vi.unstubAllEnvs();
+
+    expect(outputs.join('')).toContain(' rejected');
+    expect(outputs.join('')).not.toContain(SECRET);
+  });
+
   it.each([
     { key: 'gh pr view', exitCode: 1 },
     { key: 'merge-base', exitCode: 128 },
@@ -642,18 +665,18 @@ describe('runQaReport の入力検証', () => {
     expect(result.error?.message).toContain('--cwd');
   });
 
-  it('qa-report.md を保存できない場合は InternalError を返し、投稿しない', async () => {
+  it('プレビューの qa-report.md を保存できない場合は InternalError を返す', async () => {
     const cwd = createPostableRun();
     mkdirSync(join(cwd, '.keel', 'qa-runs', RUN_ID, 'qa-report.md'));
     const { exec, calls } = createExec();
 
     const result = await runQaReport(
-      { cwd, postPr: '53' },
+      { cwd },
       { exec, env: {}, homeDir: DirectoryPathSchema.parse(homedir()) },
     );
 
     expect(result._unsafeUnwrapErr().kind).toBe('Internal');
-    expect(calls.map(describeCall).filter((line) => line.includes('comment'))).toEqual([]);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -850,9 +873,19 @@ describe('runQaReport の投稿', () => {
       ...EVIDENCE_COMMANDS.map((name) => ({ name, passEnv: githubEnv })),
       { name: 'gh pr comment', passEnv: githubEnv },
     ]);
-    expect(calls.map(describeCall).join('\n')).not.toMatch(
-      /TOKEN|GH_HOST|GH_CONFIG_DIR|XDG_CONFIG_HOME/,
-    );
+    expect(calls.map(describeCall).join('\n')).not.toMatch(/TOKEN|GH_CONFIG_DIR|XDG_CONFIG_HOME/);
+    expect(
+      calls.map(({ name, args }) => ({ name, host: args.filter((arg) => /GH_HOST/.test(arg)) })),
+    ).toEqual([
+      { name: 'gh pr view', host: [] },
+      { name: 'git merge-base', host: [] },
+      { name: 'git log', host: [] },
+      { name: 'git', host: [] },
+      { name: 'git', host: [] },
+      { name: 'git', host: [] },
+      ...EVIDENCE_COMMANDS.map((name) => ({ name, host: ['GH_HOST=github.com'] })),
+      { name: 'gh pr comment', host: [] },
+    ]);
   });
 
   it('--repo を省略すると gh pr にリポジトリを渡さず、証跡は PR の URL のリポジトリに上げる', async () => {
@@ -1171,6 +1204,141 @@ describe('runQaReport の証跡', () => {
     expect(retried.markdown).toBe(failed.markdown);
   });
 
+  it('投稿に失敗した結果の試行は、上げたまとめの中の履歴から出す', async () => {
+    const cwd = createPostableRun();
+    const store = dirname(realpathSync(join(cwd, '.keel', 'qa-runs', RUN_ID)));
+    const { exec } = createExec({ 'gh pr comment': { exitCode: 1 } });
+    const first = await run(cwd, { postPr: '53' }, exec);
+    mkdirSync(join(store, OLDER_RUN_ID));
+
+    const second = await run(cwd, { run: RUN_ID, postPr: '53' }, exec);
+
+    expect(second).toMatchObject({
+      error: { code: 'post_failed' },
+      evidence: { method: 'reused' },
+      attemptHistory: { status: 'evaluated', brokenRuns: [] },
+    });
+    expect(second.attemptHistory).toEqual(first.attemptHistory);
+  });
+
+  it('上げた後に本文を保存できなければ、証跡の控えを出してコメントせず、やり直しでは上げ直さない', async () => {
+    const cwd = createPostableRun();
+    const markdownFile = join(cwd, '.keel', 'qa-runs', RUN_ID, 'qa-report.md');
+    mkdirSync(markdownFile);
+    const github = createFakeGitHub();
+    const failing = createExec({}, github);
+    const retrying = createExec({}, github);
+
+    const failed = await run(cwd, { postPr: '53' }, failing.exec);
+    rmSync(markdownFile, { recursive: true });
+    const retried = await run(cwd, { postPr: '53' }, retrying.exec);
+
+    expect(failed).toMatchObject({
+      ok: false,
+      exitCode: 3,
+      verdict: 'passed',
+      markdown: null,
+      markdownPath: null,
+      posted: null,
+      error: { code: 'post_failed', message: expect.stringContaining('証跡は上げてあります') },
+      evidence: { status: 'published', method: 'uploaded', url: EVIDENCE_URL },
+      attemptHistory: { status: 'evaluated' },
+    });
+    expect(failed.error?.message).toContain('EISDIR');
+    expect(failed.error?.message).not.toContain(cwd);
+    expect(listCalls(failing.calls, 'gh pr comment')).toHaveLength(0);
+    expect(retried).toMatchObject({ ok: true, posted: { pr: 53 }, evidence: { method: 'reused' } });
+    expect(listCalls(retrying.calls, 'gh release upload')).toHaveLength(0);
+    expect(listCalls(retrying.calls, 'gh pr comment')).toHaveLength(1);
+  });
+
+  it('プロジェクトとホームの絶対パスを、上げる証跡に残さない', async () => {
+    const cwd = createPostableRun();
+    writeFileSync(
+      join(cwd, '.keel', 'qa-runs', RUN_ID, 'api.log'),
+      `open ${cwd}/src/a.ts ${homedir()}/x`,
+    );
+    const github = createFakeGitHub();
+
+    await run(cwd, { postPr: '53' }, createExec({}, github).exec);
+
+    const uploaded = Buffer.from(github.uploads.get(EVIDENCE_NAME) ?? []).toString('utf8');
+    expect(uploaded).toContain('/src/a.ts');
+    [cwd, homedir()].forEach((path) => {
+      expect(uploaded).not.toContain(path);
+    });
+  });
+
+  it('伏せていない判定案・対象・報告は、投稿する本文の材料の型に入らない', () => {
+    expectTypeOf<QaTriageNotes>().not.toExtend<QaPostContent['notes']>();
+    expectTypeOf<QaReportTarget>().not.toExtend<QaPostContent['target']>();
+    expectTypeOf<QaRunReport>().not.toExtend<QaPostContent['report']>();
+    expectTypeOf<QaDelta>().not.toExtend<QaPostContent['delta']>();
+  });
+
+  it.each([
+    {
+      label: '--notes の所見',
+      params: { failed: true },
+      notes: `接続先は ${SECRET} で確認\n\n${NOTES}`,
+      kept: 'で確認',
+    },
+    {
+      label: '--notes の失敗の判定案',
+      params: { failed: true },
+      notes: `${NOTES}- 手順: ${SECRET} を送る\n`,
+      kept: 'を送る',
+    },
+    {
+      label: '--notes の未実施の申告',
+      params: { coverage: newCoverage([OBLIGATION_ID]) },
+      notes: `${WAIVER}- 補足: ${SECRET} が要る\n`,
+      kept: 'が要る',
+    },
+    {
+      label: 'PR の head より先のコミットの件名',
+      params: {},
+      notes: '',
+      outputs: { 'log --format': { stdout: `${SHA}\tfix: ${SECRET} を消す` } },
+      kept: 'を消す',
+    },
+    {
+      label: 'スイートの外で変わったファイルの名前',
+      params: {},
+      notes: '',
+      outputs: {
+        'diff-tree': { stdout: newRawDiff(`apps/${SECRET}/a.ts`, `apps/${SECRET}/b.ts`) },
+      },
+      kept: '/b.ts',
+    },
+  ])(
+    '$labelにある環境変数の秘密を、投稿する本文と JSON に残さない',
+    async ({ params, notes, outputs, kept }) => {
+      const cwd = createPostableRun(params, notes);
+
+      const result = await run(cwd, { notes: 'notes.md', postPr: '53' }, createExec(outputs).exec, {
+        API_TOKEN: SECRET,
+      });
+
+      expect(result).toMatchObject({ ok: true, posted: { pr: 53 } });
+      expect(result.markdown).toContain(kept);
+      expect(JSON.stringify(result).replaceAll('\\', '')).not.toContain(SECRET);
+      expect(readFileSync(join(cwd, result.markdownPath ?? ''), 'utf8')).toBe(result.markdown);
+    },
+  );
+
+  it('未実施の必須ケースの ID にある秘密を伏せても、申告を本文に残す', async () => {
+    const cwd = createPostableRun({ coverage: newCoverage([OBLIGATION_ID]) }, WAIVER);
+
+    const result = await run(cwd, { notes: 'notes.md', postPr: '53' }, createExec().exec, {
+      API_TOKEN: OBLIGATION_ID,
+    });
+
+    expect(result).toMatchObject({ ok: true, verdict: 'passed_with_pending' });
+    expect(result.markdown).toContain('- 理由: 仕様に書かれていない');
+    expect(result.markdown).not.toContain(OBLIGATION_ID);
+  });
+
   it('環境変数の秘密を、本文にも JSON にも証跡にも残さない', async () => {
     const cwd = createPostableRun({ failed: true, message: `Error: ${SECRET} が返った` }, NOTES);
 
@@ -1307,6 +1475,69 @@ describe('runQaReport の証跡', () => {
     expect(result.markdown).toContain('が返った');
     expect(JSON.stringify(result)).not.toContain(SECRET);
   });
+
+  it('--no-evidence でも、--notes とコミットの件名にある環境変数の秘密を、本文と JSON に残さない', async () => {
+    const cwd = createPostableRun(
+      { failed: true },
+      `接続先は ${SECRET} で確認\n\n${NOTES}- 手順: ${SECRET} を送る\n`,
+    );
+    const { exec } = createExec({
+      'log --format': { stdout: `${SHA}\tfix: ${SECRET} を消す` },
+    });
+
+    const result = await run(cwd, { notes: 'notes.md', postPr: '53', noEvidence: true }, exec, {
+      API_TOKEN: SECRET,
+    });
+
+    expect(result).toMatchObject({ ok: true, evidence: { status: 'omitted' } });
+    ['で確認', 'を送る', 'を消す'].forEach((kept) => {
+      expect(result.markdown).toContain(kept);
+    });
+    expect(JSON.stringify(result).replaceAll('\\', '')).not.toContain(SECRET);
+  });
+
+  it('--no-evidence で本文を保存できなければ、証跡に触れずに post_failed とし、コメントしない', async () => {
+    const cwd = createPostableRun({ failed: true }, NOTES);
+    mkdirSync(join(cwd, '.keel', 'qa-runs', RUN_ID, 'qa-report.md'));
+    const { exec, calls } = createExec();
+
+    const result = await run(cwd, { notes: 'notes.md', postPr: '53', noEvidence: true }, exec);
+
+    expect(result).toMatchObject({
+      exitCode: 3,
+      error: { code: 'post_failed', message: expect.stringContaining('本文（qa-report.md）') },
+      evidence: { status: 'omitted' },
+    });
+    expect(result.error?.message).not.toContain('証跡');
+    expect(listCalls(calls, 'gh pr comment')).toHaveLength(0);
+  });
+
+  it.each([
+    { label: '実行 ID', secret: RUN_ID, params: { failed: true }, notes: NOTES },
+    { label: 'QA を実行したコミット', secret: SHA, params: { failed: true }, notes: NOTES },
+    { label: 'QA_SHA', secret: QA_SHA, params: { failed: true }, notes: NOTES },
+    {
+      label: '合格したテストの ID',
+      secret: FAILED_ID,
+      params: { category: 'guard_violation', exitCode: 6 },
+      notes: '',
+    },
+  ])(
+    '--no-evidence で、秘密を伏せると $label が変わるなら、投稿しない',
+    async ({ secret, params, notes }) => {
+      const { exec, calls } = createExec();
+
+      const result = await run(
+        createPostableRun(params, notes),
+        { notes: 'notes.md', postPr: '53', noEvidence: true },
+        exec,
+        { API_TOKEN: secret },
+      );
+
+      expect(result).toMatchObject({ exitCode: 2, error: { code: 'evidence_invalid' } });
+      expect(listCalls(calls, 'gh pr comment')).toHaveLength(0);
+    },
+  );
 
   it('--no-evidence で、秘密を伏せるとテスト ID が変わるなら、投稿しない', async () => {
     const { exec, calls } = createExec();
