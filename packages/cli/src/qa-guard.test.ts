@@ -1187,6 +1187,69 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
   });
 });
 
+describe('verifyQaShaGuards (Git のルートに無い案件)', () => {
+  const describeNestedProject = (prefix: string): string =>
+    `案件が Git のリポジトリのルートに無いため、案件の外にある設定が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。案件を Git のリポジトリのルートに置いてコミットし、そのコミット以降で QA を凍結し直してください: ${prefix}`;
+
+  const createNestedProject = (path: string) => {
+    const { cwd: repoRoot } = createQaRepo();
+    const project = DirectoryPathSchema.parse(join(repoRoot, path));
+    mkdirSync(join(project, 'e2e', 'qa'), { recursive: true });
+    writeJson(join(project, 'package.json'), basePackageJson);
+    writeFileSync(join(project, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'export {};\n');
+    return { repoRoot, project, qaSha: commitAll(repoRoot, 'qa: freeze a nested project') };
+  };
+
+  it.each([['app'], ['projects/請求 書']])(
+    '案件が %s にあれば、何も変えていなくても、置き場所を理由に止める',
+    async (path) => {
+      const { project, qaSha } = createNestedProject(path);
+      const failure = (await runGuards(project, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        exitCode: 6,
+        category: 'guard_violation',
+        code: 'project_not_at_git_root',
+        phase: 'PREFLIGHT',
+        message: describeNestedProject(`${path}/`),
+        protectedDiff: [],
+      });
+    },
+  );
+
+  it('ルートの pnpm-workspace.yaml を変えても、案件の中に違反があっても、先に置き場所を理由に止める', async () => {
+    const { repoRoot, project, qaSha } = createNestedProject('app');
+    writeFileSync(join(repoRoot, 'pnpm-workspace.yaml'), 'packages: []\n');
+    writeFileSync(join(project, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'test.skip();\n');
+    symlinkSync('package.json', join(project, 'linked.json'));
+    commitAll(repoRoot, 'chore: change');
+    git(repoRoot, ['checkout', '-q', '--orphan', 'unrelated']);
+    commitAll(repoRoot, 'chore: unrelated history');
+
+    expect((await runGuards(project, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'project_not_at_git_root',
+      message: describeNestedProject('app/'),
+    });
+  });
+
+  it('リポジトリのルートと、追加した worktree のルートにある案件は通過する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const worktree = DirectoryPathSchema.parse(join(createTempDir('keel-qa-worktree-'), 'feature'));
+    git(cwd, ['worktree', 'add', '-q', worktree]);
+
+    for (const root of [cwd, worktree]) {
+      expect((await runGuards(root, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    }
+  });
+
+  it('Git のリポジトリでなければ git_failed で止める', async () => {
+    const failure = (
+      await runGuards(createTempDir('keel-qa-no-git-'), 'a'.repeat(40))
+    )._unsafeUnwrapErr();
+    expect(failure).toMatchObject({ exitCode: 3, category: 'infra_error', code: 'git_failed' });
+    expect(failure.message).toContain('rev-parse --show-prefix');
+  });
+});
+
 describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
   it('未追跡または gitignore された .keel/qa-seed.json がワークツリーにあるだけなら通過する', async () => {
     const { cwd, qaSha } = createQaRepo();
@@ -1258,27 +1321,6 @@ describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
     expect(failure.message).toContain(taintedQaSha);
     expect(failure.message).toContain('取り直');
     expect(failure.message).not.toContain('コミットから除外してください');
-  });
-
-  it('F3: リポジトリ配下のサブディレクトリ案件でも protectedDiff に同じファイルが 2 通りで重複しない', async () => {
-    const { cwd: repoRoot } = createQaRepo();
-    const appDir = DirectoryPathSchema.parse(join(repoRoot, 'app'));
-    mkdirSync(join(appDir, '.keel'), { recursive: true });
-    writeFileSync(
-      join(appDir, 'package.json'),
-      readFileSync(join(repoRoot, 'package.json'), 'utf8'),
-    );
-    const qaSha = commitAll(repoRoot, 'chore: add sub-app');
-    writeFileSync(join(appDir, '.keel', 'qa-seed.json'), '{"ok":true}\n');
-    commitAll(repoRoot, 'chore: commit sub-app qa-seed');
-
-    const failure = (await runGuards(appDir, qaSha))._unsafeUnwrapErr();
-    expect(failure).toMatchObject({
-      exitCode: 6,
-      category: 'guard_violation',
-      code: 'forbidden_qa_artifact_tracked',
-      protectedDiff: ['.keel/qa-seed.json'],
-    });
   });
 });
 

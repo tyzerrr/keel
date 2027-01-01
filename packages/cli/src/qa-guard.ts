@@ -524,6 +524,28 @@ const newProtectedPaths = (paths: readonly string[]): readonly QaFilePath[] =>
     return parsed.success ? [parsed.data] : [];
   });
 
+const SHOW_PREFIX_ARGS: readonly string[] = ['rev-parse', '--show-prefix'];
+
+const verifyProjectAtGitRoot = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+): ResultAsync<void, QaFailure> =>
+  runGit(deps, cwd, SHOW_PREFIX_ARGS).andThen((result) => {
+    if (!result.ok) {
+      return errAsync(gitFailure(SHOW_PREFIX_ARGS, result));
+    }
+    return result.stdout.length === 0
+      ? okAsync(undefined)
+      : errAsync(
+          newQaFailure({
+            category: 'guard_violation',
+            code: 'project_not_at_git_root',
+            phase: 'PREFLIGHT',
+            message: `案件が Git のリポジトリのルートに無いため、案件の外にある設定が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。案件を Git のリポジトリのルートに置いてコミットし、そのコミット以降で QA を凍結し直してください: ${result.stdout}`,
+          }),
+        );
+  });
+
 const verifyAncestor = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
@@ -925,7 +947,8 @@ export const verifyQaShaGuards = (
   params: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
   deps: QaGuardDeps,
 ): ResultAsync<QaShaGuardReport, QaFailure> =>
-  verifyAncestor(deps, params.cwd, params.qaSha)
+  verifyProjectAtGitRoot(deps, params.cwd)
+    .andThen(() => verifyAncestor(deps, params.cwd, params.qaSha))
     .andThen(() => verifyNoLinksOrSubmodules(deps, params.cwd, params.qaSha))
     .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
     .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha))
