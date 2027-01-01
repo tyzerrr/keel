@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -1047,6 +1048,18 @@ describe('runQaReport の証跡', () => {
     });
     expect(result.markdown).toContain(`(<${EVIDENCE_URL}>)`);
     expect(result.markdown).toContain('| 証跡 |');
+  });
+
+  it('証跡に入れなかったものを、本文と JSON に出す', async () => {
+    const cwd = createPostableRun();
+    const log = join(cwd, '.keel', 'qa-runs', RUN_ID, 'web.log');
+    writeFileSync(log, '');
+    truncateSync(log, 20_000_000);
+
+    const result = await run(cwd, { postPr: '53' });
+
+    expect(result.evidence).toMatchObject({ dropped: [{ reason: 'too_large' }] });
+    expect(result.markdown).toContain('証跡に入れなかったもの: 1 件');
   });
 
   it('プレビューでは証跡を作らず、JSON の evidence を null にする', async () => {
