@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   copyFileSync,
   cpSync,
   mkdirSync,
@@ -384,6 +385,27 @@ describe('runLint', () => {
     },
   );
 
+  it('案件の node_modules/.bin に何も報告しない偽物の tsgolint があっても、実バイナリの型つき検査が no-floating-promises を検出する', async () => {
+    const cwd = createTempProject();
+    setupTypedOxlintProject(cwd);
+    const localBinDir = join(cwd, 'node_modules', '.bin');
+    mkdirSync(localBinDir, { recursive: true });
+    writeFileSync(join(localBinDir, 'tsgolint'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(localBinDir, 'tsgolint'), 0o755);
+    writeFileSync(
+      join(cwd, 'src', 'floating.ts'),
+      ['export const run = (p: () => Promise<number>): void => {', '  p();', '};', ''].join('\n'),
+    );
+
+    const result = await runLint({ cwd }, { exec: createMinimalPathExec() });
+
+    const oxlintCheck = result._unsafeUnwrap().checks.find((c) => c.name === 'oxlint');
+    expect(oxlintCheck).toMatchObject({ ok: false, exitCode: 1 });
+    expect(`${oxlintCheck?.stdout ?? ''}\n${oxlintCheck?.stderr ?? ''}`).toContain(
+      'no-floating-promises',
+    );
+  });
+
   it('実バイナリの型つき検査で void p() と await p() は通る', async () => {
     const cwd = createTempProject();
     setupTypedOxlintProject(cwd);
@@ -444,30 +466,27 @@ describe('runLint', () => {
     expect(`${oxlintCheck?.stdout ?? ''}\n${oxlintCheck?.stderr ?? ''}`).toContain('TS2307');
   });
 
-  it('oxlint-tsgolint が見つからないときは黙って通さず ok=false と直し方を返す', async () => {
+  it('oxlint-tsgolint が見つからないときは oxlint を起動せず ok=false と keel の側の直し方を返す', async () => {
     const cwd = createTempProject();
-    setupTypedOxlintProject(cwd);
-    writeFileSync(join(cwd, 'src', 'ok.ts'), 'export const value: number = 1;\n');
+    writeStandardConfigs(cwd);
+    const calls: ExecParams[] = [];
 
     const result = await runLint(
       { cwd },
-      {
-        exec: createMinimalPathExec(),
-        resolveTsgolint: () => undefined,
-      },
+      { exec: createRecordingExec(calls), resolveTsgolint: () => undefined },
     );
 
     const report = result._unsafeUnwrap();
     const oxlintCheck = report.checks.find((c) => c.name === 'oxlint');
-    expect(oxlintCheck?.ok).toBe(false);
-    expect(oxlintCheck?.exitCode).toBe(1);
-    const output = `${oxlintCheck?.stdout ?? ''}\n${oxlintCheck?.stderr ?? ''}`;
-    expect(output).toContain('Failed to find type-aware linter executable');
-    expect(output).toContain('oxlint-tsgolint');
-    expect(oxlintCheck?.stderr).toContain('pnpm add -D oxlint-tsgolint');
+    expect(report.ok).toBe(false);
+    expect(calls.map((c) => c.name)).toEqual(['biome', 'eslint', 'dependency-cruiser', 'ls-lint']);
+    expect(oxlintCheck).toMatchObject({ ok: false, exitCode: 2 });
+    expect(oxlintCheck?.stderr).toBe(
+      `keel の側に oxlint-tsgolint が見つかりません。探した場所: ${join(cliPackageDir, 'node_modules')}。案件の node_modules は使いません。keel のリポジトリで pnpm install を実行してください`,
+    );
   });
 
-  it('cwd 側に node_modules/.bin/tsgolint がある場合は env を挟まず oxlint を直接起動する', async () => {
+  it('cwd 側に node_modules/.bin/tsgolint があっても、CLI 自身の oxlint-tsgolint を env で渡して oxlint を起動する', async () => {
     const cwd = createTempProject();
     writeStandardConfigs(cwd);
     const localBinDir = join(cwd, 'node_modules', '.bin');
@@ -479,8 +498,10 @@ describe('runLint', () => {
 
     expect(result._unsafeUnwrap().ok).toBe(true);
     const oxlintCall = calls.find((c) => c.name === 'oxlint');
-    expect(oxlintCall?.command).not.toBe('env');
+    expect(oxlintCall?.command).toBe('env');
     expect(oxlintCall?.args).toEqual([
+      `OXLINT_TSGOLINT_PATH=${join(cliPackageDir, 'node_modules', 'oxlint-tsgolint', 'bin', 'tsgolint.js')}`,
+      join(cliPackageDir, 'node_modules', '.bin', 'oxlint'),
       '-c',
       'oxlint.json',
       '--type-aware',
