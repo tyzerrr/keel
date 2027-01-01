@@ -8,6 +8,11 @@ export const FileContentSchema = z.string().brand<'FileContent'>();
 
 export type FileContent = z.infer<typeof FileContentSchema>;
 
+export type PathListing = {
+  readonly source: 'git' | 'disk';
+  readonly files: readonly ProjectPath[];
+};
+
 export const JsonObjectSchema = z.record(z.string(), z.unknown());
 
 export type ConfigTemplate = {
