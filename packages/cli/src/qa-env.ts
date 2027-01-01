@@ -186,6 +186,8 @@ const defaultSleep = (durationMs: DurationMs): ResultAsync<void, never> =>
 
 const defaultIsInterrupted = (): boolean => false;
 
+const defaultOnNotice = (): void => undefined;
+
 const defaultCheckPortAvailable = (port: Port): ResultAsync<boolean, InternalError> =>
   ResultAsync.fromSafePromise(
     new Promise<Result<boolean, InternalError>>((resolvePromise) => {
@@ -290,6 +292,7 @@ export const resolveQaDeps = (deps: QaRunDeps): ResolvedQaDeps => ({
   killProcessGroup: deps.killProcessGroup ?? defaultKillProcessGroup,
   sleep: deps.sleep ?? defaultSleep,
   isInterrupted: deps.isInterrupted ?? defaultIsInterrupted,
+  onNotice: deps.onNotice ?? defaultOnNotice,
   readinessTimeoutMs: deps.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS,
   readinessIntervalMs: deps.readinessIntervalMs ?? DEFAULT_READINESS_INTERVAL_MS,
   teardownGraceMs: deps.teardownGraceMs ?? DEFAULT_TEARDOWN_GRACE_MS,
@@ -638,7 +641,9 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
           currentPid: deps.currentPid,
           isProcessAlive: deps.isProcessAlive,
           onReclaimed: (reclaim) => {
-            reclaimNotes.push(redactLocalPaths(describeReclaim(reclaim), localPaths));
+            const note = redactLocalPaths(describeReclaim(reclaim), localPaths);
+            reclaimNotes.push(note);
+            deps.onNotice(note);
           },
         }),
       )

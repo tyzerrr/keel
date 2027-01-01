@@ -1166,15 +1166,19 @@ describe('テストの実行環境', () => {
 describe('runCli の qa seed', () => {
   const RUN_ID = QaRunIdSchema.parse('qr_20261231_100000_abcd1234');
 
-  const createSeedIo = (options?: { readonly onGetStatus?: number }) => {
+  const createSeedIo = (options?: {
+    readonly onGetStatus?: number;
+    readonly alivePids?: readonly number[];
+  }) => {
     const cwd = createTempProject();
+    const homeDir = createTempProject();
     const spawnedDaemons: { readonly pid: number; exitCode: ExitCode | null }[] = [];
     let nextPid = 9101;
     const qaSeed: QaSeedDeps = {
       now: () => 1_000,
       newRunId: () => RUN_ID,
       env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
-      homeDir: DirectoryPathSchema.parse(createTempProject()),
+      homeDir: DirectoryPathSchema.parse(homeDir),
       checkPortAvailable: () => okAsync(true),
       spawnDaemon: (params) => {
         const daemon: { readonly pid: number; exitCode: ExitCode | null } = {
@@ -1191,7 +1195,7 @@ describe('runCli の qa seed', () => {
       },
       probeHealth: () => okAsync({ status: 200, runId: RUN_ID }),
       currentPid: () => ProcessIdSchema.parse(4242),
-      isProcessAlive: () => false,
+      isProcessAlive: (pid) => (options?.alivePids ?? []).includes(pid),
       killProcessGroup: (request) => {
         const target = spawnedDaemons.find((daemon) => daemon.pid === request.pgid);
         if (target !== undefined) {
@@ -1268,7 +1272,7 @@ describe('runCli の qa seed', () => {
         }),
       );
     const { io, read } = createCapturingIo(exec);
-    return { cwd, io: { ...io, qaSeed }, read };
+    return { cwd, homeDir, io: { ...io, qaSeed, qa: qaSeed }, read };
   };
 
   it('--json は標準出力に JSON.parse 可能な keel.qa.seed/v1 だけを出し .keel/qa-seed.json に同じ内容を書く', async () => {
@@ -1283,6 +1287,77 @@ describe('runCli の qa seed', () => {
     expect(parsed.schema).toBe(QA_SEED_SCHEMA_VERSION);
     expect(parsed.ok).toBe(true);
     expect(readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8')).toBe(stdout);
+  });
+
+  it.each(['run', 'seed'])(
+    'qa %s が死んだ実行のロックを奪ったら、理由を標準エラー出力に書き、標準出力は JSON だけに保つ',
+    async (subcommand) => {
+      const { cwd, homeDir, io, read } = createSeedIo();
+      const locksDir = join(homeDir, '.keel', 'locks');
+      mkdirSync(locksDir, { recursive: true });
+      writeFileSync(
+        join(locksDir, 'port-3101.lock'),
+        JSON.stringify({
+          pid: 777,
+          runId: 'qr_20261231_080000_bbbb2222',
+          acquiredAt: '2026-12-31T08:00:00.000Z',
+        }),
+      );
+
+      await runCli(['qa', subcommand, '--json', '--cwd', cwd], io);
+
+      const { stdout, stderr } = read();
+      expect(stderr).toContain('~/.keel/locks/port-3101.lock');
+      expect(stderr).toContain('pid=777');
+      expect(stderr.endsWith('。その実行が残したプロセスは止めていません\n')).toBe(true);
+      expect(stderr.match(/奪いました/g)).toHaveLength(1);
+      expect(JSON.parse(stdout)).toMatchObject({ command: `keel qa ${subcommand}` });
+    },
+  );
+
+  it('奪った後に別の鍵が使用中で止まっても、奪った理由は標準エラー出力に残る', async () => {
+    const { cwd, homeDir, io, read } = createSeedIo({ alivePids: [888] });
+    const locksDir = join(homeDir, '.keel', 'locks');
+    mkdirSync(locksDir, { recursive: true });
+    const plant = (name: string, pid: number): void => {
+      writeFileSync(
+        join(locksDir, name),
+        JSON.stringify({
+          pid,
+          runId: 'qr_20261231_080000_bbbb2222',
+          acquiredAt: '2026-12-31T08:00:00.000Z',
+        }),
+      );
+    };
+    plant('db-localhost-5439.lock', 777);
+    plant('port-3101.lock', 888);
+
+    await runCli(['qa', 'seed', '--json', '--cwd', cwd], io);
+
+    const { stdout, stderr } = read();
+    expect(stderr.match(/奪いました/g)).toHaveLength(1);
+    expect(stderr).toContain('~/.keel/locks/db-localhost-5439.lock');
+    expect(JSON.parse(stdout)).toMatchObject({ error: { code: 'lane_busy' } });
+  });
+
+  it('奪う途中で死んだ実行の印が残っていても、標準エラー出力は奪ったロックの 1 行だけになる', async () => {
+    const { cwd, homeDir, io, read } = createSeedIo();
+    const lockPath = join(homeDir, '.keel', 'locks', 'port-3101.lock');
+    const dead = JSON.stringify({
+      pid: 777,
+      runId: 'qr_20261231_080000_bbbb2222',
+      acquiredAt: '2026-12-31T08:00:00.000Z',
+    });
+    mkdirSync(join(homeDir, '.keel', 'locks'), { recursive: true });
+    writeFileSync(lockPath, dead);
+    writeFileSync(`${lockPath}.qr_20261231_080000_bbbb2222.reclaim`, dead);
+
+    await runCli(['qa', 'seed', '--json', '--cwd', cwd], io);
+
+    expect(read().stderr.split('\n')).toEqual([
+      expect.stringContaining('機械全体のロック ~/.keel/locks/port-3101.lock を奪いました'),
+      '',
+    ]);
   });
 
   it('--json なしでは人間向けの要約を出力する', async () => {
