@@ -1053,6 +1053,8 @@ describe('attachQaReportEvidence', () => {
       env: {},
     },
     { label: '段の多い URL', url: 'https://github.com/x/example/app/pull/53', env: {} },
+    { label: '番号が 0 の URL', url: 'https://github.com/example/app/pull/0', env: {} },
+    { label: 'ホスト名の形でない URL', url: 'https://[::1]/example/app/pull/53', env: {} },
   ])('$label なら、gh を呼ばずに evidence_failed とする', async ({ url, env }) => {
     const github = createFakeGitHub();
 
@@ -1066,6 +1068,7 @@ describe('attachQaReportEvidence', () => {
   it.each([
     { host: 'github.com', env: {} },
     { host: 'git.example.com', env: {} },
+    { host: 'git.example.com:8443', env: {} },
     { host: 'git.example.com', env: { GH_HOST: 'GIT.example.com' } },
   ])(
     '証跡のための gh の呼び出しすべてに、PR の URL のホスト（$host、$env）を渡す',
