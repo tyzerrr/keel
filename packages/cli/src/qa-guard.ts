@@ -162,7 +162,10 @@ const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set(['keel.config.json
 
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
 
-const foldPath = (path: string): string => path.toUpperCase().toLowerCase();
+const HFS_IGNORED_PATTERN = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
+
+const foldPath = (path: string): string =>
+  path.replaceAll(HFS_IGNORED_PATTERN, '').toLowerCase().toUpperCase().toLowerCase();
 
 const foldTopSegment = (path: string): string => foldPath(path).split('/', 1).join('');
 

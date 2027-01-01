@@ -1874,6 +1874,8 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     { path: 'Keel.Config.json', code: CONFIG_CODE },
     { path: '.\u212aeel-sha', code: CONFIG_CODE },
     { path: 'PACKAGE.json', code: CONFIG_CODE },
+    { path: '.np\u200cmrc', code: CONFIG_CODE },
+    { path: 'e2\u200ce/qa/helper.js', code: E2E_CODE },
   ];
 
   const stageFile = (cwd: string, path: string): void => {
@@ -1940,6 +1942,7 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     { path: '.NPMRC', shown: '.NPMRC' },
     { path: 'Patches/a.patch', shown: 'Patches' },
     { path: 'keel.CONFIG.json', shown: 'keel.CONFIG.json' },
+    { path: '.np\u200cmrc', shown: '.np\u200cmrc' },
   ])(
     '手元だけにある $path も、未追跡でも無視されていても、消さずに人に確かめるよう案内して止める',
     async ({ path, shown }) => {
@@ -1985,6 +1988,29 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     );
   });
 
+  it('名前の中で無視される文字は、旧形式の macOS 拡張が無視する範囲だけである', async () => {
+    const newNames = (codes: readonly number[]): readonly string[] =>
+      codes.map((code) => `.np${String.fromCodePoint(code)}mrc`);
+    const newRange = (first: number, last: number): readonly number[] =>
+      Array.from({ length: last - first + 1 }, (_, index) => first + index);
+    const ignored = newNames([
+      ...newRange(0x200c, 0x200f),
+      ...newRange(0x202a, 0x202e),
+      ...newRange(0x206a, 0x206f),
+      0xfeff,
+    ]);
+    const kept = newNames([0x00ad, 0x200b, 0x2010, 0x2029, 0x202f, 0x2060, 0x2069, 0x2070, 0xfefe]);
+    const { cwd, qaSha } = createQaRepo();
+    [...ignored, ...kept].forEach((path) => {
+      stageFile(cwd, path);
+    });
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: CONFIG_CODE,
+      protectedDiff: ignored,
+    });
+  });
+
   it('設定の別名と変更が同時にあれば、原因ごとに分けて文面に出す', async () => {
     const { cwd, qaSha } = createQaRepo();
     stageFile(cwd, '.NPMRC');
@@ -1998,7 +2024,7 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     expect(parts[1]).toBe(describeAddedAliases(qaSha, ['.NPMRC']));
   });
 
-  it('凍結したコミットの別名が手元のルートにあっても、凍結の後に足されたとは言わない', async () => {
+  it('凍結したコミットの別名が手元のルートにあれば、索引から外した後でも、凍結の後に足されたとは言わない', async () => {
     const { cwd } = createQaRepo();
     writeFileSync(join(cwd, '.NPMRC'), 'a=1\n');
     mkdirSync(join(cwd, 'Patches'));
@@ -2006,6 +2032,11 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     const qaSha = commitAll(cwd, 'qa: freeze aliases');
 
     const paths = ['.NPMRC', 'Patches/a.patch'];
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+      newViolation(CONFIG_CODE, describeFrozenAliases(qaSha, paths), paths),
+    );
+
+    git(cwd, ['rm', '-q', '-r', '--cached', '--', ...paths]);
     expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
       newViolation(CONFIG_CODE, describeFrozenAliases(qaSha, paths), paths),
     );
