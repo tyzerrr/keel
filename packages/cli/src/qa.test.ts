@@ -880,7 +880,7 @@ describe('runQa の実行記録の保存先', () => {
       (
         await runQaReport(
           { cwd },
-          { exec: runExec, homeDir: DirectoryPathSchema.parse('/home/tester') },
+          { exec: runExec, env: {}, homeDir: DirectoryPathSchema.parse('/home/tester') },
         )
       )._unsafeUnwrap();
 

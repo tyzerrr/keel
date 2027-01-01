@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  type QaEnv,
   QaFilePathSchema,
   type QaRunId,
   QaRunIdSchema,
@@ -140,6 +141,7 @@ export type QaRenderedReport = z.infer<typeof QaRenderedReportSchema>;
 
 export type QaReportDeps = {
   readonly exec?: ExecRunner;
+  readonly env: QaEnv;
   readonly homeDir: DirectoryPath;
 };
 
