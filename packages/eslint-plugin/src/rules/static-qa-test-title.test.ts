@@ -116,6 +116,14 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
       `,
     },
     {
+      name: 'F1: 印の後ろに空白のない 32 万文字が続いても、長さに見合う時間で判定する',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.describe('@pending:A4 ${'x'.repeat(320_000)}', () => {});
+      `,
+    },
+    {
       name: '仕様案の valid: SPEC oracle を持つタイトル',
       filename,
       code: `
@@ -304,6 +312,7 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         ['@pending:A4 帳票を A5 判で印刷する', 'A5'],
         ['@pending:A4 と @pending:A5 と A6', 'A6'],
         ['@pending:A4]A5', 'A5'],
+        ['@pending:A4 と A5 と A6', 'A5'],
       ] as const
     ).flatMap(([body, bareId]) => [
       {
@@ -325,6 +334,15 @@ ruleTester.run('static-qa-test-title', staticQaTestTitleRule, {
         errors: [newDescribeError(newUnmarkedIdReason(bareId))],
       },
     ]),
+    {
+      name: 'F2: test.describe のタイトルで、正しい印と裸の ID の間に改行がある',
+      filename,
+      code: `
+        import { test } from '../fixtures.ts';
+        test.describe('一覧 @pending:A4 と\\nA5', () => {});
+      `,
+      errors: [newDescribeError(newUnmarkedIdReason('A5'))],
+    },
     {
       name: '仕様案の invalid: 規約に沿わない通常タイトル',
       filename,

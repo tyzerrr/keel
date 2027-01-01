@@ -260,6 +260,17 @@ module.exports = {
       to: { path: ARCHIVE_REPOSITORY_PATTERN },
     },
     {
+      name: 'api-repository-tests-no-fake-database',
+      severity: 'error',
+      comment:
+        'Tests under apps/api/src/adapter/infrastructure/** must not reach anything in @keel/runtime/testing (createFakeKeelDatabase, createFakeRepositories, readTxNow), directly or through a helper file; run the real repository against PGlite instead',
+      from: { path: `^apps/api/src/adapter/infrastructure/.*${TEST_SOURCE_FILE_PATTERN}` },
+      to: {
+        path: '(^|/)(@keel/runtime/testing(/|$)|(@keel|packages)/runtime/(dist|src)/testing(\\.|/|$))',
+        reachable: true,
+      },
+    },
+    {
       name: 'api-qa-top-level-only',
       severity: 'error',
       comment: '__qa is only allowed directly under apps/api/src so the __qa isolation rules apply to it',
