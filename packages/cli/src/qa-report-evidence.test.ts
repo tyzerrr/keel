@@ -10,6 +10,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +25,11 @@ import {
   readQaEvidence,
   renderQaEvidenceJson,
 } from './qa-evidence.ts';
-import { type QaEvidenceKind, QaEvidencePathSchema } from './qa-evidence.type.ts';
+import {
+  QA_EVIDENCE_MAX_ARCHIVE_BYTES,
+  type QaEvidenceKind,
+  QaEvidencePathSchema,
+} from './qa-evidence.type.ts';
 import { QaSecretValueSchema } from './qa-evidence-secret.type.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import { classifyQaReportVerdict } from './qa-report.ts';
@@ -32,11 +37,14 @@ import { QaRepositoryNameSchema } from './qa-report-command.type.ts';
 import { describeQaReportEvidenceIssue, publishQaReportEvidence } from './qa-report-evidence.ts';
 import type { QaReportEvidenceIssue } from './qa-report-evidence.type.ts';
 import { CheckResultSchema, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
+import { newQaZip } from './testing/qa-zip.ts';
 
 const HEAD = 'a1'.repeat(20);
 const QA_SHA = 'c3'.repeat(20);
 const RUN_ID = 'qr_20261231_120000_00000001';
+const PRIOR_RUN_ID = 'qr_20261231_110000_00000000';
 const LATER_RUN_ID = 'qr_20261231_130000_00000002';
+const TEST_ID = 'QA-clients.list-R01';
 const ASSET = `keel-qa-evidence_${RUN_ID}.tar`;
 const TAG = 'qa-evidence-2026-12';
 const SECRET = 'fake-secret-value';
@@ -48,6 +56,8 @@ type RunParams = {
   readonly qaSha?: string;
   readonly covered?: boolean;
   readonly dirtyRuns?: number;
+  readonly retried?: boolean;
+  readonly files?: Readonly<Record<string, string | Uint8Array>>;
 };
 
 const newReport = ({
@@ -118,8 +128,20 @@ const newReport = ({
 const newHistory = (params: RunParams = {}) =>
   QaReportAttemptHistorySchema.parse({
     status: 'evaluated',
-    mark: { attempts: 1, flaky: 0, firstFailRunId: null },
+    mark: params.retried
+      ? { attempts: 2, flaky: 1, firstFailRunId: PRIOR_RUN_ID }
+      : { attempts: 1, flaky: 0, firstFailRunId: null },
     attempts: [
+      ...(params.retried
+        ? [
+            {
+              runId: PRIOR_RUN_ID,
+              startedAt: '2026-12-31T11:00:00.000Z',
+              outcome: 'failed',
+              failedTestIds: [TEST_ID],
+            },
+          ]
+        : []),
       {
         runId: params.runId ?? RUN_ID,
         startedAt: '2026-12-31T12:00:00.000Z',
@@ -127,7 +149,7 @@ const newHistory = (params: RunParams = {}) =>
         failedTestIds: [],
       },
     ],
-    flakyTestIds: [],
+    flakyTestIds: params.retried ? [TEST_ID] : [],
     unfinished: 0,
     outOfScope: {
       otherProject: 0,
@@ -140,6 +162,8 @@ const newHistory = (params: RunParams = {}) =>
     brokenRuns: [],
   });
 
+const newTrace = (content: string): Buffer => newQaZip([{ name: 'test.trace', content }]);
+
 const newArchive = (kind: QaEvidenceKind, params: RunParams = {}) => {
   const runId = QaRunIdSchema.parse(params.runId ?? RUN_ID);
   return newQaEvidenceArchive({
@@ -147,13 +171,14 @@ const newArchive = (kind: QaEvidenceKind, params: RunParams = {}) => {
     runId,
     headSha: QaShaSchema.parse(params.sha ?? HEAD),
     qaSha: QaShaSchema.parse(params.qaSha ?? QA_SHA),
-    items: [
-      { path: 'qa.json', value: newReport(params) },
-      { path: 'attempts.json', value: newQaEvidenceHistory(newHistory(params), runId) },
-    ].map(({ path, value }) => ({
+    items: Object.entries({
+      'qa.json': renderQaEvidenceJson(newReport(params)),
+      'attempts.json': renderQaEvidenceJson(newQaEvidenceHistory(newHistory(params), runId)),
+      ...params.files,
+    }).map(([path, content]) => ({
       path: QaEvidencePathSchema.parse(path),
       testId: null,
-      content: Buffer.from(renderQaEvidenceJson(value)),
+      content: Buffer.from(content),
     })),
     dropped: [],
   }).content;
@@ -181,8 +206,8 @@ const bundlePathOf = (runDir: string, kind: QaEvidenceKind): string =>
   join(runDir, 'evidence', kind, ASSET);
 
 const writeBundle = (runDir: string, kind: QaEvidenceKind, content: string | Uint8Array): void => {
-  mkdirSync(join(runDir, 'evidence', kind), { recursive: true });
-  writeFileSync(bundlePathOf(runDir, kind), content);
+  mkdirSync(join(runDir, 'evidence', kind), { recursive: true, mode: 0o700 });
+  writeFileSync(bundlePathOf(runDir, kind), content, { mode: 0o600 });
 };
 
 const newSha256 = (content: Uint8Array): string =>
@@ -487,6 +512,26 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
       code: 'bundle_mismatched',
     },
     { label: '種類が違う', content: newArchive('text'), code: 'bundle_mismatched' },
+    {
+      label: '試行の数が違う',
+      content: newArchive('full', { retried: true }),
+      code: 'bundle_mismatched',
+    },
+    {
+      label: '今の環境で伏せる値をログに含む',
+      content: newArchive('full', { files: { 'logs/api.log': `token ${SECRET}` } }),
+      code: 'bundle_has_secret',
+    },
+    {
+      label: '今の環境で伏せる値を trace に含む',
+      content: newArchive('full', { files: { 'failures/001/trace.zip': newTrace(SECRET) } }),
+      code: 'bundle_has_secret',
+    },
+    {
+      label: '中を読めない trace のある',
+      content: newArchive('full', { files: { 'failures/001/trace.zip': 'broken' } }),
+      code: 'bundle_has_secret',
+    },
   ])('$label まとめは、消さず、作り直さず、上げない', async ({ content, code }) => {
     const github = createGitHub();
     const runDir = createRunDir();
@@ -499,9 +544,104 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     expect(listUploads(github)).toEqual([]);
   });
 
+  it('秘密を含まない trace とログのあるまとめは、そのまま使う', async () => {
+    const github = createGitHub();
+    const runDir = createRunDir();
+    const files = { 'logs/api.log': 'ready', 'failures/001/trace.zip': newTrace('ready') };
+    const content = newArchive('full', { files });
+    writeBundle(runDir, 'full', content);
+
+    await publish(github, runDir);
+
+    expect(github.assets.get(ASSET)).toEqual(Buffer.from(content));
+  });
+
+  it('公開のリポジトリでも、今の環境で伏せる値を含むまとめは上げない', async () => {
+    const github = createPublicGitHub(PUBLIC_TEXT);
+    const runDir = createRunDir();
+    writeBundle(runDir, 'text', newArchive('text', { files: { 'logs/api.log': SECRET } }));
+
+    const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_has_secret' } });
+    expect(listUploads(github)).toEqual([]);
+  });
+
+  it('上げた後に前の試行の記録が変わったら、前のまとめの試行の数を使わずに失敗', async () => {
+    const github = createGitHub();
+    const runDir = createRunDir();
+    await publish(github, runDir);
+
+    const issue = (await publish(github, runDir, newHistory({ retried: true })))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_mismatched' } });
+    expect(listUploads(github)).toHaveLength(1);
+  });
+
+  it.each([
+    { label: 'ファイルが 0644', file: 0o644, directory: 0o700 },
+    { label: 'ファイルが 0620', file: 0o620, directory: 0o700 },
+    { label: 'ファイルが 0602', file: 0o602, directory: 0o700 },
+    { label: 'ディレクトリが 0720', file: 0o600, directory: 0o720 },
+    { label: 'ディレクトリが 0702', file: 0o600, directory: 0o702 },
+    { label: 'ファイルが 0666、ディレクトリが 0777', file: 0o666, directory: 0o777 },
+  ])(
+    'ほかの利用者が触れる権限のまとめは、読めても上げない（$label）',
+    async ({ file, directory }) => {
+      const github = createGitHub();
+      const runDir = createRunDir();
+      writeBundle(runDir, 'full', newArchive('full'));
+      chmodSync(bundlePathOf(runDir, 'full'), file);
+      chmodSync(join(runDir, 'evidence', 'full'), directory);
+
+      const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+      expect(issue).toEqual({ stage: 'bundle', issue: { code: 'evidence_exists_unprotected' } });
+      expect(listUploads(github)).toEqual([]);
+    },
+  );
+
+  it.each(['ある', '無い'])(
+    'まとめの場所がシンボリックリンクなら、先のファイルが%sときも上げない',
+    async (presence) => {
+      const github = createGitHub();
+      const runDir = createRunDir();
+      const outside = join(runDir, '..', 'outside.tar');
+      if (presence === 'ある') {
+        writeFileSync(outside, newArchive('full'), { mode: 0o600 });
+      }
+      mkdirSync(join(runDir, 'evidence', 'full'), { recursive: true, mode: 0o700 });
+      symlinkSync(outside, bundlePathOf(runDir, 'full'));
+
+      const issue = (await publish(github, runDir))._unsafeUnwrapErr();
+
+      expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_unreadable' } });
+      expect(listUploads(github)).toEqual([]);
+    },
+  );
+
+  it('大きさの上限を超えるまとめは、中を読まずに断る', async () => {
+    const runDir = createRunDir();
+    writeBundle(runDir, 'full', '');
+    truncateSync(bundlePathOf(runDir, 'full'), QA_EVIDENCE_MAX_ARCHIVE_BYTES + 1);
+
+    const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_unreadable' } });
+  });
+
   it('まとめの場所がディレクトリなら bundle_unreadable', async () => {
     const runDir = createRunDir();
     mkdirSync(bundlePathOf(runDir, 'full'), { recursive: true });
+
+    const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
+
+    expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_unreadable' } });
+  });
+
+  it('まとめがあるかを確かめられなければ、作り直さずに bundle_unreadable', async () => {
+    const runDir = createRunDir();
+    writeFileSync(join(runDir, 'evidence'), '');
 
     const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
 
@@ -562,6 +702,7 @@ describe('describeQaReportEvidenceIssue', () => {
     { stage: 'bundle', issue: { code: 'evidence_exists_unprotected' } },
     { stage: 'bundle', issue: { code: 'evidence_write_failed' } },
     { stage: 'bundle', issue: { code: 'bundle_unreadable' } },
+    { stage: 'bundle', issue: { code: 'bundle_has_secret' } },
     { stage: 'bundle', issue: { code: 'bundle_invalid', reason: 'archive_malformed' } },
     { stage: 'bundle', issue: { code: 'bundle_mismatched' } },
     { stage: 'bundle', issue: { code: 'bundle_changed' } },

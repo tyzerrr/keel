@@ -5,7 +5,11 @@ import type {
   QaEvidenceAudienceRequest,
   QaEvidenceWithheldAudience,
 } from './qa-evidence-audience.type.ts';
-import type { QaEvidenceBuildIssue, QaEvidenceSaveIssue } from './qa-evidence-build.type.ts';
+import type {
+  QaEvidenceBuildIssue,
+  QaEvidenceSavedIssue,
+  QaEvidenceSaveIssue,
+} from './qa-evidence-build.type.ts';
 import type { QaEvidencePublishIssue, QaEvidenceReceipt } from './qa-evidence-release.type.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import type { QaEvidenceSettingIssue } from './qa-evidence-setting.type.ts';
@@ -34,7 +38,7 @@ export type QaReportBundle = {
 export type QaReportBundleIssue =
   | QaEvidenceBuildIssue
   | QaEvidenceSaveIssue
-  | { readonly code: 'bundle_unreadable' }
+  | QaEvidenceSavedIssue
   | { readonly code: 'bundle_invalid'; readonly reason: QaEvidenceIssue['code'] }
   | { readonly code: 'bundle_mismatched' }
   | { readonly code: 'bundle_changed' };
