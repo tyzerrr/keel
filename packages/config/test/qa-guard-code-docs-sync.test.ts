@@ -14,6 +14,8 @@ const GUIDES: readonly string[] = [
   '.claude/skills/keel-qa-loop/loop-templates.md',
 ];
 
+const FILES_OF_CALLS_TYPED_WITHOUT_GUARD_VIOLATION: readonly string[] = ['qa-env.ts', 'qa-env.ts'];
+
 const collectCalls = (node: ts.Node, callee: string): readonly ts.CallExpression[] => [
   ...(ts.isCallExpression(node) &&
   ts.isIdentifier(node.expression) &&
@@ -21,6 +23,18 @@ const collectCalls = (node: ts.Node, callee: string): readonly ts.CallExpression
     ? [node]
     : []),
   ...node.getChildren().flatMap((child) => collectCalls(child, callee)),
+];
+
+const isDirectUse = (node: ts.Identifier): boolean =>
+  (ts.isCallExpression(node.parent) && node.parent.expression === node) ||
+  (ts.isVariableDeclaration(node.parent) && node.parent.name === node) ||
+  (ts.isImportSpecifier(node.parent) && node.parent.propertyName === undefined);
+
+const collectIndirectUses = (node: ts.Node, callee: string): readonly string[] => [
+  ...(ts.isIdentifier(node) && node.text === callee && !isDirectUse(node)
+    ? [node.parent.getText()]
+    : []),
+  ...node.getChildren().flatMap((child) => collectIndirectUses(child, callee)),
 ];
 
 const readStringProperty = (
@@ -51,9 +65,12 @@ const readGuardCodes = (
   return {
     codes: guardFailures.flatMap(({ code }) => (code === undefined ? [] : [code])),
     unreadable: [
-      ...failures.filter(({ category }) => category === undefined),
-      ...guardFailures.filter(({ code }) => code === undefined),
-    ].map(({ text }) => text),
+      ...[
+        ...failures.filter(({ category }) => category === undefined),
+        ...guardFailures.filter(({ code }) => code === undefined),
+      ].map(({ text }) => text),
+      ...collectIndirectUses(sourceFile, 'newQaFailure'),
+    ],
   };
 };
 
@@ -67,12 +84,13 @@ const findMissingCodes = (guide: string, codes: readonly string[]): readonly str
 const readCliGuardCodes = () => {
   const results = readdirSync(CLI_SOURCE_ROOT, { recursive: true, encoding: 'utf8' })
     .filter((path) => path.endsWith('.ts') && !path.endsWith('.test.ts'))
-    .map((path) => readFileSync(join(CLI_SOURCE_ROOT, path), 'utf8'))
-    .filter((sourceText) => /guard_violation|QaFailureCategory/.test(sourceText))
-    .map(readGuardCodes);
+    .map((path) => ({
+      path,
+      ...readGuardCodes(readFileSync(join(CLI_SOURCE_ROOT, path), 'utf8')),
+    }));
   return {
     codes: [...new Set(results.flatMap(({ codes }) => codes))].toSorted(),
-    unreadable: results.flatMap(({ unreadable }) => unreadable),
+    unreadable: results.flatMap(({ path, unreadable }) => unreadable.map(() => path)).toSorted(),
   };
 };
 
@@ -80,7 +98,10 @@ describe('ガードのエラーコードと QA の手順書の同期', () => {
   const { codes, unreadable } = readCliGuardCodes();
 
   it('guard_violation のコードを、すべて文字列リテラルとして読み取れる', () => {
-    expect(unreadable).toEqual([]);
+    expect(
+      unreadable,
+      "コードを読み取れない newQaFailure の使い方が増えています。guard_violation のコードは、newQaFailure({ category: 'guard_violation', code: '<文字列>' }) の形で直接書いてください",
+    ).toEqual(FILES_OF_CALLS_TYPED_WITHOUT_GUARD_VIOLATION);
     expect(codes).toContain('tracked_link_or_submodule');
     expect(codes).toContain('project_not_at_git_root');
     expect(codes).toContain('post_run_guard_failed');
@@ -93,6 +114,46 @@ describe('ガードのエラーコードと QA の手順書の同期', () => {
       missing,
       `${path} に guard_violation のコード ${missing.join(', ')} の扱いがありません。終了コード 6 の分岐に足してください`,
     ).toEqual([]);
+  });
+});
+
+const readGuardReasons = (): ReadonlyMap<string, string> =>
+  new Map(
+    [
+      ...readFileSync(join(CLI_SOURCE_ROOT, 'qa-guard.ts'), 'utf8').matchAll(
+        /paths: ((?:frozen|added)\w+),\s+reason: `([^`]*)`/g,
+      ),
+    ].map(([, name = '', reason = '']) => [name, reason]),
+  );
+
+describe('tracked_link_or_submodule の文面と、手順書が分岐に使う句の同期', () => {
+  const FROZEN_PHRASE = '凍結したコミット';
+  const ADDED_PHRASE = '以降に';
+  const reasons = readGuardReasons();
+
+  it.each([
+    { name: 'frozenLinks', phrase: FROZEN_PHRASE, other: ADDED_PHRASE },
+    { name: 'frozenSubmodules', phrase: FROZEN_PHRASE, other: ADDED_PHRASE },
+    { name: 'addedLinks', phrase: ADDED_PHRASE, other: FROZEN_PHRASE },
+    { name: 'addedSubmodules', phrase: ADDED_PHRASE, other: FROZEN_PHRASE },
+  ])('$name の文面に「$phrase」だけが出る', ({ name, phrase, other }) => {
+    const reason = reasons.get(name);
+
+    expect(
+      reason,
+      `手順書が分岐に使う「${phrase}」が、ガードの文面にありません。文面と手順書を一緒に直してください`,
+    ).toContain(phrase);
+    expect(reason).not.toContain(other);
+  });
+
+  it.each([
+    '.claude/skills/keel-qa-loop/SKILL.md',
+    '.claude/skills/keel-qa-loop/loop-templates.md',
+  ])('%s が、2 つの句で分岐している', (path) => {
+    const guide = readFileSync(join(REPOSITORY_ROOT, path), 'utf8');
+
+    expect(guide).toContain(`「${FROZEN_PHRASE}」`);
+    expect(guide).toContain(`「${ADDED_PHRASE}」`);
   });
 });
 
@@ -114,6 +175,31 @@ describe('readGuardCodes', () => {
     'newQaFailure(params)',
   ])('%s のように文字列リテラルで読めない呼び出しは、見落とさずに挙げる', (call) => {
     expect(readGuardCodes(call)).toEqual({ codes: [], unreadable: [call] });
+  });
+});
+
+describe('readGuardCodes (newQaFailure の間接的な使い方)', () => {
+  it.each([
+    { source: 'const fail = newQaFailure;', use: 'fail = newQaFailure' },
+    {
+      source: "guard.newQaFailure({ category: 'guard_violation', code: 'a_code' });",
+      use: 'guard.newQaFailure',
+    },
+    {
+      source: "import { newQaFailure as fail } from './qa-guard.ts';",
+      use: 'newQaFailure as fail',
+    },
+  ])('$source は、見落とさずに挙げる', ({ source, use }) => {
+    expect(readGuardCodes(source)).toEqual({ codes: [], unreadable: [use] });
+  });
+
+  it('宣言と、別名の無い import は挙げない', () => {
+    expect(
+      readGuardCodes(`
+        import { newQaFailure } from './qa-guard.ts';
+        export const newQaFailure = (params: Params): QaFailure => params;
+      `),
+    ).toEqual({ codes: [], unreadable: [] });
   });
 });
 
