@@ -12,7 +12,7 @@ import {
   QaFilePathSchema,
   type QaRunId,
 } from './qa.type.ts';
-import { parseQaDatabasePorts } from './qa-database-port.ts';
+import { parseQaDatabaseTarget } from './qa-database-port.ts';
 import type { QaDatabasePort } from './qa-database-port.type.ts';
 import type { QaDatabaseUrl } from './qa-env.type.ts';
 import { newQaFailure } from './qa-guard.ts';
@@ -81,17 +81,14 @@ const newDatabaseKey = (host: string, port: QaDatabasePort): QaMachineLockKey =>
 const parseDatabaseKeys = (
   databaseUrl: QaDatabaseUrl,
 ): Result<readonly QaMachineLockKey[], QaFailure> =>
-  parseQaDatabasePorts(databaseUrl).map(({ written, effective }) => {
-    const parsed = URL.parse(databaseUrl);
-    const urlHost = parsed?.hostname ?? '';
-    const queryHost = parsed?.searchParams.getAll('host').at(-1) ?? '';
+  parseQaDatabaseTarget(databaseUrl).map(({ urlHost, queryHost, ports }) => {
     const host = decodeHost(urlHost).match(
       (decoded) => decoded,
       () => urlHost,
     );
     return [
-      newDatabaseKey(host, written),
-      newDatabaseKey(queryHost === '' ? host : queryHost, effective),
+      newDatabaseKey(host, ports.written),
+      newDatabaseKey(queryHost === null || queryHost === '' ? host : queryHost, ports.effective),
     ];
   });
 
