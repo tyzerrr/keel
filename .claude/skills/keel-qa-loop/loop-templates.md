@@ -413,8 +413,8 @@ GH_PAGER=cat PAGER=cat gh pr view <QAスイートPR番号> --repo <owner>/<repo>
 
 コメント 1 行目の印から `run`・`tested`・`qa-sha`・`pr-head` を取り出し、検証実行したブランチの head と突き合わせる。印には次の 2 つの形式があり、下のコマンドはどちらも項目の名前で読む。
 
-- 今の形式: `<!-- keel-qa run=<runId> tested=<sha> qa-sha=<qaSha> pr-head=<headRefOid> -->`
-- `v=2`: `<!-- keel-qa v=2 run=<runId> tested=<sha> qa-sha=<qaSha> pr=<対象PR番号> pr-head=<headRefOid> delta=... verdict=... attempts=... flaky=... first-fail=... evidence=... dropped=... -->`
+- 今の形式（`v=2`）: `<!-- keel-qa v=2 run=<runId> tested=<sha> qa-sha=<qaSha> pr=<対象PR番号> pr-head=<headRefOid> delta=... verdict=... attempts=... flaky=... first-fail=... evidence=... dropped=... -->`
+- 以前の形式（`v=2` より前の CLI が書いたコメント）: `<!-- keel-qa run=<runId> tested=<sha> qa-sha=<qaSha> pr-head=<headRefOid> -->`
 
 ```bash
 TESTED_BRANCH_HEAD="$(GH_PAGER=cat PAGER=cat gh pr view <検証実行したブランチのPR番号> --repo <owner>/<repo> --json headRefOid --jq .headRefOid)"
