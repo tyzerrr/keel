@@ -31,6 +31,7 @@ import {
 } from './qa.type.ts';
 import {
   acquireQaLaneLock,
+  CRLF_NEUTRAL_SUFFIXES,
   categoryForQaExitCode,
   compareQaExitCodePriority,
   diffProtectedPackageJson,
@@ -1554,6 +1555,125 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
       expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
         protectedDiff: [SPEC],
       });
+    },
+  );
+
+  const stopFor = (paths: readonly string[]) => ({
+    exitCode: 6,
+    category: 'guard_violation',
+    code: 'protected_e2e_modified',
+    protectedDiff: paths.toSorted(),
+  });
+
+  it('改行だけの違いを許すのは、CR の有無で意味が変わらない形式の一覧だけである', () => {
+    expect(CRLF_NEUTRAL_SUFFIXES).toEqual([
+      '.ts',
+      '.mts',
+      '.cts',
+      '.json',
+      '.yaml',
+      '.yml',
+      '/.npmrc',
+      '/.pnpmfile.cjs',
+      '/.pnpmfile.mjs',
+    ]);
+  });
+
+  it.each(CRLF_PROJECTS)(
+    '$title で改行だけが CRLF に変わったファイルは、一覧にある形式なら止めず、無い形式なら止める',
+    async ({ config, attributes }) => {
+      const neutral = ['a.ts', 'a.mts', 'a.cts', 'a.d.ts', 'a.json', 'a.yaml', 'a.yml'];
+      const sensitive = [
+        'expected.csv',
+        'tool.sh',
+        'a.js',
+        'a.mjs',
+        'a.cjs',
+        'a.jsx',
+        'a.tsx',
+        'a.txt',
+        'a.md',
+        'b.TS',
+        'a.npmrc',
+        'ts',
+      ].map((name) => `e2e/fixtures/${name}`);
+      const configs = ['.npmrc', '.pnpmfile.cjs', '.pnpmfile.mjs', 'pnpm-workspace.yaml'];
+      const paths = [...neutral.map((name) => `e2e/fixtures/${name}`), ...configs, ...sensitive];
+      const { cwd, qaSha } = freezeWith(Object.fromEntries(paths.map((path) => [path, 'a\nb\n'])));
+      Object.entries(config).forEach(([key, value]) => {
+        git(cwd, ['config', key, value]);
+      });
+      writeFileSync(join(cwd, '.git', 'info', 'attributes'), attributes);
+      paths.forEach((path) => {
+        writeFileSync(join(cwd, path), 'a\r\nb\r\n');
+      });
+
+      expect(git(cwd, ['diff', '--name-only', qaSha])).toBe('');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(stopFor(sensitive));
+    },
+  );
+
+  it.each([['patches/a.patch'], ['.keel-sha']])(
+    'core.autocrlf=true で改行が CRLF になった %s は、一覧に無いので止める',
+    async (path) => {
+      const { cwd, qaSha } = freezeWith({ [path]: 'a\n' }, { 'core.autocrlf': 'true' });
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+      expect(checkOutAgain(cwd, path).toString()).toBe('a\r\n');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        code: 'protected_config_modified',
+        protectedDiff: [path],
+      });
+    },
+  );
+
+  it('実行権限の付いたファイルは、CR で #! の行の意味が変わるので、一覧にある形式でも止める', async () => {
+    const path = 'e2e/tool.ts';
+    const { cwd } = freezeWith({ [path]: '#!/usr/bin/env node\n' }, { 'core.autocrlf': 'true' });
+    chmodSync(join(cwd, path), 0o755);
+    const qaSha = commitAll(cwd, 'qa: freeze an executable');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    writeFileSync(join(cwd, path), '#!/usr/bin/env node\r\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(stopFor([path]));
+  });
+
+  it('LF の前ではない CR を足した書き換えは、索引で隠しても止める', async () => {
+    const { cwd, qaSha } = freezeWith({ [SPEC]: 'export const read = () => { return 1; };\n' });
+    writeSettled(cwd, SPEC, 'export const read = () => { return\r 1; };\n');
+    git(cwd, ['add', SPEC]);
+    restoreFrozenIdInIndex(cwd, qaSha, SPEC);
+
+    expect(readStatus(cwd)).toBe('');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(stopFor([SPEC]));
+  });
+
+  it('UTF-8 として読めないバイトを含む .ts も、改行が CRLF になっただけなら止めない', async () => {
+    const line = Buffer.concat([Buffer.from('// '), Buffer.from([0x90, 0xbf])]);
+    const { cwd, qaSha } = freezeWith(
+      { [SPEC]: Buffer.concat([line, Buffer.from('\n')]) },
+      { 'core.autocrlf': 'true' },
+    );
+
+    expect(checkOutAgain(cwd, SPEC)).toEqual(Buffer.concat([line, Buffer.from('\r\n')]));
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each([
+    { frozenMode: 0o744, nextMode: 0o700 },
+    { frozenMode: 0o644, nextMode: 0o654 },
+  ])(
+    '実行権限は Git と同じく持ち主の桁だけで見るので、$frozenMode を $nextMode にしても止めない',
+    async ({ frozenMode, nextMode }) => {
+      const { cwd } = createQaRepo();
+      const path = 'e2e/tool.sh';
+      writeSettled(cwd, path, '#!/bin/sh\n');
+      chmodSync(join(cwd, path), frozenMode);
+      const qaSha = commitAll(cwd, 'qa: freeze a script');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+      chmodSync(join(cwd, path), nextMode);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
     },
   );
 
