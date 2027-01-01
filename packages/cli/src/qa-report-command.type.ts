@@ -19,7 +19,6 @@ import {
   QaEvidenceKindSchema,
   QaEvidenceReleaseTagSchema,
 } from './qa-evidence.type.ts';
-import { QaEvidenceUrlSchema } from './qa-evidence-release.type.ts';
 import { QaEvidenceSha256Schema, QaMarkCountSchema } from './qa-mark.type.ts';
 import {
   QaPullRequestNumberSchema,
@@ -99,7 +98,7 @@ const QaPublishedEvidenceSchema = z
     kind: QaEvidenceKindSchema,
     tag: QaEvidenceReleaseTagSchema,
     assetName: QaEvidenceAssetNameSchema,
-    url: QaEvidenceUrlSchema,
+    url: QaUrlSchema,
     bytes: QaMarkCountSchema,
     sha256: QaEvidenceSha256Schema,
     dropped: z.array(QaEvidenceDropSchema).readonly(),
