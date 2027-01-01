@@ -2392,6 +2392,11 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
       target: 'configs/shared.json',
     },
     {
+      label: 'ルートの jsconfig.json の extends',
+      files: { 'jsconfig.json': '{"extends":"./configs/shared.json"}' },
+      target: 'configs/shared.json',
+    },
+    {
       label: '大文字を含む名前の tsconfig',
       files: { 'e2e/TSCONFIG.json': '{"extends":"../configs/shared.json"}' },
       target: 'configs/shared.json',
@@ -2406,6 +2411,34 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
   it.each(CHAINS)('$label の先のファイルを変えると止め、戻すと通す', async ({ files, target }) => {
     const { cwd, qaSha } = freezeWith({ ...files, [target]: '{}\n', 'configs/other.json': '{}\n' });
     place(cwd, 'configs/other.json', REDIRECT);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    place(cwd, target, REDIRECT);
+    for (const commit of [false, true]) {
+      if (commit) {
+        commitAll(cwd, 'chore: change');
+      }
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        exitCode: 6,
+        code: 'protected_config_modified',
+        protectedDiff: [target],
+      });
+    }
+
+    place(cwd, target, '{}\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('案件の中のパッケージを名前で指す extends の先を変えると止め、戻すと通す', async () => {
+    const target = 'packages/tsconfig/base.json';
+    const { cwd, qaSha } = freezeWith({
+      'tsconfig.json': '{"extends":"@acme/tsconfig/base.json"}\n',
+      [target]: '{}\n',
+      'packages/tsconfig/other.json': '{}\n',
+    });
+    mkdirSync(join(cwd, 'node_modules', '@acme'), { recursive: true });
+    symlinkSync('../../packages/tsconfig', join(cwd, 'node_modules', '@acme', 'tsconfig'));
+    place(cwd, 'packages/tsconfig/other.json', REDIRECT);
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
 
     place(cwd, target, REDIRECT);
