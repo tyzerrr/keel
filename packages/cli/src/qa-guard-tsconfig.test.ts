@@ -100,12 +100,29 @@ describe('collectTsconfigPaths', () => {
   it.each([
     ['壊れた中身', '{'],
     ['オブジェクトではない中身', '[]'],
-    ['文字列ではない指定', { extends: [1, null, ''], references: [null, { path: 2 }, 'x'] }],
+    ['文字列ではない指定', { extends: [1, null], references: [null, { path: 2 }, 'x'] }],
+    ['extends が空の文字', { extends: '' }],
   ])('%s の tsconfig からは、先へ進まない', (_label, content) => {
     const cwd = createProject({ 'tsconfig.json': { extends: './a.json' }, 'a.json': content });
 
     expect(collectBeyondRoot(cwd)).toEqual(['a.json']);
   });
+
+  it.each([
+    ['extends の配列の中', { extends: [''] }],
+    ['references の path', { references: [{ path: '' }] }],
+  ])(
+    '%s が空の文字なら、Playwright と同じく、同じ場所の .json から先へたどる',
+    (_label, content) => {
+      const cwd = createProject({
+        'tsconfig.json': { extends: './configs/a.json' },
+        'configs/a.json': content,
+        'configs/.json': { extends: './b.json' },
+      });
+
+      expect(collectBeyondRoot(cwd)).toEqual(['configs/.json', 'configs/a.json', 'configs/b.json']);
+    },
+  );
 
   it('案件の外と node_modules の中は返さず、そこから先へも進まない', () => {
     const cwd = createProject({
@@ -225,6 +242,25 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
     expect(collectBeyondRoot(cwd)).toContain(`${SHARED}/base.json`);
   });
 
+  it.each([
+    { label: '先頭に BOM がある', content: '\ufeff{"tsconfig":"./base.json"}' },
+    { label: 'コメントがある', content: '{"tsconfig":"./base.json"/* base */}' },
+    { label: '末尾にカンマがある', content: '{"tsconfig":"./base.json",}' },
+  ])(
+    '$label package.json は、Playwright と同じく読めないものとして扱い、パッケージの tsconfig.json を返す',
+    ({ content }) => {
+      const cwd = createProject({
+        'tsconfig.json': { extends: NAME },
+        [`${SHARED}/package.json`]: content,
+        [`${SHARED}/base.json`]: {},
+        [`${SHARED}/tsconfig.json`]: {},
+      });
+      linkPackage(cwd, NAME, join(cwd, SHARED));
+
+      expect(collectBeyondRoot(cwd)).toEqual([`${NAME}.json`, `${SHARED}/tsconfig.json`]);
+    },
+  );
+
   it('見つけた候補より後の候補は返さない', () => {
     const cwd = createProject({
       'tsconfig.json': { extends: `${NAME}/base` },
@@ -270,23 +306,107 @@ describe('collectTsconfigPaths (パッケージを指す extends)', () => {
     },
   );
 
-  it('リンクを 4 回くぐった先でも、.. はリンクの側の場所からたどる', () => {
-    const depth = 4;
-    const climb = '../'.repeat(depth * 2);
+  it.each([
+    {
+      label: 'リンクの側の場所から上がった先',
+      reference: '../../../../../../../../../configs/shared.json',
+      found: ['configs/shared.json'],
+    },
+    { label: '実体の場所から上がった先', reference: '../other/base.json', found: [] },
+  ])(
+    '別々のパッケージを 3 つくぐった先の .. も、リンクの側の場所からたどる（$label）',
+    ({ reference, found }) => {
+      const cwd = createProject({
+        'tsconfig.json': { extends: '@acme/a/base.json' },
+        'packages/a/base.json': { extends: '@acme/b/base.json' },
+        'packages/b/base.json': { extends: '@acme/c/base.json' },
+        'packages/c/base.json': { extends: reference },
+        'packages/other/base.json': {},
+        'configs/shared.json': {},
+      });
+      linkPackage(cwd, '@acme/a', join(cwd, 'packages/a'));
+      linkPackage(join(cwd, 'packages/a'), '@acme/b', join(cwd, 'packages/b'));
+      linkPackage(join(cwd, 'packages/b'), '@acme/c', join(cwd, 'packages/c'));
+
+      const unlinked = ['configs/shared.json', 'packages/other/base.json'];
+      expect(collectBeyondRoot(cwd)).toContain('packages/c/base.json');
+      expect(collectBeyondRoot(cwd).filter((path) => unlinked.includes(path))).toEqual(found);
+    },
+  );
+
+  it.each([
+    {
+      label: 'リンクの側の場所から上がった先',
+      reference: '../../../configs/shared.json',
+      found: ['configs/shared.json'],
+    },
+    { label: '実体の場所から上がった先', reference: '../other/base.json', found: [] },
+  ])(
+    'リンクをくぐらないファイルを 110 個読んだ後でも、.. はリンクの側の場所からたどる（$label）',
+    ({ reference, found }) => {
+      const plain = Array.from({ length: 110 }, (_, index) => `plain/${index}.json`);
+      const cwd = createProject({
+        'tsconfig.json': { extends: [...plain.map((path) => `./${path}`), './first.json'] },
+        ...Object.fromEntries(plain.map((path) => [path, {}])),
+        'first.json': { extends: './second.json' },
+        'second.json': { extends: `${NAME}/base.json` },
+        [`${SHARED}/base.json`]: { extends: reference },
+        'packages/other/base.json': {},
+        'configs/shared.json': {},
+      });
+      linkPackage(cwd, NAME, join(cwd, SHARED));
+
+      const unlinked = ['configs/shared.json', 'packages/other/base.json'];
+      expect(collectBeyondRoot(cwd)).toContain(`${SHARED}/base.json`);
+      expect(collectBeyondRoot(cwd).filter((path) => unlinked.includes(path))).toEqual(found);
+    },
+  );
+
+  it.each([
+    { depth: 4, missing: 0 },
+    { depth: 12, missing: 0 },
+    { depth: 4, missing: 120 },
+  ])(
+    'リンクを $depth 回くぐった先でも、.. はリンクの側の場所からたどる（今は無いファイルの指定が $missing 個）',
+    ({ depth, missing }) => {
+      const climb = '../'.repeat(depth * 2);
+      const absent = Array.from({ length: missing }, (_, index) => `./absent-${index}.json`);
+      const cwd = createProject({
+        'tsconfig.json': { extends: [...absent, 'p/1.json'] },
+        ...Object.fromEntries(
+          Array.from({ length: depth }, (_, index) => [
+            `packages/p/${index + 1}.json`,
+            {
+              extends: [
+                ...absent,
+                index + 1 === depth ? `${climb}configs/shared.json` : `p/${index + 2}.json`,
+              ],
+            },
+          ]),
+        ),
+        'configs/shared.json': {},
+      });
+      linkPackage(cwd, 'p', join(cwd, 'packages/p'));
+      linkPackage(join(cwd, 'packages/p'), 'p', join(cwd, 'packages/p'));
+
+      expect(collectBeyondRoot(cwd)).toContain('configs/shared.json');
+    },
+  );
+
+  it('自分を名前で指し続けるパッケージでは、リンクが多すぎて開けないパスの実体を返さない', () => {
     const cwd = createProject({
-      'tsconfig.json': { extends: 'p/1.json' },
-      ...Object.fromEntries(
-        Array.from({ length: depth }, (_, index) => [
-          `packages/p/${index + 1}.json`,
-          { extends: index + 1 === depth ? `${climb}configs/shared.json` : `p/${index + 2}.json` },
-        ]),
-      ),
-      'configs/shared.json': {},
+      'tsconfig.json': { extends: 'p/base' },
+      'packages/p/base.json': { extends: 'p/base' },
+      'packages/p/base/tsconfig.json': {},
     });
     linkPackage(cwd, 'p', join(cwd, 'packages/p'));
     linkPackage(join(cwd, 'packages/p'), 'p', join(cwd, 'packages/p'));
 
-    expect(collectBeyondRoot(cwd)).toContain('configs/shared.json');
+    expect(collectBeyondRoot(cwd)).toEqual([
+      'p/base.json',
+      'packages/p/base.json',
+      'packages/p/p/base.json',
+    ]);
   });
 
   it('リンク越しに指し合う組み合わせが増え続けても、実体のファイルを返して終わる', () => {

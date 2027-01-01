@@ -57,6 +57,8 @@ export {
   type QaRunOptionsInput,
   type QaRunReport,
   QaRunReportSchema,
+  type QaSha,
+  QaShaSchema,
   type QaTestCase,
   QaTestCaseSchema,
   type QaTestFailure,
@@ -64,6 +66,16 @@ export {
   type QaTestsReport,
   QaTestsReportSchema,
 } from './qa.type.ts';
+export { classifyQaDelta, readQaDelta } from './qa-delta.ts';
+export {
+  type QaChangedFile,
+  QaChangedFileSchema,
+  type QaCommitComparison,
+  type QaDelta,
+  type QaDeltaDeps,
+  type QaDeltaIssue,
+  type QaDeltaRequest,
+} from './qa-delta.type.ts';
 export {
   checkQaEvidence,
   newQaEvidenceAssetName,
@@ -133,6 +145,7 @@ export {
   QaSeedReportSchema,
   type QaSeedRunDeps,
 } from './qa-seed.type.ts';
+export { isQaSuitePath } from './qa-suite-path.ts';
 export { parseExecParams, runExec } from './runner.ts';
 export {
   type CheckResult,
