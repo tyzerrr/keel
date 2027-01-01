@@ -123,6 +123,27 @@ export const QaErrorCodeSchema = z.enum([
 
 export type QaErrorCode = z.infer<typeof QaErrorCodeSchema>;
 
+export const QaGuardErrorCodeSchema = QaErrorCodeSchema.extract([
+  'project_not_at_git_root',
+  'qa_sha_not_ancestor',
+  'tracked_link_or_submodule',
+  'protected_e2e_modified',
+  'protected_config_modified',
+  'forbidden_qa_artifact_tracked',
+  'post_run_guard_failed',
+]);
+
+export type QaGuardErrorCode = z.infer<typeof QaGuardErrorCodeSchema>;
+
+export type QaOtherErrorCode = Exclude<QaErrorCode, QaGuardErrorCode>;
+
+export type QaFailureCause =
+  | { readonly category: 'guard_violation'; readonly code: QaGuardErrorCode }
+  | {
+      readonly category: Exclude<QaFailureCategory, 'guard_violation'>;
+      readonly code: QaOtherErrorCode;
+    };
+
 export const QaRunIdSchema = z
   .string()
   .regex(/^qr_\d{8}_\d{6}_[0-9a-f]{4,32}$/)

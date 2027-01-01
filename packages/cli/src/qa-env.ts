@@ -29,6 +29,7 @@ import {
   type QaHealthProbe,
   type QaKillRequest,
   type QaLaneLock,
+  type QaOtherErrorCode,
   type QaPhaseName,
   type QaPhaseResult,
   type QaRunDeps,
@@ -314,7 +315,7 @@ const ensureDirectory = Result.fromThrowable(
 
 const preflightFailure = (
   category: 'usage_error' | 'infra_error',
-  code: QaFailure['code'],
+  code: QaOtherErrorCode,
   message: string,
 ): QaFailure => newQaFailure({ category, code, phase: 'PREFLIGHT', message });
 
@@ -357,7 +358,7 @@ const newStepFailure =
   (
     phase: QaPhaseName,
     category: 'infra_error' | 'app_setup_error' | 'check_failed',
-    code: QaFailure['code'],
+    code: QaOtherErrorCode,
     message: string,
   ) =>
   ({ result, logPath }: QaEnvStepOutcome) =>
@@ -374,7 +375,7 @@ const newStepFailure =
         );
 
 export const internalStepFailure =
-  (phase: QaPhaseName, code: QaFailure['code']) =>
+  (phase: QaPhaseName, code: QaOtherErrorCode) =>
   (error: InternalError): QaFailure =>
     newQaFailure({
       category: 'infra_error',
@@ -392,7 +393,7 @@ const bootFailure = (message: string, logPath?: string): QaFailure =>
     ...(logPath === undefined ? {} : { logPath }),
   });
 
-const readinessFailure = (code: QaFailure['code'], message: string, logPath?: string): QaFailure =>
+const readinessFailure = (code: QaOtherErrorCode, message: string, logPath?: string): QaFailure =>
   newQaFailure({
     category: 'app_setup_error',
     code,

@@ -14,13 +14,15 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
 import {
   type ProcessId,
   ProcessIdSchema,
   QaAssumptionIdSchema,
   type QaCategory,
   type QaExitCode,
+  type QaFailureCategory,
+  QaGuardErrorCodeSchema,
   type QaKillRequest,
   type QaLockDeps,
   QaLockFileSchema,
@@ -170,6 +172,58 @@ describe('統一終了コードとカテゴリ', () => {
     expect(pickHigherPriorityQaFailure(infraA, null)).toEqual(infraA);
     expect(pickHigherPriorityQaFailure(null, null)).toBeNull();
     expect(interrupted.exitCode).toBe(130);
+  });
+});
+
+describe('newQaFailure の引数の型', () => {
+  type Params = Parameters<typeof newQaFailure>[0];
+  type GuardParams = Extract<Params, { readonly category: 'guard_violation' }>;
+  type OtherParams = Exclude<Params, GuardParams>;
+  type GuardCode = (typeof QaGuardErrorCodeSchema.options)[number];
+
+  it('guard_violation の code は、QaGuardErrorCodeSchema の一覧だけを受け取る', () => {
+    expectTypeOf<GuardParams['code']>().toEqualTypeOf<GuardCode>();
+    expectTypeOf<{
+      category: 'guard_violation';
+      code: 'git_failed';
+      phase: 'PREFLIGHT';
+      message: string;
+    }>().not.toMatchTypeOf<Params>();
+  });
+
+  it('ほかの category は、guard_violation も、その一覧のコードも受け取らない', () => {
+    expectTypeOf<OtherParams['category']>().toEqualTypeOf<
+      Exclude<QaFailureCategory, 'guard_violation'>
+    >();
+    expectTypeOf<Extract<OtherParams['code'], GuardCode>>().toBeNever();
+  });
+
+  it('category が guard_violation になりうる変数では、どのコードも受け取らない', () => {
+    expectTypeOf<{
+      category: 'infra_error' | 'guard_violation';
+      code: 'git_failed';
+      phase: 'PREFLIGHT';
+      message: string;
+    }>().not.toMatchTypeOf<Params>();
+    expectTypeOf<{
+      category: 'infra_error' | 'guard_violation';
+      code: 'qa_sha_not_ancestor';
+      phase: 'PREFLIGHT';
+      message: string;
+    }>().not.toMatchTypeOf<Params>();
+  });
+
+  it.each(QaGuardErrorCodeSchema.options)('%s は、終了コード 6 の失敗になる', (code) => {
+    expect(
+      newQaFailure({ category: 'guard_violation', code, phase: 'GUARD', message: '' }),
+    ).toEqual({
+      exitCode: 6,
+      category: 'guard_violation',
+      code,
+      phase: 'GUARD',
+      message: code,
+      protectedDiff: [],
+    });
   });
 });
 
