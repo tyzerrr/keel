@@ -242,6 +242,7 @@ const createWorld = (options: WorldOptions = {}): World => {
       ),
     },
     'docker-compose-ps': { stdout: 'postgres\n' },
+    'docker-compose-port': { stdout: '0.0.0.0:5439\n' },
     'git:is-inside-work-tree': { stdout: 'true' },
     ...options.steps,
   };
@@ -387,6 +388,7 @@ describe('runQa の正常系ライフサイクル', () => {
       'git-remote',
       'docker-compose-up',
       'docker-compose-ps',
+      'docker-compose-port',
       'db-recreate',
       'db-recreate',
       'schema-push',

@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { linkSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
+import { domainToASCII } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
 import { err, ok, Result } from 'neverthrow';
-import { PortSchema } from './featuremap.type.ts';
 import {
   ErrnoLikeSchema,
   ProcessIdSchema,
@@ -13,6 +13,8 @@ import {
   QaFilePathSchema,
   type QaRunId,
 } from './qa.type.ts';
+import { parseQaDatabaseTarget } from './qa-database-port.ts';
+import type { QaDatabasePort } from './qa-database-port.type.ts';
 import type { QaDatabaseUrl } from './qa-env.type.ts';
 import { newQaFailure } from './qa-guard.ts';
 import {
@@ -28,17 +30,22 @@ import {
 } from './qa-machine-lock.type.ts';
 import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
-const DEFAULT_POSTGRES_PORT = '5432';
 const LOCAL_HOST = 'localhost';
 const LOCAL_HOST_ALIASES: ReadonlySet<string> = new Set([
   '',
   LOCAL_HOST,
+  'localhost.localdomain',
   '0.0.0.0',
   '[::]',
   '[::1]',
   '[::ffff:0:0]',
 ]);
 const LOCAL_ADDRESS = /^(?:127(?:\.\d{1,3}){3}|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]|\/.*)$/;
+const LOCAL_SUBDOMAIN = /^(?:[^.]+\.)+localhost$/;
+const IPV6_LIKE_HOST = /^[^%]*:/;
+const SINGLE_HOST = /^[^\s/?#@\\%]+$/;
+const OS_DEPENDENT_ADDRESS = /^0+[1-9]\d*(?:\.\d+){3}\.?$|(?:^|\.)0x\.?$/;
+const NON_NUMERIC_SUFFIX = '.invalid';
 const MAX_NAME_LENGTH = 100;
 const STAGING_FILE_NAME = /^(?:db-|port-|sha256\.).*\.(\d+)\.tmp$/;
 const CLAIM_SUFFIX = '.reclaim';
@@ -57,62 +64,54 @@ const newBoundedName = (name: string): string =>
     ? name
     : `sha256.${createHash('sha256').update(name).digest('hex')}`;
 
-const configFailure = (message: string): QaFailure =>
-  newQaFailure({ category: 'usage_error', code: 'config_invalid', phase: 'PREFLIGHT', message });
-
-const readDatabasePort = (port: string): Result<string, QaFailure> => {
-  const parsed = PortSchema.safeParse(/^\d+$/.test(port) ? Number(port) : null);
-  return parsed.success
-    ? ok(String(parsed.data))
-    : err(
-        configFailure(
-          'DATABASE_URL のポートを読み取れません。URL とクエリの port は、1 から 65535 までの整数で指定してください',
-        ),
-      );
-};
-
 const decodeHost = Result.fromThrowable(
   (host: string): string => decodeURIComponent(host),
   (cause) => cause,
 );
+
+const parseIpv6Host = (host: string): string =>
+  URL.parse(`postgresql://[${host}]`)?.hostname ?? host;
+
+const newAsciiHost = (host: string): string =>
+  domainToASCII(`${host}${NON_NUMERIC_SUFFIX}`).slice(0, -NON_NUMERIC_SUFFIX.length);
+
+const parseNamedHost = (host: string): string => {
+  const ascii = SINGLE_HOST.test(host) ? newAsciiHost(host) : '';
+  return OS_DEPENDENT_ADDRESS.test(ascii) ? host : (URL.parse(`http://${ascii}`)?.hostname ?? host);
+};
+
+const isLocalHost = (host: string): boolean =>
+  LOCAL_HOST_ALIASES.has(host) || LOCAL_ADDRESS.test(host) || LOCAL_SUBDOMAIN.test(host);
 
 const newCanonicalHost = (host: string): string => {
   const plain = host
     .toLowerCase()
     .replace(/\.$/, '')
     .replace(/^\[(.*)\]$/, '$1');
-  const canonical = plain.includes(':')
-    ? (URL.parse(`postgresql://[${plain}]`)?.hostname ?? plain)
-    : plain;
-  return LOCAL_HOST_ALIASES.has(canonical) || LOCAL_ADDRESS.test(canonical)
-    ? LOCAL_HOST
-    : canonical;
+  const isIpv6 = IPV6_LIKE_HOST.test(plain);
+  const resolved = isIpv6 ? parseIpv6Host(plain.replace(/%.*$/, '')) : parseNamedHost(plain);
+  if (isLocalHost(resolved)) {
+    return LOCAL_HOST;
+  }
+  return isIpv6 ? parseIpv6Host(plain) : plain;
 };
 
-const newDatabaseKey = (host: string, port: string): QaMachineLockKey =>
+const newDatabaseKey = (host: string, port: QaDatabasePort): QaMachineLockKey =>
   newMachineLockKey(`db-${newBoundedName(encodeURIComponent(newCanonicalHost(host)))}-${port}`);
 
 const parseDatabaseKeys = (
   databaseUrl: QaDatabaseUrl,
-): Result<readonly QaMachineLockKey[], QaFailure> => {
-  const parsed = URL.parse(databaseUrl);
-  if (parsed === null) {
-    return err(configFailure('DATABASE_URL を URL として解釈できません'));
-  }
-  const host = decodeHost(parsed.hostname).match(
-    (decoded) => decoded,
-    () => parsed.hostname,
-  );
-  const writtenPort = parsed.port === '' ? DEFAULT_POSTGRES_PORT : parsed.port;
-  const queryHost = parsed.searchParams.getAll('host').at(-1) ?? '';
-  const queryPort = parsed.searchParams.getAll('port').at(-1) ?? writtenPort;
-  return readDatabasePort(writtenPort).andThen((port) =>
-    readDatabasePort(queryPort).map((effectivePort) => [
-      newDatabaseKey(host, port),
-      newDatabaseKey(queryHost === '' ? host : queryHost, effectivePort),
-    ]),
-  );
-};
+): Result<readonly QaMachineLockKey[], QaFailure> =>
+  parseQaDatabaseTarget(databaseUrl).map(({ urlHost, queryHost, ports }) => {
+    const host = decodeHost(urlHost).match(
+      (decoded) => decoded,
+      () => urlHost,
+    );
+    return [
+      newDatabaseKey(host, ports.written),
+      newDatabaseKey(queryHost === null || queryHost === '' ? host : queryHost, ports.effective),
+    ];
+  });
 
 export const parseQaMachineLockKeys = ({
   databaseUrl,
@@ -128,9 +127,13 @@ export const resolveQaLocksDir = (homeDir: DirectoryPath): Result<DirectoryPath,
   isAbsolute(homeDir)
     ? ok(newDirectoryPath(join(homeDir, '.keel', 'locks')))
     : err(
-        configFailure(
-          'ホームディレクトリを絶対パスで特定できないため、機械全体のロックの置き場所を決められません',
-        ),
+        newQaFailure({
+          category: 'usage_error',
+          code: 'config_invalid',
+          phase: 'PREFLIGHT',
+          message:
+            'ホームディレクトリを絶対パスで特定できないため、機械全体のロックの置き場所を決められません',
+        }),
       );
 
 const ensureLocksDir = Result.fromThrowable(
@@ -324,6 +327,27 @@ const removeDeadLeftovers = (
     });
 };
 
+const newLockPaths = ({
+  locksDir,
+  keys,
+}: Pick<QaMachineLockRequest, 'locksDir' | 'keys'>): readonly QaFilePath[] =>
+  [...new Set(keys)].toSorted().map((key) => newFilePath(join(locksDir, `${key}.lock`)));
+
+export const requireFreeQaMachineLocks = (
+  request: QaMachineLockRequest,
+  { isProcessAlive }: Pick<QaMachineLockDeps, 'isProcessAlive'>,
+): Result<void, QaFailure> =>
+  newLockPaths(request).reduce<Result<void, QaFailure>>(
+    (free, path) =>
+      free.andThen(() =>
+        readOwner(path).match(
+          (owner) => (isProcessAlive(owner.pid) ? err(busyFailure(path, owner)) : ok(undefined)),
+          (reason) => (reason === 'missing' ? ok(undefined) : err(unreadableFailure(path))),
+        ),
+      ),
+    ok(undefined),
+  );
+
 export const acquireQaMachineLocks = (
   { locksDir, keys, runId }: QaMachineLockRequest,
   deps: QaMachineLockDeps,
@@ -341,21 +365,18 @@ export const acquireQaMachineLocks = (
   return ensureLocksDir(locksDir)
     .mapErr(lockIoFailure(locksDir))
     .andThen(() =>
-      [...new Set(keys)]
-        .toSorted()
-        .map((key) => newFilePath(join(locksDir, `${key}.lock`)))
-        .reduce<Result<readonly QaFilePath[], QaFailure>>(
-          (acquired, path) =>
-            acquired.andThen((held) =>
-              acquireLock(path, owner, deps, MAX_ATTEMPTS)
-                .map(() => [...held, path])
-                .mapErr((failure) => {
-                  releaseAll(held);
-                  return failure;
-                }),
-            ),
-          ok([]),
-        ),
+      newLockPaths({ locksDir, keys }).reduce<Result<readonly QaFilePath[], QaFailure>>(
+        (acquired, path) =>
+          acquired.andThen((held) =>
+            acquireLock(path, owner, deps, MAX_ATTEMPTS)
+              .map(() => [...held, path])
+              .mapErr((failure) => {
+                releaseAll(held);
+                return failure;
+              }),
+          ),
+        ok([]),
+      ),
     )
     .map((paths) => {
       removeDeadLeftovers(locksDir, owner, deps);
