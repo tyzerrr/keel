@@ -656,6 +656,14 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
           : { code: 'commits_not_comparable' },
     },
     {
+      name: '祖先の判定（出力がある）',
+      newGit: (answer: FakeAnswer) => newFakeGit({}, { ancestry: { stdout: HEAD, ...answer } }),
+      answerOf: (exitCode: number): unknown =>
+        exitCode === 1
+          ? { kind: 'other', reason: 'not_descendant' }
+          : { code: 'commits_not_comparable' },
+    },
+    {
       name: '差分（出力が読める）',
       newGit: (answer: FakeAnswer) =>
         newFakeGit({ stdout: newRawChange('c'.repeat(40), 'd'.repeat(40)), ...answer }),
@@ -664,6 +672,11 @@ describe('readQaDelta（git の失敗と、読めない出力）', () => {
     {
       name: '差分（出力が空）',
       newGit: (answer: FakeAnswer) => newFakeGit(answer),
+      answerOf: (): unknown => ({ code: 'diff_unavailable' }),
+    },
+    {
+      name: '差分（出力が読めない）',
+      newGit: (answer: FakeAnswer) => newFakeGit({ stdout: 'x', ...answer }),
       answerOf: (): unknown => ({ code: 'diff_unavailable' }),
     },
   ])(
