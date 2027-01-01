@@ -39,6 +39,8 @@ import { describeQaReportEvidenceIssue, publishQaReportEvidence } from './qa-rep
 import type { QaReportEvidenceIssue } from './qa-report-evidence.type.ts';
 import { openQaRunDir } from './qa-run-store.ts';
 import { CheckResultSchema, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
+import { createFakeGitHub } from './testing/qa-gh-fake.ts';
+import type { FakeGitHub } from './testing/qa-gh-fake.type.ts';
 import { newQaZip } from './testing/qa-zip.ts';
 
 const HEAD = 'a1'.repeat(20);
@@ -219,104 +221,8 @@ const writeBundle = (runDir: string, kind: QaEvidenceKind, content: string | Uin
 const newSha256 = (content: Uint8Array): string =>
   createHash('sha256').update(content).digest('hex');
 
-type Failure = { readonly exitCode: number; readonly stderr: string };
-
-const createGitHub = (
-  params: {
-    readonly setting?: string;
-    readonly failSetting?: Failure;
-    readonly failUpload?: Failure;
-    readonly onRepoView?: (count: number) => void;
-  } = {},
-) => {
-  const assets = new Map<string, Uint8Array>();
-  const releases = new Set<string>();
-  const commands: string[] = [];
-  const visibilities = ['PRIVATE'];
-
-  const answer = (line: string, cwd: string): string | Failure => {
-    if (line.startsWith('api repos/example/app/contents/')) {
-      return (
-        params.failSetting ??
-        JSON.stringify({
-          encoding: 'base64',
-          content: Buffer.from(params.setting ?? '{}').toString('base64'),
-        })
-      );
-    }
-    if (line.startsWith('api ')) {
-      return '{"enabled":false}';
-    }
-    if (line.startsWith('repo view ')) {
-      return JSON.stringify({
-        nameWithOwner: 'example/app',
-        visibility: visibilities.length > 1 ? visibilities.shift() : visibilities[0],
-        viewerPermission: 'WRITE',
-      });
-    }
-    if (line.startsWith('release create ')) {
-      releases.add(TAG);
-      return '';
-    }
-    if (line.startsWith('release upload ')) {
-      if (params.failUpload !== undefined) {
-        return params.failUpload;
-      }
-      assets.set(ASSET, readFileSync(join(cwd, ASSET)));
-      return '';
-    }
-    return releases.has(TAG)
-      ? JSON.stringify({
-          isDraft: false,
-          isImmutable: false,
-          assets: [...assets].map(([name, content]) => ({
-            name,
-            size: content.length,
-            digest: `sha256:${newSha256(content)}`,
-            state: 'uploaded',
-            url: `https://github.com/example/app/releases/download/${TAG}/${name}`,
-          })),
-        })
-      : { exitCode: 1, stderr: 'release not found' };
-  };
-
-  const exec: ExecRunner = ({ name, args, cwd }) => {
-    commands.push(args.slice(2, args[2] === 'api' ? 4 : 5).join(' '));
-    if (args[2] === 'repo') {
-      params.onRepoView?.(commands.filter((command) => command.startsWith('repo view')).length);
-    }
-    const output = answer(args.slice(2).join(' '), cwd);
-    const failure = typeof output === 'string' ? null : output;
-    return okAsync(
-      CheckResultSchema.parse({
-        status: failure === null ? 'passed' : 'failed',
-        ok: failure === null,
-        name,
-        durationMs: 1,
-        exitCode: failure?.exitCode ?? 0,
-        stdout: typeof output === 'string' ? output : '',
-        stderr: failure?.stderr ?? '',
-      }),
-    );
-  };
-
-  return {
-    exec,
-    assets,
-    commands,
-    setVisibilities: (...next: readonly string[]): void => {
-      visibilities.splice(0, visibilities.length, ...next);
-    },
-  };
-};
-
-type FakeGitHub = ReturnType<typeof createGitHub>;
-
-const createPublicGitHub = (setting?: string): FakeGitHub => {
-  const github = createGitHub(setting === undefined ? {} : { setting });
-  github.setVisibilities('PUBLIC');
-  return github;
-};
+const createPublicGitHub = (setting?: string): FakeGitHub =>
+  createFakeGitHub({ visibility: 'PUBLIC', ...(setting === undefined ? {} : { setting }) });
 
 const publish = async (github: FakeGitHub, runDir: string, history = newHistory()) =>
   publishQaReportEvidence(
@@ -334,12 +240,12 @@ const publish = async (github: FakeGitHub, runDir: string, history = newHistory(
     { exec: github.exec },
   );
 
-const listUploads = ({ commands }: FakeGitHub): readonly string[] =>
-  commands.filter((command) => command.startsWith('release upload'));
+const listUploads = ({ listCommands }: FakeGitHub): ReturnType<FakeGitHub['listCommands']> =>
+  listCommands().filter((command) => command === 'release upload');
 
 describe('publishQaReportEvidence の流れ', () => {
   it('公開の設定、公開範囲、まとめ、アップロードの順に進み、控えとまとめの中身を返す', async () => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     const runDir = createRunDir();
 
     const result = (await publish(github, runDir))._unsafeUnwrap();
@@ -356,8 +262,10 @@ describe('publishQaReportEvidence の流れ', () => {
       }),
       evidence: readQaEvidence(content)._unsafeUnwrap(),
     });
-    expect(github.assets.get(ASSET)).toEqual(content);
-    expect(github.commands).toEqual([
+    expect(github.uploads.get(ASSET)).toEqual(content);
+    expect(
+      github.calls.map(({ args }) => args.slice(2, args[2] === 'api' ? 4 : 5).join(' ')),
+    ).toEqual([
       'api repos/example/app/contents/keel.config.json',
       'repo view example/app',
       'repo view example/app',
@@ -373,7 +281,7 @@ describe('publishQaReportEvidence の流れ', () => {
   it('まとめは、実行のディレクトリの中の、持ち主だけが読める所に、秘密を伏せて置く', async () => {
     const runDir = createRunDir();
 
-    await publish(createGitHub(), runDir);
+    await publish(createFakeGitHub(), runDir);
 
     expect(statSync(join(runDir, 'evidence', 'full')).mode & 0o777).toBe(0o700);
     expect(statSync(bundlePathOf(runDir, 'full')).mode & 0o777).toBe(0o600);
@@ -385,7 +293,7 @@ describe('publishQaReportEvidence の流れ', () => {
     const link = join(runDir, '..', 'link');
     symlinkSync(runDir, link, 'dir');
 
-    const result = (await publish(createGitHub(), link))._unsafeUnwrap();
+    const result = (await publish(createFakeGitHub(), link))._unsafeUnwrap();
 
     expect(result).toMatchObject({
       receipt: { sha256: newSha256(readFileSync(bundlePathOf(runDir, 'full'))) },
@@ -441,7 +349,7 @@ describe('publishQaReportEvidence の置き場所', () => {
         },
         { exec: git, env: {}, homeDir: DirectoryPathSchema.parse(homeDir), now: () => 0 },
       );
-      const github = createGitHub();
+      const github = createFakeGitHub();
       const runDir = opened._unsafeUnwrap();
       writeFileSync(join(runDir, 'report.json'), JSON.stringify(newReport()));
 
@@ -454,7 +362,7 @@ describe('publishQaReportEvidence の置き場所', () => {
   );
 
   it('誰でも書けるが他人の物は動かせない場所（1777）の下でも、自分の保存先なら上げる', async () => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     const runDir = createRunDir();
     chmodSync(join(runDir, '..'), 0o1777);
 
@@ -477,7 +385,7 @@ describe('publishQaReportEvidence の公開範囲', () => {
       visibility: 'PUBLIC',
     });
     expect(existsSync(join(runDir, 'evidence'))).toBe(false);
-    expect(github.commands).toHaveLength(2);
+    expect(github.calls).toHaveLength(2);
   });
 
   it('公開のリポジトリで設定があれば、文章だけのまとめを作って上げる', async () => {
@@ -495,7 +403,7 @@ describe('publishQaReportEvidence の公開範囲', () => {
   });
 
   it('まとめを作る間に公開になれば、画面を含むまとめは上げない', async () => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     github.setVisibilities('PRIVATE', 'PUBLIC');
 
     const result = (await publish(github, createRunDir()))._unsafeUnwrap();
@@ -505,18 +413,18 @@ describe('publishQaReportEvidence の公開範囲', () => {
   });
 
   it('設定を読めなければ、公開範囲も調べずに失敗', async () => {
-    const github = createGitHub({ setting: '{"qa":{"publicEvidence":"full"}}' });
+    const github = createFakeGitHub({ setting: '{"qa":{"publicEvidence":"full"}}' });
 
     const issue = (await publish(github, createRunDir()))._unsafeUnwrapErr();
 
     expect(issue).toEqual({ stage: 'setting', issue: { code: 'evidence_setting_invalid' } });
-    expect(github.commands).toHaveLength(1);
+    expect(github.calls).toHaveLength(1);
   });
 });
 
 describe('publishQaReportEvidence のやり直し', () => {
   it('記録が増えて履歴が変わっても、前のまとめを使い、上げ直さずに同じハッシュを返す', async () => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     const runDir = createRunDir();
     const first = (await publish(github, runDir))._unsafeUnwrap();
 
@@ -532,10 +440,12 @@ describe('publishQaReportEvidence のやり直し', () => {
 
   it('アップロードに失敗した後のやり直しは、同じまとめを上げる', async () => {
     const runDir = createRunDir();
-    const failing = createGitHub({ failUpload: { exitCode: 1, stderr: 'HTTP 500' } });
+    const failing = createFakeGitHub({
+      outputs: { 'release upload': { exitCode: 1, stderr: 'HTTP 500' } },
+    });
     const issue = (await publish(failing, runDir))._unsafeUnwrapErr();
     const saved = readFileSync(bundlePathOf(runDir, 'full'));
-    const github = createGitHub();
+    const github = createFakeGitHub();
 
     await publish(github, runDir, newHistory({ dirtyRuns: 1 }));
 
@@ -543,20 +453,20 @@ describe('publishQaReportEvidence のやり直し', () => {
       stage: 'publish',
       issue: { code: 'gh_failed', command: 'release upload' },
     });
-    expect(github.assets.get(ASSET)).toEqual(saved);
+    expect(github.uploads.get(ASSET)).toEqual(saved);
   });
 
   it('画面を含むまとめを上げた後に公開にすると、文章だけのまとめと衝突して止まる', async () => {
-    const github = createGitHub({ setting: PUBLIC_TEXT });
+    const github = createFakeGitHub({ setting: PUBLIC_TEXT });
     const runDir = createRunDir();
     await publish(github, runDir);
-    const uploaded = github.assets.get(ASSET);
+    const uploaded = github.uploads.get(ASSET);
     github.setVisibilities('PUBLIC');
 
     const issue = (await publish(github, runDir))._unsafeUnwrapErr();
 
     expect(issue).toMatchObject({ stage: 'publish', issue: { code: 'asset_conflict' } });
-    expect(github.assets.get(ASSET)).toEqual(uploaded);
+    expect(github.uploads.get(ASSET)).toEqual(uploaded);
     expect(readdirSync(join(runDir, 'evidence')).toSorted()).toEqual(['full', 'text']);
   });
 });
@@ -610,7 +520,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
       code: 'bundle_has_secret',
     },
   ])('$label まとめは、消さず、作り直さず、上げない', async ({ content, code }) => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     const runDir = createRunDir();
     writeBundle(runDir, 'full', content);
 
@@ -622,7 +532,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   });
 
   it('秘密を含まない trace とログのあるまとめは、そのまま使う', async () => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     const runDir = createRunDir();
     const files = { 'logs/api.log': 'ready', 'failures/001/trace.zip': newTrace('ready') };
     const content = newArchive('full', { files });
@@ -630,7 +540,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
 
     await publish(github, runDir);
 
-    expect(github.assets.get(ASSET)).toEqual(Buffer.from(content));
+    expect(github.uploads.get(ASSET)).toEqual(Buffer.from(content));
   });
 
   it('公開のリポジトリでも、今の環境で伏せる値を含むまとめは上げない', async () => {
@@ -645,7 +555,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   });
 
   it('上げた後に前の試行の記録が変わったら、前のまとめの試行の数を使わずに失敗', async () => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     const runDir = createRunDir();
     await publish(github, runDir);
 
@@ -665,7 +575,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   ])(
     'ほかの利用者が触れる権限のまとめは、読めても上げない（$label）',
     async ({ file, directory }) => {
-      const github = createGitHub();
+      const github = createFakeGitHub();
       const runDir = createRunDir();
       writeBundle(runDir, 'full', newArchive('full'));
       chmodSync(bundlePathOf(runDir, 'full'), file);
@@ -681,7 +591,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   it.each(['ある', '無い'])(
     'まとめの場所がシンボリックリンクなら、先のファイルが%sときも上げない',
     async (presence) => {
-      const github = createGitHub();
+      const github = createFakeGitHub();
       const runDir = createRunDir();
       const outside = join(runDir, '..', 'outside.tar');
       if (presence === 'ある') {
@@ -718,7 +628,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   )(
     '$directory が先に $label なら、前のまとめが$presenceときも、1 回目から上げず、書かない',
     async ({ directory, mode, presence }) => {
-      const github = createGitHub();
+      const github = createFakeGitHub();
       const runDir = createRunDir();
       const bundles = presence === 'ある' ? [newArchive('full')] : [];
       bundles.forEach((content) => {
@@ -741,7 +651,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   )(
     '$directory がディレクトリへのリンクなら、前のまとめが$presenceときも上げず、リンクの先に書かない',
     async ({ directory, presence }) => {
-      const github = createGitHub();
+      const github = createFakeGitHub();
       const runDir = createRunDir();
       const outside = join(runDir, '..', 'outside');
       const names = presence === 'ある' ? [ASSET] : [];
@@ -776,7 +686,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   )(
     '実行のディレクトリから見て $directory が $label なら、前のまとめが$presenceときも上げず、書かない',
     async ({ directory, mode, presence }) => {
-      const github = createGitHub();
+      const github = createFakeGitHub();
       const runDir = createRunDir();
       if (presence === 'ある') {
         writeBundle(runDir, 'full', newArchive('full'));
@@ -798,7 +708,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   )(
     '実行のディレクトリから $depth 段上だけが $label でも上げず、書かない',
     async ({ depth, mode }) => {
-      const github = createGitHub();
+      const github = createFakeGitHub();
       const top = join(createRunDir(), 'store');
       const runDir = join(top, ...Array.from({ length: depth - 1 }, () => 'nested'), RUN_ID);
       mkdirSync(runDir, { recursive: true, mode: 0o700 });
@@ -823,7 +733,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   };
 
   it('保存先の持ち主が、自分でも管理者でもなければ上げない', async () => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     const runDir = createRunDir();
     const { uid } = statSync(runDir);
     setUserId(() => uid + 1);
@@ -835,7 +745,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   });
 
   it('evidence/ の持ち主だけが違うときも上げない', async () => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     const runDir = createRunDir();
     const { uid } = statSync(runDir);
     setUserId(() => (existsSync(join(runDir, 'evidence')) ? uid + 1 : uid));
@@ -847,7 +757,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   });
 
   it('リンク経由の実行のディレクトリは、リンクの先の段を確かめる', async () => {
-    const github = createGitHub();
+    const github = createFakeGitHub();
     const runDir = createRunDir();
     const shared = createRunDir();
     const link = join(shared, 'link');
@@ -867,9 +777,9 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     writeBundle(runDir, 'full', newArchive('full'));
     writeBundle(other, 'full', newArchive('full', { dirtyRuns: 1 }));
     symlinkSync(runDir, link, 'dir');
-    const github = createGitHub({
-      onRepoView: (count) => {
-        if (count === 2) {
+    const github = createFakeGitHub({
+      beforeAnswer: ({ command, count }) => {
+        if (command === 'repo view' && count === 2) {
           rmSync(link);
           symlinkSync(other, link, 'dir');
         }
@@ -878,7 +788,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
 
     await publish(github, link);
 
-    expect(github.assets.get(ASSET)).toEqual(Buffer.from(newArchive('full')));
+    expect(github.uploads.get(ASSET)).toEqual(Buffer.from(newArchive('full')));
   });
 
   it('大きさの上限を超えるまとめは、中を読まずに断る', async () => {
@@ -886,7 +796,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     writeBundle(runDir, 'full', '');
     truncateSync(bundlePathOf(runDir, 'full'), QA_EVIDENCE_MAX_ARCHIVE_BYTES + 1);
 
-    const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
+    const issue = (await publish(createFakeGitHub(), runDir))._unsafeUnwrapErr();
 
     expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_unreadable' } });
   });
@@ -895,7 +805,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     const runDir = createRunDir();
     mkdirSync(bundlePathOf(runDir, 'full'), { recursive: true, mode: 0o700 });
 
-    const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
+    const issue = (await publish(createFakeGitHub(), runDir))._unsafeUnwrapErr();
 
     expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_unreadable' } });
   });
@@ -904,7 +814,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     const runDir = createRunDir();
     writeFileSync(join(runDir, 'evidence'), '');
 
-    const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
+    const issue = (await publish(createFakeGitHub(), runDir))._unsafeUnwrapErr();
 
     expect(issue).toEqual({ stage: 'bundle', issue: { code: 'bundle_unreadable' } });
   });
@@ -913,7 +823,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     const runDir = createRunDir();
     chmodSync(runDir, 0o500);
 
-    const result = await publish(createGitHub(), runDir);
+    const result = await publish(createFakeGitHub(), runDir);
     chmodSync(runDir, 0o700);
 
     expect(result._unsafeUnwrapErr()).toEqual({
@@ -926,7 +836,7 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
     const runDir = createRunDir();
     writeFileSync(join(runDir, 'report.json'), '{');
 
-    const issue = (await publish(createGitHub(), runDir))._unsafeUnwrapErr();
+    const issue = (await publish(createFakeGitHub(), runDir))._unsafeUnwrapErr();
 
     expect(issue).toEqual({ stage: 'bundle', issue: { code: 'report_schema_invalid' } });
   });
@@ -934,9 +844,9 @@ describe('publishQaReportEvidence が、置いてあるまとめを断る場合'
   it('読んだ後にまとめが差し替わったら、上がったものと中身が違うので失敗', async () => {
     const runDir = createRunDir();
     writeBundle(runDir, 'full', newArchive('full'));
-    const github = createGitHub({
-      onRepoView: (count) => {
-        if (count === 2) {
+    const github = createFakeGitHub({
+      beforeAnswer: ({ command, count }) => {
+        if (command === 'repo view' && count === 2) {
           writeBundle(runDir, 'full', newArchive('full', { dirtyRuns: 1 }));
         }
       },
