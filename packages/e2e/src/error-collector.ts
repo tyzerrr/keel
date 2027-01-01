@@ -161,21 +161,23 @@ const extractResponseErrorCode = (bodyText: string): ApiErrorCode | undefined =>
   return parsedCode.success ? parsedCode.data : undefined;
 };
 
-const collectIdValuesWithoutRecursion = (json: unknown): readonly QaResponseId[] => {
+export const collectIdValuesWithoutRecursion = (json: unknown): readonly QaResponseId[] => {
   const ids = new Set<QaResponseId>();
-  const pending: unknown[] = [json];
+  const pending: object[] = typeof json === 'object' && json !== null ? [json] : [];
   for (const node of pending) {
-    if (typeof node !== 'object' || node === null) {
-      continue;
+    if (ids.size > MAX_RESPONSE_ID_COUNT) {
+      break;
     }
-    for (const [key, value] of Object.entries(node)) {
-      if (typeof value === 'object') {
-        pending.push(value);
-      } else if (key === 'id') {
-        const parsedId = QaResponseIdSchema.safeParse(value);
-        if (parsedId.success) {
-          ids.add(parsedId.data);
-        }
+    if ('id' in node) {
+      const parsedId = QaResponseIdSchema.safeParse(node.id);
+      if (parsedId.success) {
+        ids.add(parsedId.data);
+      }
+    }
+    const children: readonly unknown[] = Array.isArray(node) ? node : Object.values(node);
+    for (const child of children) {
+      if (typeof child === 'object' && child !== null) {
+        pending.push(child);
       }
     }
   }
