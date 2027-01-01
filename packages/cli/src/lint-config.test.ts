@@ -160,7 +160,8 @@ const runConfigCheckWithCli = (
 ): CheckResult | undefined => {
   const script = [
     `import { runConfigCheck } from ${JSON.stringify(pathToFileURL(join(cliDir, 'src', 'lint-config.ts')).href)};`,
-    'const result = runConfigCheck({ cwd: process.argv[1], fix: false });',
+    `import { runExec } from ${JSON.stringify(pathToFileURL(join(cliDir, 'src', 'runner.ts')).href)};`,
+    'const result = await runConfigCheck({ cwd: process.argv[1], fix: false, exec: runExec });',
     'console.log(JSON.stringify(result.match((checks) => checks, (error) => error)));',
   ].join('\n');
   const { stdout, stderr } = spawnSync(
