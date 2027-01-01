@@ -153,9 +153,22 @@ const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set(['keel.config.json
 
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
 
+const foldTopSegment = (path: string): string =>
+  path.toUpperCase().toLowerCase().split('/', 1).join('');
+
+const PROTECTED_TOP_SEGMENTS: ReadonlySet<string> = new Set(
+  [QA_E2E_ROOT, 'package.json', ...PROTECTED_CONFIG_PATHS, ...FORBIDDEN_QA_ARTIFACT_PATHS].map(
+    foldTopSegment,
+  ),
+);
+
 const PLAYWRIGHT_OUTPUT_PATTERN = new RegExp(`^${QA_E2E_ROOT}/(?:test-results|playwright-report)/`);
 
 const TEST_FILE_PATTERN = /\.(?:spec|test)\.[cm]?[jt]sx?$/;
+
+const SYMLINK_MODE = '120000';
+
+const SUBMODULE_MODE = '160000';
 
 const CACHED_INDEX_TAG = 'H';
 
@@ -538,6 +551,97 @@ const verifyAncestor = (
         ),
   );
 
+const collectPathsByMode = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: readonly string[],
+): ResultAsync<
+  { readonly links: readonly string[]; readonly submodules: readonly string[] },
+  QaFailure
+> =>
+  runGitFields(deps, cwd, args).map((entries) => {
+    const listPaths = (mode: string): readonly string[] =>
+      entries
+        .filter((entry) => entry.startsWith(`${mode} `))
+        .map((entry) => entry.slice(entry.indexOf('\t') + 1))
+        .filter(
+          (path) =>
+            PROTECTED_TOP_SEGMENTS.has(foldTopSegment(path)) &&
+            !FORBIDDEN_QA_ARTIFACT_PATHS.includes(path),
+        );
+    return { links: listPaths(SYMLINK_MODE), submodules: listPaths(SUBMODULE_MODE) };
+  });
+
+const describeUntrackableEntries = ({
+  qaSha,
+  frozenLinks,
+  frozenSubmodules,
+  addedLinks,
+  addedSubmodules,
+}: {
+  readonly qaSha: QaSha;
+  readonly frozenLinks: readonly QaFilePath[];
+  readonly frozenSubmodules: readonly QaFilePath[];
+  readonly addedLinks: readonly QaFilePath[];
+  readonly addedSubmodules: readonly QaFilePath[];
+}): string =>
+  [
+    {
+      paths: frozenLinks,
+      reason: `凍結したコミット（--qa-sha ${qaSha}）にシンボリックリンクが入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、通常のファイルかディレクトリに置き換えてコミットへ入れ、そのコミット以降で QA を凍結し直してください`,
+    },
+    {
+      paths: frozenSubmodules,
+      reason: `凍結したコミット（--qa-sha ${qaSha}）にサブモジュールが入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、サブモジュールをやめて中身を通常のファイルとしてコミットへ入れ、そのコミット以降で QA を凍結し直してください`,
+    },
+    {
+      paths: addedLinks,
+      reason: `--qa-sha ${qaSha} 以降にシンボリックリンクが Git に入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）`,
+    },
+    {
+      paths: addedSubmodules,
+      reason: `--qa-sha ${qaSha} 以降にサブモジュールが Git に入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）`,
+    },
+  ]
+    .filter(({ paths }) => paths.length > 0)
+    .map(({ paths, reason }) => `${reason}: ${paths.join(', ')}`)
+    .join(' / ');
+
+const verifyNoLinksOrSubmodules = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+): ResultAsync<void, QaFailure> =>
+  ResultAsync.combine([
+    collectPathsByMode(deps, cwd, ['ls-tree', '-r', '-z', qaSha]),
+    collectPathsByMode(deps, cwd, ['ls-files', '-s', '-z']),
+  ]).andThen(([frozen, tracked]) => {
+    const frozenPaths = [...frozen.links, ...frozen.submodules];
+    const isAdded = (path: string): boolean => !frozenPaths.includes(path);
+    const protectedDiff = newProtectedPaths([
+      ...frozenPaths,
+      ...tracked.links,
+      ...tracked.submodules,
+    ]);
+    return protectedDiff.length === 0
+      ? okAsync(undefined)
+      : errAsync(
+          newQaFailure({
+            category: 'guard_violation',
+            code: 'tracked_link_or_submodule',
+            phase: 'PREFLIGHT',
+            message: describeUntrackableEntries({
+              qaSha,
+              frozenLinks: newProtectedPaths(frozen.links),
+              frozenSubmodules: newProtectedPaths(frozen.submodules),
+              addedLinks: newProtectedPaths(tracked.links.filter(isAdded)),
+              addedSubmodules: newProtectedPaths(tracked.submodules.filter(isAdded)),
+            }),
+            protectedDiff,
+          }),
+        );
+  });
+
 const isPlaywrightOutputArtifact = (path: string): boolean =>
   PLAYWRIGHT_OUTPUT_PATTERN.test(path) && !TEST_FILE_PATTERN.test(path);
 
@@ -835,6 +939,7 @@ export const verifyQaShaGuards = (
   deps: QaGuardDeps,
 ): ResultAsync<QaShaGuardReport, QaFailure> =>
   verifyAncestor(deps, params.cwd, params.qaSha)
+    .andThen(() => verifyNoLinksOrSubmodules(deps, params.cwd, params.qaSha))
     .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
     .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha))
     .andThen(() => verifyForbiddenQaArtifacts(deps, params.cwd, params.qaSha))
