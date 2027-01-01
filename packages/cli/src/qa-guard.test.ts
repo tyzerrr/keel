@@ -2593,6 +2593,33 @@ describe('verifyQaShaGuards (e2e/ の中の .git という名前)', () => {
     });
   });
 
+  it('リンクのディレクトリは、先までたどらずに、リンクだけを挙げる', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const target = createTempDir('keel-qa-git-link-');
+    place(target, 'sub/.git/helper.ts');
+    symlinkSync(target, join(cwd, 'e2e', 'qa', 'link'));
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/link'],
+    });
+  });
+
+  it('凍結したコミットに入っている、幅の無い文字を挟んだ .git も、変更が無くても止める', async () => {
+    const { cwd } = createQaRepo();
+    const shown = 'e2e/qa/.g\u200cit';
+    git(cwd, ['config', 'core.protectHFS', 'false']);
+    place(cwd, `${shown}/helper.ts`);
+    const qaSha = commitAll(cwd, 'qa: freeze');
+
+    expect(git(cwd, ['status', '--porcelain', '--ignored'])).toBe('');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      message: describeHidden([shown]),
+      protectedDiff: [shown],
+    });
+  });
+
   it('中身を読めないディレクトリも止める', async () => {
     const { cwd, qaSha } = createQaRepo();
     place(cwd, 'e2e/locked/helper.ts');
