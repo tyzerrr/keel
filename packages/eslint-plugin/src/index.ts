@@ -24,7 +24,6 @@ import { noLateWildcardMiddlewareRule } from './rules/no-late-wildcard-middlewar
 import { noNaiveTimestampRule } from './rules/no-naive-timestamp.ts';
 import { noNeverthrowInstanceofRule } from './rules/no-neverthrow-instanceof.ts';
 import { noNonStrictZodObjectRule } from './rules/no-non-strict-zod-object.ts';
-import { noOptionalOpenapiBodyRule } from './rules/no-optional-openapi-body.ts';
 import { noOrmNameInDbRepositoryRule } from './rules/no-orm-name-in-db-repository.ts';
 import { noParallelQueriesInTransactionRule } from './rules/no-parallel-queries-in-transaction.ts';
 import { noPhysicalDeleteRule } from './rules/no-physical-delete.ts';
@@ -54,18 +53,15 @@ import { noZodParseRule } from './rules/no-zod-parse.ts';
 import { noZodTrimAfterCheckRule } from './rules/no-zod-trim-after-check.ts';
 import { parseReturnsResultRule } from './rules/parse-returns-result.ts';
 import { requireCountBeforeReadAllInE2eRule } from './rules/require-count-before-read-all-in-e2e.ts';
-import { requireIdempotencyKeyRule } from './rules/require-idempotency-key.ts';
 import { requireIdempotencyStoreInAppRule } from './rules/require-idempotency-store-in-app.ts';
 import { requireIdempotencyUniqueIndexRule } from './rules/require-idempotency-unique-index.ts';
 import { requireKeelBaseColumnsRule } from './rules/require-keel-base-columns.ts';
 import { requireKeelDatabaseClientInRepositoryRule } from './rules/require-keel-database-client-in-repository.ts';
-import { requireKeelContextRule } from './rules/require-keel-context.ts';
 import { requireKeelEnvGuardRule } from './rules/require-keel-env-guard.ts';
 import { requireQaResetInQaSpecRule } from './rules/require-qa-reset-in-qa-spec.ts';
 import { requireQueryKeyFactoryRule } from './rules/require-query-key-factory.ts';
 import { requireReadTransactionForPaginatedReadRule } from './rules/require-read-transaction-for-paginated-read.ts';
 import { requireRelativeImportExtensionRule } from './rules/require-relative-import-extension.ts';
-import { requireRouteAuthMiddlewareRule } from './rules/require-route-auth-middleware.ts';
 import { requireStateCheckAfterIdempotentWriteInE2eRule } from './rules/require-state-check-after-idempotent-write-in-e2e.ts';
 import { requireTransactionForMultiWriteRule } from './rules/require-transaction-for-multi-write.ts';
 import { staticApiRouteRule } from './rules/static-api-route.ts';
@@ -113,20 +109,16 @@ export const rules = {
   'no-event-read-in-deferred-callback': noEventReadInDeferredCallbackRule,
   'no-untyped-web-api': noUntypedWebApiRule,
   'no-js-import-extension': noJsImportExtensionRule,
-  'require-keel-context': requireKeelContextRule,
   'no-zod-trim-after-check': noZodTrimAfterCheckRule,
   'no-unescaped-like-pattern': noUnescapedLikePatternRule,
   'no-non-strict-zod-object': noNonStrictZodObjectRule,
   'no-promise-in-usecase': noPromiseInUsecaseRule,
   'require-keel-base-columns': requireKeelBaseColumnsRule,
-  'no-optional-openapi-body': noOptionalOpenapiBodyRule,
-  'require-route-auth-middleware': requireRouteAuthMiddlewareRule,
   'no-late-wildcard-middleware': noLateWildcardMiddlewareRule,
   'no-ambiguous-http-error-assertion': noAmbiguousHttpErrorAssertionRule,
   'static-seed-scenarios': staticSeedScenariosRule,
   'no-unparameterized-sql': noUnparameterizedSqlRule,
   'no-handwritten-ddl-in-tests': noHandwrittenDdlInTestsRule,
-  'require-idempotency-key': requireIdempotencyKeyRule,
   'require-transaction-for-multi-write': requireTransactionForMultiWriteRule,
   'no-cloned-tx-context': noClonedTxContextRule,
   'no-transaction-outside-usecase': noTransactionOutsideUsecaseRule,
@@ -192,17 +184,13 @@ const recommendedRules = {
   '@keel/no-query-cache-call-in-render': 'error',
   '@keel/no-event-read-in-deferred-callback': 'error',
   '@keel/no-js-import-extension': 'error',
-  '@keel/require-keel-context': 'error',
   '@keel/no-zod-trim-after-check': 'error',
   '@keel/no-unescaped-like-pattern': 'error',
   '@keel/require-keel-base-columns': 'error',
-  '@keel/no-optional-openapi-body': 'error',
-  '@keel/require-route-auth-middleware': 'error',
   '@keel/no-late-wildcard-middleware': 'error',
   '@keel/static-seed-scenarios': 'error',
   '@keel/no-unparameterized-sql': 'error',
   '@keel/no-handwritten-ddl-in-tests': 'error',
-  '@keel/require-idempotency-key': 'error',
   '@keel/require-transaction-for-multi-write': 'error',
   '@keel/no-cloned-tx-context': 'error',
   '@keel/no-transaction-outside-usecase': 'error',

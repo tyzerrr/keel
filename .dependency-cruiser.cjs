@@ -1,4 +1,5 @@
 const { builtinModules } = require('node:module');
+const runtimeEntryEnvironments = require('./packages/runtime/entry-environments.json');
 const runtimePackage = require('./packages/runtime/package.json');
 
 const LLM_SDKS =
@@ -13,18 +14,31 @@ const NODE_BUILTINS = `^(node:)?(${builtinModules
 
 const NODE_OR_SERVER_PACKAGE = `(^node:|${NODE_BUILTINS}|(^|node_modules/)(drizzle-orm|hono|@hono/[^/]+)(/|$))`;
 
-const SERVER_ONLY_SUBPATH_KEYS = ['.', './http', './qa', './table', './testing'];
+const browserSubpaths = Object.entries(runtimePackage.exports ?? {})
+  .filter(([key]) => runtimeEntryEnvironments.browser.includes(key))
+  .map(([key, entry]) => ({
+    specifier: key.replace(/^\.\//, ''),
+    target: typeof entry === 'string' ? entry : entry.import,
+  }))
+  .filter(({ target }) => typeof target === 'string' && target.startsWith('./dist/'))
+  .map(({ specifier, target }) => ({
+    specifier,
+    file: target.replace(/^\.\/dist\//, '').replace(/\.js$/, ''),
+  }));
 
-const browserSubpathFiles = Object.entries(runtimePackage.exports ?? {})
-  .filter(([key]) => !SERVER_ONLY_SUBPATH_KEYS.includes(key))
-  .map(([, entry]) => (typeof entry === 'string' ? entry : entry.import))
-  .filter((target) => typeof target === 'string' && target.startsWith('./dist/'))
-  .map((target) => target.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts'));
+const oneOf = (names) => `(${names.map(escapeRegExp).join('|')})`;
 
-const BROWSER_SUBPATHS = `^packages/runtime/src/(${browserSubpathFiles.map(escapeRegExp).join('|')})$`;
+const BROWSER_SUBPATHS = `^packages/runtime/src/${oneOf(browserSubpaths.map(({ file }) => file))}\\.ts$`;
+
+const RUNTIME_ANY = '(^|/)(@keel|packages)/runtime(/|$)';
+
+const RUNTIME_BROWSER_IMPORT = `(^|/)@keel/runtime/${oneOf(browserSubpaths.map(({ specifier }) => specifier))}$`;
 
 const RUNTIME_TESTING =
   '(^|/)(@keel/runtime/testing$|(@keel|packages)/runtime/(dist|src)/testing\\.)';
+
+const RUNTIME_ARCHIVE =
+  '(^packages/runtime/src/archive\\.ts$|(^|/)@keel/runtime/(archive$|dist/archive\\.(js|d\\.ts)$))';
 
 const packageTarget = (names) => `(^packages/(${names})/|(^|node_modules/)@keel/(${names})(/|$))`;
 
@@ -83,6 +97,32 @@ module.exports = {
         '@keel/runtime/testing is a fake database for tests; production code must not import it',
       from: { path: '^packages/[^/]+/src/', pathNot: '\\.(test|spec)\\.[cm]?[jt]sx?$' },
       to: { path: RUNTIME_TESTING },
+    },
+    {
+      name: 'ui-runtime-browser-subpaths-only',
+      severity: 'error',
+      comment: `@keel/ui はブラウザで動く部品です。@keel/runtime からは、ブラウザから使えるサブパス（${browserSubpaths.map(({ specifier }) => `/${specifier}`).join('・')}）だけを import してください。それ以外の入口は、サーバー専用か未分類です。ブラウザで動く入口を足したときは packages/runtime/entry-environments.json の browser に分類してください`,
+      from: { path: '^packages/ui/src/' },
+      to: { path: RUNTIME_ANY, pathNot: RUNTIME_BROWSER_IMPORT },
+    },
+    {
+      name: 'runtime-archive-entry-only-from-tests',
+      severity: 'error',
+      comment:
+        'createScopedArchiveReader は @keel/runtime/archive だけから出します。packages/runtime/src のほかのファイルから archive.ts を import・再 export できません（パッケージ名 @keel/runtime/archive で書いても同じです）。有効な行だけを読む処理は scoped-repo.ts の createScopedReader を使ってください',
+      from: { path: '^packages/runtime/src/', pathNot: '\\.(test|spec)\\.[cm]?[jt]sx?$' },
+      to: { path: RUNTIME_ARCHIVE },
+    },
+    {
+      name: 'cli-github-write-only-from-repo-setup',
+      severity: 'error',
+      comment:
+        'GitHub への書き込み（writeGitHub）は、適用できない理由（blocked）を確かめる repo-setup.ts からだけ呼べます。ほかのファイルから GitHub の設定を変えたいときは、runRepoSetup を呼んでください',
+      from: {
+        path: '^packages/cli/src/',
+        pathNot: '^packages/cli/src/repo-setup\\.ts$|\\.(test|spec)\\.[cm]?[jt]sx?$',
+      },
+      to: { path: '^packages/cli/src/repo-github-write\\.ts$' },
     },
     {
       name: 'package-testing-dir-only-in-tests',
