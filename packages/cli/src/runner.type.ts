@@ -10,6 +10,13 @@ export const CommandNameSchema = z.string().min(1).brand<'CommandName'>();
 
 export type CommandName = z.infer<typeof CommandNameSchema>;
 
+export const ToolBinNameSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9-]*$/u)
+  .brand<'ToolBinName'>();
+
+export type ToolBinName = z.infer<typeof ToolBinNameSchema>;
+
 export const CommandArgSchema = z.string().brand<'CommandArg'>();
 
 export type CommandArg = z.infer<typeof CommandArgSchema>;
@@ -41,6 +48,17 @@ export const EnvNameSchema = z
 
 export type EnvName = z.infer<typeof EnvNameSchema>;
 
+export const SkipReasonSchema = z
+  .string()
+  .regex(/[^\s\p{Cc}]/u)
+  .brand<'SkipReason'>();
+
+export type SkipReason = z.infer<typeof SkipReasonSchema>;
+
+export const SkipBasisSchema = z.enum(['keel-itself', 'declared', 'unused']);
+
+export type SkipBasis = z.infer<typeof SkipBasisSchema>;
+
 const SuccessExitCodeSchema = z.literal(0).brand<'ExitCode'>();
 
 const FailureExitCodeSchema = z.number().int().positive().brand<'ExitCode'>();
@@ -64,6 +82,8 @@ export const CheckResultSchema = z
       status: z.literal('skipped'),
       ok: z.literal(true),
       skipped: z.literal(true),
+      reason: SkipReasonSchema,
+      basis: SkipBasisSchema,
       exitCode: SuccessExitCodeSchema,
       ...checkResultFields,
     }),

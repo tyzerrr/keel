@@ -22,7 +22,7 @@
     }
   },
   "scripts": {
-    "build": "tsdown src/index.ts src/bin.ts --format esm --out-dir dist --clean && tsc --emitDeclarationOnly",
+    "build": "tsdown src/index.ts src/bin.ts --format esm --out-dir dist --clean && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

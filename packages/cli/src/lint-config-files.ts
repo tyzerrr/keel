@@ -1,10 +1,16 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { validateZodSchema } from '@keel/runtime';
-import { ok, Result } from 'neverthrow';
-import { JsonObjectSchema, type ProjectPath, ProjectPathSchema } from './lint-config.type.ts';
+import { err, ok, Result } from 'neverthrow';
+import {
+  JsonObjectSchema,
+  PackageNameSchema,
+  type ProjectPath,
+  ProjectPathSchema,
+} from './lint-config.type.ts';
 import type { DirectoryPath } from './runner.type.ts';
 
+export const KEEL_SCOPE = '@keel/';
 const PACKAGE_JSON = 'package.json';
 const ROOT_ONLY_GUIDANCE = '削除してください。設定はルートの決まったファイルだけに置きます';
 const DEPENDENCY_OR_GIT_DIR = /(?:^|\/)(?:node_modules|\.git)$/u;
@@ -21,6 +27,10 @@ const TOOL_CONFIG_NAMES = [
   /^\.dependency-cruiser-known-violations\.json$/iu,
   /^\.?ls-lint\.ya?ml$/iu,
 ];
+const JSON_KEY = /"((?:[^"\\]|\\.)*)"\s*:/gu;
+const NAME_KEY = 'name';
+const ESCAPED_NAME_KEY_PROBLEM =
+  'name のキーをエスケープして書いています。キーは "name" とそのまま書いてください';
 const EMBEDDED_CONFIG_KEYS = ['eslintConfig', 'eslintIgnore'];
 
 const describeCause = (cause: unknown): string =>
@@ -31,10 +41,24 @@ const readEntries = Result.fromThrowable(
   describeCause,
 );
 
-const readJson = Result.fromThrowable(
-  (path: string): unknown => JSON.parse(readFileSync(path, 'utf8')),
-  describeCause,
-);
+const readText = Result.fromThrowable((path: string) => readFileSync(path, 'utf8'), describeCause);
+
+const parseJson = Result.fromThrowable((text: string): unknown => JSON.parse(text), describeCause);
+
+const hasEscapedNameKey = (text: string): boolean =>
+  [...text.matchAll(JSON_KEY)].some(
+    ([, key = '']) =>
+      key.includes('\\') &&
+      parseJson(`"${key}"`).match(
+        (parsed) => parsed === NAME_KEY,
+        () => false,
+      ),
+  );
+
+export const readManifest = (path: string): Result<unknown, string> =>
+  readText(path).andThen((text) =>
+    hasEscapedNameKey(text) ? err(ESCAPED_NAME_KEY_PROBLEM) : parseJson(text),
+  );
 
 const isSkippedDirectory = (path: string): boolean =>
   DEPENDENCY_OR_GIT_DIR.test(path) || OUTPUT_DIR.test(path);
@@ -69,16 +93,31 @@ export const listProjectFiles = (cwd: DirectoryPath): Result<readonly ProjectPat
     ),
   );
 
-const findEmbeddedConfigs = (cwd: DirectoryPath, path: ProjectPath): readonly string[] =>
-  readJson(join(cwd, path))
+export const findPackageNameProblems = (path: string, manifest: unknown): readonly string[] =>
+  validateZodSchema(PackageNameSchema, manifest).match(
+    ({ name }) =>
+      name?.startsWith(KEEL_SCOPE) === true
+        ? [
+            `${path}: name（${name}）は使えません。${KEEL_SCOPE} は keel 自身のパッケージの名前です。案件のパッケージが名乗ると、設定ファイルが読む ${KEEL_SCOPE}… が、node_modules ではなく案件の中のファイルに向くことがあります。name を変えてください`,
+          ]
+        : [],
+    () => [
+      `${path}: name を読めません。package.json は JSON のオブジェクトにして、name は文字列で書いてください`,
+    ],
+  );
+
+const findManifestProblems = (cwd: DirectoryPath, path: ProjectPath): readonly string[] =>
+  readManifest(join(cwd, path))
     .andThen((raw) =>
       validateZodSchema(JsonObjectSchema, raw).mapErr(() => 'JSON のオブジェクトではありません'),
     )
     .match(
-      (manifest) =>
-        EMBEDDED_CONFIG_KEYS.filter((key) => Object.hasOwn(manifest, key)).map(
+      (manifest) => [
+        ...EMBEDDED_CONFIG_KEYS.filter((key) => Object.hasOwn(manifest, key)).map(
           (key) => `${path}: ${key} は書けません。${ROOT_ONLY_GUIDANCE}`,
         ),
+        ...findPackageNameProblems(path, manifest),
+      ],
       (message) => [`${path}: 読み込めません: ${message}`],
     );
 
@@ -90,7 +129,7 @@ export const findExtraConfigs = (params: {
   params.files.flatMap((path) => {
     const name = basename(path);
     if (name === PACKAGE_JSON) {
-      return findEmbeddedConfigs(params.cwd, path);
+      return findManifestProblems(params.cwd, path);
     }
     return TOOL_CONFIG_NAMES.some((pattern) => pattern.test(name)) && !params.allowed.includes(path)
       ? [`${path}: 余計な設定ファイルです。${ROOT_ONLY_GUIDANCE}`]

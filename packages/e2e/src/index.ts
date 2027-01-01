@@ -28,6 +28,7 @@ export type {
   QaDisqualificationKind,
   QaObservationActor,
   QaRequestVia,
+  QaResponseId,
   RequestMethod,
   RequestUrl,
   RuleViolationMessage,
