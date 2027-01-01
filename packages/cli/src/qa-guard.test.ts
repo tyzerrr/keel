@@ -2119,6 +2119,23 @@ describe('verifyQaShaGuards (保護対象と綴りだけが違う名前)', () =>
     });
   });
 
+  it('一覧の先頭に来る、無視される文字で始まる別名も、その名前のまま報告して止める', async () => {
+    const path = '\ufeffe2e/helper.ts';
+    const { cwd, qaSha } = createQaRepo();
+    stageFile(cwd, path);
+    git(cwd, ['rm', '-q', '-r', '--cached', '--', 'e2e', '*.json', '*.yaml', '.gitignore']);
+    expect(git(cwd, ['ls-files', '-z', '-t'])).toBe(`H ${path}\0`);
+    const added = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+    expect(added.code).toBe(E2E_CODE);
+    expect(added.message).toContain(describeAddedAliases(qaSha, [path]));
+
+    git(cwd, ['commit', '-q', '-m', 'qa: freeze an alias']);
+    const frozenSha = git(cwd, ['rev-parse', 'HEAD']);
+    const frozen = (await runGuards(cwd, frozenSha))._unsafeUnwrapErr();
+    expect(frozen.code).toBe(E2E_CODE);
+    expect(frozen.message).toContain(describeFrozenAliases(frozenSha, [path]));
+  });
+
   it('印の付いた別名も止める', async () => {
     const { cwd, qaSha } = createQaRepo();
     stageFile(cwd, '.NPMRC');
@@ -2374,6 +2391,45 @@ describe('verifyQaShaGuards (下の階層の .npmrc)', () => {
     place(cwd, path, 'a=2\n');
     expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().protectedDiff).toEqual([path]);
   });
+
+  const LEADING_SPACES = [' ', '\t', '\n', '\r', '\u00a0', '\u3000', '\ufeff', ' \n '];
+
+  it.each(LEADING_SPACES.map((space) => ({ space: JSON.stringify(space), directory: space })))(
+    '名前が空白 $space で始まる場所の .npmrc も、足しても、凍結の後に書き換えても止める',
+    async ({ directory }) => {
+      const path = `${directory}apps/.npmrc`;
+      const added = createQaRepo();
+      place(added.cwd, path, 'a=1\n');
+      expect((await runGuards(added.cwd, added.qaSha))._unsafeUnwrapErr()).toMatchObject({
+        code: 'protected_config_modified',
+        protectedDiff: [path],
+      });
+      writeFileSync(join(added.cwd, '.git', 'info', 'exclude'), '.npmrc\n');
+      expect((await runGuards(added.cwd, added.qaSha))._unsafeUnwrapErr().protectedDiff).toEqual([
+        path,
+      ]);
+
+      const { cwd } = createQaRepo();
+      place(cwd, path, 'a=1\n');
+      const qaSha = commitAll(cwd, 'qa: freeze');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+      place(cwd, path, 'a=2\n');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        code: 'protected_config_modified',
+        protectedDiff: [path],
+      });
+    },
+  );
+
+  it.each([['\n/.npmrc'], [' /.npmrc'], ['apps /.npmrc'], ['apps\n/.npmrc']])(
+    '名前の終わりが空白か、空白だけの場所 %j の .npmrc も、足すと止める',
+    async (path) => {
+      const { cwd, qaSha } = createQaRepo();
+      place(cwd, path, 'a=1\n');
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr().protectedDiff).toEqual([path]);
+    },
+  );
 
   it('node_modules の中と、別のリポジトリの中の .npmrc では止めない', async () => {
     const { cwd, qaSha } = createQaRepo();
@@ -2698,6 +2754,203 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
     });
   });
 
+  const SPACED = ' configs/shared.json';
+
+  it.each<{
+    readonly label: string;
+    readonly change: (cwd: string) => void;
+    readonly message: string;
+  }>([
+    {
+      label: '書き換えた',
+      change: (cwd) => {
+        place(cwd, SPACED, REDIRECT);
+      },
+      message: '変更されています',
+    },
+    {
+      label: 'Git から外した',
+      change: (cwd) => {
+        git(cwd, ['rm', '-q', '--cached', SPACED]);
+      },
+      message: 'その後 Git から外されています',
+    },
+    {
+      label: 'Git から外して無視した',
+      change: (cwd) => {
+        git(cwd, ['rm', '-q', '--cached', SPACED]);
+        writeFileSync(join(cwd, '.git', 'info', 'exclude'), '*.json\n');
+      },
+      message: 'その後 Git から外されています',
+    },
+    {
+      label: 'filter 属性を付けた',
+      change: (cwd) => {
+        writeFileSync(join(cwd, '.git', 'info', 'attributes'), 'shared.json filter=lfs\n');
+      },
+      message: 'filter 属性',
+    },
+    {
+      label: '名前が空の filter 属性を付けた',
+      change: (cwd) => {
+        writeFileSync(join(cwd, '.git', 'info', 'attributes'), 'shared.json filter=\n');
+      },
+      message: 'filter 属性',
+    },
+  ])(
+    '名前が空白で始まる extends の先を$label場合も、その名前のまま報告して止める',
+    async ({ change, message }) => {
+      const { cwd, qaSha } = freezeWith({
+        'tsconfig.json': JSON.stringify({ extends: `./${SPACED}` }),
+        [SPACED]: '{}\n',
+      });
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+      change(cwd);
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
+        code: 'protected_config_modified',
+        protectedDiff: [SPACED],
+      });
+      expect(failure.message).toContain(message);
+    },
+  );
+
+  const addToIndex = (cwd: string, path: string): void => {
+    const blob = git(cwd, ['rev-parse', 'HEAD:package.json']);
+    git(cwd, ['update-index', '--add', '--cacheinfo', `100644,${blob},${path}`]);
+  };
+
+  const SPELLINGS = [
+    { target: 'configs/shared.json', alias: 'configs/SHARED.json' },
+    { target: 'configs/shared.json', alias: 'Configs/shared.json' },
+    { target: 'configs/shared.json', alias: 'configs/\u017fhared.json' },
+    { target: 'configs/shared.json', alias: 'configs/shared.js\u200con' },
+    { target: 'configs/deep/shared.json', alias: 'configs/DEEP/shared.json' },
+    { target: 'shared.json', alias: 'Shared.json' },
+    { target: SPACED, alias: ' Configs/shared.json' },
+  ];
+
+  it.each(SPELLINGS)(
+    'extends の先の $target と綴りだけが違う $alias が、索引かコミットに入っていると止める',
+    async ({ target, alias }) => {
+      const { cwd, qaSha } = freezeWith({
+        'tsconfig.json': JSON.stringify({ extends: `./${target}` }),
+        [target]: '{}\n',
+      });
+      addToIndex(cwd, alias);
+      const added = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(added).toMatchObject({
+        exitCode: 6,
+        code: 'protected_config_modified',
+        protectedDiff: [alias],
+      });
+      expect(added.message).toContain('以降に、保護対象と綴りだけが違う名前');
+
+      git(cwd, ['commit', '-q', '-m', 'qa: freeze an alias']);
+      const frozenSha = git(cwd, ['rev-parse', 'HEAD']);
+      const frozen = (await runGuards(cwd, frozenSha))._unsafeUnwrapErr();
+      expect(frozen.code).toBe('protected_config_modified');
+      expect(frozen.protectedDiff).toContain(alias);
+      expect(frozen.message).toContain('に、保護対象と綴りだけが違う名前');
+      expect(frozen.message).toContain('凍結したコミット');
+
+      git(cwd, ['rm', '-q', '--cached', alias]);
+      git(cwd, ['commit', '-q', '-m', 'chore: remove the alias']);
+      expect((await runGuards(cwd, frozenSha))._unsafeUnwrapErr()).toMatchObject({
+        code: 'protected_config_modified',
+        protectedDiff: [alias],
+      });
+    },
+  );
+
+  it.each([
+    { target: 'configs/shared.json', alias: 'configs/SHARED.json' },
+    { target: 'configs/deep/shared.json', alias: 'configs/DEEP/shared.json' },
+    { target: 'configs/shared.json', alias: 'configs/shared.js\u200con' },
+  ])(
+    'extends の先の $target が手元で $alias という綴りだけになっていると、未追跡でも無視されていても止める',
+    async ({ target, alias }) => {
+      const { cwd, qaSha } = freezeWith({
+        'tsconfig.json': JSON.stringify({ extends: `./${target}` }),
+        [target]: '{}\n',
+      });
+      rmSync(join(cwd, target));
+      if (dirname(target) !== dirname(alias)) {
+        rmSync(join(cwd, dirname(target)), { recursive: true });
+      }
+      place(cwd, alias, '{}\n');
+      for (const exclude of ['', '*.json\n']) {
+        writeFileSync(join(cwd, '.git', 'info', 'exclude'), exclude);
+        const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+        expect(failure.code).toBe('protected_config_modified');
+        expect(failure.protectedDiff).toContain(alias);
+        expect(failure.message).toContain('以降に、保護対象と綴りだけが違う名前');
+      }
+    },
+  );
+
+  it('extends の先と綴りが似ているだけの名前では止めない', async () => {
+    const { cwd, qaSha } = freezeWith({
+      'tsconfig.json': '{"extends":"./configs/shared.json"}',
+      'configs/shared.json': '{}\n',
+    });
+    for (const path of ['configs/SHARED.json.bak', 'apps/configs/SHARED.json', 'CONFIG/a.json']) {
+      place(cwd, path, '{}\n');
+    }
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    commitAll(cwd, 'chore: add');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each<{ readonly label: string; readonly change: (cwd: string) => void }>([
+    { label: 'ディレクトリが無い', change: () => undefined },
+    {
+      label: '途中がファイルになっている',
+      change: (cwd) => {
+        place(cwd, 'configs', 'x');
+      },
+    },
+    {
+      label: '途中が行き先の無いリンクになっている',
+      change: (cwd) => {
+        symlinkSync('missing', join(cwd, 'configs'));
+      },
+    },
+    {
+      label: '途中が自分を指すリンクになっている',
+      change: (cwd) => {
+        symlinkSync('configs', join(cwd, 'configs'));
+      },
+    },
+  ])('extends の先の$label案件は、凍結の時から変わっていなければ止めない', async ({ change }) => {
+    const { cwd, qaSha } = freezeWith({
+      '.gitignore': 'node_modules\n.keel\nconfigs\n',
+      'tsconfig.json': '{"extends":"./configs/shared.json"}',
+    });
+    change(cwd);
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'extends の先のディレクトリを一覧できなければ、綴りを確かめられないので止める',
+    async () => {
+      const { cwd, qaSha } = freezeWith({
+        'tsconfig.json': '{"extends":"./configs/shared.json"}',
+        'configs/shared.json': '{}\n',
+      });
+      chmodSync(join(cwd, 'configs'), 0o300);
+      const result = await runGuards(cwd, qaSha);
+      chmodSync(join(cwd, 'configs'), 0o700);
+
+      const failure = result._unsafeUnwrapErr();
+      expect(failure).toMatchObject({ exitCode: 3, code: 'git_failed' });
+      expect(failure.message).toContain('ディレクトリを読めません');
+    },
+  );
+
   it('自分の変更を隠す名前を extends に書いても止める', async () => {
     const { cwd, qaSha } = freezeWith({ 'tsconfig.json': '{}\n' });
     place(cwd, 'tsconfig.json', '{"extends":":(exclude)tsconfig.json"}\n');
@@ -2853,6 +3106,20 @@ describe('verifyQaShaGuards (e2e/ の中の .git という名前)', () => {
 });
 
 describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
+  it('一覧の先頭に来る、無視される文字で始まる別名も、その名前のまま報告する', async () => {
+    const path = '\ufeff.keel/qa-seed.json';
+    const cwd = createTempDir('keel-qa-git-');
+    git(cwd, ['init', '-q', '-b', 'main']);
+    mkdirSync(dirname(join(cwd, path)));
+    writeFileSync(join(cwd, path), '{}\n');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'forbidden_qa_artifact_tracked',
+      protectedDiff: [path],
+    });
+  });
+
   it.each([['.KEEL/qa-seed.json'], ['.keel/QA-SEED.JSON'], ['.\u212aeel/qa-\u017feed.json']])(
     '別名の %s も、索引・コミット・凍結したコミットのどこに入っていても止める',
     async (path) => {
