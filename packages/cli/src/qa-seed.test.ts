@@ -200,7 +200,7 @@ const createWorld = (options: {
       return lastRunId;
     },
     env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
-    homeDir: options.homeDir ?? DirectoryPathSchema.parse('/home/tester'),
+    homeDir: options.homeDir ?? createTempProject(),
     exec: (params) => {
       calls.push(params);
       clock += 5;
@@ -655,8 +655,10 @@ describe('runQaSeed', () => {
 
   it('401・403・404 は握りつぶさずエラー code とともに記録し、レスポンス内のローカルパスを伏せる', async () => {
     const cwd = createTempProject();
+    const homeDir = createTempProject();
     const world = createWorld({
       cwd,
+      homeDir,
       httpFetch: (request) => {
         const pathname = new URL(request.url).pathname;
         if (request.method === 'POST' && pathname === QA_RESET_PATH) {
@@ -675,7 +677,7 @@ describe('runQaSeed', () => {
         return okAsync(
           newHttpResponse(200, {
             exportPath: `${cwd}/tmp/out.csv`,
-            homePath: '/home/tester/data',
+            homePath: `${homeDir}/data`,
           }),
         );
       },
@@ -699,7 +701,7 @@ describe('runQaSeed', () => {
     });
     const rawFile = readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8');
     expect(rawFile).not.toContain(cwd);
-    expect(rawFile).not.toContain('/home/tester');
+    expect(rawFile).not.toContain(homeDir);
   });
 
   it('POST /__qa/reset が 500 を返したら seed_reset_failed (exit 4) で失敗する', async () => {
@@ -770,6 +772,76 @@ describe('runQaSeed', () => {
       error: { phase: 'PREFLIGHT', code: 'lane_busy' },
     });
     expect(readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8')).toBe(existingSeed);
+  });
+
+  it('ホームを絶対パスで特定できなければ、何も始めずに config_invalid (exit 2) で止まる', async () => {
+    const world = createWorld({
+      homeDir: DirectoryPathSchema.parse('relative-home'),
+      httpFetch: () => okAsync(newHttpResponse(200, {})),
+    });
+
+    const report = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd: world.cwd }, world.deps))._unsafeUnwrap(),
+    );
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      error: { phase: 'PREFLIGHT', code: 'config_invalid' },
+    });
+    expect(world.daemons).toEqual([]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('DATABASE_URL のクエリの port を読み取れなければ、何も始めずに config_invalid (exit 2) で止まる', async () => {
+    const world = createWorld({ httpFetch: () => okAsync(newHttpResponse(200, {})) });
+    const env = {
+      DATABASE_URL: 'postgresql://keel:secret@127.0.0.1/app?port=100000000000000000000000',
+    };
+
+    const report = QaSeedReportSchema.parse(
+      (await runQaSeed({ cwd: world.cwd }, { ...world.deps, env }))._unsafeUnwrap(),
+    );
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 2,
+      error: { phase: 'PREFLIGHT', code: 'config_invalid' },
+    });
+    expect(report.error?.message).toContain('1 から 65535 までの整数');
+    expect(world.daemons).toEqual([]);
+    expect(existsSync(join(world.cwd, '.keel', 'qa.lock'))).toBe(false);
+  });
+
+  it('機械全体のロックで lane_busy になったときも、既存の .keel/qa-seed.json を上書きしない', async () => {
+    const cwd = createTempProject();
+    const homeDir = createTempProject();
+    const seedPath = join(cwd, '.keel', 'qa-seed.json');
+    const locksDir = join(homeDir, '.keel', 'locks');
+    mkdirSync(join(cwd, '.keel'));
+    mkdirSync(locksDir, { recursive: true });
+    writeFileSync(seedPath, '{"preserved":true}\n');
+    writeFileSync(
+      join(locksDir, 'port-3101.lock'),
+      JSON.stringify({ pid: 777, runId: RUN_ID_2, acquiredAt: '2026-12-31T00:00:00.000Z' }),
+    );
+    const world = createWorld({
+      cwd,
+      homeDir,
+      alivePids: [777],
+      httpFetch: () => okAsync(newHttpResponse(200, {})),
+    });
+
+    const report = QaSeedReportSchema.parse((await runQaSeed({ cwd }, world.deps))._unsafeUnwrap());
+
+    expect(report).toMatchObject({
+      ok: false,
+      exitCode: 5,
+      category: 'lock_unavailable',
+      error: { phase: 'PREFLIGHT', code: 'lane_busy' },
+    });
+    expect(report.error?.message).toContain('~/.keel/locks/port-3101.lock');
+    expect(readFileSync(seedPath, 'utf8')).toBe('{"preserved":true}\n');
   });
 
   it('F1: 1 周目と 2 周目の間で API を再起動し、起動時に決まる startedAt と pid を <volatile> にする', async () => {
@@ -850,8 +922,10 @@ describe('runQaSeed', () => {
 
   it('F2: reset 失敗文面では伏せ字してから切り詰め、パスワードや途切れたホームパスを残さない', async () => {
     const padding = 'x'.repeat(491);
-    const body = `${padding}/home/tester/project/secret connect failed postgresql://user:mysecretpass@127.0.0.1:5439/keel_qa`;
+    const homeDir = createTempProject();
+    const body = `${padding}${homeDir}/project/secret connect failed postgresql://user:mysecretpass@127.0.0.1:5439/keel_qa`;
     const world = createWorld({
+      homeDir,
       httpFetch: () => okAsync(newHttpResponse(500, body)),
     });
 
@@ -863,10 +937,9 @@ describe('runQaSeed', () => {
     expect(report.ok).toBe(false);
     expect(report.error?.code).toBe('seed_reset_failed');
     expect(report.error?.message).not.toContain('mysecretpass');
-    expect(report.error?.message).not.toContain('/home/tester');
-    expect(report.error?.message).not.toContain('/home/te');
+    expect(report.error?.message).not.toContain(homeDir.slice(0, 8));
     expect(rawFile).not.toContain('mysecretpass');
-    expect(rawFile).not.toContain('/home/te');
+    expect(rawFile).not.toContain(homeDir.slice(0, 8));
   });
 
   it('F3: 前回の ok: true ファイルがあっても、config_invalid や書き込み失敗・読取専用ファイル後の失敗で古い ok: true を残さない', async () => {

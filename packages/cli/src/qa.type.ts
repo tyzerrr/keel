@@ -90,7 +90,9 @@ export const QaErrorCodeSchema = z.enum([
   'lane_busy',
   'lock_io_failed',
   'evidence_dir_unavailable',
+  'project_not_at_git_root',
   'qa_sha_not_ancestor',
+  'tracked_link_or_submodule',
   'protected_e2e_modified',
   'protected_config_modified',
   'forbidden_qa_artifact_tracked',
@@ -945,6 +947,8 @@ export type QaSleep = (durationMs: DurationMs) => ResultAsync<void, never>;
 
 export type QaIsInterrupted = () => boolean;
 
+export type QaOnNotice = (message: string) => void;
+
 export type QaExtractFeatureMap = (
   cwd: DirectoryPath,
 ) => Result<FeatureMap, InvalidArgumentError | InternalError>;
@@ -986,6 +990,7 @@ export type QaDeps = {
   readonly killProcessGroup?: QaKillProcessGroup;
   readonly sleep?: QaSleep;
   readonly isInterrupted?: QaIsInterrupted;
+  readonly onNotice?: QaOnNotice;
   readonly readinessTimeoutMs?: DurationMs;
   readonly readinessIntervalMs?: DurationMs;
   readonly teardownGraceMs?: DurationMs;

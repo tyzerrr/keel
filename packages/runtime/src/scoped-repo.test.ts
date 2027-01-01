@@ -1,12 +1,13 @@
 import { runInNewContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 import { escapeLikePattern } from '@keel/runtime';
-import { asc, desc, eq, ilike, sql, TransactionRollbackError } from 'drizzle-orm';
+import { asc, desc, eq, ilike, or, type SQL, sql, TransactionRollbackError } from 'drizzle-orm';
 import { integer, jsonb, pgTable, text } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
-import { err, errAsync, okAsync, type ResultAsync } from 'neverthrow';
+import { err, errAsync, ok, okAsync, type ResultAsync } from 'neverthrow';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { z } from 'zod';
+import { createScopedArchiveReader } from './archive.ts';
 import { parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthClaims, AuthContext } from './auth-context.type.ts';
 import {
@@ -40,6 +41,7 @@ import {
   mapDatabaseError,
   mapTransactionError,
   mapWriteDatabaseError,
+  newScopedReader,
   parseMaxRows,
 } from './scoped-repo.ts';
 import type { MaxRows, ScopedTableIdGuard } from './scoped-repo.type.ts';
@@ -1965,5 +1967,264 @@ describe('U+0000 を含む入力のエラー変換 (22021 / 22P05)', () => {
     )._unsafeUnwrap();
     expect(rolledBackData.total).toBe(0);
     expect(reportInternalError).not.toHaveBeenCalled();
+  });
+});
+
+describe('newScopedReader が読む行の範囲', () => {
+  type ReadScope = Parameters<typeof newScopedReader>[2];
+
+  const collectReaderSql = async (scope?: ReadScope): Promise<readonly string[]> => {
+    const queries: string[] = [];
+    const executor = drizzle(client, { logger: { logQuery: (query) => queries.push(query) } });
+    const { tx } = openTx(authContext('tenant_a'), 'readOnly', { executor, ...fixedClock });
+    const reader = newScopedReader(tx, invoicesTable, scope);
+    const where = eq(invoicesTable.amount, 1);
+
+    await reader.findById(recordId(ID_TENANT_A_1));
+    await reader.findPage({ where, pagination: firstPage });
+    await reader.findAllBounded({ where, max: maxRows(5) });
+    await reader.count(where);
+    await reader.count();
+    return queries.map((query) => query.slice(query.indexOf(' from ')));
+  };
+
+  it("'withDeleted' の 4 つの口は、どれもテナントの条件だけを付け、追加の where を括弧で囲む", async () => {
+    const tenant = '"invoices"."tenant_id" = $1';
+    expect(await collectReaderSql('withDeleted')).toEqual([
+      ` from "invoices" where (${tenant} and ("invoices"."id" = $2)) limit $3`,
+      ` from "invoices" where (${tenant} and ("invoices"."amount" = $2)) order by "invoices"."id" asc limit $3`,
+      ` from "invoices" where (${tenant} and ("invoices"."amount" = $2)) order by "invoices"."id" asc limit $3`,
+      ` from "invoices" where (${tenant} and ("invoices"."amount" = $2))`,
+      ` from "invoices" where ${tenant}`,
+    ]);
+  });
+
+  it("'active' を明示した SQL は、省略した SQL と同じになる", async () => {
+    const explicit = await collectReaderSql('active');
+    expect(explicit).toHaveLength(5);
+    expect(explicit).toEqual(await collectReaderSql());
+  });
+
+  it('条件を作る関数と、2 つの値以外の文字列は、型で渡せない', () => {
+    expectTypeOf<ReadScope>().toEqualTypeOf<'active' | 'withDeleted' | undefined>();
+    expectTypeOf<() => undefined>().not.toExtend<ReadScope>();
+    expectTypeOf<(table: KeelTable) => ReturnType<typeof eq>>().not.toExtend<ReadScope>();
+    expectTypeOf<'all'>().not.toExtend<ReadScope>();
+  });
+});
+
+describe('通常の読む口が発行する SQL', () => {
+  it('4 つの口は、どれもテナントの条件と未削除の条件を付け、追加の where を括弧で囲む', async () => {
+    const queries: string[] = [];
+    const executor = drizzle(client, { logger: { logQuery: (query) => queries.push(query) } });
+    const { tx } = openTx(authContext('tenant_a'), 'readOnly', { executor, ...fixedClock });
+    const reader = createScopedReader(tx, invoicesTable);
+    const where = eq(invoicesTable.amount, 1);
+
+    await reader.findById(recordId(ID_TENANT_A_1));
+    await reader.findPage({ where, pagination: firstPage });
+    await reader.findAllBounded({ where, max: maxRows(5) });
+    await reader.count(where);
+    await reader.count();
+
+    const active = '"invoices"."tenant_id" = $1 and "invoices"."deleted_at" is null';
+    expect(queries.map((query) => query.slice(query.indexOf(' from ')))).toEqual([
+      ` from "invoices" where (${active} and ("invoices"."id" = $2)) limit $3`,
+      ` from "invoices" where (${active} and ("invoices"."amount" = $2)) order by "invoices"."id" asc limit $3`,
+      ` from "invoices" where (${active} and ("invoices"."amount" = $2)) order by "invoices"."id" asc limit $3`,
+      ` from "invoices" where (${active} and ("invoices"."amount" = $2))`,
+      ` from "invoices" where (${active})`,
+    ]);
+  });
+});
+
+describe('createScopedArchiveReader（アーカイブの口）', () => {
+  const ID_TENANT_B_DELETED = '66666666-6666-4666-8666-666666666666';
+  const ID_TENANT_A_LAST = '77777777-7777-4777-8777-777777777777';
+  const DELETED_AT = new Date('2025-12-01T09:30:00.000Z');
+
+  const openReadOnlyTx = (tenant: string): RoTxContext<'admin'> =>
+    openTx(authContext(tenant), 'readOnly', { executor: drizzle(client), ...fixedClock }).tx;
+
+  const openArchive = (tenant: string) =>
+    createScopedArchiveReader(openReadOnlyTx(tenant), invoicesTable);
+
+  const listPageIds = async (tenant: string, where?: SQL): Promise<readonly string[]> => {
+    const rows = await openArchive(tenant).findPageWithDeleted({
+      ...(where === undefined ? {} : { where }),
+      pagination: firstPage,
+    });
+    return rows
+      ._unsafeUnwrap()
+      .map((entry) => (entry.kind === 'active' ? entry.row.id : entry.deletedRow.id));
+  };
+
+  beforeEach(async () => {
+    await client.exec(`
+      ROLLBACK;
+      TRUNCATE line_items, invoices RESTART IDENTITY CASCADE;
+      INSERT INTO invoices (id, tenant_id, title, amount, deleted_at) VALUES
+        ('${ID_TENANT_A_1}', 'tenant_a', 'A-active', 1, NULL),
+        ('${ID_TENANT_A_DELETED}', 'tenant_a', 'A-deleted', 1, '${DELETED_AT.toISOString()}'),
+        ('${ID_TENANT_A_LAST}', 'tenant_a', 'A-last', 1, NULL),
+        ('${ID_TENANT_B_1}', 'tenant_b', 'B-active', 1, NULL),
+        ('${ID_TENANT_B_DELETED}', 'tenant_b', 'B-deleted', 1, '${DELETED_AT.toISOString()}');
+    `);
+  });
+
+  it('findByIdWithDeleted は、削除済みの行を deletedAt を外に出した kind: deleted で返す', async () => {
+    const found = (
+      await openArchive('tenant_a').findByIdWithDeleted(recordId(ID_TENANT_A_DELETED))
+    )._unsafeUnwrap();
+
+    expect(found).toEqual({
+      kind: 'deleted',
+      deletedAt: DELETED_AT,
+      deletedRow: expect.objectContaining({ id: ID_TENANT_A_DELETED, title: 'A-deleted' }),
+    });
+    expect(found).not.toHaveProperty('deletedRow.deletedAt');
+    expect(found).not.toHaveProperty('row');
+  });
+
+  it('findByIdWithDeleted は、有効な行を通常の口と同じ行のまま kind: active で返す', async () => {
+    const row = (
+      await createScopedReader(openReadOnlyTx('tenant_a'), invoicesTable).findById(
+        recordId(ID_TENANT_A_1),
+      )
+    )._unsafeUnwrap();
+
+    expect(await openArchive('tenant_a').findByIdWithDeleted(recordId(ID_TENANT_A_1))).toEqual(
+      ok({ kind: 'active', row }),
+    );
+  });
+
+  it.each([
+    ['他テナントの削除済みの行', ID_TENANT_B_DELETED],
+    ['他テナントの有効な行', ID_TENANT_B_1],
+    ['存在しない行', ID_MISSING],
+  ])('findByIdWithDeleted は、%s を NotFound にする', async (_label, id) => {
+    expect(await openArchive('tenant_a').findByIdWithDeleted(recordId(id))).toEqual(
+      err(newNotFoundError()),
+    );
+  });
+
+  it('findPageWithDeleted は、自テナントの有効な行と削除済みの行だけを、最後に id の順で返す', async () => {
+    const entries = (
+      await openArchive('tenant_a').findPageWithDeleted({
+        orderBy: [asc(invoicesTable.amount)],
+        pagination: firstPage,
+      })
+    )._unsafeUnwrap();
+
+    expect(
+      entries.map((entry) =>
+        entry.kind === 'active'
+          ? [entry.kind, entry.row.title]
+          : [entry.kind, entry.deletedRow.title],
+      ),
+    ).toEqual([
+      ['active', 'A-active'],
+      ['deleted', 'A-deleted'],
+      ['active', 'A-last'],
+    ]);
+  });
+
+  it('findPageWithDeleted は、並び順とページの指定に従う', async () => {
+    const entries = (
+      await openArchive('tenant_a').findPageWithDeleted({
+        orderBy: [desc(invoicesTable.title)],
+        pagination: parsePaginationQuery({ page: '2', limit: '1' })._unsafeUnwrap(),
+      })
+    )._unsafeUnwrap();
+
+    expect(entries).toEqual([
+      expect.objectContaining({
+        kind: 'deleted',
+        deletedRow: expect.objectContaining({ title: 'A-deleted' }),
+      }),
+    ]);
+  });
+
+  it('countWithDeleted は、自テナントの削除済みを含む件数を返し、他テナントの行を数えない', async () => {
+    const archive = openArchive('tenant_a');
+    const reader = createScopedReader(openReadOnlyTx('tenant_a'), invoicesTable);
+
+    expect((await archive.countWithDeleted())._unsafeUnwrap()).toBe(3);
+    expect(
+      (await archive.countWithDeleted(eq(invoicesTable.title, 'A-deleted')))._unsafeUnwrap(),
+    ).toBe(1);
+    expect((await reader.count())._unsafeUnwrap()).toBe(2);
+  });
+
+  it.each([
+    ['or(…)', or(eq(invoicesTable.title, 'A-deleted'), eq(invoicesTable.title, 'B-deleted'))],
+    [
+      '括弧のない生の OR',
+      sql`${invoicesTable.title} = 'A-deleted' OR ${invoicesTable.title} = 'B-deleted'`,
+    ],
+  ])('where に %s を足しても、テナントの条件は外れない', async (_label, where) => {
+    expect(await listPageIds('tenant_a', where)).toEqual([ID_TENANT_A_DELETED]);
+    expect((await openArchive('tenant_a').countWithDeleted(where))._unsafeUnwrap()).toBe(1);
+  });
+
+  it('読み取りのエラーは、通常の口と同じ形に変換する', async () => {
+    const where = eq(invoicesTable.title, 'a\u0000b');
+    const archive = openArchive('tenant_a');
+    const invalidArgument = err(newInvalidArgumentError('入力内容を確認してください'));
+
+    expect(await archive.findPageWithDeleted({ where, pagination: firstPage })).toEqual(
+      invalidArgument,
+    );
+    expect(await archive.countWithDeleted(where)).toEqual(invalidArgument);
+  });
+
+  it('読み書きトランザクションの中で論理削除した行を、同じ tx で読める', async () => {
+    const db = createKeelDatabase(drizzle(client), fixedClock);
+    const id = recordId(ID_TENANT_A_1);
+
+    const found = await db.readWriteTransaction(authContext('tenant_a'), (tx) =>
+      createScopedRepo(tx, invoicesTable)
+        .softDelete(id, recordVersion(1))
+        .andThen(() => createScopedArchiveReader(tx, invoicesTable).findByIdWithDeleted(id)),
+    );
+
+    expect(found._unsafeUnwrap()).toEqual(
+      expect.objectContaining({ kind: 'deleted', deletedAt: FIXED_NOW }),
+    );
+  });
+
+  it('終わったトランザクションの tx では読めない', async () => {
+    const { tx, settle } = openTx(authContext('tenant_a'), 'readOnly', {
+      executor: drizzle(client),
+      ...fixedClock,
+    });
+    settle();
+
+    const result = await createScopedArchiveReader(tx, invoicesTable).countWithDeleted();
+
+    expect(result._unsafeUnwrapErr().kind).toBe('Internal');
+  });
+
+  it('読む口は 3 つだけで、書き込みと上限つき全件読み取りの口を持たない', () => {
+    expect(Object.keys(openArchive('tenant_a')).toSorted()).toEqual([
+      'countWithDeleted',
+      'findByIdWithDeleted',
+      'findPageWithDeleted',
+    ]);
+  });
+
+  it('削除済みの条件を外すのはアーカイブの口だけで、通常の口の SQL は変えない', async () => {
+    const queries: string[] = [];
+    const executor = drizzle(client, { logger: { logQuery: (query) => queries.push(query) } });
+    const { tx } = openTx(authContext('tenant_a'), 'readOnly', { executor, ...fixedClock });
+    const where = eq(invoicesTable.amount, 1);
+
+    await createScopedReader(tx, invoicesTable).count(where);
+    await createScopedArchiveReader(tx, invoicesTable).countWithDeleted(where);
+
+    expect(queries).toEqual([
+      'select count(*) from "invoices" where ("invoices"."tenant_id" = $1 and "invoices"."deleted_at" is null and ("invoices"."amount" = $2))',
+      'select count(*) from "invoices" where ("invoices"."tenant_id" = $1 and ("invoices"."amount" = $2))',
+    ]);
   });
 });

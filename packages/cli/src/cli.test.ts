@@ -7,8 +7,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { basename, join } from 'node:path';
 import { ok, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from './cli.ts';
@@ -38,7 +38,7 @@ import {
   ExitCodeSchema,
 } from './runner.type.ts';
 import { createFakeGitHub } from './testing/qa-gh-fake.ts';
-import { VerifyReportSchema } from './verify.type.ts';
+import { type SkipReason, SkipReasonSchema, VerifyReportSchema } from './verify.type.ts';
 
 const newCheckResult = (params: {
   readonly name: string;
@@ -49,8 +49,14 @@ const newCheckResult = (params: {
   readonly stderr: string;
 }): CheckResult => CheckResultSchema.parse({ status: params.ok ? 'passed' : 'failed', ...params });
 
-const newSkippedCheckResult = (name: string): CheckResult =>
-  CheckResultSchema.parse({
+type SkipDetail = {
+  readonly reason: SkipReason;
+  readonly basis: 'keel-itself' | 'declared' | 'unused';
+};
+
+const newSkippedCheckResult = (name: string, reason: string): CheckResult => {
+  const detail: SkipDetail = { reason: SkipReasonSchema.parse(reason), basis: 'keel-itself' };
+  const check = CheckResultSchema.parse({
     status: 'skipped',
     ok: true,
     skipped: true,
@@ -59,7 +65,10 @@ const newSkippedCheckResult = (name: string): CheckResult =>
     exitCode: 0,
     stdout: '',
     stderr: '',
+    ...detail,
   });
+  return { ...check, ...detail };
+};
 
 const tempDirs: string[] = [];
 
@@ -77,6 +86,14 @@ const createLintProject = (): string => {
   writeFileSync(join(dir, '.dependency-cruiser.cjs'), 'module.exports = {};');
   writeFileSync(join(dir, '.ls-lint.yml'), 'ls: {}');
   mkdirSync(join(dir, 'packages'), { recursive: true });
+  return dir;
+};
+
+const createShapedProject = (): string => {
+  const dir = createLintProject();
+  writeFileSync(join(dir, 'keel.config.json'), '{}');
+  mkdirSync(join(dir, 'apps', 'api'), { recursive: true });
+  mkdirSync(join(dir, 'apps', 'web'));
   return dir;
 };
 
@@ -517,12 +534,12 @@ export const Route = createFileRoute('/invoices')({
     expect(stderr).toContain('oxlint stderr');
   });
 
-  it('lint で skipped のチェックが含まれると人間向けレポートでその行を SKIP、passed の行を PASS と表示する', async () => {
+  it('lint で skipped のチェックが含まれると人間向けレポートでその行を SKIP と理由、passed の行を PASS と表示する', async () => {
     const cwd = createLintProject();
     const { io, read } = createCapturingIo((params) =>
       okAsync(
         params.name === 'ls-lint'
-          ? newSkippedCheckResult(params.name)
+          ? newSkippedCheckResult(params.name, 'keel 自身のため対象外です')
           : newCheckResult({
               name: params.name,
               ok: true,
@@ -542,11 +559,83 @@ export const Route = createFileRoute('/invoices')({
     expect(stderr).toBe('');
     expect(stdout).toContain('[keel lint] PASS\n');
     expect(stdout).toContain('  - biome: PASS (3ms)\n');
-    expect(stdout).toContain('  - ls-lint: SKIP (0ms)\n');
+    expect(stdout).toContain('  - ls-lint: SKIP (0ms) keel 自身のため対象外です\n');
     expect(stdout).not.toContain('ls-lint: PASS');
   });
 
-  it('verify で --json を省略すると人間向けレポートで passed・skipped・failed をそれぞれ PASS・SKIP・FAIL と表示する', async () => {
+  it.each([
+    {
+      context: '改行を含む',
+      reason: '1 行目\r\n2 行目\n\n3 行目\u20284 行目',
+      line: '  - ls-lint: SKIP (0ms) 1 行目 2 行目 3 行目 4 行目\n',
+    },
+    {
+      context: '色付けや制御文字を含む',
+      reason: '\u001b[31m対象\u001b[0m外\u0007です\u009b\t(理由)',
+      line: '  - ls-lint: SKIP (0ms) 対象外 です (理由)\n',
+    },
+    {
+      context: '前後に空白や改行のある',
+      reason: ' 対象外です\n',
+      line: '  - ls-lint: SKIP (0ms) 対象外です\n',
+    },
+    {
+      context: '色付けの制御文字列だけの',
+      reason: '\u001b[0m',
+      line: '  - ls-lint: SKIP (0ms)\n',
+    },
+  ])('$context 理由でも SKIP の行を 1 行で表示する', async ({ reason, line }) => {
+    const cwd = createLintProject();
+    const { io, read } = createCapturingIo((params) =>
+      params.name === 'ls-lint'
+        ? okAsync(newSkippedCheckResult(params.name, reason))
+        : passingExec(params),
+    );
+
+    const result = await runCli(['lint', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    expect(stdout.endsWith(`\n${line}`)).toBe(true);
+  });
+
+  it.each([
+    { status: 'passed', passed: true, exitCode: 0, line: '  - ls-lint: PASS (3ms)\n' },
+    { status: 'failed', passed: false, exitCode: 1, line: '  - ls-lint: FAIL (3ms)\n' },
+  ])(
+    '$status の結果に reason が付いていても行に理由を表示しない',
+    async ({ passed, exitCode, line }) => {
+      const cwd = createLintProject();
+      const extra = { reason: SkipReasonSchema.parse('表示しない理由') };
+      const { io, read } = createCapturingIo((params) =>
+        params.name === 'ls-lint'
+          ? okAsync({
+              ...newCheckResult({
+                name: params.name,
+                ok: passed,
+                durationMs: 3,
+                exitCode,
+                stdout: '',
+                stderr: '',
+              }),
+              ...extra,
+            })
+          : passingExec(params),
+      );
+
+      const result = await runCli(['lint', '--cwd', cwd], io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      const output = read();
+      expect(output.exitCode).toBe(exitCode);
+      expect(output.stderr).toBe('');
+      expect(output.stdout.endsWith(`\n${line}`)).toBe(true);
+    },
+  );
+
+  it('verify で --json を省略すると人間向けレポートで passed・skipped・failed をそれぞれ PASS・SKIP と理由・FAIL と表示する', async () => {
     const cwd = createLintProject();
     writeFileSync(
       join(cwd, 'package.json'),
@@ -572,10 +661,157 @@ export const Route = createFileRoute('/invoices')({
     expect(exitCode).toBe(1);
     expect(stdout).toContain('[keel verify] FAIL\n');
     expect(stdout).toContain('  - typecheck: PASS (4ms)\n');
-    expect(stdout).toContain('  - openapi: SKIP (0ms)\n');
+    expect(stdout).toContain(
+      '  - openapi: SKIP (0ms) apps/api ディレクトリが存在しないため対象外です\n',
+    );
     expect(stdout).toContain('  - test: FAIL (4ms)\n');
     expect(stderr).toContain('test failed');
   });
+
+  it.each([
+    { command: 'lint', name: 'project-shape' },
+    { command: 'verify', name: 'lint:project-shape' },
+  ])(
+    '$command で --json を省略すると $name の予告を PASS の行に 1 行で表示する',
+    async ({ command, name }) => {
+      const cwd = createShapedProject();
+      mkdirSync(join(cwd, 'services'));
+      writeFileSync(join(cwd, 'services', 'a.ts'), 'export {};\n');
+      mkdirSync(join(cwd, 'to\n\u0007ols'));
+      writeFileSync(join(cwd, 'to\n\u0007ols', 'b.ts'), 'export {};\n');
+      const { io, read } = createCapturingIo(passingExec);
+
+      const result = await runCli([command, '--cwd', cwd], io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      expect(read().stdout.split('\n')).toContain(
+        `  - ${name}: PASS (0ms) 次の minor から失敗になります: services: ここにソースは置けません (services/a.ts)。使える場所: apps, packages, e2e, scripts / to ols: ここにソースは置けません (to ols/b.ts)。使える場所: apps, packages, e2e, scripts`,
+      );
+    },
+  );
+
+  it('予告が無い project-shape と、標準出力のある成功したツールの行には何も足さない', async () => {
+    const cwd = createShapedProject();
+    const { io, read } = createCapturingIo((params) =>
+      okAsync(
+        newCheckResult({
+          name: params.name,
+          ok: true,
+          durationMs: 1,
+          exitCode: 0,
+          stdout: 'ツールの出力',
+          stderr: '',
+        }),
+      ),
+    );
+
+    const result = await runCli(['lint', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(read()).toEqual({
+      stdout: [
+        '[keel lint] PASS',
+        '  - project-shape: PASS (0ms)',
+        '  - biome: PASS (1ms)',
+        '  - oxlint: PASS (1ms)',
+        '  - eslint: PASS (1ms)',
+        '  - dependency-cruiser: PASS (1ms)',
+        '  - ls-lint: PASS (1ms)',
+        '',
+      ].join('\n'),
+      stderr: '',
+      exitCode: 0,
+    });
+  });
+
+  it('verify でも、標準出力のある成功した検査の行には何も足さない', async () => {
+    const cwd = createShapedProject();
+    writeFileSync(
+      join(cwd, 'package.json'),
+      JSON.stringify({ scripts: { typecheck: 'tsc', test: 'vitest' } }),
+    );
+    const { io, read } = createCapturingIo((params) =>
+      okAsync(
+        newCheckResult({
+          name: params.name,
+          ok: true,
+          durationMs: 1,
+          exitCode: 0,
+          stdout: 'ツールの出力',
+          stderr: '',
+        }),
+      ),
+    );
+
+    const result = await runCli(['verify', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(read().stdout.split('\n').slice(0, 9)).toEqual([
+      '[keel verify] FAIL',
+      '  - typecheck: PASS (1ms)',
+      '  - lint:project-shape: PASS (0ms)',
+      '  - lint:biome: PASS (1ms)',
+      '  - lint:oxlint: PASS (1ms)',
+      '  - lint:eslint: PASS (1ms)',
+      '  - lint:dependency-cruiser: PASS (1ms)',
+      '  - lint:ls-lint: PASS (1ms)',
+      '  - test: PASS (1ms)',
+    ]);
+  });
+
+  it('予告の各行に残った端末の制御文字と改行を取り除いて 1 行にする', async () => {
+    const cwd = createShapedProject();
+    const { io, read } = createCapturingIo((params) =>
+      params.name === 'ls-lint'
+        ? okAsync(
+            newCheckResult({
+              name: 'project-shape',
+              ok: true,
+              durationMs: 1,
+              exitCode: 0,
+              stdout: '\u001b[31m見出し:\u001b[0m\r\n問題\u0007A\t1\n問題\u009b31mB',
+              stderr: '',
+            }),
+          )
+        : passingExec(params),
+    );
+
+    const result = await runCli(['lint', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(read().stdout.split('\n')).toContain(
+      '  - project-shape: PASS (1ms) 見出し: 問題 A 1 / 問題B',
+    );
+  });
+
+  it.each([
+    { command: 'lint', name: 'project-shape' },
+    { command: 'verify', name: 'lint:project-shape' },
+  ])(
+    '$command は、問題が 70 件ある予告でも見出しと省いた件数を残して 4,096 バイト以内の 1 行にする',
+    async ({ command, name }) => {
+      const cwd = createShapedProject();
+      Array.from({ length: 70 }, (_, index) => `misplaced-source-directory-${index}`).forEach(
+        (directory) => {
+          mkdirSync(join(cwd, directory));
+          writeFileSync(join(cwd, directory, 'x.ts'), 'export {};\n');
+        },
+      );
+      const { io, read } = createCapturingIo(passingExec);
+
+      const result = await runCli([command, '--cwd', cwd], io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      const line = read()
+        .stdout.split('\n')
+        .find((candidate) => candidate.startsWith(`  - ${name}:`));
+      expect(line).toMatch(
+        /: PASS \(0ms\) 次の minor から失敗になります: misplaced-source-directory-0: .* \/ ほか 57 件は省きました$/u,
+      );
+      expect(line).not.toContain('[truncated');
+      expect(Buffer.byteLength(line ?? '', 'utf8')).toBeLessThanOrEqual(4096);
+    },
+  );
 
   it('サブコマンドなしで実行すると使い方を出力して終了コード 0 を設定する', async () => {
     let stdout = '';
@@ -1010,18 +1246,29 @@ describe('runCli の qa report', () => {
   });
 });
 
+describe('テストの実行環境', () => {
+  it('homeDir を渡し忘れたテストも、利用者のホームには書かない', () => {
+    expect(basename(homedir())).toMatch(/^keel-cli-test-home-/);
+    expect(homedir()).not.toBe(userInfo().homedir);
+  });
+});
+
 describe('runCli の qa seed', () => {
   const RUN_ID = QaRunIdSchema.parse('qr_20261231_100000_abcd1234');
 
-  const createSeedIo = (options?: { readonly onGetStatus?: number }) => {
+  const createSeedIo = (options?: {
+    readonly onGetStatus?: number;
+    readonly alivePids?: readonly number[];
+  }) => {
     const cwd = createTempProject();
+    const homeDir = createTempProject();
     const spawnedDaemons: { readonly pid: number; exitCode: ExitCode | null }[] = [];
     let nextPid = 9101;
     const qaSeed: QaSeedDeps = {
       now: () => 1_000,
       newRunId: () => RUN_ID,
       env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
-      homeDir: DirectoryPathSchema.parse('/home/tester'),
+      homeDir: DirectoryPathSchema.parse(homeDir),
       checkPortAvailable: () => okAsync(true),
       spawnDaemon: (params) => {
         const daemon: { readonly pid: number; exitCode: ExitCode | null } = {
@@ -1038,7 +1285,7 @@ describe('runCli の qa seed', () => {
       },
       probeHealth: () => okAsync({ status: 200, runId: RUN_ID }),
       currentPid: () => ProcessIdSchema.parse(4242),
-      isProcessAlive: () => false,
+      isProcessAlive: (pid) => (options?.alivePids ?? []).includes(pid),
       killProcessGroup: (request) => {
         const target = spawnedDaemons.find((daemon) => daemon.pid === request.pgid);
         if (target !== undefined) {
@@ -1115,7 +1362,7 @@ describe('runCli の qa seed', () => {
         }),
       );
     const { io, read } = createCapturingIo(exec);
-    return { cwd, io: { ...io, qaSeed }, read };
+    return { cwd, homeDir, io: { ...io, qaSeed, qa: qaSeed }, read };
   };
 
   it('--json は標準出力に JSON.parse 可能な keel.qa.seed/v1 だけを出し .keel/qa-seed.json に同じ内容を書く', async () => {
@@ -1130,6 +1377,77 @@ describe('runCli の qa seed', () => {
     expect(parsed.schema).toBe(QA_SEED_SCHEMA_VERSION);
     expect(parsed.ok).toBe(true);
     expect(readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8')).toBe(stdout);
+  });
+
+  it.each(['run', 'seed'])(
+    'qa %s が死んだ実行のロックを奪ったら、理由を標準エラー出力に書き、標準出力は JSON だけに保つ',
+    async (subcommand) => {
+      const { cwd, homeDir, io, read } = createSeedIo();
+      const locksDir = join(homeDir, '.keel', 'locks');
+      mkdirSync(locksDir, { recursive: true });
+      writeFileSync(
+        join(locksDir, 'port-3101.lock'),
+        JSON.stringify({
+          pid: 777,
+          runId: 'qr_20261231_080000_bbbb2222',
+          acquiredAt: '2026-12-31T08:00:00.000Z',
+        }),
+      );
+
+      await runCli(['qa', subcommand, '--json', '--cwd', cwd], io);
+
+      const { stdout, stderr } = read();
+      expect(stderr).toContain('~/.keel/locks/port-3101.lock');
+      expect(stderr).toContain('pid=777');
+      expect(stderr.endsWith('。その実行が残したプロセスは止めていません\n')).toBe(true);
+      expect(stderr.match(/奪いました/g)).toHaveLength(1);
+      expect(JSON.parse(stdout)).toMatchObject({ command: `keel qa ${subcommand}` });
+    },
+  );
+
+  it('奪った後に別の鍵が使用中で止まっても、奪った理由は標準エラー出力に残る', async () => {
+    const { cwd, homeDir, io, read } = createSeedIo({ alivePids: [888] });
+    const locksDir = join(homeDir, '.keel', 'locks');
+    mkdirSync(locksDir, { recursive: true });
+    const plant = (name: string, pid: number): void => {
+      writeFileSync(
+        join(locksDir, name),
+        JSON.stringify({
+          pid,
+          runId: 'qr_20261231_080000_bbbb2222',
+          acquiredAt: '2026-12-31T08:00:00.000Z',
+        }),
+      );
+    };
+    plant('db-localhost-5439.lock', 777);
+    plant('port-3101.lock', 888);
+
+    await runCli(['qa', 'seed', '--json', '--cwd', cwd], io);
+
+    const { stdout, stderr } = read();
+    expect(stderr.match(/奪いました/g)).toHaveLength(1);
+    expect(stderr).toContain('~/.keel/locks/db-localhost-5439.lock');
+    expect(JSON.parse(stdout)).toMatchObject({ error: { code: 'lane_busy' } });
+  });
+
+  it('奪う途中で死んだ実行の印が残っていても、標準エラー出力は奪ったロックの 1 行だけになる', async () => {
+    const { cwd, homeDir, io, read } = createSeedIo();
+    const lockPath = join(homeDir, '.keel', 'locks', 'port-3101.lock');
+    const dead = JSON.stringify({
+      pid: 777,
+      runId: 'qr_20261231_080000_bbbb2222',
+      acquiredAt: '2026-12-31T08:00:00.000Z',
+    });
+    mkdirSync(join(homeDir, '.keel', 'locks'), { recursive: true });
+    writeFileSync(lockPath, dead);
+    writeFileSync(`${lockPath}.qr_20261231_080000_bbbb2222.reclaim`, dead);
+
+    await runCli(['qa', 'seed', '--json', '--cwd', cwd], io);
+
+    expect(read().stderr.split('\n')).toEqual([
+      expect.stringContaining('機械全体のロック ~/.keel/locks/port-3101.lock を奪いました'),
+      '',
+    ]);
   });
 
   it('--json なしでは人間向けの要約を出力する', async () => {

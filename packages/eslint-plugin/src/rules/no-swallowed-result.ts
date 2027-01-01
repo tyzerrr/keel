@@ -1,5 +1,10 @@
 import { AST_NODE_TYPES, ASTUtils, TSESLint, type TSESTree } from '@typescript-eslint/utils';
-import { normalizeFilename, readMemberPropertyName, readStaticString } from '../ast.ts';
+import {
+  isDeclarationName,
+  normalizeFilename,
+  readMemberPropertyName,
+  readStaticString,
+} from '../ast.ts';
 import { createRule } from '../create-rule.ts';
 
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/;
@@ -378,7 +383,11 @@ export const noSwallowedResultRule = createRule({
       !context.sourceCode
         .getDeclaredVariables(callback)
         .filter(isParameterVariable)
-        .some((variable) => variable.references.some((reference) => reference.isRead()));
+        .some((variable) =>
+          variable.references.some(
+            (reference) => reference.isRead() && !isDeclarationName(reference.identifier, variable),
+          ),
+        );
 
     const checkOrElse = (call: TSESTree.CallExpression): void => {
       const firstArg = call.arguments[0];
