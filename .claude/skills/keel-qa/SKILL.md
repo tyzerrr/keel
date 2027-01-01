@@ -183,10 +183,10 @@ description: >-
 |---|---|---|
 | `0` | `ok` | 次の `featureId` または Step 5 へ進む（全体実行後は `coverage.untested` と `coverage.mismatched` も確認し、未実施の申告や所見が要れば Step 4 で記録する） |
 | `1` | `check_failed` | Step 4（判定）へ進む |
-| `2` | `usage_error` | オプションや設定の誤りを直して再実行する。`error.code` が `database_port_mismatch` のときは、`DATABASE_URL` と `docker compose` のポートが食い違っている。DB には何も書かれていない。QA 側では直さず、`error.message` を添えて返却する |
+| `2` | `usage_error` | オプションや設定の誤りを直して再実行する。`error.code` が `database_port_mismatch` のときは、`DATABASE_URL` と `docker compose` のポートが食い違っているか、DB のサービスが 5432 番を公開していない。DB には何も書かれていない。QA 側では直さず、`error.message` を添えて返却する（`docker compose` のコマンド自体の失敗は、ここではなく `3` の `docker_unavailable` になる） |
 | `3` | `infra_error` | `error.phase === "LIST"` のときは `error.message` と `error.logPath` を読む。列挙した原因（同じファイルの中でタイトル全体が同じ、`--grep` / `--spec` に一致するテストが無い、spec の読み込み時の例外、`test.only` の消し忘れ）に当たる `LIST` の失敗は QA 側の誤りなので、直して再実行する（`ENV` にしない。環境要因の再試行の回数にも数えない）。列挙した原因に当てはまらない `LIST` の失敗は、環境要因として扱う（最大 2 回まで再試行し、直らなければ `ENV` で返却する）。`error.phase !== "LIST"` のときも環境要因として最大 2 回まで再試行し、直らなければ `ENV` で返却する |
 | `4` | `app_setup_error` | スキーマ反映やビルド・起動の失敗。QA 側では直せないため `error.logPath` を添えて返却する |
-| `5` | `lock_unavailable` | 同じ作業ディレクトリか、同じ DB・ポートを使うこの機械の別の QA が実行中（`error.message` に相手の PID とロックのパスが出る）。`--wait <秒>` を付けて空くのを待つか、完了を待って再試行する。ロックのファイルは自分で消さない |
+| `5` | `lock_unavailable` | 同じ作業ディレクトリか、同じ DB・ポートを使うこの機械の別の QA が実行中（`error.message` に相手の PID が出る。機械全体のロックのときは、ロックのパスも出る）。`--wait <秒>`（`0` から `86400` まで）を付けて空くのを待つか、完了を待って再試行する。ロックのファイルは自分で消さない |
 | `6` | `guard_violation` | `error`・`guard`・`tests.titleWarnings` で原因を切り分ける。(1) `error.phase === "PREFLIGHT"`（`error.code`: `qa_sha_not_ancestor` / `protected_e2e_modified` / `protected_config_modified`）は改ざん・保護対象変更であり `guard.protectedDiff` を確認する。`forbidden_qa_artifact_tracked` は `.keel/qa-seed.json` が Git に入っている違反であり、§5 の表で直す。`tracked_link_or_submodule` は、保護対象（`e2e/`・`package.json`・保護対象の設定・`.keel/`）か、その中に、シンボリックリンクかサブモジュールが Git に入っている違反であり、改ざんとは限らない。自分が `e2e/qa/**` に入れたものだけを、`error.message` の文面で分けて直す。「凍結したコミット」にあるものは、通常のファイルに置き換えて凍結し直す。「以降に」Git に入ったものは、凍結し直さずに、凍結の時の状態に戻す（`GH_PAGER=cat PAGER=cat git --no-pager rm -r -f -- <パス>` で外し、`QA_SHA` にもあったパスなら `GH_PAGER=cat PAGER=cat git --no-pager restore --source=<QA_SHA> --staged --worktree -- <パス>` で戻して、変更があればコミットする。`QA_SHA` は変わらない。新しく要るものでも、通常のファイルとして足さずに、理由を添えて返却する）。自分が入れたものでなければ、変更許可範囲の外なので直さず、`error.message` と `guard.protectedDiff` を添えて `ENV` として返却する。`project_not_at_git_root` は、実行した場所が Git のリポジトリのルートではないか、Git の設定（`core.worktree` など）で作業ツリーが別の場所を向いているという違反である。`--qa-sha` は外さない。案件のルートで実行していなかったなら、案件のルートで実行し直す。それ以外は直さず、`error.message` を添えて `ENV` として返却する（案件の置き場所と Git の設定は人間が決める）。(2) `error.code === "post_run_guard_failed"`（`GUARD` フェーズ）はテスト実行後の違反で、同じ JSON の `tests`・`coverage` も読める。`tests.titleWarnings` が非空ならタイトル規約違反（`malformed_title` / `unknown_b2b_oracle` / `invalid_oracle` / `invalid_pending` / `duplicate_test_id`）、空なら `guard`（`executedEqualsListed` / `skipped` / `allExpectedPassed`）と `error.message` を見て QA 側の違反を直し再実行する |
 | `130` | `interrupted` | 中断。再実行する |
 
@@ -312,14 +312,14 @@ pnpm exec keel qa seed --json
 - 1 行目の出力が空で、2 行目が終了コード `0` のときだけ、3 行目へ進む。
   - **1 行目に出力がある（Git に入っている）**: 流さない。Step 0 の 2 を通過した後なので、自分のステージかコミットで入れたものである。下の「`forbidden_qa_artifact_tracked` で止まったとき」のとおりに外してから、確かめ直す（この場合の 2 行目は、`.gitignore` に `.keel/` があっても `1` になる。無視の設定の問題と取り違えない）。
   - **1 行目が空で、2 行目が `0` 以外（無視されていない）**: 流さず、案件の `.gitignore` に `.keel/` が要ることを返却の「ハーネス・スキルへの改善提案」に書く。`.gitignore` は変更許可範囲の外なので、自分では足さない。`git.dirty` は `.keel/` の未追跡のファイルを数えないが、無視されていないと QA の成果物がコミットに入りやすく、入ると `keel qa run` が `forbidden_qa_artifact_tracked` で止まる（Step 0 の 2 を通過していれば、起きるのは `.keel/` の一部だけを無視している案件である）。
-- オプションは `--json`・`--wait <秒>`・`--cwd <dir>` だけである。シナリオやロールは絞れない。`--wait` は、他の QA がロックを使っているときに待つ秒数で、省略するとすぐ `lane_busy` で終わる。
+- オプションは `--json`・`--wait <秒>`・`--cwd <dir>` だけである。シナリオやロールは絞れない。`--wait` は、他の QA がロックを使っているときに待つ秒数（`0` から `86400` までの整数）で、省略するとすぐ `lane_busy` で終わる。
 - 標準出力の JSON の `ok`・`exitCode`・`error` で成否を決める（ファイルの有無で決めない）。**失敗しても QA は止めない**。下の表のとおりに扱い、直らなければ観測なしで Step 1 へ進む。
 
 | `exitCode` | `category` | 主な `error.code` | 次にすること |
 |---|---|---|---|
 | `0` | `ok` | — | 下の「出力の読み方」に従って読む |
 | `1` | `check_failed` | `seed_http_error`（`GET` が `2xx`・`4xx` 以外） / `seed_response_invalid`（JSON のはずの本文が壊れている） / `seed_status_unstable`（ステータスや応答の形が 2 周で違う） / `seed_reset_failed`（2 周の初期データを統合できない） | アプリの不具合かもしれないが、これだけで `BUG` と判定しない。`error.message` の API を控え、oracle から期待が決まるなら通常のテストを書いて Step 3 で確かめる |
-| `2` | `usage_error` | `invalid_options` / `cwd_invalid` / `config_invalid` / `database_port_mismatch` | 引数を直して再実行する。`config_invalid`（`keel.config.json`・`DATABASE_URL`・絶対パスで決まらないホーム）と `database_port_mismatch`（`DATABASE_URL` と `docker compose` のポートの食い違い）は QA 側で直さない |
+| `2` | `usage_error` | `invalid_options` / `cwd_invalid` / `config_invalid` / `database_port_mismatch` | 引数を直して再実行する。`config_invalid`（`keel.config.json`・`DATABASE_URL`・絶対パスで決まらないホーム）と `database_port_mismatch`（`DATABASE_URL` と `docker compose` のポートの食い違いか、DB のサービスが 5432 番を公開していない）は QA 側で直さない |
 | `3` | `infra_error` | `port_in_use` / `docker_unavailable` / `db_recreate_failed` / `seed_request_failed` / `seed_output_write_failed` | 環境要因。最大 2 回まで再試行する。`port_in_use` は、使っている実行が終わるのを待つ |
 | `4` | `app_setup_error` | `featuremap_extract_failed` / `schema_push_failed` / `app_boot_failed` / `daemon_crashed` / `readiness_timeout` / `seed_reset_failed`（`/__qa/reset` の失敗や応答の形の不一致） | QA 側では直せない。再試行せず、`error.code` と `error.message`（応答やログの抜粋は除く。下の「守ること」）を返却に書く |
 | `5` | `lock_unavailable` | `lane_busy` | 同じ作業ディレクトリか、同じ DB・ポートを使う別の QA が実行中。`--wait <秒>` を付けるか、完了を待って再試行する |
