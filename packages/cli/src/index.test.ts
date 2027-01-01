@@ -1,5 +1,11 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type {
+  QaChangedFile,
+  QaCommitComparison,
+  QaDelta,
+  QaDeltaDeps,
+  QaDeltaIssue,
+  QaDeltaRequest,
   QaEvidence,
   QaEvidenceAssetName,
   QaEvidenceCheckRequest,
@@ -15,6 +21,7 @@ import type {
   QaEvidencePath,
   QaEvidenceReleaseTag,
   QaMarkItem,
+  QaSha,
 } from './index.ts';
 import * as publicApi from './index.ts';
 
@@ -112,6 +119,18 @@ describe('@keel/cli の公開 API', () => {
       reason: 'not_suite_file',
       paths: ['apps/api/src/index.ts'],
     });
+  });
+
+  it('差分の分類の、引数と戻り値の型を、名前で使える', () => {
+    type DeltaResult = Awaited<ReturnType<typeof publicApi.readQaDelta>>;
+
+    expectTypeOf(publicApi.readQaDelta).parameters.toEqualTypeOf<[QaDeltaRequest, QaDeltaDeps]>();
+    expectTypeOf<ReturnType<DeltaResult['_unsafeUnwrap']>>().toEqualTypeOf<QaDelta>();
+    expectTypeOf<ReturnType<DeltaResult['_unsafeUnwrapErr']>>().toEqualTypeOf<QaDeltaIssue>();
+    expectTypeOf(publicApi.classifyQaDelta).parameter(0).toEqualTypeOf<QaCommitComparison>();
+    expectTypeOf(publicApi.classifyQaDelta).returns.toEqualTypeOf<QaDelta>();
+    expectTypeOf(publicApi.QaChangedFileSchema.parse).returns.toEqualTypeOf<QaChangedFile>();
+    expectTypeOf(publicApi.QaShaSchema.parse).returns.toEqualTypeOf<QaSha>();
   });
 
   it('証跡の検証が返す値の型を、名前で使える', () => {
