@@ -574,6 +574,7 @@ describe('runQaReport の入力検証', () => {
     { options: { notes: '' }, flag: '--notes' },
     { options: { repo: 'app' }, flag: '--repo' },
     { options: { repo: '--web/x' }, flag: '--repo' },
+    { options: { repo: 'example/..' }, flag: '--repo' },
   ])('$options は invalid_options とし、$flag を示す', async ({ options, flag }) => {
     const { exec, calls } = createExec();
 
