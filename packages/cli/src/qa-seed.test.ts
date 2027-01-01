@@ -84,6 +84,11 @@ const newCheckResult = (name: string, stdout = ''): CheckResult =>
     stderr: '',
   });
 
+const COMPOSE_OUTPUTS: ReadonlyMap<string, string> = new Map([
+  ['docker-compose-ps', 'postgres\n'],
+  ['docker-compose-port', '0.0.0.0:5439\n'],
+]);
+
 const newHttpResponse = (status: number, body: unknown): QaSeedHttpResponse => ({
   status: QaHttpStatusSchema.parse(status),
   bodyText: QaSeedResponseBodyTextSchema.parse(
@@ -210,8 +215,9 @@ const createWorld = (options: {
       if (params.name === 'git-rev-parse') {
         return okAsync(newCheckResult(params.name, 'abcdef0123456789abcdef0123456789abcdef01'));
       }
-      if (params.name === 'docker-compose-ps') {
-        return okAsync(newCheckResult(params.name, 'postgres\n'));
+      const composeOutput = COMPOSE_OUTPUTS.get(params.name);
+      if (composeOutput !== undefined) {
+        return okAsync(newCheckResult(params.name, composeOutput));
       }
       return okAsync(newCheckResult(params.name));
     },
@@ -1048,8 +1054,9 @@ describe('runQaSeed', () => {
       if (params.command === 'git') {
         return runExec(params);
       }
-      if (params.name === 'docker-compose-ps') {
-        return okAsync(newCheckResult(params.name, 'postgres\n'));
+      const composeOutput = COMPOSE_OUTPUTS.get(params.name);
+      if (composeOutput !== undefined) {
+        return okAsync(newCheckResult(params.name, composeOutput));
       }
       return okAsync(newCheckResult(params.name));
     };
@@ -1139,10 +1146,7 @@ describe('runQaSeed', () => {
                   stdout: '',
                   stderr: `${head}${tail.padEnd(1_000, '.')}`,
                 })
-              : newCheckResult(
-                  params.name,
-                  params.name === 'docker-compose-ps' ? 'postgres\n' : '',
-                ),
+              : newCheckResult(params.name, COMPOSE_OUTPUTS.get(params.name)),
           ),
         httpFetch: () => okAsync(newHttpResponse(500, 'unused')),
       });
