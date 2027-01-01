@@ -73,6 +73,7 @@ export type QaReportBundleIssue =
   | QaEvidenceSavedIssue
   | { readonly code: 'bundle_invalid'; readonly reason: QaEvidenceIssue['code'] }
   | { readonly code: 'bundle_mismatched' }
+  | { readonly code: 'run_dir_unprotected' }
   | { readonly code: 'bundle_changed' };
 
 export type QaReportEvidenceIssue =
