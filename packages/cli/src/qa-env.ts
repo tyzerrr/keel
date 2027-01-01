@@ -43,6 +43,7 @@ import {
   QaDatabaseServiceSchema,
   type QaPublishedAddresses,
   QaPublishedAddressesSchema,
+  type QaPublishedPort,
 } from './qa-database-port.type.ts';
 import {
   type QaDatabaseConfig,
@@ -108,6 +109,7 @@ const DEFAULT_READINESS_TIMEOUT_MS = DurationMsSchema.parse(60_000);
 const DEFAULT_READINESS_INTERVAL_MS = DurationMsSchema.parse(250);
 const DEFAULT_TEARDOWN_GRACE_MS = DurationMsSchema.parse(5_000);
 const DEFAULT_LOCK_WAIT_MS = DurationMsSchema.parse(0);
+const PORT_NOT_PUBLISHED = `no port ${POSTGRES_PORT}/tcp`;
 const LOCK_POLL_MS = 500;
 const LOCK_RETRY_ADVICE = '。完了を待って再実行してください';
 const TEARDOWN_POLL_MS = 100;
@@ -840,6 +842,22 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       });
   };
 
+  const readPublishedPort = (
+    service: string,
+    outcome: QaEnvStepOutcome,
+  ): ResultAsync<QaPublishedPort, QaFailure> =>
+    !outcome.result.ok && outcome.result.stderr.includes(PORT_NOT_PUBLISHED)
+      ? okAsync({ kind: 'unpublished' })
+      : stepFailure(
+          'DB_PREPARE',
+          'infra_error',
+          'docker_unavailable',
+          `docker compose port ${service} ${POSTGRES_PORT} に失敗しました。docker が動いていることと、DB のサービス名（KEEL_QA_DB_SERVICE で指定できます）が正しいことを確かめてください`,
+        )(outcome).map(({ stdout }) => ({
+          kind: 'published',
+          addresses: newPublishedAddresses(stdout),
+        }));
+
   const checkDatabasePort = (service: string): ResultAsync<void, QaFailure> =>
     runStep({
       name: STEP_DOCKER_COMPOSE_PORT,
@@ -847,16 +865,18 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       args: newCommandArgs(['compose', 'port', service, POSTGRES_PORT]),
     })
       .mapErr(internalStepFailure('DB_PREPARE', 'docker_unavailable'))
-      .andThen(({ result, logPath }) =>
-        verifyQaDatabasePort({
-          databaseUrl,
-          service: newDatabaseService(service),
-          published: newPublishedAddresses(result.ok ? result.stdout : ''),
-        }).mapErr(
-          (mismatch): QaFailure => ({
-            ...mismatch,
-            ...(logPath === null ? {} : { logPath }),
-          }),
+      .andThen((outcome) =>
+        readPublishedPort(service, outcome).andThen((published) =>
+          verifyQaDatabasePort({
+            databaseUrl,
+            service: newDatabaseService(service),
+            published,
+          }).mapErr(
+            (mismatch): QaFailure => ({
+              ...mismatch,
+              ...(outcome.logPath === null ? {} : { logPath: outcome.logPath }),
+            }),
+          ),
         ),
       );
 

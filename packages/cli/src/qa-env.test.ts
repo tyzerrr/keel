@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { newInternalError } from '@keel/runtime';
 import { errAsync, ok, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -100,6 +101,8 @@ const createWorld = (options: {
   readonly alivePids?: readonly number[];
   readonly lockWaitMs?: number;
   readonly composePort?: CheckResult;
+  readonly composeServices?: string;
+  readonly brokenCommand?: string;
   readonly onSleep?: (now: number) => void;
   readonly onAliveCheck?: (pid: number) => void;
   readonly readHead?: () => string;
@@ -147,8 +150,11 @@ const createWorld = (options: {
       if (params.name === 'git-rev-parse') {
         return okAsync(newCheckResult(params.name, options.readHead?.() ?? GIT_SHA));
       }
+      if (params.name === options.brokenCommand) {
+        return errAsync(newInternalError(new Error('spawn docker ENOENT')));
+      }
       if (params.name === 'docker-compose-ps') {
-        return okAsync(newCheckResult(params.name, 'postgres\n'));
+        return okAsync(newCheckResult(params.name, options.composeServices ?? 'postgres\n'));
       }
       if (params.name === 'docker-compose-port') {
         return okAsync(options.composePort ?? newCheckResult(params.name, '0.0.0.0:5439\n'));
@@ -1018,8 +1024,22 @@ describe('ロックが空くのを待つ', () => {
 });
 
 describe('docker compose と DATABASE_URL のポートの照合', () => {
-  const prepareDatabase = async (composePort: CheckResult) => {
-    const world = createWorld({ mode: 'full', composePort });
+  const newFailedPortResult = (stderr: string, stdout = ''): CheckResult =>
+    CheckResultSchema.parse({
+      status: 'failed',
+      ok: false,
+      name: 'docker-compose-port',
+      durationMs: 2,
+      exitCode: 1,
+      stdout,
+      stderr,
+    });
+
+  const prepareDatabase = async (
+    composePort: CheckResult,
+    options: Pick<Parameters<typeof createWorld>[0], 'composeServices' | 'brokenCommand'> = {},
+  ) => {
+    const world = createWorld({ mode: 'full', composePort, ...options });
     await world.session.runPhases(
       [
         ['PREFLIGHT', () => world.session.preparePreflight({ cwd: world.cwd })],
@@ -1046,15 +1066,11 @@ describe('docker compose と DATABASE_URL のポートの照合', () => {
     { label: '違うポートを公開している', composePort: newCheckResult('p', '0.0.0.0:5432\n') },
     {
       label: 'ポートを公開していない',
-      composePort: CheckResultSchema.parse({
-        status: 'failed',
-        ok: false,
-        name: 'p',
-        durationMs: 2,
-        exitCode: 1,
-        stdout: '',
-        stderr: 'no port 5432/tcp for container',
-      }),
+      composePort: newFailedPortResult('no port 5432/tcp for container'),
+    },
+    {
+      label: 'ポートを公開していないのに、標準出力に同じポートがある',
+      composePort: newFailedPortResult('no port 5432/tcp for container', '0.0.0.0:5439\n'),
     },
   ])('$label なら、DB に何も書かずに exit 2 で止まる', async ({ composePort }) => {
     const world = await prepareDatabase(composePort);
@@ -1068,5 +1084,57 @@ describe('docker compose と DATABASE_URL のポートの照合', () => {
     });
     expect(world.calls.map((call) => call.name)).not.toContain('db-recreate');
     expect(world.calls.map((call) => call.name)).not.toContain('schema-push');
+  });
+
+  it.each([
+    { label: 'デーモンにつながらない', stderr: 'Cannot connect to the Docker daemon' },
+    { label: 'サービス名が違う', stderr: 'no such service: postgres' },
+    { label: '別のポートの話をしている', stderr: 'no port 15432/tcp for container' },
+    { label: '理由を出さない', stderr: '' },
+  ])(
+    'docker compose port が失敗して $label なら、食い違いと言わず、直し方を示して docker_unavailable で止まる',
+    async ({ stderr }) => {
+      const world = await prepareDatabase(newFailedPortResult(stderr, '0.0.0.0:5439\n'));
+
+      const { failure } = world.session.state();
+      expect(failure).toMatchObject({
+        exitCode: 3,
+        category: 'infra_error',
+        code: 'docker_unavailable',
+        phase: 'DB_PREPARE',
+        logPath: 'opened-run-dir/docker-compose-port.log',
+      });
+      expect(failure?.message).toContain('docker compose port postgres 5432 に失敗しました');
+      expect(failure?.message).toContain('KEEL_QA_DB_SERVICE');
+      expect(failure?.message).toContain(stderr);
+      expect(world.calls.map((call) => call.name)).not.toContain('db-recreate');
+    },
+  );
+
+  it('docker を実行できなければ、DB に何も書かずに docker_unavailable で止まる', async () => {
+    const world = await prepareDatabase(newCheckResult('p', '0.0.0.0:5439\n'), {
+      brokenCommand: 'docker-compose-port',
+    });
+
+    expect(world.session.state().failure).toMatchObject({
+      exitCode: 3,
+      code: 'docker_unavailable',
+      phase: 'DB_PREPARE',
+    });
+    expect(world.calls.map((call) => call.name)).not.toContain('db-recreate');
+  });
+
+  it('見つけたサービスの名前で問い合わせ、食い違いの文にもその名前を出す', async () => {
+    const world = await prepareDatabase(newCheckResult('p', '0.0.0.0:5432\n'), {
+      composeServices: 'web\nmain-db\n',
+    });
+
+    expect(world.calls.find((call) => call.name === 'docker-compose-port')?.args).toEqual([
+      'compose',
+      'port',
+      'main-db',
+      '5432',
+    ]);
+    expect(world.session.state().failure?.message).toContain('サービス main-db が公開している');
   });
 });
