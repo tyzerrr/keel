@@ -19,6 +19,7 @@ import {
   DurationMsSchema,
   type ExecRunner,
   type ExitCode,
+  type ProcessOutput,
 } from './runner.type.ts';
 
 export const QaExitCodeSchema = z.union([
@@ -998,6 +999,7 @@ export type QaScatteredConfigs = {
   readonly notFrozen: readonly QaFilePath[];
   readonly frozenAliases: readonly QaFilePath[];
   readonly addedAliases: readonly QaFilePath[];
+  readonly listingWarning: ProcessOutput;
 };
 
 export type QaShaGuardReport = {

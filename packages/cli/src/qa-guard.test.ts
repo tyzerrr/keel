@@ -54,7 +54,7 @@ import {
 } from './qa-guard.ts';
 import { QaLocalPathsSchema } from './qa-redact.type.ts';
 import { runExec } from './runner.ts';
-import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
+import { CheckResultSchema, type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
 const LOCAL_PATHS = QaLocalPathsSchema.parse({ projects: ['/repo'], homes: ['/home/tester'] });
 
@@ -2497,6 +2497,144 @@ describe('verifyQaShaGuards (下の階層の .npmrc)', () => {
 
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
+
+  const INCOMPLETE_LISTING = {
+    exitCode: 3,
+    category: 'infra_error',
+    code: 'git_failed',
+    phase: 'PREFLIGHT',
+  };
+
+  const ADDED_NPMRC = {
+    exitCode: 6,
+    code: 'protected_config_modified',
+    protectedDiff: [NPMRC],
+  };
+
+  const runGuardsWithMode = (
+    { cwd, qaSha }: ReturnType<typeof createQaRepo>,
+    directory: string,
+    mode: number,
+  ): Promise<Awaited<ReturnType<typeof runGuards>>> => {
+    const path = join(cwd, directory);
+    chmodSync(path, mode);
+    return Promise.resolve(runGuards(cwd, qaSha)).finally(() => {
+      chmodSync(path, 0o700);
+    });
+  };
+
+  const IS_ROOT = process.getuid?.() === 0;
+
+  it.each([
+    { label: '0111', mode: 0o111 },
+    { label: '0300', mode: 0o300 },
+    { label: '0000', mode: 0o000 },
+  ])(
+    '一覧を取れないディレクトリ（モード $label）に .npmrc を足すと、調べ切れないものとして止め、読めるようにすると変更として止める（root はいつでも一覧を取れるので、初めから変更として止まる）',
+    async ({ mode }) => {
+      const repo = createQaRepo();
+      place(repo.cwd, NPMRC, 'a=1\n');
+
+      const failure = (await runGuardsWithMode(repo, 'apps/web', mode))._unsafeUnwrapErr();
+      expect(failure).toMatchObject(IS_ROOT ? ADDED_NPMRC : INCOMPLETE_LISTING);
+      expect(failure.message).toContain('apps/web/');
+      expect(failure.message).toContain('--qa-sha を外して実行しないでください');
+      expect((await runGuards(repo.cwd, repo.qaSha))._unsafeUnwrapErr()).toMatchObject(ADDED_NPMRC);
+    },
+  );
+
+  const runGuardsWithWarning = (
+    { cwd, qaSha }: ReturnType<typeof createQaRepo>,
+    isWarned: (args: readonly string[]) => boolean,
+    changes: Readonly<Record<string, unknown>> = {},
+  ): ReturnType<typeof verifyQaShaGuards> =>
+    verifyQaShaGuards(
+      { cwd, qaSha: QaShaSchema.parse(qaSha) },
+      {
+        exec: (params) =>
+          runExec(params).map((result) =>
+            isWarned(params.args)
+              ? CheckResultSchema.parse({ ...result, stderr: 'Warnung: apps/web/', ...changes })
+              : result,
+          ),
+      },
+    );
+
+  const isConfigDiscovery = (args: readonly string[]): boolean =>
+    args.includes('--others') && args.includes('--exclude=node_modules');
+
+  it('Git が下の階層の .npmrc を探す途中で警告を出したら、どの言語の警告でも、その内容と直し方を出して止める', async () => {
+    const repo = createQaRepo();
+
+    expect((await runGuardsWithWarning(repo, isConfigDiscovery))._unsafeUnwrapErr()).toMatchObject({
+      ...INCOMPLETE_LISTING,
+      message:
+        '下の階層の .npmrc を探す途中で Git が警告を出したため（読めないディレクトリがあるときなど）、すべてを調べ切れず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、読めないディレクトリは、読めるように権限を直すか、案件の外へ移してから、やり直してください: Warnung: apps/web/',
+    });
+  });
+
+  it('Git が下の階層の .npmrc を探すこと自体に失敗したら止める', async () => {
+    const failure = (
+      await runGuardsWithWarning(createQaRepo(), isConfigDiscovery, {
+        status: 'failed',
+        ok: false,
+        exitCode: 128,
+        stderr: 'fatal: broken',
+      })
+    )._unsafeUnwrapErr();
+
+    expect(failure).toMatchObject(INCOMPLETE_LISTING);
+    expect(failure.message).toMatch(/^git ls-files .*失敗しました \(exit 128\): fatal: broken$/);
+  });
+
+  it('ほかの Git のコマンドが成功して警告を出しても止めない', async () => {
+    const repo = createQaRepo();
+
+    expect(
+      (await runGuardsWithWarning(repo, (args) => !isConfigDiscovery(args)))._unsafeUnwrap(),
+    ).toEqual({ qaSha: repo.qaSha, protectedDiff: [] });
+  });
+
+  it('調べ切れない場所があっても、見つかった違反があれば、そちらを先に報告する', async () => {
+    const repo = createQaRepo();
+    place(repo.cwd, '.keel/qa-seed.json', '{}\n');
+    git(repo.cwd, ['add', '-f', '.keel/qa-seed.json']);
+    expect((await runGuardsWithWarning(repo, isConfigDiscovery))._unsafeUnwrapErr()).toMatchObject({
+      code: 'forbidden_qa_artifact_tracked',
+    });
+
+    place(repo.cwd, NPMRC, 'a=1\n');
+    place(repo.cwd, 'pnpm-workspace.yaml', 'packages:\n  - fake/*\n');
+    expect((await runGuardsWithWarning(repo, isConfigDiscovery))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_config_modified',
+      protectedDiff: [NPMRC, 'pnpm-workspace.yaml'],
+    });
+
+    place(repo.cwd, 'e2e/qa/added.ts', 'export {};\n');
+    expect((await runGuardsWithWarning(repo, isConfigDiscovery))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/added.ts'],
+    });
+  });
+
+  it.each([
+    { label: 'node_modules の中', directory: 'apps/web/node_modules/lib', isRepository: false },
+    { label: '別のリポジトリ', directory: 'worktrees/other', isRepository: true },
+  ])(
+    '$labelなら、一覧を取れないディレクトリがあっても止めない',
+    async ({ directory, isRepository }) => {
+      const repo = createQaRepo();
+      place(repo.cwd, `${directory}/.npmrc`, 'a=1\n');
+      if (isRepository) {
+        git(join(repo.cwd, directory), ['init', '-q']);
+      }
+
+      expect((await runGuardsWithMode(repo, directory, 0o111))._unsafeUnwrap()).toEqual({
+        qaSha: repo.qaSha,
+        protectedDiff: [],
+      });
+    },
+  );
 });
 
 describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {

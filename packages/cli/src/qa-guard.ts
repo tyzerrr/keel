@@ -78,6 +78,7 @@ import {
   type DurationMs,
   DurationMsSchema,
   ExecParamsSchema,
+  type ProcessOutput,
 } from './runner.type.ts';
 
 const QA_FAILURE_EXIT_CODES: Readonly<Record<QaFailureCategory, QaFailureExitCode>> = {
@@ -577,15 +578,15 @@ const gitFailure = (args: readonly string[], result: CheckResult): QaFailure =>
     message: `git ${args.join(' ')} が失敗しました (exit ${result.exitCode}): ${result.stderr}`,
   });
 
+const splitFields = (stdout: string): readonly string[] => stdout.split('\0').slice(0, -1);
+
 const runGitFields = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   args: readonly string[],
 ): ResultAsync<readonly string[], QaFailure> =>
   runGit(deps, cwd, args).andThen((result) =>
-    result.ok
-      ? okAsync(result.stdout.split('\0').slice(0, -1))
-      : errAsync(gitFailure(args, result)),
+    result.ok ? okAsync(splitFields(result.stdout)) : errAsync(gitFailure(args, result)),
   );
 
 const listTreePaths = (
@@ -758,6 +759,46 @@ const collectTsconfigsOnDisk = (
       ),
     );
 
+const CONFIG_DISCOVERY_ARGS: readonly string[] = [
+  'ls-files',
+  '-z',
+  '-t',
+  '--others',
+  '--exclude=node_modules',
+  '--',
+  SPELLINGS_OF_NAME_ANYWHERE,
+];
+
+const discoverConfigsOutsideIndex = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+): ResultAsync<
+  { readonly outsideIndex: readonly string[]; readonly listingWarning: ProcessOutput },
+  QaFailure
+> =>
+  runGit(deps, cwd, CONFIG_DISCOVERY_ARGS).andThen((result) =>
+    result.ok
+      ? okAsync({
+          outsideIndex: splitFields(result.stdout).map((entry) => entry.slice(STATUS_TAG_LENGTH)),
+          listingWarning: result.stderr,
+        })
+      : errAsync(gitFailure(CONFIG_DISCOVERY_ARGS, result)),
+  );
+
+const verifyDiscoveryCompleted = ({
+  listingWarning,
+}: QaScatteredConfigs): Result<void, QaFailure> =>
+  listingWarning.length === 0
+    ? ok(undefined)
+    : err(
+        newQaFailure({
+          category: 'infra_error',
+          code: 'git_failed',
+          phase: 'PREFLIGHT',
+          message: `下の階層の .npmrc を探す途中で Git が警告を出したため（読めないディレクトリがあるときなど）、すべてを調べ切れず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、読めないディレクトリは、読めるように権限を直すか、案件の外へ移してから、やり直してください: ${listingWarning}`,
+        }),
+      );
+
 const collectScatteredConfigs = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
@@ -766,13 +807,8 @@ const collectScatteredConfigs = (
   ResultAsync.combine([
     listTreePaths(deps, cwd, qaSha),
     listFilePaths(deps, cwd, []),
-    listFilePaths(deps, cwd, [
-      '--others',
-      '--exclude=node_modules',
-      '--',
-      SPELLINGS_OF_NAME_ANYWHERE,
-    ]),
-  ]).andThen(([frozenPaths, indexPaths, outsideIndex]) => {
+    discoverConfigsOutsideIndex(deps, cwd),
+  ]).andThen(([frozenPaths, indexPaths, { outsideIndex, listingWarning }]) => {
     const named = [...frozenPaths, ...indexPaths, ...outsideIndex].filter(isNamedAnywhere);
     const suiteTsconfigs = frozenPaths.filter((path) => SUITE_TSCONFIG_PATTERN.test(path));
     return collectTsconfigsOnDisk(cwd, suiteTsconfigs).map(({ tsconfigPaths, spellings }) => {
@@ -788,6 +824,7 @@ const collectScatteredConfigs = (
         notFrozen: newProtectedPaths(paths.filter((path) => !frozenPaths.includes(path))),
         frozenAliases: newProtectedPaths(aliases.filter((path) => frozenPaths.includes(path))),
         addedAliases: newProtectedPaths(aliases.filter((path) => !frozenPaths.includes(path))),
+        listingWarning,
       };
     });
   });
@@ -1372,9 +1409,10 @@ export const verifyQaShaGuards = (
     .andThen((scattered) =>
       verifyNoLinksOrSubmodules(deps, params.cwd, params.qaSha, scattered)
         .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
-        .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha, scattered)),
+        .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha, scattered))
+        .andThen(() => verifyForbiddenQaArtifacts(deps, params.cwd, params.qaSha))
+        .andThen(() => verifyDiscoveryCompleted(scattered)),
     )
-    .andThen(() => verifyForbiddenQaArtifacts(deps, params.cwd, params.qaSha))
     .map(() => ({ qaSha: params.qaSha, protectedDiff: [] }));
 
 const flattenSuites = (
