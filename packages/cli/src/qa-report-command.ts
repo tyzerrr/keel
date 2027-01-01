@@ -11,6 +11,7 @@ import {
   type QaSha,
   QaShaSchema,
 } from './qa.type.ts';
+import type { QaBrokenRunReason } from './qa-attempts.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
 import type {
   QaReportAttemptHistory,
@@ -68,6 +69,7 @@ import {
 } from './qa-report-command.type.ts';
 import { attachQaReportEvidence, newQaReportRedaction } from './qa-report-evidence.ts';
 import type { QaReportEvidenceNote } from './qa-report-evidence.type.ts';
+import { QaRunStartSchema } from './qa-run-store.type.ts';
 import { runExec } from './runner.ts';
 import {
   type CheckResult,
@@ -132,15 +134,26 @@ const OPTION_MESSAGES = {
 
 const RERUN_ADVICE = '--qa-sha を付けて keel qa run を実行し直してください';
 
+const NEW_COMMIT_ADVICE = '記録は消さずに残し、新しいコミットで keel qa run を実行してください';
+
+const BROKEN_RUN_ADVICE = {
+  start_missing: RERUN_ADVICE,
+  start_unreadable: RERUN_ADVICE,
+  head_sha_invalid: RERUN_ADVICE,
+  report_unreadable: NEW_COMMIT_ADVICE,
+  report_inconsistent: NEW_COMMIT_ADVICE,
+} as const satisfies Readonly<Record<QaBrokenRunReason, string>>;
+
 const UNVERIFIABLE_ADVICE = {
   run_not_in_store: RERUN_ADVICE,
   store_unreadable:
     '実行記録の保存先があり、読める権限になっていることを確かめてから、keel qa report を実行し直してください',
   current_run_missing: RERUN_ADVICE,
-  current_run_broken: RERUN_ADVICE,
   current_run_unfinished: RERUN_ADVICE,
   current_run_out_of_scope: RERUN_ADVICE,
-} as const satisfies Readonly<Record<QaReportAttemptsUnavailable['code'], string>>;
+} as const satisfies Readonly<
+  Record<Exclude<QaReportAttemptsUnavailable['code'], 'current_run_broken'>, string>
+>;
 
 const newIssue = (code: QaReportErrorCode, message: string): QaReportIssue => ({
   code,
@@ -224,6 +237,15 @@ const findRun = (options: QaReportOptions): Result<QaRunLocation, QaReportIssue>
   });
 };
 
+const adviseUnreadableReport = (runDir: DirectoryPath): string => {
+  const attempts = readQaReportAttempts(runDir);
+  return attempts.status === 'unavailable' &&
+    attempts.code === 'current_run_broken' &&
+    attempts.reason === 'report_unreadable'
+    ? NEW_COMMIT_ADVICE
+    : 'keel qa run を実行し直してください';
+};
+
 const readRunReport = (location: QaRunLocation): Result<QaRunReport, QaReportIssue> => {
   const path = join(location.directory, 'report.json');
   return readText(path)
@@ -242,7 +264,7 @@ const readRunReport = (location: QaRunLocation): Result<QaRunReport, QaReportIss
     .mapErr((detail) =>
       newIssue(
         'report_invalid',
-        `${path} を現在の keel.qa.run/v1 として読めません。keel qa run を実行し直してください（${detail}）`,
+        `${path} を現在の keel.qa.run/v1 として読めません。${adviseUnreadableReport(location.directory)}（${detail}）`,
       ),
     );
 };
@@ -367,14 +389,41 @@ const requireEvidenceForAccepted = (params: {
       )
     : ok(undefined);
 
-const requireVerifiableAttempts = (
-  attempts: QaReportAttempts,
-): Result<QaReportAttemptHistory, QaReportIssue> => {
+const isStartedOnOtherCommit = (runDir: DirectoryPath, testedSha: QaSha): boolean =>
+  readText(join(runDir, 'started.json'))
+    .andThen(parseJsonText)
+    .andThen((raw) => validateZodSchema(QaRunStartSchema, raw))
+    .andThen(({ headSha }) => validateZodSchema(QaShaSchema, headSha))
+    .match(
+      (startSha) => startSha !== testedSha,
+      () => false,
+    );
+
+const adviseUnavailableAttempts = (params: {
+  readonly attempts: QaReportAttemptsUnavailable;
+  readonly runDir: DirectoryPath;
+  readonly testedSha: QaSha;
+}): string => {
+  const { attempts, runDir, testedSha } = params;
+  if (attempts.code !== 'current_run_broken') {
+    return UNVERIFIABLE_ADVICE[attempts.code];
+  }
+  return isStartedOnOtherCommit(runDir, testedSha)
+    ? `報告のコミット ${testedSha} で、${RERUN_ADVICE}`
+    : BROKEN_RUN_ADVICE[attempts.reason];
+};
+
+const requireVerifiableAttempts = (params: {
+  readonly attempts: QaReportAttempts;
+  readonly runDir: DirectoryPath;
+  readonly testedSha: QaSha;
+}): Result<QaReportAttemptHistory, QaReportIssue> => {
+  const { attempts, runDir, testedSha } = params;
   if (attempts.status === 'unavailable') {
     return err(
       newIssue(
         'attempts_unverifiable',
-        `同じコミットでの試行の回数を確かめられないため投稿できません: ${describeUnavailableQaAttempts(attempts)}。${UNVERIFIABLE_ADVICE[attempts.code]}`,
+        `同じコミットでの試行の回数を確かめられないため投稿できません: ${describeUnavailableQaAttempts(attempts)}。${adviseUnavailableAttempts({ attempts, runDir, testedSha })}`,
       ),
     );
   }
@@ -389,7 +438,7 @@ const requireVerifiableAttempts = (
     : err(
         newIssue(
           'attempts_unverifiable',
-          `同じコミットでの前の試行のうち ${unreadable.size} 回は、報告が壊れていて合格か不合格かを確かめられないため投稿できません: ${listItems(broken)}。記録は消さずに残し、新しいコミットで keel qa run を実行してください`,
+          `同じコミットでの前の試行のうち ${unreadable.size} 回は、報告が壊れていて合格か不合格かを確かめられないため投稿できません: ${listItems(broken)}。${NEW_COMMIT_ADVICE}`,
         ),
       );
 };
@@ -602,11 +651,12 @@ const parseCommentUrl = (params: {
 const resolveDestination = (params: {
   readonly exec: ExecRunner;
   readonly options: QaReportOptions;
-  readonly report: QaRunReport;
+  readonly source: QaReportSource;
   readonly notes: QaTriageNotes | null;
   readonly attempts: QaReportAttempts;
 }): ResultAsync<QaReportDestination | null, QaReportIssue> => {
-  const { exec, options, report, notes, attempts } = params;
+  const { exec, options, source, notes, attempts } = params;
+  const { location, report } = source;
   const { postPr } = options;
   const { failedIds } = report.tests;
   if (postPr === undefined) {
@@ -621,7 +671,9 @@ const resolveDestination = (params: {
         .andThen(() => checkCoverageWaivers({ report, notes }))
         .andThen(() => requireCompleteCoverage({ report, notes }))
         .andThen(() => requireEvidenceForAccepted({ options, report }))
-        .andThen(() => requireVerifiableAttempts(attempts))
+        .andThen(() =>
+          requireVerifiableAttempts({ attempts, runDir: location.directory, testedSha }),
+        )
         .map((history) => ({ testedSha, history })),
     )
     .asyncAndThen(({ testedSha, history }) =>
@@ -804,7 +856,7 @@ const publishReport = (params: {
   };
   return readNotes(options)
     .asyncAndThen((notes) =>
-      resolveDestination({ exec, options, report, notes, attempts })
+      resolveDestination({ exec, options, source, notes, attempts })
         .andThen((destination) =>
           prepareContent({ exec, options, env, source, destination, attempts, localPaths }),
         )
