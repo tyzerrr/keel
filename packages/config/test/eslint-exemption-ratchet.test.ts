@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { ESLint, type Linter } from 'eslint';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -73,15 +74,39 @@ const newCases = (rows: readonly Exemption[]) =>
     }),
   );
 
-const lintViolations = async (
-  rows: readonly Exemption[],
-  file: string,
-): Promise<readonly string[]> => {
-  const eslint = new ESLint({
+const ResolvedConfigSchema = z.object({ rules: z.record(z.unknown()) });
+
+const newRepositoryEslint = (rows: readonly Exemption[], options: ESLint.Options = {}): ESLint =>
+  new ESLint({
+    ...options,
     cwd: repositoryRoot,
     overrideConfigFile: true,
     overrideConfig: newRepositoryEslintConfig([...rows]),
   });
+
+const resolvedRules = async (
+  rows: readonly Exemption[],
+  file: string,
+): Promise<Readonly<Record<string, unknown>>> =>
+  ResolvedConfigSchema.parse(await newRepositoryEslint(rows).calculateConfigForFile(file)).rules;
+
+const changedRuleIds = async (
+  remaining: readonly Exemption[],
+  file: string,
+): Promise<ReadonlySet<string>> => {
+  const before = await resolvedRules(exemptions, file);
+  const after = await resolvedRules(remaining, file);
+  return new Set(
+    Object.keys(after).filter((ruleId) => !isDeepStrictEqual(before[ruleId], after[ruleId])),
+  );
+};
+
+const lintViolations = async (
+  rows: readonly Exemption[],
+  file: string,
+  ruleIds: ReadonlySet<string>,
+): Promise<readonly string[]> => {
+  const eslint = newRepositoryEslint(rows, { ruleFilter: ({ ruleId }) => ruleIds.has(ruleId) });
   const results = await eslint.lintFiles([file]);
   return results.flatMap(({ messages }) =>
     messages.map(({ line, column, ruleId, message }) => [line, column, ruleId, message].join(':')),
@@ -101,8 +126,9 @@ describe('keel 自身の ESLint 免除表', () => {
         file,
         exists: true,
       });
-      const allowed = new Set(await lintViolations(exemptions, file));
-      const violations = await lintViolations(remaining, file);
+      const ruleIds = await changedRuleIds(remaining, file);
+      const allowed = new Set(await lintViolations(exemptions, file, ruleIds));
+      const violations = await lintViolations(remaining, file, ruleIds);
       expect(violations.filter((violation) => !allowed.has(violation))).not.toEqual([]);
     },
   );

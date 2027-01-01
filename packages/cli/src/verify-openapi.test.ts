@@ -29,11 +29,11 @@ import { z } from 'zod';
 import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   CheckResultSchema,
-  CommandNameSchema,
   type DirectoryPath,
   DirectoryPathSchema,
   type ExecParams,
   type ExecRunner,
+  ToolBinNameSchema,
 } from './runner.type.ts';
 import { runOpenApiCheck } from './verify-openapi.ts';
 
@@ -680,10 +680,7 @@ describe('runOpenApiCheck', () => {
       JSON.stringify({ root: true, extends: [presetBiomePath] }, null, 2),
     );
 
-    const biomeBin = resolveBin(
-      DirectoryPathSchema.parse(resolve(import.meta.dirname, '..')),
-      CommandNameSchema.parse('biome'),
-    );
+    const biomeBin = resolveBin(ToolBinNameSchema.parse('biome'))._unsafeUnwrap();
     const biomeResult = (
       await parseExecParams({
         name: 'biome',
