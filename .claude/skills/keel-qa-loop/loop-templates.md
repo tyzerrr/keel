@@ -106,7 +106,7 @@ jq -r --arg id '<testId>' '
      1. 未追跡・無視ファイルが原因のとき
         - `error.code === "protected_e2e_modified"`（`e2e/**`）→ そのファイルだけを削除する（コミットは打ち消さない）。
         - `error.code === "protected_config_modified"`（`keel.config.json`・`.keel-sha`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches`）→ **削除しない**（Git に入っていないので戻せず、消すとガードが通って既定の設定のまま QA が動く）。Git へ入れることも自分ではしない（`.npmrc` などは認証情報を含みうる）。`error.message` と `guard.protectedDiff` を添えて返却する（ファイルの中身は写さない）。`error.message` に「Git から外されています」と出たときも同じ。
-     2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code === "forbidden_qa_artifact_tracked"` は打ち消さず、次の 3 のとおりに直す。
+     2. コミットが原因のとき → `GH_PAGER=cat PAGER=cat git --no-pager log --format=%H <40桁のQA_SHA>..HEAD -- <protectedDiff のパス>`（`package.json#<key>` の形の項目は `package.json` として調べる）で該当するコミットを特定し、新しい順に `GH_PAGER=cat PAGER=cat git --no-pager revert --no-edit <SHA>` する。ただし `error.code` が `forbidden_qa_artifact_tracked`・`tracked_link_or_submodule`・`project_not_at_git_root`・`qa_sha_not_ancestor` のときは打ち消さず、次の 3〜6 のとおりにする。
         - `error.code === "protected_config_modified"` のときは、打ち消す前に、`guard.protectedDiff` のパスごとに `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- <パス>` を動かす（`package.json#<key>` の形の項目は除く）。
           - 出力が空のパスが 1 つでもあれば、`QA_SHA` に無かった保護対象の設定を後から Git へ足している。**どのコミットも `git revert` しない**（打ち消すとファイルごと消え、ガードが通って既定の設定のまま QA が動く）。そのパスについて、上の `git log` に `--diff-filter=A` を付けて出た SHA を添えて返却する。
           - どのパスにも出力があれば、`QA_SHA` にあった設定の変更である（消してから入れ直した場合も含む）。上のとおり、新しい順に打ち消す。`error.message` に「意図した変更なら……凍結し直してください」と出ても、自分では凍結し直さない（修正ワーカーは保護対象を変えないため。必要な変更だと考えるときは、打ち消した後に理由を返却に書く）。
@@ -115,7 +115,13 @@ jq -r --arg id '<testId>' '
         - `GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only HEAD -- .keel/qa-seed.json` の出力を控えてから、`GH_PAGER=cat PAGER=cat git --no-pager rm --cached -f --ignore-unmatch .keel/qa-seed.json` で外す（手元のファイルは消えない。既に外してある状態からやり直しても失敗しない）。控えた出力があったとき（コミットに入っていたとき）だけコミットする。出力が空だったとき（ステージしただけ）は、コミットするものが無いのでコミットしない。
         - 外した後に `GH_PAGER=cat PAGER=cat git --no-pager check-ignore -q .keel/qa-seed.json` が終了コード `0` 以外なら、`.keel/` が無視されておらず、作業ツリーがクリーンにならない。`.gitignore` は自分では足さず、その旨を添えて返却する。
         - 外しても、入れたコミットには中身が残り、`git show <入れたコミット>:.keel/qa-seed.json` で読める。`GH_PAGER=cat PAGER=cat git --no-pager log -s --format=%H --full-history --diff-merges=first-parent --diff-filter=d <40桁のQA_SHA>..HEAD -- .keel/qa-seed.json` で出た SHA を返却に書く（中身は写さない。履歴の扱いは人間が決める）。
-     4. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
+     4. `tracked_link_or_submodule`（保護対象か、その中に、シンボリックリンクかサブモジュールが Git に入っている）のとき → `error.message` の文面で分ける:
+        - 「凍結したコミット」が出ていれば、`QA_SHA` 自体に入っている。打ち消しも置き換えもせずに、`error.message` と `guard.protectedDiff` を添えて返却する。
+        - 「以降に」だけなら、`guard.protectedDiff` のパスごとに、凍結の時の状態に戻す。`git revert` は使わない（同じコミットに入った修正まで消えるため）。`GH_PAGER=cat PAGER=cat git --no-pager rm -r -f -- <パス>` で外し、`GH_PAGER=cat PAGER=cat git --no-pager ls-tree -r --name-only <40桁のQA_SHA> -- <パス>` に出力があれば、`GH_PAGER=cat PAGER=cat git --no-pager restore --source=<40桁のQA_SHA> --staged --worktree -- <パス>` で戻す。その後、`GH_PAGER=cat PAGER=cat git --no-pager diff --cached --quiet` が終了コード `1` なら、戻した変更をコミットする。
+        - 新しく要るものでも、通常のファイルとして足さない（次の実行が保護対象の変更として止まる）。理由を添えて返却する。
+     5. `project_not_at_git_root`（実行した場所が Git のリポジトリのルートではないか、作業ツリーが別の場所を向いている）のとき → 案件のルートで実行していなかったなら、案件のルートで実行し直す。それ以外は、案件の置き場所も Git の設定も変えずに、`error.message` を添えて返却する。
+     6. `qa_sha_not_ancestor`（`QA_SHA` が `HEAD` の祖先ではない）のとき → `--qa-sha` の値が渡された `QA_SHA` と違っていたなら、正しい値で実行し直す。同じなら、履歴を直そうとせず、凍結し直しもせずに、`error.message` を添えて返却する。
+     7. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
    - `4`（`app_setup_error`）: スキーマ反映・Web ビルド・起動の破壊。試行を 1 回消費して次の試行で直す。
    - `3`・`5`・`130`（環境・ロック・中断）: 試行回数は消費せず最大 2 回まで再実行し、解消しなければ返却する。
    - `2`（`usage_error`）: 引数の誤り。試行回数は消費せず正しい引数で実行し直す。
