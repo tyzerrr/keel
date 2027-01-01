@@ -33,7 +33,7 @@ import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runn
 
 export const QaRepositoryNameSchema = z
   .string()
-  .regex(/^[A-Za-z0-9][\w.-]*\/[\w.-]+$/)
+  .regex(/^[A-Za-z0-9][\w.-]*\/(?!\.{1,2}$)[\w.-]+$/)
   .brand<'QaRepositoryName'>();
 
 export type QaRepositoryName = z.infer<typeof QaRepositoryNameSchema>;

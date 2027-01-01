@@ -50,4 +50,4 @@ export const readQaPublicEvidence = (
 export const describeQaEvidenceSettingIssue = (issue: QaEvidenceSettingIssue): string =>
   issue.code === 'evidence_setting_invalid'
     ? '既定のブランチの keel.config.json から、証跡の公開の設定を読めません。qa.publicEvidence に書ける値は "text" だけです'
-    : describeQaGhIssue(issue);
+    : `既定のブランチの keel.config.json を読めません（${describeQaGhIssue(issue)}）`;
