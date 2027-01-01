@@ -735,7 +735,14 @@ const publishReport = (params: {
     .andThen(({ notes, target }) =>
       saveMarkdown(
         source,
-        renderQaReportMarkdown({ report, notes, target, attempts: attemptHistory, localPaths }),
+        renderQaReportMarkdown({
+          report,
+          notes,
+          target,
+          attempts: attemptHistory,
+          evidence: null,
+          localPaths,
+        }),
       ).map((rendered) => ({ target, rendered })),
     )
     .andThen(({ target, rendered }) =>

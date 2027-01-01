@@ -30,6 +30,13 @@ import type {
   QaReportAttemptsUnavailable,
   QaReportBrokenRun,
 } from './qa-attempts-report.type.ts';
+import {
+  type QaEvidenceDrop,
+  type QaEvidenceDropReason,
+  QaEvidenceDropReasonSchema,
+  type QaEvidenceKind,
+} from './qa-evidence.type.ts';
+import type { QaEvidenceUrl } from './qa-evidence-release.type.ts';
 import { compareAssumptionIds } from './qa-guard.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
@@ -58,6 +65,7 @@ import {
   QaTriageVerdictSchema,
   QaWaiverVerdictSchema,
 } from './qa-report.type.ts';
+import type { QaReportEvidenceNote } from './qa-report-evidence.type.ts';
 
 const newInline = (text: string): QaMarkdownInline => QaMarkdownInlineSchema.parse(text);
 
@@ -75,6 +83,8 @@ const joinInline = (
 ): QaMarkdownInline => newInline(items.join(separator));
 
 const MAX_REPORT_LENGTH = 60_000;
+
+const BYTES_PER_KB = 1_000;
 
 const MAX_AHEAD_COMMITS = 20;
 
@@ -621,12 +631,81 @@ const renderTargetRows = (
         ],
       ];
 
+const joinCounts = (
+  counts: readonly { readonly label: QaMarkdownInline; readonly count: number }[],
+  unit: QaMarkdownInline,
+): QaMarkdownInline =>
+  joinInline(
+    counts
+      .filter(({ count }) => count > 0)
+      .map(({ label, count }) => inline`${label} ${count} ${unit}`),
+    SLASH,
+  );
+
+const EVIDENCE_KIND_LABELS = {
+  full: inline`画面と trace を含む種類`,
+  text: inline`文章だけの種類`,
+} satisfies Record<QaEvidenceKind, QaMarkdownInline>;
+
+const DROP_REASON_LABELS = {
+  symbolic_link: inline`シンボリックリンク`,
+  hard_link: inline`ハードリンク`,
+  not_regular_file: inline`通常のファイルでない`,
+  unreadable: inline`読めない`,
+  name_unsupported: inline`使えない名前`,
+  too_large: inline`大きすぎる`,
+  bundle_too_large: inline`合計が上限を超える`,
+  too_many_files: inline`数が上限を超える`,
+  not_an_image: inline`画像でない`,
+  trace_unreadable: inline`trace の中を確かめられない`,
+  secret_found: inline`既知の秘密がある`,
+} satisfies Record<QaEvidenceDropReason, QaMarkdownInline>;
+
+const newLinkTarget = (url: QaEvidenceUrl): QaMarkdownInline => newInline(`<${new URL(url).href}>`);
+
+const describeEvidence = (
+  evidence: QaReportEvidenceNote,
+  localPaths: QaLocalPaths,
+): QaMarkdownInline => {
+  if (evidence.status === 'omitted') {
+    return inline`なし（\`--no-evidence\`）`;
+  }
+  const { assetName, url, kind, bytes } = evidence;
+  return inline`[${renderCodeSpan(assetName, localPaths)}](${newLinkTarget(url)})（${EVIDENCE_KIND_LABELS[kind]}、${Math.ceil(bytes / BYTES_PER_KB)} KB）`;
+};
+
+const renderDroppedEvidence = (dropped: readonly QaEvidenceDrop[]): readonly QaMarkdownBlock[] => {
+  const counts = QaEvidenceDropReasonSchema.options.map((target) => ({
+    label: DROP_REASON_LABELS[target],
+    count: dropped.filter(({ reason }) => reason === target).length,
+  }));
+  return dropped.length === 0
+    ? []
+    : [
+        inline`> 証跡に入れなかったもの: ${dropped.length} 件（${joinCounts(counts, inline`件`)}）。パスは、証跡の中の \`manifest.json\` にあります。`,
+      ];
+};
+
+const renderEvidenceNotice = (
+  evidence: QaReportEvidenceNote | null,
+): readonly QaMarkdownBlock[] => {
+  if (evidence === null) {
+    return [];
+  }
+  return evidence.status === 'published'
+    ? renderDroppedEvidence(evidence.dropped)
+    : [
+        inline`> ⚠️ **証跡なしで投稿しています。** 実行の報告・ログ・画面を、この PR から確かめることはできません。`,
+      ];
+};
+
 const renderSummary = (params: {
   readonly report: QaRunReport;
+  readonly evidence: QaReportEvidenceNote | null;
   readonly target: QaReportTarget | null;
   readonly localPaths: QaLocalPaths;
 }): readonly QaMarkdownBlock[] => {
-  const { report, target, localPaths } = params;
+  const { report, target, evidence, localPaths } = params;
   const { git, guard, tests } = report;
   const dirtyMark = git.dirty ? inline`（未コミット変更あり）` : inline``;
   return renderTable({
@@ -642,6 +721,7 @@ const renderSummary = (params: {
         guard.qaSha === null ? inline`未指定` : renderCodeSpan(guard.qaSha, localPaths),
       ],
       [inline`実行 ID`, renderCodeSpan(report.runId, localPaths)],
+      ...(evidence === null ? [] : [[inline`証跡`, describeEvidence(evidence, localPaths)]]),
       [
         inline`終了コード`,
         inline`${renderCodeSpan(String(report.exitCode), localPaths)}（${renderCodeSpan(report.category, localPaths)}）`,
@@ -720,17 +800,6 @@ const renderAttemptWarning = (params: {
         inline`> 前に落ちて今回通ったケース${describeFlakyTests(history.flakyTestIds, localPaths)}`,
       ];
 };
-
-const joinCounts = (
-  counts: readonly { readonly label: QaMarkdownInline; readonly count: number }[],
-  unit: QaMarkdownInline,
-): QaMarkdownInline =>
-  joinInline(
-    counts
-      .filter(({ count }) => count > 0)
-      .map(({ label, count }) => inline`${label} ${count} ${unit}`),
-    SLASH,
-  );
 
 const countUnverified = (attempts: QaReportAttemptHistory['attempts']) => {
   const counts = QaAttemptOutcomeSchema.options.flatMap((target) => {
@@ -1373,9 +1442,10 @@ export const renderQaReportMarkdown = (params: {
   readonly notes: QaTriageNotes | null;
   readonly target: QaReportTarget | null;
   readonly attempts: QaReportAttempts;
+  readonly evidence: QaReportEvidenceNote | null;
   readonly localPaths: QaLocalPaths;
 }): QaReportMarkdown => {
-  const { notes, target, attempts, localPaths } = params;
+  const { notes, target, attempts, evidence, localPaths } = params;
   const report = redactFailureMessages(params.report, localPaths);
   const { cases, failures, titleWarnings } = report.tests;
   const testedSha = report.git.sha ?? 'unknown';
@@ -1399,7 +1469,8 @@ export const renderQaReportMarkdown = (params: {
       : [];
   const laterFailureWarningBlock =
     attempts.status === 'evaluated' ? renderLaterFailureWarning(attempts.laterRuns) : [];
-  const summaryBlock = renderSummary({ report, target, localPaths });
+  const summaryBlock = renderSummary({ report, target, evidence, localPaths });
+  const evidenceNoticeBlock = renderEvidenceNotice(evidence);
   const aheadNoticeBlock = renderAheadNotice({ testedSha, target, localPaths });
   const runErrorBlock = renderRunError(report, localPaths);
   const attemptsBlock = renderAttempts(attempts, localPaths);
@@ -1431,6 +1502,7 @@ export const renderQaReportMarkdown = (params: {
         unverifiedWarningBlock,
         laterFailureWarningBlock,
         summaryBlock,
+        evidenceNoticeBlock,
         aheadNoticeBlock,
         runErrorBlock,
         attemptsBlock,
@@ -1477,6 +1549,7 @@ export const renderQaReportMarkdown = (params: {
           unverifiedWarningBlock,
           laterFailureWarningBlock,
           summaryBlock,
+          evidenceNoticeBlock,
           aheadNoticeBlock,
           runErrorBlock,
           attemptsBlock,
