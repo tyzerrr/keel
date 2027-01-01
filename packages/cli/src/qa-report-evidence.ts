@@ -79,7 +79,8 @@ const requireProtectedRunDir = (
     .mapErr((): QaReportBundleIssue => ({ code: 'run_dir_unreadable' }))
     .andThen((steps) =>
       steps.every(
-        (stats) => isTrustedOwner(stats) && (!isWritableByOthers(stats) || isSticky(stats)),
+        (stats, depth) =>
+          isTrustedOwner(stats) && (!isWritableByOthers(stats) || (depth > 0 && isSticky(stats))),
       )
         ? ok(runDir)
         : err<never, QaReportBundleIssue>({ code: 'run_dir_unprotected' }),
@@ -224,7 +225,7 @@ const describeBundleIssue = (issue: QaReportBundleIssue): string => {
     case 'evidence_exists_unprotected':
       return '実行のディレクトリの evidence/ にある証跡のまとめか、置くディレクトリを、ほかの利用者が読み書きできます。まとめがあれば中身を確かめ、ファイルの権限を 0600、evidence/ とその中のディレクトリの権限を 0700 にしてから実行してください';
     case 'run_dir_unprotected':
-      return '証跡のまとめを置けません。実行記録の保存先か、それより上のディレクトリに、ほかの利用者が書き込めるか、ほかの利用者のものがあります。グループとその他の利用者の書き込みの権限を外すか、KEEL_QA_RUNS_DIR に自分だけが書き込める保存先を指定して keel qa run を実行し直してください';
+      return '証跡のまとめを置けません。実行のディレクトリか、それより上のディレクトリに、ほかの利用者が書き込めるか、ほかの利用者のものがあります。グループとその他の利用者の書き込みの権限を外すか、KEEL_QA_RUNS_DIR に自分だけが書き込める保存先を指定して、--qa-sha を付けて keel qa run を実行し直してください';
     case 'evidence_write_failed':
       return '証跡のまとめを、実行のディレクトリの evidence/ に書けません。空き容量と権限を確認してください';
     case 'bundle_unreadable':
@@ -234,9 +235,9 @@ const describeBundleIssue = (issue: QaReportBundleIssue): string => {
     case 'bundle_invalid':
       return `実行のディレクトリの evidence/ にある証跡のまとめが壊れています（${issue.reason}）。中身を確かめて、手で消してから実行してください`;
     case 'bundle_mismatched':
-      return '実行のディレクトリの evidence/ にある証跡のまとめが、この実行のものではないか、試行の数が今の記録と違います。keel qa run を実行し直してください';
+      return '実行のディレクトリの evidence/ にある証跡のまとめが、この実行のものではないか、試行の数が今の記録と違います。--qa-sha を付けて keel qa run を実行し直してください';
     case 'bundle_changed':
-      return '証跡を上げる間に、手元のまとめが書き換わりました。keel qa run を実行し直してください';
+      return '証跡を上げる間に、手元のまとめが書き換わりました。--qa-sha を付けて keel qa run を実行し直してください';
   }
 };
 
@@ -248,7 +249,7 @@ export const describeQaReportEvidenceIssue = (failure: QaReportEvidenceIssue): s
       return describeBundleIssue(failure.issue);
     case 'publish':
       return isDifferentContent(failure.issue)
-        ? `${describeQaEvidencePublishIssue(failure.issue)}。リポジトリの公開範囲や公開の設定を変えた後なら、keel qa run を流し直してください。流し直しても、前に上げた画面や trace を含む証跡（full）は隠せません`
+        ? `${describeQaEvidencePublishIssue(failure.issue)}。リポジトリの公開範囲や公開の設定を変えた後なら、--qa-sha を付けて keel qa run を流し直してください。流し直しても、前に上げた画面や trace を含む証跡（full）は隠せません`
         : describeQaEvidencePublishIssue(failure.issue);
   }
 };
