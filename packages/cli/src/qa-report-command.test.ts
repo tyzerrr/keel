@@ -15,7 +15,8 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
-import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { runCli } from './cli.ts';
 import { type QaEnv, QaRunArgsSchema, QaRunIdSchema } from './qa.type.ts';
 import { QaGitShaSchema } from './qa-env.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
@@ -397,6 +398,26 @@ describe('runQaReport の error.message のローカルパスと秘密の秘匿'
 
     expect(error?.message).toContain(' rejected');
     expect(error?.message).not.toContain(SECRET);
+  });
+
+  it('keel qa report は、動いている環境の変数にある秘密を伏せる', async () => {
+    vi.stubEnv('KEEL_TEST_API_TOKEN', SECRET);
+    const { exec } = createExec({ 'gh pr view': { exitCode: 1, stderr: `${SECRET} rejected` } });
+    const outputs: string[] = [];
+    const write = (text: string): void => {
+      outputs.push(text);
+    };
+
+    await runCli(['qa', 'report', '--json', '--cwd', createPostableRun(), '--post-pr', '53'], {
+      stdout: write,
+      stderr: write,
+      setExitCode: () => undefined,
+      exec,
+    });
+    vi.unstubAllEnvs();
+
+    expect(outputs.join('')).toContain(' rejected');
+    expect(outputs.join('')).not.toContain(SECRET);
   });
 
   it.each([
