@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -73,10 +73,9 @@ const runWithoutOverrides = ({
 describe('keel 自身の oxlint 免除', () => {
   beforeAll(() => {
     mkdirSync(workspace, { mode: 0o700 });
-  });
-
-  afterAll(() => {
-    rmSync(workspace, { recursive: true, force: true });
+    return () => {
+      rmSync(workspace, { recursive: true, force: true });
+    };
   });
 
   it('ファイル単位の免除を 1 件以上検査している', () => {

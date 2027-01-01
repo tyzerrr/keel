@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, ok, okAsync } from 'neverthrow';
-import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
+import { beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
 import { parseGitHubWriteRequest, writeGitHub } from './repo-github-write.ts';
 import type { GitHubWriteRequest } from './repo-github-write.type.ts';
 import { DESIRED_STATE } from './repo-plan.ts';
@@ -25,10 +25,9 @@ const TEMP_DIR = join(tmpdir(), `keel-repo-write-test-${randomUUID()}`);
 
 beforeAll(() => {
   mkdirSync(TEMP_DIR, { mode: 0o700 });
-});
-
-afterAll(() => {
-  rmSync(TEMP_DIR, { recursive: true, force: true });
+  return () => {
+    rmSync(TEMP_DIR, { recursive: true, force: true });
+  };
 });
 
 const REPOSITORY = 'example-org/example-app';
