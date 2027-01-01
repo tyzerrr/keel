@@ -1,5 +1,6 @@
 import type { Result } from 'neverthrow';
 import { z } from 'zod';
+import type { QaRunId } from './qa.type.ts';
 import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
 import type {
   QaEvidenceArchive,
@@ -10,7 +11,7 @@ import type {
   QaEvidenceKind,
 } from './qa-evidence.type.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
-import type { DirectoryPath } from './runner.type.ts';
+import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
 const QaEvidenceLimitSchema = z.number().int().nonnegative().brand<'QaEvidenceLimit'>();
 
@@ -60,6 +61,20 @@ export type QaEvidenceSelection = Pick<QaEvidenceContents, 'items' | 'dropped'>;
 export type QaEvidenceSaveRequest = {
   readonly directory: DirectoryPath;
   readonly archive: QaEvidenceArchive;
+};
+
+export const QaPrivateDirectorySchema = DirectoryPathSchema.brand<'QaPrivateDirectory'>();
+
+export type QaPrivateDirectory = z.infer<typeof QaPrivateDirectorySchema>;
+
+export type QaEvidenceSavedRequest = {
+  readonly directory: QaPrivateDirectory;
+  readonly runId: QaRunId;
+  readonly redaction: QaEvidenceRedaction;
+};
+
+export type QaEvidenceSavedIssue = {
+  readonly code: 'bundle_unreadable' | 'bundle_has_secret' | 'evidence_exists_unprotected';
 };
 
 export type QaEvidenceSaveIssue = {

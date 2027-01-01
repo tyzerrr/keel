@@ -296,21 +296,15 @@ const hasCountedAttempts = (report: QaRunReport, history: QaEvidenceHistory): bo
   );
 };
 
-const findInconsistency = (params: {
-  readonly manifest: QaEvidenceManifest;
-  readonly report: QaRunReport;
-  readonly history: QaEvidenceHistory;
-}): QaEvidenceInconsistency | null => {
-  const { manifest, report, history } = params;
+export const findQaRunInconsistency = ({
+  report,
+  history,
+}: Pick<QaEvidence, 'report' | 'history'>): Exclude<
+  QaEvidenceInconsistency,
+  'run_identity'
+> | null => {
   const failedTestIds = listTestIds(report, 'failed');
   const current = history.attempts.at(-1);
-  if (
-    report.runId !== manifest.runId ||
-    report.git.sha !== manifest.headSha ||
-    report.guard.qaSha !== manifest.qaSha
-  ) {
-    return 'run_identity';
-  }
   if (report.git.dirty) {
     return 'uncommitted_changes';
   }
@@ -331,6 +325,17 @@ const findInconsistency = (params: {
     ? null
     : 'attempt_counts';
 };
+
+const findInconsistency = ({
+  manifest,
+  report,
+  history,
+}: Pick<QaEvidence, 'manifest' | 'report' | 'history'>): QaEvidenceInconsistency | null =>
+  report.runId !== manifest.runId ||
+  report.git.sha !== manifest.headSha ||
+  report.guard.qaSha !== manifest.qaSha
+    ? 'run_identity'
+    : findQaRunInconsistency({ report, history });
 
 const requireArchiveSize = (archive: Uint8Array): Result<Uint8Array, QaEvidenceIssue> =>
   archive.length > QA_EVIDENCE_MAX_ARCHIVE_BYTES ? err({ code: 'archive_too_large' }) : ok(archive);
