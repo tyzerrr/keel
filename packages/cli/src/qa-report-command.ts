@@ -18,7 +18,7 @@ import type {
   QaReportAttemptsUnavailable,
 } from './qa-attempts-report.type.ts';
 import { readQaDelta } from './qa-delta.ts';
-import type { QaDelta } from './qa-delta.type.ts';
+import type { QaCheckedDelta } from './qa-delta.type.ts';
 import { redactQaEvidenceText } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
@@ -545,15 +545,17 @@ const compareWithHead = (params: {
   readonly cwd: DirectoryPath;
   readonly pullRequest: GhPullRequest;
   readonly testedSha: QaSha;
-}): ResultAsync<QaDelta, QaReportIssue> => {
+}): ResultAsync<QaCheckedDelta, QaReportIssue> => {
   const { exec, cwd, pullRequest, testedSha } = params;
-  return readQaDelta({ cwd, prHeadSha: pullRequest.headRefOid, testedSha }, { exec }).mapErr(
-    ({ code }) =>
+  const commits = { prHeadSha: pullRequest.headRefOid, testedSha };
+  return readQaDelta({ cwd, ...commits }, { exec })
+    .map((delta): QaCheckedDelta => ({ ...commits, delta }))
+    .mapErr(({ code }) =>
       newIssue(
         'pr_lookup_failed',
         `PR の head ${pullRequest.headRefOid} と QA 実行コミット ${testedSha} の差分を調べられません（${code}）。git fetch してから再実行してください`,
       ),
-  );
+    );
 };
 
 const lookUpTarget = (params: {
@@ -668,7 +670,8 @@ const prepareContent = (params: {
   if (destination === null) {
     return okAsync({ report, target: null, delta: null, attempts, evidence: null });
   }
-  const { target, delta, history } = destination;
+  const { target, delta: checkedDelta, history } = destination;
+  const { delta } = checkedDelta;
   if (options.noEvidence === true) {
     return redactReport(report, newQaReportRedaction({ env, localPaths })).asyncMap(
       async (redacted) => ({

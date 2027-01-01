@@ -13,7 +13,7 @@ import {
   type QaReportAttempts,
   QaReportAttemptsSchema,
 } from './qa-attempts-report.type.ts';
-import type { QaDelta } from './qa-delta.type.ts';
+import type { QaCheckedDelta, QaDelta } from './qa-delta.type.ts';
 import {
   QaEvidenceAssetNameSchema,
   QaEvidenceDropSchema,
@@ -218,7 +218,7 @@ export type QaReportSource = {
 
 export type QaReportDestination = {
   readonly target: QaReportTarget;
-  readonly delta: QaDelta;
+  readonly delta: QaCheckedDelta;
   readonly history: QaReportAttemptHistory;
 };
 
