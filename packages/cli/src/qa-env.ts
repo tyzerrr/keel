@@ -65,7 +65,11 @@ import {
   parseQaMachineLockKeys,
   resolveQaLocksDir,
 } from './qa-machine-lock.ts';
-import type { QaMachineLockReclaim, QaMachineLocks } from './qa-machine-lock.type.ts';
+import type {
+  QaMachineLockReclaim,
+  QaMachineLockRequest,
+  QaMachineLocks,
+} from './qa-machine-lock.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import { runExec } from './runner.ts';
@@ -644,29 +648,27 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       lock = acquired;
     });
 
-  const acquireMachineLocks = (): Result<void, QaFailure> =>
-    resolveQaLocksDir(deps.homeDir)
-      .andThen((locksDir) =>
-        parseQaMachineLockKeys({
-          databaseUrl,
-          ports: [apiPort, mode === 'full' ? webPort : null].filter((port) => port !== null),
-        }).map((keys) => ({ locksDir, keys, runId })),
-      )
-      .andThen((request) =>
-        acquireQaMachineLocks(request, {
-          now: deps.now,
-          currentPid: deps.currentPid,
-          isProcessAlive: deps.isProcessAlive,
-          onReclaimed: (reclaim) => {
-            const note = redactLocalPaths(describeReclaim(reclaim), localPaths);
-            reclaimNotes.push(note);
-            deps.onNotice(note);
-          },
-        }),
-      )
-      .map((acquired) => {
-        machineLocks = acquired;
-      });
+  const resolveMachineLockRequest = (): Result<QaMachineLockRequest, QaFailure> =>
+    resolveQaLocksDir(deps.homeDir).andThen((locksDir) =>
+      parseQaMachineLockKeys({
+        databaseUrl,
+        ports: [apiPort, mode === 'full' ? webPort : null].filter((port) => port !== null),
+      }).map((keys) => ({ locksDir, keys, runId })),
+    );
+
+  const acquireMachineLocks = (request: QaMachineLockRequest): Result<void, QaFailure> =>
+    acquireQaMachineLocks(request, {
+      now: deps.now,
+      currentPid: deps.currentPid,
+      isProcessAlive: deps.isProcessAlive,
+      onReclaimed: (reclaim) => {
+        const note = redactLocalPaths(describeReclaim(reclaim), localPaths);
+        reclaimNotes.push(note);
+        deps.onNotice(note);
+      },
+    }).map((acquired) => {
+      machineLocks = acquired;
+    });
 
   const announceLockWait = ({ message }: QaFailure): void => {
     if (!lockWaitAnnounced) {
@@ -701,12 +703,13 @@ export const createQaEnvSession = (params: QaEnvSessionParams): QaEnvSession => 
       },
     );
 
-  const acquireLocks = (validCwd: DirectoryPath): ResultAsync<void, QaFailure> => {
-    const deadline = deps.now() + deps.lockWaitMs;
-    return retryWhileBusy(() => acquireLaneLock(validCwd), deadline).andThen(() =>
-      retryWhileBusy(acquireMachineLocks, deadline),
-    );
-  };
+  const acquireLocks = (validCwd: DirectoryPath): ResultAsync<void, QaFailure> =>
+    resolveMachineLockRequest().asyncAndThen((request) => {
+      const deadline = deps.now() + deps.lockWaitMs;
+      return retryWhileBusy(() => acquireLaneLock(validCwd), deadline).andThen(() =>
+        retryWhileBusy(() => acquireMachineLocks(request), deadline),
+      );
+    });
 
   const writeReclaimNotes = (): void => {
     const logPath = logPathFor('machine-lock');
