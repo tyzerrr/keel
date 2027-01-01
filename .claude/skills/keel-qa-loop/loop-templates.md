@@ -102,7 +102,7 @@ jq -r --arg id '<testId>' '
      1. 修正対象の失敗と上の定義の**同じ失敗**が 1 件でも残っている → まだ直っていない。試行を 1 回消費して次の試行へ進む。
      2. 比較の基準にする実行で**合格していたテストが新たに失敗した** → 自分の変更による退行である。試行を 1 回消費して次の試行で直す。
      3. 修正対象の失敗がすべて消えて退行も無く、残った失敗が**別の失敗**（修正によりテストが先へ進んで別の理由で落ちたもの）または既存の修正対象外だけになった → このラウンドの目的は達成とし、**試行を消費せずに**作業を終了して返却する（別の失敗がテスト側の誤りか別の不具合かは QA 側が L7 で判定し直すため、自分で判断して直しにいかない）。
-   - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）:
+   - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）。`error.message` の「綴りだけが違う名前」に並ぶパスは、先に 8 のとおりにする:
      1. 未追跡・無視ファイルが原因のとき
         - `error.code === "protected_e2e_modified"`（`e2e/**`）→ そのファイルだけを削除する（コミットは打ち消さない）。
         - `error.code === "protected_config_modified"`（`keel.config.json`・`.keel-sha`・`pnpm-workspace.yaml`・`.npmrc`・`.pnpmfile.*`・`patches`）→ **削除しない**（Git に入っていないので戻せず、消すとガードが通って既定の設定のまま QA が動く）。Git へ入れることも自分ではしない（`.npmrc` などは認証情報を含みうる）。`error.message` と `guard.protectedDiff` を添えて返却する（ファイルの中身は写さない）。`error.message` に「Git から外されています」と出たときも同じ。
@@ -122,6 +122,13 @@ jq -r --arg id '<testId>' '
      5. `project_not_at_git_root`（実行した場所が Git のリポジトリのルートではないか、作業ツリーが別の場所を向いている）のとき → 案件のルートで実行していなかったなら、案件のルートで実行し直す。それ以外は、案件の置き場所も Git の設定も変えずに、`error.message` を添えて返却する。
      6. `qa_sha_not_ancestor`（`QA_SHA` が `HEAD` の祖先ではない）のとき → `--qa-sha` の値が渡された `QA_SHA` と違っていたなら、正しい値で実行し直す。同じなら、履歴を直そうとせず、凍結し直しもせずに、`error.message` を添えて返却する。
      7. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
+     8. `error.message` に「綴りだけが違う名前」（`E2E/`・`.NPMRC` など、大文字と小文字の違いなどで保護対象と同じファイルを指す名前）と出たとき → `git revert` は使わない（大文字小文字を区別しないファイルシステムでは、保護対象のファイルまで消えることがある）。
+        - 「凍結したコミット」にあるものは、`QA_SHA` 自体に入っている。直さずに、`error.message` と `guard.protectedDiff` を添えて返却する。
+        - 「以降に」足されたものは、出てきた綴りのまま `GH_PAGER=cat PAGER=cat git --no-pager ls-files -- <パス>` を動かす。出力があれば、`GH_PAGER=cat PAGER=cat git --no-pager rm -r -f --sparse --cached -- <パス>` で Git からだけ外し（`--cached` を外さない。保護対象のファイルが手元から消える）、コミットする。外した後に、正しい綴りのファイルが未追跡として次の実行で止まったら、1 のとおりにする。
+        - 出力が無ければ、Git に入っていない名前である。消さずに、`error.message` と `guard.protectedDiff` を添えて返却する。
+     9. `protected_e2e_modified` か `protected_config_modified` で、未追跡・無視ファイルでもなく、2 の `git log` に該当するコミットも無いとき → 手元の中身か実行権限が、凍結の時と違っている（`git status` が空でも、索引や Git の設定のために出ていないことがある）。
+        - `git restore` だけでは戻らないことがある。`guard.protectedDiff` のパスごとに（`package.json#<key>` の形の項目は除く）、`GH_PAGER=cat PAGER=cat git --no-pager rm -r -f --sparse -- <パス>` で外してから、`GH_PAGER=cat PAGER=cat git --no-pager restore --source=<40桁のQA_SHA> --staged --worktree -- <パス>` で戻す。
+        - 戻しても同じパスで止まるときは、Git の属性（`filter`・`ident`・`working-tree-encoding`）で、手元の中身がコミットと違う形になっている。属性も設定も変えずに、`error.message` と `guard.protectedDiff` を添えて返却する。
    - `4`（`app_setup_error`）: スキーマ反映・Web ビルド・起動の破壊。試行を 1 回消費して次の試行で直す。
    - `3`・`5`・`130`（環境・ロック・中断）: 試行回数は消費せず最大 2 回まで再実行し、解消しなければ返却する。
    - `2`（`usage_error`）: 引数の誤り。試行回数は消費せず正しい引数で実行し直す。

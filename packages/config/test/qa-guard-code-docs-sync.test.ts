@@ -126,9 +126,10 @@ const readGuardReasons = (): ReadonlyMap<string, string> =>
     ].map(([, name = '', reason = '']) => [name, reason]),
   );
 
-describe('tracked_link_or_submodule の文面と、手順書が分岐に使う句の同期', () => {
+describe('ガードの文面と、手順書が分岐に使う句の同期', () => {
   const FROZEN_PHRASE = '凍結したコミット';
   const ADDED_PHRASE = '以降に';
+  const ALIAS_PHRASE = '綴りだけが違う名前';
   const reasons = readGuardReasons();
 
   it.each([
@@ -136,6 +137,8 @@ describe('tracked_link_or_submodule の文面と、手順書が分岐に使う�
     { name: 'frozenSubmodules', phrase: FROZEN_PHRASE, other: ADDED_PHRASE },
     { name: 'addedLinks', phrase: ADDED_PHRASE, other: FROZEN_PHRASE },
     { name: 'addedSubmodules', phrase: ADDED_PHRASE, other: FROZEN_PHRASE },
+    { name: 'frozenAliases', phrase: FROZEN_PHRASE, other: ADDED_PHRASE },
+    { name: 'addedAliases', phrase: ADDED_PHRASE, other: FROZEN_PHRASE },
   ])('$name の文面に「$phrase」だけが出る', ({ name, phrase, other }) => {
     const reason = reasons.get(name);
 
@@ -155,6 +158,16 @@ describe('tracked_link_or_submodule の文面と、手順書が分岐に使う�
     expect(guide).toContain(`「${FROZEN_PHRASE}」`);
     expect(guide).toContain(`「${ADDED_PHRASE}」`);
   });
+
+  it.each(['frozenAliases', 'addedAliases'])(
+    '%s の文面の「綴りだけが違う名前」で、3 つの手順書が分岐している',
+    (name) => {
+      expect(reasons.get(name)).toContain(ALIAS_PHRASE);
+      GUIDES.forEach((path) => {
+        expect(readFileSync(join(REPOSITORY_ROOT, path), 'utf8')).toContain(`「${ALIAS_PHRASE}」`);
+      });
+    },
+  );
 });
 
 describe('readGuardCodes', () => {
