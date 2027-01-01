@@ -1352,12 +1352,19 @@ describe('runQaReport の印', () => {
     },
   );
 
-  it('印を作れない理由と直し方を、失敗の文面に出す', async () => {
-    const { result } = await post({ failed: true }, {}, UNMARKABLE_PULL_REQUEST);
+  it.each([
+    { item: 'pr', params: { failed: true }, noEvidence: false, outputs: UNMARKABLE_PULL_REQUEST },
+    { item: 'pr', params: { failed: true }, noEvidence: true, outputs: UNMARKABLE_PULL_REQUEST },
+    { item: 'verdict', params: MISCOUNTED, noEvidence: true, outputs: {} },
+  ])(
+    '印の $item を作れなければ、その項目の名前と直し方を、失敗の文面に出す（noEvidence: $noEvidence）',
+    async ({ item, params, noEvidence, outputs }) => {
+      const { result } = await post(params, { noEvidence }, outputs);
 
-    expect(result.error?.message).toContain('mark_malformed');
-    expect(result.error?.message).toContain('--qa-sha');
-  });
+      expect(result.error?.message).toContain(`（mark_malformed: ${item}）`);
+      expect(result.error?.message).toContain('--qa-sha');
+    },
+  );
 
   it('コメントに失敗したら、書いた本文と同じ印を返し、その前に止まれば null を返す', async () => {
     const failed = await post({}, {}, { 'gh pr comment': { exitCode: 1 } });
