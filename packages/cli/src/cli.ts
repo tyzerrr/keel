@@ -16,6 +16,8 @@ import {
   type CliErrorReport,
   type CliFailure,
   type CliIo,
+  QA_LOCK_WAIT_MAX_SECONDS,
+  QaLockWaitSchema,
   type StreamText,
   StreamTextSchema,
 } from './cli.type.ts';
@@ -38,6 +40,7 @@ import {
   type CheckResult,
   type DirectoryPath,
   DirectoryPathSchema,
+  type DurationMs,
   type ExitCode,
   ExitCodeSchema,
 } from './runner.type.ts';
@@ -72,6 +75,14 @@ const parseExistingDirectory = (path: string): Result<DirectoryPath, CliFailure>
       directory ? validateZodSchema(DirectoryPathSchema, path).mapErr(() => failure) : err(failure),
     );
 };
+
+const QA_LOCK_WAIT_DESCRIPTION = `他の QA がロックを使っているときに待つ秒数（最大 ${QA_LOCK_WAIT_MAX_SECONDS}。省略時は 0 で、すぐ lane_busy で終わる）`;
+
+const parseQaLockWait = (seconds: string): Result<DurationMs, CliFailure> =>
+  validateZodSchema(QaLockWaitSchema, seconds).mapErr(() => ({
+    kind: 'InvalidArgument',
+    message: `--wait には 0 から ${QA_LOCK_WAIT_MAX_SECONDS} までの整数を秒で指定してください: ${seconds}`,
+  }));
 
 const describeCommandError = (
   error: InvalidArgumentError | InternalError,
@@ -560,6 +571,10 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
       },
       spec: { type: 'string', default: '', description: '実行するスペック (file[:line])' },
       grep: { type: 'string', default: '', description: 'テストタイトルの絞り込みパターン' },
+      wait: {
+        type: 'string',
+        description: QA_LOCK_WAIT_DESCRIPTION,
+      },
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
     run: (ctx) => {
@@ -569,6 +584,11 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
           kind: 'InvalidArgument',
           message: `keel qa run は未知の位置引数または "--" 以降の引数を受け付けません: ${unexpectedArgs.join(' ')}`,
         });
+        return;
+      }
+      const lockWait = parseQaLockWait(ctx.values.wait ?? (ctx.explicit.wait ? '' : '0'));
+      if (lockWait.isErr()) {
+        emitQaUsageFailure(io, argv, lockWait.error);
         return;
       }
       const interruption = newInterruptionFlag();
@@ -589,6 +609,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
               exec: io.exec,
               isInterrupted: interruption.isInterrupted,
               onNotice: writeQaNotice(io),
+              lockWaitMs: lockWait.value,
               ...io.qa,
             },
           ),
@@ -692,6 +713,10 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
         default: false,
         description: 'keel.qa.seed/v1 JSON のみを出力する',
       },
+      wait: {
+        type: 'string',
+        description: QA_LOCK_WAIT_DESCRIPTION,
+      },
       cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
     },
     run: (ctx) => {
@@ -713,6 +738,11 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
         });
         return;
       }
+      const lockWait = parseQaLockWait(ctx.values.wait ?? (ctx.explicit.wait ? '' : '0'));
+      if (lockWait.isErr()) {
+        emitQaSeedUsageFailure(io, { json, message: lockWait.error.message, cwd: defaultCwd });
+        return;
+      }
       const interruption = newInterruptionFlag();
       const homeDirSource =
         io.qaSeed?.homeDir !== undefined
@@ -732,6 +762,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
               exec: io.exec,
               isInterrupted: interruption.isInterrupted,
               onNotice: writeQaNotice(io),
+              lockWaitMs: lockWait.value,
               ...io.qa,
               ...io.qaSeed,
             },
@@ -767,7 +798,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     run: () => {
       writeStdout(
         io,
-        'Usage: keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--cwd <dir>]\n       keel qa report [--run <runId>] [--notes <file>] [--post-pr <number> [--no-evidence]] [--repo <owner/name>] [--json] [--cwd <dir>]\n       keel qa seed [--json] [--cwd <dir>]\n',
+        'Usage: keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--wait <seconds>] [--cwd <dir>]\n       keel qa report [--run <runId>] [--notes <file>] [--post-pr <number> [--no-evidence]] [--repo <owner/name>] [--json] [--cwd <dir>]\n       keel qa seed [--json] [--wait <seconds>] [--cwd <dir>]\n',
       );
       setCode(io, 0);
     },
