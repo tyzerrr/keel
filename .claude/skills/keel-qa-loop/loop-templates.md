@@ -124,11 +124,12 @@ jq -r --arg id '<testId>' '
      7. 実行後の違反（`error.code === "post_run_guard_failed"`。件数の不一致・タイトル規約など）のとき → 打ち消さず、`error.message`・`guard`・`tests` を添えて返却する。
      8. `error.message` に「綴りだけが違う名前」（`E2E/`・`.NPMRC` など、大文字と小文字の違いなどで保護対象と同じファイルを指す名前）と出たとき → `git revert` は使わない（大文字小文字を区別しないファイルシステムでは、保護対象のファイルまで消えることがある）。
         - 「凍結したコミット」にあるものは、`QA_SHA` 自体に入っている。直さずに、`error.message` と `guard.protectedDiff` を添えて返却する。
-        - 「以降に」足されたものは、出てきた綴りのまま `GH_PAGER=cat PAGER=cat git --no-pager ls-files -- <パス>` を動かす。出力があれば、`GH_PAGER=cat PAGER=cat git --no-pager rm -r -f --sparse --cached -- <パス>` で Git からだけ外し（`--cached` を外さない。保護対象のファイルが手元から消える）、コミットする。外した後に、正しい綴りのファイルが未追跡として次の実行で止まったら、1 のとおりにする。
+        - 「以降に」足されたものは、出てきた綴りのまま `GH_PAGER=cat PAGER=cat git --no-pager ls-files -- <パス>` を動かす。出力があれば、`GH_PAGER=cat PAGER=cat git --no-pager rm -r -f --sparse --cached -- <パス>` で Git からだけ外し（`--cached` を外さない。保護対象のファイルが手元から消える）、`GH_PAGER=cat PAGER=cat git --no-pager diff --cached --quiet` が終了コード `1` なら、外した変更をコミットする。ステージされただけの名前は、外すとコミットするものが残らない。外した後に、正しい綴りのファイルが未追跡として次の実行で止まったら、1 のとおりにする。
         - 出力が無ければ、Git に入っていない名前である。消さずに、`error.message` と `guard.protectedDiff` を添えて返却する。
      9. `protected_e2e_modified` か `protected_config_modified` で、未追跡・無視ファイルでもなく、2 の `git log` に該当するコミットも無いとき → 手元の中身か実行権限が、凍結の時と違っている（`git status` が空でも、索引や Git の設定のために出ていないことがある）。
         - `git restore` だけでは戻らないことがある。`guard.protectedDiff` のパスごとに（`package.json#<key>` の形の項目は除く）、`GH_PAGER=cat PAGER=cat git --no-pager rm -r -f --sparse -- <パス>` で外してから、`GH_PAGER=cat PAGER=cat git --no-pager restore --source=<40桁のQA_SHA> --staged --worktree -- <パス>` で戻す。
-        - 戻しても同じパスで止まるときは、Git の属性（`filter`・`ident`・`working-tree-encoding`）で、手元の中身がコミットと違う形になっている。属性も設定も変えずに、`error.message` と `guard.protectedDiff` を添えて返却する。
+        - 戻しても同じパスで止まるときは、Git の属性（`filter`・`ident`・`working-tree-encoding`）か、改行の変換（`core.autocrlf`・`eol=crlf`）で、手元の中身がコミットと違う形になっている。属性も設定も変えずに、`error.message` と `guard.protectedDiff` を添えて返却する。
+        - 残った項目が `package.json#<key>` の形だけなら、自分では戻さずに（`package.json` ごと戻すと、修正で足した変更まで消える）、`error.message` と `guard.protectedDiff` を添えて返却する。
    - `4`（`app_setup_error`）: スキーマ反映・Web ビルド・起動の破壊。試行を 1 回消費して次の試行で直す。
    - `3`・`5`・`130`（環境・ロック・中断）: 試行回数は消費せず最大 2 回まで再実行し、解消しなければ返却する。
    - `2`（`usage_error`）: 引数の誤り。試行回数は消費せず正しい引数で実行し直す。
