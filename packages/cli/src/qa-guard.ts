@@ -190,9 +190,9 @@ export const CRLF_NEUTRAL_SUFFIXES: readonly string[] = [
   '.yaml',
   '.yml',
   '/.npmrc',
-  '/.pnpmfile.cjs',
-  '/.pnpmfile.mjs',
 ];
+
+export const CRLF_NEUTRAL_ROOT_PATHS: readonly string[] = ['.pnpmfile.cjs', '.pnpmfile.mjs'];
 
 const SYMLINK_MODE = '120000';
 
@@ -755,20 +755,29 @@ const normalizeCrlf = (content: Buffer): Buffer =>
     : Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
 
 const isCrlfNeutral = (path: string, mode: string): boolean =>
-  mode === REGULAR_MODE && CRLF_NEUTRAL_SUFFIXES.some((suffix) => path.endsWith(suffix));
+  mode === REGULAR_MODE &&
+  (CRLF_NEUTRAL_ROOT_PATHS.includes(path) ||
+    CRLF_NEUTRAL_SUFFIXES.some((suffix) => `/${path}`.endsWith(suffix)));
 
-const hasFrozenContent = Result.fromThrowable(
-  (path: string, frozen: { readonly mode: string; readonly id: string }): boolean => {
-    const stats = lstatSync(path);
+const compareWithFrozen = Result.fromThrowable(
+  (
+    cwd: string,
+    path: string,
+    frozen: { readonly mode: string; readonly id: string },
+  ): 'same' | 'line_endings' | 'changed' => {
+    const stats = lstatSync(join(cwd, path));
     const mode = (stats.mode & OWNER_EXECUTE_BIT) === 0 ? REGULAR_MODE : EXECUTABLE_MODE;
     if (!stats.isFile() || mode !== frozen.mode) {
-      return false;
+      return 'changed';
     }
-    const content = readFileSync(path);
-    return (
-      newBlobId(content, frozen.id) === frozen.id ||
-      (isCrlfNeutral(path, mode) && newBlobId(normalizeCrlf(content), frozen.id) === frozen.id)
-    );
+    const content = readFileSync(join(cwd, path));
+    if (newBlobId(content, frozen.id) === frozen.id) {
+      return 'same';
+    }
+    if (newBlobId(normalizeCrlf(content), frozen.id) !== frozen.id) {
+      return 'changed';
+    }
+    return isCrlfNeutral(path, mode) ? 'same' : 'line_endings';
   },
   (cause) => cause,
 );
@@ -778,18 +787,35 @@ const collectContentChanges = (
   cwd: DirectoryPath,
   qaSha: QaSha,
   paths: readonly string[],
-): ResultAsync<readonly string[], QaFailure> =>
-  runGitFields(deps, cwd, ['ls-tree', '-r', '-z', qaSha, '--', ...paths]).map((entries) =>
-    entries.flatMap((entry) => {
+): ResultAsync<
+  { readonly edited: readonly string[]; readonly lineEndings: readonly string[] },
+  QaFailure
+> =>
+  runGitFields(deps, cwd, ['ls-tree', '-r', '-z', qaSha, '--', ...paths]).map((entries) => {
+    const compared = entries.map((entry) => {
       const tabIndex = entry.indexOf('\t');
       const path = entry.slice(tabIndex + 1);
       const [mode = '', , id = ''] = entry.slice(0, tabIndex).split(' ');
-      return hasFrozenContent(join(cwd, path), { mode, id }).match(
-        (isFrozen) => (isFrozen ? [] : [path]),
-        () => [path],
+      return compareWithFrozen(cwd, path, { mode, id }).match(
+        (difference) => ({ path, difference }),
+        () => ({ path, difference: 'changed' as const }),
       );
-    }),
-  );
+    });
+    const listPaths = (expected: 'line_endings' | 'changed'): readonly string[] =>
+      compared.flatMap(({ path, difference }) => (difference === expected ? [path] : []));
+    return { edited: listPaths('changed'), lineEndings: listPaths('line_endings') };
+  });
+
+const LINE_ENDINGS_REASON =
+  '保護対象の中身が、凍結の時と改行だけ違います（手元は CRLF です）。Git の設定か属性（core.autocrlf・eol=crlf など）による改行の変換が原因なら、凍結の時の中身に戻しても、凍結し直しても直りません。--qa-sha を外して実行しないでください。属性も設定も変えずに、止めて人に確かめてください（ルートの .gitattributes に * text=auto eol=lf を書いてコミットし、止まったファイルを取り出し直すと直ります）';
+
+const joinReasons = (
+  reasons: readonly { readonly paths: readonly QaFilePath[]; readonly reason: string }[],
+): string =>
+  reasons
+    .filter(({ paths }) => paths.length > 0)
+    .map(({ paths, reason }) => `${reason}: ${paths.join(', ')}`)
+    .join(' / ');
 
 const collectProtectedPathGroups = (
   deps: QaGuardDeps,
@@ -799,6 +825,7 @@ const collectProtectedPathGroups = (
 ): ResultAsync<
   {
     readonly changed: readonly string[];
+    readonly lineEndings: readonly string[];
     readonly removedFromGit: readonly string[];
     readonly outsideGit: readonly string[];
     readonly hiddenFromGit: readonly string[];
@@ -813,47 +840,53 @@ const collectProtectedPathGroups = (
     collectContentChanges(deps, cwd, qaSha, paths),
   ]).map(([diffPaths, untracked, ignored, hiddenFromGit, contentChanges]) => {
     const notInIndex = [...untracked, ...ignored];
+    const reported = [...notInIndex, ...hiddenFromGit];
     return {
       changed: [
-        ...diffPaths,
-        ...contentChanges.filter((path) => !hiddenFromGit.includes(path)),
-      ].filter((path) => !notInIndex.includes(path)),
+        ...diffPaths.filter((path) => !notInIndex.includes(path)),
+        ...contentChanges.edited.filter((path) => !reported.includes(path)),
+      ],
+      lineEndings: contentChanges.lineEndings.filter(
+        (path) => !reported.includes(path) && !diffPaths.includes(path),
+      ),
       removedFromGit: notInIndex.filter((path) => diffPaths.includes(path)),
       outsideGit: notInIndex.filter((path) => !diffPaths.includes(path)),
       hiddenFromGit,
     };
   });
 
-const collectChangedPaths = (
-  deps: QaGuardDeps,
-  cwd: DirectoryPath,
-  qaSha: QaSha,
-  paths: readonly string[],
-): ResultAsync<readonly string[], QaFailure> =>
-  collectProtectedPathGroups(deps, cwd, qaSha, paths).map(
-    ({ changed, removedFromGit, outsideGit, hiddenFromGit }) => [
-      ...new Set([...changed, ...removedFromGit, ...outsideGit, ...hiddenFromGit]),
-    ],
-  );
-
 const verifyProtectedE2e = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
 ): ResultAsync<void, QaFailure> =>
-  collectChangedPaths(deps, cwd, qaSha, [QA_E2E_ROOT]).andThen((paths) =>
-    paths.length === 0
+  collectProtectedPathGroups(deps, cwd, qaSha, [QA_E2E_ROOT]).andThen((groups) => {
+    const changed = newProtectedPaths([
+      ...groups.changed,
+      ...groups.removedFromGit,
+      ...groups.outsideGit,
+      ...groups.hiddenFromGit,
+    ]);
+    const lineEndings = newProtectedPaths(groups.lineEndings);
+    const protectedDiff = newProtectedPaths([...changed, ...lineEndings]);
+    return protectedDiff.length === 0
       ? okAsync(undefined)
       : errAsync(
           newQaFailure({
             category: 'guard_violation',
             code: 'protected_e2e_modified',
             phase: 'PREFLIGHT',
-            message: `--qa-sha ${qaSha} 以降に ${QA_E2E_ROOT}/ が変更されています: ${newProtectedPaths(paths).join(', ')}`,
-            protectedDiff: newProtectedPaths(paths),
+            message: joinReasons([
+              {
+                paths: changed,
+                reason: `--qa-sha ${qaSha} 以降に ${QA_E2E_ROOT}/ が変更されています`,
+              },
+              { paths: lineEndings, reason: LINE_ENDINGS_REASON },
+            ]),
+            protectedDiff,
           }),
-        ),
-  );
+        );
+  });
 
 const isProtectedDependency = (name: string): boolean =>
   name.startsWith('@keel/') || PROTECTED_DEPENDENCY_NAMES.has(name);
@@ -906,21 +939,24 @@ export const diffProtectedPackageJson = ({
 const describeProtectedConfigViolation = ({
   qaSha,
   changed,
+  lineEndings,
   removedFromGit,
   outsideGit,
   hiddenFromGit,
 }: {
   readonly qaSha: QaSha;
   readonly changed: readonly QaFilePath[];
+  readonly lineEndings: readonly QaFilePath[];
   readonly removedFromGit: readonly QaFilePath[];
   readonly outsideGit: readonly QaFilePath[];
   readonly hiddenFromGit: readonly QaFilePath[];
 }): string =>
-  [
+  joinReasons([
     {
       paths: changed,
       reason: `--qa-sha ${qaSha} 以降に保護された設定が変更されています。--qa-sha を外して実行しないでください。意図していない変更なら、凍結の時の中身に戻してください（凍結の時に Git に無かったファイルは、消さずに人に確かめてください）。意図した変更なら、認証情報などの秘密が無いことを確かめてからコミットへ入れ、そのコミット以降で QA を凍結し直してください`,
     },
+    { paths: lineEndings, reason: LINE_ENDINGS_REASON },
     {
       paths: removedFromGit,
       reason: `--qa-sha ${qaSha} 以降に保護された設定が変更されています（凍結の時は Git に入っていましたが、その後 Git から外されています）。凍結し直さず、凍結の時の中身で Git に戻してください`,
@@ -940,10 +976,7 @@ const describeProtectedConfigViolation = ({
       reason:
         '保護された設定に Git の filter 属性・assume-unchanged・skip-worktree のどれかが付いているため、凍結時から変わっていないことを確かめられません。その指定を外してください',
     },
-  ]
-    .filter(({ paths }) => paths.length > 0)
-    .map(({ paths, reason }) => `${reason}: ${paths.join(', ')}`)
-    .join(' / ');
+  ]);
 
 const verifyProtectedConfig = (
   deps: QaGuardDeps,
@@ -961,11 +994,13 @@ const verifyProtectedConfig = (
         ...groups.changed,
         ...diffProtectedPackageJson({ baseline, current }),
       ]);
+      const lineEndings = newProtectedPaths(groups.lineEndings);
       const removedFromGit = newProtectedPaths(groups.removedFromGit);
       const outsideGit = newProtectedPaths(groups.outsideGit);
       const hiddenFromGit = newProtectedPaths(groups.hiddenFromGit);
       const protectedDiff = newProtectedPaths([
         ...changed,
+        ...lineEndings,
         ...removedFromGit,
         ...outsideGit,
         ...hiddenFromGit,
@@ -980,6 +1015,7 @@ const verifyProtectedConfig = (
               message: describeProtectedConfigViolation({
                 qaSha,
                 changed,
+                lineEndings,
                 removedFromGit,
                 outsideGit,
                 hiddenFromGit,
