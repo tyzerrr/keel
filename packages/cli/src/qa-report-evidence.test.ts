@@ -250,7 +250,7 @@ const publish = async (github: FakeGitHub, runDir: string, history = newHistory(
     { exec: github.exec },
   );
 
-const listUploads = ({ listCommands }: FakeGitHub): readonly unknown[] =>
+const listUploads = ({ listCommands }: FakeGitHub): ReturnType<FakeGitHub['listCommands']> =>
   listCommands().filter((command) => command === 'release upload');
 
 describe('publishQaReportEvidence の流れ', () => {
