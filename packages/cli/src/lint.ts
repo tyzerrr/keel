@@ -15,9 +15,11 @@ import { parseExecParams, resolveBin, runExec } from './runner.ts';
 import {
   type CheckResult,
   CheckResultSchema,
-  CommandNameSchema,
+  type CommandName,
   type DirectoryPath,
   type ExecRunner,
+  type ToolBinName,
+  ToolBinNameSchema,
 } from './runner.type.ts';
 
 const BIOME_CONFIGS = ['biome.json', 'biome.jsonc', '.biome.json', '.biome.jsonc'];
@@ -45,13 +47,11 @@ const DEPCRUISE_CONFIGS = [
 const DEPCRUISE_TARGET_DIRS = ['apps', 'packages', 'e2e', 'src'];
 const LSLINT_CONFIGS = ['.ls-lint.yml', '.ls-lint.yaml', 'ls-lint.yml', 'ls-lint.yaml'];
 const MISSING_REQUIREMENT_EXIT_CODE = 2;
-const MISSING_TSGOLINT_MARKER = 'Failed to find type-aware linter executable';
-const MISSING_TSGOLINT_GUIDANCE =
-  '解決方法: ルートの package.json に oxlint-tsgolint を追加してください (pnpm add -D oxlint-tsgolint)';
 export const PROJECT_SHAPE_CHECK = 'project-shape';
 const SHAPE_NOTICE = '次の minor から失敗になります:';
 const SHAPE_NOTICE_MAX_BYTES = 2048;
-const cliRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const cliModulesDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'node_modules');
+const MISSING_TSGOLINT_MESSAGE = `keel の側に oxlint-tsgolint が見つかりません。探した場所: ${cliModulesDir}。案件の node_modules は使いません。keel のリポジトリで pnpm install を実行してください`;
 
 const findExisting = (cwd: DirectoryPath, candidates: readonly string[]): readonly string[] =>
   candidates.filter((name) => existsSync(join(cwd, name)));
@@ -73,35 +73,9 @@ const selectConfig = (
       );
 };
 
-const findBundledTsgolint = (dir: string): string | undefined => {
-  const candidate = join(dir, 'node_modules', 'oxlint-tsgolint', 'bin', 'tsgolint.js');
-  if (existsSync(candidate)) {
-    return candidate;
-  }
-  const parent = dirname(dir);
-  return parent === dir ? undefined : findBundledTsgolint(parent);
-};
-
-const defaultResolveTsgolint = (cwd: DirectoryPath): string | undefined => {
-  const localBin = join(cwd, 'node_modules', '.bin', 'tsgolint');
-  return existsSync(localBin) ? undefined : findBundledTsgolint(cliRoot);
-};
-
-const enrichOxlintResult = (result: CheckResult): ResultAsync<CheckResult, InternalError> => {
-  if (result.ok) {
-    return okAsync(result);
-  }
-  const combined = `${result.stdout}\n${result.stderr}`;
-  if (!combined.includes(MISSING_TSGOLINT_MARKER)) {
-    return okAsync(result);
-  }
-  const stderr =
-    result.stderr === ''
-      ? MISSING_TSGOLINT_GUIDANCE
-      : `${result.stderr}\n${MISSING_TSGOLINT_GUIDANCE}`;
-  return validateZodSchema(CheckResultSchema, { ...result, stderr })
-    .mapErr(newInternalError)
-    .asyncAndThen((enriched) => okAsync(enriched));
+const resolveBundledTsgolint = (): string | undefined => {
+  const path = join(cliModulesDir, 'oxlint-tsgolint', 'bin', 'tsgolint.js');
+  return existsSync(path) ? path : undefined;
 };
 
 const newMissingTask =
@@ -120,12 +94,31 @@ const newMissingTask =
       .asyncAndThen((result) => okAsync(result));
 
 const newExecTask =
-  (cwd: DirectoryPath, name: string, binName: string, args: readonly string[]): LintTask =>
+  (params: {
+    readonly cwd: DirectoryPath;
+    readonly name: string;
+    readonly binName: string;
+    readonly newInvocation: (bin: CommandName) => {
+      readonly command: string;
+      readonly args: readonly string[];
+    };
+  }): LintTask =>
   (exec) =>
-    validateZodSchema(CommandNameSchema, binName)
-      .andThen((command) => parseExecParams({ name, command: resolveBin(cwd, command), args, cwd }))
+    validateZodSchema<ToolBinName>(ToolBinNameSchema, params.binName)
       .mapErr(newInternalError)
-      .asyncAndThen(exec);
+      .asyncAndThen((binName) =>
+        resolveBin(binName).match(
+          (bin) =>
+            parseExecParams({
+              name: params.name,
+              cwd: params.cwd,
+              ...params.newInvocation(bin),
+            })
+              .mapErr(newInternalError)
+              .asyncAndThen(exec),
+          ({ message }) => newMissingTask(params.name, message)(exec),
+        ),
+      );
 
 const newConfiguredTask = (
   cwd: DirectoryPath,
@@ -137,49 +130,48 @@ const newConfiguredTask = (
   },
 ): LintTask =>
   selectConfig(cwd, spec.candidates).match(
-    (configName) => newExecTask(cwd, spec.name, spec.binName, spec.newArgs(configName)),
+    (configName) =>
+      newExecTask({
+        cwd,
+        name: spec.name,
+        binName: spec.binName,
+        newInvocation: (bin) => ({ command: bin, args: spec.newArgs(configName) }),
+      }),
     (message) => newMissingTask(spec.name, message),
   );
 
 const newOxlintExecTask = (
   cwd: DirectoryPath,
   configName: string,
-  tsgolintPath: string | undefined,
-): LintTask => {
-  const oxlintArgs = [
-    '-c',
-    configName,
-    '--type-aware',
-    '--type-check',
-    '--deny-warnings',
-    '--disable-nested-config',
-    '--no-ignore=vcs,cli',
-    '.',
-  ];
-  return (exec) =>
-    validateZodSchema(CommandNameSchema, 'oxlint')
-      .andThen((command) => {
-        const resolvedOxlint = resolveBin(cwd, command);
-        return tsgolintPath === undefined
-          ? parseExecParams({ name: 'oxlint', command: resolvedOxlint, args: oxlintArgs, cwd })
-          : parseExecParams({
-              name: 'oxlint',
-              command: 'env',
-              args: [`OXLINT_TSGOLINT_PATH=${tsgolintPath}`, resolvedOxlint, ...oxlintArgs],
-              cwd,
-            });
-      })
-      .mapErr(newInternalError)
-      .asyncAndThen(exec)
-      .andThen(enrichOxlintResult);
-};
-
-const newOxlintTask = (
-  cwd: DirectoryPath,
-  resolveTsgolint: (targetCwd: DirectoryPath) => string | undefined,
+  tsgolintPath: string,
 ): LintTask =>
+  newExecTask({
+    cwd,
+    name: 'oxlint',
+    binName: 'oxlint',
+    newInvocation: (bin) => ({
+      command: 'env',
+      args: [
+        `OXLINT_TSGOLINT_PATH=${tsgolintPath}`,
+        bin,
+        '-c',
+        configName,
+        '--type-aware',
+        '--type-check',
+        '--deny-warnings',
+        '--disable-nested-config',
+        '--no-ignore=vcs,cli',
+        '.',
+      ],
+    }),
+  });
+
+const newOxlintTask = (cwd: DirectoryPath, tsgolintPath: string | undefined): LintTask =>
   selectConfig(cwd, OXLINT_CONFIGS).match(
-    (configName) => newOxlintExecTask(cwd, configName, resolveTsgolint(cwd)),
+    (configName) =>
+      tsgolintPath === undefined
+        ? newMissingTask('oxlint', MISSING_TSGOLINT_MESSAGE)
+        : newOxlintExecTask(cwd, configName, tsgolintPath),
     (message) => newMissingTask('oxlint', message),
   );
 
@@ -230,7 +222,7 @@ const reportProjectShape = (cwd: DirectoryPath): Result<CheckResult, InternalErr
 const buildLintTasks = (
   cwd: DirectoryPath,
   fix: boolean,
-  resolveTsgolint: (targetCwd: DirectoryPath) => string | undefined,
+  tsgolintPath: string | undefined,
 ): readonly LintTask[] => [
   newConfiguredTask(cwd, {
     name: 'biome',
@@ -238,7 +230,7 @@ const buildLintTasks = (
     candidates: BIOME_CONFIGS,
     newArgs: () => ['format', ...(fix ? ['--write'] : []), '.'],
   }),
-  newOxlintTask(cwd, resolveTsgolint),
+  newOxlintTask(cwd, tsgolintPath),
   newConfiguredTask(cwd, {
     name: 'eslint',
     binName: 'eslint',
@@ -265,29 +257,23 @@ const runSequentially = (
 
 export const runLint = (
   options: { readonly cwd: string; readonly fix?: boolean },
-  deps: LintDeps & { readonly resolveTsgolint?: (cwd: DirectoryPath) => string | undefined } = {},
+  deps: LintDeps & { readonly resolveTsgolint?: () => string | undefined } = {},
 ): ResultAsync<LintReport, InvalidArgumentError | InternalError> =>
-  validateZodSchema(LintOptionsSchema, options).asyncAndThen((parsed) =>
-    reportProjectShape(parsed.cwd)
-      .andThen((shapeCheck) =>
-        runConfigCheck({ cwd: parsed.cwd, fix: parsed.fix ?? false }).map((configChecks) => ({
-          shapeCheck,
-          configChecks,
-        })),
+  validateZodSchema(LintOptionsSchema, options).asyncAndThen(({ cwd, fix = false }) => {
+    const exec = deps.exec ?? runExec;
+    return reportProjectShape(cwd)
+      .asyncAndThen((shapeCheck) =>
+        runConfigCheck({ cwd, fix, exec }).map((configChecks) => [shapeCheck, ...configChecks]),
       )
-      .asyncAndThen(({ shapeCheck, configChecks }) =>
+      .andThen((ownChecks) =>
         runSequentially(
-          buildLintTasks(
-            parsed.cwd,
-            parsed.fix ?? false,
-            deps.resolveTsgolint ?? defaultResolveTsgolint,
-          ),
-          deps.exec ?? runExec,
-        ).map((toolChecks) => [shapeCheck, ...configChecks, ...toolChecks]),
+          buildLintTasks(cwd, fix, (deps.resolveTsgolint ?? resolveBundledTsgolint)()),
+          exec,
+        ).map((toolChecks) => [...ownChecks, ...toolChecks]),
       )
       .map((checks) => ({
         command: 'lint',
         ok: checks.length > 0 && checks.every((check) => check.ok),
         checks,
-      })),
-  );
+      }));
+  });
