@@ -101,6 +101,9 @@ const EXIT_CODES = {
   attempts_unverifiable: 2,
   pr_lookup_failed: 3,
   pr_head_not_tested: 2,
+  evidence_withheld: 2,
+  evidence_invalid: 2,
+  evidence_failed: 3,
   post_failed: 3,
   invalid_options: 2,
 } as const satisfies Record<QaReportErrorCode, QaReportFailureExitCode>;
