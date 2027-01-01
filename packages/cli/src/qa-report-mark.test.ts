@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { QaFilePathSchema, QaRunReportSchema, QaShaSchema } from './qa.type.ts';
 import { QaReportAttemptHistorySchema } from './qa-attempts-report.type.ts';
-import type { QaDelta } from './qa-delta.type.ts';
+import type { QaCheckedDelta, QaDelta } from './qa-delta.type.ts';
 import {
   checkQaEvidence,
   newQaEvidenceArchive,
@@ -40,6 +40,12 @@ const DROPPED = [
 const newTarget = (headSha = PR_HEAD) => ({
   pr: QaPullRequestNumberSchema.parse(53),
   headSha: QaShaSchema.parse(headSha),
+});
+
+const newChecked = (delta: QaDelta, prHeadSha = PR_HEAD, testedSha = TESTED): QaCheckedDelta => ({
+  prHeadSha: QaShaSchema.parse(prHeadSha),
+  testedSha: QaShaSchema.parse(testedSha),
+  delta,
 });
 
 type Outcome = 'ok' | 'check_failed' | 'guard_violation' | 'infra_error';
@@ -181,14 +187,17 @@ const newOmitted = (category: Outcome, sha: string | null = TESTED) =>
   ({
     evidence: 'omitted',
     report: newReport(category, sha),
-    attemptMark: newHistory(category).mark,
+    history: newHistory(category),
   }) as const;
+
+const newHistoryWith = (changes: object) =>
+  QaReportAttemptHistorySchema.parse({ ...newHistory('check_failed'), ...changes });
 
 describe('parseQaReportMark（証跡を上げたとき）', () => {
   it('まとめと PR から、すべての項目を埋める', () => {
     const { archive, source } = newPublished('ok');
 
-    const mark = parseQaReportMark({ target: newTarget(), delta: SUITE, source });
+    const mark = parseQaReportMark({ target: newTarget(), delta: newChecked(SUITE), source });
 
     expect(renderQaMark(mark._unsafeUnwrap())).toBe(
       `<!-- keel-qa v=2 run=${RUN_ID} tested=${TESTED} qa-sha=${QA_SHA} pr=53 pr-head=${PR_HEAD} delta=suite verdict=passed attempts=2 flaky=1 first-fail=${PRIOR_RUN_ID} evidence=github-release:${archive.sha256} dropped=2 -->`,
@@ -200,7 +209,11 @@ describe('parseQaReportMark（証跡を上げたとき）', () => {
     (category) => {
       const { archive, source } = newPublished(category);
 
-      const mark = parseQaReportMark({ target: newTarget(), delta: OTHER, source })._unsafeUnwrap();
+      const mark = parseQaReportMark({
+        target: newTarget(),
+        delta: newChecked(OTHER),
+        source,
+      })._unsafeUnwrap();
 
       const body = QaCommentBodySchema.parse(`${renderQaMark(mark)}\n## 本文`);
       expect(parseQaMark(body)._unsafeUnwrap()).toEqual(mark);
@@ -214,14 +227,22 @@ describe('parseQaReportMark（証跡を上げたとき）', () => {
   it('PR の head そのものを検証したときは delta=none にする', () => {
     const { source } = newPublished('ok');
 
-    const mark = parseQaReportMark({ target: newTarget(TESTED), delta: NONE, source });
+    const mark = parseQaReportMark({
+      target: newTarget(TESTED),
+      delta: newChecked(NONE, TESTED),
+      source,
+    });
 
     expect(mark._unsafeUnwrap()).toMatchObject({ unverifiedDelta: 'none', prHeadSha: TESTED });
   });
 
   it.each([
-    { label: 'コミットが違うのに none', target: newTarget(), delta: NONE },
-    { label: '同じコミットなのに suite', target: newTarget(TESTED), delta: SUITE },
+    { label: 'コミットが違うのに none', target: newTarget(), delta: newChecked(NONE) },
+    {
+      label: '同じコミットなのに suite',
+      target: newTarget(TESTED),
+      delta: newChecked(SUITE, TESTED),
+    },
   ])('$label の分類では印を作らない', ({ target, delta }) => {
     const { source } = newPublished('ok');
 
@@ -239,7 +260,7 @@ describe('parseQaReportMark（証跡を上げないとき）', () => {
   ] as const)('$verdict なら、実行の報告から evidence=none の印を作る', ({ category, verdict }) => {
     const mark = parseQaReportMark({
       target: newTarget(),
-      delta: SUITE,
+      delta: newChecked(SUITE),
       source: newOmitted(category),
     });
 
@@ -253,8 +274,95 @@ describe('parseQaReportMark（証跡を上げないとき）', () => {
     { label: '実行不能', source: newOmitted('infra_error') },
     { label: 'コミットの分からない実行', source: newOmitted('check_failed', null) },
   ])('$label の印は作らない', ({ source }) => {
-    const mark = parseQaReportMark({ target: newTarget(), delta: SUITE, source });
+    const mark = parseQaReportMark({ target: newTarget(), delta: newChecked(SUITE), source });
 
     expect(mark._unsafeUnwrapErr().code).toBe('mark_malformed');
+  });
+
+  it('後の実行が増えても、この実行までの試行が合っていれば印を作る', () => {
+    const history = newHistoryWith({
+      laterRuns: { counted: 1, failed: 1 },
+      brokenRuns: [{ runId: 'qr_20270101_000000_00000003', reason: 'start_missing' }],
+    });
+    const source = { ...newOmitted('check_failed'), history };
+
+    const mark = parseQaReportMark({ target: newTarget(), delta: newChecked(SUITE), source });
+
+    expect(mark._unsafeUnwrap()).toMatchObject({ attempts: 2, flaky: 0 });
+  });
+
+  const failedReport = newReport('check_failed');
+  const otherRun = newHistoryWith({
+    mark: { attempts: 1, flaky: 0, firstFailRunId: PRIOR_RUN_ID },
+    attempts: newHistory('check_failed').attempts.slice(0, 1),
+  });
+
+  it.each([
+    {
+      label: '未コミットの変更がある報告',
+      report: { ...failedReport, git: { ...failedReport.git, dirty: true } },
+      history: newHistory('check_failed'),
+      item: 'tested',
+    },
+    {
+      label: '最後の試行が別の実行である履歴',
+      report: failedReport,
+      history: otherRun,
+      item: 'attempts',
+    },
+    {
+      label: '今回の判定が報告と違う履歴',
+      report: failedReport,
+      history: newHistoryWith({
+        attempts: newHistory('check_failed').attempts.map((attempt) =>
+          attempt.runId === RUN_ID ? { ...attempt, outcome: 'guard_violation' } : attempt,
+        ),
+      }),
+      item: 'attempts',
+    },
+    {
+      label: '試行の数が、試行の一覧と合わない履歴',
+      report: failedReport,
+      history: newHistoryWith({ mark: { attempts: 5, flaky: 3, firstFailRunId: PRIOR_RUN_ID } }),
+      item: 'attempts',
+    },
+    {
+      label: '保留の一覧が、テストの保留と合わない報告',
+      report: {
+        ...failedReport,
+        tests: {
+          ...failedReport.tests,
+          cases: failedReport.tests.cases.map((testCase) => ({
+            ...testCase,
+            pending: ['A1'],
+          })),
+        },
+      },
+      history: newHistory('check_failed'),
+      item: 'verdict',
+    },
+  ])('$label からは、印を作らない', ({ report, history, item }) => {
+    const mark = parseQaReportMark({
+      target: newTarget(),
+      delta: newChecked(SUITE),
+      source: { evidence: 'omitted', report: QaRunReportSchema.parse(report), history },
+    });
+
+    expect(mark._unsafeUnwrapErr()).toEqual({ code: 'mark_malformed', item });
+  });
+});
+
+describe('parseQaReportMark（差分を調べたコミットの組）', () => {
+  it.each([
+    { label: 'PR の head が違う', delta: newChecked(SUITE, 'd4'.repeat(20)) },
+    { label: '検証したコミットが違う', delta: newChecked(SUITE, PR_HEAD, 'd4'.repeat(20)) },
+  ])('$label 組で調べた差分では、証跡の有無によらず印を作らない', ({ delta }) => {
+    const sources = [newPublished('ok').source, newOmitted('check_failed')];
+
+    const issues = sources.map((source) =>
+      parseQaReportMark({ target: newTarget(), delta, source })._unsafeUnwrapErr(),
+    );
+
+    expect(issues).toEqual(sources.map(() => ({ code: 'mark_malformed', item: 'delta' })));
   });
 });
