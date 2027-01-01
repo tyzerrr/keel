@@ -21,25 +21,35 @@ import { describeQaEvidenceSettingIssue, readQaPublicEvidence } from './qa-evide
 import type { QaGhDeps } from './qa-gh.type.ts';
 import { readQaLocalPaths } from './qa-redact.ts';
 import { classifyQaReportVerdict } from './qa-report.ts';
-import { type QaReportIssue, QaReportMessageSchema } from './qa-report.type.ts';
-import { type QaRepositoryName, QaRepositoryNameSchema } from './qa-report-command.type.ts';
-import type {
-  QaReportAttachment,
-  QaReportAttachmentRequest,
-  QaReportBundle,
-  QaReportBundleIssue,
-  QaReportEvidence,
-  QaReportEvidenceIssue,
-  QaReportEvidenceRequest,
+import {
+  QaRedactedRunReportSchema,
+  type QaReportIssue,
+  QaReportMessageSchema,
+} from './qa-report.type.ts';
+import { QaRepositoryNameSchema } from './qa-report-command.type.ts';
+import {
+  type QaGitHubHost,
+  QaGitHubHostSchema,
+  type QaReportAttachment,
+  type QaReportAttachmentRequest,
+  type QaReportBundle,
+  type QaReportBundleIssue,
+  type QaReportEvidence,
+  type QaReportEvidenceIssue,
+  type QaReportEvidenceRequest,
+  type QaReportEvidenceTarget,
 } from './qa-report-evidence.type.ts';
-import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
+import {
+  type CommandArg,
+  CommandArgSchema,
+  type DirectoryPath,
+  DirectoryPathSchema,
+} from './runner.type.ts';
 
 const PRIVATE_DIRECTORY_MODE = 0o700;
 const OTHERS_WRITE_BITS = constants.S_IWGRP | constants.S_IWOTH;
 const STICKY_BIT = 0o1000;
 const ROOT_UID = 0;
-
-const DEFAULT_GITHUB_HOST = 'github.com';
 
 const PULL_REQUEST_PATH_PATTERN = /^\/([^/]+\/[^/]+)\/pull\/[1-9]\d*$/;
 
@@ -191,11 +201,18 @@ const matchPublication = (
     : err(newBundleFailure({ code: 'bundle_changed' }));
 };
 
+const newHostArg = (host: QaGitHubHost): CommandArg => CommandArgSchema.parse(`GH_HOST=${host}`);
+
+const newHostBoundDeps = ({ exec }: QaGhDeps, host: QaGitHubHost): QaGhDeps => ({
+  exec: (params) => exec({ ...params, args: [newHostArg(host), ...params.args] }),
+});
+
 export const publishQaReportEvidence = (
   request: QaReportEvidenceRequest,
-  deps: QaGhDeps,
+  unboundDeps: QaGhDeps,
 ): ResultAsync<QaReportEvidence, QaReportEvidenceIssue> => {
-  const { cwd, repository } = request;
+  const { cwd, repository, host } = request;
+  const deps = newHostBoundDeps(unboundDeps, host);
   return readQaPublicEvidence({ cwd, repository }, deps)
     .mapErr((issue): QaReportEvidenceIssue => ({ stage: 'setting', issue }))
     .andThen((publicEvidence) => {
@@ -277,20 +294,23 @@ const newIssue = (code: QaReportIssue['code'], message: string): QaReportIssue =
 const describeWithheld = ({ repository, visibility }: QaEvidenceWithheldAudience): string =>
   `${repository} は非公開でない（${visibility}）ので、証跡を上げず、投稿もしません。文章だけの証跡を誰でも見られるようにしてよければ、既定のブランチの keel.config.json に "qa": { "publicEvidence": "text" } を足してください。不合格とガード違反は、--no-evidence を付けると証跡なしで投稿できます`;
 
-const parsePullRequestRepository = ({
+const parsePullRequestTarget = ({
   pullRequestUrl,
   env,
-}: QaReportAttachmentRequest): Result<QaRepositoryName, QaReportIssue> => {
+}: QaReportAttachmentRequest): Result<QaReportEvidenceTarget, QaReportIssue> => {
   const { GH_HOST: ghHost = '' } = env;
-  const host = ghHost === '' ? DEFAULT_GITHUB_HOST : ghHost.toLowerCase();
-  const { origin, pathname } = new URL(pullRequestUrl);
-  const name = QaRepositoryNameSchema.safeParse(PULL_REQUEST_PATH_PATTERN.exec(pathname)?.[1]);
-  return origin === `https://${host}` && name.success
-    ? ok(name.data)
+  const url = new URL(pullRequestUrl);
+  const host = QaGitHubHostSchema.safeParse(url.host);
+  const repository = QaRepositoryNameSchema.safeParse(
+    PULL_REQUEST_PATH_PATTERN.exec(url.pathname)?.[1],
+  );
+  const isSameHost = ghHost === '' || ghHost.toLowerCase() === url.host;
+  return url.protocol === 'https:' && isSameHost && host.success && repository.success
+    ? ok({ host: host.data, repository: repository.data })
     : err(
         newIssue(
           'evidence_failed',
-          `PR の URL（${pullRequestUrl}）から、証跡を上げるリポジトリを決められません。${host} 以外の GitHub を使うときは、GH_HOST にホスト名を設定してください`,
+          `PR の URL（${pullRequestUrl}）から、証跡を上げるリポジトリを決められません。GH_HOST を設定しているときは、PR と同じホスト名にしてください`,
         ),
       );
 };
@@ -326,11 +346,11 @@ const newAttachment = (
   { receipt, evidence }: Extract<QaReportEvidence, { readonly decision: 'published' }>,
   { history }: QaReportAttachmentRequest,
 ): QaReportAttachment => {
-  const { decision, audience: _audience, ...upload } = receipt;
   const past = newQaEvidenceHistory(history, evidence.report.runId).brokenRuns;
   return {
-    record: { status: decision, ...upload, dropped: evidence.manifest.dropped },
-    report: evidence.report,
+    receipt,
+    dropped: evidence.manifest.dropped,
+    report: QaRedactedRunReportSchema.parse(evidence.report),
     history: {
       ...evidence.history,
       laterRuns: history.laterRuns,
@@ -346,10 +366,10 @@ export const attachQaReportEvidence = (
   request: QaReportAttachmentRequest,
   deps: QaGhDeps,
 ): ResultAsync<QaReportAttachment, QaReportIssue> =>
-  parsePullRequestRepository(request)
-    .asyncAndThen((repository) =>
+  parsePullRequestTarget(request)
+    .asyncAndThen((target) =>
       publishQaReportEvidence(
-        { ...request, repository, redaction: newBundleRedaction(request) },
+        { ...request, ...target, redaction: newBundleRedaction(request) },
         deps,
       ).mapErr((issue) =>
         newIssue(

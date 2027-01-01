@@ -35,7 +35,6 @@ import {
 import type {
   FakeGhAsset,
   FakeGhCommand,
-  FakeGhOutput,
   FakeGhRelease,
   FakeGitHub,
   FakeGitHubOptions,
@@ -46,7 +45,6 @@ const QA_SHA = 'c3'.repeat(20);
 const RUN_ID = 'qr_20261231_235959_00000001';
 const ASSET = `keel-qa-evidence_${RUN_ID}.tar`;
 const TAG = 'qa-evidence-2026-12';
-const API = 'https://api.github.com/repos/example/app/releases';
 
 const report = QaRunReportSchema.parse({
   schema: 'keel.qa.run/v1',
@@ -432,12 +430,6 @@ describe('publishQaEvidence の流れ', () => {
   it('ほかの実行が先に Release を作っていたら、作り直さずに続ける', async () => {
     const github = createGitHub({
       replaceBefore: { 'release create': EMPTY },
-      outputs: {
-        'release create': {
-          exitCode: 1,
-          stderr: `HTTP 422: Validation Failed (${API})\nRelease.tag_name already exists`,
-        },
-      },
     });
     const { path, content } = createFile();
 
@@ -455,11 +447,6 @@ describe('publishQaEvidence の流れ', () => {
 });
 
 describe('publishQaEvidence のアップロードの失敗', () => {
-  const alreadyExists: FakeGhOutput = {
-    exitCode: 1,
-    stderr: `asset under the same name already exists: [${ASSET}]`,
-  };
-
   const UPLOADED_AND_VIEWED = ['repo view', 'release view', 'release upload', 'release view'];
 
   it('ほかの実行が同じまとめを先に上げていたら、上げ直さずに、使い回しの控えを返す', async () => {
@@ -467,7 +454,6 @@ describe('publishQaEvidence のアップロードの失敗', () => {
     const github = createGitHub({
       release: EMPTY,
       replaceBefore: { 'release upload': { ...EMPTY, assets: [newAsset(content)] } },
-      outputs: { 'release upload': alreadyExists },
     });
 
     expect((await publish(github, path))._unsafeUnwrap()).toEqual(newReceipt(content, 'reused'));
@@ -489,7 +475,6 @@ describe('publishQaEvidence のアップロードの失敗', () => {
           assets: [newAsset(content, overrides)],
         },
       },
-      outputs: { 'release upload': alreadyExists },
     });
 
     expect(await failPublish(github, path)).toEqual({
@@ -982,13 +967,10 @@ describe('publishQaEvidence の、見直しの失敗', () => {
 });
 
 describe('publishQaEvidence の、ほかの実行との重なり', () => {
-  const alreadyExists = { exitCode: 1, stderr: 'HTTP 422: Validation Failed' };
-
   it('作る間に、ほかの実行が同じまとめまで上げていたら、上げずに使い回す', async () => {
     const { path, content } = createFile();
     const github = createGitHub({
       replaceBefore: { 'release create': { ...EMPTY, assets: [newAsset(content)] } },
-      outputs: { 'release create': alreadyExists },
     });
     expect((await publish(github, path))._unsafeUnwrap()).toEqual(newReceipt(content, 'reused'));
     expect(github.listCommands()).not.toContain('release upload');
@@ -1000,7 +982,6 @@ describe('publishQaEvidence の、ほかの実行との重なり', () => {
   ])('ほかの実行が作った Release が %s なら、上げずに止まる', async (_name, overrides, code) => {
     const github = createGitHub({
       replaceBefore: { 'release create': { ...EMPTY, ...overrides } },
-      outputs: { 'release create': alreadyExists },
     });
     expect(await failPublish(github)).toEqual({ code });
     expect(github.listCommands()).not.toContain('release upload');
