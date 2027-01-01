@@ -2527,6 +2527,11 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
       files: { 'tsconfig.json': '{"extends":"./configs/[a]*.json"}' },
       target: 'configs/[a]*.json',
     },
+    {
+      label: '改行を含むディレクトリの中の tsconfig',
+      files: { 'e2e/a\nb/tsconfig.json': '{"extends":"../../configs/shared.json"}' },
+      target: 'configs/shared.json',
+    },
   ];
 
   it.each(CHAINS)('$label の先のファイルを変えると止め、戻すと通す', async ({ files, target }) => {
@@ -2547,6 +2552,21 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
     }
 
     place(cwd, target, '{}\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each([
+    ['docs/e2e/tsconfig.json', '../../configs/shared.json'],
+    ['e2e/my-tsconfig.json', '../configs/shared.json'],
+    ['e2e/tsconfig-json', '../configs/shared.json'],
+    ['e2e/tsconfig.json.bak', '../configs/shared.json'],
+  ])('Playwright が自分からは読まない %s からは、たどらない', async (path, reference) => {
+    const { cwd, qaSha } = freezeWith({
+      [path]: JSON.stringify({ extends: reference }),
+      'configs/shared.json': '{}\n',
+    });
+    place(cwd, 'configs/shared.json', REDIRECT);
+
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
 
@@ -2681,6 +2701,20 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
     expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
       code: 'tracked_link_or_submodule',
       protectedDiff: ['configs'],
+    });
+  });
+
+  it('extends の先のファイル自身がリンクでも、リンクとして止める', async () => {
+    const { cwd } = freezeWith({
+      'e2e/tsconfig.json': '{"extends":"../configs/shared.json"}',
+      'configs/real.json': '{}\n',
+    });
+    symlinkSync('real.json', join(cwd, 'configs', 'shared.json'));
+    const qaSha = commitAll(cwd, 'qa: freeze a link');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'tracked_link_or_submodule',
+      protectedDiff: ['configs/shared.json'],
     });
   });
 
