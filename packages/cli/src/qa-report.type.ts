@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { QaObligationIdSchema, QaShaSchema, QaUrlSchema } from './qa.type.ts';
+import { QaObligationIdSchema, QaRunReportSchema, QaShaSchema, QaUrlSchema } from './qa.type.ts';
+
+export const QaRedactedRunReportSchema = QaRunReportSchema.brand<'QaRedactedRunReport'>();
+
+export type QaRedactedRunReport = z.infer<typeof QaRedactedRunReportSchema>;
 
 export const QaTriageVerdictSchema = z.enum(['BUG', 'ASSUMPTION_MISSING', 'ESCALATE', 'ENV']);
 
@@ -136,6 +140,9 @@ export const QaReportErrorCodeSchema = z.enum([
   'attempts_unverifiable',
   'pr_lookup_failed',
   'pr_head_not_tested',
+  'evidence_withheld',
+  'evidence_invalid',
+  'evidence_failed',
   'post_failed',
   'invalid_options',
 ]);
