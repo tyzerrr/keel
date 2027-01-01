@@ -1,5 +1,6 @@
 import type { Result } from 'neverthrow';
 import { z } from 'zod';
+import type { QaRunId } from './qa.type.ts';
 import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
 import type {
   QaEvidenceArchive,
@@ -60,6 +61,15 @@ export type QaEvidenceSelection = Pick<QaEvidenceContents, 'items' | 'dropped'>;
 export type QaEvidenceSaveRequest = {
   readonly directory: DirectoryPath;
   readonly archive: QaEvidenceArchive;
+};
+
+export type QaEvidenceSavedRequest = Pick<QaEvidenceSaveRequest, 'directory'> & {
+  readonly runId: QaRunId;
+  readonly redaction: QaEvidenceRedaction;
+};
+
+export type QaEvidenceSavedIssue = {
+  readonly code: 'bundle_unreadable' | 'bundle_has_secret' | 'evidence_exists_unprotected';
 };
 
 export type QaEvidenceSaveIssue = {

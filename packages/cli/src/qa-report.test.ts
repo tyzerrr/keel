@@ -1,5 +1,11 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { QaFilePathSchema, type QaRunReport, QaRunReportSchema, QaUrlSchema } from './qa.type.ts';
+import {
+  QaFilePathSchema,
+  type QaRunReport,
+  QaRunReportSchema,
+  type QaUrl,
+  QaUrlSchema,
+} from './qa.type.ts';
 import type { QaAttemptHistory } from './qa-attempts.type.ts';
 import {
   type QaReportAttemptHistory,
@@ -8,6 +14,7 @@ import {
 } from './qa-attempts-report.type.ts';
 import type { QaDelta } from './qa-delta.type.ts';
 import { QaEvidenceAssetNameSchema, QaEvidencePathSchema } from './qa-evidence.type.ts';
+import { QaEvidenceUrlSchema } from './qa-evidence-release.type.ts';
 import { QaMarkCountSchema } from './qa-mark.type.ts';
 import { type QaLocalPaths, QaLocalPathsSchema } from './qa-redact.type.ts';
 import {
@@ -2769,7 +2776,7 @@ describe('renderQaReportMarkdown の証跡', () => {
     kind: params.kind ?? 'full',
     assetName: QaEvidenceAssetNameSchema.parse(ASSET),
     bytes: QaMarkCountSchema.parse(params.bytes ?? 512_001),
-    url: QaUrlSchema.parse(params.url ?? ASSET_URL),
+    url: QaEvidenceUrlSchema.parse(params.url ?? ASSET_URL),
     dropped: (params.reasons ?? []).map((reason, index) => ({
       path: QaEvidencePathSchema.parse(`failures/00${index}/trace.zip`),
       testId: null,
@@ -2826,6 +2833,34 @@ describe('renderQaReportMarkdown の証跡', () => {
     expect(renderWith(newPublished({ url }))).toContain(
       '](<https://github.com/example/app/a\\|b%3Cc%3E%20d>)',
     );
+  });
+
+  it.each([
+    'x:a>)[別のリンク](https://example.com/',
+    'javascript:alert(1)',
+    'http://example.com/a',
+    'HTTPS:example.com',
+  ])('%s は URL でも、証跡の URL としては受け取らない', (url) => {
+    expect(QaUrlSchema.safeParse(url).success).toBe(true);
+    expect(QaEvidenceUrlSchema.safeParse(url).success).toBe(false);
+  });
+
+  it('https と確かめていない URL は、本文の証跡に渡せない', () => {
+    expectTypeOf<QaUrl>().not.toExtend<Published['url']>();
+    expectTypeOf<string>().not.toExtend<Published['url']>();
+  });
+
+  it.each([
+    'https://example.com/a>)[別](https://example.org/',
+    'https://example.com/?q=a>)[別](https://example.org/',
+    'https://example.com/#a>)[別](https://example.org/',
+  ])('https の URL に > があっても、リンク先は途中で閉じない（%s）', (url) => {
+    const row = renderWith(newPublished({ url }))
+      .split('\n')
+      .find((line) => line.startsWith('| 証跡 |'));
+
+    expect(row?.match(/>/g)).toEqual(['>']);
+    expect(row).toMatch(/%3E\)[^>]*>\)（画面と trace を含む種類、513 KB） \|$/);
   });
 
   it('入れなかったものがあれば、数と理由の内訳を書く', () => {

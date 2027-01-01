@@ -13,13 +13,14 @@ import {
   type QaReportAttempts,
   QaReportAttemptsSchema,
 } from './qa-attempts-report.type.ts';
-import type { QaDelta } from './qa-delta.type.ts';
+import type { QaCheckedDelta, QaDelta } from './qa-delta.type.ts';
 import {
   QaEvidenceAssetNameSchema,
   QaEvidenceDropSchema,
   QaEvidenceKindSchema,
   QaEvidenceReleaseTagSchema,
 } from './qa-evidence.type.ts';
+import { QaEvidenceUrlSchema } from './qa-evidence-release.type.ts';
 import { QaEvidenceSha256Schema, QaMarkCountSchema } from './qa-mark.type.ts';
 import {
   QaPullRequestNumberSchema,
@@ -34,7 +35,7 @@ import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runn
 
 export const QaRepositoryNameSchema = z
   .string()
-  .regex(/^[A-Za-z0-9][\w.-]*\/[\w.-]+$/)
+  .regex(/^[A-Za-z0-9][\w.-]*\/(?!\.{1,2}$)[\w.-]+$/)
   .brand<'QaRepositoryName'>();
 
 export type QaRepositoryName = z.infer<typeof QaRepositoryNameSchema>;
@@ -99,7 +100,7 @@ const QaPublishedEvidenceSchema = z
     kind: QaEvidenceKindSchema,
     tag: QaEvidenceReleaseTagSchema,
     assetName: QaEvidenceAssetNameSchema,
-    url: QaUrlSchema,
+    url: QaEvidenceUrlSchema,
     bytes: QaMarkCountSchema,
     sha256: QaEvidenceSha256Schema,
     dropped: z.array(QaEvidenceDropSchema).readonly(),
@@ -217,7 +218,7 @@ export type QaReportSource = {
 
 export type QaReportDestination = {
   readonly target: QaReportTarget;
-  readonly delta: QaDelta;
+  readonly delta: QaCheckedDelta;
   readonly history: QaReportAttemptHistory;
 };
 
