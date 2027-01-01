@@ -964,13 +964,13 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
     `凍結したコミット（--qa-sha ${qaSha}）にシンボリックリンクが入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、通常のファイルかディレクトリに置き換えてコミットへ入れ、そのコミット以降で QA を凍結し直してください: ${paths.join(', ')}`;
 
   const describeAddedLinks = (qaSha: string, paths: readonly string[]): string =>
-    `--qa-sha ${qaSha} 以降にシンボリックリンクが Git に入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るファイルなら、認証情報などの秘密が無いことを確かめてから、通常のファイルとしてコミットへ入れてください）: ${paths.join(', ')}`;
+    `--qa-sha ${qaSha} 以降にシンボリックリンクが Git に入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）: ${paths.join(', ')}`;
 
   const describeFrozenSubmodules = (qaSha: string, paths: readonly string[]): string =>
     `凍結したコミット（--qa-sha ${qaSha}）にサブモジュールが入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、サブモジュールをやめて中身を通常のファイルとしてコミットへ入れ、そのコミット以降で QA を凍結し直してください: ${paths.join(', ')}`;
 
   const describeAddedSubmodules = (qaSha: string, paths: readonly string[]): string =>
-    `--qa-sha ${qaSha} 以降にサブモジュールが Git に入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るファイルなら、認証情報などの秘密が無いことを確かめてから、通常のファイルとしてコミットへ入れてください）: ${paths.join(', ')}`;
+    `--qa-sha ${qaSha} 以降にサブモジュールが Git に入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）: ${paths.join(', ')}`;
 
   const newViolation = (message: string, protectedDiff: readonly string[]) => ({
     exitCode: 6,
@@ -1015,8 +1015,6 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
     ['patches/日本語.patch'],
     ['package.json'],
     ['e2e/qa/invoice.qa.spec.ts'],
-    ['packages/shared/src/helper.ts'],
-    ['README.md'],
   ];
 
   it.each(PLACES.flatMap((place) => LINKED_FILES.map(([path = '']) => ({ ...place, path }))))(
@@ -1037,7 +1035,7 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
 
   it.each(
     PLACES.flatMap((place) =>
-      ['e2e', 'e2e/qa', 'patches', 'packages', '.keel'].map((path) => ({ ...place, path })),
+      ['e2e', 'e2e/qa', 'patches', '.keel'].map((path) => ({ ...place, path })),
     ),
   )(
     '凍結の時から $path が$placeを指すディレクトリごとのリンクなら止める',
@@ -1104,7 +1102,7 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
 
-  it.each([['e2e/lib'], ['vendor/lib']])(
+  it.each([['e2e/lib'], ['patches']])(
     '凍結の時から %s がサブモジュールなら、git diff に変更が出なくても止める',
     async (path) => {
       const { cwd } = createQaRepo();
@@ -1121,40 +1119,40 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
 
   it('凍結の後で足したサブモジュールは、凍結し直さずに戻すよう案内し、外すと通過する', async () => {
     const { cwd, qaSha } = createQaRepo();
-    addSubmodule(cwd, 'vendor/lib');
+    addSubmodule(cwd, 'e2e/lib');
     commitAll(cwd, 'chore: add a submodule');
     expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
-      newViolation(describeAddedSubmodules(qaSha, ['vendor/lib']), ['vendor/lib']),
+      newViolation(describeAddedSubmodules(qaSha, ['e2e/lib']), ['e2e/lib']),
     );
 
-    git(cwd, ['rm', '-q', '-f', 'vendor/lib', '.gitmodules']);
+    git(cwd, ['rm', '-q', '-f', 'e2e/lib', '.gitmodules']);
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
 
   it('リンクとサブモジュール、凍結の時からと凍結の後が同時にあれば、原因ごとに分けて文面に出す', async () => {
     const { cwd } = createQaRepo();
     const target = newTargetOutside(cwd);
-    replaceWithLink(cwd, 'b-link', target);
-    replaceWithLink(cwd, 'a-link', target);
-    replaceWithLink(cwd, 'swapped', target);
-    addSubmodule(cwd, 'vendor/old');
+    replaceWithLink(cwd, 'e2e/b-link', target);
+    replaceWithLink(cwd, 'e2e/a-link', target);
+    replaceWithLink(cwd, 'e2e/swapped', target);
+    addSubmodule(cwd, 'e2e/old');
     const qaSha = commitAll(cwd, 'qa: freeze');
-    replaceWithLink(cwd, 'new-link', target);
-    addSubmodule(cwd, 'vendor/new');
-    rmSync(join(cwd, 'swapped'));
-    git(cwd, ['rm', '-q', '--cached', 'swapped']);
-    addSubmodule(cwd, 'swapped');
+    replaceWithLink(cwd, 'e2e/new-link', target);
+    addSubmodule(cwd, 'e2e/new');
+    rmSync(join(cwd, 'e2e/swapped'));
+    git(cwd, ['rm', '-q', '--cached', 'e2e/swapped']);
+    addSubmodule(cwd, 'e2e/swapped');
     commitAll(cwd, 'chore: add more');
 
     expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
       newViolation(
         [
-          describeFrozenLinks(qaSha, ['a-link', 'b-link', 'swapped']),
-          describeFrozenSubmodules(qaSha, ['vendor/old']),
-          describeAddedLinks(qaSha, ['new-link']),
-          describeAddedSubmodules(qaSha, ['vendor/new']),
+          describeFrozenLinks(qaSha, ['e2e/a-link', 'e2e/b-link', 'e2e/swapped']),
+          describeFrozenSubmodules(qaSha, ['e2e/old']),
+          describeAddedLinks(qaSha, ['e2e/new-link']),
+          describeAddedSubmodules(qaSha, ['e2e/new']),
         ].join(' / '),
-        ['a-link', 'b-link', 'new-link', 'swapped', 'vendor/new', 'vendor/old'],
+        ['e2e/a-link', 'e2e/b-link', 'e2e/new', 'e2e/new-link', 'e2e/old', 'e2e/swapped'],
       ),
     );
   });
@@ -1167,6 +1165,95 @@ describe('verifyQaShaGuards (追跡されたシンボリックリンクとサブ
     const qaSha = commitAll(cwd, 'qa: freeze');
     replaceWithLink(cwd, 'node_modules', newTargetOutside(cwd));
     replaceWithLink(cwd, 'notes.md', newTargetOutside(cwd));
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it.each([['.keel/other.json'], ['.keel/x\t.keel/qa-seed.json'], ['e2e/改行\nを含む名前']])(
+    '凍結の時から %j がリンクなら、.keel/qa-seed.json の除外に巻き込まずに止める',
+    async (path) => {
+      const { cwd } = createQaRepo();
+      replaceWithLink(cwd, path, newTargetOutside(cwd));
+      const qaSha = commitAll(cwd, 'qa: freeze a link');
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeFrozenLinks(qaSha, [path]), [path]),
+      );
+    },
+  );
+
+  const stageEntry = (cwd: string, mode: string, path: string): void => {
+    const blob = git(cwd, ['rev-parse', 'HEAD:package.json']);
+    git(cwd, ['update-index', '--add', '--cacheinfo', `${mode},${blob},${path}`]);
+  };
+
+  const ENTRY_KINDS = [
+    { kind: 'リンク', mode: '120000', describeAdded: describeAddedLinks },
+    { kind: 'サブモジュール', mode: '160000', describeAdded: describeAddedSubmodules },
+  ];
+
+  it.each(
+    ENTRY_KINDS.flatMap((entry) =>
+      [
+        '.npmrc',
+        '.pnpmfile.cjs',
+        '.pnpmfile.mjs',
+        '.keel-sha',
+        '.keel',
+        'e2e/a/b/c.ts',
+        'E2E/qa/x.ts',
+        'PATCHES',
+        'patche\u017f',
+        'keel.con\ufb01g.json',
+        'pac\u212aage.json',
+      ].map((path) => ({ ...entry, path })),
+    ),
+  )(
+    '保護対象と、大文字小文字を区別しないファイルシステムでその別名になる $path が$kindなら止める',
+    async ({ path, mode, describeAdded }) => {
+      const { cwd, qaSha } = createQaRepo();
+      stageEntry(cwd, mode, path);
+
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(
+        newViolation(describeAdded(qaSha, [path]), [path]),
+      );
+    },
+  );
+
+  it.each(
+    ENTRY_KINDS.flatMap((entry) =>
+      [
+        'README.md',
+        'packages',
+        'packages/e2e',
+        'packages/shared/package.json',
+        'vendor/lib',
+        'docs/patches/a.patch',
+        'e2e-notes',
+        'patches.md',
+        '.keel-notes',
+        'x\t.keel/qa-seed.json',
+      ].map((path) => ({ ...entry, path })),
+    ),
+  )('保護対象の外の $path が$kindでも止めない', async ({ path, mode }) => {
+    const { cwd, qaSha } = createQaRepo();
+    stageEntry(cwd, mode, path);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    git(cwd, ['commit', '-q', '-m', 'qa: freeze again']);
+    const frozenSha = git(cwd, ['rev-parse', 'HEAD']);
+    expect((await runGuards(cwd, frozenSha))._unsafeUnwrap()).toEqual({
+      qaSha: frozenSha,
+      protectedDiff: [],
+    });
+  });
+
+  it('ルート直下の、同じリポジトリの通常のファイルを指すリンクは、リンク先を変えても止めない', async () => {
+    const { cwd } = createQaRepo();
+    writeFileSync(join(cwd, 'AGENTS.md'), '# guide\n');
+    replaceWithLink(cwd, 'CLAUDE.md', 'AGENTS.md');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    writeFileSync(join(cwd, 'AGENTS.md'), '# changed\n');
 
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
