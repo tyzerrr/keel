@@ -453,14 +453,17 @@ describe('ガードが守る設定の一覧と、ループ側の手順書の同�
   });
 
   it.each([
-    '.claude/skills/keel-qa-loop/SKILL.md',
-    '.claude/skills/keel-qa-loop/loop-templates.md',
-  ])('%s の、守る設定を挙げた箇所すべてに、同じ名前が並んでいる', (path) => {
-    const lists = readFileSync(join(REPOSITORY_ROOT, path), 'utf8')
+    { path: LOOP_SECTIONS.path, count: 2 },
+    { path: TEMPLATE_SECTIONS.path, count: 3 },
+  ])('$path の、守る設定を挙げた $count 箇所すべてに、同じ名前が並んでいる', ({ path, count }) => {
+    const lists = readGuide(path)
       .split('\n')
       .filter((line) => line.includes('`keel.config.json`') && line.includes('`.keel-sha`'));
 
-    expect(lists.length).toBeGreaterThan(0);
+    expect(
+      lists.length,
+      '守る設定を挙げた箇所の数が変わりました。消したのでなければ、上の表の数を直してください',
+    ).toBe(count);
     lists.forEach((line) => {
       const listed = line.replaceAll('`.pnpmfile.*`', '`.pnpmfile.cjs`・`.pnpmfile.mjs`');
       const missing = names.filter(
@@ -490,9 +493,8 @@ describe('ガードが秘密を確かめさせる設定と、ループ側の手�
 
   it('秘密を含みうる設定として、tsconfig が指す先までの名前が並んでいる', () => {
     const listed = (
-      readFileSync(join(REPOSITORY_ROOT, '.claude/skills/keel-qa-loop/SKILL.md'), 'utf8').match(
-        /ただし ([^。]*)は認証情報などの秘密を含みうる/,
-      )?.[1] ?? ''
+      readGuardSection(LOOP_SECTIONS).match(/ただし ([^。]*)は認証情報などの秘密を含みうる/)?.[1] ??
+      ''
     ).replaceAll('`.pnpmfile.*`', '`.pnpmfile.cjs`・`.pnpmfile.mjs`');
 
     expect(names.filter((name) => !listed.includes(`\`${name}\``))).toEqual([]);
@@ -509,9 +511,28 @@ describe('ガードの .git の文面と、手順書の同期', () => {
     expect(readGuardSource().match(/HIDDEN_ENTRIES_REASON =\s+'([^']*)'/)?.[1]).toContain(
       HIDDEN_PHRASE,
     );
-    GUIDE_SECTIONS.forEach(({ path }) => {
-      expect(readGuide(path)).toContain(`「${HIDDEN_PHRASE}」`);
+    [
+      readGuardSection(KEEL_QA_SECTIONS),
+      readGuardSection(LOOP_SECTIONS),
+      readBetween(readGuide(TEMPLATE_SECTIONS.path), '\n     10. ', TEMPLATE_SECTIONS.guard[1]),
+    ].forEach((branch) => {
+      expect(branch).toContain(`「${HIDDEN_PHRASE}」`);
     });
+  });
+
+  it('L5 は返却を受けたオーケストレーターに人間の判断を受けさせ、L6 は次の L5 へ渡さない', () => {
+    const handling = readBetween(
+      readGuardSection(LOOP_SECTIONS),
+      `「${HIDDEN_PHRASE}」`,
+      '消すと戻せない',
+    );
+    const branches = readGuide(LOOP_SECTIONS.path)
+      .split('\n')
+      .filter((line) => line.includes('- `guard_violation` で') && line.includes('へ渡さず'));
+
+    expect(handling).toContain('オーケストレーターは人間の判断を受ける');
+    expect(branches).toHaveLength(1);
+    expect(branches[0]).toContain(`「${HIDDEN_PHRASE}」`);
   });
 });
 
