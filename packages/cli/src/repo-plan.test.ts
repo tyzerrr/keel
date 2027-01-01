@@ -8,6 +8,11 @@ import {
   type IntegrationId,
   type KeelRuleset,
   KeelRulesetSpecSchema,
+  PullRequestRuleSchema,
+  RequiredStatusChecksRuleSchema,
+  RulesetContainerSchema,
+  type RulesetExtraField,
+  RulesetFieldKeySchema,
   RulesetIdSchema,
   WorkflowContentSchema,
   WorkflowPathSchema,
@@ -18,6 +23,7 @@ import {
   type LocalFileState,
   type RepoDesiredState,
   type RepoProject,
+  RulesetFieldSchema,
 } from './repo-plan.type.ts';
 import { DirectoryPathSchema } from './runner.type.ts';
 
@@ -77,10 +83,34 @@ const RULESET = {
 const newRepository = (overrides: object = {}): GitHubRepository =>
   GitHubRepositorySchema.parse({ ...REPOSITORY, ...overrides });
 
-const newRuleset = (overrides: object = {}, id = 101): KeelRuleset => ({
+const newRuleset = (
+  overrides: object = {},
+  id = 101,
+  unknownFields: readonly RulesetExtraField[] = [],
+): KeelRuleset => ({
   ...KeelRulesetSpecSchema.parse({ ...RULESET, ...overrides }),
   id: RulesetIdSchema.parse(id),
+  unknownFields,
 });
+
+const newUnknownField = (
+  container: string,
+  key: string,
+  value: RulesetExtraField['value'],
+): RulesetExtraField => ({
+  container: RulesetContainerSchema.parse(container),
+  key: RulesetFieldKeySchema.parse(key),
+  value,
+});
+
+const PULL_REQUEST_PARAMETERS = 'rules[pull_request].parameters';
+const STATUS_CHECK_PARAMETERS = 'rules[required_status_checks].parameters';
+
+const GITHUB_DEFAULTS = [
+  newUnknownField(PULL_REQUEST_PARAMETERS, 'required_reviewers', []),
+  newUnknownField(PULL_REQUEST_PARAMETERS, 'require_extra_approval_for_unattributed_changes', true),
+  newUnknownField(STATUS_CHECK_PARAMETERS, 'do_not_enforce_on_create', false),
+];
 
 const newCheckRun = (overrides: object = {}) =>
   CheckRunSchema.parse({
@@ -121,7 +151,7 @@ describe('planRepoSetup の GitHub の予定', () => {
         { path: 'seed.txt', action: 'none' },
       ],
       github: [
-        { target: 'ruleset', action: 'none', diff: [] },
+        { target: 'ruleset', action: 'none', diff: [], removals: [] },
         { target: 'repository', action: 'none', diff: [] },
       ],
       blocked: [],
@@ -162,6 +192,7 @@ describe('planRepoSetup の GitHub の予定', () => {
           to: false,
         },
       ],
+      removals: [],
     });
   });
 
@@ -183,6 +214,7 @@ describe('planRepoSetup の GitHub の予定', () => {
       overrides: { conditions: { ref_name: { include: ['refs/heads/dev'], exclude: [] } } },
       from: ['refs/heads/dev'],
       to: ['~DEFAULT_BRANCH'],
+      removals: [{ field: 'conditions.ref_name.include', value: 'refs/heads/dev' }],
     },
     {
       field: 'conditions.ref_name.exclude',
@@ -191,6 +223,7 @@ describe('planRepoSetup の GitHub の予定', () => {
       },
       from: ['refs/heads/main'],
       to: [],
+      removals: [{ field: 'conditions.ref_name.exclude', value: 'refs/heads/main' }],
     },
     {
       field: 'bypass_actors',
@@ -199,6 +232,12 @@ describe('planRepoSetup の GitHub の予定', () => {
       },
       from: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }],
       to: [],
+      removals: [
+        {
+          field: 'bypass_actors',
+          value: { actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' },
+        },
+      ],
     },
     {
       field: 'rules',
@@ -213,6 +252,7 @@ describe('planRepoSetup の GitHub の予定', () => {
       },
       from: ['merge', 'squash'],
       to: ['merge'],
+      removals: [{ field: 'pull_request.allowed_merge_methods', value: 'squash' }],
     },
     {
       field: 'pull_request.allowed_merge_methods',
@@ -244,6 +284,12 @@ describe('planRepoSetup の GitHub の予定', () => {
       },
       from: [{ context: 'Keel Verify', integration_id: null }],
       to: [{ context: 'Keel Verify', integration_id: 15_368 }],
+      removals: [
+        {
+          field: 'required_status_checks.required_status_checks',
+          value: { context: 'Keel Verify', integration_id: null },
+        },
+      ],
     },
     {
       field: 'required_status_checks.required_status_checks',
@@ -262,6 +308,12 @@ describe('planRepoSetup の GitHub の予定', () => {
         { context: 'Other Check', integration_id: 15_368 },
       ],
       to: [{ context: 'Keel Verify', integration_id: 15_368 }],
+      removals: [
+        {
+          field: 'required_status_checks.required_status_checks',
+          value: { context: 'Other Check', integration_id: 15_368 },
+        },
+      ],
     },
     {
       field: 'required_status_checks.strict_required_status_checks_policy',
@@ -277,20 +329,34 @@ describe('planRepoSetup の GitHub の予定', () => {
         target: 'ruleset',
         action: 'update',
         diff: [{ field: row.field, from: row.from, to: row.to }],
+        removals: 'removals' in row ? row.removals : [],
       },
       { target: 'repository', action: 'none', diff: [] },
     ]);
   });
 
-  it.each(['allow_auto_merge', 'delete_branch_on_merge'])(
+  it.each(['allow_merge_commit', 'allow_auto_merge', 'delete_branch_on_merge'])(
     'リポジトリの設定の %s だけが違えば、そこだけを更新の予定に出す',
     (field) => {
       const repository = newRepository({ [field]: false });
 
       expect(plan(newState({ repository })).github).toEqual([
-        { target: 'ruleset', action: 'none', diff: [] },
+        { target: 'ruleset', action: 'none', diff: [], removals: [] },
         { target: 'repository', action: 'update', diff: [{ field, from: false, to: true }] },
       ]);
+    },
+  );
+
+  it.each(['allow_squash_merge', 'allow_rebase_merge'])(
+    '表に無い設定 %s は、値が違っても予定に出さない',
+    (field) => {
+      const repository = newRepository({ [field]: false });
+
+      expect(plan(newState({ repository })).github[1]).toEqual({
+        target: 'repository',
+        action: 'none',
+        diff: [],
+      });
     },
   );
 
@@ -314,6 +380,44 @@ describe('planRepoSetup の GitHub の予定', () => {
           to: ['deletion', 'non_fast_forward', 'pull_request', 'required_status_checks'],
         },
       ],
+      removals: [
+        { field: 'rules', value: 'deletion' },
+        { field: 'rules', value: 'required_linear_history' },
+      ],
+    });
+  });
+
+  it('消えるものは、余分な規則・迂回できる人・必須チェックの 1 つにつき 1 行で出す', () => {
+    const bypass = { actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' };
+    const otherCheck = { context: 'Other Check', integration_id: 15_368 };
+    const rules = [
+      ...newRules({
+        statusChecks: {
+          required_status_checks: [...STATUS_CHECKS.required_status_checks, otherCheck],
+        },
+      }),
+      { type: 'required_signatures' },
+      { type: 'required_linear_history' },
+    ];
+    const rulesets = [newRuleset({ rules, bypass_actors: [bypass] })];
+
+    expect(plan(newState({ rulesets })).github[0]).toMatchObject({
+      action: 'update',
+      removals: [
+        { field: 'bypass_actors', value: bypass },
+        { field: 'rules', value: 'required_linear_history' },
+        { field: 'rules', value: 'required_signatures' },
+        { field: 'required_status_checks.required_status_checks', value: otherCheck },
+      ],
+    });
+  });
+
+  it('足りない規則を足すだけなら、消えるものは無い', () => {
+    const rulesets = [newRuleset({ rules: newRules({}).slice(1) })];
+
+    expect(plan(newState({ rulesets })).github[0]).toMatchObject({
+      action: 'update',
+      removals: [],
     });
   });
 
@@ -324,7 +428,109 @@ describe('planRepoSetup の GitHub の予定', () => {
       target: 'ruleset',
       action: 'none',
       diff: [],
+      removals: [],
     });
+  });
+});
+
+describe('planRepoSetup が扱う、読み取りのスキーマに無い項目', () => {
+  const planUnknown = (...unknownFields: readonly RulesetExtraField[]) =>
+    plan(newState({ rulesets: [newRuleset({}, 101, unknownFields)] })).github[0];
+
+  it('GitHub が自分で足す 3 項目は、決めた値のままなら差に出さない', () => {
+    expect(planUnknown(...GITHUB_DEFAULTS)).toEqual({
+      target: 'ruleset',
+      action: 'none',
+      diff: [],
+      removals: [],
+    });
+  });
+
+  it.each([
+    {
+      container: PULL_REQUEST_PARAMETERS,
+      key: 'require_extra_approval_for_unattributed_changes',
+      from: false,
+      to: true,
+    },
+    {
+      container: PULL_REQUEST_PARAMETERS,
+      key: 'required_reviewers',
+      from: [{ minimum_approvals: 1 }],
+      to: [],
+    },
+    { container: STATUS_CHECK_PARAMETERS, key: 'do_not_enforce_on_create', from: true, to: false },
+  ])('$key が決めた値と違えば、決めた値に戻す差を出す', ({ container, key, from, to }) => {
+    const others = GITHUB_DEFAULTS.filter((field) => field.key !== key);
+
+    expect(planUnknown(...others, newUnknownField(container, key, from))).toEqual({
+      target: 'ruleset',
+      action: 'update',
+      diff: [{ field: `${container}.${key}`, from, to }],
+      removals: [],
+    });
+  });
+
+  it.each([
+    { container: 'conditions', value: { include: ['1'] } },
+    { container: 'conditions.ref_name', value: ['refs/heads/x'] },
+    { container: PULL_REQUEST_PARAMETERS, value: true },
+    { container: STATUS_CHECK_PARAMETERS, value: 'text' },
+    { container: `${STATUS_CHECK_PARAMETERS}.required_status_checks[Keel Verify]`, value: 1 },
+    { container: 'rules[deletion]', value: false },
+    { container: 'rules[pull_request]', value: null },
+  ])('$container の知らない項目は、値 $value でも、消える差を出す', ({ container, value }) => {
+    expect(planUnknown(...GITHUB_DEFAULTS, newUnknownField(container, 'brand_new', value))).toEqual(
+      {
+        target: 'ruleset',
+        action: 'update',
+        diff: [{ field: `${container}.brand_new`, from: value, to: null }],
+        removals: [],
+      },
+    );
+  });
+
+  it('決めた 3 項目と同じ名前でも、別の入れ物にあれば差に出す', () => {
+    expect(planUnknown(newUnknownField('conditions', 'required_reviewers', []))).toMatchObject({
+      action: 'update',
+      diff: [{ field: 'conditions.required_reviewers', from: [], to: null }],
+    });
+  });
+
+  it('知らない項目の順番だけが違っても、差の行の順は変わらない', () => {
+    const fields = [
+      newUnknownField('rules[deletion]', 'brand_new', 1),
+      newUnknownField('conditions', 'zulu', 1),
+      newUnknownField('conditions', 'alpha', 2),
+      newUnknownField('conditions', 'alpha', 1),
+      newUnknownField(PULL_REQUEST_PARAMETERS, 'required_reviewers', [1]),
+    ];
+    const planned = planUnknown(...fields);
+
+    expect(planned).toMatchObject({
+      diff: [
+        { field: 'conditions.alpha', from: 1 },
+        { field: 'conditions.alpha', from: 2 },
+        { field: 'conditions.zulu', from: 1 },
+        { field: 'rules[deletion].brand_new', from: 1 },
+        { field: `${PULL_REQUEST_PARAMETERS}.required_reviewers`, from: [1] },
+      ],
+    });
+    expect(planUnknown(...fields.toReversed())).toEqual(planned);
+  });
+
+  it('読み取りのスキーマにある規則の項目は、どれも比べる項目に入っている', () => {
+    const refName = KeelRulesetSpecSchema.unwrap().shape.conditions.unwrap().shape.ref_name;
+    const pullRequest = PullRequestRuleSchema.unwrap().shape.parameters.unwrap().shape;
+    const statusChecks = RequiredStatusChecksRuleSchema.unwrap().shape.parameters.unwrap().shape;
+
+    expect(RulesetFieldSchema.options).toEqual(
+      expect.arrayContaining([
+        ...Object.keys(refName.unwrap().shape).map((key) => `conditions.ref_name.${key}`),
+        ...Object.keys(pullRequest).map((key) => `pull_request.${key}`),
+        ...Object.keys(statusChecks).map((key) => `required_status_checks.${key}`),
+      ]),
+    );
   });
 });
 
@@ -354,10 +560,15 @@ describe('planRepoSetup の適用を止める理由', () => {
     expect(report.blocked[0]?.message).toContain('101, 102');
   });
 
-  it('merge commit が無効なら、どの PR もマージできなくなるので止める', () => {
-    const state = newState({ repository: newRepository({ allow_merge_commit: false }) });
+  it('merge commit が無効でも止めず、有効に戻す予定を出す', () => {
+    const report = plan(newState({ repository: newRepository({ allow_merge_commit: false }) }));
 
-    expect(blockedCodes(state)).toEqual(['merge_commit_disabled']);
+    expect(report.blocked).toEqual([]);
+    expect(report.github[1]).toEqual({
+      target: 'repository',
+      action: 'update',
+      diff: [{ field: 'allow_merge_commit', from: false, to: true }],
+    });
   });
 
   it.each([
@@ -449,6 +660,38 @@ describe('newRepoPlanId', () => {
     expect(newId({ rulesets: [newRuleset(overrides)] })).not.toBe(newId({}));
   });
 
+  it('知らない項目の有無と値が変われば、違う値になる', () => {
+    const ids = [
+      [],
+      [newUnknownField('conditions', 'brand_new', 1)],
+      [newUnknownField('conditions', 'brand_new', 2)],
+      [newUnknownField('conditions.ref_name', 'brand_new', 1)],
+      GITHUB_DEFAULTS,
+    ].map((unknownFields) => newId({ rulesets: [newRuleset({}, 101, unknownFields)] }));
+
+    expect(new Set(ids).size).toBe(5);
+  });
+
+  it('知らない項目の順番だけが違っても、同じ値になる', () => {
+    expect(newId({ rulesets: [newRuleset({}, 101, GITHUB_DEFAULTS.toReversed())] })).toBe(
+      newId({ rulesets: [newRuleset({}, 101, GITHUB_DEFAULTS)] }),
+    );
+  });
+
+  it('消えるものの有無が変われば、違う値になる', () => {
+    const ids = [
+      newRules({}),
+      [...newRules({}), { type: 'required_signatures' }],
+      [...newRules({}), { type: 'required_signatures' }, { type: 'required_linear_history' }],
+    ].map((rules) => newId({ rulesets: [newRuleset({ rules })] }));
+
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it('比べない項目の決めた値が変われば、違う値になる', () => {
+    expect(newId({ desired: { ...DESIRED_STATE, githubDefaults: [] } })).not.toBe(newId({}));
+  });
+
   it('Ruleset が無い・別の id・2 つあるときは、どれも違う値になる', () => {
     const ids = [
       newId({}),
@@ -466,7 +709,7 @@ describe('newRepoPlanId', () => {
     expect(newId({ desired: { ...DESIRED_STATE, ruleset } })).not.toBe(newId({}));
   });
 
-  it.each(['allow_auto_merge', 'delete_branch_on_merge'])(
+  it.each(['allow_merge_commit', 'allow_auto_merge', 'delete_branch_on_merge'])(
     'リポジトリの設定の望む値 %s が変われば、違う値になる',
     (field) => {
       const settings = { ...DESIRED_STATE.settings, [field]: false };
@@ -484,7 +727,11 @@ describe('newRepoPlanId', () => {
       newId({
         repository: { ...rest, visibility, full_name },
         rulesets: [{ ...restOfRuleset, target, name }],
-        desired: { ruleset: DESIRED_STATE.ruleset, settings: DESIRED_STATE.settings },
+        desired: {
+          githubDefaults: DESIRED_STATE.githubDefaults.toReversed(),
+          ruleset: DESIRED_STATE.ruleset,
+          settings: DESIRED_STATE.settings,
+        },
       }),
     ).toBe(newId({}));
   });
