@@ -11,7 +11,7 @@ import type {
   QaEvidenceKind,
 } from './qa-evidence.type.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
-import type { DirectoryPath } from './runner.type.ts';
+import { type DirectoryPath, DirectoryPathSchema } from './runner.type.ts';
 
 const QaEvidenceLimitSchema = z.number().int().nonnegative().brand<'QaEvidenceLimit'>();
 
@@ -63,7 +63,12 @@ export type QaEvidenceSaveRequest = {
   readonly archive: QaEvidenceArchive;
 };
 
-export type QaEvidenceSavedRequest = Pick<QaEvidenceSaveRequest, 'directory'> & {
+export const QaPrivateDirectorySchema = DirectoryPathSchema.brand<'QaPrivateDirectory'>();
+
+export type QaPrivateDirectory = z.infer<typeof QaPrivateDirectorySchema>;
+
+export type QaEvidenceSavedRequest = {
+  readonly directory: QaPrivateDirectory;
   readonly runId: QaRunId;
   readonly redaction: QaEvidenceRedaction;
 };
