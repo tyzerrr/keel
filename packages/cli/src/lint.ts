@@ -259,27 +259,21 @@ export const runLint = (
   options: { readonly cwd: string; readonly fix?: boolean },
   deps: LintDeps & { readonly resolveTsgolint?: () => string | undefined } = {},
 ): ResultAsync<LintReport, InvalidArgumentError | InternalError> =>
-  validateZodSchema(LintOptionsSchema, options).asyncAndThen((parsed) =>
-    reportProjectShape(parsed.cwd)
-      .andThen((shapeCheck) =>
-        runConfigCheck({ cwd: parsed.cwd, fix: parsed.fix ?? false }).map((configChecks) => ({
-          shapeCheck,
-          configChecks,
-        })),
+  validateZodSchema(LintOptionsSchema, options).asyncAndThen(({ cwd, fix = false }) => {
+    const exec = deps.exec ?? runExec;
+    return reportProjectShape(cwd)
+      .asyncAndThen((shapeCheck) =>
+        runConfigCheck({ cwd, fix, exec }).map((configChecks) => [shapeCheck, ...configChecks]),
       )
-      .asyncAndThen(({ shapeCheck, configChecks }) =>
+      .andThen((ownChecks) =>
         runSequentially(
-          buildLintTasks(
-            parsed.cwd,
-            parsed.fix ?? false,
-            (deps.resolveTsgolint ?? resolveBundledTsgolint)(),
-          ),
-          deps.exec ?? runExec,
-        ).map((toolChecks) => [shapeCheck, ...configChecks, ...toolChecks]),
+          buildLintTasks(cwd, fix, (deps.resolveTsgolint ?? resolveBundledTsgolint)()),
+          exec,
+        ).map((toolChecks) => [...ownChecks, ...toolChecks]),
       )
       .map((checks) => ({
         command: 'lint',
         ok: checks.length > 0 && checks.every((check) => check.ok),
         checks,
-      })),
-  );
+      }));
+  });
