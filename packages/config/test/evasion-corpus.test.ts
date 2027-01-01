@@ -20,6 +20,7 @@ import {
   INTENTIONAL_LIMIT_CASES,
   RULE_OUT_OF_SCOPE_CASES,
   RULE_SCOPE_LIMIT_CASES,
+  TEST_LAYER_DEPCRUISE_CASES,
 } from './evasion-corpus/intentional-limits.ts';
 import { OPEN_EVASION_CASES } from './evasion-corpus/open-cases.ts';
 import { OUTSIDE_LINT_CASES } from './evasion-corpus/outside-lint-cases.ts';
@@ -75,12 +76,19 @@ type RuleOutOfScopeCase = CorpusCase & {
   readonly measurementTest: { readonly file: string; readonly title: string };
 };
 
-type DepcruiseEnclosureCase = {
+type DepcruiseCase = {
   readonly name: string;
-  readonly enclosure: string;
   readonly fromPath: string;
   readonly expectedRule: string;
   readonly files: Readonly<Record<string, string>>;
+};
+
+type DepcruiseEnclosureCase = DepcruiseCase & {
+  readonly enclosure: `囲い (${'i' | 'iii'}): ${string}`;
+};
+
+type DepcruiseTechniqueCase = DepcruiseCase & {
+  readonly technique: string;
 };
 
 type CandidateBanComparisonCase = CorpusCase & {
@@ -244,10 +252,7 @@ const runOxlintBatch = (
   };
 };
 
-const runDepcruiseCase = (
-  item: DepcruiseEnclosureCase,
-  workspacesToClean: string[],
-): readonly string[] => {
+const runDepcruiseCase = (item: DepcruiseCase, workspacesToClean: string[]): readonly string[] => {
   const workspaceDir = mkdtempSync(join(tmpdir(), 'keel-evasion-corpus-depcruise-'));
   workspacesToClean.push(workspaceDir);
   for (const [relPath, content] of Object.entries(item.files)) {
@@ -315,6 +320,7 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     const names = [
       ...ALL_OXLINT_CASES.map(({ name }) => name),
       ...ENCLOSURE_DEPCRUISE_CASES.map(({ name }) => name),
+      ...TEST_LAYER_DEPCRUISE_CASES.map(({ name }) => name),
     ];
     expect(new Set(names).size).toBe(names.length);
   });
@@ -380,6 +386,16 @@ describe('evasion-corpus: 検査すり抜けコーパス', () => {
     it.each(ENCLOSURE_DEPCRUISE_CASES)(
       '$name [$enclosure] は dependency-cruiser で禁止する',
       (item: DepcruiseEnclosureCase) => {
+        const violatedRules = runDepcruiseCase(item, workspacesToClean);
+        expect(violatedRules).toEqual(expect.arrayContaining([item.expectedRule]));
+      },
+    );
+  });
+
+  describe('テストの層: アプリ用プリセットの dependency-cruiser で報告される', () => {
+    it.each(TEST_LAYER_DEPCRUISE_CASES)(
+      '$name [$technique] は dependency-cruiser で禁止する',
+      (item: DepcruiseTechniqueCase) => {
         const violatedRules = runDepcruiseCase(item, workspacesToClean);
         expect(violatedRules).toEqual(expect.arrayContaining([item.expectedRule]));
       },

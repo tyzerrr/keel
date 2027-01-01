@@ -429,6 +429,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'no-runtime-qa-outside-api-qa',
       'no-runtime-archive-outside-archive-repositories',
       'api-archive-repositories-only-from-di',
+      'api-repository-tests-no-fake-database',
       'api-qa-top-level-only',
       'api-runtime-no-dev-deps',
       'api-runtime-no-static-pglite-driver',

@@ -164,9 +164,48 @@ describe('parseQaMachineLockKeys', () => {
     'postgresql:///keel_qa?host=0:0:0:0:0:0:0:1',
     'postgresql:///keel_qa?host=::ffff:127.0.0.1',
     'postgresql:///keel_qa?host=LOCALHOST.',
+    'postgresql://keel@127.1.2.3/keel_qa',
+    'postgresql://keel@127.255.255.254/keel_qa',
+    'postgresql://keel@[::ffff:127.255.255.254]/keel_qa',
   ])('%s は同じ DB サーバとして同じ鍵になる', (databaseUrl) => {
     expect(keysOf(databaseUrl)).toEqual([DB_KEY]);
   });
+
+  it.each([
+    {
+      databaseUrl: 'postgresql://keel@127.0.0.1.example.com/keel_qa',
+      expected: 'db-127.0.0.1.example.com-5432',
+    },
+    {
+      databaseUrl: 'postgresql://keel@126.255.255.255/keel_qa',
+      expected: 'db-126.255.255.255-5432',
+    },
+    { databaseUrl: 'postgresql://keel@128.0.0.1/keel_qa', expected: 'db-128.0.0.1-5432' },
+    {
+      databaseUrl: 'postgresql://keel@[::ffff:7.240.0.1]/keel_qa',
+      expected: 'db-%5B%3A%3Affff%3A7f0%3A1%5D-5432',
+    },
+    {
+      databaseUrl: 'postgresql://keel@[::ffff:128.0.0.1]/keel_qa',
+      expected: 'db-%5B%3A%3Affff%3A8000%3A1%5D-5432',
+    },
+    {
+      databaseUrl: 'postgresql://keel@[::7f00:1]/keel_qa',
+      expected: 'db-%5B%3A%3A7f00%3A1%5D-5432',
+    },
+    { databaseUrl: 'postgresql://keel@db127.0.0.1/keel_qa', expected: 'db-db127.0.0.1-5432' },
+    { databaseUrl: 'postgresql://keel@127-0-0-1/keel_qa', expected: 'db-127-0-0-1-5432' },
+    { databaseUrl: 'postgresql://keel@127.1/keel_qa', expected: 'db-127.1-5432' },
+    { databaseUrl: 'postgresql://keel@127.0.1/keel_qa', expected: 'db-127.0.1-5432' },
+    { databaseUrl: 'postgresql://keel@127.0.0.0.1/keel_qa', expected: 'db-127.0.0.0.1-5432' },
+    { databaseUrl: 'postgresql://keel@127.0.0.1000/keel_qa', expected: 'db-127.0.0.1000-5432' },
+    { databaseUrl: 'postgresql://keel@localhost../keel_qa', expected: 'db-localhost.-5432' },
+  ])(
+    '$databaseUrl は、この機械を指すアドレスではないので、別の鍵になる',
+    ({ databaseUrl, expected }) => {
+      expect(keysOf(databaseUrl)).toEqual([expected]);
+    },
+  );
 
   it('ホストに含まれる記号でロックの置き場所の外を指さない', () => {
     expect(keysOf('postgresql://keel@db%2F..%2Fother:5432/keel_qa')).toEqual([
@@ -207,6 +246,14 @@ describe('parseQaMachineLockKeys', () => {
       databaseUrl: 'postgresql://%zz/keel_qa?port=65535',
       expected: ['db-%25zz-5432', 'db-%25zz-65535'],
     },
+    {
+      databaseUrl: 'postgresql://db.example.com:65535/keel_qa?port=1',
+      expected: ['db-db.example.com-1', 'db-db.example.com-65535'],
+    },
+    {
+      databaseUrl: 'postgresql://db.example.com/keel_qa?host=db:primary',
+      expected: ['db-db%3Aprimary-5432', 'db-db.example.com-5432'],
+    },
   ])(
     '$databaseUrl は、どちらの接続先が使われても重ならないよう、両方の鍵を返す',
     ({ databaseUrl, expected }) => {
@@ -244,6 +291,7 @@ describe('ポートを読み取れない DATABASE_URL', () => {
     '?port=',
     '?port=abc',
     '?port=%205432',
+    '?port=5432%20',
     '?port=5432&port=abc',
   ])('%s は、鍵を作らずに config_invalid (exit 2) を返す', (query) => {
     const failure = parseQaMachineLockKeys({
@@ -272,6 +320,29 @@ describe('ポートを読み取れない DATABASE_URL', () => {
         ports: [],
       })._unsafeUnwrapErr(),
     ).toMatchObject({ exitCode: 2, code: 'config_invalid' });
+  });
+});
+
+describe('QaMachineLockKeySchema', () => {
+  it.each(['db-localhost-5432', 'db-db%2F..%2Fother-5432', 'port-3101'])(
+    '%s は鍵として受け取る',
+    (key) => {
+      expect(QaMachineLockKeySchema.safeParse(key).success).toBe(true);
+    },
+  );
+
+  it.each([
+    'db-../../other-5432',
+    'db--5432',
+    'db-localhost',
+    'db-localhost-5432.lock',
+    '../db-localhost-5432',
+    'port-',
+    'port-web',
+    'port-3101/../../other',
+    '../port-3101',
+  ])('%s は、置き場所の外を指しうるか、鍵の形でないので受け取らない', (key) => {
+    expect(QaMachineLockKeySchema.safeParse(key).success).toBe(false);
   });
 });
 
@@ -422,8 +493,10 @@ describe('acquireQaMachineLocks', () => {
     expect(JSON.parse(readFileSync(path, 'utf8')).runId).toBe(OTHER_RUN_ID);
 
     writeClaim(readDeadPid());
-    acquireQaMachineLocks(request, newDeps().deps)._unsafeUnwrap();
+    const { deps, reclaims } = newDeps();
+    acquireQaMachineLocks(request, deps)._unsafeUnwrap();
     expect(JSON.parse(readFileSync(path, 'utf8')).runId).toBe(RUN_ID);
+    expect(reclaims.map((reclaim) => reclaim.path)).toEqual([path]);
     expect(readdirSync(locksDir)).toEqual(['db-localhost-5432.lock']);
   });
 
@@ -481,6 +554,56 @@ describe('acquireQaMachineLocks', () => {
     expect(failure.message).toContain(`pid=${livePid}`);
   });
 
+  it('取り合いに負け続けたら、10 回で打ち切り、少し待って再実行するよう示して止まる', () => {
+    const locksDir = createLocksDir();
+    const deadPid = readDeadPid();
+    const path = writeOwner(locksDir, DB_KEY, deadPid);
+    const deadReads: number[] = [];
+    const { deps, reclaims } = newDeps();
+
+    const failure = acquireQaMachineLocks(
+      { locksDir, keys: [DB_KEY], runId: RUN_ID },
+      {
+        ...deps,
+        isProcessAlive: (pid) => {
+          deadReads.push(pid);
+          writeOwner(locksDir, DB_KEY, deadPid, {
+            acquiredAt: `2026-12-31T08:00:${String(deadReads.length).padStart(2, '0')}.000Z`,
+          });
+          return false;
+        },
+      },
+    )._unsafeUnwrapErr();
+
+    expect(deadReads).toHaveLength(10);
+    expect(failure).toMatchObject({ exitCode: 3, code: 'lock_io_failed' });
+    expect(failure.message).toContain(path);
+    expect(failure.message).toContain('少し待って再実行し');
+    expect(reclaims).toEqual([]);
+    expect(readdirSync(locksDir)).toEqual(['db-localhost-5432.lock']);
+  });
+
+  it('死んだ持ち主を読んだ後にロックが消えていたら、失敗にせずに取り、奪ったとも知らせない', () => {
+    const locksDir = createLocksDir();
+    const deadPid = readDeadPid();
+    const path = writeOwner(locksDir, DB_KEY, deadPid);
+    const { deps, reclaims } = newDeps();
+
+    acquireQaMachineLocks(
+      { locksDir, keys: [DB_KEY], runId: RUN_ID },
+      {
+        ...deps,
+        isProcessAlive: (pid) => {
+          rmSync(path, { force: true });
+          return isRealProcessAlive(pid);
+        },
+      },
+    )._unsafeUnwrap();
+
+    expect(JSON.parse(readFileSync(path, 'utf8')).runId).toBe(RUN_ID);
+    expect(reclaims).toEqual([]);
+  });
+
   it.each([
     { label: '短い鍵', databaseUrl: 'postgresql://localhost/keel_qa' },
     { label: '長い鍵', databaseUrl: `postgresql://${'a'.repeat(200)}.example.com/keel_qa` },
@@ -530,6 +653,14 @@ describe('acquireQaMachineLocks', () => {
         pid: 1,
         runId: OTHER_RUN_ID,
         acquiredAt: '\u001b[2J\nerror: fake',
+      }),
+    },
+    {
+      label: 'UTC でない acquiredAt',
+      content: JSON.stringify({
+        pid: 1,
+        runId: OTHER_RUN_ID,
+        acquiredAt: '2026-12-31T17:00:00.000+09:00',
       }),
     },
     {
@@ -653,6 +784,36 @@ describe('acquireQaMachineLocks', () => {
     expect(reclaims).toEqual([]);
   });
 
+  it('印のファイルを片づける直前に別の実行がその印を取り直していたら、その新しい印は消さない', async () => {
+    const locksDir = createLocksDir();
+    mkdirSync(locksDir, { recursive: true });
+    const deadPid = readDeadPid();
+    const livePid = await startLiveProcess();
+    const claimName = `${API_KEY}.lock.${OTHER_RUN_ID}.reclaim`;
+    const claimPath = join(locksDir, claimName);
+    const newClaim = (pid: number): string =>
+      JSON.stringify({ pid, runId: THIRD_RUN_ID, acquiredAt: '2026-12-31T08:30:00.000Z' });
+    writeFileSync(claimPath, newClaim(deadPid));
+
+    acquireQaMachineLocks(
+      { locksDir, keys: [DB_KEY], runId: RUN_ID },
+      {
+        ...newDeps().deps,
+        isProcessAlive: (pid) => {
+          if (pid === deadPid) {
+            writeFileSync(claimPath, newClaim(livePid));
+          }
+          return isRealProcessAlive(pid);
+        },
+      },
+    )._unsafeUnwrap();
+
+    expect(readdirSync(locksDir).toSorted()).toEqual(
+      ['db-localhost-5432.lock', claimName].toSorted(),
+    );
+    expect(JSON.parse(readFileSync(claimPath, 'utf8')).pid).toBe(livePid);
+  });
+
   it('死んだ実行が残した書きかけのファイルは、中身が途中でも片づけ、生きている実行のものと keel のものでないファイルは残す', async () => {
     const locksDir = createLocksDir();
     mkdirSync(locksDir, { recursive: true });
@@ -678,6 +839,84 @@ describe('acquireQaMachineLocks', () => {
     expect(readdirSync(locksDir).toSorted()).toEqual(
       ['db-localhost-5432.lock', live, `note.${deadPid}.tmp`, 'port-3101.tmp'].toSorted(),
     );
+  });
+
+  it('死んだ PID や持ち主が書かれていても、名前の形が keel のものと違うファイルは残す', () => {
+    const locksDir = createLocksDir();
+    const deadPid = readDeadPid();
+    writeOwner(locksDir, API_KEY, deadPid);
+    const claim = readFileSync(join(locksDir, 'port-3101.lock'), 'utf8');
+    rmSync(join(locksDir, 'port-3101.lock'));
+    const files = [
+      `dbdump.${deadPid}.tmp`,
+      `portfolio.${deadPid}.tmp`,
+      `sha256-note.${deadPid}.tmp`,
+      `old-port-3101.lock.${deadPid}.tmp`,
+      `port-3101.lock.${deadPid}.tmp.bak`,
+      `port-3101.lock.${deadPid}.tmpl`,
+      `port-3101.lock.${deadPid}-tmp`,
+      `port-3101.lock.0x${deadPid.toString(16)}.tmp`,
+      `port-3101.lock.${OTHER_RUN_ID}.reclaim.bak`,
+      `port-3101.lock.${OTHER_RUN_ID}-reclaim`,
+    ];
+    files.forEach((name) => {
+      writeFileSync(join(locksDir, name), claim);
+    });
+
+    acquireQaMachineLocks(
+      { locksDir, keys: [DB_KEY], runId: RUN_ID },
+      newDeps().deps,
+    )._unsafeUnwrap();
+
+    expect(readdirSync(locksDir).toSorted()).toEqual(
+      ['db-localhost-5432.lock', ...files].toSorted(),
+    );
+  });
+
+  it('ロックを取れなかった実行は、残ったファイルを片づけない', async () => {
+    const locksDir = createLocksDir();
+    const deadPid = readDeadPid();
+    const leftover = `port-4173.lock.${OTHER_RUN_ID}.${deadPid}.tmp`;
+    writeOwner(locksDir, API_KEY, await startLiveProcess());
+    writeFileSync(join(locksDir, leftover), '{"pid"');
+
+    acquireQaMachineLocks(
+      { locksDir, keys: [API_KEY], runId: RUN_ID },
+      newDeps().deps,
+    )._unsafeUnwrapErr();
+
+    expect(readdirSync(locksDir).toSorted()).toEqual(['port-3101.lock', leftover]);
+  });
+
+  it('置き場所の一覧を読めず片づけられなくても、ロックは取れる', () => {
+    const locksDir = createLocksDir();
+    mkdirSync(locksDir, { recursive: true });
+    chmodSync(locksDir, 0o300);
+
+    const acquired = acquireQaMachineLocks(
+      { locksDir, keys: [API_KEY], runId: RUN_ID },
+      newDeps().deps,
+    );
+    chmodSync(locksDir, 0o700);
+
+    expect(acquired._unsafeUnwrap().paths).toEqual([join(locksDir, 'port-3101.lock')]);
+    expect(readdirSync(locksDir)).toEqual(['port-3101.lock']);
+  });
+
+  it('書きかけのファイルと同じ名前のリンクが置かれていても、リンクの先には書かない', () => {
+    const locksDir = createLocksDir();
+    mkdirSync(locksDir, { recursive: true });
+    const outside = join(locksDir, '..', 'outside');
+    writeFileSync(outside, 'keep');
+    symlinkSync(outside, join(locksDir, `port-3101.lock.${RUN_ID}.${process.pid}.tmp`));
+
+    expect(
+      acquireQaMachineLocks(
+        { locksDir, keys: [API_KEY], runId: RUN_ID },
+        newDeps().deps,
+      )._unsafeUnwrapErr(),
+    ).toMatchObject({ exitCode: 3, code: 'lock_io_failed' });
+    expect(readFileSync(outside, 'utf8')).toBe('keep');
   });
 
   it('強制終了された実行が残したファイルを、次の実行が片づける', () => {
@@ -714,6 +953,20 @@ describe('acquireQaMachineLocks', () => {
     locks.release();
 
     expect(JSON.parse(readFileSync(path, 'utf8')).runId).toBe(OTHER_RUN_ID);
+  });
+
+  it('release は、持ち主を読み取れなくなったロックを消さない', () => {
+    const locksDir = createLocksDir();
+    const locks = acquireQaMachineLocks(
+      { locksDir, keys: [API_KEY], runId: RUN_ID },
+      newDeps().deps,
+    )._unsafeUnwrap();
+    const path = join(locksDir, 'port-3101.lock');
+    writeFileSync(path, '{"pid"');
+
+    locks.release();
+
+    expect(readFileSync(path, 'utf8')).toBe('{"pid"');
   });
 });
 
