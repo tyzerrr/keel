@@ -752,7 +752,7 @@ describe('renderQaReportMarkdown の PR head との差', () => {
     expect(rowOf(render(newReport()), 'PR head との差')).toBeUndefined();
   });
 
-  const HEADING = '> ⚠️ **PR の head から、QA スイート（`e2e/qa/`）の外も変わっています';
+  const HEADING = '> ⚠️ **PR の head から、QA スイート（`e2e/qa/`）のテスト以外も変わっています';
 
   const newOther = (paths: readonly string[]): QaDelta => {
     const [first = '', ...rest] = paths;
@@ -766,7 +766,7 @@ describe('renderQaReportMarkdown の PR head との差', () => {
   const renderDelta = (delta: QaDelta, report = newReport()): string =>
     render(report, null, newTarget(newCommits(1)), LOCAL_PATHS, delta);
 
-  it('スイートの外も変わっていれば、変わったファイルを、コミットの注意書きの次に並べる', () => {
+  it('スイートのテスト以外も変わっていれば、変わったファイルを、コミットの注意書きの次に並べる', () => {
     const markdown = renderDelta(newOther(['apps/api/src/index.ts', 'e2e/qa/a|`b`.ts']));
 
     expect(markdown.split('\n\n')[3]).toBe(
@@ -786,8 +786,16 @@ describe('renderQaReportMarkdown の PR head との差', () => {
     const paths = Array.from({ length: count }, (_, index) => `apps/a${index + 1}.ts`);
     const lines = renderDelta(newOther(paths)).split('\n');
 
+    expect(lines.find((line) => line.startsWith(HEADING))).toContain(`（${count} 件）。**`);
     expect(lines.filter((line) => line.startsWith('> - `apps/'))).toHaveLength(listed);
     expect(lines.find((line) => line.startsWith('> - …'))).toBe(rest);
+  });
+
+  it('200 文字のパスはそのまま出し、201 文字のパスは 200 文字と … に縮める', () => {
+    const lines = renderDelta(newOther(['a'.repeat(200), 'b'.repeat(201)])).split('\n');
+
+    expect(lines).toContain(`> - \`${'a'.repeat(200)}\``);
+    expect(lines).toContain(`> - \`${'b'.repeat(200)}…\``);
   });
 
   it('長いパスは縮め、本文が上限を超えても注意書きを残す', () => {
