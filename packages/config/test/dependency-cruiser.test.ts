@@ -395,7 +395,7 @@ describe('dependency-cruiser preset (Frontend Feature-based Architecture)', () =
       'apps/web/src/features/clients/pages/ClientsPage.tsx':
         "import { listClients } from '../api.ts';\nexport const ClientsPage = () => listClients();\n",
       'apps/web/src/features/clients/index.ts':
-        "export { ClientsPage } from './pages/ClientsPage.ts';\n",
+        "export { ClientsPage } from './pages/ClientsPage.tsx';\n",
       'apps/web/src/routes/__root.tsx':
         "import { apiFetch } from '../shared/api-client.ts';\nexport const Root = () => apiFetch();\n",
       'apps/web/src/routes/clients/index.tsx':
@@ -1204,6 +1204,20 @@ const allowlistRuleFixtures = Object.fromEntries(
 );
 
 const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'src-imports-only-allowed-places': {
+    'settings.ts': 'export const settings = 1;\n',
+    'packages/shared/src/index.ts': "export { settings } from '../../../settings.ts';\n",
+  },
+  'src-imports-must-resolve': {
+    'packages/shared/src/index.ts': "export { missing } from './missing.ts';\n",
+  },
+  'e2e-imports-only-allowed-places': {
+    'settings.ts': 'export const settings = 1;\n',
+    'e2e/fixtures.ts': "export { settings } from '../settings.ts';\n",
+  },
+  'e2e-imports-must-resolve': {
+    'e2e/fixtures.ts': "export { missing } from './missing.ts';\n",
+  },
   'e2e-must-not-import-apps': {
     'apps/api/src/domain/client/client.ts': 'export const limit = 1;\n',
     'e2e/fixtures.ts':
