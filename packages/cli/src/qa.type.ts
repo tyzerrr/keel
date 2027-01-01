@@ -991,6 +991,7 @@ export type QaDeps = {
   readonly sleep?: QaSleep;
   readonly isInterrupted?: QaIsInterrupted;
   readonly onNotice?: QaOnNotice;
+  readonly lockWaitMs?: DurationMs;
   readonly readinessTimeoutMs?: DurationMs;
   readonly readinessIntervalMs?: DurationMs;
   readonly teardownGraceMs?: DurationMs;
