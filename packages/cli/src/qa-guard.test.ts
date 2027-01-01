@@ -1412,10 +1412,12 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
       chmodSync(join(cwd, SPEC), 0o000);
 
       expect(readStatus(cwd)).toBe('');
-      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({
         code: 'protected_e2e_modified',
         protectedDiff: [SPEC],
       });
+      expect(failure.message).toBe(`--qa-sha ${qaSha} 以降に e2e/ が変更されています: ${SPEC}`);
     },
   );
 
@@ -1574,7 +1576,7 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
   );
 
   const describeLineEndings = (paths: readonly string[]): string =>
-    `保護対象の中身が、凍結の時と改行だけ違います（手元は CRLF です）。Git の設定か属性（core.autocrlf・eol=crlf など）による改行の変換が原因なら、凍結の時の中身に戻しても、凍結し直しても直りません。--qa-sha を外して実行しないでください。属性も設定も変えずに、止めて人に確かめてください（ルートの .gitattributes に * text=auto eol=lf を書いてコミットし、止まったファイルを取り出し直すと直ります）: ${paths.toSorted().join(', ')}`;
+    `保護対象の中身が、凍結の時と改行だけ違います（手元は CRLF です）。Git の設定か属性（core.autocrlf・eol=crlf など）による改行の変換が原因なら、凍結の時の中身に戻しても、凍結し直しても直りません。--qa-sha を外して実行しないでください。属性も設定も変えずに、止めて人に確かめてください（ルートの .gitattributes の末尾に * text=auto eol=lf を足してコミットし、止まったファイルを一度消してから取り出し直すと直ります。直らなければ、下の階層の .gitattributes か .git/info/attributes の指定が勝っています）: ${paths.toSorted().join(', ')}`;
 
   const stopFor = (paths: readonly string[]) => ({
     exitCode: 6,
@@ -1639,6 +1641,11 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
         ...stopFor(sensitive),
         message: describeLineEndings(sensitive),
       });
+
+      sensitive.forEach((path) => {
+        writeFileSync(join(cwd, path), 'a\nb\n');
+      });
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
     },
   );
 
@@ -1659,6 +1666,31 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
       commitAll(cwd, 'chore: keep LF');
       expect(checkOutAgain(cwd, path).toString()).toBe('a\n');
       expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
+  it.each([
+    { title: '同じ .gitattributes の前の行', path: '.gitattributes', fixed: true },
+    { title: '下の階層の .gitattributes', path: 'e2e/.gitattributes', fixed: false },
+    { title: '.git/info/attributes', path: '.git/info/attributes', fixed: false },
+  ])(
+    '$title に eol=crlf がある案件を、文面の案内のとおりに直した結果は、文面のとおりになる',
+    async ({ path, fixed }) => {
+      const tool = 'e2e/tool.sh';
+      const { cwd, qaSha } = freezeWith({ [tool]: 'a\n', [path]: '*.sh text eol=crlf\n' });
+      checkOutAgain(cwd, tool);
+      const stopped = { ...stopFor([tool]), message: describeLineEndings([tool]) };
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(stopped);
+
+      writeFileSync(join(cwd, '.gitattributes'), '* text=auto eol=lf\n', { flag: 'a' });
+      commitAll(cwd, 'chore: keep LF');
+      checkOutAgain(cwd, tool);
+      const result = await runGuards(cwd, qaSha);
+      if (fixed) {
+        expect(result._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+      } else {
+        expect(result._unsafeUnwrapErr()).toMatchObject(stopped);
+      }
     },
   );
 
@@ -1745,6 +1777,41 @@ describe('verifyQaShaGuards (作業ツリーの中身と凍結したコミット
 
     expect(readStatus(cwd)).toBe('');
     expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(stopFor([SPEC]));
+  });
+
+  it.each([
+    { path: 'e2e/qa/a.ts', code: 'protected_e2e_modified' },
+    { path: 'e2e/fixtures/a.yaml', code: 'protected_e2e_modified' },
+    { path: 'e2e/tool.sh', code: 'protected_e2e_modified' },
+    { path: '.npmrc', code: 'protected_config_modified' },
+    { path: '.pnpmfile.cjs', code: 'protected_config_modified' },
+  ])(
+    'CRLF で凍結した $path の行末に CR を足した書き換えは、Git の改行の変換では起きないので、索引で隠しても変更として止める',
+    async ({ path, code }) => {
+      const { cwd, qaSha } = freezeWith({ [path]: 'a\r\nb\r\n' });
+      writeSettled(cwd, path, 'a\r\r\nb\r\r\n');
+      git(cwd, ['add', path]);
+      restoreFrozenIdInIndex(cwd, qaSha, path);
+
+      expect(readStatus(cwd)).toBe('');
+      const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+      expect(failure).toMatchObject({ code, protectedDiff: [path] });
+      expect(failure.message).toContain('変更されています');
+      expect(failure.message).not.toContain('改行');
+
+      expect(checkOutAgain(cwd, path).toString()).toBe('a\r\nb\r\n');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+    },
+  );
+
+  it('LF の前ではない CR を含めて凍結した .ts も、Git の変換で改行が CRLF になっただけなら止めない', async () => {
+    const { cwd, qaSha } = freezeWith({
+      [SPEC]: '// a\rexport {};\n',
+      '.gitattributes': '*.ts text eol=crlf\n',
+    });
+
+    expect(checkOutAgain(cwd, SPEC).toString()).toBe('// a\rexport {};\r\n');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
 
   it('UTF-8 として読めないバイトを含む .ts も、改行が CRLF になっただけなら止めない', async () => {
