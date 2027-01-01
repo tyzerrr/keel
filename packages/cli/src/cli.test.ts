@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { basename, join } from 'node:path';
 import { ok, okAsync } from 'neverthrow';
@@ -831,11 +831,13 @@ export const Route = createFileRoute('/invoices')({
 
     const { stdout, exitCode } = read();
     expect(exitCode).toBe(0);
-    expect(stdout).toContain('keel qa run [--json]');
+    expect(stdout).toContain(
+      'keel qa run [--json] [--qa-sha <sha>] [--spec <spec>] [--grep <pattern>] [--wait <seconds>] [--cwd <dir>]',
+    );
     expect(stdout).toContain(
       'keel qa report [--run <runId>] [--notes <file>] [--post-pr <number>] [--repo <owner/name>] [--json] [--cwd <dir>]',
     );
-    expect(stdout).toContain('keel qa seed [--json] [--cwd <dir>]');
+    expect(stdout).toContain('keel qa seed [--json] [--wait <seconds>] [--cwd <dir>]');
   });
 
   it.each([
@@ -1172,10 +1174,12 @@ describe('runCli の qa seed', () => {
   }) => {
     const cwd = createTempProject();
     const homeDir = createTempProject();
+    const sleeps: number[] = [];
+    let clock = 1_000;
     const spawnedDaemons: { readonly pid: number; exitCode: ExitCode | null }[] = [];
     let nextPid = 9101;
     const qaSeed: QaSeedDeps = {
-      now: () => 1_000,
+      now: () => clock,
       newRunId: () => RUN_ID,
       env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
       homeDir: DirectoryPathSchema.parse(homeDir),
@@ -1202,7 +1206,11 @@ describe('runCli の qa seed', () => {
           target.exitCode = ExitCodeSchema.parse(143);
         }
       },
-      sleep: () => okAsync(undefined),
+      sleep: (durationMs) => {
+        sleeps.push(durationMs);
+        clock += durationMs;
+        return okAsync(undefined);
+      },
       isInterrupted: () => false,
       extractFeatureMap: () =>
         ok(
@@ -1263,16 +1271,16 @@ describe('runCli の qa seed', () => {
           durationMs: 1,
           exitCode: 0,
           stdout:
-            params.name === 'docker-compose-ps'
-              ? 'postgres\n'
-              : params.name === 'git-rev-parse'
-                ? '1111111111111111111111111111111111111111'
-                : '',
+            {
+              'docker-compose-ps': 'postgres\n',
+              'docker-compose-port': '0.0.0.0:5439\n',
+              'git-rev-parse': '1111111111111111111111111111111111111111',
+            }[String(params.name)] ?? '',
           stderr: '',
         }),
       );
     const { io, read } = createCapturingIo(exec);
-    return { cwd, homeDir, io: { ...io, qaSeed, qa: qaSeed }, read };
+    return { cwd, homeDir, sleeps, io: { ...io, qaSeed, qa: qaSeed }, read };
   };
 
   it('--json は標準出力に JSON.parse 可能な keel.qa.seed/v1 だけを出し .keel/qa-seed.json に同じ内容を書く', async () => {
@@ -1358,6 +1366,89 @@ describe('runCli の qa seed', () => {
       expect.stringContaining('機械全体のロック ~/.keel/locks/port-3101.lock を奪いました'),
       '',
     ]);
+  });
+
+  it.each([
+    { subcommand: 'run', wait: ['--wait', '3'], waitedMs: 3_000 },
+    { subcommand: 'seed', wait: ['--wait', '3'], waitedMs: 3_000 },
+    { subcommand: 'run', wait: [], waitedMs: 0 },
+    { subcommand: 'seed', wait: [], waitedMs: 0 },
+  ])(
+    'qa $subcommand $wait は、使用中のロックを $waitedMs ミリ秒待ってから lane_busy (exit 5) で終わる',
+    async ({ subcommand, wait, waitedMs }) => {
+      const { cwd, homeDir, sleeps, io, read } = createSeedIo({ alivePids: [777] });
+      const locksDir = join(homeDir, '.keel', 'locks');
+      mkdirSync(locksDir, { recursive: true });
+      writeFileSync(
+        join(locksDir, 'port-3101.lock'),
+        JSON.stringify({
+          pid: 777,
+          runId: 'qr_20261231_080000_bbbb2222',
+          acquiredAt: '2026-12-31T08:00:00.000Z',
+        }),
+      );
+
+      await runCli(['qa', subcommand, '--json', '--cwd', cwd, ...wait], io);
+
+      const { stdout, exitCode } = read();
+      expect(exitCode).toBe(5);
+      expect(JSON.parse(stdout)).toMatchObject({ error: { code: 'lane_busy' } });
+      expect(sleeps.reduce((total, duration) => total + duration, 0)).toBe(waitedMs);
+    },
+  );
+
+  it.each(
+    ['run', 'seed'].flatMap((subcommand) =>
+      [
+        '--wait=',
+        '--wait=abc',
+        '--wait=-1',
+        '--wait=-0',
+        '--wait=1.5',
+        '--wait=1e3',
+        '--wait=86401',
+        '--wait=9007199254741',
+        '--wait=99999999999999999999999999',
+      ].map((wait) => ({ subcommand, wait })),
+    ),
+  )('qa $subcommand $wait は、QA を始めずに invalid_options (exit 2) を返す', async (params) => {
+    const { cwd, homeDir, io, read } = createSeedIo();
+
+    await runCli(['qa', params.subcommand, '--json', '--cwd', cwd, params.wait], io);
+
+    const { stdout, exitCode } = read();
+    expect(exitCode).toBe(2);
+    expect(JSON.parse(stdout)).toMatchObject({
+      command: `keel qa ${params.subcommand}`,
+      error: {
+        code: 'invalid_options',
+        message: expect.stringContaining('--wait には 0 から 86400 までの整数'),
+      },
+    });
+    expect([existsSync(join(cwd, '.keel')), existsSync(join(homeDir, '.keel'))]).toEqual([
+      false,
+      false,
+    ]);
+  });
+
+  it.each(['run', 'seed'])(
+    'qa %s --wait=86400 は、上限ちょうどなので QA を始める',
+    async (subcommand) => {
+      const { cwd, io, read } = createSeedIo();
+
+      await runCli(['qa', subcommand, '--json', '--cwd', cwd, '--wait=86400'], io);
+
+      expect(read().stdout).not.toContain('invalid_options');
+      expect(existsSync(join(cwd, '.keel'))).toBe(true);
+    },
+  );
+
+  it.each(['run', 'seed'])('qa %s の --help に、--wait の上限の秒数を出す', async (subcommand) => {
+    const { io, read } = createSeedIo();
+
+    await runCli(['qa', subcommand, '--help'], io);
+
+    expect(read().stdout).toContain('86400');
   });
 
   it('--json なしでは人間向けの要約を出力する', async () => {

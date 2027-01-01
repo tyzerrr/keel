@@ -100,6 +100,7 @@ export const QaErrorCodeSchema = z.enum([
   'port_in_use',
   'port_check_failed',
   'docker_unavailable',
+  'database_port_mismatch',
   'db_recreate_failed',
   'schema_push_failed',
   'web_build_failed',
@@ -991,6 +992,7 @@ export type QaDeps = {
   readonly sleep?: QaSleep;
   readonly isInterrupted?: QaIsInterrupted;
   readonly onNotice?: QaOnNotice;
+  readonly lockWaitMs?: DurationMs;
   readonly readinessTimeoutMs?: DurationMs;
   readonly readinessIntervalMs?: DurationMs;
   readonly teardownGraceMs?: DurationMs;
