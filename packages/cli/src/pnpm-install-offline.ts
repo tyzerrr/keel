@@ -7,6 +7,7 @@ import {
   type DependencySpecifiers,
   DependencySpecifiersSchema,
   InstalledProjectsSchema,
+  ListedProjectsSchema,
   type OfflineInstallDeps,
   type OfflineInstallError,
   type OfflineInstallParams,
@@ -23,17 +24,37 @@ const CLEAN_ENV_SCRIPT = [
   'exec /usr/bin/env -i "PATH=$PATH" "$@"',
 ].join('\n');
 
-const INSTALL_ARGS: readonly string[] = [
-  'install',
-  '--frozen-lockfile',
+const CONTAINED_SETTINGS: readonly string[] = [
   '--offline',
-  '--trust-lockfile',
   '--frozen-store',
   '--config.modules-dir=node_modules',
   '--config.virtual-store-dir=node_modules/.pnpm',
   '--config.enable-global-virtual-store=false',
   '--config.package-import-method=clone-or-copy',
 ];
+
+const LIST_ARGS: readonly string[] = [
+  'list',
+  '--recursive',
+  '--depth=-1',
+  '--json',
+  '--silent',
+  '--ignore-pnpmfile',
+  '--config.frozen-lockfile=true',
+  ...CONTAINED_SETTINGS,
+];
+
+const INSTALL_ARGS: readonly string[] = [
+  'install',
+  '--frozen-lockfile',
+  '--trust-lockfile',
+  ...CONTAINED_SETTINGS,
+];
+
+const LOCKFILE_NAME = /^pnpm-lock(?:\..+)?\.yaml$/;
+
+const UNSTORED_PACKAGE =
+  /^ {2}'?(@?[^@\n]+)@.*\n +resolution: \{.*(?:tarball: (?!["']?https?:\/\/)|type: git[,}])/gm;
 
 const INSTALLED_PROJECTS_FILE = 'node_modules/.pnpm-workspace-state-v1.json';
 
@@ -42,7 +63,7 @@ const PNPM_ERROR_CODE = /\bERR_PNPM_\w+/;
 const STORE_ERROR = /^ERR_PNPM_(?:NO_OFFLINE_\w+|FROZEN_STORE_NEEDS_BUILD)$/;
 
 const LOCKFILE_ERROR =
-  /^ERR_PNPM_(?:NO_LOCKFILE|OUTDATED_LOCKFILE|BROKEN_LOCKFILE|LOCKFILE_CONFIG_MISMATCH|LOCKFILE_MISSING_DEPENDENCY)$/;
+  /^ERR_PNPM_(?:NO_LOCKFILE|OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|BROKEN_LOCKFILE|LOCKFILE_CONFIG_MISMATCH|LOCKFILE_MISSING_DEPENDENCY)$/;
 
 const LOCAL_REFERENCE = /^(?:link|file):(.+)$/;
 
@@ -55,10 +76,14 @@ const newInstallError = (
 const describeCause = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
 
-const readJson = Result.fromThrowable(
-  (path: string): unknown => JSON.parse(readFileSync(path, 'utf8')),
+const parseJson = Result.fromThrowable((text: string): unknown => JSON.parse(text), describeCause);
+
+const readText = Result.fromThrowable(
+  (path: string): string => readFileSync(path, 'utf8'),
   describeCause,
 );
+
+const readJson = (path: string): Result<unknown, string> => readText(path).andThen(parseJson);
 
 const enterDirectory = (location: TreeLocation, name: string): TreeLocation => {
   if (name === 'node_modules' || (location === 'modules' && name.startsWith('@'))) {
@@ -78,6 +103,9 @@ const listReferenceSources = (
     }
     if (location === 'project' && entry.name === 'package.json') {
       return [{ kind: 'manifest', path }];
+    }
+    if (location === 'project' && LOCKFILE_NAME.test(entry.name)) {
+      return [{ kind: 'lockfile', path }];
     }
     return location === 'modules' ? [{ kind: 'installed', path }] : [];
   });
@@ -118,21 +146,38 @@ const inspectReferences = Result.fromThrowable(
   describeCause,
 );
 
-const listProjectsOutside = (directory: string): Result<readonly string[], string> =>
-  readJson(join(directory, INSTALLED_PROJECTS_FILE)).andThen((raw) =>
-    validateZodSchema(InstalledProjectsSchema, raw)
-      .mapErr((error) => error.message)
-      .andThen(
-        Result.fromThrowable((projects: readonly string[]): readonly string[] => {
-          const root = realpathSync(directory);
-          return projects
-            .filter((project) => project !== root && !project.startsWith(`${root}${sep}`))
-            .map((project) => relative(root, project));
-        }, describeCause),
+const listUnstoredPackages = (directory: string): Result<readonly string[], string> =>
+  Result.fromThrowable(
+    listReferenceSources,
+    describeCause,
+  )(directory)
+    .andThen((sources) =>
+      Result.combine(
+        sources.filter(({ kind }) => kind === 'lockfile').map(({ path }) => readText(path)),
       ),
-  );
+    )
+    .map((lockfiles) =>
+      lockfiles.flatMap((lockfile) =>
+        [...lockfile.matchAll(UNSTORED_PACKAGE)].map(([, name = '']) => name),
+      ),
+    );
 
-const classifyFailure = (result: CheckResult, output: string): OfflineInstallError => {
+const listOutside = Result.fromThrowable(
+  (directory: string, projects: readonly string[]): readonly string[] => {
+    const root = realpathSync(directory);
+    return projects
+      .map((project) => realpathSync(project))
+      .filter((project) => project !== root && !project.startsWith(`${root}${sep}`))
+      .map((project) => relative(root, project));
+  },
+  describeCause,
+);
+
+const joinOutput = (result: CheckResult): string =>
+  [result.stdout, result.stderr].filter((text) => text.length > 0).join('\n');
+
+const classifyFailure = (command: string, result: CheckResult): OfflineInstallError => {
+  const output = joinOutput(result);
   const code = PNPM_ERROR_CODE.exec(`${result.stderr}\n${result.stdout}`)?.[0] ?? 'コードなし';
   const detail = `${code}、exit ${result.exitCode}`;
   if (STORE_ERROR.test(code)) {
@@ -145,17 +190,70 @@ const classifyFailure = (result: CheckResult, output: string): OfflineInstallErr
   return LOCKFILE_ERROR.test(code)
     ? newInstallError(
         'LockfileMismatch',
-        `pnpm-lock.yaml が無いか、package.json と合いません（${detail}）`,
+        `pnpm-lock.yaml が無いか、package.json などと合いません（${detail}）`,
         output,
       )
-    : newInstallError('InstallFailed', `pnpm install が失敗しました（${detail}）`, output);
+    : newInstallError('InstallFailed', `pnpm ${command} が失敗しました（${detail}）`, output);
 };
+
+const newNotStartedError = (reason: string): OfflineInstallError =>
+  newInstallError(
+    'Unverifiable',
+    '書き出した場所か、pnpm の一覧を読めず、確かめられないので、install を始めていません',
+    reason,
+  );
+
+const verifySources = (directory: string): Result<void, OfflineInstallError> =>
+  listUnstoredPackages(directory)
+    .mapErr(newNotStartedError)
+    .andThen((names) =>
+      names.length === 0
+        ? ok(undefined)
+        : err(
+            newInstallError(
+              'UnsupportedSource',
+              `保存先だけでは入れられない依存があるので、install を始めていません: ${formatUntrustedNames(names)}。手元の tarball は pnpm が保存先に書き、Git の依存は pnpm が取りに行きます。レジストリの版か、ディレクトリを指す link: か file: に替えてください`,
+              '',
+            ),
+          ),
+    );
+
+const verifyProjects = (
+  directory: string,
+  result: CheckResult,
+): Result<void, OfflineInstallError> => {
+  if (!result.ok) {
+    return err(classifyFailure('list', result));
+  }
+  return parseJson(result.stdout)
+    .andThen((raw) => validateZodSchema(ListedProjectsSchema, raw).mapErr((error) => error.message))
+    .andThen((projects) => listOutside(directory, projects))
+    .mapErr((reason) => newNotStartedError(`${joinOutput(result)}\n${reason}`))
+    .andThen((outside) =>
+      outside.length === 0
+        ? ok(undefined)
+        : err(
+            newInstallError(
+              'ProjectOutside',
+              `ワークスペースに、書き出した場所の外のパッケージがあるので、install を始めていません: ${formatUntrustedNames(outside)}`,
+              joinOutput(result),
+            ),
+          ),
+    );
+};
+
+const listInstalledOutside = (directory: string): Result<readonly string[], string> =>
+  readJson(join(directory, INSTALLED_PROJECTS_FILE))
+    .andThen((raw) =>
+      validateZodSchema(InstalledProjectsSchema, raw).mapErr((error) => error.message),
+    )
+    .andThen((projects) => listOutside(directory, projects));
 
 const verifyInstalled = (
   directory: string,
   result: CheckResult,
 ): Result<void, OfflineInstallError> => {
-  const output = [result.stdout, result.stderr].filter((text) => text.length > 0).join('\n');
+  const output = joinOutput(result);
   const reject = (
     kind: OfflineInstallError['kind'],
     message: string,
@@ -169,12 +267,6 @@ const verifyInstalled = (
       ),
     );
 
-  if (EnvironmentExitCodeSchema.safeParse(result.exitCode).success) {
-    return reject(
-      'PnpmUnavailable',
-      `pnpm を実行できないか、時間内に終わりませんでした（exit ${result.exitCode}）。PATH に空か相対パスの区切りがあるときも、動かさずに止めます`,
-    );
-  }
   return inspectReferences(directory)
     .orElse(rejectUnverifiable)
     .andThen(({ missing, unreadable }) => {
@@ -185,10 +277,10 @@ const verifyInstalled = (
         );
       }
       if (!result.ok) {
-        return err(classifyFailure(result, output));
+        return err(classifyFailure('install', result));
       }
       return unreadable.length === 0
-        ? listProjectsOutside(directory).orElse(rejectUnverifiable)
+        ? listInstalledOutside(directory).orElse(rejectUnverifiable)
         : reject(
             'Unverifiable',
             `依存を読めない package.json があり、参照の先を確かめられません: ${formatUntrustedNames(unreadable)}`,
@@ -204,10 +296,11 @@ const verifyInstalled = (
     );
 };
 
-export const installOffline = (
+const runPnpm = (
   { directory, storeDir, homeDir }: OfflineInstallParams,
   deps: OfflineInstallDeps,
-): ResultAsync<void, OfflineInstallError> =>
+  args: readonly string[],
+): ResultAsync<CheckResult, OfflineInstallError> =>
   validateZodSchema(ExecParamsSchema, {
     name: 'pnpm',
     command: '/bin/sh',
@@ -219,7 +312,7 @@ export const installOffline = (
       `TMPDIR=${homeDir}`,
       'CI=1',
       'pnpm',
-      ...INSTALL_ARGS,
+      ...args,
       '--store-dir',
       storeDir,
     ],
@@ -230,4 +323,24 @@ export const installOffline = (
     .mapErr(({ cause }) =>
       newInstallError('PnpmUnavailable', 'pnpm を起動できませんでした', describeCause(cause)),
     )
-    .andThen((result) => verifyInstalled(directory, result));
+    .andThen((result) =>
+      EnvironmentExitCodeSchema.safeParse(result.exitCode).success
+        ? err(
+            newInstallError(
+              'PnpmUnavailable',
+              `pnpm を実行できないか、時間内に終わりませんでした（exit ${result.exitCode}）。PATH に空か相対パスの区切りがあるときも、動かさずに止めます`,
+              joinOutput(result),
+            ),
+          )
+        : ok(result),
+    );
+
+export const installOffline = (
+  params: OfflineInstallParams,
+  deps: OfflineInstallDeps,
+): ResultAsync<void, OfflineInstallError> =>
+  verifySources(params.directory)
+    .asyncAndThen(() => runPnpm(params, deps, LIST_ARGS))
+    .andThen((result) => verifyProjects(params.directory, result))
+    .andThen(() => runPnpm(params, deps, INSTALL_ARGS))
+    .andThen((result) => verifyInstalled(params.directory, result));

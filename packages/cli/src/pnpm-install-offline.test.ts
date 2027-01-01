@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -12,11 +13,22 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { newInternalError } from '@keel/runtime';
 import { errAsync, okAsync } from 'neverthrow';
-import { afterAll, afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import { type AbsoluteDirectoryPath, AbsoluteDirectoryPathSchema } from './exported-tree.type.ts';
 import { installOffline } from './pnpm-install-offline.ts';
 import {
@@ -89,8 +101,17 @@ const finishInstalled = (
   return finishWith(0);
 };
 
+const isListing = (params: ExecParams): boolean => params.args.some((arg) => arg === 'list');
+
+const answerListing =
+  (listed: string, exec: ExecRunner): ExecRunner =>
+  (params) =>
+    isListing(params) ? okAsync(newExecResult(0, { stdout: listed })) : exec(params);
+
 const installWith = (directory: string, exec: ExecRunner) =>
-  installOffline(newParams(directory), { exec });
+  installOffline(newParams(directory), {
+    exec: exec === runExec ? exec : answerListing('[]', exec),
+  });
 
 const expectFailure = async (
   directory: string,
@@ -174,8 +195,9 @@ describe('installOffline (本物の pnpm)', () => {
         results.push(result.exitCode);
         return result;
       });
-    const error = await expectFailure(directory, exec, 'LinkTargetMissing');
-    expect(results).toEqual([0]);
+    const error = (await installOffline(newParams(directory), { exec }))._unsafeUnwrapErr();
+    expect(error.kind).toBe('LinkTargetMissing');
+    expect(results).toEqual([0, 0]);
     expect(error.message).toContain('packages/a/package.json の linked');
   });
 
@@ -205,115 +227,263 @@ describe('installOffline (本物の pnpm)', () => {
     expect(error.message).toContain('"packages/a/node_modules/linked"');
   });
 
-  const createStocked = (workspace: string) => {
-    const root = createTempDir();
-    const source = join(root, 'source');
-    placeJson(join(source, 'package/package.json'), { name: 'stocked', version: '1.0.0' });
+  const pack = (name: string, tarball: string): Buffer => {
+    const source = createTempDir();
+    placeJson(join(source, 'package/package.json'), { name, version: '1.0.0' });
     place(join(source, 'package/index.js'), 'export {};\n');
-    const directory = join(root, 'parent/app');
-    placeJson(join(directory, 'package.json'), {
-      name: 'root',
-      private: true,
-      dependencies: { stocked: 'file:stocked.tgz' },
-    });
-    execFileSync('tar', ['-czf', join(directory, 'stocked.tgz'), '-C', source, 'package']);
-    place(join(directory, 'pnpm-workspace.yaml'), workspace);
-    const params = newParams(directory);
-    const seed = (): void => {
-      execFileSync(
-        '/usr/bin/env',
-        [
-          '-i',
-          `PATH=${process.env['PATH'] ?? ''}`,
-          `HOME=${createTempDir()}`,
-          'pnpm',
-          'install',
-          '--no-frozen-lockfile',
-          '--offline',
-          '--store-dir',
-          params.storeDir,
-        ],
-        { cwd: directory, stdio: 'ignore' },
+    place(
+      join(source, 'package/pnpmfile.cjs'),
+      `require('node:fs').writeFileSync(${JSON.stringify(`${tarball}.executed`)}, '');`,
+    );
+    mkdirSync(dirname(tarball), { recursive: true });
+    execFileSync('tar', ['-czf', tarball, '-C', source, 'package']);
+    return readFileSync(tarball);
+  };
+
+  const integrityOf = (content: Buffer): string =>
+    `sha512-${createHash('sha512').update(content).digest('base64')}`;
+
+  const servePackage = async (name: string) => {
+    const content = pack(name, join(createTempDir(), `${name}.tgz`));
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(request.url ?? '');
+      const origin = `http://${request.headers.host}`;
+      response.end(
+        request.url?.endsWith('.tgz') === true
+          ? content
+          : JSON.stringify({
+              name,
+              'dist-tags': { latest: '1.0.0' },
+              time: { '1.0.0': '2020-01-01T00:00:00.000Z' },
+              versions: {
+                '1.0.0': {
+                  name,
+                  version: '1.0.0',
+                  dist: {
+                    integrity: integrityOf(content),
+                    tarball: `${origin}/${name}/-/${name}-1.0.0.tgz`,
+                  },
+                },
+              },
+            }),
       );
-      rmSync(join(directory, 'node_modules'), { recursive: true });
-    };
-    return { directory, parent: dirname(directory), params, seed };
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    onTestFinished(() => {
+      server.close();
+      server.closeAllConnections();
+    });
+    const address = server.address();
+    const registry = `http://127.0.0.1:${typeof address === 'object' ? address?.port : ''}`;
+    return { registry, requests };
+  };
+
+  const prepareInstalled = async (params: OfflineInstallParams): Promise<void> => {
+    await promisify(execFile)(
+      '/usr/bin/env',
+      [
+        '-i',
+        `PATH=${process.env['PATH'] ?? ''}`,
+        `HOME=${createTempDir()}`,
+        'pnpm',
+        'install',
+        '--no-frozen-lockfile',
+        '--ignore-pnpmfile',
+        '--store-dir',
+        params.storeDir,
+      ],
+      { cwd: params.directory },
+    );
   };
 
   const listFiles = (directory: string): readonly string[] =>
     execFileSync('find', [directory], { encoding: 'utf8' }).split('\n').toSorted();
 
-  it('ツリーの設定が、置き場・保存先の共有・ハードリンクを指定していても、外と保存先に書かない', async () => {
-    const { directory, parent, params, seed } = createStocked('packages: []\n');
-    seed();
+  const recordCommands = () => {
+    const commands: string[] = [];
+    const exec: ExecRunner = (params) => {
+      commands.push(isListing(params) ? 'list' : 'install');
+      return runExec(params);
+    };
+    return { commands, exec };
+  };
+
+  it('ツリーの設定が、置き場・保存先の共有・ハードリンクを指定していても、外と保存先に書かず、取りにも行かない', async () => {
+    const { registry, requests } = await servePackage('stocked');
+    const directory = join(createTempDir(), 'app');
+    placeJson(join(directory, 'package.json'), {
+      name: 'root',
+      private: true,
+      dependencies: { stocked: '1.0.0' },
+    });
+    place(join(directory, '.npmrc'), `registry=${registry}\n`);
+    const workspace = place(join(directory, 'pnpm-workspace.yaml'), 'packages: []\n');
+    const params = newParams(directory);
+    await prepareInstalled(params);
+    rmSync(join(directory, 'node_modules'), { recursive: true });
     place(
-      join(directory, 'pnpm-workspace.yaml'),
+      workspace,
       'packages: []\nmodulesDir: ../modules\nvirtualStoreDir: ../virtual\nenableGlobalVirtualStore: true\npackageImportMethod: hardlink\n',
     );
     const stored = listFiles(params.storeDir);
+    const requested = requests.length;
+    expect(requested).toBeGreaterThan(0);
 
     (await installOffline(params, { exec: runExec }))._unsafeUnwrap();
-    expect(readdirSync(parent)).toEqual(['app']);
+    expect(requests).toHaveLength(requested);
+    expect(readdirSync(dirname(directory))).toEqual(['app']);
     expect(listFiles(params.storeDir)).toEqual(stored);
     const installed = realpathSync(join(directory, 'node_modules/stocked/index.js'));
     expect(installed.startsWith(`${directory}/node_modules/.pnpm/`)).toBe(true);
     expect(statSync(installed).nlink).toBe(1);
   });
 
-  it('ワークスペースが外のパッケージを含むなら、成功にしない', async () => {
-    const { directory, parent, params, seed } = createStocked('packages:\n  - ../other\n');
-    placeJson(join(parent, 'other/package.json'), {
-      name: 'other',
-      dependencies: { stocked: 'file:../app/stocked.tgz' },
+  it('保存先に無い手元の tarball に依存していたら、install を始めず、保存先に書かない', async () => {
+    const directory = createTempDir();
+    pack('fresh', join(directory, 'fresh.tgz'));
+    placeJson(join(directory, 'package.json'), {
+      name: 'root',
+      private: true,
+      dependencies: { fresh: 'file:fresh.tgz' },
     });
-    seed();
+    place(join(directory, 'pnpm-workspace.yaml'), 'packages: []\n');
+    await prepareInstalled(newParams(directory));
+    rmSync(join(directory, 'node_modules'), { recursive: true });
 
-    const error = (await installOffline(params, { exec: runExec }))._unsafeUnwrapErr();
-    expect(error.kind).toBe('ProjectOutside');
-    expect(error.message).toContain('"../other"');
-    expect(error.message).not.toContain(directory);
+    const { commands, exec } = recordCommands();
+    const params = newParams(directory);
+    const error = (await installOffline(params, { exec }))._unsafeUnwrapErr();
+    expect(error.kind).toBe('UnsupportedSource');
+    expect(error.message).toContain('`"fresh"`');
+    expect(commands).toEqual([]);
+    expect(existsSync(params.storeDir)).toBe(false);
   });
+
+  it('pnpm の設定用の依存が手元の tarball で、lockfile に無くても、保存先に書かず、lockfile も直さない', async () => {
+    const directory = createTempDir();
+    const integrity = integrityOf(pack('config', join(directory, 'config.tgz')));
+    placeJson(join(directory, 'package.json'), { name: 'root', private: true });
+    place(
+      join(directory, 'pnpm-workspace.yaml'),
+      `packages: []\nconfigDependencies:\n  config:\n    integrity: 1.0.0+${integrity}\n    tarball: file:config.tgz\n`,
+    );
+    const params = newParams(directory);
+    const before = listFiles(directory);
+
+    const { commands, exec } = recordCommands();
+    const error = (await installOffline(params, { exec }))._unsafeUnwrapErr();
+    expect(error.kind).toBe('LockfileMismatch');
+    expect(commands).toEqual(['list']);
+    expect(listFiles(directory)).toEqual(before);
+    expect(existsSync(params.storeDir)).toBe(false);
+  });
+
+  it.each([
+    { name: '1 つの lockfile', workspace: '' },
+    { name: 'パッケージごとの lockfile', workspace: 'sharedWorkspaceLockfile: false\n' },
+  ])(
+    '$name のワークスペースが外のパッケージを含むなら、案件のコードを動かさず、外に何も書かずに止める',
+    async ({ workspace }) => {
+      const parent = createTempDir();
+      const directory = join(parent, 'app');
+      const other = join(parent, 'other');
+      const marker = join(createTempDir(), 'executed');
+      const mark = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, '');`;
+      placeJson(join(directory, 'package.json'), {
+        name: 'root',
+        private: true,
+        scripts: Object.fromEntries(
+          ['preinstall', 'prepare', 'pnpm:devPreinstall', 'prelist', 'list'].map((script) => [
+            script,
+            `touch '${marker}'`,
+          ]),
+        ),
+      });
+      placeJson(join(other, 'package.json'), {
+        name: 'other',
+        dependencies: { linked: 'link:../linked' },
+      });
+      placeJson(join(parent, 'linked/package.json'), { name: 'linked', version: '1.0.0' });
+      place(join(directory, 'pnpm-workspace.yaml'), `packages:\n  - ../other\n${workspace}`);
+      await prepareInstalled(newParams(directory));
+      expect(existsSync(join(other, 'node_modules/linked'))).toBe(true);
+      rmSync(join(directory, 'node_modules'), { recursive: true });
+      rmSync(join(other, 'node_modules'), { recursive: true });
+      rmSync(marker);
+      place(join(directory, '.pnpmfile.cjs'), mark);
+      const before = listFiles(parent);
+
+      const { commands, exec } = recordCommands();
+      const params = newParams(directory);
+      const error = (await installOffline(params, { exec }))._unsafeUnwrapErr();
+      expect(error.kind).toBe('ProjectOutside');
+      expect(error.message).toContain('"../other"');
+      expect(error.message).toContain('install を始めていません');
+      expect(error.message).not.toContain(directory);
+      expect(commands).toEqual(['list']);
+      expect(listFiles(parent)).toEqual(before);
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(params.storeDir)).toBe(false);
+    },
+  );
 });
 
 describe('installOffline (起動のしかた)', () => {
-  it('決めた引数と、書き出した場所で、pnpm を 1 回だけ起動する', async () => {
+  const CONTAINED_SETTINGS = [
+    '--offline',
+    '--frozen-store',
+    '--config.modules-dir=node_modules',
+    '--config.virtual-store-dir=node_modules/.pnpm',
+    '--config.enable-global-virtual-store=false',
+    '--config.package-import-method=clone-or-copy',
+  ];
+  const LIST_ARGS = [
+    'list',
+    '--recursive',
+    '--depth=-1',
+    '--json',
+    '--silent',
+    '--ignore-pnpmfile',
+    '--config.frozen-lockfile=true',
+    ...CONTAINED_SETTINGS,
+  ];
+  const INSTALL_ARGS = ['install', '--frozen-lockfile', '--trust-lockfile', ...CONTAINED_SETTINGS];
+
+  it('決めた引数と、書き出した場所で、一覧と install を 1 回ずつ起動する', async () => {
     const calls: ExecParams[] = [];
     const params = newParams(createTempDir());
+    const exec = answerListing('[]', finishInstalled(params.directory));
     await installOffline(params, {
       exec: (received) => {
         calls.push(received);
-        return finishInstalled(params.directory)(received);
+        return exec(received);
       },
     });
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.cwd).toBe(params.directory);
-    expect(calls[0]).not.toHaveProperty('passEnv');
-    expect(calls[0]?.args.slice(-12)).toEqual([
-      'pnpm',
-      'install',
-      '--frozen-lockfile',
-      '--offline',
-      '--trust-lockfile',
-      '--frozen-store',
-      '--config.modules-dir=node_modules',
-      '--config.virtual-store-dir=node_modules/.pnpm',
-      '--config.enable-global-virtual-store=false',
-      '--config.package-import-method=clone-or-copy',
-      '--store-dir',
-      params.storeDir,
-    ]);
+    expect(calls.map(({ args }) => args.slice(args.findIndex((arg) => arg === 'pnpm')))).toEqual(
+      [LIST_ARGS, INSTALL_ARGS].map((args) => ['pnpm', ...args, '--store-dir', params.storeDir]),
+    );
+    calls.forEach((call) => {
+      expect(call.cwd).toBe(params.directory);
+      expect(call).not.toHaveProperty('passEnv');
+    });
   });
 
   it('実行の口が余分な環境変数を通しても、PATH・HOME・TMPDIR・CI だけを渡す', async () => {
     const params = newParams(createTempDir());
     const bin = createTempDir();
-    chmodSync(
-      place(
-        join(bin, 'pnpm'),
-        '#!/bin/sh\n/usr/bin/env >"$HOME/env"\necho "$@" >"$HOME/args"\nmkdir node_modules\necho "{\\"projects\\":{}}" >node_modules/.pnpm-workspace-state-v1.json\n',
-      ),
-      0o755,
-    );
+    const script = [
+      '#!/bin/sh',
+      '/usr/bin/env >"$HOME/env-$1"',
+      'echo "$@" >"$HOME/args-$1"',
+      '[ "$1" = list ] && echo "[]" && exit 0',
+      'mkdir node_modules',
+      `echo '{"projects":{}}' >${STATE_FILE}`,
+      '',
+    ].join('\n');
+    chmodSync(place(join(bin, 'pnpm'), script), 0o755);
     const path = `${bin}:${process.env['PATH'] ?? ''}`;
     const leaked = ['XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'npm_config_offline', 'PNPM_HOME'];
     vi.stubEnv('PATH', path);
@@ -326,16 +496,18 @@ describe('installOffline (起動のしかた)', () => {
       await installOffline(params, { exec: (received) => runExec({ ...received, passEnv }) })
     )._unsafeUnwrap();
     const addedByShell = /^(?:PWD|OLDPWD|SHLVL|_)=/;
-    expect(
-      readFileSync(join(params.homeDir, 'env'), 'utf8')
-        .trim()
-        .split('\n')
-        .filter((line) => !addedByShell.test(line))
-        .toSorted(),
-    ).toEqual(['CI=1', `HOME=${params.homeDir}`, `PATH=${path}`, `TMPDIR=${params.homeDir}`]);
-    expect(readFileSync(join(params.homeDir, 'args'), 'utf8')).toBe(
-      `install --frozen-lockfile --offline --trust-lockfile --frozen-store --config.modules-dir=node_modules --config.virtual-store-dir=node_modules/.pnpm --config.enable-global-virtual-store=false --config.package-import-method=clone-or-copy --store-dir ${params.storeDir}\n`,
-    );
+    [LIST_ARGS, INSTALL_ARGS].forEach((args) => {
+      expect(
+        readFileSync(join(params.homeDir, `env-${args[0]}`), 'utf8')
+          .trim()
+          .split('\n')
+          .filter((line) => !addedByShell.test(line))
+          .toSorted(),
+      ).toEqual(['CI=1', `HOME=${params.homeDir}`, `PATH=${path}`, `TMPDIR=${params.homeDir}`]);
+      expect(readFileSync(join(params.homeDir, `args-${args[0]}`), 'utf8')).toBe(
+        `${args.join(' ')} --store-dir ${params.storeDir}\n`,
+      );
+    });
   });
 
   it('PATH が空でも、書き出した場所に置かれた pnpm を動かさずに止める', async () => {
@@ -395,6 +567,7 @@ describe('installOffline (失敗の種類)', () => {
     { code: 'NO_OFFLINE_META', kind: 'StoreIncomplete' as const },
     { code: 'FROZEN_STORE_NEEDS_BUILD', kind: 'StoreIncomplete' as const },
     { code: 'OUTDATED_LOCKFILE', kind: 'LockfileMismatch' as const },
+    { code: 'FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE', kind: 'LockfileMismatch' as const },
     { code: 'NO_LOCKFILE', kind: 'LockfileMismatch' as const },
     { code: 'LOCKFILE_CONFIG_MISMATCH', kind: 'LockfileMismatch' as const },
     { code: 'BROKEN_LOCKFILE', kind: 'LockfileMismatch' as const },
@@ -443,6 +616,7 @@ describe('installOffline (失敗の種類)', () => {
     const directory = createTempDir();
     const exec = finishWith(3, { stdout: `in ${directory}`, stderr: 'boom' });
     const error = await expectFailure(directory, exec, 'InstallFailed');
+    expect(error.message).toContain('pnpm install が失敗しました');
     expect(error.message).toContain('exit 3');
     expect(error.message).not.toContain('boom');
     expect(error.unredactedOutput).toBe(`in ${directory}\nboom`);
@@ -466,6 +640,198 @@ describe('installOffline (失敗の種類)', () => {
       'LockfileMismatch',
     );
   });
+});
+
+describe('installOffline (始める前の確かめ)', () => {
+  const lockWith = (key: string, resolution: string): string =>
+    `lockfileVersion: '9.0'\n\npackages:\n\n  first@1.0.0:\n    resolution: {integrity: sha512-x}\n\n  ${key}:\n    resolution: ${resolution}\n    version: 1.0.0\n\nsnapshots:\n\n  first@1.0.0:\n    dependencies:\n      tarball: 1.0.0\n`;
+
+  const expectNotStarted = async (
+    directory: string,
+    listed: string,
+    kind: OfflineInstallError['kind'],
+  ): Promise<OfflineInstallError> => {
+    const installs: ExecParams[] = [];
+    const exec = answerListing(listed, (params) => {
+      installs.push(params);
+      return finishInstalled(directory)(params);
+    });
+    const error = (await installOffline(newParams(directory), { exec }))._unsafeUnwrapErr();
+    expect(error.kind).toBe(kind);
+    expect(error.message).toContain('install を始めていません');
+    expect(error.message).not.toContain(directory);
+    expect(installs).toEqual([]);
+    return error;
+  };
+
+  it.each([
+    {
+      name: '手元の tarball',
+      key: 'one@file:one.tgz',
+      resolution: '{integrity: sha512-x, tarball: file:one.tgz}',
+    },
+    {
+      name: '引用符の付いた tarball',
+      key: "'one@file:a: b.tgz'",
+      resolution: "{integrity: sha512-x, tarball: 'file:a: b.tgz'}",
+    },
+    {
+      name: '先に書かれた tarball',
+      key: 'one@file:one.tgz',
+      resolution: '{tarball: file:one.tgz}',
+    },
+    {
+      name: 'Git',
+      key: 'one@git+https://x.invalid/one.git#abc',
+      resolution: '{commit: abc, repo: https://x.invalid/one.git, type: git}',
+    },
+    {
+      name: '一部だけを使う Git',
+      key: 'one@git+https://x.invalid/one.git#abc&path:/p',
+      resolution: '{commit: abc, path: /p, repo: https://x.invalid/one.git, type: git, x: y}',
+    },
+  ])(
+    'lockfile に$nameの依存があれば、名前だけを示して、始めずに止める',
+    async ({ key, resolution }) => {
+      const directory = createTempDir();
+      place(join(directory, 'pnpm-lock.yaml'), lockWith(key, resolution));
+      const { message } = await expectNotStarted(directory, '[]', 'UnsupportedSource');
+      expect(message).toContain('始めていません: `"one"`。');
+    },
+  );
+
+  it('スコープ付きの名前と、重ねた文書と、下の階層や枝ごとの lockfile も見る', async () => {
+    const directory = createTempDir();
+    const local = '{integrity: sha512-x, tarball: file:x.tgz}';
+    place(
+      join(directory, 'pnpm-lock.yaml'),
+      `---\n${lockWith("'@s/one@1.0.0'", local)}\n---\n${lockWith('two@file:x.tgz', local)}`,
+    );
+    place(join(directory, 'pnpm-lock.topic.yaml'), lockWith('three@file:x.tgz', local));
+    place(join(directory, 'packages/a/pnpm-lock.yaml'), lockWith('four@file:x.tgz', local));
+    const { message } = await expectNotStarted(directory, '[]', 'UnsupportedSource');
+    ['@s/one', 'two', 'three', 'four'].forEach((name) => {
+      expect(message).toContain(`\`"${name}"\``);
+    });
+    expect(message).not.toContain('first');
+  });
+
+  it.each([
+    { name: 'レジストリの版', resolution: '{integrity: sha512-x}' },
+    {
+      name: '取り寄せ済みの tarball',
+      resolution: '{integrity: sha512-x, tarball: https://x.invalid/one.tgz}',
+    },
+    {
+      name: '引用符の付いた取り寄せ済みの tarball',
+      resolution: "{tarball: 'http://x.invalid/one.tgz'}",
+    },
+    { name: 'ディレクトリ', resolution: '{directory: ../one, type: directory}' },
+    {
+      name: '説明の中の同じ言葉',
+      resolution: "{integrity: sha512-x}\n    deprecated: 'x, tarball: file:x, type: git}'",
+    },
+  ])('$nameの依存は通す', async ({ resolution }) => {
+    const directory = createTempDir();
+    place(join(directory, 'pnpm-lock.yaml'), lockWith('one@1.0.0', resolution));
+    place(
+      join(directory, 'pnpm-lockfile.yaml'),
+      lockWith('two@file:x.tgz', '{tarball: file:x.tgz}'),
+    );
+    place(
+      join(directory, 'my-pnpm-lock.yaml'),
+      lockWith('two@file:x.tgz', '{tarball: file:x.tgz}'),
+    );
+    place(
+      join(directory, 'pnpm-lock.yaml.bak'),
+      lockWith('two@file:x.tgz', '{tarball: file:x.tgz}'),
+    );
+    place(
+      join(directory, 'node_modules/dep/pnpm-lock.yaml'),
+      lockWith('two@file:x.tgz', '{tarball: file:x.tgz}'),
+    );
+    expect(
+      (await installWith(directory, finishInstalled(directory)))._unsafeUnwrap(),
+    ).toBeUndefined();
+  });
+
+  it('lockfile か場所を読めないなら、始めずに、確かめられないと伝える', async () => {
+    const directory = createTempDir();
+    symlinkSync('missing', join(directory, 'pnpm-lock.yaml'));
+    const error = await expectNotStarted(directory, '[]', 'Unverifiable');
+    expect(error.unredactedOutput).toContain('ENOENT');
+    await expectNotStarted(join(directory, 'gone'), '[]', 'Unverifiable');
+  });
+
+  it('一覧に外の場所があれば、途中のリンクをたどって見分け、始めずに止める', async () => {
+    const parent = createTempDir();
+    const directory = join(parent, 'app');
+    ['app/packages/a', 'app-2', 'linked'].forEach((path) => {
+      mkdirSync(join(parent, path), { recursive: true });
+    });
+    symlinkSync('../../linked', join(directory, 'packages/b'));
+    const listed = JSON.stringify(
+      [
+        directory,
+        join(directory, 'packages/a'),
+        join(directory, 'packages/b'),
+        `${directory}-2`,
+      ].map((path) => ({ name: 'x', path })),
+    );
+    const { message } = await expectNotStarted(directory, listed, 'ProjectOutside');
+    expect(message).toContain('始めていません: `"../linked"`, `"../app-2"`');
+    expect(message).not.toContain('packages');
+  });
+
+  it('渡された場所の途中がリンクでも、一覧が書き出した場所の中だけなら、install へ進む', async () => {
+    const directory = createTempDir();
+    const linked = join(createTempDir(), 'linked');
+    symlinkSync(directory, linked);
+    const exec = answerListing(
+      JSON.stringify([{ name: 'root', path: directory }]),
+      finishInstalled(directory),
+    );
+    expect((await installOffline(newParams(linked), { exec }))._unsafeUnwrap()).toBeUndefined();
+  });
+
+  it.each([
+    { name: '空', listed: '' },
+    { name: 'JSON ではない', listed: 'Installing' },
+    { name: '形が違う', listed: '[{"name":"x"}]' },
+    { name: '無い場所を指す', listed: '[{"path":"/missing/project"}]' },
+  ])('一覧が$nameなら、始めずに、確かめられないと伝える', async ({ listed }) => {
+    const error = await expectNotStarted(createTempDir(), listed, 'Unverifiable');
+    expect(error.unredactedOutput).toContain(listed);
+  });
+
+  it.each([
+    {
+      exitCode: 1,
+      stderr: 'Error: ERR_PNPM_X',
+      text: 'pnpm list が失敗しました',
+      kind: 'InstallFailed' as const,
+    },
+    {
+      exitCode: 1,
+      stderr: 'Error: ERR_PNPM_NO_OFFLINE_TARBALL',
+      text: 'pnpm の保存先に',
+      kind: 'StoreIncomplete' as const,
+    },
+    { exitCode: 124, stderr: '', text: 'exit 124', kind: 'PnpmUnavailable' as const },
+  ])(
+    '一覧が終了コード $exitCode（$stderr）で失敗したら、$kind で止め、install を始めない',
+    async ({ exitCode, stderr, text, kind }) => {
+      const calls: ExecParams[] = [];
+      const exec: ExecRunner = (params) => {
+        calls.push(params);
+        return finishWith(exitCode, { stdout: '[]', stderr })(params);
+      };
+      const error = (await installOffline(newParams(createTempDir()), { exec }))._unsafeUnwrapErr();
+      expect(error.kind).toBe(kind);
+      expect(calls.map(isListing)).toEqual([true]);
+      expect(error.message).toContain(text);
+    },
+  );
 });
 
 describe('installOffline (参照の先)', () => {
@@ -613,20 +979,30 @@ describe('installOffline (参照の先)', () => {
 
   it('ワークスペースの外のパッケージに書いたという記録があれば、名前を示して止める', async () => {
     const directory = createTempDir();
-    const exec = finishInstalled(directory, [
+    const projects = [
       directory,
       join(directory, 'packages/a'),
       `${directory}-2`,
       dirname(directory),
-    ]);
+    ];
+    projects.forEach((project) => {
+      mkdirSync(project, { recursive: true });
+    });
+    const exec = finishInstalled(directory, projects);
     const { message } = await expectFailure(directory, exec, 'ProjectOutside');
+    expect(message).toContain('そこにも書き込みました');
     expect(message).toContain(`\`"../${basename(directory)}-2"\`, \`".."\``);
     expect(message).not.toContain('packages/a');
   });
 
-  it('書き出した場所を読めないなら、確かめられないと伝える', async () => {
-    const directory = join(createTempDir(), 'gone');
-    const error = await expectFailure(directory, finishWith(0), 'Unverifiable');
+  it('install の間に場所が消えたら、確かめられないと伝える', async () => {
+    const directory = createTempDir();
+    const exec: ExecRunner = (params) => {
+      rmSync(directory, { recursive: true });
+      return finishWith(0)(params);
+    };
+    const error = await expectFailure(directory, exec, 'Unverifiable');
+    expect(error.message).toContain('install は終わりましたが');
     expect(error.unredactedOutput).toContain('ENOENT');
   });
 

@@ -36,6 +36,10 @@ export const DependencySpecifiersSchema = z
 
 export type DependencySpecifiers = z.infer<typeof DependencySpecifiersSchema>;
 
+export const ListedProjectsSchema = z
+  .array(z.object({ path: z.string() }))
+  .transform((projects) => projects.map(({ path }) => path));
+
 export const InstalledProjectsSchema = z
   .object({ projects: z.record(z.string(), z.unknown()) })
   .transform(({ projects }) => Object.keys(projects));
@@ -45,7 +49,7 @@ export const TreeLocationSchema = z.enum(['project', 'modules', 'dependency']);
 export type TreeLocation = z.infer<typeof TreeLocationSchema>;
 
 export const ReferenceSourceSchema = z
-  .object({ kind: z.enum(['manifest', 'installed']), path: z.string() })
+  .object({ kind: z.enum(['manifest', 'lockfile', 'installed']), path: z.string() })
   .readonly();
 
 export type ReferenceSource = z.infer<typeof ReferenceSourceSchema>;
@@ -54,6 +58,7 @@ export const OfflineInstallErrorSchema = z
   .object({
     kind: z.enum([
       'PnpmUnavailable',
+      'UnsupportedSource',
       'StoreIncomplete',
       'LockfileMismatch',
       'LinkTargetMissing',
