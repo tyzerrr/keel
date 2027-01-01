@@ -10,6 +10,7 @@ import {
   QaShaSchema,
 } from './qa.type.ts';
 import { readQaReportAttempts } from './qa-attempts-report.ts';
+import { GITHUB_ENV_NAMES } from './qa-gh.ts';
 import { readQaLocalPaths, redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
@@ -63,16 +64,6 @@ import {
 const COMMAND_TIMEOUT_MS = 60_000;
 
 const MAX_LISTED_ITEMS = 5;
-
-const GITHUB_ENV_NAMES: readonly string[] = [
-  'GH_TOKEN',
-  'GITHUB_TOKEN',
-  'GH_ENTERPRISE_TOKEN',
-  'GITHUB_ENTERPRISE_TOKEN',
-  'GH_HOST',
-  'GH_CONFIG_DIR',
-  'XDG_CONFIG_HOME',
-];
 
 const NOT_ANCESTOR_EXIT_CODE = 1;
 

@@ -80,6 +80,14 @@ const createLintProject = (): string => {
   return dir;
 };
 
+const createShapedProject = (): string => {
+  const dir = createLintProject();
+  writeFileSync(join(dir, 'keel.config.json'), '{}');
+  mkdirSync(join(dir, 'apps', 'api'), { recursive: true });
+  mkdirSync(join(dir, 'apps', 'web'));
+  return dir;
+};
+
 const createCapturingIo = (
   exec?: ExecRunner,
 ): {
@@ -558,8 +566,13 @@ export const Route = createFileRoute('/invoices')({
       line: '  - ls-lint: SKIP (0ms) 対象外 です (理由)\n',
     },
     {
-      context: '空白と改行だけの',
-      reason: ' \n\t',
+      context: '前後に空白や改行のある',
+      reason: ' 対象外です\n',
+      line: '  - ls-lint: SKIP (0ms) 対象外です\n',
+    },
+    {
+      context: '色付けの制御文字列だけの',
+      reason: '\u001b[0m',
       line: '  - ls-lint: SKIP (0ms)\n',
     },
   ])('$context 理由でも SKIP の行を 1 行で表示する', async ({ reason, line }) => {
@@ -645,6 +658,151 @@ export const Route = createFileRoute('/invoices')({
     expect(stdout).toContain('  - test: FAIL (4ms)\n');
     expect(stderr).toContain('test failed');
   });
+
+  it.each([
+    { command: 'lint', name: 'project-shape' },
+    { command: 'verify', name: 'lint:project-shape' },
+  ])(
+    '$command で --json を省略すると $name の予告を PASS の行に 1 行で表示する',
+    async ({ command, name }) => {
+      const cwd = createShapedProject();
+      mkdirSync(join(cwd, 'services'));
+      writeFileSync(join(cwd, 'services', 'a.ts'), 'export {};\n');
+      mkdirSync(join(cwd, 'to\n\u0007ols'));
+      writeFileSync(join(cwd, 'to\n\u0007ols', 'b.ts'), 'export {};\n');
+      const { io, read } = createCapturingIo(passingExec);
+
+      const result = await runCli([command, '--cwd', cwd], io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      expect(read().stdout.split('\n')).toContain(
+        `  - ${name}: PASS (0ms) 次の minor から失敗になります: services: ここにソースは置けません (services/a.ts)。使える場所: apps, packages, e2e, scripts / to ols: ここにソースは置けません (to ols/b.ts)。使える場所: apps, packages, e2e, scripts`,
+      );
+    },
+  );
+
+  it('予告が無い project-shape と、標準出力のある成功したツールの行には何も足さない', async () => {
+    const cwd = createShapedProject();
+    const { io, read } = createCapturingIo((params) =>
+      okAsync(
+        newCheckResult({
+          name: params.name,
+          ok: true,
+          durationMs: 1,
+          exitCode: 0,
+          stdout: 'ツールの出力',
+          stderr: '',
+        }),
+      ),
+    );
+
+    const result = await runCli(['lint', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(read()).toEqual({
+      stdout: [
+        '[keel lint] PASS',
+        '  - project-shape: PASS (0ms)',
+        '  - biome: PASS (1ms)',
+        '  - oxlint: PASS (1ms)',
+        '  - eslint: PASS (1ms)',
+        '  - dependency-cruiser: PASS (1ms)',
+        '  - ls-lint: PASS (1ms)',
+        '',
+      ].join('\n'),
+      stderr: '',
+      exitCode: 0,
+    });
+  });
+
+  it('verify でも、標準出力のある成功した検査の行には何も足さない', async () => {
+    const cwd = createShapedProject();
+    writeFileSync(
+      join(cwd, 'package.json'),
+      JSON.stringify({ scripts: { typecheck: 'tsc', test: 'vitest' } }),
+    );
+    const { io, read } = createCapturingIo((params) =>
+      okAsync(
+        newCheckResult({
+          name: params.name,
+          ok: true,
+          durationMs: 1,
+          exitCode: 0,
+          stdout: 'ツールの出力',
+          stderr: '',
+        }),
+      ),
+    );
+
+    const result = await runCli(['verify', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(read().stdout.split('\n').slice(0, 9)).toEqual([
+      '[keel verify] FAIL',
+      '  - typecheck: PASS (1ms)',
+      '  - lint:project-shape: PASS (0ms)',
+      '  - lint:biome: PASS (1ms)',
+      '  - lint:oxlint: PASS (1ms)',
+      '  - lint:eslint: PASS (1ms)',
+      '  - lint:dependency-cruiser: PASS (1ms)',
+      '  - lint:ls-lint: PASS (1ms)',
+      '  - test: PASS (1ms)',
+    ]);
+  });
+
+  it('予告の各行に残った端末の制御文字と改行を取り除いて 1 行にする', async () => {
+    const cwd = createShapedProject();
+    const { io, read } = createCapturingIo((params) =>
+      params.name === 'ls-lint'
+        ? okAsync(
+            newCheckResult({
+              name: 'project-shape',
+              ok: true,
+              durationMs: 1,
+              exitCode: 0,
+              stdout: '\u001b[31m見出し:\u001b[0m\r\n問題\u0007A\t1\n問題\u009b31mB',
+              stderr: '',
+            }),
+          )
+        : passingExec(params),
+    );
+
+    const result = await runCli(['lint', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    expect(read().stdout.split('\n')).toContain(
+      '  - project-shape: PASS (1ms) 見出し: 問題 A 1 / 問題B',
+    );
+  });
+
+  it.each([
+    { command: 'lint', name: 'project-shape' },
+    { command: 'verify', name: 'lint:project-shape' },
+  ])(
+    '$command は、問題が 70 件ある予告でも見出しと省いた件数を残して 4,096 バイト以内の 1 行にする',
+    async ({ command, name }) => {
+      const cwd = createShapedProject();
+      Array.from({ length: 70 }, (_, index) => `misplaced-source-directory-${index}`).forEach(
+        (directory) => {
+          mkdirSync(join(cwd, directory));
+          writeFileSync(join(cwd, directory, 'x.ts'), 'export {};\n');
+        },
+      );
+      const { io, read } = createCapturingIo(passingExec);
+
+      const result = await runCli([command, '--cwd', cwd], io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      const line = read()
+        .stdout.split('\n')
+        .find((candidate) => candidate.startsWith(`  - ${name}:`));
+      expect(line).toMatch(
+        /: PASS \(0ms\) 次の minor から失敗になります: misplaced-source-directory-0: .* \/ ほか 57 件は省きました$/u,
+      );
+      expect(line).not.toContain('[truncated');
+      expect(Buffer.byteLength(line ?? '', 'utf8')).toBeLessThanOrEqual(4096);
+    },
+  );
 
   it('サブコマンドなしで実行すると使い方を出力して終了コード 0 を設定する', async () => {
     let stdout = '';
