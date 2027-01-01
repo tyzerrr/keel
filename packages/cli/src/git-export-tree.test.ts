@@ -418,6 +418,37 @@ describe('exportCommitTree (信用できないツリー)', () => {
     },
   );
 
+  it.each([
+    { name: '空白で始まる', first: ' A', second: ' a' },
+    { name: 'タブで始まる', first: '\tA', second: '\ta' },
+    { name: '改行で始まる', first: '\nA', second: '\na' },
+    { name: '空白で終わる', first: '\u{1f600}A ', second: '\u{1f600}a ' },
+    { name: '空白で始まって改行で終わる', first: ' A\n', second: ' a\n' },
+  ])(
+    '$name名前が、いちばん上で綴りだけが違っても、空白を落とさずに両方を示して断る',
+    async ({ first, second }) => {
+      const repository = await createRepository();
+      const blob = writeBlob(repository.gitDir, 'x\n');
+      const root = writeTree(repository.gitDir, [
+        ['40000', first, writeTree(repository.gitDir, [['100644', 'x', blob]])],
+        ['40000', second, writeTree(repository.gitDir, [['100644', 'y', blob]])],
+      ]);
+      const commit = git(repository.gitDir, ['commit-tree', '-m', 'collision', root]);
+      const message = await expectRejected(repository, commit, 'TreeRejected');
+      expect(message).toContain(JSON.stringify(first));
+      expect(message).toContain(JSON.stringify(second));
+    },
+  );
+
+  it('前後の空白だけが違う名前と、空白だけの名前は、断らずにそのまま書き出す', async () => {
+    const source = createSource();
+    [' ', '\n', '\t', ' a', 'a', '\u{1f600}', '\u{1f600} '].forEach((name) => {
+      place(join(source, name, 'x'), name);
+    });
+    const { tree, commit } = await exportSource(source);
+    expectSameAsCommit(source, commit, tree.directory);
+  });
+
   it('別のディレクトリにある、綴りだけが違う名前は断らない', async () => {
     const source = createSource();
     place(join(source, 'one/A'), 'x');

@@ -4,14 +4,14 @@ const MAX_NAME_LENGTH = 100;
 
 const MAX_TEXT_LENGTH = 1_000;
 
-const INVISIBLE_OR_CLOSING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`]/gu;
+const LAYOUT_BREAKING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`|]/gu;
 
 const quote = (text: string, maxLength: number): string => {
   const characters = [...text];
   const shown =
     characters.length > maxLength ? `${characters.slice(0, maxLength).join('')}…` : text;
   const visible = JSON.stringify(shown).replaceAll(
-    INVISIBLE_OR_CLOSING,
+    LAYOUT_BREAKING,
     (character) => `\\u{${character.codePointAt(0)?.toString(16)}}`,
   );
   return `\`${visible}\``;
