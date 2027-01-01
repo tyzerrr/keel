@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { errAsync, ok, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -212,7 +212,7 @@ const createWorld = (options: {
       ? { runDirSubdir: 'qa-seed-runs' }
       : { runDirSubdir: 'qa-runs', openRunDir: options.openRunDir ?? openRunDir }),
     deps: resolveQaDeps(rawDeps),
-    localPaths: QaLocalPathsSchema.parse({ projects: [cwd], homes: [homeDir] }),
+    localPaths: QaLocalPathsSchema.parse({ projects: [cwd], homes: [resolve(homeDir)] }),
   });
 
   return {
@@ -733,7 +733,7 @@ describe('ロックが空くのを待つ', () => {
 
   const createBusyWorld = (
     lock: keyof typeof lockFiles,
-    options: Omit<Parameters<typeof createWorld>[0], 'mode' | 'homeDir' | 'alivePids'> & {
+    options: Omit<Parameters<typeof createWorld>[0], 'mode' | 'alivePids'> & {
       readonly content?: string;
       readonly releaseAt?: number;
     },
@@ -798,6 +798,36 @@ describe('ロックが空くのを待つ', () => {
     expect(result._unsafeUnwrapErr().code).toBe('lane_busy');
     expect(world.sleeps).toEqual([]);
     expect(world.notices).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: 'ホームが相対パス',
+      options: { homeDir: DirectoryPathSchema.parse('relative-home') },
+    },
+    {
+      label: 'DATABASE_URL のポートを読み取れない',
+      options: { databaseUrl: 'postgresql://keel:secret@127.0.0.1/app?port=abc' },
+    },
+  ])('$labelときは、ロックが空くのを待たずに config_invalid で止まる', async ({ options }) => {
+    const world = createBusyWorld('worktree', {
+      lockWaitMs: 10_000,
+      releaseAt: 1_200,
+      ...options,
+    });
+
+    const result = await world.session.preparePreflight({ cwd: world.cwd });
+    await world.session.teardown();
+
+    expect(result._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 2,
+      code: 'config_invalid',
+      phase: 'PREFLIGHT',
+    });
+    expect(world.sleeps).toEqual([]);
+    expect(world.notices).toEqual([]);
+    expect(world.calls).toEqual([]);
+    expect(readFileSync(lockFiles.worktree(world), 'utf8')).toBe(BUSY_OWNER);
   });
 
   it('待つ間に HEAD が動いたら、待ち終わった時点のコミットを記録する', async () => {
