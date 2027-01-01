@@ -234,7 +234,7 @@ L0 準備 → L1 QA ラウンド → L2 公開の確認 → L3 分岐
 2. **push と PR 作成**: 最後の検証実行の `category` が `ok` または `check_failed` の場合だけ行う（それ以外の `category` で終わった場合は PR の作成と 4 の投稿をせず、3 の先頭の分岐へ進む）。§7 の「push の前の確認」を通ってから、コミットがある修正ブランチを push し、**直前のラウンドのブランチ**（コミットが 0 件や未公開で飛ばした修正ブランチ・未作成の QA ブランチがある場合は、その 1 つ下の公開済みブランチ）を `--base` にして修正 PR を作成する（5 ファイル以内。本文は `loop-templates.md` §5）。異議認容で `qa/<scope>-suite-v<k+1>` が作られた場合は、コミットが 0 件の修正ブランチは飛ばしてその 1 つ下のブランチを `--base` にし、そのスイート PR も先に作成する。必要ならクリーンな `HEAD` 上で `keel qa run --json --qa-sha <QA_SHA>` を実行する。
 3. **未判定の失敗・網羅不足の検査**: 最後の検証実行の `category` に応じて、次のうち該当する 1 つだけへ進む。
    - **`category` が `ok`・`check_failed` 以外の場合**（PR の作成と 4 の投稿をせず、L3 にも進まない）:
-     - `guard_violation` で、L5 の終了コード `6` の行の (a)〜(c) に当たる場合: **L5** へ渡さず、その行のとおりにする。
+     - `guard_violation` で、L5 の終了コード `6` の行に、返却を受けたオーケストレーターの扱いが書いてある場合（(a)〜(c) のほか、`tracked_link_or_submodule` で「凍結したコミット」にあるもの、`project_not_at_git_root`・`qa_sha_not_ancestor` で返却されたものを含む）: **L5** へ渡さず、その行のとおりにする（修正ワーカーには直せないので、渡すと `QA_SHA` が変わらないまま修正ラウンドを使い切る）。
      - `app_setup_error` / それ以外の `guard_violation`: 修正ラウンドの上限（§5）が残っていれば、次の **L5** に `error.code`・`error.message`・`error.logPath`（`guard_violation` では `guard`・`tests` も）を渡して直させる（比較の基準にする実行は、対象 PR の最新の QA コメントの実行［`run`］のまま、変えない。修正ラウンドの途中の試行は基準にしない）。残っていなければ **行き詰まり** とする。
      - `infra_error` / `lock_unavailable` / `interrupted`: 環境を直して、同じコミットで `pnpm exec keel qa run --json --qa-sha <QA_SHA>` をやり直し（§5 の「環境要因のやり直し」に数える）、やり直した結果でこの L6 を判定し直す。上限までやり直しても解消しなければ **行き詰まり** とする。
      - `usage_error`: CLI 引数の誤りのため、同じコミットで正しい引数 `pnpm exec keel qa run --json --qa-sha <QA_SHA>` を実行し直し、その結果でこの L6 を判定し直す（解消しなければ **行き詰まり** とする）。
