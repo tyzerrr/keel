@@ -200,7 +200,7 @@ const createWorld = (options: {
       return lastRunId;
     },
     env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
-    homeDir: options.homeDir ?? DirectoryPathSchema.parse('/home/tester'),
+    homeDir: options.homeDir ?? createTempProject(),
     exec: (params) => {
       calls.push(params);
       clock += 5;
@@ -655,8 +655,10 @@ describe('runQaSeed', () => {
 
   it('401・403・404 は握りつぶさずエラー code とともに記録し、レスポンス内のローカルパスを伏せる', async () => {
     const cwd = createTempProject();
+    const homeDir = createTempProject();
     const world = createWorld({
       cwd,
+      homeDir,
       httpFetch: (request) => {
         const pathname = new URL(request.url).pathname;
         if (request.method === 'POST' && pathname === QA_RESET_PATH) {
@@ -675,7 +677,7 @@ describe('runQaSeed', () => {
         return okAsync(
           newHttpResponse(200, {
             exportPath: `${cwd}/tmp/out.csv`,
-            homePath: '/home/tester/data',
+            homePath: `${homeDir}/data`,
           }),
         );
       },
@@ -699,7 +701,7 @@ describe('runQaSeed', () => {
     });
     const rawFile = readFileSync(join(cwd, '.keel', 'qa-seed.json'), 'utf8');
     expect(rawFile).not.toContain(cwd);
-    expect(rawFile).not.toContain('/home/tester');
+    expect(rawFile).not.toContain(homeDir);
   });
 
   it('POST /__qa/reset が 500 を返したら seed_reset_failed (exit 4) で失敗する', async () => {
@@ -850,8 +852,10 @@ describe('runQaSeed', () => {
 
   it('F2: reset 失敗文面では伏せ字してから切り詰め、パスワードや途切れたホームパスを残さない', async () => {
     const padding = 'x'.repeat(491);
-    const body = `${padding}/home/tester/project/secret connect failed postgresql://user:mysecretpass@127.0.0.1:5439/keel_qa`;
+    const homeDir = createTempProject();
+    const body = `${padding}${homeDir}/project/secret connect failed postgresql://user:mysecretpass@127.0.0.1:5439/keel_qa`;
     const world = createWorld({
+      homeDir,
       httpFetch: () => okAsync(newHttpResponse(500, body)),
     });
 
@@ -863,10 +867,9 @@ describe('runQaSeed', () => {
     expect(report.ok).toBe(false);
     expect(report.error?.code).toBe('seed_reset_failed');
     expect(report.error?.message).not.toContain('mysecretpass');
-    expect(report.error?.message).not.toContain('/home/tester');
-    expect(report.error?.message).not.toContain('/home/te');
+    expect(report.error?.message).not.toContain(homeDir.slice(0, 8));
     expect(rawFile).not.toContain('mysecretpass');
-    expect(rawFile).not.toContain('/home/te');
+    expect(rawFile).not.toContain(homeDir.slice(0, 8));
   });
 
   it('F3: 前回の ok: true ファイルがあっても、config_invalid や書き込み失敗・読取専用ファイル後の失敗で古い ok: true を残さない', async () => {

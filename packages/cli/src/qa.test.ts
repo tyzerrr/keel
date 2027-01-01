@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { newInternalError, newInvalidArgumentError } from '@keel/runtime';
 import { err, errAsync, ok, okAsync } from 'neverthrow';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { runCli } from './cli.ts';
 import type { CliIo } from './cli.type.ts';
 import { extractFeatureMap } from './featuremap.ts';
@@ -308,7 +308,7 @@ const createWorld = (options: WorldOptions = {}): World => {
     ...(options.extractFeatureMap === undefined
       ? {}
       : { extractFeatureMap: options.extractFeatureMap }),
-    homeDir: options.homeDir ?? DirectoryPathSchema.parse('/home/tester'),
+    homeDir: options.homeDir ?? DirectoryPathSchema.parse(createProject()),
   };
   return { cwd, runsDir, calls, daemons, kills, portChecks, lockSnapshots, deps };
 };
@@ -1382,10 +1382,14 @@ describe('runQa の後続フェーズ失敗でも COLLECT / TEARDOWN を必ず�
 });
 
 describe('runQa が結果に残す文字列のローカルパスの秘匿', () => {
-  const HOME = DirectoryPathSchema.parse('/home/tester');
+  const HOME = DirectoryPathSchema.parse(mkdtempSync(join(tmpdir(), 'keel-qa-home-')));
   const HOME_FILE = `${HOME}/work/app/a.ts:1:2`;
   const REDACTED_FILE = '~/work/app/a.ts:1:2';
   const OFFSETS = [1, HOME.length - 2, HOME.length - 1];
+
+  afterAll(() => {
+    rmSync(HOME, { recursive: true, force: true });
+  });
 
   const createHomeWorld = (options: WorldOptions = {}): World =>
     createWorld({ homeDir: HOME, ...options });

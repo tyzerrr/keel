@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { basename, join } from 'node:path';
 import { ok, okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from './cli.ts';
@@ -1156,6 +1156,13 @@ describe('runCli の qa report', () => {
   });
 });
 
+describe('テストの実行環境', () => {
+  it('homeDir を渡し忘れたテストも、利用者のホームには書かない', () => {
+    expect(basename(homedir())).toMatch(/^keel-cli-test-home-/);
+    expect(homedir()).not.toBe(userInfo().homedir);
+  });
+});
+
 describe('runCli の qa seed', () => {
   const RUN_ID = QaRunIdSchema.parse('qr_20261231_100000_abcd1234');
 
@@ -1167,7 +1174,7 @@ describe('runCli の qa seed', () => {
       now: () => 1_000,
       newRunId: () => RUN_ID,
       env: { DATABASE_URL: 'postgresql://keel:secret@127.0.0.1:5439/app' },
-      homeDir: DirectoryPathSchema.parse('/home/tester'),
+      homeDir: DirectoryPathSchema.parse(createTempProject()),
       checkPortAvailable: () => okAsync(true),
       spawnDaemon: (params) => {
         const daemon: { readonly pid: number; exitCode: ExitCode | null } = {
