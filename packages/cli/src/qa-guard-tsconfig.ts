@@ -9,10 +9,15 @@ const ROOT_ENTRY_PATHS: readonly string[] = ['tsconfig.json', 'jsconfig.json'];
 
 const MAX_LINK_HOPS = 40;
 
-const MAX_LINKED_SEGMENTS = 6;
+const MAX_FILES_BEFORE_REALPATH = 100;
 
 const readConfig = Result.fromThrowable(
   (path: string): unknown => ts.parseConfigFileTextToJson(path, readFileSync(path, 'utf8')).config,
+  (cause) => cause,
+);
+
+const readPackageJson = Result.fromThrowable(
+  (path: string): unknown => JSON.parse(readFileSync(path, 'utf8')),
   (cause) => cause,
 );
 
@@ -23,15 +28,18 @@ const readProperty = (value: unknown, key: string): unknown => {
 
 const newList = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : [value]);
 
+const listExtends = (config: unknown): readonly unknown[] => {
+  const value = readProperty(config, 'extends');
+  return value === '' ? [] : newList(value);
+};
+
 const listReferences = (config: unknown): readonly string[] =>
   [
-    ...newList(readProperty(config, 'extends')),
+    ...listExtends(config),
     ...newList(readProperty(config, 'references')).map((reference) =>
       readProperty(reference, 'path'),
     ),
-  ].flatMap((reference) =>
-    typeof reference === 'string' && reference.length > 0 ? [reference] : [],
-  );
+  ].flatMap((reference) => (typeof reference === 'string' ? [reference] : []));
 
 const newReferencesOfMissingConfig = (): readonly string[] => [];
 
@@ -70,7 +78,7 @@ const addJsonExtension = (reference: string): string =>
   reference.endsWith('.json') ? reference : `${reference}.json`;
 
 const readPackageTsconfig = (packageDirectory: string): readonly string[] =>
-  readConfig(join(packageDirectory, 'package.json')).match((config) => {
+  readPackageJson(join(packageDirectory, 'package.json')).match((config) => {
     const tsconfig = readProperty(config, 'tsconfig');
     return typeof tsconfig === 'string' && tsconfig.length > 0
       ? [resolve(packageDirectory, tsconfig)]
@@ -89,27 +97,22 @@ const listPackageCandidates = (directory: string, reference: string): readonly s
   ];
 };
 
+const isBeyondLinkLimit = (path: string): boolean =>
+  !existsSync(path) && existsSync(readNearestRealPath(path));
+
 const listCandidatesUpToFound = (directory: string, reference: string): readonly string[] => {
   const candidates = [
     resolve(directory, addJsonExtension(reference)),
     ...listPackageCandidates(directory, reference),
-  ];
+  ].filter((candidate) => !isBeyondLinkLimit(candidate));
   const foundIndex = candidates.findIndex((candidate) => existsSync(candidate));
   return foundIndex === -1 ? candidates : candidates.slice(0, foundIndex + 1);
-};
-
-const shortenLinkedPath = (path: string): string => {
-  const realPath = readNearestRealPath(path);
-  return path.split(sep).length - realPath.split(sep).length > MAX_LINKED_SEGMENTS
-    ? realPath
-    : path;
 };
 
 const listReferencedPaths = (path: string): readonly string[] =>
   readConfig(path)
     .match(listReferences, newReferencesOfMissingConfig)
-    .flatMap((reference) => listCandidatesUpToFound(dirname(path), reference))
-    .map(shortenLinkedPath);
+    .flatMap((reference) => listCandidatesUpToFound(dirname(path), reference));
 
 const followReferences = (
   root: string,
@@ -117,12 +120,15 @@ const followReferences = (
   found: readonly string[],
 ): readonly string[] => {
   const added = [...new Set(pending)].filter((path) => !found.includes(path));
+  const hasTooManyFiles =
+    found.filter((path) => existsSync(path)).length >= MAX_FILES_BEFORE_REALPATH;
   return added.length === 0
     ? found
     : followReferences(
         root,
         added
           .flatMap(listReferencedPaths)
+          .map((path) => (hasTooManyFiles ? readNearestRealPath(path) : path))
           .filter((path) => listProtectedPaths(root, path).length > 0),
         [...found, ...added],
       );
