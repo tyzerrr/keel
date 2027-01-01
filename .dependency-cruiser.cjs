@@ -114,6 +114,17 @@ module.exports = {
       to: { path: RUNTIME_ARCHIVE },
     },
     {
+      name: 'cli-github-write-only-from-repo-setup',
+      severity: 'error',
+      comment:
+        'GitHub への書き込み（writeGitHub）は、適用できない理由（blocked）を確かめる repo-setup.ts からだけ呼べます。ほかのファイルから GitHub の設定を変えたいときは、runRepoSetup を呼んでください',
+      from: {
+        path: '^packages/cli/src/',
+        pathNot: '^packages/cli/src/repo-setup\\.ts$|\\.(test|spec)\\.[cm]?[jt]sx?$',
+      },
+      to: { path: '^packages/cli/src/repo-github-write\\.ts$' },
+    },
+    {
       name: 'package-testing-dir-only-in-tests',
       severity: 'error',
       comment:
