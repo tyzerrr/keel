@@ -2496,15 +2496,87 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
 
+  const freezeWithPackage = (
+    files: Readonly<Record<string, string>>,
+  ): { readonly cwd: DirectoryPath; readonly qaSha: string } => {
+    const frozen = freezeWith(files);
+    mkdirSync(join(frozen.cwd, 'node_modules', '@acme'), { recursive: true });
+    symlinkSync('../../packages/tsconfig', join(frozen.cwd, 'node_modules', '@acme', 'tsconfig'));
+    return frozen;
+  };
+
+  it.each<{
+    readonly label: string;
+    readonly reference: string;
+    readonly others: Readonly<Record<string, string>>;
+  }>([
+    {
+      label: 'ほかのファイルが残る',
+      reference: '@acme/tsconfig/base.json',
+      others: { 'packages/tsconfig/other.json': '{}\n' },
+    },
+    {
+      label: 'ディレクトリごと無くなり、リンクが切れる',
+      reference: '@acme/tsconfig/base.json',
+      others: {},
+    },
+    {
+      label: '代わりに読まれる tsconfig が凍結の時からある',
+      reference: '@acme/tsconfig/base',
+      others: { 'packages/tsconfig/base/tsconfig.json': REDIRECT },
+    },
+  ])(
+    '案件の中のパッケージを名前で指す extends の先を消すと、$label案件でも、手元だけでもコミットしても止める',
+    async ({ reference, others }) => {
+      const target = 'packages/tsconfig/base.json';
+      const { cwd, qaSha } = freezeWithPackage({
+        'tsconfig.json': JSON.stringify({ extends: reference }),
+        [target]: '{}\n',
+        ...others,
+      });
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+      const expected = {
+        exitCode: 6,
+        code: 'protected_config_modified',
+        protectedDiff: [target],
+      };
+      rmSync(join(cwd, target));
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+
+      git(cwd, ['rm', '-q', target]);
+      git(cwd, ['commit', '-q', '-m', 'chore: remove']);
+      expect(existsSync(join(cwd, 'packages'))).toBe(Object.keys(others).length > 0);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject(expected);
+    },
+  );
+
+  it('名前で指した先から .. で上がる extends は、Playwright が読むファイルだけを守る', async () => {
+    const target = 'configs/shared.json';
+    const { cwd, qaSha } = freezeWithPackage({
+      'tsconfig.json': '{"extends":"@acme/tsconfig/base.json"}\n',
+      'packages/tsconfig/base.json':
+        '{"extends":["../../../configs/shared.json","../other/base.json"]}\n',
+      'packages/other/base.json': '{}\n',
+      [target]: '{}\n',
+    });
+    place(cwd, 'packages/other/base.json', REDIRECT);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+    place(cwd, target, REDIRECT);
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_config_modified',
+      protectedDiff: [target],
+    });
+  });
+
   it('案件の中のパッケージを名前で指す extends の先を変えると止め、戻すと通す', async () => {
     const target = 'packages/tsconfig/base.json';
-    const { cwd, qaSha } = freezeWith({
+    const { cwd, qaSha } = freezeWithPackage({
       'tsconfig.json': '{"extends":"@acme/tsconfig/base.json"}\n',
       [target]: '{}\n',
       'packages/tsconfig/other.json': '{}\n',
     });
-    mkdirSync(join(cwd, 'node_modules', '@acme'), { recursive: true });
-    symlinkSync('../../packages/tsconfig', join(cwd, 'node_modules', '@acme', 'tsconfig'));
     place(cwd, 'packages/tsconfig/other.json', REDIRECT);
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
 
