@@ -343,9 +343,15 @@ describe('ガードが守る設定の一覧と、ループ側の手順書の同�
     ...readNameList(source, 'ROOT_TSCONFIG_PATHS'),
   ];
 
+  const entryNames = readNameList(
+    readFileSync(join(CLI_SOURCE_ROOT, 'qa-guard-tsconfig.ts'), 'utf8'),
+    'ROOT_ENTRY_PATHS',
+  );
+
   it('一覧をソースから読み取れる', () => {
     expect(names).toContain('pnpm-workspace.yaml');
     expect(names).toContain('tsconfig.base.json');
+    expect(entryNames).toContain('jsconfig.json');
   });
 
   it.each([
@@ -354,7 +360,11 @@ describe('ガードが守る設定の一覧と、ループ側の手順書の同�
   ])('$path の、守る設定を挙げた $count 箇所すべてに、同じ名前が並んでいる', ({ path, count }) => {
     const lists = readGuide(path)
       .split('\n')
-      .filter((line) => line.includes('`keel.config.json`') && line.includes('`.keel-sha`'));
+      .flatMap((line, index, lines) =>
+        line.includes('`keel.config.json`') && line.includes('`.keel-sha`')
+          ? [line.startsWith('  - ') ? `${line}\n${lines[index + 1] ?? ''}` : line]
+          : [],
+      );
 
     expect(
       lists.length,
@@ -366,6 +376,17 @@ describe('ガードが守る設定の一覧と、ループ側の手順書の同�
         (name) => !listed.includes(`\`${name}\``) && !listed.includes(`\`${name}/\``),
       );
       expect(missing, `守る設定の一覧に足りない名前があります: ${line.slice(0, 80)}`).toEqual([]);
+      expect(line, '下の階層の .npmrc も守ることを書いてください').toMatch(
+        /`\.npmrc`（[^）]*どの階層でも）/,
+      );
+      const [, entries = ''] =
+        line.match(
+          /案件の中のファイルのうち、(?:ルート|上)の (.*?) か `e2e\/` の tsconfig から `extends`・`references` でたどれるもの/,
+        ) ?? [];
+      expect(
+        [...entries.matchAll(/`([^`]+)`/g)].map(([, name]) => name),
+        `tsconfig からたどれるファイルの書き方か、たどり始める名前が、ガードと違います: ${line.slice(0, 80)}`,
+      ).toEqual(entryNames);
     });
   });
 });
@@ -414,6 +435,42 @@ describe('ガードの .git の文面と、手順書の同期', () => {
     ].forEach((branch) => {
       expect(branch).toContain(`「${HIDDEN_PHRASE}」`);
     });
+  });
+
+  it.each([
+    {
+      path: KEEL_QA_SECTIONS.path,
+      handling: readBetween(
+        readGuardSection(KEEL_QA_SECTIONS),
+        `「${HIDDEN_PHRASE}」`,
+        '`forbidden_qa_artifact_tracked`',
+      ),
+    },
+    {
+      path: LOOP_SECTIONS.path,
+      handling: readBetween(
+        readGuardSection(LOOP_SECTIONS),
+        `「${HIDDEN_PHRASE}」`,
+        'オーケストレーターは人間の判断を受ける',
+      ),
+    },
+    {
+      path: TEMPLATE_SECTIONS.path,
+      handling: readBetween(
+        readGuide(TEMPLATE_SECTIONS.path),
+        '\n     10. ',
+        TEMPLATE_SECTIONS.guard[1],
+      ),
+    },
+  ])('$path は、中身を戻せないので、消さずに返却させる', ({ handling }) => {
+    expect(handling).toMatch(/消さずに[^。]*返却(?:する|し)/);
+    expect(handling).not.toContain('削除');
+  });
+
+  it('ひな形の終了コード 6 は、未追跡のファイルを削除する 1 より前に、10 へ分岐する', () => {
+    expect(
+      readBetween(readGuardSection(TEMPLATE_SECTIONS), '`guard_violation`', '\n     1. '),
+    ).toContain(`「${HIDDEN_PHRASE}」に並ぶパスは先に 10 のとおりに`);
   });
 
   it('L5 は返却を受けたオーケストレーターに人間の判断を受けさせ、L6 は次の L5 へ渡さない', () => {
