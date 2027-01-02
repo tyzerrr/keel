@@ -101,7 +101,7 @@ B2B 業務 Web アプリの受託開発において、**「1 週間で MVP を�
 | | `keel verify [--json]` | 型チェック + `keel lint` + テスト + `openapi.json`（`openapi:print`）整合 + `featuremap.json` 整合・画面/API ロール突合 + `flake.lock` / peer 依存 / Web バンドル単一解決検査を一括実行（PR 必須ゲート） |
 | | `keel featuremap [--check] [--out <file>] [--json]` | Router（共有レイアウト `shell` 含む）+ 画面の API 呼び出し（`calls`）+ ルート定義 + `testId` + シード定義を静的解析し、アプリの地図 JSON を自動生成・検査 |
 | | `keel qa run [--json]` | 隔離 QA DB 準備 → アプリ起動 → Playwright 実行（シード投入・改ざん検証） → 証跡回収 → 後片付け |
-| | `keel qa report [--json]` | `keel qa run` の結果から PR コメント用の QA レポートを生成（`--post-pr` で PR へ投稿） |
+| | `keel qa report [--json]` | `keel qa run` の結果から PR コメント用の QA レポートを生成（`--post-pr` で、証跡を GitHub Release に上げてから PR へ投稿） |
 | **開発効率化（Stage 2〜3）** | `keel rule new <name>` | `packages/eslint-plugin` に独自 Lint ルール + RuleTester の TDD 雛形を生成 |
 | | `keel new <project>` | `templates/app` から案件リポジトリを初期生成 |
 | | `keel gen feature <name>` | 固定アーキテクチャ規約に沿った Feature 雛形ファイル一式を生成 |
@@ -154,6 +154,7 @@ B2B 業務 Web アプリの受託開発において、**「1 週間で MVP を�
    - 正常系・異常系・権限（BFLA）・マルチテナント越え（IDOR）・冪等性・境界値・発散ケース（連打、ブラウザバック、途中リロード、楽観ロック競合）を設計・実行
    - 失敗時は再現手順＋失敗テスト＋スクショ/ログを実装 Agent へ差し戻し（**QA テストの assert 改変は禁止**、最大 3 回リトライ、超過時は人間へエスカレーション）
    - 見つかったニッチなバグは **恒久 Playwright 回帰テスト（`e2e/qa/**`）** または **Property-Based Test（`fast-check`）** として資産化。
+   - 証跡は GitHub Release に残す：`keel qa report --post-pr` は、実行の証跡を 1 つのファイルにまとめて PR のリポジトリの Release（月ごとのタグ `qa-evidence-YYYY-MM`）に上げ、上がったことを確かめてからコメントする。コメントの 1 行目の印（`v=2`）に、検証したコミット・判定・試行の回数・証跡の SHA-256 を書き、後から照合できるようにする。非公開でないリポジトリでは、公開を認める設定が無い限り、上げず、投稿もしない。
 3. **レビュー・QA 合格後の自動マージと人間判断ゲート**
    - PoC（`keel-poc` 等）でも Backend PR を含め、機能スタックの全段がコードレビュー（`mergable`）を通過し、かつ最上段 PR（`ready-for-qa`）の独立 QA の判定（`keel qa report --json` の `verdict`）が `passed` になった後に、人間の個別レビュー待ちにせずスタックを底から順に自動マージして先へ進める（中間 PR を単独で先にマージしない）。
    - `@pending:<ID>`（`A<n>` または `<接頭辞>-A<n>`。金額・権限・テナント・不可逆削除に関する仮決定）や `ASSUMPTION_MISSING` / `ESCALATE` が残る場合は、人間の判断ゲートで止める。
