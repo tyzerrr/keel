@@ -427,6 +427,22 @@ export const CLOSED_EVASION_CASES = [
     code: "import { createRequire } from 'node:module';\nexport const run = (rawQuery: string): unknown => {\n  const req = createRequire(import.meta.url);\n  return req('drizzle-orm').sql.raw(rawQuery);\n};\n",
   },
   {
+    name: 'builtin-loader-process-member',
+    guardedRule: 'no-restricted-imports',
+    technique: '組み込みモジュールの読み込み（process.getBuiltinModule）',
+    filePath: DB_FILE,
+    expectedRules: ['no-restricted-properties'],
+    code: "export const load = (): unknown => process.getBuiltinModule('node:module');\n",
+  },
+  {
+    name: 'builtin-loader-process-import',
+    guardedRule: 'no-restricted-imports',
+    technique: '組み込みモジュールの読み込み（node:process からの名前つき import）',
+    filePath: DB_FILE,
+    expectedRules: ['no-restricted-imports'],
+    code: "import { getBuiltinModule } from 'node:process';\nexport const load = (): unknown => getBuiltinModule('node:module');\n",
+  },
+  {
     name: 'hof-factory-create-route',
     guardedRule: 'no-restricted-imports',
     technique: '高階関数（createRoute を返す関数）',
