@@ -370,7 +370,7 @@ export const crossCuttingGroups = [
     scope: 'all',
     importPaths: ['node:module', 'module'].map((name) => ({
       name,
-      importNames: ['createRequire', 'default', 'Module', '_load'],
+      importNames: ['createRequire', 'default', 'Module', '_load', 'register', 'registerHooks'],
       message: createRequireMessage,
     })),
   },

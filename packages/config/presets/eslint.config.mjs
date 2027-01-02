@@ -1027,6 +1027,39 @@ const appNoBindCallApplyGroup = {
   ],
 };
 
+const appNoNodeModuleMessage =
+  '案件のコードでは node:module / module を読み込めません。モジュールの読み込み方を実行時に差し替えられ、依存関係の静的解析をすり抜けるためです。必要なものは、トップレベルの静的な import 文で直接読み込んでください。';
+
+const nodeModuleName = '/^(node:)?module$/';
+const nodeModuleSpecifier = `:matches(Literal[value=${nodeModuleName}], TemplateLiteral[expressions.length=0][quasis.0.value.cooked=${nodeModuleName}])`;
+const requireCall =
+  "CallExpression:matches([callee.name='require'], [callee.property.name='require'], [callee.property.value='require'], [callee.property.quasis.0.value.cooked='require'])";
+
+const appNoNodeModuleGroup = {
+  name: 'app-no-node-module',
+  scope: 'all',
+  importPaths: ['node:module', 'module'].map((name) => ({
+    name,
+    message: appNoNodeModuleMessage,
+  })),
+  syntax: [
+    {
+      selector: [
+        `ImportExpression > ${nodeModuleSpecifier}.source`,
+        `ImportExpression > TSSatisfiesExpression.source > ${nodeModuleSpecifier}.expression`,
+      ].join(', '),
+      message: appNoNodeModuleMessage,
+    },
+    {
+      selector: [
+        `${requireCall} > ${nodeModuleSpecifier}.arguments`,
+        `${requireCall} > TSSatisfiesExpression.arguments > ${nodeModuleSpecifier}.expression`,
+      ].join(', '),
+      message: appNoNodeModuleMessage,
+    },
+  ],
+};
+
 const appNoDynamicMethodCallMessage =
   '動的なキーでのメソッド呼び出し（obj[key](...)）は、呼び出し先の静的解析と不変条件の検査を迂回するため禁止です。明示的なプロパティ名でメソッドを呼ぶか、switch で分岐してください。';
 
@@ -1055,25 +1088,44 @@ const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) =
     ...newRestrictionConfigs({
       files,
       ignores: [...ignores, ...qaExemptAppFiles],
-      groups: [appNoBindCallApplyGroup, appGroup, appQaLiteralGroup, ...groups],
+      groups: [
+        appNoBindCallApplyGroup,
+        appNoNodeModuleGroup,
+        appGroup,
+        appQaLiteralGroup,
+        ...groups,
+      ],
       exemptGroupNames,
     }),
     ...newRestrictionConfigs({
       files: qaFiles,
       ignores,
-      groups: [appNoBindCallApplyGroup, appGroup, ...groups],
+      groups: [appNoBindCallApplyGroup, appNoNodeModuleGroup, appGroup, ...groups],
       exemptGroupNames,
     }),
     ...newRestrictionConfigs({
       files: newFileIntersection(files, appSrcJsFiles),
       ignores: [...ignores, ...qaExemptAppFiles],
-      groups: [appNoBindCallApplyGroup, appGroup, appQaLiteralGroup, appNoJsSourceGroup, ...groups],
+      groups: [
+        appNoBindCallApplyGroup,
+        appNoNodeModuleGroup,
+        appGroup,
+        appQaLiteralGroup,
+        appNoJsSourceGroup,
+        ...groups,
+      ],
       exemptGroupNames,
     }),
     ...newRestrictionConfigs({
       files: newFileIntersection(qaFiles, appSrcJsFiles),
       ignores,
-      groups: [appNoBindCallApplyGroup, appGroup, appNoJsSourceGroup, ...groups],
+      groups: [
+        appNoBindCallApplyGroup,
+        appNoNodeModuleGroup,
+        appGroup,
+        appNoJsSourceGroup,
+        ...groups,
+      ],
       exemptGroupNames,
     }),
   ];
@@ -1097,6 +1149,7 @@ const defaultIgnores = [
 
 const packageSourceGroups = [
   appNoBindCallApplyGroup,
+  appNoNodeModuleGroup,
   appGroup,
   appQaLiteralGroup,
   runtimeTestingImportGroup,
@@ -1148,6 +1201,7 @@ export const presetRestrictionGroups = [
   apiDbClientDynamicImportGroup,
   appNoJsSourceGroup,
   appNoBindCallApplyGroup,
+  appNoNodeModuleGroup,
 ];
 
 export const newKeelEslintConfig = () =>
@@ -1160,6 +1214,7 @@ export const newKeelEslintConfig = () =>
       files: [`**/*.${sourceExtensions}`],
       groups: [
         appNoBindCallApplyGroup,
+        appNoNodeModuleGroup,
         runtimeQaImportGroup,
         runtimeArchiveImportGroup,
         runtimeQaProtocolImportGroup,
@@ -1198,6 +1253,7 @@ export const newKeelEslintConfig = () =>
       files: e2eFiles,
       groups: [
         appNoBindCallApplyGroup,
+        appNoNodeModuleGroup,
         runtimeQaImportGroup,
         runtimeArchiveImportGroup,
         e2eGroup,
@@ -1208,6 +1264,7 @@ export const newKeelEslintConfig = () =>
       files: e2eSpecFiles,
       groups: [
         appNoBindCallApplyGroup,
+        appNoNodeModuleGroup,
         runtimeQaImportGroup,
         runtimeArchiveImportGroup,
         e2eGroup,
@@ -1219,6 +1276,7 @@ export const newKeelEslintConfig = () =>
       files: e2eQaSpecFiles,
       groups: [
         appNoBindCallApplyGroup,
+        appNoNodeModuleGroup,
         runtimeQaImportGroup,
         runtimeArchiveImportGroup,
         e2eGroup,
@@ -1229,7 +1287,13 @@ export const newKeelEslintConfig = () =>
     }),
     newRestrictionConfigs({
       files: e2eFixtureFiles,
-      groups: [appNoBindCallApplyGroup, runtimeQaImportGroup, runtimeArchiveImportGroup, e2eGroup],
+      groups: [
+        appNoBindCallApplyGroup,
+        appNoNodeModuleGroup,
+        runtimeQaImportGroup,
+        runtimeArchiveImportGroup,
+        e2eGroup,
+      ],
     }),
     newRestrictionConfigs({
       files: packageSourceFiles,
