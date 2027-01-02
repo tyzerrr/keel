@@ -1,10 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
 import { ExtractedRouteEntrySchema } from './featuremap.type.ts';
 import { newTsProject } from './featuremap-ast.ts';
-import { extractRouteEntries, extractRoutesWithDiagnostics } from './featuremap-routes.ts';
+import {
+  extractRouteEntries,
+  extractRoutesWithDiagnostics,
+  validateInFile,
+} from './featuremap-routes.ts';
 
 const tempDirs: string[] = [];
 
@@ -40,6 +45,36 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe('validateInFile', () => {
+  it('ブランドつきのスキーマなら、結果がそのブランドの型になる', () => {
+    const schema = z.string().brand<'ScreenName'>();
+    const value = validateInFile(schema, '請求書', 'routes/a.tsx')._unsafeUnwrap();
+
+    expectTypeOf(value).not.toBeAny();
+    expectTypeOf(value).toEqualTypeOf<string & z.BRAND<'ScreenName'>>();
+    expectTypeOf(value).not.toExtend<string & z.BRAND<'FieldName'>>();
+    expect(value).toBe('請求書');
+  });
+
+  it('transform のスキーマなら、結果が変換した後の型になる', () => {
+    const schema = z.string().transform((text) => text.length);
+    const value = validateInFile(schema, 'keel', 'routes/a.tsx')._unsafeUnwrap();
+
+    expectTypeOf(value).not.toBeAny();
+    expectTypeOf(value).toEqualTypeOf<number>();
+    expect(value).toBe(4);
+  });
+
+  it('検証に失敗したら、違反の文言の前にファイルのパスを付けて返す', () => {
+    const schema = z.string().min(1, '入力してください');
+
+    expect(validateInFile(schema, '', 'routes/a.tsx')._unsafeUnwrapErr()).toMatchObject({
+      kind: 'InvalidArgument',
+      message: 'routes/a.tsx: 入力してください',
+    });
+  });
 });
 
 describe('extractRouteEntries', () => {

@@ -74,11 +74,11 @@ const newRelativePath = (cwd: string, filePath: string): string =>
 const newFileError = (relFilePath: string, message: string): InvalidArgumentError =>
   newInvalidArgumentError(`${relFilePath}: ${message}`);
 
-const validateInFile = <T>(
-  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+export const validateInFile = <TSchema extends z.ZodTypeAny>(
+  schema: TSchema,
   value: unknown,
   relFilePath: string,
-): Result<T, InvalidArgumentError> =>
+): Result<z.output<TSchema>, InvalidArgumentError> =>
   validateZodSchema(schema, value).mapErr((error) => newFileError(relFilePath, error.message));
 
 const resolveTestIdAttributeState = (

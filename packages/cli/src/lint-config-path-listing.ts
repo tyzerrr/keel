@@ -7,7 +7,10 @@ import { parseExecParams, SPAWN_FAILURE_EXIT_CODE } from './runner.ts';
 import type { CheckResult, DirectoryPath, ExecRunner } from './runner.type.ts';
 
 const GIT_ENTRY = '.git';
-const LIST_ARGS = ['ls-files', '-z', '--cached', '--others', '--exclude-standard'];
+const LIST_ARGS = ['ls-files', '-z', '-t', '--cached', '--others', '--exclude-standard'];
+const LIST_COMMAND = `git ${LIST_ARGS.join(' ')}`;
+const LIST_ENTRY = /^[A-Z?] (.+)$/su;
+const LIST_TERMINATOR = '\0';
 
 const readRealPath = Result.fromThrowable(
   (path: string) => realpathSync(path),
@@ -35,7 +38,20 @@ const newDiskListing = (files: readonly ProjectPath[]): PathListing => ({ source
 const describeListingFailure = ({ exitCode, stderr }: CheckResult): string =>
   exitCode === SPAWN_FAILURE_EXIT_CODE
     ? `Git のリポジトリの中ですが、git コマンドを起動できません${stderr === '' ? '' : `（${stderr}）`}。パスの綴りは Git に入っている一覧で確かめるので、開発環境に git を入れてください`
-    : `git ${LIST_ARGS.join(' ')} が失敗したため、パスの綴りを確かめられません（終了コード ${exitCode}）: ${stderr}`;
+    : `${LIST_COMMAND} が失敗したため、パスの綴りを確かめられません（終了コード ${exitCode}）: ${stderr}`;
+
+const newUnreadableListing = (detail: string): string =>
+  `${LIST_COMMAND} の出力を読めないため、パスの綴りを確かめられません: ${detail}`;
+
+const readEntryPath = (entry: string): Result<string, string> => {
+  const path = LIST_ENTRY.exec(entry)?.[1];
+  return path === undefined ? err(newUnreadableListing(JSON.stringify(entry))) : ok(path);
+};
+
+const readEntryPaths = (stdout: string): Result<readonly string[], string> =>
+  stdout.endsWith(LIST_TERMINATOR)
+    ? Result.combine(stdout.split(LIST_TERMINATOR).slice(0, -1).map(readEntryPath))
+    : err(newUnreadableListing('終わりに NUL がありません'));
 
 const readGitListing = (
   check: CheckResult,
@@ -44,10 +60,11 @@ const readGitListing = (
   if (!check.ok) {
     return err(describeListingFailure(check));
   }
-  const entries = check.stdout.split('\0').filter((entry) => entry !== '');
-  return entries.length === 0
+  return check.stdout === ''
     ? ok(newDiskListing(diskFiles))
-    : parseGitPaths(entries).map((files): PathListing => ({ source: 'git', files }));
+    : readEntryPaths(check.stdout)
+        .andThen(parseGitPaths)
+        .map((files): PathListing => ({ source: 'git', files }));
 };
 
 export const listPathSpellings = (params: {
