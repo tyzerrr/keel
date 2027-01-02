@@ -994,11 +994,21 @@ export type QaGuardDeps = {
   readonly exec: ExecRunner;
 };
 
+export type QaGitFileSelection =
+  | readonly []
+  | readonly ['--others', '--exclude=node_modules', '--', ...string[]]
+  | readonly ['--others', '--exclude-standard', '--', ...string[]]
+  | readonly ['--others', '--ignored', '--exclude-standard', '--', ...string[]];
+
+export type QaGitDiffRange = readonly [QaSha, '--', ...string[]];
+
 export type QaGitListingArgs =
-  | readonly ['ls-tree', '-r', '-z', ...string[]]
-  | readonly ['ls-files', '-z', '-t' | '-v', ...string[]]
+  | readonly ['ls-tree', '-r', '-z', QaSha | 'HEAD']
+  | readonly ['ls-tree', '-r', '-z', QaSha, '--', ...string[]]
+  | readonly ['ls-files', '-z', '-t', ...QaGitFileSelection]
+  | readonly ['ls-files', '-z', '-v', '--', ...string[]]
   | readonly ['ls-files', '-s', '-z']
-  | readonly ['diff', '-z', '--name-only', '--no-renames', '--line-prefix=/', ...string[]]
+  | readonly ['diff', '-z', '--name-only', '--no-renames', '--line-prefix=/', ...QaGitDiffRange]
   | readonly ['check-attr', '-z', 'filter', '--', ...string[]];
 
 export type QaScatteredConfigs = {

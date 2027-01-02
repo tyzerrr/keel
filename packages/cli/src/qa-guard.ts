@@ -40,6 +40,8 @@ import {
   type QaFailureKind,
   type QaFilePath,
   QaFilePathSchema,
+  type QaGitDiffRange,
+  type QaGitFileSelection,
   type QaGitListingArgs,
   type QaGuardDeps,
   type QaLaneLock,
@@ -604,7 +606,7 @@ const runGitFields = (
 const listTreePaths = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  revision: string,
+  revision: QaSha | 'HEAD',
 ): ResultAsync<readonly string[], QaFailure> =>
   runGitFields(deps, cwd, ['ls-tree', '-r', '-z', revision]).map((entries) =>
     entries.map((entry) => entry.slice(entry.indexOf('\t') + 1)),
@@ -613,7 +615,7 @@ const listTreePaths = (
 const listFilePathsWithWarning = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  args: readonly string[],
+  args: QaGitFileSelection,
 ): ResultAsync<{ readonly paths: readonly string[]; readonly warning: ProcessOutput }, QaFailure> =>
   runGitListing(deps, cwd, ['ls-files', '-z', '-t', ...args]).map(({ fields, warning }) => ({
     paths: fields.map((entry) => entry.slice(STATUS_TAG_LENGTH)),
@@ -623,14 +625,14 @@ const listFilePathsWithWarning = (
 const listFilePaths = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  args: readonly string[],
+  args: QaGitFileSelection,
 ): ResultAsync<readonly string[], QaFailure> =>
   listFilePathsWithWarning(deps, cwd, args).map(({ paths }) => paths);
 
 const listDiffPaths = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  args: readonly string[],
+  args: QaGitDiffRange,
 ): ResultAsync<readonly string[], QaFailure> =>
   runGitFields(deps, cwd, [
     'diff',
@@ -779,7 +781,7 @@ const collectTsconfigsOnDisk = (
       ),
     );
 
-const CONFIG_DISCOVERY_ARGS: readonly string[] = [
+const CONFIG_DISCOVERY_ARGS: QaGitFileSelection = [
   '--others',
   '--exclude=node_modules',
   '--',
