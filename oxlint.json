@@ -10,7 +10,8 @@
     "packages/*/dist/**",
     "packages/e2e/playwright-report/**",
     "packages/e2e/test-results/**",
-    ".direnv/**"
+    ".direnv/**",
+    "formal/.lake/**"
   ],
   "overrides": [
     {

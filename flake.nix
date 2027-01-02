@@ -22,6 +22,7 @@
             packages = [
               pkgs.bun
               pkgs.jq
+              pkgs.lean4
               pkgs.nodejs_26
               pkgs.pnpm
               pkgs.python3

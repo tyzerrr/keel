@@ -5,3 +5,4 @@ dist/
 .turbo/
 playwright-report/
 test-results/
+formal/.lake/
