@@ -180,7 +180,7 @@ describe('runLint', () => {
         '.',
       ],
       ['-c', 'eslint.config.mjs', '--no-warn-ignored', '--max-warnings', '0', '.'],
-      ['--config', '.dependency-cruiser.cjs', 'apps', 'packages'],
+      ['--config', '.dependency-cruiser.cjs', '--output-type', 'err-long', 'apps', 'packages'],
       ['--config', '.ls-lint.yml'],
     ]);
   });
@@ -213,7 +213,7 @@ describe('runLint', () => {
         '.',
       ],
       ['-c', 'eslint.config.js', '--no-warn-ignored', '--max-warnings', '0', '.'],
-      ['--config', '.dependency-cruiser.js', 'src'],
+      ['--config', '.dependency-cruiser.js', '--output-type', 'err-long', 'src'],
       ['--config', '.ls-lint.yaml'],
     ]);
   });
@@ -255,6 +255,8 @@ describe('runLint', () => {
     expect(calls.find((c) => c.name === 'dependency-cruiser')?.args).toEqual([
       '--config',
       '.dependency-cruiser.cjs',
+      '--output-type',
+      'err-long',
       'apps',
       'packages',
       'e2e',

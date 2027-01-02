@@ -129,10 +129,13 @@ const newEscapedNameKeyMessage = (path: string): string =>
 const newManifest = (fields: Readonly<Record<string, unknown>>): string =>
   JSON.stringify({ ...fields, devDependencies: { '@keel/config': '^0.1.0' } });
 
+const ROOT_EXPORTS_MESSAGE =
+  'package.json: ルートの package.json には exports を書けません。exports の行を消してください';
+
 const PRESET_EXPORTS = {
-  './eslint': './tools/eslint-preset.mjs',
-  './depcruise': './tools/depcruise-preset.cjs',
-  './tsconfig.base.json': './tools/tsconfig-preset.json',
+  './eslint': './src/eslint-preset.mjs',
+  './depcruise': './src/depcruise-preset.cjs',
+  './tsconfig.base.json': './src/tsconfig-preset.json',
 };
 
 const newRawManifest = (members: string): string =>
@@ -450,12 +453,22 @@ describe('ルートの package.json の name', () => {
     ['keel', { name: 'keel' }],
     ['@acme/keel', { name: '@acme/keel' }],
     ['name 無し', {}],
-  ])('%s の案件は、exports があっても通る', async (_label, fields) => {
-    const cwd = createProject({
+  ])('%s の案件は、name を問題にしない', async (_label, fields) => {
+    const withExports = createProject({
       'package.json': newManifest({ ...fields, exports: PRESET_EXPORTS }),
     });
+    const withoutExports = createProject({ 'package.json': newManifest(fields) });
 
-    expect(await runConfigCheck(cwd)).toMatchObject({ ok: true, exitCode: 0, stderr: '' });
+    expect(await runConfigCheck(withExports)).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      stderr: ROOT_EXPORTS_MESSAGE,
+    });
+    expect(await runConfigCheck(withoutExports)).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      stderr: '',
+    });
   });
 
   it('package.json が無くても、@keel/config が入っていれば通る', async () => {
@@ -585,7 +598,7 @@ describe('実行する場所に package.json が無いときの、上の階層�
 describe('案件の中の package.json の name', () => {
   it('@keel/ を名乗るものを、パスの順に 1 行ずつ報告する', async () => {
     const cwd = createProject({
-      'packages/shared/package.json': '{ "name": "@keel/app" }',
+      'packages/shared/package.json': '{ "name": "@keel/app", "exports": "./src/index.ts" }',
       'apps/api/package.json': JSON.stringify({ name: '@keel/config', exports: PRESET_EXPORTS }),
     });
 
@@ -759,10 +772,22 @@ describe('package.json の name のキーのエスケープ', () => {
       String.raw`"name": "@acme/app", "scripts": { "say": "echo \"name\": 1" }`,
     ],
     ['そのまま 2 回書いた name（後ろが別の名前）', '"name": "@keel/config", "name": "@acme/app"'],
-  ])('%s は通る', async (_label, members) => {
-    const cwd = createProject({ 'package.json': newRawManifest(members) });
+  ])('%s は、読み込めないものとして扱わない', async (_label, members) => {
+    const withExports = createProject({ 'package.json': newRawManifest(members) });
+    const withoutExports = createProject({
+      'package.json': `{ ${members}, "devDependencies": { "@keel/config": "^0.1.0" } }`,
+    });
 
-    expect(await runConfigCheck(cwd)).toMatchObject({ ok: true, exitCode: 0, stderr: '' });
+    expect(await runConfigCheck(withExports)).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      stderr: ROOT_EXPORTS_MESSAGE,
+    });
+    expect(await runConfigCheck(withoutExports)).toMatchObject({
+      ok: true,
+      exitCode: 0,
+      stderr: '',
+    });
   });
 
   it('そのまま 2 回書いた name は、後ろが @keel/config なら名前の問題として失敗する', async () => {

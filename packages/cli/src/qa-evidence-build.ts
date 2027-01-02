@@ -24,6 +24,8 @@ import {
   type QaRunReport,
   QaRunReportSchema,
   QaShaSchema,
+  type QaTestCase,
+  type QaTestFailure,
   type QaTestId,
   QaTestIdSchema,
 } from './qa.type.ts';
@@ -419,7 +421,12 @@ const readIdentity = (runDir: string, report: QaRunReport) =>
       ]).mapErr((): QaEvidenceBuildIssue => ({ code: 'run_not_identified' }))
     : err<never, QaEvidenceBuildIssue>({ code: 'run_not_identified' });
 
-const listResultIds = ({ tests }: QaRunReport) => ({
+export const listQaResultIds = ({
+  tests,
+}: QaRunReport): Pick<QaRunReport['tests'], 'failedIds'> & {
+  readonly cases: readonly QaTestCase['testId'][];
+  readonly failures: readonly QaTestFailure['testId'][];
+} => ({
   cases: tests.cases.map(({ testId }) => testId),
   failures: tests.failures.map(({ testId }) => testId),
   failedIds: tests.failedIds,
@@ -429,7 +436,7 @@ const requireSameResults = (
   original: Pick<QaEvidence, 'report' | 'history'>,
   saved: QaEvidence,
 ): Result<void, QaEvidenceBuildIssue> =>
-  isDeepStrictEqual(listResultIds(saved.report), listResultIds(original.report)) &&
+  isDeepStrictEqual(listQaResultIds(saved.report), listQaResultIds(original.report)) &&
   isDeepStrictEqual(saved.history, original.history)
     ? ok(undefined)
     : err({ code: 'redaction_changed_results' });
