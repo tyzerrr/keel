@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import {
+  findDependencySourceProblems,
   findForbiddenSourceFiles,
   findWorkspaceFileProblems,
 } from './lint-config-dependency-sources.ts';
@@ -333,6 +334,7 @@ const findLayoutProblems = (params: {
   ...findExtraConfigs({ ...params, allowed: params.templates.map(({ path }) => path) }),
   ...findLooseTsconfigs(params),
   ...findEntryProblems(params),
+  ...findDependencySourceProblems(params),
   ...findWorkspaceFileProblems(params.cwd),
 ];
 
