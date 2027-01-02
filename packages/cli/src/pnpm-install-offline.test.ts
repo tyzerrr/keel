@@ -284,13 +284,14 @@ describe('installOffline (本物の pnpm)', () => {
   const prepareInstalled = async (
     params: OfflineInstallParams,
     registry: string,
+    homeDir: AbsoluteDirectoryPath = createTempDir(),
   ): Promise<void> => {
     await promisify(execFile)(
       '/usr/bin/env',
       [
         '-i',
         `PATH=${process.env['PATH'] ?? ''}`,
-        `HOME=${createTempDir()}`,
+        `HOME=${homeDir}`,
         'CI=1',
         'pnpm',
         'install',
@@ -304,9 +305,12 @@ describe('installOffline (本物の pnpm)', () => {
     );
   };
 
-  const prepareWithoutRequests = async (params: OfflineInstallParams): Promise<void> => {
+  const prepareWithoutRequests = async (
+    params: OfflineInstallParams,
+    homeDir?: AbsoluteDirectoryPath,
+  ): Promise<void> => {
     const { registry, requests } = await servePackage('unused');
-    await prepareInstalled(params, registry);
+    await prepareInstalled(params, registry, homeDir);
     expect(requests).toEqual([]);
   };
 
@@ -379,6 +383,258 @@ describe('installOffline (本物の pnpm)', () => {
       expect(error.message).toContain('`"fresh"`');
       expect(commands).toEqual([]);
       expect(existsSync(params.storeDir)).toBe(false);
+    },
+  );
+
+  const TARBALL_MANIFEST = {
+    name: 'root',
+    private: true,
+    dependencies: { fresh: 'file:fresh.tgz' },
+  };
+
+  it.each([
+    { file: 'pnpm-workspace.yaml', content: 'packages: []\nlockfileDir: ../locks\n' },
+    { file: '.npmrc', content: 'lockfile-dir=../locks\n' },
+    {
+      file: 'package.json',
+      content: JSON.stringify({ ...TARBALL_MANIFEST, pnpm: { lockfileDir: '../locks' } }),
+    },
+  ])(
+    '$file が lockfile の置き場を外に指定していても、外の lockfile を使わず、外にも保存先にも書かない',
+    async ({ file, content }) => {
+      const parent = createTempDir();
+      const directory = join(parent, 'app');
+      pack('fresh', join(directory, 'fresh.tgz'));
+      placeJson(join(directory, 'package.json'), TARBALL_MANIFEST);
+      const workspace = join(directory, 'pnpm-workspace.yaml');
+      place(workspace, 'packages: []\nlockfileDir: ../locks\n');
+      await prepareWithoutRequests(newParams(directory));
+      expect(existsSync(join(directory, 'pnpm-lock.yaml'))).toBe(false);
+      rmSync(join(directory, 'node_modules'), { recursive: true });
+      rmSync(join(parent, 'locks/node_modules'), { recursive: true });
+      place(workspace, 'packages: []\n');
+      place(join(directory, file), content);
+      const before = listFiles(parent);
+
+      const { commands, exec } = recordCommands();
+      const params = newParams(directory);
+      const error = (await installOffline(params, { exec }))._unsafeUnwrapErr();
+      expect(error.kind).toBe('LockfileMismatch');
+      expect(commands).toEqual(['list', 'install']);
+      expect(listFiles(parent)).toEqual(before);
+      expect(existsSync(params.storeDir)).toBe(false);
+    },
+  );
+
+  it('渡された場所の途中がリンクでも、ワークスペースの install が通る', async () => {
+    const root = createTempDir();
+    const directory = createWorkspace(root, LINKED, LINKED_LOCK);
+    placeJson(join(root, 'shared/linked/package.json'), { name: 'linked', version: '1.0.0' });
+    const alias = join(createTempDir(), 'alias');
+    symlinkSync(root, alias);
+    const params = newParams(join(alias, 'app'));
+    expect((await installOffline(params, { exec: runExec }))._unsafeUnwrap()).toBeUndefined();
+    expect(existsSync(join(directory, 'packages/a/node_modules/linked'))).toBe(true);
+  });
+
+  it('パッケージごとに lockfile を分けた案件は、何も入れずに LockfileMismatch で止める', async () => {
+    const root = createTempDir();
+    const directory = createWorkspace(root, LINKED, LINKED_LOCK);
+    placeJson(join(root, 'shared/linked/package.json'), { name: 'linked', version: '1.0.0' });
+    rmSync(join(directory, 'pnpm-lock.yaml'));
+    place(
+      join(directory, 'pnpm-workspace.yaml'),
+      'packages:\n  - packages/*\nsharedWorkspaceLockfile: false\n',
+    );
+    await prepareWithoutRequests(newParams(directory));
+    expect(existsSync(join(directory, 'packages/a/pnpm-lock.yaml'))).toBe(true);
+    rmSync(join(directory, 'node_modules'), { recursive: true });
+    rmSync(join(directory, 'packages/a/node_modules'), { recursive: true });
+    const before = listFiles(root);
+    const error = await expectFailure(directory, runExec, 'LockfileMismatch');
+    expect(error.message).toContain('ERR_PNPM_PACKAGE_MANAGER_NO_IMPORTER');
+    expect(listFiles(root)).toEqual(before);
+  });
+
+  const prepareHomeReference = async (specifier: string) => {
+    const directory = AbsoluteDirectoryPathSchema.parse(join(createTempDir(), 'app'));
+    const params = newParams(directory);
+    const target = join(params.homeDir, 'dep');
+    placeJson(join(target, 'package.json'), { name: 'dep', version: '1.0.0' });
+    placeJson(join(directory, 'package.json'), {
+      name: 'root',
+      private: true,
+      dependencies: { dep: specifier },
+    });
+    place(join(directory, 'pnpm-workspace.yaml'), 'packages: []\n');
+    await prepareWithoutRequests(params, params.homeDir);
+    rmSync(join(directory, 'node_modules'), { recursive: true });
+    return { directory, params, target };
+  };
+
+  it.each(['link:~/dep', 'file:~/dep'])(
+    '%s は、渡されたホームの中を指すものとして確かめる',
+    async (specifier) => {
+      const { directory, params, target } = await prepareHomeReference(specifier);
+      (await installOffline(params, { exec: runExec }))._unsafeUnwrap();
+      expect(existsSync(join(directory, 'node_modules/dep/package.json'))).toBe(true);
+
+      rmSync(target, { recursive: true });
+      rmSync(join(directory, 'node_modules'), { recursive: true });
+      const home = createTempDir();
+      vi.stubEnv('HOME', home);
+      [home, join(directory, '~')].forEach((decoy) => {
+        placeJson(join(decoy, 'dep/package.json'), { name: 'dep', version: '1.0.0' });
+      });
+      const error = (await installOffline(params, { exec: runExec }))._unsafeUnwrapErr();
+      expect(error.kind).toBe('LinkTargetMissing');
+      expect(error.message).toContain('"package.json の dep"');
+      expect(error.message).not.toContain(params.homeDir);
+    },
+  );
+
+  const prepareOverridden = async ({
+    declared,
+    overrides,
+    root = {},
+  }: {
+    readonly declared: Readonly<Record<string, string>>;
+    readonly overrides: string;
+    readonly root?: object;
+  }) => {
+    const directory = AbsoluteDirectoryPathSchema.parse(join(createTempDir(), 'app'));
+    const params = newParams(directory);
+    [join(directory, 'good'), join(directory, 'gone'), join(params.homeDir, 'dep')].forEach(
+      (path) => {
+        placeJson(join(path, 'package.json'), { name: 'dep', version: '1.0.0' });
+      },
+    );
+    placeJson(join(directory, 'parent/package.json'), {
+      name: 'parent',
+      version: '1.0.0',
+      dependencies: { dep: '1.0.0' },
+    });
+    placeJson(join(directory, 'package.json'), { name: 'root', private: true, ...root });
+    placeJson(join(directory, 'packages/a/package.json'), { name: 'a', dependencies: declared });
+    place(
+      join(directory, 'pnpm-workspace.yaml'),
+      `packages:\n  - packages/*\noverrides:\n  ${overrides}\n`,
+    );
+    await prepareWithoutRequests(params, params.homeDir);
+    [directory, join(directory, 'packages/a')].forEach((path) => {
+      rmSync(join(path, 'node_modules'), { recursive: true, force: true });
+    });
+    rmSync(join(directory, 'gone'), { recursive: true });
+    return { directory, params };
+  };
+
+  const LINK_MISSING = { dep: 'link:./missing' };
+  const FILE_MISSING = { dep: 'file:./missing' };
+
+  it.each([
+    { declared: LINK_MISSING, overrides: 'dep: link:./good' },
+    { declared: FILE_MISSING, overrides: 'dep: file:./good' },
+    { declared: LINK_MISSING, overrides: 'dep: link:~/dep' },
+    { declared: FILE_MISSING, overrides: 'dep: file:~/dep' },
+    { declared: LINK_MISSING, overrides: 'a>dep: link:./good' },
+    { declared: LINK_MISSING, overrides: "'dep@link:./missing': link:./good" },
+    {
+      declared: LINK_MISSING,
+      overrides: 'dep: $dep',
+      root: { dependencies: { dep: 'link:./good' } },
+    },
+    { declared: { '@s/dep': 'link:./missing' }, overrides: "'@s/dep': link:./good" },
+  ])(
+    '$declared と書いてあっても、$overrides の置き換えた先があれば通す',
+    async ({ declared, overrides, root }) => {
+      const { directory, params } = await prepareOverridden({
+        declared,
+        overrides,
+        ...(root === undefined ? {} : { root }),
+      });
+      (await installOffline(params, { exec: runExec }))._unsafeUnwrap();
+      const [name = ''] = Object.keys(declared);
+      expect(existsSync(join(directory, 'packages/a/node_modules', name, 'package.json'))).toBe(
+        true,
+      );
+    },
+  );
+
+  it('先の無い file: を、置き換えで依存から外していれば通す', async () => {
+    const { params } = await prepareOverridden({ declared: FILE_MISSING, overrides: "dep: '-'" });
+    (await installOffline(params, { exec: runExec }))._unsafeUnwrap();
+  });
+
+  it('先の無い link: を、置き換えでレジストリの版にしていれば通す', async () => {
+    const { registry } = await servePackage('stocked');
+    const directory = createTempDir();
+    const params = newParams(directory);
+    placeJson(join(directory, 'package.json'), {
+      name: 'root',
+      private: true,
+      dependencies: { stocked: 'link:./missing' },
+    });
+    place(join(directory, '.npmrc'), `registry=${registry}\n`);
+    place(join(directory, 'pnpm-workspace.yaml'), 'packages: []\noverrides:\n  stocked: 1.0.0\n');
+    await prepareInstalled(params, registry);
+    rmSync(join(directory, 'node_modules'), { recursive: true });
+    (await installOffline(params, { exec: runExec }))._unsafeUnwrap();
+    expect(existsSync(join(directory, 'node_modules/stocked/index.js'))).toBe(true);
+  });
+
+  it.each([
+    { overrides: 'dep: link:./gone', exitCode: 0 },
+    { overrides: 'dep: file:./gone', exitCode: 1 },
+    { overrides: 'a>dep: file:./gone', exitCode: 1 },
+  ])(
+    'レジストリの版と書いてあっても、$overrides の置き換えた先が無ければ、どの依存かを示して止める',
+    async ({ overrides, exitCode }) => {
+      const { directory, params } = await prepareOverridden({
+        declared: { dep: '1.0.0' },
+        overrides,
+      });
+      const results: number[] = [];
+      const exec: ExecRunner = (received) =>
+        runExec(received).map((result) => {
+          results.push(result.exitCode);
+          return result;
+        });
+      const error = (await installOffline(params, { exec }))._unsafeUnwrapErr();
+      expect(results).toEqual([0, exitCode]);
+      expect(error.kind).toBe('LinkTargetMissing');
+      expect(error.message).toContain('"packages/a/package.json の dep"');
+      expect(existsSync(join(directory, 'packages/a/node_modules/dep'))).toBe(false);
+    },
+  );
+
+  it.each(['dep: file:./gone', 'parent>dep: file:./gone'])(
+    '依存の依存を %s で置き換えた先が無いときも、参照の先が無いと伝える',
+    async (overrides) => {
+      const { params } = await prepareOverridden({
+        declared: { parent: 'file:../../parent' },
+        overrides,
+      });
+      const error = (await installOffline(params, { exec: runExec }))._unsafeUnwrapErr();
+      expect(error.kind).toBe('LinkTargetMissing');
+      expect(error.message).toContain('"pnpm-lock.yaml の dep"');
+    },
+  );
+
+  it.each([
+    { name: 'pnpm.overrides', root: { pnpm: { overrides: { dep: 'link:./good' } } } },
+    { name: 'resolutions', root: { resolutions: { dep: 'link:./good' } } },
+    { name: 'overrides', root: { overrides: { dep: 'link:./good' } } },
+  ])(
+    'package.json の $name は pnpm が使わないので、書いてあるとおりの先が無ければ止める',
+    async ({ root }) => {
+      const { params } = await prepareOverridden({
+        declared: LINK_MISSING,
+        overrides: 'unrelated: 1.0.0',
+        root,
+      });
+      const error = (await installOffline(params, { exec: runExec }))._unsafeUnwrapErr();
+      expect(error.kind).toBe('LinkTargetMissing');
+      expect(error.message).toContain('"packages/a/package.json の dep"');
     },
   );
 
@@ -459,6 +715,7 @@ describe('installOffline (起動のしかた)', () => {
     '--config.virtual-store-dir=node_modules/.pnpm',
     '--config.enable-global-virtual-store=false',
     '--config.package-import-method=clone-or-copy',
+    '--config.lockfile-dir=.',
   ];
   const LIST_ARGS = [
     'list',
@@ -592,6 +849,7 @@ describe('installOffline (失敗の種類)', () => {
     { code: 'LOCKFILE_CONFIG_MISMATCH', kind: 'LockfileMismatch' as const },
     { code: 'BROKEN_LOCKFILE', kind: 'LockfileMismatch' as const },
     { code: 'LOCKFILE_MISSING_DEPENDENCY', kind: 'LockfileMismatch' as const },
+    { code: 'PACKAGE_MANAGER_NO_IMPORTER', kind: 'LockfileMismatch' as const },
     { code: 'EXECUTOR_LIFECYCLE_SCRIPT_FAILED', kind: 'InstallFailed' as const },
     { code: 'NO_OFFLINE', kind: 'InstallFailed' as const },
     { code: 'AUDIT_NO_LOCKFILE', kind: 'InstallFailed' as const },
@@ -930,6 +1188,195 @@ describe('installOffline (参照の先)', () => {
     expect(
       (await installWith(directory, finishInstalled(directory)))._unsafeUnwrap(),
     ).toBeUndefined();
+  });
+
+  it.each([
+    { name: 'link:~/', specifier: 'link:~/dep', missing: false },
+    { name: 'file:~/', specifier: 'file:~/dep', missing: false },
+    { name: '余分な区切り', specifier: 'link:~//dep', missing: false },
+    { name: 'ホームの中に無い名前', specifier: 'link:~/gone', missing: true },
+    { name: '~ だけ', specifier: 'link:~', missing: true },
+    { name: '~ で始まる名前', specifier: 'link:~dep', missing: true },
+    { name: '途中の ~', specifier: 'link:./~/dep', missing: true },
+  ])(
+    '$name（$specifier）の先は、渡されたホームだけを見て決める',
+    async ({ specifier, missing }) => {
+      const params = newParams(createTempDir());
+      mkdirSync(join(params.homeDir, 'dep'));
+      const home = createTempDir();
+      mkdirSync(join(home, 'gone'));
+      vi.stubEnv('HOME', home);
+      placeJson(join(params.directory, 'package.json'), { dependencies: { dep: specifier } });
+      const exec = answerListing('[]', finishInstalled(params.directory));
+      const installed = await installOffline(params, { exec });
+      expect(installed.isErr() && installed.error.kind).toBe(missing && 'LinkTargetMissing');
+    },
+  );
+
+  it('パッケージの中に ~ という名前の場所があっても、ホームの代わりに使わない', async () => {
+    const directory = createTempDir();
+    mkdirSync(join(directory, '~/dep'), { recursive: true });
+    placeJson(join(directory, 'package.json'), { dependencies: { dep: 'link:~/dep' } });
+    await expectFailure(directory, finishInstalled(directory), 'LinkTargetMissing');
+    placeJson(join(directory, 'package.json'), { dependencies: { dep: 'link:./~/dep' } });
+    expect(
+      (await installWith(directory, finishInstalled(directory)))._unsafeUnwrap(),
+    ).toBeUndefined();
+  });
+
+  const lockImporters = (importers: string, packages = ''): string =>
+    `lockfileVersion: '9.0'\n\nimporters:\n\n${importers}\npackages:\n\n${packages}\nsnapshots: {}\n`;
+
+  const lockDependency = (specifier: string, name = 'dep'): string =>
+    `    dependencies:\n      ${name}:\n        specifier: ${specifier}\n        version: 1.0.0\n`;
+
+  const placeLocked = (
+    manifest: string,
+    lockfile: string,
+    rewrite: (text: string) => string = (text) => text,
+  ): AbsoluteDirectoryPath => {
+    const directory = createTempDir();
+    mkdirSync(join(directory, 'good'));
+    mkdirSync(join(directory, "it's: here"));
+    placeJson(join(directory, 'package.json'), {
+      dependencies: { dep: manifest, '@s/d': '1.0.0' },
+    });
+    place(join(directory, 'pnpm-lock.yaml'), rewrite(lockfile));
+    return directory;
+  };
+
+  const expectPassed = async (directory: string): Promise<void> => {
+    expect(
+      (await installWith(directory, finishInstalled(directory)))._unsafeUnwrap(),
+    ).toBeUndefined();
+  };
+
+  it.each([
+    { name: 'LF', rewrite: (text: string) => text },
+    { name: 'CRLF', rewrite: (text: string) => text.replaceAll('\n', '\r\n') },
+    { name: 'CR', rewrite: (text: string) => text.replaceAll('\n', '\r') },
+    {
+      name: '末尾の改行なし',
+      rewrite: (text: string) => text.slice(0, text.indexOf('\n\npackages')),
+    },
+    {
+      name: '設定用の文書が前にある',
+      rewrite: (text: string) =>
+        `---\n${lockImporters(`  .:\n${lockDependency('link:./missing', "'@s/d'")}${lockDependency('link:./other')}`)}\n---\n${text}`,
+    },
+  ])(
+    'lockfile（$name）に適用後の指定があれば、package.json の指定の代わりに確かめる',
+    async ({ rewrite }) => {
+      const good = lockImporters(`  .:\n${lockDependency('link:./good')}        x: y\n`);
+      await expectPassed(placeLocked('link:./missing', good, rewrite));
+      const missing = lockImporters(`  .:\n${lockDependency('file:./missing')}        x: y\n`);
+      const { message } = await expectFailure(
+        placeLocked('1.0.0', missing, rewrite),
+        finishWith(1),
+        'LinkTargetMissing',
+      );
+      expect(message).toContain('ありません: `"package.json の dep"`。');
+    },
+  );
+
+  it('lockfile の引用符の付いた名前・場所・指定も読む', async () => {
+    const quoted = lockImporters(`  .:\n${lockDependency("'link:./it''s: here'")}`);
+    await expectPassed(placeLocked('link:./missing', quoted));
+    const quotedMissing = lockImporters(`  .:\n${lockDependency("'link:./it''s: gone'")}`);
+    await expectFailure(placeLocked('1.0.0', quotedMissing), finishWith(0), 'LinkTargetMissing');
+    const scoped = lockImporters(`  .:\n${lockDependency('link:./missing', "'@s/d'")}`);
+    const { message } = await expectFailure(
+      placeLocked('1.0.0', scoped),
+      finishWith(0),
+      'LinkTargetMissing',
+    );
+    expect(message).toContain('"package.json の @s/d"');
+
+    const directory = placeLocked(
+      '1.0.0',
+      lockImporters(`  .: {}\n\n  'it''s: here':\n${lockDependency('link:../good')}`),
+    );
+    placeJson(join(directory, "it's: here/package.json"), { dependencies: { dep: 'link:./no' } });
+    await expectPassed(directory);
+  });
+
+  it('適用後の指定は、パッケージごとに分けて使う', async () => {
+    const directory = placeLocked(
+      'link:./good',
+      lockImporters(
+        `  .:\n${lockDependency('link:./good')}\n  packages/a:\n${lockDependency('link:./good')}\n  packages/b: {}\n`,
+      ),
+    );
+    ['a', 'b', 'c'].forEach((name) => {
+      placeJson(join(directory, `packages/${name}/package.json`), {
+        dependencies: { dep: 'link:./missing' },
+      });
+    });
+    const { message } = await expectFailure(directory, finishWith(0), 'LinkTargetMissing');
+    expect(message).toContain(
+      'ありません: `"packages/a/package.json の dep"`, `"packages/c/package.json の dep"`。',
+    );
+  });
+
+  it('lockfile のほかの節の名前と同じ場所にある見本は、package.json のとおりに確かめる', async () => {
+    const importers = lockImporters(`  .:\n${lockDependency('link:./good')}`);
+    const directory = placeLocked(
+      'link:./good',
+      `catalogs:\n  default:\n    dep:\n      specifier: 1.0.0\n      version: 1.0.0\n\n${importers}`,
+    );
+    ['default', 'importers'].forEach((name) => {
+      placeJson(join(directory, name, 'package.json'), { dependencies: { dep: 'link:./missing' } });
+    });
+    const { message } = await expectFailure(directory, finishWith(0), 'LinkTargetMissing');
+    expect(message).toContain(
+      'ありません: `"default/package.json の dep"`, `"importers/package.json の dep"`。',
+    );
+  });
+
+  it('下の階層の lockfile は、適用後の指定として使わない', async () => {
+    const directory = createTempDir();
+    placeJson(join(directory, 'package.json'), { dependencies: { dep: 'link:./missing' } });
+    mkdirSync(join(directory, 'good'));
+    place(
+      join(directory, 'fixtures/pnpm-lock.yaml'),
+      lockImporters(`  .:\n${lockDependency('link:./good')}`),
+    );
+    await expectFailure(directory, finishWith(0), 'LinkTargetMissing');
+  });
+
+  it('lockfile のディレクトリの依存は、置き換えで入ったものも、lockfile の場所から先を確かめる', async () => {
+    const entry = (key: string, directory: string): string =>
+      `  ${key}:\n    resolution: {directory: ${directory}, type: directory}\n\n`;
+    const importers = `  .:\n${lockDependency('1.0.0')}`;
+    const existing = [
+      entry('dep@file:good', 'good'),
+      entry("'quoted@file:it''s: here'", "'it''s: here'"),
+    ].join('');
+    await expectPassed(placeLocked('1.0.0', lockImporters(importers, existing)));
+    const gone = [
+      existing,
+      entry('dep@file:go@ne', 'go@ne'),
+      entry("'@s/other@file:no: where'", "'no: where'"),
+    ].join('');
+    const { message } = await expectFailure(
+      placeLocked('1.0.0', lockImporters(importers, gone)),
+      finishWith(1, { stderr: 'Error: ERR_PNPM_FS_PACKLIST_IO' }),
+      'LinkTargetMissing',
+    );
+    expect(message).toContain(
+      'ありません: `"pnpm-lock.yaml の dep"`, `"pnpm-lock.yaml の @s/other"`。',
+    );
+  });
+
+  it('install の間に lockfile を読めなくなったら、確かめられないと伝える', async () => {
+    const directory = placeLocked('1.0.0', lockImporters('  .: {}\n'));
+    const exec: ExecRunner = (params) => {
+      rmSync(join(directory, 'pnpm-lock.yaml'));
+      symlinkSync('missing', join(directory, 'pnpm-lock.yaml'));
+      return finishInstalled(directory)(params);
+    };
+    const error = await expectFailure(directory, exec, 'Unverifiable');
+    expect(error.unredactedOutput).toContain('ENOENT');
   });
 
   it('依存の中の package.json と、依存の無い package.json は、失敗にしない', async () => {

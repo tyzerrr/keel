@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, ok, Result, type ResultAsync } from 'neverthrow';
-import { EnvironmentExitCodeSchema } from './exported-tree.type.ts';
+import { type AbsoluteDirectoryPath, EnvironmentExitCodeSchema } from './exported-tree.type.ts';
 import {
   type DependencySpecifiers,
   DependencySpecifiersSchema,
@@ -31,6 +31,7 @@ const CONTAINED_SETTINGS: readonly string[] = [
   '--config.virtual-store-dir=node_modules/.pnpm',
   '--config.enable-global-virtual-store=false',
   '--config.package-import-method=clone-or-copy',
+  '--config.lockfile-dir=.',
 ];
 
 const LIST_ARGS: readonly string[] = [
@@ -51,6 +52,8 @@ const INSTALL_ARGS: readonly string[] = [
   ...CONTAINED_SETTINGS,
 ];
 
+const ROOT_LOCKFILE = 'pnpm-lock.yaml';
+
 const LOCKFILE_NAME = /^pnpm-lock(?:\..+)?\.yaml$/;
 
 const UNSTORED_PACKAGE =
@@ -63,9 +66,16 @@ const PNPM_ERROR_CODE = /\bERR_PNPM_\w+/;
 const STORE_ERROR = /^ERR_PNPM_(?:NO_OFFLINE_\w+|FROZEN_STORE_NEEDS_BUILD)$/;
 
 const LOCKFILE_ERROR =
-  /^ERR_PNPM_(?:NO_LOCKFILE|OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|BROKEN_LOCKFILE|LOCKFILE_CONFIG_MISMATCH|LOCKFILE_MISSING_DEPENDENCY)$/;
+  /^ERR_PNPM_(?:NO_LOCKFILE|OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|BROKEN_LOCKFILE|LOCKFILE_CONFIG_MISMATCH|LOCKFILE_MISSING_DEPENDENCY|PACKAGE_MANAGER_NO_IMPORTER)$/;
 
 const LOCAL_REFERENCE = /^(?:link|file):(.+)$/;
+
+const IMPORTER_KEY = /^(.+):(?: \{\})?$/m;
+
+const IMPORTER_SPECIFIER = /^ {6}(\S.*):\n {8}specifier: (.+)$/gm;
+
+const DIRECTORY_PACKAGE =
+  /^ {2}'?(@?[^@\n]+)@.*:\n {4}resolution: \{directory: (.+), type: directory\}$/gm;
 
 const newInstallError = (
   kind: OfflineInstallError['kind'],
@@ -115,47 +125,115 @@ const readSpecifiers = (manifest: string): Result<DependencySpecifiers, string> 
     validateZodSchema(DependencySpecifiersSchema, raw).mapErr((error) => error.message),
   );
 
-const isTargetMissing = (packageDir: string, specifier: string): boolean => {
+const readScalar = (text: string): string =>
+  text.startsWith("'") ? text.slice(1, -1).replaceAll("''", "'") : text;
+
+const parseEffectiveSpecifiers = (
+  lockfile: string,
+): ReadonlyMap<string, ReadonlyMap<string, string>> =>
+  new Map(
+    lockfile
+      .split(/^(?=\S)/m)
+      .filter((section) => section.startsWith('importers:'))
+      .flatMap((section) => section.split(/^ {2}(?=\S)/m).slice(1))
+      .map((importer) => [
+        readScalar(IMPORTER_KEY.exec(importer)?.[1] ?? ''),
+        new Map(
+          [...importer.matchAll(IMPORTER_SPECIFIER)].map(([, name = '', specifier = '']) => [
+            readScalar(name),
+            readScalar(specifier),
+          ]),
+        ),
+      ]),
+  );
+
+const parseDirectoryPackages = (lockfile: string): DependencySpecifiers =>
+  [...lockfile.matchAll(DIRECTORY_PACKAGE)].map(([, name = '', directory = '']) => ({
+    name,
+    specifier: readScalar(directory),
+  }));
+
+const isTargetMissing = ({
+  packageDir,
+  homeDir,
+  specifier,
+}: {
+  readonly packageDir: string;
+  readonly homeDir: AbsoluteDirectoryPath;
+  readonly specifier: string;
+}): boolean => {
   const target = LOCAL_REFERENCE.exec(specifier)?.[1];
-  return target !== undefined && !existsSync(resolve(packageDir, target));
+  return (
+    target !== undefined &&
+    !existsSync(
+      target.startsWith('~/') ? join(homeDir, target.slice(1)) : resolve(packageDir, target),
+    )
+  );
 };
 
-const inspectReferences = Result.fromThrowable(
-  (
-    directory: string,
-  ): { readonly missing: readonly string[]; readonly unreadable: readonly string[] } => {
-    const sources = listReferenceSources(directory);
-    const manifests = sources
-      .filter(({ kind }) => kind === 'manifest')
-      .map(({ path }) => ({ path, name: relative(directory, path), read: readSpecifiers(path) }));
-    const declared = manifests.flatMap(({ path, name, read }) =>
-      read.isOk()
-        ? read.value
-            .filter(({ specifier }) => isTargetMissing(dirname(path), specifier))
-            .map((dependency) => `${name} の ${dependency.name}`)
-        : [],
-    );
-    const installed = sources
-      .filter(({ kind, path }) => kind === 'installed' && !existsSync(path))
-      .map(({ path }) => relative(directory, path));
-    return {
-      missing: [...declared, ...installed],
-      unreadable: manifests.filter(({ read }) => read.isErr()).map(({ name }) => name),
-    };
-  },
+const listSources = Result.fromThrowable(
+  (directory: string) => listReferenceSources(directory),
   describeCause,
 );
 
+const readLockfiles = (sources: readonly ReferenceSource[]): Result<readonly string[], string> =>
+  Result.combine(
+    sources.filter(({ kind }) => kind === 'lockfile').map(({ path }) => readText(path)),
+  );
+
+const inspectReferences = (
+  { directory, homeDir }: OfflineInstallParams,
+  result: CheckResult,
+): Result<
+  { readonly missing: readonly string[]; readonly unreadable: readonly string[] },
+  string
+> =>
+  listSources(directory).andThen((sources) =>
+    readLockfiles(sources.filter(({ path }) => path === join(directory, ROOT_LOCKFILE))).map(
+      (lockfiles) => {
+        const lockfile = lockfiles.join('').replaceAll(/\r\n?/g, '\n');
+        const importers = parseEffectiveSpecifiers(lockfile);
+        const manifests = sources
+          .filter(({ kind }) => kind === 'manifest')
+          .map(({ path }) => ({
+            packageDir: dirname(path),
+            name: relative(directory, path),
+            read: readSpecifiers(path),
+          }));
+        const declared = manifests.flatMap(({ packageDir, name, read }) => {
+          const effective = importers.get(relative(directory, packageDir) || '.');
+          return read.isOk()
+            ? read.value
+                .map((dependency) => ({
+                  name: dependency.name,
+                  specifier:
+                    effective === undefined
+                      ? dependency.specifier
+                      : (effective.get(dependency.name) ?? ''),
+                }))
+                .filter(({ specifier }) => isTargetMissing({ packageDir, homeDir, specifier }))
+                .map((dependency) => `${name} の ${dependency.name}`)
+            : [];
+        });
+        const unresolved = result.ok
+          ? []
+          : parseDirectoryPackages(lockfile)
+              .filter(({ specifier }) => !existsSync(resolve(directory, specifier)))
+              .map((dependency) => `${ROOT_LOCKFILE} の ${dependency.name}`);
+        const installed = sources
+          .filter(({ kind, path }) => kind === 'installed' && !existsSync(path))
+          .map(({ path }) => relative(directory, path));
+        return {
+          missing: [...declared, ...unresolved, ...installed],
+          unreadable: manifests.filter(({ read }) => read.isErr()).map(({ name }) => name),
+        };
+      },
+    ),
+  );
+
 const listUnstoredPackages = (directory: string): Result<readonly string[], string> =>
-  Result.fromThrowable(
-    listReferenceSources,
-    describeCause,
-  )(directory)
-    .andThen((sources) =>
-      Result.combine(
-        sources.filter(({ kind }) => kind === 'lockfile').map(({ path }) => readText(path)),
-      ),
-    )
+  listSources(directory)
+    .andThen(readLockfiles)
     .map((lockfiles) =>
       lockfiles.flatMap((lockfile) =>
         [...lockfile.matchAll(UNSTORED_PACKAGE)].map(([, name = '']) => name),
@@ -250,7 +328,7 @@ const listInstalledOutside = (directory: string): Result<readonly string[], stri
     .andThen((projects) => listOutside(directory, projects));
 
 const verifyInstalled = (
-  directory: string,
+  params: OfflineInstallParams,
   result: CheckResult,
 ): Result<void, OfflineInstallError> => {
   const output = joinOutput(result);
@@ -267,7 +345,7 @@ const verifyInstalled = (
       ),
     );
 
-  return inspectReferences(directory)
+  return inspectReferences(params, result)
     .orElse(rejectUnverifiable)
     .andThen(({ missing, unreadable }) => {
       if (missing.length > 0) {
@@ -280,7 +358,7 @@ const verifyInstalled = (
         return err(classifyFailure('install', result));
       }
       return unreadable.length === 0
-        ? listInstalledOutside(directory).orElse(rejectUnverifiable)
+        ? listInstalledOutside(params.directory).orElse(rejectUnverifiable)
         : reject(
             'Unverifiable',
             `依存を読めない package.json があり、参照の先を確かめられません: ${formatUntrustedNames(unreadable)}`,
@@ -343,4 +421,4 @@ export const installOffline = (
     .asyncAndThen(() => runPnpm(params, deps, LIST_ARGS))
     .andThen((result) => verifyProjects(params.directory, result))
     .andThen(() => runPnpm(params, deps, INSTALL_ARGS))
-    .andThen((result) => verifyInstalled(params.directory, result));
+    .andThen((result) => verifyInstalled(params, result));
