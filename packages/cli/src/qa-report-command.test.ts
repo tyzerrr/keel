@@ -2485,6 +2485,76 @@ describe('runQaReport のやり直しの履歴', () => {
     expect(missing).not.toHaveProperty('attemptHistory');
   });
 
+  const OLDER_FAILED_ID = 'QA-clients.list-R08';
+
+  const postRetriedFailure = async (env: QaEnv) => {
+    const workspace = createWorkspace();
+    await storeRun(workspace, { runId: OLDER_RUN_ID, failed: true });
+    writeFileSync(
+      join(linkOf(workspace, OLDER_RUN_ID), 'report.json'),
+      JSON.stringify(newReportJson({ runId: OLDER_RUN_ID, failed: true })).replaceAll(
+        FAILED_ID,
+        OLDER_FAILED_ID,
+      ),
+    );
+    await storeRun(workspace, { failed: true });
+    writeFileSync(join(workspace.cwd, 'notes.md'), NOTES);
+    const { exec, calls } = createExec();
+    const result = await run(
+      workspace.cwd,
+      { notes: 'notes.md', postPr: '53', noEvidence: true },
+      exec,
+      env,
+    );
+    return {
+      result,
+      calls: calls.map(({ name }) => name),
+      saved: existsSync(join(linkOf(workspace), 'qa-report.md')),
+    };
+  };
+
+  it.each([
+    { label: '実行 ID', secret: OLDER_RUN_ID },
+    { label: '落ちたテストの ID', secret: OLDER_FAILED_ID },
+  ])(
+    '--no-evidence で、秘密を伏せると前の試行の$labelだけが変わるなら、本文を保存せず、投稿しない',
+    async ({ secret }) => {
+      const { result, calls, saved } = await postRetriedFailure({ API_TOKEN: secret });
+
+      expect(JSON.stringify(newReportJson({ failed: true }))).not.toContain(secret);
+      expect(result).toMatchObject({
+        ok: false,
+        exitCode: 2,
+        markdownPath: null,
+        markdown: null,
+        posted: null,
+        error: { code: 'evidence_invalid', message: expect.stringContaining('秘密の値') },
+        evidence: null,
+      });
+      expect(saved).toBe(false);
+      expect(calls).not.toContain('gh pr comment');
+    },
+  );
+
+  it('--no-evidence で、前の試行に秘密と同じ文字列が無ければ、履歴をそのまま出して投稿する', async () => {
+    const { result, calls, saved } = await postRetriedFailure({ API_TOKEN: SECRET });
+
+    expect(result).toMatchObject({
+      ok: true,
+      posted: { pr: 53 },
+      attemptHistory: {
+        attempts: [
+          { runId: OLDER_RUN_ID, failedTestIds: [OLDER_FAILED_ID] },
+          { runId: RUN_ID, failedTestIds: [FAILED_ID] },
+        ],
+      },
+      evidence: { status: 'omitted' },
+    });
+    expect(result.markdown).toContain(OLDER_RUN_ID);
+    expect(saved).toBe(true);
+    expect(calls).toContain('gh pr comment');
+  });
+
   it('履歴の無い以前の出力も読め、履歴に知らない項目があれば読まない', async () => {
     const { cwd } = await createRetriedRun();
     const { attemptHistory, ...previous } = await run(cwd);

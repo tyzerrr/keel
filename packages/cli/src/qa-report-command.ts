@@ -673,14 +673,20 @@ const resolveDestination = (params: {
     );
 };
 
-const redactReport = (
-  report: QaRunReport,
-  redaction: QaEvidenceRedaction,
-): Result<QaRedactedRunReport, QaReportIssue> => {
+const redactReport = (params: {
+  readonly report: QaRunReport;
+  readonly history: QaReportAttemptHistory;
+  readonly redaction: QaEvidenceRedaction;
+}): Result<QaRedactedRunReport, QaReportIssue> => {
+  const { report, history, redaction } = params;
   const changed = newIssue(
     'evidence_invalid',
     '秘密の値を伏せると、テスト ID やコミットが変わるため投稿できません。秘密の値が、テスト ID などと同じ文字列になっていないか確認してください',
   );
+  const serializedHistory = JSON.stringify(history);
+  if (redactQaEvidenceText(serializedHistory, redaction) !== serializedHistory) {
+    return err(changed);
+  }
   return parseJsonText(redactQaEvidenceText(JSON.stringify(report), redaction))
     .andThen((raw) => validateZodSchema(QaRedactedRunReportSchema, raw))
     .mapErr(() => changed)
@@ -757,7 +763,7 @@ const prepareContent = (params: {
   const notes = newRedactedNotes(params.notes, redaction);
   const target = newRedactedTarget(destination.target, redaction);
   if (options.noEvidence === true) {
-    return redactReport(report, redaction).asyncMap(async (redacted) => ({
+    return redactReport({ report, history, redaction }).asyncMap(async (redacted) => ({
       report: redacted,
       notes,
       target,
