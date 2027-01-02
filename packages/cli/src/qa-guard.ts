@@ -827,7 +827,9 @@ const collectScatteredConfigs = (
     listFilePathsWithWarning(deps, cwd, CONFIG_DISCOVERY_ARGS),
   ]).andThen(([frozenPaths, index, discovered]) => {
     const named = [...frozenPaths, ...index.paths, ...discovered.paths].filter(isNamedAnywhere);
-    const suiteTsconfigs = frozenPaths.filter((path) => SUITE_TSCONFIG_PATTERN.test(path));
+    const suiteTsconfigs = frozenPaths.filter(
+      (path) => SUITE_TSCONFIG_PATTERN.test(path) && !path.split('/').includes('node_modules'),
+    );
     return collectTsconfigsOnDisk(cwd, suiteTsconfigs).map(({ tsconfigPaths, spellings }) => {
       const paths = [...named.filter((path) => !isNameAlias(path)), ...tsconfigPaths].filter(
         (path) => !PROTECTED_CONFIG_PATHS.includes(path),

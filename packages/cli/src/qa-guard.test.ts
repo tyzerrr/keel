@@ -2900,6 +2900,44 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
     expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
   });
 
+  it.each([
+    ['e2e/node_modules/lib/tsconfig.json', '../../../apps/web/tsconfig.json'],
+    ['e2e/sub/node_modules/lib/tsconfig.json', '../../../../apps/web/tsconfig.json'],
+  ])(
+    'Git に入っている %s からは、たどらない（そのファイル自身は e2e/ の一部として守る）',
+    async (path, reference) => {
+      const { cwd, qaSha } = freezeWith({
+        '.gitignore': '.keel\n',
+        [path]: JSON.stringify({ extends: reference }),
+        'apps/web/tsconfig.json': '{}\n',
+      });
+      expect(git(cwd, ['ls-files', '--', path])).toBe(path);
+      place(cwd, 'apps/web/tsconfig.json', REDIRECT);
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+
+      place(cwd, path, '{}\n');
+      expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+        code: 'protected_e2e_modified',
+        protectedDiff: [path],
+      });
+    },
+  );
+
+  it('e2e/sub/tsconfig.json からは、アプリ側の tsconfig へもたどる', async () => {
+    const { cwd, qaSha } = freezeWith({
+      '.gitignore': '.keel\n',
+      'e2e/sub/tsconfig.json': '{"extends":"../../apps/web/tsconfig.json"}',
+      'apps/web/tsconfig.json': '{}\n',
+    });
+    place(cwd, 'apps/web/tsconfig.json', REDIRECT);
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_config_modified',
+      protectedDiff: ['apps/web/tsconfig.json'],
+    });
+  });
+
   const freezeWithPackage = (
     files: Readonly<Record<string, string>>,
   ): { readonly cwd: DirectoryPath; readonly qaSha: string } => {
