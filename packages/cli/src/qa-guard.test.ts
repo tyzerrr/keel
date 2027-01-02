@@ -2513,6 +2513,79 @@ describe('verifyQaShaGuards (取り寄せたコミットの比較)', () => {
     });
   });
 
+  it('凍結したコミットにある、extends の先と綴りだけが違う名前を、手元の検査にだけ偽物を読ませて隠しても止める', async () => {
+    const alias = 'configs/shared.js\u200con';
+    const { cwd } = createQaRepo();
+    place(cwd, 'tsconfig.json', '{"extends":"./configs/shared.json"}\n');
+    place(cwd, 'configs/shared.json', '{}\n');
+    const clean = commitAll(cwd, 'chore: add tsconfig');
+    const content = readObject(cwd, 'tree', `${clean}:configs`);
+    const blob = git(cwd, ['rev-parse', `${clean}:configs/shared.json`]);
+    git(cwd, ['update-index', '--add', '--cacheinfo', `100644,${blob},${alias}`]);
+    git(cwd, ['commit', '-q', '-m', 'qa: freeze an alias']);
+    const qaSha = git(cwd, ['rev-parse', 'HEAD']);
+    git(cwd, ['rm', '-q', '--cached', alias]);
+    git(cwd, ['commit', '-q', '-m', 'chore: remove the alias']);
+    git(cwd, ['repack', '-a', '-d', '-q']);
+    addSecondPack(cwd, qaSha, { path: 'configs', content });
+
+    expect(git(cwd, ['ls-tree', '-r', '-z', '--name-only', qaSha, '--', 'configs'])).toBe(
+      'configs/shared.json\0',
+    );
+    const failure = await expectFailure(cwd, qaSha, {
+      exitCode: 6,
+      code: 'protected_config_modified',
+      protectedDiff: [alias],
+    });
+    expect(failure.message).toContain('凍結したコミット');
+  });
+
+  it('HEAD のコミットだけに残った、空白で始まる場所の変更は、その名前のまま見分ける', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const commitOnly = (path: string): void => {
+      place(cwd, path, 'a=1\n');
+      commitAll(cwd, 'chore: add');
+      rmSync(join(cwd, path));
+      git(cwd, ['rm', '-q', '--cached', '--', path]);
+    };
+    commitOnly(' e2e/helper.ts');
+    await expectPass(cwd, qaSha);
+
+    commitOnly(' apps/.npmrc');
+    await expectFailure(cwd, qaSha, {
+      exitCode: 6,
+      code: 'protected_config_modified',
+      protectedDiff: [' apps/.npmrc'],
+    });
+  });
+
+  it('調べ切れない場所があっても、HEAD のコミットだけに残った違反があれば、そちらを先に報告する', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const runWithWarning = () =>
+      verifyQaShaGuards(
+        { cwd, qaSha: QaShaSchema.parse(qaSha) },
+        {
+          exec: (params) =>
+            runExec(params).map((result) =>
+              params.args.some((arg) => arg === '--exclude=node_modules')
+                ? CheckResultSchema.parse({ ...result, stderr: 'Warnung: apps/web/' })
+                : result,
+            ),
+        },
+      );
+    expect((await runWithWarning())._unsafeUnwrapErr()).toMatchObject(UNTRUSTED);
+    expect(listKeelDir(cwd)).toEqual([]);
+
+    place(cwd, SPEC, 'export [];\n');
+    commitAll(cwd, 'test: rewrite the suite');
+    git(cwd, ['checkout', '-q', qaSha, '--', 'e2e']);
+    expect((await runWithWarning())._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+      protectedDiff: [SPEC],
+    });
+  });
+
   it('Git の版が足りなければ、環境の失敗として、要る版を案内して止める', async () => {
     const { cwd, qaSha } = createQaRepo();
     const oldGit = CheckResultSchema.parse({
