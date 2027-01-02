@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import extractDepcruiseConfig from 'dependency-cruiser/config-utl/extract-depcruise-config';
 import { ESLint } from 'eslint';
@@ -26,6 +26,16 @@ const biomeBin = resolve(configPackageDir, '../cli/node_modules/.bin/biome');
 const oxlintBin = join(configPackageDir, 'node_modules', '.bin', 'oxlint');
 const TEMPLATE_SUFFIX = '.template';
 
+const ROOT_TEMPLATES = [
+  '.dependency-cruiser.cjs.template',
+  '.ls-lint.yml.template',
+  'biome.json.template',
+  'eslint.config.mjs.template',
+  'oxlint.json.template',
+  'tsconfig.base.json.template',
+];
+const NESTED_TEMPLATES = ['apps/web/index.html.template', 'e2e/playwright.config.ts.template'];
+
 const PackageJsonSchema = z.object({ exports: z.record(z.string(), z.unknown()) });
 
 const createdDirs: string[] = [];
@@ -35,7 +45,7 @@ const createProjectFromTemplates = (files: Readonly<Record<string, string>> = {}
   createdDirs.push(dir);
   mkdirSync(join(dir, 'node_modules', '@keel'), { recursive: true });
   symlinkSync(configPackageDir, join(dir, 'node_modules', '@keel', 'config'), 'dir');
-  readdirSync(templatesDir).forEach((name) => {
+  ROOT_TEMPLATES.forEach((name) => {
     copyFileSync(join(templatesDir, name), join(dir, name.slice(0, -TEMPLATE_SUFFIX.length)));
   });
   Object.entries(files).forEach(([path, content]) => {
@@ -51,19 +61,14 @@ afterEach(() => {
 
 describe('案件リポジトリの設定ファイルのテンプレート', () => {
   it('決まったファイルの分だけがあり、package.json の exports で公開している', () => {
-    const names = readdirSync(templatesDir).toSorted();
+    const names = readdirSync(templatesDir, { recursive: true, withFileTypes: true })
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => relative(templatesDir, join(entry.parentPath, entry.name)));
     const { exports } = PackageJsonSchema.parse(
       JSON.parse(readFileSync(join(configPackageDir, 'package.json'), 'utf8')),
     );
 
-    expect(names).toEqual([
-      '.dependency-cruiser.cjs.template',
-      '.ls-lint.yml.template',
-      'biome.json.template',
-      'eslint.config.mjs.template',
-      'oxlint.json.template',
-      'tsconfig.base.json.template',
-    ]);
+    expect(names.toSorted()).toEqual([...ROOT_TEMPLATES, ...NESTED_TEMPLATES].toSorted());
     expect(
       Object.fromEntries(Object.entries(exports).filter(([key]) => key.startsWith('./templates'))),
     ).toEqual(
@@ -74,6 +79,24 @@ describe('案件リポジトリの設定ファイルのテンプレート', () =
         ]),
       ),
     );
+  });
+
+  it('e2e/playwright.config.ts は、@keel/e2e の設定をそのまま使う 5 行である', () => {
+    expect(readFileSync(join(templatesDir, 'e2e/playwright.config.ts.template'), 'utf8')).toBe(
+      "import { newKeelQaPlaywrightConfig } from '@keel/e2e';\n\nexport default newKeelQaPlaywrightConfig({\n  testDir: '.',\n});\n",
+    );
+  });
+
+  it('apps/web/index.html が読み込むスクリプトは、/src/main.tsx だけである', () => {
+    const html = readFileSync(join(templatesDir, 'apps/web/index.html.template'), 'utf8');
+
+    expect(html.match(/<script.*/gu)).toEqual([
+      '<script type="module" src="/src/main.tsx"></script>',
+    ]);
+    expect(html.match(/(?:src|href)="[^",]*/gu)).toEqual([
+      'href="data:image/svg+xml',
+      'src="/src/main.tsx',
+    ]);
   });
 
   it('eslint.config.mjs は、プリセットと同じ設定になる', async () => {
