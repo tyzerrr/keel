@@ -232,6 +232,45 @@ describe('置き場所と形式', () => {
   );
 });
 
+describe('改行文字を含む tsconfig の名前', () => {
+  const NEWLINES = [
+    ['LF', '\n'],
+    ['CR', '\r'],
+    ['U+2028', '\u2028'],
+    ['U+2029', '\u2029'],
+  ] as const;
+
+  it.each(NEWLINES)('%s を含む名前も、置ける場所では中身を調べる', async (_label, newline) => {
+    const path = `apps/api/tsconfig${newline}x.json`;
+
+    expect(await checkTsconfig(path, { ...WORKSPACE_BASE, exclude: ['src/a.ts'] })).toEqual(
+      `${path}: exclude は書けません。削除してください`.split('\n'),
+    );
+  });
+
+  it.each(NEWLINES)('%s を含む名前も、置けない場所では報告する', async (_label, newline) => {
+    const path = `apps/api/src/tsconfig${newline}x.json`;
+
+    expect(await checkTsconfig(path, WORKSPACE_BASE)).toEqual(
+      `${path}: この場所に tsconfig は置けません。apps/* と packages/* の直下、e2e の直下だけに置きます`.split(
+        '\n',
+      ),
+    );
+  });
+
+  it.each(NEWLINES)(
+    '%s を含む名前も、置ける場所にあれば案件の tsconfig と数える',
+    (_label, newline) => {
+      const count = (path: string): boolean => isProjectTsconfig(ProjectPathSchema.parse(path));
+
+      expect(count(`apps/api/tsconfig${newline}x.json`)).toBe(true);
+      expect(count(`e2e/tsconfig${newline}x.json`)).toBe(true);
+      expect(count(`apps/api/src/tsconfig${newline}x.json`)).toBe(false);
+      expect(count(`apps/api/tsconfig.json${newline}`)).toBe(false);
+    },
+  );
+});
+
 describe('案件の tsconfig を置ける場所と名前', () => {
   it.each([
     ['apps/api/tsconfig.json', true],
