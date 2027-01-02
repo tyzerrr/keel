@@ -19,8 +19,11 @@ import {
   readManifest,
 } from './lint-config-files.ts';
 import {
-  findExtraPlaywrightConfigs,
+  findExtraLoaderEntries,
+  findWebEntryContentProblems,
   PLAYWRIGHT_CONFIG_PATH,
+  WEB_ENTRY_NOT_REGULAR_PROBLEM,
+  WEB_ENTRY_PATH,
 } from './lint-config-loader-entries.ts';
 import type { ProjectTemplates } from './lint-config-loader-entries.type.ts';
 import { findPathCaseProblems } from './lint-config-path-case.ts';
@@ -195,7 +198,7 @@ const loadTemplates = (cwd: DirectoryPath): Result<ProjectTemplates, string> =>
 
 const normalizeEnding = (content: string): string => content.replace(/\n+$/u, '');
 
-const isUnderSymbolicLink = (cwd: DirectoryPath, path: ProjectPath): boolean => {
+const isUnderSymbolicLink = (cwd: DirectoryPath, path: string): boolean => {
   const names = path.split('/').slice(0, -1);
   return names.some((_, index) =>
     readStats(join(cwd, ...names.slice(0, index + 1))).match(
@@ -267,6 +270,23 @@ const applyTemplate = (
   );
 };
 
+const findWebEntryProblems = (cwd: DirectoryPath): readonly string[] => {
+  const path = join(cwd, WEB_ENTRY_PATH);
+  return readStats(path)
+    .andThen((stats): Result<readonly string[], string> => {
+      if (stats === undefined) {
+        return ok([]);
+      }
+      return stats.isFile() && !isUnderSymbolicLink(cwd, WEB_ENTRY_PATH)
+        ? readText(path).map(findWebEntryContentProblems)
+        : ok([WEB_ENTRY_NOT_REGULAR_PROBLEM]);
+    })
+    .match(
+      (problems) => problems,
+      (message) => [`${WEB_ENTRY_PATH}: 読み込めません: ${message}`],
+    );
+};
+
 const newConfigResult = (params: {
   readonly exitCode: number;
   readonly written: readonly string[];
@@ -326,7 +346,7 @@ const checkListing = (params: {
       : VIOLATION_EXIT_CODE,
     problems: [
       ...findPathCaseProblems(params.listing),
-      ...findExtraPlaywrightConfigs([...params.diskFiles, ...params.listing.files]),
+      ...findExtraLoaderEntries([...params.diskFiles, ...params.listing.files]),
       ...found.flatMap((problems) =>
         problems.match(
           (paths) => paths,
@@ -385,7 +405,11 @@ const checkProject = (params: {
           newConfigResult({
             exitCode,
             written: outcomes.flatMap(({ written }) => written),
-            problems: [...outcomes.flatMap((outcome) => outcome.problems), ...problems],
+            problems: [
+              ...outcomes.flatMap((outcome) => outcome.problems),
+              ...findWebEntryProblems(params.cwd),
+              ...problems,
+            ],
           }),
       );
     },

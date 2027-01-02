@@ -29,6 +29,15 @@ const PLAYWRIGHT_TEMPLATE = readFileSync(
 );
 const NOT_REGULAR_PROBLEM = `${PLAYWRIGHT_CONFIG}: 通常のファイルではありません。削除して同じ場所に空のファイルを作り、keel lint --fix で内容を書いてください`;
 
+const WEB_ENTRY = 'apps/web/index.html';
+const WEB_ENTRY_TEMPLATE = readFileSync(
+  join(templatesDir, `${WEB_ENTRY}${TEMPLATE_SUFFIX}`),
+  'utf8',
+);
+const WEB_ENTRY_PROBLEM = `${WEB_ENTRY}: 決まった形と違います。変えてよいのは、アイコンの href（data:image/…）、<title> の文字、<title> の直後に足す /src/ の .css の <link> だけです。keel lint --fix では直らないので、@keel/config の templates/${WEB_ENTRY} に合わせて書き直してください`;
+const WEB_ENTRY_NOT_REGULAR_PROBLEM = `${WEB_ENTRY}: 通常のファイルではありません。削除して、@keel/config の templates/${WEB_ENTRY} をもとに通常のファイルで作ってください`;
+const STYLESHEET = '    <link rel="stylesheet" href="/src/styles/app.css" />\n';
+
 const tempDirs: string[] = [];
 
 const createTempDir = (): string => {
@@ -72,6 +81,19 @@ const check = async (cwd: string, fix = false): Promise<CheckResult | undefined>
 
 const newExtraPlaywrightProblem = (path: string): string =>
   `${path}: Playwright の設定は ${PLAYWRIGHT_CONFIG} の 1 つだけにしてください。このファイルを削除してください`;
+
+const newExtraHtmlProblem = (path: string): string =>
+  `${path}: apps の下に置ける HTML は ${WEB_ENTRY} の 1 つだけです。このファイルを削除してください`;
+
+const replaceIconLink = (link: string): string =>
+  WEB_ENTRY_TEMPLATE.replace(/ {4}<link\n[^>]*\/>\n/u, () => link);
+
+const newIconLink = (href: string): string => `    <link rel="icon" href="${href}" />\n`;
+
+const insertBeforeHeadEnd = (line: string): string =>
+  WEB_ENTRY_TEMPLATE.replace('  </head>', () => `${line}  </head>`);
+
+const newStylesheet = (href: string): string => `    <link rel="stylesheet" href="${href}" />\n`;
 
 beforeEach(() => {
   const home = createTempDir();
@@ -257,6 +279,256 @@ describe('ほかの場所・名前の Playwright の設定', () => {
       'e2e/playwright.config.json': '{}',
       'apps/web/src/playwright.ts': '',
       'node_modules/a/playwright.config.ts': '',
+    });
+
+    expect(await check(cwd)).toMatchObject({ ok: true, stderr: '' });
+  });
+});
+
+describe('apps/web/index.html の内容', () => {
+  it.each([false, true])('無ければ何もしない（--fix: %s）', async (fix) => {
+    const cwd = createProject({ 'apps/web/src/main.tsx': 'export {};\n' });
+
+    expect(await check(cwd, fix)).toMatchObject({ ok: true, stdout: '', stderr: '' });
+    expect(existsSync(join(cwd, WEB_ENTRY))).toBe(false);
+  });
+
+  it.each([
+    ['テンプレートのまま', WEB_ENTRY_TEMPLATE],
+    ['末尾の改行が無い', WEB_ENTRY_TEMPLATE.trimEnd()],
+    ['1 行のアイコン', replaceIconLink(newIconLink('data:image/png;base64,AAAA'))],
+    [
+      'タグの文字をそのまま含むアイコン',
+      replaceIconLink(
+        `    <link\n      rel="icon"\n      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><rect width='16'/></svg>"\n    />\n`,
+      ),
+    ],
+    ['別の <title>', WEB_ENTRY_TEMPLATE.replace('アプリ名', '請求 — 承認・回収 & 管理')],
+    ['スタイルシートが 1 つ', insertBeforeHeadEnd(STYLESHEET)],
+    [
+      'スタイルシートが 2 つ',
+      insertBeforeHeadEnd(`${STYLESHEET}${newStylesheet('/src/a_b/theme.dark-1.css')}`),
+    ],
+  ])('%sなら通す', async (_label, content) => {
+    const cwd = createProject({ [WEB_ENTRY]: content });
+
+    expect(await check(cwd)).toMatchObject({ ok: true, stdout: '', stderr: '' });
+  });
+
+  it.each([
+    ['空', ''],
+    ['先頭に余分な行がある形', `\n${WEB_ENTRY_TEMPLATE}`],
+    ['末尾に余分な要素がある形', `${WEB_ENTRY_TEMPLATE}<p></p>\n`],
+    ['改行が CRLF の形', WEB_ENTRY_TEMPLATE.replaceAll('\n', '\r\n')],
+    ['1 行だけ改行が CRLF の形', WEB_ENTRY_TEMPLATE.replace('<head>\n', '<head>\r\n')],
+    ['コメントを足した形', insertBeforeHeadEnd('    <!-- メモ -->\n')],
+    ['<head> に <script> を足した形', insertBeforeHeadEnd('    <script src="/a.js"></script>\n')],
+    [
+      '<body> に <script> を足した形',
+      WEB_ENTRY_TEMPLATE.replace('  </body>', '    <script src="/a.js"></script>\n  </body>'),
+    ],
+    ['<script> の src を変えた形', WEB_ENTRY_TEMPLATE.replace('/src/main.tsx', '/src/other.tsx')],
+    [
+      '<script> の src の . を別の文字にした形',
+      WEB_ENTRY_TEMPLATE.replace('/src/main.tsx', '/src/main-tsx'),
+    ],
+    ['<base> を足した形', insertBeforeHeadEnd('    <base href="/public/" />\n')],
+    [
+      '<meta http-equiv> を足した形',
+      insertBeforeHeadEnd('    <meta http-equiv="refresh" content="0;url=/a" />\n'),
+    ],
+    [
+      'viewport の値を変えた形',
+      WEB_ENTRY_TEMPLATE.replace('initial-scale=1.0', 'initial-scale=1x0'),
+    ],
+    ['属性を足した形', WEB_ENTRY_TEMPLATE.replace('<div id="root">', '<div id="root" class="a">')],
+    ['アイコンが無い形', replaceIconLink('')],
+    ['アイコンが 2 つの形', replaceIconLink(newIconLink('data:image/png,a').repeat(2))],
+    ['アイコンの rel を変えた形', WEB_ENTRY_TEMPLATE.replace('rel="icon"', 'rel="preload"')],
+    ['アイコンが外部の URL の形', replaceIconLink(newIconLink('https://example.com/a.png'))],
+    ['アイコンが画像でない data: の形', replaceIconLink(newIconLink('data:text/html,a'))],
+    ['アイコンの data: の前に文字がある形', replaceIconLink(newIconLink('/data:image/png,a'))],
+    ['アイコンの中身が空の形', replaceIconLink(newIconLink('data:image/'))],
+    [
+      'アイコンの href を " で閉じて属性を足した形',
+      replaceIconLink(newIconLink('data:image/png,a" onload="a')),
+    ],
+    ['アイコンの href に改行がある形', replaceIconLink(newIconLink('data:image/png,a\nb'))],
+    ['アイコンの href に CR がある形', replaceIconLink(newIconLink('data:image/png,a\rb'))],
+    ['アイコンの href にタブがある形', replaceIconLink(newIconLink('data:image/png,a\tb'))],
+    ['アイコンの href に NUL がある形', replaceIconLink(newIconLink('data:image/png,a\0b'))],
+    ['アイコンの href に DEL がある形', replaceIconLink(newIconLink('data:image/png,a\x7fb'))],
+    ['<title> が空の形', WEB_ENTRY_TEMPLATE.replace('アプリ名', '')],
+    [
+      '<title> を閉じてタグを足した形',
+      WEB_ENTRY_TEMPLATE.replace('アプリ名', 'a</title><script src="/a.js"></script><title>b'),
+    ],
+    ['<title> に > がある形', WEB_ENTRY_TEMPLATE.replace('アプリ名', 'a > b')],
+    ['<title> に < がある形', WEB_ENTRY_TEMPLATE.replace('アプリ名', 'a < b')],
+    ['<title> に改行がある形', WEB_ENTRY_TEMPLATE.replace('アプリ名', 'a\nb')],
+    ['<title> に CR がある形', WEB_ENTRY_TEMPLATE.replace('アプリ名', 'a\rb')],
+    [
+      'スタイルシートが <title> より前の形',
+      WEB_ENTRY_TEMPLATE.replace('    <title>', () => `${STYLESHEET}    <title>`),
+    ],
+  ])('%sは失敗にする', async (_label, content) => {
+    const cwd = createProject({ [WEB_ENTRY]: content });
+
+    expect(content).not.toBe(WEB_ENTRY_TEMPLATE);
+    expect(await check(cwd)).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      stdout: '',
+      stderr: WEB_ENTRY_PROBLEM,
+    });
+  });
+
+  it.each([
+    ['/src/ の外', '/styles/app.css'],
+    ['外部の URL', 'https://example.com/src/app.css'],
+    ['.css でないファイル', '/src/app.js'],
+    ['拡張子の . が別の文字のもの', '/src/app-css'],
+    ['.css の後ろに続きがあるもの', '/src/app.css.js'],
+    ['.. の区切り', '/src/../app.css'],
+    ['. の区切り', '/src/./app.css'],
+    ['// の並び', '/src//app.css'],
+    ['途中の // の並び', '/src/a//app.css'],
+    ['\\', '/src/a\\app.css'],
+    ['?', '/src/a?b.css'],
+    ['#', '/src/a#b.css'],
+    ['%', '/src/%2e%2e/app.css'],
+    ['&', '/src/&period;&period;/app.css'],
+    ['空白', '/src/a b.css'],
+    ['タブ', '/src/a\tb.css'],
+    ["'", "/src/a'b.css"],
+    ['"', '/src/a" media="b.css'],
+    ['<', '/src/a<b.css'],
+    ['>', '/src/a>b.css'],
+  ])('スタイルシートの行き先が %s なら失敗にする: %s', async (_label, href) => {
+    const cwd = createProject({ [WEB_ENTRY]: insertBeforeHeadEnd(newStylesheet(href)) });
+
+    expect(await check(cwd)).toMatchObject({ ok: false, exitCode: 1, stderr: WEB_ENTRY_PROBLEM });
+  });
+
+  it('--fix を付けても書き換えず、失敗のままにする', async () => {
+    const content = WEB_ENTRY_TEMPLATE.replace('/src/main.tsx', '/src/other.tsx');
+    const cwd = createProject({ [WEB_ENTRY]: content });
+
+    expect(await check(cwd, true)).toMatchObject({
+      ok: false,
+      exitCode: 1,
+      stdout: '',
+      stderr: WEB_ENTRY_PROBLEM,
+    });
+    expect(readFileSync(join(cwd, WEB_ENTRY), 'utf8')).toBe(content);
+  });
+});
+
+describe('通常のファイルではない apps/web/index.html', () => {
+  it.each([false, true])(
+    'シンボリックリンクは、先の内容が正しくても失敗にする（--fix: %s）',
+    async (fix) => {
+      const cwd = createProject({ 'apps/web/src/main.tsx': '' });
+      const outside = join(createTempDir(), 'shared.html');
+      writeFileSync(outside, WEB_ENTRY_TEMPLATE);
+      symlinkSync(outside, join(cwd, WEB_ENTRY));
+
+      expect(await check(cwd, fix)).toMatchObject({
+        ok: false,
+        exitCode: 1,
+        stdout: '',
+        stderr: WEB_ENTRY_NOT_REGULAR_PROBLEM,
+      });
+    },
+  );
+
+  it('apps/web がシンボリックリンクのときも失敗にする', async () => {
+    const cwd = createProject();
+    const outside = createTempDir();
+    writeFiles(outside, { 'index.html': WEB_ENTRY_TEMPLATE });
+    symlinkSync(outside, join(cwd, 'apps/web'), 'dir');
+
+    expect(await check(cwd)).toMatchObject({ ok: false, stderr: WEB_ENTRY_NOT_REGULAR_PROBLEM });
+  });
+
+  it('ディレクトリは失敗にする', async () => {
+    const cwd = createProject({ [`${WEB_ENTRY}/keep.txt`]: 'keep' });
+
+    expect(await check(cwd)).toMatchObject({ ok: false, stderr: WEB_ENTRY_NOT_REGULAR_PROBLEM });
+  });
+});
+
+describe('apps の下のほかの HTML', () => {
+  const EXTRA_PATHS = [
+    'apps/a.html',
+    'apps/api/src/mail.html',
+    'apps/web/a\nb.html',
+    'apps/web/index.htm',
+    'apps/web/other.HTML',
+    'apps/web/public/x.html',
+  ];
+
+  it.each([false, true])(
+    '正しい index.html があっても、パスの順に 1 行ずつ失敗にする（--fix: %s）',
+    async (fix) => {
+      const cwd = createProject({
+        [WEB_ENTRY]: WEB_ENTRY_TEMPLATE,
+        ...Object.fromEntries(EXTRA_PATHS.map((path) => [path, WEB_ENTRY_TEMPLATE])),
+      });
+
+      expect(await check(cwd, fix)).toMatchObject({
+        ok: false,
+        exitCode: 1,
+        stdout: '',
+        stderr: EXTRA_PATHS.map(newExtraHtmlProblem).join('\n'),
+      });
+      expect(EXTRA_PATHS.filter((path) => !existsSync(join(cwd, path)))).toEqual([]);
+    },
+  );
+
+  it('大文字と小文字だけが違う index.html も失敗にする', async () => {
+    const cwd = createProject({ 'apps/web/Index.html': WEB_ENTRY_TEMPLATE });
+
+    expect((await check(cwd))?.stderr).toBe(newExtraHtmlProblem('apps/web/Index.html'));
+  });
+
+  it('Git が無視していてディスクにだけあるものも失敗にする', async () => {
+    const cwd = createProject({
+      '.gitignore': 'node_modules/\nlocal.html\n',
+      'apps/web/local.html': '',
+    });
+    git(cwd, 'init', '-q');
+    git(cwd, 'add', '-A');
+
+    expect((await check(cwd))?.stderr).toBe(newExtraHtmlProblem('apps/web/local.html'));
+  });
+
+  it('ディスクに無く、Git にだけ入っているものも失敗にする', async () => {
+    const cwd = createProject({ 'apps/web/gone.html': '' });
+    git(cwd, 'init', '-q');
+    git(cwd, 'add', '-A');
+    rmSync(join(cwd, 'apps/web/gone.html'));
+
+    expect((await check(cwd))?.stderr).toBe(newExtraHtmlProblem('apps/web/gone.html'));
+  });
+
+  it('ディスクと Git の両方にあるものは、1 行だけ出す', async () => {
+    const cwd = createProject({ 'apps/web/other.html': '' });
+    git(cwd, 'init', '-q');
+    git(cwd, 'add', '-A');
+
+    expect((await check(cwd))?.stderr).toBe(newExtraHtmlProblem('apps/web/other.html'));
+  });
+
+  it('apps の外の HTML、ビルドの出力、HTML でない名前は通す', async () => {
+    const cwd = createProject({
+      [WEB_ENTRY]: WEB_ENTRY_TEMPLATE,
+      'docs/blueprint.html': '',
+      'assets/apps/a.html': '',
+      'apps/web/dist/index.html': '',
+      'apps/web/src/a.html.ts': '',
+      'apps/web/src/html.ts': '',
+      'apps/web/src/html': '',
     });
 
     expect(await check(cwd)).toMatchObject({ ok: true, stderr: '' });
