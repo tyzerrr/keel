@@ -186,7 +186,7 @@ const newDepCruiseTask = (cwd: DirectoryPath): LintTask => {
         name: 'dependency-cruiser',
         binName: 'depcruise',
         candidates: DEPCRUISE_CONFIGS,
-        newArgs: (configName) => ['--config', configName, ...targets],
+        newArgs: (configName) => ['--config', configName, '--output-type', 'err-long', ...targets],
       });
 };
 

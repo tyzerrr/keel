@@ -350,6 +350,7 @@ const newAttachment = (
   return {
     receipt,
     dropped: evidence.manifest.dropped,
+    facts: evidence.facts,
     report: QaRedactedRunReportSchema.parse(evidence.report),
     history: {
       ...evidence.history,

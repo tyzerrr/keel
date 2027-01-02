@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -596,6 +597,163 @@ describe('fetchCommitsIsolated (利用者の設定から切り離す)', () => {
   });
 });
 
+describe('fetchCommitsIsolated (所有者が違うリポジトリ)', () => {
+  const STEPS = ['--version', 'init', 'config', 'fetch', 'rev-list'];
+
+  const readStep = (params: ExecParams): string =>
+    STEPS.find((step) => params.args.some((arg) => arg === step)) ?? '';
+
+  const readGlobalConfig = (params: ExecParams): string =>
+    params.args.find((arg) => arg.startsWith('GIT_CONFIG_GLOBAL='))?.split('=')[1] ?? '';
+
+  const listConfig = (path: string): readonly string[] =>
+    execFileSync('git', ['config', '--file', path, '--list', '-z'], { encoding: 'utf8' })
+      .split('\0')
+      .slice(0, -1);
+
+  const SOURCES: readonly {
+    readonly name: string;
+    readonly create: () => { readonly source: string; readonly trusted: readonly string[] };
+  }[] = [
+    {
+      name: '通常のリポジトリ',
+      create: () => {
+        const { source } = createSource();
+        return { source, trusted: [source, join(source, '.git')] };
+      },
+    },
+    {
+      name: '空白・改行・引用符・# を含む場所',
+      create: () => {
+        const dir = join(createTempDir(), ' a\nb "c" \\d #e;f ');
+        const { source } = createSource({ dir });
+        return { source, trusted: [source, join(source, '.git')] };
+      },
+    },
+    {
+      name: '追加した worktree',
+      create: () => {
+        const { source } = createSource();
+        const lane = join(createTempDir(), 'lane');
+        git(source, ['worktree', 'add', '-q', '--detach', lane]);
+        const gitDir = join(source, '.git');
+        return {
+          source: lane,
+          trusted: [lane, join(lane, '.git'), join(gitDir, 'worktrees', 'lane'), gitDir, source],
+        };
+      },
+    },
+    {
+      name: 'bare リポジトリに追加した worktree',
+      create: () => {
+        const { source } = createSource();
+        const parent = createTempDir();
+        const [bare, lane] = [join(parent, 'bare'), join(parent, 'lane')];
+        git(parent, ['clone', '-q', '--bare', source, bare]);
+        git(bare, ['worktree', 'add', '-q', '--detach', lane]);
+        return {
+          source: lane,
+          trusted: [lane, join(lane, '.git'), join(bare, 'worktrees', 'lane'), bare],
+        };
+      },
+    },
+    {
+      name: '.git の中身を別の場所に置いたリポジトリ',
+      create: () => {
+        const separate = join(createTempDir(), 'separate');
+        const { source } = createSource({ initArgs: [`--separate-git-dir=${separate}`] });
+        return { source, trusted: [source, join(source, '.git'), separate] };
+      },
+    },
+    {
+      name: 'リンク越しの場所',
+      create: () => {
+        const { source } = createSource();
+        const link = join(createTempDir(), 'link');
+        symlinkSync(source, link);
+        return { source: link, trusted: [source, join(link, '.git'), join(source, '.git')] };
+      },
+    },
+    {
+      name: '.git がリンクの場所',
+      create: () => {
+        const { source } = createSource();
+        const other = createTempDir();
+        symlinkSync(join(source, '.git'), join(other, '.git'));
+        return { source: other, trusted: [other, join(other, '.git'), join(source, '.git')] };
+      },
+    },
+  ];
+
+  it.each(SOURCES)(
+    '$name から取り寄せるときだけ、その場所だけを信頼する一時の設定を読ませ、終わったら消す',
+    async ({ create }) => {
+      const { source, trusted } = create();
+      const head = git(source, ['rev-parse', 'HEAD']);
+      const calls: { readonly step: string; readonly path: string }[] = [];
+      const configs: (readonly string[])[] = [];
+      const { repository } = (
+        await fetchFrom(DirectoryPathSchema.parse(source), [head], {
+          exec: (params) => {
+            const path = readGlobalConfig(params);
+            calls.push({ step: readStep(params), path });
+            if (path !== '/dev/null') {
+              configs.push(listConfig(path));
+            }
+            return runExec(params);
+          },
+        })
+      )._unsafeUnwrap();
+
+      expect(new Set(calls.map(({ step }) => step))).toEqual(new Set(STEPS));
+      calls.forEach(({ step, path }) => {
+        expect(step === 'fetch' ? dirname(path) : path).toBe(
+          step === 'fetch' ? repository.homeDir : '/dev/null',
+        );
+      });
+      expect(configs.map((config) => config.toSorted())).toEqual([
+        trusted.map((directory) => `safe.directory\n${directory}`).toSorted(),
+      ]);
+      expect(readdirSync(repository.homeDir)).toEqual([]);
+    },
+  );
+
+  const refuseUntrusted =
+    (gitPath: string): ExecRunner =>
+    (params) => {
+      const path = readGlobalConfig(params);
+      const isTrusted =
+        path !== '/dev/null' && listConfig(path).includes(`safe.directory\n${gitPath}`);
+      return readStep(params) !== 'fetch' || isTrusted
+        ? runExec(params)
+        : okAsync(
+            CheckResultSchema.parse({
+              status: 'failed',
+              ok: false,
+              name: 'git',
+              durationMs: 1,
+              exitCode: 128,
+              stdout: '',
+              stderr: `fatal: detected dubious ownership in repository at '${gitPath}'`,
+            }),
+          );
+    };
+
+  it.each(SOURCES)(
+    '所有者の違いを断る版の Git が見る .git の場所を信頼し、$name から取り寄せられる',
+    async ({ create }) => {
+      const source = DirectoryPathSchema.parse(create().source);
+      const head = git(source, ['rev-parse', 'HEAD']);
+
+      await expectFetched(source, [head], refuseUntrusted(join(source, '.git')));
+      const other = createTempDir();
+      expect(await expectRejected(source, [head], refuseUntrusted(other))).toContain(
+        'dubious ownership',
+      );
+    },
+  );
+});
+
 describe('fetchCommitsIsolated (渡す値と Git の版)', () => {
   it.each([
     { name: 'オプションに見える値', commits: ['--upload-pack=touch x'] },
@@ -722,6 +880,8 @@ describe('fetchCommitsIsolated (渡す値と Git の版)', () => {
     { step: '--version', exitCodes: [1, 124, 127, 128], kind: 'GitUnavailable' },
     { step: 'init', exitCodes: [1, 128], kind: 'WorkspaceFailed' },
     { step: 'init', exitCodes: [124, 127, 130, 137, 143], kind: 'GitUnavailable' },
+    { step: 'config', exitCodes: [1, 128], kind: 'WorkspaceFailed' },
+    { step: 'config', exitCodes: [124, 127, 130, 137, 143], kind: 'GitUnavailable' },
     { step: 'fetch', exitCodes: [1, 128], kind: 'FetchRejected' },
     { step: 'fetch', exitCodes: [124, 127, 130, 137, 143], kind: 'GitUnavailable' },
     { step: 'rev-list', exitCodes: [1, 128], kind: 'FetchRejected' },

@@ -112,8 +112,17 @@ const findContentProblems = (
   ...findIncludeProblems(path, config['include']),
 ];
 
+const isTsconfigName = (path: ProjectPath): boolean =>
+  path !== BASE_TSCONFIG && TSCONFIG_NAME.test(basename(path));
+
+const isTsconfigPlace = (path: ProjectPath): boolean =>
+  WORKSPACE_TSCONFIG.test(path) || E2E_TSCONFIG.test(path);
+
+export const isProjectTsconfig = (path: ProjectPath): boolean =>
+  isTsconfigName(path) && isTsconfigPlace(path);
+
 const findTsconfigProblems = (cwd: DirectoryPath, path: ProjectPath): readonly string[] =>
-  WORKSPACE_TSCONFIG.test(path) || E2E_TSCONFIG.test(path)
+  isTsconfigPlace(path)
     ? readJson(join(cwd, path))
         .andThen((raw) => validateZodSchema(JsonObjectSchema, raw))
         .match(
@@ -127,7 +136,7 @@ export const findLooseTsconfigs = (params: {
   readonly files: readonly ProjectPath[];
 }): readonly string[] =>
   params.files
-    .filter((path) => path !== BASE_TSCONFIG && TSCONFIG_NAME.test(basename(path)))
+    .filter(isTsconfigName)
     .flatMap((path) =>
       findTsconfigProblems(params.cwd, path).map((problem) => `${path}: ${problem}`),
     );

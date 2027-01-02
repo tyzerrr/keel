@@ -1,5 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
@@ -17,6 +17,14 @@ import {
 import { type CheckResult, ExecParamsSchema, type ExecRunner } from './runner.type.ts';
 
 const REQUIRED_GIT_VERSION: readonly [number, number, number] = [2, 45, 1];
+
+export const UNSUPPORTED_GIT_REASON = `Git ${REQUIRED_GIT_VERSION.join('.')} 以上が要ります。これより古い版は、取り寄せ元のリポジトリの設定に書かれたコマンドを動かすことがあります。Git を新しくしてから、やり直してください`;
+
+const NO_GLOBAL_CONFIG = '/dev/null';
+
+const GITFILE_PATTERN = /^gitdir: ([^]*?)[\r\n]*$/;
+
+const TRAILING_NEWLINES_PATTERN = /[\r\n]+$/;
 
 const GIT_VERSION_PATTERN = /^git version (\d+)\.(\d+)(?:\.(\d+))?/;
 
@@ -70,8 +78,12 @@ const newWorkspace = (parentDir: string): Result<IsolatedRepository, IsolatedFet
       .orTee(() => removeDirectory(root));
   });
 
-export const newIsolatedExec =
-  (exec: ExecRunner, repository: IsolatedRepository): IsolatedExecRunner =>
+const newIsolatedExecWithConfig =
+  (
+    exec: ExecRunner,
+    repository: IsolatedRepository,
+    globalConfigPath: string,
+  ): IsolatedExecRunner =>
   ({ name, command, args, cwd, timeoutMs }) =>
     validateZodSchema(ExecParamsSchema, {
       name,
@@ -82,7 +94,7 @@ export const newIsolatedExec =
         'sh',
         `HOME=${repository.homeDir}`,
         `XDG_CONFIG_HOME=${repository.homeDir}`,
-        'GIT_CONFIG_GLOBAL=/dev/null',
+        `GIT_CONFIG_GLOBAL=${globalConfigPath}`,
         'GIT_CONFIG_NOSYSTEM=1',
         'GIT_ATTR_NOSYSTEM=1',
         command,
@@ -94,10 +106,60 @@ export const newIsolatedExec =
       .mapErr(newInternalError)
       .asyncAndThen(exec);
 
+export const newIsolatedExec = (
+  exec: ExecRunner,
+  repository: IsolatedRepository,
+): IsolatedExecRunner => newIsolatedExecWithConfig(exec, repository, NO_GLOBAL_CONFIG);
+
+const readRealPath = Result.fromThrowable(
+  (path: string): string => realpathSync(path),
+  (cause) => cause,
+);
+
+const readText = Result.fromThrowable(
+  (path: string): string => readFileSync(path, 'utf8'),
+  (cause) => cause,
+);
+
+const listRealPath = (path: string): readonly string[] =>
+  readRealPath(path).match(
+    (realPath) => [realPath],
+    () => [],
+  );
+
+const listCommonDirectories = (gitDir: string): readonly string[] =>
+  readText(join(gitDir, 'commondir'))
+    .andThen((path) => readRealPath(resolve(gitDir, path.replace(TRAILING_NEWLINES_PATTERN, ''))))
+    .match(
+      (commonDir) =>
+        basename(commonDir) === '.git' ? [commonDir, dirname(commonDir)] : [commonDir],
+      () => [],
+    );
+
+const listGitDirectories = (source: string): readonly string[] =>
+  readText(join(source, '.git')).match(
+    (content) =>
+      listRealPath(resolve(source, GITFILE_PATTERN.exec(content)?.[1] ?? '.git')).flatMap(
+        (gitDir) => [gitDir, ...listCommonDirectories(gitDir)],
+      ),
+    () => listRealPath(join(source, '.git')),
+  );
+
+const listTrustedDirectories = (source: string): readonly string[] => [
+  ...new Set([
+    join(source, '.git'),
+    ...listRealPath(source).flatMap((realSource) => [
+      realSource,
+      ...listGitDirectories(realSource),
+    ]),
+  ]),
+];
+
 const runGit = (
   deps: IsolatedFetchDeps,
   repository: IsolatedRepository,
   args: readonly string[],
+  globalConfigPath: string = NO_GLOBAL_CONFIG,
 ): ResultAsync<CheckResult, IsolatedFetchError> =>
   validateZodSchema(ExecParamsSchema, {
     name: 'git',
@@ -106,7 +168,7 @@ const runGit = (
     cwd: repository.gitDir,
   })
     .mapErr(newInternalError)
-    .asyncAndThen(newIsolatedExec(deps.exec, repository))
+    .asyncAndThen(newIsolatedExecWithConfig(deps.exec, repository, globalConfigPath))
     .mapErr((error) =>
       newFetchError('GitUnavailable', `git を実行できません: ${describeCause(error.cause)}`),
     );
@@ -143,7 +205,7 @@ const verifyGitVersion = (
       : errAsync(
           newFetchError(
             'UnsupportedGitVersion',
-            `Git ${REQUIRED_GIT_VERSION.join('.')} 以上が要ります。これより古い版は、取り寄せ元のリポジトリの設定に書かれたコマンドを動かすことがあります。Git を新しくしてから、やり直してください（今の版: ${result.stdout}）`,
+            `${UNSUPPORTED_GIT_REASON}（今の版: ${result.stdout}）`,
           ),
         );
   });
@@ -153,8 +215,9 @@ const runFetchStep = (
   repository: IsolatedRepository,
   step: { readonly name: string; readonly kind: IsolatedFetchError['kind'] },
   args: readonly string[],
+  globalConfigPath: string = NO_GLOBAL_CONFIG,
 ): ResultAsync<CheckResult, IsolatedFetchError> =>
-  runGit(deps, repository, args).andThen((result) =>
+  runGit(deps, repository, args, globalConfigPath).andThen((result) =>
     result.ok
       ? okAsync(result)
       : errAsync(
@@ -164,6 +227,28 @@ const runFetchStep = (
           ),
         ),
   );
+
+const writeSafeConfig = (
+  deps: IsolatedFetchDeps,
+  repository: IsolatedRepository,
+  source: string,
+): ResultAsync<string, IsolatedFetchError> => {
+  const path = join(repository.homeDir, 'fetch-safe.gitconfig');
+  return listTrustedDirectories(source).reduce<ResultAsync<string, IsolatedFetchError>>(
+    (written, directory) =>
+      written.andThen(() =>
+        runFetchStep(deps, repository, { name: 'config', kind: 'WorkspaceFailed' }, [
+          'config',
+          '--file',
+          path,
+          '--add',
+          'safe.directory',
+          directory,
+        ]).map(() => path),
+      ),
+    okAsync(path),
+  );
+};
 
 const fetchInto = (
   deps: IsolatedFetchDeps,
@@ -178,19 +263,26 @@ const fetchInto = (
     '--template=',
     `--object-format=${commits[0]?.length === SHA256_ID_LENGTH ? 'sha256' : 'sha1'}`,
   ])
-    .andThen(() =>
-      runFetchStep(deps, repository, { name: 'fetch', kind: 'FetchRejected' }, [
-        '-c',
-        'protocol.version=2',
-        '-c',
-        'fetch.fsckObjects=true',
-        'fetch',
-        '--quiet',
-        '--no-auto-maintenance',
-        '--update-shallow',
-        pathToFileURL(source).href,
-        ...commits,
-      ]),
+    .andThen(() => writeSafeConfig(deps, repository, source))
+    .andThen((safeConfigPath) =>
+      runFetchStep(
+        deps,
+        repository,
+        { name: 'fetch', kind: 'FetchRejected' },
+        [
+          '-c',
+          'protocol.version=2',
+          '-c',
+          'fetch.fsckObjects=true',
+          'fetch',
+          '--quiet',
+          '--no-auto-maintenance',
+          '--update-shallow',
+          pathToFileURL(source).href,
+          ...commits,
+        ],
+        safeConfigPath,
+      ).andThen(() => removeDirectory(safeConfigPath)),
     )
     .andThen(() =>
       runFetchStep(deps, repository, { name: 'rev-list', kind: 'FetchRejected' }, [
