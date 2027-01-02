@@ -18,7 +18,6 @@ import {
   type CommandName,
   type DirectoryPath,
   type ExecRunner,
-  type ToolBinName,
   ToolBinNameSchema,
 } from './runner.type.ts';
 
@@ -104,7 +103,7 @@ const newExecTask =
     };
   }): LintTask =>
   (exec) =>
-    validateZodSchema<ToolBinName>(ToolBinNameSchema, params.binName)
+    validateZodSchema(ToolBinNameSchema, params.binName)
       .mapErr(newInternalError)
       .asyncAndThen((binName) =>
         resolveBin(binName).match(
