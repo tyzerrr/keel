@@ -5,10 +5,10 @@ import type { InvalidArgumentError } from './errors.type.ts';
 
 const FALLBACK_MESSAGE = '入力内容を確認してください';
 
-export const validateZodSchema = <T>(
-  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+export const validateZodSchema = <TSchema extends z.ZodTypeAny>(
+  schema: TSchema,
   value: unknown,
-): Result<T, InvalidArgumentError> =>
+): Result<z.output<TSchema>, InvalidArgumentError> =>
   Result.fromThrowable(
     () => schema.safeParse(value),
     () => newInvalidArgumentError(FALLBACK_MESSAGE),
