@@ -18,6 +18,11 @@ import {
   listProjectFiles,
   readManifest,
 } from './lint-config-files.ts';
+import {
+  findExtraPlaywrightConfigs,
+  PLAYWRIGHT_CONFIG_PATH,
+} from './lint-config-loader-entries.ts';
+import type { ProjectTemplates } from './lint-config-loader-entries.type.ts';
 import { findPathCaseProblems } from './lint-config-path-case.ts';
 import { listPathSpellings } from './lint-config-path-listing.ts';
 import { findTrackedFileProblems } from './lint-config-tracked.ts';
@@ -154,7 +159,15 @@ const findTrustedConfigDir = (cwd: DirectoryPath): Result<string, string> =>
         ),
   );
 
-const readTemplates = (configDir: string): Result<readonly ConfigTemplate[], string> => {
+const readTemplate = (dir: string, path: string): Result<ConfigTemplate, string> =>
+  Result.combine([
+    validateZodSchema(ProjectPathSchema, path).mapErr(({ message }) => message),
+    readText(join(dir, `${path}${TEMPLATE_SUFFIX}`)).andThen((content) =>
+      validateZodSchema(FileContentSchema, content).mapErr(({ message }) => message),
+    ),
+  ]).map(([templatePath, content]) => ({ path: templatePath, content }));
+
+const readTemplates = (configDir: string): Result<ProjectTemplates, string> => {
   const dir = join(configDir, 'templates');
   return listFileNames(dir)
     .andThen((names) =>
@@ -162,20 +175,14 @@ const readTemplates = (configDir: string): Result<readonly ConfigTemplate[], str
         names
           .filter((name) => name.endsWith(TEMPLATE_SUFFIX))
           .toSorted()
-          .map((name) =>
-            Result.combine([
-              validateZodSchema(ProjectPathSchema, name.slice(0, -TEMPLATE_SUFFIX.length)).mapErr(
-                ({ message }) => message,
-              ),
-              readText(join(dir, name)).andThen((content) =>
-                validateZodSchema(FileContentSchema, content).mapErr(({ message }) => message),
-              ),
-            ]).map(([path, content]) => ({ path, content })),
-          ),
+          .map((name) => readTemplate(dir, name.slice(0, -TEMPLATE_SUFFIX.length))),
       ),
     )
     .andThen((templates) =>
       templates.length === 0 ? err('テンプレートが 1 つもありません') : ok(templates),
+    )
+    .andThen((required) =>
+      readTemplate(dir, PLAYWRIGHT_CONFIG_PATH).map((playwright) => ({ required, playwright })),
     )
     .mapErr(
       (message) =>
@@ -183,10 +190,25 @@ const readTemplates = (configDir: string): Result<readonly ConfigTemplate[], str
     );
 };
 
-const loadTemplates = (cwd: DirectoryPath): Result<readonly ConfigTemplate[], string> =>
+const loadTemplates = (cwd: DirectoryPath): Result<ProjectTemplates, string> =>
   rejectKeelScopedProject(cwd).andThen(findTrustedConfigDir).andThen(readTemplates);
 
 const normalizeEnding = (content: string): string => content.replace(/\n+$/u, '');
+
+const isUnderSymbolicLink = (cwd: DirectoryPath, path: ProjectPath): boolean => {
+  const names = path.split('/').slice(0, -1);
+  return names.some((_, index) =>
+    readStats(join(cwd, ...names.slice(0, index + 1))).match(
+      (stats) => stats?.isSymbolicLink() === true,
+      () => true,
+    ),
+  );
+};
+
+const newNotRegularProblem = (path: ProjectPath): string =>
+  path === PLAYWRIGHT_CONFIG_PATH
+    ? '通常のファイルではありません。削除して同じ場所に空のファイルを作り、keel lint --fix で内容を書いてください'
+    : '通常のファイルではありません。削除してから keel lint --fix で作ってください';
 
 const inspectFile = (
   cwd: DirectoryPath,
@@ -198,11 +220,8 @@ const inspectFile = (
       if (stats === undefined) {
         return ok({ problem: 'ありません。keel lint --fix で作ってください', fixable: true });
       }
-      if (!stats.isFile()) {
-        return ok({
-          problem: '通常のファイルではありません。削除してから keel lint --fix で作ってください',
-          fixable: false,
-        });
+      if (!stats.isFile() || isUnderSymbolicLink(cwd, template.path)) {
+        return ok({ problem: newNotRegularProblem(template.path), fixable: false });
       }
       return readText(path).map((content) =>
         normalizeEnding(content) === normalizeEnding(template.content)
@@ -215,6 +234,20 @@ const inspectFile = (
       (message) => ({ problem: `読み込めません: ${message}`, fixable: false }),
     );
 };
+
+const isAbsent = (cwd: DirectoryPath, { path }: ConfigTemplate): boolean =>
+  readStats(join(cwd, path)).match(
+    (stats) => stats === undefined,
+    () => false,
+  );
+
+const listCheckedTemplates = (
+  cwd: DirectoryPath,
+  { required, playwright }: ProjectTemplates,
+): readonly ConfigTemplate[] =>
+  isAbsent(cwd, playwright)
+    ? required
+    : [...required, playwright].toSorted((a, b) => (a.path < b.path ? -1 : 1));
 
 const checkTemplate = (cwd: DirectoryPath, template: ConfigTemplate): readonly string[] => {
   const inspected = inspectFile(cwd, template);
@@ -280,6 +313,7 @@ const findLayoutProblems = (params: {
 
 const checkListing = (params: {
   readonly cwd: DirectoryPath;
+  readonly diskFiles: readonly ProjectPath[];
   readonly listing: PathListing;
   readonly exec: ExecRunner;
 }): ResultAsync<
@@ -292,6 +326,7 @@ const checkListing = (params: {
       : VIOLATION_EXIT_CODE,
     problems: [
       ...findPathCaseProblems(params.listing),
+      ...findExtraPlaywrightConfigs([...params.diskFiles, ...params.listing.files]),
       ...found.flatMap((problems) =>
         problems.match(
           (paths) => paths,
@@ -340,17 +375,18 @@ const checkProject = (params: {
 }): ResultAsync<CheckResult, InternalError> =>
   loadTemplates(params.cwd).match(
     (templates) => {
-      const outcomes = templates.map((template) =>
+      const outcomes = listCheckedTemplates(params.cwd, templates).map((template) =>
         params.fix
           ? applyTemplate(params.cwd, template)
           : { written: [], problems: checkTemplate(params.cwd, template) },
       );
-      return checkFiles({ ...params, templates }).andThen(({ exitCode, problems }) =>
-        newConfigResult({
-          exitCode,
-          written: outcomes.flatMap(({ written }) => written),
-          problems: [...outcomes.flatMap((outcome) => outcome.problems), ...problems],
-        }),
+      return checkFiles({ ...params, templates: templates.required }).andThen(
+        ({ exitCode, problems }) =>
+          newConfigResult({
+            exitCode,
+            written: outcomes.flatMap(({ written }) => written),
+            problems: [...outcomes.flatMap((outcome) => outcome.problems), ...problems],
+          }),
       );
     },
     (message) =>
