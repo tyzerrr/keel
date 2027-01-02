@@ -456,6 +456,7 @@ describe('アーキテクチャ・Lint プリセット', () => {
       'src-imports-must-resolve',
       'e2e-imports-only-allowed-places',
       'e2e-imports-must-resolve',
+      'no-unchecked-file-name-imports',
       'web-packages-allowlist',
       'web-packages-allowlist-unresolved',
       'web-packages-allowlist-test-only',

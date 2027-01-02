@@ -92,6 +92,8 @@ const SHARED_DESTINATION_PATTERNS = [
   ...(sharedPackagePaths.length === 0 ? [] : [`^${newNamePattern(sharedPackagePaths)}/src/`]),
 ];
 const E2E_DESTINATION_PATTERN = '^e2e/(?!(node_modules|playwright-report|test-results)/)';
+const UNCHECKED_FILE_NAME_PATTERN = '[._-]min\\.([^/]*\\.[cm]?[jt]sx?|[cm]?[jt]sx?)$';
+const UNBUILT_ROUTE_TREE_PATTERN = '^\\.\\.?/[./]*routeTree\\.gen\\.ts$';
 const UNRESOLVED_LOCAL_PATTERN =
   appPackageNames.length === 0
     ? '^\\.{0,2}/'
@@ -115,7 +117,11 @@ const newDestinationRules = ({ scope, path, destinations, comment }) => [
     comment:
       '解決できない import は使えません。import 先のファイルを作るか、import のパスを直してください。',
     from: { path },
-    to: { couldNotResolve: true, path: UNRESOLVED_LOCAL_PATTERN },
+    to: {
+      couldNotResolve: true,
+      path: UNRESOLVED_LOCAL_PATTERN,
+      pathNot: UNBUILT_ROUTE_TREE_PATTERN,
+    },
   },
 ];
 
@@ -524,14 +530,22 @@ module.exports = {
       comment:
         'e2e から import できるのは、e2e の中（レポートの出力先を除く）、packages/*/src、許可されたパッケージだけです。e2e の中へ移してください。',
     }),
+    {
+      name: 'no-unchecked-file-name-imports',
+      severity: 'error',
+      comment:
+        '名前に .min.・-min.・_min. が入ったファイルは、検査の道具が読みません。名前を変えてください。',
+      from: { path: [SOURCE_SCOPE_PATTERN, E2E_SCOPE_PATTERN] },
+      to: { path: UNCHECKED_FILE_NAME_PATTERN, pathNot: EXTERNAL_PACKAGE_PATTERN },
+    },
     ...PACKAGE_SCOPES.flatMap(newAllowlistRules),
   ],
   options: {
     exclude: {
-      path: '^(dist|(apps|packages)/[^/]+/dist)/|routeTree\\.gen\\.ts$',
+      path: '^apps/web/src/routeTree\\.gen\\.ts$',
     },
     doNotFollow: {
-      path: '(node_modules|^\\.\\.)',
+      path: '(^|/)node_modules/|^\\.\\.|^(dist|(apps|packages)/[^/]+/dist)/',
     },
     enhancedResolveOptions: {
       extensions: ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs', '.cjs'],

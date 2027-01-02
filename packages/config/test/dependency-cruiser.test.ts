@@ -1204,6 +1204,10 @@ const allowlistRuleFixtures = Object.fromEntries(
 );
 
 const ruleFixtures: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'no-unchecked-file-name-imports': {
+    'packages/shared/src/value.min.ts': 'export const value = 1;\n',
+    'packages/shared/src/index.ts': "export { value } from './value.min.ts';\n",
+  },
   'src-imports-only-allowed-places': {
     'settings.ts': 'export const settings = 1;\n',
     'packages/shared/src/index.ts': "export { settings } from '../../../settings.ts';\n",
