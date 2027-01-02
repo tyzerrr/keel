@@ -2833,6 +2833,78 @@ describe('verifyQaShaGuards (取り寄せたコミットの比較)', () => {
     expect(failure.message).toContain('--filter');
   });
 
+  const ADDED_SPEC = 'e2e/qa/b.qa.spec.ts';
+
+  const createRepoWithoutFrozenPackageJson = (): {
+    readonly cwd: DirectoryPath;
+    readonly qaSha: string;
+    readonly marker: string;
+  } => {
+    const { cwd } = createQaRepo();
+    place(cwd, ADDED_SPEC, 'export {};\n');
+    const qaSha = commitAll(cwd, 'qa: freeze again');
+    const id = git(cwd, ['rev-parse', `${qaSha}:package.json`]);
+    writeJson(join(cwd, 'package.json'), { ...basePackageJson, description: 'changed' });
+    commitAll(cwd, 'chore: describe');
+    const tools = createTempDir('keel-qa-upload-pack-');
+    const marker = join(tools, 'executed');
+    const command = join(tools, 'upload-pack');
+    writeFileSync(command, `#!/bin/sh\ntouch '${marker}'\n`);
+    chmodSync(command, 0o755);
+    [
+      ['core.repositoryformatversion', '1'],
+      ['extensions.partialClone', 'origin'],
+      ['remote.origin.url', `file://${cwd}`],
+      ['remote.origin.promisor', 'true'],
+      ['remote.origin.uploadpack', command],
+    ].forEach((pair) => {
+      git(cwd, ['config', ...pair]);
+    });
+    rmSync(join(cwd, '.git', 'objects', id.slice(0, 2), id.slice(2)));
+    return { cwd, qaSha, marker };
+  };
+
+  it('凍結した package.json の中身が無くても、仕込まれたコマンドを動かさずに、手元に見える e2e/ の変更を伝えて止める', async () => {
+    const { cwd, qaSha, marker } = createRepoWithoutFrozenPackageJson();
+    place(cwd, SPEC, 'export [];\n');
+    commitAll(cwd, 'test: rewrite the suite');
+    rmSync(join(cwd, ADDED_SPEC));
+
+    const failure = await expectFailure(cwd, qaSha, {
+      exitCode: 6,
+      code: 'protected_e2e_modified',
+    });
+    expect(failure.protectedDiff.toSorted()).toEqual([ADDED_SPEC, SPEC].toSorted());
+    expectSuspicionFirst(failure.message, '別の場所へ取り寄せられない', SPEC);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('凍結した package.json の中身が無く、e2e/ に変更も無ければ、仕込まれたコマンドを動かさずに、取り寄せの失敗で止める', async () => {
+    const { cwd, qaSha, marker } = createRepoWithoutFrozenPackageJson();
+
+    const failure = await expectFailure(cwd, qaSha, UNTRUSTED);
+    expect(failure.message).toContain('別の場所へ取り寄せられない');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('足りないものを取りに行かない指定を知らない古い Git でも、要る版を案内して止める', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const bin = createTempDir('keel-qa-old-git-');
+    const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    writeFileSync(
+      join(bin, 'git'),
+      `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = --no-lazy-fetch ]; then\n    echo 'unknown option: --no-lazy-fetch' >&2\n    exit 129\n  fi\ndone\nexec '${realGit}' "$@"\n`,
+    );
+    chmodSync(join(bin, 'git'), 0o755);
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+
+    const failure = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+    expect(failure).toMatchObject(UNTRUSTED);
+    expect(failure.message).toContain('Git 2.45.1 以上が要ります');
+    expect(failure.message).toContain('--qa-sha を外して実行しないでください');
+    expect(existsSync(join(cwd, '.keel'))).toBe(false);
+  });
+
   it('利用者の Git の設定が bare リポジトリの自動検出を断っていても、比べられる', async () => {
     const { cwd, qaSha } = createQaRepo();
     const config = join(process.env['HOME'] ?? '', '.gitconfig');

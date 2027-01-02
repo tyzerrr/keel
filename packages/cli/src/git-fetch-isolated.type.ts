@@ -64,6 +64,13 @@ export const GitSnapshotSchema = z
 
 export type GitSnapshot = z.infer<typeof GitSnapshotSchema>;
 
+export type GitTreeSnapshot = Pick<GitSnapshot, 'entries'>;
+
+export type GitTreePair = {
+  readonly frozen: GitTreeSnapshot;
+  readonly head: GitTreeSnapshot;
+};
+
 export type GitSnapshotPair = {
   readonly frozen: GitSnapshot;
   readonly head: GitSnapshot;
