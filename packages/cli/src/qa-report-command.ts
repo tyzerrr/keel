@@ -5,6 +5,7 @@ import { type InternalError, newInternalError, validateZodSchema } from '@keel/r
 import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import {
   type QaEnv,
+  type QaFilePath,
   QaRunIdSchema,
   type QaRunReport,
   QaRunReportSchema,
@@ -18,6 +19,8 @@ import type {
   QaReportAttempts,
   QaReportAttemptsUnavailable,
 } from './qa-attempts-report.type.ts';
+import { readQaDelta } from './qa-delta.ts';
+import type { QaDeltaIssue } from './qa-delta.type.ts';
 import { listQaResultIds } from './qa-evidence-build.ts';
 import { redactQaEvidenceText } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
@@ -47,10 +50,14 @@ import {
 import {
   type GhPullRequest,
   GhPullRequestSchema,
+  type QaPostableDelta,
   type QaPostContent,
   type QaPostedEvidence,
+  type QaRedactedDelta,
   type QaRedactedNotes,
   QaRedactedNotesSchema,
+  type QaRedactedPath,
+  QaRedactedPathSchema,
   type QaRedactedTarget,
   QaRedactedTargetSchema,
   type QaRenderedReport,
@@ -152,6 +159,16 @@ const BROKEN_RUN_ADVICE = {
   report_unreadable: NEW_COMMIT_ADVICE,
   report_inconsistent: NEW_COMMIT_ADVICE,
 } as const satisfies Readonly<Record<QaBrokenRunReason, string>>;
+
+const FETCH_ADVICE = 'git fetch してから再実行してください';
+
+const DELTA_ADVICE = {
+  git_unavailable: 'git を実行できることを確かめてから、再実行してください',
+  commits_not_comparable: FETCH_ADVICE,
+  diff_unavailable: FETCH_ADVICE,
+  diff_malformed:
+    'git の出力が想定した形ではありません。git を新しくしてから再実行し、直らなければ keel の不具合として報告してください',
+} as const satisfies Readonly<Record<QaDeltaIssue['code'], string>>;
 
 const UNVERIFIABLE_ADVICE = {
   run_not_in_store: RERUN_ADVICE,
@@ -605,12 +622,39 @@ const listAheadCommits = (params: {
     .andThen(parseAheadCommits)
     .mapErr((detail) => newIssue('pr_lookup_failed', detail));
 
+const compareWithHead = (params: {
+  readonly exec: ExecRunner;
+  readonly cwd: DirectoryPath;
+  readonly pullRequest: GhPullRequest;
+  readonly testedSha: QaSha;
+}): ResultAsync<QaReportDestination['delta'], QaReportIssue> => {
+  const { exec, cwd, pullRequest, testedSha } = params;
+  const commits = { prHeadSha: pullRequest.headRefOid, testedSha };
+  return readQaDelta({ cwd, ...commits }, { exec })
+    .mapErr(({ code }) =>
+      newIssue(
+        'pr_lookup_failed',
+        `PR の head ${pullRequest.headRefOid} と QA 実行コミット ${testedSha} の差分を調べられません（${code}）。${DELTA_ADVICE[code]}`,
+      ),
+    )
+    .andThen((delta) =>
+      delta.kind === 'other' && delta.reason === 'not_descendant'
+        ? err(
+            newIssue(
+              'pr_head_not_tested',
+              `PR #${pullRequest.number} の head ${pullRequest.headRefOid} は QA 実行コミット ${testedSha} に含まれていません。git replace か grafts で履歴を置き換えているなら外し、head を取り込んで、${RERUN_ADVICE}`,
+            ),
+          )
+        : ok({ ...commits, delta }),
+    );
+};
+
 const lookUpTarget = (params: {
   readonly exec: ExecRunner;
   readonly options: QaReportOptions;
   readonly pr: QaPullRequestNumber;
   readonly testedSha: QaSha;
-}): ResultAsync<QaReportTarget, QaReportIssue> => {
+}): ResultAsync<Pick<QaReportDestination, 'target' | 'delta'>, QaReportIssue> => {
   const { exec, options, testedSha } = params;
   const { cwd } = options;
   return runGhPr({ ...params, action: 'view', args: ['--json', 'number,url,headRefOid'] })
@@ -619,12 +663,17 @@ const lookUpTarget = (params: {
     .andThen((pullRequest) =>
       requireTestedHead({ exec, cwd, pullRequest, testedSha })
         .andThen(() => listAheadCommits({ exec, cwd, pullRequest, testedSha }))
-        .map((ahead) => ({
-          pr: pullRequest.number,
-          url: pullRequest.url,
-          headSha: pullRequest.headRefOid,
-          ahead,
-        })),
+        .andThen((ahead) =>
+          compareWithHead({ exec, cwd, pullRequest, testedSha }).map((delta) => ({
+            target: {
+              pr: pullRequest.number,
+              url: pullRequest.url,
+              headSha: pullRequest.headRefOid,
+              ahead,
+            },
+            delta,
+          })),
+        ),
     );
 };
 
@@ -669,7 +718,10 @@ const resolveDestination = (params: {
         .map((history) => ({ testedSha, history })),
     )
     .asyncAndThen(({ testedSha, history }) =>
-      lookUpTarget({ exec, options, pr: postPr, testedSha }).map((target) => ({ target, history })),
+      lookUpTarget({ exec, options, pr: postPr, testedSha }).map((destination) => ({
+        ...destination,
+        history,
+      })),
     );
 };
 
@@ -731,6 +783,26 @@ const newRedactedTarget = (
     })),
   });
 
+const newRedactedPath = (path: QaFilePath, redaction: QaEvidenceRedaction): QaRedactedPath =>
+  QaRedactedPathSchema.parse(redactQaEvidenceText(path, redaction));
+
+const newRedactedDelta = (
+  delta: QaPostableDelta,
+  redaction: QaEvidenceRedaction,
+): QaRedactedDelta => {
+  if (delta.kind !== 'other') {
+    return delta;
+  }
+  const [first, ...rest] = delta.paths;
+  return {
+    ...delta,
+    paths: [
+      newRedactedPath(first, redaction),
+      ...rest.map((path) => newRedactedPath(path, redaction)),
+    ],
+  };
+};
+
 const newPublishedEvidence = ({
   receipt,
   dropped,
@@ -756,17 +828,26 @@ const prepareContent = (params: {
   const { exec, options, env, source, destination, attempts, localPaths } = params;
   const { cwd, location, report } = source;
   if (destination === null) {
-    return okAsync({ report, notes: params.notes, target: null, attempts, evidence: null });
+    return okAsync({
+      report,
+      notes: params.notes,
+      target: null,
+      delta: null,
+      attempts,
+      evidence: null,
+    });
   }
   const { history } = destination;
   const redaction = newQaReportRedaction({ env, localPaths });
   const notes = newRedactedNotes(params.notes, redaction);
   const target = newRedactedTarget(destination.target, redaction);
+  const delta = newRedactedDelta(destination.delta.delta, redaction);
   if (options.noEvidence === true) {
     return redactReport({ report, history, redaction }).asyncMap(async (redacted) => ({
       report: redacted,
       notes,
       target,
+      delta,
       attempts: history,
       evidence: { status: 'omitted' as const },
     }));
@@ -786,6 +867,7 @@ const prepareContent = (params: {
     report: attachment.report,
     notes,
     target,
+    delta,
     attempts: attachment.history,
     evidence: newPublishedEvidence(attachment),
   }));

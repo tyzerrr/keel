@@ -13,6 +13,7 @@ import {
   type QaReportAttempts,
   QaReportAttemptsSchema,
 } from './qa-attempts-report.type.ts';
+import type { QaCheckedDelta, QaDelta } from './qa-delta.type.ts';
 import {
   QaEvidenceAssetNameSchema,
   QaEvidenceDropSchema,
@@ -218,8 +219,11 @@ export type QaReportSource = {
   readonly report: QaRunReport;
 };
 
+export type QaPostableDelta = Exclude<QaDelta, { readonly reason: 'not_descendant' }>;
+
 export type QaReportDestination = {
   readonly target: QaReportTarget;
+  readonly delta: Omit<QaCheckedDelta, 'delta'> & { readonly delta: QaPostableDelta };
   readonly history: QaReportAttemptHistory;
 };
 
@@ -235,14 +239,28 @@ export type QaPreviewContent = {
   readonly report: QaRunReport;
   readonly notes: QaTriageNotes | null;
   readonly target: null;
+  readonly delta: null;
   readonly attempts: QaReportAttempts;
   readonly evidence: null;
 };
+
+export const QaRedactedPathSchema = QaFilePathSchema.brand<'QaRedactedPath'>();
+
+export type QaRedactedPath = z.infer<typeof QaRedactedPathSchema>;
+
+type QaPathDelta = Extract<QaPostableDelta, { readonly reason: 'not_suite_file' }>;
+
+export type QaRedactedDelta =
+  | Exclude<QaPostableDelta, QaPathDelta>
+  | (Omit<QaPathDelta, 'paths'> & {
+      readonly paths: readonly [QaRedactedPath, ...QaRedactedPath[]];
+    });
 
 export type QaPostContent = {
   readonly report: QaRedactedRunReport;
   readonly notes: QaRedactedNotes | null;
   readonly target: QaRedactedTarget;
+  readonly delta: QaRedactedDelta;
   readonly attempts: QaReportAttemptHistory;
   readonly evidence: QaPostedEvidence;
 };
