@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -9,7 +10,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
@@ -39,6 +40,9 @@ import {
   type QaFailureKind,
   type QaFilePath,
   QaFilePathSchema,
+  type QaGitDiffRange,
+  type QaGitFileSelection,
+  type QaGitListingArgs,
   type QaGuardDeps,
   type QaLaneLock,
   type QaLockDeps,
@@ -55,6 +59,7 @@ import {
   type QaRunId,
   type QaRunOptionsInput,
   QaRunOptionsSchema,
+  type QaScatteredConfigs,
   type QaSha,
   type QaShaGuardReport,
   type QaTestCase,
@@ -65,6 +70,7 @@ import {
   type QaTitleWarning,
   type QaTitleWarningReason,
 } from './qa.type.ts';
+import { collectTsconfigPaths, MAX_LINKED_TSCONFIGS } from './qa-guard-tsconfig.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import { QA_E2E_ROOT } from './qa-suite-path.ts';
@@ -74,6 +80,8 @@ import {
   type DurationMs,
   DurationMsSchema,
   ExecParamsSchema,
+  type ProcessOutput,
+  ProcessOutputSchema,
 } from './runner.type.ts';
 
 const QA_FAILURE_EXIT_CODES: Readonly<Record<QaFailureCategory, QaFailureExitCode>> = {
@@ -148,6 +156,12 @@ const PROTECTED_DEPENDENCY_NAMES: ReadonlySet<string> = new Set([
   'eslint-plugin-playwright',
 ]);
 
+const ROOT_TSCONFIG_PATHS: readonly string[] = [
+  'tsconfig.json',
+  'tsconfig.base.json',
+  'jsconfig.json',
+];
+
 const PROTECTED_CONFIG_PATHS: readonly string[] = [
   'pnpm-workspace.yaml',
   '.npmrc',
@@ -156,9 +170,20 @@ const PROTECTED_CONFIG_PATHS: readonly string[] = [
   'patches',
   'keel.config.json',
   '.keel-sha',
+  ...ROOT_TSCONFIG_PATHS,
 ];
 
-const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set(['keel.config.json', '.keel-sha']);
+const PROTECTED_NAME_ANYWHERE = '.npmrc';
+
+const SPELLINGS_OF_NAME_ANYWHERE = `:(icase,glob)**/*${[...PROTECTED_NAME_ANYWHERE].join('*')}*`;
+
+const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set([
+  'keel.config.json',
+  '.keel-sha',
+  ...ROOT_TSCONFIG_PATHS,
+]);
+
+const SUITE_TSCONFIG_PATTERN = new RegExp(`^${QA_E2E_ROOT}/(?:.*/)?[jt]sconfig\\.json$`, 'is');
 
 const FORBIDDEN_QA_ARTIFACT_PATHS: readonly string[] = ['.keel/qa-seed.json'];
 
@@ -177,6 +202,14 @@ const isProtectedOrAlias = (path: string, protectedPath: string): boolean =>
 
 const isAlias = (path: string, protectedPath: string): boolean =>
   isProtectedOrAlias(path, protectedPath) && takeSameDepth(path, protectedPath) !== protectedPath;
+
+const isNamedAnywhere = (path: string): boolean =>
+  foldPath(basename(path)) === PROTECTED_NAME_ANYWHERE && !path.split('/').includes('node_modules');
+
+const isNameAlias = (path: string): boolean => basename(path) !== PROTECTED_NAME_ANYWHERE;
+
+const holdsPath = (path: string, heldPath: string): boolean =>
+  `${foldPath(heldPath)}/`.startsWith(`${foldPath(path)}/`);
 
 const PROTECTED_TOP_SEGMENTS: ReadonlySet<string> = new Set(
   [QA_E2E_ROOT, 'package.json', ...PROTECTED_CONFIG_PATHS, ...FORBIDDEN_QA_ARTIFACT_PATHS].map(
@@ -214,7 +247,13 @@ const SUBMODULE_MODE = '160000';
 
 const CACHED_INDEX_TAG = 'H';
 
+const STATUS_TAG_LENGTH = 2;
+
+const LINE_PREFIX_PATTERN = /^\//;
+
 const UNSPECIFIED_ATTRIBUTE = 'unspecified';
+
+const MISSING_DIRECTORY_CODES: ReadonlySet<string> = new Set(['ENOENT', 'ENOTDIR', 'ELOOP']);
 
 const GIT_TIMEOUT_MS = 60_000;
 
@@ -542,16 +581,66 @@ const gitFailure = (args: readonly string[], result: CheckResult): QaFailure =>
     message: `git ${args.join(' ')} が失敗しました (exit ${result.exitCode}): ${result.stderr}`,
   });
 
+const runGitListing = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: QaGitListingArgs,
+): ResultAsync<
+  { readonly fields: readonly string[]; readonly warning: ProcessOutput },
+  QaFailure
+> =>
+  runGit(deps, cwd, args).andThen((result) =>
+    result.ok
+      ? okAsync({ fields: result.stdout.split('\0').slice(0, -1), warning: result.stderr })
+      : errAsync(gitFailure(args, result)),
+  );
+
 const runGitFields = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  args: readonly string[],
+  args: QaGitListingArgs,
 ): ResultAsync<readonly string[], QaFailure> =>
-  runGit(deps, cwd, args).andThen((result) =>
-    result.ok
-      ? okAsync(result.stdout.split('\0').filter((field) => field.length > 0))
-      : errAsync(gitFailure(args, result)),
+  runGitListing(deps, cwd, args).map(({ fields }) => fields);
+
+const listTreePaths = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  revision: QaSha | 'HEAD',
+): ResultAsync<readonly string[], QaFailure> =>
+  runGitFields(deps, cwd, ['ls-tree', '-r', '-z', revision]).map((entries) =>
+    entries.map((entry) => entry.slice(entry.indexOf('\t') + 1)),
   );
+
+const listFilePathsWithWarning = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: QaGitFileSelection,
+): ResultAsync<{ readonly paths: readonly string[]; readonly warning: ProcessOutput }, QaFailure> =>
+  runGitListing(deps, cwd, ['ls-files', '-z', '-t', ...args]).map(({ fields, warning }) => ({
+    paths: fields.map((entry) => entry.slice(STATUS_TAG_LENGTH)),
+    warning,
+  }));
+
+const listFilePaths = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: QaGitFileSelection,
+): ResultAsync<readonly string[], QaFailure> =>
+  listFilePathsWithWarning(deps, cwd, args).map(({ paths }) => paths);
+
+const listDiffPaths = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  args: QaGitDiffRange,
+): ResultAsync<readonly string[], QaFailure> =>
+  runGitFields(deps, cwd, [
+    'diff',
+    '-z',
+    '--name-only',
+    '--no-renames',
+    '--line-prefix=/',
+    ...args,
+  ]).map((entries) => entries.map((entry) => entry.replace(LINE_PREFIX_PATTERN, '')));
 
 const newProtectedPaths = (paths: readonly string[]): readonly QaFilePath[] =>
   [...new Set(paths)].toSorted().flatMap((path) => {
@@ -607,10 +696,162 @@ const verifyAncestor = (
         ),
   );
 
+const readNames = Result.fromThrowable(
+  (directory: string): readonly string[] => readdirSync(directory),
+  (cause) => cause,
+);
+
+const newUnreadableDirectoryFailure = (cause: unknown): QaFailure =>
+  newQaFailure({
+    category: 'infra_error',
+    code: 'git_failed',
+    phase: 'PREFLIGHT',
+    message: `Git の作業ツリーのディレクトリを読めません: ${describeCause(cause)}`,
+  });
+
+const readRootNames = (cwd: DirectoryPath): Result<readonly string[], QaFailure> =>
+  readNames(cwd).mapErr(newUnreadableDirectoryFailure);
+
+const listSpellingsIn = (
+  cwd: DirectoryPath,
+  directory: string,
+  foldedName: string,
+): Result<readonly string[], QaFailure> =>
+  readNames(join(cwd, directory))
+    .map((names) =>
+      names
+        .filter((name) => foldPath(name) === foldedName)
+        .map((name) => (directory === '' ? name : `${directory}/${name}`)),
+    )
+    .orElse((cause) =>
+      MISSING_DIRECTORY_CODES.has(readErrnoCode(cause) ?? '')
+        ? ok([])
+        : err(newUnreadableDirectoryFailure(cause)),
+    );
+
+const listSpellingsOnDisk = (
+  cwd: DirectoryPath,
+  path: string,
+): Result<readonly string[], QaFailure> =>
+  foldPath(path)
+    .split('/')
+    .reduce<Result<readonly string[], QaFailure>>(
+      (directories, foldedName) =>
+        directories.andThen((parents) =>
+          Result.combine(
+            parents.map((directory) => listSpellingsIn(cwd, directory, foldedName)),
+          ).map((paths) => paths.flat()),
+        ),
+      ok(['']),
+    );
+
+const pickOtherSpellings = (
+  paths: readonly string[],
+  protectedPaths: readonly string[],
+): readonly string[] => {
+  const spelled: ReadonlySet<string> = new Set(protectedPaths);
+  const folded: ReadonlySet<string> = new Set(protectedPaths.map(foldPath));
+  return paths.filter((path) => !spelled.has(path) && folded.has(foldPath(path)));
+};
+
+const newTooManyLinkedTsconfigsFailure = (linkedPaths: readonly string[]): QaFailure => {
+  const protectedDiff = newProtectedPaths(linkedPaths);
+  return newQaFailure({
+    category: 'guard_violation',
+    code: 'protected_config_modified',
+    phase: 'PREFLIGHT',
+    message: `tsconfig の extends・references をたどって、リンク越しに読むファイルの数が上限（${MAX_LINKED_TSCONFIGS} 個）を超えたため、Playwright が読む設定を最後までたどれず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、止めて人に確かめてください: ${protectedDiff.join(', ')}`,
+    protectedDiff,
+  });
+};
+
+const collectTsconfigsOnDisk = (
+  cwd: DirectoryPath,
+  suiteTsconfigs: readonly string[],
+): Result<
+  { readonly tsconfigPaths: readonly string[]; readonly spellings: readonly string[] },
+  QaFailure
+> =>
+  collectTsconfigPaths(cwd, suiteTsconfigs)
+    .mapErr(newTooManyLinkedTsconfigsFailure)
+    .andThen((tsconfigPaths) =>
+      Result.combine(tsconfigPaths.map((path) => listSpellingsOnDisk(cwd, path))).map(
+        (spellings) => ({ tsconfigPaths, spellings: spellings.flat() }),
+      ),
+    );
+
+const CONFIG_DISCOVERY_ARGS: QaGitFileSelection = [
+  '--others',
+  '--exclude=node_modules',
+  '--',
+  SPELLINGS_OF_NAME_ANYWHERE,
+];
+
+const newDiscoveryWarning = (
+  discoveryWarning: ProcessOutput,
+  indexWarning: ProcessOutput,
+): ProcessOutput =>
+  ProcessOutputSchema.parse(
+    indexWarning
+      .split('\n')
+      .reduce<readonly string[]>((lines, line) => {
+        const index = lines.indexOf(line);
+        return index === -1 ? lines : lines.toSpliced(index, 1);
+      }, discoveryWarning.split('\n'))
+      .join('\n'),
+  );
+
+const verifyDiscoveryCompleted = ({
+  listingWarning,
+}: QaScatteredConfigs): Result<void, QaFailure> =>
+  listingWarning.length === 0
+    ? ok(undefined)
+    : err(
+        newQaFailure({
+          category: 'infra_error',
+          code: 'git_failed',
+          phase: 'PREFLIGHT',
+          message: `下の階層の .npmrc を探す途中で Git が警告を出したため、すべてを調べ切れず、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、次の警告の原因を直してから、やり直してください（読めないディレクトリなら、読めるように権限を直すか、案件の外へ移します）: ${listingWarning}`,
+        }),
+      );
+
+const collectScatteredConfigs = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+  qaSha: QaSha,
+): ResultAsync<QaScatteredConfigs, QaFailure> =>
+  ResultAsync.combine([
+    listTreePaths(deps, cwd, qaSha),
+    listFilePathsWithWarning(deps, cwd, []),
+    listFilePathsWithWarning(deps, cwd, CONFIG_DISCOVERY_ARGS),
+  ]).andThen(([frozenPaths, index, discovered]) => {
+    const named = [...frozenPaths, ...index.paths, ...discovered.paths].filter(isNamedAnywhere);
+    const suiteTsconfigs = frozenPaths.filter(
+      (path) => SUITE_TSCONFIG_PATTERN.test(path) && !path.split('/').includes('node_modules'),
+    );
+    return collectTsconfigsOnDisk(cwd, suiteTsconfigs).map(({ tsconfigPaths, spellings }) => {
+      const paths = [...named.filter((path) => !isNameAlias(path)), ...tsconfigPaths].filter(
+        (path) => !PROTECTED_CONFIG_PATHS.includes(path),
+      );
+      const aliases = [
+        ...named.filter(isNameAlias),
+        ...pickOtherSpellings([...frozenPaths, ...index.paths, ...spellings], tsconfigPaths),
+      ];
+      return {
+        paths: newProtectedPaths(paths),
+        notFrozen: newProtectedPaths(paths.filter((path) => !frozenPaths.includes(path))),
+        frozenAliases: newProtectedPaths(aliases.filter((path) => frozenPaths.includes(path))),
+        addedAliases: newProtectedPaths(aliases.filter((path) => !frozenPaths.includes(path))),
+        listingWarning: newDiscoveryWarning(discovered.warning, index.warning),
+      };
+    });
+  });
+
 const collectPathsByMode = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  args: readonly string[],
+  scattered: QaScatteredConfigs,
+  args: QaGitListingArgs,
 ): ResultAsync<
   { readonly links: readonly string[]; readonly submodules: readonly string[] },
   QaFailure
@@ -622,7 +863,9 @@ const collectPathsByMode = (
         .map((entry) => entry.slice(entry.indexOf('\t') + 1))
         .filter(
           (path) =>
-            PROTECTED_TOP_SEGMENTS.has(foldTopSegment(path)) &&
+            (PROTECTED_TOP_SEGMENTS.has(foldTopSegment(path)) ||
+              isNamedAnywhere(path) ||
+              scattered.paths.some((scatteredPath) => holdsPath(path, scatteredPath))) &&
             !FORBIDDEN_QA_ARTIFACT_PATHS.includes(path),
         );
     return { links: listPaths(SYMLINK_MODE), submodules: listPaths(SUBMODULE_MODE) };
@@ -667,10 +910,11 @@ const verifyNoLinksOrSubmodules = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
+  scattered: QaScatteredConfigs,
 ): ResultAsync<void, QaFailure> =>
   ResultAsync.combine([
-    collectPathsByMode(deps, cwd, ['ls-tree', '-r', '-z', qaSha]),
-    collectPathsByMode(deps, cwd, ['ls-files', '-s', '-z']),
+    collectPathsByMode(deps, cwd, scattered, ['ls-tree', '-r', '-z', qaSha]),
+    collectPathsByMode(deps, cwd, scattered, ['ls-files', '-s', '-z']),
   ]).andThen(([frozen, tracked]) => {
     const frozenPaths = [...frozen.links, ...frozen.submodules];
     const isAdded = (path: string): boolean => !frozenPaths.includes(path);
@@ -706,22 +950,14 @@ const collectIgnoredPaths = (
   cwd: DirectoryPath,
   paths: readonly string[],
 ): ResultAsync<readonly string[], QaFailure> =>
-  runGitFields(deps, cwd, [
-    'ls-files',
-    '-z',
-    '--others',
-    '--ignored',
-    '--exclude-standard',
-    '--',
-    ...paths,
-  ]).map((ignored) => ignored.filter((path) => !isPlaywrightOutputArtifact(path)));
-
-const parseFilteredPaths = (fields: readonly string[]): readonly string[] =>
-  Array.from({ length: Math.floor(fields.length / 3) }, (_, index) =>
-    fields.slice(index * 3, index * 3 + 3),
-  ).flatMap(([path, , value]) =>
-    path !== undefined && value !== UNSPECIFIED_ATTRIBUTE ? [path] : [],
+  listFilePaths(deps, cwd, ['--others', '--ignored', '--exclude-standard', '--', ...paths]).map(
+    (ignored) => ignored.filter((path) => !isPlaywrightOutputArtifact(path)),
   );
+
+const pickFilteredPaths = (
+  paths: readonly string[],
+  fields: readonly string[],
+): readonly string[] => paths.filter((_, index) => fields[index * 3 + 2] !== UNSPECIFIED_ATTRIBUTE);
 
 const collectIndexTampering = (
   deps: QaGuardDeps,
@@ -729,7 +965,10 @@ const collectIndexTampering = (
   paths: readonly string[],
 ): ResultAsync<readonly string[], QaFailure> =>
   runGitFields(deps, cwd, ['ls-files', '-z', '-v', '--', ...paths]).andThen((entries) => {
-    const tracked = entries.map((entry) => ({ tag: entry.slice(0, 1), path: entry.slice(2) }));
+    const tracked = entries.map((entry) => ({
+      tag: entry.slice(0, 1),
+      path: entry.slice(STATUS_TAG_LENGTH),
+    }));
     const flagged = tracked.flatMap((entry) =>
       entry.tag === CACHED_INDEX_TAG ? [] : [entry.path],
     );
@@ -737,7 +976,7 @@ const collectIndexTampering = (
     return trackedPaths.length === 0
       ? okAsync(flagged)
       : runGitFields(deps, cwd, ['check-attr', '-z', 'filter', '--', ...trackedPaths]).map(
-          (fields) => [...flagged, ...parseFilteredPaths(fields)],
+          (fields) => [...flagged, ...pickFilteredPaths(trackedPaths, fields)],
         );
   });
 
@@ -808,17 +1047,6 @@ const collectContentChanges = (
 const LINE_ENDINGS_REASON =
   '保護対象の中身が、凍結の時と改行だけ違います（手元は CRLF です）。Git の設定か属性（core.autocrlf・eol=crlf など）による改行の変換が原因なら、凍結の時の中身に戻しても、凍結し直しても直りません。--qa-sha を外して実行しないでください。属性も設定も変えずに、止めて人に確かめてください（ルートの .gitattributes の末尾に * text=auto eol=lf を足してコミットし、止まったファイルを一度消してから取り出し直すと直ります。直らなければ、下の階層の .gitattributes か .git/info/attributes の指定が勝っています）';
 
-const readRootNames = Result.fromThrowable(
-  (cwd: string): readonly string[] => readdirSync(cwd),
-  (cause) =>
-    newQaFailure({
-      category: 'infra_error',
-      code: 'git_failed',
-      phase: 'PREFLIGHT',
-      message: `Git の作業ツリーのルートを読めません: ${describeCause(cause)}`,
-    }),
-);
-
 const pickAliases = (
   paths: readonly string[],
   protectedPaths: readonly string[],
@@ -835,8 +1063,8 @@ const collectAliases = (
   QaFailure
 > =>
   ResultAsync.combine([
-    runGitFields(deps, cwd, ['ls-tree', '-r', '-z', '--name-only', qaSha]),
-    runGitFields(deps, cwd, ['ls-files', '-z']),
+    listTreePaths(deps, cwd, qaSha),
+    listFilePaths(deps, cwd, []),
     readRootNames(cwd).asyncAndThen((names) => okAsync(names)),
   ]).map(([frozenPaths, indexPaths, rootNames]) => {
     const frozen = pickAliases(frozenPaths, protectedPaths);
@@ -893,8 +1121,8 @@ const collectProtectedPathGroups = (
   QaFailure
 > =>
   ResultAsync.combine([
-    runGitFields(deps, cwd, ['diff', '-z', '--name-only', '--no-renames', qaSha, '--', ...paths]),
-    runGitFields(deps, cwd, ['ls-files', '-z', '--others', '--exclude-standard', '--', ...paths]),
+    listDiffPaths(deps, cwd, [qaSha, '--', ...paths]),
+    listFilePaths(deps, cwd, ['--others', '--exclude-standard', '--', ...paths]),
     collectIgnoredPaths(deps, cwd, paths),
     collectIndexTampering(deps, cwd, paths),
     collectContentChanges(deps, cwd, qaSha, paths),
@@ -1060,9 +1288,13 @@ const verifyProtectedConfig = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
+  scattered: QaScatteredConfigs,
 ): ResultAsync<void, QaFailure> =>
   ResultAsync.combine([
-    collectProtectedPathGroups(deps, cwd, qaSha, PROTECTED_CONFIG_PATHS),
+    collectProtectedPathGroups(deps, cwd, qaSha, [
+      ...PROTECTED_CONFIG_PATHS,
+      ...scattered.paths.map((path) => `:(literal)${path}`),
+    ]),
     collectAliases(deps, cwd, qaSha, ['package.json', ...PROTECTED_CONFIG_PATHS]),
   ]).andThen(([groups, aliases]) =>
     runGit(deps, cwd, ['show', `${qaSha}:package.json`]).andThen((shown) => {
@@ -1077,10 +1309,15 @@ const verifyProtectedConfig = (
       ]);
       const lineEndings = newProtectedPaths(groups.lineEndings);
       const removedFromGit = newProtectedPaths(groups.removedFromGit);
-      const outsideGit = newProtectedPaths(groups.outsideGit);
+      const outsideGit = newProtectedPaths([
+        ...groups.outsideGit,
+        ...scattered.notFrozen.filter(
+          (path) => !groups.changed.includes(path) && existsSync(join(cwd, path)),
+        ),
+      ]);
       const hiddenFromGit = newProtectedPaths(groups.hiddenFromGit);
-      const frozenAliases = newProtectedPaths(aliases.frozen);
-      const addedAliases = newProtectedPaths(aliases.added);
+      const frozenAliases = newProtectedPaths([...aliases.frozen, ...scattered.frozenAliases]);
+      const addedAliases = newProtectedPaths([...aliases.added, ...scattered.addedAliases]);
       const protectedDiff = newProtectedPaths([
         ...changed,
         ...lineEndings,
@@ -1113,15 +1350,9 @@ const verifyProtectedConfig = (
     }),
   );
 
-const collectForbiddenQaArtifacts = (
-  deps: QaGuardDeps,
-  cwd: DirectoryPath,
-  args: readonly string[],
-): ResultAsync<readonly string[], QaFailure> =>
-  runGitFields(deps, cwd, args).map((paths) =>
-    paths.filter((path) =>
-      FORBIDDEN_QA_ARTIFACT_PATHS.some((artifact) => isProtectedOrAlias(path, artifact)),
-    ),
+const pickForbiddenQaArtifacts = (paths: readonly string[]): readonly string[] =>
+  paths.filter((path) =>
+    FORBIDDEN_QA_ARTIFACT_PATHS.some((artifact) => isProtectedOrAlias(path, artifact)),
   );
 
 const verifyForbiddenQaArtifacts = (
@@ -1130,9 +1361,9 @@ const verifyForbiddenQaArtifacts = (
   qaSha: QaSha,
 ): ResultAsync<void, QaFailure> =>
   ResultAsync.combine([
-    collectForbiddenQaArtifacts(deps, cwd, ['ls-tree', '-r', '-z', '--name-only', qaSha]),
-    collectForbiddenQaArtifacts(deps, cwd, ['ls-files', '-z']),
-    collectForbiddenQaArtifacts(deps, cwd, ['ls-tree', '-r', '-z', '--name-only', 'HEAD']),
+    listTreePaths(deps, cwd, qaSha).map(pickForbiddenQaArtifacts),
+    listFilePaths(deps, cwd, []).map(pickForbiddenQaArtifacts),
+    listTreePaths(deps, cwd, 'HEAD').map(pickForbiddenQaArtifacts),
   ]).andThen(([frozenPaths, indexPaths, headPaths]) => {
     const trackedPaths = [...indexPaths, ...headPaths];
     const protectedDiff = newProtectedPaths([...frozenPaths, ...trackedPaths]);
@@ -1160,10 +1391,14 @@ export const verifyQaShaGuards = (
 ): ResultAsync<QaShaGuardReport, QaFailure> =>
   verifyProjectAtGitRoot(deps, params.cwd)
     .andThen(() => verifyAncestor(deps, params.cwd, params.qaSha))
-    .andThen(() => verifyNoLinksOrSubmodules(deps, params.cwd, params.qaSha))
-    .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
-    .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha))
-    .andThen(() => verifyForbiddenQaArtifacts(deps, params.cwd, params.qaSha))
+    .andThen(() => collectScatteredConfigs(deps, params.cwd, params.qaSha))
+    .andThen((scattered) =>
+      verifyNoLinksOrSubmodules(deps, params.cwd, params.qaSha, scattered)
+        .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
+        .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha, scattered))
+        .andThen(() => verifyForbiddenQaArtifacts(deps, params.cwd, params.qaSha))
+        .andThen(() => verifyDiscoveryCompleted(scattered)),
+    )
     .map(() => ({ qaSha: params.qaSha, protectedDiff: [] }));
 
 const flattenSuites = (
