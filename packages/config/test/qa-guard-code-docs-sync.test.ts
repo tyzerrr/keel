@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -59,28 +59,6 @@ const readGuardSection = ({ path, guard }: GuideSections): string =>
 const readGuardBranch = (sections: GuideSections, name: 'links' | 'aliases'): string =>
   readBetween(readGuardSection(sections), sections[name][0], sections[name][1]);
 
-const collectCalls = (node: ts.Node, callee: string): readonly ts.CallExpression[] => [
-  ...(ts.isCallExpression(node) &&
-  ts.isIdentifier(node.expression) &&
-  node.expression.text === callee
-    ? [node]
-    : []),
-  ...node.getChildren().flatMap((child) => collectCalls(child, callee)),
-];
-
-const isDirectUse = (node: ts.Identifier): boolean =>
-  (ts.isCallExpression(node.parent) && node.parent.expression === node) ||
-  (ts.isVariableDeclaration(node.parent) && node.parent.name === node) ||
-  (ts.isImportSpecifier(node.parent) && node.parent.propertyName === undefined);
-
-const collectIndirectUses = (node: ts.Node, callee: string): readonly string[] => [
-  ...(ts.isIdentifier(node) && node.text === callee && !isDirectUse(node)
-    ? [node.parent.getText()]
-    : []),
-  ...(ts.isStringLiteralLike(node) && node.text === callee ? [node.parent.getText()] : []),
-  ...node.getChildren().flatMap((child) => collectIndirectUses(child, callee)),
-];
-
 const findProperty = (
   argument: ts.Expression | undefined,
   name: string,
@@ -94,116 +72,6 @@ const findProperty = (
       )
     : undefined;
 
-const readStringProperty = (
-  argument: ts.Expression | undefined,
-  name: string,
-): string | undefined => {
-  const property = findProperty(argument, name);
-  return property !== undefined &&
-    ts.isPropertyAssignment(property) &&
-    ts.isStringLiteral(property.initializer)
-    ? property.initializer.text
-    : undefined;
-};
-
-const findParameterType = (node: ts.Node | undefined, name: string): ts.TypeNode | undefined => {
-  if (node === undefined) {
-    return undefined;
-  }
-  const parameter = ts.isFunctionLike(node)
-    ? node.parameters.find(
-        (candidate) => ts.isIdentifier(candidate.name) && candidate.name.text === name,
-      )
-    : undefined;
-  return parameter === undefined ? findParameterType(node.parent, name) : parameter.type;
-};
-
-const readLiteralTypes = (type: ts.TypeNode | undefined): readonly (string | undefined)[] =>
-  type === undefined
-    ? [undefined]
-    : (ts.isUnionTypeNode(type) ? [...type.types] : [type]).map((member) =>
-        ts.isLiteralTypeNode(member) && ts.isStringLiteral(member.literal)
-          ? member.literal.text
-          : undefined,
-      );
-
-const readCategoryVariable = (call: ts.CallExpression): string | undefined => {
-  const property = findProperty(call.arguments[0], 'category');
-  if (property !== undefined && ts.isShorthandPropertyAssignment(property)) {
-    return property.name.text;
-  }
-  return property !== undefined &&
-    ts.isPropertyAssignment(property) &&
-    ts.isIdentifier(property.initializer)
-    ? property.initializer.text
-    : undefined;
-};
-
-const cannotBeGuardViolation = (call: ts.CallExpression): boolean => {
-  const variable = readCategoryVariable(call);
-  return (
-    variable !== undefined &&
-    readLiteralTypes(findParameterType(call, variable)).every(
-      (literal) => literal !== undefined && literal !== 'guard_violation',
-    )
-  );
-};
-
-const isSafeSpread = (expression: ts.Expression): boolean => {
-  const inner = ts.isParenthesizedExpression(expression) ? expression.expression : expression;
-  return (
-    ts.isConditionalExpression(inner) &&
-    [inner.whenTrue, inner.whenFalse].every(
-      (branch) =>
-        ts.isObjectLiteralExpression(branch) &&
-        branch.properties.every(
-          (property) =>
-            property.name !== undefined &&
-            ts.isIdentifier(property.name) &&
-            !['category', 'code'].includes(property.name.text),
-        ),
-    )
-  );
-};
-
-const hasUnsafeSpread = (call: ts.CallExpression): boolean => {
-  const argument = call.arguments[0];
-  return (
-    argument !== undefined &&
-    ts.isObjectLiteralExpression(argument) &&
-    argument.properties.some(
-      (property) => ts.isSpreadAssignment(property) && !isSafeSpread(property.expression),
-    )
-  );
-};
-
-const readGuardCodes = (
-  sourceText: string,
-): { readonly codes: readonly string[]; readonly unreadable: readonly string[] } => {
-  const sourceFile = ts.createSourceFile('source.ts', sourceText, ts.ScriptTarget.Latest, true);
-  const failures = collectCalls(sourceFile, 'newQaFailure').map((call) => ({
-    call,
-    text: call.getText(sourceFile),
-    category: readStringProperty(call.arguments[0], 'category'),
-    code: readStringProperty(call.arguments[0], 'code'),
-  }));
-  const guardFailures = failures.filter(({ category }) => category === 'guard_violation');
-  return {
-    codes: guardFailures.flatMap(({ code }) => (code === undefined ? [] : [code])),
-    unreadable: [
-      ...failures
-        .filter(
-          ({ call, category, code }) =>
-            (category === undefined && !cannotBeGuardViolation(call)) ||
-            (category === 'guard_violation' && code === undefined) ||
-            hasUnsafeSpread(call),
-        )
-        .map(({ text }) => text),
-      ...collectIndirectUses(sourceFile, 'newQaFailure'),
-    ],
-  };
-};
-
 const findMissingCodes = (guide: string, codes: readonly string[]): readonly string[] => {
   const words = new Set(
     [...guide.matchAll(/`([^`\n]+)`/g)].flatMap(([, span = '']) => span.match(/\w+/g) ?? []),
@@ -211,28 +79,47 @@ const findMissingCodes = (guide: string, codes: readonly string[]): readonly str
   return codes.filter((code) => !words.has(code));
 };
 
-const readCliGuardCodes = () => {
-  const results = readdirSync(CLI_SOURCE_ROOT, { recursive: true, encoding: 'utf8' })
-    .filter((path) => path.endsWith('.ts') && !path.endsWith('.test.ts'))
-    .map((path) => ({
-      path,
-      ...readGuardCodes(readFileSync(join(CLI_SOURCE_ROOT, path), 'utf8')),
-    }));
+const findVariable = (node: ts.Node, name: string): ts.VariableDeclaration | undefined =>
+  ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
+    ? node
+    : node
+        .getChildren()
+        .map((child) => findVariable(child, name))
+        .find((declaration) => declaration !== undefined);
+
+const readGuardCodes = (
+  sourceText: string,
+): { readonly codes: readonly string[]; readonly unreadable: readonly string[] } => {
+  const sourceFile = ts.createSourceFile('source.ts', sourceText, ts.ScriptTarget.Latest, true);
+  const initializer = findVariable(sourceFile, 'QaGuardErrorCodeSchema')?.initializer;
+  if (initializer === undefined) {
+    return { codes: [], unreadable: ['QaGuardErrorCodeSchema の宣言がありません'] };
+  }
+  const list =
+    ts.isCallExpression(initializer) &&
+    initializer.expression.getText() === 'QaErrorCodeSchema.extract'
+      ? initializer.arguments[0]
+      : undefined;
+  if (list === undefined || !ts.isArrayLiteralExpression(list)) {
+    return { codes: [], unreadable: [initializer.getText()] };
+  }
   return {
-    codes: [...new Set(results.flatMap(({ codes }) => codes))].toSorted(),
-    unreadable: results
-      .flatMap(({ path, unreadable }) => unreadable.map((use) => `${path}: ${use}`))
-      .toSorted(),
+    codes: list.elements.filter(ts.isStringLiteral).map(({ text }) => text),
+    unreadable: list.elements
+      .filter((element) => !ts.isStringLiteral(element))
+      .map((element) => element.getText()),
   };
 };
 
 describe('ガードのエラーコードと QA の手順書の同期', () => {
-  const { codes, unreadable } = readCliGuardCodes();
+  const { codes, unreadable } = readGuardCodes(
+    readFileSync(join(CLI_SOURCE_ROOT, 'qa.type.ts'), 'utf8'),
+  );
 
-  it('guard_violation のコードを、すべて文字列リテラルとして読み取れる', () => {
+  it('guard_violation のコードの一覧を、すべて文字列リテラルとして読み取れる', () => {
     expect(
       unreadable,
-      `コードを読み取れない newQaFailure の使い方があります: ${unreadable.join(' / ')}。guard_violation のコードは、newQaFailure({ category: 'guard_violation', code: '<文字列>' }) の形で直接書いてください`,
+      `qa.type.ts の QaGuardErrorCodeSchema を読み取れません: ${unreadable.join(' / ')}。QaErrorCodeSchema.extract(['<文字列>', …]) の形で直接書いてください`,
     ).toEqual([]);
     expect(codes).toContain('tracked_link_or_submodule');
     expect(codes).toContain('project_not_at_git_root');
@@ -257,14 +144,6 @@ describe('ガードのエラーコードと QA の手順書の同期', () => {
     },
   );
 });
-
-const findVariable = (node: ts.Node, name: string): ts.VariableDeclaration | undefined =>
-  ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name
-    ? node
-    : node
-        .getChildren()
-        .map((child) => findVariable(child, name))
-        .find((declaration) => declaration !== undefined);
 
 const findArray = (node: ts.Node): ts.ArrayLiteralExpression | undefined =>
   ts.isArrayLiteralExpression(node)
@@ -687,97 +566,49 @@ describe('readBetween', () => {
 });
 
 describe('readGuardCodes', () => {
-  it('guard_violation のコードだけを取り出す', () => {
+  it('QaGuardErrorCodeSchema の一覧だけを取り出す', () => {
     expect(
       readGuardCodes(`
-        newQaFailure({ category: 'guard_violation', code: 'a_code', phase: 'GUARD' });
-        newQaFailure({ category: 'infra_error', code, phase: 'LIST' });
+        const QaErrorCodeSchema = z.enum(['a_code', 'b_code', 'c_code']);
+        export const QaGuardErrorCodeSchema = QaErrorCodeSchema.extract(['a_code', 'b_code']);
       `),
-    ).toEqual({ codes: ['a_code'], unreadable: [] });
+    ).toEqual({ codes: ['a_code', 'b_code'], unreadable: [] });
   });
 
   it.each([
-    "newQaFailure({ category: 'guard_violation', code })",
-    "newQaFailure({ category: 'guard_violation', code: isLink ? 'a' : 'b' })",
-    "newQaFailure({ category, code: 'a_code' })",
-    'newQaFailure({ ...params })',
-    'newQaFailure(params)',
-  ])('%s のように文字列リテラルで読めない呼び出しは、見落とさずに挙げる', (call) => {
-    expect(readGuardCodes(call)).toEqual({ codes: [], unreadable: [call] });
-  });
-});
-
-describe('readGuardCodes (category が変数の呼び出し)', () => {
-  it.each([
-    "(category: 'usage_error' | 'infra_error', code: Code) => newQaFailure({ category, code })",
-    "(kind: 'usage_error') => newQaFailure({ category: kind, code: 'a_code' })",
-    "(category: 'infra_error') => (message: string) => newQaFailure({ category, message })",
-  ])('%s は、guard_violation を受け取らない型の引数なので挙げない', (source) => {
-    expect(readGuardCodes(source)).toEqual({ codes: [], unreadable: [] });
-  });
-
-  it.each([
-    "(category: 'usage_error' | 'guard_violation') => newQaFailure({ category })",
-    "(category: 'guard_violation') => newQaFailure({ category })",
-    '(category: QaFailureCategory) => newQaFailure({ category })',
-    "(category: 'usage_error' | Other) => newQaFailure({ category })",
-    '(category) => newQaFailure({ category })',
-    "(other: 'usage_error') => newQaFailure({ category })",
-  ])('%s は、guard_violation を受け取らないと言い切れないので挙げる', (source) => {
-    expect(readGuardCodes(source)).toEqual({
+    {
+      list: "QaErrorCodeSchema.extract(['a_code', ...OTHERS])",
+      codes: ['a_code'],
+      use: '...OTHERS',
+    },
+    { list: "QaErrorCodeSchema.extract(['a_code', B_CODE])", codes: ['a_code'], use: 'B_CODE' },
+    {
+      list: 'QaErrorCodeSchema.extract(CODES)',
       codes: [],
-      unreadable: ['newQaFailure({ category })'],
+      use: 'QaErrorCodeSchema.extract(CODES)',
+    },
+    {
+      list: "QaErrorCodeSchema.extract(['a_code']).or(Others)",
+      codes: [],
+      use: "QaErrorCodeSchema.extract(['a_code']).or(Others)",
+    },
+    {
+      list: "QaErrorCodeSchema.exclude(['a_code'])",
+      codes: [],
+      use: "QaErrorCodeSchema.exclude(['a_code'])",
+    },
+  ])('$list のように一覧を読み切れない形は、見落とさずに挙げる', ({ list, codes, use }) => {
+    expect(readGuardCodes(`const QaGuardErrorCodeSchema = ${list};`)).toEqual({
+      codes,
+      unreadable: [use],
     });
   });
-});
 
-describe('readGuardCodes (引数の中のスプレッド)', () => {
-  it('category と code を含まないオブジェクトを選ぶだけのスプレッドは挙げない', () => {
-    expect(
-      readGuardCodes(
-        "newQaFailure({ category: 'infra_error', code, ...(path === null ? {} : { path }) })",
-      ),
-    ).toEqual({ codes: [], unreadable: [] });
-  });
-
-  it.each([
-    "newQaFailure({ category: 'infra_error', code: 'a_code', ...override })",
-    "newQaFailure({ category: 'infra_error', ...(isLink ? {} : { category: other }) })",
-    "newQaFailure({ category: 'infra_error', ...(isLink ? { code: 'b_code' } : {}) })",
-    "newQaFailure({ category: 'infra_error', ...(isLink ? {} : override) })",
-    "newQaFailure({ category: 'infra_error', ...(isLink ? {} : { ...override }) })",
-    "newQaFailure({ category: 'infra_error', ...(isLink ? {} : { ['category']: other }) })",
-  ])('%s は、category か code を上書きしうるので挙げる', (call) => {
-    expect(readGuardCodes(call)).toEqual({ codes: [], unreadable: [call] });
-  });
-});
-
-describe('readGuardCodes (newQaFailure の間接的な使い方)', () => {
-  it.each([
-    { source: 'const fail = newQaFailure;', use: 'fail = newQaFailure' },
-    {
-      source: "guard.newQaFailure({ category: 'guard_violation', code: 'a_code' });",
-      use: 'guard.newQaFailure',
-    },
-    {
-      source: "guard['newQaFailure']({ category: 'guard_violation', code: 'a_code' });",
-      use: "guard['newQaFailure']",
-    },
-    {
-      source: "import { newQaFailure as fail } from './qa-guard.ts';",
-      use: 'newQaFailure as fail',
-    },
-  ])('$source は、見落とさずに挙げる', ({ source, use }) => {
-    expect(readGuardCodes(source)).toEqual({ codes: [], unreadable: [use] });
-  });
-
-  it('宣言と、別名の無い import は挙げない', () => {
-    expect(
-      readGuardCodes(`
-        import { newQaFailure } from './qa-guard.ts';
-        export const newQaFailure = (params: Params): QaFailure => params;
-      `),
-    ).toEqual({ codes: [], unreadable: [] });
+  it('一覧の宣言が無いことを、見落とさずに挙げる', () => {
+    expect(readGuardCodes('const QaErrorCodeSchema = z.enum([]);')).toEqual({
+      codes: [],
+      unreadable: ['QaGuardErrorCodeSchema の宣言がありません'],
+    });
   });
 });
 

@@ -32,10 +32,10 @@ import {
   type QaCaseStatus,
   type QaCategory,
   QaDisqualificationAttachmentSchema,
-  type QaErrorCode,
   type QaExitCode,
   type QaFailure,
   type QaFailureCategory,
+  type QaFailureCause,
   type QaFailureExitCode,
   type QaFailureKind,
   type QaFilePath,
@@ -49,6 +49,7 @@ import {
   type QaLockFile,
   QaLockFileSchema,
   type QaOracleKind,
+  type QaOtherErrorCode,
   type QaParsedTitle,
   type QaPhaseName,
   type QaPlaywrightReport,
@@ -279,14 +280,14 @@ export const pickHigherPriorityQaFailure = (
   return compareQaExitCodePriority(next.exitCode, current.exitCode) < 0 ? next : current;
 };
 
-export const newQaFailure = (params: {
-  readonly category: QaFailureCategory;
-  readonly code: QaErrorCode;
-  readonly phase: QaPhaseName;
-  readonly message: string;
-  readonly protectedDiff?: readonly string[];
-  readonly logPath?: string;
-}): QaFailure => ({
+export const newQaFailure = (
+  params: QaFailureCause & {
+    readonly phase: QaPhaseName;
+    readonly message: string;
+    readonly protectedDiff?: readonly string[];
+    readonly logPath?: string;
+  },
+): QaFailure => ({
   exitCode: QA_FAILURE_EXIT_CODES[params.category],
   category: params.category,
   code: params.code,
@@ -296,7 +297,7 @@ export const newQaFailure = (params: {
   ...(params.logPath === undefined ? {} : { logPath: params.logPath }),
 });
 
-const usageFailure = (code: QaErrorCode, message: string): QaFailure =>
+const usageFailure = (code: QaOtherErrorCode, message: string): QaFailure =>
   newQaFailure({ category: 'usage_error', code, phase: 'PREFLIGHT', message });
 
 const blankToNull = (value: string | undefined): string | null =>
