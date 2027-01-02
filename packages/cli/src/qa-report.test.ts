@@ -15,7 +15,7 @@ import {
 import type { QaDelta } from './qa-delta.type.ts';
 import { QaEvidenceAssetNameSchema, QaEvidencePathSchema } from './qa-evidence.type.ts';
 import { QaEvidenceUrlSchema } from './qa-evidence-release.type.ts';
-import { QaMarkCountSchema } from './qa-mark.type.ts';
+import { QaMarkCountSchema, type QaMarkLine, QaMarkLineSchema } from './qa-mark.type.ts';
 import { type QaLocalPaths, QaLocalPathsSchema } from './qa-redact.type.ts';
 import {
   checkQaTriageCoverage,
@@ -246,12 +246,14 @@ const render = (
   target: QaReportTarget | null = null,
   localPaths: QaLocalPaths = LOCAL_PATHS,
   delta: QaDelta | null = null,
+  mark: QaMarkLine | null = null,
 ): string => {
   const markdown = renderQaReportMarkdown({
     report,
     notes,
     target,
     delta,
+    mark,
     attempts: RUN_NOT_IN_STORE,
     evidence: null,
     localPaths,
@@ -262,8 +264,6 @@ const render = (
 
 const rowOf = (markdown: string, label: string): string | undefined =>
   markdown.split('\n').find((line) => line.startsWith(`| ${label} |`));
-
-const markerOf = (markdown: string): string => markdown.split('\n')[0] ?? '';
 
 const sectionOf = (markdown: string, heading: string): string => {
   const [, rest] = markdown.split(`\n${heading}\n`);
@@ -571,19 +571,27 @@ describe('classifyQaReportVerdict と判定見出し', () => {
     },
   ])('$verdict は「$heading」と描画する', ({ report, verdict, heading }) => {
     expect(classifyQaReportVerdict(report)).toBe(verdict);
-    expect(render(report).split('\n')[1]).toBe(`## keel QA — ${heading}`);
+    expect(render(report).split('\n')[0]).toBe(`## keel QA — ${heading}`);
   });
 });
 
 describe('renderQaReportMarkdown の冒頭', () => {
-  it('1 行目に機械可読マーカーを置き、改行で終わる', () => {
+  const MARK = QaMarkLineSchema.parse('<!-- keel-qa v=2 run=qr_1 -->');
+
+  it('渡された印を、そのまま 1 行目に置き、改行で終わる', () => {
+    const plain = render(newReport(), null, TARGET);
+    const marked = render(newReport(), null, TARGET, LOCAL_PATHS, null, MARK);
+
+    expect(marked).toBe(`${MARK}\n${plain}`);
+    expect(marked.endsWith('\n')).toBe(true);
+    expect(marked.endsWith('\n\n')).toBe(false);
+  });
+
+  it('印が無ければ、見出しから始め、印に似た行も書かない', () => {
     const markdown = render(newReport(), null, TARGET);
 
-    expect(markdown.split('\n')[0]).toBe(
-      `<!-- keel-qa run=${RUN_ID} tested=${SHA} qa-sha=${QA_SHA} pr-head=${HEAD_SHA} -->`,
-    );
-    expect(markdown.endsWith('\n')).toBe(true);
-    expect(markdown.endsWith('\n\n')).toBe(false);
+    expect(markdown.startsWith('## keel QA — ')).toBe(true);
+    expect(markdown).not.toContain('<!--');
   });
 
   it('値が無い項目は unknown / none / 未指定 とし、対象 PR の行と再現の節を出さない', () => {
@@ -591,9 +599,6 @@ describe('renderQaReportMarkdown の冒頭', () => {
       newReport({ git: { sha: null, dirty: false }, guard: { qaSha: null } }),
     );
 
-    expect(markdown.split('\n')[0]).toBe(
-      `<!-- keel-qa run=${RUN_ID} tested=unknown qa-sha=none pr-head=none -->`,
-    );
     expect(rowOf(markdown, 'QA 実行コミット')).toBe('| QA 実行コミット | `unknown` |');
     expect(rowOf(markdown, 'QA_SHA（凍結スイート）')).toBe('| QA_SHA（凍結スイート） | 未指定 |');
     expect(rowOf(markdown, '対象 PR')).toBeUndefined();
@@ -611,7 +616,7 @@ describe('renderQaReportMarkdown の冒頭', () => {
       TARGET,
     );
 
-    expect(markdown.split('\n').slice(3, 15)).toEqual([
+    expect(markdown.split('\n').slice(2, 14)).toEqual([
       '| 項目 | 値 |',
       '|---|---|',
       `| 対象 PR | #53（head \`${HEAD_SHA}\`） |`,
@@ -1707,27 +1712,6 @@ describe('renderQaReportMarkdown のローカルパスの秘匿', () => {
 
     expect(markdown).toContain('trace.zip');
     expect(markdown).not.toContain('/srv');
-    expect(markerOf(markdown)).not.toMatch(/srv|user|corp|example|org|app/);
-  });
-
-  it.each([
-    '/home/alice/work/secret-app/a.ts',
-    '/home/alice/work/secret-app',
-    '/home/alice/.npmrc',
-    '/srv/user@corp.example.com/trace.zip',
-    '/srv/@org/app/trace.zip',
-    'x /home/alice/a /srv/@org/app/b',
-  ])('git.sha が %s でも、1 行目のマーカーにパスの成分を残さない', (sha) => {
-    const localPaths = QaLocalPathsSchema.parse({
-      projects: ['/home/alice/work/secret-app', '/srv/@org/app'],
-      homes: ['/home/alice', '/srv/user@corp.example.com'],
-    });
-    const markdown = render(newReport({ git: { sha, dirty: false } }), null, TARGET, localPaths);
-
-    expect(markerOf(markdown)).toMatch(
-      /^<!-- keel-qa run=\S+ tested=\S+ qa-sha=\S+ pr-head=\S+ -->$/,
-    );
-    expect(markerOf(markdown)).not.toMatch(/home|alice|work|secret|srv|user|corp|example|org|app/);
   });
 
   it('全角の ＠ を含むパスは、@ を置き換えた後で初めて一致する表記も残さない', () => {
@@ -1896,47 +1880,23 @@ describe('renderQaReportMarkdown の文字数上限', () => {
   });
 });
 
-describe('renderQaReportMarkdown のマーカーの値', () => {
+describe('renderQaReportMarkdown のコミットの欄の値', () => {
+  const MARK = QaMarkLineSchema.parse('<!-- keel-qa v=2 run=qr_1 -->');
+
   it.each([
-    { sha: 'a --> <b>\n# x', expected: 'a--bx' },
-    { sha: 'feat/x_1\r\n', expected: 'featx_1' },
-    { sha: ' >\n@', expected: 'invalid' },
-    { sha: SHA, expected: SHA },
-  ])('git.sha が $sha でも、1 行目は 1 行のままで形を変えない', ({ sha, expected }) => {
-    const [marker, heading] = render(newReport({ git: { sha, dirty: false } }), null, TARGET).split(
-      '\n',
-    );
+    { label: 'コメントを閉じる文字と改行', newSha: () => 'a --> <b>\n# x' },
+    { label: '@', newSha: () => ' >\n@' },
+    { label: '65 文字', newSha: () => 'a'.repeat(65) },
+    { label: '59,000 文字', newSha: () => 'a'.repeat(59_000) },
+    { label: '200,000 文字', newSha: () => 'a'.repeat(200_000) },
+  ])('git.sha が$labelでも、印と見出しを冒頭に置き、上限に収める', ({ newSha }) => {
+    const sha = newSha();
+    const report = newReport({ git: { sha, dirty: false } });
+    const markdown = render(report, null, TARGET, LOCAL_PATHS, null, MARK);
 
-    expect(marker).toBe(
-      `<!-- keel-qa run=${RUN_ID} tested=${expected} qa-sha=${QA_SHA} pr-head=${HEAD_SHA} -->`,
-    );
-    expect(heading).toBe('## keel QA — ✅ 合格');
+    expect(markdown.startsWith(`${MARK}\n## keel QA — ✅ 合格\n`)).toBe(true);
+    expect(markdown.length).toBeLessThanOrEqual(60_000);
   });
-
-  it('64 文字の SHA は、そのまま載せる', () => {
-    const sha = 'a'.repeat(64);
-
-    expect(markerOf(render(newReport({ git: { sha, dirty: false } })))).toContain(
-      ` tested=${sha} `,
-    );
-  });
-
-  it.each([65, 59_000, 60_000, 200_000])(
-    'git.sha が %i 文字でも、閉じたマーカーを 1 行目に置き、上限に収める',
-    (length) => {
-      const markdown = render(
-        newReport({ git: { sha: 'a'.repeat(length), dirty: false } }),
-        null,
-        TARGET,
-      );
-
-      expect(markerOf(markdown)).toBe(
-        `<!-- keel-qa run=${RUN_ID} tested=${'a'.repeat(64)} qa-sha=${QA_SHA} pr-head=${HEAD_SHA} -->`,
-      );
-      expect(markdown).toContain('\n## keel QA — ✅ 合格\n');
-      expect(markdown.length).toBeLessThanOrEqual(60_000);
-    },
-  );
 });
 
 describe('renderQaReportMarkdown のすべての欄に敵対的な値を入れたとき', () => {
@@ -1977,7 +1937,7 @@ describe('renderQaReportMarkdown のすべての欄に敵対的な値を入れ�
   );
 
   it.each(EVIDENCES)(
-    'CLI が書いた折りたたみとマーカーのほかに、HTML をコードの外へ出さない（証跡と oracle が $label）',
+    'CLI が書いた折りたたみのほかに、HTML をコードの外へ出さない（証跡と oracle が $label）',
     ({ evidence }) => {
       const markdown = renderHostile(HOSTILE, HOSTILE_PATHS, evidence);
 
@@ -1986,15 +1946,14 @@ describe('renderQaReportMarkdown のすべての欄に敵対的な値を入れ�
         '',
       );
 
-      expect(withoutCode.match(/(?<!\\)<[^\s>]+/g)).toEqual([
-        '<!--',
-        ...['未実施の申告', 'エラーメッセージ', '全テストケース', 'フェーズ'].flatMap(() => [
+      expect(withoutCode.match(/(?<!\\)<[^\s>]+/g)).toEqual(
+        ['未実施の申告', 'エラーメッセージ', '全テストケース', 'フェーズ'].flatMap(() => [
           '<details',
           '<summary',
           '</summary',
           '</details',
         ]),
-      ]);
+      );
     },
   );
 
@@ -2229,6 +2188,7 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
       notes: null,
       target: null,
       delta: null,
+      mark: null,
       attempts,
       evidence: null,
       localPaths: LOCAL_PATHS,
@@ -2287,10 +2247,10 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
     );
   });
 
-  it('マーカーの行・見出し・判定は、警告が出ても変えない', () => {
-    const headOf = (markdown: string) => markdown.split('\n').slice(0, 2);
+  it('見出しと判定は、警告が出ても変えない', () => {
+    const headOf = (markdown: string) => markdown.split('\n')[0];
 
-    expect(headOf(renderWith(newRetried()))).toEqual(headOf(render(REPORT)));
+    expect(headOf(renderWith(newRetried()))).toBe(headOf(render(REPORT)));
   });
 
   it('落ちたケースが今回の実行に無い合格も警告し、0 件と書く', () => {
@@ -2723,7 +2683,7 @@ describe('renderQaReportMarkdown のやり直しの履歴', () => {
         .split('\n\n')
         .map((block) => block.split('\n')[0]),
     ).toEqual([
-      markerOf(render(REPORT)),
+      '## keel QA — ✅ 合格',
       '| 項目 | 値 |',
       '### 実施内容（カテゴリ別件数）',
       expect.stringMatching(/^\| featureId \|/),
@@ -2798,6 +2758,7 @@ describe('renderQaReportMarkdown の証跡', () => {
       notes: null,
       target: TARGET,
       delta: null,
+      mark: null,
       attempts: RUN_NOT_IN_STORE,
       evidence,
       localPaths: LOCAL_PATHS,

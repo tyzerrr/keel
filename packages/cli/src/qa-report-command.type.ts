@@ -20,7 +20,12 @@ import {
   QaEvidenceKindSchema,
   QaEvidenceReleaseTagSchema,
 } from './qa-evidence.type.ts';
-import { QaEvidenceSha256Schema, QaMarkCountSchema } from './qa-mark.type.ts';
+import {
+  QaEvidenceSha256Schema,
+  QaMarkCountSchema,
+  type QaMarkLine,
+  QaMarkLineSchema,
+} from './qa-mark.type.ts';
 import {
   QaPullRequestNumberSchema,
   type QaRedactedRunReport,
@@ -126,6 +131,7 @@ const headFields = {
   command: z.literal('keel qa report'),
   attemptHistory: QaReportAttemptsSchema.optional(),
   evidence: QaPostedEvidenceSchema.nullable().optional(),
+  mark: QaMarkLineSchema.nullable().optional(),
 };
 
 export const QaReportResultSchema = z
@@ -205,6 +211,12 @@ export type QaReportProgress = {
   readonly rendered: QaRenderedReport | null;
   readonly attemptHistory: QaReportAttempts | null;
   readonly evidence: QaPostedEvidence | null;
+  readonly mark: QaMarkLine | null;
+};
+
+export type QaPostProgress = QaReportProgress & {
+  readonly attemptHistory: QaReportAttemptHistory;
+  readonly evidence: QaPostedEvidence;
 };
 
 export type QaReportFailure = {
@@ -242,6 +254,7 @@ export type QaPreviewContent = {
   readonly delta: null;
   readonly attempts: QaReportAttempts;
   readonly evidence: null;
+  readonly mark: null;
 };
 
 export const QaRedactedPathSchema = QaFilePathSchema.brand<'QaRedactedPath'>();
@@ -263,6 +276,7 @@ export type QaPostContent = {
   readonly delta: QaRedactedDelta;
   readonly attempts: QaReportAttemptHistory;
   readonly evidence: QaPostedEvidence;
+  readonly mark: QaMarkLine;
 };
 
 export type QaReportContent = QaPreviewContent | QaPostContent;
