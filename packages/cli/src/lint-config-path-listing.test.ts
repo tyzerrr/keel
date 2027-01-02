@@ -204,12 +204,12 @@ describe('Git に入っているパスの綴り', () => {
     const cwd = createProjectAt(createTempDir(), []);
     mkdirSync(join(cwd, '.git'));
     const calls: ExecParams[] = [];
-    const exec = newFakeExec(calls, { exitCode: 0, stdout: 'apps/api/src/only-listed.TS\0' });
+    const exec = newFakeExec(calls, { exitCode: 0, stdout: 'H apps/api/src/only-listed.TS\0' });
 
     const { checks } = (await runLint({ cwd, fix: true }, { exec }))._unsafeUnwrap();
 
     expect(calls.filter(({ command }) => command === 'git').map(({ args }) => args)).toEqual([
-      ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+      ['ls-files', '-z', '-t', '--cached', '--others', '--exclude-standard'],
       ['ls-files', '-z', '--stage'],
       [
         '-c',
@@ -244,8 +244,8 @@ describe('案件の中の、別の Git リポジトリ', () => {
   });
 
   it.each([
-    ['ファイルと一緒に出れば', 'apps/api/src/a.ts\0vendor.JS/\0', ['apps/api/src/a.ts']],
-    ['それだけが出ても', 'vendor.JS/\0', []],
+    ['ファイルと一緒に出れば', 'H apps/api/src/a.ts\0? vendor.JS/\0', ['apps/api/src/a.ts']],
+    ['それだけが出ても', '? vendor.JS/\0', []],
   ])('一覧に%s、それを除いた Git の一覧を使う', async (_, stdout, files) => {
     const cwd = createTempDir();
     mkdirSync(join(cwd, '.git'));
@@ -273,9 +273,57 @@ describe('案件の中の、別の Git リポジトリ', () => {
   it('一覧にそれだけが出ても、config はディスクの一覧へ切り替えない', async () => {
     const cwd = createProjectAt(createTempDir(), ['apps/api/src/bad.TS']);
     mkdirSync(join(cwd, '.git'));
-    const exec = newFakeExec([], { exitCode: 0, stdout: 'vendor.JS/\0' });
+    const exec = newFakeExec([], { exitCode: 0, stdout: '? vendor.JS/\0' });
 
     expect(await check(cwd, { exec })).toMatchObject({ status: 'passed', ok: true, stderr: '' });
+  });
+});
+
+describe('先頭空白を含むファイル名の正規化', () => {
+  const listFiles = async (params: {
+    readonly untracked?: readonly string[];
+    readonly indexed?: readonly string[];
+  }): Promise<readonly string[]> => {
+    const cwd = createTempDir();
+    writeFiles(cwd, params.untracked ?? []);
+    git(cwd, 'init', '-q');
+    addToIndex(cwd, params.indexed ?? []);
+    const listed = (
+      await listPathSpellings({
+        cwd: DirectoryPathSchema.parse(cwd),
+        diskFiles: [],
+        exec: runExec,
+      })
+    )._unsafeUnwrap();
+    const { source, files } = listed._unsafeUnwrap();
+    expect(source).toBe('git');
+    return files;
+  };
+
+  it.each([
+    ['追跡しているファイル', { indexed: [' first.ts', 'second.ts'] }, [' first.ts', 'second.ts']],
+    ['追跡していないファイル', { untracked: [' first.ts', 'z.ts'] }, [' first.ts', 'z.ts']],
+    [
+      '追跡していないファイルと追跡しているファイルの両方',
+      { untracked: [' new.ts'], indexed: [' old.ts'] },
+      [' new.ts', ' old.ts'],
+    ],
+    ['ディレクトリ名', { indexed: [' notes/a.md', 'b.md'] }, [' notes/a.md', 'b.md']],
+    ['空白が 2 つ続く名前', { indexed: ['  a.ts'] }, ['  a.ts']],
+    ['末尾にも空白がある名前', { indexed: [' a.ts '] }, [' a.ts ']],
+    ['改行で始まり、途中にも改行がある名前', { indexed: ['\na\nb.ts'] }, ['\na\nb.ts']],
+  ])('%sの空白を、一覧の先頭でも失わずに読み取る', async (_, tree, files) => {
+    expect(await listFiles(tree)).toEqual(files);
+  });
+
+  it('大文字と小文字だけが違う組を、空白を含む綴りのまま断る', async () => {
+    const cwd = createRepository({ indexed: [' notes/A.md', ' notes/a.md'] });
+    rmSync(join(cwd, '.gitignore'));
+    writeFileSync(join(cwd, '.git/info/exclude'), '/node_modules/\n/package.json\n');
+
+    expect((await check(cwd, { fix: false }))?.stderr.split('\n')).toContainEqual(
+      expect.stringMatching(/^ notes\/A\.md, {2}notes\/a\.md: /u),
+    );
   });
 });
 
@@ -351,7 +399,7 @@ describe('Git の一覧を使えないとき', () => {
     expect(result?.stderr.split('\n').slice(0, 2)).toEqual([
       expect.stringContaining('apps/web/biome.json: 余計な設定ファイルです'),
       expect.stringMatching(
-        /^git ls-files -z --cached --others --exclude-standard が失敗したため、パスの綴りを確かめられません（終了コード 128）: .+/u,
+        /^git ls-files -z -t --cached --others --exclude-standard が失敗したため、パスの綴りを確かめられません（終了コード 128）: .+/u,
       ),
     ]);
   });
@@ -375,6 +423,27 @@ describe('Git の一覧を使えないとき', () => {
     },
   );
 
+  it.each([
+    ['終わりの NUL がない', 'H apps/a.ts\0H apps/b.ts', '終わりに NUL がありません'],
+    ['1 件だけで、終わりの NUL がない', 'H apps/a.ts', '終わりに NUL がありません'],
+    ['状態の印がない', 'H apps/a.ts\0a b.ts\0', '"a b.ts"'],
+    ['状態の印の後に空白がない', 'Happs/a.ts\0', '"Happs/a.ts"'],
+    ['空の要素が混ざった', 'H apps/a.ts\0\0H apps/b.ts\0', '""'],
+    ['空の要素だけの', '\0', '""'],
+    ['パスが空の', 'H \0', '"H "'],
+  ])('%s出力は、ディスクの一覧へ切り替えず、終了コード 2 で失敗する', async (_, stdout, detail) => {
+    const cwd = createProjectAt(createTempDir(), []);
+    mkdirSync(join(cwd, '.git'));
+    const exec = newFakeExec([], { exitCode: 0, stdout });
+
+    expect(await check(cwd, { exec })).toMatchObject({
+      status: 'failed',
+      ok: false,
+      exitCode: 2,
+      stderr: `git ls-files -z -t --cached --others --exclude-standard の出力を読めないため、パスの綴りを確かめられません: ${detail}`,
+    });
+  });
+
   it.each([1, 124, 126])(
     'git が終了コード %i で失敗すれば、その終了コードと理由を添えて終了コード 2 で失敗する',
     async (exitCode) => {
@@ -386,7 +455,7 @@ describe('Git の一覧を使えないとき', () => {
         status: 'failed',
         ok: false,
         exitCode: 2,
-        stderr: `git ls-files -z --cached --others --exclude-standard が失敗したため、パスの綴りを確かめられません（終了コード ${exitCode}）: fatal: 理由`,
+        stderr: `git ls-files -z -t --cached --others --exclude-standard が失敗したため、パスの綴りを確かめられません（終了コード ${exitCode}）: fatal: 理由`,
       });
     },
   );
