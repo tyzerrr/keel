@@ -28,6 +28,8 @@ export const FormalCategoryNameSchema = z.enum([
   'invoiceTotalWithTax',
   'qaVerdict',
   'openApiAccess',
+  'pagination',
+  'httpErrorMapping',
 ]);
 
 export type FormalCategoryName = z.infer<typeof FormalCategoryNameSchema>;
@@ -47,6 +49,10 @@ export const FormalMutationIdSchema = z.enum([
   'ignore_819_overflow',
   'qa_pending_as_passed',
   'openapi_empty_as_ok',
+  'pagination_zero_total_one_page',
+  'pagination_offset_off_by_one',
+  'http_error_internal_retryable',
+  'http_error_aborted_not_retryable',
 ]);
 
 export type FormalMutationId = z.infer<typeof FormalMutationIdSchema>;
@@ -180,6 +186,57 @@ export const OpenApiAccessCaseSchema = z
 
 export type OpenApiAccessCase = z.infer<typeof OpenApiAccessCaseSchema>;
 
+export const FormalAppErrorKindSchema = z.enum([
+  'InvalidArgument',
+  'FailedPrecondition',
+  'Unauthenticated',
+  'PermissionDenied',
+  'NotFound',
+  'AlreadyExists',
+  'StateConflict',
+  'Aborted',
+  'Internal',
+  'Unavailable',
+]);
+
+export type FormalAppErrorKind = z.infer<typeof FormalAppErrorKindSchema>;
+
+export const PaginationCaseSchema = z
+  .object({
+    page: DecimalIntStringSchema,
+    limit: DecimalIntStringSchema,
+    total: DecimalIntStringSchema,
+    listLen: FormalNonNegIntSchema,
+  })
+  .strict()
+  .readonly();
+
+export type PaginationCase = z.infer<typeof PaginationCaseSchema>;
+
+export const PaginationResultSchema = z
+  .object({
+    page: DecimalIntStringSchema,
+    limit: DecimalIntStringSchema,
+    offset: DecimalIntStringSchema,
+    totalPages: DecimalIntStringSchema.nullable(),
+    slice: z.array(FormalNonNegIntSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type PaginationResult = z.infer<typeof PaginationResultSchema>;
+
+export const HttpErrorMappingResultSchema = z
+  .object({
+    status: FormalNonNegIntSchema,
+    retryable: z.boolean(),
+    masksMessage: z.boolean(),
+  })
+  .strict()
+  .readonly();
+
+export type HttpErrorMappingResult = z.infer<typeof HttpErrorMappingResultSchema>;
+
 export const FormalConformanceSuiteSchema = z
   .object({
     parseMoney: z.array(DecimalIntStringSchema).readonly(),
@@ -192,6 +249,8 @@ export const FormalConformanceSuiteSchema = z
     invoiceTotalWithTax: z.array(InvoiceTotalWithTaxCaseSchema).readonly(),
     qaVerdict: z.array(QaVerdictCaseSchema).readonly(),
     openApiAccess: z.array(OpenApiAccessCaseSchema).readonly(),
+    pagination: z.array(PaginationCaseSchema).readonly(),
+    httpErrorMapping: z.array(FormalAppErrorKindSchema).readonly(),
   })
   .strict()
   .readonly();
@@ -234,6 +293,8 @@ const formalEvaluationOutputFields = {
   invoiceTotalWithTax: z.array(FormalTaxBreakdownOutputSchema.nullable()).readonly(),
   qaVerdict: z.array(QaReportVerdictSchema).readonly(),
   openApiAccess: z.array(OpenApiAccessResultSchema).readonly(),
+  pagination: z.array(PaginationResultSchema.nullable()).readonly(),
+  httpErrorMapping: z.array(HttpErrorMappingResultSchema).readonly(),
 };
 
 export const FormalEvaluationOutputSchema = z
@@ -342,3 +403,79 @@ export const FormalPrngStepSchema = z
   .readonly();
 
 export type FormalPrngStep = z.infer<typeof FormalPrngStepSchema>;
+
+export const FormalIdempotencyStepOutcomeSchema = z
+  .discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('acquired'),
+        fencingToken: FormalNonNegIntSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('replay'),
+        status: FormalNonNegIntSchema,
+        body: z.string(),
+      })
+      .strict(),
+    z.object({ kind: z.literal('conflict') }).strict(),
+    z.object({ kind: z.literal('inProgress') }).strict(),
+    z.object({ kind: z.literal('settled') }).strict(),
+    z.object({ kind: z.literal('leaseLost') }).strict(),
+    z.object({ kind: z.literal('tenantMismatch') }).strict(),
+  ])
+  .readonly();
+
+export type FormalIdempotencyStepOutcome = z.infer<typeof FormalIdempotencyStepOutcomeSchema>;
+
+export const FormalProtectedRouteGateResultSchema = z
+  .object({
+    ok: z.boolean(),
+    status: FormalNonNegIntSchema,
+  })
+  .strict()
+  .readonly();
+
+export type FormalProtectedRouteGateResult = z.infer<typeof FormalProtectedRouteGateResultSchema>;
+
+export const FormalScopedRepoRowResultSchema = z
+  .object({
+    id: FormalNonNegIntSchema,
+    tenant: FormalNonNegIntSchema,
+    payload: FormalNonNegIntSchema,
+    version: FormalNonNegIntSchema,
+  })
+  .strict()
+  .readonly();
+
+export type FormalScopedRepoRowResult = z.infer<typeof FormalScopedRepoRowResultSchema>;
+
+export const FormalExtendedOracleResponseSchema = z
+  .discriminatedUnion('ok', [
+    z
+      .object({
+        ok: z.literal(true),
+        ...formalEvaluationOutputFields,
+        idempotencyTrace: z
+          .array(z.array(FormalIdempotencyStepOutcomeSchema).readonly())
+          .readonly()
+          .optional(),
+        canonicalPath: z.array(z.boolean()).readonly().optional(),
+        protectedRouteGate: z.array(FormalProtectedRouteGateResultSchema).readonly().optional(),
+        scopedRepoTrace: z
+          .array(z.array(FormalScopedRepoRowResultSchema.nullable()).readonly())
+          .readonly()
+          .optional(),
+      })
+      .strict(),
+    z
+      .object({
+        ok: z.literal(false),
+        error: FormalErrorMessageSchema,
+      })
+      .strict(),
+  ])
+  .readonly();
+
+export type FormalExtendedOracleResponse = z.infer<typeof FormalExtendedOracleResponseSchema>;
