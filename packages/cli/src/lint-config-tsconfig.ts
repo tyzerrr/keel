@@ -24,7 +24,7 @@ export const TSCONFIG_ALLOWLIST = {
 };
 
 const BASE_TSCONFIG = 'tsconfig.base.json';
-const TSCONFIG_NAME = /^tsconfig.*\.json$/iu;
+const TSCONFIG_NAME = /^tsconfig.*\.json$/isu;
 const WORKSPACE_TSCONFIG = /^(?:apps|packages)\/[^/]+\/[^/]+$/u;
 const E2E_TSCONFIG = /^e2e\/[^/]+$/u;
 const SOURCE_DIR = 'src';
