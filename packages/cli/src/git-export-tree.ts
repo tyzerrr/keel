@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   type BigIntStats,
   chmodSync,
@@ -5,7 +6,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   statSync,
 } from 'node:fs';
@@ -15,8 +18,11 @@ import { err, ok, Result, type ResultAsync } from 'neverthrow';
 import {
   type DirectoryMark,
   EnvironmentExitCodeSchema,
+  type ExpectedLinks,
   type ExportedTree,
   ExportedTreeSchema,
+  TreeEntriesSchema,
+  type TreeEntry,
   type TreeExportDeps,
   type TreeExportError,
   type TreeExportParams,
@@ -57,6 +63,10 @@ const RUN_IN_CLAIMED_DIRECTORY =
 
 const SHA256_ID_LENGTH = 64;
 
+const LINK_MODE = '120000';
+
+const RETAINED_NOTICE = '（書き出し先を片づけられませんでした。残っていることがあります）';
+
 const EMPTY_TREE_SHA1 = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 const EMPTY_TREE_SHA256 = '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321';
@@ -79,6 +89,23 @@ const attempt = <T>(action: () => T): Result<T, TreeWorkspaceError> =>
 
 const rejectDestination = (reason: string): Result<never, TreeExportError> =>
   err(newExportError('DestinationRejected', `コミットの書き出し先に使えません: ${reason}`));
+
+const rejectRemoval = (): Result<never, TreeRemovalError> =>
+  err(
+    newExportError(
+      'RemovalRejected',
+      '消そうとした場所が、コミットを書き出したときの場所と違うので、消しません',
+    ),
+  );
+
+const describeCleanup = (
+  error: TreeExportError,
+  cleanup: Result<void, TreeRemovalError>,
+): TreeExportError =>
+  cleanup.match(
+    () => error,
+    () => newExportError(error.kind, `${error.message}${RETAINED_NOTICE}`),
+  );
 
 const readEntry = (path: string): Result<BigIntStats | undefined, TreeWorkspaceError> =>
   attempt(() => lstatSync(path, { bigint: true, throwIfNoEntry: false }));
@@ -114,34 +141,58 @@ const verifyAncestor = (
         );
   });
 
-const claimDirectory = (
+const claimEntry = (
   path: string,
+  stats: BigIntStats,
   currentUserId: UserId,
-): Result<ExportedTree, TreeExportError> =>
-  readEntry(path)
-    .andThen((existing) =>
-      existing === undefined
-        ? attempt(() => mkdirSync(path, { mode: PRIVATE_MODE })).andThen(() => readEntry(path))
-        : ok(existing),
+): Result<ExportedTree, TreeExportError> => {
+  if (!stats.isDirectory()) {
+    return rejectDestination('ディレクトリではありません（リンクも使えません）');
+  }
+  if (Number(stats.uid) !== currentUserId || (stats.mode & WRITABLE_BY_OTHERS) !== 0n) {
+    return rejectDestination('ほかの利用者の持ちものか、ほかの利用者が書ける場所です');
+  }
+  return attempt(() => readdirSync(path))
+    .andThen((names) =>
+      names.length === 0 ? ok(undefined) : rejectDestination('空ではありません'),
     )
-    .andThen((stats) => {
-      if (stats?.isDirectory() !== true) {
-        return rejectDestination('ディレクトリではありません（リンクも使えません）');
-      }
-      if (Number(stats.uid) !== currentUserId || (stats.mode & WRITABLE_BY_OTHERS) !== 0n) {
-        return rejectDestination('ほかの利用者の持ちものか、ほかの利用者が書ける場所です');
-      }
-      return attempt(() => readdirSync(path))
-        .andThen((names) =>
-          names.length === 0 ? ok(stats) : rejectDestination('空ではありません'),
-        )
-        .andThrough(() => attempt(() => chmodSync(path, PRIVATE_MODE)));
-    })
-    .andThen((stats) =>
+    .andThen(() => attempt(() => chmodSync(path, PRIVATE_MODE)))
+    .andThen(() =>
       validateZodSchema(ExportedTreeSchema, { directory: path, mark: formatMark(stats) }).mapErr(
         (error) => newExportError('WorkspaceFailed', error.message),
       ),
     );
+};
+
+const createDirectory = (path: string): Result<BigIntStats, TreeWorkspaceError> =>
+  attempt(() => {
+    mkdirSync(path, { mode: PRIVATE_MODE });
+    return lstatSync(path, { bigint: true });
+  });
+
+const removeCreatedDirectory = (
+  path: string,
+  created: BigIntStats,
+): Result<void, TreeRemovalError> =>
+  readEntry(path).andThen((current) =>
+    current?.isDirectory() === true && formatMark(current) === formatMark(created)
+      ? attempt(() => rmdirSync(path))
+      : rejectRemoval(),
+  );
+
+const claimDirectory = (
+  path: string,
+  currentUserId: UserId,
+): Result<ExportedTree, TreeExportError> =>
+  readEntry(path).andThen((existing) =>
+    existing === undefined
+      ? createDirectory(path).andThen((created) =>
+          claimEntry(path, created, currentUserId).mapErr((error) =>
+            describeCleanup(error, removeCreatedDirectory(path, created)),
+          ),
+        )
+      : claimEntry(path, existing, currentUserId),
+  );
 
 const openDestination = (
   directory: DirectoryPath,
@@ -169,12 +220,7 @@ export const removeExportedTree = (tree: ExportedTree): Result<void, TreeRemoval
       ? attempt(() => {
           rmSync(tree.directory, { recursive: true });
         })
-      : err(
-          newExportError(
-            'RemovalRejected',
-            '消そうとした場所が、コミットを書き出したときの場所と違うので、消しません',
-          ),
-        ),
+      : rejectRemoval(),
   );
 
 const verifyUnswapped = (tree: ExportedTree): Result<void, TreeExportError> =>
@@ -184,7 +230,7 @@ const verifyUnswapped = (tree: ExportedTree): Result<void, TreeExportError> =>
       : err(
           newExportError(
             'WorkspaceFailed',
-            '書き出している間に、書き出し先が別のものに替わりました。消さずに残しています',
+            '書き出している間に、書き出し先が別のものに替わりました',
           ),
         ),
   );
@@ -255,11 +301,29 @@ const runGitStep = (
 const foldName = (path: string): string =>
   path.normalize('NFD').toLowerCase().toUpperCase().toLowerCase();
 
-const verifyDistinctNames = (listing: string): Result<void, TreeExportError> => {
-  const entries = listing
-    .split('\0')
-    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
-    .map((path) => ({ path, folded: foldName(path) }))
+const parseTreeListing = (listing: string): Result<readonly TreeEntry[], TreeExportError> =>
+  validateZodSchema(
+    TreeEntriesSchema,
+    listing
+      .split('\0')
+      .filter((entry) => entry !== '')
+      .map((entry) => {
+        const headerLength = entry.indexOf('\t');
+        const [mode, , objectId] = entry.slice(0, headerLength).split(' ');
+        return { mode, objectId, path: entry.slice(headerLength + 1) };
+      }),
+  ).mapErr(() => newExportError('TreeRejected', 'git ls-tree の出力を読み取れません'));
+
+const collectLinks = ({ directory }: ExportedTree, entries: readonly TreeEntry[]): ExpectedLinks =>
+  new Map(
+    entries
+      .filter(({ mode }) => mode === LINK_MODE)
+      .map(({ path, objectId }) => [join(directory, path), objectId]),
+  );
+
+const verifyDistinctNames = (treeEntries: readonly TreeEntry[]): Result<void, TreeExportError> => {
+  const entries = treeEntries
+    .map(({ path }) => ({ path, folded: foldName(path) }))
     .toSorted((left, right) => (left.folded < right.folded ? -1 : 1));
   const collided = entries.filter(
     ({ folded }, index) =>
@@ -275,14 +339,16 @@ const verifyDistinctNames = (listing: string): Result<void, TreeExportError> => 
       );
 };
 
+const isSha256 = (commit: GitCommitId): boolean => commit.length === SHA256_ID_LENGTH;
+
 const newIgnoreTreeAttributesOption = (commit: GitCommitId): string =>
-  `--attr-source=${commit.length === SHA256_ID_LENGTH ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1}`;
+  `--attr-source=${isSha256(commit) ? EMPTY_TREE_SHA256 : EMPTY_TREE_SHA1}`;
 
 const writeTree = (
   params: TreeExportParams,
   deps: TreeExportDeps,
   tree: ExportedTree,
-): ResultAsync<void, TreeExportError> =>
+): ResultAsync<ExpectedLinks, TreeExportError> =>
   attempt(() => join(mkdtempSync(join(params.repository.root, 'index-')), 'index')).asyncAndThen(
     (indexFile) =>
       runGitStep(params, deps, tree, {
@@ -299,8 +365,9 @@ const writeTree = (
             args: ['-r', '-t', '-z', params.commit],
           }),
         )
-        .andThen(verifyDistinctNames)
-        .andThen(() =>
+        .andThen(parseTreeListing)
+        .andThrough(verifyDistinctNames)
+        .andThrough(() =>
           runGitStep(params, deps, tree, {
             name: 'checkout-index',
             indexFile,
@@ -308,12 +375,26 @@ const writeTree = (
             args: ['--all'],
           }),
         )
-        .map(() => undefined),
+        .map((entries) => collectLinks(tree, entries)),
   );
 
 const isInside = (directory: string, link: string): boolean =>
   attempt(() => realpathSync(link)).match(
     (target) => target === directory || target.startsWith(`${directory}${sep}`),
+    () => false,
+  );
+
+const hasSameContent = (
+  link: string,
+  commit: GitCommitId,
+  objectId: TreeEntry['objectId'] | undefined,
+): boolean =>
+  attempt(() => readlinkSync(link, { encoding: 'buffer' })).match(
+    (target) =>
+      createHash(isSha256(commit) ? 'sha256' : 'sha1')
+        .update(`blob ${target.byteLength}\0`)
+        .update(target)
+        .digest('hex') === objectId,
     () => false,
   );
 
@@ -326,17 +407,24 @@ const listLinks = (directory: string): readonly string[] =>
     return entry.isDirectory() ? listLinks(path) : [];
   });
 
-const verifyLinks = ({ directory }: ExportedTree): Result<void, TreeExportError> =>
+const verifyLinks = (
+  { directory }: ExportedTree,
+  commit: GitCommitId,
+  expectedLinks: ExpectedLinks,
+): Result<void, TreeExportError> =>
   attempt(() => listLinks(directory)).andThen((links) => {
     const rejected = links
-      .filter((link) => !isInside(directory, link))
+      .filter(
+        (link) =>
+          !(hasSameContent(link, commit, expectedLinks.get(link)) && isInside(directory, link)),
+      )
       .map((link) => relative(directory, link));
     return rejected.length === 0
       ? ok(undefined)
       : err(
           newExportError(
             'LinkRejected',
-            `コミットの中に、行き先が書き出し先の外になるか、行き先が無いリンクがあります: ${formatUntrustedNames(rejected)}`,
+            `コミットの中に、内容をそのまま書き出せないか、行き先が書き出し先の外になるか、行き先が無いリンクがあります: ${formatUntrustedNames(rejected)}`,
           ),
         );
   });
@@ -347,7 +435,7 @@ export const exportCommitTree = (
 ): ResultAsync<ExportedTree, TreeExportError> =>
   openDestination(params.directory, deps.currentUserId).asyncAndThen((tree) =>
     writeTree(params, deps, tree)
-      .andThen(() => verifyLinks(tree))
+      .andThen((expectedLinks) => verifyLinks(tree, params.commit, expectedLinks))
       .map(() => tree)
-      .orTee(() => removeExportedTree(tree)),
+      .mapErr((error) => describeCleanup(error, removeExportedTree(tree))),
   );

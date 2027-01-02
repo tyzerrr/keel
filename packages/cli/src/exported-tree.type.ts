@@ -36,6 +36,26 @@ export type TreeExportParams = {
   readonly directory: DirectoryPath;
 };
 
+export const TreeEntrySchema = z
+  .object({
+    mode: z
+      .string()
+      .regex(/^[0-7]{6}$/)
+      .brand<'TreeEntryMode'>(),
+    objectId: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+      .brand<'GitObjectId'>(),
+    path: z.string().min(1).brand<'TreeEntryPath'>(),
+  })
+  .readonly();
+
+export type TreeEntry = z.infer<typeof TreeEntrySchema>;
+
+export const TreeEntriesSchema = z.array(TreeEntrySchema).readonly();
+
+export type ExpectedLinks = ReadonlyMap<string, TreeEntry['objectId']>;
+
 export const UserIdSchema = z.number().int().min(0).brand<'UserId'>();
 
 export type UserId = z.infer<typeof UserIdSchema>;

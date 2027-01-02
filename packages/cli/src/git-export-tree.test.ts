@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import type * as nodeFs from 'node:fs';
 import {
   chmodSync,
   existsSync,
@@ -42,6 +43,30 @@ import {
   type ExecRunner,
 } from './runner.type.ts';
 
+const beforeFsCall = vi.hoisted(() => vi.fn<(name: string, path: unknown) => void>());
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof nodeFs>();
+  const observe =
+    <TArgs extends readonly unknown[], TResult>(
+      name: string,
+      action: (...args: TArgs) => TResult,
+    ) =>
+    (...args: TArgs): TResult => {
+      beforeFsCall(name, args[0]);
+      return action(...args);
+    };
+  return {
+    ...actual,
+    lstatSync: observe('lstatSync', actual.lstatSync),
+    readdirSync: observe('readdirSync', actual.readdirSync),
+    readlinkSync: observe('readlinkSync', actual.readlinkSync),
+    rmdirSync: observe('rmdirSync', actual.rmdirSync),
+  };
+});
+
+const RETAINED_NOTICE = '（書き出し先を片づけられませんでした。残っていることがあります）';
+
 const testRoot = realpathSync(mkdtempSync(join(tmpdir(), 'keel-export-test-')));
 
 afterAll(() => {
@@ -67,6 +92,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  beforeFsCall.mockReset();
   vi.unstubAllEnvs();
 });
 
@@ -108,6 +134,32 @@ const createEmptyRepository = (): IsolatedRepository => {
 
 const currentUserId = statSync(testRoot).uid;
 
+const beforeFsCallOn = (
+  call: { readonly name: string; readonly path: string; readonly count?: number },
+  action: () => void,
+): void => {
+  const seen: string[] = [];
+  beforeFsCall.mockImplementation((name, path) => {
+    if (name !== call.name || path !== call.path) {
+      return;
+    }
+    seen.push(name);
+    if (seen.length === (call.count ?? 1)) {
+      action();
+    }
+  });
+};
+
+const afterGit =
+  (step: string, action: () => void): ExecRunner =>
+  (params) =>
+    runExec(params).map((result) => {
+      if (params.args.some((arg) => arg === step)) {
+        action();
+      }
+      return result;
+    });
+
 const exportTo = (
   repository: IsolatedRepository,
   commit: string,
@@ -145,6 +197,7 @@ const expectRejected = async (
   expect(error.kind).toBe(kind);
   expect(error.message).not.toContain(parent);
   expect(error.message).not.toContain(repository.root);
+  expect(error.message).not.toContain(RETAINED_NOTICE);
   expect(readdirSync(parent)).toEqual([]);
   return error.message;
 };
@@ -188,6 +241,7 @@ describe('exportCommitTree (書き出す中身)', () => {
       place(join(source, '.hidden/binary'), '\0\r\n\0');
       symlinkSync('../src/a.ts', join(source, 'bin/link'));
       symlinkSync('src', join(source, 'linked-dir'));
+      symlinkSync('日本語 と空白.txt', join(source, ' 日本語のリンク\n'));
 
       const { tree, commit } = await exportSource(source);
       expectSameAsCommit(source, commit, tree.directory);
@@ -350,6 +404,81 @@ describe('exportCommitTree (信用できないツリー)', () => {
     expect(error.message).not.toContain(parent);
     expect(readdirSync(parent).toSorted()).toEqual(['out-2', 'outside']);
     expect(readdirSync(join(parent, 'outside'))).toEqual(['file']);
+  });
+
+  it.each([
+    { name: '途中に NUL があり、その前が中のファイル', content: 'src/a.ts\0ignored' },
+    { name: '途中に NUL があり、その前が外の場所', content: '../../outside\0ignored' },
+    { name: 'NUL で始まる', content: '\0src/a.ts' },
+    { name: '空', content: '' },
+  ])('行き先が $name のリンクは、切り詰めて書き出さずに断る', async ({ content }) => {
+    const repository = await createRepository();
+    const source = writeTree(repository.gitDir, [
+      ['100644', 'a.ts', writeBlob(repository.gitDir, 'x\n')],
+    ]);
+    const root = writeTree(repository.gitDir, [
+      ['120000', 'link', writeBlob(repository.gitDir, content)],
+      ['40000', 'src', source],
+    ]);
+    const commit = git(repository.gitDir, ['commit-tree', '-m', 'truncated', root]);
+    const parent = createTempDir();
+
+    const error = (await exportTo(repository, commit, join(parent, 'out')))._unsafeUnwrapErr();
+    expect(['LinkRejected', 'TreeRejected']).toContain(error.kind);
+    expect(error.message).toContain('link');
+    expect(readdirSync(parent)).toEqual([]);
+  });
+
+  it('書き出した後に、行き先が別の中のファイルに替わったリンクは、その名前だけを示して断る', async () => {
+    const source = createSource();
+    symlinkSync('a.ts', join(source, 'src/kept'));
+    symlinkSync('a.ts', join(source, 'src/changed'));
+    const commit = commitAll(source);
+    const repository = await fetchRepository(source, [commit]);
+    const directory = join(createTempDir(), 'out');
+    const exec = afterGit('checkout-index', () => {
+      rmSync(join(directory, 'src/changed'));
+      symlinkSync('./a.ts', join(directory, 'src/changed'));
+    });
+
+    const error = (await exportTo(repository, commit, directory, exec))._unsafeUnwrapErr();
+    expect(error.kind).toBe('LinkRejected');
+    expect(error.message).toContain('"src/changed"');
+    expect(error.message).not.toContain('src/kept');
+    expect(existsSync(directory)).toBe(false);
+  });
+
+  it('書き出した後に、中身と同じ文字列を行き先にしたリンクへ替わったファイルは断る', async () => {
+    const source = createSource();
+    place(join(source, 'pointer'), 'src/a.ts');
+    const commit = commitAll(source);
+    const repository = await fetchRepository(source, [commit]);
+    const directory = join(createTempDir(), 'out');
+    const exec = afterGit('checkout-index', () => {
+      rmSync(join(directory, 'pointer'));
+      symlinkSync('src/a.ts', join(directory, 'pointer'));
+    });
+
+    const error = (await exportTo(repository, commit, directory, exec))._unsafeUnwrapErr();
+    expect(error.kind).toBe('LinkRejected');
+    expect(error.message).toContain('"pointer"');
+  });
+
+  it('確かめている間にファイルへ替わり、行き先を読めないリンクは断る', async () => {
+    const source = createSource();
+    symlinkSync('a.ts', join(source, 'src/link'));
+    const commit = commitAll(source);
+    const repository = await fetchRepository(source, [commit]);
+    const directory = join(createTempDir(), 'out');
+    const link = join(directory, 'src/link');
+    beforeFsCallOn({ name: 'readlinkSync', path: link }, () => {
+      rmSync(link);
+      place(link, 'a.ts');
+    });
+
+    const error = (await exportTo(repository, commit, directory))._unsafeUnwrapErr();
+    expect(error.kind).toBe('LinkRejected');
+    expect(error.message).toContain('"src/link"');
   });
 
   it('別のリンクを通ると外へ出るリンクは、文字の上では中に見えても断る', async () => {
@@ -613,6 +742,187 @@ describe('exportCommitTree (書き出し先)', () => {
   });
 });
 
+describe('exportCommitTree (失敗した後の片づけ)', () => {
+  const prepareRejectedLink = async () => {
+    const source = createSource();
+    symlinkSync('/', join(source, 'link'));
+    const commit = commitAll(source);
+    return { commit, repository: await fetchRepository(source, [commit]) };
+  };
+
+  const prepareCollision = async () => {
+    const { repository } = await prepareRejectedLink();
+    const { gitDir } = repository;
+    const blob = git(gitDir, ['hash-object', '-w', '--stdin'], 'x\n');
+    const root = git(gitDir, ['mktree'], `100644 blob ${blob}\tA\n100644 blob ${blob}\ta\n`);
+    return { commit: git(gitDir, ['commit-tree', '-m', 'collision', root]), repository };
+  };
+
+  const createDestination = () => {
+    const parent = createTempDir();
+    const directory = join(parent, 'out');
+    return { parent, directory, moved: join(parent, 'moved') };
+  };
+
+  it.skipIf(currentUserId === 0)(
+    '書き出し先を消せない場所では、元の失敗に、残っていることがあると書き足す',
+    async () => {
+      const { commit, repository } = await prepareRejectedLink();
+      const exportUnder = async (mode: number) => {
+        const { parent, directory } = createDestination();
+        mkdirSync(directory, { mode: 0o700 });
+        chmodSync(parent, mode);
+        const exported = await Promise.resolve(exportTo(repository, commit, directory)).finally(
+          () => chmodSync(parent, 0o700),
+        );
+        return { parent, directory, error: exported._unsafeUnwrapErr() };
+      };
+      const removed = await exportUnder(0o700);
+      const retained = await exportUnder(0o500);
+
+      expect(removed.error.kind).toBe('LinkRejected');
+      expect(removed.error.message).not.toContain(RETAINED_NOTICE);
+      expect(existsSync(removed.directory)).toBe(false);
+      expect(retained.error).toEqual({
+        kind: 'LinkRejected',
+        message: `${removed.error.message}${RETAINED_NOTICE}`,
+      });
+      expect(retained.error.message).not.toContain(retained.parent);
+      expect(retained.error.message).not.toContain('\n');
+      expect(existsSync(retained.directory)).toBe(true);
+    },
+  );
+
+  const swapDirectory = (directory: string, moved: string): void => {
+    renameSync(directory, moved);
+    place(join(directory, 'kept'), 'kept');
+  };
+
+  it('リンクを断った後、片づける前に別の場所へ替わったら、消さずに、そう書き足す', async () => {
+    const { commit, repository } = await prepareRejectedLink();
+    const { directory, moved } = createDestination();
+    const exec = afterGit('checkout-index', () => {
+      beforeFsCallOn({ name: 'lstatSync', path: directory, count: 2 }, () =>
+        swapDirectory(directory, moved),
+      );
+    });
+    const error = (await exportTo(repository, commit, directory, exec))._unsafeUnwrapErr();
+    expect(error.kind).toBe('LinkRejected');
+    expect(error.message).toContain('"link"');
+    expect(error.message.endsWith(RETAINED_NOTICE)).toBe(true);
+    expect(readdirSync(directory)).toEqual(['kept']);
+    expect(existsSync(join(moved, 'src/a.ts'))).toBe(true);
+  });
+
+  it('ツリーを断った後、片づける前に別の場所へ替わったら、消さずに、そう書き足す', async () => {
+    const { commit, repository } = await prepareCollision();
+    const { directory, moved } = createDestination();
+    const exec = afterGit('ls-tree', () => {
+      beforeFsCallOn({ name: 'lstatSync', path: directory, count: 2 }, () =>
+        swapDirectory(directory, moved),
+      );
+    });
+    const error = (await exportTo(repository, commit, directory, exec))._unsafeUnwrapErr();
+    expect(error.kind).toBe('TreeRejected');
+    expect(error.message.endsWith(RETAINED_NOTICE)).toBe(true);
+    expect(readdirSync(directory)).toEqual(['kept']);
+    expect(existsSync(moved)).toBe(true);
+  });
+
+  it.skipIf(currentUserId === 0)(
+    '作った書き出し先を使えずに失敗したら、作ったものを消し、次の書き出しを妨げない',
+    async () => {
+      const source = createSource();
+      const commit = commitAll(source);
+      const repository = await fetchRepository(source, [commit]);
+      const { parent, directory } = createDestination();
+      const previous = process.umask(0o700);
+      const failed = await Promise.resolve(exportTo(repository, commit, directory)).finally(() =>
+        process.umask(previous),
+      );
+      const error = failed._unsafeUnwrapErr();
+      expect(error.kind).toBe('WorkspaceFailed');
+      expect(error.message).not.toContain(RETAINED_NOTICE);
+      expect(error.message).not.toContain(parent);
+      expect(readdirSync(parent)).toEqual([]);
+
+      const tree = (await exportTo(repository, commit, directory))._unsafeUnwrap();
+      expectSameAsCommit(source, commit, tree.directory);
+    },
+  );
+
+  it.skipIf(currentUserId === 0)('前からある書き出し先は、使えずに失敗しても消さない', async () => {
+    const { directory } = createDestination();
+    mkdirSync(directory, { mode: 0 });
+    const exported = await Promise.resolve(
+      exportTo(createEmptyRepository(), 'a'.repeat(40), directory),
+    ).finally(() => chmodSync(directory, 0o700));
+    const error = exported._unsafeUnwrapErr();
+    expect(error.kind).toBe('WorkspaceFailed');
+    expect(error.message).not.toContain(RETAINED_NOTICE);
+    expect(existsSync(directory)).toBe(true);
+  });
+
+  const exportWithFailingClaim = async (directory: string, change: () => void) => {
+    beforeFsCallOn({ name: 'readdirSync', path: directory }, () => {
+      change();
+      throw Object.assign(new Error(directory), { code: 'EACCES' });
+    });
+    const exported = await exportTo(createEmptyRepository(), 'a'.repeat(40), directory);
+    const error = exported._unsafeUnwrapErr();
+    expect(error.kind).toBe('WorkspaceFailed');
+    expect(error.message).toContain('EACCES');
+    expect(error.message).not.toContain(directory);
+    return error.message;
+  };
+
+  const expectNoRemoval = (): void => {
+    expect(beforeFsCall).not.toHaveBeenCalledWith('rmdirSync', expect.anything());
+  };
+
+  it('作った書き出し先が空の別のディレクトリに替わっていたら、消さずに、そう書き足す', async () => {
+    const { parent, directory, moved } = createDestination();
+    const message = await exportWithFailingClaim(directory, () => {
+      renameSync(directory, moved);
+      mkdirSync(directory);
+    });
+    expect(message.endsWith(RETAINED_NOTICE)).toBe(true);
+    expectNoRemoval();
+    expect(readdirSync(parent).toSorted()).toEqual(['moved', 'out']);
+  });
+
+  it('作った書き出し先がもう無ければ、片づけたことにせず、そう書き足す', async () => {
+    const { parent, directory, moved } = createDestination();
+    const message = await exportWithFailingClaim(directory, () => renameSync(directory, moved));
+    expect(message.endsWith(RETAINED_NOTICE)).toBe(true);
+    expect(readdirSync(parent)).toEqual(['moved']);
+  });
+
+  it('作った書き出し先に何か入っていたら、中身ごとは消さずに、そう書き足す', async () => {
+    const { directory } = createDestination();
+    const message = await exportWithFailingClaim(directory, () => {
+      place(join(directory, 'kept'), 'kept');
+    });
+    expect(message.endsWith(RETAINED_NOTICE)).toBe(true);
+    expect(readFileSync(join(directory, 'kept'), 'utf8')).toBe('kept');
+  });
+
+  it('作った直後にリンクへ替わった書き出し先は、リンクも先も消さずに、そう書き足す', async () => {
+    const { directory, moved } = createDestination();
+    beforeFsCallOn({ name: 'lstatSync', path: directory, count: 2 }, () => {
+      renameSync(directory, moved);
+      symlinkSync(moved, directory);
+    });
+    const exported = await exportTo(createEmptyRepository(), 'a'.repeat(40), directory);
+    const error = exported._unsafeUnwrapErr();
+    expect(error.kind).toBe('DestinationRejected');
+    expect(error.message.endsWith(RETAINED_NOTICE)).toBe(true);
+    expectNoRemoval();
+    expect(readlinkSync(directory)).toBe(moved);
+    expect(readdirSync(moved)).toEqual([]);
+  });
+});
+
 describe('exportCommitTree (書き出している間の差し替え)', () => {
   const exportWhileSwapping = async (timing: 'before' | 'after', kind: 'link' | 'directory') => {
     const source = createSource();
@@ -660,7 +970,9 @@ describe('exportCommitTree (書き出している間の差し替え)', () => {
       expect(readdirSync(directory)).toEqual([]);
       const error = exported._unsafeUnwrapErr();
       expect(error.kind).toBe('WorkspaceFailed');
-      expect(error.message).toContain('替わりました');
+      expect(error.message).toBe(
+        `書き出している間に、書き出し先が別のものに替わりました${RETAINED_NOTICE}`,
+      );
     },
   );
 });
@@ -728,6 +1040,36 @@ describe('exportCommitTree (Git の失敗)', () => {
       expect(message).not.toContain('\n');
     },
   );
+
+  it.each([
+    { name: 'モードの桁が足りない', entry: `10064 blob ${'a'.repeat(40)}\tx` },
+    { name: 'モードの桁が多い', entry: `1006440 blob ${'a'.repeat(40)}\tx` },
+    { name: 'モードに 8 進数ではない桁がある', entry: `100648 blob ${'a'.repeat(40)}\tx` },
+    { name: 'ID の桁が足りない', entry: `100644 blob ${'a'.repeat(39)}\tx` },
+    { name: 'ID の桁が多い', entry: `100644 blob ${'a'.repeat(65)}\tx` },
+    { name: '名前が空', entry: `100644 blob ${'a'.repeat(40)}\t` },
+    { name: '名前との区切りが無い', entry: `100644 blob ${'a'.repeat(40)}` },
+  ])('ls-tree の項目が読めなければ（$name）、ファイルを書く前に断る', async ({ entry }) => {
+    const steps: string[] = [];
+    const exec: ExecRunner = (params) => {
+      steps.push(...params.args.filter((arg) => arg === 'ls-tree' || arg === 'checkout-index'));
+      return okAsync(
+        CheckResultSchema.parse({
+          status: 'passed',
+          ok: true,
+          name: 'git',
+          durationMs: 1,
+          exitCode: 0,
+          stdout: steps.length === 0 ? '' : `100644 blob ${'b'.repeat(40)}\tfirst\0${entry}\0`,
+          stderr: '',
+        }),
+      );
+    };
+    expect(
+      await expectRejected(createEmptyRepository(), 'a'.repeat(40), 'TreeRejected', exec),
+    ).toContain('読み取れません');
+    expect(steps).toEqual(['ls-tree']);
+  });
 
   it.each([1, 124, 126, 127, 128, 130, 137, 143])(
     '終了コード %d を環境の失敗とみなすかどうかは、取り寄せと同じ',
