@@ -15,7 +15,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from './cli.ts';
 import { CliErrorReportSchema, type CliIo } from './cli.type.ts';
 import { FeatureMapSchema } from './featuremap.type.ts';
+import {
+  buildFormalConformanceSuite,
+  evaluateTypeScriptConformanceSuite,
+} from './formal-conformance.ts';
 import { LintReportSchema } from './lint.type.ts';
+import { ProveReportSchema } from './prove.type.ts';
 import {
   ProcessIdSchema,
   QaHttpStatusSchema,
@@ -393,6 +398,7 @@ export const Route = createFileRoute('/invoices')({
     { label: '未知のフラグ', argv: ['lint', '--json', '--fxi'] },
     { label: '値のない文字列フラグ', argv: ['lint', '--json', '--cwd'] },
     { label: 'featuremap の未知のフラグ', argv: ['featuremap', '--otu', 'out.json'] },
+    { label: 'prove の未知のフラグ', argv: ['prove', '--json', '--unknown-flag'] },
     { label: '--json=true 形式での未知のフラグ', argv: ['lint', '--json=true', '--fxi'] },
   ])(
     '$label は process.stdout へ直接出力せず CliErrorReport の JSON と終了コード 1 を返す',
@@ -429,6 +435,7 @@ export const Route = createFileRoute('/invoices')({
     { command: 'verify', target: 'missing' },
     { command: 'featuremap', target: 'missing' },
     { command: 'featuremap', target: 'file' },
+    { command: 'prove', target: 'missing' },
   ])(
     '$command --json で --cwd が存在するディレクトリでない($target)場合は CliErrorReport の InvalidArgument と終了コード 1 を返す',
     async ({ command, target }) => {
@@ -831,9 +838,165 @@ export const Route = createFileRoute('/invoices')({
 
     expect(result._unsafeUnwrap()).toBeUndefined();
     expect(exitCode).toBe(0);
-    expect(stdout).toContain('Usage: keel <lint|verify|featuremap> [options]');
+    expect(stdout).toContain('Usage: keel <lint|verify|featuremap|prove> [options]');
     expect(stdout).toContain('keel qa report [options]');
   });
+
+  it('prove --json は ProveReport JSON のみを出力し成功時は終了コード 0 を設定する', async () => {
+    const cwd = createTempProject();
+    mkdirSync(join(cwd, 'formal'), { recursive: true });
+    writeFileSync(join(cwd, 'formal', 'lakefile.toml'), 'name = "keel"\n');
+    writeFileSync(join(cwd, 'formal', 'ConformanceMain.lean'), 'def main : IO Unit := pure ()\n');
+
+    const auditJson = JSON.stringify({
+      ok: true,
+      requiredTheorems: 87,
+      verifiedTheorems: 87,
+      checkedKeelDecls: 1334,
+      approvedAxioms: ['propext', 'Classical.choice', 'Quot.sound'],
+      duplicateRequiredTheorems: [],
+      missingTheorems: [],
+      nonTheoremDecls: [],
+      unapprovedAxioms: [],
+      forbiddenDecls: [],
+      unimportedFiles: [],
+    });
+
+    const { io, read } = createCapturingIo((params) =>
+      okAsync(
+        newCheckResult({
+          name: params.name,
+          ok: true,
+          durationMs: 5,
+          exitCode: 0,
+          stdout: params.name === 'formal-audit' ? auditJson : 'Build completed',
+          stderr: '',
+        }),
+      ),
+    );
+
+    const result = await runCli(['prove', '--json', '--cwd', cwd], {
+      ...io,
+      prove: {
+        runOracle: () => {
+          const suite = buildFormalConformanceSuite();
+          const output = evaluateTypeScriptConformanceSuite(suite);
+          return okAsync(JSON.stringify({ ok: true, ...output }));
+        },
+      },
+    });
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    const parsed = ProveReportSchema.safeParse(JSON.parse(stdout));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.command).toBe('prove');
+      expect(parsed.data.ok).toBe(true);
+      expect(parsed.data.audit?.verifiedTheorems).toBe(87);
+      expect(parsed.data.conformance?.ok).toBe(true);
+    }
+  });
+
+  it('prove で --json を省略すると人間向けレポートを出力する', async () => {
+    const cwd = createTempProject();
+    mkdirSync(join(cwd, 'formal'), { recursive: true });
+    writeFileSync(join(cwd, 'formal', 'lakefile.toml'), 'name = "keel"\n');
+
+    const auditJson = JSON.stringify({
+      ok: true,
+      requiredTheorems: 87,
+      verifiedTheorems: 87,
+      checkedKeelDecls: 1334,
+      approvedAxioms: ['propext', 'Classical.choice', 'Quot.sound'],
+      duplicateRequiredTheorems: [],
+      missingTheorems: [],
+      nonTheoremDecls: [],
+      unapprovedAxioms: [],
+      forbiddenDecls: [],
+      unimportedFiles: [],
+    });
+
+    const { io, read } = createCapturingIo((params) =>
+      okAsync(
+        newCheckResult({
+          name: params.name,
+          ok: true,
+          durationMs: 4,
+          exitCode: 0,
+          stdout: params.name === 'formal-audit' ? auditJson : '',
+          stderr: '',
+        }),
+      ),
+    );
+
+    const result = await runCli(['prove', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    expect(stdout).toContain('[keel prove] PASS');
+    expect(stdout).toContain('lake-build: PASS');
+    expect(stdout).toContain('formal-audit: PASS');
+  });
+
+  it('prove --json で formal/ が存在しない場合は CliErrorReport の InvalidArgument と終了コード 1 を返す', async () => {
+    const cwd = createTempProject();
+    const { io, read } = createCapturingIo();
+
+    const result = await runCli(['prove', '--json', '--cwd', cwd], io);
+
+    expect(result._unsafeUnwrap()).toBeUndefined();
+    const { stdout, stderr, exitCode } = read();
+    expect(exitCode).toBe(1);
+    expect(stderr).toBe('');
+    const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.command).toBe('prove');
+      expect(parsed.data.error.kind).toBe('InvalidArgument');
+    }
+  });
+
+  it.each([
+    {
+      label: '余分な位置引数',
+      argv: ['prove', '--json', 'unexpected-arg'],
+      expectedFragment: 'unexpected-arg',
+    },
+    {
+      label: '-- 以降の引数',
+      argv: ['prove', '--json', '--', '--foo'],
+      expectedFragment: '--foo',
+    },
+  ])(
+    'prove --json で $label を渡した場合は CliErrorReport の InvalidArgument と終了コード 1 を返し runProve を実行しない',
+    async ({ argv, expectedFragment }) => {
+      const calls: ExecParams[] = [];
+      const { io, read } = createCapturingIo((params) => {
+        calls.push(params);
+        return passingExec(params);
+      });
+
+      const result = await runCli(argv, io);
+
+      expect(result._unsafeUnwrap()).toBeUndefined();
+      expect(calls).toHaveLength(0);
+      const { stdout, stderr, exitCode } = read();
+      expect(exitCode).toBe(1);
+      expect(stderr).toBe('');
+      const parsed = CliErrorReportSchema.safeParse(JSON.parse(stdout));
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.command).toBe('prove');
+        expect(parsed.data.error.kind).toBe('InvalidArgument');
+        expect(parsed.data.error.message).toContain(expectedFragment);
+      }
+    },
+  );
 
   it('qa をサブコマンドなしで実行すると run と report の使い方を出力する', async () => {
     const { io, read } = createCapturingIo();

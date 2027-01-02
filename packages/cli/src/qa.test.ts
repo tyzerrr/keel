@@ -2159,7 +2159,7 @@ describe('runCli qa run --json', () => {
     const root = newCapturedIo();
     await runCli([], root.io);
     expect(root.stdout()).toBe(
-      'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n       keel qa seed [options]\n',
+      'Usage: keel <lint|verify|featuremap|prove> [options]\n       keel qa run [options]\n       keel qa report [options]\n       keel qa seed [options]\n',
     );
   });
 });

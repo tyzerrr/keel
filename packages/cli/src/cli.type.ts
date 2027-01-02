@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { type ProveDeps } from './prove.type.ts';
 import { type QaDeps } from './qa.type.ts';
 import { type QaSeedDeps } from './qa-seed.type.ts';
 import {
@@ -32,11 +33,12 @@ export type CliIo = {
   readonly setExitCode: (code: ExitCode) => void;
   readonly cwd?: DirectoryPath;
   readonly exec?: ExecRunner;
+  readonly prove?: ProveDeps;
   readonly qa?: QaDeps;
   readonly qaSeed?: QaSeedDeps;
 };
 
-export const CliCommandNameSchema = z.enum(['keel', 'lint', 'verify', 'featuremap', 'qa']);
+export const CliCommandNameSchema = z.enum(['keel', 'lint', 'verify', 'featuremap', 'prove', 'qa']);
 
 export type CliCommandName = z.infer<typeof CliCommandNameSchema>;
 

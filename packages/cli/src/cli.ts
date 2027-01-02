@@ -24,6 +24,7 @@ import {
 import { checkFeatureMap, extractFeatureMap } from './featuremap.ts';
 import type { FeatureMapCheckReport } from './featuremap.type.ts';
 import { PROJECT_SHAPE_CHECK, runLint } from './lint.ts';
+import { runProve } from './prove.ts';
 import { parseQaUsageErrorReport, runQa } from './qa.ts';
 import {
   type QaExitCode,
@@ -791,6 +792,54 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     },
   });
 
+  const proveCommand = define({
+    name: 'prove',
+    description: 'Lean 4 ビルド・カーネル公理監査・TypeScript 照合を実行する',
+    args: {
+      json: { type: 'boolean', default: false, description: 'JSON 形式で結果を出力する' },
+      cwd: { type: 'string', default: '', description: '対象プロジェクトのディレクトリ' },
+    },
+    run: (ctx) => {
+      const unexpectedArgs = [...ctx.positionals.slice(1), ...ctx.rest];
+      if (unexpectedArgs.length > 0) {
+        emitFailure(io, {
+          command: 'prove',
+          json: ctx.values.json,
+          failure: {
+            kind: 'InvalidArgument',
+            message: `keel prove は未知の位置引数または "--" 以降の引数を受け付けません: ${unexpectedArgs.join(' ')}`,
+          },
+          exitCode: newExitCode(1),
+        });
+        return;
+      }
+      return parseExistingDirectory(resolve(ctx.values.cwd || defaultCwd))
+        .asyncAndThen((cwd) =>
+          runProve({ cwd }, { exec: io.exec, now: () => Date.now(), ...io.prove }).mapErr((error) =>
+            describeCommandError(error, 'keel prove の実行に失敗しました'),
+          ),
+        )
+        .match(
+          (report) => {
+            if (ctx.values.json) {
+              writeStdout(io, `${JSON.stringify(report, null, 2)}\n`);
+            } else {
+              writeHumanReport(io, 'prove', report.ok, report.checks);
+            }
+            setCode(io, report.ok ? 0 : 1);
+          },
+          (failure) => {
+            emitFailure(io, {
+              command: 'prove',
+              json: ctx.values.json,
+              failure,
+              exitCode: newExitCode(1),
+            });
+          },
+        );
+    },
+  });
+
   const qaCommand = define({
     name: 'qa',
     description: '独立 QA ハーネス（keel qa run / keel qa report / keel qa seed）',
@@ -810,7 +859,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
     run: () => {
       writeStdout(
         io,
-        'Usage: keel <lint|verify|featuremap> [options]\n       keel qa run [options]\n       keel qa report [options]\n       keel qa seed [options]\n',
+        'Usage: keel <lint|verify|featuremap|prove> [options]\n       keel qa run [options]\n       keel qa report [options]\n       keel qa seed [options]\n',
       );
       setCode(io, 0);
     },
@@ -824,6 +873,7 @@ export const runCli = (argv: readonly string[], io: CliIo): ResultAsync<void, ne
         lint: lintCommand,
         verify: verifyCommand,
         featuremap: featuremapCommand,
+        prove: proveCommand,
         qa: qaCommand,
       },
       renderHeader: null,
