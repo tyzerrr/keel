@@ -229,6 +229,7 @@ const ALL_GROUP_NAMES = [
   'api-db-client-dynamic-import',
   'app-no-js-source',
   'app-no-bind-call-apply',
+  'app-no-node-module',
 ] as const;
 
 type GroupName = (typeof ALL_GROUP_NAMES)[number];
@@ -436,6 +437,10 @@ const defaultOmissions: Readonly<
     omit: '全ソースに適用されるため通常は除外しない',
     locations: [],
   },
+  'app-no-node-module': {
+    omit: '全ソースに適用されるため通常は除外しない',
+    locations: [],
+  },
 };
 
 const newDecisions = (
@@ -459,7 +464,12 @@ const newDecisions = (
   );
 };
 
-const APP_BASE_GROUPS = ['app-no-bind-call-apply', 'app', 'app-qa-literal'] as const;
+const APP_BASE_GROUPS = [
+  'app-no-bind-call-apply',
+  'app-no-node-module',
+  'app',
+  'app-qa-literal',
+] as const;
 const PACKAGE_SOURCE_GROUPS = [
   ...APP_BASE_GROUPS,
   'no-runtime-testing-import',
@@ -487,6 +497,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
     isTestSample: false,
     decisions: newDecisions('[`**/*.${sourceExtensions}`]', [
       'app-no-bind-call-apply',
+      'app-no-node-module',
       'no-runtime-qa-import',
       'no-runtime-archive-import',
       'no-runtime-qa-protocol-import',
@@ -500,6 +511,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'e2eFiles',
       [
         'app-no-bind-call-apply',
+        'app-no-node-module',
         'no-runtime-qa-import',
         'no-runtime-archive-import',
         'e2e',
@@ -518,6 +530,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'e2eSpecFiles',
       [
         'app-no-bind-call-apply',
+        'app-no-node-module',
         'no-runtime-qa-import',
         'no-runtime-archive-import',
         'e2e',
@@ -537,6 +550,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'e2eQaSpecFiles',
       [
         'app-no-bind-call-apply',
+        'app-no-node-module',
         'no-runtime-qa-import',
         'no-runtime-archive-import',
         'e2e',
@@ -555,7 +569,13 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
     isTestSample: false,
     decisions: newDecisions(
       'e2eFixtureFiles',
-      ['app-no-bind-call-apply', 'no-runtime-qa-import', 'no-runtime-archive-import', 'e2e'],
+      [
+        'app-no-bind-call-apply',
+        'app-no-node-module',
+        'no-runtime-qa-import',
+        'no-runtime-archive-import',
+        'e2e',
+      ],
       {
         'playwright-import': 'e2e/fixtures.ts は @playwright/test を包んで公開する唯一の正規入口',
         'no-runtime-qa-protocol-import': 'e2e/** は QA 境界のため @keel/runtime/qa-protocol を許可',
@@ -708,6 +728,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'apiQaMainFiles',
       [
         'app-no-bind-call-apply',
+        'app-no-node-module',
         'app',
         'api',
         'api-no-raw-hono-app',
@@ -737,6 +758,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'apiQaFiles',
       [
         'app-no-bind-call-apply',
+        'app-no-node-module',
         'app',
         'api',
         'api-no-raw-hono-app',
@@ -821,6 +843,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       'webQaAuthFiles!webSourceTestFiles',
       [
         'app-no-bind-call-apply',
+        'app-no-node-module',
         'app',
         'web',
         'web-fetch',

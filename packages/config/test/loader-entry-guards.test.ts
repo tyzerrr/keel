@@ -134,3 +134,83 @@ describe('process.getBuiltinModule の禁止', () => {
     expect(await listUnreportedPaths({ target: 'app', code, message: MESSAGE })).toEqual(APP_PATHS);
   });
 });
+
+describe('node:module / module の禁止', () => {
+  const MESSAGE = '案件のコードでは node:module / module を読み込めません';
+
+  it.each([
+    [
+      '名前つき import',
+      "import { builtinModules } from 'node:module';\nexport const names = builtinModules;\n",
+    ],
+    [
+      '接頭辞なしの名前つき import',
+      "import { isBuiltin } from 'module';\nexport const f = isBuiltin;\n",
+    ],
+    ['register の import', "import { register } from 'node:module';\nexport const f = register;\n"],
+    [
+      'registerHooks の import',
+      "import { registerHooks } from 'module';\nexport const f = registerHooks;\n",
+    ],
+    ['名前空間 import', "import * as mod from 'node:module';\nexport const m = mod;\n"],
+    ['default import', "import mod from 'module';\nexport const m = mod;\n"],
+    ['型だけの import', "import type { Module } from 'node:module';\nexport type M = Module;\n"],
+    ['副作用だけの import', "import 'node:module';\n"],
+    ['import 代入', "import mod = require('node:module');\nexport const m = mod;\n"],
+    ['名前つきの再 export', "export { register } from 'node:module';\n"],
+    ['全体の再 export', "export * from 'module';\n"],
+    ['動的 import', "export const load = async () => await import('node:module');\n"],
+    ['接頭辞なしの動的 import', "export const load = async () => await import('module');\n"],
+    [
+      'テンプレートリテラルの動的 import',
+      'export const load = async () => await import(`node:module`);\n',
+    ],
+    [
+      'satisfies つきの動的 import',
+      "export const load = async () => await import('node:module' satisfies string);\n",
+    ],
+    ['require', "export const m = require('node:module');\n"],
+    ['テンプレートリテラルの require', 'export const m = require(`module`);\n'],
+    ['satisfies つきの require', "export const m = require('module' satisfies string);\n"],
+    ['globalThis.require', "export const m = globalThis.require('module');\n"],
+    ['global.require の省略可能な呼び出し', "export const m = global.require?.('node:module');\n"],
+    ['ブラケット記法の require', "export const m = globalThis['require']('node:module');\n"],
+    ['テンプレートキーの require', 'export const m = global[`require`](`node:module`);\n'],
+  ])('案件の本番・テストの全ファイルで %s を報告する', async (_label, code) => {
+    expect(await listUnreportedPaths({ target: 'app', code, message: MESSAGE })).toEqual([]);
+  });
+
+  it.each([
+    ['node:module', 'register'],
+    ['node:module', 'registerHooks'],
+    ['module', 'register'],
+    ['module', 'registerHooks'],
+  ])('keel 自身でも、%s の %s の import を報告する', async (source, name) => {
+    expect(
+      await listUnreportedPaths({
+        target: 'keel',
+        code: `import { ${name} as install } from '${source}';\nexport const f = install;\n`,
+        message: 'createRequire は CommonJS の require を迂回導入できるため禁止です',
+      }),
+    ).toEqual([]);
+  });
+
+  it('代わりに使うもの（静的な import 文）を案内する', async () => {
+    expect(
+      await listUnreportedPaths({
+        target: 'app',
+        code: "import { register } from 'node:module';\nexport const f = register;\n",
+        message: 'トップレベルの静的な import 文で直接読み込んでください',
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['ほかの組み込みモジュール', "import { join } from 'node:path';\nexport const f = join;\n"],
+    ['自分のファイルの module', "import { m } from './module.ts';\nexport const f = m;\n"],
+    ['ほかの名前の動的 import', "export const load = async () => await import('./module.ts');\n"],
+    ['require ではない呼び出し', "export const m = lookup('node:module');\n"],
+  ])('%s は報告しない', async (_label, code) => {
+    expect(await listUnreportedPaths({ target: 'app', code, message: MESSAGE })).toEqual(APP_PATHS);
+  });
+});
