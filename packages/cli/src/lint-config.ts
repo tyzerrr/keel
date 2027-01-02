@@ -10,6 +10,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
+import {
+  findForbiddenSourceFiles,
+  findWorkspaceFileProblems,
+} from './lint-config-dependency-sources.ts';
 import { findEntryProblems } from './lint-config-entry.ts';
 import {
   findExtraConfigs,
@@ -329,6 +333,7 @@ const findLayoutProblems = (params: {
   ...findExtraConfigs({ ...params, allowed: params.templates.map(({ path }) => path) }),
   ...findLooseTsconfigs(params),
   ...findEntryProblems(params),
+  ...findWorkspaceFileProblems(params.cwd),
 ];
 
 const checkListing = (params: {
@@ -347,6 +352,7 @@ const checkListing = (params: {
     problems: [
       ...findPathCaseProblems(params.listing),
       ...findExtraLoaderEntries([...params.diskFiles, ...params.listing.files]),
+      ...findForbiddenSourceFiles([...params.diskFiles, ...params.listing.files]),
       ...found.flatMap((problems) =>
         problems.match(
           (paths) => paths,
