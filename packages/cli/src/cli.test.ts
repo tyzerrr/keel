@@ -747,9 +747,10 @@ export const Route = createFileRoute('/invoices')({
     const result = await runCli(['verify', '--cwd', cwd], io);
 
     expect(result._unsafeUnwrap()).toBeUndefined();
-    expect(read().stdout.split('\n').slice(0, 9)).toEqual([
+    expect(read().stdout.split('\n').slice(0, 10)).toEqual([
       '[keel verify] FAIL',
       '  - typecheck: PASS (1ms)',
+      '  - typecheck:keel: SKIP (0ms) apps/*・packages/*・e2e の直下に tsconfig*.json が 1 つも無いため対象外です',
       '  - lint:project-shape: PASS (0ms)',
       '  - lint:biome: PASS (1ms)',
       '  - lint:oxlint: PASS (1ms)',

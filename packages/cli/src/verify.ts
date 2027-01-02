@@ -49,6 +49,7 @@ import {
   type VerifyReport,
   VerifyReportSchema,
 } from './verify.type.ts';
+import { runKeelTypecheck } from './verify-keel-typecheck.ts';
 import { runOpenApiCheck } from './verify-openapi.ts';
 import { runWebApiAccessCheck } from './verify-web-api-access.ts';
 import { runWebBundleCheck } from './verify-web-bundle.ts';
@@ -611,9 +612,12 @@ export const runVerify = (
 
     return runRootScript('typecheck')
       .andThen((typecheckResult) =>
+        runKeelTypecheck(exec, cwd).map((check) => [typecheckResult, check]),
+      )
+      .andThen((priorChecks) =>
         runLint({ cwd, fix: false }, { exec })
           .andThen((lintReport) => Result.combine(lintReport.checks.map(prefixLintCheck)))
-          .map((lintChecks) => [typecheckResult, ...lintChecks]),
+          .map((lintChecks) => [...priorChecks, ...lintChecks]),
       )
       .andThen((priorChecks) =>
         runRootScript('test').map((testResult) => [...priorChecks, testResult]),
