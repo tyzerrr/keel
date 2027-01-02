@@ -74,3 +74,53 @@ jobs:
           cd formal
           ./.lake/build/bin/keel-formal-audit --json | tee /tmp/formal-audit.json
           jq -e '.ok == true and (.duplicateRequiredTheorems | length == 0) and (.missingTheorems | length == 0) and (.nonTheoremDecls | length == 0) and (.unapprovedAxioms | length == 0) and (.forbiddenDecls | length == 0) and (.unimportedFiles | length == 0) and (.verifiedTheorems == .requiredTheorems)' /tmp/formal-audit.json
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install dependencies (strict lockfile)
+        if: github.event_name != 'pull_request'
+        run: pnpm install --frozen-lockfile
+
+      - name: Install dependencies (PR lockfile check)
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          if [ ! -f pnpm-lock.yaml ]; then
+            echo "pnpm-lock.yaml is missing." >&2
+            exit 1
+          fi
+          set +e
+          lockfile_check_output=$(pnpm install --frozen-lockfile --lockfile-only 2>&1)
+          lockfile_check_status=$?
+          set -e
+          printf '%s\n' "$lockfile_check_output"
+          if [ "$lockfile_check_status" -eq 0 ]; then
+            pnpm install --frozen-lockfile
+          else
+            case "$lockfile_check_output" in
+              *ERR_PNPM_OUTDATED_LOCKFILE* | *ERR_PNPM_PACKAGE_MANAGER_NO_IMPORTER*)
+                echo "::warning title=Lockfile out of sync::pnpm-lock.yaml does not match package.json. Falling back to --no-frozen-lockfile so build, typecheck, lint, and tests still run."
+                pnpm install --no-frozen-lockfile
+                ;;
+              *)
+                exit "$lockfile_check_status"
+                ;;
+            esac
+          fi
+
+      - name: Build packages
+        run: pnpm build
+
+      - name: Run Lean <-> TypeScript conformance verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          node packages/cli/src/formal-conformance-main.ts | tee /tmp/formal-conformance.json
+          jq -e '.ok == true and .mismatchCount == 0 and .totalCases >= 3000 and .mutationsCaught == 6' /tmp/formal-conformance.json
