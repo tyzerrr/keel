@@ -34,7 +34,28 @@ def requiredTheorems : List Name :=
     `Keel.Tax.calcTax_monotone_rate,
     `Keel.Tax.calcTotalWithTax_breakdown,
     `Keel.Tax.invoice_818_lines_safe,
-    `Keel.Tax.invoice_819_max_lines_overflows
+    `Keel.Tax.invoice_819_max_lines_overflows,
+    `Keel.QaVerdict.not_passed_when_failed_outcome,
+    `Keel.QaVerdict.not_passed_when_pending,
+    `Keel.QaVerdict.not_passed_when_coverage_unavailable,
+    `Keel.QaVerdict.not_passed_when_untested,
+    `Keel.QaVerdict.not_passed_when_total_zero,
+    `Keel.QaVerdict.not_passed_when_unreadable,
+    `Keel.QaVerdict.passed_iff,
+    `Keel.QaVerdict.guard_violation_iff,
+    `Keel.QaVerdict.allowAutoMerge_sound,
+    `Keel.Access.mem_normalizeRoles_iff,
+    `Keel.Access.normalizeRoles_idempotent,
+    `Keel.Access.no_drift_iff_same_roles,
+    `Keel.Access.public_drifts_on_nonempty_roles,
+    `Keel.Access.checkOpenApiAccess_ok_iff,
+    `Keel.Access.checkOpenApiAccess_invalid_of_empty_or_blank,
+    `Keel.Access.scopedReadVisible_only_own_active,
+    `Keel.Access.scopedReadVisible_excludes_soft_deleted,
+    `Keel.Access.applyScopedOps_preserves_other_tenants,
+    `Keel.Access.optimistic_lock_prevents_stale_second_update,
+    `Keel.Access.stale_softDelete_rejected_after_update,
+    `Keel.Access.soft_deleted_row_rejects_update
   ]
 
 def isKeelModule (modName : Name) : Bool :=
