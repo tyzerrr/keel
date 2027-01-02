@@ -3326,6 +3326,133 @@ describe('verifyQaShaGuards (Playwright が読む tsconfig)', () => {
   });
 });
 
+describe('verifyQaShaGuards (e2e/ の中の .git という名前)', () => {
+  const describeHidden = (paths: readonly string[]): string =>
+    `保護対象の中に、.git という名前のものか、読めないディレクトリがあります。Git はその中身を答えないため、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。消さずに、止めて人に確かめてください: ${paths.join(', ')}`;
+
+  const place = (cwd: string, path: string): void => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), 'export {};\n');
+  };
+
+  it.each([
+    { path: 'e2e/.git/hidden.spec.ts', shown: 'e2e/.git', code: 'protected_e2e_modified' },
+    { path: 'e2e/qa/a/.git/b/helper.ts', shown: 'e2e/qa/a/.git', code: 'protected_e2e_modified' },
+    { path: 'patches/.git/a.patch', shown: 'patches/.git', code: 'protected_config_modified' },
+    {
+      path: 'e2e/node_modules/.git/helper.ts',
+      shown: 'e2e/node_modules/.git',
+      code: 'protected_e2e_modified',
+    },
+    {
+      path: 'e2e/node_modules/pkg/.git/helper.ts',
+      shown: 'e2e/node_modules/pkg/.git',
+      code: 'protected_e2e_modified',
+    },
+  ])('git status に出ない $path を止め、外すと通す', async ({ path, shown, code }) => {
+    const { cwd, qaSha } = createQaRepo();
+    place(cwd, path);
+
+    expect(git(cwd, ['status', '--porcelain', '--ignored'])).toBe('');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      exitCode: 6,
+      category: 'guard_violation',
+      code,
+      phase: 'PREFLIGHT',
+      message: describeHidden([shown]),
+      protectedDiff: [shown],
+    });
+
+    rmSync(join(cwd, shown), { recursive: true });
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+
+  it('大文字を含む .GIT と、無視された出力先の中の .git も止める', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    writeFileSync(join(cwd, '.git', 'info', 'exclude'), 'e2e/test-results\n');
+    place(cwd, 'e2e/qa/.GIT/helper.ts');
+    place(cwd, 'e2e/test-results/.git/helper.ts');
+
+    const { protectedDiff } = (await runGuards(cwd, qaSha))._unsafeUnwrapErr();
+    expect(protectedDiff).toContain('e2e/qa/.GIT');
+    expect(protectedDiff).toContain('e2e/test-results/.git');
+  });
+
+  it('ファイルとリンクの .git も止める', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    place(cwd, 'e2e/.git');
+    symlinkSync(createTempDir('keel-qa-git-link-'), join(cwd, 'e2e', 'qa', '.git'));
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      message: describeHidden(['e2e/.git', 'e2e/qa/.git']),
+      protectedDiff: ['e2e/.git', 'e2e/qa/.git'],
+    });
+  });
+
+  it('リンクのディレクトリは、先までたどらずに、リンクだけを挙げる', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    const target = createTempDir('keel-qa-git-link-');
+    place(target, 'sub/.git/helper.ts');
+    symlinkSync(target, join(cwd, 'e2e', 'qa', 'link'));
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      protectedDiff: ['e2e/qa/link'],
+    });
+  });
+
+  it('凍結したコミットに入っている、幅の無い文字を挟んだ .git も、変更が無くても止める', async () => {
+    const { cwd } = createQaRepo();
+    const shown = 'e2e/qa/.g\u200cit';
+    git(cwd, ['config', 'core.protectHFS', 'false']);
+    place(cwd, `${shown}/helper.ts`);
+    const qaSha = commitAll(cwd, 'qa: freeze');
+
+    expect(git(cwd, ['status', '--porcelain', '--ignored'])).toBe('');
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      message: describeHidden([shown]),
+      protectedDiff: [shown],
+    });
+  });
+
+  it('中身を読めないディレクトリも止める', async () => {
+    const repo = createQaRepo();
+    place(repo.cwd, 'e2e/locked/helper.ts');
+
+    expect((await runGuardsWithMode(repo, 'e2e/locked', 0o000))._unsafeUnwrapErr()).toMatchObject({
+      code: 'protected_e2e_modified',
+      protectedDiff: [expect.stringMatching(/^e2e\/locked/)],
+    });
+  });
+
+  it('変更と同時にあれば、原因ごとに分けて文面に出す', async () => {
+    const { cwd, qaSha } = createQaRepo();
+    place(cwd, 'e2e/.git/helper.ts');
+    writeFileSync(join(cwd, 'e2e', 'qa', 'invoice.qa.spec.ts'), 'export [];\n');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrapErr()).toMatchObject({
+      message: `--qa-sha ${qaSha} 以降に e2e/ が変更されています: e2e/qa/invoice.qa.spec.ts / ${describeHidden(['e2e/.git'])}`,
+      protectedDiff: ['e2e/.git', 'e2e/qa/invoice.qa.spec.ts'],
+    });
+  });
+
+  it('保護対象の外の .git（ルートの node_modules の中も）と、似た名前では止めない', async () => {
+    const { cwd } = createQaRepo();
+    place(cwd, 'e2e/.gitkeep');
+    place(cwd, 'e2e/.github/a.ts');
+    place(cwd, 'e2e/app.git/a.ts');
+    const qaSha = commitAll(cwd, 'qa: freeze');
+    place(cwd, 'vendor/lib/.git');
+    place(cwd, 'apps/web/.git/a.ts');
+    place(cwd, 'node_modules/.git/a.ts');
+    place(cwd, 'node_modules/pkg/.git/a.ts');
+
+    expect((await runGuards(cwd, qaSha))._unsafeUnwrap()).toEqual({ qaSha, protectedDiff: [] });
+  });
+});
+
 describe('verifyQaShaGuards (.keel/qa-seed.json 成果物ガード)', () => {
   it('一覧の先頭に来る、無視される文字で始まる別名も、その名前のまま報告する', async () => {
     const path = '\ufeff.keel/qa-seed.json';

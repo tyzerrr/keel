@@ -1047,6 +1047,27 @@ const collectContentChanges = (
 const LINE_ENDINGS_REASON =
   '保護対象の中身が、凍結の時と改行だけ違います（手元は CRLF です）。Git の設定か属性（core.autocrlf・eol=crlf など）による改行の変換が原因なら、凍結の時の中身に戻しても、凍結し直しても直りません。--qa-sha を外して実行しないでください。属性も設定も変えずに、止めて人に確かめてください（ルートの .gitattributes の末尾に * text=auto eol=lf を足してコミットし、止まったファイルを一度消してから取り出し直すと直ります。直らなければ、下の階層の .gitattributes か .git/info/attributes の指定が勝っています）';
 
+const readDirectoryEntries = Result.fromThrowable(
+  (path: string) => readdirSync(path, { withFileTypes: true }),
+  readErrnoCode,
+);
+
+const collectHiddenEntries = (cwd: DirectoryPath, directory: string): readonly string[] =>
+  readDirectoryEntries(join(cwd, directory)).match(
+    (entries) =>
+      entries.flatMap((entry) => {
+        const path = `${directory}/${entry.name}`;
+        if (foldPath(entry.name) === '.git') {
+          return [path];
+        }
+        return entry.isDirectory() ? collectHiddenEntries(cwd, path) : [];
+      }),
+    (code) => (code === 'ENOENT' || code === 'ENOTDIR' ? [] : [directory]),
+  );
+
+const HIDDEN_ENTRIES_REASON =
+  '保護対象の中に、.git という名前のものか、読めないディレクトリがあります。Git はその中身を答えないため、凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。消さずに、止めて人に確かめてください';
+
 const pickAliases = (
   paths: readonly string[],
   protectedPaths: readonly string[],
@@ -1159,11 +1180,13 @@ const verifyProtectedE2e = (
       ...groups.hiddenFromGit,
     ]);
     const lineEndings = newProtectedPaths(groups.lineEndings);
+    const hiddenEntries = newProtectedPaths(collectHiddenEntries(cwd, QA_E2E_ROOT));
     const protectedDiff = newProtectedPaths([
       ...changed,
       ...lineEndings,
       ...aliases.frozen,
       ...aliases.added,
+      ...hiddenEntries,
     ]);
     return protectedDiff.length === 0
       ? okAsync(undefined)
@@ -1183,6 +1206,7 @@ const verifyProtectedE2e = (
                 frozenAliases: newProtectedPaths(aliases.frozen),
                 addedAliases: newProtectedPaths(aliases.added),
               }),
+              { paths: hiddenEntries, reason: HIDDEN_ENTRIES_REASON },
             ]),
             protectedDiff,
           }),
@@ -1246,6 +1270,7 @@ const describeProtectedConfigViolation = ({
   hiddenFromGit,
   frozenAliases,
   addedAliases,
+  hiddenEntries,
 }: {
   readonly qaSha: QaSha;
   readonly changed: readonly QaFilePath[];
@@ -1255,6 +1280,7 @@ const describeProtectedConfigViolation = ({
   readonly hiddenFromGit: readonly QaFilePath[];
   readonly frozenAliases: readonly QaFilePath[];
   readonly addedAliases: readonly QaFilePath[];
+  readonly hiddenEntries: readonly QaFilePath[];
 }): string =>
   joinReasons([
     {
@@ -1282,6 +1308,7 @@ const describeProtectedConfigViolation = ({
         '保護された設定に Git の filter 属性・assume-unchanged・skip-worktree のどれかが付いているため、凍結時から変わっていないことを確かめられません。その指定を外してください',
     },
     ...describeAliases({ qaSha, frozenAliases, addedAliases }),
+    { paths: hiddenEntries, reason: HIDDEN_ENTRIES_REASON },
   ]);
 
 const verifyProtectedConfig = (
@@ -1318,6 +1345,9 @@ const verifyProtectedConfig = (
       const hiddenFromGit = newProtectedPaths(groups.hiddenFromGit);
       const frozenAliases = newProtectedPaths([...aliases.frozen, ...scattered.frozenAliases]);
       const addedAliases = newProtectedPaths([...aliases.added, ...scattered.addedAliases]);
+      const hiddenEntries = newProtectedPaths(
+        PROTECTED_CONFIG_PATHS.flatMap((path) => collectHiddenEntries(cwd, path)),
+      );
       const protectedDiff = newProtectedPaths([
         ...changed,
         ...lineEndings,
@@ -1326,6 +1356,7 @@ const verifyProtectedConfig = (
         ...hiddenFromGit,
         ...frozenAliases,
         ...addedAliases,
+        ...hiddenEntries,
       ]);
       return protectedDiff.length === 0
         ? okAsync(undefined)
@@ -1343,6 +1374,7 @@ const verifyProtectedConfig = (
                 hiddenFromGit,
                 frozenAliases,
                 addedAliases,
+                hiddenEntries,
               }),
               protectedDiff,
             }),
