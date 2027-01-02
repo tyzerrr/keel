@@ -27,6 +27,7 @@ import {
   QaLockFileSchema,
   type QaPlaywrightReport,
   QaRunIdSchema,
+  type QaSha,
   QaShaSchema,
   type QaTestCase,
   QaTestsReportSchema,
@@ -2613,10 +2614,38 @@ describe('verifyQaShaGuards (下の階層の .npmrc)', () => {
     expect(failure.message).toMatch(/^git ls-files .*失敗しました \(exit 128\): fatal: broken$/);
   });
 
-  it('先頭の名前の空白が落ちる形の一覧は、型で受け取らない', () => {
-    expectTypeOf<['ls-files', '-z', '-t', '--others']>().toExtend<QaGitListingArgs>();
+  it('一覧を読む関数の引数は、今使っている形だけを型で受け取る（名前の前の印を外す引数は足せない）', () => {
+    expectTypeOf<['ls-files', '-z', '-t']>().toExtend<QaGitListingArgs>();
+    expectTypeOf<['ls-tree', '-r', '-z', '--name-only']>().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<['ls-tree', '-r', '-z', '--name-only', 'HEAD']>().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<['ls-tree', '-r', '-z', '--name-only', QaSha]>().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<['ls-tree', '-r', '-z', QaSha, '--name-only']>().not.toExtend<QaGitListingArgs>();
     expectTypeOf<['ls-files', '-z', '--others']>().not.toExtend<QaGitListingArgs>();
-    expectTypeOf<['diff', '-z', '--name-only', 'HEAD']>().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<['ls-files', '-z', '-t', '--format=%(path)']>().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<
+      ['ls-files', '-z', '-t', '--others', '--exclude=node_modules', '--format=%(path)']
+    >().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<
+      ['ls-files', '-z', '-t', '--others', '--exclude-standard', '--format=%(path)']
+    >().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<
+      ['ls-files', '-z', '-t', '--others', '--ignored', '--exclude-standard', '--format=%(path)']
+    >().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<['ls-files', '-z', '-v', '--format=%(path)']>().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<['diff', '-z', '--name-only', QaSha]>().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<
+      [
+        'diff',
+        '-z',
+        '--name-only',
+        '--no-renames',
+        '--line-prefix=/',
+        '--line-prefix=',
+        QaSha,
+        '--',
+      ]
+    >().not.toExtend<QaGitListingArgs>();
+    expectTypeOf<['check-attr', '-z', 'filter', '--all']>().not.toExtend<QaGitListingArgs>();
     expectTypeOf<string[]>().not.toExtend<QaGitListingArgs>();
   });
 
