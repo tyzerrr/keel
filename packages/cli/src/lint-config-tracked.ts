@@ -5,10 +5,23 @@ import { parseExecParams } from './runner.ts';
 import type { DirectoryPath, ExecRunner } from './runner.type.ts';
 
 const STAGE_ARGS: readonly string[] = ['ls-files', '-z', '--stage'];
+const IGNORED_ARGS: readonly string[] = [
+  '-c',
+  'core.ignoreCase=false',
+  'ls-files',
+  '-z',
+  '--stage',
+  '--cached',
+  '--ignored',
+  '--exclude-per-directory=.gitignore',
+];
 const INDEX_ENTRY = /^(\d+) [\da-f]+ \d\t(.+)$/su;
 const SYMBOLIC_LINK_MODE = '120000';
 const LINK_GUIDANCE =
   'Git にシンボリックリンクとして入っています。実体のファイル（ディレクトリ）に置き換えて、git add で入れ直してください（ディスクの状態ではなく、Git に入っている種類で決めます）';
+const IGNORED_GUIDANCE =
+  '.gitignore に当たるファイルが Git に入っています。Git から外す（git rm --cached <パス>）か、.gitignore の行を直してください';
+
 const newProblems = (paths: readonly string[], guidance: string): readonly string[] =>
   [...new Set(paths)].toSorted().map((path) => `${path}: ${guidance}`);
 
@@ -60,9 +73,30 @@ const findLinks = (params: {
     ),
   );
 
+const findIgnoredFiles = (params: {
+  readonly cwd: DirectoryPath;
+  readonly exec: ExecRunner;
+}): ResultAsync<Result<readonly string[], string>, InternalError> =>
+  listIndex({
+    ...params,
+    args: IGNORED_ARGS,
+    subject: '.gitignore に当たるファイル',
+  }).map((listed) =>
+    listed.map((entries) =>
+      newProblems(
+        entries.map(({ path }) => path),
+        IGNORED_GUIDANCE,
+      ),
+    ),
+  );
+
 export const findTrackedFileProblems = (params: {
   readonly cwd: DirectoryPath;
   readonly source: PathListing['source'];
   readonly exec: ExecRunner;
 }): ResultAsync<readonly Result<readonly string[], string>[], InternalError> =>
-  params.source === 'git' ? findLinks(params).map((links) => [links]) : okAsync([]);
+  params.source === 'git'
+    ? findLinks(params).andThen((links) =>
+        findIgnoredFiles(params).map((ignored) => [links, ignored]),
+      )
+    : okAsync([]);

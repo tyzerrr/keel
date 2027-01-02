@@ -211,6 +211,16 @@ describe('Git に入っているパスの綴り', () => {
     expect(calls.filter(({ command }) => command === 'git').map(({ args }) => args)).toEqual([
       ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
       ['ls-files', '-z', '--stage'],
+      [
+        '-c',
+        'core.ignoreCase=false',
+        'ls-files',
+        '-z',
+        '--stage',
+        '--cached',
+        '--ignored',
+        '--exclude-per-directory=.gitignore',
+      ],
     ]);
     expect(listProblemPaths(checks.find(({ name }) => name === 'config'))).toEqual([
       'apps/api/src/only-listed.TS',
