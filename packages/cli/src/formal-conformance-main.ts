@@ -65,6 +65,8 @@ const outcome: Result<FormalConformanceRunReport, string> = runLeanOracle(JSON.s
       invoiceTotalWithTax: response.invoiceTotalWithTax,
       qaVerdict: response.qaVerdict,
       openApiAccess: response.openApiAccess,
+      pagination: response.pagination,
+      httpErrorMapping: response.httpErrorMapping,
     };
     const tsOutput = evaluateTypeScriptConformanceSuite(suite);
     const comparison = compareFormalConformanceOutputs({ leanOutput, tsOutput });

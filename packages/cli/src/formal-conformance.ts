@@ -1,16 +1,34 @@
-import type { Money, TaxBreakdown } from '@keel/runtime';
+import type { AppError, Money, TaxBreakdown } from '@keel/runtime';
 import {
   addMoney,
+  buildPaginatedResponse,
   calcTax,
   calcTotalWithTax,
   DEFAULT_TAX_RATE_PERCENT,
+  getPaginationOffset,
+  HTTP_ERROR_MAPPING,
   LineQuantitySchema,
   MAX_LINE_QUANTITY,
+  MAX_PAGE_LIMIT,
+  MAX_PAGE_NUMBER,
   MAX_UNIT_PRICE,
   moneyFromUnitPrice,
   multiplyMoney,
+  newAbortedError,
+  newAlreadyExistsError,
+  newFailedPreconditionError,
+  newInternalError,
+  newInvalidArgumentError,
+  newNotFoundError,
+  newPermissionDeniedError,
+  newStateConflictError,
+  newUnauthenticatedError,
+  newUnavailableError,
   parseMoney,
+  parsePaginationQuery,
+  parseTotalCount,
   sumMoney,
+  toHttpResponse,
   UnitPriceSchema,
   validateZodSchema,
   yenOf,
@@ -21,6 +39,7 @@ import type {
   AddMoneyCase,
   CalcTaxCase,
   DecimalIntString,
+  FormalAppErrorKind,
   FormalCategoryName,
   FormalCompareInput,
   FormalComparisonReport,
@@ -36,12 +55,15 @@ import type {
   FormalRoleString,
   FormalSerializedValue,
   FormalTaxBreakdownOutput,
+  HttpErrorMappingResult,
   InvoiceLineInput,
   InvoiceTotalWithTaxCase,
   MultiplyMoneyCase,
   OpenApiAccessCase,
   OpenApiAccessInput,
   OpenApiAccessResult,
+  PaginationCase,
+  PaginationResult,
   QaCoverageInput,
   QaVerdictCase,
   QaVerdictCategoryInput,
@@ -654,8 +676,114 @@ const buildOpenApiAccessCases = (): readonly OpenApiAccessCase[] => {
   );
 };
 
+const ALL_FORMAL_APP_ERROR_KINDS: readonly FormalAppErrorKind[] = [
+  'InvalidArgument',
+  'FailedPrecondition',
+  'Unauthenticated',
+  'PermissionDenied',
+  'NotFound',
+  'AlreadyExists',
+  'StateConflict',
+  'Aborted',
+  'Internal',
+  'Unavailable',
+];
+
+const ERROR_SENTINEL_MESSAGE = 'formal-sentinel-secret';
+
+const buildPaginationCases = (seeds: readonly number[]): readonly PaginationCase[] => {
+  const pageBoundaries: readonly bigint[] = [
+    -1n,
+    0n,
+    1n,
+    2n,
+    3n,
+    5n,
+    BigInt(MAX_PAGE_NUMBER),
+    BigInt(MAX_PAGE_NUMBER) + 1n,
+  ];
+  const limitBoundaries: readonly bigint[] = [
+    -1n,
+    0n,
+    1n,
+    3n,
+    20n,
+    BigInt(MAX_PAGE_LIMIT),
+    BigInt(MAX_PAGE_LIMIT) + 1n,
+  ];
+  const totalBoundaries: readonly bigint[] = [
+    -1n,
+    0n,
+    1n,
+    20n,
+    21n,
+    100n,
+    MAX_SAFE_INT_BIGINT,
+    1n << 53n,
+  ];
+  const listLens: readonly number[] = [0, 1, 5, 25, 105];
+  const boundaryCases: readonly PaginationCase[] = pageBoundaries.flatMap((page, pIdx) =>
+    limitBoundaries.flatMap((limit, lIdx) =>
+      totalBoundaries.map((total, tIdx) => ({
+        page: formatBigIntDecimal(page),
+        limit: formatBigIntDecimal(limit),
+        total: formatBigIntDecimal(total),
+        listLen: newNonNegInt(listLens[(pIdx + lIdx + tIdx) % listLens.length] ?? 0),
+      })),
+    ),
+  );
+  const generated: readonly PaginationCase[] = Array.from({ length: 1900 }, (_, index) => {
+    const r1 = seeds[(index * 3) % seeds.length] ?? 1;
+    const r2 = seeds[(index * 3 + 1) % seeds.length] ?? 1;
+    const r3 = seeds[(index * 3 + 2) % seeds.length] ?? 1;
+    const page: bigint =
+      index % 17 === 0
+        ? 0n
+        : index % 17 === 1
+          ? -BigInt((r1 % 10) + 1)
+          : index % 17 === 2
+            ? BigInt(MAX_PAGE_NUMBER) + BigInt((r1 % 50) + 1)
+            : index % 17 === 3
+              ? BigInt(MAX_PAGE_NUMBER) - BigInt(r1 % 50)
+              : BigInt((r1 % 15) + 1);
+    const limit: bigint =
+      index % 19 === 0
+        ? 0n
+        : index % 19 === 1
+          ? BigInt(MAX_PAGE_LIMIT) + BigInt((r2 % 20) + 1)
+          : BigInt((r2 % MAX_PAGE_LIMIT) + 1);
+    const total: bigint =
+      index % 23 === 0
+        ? -BigInt((r3 % 10) + 1)
+        : index % 23 === 1
+          ? 0n
+          : index % 23 === 2
+            ? MAX_SAFE_INT_BIGINT - BigInt(r3 % 500)
+            : index % 23 === 3
+              ? 1n << 53n
+              : BigInt(r3 % 5000);
+    const listLen = ((r1 ^ r2 ^ r3) >>> 0) % 121;
+    return {
+      page: formatBigIntDecimal(page),
+      limit: formatBigIntDecimal(limit),
+      total: formatBigIntDecimal(total),
+      listLen: newNonNegInt(listLen),
+    };
+  });
+  return [...boundaryCases, ...generated].filter(
+    (entry) =>
+      isExactJsIntegerString(entry.page) &&
+      isExactJsIntegerString(entry.limit) &&
+      isExactJsIntegerString(entry.total),
+  );
+};
+
+const buildHttpErrorMappingCases = (): readonly FormalAppErrorKind[] => [
+  ...ALL_FORMAL_APP_ERROR_KINDS,
+];
+
 export const buildFormalConformanceSuite = (): FormalConformanceSuite => {
-  const prngValues = collectPrngValues({ seed: PRNG_INITIAL_SEED, count: 4400 });
+  const prngValues = collectPrngValues({ seed: PRNG_INITIAL_SEED, count: 6000 });
   return {
     parseMoney: buildParseMoneyCases(prngValues.slice(0, 320)),
     unitPriceAndQuantity: buildUnitPriceAndQuantityCases(prngValues.slice(320, 620)),
@@ -667,6 +795,8 @@ export const buildFormalConformanceSuite = (): FormalConformanceSuite => {
     invoiceTotalWithTax: buildInvoiceTotalWithTaxCases(prngValues.slice(100, 1100)),
     qaVerdict: buildQaVerdictCases(),
     openApiAccess: buildOpenApiAccessCases(),
+    pagination: buildPaginationCases(prngValues.slice(4400, 6000)),
+    httpErrorMapping: buildHttpErrorMappingCases(),
   };
 };
 
@@ -775,6 +905,72 @@ const evaluateOpenApiAccessCase = (item: OpenApiAccessCase): OpenApiAccessResult
     : 'roleMismatch';
 };
 
+const newAppErrorForKind = (kind: FormalAppErrorKind): AppError => {
+  switch (kind) {
+    case 'InvalidArgument':
+      return newInvalidArgumentError(ERROR_SENTINEL_MESSAGE, []);
+    case 'FailedPrecondition':
+      return newFailedPreconditionError(ERROR_SENTINEL_MESSAGE);
+    case 'Unauthenticated':
+      return newUnauthenticatedError(ERROR_SENTINEL_MESSAGE);
+    case 'PermissionDenied':
+      return newPermissionDeniedError(ERROR_SENTINEL_MESSAGE);
+    case 'NotFound':
+      return newNotFoundError(ERROR_SENTINEL_MESSAGE);
+    case 'AlreadyExists':
+      return newAlreadyExistsError(ERROR_SENTINEL_MESSAGE);
+    case 'StateConflict':
+      return newStateConflictError(ERROR_SENTINEL_MESSAGE);
+    case 'Aborted':
+      return newAbortedError(ERROR_SENTINEL_MESSAGE);
+    case 'Internal':
+      return newInternalError(new Error(ERROR_SENTINEL_MESSAGE));
+    case 'Unavailable':
+      return newUnavailableError(ERROR_SENTINEL_MESSAGE);
+  }
+};
+
+const evaluatePaginationCase = (item: PaginationCase): PaginationResult | null =>
+  parsePaginationQuery({ page: Number(item.page), limit: Number(item.limit) }).match(
+    (query) => {
+      const offset = getPaginationOffset(query);
+      const slice: readonly FormalNonNegInt[] =
+        offset >= item.listLen
+          ? []
+          : Array.from({ length: item.listLen }, (_, index) => newNonNegInt(index)).slice(
+              offset,
+              offset + query.limit,
+            );
+      const totalPages = parseTotalCount(Number(item.total)).match(
+        (total) =>
+          formatNumberDecimal(
+            buildPaginatedResponse({ items: slice, query, total }).pagination.totalPages,
+          ),
+        () => null,
+      );
+      return {
+        page: formatNumberDecimal(query.page),
+        limit: formatNumberDecimal(query.limit),
+        offset: formatNumberDecimal(offset),
+        totalPages,
+        slice,
+      };
+    },
+    () => null,
+  );
+
+const evaluateHttpErrorMappingCase = (kind: FormalAppErrorKind): HttpErrorMappingResult => {
+  const mapped = HTTP_ERROR_MAPPING[kind];
+  const response = toHttpResponse(newAppErrorForKind(kind));
+  const matchesTable =
+    response.status === mapped.status && response.body.error.retryable === mapped.retryable;
+  return {
+    status: newNonNegInt(matchesTable ? response.status : 0),
+    retryable: response.body.error.retryable,
+    masksMessage: !response.body.error.message.includes(ERROR_SENTINEL_MESSAGE),
+  };
+};
+
 export const evaluateTypeScriptConformanceSuite = (
   suite: FormalConformanceSuite,
 ): FormalEvaluationOutput => {
@@ -861,6 +1057,8 @@ export const evaluateTypeScriptConformanceSuite = (
     ),
     qaVerdict: suite.qaVerdict.map(evaluateQaVerdictCase),
     openApiAccess: suite.openApiAccess.map(evaluateOpenApiAccessCase),
+    pagination: suite.pagination.map(evaluatePaginationCase),
+    httpErrorMapping: suite.httpErrorMapping.map(evaluateHttpErrorMappingCase),
   };
 };
 
@@ -952,6 +1150,16 @@ export const compareFormalConformanceOutputs = (
       expected: leanOutput.openApiAccess,
       actual: tsOutput.openApiAccess,
     }),
+    ...compareSeries({
+      category: 'pagination',
+      expected: leanOutput.pagination,
+      actual: tsOutput.pagination,
+    }),
+    ...compareSeries({
+      category: 'httpErrorMapping',
+      expected: leanOutput.httpErrorMapping,
+      actual: tsOutput.httpErrorMapping,
+    }),
   ];
 
   const totalCases =
@@ -965,7 +1173,9 @@ export const compareFormalConformanceOutputs = (
     leanOutput.calcTotalWithTax.length +
     leanOutput.invoiceTotalWithTax.length +
     leanOutput.qaVerdict.length +
-    leanOutput.openApiAccess.length;
+    leanOutput.openApiAccess.length +
+    leanOutput.pagination.length +
+    leanOutput.httpErrorMapping.length;
 
   return {
     ok: mismatches.length === 0,
@@ -1089,6 +1299,78 @@ export const verifySelfCheckMutations = (
           items: leanOutput.openApiAccess,
           predicate: (value) => value === 'invalidAccess',
           replacement: 'ok',
+        }),
+      },
+    }),
+    evaluateSingleMutation({
+      id: 'pagination_zero_total_one_page',
+      category: 'pagination',
+      leanOutput,
+      mutatedOutput: {
+        ...leanOutput,
+        pagination: replaceFirst({
+          items: leanOutput.pagination,
+          predicate: (value) => value !== null && value.totalPages === '0',
+          replacement: {
+            page: newDecimalIntString('1'),
+            limit: newDecimalIntString('20'),
+            offset: newDecimalIntString('0'),
+            totalPages: newDecimalIntString('1'),
+            slice: [],
+          },
+        }),
+      },
+    }),
+    evaluateSingleMutation({
+      id: 'pagination_offset_off_by_one',
+      category: 'pagination',
+      leanOutput,
+      mutatedOutput: {
+        ...leanOutput,
+        pagination: replaceFirst({
+          items: leanOutput.pagination,
+          predicate: (value) => value !== null && value.offset === '0',
+          replacement: {
+            page: newDecimalIntString('1'),
+            limit: newDecimalIntString('1'),
+            offset: newDecimalIntString('1'),
+            totalPages: newDecimalIntString('0'),
+            slice: [],
+          },
+        }),
+      },
+    }),
+    evaluateSingleMutation({
+      id: 'http_error_internal_retryable',
+      category: 'httpErrorMapping',
+      leanOutput,
+      mutatedOutput: {
+        ...leanOutput,
+        httpErrorMapping: replaceFirst({
+          items: leanOutput.httpErrorMapping,
+          predicate: (value) => value.status === 500 && !value.retryable && value.masksMessage,
+          replacement: {
+            status: newNonNegInt(500),
+            retryable: true,
+            masksMessage: true,
+          },
+        }),
+      },
+    }),
+    evaluateSingleMutation({
+      id: 'http_error_aborted_not_retryable',
+      category: 'httpErrorMapping',
+      leanOutput,
+      mutatedOutput: {
+        ...leanOutput,
+        httpErrorMapping: replaceFirst({
+          items: leanOutput.httpErrorMapping,
+          predicate: (value) => value.status === 409 && value.retryable && !value.masksMessage,
+          replacement: {
+            status: newNonNegInt(409),
+            retryable: false,
+            masksMessage: false,
+          },
         }),
       },
     }),
