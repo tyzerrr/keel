@@ -1,6 +1,6 @@
 name = "keel-formal"
 version = "0.1.0"
-defaultTargets = ["Keel", "keel-formal-audit"]
+defaultTargets = ["Keel", "keel-formal-audit", "keel-formal-oracle"]
 
 [[lean_lib]]
 name = "Keel"
@@ -9,3 +9,7 @@ name = "Keel"
 name = "keel-formal-audit"
 root = "AuditMain"
 supportInterpreter = true
+
+[[lean_exe]]
+name = "keel-formal-oracle"
+root = "ConformanceMain"
