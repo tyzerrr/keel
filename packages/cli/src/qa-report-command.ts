@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
 import {
@@ -17,6 +18,7 @@ import type {
   QaReportAttempts,
   QaReportAttemptsUnavailable,
 } from './qa-attempts-report.type.ts';
+import { listQaResultIds } from './qa-evidence-build.ts';
 import { redactQaEvidenceText } from './qa-evidence-secret.ts';
 import type { QaEvidenceRedaction } from './qa-evidence-secret.type.ts';
 import { GITHUB_ENV_NAMES } from './qa-gh.ts';
@@ -34,6 +36,8 @@ import {
   type QaAheadCommit,
   QaAheadCommitSchema,
   type QaPullRequestNumber,
+  type QaRedactedRunReport,
+  QaRedactedRunReportSchema,
   type QaReportErrorCode,
   type QaReportIssue,
   QaReportMessageSchema,
@@ -132,6 +136,7 @@ const OPTION_MESSAGES = {
   notes: '--notes には判定案の Markdown ファイルを指定してください',
   postPr: '--post-pr には PR 番号（正の整数）を指定してください',
   repo: '--repo は <owner/name> の形式で指定してください',
+  noEvidence: '--no-evidence は --post-pr と一緒に指定してください',
 } as const satisfies Record<QaReportOptionName, string>;
 
 const QA_RUN_WITH_SHA = '--qa-sha を付けて keel qa run';
@@ -385,6 +390,19 @@ const requireCompleteCoverage = (params: {
         ),
       );
 };
+
+const requireEvidenceForAccepted = (params: {
+  readonly options: QaReportOptions;
+  readonly report: QaRunReport;
+}): Result<void, QaReportIssue> =>
+  params.options.noEvidence === true && params.report.ok
+    ? err(
+        newIssue(
+          'invalid_options',
+          '--no-evidence は、不合格かガード違反の実行だけに使えます。合格は、証跡なしでは投稿できません',
+        ),
+      )
+    : ok(undefined);
 
 const isStartedOnOtherCommit = (runDir: DirectoryPath, testedSha: QaSha): boolean =>
   readText(join(runDir, 'started.json'))
@@ -644,6 +662,7 @@ const resolveDestination = (params: {
       checkQaTriageCoverage({ notes, failedIds, requireAll: true })
         .andThen(() => checkCoverageWaivers({ report, notes }))
         .andThen(() => requireCompleteCoverage({ report, notes }))
+        .andThen(() => requireEvidenceForAccepted({ options, report }))
         .andThen(() =>
           requireVerifiableAttempts({ attempts, runDir: location.directory, testedSha }),
         )
@@ -651,6 +670,33 @@ const resolveDestination = (params: {
     )
     .asyncAndThen(({ testedSha, history }) =>
       lookUpTarget({ exec, options, pr: postPr, testedSha }).map((target) => ({ target, history })),
+    );
+};
+
+const redactReport = (params: {
+  readonly report: QaRunReport;
+  readonly history: QaReportAttemptHistory;
+  readonly redaction: QaEvidenceRedaction;
+}): Result<QaRedactedRunReport, QaReportIssue> => {
+  const { report, history, redaction } = params;
+  const changed = newIssue(
+    'evidence_invalid',
+    '秘密の値を伏せると、テスト ID やコミットが変わるため投稿できません。秘密の値が、テスト ID などと同じ文字列になっていないか確認してください',
+  );
+  const serializedHistory = JSON.stringify(history);
+  if (redactQaEvidenceText(serializedHistory, redaction) !== serializedHistory) {
+    return err(changed);
+  }
+  return parseJsonText(redactQaEvidenceText(JSON.stringify(report), redaction))
+    .andThen((raw) => validateZodSchema(QaRedactedRunReportSchema, raw))
+    .mapErr(() => changed)
+    .andThen((redacted) =>
+      isDeepStrictEqual(
+        [redacted.git, listQaResultIds(redacted)],
+        [report.git, listQaResultIds(report)],
+      )
+        ? ok(redacted)
+        : err(changed),
     );
 };
 
@@ -696,6 +742,7 @@ const newPublishedEvidence = ({
 
 const prepareContent = (params: {
   readonly exec: ExecRunner;
+  readonly options: QaReportOptions;
   readonly env: QaEnv;
   readonly source: QaReportSource;
   readonly notes: QaTriageNotes | null;
@@ -706,7 +753,7 @@ const prepareContent = (params: {
   QaReportContent & { readonly evidence: QaReportEvidenceNote | null },
   QaReportIssue
 > => {
-  const { exec, env, source, destination, attempts, localPaths } = params;
+  const { exec, options, env, source, destination, attempts, localPaths } = params;
   const { cwd, location, report } = source;
   if (destination === null) {
     return okAsync({ report, notes: params.notes, target: null, attempts, evidence: null });
@@ -715,6 +762,15 @@ const prepareContent = (params: {
   const redaction = newQaReportRedaction({ env, localPaths });
   const notes = newRedactedNotes(params.notes, redaction);
   const target = newRedactedTarget(destination.target, redaction);
+  if (options.noEvidence === true) {
+    return redactReport({ report, history, redaction }).asyncMap(async (redacted) => ({
+      report: redacted,
+      notes,
+      target,
+      attempts: history,
+      evidence: { status: 'omitted' as const },
+    }));
+  }
   return attachQaReportEvidence(
     {
       cwd,
@@ -752,6 +808,14 @@ const saveMarkdown = (params: {
     .andThen((rendered) => writeText(markdownFile, markdown).map(() => rendered));
 };
 
+const describeSaveFailure = (evidence: QaPostedEvidence, cause: unknown): string => {
+  const [uploaded, reused] =
+    evidence.status === 'published'
+      ? ['証跡は上げてあります。', '（証跡は上げ直しません）']
+      : ['', ''];
+  return `本文（qa-report.md）を保存できないため、コメントしていません。${uploaded}保存先の権限と空きを確かめて、もう一度実行してください${reused}: ${describeCause(cause)}`;
+};
+
 const postContent = (params: {
   readonly exec: ExecRunner;
   readonly options: QaReportOptions;
@@ -769,12 +833,7 @@ const postContent = (params: {
   };
   return saveMarkdown(params)
     .mapErr(({ cause }) =>
-      failAt(progress)(
-        newIssue(
-          'post_failed',
-          `本文（qa-report.md）を保存できないため、コメントしていません。証跡は上げてあります。保存先の権限と空きを確かめて、もう一度実行してください（証跡は上げ直しません）: ${describeCause(cause)}`,
-        ),
-      ),
+      failAt(progress)(newIssue('post_failed', describeSaveFailure(content.evidence, cause))),
     )
     .asyncAndThen((rendered) =>
       runGhPr({
@@ -853,7 +912,7 @@ const publishReport = (params: {
   return readNotes(options)
     .asyncAndThen((notes) =>
       resolveDestination({ exec, options, source, notes, attempts }).andThen((destination) =>
-        prepareContent({ exec, env, source, notes, destination, attempts, localPaths }),
+        prepareContent({ exec, options, env, source, notes, destination, attempts, localPaths }),
       ),
     )
     .mapErr((issue): QaReportFailure | InternalError => failAt(progress)(issue))

@@ -636,6 +636,7 @@ describe('runQaReport の入力検証', () => {
     { options: { notes: '' }, flag: '--notes' },
     { options: { repo: 'app' }, flag: '--repo' },
     { options: { repo: '--web/x' }, flag: '--repo' },
+    { options: { noEvidence: true }, flag: '--no-evidence は --post-pr と' },
     { options: { repo: 'example/..' }, flag: '--repo' },
   ])('$options は invalid_options とし、$flag を示す', async ({ options, flag }) => {
     const { exec, calls } = createExec();
@@ -1326,6 +1327,167 @@ describe('runQaReport の証跡', () => {
     expect(second.evidence).toMatchObject({ method: 'reused' });
     expect(second.attemptHistory).toEqual(first.attemptHistory);
     expect(second.markdown).toBe(first.markdown);
+  });
+
+  it.each([
+    { label: '不合格', params: { failed: true }, notes: NOTES, verdict: 'failed' },
+    {
+      label: 'ガード違反',
+      params: { category: 'guard_violation', exitCode: 6 },
+      notes: '',
+      verdict: 'guard_violation',
+    },
+  ])(
+    '--no-evidence なら、$label を、証跡なしと書いて Release に触らず投稿する',
+    async ({ params, notes, verdict }) => {
+      const cwd = createPostableRun(params, notes);
+      const { exec, calls, github } = createExec({}, createFakeGitHub({ visibility: 'PUBLIC' }));
+
+      const result = await run(cwd, { notes: 'notes.md', postPr: '53', noEvidence: true }, exec);
+
+      expect(result).toMatchObject({
+        ok: true,
+        verdict,
+        posted: { pr: 53 },
+        evidence: { status: 'omitted' },
+      });
+      expect(result.markdown).toContain('証跡なしで投稿しています。');
+      expect(github.calls).toHaveLength(0);
+      expect(calls.map(({ name }) => name)).toEqual([
+        'gh pr view',
+        'git merge-base',
+        'git log',
+        'gh pr comment',
+      ]);
+      expect(existsSync(evidencePathOf(cwd))).toBe(false);
+    },
+  );
+
+  it.each([
+    { label: '合格', params: {}, notes: '' },
+    {
+      label: '合格（要承認）',
+      params: { coverage: newCoverage([OBLIGATION_ID]) },
+      notes: WAIVER,
+    },
+  ])('--no-evidence で$labelは投稿できず、gh も git も呼ばない', async ({ params, notes }) => {
+    const { exec, calls } = createExec();
+
+    const result = await run(
+      createPostableRun(params, notes),
+      { notes: 'notes.md', postPr: '53', noEvidence: true },
+      exec,
+    );
+
+    expect(result).toMatchObject({ exitCode: 2, error: { code: 'invalid_options' } });
+    expect(result.error?.message).toContain('--no-evidence');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('--no-evidence でも、試行の数を確かめられなければ投稿しない', async () => {
+    const { exec, calls } = createExec();
+
+    const result = await run(
+      createRun({ failed: true }, NOTES),
+      { notes: 'notes.md', postPr: '53', noEvidence: true },
+      exec,
+    );
+
+    expect(result.error?.code).toBe('attempts_unverifiable');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('--no-evidence でも、環境変数の秘密を本文と JSON に残さない', async () => {
+    const cwd = createPostableRun({ failed: true, message: `Error: ${SECRET} が返った` }, NOTES);
+
+    const result = await run(
+      cwd,
+      { notes: 'notes.md', postPr: '53', noEvidence: true },
+      createExec().exec,
+      { API_TOKEN: SECRET },
+    );
+
+    expect(result).toMatchObject({ ok: true, verdict: 'failed' });
+    expect(result.markdown).toContain('が返った');
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+  });
+
+  it('--no-evidence でも、--notes とコミットの件名にある環境変数の秘密を、本文と JSON に残さない', async () => {
+    const cwd = createPostableRun(
+      { failed: true },
+      `接続先は ${SECRET} で確認\n\n${NOTES}- 手順: ${SECRET} を送る\n`,
+    );
+    const { exec } = createExec({
+      'log --format': { stdout: `${SHA}\tfix: ${SECRET} を消す` },
+    });
+
+    const result = await run(cwd, { notes: 'notes.md', postPr: '53', noEvidence: true }, exec, {
+      API_TOKEN: SECRET,
+    });
+
+    expect(result).toMatchObject({ ok: true, evidence: { status: 'omitted' } });
+    ['で確認', 'を送る', 'を消す'].forEach((kept) => {
+      expect(result.markdown).toContain(kept);
+    });
+    expect(JSON.stringify(result).replaceAll('\\', '')).not.toContain(SECRET);
+  });
+
+  it('--no-evidence で本文を保存できなければ、証跡に触れずに post_failed とし、コメントしない', async () => {
+    const cwd = createPostableRun({ failed: true }, NOTES);
+    mkdirSync(join(cwd, '.keel', 'qa-runs', RUN_ID, 'qa-report.md'));
+    const { exec, calls } = createExec();
+
+    const result = await run(cwd, { notes: 'notes.md', postPr: '53', noEvidence: true }, exec);
+
+    expect(result).toMatchObject({
+      exitCode: 3,
+      error: { code: 'post_failed', message: expect.stringContaining('本文（qa-report.md）') },
+      evidence: { status: 'omitted' },
+    });
+    expect(result.error?.message).not.toContain('証跡');
+    expect(listCalls(calls, 'gh pr comment')).toHaveLength(0);
+  });
+
+  it.each([
+    { label: '実行 ID', secret: RUN_ID, params: { failed: true }, notes: NOTES },
+    { label: 'QA を実行したコミット', secret: SHA, params: { failed: true }, notes: NOTES },
+    { label: 'QA_SHA', secret: QA_SHA, params: { failed: true }, notes: NOTES },
+    {
+      label: '合格したテストの ID',
+      secret: FAILED_ID,
+      params: { category: 'guard_violation', exitCode: 6 },
+      notes: '',
+    },
+  ])(
+    '--no-evidence で、秘密を伏せると $label が変わるなら、投稿しない',
+    async ({ secret, params, notes }) => {
+      const { exec, calls } = createExec();
+
+      const result = await run(
+        createPostableRun(params, notes),
+        { notes: 'notes.md', postPr: '53', noEvidence: true },
+        exec,
+        { API_TOKEN: secret },
+      );
+
+      expect(result).toMatchObject({ exitCode: 2, error: { code: 'evidence_invalid' } });
+      expect(listCalls(calls, 'gh pr comment')).toHaveLength(0);
+    },
+  );
+
+  it('--no-evidence で、秘密を伏せるとテスト ID が変わるなら、投稿しない', async () => {
+    const { exec, calls } = createExec();
+
+    const result = await run(
+      createPostableRun({ failed: true }, NOTES),
+      { notes: 'notes.md', postPr: '53', noEvidence: true },
+      exec,
+      { API_TOKEN: FAILED_ID },
+    );
+
+    expect(result).toMatchObject({ exitCode: 2, error: { code: 'evidence_invalid' } });
+    expect(result.error?.message).toContain('秘密の値');
+    expect(calls.map(({ name }) => name)).not.toContain('gh pr comment');
   });
 
   it('証跡の無い以前の出力も読める', async () => {
@@ -2321,6 +2483,76 @@ describe('runQaReport のやり直しの履歴', () => {
     });
     expect(missing.error?.code).toBe('run_not_found');
     expect(missing).not.toHaveProperty('attemptHistory');
+  });
+
+  const OLDER_FAILED_ID = 'QA-clients.list-R08';
+
+  const postRetriedFailure = async (env: QaEnv) => {
+    const workspace = createWorkspace();
+    await storeRun(workspace, { runId: OLDER_RUN_ID, failed: true });
+    writeFileSync(
+      join(linkOf(workspace, OLDER_RUN_ID), 'report.json'),
+      JSON.stringify(newReportJson({ runId: OLDER_RUN_ID, failed: true })).replaceAll(
+        FAILED_ID,
+        OLDER_FAILED_ID,
+      ),
+    );
+    await storeRun(workspace, { failed: true });
+    writeFileSync(join(workspace.cwd, 'notes.md'), NOTES);
+    const { exec, calls } = createExec();
+    const result = await run(
+      workspace.cwd,
+      { notes: 'notes.md', postPr: '53', noEvidence: true },
+      exec,
+      env,
+    );
+    return {
+      result,
+      calls: calls.map(({ name }) => name),
+      saved: existsSync(join(linkOf(workspace), 'qa-report.md')),
+    };
+  };
+
+  it.each([
+    { label: '実行 ID', secret: OLDER_RUN_ID },
+    { label: '落ちたテストの ID', secret: OLDER_FAILED_ID },
+  ])(
+    '--no-evidence で、秘密を伏せると前の試行の$labelだけが変わるなら、本文を保存せず、投稿しない',
+    async ({ secret }) => {
+      const { result, calls, saved } = await postRetriedFailure({ API_TOKEN: secret });
+
+      expect(JSON.stringify(newReportJson({ failed: true }))).not.toContain(secret);
+      expect(result).toMatchObject({
+        ok: false,
+        exitCode: 2,
+        markdownPath: null,
+        markdown: null,
+        posted: null,
+        error: { code: 'evidence_invalid', message: expect.stringContaining('秘密の値') },
+        evidence: null,
+      });
+      expect(saved).toBe(false);
+      expect(calls).not.toContain('gh pr comment');
+    },
+  );
+
+  it('--no-evidence で、前の試行に秘密と同じ文字列が無ければ、履歴をそのまま出して投稿する', async () => {
+    const { result, calls, saved } = await postRetriedFailure({ API_TOKEN: SECRET });
+
+    expect(result).toMatchObject({
+      ok: true,
+      posted: { pr: 53 },
+      attemptHistory: {
+        attempts: [
+          { runId: OLDER_RUN_ID, failedTestIds: [OLDER_FAILED_ID] },
+          { runId: RUN_ID, failedTestIds: [FAILED_ID] },
+        ],
+      },
+      evidence: { status: 'omitted' },
+    });
+    expect(result.markdown).toContain(OLDER_RUN_ID);
+    expect(saved).toBe(true);
+    expect(calls).toContain('gh pr comment');
   });
 
   it('履歴の無い以前の出力も読め、履歴に知らない項目があれば読まない', async () => {

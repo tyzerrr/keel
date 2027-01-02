@@ -58,15 +58,26 @@ export const QaReportOptionsSchema = z
       .pipe(QaPullRequestNumberSchema)
       .optional(),
     repo: QaRepositoryNameSchema.optional(),
+    noEvidence: z.boolean().optional(),
   })
   .strict()
+  .refine(({ noEvidence, postPr }) => noEvidence !== true || postPr !== undefined, {
+    path: ['noEvidence'],
+  })
   .readonly();
 
 export type QaReportOptionsInput = z.input<typeof QaReportOptionsSchema>;
 
 export type QaReportOptions = z.infer<typeof QaReportOptionsSchema>;
 
-export const QaReportOptionNameSchema = z.enum(['cwd', 'run', 'notes', 'postPr', 'repo']);
+export const QaReportOptionNameSchema = z.enum([
+  'cwd',
+  'run',
+  'notes',
+  'postPr',
+  'repo',
+  'noEvidence',
+]);
 
 export type QaReportOptionName = z.infer<typeof QaReportOptionNameSchema>;
 
@@ -84,7 +95,7 @@ export const QaReportPostedSchema = z
 
 export type QaReportPosted = z.infer<typeof QaReportPostedSchema>;
 
-export const QaPostedEvidenceSchema = z
+const QaPublishedEvidenceSchema = z
   .object({
     status: z.literal('published'),
     method: z.enum(['uploaded', 'reused']),
@@ -98,6 +109,14 @@ export const QaPostedEvidenceSchema = z
   })
   .strict()
   .readonly();
+
+export const QaPostedEvidenceSchema = z.union([
+  QaPublishedEvidenceSchema,
+  z
+    .object({ status: z.literal('omitted') })
+    .strict()
+    .readonly(),
+]);
 
 export type QaPostedEvidence = z.infer<typeof QaPostedEvidenceSchema>;
 
