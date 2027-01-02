@@ -99,6 +99,36 @@ const UNRESOLVED_LOCAL_PATTERN =
     ? '^\\.{0,2}/'
     : `^(\\.{0,2}/|${newNamePattern(appPackageNames)}(/|$))`;
 
+const nonWorkspaceLocalPackageNames = [
+  ...new Set(
+    installed
+      .filter((entry) => {
+        const directory = readLinkedDirectory(entry);
+        return (
+          existsSync(entry.path) &&
+          !EXTERNAL_PACKAGE_DIRECTORY_PATTERN.test(directory) &&
+          !WORKSPACE_DIRECTORY_PATTERN.test(directory)
+        );
+      })
+      .map(({ name }) => name),
+  ),
+];
+
+const newLocalDirectoryRules = (names) =>
+  names.length === 0
+    ? []
+    : [
+        { path: `^${NODE_MODULES_PATH}${newNamePattern(names)}(/|$)` },
+        { couldNotResolve: true, path: `^${newNamePattern(names)}(/|$)` },
+      ].map((to) => ({
+        name: 'packages-no-local-directories',
+        severity: 'error',
+        comment:
+          'このパッケージの名前は、リポジトリの中の、ワークスペースではないディレクトリに向いています。package.json の依存をバージョンの指定に直して、pnpm install を実行してください。',
+        from: { path: PACKAGE_SCOPES.map(({ path }) => path) },
+        to,
+      }));
+
 const newDestinationRules = ({ scope, path, destinations, comment }) => [
   {
     name: `${scope}-imports-only-allowed-places`,
@@ -538,6 +568,7 @@ module.exports = {
       from: { path: [SOURCE_SCOPE_PATTERN, E2E_SCOPE_PATTERN] },
       to: { path: UNCHECKED_FILE_NAME_PATTERN, pathNot: EXTERNAL_PACKAGE_PATTERN },
     },
+    ...newLocalDirectoryRules(nonWorkspaceLocalPackageNames),
     ...PACKAGE_SCOPES.flatMap(newAllowlistRules),
   ],
   options: {
