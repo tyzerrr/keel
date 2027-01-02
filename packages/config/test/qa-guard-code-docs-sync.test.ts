@@ -448,6 +448,230 @@ describe('ガードの文面と、手順書が分岐に使う句の同期', () =
   );
 });
 
+const readGuardSource = (): string => readFileSync(join(CLI_SOURCE_ROOT, 'qa-guard.ts'), 'utf8');
+
+const readNameList = (source: string, name: string): readonly string[] =>
+  [
+    ...(
+      source.match(new RegExp(`const ${name}: readonly string\\[\\] = \\[([^\\]]*)\\]`))?.[1] ?? ''
+    ).matchAll(/'([^']+)'/g),
+  ].map(([, path = '']) => path);
+
+describe('ガードが守る設定の一覧と、ループ側の手順書の同期', () => {
+  const source = readGuardSource();
+  const names = [
+    ...readNameList(source, 'PROTECTED_CONFIG_PATHS'),
+    ...readNameList(source, 'ROOT_TSCONFIG_PATHS'),
+  ];
+
+  const entryNames = readNameList(
+    readFileSync(join(CLI_SOURCE_ROOT, 'qa-guard-tsconfig.ts'), 'utf8'),
+    'ROOT_ENTRY_PATHS',
+  );
+
+  it('一覧をソースから読み取れる', () => {
+    expect(names).toContain('pnpm-workspace.yaml');
+    expect(names).toContain('tsconfig.base.json');
+    expect(entryNames).toContain('jsconfig.json');
+  });
+
+  it.each([
+    { path: LOOP_SECTIONS.path, count: 2 },
+    { path: TEMPLATE_SECTIONS.path, count: 3 },
+  ])('$path の、守る設定を挙げた $count 箇所すべてに、同じ名前が並んでいる', ({ path, count }) => {
+    const lists = readGuide(path)
+      .split('\n')
+      .flatMap((line, index, lines) =>
+        line.includes('`keel.config.json`') && line.includes('`.keel-sha`')
+          ? [line.startsWith('  - ') ? `${line}\n${lines[index + 1] ?? ''}` : line]
+          : [],
+      );
+
+    expect(
+      lists.length,
+      '守る設定を挙げた箇所の数が変わりました。消したのでなければ、上の表の数を直してください',
+    ).toBe(count);
+    lists.forEach((line) => {
+      const listed = line.replaceAll('`.pnpmfile.*`', '`.pnpmfile.cjs`・`.pnpmfile.mjs`');
+      const missing = names.filter(
+        (name) => !listed.includes(`\`${name}\``) && !listed.includes(`\`${name}/\``),
+      );
+      expect(missing, `守る設定の一覧に足りない名前があります: ${line.slice(0, 80)}`).toEqual([]);
+      expect(line, '下の階層の .npmrc も守ることを書いてください').toMatch(
+        /`\.npmrc`（[^）]*どの階層でも）/,
+      );
+      const [, entries = ''] =
+        line.match(
+          /案件の中のファイルのうち、(?:ルート|上)の (.*?) か `e2e\/` の tsconfig から `extends`・`references` でたどれるもの/,
+        ) ?? [];
+      expect(
+        [...entries.matchAll(/`([^`]+)`/g)].map(([, name]) => name),
+        `tsconfig からたどれるファイルの書き方か、たどり始める名前が、ガードと違います: ${line.slice(0, 80)}`,
+      ).toEqual(entryNames);
+    });
+  });
+});
+
+describe('ガードが秘密を確かめさせる設定と、ループ側の手順書の同期', () => {
+  const source = readGuardSource();
+  const secretFree =
+    source.match(
+      /const SECRET_FREE_CONFIG_PATHS: ReadonlySet<string> = new Set\(\[([^\]]*)\]\)/,
+    )?.[1] ?? '';
+  const rootTsconfigs = readNameList(source, 'ROOT_TSCONFIG_PATHS');
+  const names = readNameList(source, 'PROTECTED_CONFIG_PATHS').filter(
+    (name) => !secretFree.includes(`'${name}'`),
+  );
+
+  it('秘密を確かめなくてよい設定をソースから読み取れる', () => {
+    expect(secretFree).toContain("'keel.config.json'");
+    expect(secretFree).toContain('...ROOT_TSCONFIG_PATHS');
+    expect(names).toContain('.npmrc');
+  });
+
+  it('秘密を含みうる設定として、tsconfig が指す先までの名前が並んでいる', () => {
+    const listed = (
+      readGuardSection(LOOP_SECTIONS).match(/ただし ([^。]*)は認証情報などの秘密を含みうる/)?.[1] ??
+      ''
+    ).replaceAll('`.pnpmfile.*`', '`.pnpmfile.cjs`・`.pnpmfile.mjs`');
+
+    expect(names.filter((name) => !listed.includes(`\`${name}\``))).toEqual([]);
+    ['extends', 'references', ...rootTsconfigs].forEach((name) => {
+      expect(listed).toContain(`\`${name}\``);
+    });
+  });
+});
+
+describe('ガードの .git の文面と、手順書の同期', () => {
+  const HIDDEN_PHRASE = '.git という名前のもの';
+
+  it('ガードの文面に句があり、3 つの手順書が分岐している', () => {
+    expect(readGuardSource().match(/HIDDEN_ENTRIES_REASON =\s+'([^']*)'/)?.[1]).toContain(
+      HIDDEN_PHRASE,
+    );
+    [
+      readGuardSection(KEEL_QA_SECTIONS),
+      readGuardSection(LOOP_SECTIONS),
+      readBetween(readGuide(TEMPLATE_SECTIONS.path), '\n     10. ', TEMPLATE_SECTIONS.guard[1]),
+    ].forEach((branch) => {
+      expect(branch).toContain(`「${HIDDEN_PHRASE}」`);
+    });
+  });
+
+  it.each([
+    {
+      path: KEEL_QA_SECTIONS.path,
+      handling: readBetween(
+        readGuardSection(KEEL_QA_SECTIONS),
+        `「${HIDDEN_PHRASE}」`,
+        '`forbidden_qa_artifact_tracked`',
+      ),
+    },
+    {
+      path: LOOP_SECTIONS.path,
+      handling: readBetween(
+        readGuardSection(LOOP_SECTIONS),
+        `「${HIDDEN_PHRASE}」`,
+        'オーケストレーターは人間の判断を受ける',
+      ),
+    },
+    {
+      path: TEMPLATE_SECTIONS.path,
+      handling: readBetween(
+        readGuide(TEMPLATE_SECTIONS.path),
+        '\n     10. ',
+        TEMPLATE_SECTIONS.guard[1],
+      ),
+    },
+  ])('$path は、中身を戻せないので、消さずに返却させる', ({ handling }) => {
+    expect(handling).toMatch(/消さずに[^。]*返却(?:する|し)/);
+    expect(handling).not.toContain('削除');
+  });
+
+  it('ひな形の終了コード 6 は、未追跡のファイルを削除する 1 より前に、10 へ分岐する', () => {
+    expect(
+      readBetween(readGuardSection(TEMPLATE_SECTIONS), '`guard_violation`', '\n     1. '),
+    ).toContain(`「${HIDDEN_PHRASE}」に並ぶパスは先に 10 のとおりに`);
+  });
+
+  it('L5 は返却を受けたオーケストレーターに人間の判断を受けさせ、L6 は次の L5 へ渡さない', () => {
+    const handling = readBetween(
+      readGuardSection(LOOP_SECTIONS),
+      `「${HIDDEN_PHRASE}」`,
+      '消すと戻せない',
+    );
+    const branches = readGuide(LOOP_SECTIONS.path)
+      .split('\n')
+      .filter((line) => line.includes('- `guard_violation` で') && line.includes('へ渡さず'));
+
+    expect(handling).toContain('オーケストレーターは人間の判断を受ける');
+    expect(branches).toHaveLength(1);
+    expect(branches[0]).toContain(`「${HIDDEN_PHRASE}」`);
+  });
+});
+
+describe('ガードが tsconfig をたどり切れないときの文面と、手順書の同期', () => {
+  const LIMIT_PHRASE = 'リンク越しに読むファイルの数が上限';
+
+  const limitGuides = [
+    {
+      path: KEEL_QA_SECTIONS.path,
+      handling: readBetween(
+        readGuardSection(KEEL_QA_SECTIONS),
+        `「${LIMIT_PHRASE}」`,
+        '`forbidden_qa_artifact_tracked`',
+      ),
+    },
+    {
+      path: LOOP_SECTIONS.path,
+      handling: readBetween(
+        readGuardSection(LOOP_SECTIONS),
+        `「${LIMIT_PHRASE}」`,
+        '`protected_e2e_modified` か `protected_config_modified` で、',
+      ),
+    },
+    {
+      path: TEMPLATE_SECTIONS.path,
+      handling: readBetween(
+        readGuide(TEMPLATE_SECTIONS.path),
+        '\n     11. ',
+        TEMPLATE_SECTIONS.guard[1],
+      ),
+    },
+  ];
+
+  it('ガードの文面に句があり、凍結し直さずに人に確かめさせる', () => {
+    const message = readGuardSource().match(
+      /newTooManyLinkedTsconfigsFailure = [\s\S]*?message: `([^\n]*)`,/,
+    )?.[1];
+
+    expect(message).toContain(LIMIT_PHRASE);
+    expect(message).toContain('凍結し直さず、止めて人に確かめてください');
+  });
+
+  it.each(limitGuides)('$path は、凍結し直さずに返却させる', ({ handling }) => {
+    expect(handling).toContain(`「${LIMIT_PHRASE}」`);
+    expect(handling).toMatch(/凍結し直(?:さず|しも)/);
+    expect(handling).toMatch(/返却(?:する|し)/);
+  });
+
+  it('ひな形の終了コード 6 は、コミットを打ち消す 2 より前に、11 へ分岐する', () => {
+    expect(
+      readBetween(readGuardSection(TEMPLATE_SECTIONS), '`guard_violation`', '\n     1. '),
+    ).toContain(`「${LIMIT_PHRASE}」と出たときは 1〜10 を行わずに 11 のとおりに`);
+  });
+
+  it('L5 は返却を受けたオーケストレーターに人間の判断を受けさせ、L6 は次の L5 へ渡さない', () => {
+    const branches = readGuide(LOOP_SECTIONS.path)
+      .split('\n')
+      .filter((line) => line.includes('- `guard_violation` で') && line.includes('へ渡さず'));
+
+    expect(limitGuides[1]?.handling).toContain('オーケストレーターは人間の判断を受ける');
+    expect(branches).toHaveLength(1);
+    expect(branches[0]).toContain(`「${LIMIT_PHRASE}」`);
+  });
+});
+
 describe('readBetween', () => {
   it('始まりから、その後に初めて出る終わりの手前までを返す', () => {
     expect(readBetween('終 始 a 終 b 終', '始', '終')).toBe('始 a ');
