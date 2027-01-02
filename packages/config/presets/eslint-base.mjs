@@ -21,6 +21,9 @@ const zCustomMessage =
 const createRequireMessage =
   'createRequire は CommonJS の require を迂回導入できるため禁止です。静的な ES Modules の import を使ってください。';
 
+const getBuiltinModuleMessage =
+  'process から組み込みモジュールを取り出す読み込みは、import 文を使わず、依存関係の静的解析をすり抜けるため禁止です。トップレベルの静的な import 文を使ってください。';
+
 const dynamicImportMessage =
   '動的 import() は依存関係やガードレールの静的解析をすり抜けるため禁止です。トップレベルの静的な import 文を使ってください。';
 
@@ -369,6 +372,16 @@ export const crossCuttingGroups = [
       name,
       importNames: ['createRequire', 'default', 'Module', '_load'],
       message: createRequireMessage,
+    })),
+  },
+  {
+    name: 'no-get-builtin-module',
+    scope: 'all',
+    properties: [{ property: 'getBuiltinModule', message: getBuiltinModuleMessage }],
+    importPaths: ['node:process', 'process'].map((name) => ({
+      name,
+      importNames: ['getBuiltinModule'],
+      message: getBuiltinModuleMessage,
     })),
   },
   {
