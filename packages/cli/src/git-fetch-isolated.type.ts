@@ -70,6 +70,19 @@ export type GitSnapshotPair = {
   readonly changed: readonly GitTreeEntry['path'][];
 };
 
+export type GitSnapshotListingArgs<TLocalRevision> =
+  | readonly ['ls-tree', '-r', '-z', GitCommitId | TLocalRevision]
+  | readonly [
+      'diff-tree',
+      '-r',
+      '-z',
+      '--no-renames',
+      '--name-only',
+      '--line-prefix=/',
+      GitCommitId,
+      GitCommitId,
+    ];
+
 export type GitSnapshotFailure<TFailure> = {
   readonly failure: TFailure;
   readonly isHistorySuspect: boolean;

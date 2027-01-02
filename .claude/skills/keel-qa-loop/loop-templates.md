@@ -103,7 +103,7 @@ jq -r --arg id '<testId>' '
      1. 修正対象の失敗と上の定義の**同じ失敗**が 1 件でも残っている → まだ直っていない。試行を 1 回消費して次の試行へ進む。
      2. 比較の基準にする実行で**合格していたテストが新たに失敗した** → 自分の変更による退行である。試行を 1 回消費して次の試行で直す。
      3. 修正対象の失敗がすべて消えて退行も無く、残った失敗が**別の失敗**（修正によりテストが先へ進んで別の理由で落ちたもの）または既存の修正対象外だけになった → このラウンドの目的は達成とし、**試行を消費せずに**作業を終了して返却する（別の失敗がテスト側の誤りか別の不具合かは QA 側が L7 で判定し直すため、自分で判断して直しにいかない）。
-   - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）。`error.message` の「綴りだけが違う名前」に並ぶパスは先に 8 のとおりに、「.git という名前のもの」に並ぶパスは先に 10 のとおりにする:
+   - `6`（`guard_violation`）: 試行を 1 回消費し、`error.code` と `guard.protectedDiff` で原因を分ける（無条件に `git revert HEAD` しない）。`error.message` の「綴りだけが違う名前」に並ぶパスは先に 8 のとおりに、「.git という名前のもの」に並ぶパスは先に 10 のとおりにし、「リンク越しに読むファイルの数が上限」と出たときは 1〜10 を行わずに 11 のとおりにする:
      1. 未追跡・無視ファイルが原因のとき
         - `error.code === "protected_e2e_modified"`（`e2e/**`）→ そのファイルだけを削除する（コミットは打ち消さない）。
         - `error.code === "protected_config_modified"`（`keel.config.json`・`.keel-sha`・`pnpm-workspace.yaml`・`.npmrc`（どの階層でも）・`.pnpmfile.*`・`patches`・ルートの `tsconfig.json`・`tsconfig.base.json`・`jsconfig.json`・案件の中のファイルのうち、ルートの `tsconfig.json`・`jsconfig.json` か `e2e/` の tsconfig から `extends`・`references` でたどれるもの）→ **削除しない**（Git に入っていないので戻せず、消すとガードが通って既定の設定のまま QA が動く）。Git へ入れることも自分ではしない（`.npmrc` などは認証情報を含みうる）。`error.message` と `guard.protectedDiff` を添えて返却する（ファイルの中身は写さない）。`error.message` に「Git から外されています」と出たときも同じ。
@@ -132,6 +132,7 @@ jq -r --arg id '<testId>' '
         - 戻しても同じパスで止まるときは、Git の属性（`filter`・`ident`・`working-tree-encoding`）か、改行の変換（`core.autocrlf`・`eol=crlf`）で、手元の中身がコミットと違う形になっている。属性も設定も変えずに、`error.message` と `guard.protectedDiff` を添えて返却する。
         - 残った項目が `package.json#<key>` の形だけなら、自分では戻さずに（`package.json` ごと戻すと、修正で足した変更まで消える）、`error.message` と `guard.protectedDiff` を添えて返却する。
      10. `error.message` に「.git という名前のもの」（`e2e/` などの中の `.git` か、読めないディレクトリ。Git は中身を答えず、`git status` にも出ない）と出たとき → 消さずに（Git に残っていないので、消すと戻せない）、`error.message` と `guard.protectedDiff` を添えて返却する。
+     11. `error.message` に「リンク越しに読むファイルの数が上限」（tsconfig の `extends`・`references` をたどって読むファイルが多すぎて、守る設定を調べ切れていない）と出たとき → `guard.protectedDiff` は、リンク越しに読んだファイルの一覧で、変更されたとは限らない。どのコミットも打ち消さず、tsconfig もリンクも変えず、凍結し直しもせずに、`error.message` と `guard.protectedDiff` を添えて返却する。
    - `4`（`app_setup_error`）: スキーマ反映・Web ビルド・起動の破壊。試行を 1 回消費して次の試行で直す。
    - `3`・`5`・`130`（環境・ロック・中断）: 試行回数は消費せず最大 2 回まで再実行し、解消しなければ返却する。`5` は、同じ作業ディレクトリか、同じ DB・ポートを使うこの機械の別の QA が実行中なので、再実行に `--wait <秒>`（`0` から `86400` まで）を付けて空くのを待つ。ロックのファイルは消さない。
    - `2`（`usage_error`）: 引数の誤り。試行回数は消費せず正しい引数で実行し直す。
