@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type InternalError, newInternalError, validateZodSchema } from '@keel/runtime';
 import { err, ok, okAsync, Result, type ResultAsync } from 'neverthrow';
+import { findEntryProblems } from './lint-config-entry.ts';
 import {
   findExtraConfigs,
   findPackageNameProblems,
@@ -274,6 +275,7 @@ const findLayoutProblems = (params: {
 }): readonly string[] => [
   ...findExtraConfigs({ ...params, allowed: params.templates.map(({ path }) => path) }),
   ...findLooseTsconfigs(params),
+  ...findEntryProblems(params),
 ];
 
 const checkListing = (params: {
