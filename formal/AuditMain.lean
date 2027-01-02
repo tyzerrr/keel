@@ -1,0 +1,265 @@
+import Lean
+import Lean.Util.CollectAxioms
+
+open Lean
+
+namespace KeelAudit
+
+def approvedAxioms : List Name :=
+  [``propext, ``Classical.choice, ``Quot.sound]
+
+def requiredTheorems : List Name :=
+  [`Keel.formalSchemaVersion_pos]
+
+def isKeelModule (modName : Name) : Bool :=
+  modName == `Keel || modName.getRoot == `Keel
+
+def isCompilerAuxDecl (env : Environment) (name : Name) : Bool :=
+  Lean.isAuxRecursor env name || Lean.isNoConfusion env name
+
+structure AuditEnvM (α : Type) where
+  run : Environment → α
+
+instance : Monad AuditEnvM where
+  pure a := ⟨fun _ => a⟩
+  bind m f := ⟨fun env => (f (m.run env)).run env⟩
+
+instance : MonadEnv AuditEnvM where
+  getEnv := ⟨fun env => env⟩
+  modifyEnv _ := ⟨fun _ => ()⟩
+
+def collectDeclAxioms (env : Environment) (declName : Name) : Array Name :=
+  (Lean.collectAxioms (m := AuditEnvM) declName).run env
+
+structure AxiomViolation where
+  decl : String
+  axiomName : String
+  deriving BEq, Ord
+
+structure ForbiddenDeclViolation where
+  decl : String
+  reason : String
+  deriving BEq, Ord
+
+def resolveFormalRoot : IO System.FilePath := do
+  if ← System.FilePath.pathExists "Keel.lean" then
+    return "."
+  if ← System.FilePath.pathExists ("formal" / "Keel.lean") then
+    return "formal"
+  let appDir ← IO.appDir
+  return appDir / ".." / ".." / ".."
+
+partial def collectLeanFiles (dir : System.FilePath) (relPrefix : List String) :
+    IO (Array (String × Name)) := do
+  if !(← dir.pathExists) then
+    return #[]
+  let entries ← dir.readDir
+  let mut acc : Array (String × Name) := #[]
+  for entry in entries do
+    let fullPath := entry.path
+    if ← fullPath.isDir then
+      let sub ← collectLeanFiles fullPath (relPrefix ++ [entry.fileName])
+      acc := acc ++ sub
+    else if fullPath.extension == some "lean" then
+      if let some stem := fullPath.fileStem then
+        let parts := relPrefix ++ [stem]
+        let modName := parts.foldl (fun n part => Name.str n part) Name.anonymous
+        let relPath := String.intercalate "/" (relPrefix ++ [entry.fileName])
+        acc := acc.push (relPath, modName)
+  return acc
+
+def sortUniqueStrings (xs : Array String) : Array String :=
+  let sorted := xs.qsort (· < ·)
+  sorted.foldl (init := #[]) fun acc s =>
+    if acc.back? == some s then acc else acc.push s
+
+def findDuplicateNames (names : List Name) : Array String := Id.run do
+  let mut seen : Array Name := #[]
+  let mut dups : Array String := #[]
+  for name in names do
+    if seen.contains name then
+      dups := dups.push name.toString
+    else
+      seen := seen.push name
+  return sortUniqueStrings dups
+
+def dedupNames (names : List Name) : List Name := Id.run do
+  let mut seen : Array Name := #[]
+  for name in names do
+    if !seen.contains name then
+      seen := seen.push name
+  return seen.toList
+
+def sortUniqueAxiomViolations (xs : Array AxiomViolation) : Array AxiomViolation :=
+  let sorted := xs.qsort fun a b =>
+    if a.decl == b.decl then a.axiomName < b.axiomName else a.decl < b.decl
+  sorted.foldl (init := #[]) fun acc item =>
+    if acc.back? == some item then acc else acc.push item
+
+def sortUniqueForbiddenViolations (xs : Array ForbiddenDeclViolation) :
+    Array ForbiddenDeclViolation :=
+  let sorted := xs.qsort fun a b =>
+    if a.decl == b.decl then a.reason < b.reason else a.decl < b.decl
+  sorted.foldl (init := #[]) fun acc item =>
+    if acc.back? == some item then acc else acc.push item
+
+def inspectForbidden (env : Environment) (name : Name) (cinfo : ConstantInfo) :
+    Array ForbiddenDeclViolation := Id.run do
+  let mut violations : Array ForbiddenDeclViolation := #[]
+  let declStr := name.toString
+  let skipOpaqueAndUnsafe := isCompilerAuxDecl env name
+  match cinfo with
+  | .axiomInfo _ =>
+    violations := violations.push { decl := declStr, reason := "axiom" }
+  | .opaqueInfo _ =>
+    if !skipOpaqueAndUnsafe then
+      violations := violations.push { decl := declStr, reason := "opaque" }
+  | _ => pure ()
+  if !skipOpaqueAndUnsafe && cinfo.isUnsafe then
+    violations := violations.push { decl := declStr, reason := "unsafe" }
+  if Lean.isExtern env name then
+    violations := violations.push { decl := declStr, reason := "extern" }
+  if (Lean.Compiler.getImplementedBy? env name).isSome then
+    violations := violations.push { decl := declStr, reason := "implemented_by" }
+  return violations
+
+def renderReportJson
+    (ok : Bool)
+    (requiredCount : Nat)
+    (verifiedCount : Nat)
+    (checkedKeelDecls : Nat)
+    (duplicateRequiredTheorems : Array String)
+    (missingTheorems : Array String)
+    (nonTheoremDecls : Array String)
+    (unapprovedAxioms : Array AxiomViolation)
+    (forbiddenDecls : Array ForbiddenDeclViolation)
+    (unimportedFiles : Array String) : Json :=
+  Json.mkObj [
+    ("ok", Json.bool ok),
+    ("requiredTheorems", Json.num requiredCount),
+    ("verifiedTheorems", Json.num verifiedCount),
+    ("checkedKeelDecls", Json.num checkedKeelDecls),
+    ("approvedAxioms", Json.arr (approvedAxioms.toArray.map (fun n => Json.str n.toString))),
+    ("duplicateRequiredTheorems", Json.arr (duplicateRequiredTheorems.map Json.str)),
+    ("missingTheorems", Json.arr (missingTheorems.map Json.str)),
+    ("nonTheoremDecls", Json.arr (nonTheoremDecls.map Json.str)),
+    ("unapprovedAxioms", Json.arr (unapprovedAxioms.map fun v =>
+      Json.mkObj [("decl", Json.str v.decl), ("axiom", Json.str v.axiomName)])),
+    ("forbiddenDecls", Json.arr (forbiddenDecls.map fun v =>
+      Json.mkObj [("decl", Json.str v.decl), ("reason", Json.str v.reason)])),
+    ("unimportedFiles", Json.arr (unimportedFiles.map Json.str))
+  ]
+
+unsafe def runAudit : IO UInt32 := do
+  let formalRoot ← resolveFormalRoot
+  let leanLibDir := formalRoot / ".lake" / "build" / "lib" / "lean"
+  let sysroot ← Lean.findSysroot
+  Lean.initSearchPath sysroot [leanLibDir]
+  Lean.enableInitializersExecution
+  let env ← Lean.importModules #[{ module := `Keel }] {} (loadExts := true)
+
+  let duplicateRequiredTheorems := findDuplicateNames requiredTheorems
+  let uniqueRequiredTheorems := dedupNames requiredTheorems
+
+  let mut missingTheorems : Array String := #[]
+  let mut nonTheoremDecls : Array String := #[]
+  let mut unapprovedAxioms : Array AxiomViolation := #[]
+  let mut forbiddenDecls : Array ForbiddenDeclViolation := #[]
+  let mut verifiedCount : Nat := 0
+
+  for reqName in uniqueRequiredTheorems do
+    match env.find? reqName with
+    | none =>
+      missingTheorems := missingTheorems.push reqName.toString
+    | some (.thmInfo _) =>
+      let axioms := collectDeclAxioms env reqName
+      let mut hasBad := false
+      for ax in axioms do
+        if !approvedAxioms.contains ax then
+          hasBad := true
+          unapprovedAxioms := unapprovedAxioms.push {
+            decl := reqName.toString
+            axiomName := ax.toString
+          }
+      if !hasBad then
+        verifiedCount := verifiedCount + 1
+    | some _ =>
+      nonTheoremDecls := nonTheoremDecls.push reqName.toString
+      let axioms := collectDeclAxioms env reqName
+      for ax in axioms do
+        if !approvedAxioms.contains ax then
+          unapprovedAxioms := unapprovedAxioms.push {
+            decl := reqName.toString
+            axiomName := ax.toString
+          }
+
+  let mut checkedKeelDecls : Nat := 0
+  let modNames := env.header.moduleNames
+  let modData := env.header.moduleData
+  for idx in [:modNames.size] do
+    let modName := modNames[idx]!
+    if isKeelModule modName then
+      let mdata := modData[idx]!
+      for cIdx in [:mdata.constNames.size] do
+        let name := mdata.constNames[cIdx]!
+        let cinfo := mdata.constants[cIdx]!
+        checkedKeelDecls := checkedKeelDecls + 1
+        let fViolations := inspectForbidden env name cinfo
+        forbiddenDecls := forbiddenDecls ++ fViolations
+        let axioms := collectDeclAxioms env name
+        for ax in axioms do
+          if !approvedAxioms.contains ax then
+            unapprovedAxioms := unapprovedAxioms.push {
+              decl := name.toString
+              axiomName := ax.toString
+            }
+
+  let keelSubdir := formalRoot / "Keel"
+  let diskFiles ← collectLeanFiles keelSubdir ["Keel"]
+  let mut unimportedFiles : Array String := #[]
+  for (relPath, modName) in diskFiles do
+    if !modNames.contains modName then
+      unimportedFiles := unimportedFiles.push relPath
+
+  let sortedMissing := sortUniqueStrings missingTheorems
+  let sortedNonTheorem := sortUniqueStrings nonTheoremDecls
+  let sortedUnapproved := sortUniqueAxiomViolations unapprovedAxioms
+  let sortedForbidden := sortUniqueForbiddenViolations forbiddenDecls
+  let sortedUnimported := sortUniqueStrings unimportedFiles
+
+  let ok :=
+    duplicateRequiredTheorems.isEmpty &&
+    sortedMissing.isEmpty &&
+    sortedNonTheorem.isEmpty &&
+    sortedUnapproved.isEmpty &&
+    sortedForbidden.isEmpty &&
+    sortedUnimported.isEmpty
+
+  let report := renderReportJson
+    ok
+    requiredTheorems.length
+    verifiedCount
+    checkedKeelDecls
+    duplicateRequiredTheorems
+    sortedMissing
+    sortedNonTheorem
+    sortedUnapproved
+    sortedForbidden
+    sortedUnimported
+
+  IO.println report.compress
+  return if ok then 0 else 1
+
+end KeelAudit
+
+unsafe def main (args : List String) : IO UInt32 := do
+  match args with
+  | [] | ["--json"] =>
+    KeelAudit.runAudit
+  | _ =>
+    let errJson := Lean.Json.mkObj [
+      ("ok", Lean.Json.bool false),
+      ("error", Lean.Json.str "usage: keel-formal-audit [--json]")
+    ]
+    IO.println errJson.compress
+    return 1
