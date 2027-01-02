@@ -15,6 +15,23 @@ import { isDeepStrictEqual } from 'node:util';
 import { validateZodSchema } from '@keel/runtime';
 import { err, errAsync, ok, okAsync, Result, ResultAsync } from 'neverthrow';
 import {
+  fetchCommitsIsolated,
+  newIsolatedExec,
+  removeIsolatedRepository,
+  UNSUPPORTED_GIT_REASON,
+} from './git-fetch-isolated.ts';
+import type {
+  GitCommitId,
+  GitSnapshot,
+  GitSnapshotFailure,
+  GitSnapshotListingArgs,
+  GitSnapshotPair,
+  GitTreeEntry,
+  GitTreePair,
+  GitTreeSnapshot,
+  IsolatedFetchError,
+} from './git-fetch-isolated.type.ts';
+import {
   ErrnoLikeSchema,
   type PackageJsonProtectedSource,
   PackageJsonProtectedSourceSchema,
@@ -44,6 +61,7 @@ import {
   type QaGitFileSelection,
   type QaGitListingArgs,
   type QaGuardDeps,
+  type QaGuardErrorCode,
   type QaLaneLock,
   type QaLockDeps,
   type QaLockFile,
@@ -78,6 +96,7 @@ import { QA_E2E_ROOT } from './qa-suite-path.ts';
 import {
   type CheckResult,
   type DirectoryPath,
+  DirectoryPathSchema,
   type DurationMs,
   DurationMsSchema,
   ExecParamsSchema,
@@ -201,6 +220,9 @@ const takeSameDepth = (path: string, protectedPath: string): string =>
 const isProtectedOrAlias = (path: string, protectedPath: string): boolean =>
   foldPath(takeSameDepth(path, protectedPath)) === foldPath(protectedPath);
 
+const isInProtectedPath = (path: string, protectedPath: string): boolean =>
+  takeSameDepth(path, protectedPath) === protectedPath;
+
 const isAlias = (path: string, protectedPath: string): boolean =>
   isProtectedOrAlias(path, protectedPath) && takeSameDepth(path, protectedPath) !== protectedPath;
 
@@ -217,6 +239,10 @@ const PROTECTED_TOP_SEGMENTS: ReadonlySet<string> = new Set(
     foldTopSegment,
   ),
 );
+
+const isGuardedFromLinks = (path: string): boolean =>
+  (PROTECTED_TOP_SEGMENTS.has(foldTopSegment(path)) || isNamedAnywhere(path)) &&
+  !FORBIDDEN_QA_ARTIFACT_PATHS.includes(path);
 
 const PLAYWRIGHT_OUTPUT_PATTERN = new RegExp(`^${QA_E2E_ROOT}/(?:test-results|playwright-report)/`);
 
@@ -543,6 +569,18 @@ export const GIT_ISOLATION_ARGS: readonly string[] = [
   'core.fsmonitor=false',
 ];
 
+const NO_LAZY_FETCH = '--no-lazy-fetch';
+
+const GUARD_GIT_ARGS: readonly string[] = [
+  '--no-pager',
+  NO_LAZY_FETCH,
+  '--no-replace-objects',
+  '-c',
+  'core.fsmonitor=false',
+];
+
+const GIT_USAGE_EXIT_CODE = 129;
+
 const runGit = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
@@ -551,7 +589,7 @@ const runGit = (
   validateZodSchema(ExecParamsSchema, {
     name: 'git',
     command: 'git',
-    args: [...GIT_ISOLATION_ARGS, ...args],
+    args: [...GUARD_GIT_ARGS, ...args],
     cwd,
     timeoutMs: GIT_TIMEOUT_MS,
   })
@@ -579,13 +617,16 @@ const gitFailure = (args: readonly string[], result: CheckResult): QaFailure =>
     category: 'infra_error',
     code: 'git_failed',
     phase: 'PREFLIGHT',
-    message: `git ${args.join(' ')} が失敗しました (exit ${result.exitCode}): ${result.stderr}`,
+    message:
+      result.exitCode === GIT_USAGE_EXIT_CODE && result.stderr.includes(NO_LAZY_FETCH)
+        ? `${UNSUPPORTED_GIT_REASON}。--qa-sha を外して実行しないでください（今の Git は ${NO_LAZY_FETCH} を受け付けません）`
+        : `git ${args.join(' ')} が失敗しました (exit ${result.exitCode}): ${result.stderr}`,
   });
 
 const runGitListing = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  args: QaGitListingArgs,
+  args: QaGitListingArgs | GitSnapshotListingArgs<QaSha | 'HEAD'>,
 ): ResultAsync<
   { readonly fields: readonly string[]; readonly warning: ProcessOutput },
   QaFailure
@@ -599,17 +640,31 @@ const runGitListing = (
 const runGitFields = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  args: QaGitListingArgs,
+  args: QaGitListingArgs | GitSnapshotListingArgs<QaSha | 'HEAD'>,
 ): ResultAsync<readonly string[], QaFailure> =>
   runGitListing(deps, cwd, args).map(({ fields }) => fields);
 
-const listTreePaths = (
+const parseEntry = (field: string, idColumn: 1 | 2): GitTreeEntry => {
+  const tabIndex = field.indexOf('\t');
+  const columns = field.slice(0, tabIndex).split(' ');
+  return { mode: columns[0] ?? '', id: columns[idColumn] ?? '', path: field.slice(tabIndex + 1) };
+};
+
+const readTreeEntries = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  revision: QaSha | 'HEAD',
-): ResultAsync<readonly string[], QaFailure> =>
-  runGitFields(deps, cwd, ['ls-tree', '-r', '-z', revision]).map((entries) =>
-    entries.map((entry) => entry.slice(entry.indexOf('\t') + 1)),
+  commit: QaSha | GitCommitId | 'HEAD',
+): ResultAsync<readonly GitTreeEntry[], QaFailure> =>
+  runGitFields(deps, cwd, ['ls-tree', '-r', '-z', commit]).map((fields) =>
+    fields.map((field) => parseEntry(field, 2)),
+  );
+
+const readIndexEntries = (
+  deps: QaGuardDeps,
+  cwd: DirectoryPath,
+): ResultAsync<readonly GitTreeEntry[], QaFailure> =>
+  runGitFields(deps, cwd, ['ls-files', '-s', '-z']).map((fields) =>
+    fields.map((field) => parseEntry(field, 1)),
   );
 
 const listFilePathsWithWarning = (
@@ -629,6 +684,9 @@ const listFilePaths = (
 ): ResultAsync<readonly string[], QaFailure> =>
   listFilePathsWithWarning(deps, cwd, args).map(({ paths }) => paths);
 
+const removeLinePrefixes = (entries: readonly string[]): readonly string[] =>
+  entries.map((entry) => entry.replace(LINE_PREFIX_PATTERN, ''));
+
 const listDiffPaths = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
@@ -641,7 +699,7 @@ const listDiffPaths = (
     '--no-renames',
     '--line-prefix=/',
     ...args,
-  ]).map((entries) => entries.map((entry) => entry.replace(LINE_PREFIX_PATTERN, '')));
+  ]).map(removeLinePrefixes);
 
 const newProtectedPaths = (paths: readonly string[]): readonly QaFilePath[] =>
   [...new Set(paths)].toSorted().flatMap((path) => {
@@ -819,13 +877,13 @@ const verifyDiscoveryCompleted = ({
 const collectScatteredConfigs = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  qaSha: QaSha,
+  frozen: GitTreeSnapshot,
 ): ResultAsync<QaScatteredConfigs, QaFailure> =>
   ResultAsync.combine([
-    listTreePaths(deps, cwd, qaSha),
     listFilePathsWithWarning(deps, cwd, []),
     listFilePathsWithWarning(deps, cwd, CONFIG_DISCOVERY_ARGS),
-  ]).andThen(([frozenPaths, index, discovered]) => {
+  ]).andThen(([index, discovered]) => {
+    const frozenPaths = frozen.entries.map(({ path }) => path);
     const named = [...frozenPaths, ...index.paths, ...discovered.paths].filter(isNamedAnywhere);
     const suiteTsconfigs = frozenPaths.filter(
       (path) => SUITE_TSCONFIG_PATTERN.test(path) && !path.split('/').includes('node_modules'),
@@ -849,28 +907,20 @@ const collectScatteredConfigs = (
   });
 
 const collectPathsByMode = (
-  deps: QaGuardDeps,
-  cwd: DirectoryPath,
-  scattered: QaScatteredConfigs,
-  args: QaGitListingArgs,
-): ResultAsync<
-  { readonly links: readonly string[]; readonly submodules: readonly string[] },
-  QaFailure
-> =>
-  runGitFields(deps, cwd, args).map((entries) => {
-    const listPaths = (mode: string): readonly string[] =>
-      entries
-        .filter((entry) => entry.startsWith(`${mode} `))
-        .map((entry) => entry.slice(entry.indexOf('\t') + 1))
-        .filter(
-          (path) =>
-            (PROTECTED_TOP_SEGMENTS.has(foldTopSegment(path)) ||
-              isNamedAnywhere(path) ||
-              scattered.paths.some((scatteredPath) => holdsPath(path, scatteredPath))) &&
-            !FORBIDDEN_QA_ARTIFACT_PATHS.includes(path),
-        );
-    return { links: listPaths(SYMLINK_MODE), submodules: listPaths(SUBMODULE_MODE) };
-  });
+  entries: readonly GitTreeEntry[],
+  scatteredPaths: readonly string[],
+): { readonly links: readonly string[]; readonly submodules: readonly string[] } => {
+  const listPaths = (expected: string): readonly string[] =>
+    entries.flatMap(({ mode, path }) =>
+      mode === expected &&
+      (isGuardedFromLinks(path) ||
+        scatteredPaths.some((scatteredPath) => holdsPath(path, scatteredPath))) &&
+      !FORBIDDEN_QA_ARTIFACT_PATHS.includes(path)
+        ? [path]
+        : [],
+    );
+  return { links: listPaths(SYMLINK_MODE), submodules: listPaths(SUBMODULE_MODE) };
+};
 
 const describeUntrackableEntries = ({
   qaSha,
@@ -884,39 +934,35 @@ const describeUntrackableEntries = ({
   readonly frozenSubmodules: readonly QaFilePath[];
   readonly addedLinks: readonly QaFilePath[];
   readonly addedSubmodules: readonly QaFilePath[];
-}): string =>
-  [
-    {
-      paths: frozenLinks,
-      reason: `凍結したコミット（--qa-sha ${qaSha}）にシンボリックリンクが入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、通常のファイルかディレクトリに置き換えてコミットへ入れ、そのコミット以降で QA を凍結し直してください`,
-    },
-    {
-      paths: frozenSubmodules,
-      reason: `凍結したコミット（--qa-sha ${qaSha}）にサブモジュールが入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、サブモジュールをやめて中身を通常のファイルとしてコミットへ入れ、そのコミット以降で QA を凍結し直してください`,
-    },
-    {
-      paths: addedLinks,
-      reason: `--qa-sha ${qaSha} 以降にシンボリックリンクが Git に入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）`,
-    },
-    {
-      paths: addedSubmodules,
-      reason: `--qa-sha ${qaSha} 以降にサブモジュールが Git に入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）`,
-    },
-  ]
-    .filter(({ paths }) => paths.length > 0)
-    .map(({ paths, reason }) => `${reason}: ${paths.join(', ')}`)
-    .join(' / ');
+}): readonly { readonly paths: readonly QaFilePath[]; readonly reason: string }[] => [
+  {
+    paths: frozenLinks,
+    reason: `凍結したコミット（--qa-sha ${qaSha}）にシンボリックリンクが入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、通常のファイルかディレクトリに置き換えてコミットへ入れ、そのコミット以降で QA を凍結し直してください`,
+  },
+  {
+    paths: frozenSubmodules,
+    reason: `凍結したコミット（--qa-sha ${qaSha}）にサブモジュールが入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。認証情報などの秘密が無いことを確かめてから、サブモジュールをやめて中身を通常のファイルとしてコミットへ入れ、そのコミット以降で QA を凍結し直してください`,
+  },
+  {
+    paths: addedLinks,
+    reason: `--qa-sha ${qaSha} 以降にシンボリックリンクが Git に入っているため、リンク先の中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）`,
+  },
+  {
+    paths: addedSubmodules,
+    reason: `--qa-sha ${qaSha} 以降にサブモジュールが Git に入っているため、サブモジュールの中身が凍結時から変わっていないことを確かめられません。--qa-sha を外して実行しないでください。凍結し直さず、凍結の時の状態に戻してください（新しく要るものでも、通常のファイルとして足さずに、止めて人に確かめてください）`,
+  },
+];
 
 const verifyNoLinksOrSubmodules = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
-  scattered: QaScatteredConfigs,
+  frozenEntries: readonly GitTreeEntry[],
+  scatteredPaths: readonly string[],
 ): ResultAsync<void, QaFailure> =>
-  ResultAsync.combine([
-    collectPathsByMode(deps, cwd, scattered, ['ls-tree', '-r', '-z', qaSha]),
-    collectPathsByMode(deps, cwd, scattered, ['ls-files', '-s', '-z']),
-  ]).andThen(([frozen, tracked]) => {
+  readIndexEntries(deps, cwd).andThen((indexEntries) => {
+    const frozen = collectPathsByMode(frozenEntries, scatteredPaths);
+    const tracked = collectPathsByMode(indexEntries, scatteredPaths);
     const frozenPaths = [...frozen.links, ...frozen.submodules];
     const isAdded = (path: string): boolean => !frozenPaths.includes(path);
     const protectedDiff = newProtectedPaths([
@@ -931,13 +977,15 @@ const verifyNoLinksOrSubmodules = (
             category: 'guard_violation',
             code: 'tracked_link_or_submodule',
             phase: 'PREFLIGHT',
-            message: describeUntrackableEntries({
-              qaSha,
-              frozenLinks: newProtectedPaths(frozen.links),
-              frozenSubmodules: newProtectedPaths(frozen.submodules),
-              addedLinks: newProtectedPaths(tracked.links.filter(isAdded)),
-              addedSubmodules: newProtectedPaths(tracked.submodules.filter(isAdded)),
-            }),
+            message: joinReasons(
+              describeUntrackableEntries({
+                qaSha,
+                frozenLinks: newProtectedPaths(frozen.links),
+                frozenSubmodules: newProtectedPaths(frozen.submodules),
+                addedLinks: newProtectedPaths(tracked.links.filter(isAdded)),
+                addedSubmodules: newProtectedPaths(tracked.submodules.filter(isAdded)),
+              }),
+            ),
             protectedDiff,
           }),
         );
@@ -964,7 +1012,10 @@ const collectIndexTampering = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   paths: readonly string[],
-): ResultAsync<readonly string[], QaFailure> =>
+): ResultAsync<
+  { readonly tracked: readonly string[]; readonly hidden: readonly string[] },
+  QaFailure
+> =>
   runGitFields(deps, cwd, ['ls-files', '-z', '-v', '--', ...paths]).andThen((entries) => {
     const tracked = entries.map((entry) => ({
       tag: entry.slice(0, 1),
@@ -975,9 +1026,12 @@ const collectIndexTampering = (
     );
     const trackedPaths = [...new Set(tracked.map((entry) => entry.path))];
     return trackedPaths.length === 0
-      ? okAsync(flagged)
+      ? okAsync({ tracked: trackedPaths, hidden: flagged })
       : runGitFields(deps, cwd, ['check-attr', '-z', 'filter', '--', ...trackedPaths]).map(
-          (fields) => [...flagged, ...pickFilteredPaths(trackedPaths, fields)],
+          (fields) => ({
+            tracked: trackedPaths,
+            hidden: [...flagged, ...pickFilteredPaths(trackedPaths, fields)],
+          }),
         );
   });
 
@@ -1022,28 +1076,30 @@ const compareWithFrozen = Result.fromThrowable(
 );
 
 const collectContentChanges = (
-  deps: QaGuardDeps,
   cwd: DirectoryPath,
-  qaSha: QaSha,
-  paths: readonly string[],
-): ResultAsync<
-  { readonly edited: readonly string[]; readonly lineEndings: readonly string[] },
-  QaFailure
-> =>
-  runGitFields(deps, cwd, ['ls-tree', '-r', '-z', qaSha, '--', ...paths]).map((entries) => {
-    const compared = entries.map((entry) => {
-      const tabIndex = entry.indexOf('\t');
-      const path = entry.slice(tabIndex + 1);
-      const [mode = '', , id = ''] = entry.slice(0, tabIndex).split(' ');
-      return compareWithFrozen(cwd, path, { mode, id }).match(
-        (difference) => ({ path, difference }),
-        () => ({ path, difference: 'changed' as const }),
-      );
-    });
-    const listPaths = (expected: 'line_endings' | 'changed'): readonly string[] =>
-      compared.flatMap(({ path, difference }) => (difference === expected ? [path] : []));
-    return { edited: listPaths('changed'), lineEndings: listPaths('line_endings') };
-  });
+  entries: readonly GitTreeEntry[],
+): { readonly edited: readonly string[]; readonly lineEndings: readonly string[] } => {
+  const compared = entries.map(({ mode, id, path }) =>
+    compareWithFrozen(cwd, path, { mode, id }).match(
+      (difference) => ({ path, difference }),
+      () => ({ path, difference: 'changed' as const }),
+    ),
+  );
+  const listPaths = (expected: 'line_endings' | 'changed'): readonly string[] =>
+    compared.flatMap(({ path, difference }) => (difference === expected ? [path] : []));
+  return { edited: listPaths('changed'), lineEndings: listPaths('line_endings') };
+};
+
+const isMissingOnDisk = Result.fromThrowable(
+  (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) === undefined,
+  (cause) => cause,
+);
+
+const isOnDisk = (cwd: DirectoryPath, path: string): boolean =>
+  isMissingOnDisk(join(cwd, path)).match(
+    (isMissing) => !isMissing,
+    () => true,
+  );
 
 const LINE_ENDINGS_REASON =
   '保護対象の中身が、凍結の時と改行だけ違います（手元は CRLF です）。Git の設定か属性（core.autocrlf・eol=crlf など）による改行の変換が原因なら、凍結の時の中身に戻しても、凍結し直しても直りません。--qa-sha を外して実行しないでください。属性も設定も変えずに、止めて人に確かめてください（ルートの .gitattributes の末尾に * text=auto eol=lf を足してコミットし、止まったファイルを一度消してから取り出し直すと直ります。直らなければ、下の階層の .gitattributes か .git/info/attributes の指定が勝っています）';
@@ -1078,18 +1134,20 @@ const pickAliases = (
 const collectAliases = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  qaSha: QaSha,
+  snapshot: GitTreeSnapshot,
   protectedPaths: readonly string[],
 ): ResultAsync<
   { readonly frozen: readonly string[]; readonly added: readonly string[] },
   QaFailure
 > =>
   ResultAsync.combine([
-    listTreePaths(deps, cwd, qaSha),
     listFilePaths(deps, cwd, []),
     readRootNames(cwd).asyncAndThen((names) => okAsync(names)),
-  ]).map(([frozenPaths, indexPaths, rootNames]) => {
-    const frozen = pickAliases(frozenPaths, protectedPaths);
+  ]).map(([indexPaths, rootNames]) => {
+    const frozen = pickAliases(
+      snapshot.entries.map(({ path }) => path),
+      protectedPaths,
+    );
     const inGit = [...new Set([...frozen, ...pickAliases(indexPaths, protectedPaths)])];
     const onlyOnDisk = pickAliases(rootNames, protectedPaths).filter(
       (name) => !inGit.some((path) => path === name || path.startsWith(`${name}/`)),
@@ -1131,7 +1189,8 @@ const collectProtectedPathGroups = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
-  paths: readonly string[],
+  snapshot: GitTreeSnapshot,
+  protectedPaths: readonly string[],
 ): ResultAsync<
   {
     readonly changed: readonly string[];
@@ -1141,38 +1200,46 @@ const collectProtectedPathGroups = (
     readonly hiddenFromGit: readonly string[];
   },
   QaFailure
-> =>
-  ResultAsync.combine([
+> => {
+  const paths = protectedPaths.map((path) => `:(literal)${path}`);
+  const frozenEntries = snapshot.entries.filter(({ path }) =>
+    protectedPaths.some((protectedPath) => isInProtectedPath(path, protectedPath)),
+  );
+  const frozenPaths = frozenEntries.map(({ path }) => path);
+  return ResultAsync.combine([
     listDiffPaths(deps, cwd, [qaSha, '--', ...paths]),
     listFilePaths(deps, cwd, ['--others', '--exclude-standard', '--', ...paths]),
     collectIgnoredPaths(deps, cwd, paths),
     collectIndexTampering(deps, cwd, paths),
-    collectContentChanges(deps, cwd, qaSha, paths),
-  ]).map(([diffPaths, untracked, ignored, hiddenFromGit, contentChanges]) => {
+  ]).map(([diffPaths, untracked, ignored, { tracked, hidden }]) => {
+    const contentChanges = collectContentChanges(cwd, frozenEntries);
     const notInIndex = [...untracked, ...ignored];
-    const reported = [...notInIndex, ...hiddenFromGit];
+    const reported = [...notInIndex, ...hidden];
+    const added = tracked.filter((path) => !frozenPaths.includes(path) && isOnDisk(cwd, path));
     return {
       changed: [
         ...diffPaths.filter((path) => !notInIndex.includes(path)),
-        ...contentChanges.edited.filter((path) => !reported.includes(path)),
+        ...[...contentChanges.edited, ...added].filter((path) => !reported.includes(path)),
       ],
       lineEndings: contentChanges.lineEndings.filter(
         (path) => !reported.includes(path) && !diffPaths.includes(path),
       ),
-      removedFromGit: notInIndex.filter((path) => diffPaths.includes(path)),
-      outsideGit: notInIndex.filter((path) => !diffPaths.includes(path)),
-      hiddenFromGit,
+      removedFromGit: notInIndex.filter((path) => frozenPaths.includes(path)),
+      outsideGit: notInIndex.filter((path) => !frozenPaths.includes(path)),
+      hiddenFromGit: hidden,
     };
   });
+};
 
 const verifyProtectedE2e = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
+  snapshot: GitTreeSnapshot,
 ): ResultAsync<void, QaFailure> =>
   ResultAsync.combine([
-    collectProtectedPathGroups(deps, cwd, qaSha, [QA_E2E_ROOT]),
-    collectAliases(deps, cwd, qaSha, [QA_E2E_ROOT]),
+    collectProtectedPathGroups(deps, cwd, qaSha, snapshot, [QA_E2E_ROOT]),
+    collectAliases(deps, cwd, snapshot, [QA_E2E_ROOT]),
   ]).andThen(([groups, aliases]) => {
     const changed = newProtectedPaths([
       ...groups.changed,
@@ -1316,88 +1383,87 @@ const verifyProtectedConfig = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
+  snapshot: GitSnapshot,
   scattered: QaScatteredConfigs,
 ): ResultAsync<void, QaFailure> =>
   ResultAsync.combine([
-    collectProtectedPathGroups(deps, cwd, qaSha, [
+    collectProtectedPathGroups(deps, cwd, qaSha, snapshot, [
       ...PROTECTED_CONFIG_PATHS,
-      ...scattered.paths.map((path) => `:(literal)${path}`),
+      ...scattered.paths,
     ]),
-    collectAliases(deps, cwd, qaSha, ['package.json', ...PROTECTED_CONFIG_PATHS]),
-  ]).andThen(([groups, aliases]) =>
-    runGit(deps, cwd, ['show', `${qaSha}:package.json`]).andThen((shown) => {
-      const baseline = shown.ok ? shown.stdout : null;
-      const current = readText(join(cwd, 'package.json')).match(
-        (text) => text,
-        () => null,
-      );
-      const changed = newProtectedPaths([
-        ...groups.changed,
-        ...diffProtectedPackageJson({ baseline, current }),
-      ]);
-      const lineEndings = newProtectedPaths(groups.lineEndings);
-      const removedFromGit = newProtectedPaths(groups.removedFromGit);
-      const outsideGit = newProtectedPaths([
-        ...groups.outsideGit,
-        ...scattered.notFrozen.filter(
-          (path) => !groups.changed.includes(path) && existsSync(join(cwd, path)),
-        ),
-      ]);
-      const hiddenFromGit = newProtectedPaths(groups.hiddenFromGit);
-      const frozenAliases = newProtectedPaths([...aliases.frozen, ...scattered.frozenAliases]);
-      const addedAliases = newProtectedPaths([...aliases.added, ...scattered.addedAliases]);
-      const hiddenEntries = newProtectedPaths(
-        PROTECTED_CONFIG_PATHS.flatMap((path) => collectHiddenEntries(cwd, path)),
-      );
-      const protectedDiff = newProtectedPaths([
-        ...changed,
-        ...lineEndings,
-        ...removedFromGit,
-        ...outsideGit,
-        ...hiddenFromGit,
-        ...frozenAliases,
-        ...addedAliases,
-        ...hiddenEntries,
-      ]);
-      return protectedDiff.length === 0
-        ? okAsync(undefined)
-        : errAsync(
-            newQaFailure({
-              category: 'guard_violation',
-              code: 'protected_config_modified',
-              phase: 'PREFLIGHT',
-              message: describeProtectedConfigViolation({
-                qaSha,
-                changed,
-                lineEndings,
-                removedFromGit,
-                outsideGit,
-                hiddenFromGit,
-                frozenAliases,
-                addedAliases,
-                hiddenEntries,
-              }),
-              protectedDiff,
+    collectAliases(deps, cwd, snapshot, ['package.json', ...PROTECTED_CONFIG_PATHS]),
+  ]).andThen(([groups, aliases]) => {
+    const current = readText(join(cwd, 'package.json')).match(
+      (text) => text,
+      () => null,
+    );
+    const changed = newProtectedPaths([
+      ...groups.changed,
+      ...diffProtectedPackageJson({ baseline: snapshot.packageJson, current }),
+    ]);
+    const lineEndings = newProtectedPaths(groups.lineEndings);
+    const removedFromGit = newProtectedPaths(groups.removedFromGit);
+    const outsideGit = newProtectedPaths([
+      ...groups.outsideGit,
+      ...scattered.notFrozen.filter(
+        (path) => !groups.changed.includes(path) && existsSync(join(cwd, path)),
+      ),
+    ]);
+    const hiddenFromGit = newProtectedPaths(groups.hiddenFromGit);
+    const frozenAliases = newProtectedPaths([...aliases.frozen, ...scattered.frozenAliases]);
+    const addedAliases = newProtectedPaths([...aliases.added, ...scattered.addedAliases]);
+    const hiddenEntries = newProtectedPaths(
+      PROTECTED_CONFIG_PATHS.flatMap((path) => collectHiddenEntries(cwd, path)),
+    );
+    const protectedDiff = newProtectedPaths([
+      ...changed,
+      ...lineEndings,
+      ...removedFromGit,
+      ...outsideGit,
+      ...hiddenFromGit,
+      ...frozenAliases,
+      ...addedAliases,
+      ...hiddenEntries,
+    ]);
+    return protectedDiff.length === 0
+      ? okAsync(undefined)
+      : errAsync(
+          newQaFailure({
+            category: 'guard_violation',
+            code: 'protected_config_modified',
+            phase: 'PREFLIGHT',
+            message: describeProtectedConfigViolation({
+              qaSha,
+              changed,
+              lineEndings,
+              removedFromGit,
+              outsideGit,
+              hiddenFromGit,
+              frozenAliases,
+              addedAliases,
+              hiddenEntries,
             }),
-          );
-    }),
-  );
+            protectedDiff,
+          }),
+        );
+  });
 
-const pickForbiddenQaArtifacts = (paths: readonly string[]): readonly string[] =>
-  paths.filter((path) =>
-    FORBIDDEN_QA_ARTIFACT_PATHS.some((artifact) => isProtectedOrAlias(path, artifact)),
-  );
+const isForbiddenArtifact = (path: string): boolean =>
+  FORBIDDEN_QA_ARTIFACT_PATHS.some((artifact) => isProtectedOrAlias(path, artifact));
+
+const collectForbiddenPaths = (entries: readonly GitTreeEntry[]): readonly string[] =>
+  entries.map(({ path }) => path).filter(isForbiddenArtifact);
 
 const verifyForbiddenQaArtifacts = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
+  { frozen, head }: GitTreePair,
 ): ResultAsync<void, QaFailure> =>
-  ResultAsync.combine([
-    listTreePaths(deps, cwd, qaSha).map(pickForbiddenQaArtifacts),
-    listFilePaths(deps, cwd, []).map(pickForbiddenQaArtifacts),
-    listTreePaths(deps, cwd, 'HEAD').map(pickForbiddenQaArtifacts),
-  ]).andThen(([frozenPaths, indexPaths, headPaths]) => {
+  readIndexEntries(deps, cwd).andThen((indexEntries) => {
+    const frozenPaths = collectForbiddenPaths(frozen.entries);
+    const indexPaths = collectForbiddenPaths(indexEntries);
+    const headPaths = collectForbiddenPaths(head.entries);
     const trackedPaths = [...indexPaths, ...headPaths];
     const protectedDiff = newProtectedPaths([...frozenPaths, ...trackedPaths]);
     if (protectedDiff.length === 0) {
@@ -1418,19 +1484,353 @@ const verifyForbiddenQaArtifacts = (
     );
   });
 
+const readHeadCommit = (deps: QaGuardDeps, cwd: DirectoryPath): ResultAsync<string, QaFailure> => {
+  const args = ['rev-parse', '--verify', 'HEAD^{commit}'];
+  return runGit(deps, cwd, args).andThen((result) =>
+    result.ok ? okAsync(result.stdout) : errAsync(gitFailure(args, result)),
+  );
+};
+
+const FETCH_PARENT_NAME = '.keel';
+
+const newFetchFailure = (qaSha: QaSha, error: IsolatedFetchError): QaFailure =>
+  newQaFailure({
+    category: 'infra_error',
+    code: 'git_failed',
+    phase: 'PREFLIGHT',
+    message:
+      error.kind === 'FetchRejected'
+        ? `--qa-sha ${qaSha} と HEAD を、手元の Git から別の場所へ取り寄せられないため、確かめられません（手元の Git の中身が壊れているか、差し替えられているか、足りません。--filter を付けて一部だけを取った clone も、足りないので止まります）。--qa-sha を外して実行しないでください。やり直さず、凍結し直さず、手元の Git も直さずに、止めて人に確かめてください: ${error.message}`
+        : `--qa-sha ${qaSha} と HEAD を、手元の Git から別の場所へ取り寄せて確かめる準備ができません。--qa-sha を外して実行しないでください: ${error.message}`,
+  });
+
+const verifyFetchedAncestor = (
+  deps: QaGuardDeps,
+  gitDir: DirectoryPath,
+  commits: { readonly frozen: GitCommitId; readonly head: GitCommitId },
+): ResultAsync<void, QaFailure> => {
+  const args = ['merge-base', '--is-ancestor', commits.frozen, commits.head];
+  return runGit(deps, gitDir, args).andThen((result) => {
+    if (result.ok) {
+      return okAsync(undefined);
+    }
+    return errAsync(
+      result.exitCode === 1
+        ? newQaFailure({
+            category: 'guard_violation',
+            code: 'qa_sha_not_ancestor',
+            phase: 'PREFLIGHT',
+            message: `手元の Git から別の場所へ取り寄せた履歴では、--qa-sha ${commits.frozen} は HEAD（${commits.head}）の祖先ではありません（info/grafts や commit-graph で、手元の履歴だけがつなぎ替えられている疑い）。--qa-sha を外して実行しないでください。凍結し直さず、止めて人に確かめてください`,
+          })
+        : gitFailure(args, result),
+    );
+  });
+};
+
+const readCommittedPackageJson = (
+  deps: QaGuardDeps,
+  gitDir: DirectoryPath,
+  commit: QaSha | GitCommitId,
+  entries: readonly GitTreeEntry[],
+): ResultAsync<string | null, QaFailure> => {
+  const isReadable = entries.some(
+    ({ mode, path }) => isInProtectedPath(path, 'package.json') && mode !== SUBMODULE_MODE,
+  );
+  if (!isReadable) {
+    return okAsync(null);
+  }
+  const args = ['cat-file', '-p', `${commit}:package.json`];
+  return runGit(deps, gitDir, args).andThen((result) =>
+    result.ok ? okAsync(result.stdout) : errAsync(gitFailure(args, result)),
+  );
+};
+
+const readSnapshot = (
+  deps: QaGuardDeps,
+  gitDir: DirectoryPath,
+  commit: GitCommitId,
+): ResultAsync<GitSnapshot, QaFailure> =>
+  readTreeEntries(deps, gitDir, commit).andThen((entries) =>
+    readCommittedPackageJson(deps, gitDir, commit, entries).map((packageJson) => ({
+      entries,
+      packageJson,
+    })),
+  );
+
+const readSnapshotPair = (
+  deps: QaGuardDeps,
+  gitDir: DirectoryPath,
+  commits: { readonly frozen: GitCommitId; readonly head: GitCommitId },
+): ResultAsync<GitSnapshotPair, QaFailure> =>
+  ResultAsync.combine([
+    readSnapshot(deps, gitDir, commits.frozen),
+    readSnapshot(deps, gitDir, commits.head),
+    runGitFields(deps, gitDir, [
+      'diff-tree',
+      '-r',
+      '-z',
+      '--no-renames',
+      '--name-only',
+      '--line-prefix=/',
+      commits.frozen,
+      commits.head,
+    ]).map(removeLinePrefixes),
+  ]).map(([frozen, head, changed]) => ({ frozen, head, changed }));
+
+const isProtectedConfigChange = (path: string): boolean =>
+  PROTECTED_CONFIG_PATHS.some((protectedPath) => isInProtectedPath(path, protectedPath)) ||
+  (isNamedAnywhere(path) && !isNameAlias(path));
+
+const isConfigAlias = (path: string): boolean =>
+  ['package.json', ...PROTECTED_CONFIG_PATHS].some((protectedPath) =>
+    isAlias(path, protectedPath),
+  ) ||
+  (isNamedAnywhere(path) && isNameAlias(path));
+
+const splitByOrigin = (
+  commits: GitSnapshotPair,
+  isTarget: (entry: GitTreeEntry) => boolean,
+): { readonly frozen: readonly QaFilePath[]; readonly added: readonly QaFilePath[] } => {
+  const listPaths = ({ entries }: GitSnapshot): readonly QaFilePath[] =>
+    newProtectedPaths(entries.filter(isTarget).map(({ path }) => path));
+  const frozen = listPaths(commits.frozen);
+  return { frozen, added: listPaths(commits.head).filter((path) => !frozen.includes(path)) };
+};
+
+export const compareFetchedCommits = (
+  qaSha: QaSha,
+  commits: GitSnapshotPair,
+): Result<void, QaFailure> => {
+  const links = splitByOrigin(
+    commits,
+    ({ mode, path }) => mode === SYMLINK_MODE && isGuardedFromLinks(path),
+  );
+  const submodules = splitByOrigin(
+    commits,
+    ({ mode, path }) => mode === SUBMODULE_MODE && isGuardedFromLinks(path),
+  );
+  const e2eAliases = splitByOrigin(commits, ({ path }) => isAlias(path, QA_E2E_ROOT));
+  const configAliases = splitByOrigin(commits, ({ path }) => isConfigAlias(path));
+  const artifacts = splitByOrigin(commits, ({ path }) => isForbiddenArtifact(path));
+  const isArtifactInHead = commits.head.entries.some(({ path }) => isForbiddenArtifact(path));
+  const checks: readonly {
+    readonly code: QaGuardErrorCode;
+    readonly reasons: readonly { readonly paths: readonly QaFilePath[]; readonly reason: string }[];
+  }[] = [
+    {
+      code: 'tracked_link_or_submodule',
+      reasons: describeUntrackableEntries({
+        qaSha,
+        frozenLinks: links.frozen,
+        frozenSubmodules: submodules.frozen,
+        addedLinks: links.added,
+        addedSubmodules: submodules.added,
+      }),
+    },
+    {
+      code: 'protected_e2e_modified',
+      reasons: [
+        {
+          paths: newProtectedPaths(
+            commits.changed.filter((path) => isInProtectedPath(path, QA_E2E_ROOT)),
+          ),
+          reason: `HEAD のコミットに入っている ${QA_E2E_ROOT}/ が、凍結したコミット（--qa-sha ${qaSha}）と違います。--qa-sha を外して実行しないでください。手元のファイルだけでなく、コミットの中身も凍結の時に戻してください`,
+        },
+        ...describeAliases({
+          qaSha,
+          frozenAliases: e2eAliases.frozen,
+          addedAliases: e2eAliases.added,
+        }),
+      ],
+    },
+    {
+      code: 'protected_config_modified',
+      reasons: [
+        {
+          paths: newProtectedPaths([
+            ...commits.changed.filter(isProtectedConfigChange),
+            ...diffProtectedPackageJson({
+              baseline: commits.frozen.packageJson,
+              current: commits.head.packageJson,
+            }),
+          ]),
+          reason: `HEAD のコミットに入っている保護された設定が、凍結したコミット（--qa-sha ${qaSha}）と違います。--qa-sha を外して実行しないでください。意図していない変更なら、手元のファイルだけでなく、コミットの中身も凍結の時に戻してください。意図した変更なら、認証情報などの秘密が無いことを確かめてからコミットへ入れ、そのコミット以降で QA を凍結し直してください`,
+        },
+        ...describeAliases({
+          qaSha,
+          frozenAliases: configAliases.frozen,
+          addedAliases: configAliases.added,
+        }),
+      ],
+    },
+    {
+      code: 'forbidden_qa_artifact_tracked',
+      reasons: [
+        {
+          paths: [...artifacts.frozen, ...artifacts.added],
+          reason: isArtifactInHead
+            ? 'QA ワークツリーの成果物が Git にコミットされています（コミットから除外してください）'
+            : `--qa-sha ${qaSha} に QA ワークツリーの成果物が含まれています（成果物を含まないコミットで --qa-sha を取り直してください）`,
+        },
+      ],
+    },
+  ];
+  const violation = checks.find(({ reasons }) => reasons.some(({ paths }) => paths.length > 0));
+  return violation === undefined
+    ? ok(undefined)
+    : err(
+        newQaFailure({
+          category: 'guard_violation',
+          code: violation.code,
+          phase: 'PREFLIGHT',
+          message: joinReasons(violation.reasons),
+          protectedDiff: newProtectedPaths(violation.reasons.flatMap(({ paths }) => paths)),
+        }),
+      );
+};
+
+const isLink = Result.fromThrowable(
+  (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true,
+  (cause) => cause,
+);
+
+const newFetchParentDir = (cwd: DirectoryPath, qaSha: QaSha): Result<DirectoryPath, QaFailure> => {
+  const path = join(cwd, FETCH_PARENT_NAME);
+  return isLink(path)
+    .mapErr(describeCause)
+    .andThen((linked) =>
+      linked
+        ? err(
+            'シンボリックリンクなので、一時のリポジトリがリンク先に作られます。リンクを消さずに、止めて人に確かめてください',
+          )
+        : ensureDirectory(path).mapErr(describeCause),
+    )
+    .andThen(() => validateZodSchema(DirectoryPathSchema, path).mapErr(describeCause))
+    .mapErr((reason) =>
+      newFetchFailure(qaSha, {
+        kind: 'WorkspaceFailed',
+        message: `${FETCH_PARENT_NAME}/ を作れません: ${reason}`,
+      }),
+    );
+};
+
+const pickCommitPair = ([frozen, head]: readonly GitCommitId[]): Result<
+  { readonly frozen: GitCommitId; readonly head: GitCommitId },
+  IsolatedFetchError
+> =>
+  frozen === undefined || head === undefined
+    ? err({ kind: 'InvalidCommits', message: '比べるコミットが 2 つそろいません' })
+    : ok({ frozen, head });
+
+const newSnapshotFailure = (failure: QaFailure): GitSnapshotFailure<QaFailure> => ({
+  failure,
+  isHistorySuspect: failure.code === 'qa_sha_not_ancestor',
+});
+
+export const readFetchedCommits = (
+  { cwd, qaSha }: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
+  deps: QaGuardDeps,
+): ResultAsync<GitSnapshotPair, GitSnapshotFailure<QaFailure>> =>
+  newFetchParentDir(cwd, qaSha)
+    .asyncAndThen((parentDir) =>
+      readHeadCommit(deps, cwd).map((headSha) => ({ parentDir, headSha })),
+    )
+    .mapErr(newSnapshotFailure)
+    .andThen(({ parentDir, headSha }) =>
+      fetchCommitsIsolated({ source: cwd, commits: [qaSha, headSha], parentDir }, deps).mapErr(
+        (error) => ({
+          failure: newFetchFailure(qaSha, error),
+          isHistorySuspect: error.kind === 'FetchRejected',
+        }),
+      ),
+    )
+    .andThen(({ repository, commits }) => {
+      const isolated: QaGuardDeps = { exec: newIsolatedExec(deps.exec, repository) };
+      return pickCommitPair(commits)
+        .mapErr((error) => newFetchFailure(qaSha, error))
+        .asyncAndThen((pair) =>
+          verifyFetchedAncestor(isolated, repository.gitDir, pair).andThen(() =>
+            readSnapshotPair(isolated, repository.gitDir, pair),
+          ),
+        )
+        .orTee(() => removeIsolatedRepository(repository))
+        .andThen((snapshots) =>
+          removeIsolatedRepository(repository)
+            .map(() => snapshots)
+            .mapErr((error) => newFetchFailure(qaSha, error)),
+        )
+        .mapErr(newSnapshotFailure);
+    });
+
+const verifyWorkingCopy = (
+  { cwd, qaSha }: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
+  { frozen, head }: GitTreePair,
+  deps: QaGuardDeps,
+  readPackageJson: () => ResultAsync<GitSnapshot['packageJson'], QaFailure>,
+): ResultAsync<QaScatteredConfigs, QaFailure> =>
+  collectScatteredConfigs(deps, cwd, frozen).andThen((scattered) =>
+    verifyNoLinksOrSubmodules(deps, cwd, qaSha, frozen.entries, scattered.paths)
+      .andThen(() => verifyProtectedE2e(deps, cwd, qaSha, frozen))
+      .andThen(readPackageJson)
+      .andThen((packageJson) =>
+        verifyProtectedConfig(deps, cwd, qaSha, { ...frozen, packageJson }, scattered),
+      )
+      .andThen(() => verifyForbiddenQaArtifacts(deps, cwd, qaSha, { frozen, head }))
+      .map(() => scattered),
+  );
+
+const isOnlyHiddenEntries = ({ message, protectedDiff }: QaFailure): boolean =>
+  message ===
+  joinReasons([{ paths: newProtectedPaths(protectedDiff), reason: HIDDEN_ENTRIES_REASON }]);
+
+const reportFetchFailure = (
+  params: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
+  deps: QaGuardDeps,
+  { failure, isHistorySuspect }: GitSnapshotFailure<QaFailure>,
+): ResultAsync<never, QaFailure> =>
+  ResultAsync.combine([
+    readTreeEntries(deps, params.cwd, params.qaSha),
+    readTreeEntries(deps, params.cwd, 'HEAD'),
+  ])
+    .andThen(([frozen, head]) =>
+      verifyWorkingCopy(
+        params,
+        { frozen: { entries: frozen }, head: { entries: head } },
+        deps,
+        () => readCommittedPackageJson(deps, params.cwd, params.qaSha, frozen),
+      ),
+    )
+    .mapErr((violation) => {
+      if (violation.category !== 'guard_violation') {
+        return failure;
+      }
+      return isHistorySuspect && !isOnlyHiddenEntries(violation)
+        ? {
+            ...violation,
+            message: `${failure.message} / 手元の Git が答えた範囲では、次の違反も見えます（この違反の案内に「凍結し直してください」とあっても、人が確かめるまで凍結し直さないでください）: ${violation.message}`,
+          }
+        : violation;
+    })
+    .andThen(() => errAsync(failure));
+
 export const verifyQaShaGuards = (
   params: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
   deps: QaGuardDeps,
 ): ResultAsync<QaShaGuardReport, QaFailure> =>
   verifyProjectAtGitRoot(deps, params.cwd)
     .andThen(() => verifyAncestor(deps, params.cwd, params.qaSha))
-    .andThen(() => collectScatteredConfigs(deps, params.cwd, params.qaSha))
-    .andThen((scattered) =>
-      verifyNoLinksOrSubmodules(deps, params.cwd, params.qaSha, scattered)
-        .andThen(() => verifyProtectedE2e(deps, params.cwd, params.qaSha))
-        .andThen(() => verifyProtectedConfig(deps, params.cwd, params.qaSha, scattered))
-        .andThen(() => verifyForbiddenQaArtifacts(deps, params.cwd, params.qaSha))
-        .andThen(() => verifyDiscoveryCompleted(scattered)),
+    .andThen(() =>
+      readFetchedCommits(params, deps).orElse((failure) =>
+        reportFetchFailure(params, deps, failure),
+      ),
+    )
+    .andThen((commits) =>
+      verifyWorkingCopy(params, commits, deps, () => okAsync(commits.frozen.packageJson)).andThen(
+        (scattered) =>
+          compareFetchedCommits(params.qaSha, commits).andThen(() =>
+            verifyDiscoveryCompleted(scattered),
+          ),
+      ),
     )
     .map(() => ({ qaSha: params.qaSha, protectedDiff: [] }));
 
