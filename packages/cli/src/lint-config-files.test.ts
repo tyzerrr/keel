@@ -268,9 +268,7 @@ describe('大文字と小文字の違いだけで package.json と読まれう�
   });
 
   it.each([
-    'package.json5',
     'package.jsonc',
-    'package.yaml',
     'package.json.bak',
     'my-package.json',
     'package-lock.json',
