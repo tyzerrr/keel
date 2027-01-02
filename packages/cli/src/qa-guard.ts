@@ -18,6 +18,7 @@ import {
   fetchCommitsIsolated,
   newIsolatedExec,
   removeIsolatedRepository,
+  UNSUPPORTED_GIT_REASON,
 } from './git-fetch-isolated.ts';
 import type {
   GitCommitId,
@@ -26,6 +27,8 @@ import type {
   GitSnapshotListingArgs,
   GitSnapshotPair,
   GitTreeEntry,
+  GitTreePair,
+  GitTreeSnapshot,
   IsolatedFetchError,
 } from './git-fetch-isolated.type.ts';
 import {
@@ -566,6 +569,18 @@ export const GIT_ISOLATION_ARGS: readonly string[] = [
   'core.fsmonitor=false',
 ];
 
+const NO_LAZY_FETCH = '--no-lazy-fetch';
+
+const GUARD_GIT_ARGS: readonly string[] = [
+  '--no-pager',
+  NO_LAZY_FETCH,
+  '--no-replace-objects',
+  '-c',
+  'core.fsmonitor=false',
+];
+
+const GIT_USAGE_EXIT_CODE = 129;
+
 const runGit = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
@@ -574,7 +589,7 @@ const runGit = (
   validateZodSchema(ExecParamsSchema, {
     name: 'git',
     command: 'git',
-    args: [...GIT_ISOLATION_ARGS, ...args],
+    args: [...GUARD_GIT_ARGS, ...args],
     cwd,
     timeoutMs: GIT_TIMEOUT_MS,
   })
@@ -602,7 +617,10 @@ const gitFailure = (args: readonly string[], result: CheckResult): QaFailure =>
     category: 'infra_error',
     code: 'git_failed',
     phase: 'PREFLIGHT',
-    message: `git ${args.join(' ')} が失敗しました (exit ${result.exitCode}): ${result.stderr}`,
+    message:
+      result.exitCode === GIT_USAGE_EXIT_CODE && result.stderr.includes(NO_LAZY_FETCH)
+        ? `${UNSUPPORTED_GIT_REASON}。--qa-sha を外して実行しないでください（今の Git は ${NO_LAZY_FETCH} を受け付けません）`
+        : `git ${args.join(' ')} が失敗しました (exit ${result.exitCode}): ${result.stderr}`,
   });
 
 const runGitListing = (
@@ -859,7 +877,7 @@ const verifyDiscoveryCompleted = ({
 const collectScatteredConfigs = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  frozen: GitSnapshot,
+  frozen: GitTreeSnapshot,
 ): ResultAsync<QaScatteredConfigs, QaFailure> =>
   ResultAsync.combine([
     listFilePathsWithWarning(deps, cwd, []),
@@ -1116,7 +1134,7 @@ const pickAliases = (
 const collectAliases = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
-  snapshot: GitSnapshot,
+  snapshot: GitTreeSnapshot,
   protectedPaths: readonly string[],
 ): ResultAsync<
   { readonly frozen: readonly string[]; readonly added: readonly string[] },
@@ -1171,7 +1189,7 @@ const collectProtectedPathGroups = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
-  snapshot: GitSnapshot,
+  snapshot: GitTreeSnapshot,
   protectedPaths: readonly string[],
 ): ResultAsync<
   {
@@ -1217,7 +1235,7 @@ const verifyProtectedE2e = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
-  snapshot: GitSnapshot,
+  snapshot: GitTreeSnapshot,
 ): ResultAsync<void, QaFailure> =>
   ResultAsync.combine([
     collectProtectedPathGroups(deps, cwd, qaSha, snapshot, [QA_E2E_ROOT]),
@@ -1440,7 +1458,7 @@ const verifyForbiddenQaArtifacts = (
   deps: QaGuardDeps,
   cwd: DirectoryPath,
   qaSha: QaSha,
-  { frozen, head }: Omit<GitSnapshotPair, 'changed'>,
+  { frozen, head }: GitTreePair,
 ): ResultAsync<void, QaFailure> =>
   readIndexEntries(deps, cwd).andThen((indexEntries) => {
     const frozenPaths = collectForbiddenPaths(frozen.entries);
@@ -1512,7 +1530,7 @@ const verifyFetchedAncestor = (
 const readCommittedPackageJson = (
   deps: QaGuardDeps,
   gitDir: DirectoryPath,
-  commit: QaSha | GitCommitId | 'HEAD',
+  commit: QaSha | GitCommitId,
   entries: readonly GitTreeEntry[],
 ): ResultAsync<string | null, QaFailure> => {
   const isReadable = entries.some(
@@ -1530,7 +1548,7 @@ const readCommittedPackageJson = (
 const readSnapshot = (
   deps: QaGuardDeps,
   gitDir: DirectoryPath,
-  commit: QaSha | GitCommitId | 'HEAD',
+  commit: GitCommitId,
 ): ResultAsync<GitSnapshot, QaFailure> =>
   readTreeEntries(deps, gitDir, commit).andThen((entries) =>
     readCommittedPackageJson(deps, gitDir, commit, entries).map((packageJson) => ({
@@ -1746,14 +1764,18 @@ export const readFetchedCommits = (
 
 const verifyWorkingCopy = (
   { cwd, qaSha }: { readonly cwd: DirectoryPath; readonly qaSha: QaSha },
-  commits: Omit<GitSnapshotPair, 'changed'>,
+  { frozen, head }: GitTreePair,
   deps: QaGuardDeps,
+  readPackageJson: () => ResultAsync<GitSnapshot['packageJson'], QaFailure>,
 ): ResultAsync<QaScatteredConfigs, QaFailure> =>
-  collectScatteredConfigs(deps, cwd, commits.frozen).andThen((scattered) =>
-    verifyNoLinksOrSubmodules(deps, cwd, qaSha, commits.frozen.entries, scattered.paths)
-      .andThen(() => verifyProtectedE2e(deps, cwd, qaSha, commits.frozen))
-      .andThen(() => verifyProtectedConfig(deps, cwd, qaSha, commits.frozen, scattered))
-      .andThen(() => verifyForbiddenQaArtifacts(deps, cwd, qaSha, commits))
+  collectScatteredConfigs(deps, cwd, frozen).andThen((scattered) =>
+    verifyNoLinksOrSubmodules(deps, cwd, qaSha, frozen.entries, scattered.paths)
+      .andThen(() => verifyProtectedE2e(deps, cwd, qaSha, frozen))
+      .andThen(readPackageJson)
+      .andThen((packageJson) =>
+        verifyProtectedConfig(deps, cwd, qaSha, { ...frozen, packageJson }, scattered),
+      )
+      .andThen(() => verifyForbiddenQaArtifacts(deps, cwd, qaSha, { frozen, head }))
       .map(() => scattered),
   );
 
@@ -1767,10 +1789,17 @@ const reportFetchFailure = (
   { failure, isHistorySuspect }: GitSnapshotFailure<QaFailure>,
 ): ResultAsync<never, QaFailure> =>
   ResultAsync.combine([
-    readSnapshot(deps, params.cwd, params.qaSha),
-    readSnapshot(deps, params.cwd, 'HEAD'),
+    readTreeEntries(deps, params.cwd, params.qaSha),
+    readTreeEntries(deps, params.cwd, 'HEAD'),
   ])
-    .andThen(([frozen, head]) => verifyWorkingCopy(params, { frozen, head }, deps))
+    .andThen(([frozen, head]) =>
+      verifyWorkingCopy(
+        params,
+        { frozen: { entries: frozen }, head: { entries: head } },
+        deps,
+        () => readCommittedPackageJson(deps, params.cwd, params.qaSha, frozen),
+      ),
+    )
     .mapErr((violation) => {
       if (violation.category !== 'guard_violation') {
         return failure;
@@ -1796,10 +1825,11 @@ export const verifyQaShaGuards = (
       ),
     )
     .andThen((commits) =>
-      verifyWorkingCopy(params, commits, deps).andThen((scattered) =>
-        compareFetchedCommits(params.qaSha, commits).andThen(() =>
-          verifyDiscoveryCompleted(scattered),
-        ),
+      verifyWorkingCopy(params, commits, deps, () => okAsync(commits.frozen.packageJson)).andThen(
+        (scattered) =>
+          compareFetchedCommits(params.qaSha, commits).andThen(() =>
+            verifyDiscoveryCompleted(scattered),
+          ),
       ),
     )
     .map(() => ({ qaSha: params.qaSha, protectedDiff: [] }));

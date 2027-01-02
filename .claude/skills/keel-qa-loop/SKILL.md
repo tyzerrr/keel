@@ -73,7 +73,7 @@ description: >-
 
 - **ゴール**: 対象 PR を「実装とレビューが済んだ状態」から「QA に合格し QA スイート PR のレビュー指摘も解消した状態（`passed` / `passed_with_pending`）、または人間の判断待ち項目だけが残った状態」まで運ぶ。
 - **CLI による決定的判定（「決定的な処理は CLI、判断だけ Agent」）**: 合否や分岐はすべて `keel` CLI の出力（`keel verify --json` の `ok`、`keel qa run --json` の `exitCode`・`category`・`coverage`、`keel qa report --json` の `verdict`）だけで決める。推測で先へ進まない。
-- **マージ・ラベル操作をしない**: 合格しても PR のマージは人間の明示的な指示があるときだけ行う。PR ラベルも一切変更しない（`risk/*` と `mergable` はレビュー側が管理するため。QA の機械可読な証跡は対象 PR コメント 1 行目の `<!-- keel-qa run=<runId> tested=<sha> qa-sha=<qaSha> pr-head=<headRefOid> -->` で残す）。
+- **マージ・ラベル操作をしない**: 合格しても PR のマージは人間の明示的な指示があるときだけ行う。PR ラベルも一切変更しない（`risk/*` と `mergable` はレビュー側が管理するため。QA の結果は、対象 PR のコメントの 1 行目の印 `<!-- keel-qa v=2 run=<runId> tested=<sha> qa-sha=<qaSha> pr=<PR番号> pr-head=<headRefOid> delta=... verdict=... attempts=... flaky=... first-fail=... evidence=... dropped=... -->` と、Release に上げた証跡で残す）。
 
 ## 2. 登場する役割と情報境界
 
@@ -168,6 +168,16 @@ L0 準備 → L1 QA ラウンド → L2 公開の確認 → L3 分岐
 - **公開すべきコミットがある場合（返却が `未作成`、または返却が `変更なし` だが開始コミットが未公開だった場合）**: §7 の「push の前の確認」を通ってから、QA ブランチを push し、直前の土台ブランチを `--base` にして QA スイート PR を作成する（`QA_SHA` が開始コミットと同じでも扱いは同じ）。`.keel/qa-notes.md` の 1 行目の `未作成`（または誤って書かれた `変更なし`）を作成した PR の番号（`#<PR番号>`）に書き換え、`pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --post-pr <対象PR番号> --json` で投稿する（QA ワーカーがすでに投稿していた場合も、書き換えた notes で再投稿する）。
 - **L1 が「変更なし」（開始コミットが公開済み）の 1 だった場合**（投稿をオーケストレーターが行う指定のとき）: QA スイート PR は作らない。`.keel/qa-notes.md` の 1 行目の `変更なし` を公開済みの最新のスイート PR の番号（`#<PR番号>`。スイート PR がまだ 1 つも無い場合は `変更なし` のまま）に書き換え、`pnpm exec keel qa report --run <runId> --notes .keel/qa-notes.md --post-pr <対象PR番号> --json` で投稿する。
 - 投稿が `coverage_incomplete` で拒否された場合は L6 Step 3 と同じく扱う。`pr_lookup_failed` や `pr_head_not_tested` で拒否された場合（QA ワーカーが `pr_head_not_tested` で未投稿返却した場合を含む）は、§4 冒頭の「ループの途中で対象 PR の head が進んだ場合」の規則に従う。
+- **証跡か試行の記録が理由で、投稿が断られた場合**（L3・L6・L7 の投稿でも同じ）: 出力 JSON の `error.code` で分ける。どのコードでも、コメントは付いていない。
+
+  | `error.code`（終了コード） | 意味 | すること |
+  |---|---|---|
+  | `attempts_unverifiable`（`2`） | 同じコミットで何回流したかを、記録から確かめられない | 実行の記録を消さない。`error.message` のとおりに、`--qa-sha` を付けて、流し直すか新しいコミットで実行するか、実行記録の保存先を読めるようにする（報告が壊れた実行は、同じコミットで流し直しても、また断られる。`report_invalid` の案内も同じように従う）。`--no-evidence` を付けても投稿できない |
+  | `evidence_withheld`（`2`） | PR のリポジトリが非公開でなく、証跡を公開してよいという設定も無い | 設定は変えない（公開するかどうかは人間が決める）。合格なら**人間の判断待ち**で停止する。不合格なら `--no-evidence` を付けて投稿する |
+  | `evidence_invalid`（`2`） | 手元で証跡をまとめられないか、まとめが壊れている。または、報告と試行の履歴が食い違う（これは `--no-evidence` でも返る） | `error.message` の原因を直してやり直す。直らないときは、合格なら**行き詰まり**で停止し、不合格なら `--no-evidence` を付けて投稿する。`--no-evidence` でも同じコードで断られたら、不合格でも**行き詰まり**で停止する |
+  | `evidence_failed`（`3`） | 証跡を Release に上げられないか、上がったことを確かめられない | §5 の「環境要因のやり直し」に数えてやり直す。書き込みの権限が無い場合は、やり直しても直らないので**人間の判断待ち**で停止する。直らないまま不合格を残すときは `--no-evidence` を付けて投稿する |
+
+  `--no-evidence` は、証跡を上げられないときに、不合格かガード違反を隠さず残すためのオプションである。それ以外では使わない。合格には使えない（`invalid_options`、終了コード `2`）。
 
 1. **QA スイート PR の存在と純度**（L1 が「変更なし」［開始コミットが公開済み］の 1 だった場合は行わない）: Open 状態で、`baseRefName` が直前の土台ブランチ（初回は対象 PR の head ブランチ。取り込み PR やハーネス整合 PR を挟んだ場合はそのブランチ。改訂版は直前のブランチ［コミットが 0 件の修正ブランチや未作成の QA ブランチは飛ばし、その 1 つ下の公開済みブランチ］）であり、変更ファイルがすべて `e2e/qa/**`（5 ファイル以内）であること。
 2. **対象 PR の QA コメント**: 最新 `<!-- keel-qa ... -->` 先頭行の `run`・`tested`・`qa-sha`・`pr-head` が、それぞれ検証実行の `runId`・**その検証実行をしたブランチの head（= `report.git.sha`）**・`QA_SHA`・対象 PR の現在の `headRefOid` と完全一致すること（L1 が「変更なし」［開始コミットが公開済み］の 1 だった場合は、`tested` と `qa-sha` の両方が開始コミットと一致すること。`pr-head` が一致しない場合は §4 冒頭の「ループの途中で対象 PR の head が進んだ場合」の規則に従う）。
@@ -183,6 +193,12 @@ L0 準備 → L1 QA ラウンド → L2 公開の確認 → L3 分岐
 | `passed_with_pending` | 全テスト合格だが、`@pending:<ID>` あり / 未実施の申告あり / 網羅判定不能 / 必須 0 件（`total === 0`） / 観測を読めないテストあり、のいずれか | スイート PR のレビュー未解消指摘があれば **L1（次の版）**、無ければ **完了**（保留理由を §8 に列挙して報告） |
 | `failed` | テスト失敗あり（`category === "check_failed"`） | **L4（仕分け）** へ |
 | `guard_violation` / `not_run` | **L1 の検証実行の場合**のガード違反または実行未完（修正ラウンド後の実行は L6 Step 3 で扱う） | **L1 をやり直す（1 回まで）**。やり直しの開始コミットは、その QA ブランチの現在の head とする（凍結済みのコミットがあれば、それを含む）。投稿の扱いは、やり直す前の L1 と同じ指定にする。解消しなければ **行き詰まり** で停止 |
+
+**完了へ進む前に、最上段の PR にも投稿する**: 対象 PR への投稿で返った `mark` が `delta=other` のときに行う（修正の PR を積むと、こうなる）。
+
+- 同じ `--run` と `--notes` のまま、`--post-pr` を**最上段の PR**（最後の検証実行をしたコミットが head の PR）の番号に変えて、もう一度投稿する。`keel qa run` は流し直さない。コマンドと確認基準は `loop-templates.md` §4.5 を使う。
+- 対象 PR の `delta=other` は誤りではない。「対象 PR だけを検証した結果ではない」ことを正しく表している。最上段の PR の印は `delta=none` になり、検証したコミットそのものの合格だと分かる。
+- `delta=suite`（対象 PR との差が `e2e/qa/` のテストだけ）か `delta=none` のときは、最上段の PR への投稿は要らない。
 
 ### L4 — 仕分け（`failed` のとき）
 
@@ -245,7 +261,7 @@ L0 準備 → L1 QA ラウンド → L2 公開の確認 → L3 分岐
      - `coverage.unreadable` が非空（または `coverage.status === "unavailable"`）の場合は、QA ワーカーでは直せないため同じコミットで **1 回だけ** `keel qa run --json --qa-sha <QA_SHA>` を再実行してこの 3 を判定し直し、それでも残れば **行き詰まり**（`keel` 側の不具合）として該当 `testId`／`caseKey` と `reason` を報告して止まる。
      - 上記に当たらず、`coverage.untested` に未申告の `id` がある（投稿が `coverage_incomplete` で拒否される）場合は **L7 — 再判定ラウンド (b)** へ進む。
      - 上記のいずれにも当たらない場合は、**4** へ進む。
-4. **notes の書き直しと追加投稿**: 書き直す前の `.keel/qa-notes.md` を**リポジトリの外**に控えたうえで、今回の実行に合わせて書き直す（1 行目のスイート PR 参照を残し、合格した `### <testId>` と `coverage.untested` から消えた `### 未実施: <id>` を削除し、残存失敗の `- 判定案:` は変えない。例は `loop-templates.md` §6）。`keel qa report --run <runId> --notes .keel/qa-notes.md --post-pr <対象PR番号> --json` で元の対象 PR に新しいコメントを投稿し（`pr_lookup_failed` や `pr_head_not_tested` で拒否された場合は §4 冒頭の「ループの途中で対象 PR の head が進んだ場合」の規則に従う）、L2 の 2 と同じ先頭行の突き合わせ（`tested` == 現在の検証ブランチの head）を行って **L3** へ戻る。
+4. **notes の書き直しと追加投稿**: 書き直す前の `.keel/qa-notes.md` を**リポジトリの外**に控えたうえで、今回の実行に合わせて書き直す（1 行目のスイート PR 参照を残し、合格した `### <testId>` と `coverage.untested` から消えた `### 未実施: <id>` を削除し、残存失敗の `- 判定案:` は変えない。例は `loop-templates.md` §6）。`keel qa report --run <runId> --notes .keel/qa-notes.md --post-pr <対象PR番号> --json` で元の対象 PR に新しいコメントを投稿し（`pr_lookup_failed` や `pr_head_not_tested` で拒否された場合は §4 冒頭の「ループの途中で対象 PR の head が進んだ場合」の規則に、証跡か試行の記録が理由で断られた場合は L2 の表に従う）、L2 の 2 と同じ先頭行の突き合わせ（`tested` == 現在の検証ブランチの head）を行って **L3** へ戻る。
 
 ### L7 — 再判定ラウンド
 

@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import type { QaEnv, QaFilePath, QaRunReport, QaUrl } from './qa.type.ts';
 import type { QaReportAttemptHistory } from './qa-attempts-report.type.ts';
-import type { QaEvidence, QaEvidenceDrop, QaEvidenceIssue } from './qa-evidence.type.ts';
+import type {
+  QaEvidence,
+  QaEvidenceDrop,
+  QaEvidenceFacts,
+  QaEvidenceIssue,
+} from './qa-evidence.type.ts';
 import type {
   QaEvidenceAudienceRequest,
   QaEvidenceWithheldAudience,
@@ -64,6 +69,7 @@ export type QaReportAttachmentRequest = Omit<
 export type QaReportAttachment = {
   readonly receipt: QaEvidenceReceipt;
   readonly dropped: readonly QaEvidenceDrop[];
+  readonly facts: QaEvidenceFacts;
   readonly report: QaRedactedRunReport;
   readonly history: QaReportAttemptHistory;
 };

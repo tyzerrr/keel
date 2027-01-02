@@ -1070,6 +1070,11 @@
                 <td>隔離 Postgres 起動 → シード → アプリ起動 → Playwright 実行 → 証跡保存 → 後片付け</td>
               </tr>
               <tr>
+                <td><span class="badge badge-green">QA PoC-2〜3</span></td>
+                <td><code>keel qa report [--json]</code></td>
+                <td>QA の結果から PR コメント用のレポートを生成（<code>--post-pr</code> で、証跡を GitHub Release に上げてから PR へ投稿）</td>
+              </tr>
+              <tr>
                 <td><span class="badge badge-amber">運用 PoC-4〜</span></td>
                 <td><code>keel security static</code> / <code>dast</code></td>
                 <td>静的（Semgrep / Gitleaks / Trivy）および動的（Schemathesis / ZAP / Nuclei）スキャン実行</td>
@@ -1295,6 +1300,15 @@ export const Route = createFileRoute('/invoices/$invoiceId/edit')({
               失敗時は最小再現手順まで自動縮小（Shrinking）される。
             </p>
           </div>
+        </div>
+
+        <div class="callout">
+          <div class="callout-title">QA の証跡は GitHub Release に残す</div>
+          <p>
+            <code>keel qa report --post-pr</code> は、実行の証跡を 1 つのファイルにまとめて PR のリポジトリの Release（月ごとのタグ <code>qa-evidence-YYYY-MM</code>）に上げ、上がったことを確かめてからコメントする。
+            コメントの 1 行目の印（<code>v=2</code>）に、検証したコミット・判定・試行の回数・証跡の SHA-256 を書き、後から照合できるようにする。
+            非公開でないリポジトリでは、公開を認める設定が無い限り、上げず、投稿もしない。
+          </p>
         </div>
 
         <h3>Fuzz Swarm QA と ECS コンテナ入れ替え問題の回避</h3>

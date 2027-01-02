@@ -4,7 +4,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runConfigCheck } from './lint-config.ts';
-import { TSCONFIG_ALLOWLIST } from './lint-config-tsconfig.ts';
+import { ProjectPathSchema } from './lint-config.type.ts';
+import { isProjectTsconfig, TSCONFIG_ALLOWLIST } from './lint-config-tsconfig.ts';
 import { runExec } from './runner.ts';
 import { DirectoryPathSchema } from './runner.type.ts';
 
@@ -227,6 +228,48 @@ describe('置き場所と形式', () => {
       expect(await checkTsconfigText('apps/web/tsconfig.json', content)).toEqual([
         expect.stringMatching(/^apps\/web\/tsconfig\.json: 読み込めません/u),
       ]);
+    },
+  );
+});
+
+describe('案件の tsconfig を置ける場所と名前', () => {
+  it.each([
+    ['apps/api/tsconfig.json', true],
+    ['apps/web/tsconfig.build.json', true],
+    ['packages/shared/tsconfig.json', true],
+    ['e2e/tsconfig.json', true],
+    ['e2e/tsconfig.qa.json', true],
+    ['tsconfig.base.json', false],
+    ['tsconfig.json', false],
+    ['apps/tsconfig.json', false],
+    ['apps/api/src/tsconfig.json', false],
+    ['e2e/support/tsconfig.json', false],
+    ['tools/api/tsconfig.json', false],
+    ['apps/api/package.json', false],
+    ['apps/api/my-tsconfig.json', false],
+    ['apps/api/tsconfig.json.bak', false],
+  ])('%s を案件の tsconfig と数えるか: %s', (path, expected) => {
+    expect(isProjectTsconfig(ProjectPathSchema.parse(path))).toBe(expected);
+  });
+
+  it.each([
+    ['apps/api/tsconfig.json'],
+    ['apps/web/tsconfig.build.json'],
+    ['packages/shared/tsconfig.json'],
+    ['e2e/tsconfig.qa.json'],
+    ['tsconfig.json'],
+    ['apps/tsconfig.json'],
+    ['apps/api/src/tsconfig.json'],
+    ['e2e/support/tsconfig.json'],
+    ['tools/api/tsconfig.json'],
+  ])(
+    '%s を案件の tsconfig と数えるかが、config の検査が場所を受け入れるかと一致する',
+    async (path) => {
+      const problems = await checkTsconfig(path, {});
+
+      expect(problems.some((problem) => problem.includes('この場所に tsconfig は置けません'))).toBe(
+        !isProjectTsconfig(ProjectPathSchema.parse(path)),
+      );
     },
   );
 });

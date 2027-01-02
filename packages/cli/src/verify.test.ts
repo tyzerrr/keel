@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { newInternalError, validateZodSchema } from '@keel/runtime';
 import { okAsync } from 'neverthrow';
 import { afterEach, describe, expect, it } from 'vitest';
+import { runExec } from './runner.ts';
 import { CheckResultSchema, type ExecParams, type ExecRunner } from './runner.type.ts';
 import { MAX_VERIFY_OUTPUT_BYTES, runVerify } from './verify.ts';
 import { VerifyCheckResultSchema, VerifyReportSchema } from './verify.type.ts';
@@ -271,6 +272,7 @@ describe('runVerify', () => {
     expect(report.ok).toBe(true);
     expect(report.checks.map((c) => c.name)).toEqual([
       'typecheck',
+      'typecheck:keel',
       'lint:project-shape',
       'lint:biome',
       'lint:oxlint',
@@ -1571,5 +1573,86 @@ describe('runVerify web-bundle チェック', () => {
     });
     expect(check?.stderr).toContain('@keel/config/vite');
     expect(check?.stderr).toContain('keelVite()');
+  });
+});
+
+describe('runVerify の typecheck:keel', () => {
+  const createProjectWithTsconfigs = (source: string): string => {
+    const cwd = createVerifyReadyProject();
+    writeRootScripts(cwd, { typecheck: 'true', test: 'true' });
+    writeFileSync(
+      join(cwd, 'tsconfig.base.json'),
+      JSON.stringify({ compilerOptions: { strict: true } }),
+    );
+    for (const name of ['money', 'shared']) {
+      mkdirSync(join(cwd, 'packages', name, 'src'), { recursive: true });
+      writeFileSync(
+        join(cwd, 'packages', name, 'tsconfig.json'),
+        JSON.stringify({ extends: '../../tsconfig.base.json', include: ['src'] }),
+      );
+      writeFileSync(join(cwd, 'packages', name, 'src', 'amount.ts'), source);
+    }
+    return cwd;
+  };
+
+  it.each([
+    ['通っても', true],
+    ['落ちても', false],
+  ])('案件の typecheck が%s、そのすぐ後に tsconfig ごとの tsc を流す', async (_label, ok) => {
+    const cwd = createProjectWithTsconfigs('');
+    const { calls, exec } = newScriptedExec({ typecheck: { ok, stdout: '', stderr: '' } });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(calls.slice(0, 4).map((c) => c.name)).toEqual([
+      'typecheck',
+      'typecheck:keel',
+      'typecheck:keel',
+      'biome',
+    ]);
+    expect(report.checks.slice(0, 2).map((c) => [c.name, c.status])).toEqual([
+      ['typecheck', ok ? 'passed' : 'failed'],
+      ['typecheck:keel', 'passed'],
+    ]);
+  });
+
+  it('typecheck:keel だけが落ちても、全体を ok=false にする', async () => {
+    const cwd = createProjectWithTsconfigs('');
+    const { exec } = newScriptedExec({ 'typecheck:keel': { ok: false, stdout: '', stderr: '' } });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.ok).toBe(false);
+    expect(report.checks.filter((c) => !c.ok).map((c) => c.name)).toEqual(['typecheck:keel']);
+  });
+
+  it('出力を切り詰めた後も、落ちた tsconfig を全部読める', async () => {
+    const cwd = createProjectWithTsconfigs('');
+    const long = 'x'.repeat(MAX_VERIFY_OUTPUT_BYTES * 2);
+    const { exec } = newScriptedExec({
+      'typecheck:keel': { ok: false, stdout: long, stderr: long },
+    });
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+    const check = report.checks.find((c) => c.name === 'typecheck:keel');
+
+    expect(check?.stdout).toContain('...[truncated ');
+    expect(check?.stderr).toContain('- packages/money/tsconfig.json');
+    expect(check?.stderr).toContain('- packages/shared/tsconfig.json');
+  });
+
+  it('案件の typecheck スクリプトが何もしなくても、本物の tsc で型エラーを報告する', async () => {
+    const cwd = createProjectWithTsconfigs("export const amount: number = '1';\n");
+    const { exec: passingExec } = newRecordingExec();
+    const exec: ExecRunner = (params) =>
+      params.name.startsWith('typecheck') ? runExec(params) : passingExec(params);
+
+    const report = (await runVerify({ cwd }, { exec }))._unsafeUnwrap();
+
+    expect(report.checks.find((c) => c.name === 'typecheck')?.status).toBe('passed');
+    expect(report.checks.find((c) => c.name === 'typecheck:keel')).toMatchObject({
+      status: 'failed',
+      stdout: expect.stringContaining('packages/shared/src/amount.ts(1,14): error TS2322'),
+    });
   });
 });

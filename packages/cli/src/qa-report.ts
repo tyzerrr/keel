@@ -30,6 +30,7 @@ import type {
   QaReportAttemptsUnavailable,
   QaReportBrokenRun,
 } from './qa-attempts-report.type.ts';
+import type { QaDelta } from './qa-delta.type.ts';
 import {
   type QaEvidenceDrop,
   type QaEvidenceDropReason,
@@ -38,6 +39,7 @@ import {
 } from './qa-evidence.type.ts';
 import type { QaEvidenceUrl } from './qa-evidence-release.type.ts';
 import { compareAssumptionIds } from './qa-guard.ts';
+import type { QaMarkLine } from './qa-mark.type.ts';
 import { redactLocalPaths } from './qa-redact.ts';
 import type { QaLocalPaths } from './qa-redact.type.ts';
 import {
@@ -66,6 +68,7 @@ import {
   QaWaiverVerdictSchema,
 } from './qa-report.type.ts';
 import type { QaReportEvidenceNote } from './qa-report-evidence.type.ts';
+import { QA_SUITE_ROOT } from './qa-suite-path.ts';
 
 const newInline = (text: string): QaMarkdownInline => QaMarkdownInlineSchema.parse(text);
 
@@ -88,6 +91,10 @@ const BYTES_PER_KB = 1_000;
 
 const MAX_AHEAD_COMMITS = 20;
 
+const MAX_CHANGED_PATHS = 20;
+
+const MAX_CHANGED_PATH_LENGTH = 200;
+
 const OVERFLOWING_FAILURE_COUNT = 500;
 
 const OVERFLOWING_CASE_COUNT = 2_800;
@@ -103,8 +110,6 @@ const MAX_BROKEN_RUNS = 10;
 const MAX_FLAKY_TEST_IDS = 10;
 
 const MAX_FLAKY_TEST_ID_LENGTH = 200;
-
-const MAX_MARKER_VALUE_LENGTH = 64;
 
 const FULL_LIMITS = QaReportLimitsSchema.parse({
   showPhases: true,
@@ -530,27 +535,6 @@ const renderTable = (params: {
   ...params.rows.map(renderRow),
 ];
 
-const renderMarkerValue = (value: string, localPaths: QaLocalPaths): QaMarkdownInline => {
-  const safe = redactText(value, localPaths)
-    .replace(/[^A-Za-z0-9_-]/g, '')
-    .slice(0, MAX_MARKER_VALUE_LENGTH);
-  return newInline(safe.length === 0 ? 'invalid' : safe);
-};
-
-const renderMarker = (params: {
-  readonly report: QaRunReport;
-  readonly testedSha: string;
-  readonly target: QaReportTarget | null;
-  readonly localPaths: QaLocalPaths;
-}): QaMarkdownInline => {
-  const { report, testedSha, target, localPaths } = params;
-  const run = renderMarkerValue(report.runId, localPaths);
-  const tested = renderMarkerValue(testedSha, localPaths);
-  const qaSha = renderMarkerValue(report.guard.qaSha ?? 'none', localPaths);
-  const prHead = renderMarkerValue(target?.headSha ?? 'none', localPaths);
-  return inline`<!-- keel-qa run=${run} tested=${tested} qa-sha=${qaSha} pr-head=${prHead} -->`;
-};
-
 const renderDetails = (
   summary: QaMarkdownInline,
   body: readonly QaMarkdownBlock[],
@@ -762,6 +746,30 @@ const renderAheadNotice = (params: {
       .map(
         ({ sha, subject }) =>
           inline`> - ${shortenSha(sha, localPaths)} ${renderText(subject, localPaths)}`,
+      ),
+    ...(rest > 0 ? [inline`> - …ほか ${rest} 件`] : []),
+  ];
+};
+
+const renderDeltaNotice = (params: {
+  readonly target: QaReportTarget | null;
+  readonly delta: QaDelta | null;
+  readonly localPaths: QaLocalPaths;
+}): readonly QaMarkdownBlock[] => {
+  const { target, delta, localPaths } = params;
+  if (target === null || delta?.kind !== 'other' || delta.reason !== 'not_suite_file') {
+    return [];
+  }
+  const { paths } = delta;
+  const rest = paths.length - MAX_CHANGED_PATHS;
+  return [
+    inline`> ⚠️ **PR の head から、QA スイート（${renderCodeSpan(`${QA_SUITE_ROOT}/`, localPaths)}）のテスト以外も変わっています（${paths.length} 件）。** この合否は、PR #${target.pr} だけの内容に対するものではありません。`,
+    inline`>`,
+    ...paths
+      .slice(0, MAX_CHANGED_PATHS)
+      .map(
+        (path) =>
+          inline`> - ${renderCodeSpan(truncateText(redactText(path, localPaths), MAX_CHANGED_PATH_LENGTH), localPaths)}`,
       ),
     ...(rest > 0 ? [inline`> - …ほか ${rest} 件`] : []),
   ];
@@ -1441,11 +1449,13 @@ export const renderQaReportMarkdown = (params: {
   readonly report: QaRunReport;
   readonly notes: QaTriageNotes | null;
   readonly target: QaReportTarget | null;
+  readonly delta: QaDelta | null;
+  readonly mark: QaMarkLine | null;
   readonly attempts: QaReportAttempts;
   readonly evidence: QaReportEvidenceNote | null;
   readonly localPaths: QaLocalPaths;
 }): QaReportMarkdown => {
-  const { notes, target, attempts, evidence, localPaths } = params;
+  const { notes, target, delta, mark, attempts, evidence, localPaths } = params;
   const report = redactFailureMessages(params.report, localPaths);
   const { cases, failures, titleWarnings } = report.tests;
   const testedSha = report.git.sha ?? 'unknown';
@@ -1456,7 +1466,7 @@ export const renderQaReportMarkdown = (params: {
   );
   const expectations = indexExpectations(cases, localPaths);
   const headerBlock: readonly QaMarkdownBlock[] = [
-    renderMarker({ report, testedSha, target, localPaths }),
+    ...(mark === null ? [] : [newBlock(mark)]),
     inline`## keel QA — ${describeVerdict(report, localPaths)}`,
   ];
   const attemptWarningBlock =
@@ -1472,6 +1482,7 @@ export const renderQaReportMarkdown = (params: {
   const summaryBlock = renderSummary({ report, target, evidence, localPaths });
   const evidenceNoticeBlock = renderEvidenceNotice(evidence);
   const aheadNoticeBlock = renderAheadNotice({ testedSha, target, localPaths });
+  const deltaNoticeBlock = renderDeltaNotice({ target, delta, localPaths });
   const runErrorBlock = renderRunError(report, localPaths);
   const attemptsBlock = renderAttempts(attempts, localPaths);
   const featureCountsBlock = renderFeatureCounts(cases, localPaths);
@@ -1504,6 +1515,7 @@ export const renderQaReportMarkdown = (params: {
         summaryBlock,
         evidenceNoticeBlock,
         aheadNoticeBlock,
+        deltaNoticeBlock,
         runErrorBlock,
         attemptsBlock,
         omissions.length === 0
@@ -1551,6 +1563,7 @@ export const renderQaReportMarkdown = (params: {
           summaryBlock,
           evidenceNoticeBlock,
           aheadNoticeBlock,
+          deltaNoticeBlock,
           runErrorBlock,
           attemptsBlock,
           featureCountsBlock,
