@@ -204,3 +204,455 @@ describe('ルートの pnpm-workspace.yaml の種類', () => {
     expect(await check(createProject())).toMatchObject({ ok: true, stderr: '' });
   });
 });
+
+const API = 'apps/api/package.json';
+const SHARED = 'packages/shared/package.json';
+const ROOT = 'package.json';
+const SECTIONS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'];
+const VERSION_GUIDANCE =
+  'npm レジストリのバージョンの範囲（"^1.2.3"、"1.2.x"、">=1.2.3 <2.0.0" など）で書いてください';
+const SOURCE_GUIDANCE = `${VERSION_GUIDANCE}。@keel/ のパッケージは keel のチェックアウトの packages への link:（ルートの package.json なら "link:../keel/packages/cli"）、packages の下の共有パッケージは "workspace:*" も使えます`;
+
+const newSourceProblem = (params: {
+  readonly path: string;
+  readonly section?: string;
+  readonly name: string;
+  readonly value: unknown;
+}): string =>
+  `${params.path}: ${params.section ?? 'dependencies'} の "${params.name}" に ${JSON.stringify(params.value)} は書けません。${SOURCE_GUIDANCE}`;
+
+const SHARED_MANIFEST = JSON.stringify({
+  name: '@example/shared',
+  exports: { '.': './src/index.ts' },
+});
+
+const checkFiles = async (files: Readonly<Record<string, string>>): Promise<readonly string[]> =>
+  ((await check(createProject(files)))?.stderr ?? 'チェックがありません')
+    .split('\n')
+    .filter((line) => line !== '');
+
+const checkManifest = (path: string, manifest: unknown): Promise<readonly string[]> =>
+  checkFiles({ [SHARED]: SHARED_MANIFEST, [path]: JSON.stringify(manifest) });
+
+const checkSources = async (
+  path: string,
+  sources: readonly (readonly [string, unknown])[],
+): Promise<readonly string[]> =>
+  (
+    await Promise.all(
+      sources.map(([name, value]) => checkManifest(path, { dependencies: { [name]: value } })),
+    )
+  ).flat();
+
+const ALLOWED_RANGES = [
+  '1.2.3',
+  '0.0.0',
+  '^1.2.3',
+  '~1.2.3',
+  '1.2.3-beta.1',
+  '^1.2.3-rc-1.0+build.5',
+  '1',
+  '1.2',
+  '1.x',
+  '1.X.x',
+  '1.2.x',
+  '>=1.2.3 <2.0.0',
+  '>1.2 <=3',
+  '^3.25.0 || ^4.0.0',
+  '^3.25.0||^4.0.0',
+  '>=1.0.0 <2.0.0 || 3.x',
+];
+
+const REJECTED_SOURCES = [
+  'file:./vendor/zod',
+  'link:./vendor/zod',
+  'link:../keel/packages/runtime',
+  'workspace:*',
+  'portal:./vendor/zod',
+  'npm:other@1.2.3',
+  'jsr:@scope/zod@1.2.3',
+  'catalog:',
+  'http://example.invalid/zod.tgz',
+  'https://example.invalid/zod',
+  'git://example.invalid/zod.git',
+  'git+ssh://git@example.invalid/zod.git',
+  'github:owner/repo',
+  'gitlab:owner/repo',
+  'bitbucket:owner/repo',
+  'owner/repo',
+  'owner/repo#1.2.3',
+  './vendor/zod',
+  '../zod',
+  '/opt/zod',
+  '~/zod',
+  'zod.tgz',
+  'zod.tar.gz',
+  '1.2.3-zod.tgz',
+  '1.2.3-zod.TGZ',
+  '1.2.3-zod.tar',
+  '1.2.3+zod.tar.gz',
+  '*',
+  'x',
+  'X',
+  'latest',
+  'next',
+  '',
+  ' ',
+  ' 1.2.3',
+  '1.2.3 ',
+  '1.2.3\n',
+  '1.2.3\t<2.0.0',
+  '1.2.3  <2.0.0',
+  '1.2.3\u0000',
+  'v1.2.3',
+  '=1.2.3',
+  '01.2.3',
+  '1.02.3',
+  '1.x.3',
+  '1.2.3.4',
+  '1.2.3-',
+  '1.2.3-a..b',
+  '1.2.3+',
+  '1.2.3 ||',
+  '|| 1.2.3',
+  '1.2.3 - 2.0.0',
+  '^ 1.2.3',
+  '^^1.2.3',
+  '$zod',
+  '-',
+];
+
+describe('package.json の依存の取得元', () => {
+  it('レジストリのバージョンの範囲は通す', async () => {
+    expect(
+      await checkSources(
+        API,
+        ALLOWED_RANGES.map((range) => ['zod', range]),
+      ),
+    ).toEqual([]);
+  });
+
+  it.each(REJECTED_SOURCES)('%j は、直し方を添えて断る', async (value) => {
+    expect(await checkSources(API, [['zod', value]])).toEqual([
+      newSourceProblem({ path: API, name: 'zod', value }),
+    ]);
+  });
+
+  it.each([[null], [1], [true], [{}], [['1.2.3']]])('文字列ではない %j は断る', async (value) => {
+    expect(await checkSources(API, [['zod', value]])).toEqual([
+      newSourceProblem({ path: API, name: 'zod', value }),
+    ]);
+  });
+
+  it.each(SECTIONS)('%s の中も、すべての行を見る', async (section) => {
+    const sources = { react: '^19.0.0', zod: 'file:./zod', pg: 'latest' };
+
+    expect(await checkManifest(API, { [section]: sources })).toEqual([
+      newSourceProblem({ path: API, section, name: 'zod', value: 'file:./zod' }),
+      newSourceProblem({ path: API, section, name: 'pg', value: 'latest' }),
+    ]);
+  });
+
+  it.each(SECTIONS.flatMap((section) => [null, [], '1.2.3', 1].map((value) => [section, value])))(
+    '%s が %j なら断る',
+    async (section, value) => {
+      expect(await checkManifest(API, { [String(section)]: value })).toEqual([
+        `${API}: ${String(section)} は、JSON のオブジェクトで書いてください`,
+      ]);
+    },
+  );
+
+  it.each([
+    'apps/web/package.json',
+    'e2e/package.json',
+    'apps/web/src/fixtures/package.json',
+    'tools/package.json',
+  ])('%s も見る', async (path) => {
+    expect(await checkSources(path, [['zod', 'latest']])).toEqual([
+      newSourceProblem({ path, name: 'zod', value: 'latest' }),
+    ]);
+  });
+
+  it('ルートの package.json も見る', async () => {
+    expect(
+      await checkManifest(ROOT, {
+        devDependencies: { '@keel/config': 'link:../keel/packages/config', zod: 'latest' },
+      }),
+    ).toEqual([
+      newSourceProblem({ path: ROOT, section: 'devDependencies', name: 'zod', value: 'latest' }),
+    ]);
+  });
+});
+
+describe('@keel/ のパッケージの link:', () => {
+  const KEEL_PACKAGES = ['cli', 'config', 'e2e', 'eslint-plugin', 'runtime', 'ui'];
+  const PLACES = [
+    { path: ROOT, prefix: '../' },
+    { path: 'e2e/package.json', prefix: '../../' },
+    { path: API, prefix: '../../../' },
+  ];
+
+  it.each(PLACES)(
+    '$path から、隣の keel の packages を指すものは通す',
+    async ({ path, prefix }) => {
+      expect(
+        await checkManifest(path, {
+          devDependencies: {
+            '@keel/config': '^0.1.0',
+            ...Object.fromEntries(
+              KEEL_PACKAGES.map((name) => [`@keel/${name}`, `link:${prefix}keel/packages/${name}`]),
+            ),
+          },
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  it('./ から始めても、行き先が同じなら通す', async () => {
+    expect(
+      await checkSources(API, [['@keel/runtime', 'link:./../../../keel/packages/runtime']]),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['@keel/runtime', 'link:../../../keel/packages/ui'],
+    ['@keel/runtime', 'link:../keel/packages/runtime'],
+    ['@keel/runtime', 'link:../../../../keel/packages/runtime'],
+    ['@keel/runtime', 'link:../../../keel/packages/runtime/'],
+    ['@keel/runtime', 'link:../../../keel/packages/runtime/dist'],
+    ['@keel/runtime', 'link:../../../other/packages/runtime'],
+    ['@keel/runtime', 'link:../../packages/shared'],
+    ['@keel/runtime', 'link:./vendor/runtime'],
+    ['@keel/runtime', 'link:/../../../keel/packages/runtime'],
+    ['@keel/runtime', 'link:~/../../../../keel/packages/runtime'],
+    ['@keel/runtime', 'link:vendor/../../../../keel/packages/runtime'],
+    ['@keel/runtime', 'link: ../../../keel/packages/runtime'],
+    ['@keel/runtime', 'link:../../../keel/packages/runtime '],
+    ['@keel/runtime', ' link:../../../keel/packages/runtime'],
+    ['@keel/runtime', 'link:./a b/../../../../keel/packages/runtime'],
+    ['@keel/runtime', 'link:./a\\b/../../../../keel/packages/runtime'],
+    ['@keel/runtime', 'link:./%2e/../../../../keel/packages/runtime'],
+    ['@keel/runtime', 'link:./a\u0001/../../../../keel/packages/runtime'],
+    ['@keel/runtime', 'file:../../../keel/packages/runtime'],
+    ['@keel/runtime', 'LINK:../../../keel/packages/runtime'],
+    ['@keel/runtime', 'workspace:*'],
+    ['@keel/other', 'link:../../../keel/packages/other'],
+    ['@keel/runtime-extra', 'link:../../../keel/packages/runtime'],
+    ['@keel/runtime/sub', 'link:../../../keel/packages/runtime/sub'],
+    ['@keel/../ui', 'link:../../../keel/packages/../ui'],
+    ['runtime', 'link:../../../keel/packages/runtime'],
+  ])('%s の %j は断る', async (name, value) => {
+    expect(await checkSources(API, [[name, value]])).toEqual([
+      newSourceProblem({ path: API, name, value }),
+    ]);
+  });
+});
+
+describe('共有パッケージの workspace:', () => {
+  it.each([
+    'workspace:*',
+    'workspace:^',
+    'workspace:~',
+    'workspace:1.2.3',
+    'workspace:^1.2.3',
+    'workspace:~1.2.3-rc.1+build.1',
+  ])('packages の下のパッケージなら %s を通す', async (value) => {
+    expect(await checkSources(API, [['@example/shared', value]])).toEqual([]);
+  });
+
+  it.each([
+    'workspace:',
+    'workspace:../shared',
+    'workspace:@example/other@*',
+    'workspace:>=1.2.3',
+    'workspace:1.2',
+    'workspace:* ',
+    'link:../../packages/shared',
+  ])('packages の下のパッケージでも %j は断る', async (value) => {
+    expect(await checkSources(API, [['@example/shared', value]])).toEqual([
+      newSourceProblem({ path: API, name: '@example/shared', value }),
+    ]);
+  });
+
+  it('packages の直下に無い名前は断る', async () => {
+    const value = 'workspace:*';
+
+    expect(
+      await checkFiles({
+        'apps/web/package.json': '{ "name": "@example/web" }',
+        'packages/shared/src/inner/package.json': '{ "name": "@example/inner" }',
+        'packages/broken/package.json': '{ "name": 1, "exports": { ".": "./src/index.ts" } }',
+        [API]: JSON.stringify({
+          dependencies: { '@example/web': value, '@example/inner': value, 1: value },
+        }),
+      }),
+    ).toEqual([
+      'packages/broken/package.json: name を読めません。package.json は JSON のオブジェクトにして、name は文字列で書いてください',
+      newSourceProblem({ path: API, name: '1', value }),
+      newSourceProblem({ path: API, name: '@example/web', value }),
+      newSourceProblem({ path: API, name: '@example/inner', value }),
+    ]);
+  });
+
+  it('packages の下で @keel/ を名乗っても、workspace: は通らない', async () => {
+    const problems = await checkFiles({
+      'packages/ui/package.json': '{ "name": "@keel/ui", "exports": { ".": "./src/index.ts" } }',
+      [API]: '{ "dependencies": { "@keel/ui": "workspace:*" } }',
+    });
+
+    expect(problems).toContain(
+      newSourceProblem({ path: API, name: '@keel/ui', value: 'workspace:*' }),
+    );
+  });
+});
+
+describe('依存の差し替え', () => {
+  const PLACES = [
+    { label: 'overrides', wrap: (value: unknown) => ({ overrides: value }) },
+    { label: 'resolutions', wrap: (value: unknown) => ({ resolutions: value }) },
+    { label: 'pnpm.overrides', wrap: (value: unknown) => ({ pnpm: { overrides: value } }) },
+  ];
+
+  it.each(PLACES)('$label のバージョンの範囲は、入れ子でも通す', async ({ wrap }) => {
+    const value = {
+      zod: '^3.25.0',
+      'hono@4>zod': '3.25.0',
+      pg: { '.': '8.x', 'pg-pool': '3.0.0' },
+    };
+
+    expect(await checkManifest(API, wrap(value))).toEqual([]);
+  });
+
+  it.each(PLACES.flatMap((place) => [null, [], '1.2.3', 1].map((value) => ({ ...place, value }))))(
+    '$label が $value なら断る',
+    async ({ label, wrap, value }) => {
+      expect(await checkManifest(API, wrap(value))).toEqual([
+        `${API}: ${label} は、JSON のオブジェクトで書いてください`,
+      ]);
+    },
+  );
+
+  it.each(
+    PLACES.flatMap((place) =>
+      [
+        'file:./zod',
+        'link:./zod',
+        'workspace:*',
+        'npm:other@1.2.3',
+        'git+https://example.invalid/zod.git',
+        'https://example.invalid/zod.tgz',
+        '$zod',
+        '-',
+        '*',
+        '',
+        null,
+        1,
+        ['1.2.3'],
+      ].map((value) => ({ ...place, value })),
+    ),
+  )('$label の値 $value は断る', async ({ label, wrap, value }) => {
+    const problem = `${API}: ${label} の "zod" に ${JSON.stringify(value)} は書けません。${VERSION_GUIDANCE}`;
+
+    expect(await checkManifest(API, wrap({ zod: value }))).toEqual([problem]);
+    expect(await checkManifest(API, wrap({ hono: { zod: value } }))).toEqual([problem]);
+  });
+
+  it.each(
+    PLACES.flatMap((place) =>
+      [
+        '@keel/config',
+        '@keel/config@^0.1.0',
+        'hono>@keel/runtime',
+        'hono@4>@keel/runtime@1',
+        '**/@keel/ui',
+        'hono/@keel/runtime',
+        '@Keel/config',
+      ].map((selector) => ({ ...place, selector })),
+    ),
+  )('$label で $selector は差し替えられない', async ({ label, wrap, selector }) => {
+    const problem = `${API}: ${label} の "${selector}" は使えません。@keel/ のパッケージは差し替えられないので、この行を削除してください`;
+
+    expect(await checkManifest(API, wrap({ [selector]: '1.2.3' }))).toEqual([problem]);
+    expect(await checkManifest(API, wrap({ hono: { [selector]: '1.2.3' } }))).toEqual([problem]);
+    expect(await checkManifest(API, wrap({ [selector]: { zod: '1.2.3' } }))).toEqual([problem]);
+  });
+});
+
+describe('使えない依存の項目', () => {
+  it.each(
+    [
+      'bundleDependencies',
+      'bundledDependencies',
+      'patchedDependencies',
+      'packageExtensions',
+    ].flatMap((key) => [{}, [], null, false].map((value) => [key, value])),
+  )('%s は、値が %j でも断る', async (key, value) => {
+    expect(await checkManifest(API, { [String(key)]: value })).toEqual([
+      `${API}: ${String(key)} は使えません。この項目を削除してください`,
+    ]);
+  });
+
+  it.each(['patchedDependencies', 'packageExtensions'])('pnpm.%s は断る', async (key) => {
+    expect(await checkManifest(API, { pnpm: { [key]: null } })).toEqual([
+      `${API}: pnpm.${key} は使えません。この項目を削除してください`,
+    ]);
+  });
+});
+
+describe('依存の項目のキーの書き方', () => {
+  const KEYS = [
+    ...SECTIONS,
+    'overrides',
+    'resolutions',
+    'bundleDependencies',
+    'bundledDependencies',
+    'patchedDependencies',
+    'packageExtensions',
+    'pnpm',
+  ];
+  const newRepeatProblem = (place: string, name: string): string =>
+    `${API}: ${place}"${name}" を 2 回以上書いています。1 回だけにしてください`;
+  const newEscapeProblem = (place: string, name: string): string =>
+    `${API}: ${place}"${name}" のキーをエスケープして書いています。エスケープせずにそのまま書いてください`;
+  const escape = (key: string): string =>
+    `\\u${key.charCodeAt(0).toString(16).padStart(4, '0')}${key.slice(1)}`;
+
+  it.each(KEYS)('%s を 2 回書いたら、中身によらず断る', async (key) => {
+    expect(await checkFiles({ [API]: `{ "${key}": { "a": "latest" }, "${key}": {} }` })).toEqual([
+      newRepeatProblem('', key),
+    ]);
+  });
+
+  it.each(KEYS)('%s をエスケープして書いたら断る', async (key) => {
+    expect(await checkFiles({ [API]: `{ "${escape(key)}": {} }` })).toEqual([
+      newEscapeProblem('', key),
+    ]);
+  });
+
+  it.each(KEYS)('%s の中の、2 回書いたキーとエスケープしたキーを断る', async (key) => {
+    const inner = '"zod": "latest", "zod": "1.2.3", "\\u0070g": "8.0.0"';
+
+    expect(await checkFiles({ [API]: `{ "${key}": { ${inner} } }` })).toEqual([
+      newRepeatProblem(`${key} の中の `, 'zod'),
+      newEscapeProblem(`${key} の中の `, 'pg'),
+    ]);
+  });
+
+  it('入れ子と配列の中のキーも見る', async () => {
+    expect(
+      await checkFiles({
+        [API]:
+          '{ "pnpm": { "overrides": { "zod": "latest", "zod": "1.2.3" }, "a": [{ "b": 1, "b": 2 }] } }',
+      }),
+    ).toEqual([newRepeatProblem('pnpm の中の ', 'zod'), newRepeatProblem('pnpm の中の ', 'b')]);
+  });
+
+  it('別の場所の同じ名前、値の中の \\ と、関係のないキーは断らない', async () => {
+    expect(
+      await checkFiles({
+        [API]:
+          '{ "dependencies": { "zod": "1.2.3" }, "devDependencies": { "zod": "1.2.3", "pg": "\\u0038.0.0" }, "scripts": { "a": "", "a": "" }, "descripti\\u006fn": "" }',
+      }),
+    ).toEqual([]);
+  });
+});
