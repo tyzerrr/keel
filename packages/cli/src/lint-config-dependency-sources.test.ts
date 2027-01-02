@@ -656,3 +656,284 @@ describe('依存の項目のキーの書き方', () => {
     ).toEqual([]);
   });
 });
+
+const checkWorkspace = (content: string): Promise<readonly string[]> =>
+  checkFiles({ [WORKSPACE_FILE]: content });
+
+const newYamlProblem = (message: string): string => `${WORKSPACE_FILE}: ${message}`;
+
+const newUnreadableProblem = (line: number): string =>
+  newYamlProblem(
+    `${String(line)} 行目は、ここでは使えない書き方です。packages と onlyBuiltDependencies の下は「  - 値」、allowBuilds と overrides の下は「  名前: 値」の形で、1 行に 1 つずつ書いてください`,
+  );
+
+const FORBIDDEN_TEXT_PROBLEM = newYamlProblem(
+  '使えない文字（BOM・タブ・NUL などの制御文字）が入っています。BOM なしの UTF-8 で、字下げは半角の空白、改行は LF にしてください',
+);
+
+const newUnknownKeyProblem = (key: string): string =>
+  newYamlProblem(
+    `${key} は使えません。書けるのは packages・allowBuilds・onlyBuiltDependencies・overrides だけです。この項目を削除してください`,
+  );
+
+const newEmptyProblem = (key: string): string =>
+  newYamlProblem(`${key} の中身がありません。中身を書くか、この項目を削除してください`);
+
+const newPackagesProblem = (value: string): string =>
+  newYamlProblem(
+    `packages に "${value}" は書けません。書けるのは packages/*・apps/*・e2e だけです`,
+  );
+
+const newPackageNameProblem = (key: string, name: string): string =>
+  newYamlProblem(
+    `${key} の "${name}" は、パッケージの名前ではありません。バージョンなどを付けずに、名前だけを書いてください`,
+  );
+
+const newBooleanProblem = (name: string): string =>
+  newYamlProblem(`allowBuilds の "${name}" には、true か false を引用符なしで書いてください`);
+
+const newYamlRepeatProblem = (place: string, name: string): string =>
+  newYamlProblem(`${place}"${name}" を 2 回以上書いています。1 回だけにしてください`);
+
+const WORKSPACE_KEYS = ['packages', 'allowBuilds', 'onlyBuiltDependencies', 'overrides'];
+
+describe('pnpm-workspace.yaml の中身', () => {
+  it.each([
+    [
+      '案件で使っている形',
+      "packages:\n  - packages/*\n  - apps/*\n\nallowBuilds:\n  '@biomejs/biome': true\n  esbuild: true\n",
+    ],
+    [
+      '全部の項目',
+      "packages:\n  - 'packages/*'\n  - \"apps/*\"\n  - e2e\nallowBuilds:\n  esbuild: false\nonlyBuiltDependencies:\n  - esbuild\n  - '@biomejs/biome'\noverrides:\n  zod: 3.25.0\n  pg: ^8.0.0\n  'hono@4>zod': '>=3.25.0 <4.0.0'\n  react: '19'\n  hono>zod: ~3.25.0\n",
+    ],
+    [
+      'コメントと行末の空白',
+      '# 説明\npackages: # 一覧\n  # 共有\n  - packages/*  \n  - apps/* # アプリ\n   \n',
+    ],
+    ['CRLF の改行', 'packages:\r\n  - packages/*\r\n'],
+    ['末尾に改行が無い形', 'packages:\n  - packages/*'],
+    ['空のファイル', ''],
+  ])('%s は通す', async (_label, content) => {
+    expect(await checkWorkspace(content)).toEqual([]);
+  });
+
+  it.each([
+    ['BOM', '\uFEFFpackages:\n  - packages/*\n'],
+    ['途中の BOM', 'packages:\n  - packages/*\uFEFF\n'],
+    ['NUL', 'packages:\n  - packages/*\u0000\n'],
+    ['単独の CR', 'packages:\n  - packages/* #\r  - vendor/*\n'],
+    ['タブ', 'packages:\n\t- packages/*\n'],
+    ['NEL', '# \u0085packages:\n'],
+    ['行区切り文字', '# \u2028packages:\n'],
+    ['段落区切り文字', '# \u2029packages:\n'],
+  ])('%s が入っていたら断る', async (_label, content) => {
+    expect(await checkWorkspace(content)).toEqual([FORBIDDEN_TEXT_PROBLEM]);
+  });
+
+  it.each([
+    'catalog',
+    'catalogs',
+    'patchedDependencies',
+    'packageExtensions',
+    'pnpmfile',
+    'globalPnpmfile',
+    'configDependencies',
+    'lockfileDir',
+    'modulesDir',
+    'virtualStoreDir',
+    'storeDir',
+    'Packages',
+    'constructor',
+  ])('トップレベルの %s は断る', async (key) => {
+    expect(await checkWorkspace(`packages:\n  - packages/*\n${key}:\n  zod: 1.2.3\n`)).toEqual([
+      newUnknownKeyProblem(key),
+    ]);
+  });
+
+  it.each([
+    ['値を同じ行に書いたキー', 'storeDir: ./store'],
+    ['フロー表記の配列', "packages: ['vendor/*']"],
+    ['フロー表記のオブジェクト', 'overrides: {}'],
+    ['JSON の書き方', '{ "packages": ["vendor/*"] }'],
+    ['引用符つきのキー', '"packages":'],
+    ['キーの後の空白', 'packages :'],
+    ['字下げしたキー', ' packages:'],
+    ['文書の区切り', '---'],
+    ['文書の終わり', '...'],
+    ['ディレクティブ', '%YAML 1.2'],
+    ['マージのキー', '<<: *base'],
+    ['複雑なキー', '? packages'],
+    ['ノーブレークスペース', '\u00a0'],
+  ])('%s は、行番号を添えて断る', async (_label, line) => {
+    expect(await checkWorkspace(`${line}\npackages:\n  - packages/*\n`)).toEqual([
+      newUnreadableProblem(1),
+    ]);
+    expect(await checkWorkspace(`packages:\n  - packages/*\n${line}\n`)).toEqual([
+      newUnreadableProblem(3),
+    ]);
+  });
+
+  it.each([
+    ['アンカー', '  - &a packages/*'],
+    ['エイリアス', '  - *a'],
+    ['タグ', '  - !!str packages/*'],
+    ['フロー表記', '  - [packages/*]'],
+    ['入れ子のオブジェクト', '  - a: packages/*'],
+    ['入れ子の配列', '  - - packages/*'],
+    ['複数行の値', '  - |'],
+    ['折り返した値', '    packages/*'],
+    ['閉じていない引用符', "  - 'packages/*"],
+    ['種類の違う引用符', `  - 'packages/*"`],
+    ['エスケープ', '  - "packages/\\x2a"'],
+    ['重ねた引用符', "  - 'packages/*'''"],
+    ['空の値', '  -'],
+    ['空の文字列', "  - ''"],
+    ['ハイフンの後の空白が無い', '  -packages/*'],
+    ['字下げが無い', '- packages/*'],
+    ['字下げが 4 つ', '    - packages/*'],
+    ['値の後ろのノーブレークスペース', '  - packages/*\u00a0'],
+    ['オブジェクト', '  zod: 1.2.3'],
+  ])('配列の下の%sは断る', async (_label, line) => {
+    expect(await checkWorkspace(`packages:\n  - apps/*\n${line}\n`)).toEqual([
+      newUnreadableProblem(3),
+    ]);
+    expect(await checkWorkspace(`onlyBuiltDependencies:\n  - esbuild\n${line}\n`)).toEqual([
+      newUnreadableProblem(3),
+    ]);
+  });
+
+  it.each([
+    ['アンカー', '  zod: &a 1.2.3'],
+    ['エイリアス', '  zod: *a'],
+    ['タグ', '  zod: !!str 1.2.3'],
+    ['フロー表記', '  zod: { a: 1.2.3 }'],
+    ['入れ子', '  zod:'],
+    ['引用符の無い @', '  @x/zod: 1.2.3'],
+    ['引用符の無い >', '  zod: >=1.2.3'],
+    ['エスケープ', '  "z\\x6fd": 1.2.3'],
+    ['コロンの後の空白が無い', '  zod:1.2.3'],
+    ['字下げが無い', '- zod: 1.2.3'],
+    ['字下げが 4 つ', '    zod: 1.2.3'],
+    ['配列', '  - zod'],
+    ['値の後に続く文字', '  zod: 1.2.3 ^2.0.0'],
+    ['マージのキー', '  <<: 1.2.3'],
+  ])('オブジェクトの下の%sは断る', async (_label, line) => {
+    expect(await checkWorkspace(`overrides:\n  pg: 1.2.3\n${line}\n`)).toEqual([
+      newUnreadableProblem(3),
+    ]);
+    expect(await checkWorkspace(`allowBuilds:\n  esbuild: true\n${line}\n`)).toEqual([
+      newUnreadableProblem(3),
+    ]);
+  });
+
+  it.each(WORKSPACE_KEYS)('%s の中身が無ければ断る', async (key) => {
+    expect(await checkWorkspace(`${key}:\n`)).toEqual([newEmptyProblem(key)]);
+  });
+
+  it('同じキーを 2 回書いたら、トップレベルでも中でも断る', async () => {
+    expect(
+      await checkWorkspace(
+        "packages:\n  - packages/*\nallowBuilds:\n  esbuild: true\n  'esbuild': false\npackages:\n  - apps/*\noverrides:\n  zod: 1.2.3\n  zod: 1.2.4\n  zod: 1.2.5\n",
+      ),
+    ).toEqual([
+      newYamlRepeatProblem('allowBuilds の中の ', 'esbuild'),
+      newYamlRepeatProblem('overrides の中の ', 'zod'),
+      newYamlRepeatProblem('', 'packages'),
+    ]);
+  });
+});
+
+describe('pnpm-workspace.yaml の packages', () => {
+  it.each([
+    'vendor/*',
+    '../*',
+    '.',
+    '*',
+    '**',
+    '!apps/web',
+    'packages/**',
+    'packages/shared',
+    'packages/*/',
+    './packages/*',
+    'Packages/*',
+    'apps/*/src',
+    'e2e/*',
+  ])('%s は断る', async (value) => {
+    expect(await checkWorkspace(`packages:\n  - packages/*\n  - '${value}'\n`)).toEqual([
+      newPackagesProblem(value),
+    ]);
+  });
+
+  it('引用符の無い書き方でも断る', async () => {
+    expect(await checkWorkspace('packages:\n  - vendor/*\n')).toEqual([
+      newPackagesProblem('vendor/*'),
+    ]);
+  });
+});
+
+describe('pnpm-workspace.yaml のビルドの許可', () => {
+  it.each(["'true'", '"false"', 'yes', 'True', '1', '~', 'truex', 'xtrue'])(
+    'allowBuilds の値 %s は断る',
+    async (value) => {
+      expect(await checkWorkspace(`allowBuilds:\n  esbuild: ${value}\n`)).toEqual([
+        newBooleanProblem('esbuild'),
+      ]);
+    },
+  );
+
+  it.each(['esbuild@0.25.0', 'file:x', '@x', '@x/y/z', './x', 'a b', '@/x', 'X', '*', ''])(
+    'パッケージの名前ではない "%s" は断る',
+    async (name) => {
+      const problems = (key: string, line: number): readonly string[] =>
+        name === '' ? [newUnreadableProblem(line)] : [newPackageNameProblem(key, name)];
+
+      expect(await checkWorkspace(`allowBuilds:\n  '${name}': true\n`)).toEqual(
+        problems('allowBuilds', 2),
+      );
+      expect(await checkWorkspace(`onlyBuiltDependencies:\n  - '${name}'\n`)).toEqual(
+        problems('onlyBuiltDependencies', 2),
+      );
+    },
+  );
+});
+
+describe('pnpm-workspace.yaml の overrides', () => {
+  it.each([
+    'file:./zod',
+    'link:./zod',
+    'workspace:*',
+    'npm:other@1.2.3',
+    'https://example.invalid/zod.tgz',
+    'catalog:',
+    '$zod',
+    '-',
+    '*',
+    'latest',
+    '1.2.3-zod.tgz',
+  ])('値 %s は断る', async (value) => {
+    expect(await checkWorkspace(`overrides:\n  zod: '${value}'\n`)).toEqual([
+      newYamlProblem(`overrides の "zod" に "${value}" は書けません。${VERSION_GUIDANCE}`),
+    ]);
+  });
+
+  it.each(['@keel/config', '@keel/config@1', 'hono>@keel/runtime', '**/@keel/ui'])(
+    '%s は差し替えられない',
+    async (selector) => {
+      expect(await checkWorkspace(`overrides:\n  '${selector}': 1.2.3\n`)).toEqual([
+        newYamlProblem(
+          `overrides の "${selector}" は使えません。@keel/ のパッケージは差し替えられないので、この行を削除してください`,
+        ),
+      ]);
+    },
+  );
+
+  it.each(['3', '3.10'])('引用符の無い数値 %s は、囲み方を添えて断る', async (value) => {
+    expect(await checkWorkspace(`overrides:\n  zod: ${value}\n`)).toEqual([
+      newYamlProblem(
+        `overrides の "zod" の ${value} は数値として読まれます。'${value}' のように引用符で囲んでください`,
+      ),
+    ]);
+    expect(await checkWorkspace(`overrides:\n  zod: '${value}'\n`)).toEqual([]);
+  });
+});
