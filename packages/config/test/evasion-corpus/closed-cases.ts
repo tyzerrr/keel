@@ -443,6 +443,22 @@ export const CLOSED_EVASION_CASES = [
     code: "import { getBuiltinModule } from 'node:process';\nexport const load = (): unknown => getBuiltinModule('node:module');\n",
   },
   {
+    name: 'module-relative-url-parent',
+    guardedRule: 'no-restricted-imports',
+    technique: '文字列で指すファイル（new URL と import.meta.url で親のディレクトリを指す）',
+    filePath: DB_FILE,
+    expectedRules: ['no-restricted-syntax'],
+    code: "export const target = new URL('../../../vendor/x.js', import.meta.url);\n",
+  },
+  {
+    name: 'import-meta-resolve',
+    guardedRule: 'no-restricted-imports',
+    technique: '文字列で指すファイル（import.meta.resolve）',
+    filePath: DB_FILE,
+    expectedRules: ['no-restricted-syntax'],
+    code: "export const target = import.meta.resolve('drizzle-orm');\n",
+  },
+  {
     name: 'hof-factory-create-route',
     guardedRule: 'no-restricted-imports',
     technique: '高階関数（createRoute を返す関数）',

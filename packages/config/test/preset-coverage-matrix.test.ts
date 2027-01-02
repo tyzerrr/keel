@@ -230,6 +230,7 @@ const ALL_GROUP_NAMES = [
   'app-no-js-source',
   'app-no-bind-call-apply',
   'app-no-node-module',
+  'app-safe-import-meta-url',
 ] as const;
 
 type GroupName = (typeof ALL_GROUP_NAMES)[number];
@@ -441,6 +442,10 @@ const defaultOmissions: Readonly<
     omit: '全ソースに適用されるため通常は除外しない',
     locations: [],
   },
+  'app-safe-import-meta-url': {
+    omit: '全ソースに適用されるため通常は除外しない',
+    locations: [],
+  },
 };
 
 const newDecisions = (
@@ -467,6 +472,7 @@ const newDecisions = (
 const APP_BASE_GROUPS = [
   'app-no-bind-call-apply',
   'app-no-node-module',
+  'app-safe-import-meta-url',
   'app',
   'app-qa-literal',
 ] as const;
@@ -498,6 +504,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
     decisions: newDecisions('[`**/*.${sourceExtensions}`]', [
       'app-no-bind-call-apply',
       'app-no-node-module',
+      'app-safe-import-meta-url',
       'no-runtime-qa-import',
       'no-runtime-archive-import',
       'no-runtime-qa-protocol-import',
@@ -512,6 +519,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       [
         'app-no-bind-call-apply',
         'app-no-node-module',
+        'app-safe-import-meta-url',
         'no-runtime-qa-import',
         'no-runtime-archive-import',
         'e2e',
@@ -531,6 +539,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       [
         'app-no-bind-call-apply',
         'app-no-node-module',
+        'app-safe-import-meta-url',
         'no-runtime-qa-import',
         'no-runtime-archive-import',
         'e2e',
@@ -551,6 +560,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       [
         'app-no-bind-call-apply',
         'app-no-node-module',
+        'app-safe-import-meta-url',
         'no-runtime-qa-import',
         'no-runtime-archive-import',
         'e2e',
@@ -572,6 +582,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       [
         'app-no-bind-call-apply',
         'app-no-node-module',
+        'app-safe-import-meta-url',
         'no-runtime-qa-import',
         'no-runtime-archive-import',
         'e2e',
@@ -729,6 +740,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       [
         'app-no-bind-call-apply',
         'app-no-node-module',
+        'app-safe-import-meta-url',
         'app',
         'api',
         'api-no-raw-hono-app',
@@ -759,6 +771,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       [
         'app-no-bind-call-apply',
         'app-no-node-module',
+        'app-safe-import-meta-url',
         'app',
         'api',
         'api-no-raw-hono-app',
@@ -844,6 +857,7 @@ const LOCATION_MATRIX: readonly LocationSpec[] = [
       [
         'app-no-bind-call-apply',
         'app-no-node-module',
+        'app-safe-import-meta-url',
         'app',
         'web',
         'web-fetch',

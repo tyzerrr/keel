@@ -214,3 +214,149 @@ describe('node:module / module の禁止', () => {
     expect(await listUnreportedPaths({ target: 'app', code, message: MESSAGE })).toEqual(APP_PATHS);
   });
 });
+
+describe('new URL(…, import.meta.url) の行き先の制限', () => {
+  const MESSAGE = 'import.meta.url を基準にする new URL の行き先は';
+
+  it.each([
+    ['同じディレクトリのファイル', "'./asset.png'"],
+    ['式のないテンプレートリテラル', '`./asset.png`'],
+    ['下の階層のファイル', "'./icons/asset.png'"],
+    ['途中に空白を含む名前', "'./my asset.png'"],
+    ['min で始まる名前', "'./min.ts'"],
+    ['admin のように min で終わる名前', "'./admin.ts'"],
+    ['ディレクトリ名だけが .min. を含むパス', "'./a.min.d/x.png'"],
+    ['dist で始まる別の名前', "'./distance/x.png'"],
+  ])('%s（%s）は報告しない', async (_label, target) => {
+    expect(
+      await listUnreportedPaths({
+        target: 'app',
+        code: `export const url = new URL(${target}, import.meta.url);\n`,
+        message: MESSAGE,
+      }),
+    ).toEqual(APP_PATHS);
+  });
+
+  it.each([
+    ['親のディレクトリ', "'../asset.png'"],
+    ['/ から始まるパス', "'/src/asset.png'"],
+    ['./ のない相対パス', "'asset.png'"],
+    ['絶対 URL', "'https://example.com/asset.png'"],
+    ['途中の ..', "'./a/../../asset.png'"],
+    ['末尾の ..', "'./..'"],
+    ['末尾の空白が落ちて .. になる形', "'./.. '"],
+    ['途中の .', "'./a/./asset.png'"],
+    ['node_modules', "'./node_modules/a/x.js'"],
+    ['大文字の混ざった node_modules', "'./Node_Modules/a/x.js'"],
+    ['dist', "'./a/dist/x.js'"],
+    ['末尾の dist', "'./dist'"],
+    ['playwright-report', "'./playwright-report/x.js'"],
+    ['test-results', "'./test-results/x.js'"],
+    ['.min. を含む名前', "'./a.min.js'"],
+    ['-min. を含む名前', "'./a-min.js'"],
+    ['_min. を含む名前', "'./a_min.js'"],
+    ['バックスラッシュ', "'./.\\\\./asset.png'"],
+    ['パーセントエンコード', "'./%2e%2e/asset.png'"],
+    ['クエリ', "'./asset.png?raw'"],
+    ['フラグメント', "'./asset.svg#icon'"],
+    ['タブが落ちて .. になる形', "'./.\\t./asset.png'"],
+    ['改行が落ちて .. になる形', "'./.\\n./asset.png'"],
+    ['変数', 'target'],
+    ['式のあるテンプレートリテラル', '`./${target}`'],
+    ['文字列の連結', "'./a' + target"],
+    ['satisfies つきの文字列', "'./asset.png' satisfies string"],
+    ['スプレッド', '...target'],
+  ])('%s（%s）を、案件の本番・テストの全ファイルで報告する', async (_label, target) => {
+    expect(
+      await listUnreportedPaths({
+        target: 'app',
+        code: `export const url = new URL(${target}, import.meta.url);\n`,
+        message: MESSAGE,
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['globalThis.URL', "new globalThis.URL('../a.png', import.meta.url)"],
+    ['ブラケット記法の URL', "new globalThis['URL']('../a.png', import.meta.url)"],
+    ['テンプレートキーの URL', "new globalThis[`URL`]('../a.png', import.meta.url)"],
+    ['ブラケット記法の url', "new URL('../a.png', import.meta['url'])"],
+    ['テンプレートキーの url', "new URL('../a.png', import.meta[`url`])"],
+    ['省略可能な参照', "new URL('../a.png', import.meta?.url)"],
+    ['テンプレートリテラルで包んだ url', "new URL('../a.png', `${import.meta.url}`)"],
+    ['satisfies で包んだ url', "new URL('../a.png', import.meta.url satisfies string)"],
+  ])('%s の書き方でも報告する', async (_label, expression) => {
+    expect(
+      await listUnreportedPaths({
+        target: 'app',
+        code: `export const url = ${expression};\n`,
+        message: MESSAGE,
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['import.meta.url を基準にしない new URL', "new URL('../a.png', 'https://example.com')"],
+    ['import.meta.url だけを渡す new URL', 'new URL(import.meta.url)'],
+    ['URL ではない生成', "new Map('../a.png', import.meta.url)"],
+  ])('%s は報告しない', async (_label, expression) => {
+    expect(
+      await listUnreportedPaths({
+        target: 'app',
+        code: `export const value = ${expression};\n`,
+        message: MESSAGE,
+      }),
+    ).toEqual(APP_PATHS);
+  });
+
+  it.each(['静的な import 文', '?url', '?worker'])(
+    '代わりに使うもの（%s）を案内する',
+    async (hint) => {
+      expect(
+        await listUnreportedPaths({
+          target: 'app',
+          code: "export const url = new URL('../a.png', import.meta.url);\n",
+          message: hint,
+        }),
+      ).toEqual([]);
+    },
+  );
+});
+
+describe('import.meta.resolve の禁止', () => {
+  const MESSAGE = 'import.meta.resolve は';
+
+  it.each([
+    ['呼び出し', "export const path = import.meta.resolve('zod');\n"],
+    ['呼び出さない参照', 'export const find = import.meta.resolve;\n'],
+    ['省略可能な呼び出し', "export const path = import.meta.resolve?.('zod');\n"],
+    ['ブラケット記法', "export const path = import.meta['resolve']('zod');\n"],
+    ['テンプレートリテラルのキー', "export const path = import.meta[`resolve`]('zod');\n"],
+    ['分割代入', 'const { resolve } = import.meta;\nexport const find = resolve;\n'],
+    ['別名の分割代入', "const { 'resolve': find } = import.meta;\nexport const f = find;\n"],
+    [
+      'テンプレートキーの分割代入',
+      'const { [`resolve`]: find } = import.meta;\nexport const f = find;\n',
+    ],
+  ])('%s を、案件の本番・テストの全ファイルで報告する', async (_label, code) => {
+    expect(await listUnreportedPaths({ target: 'app', code, message: MESSAGE })).toEqual([]);
+  });
+
+  it('代わりに使うもの（静的な import 文）を案内する', async () => {
+    expect(
+      await listUnreportedPaths({
+        target: 'app',
+        code: "export const path = import.meta.resolve('zod');\n",
+        message: 'トップレベルの静的な import 文で読み込んでください',
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['import.meta のほかのプロパティ', 'export const env = import.meta.env;\n'],
+    ['import.meta ではない resolve', "export const path = resolver.resolve('a');\n"],
+    ['import.meta ではない分割代入', 'const { resolve } = resolver;\nexport const f = resolve;\n'],
+  ])('%s は報告しない', async (_label, code) => {
+    expect(await listUnreportedPaths({ target: 'app', code, message: MESSAGE })).toEqual(APP_PATHS);
+  });
+});

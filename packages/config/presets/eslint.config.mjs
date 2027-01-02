@@ -1060,6 +1060,40 @@ const appNoNodeModuleGroup = {
   ],
 };
 
+const appImportMetaUrlMessage =
+  'import.meta.url を基準にする new URL の行き先は、同じディレクトリから下のファイルを ./ で始まる文字列リテラルで直接書いてください（..・node_modules・dist・playwright-report・test-results・圧縮済みの .min. のファイル・\\・%・?・# は使えません）。ほかの場所のファイルは、静的な import 文（アセットは ?url、ワーカーは ?worker）で読み込んでください。';
+const appImportMetaResolveMessage =
+  'import.meta.resolve は、依存関係の静的解析をすり抜けてファイルの場所を取り出せるため禁止です。必要なモジュールは、トップレベルの静的な import 文で読み込んでください。';
+
+const importMetaObject =
+  "[object.type='MetaProperty'][object.meta.name='import'][object.property.name='meta']";
+const importMetaUrl = `MemberExpression${importMetaObject}:matches([computed=false][property.name='url'], [property.value='url'], [property.quasis.0.value.cooked='url'])`;
+const safeModuleRelativePath = String.raw`/^\.\/(?!(?:[^\/]*\/)*(?:\.\.?|node_modules|dist|playwright-report|test-results)(?:\/|$))(?![^]*[.\-_]min\.[^\/]*$)[^\\%?#\u0000-\u001f]*(?<! )$/i`;
+const unsafeUrlConstruction = `NewExpression:matches([callee.name='URL'], [callee.property.name='URL'], [callee.property.value='URL'], [callee.property.quasis.0.value.cooked='URL']):not([arguments.0.type='Literal'][arguments.0.value=${safeModuleRelativePath}]):not([arguments.0.type='TemplateLiteral'][arguments.0.expressions.length=0][arguments.0.quasis.0.value.cooked=${safeModuleRelativePath}])`;
+
+const appSafeImportMetaUrlGroup = {
+  name: 'app-safe-import-meta-url',
+  scope: 'all',
+  syntax: [
+    {
+      selector: [
+        `${unsafeUrlConstruction} > ${importMetaUrl}:nth-child(2).arguments`,
+        `${unsafeUrlConstruction} > :nth-child(2).arguments ${importMetaUrl}`,
+      ].join(', '),
+      message: appImportMetaUrlMessage,
+    },
+    {
+      selector: `MemberExpression${importMetaObject}:matches([computed=false][property.name='resolve'], [property.value='resolve'], [property.quasis.0.value.cooked='resolve'])`,
+      message: appImportMetaResolveMessage,
+    },
+    {
+      selector:
+        "VariableDeclarator[init.type='MetaProperty'][init.meta.name='import'][init.property.name='meta'] > ObjectPattern > Property:matches([computed=false][key.name='resolve'], [key.value='resolve'], [key.quasis.0.value.cooked='resolve'])",
+      message: appImportMetaResolveMessage,
+    },
+  ],
+};
+
 const appNoDynamicMethodCallMessage =
   '動的なキーでのメソッド呼び出し（obj[key](...)）は、呼び出し先の静的解析と不変条件の検査を迂回するため禁止です。明示的なプロパティ名でメソッドを呼ぶか、switch で分岐してください。';
 
@@ -1091,6 +1125,7 @@ const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) =
       groups: [
         appNoBindCallApplyGroup,
         appNoNodeModuleGroup,
+        appSafeImportMetaUrlGroup,
         appGroup,
         appQaLiteralGroup,
         ...groups,
@@ -1100,7 +1135,13 @@ const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) =
     ...newRestrictionConfigs({
       files: qaFiles,
       ignores,
-      groups: [appNoBindCallApplyGroup, appNoNodeModuleGroup, appGroup, ...groups],
+      groups: [
+        appNoBindCallApplyGroup,
+        appNoNodeModuleGroup,
+        appSafeImportMetaUrlGroup,
+        appGroup,
+        ...groups,
+      ],
       exemptGroupNames,
     }),
     ...newRestrictionConfigs({
@@ -1109,6 +1150,7 @@ const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) =
       groups: [
         appNoBindCallApplyGroup,
         appNoNodeModuleGroup,
+        appSafeImportMetaUrlGroup,
         appGroup,
         appQaLiteralGroup,
         appNoJsSourceGroup,
@@ -1122,6 +1164,7 @@ const newAppConfigs = ({ files, ignores = [], groups, exemptGroupNames = [] }) =
       groups: [
         appNoBindCallApplyGroup,
         appNoNodeModuleGroup,
+        appSafeImportMetaUrlGroup,
         appGroup,
         appNoJsSourceGroup,
         ...groups,
@@ -1150,6 +1193,7 @@ const defaultIgnores = [
 const packageSourceGroups = [
   appNoBindCallApplyGroup,
   appNoNodeModuleGroup,
+  appSafeImportMetaUrlGroup,
   appGroup,
   appQaLiteralGroup,
   runtimeTestingImportGroup,
@@ -1202,6 +1246,7 @@ export const presetRestrictionGroups = [
   appNoJsSourceGroup,
   appNoBindCallApplyGroup,
   appNoNodeModuleGroup,
+  appSafeImportMetaUrlGroup,
 ];
 
 export const newKeelEslintConfig = () =>
@@ -1215,6 +1260,7 @@ export const newKeelEslintConfig = () =>
       groups: [
         appNoBindCallApplyGroup,
         appNoNodeModuleGroup,
+        appSafeImportMetaUrlGroup,
         runtimeQaImportGroup,
         runtimeArchiveImportGroup,
         runtimeQaProtocolImportGroup,
@@ -1254,6 +1300,7 @@ export const newKeelEslintConfig = () =>
       groups: [
         appNoBindCallApplyGroup,
         appNoNodeModuleGroup,
+        appSafeImportMetaUrlGroup,
         runtimeQaImportGroup,
         runtimeArchiveImportGroup,
         e2eGroup,
@@ -1265,6 +1312,7 @@ export const newKeelEslintConfig = () =>
       groups: [
         appNoBindCallApplyGroup,
         appNoNodeModuleGroup,
+        appSafeImportMetaUrlGroup,
         runtimeQaImportGroup,
         runtimeArchiveImportGroup,
         e2eGroup,
@@ -1277,6 +1325,7 @@ export const newKeelEslintConfig = () =>
       groups: [
         appNoBindCallApplyGroup,
         appNoNodeModuleGroup,
+        appSafeImportMetaUrlGroup,
         runtimeQaImportGroup,
         runtimeArchiveImportGroup,
         e2eGroup,
@@ -1290,6 +1339,7 @@ export const newKeelEslintConfig = () =>
       groups: [
         appNoBindCallApplyGroup,
         appNoNodeModuleGroup,
+        appSafeImportMetaUrlGroup,
         runtimeQaImportGroup,
         runtimeArchiveImportGroup,
         e2eGroup,
