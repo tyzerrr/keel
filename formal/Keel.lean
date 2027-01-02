@@ -1,3 +1,6 @@
+import Keel.Money
+import Keel.Tax
+
 namespace Keel
 
 def formalSchemaVersion : Nat := 1

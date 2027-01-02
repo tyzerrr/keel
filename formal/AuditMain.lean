@@ -9,7 +9,33 @@ def approvedAxioms : List Name :=
   [``propext, ``Classical.choice, ``Quot.sound]
 
 def requiredTheorems : List Name :=
-  [`Keel.formalSchemaVersion_pos]
+  [
+    `Keel.formalSchemaVersion_pos,
+    `Keel.Money.parseMoney_isSome_iff,
+    `Keel.Money.parseMoney_val,
+    `Keel.Money.moneyFromUnitPrice_eq_parseMoney,
+    `Keel.Money.addMoney_comm,
+    `Keel.Money.addMoney_zero_left,
+    `Keel.Money.addMoney_zero_right,
+    `Keel.Money.lineAmount_eq_multiplyMoney,
+    `Keel.Money.lineAmount_bounds,
+    `Keel.Money.mulDivTrunc_neg_amount,
+    `Keel.Money.mulDivTrunc_neg_factor,
+    `Keel.Money.mulDivTrunc_abs_le_exact,
+    `Keel.Money.mulDivTrunc_error_lt_unit,
+    `Keel.Money.sumMoney_val_of_some,
+    `Keel.Tax.calcTax_neg_subtotal_none,
+    `Keel.Tax.calcTax_zero_rate,
+    `Keel.Tax.calcTax_zero_subtotal,
+    `Keel.Tax.calcTax_nonneg,
+    `Keel.Tax.calcTax_never_exceeds_exact,
+    `Keel.Tax.calcTax_error_lt_one_yen,
+    `Keel.Tax.calcTax_monotone_subtotal,
+    `Keel.Tax.calcTax_monotone_rate,
+    `Keel.Tax.calcTotalWithTax_breakdown,
+    `Keel.Tax.invoice_818_lines_safe,
+    `Keel.Tax.invoice_819_max_lines_overflows
+  ]
 
 def isKeelModule (modName : Name) : Bool :=
   modName == `Keel || modName.getRoot == `Keel
