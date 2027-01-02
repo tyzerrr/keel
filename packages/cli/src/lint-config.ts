@@ -19,10 +19,12 @@ import {
 } from './lint-config-files.ts';
 import { findPathCaseProblems } from './lint-config-path-case.ts';
 import { listPathSpellings } from './lint-config-path-listing.ts';
+import { findTrackedFileProblems } from './lint-config-tracked.ts';
 import { findLooseTsconfigs } from './lint-config-tsconfig.ts';
 import {
   type ConfigTemplate,
   FileContentSchema,
+  type PathListing,
   type ProjectPath,
   ProjectPathSchema,
   RootPackageJsonSchema,
@@ -274,7 +276,30 @@ const findLayoutProblems = (params: {
   ...findLooseTsconfigs(params),
 ];
 
-const checkPathSpellings = (params: {
+const checkListing = (params: {
+  readonly cwd: DirectoryPath;
+  readonly listing: PathListing;
+  readonly exec: ExecRunner;
+}): ResultAsync<
+  { readonly exitCode: number; readonly problems: readonly string[] },
+  InternalError
+> =>
+  findTrackedFileProblems({ ...params, source: params.listing.source }).map((found) => ({
+    exitCode: found.some((problems) => problems.isErr())
+      ? MISSING_REQUIREMENT_EXIT_CODE
+      : VIOLATION_EXIT_CODE,
+    problems: [
+      ...findPathCaseProblems(params.listing),
+      ...found.flatMap((problems) =>
+        problems.match(
+          (paths) => paths,
+          (message) => [message],
+        ),
+      ),
+    ],
+  }));
+
+const checkListedPaths = (params: {
   readonly cwd: DirectoryPath;
   readonly diskFiles: readonly ProjectPath[];
   readonly exec: ExecRunner;
@@ -282,10 +307,10 @@ const checkPathSpellings = (params: {
   { readonly exitCode: number; readonly problems: readonly string[] },
   InternalError
 > =>
-  listPathSpellings(params).map((listed) =>
+  listPathSpellings(params).andThen((listed) =>
     listed.match(
-      (listing) => ({ exitCode: VIOLATION_EXIT_CODE, problems: findPathCaseProblems(listing) }),
-      (message) => ({ exitCode: MISSING_REQUIREMENT_EXIT_CODE, problems: [message] }),
+      (listing) => checkListing({ ...params, listing }),
+      (message) => okAsync({ exitCode: MISSING_REQUIREMENT_EXIT_CODE, problems: [message] }),
     ),
   );
 
@@ -299,7 +324,7 @@ const checkFiles = (params: {
 > =>
   listProjectFiles(params.cwd).match(
     (files) =>
-      checkPathSpellings({ ...params, diskFiles: files }).map(({ exitCode, problems }) => ({
+      checkListedPaths({ ...params, diskFiles: files }).map(({ exitCode, problems }) => ({
         exitCode,
         problems: [...findLayoutProblems({ ...params, files }), ...problems],
       })),
