@@ -31,7 +31,9 @@
     },
     "./templates/.dependency-cruiser.cjs": "./templates/.dependency-cruiser.cjs.template",
     "./templates/.ls-lint.yml": "./templates/.ls-lint.yml.template",
+    "./templates/apps/web/index.html": "./templates/apps/web/index.html.template",
     "./templates/biome.json": "./templates/biome.json.template",
+    "./templates/e2e/playwright.config.ts": "./templates/e2e/playwright.config.ts.template",
     "./templates/eslint.config.mjs": "./templates/eslint.config.mjs.template",
     "./templates/oxlint.json": "./templates/oxlint.json.template",
     "./templates/tsconfig.base.json": "./templates/tsconfig.base.json.template"
