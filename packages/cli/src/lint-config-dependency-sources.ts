@@ -1,8 +1,12 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { validateZodSchema } from '@keel/runtime';
-import { Result } from 'neverthrow';
-import type { WrittenKey } from './lint-config-dependency-sources.type.ts';
+import { ok, Result } from 'neverthrow';
+import type {
+  NumberedLine,
+  WrittenEntry,
+  WrittenKey,
+} from './lint-config-dependency-sources.type.ts';
 import { KEEL_SCOPE, readManifest } from './lint-config-files.ts';
 import { JsonObjectSchema, type ProjectPath } from './lint-config.type.ts';
 import type { DirectoryPath } from './runner.type.ts';
@@ -60,6 +64,16 @@ const ARCHIVE_NAME = /\.(?:tgz|tar(?:\.gz)?)$/iu;
 const VERSION_GUIDANCE =
   'npm レジストリのバージョンの範囲（"^1.2.3"、"1.2.x"、">=1.2.3 <2.0.0" など）で書いてください';
 const SOURCE_GUIDANCE = `${VERSION_GUIDANCE}。${KEEL_SCOPE} のパッケージは keel のチェックアウトの packages への link:（ルートの package.json なら "link:../keel/packages/cli"）、packages の下の共有パッケージは "workspace:*" も使えます`;
+const FORBIDDEN_TEXT = /[^\P{Cc}\n]|[\u2028\u2029\uFEFF]/u;
+const COMMENT = /(?:^| )#.*$/u;
+const SCALAR = '(\'[^\'"\\\\]+\'|"[^\'"\\\\]+"|[A-Za-z0-9^~][\\w.*/@>^~+\\-]*)';
+const SECTION_LINE = /^([A-Za-z]+):$/u;
+const ITEM_LINE = new RegExp(`^ {2}- ${SCALAR}$`, 'u');
+const ENTRY_LINE = new RegExp(`^ {2}${SCALAR}: ${SCALAR}$`, 'u');
+const WORKSPACE_PACKAGES = ['packages/*', 'apps/*', 'e2e'];
+const PACKAGE_NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/u;
+const BOOLEAN = /^(?:true|false)$/u;
+const YAML_NUMBER = /^\d+(?:\.\d+)?$/u;
 
 const describeCause = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
@@ -272,13 +286,185 @@ export const findForbiddenSourceFiles = (files: readonly ProjectPath[]): readonl
   );
 };
 
-export const findWorkspaceFileProblems = (cwd: DirectoryPath): readonly string[] =>
-  readStats(join(cwd, WORKSPACE_FILE)).match(
-    (stats) =>
-      stats === undefined || stats.isFile()
-        ? []
-        : [
-            `${WORKSPACE_FILE}: 通常のファイルではありません。削除して、通常のファイルで作ってください`,
-          ],
-    (message) => [`${WORKSPACE_FILE}: 読み込めません: ${message}`],
+const listWorkspaceLines = (content: string): readonly NumberedLine[] =>
+  content
+    .split('\n')
+    .map((text, index) => [index + 1, text.replace(COMMENT, '').replace(/ +$/u, '')] as const)
+    .filter(([, text]) => text !== '');
+
+const unquote = (written: string): string =>
+  /^['"]/u.test(written) ? written.slice(1, -1) : written;
+
+const newWorkspaceProblem = (message: string): string => `${WORKSPACE_FILE}: ${message}`;
+
+const newUnreadableProblem = ([line]: NumberedLine): string =>
+  newWorkspaceProblem(
+    `${String(line)} 行目は、ここでは使えない書き方です。packages と onlyBuiltDependencies の下は「  - 値」、allowBuilds と overrides の下は「  名前: 値」の形で、1 行に 1 つずつ書いてください`,
   );
+
+const findRepeatProblems = (names: readonly string[], place: string): readonly string[] =>
+  [...new Set(names.filter((name, index) => names.indexOf(name) !== index))].map((name) =>
+    newWorkspaceProblem(
+      `${place}${JSON.stringify(name)} を 2 回以上書いています。1 回だけにしてください`,
+    ),
+  );
+
+const findItemProblems = (
+  body: readonly NumberedLine[],
+  findProblems: (text: string) => readonly string[],
+): readonly string[] =>
+  body.flatMap((line) => {
+    const written = ITEM_LINE.exec(line[1])?.[1];
+    return written === undefined ? [newUnreadableProblem(line)] : findProblems(unquote(written));
+  });
+
+const listWrittenEntries = ([, text]: NumberedLine): readonly WrittenEntry[] => {
+  const [, name, written] = ENTRY_LINE.exec(text) ?? [];
+  return name === undefined || written === undefined ? [] : [[unquote(name), written]];
+};
+
+const findEntryProblems = (params: {
+  readonly key: string;
+  readonly body: readonly NumberedLine[];
+  readonly findProblems: (entry: WrittenEntry) => readonly string[];
+}): readonly string[] => [
+  ...params.body.flatMap((line) => {
+    const entries = listWrittenEntries(line);
+    return entries.length === 0
+      ? [newUnreadableProblem(line)]
+      : entries.flatMap(params.findProblems);
+  }),
+  ...findRepeatProblems(
+    params.body.flatMap(listWrittenEntries).map(([name]) => name),
+    `${params.key} の中の `,
+  ),
+];
+
+const findPackageNameProblems = (key: string, name: string): readonly string[] =>
+  PACKAGE_NAME.test(name)
+    ? []
+    : [
+        newWorkspaceProblem(
+          `${key} の ${JSON.stringify(name)} は、パッケージの名前ではありません。バージョンなどを付けずに、名前だけを書いてください`,
+        ),
+      ];
+
+const findYamlOverrideProblems = ([name, written]: WrittenEntry): readonly string[] =>
+  YAML_NUMBER.test(written)
+    ? [
+        newWorkspaceProblem(
+          `overrides の ${JSON.stringify(name)} の ${written} は数値として読まれます。'${written}' のように引用符で囲んでください`,
+        ),
+      ]
+    : findOverrideProblems(`${WORKSPACE_FILE}: overrides`, { [name]: unquote(written) });
+
+const SECTION_CHECKS: ReadonlyMap<string, (body: readonly NumberedLine[]) => readonly string[]> =
+  new Map([
+    [
+      'packages',
+      (body: readonly NumberedLine[]) =>
+        findItemProblems(body, (text) =>
+          WORKSPACE_PACKAGES.includes(text)
+            ? []
+            : [
+                newWorkspaceProblem(
+                  `packages に ${JSON.stringify(text)} は書けません。書けるのは ${WORKSPACE_PACKAGES.join('・')} だけです`,
+                ),
+              ],
+        ),
+    ],
+    [
+      'allowBuilds',
+      (body) =>
+        findEntryProblems({
+          key: 'allowBuilds',
+          body,
+          findProblems: ([name, written]) => [
+            ...findPackageNameProblems('allowBuilds', name),
+            ...(BOOLEAN.test(written)
+              ? []
+              : [
+                  newWorkspaceProblem(
+                    `allowBuilds の ${JSON.stringify(name)} には、true か false を引用符なしで書いてください`,
+                  ),
+                ]),
+          ],
+        }),
+    ],
+    [
+      'onlyBuiltDependencies',
+      (body) =>
+        findItemProblems(body, (text) => findPackageNameProblems('onlyBuiltDependencies', text)),
+    ],
+    [
+      'overrides',
+      (body) =>
+        findEntryProblems({ key: 'overrides', body, findProblems: findYamlOverrideProblems }),
+    ],
+  ]);
+
+const isSectionLine = ([, text]: NumberedLine): boolean => SECTION_LINE.test(text);
+
+const takeBody = (lines: readonly NumberedLine[]): readonly NumberedLine[] => {
+  const end = lines.findIndex(isSectionLine);
+  return end === -1 ? lines : lines.slice(0, end);
+};
+
+const findSectionProblems = (key: string, body: readonly NumberedLine[]): readonly string[] => {
+  const findProblems = SECTION_CHECKS.get(key);
+  if (findProblems === undefined) {
+    return [
+      newWorkspaceProblem(
+        `${key} は使えません。書けるのは ${[...SECTION_CHECKS.keys()].join('・')} だけです。この項目を削除してください`,
+      ),
+    ];
+  }
+  return body.length === 0
+    ? [newWorkspaceProblem(`${key} の中身がありません。中身を書くか、この項目を削除してください`)]
+    : findProblems(body);
+};
+
+const findWorkspaceContentProblems = (content: string): readonly string[] => {
+  const text = content.replaceAll('\r\n', '\n');
+  if (FORBIDDEN_TEXT.test(text)) {
+    return [
+      newWorkspaceProblem(
+        '使えない文字（BOM・タブ・NUL などの制御文字）が入っています。BOM なしの UTF-8 で、字下げは半角の空白、改行は LF にしてください',
+      ),
+    ];
+  }
+  const lines = listWorkspaceLines(text);
+  const sections = lines.flatMap(([, line], index) => {
+    const key = SECTION_LINE.exec(line)?.[1];
+    return key === undefined ? [] : [{ key, body: takeBody(lines.slice(index + 1)) }];
+  });
+  return [
+    ...takeBody(lines).map(newUnreadableProblem),
+    ...sections.flatMap(({ key, body }) => findSectionProblems(key, body)),
+    ...findRepeatProblems(
+      sections.map(({ key }) => key),
+      '',
+    ),
+  ];
+};
+
+export const findWorkspaceFileProblems = (cwd: DirectoryPath): readonly string[] => {
+  const path = join(cwd, WORKSPACE_FILE);
+  return readStats(path)
+    .andThen((stats): Result<readonly string[], string> => {
+      if (stats === undefined) {
+        return ok([]);
+      }
+      return stats.isFile()
+        ? readText(path).map(findWorkspaceContentProblems)
+        : ok([
+            newWorkspaceProblem(
+              '通常のファイルではありません。削除して、通常のファイルで作ってください',
+            ),
+          ]);
+    })
+    .match(
+      (problems) => problems,
+      (message) => [newWorkspaceProblem(`読み込めません: ${message}`)],
+    );
+};
