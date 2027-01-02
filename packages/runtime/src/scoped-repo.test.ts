@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 import { escapeLikePattern } from '@keel/runtime';
@@ -2227,4 +2231,255 @@ describe('createScopedArchiveReader（アーカイブの口）', () => {
       'select count(*) from "invoices" where ("invoices"."tenant_id" = $1 and ("invoices"."amount" = $2))',
     ]);
   });
+});
+
+describe('Lean オラクル照合 (createScopedRepo + createScopedReader + PGlite)', () => {
+  const ORACLE_BIN_PATH = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../../formal/.lake/build/bin/keel-formal-oracle',
+  );
+  const ORACLE_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+  const ORACLE_TIMEOUT_MS = 60_000;
+
+  type OracleScopedOp =
+    | {
+        readonly actorTenant: number;
+        readonly op: 'insert';
+        readonly id: number;
+        readonly payload: number;
+      }
+    | {
+        readonly actorTenant: number;
+        readonly op: 'update';
+        readonly id: number;
+        readonly expectedVersion: number;
+        readonly newPayload: number;
+      }
+    | {
+        readonly actorTenant: number;
+        readonly op: 'softDelete';
+        readonly id: number;
+        readonly expectedVersion: number;
+      };
+
+  type OracleScopedTrace = {
+    readonly ops: readonly OracleScopedOp[];
+    readonly observations: readonly { readonly readerTenant: number; readonly queryId: number }[];
+  };
+
+  const OracleScopedRowSchema = z
+    .object({
+      id: z.number().int().nonnegative(),
+      tenant: z.number().int().nonnegative(),
+      payload: z.number().int().nonnegative(),
+      version: z.number().int().nonnegative(),
+    })
+    .strict();
+
+  type OracleScopedRow = z.infer<typeof OracleScopedRowSchema>;
+
+  const OracleScopedResponseSchema = z
+    .object({
+      ok: z.literal(true),
+      constants: z.record(z.string(), z.string()),
+      parseMoney: z.array(z.unknown()),
+      unitPriceAndQuantity: z.array(z.unknown()),
+      addMoney: z.array(z.unknown()),
+      multiplyMoney: z.array(z.unknown()),
+      sumMoney: z.array(z.unknown()),
+      calcTax: z.array(z.unknown()),
+      calcTotalWithTax: z.array(z.unknown()),
+      invoiceTotalWithTax: z.array(z.unknown()),
+      qaVerdict: z.array(z.unknown()),
+      openApiAccess: z.array(z.unknown()),
+      scopedRepoTrace: z.array(z.array(OracleScopedRowSchema.nullable()).readonly()).readonly(),
+    })
+    .strict();
+
+  const buildPostgresScopedTraces = (): readonly OracleScopedTrace[] =>
+    Array.from({ length: 72 }, (_, index): OracleScopedTrace => {
+      const tA = (index % 3) + 1;
+      const tB = ((index + 1) % 3) + 1;
+      const id1 = index * 3 + 1;
+      const id2 = index * 3 + 2;
+      const id3 = index * 3 + 3;
+      const mode = index % 4;
+
+      if (mode === 0) {
+        return {
+          ops: [
+            { actorTenant: tA, op: 'insert', id: id1, payload: 100 + index },
+            { actorTenant: tB, op: 'update', id: id1, expectedVersion: 1, newPayload: 999 },
+            { actorTenant: tB, op: 'softDelete', id: id1, expectedVersion: 1 },
+            { actorTenant: tA, op: 'update', id: id1, expectedVersion: 1, newPayload: 200 + index },
+            { actorTenant: tA, op: 'update', id: id1, expectedVersion: 1, newPayload: 300 + index },
+          ],
+          observations: [
+            { readerTenant: tA, queryId: id1 },
+            { readerTenant: tB, queryId: id1 },
+          ],
+        };
+      }
+      if (mode === 1) {
+        return {
+          ops: [
+            { actorTenant: tA, op: 'insert', id: id1, payload: 50 + index },
+            { actorTenant: tA, op: 'update', id: id1, expectedVersion: 1, newPayload: 60 + index },
+            { actorTenant: tA, op: 'softDelete', id: id1, expectedVersion: 1 },
+            { actorTenant: tA, op: 'softDelete', id: id1, expectedVersion: 2 },
+            { actorTenant: tA, op: 'update', id: id1, expectedVersion: 3, newPayload: 70 + index },
+            { actorTenant: tA, op: 'softDelete', id: id1, expectedVersion: 3 },
+          ],
+          observations: [
+            { readerTenant: tA, queryId: id1 },
+            { readerTenant: tB, queryId: id1 },
+          ],
+        };
+      }
+      if (mode === 2) {
+        return {
+          ops: [
+            { actorTenant: tA, op: 'insert', id: id1, payload: 10 + index },
+            { actorTenant: tB, op: 'insert', id: id2, payload: 20 + index },
+            { actorTenant: tA, op: 'update', id: id1, expectedVersion: 1, newPayload: 30 + index },
+            { actorTenant: tB, op: 'update', id: id1, expectedVersion: 2, newPayload: 888 },
+            { actorTenant: tA, op: 'softDelete', id: id2, expectedVersion: 1 },
+            { actorTenant: tB, op: 'softDelete', id: id2, expectedVersion: 1 },
+          ],
+          observations: [
+            { readerTenant: tA, queryId: id1 },
+            { readerTenant: tA, queryId: id2 },
+            { readerTenant: tB, queryId: id1 },
+            { readerTenant: tB, queryId: id2 },
+          ],
+        };
+      }
+      return {
+        ops: [
+          { actorTenant: tA, op: 'insert', id: id1, payload: 1 + index },
+          { actorTenant: tB, op: 'insert', id: id2, payload: 500 + index },
+          { actorTenant: tA, op: 'update', id: id1, expectedVersion: 1, newPayload: 2 + index },
+          { actorTenant: tA, op: 'update', id: id1, expectedVersion: 1, newPayload: 99 + index },
+          { actorTenant: tA, op: 'update', id: id1, expectedVersion: 2, newPayload: 3 + index },
+          { actorTenant: tA, op: 'update', id: id1, expectedVersion: 3, newPayload: 4 + index },
+          { actorTenant: tB, op: 'update', id: id3, expectedVersion: 1, newPayload: 77 },
+          { actorTenant: tA, op: 'softDelete', id: id3, expectedVersion: 1 },
+        ],
+        observations: [
+          { readerTenant: tA, queryId: id1 },
+          { readerTenant: tB, queryId: id1 },
+          { readerTenant: tB, queryId: id2 },
+          { readerTenant: tA, queryId: id2 },
+          { readerTenant: tA, queryId: id3 },
+        ],
+      };
+    });
+
+  const runOracleScopedTraces = (
+    traces: readonly OracleScopedTrace[],
+  ): readonly (readonly (OracleScopedRow | null)[])[] => {
+    const stdout = execFileSync(ORACLE_BIN_PATH, [], {
+      input: JSON.stringify({
+        parseMoney: [],
+        unitPriceAndQuantity: [],
+        addMoney: [],
+        multiplyMoney: [],
+        sumMoney: [],
+        calcTax: [],
+        calcTotalWithTax: [],
+        invoiceTotalWithTax: [],
+        qaVerdict: [],
+        openApiAccess: [],
+        scopedRepoTrace: traces,
+      }),
+      encoding: 'utf8',
+      maxBuffer: ORACLE_MAX_BUFFER_BYTES,
+      timeout: ORACLE_TIMEOUT_MS,
+    });
+    return OracleScopedResponseSchema.parse(JSON.parse(stdout)).scopedRepoTrace;
+  };
+
+  const fallbackRecordId = (abstractId: number): RecordId<'invoices'> =>
+    recordId(`00000000-0000-4000-8000-${String(abstractId).padStart(12, '0')}`);
+
+  const parseTenantNumber = (tenantId: string): number => Number(tenantId.replace('tenant_', ''));
+
+  it('72 件のマルチステップ scopedRepoTrace が実 PostgreSQL SQL 実行結果と Lean オラクルで 100% 一致する', async () => {
+    if (!existsSync(ORACLE_BIN_PATH)) {
+      return;
+    }
+
+    await client.exec('ROLLBACK; TRUNCATE line_items, invoices RESTART IDENTITY CASCADE;');
+    const db = createKeelDatabase(drizzle(client), fixedClock);
+    const traces = buildPostgresScopedTraces();
+    expect(traces.length).toBeGreaterThanOrEqual(60);
+
+    const actualObservations: (OracleScopedRow | null)[][] = [];
+
+    for (const [traceIndex, trace] of traces.entries()) {
+      const idMap = new Map<number, RecordId<'invoices'>>();
+
+      for (const [opIndex, op] of trace.ops.entries()) {
+        const actorCtx = authContext(`tenant_${op.actorTenant}`);
+        if (op.op === 'insert') {
+          const inserted = (
+            await db.readWriteTransaction(actorCtx, (tx) =>
+              createScopedRepo(tx, invoicesTable).insert({
+                title: `formal-trace-${traceIndex}-op-${opIndex}-id-${op.id}`,
+                amount: op.payload,
+              }),
+            )
+          )._unsafeUnwrap();
+          idMap.set(op.id, inserted.id);
+        } else if (op.op === 'update') {
+          const targetId = idMap.get(op.id) ?? fallbackRecordId(op.id);
+          const updated = await db.readWriteTransaction(actorCtx, (tx) =>
+            createScopedRepo(tx, invoicesTable).update(
+              targetId,
+              recordVersion(op.expectedVersion),
+              { amount: op.newPayload },
+            ),
+          );
+          if (updated.isErr()) {
+            expect(['NotFound', 'Aborted']).toContain(updated.error.kind);
+          }
+        } else {
+          const targetId = idMap.get(op.id) ?? fallbackRecordId(op.id);
+          const deleted = await db.readWriteTransaction(actorCtx, (tx) =>
+            createScopedRepo(tx, invoicesTable).softDelete(
+              targetId,
+              recordVersion(op.expectedVersion),
+            ),
+          );
+          if (deleted.isErr()) {
+            expect(['NotFound', 'Aborted']).toContain(deleted.error.kind);
+          }
+        }
+      }
+
+      const traceObs: (OracleScopedRow | null)[] = [];
+      for (const obs of trace.observations) {
+        const targetId = idMap.get(obs.queryId) ?? fallbackRecordId(obs.queryId);
+        const found = await db.readOnlyTransaction(
+          authContext(`tenant_${obs.readerTenant}`),
+          (tx) => createScopedReader(tx, invoicesTable).findById(targetId),
+        );
+        if (found.isErr()) {
+          expect(found.error.kind).toBe('NotFound');
+          traceObs.push(null);
+        } else {
+          traceObs.push({
+            id: obs.queryId,
+            tenant: parseTenantNumber(found.value.tenantId),
+            payload: found.value.amount,
+            version: found.value.version,
+          });
+        }
+      }
+      actualObservations.push(traceObs);
+    }
+
+    const expectedObservations = runOracleScopedTraces(traces);
+    expect(actualObservations).toEqual(expectedObservations);
+  }, 60_000);
 });

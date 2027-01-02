@@ -124,3 +124,6 @@ jobs:
           set -euo pipefail
           node packages/cli/dist/bin.js prove --json | tee /tmp/keel-prove.json
           jq -e '.command == "prove" and .ok == true and .audit.ok == true and .audit.verifiedTheorems >= 87 and .conformance.ok == true and .conformance.mismatchCount == 0 and .conformance.totalCases >= 5500 and .conformance.mutationsCaught >= 10' /tmp/keel-prove.json
+
+      - name: Run PGlite PostgreSQL SQL <-> Lean oracle conformance
+        run: pnpm --filter @keel/runtime exec vitest run src/idempotency.test.ts src/scoped-repo.test.ts -t "Lean オラクル照合"

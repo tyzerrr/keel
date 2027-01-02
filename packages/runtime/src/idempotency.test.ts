@@ -1,10 +1,14 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 import { isNull } from 'drizzle-orm';
 import { pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/pglite';
 import { err, errAsync, ok, okAsync, ResultAsync } from 'neverthrow';
-import { z } from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
 import { parseTenantId, parseUserId } from './auth-context.ts';
 import type { AuthContext } from './auth-context.type.ts';
 import { newInternalError, newInvalidArgumentError, newNotFoundError } from './errors.ts';
@@ -17,16 +21,18 @@ import {
   hashIdempotencyPayload,
 } from './idempotency.ts';
 import {
+  type IdempotencyCompleteInput,
+  type IdempotencyFencingToken,
   IdempotencyFencingTokenSchema,
+  type IdempotencyKeyInput,
   IdempotencyKeySchema,
+  type IdempotencyLeaseDurationMs,
   IdempotencyLeaseDurationMsSchema,
+  type IdempotencyLeaseInput,
+  IdempotencyRequestHashSchema,
   IdempotencyResponseBodySchema,
   IdempotencyScopeSchema,
   IdempotencyStatusCodeSchema,
-  type IdempotencyKeyInput,
-  type IdempotencyLeaseDurationMs,
-  type IdempotencyCompleteInput,
-  type IdempotencyLeaseInput,
   type IdempotencyStore,
   type IdempotencyStoreOptions,
 } from './idempotency.type.ts';
@@ -1072,4 +1078,631 @@ describe('IdempotencyStore の共通仕様', () => {
     );
     expect(rows).toHaveLength(2);
   });
+});
+
+describe('Lean オラクル照合 (createPostgresIdempotencyStore + PGlite)', () => {
+  const ORACLE_BIN_PATH = resolvePath(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../../formal/.lake/build/bin/keel-formal-oracle',
+  );
+  const ORACLE_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+  const ORACLE_TIMEOUT_MS = 60_000;
+
+  type OracleIdempotencyStep =
+    | {
+        readonly op: 'acquire';
+        readonly nowMs: string;
+        readonly tenantId: number;
+        readonly scope: string;
+        readonly key: string;
+        readonly requestHash: string;
+      }
+    | {
+        readonly op: 'complete';
+        readonly txTenantId: number;
+        readonly tenantId: number;
+        readonly scope: string;
+        readonly key: string;
+        readonly requestHash: string;
+        readonly fencingToken: number;
+        readonly status: number;
+        readonly body: string;
+      }
+    | {
+        readonly op: 'release';
+        readonly tenantId: number;
+        readonly scope: string;
+        readonly key: string;
+        readonly requestHash: string;
+        readonly fencingToken: number;
+      };
+
+  type OracleIdempotencyTrace = {
+    readonly leaseDurationMs: number;
+    readonly steps: readonly OracleIdempotencyStep[];
+  };
+
+  const OracleStepOutcomeSchema = z.discriminatedUnion('kind', [
+    z
+      .object({ kind: z.literal('acquired'), fencingToken: z.number().int().nonnegative() })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('replay'),
+        status: z.number().int().nonnegative(),
+        body: z.string(),
+      })
+      .strict(),
+    z.object({ kind: z.literal('conflict') }).strict(),
+    z.object({ kind: z.literal('inProgress') }).strict(),
+    z.object({ kind: z.literal('settled') }).strict(),
+    z.object({ kind: z.literal('leaseLost') }).strict(),
+    z.object({ kind: z.literal('tenantMismatch') }).strict(),
+  ]);
+
+  type OracleStepOutcome = z.infer<typeof OracleStepOutcomeSchema>;
+
+  const OracleResponseSchema = z
+    .object({
+      ok: z.literal(true),
+      constants: z.record(z.string(), z.string()),
+      parseMoney: z.array(z.unknown()),
+      unitPriceAndQuantity: z.array(z.unknown()),
+      addMoney: z.array(z.unknown()),
+      multiplyMoney: z.array(z.unknown()),
+      sumMoney: z.array(z.unknown()),
+      calcTax: z.array(z.unknown()),
+      calcTotalWithTax: z.array(z.unknown()),
+      invoiceTotalWithTax: z.array(z.unknown()),
+      qaVerdict: z.array(z.unknown()),
+      openApiAccess: z.array(z.unknown()),
+      idempotencyTrace: z.array(z.array(OracleStepOutcomeSchema).readonly()).readonly(),
+    })
+    .strict();
+
+  const makePayloadHash = (tag: string): string =>
+    hashIdempotencyPayload({
+      method: 'POST',
+      path: '/api/items',
+      bodyBytes: new TextEncoder().encode(tag),
+    });
+
+  const buildPostgresIdempotencyTraces = (): readonly OracleIdempotencyTrace[] => {
+    const leaseMs = 60_000;
+    const hashA = makePayloadHash('{"payload":"A"}');
+    const hashB = makePayloadHash('{"payload":"B"}');
+    const hashC = makePayloadHash('{"payload":"C"}');
+    const hashes = [hashA, hashB, hashC] as const;
+
+    return Array.from({ length: 75 }, (_, index): OracleIdempotencyTrace => {
+      const baseMs = 1_700_000_000_000 + index * 10_000;
+      const tenant1 = (index % 3) + 1;
+      const tenant2 = ((index + 1) % 3) + 1;
+      const scope1 = index % 2 === 0 ? 'POST:/api/invoices' : 'PATCH:/api/clients';
+      const scope2 = 'DELETE:/api/invoices';
+      const key1 = `pg-idem-key-${index}`;
+      const key2 = `pg-idem-other-${index}`;
+      const h1 = hashes[index % 3] ?? hashA;
+      const h2 = hashes[(index + 1) % 3] ?? hashB;
+      const mode = index % 5;
+
+      if (mode === 0) {
+        return {
+          leaseDurationMs: leaseMs,
+          steps: [
+            {
+              op: 'acquire',
+              nowMs: String(baseMs),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + leaseMs - 1),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + 100),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + leaseMs),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'complete',
+              txTenantId: tenant2,
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+              fencingToken: 2,
+              status: 201,
+              body: '{"id":1}',
+            },
+            {
+              op: 'complete',
+              txTenantId: tenant1,
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+              fencingToken: 1,
+              status: 201,
+              body: '{"stale":true}',
+            },
+            {
+              op: 'release',
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+              fencingToken: 1,
+            },
+            {
+              op: 'complete',
+              txTenantId: tenant1,
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+              fencingToken: 2,
+              status: 201,
+              body: `{"ok":${index}}`,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + leaseMs * 10),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + leaseMs * 10),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+            },
+          ],
+        };
+      }
+      if (mode === 1) {
+        return {
+          leaseDurationMs: leaseMs,
+          steps: [
+            {
+              op: 'acquire',
+              nowMs: String(baseMs),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'release',
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+              fencingToken: 1,
+            },
+            {
+              op: 'release',
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+              fencingToken: 1,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + 5),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+            },
+            {
+              op: 'complete',
+              txTenantId: tenant1,
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+              fencingToken: 2,
+              status: 200,
+              body: `{"released":${index}}`,
+            },
+            {
+              op: 'complete',
+              txTenantId: tenant1,
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+              fencingToken: 2,
+              status: 200,
+              body: '{"again":true}',
+            },
+            {
+              op: 'release',
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+              fencingToken: 2,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + 10),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+            },
+          ],
+        };
+      }
+      if (mode === 2) {
+        return {
+          leaseDurationMs: leaseMs,
+          steps: [
+            {
+              op: 'acquire',
+              nowMs: String(baseMs),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + 10),
+              tenantId: tenant2,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + 20),
+              tenantId: tenant1,
+              scope: scope2,
+              key: key1,
+              requestHash: h2,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + 30),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key2,
+              requestHash: h2,
+            },
+            {
+              op: 'complete',
+              txTenantId: tenant1,
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+              fencingToken: 1,
+              status: 200,
+              body: '{"slot":1}',
+            },
+            {
+              op: 'complete',
+              txTenantId: tenant2,
+              tenantId: tenant2,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+              fencingToken: 2,
+              status: 201,
+              body: '{"slot":2}',
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + 40),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + 40),
+              tenantId: tenant2,
+              scope: scope1,
+              key: key1,
+              requestHash: h2,
+            },
+          ],
+        };
+      }
+      if (mode === 3) {
+        return {
+          leaseDurationMs: leaseMs,
+          steps: [
+            {
+              op: 'acquire',
+              nowMs: String(baseMs),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + leaseMs),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + leaseMs * 2 - 1),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + leaseMs * 2),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+            {
+              op: 'complete',
+              txTenantId: tenant1,
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+              fencingToken: 2,
+              status: 200,
+              body: '{"stale2":true}',
+            },
+            {
+              op: 'complete',
+              txTenantId: tenant1,
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+              fencingToken: 3,
+              status: 204,
+              body: '',
+            },
+            {
+              op: 'acquire',
+              nowMs: String(baseMs + leaseMs * 3),
+              tenantId: tenant1,
+              scope: scope1,
+              key: key1,
+              requestHash: h1,
+            },
+          ],
+        };
+      }
+      return {
+        leaseDurationMs: leaseMs + (index % 10) * 1000,
+        steps: [
+          {
+            op: 'complete',
+            txTenantId: tenant1,
+            tenantId: tenant1,
+            scope: scope1,
+            key: key1,
+            requestHash: h1,
+            fencingToken: 1,
+            status: 200,
+            body: '{}',
+          },
+          {
+            op: 'release',
+            tenantId: tenant1,
+            scope: scope1,
+            key: key1,
+            requestHash: h1,
+            fencingToken: 1,
+          },
+          {
+            op: 'acquire',
+            nowMs: String(baseMs),
+            tenantId: tenant1,
+            scope: scope1,
+            key: key1,
+            requestHash: h1,
+          },
+          {
+            op: 'complete',
+            txTenantId: tenant1,
+            tenantId: tenant1,
+            scope: scope1,
+            key: key1,
+            requestHash: h2,
+            fencingToken: 1,
+            status: 200,
+            body: '{}',
+          },
+          {
+            op: 'release',
+            tenantId: tenant1,
+            scope: scope1,
+            key: key1,
+            requestHash: h2,
+            fencingToken: 1,
+          },
+          {
+            op: 'complete',
+            txTenantId: tenant1,
+            tenantId: tenant1,
+            scope: scope1,
+            key: key1,
+            requestHash: h1,
+            fencingToken: 1,
+            status: 202,
+            body: '{"done":true}',
+          },
+          {
+            op: 'acquire',
+            nowMs: String(baseMs + 1000),
+            tenantId: tenant1,
+            scope: scope1,
+            key: key1,
+            requestHash: h1,
+          },
+        ],
+      };
+    });
+  };
+
+  const runOracleIdempotencyTraces = (
+    traces: readonly OracleIdempotencyTrace[],
+  ): readonly (readonly OracleStepOutcome[])[] => {
+    const stdout = execFileSync(ORACLE_BIN_PATH, [], {
+      input: JSON.stringify({
+        parseMoney: [],
+        unitPriceAndQuantity: [],
+        addMoney: [],
+        multiplyMoney: [],
+        sumMoney: [],
+        calcTax: [],
+        calcTotalWithTax: [],
+        invoiceTotalWithTax: [],
+        qaVerdict: [],
+        openApiAccess: [],
+        idempotencyTrace: traces,
+      }),
+      encoding: 'utf8',
+      maxBuffer: ORACLE_MAX_BUFFER_BYTES,
+      timeout: ORACLE_TIMEOUT_MS,
+    });
+    return OracleResponseSchema.parse(JSON.parse(stdout)).idempotencyTrace;
+  };
+
+  let oraclePg: PGlite | undefined;
+
+  beforeAll(async () => {
+    if (!existsSync(ORACLE_BIN_PATH)) {
+      return;
+    }
+    oraclePg = new PGlite();
+    await oraclePg.waitReady;
+    await oraclePg.exec(createIdempotencyTableSql);
+  }, PGLITE_STARTUP_TIMEOUT_MS);
+
+  afterAll(async () => {
+    if (oraclePg !== undefined && !oraclePg.closed) {
+      await oraclePg.close();
+    }
+  });
+
+  it('75 件のマルチステップ idempotencyTrace が実 PostgreSQL SQL 実行結果と Lean オラクルで 100% 一致する', async () => {
+    if (!existsSync(ORACLE_BIN_PATH) || oraclePg === undefined) {
+      return;
+    }
+
+    await oraclePg.exec('TRUNCATE idempotency_keys;');
+    const drizzleDb = drizzle(oraclePg);
+    const traces = buildPostgresIdempotencyTraces();
+    expect(traces.length).toBeGreaterThanOrEqual(60);
+
+    const actualTraces: OracleStepOutcome[][] = [];
+
+    for (const trace of traces) {
+      let clockMs = 1_700_000_000_000;
+      const now = (): Date => new Date(clockMs);
+      const db = createKeelDatabase(drizzleDb, { now });
+      const store = createPostgresIdempotencyStore(drizzleDb, idempotencyKeysTable, {
+        leaseDurationMs: IdempotencyLeaseDurationMsSchema.parse(trace.leaseDurationMs),
+        now,
+      });
+      let nextToken = 1;
+      const tokenMap = new Map<number, IdempotencyFencingToken>();
+      const outcomes: OracleStepOutcome[] = [];
+
+      for (const step of trace.steps) {
+        const input: IdempotencyKeyInput = {
+          tenantId: parseTenantId(`tenant-${step.tenantId}`)._unsafeUnwrap(),
+          scope: IdempotencyScopeSchema.parse(step.scope),
+          key: IdempotencyKeySchema.parse(step.key),
+          requestHash: IdempotencyRequestHashSchema.parse(step.requestHash),
+        };
+        if (step.op === 'acquire') {
+          clockMs = Number(step.nowMs);
+          const res = (await store.acquire(input))._unsafeUnwrap();
+          if (res.kind === 'acquired') {
+            expect(res.claim.fencingToken).toMatch(/^[0-9a-f-]+:\d+$/);
+            const abstractToken = nextToken;
+            nextToken += 1;
+            tokenMap.set(abstractToken, res.claim.fencingToken);
+            outcomes.push({ kind: 'acquired', fencingToken: abstractToken });
+          } else if (res.kind === 'replay') {
+            outcomes.push({ kind: 'replay', status: res.status, body: res.body });
+          } else if (res.kind === 'conflict') {
+            outcomes.push({ kind: 'conflict' });
+          } else {
+            outcomes.push({ kind: 'inProgress' });
+          }
+        } else if (step.op === 'complete') {
+          const realToken =
+            tokenMap.get(step.fencingToken) ??
+            IdempotencyFencingTokenSchema.parse(`unissued-token-${step.fencingToken}`);
+          const res = await db.readWriteTransaction(
+            authContext(`tenant-${step.txTenantId}`),
+            (tx) =>
+              store.complete(tx, {
+                ...input,
+                fencingToken: realToken,
+                status: IdempotencyStatusCodeSchema.parse(step.status),
+                body: IdempotencyResponseBodySchema.parse(step.body),
+              }),
+          );
+          if (res.isErr()) {
+            expect(res.error.kind).toBe('Internal');
+            outcomes.push({ kind: 'tenantMismatch' });
+          } else {
+            outcomes.push({ kind: res.value.kind });
+          }
+        } else {
+          const realToken =
+            tokenMap.get(step.fencingToken) ??
+            IdempotencyFencingTokenSchema.parse(`unissued-token-${step.fencingToken}`);
+          const res = (
+            await store.release({
+              ...input,
+              fencingToken: realToken,
+            })
+          )._unsafeUnwrap();
+          outcomes.push({ kind: res.kind });
+        }
+      }
+      actualTraces.push(outcomes);
+    }
+
+    const expectedTraces = runOracleIdempotencyTraces(traces);
+    expect(actualTraces).toEqual(expectedTraces);
+  }, 60_000);
 });
