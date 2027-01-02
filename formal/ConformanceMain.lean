@@ -31,6 +31,17 @@ def getArrField (obj : Json) (field : String) : Except String (Array Json) := do
   let v ← obj.getObjVal? field
   v.getArr?
 
+def getOptArrField (obj : Json) (field : String) : Except String (Option (Array Json)) := do
+  match obj.getObjVal? field with
+  | .error _ => pure none
+  | .ok v => pure (some (← v.getArr?))
+
+def getOptStrField (obj : Json) (field : String) : Except String (Option String) := do
+  let v ← obj.getObjVal? field
+  match v with
+  | .null => pure none
+  | _ => pure (some (← v.getStr?))
+
 def encodeOptionMoney : Option Keel.Money.Money → Json
   | none => Json.null
   | some m => Json.str (toString (Keel.Money.yenOf m))
@@ -205,6 +216,192 @@ def evalOpenApiAccess (items : Array Json) : Except String (Array Json) :=
     let res := Keel.Access.checkOpenApiAccess openApi fmRoles.toList
     pure (encodeAccessResult res)
 
+def parseAppErrorKind : String → Except String Keel.PaginationHttp.AppErrorKind
+  | "InvalidArgument" | "invalidArgument" => pure .invalidArgument
+  | "FailedPrecondition" | "failedPrecondition" => pure .failedPrecondition
+  | "Unauthenticated" | "unauthenticated" => pure .unauthenticated
+  | "PermissionDenied" | "permissionDenied" => pure .permissionDenied
+  | "NotFound" | "notFound" => pure .notFound
+  | "AlreadyExists" | "alreadyExists" => pure .alreadyExists
+  | "StateConflict" | "stateConflict" => pure .stateConflict
+  | "Aborted" | "aborted" => pure .aborted
+  | "Internal" | "internal" => pure .internal
+  | "Unavailable" | "unavailable" => pure .unavailable
+  | other => throw s!"unknown AppErrorKind: {other}"
+
+def encodeAcquireOutcome : Keel.Idempotency.AcquireOutcome → Json
+  | .acquired claim =>
+    Json.mkObj [
+      ("kind", Json.str "acquired"),
+      ("fencingToken", Json.num claim.fencingToken)
+    ]
+  | .replay status body =>
+    Json.mkObj [
+      ("kind", Json.str "replay"),
+      ("status", Json.num status),
+      ("body", Json.str body)
+    ]
+  | .conflict =>
+    Json.mkObj [("kind", Json.str "conflict")]
+  | .inProgress =>
+    Json.mkObj [("kind", Json.str "inProgress")]
+
+def encodeSettleOutcome : Keel.Idempotency.SettleOutcome → Json
+  | .settled => Json.mkObj [("kind", Json.str "settled")]
+  | .leaseLost => Json.mkObj [("kind", Json.str "leaseLost")]
+
+def evalIdempotencyStep (leaseDurationMs : Nat) (state : Keel.Idempotency.StoreState)
+    (step : Json) : Except String (Json × Keel.Idempotency.StoreState) := do
+  let op ← getStrField step "op"
+  let tenantId ← getNatField step "tenantId"
+  let scope ← getStrField step "scope"
+  let key ← getStrField step "key"
+  let requestHash ← getStrField step "requestHash"
+  let slot : Keel.Idempotency.IdempotencySlotKey := { tenantId, scope, key }
+  match op with
+  | "acquire" =>
+    let nowMs ← getIntStrField step "nowMs"
+    let (outcome, nextState) :=
+      Keel.Idempotency.acquire state leaseDurationMs nowMs { slot, requestHash }
+    pure (encodeAcquireOutcome outcome, nextState)
+  | "complete" =>
+    let txTenantId ← getNatField step "txTenantId"
+    let fencingToken ← getNatField step "fencingToken"
+    let status ← getNatField step "status"
+    let body ← getStrField step "body"
+    let claim : Keel.Idempotency.LeaseClaim := { slot, requestHash, fencingToken }
+    match Keel.Idempotency.complete state txTenantId claim status body with
+    | none =>
+      pure (Json.mkObj [("kind", Json.str "tenantMismatch")], state)
+    | some (outcome, nextState) =>
+      pure (encodeSettleOutcome outcome, nextState)
+  | "release" =>
+    let fencingToken ← getNatField step "fencingToken"
+    let claim : Keel.Idempotency.LeaseClaim := { slot, requestHash, fencingToken }
+    let (outcome, nextState) := Keel.Idempotency.release state claim
+    pure (encodeSettleOutcome outcome, nextState)
+  | other => throw s!"unknown idempotency step op: {other}"
+
+def evalIdempotencyTrace (traces : Array Json) : Except String (Array Json) :=
+  traces.mapM fun trace => do
+    let leaseDurationMs ← getNatField trace "leaseDurationMs"
+    let steps ← getArrField trace "steps"
+    let mut state : Keel.Idempotency.StoreState := {}
+    let mut outcomes : Array Json := #[]
+    for step in steps do
+      let (outJson, nextState) ← evalIdempotencyStep leaseDurationMs state step
+      outcomes := outcomes.push outJson
+      state := nextState
+    pure (Json.arr outcomes)
+
+def evalPagination (items : Array Json) : Except String (Array Json) :=
+  items.mapM fun item => do
+    let pageVal ← getIntStrField item "page"
+    let limitVal ← getIntStrField item "limit"
+    let totalVal ← getIntStrField item "total"
+    let listLen ← getNatField item "listLen"
+    match Keel.PaginationHttp.parsePaginationQueryValues pageVal limitVal with
+    | none => pure Json.null
+    | some (page, limit) =>
+      let offset := Keel.PaginationHttp.paginationOffset page limit
+      let totalPagesJson : Json :=
+        if 0 ≤ totalVal ∧ totalVal ≤ (Keel.PaginationHttp.MAX_SAFE_INT : Int) then
+          Json.str (toString (Keel.PaginationHttp.totalPages totalVal.toNat limit))
+        else
+          Json.null
+      let sliced := Keel.PaginationHttp.slicePage (List.range listLen) page limit
+      pure <| Json.mkObj [
+        ("page", Json.str (toString page)),
+        ("limit", Json.str (toString limit)),
+        ("offset", Json.str (toString offset)),
+        ("totalPages", totalPagesJson),
+        ("slice", Json.arr (sliced.toArray.map (fun (n : Nat) => Json.num n)))
+      ]
+
+def evalCanonicalPath (items : Array Json) : Except String (Array Json) :=
+  items.mapM fun item => do
+    let path ← item.getStr?
+    pure (Json.bool (Keel.PaginationHttp.isCanonicalRequestPath path))
+
+def evalHttpErrorMapping (items : Array Json) : Except String (Array Json) :=
+  items.mapM fun item => do
+    let kindName ← item.getStr?
+    let kind ← parseAppErrorKind kindName
+    pure <| Json.mkObj [
+      ("status", Json.num (Keel.PaginationHttp.httpErrorStatus kind)),
+      ("retryable", Json.bool (Keel.PaginationHttp.httpErrorRetryable kind)),
+      ("masksMessage", Json.bool (Keel.PaginationHttp.masksErrorMessage kind))
+    ]
+
+def parseHandlerOutcome (j : Json) : Except String (Except Keel.PaginationHttp.AppErrorKind Nat) := do
+  let okFlag ← getBoolField j "ok"
+  if okFlag then
+    let status ← getNatField j "status"
+    pure (.ok status)
+  else
+    let kindName ← getStrField j "kind"
+    let kind ← parseAppErrorKind kindName
+    pure (.error kind)
+
+def evalProtectedRouteGate (items : Array Json) : Except String (Array Json) :=
+  items.mapM fun item => do
+    let pathCanonical ← getBoolField item "pathCanonical"
+    let routeMatched ← getBoolField item "routeMatched"
+    let allowedJson ← getArrField item "allowedRoles"
+    let allowedRoles ← allowedJson.mapM Json.getStr?
+    let callerRole ← getOptStrField item "callerRole"
+    let inputValid ← getBoolField item "inputValid"
+    let handlerJson ← item.getObjVal? "handlerOutcome"
+    let handlerOutcome ← parseHandlerOutcome handlerJson
+    match Keel.PaginationHttp.evaluateProtectedRouteGate
+      pathCanonical routeMatched allowedRoles.toList callerRole inputValid handlerOutcome with
+    | .ok status =>
+      pure <| Json.mkObj [("ok", Json.bool true), ("status", Json.num status)]
+    | .error status =>
+      pure <| Json.mkObj [("ok", Json.bool false), ("status", Json.num status)]
+
+def parseScopedOpEntry (entry : Json) : Except String (Nat × Keel.Access.ScopedOp) := do
+  let actorTenant ← getNatField entry "actorTenant"
+  let op ← getStrField entry "op"
+  let id ← getNatField entry "id"
+  match op with
+  | "insert" =>
+    let payload ← getNatField entry "payload"
+    pure (actorTenant, .insert id payload)
+  | "update" | "updateOptimistic" =>
+    let expectedVersion ← getNatField entry "expectedVersion"
+    let newPayload ← getNatField entry "newPayload"
+    pure (actorTenant, .updateOptimistic id expectedVersion newPayload)
+  | "softDelete" =>
+    let expectedVersion ← getNatField entry "expectedVersion"
+    pure (actorTenant, .softDelete id expectedVersion)
+  | other => throw s!"unknown scoped op: {other}"
+
+def encodeScopedRow (row : Keel.Access.ScopedRow) : Json :=
+  Json.mkObj [
+    ("id", Json.num row.id),
+    ("tenant", Json.num row.tenantId),
+    ("payload", Json.num row.payload),
+    ("version", Json.num row.version)
+  ]
+
+def evalScopedRepoTrace (traces : Array Json) : Except String (Array Json) :=
+  traces.mapM fun trace => do
+    let opsJson ← getArrField trace "ops"
+    let parsedOps ← opsJson.mapM parseScopedOpEntry
+    let finalRows := parsedOps.foldl
+      (fun rows (actorTenant, op) => Keel.Access.applyScopedOps actorTenant [op] rows)
+      []
+    let obsJson ← getArrField trace "observations"
+    let results ← obsJson.mapM fun obs => do
+      let readerTenant ← getNatField obs "readerTenant"
+      let queryId ← getNatField obs "queryId"
+      let visible := Keel.Access.scopedReadVisible readerTenant finalRows
+      match visible.find? fun r => r.id == queryId with
+      | none => pure Json.null
+      | some row => pure (encodeScopedRow row)
+    pure (Json.arr results)
+
 def evaluateRequest (root : Json) : Except String Json := do
   let parseMoneyRes ← evalParseMoney (← getArrField root "parseMoney")
   let unitPriceRes ← evalUnitPriceAndQuantity (← getArrField root "unitPriceAndQuantity")
@@ -216,7 +413,7 @@ def evaluateRequest (root : Json) : Except String Json := do
   let invoiceTotalRes ← evalInvoiceTotalWithTax (← getArrField root "invoiceTotalWithTax")
   let qaVerdictRes ← evalQaVerdict (← getArrField root "qaVerdict")
   let openApiAccessRes ← evalOpenApiAccess (← getArrField root "openApiAccess")
-  pure <| Json.mkObj [
+  let mut fields : List (String × Json) := [
     ("ok", Json.bool true),
     ("constants", evalConstants),
     ("parseMoney", Json.arr parseMoneyRes),
@@ -230,6 +427,19 @@ def evaluateRequest (root : Json) : Except String Json := do
     ("qaVerdict", Json.arr qaVerdictRes),
     ("openApiAccess", Json.arr openApiAccessRes)
   ]
+  if let some items ← getOptArrField root "idempotencyTrace" then
+    fields := fields ++ [("idempotencyTrace", Json.arr (← evalIdempotencyTrace items))]
+  if let some items ← getOptArrField root "pagination" then
+    fields := fields ++ [("pagination", Json.arr (← evalPagination items))]
+  if let some items ← getOptArrField root "canonicalPath" then
+    fields := fields ++ [("canonicalPath", Json.arr (← evalCanonicalPath items))]
+  if let some items ← getOptArrField root "httpErrorMapping" then
+    fields := fields ++ [("httpErrorMapping", Json.arr (← evalHttpErrorMapping items))]
+  if let some items ← getOptArrField root "protectedRouteGate" then
+    fields := fields ++ [("protectedRouteGate", Json.arr (← evalProtectedRouteGate items))]
+  if let some items ← getOptArrField root "scopedRepoTrace" then
+    fields := fields ++ [("scopedRepoTrace", Json.arr (← evalScopedRepoTrace items))]
+  pure (Json.mkObj fields)
 
 end KeelConformance
 
