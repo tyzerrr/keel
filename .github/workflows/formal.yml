@@ -1,0 +1,76 @@
+name: Formal
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  formal:
+    name: Formal Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Cache Lean toolchain
+        id: lean-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/.cache/keel-lean/lean-4.35.0-linux
+          key: lean-4.35.0-linux-x86_64-7289597a44543246
+
+      - name: Install Lean 4.35.0
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.lean-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cache_dir="$HOME/.cache/keel-lean/lean-4.35.0-linux"
+          if [ "$CACHE_HIT" != "true" ] || [ ! -x "$cache_dir/bin/lean" ]; then
+            archive="/tmp/lean-4.35.0-linux.tar.zst"
+            staging="$(mktemp -d)"
+            trap 'rm -rf "$staging" "$archive"' EXIT
+            curl -fsSL --retry 3 -o "$archive" \
+              https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst
+            echo "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d  $archive" | sha256sum -c -
+            tar --zstd -xf "$archive" -C "$staging"
+            lean_bin="$(find "$staging" -maxdepth 3 -path '*/bin/lean' -type f | head -n 1)"
+            if [ -z "$lean_bin" ]; then
+              echo "lean binary not found in archive" >&2
+              exit 1
+            fi
+            extracted_root="$(dirname "$(dirname "$lean_bin")")"
+            rm -rf "$cache_dir"
+            mkdir -p "$(dirname "$cache_dir")"
+            mv "$extracted_root" "$cache_dir"
+          fi
+          echo "$cache_dir/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Lean toolchain
+        run: |
+          lean --version
+          lake --version
+
+      - name: Build Lean formal library and audit CLI
+        run: cd formal && lake build
+
+      - name: Run formal proof audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd formal
+          ./.lake/build/bin/keel-formal-audit --json | tee /tmp/formal-audit.json
+          jq -e '.ok == true and (.duplicateRequiredTheorems | length == 0) and (.missingTheorems | length == 0) and (.nonTheoremDecls | length == 0) and (.unapprovedAxioms | length == 0) and (.forbiddenDecls | length == 0) and (.unimportedFiles | length == 0) and (.verifiedTheorems == .requiredTheorems)' /tmp/formal-audit.json
