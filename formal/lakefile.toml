@@ -1,0 +1,11 @@
+name = "keel-formal"
+version = "0.1.0"
+defaultTargets = ["Keel", "keel-formal-audit"]
+
+[[lean_lib]]
+name = "Keel"
+
+[[lean_exe]]
+name = "keel-formal-audit"
+root = "AuditMain"
+supportInterpreter = true
