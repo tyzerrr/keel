@@ -8,14 +8,30 @@ import {
   QaShaSchema,
   QaUrlSchema,
 } from './qa.type.ts';
-import { type QaReportAttempts, QaReportAttemptsSchema } from './qa-attempts-report.type.ts';
+import {
+  type QaReportAttemptHistory,
+  type QaReportAttempts,
+  QaReportAttemptsSchema,
+} from './qa-attempts-report.type.ts';
+import {
+  QaEvidenceAssetNameSchema,
+  QaEvidenceDropSchema,
+  QaEvidenceKindSchema,
+  QaEvidenceReleaseTagSchema,
+} from './qa-evidence.type.ts';
+import { QaEvidenceSha256Schema, QaMarkCountSchema } from './qa-mark.type.ts';
 import {
   QaPullRequestNumberSchema,
+  type QaRedactedRunReport,
   type QaReportIssue,
   QaReportIssueSchema,
   QaReportMarkdownSchema,
+  type QaReportTarget,
+  QaReportTargetSchema,
   type QaReportVerdict,
   QaReportVerdictSchema,
+  type QaTriageNotes,
+  QaTriageNotesSchema,
 } from './qa-report.type.ts';
 import { type DirectoryPath, DirectoryPathSchema, type ExecRunner } from './runner.type.ts';
 
@@ -68,10 +84,28 @@ export const QaReportPostedSchema = z
 
 export type QaReportPosted = z.infer<typeof QaReportPostedSchema>;
 
+export const QaPostedEvidenceSchema = z
+  .object({
+    status: z.literal('published'),
+    method: z.enum(['uploaded', 'reused']),
+    kind: QaEvidenceKindSchema,
+    tag: QaEvidenceReleaseTagSchema,
+    assetName: QaEvidenceAssetNameSchema,
+    url: QaUrlSchema,
+    bytes: QaMarkCountSchema,
+    sha256: QaEvidenceSha256Schema,
+    dropped: z.array(QaEvidenceDropSchema).readonly(),
+  })
+  .strict()
+  .readonly();
+
+export type QaPostedEvidence = z.infer<typeof QaPostedEvidenceSchema>;
+
 const headFields = {
   schema: z.literal('keel.qa.report/v1'),
   command: z.literal('keel qa report'),
   attemptHistory: QaReportAttemptsSchema.optional(),
+  evidence: QaPostedEvidenceSchema.nullable().optional(),
 };
 
 export const QaReportResultSchema = z
@@ -150,6 +184,7 @@ export type QaReportProgress = {
   readonly verdict: QaReportVerdict | null;
   readonly rendered: QaRenderedReport | null;
   readonly attemptHistory: QaReportAttempts | null;
+  readonly evidence: QaPostedEvidence | null;
 };
 
 export type QaReportFailure = {
@@ -162,4 +197,40 @@ export type QaReportSource = {
   readonly cwd: DirectoryPath;
   readonly location: QaRunLocation;
   readonly report: QaRunReport;
+};
+
+export type QaReportDestination = {
+  readonly target: QaReportTarget;
+  readonly history: QaReportAttemptHistory;
+};
+
+export const QaRedactedNotesSchema = QaTriageNotesSchema.brand<'QaRedactedNotes'>();
+
+export type QaRedactedNotes = z.infer<typeof QaRedactedNotesSchema>;
+
+export const QaRedactedTargetSchema = QaReportTargetSchema.brand<'QaRedactedTarget'>();
+
+export type QaRedactedTarget = z.infer<typeof QaRedactedTargetSchema>;
+
+export type QaPreviewContent = {
+  readonly report: QaRunReport;
+  readonly notes: QaTriageNotes | null;
+  readonly target: null;
+  readonly attempts: QaReportAttempts;
+  readonly evidence: null;
+};
+
+export type QaPostContent = {
+  readonly report: QaRedactedRunReport;
+  readonly notes: QaRedactedNotes | null;
+  readonly target: QaRedactedTarget;
+  readonly attempts: QaReportAttemptHistory;
+  readonly evidence: QaPostedEvidence;
+};
+
+export type QaReportContent = QaPreviewContent | QaPostContent;
+
+export type QaReportOutcome = {
+  readonly rendered: QaRenderedReport;
+  readonly posted: QaReportPosted | null;
 };

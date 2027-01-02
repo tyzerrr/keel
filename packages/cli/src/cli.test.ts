@@ -38,6 +38,7 @@ import {
   type ExitCode,
   ExitCodeSchema,
 } from './runner.type.ts';
+import { createFakeGitHub } from './testing/qa-gh-fake.ts';
 import { type SkipReason, SkipReasonSchema, VerifyReportSchema } from './verify.type.ts';
 
 const newCheckResult = (params: {
@@ -936,16 +937,31 @@ describe('runCli の qa report', () => {
           skipped: 0,
         },
         tests: {
-          listed: 0,
-          executed: 0,
-          passed: 0,
+          listed: 1,
+          executed: 1,
+          passed: 1,
           failed: 0,
           skipped: 0,
           failedIds: [],
           pending: [],
           titleWarnings: [],
           failures: [],
-          cases: [],
+          cases: [
+            {
+              testId: 'QA-a-R01',
+              title: '[QA-a-R01] 一覧を見られる',
+              featureId: null,
+              category: null,
+              oracle: null,
+              oracleKind: null,
+              expectation: null,
+              pending: [],
+              file: 'e2e/qa/a.qa.spec.ts',
+              line: 1,
+              status: 'passed',
+              durationMs: 1,
+            },
+          ],
         },
         coverage: {
           status: 'evaluated',
@@ -975,6 +991,12 @@ describe('runCli の qa report', () => {
     ['gh pr comment', COMMENT_URL],
   ]);
 
+  const readCommitIds = ({ args }: ExecParams): string =>
+    args
+      .filter((arg) => arg.endsWith('^{commit}'))
+      .map((arg) => arg.replace('^{commit}', ''))
+      .join('\n');
+
   const githubExec: ExecRunner = (params) =>
     okAsync(
       newCheckResult({
@@ -982,7 +1004,7 @@ describe('runCli の qa report', () => {
         ok: true,
         durationMs: 1,
         exitCode: 0,
-        stdout: githubOutputs.get(params.name) ?? '',
+        stdout: githubOutputs.get(params.name) ?? readCommitIds(params),
         stderr: '',
       }),
     );
@@ -1017,9 +1039,12 @@ describe('runCli の qa report', () => {
   it('--post-pr と --repo を渡すと投稿し、--json なしでは URL を標準エラー出力に書く', async () => {
     const cwd = createQaRun();
     const calls: ExecParams[] = [];
+    const github = createFakeGitHub();
     const { io, read } = createCapturingIo((params) => {
       calls.push(params);
-      return githubExec(params);
+      return githubOutputs.has(params.name) || params.name.startsWith('git')
+        ? githubExec(params)
+        : github.exec(params);
     });
 
     await runCli(['qa', 'report', '--cwd', cwd, '--post-pr', '53', '--repo', 'example/app'], io);
@@ -1029,8 +1054,9 @@ describe('runCli の qa report', () => {
     expect(stdout.startsWith('<!-- keel-qa ')).toBe(true);
     expect(stdout).not.toContain(COMMENT_URL);
     expect(stderr).toContain(COMMENT_URL);
-    expect(calls).toHaveLength(4);
-    expect(calls[3]?.args.slice(0, 7)).toEqual([
+    expect(stdout).toContain('| 証跡 |');
+    expect(github.listCommands()).toContain('release upload');
+    expect(calls.at(-1)?.args.slice(0, 7)).toEqual([
       'GH_PAGER=cat',
       'gh',
       'pr',
@@ -1039,6 +1065,39 @@ describe('runCli の qa report', () => {
       '--repo',
       'example/app',
     ]);
+  });
+
+  it('実行した環境の変数にある秘密を、投稿の結果から伏せる', async () => {
+    const secret = 'fake-secret-value';
+    vi.stubEnv('KEEL_TEST_API_TOKEN', secret);
+    const github = createFakeGitHub();
+    const { io, read } = createCapturingIo((params) =>
+      params.name === 'gh pr comment'
+        ? okAsync(
+            newCheckResult({
+              name: params.name,
+              ok: false,
+              durationMs: 1,
+              exitCode: 1,
+              stdout: '',
+              stderr: `rejected ${secret}`,
+            }),
+          )
+        : githubOutputs.has(params.name) || params.name.startsWith('git')
+          ? githubExec(params)
+          : github.exec(params),
+    );
+
+    await runCli(['qa', 'report', '--json', '--cwd', createQaRun(), '--post-pr', '53'], io);
+    vi.unstubAllEnvs();
+
+    const { stdout, exitCode } = read();
+    expect(exitCode).toBe(3);
+    expect(QaReportResultSchema.parse(JSON.parse(stdout))).toMatchObject({
+      error: { code: 'post_failed', message: expect.stringContaining('rejected') },
+      evidence: { method: 'uploaded' },
+    });
+    expect(stdout).not.toContain(secret);
   });
 
   it('失敗時は --json なしなら標準エラー出力だけにメッセージを書き終了コード 2 を設定する', async () => {
